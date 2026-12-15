@@ -280,9 +280,11 @@ def ll_for_dispatch(d: Dispatch, index: Optional[AirIndex],
         if p is not None:
             return p, "aot-index"
     if d.source:
-        from .air.compile import compile_metal
+        from .air.compile import compile_metal, std_supported
         opts = d.compile_options or {}
         std, fast, extra = compile_flags_for_options(opts)
+        if std and not std_supported(std):
+            std = None
         defines = opts.get("preprocessorMacros") or None
         try:
             return compile_metal(text=d.source, std=std, fast_math=fast, defines=defines,
@@ -521,11 +523,13 @@ def _library_ll(e: dict, n: str, ll_from_metallib) -> Path:
     library's provenance): its source compiled with its options, or the function taken from
     its metallib file. Unsupported when neither is there; CompileError, KeyError."""
     from .errors import Unsupported
-    from .air.compile import compile_metal
+    from .air.compile import compile_metal, std_supported
     path = e.get("library_path")
     if e.get("source"):
         opts = e.get("compile_options") or {}
         std, fast, extra = compile_flags_for_options(opts)
+        if std and not std_supported(std):
+            std = None
         return compile_metal(text=e["source"], std=std, fast_math=fast,
                              defines=opts.get("preprocessorMacros") or None, extra_flags=extra,
                              out_dir=OUT / "cache" / "jit")
@@ -745,11 +749,13 @@ def source_place(d: Dispatch, ll):
     (d.extra["source_origin"], set by airlean/recording.py for kernels made with
     mx.fast.metal_kernel or torch.mps.compile_shader); None for a line without one. None when
     `d` has no recorded source or the mapping cannot be made."""
-    from .air.compile import compile_metal, source_lines, without_line_markers
+    from .air.compile import compile_metal, source_lines, std_supported, without_line_markers
     if not d.source:
         return None
     opts = d.compile_options or {}
     std, fast, extra = compile_flags_for_options(opts)
+    if std and not std_supported(std):
+        std = None
     try:
         dbg = compile_metal(text=without_line_markers(d.source), std=std, fast_math=fast,
                             defines=opts.get("preprocessorMacros") or None,

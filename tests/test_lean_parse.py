@@ -321,8 +321,8 @@ def test_syncscope_is_rejected_by_lean_only(airparse, tmp_path):
 @pytest.mark.lean
 @pytest.mark.toolchain
 def test_suite_kernels_agree(airparse, tmp_path):
-    from airlean.air.compile import compile_metal
-    files = [compile_metal(k, out_dir=tmp_path) for k in sorted(KERNELS.glob("*.metal"))]
+    from conftest import compile_test_kernel
+    files = [compile_test_kernel(k, out_dir=tmp_path) for k in sorted(KERNELS.glob("*.metal"))]
     n, bad = compare(airparse, files)
     assert not bad, bad
     assert n["files"] == len(files) > 10 and n["rejected"] == 0, n

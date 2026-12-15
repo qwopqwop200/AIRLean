@@ -58,9 +58,9 @@ from typing import Optional, Sequence, Union
 
 from airlean import sandbox
 
-__all__ = ["CompileError", "compile_metal", "source_lines", "without_line_markers", "compile_ll_to_metallib", "verify_air",
-           "ll_from_metallib", "list_metallib_functions", "toolchain_version",
-           "MetallibFunction", "load_metallib_functions"]
+__all__ = ["CompileError", "compile_metal", "std_supported", "source_lines", "without_line_markers",
+           "compile_ll_to_metallib", "verify_air", "ll_from_metallib", "list_metallib_functions",
+           "toolchain_version", "MetallibFunction", "load_metallib_functions"]
 
 
 class CompileError(RuntimeError):
@@ -79,6 +79,15 @@ def _repo_out() -> Path:
     return OUT
 
 
+def _toolchain_root(exe: Path) -> Path:
+    """Walk up to the enclosing `*.xctoolchain` directory (handles both `.../usr/bin/metal` and
+    `.../usr/metal/current/bin/metal`), falling back to `exe.parents[2]`."""
+    for p in exe.parents:
+        if p.suffix == ".xctoolchain":
+            return p
+    return exe.parents[2]
+
+
 def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float = 600,
          reads: Sequence[Path] = (), writes: Sequence[Path] = ()):
     """Run `xcrun tool args`. With --untrusted (airlean.sandbox) the tool runs in a sandbox that
@@ -89,7 +98,7 @@ def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float =
     run = dict(capture_output=True, text=True, timeout=timeout)
     if sandbox.untrusted():
         exe, sdk = _resolved(tool)
-        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(exe.parents[2], [sdk, *reads], writes),
+        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(_toolchain_root(exe), [sdk, *reads], writes),
                str(exe), *map(str, args)]
         home = str(writes[0]) if writes else "/"     # the tools crash on a cwd they cannot stat
         run.update(env={"SDKROOT": str(sdk), "TMPDIR": home, "PATH": "/usr/bin:/bin"}, cwd=home,
@@ -143,6 +152,27 @@ def toolchain_version() -> str:
 
 
 # --------------------------------------------------------------------------- MSL -> .ll
+
+_STD_OK: dict[str, bool] = {}
+_VALID_STD = re.compile(r"^(?:macos-|ios-)?metal\d+\.\d+$")
+
+
+def std_supported(std: str) -> bool:
+    """Whether the installed Metal compiler accepts `-std=<std>`."""
+    flag = _std_flag(std)
+    name = flag[len("-std="):]
+    if not _VALID_STD.fullmatch(name):
+        return False
+    if name not in _STD_OK:
+        try:
+            r = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-x", "metal",
+                                "-fsyntax-only", flag, "/dev/null"],
+                               capture_output=True, text=True, timeout=60)
+            _STD_OK[name] = r.returncode == 0
+        except (OSError, subprocess.TimeoutExpired):
+            _STD_OK[name] = False
+    return _STD_OK[name]
+
 
 def _std_flag(std: str) -> str:
     s = std.strip()

@@ -2577,13 +2577,15 @@ theorem callWrites_sound {σ : Type} (env : Env σ) (mf : MFn) (regs : Array Val
           have hpa : pa.high = true := by
             rcases hcond with h | hs
             · exact h
-            · exfalso; unfold isSincos at hs
-              simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true, String.startsWith_string_iff] at hs
-              have hfr' := String.startsWith_string_iff.1 hfr
-              rcases hs with h1 | h2 | h3
-              · exact prefix_disjoint 4 hfr' h1 (by decide) (by decide) (by decide)
-              · exact prefix_disjoint 5 hfr' h2 (by decide) (by decide) (by decide)
-              · exact prefix_disjoint 4 hfr' h3 (by decide) (by decide) (by decide)
+            · exfalso; unfold isSincos at hs; unfold isFrexp at hfr
+              simp only [List.any_cons, List.any_nil, Bool.or_false, Bool.or_eq_true, String.startsWith_string_iff] at hs hfr
+              rcases hfr with hfr' | hfr'
+              · rcases hs with h1 | h2 | h3
+                · exact prefix_disjoint 4 hfr' h1 (by decide) (by decide) (by decide)
+                · exact prefix_disjoint 5 hfr' h2 (by decide) (by decide) (by decide)
+                · exact prefix_disjoint 4 hfr' h3 (by decide) (by decide) (by decide)
+              · rcases hs with h1 | h1 | h1 <;>
+                  exact prefix_disjoint 0 hfr' h1 (by decide) (by decide) (by decide)
           exact write_taint_helper env mf regs sh hf args 1 true
             (fun q c =>
               let c := c.store q.off.toNat 4 (shOf sh (args.getD 0 (.const unset))).summary

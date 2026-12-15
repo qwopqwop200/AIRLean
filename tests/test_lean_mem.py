@@ -319,8 +319,8 @@ def test_layout_and_codec_match_python_on_random_types(memcheck):
 
 @pytest.mark.toolchain
 def test_layout_and_codec_match_python_on_test_kernels(memcheck):
-    from airlean.air.compile import compile_metal
-    mods = [parse_module(Path(compile_metal(p)).read_text(), p.name)
+    from conftest import compile_test_kernel
+    mods = [parse_module(Path(compile_test_kernel(p)).read_text(), p.name)
             for p in sorted((TESTS / "kernels").glob("*.metal"))]
     bad = compare(memcheck, _groups(mods), random.Random(3))
     assert bad == [], bad[:5]

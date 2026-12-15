@@ -142,6 +142,10 @@ def check_interposable(exe: str) -> str:
     info = r.stderr
     for line in info.splitlines():
         if line.startswith("CodeDirectory") and "runtime" in line:
+            ent = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", real],
+                                 capture_output=True, text=True)
+            if "com.apple.security.cs.allow-dyld-environment-variables" in ent.stdout:
+                break
             raise RecorderError(
                 f"{real} is signed with the hardened runtime ({line.strip()}); dyld ignores "
                 f"DYLD_INSERT_LIBRARIES unless it has the allow-dyld-environment-variables "

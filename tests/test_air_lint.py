@@ -223,10 +223,11 @@ def test_barrier_divergence_leads():
     barrier before the branch and a uniform loop are not. Lean and the Python rule agree on every
     kernel of tests/kernels."""
     from airlean.air.compile import compile_metal
+    from conftest import compile_test_kernel
     kernels = Path(__file__).parent / "kernels"
     lean, ref = _lean_and_ref([compile_metal(kernels / "sem_cases.metal"), compile_metal(text=BARRIER_SRC)])
     # loop_trip: the loop's entry test and its latch both depend on lid
     assert {k: len(v) for (_f, k), v in lean.items() if v} == {"barrier_div_bug": 1, "loop_trip": 2}
     assert lean == ref
-    lean, ref = _lean_and_ref([compile_metal(f) for f in sorted(kernels.glob("*.metal"))])
+    lean, ref = _lean_and_ref([compile_test_kernel(f) for f in sorted(kernels.glob("*.metal"))])
     assert lean == ref

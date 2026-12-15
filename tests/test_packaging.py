@@ -57,8 +57,12 @@ def test_setup_failed_check_is_a_tool_failure(monkeypatch, capsys):
     """A failed check exits 4 like doctor's (1 means a finding); an interpreter that does not
     exist is a failed check, not a crash of the library check."""
     from airlean.errors import TOOL
+    from airlean.record import recorder
     for name in ("check_toolchain", "check_device", "check_math_tables", "check_recorder"):
         monkeypatch.setattr(setup, name, lambda cl, **kw: True)
+    real_check = recorder.check_interposable
+    monkeypatch.setattr(recorder, "check_interposable",
+                        lambda exe: exe if exe == sys.executable else real_check(exe))
     libs = []
     monkeypatch.setattr(setup, "check_libraries", lambda cl, py: libs.append(py))
     assert setup.run(python=["/nonexistent/python"]) == TOOL

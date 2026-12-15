@@ -432,6 +432,13 @@ def callIntrinsic (ins : Instr) (fi : FnInfo) (name : String) (tys : Array Ty)
   let parts := name.splitOn "."
   let line := ins.line
   if name.startsWith "llvm." then return ← llvmCall ins name parts tys evs rt poi
+  if name.startsWith "___metal_frexp_" && evs.size == 2 then
+    let (pv, pp) := evs[1]!
+    unless pv matches .p .. do abort s!"{name} through unknown pointer (line {line})"
+    let vt := match L.resolve (tys.getD 1 .void) with | .ptr t _ => L.resolve t | t => t
+    access pv pp (.i (tySize L vt)) true line
+    storeValue pv vt (← fresh vt) #[] none
+    return some (← fresh rt, #[])
   if !name.startsWith "air." then return ← unknownCall name args rt
   let fam := parts.getD 1 ""
   let p2 := parts.getD 2 ""

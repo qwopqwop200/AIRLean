@@ -451,6 +451,10 @@ def _make(C, ins, name, d):
         return _llvm(C, ins, name, parts, d)
     if name.startswith(tensorops.PREFIXES):
         return tensorops.make(C, ins, name, d)
+    if name.startswith("___metal_frexp_") and len(ins.args) == 2 and not isinstance(_ty(C, ins.ty), VecType):
+        rel = _scalar_elem(C, ins.ty)
+        if isinstance(rel, FloatType):
+            return _frexp(C, ins, d, rel.kind)
     if not name.startswith("air."):
         return None
     fam = parts[1]
