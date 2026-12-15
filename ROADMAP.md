@@ -20,10 +20,13 @@ promise: no change may make a false CONFIRMED or DEFINITE finding, or a false cl
 The theorems are about the Lean model; [docs/lean.md](docs/lean.md), section "Not done", lists
 what is tested but not proved. Planned:
 
-- **Finder and monitor beyond the scalar rules.** Prove the vector, aggregate and memory
-  shadows, the run loop and the access sets, which differential tests cover today.
-- **The evaluator as the model.** Build the noninterference model's semantics from the
-  evaluator itself, so the link between them is a theorem, not a test.
+- **Remaining monitor and finder pieces.** Extend the proofs beyond vector, aggregate, `mfast`,
+  flat `MemSh`/`loadSh`/`storeSh`/`callWrites`, `CollSh`, `ashr`, direct-mode access sets and
+  `runTgStep` to cover executable root/may-write tables, calls and frames, `MemSh` overlay and
+  parallel-TG access-set log modes, `fnext`, `RaceDet` and end-to-end `mstep` induction.
+- **The evaluator as the model beyond one function.** Extend `Sem/EvalModel.lean` (which proves
+  single-function, private-memory simulation and `bitsMon` noninterference directly over `Eval`
+  and `Concrete.ops`) to calls, allocas and shared memory.
 - **Stage C.** Prove the translation of `int-overflow` claims with unknown values in private
   memory or vectors into the formulas `symbcheck` checks.
 - **Scheduler links.** Connect the Lean scheduler to the atomics, SIMD-phase and grid proofs
@@ -42,7 +45,10 @@ what is tested but not proved. Planned:
 - **Approximate math**: precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh` and `pow` (no
   measured table fits them yet), the replay's conversion to half or bfloat16, and fast fp32
   division where the reciprocal table is not measured.
-- **Metal 4 tensor operations**: a Lean decider for `tensor-op` findings (preview today).
+- **Metal 4 tensor operations**: unmodelled tensor intrinsics (slices, element pointers) and
+  value-dependent faults past unmeasured cooperative layouts or non-exact type combinations
+  (`airlean-check` replays `matmul2d`, `convolution2d`, `tensor-op-scope` and
+  `tensor-op-uniform` today).
 - **Nondeterministic fuzz results**: replay a SUSPECT fuzz case under the recorder so the
   evaluator can confirm the race or uninitialised read behind it.
 - **Inductor mismatches**: run the AIR differential replay (stage D) on the generated kernels
@@ -53,8 +59,6 @@ what is tested but not proved. Planned:
 - **Indirect command buffers**: a Metal 4 `executeCommandsInBuffer:indirectBuffer:` (an
   "unsupported" note today), and narrowing an unordered Metal 4 indirect-argument copy with
   the AIR.
-- **Metal 4 ordering**: queue barriers, fences and events between command buffers, which the
-  recorder does not follow yet.
 - **Visible functions**: a `[[visible]]` function chosen at run time, tables reached through an
   argument buffer or built from handles the recorder did not see, and dynamic libraries of
   unknown provenance.
@@ -98,8 +102,8 @@ what is tested but not proved. Planned:
 - **Benchmarks**: a prospective set frozen at release, an external labelled suite, a workload
   sweep that gives a false-positive rate per 1,000 analysed launches, AIR mutation of real
   kernels (not only generated ones), a ggml recording path in the bench, and a second machine.
-- **Speed**: faster evaluation of one large launch, for example by running its threadgroups in
-  parallel or evaluating equivalent threadgroups once.
+- **Speed**: evaluating equivalent threadgroups once on large launches (parallel threadgroup
+  evaluation is implemented today).
 
 ## Not planned
 

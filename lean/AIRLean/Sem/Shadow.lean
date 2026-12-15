@@ -145,13 +145,13 @@ inductive Shd where
 
 def Shd.exact : Shd := .one {}
 
-partial def Shd.summary : Shd → Sh
+def Shd.summary : Shd → Sh
   | .one x => x
-  | .many xs => xs.foldl (fun a x => a.join x.summary) {}
+  | .many xs => xs.attach.foldl (fun a ⟨x, _⟩ => a.join x.summary) {}
 
-partial def Shd.map (f : Sh → Sh) : Shd → Shd
+def Shd.map (f : Sh → Sh) : Shd → Shd
   | .one x => .one (f x)
-  | .many xs => .many (xs.map (Shd.map f))
+  | .many xs => .many (xs.attach.map fun ⟨x, _⟩ => x.map f)
 
 def Shd.raise : Shd → Shd := Shd.map Sh.raise
 def Shd.approx : Shd → Shd := Shd.map Sh.approx
@@ -161,22 +161,23 @@ def Shd.get (s : Shd) (i : Nat) : Shd := match s with
   | .one _ => s
   | .many xs => xs[i]?.getD .exact
 
-partial def Shd.isExact : Shd → Bool
+def Shd.isExact : Shd → Bool
   | .one x => x.isExact
-  | .many xs => xs.all Shd.isExact
+  | .many xs => xs.attach.all fun ⟨x, _⟩ => x.isExact
 
 /-- Every element exact and not poison-like: `s.isExact && s.summary.bad.isNone`, without
 building the summary. -/
-partial def Shd.clean : Shd → Bool
+def Shd.clean : Shd → Bool
   | .one x => x.lvl == .exact && x.bad.isNone
-  | .many xs => xs.all Shd.clean
+  | .many xs => xs.attach.all fun ⟨x, _⟩ => x.clean
 
 /-- Element-wise join of two shadows of the same shape. -/
-partial def Shd.join : Shd → Shd → Shd
+def Shd.join : Shd → Shd → Shd
   | .one a, .one b => .one (a.join b)
-  | .many xs, .one b => .many (xs.map (·.join (.one b)))
-  | .one a, .many ys => .many (ys.map ((Shd.one a).join ·))
-  | .many xs, .many ys => .many ((xs.zip ys).map fun (x, y) => x.join y)
+  | .many xs, .one b => .many (xs.attach.map fun ⟨x, _⟩ => x.join (.one b))
+  | .one a, .many ys => .many (ys.attach.map fun ⟨y, _⟩ => (Shd.one a).join y)
+  | .many xs, .many ys => .many ((xs.attach.zip ys).map fun (⟨x, _⟩, y) => x.join y)
+termination_by a b => (sizeOf a, sizeOf b)
 
 /-! ## Value instructions -/
 
@@ -187,16 +188,17 @@ def kindOf : Val → Option Kind
   | _ => none
 
 /-- Mark the poison and undef elements a result has that its operands did not. -/
-partial def markNew (line : Nat) : Shd → Val → Shd
+def markNew (line : Nat) : Shd → Val → Shd
   | .one x, v => match x.bad, kindOf v with
     | none, some k => .one { x with bad := some { kind := k, line, taint := x.lvl != .exact } }
     | _, _ => match v with
-      | .vec es => if es.any (kindOf · |>.isSome) then .many (es.map (markNew line (.one x))) else .one x
-      | .agg es => if es.any (kindOf · |>.isSome) then .many (es.map (markNew line (.one x))) else .one x
+      | .vec es => if es.any (kindOf · |>.isSome) then .many (es.attach.map fun ⟨e, _⟩ => markNew line (.one x) e) else .one x
+      | .agg es => if es.any (kindOf · |>.isSome) then .many (es.attach.map fun ⟨e, _⟩ => markNew line (.one x) e) else .one x
       | _ => .one x
-  | .many xs, .vec es => .many ((xs.zip es).map fun (x, e) => markNew line x e)
-  | .many xs, .agg es => .many ((xs.zip es).map fun (x, e) => markNew line x e)
+  | .many xs, .vec es => .many ((xs.attach.zip es).map fun (⟨x, _⟩, e) => markNew line x e)
+  | .many xs, .agg es => .many ((xs.attach.zip es).map fun (⟨x, _⟩, e) => markNew line x e)
   | s, _ => s
+termination_by s v => (sizeOf s, sizeOf v)
 
 /-- The shadow of an operation's result whose value depends on all its operands, element-wise
 for vectors (the default; `TaintNIFull.View.res_sound` holds for it whenever the operation is a
@@ -213,7 +215,9 @@ lane for a vector condition. A poison-like condition is the result's (Python `c_
 def selectSh (c t f : Shd) (cv : Val) : Shd :=
   let pick (sc : Sh) (b : Bool) (st sf : Shd) : Shd :=
     match sc.bad with
-    | some _ => .one sc
+    | some bd =>
+      if !bd.kind.varies && !bd.taint then (Shd.one sc).join (if b then st else sf)
+      else .one sc
     | none => (if b then st else sf).join (.one { sc with bad := none })
   match c, cv with
   | .one sc, .int _ x => pick sc (x != 0) t f
@@ -253,7 +257,7 @@ def extractElementSh (line : Nat) (v i : Shd) (n : Nat) (iv : Val) : Shd :=
   let si := i.summary
   match iv with
   | .int _ k =>
-    if k.toNat < n then (v.get k.toNat).join (.one { si with bad := none })
+    if k.toNat < n then (v.get k.toNat).join (.one si)
     else .one { lvl := si.lvl, bad := some { kind := .undef, line, taint := si.lvl != .exact } }
   | _ => .one (si.join v.summary)
 
@@ -262,10 +266,13 @@ def insertElementSh (line : Nat) (v e i : Shd) (n : Nat) (iv : Val) : Shd :=
   match iv with
   | .int _ k =>
     if k.toNat < n then
+      -- non-exact index: any lane may or may not be overwritten
+      if !si.bitsExact then
+        .one ((v.join e).summary.join (if si.lvl == .exact then { si with lvl := .gen } else si))
       -- every lane clean: the shared exact shadow
-      if v.clean && e.clean && si.lvl == .exact then .exact else
+      else if v.clean && e.clean && si.bad.isNone then .exact else
       .many ((Array.range n).map fun j =>
-        if j == k.toNat then e.join (.one { si with bad := none }) else v.get j)
+        if j == k.toNat then e.join (.one si) else v.get j)
     else .many (Array.replicate n
       (.one { lvl := si.lvl, bad := some { kind := .undef, line, taint := si.lvl != .exact } }))
   | _ => .one (si.join (v.join e).summary)
@@ -334,7 +341,7 @@ def extractValueSh (agg : Shd) : List Nat → Shd
   | [] => agg
   | i :: is => extractValueSh (agg.get i) is
 
-partial def insertValueSh (agg elt : Shd) (n : Nat) : List Nat → Shd
+def insertValueSh (agg elt : Shd) (n : Nat) : List Nat → Shd
   | [] => elt
   | i :: is =>
     let xs := match agg with
@@ -352,23 +359,45 @@ def fApx : UInt8 := 4
 def fBad : UInt8 := 8
 def fStale : UInt8 := 16
 
+/-- Doubling copy loop for `fillBytes`. -/
+def fillBytesGo (n : Nat) (b : ByteArray) : ByteArray :=
+  if _h : 0 < b.size ∧ b.size < n then
+    let b' := b.copySlice 0 b b.size (min b.size (n - b.size))
+    fillBytesGo n b'
+  else b
+termination_by n - b.size
+decreasing_by
+  have hb : b.size < (b.copySlice 0 b b.size (min b.size (n - b.size))).size := by
+    simp only [ByteArray.copySlice, ByteArray.size, Array.size_append, Array.size_extract] at _h ⊢
+    omega
+  omega
+
 /-- `n` bytes `v`, by doubling copies. -/
-def fillBytes (v : UInt8) (n : Nat) : ByteArray := Id.run do
-  if n == 0 then return .empty
-  let mut b := ByteArray.mk #[v]
-  while b.size < n do
-    b := b.copySlice 0 b b.size (min b.size (n - b.size))
-  return b
+def fillBytes (v : UInt8) (n : Nat) : ByteArray :=
+  if n == 0 then .empty else fillBytesGo n (ByteArray.mk #[v])
 
 /-- The byte `i` of `st`, 0 past its end. -/
 @[inline] def byteAt (st : ByteArray) (i : Nat) : UInt8 := if h : i < st.size then st[i] else 0
 
+private theorem usize_succ_toNat {i stop : USize} (h : i < stop) : (i + 1).toNat = i.toNat + 1 := by
+  have h1 : i.toNat < stop.toNat := USize.lt_iff_toNat_lt.1 h
+  have h2 : stop.toNat < USize.size := USize.toNat_lt_size stop
+  have h3 : USize.size = 2 ^ System.Platform.numBits := rfl
+  rw [USize.toNat_add, USize.toNat_ofNat]
+  rw [Nat.mod_eq_of_lt (by omega : 1 < 2 ^ System.Platform.numBits)]
+  exact Nat.mod_eq_of_lt (by omega)
+
 /-- `scanBytes` within the array. -/
-partial def scanGo (st : @& ByteArray) (i stop : USize) (acc : UInt32) : UInt32 :=
+def scanGo (st : @& ByteArray) (i stop : USize) (acc : UInt32) : UInt32 :=
   if h : i < stop ∧ i.toNat < st.size then
     let x := (st.uget i h.2).toUInt32
     scanGo st (i + 1) stop ((acc ||| x) &&& ((0xFF : UInt32) ||| (x <<< 8)))
   else acc
+termination_by stop.toNat - i.toNat
+decreasing_by
+  have h1 := USize.lt_iff_toNat_lt.1 h.1
+  have h2 := usize_succ_toNat h.1
+  omega
 
 /-- The or (bits 0-7) and the and (bits 8-15) of the bytes `[i, stop)` (0 past the end), into
 `acc`. -/
@@ -379,15 +408,20 @@ def scanBytes (st : ByteArray) (i stop : Nat) (acc : UInt32) : UInt32 :=
   else acc
 
 /-- `setBytes` within the array. -/
-partial def setGo (st : ByteArray) (i stop : USize) (keep set : UInt8) : ByteArray :=
+def setGo (st : ByteArray) (i stop : USize) (keep set : UInt8) : ByteArray :=
   if h : i < stop ∧ i.toNat < st.size then
     setGo (st.uset i ((st.uget i h.2 &&& keep) ||| set) h.2) (i + 1) stop keep set
   else st
+termination_by stop.toNat - i.toNat
+decreasing_by
+  have h1 := USize.lt_iff_toNat_lt.1 h.1
+  have h2 := usize_succ_toNat h.1
+  omega
 
 /-- `setBytes` of `[i, stop)` (within the array) by blocks of 4096 bytes: a block whose bytes
 are all `x` becomes `(x &&& keep) ||| set` by one copy (`pat`: 4096 bytes `px`, `fill`: 4096
 bytes `(px &&& keep) ||| set`). -/
-partial def setBlocks (st : ByteArray) (i stop : Nat) (keep set : UInt8) (px : UInt8)
+def setBlocks (st : ByteArray) (i stop : Nat) (keep set : UInt8) (px : UInt8)
     (pat fill : ByteArray) : ByteArray :=
   if i + 4096 ≤ stop then
     let x := byteAt st i
@@ -397,6 +431,8 @@ partial def setBlocks (st : ByteArray) (i stop : Nat) (keep set : UInt8) (px : U
       else setGo st i.toUSize (i + 4096).toUSize keep set
     setBlocks st (i + 4096) stop keep set px pat fill
   else setGo st i.toUSize stop.toUSize keep set
+termination_by stop - i
+decreasing_by omega
 
 /-- Bytes `[i, stop)` (within the array) become `(b &&& keep) ||| set`. -/
 def setBytes (st : ByteArray) (i stop : Nat) (keep set : UInt8) : ByteArray :=

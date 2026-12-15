@@ -2599,6 +2599,20 @@ def Run.hzRec (r : Run) (l : Loc) (n : Nat) (write atomic taint : Bool) : Run :=
       let m := Shadow.setBytes m l.off (l.off + n) 0xFF bit
       { r with hz := { hz with masks := ms.insert key m } }
 
+/-- Record a plain access of a tracked device or threadgroup allocation for `PerfFacts`. -/
+@[inline] def Run.pfRec (r : Run) (s : FT) (l : Loc) (n : Nat) (write atomic trk : Bool) (line : Nat) : Run :=
+  match r.pf with
+  | some pf =>
+    if atomic || n == 0 || r.init || !trk || !(l.space == 1 || l.space == 3) then r else
+    -- (taken out of the run first, to be updated in place)
+    let r := { r with pf := none }
+    let ctx := s.g.t.ctx
+    let lin := ctx.tg.x + ctx.tgs.x * (ctx.tg.y + ctx.tgs.y * ctx.tg.z)
+    let w := ctx.simdWidth
+    { r with pf := some (pf.record lin (ctx.tidx / w) r.epoch line (ctx.tidx % w) write
+                           { space := l.space, alloc := l.alloc, off := l.off, n, taint := s.rtaint }) }
+  | none => r
+
 /-- `Machine.rec` of thread `j`'s access of `n` bytes at `l` (`s`: the thread; `m`: the memory
 after the access): the races it makes are reported (`Machine._race`); a plain load's value takes
 the shadow of its first DEFINITE race when it holds no poison-like value, and the race is
@@ -2612,18 +2626,7 @@ def Run.access (r : Run) (j : Nat) (s : FT) (l : Loc) (n : Nat) (write atomic : 
   let r := r.hzRec l n write atomic s.rtaint
   let trk := if atomic then r.rc.trkW.contains l.alloc || r.rc.trkR.contains l.alloc
     else if write then r.rc.trkW.contains l.alloc else r.rc.trkR.contains l.alloc
-  -- a plain access of a tracked device or threadgroup allocation, for `PerfFacts`
-  let r := match r.pf with
-    | some pf =>
-      if atomic || n == 0 || r.init || !trk || !(l.space == 1 || l.space == 3) then r else
-      -- (taken out of the run first, to be updated in place)
-      let r := { r with pf := none }
-      let ctx := s.g.t.ctx
-      let lin := ctx.tg.x + ctx.tgs.x * (ctx.tg.y + ctx.tgs.y * ctx.tg.z)
-      let w := ctx.simdWidth
-      { r with pf := some (pf.record lin (ctx.tidx / w) r.epoch line (ctx.tidx % w) write
-                             { space := l.space, alloc := l.alloc, off := l.off, n, taint := s.rtaint }) }
-    | none => r
+  let r := r.pfRec s l n write atomic trk line
   if !r.races || n == 0 || l.space > 3 || !trk || (l.space == 2 && r.viewHolders.contains l.alloc) then
     return (r, s)
   let ctx := s.g.t.ctx
@@ -2837,6 +2840,14 @@ def sharedAt (q : Ptr) : Val :=
 def privOf (ft : FT) (q : Ptr) : Bool :=
   ft.g.pm.base ≤ q.alloc && q.alloc < ft.g.pm.base + Concrete.privMax
 
+/-- Store a list of shared-memory byte slices for a tensor store (`tport.st`). -/
+@[inline] def tportStores (j line : Nat) (ft : FT) : List (Loc × ByteArray) → TS → Tensor.TM TS TS
+  | [], s => pure s
+  | (l, bs) :: rest, s => do
+    let (r, m) ← tlift (s.r.memStore s.mem l bs faultText)
+    let (r, ft') ← tlift (r.access j (s.fts.getD j ft) l bs.size true false line m)
+    tportStores j line ft rest { s with mem := m, r, fts := s.fts.insert j ft' }
+
 /-- The finder's memory for tensor operations: `load_slow` and `store_slow` with alignment 1.
 Thread memory through exact addresses (else the run falls back); shared memory as a
 `simdgroup_matrix` element's (`elemLoad`, `elemStore`), whose misaligned finding alignment 1
@@ -2897,11 +2908,7 @@ def tport : Tensor.Port TS where
       let (ms, acc, ss?) ← tlift (elemStore c ft sp (.const unset) ty v (.one sv) p line s.r.ms s.acc)
       if (acc.fs.extract k acc.fs.size).any (·.rule == "misaligned") then
         Tensor.fb s!"a misaligned tensor access at line {line}"
-      let mut s := { s with r := { s.r with ms }, acc }
-      for (l, bs) in ss?.getD [] do
-        let (r, m) ← tlift (s.r.memStore s.mem l bs faultText)
-        let (r, ft) ← tlift (r.access j (s.fts.getD j ft) l bs.size true false line m)
-        s := { s with mem := m, r, fts := s.fts.insert j ft }
+      let s ← tportStores j line ft (ss?.getD []) { s with r := { s.r with ms }, acc }
       set s
   edge j line what := do
     let s ← get
@@ -3053,25 +3060,28 @@ def tensorFire (st : GSt) (r : Run) : Except String (Option (GSt × Run)) := do
     if r.done then return some (st, r)
   return if any then some (st, r) else none
 
-/-- Thread `j` makes its request (`Group.act` with the rows and shadows of this module). -/
-def act (st : GSt) (r : Run) (j : Nat) : Except String (GSt × Run) := do
+/-- Resume thread `j` with state `s` after answering its shared request (`act`'s inner `run`). -/
+@[inline] def actRun (j : Nat) (s : FT) (st : GSt) (r : Run) : Except String (GSt × Run) := do
   -- the thread and the byte shadows are taken out of the state while the thread runs, so that
   -- the run updates them in place
-  let run (s : FT) (st : GSt) (r : Run) : Except String (GSt × Run) := do
-    let ms := r.ms
-    let r := { r with ms := {} }
-    let acc0 : Acc := { nan := r.nan, rt := r.rt, lvl := r.mwLvl, awr := r.awr, ovf := r.ovf, frees := r.frees, emu64 := r.emu64, oobw := r.oobw, tex := r.tex, dx := r.dx,
-                        lin := if r.init then 0 else st.tg + 1, epoch := r.epoch,
-                        tr := r.tr.map (·.segment) }
-    let res := fnext c { s with lazy := false } ms acc0
-    let acc := res.acc.stamp 0
-    let r := { r with ms := res.ms, nan := acc.nan, rt := r.rt || acc.rt, mwLvl := acc.lvl, awr := acc.awr, ovf := acc.ovf, frees := acc.frees, emu64 := acc.emu64, tex := acc.tex, dx := acc.dx, tr := acc.tr, mw := r.mw + res.acc.mw * (if res.acc.mw == 0 then 0 else
-      res.ms.fold (fun n _ (x : MemSh × AddrSpace) => if x.2 == 2 then n else n + x.1.size) 0) }
-    let r := if acc.syncTaint then
-        { r with rd := { r.rd with syncTaintTg := r.rd.syncTaintTg || acc.syncTaint,
-                                   syncTaintDev := r.rd.syncTaintDev || (r.rc.usesAtomics && acc.syncTaint) } }
-      else r
-    return ({ st with ths := st.ths.set! j res.y }, ← r.addAll acc.fs)
+  let ms := r.ms
+  let r := { r with ms := {} }
+  let acc0 : Acc := { nan := r.nan, rt := r.rt, lvl := r.mwLvl, awr := r.awr, ovf := r.ovf, frees := r.frees, emu64 := r.emu64, oobw := r.oobw, tex := r.tex, dx := r.dx,
+                      lin := if r.init then 0 else st.tg + 1, epoch := r.epoch,
+                      tr := r.tr.map (·.segment) }
+  let res := fnext c { s with lazy := false } ms acc0
+  let acc := res.acc.stamp 0
+  let r := { r with ms := res.ms, nan := acc.nan, rt := r.rt || acc.rt, mwLvl := acc.lvl, awr := acc.awr, ovf := acc.ovf, frees := acc.frees, emu64 := acc.emu64, tex := acc.tex, dx := acc.dx, tr := acc.tr, mw := r.mw + res.acc.mw * (if res.acc.mw == 0 then 0 else
+    res.ms.fold (fun n _ (x : MemSh × AddrSpace) => if x.2 == 2 then n else n + x.1.size) 0) }
+  let r := if acc.syncTaint then
+      { r with rd := { r.rd with syncTaintTg := r.rd.syncTaintTg || acc.syncTaint,
+                                 syncTaintDev := r.rd.syncTaintDev || (r.rc.usesAtomics && acc.syncTaint) } }
+    else r
+  return ({ st with ths := st.ths.set! j res.y }, ← r.addAll acc.fs)
+
+/-- Thread `j` makes its request (`Group.act` with the rows and shadows of this module). -/
+def act (st : GSt) (r : Run) (j : Nat) : Except String (GSt × Run) := do
+  let run := actRun c j
   let load (r : Run) (m : Mem) (l : Loc) (n : Nat) (why : String) : Except String (Run × ByteArray) :=
     r.memLoad m l n fun _ => why
   let store (r : Run) (m : Mem) (l : Loc) (bs : ByteArray) (why : String) : Except String (Run × Mem) :=
@@ -3266,55 +3276,70 @@ inductive TgEnd where
   (`Machine._nonterminating`): the launch stops. -/
   | budget (j : Nat) (p : Proof)
 
-/-- Run a threadgroup to its end (`Machine.run_tg`), or until it parks. -/
-partial def runTg (st : GSt) (r : Run) : Except String (GSt × Run × TgEnd) := do
+/-- Outcome of one move of `runTg`: continue with a new state and run, or stop. -/
+inductive TgStep where
+  | cont (st : GSt) (r : Run)
+  | stop (st : GSt) (r : Run) (e : TgEnd)
+
+/-- Handle a threadgroup state where no thread is free and no spinner woke (`runTgStep`'s idle branch). -/
+@[inline] def runTgIdle (st : GSt) (r : Run) : Except String TgStep := do
+  if st.ths.any (·.isColl) then
+    if let some (st, r) ← tensorFire c st r then
+      if r.done then return .stop st r .done
+      return .cont st r
+    let before := collMasks st
+    match fireColl c st with
+    | .ok st' => return .cont st' { r with rd := fired before st' r.rd }
+    | .error (.fault _ _ _ (.unsupported w), _) => throw w
+    | .error (e, _) => throw s!"collective: {repr e}"
+  else if st.ths.any (·.isSpin) then return .stop st r .parked
+  else if st.ths.all (·.isDone) then
+    -- the evaluator's byte states (`Th.uninit`) and the monitor's must agree on where
+    -- uninitialised bytes were read
+    for y in st.ths do
+      if let some l := y.state.g.uninit.find? (!y.state.seen.contains ·) then
+        throw s!"uninitialised read at line {l} the monitor did not see"
+    return .stop st (← (← r.flush).finalize) .done
+  else
+    let r ← barrierCheck st r
+    if r.done then return .stop st r .done
+    let r ← r.flush
+    -- the flags of the first waiting thread, and of all (`Machine.barrier_sync`)
+    let fl (y : Group.Yield FT Mem) : Nat := match y with
+      | .barrier _ _ f _ => f
+      | _ => 0
+    let waiting := (List.range st.ths.size).filter fun j => st.ths[j]!.isBar
+    let flags := (waiting.head?.map fun j => fl st.ths[j]!).getD 0
+    let all := waiting.foldl (fun a j => a &&& fl st.ths[j]!) flags
+    let rd := r.rd.barrier flags r.rc.usesAtomics waiting all r.rc.strict
+    match Group.fireBarrier lazyNext st with
+    | .ok st => return .cont st { r with epoch := r.epoch + 1, rd }
+    | .error (.fault _ _ _ (.unsupported w), _) => throw w
+    | .error (e, _) => throw s!"barrier: {repr e}"
+
+/-- One move of a threadgroup's run (`Machine.run_tg`). -/
+@[inline] def runTgStep (st : GSt) (r : Run) : Except String TgStep := do
   match Group.firstFrom st.ths st.cur with
   | some j =>
     if let .fault .budget _ s := st.ths[j]! then
-      if let some p := s.proof then return (st, r, .budget j p)
-      if s.g.stepCap.isSome && s.g.t.steps < c.cap then return (st, r, .stuck j)
+      if let some p := s.proof then return .stop st r (.budget j p)
+      if s.g.stepCap.isSome && s.g.t.steps < c.cap then return .stop st r (.stuck j)
     let (st, r) ← act c st r j
-    if r.done then return (st, r, .done)
-    runTg st r
+    if r.done then return .stop st r .done
+    return .cont st r
   | none =>
     -- spinners whose polled bytes changed run first (`Group.wake`)
     if let some ov := r.devOv then
       if st.ths.any fun | .spin l .. => !ov.tgIds.contains l.alloc | _ => false then
-        return (st, { r with devOv := some { ov with spun := true } }, .parked)
-    if let some st := Group.wake lazyNext Concrete.bytes st then runTg st r else
-    if st.ths.any (·.isColl) then
-      if let some (st, r) ← tensorFire c st r then
-        if r.done then return (st, r, .done)
-        return ← runTg st r
-      let before := collMasks st
-      match fireColl c st with
-      | .ok st' => runTg st' { r with rd := fired before st' r.rd }
-      | .error (.fault _ _ _ (.unsupported w), _) => throw w
-      | .error (e, _) => throw s!"collective: {repr e}"
-    else if st.ths.any (·.isSpin) then return (st, r, .parked)
-    else if st.ths.all (·.isDone) then
-      -- the evaluator's byte states (`Th.uninit`) and the monitor's must agree on where
-      -- uninitialised bytes were read
-      for y in st.ths do
-        if let some l := y.state.g.uninit.find? (!y.state.seen.contains ·) then
-          throw s!"uninitialised read at line {l} the monitor did not see"
-      return (st, ← (← r.flush).finalize, .done)
-    else
-      let r ← barrierCheck st r
-      if r.done then return (st, r, .done)
-      let r ← r.flush
-      -- the flags of the first waiting thread, and of all (`Machine.barrier_sync`)
-      let fl (y : Group.Yield FT Mem) : Nat := match y with
-        | .barrier _ _ f _ => f
-        | _ => 0
-      let waiting := (List.range st.ths.size).filter fun j => st.ths[j]!.isBar
-      let flags := (waiting.head?.map fun j => fl st.ths[j]!).getD 0
-      let all := waiting.foldl (fun a j => a &&& fl st.ths[j]!) flags
-      let rd := r.rd.barrier flags r.rc.usesAtomics waiting all r.rc.strict
-      match Group.fireBarrier lazyNext st with
-      | .ok st => runTg st { r with epoch := r.epoch + 1, rd }
-      | .error (.fault _ _ _ (.unsupported w), _) => throw w
-      | .error (e, _) => throw s!"barrier: {repr e}"
+        return .stop st { r with devOv := some { ov with spun := true } } .parked
+    if let some st := Group.wake lazyNext Concrete.bytes st then return .cont st r else
+    runTgIdle c st r
+
+/-- Run a threadgroup to its end (`Machine.run_tg`), or until it parks. -/
+partial def runTg (st : GSt) (r : Run) : Except String (GSt × Run × TgEnd) := do
+  match ← runTgStep c st r with
+  | .cont st r => runTg st r
+  | .stop st r e => return (st, r, e)
 
 end
 
