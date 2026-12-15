@@ -504,3 +504,10 @@ end AxiomAudit
   AIRLean.Check.AccessList.move_step
   AIRLean.Check.AccessList.loop_adds
   AIRLean.Check.AccessList.items_loop
+  AIRLean.Sem.EvalModel.evalSem_ok
+  AIRLean.Sem.EvalModel.regions_ok
+  AIRLean.Sem.EvalModel.rootsOKB_iff
+  AIRLean.Sem.EvalModel.eval_step_sim
+  AIRLean.Sem.EvalModel.eval_run_reach
+  AIRLean.Sem.EvalModel.eval_ni_bits
+  AIRLean.Sem.EvalModel.eval_ni_concrete

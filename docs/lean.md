@@ -290,6 +290,7 @@ sections give the definitions and the remaining theorems.
 | `Sem/MonitorSound.lean` | `mstep_o`, `mfast_o`, `mslow_o` | A monitored step's evaluator outcome is `Eval.step`'s with the unit hook: the fault a finding reports happened in the concrete evaluator for the run's inputs. |
 | `Sem/MonitorSound.lean` | `join_bitsExact`, `ni_bits`, `resSh_refines_bits`, `scalarSh_refines_bits`, `mulSh_bitsExact`, `fmaSh_bitsExact`, `freeze_refines_bits`, `finding_definite_bits`, `gepOob_join_uninit` | `TaintNIFull.ni` holds for the evaluator's scalar shadows with a view in which garbage (uninitialised, inactive-lane, stale, racing data, undef) differs between runs (`bitsView`); the scalar result rules refine that monitor, and every DEFINITE access, division, `sdiv` overflow and `unreachable` rests on deciding shadows whose bits are the same in every run. |
 | `Sem/MonitorSound.lean` | `join_tagAgree`, `approx_tagAgree`, `badUse_tag` | Joins keep a value poison-like in both runs, an approximate result promises nothing, and a DEFINITE use of a poison-like value uses one in both runs. |
+| `Sem/EvalModel.lean` | `evalSem_ok`, `regions_ok`, `rootsOKB_iff`, `eval_step_sim`, `eval_run_reach`, `eval_ni_bits`, `eval_ni_concrete` | Builds a total `TaintNIFull.Sem` instance (`evalSem`) directly from `Sem/Eval.lean` and `Sem/Concrete.lean` with proven byte encoding length, pointer provenance (`evalSem_ok`), exact divisor/overflow fault dependencies (`evalDeps`), CFG region closure (`regions_ok`), and decidable root-table checking (`rootsOKB_iff`); proves single-step and multi-step simulation of the single-function, private-memory evaluator fragment (`eval_step_sim`, `eval_run_reach`) and end-to-end `bitsMon` concrete noninterference (`eval_ni_bits`, `eval_ni_concrete`). |
 | `Sem/FinderSound.lean` | `accessFnd_definite`, `nullFnd_definite`, `misFnd_definite`, `conv_definite`, `rawAcc_suspect`, `texFnd_oob_suspect` | The findings the stage B finder makes outside the monitor (shared, null, misaligned and texture accesses, unmapped raw addresses, the monitor's findings converted) are DEFINITE only on the monitor's basis (a racing read's use: on an untainted path, the race being the replay's), and never for an unmapped raw address or a texture out of range; an access through null faults in the replay's memory. |
 | `Sem/FinderSound.lean` | `add1_defOK`, `add_defOK`, `addAll_defOK`, `sharedAcc_eq_some`, `sharedAcc_replay`, `act_fault`, `act_stop` | The run's table of findings never makes a finding DEFINITE that no rule made DEFINITE; a shared-memory access the finder refuses is out of bounds in the replay's memory (`Mem.access`) and one it accepts does not fault there, when the two tables have the same sizes; a fault the finder does not answer ends the run with an error, an interpreter stop as stopped. |
 | `Sem/FinderSoundSh.lean` | `taintOne_not_bitsExact`, `ptrSh_not_bitsExact`, `racySh_not_bitsExact`, `raise_not_bitsExact`, `schedDep_rmw`, `partShadow_bitsExact`, `partVal_agree`, `partVal_trunc`, `partVal_and`, `partVal_lshr`, `partOp_trunc`, `partOp_and`, `partOp_lshr`, `untie_lane`, `untie_spec` | The finder's own shadow rules never give exact bits from an inexact input; a narrowed read of partly initialised bytes is exact only when the bits it keeps are, and the narrowing is `Sem.Int`'s `trunc`, `and` and `lshr`; stage D's `untie` makes an `fmin`/`fmax` exact only when the operand order and tie rule cannot change it. |
@@ -526,8 +527,10 @@ A finding that depends on one of these items is SUSPECT for now ("SUSPECT by des
 table).
 
 - **Soundness of the finder and the monitor beyond the scalar rules:** the instruction classes
-  "Soundness of the monitor's DEFINITE" and "Soundness of the finder" list as not proved; no
-  `TaintNIFull.Sem` instance is built from `Eval`. The finder's run loop, race detector and
+  "Soundness of the monitor's DEFINITE" and "Soundness of the finder" list as not proved (calls,
+  allocas, shared memory, vector shadows, and the executable root/may-write tables; `Sem/EvalModel.lean`
+  now builds a `TaintNIFull.Sem` instance from `Eval` + `Concrete.ops` and proves single-function
+  simulation and `bitsMon` noninterference). The finder's run loop, race detector and
   access sets are tested against the reference interpreter only.
 - **Results of searches no decider checks:** the races of the inter-dispatch all-threadgroup
   runs (`hazard-sem`); the exact address of a `non-resident` access; the stage B report of a
@@ -1465,12 +1468,25 @@ an approximate result promises nothing (`approx_tagAgree`), and a DEFINITE use (
 address, divisor, branch over device writes, store to device memory) uses a poison-like value in
 both runs (`badUse_tag`).
 
-**Assumptions.** The model's semantics (`TaintNIFull.Sem`) is the evaluator's: its operations
-are functions of their operands except the ones the evaluator marks approximate, poison-like
-values propagate to the first one's kind, and the shadows of run 1 are faithful (a clean exact
-shadow is not a poison-like value). No `Sem` instance is built from `Eval`; the link is the
-differential tests (`tests/test_lean_monitor.py`, `tests/test_leanstageb.py`, `python
-tests/leandiff.py compare`).
+**Evaluator model (`Sem/EvalModel.lean`).** `evalSem` builds a total `TaintNIFull.Sem` instance
+directly from `Eval` and `Concrete.ops` (encoding each byte with its `(data, state)` pair so
+typed loads and stores round-trip losslessly, leaving approximate operations, `freeze` of
+poison/undef, and non-provenance undef reads to the oracle, and keeping exact provenance on
+non-approximate `gep`, pointer casts, and `select`). `evalSem_ok` proves `TaintNIFull.SemOK`,
+`evalDeps` proves `MonitorSound.Deps` (division by zero depends only on operand 1, `sdiv` overflow
+on operands 0 and 1), `regions_ok` discharges `TaintNIFull.RegionsOK` via `IR.CFG.regions` and
+`IR.CFG.closedB_iff`, and `rootsOKB_iff` verifies a decidable root-table checker for
+`TaintNIFull.RootsOK`. On the single-function, private-memory, no-call/no-alloca/no-sync fragment
+(`ProgSim`, `yieldShared = false`), `eval_step_sim` and `eval_run_reach` prove that concrete
+`Eval.run (Concrete.ops L ftz)` runs simulate `TaintNIFull` under `evalSem` and `evalOrc`, and
+`eval_ni_bits` / `eval_ni_concrete` instantiate `MonitorSound.ni_bits` end-to-end: any DEFINITE
+fault reached by `bitsMon` implies every terminating run from an exact-agreeing state (under any
+oracle) reaches that fault or faults earlier.
+
+**Assumptions.** Outside that single-function concrete fragment (calls, allocas, shared memory,
+vector shadows, and the executable monitor's own root/may-write tables), the link between the
+executable monitor and the abstract `TaintNIFull.Sem` model remains tested by the differential
+tests (`tests/test_lean_monitor.py`, `tests/test_leanstageb.py`, `python tests/leandiff.py compare`).
 
 **Not proved, per instruction class** (tested by those differential tests):
 1. Vector and aggregate shadows: `opSh`, `selectSh` (scalar `select` too: it is built on

@@ -145,6 +145,7 @@ import AIRLean.Coverage.Run
 import AIRLean.Coverage.Support
 import AIRLean.Sem.Monitor
 import AIRLean.Sem.MonitorSound
+import AIRLean.Sem.EvalModel
 import AIRLean.Sem.FinderSound
 import AIRLean.Sem.FinderSoundSh
 import AIRLean.Sem.FinderUnbound
