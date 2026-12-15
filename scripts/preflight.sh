@@ -18,13 +18,14 @@ LOGS="$(mktemp -d)"
 trap 'rm -rf "$LOGS"' EXIT
 failed=0
 
-# run NAME CMD...: run a check, print its log tail on failure.
+# run NAME CMD...: run a check, print its failure lines and log tail on failure.
 run() {
   local name="$1"; shift
   if "$@" >"$LOGS/$name.log" 2>&1; then
     return 0
   fi
-  tail -n 40 "$LOGS/$name.log"
+  grep -E '^(FAILED|ERROR) ' "$LOGS/$name.log" || true
+  tail -n 60 "$LOGS/$name.log"
   return 1
 }
 pass() { echo "preflight: PASS $*"; }

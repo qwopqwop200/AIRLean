@@ -79,6 +79,15 @@ def _repo_out() -> Path:
     return OUT
 
 
+def _toolchain_root(exe: Path) -> Path:
+    """Walk up to the enclosing `*.xctoolchain` directory (handles both `.../usr/bin/metal` and
+    `.../usr/metal/current/bin/metal`), falling back to `exe.parents[2]`."""
+    for p in exe.parents:
+        if p.suffix == ".xctoolchain":
+            return p
+    return exe.parents[2]
+
+
 def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float = 600,
          reads: Sequence[Path] = (), writes: Sequence[Path] = ()):
     """Run `xcrun tool args`. With --untrusted (airlean.sandbox) the tool runs in a sandbox that
@@ -89,7 +98,7 @@ def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float =
     run = dict(capture_output=True, text=True, timeout=timeout)
     if sandbox.untrusted():
         exe, sdk = _resolved(tool)
-        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(exe.parents[2], [sdk, *reads], writes),
+        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(_toolchain_root(exe), [sdk, *reads], writes),
                str(exe), *map(str, args)]
         home = str(writes[0]) if writes else "/"     # the tools crash on a cwd they cannot stat
         run.update(env={"SDKROOT": str(sdk), "TMPDIR": home, "PATH": "/usr/bin:/bin"}, cwd=home,
