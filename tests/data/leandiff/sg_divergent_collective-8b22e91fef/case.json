@@ -1,0 +1,147 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_sync.py::test_divergent_collective_does_not_order_the_other_arm",
+ "air": "kernel.ll",
+ "kernel": "sg_divergent_collective",
+ "dispatch": "threadgroups",
+ "grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  32,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'buf'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 256,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(2) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 256,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 256,
+   "writable": true
+  },
+  {
+   "index": 2,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": false,
+   "offset": 0,
+   "length": 256,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 304,
+  "steps_per_threadgroup": [
+   304
+  ],
+  "findings": [
+   {
+    "kind": "race",
+    "tier": "suspect",
+    "line": 624,
+    "thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "other_thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      16,
+      0,
+      0
+     ]
+    ],
+    "fact": {
+     "rule": "race-threadgroup"
+    }
+   }
+  ],
+  "memory": {
+   "0": "out0.bin"
+  },
+  "trace": "trace.json"
+ }
+}

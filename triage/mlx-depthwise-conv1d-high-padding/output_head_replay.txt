@@ -1,0 +1,4 @@
+shipped 0.32.5   depthwise_conv_1d_float32: status=ok exact_inputs=True batch0 ch0 = [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 102.0, 201.0] (expected [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.0, 1.0])
+shipped 0.32.5   shader validation: status=validation ['GPU shader validation: invalid load at device/constant offset 256']
+main 14e9a565    depthwise_conv_1d_float32: status=ok exact_inputs=True batch0 ch0 = [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.0, 1.0] (expected [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.0, 1.0])
+main 14e9a565    shader validation: status=ok []

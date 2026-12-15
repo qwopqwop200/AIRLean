@@ -1,0 +1,313 @@
+{
+ "case": "B-mlx4772",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "layer_normfloat16",
+     "line": 120
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "rbitsc",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#2",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ss_Subtractfloat32",
+   "kernel": "ss_Subtractfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "s_copyfloat16float16",
+   "kernel": "s_copyfloat16float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyfloat32float16",
+   "kernel": "v_copyfloat32float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "layer_normfloat16",
+   "kernel": "layer_normfloat16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "layer_normfloat16",
+     "line": 120
+    }
+   ]
+  },
+  {
+   "launch": "rbitsc#3",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#4",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32#2",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32#2",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32#2",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32#2",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32#2",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32#2",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "s_copyfloat16float16#2",
+   "kernel": "s_copyfloat16float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyfloat32float16#2",
+   "kernel": "v_copyfloat32float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "layer_normfloat16#2",
+   "kernel": "layer_normfloat16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "layer_normfloat16",
+     "line": 120
+    }
+   ]
+  },
+  {
+   "launch": "rbitsc#5",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32#3",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32#3",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32#3",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32#3",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32#3",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32#3",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "s_copyfloat16float16#3",
+   "kernel": "s_copyfloat16float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "s_copyfloat16float16#4",
+   "kernel": "s_copyfloat16float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyfloat32float16#3",
+   "kernel": "v_copyfloat32float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "layer_normfloat16#3",
+   "kernel": "layer_normfloat16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "layer_normfloat16",
+     "line": 120
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,9 @@
+torch 2.17.0.dev20261209
+first EOS position, dynamic=False: compiled MPS [7, 100, 1500, 0], eager MPS [7, 100, 1500, 0], CPU [7, 100, 1500, 0]
+first EOS position, dynamic=True: compiled MPS [1030, 100, 1500, 0], eager MPS [7, 100, 1500, 0], CPU [7, 100, 1500, 0]
+plain torch.compile, length 3000: compiled MPS [7], CPU [7]
+plain torch.compile, length 3100: compiled MPS [1030], CPU [7]
+argmax of a row with maxima at 5 and 1024 (dynamic=True): compiled MPS [1024, 1024, 1024], CPU [5, 5, 5]
+argmin of a row with maxima at 5 and 1024 (dynamic=True): compiled MPS [1024, 1024, 1024], CPU [5, 5, 5]
+max(dim).indices of a row with maxima at 5 and 1024 (dynamic=True): compiled MPS [1024, 1024, 1024], CPU [5, 5, 5]
+BUG REPRODUCED

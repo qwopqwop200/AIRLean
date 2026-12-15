@@ -1,0 +1,115 @@
+{
+ "case": "B-torch207900",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 280
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 289
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 292
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 299
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 325
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "ndArrayRandom",
+   "kernel": "ndArrayRandom",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ndArrayRandom#2",
+   "kernel": "ndArrayRandom",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ndArrayIdentity",
+   "kernel": "ndArrayIdentity",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ndArrayRandom#3",
+   "kernel": "ndArrayRandom",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "large_m_int8pack_mm_float",
+   "kernel": "large_m_int8pack_mm_float",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 280
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 289
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 292
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 299
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 325
+    }
+   ]
+  }
+ ]
+}

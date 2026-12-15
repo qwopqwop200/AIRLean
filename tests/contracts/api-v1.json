@@ -1,0 +1,377 @@
+{
+ "python": {
+  "airlean.Analysis": {
+   "bases": [],
+   "members": ["air", "bugs", "by_tier", "certificates", "coverage", "dismissed", "findings", "kernels", "not_analysed", "skipped", "stats", "status"],
+   "params": [
+    ["findings", "positional_or_keyword", "..."],
+    ["stats", "positional_or_keyword", "..."],
+    ["not_analysed", "positional_or_keyword", "..."],
+    ["dismissed", "positional_or_keyword", "..."],
+    ["status", "positional_or_keyword", "..."],
+    ["coverage", "positional_or_keyword", "..."],
+    ["certificates", "positional_or_keyword", "..."],
+    ["air", "positional_or_keyword", "..."],
+    ["kernels", "positional_or_keyword", "..."],
+    ["skipped", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.Analysis.bugs": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Analysis.by_tier": {
+   "params": [
+    ["self", "positional_or_keyword", null],
+    ["tier", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.BufferBinding": {
+   "bases": [],
+   "members": ["alloc_length", "buffer_id", "data", "data_before", "data_valid", "exact", "extent", "extent_src", "extra", "gpu_address", "index", "length", "logical_length", "offset"],
+   "params": [
+    ["index", "positional_or_keyword", null],
+    ["length", "positional_or_keyword", null],
+    ["offset", "positional_or_keyword", "..."],
+    ["buffer_id", "positional_or_keyword", "..."],
+    ["alloc_length", "positional_or_keyword", "None"],
+    ["data", "positional_or_keyword", "None"],
+    ["data_valid", "positional_or_keyword", "False"],
+    ["logical_length", "positional_or_keyword", "None"],
+    ["gpu_address", "positional_or_keyword", "None"],
+    ["data_before", "positional_or_keyword", "None"],
+    ["extent", "positional_or_keyword", "None"],
+    ["extent_src", "positional_or_keyword", "None"],
+    ["extra", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.BufferBinding.exact": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.CONFIRMED": {
+   "value": "confirmed"
+  },
+  "airlean.Capture": {
+   "bases": [],
+   "members": ["analysis", "findings", "recording"],
+   "params": [
+    ["recording", "positional_or_keyword", null],
+    ["analysis", "positional_or_keyword", "None"]
+   ]
+  },
+  "airlean.DEFINITE": {
+   "value": "definite"
+  },
+  "airlean.Dispatch": {
+   "bases": [],
+   "members": ["buffer", "buffers", "bytes_args", "bytes_at", "command_buffer", "compile_options", "dispatch_kind", "epoch", "extra", "from_json", "function_constants", "grid", "kernel", "key", "library_kind", "library_path", "origin", "pid", "pointer_fixups", "pointer_targets", "resources", "seq", "source", "threadgroup_memory", "threadgroups_per_grid", "threads_per_grid", "threads_per_threadgroup", "to_json"],
+   "params": [
+    ["kernel", "positional_or_keyword", null],
+    ["library_kind", "positional_or_keyword", "..."],
+    ["library_path", "positional_or_keyword", "None"],
+    ["source", "positional_or_keyword", "None"],
+    ["compile_options", "positional_or_keyword", "..."],
+    ["function_constants", "positional_or_keyword", "..."],
+    ["dispatch_kind", "positional_or_keyword", "..."],
+    ["grid", "positional_or_keyword", "..."],
+    ["threads_per_threadgroup", "positional_or_keyword", "..."],
+    ["threadgroup_memory", "positional_or_keyword", "..."],
+    ["buffers", "positional_or_keyword", "..."],
+    ["bytes_args", "positional_or_keyword", "..."],
+    ["origin", "positional_or_keyword", "..."],
+    ["seq", "positional_or_keyword", "..."],
+    ["command_buffer", "positional_or_keyword", "..."],
+    ["pid", "positional_or_keyword", "..."],
+    ["epoch", "positional_or_keyword", "..."],
+    ["resources", "positional_or_keyword", "..."],
+    ["pointer_fixups", "positional_or_keyword", "..."],
+    ["extra", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.Dispatch.buffer": {
+   "params": [
+    ["self", "positional_or_keyword", null],
+    ["index", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.bytes_at": {
+   "params": [
+    ["self", "positional_or_keyword", null],
+    ["index", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.from_json": {
+   "params": [
+    ["s", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.key": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.pointer_targets": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.threadgroups_per_grid": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.threads_per_grid": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Dispatch.to_json": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Finding": {
+   "bases": [],
+   "members": ["address", "details", "dispatch_origin", "kernel", "key", "kind", "line", "message", "other_thread", "src", "thread", "tier", "to_dict", "witness"],
+   "params": [
+    ["kind", "positional_or_keyword", null],
+    ["tier", "positional_or_keyword", null],
+    ["kernel", "positional_or_keyword", null],
+    ["message", "positional_or_keyword", null],
+    ["line", "positional_or_keyword", "..."],
+    ["src", "positional_or_keyword", "..."],
+    ["thread", "positional_or_keyword", "None"],
+    ["other_thread", "positional_or_keyword", "None"],
+    ["address", "positional_or_keyword", "None"],
+    ["dispatch_origin", "positional_or_keyword", "..."],
+    ["details", "positional_or_keyword", "..."],
+    ["witness", "positional_or_keyword", "None"]
+   ]
+  },
+  "airlean.Finding.key": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.Finding.to_dict": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.KINDS": {
+   "members": ["api-concurrent-use", "atomic64-emulation", "barrier-divergence", "dispatch-race", "div-by-zero", "float-cas-compare", "gpu-error", "gpu-interp-mismatch", "gpu-validation", "host-race", "inactive-lane-read", "int-overflow", "launch-limit", "lint-lead", "misaligned", "nan-introduced", "nonterminating", "numeric", "occupancy-hang", "oob-annotated", "oob-read", "oob-tensor", "oob-write", "output-not-written", "race", "stack-overflow", "undef-use", "uninit-read", "unresolved-pointer", "unsupported", "use-after-free"]
+  },
+  "airlean.NotRecordedError": {
+   "bases": ["RuntimeError", "Exception", "BaseException"],
+   "members": []
+  },
+  "airlean.Options": {
+   "bases": [],
+   "members": ["after_mark", "allow_gpu", "before_mark", "cache", "canaries", "diffexec", "diffexec_max", "diffexec_time_limit", "gpu", "gpu_workers", "hazard", "kernels", "log", "max_per_kernel", "only", "preview", "progress", "repeats", "sem", "sem_time_limit", "skip_kernels", "symb", "threadgroups", "triage", "unchanged", "witness", "workers"],
+   "params": [
+    ["gpu", "positional_or_keyword", "True"],
+    ["sem", "positional_or_keyword", "True"],
+    ["hazard", "positional_or_keyword", "True"],
+    ["symb", "positional_or_keyword", "False"],
+    ["triage", "positional_or_keyword", "False"],
+    ["diffexec", "positional_or_keyword", "False"],
+    ["diffexec_max", "positional_or_keyword", "..."],
+    ["diffexec_time_limit", "positional_or_keyword", "..."],
+    ["repeats", "positional_or_keyword", "..."],
+    ["workers", "positional_or_keyword", "..."],
+    ["gpu_workers", "positional_or_keyword", "None"],
+    ["sem_time_limit", "positional_or_keyword", "..."],
+    ["threadgroups", "positional_or_keyword", "None"],
+    ["max_per_kernel", "positional_or_keyword", "..."],
+    ["canaries", "positional_or_keyword", "False"],
+    ["kernels", "positional_or_keyword", "..."],
+    ["skip_kernels", "positional_or_keyword", "..."],
+    ["after_mark", "positional_or_keyword", "None"],
+    ["before_mark", "positional_or_keyword", "None"],
+    ["only", "positional_or_keyword", "None"],
+    ["preview", "positional_or_keyword", "False"],
+    ["witness", "positional_or_keyword", "False"],
+    ["allow_gpu", "positional_or_keyword", "False"],
+    ["cache", "positional_or_keyword", "False"],
+    ["unchanged", "positional_or_keyword", "..."],
+    ["progress", "positional_or_keyword", "None"],
+    ["log", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.SUSPECT": {
+   "value": "suspect"
+  },
+  "airlean.analyze.Coverage": {
+   "bases": [],
+   "members": ["fraction", "from_cache", "full", "generated", "gpu_validation", "inter_dispatch", "launches", "not_analysed", "recorder", "recorder_counts", "recording", "represented", "sampled", "time_limited", "to_dict"],
+   "params": [
+    ["launches", "positional_or_keyword", "..."],
+    ["full", "positional_or_keyword", "..."],
+    ["sampled", "positional_or_keyword", "..."],
+    ["time_limited", "positional_or_keyword", "..."],
+    ["generated", "positional_or_keyword", "..."],
+    ["represented", "positional_or_keyword", "..."],
+    ["from_cache", "positional_or_keyword", "..."],
+    ["not_analysed", "positional_or_keyword", "..."],
+    ["inter_dispatch", "positional_or_keyword", "..."],
+    ["gpu_validation", "positional_or_keyword", "..."],
+    ["recording", "positional_or_keyword", "..."],
+    ["recorder", "positional_or_keyword", "..."],
+    ["recorder_counts", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.analyze.Coverage.fraction": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.analyze.Coverage.to_dict": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.capture": {
+   "params": [
+    ["options", "positional_or_keyword", "None"],
+    ["keep", "positional_or_keyword", "False"]
+   ]
+  },
+  "airlean.check": {
+   "params": [
+    ["fn", "positional_or_keyword", null],
+    ["args", "var_positional", null],
+    ["options", "keyword_only", "None"],
+    ["keep", "keyword_only", "False"],
+    ["kwargs", "var_keyword", null]
+   ]
+  },
+  "airlean.client.extent": {
+   "params": [
+    ["buffer", "positional_or_keyword", null],
+    ["offset", "positional_or_keyword", null],
+    ["nbytes", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.client.mark": {
+   "params": [
+    ["label", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.client.paused": {
+   "params": []
+  },
+  "airlean.client.region": {
+   "params": [
+    ["label", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.client.rotate": {
+   "params": [
+    ["path", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.client.running": {
+   "params": []
+  },
+  "airlean.client.seq": {
+   "params": []
+  },
+  "airlean.errors.FINDINGS": {
+   "value": 1
+  },
+  "airlean.errors.OK": {
+   "value": 0
+  },
+  "airlean.errors.RunStatus": {
+   "bases": [],
+   "members": ["notes", "tool_failures", "untrusted"],
+   "params": [
+    ["tool_failures", "positional_or_keyword", "..."],
+    ["untrusted", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.errors.RunStatus.notes": {
+   "params": [
+    ["self", "positional_or_keyword", null]
+   ]
+  },
+  "airlean.errors.TOOL": {
+   "value": 4
+  },
+  "airlean.errors.UNTRUSTED": {
+   "value": 3
+  },
+  "airlean.errors.USAGE": {
+   "value": 2
+  },
+  "airlean.errors.exit_code": {
+   "params": [
+    ["findings", "positional_or_keyword", null],
+    ["status", "positional_or_keyword", "None"],
+    ["fail_on", "positional_or_keyword", "..."]
+   ]
+  },
+  "airlean.load_jsonl": {
+   "params": [
+    ["path", "positional_or_keyword", null],
+    ["notes", "positional_or_keyword", "None"]
+   ]
+  },
+  "airlean.record.recorder.record": {
+   "params": [
+    ["cmd", "positional_or_keyword", null],
+    ["out_path", "positional_or_keyword", null],
+    ["snapshot", "keyword_only", "True"],
+    ["env", "keyword_only", "None"],
+    ["after", "keyword_only", "False"],
+    ["snapshot_max", "keyword_only", "None"],
+    ["trace", "keyword_only", "False"],
+    ["timeout", "keyword_only", "None"],
+    ["python", "keyword_only", "None"],
+    ["cwd", "keyword_only", "None"],
+    ["check", "keyword_only", "True"],
+    ["dedupe_n", "keyword_only", "None"],
+    ["extents", "keyword_only", "True"],
+    ["events", "keyword_only", "True"],
+    ["max_bytes", "keyword_only", "..."],
+    ["tee", "keyword_only", "False"],
+    ["partial", "keyword_only", "False"],
+    ["api_validation", "keyword_only", "False"]
+   ]
+  },
+  "airlean.run_pipeline": {
+   "params": [
+    ["ds", "positional_or_keyword", null],
+    ["rec", "positional_or_keyword", "None"],
+    ["opts", "positional_or_keyword", "None"]
+   ]
+  }
+ },
+ "c": ["void mtlrec_mark(const char *label)", "long mtlrec_seq(void)", "void mtlrec_pause(void)", "void mtlrec_resume(void)", "void mtlrec_extent_range(unsigned long long buf, unsigned long long offset, unsigned long long nbytes)", "void mtlrec_extent_range_end(unsigned long long buf, unsigned long long offset)", "int mtlrec_rotate(const char *path)"],
+ "cli": {
+  "airlean": ["--debug", "--help", "--version", "-h"],
+  "airlean record": ["--allow-empty", "--code", "--debug", "--help", "--no-snapshot", "--quiet", "--timeout", "-c", "-h", "-q"],
+  "airlean analyze": ["--after-mark", "--all", "--allow-empty", "--allow-gpu", "--apple-air", "--before-mark", "--changed-since", "--debug", "--diffexec", "--diffexec-max", "--diffexec-time-limit", "--fail-on", "--format", "--help", "--json", "--kernel", "--max-per-kernel", "--new-since", "--no-cache", "--no-gpu", "--no-hazard", "--no-sem", "--preview", "--quick", "--repeats", "--report", "--require-coverage", "--sem-time-limit", "--skip-kernel", "--suppress", "--symbolic", "--threadgroups", "--triage", "--untrusted", "--witness", "--workers", "-h"],
+  "airlean verify": ["--debug", "--help", "--no-gpu", "--recording", "-h"],
+  "airlean check": ["--after-mark", "--all", "--allow-empty", "--apple-air", "--before-mark", "--changed-since", "--code", "--debug", "--diffexec", "--diffexec-max", "--diffexec-time-limit", "--fail-on", "--format", "--help", "--json", "--keep", "--kernel", "--max-per-kernel", "--new-since", "--no-cache", "--no-gpu", "--no-hazard", "--no-sem", "--out", "--preview", "--quick", "--quiet", "--repeats", "--report", "--require-coverage", "--sem-time-limit", "--skip-kernel", "--suppress", "--symbolic", "--threadgroups", "--timeout", "--triage", "--witness", "--workers", "-c", "-h", "-q"],
+  "airlean kernel": ["--all", "--allow-empty", "--buf", "--debug", "--fail-on", "--format", "--grid", "--help", "--json", "--kernel", "--max-per-kernel", "--no-gpu", "--no-sem", "--preview", "--quick", "--repeats", "--report", "--require-coverage", "--sem-time-limit", "--suppress", "--threadgroup", "--threadgroups", "--witness", "--workers", "-h"],
+  "airlean export": ["--air", "--debug", "--help", "--no-minimise", "--out", "--pid", "--seq", "-h"],
+  "airlean setup": ["--debug", "--force", "--help", "--jobs", "--lean", "--mlx-air", "--python", "--rebuild", "-h"],
+  "airlean doctor": ["--debug", "--help", "--probes", "-h"],
+  "airlean env": ["--debug", "--help", "--out", "-h"],
+  "airlean demo": ["--debug", "--help", "-h"],
+  "airlean selftest": ["--debug", "--full", "--help", "--share", "-h"],
+  "airlean clean": ["--cache", "--debug", "--help", "--older-than", "--recordings", "--results", "--yes", "-h"],
+  "airlean rec": ["--debug", "--help", "-h"],
+  "airlean rec info": ["--debug", "--help", "-h"],
+  "airlean rec validate": ["--debug", "--help", "-h"],
+  "airlean report": ["--debug", "--format", "--help", "-h"],
+  "airlean nan-origin": ["--code", "--debug", "--help", "--instr", "--keep", "--quiet", "--timeout", "-c", "-h", "-q"],
+  "airlean explain": ["--debug", "--finding", "--help", "--last", "--pid", "--seq", "-h"],
+  "airlean perf": ["--debug", "--help", "--no-gpu", "-h"],
+  "airlean prove": ["--cert", "--check-cert", "--debug", "--gpu", "--help", "--json", "--samples", "--seed", "--timeout", "-h"]
+ }
+}

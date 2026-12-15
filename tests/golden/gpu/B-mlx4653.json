@@ -1,0 +1,266 @@
+{
+ "case": "B-mlx4653",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": true,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "confirmed",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 0
+    },
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 567
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 614
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "rbitsc",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#2",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#3",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#4",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vn_copyuint32float32",
+   "kernel": "vn_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ss_Subtractfloat32",
+   "kernel": "ss_Subtractfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vsn_Dividefloat32",
+   "kernel": "vsn_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vsn_Minimumfloat32",
+   "kernel": "vsn_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "svn_Multiplyfloat32",
+   "kernel": "svn_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vsn_Addfloat32",
+   "kernel": "vsn_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vn_ErfInvfloat32float32",
+   "kernel": "vn_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+   "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": true,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 567
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 614
+    }
+   ]
+  },
+  {
+   "launch": "rbitsc#5",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32#2",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32#2",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32#2",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32#2",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32#2",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32#2",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s#2",
+   "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": true,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 567
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 614
+    }
+   ]
+  }
+ ]
+}

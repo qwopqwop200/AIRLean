@@ -1,0 +1,30 @@
+{
+ "case": "C-largestride-64bit",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  },
+  {
+   "launch": "matmul_gemv_t",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "qmm_t_affine_m1",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "gather_qmm_sorted",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "sdpa_full_mask_q",
+   "tier": "pass",
+   "known": null
+  }
+ ]
+}

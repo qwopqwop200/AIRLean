@@ -1,0 +1,25 @@
+{
+ "case": "B-mlx4772/fixture",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false
+  },
+  {
+   "launch": "buggy",
+   "kernel": "layer_normfloat16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "layer_normfloat16",
+     "line": 120
+    }
+   ]
+  }
+ ]
+}

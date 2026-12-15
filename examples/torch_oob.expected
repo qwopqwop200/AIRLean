@@ -1,0 +1,2 @@
+[CONFIRMED] oob-read in diff [runtime-compiled source]: GPU shader validation: invalid load at device/constant offset 16384
+[DEFINITE] oob-read in diff [runtime-compiled source] ... read of 4 bytes at offset 16384 of buffer(1) 'inp', size 16384

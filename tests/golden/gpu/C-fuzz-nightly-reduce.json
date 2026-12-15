@@ -1,0 +1,10 @@
+{
+ "case": "C-fuzz-nightly-reduce",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  }
+ ]
+}

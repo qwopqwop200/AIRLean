@@ -1,0 +1,8 @@
+mlx 0.32.5
+A: NaN output columns: GPU on views [95], CPU [], GPU on copies []
+B: qmm_t_f32_K48: 1 invalid load(s); first: offset 192 in an MTLBuffer of length 192 in nvfp4_qmm_t_float_gs_16_b_4_hgs_0_alN_1_batch_0_bm_32_bn_32
+B: qmm_n_f16_N16: 1 invalid load(s); first: offset 64 in an MTLBuffer of length 64 in nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32
+B: control_K64_N64: no shader-validation error
+observed: A (NaN from the over-read scale): True; B (invalid loads): ['qmm_t_f32_K48', 'qmm_n_f16_N16'], control clean = True
+expected: finite GPU output equal to the CPU stream, no shader-validation error
+REPRODUCED

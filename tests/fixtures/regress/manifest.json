@@ -1,0 +1,144 @@
+[
+ {
+  "id": "mlx4772_layer_norm",
+  "upstream": "ml-explore/mlx#4772",
+  "lib": "mlx",
+  "kernel": "layer_normfloat16",
+  "expect": [
+   "oob-write"
+  ],
+  "slow": false,
+  "note": "layer_norm fill loop writes past a thread-local array",
+  "dispatch": "mlx4772_layer_norm.dispatch.jsonl.gz",
+  "stripped_buffers": [],
+  "buggy_ll": "mlx4772_layer_norm.buggy.ll.gz",
+  "fixed_ll": "mlx4772_layer_norm.fixed.ll.gz"
+ },
+ {
+  "id": "mlx4740_fft",
+  "upstream": "ml-explore/mlx#4740",
+  "lib": "mlx",
+  "kernel": "rader_fft_mem_256_float2_float2",
+  "expect": [
+   "oob-read",
+   "oob-write"
+  ],
+  "slow": false,
+  "note": "FFT partial threadgroup reads/writes past the buffer",
+  "dispatch": "mlx4740_fft.dispatch.jsonl.gz",
+  "stripped_buffers": [],
+  "buggy_ll": "mlx4740_fft.buggy.ll.gz",
+  "fixed_ll": "mlx4740_fft.fixed.ll.gz"
+ },
+ {
+  "id": "mlx4430_strided_scan",
+  "upstream": "ml-explore/mlx#4430",
+  "lib": "mlx",
+  "kernel": "strided_scan_inclusive_sum_float32_float32",
+  "expect": [
+   "oob-read",
+   "oob-write"
+  ],
+  "slow": false,
+  "note": "strided scan on a sliced axis; the kernel signature changed at HEAD, so no fixed twin",
+  "dispatch": "mlx4430_strided_scan.dispatch.jsonl.gz",
+  "stripped_buffers": [],
+  "buggy_ll": "mlx4430_strided_scan.buggy.ll.gz"
+ },
+ {
+  "id": "mlx4750_conv1d_flip",
+  "upstream": "ml-explore/mlx#4750",
+  "lib": "mlx",
+  "kernel": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l",
+  "expect": [
+   "oob-read"
+  ],
+  "slow": false,
+  "note": "flipped bounds check in the large-filter conv loader",
+  "dispatch": "mlx4750_conv1d_flip.dispatch.jsonl.gz",
+  "stripped_buffers": [
+   1
+  ],
+  "buggy_ll": "mlx4750_conv1d_flip.buggy.ll.gz",
+  "fixed_ll": "mlx4750_conv1d_flip.fixed.ll.gz"
+ },
+ {
+  "id": "mlx4653_conv2d_out_channels",
+  "upstream": "ml-explore/mlx#4653",
+  "lib": "mlx",
+  "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+  "expect": [
+   "oob-read"
+  ],
+  "slow": false,
+  "note": "conv2d partial output-channel tile reads past the weights",
+  "dispatch": "mlx4653_conv2d_out_channels.dispatch.jsonl.gz",
+  "stripped_buffers": [
+   0,
+   2
+  ],
+  "tg_sample": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "buggy_ll": "mlx4653_conv2d_out_channels.buggy.ll.gz",
+  "fixed_ll": "mlx4653_conv2d_out_channels.fixed.ll.gz"
+ },
+ {
+  "id": "mlx4807_sort_partition",
+  "upstream": "ml-explore/mlx#4807",
+  "lib": "mlx",
+  "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+  "expect": [
+   "race"
+  ],
+  "slow": false,
+  "note": "multi-block sort partition row stride != merge row stride",
+  "dispatch": "mlx4807_sort_partition.dispatch.jsonl.gz",
+  "stripped_buffers": [
+   1,
+   2
+  ],
+  "buggy_ll": "mlx4807_sort_partition.buggy.ll.gz",
+  "fixed_ll": "mlx4807_sort_partition.fixed.ll.gz"
+ },
+ {
+  "id": "mlx4717_grid_limit",
+  "upstream": "ml-explore/mlx#4717",
+  "lib": "mlx",
+  "kernel": "block_softmax_float16",
+  "expect": [
+   "launch-limit"
+  ],
+  "slow": false,
+  "note": "grid > 2^32 threads silently truncated",
+  "dispatch": "mlx4717_grid_limit.dispatch.jsonl.gz",
+  "stripped_buffers": [],
+  "fixed_dispatches": "mlx4717_grid_limit.fixed.dispatch.jsonl.gz"
+ },
+ {
+  "id": "torch207900_int8pack_race",
+  "upstream": "pytorch/pytorch#207900",
+  "lib": "torch",
+  "kernel": "large_m_int8pack_mm_float",
+  "expect": [
+   "race"
+  ],
+  "slow": false,
+  "note": "_weight_int8pack_mm large-M kernel misses two barriers",
+  "dispatch": "torch207900_int8pack_race.dispatch.jsonl.gz",
+  "stripped_buffers": [],
+  "tg_sample": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "buggy_ll": "torch207900_int8pack_race.buggy.ll.gz",
+  "fixed_ll": "torch207900_int8pack_race.fixed.ll.gz"
+ }
+]

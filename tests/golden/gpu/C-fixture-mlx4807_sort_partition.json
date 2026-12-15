@@ -1,0 +1,18 @@
+{
+ "case": "C-fixture-mlx4807_sort_partition",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  },
+  {
+   "launch": "fixed",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

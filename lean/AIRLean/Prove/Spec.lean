@@ -1,0 +1,630 @@
+import AIRLean.Prove.Run
+import Lean.Data.Json
+
+/-!
+# Prove-mode specifications
+
+A specification names a kernel, a launch, the buffers bound to it and what the buffers must hold
+after the launch (docs/prove.md):
+
+    kernel add_u32
+    grid 256                      # threads (x [y z]), as dispatchThreads
+    threadgroup 64                # threads per threadgroup (x [y z])
+    buffer 0 a u32[256]           # [[buffer(0)]]: 256 u32, any contents
+    buffer 1 b u32[256]
+    buffer 2 out u32[256]
+    buffer 3 n u32                # one u32, any value
+    buffer 4 k u32 = 7            # fixed contents
+    threadgroup_memory 0 256      # [[threadgroup(0)]]: 256 bytes
+    const N = 256
+    require n <= N
+    ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
+
+Element types: `u8 u16 u32 u64 i8 i16 i32 i64 f16 bf16 f32`. In `require`, `b[e]` is the
+element's value before the launch; in `ensure`, after it, and `old(x)` reads before it. A buffer
+of one element may be written `b` for `b[0]`. `for v in lo..hi:` repeats the condition for each
+`v` from `lo` to `hi - 1` (constants). Operators and functions: see `elabE`.
+-/
+
+namespace AIRLean.Prove
+open AIRLean.Symb AIRLean.IR AIRLean.Sem
+open AIRLean.Sem.Group (Loc)
+
+/-! ## Syntax -/
+
+/-- The type of a spec value: an integer (width, signed), a float, or a truth value. -/
+inductive STy where
+  | int (w : Nat) (signed : Bool)
+  | flt (k : FKind)
+  | bool
+  deriving BEq, Repr, Inhabited
+
+def STy.size : STy → Nat
+  | .int w _ => w / 8
+  | .flt k => k.bits / 8
+  | .bool => 1
+
+def STy.name : STy → String
+  | .int w s => s!"{if s then "i" else "u"}{w}"
+  | .flt .half => "f16"
+  | .flt .bfloat => "bf16"
+  | .flt .float => "f32"
+  | .flt .double => "f64"
+  | .bool => "bool"
+
+def STy.parse : String → Option STy
+  | "u8" => some (.int 8 false) | "u16" => some (.int 16 false)
+  | "u32" => some (.int 32 false) | "u64" => some (.int 64 false)
+  | "i8" => some (.int 8 true) | "i16" => some (.int 16 true)
+  | "i32" => some (.int 32 true) | "i64" => some (.int 64 true)
+  | "f16" => some (.flt .half) | "bf16" => some (.flt .bfloat) | "f32" => some (.flt .float)
+  | _ => none
+
+inductive Ex where
+  | num (n : Nat)
+  /-- A decimal float literal (its text). -/
+  | flit (s : String)
+  | var (name : String)
+  | index (buf : String) (i : Ex)
+  | old (e : Ex)
+  | un (op : String) (e : Ex)
+  | bin (op : String) (a b : Ex)
+  | cond (c a b : Ex)
+  | call (f : String) (args : List Ex)
+  deriving Inhabited, Repr
+
+structure Buf where
+  slot : Nat
+  name : String
+  ty : STy
+  count : Nat
+  /-- Fixed contents (`= v, ...`), element values as given. -/
+  fixed : Option (List Ex) := none
+  deriving Inhabited
+
+/-- A condition, for each value of its loop variables. -/
+structure Cond where
+  loops : List (String × Ex × Ex)
+  body : Ex
+  text : String
+  deriving Inhabited
+
+structure Spec where
+  kernel : String := ""
+  grid : Dim3 := ⟨1, 1, 1⟩
+  tg : Dim3 := ⟨1, 1, 1⟩
+  bufs : Array Buf := #[]
+  tgmem : Array (Nat × Nat) := #[]
+  consts : List (String × Ex) := []
+  requires : Array Cond := #[]
+  ensures : Array Cond := #[]
+  deriving Inhabited
+
+/-! ## Parser -/
+
+inductive Tok where
+  | num (n : Nat)
+  | flit (s : String)
+  | id (s : String)
+  | sym (s : String)
+  deriving BEq, Repr, Inhabited
+
+def syms : List String :=
+  ["..", "<<", ">>", "<=", ">=", "==", "!=", "&&", "||", "+", "-", "*", "/", "%", "&", "|", "^",
+   "~", "!", "<", ">", "?", ":", "(", ")", "[", "]", ",", "="]
+
+partial def tokenize (s : String) : Except String (Array Tok) :=
+  go s.toList #[]
+where
+  go : List Char → Array Tok → Except String (Array Tok)
+    | [], acc => .ok acc
+    | c :: cs, acc =>
+      if c.isWhitespace then go cs acc
+      else if c == '#' then .ok acc
+      else if c.isDigit then
+        let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
+        -- a float literal: digits '.' digit (not the range `..`)
+        match rest with
+        | '.' :: d :: rest' =>
+          if d.isDigit then
+            let (fs, rest'') := (d :: rest').span fun d => d.isAlphanum || d == '-' || d == '+'
+            go rest'' (acc.push (.flit (String.ofList (ds ++ '.' :: fs))))
+          else num ds rest acc
+        | _ => num ds rest acc
+      else if c.isAlpha || c == '_' then
+        let (ds, rest) := (c :: cs).span fun d => d.isAlphanum || d == '_'
+        go rest (acc.push (.id (String.ofList ds)))
+      else
+        match syms.find? fun t => (c :: cs).take t.length == t.toList with
+        | some t => go ((c :: cs).drop t.length) (acc.push (.sym t))
+        | none => .error s!"unexpected character '{c}'"
+  num (ds : List Char) (rest : List Char) (acc : Array Tok) : Except String (Array Tok) :=
+    let t := String.ofList ds
+    let v := if t.startsWith "0x" then
+        (t.drop 2).toString.foldl (fun a c => a.bind fun a =>
+          if c.isDigit then some (16 * a + (c.toNat - '0'.toNat))
+          else if 'a' ≤ c ∧ c ≤ 'f' then some (16 * a + (c.toNat - 'a'.toNat + 10))
+          else if 'A' ≤ c ∧ c ≤ 'F' then some (16 * a + (c.toNat - 'A'.toNat + 10))
+          else none) (some 0)
+      else if t.endsWith "f" then none
+      else t.toNat?
+    match v with
+    | some v => go rest (acc.push (.num v))
+    | none =>
+      -- `1f`, `2e3`: float literals without a point
+      if t.endsWith "f" || t.contains 'e' then go rest (acc.push (.flit t))
+      else .error s!"bad number {t}"
+
+abbrev P := StateT (List Tok) (Except String)
+
+def peek : P (Option Tok) := do pure (← get).head?
+def advance : P Unit := modify List.tail
+def expectSym (s : String) : P Unit := do
+  match ← peek with
+  | some (.sym t) => if t == s then advance else throw s!"expected '{s}'"
+  | _ => throw s!"expected '{s}'"
+def ident : P String := do
+  match ← peek with
+  | some (.id s) => advance; pure s
+  | _ => throw "expected a name"
+
+/-- Binary operators by precedence level, loosest first (C's). -/
+def levels : List (List String) :=
+  [["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", "<=", ">", ">="], ["<<", ">>"],
+   ["+", "-"], ["*", "/", "%"]]
+
+mutual
+partial def pExpr : P Ex := do
+  let c ← pBin levels
+  match ← peek with
+  | some (.sym "?") =>
+    advance
+    let a ← pExpr
+    expectSym ":"
+    let b ← pExpr
+    pure (.cond c a b)
+  | _ => pure c
+
+partial def pBin : List (List String) → P Ex
+  | [] => pUnary
+  | ops :: rest => do
+    let mut l ← pBin rest
+    repeat
+      match ← peek with
+      | some (.sym s) =>
+        if ops.contains s then
+          advance
+          let r ← pBin rest
+          l := .bin s l r
+        else break
+      | _ => break
+    pure l
+
+partial def pUnary : P Ex := do
+  match ← peek with
+  | some (.sym "-") => advance; pure (.un "-" (← pUnary))
+  | some (.sym "!") => advance; pure (.un "!" (← pUnary))
+  | some (.sym "~") => advance; pure (.un "~" (← pUnary))
+  | _ => pPrimary
+
+partial def pArgs : P (List Ex) := do
+  expectSym "("
+  if (← peek) == some (.sym ")") then advance; return []
+  let mut xs := [← pExpr]
+  repeat
+    match ← peek with
+    | some (.sym ",") => advance; xs := xs ++ [← pExpr]
+    | _ => break
+  expectSym ")"
+  pure xs
+
+partial def pPrimary : P Ex := do
+  match ← peek with
+  | some (.num n) => advance; pure (.num n)
+  | some (.flit s) => advance; pure (.flit s)
+  | some (.sym "(") =>
+    advance
+    let e ← pExpr
+    expectSym ")"
+    pure e
+  | some (.id s) =>
+    advance
+    match ← peek with
+    | some (.sym "[") =>
+      advance
+      let i ← pExpr
+      expectSym "]"
+      pure (.index s i)
+    | some (.sym "(") =>
+      let args ← pArgs
+      if s == "old" then
+        match args with
+        | [e] => pure (.old e)
+        | _ => throw "old takes one argument"
+      else pure (.call s args)
+    | _ => pure (.var s)
+  | _ => throw "expected an expression"
+end
+
+def runP {α : Type} (p : P α) (toks : Array Tok) : Except String α := do
+  let (a, rest) ← p.run toks.toList
+  unless rest.isEmpty do throw s!"unexpected {reprStr rest.head!}"
+  pure a
+
+def parseDim (ws : List String) : Except String Dim3 := do
+  let ns ← ws.mapM fun w => match w.toNat? with
+    | some n => if n > 0 then pure n else throw "dimension 0"
+    | none => throw s!"bad dimension {w}"
+  match ns with
+  | [x] => pure ⟨x, 1, 1⟩
+  | [x, y] => pure ⟨x, y, 1⟩
+  | [x, y, z] => pure ⟨x, y, z⟩
+  | _ => throw "expected 1 to 3 dimensions"
+
+/-- `for v in lo..hi: body` (any number of `for`s), or `body`. -/
+partial def pCond : P (List (String × Ex × Ex) × Ex) := do
+  match ← peek with
+  | some (.id "for") =>
+    advance
+    let v ← ident
+    unless (← ident) == "in" do throw "expected 'in'"
+    let lo ← pExpr
+    expectSym ".."
+    let hi ← pExpr
+    expectSym ":"
+    let (ls, b) ← pCond
+    pure ((v, lo, hi) :: ls, b)
+  | _ => pure ([], ← pExpr)
+
+def parseSpec (text : String) : Except String Spec := do
+  let mut s : Spec := {}
+  let mut n := 0
+  for raw in text.splitOn "\n" do
+    n := n + 1
+    let line := ((raw.splitOn "#").headD "").trimAscii.toString
+    if line.isEmpty then continue
+    let words := (line.splitOn " ").filter (· ≠ "")
+    let rest := (line.drop (words.headD "").length).trimAscii.toString
+    let ctx (e : String) : String := s!"line {n}: {e}"
+    let r : Except String Spec := do
+      match words with
+      | ["kernel", k] => pure { s with kernel := k }
+      | "grid" :: ws => pure { s with grid := ← parseDim ws }
+      | "threadgroup" :: ws => pure { s with tg := ← parseDim ws }
+      | ["threadgroup_memory", i, b] =>
+        match i.toNat?, b.toNat? with
+        | some i, some b => pure { s with tgmem := s.tgmem.push (i, b) }
+        | _, _ => throw "threadgroup_memory INDEX BYTES"
+      | "buffer" :: slot :: name :: tyw :: more =>
+        let some slot := slot.toNat? | throw "buffer INDEX NAME TYPE[COUNT]"
+        let (tn, count) ← match tyw.splitOn "[" with
+          | [t] => pure (t, 1)
+          | [t, c] => match (c.dropEnd 1).toString.toNat? with
+            | some c => if c > 0 then pure (t, c) else throw "empty buffer"
+            | none => throw "bad element count"
+          | _ => throw "bad buffer type"
+        let some ty := STy.parse tn | throw s!"unknown element type {tn}"
+        let fixed ← match more with
+          | [] => pure none
+          | "=" :: _ =>
+            let vtext := ((line.splitOn "=").drop 1 |> "=".intercalate)
+            let toks ← tokenize vtext
+            let vs ← runP (do
+              let mut xs := [← pExpr]
+              repeat
+                match ← peek with
+                | some (.sym ",") => advance; xs := xs ++ [← pExpr]
+                | _ => break
+              pure xs) toks
+            unless vs.length == count do throw s!"{vs.length} values for {count} elements"
+            pure (some vs)
+          | _ => throw "expected '= values'"
+        if s.bufs.any (fun b => b.name == name || b.slot == slot) then
+          throw s!"buffer {name} or index {slot} given twice"
+        pure { s with bufs := s.bufs.push { slot, name, ty, count, fixed } }
+      | "const" :: name :: "=" :: _ =>
+        let e ← runP pExpr (← tokenize ((line.splitOn "=").drop 1 |> "=".intercalate))
+        pure { s with consts := s.consts ++ [(name, e)] }
+      | "require" :: _ =>
+        let (loops, body) ← runP pCond (← tokenize rest)
+        pure { s with requires := s.requires.push { loops, body, text := rest } }
+      | "ensure" :: _ =>
+        let (loops, body) ← runP pCond (← tokenize rest)
+        pure { s with ensures := s.ensures.push { loops, body, text := rest } }
+      | w :: _ => throw s!"unknown statement {w}"
+      | [] => pure s
+    match r with
+    | .ok s' => s := s'
+    | .error e => throw (ctx e)
+  if s.kernel.isEmpty then throw "no kernel line"
+  pure s
+
+/-! ## Meaning -/
+
+/-- A spec value: the node and its type (an integer of width `w`; a float as a 64-bit node of
+its bit pattern; a truth value as a 1-bit node). -/
+structure TV where
+  ty : STy
+  a : Arg
+  deriving Inhabited
+
+/-- Where the spec's buffers are and how their bytes are read. -/
+structure Env where
+  bufs : Array Buf
+  /-- Allocation (address space, id) of each buffer. -/
+  allocOf : String → Option (Nat × Nat)
+  /-- Bytes before (`false`) and after (`true`) the launch. -/
+  byte : Bool → Loc → DM Arg
+  ftz : Bool
+  /-- Loop and `sum` variables, and constants. -/
+  vars : List (String × Nat) := []
+  final : Bool := false
+
+/-- An error in the spec (not in the kernel). -/
+def fail {α : Type} (s : String) : DM α := throw s!"spec: {s}"
+
+/-- A float literal's bit pattern in format `k` (decimal to binary64, then rounded to `k`). -/
+def floatLit (k : FKind) (s : String) : Option Nat := do
+  let t := if s.endsWith "f" && !s.startsWith "0x" then (s.dropEnd 1).toString else s
+  let n ← (Lean.Json.parse t).toOption
+  let .num x := n | none
+  let b := x.toFloat.toBits
+  pure (if k == .double then b.toNat else (Float.cvtR .double k (Float.rndFor k) b).toNat)
+
+def STy.width : STy → Nat
+  | .int w _ => w
+  | .flt _ => 64
+  | .bool => 1
+
+/-- The value of an element from its bytes (`8 * ty.size` bits). -/
+def ofRaw (ty : STy) (x : Arg) : DM TV := do
+  match ty with
+  | .int _ _ => pure ⟨ty, x⟩
+  | .flt k => pure ⟨ty, ← dm (·.zext k.bits 64 x)⟩
+  | .bool =>
+    let z ← dm (·.eq 8 x (.imm 0))
+    pure ⟨ty, ← dm (·.not1 z)⟩
+
+/-- The bytes of the element at a byte offset, as one node. -/
+def rawElem (E : Env) (ty : STy) (loc : Loc) : DM Arg := do
+  let bs ← (Array.range ty.size).mapM fun i => E.byte E.final { loc with off := loc.off + i }
+  concatBytes bs
+
+def lookup (E : Env) (name : String) : DM Buf := do
+  match E.bufs.find? (·.name == name) with
+  | some b => pure b
+  | none => fail s!"unknown buffer {name}"
+
+def constTV (ty : STy) (v : Nat) : TV := ⟨ty, .imm (v % 2 ^ ty.width)⟩
+
+/-- Convert a literal to the type of the other operand. -/
+def literalAs (ty : STy) (e : Ex) : Option TV :=
+  match e, ty with
+  | .num n, .int w s => if n < 2 ^ (if s then w - 1 else w) then some (constTV ty n) else none
+  | .num n, .flt k => (floatLit k s!"{n}.0").map (constTV ty)
+  | .flit s, .flt k => (floatLit k s).map (constTV ty)
+  | .un "-" (.num n), .int w true => if n ≤ 2 ^ (w - 1) then some (constTV ty (2 ^ w - n)) else none
+  | .un "-" (.num n), .flt k => (floatLit k s!"-{n}.0").map (constTV ty)
+  | .un "-" (.flit s), .flt k => (floatLit k ("-" ++ s)).map (constTV ty)
+  | _, _ => none
+
+def isLit : Ex → Bool
+  | .num _ | .flit _ | .un "-" (.num _) | .un "-" (.flit _) => true
+  | _ => false
+
+def intOp : String → Bool → Option Symb.Op
+  | "+", _ => some .add | "-", _ => some .sub | "*", _ => some .mul
+  | "/", false => some .udiv | "/", true => some .sdiv
+  | "%", false => some .urem | "%", true => some .srem
+  | "&", _ => some .and | "|", _ => some .or | "^", _ => some .xor
+  | "<<", _ => some .shl | ">>", false => some .lshr | ">>", true => some .ashr
+  | _, _ => none
+
+def fltOp : String → Option Float.FBin
+  | "+" => some .add | "-" => some .sub | "*" => some .mul | "/" => some .div
+  | _ => none
+
+def fltCmp : String → Option FCmp
+  | "<" => some .olt | "<=" => some .ole | ">" => some .ogt | ">=" => some .oge
+  | _ => none
+
+def castTo (E : Env) (to : STy) (x : TV) : DM TV := do
+  match x.ty, to with
+  | .int w s, .int v _ =>
+    if w == v then pure ⟨to, x.a⟩
+    else if w < v then pure ⟨to, ← dm (if s then (·.sext w v x.a) else (·.zext w v x.a))⟩
+    else pure ⟨to, ← dm (·.extract w 0 v x.a)⟩
+  | .bool, .int v _ => pure ⟨to, ← dm (·.zext 1 v x.a)⟩
+  | .int w s, .flt k => pure ⟨to, ← dm (·.opaque (.itof s w k) x.a)⟩
+  | .flt k, .flt ko =>
+    if k == ko then pure x
+    else if k.bits < ko.bits then pure ⟨to, ← dm (·.opaque (.fpext k ko E.ftz) x.a)⟩
+    else pure ⟨to, ← dm (·.opaque (.fptrunc k ko E.ftz) x.a)⟩
+  | _, _ => fail s!"no conversion from {x.ty.name} to {to.name}"
+
+/-- The value of a spec expression. -/
+partial def elabE (E : Env) (e : Ex) : DM TV := do
+  match e with
+  | .num n =>
+    if n ≥ 2 ^ 64 then fail s!"{n} does not fit 64 bits"
+    pure (constTV (if n < 2 ^ 32 then .int 32 false else .int 64 false) n)
+  | .flit s => match floatLit .float s with
+    | some b => pure (constTV (.flt .float) b)
+    | none => fail s!"bad float literal {s}"
+  | .var x =>
+    match E.vars.lookup x with
+    | some v => pure (constTV (.int 32 false) v)
+    | none => elabE E (.index x (.num 0))
+  | .index b i =>
+    let buf ← lookup E b
+    let some (as, al) := E.allocOf b | fail s!"buffer {b} is not bound"
+    let iv ← elabE E i
+    let .int w _ := iv.ty | fail "an index must be an integer"
+    let sz := buf.ty.size
+    match iv.a with
+    | .imm j =>
+      if j ≥ buf.count then return constTV buf.ty 0
+      ofRaw buf.ty (← rawElem E buf.ty { space := as, alloc := al, off := j * sz })
+    | x =>
+      -- every element, 0 past the end (the shape of a load at a computed index, `explore`)
+      let mut acc : Arg := .imm 0
+      for jj in [0:buf.count] do
+        let j := buf.count - 1 - jj
+        if j ≥ 2 ^ w then continue
+        let v ← rawElem E buf.ty { space := as, alloc := al, off := j * sz }
+        let hit ← dm (·.eq w x (.imm j))
+        acc ← dm (·.ite (8 * sz) hit v acc)
+      ofRaw buf.ty acc
+  | .old x => elabE { E with final := false } x
+  | .un op x =>
+    if isLit e then
+      match x with
+      | .flit _ => return (literalAs (.flt .float) e).get!
+      | _ => pure ()
+    let v ← elabE E x
+    match op, v.ty with
+    | "-", .int w _ => pure ⟨v.ty, ← dm (·.un .neg w v.a)⟩
+    | "-", .flt k => pure ⟨v.ty, ← dm (·.opaque (.fneg k) v.a)⟩
+    | "~", .int w _ => pure ⟨v.ty, ← dm (·.un .not w v.a)⟩
+    | "!", .bool => pure ⟨.bool, ← dm (·.not1 v.a)⟩
+    | _, _ => fail s!"operator {op} on {v.ty.name}"
+  | .bin op x y =>
+    let (a, b) ← pair E x y
+    match op with
+    | "&&" | "||" =>
+      unless a.ty == .bool && b.ty == .bool do fail s!"{op} on non-truth values"
+      pure ⟨.bool, ← dm (if op == "&&" then (·.and1 a.a b.a) else (·.or1 a.a b.a))⟩
+    | "==" | "!=" =>
+      let eq ← match a.ty with
+        | .flt k => do
+          let xa ← dm (·.extract 64 0 k.bits a.a)
+          let xb ← dm (·.extract 64 0 k.bits b.a)
+          dm (·.eq k.bits xa xb)
+        | ty => dm (·.eq ty.width a.a b.a)
+      if op == "==" then pure ⟨.bool, eq⟩ else pure ⟨.bool, ← dm (·.not1 eq)⟩
+    | "<" | "<=" | ">" | ">=" =>
+      match a.ty with
+      | .int w s =>
+        let (o, l, r) := match op with
+          | "<" => (if s then Symb.Op.slt else .ult, a.a, b.a)
+          | "<=" => (if s then Symb.Op.sle else .ule, a.a, b.a)
+          | ">" => (if s then Symb.Op.slt else .ult, b.a, a.a)
+          | _ => (if s then Symb.Op.sle else .ule, b.a, a.a)
+        pure ⟨.bool, ← dm (·.cmp o w l r)⟩
+      | .flt k => pure ⟨.bool, ← dm (·.opaque (.fcmp (fltCmp op).get! k E.ftz) a.a b.a)⟩
+      | .bool => fail s!"{op} on truth values"
+    | _ =>
+      match a.ty with
+      | .int w s =>
+        let some o := intOp op s | fail s!"operator {op} on integers"
+        pure ⟨a.ty, ← dm (·.bin o w a.a b.a)⟩
+      | .flt k =>
+        let some f := fltOp op | fail s!"operator {op} on floats"
+        pure ⟨a.ty, ← dm (·.opaque (.fbin f k E.ftz) a.a b.a)⟩
+      | .bool => fail s!"operator {op} on truth values"
+  | .cond c x y =>
+    let cv ← elabE E c
+    unless cv.ty == .bool do fail "a condition must be a truth value"
+    let (a, b) ← pair E x y
+    pure ⟨a.ty, ← dm (·.ite a.ty.width cv.a a.a b.a)⟩
+  | .call f args =>
+    match f, args with
+    | "sum", [.var k, lo, hi, body] =>
+      let lo ← natOf E lo
+      let hi ← natOf E hi
+      let mut acc : Option TV := none
+      for j in [lo:hi] do
+        let v ← elabE { E with vars := (k, j) :: E.vars } body
+        acc ← match acc, v.ty with
+          | none, _ => pure (some v)
+          | some s, .int w _ => pure (some ⟨s.ty, ← dm (·.bin .add w s.a v.a)⟩)
+          | some s, .flt k => pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
+          | _, _ => fail "sum of truth values"
+      match acc with
+      | some s => pure s
+      | none => pure (constTV (.int 32 false) 0)
+    | "fma", [x, y, z] =>
+      let a ← elabE E x
+      let .flt k := a.ty | fail "fma of non-floats"
+      let b ← elabAs E a.ty y
+      let c ← elabAs E a.ty z
+      pure ⟨a.ty, ← dm (·.opaque (.fma k E.ftz) a.a b.a c.a)⟩
+    | "min", [x, y] | "max", [x, y] =>
+      let (a, b) ← pair E x y
+      let .int w s := a.ty | fail s!"{f} of non-integers"
+      let lt ← dm (·.cmp (if s then .slt else .ult) w a.a b.a)
+      pure ⟨a.ty, ← dm (if f == "min" then (·.ite w lt a.a b.a) else (·.ite w lt b.a a.a))⟩
+    | "select", [c, x, y] => elabE E (.cond c x y)
+    | "bits", [x] =>
+      let a ← elabE E x
+      let .flt k := a.ty | fail "bits of a non-float"
+      pure ⟨.int k.bits false, ← dm (·.extract 64 0 k.bits a.a)⟩
+    | t, [x] =>
+      match STy.parse t with
+      | some to =>
+        if isLit x then
+          match literalAs to x with
+          | some v => return v
+          | none => pure ()
+        castTo E to (← elabE E x)
+      | none => fail s!"unknown function {f}"
+    | _, _ => fail s!"unknown function {f} with {args.length} arguments"
+where
+  /-- Two operands of one type: a literal takes the other's type. -/
+  pair (E : Env) (x y : Ex) : DM (TV × TV) := do
+    if isLit x && !isLit y then
+      let b ← elabE E y
+      pure (← elabAs E b.ty x, b)
+    else
+      let a ← elabE E x
+      let b ← elabAs E a.ty y
+      pure (a, b)
+  elabAs (E : Env) (ty : STy) (x : Ex) : DM TV := do
+    if isLit x then
+      if let some v := literalAs ty x then return v
+    let v ← elabE E x
+    -- a loop variable or constant is an unsigned 32-bit value: it takes an integer type
+    let v ← match x, ty with
+      | .var y, .int _ _ => match E.vars.lookup y with
+        | some n => if n < 2 ^ ty.width then pure (constTV ty n) else pure v
+        | none => pure v
+      | _, _ => pure v
+    unless v.ty == ty do fail s!"operands of different types: {ty.name} and {v.ty.name}"
+    pure v
+  natOf (E : Env) (x : Ex) : DM Nat := do
+    match (← elabE E x).a with
+    | .imm n => pure n
+    | _ => fail "a loop bound must be a constant"
+
+/-- The truth value of a condition, for every value of its loop variables. -/
+def elabCond (E : Env) (c : Cond) : DM Arg := do
+  go E c.loops
+where
+  go (E : Env) : List (String × Ex × Ex) → DM Arg
+    | [] => do
+      let v ← elabE E c.body
+      unless v.ty == .bool do fail s!"not a truth value: {c.text}"
+      pure v.a
+    | (x, lo, hi) :: rest => do
+      let lo ← elabE.natOf E lo
+      let hi ← elabE.natOf E hi
+      let mut acc : Arg := .imm 1
+      for j in [lo:hi] do
+        let v ← go { E with vars := (x, j) :: E.vars } rest
+        acc ← dm (·.and1 acc v)
+      pure acc
+
+/-- The element values of a fixed buffer, as bytes. -/
+def fixedBytes (E : Env) (b : Buf) : Except String (Option ByteArray) := do
+  let some vs := b.fixed | return none
+  let mut out : ByteArray := .empty
+  for v in vs do
+    let x ← match (elabE.elabAs E b.ty v).run default with
+      | .ok (⟨_, .imm x⟩, _) => pure x
+      | .ok _ => throw s!"buffer {b.name}: values must be constants"
+      | .error e => throw e
+    for i in [0:b.ty.size] do
+      out := out.push (UInt8.ofNat (x >>> (8 * i)))
+  pure (some out)
+
+end AIRLean.Prove

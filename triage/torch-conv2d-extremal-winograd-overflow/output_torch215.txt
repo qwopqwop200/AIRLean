@@ -1,0 +1,13 @@
+torch 2.15.0
+max|x|=3.25e+32 max|w|=1.55e+06 max|x*w|=4.85e+38 (FLT_MAX 3.4e+38); exact outputs beyond FLT_MAX: 23
+MPS non-finite where exact is finite: 20/1344   CPU: 1
+  min over those elements of sum|x*w| / FLT_MAX = 0.00053 (< 1: no direct-summation order can overflow there)
+  [c5,h2,w0] exact=3.228e+38 mps=inf cpu=3.228e+38 sum|terms|=3.86e+38
+  [c6,h0,w0] exact=1.932e+38 mps=inf cpu=1.932e+38 sum|terms|=2.44e+38
+  [c6,h2,w0] exact=-2.043e+38 mps=-inf cpu=-2.043e+38 sum|terms|=2.87e+38
+  [c11,h0,w0] exact=6.171e+36 mps=nan cpu=6.171e+36 sum|terms|=7.22e+37
+  [c11,h1,w0] exact=2.996e+37 mps=-inf cpu=2.996e+37 sum|terms|=1.33e+38
+  [c11,h3,w0] exact=3.875e+37 mps=inf cpu=3.875e+37 sum|terms|=4.04e+37
+  [c62,h0,w1] exact=-3.461e+37: full conv on MPS gives -inf, a 1-output-channel conv on MPS gives -3.461e+37
+x/2: MPS non-finite where exact finite: 0
+REPRODUCED (symptom; classified out-of-contract, see NOTES.md)

@@ -1,0 +1,388 @@
+import Lean.Data.Json
+import AIRLean.Nan.Run
+import AIRLean.Nan.Precision
+
+/-!
+# The shadow-precision search
+
+`analyze --precision` runs a launch whose inputs are all exact with a shadow per float register:
+the value the register would hold if every earlier modelled operation had been exact. This is
+the search; `Nan/Precision.lean` (`site`) decides which sites are reported.
+
+* **Modelled** (`model`): `fadd fsub fmul fdiv fneg fpext fptrunc select` and the calls `fma
+  fmuladd sqrt fabs exp exp2 log log2` (`air.`/`llvm.`, `fast_`/`precise_` stripped) with a
+  `float`, `half` or `bfloat` result, scalar or vector. Every other value (a load, an integer
+  conversion, another call, a parameter) is its own shadow: memory and the inputs count as exact.
+* **Shadows** (`Sh`): an exact rational (`Rat`) through `fadd fsub fmul fdiv fma fmuladd fabs
+  fneg` and the conversions; a binary64 estimate (`Float`, C's `sqrt exp pow(2, x) log log2`)
+  through the transcendentals, from an estimate, or when a numerator or denominator passes
+  `maxBits` bits. A value that is not finite is a shadow with no rational value. An operation
+  with no value on its operands (a division by zero, a logarithm of a non-positive number, an
+  overflow of an estimate) has no shadow.
+* **Counting** (`lane`): per AIR line and float lane with a finite result and shadow, the
+  executions, those whose result loses at least `k` bits (`Precision.loses`, exact in `Rat`),
+  and the crossings (it loses `k` bits, no operand does), with the worst crossing (most bits
+  `lostF`, the first one on a tie) and its thread.
+
+The shadows of a frame are dropped when it returns; phi moves carry them along branches. This is
+the former Python search (`nan_search_reference.Shadow` on `tests/sem_ref`) step for step;
+`tests/test_lean_nan_search.py` pins that the two agree.
+-/
+
+namespace AIRLean.Nan.ShadowRun
+open Lean AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Nan.Run
+open AIRLean.Fuzz (pow2 flog2 FV decode)
+open AIRLean.ErrorBounds (ab)
+
+/-- A shadow numerator or denominator longer than this many bits becomes an estimate
+(`nan_search_reference.MAX_BITS`). -/
+def maxBits : Nat := 4096
+
+/-! ## Values -/
+
+/-- The value of a float of format `k` given by its bits. -/
+def decodeK (k : FKind) (b : UInt64) : FV :=
+  let (eb, mb) : Nat × Nat := match k with
+    | .half => (5, 10) | .bfloat => (8, 7) | .float => (8, 23) | .double => (11, 52)
+  let e := (b >>> mb.toUInt64).toNat % 2 ^ eb
+  let m := b.toNat % 2 ^ mb
+  let neg := (b >>> (eb + mb).toUInt64).toNat % 2 == 1
+  let bias : Int := 2 ^ (eb - 1) - 1
+  if e == 2 ^ eb - 1 then (if m == 0 then .inf neg else .nan) else
+  let v : Rat := if e == 0 then (m : Rat) * pow2 (1 - bias - mb)
+    else ((m + 2 ^ mb : Nat) : Rat) * pow2 ((e : Int) - bias - mb)
+  .num (if neg then -v else v)
+
+/-- `q` rounded to binary64, to nearest, ties to even (Python's `float(Fraction)`); `none` when
+it overflows. -/
+def ratToF64? (q : Rat) : Option Float :=
+  if q == 0 then some 0 else
+  let n := q.num.natAbs
+  let d := q.den
+  let ue : Int := max (flog2 (ab q)) (-1022) - 52
+  let (nu, de) := if 0 ≤ ue then (n, d * 2 ^ ue.toNat) else (n * 2 ^ (-ue).toNat, d)
+  let m0 := nu / de
+  let r := nu % de
+  let m := if 2 * r > de || (2 * r == de && m0 % 2 == 1) then m0 + 1 else m0
+  let (m, ue) := if m == 2 ^ 53 then (2 ^ 52, ue + 1) else (m, ue)
+  let sign : UInt64 := if q < 0 then (1 : UInt64) <<< 63 else 0
+  if m < 2 ^ 52 then some (Float.ofBits (sign ||| m.toUInt64)) else
+  let be := ue + 52 + 1023
+  if be ≥ 2047 then none
+  else some (Float.ofBits (sign ||| (be.toNat.toUInt64 <<< 52) ||| (m - 2 ^ 52).toUInt64))
+
+/-- A binary64 value: rational when finite. -/
+def f64 (x : Float) : FV := decode x.toBits
+
+/-- A float lane as binary64, as the interpreter holds it: exact (every format here widens to
+binary64), with the sign of a zero, and a NaN's sign and payload (quieted, as the hardware's
+conversion does). -/
+def toF64 (k : FKind) (b : UInt64) : Float :=
+  let mb : UInt64 := match k with
+    | .half => 10 | .bfloat => 7 | .float => 23 | .double => 52
+  let eb : UInt64 := match k with
+    | .half => 5 | .bfloat => 8 | .float => 8 | .double => 11
+  let sign : UInt64 := ((b >>> (eb + mb)) &&& 1) <<< 63
+  match decodeK k b with
+  | .num q => if q == 0 then Float.ofBits sign else (ratToF64? q).getD 0
+  | .inf _ => Float.ofBits (sign ||| (0x7ff0000000000000 : UInt64))
+  | .nan => Float.ofBits (sign ||| (0x7ff8000000000000 : UInt64) ||| ((b &&& (((1 : UInt64) <<< mb) - 1)) <<< (52 - mb)))
+
+/-! ## Shadows -/
+
+/-- A shadow: an exact rational (`Fraction`, and the exact value of a finite float), a binary64
+estimate (`Approx`), or a float that is not finite. -/
+inductive Sh where
+  | q (r : Rat)
+  | ap (x : Float)
+  | nf (x : Float)
+  deriving Inhabited
+
+/-- What a register's shadow is, as the Python search held it: a number, a vector of them, or
+anything else (an integer, poison, undef: a value no operation computes with). -/
+inductive PV where
+  | num (s : Sh)
+  | tup (ls : Array PV)
+  | bad
+  deriving Inhabited
+
+/-- A register value as its own shadow. -/
+partial def raw : Val → PV
+  | .flt k b => match decodeK k b with
+    | .num q => .num (.q q)
+    | _ => .num (.nf (toF64 k b))
+  | .vec es => .tup (es.map raw)
+  | _ => .bad
+
+/-- A shadow's rational value (an estimate's when finite); `none` when not finite. -/
+def Sh.rat : Sh → Option Rat
+  | .q r => some r
+  | .ap x => match f64 x with
+    | .num r => some r
+    | _ => none
+  | .nf _ => none
+
+/-- The value of a float lane; `none` when not finite or not a float. -/
+def lanRat : Val → Option Rat
+  | .flt k b => match decodeK k b with
+    | .num r => some r
+    | _ => none
+  | _ => none
+
+/-- `s == x` in Python: a shadow equal to the register's value is no shadow. -/
+partial def PV.same : PV → Val → Bool
+  | .num (.q r), .flt k b => match decodeK k b with
+    | .num r' => r == r'
+    | _ => false
+  | .num (.ap f), .flt k b | .num (.nf f), .flt k b => f == toF64 k b
+  | .tup ls, .vec es => ls.size == es.size && (ls.zip es).all fun (l, e) => l.same e
+  | _, _ => false
+
+def Sh.neg : Sh → Sh
+  | .q r => .q (-r)
+  | .ap x => .ap (-x)
+  | .nf x => .nf (-x)
+
+/-- `fneg` of a shadow; `none` when a lane is not a number. -/
+partial def PV.neg : PV → Option PV
+  | .num s => some (.num s.neg)
+  | .tup ls => (ls.mapM PV.neg).map .tup
+  | .bad => none
+
+/-- The operations that are rational on rationals (`nan_search_reference._EXACT`). -/
+def exactOps : List String := ["fadd", "fsub", "fmul", "fdiv", "fabs", "fma", "fmuladd"]
+
+/-- Python's `math` function on a binary64 value: `none` where it raises (a NaN from a value
+that is not, an infinity from a finite one). -/
+def mathFn (f : Float → Float) (x : Float) : Option Float :=
+  let r := f x
+  if (r.isNaN && !x.isNaN) || (r.isInf && x.isFinite) then none else some r
+
+/-- The binary64 estimate of an operation (`Approx`); `none` where Python raises. -/
+def approxOp (name : String) (xs : List Float) : Option Float :=
+  match name, xs with
+  | "fadd", [a, b] => some (a + b)
+  | "fsub", [a, b] => some (a - b)
+  | "fmul", [a, b] => some (a * b)
+  | "fdiv", [a, b] => if b == 0 then none else some (a / b)
+  | "fma", [a, b, c] | "fmuladd", [a, b, c] => some (a * b + c)
+  | "fabs", [a] => some a.abs
+  | "sqrt", [a] => mathFn Float.sqrt a
+  | "exp", [a] => mathFn Float.exp a
+  | "exp2", [a] => mathFn (Float.pow 2) a
+  | "log", [a] => mathFn Float.log a
+  | "log2", [a] => mathFn Float.log2 a
+  | _, _ => none
+
+def bitLen (n : Nat) : Nat := if n == 0 then 0 else Nat.log2 n + 1
+
+/-- `nan_search_reference._shadow`: exact for the rational operations on exact shadows, else a binary64
+estimate; `none` where Python raises. -/
+def shadowOf (name : String) (shs : List Sh) : Option Sh :=
+  let anyAp := shs.any fun | .ap _ => true | _ => false
+  if exactOps.contains name && !anyAp then
+    let qs := shs.filterMap fun | .q r => some r | _ => none
+    if qs.length != shs.length then none else     -- `Fraction` of a value that is not finite
+    match Nan.opQ name qs with
+    | none => none
+    | some s =>
+      if bitLen s.num.natAbs > maxBits || bitLen s.den > maxBits then (ratToF64? s).map .ap
+      else some (.q s)
+  else
+    let fs := shs.mapM fun
+      | .q r => ratToF64? r
+      | .ap x | .nf x => some x
+    (fs.bind (approxOp name)).map .ap
+
+/-! ## Sites -/
+
+/-- The worst crossing of a site. -/
+structure Worst where
+  bits : Float
+  vals : Array Val
+  shs : Array Sh
+  x : Val
+  s : Sh
+  tg : Dim3
+  lid : Dim3
+
+/-- One AIR line (`nan_search_reference._Site`). -/
+structure Site where
+  name : String
+  kind : Nan.PKind
+  n : Nat := 0
+  bad : Nat := 0
+  cross : Nat := 0
+  worst : Option Worst := none
+
+structure G where
+  /-- `k` per format: `bits`, else `p / 2`. -/
+  bits : Option Nat
+  sites : Std.HashMap Nat Site := {}
+
+def G.k (g : G) (kd : Nan.PKind) : Nat := g.bits.getD (kd.p / 2)
+
+def pkind : FKind → Option Nan.PKind
+  | .float => some .float | .half => some .half | .bfloat => some .bfloat | .double => none
+
+/-- `nan_search_reference.lost` with Python's rounding: `log₂` of the exact ulp distance (rounded once to
+binary64), plus one, in `[0, p]`. -/
+def lostF (kd : Nan.PKind) (x s : Option Rat) : Float :=
+  match x, s with
+  | some x, some s =>
+    if Nan.noLoss kd x s then 0 else
+    let ulps := ab (x - s) / pow2 (Nan.ulpExp kd s - kd.p + 1)
+    if ulps < 1 / 2 then 0 else
+    let v := (ratToF64?  ulps).elim (1 / 0) Float.log2 + 1
+    if v < kd.p.toFloat then v else kd.p.toFloat
+  | _, _ => 0
+
+/-- One lane of a modelled arithmetic operation at `line` (`nan_search_reference.Shadow._lane`): the
+result's shadow, and the site counted. -/
+def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind) (x : Val)
+    (vals : Array Val) (shs : Array PV) : G × Option PV :=
+  match x with
+  | .flt _ _ =>
+    let nums := shs.toList.filterMap fun | .num s => some s | _ => none
+    if nums.length != shs.size then (g, none) else
+    match shadowOf name nums with
+    | none => (g, none)
+    | some s =>
+      let sFin := match s with
+        | .ap f => f.isFinite
+        | _ => true
+      if !sFin || (lanRat x).isNone then (g, some (.num s)) else
+      let k := g.k kd
+      let site := (g.sites.get? line).getD { name, kind := kd }
+      let site := { site with n := site.n + 1 }
+      let done (site : Site) : G × Option PV := ({ g with sites := g.sites.insert line site }, some (.num s))
+      if !Nan.loses kd k (lanRat x) s.rat then done site else
+      let site := { site with bad := site.bad + 1 }
+      if (vals.zip nums.toArray).any (fun (v, t) => Nan.loses kd k (lanRat v) t.rat) then done site else
+      let site := { site with cross := site.cross + 1 }
+      let bits := lostF kd (lanRat x) s.rat
+      let better := match site.worst with
+        | none => true
+        | some w => bits > w.bits
+      if !better then done site else
+      done { site with worst := some { bits, vals, shs := nums.toArray, x, s, tg := ctx.tg, lid := ctx.lid } }
+  | _ => (g, none)
+
+/-- `fma` of `llvm.fma.f32` or `air.fast_fma.f32`; `none` for a call of anything else
+(`nan_search_reference._base`). -/
+def base (callee : String) : Option String :=
+  match callee.splitOn "." with
+  | p0 :: b :: _ :: _ =>
+    if p0 != "air" && p0 != "llvm" then none else
+    let b := if b.startsWith "fast_" then (b.drop 5).toString
+      else if b.startsWith "precise_" then (b.drop 8).toString else b
+    if ["sqrt", "fabs", "exp", "exp2", "log", "log2", "fma", "fmuladd"].contains b then some b else none
+  | _ => none
+
+/-- A float format of the shadow mode, scalar or vector. -/
+def tyKind (t : Ty) : Option Nan.PKind :=
+  match laneOf t with
+  | .float k => pkind k
+  | _ => none
+
+/-- The kind of a poison value of the result type (`select`'s). -/
+def pzKind : Val → Option Nan.PKind
+  | .poison t => tyKind t
+  | .vec es => es[0]?.bind fun
+    | .poison t => tyKind t
+    | _ => none
+  | _ => none
+
+/-- The modelled operation of an instruction and its result format. -/
+def model : POp → Option (String × Nan.PKind)
+  | .fbin op _ k _ _ => do
+    let n ← match op with
+      | .fadd => some "fadd" | .fsub => some "fsub" | .fmul => some "fmul" | .fdiv => some "fdiv"
+      | _ => none
+    pure (n, ← pkind k)
+  | .fneg _ k _ => do pure ("fneg", ← pkind k)
+  | .cast .fpext _ _ dst _ _ => do pure ("fpext", ← tyKind dst)
+  | .cast .fptrunc _ _ dst _ _ => do pure ("fptrunc", ← tyKind dst)
+  | .select _ _ _ pz => do pure ("select", ← pzKind pz)
+  | .ext name rty _ => do pure (← base name, ← tyKind rty)
+  | _ => none
+
+/-- The shadow of an operand: its register's, or its own value. -/
+def shOf (fs : Frames PV) (x : Opnd) (v : Val) : PV := (fs.opnd? x).getD (raw v)
+
+/-- The shadow of a modelled operation's result, counting its lanes. -/
+def modelled (g : G) (fs : Frames PV) (s : Step) (name : String) (kd : Nan.PKind) : G × Option PV :=
+  let ops := opnds s.ins.op
+  let shs := (ops.zip s.vals).map fun (o, v) => shOf fs o v
+  let x := s.res
+  match name with
+  | "select" =>
+    match (s.vals[0]? : Option Val), shs[1]?, shs[2]? with
+    | some (.int _ c), some a, some b => (g, some (if c &&& 1 != 0 then a else b))
+    | some (.vec cs), some (.tup as), some (.tup bs) =>
+      if cs.size != as.size || cs.size != bs.size then (g, none) else
+      let pick (i : Nat) : Option PV := match cs[i]! with
+        | .int _ c => some (if c &&& 1 != 0 then as[i]! else bs[i]!)
+        | _ => none
+      (g, ((List.range cs.size).mapM pick).map (.tup ·.toArray))
+    | _, _, _ => (g, none)
+  | "fneg" => (g, shs[0]?.bind PV.neg)
+  | "fpext" | "fptrunc" => (g, shs[0]?)
+  | _ =>
+    match x with
+    | .vec xs =>
+      let lanes := (List.range xs.size).foldl (fun (acc : G × Option (Array PV)) i =>
+        let (g, out) := acc
+        let lv := s.vals.map fun | .vec es => es.getD i default | v => v
+        let ls := shs.map fun | .tup es => es.getD i .bad | _ => .bad
+        let (g, r) := lane g s.ctx s.ins.line name kd xs[i]! lv ls
+        (g, match out, r with
+          | some a, some p => some (a.push p)
+          | _, _ => none)) (g, some #[])
+      (lanes.1, lanes.2.map .tup)
+    | _ => lane g s.ctx s.ins.line name kd x s.vals shs
+
+/-- The observer: register shadows per frame, sites for the run. -/
+def obs : Obs (Frames PV) G where
+  init := [{}]
+  step g fs s :=
+    let fs := fs.track s (s.vals.map fun _ => none) none
+    if s.ins.dst == 0 || s.ins.op matches .call .. then (g, fs) else
+    match model s.ins.op with
+    | some (name, kd) =>
+      if s.ev || s.res matches .undef .label then (g, fs.set s.ins.dst none) else
+      let (g, sh) := modelled g fs s name kd
+      let sh := sh.bind fun p => if p.same s.res then none else some p
+      (g, fs.set s.ins.dst sh)
+    | none => (g, fs.set s.ins.dst none)
+
+/-! ## Output -/
+
+def dimJ (d : Dim3) : Json := Json.arr #[d.x, d.y, d.z]
+
+def f64Bits (v : Val) : Json :=
+  match v with
+  | .flt k b => (toF64 k b).toBits.toNat
+  | _ => .null
+
+def shJson : Sh → Json
+  | .q r => Json.arr #[r.num, r.den]
+  | .ap x | .nf x => x.toBits.toNat
+
+def kindStr : Nan.PKind → String
+  | .float => "float" | .half => "half" | .bfloat => "bfloat"
+
+/-- The sites by line, each as nancheck's `site` request with its line and the worst crossing's
+thread. -/
+def G.json (g : G) : Json :=
+  let sites := g.sites.toArray.qsort (·.1 < ·.1)
+  Json.arr (sites.map fun (line, st) =>
+    Json.mkObj [("line", line), ("name", st.name), ("kind", kindStr st.kind), ("k", g.k st.kind),
+      ("n", st.n), ("bad", st.bad), ("cross", st.cross),
+      ("worst", match st.worst with
+        | none => .null
+        | some w => Json.mkObj [("vals", Json.arr (w.vals.map f64Bits)),
+            ("shs", Json.arr (w.shs.map shJson)), ("x", f64Bits w.x), ("s", shJson w.s),
+            ("thread", Json.arr #[dimJ w.tg, dimJ w.lid])])])
+
+end AIRLean.Nan.ShadowRun

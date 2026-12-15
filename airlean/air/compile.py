@@ -1,0 +1,507 @@
+"""Wrappers around Apple's Metal toolchain (xcrun -sdk macosx ...).
+
+Public API
+----------
+compile_metal(path=None, *, text=None, include_dirs=(), defines=None, std=None,
+              fast_math=False, extra_flags=(), out_dir=None) -> Path
+    MSL (a .metal file, or source text) -> textual AIR (.ll), cached by content hash under
+    out/cache/compile/.
+source_lines(plain, debug) -> dict | None
+    AIR line -> source line, from the same compile with `-gline-tables-only`; None when the two
+    compiles differ in more than debug metadata.
+compile_ll_to_metallib(ll_path, out_path, *, verify_load=True, functions=None) -> Path
+    textual AIR -> .air (`metal-as`, fallback `metal -c`) -> .metallib (`metallib`), then
+    checks that Metal can load the library and instantiate every kernel (PyObjC).  This lets
+    the exact IR we analyse run on the GPU.  Checked: `metal-opt -S` of the metal-as output
+    is identical to the input .ll (softmax.ll, 2,324 lines); `metal -c` differs only in
+    use-list order ('; preds' comments); a kernel assembled this way ran on the GPU with
+    correct results.
+verify_air(ll_path, level="full") -> (ok, message)
+    Apple's AIR verifier: `metal-opt -air-verify --air-verification-level=full x.ll`.
+list_metallib_functions(metallib_path) -> dict[name, MetallibFunction]
+ll_from_metallib(metallib_path, function_name, out_dir=None) -> Path
+    Textual AIR of one function of an existing .metallib.
+toolchain_version() -> str
+
+metallib -> textual IR (investigated 2026-12-09, Metal toolchain 32023.922)
+------------------------------------------------------------------------
+* `metal-objdump --metallib -d lib.metallib` prints the LLVM IR of *every* function module;
+  `--disassemble-symbols=` is ignored with --metallib, so on mlx.metallib (214 MB, 18,817
+  functions) it writes ~900 MB of text in ~10 s.  `metallib --function-name=` cannot read
+  a .metallib as input ("Unexpected bitcode file").
+* What works (and what ll_from_metallib does): parse the MTLB container directly.  Header:
+  'MTLB', ..., u64 file size @0x10, function list (offset,size) @0x18, public metadata
+  @0x28, private metadata @0x38, bitcode section (offset,size) @0x48.  Function list:
+  u32 count, then per function u32 entry size (counted from the size field) followed by
+  tagged fields `TAG u16 len data` up to 'ENDT'; NAME = C string, TYPE (u8; 2 = kernel),
+  MDSZ = u64 bitcode size, OFFT = 3 x u64 (public md, private md, bitcode offset relative
+  to the respective section).  The function's module is the wrapped LLVM bitcode
+  (0x0B17C0DE wrapper) at bitcode_section + OFFT[2], MDSZ bytes.  `metal-opt -S x.bc`
+  turns it into textual IR (~0.04 s per function, table read ~0.03 s for mlx.metallib);
+  llvmlite's LLVM-14 `parse_bitcode` also reads these modules and is used as a fallback.
+  Each function module is self-contained (callees linked in) and carries its own
+  !air.kernel metadata, so parse_module() can be applied directly.
+"""
+from __future__ import annotations
+
+import functools
+import hashlib
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional, Sequence, Union
+
+from airlean import sandbox
+
+__all__ = ["CompileError", "compile_metal", "source_lines", "without_line_markers", "compile_ll_to_metallib", "verify_air",
+           "ll_from_metallib", "list_metallib_functions", "toolchain_version",
+           "MetallibFunction", "load_metallib_functions"]
+
+
+class CompileError(RuntimeError):
+    """A toolchain command failed. `.cmd`, `.stderr`, `.returncode` are attached."""
+
+    def __init__(self, msg: str, cmd: Sequence[str] = (), stderr: str = "", returncode: int = 0):
+        super().__init__(msg + (f"\n--- stderr ---\n{stderr.strip()}" if stderr else ""))
+        self.cmd, self.stderr, self.returncode = list(cmd), stderr, returncode
+
+
+def _repo_out() -> Path:
+    env = os.environ.get("AIRLEAN_OUT")   # re-read: tests point it at a temp dir
+    if env:
+        return Path(env)
+    from airlean.paths import OUT
+    return OUT
+
+
+def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float = 600,
+         reads: Sequence[Path] = (), writes: Sequence[Path] = ()):
+    """Run `xcrun tool args`. With --untrusted (airlean.sandbox) the tool runs in a sandbox that
+    may read only the folders `reads` and `writes` (besides the toolchain) and write `writes`,
+    in the first of `writes`, with an empty environment (the user's variables, tokens
+    included, must not reach the tool or its messages) and at most sandbox.TIMEOUT seconds."""
+    cmd = ["xcrun", "-sdk", "macosx", tool, *map(str, args)]
+    run = dict(capture_output=True, text=True, timeout=timeout)
+    if sandbox.untrusted():
+        exe, sdk = _resolved(tool)
+        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(exe.parents[2], [sdk, *reads], writes),
+               str(exe), *map(str, args)]
+        home = str(writes[0]) if writes else "/"     # the tools crash on a cwd they cannot stat
+        run.update(env={"SDKROOT": str(sdk), "TMPDIR": home, "PATH": "/usr/bin:/bin"}, cwd=home,
+                   timeout=min(timeout, sandbox.TIMEOUT))
+    try:
+        r = subprocess.run(cmd, **run)
+    except FileNotFoundError as e:
+        raise CompileError(f"cannot run xcrun ({e}); is Xcode / the Metal toolchain installed?",
+                           cmd) from e
+    except subprocess.TimeoutExpired as e:
+        raise CompileError(f"{tool} timed out after {run['timeout']}s", cmd) from e
+    if check and r.returncode != 0:
+        shown = cmd[3:] if "env" in run else cmd     # without the sandbox profile
+        raise CompileError(f"{tool} failed (exit {r.returncode}): {' '.join(shown)}", cmd,
+                           r.stderr or r.stdout, r.returncode)
+    return r
+
+
+_RESOLVED: dict = {}
+
+
+def _resolved(tool: str) -> tuple:
+    """(path of `tool`, SDK path), found by xcrun outside the sandbox (xcrun itself needs more
+    than the sandbox allows). A missing tool raises the error `xcrun tool` would give, so
+    pipeline.missing_tool still names it."""
+    if tool not in _RESOLVED:
+        found = []
+        for args in (["-f", tool], ["--show-sdk-path"]):
+            cmd = ["xcrun", "-sdk", "macosx", *args]
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True)
+            except FileNotFoundError as e:
+                raise CompileError(f"cannot run xcrun ({e})", cmd) from e
+            if r.returncode != 0:
+                raise CompileError(f"xcrun cannot find {tool}", ["xcrun", "-sdk", "macosx", tool],
+                                   r.stderr, r.returncode)
+            found.append(Path(r.stdout.strip()).resolve())
+        _RESOLVED[tool] = tuple(found)
+    return _RESOLVED[tool]
+
+
+_VERSION: Optional[str] = None
+
+
+def toolchain_version() -> str:
+    global _VERSION
+    if _VERSION is None:
+        r = _run("metal", ["--version"])
+        _VERSION = (r.stdout or r.stderr).splitlines()[0].strip()
+    return _VERSION
+
+
+# --------------------------------------------------------------------------- MSL -> .ll
+
+def _std_flag(std: str) -> str:
+    s = std.strip()
+    if s.startswith("-std="):
+        return s
+    if re.fullmatch(r"\d+(\.\d+)?", s):
+        s = "metal" + s
+    return "-std=" + s
+
+
+def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = None,
+                  include_dirs: Sequence[Union[str, Path]] = (),
+                  defines=None, std: Optional[str] = None,
+                  fast_math: bool = False, extra_flags: Sequence[str] = (),
+                  out_dir: Optional[Union[str, Path]] = None) -> Path:
+    """Compile MSL to textual AIR (LLVM IR) and return the .ll path.
+
+    `defines` is a dict {NAME: value-or-None} or an iterable of "NAME[=value]" strings.
+    `std` is e.g. "metal3.1" / "3.1" / "-std=metal4.1".
+    Give exactly one of `path` (a .metal file) and `text` (MSL source text). Text is never
+    read as a file name, whatever it contains: recorded source is untrusted.
+    Text sources are written to the cache directory, so relative #includes must be reachable
+    through `include_dirs`.  Outputs are cached by a hash of the source text, the absolute
+    source path (for file sources), all flags and the toolchain version (transitive #include
+    contents are NOT part of the key).
+    """
+    if (path is None) == (text is None):
+        raise TypeError("compile_metal: give exactly one of path and text=")
+    src_path: Optional[Path] = None
+    if path is not None:
+        src_path = Path(path).resolve()
+        text = src_path.read_text()
+    flags = ["-x", "metal", "-S", "-emit-llvm", "-c"]
+    flags.append("-ffast-math" if fast_math else "-fno-fast-math")
+    if std:
+        flags.append(_std_flag(std))
+    for d in include_dirs:
+        flags.append(f"-I{Path(d).resolve()}")
+    if isinstance(defines, dict):
+        for k, v in sorted(defines.items()):
+            flags.append(f"-D{k}" if v is None else f"-D{k}={v}")
+    else:
+        flags.extend(f"-D{d}" for d in (defines or ()))
+    flags.extend(extra_flags)
+    h = hashlib.sha256()
+    for part in (toolchain_version(), str(src_path or ""), text, "\0".join(flags)):
+        h.update(part.encode())
+        h.update(b"\0\0")
+    key = h.hexdigest()[:24]
+    cache = _repo_out() / "cache" / "compile"
+    dst_dir = Path(out_dir) if out_dir is not None else cache
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    stem = (src_path.stem if src_path else "src") + "_" + key
+    out = dst_dir / f"{stem}.ll"
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    cached = cache / f"{stem}.ll"
+    if cached.exists() and cached.stat().st_size > 0 and cached != out:
+        shutil.copyfile(cached, out)
+        return out
+    if sandbox.untrusted():
+        _compile_untrusted(flags, text, include_dirs, stem, out)
+        return out
+    if src_path is None:
+        src_file = dst_dir / f"{stem}.metal"       # next to its output: out_dir keeps out/ clean
+        src_file.write_text(text)
+    else:
+        src_file = src_path
+    tmp = out.with_suffix(f".tmp{os.getpid()}.ll")
+    try:
+        _run("metal", [*flags, str(src_file), "-o", str(tmp)])
+        os.replace(tmp, out)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    return out
+
+
+def _compile_untrusted(flags: list, text: str, include_dirs, stem: str, out: Path) -> None:
+    """compile_metal's compile with --untrusted: the source goes to a new input folder and the
+    output to a new output folder, both in the run's scratch folder; clang's module cache is
+    the run's own, so one recording's compile cannot change what another's reads."""
+    size = len(text.encode())
+    if size > sandbox.MAX_SOURCE:
+        raise CompileError(f"source of {size} bytes, above the --untrusted cap of {sandbox.MAX_SOURCE}")
+    mods = sandbox.scratch() / "modules"
+    mods.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=sandbox.scratch()) as td:
+        src, dst = Path(td) / "in", Path(td) / "out"
+        src.mkdir()
+        dst.mkdir()
+        (src / f"{stem}.metal").write_text(text)
+        _run("metal", [*flags, f"-fmodules-cache-path={mods}", str(src / f"{stem}.metal"), "-o",
+                       str(dst / "out.ll")], reads=[src, *include_dirs], writes=[dst, mods])
+        tmp = out.with_suffix(f".tmp{os.getpid()}.ll")
+        shutil.copyfile(dst / "out.ll", tmp)
+        os.replace(tmp, out)
+
+
+_DBG = re.compile(r",? !dbg !(\d+)")
+_MD = re.compile(r"^!(\d+) = (.*)$", re.M)
+
+
+def _code(lines: list) -> list:
+    """The lines of a .ll before its metadata, debug attachments and metadata numbers taken
+    out, without the two lines naming the source file."""
+    end = next((i for i, x in enumerate(lines) if x.startswith("!")), len(lines))
+    return [re.sub(r"!\d+", "!", _DBG.sub("", x)) for x in lines[2:end]]
+
+
+def without_line_markers(text: str) -> str:
+    """`text` with its `#line` directives blanked (the line count stays): compiled with
+    `-gline-tables-only`, every location is then a line of `text` itself (MLX's JIT sources
+    name each header they paste in with `#line`). Only `__LINE__` and `__FILE__` see the
+    difference, and source_lines refuses a compile whose code changed."""
+    return re.sub(r"(?m)^[ \t]*#[ \t]*(?:line[ \t]+)?\d+\b.*$", "", text)
+
+
+def source_lines(plain: Union[str, Path], debug: Union[str, Path]) -> Optional[dict]:
+    """{AIR line of `plain`: line of the compiled source}, read from `debug`, the same compile
+    with `-gline-tables-only`: the innermost location in the compiled file itself (code inlined
+    from a header is placed at its call). Line tables do not change the code, so the two have
+    the same instructions on the same lines; when they differ in anything but debug metadata,
+    the lines of `plain` have no exact source line: None."""
+    a, b = Path(plain).read_text(), Path(debug).read_text()
+    lb = b.splitlines()
+    if _code(a.splitlines()) != _code(lb):
+        return None
+    md = dict(_MD.findall(b))
+    top = re.search(r'^source_filename = "(.*)"$', b, re.M)
+    top_file = top and os.path.basename(top.group(1))
+
+    def in_top(scope: str) -> bool:
+        for _ in range(64):
+            t = md.get(scope, "")
+            m = re.search(r"\bfile: !(\d+)", t)
+            if m:
+                name = re.search(r'filename: "([^"]*)"', md.get(m.group(1), ""))
+                return bool(name) and os.path.basename(name.group(1)) == top_file
+            m = re.search(r"\bscope: !(\d+)", t)
+            if not m:
+                return False
+            scope = m.group(1)
+        return False
+
+    out = {}
+    for no, x in enumerate(lb, 1):
+        m = _DBG.search(x)
+        ref = m and m.group(1)
+        for _ in range(64):
+            loc = re.match(r"(?:distinct )?!DILocation\(line: (\d+)(?:, column: \d+)?, scope: !(\d+)"
+                           r"(?:, inlinedAt: !(\d+))?", md.get(ref, "")) if ref else None
+            if not loc:
+                break
+            if in_top(loc.group(2)):
+                if int(loc.group(1)) > 0:
+                    out[no] = int(loc.group(1))
+                break
+            ref = loc.group(3)
+    return out
+
+
+# --------------------------------------------------------------------------- .ll -> .metallib
+
+def _kernel_names_in_ll(text: str) -> list:
+    names = []
+    m = re.search(r"^!air\.kernel = !\{(.*)\}$", text, re.M)
+    if not m:
+        return names
+    for ref in re.findall(r"!(\d+)", m.group(1)):
+        mm = re.search(rf"^!{ref} = !\{{[^@]*@(\"[^\"]*\"|[-A-Za-z$._0-9]+)", text, re.M)
+        if mm:
+            names.append(mm.group(1).strip('"'))
+    return names
+
+
+def load_metallib_functions(metallib_path: Union[str, Path], names: Sequence[str]) -> dict:
+    """Load a .metallib with Metal (PyObjC) and instantiate the named functions.
+    Returns {name: MTLFunction}; raises CompileError if anything fails."""
+    try:
+        import Metal  # type: ignore
+        from Foundation import NSURL  # type: ignore
+    except ImportError as e:  # pragma: no cover
+        raise CompileError(f"PyObjC Metal bindings are not available: {e}") from e
+    dev = Metal.MTLCreateSystemDefaultDevice()
+    if dev is None:
+        raise CompileError("no Metal device available")
+    url = NSURL.fileURLWithPath_(str(Path(metallib_path).resolve()))
+    lib, err = dev.newLibraryWithURL_error_(url, None)
+    if lib is None:
+        raise CompileError(f"Metal could not load {metallib_path}: {err}")
+    out = {}
+    have = set(lib.functionNames())
+    for n in names:
+        if n not in have:
+            raise CompileError(f"function {n!r} not found in {metallib_path} (has {len(have)})")
+        fn = lib.newFunctionWithName_(n)
+        if fn is None:
+            raise CompileError(f"newFunctionWithName_({n!r}) returned nil")
+        out[n] = fn
+    return out
+
+
+def compile_ll_to_metallib(ll_path: Union[str, Path], out_path: Union[str, Path], *,
+                           verify_load: bool = True,
+                           functions: Optional[Sequence[str]] = None) -> Path:
+    """Assemble textual AIR into a loadable .metallib (`metal-as` then `metallib`).
+
+    With verify_load (default) the library is loaded through Metal and every kernel listed in
+    `!air.kernel` (or `functions`) is instantiated with newFunctionWithName_; failures raise
+    CompileError.  Functions that use function constants may still need constant values
+    to build a pipeline; this check only creates the MTLFunction objects that do not.
+    """
+    ll_path, out_path = Path(ll_path), Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    air = out_path.with_suffix(".air")
+    try:
+        # metal-as is a plain assembler: disassembling its output gives back the input IR
+        # exactly.  (`metal -c x.ll` also works; it only permutes use-lists.)
+        _run("metal-as", [str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[air.parent])
+    except CompileError as e:
+        try:
+            _run("metal", ["-c", str(ll_path), "-o", str(air)], reads=[ll_path.parent], writes=[air.parent])
+        except CompileError:
+            raise e
+    try:
+        _run("metallib", [str(air), "-o", str(out_path)], writes=[out_path.parent])
+    finally:
+        if air.exists():
+            air.unlink()
+    if verify_load:
+        text = ll_path.read_text()
+        kernels = _kernel_names_in_ll(text)
+        names = list(functions) if functions is not None else kernels
+        if re.search(r"^!air\.function_constants = ", text, re.M):
+            # a kernel can be instantiated without constant values only if the module has no
+            # function constants: when it declares any, skip every kernel
+            names = [n for n in names if n not in kernels]
+        load_metallib_functions(out_path, names)
+    return out_path
+
+
+# --------------------------------------------------------------------------- verifier
+
+def verify_air(ll_path: Union[str, Path], level: str = "full") -> tuple:
+    """Run Apple's AIR verifier. Returns (ok, message)."""
+    r = _run("metal-opt", ["-air-verify", f"--air-verification-level={level}", str(ll_path),
+                           "-o", os.devnull], check=False, reads=[Path(ll_path).parent])
+    msg = (r.stderr + r.stdout).strip()
+    return r.returncode == 0, msg or "ok"
+
+
+# --------------------------------------------------------------------------- metallib -> .ll
+
+@dataclass
+class MetallibFunction:
+    name: str
+    type: Optional[int]          # TYPE tag (2 = kernel, 0 = vertex, 1 = fragment, ...)
+    bitcode_offset: int          # absolute file offset of the wrapped bitcode
+    bitcode_size: int
+
+
+def list_metallib_functions(metallib_path: Union[str, Path]) -> dict:
+    """Parse the function table of a .metallib (MTLB container). Memoised per file version
+    (about 44 ms for MLX's 19,877 functions, and ll_from_metallib needs it per function)."""
+    st = os.stat(metallib_path)
+    return dict(_function_table(os.path.abspath(metallib_path), st.st_mtime_ns, st.st_size))
+
+
+@functools.lru_cache(maxsize=4)
+def _function_table(metallib_path: str, _mtime_ns: int, size: int) -> dict:
+    try:
+        return _parse_function_table(metallib_path, size)
+    except (struct.error, KeyError, UnicodeDecodeError) as e:   # a forged or damaged file
+        raise CompileError(f"{metallib_path}: malformed function table ({e!r})") from None
+
+
+def _parse_function_table(metallib_path: str, size: int) -> dict:
+    with open(metallib_path, "rb") as f:
+        h = f.read(0x58)
+        if h[:4] != b"MTLB":
+            raise CompileError(f"{metallib_path} is not a metallib (magic {h[:4]!r})")
+        fl_off, fl_size = struct.unpack_from("<QQ", h, 0x18)
+        bc_off, _bc_size = struct.unpack_from("<QQ", h, 0x48)
+        if fl_off + fl_size > size:
+            raise struct.error(f"table [{fl_off}, +{fl_size}) beyond the file's {size} bytes")
+        f.seek(fl_off)
+        fl = f.read(fl_size + 4)
+    n = struct.unpack_from("<I", fl, 0)[0]
+    p, out = 4, {}
+    for _ in range(n):
+        sz = struct.unpack_from("<I", fl, p)[0]
+        q, end, ent = p + 4, p + sz, {}
+        while q < end:
+            tag = fl[q:q + 4]
+            q += 4
+            if tag == b"ENDT":
+                break
+            ln = struct.unpack_from("<H", fl, q)[0]
+            q += 2
+            ent[tag] = fl[q:q + ln]
+            q += ln
+        name = ent[b"NAME"].split(b"\0")[0].decode()
+        mdsz = struct.unpack("<Q", ent[b"MDSZ"])[0]
+        offt = struct.unpack("<QQQ", ent[b"OFFT"])
+        ty = ent.get(b"TYPE")
+        out[name] = MetallibFunction(name, ty[0] if ty else None, bc_off + offt[2], mdsz)
+        p = end
+    return out
+
+
+def ll_from_metallib(metallib_path: Union[str, Path], function_name: str,
+                     out_dir: Optional[Union[str, Path]] = None) -> Path:
+    """Extract one function module from a .metallib and disassemble it to textual AIR. With
+    --untrusted the metallib must lie in the recording's libs/ folder (sandbox.library)."""
+    if sandbox.untrusted():
+        try:
+            metallib_path = sandbox.library(metallib_path)
+        except (OSError, ValueError) as e:
+            raise CompileError(str(e)) from e
+    funcs = list_metallib_functions(metallib_path)
+    if function_name not in funcs:
+        raise KeyError(f"{function_name!r} not in {metallib_path} ({len(funcs)} functions)")
+    fe = funcs[function_name]
+    st = os.stat(metallib_path)
+    key = hashlib.sha1(f"{os.path.abspath(metallib_path)}|{st.st_mtime_ns}|{st.st_size}|"
+                       f"{function_name}".encode()).hexdigest()[:16]
+    dst = Path(out_dir) if out_dir is not None else _repo_out() / "cache" / "metallib_ll"
+    dst.mkdir(parents=True, exist_ok=True)
+    safe = re.sub(r"[^A-Za-z0-9_.-]", "_", function_name)[:120]
+    out = dst / f"{safe}_{key}.ll"
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    with open(metallib_path, "rb") as f:
+        f.seek(fe.bitcode_offset)
+        bc = f.read(fe.bitcode_size)
+    if bc[:4] not in (b"\xde\xc0\x17\x0b", b"BC\xc0\xde"):
+        raise CompileError(f"unexpected bitcode magic {bc[:4].hex()} for {function_name}")
+    with tempfile.TemporaryDirectory(dir=dst) as td:
+        bcf = Path(td) / "f.bc"
+        bcf.write_bytes(bc)
+        tmp = Path(td) / "f.ll"
+        try:
+            _run("metal-opt", ["-S", str(bcf), "-o", str(tmp)], reads=[Path(td)], writes=[Path(td)])
+        except CompileError as e:
+            if sandbox.untrusted():     # llvmlite would parse the bitcode in this process
+                raise CompileError(f"metal-opt cannot read {function_name} (the llvmlite fallback "
+                                   f"is off with --untrusted)", e.cmd, e.stderr, e.returncode) from e
+            try:
+                import llvmlite.binding as llvm  # LLVM 14 reader as fallback (optional, [test] extra)
+            except ImportError:
+                raise CompileError(f"metal-opt cannot read {function_name}, and the llvmlite fallback is "
+                                   f"not installed (pip install 'llvmlite<0.44')", e.cmd, e.stderr,
+                                   e.returncode) from e
+            try:
+                llvm.initialize()           # llvmlite >= 0.45 initializes itself and raises here
+            except RuntimeError:
+                pass
+            llvm.initialize_native_asmparser()
+            tmp.write_text(str(llvm.parse_bitcode(bc)))
+        os.replace(tmp, out)
+    return out

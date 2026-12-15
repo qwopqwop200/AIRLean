@@ -1,0 +1,157 @@
+# Compatibility
+
+What AIRLean runs on, in three tiers:
+
+- **tested**: the test suite and the benchmark run there, and the MEASURED hardware facts of
+  [apple-gpu.md](apple-gpu.md) were measured there;
+- **expected**: should work, but nobody has run the suite there; verdicts are not validated;
+- **unsupported**: does not work, or AIRLean refuses.
+
+Only the latest AIRLean commit is supported.
+
+## Chips and macOS
+
+| Tier | Builds | Notes |
+|---|---|---|
+| tested | Apple9 GPU family (M4 Pro) on macOS 27.2 | `airlean.doctor.TESTED` holds this list |
+| expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested build only. AIRLean never weakens a finding on a MEASURED-only fact |
+| unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (a paravirtual Metal device) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
+
+On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:
+
+```
+airlean: warning: Apple8 on macOS 26.1 is not a build AIRLean was tested on (Apple9 on macOS 27.2); verdicts are not validated here (docs/compat.md)
+```
+
+Run `airlean doctor --probes` there: the probes plant an out-of-bounds write and a race and
+fail when they are not reported.
+
+On M5 (GPU generation 17 and macOS 26.2 or later), MLX runs its tensor-op (`*_nax`) kernels;
+the evaluator models `matmul2d` and `convolution2d` (preview checkers: their findings are
+SUSPECT without `--preview`); forms outside the models are reported as not analysed. PyTorch 2.15
+and later uses tensor ops on M4 too ([apple-gpu.md](apple-gpu.md) section 7).
+
+## Toolchain
+
+Xcode with the Metal toolchain (`metal`, `metal-as`, `metal-opt`, `metallib`); Xcode 26 and
+later ship it separately (`xcodebuild -downloadComponent MetalToolchain`). Tested with Metal
+toolchain 32023.922 (Metal 4.1). The recorder is built on first use with `clang` from the
+command line tools. `airlean doctor` checks both.
+
+Lean decides every verdict. In a source checkout that needs elan with the toolchain in
+`lean/lean-toolchain` (Lean 4.34.1, no Mathlib): `airlean setup --lean` builds the executables
+and `airlean doctor` checks them. The macOS arm64 wheel (`py3-none-macosx_14_0_arm64`, built on
+macOS 14 by `.github/workflows/release.yml`) carries them prebuilt and needs no elan; other
+wheels and the sdist have none, and every analysis there stops with exit 4.
+
+## Python
+
+| What | Tested | Expected | Unsupported |
+|---|---|---|---|
+| AIRLean's own Python | 3.12; 3.11 and 3.13 run the GPU-free suite (`scripts/preflight.sh`) | later versions (`requires-python = ">=3.11"`) | 3.10 and earlier |
+| The recorded program's Python | 3.12 (the benchmark venvs) | any CPython the recorder can be injected into; the hook files in `airlean/record/pyhook/` parse on 3.9 (not imported there) | `/usr/bin/python3` and other binaries protected by System Integrity Protection: the dynamic loader ignores `DYLD_INSERT_LIBRARIES` for them; use a Python from Homebrew, uv or conda |
+
+## Libraries
+
+Tested means the benchmark (`airlean/bench.py` `LIBVER`, [benchmark.md](benchmark.md)) runs
+there.
+
+| Library | Tested | Expected |
+|---|---|---|
+| MLX | 0.32.4, 0.32.5, main at `b38ebf4` | other releases (the AIR is read from the shipped metallib) |
+| PyTorch (MPS) | 2.9.1, 2.15.0, nightly 2.17.0.dev20261209 | other releases |
+| llama.cpp / ggml | tag `b13115` | other tags (`airlean.targets.ggml --tag`) |
+| tinygrad | 0.14.0 | other releases |
+
+Any other program that dispatches Metal compute work through the Metal API is recorded too;
+its kernels are interpreted when their AIR can be located: the shipped metallib, the captured
+source, or an AIR index ([architecture.md](architecture.md)). Kernels of Apple's own
+frameworks (libraries under `/System/`, such as MPS and MPSGraph) are replayed on the GPU but
+not interpreted unless `--apple-air` is given; their findings are capped at SUSPECT.
+
+## Stability
+
+AIRLean's version is MAJOR.MINOR.PATCH. From 1.0.0 on, the contracts below change only
+compatibly within a major version: a minor release may add to them, and only a new major
+version may break them. A patch release fixes bugs and adds nothing to them.
+
+| Contract | Version | Specification | Frozen copy and test |
+|---|---|---|---|
+| Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
+| [Exit codes](exit-codes.md) 0-4 and their precedence | the package version | [exit-codes.md](exit-codes.md) | `tests/test_contracts.py`, `tests/test_cli_exit.py` |
+| Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
+| [Recording format](recording-format.md) | `format_version` 2.3 (2.x reads every older version) | [recording-format.md](recording-format.md) | the corpus `tests/fixtures/formats/`, one recording per version |
+| Python API: `airlean.__all__` and the names [api.md](api.md) lists | the package version | [api.md](api.md) | the `python` part of `tests/contracts/api-v1.json` |
+| The recorder's exported C functions (`mtlrec_*`, found with `dlsym`) | the package version | [api.md](api.md#the-recorders-exported-functions) | the `c` part of `tests/contracts/api-v1.json` |
+| Gate snapshots (`tests/golden/`, `tests/golden/gpu/`, read by `airlean selftest`) | format 1 | [benchmark.md](benchmark.md#snapshot-format) | `tests/test_contracts.py` |
+
+`tests/test_contracts.py` (GPU-free, in the fast suite) compares each contract with its frozen
+copy, so a breaking change fails before it merges. It plays the part of `griffe check` against
+the last tag, offline. The frozen copies change only at a release, and only by addition.
+
+### Compatible changes
+
+These need no new major version and no change to the frozen copies. The tests check that what
+the frozen version requires is still there, with its type and meaning; they do not forbid
+additions. Work that adds an output channel (performance findings, advisory patches, findings
+about Apple frameworks) adds keys and kinds in this way.
+
+- Command line: a new command, a new flag, a new value of a flag that takes a list.
+- Findings document: a new key anywhere, including in `details` and the coverage block; a new
+  finding kind; a new `stats` counter. Readers must ignore keys and kinds they do not know.
+  `schema_version` stays 1.
+- Recording format: a new minor version, which adds fields, files, events, meta phases or notes
+  that an older reader may ignore. Every version stays readable (below).
+- Python API: a new name; a new keyword argument with a default; a new dataclass field with a
+  default (pass dataclass fields that have a default by keyword: their order is not part of the
+  contract); a new method; a new attribute.
+- Gate snapshots: a new key in a launch entry; the change that adds it rewrites the snapshots
+  with `--update`.
+
+### Breaking changes
+
+Only in a new major version, after a deprecation:
+
+- removing or renaming a command, flag, key, name, parameter, field or exit code, or giving one
+  another type or meaning;
+- a new exit code, or a new precedence between the codes;
+- a new tier, or a new value of any other closed list (`enum` or `const` in the schema);
+- a parameter that becomes required, a new parameter without a default, positional parameters
+  in another order, a switch (`None`, `True`, `False`) default that changes;
+- a new major recording format version (it changes a field so that an older reader would read
+  it wrong), and a new `requires` feature, which an older reader refuses (exit 4) instead of
+  misreading. A soundness fix may need either one in a minor release; the release notes then
+  say so;
+- gate snapshots: `"format": 2` for a change of what a key means (version 1 has no `format`
+  key).
+
+Tuning values (time limits, worker counts, byte budgets, sampling) are not part of the
+contract and may change in a minor release.
+
+### Deprecation
+
+A command, flag, key, name or parameter that is to go is first deprecated: it keeps working
+for at least one minor release, and the release notes say what replaces it. A deprecated flag
+prints one line on stderr, such as
+``airlean: `--keep PATH` is deprecated: use `--out PATH --keep` ``; a deprecated Python name
+raises `DeprecationWarning`; a deprecated key of the findings document says "deprecated" in its
+schema description and is still written. Removal comes with the next major version.
+
+Recordings are users' data: every released recording format stays readable, also in later
+major versions. AIRLean never writes an old format and never upgrades a recording in place;
+it refuses a newer major version or an unknown `requires` feature with exit 4.
+
+### Not part of the contract
+
+- Verdicts. A patch release may report new bugs, or demote a finding kind to SUSPECT after a
+  false positive ([findings.md](findings.md#false-positive-reports)).
+- The printed report text; scripts should read the `--json` document instead.
+- Developer commands (`airlean --help` lists them apart), modules and names not listed above,
+  environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
+
+### Before 1.0
+
+AIRLean is at 0.x. Until 1.0.0, the command line, the exit codes, schema version 1 of the
+findings document and the readability of every released recording format are kept as above;
+the Python API is provisional. The rules above apply in full from the 1.0.0 tag on; the tests
+already enforce them on the main branch.

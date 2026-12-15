@@ -1,0 +1,220 @@
+"""Lean's taint monitor checks stage B's DEFINITE findings
+(docs/lean.md, "Taint monitor in the evaluator").
+
+A stage B finding of a kind the monitor decides (MONITORED) is DEFINITE because the finder's
+taint says its address, divisor, condition or value is exact on an untainted path. `check` asks
+`lake exe monitorcheck` (lean/MonitorCheck.lean, lean/AIRLean/Sem/Monitor.lean) to decide the same
+launch: it writes the launch (`write_launch`: the AIR, the dispatch line, the threadgroups up to
+the last witness's, the seed and options); monitorcheck builds the case memory from it
+(lean/AIRLean/Rec/Case.lean), runs the monitor and reads the
+tier Lean gives the same kind at the same line. `details.lean_monitor` says what Lean said:
+"definite", "suspect", "not found", or "unchecked: <why>" (no case; a construct the check does
+not model before the finding, where Lean's run stops: it decides only what it reached).
+
+Lean decides: a finding stays DEFINITE only when Lean's run gives it DEFINITE too. One Lean reports
+SUSPECT or not at all in a complete run is a disagreement, an AIRLean bug: a tool failure (exit 4;
+leanexe.Mismatch under pytest). One Lean could not check (no case, or a partial run that did not
+reach it) becomes SUSPECT (`lean_monitor_lowered`). A missing or stale monitorcheck, a crash, an
+answer it cannot read or an `error` answer (it could not read the case: not a construct it does
+not model, which is `unsupported`) stops the run (ToolError, exit 4).
+"""
+from __future__ import annotations
+
+import functools
+import json
+import os
+import subprocess
+import tempfile
+import zlib
+from pathlib import Path
+from typing import Optional
+
+from .dispatch import DEFINITE, SUSPECT
+from . import leanexe
+from .errors import ToolError
+from .paths import CACHE
+
+# finding kinds whose tier the monitor decides (Monitor.lean: accesses, division, unreachable and
+# poison-like uses)
+MONITORED = frozenset({"oob-read", "oob-write", "div-by-zero", "undef-use", "uninit-read",
+                       "int-overflow", "inactive-lane-read", "oob-tensor", "oob-annotated"})
+# the launch's input bytes: monitorcheck reads them from the dispatch line and holds them dense
+# (about 16 bytes of memory per input byte at most); sparse buffers start at
+# 256 MiB (`runopts.SPARSE_FROM`), which the case does not take
+MAX_BYTES = 128 << 20
+MAX_THREADGROUPS = 256      # threadgroups up to the last witness's
+MAX_STEPS = 50_000_000      # interpreted instructions of a run the monitor covers (leanstageb)
+# the options a case records (docs/leandiff.md); monitorcheck reads ftz (None: the module's)
+OPTION_KEYS = ("ftz", "races", "strict_memflags", "report_suspect", "exit_before_barrier",
+               "max_records_per_word")
+
+
+@functools.cache
+def rcp_file() -> Optional[Path]:
+    """The reciprocal table of this GPU (airlean/gpu/fastdiv.py) as the raw bytes monitorcheck
+    reads, written next to the cached compressed one; None when there is none (the monitor never
+    measures it: the finder's callers do when a launch needs it)."""
+    from .gpu import fastdiv
+    key = fastdiv._key()
+    if key is None:
+        return None
+    src = CACHE / "rcp" / f"{key}.bin"
+    p = src.with_suffix(".raw")
+    if not p.exists():
+        try:
+            t = zlib.decompress(src.read_bytes())
+        except (OSError, zlib.error):
+            return None
+        if len(t) != fastdiv.N:
+            return None
+        tmp = p.with_suffix(f".tmp{os.getpid()}")
+        tmp.write_bytes(t)
+        os.replace(tmp, p)
+    return p
+
+
+def run(cases: list, timeout: float = 1800) -> list:
+    """monitorcheck's answer (a dict per case: status, findings) for each case directory."""
+    exe = leanexe.require("monitorcheck", "stage B's DEFINITE findings (the taint monitor)")
+    rcp = rcp_file()
+    # the math tables, if measured (stage B's finder measures them when a launch needs them)
+    from .gpu import mathtab
+    math = mathtab.table_file(measure_missing=False)
+    args = [str(exe)] + (["--math", str(math)] if math else []) + (["--rcp", str(rcp)] if rcp else [])
+    try:
+        p = subprocess.run(args, input="".join(f"{c}\n" for c in cases), capture_output=True,
+                           text=True, timeout=timeout)
+        if p.returncode:
+            raise ValueError(f"exit {p.returncode}: {p.stderr.strip()[-300:]}")
+        out = [json.loads(x) for x in p.stdout.splitlines()]
+    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        raise ToolError(f"monitorcheck failed ({type(e).__name__}: {e})") from None
+    if len(out) != len(cases) or not all(isinstance(x, dict) for x in out):
+        raise ToolError(f"monitorcheck failed: {len(out)} answers to {len(cases)} cases")
+    return out
+
+
+def _tg_prefix(res, findings) -> list:
+    """The threadgroups stage B ran, up to the last one a finding's witness is in (all
+    for a finding without a witness)."""
+    run = [tuple(c) for c in res.threadgroups_run]
+    last = -1
+    for f in findings:
+        tg = tuple(f.thread[0]) if f.thread else None
+        last = max(last, run.index(tg) if tg in run else len(run) - 1)
+    return run[:last + 1]
+
+
+def no_case(ll, d) -> Optional[str]:
+    """Why the monitor cannot take launch `d` of the AIR file `ll`, or None. Resources (an
+    encoder's useResource list: every indirect command buffer launch has one) are reached only
+    through pointers; those a pointer the host stored points into are the case's, but a pointer
+    the kernel forms from other data could reach the rest."""
+    from .hazard.bindings import _forms_pointers
+    if len(d.pointer_targets()) < len(d.resources) and _forms_pointers(ll, d.kernel):
+        return "stored pointers (resources, pointer fixups)"
+    if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
+        return "no threads"
+    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(b.data or b"")) for b in d.buffers)
+           + sum(len(b.data) for b in d.bytes_args))
+    return f"inputs of {inb} bytes" if inb > MAX_BYTES else None
+
+
+def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=None,
+                 gaps=None) -> None:
+    """The launch directory monitorcheck and leaneval build their case from
+    (lean/AIRLean/Rec/Case.lean, FinderCase.lean): the path of the kernel's AIR file `ll` (Lean
+    parses what the kernel uses of it, lean/AIRLean/IR/Kernel.lean), the dispatch line
+    (`Dispatch.to_json`, its snapshots in files: `snapshots`, [buffers or resources, position,
+    data or data_before, file]) and the run's threadgroups, seed, step budget and options, the
+    sparse span and page (`runopts.SPARSE_FROM`, `PAGE`). leaneval's: `case`, keys added to its
+    case (`findings_only`, the multi-fill pattern `fill`, ...); `gaps` ({buffer id: mask over its
+    bytes}), the bytes an access-set run seeds uninitialised (`hazard.access`)."""
+    from . import runopts
+    path.mkdir(parents=True, exist_ok=True)
+    # the snapshots as raw files beside the line (tens of MiB of base64 parse slowly in Lean)
+    line, snaps = d.to_dict(), []
+    for kind in ("buffers", "resources"):
+        for i, b in enumerate(getattr(d, kind)):
+            for k in ("data", "data_before"):
+                v = getattr(b, k)
+                if v is not None:
+                    name = f"{kind[0]}{i}{k[4:]}.bin"
+                    (path / name).write_bytes(v)
+                    snaps.append([kind, i, k, name])
+                    line[kind][i][k] = None
+    (path / "dispatch.json").write_text(json.dumps(line) + "\n")
+    files = []
+    for k, (bid, m) in enumerate((gaps or {}).items()):
+        (path / f"gap{k}.bin").write_bytes(bytes(m))
+        files.append([bid, f"gap{k}.bin"])
+    (path / "launch.json").write_text(json.dumps({
+        "air": str(Path(ll).resolve()), "dispatch": "dispatch.json", "kernel": d.kernel,
+        "threadgroups": [list(c) for c in tgs], "seed": seed, "max_steps_per_thread": max_steps,
+        "options": {k: getattr(opt, k) for k in OPTION_KEYS},
+        "max_buffer_bytes": opt.max_buffer_bytes,
+        "sparse_from": runopts.SPARSE_FROM, "page": runopts.PAGE, "snapshots": snaps,
+        **({"case": case} if case else {}), **({"gaps": files} if files else {})}))
+
+
+def lean_tiers(ll, d, res, findings, max_steps: int, seed: int, opt) -> tuple:
+    """({(kind, line): tier} of the monitor's findings, cut) for the launch, or (None, why).
+    cut: "" or why Lean's run stopped early (its findings are then those of a prefix of stage
+    B's run), or what it did not compute (a value it went on without, a thread it stopped at a
+    fault where stage B's run goes on)."""
+    tgs = _tg_prefix(res, findings)
+    if len(tgs) > MAX_THREADGROUPS:
+        return None, f"{len(tgs)} threadgroups before the witness"
+    # the monitor checks only runs stage B completed: none of a launch whose run did not
+    # get through a threadgroup, or stopped in the last one the witnesses need
+    if not tgs:
+        return None, "no case: no threadgroup ran"
+    if res.unsupported is not None and len(tgs) == len(res.threadgroups_run):
+        return None, f"no case: stage B: {res.unsupported}"
+    why = no_case(ll, d)
+    if why:
+        return None, f"no case: {why}"
+    with tempfile.TemporaryDirectory(prefix="airlean-monitor-") as tmp:
+        write_launch(Path(tmp), ll, d, tgs, max_steps, seed, opt)
+        got = run([Path(tmp)])[0]
+    if got.get("status") == "error":
+        # not a construct it does not model: it could not read the launch (a reader bug)
+        raise ToolError(f"monitorcheck failed on {d.kernel}: {got.get('reason', '')}")
+    if got.get("status") != "ok":
+        return None, got.get("reason") or got.get("status", "error")
+    cut = got.get("cut") or ""
+    if got.get("unknown"):
+        cut = f"{cut}; " if cut else ""
+        cut += f"not computed: {got['unknown']}"
+    return ({(f["kind"], f["line"]): f["tier"] for f in got.get("findings", [])}, cut)
+
+
+def check(ll, d, res, *, max_steps_per_thread: int = 2_000_000, seed: int = 0,
+          options=None, **_kw) -> None:
+    """Lean's monitor decides the DEFINITE findings of res (run_dispatch's result for d, whose
+    AIR file is `ll`) of the MONITORED kinds: the ones it does not give DEFINITE become SUSPECT
+    (module docstring)."""
+    todo = [f for f in res.findings if f.tier == DEFINITE and f.kind in MONITORED]
+    if not todo:
+        return
+    leanexe.require("monitorcheck", "stage B's DEFINITE findings (the taint monitor)")
+    from .runopts import SemOptions
+    tiers, why = lean_tiers(ll, d, res, todo, max_steps_per_thread, seed,
+                            options or SemOptions())
+    for f in todo:
+        if tiers is None:
+            said = f"unchecked: {why}"
+        else:
+            said = tiers.get((f.kind, f.line), "not found")
+            if said != DEFINITE and why:
+                # Lean's run stopped early: it may not have reached this finding (or its
+                # DEFINITE instance)
+                said = f"unchecked: {said} in a partial run: {why}"
+        f.details = dict(f.details or {}, lean_monitor=said)
+        if said == DEFINITE:
+            continue
+        f.tier = SUSPECT
+        f.details["lean_monitor_lowered"] = True
+        if not said.startswith("unchecked"):
+            leanexe.disagree(f"Lean's monitor does not support DEFINITE {f.kind} at line {f.line} "
+                             f"in {f.kernel}: {said}")

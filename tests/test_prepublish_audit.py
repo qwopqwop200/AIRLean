@@ -1,0 +1,86 @@
+"""scripts/prepublish_audit.py on a planted tree: each check fails on its own kind of
+leak, leads are reported and fail only with --fail-on-leads. GPU-free. The planted values are
+built from parts so that this file does not trip the audit of the real tree."""
+import gzip
+import importlib.util
+
+from airlean.paths import REPO
+
+spec = importlib.util.spec_from_file_location("prepublish_audit", REPO / "scripts" / "prepublish_audit.py")
+audit = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(audit)
+
+BUGS = """# ledger
+
+## A. Unreported
+
+| # | Library | What | Found by | Status upstream | User-visible |
+|---|---|---|---|---|---|
+| N1 | MLX | a \\| b wrong | fuzz | no issue found | yes |
+| N2 | MLX | c | fuzz | reported #123 | yes |
+| N3 | PyTorch | d | sem | private advisory GHSA-abcd-efgh-ijkl | yes |
+
+## B. Known
+| N9 | x | y | z | no issue | w |
+"""
+NOTES = """# Notes
+
+## Leads found (untriaged)
+
+| Lead | Where |
+|---|---|
+| cumsum overlap is wrong | 12 |
+
+## Done
+
+| Lead | Where |
+|---|---|
+| not a lead | 1 |
+"""
+
+
+def write(root, rel, text):
+    p = root / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(text)
+
+
+def run(root, capsys, *flags):
+    code = audit.main([str(root), *flags])
+    return code, capsys.readouterr().out
+
+
+def test_clean_tree_passes_and_leads_are_reported(tmp_path, capsys):
+    write(tmp_path, "BUGS.md", BUGS)
+    write(tmp_path, "docs/notes.md", NOTES)
+    write(tmp_path, "README.md", "Contact: noreply" + "@example.com, or github-actions[bot]@users.noreply.github.com\n"
+                                  "see https://lore.kernel.org/x/2019.GG2368" + "@arrakis.arm.com/ and ~/proj/a.py\n"
+                                  # the public address is no private name
+                                  "git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean\n"
+                                  # a decorator after an escaped newline in a string is no address
+                                  "src = 'import pytest\\n" + "@pytest.mark.airlean\\ndef test_a(): pass'\n")
+    code, out = run(tmp_path, capsys)
+    assert code == 0, out
+    assert "note lead: BUGS.md section A: 1 rows with no filed report: N1\n" in out
+    assert "note lead: docs/notes.md: untriaged lead: cumsum overlap is wrong\n" in out
+    assert "not a lead" not in out and "FAIL" not in out
+    code, out = run(tmp_path, capsys, "--fail-on-leads")
+    assert code == 1 and "FAIL lead: BUGS.md" in out
+
+
+def test_each_leak_fails(tmp_path, capsys):
+    write(tmp_path, "upstream/draft.md", "draft\n")
+    write(tmp_path, "a.md", "built in /Us" + "ers/alice/src/x and /private" + "/tmp/scratch/y\n")
+    write(tmp_path, "b.py", "URL = 'https://github.com/qwopqwop200/" + "AIRLean" + "-upstream'\n")
+    write(tmp_path, "c.txt", "token gh" + "p_" + "a1B2" * 9 + "\nkey hf_" + "x" * 34 + "\n")
+    write(tmp_path, "d.pem", "-----BEGIN RSA " + "PRIVATE KEY-----\n")
+    write(tmp_path, "e.md", "mail me: alice" + "@corp.com\n")
+    (tmp_path / "f.jsonl.gz").write_bytes(gzip.compress(('{"path": "/ho' + 'me/bob/lib.metallib"}\n').encode()))
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    for line in ("FAIL upstream: upstream/draft.md", "FAIL local-path: a.md:1: /Us" + "ers/alice/",
+                 "FAIL local-path: a.md:1: /private" + "/tmp/", "FAIL private: b.py:1: AIRLean" + "-upstream",
+                 "FAIL secret: c.txt:1: gh" + "p_a1B2a1B2...", "FAIL secret: c.txt:2: hf_xxxxxxxxx...",
+                 "FAIL secret: d.pem:1:", "FAIL email: e.md:1: alice" + "@corp.com",
+                 "FAIL local-path: f.jsonl.gz:1: /ho" + "me/bob/"):
+        assert line in out, line

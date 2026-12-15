@@ -1,0 +1,43 @@
+# AIRLean local outputs and private roots
+out/
+corpus/
+upstream/
+airlean/_lean/
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.hypothesis/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.env
+.env.*
+
+# Lean
+.lake/
+
+# Metal / macOS
+*.dylib
+*.dSYM/
+*.metallib
+*.air
+.DS_Store
+._*
+
+# Editors & agents
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.claude/

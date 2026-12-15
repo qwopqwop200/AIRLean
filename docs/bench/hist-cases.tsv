@@ -1,0 +1,124 @@
+# Held-out historical set (airlean/bench_hist.py), frozen 2026-12-13. Source: upstream Metal GPU
+# bug-fix PRs sampled on 2026-12-12 (before AIRLean ran on any of them): every sampled
+# llama.cpp/ggml and MLX fix PR, plus 27 sampled PyTorch MPS fix PRs.
+# llama.cpp: parent = the fix commit's parent (bug present), fix = the squash-merged fix commit.
+# MLX/PyTorch: the last wheel without the fix and the first wheel with it.
+# Exclusions come from the PR text only: bugs AIRLean found itself (BUGS.md), host C++ thread or
+# lifetime bugs, other GPU families, bugs that are not wrong GPU results or accesses. not-run:
+# no trigger, no wheel pair, or more memory than this run allows.
+# Triggers come from the PR's own test (tbo:fix), the upstream test it cites (tbo:self) or its
+# report (harness, exe, py); each was run without AIRLean (fails at parent, passes at fix, or
+# silent when the bug only shows under Metal validation) before AIRLean ran on the case.
+# Do not edit rows after their first AIRLean run; add new rows instead.
+id	repo	pr	parent	fix	cls	cwe	trigger	kernels	status
+H-ggml33974	llama.cpp	33974	7b9a6d7ec0d29416186e768d3e8c3800f7f06821	6668410446f992b372f645730ba25ec98c2439ea	NAN	682	tbo:fix:ARGMAX:neg_inf=1	kernel_argmax*	run
+H-ggml33887	llama.cpp	33887	50f7bd667452bad95a6005cac6c3a0d4fefb1bd7	c8abb2d842ab729f9a5fb819f6348fd0d62518ef	OOB	-	-	-	excluded: over-allocation of a scratch buffer (PR: sized 32x too large for quantized KV), not a wrong GPU result or access
+H-ggml33608	llama.cpp	33608	c59af87cb91392d754ec61674829e3cd2644682c	a4e5552dbbb8128d5a3335b7dafba40a45a24eac	OOB	125	tbo:self:FLASH_ATTN_EXT:kv=257	kernel_flash_attn_ext*	run
+H-ggml33175	llama.cpp	33175	00d5c142c8c7c0212d0933afa43ebdccd6ccaa8f	f351f415d6a193b26dd41e80c140a141d758bc2d	HOSTSYNC	362	exe:test-llama-archs:-s 1 -a hy_v4_flash	kernel_*	run
+H-ggml32221	llama.cpp	32221	ded522f8304554317e7ff8f88698dbbbca5425aa	9183a552e5fdcbdb5243f187f3a63204eca7dba9	INTOVF	190	-	kernel_mul_mv*	not-run: needs a 2^31-element f32 output (8.6 GB) and its inputs; above this run's memory budget
+H-ggml32103	llama.cpp	32103	055c3c26efe6995c99344417ddedb2f54d1aeeb4	4180722eeb3b0335700edb0b1e195d5ca05d0191	OOB	125	tbo:fix:SOLVE_TRI:nan_out=1	kernel_solve_tri*	run
+H-ggml31852	llama.cpp	31852	0956684529271e802c740a208f97c505d62bea26	80d2c0c2c56e4a1bbf74be98f64b99927bf230bc	LAYOUT	682	tbo:self:GROUP_NORM:65537	kernel_group_norm*	run
+H-ggml31688	llama.cpp	31688	330f0189c9fc71ef631f40211660a87d99251cc1	44f91a02b2dfea240610851cdc2fd691e8e8205c	NONDET	-	-	-	excluded: not a correctness bug (PR: output rounding depends on where command buffers split; "no change in output quality")
+H-ggml31662	llama.cpp	31662	4b46d965385c9b3b0e912f4fde73e57cd1751d0d	e01c9f1875e8a96674756ed144aa9701498b83dd	OOB	787	tbo:self:FLASH_ATTN_EXT:hsk=64,hsv=64,.*nb=1,	kernel_flash_attn_ext_vec*	run
+H-ggml31581	llama.cpp	31581	fac3a894fc04901c3e5abaff457e024c6b52e04f	36ee3caf7aa2dcb0210bedab1b61ee9f269765d3	LAYOUT	682	tbo:self:CPY:permute_dst=\[1,0,2,3\]	kernel_cpy*	run
+H-ggml31084	llama.cpp	31084	998200491327347eed85f007e4de7a1a7c871453	57d04820dfef7a3519aac276d018a6fd71251895	NONDET	362	tbo:fix:TOP_K:ties=1	kernel_top_k*,kernel_argsort*	run
+H-ggml30795	llama.cpp	30795	f3fb2fcdbc93a8f677e893b8dbd36462b3190ffd	098ce526b546b5a190327c1da82929cee051b9ac	RACE	362	-	kernel_moe_reduce*	not-run: needs the graph allocator to reuse the inputs' memory as dst (a model run); test-backend-ops allocates every tensor separately
+H-ggml30699	llama.cpp	30699	707616feb5f379e99ff7442680a55b4a1704c7c9	704366d76f8748cf9ad3df62a464bfcc8d1ae6ad	MISSING	617	harness:MUL_MAT_ID|f16:64x16x32|f32:64x9x64|i32:9x64:c:i32	kernel_mul_mm_id*	run
+H-ggml30373	llama.cpp	30373	77757a34672a888845a09ab45728b8d34aa475ff	073b74034b8bfe652e410ec8bd1e0d95a7d46fea	OOB	787	tbo:self:MUL_MAT_ID:dup	kernel_mul_mm_id*	run
+H-ggml30100	llama.cpp	30100	b9acf138a1e28ce1fc23b5a4fc4b12444b50f7ea	7e8324f5feba1d8be3f966e1791e84107e40cdd7	LOGIC	682	tbo:fix:MUL_MAT_ADD:mode=mm2\+mm	kernel_mul_m*	run
+H-ggml29340	llama.cpp	29340	58cb9138e46180d45854cf45d4c1e25ad5f7e1c4	a043d38a62aeacde876dee02b9386cf6c3baf134	LAUNCH	787	tbo:fix:FLASH_ATTN_EXT:hsk=5[17][26],hsv=512,.*nb=24,.*q8_0	kernel_flash_attn_ext*	run
+H-ggml29220	llama.cpp	29220	c641dfa83338b717a63f2f3371cac0acee18b53b	fb34fc262c1b43f1832c7472429fb2247d650493	OOB	125	tbo:self:FLASH_ATTN_EXT:nb=75,mask=1	kernel_flash_attn_ext_blk*	run
+H-ggml28748	llama.cpp	28748	8bb3cf0d216a5ae48360179f2931daf284be4d01	48e985756788b4a6c50933a88e0af1aa8412b68d	INTOVF	190	-	kernel_mul_mm*	excluded: Metal tensor path (GGML_METAL_HAS_TENSOR), off on this M4 ("has tensor = false"); PR reproduced on an M5
+H-ggml28306	llama.cpp	28306	f45576aa86c07d60d346b469651a098a15cc4f81	0df017d6dd246edb1d06577976c759cf7a3c50d6	LAUNCH	617	harness:GLU_SPLIT:swiglu|f32:1x4|f32:1x4	kernel_swiglu*	run
+H-ggml26708	llama.cpp	26708	23634783c541ed49e0adfd0c64c452d77d1051ed	a194a75b7eec82e3556de5823433abbfaaf39292	INACTIVE	682	tbo:fix:NORM,RMS_NORM:ne=\[(33|132|260),5,4,3\]	kernel_norm*,kernel_rms_norm*	run
+H-ggml26223	llama.cpp	26223	583926e3ac2f97895420eb07e90fb46ef52f6453	0a8b29a607604625b4351760a849a96140464abe	NAN	682	tbo:fix:MUL_MAT_ID:amax	kernel_mul_mm_id*	not-run: the PR's regression test (activations above the f16 range) was merged commented out; no other trigger
+H-ggml25648	llama.cpp	25648	bdf3955159d7184f44b76091973eeff532890a35	d882575cc8a6fe6808fb6fedb75b372c4da3b812	MISSING	476	harness:MUL_MAT|q8_0:64x4|f16:64x1	kernel_mul_mv*	not-run: the CPU backend rejects quantized src0 with F16 src1, so neither test-backend-ops nor the audit harness runs the mat-vec case on Metal
+H-ggml24220	llama.cpp	24220	d403f00ec3036057a924af3e9738397042c5441b	daf6bc9f2d3516d7bda73d191c6a01388aff09c5	LOGIC	682	tbo:fix:IM2COL:3000,384	kernel_im2col*	run
+H-ggml23411	llama.cpp	23411	52fb93a2bd6b12673b9f4f225e61968e70443b11	a1a69f777a14bb8584ba0eb53505cd5ee888bd5e	LAUNCH	682	tbo:fix:SET	kernel_set*,kernel_cpy*	not-run: no failing trigger; the fix's tests pass at the parent (thread-count change of the SET launch)
+H-ggml22260	llama.cpp	22260	930e0210d1ba38ff8f6e49f6c4be19833014b1e7	8635e221c8e074f8dbf5b7014ae0b6ccc7803812	HOSTSYNC	362	-	kernel_*	not-run: needs virtual Metal devices (GGML_METAL_DEVICES) with pipeline-parallel model runs; no small trigger
+H-ggml20493	llama.cpp	20493	983df142a99b764f5cbe9acb6b9ec862f861d353	73c9eb8ceda397b651dbb6661b2935f0283a2b1d	LOGIC	682	tbo:self:L2_NORM	kernel_l2_norm*	run
+H-ggml19427	llama.cpp	19427	c7db95f10638550392deaa85e65d6df7e886e7ab	6e473fb384c21126ba3f1d5b5ce81ccbb17d465a	LAYOUT	682	tbo:self:ACC	kernel_add*,kernel_acc*	run
+H-ggml19402	llama.cpp	19402	b83111815e9a79949257e9d4b087206b320a3063	34ba7b5a2f5cd88f99629a3bd68d003fbd5bc2cf	HOSTSYNC	362	-	kernel_*	not-run: needs an async copy between two Metal backends (pipeline parallelism); no small trigger
+H-ggml17731	llama.cpp	17731	7feb0a1005307cb6733278ea8ec8ce41a3dd739b	3d94e967a10ac901392c6abc8747aed204a09bdb	HOSTTHREAD	-	-	-	excluded: host C++ thread race in the pipeline cache (TSan territory, roadmap 14 G8)
+H-ggml16494	llama.cpp	16494	4a8fbe0a5eb75f339782ebcf29c17848122184d3	a3cb04744fb5c591985f53b749fef5407d07a145	LAYOUT	682	tbo:self:MUL_MAT:per=\[0,2,1,3\]	kernel_mul_mv*	not-run: no failing trigger: the 254 permuted MUL_MAT tests of the parent pass, and the audit harness does not build against this tree
+H-ggml16412	llama.cpp	16412	946f71ed9ade07e319859b5ce656144140e066fb	606a73f53175077429484b23dcf799f69a31d0bd	HOSTSYNC	362	tbo:self:SSM_SCAN	kernel_ssm_scan*	not-run: needs a multi-node graph whose ops run concurrently (a Mamba model); a single SSM_SCAN op has no barrier to miss
+H-ggml14849	llama.cpp	14849	4ec6291a2407404de52239c1f9ca66c07e7fb28b	065908cb09adff8b2a5f1173f80050d5d9a6790b	HOSTSYNC	362	-	kernel_*	not-run: needs a multi-encoder graph with fusable nodes split across encoders (a model run); no small trigger
+H-ggml14300	llama.cpp	14300	692e3cdd0a069ab56411b64506a67537d767683e	67ae5312e255ae97852a4a216e2245580bfafd72	HOSTTHREAD	-	-	-	excluded: host thread safety of device init (TSan territory, roadmap 14 G8)
+H-ggml13090	llama.cpp	13090	b3b6d862cfdf190e1b9ad961639a25f5ebc0c7e3	7604a7d6b80e78eef8f275fc700d0f64820d672f	NAN	682	-	kernel_flash_attn_ext*	not-run: needs attention scores beyond the f16 range; no test or small trigger at this commit
+H-ggml11314	llama.cpp	11314	80d0d6b4b7abca342fc990399e78af8d213eabaf	2139667ec419cdd953987f4df2ace9da87bbda28	OOB	787	tbo:self:MUL_MAT	kernel_mul_mv*	run
+H-ggml10232	llama.cpp	10232	f018acba22095b8995bf6c5ef815b16a3ce4cf1b	bb38cdd8baf37de1fadab3e867c6ba4ae452eff6	PREC	682	-	kernel_flash_attn_ext_vec*	not-run: F16 accumulation in fast-math FA (precision); no failing test at this commit
+H-ggml5219	llama.cpp	5219	8f8ddfcfadc830b936318c3ea9fe2e8e3365aa85	fea4fd4ba7f6b754ac795387b275e1a014a77bde	LOGIC	682	tbo:self:MUL_MAT:iq3_xxs	kernel_mul_m*	not-run: January 2024 tree (before the ggml/ layout); its test-backend-ops did not run with this build setup
+H-mlx3720	mlx	3720	mlx==0.31.2	mlx==0.32.0	LAYOUT	125	py:H-mlx3720.py	*_strided_*	run
+H-mlx3800	mlx	3800	mlx==0.31.2	mlx==0.32.0	LOGIC	682	py:H-mlx3800.py	implicit_gemm_conv_2d_general_*,naive_unfold_*,steel_gemm_*	run
+H-mlx3804	mlx	3804	mlx==0.31.2	mlx==0.32.0	LOGIC	682	py:H-mlx3804.py	*fp[48]_qmv_*	run
+H-mlx3833	mlx	3833	mlx==0.32.0	mlx==0.32.1	CACHEKEY	682	py:H-mlx3833.py	custom_kernel_*	run
+H-mlx3854	mlx	3854	mlx==0.32.0	mlx==0.32.1	LOGIC	125	py:H-mlx3854.py	nvfp4_qmm_t_splitk_*	run
+H-mlx3912	mlx	3912	mlx==0.32.2	mlx==0.32.3	OOB	125	py:H-mlx3912.py	nvfp4_qmm_*,*fp*_gather_qmm*,*_qmm_t_splitk_*	run
+H-mlx3960	mlx	3960	mlx==0.32.0	mlx==0.32.1	LAYOUT	682	py:H-mlx3960.py	steel_gather_mm_rhs_*	run
+H-mlx4054	mlx	4054	mlx==0.32.0	mlx==0.32.1	MISSING	369	py:H-mlx4054.py	*hadamard_*	run
+H-mlx4099	mlx	4099	mlx==0.32.0	mlx==0.32.1	HOSTSYNC	362	py:H-mlx4099.py	*	run
+H-mlx4222	mlx	4222	mlx==0.32.0	mlx==0.32.1	NAN	682	-	-	excluded: host-side constant in ops.cpp (default posinf for f16/bf16); the Metal kernels compute what they are given
+H-mlx4252	mlx	4252	mlx==0.32.0	mlx==0.32.1	LAYOUT	125	py:H-mlx4252.py	*_block_sort_*,*_mbsort_*	run
+H-mlx4267	mlx	4267	mlx==0.32.0	mlx==0.32.1	LAYOUT	125	py:H-mlx4267.py	row_reduce_*	run
+H-mlx4420	mlx	4420	mlx==0.32.2	mlx==0.32.3	OOB	787	py:H-mlx4420.py	strided_scan_*	run
+H-mlx4529	mlx	4529	mlx==0.32.3	mlx==0.32.4	INTOVF	125	py:H-mlx4529.py	col_reduce_*	run
+H-mlx4546	mlx	4546	mlx==0.32.3	mlx==0.32.4	MISSING	617	py:H-mlx4546.py	init_reduce_*	run
+H-mlx4622	mlx	4622	mlx==0.32.3	mlx==0.32.4	APIMISUSE	617	py:H-mlx4622.py	gather*,scatter*	run
+H-mlx4650	mlx	4650	mlx==0.32.3	mlx==0.32.4	INTOVF	125	py:H-mlx4650.py	scatter*,masked_assign_*,sdpa_vector_*,steel_segmented_mm_*	run
+H-mlx4652	mlx	4652	mlx==0.32.3	mlx==0.32.4	LAYOUT	682	py:H-mlx4652.py	gemv_t_outmask_*	run
+H-mlx4861	mlx	4861	mlx==0.32.4	mlx==0.32.5	MISSING	617	py:H-mlx4861.py	*_block_sort_bool_*,*_mbsort_bool_*	run
+H-mlx4910	mlx	4910	mlx==0.32.4	mlx==0.32.5	PREC	682	py:H-mlx4910.py	sdpa_vjp_*,steel_gemm_*,steel_attention_*	run
+H-mlx3662	mlx	3662	-	-	LIFETIME	-	-	-	excluded: host C++ use-after-free of a custom kernel pipeline (ASan territory, roadmap 14 G8)
+H-mlx3810	mlx	3810	-	-	DTYPE	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx3845	mlx	3845	-	-	LAUNCH	-	-	-	not-run: conv_transpose unfold buffer above maxBufferLength; needs a multi-GB input
+H-mlx3922	mlx	3922	-	-	INTOVF	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx3963	mlx	3963	-	-	COMPILER	-	-	-	excluded: Metal 4.1 toolchain change (compile failure on a newer SDK), not a kernel bug
+H-mlx4009	mlx	4009	-	-	LOGIC	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx4013	mlx	4013	-	-	LAUNCH	-	-	-	not-run: no trigger written yet (FFT above 2^20 points)
+H-mlx4043	mlx	4043	-	-	HOSTTHREAD	-	-	-	excluded: host C++ thread race in the kernel cache (TSan territory, roadmap 14 G8)
+H-mlx4258	mlx	4258	-	-	INTOVF	-	-	-	not-run: int32 shape overflow; needs arrays above 2^31 elements
+H-mlx4303	mlx	4303	-	-	INTOVF	-	-	-	not-run: int32 shape overflow; needs arrays above 2^31 elements
+H-mlx4430	mlx	4430	-	-	OOB	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
+H-mlx4437	mlx	4437	-	-	LAUNCH	-	-	-	not-run: reduction grid above 2^32 threads; needs a multi-GB input
+H-mlx4549	mlx	4549	-	-	INTOVF	-	-	-	not-run: int32 overflow; needs arrays above 2^31 elements
+H-mlx4556	mlx	4556	-	-	HOSTSYNC	-	-	-	excluded: host deadlock in eval cleanup, not a GPU result or access
+H-mlx4643	mlx	4643	-	-	LAUNCH	-	-	-	excluded: SDPA thread count on M1/M2; another GPU family than this M4 (roadmap 14 G8)
+H-mlx4794	mlx	4794	-	-	INTOVF	-	-	-	not-run: 64-bit index selection; needs arrays above 2^31 elements
+H-mlx4807	mlx	4807	-	-	INTOVF	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
+H-mlx4888	mlx	4888	-	-	INTOVF	-	-	-	not-run: merged-axes overflow; needs arrays above 2^31 elements
+H-mlx4903	mlx	4903	-	-	COMPILER	-	-	-	excluded: M5 NAX JIT kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx4966	mlx	4966	-	-	RACE	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
+H-mlx5006	mlx	5006	-	-	PREC	-	-	-	not-run: fixed only on main after 0.32.5; no wheel with the fix
+H-mlx5009	mlx	5009	-	-	HOSTERR	-	-	-	excluded: host encoder state on allocation failure (error path), not a GPU result or access
+H-mlx5012	mlx	5012	-	-	PREC	-	-	-	not-run: fixed only on main after 0.32.5; no wheel with the fix
+H-mlx5060	mlx	5060	-	-	LAYOUT	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
+H-mlx5079	mlx	5079	-	-	OOB	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
+H-mlx5084	mlx	5084	-	-	LIFETIME	-	-	-	excluded: host event use-after-free on allocation failure (ASan territory, roadmap 14 G8)
+H-mlx5112	mlx	5112	-	-	CACHEKEY	-	-	-	not-run: fixed only on main after 0.32.5; no wheel with the fix
+H-torch161333	torch	161333	torch==2.8.0	torch==2.9.0	LAYOUT	682	py:H-torch161333.py	index_copy*	run
+H-torch163881	torch	163881	torch==2.9.1	torch==2.10.0	NAN	682	py:H-torch163881.py	grid_sampler*	run
+H-torch165961	torch	165961	torch==2.9.1	torch==2.10.0	NAN	190	py:H-torch165961.py	*	run
+H-torch167961	torch	167961	torch==2.9.1	torch==2.10.0	LAYOUT	125	py:H-torch167961.py	repeat_interleave*	run
+H-torch174143	torch	174143	torch==2.10.0	torch==2.11.0	RACE	362	py:H-torch174143.py	orgqr*	run
+H-torch174945	torch	174945	torch==2.10.0	torch==2.11.0	DTYPE	787	py:H-torch174945.py	sdpa_vector_2pass*	run
+H-torch181151	torch	181151	torch==2.11.0	torch==2.12.0	LAYOUT	682	py:H-torch181151.py	sdpa_vector*	run
+H-torch182285	torch	182285	torch==2.11.0	torch==2.12.0	LOGIC	125	py:H-torch182285.py	sdpa_vector*	run
+H-torch183893	torch	183893	torch==2.12.1	torch==2.13.0	LOGIC	682	py:H-torch183893.py	*	run
+H-torch184180	torch	184180	torch==2.12.1	torch==2.13.0	LAYOUT	125	py:H-torch184180.py	sdpa_vector*	run
+H-torch184328	torch	184328	torch==2.12.1	torch==2.13.0	RACE	362	py:H-torch184328.py	generated_kernel*	run
+H-torch189624	torch	189624	torch==2.13.0	torch==2.14.0	MISSING	617	py:H-torch189624.py	clamp*	run
+H-torch189659	torch	189659	torch==2.13.0	torch==2.14.0	LOGIC	682	py:H-torch189659.py	*max_pool*	run
+H-torch195081	torch	195081	torch==2.14.1	torch==2.15.0	MISALIGN	787	py:H-torch195081.py	scatter_add*,index_add*,index_put*	run
+H-torch199132	torch	199132	torch==2.14.1	torch==2.15.0	COMPILER	682	py:H-torch199132.py	generated_kernel*	run
+H-torch199134	torch	199134	torch==2.14.1	torch==2.15.0	LAYOUT	682	py:H-torch199134.py	generated_kernel*	run
+H-torch189631	torch	189631	torch==2.14.1	torch==2.15.0	LAYOUT	682	py:H-torch189631.py	sdpa_vector*	run
+H-torch175481	torch	175481	-	-	COMPILER	-	-	-	not-run: does not reproduce on macOS 27.2 (the Metal compiler bug is absent); 2.10.0 computes the right values
+H-torch176009	torch	176009	-	-	MISALIGN	-	-	-	not-run: no wheel with the bug (index_reduce came to MPS in 2.12.0 together with the fix)
+H-torch184620	torch	184620	-	-	OOB	-	-	-	not-run: no wheel with the bug (the sort kernels and the fix both first ship in 2.13.0)
+H-torch186286	torch	186286	-	-	NAN	-	-	-	not-run: no wheel with the bug (the Metal gelu_tanh kernel and the fix both first ship in 2.13.0)
+H-torch200657	torch	200657	-	-	NAN	-	-	-	not-run: no wheel with the bug (regression and fix both landed between 2.14 and 2.15.0)
+H-torch183447	torch	183447	-	-	LAYOUT	-	-	-	not-run: needs a slice above 2^31 bytes (about 2.2 GB)
+H-torch200928	torch	200928	-	-	NAN	-	-	-	not-run: fixed after the 2.15 branch cut; no wheel with the fix
+H-torch201750	torch	201750	-	-	LAYOUT	-	-	-	not-run: fixed after the 2.15 branch cut; no wheel with the fix
+H-torch202012	torch	202012	-	-	PREC	-	-	-	not-run: fixed after the 2.15 branch cut; no wheel with the fix
+H-torch206266	torch	206266	-	-	LAUNCH	-	-	-	not-run: fixed after the 2.15 branch cut; no wheel with the fix

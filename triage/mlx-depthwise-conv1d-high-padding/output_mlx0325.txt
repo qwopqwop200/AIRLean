@@ -1,0 +1,7 @@
+mlx 0.32.5
+expected batch 0, channel 0: [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.0, 1.0]
+gpu      batch 0, channel 0: [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 102.0, 201.0]
+cpu      batch 0, channel 0: [3.0, 3.0, 3.0, 3.0, 3.0, 3.0, 2.0, 1.0]
+gpu      batch 1, channel 0: [300.0, 300.0, 300.0, 300.0, 300.0, 300.0, 203.0, 103.0] (last row reads past the input buffer)
+wrong elements: gpu 16/64, cpu 0/64; control padding=(2,2) gpu wrong 0/80
+REPRODUCED

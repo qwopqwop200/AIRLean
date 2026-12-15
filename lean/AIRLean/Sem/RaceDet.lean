@@ -1,0 +1,699 @@
+import AIRLean.Sem.Monitor
+import AIRLean.Sem.Group
+
+/-!
+# Race detection of the stage B finder (`Machine.rec`)
+
+The interpreter's race detector (`tests/sem_ref/machine.py`, "race detection"), for the finder
+(`Sem.Finder`): per 4-byte word of a tracked allocation (`Alloc.trk_r`, `trk_w`: device buffers
+bound to the kernel, reads only when a binding is writable; threadgroup memory) the records of
+the accesses so far, at most `max_records_per_word` (`Rec`, Python's record lists). Each access
+is compared with the other threads' records of the word (`access`, `Machine._rec_word`); a
+conflicting pair is classified as `Machine._conflict` does (`conflict`): of one threadgroup and
+the same barrier interval, by the same SIMD group and not ordered by a collective both lanes took
+(`TGState.sg_ordered`), writes of the same bytes (`_same_value`), a test-and-set flag
+(`compile._flag_reads`), a write/write pair held until the interval ends (`_defer_ww`,
+`flushWW`); of two threadgroups (device memory). Threadgroup-memory records are dropped at
+every barrier; device records stay for the whole launch.
+
+The finder turns a race (`Out`) into a finding (`Finder.Run.access`), which also gives a plain
+load's value the poison-like shadow of the race (`Machine._race`). A tainted branch whose region
+holds a barrier, fence or atomic (`ctlSync`, `CBlock.ctl_sync`) makes the races after it SUSPECT
+with the interpreter's note (`TGState.sync_taint`, `Machine.sync_taint`).
+
+**Happens-before** (`HB`, `St.syncAtomic`, `St.syncFence`, `St.barrier`, `St.hbLevel`): the
+interpreter's two-level vector clocks of atomics, fences and barriers, so that a pair of device
+memory, of one threadgroup or of two, ordered by them is no race (level S) or a SUSPECT one
+(level M, `_HB_WEAK`); a read through relaxed atomics of another threadgroup's write marks the
+thread (`rf_relaxed`, `race-relaxed-flag`); same-value writes after an atomic returned a value
+are not benign (`aread`, `_same_msg`).
+
+**Not mirrored: the run falls back** (`Except.error`) on a test-and-set pattern whose pointers it
+cannot compare, a race on a compare-exchange's expected value, and a barrier whose flags are not
+constant. `strict_memflags` keeps a threadgroup's records across barriers (`St.barrier`).
+-/
+
+namespace AIRLean.Sem.RaceDet
+open AIRLean.IR AIRLean.Sem
+
+/-- A thread's witness: threadgroup and thread position. -/
+abbrev Wit := Dim3 × Dim3
+
+/-- One recorded access of a word (Python's record `[th, epoch, mep, mask, write, atomic, line,
+taint, phase, snap, clk]`): the threadgroup (its run serial) and thread, the barrier interval,
+the bytes of the word, the kind, the line, whether the access was tainted (sticky), the SIMD
+group's collective phase, the word's bytes after a write. -/
+structure Rec where
+  tg : Nat
+  th : Nat
+  wit : Wit
+  epoch : Nat
+  mask : UInt8
+  write : Bool
+  atomic : Bool
+  line : Nat
+  taint : Bool
+  phase : Nat
+  snap : UInt32
+  /-- The barrier interval counted by barriers whose flags cover the space (`TGState.mepoch`),
+  and the thread's clock (`Thread.clk`), at the access: for happens-before (`hbLevel`). -/
+  mep : Nat := 0
+  clk : Nat := 0
+  deriving Inhabited
+
+/-- Which message (`Machine._conflict`): of one threadgroup or of two, a plain race, writes of
+the same bytes, a test-and-set flag; `tgSg` a race within a SIMD group (`_same_sg_msg`). -/
+inductive Tmpl where
+  | tg | tgSame | tgSg | tgFlag | dev | devSame | devFlag
+  /-- A pair ordered only by synchronisation the Metal memory model does not guarantee
+  (`_HB_WEAK`), of one threadgroup or of two. -/
+  | tgHb | devHb
+  /-- `strict_memflags`: separated by a barrier whose flags do not cover the space. -/
+  | memflags
+  deriving Inhabited, BEq, Repr
+
+def Tmpl.name : Tmpl → String
+  | .tg => "tg" | .tgSame => "tg_same" | .tgSg => "tg_sg" | .tgFlag => "tg_flag"
+  | .dev => "dev" | .devSame => "dev_same" | .devFlag => "dev_flag"
+  | .tgHb => "tg_hb" | .devHb => "dev_hb" | .memflags => "memflags"
+
+/-- What follows the message: a racing read whose value reached no use (`_UNUSED_READ_NOTE`), or
+one that did (`report_bad`), a write/write pair whose writers agree on the last value though the
+record list was full (`_WW_FULL`) or that is benign (`flush_ww`). -/
+inductive Suffix where
+  | none | unused | use (what : String) (alloc : Option Nat) (line : Nat) | wwFull | wwBenign
+  /-- Writers whose last values agree after an atomic returned a value (`_SAME_AREAD`). -/
+  | wwAread
+  deriving Inhabited
+
+def Suffix.name : Suffix → String
+  | .none => "" | .unused => "unused" | .use .. => "use" | .wwFull => "ww_full"
+  | .wwBenign => "ww_benign" | .wwAread => "ww_aread"
+
+/-- A race as `Machine._race` reports it: this access (at `line`, by `wit`) against the recorded
+one (`other`, at `rline`), the word, the message. -/
+structure Info where
+  tmpl : Tmpl
+  line : Nat
+  wit : Wit
+  other : Wit
+  write : Bool
+  atomic : Bool
+  rwrite : Bool
+  ratomic : Bool
+  rline : Nat
+  /-- A tainted branch decided a synchronisation that may order the pair (`_SYNC_TAINT_NOTE`). -/
+  syncNote : Bool := false
+  /-- Writes of the same bytes after an atomic returned a value (`_SAME_AREAD`: not benign). -/
+  aread : Bool := false
+  /-- One of the threadgroups read through relaxed atomics only (`relaxed_only`). -/
+  relaxed : Bool := false
+  alloc : Nat
+  /-- `w * 4`: the offset of the word. -/
+  wordOff : Nat
+  suffix : Suffix := .none
+  deriving Inhabited
+
+def Info.device (i : Info) : Bool :=
+  i.tmpl == .dev || i.tmpl == .devSame || i.tmpl == .devFlag || i.tmpl == .devHb
+
+def Info.benign (i : Info) : Bool :=
+  ((i.tmpl == .tgSame || i.tmpl == .devSame) && !i.aread) || i.tmpl == .tgFlag ||
+    i.tmpl == .devFlag || i.suffix matches .wwBenign
+
+/-- The rule a race finding rests on (none for a benign write/write pair, as `flush_ww`). -/
+def Info.rule (i : Info) : String :=
+  if i.suffix matches .wwBenign then "" else if i.relaxed then "race-relaxed-flag"
+  else if i.device then "race-device" else "race-threadgroup"
+
+/-- A race to report: what, DEFINITE, and whether it is the conflict of a plain load whose value
+may take the race's shadow instead (`_race(..., sh=sh)`). -/
+structure Out where
+  info : Info
+  definite : Bool
+  deferrable : Bool := false
+  deriving Inhabited
+
+/-- What the interpreter knows of the program and options. -/
+structure Cfg where
+  maxRecs : Nat := 256
+  /-- Test-and-set reads: load line to store line (`compile._flag_reads`). -/
+  flags : Std.HashMap Nat Nat := {}
+  /-- Load lines of a test-and-set pattern whose pointers this module cannot compare. -/
+  unsure : Std.HashSet Nat := {}
+  /-- `machine._uses_atomics`: the module may synchronise through atomics or fences. -/
+  usesAtomics : Bool := false
+  /-- `strict_memflags`: a barrier keeps the threadgroup-memory records, and a pair it separates
+  without the space's `mem_flags` is a SUSPECT race. -/
+  strict : Bool := false
+  /-- Allocations whose reads, writes are recorded (`Alloc.trk_r`, `trk_w`). -/
+  trkR : Std.HashSet Nat := {}
+  trkW : Std.HashSet Nat := {}
+  deriving Inhabited
+
+/-! ## Happens-before through atomics and fences (`Machine.sync_atomic`, `sync_fence`)
+
+Vector clocks at two levels, as the interpreter keeps them: 0 (S, what the Metal memory model
+guarantees across threadgroups: release/acquire atomics and fences of device scope with
+`mem_device`) and 1 (M, also narrower scopes, LLVM atomics and fences, every threadgroup
+barrier). A clock maps a threadgroup (its run serial here, the linear index there) to a
+frontier: every access of an earlier barrier interval, and the listed threads' accesses of
+that interval up to their clock. -/
+
+/-- A frontier (`_fr_join`'s pairs): the barrier interval and the threads' clocks in it. -/
+structure Fr where
+  epoch : Nat
+  clks : Std.HashMap Nat Nat := {}
+  deriving Inhabited
+
+abbrev VC := Std.HashMap Nat Fr
+
+def Fr.join (g f : Fr) : Fr :=
+  if g.epoch != f.epoch then (if g.epoch > f.epoch then g else f)
+  else { g with clks := f.clks.fold (fun d t c =>
+    if (d.get? t).all (· < c) then d.insert t c else d) g.clks }
+
+/-- `_vc_join`. -/
+def vcJoin (a b : VC) : VC :=
+  if b.isEmpty then a else if a.isEmpty then b
+  else b.fold (fun out k f => out.insert k (match out.get? k with
+    | some g => g.join f
+    | none => f)) a
+
+/-- `_vc_covers`. -/
+def vcCovers (vc : VC) (tg epoch th clk : Nat) : Bool :=
+  match vc.get? tg with
+  | some f => epoch < f.epoch || (epoch == f.epoch && (f.clks.get? th).any (· ≥ clk))
+  | none => false
+
+/-- One thread's clocks (`Thread.clk`, `vc`, `pacq`, `fvc`, `rf_relaxed`): per level the clock
+it acquired, the clocks relaxed atomics read (acquired by a later fence), the clock its last
+release fence published. -/
+structure HB where
+  clk : Nat := 0
+  vc0 : VC := {}
+  vc1 : VC := {}
+  pacq0 : VC := {}
+  pacq1 : VC := {}
+  fvc0 : VC := {}
+  fvc1 : VC := {}
+  deriving Inhabited
+
+/-- `(memory order, scope, mem_flags, from LLVM IR)` of an atomic or a fence. -/
+abbrev Sem := Nat × Nat × Nat × Bool
+
+/-- `RELAXED`: the coherent loads and stores. -/
+def relaxed : Sem := (0, 2, 0, false)
+
+def isAcq (o : Nat) : Bool := o == 2 || o == 4 || o == 5
+def isRel (o : Nat) : Bool := o == 3 || o == 4 || o == 5
+
+/-- What an atomic does (`atomic_access`'s `kind`). -/
+inductive AKind where
+  | load | store | rmw
+  deriving BEq
+
+/-- Write/write races of one word held until the interval ends (`TGState.pending_ww`): per line,
+the first (a DEFINITE one replaces a SUSPECT one). -/
+structure WW where
+  key : UInt64
+  epoch : Nat
+  lines : Array (Info × Bool) := #[]
+  deriving Inhabited
+
+/-- The detector's state: the records of device words (kept across threadgroups) and of
+threadgroup-memory words (of this barrier interval), and of the threadgroup that runs: its run
+serial, barrier interval, the collective phase of each SIMD group and the lanes of its
+collectives in this interval (`TGState.sg_phase`, `sg_fired`), the threadgroup-memory words two
+threads accessed in one interval, one writing (`TGState.raced`), pending write/write races. -/
+structure St where
+  dev : Std.HashMap UInt64 (Array Rec) := {}
+  tgm : Std.HashMap UInt64 (Array Rec) := {}
+  tg : Nat := 0
+  epoch : Nat := 0
+  phase : Array Nat := #[]
+  fired : Array (Array (Nat × UInt32)) := #[]
+  raced : Std.HashSet UInt64 := {}
+  ww : Array WW := #[]
+  wwAt : Std.HashMap UInt64 Nat := {}
+  /-- A tainted branch whose region holds a barrier, fence or atomic ran in this interval (a
+  superset of `TGState.sync_taint`), or in the launch in a module with atomics
+  (`Machine.sync_taint`). -/
+  syncTaintTg : Bool := false
+  syncTaintDev : Bool := false
+  /-- The clocks of the threadgroup's threads, by index. -/
+  hb : Array HB := #[]
+  /-- The barrier intervals counted by barriers with `mem_device`, `mem_threadgroup`
+  (`TGState.mepoch`). -/
+  mep1 : Nat := 0
+  mep3 : Nat := 0
+  /-- The clocks published at each location (`Machine.sync`): by threadgroup (`tg + 1`; 0 for
+  device memory), allocation and offset; the last writer's threadgroup. -/
+  sync : Std.HashMap (Nat × Nat × Nat) (VC × VC × Option Nat) := {}
+  /-- The threads that read a value another threadgroup wrote through relaxed atomics
+  (`Thread.rf_relaxed`): threadgroup and thread. -/
+  rf : Std.HashSet (Nat × Nat) := {}
+  /-- An atomic returned a value from shared memory (`Machine.aread`). -/
+  aread : Bool := false
+  deriving Inhabited
+
+def key (alloc w : Nat) : UInt64 := (alloc.toUInt64 <<< 40) ||| w.toUInt64
+
+def byte (x : UInt32) (i : Nat) : UInt32 := (x >>> (8 * i).toUInt32) &&& 0xFF
+
+def bit (m : UInt8) (i : Nat) : Bool := (m >>> i.toUInt8) &&& 1 == 1
+
+/-- A new threadgroup of `n` threads, run serial `tg` (`TGState`, fresh threadgroup memory). -/
+def St.start (S : St) (tg n : Nat) : St :=
+  let nsg := (n + 31) / 32 + 1
+  { S with tgm := {}, tg, epoch := 0, phase := Array.replicate nsg 0,
+           fired := Array.replicate nsg #[], raced := {}, ww := #[], wwAt := {},
+           syncTaintTg := false, hb := Array.replicate n {}, mep1 := 0, mep3 := 0 }
+
+/-- A collective of lanes `lanes` (a bit per lane) of SIMD group `sg` fired
+(`TGState.next_phase`): one entry per run of equal lane sets, the oldest dropped past 1024. -/
+def St.collective (S : St) (sg : Nat) (lanes : UInt32) : St :=
+  let ph := S.phase.getD sg 0 + 1
+  let runs := S.fired.getD sg #[]
+  let runs := if runs.back?.any (·.2 == lanes) then runs else
+    let runs := runs.push (ph, lanes)
+    if runs.size > 1024 then runs.extract 512 runs.size else runs
+  { S with phase := S.phase.setIfInBounds sg ph, fired := S.fired.setIfInBounds sg runs }
+
+/-- A barrier with flags `flags` (the first waiting thread's) fired: the next interval (after
+`flushWW`). With atomics in the module (`hasSync`), the waiting threads `ths` join their clocks:
+both levels when every one's flags (`all`) have `mem_device`, else level 1 (`barrier_sync`). -/
+def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : Nat)
+    (strict : Bool := false) : St :=
+  let S := { S with epoch := S.epoch + 1, syncTaintTg := false,
+                    tgm := if strict then S.tgm else {},
+                    fired := S.fired.map fun _ => #[],
+                    mep1 := S.mep1 + (if flags &&& 1 != 0 then 1 else 0),
+                    mep3 := S.mep3 + (if flags &&& 2 != 0 then 1 else 0) }
+  if !hasSync then S else
+  let get (j : Nat) (lv : Nat) : VC := let h := S.hb.getD j {}; if lv == 0 then h.vc0 else h.vc1
+  let lvs := if all &&& 1 != 0 then [0, 1] else [1]
+  lvs.foldl (fun S lv =>
+    let J := ths.foldl (fun J j => let v := get j lv; if v.isEmpty then J else vcJoin J v) {}
+    if J.isEmpty then S
+    else { S with hb := ths.foldl (fun hb j =>
+      hb.modify j fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) S.hb }) S
+
+/-- `Machine._own_clock`: thread `th`'s accesses so far at level `lv`. -/
+def St.own (S : St) (th lv : Nat) : VC :=
+  let h := S.hb.getD th {}
+  ({} : VC).insert S.tg { epoch := if lv == 0 then S.mep1 else S.epoch, clks := ({} : Std.HashMap Nat Nat).insert th h.clk }
+
+/-- `Machine.sync_atomic` of thread `th`'s atomic of kind `k` with `sem` at location `key`. -/
+def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem : Sem) : St := Id.run do
+  let (order, scope, flags, llvm) := sem
+  let strong := (scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm
+  let mut h := S.hb.getD th {}
+  let mut S := S
+  let ent? := S.sync.get? key
+  if k != .store then
+    S := { S with aread := true }
+    if let some (l0, l1, last) := ent? then
+      let acq := isAcq order
+      if !acq && last.any (· != S.tg) then S := { S with rf := S.rf.insert (S.tg, th) }
+      if !l0.isEmpty then
+        if acq && strong then h := { h with vc0 := vcJoin h.vc0 l0 }
+        else h := { h with pacq0 := vcJoin h.pacq0 l0 }
+      if !l1.isEmpty then
+        if acq then h := { h with vc1 := vcJoin h.vc1 l1 }
+        else h := { h with pacq1 := vcJoin h.pacq1 l1 }
+  if k == .load then return { S with hb := S.hb.setIfInBounds th h }
+  let (e0, e1, _) := ent?.getD ({}, {}, none)
+  let rel := isRel order
+  let S' := { S with hb := S.hb.setIfInBounds th h }
+  let r0 := if rel && strong then vcJoin h.vc0 (S'.own th 0) else h.fvc0
+  let r1 := if rel then vcJoin h.vc1 (S'.own th 1) else h.fvc1
+  let (e0, e1) := if k == .store then (r0, r1)
+    else (if r0.isEmpty then e0 else vcJoin e0 r0, if r1.isEmpty then e1 else vcJoin e1 r1)
+  if rel then h := { h with clk := h.clk + 1 }
+  return { S with sync := S.sync.insert key (e0, e1, some S.tg), hb := S.hb.setIfInBounds th h }
+
+/-- `Machine.sync_fence` of thread `th`. -/
+def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
+  let (order, scope, flags, llvm) := sem
+  if scope == 1 && !llvm then S else
+  let strong := (scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm
+  let rel := isRel order
+  let h := S.hb.getD th {}
+  let h := if strong then
+      let h := if isAcq order && !h.pacq0.isEmpty then { h with vc0 := vcJoin h.vc0 h.pacq0 } else h
+      if rel then { h with fvc0 := vcJoin h.vc0 (S.own th 0) } else h
+    else h
+  let h := if isAcq order && !h.pacq1.isEmpty then { h with vc1 := vcJoin h.vc1 h.pacq1 } else h
+  let h := if rel then { h with fvc1 := vcJoin h.vc1 (S.own th 1) } else h
+  let h := if rel then { h with clk := h.clk + 1 } else h
+  { S with hb := S.hb.setIfInBounds th h }
+
+/-- `Machine.hb_level`: 0 when the recorded access `r` happens before thread `th`'s access at
+level S, 1 when only at level M, none when unordered. -/
+def St.hbLevel (S : St) (r : Rec) (th : Nat) : Option Nat :=
+  let h := S.hb.getD th {}
+  if vcCovers h.vc0 r.tg r.mep r.th r.clk then some 0
+  else if vcCovers h.vc1 r.tg r.epoch r.th r.clk then some 1
+  else none
+
+/-- `TGState.sg_ordered`: did a collective after phase `p`, up to phase `q`, of the SIMD group
+include lanes `a` and `b`? -/
+def sgOrdered (runs : Array (Nat × UInt32)) (cur p q a b : Nat) : Bool := Id.run do
+  let mut e := cur
+  for i in [0:runs.size] do
+    let (start, lanes) := runs[runs.size - 1 - i]!
+    if e ≤ p then return false
+    if start ≤ q && (lanes >>> a.toUInt32) &&& 1 == 1 && (lanes >>> b.toUInt32) &&& 1 == 1 then
+      return true
+    e := start - 1
+  return false
+
+/-- Did two threads access a word of these bytes of threadgroup memory in one interval, one of
+them writing (`Machine.finalize_uninit`)? -/
+def St.hit (S : St) (alloc off n : Nat) : Bool :=
+  (List.range ((off + n - 1) / 4 + 1 - off / 4)).any fun i => S.raced.contains (key alloc (off / 4 + i))
+
+/-- The access being recorded. -/
+structure Access where
+  th : Nat
+  wit : Wit
+  write : Bool
+  atomic : Bool
+  line : Nat
+  taint : Bool
+  /-- A plain load (its value may take the race's shadow). -/
+  plain : Bool
+  /-- Through a view (`Rec.Views`): the view and where it starts in the allocation; a race names
+  the view, at the word's offset there (`Machine._race`: `w * 4 - a.sbase`). -/
+  view : Option (Nat × Nat) := none
+
+/-- Two plain writes of identical bytes (`_same_value`). -/
+def sameValue (r : Rec) (mask : UInt8) (a : Access) (snap : UInt32) : Bool :=
+  a.write && r.write && !a.atomic && !r.atomic &&
+    (List.range 4).all fun i => !bit (r.mask &&& mask) i || byte snap i == byte r.snap i
+
+/-- The read of a test-and-set against its store, either order (`Machine._flag_set`); `none`
+when this module cannot tell. -/
+def flagSet (C : Cfg) (r : Rec) (a : Access) : Option Bool :=
+  if !a.write && !a.atomic then
+    if C.unsure.contains a.line then none else some (C.flags.get? a.line == some r.line && r.write)
+  else if C.unsure.contains r.line then none
+  else some (a.write && !r.write && !r.atomic && C.flags.get? r.line == some a.line)
+
+/-- `Machine._defer_ww`: hold a write/write race of word `k` until the interval ends. -/
+def St.deferWW (S : St) (k : UInt64) (info : Info) (definite : Bool) : St :=
+  let (S, i) := match S.wwAt.get? k with
+    | some i => (S, i)
+    | none => ({ S with ww := S.ww.push { key := k, epoch := S.epoch }, wwAt := S.wwAt.insert k S.ww.size },
+                S.ww.size)
+  let p := S.ww[i]!
+  match p.lines.findIdx? (·.1.line == info.line) with
+  | some j =>
+    if p.lines[j]!.2 || !definite then S
+    else { S with ww := S.ww.set! i { p with lines := p.lines.set! j (info, definite) } }
+  | none => { S with ww := S.ww.set! i { p with lines := p.lines.push (info, definite) } }
+
+/-- `Machine._conflict` of access `a` (bytes `mask` of word `w` of allocation `alloc` in address
+space `space`; `snap`: the word after a write) with the recorded access `r` of another thread. -/
+def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (mask : UInt8)
+    (snap : UInt32) : Except String (St × Option Out) := do
+  let tierT := a.taint || r.taint
+  let k := key alloc w
+  let info (t : Tmpl) : Info :=
+    { tmpl := t, line := a.line, wit := a.wit, other := r.wit, write := a.write, atomic := a.atomic,
+      rwrite := r.write, ratomic := r.atomic, rline := r.line,
+      alloc := (a.view.map (·.1)).getD alloc, wordOff := w * 4 - (a.view.map (·.2)).getD 0 }
+  -- a pair ordered by atomics or fences (`hb_level`): nothing at level S, SUSPECT at level M
+  -- (`_hb_maybe`)
+  let hb := if C.usesAtomics && (r.tg != S.tg || space == 1) then S.hbLevel r a.th else none
+  if r.tg == S.tg then
+    let S := if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert k } else S
+    if r.epoch != S.epoch then
+      -- `strict_memflags`: a barrier whose flags do not cover the space
+      let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
+      if C.strict && r.mep == mep then
+        return (S, some { info := info .memflags, definite := false })
+      return (S, none)
+    let ww := a.write && r.write && !a.atomic && !r.atomic
+    match hb with
+    | some 0 => return (S, none)
+    | some _ =>
+      if ww then return (S.deferWW k { info .tgHb with write := true, atomic := false } false, none)
+      return (S, some { info := info .tgHb, definite := false })
+    | none => pure ()
+    if sameValue r mask a snap then
+      return (S, some { info := { info .tgSame with aread := S.aread }, definite := false })
+    if r.th / 32 == a.th / 32 then
+      let ph := S.phase.getD (a.th / 32) 0
+      if r.phase != ph &&
+          sgOrdered (S.fired.getD (a.th / 32) #[]) ph r.phase ph (r.th % 32) (a.th % 32) then
+        return (S, none)
+      if ww then return (S.deferWW k { info .tgSg with write := true, atomic := false } false, none)
+      return (S, some { info := info .tgSg, definite := false })
+    match flagSet C r a with
+    | none => throw s!"a test-and-set at line {a.line} this module cannot compare"
+    | some true => return (S, some { info := info .tgFlag, definite := false })
+    | some false => pure ()
+    let note := S.syncTaintTg && !tierT
+    let i := { info .tg with syncNote := note }
+    if ww then return (S.deferWW k { i with write := true, atomic := false } !(tierT || note), none)
+    return (S, some { info := i, definite := !(tierT || note), deferrable := a.plain })
+  else
+    match hb with
+    | some 0 => return (S, none)
+    | some _ => return (S, some { info := info .devHb, definite := false })
+    | none => pure ()
+    if sameValue r mask a snap then
+      return (S, some { info := { info .devSame with aread := S.aread }, definite := false })
+    match flagSet C r a with
+    | none => throw s!"a test-and-set at line {a.line} this module cannot compare"
+    | some true => return (S, some { info := info .devFlag, definite := false })
+    | some false => pure ()
+    let note := S.syncTaintDev && !tierT
+    let relaxed := S.rf.contains (S.tg, a.th) || S.rf.contains (r.tg, r.th)
+    return (S, some { info := { info .dev with syncNote := note, relaxed },
+                      definite := !(tierT || note), deferrable := a.plain })
+
+/-- `Machine._rec_word`: compare with the other threads' records of the word, then update this
+thread's record of the same kind or add one. -/
+def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : Array Rec) (mask : UInt8)
+    (a : Access) (snap : UInt32) (outs : Array Out) : Except String (St × Array Rec × Array Out) := do
+  let ph := S.phase.getD (a.th / 32) 0
+  let mut S := S
+  let mut outs := outs
+  let mut mine : Option Nat := none
+  for h : i in [0:ent.size] do
+    let r := ent[i]
+    if r.tg == S.tg && r.th == a.th then
+      if r.write == a.write && r.atomic == a.atomic then mine := some i
+      continue
+    if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then continue
+    let (S', o) ← conflict C S space alloc w r a mask snap
+    S := S'
+    if let some o := o then outs := outs.push o
+  let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
+  let clk := match S.hb[a.th]? with | some h => h.clk | none => 0
+  let fresh : Rec := { tg := S.tg, th := a.th, wit := a.wit, epoch := S.epoch, mask, write := a.write,
+                       atomic := a.atomic, line := a.line, taint := a.taint, phase := ph, snap, mep,
+                       clk }
+  let ent := match mine with
+    | some i =>
+      let m := ent[i]!
+      if m.epoch == S.epoch || m.mask &&& ~~~mask == 0 then
+        let (mask', snap') := if m.epoch == S.epoch then
+            let old := m.mask &&& ~~~mask
+            -- this thread's own last value of the bytes it wrote before (`flush_ww`)
+            let snap' := if a.write && old != 0 then
+                (List.range 4).foldl (fun x j => x ||| ((if bit old j then byte m.snap j else byte snap j) <<< (8 * j).toUInt32)) 0
+              else snap
+            (m.mask ||| mask, snap')
+          else (mask, snap)
+        ent.set! i { m with epoch := S.epoch, mask := mask', line := a.line, taint := a.taint || m.taint,
+                            phase := ph, snap := snap', mep, clk }
+      else if ent.size < C.maxRecs then ent.push fresh else ent
+    | none => if ent.size < C.maxRecs || ent.isEmpty then ent.push fresh else ent
+  return (S, ent, outs)
+
+/-- `Machine.rec`: record an access of `n` bytes at `off` of allocation `alloc` in address space
+`space` (`snapOf w`: word `w` after the access), with the races it makes. -/
+def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : Nat → UInt32) :
+    Except String (St × Array Out) := do
+  let mut S := S
+  let mut outs := #[]
+  for w in [off / 4 : (off + n - 1) / 4 + 1] do
+    let lo := max off (w * 4)
+    let hi := min (off + n) (w * 4 + 4)
+    let mask : UInt8 := ((1 <<< (hi - lo).toUInt8) - 1) <<< (lo - w * 4).toUInt8
+    let k := key alloc w
+    let snap := if a.write then snapOf w else 0
+    let ent := ((if space == 3 then S.tgm else S.dev).get? k).getD #[]
+    let (S', ent, outs') ← recWord C S space alloc w ent mask a snap outs
+    S := if space == 3 then { S' with tgm := S'.tgm.insert k ent } else { S' with dev := S'.dev.insert k ent }
+    outs := outs'
+  return (S, outs)
+
+/-- `Machine.flush_ww`: the write/write races of the interval that ends. Benign when the writers'
+last values agree byte by byte (`BenignRaces.flush_sound`). -/
+def St.flushWW (C : Cfg) (S : St) : Except String (St × Array Out) := do
+  let mut outs := #[]
+  for p in S.ww do
+    let ent := ((S.tgm.get? p.key <|> S.dev.get? p.key)).getD #[]
+    let mut last : Array (Option UInt32) := #[none, none, none, none]
+    let mut n := 0
+    let mut same := true
+    for r in ent do
+      if r.write && !r.atomic && r.epoch == p.epoch && r.tg == S.tg then
+        n := n + 1
+        for i in [0:4] do
+          if bit r.mask i then
+            match last[i]! with
+            | some x => if x != byte r.snap i then same := false
+            | none => last := last.set! i (some (byte r.snap i))
+    let agree := same && n > 1
+    let full := ent.size ≥ C.maxRecs
+    for (info, definite) in p.lines do
+      if agree && full then outs := outs.push { info := { info with suffix := .wwFull }, definite := false }
+      else if agree && S.aread then
+        outs := outs.push { info := { info with suffix := .wwAread }, definite := false }
+      else if agree then
+        outs := outs.push { info := { info with suffix := .wwBenign }, definite := false }
+      else outs := outs.push { info, definite }
+  return ({ S with ww := #[], wwAt := {} }, outs)
+
+/-! ## What the interpreter knows of the program -/
+
+/-- Can the instruction order memory accesses of other threads (`FnCompiler._may_sync`)? -/
+def maySync (i : Instr) : Bool :=
+  match i.op with
+  | .fence _ | .atomicrmw .. | .cmpxchg .. => true
+  | .call n .. => !(n.startsWith "air." || n.startsWith "llvm.") ||
+      ["air.wg.barrier", "air.atomic.", "air.load.system_coherent", "air.store.system_coherent"].any
+        (n.startsWith ·)
+  | _ => false
+
+/-- `machine._uses_atomics`. -/
+def usesAtomics (m : Module) : Bool :=
+  m.functions.any fun f =>
+    if f.isDecl then
+      ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent"].any (f.name.startsWith ·)
+    else f.blocks.any fun b => b.instrs.any fun i => i.op matches .atomicrmw .. | .cmpxchg .. | .fence _
+
+/-- The local names an instruction reads (Python `Instr.args`, and with `phi` a phi's incoming
+values). -/
+def opLocals (phi : Bool := true) : Op → List String
+  | .bin _ a b | .icmp _ a b | .fcmp _ a b | .store a b _ | .extractelement a b
+  | .shufflevector a b _ | .insertvalue a b _ | .atomicrmw _ a b _ => locs [a, b]
+  | .fneg a | .freeze a | .cast _ a _ | .load _ a _ | .condbr a _ _ | .switch a _ _
+  | .extractvalue a _ => locs [a]
+  | .select a b c | .insertelement a b c | .cmpxchg a b c _ _ _ => locs [a, b, c]
+  | .phi inc => if phi then locs (inc.map (·.1)) else []
+  | .gep _ b idx => locs (b :: idx)
+  | .alloca _ c _ => locs c.toList
+  | .call _ _ args _ => locs args
+  | .ret v => locs v.toList
+  | _ => []
+where
+  locs (vs : List Value) : List String := vs.filterMap fun
+    | .local n _ => some n
+    | _ => none
+
+/-- An atomic load (`compile._ATOMIC_LOAD`, matched at the start of the name). -/
+def atomicLoad (n : String) : Bool :=
+  n.startsWith "air.load.system_coherent" ||
+    (n.startsWith "air.atomic." && match ((n.drop 11).toString.splitOn ".") with
+      | w :: l :: _ => !w.isEmpty && w.all (fun ch => ch.isAlphanum || ch == '_') && l.startsWith "load"
+      | _ => false)
+
+/-- `FnCompiler._is_poll`: block `b` loops to itself, its only synchronisations are atomic loads,
+and its branch decides on a value they read. -/
+def isPoll (b : Block) : Bool :=
+  match (b.instrs.back?.map (·.op) : Option Op) with
+  | some (.condbr c tl fl) =>
+    if !(tl == b.label || fl == b.label) then false
+    else if b.instrs.any (fun i => maySync i && !(match i.op with
+        | .call n .. => atomicLoad n
+        | _ => false)) then false
+    else
+      let loads := b.instrs.filterMap fun i => if maySync i then i.res else none
+      let defs (n : String) := b.instrs.find? (·.res == some n)
+      -- the values the condition depends on, within the block
+      let rec go (fuel : Nat) (work : List String) (seen : List String) : Bool :=
+        match fuel, work with
+        | 0, _ | _, [] => false
+        | f + 1, v :: rest =>
+          if seen.contains v then go f rest seen
+          else match defs v with
+            | none => go f rest seen
+            | some i => loads.contains v || go f (opLocals false i.op ++ rest) (v :: seen)
+      go (b.instrs.size * 8 + 8) (match c with | .local n _ => [n] | _ => []) []
+  | _ => false
+
+/-- Per defined function and block: a branch there controls a region with a barrier, fence or
+atomic, unless it is a spin-wait's own loop (`CBlock.ctl_sync`). -/
+def ctlSync (m : Module) (mp : Monitor.MProg) : Array (Array Bool) :=
+  let fs := (m.functions.filter (!·.isDecl)).toArray
+  (fs.zip mp.fns).map fun (f, mf?) => match mf? with
+    | none => #[]
+    | some mf =>
+      let sync := f.blocks.map fun b => b.instrs.any maySync
+      (List.range f.blocks.size).toArray.map fun bi =>
+        (mf.info.graph[bi]?.getD #[]).size ≥ 2 &&
+          let inR := ((mf.info.regions[bi]?).map (·.1)).getD #[]
+          let region := (List.range inR.size).filter (inR[·]!)
+          region.any (sync.getD · false) && !(region == [bi] && isPoll f.blocks[bi]!)
+
+/-- `compile._flag_reads` over every defined function: `if (flag[i] == C) store(flag[i], K)`
+with nothing else under the branch; load line to store line. Also the load lines of such a
+pattern whose pointers are not both a local or a global (`unsure`: Python compares any values). -/
+def flagReads (m : Module) : Std.HashMap Nat Nat × Std.HashSet Nat := Id.run do
+  let mut out : Std.HashMap Nat Nat := {}
+  let mut unsure : Std.HashSet Nat := {}
+  for f in m.functions do
+    let mut uses : Std.HashMap String Nat := {}
+    for b in f.blocks do
+      for i in b.instrs do
+        for n in opLocals true i.op do
+          uses := uses.insert n (uses.getD n 0 + 1)
+    for b in f.blocks do
+      let some t := b.instrs.back? | continue
+      let .condbr (.local cn _) tl fl := t.op | continue
+      if uses.get? cn != some 1 then continue
+      let defs (n : String) : Option Instr := b.instrs.find? (·.res == some n)
+      let some c := defs cn | continue
+      let .icmp p ca cb := c.op | continue
+      if !(p == .eq || p == .ne) then continue
+      let firstLocal := [ca, cb].findSome? fun v => match v with
+        | .local n _ => some n
+        | _ => none
+      let some ld := firstLocal.bind defs | continue
+      let .load (.int bits) ptr al := ld.op | continue
+      let some lres := ld.res | continue
+      if ld.flags.contains "volatile" || uses.get? lres != some 1 then continue
+      if !([ca, cb].any fun v => v matches .int ..) || bits > 32 || al.getD 0 * 8 < bits then continue
+      for (side, other) in [(tl, fl), (fl, tl)] do
+        let some sb := f.blocks.find? (·.label == side) | continue
+        if sb.instrs.size != 2 then continue
+        let st := sb.instrs[0]!
+        let .br tgt := sb.instrs[1]!.op | continue
+        if tgt != other then continue
+        let pv : Option (Value × Value) := match st.op with
+          | .call n _ (p :: v :: _) _ =>
+            let pre := ["air.atomic.global.store.i", "air.atomic.local.store.i"].find? (n.startsWith ·)
+            match pre with
+            | some s => if ["8", "16", "32"].contains (n.drop s.length).toString then some (p, v) else none
+            | none => none
+          | .store v p _ => if st.flags.contains "volatile" then none else some (p, v)
+          | _ => none
+        let some (sp, sv) := pv | continue
+        let sameTy := match sv with
+          | .int (.int w) _ => w == bits
+          | _ => false
+        if !sameTy then continue
+        match sp, ptr with
+        | .local a _, .local b _ | .global a _, .global b _ => if a == b then out := out.insert ld.line st.line
+        | .local .., .global .. | .global .., .local .. => pure ()
+        | _, _ => unsure := unsure.insert ld.line
+  return (out, unsure)
+
+end AIRLean.Sem.RaceDet

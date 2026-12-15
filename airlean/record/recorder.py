@@ -1,0 +1,444 @@
+"""Record every Metal compute dispatch a process makes (DYLD_INSERT_LIBRARIES interposition).
+
+    from airlean.record.recorder import record
+    ds = record("import mlx.core as mx; ...", "out/recordings/softmax.jsonl")
+    ds[0].kernel, ds[0].buffers[0].data_valid
+
+The process is started by us with DYLD_INSERT_LIBRARIES=out/cache/record/libmtlrec-<hash>.dylib
+(see ensure_built).  It must be a non-hardened, non-SIP-protected executable (e.g. a Homebrew,
+uv or conda Python, or the project venv python); /usr/bin/python3 and other platform binaries silently drop DYLD_* variables,
+which we detect up front and again after the run (no .meta.jsonl written).
+
+Side files next to `out_path`:
+  <out>.meta.jsonl   per-process: concrete Metal classes hooked, per-selector call counts,
+                     unsupported API use (textures, render encoders, ...)
+  <out>.after.jsonl  (after=True) bound-buffer contents when each command buffer completed
+  <out>.gpu.jsonl    (snapshot=True) GPU-side snapshots: bindings whose bytes were not final at
+                     encode time, copied on the GPU right before their dispatch
+                     (docs/recording-format.md; env MTLREC_GPU_SNAPSHOT=0 turns it off)
+  <out>.blobs        (snapshot=True) the blob store: snapshot bytes and long sources, each
+                     distinct 64 KiB chunk once, compressed (docs/recording-format.md)
+  <out>.events.jsonl ordering trace: command buffers, encoders (dispatch type), barriers,
+                     fences, events, blits, commits, completion status, host waits, buffer
+                     hazard-tracking modes, pipeline limits (airlean/hazard.py; events=False
+                     or MTLREC_EVENTS=0 turns it off; format in docs/usage.md)
+  libs/              metallibs the process loaded from memory (newLibraryWithData:)
+
+Tensor extents (extents=True, the default): Python programs get airlean/record/pyhook, and
+nothing else, in front of their PYTHONPATH (a sitecustomize that chains to any existing one; it
+never imports airlean); once the program imports torch it reports each aten op's MPS storages
+to the recorder (airlean/record/pyhook/_airlean_torch_extents.py), so bindings carry `extent` /
+`extent_src` and the interpreter can see reads past a tensor that stay inside its MTLBuffer
+(finding kind "oob-tensor").
+"""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+from airlean.dispatch import Dispatch, load_jsonl
+from airlean.recording import files, iter_meta, read_after
+
+HERE = Path(__file__).resolve().parent
+PYHOOK = HERE / "pyhook"        # the only folder put on a recorded program's PYTHONPATH
+from airlean.paths import RECORDER_DIR  # noqa: E402
+SRC = HERE / "interpose.m"
+BUILD_SH = HERE / "build.sh"
+STALE_SECONDS = 86400       # other dylibs unused this long are removed after a build
+
+_PROTECTED = ("/usr/bin/", "/bin/", "/sbin/", "/usr/sbin/", "/usr/libexec/", "/System/")
+_built: Optional[Path] = None   # dylib this process already ensured
+
+
+class RecorderError(RuntimeError):
+    pass
+
+
+def dylib_path() -> Path:
+    """out/cache/record/libmtlrec-<hash12>.dylib, keyed by interpose.m and build.sh (which holds
+    the compiler flags), so worktrees sharing out/ never load each other's build."""
+    h = hashlib.sha256(SRC.read_bytes() + b"\0" + BUILD_SH.read_bytes()).hexdigest()
+    return RECORDER_DIR / f"libmtlrec-{h[:12]}.dylib"
+
+
+def ensure_built(force: bool = False) -> Path:
+    """Return the recorder dylib for the current sources, building it if missing (or if
+    `force`). The build goes to a temporary file that is renamed into place, so parallel
+    callers on an empty cache all succeed and never load a half-written dylib."""
+    global _built
+    if _built is not None and not force and _built.exists():
+        return _built
+    dylib = dylib_path()
+    if force or not dylib.exists():
+        _build(dylib)
+        _remove_stale(dylib)
+    else:
+        try:
+            os.utime(dylib)     # mtime = last use, read by _remove_stale in other worktrees
+        except OSError:
+            pass
+    _built = dylib
+    return dylib
+
+
+def _build(dylib: Path) -> None:
+    dylib.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dylib.with_name(f"{dylib.name}.{os.getpid()}-{threading.get_ident()}.tmp")
+    dsym = Path(str(tmp) + ".dSYM")         # clang -g also runs dsymutil
+    r = subprocess.run(["sh", str(BUILD_SH), str(tmp)], capture_output=True, text=True)
+    if r.returncode != 0:
+        tmp.unlink(missing_ok=True)
+        shutil.rmtree(dsym, ignore_errors=True)
+        raise RecorderError(f"building {dylib} failed:\n{r.stderr}")
+    os.replace(tmp, dylib)
+    if dsym.exists():
+        try:
+            os.rename(dsym, str(dylib) + ".dSYM")
+        except OSError:                     # another caller's identical dSYM is already there
+            shutil.rmtree(dsym, ignore_errors=True)
+
+
+def _remove_stale(keep: Path) -> None:
+    """Remove other libmtlrec-* dylibs (and leftover temporary builds) unused for a day. A
+    .dSYM ages with its dylib."""
+    cutoff = time.time() - STALE_SECONDS
+    for p in keep.parent.glob("libmtlrec-*"):
+        owner = p.with_suffix("") if p.suffix == ".dSYM" else p
+        if owner == keep:
+            continue
+        try:
+            if (owner if owner.exists() else p).lstat().st_mtime > cutoff:
+                continue
+            if p.is_dir():
+                shutil.rmtree(p)
+            else:
+                p.unlink()
+        except OSError:
+            pass
+
+
+def check_interposable(exe: str) -> str:
+    """Raise RecorderError if DYLD_INSERT_LIBRARIES would be ignored for `exe`."""
+    path = shutil.which(exe) or exe
+    real = os.path.realpath(path)
+    if not os.path.exists(real):
+        raise RecorderError(f"executable not found: {exe}")
+    if real.startswith(_PROTECTED):
+        raise RecorderError(
+            f"{exe} -> {real} is a SIP-protected platform binary; dyld strips DYLD_INSERT_LIBRARIES "
+            f"for it. Use a non-system interpreter (Homebrew, uv, conda, or a venv created from one).")
+    r = subprocess.run(["codesign", "-dv", "--verbose=2", real], capture_output=True, text=True)
+    info = r.stderr
+    for line in info.splitlines():
+        if line.startswith("CodeDirectory") and "runtime" in line:
+            raise RecorderError(
+                f"{real} is signed with the hardened runtime ({line.strip()}); dyld ignores "
+                f"DYLD_INSERT_LIBRARIES unless it has the allow-dyld-environment-variables "
+                f"entitlement. Use an ad-hoc signed interpreter (e.g. a Homebrew, uv or conda Python).")
+    return real
+
+
+TAIL_BYTES = 64 << 10      # the end of the program's stderr kept for the status report
+GRACE_SECONDS = 5.0        # SIGTERM -> SIGKILL at the time limit; also the wait for output
+
+
+@dataclass
+class ProgramStatus:
+    """How the recorded program ended (docs/exit-codes.md)."""
+    returncode: int            # Popen convention: -N when killed by signal N
+    timed_out: bool = False    # stopped at the time limit
+    stderr_tail: str = ""      # the last TAIL_BYTES of its stderr
+
+    def describe(self) -> str:
+        if self.timed_out:
+            return "was stopped at the time limit"
+        if self.returncode < 0:
+            n = -self.returncode
+            try:
+                return f"was killed by signal {n} ({signal.Signals(n).name})"
+            except ValueError:
+                return f"was killed by signal {n}"
+        return f"exited with status {self.returncode}"
+
+    def ok(self) -> bool:
+        return self.returncode == 0 and not self.timed_out
+
+
+def _pump(src, sink, tail: Optional[bytearray]) -> None:
+    """Copy a pipe to `sink` as the data arrives, keeping its last TAIL_BYTES in `tail`. The
+    pipe is drained to the end even if `sink` fails (e.g. a closed terminal), so the program
+    never blocks on a full pipe."""
+    while chunk := src.read1(1 << 16):
+        try:
+            if sink is not None:
+                sink.write(chunk)
+                sink.flush()
+        except (OSError, ValueError):
+            sink = None
+        if tail is not None:
+            tail += chunk
+            del tail[:-TAIL_BYTES]
+
+
+RUNNING: set = set()        # process groups of the programs run_program is running
+
+
+def _stop(p: subprocess.Popen) -> None:
+    """SIGTERM to the program's process group, SIGKILL after GRACE_SECONDS (or at once on
+    another interrupt), so its children end too."""
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        try:
+            os.killpg(p.pid, sig)
+        except ProcessLookupError:
+            break
+        try:
+            p.wait(GRACE_SECONDS)
+        except (subprocess.TimeoutExpired, KeyboardInterrupt):
+            pass
+    p.wait()
+
+
+def run_program(argv: list[str], *, env: Optional[dict] = None, cwd: Optional[str] = None,
+                timeout: Optional[float] = None, out=None, err=None) -> ProgramStatus:
+    """Run `argv` in its own process group. Its stdout goes to the binary file `out` and its
+    stderr to `err` as they are written; None: to this process's own stdout / stderr, so the
+    user sees the program's output live; subprocess.DEVNULL: nowhere. `out` may also be a file
+    descriptor the program writes to directly. Only the last TAIL_BYTES of stderr are kept.
+    After `timeout` seconds (None: no limit), or if this process is interrupted, the process
+    group is stopped (_stop). The program has ended when its main process has."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    direct = out is None or isinstance(out, int)    # inherited, a descriptor or DEVNULL
+    p = subprocess.Popen(argv, env=env, cwd=cwd, start_new_session=True,
+                         stdout=out if direct else subprocess.PIPE, stderr=subprocess.PIPE)
+    RUNNING.add(p.pid)
+    tail = bytearray()
+    sink = sys.stderr.buffer if err is None else None if err == subprocess.DEVNULL else err
+    pumps = [threading.Thread(target=_pump, daemon=True, args=(p.stderr, sink, tail))]
+    if not direct:
+        pumps.append(threading.Thread(target=_pump, args=(p.stdout, out, None), daemon=True))
+    for t in pumps:
+        t.start()
+    timed_out = False
+    try:
+        p.wait(timeout)
+    except subprocess.TimeoutExpired:
+        timed_out = True
+        _stop(p)
+    except BaseException:   # Ctrl-C reaches only this process: the program has its own session
+        _stop(p)
+        raise
+    finally:
+        RUNNING.discard(p.pid)
+    for t, f in zip(pumps, (p.stderr, p.stdout)):
+        t.join(GRACE_SECONDS)   # a child left running may hold the pipe open
+        if not t.is_alive():
+            f.close()
+    return ProgramStatus(p.returncode, timed_out, bytes(tail).decode(errors="replace"))
+
+
+def hook_pythonpath(current: Optional[str]) -> str:
+    """PYTHONPATH of a recorded program with tensor extents: the self-contained pyhook folder,
+    then the program's own PYTHONPATH. Never AIRLean's checkout or site-packages, so the program
+    imports exactly the modules it would without the recorder."""
+    return os.pathsep.join([str(PYHOOK)] + ([current] if current else []))
+
+
+DEFAULT_MAX_BYTES = int(os.environ.get("AIRLEAN_RECORD_MAX_BYTES", 1 << 30))
+
+
+def recorder_env(out_path: str | Path, base: dict, *, dylib: Optional[Path] = None, snapshot: bool = True,
+                 after: bool = False, snapshot_max: Optional[int] = None, dedupe_n: Optional[int] = None,
+                 extents: bool = True, events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
+                 trace: bool = False) -> dict:
+    """`base` (an environment) with what makes a program started with it record into `out_path`:
+    the recorder dylib (ensure_built), the MTLREC_* settings of record()'s arguments of the same
+    names and, with extents, the pyhook in front of PYTHONPATH. Used by record(), `airlean env`
+    and the pytest plugin, so the three record alike."""
+    e = dict(base)
+    if extents:
+        e["PYTHONPATH"] = hook_pythonpath(e.get("PYTHONPATH"))
+        e["MTLREC_TORCH_EXTENTS"] = "1"
+    # resolved: the recorder finds itself (dladdr) by its real path, and counts a child as
+    # recorded only when DYLD_INSERT_LIBRARIES holds that path
+    e["DYLD_INSERT_LIBRARIES"] = str(Path(dylib or ensure_built()).resolve())
+    e["MTLREC_OUT"] = str(out_path)
+    e["MTLREC_SNAPSHOT"] = "1" if snapshot else "0"
+    e["MTLREC_AFTER"] = "1" if after else "0"
+    e.setdefault("MTLREC_LIBDIR", str(Path(out_path).parent / "libs"))
+    if snapshot_max is not None:
+        e["MTLREC_SNAPSHOT_MAX"] = str(int(snapshot_max))
+    if dedupe_n is not None:
+        e["MTLREC_DEDUPE_N"] = str(int(dedupe_n))
+    if max_bytes:
+        e["MTLREC_MAX_BYTES"] = str(int(max_bytes))
+    if trace:
+        e["MTLREC_TRACE"] = "1"
+    e["MTLREC_EVENTS"] = "1" if events else "0"
+    return e
+
+
+def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
+           env: Optional[dict] = None, after: bool = False, snapshot_max: Optional[int] = None,
+           trace: bool = False, timeout: Optional[float] = None, python: Optional[str] = None,
+           cwd: Optional[str] = None, check: bool = True,
+           dedupe_n: Optional[int] = None, extents: bool = True,
+           events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
+           tee: bool | tuple = False, partial: bool = False,
+           api_validation: bool = False) -> list[Dispatch]:
+    """Run `cmd` (argv list, or Python source text run with `python -c`) under the recorder and
+    return the recorded dispatches (also left in `out_path` as JSONL).
+
+    How the program ended is left in `record.last_status` (ProgramStatus). A program that hit
+    `timeout` (seconds; None: no limit) raises RecorderError, unless `partial` (and not check):
+    then the dispatches recorded until then are returned. With check, a program that failed
+    raises RecorderError too. tee: the program's output goes to this process's stdout / stderr
+    (or to a pair (out, err) of run_program sinks) as it is written and `record.last_stderr`
+    holds only its tail; otherwise `record.last_stdout` and `record.last_stderr` hold all of it.
+
+    max_bytes: snapshot budget of the JSONL and the blob store (default 1 GiB, env
+    AIRLEAN_RECORD_MAX_BYTES; None or 0: unlimited). Once they reach it, later dispatches are
+    recorded without buffer data (not replayable, still analysed statically), so a long test
+    suite cannot fill the disk.
+
+    api_validation: run with Metal's API validation layer (MTL_DEBUG_LAYER=1, also honoured
+    from `env` or the environment), its errors logged instead of aborting; the messages that
+    name API misuse (apicheck.VALIDATION) go to the meta file as "api-validation" notes. Only
+    what the program's stderr still holds is seen (its tail, with tee)."""
+    dylib = ensure_built()
+    out_path = Path(out_path).resolve()
+    out_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)   # recording folders are private
+    for p in files(out_path):
+        p.unlink(missing_ok=True)
+    if isinstance(cmd, str):
+        argv = [python or sys.executable, "-c", cmd]
+    else:
+        argv = list(cmd)
+    check_interposable(argv[0])
+
+    e = dict(os.environ)
+    if env:
+        e.update(env)
+    e = recorder_env(out_path, e, dylib=dylib, snapshot=snapshot, after=after, snapshot_max=snapshot_max,
+                     dedupe_n=dedupe_n, extents=extents, events=events, max_bytes=max_bytes, trace=trace)
+    if api_validation:
+        e["MTL_DEBUG_LAYER"] = "1"
+    if e.get("MTL_DEBUG_LAYER") == "1":
+        e.setdefault("MTL_DEBUG_LAYER_ERROR_MODE", "nslog")
+        e.setdefault("MTL_DEBUG_LAYER_WARNING_MODE", "nslog")
+    out, err = (tee if isinstance(tee, tuple) else (None, None)) if tee else (io.BytesIO(), io.BytesIO())
+    st = run_program(argv, env=e, cwd=cwd, timeout=timeout, out=out, err=err)
+    std = ("", st.stderr_tail) if tee else (f.getvalue().decode(errors="replace") for f in (out, err))
+    record.last_stdout, record.last_stderr = std  # type: ignore[attr-defined]
+    record.last_status = st  # type: ignore[attr-defined]
+    meta = Path(str(out_path) + ".meta.jsonl")
+    if e.get("MTL_DEBUG_LAYER") == "1" and meta.exists():
+        _validation_notes(meta, record.last_stderr)
+    if not meta.exists() and not st.timed_out:
+        raise RecorderError(
+            f"recorder did not load in {argv[0]} (no {meta.name}); DYLD_INSERT_LIBRARIES was "
+            f"probably stripped (SIP / hardened runtime).\nstderr:\n{st.stderr_tail[-2000:]}")
+    if check and not st.ok() or st.timed_out and not partial:
+        raise RecorderError(f"recorded command {st.describe()}:\n{st.stderr_tail[-4000:]}")
+    return load_jsonl(str(out_path)) if out_path.exists() else []
+
+
+def load_meta(out_path: str | Path, notes: Optional[list] = None) -> list[dict]:
+    """The lines of the recording's meta file (airlean.recording.iter_meta)."""
+    return list(iter_meta(out_path, notes))
+
+
+def _validation_notes(meta: Path, stderr: str) -> None:
+    """Append the API-validation messages of a run's stderr to its meta file, each in the last
+    process image of the pid that logged it."""
+    from airlean.apicheck import validation_messages
+    images = {m.get("pid"): m.get("epoch", 0) for m in iter_meta(meta.with_name(meta.name[:-len(".meta.jsonl")]))
+              if m.get("phase") == "start"}
+    lines = [json.dumps({"phase": "note", "what": "api-validation", "message": msg, "pid": pid,
+                         "epoch": images[pid]})
+             for pid, msg in validation_messages(stderr) if pid in images]
+    if lines:
+        with open(meta, "a") as f:
+            f.write("".join(x + "\n" for x in lines))
+
+
+MARK_SNIPPET = "import ctypes as _c; _c.CDLL(None).mtlrec_mark({label!r}.encode())\n"
+
+
+def mark_code(label: str) -> str:
+    """Python line that, inside a recorded program, marks the current dispatch position."""
+    return MARK_SNIPPET.format(label=label)
+
+
+def marks(out_path: str | Path) -> dict:
+    """label -> (pid, epoch, seq): the Dispatch.key() the first dispatch recorded after
+    mtlrec_mark(label) gets, in the process image that called it (since_mark)."""
+    return {m["label"]: (m.get("pid", 0), m.get("epoch", 0), m["seq"])
+            for m in load_meta(out_path) if m.get("phase") == "mark"
+            and not str(m.get("label")).startswith("airlean:")}     # the Python hook's own
+
+
+def since_mark(dispatches: list[Dispatch], mark: tuple) -> list[Dispatch]:
+    """The dispatches of the mark's process image recorded after it (mark: a marks() value)."""
+    return [d for d in dispatches if d.key()[:2] == mark[:2] and d.seq >= mark[2]]
+
+
+def load_after(out_path: str | Path, notes: Optional[list] = None) -> dict:
+    """Dispatch.key() -> {buffer index -> bytes | None}: buffer contents when the dispatch's
+    command buffer completed (requires record(..., after=True); airlean.recording.read_after)."""
+    return read_after(out_path, notes)
+
+
+def oracle_buffers(dispatches: list[Dispatch], after: dict) -> dict:
+    """Dispatch.key() -> {index -> expected bytes} for buffers whose completed-command-buffer
+    contents are a valid oracle for that dispatch alone: the dispatch is the last one in its
+    command buffer that binds the same MTLBuffer (so nothing recorded later could have
+    overwritten it). Blit writes later in the same command buffer are not tracked per-dispatch."""
+    last_binder: dict = {}
+    for d in dispatches:
+        for b in d.buffers:
+            last_binder[(d.pid, d.epoch, d.command_buffer, b.buffer_id)] = d.key()
+    res: dict = {}
+    for d in dispatches:
+        a = after.get(d.key(), {})
+        for b in d.buffers:
+            if (last_binder.get((d.pid, d.epoch, d.command_buffer, b.buffer_id)) == d.key()
+                    and a.get(b.index) is not None):
+                res.setdefault(d.key(), {})[b.index] = a[b.index]
+    return res
+
+
+def runnable(d: Dispatch) -> bool:
+    """The grid is known and the code is obtainable."""
+    return d.dispatch_kind in ("threads", "threadgroups") and bool(d.source or d.library_path)
+
+
+def replayable(d: Dispatch) -> bool:
+    """runnable, and all bound buffers have valid snapshots."""
+    return runnable(d) and all(b.exact() for b in list(d.buffers) + list(d.pointer_targets()))
+
+
+if __name__ == "__main__":
+    import argparse
+    ap = argparse.ArgumentParser(description="record Metal compute dispatches of a command")
+    ap.add_argument("out")
+    ap.add_argument("cmd", nargs=argparse.REMAINDER)
+    ap.add_argument("--no-snapshot", action="store_true")
+    ap.add_argument("--after", action="store_true")
+    ap.add_argument("--no-extents", action="store_true", help="do not report PyTorch tensor extents")
+    a = ap.parse_args()
+    ds = record(a.cmd, a.out, snapshot=not a.no_snapshot, after=a.after, extents=not a.no_extents)
+    for d in ds:
+        print(d.seq, d.kernel, d.dispatch_kind, d.grid, d.threads_per_threadgroup,
+              sum(b.data_valid for b in d.buffers), "/", len(d.buffers))

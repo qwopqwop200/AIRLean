@@ -1,0 +1,31 @@
+{
+ "case": "B-mlx4653/fixture",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false
+  },
+  {
+   "launch": "buggy",
+   "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 567
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+     "line": 614
+    }
+   ]
+  }
+ ]
+}

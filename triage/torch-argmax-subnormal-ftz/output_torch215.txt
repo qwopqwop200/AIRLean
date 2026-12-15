@@ -1,0 +1,8 @@
+torch 2.15.0
+argmax torch.bfloat16: cpu=6 mps=2  mps max value=0.0 (cpu 5.877471754111438e-39)
+argmax torch.float32: cpu=6 mps=2  mps max value=5.877471754111438e-39 (cpu 5.877471754111438e-39)
+argmin torch.bfloat16: cpu=1 mps=0
+argmin torch.float32: cpu=1 mps=0
+mps (x > 0) for subnormal x: [False, False]  cpu: [True, True]  -> MPS flushes float32 subnormals to zero
+genuine-tie check: 0 non-first indices out of 1897092 reductions
+NOT REPRODUCED: MPS returns the first occurrence of the flushed extremum

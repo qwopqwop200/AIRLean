@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIRLean findings document, schema version 1",
+  "description": "What `airlean check|analyze --json FILE` writes: one JSON document per run, also for runs without findings. Readers must ignore keys they do not know; a new key does not change the schema version, a removed or changed key does.",
+  "type": "object",
+  "required": ["schema", "schema_version", "airlean_version", "environment", "cwd", "exit_code", "notes",
+               "stats", "coverage", "findings", "not_analysed"],
+  "properties": {
+    "schema": {"const": "airlean-findings"},
+    "schema_version": {"const": 1},
+    "airlean_version": {"type": "string"},
+    "docs": {"type": "string", "description": "where the tiers and what to do with a finding are explained: docs/findings.md of the AIRLean checkout, by absolute path (~ for the home folder), or its URL in the repository"},
+    "cwd": {"type": "string", "description": "the folder the run started in; relative paths in this document are relative to it ('~' is the home folder)"},
+    "command": {"type": ["string", "array"], "description": "check only: the checked program (-c CODE, or the command's words)"},
+    "repo": {"type": ["object", "null"], "description": "check only: the git repository of cwd, null outside one (docs/usage.md#pr-mode)",
+             "properties": {"commit": {"type": "string"}, "dirty": {"type": "boolean", "description": "tracked files had uncommitted changes"}}},
+    "kernels": {"type": "array", "description": "kernel name and code hash of every launch the run selected (--changed-since reads them)",
+                "items": {"type": "object", "properties": {"kernel": {"type": "string"}, "code": {"type": ["string", "null"]}}}},
+    "skipped": {"type": "array", "description": "kernels --changed-since left out, with their launch counts",
+                "items": {"type": "object", "properties": {"kernel": {"type": "string"}, "code": {"type": "string"}, "launches": {"type": "integer"}}}},
+    "environment": {
+      "description": "Where the analysis ran and where the recorded program ran, as far as it is cheap to tell; null when unknown.",
+      "type": "object",
+      "required": ["python", "macos", "macos_build", "machine", "gpu", "metal_compiler", "xcode",
+                   "airlean_commit", "libraries", "recorded"],
+      "properties": {
+        "python": {"type": "string", "description": "version of the Python running AIRLean"},
+        "macos": {"type": ["string", "null"]},
+        "macos_build": {"type": ["string", "null"], "description": "e.g. 25C56"},
+        "machine": {"type": "string", "description": "CPU architecture, e.g. arm64"},
+        "gpu": {"type": ["string", "null"], "description": "GPU model, e.g. Apple M4 Pro"},
+        "metal_compiler": {"type": ["string", "null"], "description": "first line of `xcrun metal --version`"},
+        "xcode": {"type": ["string", "null"], "description": "version of the selected Xcode"},
+        "airlean_commit": {"type": ["string", "null"], "description": "commit of an AIRLean checkout, '+dirty' with uncommitted changes; null for an installed package"},
+        "libraries": {"type": "array", "items": {"type": "string"},
+                      "description": "Python packages whose metallibs the recorded launches ran, as 'NAME VERSION'"},
+        "recorded": {"type": "array", "items": {"$ref": "#/$defs/recorded_environment"},
+                     "description": "the distinct environments of the recorded process images (meta start lines, docs/recording-format.md); empty without a recording or for recorders before this field"}
+      }
+    },
+    "exit_code": {"type": "integer", "description": "the exit status of the run (docs/exit-codes.md)"},
+    "notes": {"type": "array", "items": {"type": "string"},
+              "description": "why the run failed or is not trustworthy (exit 4 or 3)"},
+    "stats": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "coverage": {
+      "description": "The coverage block of docs/usage.md.",
+      "type": "object",
+      "required": ["launches", "full", "sampled", "time_limited", "generated_inputs", "represented",
+                   "not_analysed", "inter_dispatch", "gpu_validation", "recording", "recorder",
+                   "recorder_counts"],
+      "properties": {
+        "launches": {"type": "integer"},
+        "full": {"type": "integer"},
+        "sampled": {"type": "array", "items": {"$ref": "#/$defs/partial_launch"}},
+        "time_limited": {"type": "array", "items": {"$ref": "#/$defs/partial_launch"}},
+        "generated_inputs": {"type": "integer"},
+        "represented": {"type": "integer"},
+        "from_cache": {"type": "integer", "description": "launches whose results the result cache served (docs/usage.md#result-cache)"},
+        "not_analysed": {"type": "object", "additionalProperties": {"type": "integer"}},
+        "inter_dispatch": {"type": "string"},
+        "gpu_validation": {"type": "string"},
+        "recording": {"type": "array", "items": {"type": "string"},
+                      "description": "parts of the recording found missing, naming the launches affected"},
+        "recorder": {"type": "array", "items": {"type": "string"},
+                     "description": "what the recorder left out on purpose (not a reason for exit 3)"},
+        "recorder_counts": {
+          "description": "The recorder's counters; empty without a recording.",
+          "type": "object",
+          "properties": {
+            "dedupe": {"type": "integer", "description": "launches recorded without snapshots, their launch signature already snapshotted"},
+            "budget": {"type": "integer", "description": "launches recorded without data once the byte budget was used up"},
+            "budget_at": {"type": "array", "description": "per process image, the first launch the budget left without data",
+                          "items": {"type": "object", "required": ["pid", "epoch", "seq"],
+                                    "properties": {"pid": {"type": "integer"}, "epoch": {"type": "integer"}, "seq": {"type": "integer"}}}},
+            "invalid": {"type": "integer", "description": "snapshots found changed before commit (read as inexact)"},
+            "late_load": {"type": "integer", "description": "process images whose recorder was loaded after they started"}
+          }
+        }
+      }
+    },
+    "findings": {"type": "array", "items": {"$ref": "#/$defs/finding"},
+                 "description": "most severe first"},
+    "not_analysed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kernel", "reason"],
+        "properties": {"kernel": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    }
+  },
+  "$defs": {
+    "recorded_environment": {
+      "type": "object",
+      "required": ["executable", "python", "macos", "macos_build", "gpu", "gpu_family", "metal"],
+      "properties": {
+        "executable": {"type": ["string", "null"], "description": "the program's executable"},
+        "python": {"type": ["string", "null"], "description": "its Python version, when it is a Python"},
+        "macos": {"type": ["string", "null"]},
+        "macos_build": {"type": ["string", "null"]},
+        "gpu": {"type": ["string", "null"]},
+        "gpu_family": {"type": ["string", "null"], "description": "highest Apple GPU family the device supports, e.g. apple9"},
+        "metal": {"type": ["string", "null"], "description": "version of the Metal framework"}
+      }
+    },
+    "partial_launch": {
+      "type": "object",
+      "required": ["kernel", "pid", "seq", "threadgroups_run", "threadgroups"],
+      "properties": {
+        "kernel": {"type": "string"},
+        "pid": {"type": "integer"},
+        "seq": {"type": "integer"},
+        "threadgroups_run": {"type": "integer"},
+        "threadgroups": {"type": "integer"}
+      }
+    },
+    "finding": {
+      "type": "object",
+      "required": ["kind", "tier", "kernel", "message", "line", "src", "thread", "other_thread",
+                   "address", "dispatch_origin", "details", "group"],
+      "properties": {
+        "group": {"type": "integer", "description": "findings of one root cause share this number, 1 for the first group (docs/findings.md, Grouping)"},
+        "fingerprint": {"type": "string", "description": "16 hex digits from kind, kernel and place (source file name and line, else the normalised AIR instruction, else the AIR line); SARIF partialFingerprints, the suppression file and --new-since use it (docs/usage.md#fingerprints)"},
+        "kind": {"type": "string", "description": "finding kind (docs/findings.md)"},
+        "tier": {"enum": ["confirmed", "definite", "suspect"]},
+        "kernel": {"type": "string"},
+        "message": {"type": "string"},
+        "line": {"type": "integer", "description": "AIR (.ll) line, 0 when unknown"},
+        "src": {"type": "string", "description": "source location when known"},
+        "thread": {"type": ["array", "null"], "description": "[threadgroup xyz, thread xyz] of a witness thread"},
+        "other_thread": {"type": ["array", "null"]},
+        "address": {"type": ["string", "null"]},
+        "dispatch_origin": {"type": "string"},
+        "details": {
+          "type": "object",
+          "properties": {
+            "owner": {"type": "string", "description": "who wrote the code the launch ran (docs/usage.md, Owner label)"},
+            "code": {"type": "string", "description": "identity of the code: a source hash or a library path"},
+            "air_anchor": {"type": "string", "description": "the AIR instruction without value names and numbers, part of the fingerprint (docs/usage.md#fingerprints)"},
+            "suppressed": {"type": "string", "description": "the reason of the suppression rule that matched; such a finding does not count for exit_code (docs/usage.md#suppression-file)"},
+            "python": {
+              "type": "object",
+              "description": "the Python line that launched the dispatch, when the recorded program was Python (docs/usage.md, Python call sites)",
+              "required": ["at"],
+              "properties": {
+                "at": {"type": "string", "description": "FILE:LINE, outside PyTorch, MLX and the standard library; for MLX the line that evaluated the array"},
+                "op": {"type": "string", "description": "PyTorch: the aten op, e.g. aten.native_group_norm.default"},
+                "module": {"type": "string", "description": "PyTorch: the innermost nn.Module running the op, e.g. Net.encoder.3.norm"},
+                "via": {"type": "string", "description": "MLX: the API that evaluated, e.g. mx.eval"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

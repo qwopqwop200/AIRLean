@@ -1,0 +1,307 @@
+{
+ "case": "kernels_sem_cases",
+ "launches": [
+  {
+   "launch": "oob_read_bug",
+   "kernel": "oob_read_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "oob_read_bug",
+     "line": 27
+    }
+   ]
+  },
+  {
+   "launch": "oob_read_ok",
+   "kernel": "oob_read_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "oob_read_bug[generated]",
+   "kernel": "oob_read_bug",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "oob_read_bug",
+     "line": 27
+    }
+   ]
+  },
+  {
+   "launch": "oob_write_bug",
+   "kernel": "oob_write_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "oob_write_bug",
+     "line": 64
+    }
+   ]
+  },
+  {
+   "launch": "oob_write_ok",
+   "kernel": "oob_write_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "tg_race_bug",
+   "kernel": "tg_race_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "tg_race_bug",
+     "line": 93
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "tg_race_bug",
+     "line": 98
+    }
+   ]
+  },
+  {
+   "launch": "tg_race_ok",
+   "kernel": "tg_race_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "xtg_race_bug",
+   "kernel": "xtg_race_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "xtg_race_bug",
+     "line": 381
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "xtg_race_bug",
+     "line": 383
+    }
+   ]
+  },
+  {
+   "launch": "xtg_race_ok",
+   "kernel": "xtg_race_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "barrier_div_bug",
+   "kernel": "barrier_div_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "barrier-divergence",
+     "tier": "definite",
+     "kernel": "barrier_div_bug",
+     "line": 136
+    }
+   ]
+  },
+  {
+   "launch": "barrier_div_ok",
+   "kernel": "barrier_div_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "uninit_bug",
+   "kernel": "uninit_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "uninit-read",
+     "tier": "definite",
+     "kernel": "uninit_bug",
+     "line": 217
+    }
+   ]
+  },
+  {
+   "launch": "uninit_ok",
+   "kernel": "uninit_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "idx_overflow_bug",
+   "kernel": "idx_overflow_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "int-overflow",
+     "tier": "definite",
+     "kernel": "idx_overflow_bug",
+     "line": 241
+    },
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "idx_overflow_bug",
+     "line": 249
+    }
+   ]
+  },
+  {
+   "launch": "idx_overflow_ok",
+   "kernel": "idx_overflow_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "div_zero_bug",
+   "kernel": "div_zero_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "div-by-zero",
+     "tier": "definite",
+     "kernel": "div_zero_bug",
+     "line": 289
+    }
+   ]
+  },
+  {
+   "launch": "div_zero_ok",
+   "kernel": "div_zero_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "shuffle_inactive_bug",
+   "kernel": "shuffle_inactive_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "inactive-lane-read",
+     "tier": "definite",
+     "kernel": "shuffle_inactive_bug",
+     "line": 321
+    }
+   ]
+  },
+  {
+   "launch": "shuffle_inactive_ok",
+   "kernel": "shuffle_inactive_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "misaligned_bug[off=1]",
+   "kernel": "misaligned_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "misaligned",
+     "tier": "suspect",
+     "kernel": "misaligned_bug",
+     "line": 355
+    }
+   ]
+  },
+  {
+   "launch": "misaligned_bug[off=4]",
+   "kernel": "misaligned_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "misaligned_elem_bug[off=2]",
+   "kernel": "misaligned_elem_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "misaligned",
+     "tier": "definite",
+     "kernel": "misaligned_elem_bug",
+     "line": 369
+    }
+   ]
+  },
+  {
+   "launch": "misaligned_elem_bug[off=16]",
+   "kernel": "misaligned_elem_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "reduce_sum",
+   "kernel": "reduce_sum",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "softmax_row",
+   "kernel": "softmax_row",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

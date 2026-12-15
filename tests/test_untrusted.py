@@ -1,0 +1,178 @@
+"""`analyze --untrusted` (airlean/sandbox.py): a crafted recording cannot
+make AIRLean read a local file, through a library path or a Metal `#include`, nor feed the
+toolchain an oversized source; a corrupt one is refused; stage A stays off; and the golden
+v0.1 recordings give the same verdicts as without the flag."""
+import json
+import os
+import struct
+import warnings
+from pathlib import Path
+
+import pytest
+
+from airlean import cli, sandbox
+from airlean.air.compile import CompileError, compile_metal, list_metallib_functions
+from airlean.dispatch import Dispatch
+from airlean.gpu.runner import resolve_code
+from airlean.errors import FINDINGS, TOOL, UNTRUSTED, ToolError
+from airlean.recording import RecordingWarning
+from test_golden_v01 import EXPECTED, unpack
+
+SECRET = "airlean-secret-marker-5f1c"
+
+
+def analyze(rec, *args) -> tuple:
+    """(exit code, --json document, stdout + report) of `analyze rec --untrusted args`."""
+    out, report = rec.parent / "f.json", rec.parent / "report.md"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RecordingWarning)      # /corpus/.../mlx.metallib is gone
+        code = cli.main(["analyze", str(rec), "--untrusted", "--workers", "1", "--json", str(out),
+                         "--report", str(report), *args])
+    return code, json.loads(out.read_text()), report.read_text()
+
+
+def rewrite(rec, seq: int, **fields) -> None:
+    """Set `fields` of dispatch `seq` of recording `rec`."""
+    lines = [json.loads(x) for x in rec.read_text().splitlines()]
+    for d in lines:
+        if d["seq"] == seq:
+            d.update(fields)
+    rec.write_text("".join(json.dumps(d) + "\n" for d in lines))
+
+
+def test_library_paths_stay_in_the_recordings_libs(tmp_path, monkeypatch):
+    libs = tmp_path / "rec" / "libs"
+    libs.mkdir(parents=True)
+    (libs / "ok.metallib").write_bytes(b"MTLB")
+    (tmp_path / "secret.metallib").write_text(SECRET)
+    (libs / "link.metallib").symlink_to(tmp_path / "secret.metallib")
+    monkeypatch.setenv(sandbox.LIBS_ENV, str(libs))
+    assert sandbox.library(libs / "ok.metallib") == (libs / "ok.metallib").resolve()
+    for bad in (libs / ".." / ".." / "secret.metallib", libs / "link.metallib", "/etc/passwd"):
+        with pytest.raises(ValueError, match="outside the recording's libs/ folder"):
+            sandbox.library(bad)
+    with pytest.raises(ValueError):         # nor does stage A load it (with --allow-gpu)
+        resolve_code(Dispatch(kernel="k", library_path=str(libs / "link.metallib")))
+    monkeypatch.setattr(sandbox, "MAX_LIBRARY", 3)
+    with pytest.raises(ValueError, match="above the --untrusted cap"):
+        sandbox.library(libs / "ok.metallib")
+
+
+def test_a_libs_folder_that_is_a_link_is_refused(tmp_path, monkeypatch):
+    """A recording whose libs/ is a symbolic link (to the home folder, say) does not widen the
+    folder library() reads from."""
+    (tmp_path / "secret.metallib").write_text(SECRET)
+    (tmp_path / "rec").mkdir()
+    libs = tmp_path / "rec" / "libs"
+    libs.symlink_to(tmp_path)
+    monkeypatch.setenv(sandbox.LIBS_ENV, str(libs))
+    with pytest.raises(ValueError, match="libs/ folder is a symbolic link"):
+        sandbox.library(libs / "secret.metallib")
+
+
+@pytest.mark.parametrize("fl_off,fl_size,table", [
+    (0x58, 100, b"\5\0\0\0"),                                         # table cut short
+    (0x58, 8, struct.pack("<II", 1, 8) + b"ENDT"),                    # entry without NAME
+    (0x58, 1 << 62, bytes(8)),                                        # size beyond the file
+    (1 << 62, 4, b""),                                                # offset beyond the file
+    (0x58, 64, struct.pack("<II", 1, 30) + b"NAME\2\0\xff\xfeENDT"),   # name not UTF-8
+])
+def test_a_malformed_metallib_is_a_compile_error(tmp_path, fl_off, fl_size, table):
+    """A forged function table gives CompileError (the launch is not analysed), not a crash
+    or an allocation of the size the header claims."""
+    h = bytearray(0x58)
+    h[:4] = b"MTLB"
+    struct.pack_into("<QQ", h, 0x18, fl_off, fl_size)
+    p = tmp_path / "x.metallib"
+    p.write_bytes(bytes(h) + table)
+    with pytest.raises(CompileError, match="malformed function table"):
+        list_metallib_functions(p)
+
+
+def test_the_profile_keeps_usr_local_out(tmp_path):
+    """The profile reads /usr (system libraries) but not /usr/local, where Homebrew on Intel
+    Macs keeps configuration and databases: a crafted `#include` of a file there would print
+    its lines in the compiler's error, and so in the report."""
+    import subprocess
+    local = next((p for p in Path("/usr/local").rglob("*")
+                  if p.is_file() and not p.is_symlink() and os.access(p, os.R_OK)), None)
+    if local is None or not Path(sandbox.SANDBOX_EXEC).exists():
+        pytest.skip("no readable file under /usr/local, or no sandbox-exec")
+    prof = sandbox.profile(Path("/bin"), [], [tmp_path])
+
+    def cat(p):
+        return subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True,
+                              env={}, cwd=tmp_path).returncode
+
+    assert cat("/System/Library/CoreServices/SystemVersion.plist") == 0     # the control
+    assert cat(local) != 0
+
+
+def test_corrupt_recording_is_refused_and_the_mode_is_scoped(tmp_path):
+    rec = unpack(tmp_path, "mlx_oob")
+    with sandbox.untrusted_run(str(rec)):
+        assert sandbox.untrusted() and sandbox.scratch().is_dir()
+        scratch = sandbox.scratch()
+    assert not sandbox.untrusted() and not scratch.exists()
+    rewrite(rec, 1, grid="huge")
+    with pytest.raises(ToolError, match="is corrupt"):
+        with sandbox.untrusted_run(str(rec)):
+            pass
+    assert cli.main(["analyze", str(rec), "--untrusted"]) == TOOL
+
+
+def test_stage_a_is_off_without_allow_gpu(tmp_path, monkeypatch):
+    monkeypatch.delenv("AIRLEAN_NO_GPU", raising=False)     # CI sets it; the reason here is --untrusted
+    code, doc, _ = analyze(unpack(tmp_path, "mlx_oob"), "--no-sem")
+    assert doc["coverage"]["gpu_validation"] == "not run (--untrusted without --allow-gpu)"
+    assert not sandbox.untrusted()
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("name", EXPECTED)
+def test_golden_recordings_give_the_same_verdicts(tmp_path, name):
+    code, doc, _ = analyze(unpack(tmp_path, name))
+    assert (code, sorted((f["tier"], f["kind"], f["kernel"]) for f in doc["findings"])) == \
+        (EXPECTED[name][2], EXPECTED[name][1])
+
+
+@pytest.mark.toolchain
+def test_include_of_a_local_file_is_blocked(tmp_path):
+    rec = unpack(tmp_path, "mlx_oob")
+    secret = tmp_path / "secret.h"          # even a file beside the recording
+    secret.write_text(f"#error {SECRET}\n")
+    text = f'#include "{secret}"\nkernel void k() {{}}\n'
+    with pytest.raises(CompileError) as trusted:
+        compile_metal(text=text)
+    assert SECRET in str(trusted.value)     # the control: without --untrusted the file is read
+    with sandbox.untrusted_run(str(rec)), pytest.raises(CompileError) as untrusted:
+        compile_metal(text=text)
+    assert "Operation not permitted" in str(untrusted.value) and SECRET not in str(untrusted.value)
+    src = next(d["source"] for d in map(json.loads, rec.read_text().splitlines()) if d["seq"] == 1)
+    rewrite(rec, 1, source=f'#include "{secret}"\n#include "/etc/passwd"\n' + src)
+    code, doc, report = analyze(rec)
+    reasons = {x["kernel"]: x["reason"] for x in doc["not_analysed"]}
+    assert reasons["custom_kernel_diff_float_float"].startswith("compile failed") and code == UNTRUSTED
+    assert SECRET not in report + json.dumps(doc) and "root:" not in report
+
+
+@pytest.mark.toolchain
+def test_library_path_traversal_is_refused(tmp_path):
+    rec = unpack(tmp_path, "mlx_oob")
+    (tmp_path / "secret.metallib").write_text(SECRET)
+    (tmp_path / "libs").mkdir()
+    rewrite(rec, 0, library_path=str(tmp_path / "libs" / ".." / "secret.metallib"))
+    code, doc, text = analyze(rec)
+    reasons = {x["kernel"]: x["reason"] for x in doc["not_analysed"]}
+    assert "outside the recording's libs/ folder" in reasons["arangefloat32"]
+    assert SECRET not in text and code == FINDINGS      # the other launch is still analysed
+
+
+@pytest.mark.toolchain
+def test_oversized_source_is_refused(tmp_path):
+    rec = unpack(tmp_path, "mlx_oob")
+    rewrite(rec, 1, source="//" + "x" * sandbox.MAX_SOURCE)
+    code, doc, _ = analyze(rec)
+    reasons = {x["kernel"]: x["reason"] for x in doc["not_analysed"]}
+    assert "above the --untrusted cap" in reasons["custom_kernel_diff_float_float"]
+    assert os.environ.get(sandbox.LIBS_ENV) is None

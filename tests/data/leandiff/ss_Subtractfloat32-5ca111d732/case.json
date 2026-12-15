@@ -1,0 +1,133 @@
+{
+ "format": 1,
+ "source": "gpu_gate.py",
+ "air": "kernel.ll",
+ "kernel": "ss_Subtractfloat32",
+ "dispatch": "threads",
+ "grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'a'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 4,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'b'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 4,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 2,
+   "name": "buffer(2) 'c'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 4,
+   "file": "a2.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": true,
+   "offset": 0,
+   "length": 4,
+   "writable": false
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": true,
+   "offset": 0,
+   "length": 4,
+   "writable": false
+  },
+  {
+   "index": 2,
+   "kind": "buffer",
+   "alloc": 2,
+   "whole": true,
+   "offset": 0,
+   "length": 4,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 7,
+  "steps_per_threadgroup": [
+   7
+  ],
+  "findings": [],
+  "memory": {
+   "2": "out2.bin"
+  },
+  "trace": "trace.json"
+ }
+}

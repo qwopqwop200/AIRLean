@@ -1,0 +1,4 @@
+# python rerun.py out/build/llama.cpp-b13115/build/bin <mode> <scratch>, 2026-12-12; mode 3 = recorder dylib built from a7abb8c:airlean/record/interpose.m
+mode none: ['491/491 tests passed'], 0 failures, recorded dispatches None, command-buffer errors on stderr 0
+mode current: ['491/491 tests passed'], 0 failures, recorded dispatches 491, command-buffer errors on stderr 0
+mode libmtlrec.dylib: ['491/491 tests passed'], 0 failures, recorded dispatches 491, command-buffer errors on stderr 0

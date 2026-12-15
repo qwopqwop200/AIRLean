@@ -1,0 +1,14 @@
+cas_float
+  stored 0x00000001 expected 0x00000000 -> returned ok=0 stored now 0x00000001
+  stored 0x80000000 expected 0x00000000 -> returned ok=0 stored now 0x80000000
+  stored 0x00000000 expected 0x80000000 -> returned ok=0 stored now 0x00000000
+  stored 0x7fc00000 expected 0x7fc00000 -> returned ok=1 stored now 0xbf800000
+  stored 0x3f800000 expected 0x00000000 -> returned ok=0 stored now 0x3f800000
+  stored 0x00000000 expected 0x00000000 -> returned ok=1 stored now 0xbf800000
+cas_uint
+  stored 0x00000001 expected 0x00000000 -> returned ok=0 stored now 0x00000001
+  stored 0x80000000 expected 0x00000000 -> returned ok=0 stored now 0x80000000
+  stored 0x00000000 expected 0x80000000 -> returned ok=0 stored now 0x00000000
+  stored 0x7fc00000 expected 0x7fc00000 -> returned ok=1 stored now 0xbf800000
+  stored 0x3f800000 expected 0x00000000 -> returned ok=0 stored now 0x3f800000
+  stored 0x00000000 expected 0x00000000 -> returned ok=1 stored now 0xbf800000

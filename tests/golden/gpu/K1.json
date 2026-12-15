@@ -1,0 +1,67 @@
+{
+ "case": "K1",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-tensor",
+     "tier": "definite",
+     "kernel": "embedding_bag_float_long",
+     "line": 1080
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "embedding_bag_float_long",
+     "line": 1096
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "embedding_bag_float_long",
+     "line": 1128
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "fill_scalar_dense_float",
+   "kernel": "fill_scalar_dense_float",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "embedding_bag_float_long",
+   "kernel": "embedding_bag_float_long",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-tensor",
+     "tier": "definite",
+     "kernel": "embedding_bag_float_long",
+     "line": 1080
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "embedding_bag_float_long",
+     "line": 1096
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "embedding_bag_float_long",
+     "line": 1128
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Template of the launchd job for scripts/scheduled.py (docs/scheduled.md). Replace @REPO@ with the
+  checkout and @HOME@ with your home folder, then install it by hand as docs/scheduled.md says.
+  Nothing in AIRLean installs or loads it.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>local.airlean.scheduled</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/usr/bin/caffeinate</string>
+    <string>-i</string>
+    <string>@REPO@/.venv/bin/python</string>
+    <string>@REPO@/scripts/scheduled.py</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@REPO@</string>
+  <key>StartCalendarInterval</key>
+  <dict>
+    <key>Hour</key>
+    <integer>1</integer>
+    <key>Minute</key>
+    <integer>30</integer>
+  </dict>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@HOME@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+  <key>Nice</key>
+  <integer>20</integer>
+  <key>LowPriorityIO</key>
+  <true/>
+  <key>StandardOutPath</key>
+  <string>@REPO@/out/results/scheduled/launchd.log</string>
+  <key>StandardErrorPath</key>
+  <string>@REPO@/out/results/scheduled/launchd.log</string>
+</dict>
+</plist>

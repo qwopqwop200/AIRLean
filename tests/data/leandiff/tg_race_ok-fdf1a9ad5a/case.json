@@ -1,0 +1,125 @@
+{
+ "format": 1,
+ "source": "tests/test_golden.py::test_golden[regress_mlx4772_layer_norm]",
+ "air": "kernel.ll",
+ "kernel": "tg_race_ok",
+ "dispatch": "threads",
+ "grid": [
+  128,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  64,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  2,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   1,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'a'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 512,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 512,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 512,
+   "writable": false
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": false,
+   "offset": 0,
+   "length": 512,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ],
+   [
+    1,
+    0,
+    0
+   ]
+  ],
+  "steps": 2181,
+  "steps_per_threadgroup": [
+   1088,
+   1088
+  ],
+  "findings": [],
+  "memory": {
+   "1": "out1.bin"
+  },
+  "trace": "trace.json"
+ }
+}

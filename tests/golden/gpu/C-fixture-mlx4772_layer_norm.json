@@ -1,0 +1,18 @@
+{
+ "case": "C-fixture-mlx4772_layer_norm",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  },
+  {
+   "launch": "fixed",
+   "kernel": "layer_normfloat16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

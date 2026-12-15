@@ -1,0 +1,348 @@
+# Developer and bug-hunting commands
+
+The commands on this page serve AIRLean's own testing, regression checking and bug hunting. They
+require a source checkout and are not part of the stable command line
+([compat.md](compat.md#not-part-of-the-contract)). For end-user commands (`check`, `record`,
+`analyze`, CI integration and environment variables), see [usage.md](usage.md).
+
+- [Running a library's own test suite](#running-a-librarys-own-test-suite)
+- [Known-bug regression and fixed-kernel comparison](#known-bug-regression-and-fixed-kernel-comparison)
+- [Hunting on new releases](#hunting-on-new-releases)
+- [API fuzzer](#api-fuzzer): [metamorphic oracle](#metamorphic-oracle),
+  [large-stride oracle](#large-stride-oracle-32-bit-index-overflow),
+  [boundary engine](#boundary-engine)
+- [`airlean fuzzsan`](#airlean-fuzzsan)
+- [Exit status of the tool commands](#exit-status-of-the-tool-commands)
+- [Tests](#tests)
+
+## Running a library's own test suite
+
+A library's own tests produce many realistic launch configurations.
+
+```bash
+.venv/bin/airlean suite record mlx test_fft test_fast test_reduce
+.venv/bin/airlean suite analyze out/recordings/suite/mlx/test_fft.jsonl out/recordings/suite/mlx/test_fast.jsonl
+```
+
+MLX tests come from `corpus/mlx/python/tests` (fetched by `airlean setup --mlx-air <version>`),
+PyTorch tests from `corpus/torch-tests/test_mps.py`; `corpus/` is `$AIRLEAN_CORPUS` if set, and
+`<out>/corpus` for an installed package. `--tests-dir` points elsewhere. Narrow PyTorch runs
+with `-k "index or scatter"`. `--python` records another interpreter and `--tag 0.32.5` keeps
+its recordings apart. A single test file can produce tens of GB of recordings (the default
+snapshot cap for suites is 8 MiB). Findings go to
+`out/results/suite/<lib>/<test>.findings.jsonl`.
+
+`suite record` runs pytest with `-c /dev/null --rootdir <tests dir>`. Pass the same when you
+run a library's test file under `corpus/` yourself:
+
+```bash
+.venv/bin/airlean check -- python -m pytest -c /dev/null --rootdir corpus/torch-tests corpus/torch-tests/test_mps.py
+```
+
+Without them pytest reads AIRLean's own `pyproject.toml`, whose `--strict-markers` stops
+collection at the library's markers.
+
+## Known-bug regression and fixed-kernel comparison
+
+```bash
+.venv/bin/airlean regress --lib mlx --only layer_norm_short_rows --only fft_partial_threadgroup
+.venv/bin/airlean regress --lib mlx --reuse --no-gpu --fixed-air head
+```
+
+- `airlean/workloads/{mlx,torch}_known.py`: workloads that hit bugs fixed upstream after the
+  installed versions, plus negative controls. The analyser is not told what is wrong.
+- `airlean regress` records each workload (or reuses the recording with `--reuse`), analyses
+  it, and checks the expectation: bug workloads that a sanitizer stage should catch must give a
+  CONFIRMED/DEFINITE finding, controls must give none, accuracy bugs (fuzzer territory) are
+  informational. `--fixed-air head` re-runs stage B with the fixed kernels' AIR, which must be
+  clean; `--no-controls` skips the controls. Results: `out/results/regress/results.json`; exit
+  status 1 if an expectation failed, else 4 if a workload could not be recorded.
+- The GPU-free core of this is committed as the fixtures of `tests/fixtures/regress/`, checked
+  by `tests/test_golden.py` and `tests/test_regression_known.py`.
+
+```bash
+.venv/bin/airlean repro known
+.venv/bin/airlean repro candidates --mlx .venv/bin/python --torch .venv/bin/python
+.venv/bin/airlean versions triage/mlx-scan-exclusive-inplace --venvs out/venvs/mlx0325 out/venvs/mlxmain
+.venv/bin/airlean facts ID ... --out FILE.md
+```
+
+- `repro known [NAME ...]` checks that each bug of [BUGS.md](../BUGS.md) section B (or the
+  named ones; `repro known --help` lists them) shows a real symptom through the public API, in
+  a fresh process: REPRODUCED, NOT-OBSERVED or ERROR. `repro candidates` reproduces the
+  section A findings under several library versions.
+- Every `triage/*/repro.py` exits 1 when it reproduced its bug, 0 when it ran to the end and saw
+  the right result, and 2 when it cannot run (a library, the GPU or a needed version is missing,
+  or it failed in a way that says nothing about the bug), through `airlean/repro/contract.py`,
+  whose `reproduced()` also prints the observed and expected values. An uncaught exception
+  exits 2, never 1. With `AIRLEAN_REPRO_DRY=1` a repro exits 2 before it imports any library.
+- `airlean versions REPRO` runs one repro (a `repro.py`, its folder, or a BUGS.md id) in each
+  venv, one at a time (default: `.venv` and every `out/venvs/*`), and prints the venv, its
+  library versions and the result. It exits 4 when a run timed out (`--timeout`, default 1800 s)
+  or exited outside the contract, else 0. The latest run per venv is kept in
+  `out/results/versions/<triage folder>.json`.
+- `airlean facts ID ...` writes one facts sheet for a group of BUGS.md rows that go into one
+  report: the machine, and for each row its BUGS.md fields, its repro, and the runs that
+  `airlean versions` saved. It runs nothing on the GPU. The sheet holds facts only, no prose to
+  paste: a person writes every report.
+- `airlean upstream-check snippet.py` records a snippet with the installed MLX and replays the
+  dispatch chain on the GPU with the installed and the HEAD kernels (needs both AIR builds;
+  `--head-air DIR`, default `out/cache/air/mlx-head/ll`) to see whether a kernel's behaviour
+  changed at HEAD. Report: `out/results/upstream/`.
+
+## Hunting on new releases
+
+```bash
+.venv/bin/airlean hunt fetch mlx latest          # or 0.32.5, a git commit (MLX), 'nightly' (PyTorch)
+.venv/bin/airlean hunt verify mlx                # every BUGS.md section A repro of MLX on every MLX build
+.venv/bin/airlean hunt diff mlx0325 mlx-0.33.0   # the fuzz corpus on two builds
+.venv/bin/airlean hunt run --libs mlx torch --nightly --hours 6
+.venv/bin/airlean hunt report                    # out/results/hunt/index.html
+```
+
+- `hunt fetch LIB VERSION` installs one venv per build under
+  `out/venvs/hunt/<lib>-<version>[-<commit>]` (`latest` asks PyPI; `nightly` and
+  `2.17.0.dev20261209` use the PyTorch nightly index; a git commit builds MLX from source). A
+  build is installed into a temporary folder and renamed into place with `manifest.json`:
+  version, git commit when known, the sha256 of every installed distribution's RECORD and of
+  every `.metallib`, the macOS build, the Metal compiler and the AIRLean commit. Nothing is ever
+  installed into an existing build: fetching it again returns it, and a build whose RECORD files
+  changed is refused.
+- Disk: the hunt folder stays under `$AIRLEAN_HUNT_GB` GiB (default 10). After a fetch the least
+  recently used builds are deleted until it fits; a build used in the last 15 minutes is kept. A
+  fetch that cannot fit deletes its own build and exits 4. `hunt list` shows sizes and the total.
+- `hunt verify LIB [--builds ID ...] [--ids ID ...]` runs each row's repro on each build through
+  `airlean versions` and prints a row x build table. A run that timed out or printed a GPU error
+  the machine's state can cause is repeated once the 1-minute load is below `$AIRLEAN_IDLE_LOAD`;
+  only that run counts. A row is marked "fixed?" when the two newest builds did not reproduce it
+  and an older one did: a suggestion, since a repro does not check that the bug's code path
+  still runs.
+- `hunt bisect REPRO OLD NEW` searches the PyTorch nightlies from OLD to NEW for the two adjacent
+  builds between which the repro's exit status changes; `--repeat K` counts a build as
+  reproduced when any of K runs reproduced. The output is a range of builds with their commits,
+  never a culprit. MLX has no nightly wheels, so it cannot be bisected here.
+- `hunt diff OLD NEW` (hunt build ids, bench venv names such as `mlx0325`, or venv folders)
+  replays every fuzz op with seeds 0..N-1 (`--seeds`, default 2; `--ops` narrows it;
+  `--findings FILE` adds the cases of fuzz findings files) on both builds and reports load
+  failures, value regressions, improvements and other verdict changes. A change that involves a
+  process death, a hang, an unknown error or a machine-caused GPU error is replayed on an idle
+  machine and reported as flaky if the replay disagrees. `--bench PATTERN` also runs the
+  matching bench cases on both builds. Every change is a lead for triage, not a finding. Report:
+  `out/results/hunt/diff-<old>-<new>.json`.
+- `hunt run` is one time-boxed pass for launchd or cron (under `caffeinate -i`): fetch the newest
+  release (and with `--nightly` the newest PyTorch nightly); for a build no verify run has seen,
+  verify it with the build before it, diff the two, and write the report. Steps that would start
+  after `--hours` are listed as skipped; the next pass picks them up.
+- `verify`, `bisect`, `diff` and `run` hold the GPU lock (`$AIRLEAN_GPU_LOCK`) for the whole
+  command, so only one GPU job runs at a time.
+- Every run and observation goes to `out/results/hunt/hunt.sqlite` with the AIRLean commit, the
+  macOS build, the Metal compiler and the load.
+- `hunt report` writes `out/results/hunt/index.html`: builds and disk, the fix-verification
+  matrix, the latest diff changes, the runs. It names unreported bugs: keep it private.
+- The weekly unattended `hunt run` and the other scheduled checks are in
+  [scheduled.md](scheduled.md).
+
+## API fuzzer
+
+```bash
+.venv/bin/airlean fuzz --lib mlx --budget-minutes 30 --seed 1
+```
+
+Results accumulate in `out/results/fuzz/findings_<lib>.jsonl` and `summary_<lib>.md`; every
+finding gets a minimal script in `out/results/fuzz/repros/` that reproduces it in a fresh
+process. `--python` fuzzes another interpreter, `--ops` restricts to ops or families. The
+CONFIRMED conditions are in [findings.md](findings.md#fuzzer-confirmed-conditions).
+
+The cases run in a worker process. A worker that dies is restarted and its case replayed in
+fresh processes. A case that runs longer than 300 s (1800 s while its candidate is triaged) is
+taken as a hang: the worker is killed, the case is replayed with the same limit (up to 3 times,
+stopping at the first hang), and the result is a SUSPECT finding of category `hang`. A death or
+hang gets a known-bug label when a signature in `airlean/fuzz/triage.py` covers it.
+
+A quarter of the `sum`, `cumsum`, `matmul` and `addmm` cases use small-integer data whose sums
+are exact in any order; their float outputs must equal the float64 reference bit for bit
+(`Case.exact_ref`; tag `+int<R>` in the case description).
+
+`--oracle special` (preview: CONFIRMED only with `--preview`) fuzzes reductions, scans, sorts,
+softmax / attention, pooling, norms and losses with one NaN, +-inf, -0 or subnormal at a
+structural position of the op's axis (first, last, SIMD and tile boundaries, middle; tag
+`+sv`), judged like `diff`. An op whose `OpSpec.nan_semantics` is `unspecified` reports
+mismatches on NaN inputs only as SOFT `semantics`.
+
+`--oracle determinism` runs each case 3 times on the GPU and compares the outputs bit for bit
+(NaN payloads aside). A difference is a SUSPECT `nondeterminism` finding, never CONFIRMED; ops
+with documented atomic float accumulation (`metamorphic.W_ATOMIC`) are skipped.
+
+Fuzz workers run at the libraries' default precision: they do not inherit `MLX_ENABLE_TF32`,
+`PYTORCH_MPS_FAST_MATH` or `TORCH_ALLOW_TF32_CUBLAS_OVERRIDE` from the shell
+(`airlean/fuzz/driver.py` `PRECISION_ENV`), because the error bounds assume default precision.
+
+### Metamorphic oracle
+
+```bash
+.venv/bin/airlean fuzz --lib torch --oracle metamorphic --budget-minutes 15
+```
+
+`--oracle metamorphic` compares the GPU against the GPU instead of against the float64
+reference, so it still works when the reference is loose, or when the CPU backend shares the
+bug or lacks the dtype. Each case runs the same op two or more times on inputs that are
+related, and checks that the outputs are related in the same way
+(`airlean/fuzz/metamorphic.py`):
+
+| relation | what changes | outputs compared |
+|---|---|---|
+| `layout` | the same logical values in another memory layout: transposed (also column-major and torch `channels_last`), an offset slice of a larger buffer, strided, padded rows, a negative stride (MLX), a broadcast view. The bytes outside the view are NaN filler. | all outputs |
+| `batch` | a sub-range of an axis the op treats independently (batch, rows, columns, heads, query rows), or that axis doubled with a copy | the matching slice |
+| `widen` | int8/int16/uint8/uint16/int32/uint32 data cast to a wider int type | elements whose wide result fits the narrow output type |
+| `identity` | pseudo-ops `id_*`: `x*1`, `x+0`, `-(-x)`, transpose twice, concatenate then split, gather with `arange`, scatter of a permutation then gather back | the two sides |
+
+Which relations hold for an op is set by the table in `metamorphic.py` (`OpSpec.metamorphic`),
+together with the reason. Each relation also has an exactness class:
+
+- `exact`: the op only moves, selects or compares values, does integer arithmetic, or applies
+  a per-element function without rounding. A violation here can be CONFIRMED.
+- `int`: exact for integer data only.
+- `intify`: sums and matrix products. The float data are replaced by small integers so that
+  every partial sum is exact in any order.
+- `round`: float arithmetic, where kernels may legitimately round differently. A violation is
+  never CONFIRMED by the relation itself; each variant goes through the standard differential
+  triage instead.
+
+The comparator treats NaN as equal to NaN, +0 as equal to -0, and float32/bfloat16 values below
+the smallest normal number as equal. An exact violation is CONFIRMED only if it reproduces 3/3
+on the GPU, no input contains NaN or Inf, the CPU backend satisfies the relation on the same
+variants (or, if it cannot run them, the float64 reference judges a GPU variant wrong), and the
+standalone repro reproduces it in a fresh process. Otherwise it is SUSPECT. Results go to
+`findings_<lib>_meta.jsonl` / `summary_<lib>_meta.md`.
+
+### Large-stride oracle (32-bit index overflow)
+
+```bash
+.venv/bin/airlean fuzz --lib mlx --oracle large-stride --ops sdpa,qmm --max-gb 4.5
+python -m airlean.fuzz.large_stride --list                       # probes, strides, memory
+.venv/bin/airlean fuzz --lib torch --oracle large-stride --python out/venvs/torch215/bin/python   # PyTorch MPS
+```
+
+`--oracle large-stride` (`airlean/fuzz/large_stride.py` for MLX, `large_stride_torch.py` for
+PyTorch MPS) confirms 32-bit index overflows on the GPU instead of leaving them as static
+SUSPECT reports of `python -m airlean.overflow` ([overflow.md](overflow.md)). Each probe builds
+a view of a 2-4.4 GiB zero buffer whose row, sequence, head or batch stride L is chosen from the
+kernel's tile shape: the largest in-tile or per-step offset `mult * L` passes INT32_MAX or
+UINT32_MAX by a few elements, while the paired control stride is the largest one whose offsets
+all stay below. The data are small integers or 0/1 with analytic results, so every check is
+exact; there is no float tolerance. MLX ops: `matmul`, `addmm`, `block_masked_mm`, `sdpa`,
+`compile`, `sort`, `qmm` and `gather_qmm`; PyTorch ops: `sdpa`, `intmm`, `generic` and `qmm`,
+the hand-written Metal kernels that take raw strides.
+
+Each run is a fresh `nice -n 20` process, one at a time, after waiting while the 1-minute load
+is above `--max-load` (`$AIRLEAN_MAX_LOAD`). A finding is CONFIRMED only when the trigger
+stride gives a wrong result, the control stride is exact, the CPU stream or a small contiguous
+copy of the same data is exact, a second fresh process gives the same wrong output positions,
+and, for a layout whose wrapped address falls inside the buffer, a run that writes the right
+values at the wrapped address is exact. Otherwise it is SUSPECT; an exact trigger is not
+reported. Probes marked `expect="clean"` index in 64 bits or are guarded; a CONFIRMED result
+there is a false positive. Probes that need more than `--max-gb` (default 4.5 GiB) are
+skipped. CONFIRMED findings of known bugs carry a known-bug label (op `ls_<family>` in
+`airlean/fuzz/triage.py`); an unlabelled CONFIRMED finding is a new bug. Results go to
+`findings_<lib>_largestride.jsonl` / `summary_<lib>_largestride.md`.
+
+### Boundary engine
+
+```bash
+.venv/bin/airlean fuzz --lib mlx --oracle boundary --budget-minutes 20 --python out/venvs/mlx0325/bin/python
+python -m airlean.fuzz.boundary --list --lib torch       # limits, shape parameters, fixed offset cases
+```
+
+`--oracle boundary` (`airlean/fuzz/boundary.py`) sweeps every registered op over the sizes
+where kernels change behaviour or cross a limit: 1024 threads per threadgroup, 32 / 64 KiB of
+threadgroup memory, 16-bit fields, 2^24, 2^31 and 2^32 element or byte offsets, and grids of
+more than 2^32 threads. The shape parameters are the size draws of the op's own generator, and
+the memory of every case is estimated before it runs (`--max-gb`, default half of the free
+memory). Half of the budget goes to each source:
+
+- **size**: one size draw of the generator is pinned to a power of two or a neighbour
+  (2^4 ... 2^22), the others stay small. The cases go through the differential oracle and its
+  triage unchanged.
+- **rows** (preview, kind `boundary-rows`): a small case whose GPU output passes the float64
+  reference is replicated R times along a new leading axis by stride-0 broadcasting, so the
+  logical size crosses a limit while the inputs stay a few KiB. R runs through 2^16+1, 2^20+1,
+  2^24+1, 2^27+1 and the smallest counts whose last row starts past 2^31 - 1 or 2^32 - 1
+  elements or bytes. At each R the output rows are compared with the small case's output.
+
+A rows finding is CONFIRMED (with `--preview`; SUSPECT otherwise) only if rows at R are wrong
+against the reference (or the GPU raises a library-internal error), the largest smaller R that
+ran is right, the CPU backend at R is right, and a second fresh process gives the same first
+wrong row. A documented size check, an out-of-memory error or an `OverflowError` at R is
+`rejected-at-limit`, not a finding. Known bugs are labelled from `ROW_KNOWN` in `boundary.py`.
+Results go to `findings_<lib>_boundary.jsonl` and `summary_<lib>_boundary.md`.
+
+## `airlean fuzzsan`
+
+```bash
+.venv/bin/airlean fuzzsan --lib mlx --ops softmax,sort --cases 12
+```
+
+`fuzzsan` runs the fuzzer's edge-case generators (tile-boundary sizes, partial tiles,
+non-contiguous views, special values) under the recorder and analyses the launches with both
+stages: it finds undefined behaviour that does not change the output.
+
+## Exit status of the tool commands
+
+A name that selects nothing exits 2 before anything runs, and the message lists the valid
+names: `regress --only` (workloads), `fuzz --ops` (ops and families of the oracle; for
+`--oracle large-stride` probe names, globs over them, and ops), `fuzzsan --ops` (ops),
+`suite record` (test files in the test folder), and a `regress --fixed-air` version that is
+not built. A runner that crashes exits 4, never 0: a test file or workload or fuzzsan op that
+could not be recorded, a fuzz worker that dies before its first case or with a Python error
+or more than 50 times, a crash triage that fails, a large-stride probe that could not run, or
+a library that `--python` cannot import. `suite analyze` and `fuzzsan` exit 1 on a
+CONFIRMED/DEFINITE finding; `fuzz` reports its findings in the summary and exits 0.
+
+Developer tools that remain scripts: `scripts/fuzz_recheck.py` (re-triage a findings file with
+the current checks), `scripts/fuzz_versions.py` (re-run repros under several interpreters),
+`scripts/fuzz_large.py` (2^31-element tests), `scripts/make_regression_fixtures.py`,
+`scripts/parse_crosscheck.py` (the reference AIR parser of the tests against llvmlite on a
+folder of `.ll` files), `scripts/flake_check.sh` (the solver-backed tests, repeated under busy
+loops: their results must not depend on load) and `scripts/prepublish_audit.py` (local paths,
+private names, secrets and e-mail addresses in a tree before it is published).
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"   # what CI runs
+.venv/bin/python -m pytest -m gpu                                      # needs a Metal device
+```
+
+Markers: `gpu` (Metal device), `corpus` (local data that is not committed: the paths given to
+the marker, `@pytest.mark.corpus(path, ...)`, by default `out/cache/air/mlx-head`), `slow`
+(more than ~30 s), `toolchain` (`xcrun metal`), `lean` (`lake`), `golden` (verdict snapshots,
+part of the fast suite). Tests whose requirement is missing are skipped automatically
+(`tests/conftest.py`); a test does not skip itself for missing data, so `-m "not corpus"` leaves
+out every test that needs some. The test session builds the 12 Lean executables AIRLean runs
+before the first test, and a test that needs a test-only executable builds it.
+`scripts/preflight.sh` runs the fast suite with `--durations=25` and warns about each test over
+30 s: mark it `slow`.
+
+Random kernels (`tests/airsmith.py`): UB-free MSL kernels generated from a seed, checked by two
+oracles: the evaluator reports nothing, and stage D finds no difference from the GPU on the
+same AIR. `generate(seed, ext=True)` adds threadgroup trees and exchanges in loops behind
+barriers, SIMD and quad operations, and atomics with order-independent results.
+`plant(program, kind)` inserts one defect of a known kind (out of bounds, missing barrier,
+uninitialised threadgroup read, divergent barrier, signed overflow into an address, division by
+zero) with a clean twin; `reduce()` delta-debugs a program while a predicate holds.
+`tests/test_airsmith.py` runs a few seeds and every defect kind in seconds; the long runs are
+
+```bash
+nice -n 20 .venv/bin/python scripts/airsmith_run.py fuzz --minutes 10 --out /tmp/airsmith [--ext] [--wide]
+nice -n 20 .venv/bin/python scripts/airsmith_run.py planted --seeds 20
+nice -n 20 .venv/bin/python scripts/airsmith_run.py diff --mode opt|fast|emi --count 1000 --minutes 50 --out /tmp/airsmith-diff
+```
+
+`fuzz` writes `results.jsonl`, keeps the source of every program with a finding, a mismatch or
+an error, and its reduced form (`seedN.min.metal`). Mismatches are triaged in
+[apple-gpu.md](apple-gpu.md) §4.11. `planted` prints the table of [benchmark.md](benchmark.md)
+"Planted defects". `diff` is compiler differential testing: each program built at other `-O`
+levels (`opt`), with fast math on and off (`fast`) or with equivalence-modulo-inputs changes
+(`emi`) must give the GPU output of its base build; a judged miscompile is reduced and written
+as a triage draft under `--out`. The nightly 10-minute run is one of the
+[scheduled runs](scheduled.md).

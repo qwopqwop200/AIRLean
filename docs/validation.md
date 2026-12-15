@@ -1,0 +1,103 @@
+# How AIRLean's own results are checked
+
+AIRLean's first rule is no false positives ([findings.md](findings.md)). This page lists the
+checks that hold the tool to it and their current results, each with the command that
+reproduces it. Library setup for the GPU runs: [reproduce.md](reproduce.md). Results are from
+an Apple M4 Pro under macOS 27.2; runs on the GPU depend on the chip ([compat.md](compat.md)).
+
+## Proof hygiene
+
+Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built from the proofs
+([lean.md](lean.md)). Two checks keep the proofs free of shortcuts; CI and the fast suite run both.
+
+```bash
+python3 scripts/lean_forbidden.py lean                  # prints nothing, exit 0
+cd lean && lake build && lake env lean AxiomAudit.lean  # no axiom beyond propext, Classical.choice, Quot.sound
+```
+
+## Lean re-check of the known findings
+
+Every CONFIRMED or DEFINITE finding of the known bugs, re-checked with Lean as the only decider.
+Latest full run: 2026-12-15 on commit 694a38e2, after every verdict rule moved into Lean.
+
+| source | findings | confirmed | SUSPECT by design | refuted | lost |
+|---|---|---|---|---|---|
+| golden cases (regression fixtures, `tests/kernels` cases) | 28 | 27 | 1 | 0 | 0 |
+| GPU gate | 36 | 35 | 1 | 0 | 0 |
+| benchmark cases (fuzz) | 6 | 6 | 0 | 0 | 0 |
+| **total** | **70** | **68** | **2** | **0** | **0** |
+
+The two SUSPECT findings are one bug (B-mlx4430's `oob-write`, as fixture and gate case), kept
+SUSPECT on purpose: a fault after an out-of-bounds store, which the hardware may redirect to a
+neighbouring buffer ([SUSPECT by design](findings.md#suspect-by-design)). The launch keeps its
+other DEFINITE findings, so every known bug that was re-run keeps a CONFIRMED or DEFINITE
+finding. The 30 gate controls stay clean. Counting: one finding where it is produced; the gate's
+copies of golden fixtures and per-launch repeats of a finding are not counted again.
+
+To reproduce, run the three sets with every verdict request logged (`AIRLEAN_VERDICT_DUMP`,
+[usage.md](usage.md)) and compare the tiers with the committed snapshots:
+
+```bash
+export AIRLEAN_VERDICT_DUMP=verdicts.jsonl
+python scripts/golden_update.py        # golden cases: every snapshot unchanged
+scripts/gpu_gate.sh                    # GPU gate (about 26 min)
+python -m airlean.bench --out r.jsonl  # benchmark cases with an automated path
+```
+
+## Snapshots of verdicts
+
+A change that moves a tier, a finding, a not-analysed reason or the exact-input flag fails one
+of these, and an intended change is listed under "Changes to findings" in
+[CHANGELOG.md](../CHANGELOG.md).
+
+| snapshot | what | command | output when nothing moved |
+|---|---|---|---|
+| golden (`tests/golden/`) | 12 cases (regression fixtures, hazard traces, `tests/kernels`) and 3 report texts, no GPU | `pytest tests/test_golden.py tests/test_report_groups.py` | all passed (part of the fast suite) |
+| GPU gate (`tests/golden/gpu/`) | 54 cases: 24 bug cases and 30 controls of the benchmark, run through the analysis stages | `scripts/gpu_gate.sh` | `54 case(s): 0 could not run ; 0 differ from the committed snapshots` |
+| ledger (`tests/golden/ledger.json`) | 4 small inference runs (MLX, PyTorch MPS, llama.cpp) | `python scripts/ledger.py` | `no difference from the committed ledger` |
+
+## Test suite
+
+5131 tests in 184 files (2026-12-15): 4527 in the fast suite (no GPU, no corpus, not slow),
+462 that need a Metal device, 136 slow and 66 that need the downloaded corpus. Count them with
+`pytest --collect-only -q [-m MARKERS]`.
+
+```bash
+pytest -q -m "not gpu and not corpus and not slow"   # the fast suite
+pytest -q -m gpu                                     # on a Mac with a GPU
+```
+
+## Benchmarks
+
+Measured on 2026-12-13, before Lean became the only decider of CONFIRMED and DEFINITE. The Lean
+re-check above re-ran the re-detection cases with Lean deciding; the other two runs were not
+re-run. Method, limits and per-case tables:
+[benchmark.md](benchmark.md).
+
+- **Re-detection** (bugs AIRLean found itself, so a regression rate, not recall): 29 of 40
+  re-detected (0.72, Wilson 95% 0.57-0.84). Controls: 29 cases, 0 CONFIRMED or DEFINITE findings
+  (27 judged; rule of three: at most 11.1% per control).
+  `python -m airlean.bench --summary docs/bench/results.jsonl` prints it from the committed run.
+- **Held-out upstream bugs** (fixed upstream in llama.cpp, MLX and PyTorch, chosen without
+  AIRLean): recall 17 of 55 (0.31, Wilson 95% 0.20-0.44); most misses are wrong values with no
+  invalid access or race, which AIRLean does not claim to find. On the fixed side, 1 false
+  positive in 52 analysed controls (H-mlx4650, a binding offset; fixed since, kept by
+  `tests/test_sem_extent.py`).
+  `python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl` prints it.
+- **Real workloads**: `airlean check` with default settings on 14 small MLX, PyTorch and
+  llama.cpp runs (12,927 launches): 0 false positives; the 3 DEFINITE findings are one known
+  upstream bug (mlx#4772, in MLX 0.32.4 only). `python scripts/fp_sweep/run.py` reruns it.
+
+## False-positive policy
+
+- When AIRLean cannot be sure, it reports SUSPECT, which does not count as a bug. A finding is
+  CONFIRMED or DEFINITE only when a Lean checker decides it.
+- A reported false positive comes before other work: the finding's kind is demoted to SUSPECT
+  within the release, the cause is fixed in the analysis or the rules, never by filtering one
+  kernel name ([findings.md](findings.md#false-positive-reports)).
+- Every false positive found so far has a row in [BUGS.md](../BUGS.md) section C and a test
+  that keeps it removed (`tests/test_regression_fp.py`; `tests/test_bugs_map.py` checks that
+  every row names an existing test).
+- A new library bug enters BUGS.md only after the checks of
+  [findings.md](findings.md#confirming-a-new-finding): a repro in a fresh process on the latest
+  release, the fixed-kernel comparison, an upstream search and the root cause.

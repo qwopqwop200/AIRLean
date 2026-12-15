@@ -1,0 +1,449 @@
+import AIRLean.Check.Texture
+import AIRLean.Sem.Monitor
+import AIRLean.Sem.FloatSpec
+
+/-!
+# Textures in the stage B finder (`tests/sem_ref/texture.py`)
+
+The interpreter's texture model, for `Sem.Finder` (docs/apple-gpu.md 8, docs/lean.md "Textures
+in the finder"). The finder must decide a launch with textures as the interpreter does, so this
+is its model, not the witness replay's (`Check/Texture.lean`, whose formats, types and operand
+layouts it shares):
+
+* **Handles.** A texture argument is a pointer to an allocation of no bytes of its own, so a
+  texture call is a call event with a shared pointer (`Finder.call`). The case gives what the
+  interpreter's setup made of the recorded entries (`leandiff._textures`: `texture.setup`,
+  `_place`): `Tex`, with the buffer span a 2D texture is made from (`back`) and its bytes at the
+  launch's start.
+* **Calls** (`call`, `texture.make`'s closures): size queries, `is_null`, `fence`, `sample` and
+  `gather` (zero, approximate), reads and writes with the interpreter's checks. What it does not
+  model (an unidentified or unrecorded texture, a format, type or shader type outside its
+  tables, a texel offset) stops the finder: the interpreter stops there too.
+* **Conversions** (`decode`, `encode`) are the interpreter's, bit for bit: its binary64
+  arithmetic through `FloatSpec`, then the formats' roundings. A NaN whose payload the
+  interpreter's host floats would change stops the finder.
+* **What a read sees.** A texel of a backed texture is exact when no texture write and no
+  tainted region may have written it (`Dyn`), its bytes are exact (`MemSh.exactIn`) and they are
+  the span's bytes at the start (`texel`); any other read is tainted. A backed read in range that
+  is not exact sets `read_tainted`. The bytes come through the scheduler from address space
+  `space + 4` (`GroupEval.stateLoc`), which the race detector does not record: the interpreter
+  reads them directly. Exact bytes an exact store changed stop the finder.
+* **What a write does.** In range, a backed texel's bytes, tainted for plain loads (the
+  interpreter's `_write_leaf_state(..., 1)`), stored without a race record (`Ans.write`); the
+  texel is written. A write on a tainted path or at a tainted coordinate taints the texture
+  (`taintAll`: dirty, its span tainted), as does a tainted region with a texture write in its
+  may-write set (`atBranch`, `Machine.taint_writes`).
+* **Findings** (`TF`), in the interpreter's order: a poison-like coordinate (`report_bad`, SUSPECT
+  with its note), a coordinate, mip level or slice out of range (SUSPECT `oob-read` /
+  `oob-write`: MSL 2.2 defines them), a poison-like stored value.
+-/
+
+namespace AIRLean.Sem.Texture
+open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Sem.Shadow AIRLean.Sem.Monitor
+open AIRLean.Check.Texture (Tex Format Chan Shader type? format? modelled lanesOf intVal axis? leAt
+  readVal)
+
+/-! ## Conversions (`texture.decode`, `encode`) -/
+
+/-- `fp.r32` / `fp.r16` of a binary64 value (bits): round to nearest even. -/
+def round (s : Shader) (d : UInt64) : Val :=
+  match s with
+  | .half => .flt .half (Float.cvtR .double .half (Float.roundE .half) d)
+  | _ => .flt .float (Float.cvtR .double .float (Float.roundE .float) d)
+
+/-- The binary64 quotient `a / b` of two integers (Python's `a / b`). -/
+def quot (a : Int) (b : Nat) : UInt64 :=
+  FloatSpec.div .double (FloatSpec.ofInt .double a) (FloatSpec.ofInt .double b)
+
+/-- The register lane a read of channel value `c` gives for shader type `s`. -/
+def channel (f : Format) (s : Shader) (c : Nat) : Val :=
+  match f.kind with
+  | .unorm => round s (quot c (2 ^ f.bits - 1))
+  | .snorm =>
+    -- `max(c / (2^(b-1) - 1), -1.0)`: only the most negative value is below -1
+    let h := 2 ^ (f.bits - 1)
+    if c == h then round s 0xBFF0000000000000
+    else round s (quot (if c > h then (c : Int) - 2 ^ f.bits else c) (h - 1))
+  | .float =>
+    if f.bits == 16 then
+      if s == .half then .flt .half c.toUInt64
+      else .flt .float (Float.cvtR .half .float (Float.roundE .float) c.toUInt64)
+    else if s == .half then .flt .half (Float.cvtR .float .half (Float.roundE .half) c.toUInt64)
+    else .flt .float c.toUInt64
+  | .sint => .int 32 (if c ≥ 2 ^ (f.bits - 1) then (c + 2 ^ 32 - 2 ^ f.bits).toUInt64 else c.toUInt64)
+  | .uint => .int 32 c.toUInt64
+
+/-- The 4 register lanes a read of the texel bytes `raw` gives: missing channels read 0, alpha
+1. -/
+def decode (f : Format) (s : Shader) (raw : ByteArray) : Array Val :=
+  let w := f.bits / 8
+  let (z, one) : Val × Val := match s with
+    | .float => (.flt .float 0, .flt .float 0x3F800000)
+    | .half => (.flt .half 0, .flt .half 0x3C00)
+    | _ => (.int 32 0, .int 32 1)
+  (Array.range 4).map fun i =>
+    if i < f.n then channel f s (leAt raw (i * w) w) else if i == 3 then one else z
+
+/-- A NaN lane: the interpreter holds it as a host float, whose payload the finder does not
+follow. -/
+def nanLane : Val → Bool
+  | .flt k b => Float.isNaN k b
+  | _ => false
+
+/-- float32 bits to half bits as a texture write rounds them (`texture._f16_rtz`): toward zero,
+finite overflow to the largest half, NaN to `0x7e00`. -/
+def f16rtz (a : UInt64) : UInt64 :=
+  let sgn : UInt64 := if a &&& 0x80000000 != 0 then 0x8000 else 0
+  if Float.isNaN .float a then 0x7E00
+  else if Float.isInf .float a then sgn ||| 0x7C00
+  else if a &&& 0x7FFFFFFF ≥ 0x477FE000 then sgn ||| 0x7BFF
+  else
+    let b := Float.cvtR .float .half (Float.roundE .half) a
+    if Float.cvtR .half .float (Float.roundE .float) b &&& 0x7FFFFFFF > a &&& 0x7FFFFFFF then b - 1
+    else b
+
+/-- `round(m * 2^e)`, ties to even (Python `round` of an exact binary64 value). -/
+def rne (m : Nat) (e : Int) : Nat :=
+  if e ≥ 0 then m * 2 ^ e.toNat else
+  let d := 2 ^ (-e).toNat
+  let q := m / d
+  let r := m % d
+  if 2 * r > d || (2 * r == d && q % 2 == 1) then q + 1 else q
+
+/-- The channel value a write of register lane `v` (shader type `s`) stores, or none for a lane
+of another kind or a NaN whose bits the interpreter's host float would not keep. -/
+def store (f : Format) (s : Shader) (v : Val) : Option Nat := do
+  let mask := 2 ^ f.bits - 1
+  match f.kind with
+  | .unorm | .snorm =>
+    let .flt k b := v | none
+    -- NaN → 0, clamped to [0 or -1, 1], then `round(x * top)` (exact), ties to even
+    let top : Nat := if f.kind == .unorm then mask else 2 ^ (f.bits - 1) - 1
+    let ng := Float.neg k b && !Float.isZero k b
+    if Float.isNaN k b then pure 0
+    else if ng && f.kind == .unorm then pure 0
+    else if b &&& Float.absMask k ≥ Float.one k then
+      pure (if ng then 2 ^ f.bits - top else top)
+    else
+      let c := rne ((Float.mant k b).toNat * top) (Float.expo k b)
+      pure (if ng && c != 0 then 2 ^ f.bits - c else c)
+  | .float =>
+    let .flt k b := v | none
+    if f.bits == 16 then
+      if s == .half then (if k == .half && !Float.isNaN k b then some b.toNat else none)
+      else if k == .float then some (f16rtz b).toNat else none
+    else if s == .half then
+      if k != .half then none
+      else if Float.isNaN k b then some 0x7FC00000
+      else some (Float.cvtR .half .float (Float.roundE .float) b).toNat
+    else if k == .float && !Float.isNaN k b then some b.toNat else none
+  | .uint =>
+    let .int 32 x := v | none
+    pure (min x.toNat mask)
+  | .sint =>
+    let .int 32 x := v | none
+    if f.bits == 32 then pure x.toNat else
+    let sv : Int := if x ≥ 0x80000000 then (x.toNat : Int) - 2 ^ 32 else x.toNat
+    let h : Int := 2 ^ (f.bits - 1)
+    pure ((max (-h) (min (h - 1) sv)) % (2 ^ f.bits : Int)).toNat
+
+/-- The texel bytes a write of register lanes `vals` stores (`texture.encode`). -/
+def encode (f : Format) (s : Shader) (vals : Array Val) : Option ByteArray := do
+  let w := f.bits / 8
+  if vals.size < f.n then none
+  let cs ← (vals.extract 0 f.n).mapM (store f s)
+  pure ⟨cs.foldl (fun bs c => bs ++ (Array.range w).map fun i => (c >>> (8 * i)).toUInt8) #[]⟩
+
+/-! ## The textures' state -/
+
+/-- What the launch's texture calls changed, by position in the launch's textures
+(`Texture.written`, `dirty`). -/
+structure Dyn where
+  /-- Texels written: texture, x, y, z, slice, mip level. -/
+  written : Std.HashSet (Nat × Nat × Nat × Nat × Nat × Nat) := {}
+  dirty : Std.HashSet Nat := {}
+  deriving Inhabited
+
+/-- The launch's texture a handle value names (`texture.of_handle`). -/
+def handle? (txs : Array Tex) (v : Val) : Option Nat :=
+  match v with
+  | .ptr _ q => if q.off == 0 then txs.findIdx? (·.alloc == q.alloc) else none
+  | _ => none
+
+/-- Does a call operand name one of the launch's textures? -/
+def isHandle (txs : Array Tex) (v : Val) : Bool := (handle? txs v).isSome
+
+/-- `Texture.taint_all`: the texture is dirty, its backing span tainted (`_taint_bytes`, in any
+address space). -/
+def taintAll (txs : Array Tex) (k : Nat) (dyn : Dyn) (ms : MemShs) : Dyn × MemShs :=
+  let dyn := { dyn with dirty := dyn.dirty.insert k }
+  match (txs[k]?).bind (·.back) with
+  | some (l, _, snap) => (dyn, ms.modify l.alloc fun (s, as) => (s.taint l.off snap.size, as))
+  | none => (dyn, ms)
+
+/-! ## Calls (`texture.make`) -/
+
+/-- A finding of a texture call. -/
+inductive TF where
+  /-- `report_bad` of the poison-like value with shadow `s` used as `use` (`u` gives its tier;
+  `note`: SUSPECT, with that text). -/
+  | bad (s : Sh) (use : String) (u : Rules.Use) (note : String)
+  /-- `_report_oob`: a write or read out of range (SUSPECT) of the texture at position `k`, at
+  coordinate, mip level and slice. -/
+  | oob (write : Bool) (k : Nat) (coord : Array Nat) (lod slice : Nat)
+
+/-- How a call is answered. -/
+inductive Ans where
+  /-- At once: the result (none for `void`) and its shadow. -/
+  | now (v : Option Val) (s : Shd)
+  /-- After a load of the `n` texel bytes at `l`: `k` gives the result and its shadow, or why
+  the finder stops. -/
+  | texel (l : Group.Loc) (n : Nat) (k : ByteArray → Except String (Val × Shd))
+  /-- After a store of the texel bytes `bs` at `l`, which the race detector does not record. -/
+  | write (l : Group.Loc) (bs : ByteArray)
+
+structure Out where
+  ans : Ans
+  fnds : Array TF := #[]
+  dyn : Dyn
+  ms : MemShs
+  /-- A backed read in range that is not exact (`Machine.read_tainted`). -/
+  rt : Bool := false
+
+/-- The first poison-like value of a shadow (`first_bad`). -/
+partial def firstBad : Shd → Option Sh
+  | .one x => if x.bad.isSome then some x else none
+  | .many xs => xs.findSome? firstBad
+
+/-- Does a shadow make a value tainted (`is_tainted`)? -/
+partial def tainted : Shd → Bool
+  | .one x => !x.isExact || x.bad.any (·.taint)
+  | .many xs => xs.any tainted
+
+/-- A read's result shadow, `(1 if sh or tainted else 0, 1)`. -/
+def readSh (t : Bool) : Shd := .many #[.one (if t then { lvl := .gen } else {}), .one { lvl := .gen }]
+
+/-- The result of a backed read in range from the bytes `bs` the load returned: exact when the
+texel was exact before (`pre`), the access is not tainted and the bytes are the span's at the
+start (`snap`). -/
+def texel (f : Format) (s : Shader) (ty : Ty) (pre taint : Bool) (snap bs : ByteArray) :
+    Except String (Val × Shd) := do
+  let raw := bs.extract 0 f.bpp
+  if pre && raw.data != snap.data then throw "a texel an exact store changed"
+  let lanes := decode f s raw
+  if lanes.any nanLane then throw "a texture read of a NaN"
+  let some v := readVal ty lanes | throw s!"a texture read of type {repr ty}"
+  pure (v, readSh (!pre || taint))
+
+section
+variable (txs : Array Tex) (dyn : Dyn) (ms : MemShs)
+
+/-- A size query `what` of texture `t` (`texture._query`). -/
+def query (t : Tex) (what : String) (ty : Ty) (args : Array Val) (shs : Array Shd) :
+    Except String Out := do
+  let axis := axis? what
+  if axis.isNone && what != "num_mip_levels" && what != "array_size" then
+    throw s!"texture query get_{what}"
+  let .int w := ty | throw s!"get_{what} of type {repr ty}"
+  let some lod := (match args[1]? with
+    | some v => intVal v
+    | none => some 0) | throw s!"get_{what}'s mip level"
+  let sh := !((shs[1]?).all Shd.clean)
+  let (v, sh) := match what, axis with
+    | "num_mip_levels", _ => (t.mips, sh)
+    | "array_size", _ => (t.slices, sh)
+    | _, some k => if lod < t.mips then (t.extent lod k, sh) else (0, true)
+    | _, none => (0, sh)
+  pure { ans := .now (some (.int w (v.toUInt64 &&& mask w)))
+           (if sh then .one { lvl := .gen } else .exact), dyn, ms }
+
+/-- A read or write of the texture at position `k` (`texture.make`'s closure), on a tainted path
+when `pt`. -/
+def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List String) (ty : Ty)
+    (args : Array Val) (shs : Array Shd) (pt : Bool) : Except String Out := do
+  let op := if read then "read" else "write"
+  let (f, s, pos) ← modelled t read tname quals args
+  let arg (n : String) : Option Val := (pos.lookup n).bind (args[·]?)
+  let sh (n : String) : Option Shd := (pos.lookup n).bind (shs[·]?)
+  let int (n : String) : Except String Nat := match arg n with
+    | none => pure 0
+    | some v => match intVal v with
+      | some x => pure x
+      | none => throw s!"a texture {op}'s {n}"
+  let some coord := (arg "coord").bind lanesOf | throw s!"a texture {op}'s coordinate"
+  let sl ← int "slice"
+  let lod ← int "lod"
+  let cs := ["coord", "slice", "lod"].filterMap sh
+  let mut fnds : Array TF := #[]
+  if let some b := cs.findSome? firstBad then
+    fnds := fnds.push (.bad b s!"texture coordinate of a {op} of {t.name}" .address
+      "; SUSPECT: MSL defines out-of-range texture accesses")
+  let taint := pt || cs.any tainted
+  let inb := lod < t.mips && sl < t.slices &&
+    (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
+  if !inb then fnds := fnds.push (.oob (!read) k coord lod sl)
+  let key := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, lod)
+  let at0 (l0 : Group.Loc) (bpr : Nat) : Nat × Group.Loc :=
+    let r := coord.getD 1 0 * bpr + coord.getD 0 0 * f.bpp
+    (r, l0.add r)
+  if read then
+    match t.back, inb with
+    | some (l0, bpr, snap), true =>
+      let (r, l) := at0 l0 bpr
+      let ex := (ms.get? l.alloc).any fun (m, _) => m.exactIn l.off f.bpp
+      let pre := !dyn.dirty.contains k && !dyn.written.contains key && ex
+      pure { ans := .texel (GroupEval.stateLoc l) f.bpp
+               (texel f s ty pre taint (snap.extract r (r + f.bpp))),
+             fnds, dyn, ms, rt := !pre }
+    | _, _ =>
+      -- not backed, or out of range: zero, tainted
+      let some u := readVal ty (decode f s (ByteArray.mk (Array.replicate f.bpp 0)))
+        | throw s!"a texture read of type {repr ty}"
+      pure { ans := .now (some u) (readSh true), fnds, dyn, ms }
+  else
+    let some (.vec vals) := arg "value" | throw "a texture write's value"
+    let stored := match sh "value" with
+      | some (.many xs) => some (Shd.many (xs.extract 0 f.n))
+      | x => x
+    if let some b := stored.bind firstBad then
+      fnds := fnds.push (.bad b s!"value stored to {t.name}" .store "")
+    let dyn := if inb then { dyn with written := dyn.written.insert key } else dyn
+    match t.back, inb with
+    | some (l0, bpr, _), true =>
+      let some bs := encode f s vals | throw "a texture write's value"
+      let l := (at0 l0 bpr).2
+      -- the bytes are tainted for plain loads (no ordering), then `taint_all` when tainted
+      let ms := ms.modify l.alloc fun (m, as) => (m.store l.off f.bpp { lvl := .gen }, as)
+      let (dyn, ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+      pure { ans := .write l bs, fnds, dyn, ms }
+    | _, _ =>
+      let (dyn, ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+      pure { ans := .now none .exact, fnds, dyn, ms }
+
+/-- The answer to call `name` with result type `ty` (resolved), operands `args` (one of them a
+texture handle) and their shadows `shs`, on a tainted path when `pt` (`texture.make`). `zero`:
+the zero value of a type. -/
+def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bool)
+    (zero : Ty → Option Val) : Except String Out := do
+  let parts := name.splitOn "."
+  let head := parts.getD 1 ""
+  let quals := parts.drop 2
+  let (op, tname) := match head.splitOn "_texture_" with
+    | [o, t] => (o, t)
+    | _ => (head, "")
+  if parts.head? != some "air" || tname.isEmpty then throw s!"a call of {name} on a texture"
+  if op == "fence" && (type? tname).isSome then return { ans := .now none .exact, dyn, ms }
+  -- undef operands are zero (the interpreter's constants); poison is not modelled here
+  let args := args.map Eval.choose
+  if args.any Eval.hasPoisonOrUndef then throw s!"a poison operand of {name}"
+  -- `_texture`: a handle with an exact shadow, of a texture the case describes
+  let some k := (args[0]?).bind (handle? txs) | throw s!"{name} of a texture the finder cannot identify"
+  if !((shs[0]?).all Shd.clean) then throw s!"{name} of a texture the finder cannot identify"
+  let t := txs[k]!
+  let sample := (op == "sample" || op == "gather") && !(tname.startsWith "depth" || tname.startsWith "cube")
+  if !sample && (type? tname).isNone then throw s!"texture call {name}"
+  if op == "is_null" then
+    let .int w := ty | throw s!"{name} of type {repr ty}"
+    return { ans := .now (some (.int w (if t.bound then 0 else 1))) .exact, dyn, ms }
+  if !t.described then throw s!"{name} of {t.name}, which is not bound or not recorded"
+  if sample then
+    -- filtering is not modelled: zero, approximate
+    let .struct (.vec .. :: _) _ := ty | throw s!"texture sample returning {repr ty}"
+    let some z := zero ty | throw "zero value"
+    let fnds := match (shs[2]?).bind firstBad with
+      | some b => #[TF.bad b "texture sample coordinate" .address
+          "; SUSPECT: the sampler defines out-of-range coordinates"]
+      | none => #[]
+    return { ans := .now (some z) (.many #[.one { lvl := .apx }, .one { lvl := .apx }]), fnds, dyn, ms }
+  if op.startsWith "get_" then return ← query dyn ms t (op.drop 4).toString ty args shs
+  if op == "read" || op == "write" then
+    return ← access txs dyn ms k t (op == "read") tname quals ty args shs pt
+  throw s!"texture call {name}"
+
+end
+
+/-! ## Tainted regions (`Machine.taint_writes`) -/
+
+section
+variable {σ : Type} (env : Env σ) (ops : Ops σ) (p : Prog)
+
+/-- At a conditional branch `ins` of thread `t` (memory `m`, register shadows `ts`, function
+`mf`) that enters a tainted region (`Path.branch`): the texture writes of the region's may-write
+set taint their textures (`taint_writes` reaching `tex.taint_all`), in the order the interpreter
+walks the set. A write with an exact target (`descExact`) is no texture's; the walk ends where
+the interpreter taints everything and returns (`_taint_all`: unknown roots, or a root whose
+shadow is not exact). An exact target without an allocation (null, or a raw GPU address the
+interpreter may place in a recorded buffer) before a texture's write stops the finder. -/
+def atBranch (txs : Array Tex) (mf : MFn) (t : Thread) (m : σ) (ts : TSh) (ins : PI) (dyn : Dyn)
+    (ms : MemShs) : Except String (Dyn × MemShs) := do
+  let some c := (match ins.op with
+    | .condbr c .. | .switch c .. => some c
+    | _ => none) | return (dyn, ms)
+  let bb := mf.blockOf.getD t.pc 0
+  if !(ts.path.branch mf.info t.depth bb (shOf ts.regs c).summary).2 then return (dyn, ms)
+  let root : Root → Val × Bool
+    | .param i => (t.regs.getD (i + 1) unset, (ts.regs.getD (i + 1) .exact).clean)
+    | .global g => ((env.global? g).getD unset, true)
+  let texOf (d : Desc) : Bool := d.roots.any (·.any fun r => isHandle txs (root r).1)
+  let ds := mf.rwrites.getD bb #[]
+  if !ds.any texOf then return (dyn, ms)
+  let scratch := scratchRegs env ops p mf t m
+  let mut dyn := dyn
+  let mut ms := ms
+  for i in [0:ds.size] do
+    let d := ds[i]!
+    match descExact env mf t.regs ts.regs scratch d with
+    | some (q, _) =>
+      if q.alloc == 0 && (ds.extract i ds.size).any texOf then
+        throw "a tainted region's exact write without an allocation before a texture write"
+    | none =>
+      let some rs := d.roots | break
+      if rs.any fun r => !(root r).2 then break
+      for r in rs do
+        if let some k := handle? txs (root r).1 then
+          (dyn, ms) := taintAll txs k dyn ms
+  return (dyn, ms)
+
+end
+
+/-! ## What the model is -/
+
+theorem readSh_false {b : Bool} (h : readSh b = readSh false) : b = false := by
+  cases b
+  · rfl
+  · simp [readSh] at h
+
+/-- **An exact texel is the launch's.** A backed read gives an exact value only when the texel
+was exact before the read (`pre`: not dirty, not written, exact bytes), the access is not
+tainted, and the bytes the load returned are the ones the span held at the launch's start. -/
+theorem texel_exact {f : Format} {s : Shader} {ty : Ty} {pre taint : Bool} {snap bs : ByteArray}
+    {v : Val} (h : texel f s ty pre taint snap bs = .ok (v, readSh false)) :
+    pre = true ∧ taint = false ∧ (bs.extract 0 f.bpp).data = snap.data := by
+  unfold texel at h
+  by_cases hc : (pre && (bs.extract 0 f.bpp).data != snap.data) = true
+  · simp only [hc, ite_true] at h; cases h
+  · simp only [hc, Bool.false_eq_true, ite_false] at h
+    by_cases hn : ((decode f s (bs.extract 0 f.bpp)).any nanLane) = true
+    · simp only [hn, ite_true] at h; cases h
+    · simp only [hn, Bool.false_eq_true, ite_false] at h
+      split at h
+      · simp only [pure, Except.pure] at h
+        have hs : (!pre || taint) = false := readSh_false (Prod.mk.inj (Except.ok.inj h)).2
+        simp only [Bool.or_eq_false_iff, Bool.not_eq_false'] at hs
+        refine ⟨hs.1, hs.2, ?_⟩
+        simp only [hs.1, Bool.true_and, bne_iff_ne, ne_eq, Decidable.not_not] at hc
+        exact hc
+      · cases h
+
+/-- **Unsigned channels are read as they are.** -/
+theorem decode_uint (f : Format) (raw : ByteArray) (hk : f.kind = .uint) (i : Nat) (hi : i < f.n)
+    (h4 : i < 4) :
+    (decode f .uint raw)[i]? = some (.int 32 (leAt raw (i * (f.bits / 8)) (f.bits / 8)).toUInt64) := by
+  simp [decode, h4, hi, channel, hk]
+
+/-- **A texture write's unsigned channels saturate** (`texture.encode`). -/
+theorem store_uint (f : Format) (s : Shader) (x : UInt64) (hk : f.kind = .uint) :
+    store f s (.int 32 x) = some (min x.toNat (2 ^ f.bits - 1)) := by
+  simp [store, hk]
+
+end AIRLean.Sem.Texture

@@ -1,0 +1,64 @@
+# Tests
+
+```bash
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"   # the fast suite, what CI runs
+.venv/bin/python -m pytest -m gpu                                      # needs a Metal device
+```
+
+The session builds the Lean executables AIRLean runs before the first test (`tests/conftest.py`),
+since Lean decides every verdict; no test is skipped for want of Lean. More on running them and
+on writing new ones: [docs/developer.md](../docs/developer.md#tests) and
+[CONTRIBUTING.md](../CONTRIBUTING.md).
+
+## Markers
+
+Registered in `pyproject.toml`; tests whose requirement is missing are skipped automatically
+(`conftest.py`).
+
+| Marker | Meaning |
+|---|---|
+| (none) | unit tests: GPU-free, seconds each; together with `golden` they make the fast suite |
+| `gpu` | needs a Metal device: replays on the real GPU, the recorder, MLX or PyTorch on the GPU |
+| `corpus` | needs local data that is not committed: the paths the marker names, by default the MLX AIR corpus (`airlean setup --mlx-air head`) |
+| `slow` | takes more than about 30 seconds |
+| `toolchain` | needs the Metal compiler (`xcrun metal`), no GPU |
+| `lean` | builds Lean targets of its own or runs `lake` itself |
+| `golden` | the verdict snapshots of `tests/golden/` (GPU-free, part of the fast suite) |
+
+## Layout
+
+- `test_*.py`: the tests, one file per module or feature.
+- **References** (`*_ref.py`, `*_reference.py`, and the packages `sem_ref/`, `air_ref/`,
+  `symb_ref/`): the Python engines and rules AIRLean used before Lean took them over. The tool
+  imports none of them; they are kept only so that differential tests can pin Lean's answers
+  to an independent implementation. `sem_ref/` is the former AIR interpreter and sanitizer
+  (stage B), `air_ref/` the former AIR parser, `symb_ref/` the former symbolic engine (stage C);
+  each other reference file names in its docstring the rule it holds and the test that reads it.
+- **Helpers**: `airsmith.py` (random UB-free kernels and planted defects), `leandiff.py` (the
+  committed differential cases of the Lean evaluator, `data/leandiff/`; docs/leandiff.md),
+  `golden_cases.py` (how a golden case is computed and compared), `forged.py` (hand-made findings
+  for report and exit-code tests), `hazard_programs.py` (recorded Metal programs of the
+  inter-dispatch tests), `leancheck.py`, `air_dump.py`, `rule_ids.py`, `taint_mutants.py`.
+- `kernels/`: Metal sources of the GPU and toolchain tests.
+- `fixtures/`: committed inputs. `regress/` holds the single-kernel AIR of known upstream bugs,
+  buggy and fixed, with a recorded launch (`manifest.json`; rebuilt by
+  `scripts/make_regression_fixtures.py`); `formats/` one recording per recording-format version;
+  `golden-v0.1/` recordings an early recorder made (format 1.2); `hazard/` recordings of the
+  inter-dispatch cases; `lean_fuzz/known.txt` request lines of fuzz-found bugs; `lean_answers/`,
+  `lean_*_expected.json.gz` and `nan_expected.json` answers frozen from earlier runs (of the
+  former Python rules or of Lean) that the Lean checkers must still give.
+- **Golden snapshots**: `golden/*.json` are the expected verdicts of the GPU-free cases
+  (`test_golden.py`; refresh with `scripts/golden_update.py`), `golden/report/` expected report
+  texts, and `golden/gpu/` the expected verdicts of the GPU gate (`scripts/gpu_gate.py`). A
+  change to a snapshot is listed in CHANGELOG.md under "Changes to findings".
+- `contracts/`: frozen copies of the stable contracts (`test_contracts.py`,
+  [docs/compat.md](../docs/compat.md#stability)).
+- `skip_baseline.json`: the most skipped tests `scripts/preflight.sh` allows per Python version.
+
+## Bug-folder tests
+
+A bug kept in a bug folder (`airlean/bugdb.py`: `bugdb/<ID>/` of the checkout, then the private
+root `AIRLEAN_PRIVATE_BUGS`) may carry its own tests in `<ID>/tests/`. A run over the default
+test paths (plain `pytest`, with or without `-m`) collects them too (`conftest.py`
+`pytest_configure`); a run that names files collects only those. Without a private root the
+suite runs on the public folders alone, and tests that compare against private data skip.

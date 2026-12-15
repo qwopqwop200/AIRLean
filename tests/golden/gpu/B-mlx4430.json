@@ -1,0 +1,126 @@
+{
+ "case": "B-mlx4430",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "confirmed",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 0
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 112
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 94
+    },
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 186
+    },
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 204
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "arangefloat32",
+   "kernel": "arangefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "strided_scan_inclusive_sum_float32_float32",
+   "kernel": "strided_scan_inclusive_sum_float32_float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 112
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 94
+    },
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 186
+    },
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 204
+    }
+   ]
+  },
+  {
+   "launch": "arangefloat32#2",
+   "kernel": "arangefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "strided_scan_inclusive_sum_float32_float32#2",
+   "kernel": "strided_scan_inclusive_sum_float32_float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 112
+    },
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 94
+    },
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 186
+    },
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "strided_scan_inclusive_sum_float32_float32",
+     "line": 204
+    }
+   ]
+  }
+ ]
+}

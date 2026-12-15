@@ -1,0 +1,229 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_sync.py::test_decoupled_lookback_scan_is_not_a_race[dlb_scan_relacq]",
+ "air": "kernel.ll",
+ "kernel": "dlb_scan_relacq",
+ "dispatch": "threadgroups",
+ "grid": [
+  6,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  32,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  6,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   5,
+   0,
+   0
+  ],
+  [
+   3,
+   0,
+   0
+  ],
+  [
+   4,
+   0,
+   0
+  ],
+  [
+   1,
+   0,
+   0
+  ],
+  [
+   2,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'in'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 768,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'flag'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 24,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 2,
+   "name": "buffer(2) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 768,
+   "file": "a2.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 3,
+   "name": "buffer(3) 'agg'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 24,
+   "file": "a3.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 4,
+   "name": "buffer(4) 'incl'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 24,
+   "file": "a4.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 768,
+   "writable": false
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": false,
+   "offset": 0,
+   "length": 24,
+   "writable": true
+  },
+  {
+   "index": 2,
+   "kind": "buffer",
+   "alloc": 2,
+   "whole": false,
+   "offset": 0,
+   "length": 768,
+   "writable": true
+  },
+  {
+   "index": 3,
+   "kind": "buffer",
+   "alloc": 3,
+   "whole": false,
+   "offset": 0,
+   "length": 24,
+   "writable": true
+  },
+  {
+   "index": 4,
+   "kind": "buffer",
+   "alloc": 4,
+   "whole": false,
+   "offset": 0,
+   "length": 24,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ],
+   [
+    5,
+    0,
+    0
+   ],
+   [
+    3,
+    0,
+    0
+   ],
+   [
+    4,
+    0,
+    0
+   ],
+   [
+    1,
+    0,
+    0
+   ],
+   [
+    2,
+    0,
+    0
+   ]
+  ],
+  "steps": 3851,
+  "steps_per_threadgroup": [
+   488,
+   924,
+   702,
+   717,
+   510,
+   510
+  ],
+  "findings": [],
+  "memory": {
+   "1": "out1.bin",
+   "2": "out2.bin",
+   "3": "out3.bin",
+   "4": "out4.bin"
+  },
+  "trace": "trace.json"
+ }
+}

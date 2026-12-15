@@ -1,0 +1,94 @@
+AIRLean: a bug finder for Apple Metal GPU compute kernels
+Copyright 2026 The AIRLean authors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Trademarks
+----------
+Apple, Metal and macOS are trademarks of Apple Inc., registered in the U.S. and other countries.
+MLX is a project of Apple Inc.; PyTorch is a trademark of The Linux Foundation. These names are
+used only to describe what AIRLean analyses. AIRLean is not affiliated with, sponsored by, or
+endorsed by Apple Inc., the MLX project, the PyTorch Foundation or The Linux Foundation.
+Lean is a trademark of Lean FRO, LLC (https://lean-lang.org/trademark-policy). "Lean" in the
+name AIRLean refers to the Lean proofs in lean/ that are used with the Lean proof assistant;
+AIRLean is not an official Lean project and is not affiliated with or endorsed by Lean FRO.
+
+Third-party material included in this repository
+-------------------------------------------------
+
+1. MLX kernel IR test fixtures (MIT License)
+   tests/fixtures/regress/mlx*.ll.gz are single kernels extracted from the compiled MLX Metal
+   library (mlx.metallib of MLX 0.32.4, and MLX upstream main compiled from source), and
+   tests/fixtures/regress/mlx*.dispatch.jsonl.gz are recorded launches of those kernels.
+       Copyright © 2023 Apple Inc.
+   Full license text: LICENSES/MLX-MIT.txt
+
+2. PyTorch kernel sources and IR test fixtures (BSD 3-Clause License)
+   tests/fixtures/regress/src/torch_int8pack/ (Quantized.metal of PyTorch 2.9.1 and the same
+   file with the upstream barrier fix, plus c10/metal/utils.h and c10/metal/common.h), and
+   tests/fixtures/regress/torch*.ll.gz / torch*.dispatch.jsonl.gz (kernels extracted from the
+   PyTorch 2.9.1 Metal library and compiled from those sources; recorded launches).
+       Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
+       Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
+       Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
+       Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
+       Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
+       Copyright (c) 2011-2013 NYU                      (Clement Farabet)
+       Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou,
+                               Iain Melvin, Jason Weston)
+       Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
+       Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio,
+                               Johnny Mariethoz)
+       and the other copyright holders listed in LICENSES/PyTorch-BSD-3-Clause.txt
+   Full license text and the complete list of copyright holders:
+   LICENSES/PyTorch-BSD-3-Clause.txt
+
+3. MLX source excerpts in bug reproductions (MIT License)
+   triage/mlx-*/*.patch and *.diff are fixes to MLX files; their context lines are MLX source.
+   Short excerpts of MLX source are also quoted in triage/mlx-*/NOTES.md and repro programs.
+       Copyright © 2023 Apple Inc.
+   Full license text: LICENSES/MLX-MIT.txt
+
+4. llama.cpp / ggml source excerpts in bug reproductions (MIT License)
+   triage/ggml-*/fix.patch is a fix to ggml files of llama.cpp; its context lines are ggml
+   source. The repro programs (triage/ggml-*/*.c, common.h) are AIRLean's own code that links
+   against a separately built llama.cpp checkout.
+       Copyright (c) 2023-2026 The ggml authors
+   Full license text: LICENSES/llama.cpp-MIT.txt
+
+5. PyTorch Inductor-generated kernels and PyTorch excerpts (BSD 3-Clause License)
+   triage/torch-inductor-mps-*/*.metal are Metal shaders that torch.compile (PyTorch 2.15.0
+   and nightly builds) generated from PyTorch's Inductor templates, including flex attention,
+   saved with TORCH_LOGS=output_code. Short excerpts of PyTorch's c10/metal sources are also
+   quoted in triage/torch-*/NOTES.md and repro programs (for example the remainder and
+   gammainc probes). Copyright holders as in item 2.
+   Full license text: LICENSES/PyTorch-BSD-3-Clause.txt
+
+Licence review (2026-12-13)
+---------------------------
+Every tracked file was searched for third-party code: copyright and license strings,
+"copied/adapted/vendored" remarks, patches and diffs, Metal and C sources, and Rust files, in
+airlean/, tests/ (including tests/fixtures/), examples/, scripts/, research/, triage/, lean/
+and docs/. The items above are the complete list. The MIT, BSD 3-Clause and Apache-2.0
+licences permit redistribution in an Apache-2.0 project when their notices are kept;
+no GPL or other copyleft code is included. The PyTorch sources in
+tests/fixtures/regress/src/ carry no per-file header upstream, and patches and generated
+kernels have none. Recording fixtures (tests/fixtures/hazard/, tests/fixtures/formats/) hold
+kernel names and launch parameters only, no library source. tests/fixtures/regress/*.ll.gz
+are covered by items 1 and 2. triage/ggml-*/common.h and airlean/targets/ggml_audit/harness.cpp
+are AIRLean's own code.
+
+Design influences (no code copied)
+----------------------------------
+TensorLean (https://github.com/TensorLean/TensorLean, Apache-2.0): AIRLean's initial design
+borrowed ideas about specifications, epoch-based race reasoning and finding categories. No TensorLean source code is included in this repository.
+
+Dependencies (not bundled; installed separately)
+------------------------------------------------
+Python: numpy (BSD-3-Clause), pyobjc-framework-Metal (MIT); optional: z3-solver (MIT),
+mpmath (BSD-3-Clause), pytest (MIT), hypothesis (MPL-2.0), llvmlite (BSD-2-Clause), mlx (MIT),
+torch (BSD-3-Clause).
+Lean: the proofs in lean/ use Lean core only (Apache-2.0), with no other Lake dependency.
+Apple's Xcode / Metal toolchain is used at run time and is not redistributed.
+The llama.cpp target and the ggml repros use a llama.cpp checkout (MIT) that the user clones and
+builds under out/ (see airlean/targets/ggml.py); it is not part of this repository.

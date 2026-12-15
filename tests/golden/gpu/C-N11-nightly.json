@@ -1,0 +1,10 @@
+{
+ "case": "C-N11-nightly",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  }
+ ]
+}

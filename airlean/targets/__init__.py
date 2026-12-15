@@ -1,0 +1,15 @@
+"""Per-target workload generators and drivers.
+
+Case-list modules (`inductor`: PyTorch Inductor on MPS, `mlx_jit`: MLX JIT kernels) define a
+list of cases and a `main()` that runs one chunk of them in the current process (the process
+that gets recorded), checking every result against a float64 CPU reference and writing one JSON
+line per case. `airlean.targets.driver` records the chunks
+of `inductor` and `mlx_jit` under the recorder, analyses the recorded dispatches with both
+stages and writes the results to `out/targets/<target>/`:
+
+    python -m airlean.targets.driver inductor --python out/venvs/torch215/bin/python --chunks 8
+    python -m airlean.targets.driver mlx_jit  --python out/venvs/mlx0325/bin/python --chunks 4
+
+`ggml` records llama.cpp runs and runs the ggml Metal supports_op audit (`ggml_audit/`);
+`models` defines the model-level targets that scripts/model_targets.py checks.
+"""

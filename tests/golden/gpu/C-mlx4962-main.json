@@ -1,0 +1,10 @@
+{
+ "case": "C-mlx4962-main",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  }
+ ]
+}

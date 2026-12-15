@@ -1,0 +1,64 @@
+# Examples
+
+Runnable custom-kernel pairs for `airlean check` / `airlean demo` and formal verification specs
+for `airlean prove`.
+
+## Buggy and fixed kernel pairs
+
+Each buggy program has a fixed twin (`*_fixed.py`) and an `.expected` file listing the lines
+`airlean check` must print (checked by [tests/test_examples.py](../tests/test_examples.py);
+` ... ` matches variable spans such as AIR line numbers).
+
+| Buggy | Fixed | Bug class & framework |
+|---|---|---|
+| [mlx_oob.py](mlx_oob.py) ([.expected](mlx_oob.expected)) | [mlx_oob_fixed.py](mlx_oob_fixed.py) ([.expected](mlx_oob_fixed.expected)) | Out-of-bounds read in a custom `mx.fast.metal_kernel` forward-difference kernel |
+| [mlx_race.py](mlx_race.py) ([.expected](mlx_race.expected)) | [mlx_race_fixed.py](mlx_race_fixed.py) ([.expected](mlx_race_fixed.expected)) | Missing `threadgroup_barrier` data race on threadgroup memory in `mx.fast.metal_kernel` |
+| [torch_oob.py](torch_oob.py) ([.expected](torch_oob.expected)) | [torch_oob_fixed.py](torch_oob_fixed.py) ([.expected](torch_oob_fixed.expected)) | Out-of-bounds read in a custom `torch.mps.compile_shader` kernel |
+
+Run the guided demo (runs [mlx_oob.py](mlx_oob.py), or [torch_oob.py](torch_oob.py) when PyTorch
+is installed without MLX):
+
+```bash
+airlean demo
+```
+
+Check any example directly:
+
+```bash
+airlean check -- python examples/mlx_oob.py          # exits 1 (reports CONFIRMED / DEFINITE)
+airlean check -- python examples/mlx_oob_fixed.py    # exits 0 (no findings)
+airlean check -- python examples/mlx_race.py         # exits 1 (reports DEFINITE race)
+airlean check -- python examples/mlx_race_fixed.py   # exits 0 (no findings)
+airlean check -- python examples/torch_oob.py        # exits 1 (reports CONFIRMED / DEFINITE)
+airlean check -- python examples/torch_oob_fixed.py  # exits 0 (no findings)
+```
+
+See [docs/custom-kernels.md](../docs/custom-kernels.md) for checking your own custom Metal kernels.
+
+## Proof examples (`prove/`)
+
+Complete `.metal` kernels and `.spec` specifications for `airlean prove`
+(see [docs/prove.md](../docs/prove.md)):
+
+| Kernel | Spec | Expected | Description |
+|---|---|---|---|
+| [prove/add.metal](prove/add.metal) | [prove/add.spec](prove/add.spec) | `PROVED` | Bounds-checked wrapping `u32` vector addition |
+| [prove/axpy.metal](prove/axpy.metal) | [prove/axpy.spec](prove/axpy.spec) | `PROVED` | Bit-exact IEEE `f32` fused multiply-add (`fma`) |
+| [prove/bits.metal](prove/bits.metal) | [prove/bits.spec](prove/bits.spec) | `PROVED` | Bitwise hash using shifts, rotates, and multiplies |
+| [prove/gather.metal](prove/gather.metal) | [prove/gather.spec](prove/gather.spec) | `PROVED` | Bounds-checked gather from an index buffer |
+| [prove/gather.metal](prove/gather.metal) | [prove/gather_unchecked.spec](prove/gather_unchecked.spec) | `REFUTED` | Unchecked gather reading past `src` |
+| [prove/index.metal](prove/index.metal) | [prove/index_shift.spec](prove/index_shift.spec) | `PROVED` | Gather via shifted signed 32-bit index into an offset pointer |
+| [prove/index.metal](prove/index.metal) | [prove/index_shift_wide.spec](prove/index_shift_wide.spec) | `REFUTED` | Shifted signed index exceeding a shorter buffer |
+| [prove/index.metal](prove/index.metal) | [prove/index_u16.spec](prove/index_u16.spec) | `PROVED` | Gather via zero-extended 16-bit (`ushort`) index |
+| [prove/reduce.metal](prove/reduce.metal) | [prove/reduce.spec](prove/reduce.spec) | `PROVED` | Threadgroup tree reduction with barriers and signed-overflow bounds |
+| [prove/reduce.metal](prove/reduce.metal) | [prove/reduce_groups.spec](prove/reduce_groups.spec) | `PROVED` | Multi-threadgroup reduction (4 threadgroups of 32) |
+| [prove/reduce.metal](prove/reduce.metal) | [prove/reduce_short.spec](prove/reduce_short.spec) | `REFUTED` | Reduction loop stopping one step early |
+| [prove/scan.metal](prove/scan.metal) | [prove/scan.spec](prove/scan.spec) | `PROVED` | Threadgroup prefix scan with dynamic threadgroup memory |
+| [prove/scatter.metal](prove/scatter.metal) | [prove/scatter.spec](prove/scatter.spec) | `REFUTED` | Unchecked scatter storing past `out` (caught by concrete runs) |
+
+Run any pair with `airlean prove`:
+
+```bash
+airlean prove examples/prove/reduce.metal examples/prove/reduce.spec
+airlean prove examples/prove/reduce.metal examples/prove/reduce_short.spec
+```

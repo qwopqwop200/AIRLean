@@ -1,0 +1,444 @@
+{
+ "case": "B-mlx4807",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "confirmed",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 0
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 211
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 244
+    },
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    },
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "sort_mbsort_float32_uint32_bn512_tn4",
+     "line": 298
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "rbitsc",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#2",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vn_copyuint32float32",
+   "kernel": "vn_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyint32float32",
+   "kernel": "v_copyint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vsn_Dividefloat32",
+   "kernel": "vsn_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ss_Subtractfloat32",
+   "kernel": "ss_Subtractfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vsn_Minimumfloat32",
+   "kernel": "vsn_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "svn_Multiplyfloat32",
+   "kernel": "svn_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vsn_Addfloat32",
+   "kernel": "vsn_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sort_mbsort_float32_uint32_bn512_tn4",
+   "kernel": "sort_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "sort_mbsort_float32_uint32_bn512_tn4",
+     "line": 298
+    }
+   ]
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#2",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#2",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#3",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#3",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#4",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#4",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#5",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#5",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#6",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#6",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 211
+    },
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 244
+    }
+   ]
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#7",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#7",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#8",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#8",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 211
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 244
+    }
+   ]
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#9",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#9",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 211
+    },
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 244
+    }
+   ]
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#10",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#10",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 211
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+     "line": 244
+    }
+   ]
+  },
+  {
+   "launch": "partition_mbsort_float32_uint32_bn512_tn4#11",
+   "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "partition_mbsort_float32_uint32_bn512_tn4",
+     "line": 94
+    }
+   ]
+  },
+  {
+   "launch": "merge_mbsort_float32_uint32_bn512_tn4#11",
+   "kernel": "merge_mbsort_float32_uint32_bn512_tn4",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vn_copyfloat32float32",
+   "kernel": "vn_copyfloat32float32",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

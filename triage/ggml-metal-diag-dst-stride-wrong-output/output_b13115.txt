@@ -1,0 +1,37 @@
+llama.cpp b13115 (98c7da3)
+== repro_diag 9 3 contig   (n m layout)
+CPU   supports_op(DIAG) = 1
+CPU   guard tensor after the output (972 bytes): 0 bytes overwritten
+CPU   guard tensor after the output (972 bytes): 0 bytes overwritten
+max |CPU - CPU on contiguous copies of the inputs| = 0
+MTL0  supports_op(DIAG) = 1
+MTL0  guard tensor after the output (972 bytes): 0 bytes overwritten
+max |Metal - CPU| = 0 (max |CPU| = 0.487, 243 values)
+exit=0
+== repro_diag 9 3 view   (n m layout)
+CPU   supports_op(DIAG) = 1
+CPU   guard tensor after the output (972 bytes): 0 bytes overwritten
+CPU   guard tensor after the output (972 bytes): 0 bytes overwritten
+max |CPU - CPU on contiguous copies of the inputs| = 0
+MTL0  supports_op(DIAG) = 1
+MTL0  guard tensor after the output (972 bytes): 35 bytes overwritten
+max |Metal - CPU| = 0.761 (max |CPU| = 0.487, 243 values)
+exit=0
+== repro_diag 9 3 perm   (n m layout)
+CPU   supports_op(DIAG) = 1
+CPU   guard tensor after the output (972 bytes): 0 bytes overwritten
+CPU   guard tensor after the output (972 bytes): 0 bytes overwritten
+max |CPU - CPU on contiguous copies of the inputs| = 0
+MTL0  supports_op(DIAG) = 1
+MTL0  guard tensor after the output (972 bytes): 194 bytes overwritten
+max |Metal - CPU| = 0.487 (max |CPU| = 0.487, 243 values)
+exit=0
+== repro_diag 64 8 perm   (n m layout)
+CPU   supports_op(DIAG) = 1
+CPU   guard tensor after the output (131072 bytes): 0 bytes overwritten
+CPU   guard tensor after the output (131072 bytes): 0 bytes overwritten
+max |CPU - CPU on contiguous copies of the inputs| = 0
+MTL0  supports_op(DIAG) = 1
+MTL0  guard tensor after the output (131072 bytes): 14182 bytes overwritten
+max |Metal - CPU| = 0.5 (max |CPU| = 0.5, 32768 values)
+exit=0

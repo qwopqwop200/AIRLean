@@ -1,0 +1,527 @@
+"""The performance channel (docs/usage.md "Performance channel").
+
+Facts about speed, kept apart from correctness. A PerfNote is not a Finding: it has no tier, is
+never added to the findings, and never changes the exit status, --fail-on, a baseline or the
+findings document. Notes go to `<rec>.perf.jsonl` (a header line, then one note per line) and to
+a section of their own on the terminal. Nothing here runs unless asked for: `airlean perf REC`,
+`airlean analyze --perf`, `airlean export --gputrace`.
+
+  perf-time        GPU time of one launch signature replayed alone: recorded inputs,
+                   shader validation off, one dispatch per command buffer, a warm-up run, then
+                   TIME_RUNS timed runs (median and range of GPUEndTime - GPUStartTime). Ranked
+                   by the median times the number of launches with that signature, so the user
+                   knows which launches to export with `--gputrace` for Xcode.
+  perf-dead-write  bytes a launch (or blit) wrote that a later operation of the same
+                   command buffer overwrote before any operation read them.
+  perf-noop-write  a launch whose every written byte already held the value it wrote.
+  perf-access      per kernel and IR line, the SIMD accesses of device memory with their
+                   64-byte segments and the minimum, and of threadgroup memory with every lane
+                   on one word mod 32 (the two effects measured on M4, docs/apple-gpu.md 11).
+The facts come from the Lean finder's access-set run of every threadgroup (the race checker's,
+hazard.access.run_access), which with `simd` also groups lane accesses and counts them per IR
+line (lean/AIRLean/Sem/PerfFacts.lean), at most FACT_MAX_LAUNCHES launches per recording. Lean
+compares those access sets too (hazardcheck `perf_dead`, `perf_noop`,
+lean/AIRLean/PerfWrites.lean); Python picks the launches, sends the sets and prints the notes.
+Only untainted addresses count; a dead or no-op write needs complete access sets. They say what
+happened in this recording, never that code is slow.
+"""
+from __future__ import annotations
+
+import json
+import statistics
+import sys
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from .dispatch import Dispatch
+from .errors import ToolError
+
+TIME_RUNS = 5           # timed runs per launch signature, after one warm-up run
+TIME_BATCH = 8          # launches timed per worker process
+TIME_TIMEOUT = 30.0     # seconds for one run of one launch
+SCHEMA = ("airlean-perf", 1)
+
+
+@dataclass
+class PerfNote:
+    kind: str                   # perf-time, perf-dead-write, perf-noop-write, perf-access
+    kernel: str
+    quantity: dict              # what was measured or counted, with units in the key names
+    method: str                 # how
+    seq: Optional[int] = None   # the launch it was measured on
+    pid: int = 0
+    coverage: str = ""          # what part of the work the numbers cover
+    extra: dict = field(default_factory=dict)
+
+    def to_dict(self) -> dict:
+        return {k: v for k, v in asdict(self).items() if v not in (None, "", {})}
+
+
+def path_of(rec) -> Path:
+    """`<rec>.perf.jsonl`, named like the recording's side files (recording.SIDE_FILES)."""
+    return Path(f"{rec}.perf.jsonl")
+
+
+def write(rec, notes: list, skipped: list, environment: dict) -> Path:
+    """`<rec>.perf.jsonl`: a header (schema, environment, what was not measured), then the notes."""
+    p = path_of(rec)
+    head = {"schema": SCHEMA[0], "schema_version": SCHEMA[1], "recording": str(rec),
+            "environment": environment, "not_measured": skipped}
+    p.write_text("".join(json.dumps(x) + "\n" for x in [head] + [n.to_dict() for n in notes]))
+    return p
+
+
+def run(rec, *, gpu: bool = True, log=print) -> Path:
+    """The whole channel on recording `rec`: compute the notes, write the perf file, print the
+    section. gpu=False: no timing replay."""
+    from .cli import host_environment
+    from .recording import read_without_snapshots
+    ds, full = read_without_snapshots(rec)
+    notes, skipped = facts(rec, ds, full, log=log)
+    if gpu:
+        n, s = timing(ds, full, log=log)
+        notes += n
+        skipped += s
+    p = write(rec, notes, skipped, host_environment())
+    for line in section(notes, skipped):
+        log(line)
+    log(f"perf notes: {p}")
+    return p
+
+
+def _who(n: PerfNote) -> str:
+    return f"{n.kernel} (seq {n.seq})" if n.seq is not None else n.kernel
+
+
+def _where(n: PerfNote) -> str:
+    src = n.extra.get("src")
+    return f"{n.kernel} AIR line {n.extra['line']}" + (f" ({src})" if src else "")
+
+
+def section(notes: list, skipped: list) -> list:
+    """The terminal section: the largest facts of each kind, the timed signatures most total
+    time first."""
+    out = ["performance (facts, not findings: no tier, no effect on the exit status)"]
+    dead = sorted((n for n in notes if n.kind == "perf-dead-write"), key=lambda n: -n.quantity["bytes"])
+    for n in dead[:10]:
+        x = n.extra
+        out.append(f"  dead write: {_who(n)} wrote {n.quantity['bytes']} bytes of buffer {x['buffer']} "
+                   f"that {x['overwritten_by']} (seq {x['overwritten_by_seq']}) overwrote before "
+                   f"anything read them ({n.coverage})")
+    for n in sorted((n for n in notes if n.kind == "perf-noop-write"), key=lambda n: -n.quantity["bytes"])[:10]:
+        out.append(f"  no-op write: {_who(n)} wrote {n.quantity['bytes']} bytes, each with the value "
+                   f"it already held")
+    acc = [n for n in notes if n.kind == "perf-access"]
+    dev = sorted((n for n in acc if n.extra["space"] == "device"
+                  and n.quantity["unshared_segments_64B"] > n.quantity["minimum_segments_64B"]),
+                 key=lambda n: n.quantity["minimum_segments_64B"] - n.quantity["unshared_segments_64B"])
+    for n in dev[:10]:
+        q, x, k = n.quantity, n.extra, n.quantity["simd_accesses"]
+        out.append(f"  {_where(n)}, device {x['access']}: {q['segments_64B'] / k:.1f} segments of 64 "
+                   f"bytes per SIMD access ({q['unshared_segments_64B'] / k:.1f} that no other access of "
+                   f"its SIMD group touches), minimum {q['minimum_segments_64B'] / k:.1f} ({k} SIMD "
+                   f"accesses; {n.coverage})")
+    for n in [n for n in acc if n.extra["space"] == "threadgroup" and n.quantity["same_word_mod_32"]][:10]:
+        q, x = n.quantity, n.extra
+        out.append(f"  {_where(n)}, threadgroup {x['access']}: in {q['same_word_mod_32']} of {q['simd_accesses']} SIMD "
+                   f"accesses the lanes use up to {q['most_words_same_mod_32']} different words, all "
+                   f"the same word mod 32 ({n.coverage})")
+    times = [n for n in notes if n.kind == "perf-time"]
+    if times:
+        total = sum(n.quantity["total_s"] for n in times) or 1.0
+        out.append(f"  GPU time per launch signature, replayed alone ({TIME_RUNS} runs, median; "
+                   f"a shared machine makes these approximate):")
+        out.append(f"  {'total ms':>9} {'share':>6} {'launches':>8} {'median us':>10} {'range us':>15}  kernel (seq)")
+        for n in times[:15]:
+            q = n.quantity
+            spread = f"{q['min_s'] * 1e6:.1f}-{q['max_s'] * 1e6:.1f}"
+            out.append(f"  {q['total_s'] * 1e3:9.3f} {q['total_s'] / total:6.1%} {q['launches']:8d} "
+                       f"{q['median_s'] * 1e6:10.1f} {spread:>15}  {n.kernel} ({n.seq})")
+        if len(times) > 15:
+            out.append(f"  ... {len(times) - 15} more in the perf file")
+        out.append("  `airlean export REC --seq N --gputrace` writes one launch as an Xcode GPU trace")
+    for why in skipped[:5]:
+        out.append(f"  not measured: {why}")
+    if len(skipped) > 5:
+        out.append(f"  not measured: {len(skipped) - 5} more (the perf file lists them)")
+    if len(out) == 1:
+        out.append("  nothing to report")
+    return out
+
+
+# --------------------------------------------------------------------------- timing
+
+def _job(d: Dispatch) -> dict:
+    """A runner request for `d`: its code, its recorded inputs, no validation, no outputs."""
+    from .gpu.runner import _request, resolve_code
+    kind, payload = resolve_code(d)
+    return _request(d, kind, payload, {}, TIME_TIMEOUT, False, False)
+
+
+def timing(ds: list, full, log=print) -> tuple:
+    """Timing: (perf-time notes, largest total first; why some signatures were not timed). ds: the
+    recording's launches without snapshots, full(d): d with them (recording.read_without_snapshots)."""
+    from .analyze import _inputs_exact
+    from .pipeline import launch_signature
+    groups: dict = {}
+    for d in ds:
+        groups.setdefault(launch_signature(d), []).append(d)
+    todo, skipped = [], []
+    for g in groups.values():
+        if "(unsupported)" in (g[0].origin or ""):
+            skipped.append(f"{g[0].kernel}: pipeline not modelled ({len(g)} launches)")
+            continue
+        # the first launch of the signature whose inputs are all known, else the first one
+        rep = next((x for x in g[:4] if _inputs_exact(full(x))), g[0])
+        todo.append((rep, len(g)))
+    notes = []
+    for i in range(0, len(todo), TIME_BATCH):
+        batch = todo[i:i + TIME_BATCH]
+        log(f"perf: timing launch signatures {i + 1}-{i + len(batch)} of {len(todo)}")
+        for (d, n), r in zip(batch, _time_batch([full(d) for d, _n in batch])):
+            if isinstance(r, str):
+                skipped.append(f"{d.kernel} (seq {d.seq}): {r}")
+                continue
+            med = statistics.median(r)
+            exact = _inputs_exact(full(d))
+            notes.append(PerfNote(
+                "perf-time", d.kernel, dict(median_s=med, min_s=min(r), max_s=max(r), runs=len(r),
+                                            launches=n, total_s=med * n),
+                method=f"replayed alone, validation off, 1 warm-up and {len(r)} timed runs "
+                       f"(GPUEndTime - GPUStartTime of its command buffer)",
+                seq=d.seq, pid=d.pid,
+                coverage="recorded inputs" if exact else "inputs partly unknown (stale or zero bytes)"))
+    notes.sort(key=lambda n: -n.quantity["total_s"])
+    return notes, skipped
+
+
+def _time_batch(ds: list) -> list:
+    """Per launch: its TIME_RUNS GPU times in seconds, or why there are none."""
+    from .gpu.runner import run_worker, worker_env
+    jobs = []
+    for d in ds:
+        try:
+            jobs.append(_job(d))
+        except Exception as e:  # noqa: BLE001 - no code for one launch: say so, time the rest
+            jobs.append(f"code: {e}")
+    req = {"mode": "time", "runs": TIME_RUNS, "jobs": [j for j in jobs if isinstance(j, dict)]}
+    p, resp = run_worker("airlean.perf", req, TIME_TIMEOUT * (TIME_RUNS + 1) * len(jobs) + 30,
+                         worker_env())
+    got = iter(resp["times"] if resp else ())
+    why = "the timing worker failed" + (f": {str(getattr(p, 'stderr', '') or '')[-300:]}"
+                                        if resp is None else "")
+    return [j if isinstance(j, str) else next(got, why) for j in jobs]
+
+
+# --------------------------------------------------------------------------- Xcode GPU trace
+
+def gputrace(rec, seq: int, out=None, *, pid: Optional[int] = None, log=print) -> Path:
+    """Replay launch `seq` of recording `rec` (its exact inputs, validation off) inside
+    MTLCaptureManager and write a `.gputrace` document for Xcode (default
+    out/results/gputrace/<kernel>-<seq>.gputrace). Returns its path."""
+    from .export import exact_inputs, launch
+    from .gpu.runner import run_worker, worker_env
+    from .recording import read_without_snapshots
+    from .errors import UsageError
+    ds, full = read_without_snapshots(rec)
+    d = full(launch(ds, seq, pid))
+    if "(unsupported)" in (d.origin or ""):
+        raise ToolError(f"launch {seq} ({d.kernel}): pipeline not modelled, it cannot be replayed")
+    d = exact_inputs(ds, full, d, rec)
+    del ds
+    if out is None:
+        from .paths import results
+        out = results("gputrace", f"{d.kernel[:60]}-{d.seq}.gputrace")
+    out = Path(out).absolute()
+    if out.suffix != ".gputrace":
+        raise UsageError(f"{out}: the name of a GPU trace ends in .gputrace")
+    if out.exists():
+        raise UsageError(f"{out} exists")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    p, resp = run_worker("airlean.perf", {"mode": "capture", "job": _job(d), "path": str(out)},
+                         TIME_TIMEOUT + 60, worker_env(MTL_CAPTURE_ENABLED="1"))
+    if not resp or resp.get("error") or not out.exists():
+        err = (resp or {}).get("error") or str(getattr(p, "stderr", "") or "")[-500:]
+        raise ToolError(f"the GPU capture of launch {seq} failed: {err}")
+    log(f"launch {d.seq}: {d.kernel}, grid {list(d.grid)} ({d.dispatch_kind}), threadgroup "
+        f"{list(d.threads_per_threadgroup)}, status {resp['status']} -> {out}")
+    log("open it in Xcode (Debug > Replay) for its counters, heat maps and per-line costs")
+    return out
+
+
+# --------------------------------------------------------------------------- Lean facts
+
+FACT_MAX_LAUNCHES = 64          # launches run in the Lean finder for the facts, per recording
+FACT_TIME_LIMIT = 20.0          # seconds per launch
+SPACES = {1: "device", 3: "threadgroup"}
+
+
+def facts(rec, ds: list, full, log=print) -> tuple:
+    """Dead and no-op writes, SIMD accesses: (notes, what was not covered). Launches run in
+    the Lean finder (every threadgroup, as for the race checker's access sets) within
+    FACT_MAX_LAUNCHES: first those of command buffers where a buffer is written twice (dead
+    writes), then one launch of each launch signature not run yet (segment counts, no-op
+    writes)."""
+    from .hazard import events_path, load_traces
+    from .hazard.access import run_access
+    from .hazard.lean import ordered
+    from .pipeline import code_id, launch_signature
+    traces = load_traces(events_path(rec)) if events_path(rec).exists() else {}
+    dmap = {d.key(): d for d in ds}
+    if len(traces) == 1 and not any(k[0] for k in dmap):      # as hazard.check_recording
+        pid, epoch = next(iter(traces))
+        dmap = {(pid, epoch, s): d for (_p, _e, s), d in dmap.items()}
+    notes, skipped, lines, kernels, seen, failed = [], [], {}, {}, set(), {}
+
+    def run(d):
+        """The access sets of launch d; its SIMD-access counts go to `lines`."""
+        acc = run_access(full(d), FACT_TIME_LIMIT, simd=True)
+        seen.add(launch_signature(d))
+        if acc.simd is None:            # the run did not happen (its reason in acc.error)
+            failed[(d.kernel, acc.error)] = failed.get((d.kernel, acc.error), 0) + 1
+            return acc
+        key = (d.kernel, code_id(d))
+        kn = kernels.setdefault(key, dict(d=d, launches=0, tgs_run=0, tgs=0, dropped=0))
+        kn["launches"] += 1
+        kn["tgs_run"] += acc.tgs[0]
+        kn["tgs"] += acc.tgs[1]
+        kn["dropped"] += acc.simd_dropped
+        for k, c in acc.simd.items():
+            old = lines.setdefault(key + k, [0] * 8)
+            old[:] = [max(x, y) if n == 5 else x + y for n, (x, y) in enumerate(zip(old, c))]
+        notes.extend(_noop(full(d), acc))
+        return acc
+
+    budget, unchecked = FACT_MAX_LAUNCHES, 0
+    for t in traces.values():
+        mw: list = []           # Lean's may-write bindings of t, read once
+        for cb, ops in _command_buffers(t):
+            uids = _rewritten(t, ops, dmap, mw)
+            if uids is None:
+                unchecked += 1
+                continue
+            need = [op for op in ops if op.kind == "dispatch" and set(op.bufs) & uids]
+            if not uids or len(need) > budget:
+                unchecked += bool(uids)
+                continue
+            budget -= len(need)
+            log(f"perf: command buffer {cb} of process {t.pid}: {len(need)} launches in the Lean finder")
+            accs = {op.n: run(dmap[(t.pid, t.epoch, op.seq)]) for op in need}
+            # the order of every two operations of the command buffer on such a buffer (Lean's)
+            rows = []
+            for uid in sorted(uids):
+                mine = [op for op in ops if uid in op.bufs]
+                rows += [[a.n, b.n, uid] for i, a in enumerate(mine) for b in mine[i + 1:]]
+            order = {tuple(r): o for r, o in zip(rows, ordered(t, dmap, rows))}
+            for uid in sorted(uids):
+                notes.extend(_dead_writes(t, order, cb, ops, uid, accs, dmap))
+    if unchecked:
+        skipped.append(f"dead writes: {unchecked} command buffers not checked (a dispatch whose AIR is "
+                       f"unknown or that can reach memory other than its bindings, or over the budget "
+                       f"of {FACT_MAX_LAUNCHES} launches)")
+    firsts: dict = {}
+    for d in ds:
+        if launch_signature(d) not in seen and "(unsupported)" not in (d.origin or ""):
+            firsts.setdefault(launch_signature(d), d)
+    if len(firsts) > budget:
+        skipped.append(f"segment counts: {len(firsts) - budget} of {len(firsts)} launch signatures "
+                       f"over the budget of {FACT_MAX_LAUNCHES} launches")
+    todo = list(firsts.values())[:budget]
+    if todo:
+        log(f"perf: {len(todo)} launches in the Lean finder")
+    for d in todo:
+        run(d)
+    skipped += [f"{k}: not run in the Lean finder ({why}){f', {n} launches' if n > 1 else ''}"
+                for (k, why), n in failed.items()]
+    notes.extend(_access_notes(lines, kernels))
+    return notes, skipped
+
+
+def _command_buffers(t) -> list:
+    """(cb, its operations in encoding order) of the command buffers of trace t that ran."""
+    from .hazard.trace import STATUS_ERROR
+    by: dict = {}
+    for op in sorted(t.ops, key=lambda o: o.n):
+        c = t.cbs.get(op.cb) or {}
+        if c.get("commit") is not None and c.get("status") != STATUS_ERROR:
+            by.setdefault(op.cb, []).append(op)
+    return list(by.items())
+
+
+def _rewritten(t, ops: list, dmap: dict, mw: list) -> set:
+    """Buffers (uid) that two operations of one command buffer may write, outside heaps and used
+    by one queue only (no other queue's work can read them in between). None when a dispatch
+    of the command buffer can reach memory other than its bindings (unknown AIR, a kernel that
+    forms pointers from data, heaps, textures) or is not in the recording. mw: [] or [Lean's
+    may-write bindings of t] (filled on first use)."""
+    from .hazard import lean
+    from .hazard.bindings import _binding_modes
+    for op in ops:
+        if op.kind != "dispatch":
+            continue
+        d = dmap.get((t.pid, t.epoch, op.seq))
+        m = _binding_modes(d) if d is not None else None
+        if m is None or m[3] or any(w in (d.origin or "") for w in ("useHeap", "textures-bound")):
+            return None
+    queues: dict = {}
+    for op in t.ops:
+        for uid in op.bufs:
+            queues.setdefault(uid, set()).add((t.cbs.get(op.cb) or {}).get("q"))
+    writers: dict = {}
+    if not mw:
+        mw.append(lean.may_write(t, dmap))      # HazardBind.opMayWrite
+    for op in ops:
+        for uid in op.bufs:
+            if (op.n, uid) in mw[0]:
+                writers[uid] = writers.get(uid, 0) + 1
+    return {u for u, n in writers.items()
+            if n > 1 and len(queues[u]) == 1 and not (t.buffers.get(u) or {}).get("heap")}
+
+
+def _ask(key: str, row):
+    """hazardcheck's answer to one `key` row (lean/AIRLean/PerfWrites.lean); ToolError when it
+    cannot answer."""
+    from .hazard.lean import _one
+    return _one(key, row)
+
+
+def _dead_writes(t, order: dict, cb: int, ops: list, uid: int, accs: dict, dmap: dict) -> list:
+    """Dead writes on buffer uid in one command buffer: bytes an operation wrote that a later one
+    overwrote before any operation read them. Lean decides (hazardcheck `perf_dead`,
+    lean/AIRLean/PerfWrites.lean `deadWrites`) from the access sets of the operations that bind
+    the buffer (blits: their ranges) and the order of every two of them (`order`: (n_a, n_b,
+    uid) -> Lean's answer, hazard.lean.ordered)."""
+    import tempfile
+    from .hazard.access import _blit_access, write_side
+    size = int((t.buffers.get(uid) or {}).get("len") or 0)
+    mine = [op for op in ops if uid in op.bufs]
+    accs = {op.n: accs.get(op.n) if op.kind == "dispatch" else _blit_access(op, op.bufs[uid], uid)
+            for op in mine}
+    n = max([size] + [len(m.get(op.bufs[uid], ())) for op in mine if accs[op.n] is not None
+                      for m in (accs[op.n].reads, accs[op.n].writes, accs[op.n].atomics)])
+    with tempfile.TemporaryDirectory(prefix="airlean-perf-") as tmp:
+        sides = [write_side(Path(tmp) / str(k), accs[op.n], op.bufs[uid]) for k, op in enumerate(mine)]
+        rows = _ask("perf_dead", {"sides": sides, "n": n, "order": [
+            [i, j, bool(order.get((a.n, b.n, uid)))] for i, a in enumerate(mine) for j, b in enumerate(mine) if i < j]})
+
+    def name(op):
+        d = dmap.get((t.pid, t.epoch, op.seq)) if op.kind == "dispatch" else None
+        return (d.kernel if d else "?") if op.kind == "dispatch" else f"blit {op.kind}"
+
+    out = []
+    for i, j, nbytes, written in rows:
+        a, b = mine[i], mine[j]
+        out.append(PerfNote(
+            "perf-dead-write", name(a), dict(bytes=nbytes, written_bytes=written),
+            method="byte-exact access sets from the Lean finder (every threadgroup, untainted "
+                   "accesses) and the order of the events trace",
+            seq=a.seq, pid=t.pid, coverage=f"command buffer {cb}, in this recording",
+            extra=dict(buffer=a.bufs[uid], overwritten_by=name(b), overwritten_by_seq=b.seq)))
+    return out
+
+
+def _noop(d: Dispatch, acc) -> list:
+    """No-op writes: a launch whose every written byte already held the value it wrote. Lean decides
+    (hazardcheck `perf_noop`, lean/AIRLean/PerfWrites.lean `noopBytes`) from the access set of
+    every buffer the launch wrote or accessed atomically and the bytes it saw before it ran."""
+    import tempfile
+    from .hazard.access import _input_bytes, write_input, write_side
+    bids = sorted(set(acc.writes) | set(acc.atomics))
+    if not bids:
+        return []
+    with tempfile.TemporaryDirectory(prefix="airlean-perf-") as tmp:
+        sides = []
+        for k, bid in enumerate(bids):
+            side = write_side(Path(tmp) / str(k), acc, bid)
+            if bid in acc.writes:
+                write_input(Path(tmp) / str(k), side, _input_bytes(d, bid))
+            sides.append(side)
+        n_bytes = _ask("perf_noop", sides)
+    if not n_bytes:
+        return []
+    return [PerfNote("perf-noop-write", d.kernel, dict(bytes=n_bytes),
+                     method="the Lean finder's final values against the recorded inputs, at "
+                            "every byte the launch wrote (every threadgroup, untainted accesses)",
+                     seq=d.seq, pid=d.pid, coverage="this launch, in this recording")]
+
+
+def _access_notes(lines: dict, kernels: dict) -> list:
+    """One perf-access note per kernel, IR line, address space and direction."""
+    from .pipeline import ll_for_dispatch, source_place
+    out = []
+    places = {}
+    for (kernel, code, space, line, write), c in sorted(lines.items(), key=lambda x: str(x[0])):
+        if not c[0]:
+            continue
+        kn = kernels[(kernel, code)]
+        if (kernel, code) not in places:
+            ll = ll_for_dispatch(kn["d"], None)[0]
+            places[(kernel, code)] = source_place(kn["d"], ll) if ll else None
+        place = places[(kernel, code)]
+        q = dict(simd_accesses=c[0], lanes=c[1], not_grouped=c[6])
+        if space == 1:
+            q.update(segments_64B=c[2], minimum_segments_64B=c[3], unshared_segments_64B=c[7])
+        else:
+            q.update(same_word_mod_32=c[4], most_words_same_mod_32=c[5])
+        out.append(PerfNote(
+            "perf-access", kernel, q,
+            method="the Lean finder's addresses of each SIMD group's lanes at one IR line "
+                   "(lanes grouped by threadgroup, SIMD group, barrier epoch and occurrence; "
+                   "untainted addresses only)",
+            coverage=f"{kn['launches']} launches, {kn['tgs_run']} of {kn['tgs']} threadgroups"
+                     + (f" ({kn['dropped']} too large to group)" if kn["dropped"] else ""),
+            extra=dict(line=line, space=SPACES[space], access="store" if write else "load",
+                       **({"src": place(line)} if place and place(line) else {}))))
+    return out
+
+
+# --------------------------------------------------------------------------- worker process
+
+def _capture(job: dict, path: str) -> dict:
+    """Run `job` (a runner request) inside a GPU capture written to `path`."""
+    from Foundation import NSURL
+    from .gpu.runner import _execute_request, _metal
+    st = _metal()
+    Metal = st["Metal"]
+    mgr = Metal.MTLCaptureManager.sharedCaptureManager()
+    if not mgr.supportsDestination_(Metal.MTLCaptureDestinationGPUTraceDocument):
+        return {"error": "this Metal does not write GPU trace documents (MTL_CAPTURE_ENABLED=1 unset?)"}
+    desc = Metal.MTLCaptureDescriptor.new()
+    desc.setCaptureObject_(st["dev"])
+    desc.setDestination_(Metal.MTLCaptureDestinationGPUTraceDocument)
+    desc.setOutputURL_(NSURL.fileURLWithPath_(path))
+    ok, err = mgr.startCaptureWithDescriptor_error_(desc, None)
+    if not ok:
+        return {"error": f"capture did not start: {err}"}
+    try:
+        r = _execute_request(job)
+    finally:
+        mgr.stopCapture()
+    return {"status": r.status, "error": r.error if r.status != "ok" else ""}
+
+
+def _worker(req_path: str, resp_path: str) -> int:
+    from .gpu.runner import _execute_request
+    req = json.loads(Path(req_path).read_text())
+    if req["mode"] == "capture":
+        resp = _capture(req["job"], req["path"])
+    else:
+        times = []
+        for job in req["jobs"]:
+            ts, why = [], ""
+            for k in range(req["runs"] + 1):
+                r = _execute_request(job)
+                if r.status != "ok":
+                    why = f"{r.status}: {r.error}"[:300]
+                    break
+                if k:                       # run 0 warms up caches and the pipeline
+                    ts.append(r.gpu_time_s)
+            times.append(ts if not why else why)
+        resp = {"times": times}
+    Path(resp_path).write_text(json.dumps(resp))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_worker(sys.argv[1], sys.argv[2]))

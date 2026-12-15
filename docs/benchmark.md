@@ -1,0 +1,470 @@
+# Re-detection and false-positive benchmark
+
+Three measurements, each with the command that reproduces it:
+
+- **Re-detection** (`python -m airlean.bench`): how many bugs of [BUGS.md](../BUGS.md) the tool
+  detects on its own, by which stage and at which tier, and how many CONFIRMED/DEFINITE findings
+  it reports on clean twins (the controls). Every BUGS.md entry was found by AIRLean itself, so
+  this is a regression pass rate, not recall on bugs the tool has not seen.
+- **Planted defects** (`scripts/airsmith_run.py planted`): defects inserted into random kernels.
+- **Held-out historical bugs** (`python -m airlean.bench_hist`): bugs fixed upstream that
+  AIRLean did not choose; this is the recall measurement.
+
+Registry and runner: `airlean/bench.py`; unit tests: `tests/test_bench.py`; setting up the
+library versions: [reproduce.md](reproduce.md).
+
+- [Baselines and snapshots](#baselines-and-snapshots): [GPU gate and ledger](#gpu-gate-and-real-recording-ledger), [snapshot format](#snapshot-format)
+- [Method](#method): [cases](#cases), [fuzzer promotion rules](#fuzzer-promotion-rules), [controls](#controls), [bug classes](#bug-classes)
+- [Results](#results): [summary](#summary), [limits and threats to validity](#limits-and-threats-to-validity)
+- [Planted defects (random kernels)](#planted-defects-random-kernels)
+- [Held-out historical bugs](#held-out-historical-bugs)
+- [What the tool does not catch, and why](#what-the-tool-does-not-catch-and-why)
+
+```bash
+python -m airlean.bench --list                       # the case registry
+python -m airlean.bench --out results.jsonl          # every case, one at a time
+python -m airlean.bench --cases K1,N11,C-* --out r.jsonl
+python -m airlean.bench --summary results.jsonl      # the summary of a results file
+python -m airlean.bench --summary results.jsonl --markdown   # plus the per-case tables
+```
+
+Options: `--cases` (case ids, bug ids or globs), `--max-mem-gb` (default 8; a case that needs
+more is `skipped-memory`), `--timeout` (per case, default 1800 s), `--out` (JSONL, appended; the
+last line per case wins), `--workers` (cases in parallel, default 1; at most two analysis
+processes in total), `--max-load` (wait before a case while the 1-minute load average is above
+it; sets `AIRLEAN_MAX_LOAD`; default: no waiting). Every case runs in its own child process, so a
+crash or timeout stays with the case; fuzz cases run in the library's own venv
+(`out/venvs/...`). The bench runs only from a source checkout.
+
+Every result line carries an environment manifest: AIRLean commit (`+dirty` with uncommitted
+changes), Python, macOS build, GPU, the library versions of every venv, and the llama.cpp
+commit. `--summary` refuses to merge lines whose manifests differ and names the fields.
+
+Exit code: 1 when a control has a CONFIRMED/DEFINITE finding (a false positive), 2 when
+`--summary` refuses mixed manifests, 4 outside a source checkout, else 0 (also when bug cases are
+missed).
+
+## Baselines and snapshots
+
+### GPU gate and real-recording ledger
+
+Two committed baselines catch verdict changes between benchmark runs. Both run stage B without
+the time-adaptive extra threadgroups and with one analysis process, so their verdicts do not
+depend on machine speed. Outcomes of launches that reached a time limit are stored but not
+compared.
+
+- `scripts/gpu_gate.sh [CASE ...] [--update]`: every control and every bug case whose path runs
+  the analysis stages (`san`, `fixture`, `target`, `diffexec`), through the bench's own runners.
+  One snapshot per case in `tests/golden/gpu/` (format below): the bench status, then per launch
+  the findings, `inputs_exact` and the not-analysed reason. Not compared: the races stage A's GPU
+  repeats observe, and, in the two cases whose recorded program is itself nondeterministic
+  (`RACY` in `scripts/gpu_gate.py`), everything but the bench status and whether a
+  CONFIRMED/DEFINITE finding was found. It prints every difference from the committed files;
+  exit 1 on a difference, 4 when a case could not run. It runs `.venv/bin/python` (`PYTHON=`
+  overrides); in a git worktree, the main checkout's, importing the worktree's `airlean`.
+- `python scripts/ledger.py [NAME ...] [--update]`: four small inference runs (tiny Llama-style
+  models in MLX and PyTorch MPS, a small CNN in PyTorch, llama.cpp on stories15M q4_0), each
+  recorded into a temporary directory and analysed as `airlean check` does. Only the summary is
+  kept, in `tests/golden/ledger.json`: CONFIRMED/DEFINITE findings and counts per kind, the
+  analysed and exact-input shares of the launches, time-limited launches. It prints the diff
+  from the committed ledger; exit 1 on a difference, 4 when a run failed.
+
+### Snapshot format
+
+Format 1, frozen ([compat.md](compat.md#stability)); `airlean selftest` reads it. One JSON
+object per case, `tests/golden/<case>.json` or `tests/golden/gpu/<case>.json`:
+
+- `case`: the case name;
+- `launches`: a list of entries, each with `launch`, a name unique in the snapshot, and any of:
+  `kernel`; `status` (the bench status in the first entry, `case`; else the outcome of a
+  stage-D launch or a harness case); `inputs_exact` (bool); `not_analysed` (the reason, or
+  null); `time_limited` (bool); `findings` (a list of `{kind, tier, kernel, line}`, plus
+  `where` for hazard findings); `nondeterministic` (findings of stage A's repeats);
+  `definite_found` (bool, RACY cases); `tier`, `kind` and `known` (fuzz records and probes).
+
+The comparison (`diff` in `tests/golden_cases.py`) matches entries by `launch` and compares
+every key either side has, except `time_limited` and `nondeterministic`, and except the
+outcome keys of a launch that reached its time limit. A new key is a compatible change; the
+change that adds it rewrites the snapshots with `--update`. Version 1 has no `format` key; a
+change of what a key means would write `"format": 2`. `tests/test_contracts.py` checks every
+committed snapshot against format 1.
+
+## Method
+
+### Cases
+
+Every row of BUGS.md section A has at least one case; section B rows have one when a
+reproducible detection path exists. A case names one detection path of the tool:
+
+| path | what runs | what counts as a detection |
+|---|---|---|
+| `fuzz` | the API fuzzer's `evaluate` + `Triage` (3/3 reproduction, CPU cross-check, minimisation, fresh-process repro, known-bug labelling) on fixed case seeds and/or a short deterministic campaign of the op family; with `oracle: metamorphic` in the case params, the metamorphic oracle ([developer.md](developer.md#metamorphic-oracle)) instead | a CONFIRMED record attributed to the bug |
+| `san` | a short program recorded with the dispatch recorder, then the pipeline of `airlean analyze` (stage A GPU validation and nondeterminism, stage B, the AIR lint, the inter-dispatch checks) | a CONFIRMED/DEFINITE finding of the expected kind (and kernel) |
+| `fixture` | stage B on the committed regression fixtures (`tests/fixtures/regress`) | DEFINITE of the expected kind |
+| `target` | `airlean/targets/inductor.py` cases: functional check, or recorder + pipeline, or stage D on the generated kernels | sanitize/diffexec: CONFIRMED/DEFINITE of the expected kind; functional: see "Statuses" |
+| `ggml_audit` | one shared run of `python -m airlean.targets.ggml audit` over the ops of all ggml cases | a finding re-run alone with the same outcome, labelled with the audit's signature |
+| `large` | a test of `airlean/fuzz/large.py` (GPU up to 3x, CPU backend once) | fails 3/3 on the GPU, CPU passes |
+| `large_stride` | probes of `airlean/fuzz/large_stride.py`: a strided view of a 2-4.4 GiB buffer whose stride puts one offset just past 2^31 / 2^32, run in fresh processes ([developer.md](developer.md#large-stride-oracle-32-bit-index-overflow)) | a probe CONFIRMED (wrong past the limit, control stride exact, CPU or contiguous copy exact, fresh-process repeat) and labelled with the bug |
+| `diffexec` | stage D on a Metal probe | CONFIRMED `gpu-interp-mismatch` |
+| `none` | no detection path in the tool | the reason is recorded |
+
+**Attribution.** A finding counts for a bug only if it is attributed to it: by the tool's own
+label (fuzzer `KnownBug`, ggml audit signature) or by a stated fallback predicate on the
+regenerated case (`ATTRS` in `bench.py`). Every fuzz and audit case names a signature; the
+predicates only report a hit that the signature missed (`labelled known: no`). A CONFIRMED
+finding of another bug of the same op is "unattributed" and does not count.
+
+**Statuses.** `detected` = CONFIRMED/DEFINITE and attributed. `suspect` = only SUSPECT findings
+(for example races that do not reproduce in a fresh process, or GPU exceptions that are not
+library-internal; see "Fuzzer promotion rules"). `candidate` = a target harness's functional
+mismatch, which has no tier by design. `missed`, `skipped-memory`, `skipped-path-none`, `error`.
+Only `detected` counts towards the re-detection rate.
+
+On a control: `fp` = at least one CONFIRMED/DEFINITE finding (counted even when not everything
+was analysed). `clean` = no such finding and everything the case ran was analysed: every launch
+signature by stage B, every fuzz case evaluated, every large-stride probe tiered, every harness
+case compared, every stage-D launch compared. Otherwise `not-analysed`, which is not clean. A
+functional mismatch of a target harness on a control is `candidate`.
+
+**Input origin.** `auto`: the input was produced by the tool (a fuzz case seed of an earlier
+unaided campaign, a deterministic campaign, a target harness case list, the audit's case
+generator). `targeted`: a short program written for the bug's code path (the `san` snippets, the
+regress workloads that follow the upstream issue, the fixtures). "Unaided" counts only `auto`
+detections.
+
+**Fuzz seeds.** The fixed seeds are the case seeds recorded by the original unaided campaigns;
+case generation is deterministic, so a seed regenerates the same case. Replaying a seed measures
+whether today's triage still confirms and labels the bug, not how long a campaign needs to hit
+it. Where a historical seed now generates a different case, the registry names other generator
+seeds, and a test checks that they still give the intended case.
+Cases with `search` also run a campaign of N cases drawn the way `airlean fuzz` draws them, from
+a fixed campaign seed.
+
+### Fuzzer promotion rules
+
+Two triage routes (`airlean/fuzz/triage.py`, tests in `tests/test_fuzz_tiers.py`) can give
+CONFIRMED where otherwise only SUSPECT is possible.
+
+**GPU exceptions.** A GPU exception is CONFIRMED only when all of these hold:
+
+- the exception text is library-internal;
+- it is raised 3/3 with the same type and class;
+- the CPU backend runs the same inputs without raising;
+- the standalone repro raises it again in a fresh process while the CPU does not.
+
+Rules for the exception text (`classify_gpu_error`):
+
+- **Rejection, never promoted.**
+  - Exception types: `NotImplementedError`, `ValueError`, `TypeError`, `MemoryError`,
+    `IndexError`, `KeyError`.
+  - Text containing: "not supported on mps", "not implemented for", "not implemented",
+    "notimplemented", "not supported", "unsupported", "not yet supported", "nyi:", "nyi ",
+    "out of memory", "outofmemory", "insufficient memory", "bad_alloc", "failed to allocate",
+    "memory allocation", "cannot allocate".
+- **Internal.**
+  - Text containing: "unable to load kernel", "unable to load function", "failed to create
+    pipeline", "failed to create function state object", "mtlcompiler", "program_source",
+    "internal assert failed", "failed assertion" (MPS / MPSGraph assertion aborts).
+  - A worker that dies from SIGSEGV, SIGBUS or SIGABRT.
+  - The error text of a `KnownBug` that sets `internal_error`.
+- **Anything else** (other Python-level errors, SIGKILL, hangs): stays SUSPECT.
+
+The rejection rules are checked first and win. An exception that the CPU also raises is dropped.
+A worker that dies is CONFIRMED (`driver.crash_triage`) only if all three fresh GPU replays die
+from the same internal signal, no replay prints rejection text, and the CPU replay exits 0 with
+no error in its JSON.
+
+**float64 arbiter for special values.** The rule "the CPU backend must not show a candidate" can
+hide a GPU bug when the CPU is wrong on other elements. For ops whose reference is an independent
+float64 NumPy evaluation (`OpSpec.ref_float64`: the element-wise unary/binary families, `lerp`,
+`nextafter`), when the GPU or the CPU shows a special-value candidate, triage:
+
+1. judges up to 512 elements where the GPU and CPU outputs differ, one by one, against the
+   float64 reference;
+2. drops every element where the CPU is wrong;
+3. keeps the elements where only the GPU gives a wrong special value;
+4. triages a sub-case of 8 of the kept elements with the full pipeline: 3/3, CPU clean on the
+   sub-case, minimisation, fresh process.
+
+If the CPU is wrong wherever the GPU is, the record stays SUSPECT.
+
+### Controls
+
+Control cases (`C-*`) run the same paths where the bug is absent: the regress negative controls
+(`airlean/workloads/*_known.py`), the fixed kernels or fixed launch of the regression fixtures,
+fuzz seeds of fixed bugs on library versions where they are fixed (a pinned torch nightly, a
+pinned MLX main commit, MLX main with an upstream fix patch applied), Inductor sanitizer runs on
+the nightly, two short fuzz campaigns (torch nightly reduce family, MLX main reduce/softmax), the
+boundary rows case on a fixed MLX, and large-stride probes whose index math is 64-bit.
+Every CONFIRMED/DEFINITE finding on a control is a false positive. `--list` shows the exact
+versions.
+
+### Bug classes
+
+memory safety (out-of-bounds, 32-bit offset overflow, uninitialised / inactive-lane reads,
+launch truncation), race (including lost atomic updates), numeric/semantic (wrong values from
+a wrong algorithm, stride or dispatch decision), missing kernel/abort (exceptions, aborts,
+segfaults), compiler (Apple GPU back end).
+
+## Results
+
+The result lines of the last full run, each with its environment manifest, are committed as
+[bench/results.jsonl](bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
+cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
+2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp b13115. The summary below and the per-case tables
+are the output of
+
+```bash
+python -m airlean.bench --summary docs/bench/results.jsonl --markdown
+```
+
+A bug with several cases counts once, with its best status. Cases added to the registry after
+this run are not in it.
+
+This run predates Lean deciding every CONFIRMED and DEFINITE tier. The Lean re-check
+([validation.md](validation.md#lean-re-check-of-the-known-findings)) re-ran the CONFIRMED and
+DEFINITE findings of the known bugs with Lean deciding: none refuted, all confirmed except two
+kept SUSPECT by design ([findings.md](findings.md#suspect-by-design)); the controls stayed clean.
+
+### Summary
+
+**Re-detection, not recall.** All 40 bugs of this run were found by AIRLean itself: 6 in
+BUGS.md section A (unreported or still open upstream when AIRLean found them) and 34 in section B
+(already reported upstream before AIRLean found them unaided). 29 of 40 are re-detected (0.72,
+Wilson 95% interval 0.57-0.84); section A 6 of 6 (1.00, 0.61-1.00), section B 23 of 34 (0.68,
+0.51-0.81). 19 of the 29 come from input the tool generated itself; for 10 only a short program
+written for the bug's code path reaches it. This says the tool still finds what it found before;
+it says nothing about bugs of a kind it has never found.
+
+| class | bugs (A + B) | re-detected | rate | Wilson 95% | from tool-generated input |
+|---|---|---|---|---|---|
+| memory safety | 18 (1 + 17) | 14 | 0.78 | 0.55-0.91 | 6 |
+| race | 5 (1 + 4) | 4 | 0.80 | 0.38-0.96 | 2 |
+| numeric/semantic | 15 (4 + 11) | 11 | 0.73 | 0.48-0.89 | 11 |
+| missing kernel/abort | 2 (0 + 2) | 0 | 0.00 | 0.00-0.66 | 0 |
+| **all** | **40 (6 + 34)** | **29** | **0.72** | **0.57-0.84** | **19** |
+
+The intervals are wide because the classes are small: a class of 5 bugs cannot tell 0.5 from
+0.9.
+
+**Controls: 29 cases, 0 CONFIRMED/DEFINITE findings.** 27 are `clean` (everything they ran was
+analysed). With 0 false positives in 27 judged controls, the rule of three bounds the
+false-positive rate per control at 3/27 = 0.111 (95%). This is a bound per control case, not per
+launch or per real program; the controls are fixed twins of detected bugs, not a sample of
+ordinary code. Two controls are `not-analysed`: `C-regress-torch-cumsum` and
+`C-regress-torch-index_add_aligned` record only torch 2.9.1 MPS kernels (Apple code, interpreted
+only with `--apple-air`), so `airlean check` exits 3 on them (`tests/test_check_recall.py`). They
+show that such a run is not reported clean; they are not evidence of zero false positives and are
+left out of the bound. The held-out benchmark below gives a second false-positive measurement,
+on real upstream code.
+
+**The race checker has no true positive from an independent source.** The 5 race bugs were all
+found by AIRLean: 1 self-found (section A, N11), 4 already reported upstream (section B:
+mlx#4807, torch#207900, torch#208128, torch#203356), so upstream confirms they are real, but they
+entered the list because AIRLean found them. Stage B's `race` finding re-detects mlx#4807,
+torch#207900 and torch#208128 (DEFINITE; stage A also CONFIRMED mlx#4807 and torch#208128). N11
+is re-detected by the fuzzer and the AIR lint. torch#203356 stays SUSPECT. The held-out benchmark
+has 2 race cases (1 detected).
+
+**Stage A versus stage B.** Of the 13 bugs re-detected through the sanitizer paths (`san`,
+`fixture`, `target`), 6 have no stage-A finding in any of their cases: N11 (lint), K1,
+B-mlx4772, B-mlx4717, B-torch207900, B-torch207536. Metal's shader and API validation on the
+replayed launches does not see these; stage B, the lint or the launch checks do. Stage A's replay
+is not the same as running the program itself under `MTL_SHADER_VALIDATION=1`.
+
+Of the 11 bugs not re-detected:
+
+- 7 have no detection path (`path: none`): B-torch201745, B-tinygrad18701, B-torch187089,
+  B-torch175190 and the three candle bugs.
+- 2 are untiered functional candidates: B-inductor-argtie, B-inductor-misc.
+- 2 only reach SUSPECT: B-torch202600, B-torch203356. (B-mlx5079 is SUSPECT through the
+  fuzzer but re-detected by its `san` case.)
+
+No case errored and none was `missed`.
+
+### Limits and threats to validity
+
+- **Self-selection.** Every bug was found by AIRLean, and 16 of the 18 fuzz re-detections only
+  replay the case seeds of the campaign that first found the bug (the other 2 also run a short
+  campaign). `missed` is therefore close to 0 by construction. An unbiased rate needs bugs chosen
+  without the tool: see "Held-out historical bugs" (17 of 55, 0.31).
+- **Small classes.** 5 races, 2 aborts, no compiler bug: Wilson intervals 0.58 to 0.66 wide.
+- **One run, one machine.** Each case ran once, on one M4 Pro. Nondeterministic bugs
+  (torch#203356, torch#202600, mlx#5079 through the fuzzer) can flip between runs. Bit-exactness
+  and lock-step results are M4-specific; other chips are untested ([compat.md](compat.md)).
+- **Controls.** 27 judged controls bound the per-control false-positive rate only at 11.1%, and
+  they are fixed twins of detected bugs; 2 more analysed nothing.
+- **Targeted inputs.** 10 of the 29 re-detections need a short hand-written program aimed at the
+  bug; in a real program the same launch is one of thousands and may be sampled or capped.
+- **Coverage gaps.** 7 bugs have no detection path; they are counted in the denominator, not
+  dropped.
+- **Version drift.** The torch nightly and MLX main controls are pinned builds; a later nightly
+  or main commit is a different control.
+
+## Planted defects (random kernels)
+
+Detection and false positives per stage on defects the tool has not seen. `airsmith.plant`
+(`tests/airsmith.py`) inserts one defect into a random UB-free kernel, just before its output
+stores, and keeps the same kernel with the defect fixed as its twin. Each cell: mutants whose
+defect the stage reports as CONFIRMED / DEFINITE of the planted kind (at a planted source line
+for B and C; A and D give no line) / mutants with any other CONFIRMED / DEFINITE finding / twins
+with any CONFIRMED / DEFINITE finding.
+
+```bash
+python scripts/airsmith_run.py planted --seeds 64      # odd seeds use generate(ext=True)
+```
+
+One run, seeds 0 to 63, M4 Pro, macOS 27.2 (no results file is committed; the command above
+re-runs it, about 4 minutes per 16 seeds):
+
+| defect (bug / twin) | mutants | stage A | stage B | stage C | stage D |
+|---|---|---|---|---|---|
+| oob-read: `iu[gid + 1u]` / clamped index | 64 | 64 / 0 / 0 | 64 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 |
+| oob-write: every `ou` store one element on / as generated | 64 | 64 / 0 / 0 | 64 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 |
+| race: threadgroup exchange between simdgroups without its barrier / with it | 47 | 6 / 0 / 0 | 47 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| uninit-read: threadgroup slot 0 never written / written | 64 | 0 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| barrier-divergence: barrier under `lid < tg/2` / unconditional | 64 | 0 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| int-overflow: `int * 3` (nsw) into an index / in uint | 64 | 0 / 0 / 0 | 64 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 |
+| div-by-zero: `/ (lid & 7u)` / `/ ((lid & 7u) \| 1u)` | 64 | 0 / 0 / 0 | 64 / 0 / 0 | 64 / 0 / 0 | 0 / 0 / 0 |
+
+- No stage reported anything on the 431 twins, and no stage reported a finding of another kind
+  or at another line on the 431 mutants.
+- Stage A sees what the GPU shows: the validation layer catches every out-of-bounds access, and
+  repeats caught 6 of the 47 races as nondeterministic output. Stage C decides out-of-bounds
+  accesses, overflow and division by zero only, by design. Stage D compares values: a defect
+  whose GPU value the interpreter does not claim (unknown bytes, UB) is never a mismatch, so 0
+  is the expected count.
+- Races are planted only with 64 or more threads per threadgroup: inside one simdgroup the same
+  exchange is SUSPECT by design ([apple-gpu.md](apple-gpu.md) 1.2). A narrowed index is not
+  planted: it stays in bounds and is no UB, so only a value oracle could see it.
+- Limits: one defect shape per kind at one position, on generated code; the mutants test the
+  detectors, not the reach of sampling and caps on real workloads.
+  `tests/test_airsmith.py` runs every kind through stage B on two programs in the fast suite.
+
+## Held-out historical bugs
+
+Recall on bugs AIRLean did **not** choose: GPU-correctness bugs fixed upstream in llama.cpp's
+Metal backend, MLX and PyTorch MPS, run where the bug is present (the parent commit or wheel)
+and where it is fixed (Defects4J style).
+
+```bash
+python -m airlean.bench_hist --list                         # the frozen cases
+python -m airlean.bench_hist --oracle-only --cases 'H-ggml*' # the triggers alone, no AIRLean
+python -m airlean.bench_hist --out r.jsonl                  # oracle + airlean check, both sides
+python -m airlean.bench_hist --summary r.jsonl [--markdown] # recall, false positives, tables
+python -m airlean.bench_hist --clean                        # delete the builds and venvs
+```
+
+### Method
+
+- **Cases.** [bench/hist-cases.tsv](bench/hist-cases.tsv), frozen before any `airlean check`
+  run: fix PRs sampled by a GitHub search before AIRLean ran on any of them (every llama.cpp/ggml
+  and MLX row of the sample, and 27 PyTorch rows). Each row names the commit or wheel with the
+  bug (`parent`), the one with the fix (`fix`), a bug class, a CWE, the trigger and the kernels
+  the fix touches. Rows are not edited after their first AIRLean run.
+- **Exclusions**, decided from the PR text alone: bugs in BUGS.md (found by AIRLean, so not
+  held out), host C++ thread or lifetime bugs, bugs on other GPU families (M5 NAX, the Metal
+  tensor path, M1/M2 limits), and changes that are not wrong GPU results or accesses.
+  **not-run**: no trigger small enough, no wheel on one side, or more memory than the run allows.
+- **Triggers** come from the PR: its own regression test (`tbo:fix`, test-backend-ops built from
+  the fix's test file against the parent's ggml), the upstream test it cites (`tbo:self`), or its
+  report (a spec of the ggml audit harness, `test-llama-archs`, or a Python program under
+  [bench/hist/](bench/hist/) that exits 1 when the result is wrong). Each was first run on its
+  own (the *oracle*): it fails at the parent and passes at the fix, except where the bug is
+  silent without Metal validation (stated per case).
+- **Builds.** llama.cpp: one blobless clone, each side built with CMake/Ninja, the binary's
+  library closure cached under `out/build/hist/bin/<commit>` (LRU, 10 GB). MLX/PyTorch: one `uv`
+  venv at a time under `out/venvs/hist/`. `--clean` deletes both.
+- **Judgement.** `airlean check` with default settings on the trigger at both sides. *detected*:
+  a CONFIRMED or DEFINITE finding at the parent on one of the case's kernels whose (kind, kernel)
+  does not appear at the fix. *missed*: the run was analysed and no such finding. A failing
+  trigger makes check exit 3 ("the program exited with status 1"); when that is the only reason
+  and launches were recorded, check analysed every recorded launch and the run counts.
+  *not-analysed*: check could not finish (time limit, a cut recording, a tool error, only Apple
+  kernels, no launch). Recall = detected / (detected + missed + not-analysed), with a Wilson 95%
+  interval.
+- **False positives.** Every CONFIRMED/DEFINITE finding at the fix side was checked by hand
+  ([bench/hist-notes.tsv](bench/hist-notes.tsv), column `fix`): `true` when it is real and not
+  the case's bug, else it is a false positive. The fix sides on which check finished are the
+  controls of the false-positive rate.
+- **Time to detect** is the wall time of `airlean check` at the parent (recording, both stages,
+  hazard checks), on a shared machine.
+
+### Results
+
+One run of all 55 run cases (M4 Pro, macOS 27.2, Python 3.12.7). The result lines, each with
+its manifest, are [bench/hist-results.jsonl](bench/hist-results.jsonl);
+the numbers below and the per-case table (with the reason for every miss, exclusion and not-run
+row) are the output of
+
+```bash
+python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl --markdown
+```
+
+Like the re-detection run, this run predates Lean deciding every tier; see the Lean re-check
+note under "Results" above.
+
+**Recall on held-out bugs: 17 of 55 (0.31, Wilson 95% 0.20-0.44)**; 29 missed, 9 not analysed.
+Compare the 0.72 of the re-detection benchmark: most upstream bugs are wrong values, which
+AIRLean does not claim to find unless they also make an invalid access or a race.
+
+| bugs | detected | run | Wilson 95% |
+|---|---|---|---|
+| invalid access or race (OOB 5/8, INTOVF 2/2, DTYPE 1/1, MISALIGN 1/1, RACE 1/2) | 10 | 14 | 0.45-0.88 |
+| other classes (LAYOUT 4/14, LOGIC 3/9, MISSING 0/5, NAN 0/3, HOSTSYNC 0/2, LAUNCH 0/2, APIMISUSE, CACHEKEY, COMPILER, INACTIVE, NONDET, PREC 0/1 each) | 7 | 41 | 0.09-0.31 |
+| **all** | **17** | **55** | **0.20-0.44** |
+
+The 7 detections in the other classes are bugs whose wrong index, stride or shape also makes an
+invalid access or a race (negative strides, a grouped convolution routed to the ungrouped
+kernel, a mask read past its end, two threads writing one element).
+
+**False positives: 1 of 52 controls (0.02, Wilson 95% 0.00-0.10).** Of the 55 fix sides, 52 were
+analysed: 43 without a CONFIRMED/DEFINITE finding, 8 with real findings that are not the case's
+bug (each checked by hand; the MLX and PyTorch ones confirmed by Metal shader validation), and 1
+false positive:
+
+- **H-mlx4650.** MLX 0.32.4, `mx.zeros(4).at[idx[::-1]].add(upd)`: stage B reported a DEFINITE
+  out-of-bounds write in the JIT scatter kernel. The index is a reversed view: its binding starts
+  12 bytes into the buffer and the kernel reads the bytes before that, which the recording did
+  not keep, so stage B made them up. On the GPU the write is in bounds and Metal validation sees
+  nothing. Fixed since: the bytes before a binding offset are taken from the recording, and
+  generated bytes there are not exact, so an index read from them cannot give DEFINITE
+  (`tests/test_sem_extent.py`).
+
+**Time to detect** (check at the parent, detected cases): median 13 s, max 1,400 s.
+
+**Why the misses were missed:** 18 of 29 are value bugs (wrong index, stride, NaN, precision,
+tie order) with no invalid access or race; 3 are host-side errors with no wrong GPU access (a
+JIT failure, a missing kernel, backward logic); 2 are host-side synchronisation bugs that leave
+only SUSPECT dispatch races; one is a miscompilation that only `--diffexec` finds; one exceeds
+the 32 KiB threadgroup memory limit, reported only as SUSPECT `launch-limit`; one is an API
+misuse seen only by Metal's API validation layer; two have a separate real finding of the same
+kind and kernel at both sides, so the rule cannot tell them apart from the bug; one trigger
+never fails. Of the 9 not analysed, 5 fail on the host before or while launching, 2 run only
+Apple MPS kernels, one did not finish in time and one hit a tool error.
+
+Not covered yet: 34 not-run rows (reasons in the per-case table), the PyTorch rows not examined,
+candle and tinygrad, repeat runs of the nondeterministic cases, and a second machine.
+
+## What the tool does not catch, and why
+
+From the re-detection run above:
+
+- **Intended rejections stay SUSPECT.** B-torch187089 is not reached (the fuzzer's
+  `grad_ctc_loss` is float32 only). If it were, its error ("not implemented for 'Half'") is on
+  the rejection list and would stay SUSPECT: a missing dtype dispatch looks like a documented
+  limitation, and the exception classifier cannot tell the two apart.
+- **Nondeterministic wrong values stay SUSPECT.** B-torch202600, B-torch203356 and B-mlx5079
+  (through the fuzzer) stay SUSPECT. These are races or uninitialised reads, so the 3/3 and
+  fresh-process rules reject them. Replaying the minimised repro under the dispatch recorder and
+  the analysis stages can confirm the underlying memory bug or race: `B-mlx5079/san` does this
+  for B-mlx5079 (CONFIRMED at stages A and B).
+- **Inductor functional mismatches have no tier** (B-inductor-argtie, B-inductor-misc):
+  functional mismatches are candidates by design. Running stage D on the generated kernels of a
+  mismatch can give CONFIRMED where the wrong value comes from the kernel and not from the
+  Inductor graph. B-inductor-misc is a deterministic Metal compile error with no CPU counterpart;
+  the fuzzer's triage would classify it as internal, but the Inductor harness
+  (`airlean/targets/inductor.py`) does not use the fuzz triage.
+- **No detection path (7 bugs):** B-torch201745, B-tinygrad18701, B-torch187089,
+  B-torch175190 and the three candle bugs. They were found by hand-written sweeps or by a Rust
+  harness (candle has no target).

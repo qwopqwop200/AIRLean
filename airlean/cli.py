@@ -1,0 +1,1940 @@
+"""airlean: find bugs in the GPU compute kernels of a program (docs/usage.md).
+
+Commands:
+  check    -- PYTHON SCRIPT.py ...                 record a program and analyse it
+  analyze  REC.jsonl                               analyse a recording (also: analyse)
+  record   OUT.jsonl -- PYTHON SCRIPT.py ...       record a program's compute launches
+  kernel   FILE.metal --kernel NAME --grid ...     check one kernel with given buffers, no program
+  export   REC.jsonl --seq N [--out DIR]           a standalone, redacted repro bundle of one launch
+  setup                                            build the recorder, check the toolchain
+  doctor   [--probes]                              can AIRLean run here, and be trusted here?
+  demo                                             check a bundled buggy kernel and explain the output
+  selftest [--full] [--share]                      AIRLean's verdicts here against the committed ones
+  clean    [--recordings] [--cache] [--results]    list disposable data in out/; --yes deletes it
+           [--older-than DAYS] [--yes]
+  rec      info|validate REC.jsonl                 describe or check a recording
+  verify   CERT.json ...                           re-check witness certificates (analyze --witness)
+  report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit or
+                                                   GitHub annotations
+  nan-origin REC.jsonl | -- PYTHON SCRIPT.py ...   the first launch that made NaN/Inf [--instr]
+  explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
+  env      [--out REC.jsonl]                       shell lines that record what the shell runs next
+  perf     REC.jsonl [--no-gpu]                    performance facts (GPU time per launch), not findings
+  prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/prove.md)
+
+Always name the interpreter: `airlean check -- .venv/bin/python my_script.py`, not
+`airlean check my_script.py`. `-c CODE` instead of `-- ...` runs a line of Python.
+
+Developer commands (AIRLean's own testing and bug hunting):
+  suite           record / analyse a library's own test files
+  regress         known-bug regression
+  fuzz            API fuzzer (GPU against a reference)
+  fuzzsan         fuzzer edge cases under the analysis stages
+  upstream-check  does MLX HEAD still behave the same?
+  repro           user-level repros of found bugs (known|candidates)
+  versions        a triage repro under several venvs: reproduced, not, cannot run
+  facts           a facts sheet (no prose) for a group of BUGS.md rows
+  hunt            new library releases: fetch builds, verify fixes, bisect, diff, report
+
+`airlean COMMAND --help` shows a command's options.
+
+Exit status (docs/exit-codes.md):
+  0  no CONFIRMED or DEFINITE finding (not a proof that there is no bug: read the coverage block)
+  1  a CONFIRMED or DEFINITE finding (--fail-on TIERS chooses the tiers that give 1)
+  2  usage error; nothing ran
+  3  the run cannot be trusted as a whole, e.g. the program failed or recorded nothing
+  4  AIRLean could not do its job, e.g. a tool is missing
+A finding still gives 1 when 3 or 4 also apply: a GPU bug can be what crashed the program.
+
+Results (findings, reports) and recordings go to out/ in the AIRLean checkout
+(~/.cache/airlean for an installed package; $AIRLEAN_OUT); `airlean clean` lists what can be
+deleted. See docs/usage.md#output-directory.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import functools
+import json
+import os
+import platform
+import re
+import shlex
+import shutil
+import subprocess
+import sys
+import time
+import traceback
+from pathlib import Path
+
+from . import config, doctor, output, paths
+from .covcheck import below_claim
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
+from .findings import DOCS, advice, group_findings, known_line, root_cause
+from .output import finding_fingerprint
+from .errors import (FAIL_ON, FINDINGS, OK, TOOL, UNTRUSTED, USAGE, Interrupted, RunStatus, ToolError, UsageError,
+                     exit_code)
+from .pipeline import APPLE_AIR_ENV, APPLE_CODE, library_version
+from .recording import gaps as recording_gaps
+from .recording import python_site
+
+
+def version() -> str:
+    """airlean.__version__, looked up on first use: the lookup is a third of the start-up time."""
+    from . import __version__
+    return __version__
+
+
+class _Version(argparse.Action):
+    """--version, with the version looked up only when it is asked for."""
+
+    def __init__(self, option_strings, dest, **kw):
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS,
+                         help="show the version and exit")
+
+    def __call__(self, parser, *_):
+        print(f"airlean {version()}")
+        parser.exit()
+
+
+def tidy(text: str) -> str:
+    """`text` with its paths fit for a report that is shared: relative under the current
+    folder, starting with `~` under the home folder."""
+    cwd, home = os.getcwd(), os.path.expanduser("~")
+    if cwd != "/":
+        text = re.sub(rf"(?<![\w./~-]){re.escape(cwd)}/", "", text)
+    if home != "/":
+        text = re.sub(rf"(?<![\w./~-]){re.escape(home)}(?![\w.-])", "~", text)
+    return text
+
+
+def _tidy_all(x):
+    """tidy() every string in a JSON value."""
+    if isinstance(x, str):
+        return tidy(x)
+    if isinstance(x, list):
+        return [_tidy_all(v) for v in x]
+    if isinstance(x, dict):
+        return {k: _tidy_all(v) for k, v in x.items()}
+    return x
+
+
+CLIP_LINES, CLIP_CHARS = 6, 600     # of a not-analysed reason (compiler stderr can be long)
+
+
+def clip(text: str) -> str:
+    """The start of `text`: at most CLIP_LINES lines and CLIP_CHARS characters."""
+    text = text.rstrip()
+    out = "\n".join(text.splitlines()[:CLIP_LINES])[:CLIP_CHARS]
+    return out if out == text else out + f" [... {len(text) - len(out)} more characters]"
+
+
+_MARKDOWN = re.compile(r"([\\`*_\[\]<>|~])")
+
+
+def md(text: str) -> str:
+    """`text` as one line of Markdown that shows as written (kernel names have underscores)."""
+    return _MARKDOWN.sub(r"\\\1", " ".join(text.split()))
+
+
+_LOCAL_STATIC = re.compile(r"@?_ZZ\w+")
+
+
+def _local_name(m) -> str:
+    """'NAME' of a mangled function-local static `_ZZ<function>E<length><NAME>` (threadgroup
+    arrays: 190 characters in MLX's FFT); the text as it is when it does not parse."""
+    s = m.group()
+    for e in re.finditer(r"E(\d+)", s):
+        rest = s[e.end():]
+        if len(rest) == int(e.group(1)) and rest.isidentifier():
+            return f"'{rest}'"
+    return s
+
+
+def demangle(text: str) -> str:
+    """`text` with threadgroup variable names demangled."""
+    return _LOCAL_STATIC.sub(_local_name, text)
+
+
+def _thread(t, beside=None) -> str:
+    """'thread (x, y, z) of threadgroup (x, y, z)' of a witness thread (threadgroup, thread);
+    without the threadgroup when it is that of thread `beside`."""
+    try:
+        tg, tid = (tuple(x) for x in t)
+        near = beside is not None and tuple(beside[0]) == tg
+    except (TypeError, ValueError, IndexError):
+        return f"thread {t}"
+    return f"thread {tid}" + ("" if near else f" of threadgroup {tg}")
+
+
+def format_finding(f) -> str:
+    loc = ", ".join(x for x in (f.src, f"AIR line {f.line}" if f.line else "") if x)
+    loc = f" ({loc})" if loc else ""
+    who = f" {_thread(f.thread)}" if f.thread else ""
+    if f.thread and f.other_thread:
+        who += f" and {_thread(f.other_thread, f.thread)}"
+    owner = (f.details or {}).get("owner")
+    owner = f" [{owner}]" if owner else ""
+    return tidy(demangle(f"[{f.tier.upper()}] {f.kind} in {f.kernel}{owner}{loc}{who}: {f.message}"))
+
+
+LISTED = 8      # places of a group's findings named in its entry
+
+
+def _places(g) -> str:
+    """Where the findings of group g are: the launch pairs (seq) of inter-dispatch findings,
+    the AIR lines when one launch showed them all, else each one's place; at most LISTED."""
+    dets = [x.details or {} for x in g]
+    if all(d.get("seq_a") is not None for d in dets):
+        head, items = "seq ", [f"{a}->{b}" for a, b in sorted((d["seq_a"], d["seq_b"]) for d in dets)]
+    elif all(x.line and not x.src for x in g) and len({x.witness for x in g}) == 1:
+        head, items = "AIR lines ", [str(n) for n in sorted({x.line for x in g})]
+    else:
+        head, items = "", [(x.src or (f"AIR line {x.line}" if x.line else x.kernel))
+                           + (f" (seq {x.witness[2]})" if x.witness else "") for x in g]
+    more = f", and {len(items) - LISTED} more" if len(items) > LISTED else ""
+    return head + ", ".join(items[:LISTED]) + more
+
+
+def _why(f) -> str:
+    det = f.details or {}
+    return {"buffer": f"on buffer {det.get('buffer')}",
+            "partner": f"against the access at AIR line {det.get('other_line')}",
+            "threads": "with the same witness threads"}.get(root_cause(f)[2], "at the same place")
+
+
+def format_group(g) -> list:
+    """The report entry of a group of findings with one root cause (findings.group_findings):
+    the first finding, where the others are, and one line of what to do."""
+    f = g[0]
+    out = [format_finding(f)]
+    if len(g) > 1:
+        out.append(tidy(f"  {len(g)} findings {_why(f)}: {_places(g)}"))
+    if known_line(f):
+        out.append(tidy(f"  {known_line(f)}"))
+    if site := python_site((f.details or {}).get("python")):
+        out.append(tidy(f"  python: {site}"))
+    if advice(f):
+        out.append(tidy(f"  what to do: {advice(f)}"))
+    return out
+
+
+def _launches(xs) -> str:
+    """'n (kernel k of n, ...)' for launches analysed on part of their threadgroups."""
+    ex = ", ".join(f"{k[:40]} {run} of {total}" for k, _pid, _seq, run, total in xs[:3])
+    return f"{len(xs)} ({ex}{', ...' if len(xs) > 3 else ''})"
+
+
+def coverage_lines(c) -> list:
+    """The coverage block in text form: one line per category that is not empty;
+    without launches only what the recording and recorder notes say."""
+    if not c.launches:
+        return ["coverage: no launches recorded", *(f"  recording: {x}" for x in c.recording),
+                *(f"  recorder: {x}" for x in c.recorder)]
+    out = [f"coverage: {c.launches} launches recorded",
+           f"  every threadgroup analysed with exact inputs: {c.full}"]
+    if c.sampled:
+        out.append(f"  part of the threadgroups: {_launches(c.sampled)}")
+    if c.time_limited:
+        out.append(f"  cut by the time or step limit: {_launches(c.time_limited)}")
+    if c.generated:
+        out.append(f"  every threadgroup, generated inputs: {c.generated}")
+    if c.represented:
+        out.append(f"  same kernel, shape and arguments as an analysed launch, its data not checked: "
+                   f"{c.represented}")
+    if c.from_cache:
+        out.append(f"  results served by the result cache (--no-cache analyses again): {c.from_cache}")
+    if c.apple_replayed:
+        out.append(f"  Apple code, GPU replay only (validation, sentinel guards): {c.apple_replayed}")
+    if c.not_analysed:
+        why = ", ".join(f"{k} {n}" for k, n in sorted(c.apple_not_replayed.items()))
+        out.append("  not analysed: " + ", ".join(
+            f"{k} {n}" + (f" (not replayed: {why})" if k == APPLE_CODE and why else "")
+            for k, n in sorted(c.not_analysed.items())))
+    if c.replay_failed:
+        out.append("  GPU replay failed: " + ", ".join(f"{k} {n}" for k, n in sorted(c.replay_failed.items())))
+    if c.inter_dispatch:
+        out.append(f"  inter-dispatch: {c.inter_dispatch}")
+    if c.gpu_validation:
+        out.append(f"  GPU validation: {c.gpu_validation}")
+    out += [f"  recording: {x}" for x in c.recording]
+    out += [f"  recorder: {x}" for x in c.recorder]
+    return out
+
+
+def summary_line(res, suspect_shown: bool = False) -> str:
+    """The summary of a run without CONFIRMED/DEFINITE findings. Never "clean": N counts only
+    launches whose every threadgroup was analysed. suspect_shown: the SUSPECT
+    findings were printed (--all, or SUSPECT in --fail-on)."""
+    c, sus = res.coverage, res.by_tier(SUSPECT)
+    if sus:
+        n_groups = len(group_findings(sus))
+        groups = f" in {n_groups} groups" if n_groups < len(sus) else ""
+        return (f"no CONFIRMED/DEFINITE findings in {c.full} of {c.launches} launches "
+                f"({len(sus)} SUSPECT{groups}{'' if suspect_shown else ', shown with --all'})")
+    return f"no findings in {c.full} of {c.launches} launches"
+
+
+def suppressed(f) -> str | None:
+    """Why finding f does not count for the exit status (suppression file, --new-since), or None."""
+    return (f.details or {}).get("suppressed")
+
+
+def write_report(path: Path, a, title: str, env: dict | None = None) -> None:
+    """The Markdown report: paths tidied, text escaped, long reasons clipped. env:
+    environment(), shown under the title."""
+    head = environment_lines(env) if env else [f"AIRLean {version()}"]
+    lines = [f"# AIRLean report: {md(tidy(title))}", "", *(f"{md(tidy(x))}  " for x in head), "",
+             f"What the tiers mean and what to do with a finding: {md(tidy(DOCS))}", ""]
+    if notes := a.status.notes():       # e.g. an interrupted run: its findings are partial
+        lines += [*(f"**{md(tidy(n))}**  " for n in notes), ""]
+    lines += ["## coverage", "", "```", *(tidy(x) for x in coverage_lines(a.coverage)), "```", ""]
+    for tier in (CONFIRMED, DEFINITE, SUSPECT):
+        fs = a.by_tier(tier)
+        gs = [*group_findings(f for f in fs if not suppressed(f)), *group_findings(filter(suppressed, fs))]
+        lines += [f"## {tier} ({len(fs)}{f' in {len(gs)} groups' if len(gs) < len(fs) else ''})", ""]
+        for g in gs:
+            f, (head, *rest) = g[0], format_group(g)
+            lines.append(f"- {md(head)}")
+            if f.address:
+                lines.append(f"  - address: {md(tidy(demangle(f.address)))}")
+            if origin := " ".join(w for w in (f.dispatch_origin or "").split()
+                                  if not w.startswith("rec:pid=")):   # the recorder's notes
+                lines.append(f"  - origin: {md(tidy(origin))}")
+            lines += [f"  - {md(x)}" for x in rest]
+            if suppressed(f):
+                lines.append(f"  - suppressed, not counted in the exit status: {md(tidy(suppressed(f)))}")
+        lines.append("")
+    if a.not_analysed:
+        lines += [f"## not analysed ({len(a.not_analysed)})", ""]
+        for k, why in sorted(set(a.not_analysed)):
+            lines.append(f"- {md(k)}: {md(tidy(clip(why)))}")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n")
+
+
+def gpu_model() -> str | None:
+    """The GPU model ("Apple M4 Pro") from the I/O registry, None when it cannot be read."""
+    m = re.search(r'"model" = "([^"]+)"', _out(["ioreg", "-rc", "AGXAccelerator", "-d1"]))
+    return m.group(1) if m else None
+
+
+def _out(argv) -> str:
+    """Stripped stdout of a short command; "" when it cannot run."""
+    try:
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def airlean_commit() -> str | None:
+    """The checkout's commit ("+dirty" with uncommitted changes to tracked files); None for an
+    installed package."""
+    from .paths import REPO
+    if not (REPO / ".git").exists():
+        return None
+    commit = _out(["git", "-C", str(REPO), "rev-parse", "--short=12", "HEAD"])
+    if commit and _out(["git", "-C", str(REPO), "status", "--porcelain", "--untracked-files=no"]):
+        commit += "+dirty"
+    return commit or None
+
+
+def xcode_version() -> str | None:
+    """The selected Xcode's version, from its version.plist; None for the command line tools."""
+    import plistlib
+    dev = _out(["xcode-select", "-p"])
+    if not dev:
+        return None
+    try:
+        with open(Path(dev).parent / "version.plist", "rb") as fh:
+            return plistlib.load(fh).get("CFBundleShortVersionString")
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+@functools.cache
+def host_environment() -> dict:
+    """Where AIRLean runs, probed once per process (a few short commands, never per launch)."""
+    from .air.compile import toolchain_version
+    try:
+        metal = toolchain_version()
+    except Exception:  # noqa: BLE001 - no toolchain: the report says so with null
+        metal = None
+    return {"python": platform.python_version(), "macos": platform.mac_ver()[0] or None,
+            "macos_build": _out(["sysctl", "-n", "kern.osversion"]) or None,
+            "machine": platform.machine(), "gpu": gpu_model(), "metal_compiler": metal,
+            "xcode": xcode_version(), "airlean_commit": airlean_commit()}
+
+
+ENV_KEYS = ("executable", "python", "macos", "macos_build", "gpu", "gpu_family", "metal")
+
+
+def recorded_environment(rec) -> list:
+    """The distinct environments of the recording's process images, from their meta start
+    lines (`env`, docs/recording-format.md): executable, Python, macOS, GPU and family, Metal."""
+    from .recording import iter_meta
+    out = []
+    for m in iter_meta(rec, []) if rec else ():
+        e = m.get("env") if m.get("phase") == "start" else None
+        if isinstance(e, dict):
+            e = {k: e.get(k) for k in ENV_KEYS}
+            if e not in out:
+                out.append(e)
+    return out
+
+
+def ran_in(rec) -> list:
+    """'program ran in EXECUTABLE (Python X)' for each distinct recorded environment."""
+    return [f"program ran in {e['executable']}" + (f" (Python {e['python']})" if e["python"] else "")
+            for e in recorded_environment(rec)]
+
+
+def environment(ds, rec=None) -> dict:
+    """Where the analysis ran (host_environment), the Python packages whose metallibs the
+    recorded launches ran, and where the recorded program ran (recorded_environment)."""
+    libs = {library_version(p) for p in {d.library_path for d in ds if d.library_path}}
+    return {**host_environment(), "libraries": sorted(libs - {None}),
+            "recorded": recorded_environment(rec)}
+
+
+def environment_lines(env: dict) -> list:
+    """The environment in text form, for the report."""
+    out = [f"AIRLean {version()}" + (f" ({env['airlean_commit']})" if env.get("airlean_commit") else ""),
+           f"analysed with Python {env['python']} on macOS {env['macos']} ({env['macos_build']}), "
+           f"{env['gpu']}; Metal compiler: {env['metal_compiler']}; Xcode {env['xcode']}"]
+    out += [f"libraries: {', '.join(env['libraries'])}"] if env["libraries"] else []
+    out += [f"recorded: {e['executable']} (Python {e['python']}) on macOS {e['macos']} ({e['macos_build']}), "
+            f"{e['gpu']} ({e['gpu_family']}), Metal {e['metal']}" for e in env["recorded"]]
+    return out
+
+
+def findings_document(res, env: dict, code: int, run: dict | None = None) -> dict:
+    """The `--json` document, schema version 1 (docs/schema/findings-v1.json), its paths
+    tidied and not-analysed reasons clipped like the report's. env: environment(). Findings of
+    one root cause share a `group` number (findings.group_findings). run: `command` and `repo`
+    of a `check` run (what a git ref of --new-since / --changed-since finds it by)."""
+    group = {id(f): i for i, g in enumerate(group_findings(res.findings), 1) for f in g}
+    return _tidy_all({"schema": "airlean-findings", "schema_version": 1, "airlean_version": version(),
+            **(run or {}),
+            "kernels": [{"kernel": k, "code": c} for k, c in res.kernels],
+            "skipped": [{"kernel": k, "code": c, "launches": n} for (k, c), n in sorted(res.skipped.items(), key=str)],
+            "environment": env, "cwd": os.getcwd(), "exit_code": code, "docs": DOCS,
+            "notes": res.status.notes(),
+            "stats": dict(sorted(res.stats.items())), "coverage": res.coverage.to_dict(),
+            "findings": [dict(f.to_dict(), group=group[id(f)],
+                              fingerprint=finding_fingerprint(f)) for f in res.findings],
+            "not_analysed": [{"kernel": k, "reason": clip(why)} for k, why in sorted(set(res.not_analysed))]})
+
+
+def _record(cmd, out, a, snapshot=True):
+    """Record `cmd`, its output streamed to the terminal unless -q: (dispatches, ProgramStatus)."""
+    from .record.recorder import record
+    check_program(cmd, "check" if a.sub == "check" else f"record {a.out}")
+    # with an output on stdout (--json -) the program's stdout goes to stderr (descriptor 2),
+    # like AIRLean's own lines
+    tee = ((subprocess.DEVNULL,) * 2 if a.quiet else (2, None) if getattr(a, "json_to", None)
+           else True)
+    ds = record(cmd, out, snapshot=snapshot, check=False, tee=tee, timeout=a.timeout,
+                partial=True, dedupe_n=getattr(a, "dedupe_n", None),
+                env={"MTLREC_TORCH_MODE": "0"} if a.no_torch_mode else None)
+    return ds, record.last_status
+
+
+PROGRESS_EVERY = 10.0       # seconds between progress lines when stderr is not a terminal
+
+
+class Progress:
+    """Progress of the interpreter stage on stderr (analyze_dispatches' callback): one line
+    rewritten in place on a terminal, else a line every PROGRESS_EVERY seconds. No time left:
+    the clock starts before stage A and pool start-up, and launches take from milliseconds to
+    the time limit, so an estimate was off tenfold in a newcomer's first run."""
+
+    def __init__(self):
+        self.tty = sys.stderr.isatty()
+        self.t0 = time.monotonic()
+        self.last = None
+
+    def __call__(self, i, n, _report=None) -> None:
+        now, done = time.monotonic(), i + 1
+        if self.last is not None and done < n and now - self.last < (0.5 if self.tty else PROGRESS_EVERY):
+            return
+        self.last = now
+        took = now - self.t0
+        line = (f"interpreter: {n} distinct launches in {took:.0f} s" if done >= n else
+                f"interpreter: {done} of {n} distinct launches, {took:.0f} s so far")
+        end = "\n" if done >= n or not self.tty else ""
+        print(f"\r{line}\x1b[K" if self.tty else line, end=end, file=sys.stderr, flush=True)
+
+
+TAIL_LINES = 10     # lines of a failed program's stderr repeated after its status
+
+
+def program_status(st, a) -> list:
+    """Print how the recorded program ended (and the end of its stderr if it failed); return
+    why that makes the run untrustworthy."""
+    limit = f" (--timeout {a.timeout:g} s)" if st.timed_out else ""
+    print(f"program {st.describe()}{limit}")
+    if st.ok():
+        return []
+    tail = st.stderr_tail.splitlines()[-TAIL_LINES:]
+    if tail:
+        print("end of its stderr:\n" + "\n".join(f"  {x}" for x in tail))
+    return [f"the program {st.describe()}{limit}"]
+
+
+NOTHING_RECORDED = "nothing was recorded (--allow-empty accepts that)"
+
+
+def _finish(findings, status: RunStatus, fail_on=FAIL_ON, program_failed=False) -> int:
+    """Print the status notes on stderr, last, and return the exit code. An untrustworthy run
+    ends with a line that says so: the lines above it can look like a pass."""
+    sys.stdout.flush()      # after everything printed so far, also when stdout is a pipe
+    for note in status.notes():
+        print(f"airlean: {note}", file=sys.stderr)
+    code = exit_code(findings, status, fail_on)
+    if code == UNTRUSTED:
+        print("airlean: exit 3, this result cannot be trusted: " +
+              ("your program failed (see above); fix it and run again" if program_failed else
+               "see the reasons above"), file=sys.stderr)
+    return code
+
+
+def read_baselines(a, command=None) -> None:
+    """The baselines of --changed-since and --new-since (docs/usage.md#pr-mode), read before
+    anything runs (a bad one is a usage error): a.unchanged and a.baseline. command: the
+    program `check` runs, which a baseline found by git commit must have run too."""
+    a.unchanged, a.baseline = frozenset(), None
+    if a.changed_since:
+        where, doc = output.baseline(a.changed_since, _tidy_all(command))
+        a.unchanged = output.unchanged_code(doc, where)
+        print(f"--changed-since: baseline {shown_path(where)}")
+    if a.new_since:
+        a.baseline = output.baseline(a.new_since, _tidy_all(command))
+        print(f"--new-since: baseline {shown_path(a.baseline[0])}")
+
+
+def pipeline_options(a):
+    """analyze.Options of `check` and `analyze` from their parsed command line."""
+    from .analyze import Options
+    return Options(gpu=not a.no_gpu, sem=not a.no_sem, hazard=not a.no_hazard, symb=a.symbolic,
+                   triage=a.triage, diffexec=a.diffexec, diffexec_max=a.diffexec_max,
+                   diffexec_time_limit=a.diffexec_time_limit, repeats=a.repeats,
+                   workers=a.workers, kernels=tuple(a.kernels or ()),
+                   skip_kernels=tuple(a.skip_kernels or ()), after_mark=a.after_mark,
+                   before_mark=a.before_mark, preview=a.preview, canaries=True,
+                   precision=getattr(a, "precision", False),
+                   sem_time_limit=a.sem_time_limit or (10 if a.quick else 60),
+                   max_per_kernel=(2 if a.quick else 0) if a.max_per_kernel is None else a.max_per_kernel,
+                   threadgroups=a.threadgroups, witness=bool(getattr(a, "witness", None)),
+                   allow_gpu=getattr(a, "allow_gpu", False), progress=Progress(), log=print,
+                   cache=not getattr(a, "no_cache", True), unchanged=getattr(a, "unchanged", frozenset()),
+                   live=getattr(a, "live", None))
+
+
+def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None):
+    """Analyse, print the findings and the coverage block, write --report and --json, and the
+    findings document to `save` too (check keeps one per run); return the Analysis. untrusted:
+    why the program's run failed (program_status); then an empty recording is no news."""
+    from .analyze import run_pipeline
+    from .config import suppress
+    res = run_pipeline(ds, path, pipeline_options(a))
+    if getattr(a, "debug", False):
+        print(f"stats: {dict(sorted(res.stats.items()))}")
+    sup_file, sup = suppress(res.findings, a.suppress)
+    base = getattr(a, "baseline", None)
+    old = output.mark_baseline(res.findings, base[1], shown_path(base[0])) if base else []
+    # CONFIRMED, DEFINITE and the --fail-on tiers (what can give exit 1); SUSPECT too with --all
+    # grouped after the suppressed ones are set apart: a group can mix both (one root cause,
+    # findings with different fingerprints), and a hidden finding must not give exit 1
+    shown = [g for g in group_findings(f for f in res.findings if not suppressed(f))
+             if g[0].tier in (CONFIRMED, DEFINITE) or g[0].tier in a.fail_on or a.all]
+    for g in shown:
+        print("\n".join(format_group(g)))
+    if shown:
+        print(f"what the tiers mean and what to do with a finding: {tidy(DOCS)}")
+    if old:
+        print(f"also in the baseline {shown_path(base[0])}, not shown and not counted in the exit status: "
+              f"{len(old)} findings (the findings document lists them, marked suppressed)")
+    if res.skipped:     # always said: a skip is never a clean result (docs/usage.md#pr-mode)
+        ks = sorted(res.skipped.items(), key=lambda x: (-x[1], str(x[0])))
+        print(f"not analysed, code unchanged since the baseline: {sum(res.skipped.values())} launches of "
+              f"{len(ks)} kernels ({', '.join(f'{k} {n}' for (k, _), n in ks[:5])}{', ...' if len(ks) > 5 else ''}); "
+              f"{'the findings document' if a.json or save else '--json FILE'} lists them all (`skipped`)")
+    if sup:     # listed, never dropped (docs/usage.md#suppression-file)
+        print(f"suppressed by {sup_file}, not counted in the exit status: {len(sup)} findings")
+        for g in group_findings(sup):
+            print(tidy(f"  [{g[0].tier.upper()}] {g[0].kind} in {g[0].kernel}"
+                       f"{f' ({len(g)} findings)' if len(g) > 1 else ''}: {g[0].details['suppressed']}"))
+    c = res.coverage
+    res.status.untrusted[:0] = untrusted
+    if not c.launches and not a.allow_empty and not untrusted:
+        res.status.untrusted.append(NOTHING_RECORDED)
+    if a.require_coverage is not None and below_claim(c.full, c.launches, a.require_coverage):
+        res.status.untrusted.append(f"{c.full} of {c.launches} launches fully analysed, below "
+                                    f"--require-coverage {a.require_coverage:g}")
+    print("\n".join(coverage_lines(c)))
+    if not res.bugs() and (c.launches or not res.status.untrusted):
+        print(summary_line(res, a.all or SUSPECT in a.fail_on))
+    if getattr(a, "witness", None):
+        write_certificates(Path(a.witness), res.certificates)
+    env = environment(ds, path) if a.report or a.json or a.format or save else None
+    if a.report:
+        write_report(Path(a.report), res, title, env)
+        print(f"report: {a.report}")
+    if a.json or a.format or save:
+        doc = findings_document(res, env, exit_code(res.findings, res.status, a.fail_on),
+                                getattr(a, "run_info", None))
+        text = json.dumps(doc, indent=1) + "\n"
+        if a.json == "-":
+            a.json_to.write(text)
+        for f in {a.json, save} - {None, "-"}:
+            Path(f).parent.mkdir(parents=True, exist_ok=True)
+            Path(f).write_text(text)
+        write_formats(doc, a)
+        if save:
+            print(f"findings: {save}")
+    return res
+
+
+def write_certificates(folder: Path, certs: list) -> None:
+    """One file per witness certificate (airlean.verify) in `folder`."""
+    from .verify import file_name
+    folder.mkdir(parents=True, exist_ok=True)
+    for n, (_f, cert) in enumerate(certs, 1):
+        (folder / file_name(cert, n)).write_text(json.dumps(cert, indent=1) + "\n")
+    print(f"witness certificates: {len(certs)} in {shown_path(folder)}"
+          + (f" (check one with `{airlean_command()} verify FILE`)" if certs else ""))
+
+
+def write_formats(doc: dict, a) -> None:
+    """The --format outputs of a findings document: each to its FILE, or to stdout (a.json_to);
+    with `github` also the step summary when $GITHUB_STEP_SUMMARY is set."""
+    for fmt, file in a.format or ():
+        text = output.render(fmt, doc)
+        if file:
+            Path(file).parent.mkdir(parents=True, exist_ok=True)
+            Path(file).write_text(text)
+        else:
+            a.json_to.write(text)
+        if fmt == "github" and os.environ.get("GITHUB_STEP_SUMMARY"):
+            with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as s:
+                s.write(output.summary(doc))
+
+
+# --------------------------------------------------------------------------- interrupts
+
+KEPT: list = []     # what an interrupted run keeps, said in its note (check and record set it)
+_stopping = _hurry = False      # an interrupt is being handled; a second one: no grace period
+_flushing = False               # the findings so far are being reported; a second one: exit
+
+
+def descendants(pid: int) -> list:
+    """The processes below `pid` (macOS libproc), parents first."""
+    import ctypes
+    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    buf = (ctypes.c_int * 4096)()
+    out, todo = [], [pid]
+    while todo:
+        n = lib.proc_listchildpids(todo.pop(), buf, ctypes.sizeof(buf))
+        kids = [k for k in buf[:max(0, min(n, len(buf)))] if k > 0 and k not in out]
+        out += kids
+        todo += kids
+    return out
+
+
+def stop_children(grace: float) -> None:
+    """SIGTERM to the recorded programs' process groups and to every process below this one
+    (interpreter and GPU workers, compilers), SIGKILL to what is left after `grace` seconds."""
+    from multiprocessing import resource_tracker
+
+    from .record.recorder import RUNNING
+    import signal
+    # multiprocessing's resource tracker (started with a worker pool) ignores SIGINT and SIGTERM
+    # and ends by itself when this process does, after freeing what the pool left: left alone,
+    # not waited for (it would cost the whole grace period)
+    tracker = getattr(resource_tracker._resource_tracker, "_pid", None)
+    pids = [p for p in descendants(os.getpid()) if p != tracker]
+    for sig in (signal.SIGTERM, signal.SIGKILL):
+        for kill, who in [*((os.killpg, g) for g in RUNNING), *((os.kill, p) for p in pids)]:
+            with contextlib.suppress(OSError):
+                kill(who, sig)
+        end = time.monotonic() + grace
+        while sig == signal.SIGTERM and not _hurry and time.monotonic() < end:
+            with contextlib.suppress(ChildProcessError):
+                while os.waitpid(-1, os.WNOHANG)[0]:    # reap our children: no zombies
+                    pass
+            if not set(pids) & set(descendants(os.getpid())):
+                return
+            time.sleep(0.05)
+
+
+def _interrupted(signum, _frame) -> None:
+    """SIGINT (Ctrl-C) or SIGTERM: stop the program and the analysis, keep the recording, exit 3
+    at once (decision in docs/usage.md, "Program status"). In the interpreter stage the findings
+    so far are reported first (raise Interrupted, analyze._sem_parallel). A second signal skips
+    the grace, or that report."""
+    global _stopping, _hurry, _flushing
+    import signal
+    from . import analyze
+    from .record.recorder import GRACE_SECONDS
+    if _flushing:
+        print("\nairlean: run not trustworthy: interrupted twice; nothing reported", file=sys.stderr,
+              flush=True)
+        os._exit(UNTRUSTED)
+    if _stopping:
+        _hurry = True
+        return
+    _stopping = True
+    name = signal.Signals(signum).name
+    print(f"\nairlean: {name}: stopping the program and the analysis", file=sys.stderr, flush=True)
+    stop_children(GRACE_SECONDS)
+    sys.stdout.flush()
+    if analyze.interpreting:
+        _flushing = True
+        print("airlean: reporting the findings so far (a second interrupt exits at once)",
+              file=sys.stderr, flush=True)
+        raise Interrupted(name)
+    print(f"airlean: run not trustworthy: interrupted{''.join(KEPT)}", file=sys.stderr, flush=True)
+    os._exit(UNTRUSTED)
+
+
+@contextlib.contextmanager
+def interrupts_stop_the_run():
+    """Within: SIGINT and SIGTERM run _interrupted (in the main thread only; restored after)."""
+    import signal
+    import threading
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+    global _stopping, _hurry, _flushing
+    KEPT.clear()
+    _stopping = _hurry = _flushing = False
+    old = {s: signal.signal(s, _interrupted) for s in (signal.SIGINT, signal.SIGTERM)}
+    try:
+        yield
+    finally:
+        for s, h in old.items():
+            signal.signal(s, h)
+
+
+# --------------------------------------------------------------------------- core commands
+
+def coverage_warning(out, n_dispatches: int) -> str | None:
+    """A warning when the recorder saw GPU work it could not record (indirect command buffers,
+    Metal 4, ...), read from the recording's `.meta.jsonl` exit lines. Without it a program whose
+    launches all go through e.g. ICBs ends with "recorded 0 dispatches" and "no findings", which
+    reads as a clean result although nothing was analysed."""
+    from .recording import iter_meta
+    unsupported, execs = set(), 0
+    for m in iter_meta(out):
+        if m.get("phase") != "exit":
+            continue
+        unsupported.update(m.get("unsupported") or [])
+        execs += (m.get("counts") or {}).get("executeCommandsInBuffer:withRange:", 0)
+    if execs and n_dispatches == 0:
+        # commands of indirect command buffers are recorded when they are encoded through
+        # MTLIndirectComputeCommand; executed ICBs and nothing recorded means they were not
+        # (GPU-encoded commands, or a recording made by an older recorder)
+        unsupported.add("indirect command buffers")
+    if not unsupported:
+        return None
+    what = ", ".join(sorted(unsupported))
+    if n_dispatches == 0:
+        return (f"WARNING: nothing was recorded, but the program used GPU features the recorder does "
+                f"not capture ({what}); its kernels were NOT analysed")
+    return (f"WARNING: the program also used GPU features the recorder does not capture ({what}); "
+            f"launches made that way were NOT analysed")
+
+
+def shown_path(p) -> str:
+    """Path `p` as one types it here: relative when it lies under the current folder."""
+    full, cwd = os.path.abspath(p), os.getcwd()
+    if not full.startswith(cwd.rstrip("/") + "/"):
+        return str(p)
+    rel = os.path.relpath(full)
+    return rel if "/" in rel else "./" + rel
+
+
+def airlean_command() -> str:
+    """How this AIRLean was started, as one types it again here: `airlean` when that name on
+    PATH is this one, else its path (`.venv/bin/airlean`), or `PYTHON -m airlean.cli`."""
+    arg0 = sys.argv[0] if sys.argv and sys.argv[0] else ""
+    if not arg0 or arg0.endswith(".py") or arg0 == "-c":
+        return f"{shown_path(sys.executable)} -m airlean.cli"
+    on_path = shutil.which(Path(arg0).name)
+    if on_path and os.path.realpath(on_path) == os.path.realpath(arg0):
+        return Path(arg0).name
+    return shown_path(arg0)
+
+
+def check_program(cmd, verb: str) -> None:
+    """Raise UsageError when the program's first word cannot run under the recorder: a script
+    named without its interpreter, a command that does not exist, or an executable whose
+    loader ignores the recorder (SIP, hardened runtime). verb: `check` or `record OUT`, for
+    the command line the message suggests."""
+    if isinstance(cmd, str):
+        return
+    w = cmd[0]
+    if w.endswith(".py") or (os.path.isfile(w) and not os.access(w, os.X_OK)):
+        raise UsageError(f"{w} is not a command: name the interpreter that runs it, e.g. "
+                         f"{airlean_command()} {verb} -- {shown_path(sys.executable)} "
+                         f"{shlex.join(cmd)}")
+    from .record.recorder import RecorderError, check_interposable
+    try:
+        check_interposable(w)
+    except RecorderError as e:
+        raise UsageError(str(e)) from None
+
+
+def existing_recording(path: str) -> str:
+    """`path`, or UsageError when there is no file there."""
+    if not Path(path).is_file():
+        raise UsageError(f"no recording at {path}")
+    return path
+
+
+def cmd_record(a) -> int:
+    cmd = a.code if a.code is not None else a.cmd
+    if not cmd:
+        raise UsageError("nothing to record: give -c CODE or -- COMMAND")
+    KEPT[:] = [f"; the recording so far is kept: {a.out}"]
+    ds, st = _record(cmd, a.out, a, snapshot=not a.no_snapshot)
+    print(f"recorded {len(ds)} launches -> {a.out}")
+    for line in ran_in(a.out):
+        print(line)
+    status = RunStatus(untrusted=program_status(st, a))
+    w = coverage_warning(a.out, len(ds))
+    if w:
+        print(w, file=sys.stderr)
+    failed = bool(status.untrusted)
+    if not ds and not a.allow_empty and not failed:
+        status.untrusted.append(NOTHING_RECORDED)
+    status.untrusted += recording_gaps(a.out, ds)
+    return _finish([], status, program_failed=failed)
+
+
+def cmd_analyze(a) -> int:
+    from .sandbox import untrusted_run
+    config.suppression(a.suppress)      # a bad suppression file is a usage error before the analysis
+    read_baselines(a)
+    rec = existing_recording(a.input)
+    with untrusted_run(rec) if a.untrusted else contextlib.nullcontext():
+        res = _analyze_and_print(load_jsonl(rec), a, rec, path=rec)
+        if a.perf:
+            perf_channel(rec, gpu=not a.no_gpu and (not a.untrusted or a.allow_gpu))
+    return _finish(res.findings, res.status, a.fail_on)
+
+
+def perf_channel(rec, gpu: bool) -> None:
+    """`analyze --perf`: the performance channel after the analysis. It never changes the
+    findings or the exit status, so a failure in it is only reported (docs/usage.md)."""
+    from . import perf
+    try:
+        perf.run(rec, gpu=gpu)
+    except Exception as e:  # noqa: BLE001 - see above
+        print(f"airlean: the performance channel failed: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def cmd_perf(a) -> int:
+    from . import perf
+    perf.run(existing_recording(a.input), gpu=not a.no_gpu)
+    return 0
+
+
+def program_name(cmd) -> str:
+    """A short name for the checked program: the script (`x.py`), the module (`-m x`), the
+    executable, or `code` for -c."""
+    name = "code"
+    if not isinstance(cmd, str):
+        name = Path(cmd[0]).name
+        for i, w in enumerate(cmd):
+            if w.endswith(".py") or (w == "-m" and i + 1 < len(cmd) and name.startswith("python")):
+                name = Path(w).stem if w.endswith(".py") else cmd[i + 1]
+                break
+    return re.sub(r"[^\w.-]", "_", name)[:40] or "program"
+
+
+def new_check_recording(cmd) -> Path:
+    """out/recordings/check/NAME/NAME.jsonl, NAME being the program, the time and this
+    process's pid. The folder is created here, exclusively, so a name is never reused;
+    it also holds the recording's libs/, so deleting it deletes all of the recording."""
+    from .paths import recordings
+    base = f"{program_name(cmd)}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    for i in range(1000):
+        name = base + (f"-{i}" if i else "")
+        try:
+            recordings("check", name).mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            continue
+        return recordings("check", name, name + ".jsonl")
+    raise ToolError(f"no free recording name {base}-N under {recordings('check')}")
+
+
+def recording_files(out) -> list:
+    """The files of recording `out` (the dispatch file and its side files) that exist."""
+    from .recording import files
+    return [p for p in files(out) if p.exists()]
+
+
+def size_text(n: float) -> str:
+    """'512 B', '1.5 KB', ... '12.3 GB' (powers of 1000)."""
+    for unit in ("B", "KB", "MB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.1f} GB"
+
+
+def recording_size(out, own_folder: bool) -> int:
+    """Bytes of recording `out`; with own_folder, of its whole folder (libs/ included)."""
+    files = Path(out).parent.rglob("*") if own_folder else recording_files(out)
+    return sum(p.stat().st_size for p in files if p.is_file())
+
+
+DEDUPE_N = 2    # check snapshots each launch signature at most this often (MTLREC_DEDUPE_N)
+
+
+def cmd_check(a) -> int:
+    cmd = a.code if a.code is not None else a.cmd
+    if not cmd:
+        raise UsageError("nothing to check: give -c CODE or -- COMMAND")
+    if a.out and Path(a.out).suffix != ".jsonl":
+        raise UsageError(f"--out {a.out}: a recording's name ends in .jsonl")
+    if a.symbolic:
+        from .analyze import _require_symbcheck
+        _require_symbcheck()       # before the program runs, not after
+    config.suppression(a.suppress)     # a bad suppression file is a usage error before it runs too
+    read_baselines(a, cmd)
+    from .output import repo_state
+    a.run_info = {"command": cmd, "repo": repo_state()}
+    own = not a.out                 # the recording has a folder of its own
+    out = Path(a.out) if a.out else new_check_recording(cmd)
+    from .paths import results
+    save = results("check", (out.stem if own else f"{out.stem}-{time.strftime('%Y%m%d-%H%M%S')}-"
+                                                   f"{os.getpid()}") + ".json")
+    a.dedupe_n = int(os.environ.get("MTLREC_DEDUPE_N") or DEDUPE_N) or None
+    KEPT[:] = [f"; nothing was analysed; the recording is kept: {out} (`airlean analyze {out}` "
+               f"analyses it)"]
+    try:
+        ds, st = _record(cmd, str(out), a)
+    except BaseException:
+        if own and not recording_files(out):     # nothing was recorded: no empty folder left
+            shutil.rmtree(out.parent, ignore_errors=True)
+        raise
+    print(f"recorded {len(ds)} launches of {len({d.kernel for d in ds})} kernels "
+          f"({size_text(recording_size(out, own))}) -> {out}")
+    for line in ran_in(out):
+        print(line)
+    if w := doctor.untested_warning():      # verdicts are validated on doctor.TESTED builds only
+        print(w, file=sys.stderr)
+    untrusted = program_status(st, a)
+    if st.timed_out:
+        print(f"analysing the {len(ds)} dispatches recorded before the time limit")
+    w = coverage_warning(out, len(ds))
+    if w:
+        print(w, file=sys.stderr)
+    if getattr(a, "live_validation", False):       # a second run under shader validation (airlean/live.py)
+        from . import live
+        print("running the program again under Metal's shader and API validation (--live-validation)")
+        a.live = live.run(cmd, out.with_name(out.stem + "-live.jsonl"), a.timeout)
+    try:
+        res = _analyze_and_print(ds, a, "check", path=str(out), untrusted=untrusted, save=save)
+    except BaseException:
+        print(f"airlean: the recording is kept: {out}", file=sys.stderr)
+        raise
+    if a.keep or res.status.interrupted:
+        print(f"recording kept: {out}" + ("" if a.keep else f" (`airlean analyze {out}` analyses all of it)"))
+    else:       # the findings are saved; the raw recording goes
+        if own:
+            shutil.rmtree(out.parent, ignore_errors=True)
+        for p in recording_files(out) + (recording_files(a.live.rec) if getattr(a, "live", None) else []):
+            p.unlink(missing_ok=True)
+        print("recording deleted (--keep keeps it)")
+    return _finish(res.findings, res.status, a.fail_on, program_failed=bool(untrusted))
+
+
+DEMO_TEXT = """
+What happened: `{check} -- {python} {prog}` ran the program with the recorder,
+then replayed its kernel launches with the data they had, on the GPU and in AIRLean's Lean
+evaluator of their AIR.
+  [CONFIRMED]  Metal's shader validation layer, on the GPU, saw a read past the end of the input
+               buffer: the last thread reads inp[i + 1] with i + 1 equal to the array's length.
+  [DEFINITE]   The evaluator found the same read with the real inputs, and names a thread
+               that makes it and the buffer ('inp'), whose size is 16384 bytes.
+  coverage     What was analysed: here every threadgroup of every launch, with the real inputs.
+Exit status 1: there is a finding ({exit_codes}). The recording is deleted; the findings
+stay in the file named on the `findings:` line.
+
+The fixed twin gives no findings:  {check} -- {python} {fixed}
+Check your own kernel the same way: {custom}. Tiers: {tiers}."""
+
+
+#: the top-level keys every findings document has (docs/schema/findings-v1.json, "required")
+DOC_REQUIRED = ("schema", "schema_version", "airlean_version", "environment", "cwd", "exit_code", "notes",
+                "stats", "coverage", "findings", "not_analysed")
+
+
+def cmd_report(a) -> int:
+    """Convert a findings document (--json, out/results/check/) to the --format outputs."""
+    if not a.format:
+        raise UsageError("give at least one --format")
+    try:
+        doc = json.loads(Path(a.input).read_text())
+    except (OSError, ValueError) as e:
+        raise UsageError(f"{a.input}: not a findings document: {e}") from None
+    if not isinstance(doc, dict) or (doc.get("schema"), doc.get("schema_version")) != ("airlean-findings", 1):
+        raise UsageError(f"{a.input}: not a findings document of schema version 1 (docs/schema/findings-v1.json)")
+    missing = [k for k in DOC_REQUIRED if k not in doc]
+    if missing:
+        raise UsageError(f"{a.input}: not a complete findings document: no {', '.join(missing)}")
+    write_formats(doc, a)
+    return 0
+
+
+def cmd_kernel(a) -> int:
+    from . import kernel
+    d = kernel.build_dispatch(a.file, a.name, kernel.dims(a.grid), kernel.dims(a.threadgroup),
+                              [kernel.buffer_bytes(s) for s in a.bufs or ()])
+    res = _analyze_and_print([d], a, f"airlean kernel {a.file}")
+    return _finish(res.findings, res.status, a.fail_on)
+
+
+def cmd_export(a) -> int:
+    if a.gputrace:
+        from .perf import gputrace
+        gputrace(existing_recording(a.input), a.seq, a.out, pid=a.pid)
+        return 0
+    from .export import export
+    export(existing_recording(a.input), a.seq, a.out, pid=a.pid, air=a.air, minimise=not a.no_minimise)
+    return 0
+
+
+def cmd_demo(a) -> int:
+    """`check` on a bundled kernel with an out-of-bounds read (examples/), then what the output
+    says. The MLX example, or the PyTorch one when only torch is installed."""
+    import importlib.util
+    from .paths import REPO
+    lib = next((x for x in ("mlx", "torch") if importlib.util.find_spec(x)), None)
+    if lib is None:
+        raise ToolError("the demo needs MLX or PyTorch in this environment: pip install mlx==0.32.4")
+    prog = REPO / "examples" / f"{lib}_oob.py"
+    if not prog.exists():
+        raise ToolError(f"the demo runs examples/{prog.name} of the source repository, which an installed "
+                        f"package does not include (not found at {prog.parent}); clone the repository, or "
+                        f"check a program of your own: {airlean_command()} check -- {shown_path(sys.executable)} "
+                        f"your_script.py")
+    print(f"airlean demo: checking {shown_path(prog)}, a custom {'MLX' if lib == 'mlx' else 'PyTorch'} kernel "
+          f"whose last thread reads one element past the end of its input\n", flush=True)
+    ck = build_parser().parse_args(["check", "-q", "--", sys.executable, str(prog)])
+    ck.cmd = ck.cmd[1:]
+    code = cmd_check(ck)
+    if code == FINDINGS:
+        # the commands as typed here: this interpreter and entry point, never a bare `python`
+        docs = REPO / "docs"
+        print(DEMO_TEXT.format(check=f"{airlean_command()} check", python=shown_path(sys.executable),
+                               prog=shown_path(prog), fixed=shown_path(prog.with_name(f"{prog.stem}_fixed.py")),
+                               exit_codes=shown_path(docs / "exit-codes.md"),
+                               custom=shown_path(docs / "custom-kernels.md"),
+                               tiers=shown_path(docs / "findings.md")))
+    else:
+        print(f"\nThe demo expects a CONFIRMED and a DEFINITE oob-read and did not get them (exit "
+              f"{code}). Run `{airlean_command()} doctor --probes`, and report the output above if it "
+              f"passes.")
+    return code
+
+
+# --------------------------------------------------------------------------- tool commands
+
+def cmd_setup(a) -> int:
+    from .tools import setup
+    return setup.run(mlx_air=a.mlx_air or (), lean=a.lean, python=a.python, rebuild=a.rebuild,
+                     jobs=a.jobs, force=a.force)
+
+
+def cmd_env(a) -> int:
+    """`export` lines that make the programs a shell starts record into one recording, without
+    the check / record wrapper (airlean.check needs it, docs/api.md)."""
+    from .record.recorder import PYHOOK, recorder_env
+    if a.out and Path(a.out).suffix != ".jsonl":
+        raise UsageError(f"--out {a.out}: a recording's name ends in .jsonl")
+    if a.out:
+        out = Path(a.out).resolve()
+    else:
+        from .paths import recordings
+        name = f"env-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+        recordings("env", name).mkdir(mode=0o700, parents=True)
+        out = recordings("env", name, name + ".jsonl")
+    out.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    for k, v in recorder_env(out, {}).items():
+        print(f"export {k}={shlex.quote(str(PYHOOK)) + '${PYTHONPATH:+:$PYTHONPATH}' if k == 'PYTHONPATH' else shlex.quote(v)}")
+    print(f"# programs started from this shell now record into {out}; "
+          f"`{airlean_command()} analyze {out}` analyses it")
+    return 0
+
+
+def cmd_doctor(a) -> int:
+    return doctor.run(with_probes=a.probes)
+
+
+def cmd_selftest(a) -> int:
+    from .tools import selftest
+    return selftest.run(full=a.full, share=a.share)
+
+
+def cmd_clean(a) -> int:
+    from .tools import clean
+    return clean.run(recordings=a.recordings, cache=a.cache, results=a.results,
+                     older_than=a.older_than, yes=a.yes)
+
+
+def cmd_verify(a) -> int:
+    """Re-check witness certificates (airlean.verify): exit 1 if one is refuted, else 3 if one
+    could not be checked, else 0; 4 without airlean-check."""
+    from .verify import REFUTED, SCHEMA, UNCHECKED, lean_check
+    worst = 0
+    for name in a.certs:
+        try:
+            cert = json.loads(Path(name).read_text())
+        except (OSError, ValueError) as e:
+            raise UsageError(f"cannot read the certificate {name}: {e}") from None
+        if not isinstance(cert, dict) or cert.get("schema") != SCHEMA:
+            raise UsageError(f"{name} is not a witness certificate ({SCHEMA}; `analyze --witness DIR` "
+                             f"writes them)")
+        verdict, why = lean_check(name, a.recording)
+        why += " (Lean)"
+        f = cert.get("finding") or {}
+        print(tidy(f"{name}: {verdict}: {f.get('kind')} in {(cert.get('dispatch') or {}).get('kernel')} "
+                   f"(AIR line {f.get('line')}): {why}"))
+        worst = max(worst, {REFUTED: 2, UNCHECKED: 1}.get(verdict, 0))
+    return (OK, UNTRUSTED, FINDINGS)[worst]
+
+
+# --------------------------------------------------------------------------- airlean rec
+
+def cmd_rec(a) -> int:
+    """`rec info` (exit 0) and `rec validate` (exit 0 valid, 4 corrupt, 3 incomplete):
+    airlean/validate.py."""
+    from .validate import info, validate
+    r = validate(existing_recording(a.input))
+    if a.rec_cmd == "info":
+        print("\n".join(info(a.input, r)))
+        return 0
+    for line in [*(f"problem: {x}" for x in r.problems),
+                 *([f"... and {r.n_problems - len(r.problems)} more problem(s)"]
+                   if r.n_problems > len(r.problems) else []),
+                 *(f"gap: {x}" for x in r.gaps), *(f"note: {x}" for x in r.notes)]:
+        print(line)
+    status = (f"corrupt, {r.n_problems} problem(s)" if r.n_problems else
+              f"incomplete, {len(r.gaps)} gap(s)" if r.gaps else "valid")
+    print(f"{a.input}: {status} ({sum(r.images.values())} dispatch lines checked)")
+    return r.exit_code()
+
+
+def _rec_parser(sub) -> None:
+    rc = sub.add_parser("rec", description="describe or check a recording (docs/recording-format.md)")
+    rsub = rc.add_subparsers(dest="rec_cmd", required=True, metavar="ACTION")
+    for name, desc in (("info", "what a recording holds: format, size, processes, dispatches, kernels, "
+                                "snapshot validity, libraries, notes"),
+                       ("validate", "check every line of every file of a recording; exit 0 valid, "
+                                    "4 corrupt, 3 incomplete (lines or processes missing)")):
+        q = rsub.add_parser(name, description=desc)
+        q.add_argument("input", metavar="REC.jsonl")
+        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                       help="print the traceback of an AIRLean error")
+        q.set_defaults(fn=cmd_rec, usage_parser=q)
+
+
+def cmd_suite_record(a) -> int:
+    from .tools import suite
+    _paths, status = suite.record_suite(a.lib, a.tests, python=a.python, tests_dir=a.tests_dir,
+                                        tag=a.tag, k=a.k, snapshot_max=a.snapshot_max,
+                                        timeout=a.timeout)
+    return _finish([], status)
+
+
+def cmd_suite_analyze(a) -> int:
+    from .tools import suite
+    bugs, status = suite.analyze_suite(a.files, gpu=not a.no_gpu, sem=not a.no_sem,
+                                       repeats=a.repeats, sem_time_limit=a.sem_time_limit,
+                                       workers=a.workers, symb=a.symbolic, triage=a.triage,
+                                       hazard=not a.no_hazard)
+    return _finish(bugs, status)
+
+
+def cmd_regress(a) -> int:
+    from .tools import regress
+    return regress.run(a.lib, only=a.only, controls=not a.no_controls, reuse=a.reuse,
+                       gpu=not a.no_gpu, sem=not a.no_sem, fixed_air=a.fixed_air,
+                       repeats=a.repeats, sem_time_limit=a.sem_time_limit, workers=a.workers,
+                       python=a.python)
+
+
+def cmd_fuzz(a) -> int:
+    from .fuzz import driver
+    if a.oracle == "large-stride":
+        path, status = driver.run_large_stride(a.lib, ops=a.ops, out=a.out, tag=a.tag,
+                                               python=a.python, max_gb=a.max_gb or 4.5)
+    elif a.oracle == "boundary":
+        path, status = driver.run_boundary(a.lib, ops=a.ops, budget_minutes=a.budget_minutes, seed=a.seed,
+                                           out=a.out, tag=a.tag, python=a.python, max_gb=a.max_gb,
+                                           preview=a.preview)
+    else:
+        path, status = driver.run(a.lib, ops=a.ops, budget_minutes=a.budget_minutes, seed=a.seed,
+                                  out=a.out, tag=a.tag, python=a.python, oracle=a.oracle, preview=a.preview)
+    print("summary:", path)
+    return _finish([], status)
+
+
+def cmd_fuzzsan(a) -> int:
+    from .fuzz import sanitize
+    bugs, status = sanitize.run(a.lib, python=a.python, ops=a.ops, cases=a.cases, seed=a.seed,
+                                gpu=not a.no_gpu, workers=a.workers, symb=a.symbolic,
+                                triage=a.triage)
+    return _finish(bugs, status)
+
+
+def cmd_upstream_check(a) -> int:
+    from .tools import upstream
+    return upstream.run(a.snippet, head_air=a.head_air, python=a.python)
+
+
+def cmd_versions(a) -> int:
+    from .tools import versions
+    return versions.main(a.repro, a.venvs, a.timeout)
+
+
+def cmd_facts(a) -> int:
+    from .tools import facts
+    return facts.main(a.ids, a.out)
+
+
+def cmd_hunt(a) -> int:
+    from .hunt import builds, gpu_lock, report, schedule
+    if a.hunt_cmd == "fetch":
+        b, new = builds.fetch(a.lib, a.version, python=a.python)
+        print(f"{b['id']}: {'fetched' if new else 'already fetched'} ({builds.venv(b)})")
+        return 0
+    if a.hunt_cmd == "list":
+        for b in builds.builds():
+            print(f"{b['id']:32s} {b.get('channel', ''):8s} {builds.disk_usage(builds.venv(b)) / 2 ** 20:6.0f} MiB  "
+                  f"{'intact' if builds.intact(b) else 'CHANGED'}")
+        print(f"budget {builds.budget() / 2 ** 30:.1f} GiB (${builds.BUDGET_ENV}), "
+              f"used {builds.disk_usage(builds.ROOT) / 2 ** 30:.2f} GiB")
+        return 0
+    if a.hunt_cmd == "report":
+        print(report.write())
+        return 0
+    with gpu_lock():                # one GPU job at a time, for the whole command
+        if a.hunt_cmd == "run":
+            return schedule.run(a.libs, nightly=a.nightly, hours=a.hours, timeout=a.timeout, seeds=a.seeds)
+        if a.hunt_cmd == "verify":
+            from .hunt.verify import verify
+            return verify(a.lib, a.builds, a.ids, timeout=a.timeout)
+        if a.hunt_cmd == "bisect":
+            from .hunt.verify import bisect
+            return bisect(a.repro, a.lib, a.good, a.bad, repeat=a.repeat, timeout=a.timeout)
+        from .hunt.diff import diff
+        return diff(a.old, a.new, lib=a.lib, ops=a.ops, seeds=a.seeds, findings=a.findings or (),
+                    bench_pattern=a.bench)
+
+
+def cmd_repro(a) -> int:
+    from .paths import REPO
+    mod = {"known": "airlean.repro.known", "candidates": "airlean.repro.candidates"}[a.which]
+    args = list(a.args)
+    if args and args[0] == "--":
+        args = args[1:]
+    env = dict(os.environ, PYTHONPATH=str(REPO) + os.pathsep + os.environ.get("PYTHONPATH", ""))
+    return subprocess.call([sys.executable, "-m", mod, *args], env=env)
+
+
+# --------------------------------------------------------------------------- parser
+
+def _common(p):
+    p.add_argument("--no-gpu", action="store_true", help="skip stage A (GPU validation replay)")
+    p.add_argument("--no-sem", action="store_true", help="skip stage B (the Lean evaluator)")
+    p.add_argument("--repeats", type=_count, default=3, metavar="N",
+                   help="identical GPU replays used to detect nondeterminism (default 3; 0 = off)")
+    p.add_argument("--workers", type=_count, default=8, metavar="N",
+                   help="parallel stage B processes (default 8)")
+
+
+def _incremental(p):
+    p.add_argument("--no-cache", action="store_true",
+                   help="analyse every launch again instead of using the result cache "
+                        "(docs/usage.md#result-cache)")
+    p.add_argument("--changed-since", metavar="REF",
+                   help="analyse only launches of kernels whose code is not in the baseline REF: a "
+                        "findings document or a git commit `check` ran at (docs/usage.md#pr-mode)")
+    p.add_argument("--new-since", metavar="REF",
+                   help="report findings that are in the baseline REF (same fingerprint and tier) as "
+                        "suppressed: they do not count for the exit status")
+
+
+def _stage_opts(p):
+    p.add_argument("--symbolic", action="store_true",
+                   help="also run the symbolic all-threads stage (airlean.symb) on launches "
+                        "stage B did not run whole; needs `lake exe symbcheck` (airlean setup "
+                        "--lean)")
+    p.add_argument("--no-hazard", action="store_true",
+                   help="skip the inter-dispatch checks (airlean.hazard: dispatch-race, launch "
+                        "limits, failed command buffers)")
+    p.add_argument("--triage", action="store_true",
+                   help="auto-triage SUSPECT findings (promote with exact inputs / GPU "
+                        "validation, drop benign races)")
+    p.add_argument("--apple-air", action="store_true",
+                   help="also disassemble and analyse Apple code (metallibs under /System/); "
+                        "its findings stay SUSPECT")
+
+
+def _time_opts(p):
+    p.add_argument("--sem-time-limit", type=_seconds, metavar="S",
+                   help="stage B time limit per launch signature (default 60; 10 with --quick)")
+    p.add_argument("--max-per-kernel", type=_count, metavar="N",
+                   help="run stage B on at most N launch signatures per kernel: the first, the last and "
+                        "evenly spaced ones between (default: all; 2 with --quick)")
+    p.add_argument("--threadgroups", choices=("all", "auto"),
+                   help="all: every threadgroup, boundary tiles first, until the time limit; auto: "
+                        "corners, shape boundaries and a sample (default: all for your own kernels, "
+                        "auto for the others)")
+    p.add_argument("--quick", action="store_true",
+                   help="a faster, partial run: --sem-time-limit 10 --max-per-kernel 2 unless given")
+
+
+def _filter_opts(p):
+    p.add_argument("--kernel", action="append", dest="kernels", metavar="GLOB",
+                   help="validate and report only launches of kernels matching GLOB (repeatable); "
+                        "chaining and the inter-dispatch checks still see every launch")
+    p.add_argument("--skip-kernel", action="append", dest="skip_kernels", metavar="GLOB",
+                   help="leave out launches of kernels matching GLOB (repeatable)")
+    p.add_argument("--after-mark", metavar="LABEL",
+                   help="only launches after mtlrec_mark(LABEL), in the process that set it")
+    p.add_argument("--before-mark", metavar="LABEL",
+                   help="only launches before mtlrec_mark(LABEL), in the process that set it")
+
+
+def _preview(p):
+    p.add_argument("--preview", action="store_true",
+                   help="let new checkers that are still in preview report above SUSPECT "
+                        "(docs/findings.md, Preview gate)")
+
+
+def _diffexec_opts(p):
+    p.add_argument("--diffexec", action="store_true",
+                   help="also run stage D: compare the GPU result with the AIR interpreter's on "
+                        "launches with exact inputs (finds compiler/driver miscompiles)")
+    p.add_argument("--diffexec-max", type=_count, default=50, metavar="N",
+                   help="launches compared by stage D (one per kernel and code; default 50)")
+    p.add_argument("--diffexec-time-limit", type=_seconds, default=60.0, metavar="S",
+                   help="interpreter time limit per launch in stage D")
+
+
+def _count(s: str) -> int:
+    x = int(s)
+    if x < 0:
+        raise argparse.ArgumentTypeError(f"{s} is not a count (0 or more)")
+    return x
+
+
+def _days(s: str) -> float:
+    x = float(s)
+    if not x >= 0:
+        raise argparse.ArgumentTypeError(f"{s} is not a number of days (0 or more)")
+    return x
+
+
+def _fraction(s: str) -> float:
+    x = float(s)
+    if not 0 <= x <= 1:
+        raise argparse.ArgumentTypeError(f"{s} is not between 0 and 1")
+    return x
+
+
+def _seconds(s: str) -> float:
+    x = float(s)
+    if not x > 0:
+        raise argparse.ArgumentTypeError(f"{s} is not a positive number of seconds")
+    return x
+
+
+def _untrusted(p):
+    p.add_argument("--untrusted", action="store_true",
+                   help="the recording comes from someone else: validate it first, run the Metal "
+                        "toolchain in a sandbox, read libraries only from its libs/ folder, cap "
+                        "sizes, and do not run its code on the GPU (SECURITY.md)")
+    p.add_argument("--allow-gpu", action="store_true",
+                   help="with --untrusted, still run stage A: the recorded kernels then run on "
+                        "this Mac's GPU, where a crafted one can hang or fault it")
+
+
+def _allow_empty(p):
+    p.add_argument("--allow-empty", action="store_true",
+                   help="a recording without launches is not an error (exit 0, not 3)")
+
+
+def _timeout(p):
+    p.add_argument("--timeout", type=_seconds, metavar="SECONDS",
+                   help="stop the program after SECONDS (SIGTERM, then SIGKILL, to its process "
+                        "group) and keep what it recorded until then; exit 3 (default: no limit)")
+
+
+def _tiers(s: str) -> frozenset:
+    tiers = frozenset(t.strip().lower() for t in s.split(","))
+    bad = sorted(tiers - {CONFIRMED, DEFINITE, SUSPECT})
+    if bad:
+        raise argparse.ArgumentTypeError(f"unknown tier {', '.join(bad)} (tiers: confirmed, definite, suspect)")
+    return tiers
+
+
+def _report_opts(p):
+    _allow_empty(p)
+    p.add_argument("--fail-on", type=_tiers, default=FAIL_ON, metavar="TIERS",
+                   help="exit 1 when a finding has one of these comma-separated tiers "
+                        "(default: confirmed,definite)")
+    p.add_argument("--report", metavar="FILE.md", help="write a Markdown report")
+    p.add_argument("--json", metavar="FILE",
+                   help="write the findings document (JSON, docs/schema/findings-v1.json); - for "
+                        "stdout, with every other line on stderr")
+    p.add_argument("--all", action="store_true", help="also print SUSPECT findings")
+    p.add_argument("--witness", metavar="DIR",
+                   help="write a witness certificate for each DEFINITE finding into DIR "
+                        "(`airlean verify` re-checks one)")
+    _format(p)
+    p.add_argument("--suppress", metavar="FILE",
+                   help="suppression file: matching findings are listed as suppressed and do not count "
+                        "for the exit status (default: .airlean-suppress.toml in the current folder, if any)")
+    p.add_argument("--require-coverage", type=_fraction, metavar="FRACTION",
+                   help="exit 3 when fewer than this fraction of the recorded launches had every "
+                        "threadgroup analysed with exact inputs")
+
+
+def _output_format(s: str) -> tuple:
+    from .output import FORMATS
+    fmt, _, file = s.partition(":")
+    if fmt not in FORMATS:
+        raise argparse.ArgumentTypeError(f"unknown format {fmt} (formats: {', '.join(FORMATS)})")
+    return fmt, file or None
+
+
+def _format(p):
+    p.add_argument("--format", action="append", type=_output_format, metavar="FMT[:FILE]",
+                   help="also write the findings as sarif, junit or github (workflow annotations) to "
+                        "FILE, or to stdout without one, with every other line on stderr (repeatable)")
+
+
+def _quiet(p):
+    p.add_argument("-q", "--quiet", action="store_true",
+                   help="do not show the program's output (the end of its stderr is still kept "
+                        "for the status report)")
+
+
+def _torch_mode(p):
+    p.add_argument("--no-torch-mode", action="store_true",
+                   help="do not run PyTorch ops under the recorder's dispatch mode, which changes a few "
+                        "PyTorch results: no tensor extents (oob-tensor) and no Python lines for them")
+
+
+def _record_opts(p):
+    p.add_argument("-c", "--code", default=None, help="Python code to run")
+    _quiet(p)
+    p.add_argument("--no-snapshot", action="store_true",
+                   help="do not record the buffers' contents: a smaller recording, whose launches "
+                        "have no exact inputs to analyse with")
+    _torch_mode(p)
+    _timeout(p)
+    _allow_empty(p)
+    p.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
+                   help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
+
+
+def _options_after_out(a) -> None:
+    """`record OUT -c CODE`: argparse gives everything after OUT to the command; the options
+    that come before the command's first word are record's own."""
+    if a.cmd and a.cmd[0].startswith("-") and a.cmd[0] != "--":
+        q = argparse.ArgumentParser(prog="airlean record")
+        _record_opts(q)
+        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS)
+        q.parse_args(a.cmd, namespace=a)    # sets only the options given; cmd is the rest
+
+
+def _nan_origin(a) -> int:
+    from .nan import cmd_nan_origin
+    return cmd_nan_origin(a)
+
+
+def _explain(a) -> int:
+    from .explain import cmd_explain
+    return cmd_explain(a)
+
+
+def _prove(a) -> int:
+    from .prove import cmd_prove
+    return cmd_prove(a)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="airlean", description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--version", action=_Version)
+    # no help per command: the description above lists them in two groups
+    sub = p.add_subparsers(dest="sub", required=True, metavar="COMMAND",
+                           help="one of the commands above")
+
+    r = sub.add_parser("record", description="record the compute launches of a program into a "
+                                             "recording (docs/recording-format.md)")
+    r.add_argument("out", metavar="OUT.jsonl")
+    _record_opts(r)
+    r.set_defaults(fn=cmd_record)
+
+    an = sub.add_parser("analyze", aliases=["analyse"], description="analyse a recording")
+    an.add_argument("input")
+    _common(an)
+    _incremental(an)
+    _stage_opts(an)
+    _time_opts(an)
+    _diffexec_opts(an)
+    an.add_argument("--precision", action="store_true",
+                    help="also run the shadow-precision mode on launches with exact inputs: SUSPECT "
+                         "precision-loss findings (docs/findings.md)")
+    _filter_opts(an)
+    _preview(an)
+    _report_opts(an)
+    _untrusted(an)
+    an.add_argument("--perf", action="store_true",
+                    help="then run the performance channel (as `airlean perf`): facts, not "
+                         "findings, never in the exit status")
+    an.set_defaults(fn=cmd_analyze)
+
+    pf = sub.add_parser("perf", description="performance facts of a recording, apart from the "
+                                            "findings: GPU time per launch signature "
+                                            "(docs/usage.md#performance-channel); exit 0")
+    pf.add_argument("input", metavar="REC.jsonl")
+    pf.add_argument("--no-gpu", action="store_true", help="no timing replay on the GPU")
+    pf.set_defaults(fn=cmd_perf)
+
+    vf = sub.add_parser("verify", description="re-check witness certificates written by --witness: "
+                                              "verified (exit 0), refuted (1), cannot check (3)")
+    vf.add_argument("certs", nargs="+", metavar="CERT.json")
+    vf.add_argument("--recording", metavar="REC.jsonl",
+                    help="the recording (default: the path the certificate names)")
+    vf.add_argument("--no-gpu", action="store_true",
+                    help="no effect, kept for compatibility: Lean replays without the GPU")
+    vf.set_defaults(fn=cmd_verify)
+
+    ck = sub.add_parser("check", description="record a program and analyse it")
+    ck.add_argument("-c", "--code", default=None, help="Python code to run")
+    ck.add_argument("--out", metavar="REC.jsonl",
+                    help="where to write the recording (default: a new folder "
+                         "out/recordings/check/<program>-<time>-<pid>/)")
+    ck.add_argument("--keep", action="store_true",
+                    help="keep the recording after the analysis (default: delete it; the "
+                         "findings are always saved under out/results/check/)")
+    _quiet(ck)
+    _torch_mode(ck)
+    _timeout(ck)
+    _common(ck)
+    _incremental(ck)
+    _stage_opts(ck)
+    _time_opts(ck)
+    _diffexec_opts(ck)
+    _filter_opts(ck)
+    _preview(ck)
+    _report_opts(ck)
+    ck.add_argument("--live-validation", action="store_true",
+                    help="run the program a second time under Metal's shader and API validation, "
+                         "which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML); "
+                         "slower, and its findings are preview (docs/findings.md)")
+    ck.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
+                    help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
+    ck.set_defaults(fn=cmd_check)
+
+    kn = sub.add_parser("kernel", description="check one kernel of a Metal source file: one launch "
+                                              "built from the grid and the buffers given, through "
+                                              "stages A and B (docs/custom-kernels.md)")
+    kn.add_argument("file", metavar="FILE.metal", help="self-contained Metal source")
+    kn.add_argument("--kernel", dest="name", required=True, metavar="NAME", help="the kernel function")
+    kn.add_argument("--grid", required=True, metavar="X[,Y,Z]",
+                    help="threads in the grid (dispatchThreads, as MLX and PyTorch launch)")
+    kn.add_argument("--threadgroup", required=True, metavar="X[,Y,Z]", help="threads per threadgroup")
+    kn.add_argument("--buf", action="append", dest="bufs", metavar="NAME=SHAPE:DTYPE[:FILL]",
+                    help="a buffer argument, by name or [[buffer(i)]] number: SHAPE like 64x64, "
+                         "DTYPE like float32, FILL a number (default 0), arange or rand; or "
+                         "NAME=FILE.npy (repeat for every buffer argument)")
+    _common(kn)
+    _time_opts(kn)
+    _preview(kn)
+    _report_opts(kn)
+    kn.set_defaults(fn=cmd_kernel, no_hazard=True, symbolic=False, triage=False, diffexec=False,
+                    diffexec_max=0, diffexec_time_limit=0.0, kernels=None, skip_kernels=None,
+                    after_mark=None, before_mark=None)
+
+    ex = sub.add_parser("export", description="write a standalone, redacted repro bundle of one recorded "
+                                              "launch: its code, launch and only the input bytes its "
+                                              "findings need, with a run.py that replays it with PyObjC "
+                                              "alone (docs/usage.md#repro-bundles)")
+    ex.add_argument("input", metavar="REC.jsonl")
+    ex.add_argument("--seq", type=int, required=True, metavar="N", help="the launch's sequence number")
+    ex.add_argument("--pid", type=int, metavar="PID",
+                    help="the launch's process, when several recorded processes have launch N")
+    ex.add_argument("--out", metavar="DIR", help="bundle folder (default: out/results/bundles/<kernel>-<seq>)")
+    ex.add_argument("--air", metavar="FILE.ll",
+                    help="the kernel's AIR, instead of the code the recording names")
+    ex.add_argument("--no-minimise", action="store_true", help="keep the recorded grid")
+    ex.add_argument("--gputrace", action="store_true",
+                    help="instead of a bundle, replay the launch inside a Metal GPU capture and write "
+                         "a .gputrace for Xcode (--out FILE.gputrace; default "
+                         "out/results/gputrace/<kernel>-<seq>.gputrace)")
+    ex.set_defaults(fn=cmd_export)
+
+    st = sub.add_parser("setup", description="build the recorder, check the toolchain, fetch/compile MLX AIR")
+    st.add_argument("--mlx-air", action="append", metavar="VERSION",
+                    help="fetch MLX kernel sources at VERSION (e.g. 0.32.4) or 'head' and compile "
+                         "them to out/cache/air/mlx-<VERSION>/ll (repeatable)")
+    st.add_argument("--lean", action="store_true", help="also build the Lean executables that decide every verdict, and the proofs (lean/)")
+    st.add_argument("--python", action="append", metavar="PY",
+                    help="also check that this interpreter can be recorded (repeatable)")
+    st.add_argument("--rebuild", action="store_true", help="rebuild the recorder dylib")
+    st.add_argument("--force", action="store_true", help="recompile MLX AIR even if present")
+    st.add_argument("--jobs", type=int, default=8, help="parallel compiler processes")
+    st.set_defaults(fn=cmd_setup)
+
+    dr = sub.add_parser("doctor", description="check the Metal toolchain, the GPU, whether this build "
+                                              "was tested, and the recorder build; exit 0, or 4 when "
+                                              "a check failed")
+    dr.add_argument("--probes", action="store_true",
+                    help="also run the per-run canaries: GPU validation and the ordering checker "
+                         "must find planted bugs (a few seconds)")
+    dr.set_defaults(fn=cmd_doctor)
+
+    en = sub.add_parser("env", description="print shell `export` lines that make the programs this shell "
+                                           "starts next record into one recording, without the check / "
+                                           "record wrapper: eval \"$(airlean env)\" (docs/api.md)")
+    en.add_argument("--out", metavar="REC.jsonl", help="the recording (default: a new one under out/recordings/env)")
+    en.set_defaults(fn=cmd_env)
+
+    dm = sub.add_parser("demo", description="run `check` on a bundled kernel with an out-of-bounds read "
+                                             "(examples/) and explain the output; exit status as check")
+    dm.set_defaults(fn=cmd_demo)
+
+    stt = sub.add_parser("selftest", description="run the GPU gate (scripts/gpu_gate.py): known bugs "
+                                                 "must be found and controls must give no finding, "
+                                                 "with the verdicts committed in tests/golden/gpu/; "
+                                                 "exit 0, 1 when a verdict differs, 4 when a case "
+                                                 "could not run")
+    stt.add_argument("--full", action="store_true",
+                     help="all gate cases; most need the interpreters under out/venvs/ "
+                          "(default: the MLX 0.32.4 cases)")
+    stt.add_argument("--share", action="store_true",
+                     help="end with a summary to paste into a platform report: chip, macOS, "
+                          "versions, outcome per case; no paths or user names")
+    stt.set_defaults(fn=cmd_selftest)
+
+    cl = sub.add_parser("clean", description="list disposable data under out/ (recordings and caches "
+                                             "by default); --yes deletes it")
+    cl.add_argument("--recordings", action="store_true", help="raw recordings (out/recordings)")
+    cl.add_argument("--cache", action="store_true", help="derived caches (out/cache)")
+    cl.add_argument("--results", action="store_true", help="findings and reports (out/results)")
+    cl.add_argument("--older-than", type=_days, metavar="DAYS",
+                    help="only entries not modified for DAYS days")
+    cl.add_argument("--yes", action="store_true", help="really delete")
+    cl.set_defaults(fn=cmd_clean)
+
+    _rec_parser(sub)
+
+    rp = sub.add_parser("report", description="convert a findings document (--json FILE, or the one "
+                                              "`check` saves under out/results/check/) to other formats")
+    rp.add_argument("input", metavar="FINDINGS.json")
+    _format(rp)
+    rp.set_defaults(fn=cmd_report)
+
+    no = sub.add_parser("nan-origin", description="the first launch that made NaN or Inf from exact, "
+                        "finite inputs, in a recording or a program it records (a lead, not a finding; "
+                        "docs/usage.md#airlean-nan-origin)")
+    no.add_argument("-c", "--code", default=None, help="Python code to run")
+    no.add_argument("--instr", action="store_true",
+                    help="also run the origin launch in the interpreter and name the instructions "
+                         "that made NaN or Inf from finite operands")
+    no.add_argument("--keep", action="store_true", help="keep the recording of a program")
+    _quiet(no)
+    _timeout(no)
+    no.add_argument("input", nargs="?", help="a recording (REC.jsonl), or the program after --")
+    no.add_argument("cmd", nargs=argparse.REMAINDER)
+    no.set_defaults(fn=_nan_origin)
+
+    pv = sub.add_parser("prove", description="prove that a kernel meets a specification for all "
+                        "inputs and schedules, or refute it with a counterexample (docs/prove.md); "
+                        "exit 0 proved, 1 refuted, 3 unknown")
+    pv.add_argument("source", metavar="FILE.metal", help="the kernel's Metal source (or AIR .ll)")
+    pv.add_argument("spec", metavar="SPEC", help="the specification file")
+    pv.add_argument("--cert", metavar="DIR",
+                    help="save the checked certificate (DIR/formula.cnf and DIR/proof.lrat)")
+    pv.add_argument("--check-cert", metavar="DIR", help="check a saved certificate instead of solving")
+    pv.add_argument("--gpu", action="store_true", help="replay a counterexample on the GPU")
+    pv.add_argument("--timeout", type=int, default=60, metavar="S", help="SAT time limit (default 60)")
+    pv.add_argument("--samples", type=int, default=16, metavar="N",
+                    help="random inputs run before solving (default 16)")
+    pv.add_argument("--seed", type=int, default=1, help="seed of the random inputs")
+    pv.add_argument("--json", metavar="FILE", help="also write the result as JSON")
+    pv.set_defaults(fn=_prove)
+
+    ex = sub.add_parser("explain", description="the instructions a finding's witness thread ran "
+                        "before the finding (docs/usage.md#airlean-explain)")
+    ex.add_argument("input", help="a recording (REC.jsonl)")
+    ex.add_argument("--seq", type=int, required=True, help="the launch (its seq in the recording)")
+    ex.add_argument("--pid", type=int, help="its process, when the recording holds several")
+    ex.add_argument("--finding", type=int, default=1, metavar="K",
+                    help="the K-th interpreter finding of the launch that names a thread (default 1)")
+    ex.add_argument("--last", type=int, default=30, metavar="N", help="instructions shown (default 30)")
+    ex.add_argument("--patch", action="store_true",
+                    help="also try an advisory AIR patch (a barrier for a race, a bounds guard for "
+                         "an out-of-bounds access) and show it if the finding is gone when the "
+                         "patched kernel is checked again; advice only")
+    ex.set_defaults(fn=_explain)
+
+    su = sub.add_parser("suite", description="record / analyse a library's own test suite")
+    ssub = su.add_subparsers(dest="suite_cmd", required=True, metavar="ACTION")
+    sr = ssub.add_parser("record", description="record test files (one process each)")
+    sr.add_argument("lib", choices=["mlx", "torch"])
+    sr.add_argument("tests", nargs="+", help="test file names, e.g. test_fft test_fast")
+    sr.add_argument("--python", help="interpreter of the library under test (default: this one)")
+    sr.add_argument("--tests-dir", help="test folder (default: corpus/mlx/python/tests or "
+                                        "corpus/torch-tests)")
+    sr.add_argument("--tag", default="", help="output sub-folder suffix, e.g. 0.32.5")
+    sr.add_argument("-k", default=None, help="pytest -k expression")
+    sr.add_argument("--snapshot-max", type=int, default=8 << 20,
+                    help="max bytes snapshotted per buffer (default 8 MiB)")
+    sr.add_argument("--timeout", type=float, default=3600)
+    sr.set_defaults(fn=cmd_suite_record)
+    sa = ssub.add_parser("analyze", help="analyse suite recordings")
+    sa.add_argument("files", nargs="+")
+    _common(sa)
+    _stage_opts(sa)
+    sa.add_argument("--sem-time-limit", type=float, default=60)
+    sa.set_defaults(fn=cmd_suite_analyze)
+
+    rg = sub.add_parser("regress", description="known-bug regression: record and analyse workloads with "
+                                        "bugs fixed upstream")
+    rg.add_argument("--lib", default="all", choices=["mlx", "torch", "all"])
+    rg.add_argument("--only", action="append", metavar="NAME", help="workload name (repeatable)")
+    rg.add_argument("--no-controls", action="store_true", help="skip the negative controls")
+    rg.add_argument("--reuse", action="store_true", help="reuse existing recordings")
+    rg.add_argument("--fixed-air", metavar="DIR|VERSION",
+                    help="also analyse with a fixed MLX build's AIR (e.g. 'head')")
+    rg.add_argument("--python", help="interpreter to record with (default: this one)")
+    _common(rg)
+    rg.add_argument("--sem-time-limit", type=float, default=180)
+    rg.set_defaults(fn=cmd_regress)
+
+    fz = sub.add_parser("fuzz", description="API-level differential fuzzer (GPU vs float64 reference)")
+    fz.add_argument("--lib", required=True, choices=["mlx", "torch"])
+    fz.add_argument("--ops", default="", help="comma-separated op names or families")
+    fz.add_argument("--budget-minutes", type=float, default=10)
+    fz.add_argument("--seed", type=int, default=0)
+    fz.add_argument("--out", default=None, help="output folder (default out/results/fuzz)")
+    fz.add_argument("--tag", default=None, help="file suffix (default: _<lib>)")
+    fz.add_argument("--python", default=None, help="interpreter of the library under test")
+    fz.add_argument("--oracle", default="diff",
+                    choices=["diff", "metamorphic", "large-stride", "boundary", "special", "determinism"],
+                    help="diff: GPU vs float64 reference and CPU backend (default); metamorphic: GPU vs GPU "
+                         "relations (layout / batch / dtype widening / identities), default tag _<lib>_meta; "
+                         "large-stride: MLX / PyTorch MPS 32-bit index-overflow probes (views of 2-4 GiB buffers; --ops "
+                         "selects families / probes; runs every probe once, ignores the budget), tag "
+                         "_<lib>_largestride; boundary: the boundary engine (sizes pinned to powers of two "
+                         "+-1 under the diff oracle, then the preview row-replication oracle up to 2^31 / 2^32 "
+                         "elements), tag _<lib>_boundary; special: diff with one NaN / inf / -0 / subnormal at "
+                         "a structural position (reductions, scans, sorts, softmax, pooling, norms; preview); "
+                         "determinism: 3 GPU runs per case compared bit for bit (SUSPECT only)")
+    fz.add_argument("--max-gb", type=float, default=None,
+                    help="large-stride: skip probes needing more device memory than this (default 4.5); "
+                         "boundary: memory budget per case (default: half of the free memory)")
+    _preview(fz)
+    fz.set_defaults(fn=cmd_fuzz)
+
+    fs = sub.add_parser("fuzzsan", description="fuzzer edge cases recorded and analysed by both stages")
+    fs.add_argument("--lib", required=True, choices=["mlx", "torch"])
+    fs.add_argument("--python", default=None)
+    fs.add_argument("--ops", default="")
+    fs.add_argument("--cases", type=int, default=12)
+    fs.add_argument("--seed", type=int, default=0)
+    fs.add_argument("--no-gpu", action="store_true")
+    fs.add_argument("--workers", type=int, default=8)
+    _stage_opts(fs)
+    fs.set_defaults(fn=cmd_fuzzsan)
+
+    uc = sub.add_parser("upstream-check", description="replay a snippet's MLX dispatches with the installed "
+                                               "and HEAD kernels and compare outputs")
+    uc.add_argument("snippet")
+    uc.add_argument("--head-air", default=None, help="HEAD AIR folder (default out/cache/air/mlx-head/ll)")
+    uc.add_argument("--python", default=None)
+    uc.set_defaults(fn=cmd_upstream_check)
+
+    rp = sub.add_parser("repro", description="user-level reproductions of found bugs (fresh processes)")
+    rp.add_argument("which", choices=["known", "candidates"],
+                    help="known: BUGS.md section B; candidates: section A (--mlx PY --torch PY)")
+    rp.add_argument("args", nargs=argparse.REMAINDER)
+    rp.set_defaults(fn=cmd_repro)
+
+    vr = sub.add_parser("versions", description="run a triage repro under several venvs, one at a time, "
+                                                "and print whether each reproduced the bug, did not or "
+                                                "could not run; exit 4 when a run timed out or exited "
+                                                "outside the repro contract, else 0")
+    vr.add_argument("repro", help="a triage/*/repro.py, its folder, or a BUGS.md id such as N80")
+    vr.add_argument("--venvs", nargs="+", metavar="DIR",
+                    help="venv folders (default: .venv and out/venvs/*)")
+    vr.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS",
+                    help="stop a run after SECONDS (default 1800)")
+    vr.set_defaults(fn=cmd_versions)
+
+    fa = sub.add_parser("facts", description="write a facts sheet for one report group of BUGS.md rows: "
+                                             "the machine, each row's fields, its repro and the runs saved "
+                                             "by `airlean versions` (Markdown, facts only)")
+    fa.add_argument("ids", nargs="+", metavar="ID", help="BUGS.md ids of the group, such as N80 N81")
+    fa.add_argument("--out", metavar="FILE", help="write the sheet to FILE (default: stdout)")
+    fa.set_defaults(fn=cmd_facts)
+
+    hu = sub.add_parser("hunt", description="AIRLean on new library releases (docs/usage.md, hunting): "
+                                            "immutable builds, fix verification, bisection, version differential")
+    hsub = hu.add_subparsers(dest="hunt_cmd", required=True)
+    h = hsub.add_parser("fetch", description="install one immutable venv per (library, version, commit) "
+                                             "under out/venvs/hunt/, within $AIRLEAN_HUNT_GB (default 10)")
+    h.add_argument("lib", choices=["mlx", "torch"])
+    h.add_argument("version", help="a release such as 0.32.5, 'latest', 'nightly' (PyTorch) or a git commit (MLX)")
+    h.add_argument("--python", default=None, help="base interpreter of the venv (default: this one)")
+    hsub.add_parser("list", description="the fetched builds, their size and whether they are intact")
+    h = hsub.add_parser("verify", description="run the repro of every BUGS.md section A row of LIB on each build")
+    h.add_argument("lib", choices=["mlx", "torch"])
+    h.add_argument("--builds", nargs="+", metavar="ID", help="build ids (default: every build of LIB)")
+    h.add_argument("--ids", nargs="+", metavar="ID", help="BUGS.md ids (default: every section A row of LIB)")
+    h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
+    h = hsub.add_parser("bisect", description="find the adjacent nightlies between which a repro's result "
+                                              "changes (PyTorch nightlies)")
+    h.add_argument("repro", help="a triage/*/repro.py, its folder, or a BUGS.md id")
+    h.add_argument("good", help="older nightly version, e.g. 2.16.0.dev20261012")
+    h.add_argument("bad", help="newer nightly version")
+    h.add_argument("--lib", default="torch", choices=["torch"])
+    h.add_argument("--repeat", type=int, default=1, help="runs per build (any reproduced counts)")
+    h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
+    h = hsub.add_parser("diff", description="replay the fuzz corpus on two builds; report load failures, "
+                                            "verdict changes and value regressions (leads, not findings)")
+    h.add_argument("old", help="a hunt build id, a bench venv name (mlx0325) or a venv folder")
+    h.add_argument("new")
+    h.add_argument("--lib", choices=["mlx", "torch"], default=None)
+    h.add_argument("--ops", nargs="+", default=None, help="fuzz ops or families (default: all)")
+    h.add_argument("--seeds", type=int, default=2, help="seeds 0..N-1 per op (default 2)")
+    h.add_argument("--findings", nargs="+", metavar="JSONL", help="also replay the cases of these findings files")
+    h.add_argument("--bench", default="", metavar="PATTERN", help="also run the bench cases matching PATTERN")
+    h = hsub.add_parser("run", description="one time-boxed pass: fetch the newest builds, verify, diff, report")
+    h.add_argument("--libs", nargs="+", default=["mlx"], choices=["mlx", "torch"])
+    h.add_argument("--nightly", action="store_true", help="also the newest PyTorch nightly")
+    h.add_argument("--hours", type=float, default=8.0, help="start no step after this many hours")
+    h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS", help="per repro run")
+    h.add_argument("--seeds", type=int, default=2)
+    hsub.add_parser("report", description="write the private HTML report out/results/hunt/index.html")
+    for q in hsub.choices.values():
+        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                       help="print the traceback of an AIRLean error")
+        q.set_defaults(usage_parser=q)
+    hu.set_defaults(fn=cmd_hunt)
+    for q in {id(q): q for q in [p, *sub.choices.values(), *ssub.choices.values()]}.values():
+        # accepted before or after the command; SUPPRESS keeps a subcommand from resetting it
+        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                       help="print the traceback of an AIRLean error")
+        q.set_defaults(usage_parser=q)      # the innermost wins: its usage for an unknown option
+    p.commands = list(sub.choices)
+    return p
+
+
+def _typos(p, argv: list) -> argparse.Namespace:
+    """Parse `argv`; a mistyped command or option is a usage error (exit 2) that names the
+    closest valid one, and an unknown option shows the usage of its command, not airlean's."""
+    import difflib
+    word = next((w for w in argv if not w.startswith("-")), None)
+    if word is not None and word not in p.commands:
+        near = difflib.get_close_matches(word, p.commands, n=1)
+        p.error(f"unknown command '{word}'" + (f"; did you mean '{near[0]}'?" if near else "")
+                + " (`airlean --help` lists the commands)")
+    a, extra = p.parse_known_args(argv)
+    if extra:
+        q = a.usage_parser
+        near = difflib.get_close_matches(extra[0].split("=")[0],
+                                         [o for x in q._actions for o in x.option_strings], n=1)
+        q.error(f"unrecognized arguments: {' '.join(extra)}"
+                + (f"; did you mean {near[0]}?" if near else ""))
+    return a
+
+
+def _deprecated_keep(argv: list) -> list:
+    """`check --keep REC.jsonl` (the output path, before `--out`) is `check --out REC.jsonl
+    --keep`, with a warning. Only options before the program's command are looked at."""
+    words = [w for w in argv if not w.startswith("-")]
+    if not words or words[0] != "check":
+        return argv
+    out = list(argv)
+    for i, w in enumerate(out):
+        if w in ("--", "-c", "--code"):
+            break
+        path = w[len("--keep="):] if w.startswith("--keep=") else out[i + 1] if (
+            w == "--keep" and i + 1 < len(out)) else None
+        if path is not None and path.endswith(".jsonl"):
+            print(f"airlean: `--keep {path}` is deprecated: use `--out {path} --keep`", file=sys.stderr)
+            out[i:i + (1 if "=" in w else 2)] = ["--out", path, "--keep"]
+            break
+    return out
+
+
+#: printed once per run with --apple-air
+APPLE_AIR_NOTICE = ("airlean: --apple-air disassembles Apple's metallibs on this machine; the macOS licence "
+                    "(/Library/Documentation/License.lpdf, \"No Reverse Engineering\") restricts that except as "
+                    "the law allows. The result stays in the local cache: do not share it")
+
+
+def main(argv=None) -> int:
+    p = build_parser()
+    argv = _deprecated_keep(list(sys.argv[1:] if argv is None else argv))
+    a = None
+    # the one place that maps errors to exit codes (airlean.errors, docs/exit-codes.md); one
+    # line per error, the traceback only with --debug. argparse exits 2 itself.
+    try:
+        cfg = config.apply(p, argv)     # airlean.toml or [tool.airlean]: defaults of check/analyze
+        a = _typos(p, argv)
+        if cfg:
+            cfg.settle(a)
+        if a.sub == "record":
+            _options_after_out(a)
+        if getattr(a, "cmd", None) and a.cmd[0] == "--":
+            a.cmd = a.cmd[1:]
+        if getattr(a, "apple_air", False):
+            os.environ[APPLE_AIR_ENV] = "1"     # spawned workers and every stage read it (D4)
+            print(APPLE_AIR_NOTICE, file=sys.stderr)
+        try:
+            freed = paths.trim_cache()      # at most once a day: the cache size cap
+        except ValueError as e:             # a bad $AIRLEAN_CACHE_MAX_GB
+            raise UsageError(str(e)) from None
+        if freed:
+            print(f"airlean: {paths.CACHE} was over {paths.cache_cap() / 2 ** 30:g} GiB: deleted "
+                  f"{size_text(freed)} of least recently used files", file=sys.stderr)
+        to_stdout = (["--json -"] if getattr(a, "json", None) == "-" else []) + [
+            f"--format {f}" for f, file in getattr(a, "format", None) or () if not file]
+        if len(to_stdout) > 1:
+            raise UsageError(f"only one output can go to stdout: {', '.join(to_stdout)} (give a FILE)")
+        with interrupts_stop_the_run():
+            if not to_stdout:
+                return a.fn(a)
+            a.json_to = sys.stdout      # that output alone; every other line to stderr
+            with contextlib.redirect_stdout(sys.stderr):
+                return a.fn(a)
+    except UsageError as e:
+        err, msg, code = e, f"error: {e}", USAGE
+    except ToolError as e:
+        err, msg, code = e, f"tool failure: {e}", TOOL
+    except Exception as e:
+        # an unexpected crash is AIRLean failing, not a finding (Python's own exit code is 1)
+        err, msg, code = e, f"tool failure: {type(e).__name__}: {e}", TOOL
+        msg += "" if getattr(a, "debug", False) else " (--debug prints the traceback)"
+    if getattr(a, "debug", False):
+        traceback.print_exception(err)
+    print(f"airlean: {msg}", file=sys.stderr)
+    return code
+
+if __name__ == "__main__":
+    sys.exit(main())

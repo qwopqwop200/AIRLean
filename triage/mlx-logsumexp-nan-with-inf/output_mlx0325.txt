@@ -1,0 +1,15 @@
+mlx 0.32.5
+mlx.core.float32  [nan, 1]                   numpy=nan    gpu=nan    cpu=nan  
+mlx.core.float32  [inf, nan]                 numpy=nan    gpu=inf    cpu=inf  
+mlx.core.float32  [nan, inf]                 numpy=nan    gpu=inf    cpu=inf  
+mlx.core.float32  [-inf, nan]                numpy=nan    gpu=nan    cpu=-inf 
+mlx.core.float32  [nan]*127 + [inf]          numpy=nan    gpu=inf    cpu=nan  
+mlx.core.float32  [inf] + [1]*1000 + [nan]   numpy=nan    gpu=inf    cpu=inf  
+mlx.core.float32  [inf, -inf]                numpy=inf    gpu=inf    cpu=inf  
+mlx.core.float16  [nan, 1]                   numpy=nan    gpu=nan    cpu=nan  
+mlx.core.float16  [inf, nan]                 numpy=nan    gpu=inf    cpu=inf  
+mlx.core.float16  [nan, inf]                 numpy=nan    gpu=inf    cpu=inf  
+mlx.core.float16  [-inf, nan]                numpy=nan    gpu=nan    cpu=-inf 
+mlx.core.float16  [nan]*127 + [inf]          numpy=nan    gpu=inf    cpu=nan  
+mlx.core.float16  [inf] + [1]*1000 + [nan]   numpy=nan    gpu=inf    cpu=inf  
+mlx.core.float16  [inf, -inf]                numpy=inf    gpu=inf    cpu=inf  

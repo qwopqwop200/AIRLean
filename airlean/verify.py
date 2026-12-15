@@ -1,0 +1,254 @@
+"""Witness certificates for DEFINITE findings and their re-check.
+
+A certificate is a small JSON document about one DEFINITE finding of the interpreter (or of the
+launch check): the launch it was seen in (recording, dispatch key, kernel, code identity, grid),
+the sha256 of the AIR the interpreter ran and of every input byte range it was given (and where
+those bytes came from: the recording's snapshot, stage A's chained replay, a snapshot window, or
+nothing), the witness thread(s), the rule and the fact checked (`offset 16384 >= size 16384`).
+`analyze --witness DIR` writes one per DEFINITE finding (docs/findings.md, "Witness
+certificates").
+
+`airlean verify` re-checks one with Lean (`lean_check`, below). Verdicts: verified (exit 0);
+refuted (exit 1: the replay does not show it, a bug in AIRLean or a recording that changed);
+cannot check (exit 3: the recording, the AIR or the input bytes differ). The former Python
+re-check in the interpreter is a test reference now (tests/verify_ref.py).
+
+Version 2 adds what lets the Lean checker (`lake exe airlean-check`,
+lean/AIRLean/Rec/Cert.lean) read the launch and the bytes from the recording itself: the dispatch
+line by byte offset and sha256, the source's sha256 and the library path, the AIR's path, the
+number of bytes each input hash covers and each binding's tensor extent, the witness threadgroups, the fills of the bytes the
+interpreter treats as unknown (generated, or an inexact snapshot) that a replay runs under
+(`fill`: machine.FILLS, the fills every DEFINITE survives, machine._multi_fill), the schedule
+choices (null until the Lean evaluator fills them) and the finding's tier. `airlean verify` runs
+`airlean-check` (lean_check) and takes its verdict; a missing or stale executable is exit 4.
+Version 1 certificates stay readable.
+
+`airlean-check` replays the witness threadgroup of a stage-B finding (`replayed`: out of bounds,
+null or dead access, division faults, `unreachable`, poison used as an address, divisor or
+branch condition; races, with the partner's threadgroup; barrier divergence, misaligned access,
+use of an inactive lane's or a never-written value) with the Lean evaluator
+(lean/AIRLean/Check/Replay.lean, Check/Race.lean), under each fill.
+An analysis keeps such a finding DEFINITE or CONFIRMED (from DEFINITE, or by triage) only when
+Lean confirms it (lean_replay); a Lean refutation of a DEFINITE is a tool failure (exit 4).
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Optional
+
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, pid_of_origin
+from .verdict import jsonable
+
+SCHEMA = "airlean-witness"
+VERSION = 2
+FACT_KEYS = ("alloc", "size", "offset", "bytes", "rule", "use", "threadgroups_executed",
+             "threadgroups_launched")
+# what Lean's replay reads besides: where a poison-use faults, the other access of a race, the
+# lines of a barrier divergence, the align of a misaligned access
+CERT_FACT_KEYS = (*FACT_KEYS, "use_line", "other_line", "word_offset", "lines", "align")
+# the rules of the stage-B findings Lean replays (lean/AIRLean/Check/Replay.lean, claimOf): faults,
+# races, barrier divergence, misaligned accesses, uses of inactive-lane and never-written values,
+# values read past a bound tensor's storage
+REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "div-by-zero", "sdiv-overflow",
+                  "unreachable", "poison-use", "race-threadgroup", "race-device",
+                  "barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
+                  "stale-tensor-use")
+VERIFIED, REFUTED, UNCHECKED = "verified", "refuted", "cannot check"
+
+
+def _sha(b: Optional[bytes]) -> Optional[str]:
+    return hashlib.sha256(b).hexdigest() if b is not None else None
+
+
+def _bindings(d: Dispatch) -> list:
+    return sorted(d.buffers, key=lambda b: b.index) + sorted(d.pointer_targets(), key=lambda r: r.buffer_id)
+
+
+def _origin(orig, b) -> str:
+    """Where the bytes the interpreter got for binding b came from (orig: the recorded binding)."""
+    if orig is not None and orig.exact():
+        return "snapshot"
+    if b.exact():
+        return "chained"
+    return "window" if b.data is not None else "unknown"
+
+
+def input_hashes(d: Dispatch, recorded: Optional[Dispatch] = None) -> list:
+    """One entry per binding and pointer target of `d` (the launch as the interpreter got it;
+    recorded: as the recording has it, to tell snapshots from chained bytes)."""
+    rec = {(b.index, b.buffer_id): b for b in _bindings(recorded)} if recorded is not None else {}
+    out = []
+    for b in _bindings(d):
+        out.append({"index": b.index, "buffer_id": b.buffer_id, "length": b.length,
+                    "from": _origin(rec.get((b.index, b.buffer_id)), b), "sha256": _sha(b.data),
+                    "before_sha256": _sha(b.data_before),
+                    "bytes": len(b.data) if b.data is not None else None,
+                    "before_bytes": len(b.data_before) if b.data_before is not None else None,
+                    # read as exact (an unordered GPU copy: narrowed, hazard.bindings.untaint)
+                    "valid": bool(b.data_valid),
+                    # the tensor storage bound there, as the interpreter took it
+                    "extent": b.extent, "extent_src": b.extent_src})
+    return out
+
+
+def dispatch_lines(rec, keys: set) -> dict:
+    """Dispatch.key() -> {"offset", "sha256"} of the first line of each of `keys` in the dispatch
+    file of recording `rec`: the line's byte offset and the sha256 of its bytes without `\\n`."""
+    out: dict = {}
+    pos = 0
+    with open(rec, "rb") as f:
+        for raw in f:
+            at, pos = pos, pos + len(raw)
+            try:
+                o = json.loads(raw)
+                k = (o["pid"] if "pid" in o else pid_of_origin(str(o.get("origin", ""))),
+                     o.get("epoch", 0), o.get("seq", 0))
+                wanted = k in keys and k not in out
+            except (ValueError, TypeError, AttributeError, RecursionError):
+                continue
+            if wanted:
+                out[k] = {"offset": at, "sha256": _sha(raw.rstrip(b"\n"))}
+    return out
+
+
+def _from_definite(f) -> bool:
+    """DEFINITE, or CONFIRMED from DEFINITE (analyze.confirm_by_fill)."""
+    return f.tier == DEFINITE or (f.tier == CONFIRMED and (f.details or {}).get("promoted_from") == DEFINITE)
+
+
+def certifiable(f) -> bool:
+    """A DEFINITE finding (or one CONFIRMED from DEFINITE) of the interpreter with a witness
+    thread, or of the launch check."""
+    det = f.details or {}
+    src = det.get("source", "sem")
+    return _from_definite(f) and (src == "launch" or (src == "sem" and f.thread is not None))
+
+
+def replayed(f) -> bool:
+    """A stage-B finding of a rule Lean replays (REPLAYED_RULES) with a witness thread, whose
+    tier Lean decides (lean_replay): DEFINITE, or CONFIRMED (from DEFINITE, or a SUSPECT triage
+    promoted)."""
+    det = f.details or {}
+    return (det.get("source", "sem") == "sem" and det.get("rule") in REPLAYED_RULES
+            and f.tier in (DEFINITE, CONFIRMED) and f.thread is not None)
+
+
+def _renamed(d: Dispatch, new: str) -> Dispatch:
+    """Launch d with its kernel renamed to `new` in its source, as
+    targets.driver.uniquify_kernel_names does (a whole-identifier substitution)."""
+    import dataclasses
+    pat = re.compile(r"\b" + re.escape(d.kernel) + r"\b")
+    return dataclasses.replace(d, kernel=new, source=pat.sub(new, d.source or ""))
+
+
+def _unrenamed(d: Dispatch) -> Optional[Dispatch]:
+    """Launch d as recorded if targets.driver.uniquify_kernel_names renamed it (`name__` and the
+    first 10 hex digits of the recorded source's sha1), else None."""
+    m = re.fullmatch(r"(.+)__([0-9a-f]{10})", d.kernel)
+    if not m or not d.source:
+        return None
+    old = _renamed(d, m.group(1))
+    if hashlib.sha1(old.source.encode()).hexdigest()[:10] != m.group(2) or _renamed(old, d.kernel).source != d.source:
+        return None
+    return old
+
+
+def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str], rec,
+                line: Optional[dict] = None) -> dict:
+    """The certificate of finding f, seen in launch d (with the inputs the interpreter got) of
+    recording `rec`, whose AIR is the file `ll`; line: the launch's dispatch_lines entry. A
+    launch the target driver renamed (uniquify_kernel_names) is named as recorded, with
+    `renamed_to`: the name in the AIR."""
+    from . import __version__
+    from .pipeline import code_id
+    from .runopts import FILLS
+    det = f.details or {}
+    threads = [jsonable(t) for t in (f.thread, f.other_thread) if t is not None]
+    old = _unrenamed(d)
+    shown = old or d
+    return {"schema": SCHEMA, "schema_version": VERSION, "airlean_version": __version__,
+            "recording": str(Path(rec).resolve()) if rec else None,
+            "dispatch": {"pid": d.pid, "epoch": d.epoch, "seq": d.seq, "kernel": shown.kernel,
+                         "code": code_id(shown), "kind": d.dispatch_kind, "grid": list(d.grid),
+                         "tpt": list(d.threads_per_threadgroup), "line": line,
+                         "source_sha256": _sha(shown.source.encode()) if shown.source is not None else None,
+                         "library_path": d.library_path,
+                         **({"renamed_to": d.kernel} if old else {})},
+            "air_sha256": _sha(Path(ll).read_bytes()) if ll else None,
+            "air_path": str(Path(ll).resolve()) if ll else None,
+            "inputs": input_hashes(d, recorded),
+            "witness": {"threadgroups": list({json.dumps(t[0]): t[0] for t in threads}.values()),
+                        "fill": list(FILLS)},
+            "schedule": {"barrier_phase_order": None, "simd_lane_order": None},
+            "finding": {"kind": f.kind, "tier": f.tier, "line": f.line, "source": det.get("source", "sem"),
+                        "thread": jsonable(f.thread), "other_thread": jsonable(f.other_thread),
+                        "fact": {k: det[k] for k in CERT_FACT_KEYS if k in det},
+                        "address": f.address, "message": f.message}}
+
+
+def file_name(cert: dict, n: int) -> str:
+    d, f = cert["dispatch"], cert["finding"]
+    return f"{n:03d}-{f['kind']}-{d['kernel'][:60]}-seq{d['seq']}-line{f['line']}.json"
+
+
+# --------------------------------------------------------------------------- the Lean check
+
+_LEAN_VERDICTS = {"verified": VERIFIED, "refuted": REFUTED, "cannot check": UNCHECKED}
+
+
+def lean_check(cert_path, rec=None) -> tuple:
+    """(verdict, reason) of `airlean-check` (lean/AirCheck.lean) on a certificate file. Its
+    output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
+    is stale (leanexe.require), is a tool failure (ToolError)."""
+    from . import leanexe
+    from .errors import ToolError
+    from .gpu import mathtab
+    exe = leanexe.require("airlean-check", "the witness replay")
+    math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
+    r = subprocess.run([str(exe), str(cert_path), *(["--recording", str(rec)] if rec else []),
+                        *(["--math", str(math)] if math else [])],
+                       capture_output=True, text=True, timeout=3600)
+    verdict, _, why = r.stdout.strip().partition(": ")
+    if verdict not in _LEAN_VERDICTS or r.returncode != {"verified": 0, "refuted": 1}.get(verdict, 3):
+        raise ToolError(f"airlean-check failed (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-300:]}")
+    return _LEAN_VERDICTS[verdict], why
+
+
+def lean_replay(findings: list, certs: list, stats, failures: Optional[list] = None) -> None:
+    """Lean decides stage-B findings: each of `findings` (replayed) keeps its
+    tier only if `airlean-check` confirms its certificate (`certs`: (finding, certificate) of
+    those that have one) by replaying the witness; otherwise SUSPECT. details.lean holds Lean's
+    verdict and reason, stats counts them (lean:verified, lean:refuted, lean:cannot check). A
+    refutation of a finding the interpreter called DEFINITE is an AIRLean bug: said on stderr,
+    and a tool failure (leanexe.disagree: appended to `failures`, or a ToolError; a Mismatch
+    under pytest). Without the built executable a ToolError (exit 4)."""
+    if not findings:
+        return
+    from . import leanexe
+    leanexe.require("airlean-check", "the witness replay of the interpreter's findings")
+    cert_of = {id(f): c for f, c in certs}
+    with tempfile.TemporaryDirectory(prefix="airlean-replay-") as tmp:
+        for k, f in enumerate(findings):
+            c = cert_of.get(id(f))
+            if c is None or not c.get("recording"):
+                verdict, why = UNCHECKED, "no witness certificate (no recording, or no witness thread)"
+            else:
+                p = Path(tmp) / f"{k}.json"
+                p.write_text(json.dumps(c))
+                verdict, why = lean_check(p)
+            stats[f"lean:{verdict}"] += 1
+            f.details = dict(f.details or {}, lean=f"{verdict}: {why}")
+            if verdict == VERIFIED:
+                continue
+            definite = _from_definite(f)
+            f.tier = SUSPECT
+            if verdict == REFUTED and definite:
+                msg = f"Lean refutes {f.kind} at line {f.line} of {f.kernel} (an AIRLean bug?): {why}"
+                print(f"[lean] {msg}", file=sys.stderr)
+                leanexe.disagree(msg, failures)

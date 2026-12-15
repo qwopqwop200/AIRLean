@@ -1,0 +1,125 @@
+"""`analyze --untrusted`: analysing a recording from someone else.
+
+A recording is a program. Its Metal source and metallibs go through Apple's toolchain, whose
+LLVM-based tools are not hardened against crafted input ("a maliciously crafted ... bitcode
+input file can cause arbitrary code to execute", https://llvm.org/docs/Security.html), and
+stage A runs them on this Mac's GPU. With --untrusted (untrusted()):
+  * the recording must pass the validator (airlean.validate) before anything else reads it;
+  * every toolchain call of airlean.air.compile runs under `sandbox-exec` with a deny-default
+    profile (profile()): it may run and read only the toolchain, the SDK, the system's own
+    files and its input folder, write only its output folder, has no network and no IPC, and
+    gets an empty environment. The llvmlite fallback, which parses bitcode in-process, is off;
+  * a metallib is read only from the recording's own libs/ folder (library()); a path outside
+    it is refused, so the recording cannot make AIRLean read a local file;
+  * a source above MAX_SOURCE bytes or a metallib above MAX_LIBRARY bytes is refused, and a
+    toolchain call is stopped after TIMEOUT seconds;
+  * stage A does not run unless --allow-gpu (cli.pipeline_options): it runs the recorded code
+    and launch sizes on the GPU, where a crafted kernel can hang or fault the GPU of the
+    machine (and with it the display), not just the analysis. Its compiles of recorded source
+    run in Metal's compiler service, which cannot read local files either (an `#include` of
+    /etc/passwd or of a file in the home folder is "file not found" on macOS 27).
+Refused code is not analysed: the coverage block counts it, and the report gives the reason.
+The two environment variables carry the mode to the interpreter workers (spawned processes).
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import tempfile
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterable
+
+from .errors import ToolError
+
+LIBS_ENV = "AIRLEAN_UNTRUSTED"          # the recording's libs/ folder; set: --untrusted is on
+SCRATCH_ENV = "AIRLEAN_UNTRUSTED_TMP"   # this run's scratch folder (compiles, module cache)
+MAX_SOURCE = 4 << 20        # bytes of Metal source; the largest seen in real recordings is 55 KB
+MAX_LIBRARY = 256 << 20     # bytes of a metallib; MLX's whole mlx.metallib is 214 MB
+TIMEOUT = 120               # seconds per toolchain call (a 55 KB source compiles in under 1 s)
+SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+
+
+def untrusted() -> bool:
+    return bool(os.environ.get(LIBS_ENV))
+
+
+def scratch() -> Path:
+    return Path(os.environ[SCRATCH_ENV])
+
+
+def library(path) -> Path:
+    """`path` resolved (symbolic links followed), when it is a file in the recording's libs/
+    folder of at most MAX_LIBRARY bytes; ValueError otherwise. A libs/ that is itself a link
+    (to the home folder, say) is refused: it would widen the folder."""
+    libs, p = Path(os.environ[LIBS_ENV]), Path(path).resolve()
+    if libs.is_symlink():
+        raise ValueError(f"{path}: the recording's libs/ folder is a symbolic link (refused with --untrusted)")
+    if not p.is_relative_to(libs.resolve()):
+        raise ValueError(f"{path} lies outside the recording's libs/ folder (refused with --untrusted)")
+    if p.stat().st_size > MAX_LIBRARY:
+        raise ValueError(f"{path} has {p.stat().st_size} bytes, above the --untrusted cap of {MAX_LIBRARY}")
+    return p
+
+
+def _quote(p: Path) -> str:
+    return '"' + str(p).replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def _ancestors(paths: Iterable[Path]) -> set:
+    """Every folder above each path, as given and resolved (/var is /private/var): the tools
+    look up the folders on the way to a file they may open."""
+    out = set()
+    for p in paths:
+        for q in {Path(os.path.abspath(p)), Path(p).resolve()}:
+            out.update(q.parents)
+    return out
+
+
+def profile(tools: Path, reads: Iterable[Path], writes: Iterable[Path]) -> str:
+    """A deny-default sandbox profile: run programs under `tools`; read `tools`, `reads`,
+    `writes` and the system's own files (/System, /usr but not /usr/local: libraries, the dyld
+    cache); write `writes`. Nothing else: no network, no IPC, no home folder. Paths are folders."""
+    reads, writes = [Path(p) for p in reads], [Path(p) for p in writes]
+    mine = [tools, *reads, *writes]
+    sub = lambda ps: " ".join(f"(subpath {_quote(Path(p).resolve())})" for p in ps)  # noqa: E731
+    meta = " ".join(f"(literal {_quote(p)})" for p in sorted(_ancestors(mine)))
+    return "\n".join([
+        "(version 1)",
+        "(deny default)",
+        f"(allow process-exec {sub([tools])})",
+        "(allow process-fork)",
+        "(allow sysctl-read)",
+        f"(allow file-read-metadata {meta})",
+        f'(allow file-read* (literal "/") (subpath "/System") (subpath "/usr") '
+        f'(literal "/dev/null") (literal "/dev/urandom") (literal "/dev/random") {sub(mine)})',
+        f'(allow file-write* (literal "/dev/null") {sub(writes)})',
+        '(deny file-read* (subpath "/usr/local"))',     # not the system's: Homebrew on Intel Macs
+    ])
+
+
+@contextmanager
+def untrusted_run(rec: str):
+    """Analyse recording `rec` in untrusted mode inside this block: refuse a recording the
+    validator finds corrupt (ToolError, exit 4), then switch the mode on for this process and
+    the workers it spawns, with a scratch folder that is deleted at the end."""
+    from .validate import validate
+    if not Path(SANDBOX_EXEC).exists():
+        raise ToolError(f"--untrusted needs {SANDBOX_EXEC}, which is missing")
+    r = validate(rec)
+    if r.n_problems:
+        raise ToolError(f"--untrusted: {rec} is corrupt ({r.n_problems} problem(s); first: "
+                        f"{r.problems[0]}); `airlean rec validate` lists them")
+    tmp = tempfile.mkdtemp(prefix="airlean-untrusted-")
+    old = {k: os.environ.get(k) for k in (LIBS_ENV, SCRATCH_ENV)}
+    os.environ[LIBS_ENV] = str(Path(rec).resolve().parent / "libs")
+    os.environ[SCRATCH_ENV] = tmp
+    try:
+        yield
+    finally:
+        for k, v in old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+        shutil.rmtree(tmp, ignore_errors=True)

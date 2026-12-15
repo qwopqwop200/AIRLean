@@ -1,0 +1,16 @@
+{"unretained":1,"epoch":44510032612083,"cb":1,"q":1,"n":0,"ev":"cb","pid":67808}
+{"hazard_raw":1,"uid":2,"buf":"0x11f9cdbb0","len":4096,"storage":0,"heap":false,"hazard":"untracked","epoch":44510032612083,"n":1,"ev":"buffer","pid":67808}
+{"enc":3,"cb":1,"epoch":44510032612083,"concurrent":1,"kind":"compute","n":2,"ev":"enc","pid":67808}
+{"n":3,"pid":67808,"enc":3,"cb":1,"epoch":44510032612083,"bufs":[["0x11f9cdbb0",2]],"pso":{"exec_width":32,"max_threads":1024,"static_tg":0},"ev":"dispatch","seq":0}
+{"hazard_raw":1,"uid":4,"buf":"0x10fd7cc00","len":4096,"storage":0,"heap":false,"hazard":"untracked","epoch":44510032612083,"n":4,"ev":"buffer","pid":67808}
+{"enc":3,"scope":1,"cb":1,"epoch":44510032612083,"n":5,"ev":"barrier","pid":67808}
+{"n":6,"pid":67808,"enc":3,"cb":1,"epoch":44510032612083,"bufs":[["0x11f9cdbb0",2],["0x10fd7cc00",4],["0x11f9cdbb0",2]],"pso":{"exec_width":32,"max_threads":1024,"static_tg":256},"ev":"dispatch","seq":1}
+{"enc":3,"cb":1,"epoch":44510032612083,"fence":5,"n":7,"ev":"fence_update","pid":67808}
+{"enc":3,"cb":1,"n":8,"epoch":44510032612083,"ev":"end","pid":67808}
+{"epoch":44510032612083,"cb":1,"event":6,"value":1,"n":9,"ev":"signal","pid":67808}
+{"n":10,"cb":1,"epoch":44510032612083,"ev":"commit","pid":67808}
+{"unretained":1,"epoch":44510032612083,"cb":2,"q":1,"n":11,"ev":"cb","pid":67808}
+{"epoch":44510032612083,"value":0,"n":12,"event":6,"ev":"host_event","pid":67808}
+{"epoch":44510032612083,"value":1,"n":13,"event":6,"ev":"host_event","pid":67808}
+{"status":4,"cb":1,"n":14,"epoch":44510032612083,"ev":"complete","pid":67808}
+{"status":4,"cb":1,"n":15,"epoch":44510032612083,"ev":"host_wait","pid":67808}

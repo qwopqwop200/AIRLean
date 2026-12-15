@@ -1,0 +1,22 @@
+llama.cpp b13115 (98c7da3)
+== n = 1024 (K = 4): Metal threadgroup memory 32768 bytes (<= 64 KiB)
+  CPU   max |x - float64| = 3.15e-08 (0 of 4096 wrong)
+  MTL0  max |x - float64| = 3.85e-08 (0 of 4096 wrong)
+  first values: ref=-0.333333 metal=-0.333333  ref= 0.279333 metal= 0.279333  ref= 0.225333 metal= 0.225333  
+== n = 2048 (K = 4): Metal threadgroup memory 65536 bytes (<= 64 KiB)
+  CPU   max |x - float64| = 2.45e-08 (0 of 8192 wrong)
+  MTL0  max |x - float64| = 3.7e-08 (0 of 8192 wrong)
+  first values: ref=-0.333333 metal=-0.333333  ref= 0.279333 metal= 0.279333  ref= 0.225333 metal= 0.225333  
+== n = 2049 (K = 4): Metal threadgroup memory 66560 bytes (> 64 KiB)
+  CPU   max |x - float64| = 2.42e-08 (0 of 8196 wrong)
+  MTL0  max |x - float64| = inf (8196 of 8196 wrong)
+  first values: ref=-0.333333 metal=-inf  ref= 0.279333 metal= inf  ref= 0.225333 metal= inf  
+== n = 2080 (K = 4): Metal threadgroup memory 66560 bytes (> 64 KiB)
+  CPU   max |x - float64| = 2.51e-08 (0 of 8320 wrong)
+  MTL0  max |x - float64| = inf (8320 of 8320 wrong)
+  first values: ref=-0.333333 metal=-inf  ref= 0.279333 metal= inf  ref= 0.225333 metal= inf  
+== n = 4096 (K = 4): Metal threadgroup memory 131072 bytes (> 64 KiB)
+  CPU   max |x - float64| = 2.46e-08 (0 of 16384 wrong)
+  MTL0  max |x - float64| = inf (16384 of 16384 wrong)
+  first values: ref=-0.333333 metal= 21333.3  ref= 0.279333 metal=-17877.3  ref= 0.225333 metal=-14421.3  
+BUG REPRODUCED: SOLVE_TRI on Metal is wrong once its threadgroup buffer exceeds 64 KiB (n > 2048); controls and CPU are exact

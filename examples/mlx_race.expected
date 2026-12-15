@@ -1,0 +1,1 @@
+[DEFINITE] race in custom_kernel_reverse64_float_float [your kernel (mx.fast.metal_kernel)] ... data race on threadgroup global 'tile': read at line 21 vs write at line 17, same threadgroup, no barrier in between

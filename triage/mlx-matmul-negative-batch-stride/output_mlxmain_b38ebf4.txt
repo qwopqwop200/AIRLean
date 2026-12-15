@@ -1,0 +1,16 @@
+# python: out/venvs/mlxmain/bin/python
+# cmd: repro.py   
+# date: Thu Dec 10 19:56:49 KST 2026
+mlx 0.33.0.dev20261210+b38ebf4
+matmul gemv, b[:, ::-1] (4-D)                                  wrong      0/520    max|err| 0
+matmul gemv, b[::-1] (4-D)                                     wrong      0/520    max|err| 0
+control: matmul gemv, b[::-1] (3-D, one batch dim)             wrong      0/260    max|err| 0
+addmm mlx.core.float32, c[::-1] (4-D)                          wrong      0/16384  max|err| 0
+addmm mlx.core.float32, c[:, ::-1] (4-D)                       wrong      0/16384  max|err| 0
+control: addmm mlx.core.float32, c contiguous                  wrong      0/16384  max|err| 0
+addmm mlx.core.float16, c[::-1] (4-D)                          wrong      0/16384  max|err| 0
+addmm mlx.core.float16, c[:, ::-1] (4-D)                       wrong      0/16384  max|err| 0
+control: addmm mlx.core.float16, c contiguous                  wrong      0/16384  max|err| 0
+gather_mm, b[::-1] (3-D)                                       wrong      0/3267   max|err| 0
+control: gather_mm, b contiguous                               wrong      0/3267   max|err| 0
+# exit status: 0

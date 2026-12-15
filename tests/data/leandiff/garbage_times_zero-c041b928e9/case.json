@@ -1,0 +1,184 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_control.py::test_garbage_times_an_exact_zero_is_not_definite",
+ "air": "kernel.ll",
+ "kernel": "garbage_times_zero",
+ "dispatch": "threadgroups",
+ "grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  32,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'w'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 256,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'x'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 128,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 2,
+   "name": "buffer(2) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 1024,
+   "file": "a2.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 3,
+   "name": "setBytes(3) 'n'",
+   "kind": "bytes",
+   "space": 2,
+   "size": 4,
+   "file": "a3.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 4,
+   "name": "setBytes(4) 's_out'",
+   "kind": "bytes",
+   "space": 2,
+   "size": 4,
+   "file": "a4.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": true,
+   "offset": 0,
+   "length": 256,
+   "writable": false
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": true,
+   "offset": 0,
+   "length": 128,
+   "writable": false
+  },
+  {
+   "index": 2,
+   "kind": "buffer",
+   "alloc": 2,
+   "whole": true,
+   "offset": 0,
+   "length": 1024,
+   "writable": true
+  },
+  {
+   "index": 3,
+   "kind": "bytes",
+   "alloc": 3
+  },
+  {
+   "index": 4,
+   "kind": "bytes",
+   "alloc": 4
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   5,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 6807,
+  "steps_per_threadgroup": [
+   6802
+  ],
+  "findings": [
+   {
+    "kind": "uninit-read",
+    "tier": "suspect",
+    "line": 199,
+    "thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      5,
+      0,
+      0
+     ]
+    ],
+    "other_thread": null,
+    "fact": {
+     "rule": "uninit-use",
+     "use": "value stored to buffer(2) 'out'"
+    }
+   }
+  ],
+  "memory": {},
+  "trace": "trace.json"
+ }
+}

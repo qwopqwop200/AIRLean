@@ -1,0 +1,110 @@
+name: Release
+
+# A v* tag builds the sdist and the macOS arm64 wheel that carries the Lean executables
+# (scripts/build_wheel.py), checks that the installed wheel runs them without lake, and publishes
+# both to PyPI through trusted publishing (OIDC, no token), with attestations. Running the
+# workflow by hand (workflow_dispatch) publishes the same build to TestPyPI as a release dry run.
+# Every action is pinned by commit SHA; .github/dependabot.yml keeps the pins current.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:                    # one release run per ref at a time; never cancel a publish
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build sdist and macOS arm64 wheel
+    runs-on: macos-14           # arm64: the wheel is tagged macosx_14_0_arm64
+    timeout-minutes: 180        # the Lean build from scratch
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false     # no cache that another workflow could have written
+      - name: Lean executables
+        # elan with lean/lean-toolchain, then `lake build` from scratch (no cache, as above)
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+      - name: sdist
+        run: uv build --sdist -o dist
+      - name: macOS arm64 wheel with the Lean executables
+        run: uv run --no-project --python 3.12 python scripts/build_wheel.py dist
+      - name: The tag names the package version
+        if: github.event_name == 'push'
+        run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_14_0_arm64.whl"
+      - name: The wheel is under PyPI's 100 MB file limit
+        run: for f in dist/*; do test "$(stat -f %z "$f")" -lt 100000000 || { echo "$f is too big"; exit 1; }; done
+      - name: The installed wheel runs its Lean executables
+        # outside the checkout, so that the installed package is imported; no lake is asked
+        working-directory: ${{ runner.temp }}
+        run: |
+          uv venv -q --python 3.12 wheel-venv
+          uv pip install -q --python wheel-venv/bin/python "$GITHUB_WORKSPACE"/dist/*.whl
+          wheel-venv/bin/python -c '
+          from airlean import leanexe, verdict
+          assert leanexe.BUNDLED, leanexe.BIN
+          bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
+          assert not bad, bad
+          print(len(leanexe.EXES), "Lean executables current;", verdict.ask([{"op": "tables"}])[0].keys())
+          '
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
+
+  pypi:
+    name: Publish to PyPI
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: pypi
+      url: https://pypi.org/project/airlean/
+    permissions:
+      id-token: write           # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          attestations: true
+
+  testpypi:
+    name: Publish to TestPyPI
+    if: github.event_name == 'workflow_dispatch'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/project/airlean/
+    permissions:
+      id-token: write           # trusted publishing
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086  # v1.14.3
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          attestations: true

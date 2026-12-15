@@ -1,0 +1,3 @@
+# The sdist holds what the wheel is built from. The tests need the whole repository (fixtures,
+# golden snapshots, research/), so none of them is shipped.
+prune tests

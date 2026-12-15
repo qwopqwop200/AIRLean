@@ -1,0 +1,70 @@
+"""Grouped, readable findings. Findings of one root cause
+are one report entry that says where the others are; each entry has one line of what to do;
+`--json` keeps every finding and adds its group number. GPU-free.
+
+The acceptance check is the golden report text of three bench cases (tests/golden/report/,
+built by tests/golden_cases.report_text). If a change is intended, refresh it with
+`python scripts/golden_update.py --reports` and read the diff."""
+import pytest
+
+import golden_cases as G
+from airlean import analyze, cli
+from airlean.dispatch import DEFINITE, KINDS, SUSPECT, Finding
+from airlean.findings import ADVICE, INVARIANT, advice, group_findings
+
+
+@pytest.mark.parametrize("name", G.REPORT_CASES)
+def test_golden_report_text(name):
+    want = (G.REPORT / f"{name}.txt").read_text()
+    got = G.report_text(name)
+    assert got == want, (f"report text of {name} changed; if intended: python "
+                         f"scripts/golden_update.py --reports\n{got}")
+
+
+def _race(line, other_line, thread=((0, 0, 0), (0, 0, 0)), other=((0, 0, 0), (64, 0, 0)), tier=DEFINITE):
+    return Finding("race", tier, "k", f"write at line {line} vs read at line {other_line}", line=line,
+                   thread=thread, other_thread=other, witness=(1, 0, 4),
+                   details={"other_line": other_line, "code": "lib:k.metallib"})
+
+
+def test_groups():
+    a, b, c = _race(289, 192), _race(292, 192, other=((0, 0, 0), (66, 0, 0))), _race(280, 325)
+    suspect = _race(299, 192, tier=SUSPECT)
+    # same-line write/write races: grouped by their pair of witness threads
+    w1, w2 = _race(3182, 3182), _race(6192, 6192)
+    w3 = _race(3207, 3207, thread=((0, 0, 0), (5, 0, 0)))
+    # out-of-bounds accesses at different lines stay apart
+    o1 = Finding("oob-read", DEFINITE, "k", "m", line=94, thread=((0, 3, 0), (4, 0, 0)))
+    o2 = Finding("oob-read", DEFINITE, "k", "m", line=112, thread=((0, 3, 0), (4, 0, 0)))
+    hz = [Finding("dispatch-race", SUSPECT, k, "m", details={"buffer": buf, "pid": 7, "seq_a": a, "seq_b": b})
+          for k, buf, a, b in (("x", "0x1", 0, 6), ("y", "0x1", 1, 6), ("x", "0x2", 0, 6))]
+    gs = group_findings([a, b, c, suspect, w1, w2, w3, o1, o2, *hz])
+    assert gs == [[a, b], [c], [suspect], [w1, w2], [w3], [o1], [o2], hz[:2], hz[2:]]
+    assert cli.format_group(gs[0])[1] == "  2 findings against the access at AIR line 192: AIR lines 289, 292"
+    assert cli.format_group(gs[3])[1] == "  2 findings with the same witness threads: AIR lines 3182, 6192"
+    assert cli.format_group(gs[7])[1] == "  2 findings on buffer 0x1: seq 0->6, 1->6"
+    assert len(cli.format_group(gs[1])) == 2         # one finding: no count line
+
+
+def test_json_keeps_every_finding_with_its_group():
+    fs = [_race(289, 192), _race(292, 192), _race(280, 325)]
+    res = analyze.Analysis(findings=fs)
+    doc = cli.findings_document(res, [], 1)
+    assert [x["group"] for x in doc["findings"]] == [1, 1, 2]
+
+
+def test_readable_finding_line():
+    f = Finding("race", DEFINITE, "k", "write on threadgroup global @_ZZ9rader_fftILi256EDv2_fS0_EvPU9"
+                "MTLdeviceKT0_RU11MTLconstantKiSG_Dv3_jSH_E9shared_in (size 2048)", line=7,
+                thread=((0, 0, 0), (0, 0, 1)), other_thread=((0, 1, 0), (0, 0, 0)))
+    assert cli.format_finding(f) == (
+        "[DEFINITE] race in k (AIR line 7) thread (0, 0, 1) of threadgroup (0, 0, 0) and thread "
+        "(0, 0, 0) of threadgroup (0, 1, 0): write on threadgroup global 'shared_in' (size 2048)")
+    assert cli.demangle("@_ZZ3fooE9notthis") == "@_ZZ3fooE9notthis"   # length does not match
+
+
+def test_every_kind_has_advice():
+    assert set(ADVICE) == KINDS - {"unsupported"} | {INVARIANT}
+    assert advice(Finding("race", DEFINITE, "k", "m")) == ADVICE["race"]
+    assert "--triage" in advice(Finding("race", SUSPECT, "k", "m"))
+    assert "--triage" not in advice(Finding("dispatch-race", SUSPECT, "k", "m", details={"source": "hazard"}))

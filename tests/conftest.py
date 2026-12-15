@@ -1,0 +1,154 @@
+"""Test selection by environment.
+
+Markers (registered in pyproject.toml):
+  gpu        needs a Metal device (real GPU replay, recorder, MLX/PyTorch on the GPU)
+  corpus     needs local data that is not committed: the paths given as the marker's
+             arguments (`@pytest.mark.corpus(TORCH215)`), by default the MLX AIR corpus
+             (`airlean setup --mlx-air head`). Tests do not skip themselves for missing
+             data; they name it here, so that `-m "not corpus"` leaves them out
+  slow       takes more than ~30 s
+  toolchain  needs the Metal compiler (`xcrun metal`); no GPU needed
+  lean       builds lean/ targets of its own or runs the Lean toolchain (`lake`) itself
+  golden     golden verdict snapshots (tests/test_golden.py); GPU-free, in the fast suite
+
+`gpu`, `corpus` and `toolchain` tests are skipped automatically when the requirement is missing.
+With AIRLEAN_REQUIRE_TOOLCHAIN=1 (set by scripts/preflight.sh) a missing toolchain is an error.
+Lean decides every verdict, so every test needs the Lean executables: the session builds them
+(`_lean_built`); without `lake` the tests that reach a decider fail with its ToolError, which
+names `airlean setup --lean`. No test is skipped for want of Lean.
+CI (scripts/preflight.sh, after `lake build` in lean/) runs:  pytest -m "not gpu and not corpus and not slow"
+"""
+from __future__ import annotations
+
+import functools
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+TESTS = Path(__file__).resolve().parent
+sys.path.insert(0, str(TESTS))   # tests import helpers from sibling test modules
+
+if os.environ.get("AIRLEAN_LEANDIFF"):   # export every interpreter launch as a leandiff case
+    import leandiff                      # (tests/leandiff.py), before a test imports run_dispatch
+    leandiff.capture_all()
+
+
+@functools.lru_cache(maxsize=None)
+def metal_device() -> str | None:
+    """Name of the default Metal device, or None."""
+    if os.environ.get("AIRLEAN_NO_GPU"):
+        return None
+    try:
+        import Metal
+        dev = Metal.MTLCreateSystemDefaultDevice()
+    except Exception:  # noqa: BLE001
+        return None
+    return str(dev.name()) if dev is not None else None
+
+
+@functools.lru_cache(maxsize=None)
+def metal_toolchain() -> bool:
+    try:
+        r = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "--version"], capture_output=True,
+                           text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return r.returncode == 0
+
+
+@functools.lru_cache(maxsize=None)
+def missing_data(paths: tuple) -> str | None:
+    """The first of `paths` (default: the MLX AIR corpus) that does not exist, or None."""
+    from airlean.paths import mlx_air_dir
+    for p in paths or (mlx_air_dir("head"),):
+        if not Path(p).exists():
+            return str(p)
+    return None
+
+
+def pytest_configure(config):
+    """A run over the default test paths also collects the bug folders' own tests
+    (airlean.bugdb, `<root>/<ID>/tests/`; their file names are unique across folders)."""
+    if config.args_source == pytest.Config.ArgsSource.TESTPATHS:
+        from airlean import bugdb
+        config.args += [str(p) for p in bugdb.paths("tests")]
+
+
+def pytest_collection_modifyitems(config, items):
+    skip_gpu = None if metal_device() else pytest.mark.skip(reason="no Metal device")
+    skip_tc = None if metal_toolchain() else pytest.mark.skip(
+        reason="Metal toolchain (xcrun metal) not available")
+    if skip_tc and os.environ.get("AIRLEAN_REQUIRE_TOOLCHAIN"):
+        raise pytest.UsageError("AIRLEAN_REQUIRE_TOOLCHAIN is set but the Metal toolchain (xcrun metal) "
+                                "is not available")
+    for item in items:
+        if skip_gpu and item.get_closest_marker("gpu"):
+            item.add_marker(skip_gpu)
+        if skip_tc and item.get_closest_marker("toolchain"):
+            item.add_marker(skip_tc)
+        corpus = item.get_closest_marker("corpus")
+        missing = corpus and missing_data(tuple(str(p) for p in corpus.args))
+        if missing:
+            item.add_marker(pytest.mark.skip(reason=f"local data not available: {missing}"))
+
+
+def require_gpu_result(g) -> None:
+    """The GPU run of a `gpu` test: a timeout (the GPU busy with other work) skips the test, any
+    other failure fails it. A device is there (the marker), so an error is the test's or the
+    tool's, never a reason to skip."""
+    if g.status == "timeout":
+        pytest.skip(f"GPU busy: {g.error[:200]}")
+    assert g.status == "ok", f"GPU run: {g.status}: {g.error[:2000]}"
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _lean_built():
+    """Every Lean executable AIRLean runs is built from the current sources for the session
+    (airlean.leanexe.EXES, `lake build`, about 0.2 s when they are); a failed build fails every
+    test, naming why. Without `lake` nothing is built: a test that reaches a decider fails with
+    the decider's ToolError."""
+    from airlean import leanexe
+    if leanexe.lake() is None:
+        return
+    r = leanexe.build(tuple(leanexe.EXES), capture_output=True, text=True, timeout=3600)
+    assert r.returncode == 0, f"lake build of the Lean executables failed: {r.stdout[-2000:]}{r.stderr[-2000:]}"
+
+
+def lean_bin(*targets: str) -> Path:
+    """The folder of the Lean executables (airlean.leanexe.BIN), after `lake build` of those of
+    `targets` the session has not built (`_lean_built` builds airlean.leanexe.EXES). A failed
+    build, or no `lake`, fails the test."""
+    from airlean import leanexe
+    rest = tuple(t for t in targets if t not in leanexe.EXES)
+    if rest:
+        r = leanexe.build(rest, capture_output=True, text=True, timeout=1800)
+        assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    return leanexe.BIN
+
+
+@pytest.fixture(autouse=True)
+def _canary_stubs(request, monkeypatch):
+    """Every `check`/`analyze` run with the GPU on runs the per-run canaries (airlean.canary);
+    tests not marked gpu get passing stubs, so they neither touch the GPU nor pay for them."""
+    if request.node.get_closest_marker("gpu") is None:
+        from airlean import canary
+        monkeypatch.setattr(canary, "validation_failures", lambda **kw: [])
+        monkeypatch.setattr(canary, "ordering_failures", lambda: [])
+
+
+@pytest.fixture(autouse=True)
+def _check_output(monkeypatch, tmp_path_factory):
+    """`check` makes its recording under recordings("check") and saves its findings under
+    results("check"): in tests, a temporary folder instead of out/. Commands do not trim the
+    real out/cache (paths.trim_cache; tests/test_cache_cap.py tests it). Each test has a result
+    cache of its own (airlean.cache): an entry of another test could hide a monkeypatch."""
+    import uuid
+    from airlean import cache, paths
+    monkeypatch.setattr(paths, "trim_cache", lambda *a, **kw: 0)
+    base = tmp_path_factory.getbasetemp() / "out"
+    monkeypatch.setattr(cache, "ROOT", base / "result-cache" / uuid.uuid4().hex)
+    monkeypatch.setattr(paths, "recordings", lambda *p: base.joinpath("recordings", *p))
+    monkeypatch.setattr(paths, "results", lambda *p: base.joinpath("results", *p))

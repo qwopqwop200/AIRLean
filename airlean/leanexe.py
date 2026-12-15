@@ -1,0 +1,344 @@
+"""The Lean executables AIRLean runs (docs/lean.md, "Building").
+
+    path(name)              where `lake build name` puts it
+    stale(name)             why it is not built from the current Lean sources ("" when it is)
+    require(name, what)     its path; ToolError (exit 4) unless it is built and current
+    run(name, requests)     its answer line to each request, from one process per executable
+                            and arguments, kept for the rest of the run
+    ask_json(name, what, requests)  require, then run with JSON requests and answers; a
+                            failure is a ToolError
+    disagree(msg, failures) Lean refutes what the interpreter found: raised under pytest, else
+                            a tool failure (exit 4): appended to failures, or a ToolError
+
+Lean decides every verdict it has an executable for; there is no Python fallback and no switch.
+An executable that is not built or is stale stops the run (exit 4, naming `airlean setup
+--lean`, which builds them all); `airlean doctor` lists them.
+
+Freshness is lake's: `lake build --no-build NAME` (about 0.15 s) compares the content hashes of
+every module the executable imports. Its yes is kept next to the executable (NAME.airlean),
+under a hash of the content of every Lean source and lake file and the executable's size and
+time, so later runs ask lake again only after a source changed.
+
+An installed AIRLean (no source checkout) runs the executables its macOS arm64 wheel carries in
+airlean/_lean/bin, built in CI from the Lean sources in airlean/_lean/src and linked against
+the Lean toolchain's runtime and library in airlean/_lean/lib (scripts/build_wheel.py). Each
+NAME.airlean holds the hash of those sources and the sizes of the executable and the library;
+an executable is current only when they match the installed files. There is no lake and no
+fallback: a missing or stale one stops the run (exit 4).
+"""
+from __future__ import annotations
+
+import atexit
+import functools
+import hashlib
+import json
+import os
+import selectors
+import shutil
+import subprocess
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from .errors import ToolError
+from .paths import CHECKOUT, REPO
+
+LEAN = REPO / "lean"
+BIN = LEAN / ".lake" / "build" / "bin"
+FIX = "airlean setup --lean"
+BUNDLE = Path(__file__).resolve().parent / "_lean"      # in the platform wheel only
+SHARED = "libleanshared.dylib"                          # BUNDLE/lib: Lean's runtime and library
+BUNDLED = not CHECKOUT
+if BUNDLED:
+    LEAN, BIN = BUNDLE / "src", BUNDLE / "bin"
+    FIX = "pip install --force-reinstall airlean-*-macosx_14_0_arm64.whl"   # the wheel that carries them
+LAKE_FILES = ("lakefile.toml", "lean-toolchain", "lake-manifest.json")
+
+# executable -> what it decides (airlean doctor; airlean setup --lean builds them all)
+EXES = {
+    "verdictcheck": "tier guards, preview gate, known-bug labels, stage A and D tiers",
+    "coveragecheck": "the coverage block, --require-coverage, coverage --support",
+    "hazardcheck": "inter-dispatch tiers and race pairs",
+    "nancheck": "NaN origin, precision sites",
+    "apicheck": "Metal API rules",
+    "symbcheck": "stage C DEFINITE (--symbolic)",
+    "fuzzcheck": "fuzz CONFIRMED",
+    "overflowcheck": "32-bit index overflow (python -m airlean.overflow)",
+    "airlean-check": "airlean verify certificates",
+    "monitorcheck": "stage B DEFINITE taint tiers (the taint monitor)",
+    "leaneval": "stage B, stage D's reference run, the inter-dispatch access sets; the "
+                "nan-origin --instr and --precision searches",
+    "proveCheck": "airlean prove",
+}
+
+
+class LeanError(RuntimeError):
+    """A Lean executable failed: it crashed, timed out or answered the wrong number of lines.
+    Each caller decides what that means for its stage (most: a tool failure, exit 4)."""
+
+
+class Mismatch(AssertionError):
+    """Lean refutes a finding of the interpreter (raised under pytest; an AssertionError, so
+    that no `except ToolError` of a stage swallows it)."""
+
+
+def strict() -> bool:
+    """A disagreement raises (under pytest) instead of being a tool failure."""
+    return "PYTEST_CURRENT_TEST" in os.environ
+
+
+def disagree(msg: str, failures: list | None = None) -> None:
+    """Lean refutes what the interpreter found: Mismatch under pytest, else a tool failure
+    (exit 4): appended to failures (the run goes on), or without them a ToolError."""
+    if strict():
+        raise Mismatch(msg)
+    if failures is None:
+        raise ToolError(msg)
+    failures.append(msg)
+
+
+def path(name: str) -> Path:
+    return BIN / name
+
+
+def lake() -> str | None:
+    p = shutil.which("lake") or os.path.expanduser("~/.elan/bin/lake")
+    return p if os.path.exists(p) else None
+
+
+@functools.cache
+def cadical() -> str:
+    """The CaDiCaL shipped with the project's Lean toolchain ("" when elan cannot say); symbcheck
+    and proveCheck check its proofs."""
+    try:
+        return subprocess.run(["elan", "which", "cadical"], cwd=LEAN, capture_output=True,
+                              text=True, check=True, timeout=60).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+# --------------------------------------------------------------------------- freshness
+
+# both for the rest of the process: a source edited during a run changes no executable
+_hashes: dict = {}      # root -> sources_hash
+_said: dict = {}        # (executable, size, time) -> stale() answer
+
+
+def _sources(root: Path) -> list:
+    out = [root / n for n in LAKE_FILES if (root / n).exists()]
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        out += [Path(d) / f for f in sorted(files) if f.endswith(".lean")]
+    return out
+
+
+def files_hash(root: Path, files) -> str:
+    """Hash of the paths (relative to root) and contents of files, in their order."""
+    d = hashlib.sha256()
+    for p in files:
+        d.update(str(p.relative_to(root)).encode() + b"\0" + p.read_bytes() + b"\0")
+    return d.hexdigest()
+
+
+def sources_hash(root: Path | None = None) -> str:
+    """Hash of the content of every Lean source and lake file under root (default lean/), once
+    per process (about 7 ms)."""
+    root = root or LEAN
+    if root not in _hashes:
+        _hashes[root] = files_hash(root, _sources(root))
+    return _hashes[root]
+
+
+def stale(name: str) -> str:
+    """"" when `name` is built from the current Lean sources, else why not (once per process
+    and build of the executable)."""
+    exe = path(name)
+    try:
+        st = exe.stat()
+    except OSError:
+        return f"no {name}"
+    if BUNDLED:
+        return "" if _read(exe.with_name(name + ".airlean")) == bundle_stamp(exe) else \
+            f"{name} is stale: not built from the installed Lean sources"
+    memo = (exe, st.st_size, st.st_mtime_ns)
+    if memo not in _said:
+        _said[memo] = _stale(name, exe, f"{sources_hash()} {st.st_size} {st.st_mtime_ns}\n")
+    return _said[memo]
+
+
+def bundle_stamp(exe: Path) -> str:
+    """What NAME.airlean next to a wheel's executable holds (scripts/build_wheel.py): the
+    sources' hash, its size and the size of the library in ../lib it is linked against."""
+    sizes = []
+    for p in (exe, exe.parent.parent / "lib" / SHARED):
+        try:
+            sizes.append(p.stat().st_size)
+        except OSError:
+            sizes.append(-1)
+    return f"{sources_hash()} {sizes[0]} {sizes[1]}\n"
+
+
+def _read(p: Path) -> str:
+    try:
+        return p.read_text()
+    except OSError:
+        return ""
+
+
+def _stale(name: str, exe: Path, key: str) -> str:
+    """stale(): the stamp next to the executable when it holds `key`, else lake (a yes is
+    stamped)."""
+    stamp = exe.with_name(name + ".airlean")
+    if _read(stamp) == key:
+        return ""
+    lk = lake()
+    if lk is None:
+        return f"{name} not checked against its sources (no `lake`)"
+    r = subprocess.run([lk, "build", "--no-build", name], cwd=LEAN, capture_output=True, timeout=600)
+    if r.returncode:
+        return f"{name} is stale"
+    try:
+        tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}")
+        tmp.write_text(key)
+        tmp.replace(stamp)
+    except OSError:
+        pass
+    return ""
+
+
+def require(name: str, what: str) -> Path:
+    """The path of executable `name`, which `what` needs; ToolError (exit 4) unless it is built
+    and current."""
+    why = stale(name)
+    if why:
+        raise ToolError(f"{what} needs `lake exe {name}`: {why} (run `{FIX}`)")
+    return path(name)
+
+
+def build(targets=("AIRLean", *EXES), **kw) -> subprocess.CompletedProcess:
+    """`lake build` of the proofs and every executable (`airlean setup --lean`); kw: of
+    subprocess.run."""
+    lk = lake()
+    if lk is None:
+        raise ToolError("`lake` not found; install elan: https://github.com/leanprover/elan")
+    return subprocess.run([lk, "build", *targets], cwd=LEAN, **kw)
+
+
+# --------------------------------------------------------------------------- running
+
+class _Proc:
+    """A running executable that answers each request with one line."""
+
+    def __init__(self, argv: tuple):
+        self.err = tempfile.TemporaryFile()
+        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=self.err, bufsize=0)
+        os.set_blocking(self.p.stdin.fileno(), False)
+        self.pid = os.getpid()
+        self.lock = threading.Lock()
+
+    def ask(self, data: bytes, n: int, timeout: float | None) -> list:
+        fin, fout = self.p.stdin.fileno(), self.p.stdout.fileno()
+        sel = selectors.DefaultSelector()
+        sel.register(fout, selectors.EVENT_READ)
+        if data:
+            sel.register(fin, selectors.EVENT_WRITE)
+        todo, chunks, lines = memoryview(data), [], 0
+        end = None if timeout is None else time.monotonic() + timeout
+        try:
+            while lines < n:
+                left = None if end is None else end - time.monotonic()
+                if left is not None and left <= 0:
+                    raise LeanError(f"no answer in {timeout:.0f} s")
+                for key, _ in sel.select(left):
+                    if key.fd == fin:
+                        try:
+                            todo = todo[os.write(fin, todo[:1 << 16]):]
+                        except BlockingIOError:
+                            continue
+                        except BrokenPipeError:
+                            todo = todo[:0]
+                        if not todo:
+                            sel.unregister(fin)
+                    else:
+                        c = os.read(fout, 1 << 16)
+                        if not c:
+                            raise LeanError(f"exit {self.p.wait()}: {self.stderr()}")
+                        chunks.append(c)
+                        lines += c.count(b"\n")
+        finally:
+            sel.close()
+        out = b"".join(chunks).decode().split("\n")
+        if lines != n or out[-1]:
+            raise LeanError(f"{lines} answer lines to {n} requests")
+        return out[:-1]
+
+    def stderr(self) -> str:
+        self.err.seek(0)
+        return self.err.read().decode(errors="replace").strip()[-300:]
+
+    def close(self):
+        try:
+            self.p.stdin.close()
+            self.p.wait(timeout=5)
+        except (OSError, subprocess.TimeoutExpired):
+            self.p.kill()
+        self.err.close()
+
+
+_procs: dict = {}       # argv -> _Proc
+_procs_lock = threading.Lock()
+
+
+def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) -> list:
+    """The answer line of executable `exe` (a name, or a path) to each request (a text of one
+    or more lines that it answers with one line), from one process per executable and arguments
+    that stays for the rest of the run. LeanError when it fails or gives no answer within
+    timeout seconds (None: no limit); the process is then stopped."""
+    if not requests:
+        return []
+    exe = path(exe) if isinstance(exe, str) else exe
+    argv = (str(exe), *map(str, args))
+    with _procs_lock:
+        p = _procs.get(argv)
+        if p is None or p.pid != os.getpid() or p.p.poll() is not None:
+            p = _procs[argv] = _Proc(argv)
+    data = "".join(r if r.endswith("\n") else r + "\n" for r in requests).encode()
+    with p.lock:
+        try:
+            return p.ask(data, len(requests), timeout)
+        except LeanError as e:
+            _stop(argv, p)
+            raise LeanError(f"{exe.name}: {e}") from None
+        except BaseException:
+            _stop(argv, p)
+            raise
+
+
+def ask_json(name: str, what: str, requests: list, timeout: float | None = 3600) -> list:
+    """The JSON answer of executable `name`, which `what` needs, to each request (a JSON value);
+    ToolError (exit 4) when it is not built and current, fails, or answers what is not JSON."""
+    require(name, what)
+    try:
+        return [json.loads(x) for x in run(name, [json.dumps(r) for r in requests], timeout=timeout)]
+    except (OSError, LeanError, ValueError) as e:
+        raise ToolError(f"{name} failed ({type(e).__name__}: {e})") from None
+
+
+def _stop(argv, p):
+    with _procs_lock:
+        if _procs.get(argv) is p:
+            del _procs[argv]
+    p.p.kill()
+    p.close()
+
+
+@atexit.register
+def stop_all() -> None:
+    """End every process this Python process started (their stdin closes: they exit)."""
+    with _procs_lock:
+        mine = [p for p in _procs.values() if p.pid == os.getpid()]
+        _procs.clear()
+    for p in mine:
+        p.close()

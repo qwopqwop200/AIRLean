@@ -1,0 +1,182 @@
+"""`airlean doctor`: can AIRLean run on this machine, and can its results be trusted here?
+
+Each check prints ok, warn or fail and, unless ok, one line of what to do. Exit 0 when no check
+failed, 4 when one did. The checks: the Metal toolchain tools the stages run, the GPU and its
+family, whether this GPU family and macOS version are a build AIRLean was tested on, the
+recorder build, which Lean executables decide (airlean.leanexe), and with --probes the per-run
+canaries (airlean/canary.py).
+"""
+from __future__ import annotations
+
+import functools
+import platform
+import subprocess
+from dataclasses import dataclass
+
+from .errors import OK as EXIT_OK, TOOL
+
+OK, WARN, FAIL = "ok", "warn", "fail"
+
+# The builds (GPU family, macOS major.minor) AIRLean's MEASURED hardware rules were measured on
+# (docs/apple-gpu.md, research/results.json) and its test suite runs on. docs/compat.md lists
+# the same builds (tests/test_doctor.py checks it).
+TESTED = {("Apple9", "27.2")}
+
+TOOLS = ("metal", "metal-as", "metal-opt", "metallib")    # what airlean.air.compile runs
+
+INSTALL_TOOLCHAIN = "install Xcode, then run `xcodebuild -downloadComponent MetalToolchain`"
+
+
+@dataclass
+class Check:
+    status: str         # OK, WARN or FAIL
+    what: str
+    detail: str = ""
+    fix: str = ""       # one line of what to do (not for OK)
+
+    def lines(self) -> list:
+        out = [f"{self.status:<4}  {self.what}" + (f": {self.detail}" if self.detail else "")]
+        return out + ([f"      fix: {self.fix}"] if self.fix and self.status != OK else [])
+
+
+def _last_line(text: str) -> str:
+    lines = [x.strip() for x in (text or "").splitlines() if x.strip()]
+    return lines[-1][:300] if lines else ""
+
+
+def _xcrun(*args) -> subprocess.CompletedProcess:
+    return subprocess.run(["xcrun", "-sdk", "macosx", *args], capture_output=True, text=True,
+                          timeout=120)
+
+
+def toolchain() -> Check:
+    what = "Metal toolchain"
+    try:
+        missing = [t for t in TOOLS if _xcrun("--find", t).returncode != 0]
+        r = None if missing else _xcrun("metal", "--version")
+    except (OSError, subprocess.SubprocessError) as e:
+        return Check(FAIL, what, f"cannot run xcrun ({e})", INSTALL_TOOLCHAIN)
+    if missing:
+        return Check(FAIL, what, f"not found: {', '.join(missing)}", INSTALL_TOOLCHAIN)
+    if r.returncode != 0:
+        return Check(FAIL, what, f"`metal --version` failed: {_last_line(r.stderr or r.stdout)}",
+                     INSTALL_TOOLCHAIN)
+    return Check(OK, what, (r.stdout or r.stderr).splitlines()[0].strip())
+
+
+@functools.lru_cache(maxsize=1)
+def device() -> tuple:
+    """(name, family) of the default Metal device; family is the highest AppleN it supports,
+    None for a GPU that is not Apple's. Raises RuntimeError when there is no device."""
+    try:
+        import Metal
+        dev = Metal.MTLCreateSystemDefaultDevice()
+    except Exception as e:  # noqa: BLE001 - PyObjC missing or broken
+        raise RuntimeError(f"PyObjC's Metal bindings do not load ({type(e).__name__}: {e})") from e
+    if dev is None:
+        raise RuntimeError("MTLCreateSystemDefaultDevice() returned no device")
+    fams = [n for n in range(1, 16) if hasattr(Metal, f"MTLGPUFamilyApple{n}")
+            and dev.supportsFamily_(getattr(Metal, f"MTLGPUFamilyApple{n}"))]
+    return str(dev.name()), (f"Apple{max(fams)}" if fams else None)
+
+
+def gpu() -> Check:
+    what = "GPU"
+    try:
+        name, family = device()
+    except RuntimeError as e:
+        return Check(FAIL, what, str(e), "run on a Mac with an Apple silicon GPU, with PyObjC "
+                                         "installed (pip install pyobjc-framework-Metal)")
+    if family is None:
+        return Check(FAIL, what, f"{name} is not an Apple GPU family",
+                     "run on a Mac with an Apple silicon GPU: AIRLean models only those")
+    return Check(OK, what, f"{name}, GPU family {family}")
+
+
+def macos() -> str:
+    return ".".join(platform.mac_ver()[0].split(".")[:2])
+
+
+def tested_build() -> Check:
+    what = "tested build"
+    try:
+        name, family = device()
+    except RuntimeError:
+        name, family = "unknown GPU", None
+    here = f"{family or name} on macOS {macos() or 'unknown'}"
+    if (family, macos()) in TESTED:
+        return Check(OK, what, here)
+    tested = ", ".join(f"{f} on macOS {v}" for f, v in sorted(TESTED))
+    return Check(WARN, what, f"{here} is not a build AIRLean was tested on ({tested})",
+                 "run `airlean doctor --probes`; if a probe fails, do not trust the results "
+                 "on this build")
+
+
+def untested_warning() -> str | None:
+    """`check`'s one line on a build AIRLean was not tested on, else None."""
+    c = tested_build()
+    return None if c.status == OK else (f"airlean: warning: {c.detail}; verdicts are not "
+                                        f"validated here (docs/compat.md)")
+
+
+def recorder() -> Check:
+    from .record.recorder import RecorderError, ensure_built
+    what = "recorder build"
+    try:
+        path = ensure_built()
+    except (RecorderError, OSError) as e:
+        return Check(FAIL, what, _last_line(str(e)),
+                     "install the command line tools (`xcode-select --install`) so that clang "
+                     "can build airlean/record/interpose.m")
+    return Check(OK, what, str(path))
+
+
+def lean() -> list:
+    """The Lean executables that decide (airlean.leanexe.EXES): a failure for each one that is
+    not built or is stale, since a run that needs it stops (exit 4)."""
+    from . import leanexe
+    what = "Lean deciders"
+    if not leanexe.LEAN.is_dir():
+        return [Check(FAIL, what, f"no {leanexe.LEAN}: an installed package without the Lean executables "
+                                  f"(only the macOS arm64 wheel carries them)",
+                      "install that wheel, or use a source checkout and `airlean setup --lean`")]
+    whys = {name: leanexe.stale(name) for name in leanexe.EXES}
+    ok = [n for n, why in whys.items() if not why]
+    out = [Check(OK, what, f"{len(ok)} of {len(whys)} built and current" + (f" ({', '.join(ok)})" if ok else ""))]
+    for name, why in whys.items():
+        if why:
+            out.append(Check(FAIL, f"Lean decider {name}", f"{why}: runs that need it ({leanexe.EXES[name]}) "
+                                                           f"stop with exit 4", f"run `{leanexe.FIX}`"))
+    return out
+
+
+def probes() -> list:
+    """The per-run canaries (airlean/canary.py), here and now: the GPU validation layer must
+    report a planted out-of-bounds write, the ordering checker a planted race."""
+    from . import canary
+    out = []
+    for what, run, fix in (
+            ("probe: GPU validation", canary.validation_failures,
+             "do not set MTL_SHADER_VALIDATION* or MTL_DEBUG_LAYER* yourself; if it still fails, "
+             "use --no-gpu and report it"),
+            ("probe: ordering checker", canary.ordering_checks,
+             "a bug in AIRLean: use --no-hazard and report it")):
+        try:
+            missed = run()
+        except Exception as e:  # noqa: BLE001 - a probe that cannot run has failed
+            missed = [f"could not run: {type(e).__name__}: {e}"]
+        out.append(Check(FAIL, what, _last_line("; ".join(missed)), fix) if missed else Check(OK, what))
+    return out
+
+
+def run(with_probes: bool = False) -> int:
+    """Run the checks, printing each as it ends; exit 0, or 4 when a check failed."""
+    checks = []
+    for check in (toolchain, gpu, tested_build, recorder, lean, *([probes] if with_probes else [])):
+        got = check()
+        for c in got if isinstance(got, list) else [got]:
+            print("\n".join(c.lines()), flush=True)
+            checks.append(c)
+    n_fail, n_warn = (sum(c.status == s for c in checks) for s in (FAIL, WARN))
+    print(f"{n_fail} failed, {n_warn} warning(s)" if n_fail or n_warn else "all checks passed")
+    return TOOL if n_fail else EXIT_OK

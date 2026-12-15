@@ -1,0 +1,102 @@
+"""Registry of hardware assumptions.
+
+Every measured fact about Apple GPUs that the interpreter or an oracle relies on, with where
+it came from: the probe result in research/results.json ("probe key/sub key", rerun with
+`research/run_probes.py`) and the section of docs/apple-gpu.md that explains it. Measured on
+Apple M4 Pro, macOS 27.2, Metal toolchain 32023.922 (doctor.TESTED). Code that needs one of the
+values imports the constant from here (tests/test_assumptions.py checks the sources and that no
+module redefines a listed literal).
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Fact:
+    value: object
+    what: str
+    results: tuple = ()     # research/results.json paths: "probe key/sub key/..."
+    docs: str = ""          # docs/apple-gpu.md section number ("4.10")
+    literal: str = ""       # regex of a definition that must not appear outside this module
+
+
+SIMD_WIDTH = 32
+MAX_THREADS_PER_THREADGROUP = 1024
+TG_MEMORY_API_LIMIT = 32768
+TG_MEMORY_WORKS = 65536
+UDIV_CONST_WRONG_FROM = (1 << 32) - 128
+GRID_AXIS_WRAP = 1 << 32
+
+REGISTRY = {
+    "SIMD_WIDTH": Fact(
+        SIMD_WIDTH, "threads per SIMD-group (threadExecutionWidth); partial groups keep "
+        "the inactive lanes", ("execution.partial_threadgroups/1d", "limits/device"), "1.1",
+        literal=r"\bSIMD\w*\s*=\s*32\b"),
+    "MAX_THREADS_PER_THREADGROUP": Fact(
+        MAX_THREADS_PER_THREADGROUP, "threads per threadgroup; a launch above it (or above the "
+        "pipeline's maxTotalThreadsPerThreadgroup) is skipped silently",
+        ("limits/device", "hazards.limits"), "6", literal=r"\w*MAX_THREADS\w*\s*=\s*1024\b"),
+    "TG_MEMORY_API_LIMIT": Fact(
+        TG_MEMORY_API_LIMIT, "maxThreadgroupMemoryLength in bytes", ("limits/device",), "6",
+        literal=r"\w*TG_MEMORY\w*\s*=\s*32768\b"),
+    "TG_MEMORY_WORKS": Fact(
+        TG_MEMORY_WORKS, "threadgroup memory in bytes that still works; bytes past it are "
+        "not kept, with no error", ("hazards.limits",), "6",
+        literal=r"\w*TG_MEMORY\w*\s*=\s*65536\b"),
+    "UDIV_CONST_WRONG_FROM": Fact(
+        UDIV_CONST_WRONG_FROM, "32-bit udiv / urem with a constant dividend at least this "
+        "large is wrong for some small divisors (the quotient is APPROX)",
+        ("anomalies/udiv_constant_dividend",), "4.10",
+        literal=r"\(1 << 32\) - 128|4294967168"),
+    "GRID_AXIS_WRAP": Fact(
+        GRID_AXIS_WRAP, "the thread count along one grid axis wraps modulo this: only "
+        "ceil((N mod 2^32) / T) threadgroups run along it, with no error",
+        ("limits/grid",), "6"),
+    "POPCOUNT_SELECT_ALL_ONES": Fact(
+        "half the width", "popcount of a selected all-ones value (the count is APPROX)",
+        ("anomalies/popcount_all_ones",), "4.12"),
+    "BF16_UNIFORM_CONVERSION": Fact(
+        "IEEE half bits", "float -> bfloat of a uniform value is sometimes compiled as "
+        "float -> half", ("anomalies/bf16_uniform_conversion",), "4.8"),
+    "HALF_MINMAX_CONSTANT": Fact(
+        "round toward zero", "half(min / max / select) with a float constant half cannot "
+        "represent (the conversion is APPROX)", ("anomalies/half_minmax_constant",), "4.1"),
+    "FP32_ROUNDING": Fact(
+        "nearest even", "fp32 + - * / sqrt fma in safe math are correctly rounded",
+        ("fp.arithmetic/f32_safe",), "4.1"),
+    "FAST_DIV_MAX_ULP": Fact(
+        1.74, "fast-math x / y is a*rcp(b), not correctly rounded (APPROX)",
+        ("fp.arithmetic/f32_fast/div", "fp.rcp_model"), "4.1"),
+    "NARROW_SQRT_RCP": Fact(
+        "1 ulp", "fp32 precise sqrt, rsqrt and 1/x of a converted half or bfloat are not "
+        "correctly rounded (APPROX)", ("fp.half_math_exhaustive",), "4.1"),
+    "MATH_FUNCTIONS_ULP": Fact(
+        "a few ulp", "transcendental functions, precise ones too, are not correctly rounded "
+        "(APPROX)", ("fp.math_ulp",), "4.6"),
+    "FP32_DENORMALS_FLUSHED": Fact(
+        True, "fp32 (and bfloat) arithmetic flushes denormal inputs and outputs",
+        ("fp.denormals",), "4.3"),
+    "CANONICAL_NAN": Fact(
+        {"float": 0x7FC00000, "half": 0x7E00, "bfloat": 0x7FC0}, "NaN results of arithmetic "
+        "and conversions (payload and sign dropped)", ("fp.nan",), "4.5"),
+    "MINMAX_TIES": Fact(
+        "second operand", "fmin / fmax: NaN loses, ties return the second operand (a folded "
+        "constant first operand wins; tests/test_sem_hw.py)",
+        ("fp.nan/safe/fmin(p,1)", "anomalies/minmax_folded_tie"), "4.4"),
+    "DOT_FMA_CHAIN": Fact(
+        "fma(a3, b3, fma(a2, b2, fma(a1, b1, a0 * b0)))", "dot() of float and half vectors of "
+        "2 to 4 elements (tests/test_sem_intrinsics_hw.py)", (), "4.14"),
+    "NEXTAFTER_BITS": Fact(
+        "bit step, no flush", "nextafter() of fp32 and half: a NaN y, then a NaN x, is returned "
+        "as it is; x == y returns y (tests/test_sem_intrinsics_hw.py)", (), "4.14"),
+    "UNINIT_READS_ZERO": Fact(
+        0, "uninitialised threadgroup and thread memory reads as 0",
+        ("oob.no_validation/initial_contents",), "3.3"),
+    "WEAK_MESSAGE_PASSING": Fact(
+        "20-31%", "plain data published by a relaxed atomic flag is seen stale across "
+        "threadgroups", ("memory.message_passing/plain_data+relaxed_atomic_flag",), "2"),
+    "NO_FORWARD_PROGRESS": Fact(
+        True, "threadgroups waiting for a later threadgroup never see its write",
+        ("execution.forward_progress/all_wait_for_last",), "1.3"),
+}

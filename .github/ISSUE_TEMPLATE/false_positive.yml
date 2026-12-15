@@ -1,0 +1,75 @@
+name: False positive
+description: AIRLean reported a CONFIRMED or DEFINITE finding that is not a real bug
+labels: ["false-positive"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        AIRLean's first rule is no false positives, so these reports come first. How they are
+        handled: docs/findings.md, "False-positive reports".
+
+        **Do not attach recordings or anything from `out/`.** Recordings contain the contents of
+        your program's GPU buffers. Paste the finding as printed and, if you can, a small script
+        that uses only the library's public API.
+
+        SUSPECT findings (shown with `--all`) do not claim a bug; if one is wrong or noisy, use
+        the bug report template instead.
+  - type: input
+    id: version
+    attributes:
+      label: AIRLean version
+      description: Output of `airlean --version`, and the commit if you run a checkout.
+    validations:
+      required: true
+  - type: dropdown
+    id: tier
+    attributes:
+      label: Tier
+      options:
+        - CONFIRMED
+        - DEFINITE
+    validations:
+      required: true
+  - type: textarea
+    id: finding
+    attributes:
+      label: The finding as printed
+      description: The whole entry from the report, including the kind, kernel, owner and "what to do" lines. Remove anything private.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it is not a bug
+      description: For example the kernel source showing the access is in bounds, or the fixed and buggy results being identical.
+    validations:
+      required: true
+  - type: input
+    id: library
+    attributes:
+      label: Library and version
+      description: For example `mlx 0.32.5`, `torch 2.15.0`, llama.cpp `b13115`, or "my own kernel".
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Chip, macOS version, Python version. The summary of `airlean selftest --share` gives all of these.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Command and minimal program
+      description: The `airlean` command you ran and, if you can, a short script that shows the finding (public API only).
+      render: python
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I did not attach a recording, buffer contents or other files from `out/`.
+          required: true

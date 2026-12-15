@@ -1,0 +1,10 @@
+{
+ "case": "C-mlx4966vjp-main",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  }
+ ]
+}

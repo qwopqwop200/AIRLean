@@ -1,0 +1,11 @@
+mlx 0.33.0.dev20261210+b38ebf4
+A: unsorted mlx.core.bfloat16 K=80 N=96: NaN output columns: GPU on views [95], GPU on copies [], CPU reference []
+A: sorted mlx.core.float32 K=80 N=96: NaN output columns: GPU on views [95], GPU on copies [], CPU reference []
+B: gather_t_bf16_K48: 1 invalid load(s); first: offset 768 in an MTLBuffer of length 768 in nvfp4_gather_qmm_t_bfloat16_t_gs_16_b_4_hgs_0_alN_1_batch_0_bm_32_bn_32
+B: gather_n_f16_N48: 1 invalid load(s); first: offset 768 in an MTLBuffer of length 768 in nvfp4_gather_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32
+B: rhs_t_f32_K48: 1 invalid load(s); first: offset 768 in an MTLBuffer of length 768 in nvfp4_gather_qmm_rhs_float_gs_16_b_4_hgs_0_t_1_align_N_t_align_K_n
+B: rhs_n_bf16_N48: 1 invalid load(s); first: offset 768 in an MTLBuffer of length 768 in nvfp4_gather_qmm_rhs_bfloat16_t_gs_16_b_4_hgs_0_t_0_align_N_n_align_K_t
+B: control_K64_N64: no shader-validation error
+observed: A (NaN from the over-read scale): True; B (invalid loads): ['gather_t_bf16_K48', 'gather_n_f16_N48', 'rhs_t_f32_K48', 'rhs_n_bf16_N48'], control clean = True
+expected: finite GPU output equal to the CPU reference, no shader-validation error
+REPRODUCED

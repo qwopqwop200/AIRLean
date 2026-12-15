@@ -1,0 +1,36 @@
+name: Lean
+
+on:
+  push:
+    branches: [main]
+    paths: ["lean/**", "scripts/lean_forbidden.py", ".github/workflows/lean.yml"]
+  pull_request:
+    paths: ["lean/**", "scripts/lean_forbidden.py", ".github/workflows/lean.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Lean proofs
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: No sorry, admit, native_decide, axiom, bv_decide, implemented_by, extern, unsafe or debug options
+        run: python3 scripts/lean_forbidden.py lean
+      - uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          # fails on sorry, native_decide or any axiom beyond propext / Classical.choice / Quot.sound
+          axiom-audit: true
+      - name: Axiom audit (every library constant, the listed theorems)
+        working-directory: lean
+        run: lake env lean AxiomAudit.lean

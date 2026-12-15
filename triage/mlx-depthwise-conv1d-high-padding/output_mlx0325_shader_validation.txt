@@ -1,0 +1,2 @@
+Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset 256, executing compute function: "depthwise_conv_1d_float32" 
+REPRODUCED

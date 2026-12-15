@@ -1,0 +1,35 @@
+{
+ "case": "regress_mlx4750_conv1d_flip",
+ "launches": [
+  {
+   "launch": "buggy",
+   "kernel": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l",
+     "line": 303
+    }
+   ]
+  },
+  {
+   "launch": "fixed",
+   "kernel": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l",
+     "line": 304
+    }
+   ]
+  }
+ ]
+}

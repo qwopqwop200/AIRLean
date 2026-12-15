@@ -1,0 +1,92 @@
+# Scheduled runs
+
+`scripts/scheduled.py` runs AIRLean's long-running checks unattended on a Mac with an Apple GPU
+via macOS `launchd`, using the job template `scripts/launchd/airlean.scheduled.plist`. The
+template is opt-in and must be installed manually (see
+[Installing the launchd job](#installing-the-launchd-job)); all results stay local to the machine.
+
+## Jobs
+
+Each start runs the jobs that are due, in this order:
+
+| Job | Due | Chunks |
+|---|---|---|
+| `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; airsmith for 30 minutes from seed 0; the GPU gate's diffexec cases; the boundary engine through PyTorch MPS on the newest PyTorch hunt build (`fuzz --oracle boundary`, 30 minutes) |
+| `nightly` | once a day | the suite without the GPU tests (`-m "not gpu"`: slow, corpus and Lean tests included); airsmith for 10 minutes on seeds new each day; the GPU gate, one case per chunk |
+| `gpu-suite` | once per ISO week | each test file with GPU tests (`-m gpu`) under the self-coverage tracer, then the self-coverage report |
+| `canary` | once per ISO week | `airlean hunt run` for the newest MLX release and for the newest PyTorch nightly (fetch, fix verification, version differential, hunt report); then `airlean check` of `examples/mlx_oob.py`, `torch_oob.py` and their fixed twins with the newest hunt build of each library: the bug must be found (exit 1) and the twin must be clean (exit 0) |
+
+The `apple` job watches Apple's code across macOS and Metal compiler updates: the probes of
+`doctor`, the gate's diffexec cases, airsmith, and the boundary engine over PyTorch's MPS ops. Its airsmith results of each toolchain are kept in
+`out/results/scheduled/airsmith/toolchain-<build>/`, so the seeds of an update can be compared
+with those of the build before. There is no harness over MPS and MPSGraph themselves yet.
+
+## Rules every run follows
+
+- **Load.** A chunk starts only while the 1-minute load average is at or below `--max-load`
+  (default: the core count). It waits; the gate and airsmith get the same limit.
+- **GPU slots.** A GPU chunk runs inside `$AIRLEAN_GPU_SLOT` when it is set, called as
+  `SLOT [--bigmem] COMMAND...` (`--bigmem` for the boundary engine, which may use more than 4 GB).
+  Without it the chunk holds the hunt GPU lock (`$AIRLEAN_GPU_LOCK`, default
+  `out/venvs/hunt/gpu.lock`), so it never runs next to `airlean hunt` or another GPU chunk.
+  `airlean hunt` inside such a chunk sees `AIRLEAN_GPU_LOCK_HELD` and does not wait for the lock
+  its parent holds. Long work is split so that no chunk holds a slot for long: the gate runs one
+  case per chunk and the GPU suite one test file per chunk. A `hunt run` chunk may take longer
+  the first time it meets a new build (it runs every repro of the library on it).
+- **Time.** No chunk starts after `--hours` (default 7). Each chunk has a time limit (it includes
+  the wait for a slot) and is killed with its process group when it passes it.
+- **Disk.** No chunk starts with less than `--min-free-gb` free (default 30). Each chunk runs with
+  its own `TMPDIR`, deleted when it ends; recordings go there (`check --out`, the gate's and the
+  bench's working folders, pytest's `tmp_path`), so a killed chunk leaves nothing behind. The
+  report gives the size of `out/recordings` before and after. Reports and airsmith result folders
+  are pruned to the newest 60; `launchd.log` is cut to its last MiB.
+- **Nothing leaves the machine.** The run writes `out/results/scheduled/reports/<date>-<time>.md`
+  and shows a macOS notification when a chunk failed. It posts, mails and pushes nothing. The
+  `canary` downloads the new library builds (PyPI and the PyTorch nightly index), as
+  `airlean hunt fetch` does.
+
+A chunk that did not start (load, time window, disk) stays due: the next start resumes the job
+where it stopped, with the chunks that have not run in the current cycle. A chunk that ran counts
+as run whether it passed or not; its failure is in the report. `out/results/scheduled/state.json`
+holds, per job, the cycle and the chunks run in it.
+
+## The report
+
+One table per job: chunk, result (`ok`, `failed (exit N)`, `timed out`, `not run` with the reason,
+`skipped` with the reason) and seconds. The output tail of every failed chunk follows (40 lines),
+and of chunks whose output is the result: the pytest summary line, airsmith's count of programs
+with a finding or mismatch, the self-coverage summary, the last lines of `hunt run` and `check`.
+Everything a chunk reports is a lead to check by hand, as in [findings.md](findings.md); nothing
+here adds to BUGS.md. After a person has checked a canary run, its library versions can go into
+the "Libraries" table of [compat.md](compat.md).
+
+Self-coverage uses the standard library's `sys.monitoring`: the lines of `airlean/` that
+ran in the pytest process, over the executable lines of each module. Work done in child processes
+(GPU workers, recorded programs) is not counted, so it is a lower bound. It is a report, not a
+gate.
+
+## Try it
+
+```bash
+.venv/bin/python scripts/scheduled.py --dry-run          # what is due and each command; changes nothing
+.venv/bin/python scripts/scheduled.py --only canary      # run one job now, if it is due
+.venv/bin/python scripts/scheduled.py --only nightly --force --hours 1
+```
+
+`--force` runs a job even when it already ran in this cycle.
+
+## Installing the launchd job
+
+```bash
+cd /path/to/checkout
+mkdir -p out/results/scheduled
+sed -e "s|@REPO@|$PWD|g" -e "s|@HOME@|$HOME|g" scripts/launchd/airlean.scheduled.plist \
+    > ~/Library/LaunchAgents/local.airlean.scheduled.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.airlean.scheduled.plist
+```
+
+The job starts at 01:30 under `caffeinate -i` (no idle sleep while it runs) with `Nice` 20 and
+low-priority I/O. If the Mac was asleep at 01:30, launchd starts it on wake. To share the GPU
+slots of other work on the machine, add `AIRLEAN_GPU_SLOT` (the slot command) or
+`AIRLEAN_GPU_LOCK` (a shared lock file) to `EnvironmentVariables`. Remove it with
+`launchctl bootout gui/$(id -u)/local.airlean.scheduled` and delete the file.

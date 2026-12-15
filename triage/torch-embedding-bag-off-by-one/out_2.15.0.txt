@@ -1,0 +1,4 @@
+torch 2.15.0
+index 37: no error, out = [1000.0, 1000.0, 1000.0, 1000.0]
+index 38: raises: Index 1 is out of bounds: 38, range 0 to 37
+cpu index 37: raises: [enforce fail at embedding_lookup_idx.cc:231] 0 <= idx && idx < data_size. Index

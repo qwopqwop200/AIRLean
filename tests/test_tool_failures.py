@@ -1,0 +1,121 @@
+"""Exit 4 when AIRLean could not do its job: a worker pool that dies
+twice, a missing Metal toolchain, `--symbolic` without symbcheck. One test per missing dependency."""
+import os
+from pathlib import Path
+
+import pytest
+
+from airlean import analyze, cli
+from airlean.air import compile as air_compile
+from airlean.air.compile import CompileError
+from airlean.dispatch import Dispatch
+from airlean.errors import TOOL, RunStatus, ToolError, exit_code
+from airlean.pipeline import DispatchReport, missing_tool
+
+MARKER = "AIRLEAN_TEST_POOL_MARKER"
+
+
+# ---------------------------------------------------------------- worker pool
+# Workers run in spawned processes, which import these functions from this module.
+
+def _ok(args):
+    r = DispatchReport(dispatch=args[0], ll="k.ll", how="test")
+    r.tgs = (1, 1)
+    return r
+
+
+def _die_once(args):
+    marker = Path(os.environ[MARKER])
+    if not marker.exists():
+        marker.write_text("")
+        os._exit(1)
+    return _ok(args)
+
+
+def _die_always(args):
+    os._exit(1)
+
+
+def _launches(n=3):
+    return [Dispatch(kernel=f"k{i}", grid=(1, 1, 1), seq=i) for i in range(n)]
+
+
+def test_dead_pool_is_retried_once(monkeypatch, tmp_path):
+    monkeypatch.setenv(MARKER, str(tmp_path / "died"))
+    monkeypatch.setattr(analyze, "_sem_one", _die_once)
+    st = RunStatus()
+    reps = analyze._sem_parallel(_launches(), 60, 2, None, status=st)
+    assert (tmp_path / "died").exists()
+    assert sorted(r.dispatch.kernel for r in reps) == ["k0", "k1", "k2"]
+    assert all(r.how == "test" for r in reps) and not st.tool_failures
+
+
+def test_pool_that_dies_twice_exits_4(monkeypatch):
+    monkeypatch.setattr(analyze, "_sem_one", _die_always)
+    st = RunStatus()
+    ds = _launches()
+    reps = analyze._sem_parallel(ds, 60, 2, None, status=st)
+    assert len(reps) == 3 and all(r.how == "worker crashed" and r.error for r in reps)
+    assert st.tool_failures == ["the interpreter worker pool died twice; 3 of 3 launch signatures "
+                                "not analysed"]
+    assert analyze.coverage(ds, reps).not_analysed == {"interpreter error": 3}
+    assert exit_code([], st) == TOOL
+
+
+# ---------------------------------------------------------------- Metal toolchain
+
+SRC = "kernel void k(device int* o [[buffer(0)]]) { o[0] = %d; }\n"
+
+
+def _recording(tmp_path, ds):
+    rec = tmp_path / "r.jsonl"
+    rec.write_text("".join(d.to_json() + "\n" for d in ds))
+    return rec
+
+
+@pytest.mark.parametrize("workers", [1, 2])
+def test_missing_toolchain_exits_4_naming_the_tool(monkeypatch, tmp_path, capsys, workers):
+    monkeypatch.setenv("PATH", str(tmp_path))          # no xcrun
+    monkeypatch.setenv("AIRLEAN_OUT", str(tmp_path))
+    monkeypatch.setattr(air_compile, "_VERSION", None)
+    rec = _recording(tmp_path, [Dispatch(kernel="k", grid=(1, 1, 1), source=SRC % os.getpid())])
+    code = cli.main(["analyze", str(rec), "--no-gpu", "--no-hazard", "--workers", str(workers)])
+    err = capsys.readouterr().err
+    assert code == TOOL
+    assert err.startswith("airlean: tool failure: the Metal toolchain is missing: `xcrun` cannot")
+    assert err.count("\n") == 1
+
+
+def test_missing_metal_tool_is_named():
+    cmd = ["xcrun", "-sdk", "macosx", "metal", "--version"]
+    for err in ('xcrun: error: unable to find utility "metal", not a developer tool or in PATH',
+                "error: cannot execute tool 'metal' due to missing Metal Toolchain"):
+        assert missing_tool(CompileError("metal failed (exit 72)", cmd, err, 72)) == "xcrun metal"
+    # an ordinary compile error is the kernel's, not a missing tool
+    assert missing_tool(CompileError("metal failed (exit 1)", cmd, "error: expected ';'", 1)) is None
+
+
+# ---------------------------------------------------------------- symbcheck
+
+def test_symbolic_without_leaneval_exits_4(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr("airlean.leanexe.BIN", Path("/nonexistent"))
+    monkeypatch.setattr("airlean.leanstageb.ready", lambda: None)    # else leaneval is missed first
+    rec = _recording(tmp_path, [])
+    assert cli.main(["analyze", str(rec), "--symbolic", "--no-gpu", "--no-hazard"]) == TOOL
+    assert "needs `lake exe leaneval`" in capsys.readouterr().err
+    with pytest.raises(ToolError):
+        analyze.analyze_dispatches([], gpu=False, symb=True)
+    # check stops before it runs the program
+    monkeypatch.setattr(cli, "_record",
+                        lambda *a, **kw: pytest.fail("recorded although leaneval is missing"))
+    assert cli.main(["check", "--symbolic", "--out", str(tmp_path / "c.jsonl"), "-c", "pass"]) == TOOL
+
+
+def test_symbolic_stage_error_is_a_tool_failure(monkeypatch):
+    d = Dispatch(kernel="k", grid=(1, 1, 1))
+    r = _ok((d,))
+    r.symb_error = "ImportError: no symb"
+    monkeypatch.setattr(analyze, "_sem_parallel", lambda *a, **kw: [r])
+    a = analyze.analyze_dispatches([d], gpu=False, symb=True)
+    assert a.status.tool_failures == ["the symbolic stage failed on 1 launch signatures "
+                                      "(ImportError: no symb)"]

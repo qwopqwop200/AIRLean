@@ -1,0 +1,66 @@
+name: Bug report
+description: AIRLean crashed, missed a bug, or printed something wrong or unclear
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a CONFIRMED or DEFINITE finding that is not a real bug, use the false-positive
+        template. For a security problem in AIRLean, see SECURITY.md and do not open an issue.
+
+        **Do not attach recordings or anything from `out/`.** Recordings contain the contents of
+        your program's GPU buffers. Paste the output and, if you can, a small script instead.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind
+      options:
+        - AIRLean crashed or reported a tool failure (exit status 4, traceback)
+        - Missed bug (a known bug that AIRLean did not report)
+        - Wrong or unclear output
+        - Install or setup
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: AIRLean version
+      description: Output of `airlean --version`, and the commit if you run a checkout.
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what you expected
+      description: For a missed bug, link the upstream issue or fix that shows the bug.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Command and output
+      description: The `airlean` command you ran and its output. Remove anything private.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Chip, macOS version, Python version, library versions. The summary of `airlean selftest --share` gives most of these.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal program
+      description: A short script that shows the problem, if you have one.
+      render: python
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I did not attach a recording, buffer contents or other files from `out/`.
+          required: true

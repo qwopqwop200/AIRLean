@@ -1,0 +1,35 @@
+{
+ "case": "C-largestride-torch-64bit",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  },
+  {
+   "launch": "sdpa_prefill_mask_q",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "intmm_uchar_a",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "mm_int8_a",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "gather_rows",
+   "tier": "pass",
+   "known": null
+  },
+  {
+   "launch": "sum_rows",
+   "tier": "pass",
+   "known": null
+  }
+ ]
+}

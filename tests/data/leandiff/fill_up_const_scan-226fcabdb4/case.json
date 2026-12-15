@@ -1,0 +1,137 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_simd_extra.py::test_fill_up_constant_filling_from_inactive_lane_is_suspect",
+ "air": "kernel.ll",
+ "kernel": "fill_up_const_scan",
+ "dispatch": "threads",
+ "grid": [
+  5,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  5,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'in'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 20,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 20,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": true,
+   "offset": 0,
+   "length": 20,
+   "writable": false
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": true,
+   "offset": 0,
+   "length": 20,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 190,
+  "steps_per_threadgroup": [
+   190
+  ],
+  "findings": [
+   {
+    "kind": "inactive-lane-read",
+    "tier": "suspect",
+    "line": 123,
+    "thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "other_thread": null,
+    "fact": {
+     "rule": "inactive-lane-use",
+     "use": "value stored to buffer(1) 'out'"
+    }
+   }
+  ],
+  "memory": {
+   "1": "out1.bin"
+  },
+  "trace": "trace.json"
+ }
+}

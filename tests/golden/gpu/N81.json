@@ -1,0 +1,213 @@
+{
+ "case": "N81",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "confirmed",
+     "kernel": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+     "line": 0
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+     "line": 2519
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+     "line": 2547
+    }
+   ],
+   "nondeterministic": [],
+   "definite_found": true
+  },
+  {
+   "launch": "rbitsc",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#2",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#3",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#4",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ss_Subtractfloat32",
+   "kernel": "ss_Subtractfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32#2",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32#2",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32#2",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32#2",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32#2",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32#2",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyfloat32float16",
+   "kernel": "v_copyfloat32float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "nvfp4_quantize_float16_t_gs_16_b_4_hgs_0",
+   "kernel": "nvfp4_quantize_float16_t_gs_16_b_4_hgs_0",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyfloat32float16#2",
+   "kernel": "v_copyfloat32float16",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+   "kernel": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+     "line": 2519
+    },
+    {
+     "kind": "oob-read",
+     "tier": "definite",
+     "kernel": "nvfp4_qmm_n_float16_t_gs_16_b_4_hgs_0_alN_0_batch_0_bm_32_bn_32",
+     "line": 2547
+    }
+   ]
+  }
+ ]
+}

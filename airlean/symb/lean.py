@@ -1,0 +1,51 @@
+"""`lake exe symbcheck` (lean/SymbCheck.lean) for the Python reference searches
+(tests/symb_ref/, tests/overflow_reference.py); stage C itself runs in `leaneval --symb`.
+
+    run(queries, timeout=60) -> list[str]
+        one answer line to each query (bv.to_query), from the symbcheck process of the run
+        (airlean.leanexe)
+    require()
+        ToolError (exit 4) unless leaneval (stage C) is built and current and CaDiCaL is there
+
+`valid` rests on Lean's verified LRAT checker and the proved, simplified encoding with the
+proved facts about quotients (`AIRLean.Symb.Prog.holds_of_check_divFacts`); that bv.py's terms
+mean what symbcheck's nodes mean is tested in tests/test_lean_symb.py. See docs/symbolic.md.
+"""
+from __future__ import annotations
+
+from .. import leanexe
+from ..errors import ToolError
+
+LEAN = leanexe.LEAN
+EXE = leanexe.path("symbcheck")
+
+
+class Mismatch(ToolError):
+    """symbcheck and the search decide a query differently, symbcheck's model does not satisfy
+    the query here, or symbcheck rejects a query: a bug in AIRLean (the engine's terms or the
+    Lean model), a tool failure (exit 4)."""
+
+
+def _mismatch(msg: str):
+    raise Mismatch(f"tool bug, please report: {msg}")
+
+
+def run(queries, timeout=60, exe=EXE, cadical=None, args=()) -> list[str]:
+    """Answer lines of symbcheck for `queries` (each a bv.to_query text), in order (timeout:
+    CaDiCaL's seconds per query). `cadical` defaults to the one shipped with the project's Lean
+    toolchain. ToolError when symbcheck fails (a crash, or a wrong number of answer lines)."""
+    cadical = cadical or leanexe.cadical()
+    try:
+        return leanexe.run(exe, list(queries), timeout=None,
+                           args=("--cadical", cadical, "--timeout", timeout, *args))
+    except leanexe.LeanError as e:
+        raise ToolError(f"symbcheck failed: {e}") from None
+
+
+def require() -> None:
+    """ToolError (exit 4) unless leaneval (stage C's search, confirmation and proofs,
+    `leaneval --symb`) is built from the current sources and the project's CaDiCaL is there."""
+    leanexe.require("leaneval", "the symbolic stage (--symbolic)")
+    if not leanexe.cadical():
+        raise ToolError("a stage-C DEFINITE (--symbolic) needs CaDiCaL: `elan which cadical` "
+                        f"failed in lean/ (run `{leanexe.FIX}`)")

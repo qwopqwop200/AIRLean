@@ -1,0 +1,10 @@
+{
+ "case": "C-fuzz-main-reduce",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  }
+ ]
+}

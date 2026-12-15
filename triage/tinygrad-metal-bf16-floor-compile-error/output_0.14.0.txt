@@ -1,0 +1,14 @@
+tinygrad 0.14.0 from out/venvs/tinygrad/lib/python3.12/site-packages/tinygrad/__init__.py | default device METAL
+floor            METAL: CompileError: program_source:19:10: error: cannot initialize a variable of type 'bfloat' with an rvalue of type 'float'
+                 CPU:   [1.0, -3.0, 3.0, 100.0, -1.0]
+ceil             METAL: CompileError: program_source:19:10: error: cannot initialize a variable of type 'bfloat' with an rvalue of type 'float'
+                 CPU:   [2.0, -2.0, 4.0, 100.0, -0.0]
+round            METAL: CompileError: program_source:20:10: error: cannot initialize a variable of type 'bfloat' with an rvalue of type 'float'
+                 CPU:   [2.0, -2.0, 4.0, 100.0, 0.0]
+x % y            METAL: CompileError: program_source:35:10: error: cannot initialize a variable of type 'bfloat' with an rvalue of type 'float'
+                 CPU:   [0.0, 1.5, -0.796875, 2.0, 2.703125]
+x // y           METAL: CompileError: program_source:33:10: error: cannot initialize a variable of type 'bfloat' with an rvalue of type 'float'
+                 CPU:   [3.0, -2.0, -3.0, 14.0, -1.0]
+trunc (control)  METAL: [1.0, -2.0, 3.0, 100.0, -0.0]
+                 CPU:   [1.0, -2.0, 3.0, 100.0, -0.0]
+RESULT: BUG REPRODUCED (5 ops fail on METAL)

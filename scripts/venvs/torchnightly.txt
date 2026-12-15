@@ -1,0 +1,14 @@
+# PyTorch nightly from the PyTorch nightly index; needs pre-releases allowed (uv: --prerelease allow --index-strategy unsafe-best-match).
+# Nightly wheels are removed from the index after a while; any later nightly is a different library version.
+--extra-index-url https://download.pytorch.org/whl/nightly/cpu
+filelock==4.4.1
+fsspec==2026.9.0
+jinja2==3.1.6
+markupsafe==3.0.4
+mpmath==1.4.1
+networkx==3.7
+numpy==2.6.0rc1
+setuptools==84.2.1
+sympy==1.15.0rc3
+torch==2.17.0.dev20261209
+typing-extensions==4.16.0

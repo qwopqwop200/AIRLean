@@ -1,0 +1,166 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_ir.py::test_poison_with_generated_bytes_used_as_an_address_stays_definite",
+ "air": "kernel.ll",
+ "kernel": "k",
+ "dispatch": "threads",
+ "grid": [
+  4,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  4,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": false,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 16,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'in'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 16,
+   "file": "a1.bin",
+   "generated": [
+    [
+     0,
+     16
+    ]
+   ],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 16,
+   "writable": true
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": false,
+   "offset": 0,
+   "length": 16,
+   "writable": false
+  }
+ ],
+ "parser": "parse_module",
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 56,
+  "steps_per_threadgroup": [
+   56
+  ],
+  "findings": [
+   {
+    "kind": "oob-write",
+    "tier": "suspect",
+    "line": 16,
+    "thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "other_thread": null,
+    "fact": {
+     "alloc": "buffer(0) 'out'",
+     "size": 16,
+     "offset": -17179868384,
+     "bytes": 4,
+     "rule": "out-of-bounds"
+    }
+   },
+   {
+    "kind": "int-overflow",
+    "tier": "definite",
+    "line": 8,
+    "thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      1,
+      0,
+      0
+     ]
+    ],
+    "other_thread": null,
+    "fact": {
+     "rule": "poison-use",
+     "use": "memory address"
+    }
+   }
+  ],
+  "memory": {},
+  "trace": "trace.json"
+ }
+}

@@ -1,0 +1,37 @@
+{
+ "case": "C-fixture-torch207900_int8pack_race",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  },
+  {
+   "launch": "fixed",
+   "kernel": "large_m_int8pack_mm_float",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 291
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 294
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "large_m_int8pack_mm_float",
+     "line": 301
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,444 @@
+import AIRLean.Prove.Spec
+import AIRLean.Sem.GroupEval
+
+/-!
+# The launch of a prove run
+
+`setup` lays out memory as `lake exe leaneval` does (`Machine.setup`: globals by line, the
+threadgroup arguments, then the buffers in argument order), with the spec's buffers bound by
+their `[[buffer(n)]]` index. `symLaunch` evaluates the launch symbolically (`Prove.runGroup`);
+`concreteRun` runs it with `Sem.GroupEval` threads and the concrete primitives under the default
+schedule of `Sem.Group`, threadgroup after threadgroup: the semantics a prove run is checked
+against. `Dag.evalC` gives every node its value for concrete memory, the opaque nodes the value
+of their operation (`Opq.eval`).
+-/
+
+namespace AIRLean.Prove
+open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
+open AIRLean.Sem.Group (Loc)
+
+/-- A kernel parameter's value: fixed, or a builtin computed per thread. -/
+inductive KArg where
+  | val (v : Val)
+  | builtin (name : String) (ty : Ty)
+
+structure Setup where
+  mem : Mem := {}
+  globals : Std.HashMap String Val := {}
+  tgAllocs : Array Nat := #[]
+  /-- The spec's buffers: name, address space, allocation id. -/
+  bufAt : Array (Buf × Nat × Nat) := #[]
+
+def Setup.alloc (s : Setup) (kind : AllocKind) (as size : Nat) (init : Option ByteArray := none)
+    (name : String := "") : Setup × Ptr :=
+  let (m, p) := s.mem.alloc kind as size init name
+  ({ s with mem := m }, p)
+
+def okR {α : Type} (r : R α) : Except String α :=
+  match r with
+  | .ok x => .ok x
+  | .error f => .error s!"{reprStr f}"
+
+/-- Globals (`Machine.setup`): ids in source order, then the initialisers. -/
+def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) : Except String Setup := do
+  unless mod.functionConstants.isEmpty do throw "function constants"
+  unless mod.staticInits.isEmpty do throw "static initialisers"
+  let gs := mod.globals.toArray.qsort fun a b =>
+    a.line < b.line || (a.line == b.line && a.name < b.name)
+  let mut s : Setup := {}
+  for g in gs do
+    if g.name.startsWith "llvm." then continue
+    if let .func .. := L.resolve g.ty then continue
+    let .ok i := L.info g.ty | continue
+    if g.as == 3 then
+      let (s', p) := s.alloc .threadgroup 3 i.alloc (name := s!"@{g.name}")
+      s := { s' with globals := s'.globals.insert g.name (.ptr 3 p),
+                     tgAllocs := s'.tgAllocs.push p.alloc }
+    else
+      let (s', p) := s.alloc .global g.as i.alloc (name := s!"@{g.name}")
+      s := { s' with globals := s'.globals.insert g.name (.ptr g.as p) }
+  let gv (n : String) : Option Val :=
+    s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
+  for g in gs do
+    let some (.ptr _ p) := s.globals.get? g.name | continue
+    if g.as == 3 then continue
+    if g.externallyInitialized then throw s!"externally initialised global {g.name}"
+    if let some init := g.init then
+      let v ← okR (Eval.constVal ops mod gv 64 init)
+      s := { s with mem := ← okR (Mem.store L s.mem g.ty v p) }
+  pure s
+
+/-- The kernel's arguments: threadgroup memory first, then the buffers, as the spec binds them. -/
+def setupArgs (sp : Spec) (E : Env) (mod : Module) (L : Layout) (kfn : Function) (ki : KernelInfo)
+    (s : Setup) : Except String (Setup × Array KArg) := do
+  let params := kfn.params.toArray
+  let mut args : Array KArg := #[]
+  for p in params do
+    args := args.push (.val (← okR (Eval.build mod zeroLeaf 32 p.ty)))
+  let mut s := s
+  let mut bufs : Array KernelArg := #[]
+  for ka in ki.args do
+    let some p := params[ka.index]? | throw "kernel argument index"
+    match ka.kind with
+    | .buffer => bufs := bufs.push ka
+    | .threadgroup =>
+      let idx := ka.location.getD 0
+      let size := sp.tgmem.find? (·.1 == idx) |>.map (·.2)
+      if size.isNone && ka.unused then continue
+      let some size := size | throw s!"threadgroup_memory {idx} is not given"
+      let (s', q) := s.alloc .threadgroup 3 size (name := s!"threadgroup({idx})")
+      s := { s' with tgAllocs := s'.tgAllocs.push q.alloc }
+      let as := match L.resolve p.ty with | .ptr _ as => as | _ => 3
+      args := args.set! ka.index (.val (.ptr as q))
+    | .builtin => args := args.set! ka.index (.builtin (ka.builtin.getD "") (L.resolve p.ty))
+    | _ => if !ka.unused then throw s!"kernel argument {ka.name} of an unsupported kind"
+  for ka in bufs do
+    let p := params[ka.index]!
+    let as := match L.resolve p.ty with | .ptr _ as => as | _ => 1
+    let idx := ka.location.getD 0
+    match sp.bufs.find? (·.slot == idx) with
+    | none =>
+      if ka.unused then continue
+      throw s!"buffer({idx}) ({ka.name}) is not in the spec"
+    | some b =>
+      let data ← fixedBytes E b
+      let (s', q) := s.alloc (.buffer idx) as (b.count * b.ty.size) data (name := b.name)
+      s := { s' with bufAt := s'.bufAt.push (b, as, q.alloc) }
+      args := args.set! ka.index (.val (.ptr as q))
+  for b in sp.bufs do
+    unless s.bufAt.any (·.1.name == b.name) do throw s!"buffer {b.name}: no argument of the kernel is [[buffer({b.slot})]]"
+  pure (s, args)
+
+/-- Everything a prove run needs about the kernel and its launch. -/
+structure Ctx where
+  spec : Spec
+  mod : Module
+  L : Layout
+  ftz : Bool
+  prog : Eval.Prog
+  kfi : Nat
+  setup : Setup
+  args : Array KArg
+  cap : Nat
+  /-- The threadgroups: coordinates and size. -/
+  groups : Array (Dim3 × Dim3)
+  tpg : Dim3
+  /-- The spec's environment with its constants. -/
+  env : Env
+
+/-- An environment of the spec with its constants, without memory. -/
+def baseEnv (sp : Spec) (ftz : Bool) : Except String Env := do
+  let mut E : Env :=
+    { bufs := sp.bufs, allocOf := fun _ => none, byte := fun _ _ => throw "no memory", ftz }
+  for (x, e) in sp.consts do
+    match (elabE E e).run default with
+    | .ok (⟨.int _ _, .imm v⟩, _) => E := { E with vars := (x, v) :: E.vars }
+    | .ok _ => throw s!"const {x}: not an integer constant"
+    | .error err => throw s!"const {x}: {err}"
+  pure E
+
+def mkCtx (sp : Spec) (mod : Module) (cap : Nat) : Except String Ctx := do
+  let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
+  let L := Layout.ofModule mod
+  let ops := Concrete.ops L ftz
+  let some kfn := mod.function? sp.kernel | throw s!"kernel {sp.kernel} not defined"
+  let some ki := mod.kernels.find? (·.name == sp.kernel) | throw s!"kernel {sp.kernel} not in !air.kernel"
+  let s ← setupGlobals mod L ops
+  let E ← baseEnv sp ftz
+  let (s, args) ← setupArgs sp E mod L kfn ki s
+  let gv (n : String) : Option Val :=
+    s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
+  let prog := Eval.prepare ops mod gv
+  let some kfi := prog.find? sp.kernel | throw "kernel not compiled"
+  let G := sp.grid
+  let T := sp.tg
+  let tpg : Dim3 := ⟨(G.x + T.x - 1) / T.x, (G.y + T.y - 1) / T.y, (G.z + T.z - 1) / T.z⟩
+  let mut groups := #[]
+  for z in [0:tpg.z] do
+    for y in [0:tpg.y] do
+      for x in [0:tpg.x] do
+        let c : Dim3 := ⟨x, y, z⟩
+        let tsz : Dim3 := ⟨min T.x (G.x - x * T.x), min T.y (G.y - y * T.y), min T.z (G.z - z * T.z)⟩
+        groups := groups.push (c, tsz)
+  pure { spec := sp, mod, L, ftz, prog, kfi, setup := s, args, cap, groups, tpg, env := E }
+
+def Ctx.threadCtx (c : Ctx) (g : Dim3 × Dim3) (t : Nat) : ThreadCtx :=
+  let (tg, tsz) := g
+  let lid : Dim3 := ⟨t % tsz.x, t / tsz.x % tsz.y, t / (tsz.x * tsz.y)⟩
+  { tg, lid, tsz, dispatchTsz := c.spec.tg, tgs := c.tpg, grid := c.spec.grid, tidx := t }
+
+def Ctx.argVals (c : Ctx) (ctx : ThreadCtx) : Except String (Array Val) :=
+  c.args.mapM fun
+    | .val v => pure v
+    | .builtin nm ty => okR (ctx.builtin nm ty)
+
+/-! ## Symbolic launch -/
+
+def Ctx.code (c : Ctx) : Code :=
+  { code := (c.prog.fns.getD c.kfi default).code, L := c.L, ftz := c.ftz }
+
+/-- Does the kernel wait at barriers? -/
+def Ctx.hasBarrier (c : Ctx) : Bool :=
+  c.code.code.any fun i => i.op matches .sync (.barrier _) ..
+
+/-- Sizes of the allocations by (address space, id). -/
+def Ctx.sizes (c : Ctx) : Std.HashMap (Nat × Nat) Nat := Id.run do
+  let mut m : Std.HashMap (Nat × Nat) Nat := {}
+  for i in [0:c.setup.mem.allocs.size] do
+    let a := c.setup.mem.allocs[i]!
+    m := m.insert (a.as, firstId + i) a.data.size
+  m
+
+def Ctx.isTg (c : Ctx) (l : Loc) : Bool := c.setup.tgAllocs.contains l.alloc
+
+/-- Is the allocation's content fixed (a global, a buffer given by value)? -/
+def Ctx.fixedByte (c : Ctx) (l : Loc) : Option Nat := do
+  if c.isTg l then none
+  let a ← c.setup.mem.get? l.alloc
+  match a.kind with
+  | .buffer _ =>
+    let (b, _, _) ← c.setup.bufAt.find? (·.2.2 == l.alloc)
+    if b.fixed.isSome then a.data[l.off]?.map (·.toNat) else none
+  | _ => a.data[l.off]?.map (·.toNat)
+
+/-- The byte at `l` before the launch: fixed, or an input node. -/
+def Ctx.initByte (c : Ctx) (l : Loc) : DM Arg := do
+  if c.isTg l then throw "read of threadgroup memory before it is written"
+  match c.fixedByte l with
+  | some v => pure (.imm v)
+  | none => dm (·.inputByte l)
+
+def Ctx.allocOf (c : Ctx) (name : String) : Option (Nat × Nat) :=
+  (c.setup.bufAt.find? (·.1.name == name)).map fun (_, as, al) => (as, al)
+
+/-- The concrete start of thread `t` of threadgroup `g` (`Eval.start`). -/
+def Ctx.startThread (c : Ctx) (g : Dim3 × Dim3) (t : Nat) : Except String Thread := do
+  let vs ← c.argVals (c.threadCtx g t)
+  match Eval.start c.prog (c.threadCtx g t) c.kfi vs with
+  | .ok th => pure th
+  | .error f => throw s!"thread start: {reprStr f}"
+
+/-- A symbolic thread at the start of a concrete one: its registers as constants. -/
+def symStart (th : Thread) : Except String STh := do
+  let regs ← th.regs.toList.mapM fun v => match SV.ofVal v with
+    | some s => pure s
+    | none => throw "a kernel argument of an unsupported kind"
+  pure { pc := 0, regs := regs.toArray, steps := 0 }
+
+/-- The number of threads of threadgroup `g`. -/
+def groupSize (g : Dim3 × Dim3) : Nat := g.2.x * g.2.y * g.2.z
+
+/-- The symbolic threads of the launch, threadgroup after threadgroup. -/
+def Ctx.symThreads (c : Ctx) : Except String (Array STh) := do
+  let ths ← c.groups.toList.flatMap (fun g => (List.range (groupSize g)).map (g, ·)) |>.mapM
+    fun (g, t) => do symStart (← c.startThread g t)
+  pure ths.toArray
+
+/-- The symbolic threads of threadgroup `g`. -/
+def Ctx.groupThreads (c : Ctx) (g : Nat) : Except String (Array STh) := do
+  let ths ← (List.range (groupSize c.groups[g]!)).mapM fun t => do
+    symStart (← c.startThread c.groups[g]! t)
+  pure ths.toArray
+
+/-- `m` without the bytes of threadgroup memory (`tg`). -/
+def dropTg (tg : Loc → Bool) (m : Std.HashMap Loc Arg) : Std.HashMap Loc Arg :=
+  m.filter fun l _ => !tg l
+
+/-- Threadgroups `g ..< g + n` one after another, each a run of its own on the device bytes the
+earlier ones left (its threadgroup memory starts unwritten); `fps` gets each one's footprints. -/
+def Ctx.groupsFrom (c : Ctx) (L : Launch) : Nat → Nat → GRes → Array Fp → DM (GRes × Array Fp)
+  | 0, _, r, fps => pure (r, fps)
+  | n + 1, g, r, fps => do
+    let ths ← match c.groupThreads g with
+      | .ok ths => pure ths
+      | .error e => throw e
+    let r' ← runFrom c.code L c.initByte L.maxIntervals 0 ths (dropTg c.isTg r.mem) r.obls {}
+    c.groupsFrom L n (g + 1)
+      { r' with intervals := r.intervals + r'.intervals, stuck := r.stuck || r'.stuck } (fps.push r'.fp)
+
+/-- A byte of device memory one threadgroup writes and another reads or writes (`fps`: the
+threadgroups' footprints), as the race check of an interval (`raceFree`) finds one between
+threads: `none` when the threadgroups touch disjoint device bytes apart from common reads. -/
+def Ctx.crossRace (c : Ctx) (fps : Array Fp) : Option (Loc × Nat × Nat) := Id.run do
+  let mut writer : Std.HashMap Loc Nat := {}
+  -- the threadgroups writing into each allocation (two at most: one other than any reader)
+  let mut inAlloc : Std.HashMap (Nat × Nat) (Array Nat) := {}
+  for g in [0:fps.size] do
+    for l in fps[g]!.writes do
+      if c.isTg l then continue
+      match writer.get? l with
+      | some h => if h != g then return some (l, h, g)
+      | none =>
+        writer := writer.insert l g
+        let gs := inAlloc.getD (l.space, l.alloc) #[]
+        if gs.size < 2 && !gs.contains g then inAlloc := inAlloc.insert (l.space, l.alloc) (gs.push g)
+  for g in [0:fps.size] do
+    for l in fps[g]!.reads do
+      if c.isTg l then continue
+      if let some h := writer.get? l then
+        if h != g then return some (l, h, g)
+    for (as, al) in fps[g]!.regions do
+      if c.setup.tgAllocs.contains al then continue
+      if let some h := (inAlloc.getD (as, al) #[]).find? (· != g) then
+        return some ({ space := as, alloc := al, off := 0 }, h, g)
+  return none
+
+/-- Evaluate the launch symbolically. Without barriers and threadgroup memory the threads of all
+threadgroups run as one group (they share only device memory, and the race check covers all of
+them); otherwise the threadgroups run one after another, and must not touch a device byte
+another one writes (`crossRace`). -/
+def symLaunch (c : Ctx) : DM GRes := do
+  if c.cap = 0 then throw "no step budget"
+  unless c.sizes.toList.all (·.2 ≤ 2 ^ 63) do throw "an allocation of 2^63 bytes or more"
+  let L : Launch := { sizes := c.sizes, cap := c.cap }
+  if c.groups.size > 1 && (c.hasBarrier || !c.setup.tgAllocs.isEmpty) then
+    let (res, fps) ← c.groupsFrom L c.groups.size 0 { mem := {}, obls := #[], intervals := 0 } #[]
+    if let some (l, g, h) := c.crossRace fps then
+      throw s!"possible race between threadgroups {g} and {h} on byte {l.off} of allocation {l.alloc}"
+    pure res
+  else
+    let init ← match c.symThreads with
+      | .ok ths => pure ths
+      | .error e => throw e
+    let res ← runGroup c.code L c.initByte init
+    -- threadgroups run one after another: one interval (no barrier) splits into them
+    if c.groups.size != 1 && res.intervals != 1 then throw "threadgroups that wait at barriers"
+    pure res
+
+/-! ## Concrete launch -/
+
+abbrev Th := GroupEval.Th Concrete.Priv
+abbrev GSt := Group.St Th Mem
+
+def mkThread (t : Thread) (j : Nat) : Th := { t, pm := { base := 2 ^ 23 + Concrete.privMax * j } }
+
+/-- `Group.loop` under the default schedule (as `lake exe leaneval` runs it): the final state,
+and whether every thread returned (`false`: parked on a spin-wait). -/
+partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) :
+    Except (Group.Stopped Th Mem) (GSt × Bool) :=
+  match Group.move nx Concrete.bytes { st with log := #[] } [] with
+  | .ok (.step st _) => runTg nx st
+  | .ok (.stop st b) => .ok (st, b)
+  | .error e => .error e
+
+/-- Fresh threadgroup memory: zero bytes, uninitialised. -/
+def freshTg (s : Setup) (m : Mem) : R Mem :=
+  s.tgAllocs.foldlM (fun m id =>
+    Concrete.setBytes m (id - firstId) (fun d => zeros d.size) (fun st => zeros st.size) (some true)) m
+
+def faultText : Fault → String
+  | .oob _ off n size w =>
+    s!"{if w then "write" else "read"} of {n} bytes at offset {off} of a {size}-byte allocation"
+  | .nullDeref w => s!"{if w then "write" else "read"} through null"
+  | .dead _ w => s!"{if w then "write" else "read"} of a dead allocation"
+  | .divByZero => "division by zero"
+  | .divOverflow => "division overflow"
+  | .unreachable => "unreachable"
+  | .uninit _ off n => s!"uninitialised read of {n} bytes at offset {off}"
+  | .poisonUse w => s!"poison or undef used as {w}"
+  | .unsupported w => w
+  | .budget => "step budget"
+
+/-- Did the thread use a value the semantics leaves open: undef, an approximate float result,
+an uninitialised byte of shared memory, or a collective's inactive lane or undef operand? -/
+def Th.unsure (th : Th) : Bool :=
+  th.t.notes &&& (noteUndef ||| noteApprox) != 0 ||
+    !(th.uninit.isEmpty && th.inactive.isEmpty && th.approx.isEmpty)
+
+/-- How a concrete run ended. -/
+inductive CEnd where
+  /-- `undef`: a thread used a value the semantics leaves open (`Th.unsure`). -/
+  | ok (m : Mem) (undef : Bool)
+  | fault (why : String)
+  /-- Not a run the semantics decides (budget, unsupported operation). -/
+  | other (why : String)
+
+/-- Run the launch on memory `m0` (the setup's memory with the inputs written). -/
+def concreteRun (c : Ctx) (m0 : Mem) : CEnd := Id.run do
+  let ops := Concrete.ops c.L c.ftz
+  let cd := Concrete.codec c.L c.ftz
+  let nx := GroupEval.next ops c.prog cd c.cap
+  let mut m := m0
+  let mut undef := false
+  for g in c.groups do
+    let (cc, tsz) := g
+    let n := tsz.x * tsz.y * tsz.z
+    let mut init : Array Th := #[]
+    for t in [0:n] do
+      let ctx := c.threadCtx g t
+      let .ok vs := c.argVals ctx | return .other "builtin"
+      let .ok th := Eval.start c.prog ctx c.kfi vs | return .other "thread start"
+      init := init.push (mkThread th t)
+    let lin := cc.x + c.tpg.x * (cc.y + c.tpg.y * cc.z)
+    let .ok mt := freshTg c.setup m | return .other "threadgroup memory"
+    match runTg nx (Group.start nx (fun j => init[j]!) n lin mt) with
+    | .ok (_, false) => return .other "spin-wait on another threadgroup"
+    | .ok (st, true) =>
+      m := st.mem
+      undef := undef || st.ths.any (·.state.unsure)
+    | .error (.fault _ _ _ f, st) =>
+      match f with
+      | .budget => return .other "step budget"
+      | .unsupported w => return .other w
+      | f =>
+        -- a fault after a value the semantics leaves open may not happen on the GPU
+        if undef || st.ths.any (·.state.unsure) then return .other "a fault after an open value"
+        return .fault (faultText f)
+    | .error _ => return .other "scheduler"
+  return .ok m undef
+
+/-- The setup's memory with buffer contents `data` (by allocation id) written. -/
+def withInputs (c : Ctx) (data : Std.HashMap Nat ByteArray) : Except String Mem := do
+  let mut m := c.setup.mem
+  for (id, d) in data.toList do
+    m ← okR (Concrete.setBytes m (id - firstId) (fun _ => d)
+      (fun _ => ⟨Array.replicate d.size stInit⟩))
+  pure m
+
+def memByte (m : Mem) (l : Loc) : Nat :=
+  ((m.get? l.alloc).bind fun a => a.data[l.off]?).map (·.toNat) |>.getD 0
+
+/-! ## Values of the nodes for concrete memory -/
+
+/-- Every node's value when the input bytes are those of `m0` and each opaque node has the value
+of its operation. -/
+def Dag.evalC (d : Dag) (m0 : Mem) : Array PBV := Id.run do
+  let mut vals : Array PBV := Array.mkEmpty d.nodes.size
+  for k in [0:d.nodes.size] do
+    let n := d.nodes[k]!
+    let get := getA vals
+    let v : PBV := match n.op with
+      | .var =>
+        match d.inputs.get? k, d.opq.get? k with
+        | some l, _ => ⟨BitVec.ofNat n.w (memByte m0 l)⟩
+        | none, some o =>
+          let x := (n.a.val get (o.argWidth 0)).toNat
+          let y := (n.b.val get (o.argWidth 1)).toNat
+          let z := (n.c.val get (o.argWidth 2)).toNat
+          ⟨BitVec.ofNat n.w (o.eval (UInt64.ofNat x) (UInt64.ofNat y) (UInt64.ofNat z)).toNat⟩
+        | none, none => ⟨BitVec.ofNat n.w 0⟩
+      | _ => ⟨n.sem k (fun _ => 0) get⟩
+    vals := vals.push v
+  vals
+
+def argNat (vals : Array PBV) (w : Nat) (a : Arg) : Nat := (a.val (getA vals) w).toNat
+
+/-! ## The spec on concrete memory -/
+
+/-- The spec's environment reading bytes of `m0` (before) and `m1` (after). -/
+def Ctx.concreteEnv (c : Ctx) (m0 m1 : Mem) : Env :=
+  { c.env with
+    allocOf := c.allocOf
+    byte := fun fin l => pure (.imm (memByte (if fin then m1 else m0) l)) }
+
+/-- Does each condition hold (`none`: it does not evaluate to a constant)? -/
+def Ctx.condsC (c : Ctx) (m0 m1 : Mem) (cs : Array Cond) (final : Bool) :
+    Except String (Array (Option Bool)) := do
+  let E := { c.concreteEnv m0 m1 with final }
+  cs.mapM fun cd => do
+    match (elabCond E cd).run default with
+    | .ok (.imm v, _) => pure (some (v % 2 == 1))
+    | .ok _ => pure none
+    | .error e => throw e
+
+end AIRLean.Prove

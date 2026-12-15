@@ -1,0 +1,286 @@
+<p align="center">
+  <img alt="AIRLean: zero-false-positive Apple Metal bug finder" src="docs/assets/airlean-banner.svg" width="720">
+</p>
+
+<p align="center">
+  <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/ci.yml/badge.svg"></a>
+  <a href="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml"><img alt="Lean Proofs" src="https://github.com/qwopqwop200/AIRLean/actions/workflows/lean.yml/badge.svg"></a>
+  <a href="LICENSE"><img alt="License: Apache-2.0" src="https://img.shields.io/badge/license-Apache--2.0-blue.svg"></a>
+  <img alt="Platform: macOS Apple Silicon" src="https://img.shields.io/badge/platform-macOS%20%C2%B7%20Apple%20Silicon-black.svg">
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/python-3.11%2B-blue.svg">
+</p>
+
+# AIRLean
+
+**AIRLean is a zero-false-positive bug finder for Apple Metal GPU compute kernels** — MLX,
+PyTorch MPS, llama.cpp/ggml, custom Metal shaders, and any other program that dispatches Metal
+compute work.
+
+It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
+each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**. Every
+`CONFIRMED` and `DEFINITE` verdict is decided by one of 12 Lean 4 executables built from proofs
+with zero `sorry` and only standard axioms ([docs/lean.md](docs/lean.md)) — so **every
+`CONFIRMED` or `DEFINITE` finding is a real bug**, and no launch is ever skipped silently.
+
+## How it works
+
+```mermaid
+flowchart LR
+    P["Unmodified Program"] --> R["DYLD Metal Recorder"]
+    R --> A["Stage A: Real GPU Replay"]
+    R --> B["Stage B: Lean 4 AIR Evaluator"]
+    A --> V["Lean 4 Verdict Deciders"]
+    B --> V
+    V --> O["CONFIRMED / DEFINITE + Coverage"]
+```
+
+1. **Real GPU replay (Stage A):** runs under Metal's shader validation layer (catching OOB memory
+   accesses) and repeats launches with identical inputs (catching nondeterministic races).
+2. **Lean 4 AIR evaluator (Stage B):** interprets Apple's compiled LLVM IR from the shipped library
+   to catch undefined behaviour the validation layer cannot see — thread-local `alloca` OOB,
+   missing-barrier races, uninitialised reads, integer overflow, and barrier divergence.
+
+On top of replay, AIRLean runs launch checks (grids > 2<sup>32</sup> threads, threadgroup memory
+limits, inter-dispatch hazards) and an API-level differential fuzzer against float64 references.
+Findings no Lean checker confirms stay `SUSPECT`; unanalysed launches are counted explicitly in
+the coverage block.
+
+## What it has found
+
+Without being told about them, AIRLean has found **49 public bugs** across **6 libraries** — **35
+already fixed upstream**, including **8 discovered before any upstream report existed** — with
+**zero false positives** across the benchmark and 60+ regression-tested false-positive rules
+([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
+
+| Library | Representative bug | Found by (tier) | Upstream |
+|---|---|---|---|
+| **PyTorch** (MPS) ★ | `scatter_reduce` / `index_reduce` float-CAS drops updates on signed zero & subnormals | `fuzz` (`CONFIRMED`), `lint` (`DEFINITE`) | [pytorch#202890](https://github.com/pytorch/pytorch/pull/202890) (fixed on main) |
+| **MLX** ★ | nvfp4 `quantized_matmul` / `gather_qmm` column OOB read in partial 32-wide tiles | `gpu` (`CONFIRMED`) | [mlx#5107](https://github.com/ml-explore/mlx/pull/5107) (reported) |
+| **mlx-lm** | Fused `kl_div_loss` / `js_div_loss` missing barrier corrupts 17–25% of rows | `sem` race (`DEFINITE`) | [mlx-lm#2010](https://github.com/ml-explore/mlx-lm/pull/2010) (fixed on main) |
+| **llama.cpp / ggml** | Metal `SOLVE_TRI` exceeds 64 KiB threadgroup memory (`inf`/`NaN` outputs) | `launch-limit` (`DEFINITE`) | [llama.cpp#32621](https://github.com/ggml-org/llama.cpp/issues/32621) (reported) |
+| **candle** | K-quant `mul_mv` (`q5_K`, `q6_K`) reads past `src0` | `gpu` (`CONFIRMED`) | [candle#3863](https://github.com/huggingface/candle/issues/3863) (reported) |
+| **tinygrad** | In-place padded shift scheduled with intra-kernel race | `sem` race (`DEFINITE`) | [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f) (fixed on main) |
+
+<sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside iconic kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/reproduce.md](docs/reproduce.md).</sub>
+
+Every entry in [BUGS.md](BUGS.md) was confirmed both by re-running with the fixed kernel (the
+finding disappears) and by reproducing a real symptom through the library's public API in a fresh
+process.
+
+## Quick start
+
+**Requirements:** Apple Silicon Mac with Xcode, Python 3.11+ from Homebrew, uv, or conda (the
+system `/usr/bin/python3` is SIP-protected and cannot be recorded), and
+[elan](https://github.com/leanprover/elan) (`brew install elan-init`).
+
+1. **Install the Metal toolchain** (Xcode 26+ downloads it separately; skip if
+   `xcrun metal --version` already works):
+
+   ```bash
+   xcodebuild -downloadComponent MetalToolchain
+   ```
+
+2. **Install AIRLean** (`mlx` is optional, needed only for the demo and MLX programs):
+
+   ```bash
+   git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
+   uv venv --python 3.12 .venv && source .venv/bin/activate
+   uv pip install -e . mlx
+   ```
+
+   Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install -e . mlx`.
+
+3. **Build the 12 Lean 4 verdict executables** (takes a few minutes once; re-run after editing
+   `lean/`):
+
+   ```bash
+   airlean setup --lean
+   ```
+
+4. **Check your environment:**
+
+   ```bash
+   airlean doctor --probes
+   ```
+
+   Every check prints `ok` and ends with `all checks passed`
+   ([troubleshooting](docs/usage.md#troubleshooting)).
+
+5. **Run the demo** ([examples/mlx_oob.py](examples/mlx_oob.py), a custom MLX kernel that reads
+   one element past `inp`):
+
+   ```bash
+   airlean demo
+   ```
+
+   ```text
+   [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9): GPU shader validation: invalid load at device/constant offset 16384
+     python: evaluated at examples/mlx_oob.py:16 (mx.eval)
+     what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
+   [DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
+     python: evaluated at examples/mlx_oob.py:16 (mx.eval)
+     what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
+   coverage: 2 launches recorded
+     every threadgroup analysed with exact inputs: 2
+     inter-dispatch: checked
+     GPU validation: ran; self-check passed
+   ```
+
+   `[CONFIRMED]` comes from Metal shader validation on GPU replay; `[DEFINITE]` comes from the
+   Lean 4 AIR evaluator pinpointing the exact thread, source line, and AIR line (with
+   `neighbour fill` confirming the GPU read past the buffer under a preview promotion rule). The
+   command exits `1`.
+
+## Usage
+
+Always pass a non-system interpreter (e.g., `python` from your activated `.venv`, never
+`/usr/bin/python3`):
+
+```bash
+airlean check -- python my_training_step.py
+airlean check --report report.md -- python -m my_package.train
+
+# Or record once and analyse later / repeatedly:
+airlean record run.jsonl -- python my_script.py
+airlean analyze run.jsonl --report report.md
+```
+
+- **Custom kernels:** check `mx.fast.metal_kernel`, `torch.mps.compile_shader`, or standalone
+  `.metal` files ([docs/custom-kernels.md](docs/custom-kernels.md)).
+- **Python API & pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or
+  `pytest --airlean` ([docs/api.md](docs/api.md)).
+- **CI / GitHub Action:** [`action.yml`](action.yml) runs `airlean check` on self-hosted Apple
+  Silicon runners ([docs/usage.md](docs/usage.md#github-action); hosted macOS runners expose only
+  a paravirtual Metal device).
+- **Exit codes & output:** `0` clean (check coverage), `1` finding, `2` usage error, `3` untrusted
+  run, `4` tool/Lean error ([docs/exit-codes.md](docs/exit-codes.md)). Outputs go under `out/` in
+  the checkout ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
+
+<details>
+<summary><strong>Reproducing a known MLX 0.32.4 bug (<code>ml-explore/mlx#4772</code>)</strong></summary>
+
+With `mlx==0.32.4` installed, a one-line `layer_norm` call reproduces a thread-local `alloca`
+out-of-bounds write that Metal's own shader validation cannot see:
+
+```bash
+airlean check -c "import mlx.core as mx; x = mx.random.normal((4, 16)); mx.eval(mx.fast.layer_norm(x, mx.ones((16,)), mx.zeros((16,)), 1e-5))"
+```
+
+```text
+[DEFINITE] oob-write in layer_normfloat32 [library mlx 0.32.4] (AIR line 118) thread (3, 0, 0) of threadgroup (0, 0, 0): write of 4 bytes at offset -32 of alloca %13 ([8 x float]) in layer_normfloat32, size 32
+  known bug: mlx#4772 (layer_norm fill loop writes past a thread-local array; ml-explore/mlx#4772)
+  python: evaluated at <string>:1 (mx.eval)
+  what to do: a bug in mlx 0.32.4, not in your code: upgrade it, or report it upstream (docs/findings.md#what-to-do-with-a-finding)
+coverage: 13 launches recorded
+  every threadgroup analysed with exact inputs: 11
+  same kernel, shape and arguments as an analysed launch, its data not checked: 2
+  inter-dispatch: checked
+  GPU validation: ran; self-check passed
+```
+
+On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and exits `0`.
+
+</details>
+
+<details>
+<summary><strong>All CLI commands</strong> (run <code>airlean --help</code> or see <code>docs/usage.md</code>)</summary>
+
+| Command | Purpose |
+|---|---|
+| `airlean check` | Record a program and run the full analysis pipeline in one step |
+| `airlean record` / `analyze` | Record launches to `.jsonl` and analyse them separately or repeatedly |
+| `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program |
+| `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/prove.md](docs/prove.md)) |
+| `airlean explain` | Step through a finding's witness thread instruction by instruction |
+| `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
+| `airlean export` | Package a single launch into a self-contained repro bundle |
+| `airlean verify` | Re-check exported witness certificates in Lean 4 |
+| `airlean report` | Convert findings into SARIF, JUnit XML, or GitHub annotations |
+| `airlean selftest` | Run AIRLean's own known-bug and control cases on this machine |
+| `airlean clean` | List and remove recordings, caches, and reports under `out/` |
+
+</details>
+
+## Reading the results
+
+| Tier | Meaning | Printed by default |
+|---|---|---|
+| `CONFIRMED` | Observed on the real GPU (shader-validation error, nondeterministic output, or reference mismatch) | Yes |
+| `DEFINITE` | Lean AIR evaluator shows a concrete faulty execution on real inputs with no guessed values on the path | Yes |
+| `SUSPECT` | Depends on guessed data, or matches a pattern that may be harmless (e.g. writing the same value twice) | Only with `--all` |
+
+Only a Lean 4 checker can promote a finding to `CONFIRMED` or `DEFINITE`
+([docs/findings.md](docs/findings.md)).
+
+## Overhead
+
+Median wall-clock time (including interpreter startup) across 3 runs on an Apple M4 Pro (14 CPU
+cores, 48 GB, macOS 27.2), warm caches, idle machine, using three representative workloads from
+[scripts/ledger.py](scripts/ledger.py). The last column is the kept recording size (`--keep`).
+
+| Workload | Launches | Plain run | `airlean record` | `airlean check` | Recording on disk |
+|---|---:|---:|---:|---:|---:|
+| MLX 0.32.5: tiny Llama-style model, 4-bit weights, 8 tokens | 495 | 0.26 s | 0.60 s | 24 s | 13 MB |
+| PyTorch 2.15.0 MPS: small CNN, batch of 4 | 23 | 0.78 s | 1.6 s | 6.1 s | 136 MB |
+| llama.cpp b13115 `llama-completion`: stories15M q4_0, 4 tokens | 438 | 3.9 s | 6.0 s | 174 s | 1.3 GB |
+
+The llama.cpp run hit the default 1 GiB snapshot budget (`AIRLEAN_RECORD_MAX_BYTES`) early, so
+426 of 438 launches were recorded and analysed without buffer snapshots; raise
+`AIRLEAN_RECORD_MAX_BYTES` for full snapshots on larger models.
+
+## Limitations
+
+- **Recorded executions only:** findings apply to the shapes and launch configs that actually ran
+  (the differential fuzzer explores unseen shapes).
+- **Apple system kernels, Metal 4 tensors & textures:** MPS/MPSGraph kernels get GPU replay only
+  and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 tensors have
+  preview models; textures get no GPU replay. Unsupported launches are always counted in coverage.
+- **PyTorch `TorchDispatchMode`:** enabled during recording for tensor extents and Python call
+  sites; a few composite ops behave differently under it (`--no-torch-mode` disables it;
+  [docs/usage.md](docs/usage.md#airlean-record--airlean-analyze)).
+- **Numerical accuracy:** non-UB accuracy bugs are handled by the fuzzer against float64 error
+  bounds, which loosen on larger float16/bfloat16 inputs
+  ([docs/findings.md](docs/findings.md#tolerances-of-the-numeric-oracles)).
+- **Driver compiler (AIR → GPU ISA):** checked only by differential testing (`--diffexec`).
+
+## Related work
+
+AIRLean was inspired by [TensorLean](https://github.com/TensorLean/TensorLean) and sits alongside
+both Lean-based GPU verifiers (targeting NVIDIA PTX) and Metal/OpenCL/CUDA sanitizers:
+
+| Project | Approach | Difference from AIRLean |
+|---|---|---|
+| [TensorLean](https://github.com/TensorLean/TensorLean) ([arXiv 2612.05654](https://arxiv.org/abs/2612.05654)) | PTX semantics in Lean + SMT; proves kernels race-free, terminating, and correct against a spec | Static and spec-driven, NVIDIA; AIRLean needs no spec and checks recorded launches |
+| [lean_kernel_verify](https://github.com/facebookresearch/lean_kernel_verify) | Translates PTX to a small IR; Lean decides verdicts on concrete inputs from case files | Closest design; NVIDIA Triton/CuTe, hand-written case files, no GPU replay |
+| [tx-verify](https://github.com/mlc-ai/tx-verify) | Lean model of PTX with per-kernel assumptions | Static, NVIDIA |
+| [fencepost](https://github.com/jacksonking109/fencepost) | Injected Metal library checking races between encoders on untracked resources | Metal, but inter-encoder ordering only; does not inspect kernel internals |
+| [Oclgrind](https://github.com/jrprice/Oclgrind), [GPUVerify](https://github.com/mc-imperial/gpuverify), [Faial](https://gitlab.com/umb-svl/faial), compute-sanitizer | Interpreters, static verifiers, and sanitizers for OpenCL/CUDA | Other platforms; no Lean verdicts |
+
+AIRLean combines compiled AIR evaluation, real GPU replay, and Lean-checked verdicts for
+unmodified Apple Metal programs, covering memory safety, races, inter-dispatch hazards, NaN
+origins, precision, and integer overflow.
+
+## Documentation
+
+Full index in [docs/README.md](docs/README.md). Key pages:
+
+| Page | Covers |
+|---|---|
+| [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | Full CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
+| [docs/findings.md](docs/findings.md) & [docs/exit-codes.md](docs/exit-codes.md) | Finding tiers, false-positive rules, and exit-status contracts |
+| [docs/api.md](docs/api.md) & [docs/prove.md](docs/prove.md) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
+| [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proof guarantees |
+| [docs/reproduce.md](docs/reproduce.md) & [docs/benchmark.md](docs/benchmark.md) | Reproducing the test suite, individual `triage/*/repro.py` cases, and full benchmarks |
+| [docs/compat.md](docs/compat.md) & [docs/validation.md](docs/validation.md) | Tested hardware/OS/library matrix, stability rules, and self-validation |
+| [BUGS.md](BUGS.md), [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md) | 49-bug ledger, roadmap, and release/verdict history |
+
+## Contributing & license
+
+Contributions, bug reports, and false-positive reports are welcome — see
+[CONTRIBUTING.md](CONTRIBUTING.md) (include `airlean --version` in bug reports). For security
+issues or unreported upstream library bugs, follow [SECURITY.md](SECURITY.md).
+
+Licensed under Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). The initial design borrowed
+ideas from TensorLean; no TensorLean code is included. Apple and Metal are trademarks of Apple
+Inc.; PyTorch is a trademark of The Linux Foundation. This project is not affiliated with or
+endorsed by Apple Inc., the MLX project, or the PyTorch Foundation.

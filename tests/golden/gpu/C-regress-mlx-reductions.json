@@ -1,0 +1,141 @@
+{
+ "case": "C-regress-mlx-reductions",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false,
+   "findings": [],
+   "nondeterministic": [],
+   "definite_found": false
+  },
+  {
+   "launch": "rbitsc",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#2",
+   "kernel": "rbitsc",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_copyuint32float32",
+   "kernel": "v_copyuint32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Dividefloat32",
+   "kernel": "vs_Dividefloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ss_Subtractfloat32",
+   "kernel": "ss_Subtractfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Minimumfloat32",
+   "kernel": "vs_Minimumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "sv_Multiplyfloat32",
+   "kernel": "sv_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "vs_Addfloat32",
+   "kernel": "vs_Addfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "v_ErfInvfloat32float32",
+   "kernel": "v_ErfInvfloat32float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "all_reduce_sumfloat32",
+   "kernel": "all_reduce_sumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "all_reduce_sumfloat32#2",
+   "kernel": "all_reduce_sumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "argmax_float32",
+   "kernel": "argmax_float32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "row_reduce_small_1_reduce_maxfloat32",
+   "kernel": "row_reduce_small_1_reduce_maxfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "col_reduce_looped_1_32_32_reduce_sumfloat32",
+   "kernel": "col_reduce_looped_1_32_32_reduce_sumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "col_reduce_looped_1_32_32_reduce_sumfloat32#2",
+   "kernel": "col_reduce_looped_1_32_32_reduce_sumfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "ss_Multiplyfloat32",
+   "kernel": "ss_Multiplyfloat32",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

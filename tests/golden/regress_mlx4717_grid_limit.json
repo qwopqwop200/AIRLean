@@ -1,0 +1,36 @@
+{
+ "case": "regress_mlx4717_grid_limit",
+ "launches": [
+  {
+   "launch": "launch",
+   "kernel": "block_softmax_float16",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "launch-limit",
+     "tier": "definite",
+     "kernel": "block_softmax_float16",
+     "line": 0
+    }
+   ]
+  },
+  {
+   "launch": "fixed[0]",
+   "kernel": "block_softmax_float16",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "fixed[1]",
+   "kernel": "block_softmax_float16",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

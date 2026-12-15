@@ -1,0 +1,37 @@
+{
+ "case": "C-regress-torch-cumsum",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "not-analysed",
+   "time_limited": false,
+   "findings": [],
+   "nondeterministic": [],
+   "definite_found": false
+  },
+  {
+   "launch": "ndArrayRandom",
+   "kernel": "ndArrayRandom",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "scan_add",
+   "kernel": "scan_add",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "scan_add#2",
+   "kernel": "scan_add",
+   "inputs_exact": true,
+   "not_analysed": "Apple code (library /System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Frameworks/MPSNDArray.framework/Resources/default.metallib): analysed only with --apple-air",
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

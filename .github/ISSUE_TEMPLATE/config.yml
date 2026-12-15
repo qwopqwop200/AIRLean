@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security problem in AIRLean
+    url: https://github.com/qwopqwop200/AIRLean/security/advisories/new
+    about: Report it privately; see SECURITY.md. Do not open a public issue.
+  - name: Bug in MLX, PyTorch, llama.cpp or Apple's frameworks
+    url: https://github.com/qwopqwop200/AIRLean/blob/main/SECURITY.md#bugs-that-airlean-finds-in-other-projects
+    about: Report library bugs to the library, through the channel listed in SECURITY.md.

@@ -1,0 +1,104 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_kernels.py::test_function_constants",
+ "air": "kernel.ll",
+ "kernel": "fconst",
+ "dispatch": "threads",
+ "grid": [
+  8,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  8,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {
+  "3": {
+   "type": "int",
+   "value": 5
+  },
+  "4": {
+   "type": "bool",
+   "value": true
+  }
+ },
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 32,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 32,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 85,
+  "steps_per_threadgroup": [
+   80
+  ],
+  "findings": [],
+  "memory": {
+   "0": "out0.bin"
+  },
+  "trace": "trace.json"
+ }
+}

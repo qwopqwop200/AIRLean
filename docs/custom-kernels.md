@@ -1,0 +1,206 @@
+# Check your own Metal kernel
+
+AIRLean checks the kernels you write with MLX's `mx.fast.metal_kernel` and PyTorch's
+`torch.mps.compile_shader` the same way as a library's kernels: run the program that launches
+them under `airlean check`. Nothing in the program changes. `airlean kernel` checks a kernel
+without a program, and `airlean.kernel` checks one call from Python (below).
+
+The programs below are in [examples/](../examples/), each with a fixed twin that gives no
+findings. `tests/test_examples.py` runs them all on the GPU and checks their findings against
+the `.expected` file next to each.
+
+## MLX: `mx.fast.metal_kernel`
+
+[examples/mlx_oob.py](../examples/mlx_oob.py) computes a forward difference and launches one
+thread per input element, so the last thread reads one element past the end of `inp`:
+
+```python
+source = """
+    uint i = thread_position_in_grid.x;
+    out[i] = inp[i + 1] - inp[i];
+"""
+kernel = mx.fast.metal_kernel(name="diff", input_names=["inp"], output_names=["out"], source=source)
+x = mx.arange(4096, dtype=mx.float32)
+(y,) = kernel(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
+              output_shapes=[(4096,)], output_dtypes=[mx.float32])
+mx.eval(y)
+```
+
+```bash
+.venv/bin/airlean check -- .venv/bin/python examples/mlx_oob.py
+```
+
+```
+[CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9): GPU shader validation: invalid load at device/constant offset 16384
+  python: evaluated at examples/mlx_oob.py:16 (mx.eval)
+  what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
+[DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
+  python: evaluated at examples/mlx_oob.py:16 (mx.eval)
+  what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
+```
+
+The exit status is 1. The fixed twin ([mlx_oob_fixed.py](../examples/mlx_oob_fixed.py)) makes
+the output one element shorter and returns early in the threads past its end
+(`if (i + 1 >= inp_shape[0]) return;`); `check` then prints `no findings in 2 of 2 launches`
+and exits 0. The second launch is MLX's own `arange`.
+
+[examples/mlx_race.py](../examples/mlx_race.py) reverses blocks of 64 values through
+threadgroup memory without a barrier between the writes and the reads:
+
+```
+[DEFINITE] race in custom_kernel_reverse64_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_race.py:13, AIR line 21) thread (32, 0, 0) of threadgroup (0, 0, 0) and thread (31, 0, 0): data race on threadgroup global 'tile': read at line 21 vs write at line 17, same threadgroup, no barrier in between; the value read is used as value stored to buffer(1) 'out' (line 23)
+```
+
+The GPU replays may also see it as nondeterministic output (`[CONFIRMED] race ...`), but only
+on some runs; the evaluator's DEFINITE does not depend on that. The fixed twin adds `threadgroup_barrier(mem_flags::mem_threadgroup)`.
+
+## PyTorch: `torch.mps.compile_shader`
+
+[examples/torch_oob.py](../examples/torch_oob.py) has the same bug in a shader compiled by
+PyTorch. `compile_shader` launches one thread per element of the first argument by default:
+
+```python
+lib = torch.mps.compile_shader("""
+kernel void diff(device float* out [[buffer(0)]], device const float* inp [[buffer(1)]],
+                 uint i [[thread_position_in_grid]]) {
+    out[i] = inp[i + 1] - inp[i];
+}
+""")
+x = torch.arange(4096, dtype=torch.float32).to("mps")
+y = torch.empty(4096, dtype=torch.float32, device="mps")
+lib.diff(y, x)
+```
+
+```bash
+.venv/bin/airlean check -- .venv/bin/python examples/torch_oob.py
+```
+
+```
+[CONFIRMED] oob-read in diff [runtime-compiled source]: GPU shader validation: invalid load at device/constant offset 16384
+[DEFINITE] oob-read in diff [runtime-compiled source] (examples/torch_oob.py:9, AIR line 11) thread (1023, 0, 0) of threadgroup (3, 0, 0): read of 4 bytes at offset 16384 of buffer(1) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
+```
+
+The kernel keeps its own name (`diff`). Its owner label is `runtime-compiled source`: the
+recording does not tell a `compile_shader` kernel from other source compiled at run time.
+
+## Without a program: `airlean kernel`
+
+`airlean kernel` checks one kernel of a Metal source file. It builds one launch from the grid
+and the buffers on the command line and runs it through the same stages as a recorded launch:
+on the GPU under validation and three identical replays, and in the evaluator over every
+threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal) holds the
+`diff` kernel of the examples above and its fixed twin:
+
+```bash
+.venv/bin/airlean kernel tests/kernels/kernel_cmd.metal --kernel diff --grid 4096 --threadgroup 256 \
+    --buf inp=4096:float32:arange --buf out=4096:float32
+```
+
+```
+[CONFIRMED] oob-read in diff [your kernel]: GPU shader validation: invalid load at device/constant offset 16384
+[DEFINITE] oob-read in diff [your kernel] (tests/kernels/kernel_cmd.metal:8, AIR line 11) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
+```
+
+- `--grid` counts threads (the launch is `dispatchThreads`, as MLX and PyTorch launch), up to
+  three numbers: `4096`, `64,64` or `64x64`. `--threadgroup` is the threads per threadgroup.
+- `--buf NAME=SHAPE:DTYPE[:FILL]` binds one buffer argument, by its name in the source or its
+  `[[buffer(i)]]` number. DTYPE is `float32`, `float16`, `bfloat16`, `int8` to `int64`,
+  `uint8` to `uint64` or `bool`; FILL is a number for every element (default 0), `arange` or
+  `rand` (seeded: [0, 1) for floats, [0, 100) for integers). `NAME=FILE.npy` binds the bytes
+  of a NumPy file. A scalar argument such as `constant uint& n [[buffer(2)]]` is a buffer of one
+  element: `--buf n=1:uint32:4096`.
+- Every buffer argument the kernel uses needs a `--buf`. Threadgroup-memory and texture
+  arguments are not supported. The buffer is exactly as long as its data, so the first byte
+  past the end counts as out of bounds.
+- The source must compile by itself (no `#include` of local files); it is compiled with the
+  default options of a runtime compile (fast math).
+
+The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
+limits) are those of `check`. The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
+prints `no findings in 1 of 1 launches` and exits 0.
+
+## One call from Python
+
+`airlean.kernel.metal_kernel` and `airlean.kernel.compile_shader` stand in for
+`mx.fast.metal_kernel` and `torch.mps.compile_shader`. The kernels run as usual; `check()`
+runs one call again in a new process under `airlean check` and returns its findings
+document ([usage.md](usage.md#findings-document)):
+
+```python
+import airlean.kernel
+import mlx.core as mx
+
+kernel = airlean.kernel.metal_kernel(name="diff", input_names=["inp"], output_names=["out"],
+                                     source=source)
+x = mx.arange(4096, dtype=mx.float32)
+doc = kernel.check(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
+                   output_shapes=[(4096,)], output_dtypes=[mx.float32])
+assert doc["exit_code"] == 0, [f["message"] for f in doc["findings"]]
+```
+
+```python
+lib = airlean.kernel.compile_shader(source)
+lib.diff(y, x)                      # runs as torch.mps.compile_shader's would
+doc = lib.check("diff", y, x)       # the same call, checked
+```
+
+The call is made with copies of the arrays and tensors: the same values, laid out
+contiguously, so a kernel that depends on the strides of a view is checked on a contiguous
+copy. Only launches of the checked kernel are reported (`--kernel custom_kernel_<name>*` for
+MLX, `--kernel <name>` for PyTorch). Other arguments must be numbers, strings, lists or MLX
+dtypes.
+
+## What is checked
+
+The launches of your kernel are replayed with the data they had (identical launches only once
+or twice: [usage.md](usage.md#recording-lifecycle)):
+
+- on the GPU with Metal's shader validation layer, which reports reads and writes outside a
+  buffer or outside threadgroup memory (CONFIRMED), and three times with identical inputs,
+  which shows races whose results vary (CONFIRMED);
+- in the evaluator of the kernel's AIR, every threadgroup unless the coverage block says otherwise:
+  out-of-bounds accesses to device buffers, threadgroup memory and thread-local arrays, races
+  in threadgroup and device memory, reads of threadgroup memory nobody wrote, threads that
+  reach different barriers, integer overflow in addresses and branches, and the other kinds in
+  [findings.md](findings.md) (DEFINITE when no guessed data takes part).
+
+Limits to know:
+
+- **Reads are bounded by the arrays, everything else by the Metal buffer.** The recorder
+  knows the bytes of every array passed to the kernel (each tensor of a
+  `torch.mps.compile_shader` call; each array of an `mx.fast.metal_kernel` call, its inputs
+  only with `ensure_row_contiguous=True`, the default). A read past such an array that stays
+  inside a bigger Metal buffer, such as a slice of a larger array, is an `oob-tensor` finding
+  when the value reaches an address, a branch, a divisor or a stored result
+  ([findings.md](findings.md)). Other accesses count as out of bounds
+  when they leave the Metal buffer. In the examples above the array fills its buffer, so the
+  first byte past its end is caught either way.
+- **Only the launches that ran.** A bug at another size or grid is found only if the program
+  makes that launch. Run the sizes you care about, including one that leaves a threadgroup
+  partly filled (4095 elements with threadgroups of 256).
+- **Source lines when they can be mapped.** `(examples/mlx_oob.py:9, AIR line 12)` names the
+  line of your kernel source in the Python file that made it, then the line of the compiled
+  kernel (AIR). The source line is given when the kernel's text appears once, verbatim, in
+  that file ([usage.md](usage.md#finding-entries)); otherwise only the AIR line is. Lines
+  inside the message (`read at line 21 vs write at line 17`) are AIR lines. The names in the
+  message (`'inp'`, `'tile'`) and the witness threads also point at the access.
+
+## Reading the findings
+
+| Finding | Typical cause in a custom kernel | Fix |
+|---|---|---|
+| `oob-read`, `oob-write` in a device buffer | The grid covers more threads than elements, often the last threadgroup or an `i + 1` neighbour | Size the grid by the output, and return early in threads past the end |
+| `oob-read`, `oob-write` in threadgroup memory or a thread-local array | An array sized for one threadgroup size, launched with another | Size the array by the threadgroup the launch uses, or check the index |
+| `race` on a threadgroup variable | A missing `threadgroup_barrier` between writes and reads of other threads' entries | Add the barrier, with `mem_flags::mem_threadgroup` |
+| `uninit-read` | Threads read entries of threadgroup memory no thread wrote, for example in a partial threadgroup | Write every entry that is read, then a barrier |
+| `barrier-divergence` | An early `return` or a branch before a barrier that only some threads take | Let every thread of the threadgroup reach the same barriers |
+
+Each entry ends with a "what to do" line for its kind. The tiers and what to do with each are
+in [findings.md](findings.md). In a large program, `--kernel 'custom_kernel_*'` (MLX) or
+`--kernel diff` (your kernel's name) checks and reports only your kernel's launches, which is
+faster ([usage.md](usage.md#launch-filters)).
+
+When the coverage block says `generated inputs` for your kernel, the recorder could not
+capture all of its input data. A GPU validation report is then SUSPECT, since the replay did not
+see the real inputs; the evaluator's DEFINITE findings stay DEFINITE, because no guessed data
+decides their addresses.

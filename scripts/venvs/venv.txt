@@ -1,0 +1,13 @@
+# .venv: AIRLean itself plus the bench's mlx0324 / torch291 libraries:
+# uv pip install --python .venv/bin/python -e . -r scripts/venvs/venv.txt (versions of the reference machine)
+mlx==0.32.4
+mlx-metal==0.32.4
+torch==2.9.1
+numpy==2.5.5
+pyobjc-framework-Metal==13.1
+pytest==9.0.2
+hypothesis==6.170.35
+mpmath==1.3.0
+llvmlite==0.43.0
+scipy==1.18.1
+expecttest==0.3.0

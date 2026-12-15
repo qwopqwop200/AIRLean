@@ -1,0 +1,9 @@
+{
+ "case": "hazard_mlx_layer_norm_concurrent",
+ "launches": [
+  {
+   "launch": "trace",
+   "findings": []
+  }
+ ]
+}

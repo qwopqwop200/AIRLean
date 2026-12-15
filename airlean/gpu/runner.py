@@ -1,0 +1,744 @@
+"""Run one `Dispatch` on the real GPU (Metal via pyobjc) and return the output buffers.
+
+    from airlean.gpu.runner import run_on_gpu
+    r = run_on_gpu(d)                       # code from d.source / d.library_path
+    r = run_on_gpu(d, code="k.ll")          # or an explicit .metal / .metallib / .ll
+    r = run_on_gpu(d, validation=True)      # Metal shader validation (subprocess)
+    r.status, r.buffers_out[2], r.validation_messages
+
+By default every call runs in a fresh worker subprocess (`isolate=True`): that is the only
+way to enforce `timeout_s` against a GPU hang, and the only way to turn Metal's validation
+layers on (MTL_SHADER_VALIDATION / MTL_DEBUG_LAYER must be in the environment before Metal
+initialises).  `isolate=False` runs in-process (fast, ~ms per dispatch); a hang then only
+produces status='timeout' after polling, and the GPU work may keep running.
+
+Replay semantics:
+  * one MTLBuffer (shared storage) per distinct `buffer_id` (bindings without an id get their
+    own buffer), sized max(offset+length, alloc_length) over its bindings, so aliasing between
+    bindings is reproduced;
+  * contents: `inputs[index]` if given, else `BufferBinding.data`, else zeros, written at the
+    binding offset; `BufferBinding.data_before` (bytes [0, offset), recorded for negative-stride
+    reads) is written first, below every binding's contents;
+  * `bytes_args` -> setBytes, `threadgroup_memory` -> setThreadgroupMemoryLength,
+    `function_constants` -> MTLFunctionConstantValues (raw bytes when recorded);
+  * `linked_functions` (Dispatch.extra) -> MTLLinkedFunctions, each function rebuilt from its
+    recorded library (source, metallib or stitching graphs); one that cannot be fails the run;
+  * `textures` (Dispatch.extra) -> 2D textures made from their replay buffer (linear layout);
+  * `function_tables` (Dispatch.extra) -> visible function tables of the pipeline with the
+    recorded entries; the dynamic libraries of `compile_options["libraries"]` and
+    `preloaded_libraries` rebuilt from their recorded source or file;
+  * `buffers_out[index]` = the `length` visible bytes (from `offset`) after completion.
+"""
+from __future__ import annotations
+
+import base64
+import copy
+import ctypes
+import hashlib
+import json
+import os
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from airlean.dispatch import Dispatch, stored
+from airlean.paths import GPU_CACHE as CACHE_DIR, GPU_TMP, REPO
+
+
+@dataclass
+class GpuResult:
+    buffers_out: dict = field(default_factory=dict)   # index -> bytes (visible bytes after completion)
+    status: str = "ok"                                 # 'ok' | 'error' | 'timeout' | 'validation'
+    error: str = ""
+    validation_messages: list = field(default_factory=list)
+    gpu_time_s: float = 0.0
+    late: bool = False      # gpucheck.ValidationWorker: the reports may be an earlier replay's
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        d["buffers_out"] = {str(k): base64.b64encode(v).decode() for k, v in self.buffers_out.items()}
+        return d
+
+    @staticmethod
+    def from_dict(d: dict) -> "GpuResult":
+        d = dict(d)
+        d["buffers_out"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_out", {}).items()}
+        return GpuResult(**d)
+
+
+# --------------------------------------------------------------------------- data types
+# MTLDataType value -> (name, struct format, element count)
+_DT = {
+    3: ("float", "f", 1), 4: ("float2", "f", 2), 5: ("float3", "f", 3), 6: ("float4", "f", 4),
+    16: ("half", "e", 1), 17: ("half2", "e", 2), 18: ("half3", "e", 3), 19: ("half4", "e", 4),
+    29: ("int", "i", 1), 30: ("int2", "i", 2), 31: ("int3", "i", 3), 32: ("int4", "i", 4),
+    33: ("uint", "I", 1), 34: ("uint2", "I", 2), 35: ("uint3", "I", 3), 36: ("uint4", "I", 4),
+    37: ("short", "h", 1), 38: ("short2", "h", 2), 39: ("short3", "h", 3), 40: ("short4", "h", 4),
+    41: ("ushort", "H", 1), 42: ("ushort2", "H", 2), 43: ("ushort3", "H", 3), 44: ("ushort4", "H", 4),
+    45: ("char", "b", 1), 46: ("char2", "b", 2), 47: ("char3", "b", 3), 48: ("char4", "b", 4),
+    49: ("uchar", "B", 1), 50: ("uchar2", "B", 2), 51: ("uchar3", "B", 3), 52: ("uchar4", "B", 4),
+    53: ("bool", "?", 1), 54: ("bool2", "?", 2), 55: ("bool3", "?", 3), 56: ("bool4", "?", 4),
+    81: ("long", "q", 1), 82: ("long2", "q", 2), 83: ("long3", "q", 3), 84: ("long4", "q", 4),
+    85: ("ulong", "Q", 1), 86: ("ulong2", "Q", 2), 87: ("ulong3", "Q", 3), 88: ("ulong4", "Q", 4),
+    121: ("bfloat", None, 1),
+}
+_DT_BY_NAME = {v[0]: k for k, v in _DT.items()}
+
+
+def constant_bytes(spec: dict) -> tuple[int, bytes]:
+    """Function-constant spec {"type": name|int, "value": .., "raw": b64?} -> (MTLDataType, bytes)."""
+    t = spec.get("type")
+    dt = t if isinstance(t, int) else _DT_BY_NAME[str(t)]
+    if spec.get("raw") is not None:
+        return dt, base64.b64decode(spec["raw"])
+    name, fmt, n = _DT[dt]
+    v = spec["value"]
+    vals = list(v) if isinstance(v, (list, tuple)) else [v]
+    if fmt is None:  # bfloat: top half of float32
+        return dt, b"".join(struct.pack("<f", float(x))[2:] for x in vals)
+    if n == 3 and fmt not in "?bB":  # 3-vectors are padded to 4 elements
+        vals = vals + [0]
+    return dt, struct.pack("<" + fmt * len(vals), *vals)
+
+
+# --------------------------------------------------------------------------- code loading
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()[:20]
+
+
+def assemble_ll(ll_path: str | Path) -> Path:
+    """Textual AIR (.ll) -> .metallib, cached under out/cache/gpu by content hash."""
+    from airlean.air.compile import compile_ll_to_metallib
+    ll_path = Path(ll_path)
+    CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    lib = CACHE_DIR / f"{_sha(ll_path.read_bytes())}.metallib"
+    if lib.exists():
+        return lib
+    return Path(compile_ll_to_metallib(ll_path, lib, verify_load=False))
+
+
+def resolve_code(d: Dispatch, code=None) -> tuple[str, str]:
+    """('source', msl_text) or ('metallib', path) for `code` (a .metal, .metallib or .ll file),
+    else for the dispatch's own source or library. With --untrusted a recorded library must lie
+    in the recording's libs/ folder (airlean.sandbox.library raises otherwise)."""
+    if code is None:
+        if d.source:
+            return "source", d.source
+        if d.library_path:
+            from airlean import sandbox
+            return "metallib", str(sandbox.library(d.library_path)) if sandbox.untrusted() else d.library_path
+        raise ValueError(f"dispatch {d.kernel!r} has no source and no library_path; pass code=")
+    p = Path(code)
+    suf = p.suffix.lower()
+    if suf == ".metal":
+        return "source", p.read_text()
+    if suf == ".metallib":
+        return "metallib", str(p)
+    if suf == ".ll":
+        return "metallib", str(assemble_ll(p))
+    raise ValueError(f"cannot infer code kind of {code} (give a .metal, .metallib or .ll file)")
+
+
+# --------------------------------------------------------------------------- Metal execution
+_STATE: dict = {}
+
+
+def _metal():
+    if "dev" not in _STATE:
+        import Metal  # noqa: F401  (pyobjc)
+        dev = Metal.MTLCreateSystemDefaultDevice()
+        if dev is None:
+            raise RuntimeError("no Metal device")
+        _STATE.update(Metal=Metal, dev=dev, queue=dev.newCommandQueue(), libs={}, psos={}, linked={})
+    return _STATE
+
+
+def _compile_options(Metal, opts: dict, st=None):
+    o = Metal.MTLCompileOptions.new()
+    if not opts:
+        return o
+    if opts.get("libraries"):
+        o.setLibraries_([_dynamic_library(st, lib) for lib in opts["libraries"]])
+    lv = opts.get("languageVersion")
+    if isinstance(lv, str):
+        maj, mnr = (lv.split(".") + ["0"])[:2]
+        lv = (int(maj) << 16) | int(mnr)
+    if lv:
+        o.setLanguageVersion_(int(lv))
+    if opts.get("mathMode") is not None and hasattr(o, "setMathMode_"):
+        o.setMathMode_(int(opts["mathMode"]))
+    elif opts.get("fastMathEnabled") is not None:
+        o.setFastMathEnabled_(bool(opts["fastMathEnabled"]))
+    if opts.get("mathFloatingPointFunctions") is not None and hasattr(o, "setMathFloatingPointFunctions_"):
+        o.setMathFloatingPointFunctions_(int(opts["mathFloatingPointFunctions"]))
+    macros = opts.get("preprocessorMacros")
+    if macros:
+        o.setPreprocessorMacros_({str(k): v for k, v in macros.items()})
+    return o
+
+
+def _library(st, kind: str, payload: str, copts: dict):
+    key = (kind, _sha(payload.encode()) if kind == "source" else payload,
+           json.dumps(copts, sort_keys=True, default=str))
+    lib = st["libs"].get(key)
+    if lib is not None:
+        return lib
+    Metal, dev = st["Metal"], st["dev"]
+    if kind == "source":
+        lib, err = dev.newLibraryWithSource_options_error_(payload, _compile_options(Metal, copts, st), None)
+    else:
+        from Foundation import NSURL
+        lib, err = dev.newLibraryWithURL_error_(NSURL.fileURLWithPath_(payload), None)
+    if lib is None:
+        raise RuntimeError(f"library load failed ({kind}): {err}")
+    st["libs"][key] = lib
+    return lib
+
+
+def _dynamic_library(st, e: dict):
+    """The MTLDynamicLibrary of the recorded provenance `e`: its source
+    compiled as a dynamic library under its install name, or the file it was loaded from."""
+    key = ("dylib", json.dumps(e, sort_keys=True, default=str), "")
+    lib = st["libs"].get(key)
+    if lib is not None:
+        return lib
+    from Foundation import NSURL
+    Metal, dev = st["Metal"], st["dev"]
+    if e.get("unknown"):
+        raise RuntimeError("a dynamic library the recorder could not describe")
+    if e.get("source"):
+        o = _compile_options(Metal, e.get("compile_options") or {}, st)
+        o.setLibraryType_(Metal.MTLLibraryTypeDynamic)
+        o.setInstallName_(e.get("install_name") or "")
+        src, err = dev.newLibraryWithSource_options_error_(e["source"], o, None)
+        lib, err = dev.newDynamicLibrary_error_(src, None) if src is not None else (None, err)
+    elif isinstance(e.get("library_path"), str) and e.get("library_origin") == "newDynamicLibraryWithURL":
+        lib, err = dev.newDynamicLibraryWithURL_error_(NSURL.fileURLWithPath_(e["library_path"]), None)
+    elif isinstance(e.get("library_path"), str):
+        src, err = dev.newLibraryWithURL_error_(NSURL.fileURLWithPath_(e["library_path"]), None)
+        lib, err = dev.newDynamicLibrary_error_(src, None) if src is not None else (None, err)
+    else:
+        raise RuntimeError(f"dynamic library {e.get('install_name')!r}: its library was not recorded")
+    if lib is None:
+        raise RuntimeError(f"dynamic library {e.get('install_name')!r}: {err}")
+    st["libs"][key] = lib
+    return lib
+
+
+def _constant_values(Metal, fc: dict) -> tuple:
+    """(MTLFunctionConstantValues of `fc`, the buffers it points into: keep them alive)."""
+    cv = Metal.MTLFunctionConstantValues.new()
+    keep = []
+    for k, spec in fc.items():
+        dt, raw = constant_bytes(spec)
+        buf = ctypes.create_string_buffer(raw, len(raw))
+        keep.append(buf)
+        if str(k).lstrip("-").isdigit():
+            cv.setConstantValue_type_atIndex_(ctypes.addressof(buf), dt, int(k))
+        else:
+            cv.setConstantValue_type_withName_(ctypes.addressof(buf), dt, spec.get("name", k))
+    return cv, keep
+
+
+def _function(st, lib, name: str, fc: dict):
+    """Function `name` of `lib`, specialised with the function constants `fc` (in the form of
+    Dispatch.function_constants)."""
+    Metal = st["Metal"]
+    if fc:
+        cv, keep = _constant_values(Metal, fc)
+        fn, err = lib.newFunctionWithName_constantValues_error_(name, cv, None)
+    else:
+        fn = lib.newFunctionWithName_(name)
+        err = None
+        if fn is not None:
+            # building a pipeline from an unspecialised function aborts the process
+            fcd = fn.functionConstantsDictionary() or {}
+            missing = [str(k) for k, c in fcd.items() if c.required()]
+            if missing:
+                raise RuntimeError(f"function {name!r} needs function constants {missing} "
+                                   f"but the dispatch has none")
+    if fn is None:
+        raise RuntimeError(f"function {name!r} not found / not specialisable: {err}")
+    return fn
+
+
+# --------------------------------------------------------------------------- linked functions
+# A pipeline built with MTLLinkedFunctions is rebuilt from the recorded provenance of each linked
+# function (the recorder's fn_entry: its library's source, path or stitching graphs), or not at
+# all: a function that cannot be resolved fails the replay.
+
+_ATTRIBUTES = ("MTLFunctionStitchingAttributeAlwaysInline",)
+
+
+def _linked_function(st, e: dict):
+    lib = _linked_library(st, e)
+    if not e.get("function"):
+        return _function(st, lib, e["name"], e.get("function_constants") or {})
+    # made from a descriptor: library function `function`, specialised under the name `name`
+    Metal = st["Metal"]
+    desc = Metal.MTLFunctionDescriptor.new()
+    desc.setName_(e["function"])
+    desc.setSpecializedName_(e["name"])
+    cv, keep = _constant_values(Metal, e.get("function_constants") or {})
+    desc.setConstantValues_(cv)
+    fn, err = lib.newFunctionWithDescriptor_error_(desc, None)
+    if fn is None:
+        raise RuntimeError(f"function {e['function']!r} as {e['name']!r}: {err}")
+    return fn
+
+
+def _linked_library(st, e: dict):
+    if e.get("stitched"):
+        return _stitched_library(st, e["stitched"])
+    if e.get("dag_functions") is not None:
+        return _dag_library(st, e)
+    if e.get("source"):
+        return _library(st, "source", e["source"], e.get("compile_options") or {})
+    path = e.get("library_path")
+    if isinstance(path, str) and path:
+        from airlean import sandbox
+        return _library(st, "metallib", str(sandbox.library(path)) if sandbox.untrusted() else path, {})
+    raise RuntimeError(f"linked function {e.get('name')!r}: its library was not recorded")
+
+
+def _stitched_library(st, s: dict):
+    key = ("stitched", _sha(json.dumps(s, sort_keys=True).encode()), "")
+    lib = st["libs"].get(key)
+    if lib is not None:
+        return lib
+    Metal, dev = st["Metal"], st["dev"]
+    graphs = []
+    for g in s["graphs"]:
+        nodes = [Metal.MTLFunctionStitchingFunctionNode.alloc().initWithName_arguments_controlDependencies_(
+            n["name"], [], []) for n in g["nodes"]]
+        for n, spec in zip(nodes, g["nodes"]):
+            n.setArguments_([nodes[a["node"]] if "node" in a else
+                             Metal.MTLFunctionStitchingInputNode.alloc().initWithArgumentIndex_(a["input"])
+                             for a in spec["args"]])
+            n.setControlDependencies_([nodes[i] for i in spec["deps"]])
+        attrs = []
+        for a in g["attributes"]:
+            cls = next((c for c in _ATTRIBUTES if a.startswith(c)), None)
+            if cls is None:
+                raise RuntimeError(f"stitching attribute {a} is not modelled")
+            attrs.append(getattr(Metal, cls).new())
+        out = g.get("output")
+        graphs.append(Metal.MTLFunctionStitchingGraph.alloc().initWithFunctionName_nodes_outputNode_attributes_(
+            g["name"], nodes[:g["n_nodes"]], None if out is None else nodes[out], attrs))
+    desc = Metal.MTLStitchedLibraryDescriptor.new()
+    desc.setFunctions_([_linked_function(st, e) for e in s["functions"]])
+    desc.setFunctionGraphs_(graphs)
+    lib, err = dev.newLibraryWithStitchedDescriptor_error_(desc, None)
+    if lib is None:
+        raise RuntimeError(f"stitched library failed: {err}")
+    st["libs"][key] = lib
+    return lib
+
+
+def _dag_library(st, e: dict):
+    """A library MPS built with the private -[MTLDevice newLibraryWithDAG:functions:error:],
+    built again the same way from its recorded description and functions."""
+    key = ("dag", _sha(json.dumps([e["dag"], e["dag_functions"]], sort_keys=True).encode()), "")
+    lib = st["libs"].get(key)
+    if lib is None:
+        fns = [_linked_function(st, f) for f in e["dag_functions"]]
+        lib = st["dev"].newLibraryWithDAG_functions_error_(e["dag"], fns, None)
+        if isinstance(lib, tuple):
+            lib = lib[0]
+        if lib is None:
+            raise RuntimeError(f"the DAG library of {e.get('name')!r} could not be built")
+        st["libs"][key] = lib
+    return lib
+
+
+def _pipeline(st, lib, d: Dispatch):
+    Metal, dev = st["Metal"], st["dev"]
+    fc = d.function_constants or {}
+    ex = d.extra or {}
+    linked, preloaded = ex.get("linked_functions"), ex.get("preloaded_libraries")
+    key = (id(lib), d.kernel, json.dumps([fc, linked, ex.get("linked_groups"), preloaded], sort_keys=True,
+                                         default=str))
+    pso = st["psos"].get(key)
+    if pso is not None:
+        return pso
+    fn = _function(st, lib, d.kernel, fc)
+    made = {}
+    if linked is None and preloaded is None:
+        pso, err = dev.newComputePipelineStateWithFunction_error_(fn, None)
+    else:
+        desc = Metal.MTLComputePipelineDescriptor.new()
+        desc.setComputeFunction_(fn)
+        if linked is not None:
+            lf = Metal.MTLLinkedFunctions.new()
+            for private in (False, True):
+                fs = [made.setdefault(e["name"], _linked_function(st, e)) for e in linked
+                      if bool(e.get("private")) == private]
+                (lf.setPrivateFunctions_ if private else lf.setFunctions_)(fs)
+            if ex.get("linked_groups"):
+                lf.setGroups_({k: [made[n] for n in names] for k, names in ex["linked_groups"].items()})
+            desc.setLinkedFunctions_(lf)
+        if preloaded:
+            desc.setPreloadedLibraries_([_dynamic_library(st, e) for e in preloaded])
+        pso, err = dev.newComputePipelineStateWithDescriptor_options_reflection_error_(desc, 0, None, None)
+    if pso is None:
+        raise RuntimeError(f"pipeline creation failed for {d.kernel!r}: {err}")
+    st["psos"][key] = pso
+    st["linked"][id(pso)] = made
+    return pso
+
+
+def _bind_tables(Metal, enc, pso, made: dict, d: Dispatch):
+    """Bind d.extra["function_tables"], each made again from the pipeline with its recorded
+    entries. An error text when an entry is not a linked function."""
+    for t in (d.extra or {}).get("function_tables") or ():
+        vd = Metal.MTLVisibleFunctionTableDescriptor.new()
+        vd.setFunctionCount_(int(t["size"]))
+        table = pso.newVisibleFunctionTableWithDescriptor_(vd)
+        for k, name in enumerate(t["entries"]):
+            if name is None:
+                continue
+            h = pso.functionHandleWithFunction_(made[name]) if name in made else None
+            if h is None:
+                return f"function table at buffer({t['index']}): {name} is not a linked function"
+            table.setFunction_atIndex_(h, k)
+        enc.setVisibleFunctionTable_atBufferIndex_(table, int(t["index"]))
+    return None
+
+
+def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
+    """Bind d.extra["textures"]: each a 2D texture made from a replay buffer (its `buffer`,
+    `buffer_offset`, `bytes_per_row`), so its contents are that buffer's bytes. Samplers get a
+    default state (nearest, clamp to edge). An error text when a texture has no buffer."""
+    for t in (d.extra or {}).get("textures") or ():
+        buf = mtlbufs.get(t.get("buffer"))
+        if buf is None or t.get("type", 2) != 2:
+            return f"texture {t.get('index')}: only 2D textures made from a recorded buffer replay"
+        desc = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
+            t["pixel_format"], t["width"], t["height"], False)
+        desc.setStorageMode_(Metal.MTLStorageModeShared)
+        desc.setUsage_(Metal.MTLTextureUsageShaderRead | Metal.MTLTextureUsageShaderWrite)
+        tex = buf[0].newTextureWithDescriptor_offset_bytesPerRow_(
+            desc, t.get("buffer_offset", 0), t["bytes_per_row"])
+        if tex is None:
+            return f"texture {t.get('index')}: cannot be made from its buffer"
+        enc.setTexture_atIndex_(tex, t["index"])
+    for i in (d.extra or {}).get("samplers") or ():
+        enc.setSamplerState_atIndex_(dev.newSamplerStateWithDescriptor_(Metal.MTLSamplerDescriptor.new()), i)
+    return None
+
+
+def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: float,
+             outputs: bool = True) -> GpuResult:
+    st = _metal()
+    Metal, dev = st["Metal"], st["dev"]
+    try:
+        lib = _library(st, kind, payload, d.compile_options or {})
+        pso = _pipeline(st, lib, d)
+    except Exception as e:  # compile / link errors
+        return GpuResult(status="error", error=str(e))
+
+    # ---- buffers: one MTLBuffer per buffer_id (aliasing preserved)
+    groups: dict = {}
+    for b in list(d.buffers) + list(getattr(d, "resources", []) or []):
+        key = b.buffer_id or f"__idx{b.index}"
+        groups.setdefault(key, []).append(b)
+    mtlbufs = {}
+    for key, bs in groups.items():
+        size = max(max(b.offset + b.length, b.alloc_length or 0) for b in bs)
+        size = max(size, 16)
+        buf = dev.newBufferWithLength_options_(size, Metal.MTLResourceStorageModeShared)
+        if buf is None:
+            return GpuResult(status="error", error=f"cannot allocate {size} bytes")
+        mv = buf.contents().as_buffer(size)
+        # bytes before each binding offset (read by negative-stride kernels) first, so that
+        # visible bytes and chained inputs of any binding of this buffer take precedence
+        for b in bs:
+            pre = getattr(b, "data_before", None)
+            if pre:
+                n = min(len(pre), b.offset, size)
+                mv[0:n] = bytes(pre[:n])
+        # recorded snapshots first, then the caller's inputs on top: when one MTLBuffer is
+        # bound at several indices, an override given for one binding must not be undone by
+        # another binding's recorded snapshot
+        for b in bs:
+            if b.data:
+                n = min(len(b.data), size - b.offset)
+                mv[b.offset:b.offset + n] = memoryview(b.data)[:n]
+        for b in bs:
+            src = None
+            if inputs:
+                src = inputs.get(b.index) if b.index >= 0 else None
+                if src is None and b.buffer_id:
+                    src = inputs.get(b.buffer_id)
+            if src:
+                n = min(len(src), size - b.offset)
+                mv[b.offset:b.offset + n] = memoryview(src)[:n]
+        mtlbufs[key] = (buf, mv)
+
+    # ---- GPU pointers passed by value: rewrite them to the replay buffers' addresses
+    bytes_args = {ba.index: bytearray(ba.data) for ba in d.bytes_args}
+    fixups = list(getattr(d, "pointer_fixups", []) or [])
+    if fixups:
+        key_of = {b.index: (b.buffer_id or f"__idx{b.index}") for b in d.buffers}
+        off_of = {b.index: b.offset for b in d.buffers}
+        for f in fixups:
+            tgt = mtlbufs.get(f["target"])
+            if tgt is None:
+                return GpuResult(status="error", error=f"pointer fixup target {f['target']} not recorded")
+            addr = struct.pack("<Q", int(tgt[0].gpuAddress()) + int(f["target_offset"]))
+            o = int(f["offset"])
+            if f["in"] == "bytes":
+                bytes_args[int(f["index"])][o:o + 8] = addr
+            else:
+                mv = mtlbufs[key_of[int(f["index"])]][1]
+                base = off_of[int(f["index"])] + o
+                mv[base:base + 8] = addr
+
+    desc = Metal.MTLCommandBufferDescriptor.new()
+    desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
+    cb = st["queue"].commandBufferWithDescriptor_(desc)
+    enc = cb.computeCommandEncoder()
+    enc.setComputePipelineState_(pso)
+    for key, bs in groups.items():
+        for b in bs:
+            if b.index >= 0:
+                enc.setBuffer_offset_atIndex_(mtlbufs[key][0], b.offset, b.index)
+    for idx, data in bytes_args.items():
+        enc.setBytes_length_atIndex_(bytes(data), len(data), idx)
+    bound_keys = {b.buffer_id or f"__idx{b.index}" for b in d.buffers}
+    for key, (buf, _mv) in mtlbufs.items():
+        if key not in bound_keys:   # reachable only through pointers
+            enc.useResource_usage_(buf, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
+    for idx, ln in (d.threadgroup_memory or {}).items():
+        enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
+    terr = _bind_textures(Metal, dev, enc, d, mtlbufs) or \
+        _bind_tables(Metal, enc, pso, st["linked"].get(id(pso), {}), d)
+    if terr:
+        enc.endEncoding()
+        return GpuResult(status="error", error=terr)
+    g = Metal.MTLSizeMake(*[int(x) for x in d.grid])
+    t = Metal.MTLSizeMake(*[int(x) for x in d.threads_per_threadgroup])
+    if d.dispatch_kind == "threads":
+        enc.dispatchThreads_threadsPerThreadgroup_(g, t)
+    elif d.dispatch_kind == "threadgroups":
+        enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
+    else:
+        enc.endEncoding()
+        return GpuResult(status="error", error=f"unsupported dispatch_kind {d.dispatch_kind!r}")
+    enc.endEncoding()
+    cb.commit()
+    t0 = time.monotonic()
+    while cb.status() < Metal.MTLCommandBufferStatusCompleted:
+        if time.monotonic() - t0 > timeout_s:
+            return GpuResult(status="timeout", error=f"command buffer not complete after {timeout_s}s")
+        time.sleep(0.0002)
+
+    msgs = []
+    logs = cb.logs()
+    if logs is not None:
+        for lg in logs:
+            msgs.append(str(lg))
+    err = cb.error()
+    errtxt = ""
+    if err is not None:
+        errtxt = str(err.localizedDescription())
+        ui = err.userInfo() or {}
+        for info in ui.get(Metal.MTLCommandBufferEncoderInfoErrorKey, None) or []:
+            errtxt += f" [encoder {info.label()} state={info.errorState()}]"
+    out = {}
+    for key, bs in groups.items() if outputs else ():
+        mv = mtlbufs[key][1]
+        for b in bs:
+            if b.index >= 0:
+                out[b.index] = bytes(mv[b.offset:b.offset + b.length])
+    gpu_t = max(0.0, float(cb.GPUEndTime() - cb.GPUStartTime()))
+    if msgs:
+        status = "validation"
+    elif cb.status() == Metal.MTLCommandBufferStatusError or err is not None:
+        status = "error"
+        low = errtxt.lower()
+        if "timeout" in low or "timed out" in low:
+            status = "timeout"
+        elif "validation" in low or "invalid" in low:
+            status = "validation"
+    else:
+        status = "ok"
+    return GpuResult(buffers_out=out, status=status, error=errtxt, validation_messages=msgs,
+                     gpu_time_s=gpu_t)
+
+
+# --------------------------------------------------------------------------- stderr parsing
+_VALIDATION_MARKERS = ("Invalid device", "Invalid threadgroup", "Invalid store", "Invalid load",
+                       "Invalid texture", "out of bounds", "-[MTLDebug", "validateFunctionArguments",
+                       "failed assertion", "MTLValidation", "GPU Validation Error",
+                       "Shader Validation")
+
+
+def _parse_stderr(text: str) -> list:
+    """The validation layer's messages in `text`, and the frames of their GPU stack traces
+    ("* frame #0: kernel() - file.metal:12:5", after the message they belong to). A Python
+    traceback (a crashed worker's) is not read: its indented lines and the exception line that
+    ends it are the program's text, whatever they say."""
+    msgs = []
+    traceback = False
+    for line in text.splitlines():
+        s = line.strip()
+        if s == "Traceback (most recent call last):":
+            traceback = True
+        elif traceback:
+            traceback = not s or line[0] in " \t"
+        elif (any(m in s for m in _VALIDATION_MARKERS) and "Validation Enabled" not in s) \
+                or s.startswith("* frame #"):
+            msgs.append(s)
+    return msgs
+
+
+def _add_stderr(r: GpuResult, text: str, validation: bool = True) -> GpuResult:
+    """`r` with the validation messages of the worker's stderr `text` added. A validation run
+    that reported any is a 'validation' run, also when its command buffer failed (the layer's
+    report may reach stderr only); a timeout stays one."""
+    for m in _parse_stderr(text):
+        if m not in r.validation_messages:
+            r.validation_messages.append(m)
+    if validation and r.status in ("ok", "error") and r.validation_messages:
+        r.status = "validation"
+    return r
+
+
+# --------------------------------------------------------------------------- public API
+def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool = False, timeout_s: float = 30, inputs: dict | None = None,
+               isolate: bool = True, outputs: bool = True) -> GpuResult:
+    """Execute one dispatch on the real GPU.  See module docstring.
+
+    inputs: {binding index (int) | buffer_id (str): bytes} overriding the recorded snapshots.
+    isolate: run in a worker subprocess (needed for timeouts and validation).
+    outputs: False leaves buffers_out empty. Copying them reads every page of every binding:
+    for a launch over a 4 GiB buffer that is 4 GiB of copies and 4 GiB of pages made resident."""
+    try:
+        kind, payload = resolve_code(d, code)
+    except Exception as e:
+        return GpuResult(status="error", error=f"code: {e}")
+    # int keys = binding index; str keys = buffer_id (e.g. for pointer-only `resources`)
+    inputs = {(int(k) if isinstance(k, int) or str(k).isdigit() else str(k)): memoryview(v)
+              for k, v in (inputs or {}).items()}
+    if not isolate and not validation:
+        return _execute(d, kind, payload, inputs, timeout_s, outputs)
+
+    env = worker_env(**(VALIDATION_ENV if validation else {}))
+    req = _request(d, kind, payload, inputs, timeout_s, validation, outputs)
+    p, resp = run_worker("airlean.gpu.runner", req, timeout_s + 15, env)
+    if isinstance(p, subprocess.TimeoutExpired):
+        se = p.stderr.decode(errors="replace") if isinstance(p.stderr, bytes) else (p.stderr or "")
+        return GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s",
+                         validation_messages=_parse_stderr(se))
+    if resp is None:
+        # a crash (e.g. a debug layer assertion abort): a validation run if the layer reported
+        resp = dict(status="error", error=f"worker exit {p.returncode}: {p.stderr[-4000:]}")
+    return _add_stderr(GpuResult.from_dict(resp), p.stderr, validation)
+
+
+# --------------------------------------------------------------------------- worker processes
+# Every GPU helper process of AIRLean starts the same way: `python -m <module> REQ RESP` with
+# worker_env(), the request as JSON in the file REQ, the answer as JSON in the file RESP
+# (run_worker; users: run_on_gpu here, airlean.hazard.replay, airlean.perf). The warm
+# validation worker of airlean.gpucheck takes the same requests (_request, _execute_request) but
+# many per process, one line per job on stdin, so it keeps its own loop.
+
+VALIDATION_ENV = dict(MTL_SHADER_VALIDATION="1", MTL_DEBUG_LAYER="1",
+                      MTL_DEBUG_LAYER_ERROR_MODE="nslog", MTL_SHADER_VALIDATION_REPORT_TO_STDERR="1")
+
+
+def worker_env(**extra) -> dict:
+    """Environment of a GPU worker process: this one's without the recorder
+    (DYLD_INSERT_LIBRARIES), plus `extra`, with this checkout first on PYTHONPATH."""
+    env = dict(os.environ)
+    env.pop("DYLD_INSERT_LIBRARIES", None)
+    env.update(extra)
+    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    return env
+
+
+def run_worker(module: str, req: dict, timeout_s: float, env: dict | None = None) -> tuple:
+    """Run `python -m module REQ RESP` in a fresh process.
+    Returns (the CompletedProcess, or the TimeoutExpired when it was killed after timeout_s; the
+    worker's answer, None if it wrote none)."""
+    GPU_TMP.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=GPU_TMP) as td:
+        req_p, resp_p = Path(td) / "req.json", Path(td) / "resp.json"
+        with open(req_p, "w") as fh:   # in pieces, not one string as large as the request
+            json.dump(req, fh)
+        try:
+            p = subprocess.run([sys.executable, "-m", module, str(req_p), str(resp_p)],
+                               env=env if env is not None else worker_env(), cwd=str(REPO),
+                               capture_output=True, text=True, errors="replace",
+                               timeout=timeout_s)
+        except subprocess.TimeoutExpired as e:
+            return e, None
+        try:
+            return p, json.loads(resp_p.read_text())
+        except (OSError, ValueError):       # no answer, or one cut short by a crash
+            return p, None
+
+
+def _without_replaced(d: Dispatch, inputs: dict) -> Dispatch:
+    """`d` without the snapshots an input replaces entirely (_execute writes the snapshot
+    first, then the input over it)."""
+    def replaced(b):
+        src = inputs.get(b.index) if b.index >= 0 else None
+        if src is None and b.buffer_id:
+            src = inputs.get(b.buffer_id)
+        data = stored(b)
+        return bool(src) and data is not None and len(src) >= len(data)
+
+    def without(bs):
+        out = []
+        for b in bs:
+            if replaced(b):
+                b = copy.copy(b)
+                b.data = None
+            out.append(b)
+        return out
+    if inputs:
+        d = copy.copy(d)
+        d.buffers, d.resources = without(d.buffers), without(d.resources or [])
+    return d
+
+
+def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, validation: bool,
+             outputs: bool) -> dict:
+    """A run_on_gpu job as JSON (the dispatch, its code, base64 input overrides), without the
+    snapshots its inputs replace."""
+    return {"dispatch": _without_replaced(d, inputs).to_dict(), "kind": kind, "payload": payload,
+            "inputs": [[k, base64.b64encode(v).decode()] for k, v in inputs.items()],
+            "timeout_s": timeout_s, "validation": validation, "outputs": outputs}
+
+
+def _execute_request(req: dict) -> GpuResult:
+    inputs = {k: base64.b64decode(v) for k, v in req.get("inputs", [])}
+    return _execute(Dispatch.from_json(req["dispatch"]), req["kind"], req["payload"], inputs,
+                    float(req["timeout_s"]), req.get("outputs", True))
+
+
+def _worker(req_path: str, resp_path: str) -> int:
+    req = json.loads(Path(req_path).read_text())
+    r = _execute_request(req)
+    Path(resp_path).write_text(json.dumps(r.to_dict()))
+    if r.status == "timeout":
+        sys.stdout.flush()
+        os._exit(3)  # do not wait for the hung GPU work
+    if req.get("validation") and "dev" in _STATE:
+        # the layer reports asynchronously (the command buffer's logs are often still empty
+        # here): one more command buffer, as the warm workers of airlean.gpucheck do, before
+        # the process exits and its stderr is read
+        cb = _STATE["queue"].commandBuffer()
+        cb.commit()
+        cb.waitUntilCompleted()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(_worker(sys.argv[1], sys.argv[2]))

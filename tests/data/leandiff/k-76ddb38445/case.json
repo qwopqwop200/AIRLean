@@ -1,0 +1,115 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_ir.py::test_float_results_as_measured_on_the_gpu[%u = insertelement <2 x float> undef, float %a0, i32 0\\n  %x = insertelement <2 x float> %u, float %a1, i32 1\\n  %w = insertelement <2 x float> undef, float %a2, i32 0\\n  %y = insertelement <2 x float> %w, float %a3, i32 1\\n  %r = call float @air.dot.v2f32(<2 x float> %x, <2 x float> %y)-ffff-bits19-f-8388608]",
+ "air": "kernel.ll",
+ "kernel": "k",
+ "dispatch": "threads",
+ "grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(0) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 4,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(1) 'in'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 16,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 0,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 4,
+   "writable": true
+  },
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": false,
+   "offset": 0,
+   "length": 16,
+   "writable": false
+  }
+ ],
+ "parser": "parse_module",
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 21,
+  "steps_per_threadgroup": [
+   21
+  ],
+  "findings": [],
+  "memory": {
+   "0": "out0.bin"
+  },
+  "trace": "trace.json"
+ }
+}

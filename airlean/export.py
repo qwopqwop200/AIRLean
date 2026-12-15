@@ -1,0 +1,479 @@
+"""`airlean export REC --seq N`: a standalone, redacted repro bundle of one recorded launch.
+docs/usage.md, "Repro bundles".
+
+The bundle:
+  run.py       replays the launch with PyObjC alone (a copy of airlean/repro/bundle_run.py) and
+               follows the repro exit contract: 1 reproduced, 0 not reproduced, 2 cannot run
+  launch.json  the kernel, its code, the launch geometry, the bytes arguments, the buffers and
+               their bindings, the checks run.py runs, and what the export saw
+  kernel.metal or kernel.metallib (one function). Apple code is never bundled: an Apple
+               bundle names the system library it loads and the macOS build instead
+  buffers/     the input bytes the symptoms need; a buffer without a file starts as zeros
+  README.md    what the bundle shows and how to run it
+
+How it is made:
+  1. The launch's inputs must be exact: the recorded snapshots, or stage A's chained replay,
+     and the bytes before the offset of a buffer bound at one (unknown_prefix).
+  2. Its symptoms: what run.py sees on the bundle with every input (GPU), plus the interpreter's
+     CONFIRMED and DEFINITE findings on the same launch (stage B; not for Apple code).
+  3. Redaction: each buffer in turn is replaced by zeros, and stays so only if the symptoms stay
+     exactly the same: none lost and none new.
+  4. Minimisation: the grid is halved along each axis while the symptoms stay the same. The
+     recorded grid stays in launch.json (`run.py --recorded`).
+So every claim of the bundle was observed again on the bundle as written.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import plistlib
+import shutil
+import subprocess
+import sys
+from collections import Counter
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from .dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
+from .errors import ToolError, UsageError
+
+RUN = Path(__file__).parent / "repro" / "bundle_run.py"
+MAX_STEPS = 16              # run.py runs the minimiser may spend
+SEM_TIME_LIMIT = 60.0       # interpreter seconds per run of the launch
+RUN_TIMEOUT = 1800          # seconds for one run.py --observe
+APPLE_FRAMEWORKS = ("MetalPerformanceShaders", "MetalPerformanceShadersGraph")
+
+
+@dataclass
+class Bundle:
+    d: Dispatch                 # the recorded launch, its inputs exact
+    code: dict                  # launch.json "code"
+    code_file: object           # code["file"]: its text (str), or a file to copy (Path)
+    ll: Optional[Path]          # the launch's AIR, for the interpreter (None: not analysed)
+    allocs: dict                # buffer name -> the bytes of the whole MTLBuffer
+    bindings: list              # launch.json "bindings"
+    grid: tuple
+    checks: list
+    environment: dict
+    redacted: set = field(default_factory=set)
+
+    def data(self, name: str) -> bytes:
+        return bytes(len(self.allocs[name])) if name in self.redacted else self.allocs[name]
+
+
+class _OneLL:
+    """pipeline.AirIndex with one AIR file for every kernel."""
+
+    def __init__(self, ll):
+        self.ll = Path(ll)
+
+    def find(self, _kernel):
+        return self.ll
+
+
+# --------------------------------------------------------------------------- the launch
+
+def launch(ds: list, seq: int, pid: Optional[int]) -> Dispatch:
+    hits = [d for d in ds if d.seq == seq and (pid is None or d.pid == pid)]
+    if not hits:
+        some = ", ".join(f"{d.seq} {d.kernel}" for d in ds[:10]) + (", ..." if len(ds) > 10 else "")
+        raise UsageError(f"no launch with seq {seq}" + (f" in process {pid}" if pid is not None else "")
+                         + f" (launches: {some or 'none'})")
+    if len(hits) > 1:
+        raise UsageError(f"{len(hits)} launches have seq {seq}; choose one with --pid "
+                         f"({', '.join(str(d.pid) for d in hits)})")
+    return hits[0]
+
+
+def exact_inputs(ds: list, full, d: Dispatch, rec) -> Dispatch:
+    """`d` with every input exact: its snapshots, or the bytes stage A's chained replay gives
+    them (GPU); ToolError when some input stays unknown. ds: the recording's dispatches without
+    snapshots, full(x): x with them (recording.read_without_snapshots)."""
+    from .analyze import _inputs_exact, chain_sources, recording_events
+    if _inputs_exact(d):
+        return d
+    from .gpucheck import check_dispatches, with_reconstructed_inputs
+    chain = [d if x.key() == d.key() else full(x) for x in chain_sources(ds, {d.key()})]
+    res = check_dispatches(chain, validate=False, workers=1, events=recording_events(rec),
+                           only={d.key()})
+    chk = next((r for r in res if r.dispatch.key() == d.key()), None)
+    d2 = with_reconstructed_inputs(d, chk) if chk is not None else d
+    if not _inputs_exact(d2):
+        unknown = [b.index for b in d2.buffers if not b.exact()]
+        raise ToolError(f"the inputs of launch {d.seq} ({d.kernel}) are not known exactly "
+                        f"(buffers {unknown}): a bundle would replay other data than the program had")
+    return d2
+
+
+def unknown_prefix(d: Dispatch) -> list:
+    """Indexes of the buffers whose MTLBuffer has bytes before every binding's offset that no
+    valid snapshot holds (data_before is not kept past the snapshot cap, and an earlier launch
+    may have changed it): a bundle would have zeros there. Read before any chained replay."""
+    groups: dict = {}
+    for b in d.buffers:
+        groups.setdefault(b.buffer_id or f"#{b.index}", []).append(b)
+    out = []
+    for bs in groups.values():
+        start = min(b.offset for b in bs)
+        if start and not any(b.data_valid and len(b.data_before or b"") >= start for b in bs):
+            out.append(min(b.index for b in bs))
+    return sorted(out)
+
+
+def compile_options(opts: dict) -> dict:
+    """The MTLCompileOptions run.py sets, languageVersion as MTLLanguageVersion."""
+    out = {k: opts[k] for k in ("mathMode", "fastMathEnabled", "mathFloatingPointFunctions",
+                                "preprocessorMacros") if opts.get(k) is not None}
+    lv = opts.get("languageVersion")
+    if isinstance(lv, str) and lv.replace(".", "").isdigit():
+        maj, mnr = (lv.split(".") + ["0"])[:2]
+        lv = (int(maj) << 16) | int(mnr)
+    if isinstance(lv, int) and lv:
+        out["languageVersion"] = lv
+    return out
+
+
+def code_of(d: Dispatch, air) -> tuple:
+    """(launch.json "code", the file to copy, the AIR for the interpreter) of launch `d`; `air`:
+    an .ll to use instead of the code the recording names."""
+    from .pipeline import apple_origin, ll_for_dispatch
+    why = apple_origin(d)
+    if why:
+        lib = d.library_path or ""
+        if not (lib.startswith("/System/") and Path(lib).is_file()):
+            raise ToolError(f"launch {d.seq} runs Apple code ({why}) that is not a file under "
+                            f"/System/: a bundle cannot load it")
+        return {"kind": "system", "path": lib}, None, None
+    if d.source and not air:
+        from .air.compile import without_line_markers
+        ll, how = ll_for_dispatch(d, None)
+        return ({"kind": "source", "file": "kernel.metal",
+                 "compile_options": compile_options(d.compile_options or {})},
+                without_line_markers(d.source), ll)
+    if air:
+        ll = Path(air)
+    else:
+        ll, how = ll_for_dispatch(d, None)
+        if ll is None:
+            raise ToolError(f"no AIR for {d.kernel}: {how}")
+    from .gpu.runner import assemble_ll
+    return {"kind": "metallib", "file": "kernel.metallib"}, assemble_ll(ll), Path(ll)
+
+
+def allocations(d: Dispatch) -> tuple:
+    """(buffer name -> bytes of the whole MTLBuffer, bindings) of `d`: one buffer per
+    recorded MTLBuffer, so bindings that share one still share it."""
+    groups: dict = {}
+    for b in sorted(d.buffers, key=lambda b: b.index):
+        groups.setdefault(b.buffer_id or f"#{b.index}", []).append(b)
+    allocs, bindings = {}, []
+    for bs in groups.values():
+        name = f"b{bs[0].index}"
+        data = bytearray(max(max(b.offset + b.length, b.alloc_length or 0) for b in bs))
+        for b in bs:
+            if b.data_before:
+                n = min(len(b.data_before), b.offset)
+                data[:n] = b.data_before[:n]
+        for b in bs:
+            data[b.offset:b.offset + b.length] = b.data[:b.length]
+            bindings.append({"index": b.index, "buffer": name, "offset": b.offset, "length": b.length,
+                             **({"extent": list(b.extent), "extent_src": b.extent_src} if b.extent else {})})
+        allocs[name] = bytes(data)
+    return allocs, sorted(bindings, key=lambda x: x["index"])
+
+
+def function_constants(d: Dispatch) -> list:
+    from .gpu.runner import constant_bytes
+    out = []
+    for k, spec in (d.function_constants or {}).items():
+        dt, raw = constant_bytes(spec)
+        out.append({"index": int(k) if str(k).isdigit() else None, "name": spec.get("name", k),
+                    "type": dt, "raw": base64.b64encode(raw).decode()})
+    return out
+
+
+def environment(d: Dispatch, rec, apple: bool) -> dict:
+    """Where the launch was recorded and exported: versions, no paths."""
+    from . import __version__
+    from .cli import host_environment, recorded_environment
+    from .pipeline import library_version
+    host = host_environment()
+    env = {"airlean": __version__,
+           "exported_on": {k: host.get(k) for k in ("macos", "macos_build", "gpu", "metal_compiler", "xcode")},
+           "recorded_on": [{k: v for k, v in e.items() if k != "executable"} for e in recorded_environment(rec)]}
+    lib = library_version(d.library_path) if d.library_path and not apple else None
+    if lib:
+        env["library"] = lib
+    if apple:
+        env["apple_frameworks"] = {f: _framework_version(f) for f in APPLE_FRAMEWORKS}
+    return env
+
+
+def _framework_version(name: str) -> Optional[str]:
+    p = Path(f"/System/Library/Frameworks/{name}.framework/Versions/A/Resources/version.plist")
+    try:
+        v = plistlib.loads(p.read_bytes())
+    except (OSError, ValueError):
+        return None
+    return " ".join(str(v[k]) for k in ("CFBundleShortVersionString", "SourceVersion", "BuildVersion")
+                    if k in v) or None
+
+
+# --------------------------------------------------------------------------- writing, observing
+
+def standalone(b: Bundle) -> Dispatch:
+    """The bundle's launch as a Dispatch, for the interpreter."""
+    d = b.d
+    bufs = []
+    for x in b.bindings:
+        data = b.data(x["buffer"])
+        bufs.append(BufferBinding(index=x["index"], length=x["length"], offset=x["offset"],
+                                  buffer_id=x["buffer"], alloc_length=len(data),
+                                  data=data[x["offset"]:x["offset"] + x["length"]], data_valid=True,
+                                  data_before=data[:x["offset"]] or None, extent=x.get("extent"),
+                                  extent_src=x.get("extent_src")))
+    return Dispatch(kernel=d.kernel, library_kind="metallib", compile_options=d.compile_options,
+                    function_constants=d.function_constants, dispatch_kind=d.dispatch_kind,
+                    grid=tuple(b.grid), threads_per_threadgroup=tuple(d.threads_per_threadgroup),
+                    threadgroup_memory=dict(d.threadgroup_memory), buffers=bufs,
+                    bytes_args=list(d.bytes_args), origin="airlean export")
+
+
+def write(b: Bundle, out: Path, expect=(), found=()) -> None:
+    """Write the bundle into folder `out` (its buffers/ is rewritten)."""
+    out.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(RUN, out / "run.py")
+    if isinstance(b.code_file, str):
+        (out / b.code["file"]).write_text(b.code_file)
+    elif b.code_file is not None:
+        shutil.copyfile(b.code_file, out / b.code["file"])
+    shutil.rmtree(out / "buffers", ignore_errors=True)
+    (out / "buffers").mkdir()
+    buffers = []
+    for name, data in b.allocs.items():
+        keep = name not in b.redacted
+        if keep:
+            (out / "buffers" / f"{name}.bin").write_bytes(data)
+        buffers.append({"name": name, "size": len(data), "file": f"buffers/{name}.bin" if keep else None})
+    d = b.d
+    launch_json = {
+        "format": "airlean-bundle", "format_version": 1, "kernel": d.kernel, "code": b.code,
+        "function_constants": function_constants(d), "dispatch_kind": d.dispatch_kind,
+        "grid": list(b.grid), "recorded_grid": list(d.grid),
+        "threads_per_threadgroup": list(d.threads_per_threadgroup),
+        "threadgroup_memory": {str(k): int(v) for k, v in d.threadgroup_memory.items()},
+        "bytes": [{"index": x.index, "data": base64.b64encode(x.data).decode()} for x in d.bytes_args],
+        "buffers": buffers, "bindings": b.bindings, "checks": b.checks,
+        "expect": [list(k) for k in sorted(expect)],
+        "interpreter": [{"kind": f.kind, "tier": f.tier, "line": f.line, "message": _tidy(f.message)}
+                        for f in found],
+        "environment": b.environment}
+    (out / "launch.json").write_text(json.dumps(launch_json, indent=1) + "\n")
+
+
+def _tidy(text: str) -> str:
+    from .cli import tidy
+    return tidy(text)
+
+
+def interpreter(b: Bundle) -> list:
+    """Stage B's CONFIRMED and DEFINITE findings on the bundle's launch, on its default sample of
+    threadgroups (every oracle run repeats it, so the cost stays bounded), each kept only when
+    airlean-check replays its witness, as in analyze_dispatches."""
+    if b.ll is None:
+        return []
+    from .analyze import certificates, launches_file
+    from .findings import guard_tiers
+    from .pipeline import analyze_dispatch, tag_code
+    from .runopts import SemOptions
+    from .verify import lean_replay, replayed
+    d = standalone(b)
+    rep = analyze_dispatch(d, _OneLL(b.ll), prefer_index=True, tg_sample="auto",
+                           options=SemOptions(time_limit=SEM_TIME_LIMIT, tg_extra_time=0))
+    if fs := [f for f in tag_code(rep.findings, d) if replayed(f)]:
+        with launches_file(None, [d], {d.key()}) as path:
+            lean_replay(fs, certificates(fs, [d], [d], [rep], path, keep=replayed), Counter())
+    return [f for f in guard_tiers(rep.findings) if f.tier in (CONFIRMED, DEFINITE)]
+
+
+def observe(b: Bundle, out: Path) -> tuple:
+    """(symptom keys, run.py's symptoms, the interpreter's findings) of the bundle as written to
+    `out`. run.py runs as the bundle's user runs it: no AIRLean on its path (python -I)."""
+    write(b, out)
+    try:
+        r = subprocess.run([sys.executable, "-I", str(out / "run.py"), "--observe"], cwd=out,
+                           capture_output=True, text=True, timeout=RUN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"run.py of the bundle did not end within {RUN_TIMEOUT} s") from None
+    if r.returncode != 0:
+        raise ToolError(f"run.py of the bundle cannot run: {(r.stdout + r.stderr).strip()[-1500:]}")
+    try:
+        seen = json.loads(r.stdout.strip().splitlines()[-1])
+    except (IndexError, ValueError):
+        raise ToolError(f"run.py of the bundle printed no result: {r.stdout.strip()[-500:]!r}") from None
+    found = interpreter(b)
+    keys = {(s["check"], s["kind"], s["where"]) for s in seen}
+    keys |= {("interpreter", f.kind, f"AIR line {f.line}") for f in found}
+    return frozenset(keys), seen, found
+
+
+# --------------------------------------------------------------------------- export
+
+def halved(d: Dispatch, grid: tuple, axis: int) -> Optional[tuple]:
+    """`grid` with half of the threadgroups along `axis` left out, the last ones; None for one
+    threadgroup. For a grid of threads a partial last threadgroup stays partial."""
+    g = list(grid)
+    if d.dispatch_kind == "threadgroups":
+        if g[axis] <= 1:
+            return None
+        g[axis] //= 2
+        return tuple(g)
+    t = max(1, int(d.threads_per_threadgroup[axis]))
+    groups = -(-g[axis] // t)
+    if groups <= 1:
+        return None
+    g[axis] -= (groups - groups // 2) * t
+    return tuple(g)
+
+
+def export(rec, seq: int, out=None, *, pid: Optional[int] = None, air=None, minimise: bool = True,
+           log=print) -> Path:
+    """Write the bundle of launch `seq` of recording `rec` to folder `out` (default
+    out/results/bundles/<kernel>-<seq>); returns the folder."""
+    from .pipeline import apple_origin
+    if air is not None and not Path(air).is_file():
+        raise UsageError(f"no AIR file at {air}")
+    from .recording import read_without_snapshots
+    ds, full = read_without_snapshots(rec)
+    d = full(launch(ds, seq, pid))
+    if out is None:
+        from .paths import results
+        out = results("bundles", f"{d.kernel[:60]}-{d.seq}")
+    out = Path(out).absolute()
+    if out.exists() and any(out.iterdir()):
+        raise UsageError(f"{out} exists and is not empty")
+    if d.resources or d.pointer_fixups:
+        raise ToolError(f"launch {seq} reads buffers through GPU pointers stored in memory: "
+                        f"export does not bundle those yet")
+    if d.dispatch_kind not in ("threads", "threadgroups"):
+        raise ToolError(f"launch {seq} is a {d.dispatch_kind} launch: export bundles compute grids only")
+    apple = apple_origin(d) is not None
+    code, code_file, ll = code_of(d, air)
+    if unknown := unknown_prefix(d):
+        raise ToolError(f"the bytes before the offset of buffer(s) {unknown} of launch {seq} are not "
+                        f"known (no valid snapshot): a bundle would replay other bytes there")
+    d = exact_inputs(ds, full, d, rec)
+    del ds
+    allocs, bindings = allocations(d)
+    atomics = ll is None or "@air.atomic." in Path(ll).read_text()
+    b = Bundle(d=d, code=code, code_file=code_file, ll=ll, allocs=allocs, bindings=bindings,
+               grid=tuple(d.grid), checks=["validation", "neighbour"] + ([] if atomics else ["repeat"]),
+               environment=environment(d, rec, apple))
+    try:
+        _make(b, out, minimise, log)
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)      # never leave a bundle that was not checked
+        raise
+    return out
+
+
+def _make(b: Bundle, out: Path, minimise: bool, log) -> None:
+    d, allocs = b.d, b.allocs
+    target, seen, found = observe(b, out)
+    log(f"launch {d.seq}: {d.kernel}, grid {list(d.grid)} ({d.dispatch_kind}), threadgroup "
+        f"{list(d.threads_per_threadgroup)}; with every input: {_said(target)}")
+    for name in sorted(allocs, key=lambda n: -len(allocs[n])):
+        b.redacted.add(name)
+        if allocs[name].strip(b"\0"):   # zeros already: nothing to check
+            keys, s2, f2 = observe(b, out)
+            if keys != target:
+                b.redacted.discard(name)
+                continue
+            seen, found = s2, f2
+    steps = 0
+    if minimise and target:
+        for axis in sorted(range(3), key=lambda i: -b.grid[i]):
+            while steps < MAX_STEPS and (g := halved(d, b.grid, axis)):
+                old, b.grid = b.grid, g
+                steps += 1
+                keys, s2, f2 = observe(b, out)
+                if keys != target:
+                    b.grid = old
+                    break
+                seen, found = s2, f2
+    write(b, out, target, found)
+    (out / "README.md").write_text(readme(b, seen, found))
+    for line in manifest(b, out, seen, found):
+        log(line)
+
+
+def _said(keys) -> str:
+    return "; ".join(" ".join(x for x in k if x) for k in sorted(keys)) or "nothing"
+
+
+def manifest(b: Bundle, out: Path, seen: list, found: list) -> list:
+    from .cli import shown_path, size_text
+    files = sorted(p for p in out.rglob("*") if p.is_file())
+    lines = [f"bundle: {shown_path(out)}/ ({size_text(sum(p.stat().st_size for p in files))})"]
+    lines += [f"  {p.relative_to(out)}: {size_text(p.stat().st_size)}" for p in files]
+    for name in sorted(b.redacted):
+        lines.append(f"  {name}: {size_text(len(b.allocs[name]))} left out, zeros in the bundle")
+    if tuple(b.grid) != tuple(b.d.grid):
+        lines.append(f"  grid {list(b.grid)} (recorded: {list(b.d.grid)}; run.py --recorded runs that)")
+    lines += [f"run.py saw: {_said([(s['check'], s['kind'], s['where'])])}" for s in seen]
+    lines += [f"the interpreter: {f.tier.upper()} {f.kind} at AIR line {f.line}" for f in found]
+    if not seen and not found:
+        lines.append("the bundle shows nothing: run.py exits 0")
+    lines.append(f"run it: python3 {shown_path(out / 'run.py')}  (exit 1 reproduced, 0 not, 2 cannot run)")
+    return lines
+
+
+def readme(b: Bundle, seen: list, found: list) -> str:
+    d, env, apple = b.d, b.environment, b.code["kind"] == "system"
+    host = env["exported_on"]
+    what = sorted({s["kind"] for s in seen} | {f.kind for f in found})
+    title = f"{', '.join(what) or 'no symptom'} in {d.kernel}"
+    grid = (f"`python3 run.py --recorded` runs the recorded grid {list(d.grid)} instead of "
+            f"{list(b.grid)}." if tuple(b.grid) != tuple(d.grid) else "")
+    lines = [f"# Repro bundle: {title}", "",
+             f"One Metal compute launch, recorded by a program and exported by AIRLean {env['airlean']} "
+             f"(`airlean export`). It runs with Python 3 and PyObjC alone "
+             f"(`pip install pyobjc-framework-Metal`):", "", "    python3 run.py", "",
+             ("Exit status: 1 reproduced, 0 not reproduced, 2 cannot run. " + grid).strip(), "",
+             "## What it shows", "",
+             f"On the machine that exported it ({host.get('gpu')}, macOS {host.get('macos')} "
+             f"{host.get('macos_build')}), run.py saw:", ""]
+    lines += [f"- {_said([(s['check'], s['kind'], s['where'])])}: {_tidy(s['detail'])}" for s in seen] \
+        or ["- nothing"]
+    if b.ll is not None:
+        lines += ["", "AIRLean's interpreter, on the same launch:", ""]
+        lines += [f"- {f.tier.upper()} {f.kind} at AIR line {f.line}: {_tidy(f.message)}" for f in found] \
+            or ["- no CONFIRMED or DEFINITE finding"]
+    lines += ["", "Each of these was seen again on the bundle as it is: with the buffers it leaves out "
+                  "filled with zeros, and with its grid. The export kept a change only when the "
+                  "symptoms stayed exactly the same.", "", "## Contents", "",
+              f"- `run.py`: the replay and its checks; `launch.json`: kernel `{d.kernel}`, "
+              f"{d.dispatch_kind} grid {list(b.grid)}, threadgroup {list(d.threads_per_threadgroup)}, "
+              f"the bindings and the bytes arguments"]
+    if b.code.get("file"):
+        lines.append(f"- `{b.code['file']}`: the kernel's code")
+    for name, data in b.allocs.items():
+        idx = ", ".join(str(x["index"]) for x in b.bindings if x["buffer"] == name)
+        lines.append(f"- buffer {name} (bound at {idx}, {len(data)} bytes): " +
+                     ("left out; run.py fills it with zeros" if name in b.redacted
+                      else f"`buffers/{name}.bin`"))
+    lines += ["", "Recorded on: " + ("; ".join(", ".join(f"{k} {v}" for k, v in e.items() if v)
+                                                for e in env["recorded_on"]) or "unknown")]
+    if env.get("library"):
+        lines.append(f"Library: {env['library']}")
+    if apple:
+        fw = ", ".join(f"{k} {v}" for k, v in env["apple_frameworks"].items() if v)
+        lines += ["", "## Apple code", "",
+                  f"The kernel is Apple's: `{b.code['path']}` of macOS {host.get('macos_build')}. It "
+                  f"is not in the bundle: run.py loads it from that path, so it runs the same code "
+                  f"only on that macOS build. Frameworks: {fw or 'unknown'}.", "",
+                  "For a Feedback Assistant report, attach this folder and a sysdiagnose taken with "
+                  "the Feedback Assistant app. An out-of-bounds write that sandboxed or untrusted "
+                  "content can reach goes to the Apple Security Bounty instead."]
+    return "\n".join(lines) + "\n"

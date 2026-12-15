@@ -1,0 +1,1089 @@
+"""Stage A: replay recorded dispatches on the real GPU under Metal's shader validation layer.
+
+A memory error reported by the validation layer is a hardware-observed fact about the kernel,
+so it is reported as CONFIRMED -- but only when the replay saw exactly the inputs the real
+run saw:
+  * every bound buffer's encode-time snapshot is valid, or
+  * the buffer was produced by an earlier dispatch of the same command buffer that we replayed
+    ourselves first (chained replay, same as airlean.record.replay), with no dispatch or
+    ordering event of the process missing in between (a gap in the recording). Blit copies and
+    fills recorded between the two dispatches (the events file) are applied to the chained
+    bytes, or make the buffer unknown when they cannot be; without an events file nothing
+    is chained.
+If any input could not be reconstructed, the replay ran on stale bytes; data-dependent
+addressing (e.g. a merge step reading partition indices) can then go out of bounds for
+reasons the real run never had. Such reports are SUSPECT, never CONFIRMED. The replay rewrites
+the recorded GPU pointers in memory only where stage B's setup does (replay_view); when one of
+them may be data, every report of the launch is SUSPECT.
+
+Nondeterminism check (optional, `repeats>1`): the same dispatch with the same reconstructed
+inputs is run several times without validation; differing outputs on a kernel that uses no
+atomics are evidence of a data race or an uninitialised read (CONFIRMED, kind 'race'; SUSPECT
+when validation reports an out-of-bounds access in the launch, which can cause them too, or
+when the launch has stored pointers, which each run rewrites with its own replay addresses).
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Optional
+
+from . import verdict
+from .dispatch import SUSPECT, Dispatch, Finding
+
+_VAL_RE = re.compile(
+    r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
+    r"(?:offset (\d+)|GPU address (0x[0-9a-fA-F]+))")
+
+
+@dataclass
+class GpuCheck:
+    dispatch: Dispatch
+    status: str                      # ok | validation | timeout | error | not-replayable
+    inputs_exact: bool
+    findings: list = field(default_factory=list)
+    messages: list = field(default_factory=list)
+    error: str = ""
+    inputs: dict = field(default_factory=dict)   # reconstructed inputs (index -> bytes)
+    outputs: dict = field(default_factory=dict)  # plain-run outputs (only with keep_outputs)
+
+
+_STACK_RE = re.compile(r"Stack Overflow executing compute function")
+_FUNCTION_RE = re.compile(r'executing compute function:? "([^"]+)"')
+
+
+_FRAME_RE = re.compile(r"^\* frame #0: .*? - (.+?):(\d+)(?::\d+)?$")
+
+
+def _parse_validation(msgs: list) -> list:
+    """The reports in validation messages, one per (operation, space, offset, function): op,
+    space, offset, address, function: the compute function the message names (None when it
+    names none), and frame: the innermost frame of its GPU stack trace (runner._parse_stderr
+    keeps it after its message), or None."""
+    out = []
+    seen = set()
+    last = []           # the reports of the latest message, which a frame belongs to
+    for m in msgs:
+        if m.startswith("* frame #"):
+            for v in last:
+                v["frame"] = v["frame"] or m
+            last = []
+            continue
+        last = []
+        fn = _FUNCTION_RE.search(m)
+        fn = fn and fn.group(1)
+        if _STACK_RE.search(m) and "stack" not in seen:
+            seen.add("stack")
+            out.append(dict(op="stack", space="", offset=None, address=None, function=fn, frame=None))
+        for g in _VAL_RE.finditer(m):
+            op, space1, space2, off, addr = g.groups()
+            key = (op, space1, off or addr, fn)
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append(dict(op=op, space=space1 + (f"/{space2}" if space2 else ""),
+                            offset=int(off) if off else None, address=addr, function=fn, frame=None))
+            last.append(out[-1])
+    return out
+
+
+def frame_src(d: Dispatch, frame: Optional[str]) -> str:
+    """Finding.src of a GPU stack frame ("* frame #0: k() - utils.h:545:14"): for runtime
+    source, the line of the recorded source it names (MLX pastes headers in with `#line`
+    directives, so the frame's file and line are those directives' numbering), in the Python
+    file when the source came from there (pipeline.place_in_source does the same); for a
+    metallib built with debug information, the frame's file and line. "" when it names no
+    line, or for source when no single line of the recorded source has that number."""
+    m = _FRAME_RE.match(frame or "")
+    if not m:
+        return ""
+    path, line = m.group(1), int(m.group(2))
+    if not d.source:
+        return "" if path.startswith("<") else f"{path}:{line}"
+    hits, cur, n = [], None, 0
+    for k, text in enumerate(d.source.splitlines(), 1):
+        g = re.match(r'\s*#\s*(?:line\s+)?(\d+)\s+"([^"]*)"', text)
+        if g:
+            n, cur = int(g.group(1)) - 1, g.group(2)
+            continue
+        n += 1
+        same = path.endswith(cur.lstrip("./")) if cur else "/" not in path
+        if same and n == line:
+            hits.append(k)
+    if len(hits) != 1:
+        return ""
+    o = (d.extra or {}).get("source_origin") or {}
+    k = hits[0] - o.get("source_line", 0)
+    if o and 0 <= k < o.get("lines", 0):
+        return f"{o['file']}:{o['file_line'] + k}"
+    return f"line {hits[0]} of the recorded source"
+
+
+_UNPARSED = dict(op="?", space="?", offset=None, address=None, function=None, frame=None)
+
+
+def about(v: dict, d: Dispatch) -> bool:
+    """Whether validation report v can be about launch d: it names d's kernel or no function.
+    A warm worker's report of an earlier replay that the layer wrote late (ValidationWorker)
+    names that replay's kernel."""
+    return v["function"] in (None, d.kernel)
+
+
+def finding_kind(op: str) -> str:
+    """Finding kind of one parsed validation report (`op` from _parse_validation). Only a
+    parsed invalid load, store or atomic is an out-of-bounds kind; anything else is
+    `gpu-validation` (unclassified)."""
+    if op == "stack":
+        return "stack-overflow"
+    if op == "store":
+        return "oob-write"
+    if op == "load" or op.startswith("atomic"):
+        return "oob-read"
+    return "gpu-validation"
+
+
+def validation_kinds(msgs: list) -> list:
+    """The finding kinds stage A reports for one replay's validation messages."""
+    return [finding_kind(v["op"]) for v in _parse_validation(msgs) or [_UNPARSED]]
+
+
+def _ll_of(d: Dispatch) -> Optional[str]:
+    """The `.ll` file of the code d runs, None when there is none (verdictcheck then takes its
+    atomics as not known)."""
+    from .pipeline import ll_for_dispatch
+    try:
+        p, _ = ll_for_dispatch(d, None)
+    except Exception:  # noqa: BLE001
+        return None
+    return None if p is None else str(p)
+
+
+def _atomics(ll: Optional[str]) -> Optional[bool]:
+    """Whether the module at `ll` may use atomics, read by verdictcheck from the AIR
+    (AirFacts.atomicsOf: None when not all of its code is in the module, a linked or external
+    function, or the Lean parser rejects it)."""
+    return verdict.decide("the atomics of the kernel's AIR", {"op": "atomics", "ll": ll})["atomics"]
+
+
+# --------------------------------------------------------------------------- chained state
+# Chained replay keeps, per (pid, epoch, command_buffer, buffer_id), the bytes our own replays
+# left in that buffer. Shared by check_dispatches and airlean.record.replay.
+
+class Chained:
+    """One buffer as the chained replay knows it: `data` spans the allocation from byte 0, of
+    which only [lo, len(data)) is known (a snapshot covers its binding's offset to the end of
+    the allocation, so the known bytes are always a suffix)."""
+    __slots__ = ("data", "lo")
+
+    def __init__(self, size: int):
+        self.data, self.lo = bytearray(size), size
+
+    def has(self, a: int, b: int) -> bool:
+        """Bytes [a, b) are all known."""
+        return self.lo <= a and b <= len(self.data)
+
+    def read(self, a: int, b: int) -> Optional[bytes]:
+        """Bytes [a, b), or None if any of them is unknown."""
+        return bytes(memoryview(self.data)[a:b]) if self.has(a, b) else None
+
+    def write(self, a: int, data: bytes) -> bool:
+        """Store known bytes at a; False (nothing stored) if they do not fit the allocation."""
+        b = a + len(data)
+        if b > len(self.data):
+            return False
+        self.data[a:b] = data
+        if b >= self.lo:      # joins the known suffix (bytes below a gap stay unknown)
+            self.lo = min(self.lo, a)
+        return True
+
+
+def blits_before(events: Optional[dict]) -> dict:
+    """(pid, epoch, seq) -> (seq of the image's previous dispatch event or None, the blits
+    encoded since it as hazard.Op, the dispatch's event number n, its command buffer), from the
+    ordering trace (hazard.load_traces). A dispatch is left out when an event line between it
+    and the previous dispatch event is lost (Trace.lost): what ran before it is then unknown."""
+    out = {}
+    for img, t in (events or {}).items():
+        lost, i = t.lost, 0
+        prev, prev_n, blits = None, -1, []
+        for op in t.ops:
+            if op.kind != "dispatch":
+                blits.append(op)
+                continue
+            while i < len(lost) and lost[i][1] < prev_n:
+                i += 1
+            if not (i < len(lost) and lost[i][0] < op.n):
+                out[(*img, op.seq)] = (prev, blits, op.n, op.cb)
+            prev, prev_n, blits = op.seq, op.n, []
+    return out
+
+
+def chain_to(state: dict, d: Dispatch, prev: Optional[tuple], before: dict,
+             events: Optional[dict]) -> None:
+    """Bring `state` (Chained per (pid, epoch, command_buffer, buffer_id)) to the moment d runs.
+    prev: key of the dispatch chained before d; before: blits_before(events). If an ordering
+    event of d's image between prev and d is missing (a lost line, no events file), what ran is
+    unknown: the image's state is dropped. A dispatch event between them that was not chained (a
+    gap in the recording, or a filtered list: chain_sources leaves out other command buffers)
+    makes its own command buffer's state unknown; the other command buffers keep theirs, as a
+    dispatch writes only its own command buffer's state. The state of command buffers committed
+    before d is dropped (nothing reads it again), and the blits encoded since prev are applied
+    in order."""
+    img = d.key()[:2]
+    ent = before.get(d.key())
+    skipped = []        # entries of the dispatch events between prev and d, latest first
+    if ent is not None and prev is not None and prev[:2] == img:
+        s = ent[0]
+        while s != prev[2]:
+            e = before.get((*img, s)) if s is not None and s > prev[2] else None
+            if e is None:
+                ent = None
+                break
+            skipped.append(e)
+            s = e[0]
+    if ent is None:
+        for k in [k for k in state if k[:2] == img]:
+            del state[k]
+        return
+    cbs = events[img].cbs
+    for k in [k for k in state if k[:2] == img
+              and ((cbs.get(k[2]) or {}).get("commit") or ent[2]) < ent[2]]:
+        del state[k]
+    for e in reversed(skipped):
+        for op in e[1]:
+            _apply_blit(state, img, op, events[img].buffers)
+        for k in [k for k in state if k[:2] == img and k[2] == e[3]]:
+            del state[k]
+    for op in ent[1]:
+        _apply_blit(state, img, op, events[img].buffers)
+
+
+def _apply_blit(state: dict, img: tuple, op, buffers: dict) -> None:
+    """Apply one blit (hazard.Op) to the chained state of its command buffer; a destination it
+    cannot be applied to becomes unknown. The same buffer chained in another command buffer of
+    the image becomes unknown too (the two are not ordered here)."""
+    if not op.writes:         # the destination was not identified: anything may have changed
+        for k in [k for k in state if k[:2] == img]:
+            del state[k]
+        return
+    ((uid, [(lo, hi)]),) = op.writes.items()
+    bid = op.bufs[uid]
+    for k in [k for k in state if k[:2] == img and k[3] == bid and k[2] != op.cb]:
+        del state[k]
+    data = None
+    if op.kind == "fill" and op.value is not None:
+        data = bytes([op.value]) * (hi - lo)
+    elif op.kind == "copy" and op.reads:
+        ((suid, [(slo, shi)]),) = op.reads.items()
+        src = state.get((*img, op.cb, op.bufs[suid]))
+        data = src.read(slo, shi) if src is not None else None
+    key = (*img, op.cb, bid)
+    st = state.get(key)
+    if st is None and data is not None and lo == 0 and hi == (buffers.get(uid) or {}).get("len"):
+        st = state[key] = Chained(hi)          # the blit wrote the whole buffer
+    if st is None or data is None or not st.write(lo, data):
+        state.pop(key, None)
+
+
+def chained_inputs(state: dict, d: Dispatch) -> tuple:
+    """(inputs, exact): the visible bytes of d's bindings without an exact snapshot in the
+    chained state, by binding index (buffers reached through stored pointers: by buffer_id),
+    and whether all of them are known. The bytes of one buffer are copied once and its bindings
+    get memoryviews into them: llama.cpp binds one large buffer at several offsets of a launch,
+    each binding reaching the buffer's end."""
+    def chained(bid):
+        return state.get((d.pid, d.epoch, d.command_buffer, bid))
+    want = [(b.index, b) for b in d.buffers if not b.exact()]
+    want += [(r.buffer_id, r) for r in d.pointer_targets() if not r.exact()]
+    known = [(k, b) for k, b in want
+             if (st := chained(b.buffer_id)) is not None and st.has(b.offset, b.offset + b.length)]
+    span: dict = {}         # buffer_id -> (lo, hi): the bytes its known bindings span
+    for _, b in known:
+        lo, hi = span.get(b.buffer_id, (b.offset, b.offset + b.length))
+        span[b.buffer_id] = min(lo, b.offset), max(hi, b.offset + b.length)
+    views = {bid: (lo, memoryview(chained(bid).read(lo, hi))) for bid, (lo, hi) in span.items()}
+    inputs = {}
+    for k, b in known:
+        lo, v = views[b.buffer_id]
+        inputs[k] = v[b.offset - lo:b.offset - lo + b.length]
+    return inputs, len(known) == len(want)
+
+
+def _patched_bytes(d: Dispatch) -> dict:
+    """Binding index -> [(start, end)] of its visible bytes that the replay runner overwrites
+    with a replay GPU address (pointer fixups in a bound buffer; runner._execute). Every binding
+    of the fixup's MTLBuffer that sees those 8 bytes is listed."""
+    where = {b.index: (b.buffer_id or f"__idx{b.index}", b.offset) for b in d.buffers}
+    out: dict = {}
+    for f in d.pointer_fixups or ():
+        i = f.get("index")
+        if f.get("in") != "buffer" or not str(i).isdigit() or int(i) not in where:
+            continue
+        key, off = where[int(i)]
+        a = off + int(f["offset"])
+        for b in d.buffers:
+            if where[b.index][0] == key and b.offset < a + 8 and a < b.offset + b.length:
+                out.setdefault(b.index, []).append((a - b.offset, a + 8 - b.offset))
+    return out
+
+
+def _masked(data: Optional[bytes], spans) -> Optional[bytes]:
+    """`data` with the byte ranges `spans` zeroed."""
+    if data is None or not spans:
+        return data
+    out = bytearray(data)
+    for a, b in spans:
+        a, b = max(a, 0), min(b, len(out))
+        if a < b:
+            out[a:b] = bytes(b - a)
+    return bytes(out)
+
+
+def not_replayable(d: Dispatch) -> str:
+    """Why stage A cannot replay launch d ("": it can): the replay rebuilds only direct
+    dispatches of a pipeline whose code the recording names (source, or a metallib by path: for
+    Apple code the metallib under /System/, by function name and constants) and whose linked
+    functions and function tables it can rebuild (the recorder marks those it cannot)."""
+    if d.dispatch_kind not in ("threads", "threadgroups"):
+        return f"dispatch kind {d.dispatch_kind}"
+    if "(unsupported)" in d.origin:
+        return ", ".join(w for w in d.origin.split() if w.endswith("(unsupported)")) or "unsupported pipeline"
+    if not (d.source or d.library_path):
+        return "no code recorded"
+    return ""
+
+
+def default_workers() -> int:
+    import os
+    return max(1, min(8, (os.cpu_count() or 2) // 2))
+
+
+def _may_form_pointers(d: Dispatch) -> bool:
+    """Whether d's kernel may access memory through a pointer it obtained from data (a GPU
+    address stored in a buffer or setBytes blob; hazard.bindings._forms_pointers). Unknown: yes."""
+    from .hazard.bindings import _binding_modes
+    m = _binding_modes(d)
+    return m is None or bool(m[3])
+
+
+_APPLIED: dict = {}      # (kernel, AIR text hash, fixup indices) -> how each is applied
+
+
+def applied_fixups(fixups, text: str, kernel: str) -> Optional[list]:
+    """(fixup, how) for each recorded pointer fixup stage B's setup applies ("taint", "raw" or
+    "exact", by the element type of the binding holding it; verdictcheck `fixups`,
+    lean/AIRLean/Verdict/Fixups.lean); the others are data that only looks like a GPU address.
+    None when Lean cannot read the kernel's AIR `text`."""
+    idx = tuple(f.get("index") for f in fixups)
+    key = (kernel, hash(text), idx)
+    if key not in _APPLIED:
+        if len(_APPLIED) >= 64:
+            _APPLIED.pop(next(iter(_APPLIED)))
+        (a,) = verdict.ask([{"op": "fixups", "text": text, "kernel": kernel, "indices": list(idx)}])
+        _APPLIED[key] = None if "error" in a else a["how"]
+    how = _APPLIED[key]
+    return None if how is None else [(f, h) for f, h in zip(fixups, how) if h]
+
+
+def replay_view(d: Dispatch) -> tuple:
+    """(d as stage A replays it, whether every pointer the replay rewrites is known to be one).
+    The recorder lists any aligned 8 bytes equal to a live GPU address as a pointer fixup, also
+    two uint32 indices that happen to form one; the replay keeps the fixups stage B applies
+    (applied_fixups) and leaves the others as the data they are. Not known: the kernel's AIR is
+    unknown, or a kept fixup sits in a byte buffer, which may hold either."""
+    if not d.pointer_fixups:
+        return d, True
+    if "(unsupported)" in (d.origin or ""):
+        return d, False
+    from .pipeline import ll_for_dispatch
+    ll, _how = ll_for_dispatch(d, None)
+    kept = applied_fixups(d.pointer_fixups, Path(ll).read_text(), d.kernel) if ll else None
+    if kept is None:
+        return d, False
+    sure = all(how in ("exact", "raw") for _f, how in kept)
+    if len(kept) == len(d.pointer_fixups):
+        return d, sure
+    import dataclasses
+    return dataclasses.replace(d, pointer_fixups=[f for f, _how in kept]), sure
+
+
+def validation_reports(d: Dispatch, val, exact: bool) -> list:
+    """The reports of validation replay `val` of `d` with their finding kind and tier
+    (validation_findings), decided by verdictcheck (Verdict.parseValidation, validationTier)."""
+    msgs = val.validation_messages
+    addressed = any(v["address"] is not None for v in _parse_validation(msgs))
+    req = {"op": "validation", "messages": msgs, "kernel": d.kernel, "exact": exact,
+           "late": bool(val.late), "sure": replay_view(d)[1],
+           "may_form_pointers": _may_form_pointers(d) if addressed else None}
+    return verdict.decide(f"stage A's validation reports of {d.kernel}", req)["reports"]
+
+
+def nondet_tier(det: dict, ll: Optional[str]) -> str:
+    """The tier of a nondeterminism race (details of the finding check_dispatches made: on exact
+    inputs, the plain run ok, buffers that differed): CONFIRMED when the kernel's AIR `ll` uses no
+    atomics (read by verdictcheck from the file, AirFacts.atomicsOf) and the replay rewrote no
+    stored pointers and validation reported no out-of-bounds access in the launch, decided by
+    verdictcheck (Verdict.nondetTier)."""
+    req = {"op": "nondet", "exact": det.get("inputs_exact") is True, "plain_ok": True, "ll": ll,
+           "differs": bool(det.get("buffers")), "fixups": bool(det.get("pointer_fixups")),
+           "oob": bool(det.get("oob"))}
+    return verdict.decide("stage A's nondeterminism tier", req)["tier"] or SUSPECT
+
+
+def validation_findings(d: Dispatch, val, exact: bool, plain_status: str = "ok") -> list:
+    """Stage A's findings from one validation replay `val` (a GpuResult) of `d`: CONFIRMED
+    out-of-bounds kinds only when every input was exact (`exact`), the report is about this
+    replay (`about`, not GpuResult.late) and, for a report by GPU address, the kernel cannot
+    form pointers from data: the replay keeps a stored GPU address the recorder did not
+    resolve, which points nowhere in the replay. `plain_status` is the status of the run
+    without validation (a timeout only under validation is reported). Every report is SUSPECT
+    when the replay rewrote 8 bytes that may be data rather than a pointer (replay_view).
+    The tiers: validation_reports."""
+    out = []
+    if val.status == "validation":
+        sure = replay_view(d)[1]
+        for v in validation_reports(d, val, exact):
+            kind = v["kind"]
+            if kind == "stack-overflow":
+                # recursion deeper than the pipeline's maxCallStackDepth (default 1): undefined
+                # per Metal; validation enforces it, the hardware may still compute correctly
+                out.append(Finding(
+                    kind="stack-overflow", tier=SUSPECT, kernel=d.kernel,
+                    message=("GPU shader validation: call stack overflow (recursion deeper than "
+                             "the pipeline's maxCallStackDepth; undefined per the Metal spec)"),
+                    dispatch_origin=d.origin,
+                    details=dict(source="gpu-validation", raw=val.validation_messages[:2])))
+                continue
+            if kind == "gpu-validation":
+                # a validation report this parser does not understand: keep it, unclassified
+                out.append(Finding(
+                    kind="gpu-validation", tier=SUSPECT, kernel=d.kernel,
+                    message="GPU shader validation reported an error: "
+                            + (val.validation_messages[0][:200] if val.validation_messages else "?"),
+                    dispatch_origin=d.origin,
+                    details=dict(source="gpu-validation", raw=val.validation_messages[:2])))
+                continue
+            where = (f"{v['space']} offset {v['offset']}" if v["offset"] is not None
+                     else f"{v['space']} {v['address']}")
+            lens = ", ".join(f"buffer({b.index}) {b.length}B" for b in sorted(d.buffers, key=lambda x: x.index))
+            stored = v["address"] is not None and _may_form_pointers(d)
+            out.append(Finding(
+                kind=kind, kernel=d.kernel, tier=v["tier"],
+                message=(f"GPU shader validation: invalid {v['op']} at {where}"
+                         + ("" if exact else " (inputs not fully reconstructed)")
+                         + ("" if about(v, d) else f" (the report names compute function "
+                                                   f"{v['function']!r}, not this kernel)")
+                         + (" (possibly a late report of an earlier replay of this kernel in the "
+                            "same validation worker: a replay in a fresh process did not report it)"
+                            if val.late else "")
+                         + (" (the kernel can load pointers from memory: the address may be a "
+                            "stored GPU address the recording did not resolve)" if stored else "")
+                         + ("" if sure else " (the replay rewrote recorded GPU addresses in "
+                                            "memory that may hold data instead)")),
+                src=frame_src(d, v["frame"]),
+                address=f"{where}; bound: {lens}", dispatch_origin=d.origin,
+                details=dict(source="gpu-validation", inputs_exact=exact, grid=list(d.grid),
+                             tpt=list(d.threads_per_threadgroup), kind=d.dispatch_kind,
+                             raw=val.validation_messages[:2],
+                             **({"gpu_frame": v["frame"]} if v["frame"] else {}))))
+    elif val.status == "timeout" and plain_status == "ok":
+        out.append(Finding(kind="nonterminating", tier=SUSPECT, kernel=d.kernel,
+                           message="timed out under validation but not without it",
+                           dispatch_origin=d.origin))
+    return out
+
+
+def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int = 0,
+                     only: Optional[set] = None, code_for=None,
+                     dedupe: bool = True, plain_isolate: bool = True,
+                     keep_outputs: bool = False, validate: bool = True,
+                     workers: Optional[int] = None,
+                     events: Optional[dict] = None, keep=None) -> list:
+    """code_for(d) -> path of .ll/.metal/.metallib to run instead of the recorded code.
+    events: the recording's ordering trace (hazard.load_traces); None: nothing is chained.
+    only: Dispatch.key() of the launches to validate; the others only run plainly, for chaining
+    (None: all). keep(chk) -> (group, rank) or None: only the GpuCheck of the lowest rank in its
+    group keeps its reconstructed `inputs`, and none for which keep gives None (None: all keep
+    them); analyze keeps those of the launch stage B runs per signature, so the bytes do not add
+    up over a long recording.
+
+    Phase 1 (serial, in recording order): plain runs that chain outputs into later dispatches
+    of the same command buffer (through the blits recorded between them), the deduplication
+    decision and the nondeterminism repeats.
+    Phase 2: the validation replays, which depend only on phase 1's reconstructed inputs, run
+    in `workers` parallel worker processes (default: half the cores, at most 8) while phase 1
+    goes on, at most 2 * workers waiting, so the reconstructed inputs of a long recording are
+    not all held at once (llama.cpp: 11 GB); each worker process is reused for many replays
+    (ValidationWorker). workers=1 keeps the fully serial behaviour (a fresh
+    process per replay). Results do not depend on `workers` (tests/test_gpucheck_parallel.py)."""
+    from .gpu.runner import run_on_gpu
+    from .pipeline import apple_origin, launch_signature
+    if workers is None:
+        workers = default_workers()
+
+    if len({d.key() for d in dispatches}) != len(dispatches):
+        events = None   # an exec'd image of a recording before format 1.1 reuses the keys of the
+                        # first, and buffer ids may repeat across images: nothing is chained
+    state: dict = {}   # (pid, epoch, command_buffer, buffer_id) -> Chained
+    before = blits_before(events)
+    seen_sig: set = set()
+    slots = []         # GpuCheck per dispatch in recording order (None: its validation pending)
+    best: dict = {}    # group -> (rank, index into slots) of the GpuCheck keeping its inputs
+
+    def put(chk: GpuCheck, k: Optional[int] = None) -> None:
+        if k is None:
+            k = len(slots)
+            slots.append(chk)
+        else:
+            slots[k] = chk
+        if keep is None:
+            return
+        g = keep(chk)
+        old = best.get(g[0]) if g else None
+        if g is None or old is not None and old[0] < g[1]:
+            chk.inputs = {}
+            return
+        if old is not None:
+            slots[old[1]].inputs = {}
+        best[g[0]] = (g[1], k)
+
+    # 2) validation runs (phase 2), started as phase 1 hands them over
+    def finish(job, val):
+        k, _rd, code, inputs, exact, plain_status, nondet, d, ll = job
+        # late reports may be another launch's: not this launch's messages (analyze triage)
+        chk = GpuCheck(d, val.status, exact, messages=[] if val.late else list(val.validation_messages),
+                       error=val.error, inputs=inputs)
+        chk.findings = validation_findings(d, val, exact, plain_status)
+        oob = {f.kind for f in chk.findings} & {"oob-read", "oob-write"}
+        for f in nondet:
+            if f.details["source"] == GUARD_SOURCE:
+                if f.kind not in oob:       # else validation reported it, with its offset
+                    chk.findings.append(f)
+                continue
+            if oob:
+                # a stray write can land in an output; a read past a buffer can read bytes that
+                # change from run to run (another buffer of the launch, a reused allocation)
+                f.message += "; validation reports an out-of-bounds access in this launch, which may cause it"
+                f.details["oob"] = sorted(oob)
+            f.tier = nondet_tier(f.details, ll)
+            chk.findings.append(f)
+        if (d.extra or {}).get("linked_functions"):
+            for f in chk.findings:      # a rebuilt pipeline (preview, findings.gate_preview)
+                f.details = dict(f.details or {}, via="linked-pipeline")
+        put(chk, k)
+
+    import concurrent.futures as cf
+    import threading
+    from .errors import ToolError
+    from .gpu.runner import GpuResult
+    local = threading.local()
+    pool_workers = []
+    ex = cf.ThreadPoolExecutor(workers) if workers > 1 else None
+    pending: dict = {}      # future -> job
+
+    def run_job(job):
+        w = getattr(local, "w", None)
+        if w is None:
+            w = local.w = ValidationWorker()
+            pool_workers.append(w)
+        return w.run(job[1], code=job[2], inputs=job[3], timeout_s=timeout_s)
+
+    def collect(limit: int) -> None:
+        while len(pending) > limit:
+            done, _ = cf.wait(pending, return_when=cf.FIRST_COMPLETED)
+            for f in done:
+                try:
+                    val = f.result()
+                except ToolError:       # a corrupt or changed recording stops the run, as serially
+                    raise
+                except Exception as e:  # noqa: BLE001  one launch's failure, not the stage's
+                    val = GpuResult(status="error", error=f"{type(e).__name__}: {e}")
+                finish(pending.pop(f), val)
+
+    def validate_later(job) -> None:
+        if ex is None:
+            finish(job, run_on_gpu(job[1], code=job[2], inputs=job[3], timeout_s=timeout_s,
+                                   validation=True, isolate=True, outputs=False))
+            return
+        pending[ex.submit(run_job, job)] = job
+        collect(2 * workers)
+
+    try:
+        prev = None
+        for d in sorted(dispatches, key=lambda x: x.key()):
+            chain_to(state, d, prev, before, events)
+            prev = d.key()
+            inputs, exact = chained_inputs(state, d)
+
+            def forget(bs):
+                for b in bs:
+                    state.pop((d.pid, d.epoch, d.command_buffer, b.buffer_id), None)
+
+            why = not_replayable(d)
+            if why:
+                forget([*d.buffers, *d.pointer_targets()])
+                put(GpuCheck(d, "not-replayable", exact, error=why))
+                continue
+
+            # 1) plain run to obtain outputs for chaining (and for the nondeterminism check)
+            code = code_for(d) if code_for else None
+            rd = replay_view(d)[0]      # what every replay of d runs
+            # the outputs are needed only to chain them, for the repeats and keep_outputs (copying
+            # them makes every page of every binding resident: 4 GiB for a 4 GiB buffer)
+            plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+                               isolate=plain_isolate, outputs=exact or keep_outputs)
+            if plain.status == "ok" and exact:
+                for b in d.buffers:
+                    key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
+                    size = max(b.alloc_length or 0, b.offset + b.length)
+                    st = state.get(key)
+                    if st is None or len(st.data) < size:
+                        st = state[key] = Chained(size)
+                        if b.exact():
+                            st.write(b.offset, b.data)
+                    if not st.write(b.offset, plain.buffers_out[b.index]):
+                        del state[key]
+            else:
+                # a replay on stale/unknown inputs produces outputs we must not chain into later
+                # dispatches: they would then look "exact" (same failure mode as the merge-sort
+                # false positive)
+                forget(d.buffers)
+            # the buffers reached through stored pointers may have been written, and the replay
+            # returns the bound buffers only
+            forget(d.pointer_targets())
+
+            if not validate or (only is not None and d.key() not in only):
+                put(GpuCheck(d, plain.status, exact, inputs=inputs,
+                             outputs=dict(plain.buffers_out) if keep_outputs else {}))
+                continue
+            if dedupe:
+                sig = (launch_signature(d), exact)
+                if sig in seen_sig:
+                    put(GpuCheck(d, "duplicate", exact, inputs=inputs))
+                    continue
+                seen_sig.add(sig)
+
+            # 3) nondeterminism (race / uninitialised-read evidence)
+            nondet = []
+            ll = None
+            if repeats > 1 and exact and plain.status == "ok":
+                # the repeats run only where verdictcheck can confirm a race (no atomics); the
+                # AIR is that of the code the replays run
+                ll = (str(code) if code and str(code).endswith(".ll") else None if code
+                      or (d.extra or {}).get("linked_functions") else _ll_of(d))
+                if _atomics(ll) is False:
+                    # the runner writes each run's own replay addresses over stored pointers
+                    patched = _patched_bytes(rd)
+                    first = {b.index: _masked(plain.buffers_out.get(b.index), patched.get(b.index))
+                             for b in d.buffers}
+                    for _ in range(repeats - 1):
+                        again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+                                           isolate=plain_isolate)
+                        if again.status != "ok":
+                            break
+                        diff = [b.index for b in d.buffers
+                                if _masked(again.buffers_out.get(b.index), patched.get(b.index))
+                                != first[b.index]]
+                        if diff:
+                            # a rewritten address the kernel reads (or copies) can make any output
+                            # differ between runs
+                            fixed = bool(rd.pointer_fixups)
+                            nondet.append(Finding(
+                                kind="race", tier=SUSPECT, kernel=d.kernel,     # nondet_tier decides
+                                message=(f"nondeterministic output in buffer(s) {diff} across "
+                                         f"identical replays of a kernel without atomics"
+                                         + ("; the replay rewrites GPU addresses stored in its "
+                                            "inputs, which may differ between runs" if fixed else "")),
+                                dispatch_origin=d.origin,
+                                details=dict(source="gpu-nondeterminism", inputs_exact=exact, buffers=diff,
+                                             pointer_fixups=fixed)))
+                            break
+            if exact and plain.status == "ok" and apple_origin(d):
+                nondet += guard_findings(rd, inputs, timeout_s, plain_isolate)
+            slots.append(None)
+            validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll))
+
+        collect(0)
+    finally:
+        if ex is not None:
+            ex.shutdown(cancel_futures=True)
+        for w in pool_workers:
+            w.close()
+    return slots
+
+
+# --------------------------------------------------------------------------- neighbour fill
+# GPU validation is silent for some out-of-bounds accesses (a kernel reading
+# past a 4-byte buffer, for one), but the GPU still reads or writes the bytes past the
+# buffer. The replay buffer is extended past the end of the MTLBuffer, the claimed bytes are set
+# to a sentinel and every other new byte to 0, and the launch runs (no validation) with fill A,
+# fill B, A, B. A read is observed when the outputs differ between A and B while the two runs of
+# each fill agree; a write when the claimed bytes no longer hold the sentinel after a run.
+
+FILL_A, FILL_B = 0xA5, 0x5A
+FILL_MAX_PAD = 1 << 24          # extend a buffer by at most 16 MiB
+
+
+def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool) -> Optional[dict]:
+    """verdictcheck's `fill` request (Verdict.fill) for binding `index` of d, without runs."""
+    b = d.buffer(index)
+    if b is None:
+        return None
+    return {"op": "fill", "write": write, "offset": offset, "nbytes": nbytes, "length": b.length,
+            "binding_offset": b.offset, "alloc_length": b.alloc_length or 0, "exact": b.exact(),
+            "sentinels": [FILL_A, FILL_B], "runs": []}
+
+
+def fill_applies(d: Dispatch, index: int, offset: int, nbytes: int) -> bool:
+    """Whether the neighbour fill can check bytes [offset, offset + nbytes) after the start of
+    binding `index` of d (verdictcheck, Verdict.fillApplies)."""
+    req = _fill_request(replay_view(d)[0], index, offset, nbytes, False)
+    return req is not None and verdict.decide("the neighbour fill", req)["applies"]
+
+
+def neighbour_fill(d: Dispatch, index: int, offset: int, nbytes: int, write: bool,
+                   timeout_s: float = 60) -> Optional[dict]:
+    """Whether the GPU accessed bytes [offset, offset + nbytes) after the start of binding
+    `index` of d, which lie past the end of its MTLBuffer: {"observed": bool, ...}, or None when
+    the check does not apply (the bytes are not past the end, the binding's bytes are not all
+    known, the extension would be too large) or a run failed. d must carry the exact inputs."""
+    import dataclasses
+    from .gpu.runner import run_on_gpu
+    d = replay_view(d)[0]
+    req = _fill_request(d, index, offset, nbytes, write)
+    b = d.buffer(index)
+    end = b.length if b is not None else 0      # first byte past the MTLBuffer, from the binding start
+    if req is None or not verdict.decide("the neighbour fill", req)["applies"] \
+            or offset + nbytes - end > FILL_MAX_PAD:
+        return None
+
+    def run(fill: int):
+        ext = bytearray(offset + nbytes - end)
+        ext[offset - end:] = bytes([fill]) * nbytes
+        size = b.offset + offset + nbytes
+        bufs = [dataclasses.replace(x, length=offset + nbytes, alloc_length=size, data=None,
+                                    data_valid=False) if x is b else x for x in d.buffers]
+        r = run_on_gpu(dataclasses.replace(d, buffers=bufs), inputs={index: bytes(b.data[:end]) + ext},
+                       timeout_s=timeout_s, isolate=False)
+        if r.status != "ok":
+            return None
+        own = r.buffers_out.pop(index)
+        return own[:end], own[offset:offset + nbytes], r.buffers_out
+
+    runs = [run(x) for x in (FILL_A, FILL_B, FILL_A, FILL_B)]
+    if any(x is None for x in runs):
+        return None
+    import tempfile
+    with tempfile.TemporaryDirectory(prefix="airlean-fill-") as tmp:
+        for k, (own, claimed, others) in enumerate(runs):
+            p = Path(tmp) / str(k)
+            p.mkdir()
+            (p / "claimed").write_bytes(claimed)
+            (p / "own").write_bytes(own)
+            outs = [[index, str(p / "own")]]
+            for i in sorted(others):
+                (p / f"b{i}").write_bytes(others[i])
+                outs.append([i, str(p / f"b{i}")])
+            req["runs"].append({"claimed": str(p / "claimed"), "outputs": sorted(outs)})
+        ans = verdict.decide("the neighbour fill", req)
+    if ans["observed"] is None:
+        return None
+    if write:
+        return {"observed": ans["observed"], "access": "write", "sentinels": [FILL_A, FILL_B]}
+    return {"observed": ans["observed"], "access": "read", "stable": ans["stable"], "differs": ans["differs"],
+            "sentinels": [FILL_A, FILL_B]}
+
+
+# --------------------------------------------------------------------------- sentinel guards
+# Stage A is the only check of Apple code without --apple-air.
+# Besides its validation replay, a launch of Apple code with exact inputs runs four more times
+# without validation, each bound MTLBuffer followed by GUARD bytes of sentinel A, B, A, B (as the
+# neighbour fill): a write past a buffer is observed when its guard no longer holds the
+# sentinel, a read when the bound bytes differ between A and B while the two runs of each agree.
+# It does not depend on what validation instruments (binary archives).
+
+GUARD = 1 << 14             # sentinel bytes after each bound MTLBuffer
+GUARD_MAX = 1 << 28         # no guarded replay of a launch that binds more bytes
+GUARD_SOURCE = "sentinel-guard"
+
+
+def guard_findings(d: Dispatch, inputs: dict, timeout_s: float = 60, isolate: bool = False) -> list:
+    """The SUSPECT oob-write (one per buffer) and oob-read findings of the guarded replays of
+    launch d (above), each run in a worker process with `isolate`; inputs: its reconstructed
+    inputs (check_dispatches), all exact. [] when
+    nothing was observed or the replay does not apply: pointers stored in buffers (their
+    targets get no guard), more than GUARD_MAX bytes bound, a run that failed."""
+    import dataclasses
+    import hashlib
+    from .gpu.runner import run_on_gpu
+    if d.pointer_fixups or d.resources:
+        return []
+    end: dict = {}          # MTLBuffer (as the runner groups bindings) -> its length
+    for b in d.buffers:
+        k = b.buffer_id or b.index
+        end[k] = max(end.get(k, 0), b.offset + b.length, b.alloc_length or 0)
+    if sum(end.values()) > GUARD_MAX:
+        return []
+    vis, bufs = {}, []      # binding that carries its buffer's guard -> bytes before the guard
+    for b in d.buffers:
+        k = b.buffer_id or b.index
+        if k in end:
+            vis[b.index] = n = end.pop(k) - b.offset
+            b = dataclasses.replace(b, length=n + GUARD, alloc_length=b.offset + n + GUARD)
+        bufs.append(b)
+    d2 = dataclasses.replace(d, buffers=bufs)
+    base = {i: bytes((inputs.get(i) or d.buffer(i).data or b"")[:n]) for i, n in vis.items()}
+    if any(len(base[i]) < n for i, n in vis.items()):
+        return []
+
+    def run(fill: int):
+        pad = bytes([fill]) * GUARD
+        r = run_on_gpu(d2, inputs={**inputs, **{i: x + pad for i, x in base.items()}},
+                       timeout_s=timeout_s, isolate=isolate)
+        if r.status != "ok":
+            return None
+        h, hit = hashlib.sha256(), {}
+        for i, out in sorted(r.buffers_out.items()):
+            n = vis.get(i, len(out))
+            h.update(out[:n])
+            g = out[n:]
+            if g != pad[:len(g)]:
+                hit[i] = (len(g) - len(g.lstrip(pad[:1])), len(g) - g.count(fill))
+        return h.digest(), hit
+
+    runs = [run(x) for x in (FILL_A, FILL_B, FILL_A, FILL_B)]
+    if any(x is None for x in runs):
+        return []
+    det = dict(source=GUARD_SOURCE, inputs_exact=True, guard=GUARD, sentinels=[FILL_A, FILL_B])
+    out = []
+    for i in sorted({i for _, hit in runs for i in hit}):
+        first = min(hit[i][0] for _, hit in runs if i in hit)
+        n = max(hit[i][1] for _, hit in runs if i in hit)
+        out.append(Finding(
+            kind="oob-write", tier=SUSPECT, kernel=d.kernel, dispatch_origin=d.origin,
+            message=(f"sentinel guard: the launch wrote past the end of buffer({i}): {n} of the "
+                     f"{GUARD} guard bytes after it changed, the first at byte {first} past its end"),
+            address=f"buffer({i}) offset {vis[i] + first}; bound: {vis[i]}B",
+            details=dict(det, binding=i, offset=vis[i] + first, changed=n)))
+    (a1, _), (b1, _), (a2, _), (b2, _) = runs
+    if a1 == a2 and b1 == b2 and a1 != b1:
+        out.append(Finding(
+            kind="oob-read", tier=SUSPECT, kernel=d.kernel, dispatch_origin=d.origin,
+            message=("sentinel guard: the launch read past the end of a bound buffer: its "
+                     "outputs differ between two sentinels after the buffers, each run twice "
+                     "with the same outputs"),
+            details=dict(det)))
+    return out
+
+
+def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
+    """A copy of `d` whose buffers carry the inputs the chained GPU replay reconstructed, so the
+    interpreter runs on the real data instead of generated (tainted) data. The bindings hold
+    the inputs as SharedBytes: reading them gives bytes, holding them copies nothing."""
+    import copy
+    from .dispatch import SharedBytes
+    if not chk.inputs_exact or not chk.inputs:
+        return d
+    d2 = copy.copy(d)
+    bufs = []
+    for b in d.buffers:
+        b2 = copy.copy(b)
+        if b.index in chk.inputs and not b.exact():
+            b2.data = SharedBytes(memoryview(chk.inputs[b.index]))
+            b2.data_valid = True
+        bufs.append(b2)
+    d2.buffers = bufs
+    res = []
+    for r in d.resources:
+        # buffers reached through stored pointers: reconstructed by buffer_id
+        r2 = copy.copy(r)
+        if r.buffer_id in chk.inputs and not r.exact():
+            r2.data = SharedBytes(memoryview(chk.inputs[r.buffer_id]))
+            r2.data_valid = True
+        res.append(r2)
+    d2.resources = res
+    return d2
+
+
+# --------------------------------------------------------------------------- warm workers
+# Validation replays need MTL_SHADER_VALIDATION in the environment before Metal initialises,
+# so they cannot run in the analysing process. Starting a fresh interpreter + Metal device per
+# replay costs ~0.5 s; a warm worker keeps one process (validation on) and runs many replays.
+# The validation layer writes its reports to fd 2 *asynchronously*, after the command buffer
+# has completed (observed: a report could show up during the next job), so the worker
+# captures its own fd 2 through a pipe and, after each job, commits an empty command buffer and
+# waits until fd 2 has been quiet for QUIET seconds before it returns the job's text. The drain
+# is a heuristic: a report that comes later still lands in the next job. One naming another
+# kernel is SUSPECT (`about`); one that could be about an earlier replay in the same process
+# (it names this kernel, which ran there before, or no function) is decided by a replay in a
+# fresh process, and kept as SUSPECT (GpuResult.late) when that replay reports nothing. A worker
+# that crashes (debug-layer assertion), hangs or times out is discarded and replaced. Results
+# are compared with fresh-process runs in tests/test_gpucheck_parallel.py.
+
+QUIET = 0.25
+MAX_DRAIN = 3.0
+
+
+
+class ValidationWorker:
+    def __init__(self, validation: bool = True):
+        self.p = None
+        self.ran: set = set()   # kernels replayed in the current process
+        # False: start the worker without the validation layer (the canary test of
+        # airlean.canary, AIRLEAN_CANARY_BREAK=validation)
+        self.validation = validation
+
+    def _start(self):
+        import subprocess
+        import sys
+        from .gpu.runner import REPO, VALIDATION_ENV, worker_env
+        env = worker_env()
+        for k in VALIDATION_ENV:
+            env.pop(k, None)
+        if self.validation:
+            env.update(VALIDATION_ENV)
+        self.ran = set()
+        self.p = subprocess.Popen([sys.executable, "-m", "airlean.gpucheck", "--val-worker"],
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  stderr=subprocess.DEVNULL, env=env, cwd=str(REPO), text=True,
+                                  bufsize=1)
+
+    def close(self):
+        if self.p is not None:
+            try:
+                self.p.kill()
+                self.p.wait(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            self.p = None
+
+    def run(self, d: Dispatch, code=None, inputs=None, timeout_s: float = 120):
+        import json
+        import select
+        import tempfile
+        import time
+        from .gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
+        try:
+            kind, payload = resolve_code(d, code)
+        except Exception as e:  # noqa: BLE001
+            return GpuResult(status="error", error=f"code: {e}")
+        inputs = {(int(k) if isinstance(k, int) or str(k).isdigit() else str(k)): memoryview(v)
+                  for k, v in (inputs or {}).items()}
+        GPU_TMP.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=GPU_TMP) as td:
+            req, resp = Path(td) / "req.json", Path(td) / "resp.json"
+            # outputs: unused by every caller, and as large as the bindings
+            with open(req, "w") as fh:
+                json.dump(_request(d, kind, payload, inputs, timeout_s, True, False), fh)
+
+            def fresh():
+                # in a fresh process, so that the captured stderr and status match run_on_gpu
+                return run_on_gpu(d, code=code, inputs=inputs, timeout_s=timeout_s,
+                                  validation=True, isolate=True, outputs=False)
+            for _attempt in (0, 1):
+                if self.p is None or self.p.poll() is not None:
+                    self._start()
+                try:
+                    self.p.stdin.write(json.dumps([str(req), str(resp)]) + "\n")
+                    self.p.stdin.flush()
+                    break
+                except (BrokenPipeError, OSError):
+                    self.close()
+            else:
+                return fresh()          # no worker took the job
+            earlier = set(self.ran)
+            self.ran.add(d.kernel)
+            ok = False
+            deadline = time.time() + timeout_s + 15 + MAX_DRAIN
+            while time.time() < deadline:
+                r_, _, _ = select.select([self.p.stdout], [], [], max(0.0, deadline - time.time()))
+                if not r_:
+                    continue
+                line = self.p.stdout.readline()
+                ok = line.strip() == "done"
+                break
+            if not ok or not resp.exists():
+                timed_out = time.time() >= deadline
+                self.close()            # crashed, hung, or killed itself after a timeout
+                if not resp.exists():
+                    if timed_out:
+                        return GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s")
+                    return fresh()      # crashed (e.g. a debug layer assertion): once more
+            raw = json.loads(resp.read_text())
+            text = raw.pop("_stderr", "")
+            r = GpuResult.from_dict(raw)
+            if r.status == "timeout":
+                self.close()            # the GPU work may still be running
+            _add_stderr(r, text)
+            if r.status == "validation" and earlier and any(
+                    about(v, d) and (v["function"] is None or d.kernel in earlier)
+                    for v in _parse_validation(r.validation_messages)):
+                # possibly a late report of an earlier replay in this process
+                f = fresh()
+                if f.status == "validation":
+                    return f
+                r.late = True
+            return r
+
+
+def _val_worker_main() -> int:
+    import json
+    import os
+    import sys
+    import threading
+    import time
+    from .gpu.runner import _execute_request, _metal
+    # capture our own fd 2 (where the validation layer writes)
+    rfd, wfd = os.pipe()
+    os.dup2(wfd, 2)
+    cap = {"buf": [], "t": time.time()}
+    lock = threading.Lock()
+
+    def reader():
+        while True:
+            b = os.read(rfd, 65536)
+            if not b:
+                return
+            with lock:
+                cap["buf"].append(b)
+                cap["t"] = time.time()
+    threading.Thread(target=reader, daemon=True).start()
+    out = sys.stdout
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        req_path, resp_path = json.loads(line)
+        r = _execute_request(json.loads(Path(req_path).read_text()))
+        if r.status == "timeout":
+            Path(resp_path).write_text(json.dumps(r.to_dict()))
+            os._exit(3)
+        try:                       # let the layer flush: one more (empty) command buffer
+            st = _metal()
+            cb = st["queue"].commandBuffer()
+            cb.commit()
+            cb.waitUntilCompleted()
+        except Exception:  # noqa: BLE001
+            pass
+        t_end = time.time()
+        while True:
+            time.sleep(0.02)
+            with lock:
+                quiet = time.time() - max(cap["t"], t_end)
+            if quiet >= QUIET or time.time() - t_end > MAX_DRAIN:
+                break
+        with lock:
+            text = b"".join(cap["buf"]).decode(errors="replace")
+            cap["buf"] = []
+        dd = r.to_dict()
+        dd["_stderr"] = text
+        Path(resp_path).write_text(json.dumps(dd))
+        out.write("done\n")
+        out.flush()
+    return 0
+
+
+if __name__ == "__main__":
+    import sys as _sys
+    if len(_sys.argv) > 1 and _sys.argv[1] == "--val-worker":
+        _sys.exit(_val_worker_main())

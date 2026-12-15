@@ -1,0 +1,111 @@
+name: AIRLean check
+description: >-
+  Record a program's Metal compute launches and check them for GPU kernel bugs
+  (`airlean check`). macOS only. See docs/usage.md#github-action for what a hosted runner can run.
+branding:
+  icon: cpu
+  color: gray-dark
+
+inputs:
+  command:
+    description: >-
+      The program to check, with its interpreter, e.g. `.venv/bin/python tests/gpu_smoke.py`
+      (split like a shell command line).
+    required: true
+  args:
+    description: Further options of `airlean check`, e.g. `--quick --fail-on confirmed`.
+    required: false
+    default: ""
+  airlean:
+    description: >-
+      What to install, as a pip requirement: the macOS arm64 wheel, which carries the Lean
+      executables. Default, the AIRLean of this action's commit, whose Lean executables are built
+      here (elan; lean/.lake is cached).
+    required: false
+    default: ""
+
+outputs:
+  exit-code:
+    description: The exit status of `airlean check` (docs/exit-codes.md).
+    value: ${{ steps.check.outputs.exit-code }}
+  sarif:
+    description: Path of the SARIF 2.1.0 file.
+    value: ${{ steps.check.outputs.sarif }}
+  json:
+    description: Path of the findings document (docs/schema/findings-v1.json).
+    value: ${{ steps.check.outputs.json }}
+
+runs:
+  using: composite
+  steps:
+    - name: Refuse other systems
+      if: runner.os != 'macOS'
+      shell: bash
+      run: echo "::error title=AIRLean::AIRLean needs macOS with Metal (runs-on a macOS runner)"; exit 2
+    - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      with:
+        enable-cache: false
+    - name: Install AIRLean
+      id: install
+      shell: bash
+      env:
+        SPEC: ${{ inputs.airlean }}
+      run: |
+        # the action's own commit is installed editable, so that it runs from this source tree and
+        # its lean/ (the Lean executables are built below); a given wheel carries them
+        if [ -n "$SPEC" ]; then
+          uv tool install --python 3.12 "$SPEC"
+        else
+          uv tool install --python 3.12 --editable "$GITHUB_ACTION_PATH"
+          cd "$GITHUB_ACTION_PATH/lean"
+          key="$(find . -path ./.lake -prune -o -type f \( -name '*.lean' -o -name 'lake*' -o -name lean-toolchain \) -print |
+                 LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-32)"
+          echo "lake-key=airlean-lake-$RUNNER_OS-$RUNNER_ARCH-$key" >> "$GITHUB_OUTPUT"
+          echo "targets=$("$(uv tool dir)/airlean/bin/python" -c 'from airlean import leanexe; print(*leanexe.EXES)')" >> "$GITHUB_OUTPUT"
+        fi
+        uv tool dir --bin >> "$GITHUB_PATH"
+        xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+    - name: Cache the Lean build
+      if: inputs.airlean == ''
+      uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25  # v5
+      with:
+        path: ${{ github.action_path }}/lean/.lake
+        key: ${{ steps.install.outputs.lake-key }}
+    - name: Lean executables
+      # elan with lean/lean-toolchain, then `lake build` of every executable AIRLean runs
+      # (airlean.leanexe.EXES); a cold build takes long, a cached one nothing
+      if: inputs.airlean == ''
+      uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+      with:
+        lake-package-directory: ${{ github.action_path }}/lean
+        auto-config: false
+        build: true
+        build-args: ${{ steps.install.outputs.targets }}
+        test: false
+        lint: false
+        use-mathlib-cache: false
+        use-github-cache: false
+    - name: Check
+      id: check
+      shell: bash
+      env:
+        AIRLEAN_OUT: ${{ runner.temp }}/airlean
+        COMMAND: ${{ inputs.command }}
+        ARGS: ${{ inputs.args }}
+      run: |
+        # capability probe: when doctor fails (no Apple GPU, e.g. a hosted runner's paravirtual
+        # device), stage A does not run and the summary says so; the coverage block says the same
+        degraded=()
+        if ! airlean doctor > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1; then
+          degraded=(--no-gpu)
+          { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` failed)"; echo '```'
+            cat "$RUNNER_TEMP/airlean-doctor.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        fi
+        eval "cmd=($COMMAND)"
+        eval "extra=($ARGS)"
+        out="$AIRLEAN_OUT/results"
+        code=0
+        airlean check --format github --format "sarif:$out/airlean.sarif" --json "$out/airlean.json" \
+          ${degraded[@]+"${degraded[@]}"} ${extra[@]+"${extra[@]}"} -- "${cmd[@]}" || code=$?
+        { echo "exit-code=$code"; echo "sarif=$out/airlean.sarif"; echo "json=$out/airlean.json"; } >> "$GITHUB_OUTPUT"
+        exit "$code"

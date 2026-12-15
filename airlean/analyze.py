@@ -1,0 +1,1015 @@
+"""Analyse recorded dispatches with both stages and merge the findings.
+
+Stage A (airlean.gpucheck): replay on the real GPU under Metal shader validation, chaining
+outputs of earlier dispatches of the same command buffer into later ones; optional repeated runs
+to expose nondeterminism.
+Stage B (airlean.pipeline.analyze_dispatch on the Lean finder, airlean.leanstageb): the AIR run
+with the taint monitor, fed with the inputs stage A reconstructed (so findings are not
+downgraded by generated-data taint).
+Launch checks (airlean.pipeline.check_launch) run as part of stage B.
+
+run_pipeline is what every entry point calls: these stages, then the inter-dispatch checks
+(airlean.hazard), the Apple cap and the preview gate (findings.gate_preview), optional stage D, the
+tier guards, owner labels and the recording's gaps, and the known-bug labels
+(findings.label_known). The caps come before the merges that keep the strongest copy of a
+finding, so that a capped copy never stands in for an uncapped one.
+"""
+from __future__ import annotations
+
+import contextlib
+import functools
+import json
+import os
+import re
+import tempfile
+import time
+from collections import Counter
+from fnmatch import fnmatchcase
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Callable, Optional
+
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order, load_jsonl
+from . import covcheck, leanstageb
+from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
+from .errors import Interrupted, RunStatus, ToolError, check_names
+from .findings import cap_strong, gate_preview, guard_tiers, label_known, merge_findings, merge_new
+from .pipeline import (APPLE_CODE, apple_origin, cap_apple, code_id, label_owners, launch_signature,
+                       of_finding, summarize)
+from .recording import (gaps as recording_gaps, meta_images, recorder_counts, recorder_notes,
+                        write_failures)
+from .sandbox import untrusted
+from .verify import lean_replay, replayed
+
+
+@dataclass
+class Coverage:
+    """What the interpreter covered, per recorded launch. N (`full`) counts only
+    launches whose every threadgroup ran with exact inputs; the other launches are counted by
+    the first reason that applies. Lean computes these counts (`coverage`, airlean.covcheck)."""
+    launches: int = 0          # M: launches recorded
+    full: int = 0              # N: every threadgroup analysed, exact inputs
+    sampled: list = field(default_factory=list)       # (kernel, pid, seq, run, total): part of the grid
+    time_limited: list = field(default_factory=list)  # the same, cut by the time limit
+    generated: int = 0         # every threadgroup analysed, but on generated (inexact) inputs
+    represented: int = 0       # same launch signature as an analysed launch; contents not checked
+    from_cache: int = 0        # launches whose results the result cache served (airlean.cache)
+    apple_replayed: int = 0    # Apple code the interpreter did not analyse, replayed by stage A
+                               # with exact inputs (validation and sentinel guards)
+    not_analysed: Counter = field(default_factory=Counter)  # reason category -> launches
+    apple_not_replayed: Counter = field(default_factory=Counter)  # why stage A did not replay
+                               # the launches of not_analysed["Apple code"] -> launches
+    replay_failed: Counter = field(default_factory=Counter)  # stage A replays that failed or
+                               # timed out, by reason -> launches
+    inter_dispatch: str = ""   # set by the command line (hazard checker)
+    gpu_validation: str = ""   # set by the command line (stage A and its canaries)
+    recording: list = field(default_factory=list)  # parts of the recording found missing, naming
+                               # the dispatches affected (recording.gaps, hazard.trace_notes)
+    recorder: list = field(default_factory=list)   # what the recorder left out on purpose
+                               # (recording.recorder_notes); not a reason for exit 3
+    recorder_counts: dict = field(default_factory=dict)  # recording.recorder_counts
+
+    def fraction(self) -> float:
+        return self.full / self.launches if self.launches else 0.0
+
+    def none_analysed(self) -> bool:
+        """No launch was analysed in any way, not even on part of its threadgroups or as a
+        launch like an analysed one (Lean proves that this count test means so:
+        AIRLean.Coverage.nothing_iff)."""
+        return sum(self.not_analysed.values()) + self.apple_replayed == self.launches
+
+    def to_dict(self) -> dict:
+        part = ("kernel", "pid", "seq", "threadgroups_run", "threadgroups")
+        return {"launches": self.launches, "full": self.full,
+                "sampled": [dict(zip(part, x)) for x in self.sampled],
+                "time_limited": [dict(zip(part, x)) for x in self.time_limited],
+                "generated_inputs": self.generated, "represented": self.represented,
+                "from_cache": self.from_cache, "apple_replayed": self.apple_replayed,
+                "not_analysed": dict(sorted(self.not_analysed.items())),
+                "apple_not_replayed": dict(sorted(self.apple_not_replayed.items())),
+                "replay_failed": dict(sorted(self.replay_failed.items())),
+                "inter_dispatch": self.inter_dispatch, "gpu_validation": self.gpu_validation,
+                "recording": self.recording, "recorder": self.recorder,
+                "recorder_counts": self.recorder_counts}
+
+
+@dataclass
+class Analysis:
+    findings: list = field(default_factory=list)     # deduplicated, most severe first
+    stats: Counter = field(default_factory=Counter)
+    not_analysed: list = field(default_factory=list)  # (kernel, reason)
+    dismissed: list = field(default_factory=list)     # SUSPECTs dropped by triage_suspects
+    status: RunStatus = field(default_factory=RunStatus)  # for the exit code (airlean.errors)
+    coverage: Coverage = field(default_factory=Coverage)
+    certificates: list = field(default_factory=list)  # (finding, witness certificate), --witness
+    air: dict = field(default_factory=dict)          # (kernel, code_id) -> .ll path stage B ran
+    kernels: list = field(default_factory=list)      # (kernel, cache.code_hash) of the selected launches
+    skipped: Counter = field(default_factory=Counter)  # the same -> launches --changed-since left out
+
+    def by_tier(self, tier: str) -> list:
+        return [f for f in self.findings if f.tier == tier]
+
+    def bugs(self) -> list:
+        return [f for f in self.findings if f.tier in (CONFIRMED, DEFINITE)]
+
+
+def _sem_one(args):
+    d, tl, symb_budget, tgs = (tuple(args) + (None, None))[:4]
+    from .pipeline import analyze_dispatch, owner
+    from .runopts import SemOptions
+    t0 = time.time()
+    # Options.threadgroups; by default every threadgroup of the user's own kernels,
+    # in priority order under the time limit (Machine.tg_list)
+    tgs = tgs or ("all" if owner(d).startswith("your kernel") else "auto")
+    run = functools.partial(analyze_dispatch, d, None, tg_sample=tgs, options=SemOptions(time_limit=tl))
+    r = run()
+    r.elapsed = time.time() - t0
+    r.symb_findings = []
+    run, total = r.tgs
+    if symb_budget and not r.unsupported and not r.error and run < total:
+        # stage C (airlean.symb): all threads of the launch, symbolically, when the interpreter
+        # did not run every threadgroup (sampled, or cut by the time limit)
+        try:
+            from .symb import symbolic_stage
+            r.symb_findings = symbolic_stage([d], None, budget_s=symb_budget)
+        except Exception as e:  # noqa: BLE001 - optional stage must not stop the batch
+            r.symb_error = f"{type(e).__name__}: {e}"
+    r.dispatch = without_snapshots(r.dispatch)     # do not ship snapshots back to the parent
+    return r
+
+
+def without_snapshots(d: Dispatch) -> Dispatch:
+    """A copy of `d` whose bindings hold no snapshot bytes (`d` is not changed)."""
+    return replace(d, buffers=[replace(b, data=None, data_before=None) for b in d.buffers],
+                   resources=[replace(b, data=None, data_before=None) for b in d.resources or ()])
+
+
+from .covcheck import INTERRUPTED  # noqa: E402 - not-analysed category of the launches an interrupt left out
+interpreting = False            # the interpreter stage runs: an interrupt reports what it found
+
+
+def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=None,
+                  threadgroups=None, served=None):
+    """served(d): the stored report of launch d (the result cache), None to analyse it. An
+    interrupt (Interrupted) ends the stage: the launches not analysed yet get reports that say
+    so, and `status` says the run was interrupted."""
+    global interpreting
+    out = []
+    first = {}
+    try:
+        interpreting = True
+        return _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups,
+                        served, first, out)
+    except Interrupted as e:
+        done = {launch_signature(r.dispatch) for r in out}
+        lost = [d for s, d in first.items() if s not in done]
+        if status is not None:
+            status.interrupted = True
+            status.untrusted.append(f"interrupted ({e}) in the interpreter: {len(first) - len(lost)} "
+                                    f"of {len(first)} launch signatures analysed; the findings "
+                                    f"are those of the launches analysed")
+        return out + [_crashed(d, f"interrupted ({e}) before the interpreter ran it", INTERRUPTED)
+                      for d in lost]
+    finally:
+        interpreting = False
+
+
+def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
+             first, out):
+    for d in ds:
+        # one launch per signature; prefer one whose inputs are all known (exact)
+        sig = launch_signature(d)
+        if sig not in first or (not _inputs_exact(first[sig]) and _inputs_exact(d)):
+            first[sig] = d
+    todo = []
+    for d in first.values():
+        r = served(d) if served else None
+        (todo if r is None else out).append(d if r is None else r)
+    n = len(first)
+    if workers <= 1:
+        for d in todo:
+            out.append(_sem_one((d, time_limit, symb_budget, threadgroups)))
+            if progress:
+                progress(len(out) - 1, n, out[-1])
+        return out
+    # a dead worker (killed, out of memory, a crash in native code) breaks the whole pool and
+    # every launch still queued in it: retry those once in a new pool
+    for _attempt in range(2):
+        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), workers, out, n, progress)
+        if not todo:
+            return out
+    for d in todo:
+        out.append(_crashed(d, "the worker pool died twice"))
+    if status is not None:
+        status.tool_failures.append(f"the interpreter worker pool died twice; {len(todo)} of {n} "
+                                    f"launch signatures not analysed")
+    return out
+
+
+# stage A results cached; not "duplicate": a launch validated in its place need not be in the
+# next run that records this one
+STORED_STATUS = ("ok", "validation", "not-replayable")
+
+
+def _stored(r) -> dict:
+    """What the result cache keeps of an interpreter report (_served reads it back)."""
+    return {"ll": r.ll, "how": r.how, "unsupported": r.unsupported, "steps": r.steps,
+            "tgs": list(r.tgs), "time_limited": r.time_limited,
+            "findings": [f.to_dict() for f in r.findings],
+            "symb_findings": [f.to_dict() for f in getattr(r, "symb_findings", None) or ()]}
+
+
+def _served(e: Optional[dict], d: Dispatch):
+    """The interpreter report of launch `d` from a result cache entry (_stored); None without."""
+    if not e:
+        return None
+    from .cache import finding
+    from .pipeline import DispatchReport
+    r = DispatchReport(dispatch=without_snapshots(d), ll=e["ll"], how=e["how"],
+                       findings=[finding(x, d) for x in e["findings"]], unsupported=e["unsupported"],
+                       steps=e["steps"], tgs=tuple(e["tgs"]), time_limited=e["time_limited"])
+    r.symb_findings = [finding(x, d) for x in e["symb_findings"]]
+    r.elapsed, r.cached = 0.0, True
+    return r
+
+
+def _crashed(d, why: str, how: str = "worker crashed"):
+    """The report of a launch a worker crash (or an interrupt) left unanalysed (not dropped
+    silently)."""
+    from .pipeline import DispatchReport
+    r = DispatchReport(dispatch=d, ll=None, how=how)
+    r.error = (f"interpreter worker crashed: {why}" if how == "worker crashed" else why)[:300]
+    return r
+
+
+def _sem_pool(todo, args, workers, out, n, progress) -> list:
+    """Run `todo` in a pool of `workers` processes (_sem_one with `args` after the launch),
+    appending reports to `out`; return the launches lost because the pool broke."""
+    import concurrent.futures as cf
+    import multiprocessing as mp
+    from concurrent.futures.process import BrokenProcessPool
+    broken = []
+    wait = True
+    ex = cf.ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
+    try:
+        futs = {ex.submit(_sem_one, (d, *args)): d for d in todo}
+        for f in cf.as_completed(futs):
+            try:
+                r = f.result()
+            except BrokenProcessPool:
+                broken.append(futs[f])
+                continue
+            except ToolError:
+                raise
+            except Exception as e:  # noqa: BLE001 - one launch must not stop the batch
+                r = _crashed(futs[f], f"{type(e).__name__}: {e}")
+            out.append(r)
+            if progress:
+                progress(len(out) - 1, n, r)
+    except Interrupted:
+        wait = False        # the interrupt stopped the workers
+        raise
+    finally:
+        ex.shutdown(wait=wait, cancel_futures=True)
+    return broken
+
+
+def recording_events(rec) -> Optional[dict]:
+    """The events trace of recording `rec` for chained GPU replay (blits and command-buffer
+    order between dispatches); None without a recording, and then nothing is chained."""
+    if not rec:
+        return None
+    from .hazard import events_path, load_traces
+    return load_traces(events_path(rec))
+
+
+def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats: int = 3,
+                       sem_time_limit: Optional[float] = 60, progress=None,
+                       workers: int = 8, symb: bool = False, symb_budget: float = 30,
+                       triage: bool = False, gpu_workers: Optional[int] = None,
+                       rec=None, only: Optional[set] = None,
+                       threadgroups: Optional[str] = None, witness: bool = False,
+                       cache_ctx: Optional[str] = None, unchanged: frozenset = frozenset()) -> Analysis:
+    """rec: the recording path; its events file lets stage A chain outputs into the next
+    dispatch's inputs (without it nothing is chained). symb: also run the symbolic all-threads stage (airlean.symb) on launches the interpreter
+    did not run whole (sampled, or cut by the time limit). triage: auto-triage SUSPECT findings
+    (see triage_suspects). only: Dispatch.key() of the launches to analyse (None: all); stage A
+    still replays the dispatches that chain into them (chain_sources), and the others count as
+    "not analysed: filtered" (those in `unchanged`: "code unchanged since the baseline").
+    threadgroups: Options.threadgroups. witness: write a witness
+    certificate (airlean.verify) for each DEFINITE finding into out.certificates. cache_ctx:
+    use the result cache (airlean.cache) with this context (cache.context); None: do not."""
+    if symb and sem:
+        _require_symbcheck()
+    out = Analysis()
+    found = []
+    gres = {}
+    from .hazard.bindings import untaint
+    if n := untaint(ds, rec):
+        out.stats["gpu-copies-untainted"] = n
+    sel = ds if only is None else [d for d in ds if d.key() in only]
+    apple = {d.key(): why for d in sel if (why := apple_origin(d))}
+    from . import cache
+    from .pipeline import tag_code
+    keys = {d.key(): cache.launch_key(d, cache_ctx) for d in sel} if cache_ctx else {}
+    stored = {k: cache.get(key) for k, key in keys.items() if key}
+    served_a = set()
+    replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
+    if gpu:
+        for d in sel:
+            if e := stored.get(d.key(), {}).get("a"):
+                served_a.add(d.key())
+                out.stats["gpu:" + e["status"]] += 1
+                replays.append([*d.key(), e["status"], True, e.get("why", "")])
+                found += tag_code([cache.finding(x, d) for x in e["findings"]], d)
+        todo = only if not served_a else {d.key() for d in sel} - served_a
+        from .gpucheck import check_dispatches, with_reconstructed_inputs
+        pos = {id(d): i for i, d in enumerate(ds)}
+        unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
+        reconstructed = 0
+
+        def keep(chk):
+            # only the launch _sem_parallel will run per signature keeps its reconstructed
+            # inputs: the first with exact inputs, else the first (lowest rank)
+            nonlocal reconstructed
+            d = chk.dispatch
+            if todo is not None and d.key() not in todo:
+                return None if unique else (id(d), 0)
+            reconstructed += bool(chk.inputs_exact and chk.inputs)
+            if not unique:      # gres below cannot tell such launches apart: all keep them
+                return id(d), 0
+            return launch_signature(d), (not _inputs_exact(with_reconstructed_inputs(d, chk)), pos[id(d)])
+        res = [] if todo == set() else check_dispatches(
+            ds if todo is None else chain_sources(ds, todo), repeats=repeats, plain_isolate=False,
+            workers=gpu_workers, events=recording_events(rec), only=todo, keep=keep)
+        if todo is not None:    # the others ran only to chain their outputs
+            res = [r for r in res if r.dispatch.key() in todo]
+        for r in res:
+            out.stats["gpu:" + r.status] += 1
+            found += tag_code(r.findings, r.dispatch)
+            replays.append([*r.dispatch.key(), r.status, bool(r.inputs_exact), str(r.error or "")])
+            if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
+                cache.put(keys.get(r.dispatch.key()), "a", {"status": r.status, "findings": [
+                    f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""})
+        gres = {r.dispatch.key(): r for r in res}
+        sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres else d for d in sel]
+        out.stats["inputs-reconstructed"] = reconstructed
+    reps = []
+    if sem:
+        exact = {d.key(): _inputs_exact(d) for d in sel}
+        # workers finish in any order; recording order keeps stats and findings deterministic
+        reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
+                                    symb_budget if symb else None, out.status, threadgroups,
+                                    lambda d: _served(stored.get(d.key(), {}).get("b"), d)),
+                      key=lambda r: r.dispatch.key())
+        for r in reps:
+            tag_code(r.findings, r.dispatch)
+            tag_code(getattr(r, "symb_findings", None) or [], r.dispatch)
+            if r.ll:
+                out.air[(r.dispatch.kernel, code_id(r.dispatch))] = r.ll
+                anchor([*r.findings, *(getattr(r, "symb_findings", None) or ())], lambda f, p=r.ll: p)
+            if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)):
+                cache.put(keys.get(r.dispatch.key()), "b", _stored(r))
+            # per launch, before findings merge: a capped copy must not stand in for the finding
+            # of another launch of the same code (stage A gives no DEFINITE to cap)
+            cap_apple([*r.findings, *(getattr(r, "symb_findings", None) or ())], apple)
+        s = summarize(reps)
+        for k, v in s["counts"].items():
+            out.stats["sem:" + k] += v
+        found += s["findings"]
+        for r in reps:
+            r.inputs_exact = exact.get(r.dispatch.key(), False)
+            if r.unsupported or r.error:
+                out.not_analysed.append((r.dispatch.kernel, r.unsupported or r.error))
+            for f in getattr(r, "symb_findings", None) or []:
+                found.append(f)
+                out.stats["symb:" + f.tier] += 1
+        failed = [r.symb_error for r in reps if getattr(r, "symb_error", None)]
+        if failed:
+            # symbolic_stage skips kernels it cannot check by itself: an error here means the
+            # stage could not run at all
+            out.status.tool_failures.append(f"the symbolic stage failed on {len(failed)} launch "
+                                            f"signatures ({failed[0]})")
+    out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
+    if cache_ctx:
+        by_sig = {launch_signature(r.dispatch): r for r in reps if getattr(r, "cached", False)}
+        out.coverage.from_cache = sum(1 for d in sel if (not gpu or d.key() in served_a)
+                                      and (not sem or launch_signature(d) in by_sig))
+    out.findings += merge_findings(found, key=lambda f: (f.key(), _stage(f)))
+    # after an interrupt: the findings so far, without the passes that take time
+    whole = not out.status.interrupted
+    if witness and sem and whole:
+        out.certificates = certificates(out.findings, sel, ds, reps, rec)
+    if triage and sem and whole:
+        triage_suspects(out, sel, reps, gres, gpu=gpu)
+    if gpu and sem and whole:
+        confirm_by_fill(out, sel, {r.dispatch.key(): r for r in reps})
+    if fs := [f for f in out.findings if replayed(f)] if sem else []:
+        with launches_file(rec, ds, {f.witness for f in fs}) as path:
+            lean_replay(fs, certificates(fs, sel, ds, reps, path, keep=replayed), out.stats,
+                        out.status.tool_failures)
+    cap_apple(out.findings, apple)      # again: triage and the fill may promote
+    out.findings = guard_tiers(out.findings, out.stats)
+    return out
+
+
+@contextlib.contextmanager
+def launches_file(rec, ds: list, keys: set):
+    """The recording `rec`, or, for launches given in memory (no recording), a temporary one
+    that holds the launches `keys` of ds: what Lean's witness replay reads."""
+    if rec:
+        yield rec
+        return
+    with tempfile.TemporaryDirectory(prefix="airlean-launches-") as tmp:
+        path = Path(tmp) / "launches.jsonl"
+        with open(path, "w") as fh:
+            fh.writelines(d.to_json() + "\n" for d in ds if d.key() in keys)
+        yield path
+
+
+def certificates(findings, sel: list, ds: list, reps: list, rec, keep=None) -> list:
+    """(finding, certificate) for each finding `keep` accepts (default verify.certifiable), from
+    the launch as the interpreter got it (`sel`), as recorded (`ds`) and its AIR (the reports
+    `reps`)."""
+    from .verify import certifiable, certificate, dispatch_lines
+    got = {d.key(): d for d in sel}
+    recorded = {d.key(): d for d in ds}
+    ll = {r.dispatch.key(): r.ll for r in reps}
+    fs = [f for f in findings if (keep or certifiable)(f) and f.witness in got]
+    lines = dispatch_lines(rec, {f.witness for f in fs}) if rec and fs else {}
+    return [(f, certificate(f, got[f.witness], recorded.get(f.witness), ll.get(f.witness), rec,
+                            lines.get(f.witness))) for f in fs]
+
+
+def chain_sources(ds: list, only: set) -> list:
+    """The launches `only` and the earlier dispatches of their command buffers: what stage A
+    replays so that chaining (which stays inside a command buffer) still carries outputs into
+    the selected launches."""
+    last: dict = {}
+    for d in ds:
+        if d.key() in only:
+            cb = (*d.key()[:2], d.command_buffer)
+            last[cb] = max(last.get(cb, -1), d.seq)
+    return [d for d in ds if d.seq <= last.get((*d.key()[:2], d.command_buffer), -1)]
+
+
+def _silent(_line: str) -> None:
+    pass
+
+
+@dataclass
+class Options:
+    """What run_pipeline runs; the command-line options of the same names (docs/usage.md)."""
+    gpu: bool = True                  # stage A (also off when AIRLEAN_NO_GPU is set)
+    sem: bool = True                  # stage B
+    hazard: bool = True               # inter-dispatch checks
+    symb: bool = False                # stage C
+    triage: bool = False
+    diffexec: bool = False            # stage D
+    diffexec_max: int = 50
+    diffexec_time_limit: float = 60.0
+    precision: bool = False           # the shadow-precision mode (airlean.precision)
+    repeats: int = 3
+    workers: int = 8
+    gpu_workers: Optional[int] = None
+    sem_time_limit: Optional[float] = 60   # interpreter seconds per launch signature
+    threadgroups: Optional[str] = None  # "all" | "auto"; None: all for your own kernels (owner)
+    max_per_kernel: int = 0           # analyse at most N launch signatures per kernel (0: all)
+    canaries: bool = False            # per-run canaries (airlean.canary): check and analyze only
+    # launch filters (selected()): which launches are validated and reported
+    kernels: tuple = ()               # --kernel GLOB
+    skip_kernels: tuple = ()          # --skip-kernel GLOB
+    after_mark: Optional[str] = None  # --after-mark LABEL
+    before_mark: Optional[str] = None  # --before-mark LABEL
+    only: Optional[set] = None        # Dispatch.key() the caller chose (the targets)
+    preview: bool = False             # preview checkers keep their tier (findings.gate_preview)
+    witness: bool = False             # witness certificates of DEFINITE findings (airlean.verify)
+    allow_gpu: bool = False           # stage A also with --untrusted (airlean.sandbox)
+    cache: bool = False               # the result cache (airlean.cache); never with witness
+    unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
+    live: Optional[object] = None     # --live-validation: the second run (airlean.live.LiveRun)
+    progress: Optional[Callable] = None   # the interpreter's progress callback
+    log: Callable = _silent           # one line per stage (print, for the command line)
+
+
+def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis:
+    """Every analysis of the recorded dispatches `ds` of recording `rec` (None: dispatches
+    without a recording, so nothing is chained and the inter-dispatch checks do not run). The
+    one pipeline of every entry point; it prints nothing but opts.log lines."""
+    o = opts or Options()
+    no_gpu = ("--no-gpu" if not o.gpu else
+              "AIRLEAN_NO_GPU is set" if os.environ.get("AIRLEAN_NO_GPU") else
+              "--untrusted without --allow-gpu" if untrusted() and not o.allow_gpu else "")
+    gpu = not no_gpu
+    only = selected(ds, rec, o)
+    if only is not None:
+        o.log(f"filters: {len(only)} of {len(ds)} launches selected")
+    from .cache import code_hash
+    code = {d.key(): (d.kernel, code_hash(d)) for d in ds if only is None or d.key() in only}
+    skipped = Counter(c for c in code.values() if c[1] and c in o.unchanged)
+    unchanged = frozenset()
+    if skipped:
+        unchanged = frozenset(k for k, c in code.items() if c in skipped)
+        only = {k for k, c in code.items() if c not in skipped}
+        o.log(f"--changed-since: {sum(skipped.values())} launches of {len(skipped)} kernels whose code "
+              f"is unchanged are not analysed")
+    canaries = None
+    if o.canaries and gpu:
+        # they overlap the analysis; the racy pair needs the ordering checker's DEFINITE path
+        # (interpreter access sets)
+        from . import canary
+        canaries = canary.start(ordering=o.sem and o.hazard)
+    if o.sem:
+        leanstageb.ready()
+    t0 = time.time()
+    ctx = None
+    # a certificate needs the AIR file of this run
+    if o.cache and not o.witness:
+        from .cache import context
+        ctx = context({"gpu": gpu, "sem": o.sem, "repeats": o.repeats, "symb": o.symb,
+                       "sem_time_limit": o.sem_time_limit, "threadgroups": o.threadgroups})
+    res = analyze_dispatches(ds, gpu=gpu, sem=o.sem, repeats=o.repeats,
+                             sem_time_limit=o.sem_time_limit, progress=o.progress,
+                             workers=o.workers, symb=o.symb, triage=o.triage,
+                             gpu_workers=o.gpu_workers, rec=rec, only=only,
+                             threadgroups=o.threadgroups, witness=o.witness, cache_ctx=ctx,
+                             unchanged=unchanged)
+    n = len(ds) if only is None else len(only)
+    o.log(f"analysed {n} launches in {time.time() - t0:.1f} s"
+          + (f"; the result cache served {res.coverage.from_cache} of them" if ctx else ""))
+    res.coverage.inter_dispatch = _hazard(rec, o, gpu, res)
+    if only is not None:
+        # the inter-dispatch checks saw every dispatch; report what concerns the selected ones
+        cbs = {(*d.key()[:2], d.command_buffer) for d in ds if d.key() in only}
+        res.findings = [f for f in res.findings if _reported(f, only, cbs)]
+    # the caps, before stage D merges its findings in: on the hazard findings merged above, and
+    # on the preview checkers' findings of every stage (Apple code first)
+    cap_apple(res.findings, {d.key(): why for d in ds if (why := apple_origin(d))})
+    gate_preview(res.findings, o.preview)
+    whole = not res.status.interrupted     # else: report the findings so far, at once
+    if o.diffexec and gpu and whole:
+        # analyze_dispatches frees snapshot data as it goes: stage D reads the recording again
+        run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, only)
+    if o.precision and whole:
+        run_precision(ds, o, res, rec, only)
+    from .apicheck import promote_residency
+    promote_residency(res.findings, {d.key(): d for d in ds}, meta_images(rec) if rec else {},
+                      rec if rec and Path(rec).is_file() else None)
+    live_note = ""
+    if o.live is not None and whole:
+        from . import live
+        found, live_note = live.findings(o.live, ds)
+        res.findings += found
+    # again on what stage D and the later passes added (both are idempotent)
+    cap_apple(res.findings, {d.key(): why for d in ds if (why := apple_origin(d))})
+    gate_preview(res.findings, o.preview)
+    res.findings = guard_tiers(sorted(res.findings, key=finding_order), res.stats)
+    label_owners(res.findings, {d.key(): d for d in ds})
+    label_known(res.findings)
+    # findings of the other stages on code stage B ran (inter-dispatch, stage D, stage A)
+    anchor(res.findings, lambda f: res.air.get((f.kernel, (f.details or {}).get("code"))))
+    kept = {id(f) for f in res.findings if f.tier in (CONFIRMED, DEFINITE)}
+    res.certificates = [(f, c) for f, c in res.certificates if id(f) in kept]
+    c = res.coverage
+    res.kernels = sorted({x for k, x in code.items() if only is None or k in only}, key=str)
+    res.skipped = skipped
+    if canaries is not None and not whole:
+        c.gpu_validation = f"ran; self-check not finished ({INTERRUPTED})"
+    elif canaries is not None:
+        from . import canary
+        missed = canary.failures(canaries)
+        res.status.tool_failures += missed
+        c.gpu_validation = ("ran; self-check FAILED (a planted bug was not reported)" if missed
+                            else "ran; self-check passed")
+    elif not gpu:
+        c.gpu_validation = f"not run ({no_gpu})"
+    if live_note:
+        c.gpu_validation = "; ".join(x for x in (c.gpu_validation, live_note) if x)
+    # --no-sem leaves every launch "not analysed" on purpose: stage A is then the analysis, and
+    # nothing was analysed when no replay of it completed (--no-gpu as well: on purpose)
+    replayed = res.stats["gpu:ok"] + res.stats["gpu:validation"]
+    if c.launches and (c.none_analysed() if o.sem else gpu and not replayed):
+        hint = (_filter_hint(ds, o) if c.not_analysed.get(FILTERED) == c.launches else
+                "; no kernel code changed since the baseline (--changed-since)"
+                if c.not_analysed.get(UNCHANGED) == c.launches else
+                "; the interpreter is off (--no-sem) and no GPU replay completed" if not o.sem else
+                "; most are Apple code, analysed only with --apple-air"
+                + (f" (the GPU replay checked {c.apple_replayed})" if c.apple_replayed else "")
+                if (c.not_analysed.get(APPLE_CODE, 0) + c.apple_replayed) * 2 > c.launches else "")
+        res.status.untrusted.append(f"none of the {c.launches} recorded launches was analysed{hint}")
+    if rec:         # lost lines, crashed processes, unrecorded children, late load
+        imgs = meta_images(rec)
+        gaps = recording_gaps(rec, ds, imgs)
+        res.status.untrusted += gaps
+        c.recording += gaps
+        c.recorder_counts = recorder_counts(ds, imgs)
+        c.recorder += recorder_notes(imgs, c.recorder_counts)
+    return res
+
+
+def _filter_hint(ds: list, o: Options) -> str:
+    """Why the filters chose no launch: a --kernel glob that matches no recorded kernel is named
+    with up to 5 recorded kernels that contain its longest literal part (all of them if none do)."""
+    names = sorted({d.kernel for d in ds})
+    globs = [g for g in o.kernels if not any(fnmatchcase(n, g) for n in names)]
+    if not globs:
+        return "; the filters chose none"
+    g = globs[0]
+    text = max(re.split(r"[*?\[\]]", g), key=len)
+    near = [n for n in names if text and text in n]
+    listed = ", ".join((near or names)[:5]) + (", ..." if len(near or names) > 5 else "")
+    return (f"; no recorded kernel matches --kernel {g!r} ("
+            + (f"recorded kernels with {text!r}: " if near else "recorded kernels: ") + listed + ")")
+
+
+def selected(ds: list, rec, o: Options) -> Optional[set]:
+    """Dispatch.key() of the launches the filters of `o` choose; None without filters. Marks
+    (recorder.marks) choose launches of the process image that set them: --after-mark from
+    the first launch after the mark on, --before-mark those before it."""
+    if not (o.kernels or o.skip_kernels or o.after_mark or o.before_mark or o.only is not None
+            or o.max_per_kernel):
+        return None
+    keep = [d for d in ds if (o.only is None or d.key() in o.only)
+            and (not o.kernels or any(fnmatchcase(d.kernel, g) for g in o.kernels))
+            and not any(fnmatchcase(d.kernel, g) for g in o.skip_kernels)]
+    if o.after_mark or o.before_mark:
+        from .record.recorder import marks
+        mk = marks(rec) if rec else {}
+        check_names("mark", [m for m in (o.after_mark, o.before_mark) if m], mk)
+        for label, after in ((o.after_mark, True), (o.before_mark, False)):
+            if label:
+                m = mk[label]
+                keep = [d for d in keep if d.key()[:2] == m[:2] and (d.seq >= m[2]) == after]
+    if o.max_per_kernel:
+        keep = per_kernel(keep, o.max_per_kernel)
+    return {d.key() for d in keep}
+
+
+def per_kernel(ds: list, n: int) -> list:
+    """The launches of at most `n` launch signatures per kernel and code (--max-per-kernel):
+    the first, the last and evenly spaced ones between, in recording order. A launch that
+    shares a kept signature is kept too (the interpreter runs the signature once)."""
+    sig = {d.key(): launch_signature(d) for d in ds}
+    by_code: dict = {}
+    for d in ds:
+        by_code.setdefault((d.kernel, code_id(d)), {}).setdefault(sig[d.key()])
+    kept = set()
+    for sigs in by_code.values():
+        sigs = list(sigs)
+        if len(sigs) > n:
+            step = (len(sigs) - 1) / (n - 1) if n > 1 else 0
+            sigs = [sigs[round(i * step)] for i in range(n)]
+        kept.update(sigs)
+    return [d for d in ds if sig[d.key()] in kept]
+
+
+def _reported(f, only: set, cbs: set) -> bool:
+    """Whether a finding of a filtered run is reported: it names a selected launch (an
+    inter-dispatch finding: either of its two), its failed command buffer held one, or it names
+    no launch."""
+    det = f.details or {}
+    if of_finding(f, dict.fromkeys(only, True)):
+        return True
+    if det.get("cb") is not None:
+        return any(k in cbs for k in ((det.get("pid"), det.get("epoch", 0), det["cb"]), (0, 0, det["cb"])))
+    return f.witness is None and all(det.get(s) is None for s in ("seq", "seq_a", "seq_b"))
+
+
+def _hazard(rec, o: Options, gpu: bool, res: Analysis) -> str:
+    """Run the inter-dispatch checks (airlean.hazard) on the recording's ordering trace and
+    say what they covered."""
+    if not rec:
+        return ""
+    if not o.hazard:
+        return "not checked (--no-hazard)"
+    if res.status.interrupted:
+        return f"not checked ({INTERRUPTED})"
+    from .hazard import events_path, merge_into
+    if not events_path(rec).exists():
+        return "not checked (no events file)"
+    t1 = time.time()
+    n = len(res.not_analysed)
+    # the access-set runs are interpreter runs: the same time limit (--quick, --sem-time-limit);
+    # a cut run cannot clear a pair (hazard.access.decide: SUSPECT without an observed conflict)
+    hz = merge_into(res, rec, sem=o.sem, gpu=gpu, time_limit=o.sem_time_limit,
+                    workers=o.workers)
+    o.log(f"inter-dispatch checks: {len(hz)} finding(s) in {time.time() - t1:.1f} s")
+    if any(" events file" in w for w in write_failures(rec)):
+        # a lost events line can be a lost barrier: no ordering verdict above SUSPECT
+        for f, tier in zip(hz, cap_strong(hz, [True] * len(hz))):
+            if tier != f.tier:
+                res.stats["hazard:" + f.tier] -= 1
+                res.stats["hazard:" + tier] += 1
+                f.details["lost_events"] = True
+                f.message += f" [{tier.upper()}: the recorder lost events lines; {f.tier.upper()} otherwise]"
+                f.tier = tier
+        return "partly checked (the recorder lost events lines; findings capped at SUSPECT)"
+    if any(k == "<inter-dispatch>" for k, _ in res.not_analysed[n:]):
+        return "not checked (the checker failed, see the report)"
+    return "checked"
+
+
+def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None) -> None:
+    """Stage D (airlean.diffexec): compare the GPU with the interpreter on launches whose inputs
+    are exact (of `only`, when given); findings (kind gpu-interp-mismatch) are merged into `res`."""
+    from .diffexec import DiffOptions, diff_dispatches
+    t0 = time.time()
+    dopts, chain = DiffOptions(time_limit=o.diffexec_time_limit), True
+    if only is not None:
+        # chain here, so that stage D compares the selected launches only (and only they keep
+        # their reconstructed inputs)
+        from .gpucheck import check_dispatches, with_reconstructed_inputs
+        chks = check_dispatches(chain_sources(ds, only), validate=False, plain_isolate=dopts.isolate,
+                                dedupe=False, events=recording_events(rec),
+                                keep=lambda c: (id(c), 0) if c.dispatch.key() in only else None)
+        ds, chain = [with_reconstructed_inputs(c.dispatch, c) for c in chks if c.dispatch.key() in only], False
+    rs = diff_dispatches(ds, max_n=o.diffexec_max, per_kernel=1, opts=dopts, chain=chain, rec=rec)
+    n = sum(r.status == "compared" for r in rs)
+    new = [f for r in rs for f in r.findings]
+    res.stats["diffexec_compared"] = n
+    # one finding per key, the stronger tier wins: a finding stage D observed on the GPU (e.g. a
+    # misaligned load, CONFIRMED) replaces the interpreter's weaker copies, but a weaker stage-D
+    # copy never replaces a stronger one. The findings already in the list are not merged with
+    # each other: inter-dispatch findings of different launches can share a key.
+    # (findings.merge_new, decided by verdictcheck)
+    kept, won = merge_new(list(res.findings), new)
+    res.findings = guard_tiers(sorted(kept + won, key=finding_order), res.stats)
+    kinds = ", ".join(f"{k} {sum(f.kind == k for f in new)}" for k in sorted({f.kind for f in new}))
+    o.log(f"diffexec: compared {n} launches in {time.time() - t0:.1f}s, "
+          f"{len(new)} finding(s){' (' + kinds + ')' if kinds else ''}")
+
+
+def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None) -> None:
+    """The shadow-precision mode (airlean.precision) on the launches with exact inputs (of `only`,
+    when given): one per kernel and code, at most precision.MAX_LAUNCHES; its SUSPECT
+    precision-loss findings are merged into `res`."""
+    from . import precision
+    from .pipeline import ll_for_dispatch, place_in_source, tag_code
+    from .recording import read_dispatches
+    from .leanexe import Mismatch
+    t0, n, new, seen = time.time(), 0, [], set()
+    for d in (read_dispatches(rec) if rec else ds):
+        if n >= precision.MAX_LAUNCHES:
+            break
+        key = (d.kernel, code_id(d))
+        if (only is not None and d.key() not in only) or key in seen or apple_origin(d) \
+                or not _inputs_exact(d):
+            continue
+        ll, _how = ll_for_dispatch(d, None)
+        if ll is None:
+            continue
+        seen.add(key)
+        n += 1
+        try:
+            fs, _notes = precision.shadow_run(ll, d)
+        except (Mismatch, ToolError):      # Lean failed or refutes: exit 4
+            raise
+        except Exception as e:  # noqa: BLE001 - an optional stage must not stop the analysis
+            o.log(f"precision: {d.kernel} not run ({type(e).__name__}: {e})")
+            continue
+        place_in_source(fs, d, ll)
+        new += tag_code(fs, d)
+        res.air.setdefault(key, str(ll))
+    res.stats["precision_runs"] = n
+    res.findings = merge_findings(list(res.findings) + new)
+    o.log(f"precision: {n} launches in {time.time() - t0:.1f}s, {len(new)} precision-loss finding(s)")
+
+
+def _require_symbcheck() -> None:
+    """--symbolic needs a current `lake exe symbcheck` (its search and its DEFINITE): stop
+    before any work rather than after it (ToolError, exit 4)."""
+    from .symb import lean
+    lean.require()
+
+
+def _tensor_ops(r) -> bool:
+    """The interpreter stopped on a tensor operation."""
+    return "tensor" in (r.unsupported or r.error or "")
+
+
+def coverage(ds: list, reps: Optional[list], only: Optional[set] = None, replays: list = (),
+             unchanged: frozenset = frozenset(), rec=None) -> Coverage:
+    """The coverage of recorded launches `ds` by the interpreter reports `reps` (one per launch
+    signature, _sem_parallel); reps None: the interpreter did not run. only: the launches the
+    filters chose (None: all); unchanged: those --changed-since left out. replays: the stage A
+    results [pid, epoch, seq, status, inputs exact, why not replayable], in the order they came.
+    Lean computes the block from these and the recording `ds` was read from
+    (airlean.covcheck.run_claims): the launches, their grids, signatures and Apple code are its
+    read of the recording. rec None or missing: `ds` written to a temporary recording."""
+    keys = [d.key() for d in ds]
+    n = Counter(keys)
+    reports = [(without_snapshots(r.dispatch).to_dict() if n[r.dispatch.key()] > 1 else None, r)
+               for r in reps or ()]
+    with contextlib.ExitStack() as stack:
+        if rec is None or not Path(rec).is_file():
+            tmp = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="airlean-cov-")))
+            rec = tmp / "launches.jsonl"
+            with open(rec, "w") as f:
+                for d in ds:
+                    f.write(without_snapshots(d).to_json() + "\n")
+        cl = covcheck.run_claims(reps is not None, keys, only, sorted(unchanged), reports, list(replays), rec)
+
+    def part(x):
+        d = ds[x[0]]
+        return (d.kernel, d.pid, d.seq, x[1], x[2])
+    return Coverage(launches=cl["launches"], full=cl["full"], sampled=[part(x) for x in cl["sampled"]],
+                    time_limited=[part(x) for x in cl["time_limited"]], generated=cl["generated"],
+                    represented=cl["represented"], apple_replayed=cl["apple_replayed"],
+                    not_analysed=Counter(cl["not_analysed"]),
+                    apple_not_replayed=Counter(cl["apple_not_replayed"]),
+                    replay_failed=Counter(cl["replay_failed"]))
+
+
+def anchor(findings, ll_of: Callable) -> None:
+    """Set details["air_anchor"] (output.air_anchor, part of the fingerprint) of the findings
+    with an AIR line and no source line, from the .ll file ll_of(finding) names (None: none)."""
+    from .output import air_anchor
+    texts: dict = {}
+    for f in findings:
+        det = f.details or {}
+        if not f.line or f.src or det.get("air_anchor") or not (p := ll_of(f)):
+            continue
+        if p not in texts:
+            try:
+                texts[p] = Path(p).read_text()
+            except (OSError, UnicodeDecodeError):
+                texts[p] = ""
+        if a := air_anchor(texts[p], f.line):
+            f.details = dict(det, air_anchor=a)
+
+
+def _stage(f) -> str:
+    """The stage that found f. A GPU finding and the interpreter's finding at the same place
+    are both kept; the symbolic stage counts as the interpreter (the same finding seen in the
+    sampled threadgroups)."""
+    src = (f.details or {}).get("source", "sem")
+    return "sem" if src == "symb" else src
+
+
+# --------------------------------------------------------------------------- SUSPECT triage
+
+def _inputs_exact(d: Dispatch) -> bool:
+    """Every bound buffer carries the bytes the real run saw (snapshot or chained replay), and
+    every bound texture is a 2D texture made from one of them (the interpreter knows no other
+    texture's contents, sem/texture.py)."""
+    ids = {b.buffer_id for b in d.buffers}
+    return all(b.exact() for b in d.buffers) and all(r.exact() for r in d.pointer_targets()) and \
+        all(t.get("type") == 2 and t.get("buffer") in ids for t in (d.extra or {}).get("textures") or ())
+
+
+def _is_benign(f) -> bool:
+    det = f.details or {}
+    return f.kind == "race" and (det.get("benign") or "benign" in f.message)
+
+
+def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: bool = True,
+                    time_limit: float = 120) -> None:
+    """Try to promote or dismiss SUSPECT interpreter findings automatically. Promotion needs
+    the same evidence as the target tier; dismissed findings move to out.dismissed (reason in
+    details["triage"]) and leave the report.
+
+      (a) taint from unknown inputs: handled before stage B -- stage A's chained replay
+          reconstructs inputs, and of the launches sharing a signature the interpreter runs one
+          whose inputs are all exact (_sem_parallel), so a finding that the real data makes
+          DEFINITE already is;
+      (b) benign races (same-value writes, every writer's last value equal): dismissed;
+      (c) out-of-bounds SUSPECTs on a device buffer of a dispatch with exact inputs: the GPU
+          validation replay of that dispatch (stage A's, or a new one) decides. An invalid
+          access of the same kind at the same offset of the same binding, in the device or
+          constant address space, at an offset no other buffer of the launch is past (the
+          report names no buffer) -> CONFIRMED; a clean replay of all threads dismisses a write
+          when the claimed access lies outside the whole MTLBuffer (what validation checks),
+          and keeps a read with a note (validation misses some reads).
+    Dispatches recorded as "(unsupported)" (e.g. MPS pipelines with linked functions) are not
+    analysed and their findings are left alone, and so are the findings of launches with
+    tensor operations, whose out-of-bounds accesses GPU validation does not see."""
+    by_key = {d.key(): d for d in ds}
+    rep_of = {}
+    for r in reps:
+        for f in r.findings:
+            rep_of[id(f)] = r
+    before = sum(1 for f in out.findings if f.tier == SUSPECT)
+    keep = []
+    for f in out.findings:
+        if f.tier != SUSPECT or (f.details or {}).get("source", "sem") not in ("sem", "symb"):
+            keep.append(f)
+            continue
+        r = rep_of.get(id(f))
+        d = by_key.get(r.dispatch.key()) if r is not None else None
+        if d is None or "(unsupported)" in (d.origin or "") or _tensor_ops(r):
+            keep.append(f)
+            continue
+        # (b)
+        if _is_benign(f):
+            f.details["triage"] = "dismissed: benign race (result does not depend on the order)"
+            out.dismissed.append(f)
+            out.stats["triage:dismissed-benign"] += 1
+            continue
+        # (c)
+        if gpu:
+            v = _validation_verdict(f, d, gres.get(d.key()))
+            if v == "confirmed":
+                f.tier = CONFIRMED
+                f.details.update(observed="gpu-validation", inputs_exact=True)
+                f.details["triage"] = ("promoted: the GPU validation replay with exact inputs "
+                                       "reports an invalid access at the same offset")
+                out.stats["triage:promoted-gpu"] += 1
+                keep.append(f)
+                continue
+            if v == "clean" and f.kind == "oob-read":
+                # validation misses some reads past a buffer
+                f.details["triage"] = ("kept: the GPU validation replay with exact inputs saw no "
+                                       "invalid access there, but validation misses some reads")
+                out.stats["triage:kept-gpu-silent"] += 1
+            elif v == "clean":
+                f.details["triage"] = ("dismissed: the GPU validation replay of every thread "
+                                       "with exact inputs saw no invalid access there")
+                out.dismissed.append(f)
+                out.stats["triage:dismissed-gpu"] += 1
+                continue
+        keep.append(f)
+    keep.sort(key=finding_order)
+    out.findings = keep
+    out.stats["triage:suspect-before"] += before
+    out.stats["triage:suspect-after"] += sum(1 for f in keep if f.tier == SUSPECT)
+
+
+FILL_MAX = 8        # findings checked by neighbour fill per run (four GPU runs each)
+
+
+def confirm_by_fill(out: Analysis, ds: list, reps: dict) -> None:
+    """Neighbour-fill confirmation (gpucheck.neighbour_fill): a DEFINITE
+    interpreter oob-read/oob-write past the end of a device buffer of a launch with exact inputs
+    becomes CONFIRMED when the GPU, replayed with sentinels in the bytes after the buffer, reads
+    (the outputs follow the sentinel) or writes the claimed bytes. A preview producer
+    (findings.gate_preview): without --preview the finding stays DEFINITE (details.promoted_from)."""
+    from . import verdict
+    from .gpucheck import fill_applies, neighbour_fill
+    by_key = {d.key(): d for d in ds}
+    n = 0
+    for f in out.findings:
+        det = f.details or {}
+        d = by_key.get(f.witness)
+        r = reps.get(f.witness)
+        if (f.tier != DEFINITE or det.get("source", "sem") != "sem" or det.get("dead") or d is None
+                or r is None or _tensor_ops(r) or "(unsupported)" in (d.origin or "") or n >= FILL_MAX
+                or not isinstance(det.get("offset"), int) or det["offset"] < 0):
+            continue
+        # an out-of-bounds finding on a bound buffer of a launch with exact inputs (Verdict.triageApplies);
+        # neighbour_fill asks whether the bytes lie past the buffer (Verdict.fillApplies)
+        a = verdict.decide("whether the neighbour fill can check a finding", _triage_request(f, d))
+        nbytes = int(det.get("bytes") or 1)
+        if not a["applies"] or not fill_applies(d, a["binding"], det["offset"], nbytes):
+            continue
+        fill = neighbour_fill(d, a["binding"], det["offset"], nbytes, f.kind == "oob-write")
+        n += 1
+        out.stats["fill:" + ("observed" if fill and fill["observed"] else "not-observed")] += 1
+        if fill and fill["observed"]:
+            f.tier = CONFIRMED
+            f.details = dict(det, observed="neighbour-fill", inputs_exact=True, fill=fill,
+                             promoted_from=DEFINITE)
+            what = "wrote" if f.kind == "oob-write" else "read"
+            f.message += f" (neighbour fill: the GPU {what} those bytes past the buffer)"
+    out.findings.sort(key=finding_order)
+
+
+def _triage_request(f, d: Dispatch) -> dict:
+    """verdictcheck's `triage` request for an interpreter finding on dispatch d (Verdict.triage),
+    without the validation replay's status and messages."""
+    det = f.details or {}
+
+    def buf(b):
+        return [b.index, b.offset, b.length, b.alloc_length or 0, b.buffer_id or "", b.exact()]
+    return {"op": "triage", "kind": f.kind, "alloc": str(det.get("alloc", "")), "offset": det.get("offset"),
+            "bytes": det.get("bytes"), "size": det.get("size"), "kernel": d.kernel,
+            "buffers": [buf(b) for b in d.buffers], "targets": [buf(b) for b in d.pointer_targets()],
+            "textures": [[t.get("type"), t.get("buffer")] for t in (d.extra or {}).get("textures") or ()],
+            "status": "", "messages": [], "sure": False}
+
+
+def _validation_verdict(f, d: Dispatch, chk) -> Optional[str]:
+    """'confirmed' | 'clean' | None for an interpreter finding on dispatch d, decided by
+    verdictcheck (`triage`, Verdict.triage) from the validation replay's status and messages
+    (stage A's, or a new one) and the launch's bindings; None without a replay when verdictcheck
+    says the replay cannot triage it (Verdict.triageApplies)."""
+    from . import verdict
+    req = _triage_request(f, d)
+    if not verdict.decide("whether the validation replay triages a SUSPECT", req)["applies"]:
+        return None
+    from .gpucheck import replay_view
+    rd, sure = replay_view(d)
+    if chk is None or chk.status in ("duplicate", "not-replayable", "error", "timeout") \
+            or not chk.inputs_exact:
+        from .gpu.runner import run_on_gpu
+        val = run_on_gpu(rd, validation=True, timeout_s=120)
+        status, msgs = val.status, val.validation_messages
+    else:
+        status, msgs = chk.status, chk.messages
+    req.update(status=status, messages=list(msgs), sure=sure)
+    return verdict.decide("the triage of an out-of-bounds SUSPECT", req)["verdict"]
+
+
+def write_findings(path: Path, a: Analysis) -> None:
+    with open(path, "w") as fh:
+        for f in a.findings:
+            fh.write(json.dumps(f.to_dict()) + "\n")

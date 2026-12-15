@@ -1,0 +1,150 @@
+import Lean.Data.Json
+import AIRLean.Rec.Case
+import AIRLean.Sem.RaceDet
+
+/-!
+# What a kernel's AIR says about its bindings (`hazardcheck` `air`)
+
+The AIR facts the inter-dispatch checker reads without running a kernel (`airlean/hazard/
+bindings.py`, `host.py`, `launch.py`), computed from the Lean parse of the kernel's AIR:
+* the buffer bindings: read-only (AIR `readonly`, access `read`, the constant address space, or
+  unused), declared, unused (`air.arg_unused`, or a `[[function_constant]]` argument whose
+  constant is false in the launch: `Check.Replay.fcGuard`), declared read-only (access `read`
+  or the constant address space: what Metal's hazard tracking goes by) and each binding's
+  element type (`Rec.Case.holderType`);
+* `formsPointers`: can the kernel obtain a pointer other than by deriving it from its arguments,
+  globals and allocas (a load of a pointer-typed value, `inttoptr`, an atomic returning one, a
+  call of something outside the module that is not an AIR / LLVM intrinsic);
+* `hostSync`: the module uses atomics, fences, coherent or volatile memory accesses (it may hand
+  data to the CPU through a flag the CPU polls);
+* the declared, used threadgroup arguments (`launch._declared_tg_memory`).
+These facts mostly drop candidate pairs and keep verdicts from DEFINITE when they say "may".
+One reaches a DEFINITE verdict: a binding declared read-only adds no may-write edge to the
+ordering of a tracked buffer, which is what Metal's hazard tracking goes by (the declaration,
+not what the kernel does); `HazardBind.mayWrite_false` states that a binding read as never
+written is declared read-only at every index it is bound at, so the edge is dropped only by
+the declaration Metal reads. `tests/test_hazard_air.py` pins them to the Python definitions
+they replaced (`tests/hazard_air_ref.py`).
+-/
+
+namespace AIRLean.HazardAir
+open Lean AIRLean.IR AIRLean.Sem
+
+/-- `has_ptr`: a type that holds a pointer; deeper than 8 levels, or a named type the module
+does not define, counts as one. An opaque struct holds none. -/
+partial def hasPtr (m : IR.Module) (depth : Nat) : Ty → Bool
+  | t => if depth > 8 then true else match t with
+    | .named n => if m.opaqueTypes.contains n then false else
+        match m.types.lookup n with
+        | some t' => hasPtr m depth t'
+        | none => true
+    | .ptr .. => true
+    | .vec _ e | .arr _ e => hasPtr m (depth + 1) e
+    | .struct fs _ => fs.any (hasPtr m (depth + 1))
+    | _ => false
+
+/-- `const_inttoptr`: a constant expression that is, or contains, an `inttoptr`. -/
+partial def constIntToPtr (depth : Nat) : Value → Bool
+  | .cexpr _ e => match e with
+    | .cast op v => op == "inttoptr" || (depth < 16 && constIntToPtr (depth + 1) v)
+    | .gep _ _ b idx => depth < 16 && (b :: idx).any (constIntToPtr (depth + 1))
+    | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => depth < 16 && [a, b].any (constIntToPtr (depth + 1))
+    | .select c a b => depth < 16 && [c, a, b].any (constIntToPtr (depth + 1))
+  | _ => false
+
+/-- The operand values of an instruction (Python `Instr.args`, and a phi's incoming values). -/
+def opValues : Op → List Value
+  | .bin _ a b | .icmp _ a b | .fcmp _ a b | .store a b _ | .extractelement a b
+  | .shufflevector a b _ | .insertvalue a b _ | .atomicrmw _ a b _ => [a, b]
+  | .fneg a | .freeze a | .cast _ a _ | .load _ a _ | .condbr a _ _ | .switch a _ _
+  | .extractvalue a _ => [a]
+  | .select a b c | .insertelement a b c | .cmpxchg a b c _ _ _ => [a, b, c]
+  | .phi inc => inc.map (·.1)
+  | .gep _ b idx => b :: idx
+  | .alloca _ c _ => c.toList
+  | .call _ _ args _ => args
+  | .ret v => v.toList
+  | .br _ | .unreachable | .fence _ => []
+
+/-- One instruction forms a pointer from data, or names a callee to follow (`_forms_pointers`). -/
+def instrForms (m : IR.Module) (i : Instr) : Bool :=
+  (match i.op with
+    | .cast .inttoptr .. => true
+    | .load .. | .atomicrmw .. | .cmpxchg .. => hasPtr m 0 i.ty
+    | _ => false) || (opValues i.op).any (constIntToPtr 0)
+
+/-- `_forms_pointers`: `kernel`, or a function it calls, may obtain a pointer other than by
+deriving it from its arguments, globals and allocas. A function the module lacks counts. -/
+def formsPointers (m : IR.Module) (kernel : String) : Bool := Id.run do
+  let mut seen : Std.HashSet String := {}
+  let mut todo := [kernel]
+  repeat
+    match todo with
+    | [] => return false
+    | name :: rest =>
+      todo := rest
+      if seen.contains name then continue
+      seen := seen.insert name
+      let some fn := m.functions.find? (·.name == name) | return true
+      if fn.isDecl then
+        if !(name.startsWith "air." || name.startsWith "llvm.") || hasPtr m 0 fn.ret then return true
+        continue
+      for b in fn.blocks do
+        for i in b.instrs do
+          if instrForms m i then return true
+          if let .call callee .. := i.op then todo := callee :: todo
+  return false
+
+/-- `host._host_sync`: atomics, fences, coherent memory, or a volatile access anywhere. -/
+def hostSync (m : IR.Module) : Bool :=
+  RaceDet.usesAtomics m || m.functions.any fun f =>
+    f.blocks.any fun b => b.instrs.any (·.flags.contains "volatile")
+
+def nats (xs : List Nat) : Json := Json.arr (xs.map toJson).toArray
+
+/-- `bindings._binding_modes` of kernel `kname` with the launch's function constants `fcs`. -/
+def modes (m : IR.Module) (kname : String) (fcs : Json) : Except String Json := do
+  let L := Layout.ofModule m
+  let some f := m.functions.find? (·.name == kname) | throw s!"kernel {kname} not in module"
+  let some ki := m.kernels.find? (·.name == kname) | throw s!"kernel {kname} not in module"
+  let mut ro : List Nat := []
+  let mut declared : List Nat := []
+  let mut unused : List Nat := []
+  let mut declaredRo : List Nat := []
+  let mut types : List (String × Json) := []
+  let mut tg : List Nat := []
+  for ka in ki.args do
+    let some idx := ka.location | continue
+    if ka.kind == .threadgroup && !ka.unused then tg := idx :: tg
+    if ka.kind != .buffer then continue
+    let some p := f.params[ka.index]? | throw s!"argument {ka.index} is not a parameter"
+    declared := idx :: declared
+    types := (toString idx, Json.str (Rec.Case.holderType L ka.typeName (L.resolve p.ty))) :: types
+    let off := ka.unused || Check.Replay.fcGuard m fcs ka == some (some true)
+    if off then unused := idx :: unused
+    let dro := ka.access == some "read" || ka.addressSpace == some 2
+    if dro then declaredRo := idx :: declaredRo
+    if off || p.attrs.contains "readonly" || dro then ro := idx :: ro
+  return Json.mkObj [("ro", nats ro.reverse), ("declared", nats declared.reverse),
+    ("unused", nats unused.reverse), ("declared_ro", nats declaredRo.reverse),
+    ("types", Json.mkObj types.reverse), ("tg_declared", nats tg.reverse)]
+
+/-- The answer to an `air` row `[text, kernel, function constants]`: the facts above, or
+`"!why"` when the text does not parse. `modes` is `"!why"` when the kernel's metadata cannot be
+read. -/
+def answer (r : Json) : Except String Json := do
+  let text ← (← r.getArrVal? 0).getStr?
+  let kname ← (← r.getArrVal? 1).getStr?
+  let fcs := match r.getArrVal? 2 with
+    | .ok (.obj o) => Json.obj o
+    | _ => Json.mkObj []
+  match Parse.parseModule text.toUTF8 with
+  | .error e => return Json.str s!"!parse error at line {e.line}: {e.msg}"
+  | .ok m =>
+    let md := match modes m kname fcs with
+      | .ok j => j
+      | .error e => Json.str ("!" ++ e)
+    return Json.mkObj [("forms_pointers", Json.bool (formsPointers m kname)),
+      ("host_sync", Json.bool (hostSync m)), ("modes", md)]
+
+end AIRLean.HazardAir

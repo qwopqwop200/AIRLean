@@ -1,0 +1,9 @@
+{
+ "case": "hazard_mlx_two_streams",
+ "launches": [
+  {
+   "launch": "trace",
+   "findings": []
+  }
+ ]
+}

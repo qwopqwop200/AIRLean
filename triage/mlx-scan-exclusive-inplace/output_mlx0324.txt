@@ -1,0 +1,10 @@
+mlx 0.32.4
+contig_scan (axis of 5000)  reverse=False inclusive=False: wrong gpu  4878/10000 cpu 0/10000  (contiguous copy on gpu: 0)
+contig_scan (axis of 5000)  reverse=False inclusive=True : wrong gpu     0/10000 cpu 0/10000  (contiguous copy on gpu: 0)
+contig_scan (axis of 5000)  reverse=True  inclusive=False: wrong gpu  4878/10000 cpu 0/10000  (contiguous copy on gpu: 0)
+contig_scan (axis of 5000)  reverse=True  inclusive=True : wrong gpu     0/10000 cpu 0/10000  (contiguous copy on gpu: 0)
+strided_scan (34 rows)      reverse=False inclusive=False: wrong gpu    15/544 cpu 0/544  (contiguous copy on gpu: 0)
+strided_scan (34 rows)      reverse=False inclusive=True : wrong gpu     0/544 cpu 0/544  (contiguous copy on gpu: 0)
+strided_scan (34 rows)      reverse=True  inclusive=False: wrong gpu    16/544 cpu 0/544  (contiguous copy on gpu: 0)
+strided_scan (34 rows)      reverse=True  inclusive=True : wrong gpu     0/544 cpu 0/544  (contiguous copy on gpu: 0)
+REPRODUCED

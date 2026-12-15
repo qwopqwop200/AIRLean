@@ -1,0 +1,133 @@
+{
+ "format": 1,
+ "source": "tests/test_sem_sync.py::test_spin_on_unset_flag_is_reported_quickly",
+ "air": "kernel.ll",
+ "kernel": "spin_forever",
+ "dispatch": "threadgroups",
+ "grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroup_size": [
+  32,
+  1,
+  1
+ ],
+ "threadgroups_per_grid": [
+  1,
+  1,
+  1
+ ],
+ "threadgroups": [
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "seed": 0,
+ "max_steps_per_thread": 2000000,
+ "options": {
+  "ftz": true,
+  "races": true,
+  "strict_memflags": false,
+  "report_suspect": true,
+  "exit_before_barrier": true,
+  "max_records_per_word": 256
+ },
+ "function_constants": {},
+ "threadgroup_memory": {},
+ "allocs": [
+  {
+   "id": 0,
+   "name": "buffer(1) 'flag'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 4,
+   "file": "a0.bin",
+   "generated": [],
+   "stale": []
+  },
+  {
+   "id": 1,
+   "name": "buffer(2) 'out'",
+   "kind": "buffer",
+   "space": 1,
+   "size": 256,
+   "file": "a1.bin",
+   "generated": [],
+   "stale": []
+  }
+ ],
+ "bindings": [
+  {
+   "index": 1,
+   "kind": "buffer",
+   "alloc": 0,
+   "whole": false,
+   "offset": 0,
+   "length": 4,
+   "writable": true
+  },
+  {
+   "index": 2,
+   "kind": "buffer",
+   "alloc": 1,
+   "whole": false,
+   "offset": 0,
+   "length": 256,
+   "writable": true
+  }
+ ],
+ "trace_thread": [
+  [
+   0,
+   0,
+   0
+  ],
+  [
+   0,
+   0,
+   0
+  ]
+ ],
+ "expect": {
+  "status": "ok",
+  "threadgroups": [
+   [
+    0,
+    0,
+    0
+   ]
+  ],
+  "steps": 20290,
+  "steps_per_threadgroup": [
+   20290
+  ],
+  "findings": [
+   {
+    "kind": "nonterminating",
+    "tier": "suspect",
+    "line": 411,
+    "thread": [
+     [
+      0,
+      0,
+      0
+     ],
+     [
+      0,
+      0,
+      0
+     ]
+    ],
+    "other_thread": null,
+    "fact": {}
+   }
+  ],
+  "trace_truncated": true,
+  "memory": {},
+  "trace": "trace.json"
+ }
+}

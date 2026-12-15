@@ -1,0 +1,154 @@
+# Contributing to AIRLean
+
+Thanks for helping. AIRLean's first rule is **no false positives**: a CONFIRMED or DEFINITE
+finding must be a real bug. Every change is judged against that.
+
+Before making changes, read [docs/architecture.md](docs/architecture.md) for the pipeline stages,
+repository layout, and the division of work between Python (search and replay) and Lean (verdict
+decisions).
+
+## Setup
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python -e ".[test]"
+.venv/bin/airlean setup --lean     # the Lean proofs and the 12 executables AIRLean runs
+```
+
+The requirements are those of the [README's quick start](README.md#quick-start): an Apple
+silicon Mac with Xcode and the Metal toolchain, a non-system Python (Homebrew, uv, conda;
+`/usr/bin/python3` is SIP-protected and cannot be recorded) and elan. Lean decides every
+verdict: a run without current executables exits 4. The test session builds them
+(`tests/conftest.py`), and a test that needs one of the 11 test-only executables of
+`lean/lakefile.toml` builds that one. Optional: `airlean setup --mlx-air <installed version>
+--mlx-air head` for the tests and workflows that need MLX kernel AIR.
+
+## Tests
+
+```bash
+.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"   # the fast suite
+.venv/bin/python -m pytest -m gpu                                      # needs a Metal device
+.venv/bin/python -m pytest                                             # everything available
+```
+
+Tests whose requirement is missing (a Metal device, local data, `xcrun metal`) skip
+automatically; without `lake` they fail, since every check needs the Lean executables. The
+markers are listed in [docs/developer.md](docs/developer.md#tests).
+
+Before a change merges, `scripts/preflight.sh` must pass; CI runs the same script after
+building the Lean executables. It stops at once without `lake`, then runs ruff and the fast
+suite on Python 3.11 and 3.13 (venvs under `out/preflight/`), fails if the Metal toolchain is
+missing or more tests are skipped than `tests/skip_baseline.json` allows, and checks the
+recorder with ASan, UBSan and `clang --analyze` (`scripts/sanitize_recorder.sh`).
+
+## Pull requests
+
+Before opening a pull request, verify:
+
+- [ ] The fast test suite passes: `.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"`
+- [ ] `scripts/preflight.sh` passes (and GPU tests / `scripts/gpu_gate.sh` pass if your change
+  touches recording, replay, the GPU runner, or verdicts)
+- [ ] `.venv/bin/python -m pytest tests/test_doc_links.py` passes after any `.md` change
+- [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean` and
+  `python3 scripts/lean_forbidden.py lean` both pass
+- [ ] Any intentional golden snapshot move is updated and noted under "Changes to findings" in
+  [CHANGELOG.md](CHANGELOG.md)
+- [ ] No unreleased upstream library bug is named or described in commits, tests, or `BUGS.md`
+
+## Changing the analyser
+
+- **A new bug class or evaluator feature** needs a buggy/fixed pair: a kernel that must
+  produce the finding and a twin that must not (`tests/test_sem_kernels.py`,
+  `tests/test_sem_ir.py`).
+- **A new false-positive pattern** must be fixed in the evaluator or the Lean verdict rules
+  (`lean/AIRLean/Verdict/`, the witness replay in `lean/AIRLean/Check/`), never
+  by filtering one kernel name. Add a test to `tests/test_regression_fp.py` and a row to
+  `BUGS.md` section C and `docs/findings.md`.
+- **A newly found library bug** goes to `BUGS.md` only after the checks in
+  `docs/findings.md` ("Confirming a new finding"): user-visible repro in a fresh process,
+  latest release, fixed-kernel comparison, upstream search, root cause. If the sanitizer stages
+  find it, add a fixture to `tests/test_regression_known.py` (see
+  `scripts/make_regression_fixtures.py`; keep fixtures small and add license notices to
+  `NOTICE` for third-party code).
+- **A change that moves a verdict** (tier, finding, not-analysed reason, exact-input flag)
+  fails `tests/test_golden.py`, which names the case and the difference. If the change is
+  intended, refresh the snapshot with `python scripts/golden_update.py CASE` (GPU gate
+  snapshots: `scripts/gpu_gate.sh CASE --update`) and add a line to "Changes to findings" under
+  the next release's heading in [CHANGELOG.md](CHANGELOG.md) (add an "Unreleased" section if
+  there is none): the case, what moved, and why.
+- Keep `airlean regress` green: bug workloads must be found, controls must stay clean.
+- **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
+  `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `admit`,
+  `native_decide`, an `axiom` declaration, `bv_decide`, `implemented_by`, `extern`, `unsafe` or
+  a debug option (and exits 1), and `cd lean && lake build && lake env lean AxiomAudit.lean`
+  fails unless every theorem it lists exists and every library constant uses no axiom beyond
+  `propext`, `Classical.choice` and `Quot.sound`. CI (`.github/workflows/lean.yml`) and the fast
+  suite (`tests/test_lean_forbidden.py`, `tests/test_lean.py::test_axiom_audit`) run both. Add
+  each new theorem of [docs/lean.md](docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
+
+## Bugs found in other projects
+
+A library bug that AIRLean finds may be a security issue for that project (for example an
+out-of-bounds write). Until it is reported, do not mention it in a public commit, issue, pull
+request, test or `BUGS.md` row. First write a facts sheet (environment, library versions,
+the repro, observed and expected values), then report it through the project's channel listed
+in [SECURITY.md](SECURITY.md#bugs-that-airlean-finds-in-other-projects), privately where the
+project asks for that. Only then add it to `BUGS.md` and the tests. Follow the project's rules
+for AI-assisted reports: the report text is your own.
+
+## Issues and labels
+
+Issues use the templates in `.github/ISSUE_TEMPLATE/`: false positive and bug report. Security
+problems go through [SECURITY.md](SECURITY.md), not issues. False positives are handled as in
+[docs/findings.md](docs/findings.md#false-positive-reports); everything else is best effort.
+
+Repository labels:
+
+| Label | Meaning |
+|---|---|
+| `false-positive` | A CONFIRMED or DEFINITE finding that is not a real bug |
+| `missed-bug` | A real bug that AIRLean did not report |
+| `crash` | AIRLean itself crashed or reported a tool failure |
+| `platform` | A chip, macOS or Xcode version behaves differently |
+| `library-compat` | A library version that AIRLean does not handle |
+| `upstream` | A bug in a library, not in AIRLean |
+| `needs-repro` | Cannot act on it without a reproduction |
+| `good first issue` | Small and well defined, with a known test |
+| `help wanted` | Contributions welcome |
+
+## Output directory
+
+Do not commit anything under `out/` (recordings, caches, results) or `corpus/`. See
+`docs/usage.md` ("Output directory").
+
+## Style
+
+Python 3.11+, standard library + numpy in the core. Scripts must keep their work under
+`if __name__ == "__main__":` (the analyser uses spawn-based process pools). Documentation is in
+English.
+
+## Maintainer workflow
+
+### Publishing a bug
+
+Until a bug is public upstream, its material stays in a private checkout: its code-level folder
+`<ID>/` under the private bug root (`AIRLEAN_PRIVATE_BUGS`, default `upstream/bugdb/`; bench
+cases, fuzz signatures, Lean guard entries, snapshot cases and tests, see
+[bugdb/README.md](bugdb/README.md)) and its triage folder. AIRLean loads that root after
+`bugdb/`, so the tool finds and labels the bug the same way before and after it is published.
+Once an upstream issue, pull request or fixing commit describes the bug:
+
+1. Move `<private root>/<ID>/` to `bugdb/<ID>/` unchanged; no registry needs an edit.
+2. Move its triage folder (`NOTES.md`, the repro) into `triage/` (see
+   [triage/README.md](triage/README.md)).
+3. Add its row to `BUGS.md` section A with the upstream status and link, and update the
+   summary table.
+4. Run the fast suite with `AIRLEAN_PRIVATE_BUGS=` (empty), so only the public tree is loaded,
+   and check that the bug's tests and snapshot cases pass there. If a public snapshot moves (a
+   known-bug label that now resolves), add a line to "Changes to findings" in
+   [CHANGELOG.md](CHANGELOG.md).
+
+## License
+
+By contributing you agree that your contributions are licensed under the Apache License 2.0
+(see `LICENSE`). Do not copy code from projects with incompatible licenses (e.g. GPL).

@@ -1,0 +1,504 @@
+import Lean
+import AIRLean
+
+/-!
+# Axiom audit (CI, `.github/workflows/lean.yml`; `tests/test_lean.py::test_axiom_audit`)
+
+`lake env lean AxiomAudit.lean` (in `lean/`) fails unless
+
+1. every theorem listed in `#audit_axioms` below exists, and
+2. every constant of the library (the modules `AIRLean` and `AIRLean.*`: theorems, definitions,
+   inductive types) depends on no axiom beyond `propext`, `Classical.choice` and `Quot.sound`.
+
+So a `sorry` (`sorryAx`), a `native_decide` or `bv_decide` proof (`Lean.ofReduceBool`,
+`Lean.trustCompiler`) or a new `axiom` anywhere in the library fails it, as does a listed
+theorem that was renamed or removed. No file may use Mathlib (none does since 2026-12-13); the
+audit allows only the three axioms everywhere. `unsafe` constants are skipped: the kernel never
+lets a proof or a safe definition use them. Add each new theorem of `docs/lean.md`'s table to the
+list.
+-/
+
+open Lean Elab Command
+
+namespace AxiomAudit
+
+def allowed : NameSet := NameSet.empty |>.insert ``propext |>.insert ``Classical.choice |>.insert ``Quot.sound
+
+/-- The axioms constant `n` depends on, memoised across calls (one traversal for the whole
+library). -/
+partial def axiomsOf (env : Environment) (n : Name) : StateM (Std.HashMap Name NameSet) NameSet := do
+  if let some s := (← get)[n]? then return s
+  modify (·.insert n {})            -- no cycles among safe constants; a guard all the same
+  let uses (e : Expr) : NameSet := e.getUsedConstantsAsSet
+  let deps : NameSet := match env.find? n with
+    | some (.axiomInfo _) => {}
+    | some (.defnInfo v) => (uses v.type).append (uses v.value)
+    | some (.thmInfo v) => (uses v.type).append (uses v.value)
+    | some (.opaqueInfo v) => (uses v.type).append (uses v.value)
+    | some (.inductInfo v) => v.ctors.foldl (·.insert ·) (uses v.type)
+    | some ci => uses ci.type
+    | none => {}
+  let mut s : NameSet := if (env.find? n matches some (.axiomInfo _)) then NameSet.empty.insert n else {}
+  for m in deps do
+    s := s.append (← axiomsOf env m)
+  modify (·.insert n s)
+  return s
+
+def bad (s : NameSet) : List Name := s.toList.filter (!allowed.contains ·)
+
+/-- Check the listed theorems, then every safe constant of the `AIRLean` modules. -/
+elab "#audit_axioms " ids:ident* : command => do
+  let env ← getEnv
+  let mut memo : Std.HashMap Name NameSet := {}
+  let mut errs : Array String := #[]
+  for id in ids do
+    let n := id.getId
+    unless env.contains n do
+      errs := errs.push s!"{n}: no such constant"
+      continue
+    let (s, m) := (axiomsOf env n).run memo
+    memo := m
+    if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
+  let lib := fun (mod : Name) => mod == `AIRLean || (`AIRLean).isPrefixOf mod
+  let mut checked := 0
+  for ((n, ci) : Name × ConstantInfo) in env.constants.map₁.toList do
+    let some idx := env.getModuleIdxFor? n | continue
+    unless lib env.header.moduleNames[idx.toNat]! do continue
+    if ci.isUnsafe then continue
+    let (s, m) := (axiomsOf env n).run memo
+    memo := m
+    checked := checked + 1
+    if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
+  if errs.isEmpty then
+    logInfo m!"axiom audit: {ids.size} listed theorems and {checked} library constants use only propext, Classical.choice, Quot.sound"
+  else
+    throwError m!"axiom audit: {errs.size} failure(s):\n{"\n".intercalate (errs.toList.take 50)}"
+
+end AxiomAudit
+
+#audit_axioms
+  AIRLean.Epoch.final_unique
+  AIRLean.Epoch.seq_sound
+  AIRLean.Phases.phased_det
+  AIRLean.Atomics.atomic_final_unique
+  AIRLean.Atomics.AOp.comm
+  AIRLean.Atomics.rmw_old_values_differ
+  AIRLean.Barriers.barrier_progress
+  AIRLean.Barriers.barrier_deadlock
+  AIRLean.Barriers.reach_apple_iff
+  AIRLean.CmdOrder.definite_sound
+  AIRLean.CmdOrder.ordered_complete
+  AIRLean.ApiRules.definite_sound
+  AIRLean.ApiRules.excluded_status
+  AIRLean.ApiRules.excluded_seen
+  AIRLean.ApiRules.excluded_signal
+  AIRLean.ApiRules.excluded_access
+  AIRLean.ApiRules.concurrent_sound
+  AIRLean.ApiRules.residency_complete
+  AIRLean.ApiRules.uafRows_sound
+  AIRLean.ApiRules.validationRows_sound
+  AIRLean.CmdOrder.verdictFast_sound
+  AIRLean.HazardRules.race_definite
+  AIRLean.HazardConflict.conflict_definite
+  AIRLean.HazardConflict.stepT_eq
+  AIRLean.HazardConflict.scan_eq
+  AIRLean.HazardCaps.capTier_strong
+  AIRLean.HazardCaps.raceConfirm_confirmed
+  AIRLean.HazardCaps.launchConfirm_confirmed
+  AIRLean.HazardWalk.walk_sound
+  AIRLean.HazardBind.mayWrite_false
+  AIRLean.HazardBind.raceMode_zero
+  AIRLean.HazardBind.fence_complete
+  AIRLean.HazardBind.outputs_spec
+  AIRLean.HazardBind.untaint_disjoint
+  AIRLean.HazardBind.cutOf_disjoint
+  AIRLean.KernelExtent.rows_sound
+  AIRLean.HazardRules.Launch.threads_definite
+  AIRLean.HazardRules.Launch.tgmem_definite
+  AIRLean.HazardRules.gpu_error_confirmed
+  AIRLean.HazardRules.host_definite
+  AIRLean.HazardRules.unwritten_definite
+  AIRLean.CmdOrder.Exact.verdictFast_ordered
+  AIRLean.HazardPairs.quick_ordered
+  AIRLean.HazardPairs.pairs_complete
+  AIRLean.HazardPairs.hostTierW_fence
+  AIRLean.Grid.grid_phased_det
+  AIRLean.Grid.grid_seq_det
+  AIRLean.Simd.lockstep_order
+  AIRLean.SimdOrder.before_ordered
+  AIRLean.SimdOrder.arms_both_orders
+  AIRLean.SimdPhases.epoch_det_sg
+  AIRLean.SimdPhases.phased_det_sg
+  AIRLean.AccessSets.safeB_iff
+  AIRLean.AccessSets.indepB_iff
+  AIRLean.AccessSets.crossB_iff
+  AIRLean.ErrorBounds.tree_bound
+  AIRLean.FormatBounds.add_operand_mag
+  AIRLean.FormatBounds.dot_any
+  AIRLean.FormatBounds.norm2_bound
+  AIRLean.FormatBounds.affine_chunk
+  AIRLean.KernelBounds.rescaled_bound
+  AIRLean.KernelBounds.rescaled_range
+  AIRLean.KernelBounds.softmax_rescaled
+  AIRLean.KernelBounds.rsqrt_rel
+  AIRLean.KernelBounds.addmm_bound
+  AIRLean.Bounds.sumBound_sound
+  AIRLean.Bounds.meanBound_sound
+  AIRLean.Bounds.ovfBound_sound
+  AIRLean.Bounds.ovfBound_fma_sound
+  AIRLean.Bounds.dotBound_sound
+  AIRLean.Bounds.maskedBound_sound
+  AIRLean.Bounds.qmmBound_sound
+  AIRLean.Bounds.addmmBound_sound
+  AIRLean.Bounds.norm2Rel_sound
+  AIRLean.Bounds.rsqrtRel_sound
+  AIRLean.Bounds.varBound_sound
+  AIRLean.Bounds.varOvf_sound
+  AIRLean.Prove.Rewrite.extract_extract
+  AIRLean.Prove.Rewrite.concat_extract
+  AIRLean.Prove.Rewrite.concat_ite
+  AIRLean.Prove.Rewrite.fshl_shifts
+  AIRLean.Prove.Rewrite.add_nsw_of
+  AIRLean.Prove.Rewrite.add_nuw_of
+  AIRLean.Prove.Rewrite.add_value
+  AIRLean.Prove.Rewrite.sub_value
+  AIRLean.Prove.prune_sound
+  AIRLean.Prove.step_sim
+  AIRLean.Prove.thread_sim
+  AIRLean.Prove.runGroup_sim
+  AIRLean.Prove.prove_sound
+  AIRLean.Bounds.rescaled_sound
+  AIRLean.Bounds.softmax_crude
+  AIRLean.Bounds.softmaxBound_sound
+  AIRLean.TaintNI.ni
+  AIRLean.TaintNI.definite_fault_real
+  AIRLean.TaintNI.needs_termination
+  AIRLean.TaintNIFull.ni
+  AIRLean.IR.CFG.closedB_iff
+  AIRLean.IR.Kernel.checked_ok
+  AIRLean.IR.Kernel.parseKernel_ok
+  AIRLean.IR.Kernel.parseKernel_roots
+  AIRLean.IR.Kernel.parseKernel_closed
+  AIRLean.IR.Devirt.cases_iff
+  AIRLean.Sem.Rules.ni_join
+  AIRLean.Sem.Rules.badUseTier_definite
+  AIRLean.Sem.Rules.oobTier_definite
+  AIRLean.Sem.Rules.mulSh_exact
+  AIRLean.Sem.Monitor.finding_definite_holds
+  AIRLean.Sem.Finder.unboundFnd_definite
+  AIRLean.Sem.FinderUnbound.null_access_definite
+  AIRLean.Sem.Monitor.badUse_sound
+  AIRLean.Sem.Monitor.scalarSh_refines_join
+  AIRLean.Sem.Monitor.writeSh_high
+  AIRLean.Progress.obe_terminates
+  AIRLean.Progress.obe_hang
+  AIRLean.BenignRaces.final_unique_of_agree
+  AIRLean.BenignRaces.flush_sound
+  AIRLean.BenignRaces.pairwise_sound
+  AIRLean.BenignRaces.word_snap_unsound
+  AIRLean.BenignRaces.tas_final
+  AIRLean.Sem.Eval.run_add
+  AIRLean.Sem.Eval.run_mono
+  AIRLean.Sem.Eval.step_hook_irrelevant
+  AIRLean.Sem.Eval.run_hook_irrelevant
+  AIRLean.Sem.Eval.applyMoves_get
+  AIRLean.Sem.Eval.applyMoves_other
+  AIRLean.Sem.Eval.phi_swap
+  AIRLean.Sem.struct_field_fits
+  AIRLean.Sem.struct_field_aligned
+  AIRLean.Sem.load_store_int
+  AIRLean.Sem.load_store_float
+  AIRLean.Sem.load_store_ptr
+  AIRLean.Sem.store_frame
+  AIRLean.Sem.access_oob_iff
+  AIRLean.Sem.Int.add_eq
+  AIRLean.Sem.Int.mul_eq
+  AIRLean.Sem.Int.sdiv_eq
+  AIRLean.Sem.Int.icmp_eq
+  AIRLean.Sem.Int.rel_bitreverse
+  AIRLean.Sem.Int.rel_madSat
+  AIRLean.Symb.holds_of_unsat
+  AIRLean.Symb.holds_of_verify
+  AIRLean.Symb.holds_of_unsat_simp
+  AIRLean.Symb.holds_of_check_simp
+  AIRLean.Symb.Narrow.narrow_add
+  AIRLean.Symb.Narrow.narrow_mul
+  AIRLean.Symb.Narrow.narrow_shl
+  AIRLean.Symb.Narrow.narrow_udiv
+  AIRLean.Symb.Narrow.narrow_urem
+  AIRLean.Symb.Narrow.narrow_ult
+  AIRLean.Symb.Narrow.narrow_ule
+  AIRLean.Symb.Narrow.narrow_eq
+  AIRLean.Symb.Narrow.ult_of_lt_pow
+  AIRLean.Symb.Narrow.udiv_twoPow
+  AIRLean.Symb.Narrow.urem_twoPow
+  AIRLean.Symb.Prog.holds_of_withDivFacts
+  AIRLean.Symb.Prog.holds_of_check_divFacts
+  AIRLean.Symb.Prog.addFact_sound
+  AIRLean.Symb.Prog.factors_ok
+  AIRLean.Symb.Search.applyM_eq
+  AIRLean.Symb.Search.nodeCol_eq
+  AIRLean.Symb.Search.modP_eq
+  AIRLean.Symb.Search.toWq_eq
+  AIRLean.Symb.SymEval.formula_sound
+  AIRLean.Symb.SymEval.concrete_sound_of_check
+  AIRLean.Verdict.violation_rule
+  AIRLean.Verdict.gate_rank
+  AIRLean.Verdict.known_mem
+  AIRLean.Verdict.diffexec_pass
+  AIRLean.Verdict.signature_far
+  AIRLean.Verdict.signature_near
+  AIRLean.Verdict.decide_confirmed
+  AIRLean.Verdict.misConfirmed_matches
+  AIRLean.Verdict.validation_confirmed
+  AIRLean.Verdict.nondet_confirmed
+  AIRLean.Verdict.AirFacts.atomicsOf_false
+  AIRLean.Verdict.AirFacts.nondet_atomics_free
+  AIRLean.Verdict.StageD.exact_element
+  AIRLean.Verdict.StageD.caps_nil
+  AIRLean.Verdict.StageD.atomics_cap_blocks
+  AIRLean.Verdict.StageD.found_confirmed
+  AIRLean.Verdict.StageD.found_exact
+  AIRLean.Verdict.triage_confirmed
+  AIRLean.Verdict.fill_observed
+  AIRLean.Verdict.live_confirmed
+  AIRLean.Verdict.Lint.findings_sound
+  AIRLean.Verdict.launch_pass
+  AIRLean.Verdict.gridLosses_wrap
+  AIRLean.Verdict.Observed.failing_nil
+  AIRLean.Verdict.Observed.confirmed_all
+  AIRLean.Verdict.Observed.gpu_error_confirmed
+  AIRLean.Verdict.Observed.large_stride_confirmed
+  AIRLean.Verdict.Observed.large_tensor_confirmed
+  AIRLean.Verdict.Observed.ggml_confirmed
+  AIRLean.Verdict.FuzzGate.rule_confirmed
+  AIRLean.Verdict.Lint.findings_eq_pred
+  AIRLean.Verdict.Select.gridLossAxes_pass
+  AIRLean.Verdict.Select.merge_strongest
+  AIRLean.Verdict.Select.mergeNew_won
+  AIRLean.Verdict.Select.capStrong_rank
+  AIRLean.Verdict.Select.multiFill_definite
+  AIRLean.Sem.RuleIdsCited.badRule_cited
+  AIRLean.Sem.RuleIdsCited.raceRule_cited
+  AIRLean.Sem.RuleIdsCited.decide_rule_cited
+  AIRLean.Fuzz.judge_num_sound
+  AIRLean.Fuzz.logCheck_sound
+  AIRLean.Fuzz.expEncl_sound
+  AIRLean.Fuzz.gtail
+  AIRLean.Fuzz.gRun_sound
+  AIRLean.Fuzz.gEncl_sound
+  AIRLean.Fuzz.trOk_sound
+  AIRLean.Fuzz.trEncl_sound
+  AIRLean.Fuzz.gincOk_sound
+  AIRLean.Fuzz.gincS_sound
+  AIRLean.Fuzz.em1Ok_sound
+  AIRLean.Fuzz.em1S_sound
+  AIRLean.Fuzz.sqrtCheck_sound
+  AIRLean.Fuzz.dotB_sound
+  AIRLean.Fuzz.sumB_sound
+  AIRLean.Fuzz.meanB_sound
+  AIRLean.Fuzz.addmmB_sound
+  AIRLean.Sem.Group.raceFree_of_table
+  AIRLean.Sem.Group.loop_run
+  AIRLean.Sem.Group.run_unique
+  AIRLean.Sem.Group.sched_indep
+  AIRLean.Sem.Group.eval_loop_run
+  AIRLean.Sem.Group.eval_sched_indep
+  AIRLean.Sem.FloatProof.half_bin
+  AIRLean.Sem.FloatProof.mul_eq
+  AIRLean.Sem.FloatProof.cvt_eq
+  AIRLean.Sem.FloatProof.ofInt_eq
+  AIRLean.Sem.FloatProof.roundE_sticky
+  AIRLean.Sem.FloatProof.rwa_pack
+  AIRLean.Sem.FloatProof.Layer.bin_eq
+  AIRLean.Sem.FloatProof.Layer.bf_bin
+  AIRLean.Sem.FloatProof.Add.fma_eq
+  AIRLean.Sem.FloatProof.Div.sqrt_eq
+  AIRLean.Sem.FloatProof.Rem.trunc_eq
+  AIRLean.Sem.FloatProof.Rem.fptoi_eq
+  AIRLean.Sem.FloatProof.Rem.fsat_eq
+  AIRLean.Sem.FloatProof.Layer.binop_eq
+  AIRLean.Sem.FloatProof.Layer.wrapBin_eq
+  AIRLean.Sem.FloatProof.Layer.sqrt_eq
+  AIRLean.Sem.FloatProof.Layer.fma_eq
+  AIRLean.Sem.FloatProof.Apple.unpack_flush
+  AIRLean.Sem.FloatProof.Apple.minmax_eq
+  AIRLean.Sem.FloatProof.Apple.fcmp_eq
+  AIRLean.Sem.FloatProof.Apple.saturate_eq
+  AIRLean.Sem.FloatProof.Apple.fcvt_eq
+  AIRLean.Sem.FloatProof.Apple.ofIntR_all
+  AIRLean.Sem.FloatProof.Apple.itof_eq
+  AIRLean.Sem.FloatProof.Apple.roundOp_eq
+  AIRLean.Overflow.inv_sound
+  AIRLean.Overflow.clean_sound
+  AIRLean.Overflow.acc_exact
+  AIRLean.Overflow.run_sound
+  AIRLean.Coverage.full_iff
+  AIRLean.Coverage.accounted
+  AIRLean.Coverage.complete_iff
+  AIRLean.Coverage.gap_kept
+  AIRLean.Coverage.apple_split
+  AIRLean.Coverage.nothing_iff
+  AIRLean.Coverage.below_mono
+  AIRLean.Coverage.runFacts_sel
+  AIRLean.Coverage.appleReplayed_replayed
+  AIRLean.AccessSets.mem_badU
+  AIRLean.AccessSets.mem_badD
+  AIRLean.Sem.Group.badU_nil_iff
+  AIRLean.Phases.phased_detL
+  AIRLean.Sem.Group.sched_indepL
+  AIRLean.Sem.Group.raceFreeL_of_table
+  AIRLean.CmdOrder.verdictFast_eq
+  AIRLean.CmdOrder.edge_ge
+  AIRLean.CmdOrder.keysUnique_of
+  AIRLean.Sem.Int.V.binop_eq
+  AIRLean.Sem.Int.V.icmpV_eq
+  AIRLean.Sem.Int.V.lift_vec
+  AIRLean.Sem.Int.V.intrinsic_llvm
+  AIRLean.Overflow.binInt_spec
+  AIRLean.Overflow.ring_nsw
+  AIRLean.Overflow.gepWith_spec
+  AIRLean.Overflow.castRV_spec
+  AIRLean.Overflow.cmp_eval
+  AIRLean.Overflow.minmax_spec
+  AIRLean.Overflow.applyMoves_get
+  AIRLean.Nan.add_fin0
+  AIRLean.Nan.div_nan
+  AIRLean.Nan.pack_nan
+  AIRLean.Nan.lane_cls
+  AIRLean.Nan.birth_impossible
+  AIRLean.Nan.birth_cause
+  AIRLean.Nan.origin_named
+  AIRLean.Nan.judge_clean
+  AIRLean.Nan.judge_output
+  AIRLean.Nan.site_reported
+  AIRLean.Check.Replay.judge_confirmed
+  AIRLean.Check.Replay.unknown_freeze
+  AIRLean.Check.Replay.unknown_approx
+  AIRLean.Check.Replay.unknownHook_mono
+  AIRLean.Check.Race.hb_char
+  AIRLean.Check.Race.noBarB_spec
+  AIRLean.Check.Race.racy_unordered
+  AIRLean.Check.Race.judge_confirmed
+  AIRLean.Check.Replay.judgeBarrier_confirmed
+  AIRLean.Check.Replay.judgeMisaligned_confirmed
+  AIRLean.Check.Replay.judgeDiff_confirmed
+  AIRLean.Check.Replay.slotAt_load
+  AIRLean.Check.Replay.aliasLoc_view
+  AIRLean.Check.Replay.aliasLoc_out
+  AIRLean.Check.Replay.aliasMem_load
+  AIRLean.Check.Replay.judgeStale_confirmed
+  AIRLean.Check.Replay.mmaUnknown_elems
+  AIRLean.Check.Replay.judgeRace_confirmed
+  AIRLean.Check.Replay.unknownLoads_load
+  AIRLean.Check.Replay.approxOps_udiv
+  AIRLean.Check.Replay.approxOps_denormal
+  AIRLean.Check.Replay.judgeRace_refuted
+  AIRLean.Check.PoisonBranch.step_pure
+  AIRLean.Check.PoisonBranch.joinLeaf_self
+  AIRLean.Check.PoisonBranch.joinLeaf_cases
+  AIRLean.Check.PoisonBranch.joinLanes_get
+  AIRLean.Check.PoisonBranch.join_cases
+  AIRLean.Check.Relaxed.hb_fwd
+  AIRLean.Check.Relaxed.eco_fwd
+  AIRLean.Check.Relaxed.coherent
+  AIRLean.Check.Relaxed.atomicity
+  AIRLean.Check.Relaxed.hb_relaxed
+  AIRLean.Check.Relaxed.judge_relaxed
+  AIRLean.Phases.star_istart
+  AIRLean.Phases.raceFree_suffix
+  AIRLean.Phases.run_istart
+  AIRLean.Phases.exec_raceFree
+  AIRLean.Sem.Group.loop_raceFree_all
+  AIRLean.Sem.Group.tableExclB_iff
+  AIRLean.Check.Texture.texel_known
+  AIRLean.Check.Texture.answer_none
+  AIRLean.Check.Texture.access_write
+  AIRLean.Check.Texture.exactLanes_uint
+  AIRLean.Sem.MonitorSound.mstep_o
+  AIRLean.Sem.MonitorSound.join_bitsExact
+  AIRLean.Sem.MonitorSound.ni_bits
+  AIRLean.Sem.MonitorSound.resSh_refines_bits
+  AIRLean.Sem.MonitorSound.scalarSh_refines_bits
+  AIRLean.Sem.MonitorSound.mulSh_bitsExact
+  AIRLean.Sem.MonitorSound.fmaSh_bitsExact
+  AIRLean.Sem.MonitorSound.freeze_refines_bits
+  AIRLean.Sem.MonitorSound.finding_definite_bits
+  AIRLean.Sem.MonitorSound.gepOob_join_uninit
+  AIRLean.Sem.MonitorSound.join_tagAgree
+  AIRLean.Sem.MonitorSound.approx_tagAgree
+  AIRLean.Sem.MonitorSound.badUse_tag
+  AIRLean.Sem.FinderSound.accessFnd_definite
+  AIRLean.Sem.FinderSound.nullFnd_definite
+  AIRLean.Sem.FinderSound.rawAcc_suspect
+  AIRLean.Sem.FinderSound.misFnd_definite
+  AIRLean.Sem.FinderSound.texFnd_oob_suspect
+  AIRLean.Sem.FinderSound.conv_definite
+  AIRLean.Sem.FinderSound.add1_defOK
+  AIRLean.Sem.FinderSound.add_defOK
+  AIRLean.Sem.FinderSound.addAll_defOK
+  AIRLean.Sem.FinderSound.sharedAcc_eq_some
+  AIRLean.Sem.FinderSound.sharedAcc_replay
+  AIRLean.Sem.FinderSound.act_fault
+  AIRLean.Sem.FinderSound.act_stop
+  AIRLean.Sem.FinderSoundSh.partShadow_bitsExact
+  AIRLean.Sem.FinderSoundSh.partVal_agree
+  AIRLean.Sem.FinderSoundSh.partVal_trunc
+  AIRLean.Sem.FinderSoundSh.partVal_and
+  AIRLean.Sem.FinderSoundSh.partVal_lshr
+  AIRLean.Sem.FinderSoundSh.partOp_trunc
+  AIRLean.Sem.FinderSoundSh.partOp_and
+  AIRLean.Sem.FinderSoundSh.partOp_lshr
+  AIRLean.Sem.FinderSoundSh.taintOne_not_bitsExact
+  AIRLean.Sem.FinderSoundSh.ptrSh_not_bitsExact
+  AIRLean.Sem.FinderSoundSh.racySh_not_bitsExact
+  AIRLean.Sem.FinderSoundSh.raise_not_bitsExact
+  AIRLean.Sem.FinderSoundSh.schedDep_rmw
+  AIRLean.Sem.FinderSoundSh.untie_lane
+  AIRLean.Sem.FinderSoundSh.untie_spec
+  AIRLean.Prove.groupsFrom_runs
+  AIRLean.Prove.gatherSel_ok
+  AIRLean.Prove.eqImm_val
+  AIRLean.Check.gaPtr_raw
+  AIRLean.Check.gaAddr_some
+  AIRLean.Sem.MonitorAddr.gaSubst_ptr
+  AIRLean.Sem.MonitorAddr.comb_clean
+  AIRLean.Sem.MonitorAddr.matAddrSh_clean
+  AIRLean.Sem.MonitorAddr.unknownLvl_inexact
+  AIRLean.Sem.MathTab.ops_untabled
+  AIRLean.Sem.MathTab.ops_tabled
+  AIRLean.Sem.Texture.texel_exact
+  AIRLean.Sem.Texture.readSh_false
+  AIRLean.Sem.Texture.decode_uint
+  AIRLean.Sem.Texture.store_uint
+  AIRLean.Sem.Paged.flat_get
+  AIRLean.Sem.Paged.flat_setByte
+  AIRLean.Sem.Paged.get_touch
+  AIRLean.Sem.Paged.mem_segs
+  AIRLean.Sem.Paged.segs_covers
+  AIRLean.Sem.Sparse.flat_store
+  AIRLean.Sem.Sparse.load_eq
+  AIRLean.Sem.Sparse.allInit_eq
+  AIRLean.Sem.Sparse.get_touch
+  AIRLean.Sem.Texture.readSh_false
+  AIRLean.Sem.Texture.texel_exact
+  AIRLean.Sem.Texture.decode_uint
+  AIRLean.Sem.Texture.store_uint
+  AIRLean.Fuzz.treeU
+  AIRLean.Fuzz.totalU
+  AIRLean.Fuzz.gUp_ge
+  AIRLean.Fuzz.dotU_sound
+  AIRLean.Fuzz.sumU_sound
+  AIRLean.Fuzz.meanU_sound
+  AIRLean.Overflow.run_ni
+  AIRLean.Overflow.definite_sound
+  AIRLean.Nan.site_exact
+  AIRLean.Nan.loses_iff
+  AIRLean.HazardRules.raceWhy_holds
+  AIRLean.HazardRules.raceWhy_some
+  AIRLean.HazardRules.hostWhy_holds
+  AIRLean.HazardRules.hostWhy_some
+  AIRLean.Check.AccessList.items_of_zipAll
+  AIRLean.Check.AccessList.move_step
+  AIRLean.Check.AccessList.loop_adds
+  AIRLean.Check.AccessList.items_loop

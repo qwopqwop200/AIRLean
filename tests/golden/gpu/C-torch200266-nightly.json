@@ -1,0 +1,10 @@
+{
+ "case": "C-torch200266-nightly",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false
+  }
+ ]
+}

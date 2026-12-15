@@ -1,0 +1,21 @@
+{
+ "case": "C-torch207536-nightly",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "clean",
+   "time_limited": false,
+   "findings": [],
+   "nondeterministic": [],
+   "definite_found": false
+  },
+  {
+   "launch": "generated_kernel_0",
+   "kernel": "generated_kernel_0",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}

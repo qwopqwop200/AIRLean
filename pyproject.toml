@@ -1,0 +1,87 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "airlean"
+version = "0.1.0b1"
+description = "AIRLean: a bug finder for Apple Metal GPU compute kernels (MLX, PyTorch MPS, ...) that replays real launches on the GPU and in a Lean 4 evaluator of the compiled AIR"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Quality Assurance",
+    "Topic :: Software Development :: Testing",
+]
+keywords = [
+    "apple-silicon",
+    "metal",
+    "gpu",
+    "mlx",
+    "pytorch",
+    "lean4",
+    "formal-verification",
+    "sanitizer",
+]
+dependencies = ["numpy", "pyobjc-framework-Metal"]
+
+[project.optional-dependencies]
+test = ["pytest", "hypothesis", "mpmath",
+        "llvmlite<0.44; python_version < '3.13'"]   # LLVM 14: reads AIR's typed pointers
+
+[project.urls]
+Homepage = "https://github.com/qwopqwop200/AIRLean"
+Repository = "https://github.com/qwopqwop200/AIRLean"
+Documentation = "https://github.com/qwopqwop200/AIRLean/blob/main/docs/README.md"
+Issues = "https://github.com/qwopqwop200/AIRLean/issues"
+Changelog = "https://github.com/qwopqwop200/AIRLean/blob/main/CHANGELOG.md"
+
+[project.scripts]
+airlean = "airlean.cli:main"
+
+[project.entry-points.pytest11]
+airlean = "airlean.pytest_plugin"     # inert unless --airlean or @pytest.mark.airlean (docs/api.md)
+
+[tool.setuptools.packages.find]
+include = ["airlean*"]
+
+[tool.setuptools.package-data]
+# the recorder is built on first use from these sources; the pyhook folder goes on recorded
+# Python programs' PYTHONPATH; the per-run canary kernels; the
+# Lean executables and their sources (_lean/, only in the macOS arm64 wheel: scripts/build_wheel.py)
+"airlean" = ["canary.metal", "_lean/**/*"]
+"airlean.record" = ["interpose.m", "build.sh", "pyhook/*.py"]
+"airlean.targets.ggml_audit" = ["harness.cpp"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+markers = [
+    "gpu: needs a Metal device (auto-skipped without one)",
+    "corpus: needs local data that is not committed, e.g. out/cache/air (auto-skipped)",
+    "slow: takes more than ~30 seconds",
+    "toolchain: needs the Metal compiler, xcrun metal (auto-skipped without it)",
+    "golden: golden verdict snapshots in tests/golden/ (GPU-free, part of the fast suite)",
+    "lean: builds Lean targets of its own or runs lake itself (every test needs the Lean executables)",
+]
+
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["triage", "upstream", ".claude"]
+
+[tool.ruff.lint]
+select = ["F", "E4", "E7", "E9", "B"]
+ignore = ["E731", "E741", "E702", "B007", "B008", "B023", "B904", "B905"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]

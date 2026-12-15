@@ -1,0 +1,112 @@
+"""An installed wheel works without the checkout: every
+committed file of the package is in the wheel, optional dependencies stay optional, and `setup`
+asks before it downloads the Metal toolchain. GPU-free; the wheel build is `slow`."""
+import shutil
+import subprocess
+import sys
+import tarfile
+import zipfile
+
+import pytest
+
+from airlean.air import compile as C
+from airlean.paths import REPO
+from airlean.tools import setup
+
+
+def test_llvmlite_is_not_imported_by_check():
+    code = ("import sys, airlean.cli, airlean.analyze, airlean.pipeline, airlean.gpucheck, airlean.hazard; "
+            "print(sorted({'llvmlite'} & set(sys.modules)))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
+                         cwd=REPO, env={"PYTHONPATH": str(REPO), "AIRLEAN_NO_GPU": "1"}).stdout
+    assert out.strip() == "[]"
+
+
+def test_llvmlite_fallback_missing_is_a_compile_error(monkeypatch, tmp_path):
+    lib = tmp_path / "k.metallib"
+    lib.write_bytes(b"BC\xc0\xde" + bytes(12))
+    monkeypatch.setattr(C, "list_metallib_functions", lambda p: {"k": C.MetallibFunction("k", 2, 0, 16)})
+
+    def fail(tool, args, **kw):
+        raise C.CompileError(f"{tool} failed", [tool])
+    monkeypatch.setattr(C, "_run", fail)
+    monkeypatch.setitem(sys.modules, "llvmlite", None)         # import llvmlite raises ImportError
+    monkeypatch.setitem(sys.modules, "llvmlite.binding", None)
+    with pytest.raises(C.CompileError, match="llvmlite fallback is not installed"):
+        C.ll_from_metallib(lib, "k", out_dir=tmp_path / "ll")
+
+
+@pytest.mark.parametrize("tty,answer,runs", [(True, "y", True), (True, "", False), (False, "y", False)])
+def test_setup_asks_before_downloading_the_toolchain(monkeypatch, tty, answer, runs):
+    missing = subprocess.CompletedProcess([], 1, "", "error: cannot execute tool 'metal' due to missing Metal Toolchain")
+    found = subprocess.CompletedProcess([], 0, "Apple metal version 1", "")
+    ran, asked = [], []
+    monkeypatch.setattr(setup, "_run", lambda cmd, **kw: found if ran else missing)
+    monkeypatch.setattr(setup.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(setup.sys.stdin, "isatty", lambda: tty, raising=False)
+    monkeypatch.setattr("builtins.input", lambda prompt: asked.append(prompt) or answer)
+    monkeypatch.setattr(setup.subprocess, "run", lambda cmd, **kw: ran.append(cmd) or found)
+    cl = setup.Checklist()
+    assert setup.check_toolchain(cl) is runs
+    assert ran == ([setup.DOWNLOAD_TOOLCHAIN] if runs else [])
+    assert len(asked) == (1 if tty else 0) and all("xcodebuild -downloadComponent MetalToolchain" in a for a in asked)
+    assert cl.failed() == ([] if runs else cl.rows)
+
+
+def test_setup_failed_check_is_a_tool_failure(monkeypatch, capsys):
+    """A failed check exits 4 like doctor's (1 means a finding); an interpreter that does not
+    exist is a failed check, not a crash of the library check."""
+    from airlean.errors import TOOL
+    for name in ("check_toolchain", "check_device", "check_math_tables", "check_recorder"):
+        monkeypatch.setattr(setup, name, lambda cl, **kw: True)
+    libs = []
+    monkeypatch.setattr(setup, "check_libraries", lambda cl, py: libs.append(py))
+    assert setup.run(python=["/nonexistent/python"]) == TOOL
+    assert libs == [sys.executable]
+    assert "[FAIL] interpreter can be recorded (/nonexistent/python): executable not found" in capsys.readouterr().out
+
+
+def test_setup_math_tables_tell_a_failed_measurement_from_other_tables(monkeypatch, tmp_path, capsys):
+    """Both fail (exit 4), but only tables with another hash are reported as differing."""
+    import airlean.doctor
+    from airlean.gpu import mathtab
+    monkeypatch.setattr(airlean.doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
+    monkeypatch.setattr(mathtab, "_want", lambda: (tmp_path / "t.bin", "0" * 64))
+
+    def broken():
+        raise RuntimeError("math tables: timeout")
+    for measure, said in [(broken, "the measurement failed: math tables: timeout"),
+                          (lambda: b"other", "the tables of this Apple M4 Pro differ from the recorded ones")]:
+        monkeypatch.setattr(mathtab, "measure", measure)
+        cl = setup.Checklist()
+        setup.check_math_tables(cl)
+        assert cl.failed() == [(False, "math tables", said)], cl.rows
+        assert mathtab.table_file() is None and not (tmp_path / "t.bin").exists()
+
+
+@pytest.mark.slow
+def test_wheel_holds_every_package_file(tmp_path):
+    """Build the sdist and from it the wheel, from the committed files only, as the release
+    workflow does (`uv build`). The sdist holds no tests: they need the whole repository."""
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("needs uv to build the wheel")
+    src = tmp_path / "src"
+    files = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True,
+                           check=True).stdout.split()
+    for f in files:
+        if (REPO / f).is_file():
+            (src / f).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(REPO / f, src / f)
+    subprocess.run([uv, "build", "-q", "-o", str(tmp_path / "dist"), str(src)], check=True)
+    (sdist,) = (tmp_path / "dist").glob("airlean-*.tar.gz")
+    with tarfile.open(sdist) as t:
+        assert [n for n in t.getnames() if "/tests/" in n] == []
+    (whl,) = (tmp_path / "dist").glob("airlean-*.whl")
+    names = set(zipfile.ZipFile(whl).namelist())
+    package = {f for f in files if f.startswith("airlean/")}
+    assert package - names == set()
+    info = next(n.split("/")[0] for n in names if n.endswith(".dist-info/METADATA"))
+    assert {f"{info}/licenses/LICENSE", f"{info}/licenses/NOTICE"} <= names
+    assert {n for n in names if not n.startswith(("airlean/", info))} == set()
+    assert "airlean = airlean.cli:main" in zipfile.ZipFile(whl).read(f"{info}/entry_points.txt").decode()

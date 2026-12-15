@@ -1,0 +1,288 @@
+import AIRLean.IR.Syntax
+import AIRLean.IR.Dump
+import AIRLean.Verdict.StageA
+
+/-!
+# Premises of CONFIRMED verdicts read from the AIR
+
+Two CONFIRMED verdicts rest on what the kernel's code cannot do. Lean reads them from the `.ll`
+file it parses (`AIRLean.IR.Parse.parseModule`), instead of taking them as flags from Python:
+
+* the nondeterminism race (stage A, `nondetTier`): outputs that differ across identical
+  replays are a race only in a kernel whose results cannot depend on the order of atomic
+  operations. `atomicsOf` over the whole module: `some false` when no function has an atomic
+  instruction (`atomicrmw`, `cmpxchg`, a call of `air.atomic.*` or of the system-coherent loads
+  and stores) and every called function is in the module or an `air.`/`llvm.` intrinsic; `none`
+  (not known) when some code is not in the module (an external function, a linked function, an
+  indirect call), which runs only with atomics unknown. Formerly Python's text test for
+  `@air.atomic.` (`stage_d_ref.uses_atomics_text`), which this covers (a call of `air.atomic.*` is an
+  atomic instruction here).
+* stage D (`StageD`): a cap for atomics, and for Metal 4 tensor operations, over the functions
+  the kernel reaches (`reach`: its calls and the globals its code and their initialisers name,
+  transitively, as `air/parse.load_kernel` loads them); and the float type of `device char*`
+  bindings (`deviceStoreKind`, `byteBindings`), the float type and element size of the other
+  buffer arguments (`bufferTypes`), from the kernel's `!air.kernel` metadata.
+
+Proved: `atomicsOf_false` (what `some false` means of every function and instruction),
+`nondet_atomics_free` (a CONFIRMED nondeterminism race on the module's answer has it).
+`tests/test_lean_premises.py` compares the facts with the former Python functions
+(`tests/premises_ref.py`) on the test kernels.
+-/
+
+namespace AIRLean.Verdict.AirFacts
+open AIRLean.IR
+
+/-- The operands of an instruction. -/
+def opValues : Op → List Value
+  | .bin _ a b | .icmp _ a b | .fcmp _ a b | .store a b _ | .extractelement a b
+  | .shufflevector a b _ | .insertvalue a b _ | .atomicrmw _ a b _ => [a, b]
+  | .fneg a | .freeze a | .cast _ a _ | .load _ a _ | .condbr a _ _ | .switch a _ _
+  | .extractvalue a _ => [a]
+  | .select a b c | .insertelement a b c | .cmpxchg a b c _ _ _ => [a, b, c]
+  | .phi inc => inc.map (·.1)
+  | .gep _ b idx => b :: idx
+  | .alloca _ c _ => c.toList
+  | .call _ _ args _ => args
+  | .ret v => v.toList
+  | .br _ | .unreachable | .fence _ => []
+
+mutual
+/-- The globals (functions and variables) a value names. -/
+partial def valueGlobals : Value → List String
+  | .global n _ => [n]
+  | .agg _ es => es.flatMap valueGlobals
+  | .cexpr _ e => exprGlobals e
+  | _ => []
+
+partial def exprGlobals : ConstExpr → List String
+  | .gep _ _ b idx => (b :: idx).flatMap valueGlobals
+  | .cast _ v => valueGlobals v
+  | .bin _ _ a b | .icmp _ a b | .fcmp _ a b => valueGlobals a ++ valueGlobals b
+  | .select c a b => valueGlobals c ++ valueGlobals a ++ valueGlobals b
+end
+
+/-- The names an instruction refers to: its callee and the globals of its operands. -/
+def instrRefs (i : Instr) : List String :=
+  (match i.op with | .call c .. => [c] | _ => []) ++ (opValues i.op).flatMap valueGlobals
+
+def functionRefs (f : Function) : List String :=
+  f.blocks.toList.flatMap fun b => b.instrs.toList.flatMap instrRefs
+
+/-- The names (functions and global variables) `roots` reach through calls and the globals that
+code and the reached variables' initialisers name. -/
+def reach (m : Module) (roots : List String) : Std.HashSet String := Id.run do
+  let fns : Std.HashMap String Function := m.functions.foldl (fun acc f => acc.insert f.name f) {}
+  let gvs : Std.HashMap String GlobalVar := m.globals.foldl (fun acc g => acc.insert g.name g) {}
+  let mut seen : Std.HashSet String := {}
+  let mut work := roots
+  repeat
+    match work with
+    | [] => break
+    | n :: rest =>
+      work := rest
+      if seen.contains n then continue
+      seen := seen.insert n
+      if let some f := fns[n]? then work := functionRefs f ++ work
+      if let some g := gvs[n]? then work := g.init.toList.flatMap valueGlobals ++ work
+  return seen
+
+/-- The functions `kernel` reaches (`reach`), in module order. -/
+def kernelFunctions (m : Module) (kernel : String) : List Function :=
+  let r := reach m [kernel]
+  m.functions.filter (r.contains ·.name)
+
+/-- `air.` and `llvm.` functions: intrinsics, whose meaning does not depend on code outside the
+module. -/
+def intrinsic (n : String) : Bool := startsWith n "air." || startsWith n "llvm."
+
+/-- The atomic functions: `air.atomic.*` and the system-coherent loads and stores. -/
+def atomicName (n : String) : Bool :=
+  ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent"].any (startsWith n ·)
+
+def atomicInstr (i : Instr) : Bool :=
+  match i.op with
+  | .atomicrmw .. | .cmpxchg .. => true
+  | .call c .. => atomicName c
+  | _ => false
+
+/-- A call of code that is not in the module: not defined (`defined`) and not an intrinsic
+(an indirect call is one, `IR.Parse.indirectCallee`). -/
+def externalCall (defined : String → Bool) (i : Instr) : Bool :=
+  match i.op with
+  | .call c .. => !intrinsic c && !defined c
+  | _ => false
+
+/-- Some code `fs` may run is not in the module: a non-intrinsic declaration or a call of an
+undefined non-intrinsic function. -/
+def unknownCode (defined : String → Bool) (fs : List Function) : Bool :=
+  fs.any fun f => (f.isDecl && !intrinsic f.name) ||
+    f.blocks.any fun b => b.instrs.any (externalCall defined)
+
+/-- An atomic declaration or instruction in `fs`. -/
+def atomics (fs : List Function) : Bool :=
+  fs.any fun f => (f.isDecl && atomicName f.name) || f.blocks.any fun b => b.instrs.any atomicInstr
+
+/-- The functions module `m` defines. -/
+def definedSet (m : Module) : Std.HashSet String :=
+  m.functions.foldl (fun acc f => if f.isDecl then acc else acc.insert f.name) {}
+
+/-- Whether code `fs` of module `m` may use atomics: `none` when not all of it is known. -/
+def atomicsOf (m : Module) (fs : List Function) : Option Bool :=
+  if unknownCode (definedSet m).contains fs then none else some (atomics fs)
+
+/-! ## Stage D's facts of a kernel -/
+
+/-- Float element types stage D compares with a tolerance. -/
+inductive Fk where
+  | float | half | bfloat
+  deriving BEq, Repr, DecidableEq, Inhabited
+
+def Fk.name : Fk → String
+  | .float => "float" | .half => "half" | .bfloat => "bfloat"
+
+def Fk.size : Fk → Nat
+  | .float => 4 | .half => 2 | .bfloat => 2
+
+def Fk.ofString? : String → Option Fk
+  | "float" => some .float | "half" => some .half | "bfloat" => some .bfloat | _ => none
+
+def Fk.ofIR? : FKind → Option Fk
+  | .float => some .float | .half => some .half | .bfloat => some .bfloat | .double => none
+
+/-- `stage_d_ref._INT_SIZES`. -/
+def intSizes : List (String × Nat) :=
+  [("char", 1), ("uchar", 1), ("bool", 1), ("int8_t", 1), ("uint8_t", 1),
+   ("short", 2), ("ushort", 2), ("int16_t", 2), ("uint16_t", 2),
+   ("int", 4), ("uint", 4), ("int32_t", 4), ("uint32_t", 4), ("atomic_int", 4),
+   ("atomic_uint", 4), ("long", 8), ("ulong", 8), ("int64_t", 8), ("uint64_t", 8), ("size_t", 8)]
+
+/-- `str.strip()`. -/
+def strip (s : String) : String := s.trimAscii.toString
+
+/-- `stage_d_ref.elem_type` (formerly in `diffexec`): the scalar element
+type of an MSL type name, without qualifiers and vector width ('const packed_half4' -> 'half'). -/
+def elemType (tn : String) : String :=
+  let t := strip (((tn.replace "const" "").replace "volatile" "").replace "packed_" "")
+  String.ofList (t.toList.reverse.dropWhile Char.isDigit).reverse
+
+/-- The buffer arguments of `kernel` with a binding index: (index, MSL type name). -/
+def bufferArgs (m : Module) (kernel : String) : List (Nat × String) :=
+  match m.kernels.find? (·.name == kernel) with
+  | some ki => ki.args.filterMap fun a =>
+      if a.kind == .buffer then a.location.map (·, a.typeName) else none
+  | none => []
+
+/-- `stage_d_ref._BYTE_TYPES`. -/
+def byteTypes : List String := ["char", "uchar", "int8_t", "uint8_t", "void", ""]
+
+/-- The buffer arguments declared as bytes (`device char*`). -/
+def byteBindings (m : Module) (kernel : String) : List Nat :=
+  (bufferArgs m kernel).filterMap fun (i, tn) =>
+    if byteTypes.contains (strip ((tn.replace "const" "").replace "volatile" "")) then some i else none
+
+def devPtr (v : Value) : Bool :=
+  match Dump.valTy v with
+  | .ptr _ 1 => true
+  | _ => false
+
+/-- `stage_d_ref._READ_ONLY_CALL`. -/
+def readOnlyCall (c : String) : Bool :=
+  ["llvm.lifetime", "llvm.prefetch", "llvm.assume", "llvm.dbg"].any (startsWith c ·) ||
+    (startsWith c "air." && contains c ".load" && !contains c "atomic")
+
+/-- What a device write of one instruction stores: `some (some k)` a store of float type `k`
+(scalar or vector), `some none` any other device write, `none` no device write. -/
+def deviceWrite (defined : String → Bool) (i : Instr) : Option (Option Fk) :=
+  match i.op with
+  | .store v p _ =>
+    if !devPtr p then none
+    else
+      let t := match Dump.valTy v with
+        | .vec _ e => e
+        | t => t
+      match t with
+      | .float k => some (Fk.ofIR? k)
+      | _ => some none
+  | .atomicrmw .. | .cmpxchg .. => some none
+  | .call c _ args _ =>
+    if !defined c && args.any devPtr && !readOnlyCall c then some none else none
+  | _ => none
+
+/-- `stage_d_ref.device_store_kind` (formerly in `diffexec`): the
+float type when every device write `fs` can make is a store of that one float type. -/
+def deviceStoreKind (fs : List Function) : Option Fk := Id.run do
+  let defined : Std.HashSet String :=
+    fs.foldl (fun acc f => if f.isDecl then acc else acc.insert f.name) {}
+  let mut kinds : List Fk := []
+  for f in fs do
+    for b in f.blocks do
+      for i in b.instrs do
+        match deviceWrite defined.contains i with
+        | some (some k) => if !kinds.contains k then kinds := k :: kinds
+        | some none => return none
+        | none => pure ()
+  match kinds with
+  | [k] => return some k
+  | _ => return none
+
+/-- `stage_d_ref._buffer_types` through `binding_float_kinds` and `binding_elem_sizes`: binding index
+to (float type, element size) of each buffer argument with a known scalar element type. -/
+def bufferTypes (m : Module) (kernel : String) : List (Nat × Option Fk × Nat) :=
+  (bufferArgs m kernel).filterMap fun (i, tn) =>
+    let t := elemType tn
+    match Fk.ofString? t with
+    | some k => some (i, some k, k.size)
+    | none => (intSizes.lookup t).map fun n => (i, none, n)
+
+/-- Calls of Metal 4 tensor operations (`Sem.Tensor.prefixes`, `findtext.TENSOR_PREFIXES`). -/
+def tensorPrefixes : List String :=
+  ["__tensorops_impl_matmul2d_op_", "__tensorops_impl_convolution2d_op_",
+   "__tensorops_impl_conv2d_cooperative_destination_",
+   "air.get_descriptor_size_tensor", "air.init_strided_private_tensor",
+   "air.get_extent_private_tensor", "air.slice_private_tensor_private_tensor",
+   "air.get_data_pointer_private_tensor"]
+
+def tensorOps (fs : List Function) : Bool :=
+  fs.any fun f => tensorPrefixes.any (startsWith f.name ·)
+
+/-! ## Theorems -/
+
+/-- What `atomicsOf ... = some false` says of the code: no function is an atomic declaration or
+an external one, and no instruction is atomic or calls code outside the module. -/
+theorem atomicsOf_false {m : Module} {fs : List Function} (h : atomicsOf m fs = some false) :
+    ∀ f ∈ fs, (f.isDecl = true → intrinsic f.name = true ∧ atomicName f.name = false) ∧
+      ∀ b ∈ f.blocks, ∀ i ∈ b.instrs, atomicInstr i = false ∧
+        externalCall (definedSet m).contains i = false := by
+  unfold atomicsOf at h
+  split at h
+  · cases h
+  · rename_i hu
+    simp only [Option.some.injEq] at h
+    simp only [unknownCode, List.any_eq_true, Bool.or_eq_true, Bool.and_eq_true, Bool.not_eq_true',
+      Array.any_eq_true, not_exists, not_and, not_or] at hu
+    simp only [atomics, List.any_eq_false, Bool.not_eq_true, Bool.or_eq_false_iff,
+      Bool.and_eq_false_iff, Array.any_eq_false] at h
+    intro f hf
+    obtain ⟨hd, hb⟩ := hu f hf
+    obtain ⟨ha, hab⟩ := h f hf
+    refine ⟨fun hdecl => ⟨?_, ha.resolve_left (by simp [hdecl])⟩, fun b hbm i him => ⟨?_, ?_⟩⟩
+    · cases hi : intrinsic f.name
+      · exact absurd hi (hd hdecl)
+      · rfl
+    · obtain ⟨jb, hjb, rfl⟩ := Array.mem_iff_getElem.mp hbm
+      obtain ⟨ji, hji, rfl⟩ := Array.mem_iff_getElem.mp him
+      exact hab jb hjb ji hji
+    · obtain ⟨jb, hjb, rfl⟩ := Array.mem_iff_getElem.mp hbm
+      obtain ⟨ji, hji, rfl⟩ := Array.mem_iff_getElem.mp him
+      exact Bool.eq_false_iff.mpr (hb jb hjb ji hji)
+
+/-- The nondeterminism race (`nondetTier`) on the module's own answer: a CONFIRMED race
+was seen on a module none of whose functions uses atomics or runs code outside the module. -/
+theorem nondet_atomics_free {m : Module} {exact plainOk differs fixups oob : Bool}
+    (h : nondetTier exact plainOk (atomicsOf m m.functions) differs fixups oob = some CONFIRMED) :
+    ∀ f ∈ m.functions, (f.isDecl = true → intrinsic f.name = true ∧ atomicName f.name = false) ∧
+      ∀ b ∈ f.blocks, ∀ i ∈ b.instrs, atomicInstr i = false ∧
+        externalCall (definedSet m).contains i = false :=
+  atomicsOf_false (nondet_confirmed h).2.2.1
+
+end AIRLean.Verdict.AirFacts

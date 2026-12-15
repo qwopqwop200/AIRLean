@@ -1,0 +1,394 @@
+"""sem_ref on real compiled kernels: buggy / fixed pairs and clean kernels.
+
+Each *_bug kernel must produce exactly one DEFINITE finding of the expected kind (SUSPECT
+findings are allowed, they are not bugs by default), each *_ok twin and every clean kernel
+no finding at all.
+"""
+from __future__ import annotations
+
+from functools import lru_cache
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airlean.air.compile import compile_metal
+from air_ref.parse import load_kernel
+from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
+from sem_ref import SemOptions, run_dispatch
+
+KDIR = Path(__file__).parent / "kernels"
+
+pytestmark = pytest.mark.toolchain
+
+
+@lru_cache(maxsize=None)
+def ll_path(src: str = "sem_cases.metal") -> str:
+    return str(compile_metal(KDIR / src))
+
+
+@lru_cache(maxsize=None)
+def module(kernel: str, src: str = "sem_cases.metal"):
+    return load_kernel(ll_path(src), kernel)
+
+
+def buf(index, arr=None, nbytes=None, valid=True, **kw):
+    if arr is not None:
+        data = np.ascontiguousarray(arr).tobytes()
+        return BufferBinding(index=index, length=len(data), data=data, data_valid=valid, **kw)
+    return BufferBinding(index=index, length=nbytes, data=None, data_valid=False, **kw)
+
+
+def u32(index, v):
+    return BytesBinding(index=index, data=np.uint32(v).tobytes())
+
+
+def i32(index, v):
+    return BytesBinding(index=index, data=np.int32(v).tobytes())
+
+
+def dispatch(kernel, grid, tptg, buffers=(), bytes_args=(), kind="threads", tgmem=None):
+    return Dispatch(kernel=kernel, dispatch_kind=kind, grid=tuple(grid) + (1,) * (3 - len(grid)),
+                    threads_per_threadgroup=tuple(tptg) + (1,) * (3 - len(tptg)),
+                    buffers=list(buffers), bytes_args=list(bytes_args),
+                    threadgroup_memory=tgmem or {})
+
+
+def run(kernel, d, src="sem_cases.metal", **kw):
+    r = run_dispatch(module(kernel, src), d, **kw)
+    assert r.unsupported is None, r.unsupported
+    return r
+
+
+def definite(r):
+    return sorted({f.kind for f in r.findings if f.tier == DEFINITE})
+
+
+def assert_only(r, kind):
+    kinds = sorted({f.kind for f in r.findings if f.tier == DEFINITE})
+    assert kinds == [kind], [(f.kind, f.tier, f.line, f.message) for f in r.findings]
+
+
+def assert_clean(r):
+    assert r.findings == [], [(f.kind, f.tier, f.line, f.message) for f in r.findings]
+
+
+rng = np.random.default_rng(1)
+
+
+# --------------------------------------------------------------------------- oob
+@pytest.mark.parametrize("k", ["oob_read_bug", "oob_read_ok"])
+def test_oob_read(k):
+    n = 1000
+    a = rng.standard_normal(n).astype(np.float32)
+    d = dispatch(k, (4,), (256,), kind="threadgroups",
+                 buffers=[buf(0, a), buf(1, np.zeros(1024, np.float32))], bytes_args=[u32(2, n)])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "oob-read")
+        f = r.findings[0]
+        assert f.details["offset"] == 4000 and f.details["size"] == 4000
+        assert f.thread == ((3, 0, 0), (232, 0, 0))
+    else:
+        assert_clean(r)
+        out = np.frombuffer(r.buffers_out[1], np.float32)
+        assert np.array_equal(out[:n], a * 2) and not out[n:].any()
+
+
+@pytest.mark.parametrize("grid,kind", [((0,), "threadgroups"), ((4, 0), "threadgroups"), ((0,), "threads")])
+@pytest.mark.parametrize("tg_sample", ["auto", "all"])
+def test_empty_grid_runs_no_threadgroup(grid, kind, tg_sample):
+    """A launch with no threadgroups along an axis runs nothing on the GPU (ggml dispatches
+    SET_ROWS with a grid of 0 x 2 x 3). The corner groups used to include x = X - 1 = -1."""
+    a = rng.standard_normal(1000).astype(np.float32)
+    d = dispatch("oob_read_bug", grid, (256,), kind=kind,
+                 buffers=[buf(0, a), buf(1, np.zeros(1024, np.float32))], bytes_args=[u32(2, 1000)])
+    r = run("oob_read_bug", d, tg_sample=tg_sample)
+    assert list(r.threadgroups_run) == []
+    assert_clean(r)
+
+
+@pytest.mark.parametrize("k", ["oob_write_bug", "oob_write_ok"])
+def test_oob_write(k):
+    n = 1000
+    a = rng.standard_normal(n).astype(np.float32)
+    d = dispatch(k, (1024,), (256,), buffers=[buf(0, a), buf(1, np.zeros(n, np.float32))],
+                 bytes_args=[u32(2, n)], kind="threads")
+    d.grid = (1024, 1, 1)
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "oob-write")
+    else:
+        assert_clean(r)
+        assert np.array_equal(np.frombuffer(r.buffers_out[1], np.float32), a)
+
+
+# --------------------------------------------------------------------------- races
+@pytest.mark.parametrize("k", ["clamp_inplace_ok", "clamp_inplace_store_bug",
+                               "clamp_inplace_branch_bug"])
+def test_racing_read_counts_where_its_value_is_used(k):
+    """Surplus threads of the last threadgroup read row 0 while its owner writes it in place:
+    a DEFINITE race only when the value read reaches a store, address or branch."""
+    x = np.abs(rng.standard_normal(96)).astype(np.float32) + 1
+    d = dispatch(k, (96,), (32,), buffers=[buf(0, x), buf(1, np.zeros(96, np.float32))],
+                 bytes_args=[u32(2, 70)])
+    r = run(k, d)
+    races = [f for f in r.findings if f.kind == "race"]
+    if k.endswith("bug"):
+        assert_only(r, "race")
+        assert "the value read is used as" in races[0].message, races[0].message
+    else:
+        assert definite(r) == [] and races, [(f.tier, f.message) for f in r.findings]
+        assert races[0].details.get("unused_read"), races[0].message
+
+
+@pytest.mark.parametrize("k", ["tg_race_bug", "tg_race_ok"])
+def test_tg_race(k):
+    a = rng.standard_normal(128).astype(np.float32)
+    d = dispatch(k, (128,), (64,), buffers=[buf(0, a), buf(1, np.zeros(128, np.float32))])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "race")
+    else:
+        assert_clean(r)
+        out = np.frombuffer(r.buffers_out[1], np.float32).reshape(2, 64)
+        ar = a.reshape(2, 64)
+        assert np.array_equal(out, np.roll(ar, -1, axis=1) + ar)
+
+
+@pytest.mark.parametrize("k", ["xtg_race_bug", "xtg_race_ok"])
+def test_cross_tg_race(k):
+    d = dispatch(k, (4,), (32,), kind="threadgroups", buffers=[buf(0, np.zeros(1, np.uint32))])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "race")
+    else:
+        assert_clean(r)
+        assert np.frombuffer(r.buffers_out[0], np.uint32)[0] == 0 + 1 + 2 + 3
+
+
+# --------------------------------------------------------------------------- barriers
+@pytest.mark.parametrize("k", ["barrier_div_bug", "barrier_div_ok"])
+def test_barrier_divergence(k):
+    d = dispatch(k, (64,), (64,), buffers=[buf(0, np.zeros(64, np.float32))])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "barrier-divergence")
+    else:
+        assert_clean(r)
+        out = np.frombuffer(r.buffers_out[0], np.float32)
+        lid = np.arange(64, dtype=np.float32)
+        ref = np.where(lid < 16, 63 - lid, 2 * lid + (lid - 16))
+        assert np.array_equal(out, ref)
+
+
+# --------------------------------------------------------------------------- uninit
+@pytest.mark.parametrize("k", ["uninit_bug", "uninit_ok"])
+def test_uninit(k):
+    d = dispatch(k, (64,), (64,), buffers=[buf(0, np.zeros(64, np.float32))])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "uninit-read")
+    else:
+        assert_clean(r)
+
+
+# --------------------------------------------------------------------------- int overflow
+@pytest.mark.parametrize("k", ["idx_overflow_bug", "idx_overflow_ok"])
+def test_index_overflow(k):
+    n = 64
+    a = rng.standard_normal(n).astype(np.float32)
+    d = dispatch(k, (8,), (8,), buffers=[buf(0, a), buf(1, np.zeros(8, np.float32))],
+                 bytes_args=[i32(2, 0x40000000), i32(3, n)])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "int-overflow")
+    else:
+        assert_clean(r)
+
+
+# --------------------------------------------------------------------------- div by zero
+@pytest.mark.parametrize("k", ["div_zero_bug", "div_zero_ok"])
+def test_div_zero(k):
+    a = np.arange(32, dtype=np.int32)
+    d = dispatch(k, (32,), (32,), buffers=[buf(0, a), buf(1, np.zeros(32, np.int32))],
+                 bytes_args=[i32(2, 0)])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "div-by-zero")
+    else:
+        assert_clean(r)
+
+
+def test_div_ok_values():
+    a = np.arange(-16, 16, dtype=np.int32)
+    k = "div_zero_bug"
+    d = dispatch(k, (32,), (32,), buffers=[buf(0, a), buf(1, np.zeros(32, np.int32))],
+                 bytes_args=[i32(2, -3)])
+    r = run(k, d)
+    assert_clean(r)
+    assert np.array_equal(np.frombuffer(r.buffers_out[1], np.int32), np.trunc(a / -3).astype(np.int32))
+
+
+# --------------------------------------------------------------------------- inactive lane
+@pytest.mark.parametrize("k", ["shuffle_inactive_bug", "shuffle_inactive_ok"])
+def test_inactive_lane(k):
+    a = rng.standard_normal(24).astype(np.float32)
+    d = dispatch(k, (24,), (24,), buffers=[buf(0, a), buf(1, np.zeros(24, np.float32))])
+    r = run(k, d)
+    if k.endswith("bug"):
+        assert_only(r, "inactive-lane-read")
+    else:
+        assert_clean(r)
+        out = np.frombuffer(r.buffers_out[1], np.float32)
+        ref = a.copy()
+        ref[:8] = a[:8] + a[16:24]
+        assert np.array_equal(out, ref)
+
+
+# --------------------------------------------------------------------------- misaligned
+@pytest.mark.parametrize("off,bug", [(1, "suspect"), (4, False)])
+def test_misaligned(off, bug):
+    # float4 at a float (4-byte) offset: only the 16-byte vector alignment the IR claims is
+    # violated; Apple GPUs align vector accesses per element (docs/apple-gpu.md 3.4), so it is
+    # SUSPECT (Apple MPS convolution gradients load float2 pairs of 65-float tile rows)
+    k = "misaligned_bug"
+    a = rng.standard_normal(64).astype(np.float32)
+    d = dispatch(k, (8,), (8,), buffers=[buf(0, a), buf(1, np.zeros(32, np.float32))],
+                 bytes_args=[u32(2, off)])
+    r = run(k, d)
+    if bug:
+        assert definite(r) == []
+        assert {(f.kind, f.tier) for f in r.findings} == {("misaligned", "suspect")}
+        assert all(f.details.get("element_aligned") == 4 for f in r.findings)
+    else:
+        assert_clean(r)
+        assert np.array_equal(np.frombuffer(r.buffers_out[1], np.float32), a[4:36])
+
+
+@pytest.mark.parametrize("off,tier", [(2, "definite"), (6, "definite"), (4, "suspect"),
+                                      (16, None)])
+def test_misaligned_below_element_alignment(off, tier):
+    # a float4 at a byte offset that is not a multiple of 4: the hardware rounds each element
+    # down and reads other bytes -> DEFINITE
+    k = "misaligned_elem_bug"
+    a = rng.standard_normal(64).astype(np.float32)
+    d = dispatch(k, (8,), (8,), buffers=[buf(0, a), buf(1, np.zeros(32, np.float32))],
+                 bytes_args=[u32(2, off)])
+    r = run(k, d)
+    if tier is None:
+        assert_clean(r)
+    else:
+        assert {(f.kind, f.tier) for f in r.findings} == {("misaligned", tier)}
+
+
+# --------------------------------------------------------------------------- clean kernels
+@pytest.mark.parametrize("n,tg", [(1000, 256), (100, 64), (4096, 1024), (37, 96)])
+def test_reduce_sum_clean(n, tg):
+    a = rng.standard_normal(n).astype(np.float32)
+    ntg = (n + tg - 1) // tg
+    d = dispatch("reduce_sum", (ntg,), (tg,), kind="threadgroups",
+                 buffers=[buf(0, a), buf(1, np.zeros(ntg, np.float32))], bytes_args=[u32(2, n)])
+    r = run("reduce_sum", d)
+    assert_clean(r)
+    out = np.frombuffer(r.buffers_out[1], np.float32)
+    ref = np.pad(a, (0, ntg * tg - n)).reshape(ntg, tg).astype(np.float64).sum(1)
+    assert np.allclose(out, ref, rtol=1e-5, atol=1e-5)
+
+
+@pytest.mark.parametrize("rows,n,tg", [(3, 100, 64), (2, 1000, 256), (1, 33, 32)])
+def test_softmax_clean(rows, n, tg):
+    x = (rng.standard_normal((rows, n)) * 3).astype(np.float32)
+    d = dispatch("softmax_row", (rows,), (tg,), kind="threadgroups",
+                 buffers=[buf(0, x), buf(1, np.zeros_like(x))], bytes_args=[u32(2, n)])
+    r = run("softmax_row", d)
+    assert_clean(r)
+    out = np.frombuffer(r.buffers_out[1], np.float32).reshape(rows, n)
+    e = np.exp(x.astype(np.float64) - x.max(1, keepdims=True))
+    assert np.allclose(out, e / e.sum(1, keepdims=True), rtol=1e-5, atol=1e-7)
+
+
+def test_histogram_clean():
+    n = 300
+    a = rng.integers(0, 1000, n).astype(np.uint32)
+    d = dispatch("histogram", (n,), (64,), buffers=[buf(0, a), buf(1, np.zeros(16, np.uint32))],
+                 bytes_args=[u32(2, n)])
+    r = run("histogram", d)
+    assert_clean(r)
+    assert np.array_equal(np.frombuffer(r.buffers_out[1], np.uint32),
+                          np.bincount(a % 16, minlength=16))
+
+
+def test_generated_inputs_are_suspect_only():
+    # no data for the input -> generated & tainted; the OOB read is still DEFINITE because
+    # its address does not depend on generated data, but nothing data-dependent is.
+    n = 1000
+    d = dispatch("oob_read_bug", (4,), (256,), kind="threadgroups",
+                 buffers=[buf(0, nbytes=4 * n), buf(1, nbytes=4096)], bytes_args=[u32(2, n)])
+    r = run("oob_read_bug", d)
+    assert definite(r) == ["oob-read"]
+
+
+def test_tg_sampling():
+    n = 1 << 16
+    d = dispatch("oob_read_ok", (n // 32,), (32,), kind="threadgroups",
+                 buffers=[buf(0, nbytes=4 * n), buf(1, nbytes=4 * n)], bytes_args=[u32(2, n)])
+    r = run("oob_read_ok", d, options=SemOptions(shape_threadgroups=False, tg_extra_time=0))
+    assert_clean(r)
+    tgs = r.threadgroups_run
+    assert (0, 0, 0) in tgs and (n // 32 - 1, 0, 0) in tgs and len(tgs) <= 16
+    # default: also the power-of-two boundary groups and the groups crossing 2^15 threads,
+    # plus adaptive random groups (bounded)
+    r = run("oob_read_ok", d)
+    assert_clean(r)
+    tgs = r.threadgroups_run
+    assert {(1023, 0, 0), (1024, 0, 0), ((1 << 15) // 32, 0, 0)} <= set(tgs)
+    assert len(tgs) <= 8 + 24 + 4 + 64
+    r2 = run("oob_read_ok", d, tg_sample=[(5, 0, 0), (7, 0, 0)])
+    assert r2.threadgroups_run == [(5, 0, 0), (7, 0, 0)]
+
+
+def test_memflags_strict():
+    a = rng.standard_normal(128).astype(np.float32)
+    d = dispatch("tg_race_memnone", (128,), (64,),
+                 buffers=[buf(0, a), buf(1, np.zeros(128, np.float32))])
+    assert_clean(run("tg_race_memnone", d))
+    r = run("tg_race_memnone", d, options=SemOptions(strict_memflags=True))
+    assert definite(r) == [] and {f.kind for f in r.findings} == {"race"}
+
+
+def test_function_constants():
+    d = dispatch("fconst", (8,), (8,), buffers=[buf(0, np.zeros(8, np.int32))])
+    d.function_constants = {"3": {"type": "int", "value": 5}, "4": {"type": "bool", "value": True}}
+    r = run("fconst", d)
+    assert_clean(r)
+    assert list(np.frombuffer(r.buffers_out[0], np.int32)) == [1000 + 5 * i for i in range(8)]
+
+
+def sgmm_neg_origin(ox, oy, epr):
+    a = np.arange(1, 161, dtype=np.float32)
+    o = BytesBinding(index=2, data=np.array([ox, oy, epr, 0], np.int64).tobytes())
+    return dispatch("sgmm_neg_origin", (32,), (32,),
+                    buffers=[buf(0, a), buf(1, np.zeros(160, np.float32))], bytes_args=[o])
+
+
+@pytest.mark.parametrize("ox,oy,epr", [(-2, -1, 8), (-2, -1, -8), (3, -2, -16)])
+def test_simdgroup_matrix_negative_origin_and_stride(ox, oy, epr):
+    """simdgroup_matrix load / store take origin and stride as signed 64-bit values (MEASURED:
+    origin -2 reads 2 elements before the pointer, docs/apple-gpu.md 4.17): no finding, and the
+    copy covers exactly the 64 addresses of the 8x8 block."""
+    r = run("sgmm_neg_origin", sgmm_neg_origin(ox, oy, epr))
+    assert r.findings == []
+    want = np.zeros(160, np.float32)
+    for row in range(8):
+        for col in range(8):
+            k = 80 + (col + ox) + (row + oy) * epr
+            want[k] = k + 1
+    assert (np.frombuffer(r.buffers_out[1], np.float32) == want).all()
+
+
+def test_simdgroup_matrix_origin_before_the_buffer():
+    """An origin that reaches before the buffer is an out-of-bounds read, not a null access."""
+    r = run("sgmm_neg_origin", sgmm_neg_origin(0, -11, 8))
+    assert {(f.kind, f.tier) for f in r.findings} >= {("oob-read", DEFINITE)}
+    assert all("null" not in f.message for f in r.findings)

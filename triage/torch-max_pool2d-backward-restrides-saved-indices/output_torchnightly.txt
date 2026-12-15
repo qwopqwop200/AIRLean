@@ -1,0 +1,7 @@
+torch 2.17.0.dev20261209
+[1] cpu: indices unchanged by backward: True; strides (12, 1, 6, 3) -> (12, 1, 6, 3)
+[1] mps: indices unchanged by backward: True; strides (12, 1, 6, 3) -> (12, 1, 6, 3)
+[2] max_unpool2d(y, idx) after backward: max |mps - cpu| = 0.0000
+[3] double backward d<grad_x, w>/dv: max |mps - cpu| = 0.0000 (values are O(1))
+    cpu: [-0.0625, 0.3339, 0.3339]  mps: [-0.0625, 0.3339, 0.3339]
+RESULT: no mismatch

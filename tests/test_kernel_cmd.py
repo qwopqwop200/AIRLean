@@ -1,0 +1,129 @@
+"""`airlean kernel` and the framework helpers of airlean.kernel
+(docs/custom-kernels.md): a planted out-of-bounds read gives a DEFINITE (and on the GPU a
+CONFIRMED) finding and exit 1; its fixed twin gives none and exit 0."""
+import importlib.util
+import struct
+
+import numpy as np
+import pytest
+
+from airlean import cli
+from airlean.errors import FINDINGS, OK, USAGE, UsageError
+from airlean.kernel import buffer_bytes, dims
+from airlean.paths import REPO
+
+K = "tests/kernels/kernel_cmd.metal"
+BUGGY = ["kernel", K, "--kernel", "diff", "--grid", "4096", "--threadgroup", "256",
+         "--buf", "inp=4096:float32:arange", "--buf", "out=4096:float32"]
+FIXED = ["kernel", K, "--kernel", "diff_fixed", "--grid", "4096", "--threadgroup", "256",
+         "--buf", "inp=4096:float32:arange", "--buf", "out=4096:float32", "--buf", "n=1:uint32:4096"]
+DEFINITE_LINE = (f"[DEFINITE] oob-read in diff [your kernel] ({K}:8, AIR line 11) thread (255, 0, 0) "
+                 f"of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp'")
+
+
+def test_buffer_specs(tmp_path):
+    assert dims("64x64") == (64, 64, 1) and dims("4,2,3") == (4, 2, 3) and dims("7") == (7, 1, 1)
+    assert buffer_bytes("x=4:int32:arange") == ("x", np.arange(4, dtype=np.int32).tobytes())
+    assert buffer_bytes("x=2x2:float16:1.5")[1] == np.full(4, 1.5, np.float16).tobytes()
+    assert buffer_bytes("x=3:bfloat16:1")[1] == struct.pack("<3H", *[0x3F80] * 3)
+    assert buffer_bytes("x=8:uint8:rand") == buffer_bytes("x=8:uint8:rand")
+    assert buffer_bytes("0=5:float32")[1] == bytes(20)
+    np.save(tmp_path / "a.npy", np.arange(6, dtype=np.int16).reshape(2, 3))
+    assert buffer_bytes(f"x={tmp_path / 'a.npy'}")[1] == np.arange(6, dtype=np.int16).tobytes()
+    for bad in ("x", "x=4:float128", "x=:float32", "x=4:int32:pi", "x=0:int32"):
+        with pytest.raises(UsageError):
+            buffer_bytes(bad)
+
+
+def test_helper_timeout_lets_check_stop_its_program(tmp_path):
+    """The helpers' timeout sends SIGTERM to `airlean check`, which then stops the program it
+    records and its workers: SIGKILL of `airlean check` alone left them running."""
+    import os
+    import subprocess
+    import sys
+    from airlean.kernel import _run
+    mark = tmp_path / "stopped"
+    stub = ("import signal, sys, time\n"
+            f"signal.signal(signal.SIGTERM, lambda *a: (open({str(mark)!r}, 'w').close(), sys.exit(3)))\n"
+            "time.sleep(60)\n")
+    with pytest.raises(subprocess.TimeoutExpired):
+        _run([sys.executable, "-c", stub], 2, dict(os.environ))
+    assert mark.exists()
+
+
+@pytest.mark.toolchain
+def test_planted_oob_and_fixed_twin_without_gpu(monkeypatch, capfd):
+    monkeypatch.chdir(REPO)
+    assert cli.main([*BUGGY, "--no-gpu"]) == FINDINGS
+    assert DEFINITE_LINE in capfd.readouterr().out
+    assert cli.main([*FIXED, "--no-gpu"]) == OK
+    assert "no findings in 1 of 1 launches" in capfd.readouterr().out
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("args, says", [
+    (["--buf", "inp=4096:float32"], "no --buf for out [[buffer(1)]]"),
+    (["--buf", "inp=4096:float32", "--buf", "out=4:float32", "--buf", "nope=1:int32"],
+     "diff has no buffer argument 'nope' (its buffers: inp [[buffer(0)]], out [[buffer(1)]])"),
+])
+def test_usage_errors(monkeypatch, capfd, args, says):
+    monkeypatch.chdir(REPO)
+    assert cli.main(["kernel", K, "--kernel", "diff", "--grid", "4", "--threadgroup", "4", "--no-gpu",
+                     *args]) == USAGE
+    assert says in capfd.readouterr().err
+
+
+@pytest.mark.gpu
+def test_planted_oob_and_fixed_twin(monkeypatch, capfd):
+    monkeypatch.chdir(REPO)
+    assert cli.main(BUGGY) == FINDINGS
+    out = capfd.readouterr().out
+    assert DEFINITE_LINE in out
+    assert "[CONFIRMED] oob-read in diff [your kernel]: GPU shader validation: invalid load" in out
+    assert cli.main(FIXED) == OK
+    assert "no findings in 1 of 1 launches" in capfd.readouterr().out
+
+
+SOURCE = """
+    uint i = thread_position_in_grid.x;
+    out[i] = inp[i + 1] - inp[i];
+"""
+
+
+def _kinds(doc):
+    return {(f["kind"], f["tier"]) for f in doc["findings"]}
+
+
+@pytest.mark.gpu
+def test_mlx_helper_checks_one_call():
+    if importlib.util.find_spec("mlx") is None:
+        pytest.skip("mlx is not installed")
+    import mlx.core as mx
+    from airlean.kernel import metal_kernel
+    k = metal_kernel(name="diff", input_names=["inp"], output_names=["out"], source=SOURCE)
+    x = mx.arange(4096, dtype=mx.float32)
+    call = dict(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1), output_dtypes=[mx.float32])
+    (y,) = k(**call, output_shapes=[(4096,)])          # runs as mx.fast.metal_kernel's would
+    assert y[0].item() == 1.0
+    doc = k.check(**call, output_shapes=[(4096,)])
+    assert doc["exit_code"] == FINDINGS and ("oob-read", "definite") in _kinds(doc), doc["findings"]
+    fixed = metal_kernel(name="diff_fixed", input_names=["inp"], output_names=["out"],
+                         source="uint i = thread_position_in_grid.x;\n"
+                                "if (i + 1 >= inp_shape[0]) return;\nout[i] = inp[i + 1] - inp[i];")
+    doc = fixed.check(**call, output_shapes=[(4095,)])
+    assert doc["exit_code"] == OK and doc["findings"] == []
+
+
+@pytest.mark.gpu
+def test_torch_helper_checks_one_call():
+    if importlib.util.find_spec("torch") is None:
+        pytest.skip("torch is not installed")
+    import torch
+    from airlean.kernel import compile_shader
+    lib = compile_shader(open(REPO / K).read())
+    x = torch.arange(4096, dtype=torch.float32, device="mps")
+    y = torch.empty(4096, dtype=torch.float32, device="mps")
+    doc = lib.check("diff", x, y)
+    assert doc["exit_code"] == FINDINGS and ("oob-read", "definite") in _kinds(doc), doc["findings"]
+    doc = lib.check("diff_fixed", x, y, 4096)
+    assert doc["exit_code"] == OK and doc["findings"] == []
