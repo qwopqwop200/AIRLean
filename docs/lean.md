@@ -82,7 +82,7 @@ by proof.
 
 | Verdict | Search | Lean decider | Proved | Measured or assumed | Tested only |
 |---|---|---|---|---|---|
-| Stage B faults: out of bounds, null or dead access, division by zero, `sdiv` overflow, `unreachable`, poison-like value used (DEFINITE, or CONFIRMED from it) | the Lean finder (`leaneval`, `airlean/leanstageb.py`) | the witness replay (`airlean-check`) and, for the kinds the monitor decides (`monitorlean.MONITORED`: out of bounds, division by zero, poison-like uses), the taint monitor (`monitorcheck`, or the finder's own run); each must keep the finding | `finding_definite_bits` and the scalar rules (`Sem/MonitorSound.lean`); the finder's own findings and shadow rules (`Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`); `judge_confirmed`, `unknown_approx`, `approxOps_udiv` (`Check/Replay.lean`) | A-REPLAY, A-OBE (spin releases), the reciprocal and math tables, the fp32 flush on the exact value | vector, memory, region and call shadows; the evaluator against the reference interpreter ([leandiff.md](leandiff.md)) and the GPU; the recording reader |
+| Stage B faults: out of bounds, null or dead access, division by zero, `sdiv` overflow, `unreachable`, poison-like value used (DEFINITE, or CONFIRMED from it) | the Lean finder (`leaneval`, `airlean/leanstageb.py`) | the witness replay (`airlean-check`) and, for the kinds the monitor decides (`monitorlean.MONITORED`: out of bounds, division by zero, poison-like uses), the taint monitor (`monitorcheck`, or the finder's own run); each must keep the finding | `finding_definite_bits` and the scalar rules (`Sem/MonitorSound.lean`); vector, aggregate and `mfast` rules (`Sem/ShadowSound.lean`); `MemSh`, `loadSh`, `storeSh`, `callWrites` and `CollSh` (`Sem/MemShadowSound.lean`); the finder's findings, shadow rules, access sets and `runTgStep` (`Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`); `judge_confirmed`, `unknown_approx`, `approxOps_udiv` (`Check/Replay.lean`) | A-REPLAY, A-OBE (spin releases), the reciprocal and math tables, the fp32 flush on the exact value | region/may-write tables, calls, `MemSh` overlay / `Hz` log modes, `fnext`, and `RaceDet`; the evaluator against the reference interpreter ([leandiff.md](leandiff.md)) and the GPU; the recording reader |
 | Stage B races, barrier divergence, misaligned access, inactive-lane and never-written values, stale tensors | as above | the witness replay (`Check/Race.lean`, `Check/Replay.lean`) | `racy_unordered`, `items_loop`, `exec_raceFree`, `judge_relaxed`, `judgeRace_refuted` | A-RLX, A-SIMD (a pair inside one SIMD group is not taken), A-REPLAY | that `everyText` checks its conditions; that the trace changes no move |
 | Stage C DEFINITE (`--symbolic`) | `leaneval --symb` (`Symb/Search.lean`, `Symb/Sizes.lean`) | `Symb.solve` (in `leaneval`; `symbcheck` answers the same formulas from text) with Lean's LRAT checker | `holds_of_check_divFacts`; `concrete_sound_of_check` for formulas built from the AIR | none | the translated formula for `int-overflow` claims and unknown values in private memory or vectors (`Tab.query`) |
 | Inter-dispatch: dispatch race, host race, launch limit, GPU error, unwritten read | `airlean/hazard` (access sets from the Lean finder, `leaneval`) | `hazardcheck` | `definite_sound`, `verdictFast_eq`, `pairs_complete`, `race_definite`, `conflict_definite`, `capTier_strong` | A-CMD; the M4 ordering measurement (`hM4`) | the access sets and AIR facts Python sends |
@@ -290,10 +290,15 @@ sections give the definitions and the remaining theorems.
 | `Sem/MonitorSound.lean` | `mstep_o`, `mfast_o`, `mslow_o` | A monitored step's evaluator outcome is `Eval.step`'s with the unit hook: the fault a finding reports happened in the concrete evaluator for the run's inputs. |
 | `Sem/MonitorSound.lean` | `join_bitsExact`, `ni_bits`, `resSh_refines_bits`, `scalarSh_refines_bits`, `mulSh_bitsExact`, `fmaSh_bitsExact`, `freeze_refines_bits`, `finding_definite_bits`, `gepOob_join_uninit` | `TaintNIFull.ni` holds for the evaluator's scalar shadows with a view in which garbage (uninitialised, inactive-lane, stale, racing data, undef) differs between runs (`bitsView`); the scalar result rules refine that monitor, and every DEFINITE access, division, `sdiv` overflow and `unreachable` rests on deciding shadows whose bits are the same in every run. |
 | `Sem/MonitorSound.lean` | `join_tagAgree`, `approx_tagAgree`, `badUse_tag` | Joins keep a value poison-like in both runs, an approximate result promises nothing, and a DEFINITE use of a poison-like value uses one in both runs. |
+| `Sem/ShadowSound.lean` | `shd_clean_bitsExact`, `shd_summary_bitsExact`, `shd_map_not_bitsExact`, `shd_raise_not_bitsExact`, `shd_approx_not_bitsExact`, `shd_join_bitsExact`, `markNew_bitsExact`, `opSh_bitsExact`, `freezeSh_bitsExact`, `opndCode_lt4`, `fastLvl_spec` | Total vector and aggregate shadow operations preserve `allBitsExact` / never produce exact bits from inexact inputs (`Shd.join`, `markNew`, `opSh`, `freezeSh`, `Shd.map`, `Shd.raise`, `Shd.approx`); whenever `mfast` fires, the path is clean, every operand is a clean scalar, and `codeLvl (fastLvl ...)` equals the exact `Lvl.join` of operand levels. |
+| `Sem/ShadowSound.lean` | `selectSh_agree`, `extractElementSh_agree`, `insertElementSh_agree`, `shuffleSh_agree`, `extractValueSh_agree`, `insertValueSh_agree` | Lane-wise relational soundness (`ShdAgree`) of vector and aggregate shadow operations against concrete `Eval` values, covering scalar and vector `select`, `extractelement`, `insertelement`, `shufflevector`, `extractvalue`, and `insertvalue`. |
+| `Sem/MemShadowSound.lean` | `byteAt_fillBytes`, `byteAt_setBytes`, `scanBytes_spec`, `pagedScan_spec`, `pagedSet_spec`, `memSh_store_byte`, `memSh_load_bitsExact`, `memSh_exactIn_iff`, `memSh_taint_inexact`, `memSh_store_load_bitsExact` | Exact byte-array and paged-buffer specifications for `MemSh` in flat mode (`ov = none`): stored bytes read back with their exact tag, `MemSh.load` / `MemSh.exactIn` are exact iff every byte in range is exact with no bad mark in range, and `MemSh.taint` makes every byte in range inexact. |
+| `Sem/MemShadowSound.lean` | `leafFast_eq_load`, `loadSh_bitsExact`, `storeSh_sound`, `callWrites_sound`, `collShs_reduce_bitsExact`, `collShs_scan_bitsExact`, `collShs_mma_bitsExact` | Typed memory shadow soundness (`loadSh`, `storeSh`, `leafFast`, `callWrites` for `memset`/`memcpy`/`frexp`) on flat memory maps, and `CollSh` soundness for SIMD-group reductions, scans, and `simdgroup_matrix` multiply-accumulate. |
 | `Sem/EvalModel.lean` | `evalSem_ok`, `regions_ok`, `rootsOKB_iff`, `eval_step_sim`, `eval_run_reach`, `eval_ni_bits`, `eval_ni_concrete` | Builds a total `TaintNIFull.Sem` instance (`evalSem`) directly from `Sem/Eval.lean` and `Sem/Concrete.lean` with proven byte encoding length, pointer provenance (`evalSem_ok`), exact divisor/overflow fault dependencies (`evalDeps`), CFG region closure (`regions_ok`), and decidable root-table checking (`rootsOKB_iff`); proves single-step and multi-step simulation of the single-function, private-memory evaluator fragment (`eval_step_sim`, `eval_run_reach`) and end-to-end `bitsMon` concrete noninterference (`eval_ni_bits`, `eval_ni_concrete`). |
 | `Sem/FinderSound.lean` | `accessFnd_definite`, `nullFnd_definite`, `misFnd_definite`, `conv_definite`, `rawAcc_suspect`, `texFnd_oob_suspect` | The findings the stage B finder makes outside the monitor (shared, null, misaligned and texture accesses, unmapped raw addresses, the monitor's findings converted) are DEFINITE only on the monitor's basis (a racing read's use: on an untainted path, the race being the replay's), and never for an unmapped raw address or a texture out of range; an access through null faults in the replay's memory. |
 | `Sem/FinderSound.lean` | `add1_defOK`, `add_defOK`, `addAll_defOK`, `sharedAcc_eq_some`, `sharedAcc_replay`, `act_fault`, `act_stop` | The run's table of findings never makes a finding DEFINITE that no rule made DEFINITE; a shared-memory access the finder refuses is out of bounds in the replay's memory (`Mem.access`) and one it accepts does not fault there, when the two tables have the same sizes; a fault the finder does not answer ends the run with an error, an interpreter stop as stopped. |
-| `Sem/FinderSoundSh.lean` | `taintOne_not_bitsExact`, `ptrSh_not_bitsExact`, `racySh_not_bitsExact`, `raise_not_bitsExact`, `schedDep_rmw`, `partShadow_bitsExact`, `partVal_agree`, `partVal_trunc`, `partVal_and`, `partVal_lshr`, `partOp_trunc`, `partOp_and`, `partOp_lshr`, `untie_lane`, `untie_spec` | The finder's own shadow rules never give exact bits from an inexact input; a narrowed read of partly initialised bytes is exact only when the bits it keeps are, and the narrowing is `Sem.Int`'s `trunc`, `and` and `lshr`; stage D's `untie` makes an `fmin`/`fmax` exact only when the operand order and tie rule cannot change it. |
+| `Sem/FinderSound.lean` | `hzRec_sets`, `hzRec_mono`, `hzRec_exact_bit`, `access_hzRec`, `flush_defOK`, `finalize_defOK`, `barrierCheck_defOK`, `tport_hz_mono`, `runTgStep_defOK`, `runTgStep_hz_mono` | Access-set mask soundness in direct mode (`log = none`): `Run.hzRec` sets bit 1 (exact) or bit 2 (tainted) on every tracked byte in range, never clears any bit, sets bit 1 only when untainted, and `Run.access` records with `taint = s.rtaint` when `!s.quiet`. Run-loop invariants: `flush`, `finalize`, `barrierCheck` and every move of `runTgStep` preserve `DefOK ∧ PendingOK` (given `fnext` and tensor hooks emit valid findings) and preserve `HzValid` / `HzMono` (with `tport_hz_mono` proving the tensor port itself is monotone). |
+| `Sem/FinderSoundSh.lean` | `taintOne_not_bitsExact`, `ptrSh_not_bitsExact`, `racySh_not_bitsExact`, `raise_not_bitsExact`, `schedDep_rmw`, `partShadow_bitsExact`, `partVal_agree`, `partVal_trunc`, `partVal_and`, `partVal_lshr`, `partVal_ashr`, `partOp_trunc`, `partOp_and`, `partOp_lshr`, `partOp_ashr`, `untie_lane`, `untie_spec` | The finder's own shadow rules never give exact bits from an inexact input; a narrowed read of partly initialised bytes is exact only when the bits it keeps are, and the narrowing is `Sem.Int`'s `trunc`, `and`, `lshr` and `ashr`; stage D's `untie` makes an `fmin`/`fmax` exact only when the operand order and tie rule cannot change it. |
 | `Sem/RuleIdsCited.lean` | `badRule_cited`, `raceRule_cited`, `decide_rule_cited` | The rule ids the finder computes for a bad value's use and a race, and stage D's, are ids of the table `ruleIds` (docs/findings.md "Rule ids"). |
 
 ### Witness replay
@@ -526,12 +531,7 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
 A finding that depends on one of these items is SUSPECT for now ("SUSPECT by design", second
 table).
 
-- **Soundness of the finder and the monitor beyond the scalar rules:** the instruction classes
-  "Soundness of the monitor's DEFINITE" and "Soundness of the finder" list as not proved (calls,
-  allocas, shared memory, vector shadows, and the executable root/may-write tables; `Sem/EvalModel.lean`
-  now builds a `TaintNIFull.Sem` instance from `Eval` + `Concrete.ops` and proves single-function
-  simulation and `bitsMon` noninterference). The finder's run loop, race detector and
-  access sets are tested against the reference interpreter only.
+- **Remaining monitor and finder pieces:** vector, aggregate, `mfast`, flat `MemSh`, `loadSh`/`storeSh`/`callWrites`, `CollSh`, `partOp`/`partVal` for `ashr`, direct-mode access sets (`Run.hzRec`/`Run.access`), `flush`/`finalize`/`barrierCheck`, `tport_hz_mono` and `runTgStep` are now proved (`Sem/ShadowSound.lean`, `Sem/MemShadowSound.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`), and `Sem/EvalModel.lean` builds a `TaintNIFull.Sem` instance from `Eval` + `Concrete.ops` with single-function simulation and `bitsMon` noninterference. Still tested only (not proved): executable root/may-write tables (`taintDescs`, `taintRoots`, `FnInfo.regionWrites`), calls and frames, `MemSh` overlay mode (`ov = some _`), parallel-TG access-set log mode (`log = some _`), `partial def fnext`, the race detector (`RaceDet`), `Tensor` parametricity, and end-to-end induction over `mstep`.
 - **Results of searches no decider checks:** the races of the inter-dispatch all-threadgroup
   runs (`hazard-sem`); the exact address of a `non-resident` access; the stage B report of a
   launch, which the coverage block counts; the evaluator's values the NaN and precision searches
@@ -1483,32 +1483,53 @@ on operands 0 and 1), `regions_ok` discharges `TaintNIFull.RegionsOK` via `IR.CF
 fault reached by `bitsMon` implies every terminating run from an exact-agreeing state (under any
 oracle) reaches that fault or faults earlier.
 
-**Assumptions.** Outside that single-function concrete fragment (calls, allocas, shared memory,
-vector shadows, and the executable monitor's own root/may-write tables), the link between the
-executable monitor and the abstract `TaintNIFull.Sem` model remains tested by the differential
-tests (`tests/test_lean_monitor.py`, `tests/test_leanstageb.py`, `python tests/leandiff.py compare`).
+**Vector, aggregate and fast-path shadows (`Sem/ShadowSound.lean`).** `Shd.summary`, `Shd.map`,
+`Shd.isExact`, `Shd.clean`, `Shd.join`, `markNew` and `insertValueSh` are total. With recursive
+`Shd.allBitsExact` and lane-wise relational agreement `ShdAgree` (matching `bagree` on scalar
+`.one` and element-wise on `.many`):
+- `shd_clean_bitsExact`, `shd_summary_bitsExact`, `shd_map_not_bitsExact`, `shd_raise_not_bitsExact`,
+  `shd_approx_not_bitsExact`, `shd_join_bitsExact`, `markNew_bitsExact`, `opSh_bitsExact` and
+  `freezeSh_bitsExact` prove every vector/aggregate combinator preserves exactness and never turns
+  an inexact input exact.
+- `selectSh_agree` (both scalar and vector `select`), `extractElementSh_agree`,
+  `insertElementSh_agree`, `shuffleSh_agree` (matching `Eval.shuffleVal`), `extractValueSh_agree`
+  and `insertValueSh_agree` prove lane-wise soundness against `Eval`.
+- `opndCode_lt4` and `fastLvl_spec` prove the fast path `mfast`: whenever it fires, `ts.path.high = false`,
+  every operand is a clean scalar `.one s` with `s.bad = none`, and `codeLvl (fastLvl ...)` equals
+  the exact `Lvl.join` of operand levels.
+
+**Memory and collective shadows (`Sem/MemShadowSound.lean`).** `fillBytes`, `scanGo`, `setGo`,
+`setBlocks`, `LTree.shift`, `LTree.span`, `loadSh` and `storeSh` are total. On flat memory shadows
+(`MemSh.ov = none`, the monitor and serial finder path):
+- `byteAt_fillBytes`, `byteAt_setBytes`, `scanBytes_spec`, `pagedScan_spec` and `pagedSet_spec`
+  specify the byte-array and paged operations; `memSh_store_byte`, `memSh_load_bitsExact`,
+  `memSh_exactIn_iff`, `memSh_taint_inexact` and `memSh_store_load_bitsExact` prove `MemSh`
+  stores, loads, exactness queries and range tainting.
+- `leafFast_eq_load`, `loadSh_bitsExact`, `storeSh_sound` and `callWrites_sound` prove typed
+  loads/stores and `memset`/`memcpy`/`frexp` writes.
+- `collShs_reduce_bitsExact`, `collShs_scan_bitsExact` and `collShs_mma_bitsExact` prove `CollSh`
+  for SIMD-group reductions, scans and `simdgroup_matrix` multiply-accumulate.
+
+**Assumptions.** Outside the single-function concrete fragment of `EvalModel` (and the per-operation
+theorems above), the end-to-end link across calls, allocas, `MemSh` overlays, and executable
+root/may-write tables remains tested by the differential tests (`tests/test_lean_monitor.py`,
+`tests/test_leanstageb.py`, `python tests/leandiff.py compare`).
 
 **Not proved, per instruction class** (tested by those differential tests):
-1. Vector and aggregate shadows: `opSh`, `selectSh` (scalar `select` too: it is built on
-   `Shd.join`), `extractElementSh`, `insertElementSh`, `shuffleSh`, `extractValueSh`,
-   `insertValueSh`, `freezeSh` on vectors, `markNew` (`Shd`'s operations are `partial`).
-2. `Finder.partShadow` for `ashr` (the other narrowings are proved, "Soundness of the finder").
-3. Shadows more exact than the join, justified by measurement or the interpreter's layout:
+1. Shadows more exact than the join, justified by measurement or the interpreter's layout:
    `ptrtoint` bits a buffer's alignment fixes and pointer differences in one allocation, pointer
    comparisons (`addrExact`), the `inbounds` GEP's `gep-oob` mark (`inside`), divisions exact with
    the reciprocal table (`FastDiv`), the approximation rules (`ApproxRules`).
-4. Memory shadows: `MemSh` byte states, `loadSh`, `storeSh`, the writes of `memset`, `memcpy` and
-   `frexp` (`callWrites`).
-5. Regions and may-write sets as executed (`taintDescs`, `taintRoots`,
+2. `MemSh` parallel-TG overlay mode (`MemSh.ov = some _`); the proofs above cover flat mode
+   (`ov = none`).
+3. Regions and may-write sets as executed (`taintDescs`, `taintRoots`,
    `FnInfo.regionWrites`); the model's `regionTaint`, `addrTaint` and `RootsOK` are proved and
    `CFG.closedB` checks every region, but the executable root and may-write tables are not linked
    to them.
-6. Calls, returns and frames (`Path.ret`): the model is one function.
-7. The threadgroup: barriers, SIMD-group collectives (`CollSh`), atomics, the race detector
-   (`RaceDet`), uninitialised threadgroup reads decided at the end (`Races`), and the finder's run
-   loop (`fnext`, `runTg`).
-8. The fast path `mfast` (`lvlCode_join` proves the level-code arithmetic only).
-9. Poison-like uses over a run: `TaintNIFull` has no "use of a poison-like value" fault, so
+4. Calls, returns and frames (`Path.ret`), and full end-to-end induction over `mstep`.
+5. The threadgroup's remaining runtime pieces: `RaceDet`, `partial def fnext`, uninitialised
+   threadgroup reads decided at the end (`Races`), and `Tensor` parametricity (`anyCall`/`runConv`/`runMatmul`).
+6. Poison-like uses over a run: `TaintNIFull` has no "use of a poison-like value" fault, so
    `badUse_tag` is per use, not a theorem over runs.
 
 ## The evaluator as a stage B finder (`Sem/Finder.lean`, `LeanEval.lean`)
@@ -1728,9 +1749,9 @@ Only the following is trusted:
 
 | Finder output | Trusted for | Checked by |
 |---|---|---|
-| The DEFINITE tier of a `MONITORED` kind, when `leanstageb.monitor_said` stands for `monitorcheck` (`leanstageb.monitor_covers`: the run was monitored, not stopped or cut, no thread ran out of steps or spun, the launch is within `monitorcheck`'s limits) | that every run of the inputs the recording did not fix faults too (the replay checks the fault on the recorded run only) | the theorems below and "Soundness of the monitor's DEFINITE" for the rules; the run loop is tested only |
+| The DEFINITE tier of a `MONITORED` kind, when `leanstageb.monitor_said` stands for `monitorcheck` (`leanstageb.monitor_covers`: the run was monitored, not stopped or cut, no thread ran out of steps or spun, the launch is within `monitorcheck`'s limits) | that every run of the inputs the recording did not fix faults too (the replay checks the fault on the recorded run only) | the theorems below (`runTgStep_defOK`, `flush_defOK`, `finalize_defOK`, `barrierCheck_defOK`) and "Soundness of the monitor's DEFINITE" (`ShadowSound`, `MemShadowSound`); `partial def fnext` and `RaceDet` are tested only |
 | Stage D's reference run: the bytes it gives class 1 (exact) and their values; class 2 (approximate only) | `verdictcheck`'s CONFIRMED of a wrong output | `untie_lane` for `DiffExec.untie`; the rest tested (`tests/test_diffexec_lean.py`) |
-| The access sets of an access-set run: read, written and atomic bytes, exact or tainted; the final bytes and states of the written range; whether the run took every threadgroup, read generated bytes or spent the may-write budget; the uses of seeded bytes (`Finder.Hz`) | the inter-dispatch rules (`hazard/access.py`, `hazard/unwritten.py`) | tested only (`tests/test_hazard_lean.py`, `tests/hazard_ref.py`) |
+| The access sets of an access-set run: read, written and atomic bytes, exact or tainted; the final bytes and states of the written range; whether the run took every threadgroup, read generated bytes or spent the may-write budget; the uses of seeded bytes (`Finder.Hz`) | the inter-dispatch rules (`hazard/access.py`, `hazard/unwritten.py`) | `hzRec_sets`, `hzRec_mono`, `hzRec_exact_bit`, `access_hzRec`, `tport_hz_mono`, `runTgStep_hz_mono` for direct-mode masks (`log = none`); parallel-TG log mode and `hzOut` tested (`tests/test_hazard_lean.py`, `tests/hazard_ref.py`) |
 
 Candidates only, which the replay or the inter-dispatch rules check again: the kind, line,
 witness thread and threadgroup, the facts of `verify.FACT_KEYS` (allocation, offset, bytes, use
@@ -1763,26 +1784,41 @@ addresses, misaligned and texture accesses, and converts the monitor's findings:
 `schedDep_rmw`). `partShadow_bitsExact`: the narrowed read of partly initialised bytes is exact
 only when every bit the narrowing keeps is initialised and not generated, and then the narrowed
 value (`partVal`) is the same for any two values that agree on those bits; `partVal_trunc`,
-`partVal_and`, `partVal_lshr` (with `partOp_trunc`, `partOp_and`, `partOp_lshr`) prove `partVal`
-is `Sem.Int`'s `trunc`, `and` and `lshr`. `untie_lane`, `untie_spec`: stage D's `untie` makes an
-`fmin`/`fmax` exact only when no lane holds a NaN or a tie between different bits, and then the
-result does not depend on the operand order or the tie rule.
+`partVal_and`, `partVal_lshr` and `partVal_ashr` (with `partOp_trunc`, `partOp_and`, `partOp_lshr`
+and `partOp_ashr`) prove `partVal` is `Sem.Int`'s `trunc`, `and`, `lshr` and `ashr`. `untie_lane`,
+`untie_spec`: stage D's `untie` makes an `fmin`/`fmax` exact only when no lane holds a NaN or a tie
+between different bits, and then the result does not depend on the operand order or the tie rule.
+
+**Access sets and the run loop** (`FinderSound`). In direct mask mode (`r.hz.log = none`, `HzValid`):
+- `hzRec_sets`: for a tracked allocation (`r.hz.track.get? l.alloc = some size`, `n > 0`, not a
+  constant view), every byte in `[l.off, min (l.off + n) size)` gets bit 1 (`taint = false`) or
+  bit 2 (`taint = true`) set in `r'.hz.masks`.
+- `hzRec_mono`: `Run.hzRec` never clears any recorded bit and leaves other keys and bytes outside
+  `[l.off, l.off + n)` unchanged.
+- `hzRec_exact_bit`: bit 1 (exact) is set at a byte only by a `taint = false` call.
+- `access_hzRec`: `Run.access` records via `Run.hzRec` with `taint = s.rtaint` when `!s.quiet`
+  (leaving `r.hz` unchanged when `s.quiet`) and preserves `HzValid` and `HzMono`.
+- `tport_hz_mono`: all three methods of the tensor port (`tport.ld`, `tport.st`, `tport.edge`)
+  preserve `HzValid` and `HzMono`.
+- `flush_defOK`, `finalize_defOK`, `barrierCheck_defOK`, `runTgStep_defOK` and `runTgStep_hz_mono`:
+  each move of the factored run loop `runTgStep` preserves `DefOK P r ∧ PendingOK P r` (given
+  `fnext`, race, barrier and tensor-step hypotheses emit valid findings) and preserves
+  `HzValid ∧ HzMono` (given tensor-step/tensor-run monotonicity; `fnext` never touches `r.hz`).
 
 **Not proved, per class** (tested by `tests/test_leanstageb.py`, `tests/test_lean_monitor.py`,
 `python tests/leandiff.py compare` and the files above):
-1. The run loop: `fnext`, `runTg`, the scheduler, the step budget and the spin and loop checks.
-   An `infinite-loop` is never DEFINITE (not replayed: `findings.guard_tiers`).
-2. Memory and vector shadows (`Shd.map`, `setBytes`, `MemSh`): the tainting rules are proved per
-   scalar, not for the vectors `Shd.map` applies them to.
-3. The access sets (`Run.hzRec`, `Run.access`, `hzOut`): that the masks hold every byte the run
-   accessed, and that an exact mask means an exact address on an untainted path.
-4. Stage D's classes (`LeanEval.dxViews`, `DiffExec.post`), beyond `untie`.
-5. `partOp` for `ashr`, and the `ptrtoint`, raw-address and paged tables of the setup (`Cfg`,
-   `SizesAgree` for device buffers).
-6. Atomic loads a later threadgroup's store may change: `schedDep` covers read-modify-writes;
+1. `partial def fnext`, the step budget, spin/loop checks, and `Tensor.anyCall`/`runConv`/`runMatmul`
+   parametricity (their `tport` callbacks are proved monotone by `tport_hz_mono`). An
+   `infinite-loop` is never DEFINITE (not replayed: `findings.guard_tiers`).
+2. `MemSh` parallel-TG overlay mode (`ov = some _`) and `Hz` parallel-TG log mode (`log = some _`)
+   and `hzOut` serialization (flat `MemSh` and direct `Hz` masks are proved above).
+3. Stage D's classes (`LeanEval.dxViews`, `DiffExec.post`), beyond `untie`.
+4. The `ptrtoint`, raw-address and paged tables of the setup (`Cfg`, `SizesAgree` for device
+   buffers).
+5. Atomic loads a later threadgroup's store may change: `schedDep` covers read-modify-writes;
    loads rest on A-REPLAY.
-7. The instruction classes of "Soundness of the monitor's DEFINITE", which the finder's DEFINITE
-   also rests on.
+6. The remaining instruction classes of "Soundness of the monitor's DEFINITE", which the finder's
+   DEFINITE also rests on.
 
 ## Stage D's reference run (`Sem/DiffExec.lean`, `LeanEval.lean`)
 

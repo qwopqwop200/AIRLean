@@ -411,15 +411,15 @@ def taintRange (ms : MemShs) (id off n : Nat) : MemShs :=
 
 /-- Shadow of a constant operand: undef and poison are a poison-like `undef` (Python
 `Machine` constants, line 0: reported at the use). -/
-partial def constSh : Val → Shd
+def constSh : Val → Shd
   | .undef _ | .poison _ => .one { bad := some { kind := .undef, line := 0 } }
   | .vec es =>
     let ud := fun (e : Val) => match e with | .undef _ | .poison _ => true | _ => false
     -- every element undef or poison (a `shufflevector`'s unused operand): the uniform shadow
     if es.size > 0 && es.all ud then .one { bad := some { kind := .undef, line := 0 } }
-    else if es.any ud then .many (es.map constSh) else .exact
-  | .agg es => if es.any (fun e => !(constSh e).isExact || (constSh e).summary.bad.isSome)
-      then .many (es.map constSh) else .exact
+    else if es.any ud then .many (es.attach.map fun ⟨e, _⟩ => constSh e) else .exact
+  | .agg es => if es.attach.any (fun ⟨e, _⟩ => !(constSh e).isExact || (constSh e).summary.bad.isSome)
+      then .many (es.attach.map fun ⟨e, _⟩ => constSh e) else .exact
   | _ => .exact
 
 @[inline] def shOf (regs : Array Shd) : Opnd → Shd
@@ -462,21 +462,22 @@ def LTree.elems : LTree → Array LTree
   | .run o n st sz int => Array.ofFn (n := n) fun i => .leaf (o + i.val * st) sz int
 
 /-- The tree with every offset moved by `d`. -/
-partial def LTree.shift (d : Nat) : LTree → LTree
+def LTree.shift (d : Nat) : LTree → LTree
   | .leaf o n int => .leaf (o + d) n int
-  | .node xs => .node (xs.map (LTree.shift d))
+  | .node xs => .node (xs.attach.map fun ⟨x, _⟩ => LTree.shift d x)
   | .run o n st sz int => .run (o + d) n st sz int
 
 /-- The bytes `[lo, hi)` the leaves of a tree cover when they tile them in order (each leaf
 starts where the one before ends); none otherwise. -/
-partial def LTree.span : LTree → Option (Nat × Nat)
+def LTree.span : LTree → Option (Nat × Nat)
   | .leaf o n _ => some (o, o + n)
   | .run o n st sz _ => if st == sz then some (o, o + n * sz) else none
-  | .node xs => match xs[0]? with
-    | none => none
-    | some x0 => xs.foldl (fun acc x => match acc, x.span with
+  | .node xs =>
+    if h : 0 < xs.size then
+      xs.attach.foldl (fun acc ⟨x, _⟩ => match acc, x.span with
         | some (lo, hi), some (lo', hi') => if hi == lo' then some (lo, hi') else none
-        | _, _ => none) (x0.span.map fun (lo, _) => (lo, lo))
+        | _, _ => none) (xs[0].span.map fun (lo, _) => (lo, lo))
+    else none
 
 /-- `n` elements of tree `x` `s` bytes apart from `o`: a run when they are scalars. -/
 def LTree.rep (x : LTree) (n s o : Nat) : LTree :=
@@ -546,14 +547,18 @@ termination_by n - i
 
 /-- The shadow of a load at `base` of allocation `id` (`_leaf_shadow`): an uninitialised or stale
 value read here records the bytes it came from (`Bad.loc`). -/
-partial def loadSh (ms : MemSh) (id base line : Nat) : LTree → Shd
+def loadSh (ms : MemSh) (id base line : Nat) : LTree → Shd
   | .leaf o n int => leaf o n int
   | t@(.node xs) =>
     -- every byte initialised and exact (a vector of thread memory, usually): the exact shadow
     match t.span with
     | some (lo, hi) => if lo < hi && ms.exactIn (base + lo) (hi - lo) then .exact
-      else .many (xs.map elem)
-    | none => .many (xs.map elem)
+      else .many (xs.attach.map fun ⟨x, _⟩ => match x with
+        | .leaf o n int => elemAt o n int
+        | _ => loadSh ms id base line x)
+    | none => .many (xs.attach.map fun ⟨x, _⟩ => match x with
+        | .leaf o n int => elemAt o n int
+        | _ => loadSh ms id base line x)
   | t@(.run o n st sz int) =>
     match t.span with
     | some (lo, hi) => if lo < hi && ms.exactIn (base + lo) (hi - lo) then .exact
@@ -566,9 +571,6 @@ where
       else { s with bad := s.bad.map fun b => { b with loc := some (id, base + o, n) } })
   /-- A scalar element: `leafFast`, else as a leaf. -/
   elemAt (o n : Nat) (int : Bool) : Shd := (leafFast ms (base + o) n).getD (leaf o n int)
-  elem (x : LTree) : Shd := match x with
-    | .leaf o n int => elemAt o n int
-    | _ => loadSh ms id base line x
 
 /-- The leaves of a stored value's shadow with their offsets and sizes; a shadow kept for a
 whole element covers each of its leaves (`Machine._flat_shadow`). -/
@@ -596,31 +598,46 @@ def reportable (ext : Option (Nat × Nat)) (sp : AddrSpace) (base : Int) (n : Na
       if !(a ≥ hi || a + k ≤ lo) then return some (x, false)
   return unknown.map (·, true)
 
-partial def storeSh (s : Shd) (base : Nat) (ms : MemSh) : LTree → MemSh
+/-- Scalar elements: a store for each run of equal shadows (`storeSh`). -/
+def storeLeafRuns (base : Nat) (ms : MemSh) (xs : Array LTree) (ys : Array Shd) : MemSh :=
+  let (ms, run) := (xs.zip ys).foldl (init := (ms, (none : Option (Nat × Nat × Sh))))
+    fun (ms, run) (x, y) => match x with
+      | .leaf o n _ =>
+        let sh := y.summary
+        match run with
+        | some (a, k, r) =>
+          if r == sh then (ms, some (a, k + n, r))
+          else (ms.store (base + a) k r, some (o, n, sh))
+        | none => (ms, some (o, n, sh))
+      | _ => (ms, run)
+  match run with
+  | some (a, k, r) => ms.store (base + a) k r
+  | none => ms
+
+def storeSh (s : Shd) (base : Nat) (ms : MemSh) : LTree → MemSh
   | .leaf o n _ => ms.store (base + o) n s.summary
-  | t =>
-    let xs := t.elems
+  | t@(.run _ _ _ _ _) =>
     -- one shadow for every leaf and the leaves tile their bytes: one store
     match s, t.span with
     | .one x, some (lo, hi) => ms.store (base + lo) (hi - lo) x
     | .many ys, some _ =>
-      -- scalar elements: a store for each run of equal shadows
-      if ys.size == xs.size && xs.all (· matches .leaf ..) then
-        let (ms, run) := (xs.zip ys).foldl (init := (ms, (none : Option (Nat × Nat × Sh))))
-          fun (ms, run) (x, y) => match x with
-            | .leaf o n _ =>
-              let sh := y.summary
-              match run with
-              | some (a, k, r) =>
-                if r == sh then (ms, some (a, k + n, r))
-                else (ms.store (base + a) k r, some (o, n, sh))
-              | none => (ms, some (o, n, sh))
-            | _ => (ms, run)
-        match run with
-        | some (a, k, r) => ms.store (base + a) k r
-        | none => ms
-      else (xs.zipIdx).foldl (fun m (x, i) => storeSh (s.get i) base m x) ms
-    | _, _ => (xs.zipIdx).foldl (fun m (x, i) => storeSh (s.get i) base m x) ms
+      let xs := t.elems
+      if ys.size == xs.size && xs.all (· matches .leaf ..) then storeLeafRuns base ms xs ys
+      else (xs.zipIdx).foldl (fun m (x, i) => match x with
+        | .leaf o' n' _ => m.store (base + o') n' (s.get i).summary
+        | _ => m) ms
+    | _, _ =>
+      let xs := t.elems
+      (xs.zipIdx).foldl (fun m (x, i) => match x with
+        | .leaf o' n' _ => m.store (base + o') n' (s.get i).summary
+        | _ => m) ms
+  | t@(.node xs) =>
+    match s, t.span with
+    | .one x, some (lo, hi) => ms.store (base + lo) (hi - lo) x
+    | .many ys, some _ =>
+      if ys.size == xs.size && xs.all (· matches .leaf ..) then storeLeafRuns base ms xs ys
+      else (xs.attach.zipIdx).foldl (fun m (⟨x, _⟩, i) => storeSh (s.get i) base m x) ms
+    | _, _ => (xs.attach.zipIdx).foldl (fun m (⟨x, _⟩, i) => storeSh (s.get i) base m x) ms
 
 /-! ## One monitored step -/
 

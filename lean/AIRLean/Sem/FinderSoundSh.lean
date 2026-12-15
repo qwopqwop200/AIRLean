@@ -13,9 +13,9 @@ plain load (`racySh`), the result of an atomic whose value the schedule chooses 
   `and`, `lshr` or `ashr` with a constant (`partOp`), is exact when none of the bits the
   narrowing keeps is uninitialised or generated. `partShadow_bitsExact`: then the narrowed value
   (`partVal`) is the same for any two values that agree on the initialised, not generated
-  bits, which is what `Sh.bitsExact` claims (`MonitorSound`). `partVal_trunc`, `partVal_and` and
-  `partVal_lshr` prove `partVal` is the evaluator's `trunc`, `and` and `lshr` (`Sem.Int`) for
-  `partOp`'s masks.
+  bits, which is what `Sh.bitsExact` claims (`MonitorSound`). `partVal_trunc`, `partVal_and`,
+  `partVal_lshr` and `partVal_ashr` prove `partVal` is the evaluator's `trunc`, `and`, `lshr` and
+  `ashr` (`Sem.Int`) for `partOp`'s masks.
 * `DiffExec.untie` (stage D's reference run): an `fmin`/`fmax` of a constant and a register that
   only `Concrete.swapsTie` makes approximate is exact when no lane holds a NaN or a tie between
   different bits (`bitTie`). `untie_lane`: then `Float.minmax` gives the same bits with the
@@ -299,9 +299,9 @@ theorem untie_spec (o : DiffExec.Opts) (ins : Eval.PI) (regs : Array Val) (shOf 
 
 /-! ## `partVal` is the evaluator's narrowing
 
-For the `trunc`, `and` and `lshr` that `partOp` takes, `partVal` of its `(keep, shift, fill,
-sign)` computes what `Sem.Int` computes from a `w`-bit operand (`and`: the operand `x &&& k`,
-`lshr`: `x >>> k`, `trunc`: `x &&& mask w`). -/
+For the `trunc`, `and`, `lshr` and `ashr` that `partOp` takes, `partVal` of its `(keep, shift,
+fill, sign)` computes what `Sem.Int` computes from a `w`-bit operand (`and`: the operand `x &&& k`,
+`lshr`: `x >>> k`, `ashr`: `Int.ashrE w x k`, `trunc`: `x &&& mask w`). -/
 
 theorem bit_toNat (x : UInt64) (j : Nat) : bit x j = x.toNat.testBit j := rfl
 
@@ -358,6 +358,16 @@ theorem partOp_lshr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hk : (k &&& mask 
   have hn : ¬ ((k &&& mask w).toNat ≥ w) := by omega
   simp only [partOp, e, hb, Bool.false_and, Bool.false_eq_true, ↓reduceIte, hn]
 
+theorem partOp_ashr (w w' : Nat) (a : Eval.Opnd) (k : UInt64) (hk : (k &&& mask w).toNat < w) :
+    partOp (.ibin .ashr [] (.int w) a (.const (.int w' k))) =
+      some (a, mask w &&& ~~~((1 <<< (k &&& mask w)) - 1), k &&& mask w,
+        if w - (k &&& mask w).toNat < 64 then mask w &&& ~~~((1 <<< (w - (k &&& mask w).toNat).toUInt64) - 1) else 0,
+        (w - 1).toUInt64) := by
+  have e : partOp.mask w = mask w := rfl
+  have hb : (BinOp.ashr == BinOp.ashr) = true := rfl
+  have hn : ¬ ((k &&& mask w).toNat ≥ w) := by omega
+  simp only [partOp, e, hb, Bool.true_and, decide_eq_true_eq, ↓reduceIte, hn]
+
 /-- `trunc` to `w`: `x &&& mask w` (`Int.trunc`). -/
 theorem partVal_trunc (w : Nat) (x : UInt64) : partVal (mask w) 0 0 0 x = x &&& mask w := by
   rw [partVal_nofill]
@@ -386,5 +396,103 @@ theorem partVal_lshr {w : Nat} (hw : w ≤ 64) {x k : UInt64} (hk : k.toNat < w)
   · simp
   · have := bit_width hw hx h
     simp [this]; omega
+
+/-- `ashr` by `k < w` of a `w`-bit operand: `Int.ashrE w x k` (`Int.ashr` without flags). -/
+theorem partVal_ashr {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) {x k : UInt64} (hk : k.toNat < w)
+    (hx : x &&& ~~~mask w = 0) :
+    partVal (mask w &&& ~~~((1 <<< k) - 1)) k
+      (if w - k.toNat < 64 then mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0)
+      (w - 1).toUInt64 x = Int.ashrE w x k := by
+  have hx_eq : x = x &&& mask w := ext_bits fun i => by
+    simp only [bit_and, bit_mask hw]
+    cases h : bit x i
+    · simp
+    · simp [bit_width hw hx h]
+  have hx_lt : x.toNat < 2 ^ w := by
+    have hle : x.toNat ≤ (mask w).toNat := by
+      rw [hx_eq, UInt64.toNat_and]; exact Nat.and_le_right
+    have hm := Int.toNat_mask hw
+    have hpos : 0 < 2 ^ w := Nat.two_pow_pos w
+    omega
+  let X : BitVec w := BitVec.ofNat w x.toNat
+  have hrel : Int.Rel w x X := by
+    unfold Int.Rel; simp [X, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hx_lt]
+  have hash : Int.Rel w (Int.ashrE w x k) (X.sshiftRight k.toNat) :=
+    Int.rel_ashr h0 hw hrel (by omega)
+  have hbit_x : ∀ j, X.getLsbD j = bit x j := by
+    intro j
+    rw [bit_toNat, BitVec.getLsbD_ofNat]
+    cases hb : x.toNat.testBit j
+    · simp
+    · have hlt : j < w := bit_width hw hx (by simpa [bit_toNat] using hb)
+      simp [hlt]
+  have hmsb : X.msb = bit x (w - 1) := by
+    rw [BitVec.msb_eq_getLsbD_last, hbit_x]
+  have hsign : ((x >>> (w - 1).toUInt64) &&& 1 == 1) = bit x (w - 1) := by
+    rw [shr_and_one]
+    have hw1 : (w - 1).toUInt64.toNat = w - 1 := by simp; omega
+    rw [hw1, Nat.mod_eq_of_lt (by omega)]
+  have hlow : ((x &&& (mask w &&& ~~~((1 <<< k) - 1))) >>> k) = x >>> k := by
+    rw [← partVal_nofill (sign := 0), partVal_lshr hw hk hx]
+  apply ext_bits; intro i
+  have hrhs : bit (Int.ashrE w x k) i = (X.sshiftRight k.toNat).getLsbD i := by
+    rw [bit_toNat, hash]; rfl
+  rw [hrhs, BitVec.getLsbD_sshiftRight, hmsb, hbit_x]
+  unfold partVal
+  rw [hlow, hsign, bit_or, bit_shr, Nat.mod_eq_of_lt (by omega : k.toNat < 64)]
+  by_cases hi : i < w
+  · have hni : ¬ w ≤ i := by omega
+    simp only [hni, decide_false, Bool.not_false, Bool.true_and]
+    by_cases hki : k.toNat + i < w
+    · have hfill0 : bit (if (if w - k.toNat < 64 then mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0) != 0 &&
+          bit x (w - 1) then (if w - k.toNat < 64 then mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0) else 0) i = false := by
+        split
+        · split
+          · next hlt64 =>
+            have hs : (w - k.toNat).toUInt64.toNat = w - k.toNat := by simp; omega
+            rw [bit_and, bit_not, bit_low (by rw [hs]; omega), hs]
+            have : i < w - k.toNat := by omega
+            simp [this]
+          · exact bit_zero i
+        · exact bit_zero i
+      rw [hfill0]; simp [hki]
+    · have hx0 : bit x (k.toNat + i) = false := by
+        cases h : bit x (k.toNat + i)
+        · rfl
+        · have := bit_width hw hx h; omega
+      have hlt64 : w - k.toNat < 64 := by omega
+      have hne0 : (mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1)) ≠ 0 := by
+        intro hz
+        have := congrArg (bit · i) hz
+        have hs : (w - k.toNat).toUInt64.toNat = w - k.toNat := by simp; omega
+        rw [bit_and, bit_not, bit_mask hw, bit_low (by rw [hs]; omega), hs, bit_zero] at this
+        have h1 : i < 64 := by omega
+        have h2 : ¬ i < w - k.toNat := by omega
+        simp [hi, h1, h2] at this
+      have hb_fill : bit (mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1)) i = true := by
+        have hs : (w - k.toNat).toUInt64.toNat = w - k.toNat := by simp; omega
+        rw [bit_and, bit_not, bit_mask hw, bit_low (by rw [hs]; omega), hs]
+        have h1 : i < 64 := by omega
+        have h2 : ¬ i < w - k.toNat := by omega
+        simp [hi, h1, h2]
+      have hne_bool : ((mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1)) != 0) = true :=
+        bne_iff_ne.2 hne0
+      simp only [hki, ↓reduceIte, hx0, Bool.false_or, hlt64, hne_bool, Bool.true_and]
+      cases bit x (w - 1)
+      · simp [bit_zero]
+      · simpa using hb_fill
+  · have hle : w ≤ i := by omega
+    have hx0 : bit x (k.toNat + i) = false := by
+      cases h : bit x (k.toNat + i)
+      · rfl
+      · have := bit_width hw hx h; omega
+    have hfill0 : bit (if (if w - k.toNat < 64 then mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0) != 0 &&
+        bit x (w - 1) then (if w - k.toNat < 64 then mask w &&& ~~~((1 <<< (w - k.toNat).toUInt64) - 1) else 0) else 0) i = false := by
+      split
+      · split
+        · rw [bit_and, bit_mask hw]; simp [hi]
+        · exact bit_zero i
+      · exact bit_zero i
+    rw [hx0, hfill0]; simp [hle]
 
 end AIRLean.Sem.FinderSoundSh
