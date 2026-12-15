@@ -194,7 +194,9 @@ def check(ll, d, res, *, max_steps_per_thread: int = 2_000_000, seed: int = 0,
     """Lean's monitor decides the DEFINITE findings of res (run_dispatch's result for d, whose
     AIR file is `ll`) of the MONITORED kinds: the ones it does not give DEFINITE become SUSPECT
     (module docstring)."""
-    todo = [f for f in res.findings if f.tier == DEFINITE and f.kind in MONITORED]
+    # tensor-op findings are decided by airlean-check (monitorcheck does not model Metal 4 tensor ops)
+    todo = [f for f in res.findings if f.tier == DEFINITE and f.kind in MONITORED
+            and (f.details or {}).get("source", "sem") != "tensor-op"]
     if not todo:
         return
     leanexe.require("monitorcheck", "stage B's DEFINITE findings (the taint monitor)")

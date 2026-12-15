@@ -10,6 +10,7 @@ import AIRLean.Sem.ApproxRules
 import AIRLean.Check.Texture
 import AIRLean.Sem.MathTab
 import AIRLean.Check.PoisonBranch
+import AIRLean.Sem.Tensor
 
 /-!
 # Replaying a stage-B witness
@@ -108,6 +109,12 @@ inductive Expect where
   /-- A value a load at the line read from outside the bound tensor's storage (inside its
   MTLBuffer) reaches a tensor's storage (`stale-tensor-use`). -/
   | stale
+  /-- A Metal 4 tensor operation built for `scopeSgs` SIMD-groups runs in a launch of
+  `launchSgs` SIMD-groups (`tensor-op-scope`). -/
+  | tensorScope (scopeSgs launchSgs : Nat)
+  /-- Threads of a Metal 4 tensor operation's execution scope enter non-uniformly while
+  another live thread of the scope waits elsewhere (`tensor-op-uniform`). -/
+  | tensorUniform
   deriving Repr, BEq
 
 structure Claim where
@@ -179,6 +186,13 @@ def claimOf (f : Json) : Except String Claim := do
     if kind == "uninit-read" then mk .uninit else throw s!"{kind} with rule {rule}"
   | "stale-tensor-use" =>
     if kind == "oob-tensor" || kind == "oob-annotated" then mk .stale else throw s!"{kind} with rule {rule}"
+  | "tensor-op-scope" =>
+    if kind != "launch-limit" then throw s!"{kind} with rule {rule}"
+    match fn "scope_simdgroups", fn "launch_simdgroups" with
+    | some ss, some ls => mk (.tensorScope ss ls)
+    | _, _ => throw "the tensor-op-scope fact is incomplete"
+  | "tensor-op-uniform" =>
+    if kind == "barrier-divergence" then mk .tensorUniform else throw s!"{kind} with rule {rule}"
   | _ => throw s!"Lean does not replay {kind} findings (rule {rule})"
 
 /-! ## The launch -/
@@ -1078,6 +1092,16 @@ def unknownAtomic (unk : Nat → Bool) (e : ThreadEvent) : Bool :=
   | .atomic _ _ (.ptr _ q) _ _ => unk q.alloc
   | _ => false
 
+/-- Pending Metal 4 tensor operation call of a replay thread. -/
+structure TensorWait where
+  name : String
+  rty : Ty
+  args : Array Val
+  line : Nat
+  isRun : Bool
+  whole : Bool
+  scopeN : Nat
+
 /-- A thread of the replay: the evaluator's thread under the scheduler, its index, and what the
 replay did past the interpreter's faults. -/
 structure RTh (P : Type) where
@@ -1102,6 +1126,12 @@ structure RTh (P : Type) where
   /-- Fences and atomics whose order is not relaxed it requested (`liftY`): the race judge
   models relaxed atomics only (`Check/Relaxed.lean`). -/
   orders : Nat := 0
+  /-- Pending Metal 4 tensor operation call (`tensorCallOf`). -/
+  tens : Option TensorWait := none
+  /-- Tensor-op execution-scope mismatch seen by this thread: (line, scopeSgs, launchSgs). -/
+  tscope : Option (Nat × Nat × Nat) := none
+  /-- Non-uniform tensor-op entry seen by this thread: (line, another live thread waits elsewhere). -/
+  tuniform : Option (Nat × Bool) := none
 
 instance {P : Type} [Inhabited P] : Inhabited (RTh P) := ⟨{ th := default, idx := 0 }⟩
 
@@ -1408,6 +1438,8 @@ structure Hooks where
   /-- After `load`: bytes never written are poison, and a thread that read one `chose`
   (`uninitPoison`; the fault replay). -/
   uninitUnknown : Bool := false
+  /-- Scheduling keys (`Eval.prioOf`) for tensor `run` call lines (`tensorPrios`). -/
+  tprios : Std.HashMap Nat Nat := {}
 
 /-- Is `e` a plain atomic store (`air.atomic.*.store`), whose result and new value do not rest
 on the bytes it replaces? -/
@@ -1575,6 +1607,52 @@ def poisonStore (e : ThreadEvent) : Option (List (Group.Loc × ByteArray)) :=
     | _, _ => none
   | _ => none
 
+/-- Scheduling keys (`Eval.prioOf`) for Metal 4 tensor `run` call lines in `mod`. -/
+def tensorPrios (mod : IR.Module) : Std.HashMap Nat Nat := Id.run do
+  let isRunOp (op : Op) : Bool := match op with
+    | .call c .. => c.startsWith (Tensor.MM ++ "run") || c.startsWith (Tensor.CONV ++ "run_")
+    | _ => false
+  let mut m : Std.HashMap Nat Nat := {}
+  for f in mod.functions do
+    if !f.blocks.any (fun b => b.instrs.any (fun i => isRunOp i.op)) then continue
+    let mut labels : Std.HashMap String Nat := {}
+    for h : bi in [0:f.blocks.size] do labels := labels.insert f.blocks[bi].label bi
+    let succ := f.blocks.map fun b =>
+      ((b.instrs.back?.map (Eval.succLabels ·.op)).getD []).filterMap labels.get?
+    let rpo := Eval.rpoOf succ
+    for h : bi in [0:f.blocks.size] do
+      let rp := rpo.getD bi 0
+      for i in f.blocks[bi].instrs do
+        if isRunOp i.op then m := m.insert i.line (Eval.prioOf rp i.line)
+  return m
+
+/-- If `e` is a Metal 4 tensor operation call (either yielded as `.call` when it has a shared
+pointer, or faulted as `.unsupported` on an `.ext` instruction when all its operands are private
+or scalar), return `(name, rty, args, line, thResumed)`. -/
+def tensorCallOf {P : Type} (p : Eval.Prog) (ga : Array GA) (th : GroupEval.Th P)
+    (e : ThreadEvent) : Option (String × Ty × Array Val × Nat × GroupEval.Th P) :=
+  match e with
+  | .call name rty args line =>
+    if Tensor.isTensor name then some (name, rty, args, line, th) else none
+  | .fault (.unsupported _) line =>
+    let t := th.t
+    let ins := (p.fns.getD t.fn default).code.getD t.pc default
+    match ins.op with
+    | .ext name rty opnds =>
+      if Tensor.isTensor name then
+        let args := opnds.map fun o => gaPtr ga (Eval.fetch t.regs o)
+        some (name, rty, args, line, { th with t := { t with pc := t.pc + 1, pending := ins.dst } })
+      else none
+    | _ => none
+  | _ => none
+
+def watchRTh {P : Type} (hk : Hooks) (rt : RTh P) (e : ThreadEvent) : RTh P :=
+  match hk.watch rt.idx e with
+  | 0 => rt
+  | 1 => { rt with seen := rt.seen + 1 }
+  | 3 => { rt with marks := rt.marks + 1 }
+  | _ => { rt with seen := rt.seen + 1, hits := rt.hits + 1 }
+
 /-- Thread `rt` up to its next scheduler request (`GroupEval.next`), going past the faults the
 interpreter goes past unless `want` (thread index, line, fault) says to stop there. `k` bounds
 the evaluator runs. -/
@@ -1590,12 +1668,41 @@ def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
       let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
       let e := gaEvent ga e
       let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u }
-      let rt := match hk.watch rt.idx e with
-        | 0 => rt
-        | 1 => { rt with seen := rt.seen + 1 }
-        | 3 => { rt with marks := rt.marks + 1 }
-        | _ => { rt with seen := rt.seen + 1, hits := rt.hits + 1 }
+      let rt := watchRTh hk rt e
       let line := evLine e
+      if let some (name, rty, args, tline, th) := tensorCallOf p ga rt.th e then
+        if args.any deepUndef then .fault (.unsupported s!"undef tensor operand at line {tline}") tline rt
+        else if args.any deepPoison then .fault (.unsupported s!"poison tensor operand at line {tline}") tline rt
+        else
+        let conv := name.startsWith (Tensor.CONV ++ "run_")
+        let isRun := conv || name.startsWith (Tensor.MM ++ "run")
+        if !isRun then
+          .fence 0 .monotonic 0 { rt with th, tens := some ⟨name, rty, args, tline, false, false, 0⟩ }
+        else
+          let ctx := th.t.ctx
+          let ntg := ctx.dispatchTsz.x * ctx.dispatchTsz.y * ctx.dispatchTsz.z
+          let sgs := (ntg + Tensor.SIMD - 1) / Tensor.SIMD
+          let need := if conv then 2 else 1
+          let n := if args.size < need then 0 else match args[args.size - need]? with
+            | some (.int _ b) => b.toNat
+            | _ => 0
+          let model := if conv then (Tensor.convRun? name args.size).isSome
+            else (Tensor.runSlots name args.size).isSome
+          if n > Tensor.SIMD && n % Tensor.SIMD == 0 && n / Tensor.SIMD != sgs then
+            .fault (.unsupported "tensor-op-scope") tline
+              { rt with th, tscope := some (tline, n / Tensor.SIMD, sgs) }
+          else if !model then
+            .fault (.unsupported s!"intrinsic {name}") tline { rt with th }
+          else if n == 0 || n % Tensor.SIMD != 0 || ntg % Tensor.SIMD != 0 ||
+              (n > Tensor.SIMD && ctx.tsz.x * ctx.tsz.y * ctx.tsz.z != n) || (conv && n != ntg) then
+            .fault (.unsupported s!"tensor operation: run with a scope of {n} threads in a threadgroup of {ntg}")
+              tline { rt with th }
+          else
+            let whole := conv || n > Tensor.SIMD
+            let prio := (hk.tprios.get? tline).getD tline
+            .coll tline prio { kind := .sync } #[]
+              { rt with th, tens := some ⟨name, rty, args, tline, true, whole, n⟩ } (fun r _ => r)
+      else
       let after : Option (Fault × After P) := match e with
         | .fault f _ => some (f, afterFault ops p poisonOf rt.th f)
         | _ => sharedAfter cd poisonOf probe rt.th e
@@ -1697,6 +1804,8 @@ def expectText : Expect → String
   | .inactive => "use of a value read from an inactive lane"
   | .uninit => "use of threadgroup bytes never written"
   | .stale => "use of bytes read outside the bound tensor's storage"
+  | .tensorScope ss ls => s!"tensor operation built for {ss} SIMD-groups in a launch of {ls} SIMD-groups"
+  | .tensorUniform => "non-uniform entry into a tensor operation"
 
 /-- Does `nm` (a binding name of the replay, `buffer(0)`) name the interpreter's allocation `a`
 (`buffer(0) 'x'`, `buffer(0) 'x' = buffer(1) 'y'`)? -/
@@ -1852,6 +1961,88 @@ theorem judgeMisaligned_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Arra
   · rename_i _ _ r hv hr
     split at h
     · exact ⟨hv, r, hr, by assumption⟩
+    · split at h <;> cases h
+
+/-- Tensor-op execution-scope mismatch (`tensor-op-scope`): confirmed when the witness thread
+reaches the claimed `run` line with the claimed `(scopeSgs, launchSgs)` mismatch and no choice. -/
+def judgeTensorScope {P : Type} (c : Claim) (wit ss ls : Nat) (ths : Array (RTh P))
+    (finished : Bool) : Outcome :=
+  match knownValues ths, ths[wit]? with
+  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
+  | none, none => .unsupported "the witness thread is not in its threadgroup"
+  | none, some r =>
+    match r.tscope with
+    | some (line, gotSs, gotLs) =>
+      if line == c.line && gotSs == ss && gotLs == ls then
+        .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} reaches a tensor operation at line {c.line} built for {ss} SIMD-groups in a launch of {ls} SIMD-groups"
+      else if !ths.any (·.chose) then
+        .refuted s!"thread {c.lid.toList} of threadgroup {c.tg.toList} reaches a scope mismatch ({gotSs} vs {gotLs} SIMD-groups) at line {line}, not {ss} vs {ls} at line {c.line}"
+      else .unsupported s!"scope mismatch differs at line {line}, past unknown values"
+    | none =>
+      if finished && !ths.any (·.chose) then
+        .refuted "the witness threadgroup runs to its end with no tensor operation scope mismatch"
+      else .unsupported s!"no tensor operation scope mismatch at line {c.line} in the part of the run replayed"
+
+theorem judgeTensorScope_confirmed {P : Type} {c : Claim} {wit ss ls : Nat} {ths : Array (RTh P)}
+    {finished : Bool} {w : String} (h : judgeTensorScope c wit ss ls ths finished = .confirmed w) :
+    knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.tscope = some (c.line, ss, ls) := by
+  unfold judgeTensorScope at h
+  split at h
+  · cases h
+  · cases h
+  · rename_i _ _ r hv hr
+    split at h
+    · rename_i line gotSs gotLs hts
+      split at h
+      · rename_i heq
+        simp only [Bool.and_eq_true, beq_iff_eq] at heq
+        obtain ⟨⟨rfl, rfl⟩, rfl⟩ := heq
+        exact ⟨hv, r, hr, hts⟩
+      · split at h <;> cases h
+    · split at h <;> cases h
+
+/-- Tensor-op non-uniform entry (`tensor-op-uniform`): confirmed when the witness thread enters a
+tensor `run` at the claimed line while another live thread of its execution scope waits elsewhere
+(returned lanes do not confirm). -/
+def judgeTensorUniform {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
+    (finished : Bool) : Outcome :=
+  match knownValues ths, ths[wit]? with
+  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
+  | none, none => .unsupported "the witness thread is not in its threadgroup"
+  | none, some r =>
+    match r.tuniform with
+    | some (site, true) =>
+      if site == c.line then
+        .confirmed s!"threads of threadgroup {c.tg.toList} enter the tensor operation at line {c.line} non-uniformly while other live threads of its execution scope wait elsewhere"
+      else if !ths.any (·.chose) then
+        .refuted s!"non-uniform tensor operation entry occurs at line {site}, not line {c.line}"
+      else .unsupported s!"non-uniform tensor operation entry occurs at line {site}, past unknown values"
+    | some (site, false) =>
+      if !ths.any (·.chose) then
+        .refuted s!"the other threads of the tensor operation's execution scope at line {site} have returned"
+      else .unsupported s!"the other threads of the tensor operation's execution scope at line {site} have returned"
+    | none =>
+      if finished && !ths.any (·.chose) then
+        .refuted "every tensor operation in the witness threadgroup is entered uniformly by its execution scope"
+      else .unsupported s!"no non-uniform tensor operation entry at line {c.line} in the part of the run replayed"
+
+theorem judgeTensorUniform_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
+    {finished : Bool} {w : String} (h : judgeTensorUniform c wit ths finished = .confirmed w) :
+    knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.tuniform = some (c.line, true) := by
+  unfold judgeTensorUniform at h
+  split at h
+  · cases h
+  · cases h
+  · rename_i _ _ r hv hr
+    split at h
+    · rename_i site htu
+      split at h
+      · rename_i heq
+        simp only [beq_iff_eq] at heq
+        subst heq
+        exact ⟨hv, r, hr, htu⟩
+      · split at h <;> cases h
+    · split at h <;> cases h
     · split at h <;> cases h
 
 /-- Two runs that differ only in the value of what the claim says is undefined (all zero bits,
@@ -2142,6 +2333,321 @@ def misalignedAt (cd : GroupEval.Codec) (abase : Array (Nat × Nat)) (align : Na
     some (addr % a != 0 && !(0 < elem && elem < a && addr % elem == 0))
   | _ => none
 
+/-! ## Metal 4 tensor operations in the replay -/
+
+structure TensorSt (P M : Type) where
+  rts : Std.HashMap Nat (RTh P)
+  st : Group.St (RTh P) M
+  hit : Option (Nat × Nat × Fault) := none
+
+def Yield.withState {σ M : Type} (s : σ) : Group.Yield σ M → Group.Yield σ M
+  | .load l n line _ k => .load l n line s k
+  | .store l b line _ => .store l b line s
+  | .atomic l n u o sc line _ k => .atomic l n u o sc line s k
+  | .fence fl o sc _ => .fence fl o sc s
+  | .coll site prio c args _ k => .coll site prio c args s k
+  | .barrier site prio fl _ => .barrier site prio fl s
+  | .spin l v line _ => .spin l v line s
+  | .done _ => .done s
+  | .fault f line _ => .fault f line s
+
+def putRts {P M : Type} (st : Group.St (RTh P) M) (rts : Std.HashMap Nat (RTh P)) : Group.St (RTh P) M :=
+  { st with ths := rts.fold (fun ths j rt => ths.modify j (Yield.withState rt)) st.ths }
+
+def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.Mem M)
+    (poisonOf : Ty → Option Val) (probe : Ptr → Nat → Bool → Option Fault)
+    (want : Nat → Nat → Fault → Bool) (unknownMem : Nat → Bool)
+    (slots : Array (Nat × Nat × ByteArray)) (isPrivate : Nat → Bool)
+    (allocs : Array (AddrSpace × Nat × Nat)) (hk : Hooks) : Tensor.Port (TensorSt P M) where
+  ld j line p sp ty := do
+    let s ← get
+    let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
+    let .ptr _ q := p | Tensor.fb s!"a tensor address at line {line}"
+    if Tensor.isSet sp then
+      Tensor.fb s!"a tensor read with an unknown address or unmeasured layout at line {line}"
+    let n := cd.size ty
+    let apx : Shadow.Sh := { lvl := .apx }
+    if isPrivate q.alloc then
+      match ops.load rt.th.pm ty (.ptr 0 q) none with
+      | .error f =>
+        if want j line f then
+          set { s with hit := some (j, line, f) }
+          Tensor.fb "hit"
+        else Tensor.fb s!"a tensor read of thread memory at line {line}: {faultText f}"
+      | .ok v =>
+        if deepUndef v then Tensor.fb s!"a tensor read of uninitialised thread memory at line {line}"
+        else if deepPoison v then
+          match ty, Eval.zeroLeaf ty with
+          | .float _, some z =>
+            set { s with rts := s.rts.insert j { rt with chose := true } }
+            pure (z, apx)
+          | _, _ => Tensor.fb s!"a tensor read of an unknown value at line {line}"
+        else pure (v, {})
+    else
+      let as : AddrSpace := ((allocs.find? (·.2.1 == q.alloc)).map (·.1)).getD 1
+      if unknownMem q.alloc then
+        match ty, Eval.zeroLeaf ty with
+        | .float _, some z =>
+          set { s with rts := s.rts.insert j { rt with chose := true } }
+          pure (z, apx)
+        | _, _ => Tensor.fb s!"a tensor load of memory a dropped store may have written at line {line}"
+      else if slotOver slots q n then
+        Tensor.fb s!"a tensor load of a pointer the host stored at line {line}"
+      else
+        let rt := watchRTh hk rt (.load ty (.ptr as q) (some 1) line)
+        match probe q n false with
+        | some f =>
+          if want j line f then
+            set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
+            Tensor.fb "hit"
+          else if accessFault f && (as != 2 || (ty matches .float _)) then
+            match Eval.zeroLeaf ty with
+            | some z =>
+              let rt := { rt with past := rt.past.push (f, line), chose := true }
+              set { s with rts := s.rts.insert j rt }
+              pure (z, apx)
+            | none => Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
+          else Tensor.fb s!"a tensor read fault at line {line}: {faultText f}"
+        | none =>
+          let loc : Group.Loc := ⟨as, q.alloc, q.off.toNat⟩
+          match bytes.load s.st.mem loc n with
+          | .error f =>
+            if want j line f then
+              set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
+              Tensor.fb "hit"
+            else Tensor.fb s!"a tensor load fault at line {line}: {faultText f}"
+          | .ok bs =>
+            let bs := hk.load j line n bs
+            let u := hk.uninitUnknown && n < bs.size && anyEq bs n stUninit n
+            let bs := if u then uninitPoison n bs else bs
+            let bs := hk.loadAt j line loc n bs
+            let st := (s.st.row j loc n .r .empty).ev (some j) .load loc bs .empty line
+            match cd.dec ty bs with
+            | .error f => Tensor.fb s!"a tensor decode error at line {line}: {faultText f}"
+            | .ok v =>
+              if deepUndef v then Tensor.fb s!"a tensor load of undef at line {line}"
+              else if deepPoison v then
+                match ty, Eval.zeroLeaf ty with
+                | .float _, some z =>
+                  set { s with st, rts := s.rts.insert j { rt with chose := true } }
+                  pure (z, apx)
+                | _, _ => Tensor.fb s!"a tensor load of an unknown value at line {line}"
+              else
+                let rt := if u then { rt with chose := true } else rt
+                set { s with st, rts := s.rts.insert j rt }
+                pure (v, if u then apx else {})
+  st j line p sp ty v sv := do
+    let s ← get
+    let some rt := s.rts.get? j | Tensor.fb "a tensor operation's thread"
+    let .ptr _ q := p | Tensor.fb s!"a tensor address at line {line}"
+    if Tensor.isSet sp then
+      Tensor.fb s!"a tensor store with an unknown address or unmeasured layout at line {line}"
+    let (v', ch) ←
+      if Tensor.isSet sv then
+        match poisonOf ty with
+        | some pz => pure (pz, true)
+        | none => Tensor.fb s!"an approximate tensor value of a type without poison at line {line}"
+      else if !rt.nanExact && anyLane arithNaN v then
+        pure (nanPoison v, true)
+      else pure (v, false)
+    let rt := { rt with chose := rt.chose || ch }
+    if isPrivate q.alloc then
+      match ops.store rt.th.pm ty v' (.ptr 0 q) none with
+      | .ok pm =>
+        set { s with rts := s.rts.insert j { rt with th := { rt.th with pm } } }
+      | .error f =>
+        if want j line f then
+          set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
+          Tensor.fb "hit"
+        else Tensor.fb s!"a tensor store to thread memory at line {line}: {faultText f}"
+    else
+      let as : AddrSpace := ((allocs.find? (·.2.1 == q.alloc)).map (·.1)).getD 1
+      let n := cd.size ty
+      if slotOver slots q n then
+        Tensor.fb s!"a tensor store to a pointer the host stored at line {line}"
+      else
+        let rt := watchRTh hk rt (.store ty v' (.ptr as q) (some 1) line)
+        match probe q n true with
+        | some f =>
+          if want j line f then
+            set { s with rts := s.rts.insert j rt, hit := some (j, line, f) }
+            Tensor.fb "hit"
+          else if accessFault f then
+            let rt := { rt with past := rt.past.push (f, line), dropped := true }
+            set { s with rts := s.rts.insert j rt }
+          else Tensor.fb s!"a tensor store fault at line {line}: {faultText f}"
+        | none =>
+          match cd.enc ty v' with
+          | .error f => Tensor.fb s!"a tensor encode error at line {line}: {faultText f}"
+          | .ok bs =>
+            let loc : Group.Loc := ⟨as, q.alloc, q.off.toNat⟩
+            let mut st := s.st
+            for (l, b) in GroupEval.storesOf loc n bs do
+              match bytes.store st.mem l b with
+              | .ok m' => st := ({ st with mem := m' }.row j l b.size .w b).ev (some j) .store l .empty b line
+              | .error f =>
+                if want j line f then
+                  set { s with st, rts := s.rts.insert j rt, hit := some (j, line, f) }
+                  Tensor.fb "hit"
+                else Tensor.fb s!"a tensor store fault at line {line}: {faultText f}"
+            set { s with st, rts := s.rts.insert j rt }
+  edge _ _ _ := pure ()
+
+def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.Yield (RTh P) M)
+    (bytes : Group.Mem M) (port : Tensor.Port (TensorSt P M)) (poisonOf : Ty → Option Val) :
+    Nat → Group.St (RTh P) M → Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)
+  | 0, st => .error (.fault st.tg none 0 .budget, st)
+  | fuel + 1, st =>
+    let runCall (st : Group.St (RTh P) M) (j : Nat) (rt : RTh P) (tw : TensorWait) :
+        Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M) :=
+      let ctx := rt.th.t.ctx
+      let call : Tensor.Call :=
+        { name := tw.name, args := tw.args, shs := Array.replicate tw.args.size {}, rty := tw.rty,
+          lane := ctx.tidx % Tensor.SIMD, tidx := ctx.tidx, line := tw.line }
+      let ts0 : TensorSt P M := { rts := ({} : Std.HashMap Nat (RTh P)).insert j rt, st }
+      match (Tensor.anyCall port j call).run ts0 with
+      | .ok v? ts =>
+        let rt' := ts.rts.getD j rt
+        match v? with
+        | none =>
+          let rt' := { rt' with th := GroupEval.resumed rt'.th none, tens := none }
+          .ok { ts.st with ths := ts.st.ths.set! j (next rt'), cur := j }
+        | some (v, sv) =>
+          if Tensor.isSet sv then
+            match poisonOf tw.rty with
+            | some pz =>
+              let rt' := { rt' with th := GroupEval.resumed rt'.th (some pz), tens := none, chose := true }
+              .ok { ts.st with ths := ts.st.ths.set! j (next rt'), cur := j }
+            | none =>
+              .error (.fault ts.st.tg (some j) tw.line (.unsupported "an approximate tensor result of a type without poison"),
+                putRts ts.st ts.rts)
+          else
+            let rt' := { rt' with th := GroupEval.resumed rt'.th (some v), tens := none }
+            .ok { ts.st with ths := ts.st.ths.set! j (next rt'), cur := j }
+      | .error e ts =>
+        let st' := putRts ts.st ts.rts
+        match ts.hit with
+        | some (fj, fline, f) => .error (.fault st'.tg (some fj) fline f, st')
+        | none => match e with
+          | .fallback w => .error (.fault st'.tg (some j) tw.line (.unsupported w), st')
+          | .stop w => .error (.fault st'.tg (some j) tw.line (.unsupported s!"tensor operation: {w}"), st')
+    let checkUniform (st : Group.St (RTh P) M) (js scope : List Nat) (site : Nat) :
+        Option (Group.Stopped (RTh P) M) :=
+      let out := scope.filter (!js.contains ·)
+      if out.isEmpty then none else
+      let away := out.filter (!st.ths[·]!.isDone)
+      if away.any (st.ths[·]!.isSpin) then
+        some (.fault st.tg none site (.unsupported "tensor operation: run while a thread of its scope spin-waits"), st)
+      else
+        let live := !away.isEmpty
+        let ths := js.foldl (fun a j => a.modify j fun y => Yield.withState { y.state with tuniform := some (site, live) } y) st.ths
+        some (.fault st.tg (some js.head!) site (.unsupported "tensor-op-uniform"), { st with ths })
+    let runGroup (st : Group.St (RTh P) M) (js : List Nat) (site : Nat) :
+        Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M) :=
+      let rts := js.foldl (fun m j => m.insert j st.ths[j]!.state) ({} : Std.HashMap Nat (RTh P))
+      let ls := js.toArray.map fun j =>
+        let s := st.ths[j]!.state
+        let tw := s.tens.getD ⟨"", .void, #[], site, true, false, 0⟩
+        ({ j, lane := s.th.t.ctx.tidx % Tensor.SIMD, tidx := s.th.t.ctx.tidx,
+           args := tw.args, shs := Array.replicate tw.args.size {} } : Tensor.Lane)
+      let name := (st.ths[js.head!]!.state.tens.map (·.name)).getD ""
+      let nargs := ls[0]!.args.size
+      let act? : Option (Tensor.TM (TensorSt P M) Unit) :=
+        match Tensor.convRun? name nargs, Tensor.runSlots name nargs with
+        | some (ta, tw, td, coop), _ => some (Tensor.runConv port ta tw td coop site ls)
+        | none, some (ops, slots, v2) => some (Tensor.runMatmul port ops slots v2 site ls)
+        | none, none => none
+      match act? with
+      | none => .error (.fault st.tg (some js.head!) site (.unsupported s!"tensor run {name}"), st)
+      | some act =>
+        match act.run { rts, st } with
+        | .ok () ts =>
+          let ths := js.foldl (fun a j =>
+            let rt := ts.rts.getD j default
+            a.set! j (next { rt with th := GroupEval.resumed rt.th none, tens := none })) ts.st.ths
+          .ok { ts.st with ths, syncs := ts.st.syncs + 1, cur := 0 }
+        | .error e ts =>
+          let st' := putRts ts.st ts.rts
+          match ts.hit with
+          | some (fj, fline, f) => .error (.fault st'.tg (some fj) fline f, st')
+          | none => match e with
+            | .fallback w => .error (.fault st'.tg (some js.head!) site (.unsupported w), st')
+            | .stop w => .error (.fault st'.tg (some js.head!) site (.unsupported s!"tensor operation: {w}"), st')
+    match Group.firstFrom st.ths st.cur with
+    | some j =>
+      match st.ths[j]! with
+      | .fence _ _ _ rt =>
+        match rt.tens with
+        | some tw =>
+          match runCall st j rt tw with
+          | .ok st' => replayLoop next bytes port poisonOf fuel st'
+          | .error e => .error e
+        | none =>
+          match Group.move next bytes st [] with
+          | .error e => .error e
+          | .ok (.stop st' b) => .ok (st', b)
+          | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+      | _ =>
+        match Group.move next bytes st [] with
+        | .error e => .error e
+        | .ok (.stop st' b) => .ok (st', b)
+        | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+    | none =>
+      match Group.wake next bytes st with
+      | some st' => replayLoop next bytes port poisonOf fuel st'
+      | none =>
+      if st.ths.any (fun y => y.isColl && y.state.tens.isSome) then
+        let n := st.ths.size
+        let colls := (List.range n).filter (st.ths[·]!.isColl)
+        let whole := colls.filter fun j => (st.ths[j]!.state.tens.map (·.whole)).getD false
+        if !whole.isEmpty then
+          if whole.length != colls.length then
+            .error (.fault st.tg none 0 (.unsupported "a threadgroup tensor run while SIMD-group collectives wait"), st)
+          else
+            let prio (j : Nat) : Nat × Nat := match st.ths[j]! with
+              | .coll site p .. => (p, site)
+              | _ => (0, 0)
+            let first := whole.foldl (fun b j => if (prio j).1 < (prio b).1 then j else b) whole.head!
+            let site := (prio first).2
+            let js := whole.filter fun j => (prio j).2 == site
+            match checkUniform st js (List.range n) site with
+            | some err => .error err
+            | none =>
+              match runGroup st js site with
+              | .ok st' => replayLoop next bytes port poisonOf fuel st'
+              | .error e => .error e
+        else
+          let stepSgs : Except (Group.Stopped (RTh P) M) (Option (Group.St (RTh P) M)) := do
+            let mut st := st
+            let mut any := false
+            let mut other := false
+            for g in [0:(n + Tensor.SIMD - 1) / Tensor.SIMD] do
+              let lanes := Group.sgLanes n g
+              let some site := Group.bestSite st.ths lanes | continue
+              let js := (Group.collLanes st.ths lanes site).map (·.1)
+              if !js.all (fun j => (st.ths[j]!.state.tens.map (·.isRun)).getD false) then
+                other := true
+                continue
+              if other then
+                throw (.fault st.tg none site (.unsupported "a tensor run and another collective fire in one round"), st)
+              any := true
+              if let some err := checkUniform st js lanes site then throw err
+              st ← runGroup st js site
+            pure (if any then some st else none)
+          match stepSgs with
+          | .error e => .error e
+          | .ok (some st') => replayLoop next bytes port poisonOf fuel st'
+          | .ok none =>
+            match Group.move next bytes st [] with
+            | .error e => .error e
+            | .ok (.stop st' b) => .ok (st', b)
+            | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+      else
+        match Group.move next bytes st [] with
+        | .error e => .error e
+        | .ok (.stop st' b) => .ok (st', b)
+        | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
+
 section
 variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR.Module)
 
@@ -2170,18 +2676,22 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let prog := unknowns mod (approxNotes (Eval.prepare mach.ops mod (la.globals.lookup ·))
     (if mach.measured then some ftz else none))
   let some fi := prog.find? d.kernel | return un "the kernel was not compiled"
-  let q : Eval.Prog := { prog with yieldShared := true }
+  let genericSet : Std.HashSet Nat :=
+    la.allocs.foldl (fun s (as, a, _) => if as == 0 then s.insert a else s) {}
+  let generic (a : Nat) : Bool := genericSet.contains a
+  let q : Eval.Prog := { prog with yieldShared := true, sharedAlloc := generic }
   -- shared allocations neither grow nor die during the run: probe them as set up, and give
   -- their sizes (an access at a negative offset is out of bounds)
   let probe (ptr : Ptr) (n : Nat) (w : Bool) : Option Fault := mach.probe la.mem ptr n w
-  let cd := { mach.codec with allocSize := mach.allocSize la.mem }
+  let cd := { mach.codec with allocSize := mach.allocSize la.mem, generic }
   let ops := approxOps mach.ops poisonOf
   -- `simdgroup_matrix` products are unknown, except on a GPU whose fma chain was measured
   let mma := if mach.measured then {} else mmaLines mod
+  let tprios := tensorPrios mod
   let go (ops : Ops P) (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) :
       Group.Yield (RTh P) M :=
     rgo (M := M) ops prog cd stepCap poisonOf probe want unk la.slots la.ga
-      { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf }
+      { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf, tprios }
       q (stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem
@@ -2238,8 +2748,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
     let ths := (← threadsOf tg).map ({ · with nanExact })
     let nx := go ops want unk hk
+    let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
-    pure (Group.loop nx bytes moveCap { st with traceCap := cap } [])
+    pure (replayLoop nx bytes port poisonOf moveCap { st with traceCap := cap })
   -- a threadgroup that parks on a spin-wait runs again after the threadgroups launched before
   -- it, each alone to its end (`releaseCap`, "Spin-waits on other threadgroups")
   let tgAllocs := (la.allocs.filter (·.1 == 3)).map (·.2.1)
@@ -2401,6 +2912,20 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       | .ok (_, false) => throw parkedText
       | .error (e, _) => throw s!"the witness threadgroup stops: {stopText e}"
     return (judgeStale (staleRun 0) (staleRun 0xff), la.gen)
+  | .tensorScope ss ls =>
+    match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
+    | .error w => return un w
+    | .ok (.ok (st, fin)) =>
+      if !fin then return un parkedText
+      return (judgeTensorScope c wit ss ls (st.ths.map (·.state)) true, la.gen)
+    | .ok (.error (_, st)) => return (judgeTensorScope c wit ss ls (st.ths.map (·.state)) false, la.gen)
+  | .tensorUniform =>
+    match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
+    | .error w => return un w
+    | .ok (.ok (st, fin)) =>
+      if !fin then return un parkedText
+      return (judgeTensorUniform c wit (st.ths.map (·.state)) true, la.gen)
+    | .ok (.error (_, st)) => return (judgeTensorUniform c wit (st.ths.map (·.state)) false, la.gen)
   | _ =>
   -- an access of a buffer the launch never binds is SUSPECT at most: Metal does not say what
   -- an unbound index holds (docs/findings.md)

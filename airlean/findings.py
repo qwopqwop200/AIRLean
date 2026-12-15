@@ -83,7 +83,7 @@ def _lean_hazard(f, det) -> Optional[str]:
 LEAN = {
     "sem": _lean_sem,
     "symb": _lean_symb,
-    "tensor-op": lambda f, det: "tensor operations are not in the Lean model",
+    "tensor-op": _lean_sem,
     "lint": lambda f, det: (None if str(det.get("lean", "")).startswith("verified") else
                             f"verdictcheck did not derive the float-CAS lint finding "
                             f"({det.get('lean') or 'not asked'})"),
