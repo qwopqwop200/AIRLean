@@ -80,7 +80,7 @@ version may break them. A patch release fixes bugs and adds nothing to them.
 | Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
 | [Exit codes](exit-codes.md) 0-4 and their precedence | the package version | [exit-codes.md](exit-codes.md) | `tests/test_contracts.py`, `tests/test_cli_exit.py` |
 | Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
-| [Recording format](recording-format.md) | `format_version` 2.3 (2.x reads every older version) | [recording-format.md](recording-format.md) | the corpus `tests/fixtures/formats/`, one recording per version |
+| [Recording format](recording-format.md) | `format_version` 2.4 (2.x reads every older version) | [recording-format.md](recording-format.md) | the corpus `tests/fixtures/formats/`, one recording per version |
 | Python API: `airlean.__all__` and the names [api.md](api.md) lists | the package version | [api.md](api.md) | the `python` part of `tests/contracts/api-v1.json` |
 | The recorder's exported C functions (`mtlrec_*`, found with `dlsym`) | the package version | [api.md](api.md#the-recorders-exported-functions) | the `c` part of `tests/contracts/api-v1.json` |
 | Gate snapshots (`tests/golden/`, `tests/golden/gpu/`, read by `airlean selftest`) | format 1 | [benchmark.md](benchmark.md#snapshot-format) | `tests/test_contracts.py` |

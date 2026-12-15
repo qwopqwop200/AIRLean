@@ -191,8 +191,22 @@ CASES = {
                   {"ev": "dispatch", "enc": 3, "icb_call": 2}, {"ev": "dispatch", "enc": 3, "icb_call": 2},
                   {"ev": "dispatch", "enc": 4, "icb_call": 1}, {"ev": "dispatch", "enc": 3},
                   {"ev": "dispatch", "enc": 3, "icb_call": 2}, {"ev": "dispatch", "enc": 3, "icb_call": None}],
+    # Metal 4 ordering events: cb/enc mtl4, commit q patching, stage barriers, queue barriers/events, fence stages
+    "mtl4 order": [{"ev": "mtl4", "q": 10}, {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+                   {"ev": "enc", "enc": 3, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1},
+                   {"ev": "barrier", "enc": 3, "after": 1 << 27, "before": 1 << 27, "vis": 1},
+                   {"ev": "barrier", "enc": 3, "after": 1 << 27, "before": 1 << 27, "vis": 0},
+                   {"ev": "q_barrier", "enc": 3, "cb": 1, "kind": "producer", "after": 1 << 27, "before": 1 << 27, "vis": 1},
+                   {"ev": "q_barrier", "enc": 99, "cb": 1, "kind": "consumer", "after": 1 << 27, "before": 1 << 27, "vis": 1},
+                   {"ev": "fence_update", "enc": 3, "fence": 8, "stages": 1 << 27},
+                   {"ev": "fence_wait", "enc": 3, "fence": 8, "stages": 1},
+                   {"ev": "commit", "cb": 1, "q": 10},
+                   {"ev": "q_signal", "q": 10, "event": 7, "value": 1},
+                   {"ev": "q_wait", "q": 20, "event": 7, "value": 1}],
     # refused by both
     "icb_call not a number": [{"ev": "dispatch", "icb_call": True}],
+    "q_barrier bad kind": [{"ev": "enc", "enc": 3, "cb": 1}, {"ev": "q_barrier", "enc": 3, "kind": "other"}],
+    "q_signal without q": [{"ev": "q_signal", "event": 7, "value": 1}],
     "cb without id": [{"ev": "cb", "q": 1}],
     "enc without id": [{"ev": "enc", "cb": 1}],
     "buffer without uid": [{"ev": "buffer", "hazard": "untracked"}],
@@ -213,7 +227,7 @@ def test_reader_rules(bins, tmp_path):
     recs.append(_write(tmp_path / "torn.jsonl", [{"ev": "mtl4", "n": 0}, '{"ev": "cb']))
     assert same_as_python(bins, recs) == 0
     got = lean_traces(bins, recs)
-    assert sum("error" in got[str(r)] for r in recs) == 10
+    assert sum("error" in got[str(r)] for r in recs) == 12
     assert got[str(recs[4])][(3, 0)]["icb_calls"] == [[3, 2, 6], [4, 4, 4]]
 
 

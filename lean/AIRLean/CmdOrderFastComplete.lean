@@ -142,14 +142,105 @@ theorem mlx_ge {bv : Bool} {x y : Node} (h : (x, y) ∈ mlxEdges t bv) : GE t mw
   simp only [Prod.mk.injEq] at he
   obtain ⟨hf, rfl⟩ := he
   obtain ⟨hm1', hu1⟩ := List.mem_filter.mp hm1'
-  refine Or.inr (Or.inr ⟨hne, m1', hm1', m2, hm2, hu1, by simpa using hu2, hf, rfl, rfl,
-    fun v hv w hw => ?_⟩)
+  refine Or.inr (Or.inr (Or.inl ⟨hne, m1', hm1', m2, hm2, hu1, by simpa using hu2, hf, rfl, rfl,
+    fun v hv w hw => ?_⟩))
   have hr := hrel v hv w hw
   rcases hr with hr | ⟨hb, hr⟩
   · exact Or.inl hr
   · refine Or.inr ⟨hb, ?_⟩
     rw [← hr]
     exact least_congr (fun x => (uv_mem t).symm) w
+
+theorem qBarrier_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
+    (h : (x, y) ∈ qBarrierEdges t (index t)) : GE t mw bv x y := by
+  unfold qBarrierEdges at h
+  obtain ⟨qb, hqb, h⟩ := List.mem_flatMap.mp h
+  obtain ⟨hqb, heff⟩ := List.mem_filter.mp hqb
+  rw [index_enc] at h
+  cases hiq : t.enc qb.enc with
+  | none => rw [hiq] at h; cases h
+  | some iq =>
+    rw [hiq] at h; dsimp only at h
+    cases hprod : qb.isProducer
+    · rw [hprod] at h; simp only [Bool.not_false, ite_true] at h
+      rcases List.mem_append.mp h with h | h
+      · obtain ⟨p, hp, he⟩ := List.mem_map.mp h
+        simp only [Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        obtain ⟨hp, hcond⟩ := List.mem_filter.mp hp
+        obtain ⟨hpe, hcb⟩ := (mem_encsOf t).mp hp
+        simp only [decide_eq_true_eq] at hcond
+        exact Or.inr (Or.inr (Or.inr ⟨⟨hcond.1, p.2, by simp [enc_of t hk hpe], iq, by simp [hiq],
+          Or.inl ⟨hcb, hcond.2⟩⟩, qb, hqb, heff, Or.inl ⟨hprod, rfl⟩⟩))
+      · rw [index_cb] at h
+        cases hc2 : t.cb iq.cb with
+        | none => rw [hc2] at h; cases h
+        | some c2 =>
+          rw [hc2] at h; dsimp only at h
+          by_cases hq2 : c2.q = 0
+          · simp [hq2] at h
+          · rw [show (c2.q == 0) = false by simp [hq2]] at h
+            simp only [Bool.false_eq_true, ite_false] at h
+            cases hk2 : c2.commit with
+            | none => rw [hk2] at h; cases h
+            | some k2 =>
+              rw [hk2] at h; dsimp only at h
+              obtain ⟨p, hp, hql⟩ := List.mem_flatMap.mp h
+              obtain ⟨hp, hcm⟩ := List.mem_filter.mp hp
+              obtain ⟨hpc, hq1, hqq⟩ := (mem_cbsOfQ t).mp hp
+              obtain ⟨q, hq', he⟩ := List.mem_map.mp hql
+              simp only [Prod.mk.injEq] at he
+              obtain ⟨rfl, rfl⟩ := he
+              obtain ⟨hq', hne⟩ := List.mem_filter.mp hq'
+              obtain ⟨hqe, hqcb⟩ := (mem_encsOf t).mp hq'
+              cases hk1 : p.2.commit with
+              | none => simp [hk1] at hcm
+              | some k1 =>
+                simp only [hk1, Option.any_some, decide_eq_true_eq] at hcm
+                exact Or.inr (Or.inr (Or.inr ⟨⟨by simpa using hne, q.2, by simp [enc_of t hk hqe], iq,
+                  by simp [hiq], Or.inr ⟨p.2, by simp [hqcb, cb_of t hk hpc], c2, by simp [hc2],
+                  hq1, hqq, k1, by simp [hk1], k2, by simp [hk2], hcm⟩⟩,
+                  qb, hqb, heff, Or.inl ⟨hprod, rfl⟩⟩))
+    · rw [hprod] at h; simp only [Bool.not_true, Bool.false_eq_true, ite_false] at h
+      rcases List.mem_append.mp h with h | h
+      · obtain ⟨p, hp, he⟩ := List.mem_map.mp h
+        simp only [Prod.mk.injEq] at he
+        obtain ⟨rfl, rfl⟩ := he
+        obtain ⟨hp, hcond⟩ := List.mem_filter.mp hp
+        obtain ⟨hpe, hcb⟩ := (mem_encsOf t).mp hp
+        simp only [decide_eq_true_eq] at hcond
+        exact Or.inr (Or.inr (Or.inr ⟨⟨hcond.1, iq, by simp [hiq], p.2, by simp [enc_of t hk hpe],
+          Or.inl ⟨hcb.symm, hcond.2⟩⟩, qb, hqb, heff, Or.inr ⟨hprod, rfl⟩⟩))
+      · rw [index_cb] at h
+        cases hc1 : t.cb iq.cb with
+        | none => rw [hc1] at h; cases h
+        | some c1 =>
+          rw [hc1] at h; dsimp only at h
+          by_cases hq1 : c1.q = 0
+          · simp [hq1] at h
+          · rw [show (c1.q == 0) = false by simp [hq1]] at h
+            simp only [Bool.false_eq_true, ite_false] at h
+            cases hk1 : c1.commit with
+            | none => rw [hk1] at h; cases h
+            | some k1 =>
+              rw [hk1] at h; dsimp only at h
+              obtain ⟨p, hp, hql⟩ := List.mem_flatMap.mp h
+              obtain ⟨hp, hcm⟩ := List.mem_filter.mp hp
+              obtain ⟨hpc, _, hqq⟩ := (mem_cbsOfQ t).mp hp
+              obtain ⟨q, hq', he⟩ := List.mem_map.mp hql
+              simp only [Prod.mk.injEq] at he
+              obtain ⟨rfl, rfl⟩ := he
+              obtain ⟨hq', hne⟩ := List.mem_filter.mp hq'
+              obtain ⟨hqe, hqcb⟩ := (mem_encsOf t).mp hq'
+              cases hk2 : p.2.commit with
+              | none => simp [hk2] at hcm
+              | some k2 =>
+                simp only [hk2, Option.any_some, decide_eq_true_eq] at hcm
+                exact Or.inr (Or.inr (Or.inr ⟨⟨by simpa using hne, iq, by simp [hiq], q.2,
+                  by simp [enc_of t hk hqe], Or.inr ⟨c1, by simp [hc1], p.2,
+                  by simp [hqcb, cb_of t hk hpc], hq1, hqq.symm, k1, by simp [hk1], k2,
+                  by simp [hk2], hcm⟩⟩,
+                  qb, hqb, heff, Or.inr ⟨hprod, rfl⟩⟩))
 
 theorem signal_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
     (h : (x, y) ∈ signalEdges t (index t)) : GE t mw bv x y := by
@@ -158,7 +249,29 @@ theorem signal_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
     Prod.mk.injEq] at h
   obtain ⟨g, hg, p, ⟨hp, hn⟩, rfl, rfl⟩ := h
   obtain ⟨hp, hcb⟩ := (mem_encsOf t).mp hp
-  exact ⟨g, hg, rfl, rfl, p.2, by simp [enc_of t hk hp], hcb, hn⟩
+  exact Or.inl ⟨g, hg, rfl, rfl, p.2, by simp [enc_of t hk hp], hcb, hn⟩
+
+theorem qSignal_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
+    (h : (x, y) ∈ qSignalEdges t (index t)) : GE t mw bv x y := by
+  unfold qSignalEdges at h
+  obtain ⟨g, hg, h⟩ := List.mem_flatMap.mp h
+  by_cases hq0 : g.q = 0
+  · simp [hq0] at h
+  · rw [show (g.q == 0) = false by simp [hq0]] at h
+    simp only [Bool.false_eq_true, ite_false] at h
+    obtain ⟨p, hp, hql⟩ := List.mem_flatMap.mp h
+    obtain ⟨hp, hcm⟩ := List.mem_filter.mp hp
+    obtain ⟨hpc, _, hqq⟩ := (mem_cbsOfQ t).mp hp
+    obtain ⟨q, hq', he⟩ := List.mem_map.mp hql
+    simp only [Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    obtain ⟨hqe, hqcb⟩ := (mem_encsOf t).mp hq'
+    cases hk1 : p.2.commit with
+    | none => simp [hk1] at hcm
+    | some k =>
+      simp only [hk1, Option.any_some, decide_eq_true_eq] at hcm
+      exact Or.inr ⟨g, hg, rfl, rfl, hq0, q.2, by simp [enc_of t hk hqe], p.2,
+        by simp [hqcb, cb_of t hk hpc], hqq, k, by simp [hk1], hcm⟩
 
 theorem chain_mem : ∀ (l : List Nat) (q : Nat × Nat), q ∈ chain l → q.1 ∈ l ∧ q.2 ∈ l
   | [], _, h => by simp [chain] at h
@@ -194,34 +307,65 @@ theorem wait_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
     simp only [List.mem_map, List.mem_filter, decide_eq_true_eq, Prod.mk.injEq] at h
     obtain ⟨p, ⟨hp, hn⟩, rfl, rfl⟩ := h
     obtain ⟨hp, hcb⟩ := (mem_encsOf t).mp hp
-    exact ⟨w, hw, rfl, hv, p.2, by simp [enc_of t hk hp], hcb, hn⟩
+    exact Or.inl ⟨w, hw, rfl, hv, p.2, by simp [enc_of t hk hp], hcb, hn⟩
   · exact absurd h List.not_mem_nil
+
+theorem qWait_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
+    (h : (x, y) ∈ qWaitEdges t (index t)) : GE t mw bv x y := by
+  unfold qWaitEdges at h
+  obtain ⟨w, hw, h⟩ := List.mem_flatMap.mp h
+  by_cases hq0 : w.q = 0
+  · simp [hq0] at h
+  · rw [show (w.q == 0) = false by simp [hq0]] at h
+    simp only [Bool.false_eq_true, ite_false] at h
+    rw [least_congr (fun x => mem_index_vals t) w.v] at h
+    split at h
+    · rename_i v hv
+      obtain ⟨p, hp, hql⟩ := List.mem_flatMap.mp h
+      obtain ⟨hp, hcm⟩ := List.mem_filter.mp hp
+      obtain ⟨hpc, _, hqq⟩ := (mem_cbsOfQ t).mp hp
+      obtain ⟨q, hq', he⟩ := List.mem_map.mp hql
+      simp only [Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      obtain ⟨hqe, hqcb⟩ := (mem_encsOf t).mp hq'
+      cases hk1 : p.2.commit with
+      | none => simp [hk1] at hcm
+      | some k =>
+        simp only [hk1, Option.any_some, decide_eq_true_eq] at hcm
+        exact Or.inr ⟨w, hw, rfl, hv, hq0, q.2, by simp [enc_of t hk hqe], p.2,
+          by simp [hqcb, cb_of t hk hpc], hqq, k, by simp [hk1], hcm⟩
+    · exact absurd h List.not_mem_nil
 
 theorem step_ge (hk : KeysUnique t) {bv : Bool} {x y : Node}
     (h : (x, y) ∈ stepEdges t (index t)) : GE t mw bv x y := by
   unfold stepEdges at h
   rcases List.mem_append.mp h with h | h
   · rcases List.mem_append.mp h with h | h
-    · obtain ⟨p, hp, h⟩ := List.mem_flatMap.mp h
-      split at h
-      · rename_i s hs
-        obtain ⟨q, hq, he⟩ := List.mem_map.mp h
+    · rcases List.mem_append.mp h with h | h
+      · obtain ⟨p, hp, h⟩ := List.mem_flatMap.mp h
+        split at h
+        · rename_i s hs
+          obtain ⟨q, hq, he⟩ := List.mem_map.mp h
+          simp only [Prod.mk.injEq] at he
+          obtain ⟨rfl, rfl⟩ := he
+          obtain ⟨hq, hcb⟩ := (mem_encsOf t).mp hq
+          exact ⟨q.2, by simp [enc_of t hk hq], p.2, by simp [hcb, cb_of t hk hp], hs⟩
+        · exact absurd h List.not_mem_nil
+      · obtain ⟨g, hg, he⟩ := List.mem_filterMap.mp h
+        rw [index_cb] at he
+        obtain ⟨s, hs, he⟩ := Option.map_eq_some_iff.mp he
+        obtain ⟨c, hc, hcs⟩ := Option.bind_eq_some_iff.mp hs
         simp only [Prod.mk.injEq] at he
         obtain ⟨rfl, rfl⟩ := he
-        obtain ⟨hq, hcb⟩ := (mem_encsOf t).mp hq
-        exact ⟨q.2, by simp [enc_of t hk hq], p.2, by simp [hcb, cb_of t hk hp], hs⟩
-      · exact absurd h List.not_mem_nil
-    · obtain ⟨g, hg, he⟩ := List.mem_filterMap.mp h
-      rw [index_cb] at he
-      obtain ⟨s, hs, he⟩ := Option.map_eq_some_iff.mp he
-      obtain ⟨c, hc, hcs⟩ := Option.bind_eq_some_iff.mp hs
+        exact Or.inl ⟨g, hg, rfl, rfl, c, by simp [hc], hcs⟩
+    · obtain ⟨g, hg, he⟩ := List.mem_map.mp h
       simp only [Prod.mk.injEq] at he
       obtain ⟨rfl, rfl⟩ := he
-      exact Or.inl ⟨g, hg, rfl, rfl, c, by simp [hc], hcs⟩
+      exact Or.inr (Or.inl ⟨g, hg, rfl, rfl, rfl⟩)
   · obtain ⟨g, hg, he⟩ := List.mem_map.mp h
     simp only [Prod.mk.injEq] at he
     obtain ⟨rfl, rfl⟩ := he
-    exact Or.inr ⟨g, hg, rfl, rfl, rfl⟩
+    exact Or.inr (Or.inr ⟨g, hg, rfl, rfl, rfl⟩)
 
 end Edges
 
@@ -360,15 +504,18 @@ theorem edge_ge (hk : KeysUnique t) (hok : trackedOk t (index t) = true) {bv : B
   obtain ⟨h, hne⟩ := List.mem_filter.mp h
   have hne : x ≠ y := by simpa using hne
   simp only [List.mem_append] at h
-  rcases h with ((((((h | h) | h) | h) | h) | h) | h)
+  rcases h with (((((((((h | h) | h) | h) | h) | h) | h) | h) | h) | h)
   · exact fence_ge t mw h
   · exact tracked_ge t mw hok hne h
   · exact mlx_ge t mw h
+  · exact qBarrier_ge t mw hk h
   · exact signal_ge t mw hk h
+  · exact qSignal_ge t mw hk h
   · cases bv
     · simp at h
     · simp only [ite_true] at h; exact value_ge t mw h
   · exact wait_ge t mw hk h
+  · exact qWait_ge t mw hk h
   · exact step_ge t mw hk h
 
 end Tracked
@@ -572,25 +719,49 @@ theorem hostTimes_of_hostList (hk : KeysUnique t) {c x : Nat} (h : (c, x) ∈ ho
   unfold hostList at h
   unfold hostTimes
   rcases List.mem_append.mp h with h | h
-  · apply List.mem_append_left
-    obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
-    obtain ⟨y, hy, he⟩ := Option.map_eq_some_iff.mp he
-    simp only [Prod.mk.injEq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    simp [cb_of t hk hp, hy]
+  · rcases List.mem_append.mp h with h | h
+    · apply List.mem_append_left
+      obtain ⟨p, hp, he⟩ := List.mem_filterMap.mp h
+      obtain ⟨y, hy, he⟩ := Option.map_eq_some_iff.mp he
+      simp only [Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      simp [cb_of t hk hp, hy]
+    · apply List.mem_append_right
+      obtain ⟨hv, hm, h⟩ := List.mem_flatMap.mp h
+      obtain ⟨g, hg, he⟩ := List.mem_map.mp h
+      simp only [Prod.mk.injEq] at he
+      obtain ⟨rfl, rfl⟩ := he
+      obtain ⟨hg, hc⟩ := List.mem_filter.mp hg
+      obtain ⟨g', hg', hge⟩ := List.mem_map.mp (mem_group.mp hg)
+      simp only [Prod.mk.injEq] at hge
+      obtain ⟨hev, rfl⟩ := hge
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true,
+        beq_iff_eq, decide_eq_true_eq]
+      exact ⟨hv, ⟨hm, Or.inl ⟨g', hg', ⟨⟨⟨rfl, hev⟩, hc.1⟩, hc.2⟩⟩⟩, rfl⟩
   · apply List.mem_append_right
-    obtain ⟨hv, hm, h⟩ := List.mem_flatMap.mp h
-    obtain ⟨g, hg, he⟩ := List.mem_map.mp h
-    simp only [Prod.mk.injEq] at he
-    obtain ⟨rfl, rfl⟩ := he
-    obtain ⟨hg, hc⟩ := List.mem_filter.mp hg
-    obtain ⟨g', hg', hge⟩ := List.mem_map.mp (mem_group.mp hg)
+    obtain ⟨hv, hm, h1⟩ := List.mem_flatMap.mp h
+    obtain ⟨g, hg, h2⟩ := List.mem_flatMap.mp h1
+    obtain ⟨hg1, hc⟩ := List.mem_filter.mp hg
+    obtain ⟨g', hg', hge⟩ := List.mem_map.mp (mem_group.mp hg1)
     simp only [Prod.mk.injEq] at hge
     obtain ⟨hev, rfl⟩ := hge
-    simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
-    simp only [List.mem_map, List.mem_filter, List.any_eq_true, Bool.and_eq_true, beq_iff_eq,
-      decide_eq_true_eq]
-    exact ⟨hv, ⟨hm, g', hg', ⟨⟨⟨rfl, hev⟩, hc.1⟩, hc.2⟩⟩, rfl⟩
+    obtain ⟨p, hp, he⟩ := List.mem_map.mp h2
+    simp only [Prod.mk.injEq] at he
+    obtain ⟨rfl, rfl⟩ := he
+    obtain ⟨hp1, hcm⟩ := List.mem_filter.mp hp
+    obtain ⟨p', hp', hpf⟩ := List.mem_filterMap.mp (mem_group.mp hp1)
+    by_cases hq0 : p'.2.q = 0
+    · simp [hq0] at hpf
+    · simp only [show (p'.2.q == 0) = false by simp [hq0], Bool.false_eq_true, ite_false,
+        Option.some.injEq, Prod.mk.injEq] at hpf
+      obtain ⟨hqq, rfl⟩ := hpf
+      simp only [Bool.and_eq_true, decide_eq_true_eq] at hc
+      simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true]
+      refine ⟨hv, ⟨hm, Or.inr ⟨g', hg', ?_⟩⟩, rfl⟩
+      rw [cb_of t hk hp']
+      have hgq0 : g'.q ≠ 0 := hqq ▸ hq0
+      simp [hqq, hgq0, hcm, hev, hc.1, hc.2]
 
 theorem index_host (hk : KeysUnique t) {c x : Nat} (h : x ∈ (index t).host.getD c []) :
     x ∈ hostTimes t c := by

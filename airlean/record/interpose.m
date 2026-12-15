@@ -125,7 +125,7 @@
 // same, tests/test_recording.py checks): in the meta start line, and its major as "fmt" on every
 // dispatch line, because a dispatch file can travel without its meta file.
 #define MTLREC_FORMAT "airlean-recording"
-#define MTLREC_FORMAT_VERSION "2.3"
+#define MTLREC_FORMAT_VERSION "2.4"
 
 static pthread_mutex_t g_lock;
 static FILE *g_out, *g_after, *g_meta, *g_events, *g_gpu, *g_blobs;
@@ -1548,7 +1548,7 @@ static RecEnc *enc_busy_in(id enc, const char *sel) {
 }
 static void enc_event(id enc, NSString *ev, NSDictionary *extra) {
     RecEnc *e = enc_state(enc);
-    if (!e || e->mtl4) return;
+    if (!e) return;
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithDictionary:extra ?: @{}];
     d[@"ev"] = ev;
     d[@"enc"] = @(e->eid);
@@ -2203,7 +2203,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     if (t_icb_pend) d[@"icb_range_pending"] = @{@"call": @(t_icb_call), @"cmd": @(t_icb_cmd)};
     if (t_copies) encode_gpu_snapshots(t_enc, enc_state(t_enc), @(seq), nil);   // e: an ICB command's state
     write_line(g_out, d);
-    if (g_events && !t_m4) {
+    if (g_events) {
         NSMutableArray *refs = [NSMutableArray array];
         for (NSArray *a in bound) [refs addObject:bref(a[1])];
         NSMutableDictionary *pso = [NSMutableDictionary dictionary];
@@ -3712,8 +3712,25 @@ static void hook_blit_encoder_class(Class c) {
 @end
 @implementation RecQ
 @end
+@interface RecM4Batch : NSObject {
+@public
+    NSArray *cbs;
+    NSUInteger rem;
+}
+@end
+@implementation RecM4Batch
+@end
+@interface RecM4Opt : NSObject {
+@public
+    NSUInteger handlers;
+    NSMutableArray *batches;
+}
+@end
+@implementation RecM4Opt
+@end
 static const void *kAT = &kAT;    // on an argument table: its RecAT; on an encoder: its table's
 static const void *kATObj = &kATObj;  // on an encoder: the argument table the program set (mtl4_copy)
+static const void *kM4Opt = &kM4Opt;
 static MTLSharedEventListener *g_m4lis;
 
 static void hook_mtl4_queue_class(Class c);
@@ -3721,6 +3738,20 @@ static void hook_mtl4_cb_class(Class c);
 static void hook_mtl4_encoder_class(Class c);
 static void hook_mtl4_table_class(Class c);
 static void hook_mtl4_compiler_class(Class c);
+static void hook_mtl4_commit_options_class(Class c);
+
+static RecM4Opt *m4_opt_state(id opt) {
+    if (!opt) return nil;
+    LOCK;
+    RecM4Opt *o = objc_getAssociatedObject(opt, kM4Opt);
+    if (!o) {
+        o = [RecM4Opt new];
+        o->batches = [NSMutableArray array];
+        objc_setAssociatedObject(opt, kM4Opt, o, OBJC_ASSOCIATION_RETAIN);
+    }
+    UNLOCK;
+    return o;
+}
 
 static RecAT *at_state(id t) {
     if (!t) return nil;
@@ -3770,30 +3801,42 @@ static void mtl4_queue_created(id q) {
     objc_setAssociatedObject(q, kState, rq, OBJC_ASSOCIATION_RETAIN);
     emit(@{@"ev": @"mtl4", @"q": @(obj_uid(q))});
 }
-static void mtl4_cb_begin(id cb) { new_cb_state(cb)->obj = cb; }   // the previous one ends
-// The recorded command buffers of a commit; they are committed from now on.
-static NSArray *mtl4_committing(const __unsafe_unretained id *cbs, NSUInteger n) {
+static void mtl4_cb_begin(id cb) {
+    RecCB *s = new_cb_state(cb);
+    s->obj = cb;
+    emit(@{@"ev": @"cb", @"cb": @(s->cbid), @"q": @0, @"unretained": @1, @"mtl4": @1});
+}
+static NSArray *mtl4_committing(id q, const __unsafe_unretained id *cbs, NSUInteger n) {
+    long qid = obj_uid(q);
     NSMutableArray *out = [NSMutableArray array];
     for (NSUInteger i = 0; i < n; i++) {
         RecCB *s = cbs[i] ? objc_getAssociatedObject(cbs[i], kState) : nil;
         if (!s || s->committed) continue;
         cb_active(s);
+        LOCK; s->qid = qid; UNLOCK;
         recheck_snapshots(s);
         LOCK; s->committed = YES; UNLOCK;
+        emit(@{@"ev": @"commit", @"cb": @(s->cbid), @"q": @(qid)});
         [out addObject:s];
     }
     return out;
 }
-// After the program's commit: signal the queue's event and release the command buffers' pending
-// memory when it fires. Called with the queue's lock held since before the commit.
 static void mtl4_committed(id q, RecQ *rq, NSArray *cbs) {
     if (!cbs.count || !rq->ev) return;
     uint64_t v = ++rq->value;
     t_ours = YES;
     [(id<MTL4CommandQueue>)q signalEvent:rq->ev value:v];
     [rq->ev notifyListener:g_m4lis atValue:v block:^(id<MTLSharedEvent> ev, uint64_t value) {
-        // the queue reached the event: their work is done (Metal 4 reports no status here)
-        for (RecCB *s in cbs) { write_gpu_snaps(s, MTLCommandBufferStatusCompleted); release_touched(s); cb_done(s); }
+        atomic_fetch_add(&g_handlers, 1);
+        t_depth++;
+        for (RecCB *s in cbs) {
+            if (g_events) emit(@{@"ev": @"complete", @"cb": @(s->cbid), @"status": @((NSInteger)MTLCommandBufferStatusCompleted)});
+            write_gpu_snaps(s, MTLCommandBufferStatusCompleted);
+            release_touched(s);
+            cb_done(s);
+        }
+        t_depth--;
+        atomic_fetch_sub(&g_handlers, 1);
     }];
     t_ours = NO;
 }
@@ -3804,6 +3847,8 @@ static void mtl4_encoder_created(id enc, id cb) {
     e->group = [NSMutableArray array];
     if (e->cb) { LOCK; e->m4prior = [e->cb->touched copy]; UNLOCK; }
     objc_setAssociatedObject(enc, kAT, nil, OBJC_ASSOCIATION_RETAIN);
+    emit(@{@"ev": @"enc", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0),
+           @"kind": @"compute", @"concurrent": @1, @"mtl4": @1});
     hook_mtl4_encoder_class(object_getClass(enc));
 }
 // The encoder's bindings at a dispatch: its argument table's addresses mapped to buffers,
@@ -3983,6 +4028,8 @@ static id tensor_buffer(id t) {
 }
 
 static void hook_device_mtl4(Class c) {
+    Class oc = NSClassFromString(@"MTL4CommitOptions");
+    if (oc) hook_mtl4_commit_options_class(oc);
     HOOK(c, "newMTL4CommandQueue", ^void *(id self) {
         ENTER(_n);
         void *r = ((IMP_o)_o)(self, _s);
@@ -4015,12 +4062,54 @@ static void hook_device_mtl4(Class c) {
     });
 }
 
+static void hook_mtl4_commit_options_class(Class c) {
+    if (!claim(@"mtl4_commit_options", c)) return;
+    HOOK(c, "addFeedbackHandler:", ^void(id self, void (^blk)(id)) {
+        ENTER(_n);
+        void (^pass)(id) = blk;
+        if (outer && blk) {
+            RecM4Opt *o = m4_opt_state(self);
+            LOCK; o->handlers++; UNLOCK;
+            void (^copy)(id) = [blk copy];
+            pass = ^(id fb) {
+                NSArray *committed = nil;
+                LOCK;
+                if (o->batches.count) {
+                    RecM4Batch *b = o->batches[0];
+                    committed = b->cbs;
+                    if (b->rem <= 1) [o->batches removeObjectAtIndex:0];
+                    else b->rem--;
+                }
+                UNLOCK;
+                NSError *err = [fb respondsToSelector:@selector(error)] ? [fb error] : nil;
+                NSInteger st = err ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
+                for (RecCB *s in committed) {
+                    LOCK;
+                    BOOL first = !s->hostSaw;
+                    s->hostSaw = YES;
+                    UNLOCK;
+                    if (first) {
+                        NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithDictionary:error_info(err)];
+                        ev[@"ev"] = @"host_wait";
+                        ev[@"cb"] = @(s->cbid);
+                        ev[@"status"] = @(st);
+                        emit(ev);
+                    }
+                }
+                copy(fb);
+            };
+        }
+        ((void (*)(id, SEL, void (^)(id)))_o)(self, _s, pass);
+        LEAVE;
+    });
+}
+
 static void hook_mtl4_queue_class(Class c) {
     if (!claim(@"mtl4_queue", c)) return;
     HOOK(c, "commit:count:", ^void(id self, const __unsafe_unretained id *cbs, NSUInteger n) {
         ENTER(_n);
         RecQ *rq = outer ? objc_getAssociatedObject(self, kState) : nil;
-        NSArray *list = outer ? mtl4_committing(cbs, n) : nil;
+        NSArray *list = outer ? mtl4_committing(self, cbs, n) : nil;
         if (rq) os_unfair_lock_lock(&rq->lock);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, cbs, n);
         if (rq) { mtl4_committed(self, rq, list); os_unfair_lock_unlock(&rq->lock); }
@@ -4029,15 +4118,38 @@ static void hook_mtl4_queue_class(Class c) {
     HOOK(c, "commit:count:options:", ^void(id self, const __unsafe_unretained id *cbs, NSUInteger n, id opt) {
         ENTER(_n);
         RecQ *rq = outer ? objc_getAssociatedObject(self, kState) : nil;
-        NSArray *list = outer ? mtl4_committing(cbs, n) : nil;
+        NSArray *list = outer ? mtl4_committing(self, cbs, n) : nil;
+        if (outer && opt && list.count) {
+            RecM4Opt *o = objc_getAssociatedObject(opt, kM4Opt);
+            if (o) {
+                LOCK;
+                if (o->handlers) {
+                    RecM4Batch *b = [RecM4Batch new];
+                    b->cbs = list;
+                    b->rem = o->handlers;
+                    [o->batches addObject:b];
+                }
+                UNLOCK;
+            }
+        }
         if (rq) os_unfair_lock_lock(&rq->lock);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger, id))_o)(self, _s, cbs, n, opt);
         if (rq) { mtl4_committed(self, rq, list); os_unfair_lock_unlock(&rq->lock); }
         LEAVE;
     });
+    HOOK(c, "signalEvent:value:", ^void(id self, id ev, uint64_t v) {
+        ENTER(_n);
+        if (outer && ev)
+            emit(@{@"ev": @"q_signal", @"q": @(obj_uid(self)), @"event": @(obj_uid(ev)), @"value": @(v)});
+        ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, ev, v);
+        LEAVE;
+    });
     HOOK(c, "waitForEvent:value:", ^void(id self, id ev, uint64_t v) {
         ENTER(_n);
-        if (outer && ev) { LOCK; [g_waits addObject:@[ev, @(v), [NSNull null]]]; UNLOCK; }
+        if (outer && ev) {
+            LOCK; [g_waits addObject:@[ev, @(v), [NSNull null]]]; UNLOCK;
+            emit(@{@"ev": @"q_wait", @"q": @(obj_uid(self)), @"event": @(obj_uid(ev)), @"value": @(v)});
+        }
         ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, ev, v);
         LEAVE;
     });
@@ -4065,19 +4177,28 @@ static void hook_mtl4_cb_class(Class c) {
     });
     HOOK(c, "machineLearningCommandEncoder", ^void *(id self) {
         ENTER(_n);
-        if (outer) note_unsupported(@"MTL4MachineLearningCommandEncoder (its GPU work is not recorded)");
+        if (outer) {
+            note_unsupported(@"MTL4MachineLearningCommandEncoder (its GPU work is not recorded)");
+            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self);
+        }
         void *r = ((IMP_o)_o)(self, _s);
         LEAVE; return r;
     });
     HOOK(c, "renderCommandEncoderWithDescriptor:", ^void *(id self, id desc) {
         ENTER(_n);
-        if (outer) note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
+        if (outer) {
+            note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
+            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self);
+        }
         void *r = ((IMP_oo)_o)(self, _s, desc);
         LEAVE; return r;
     });
     HOOK(c, "renderCommandEncoderWithDescriptor:options:", ^void *(id self, id desc, NSUInteger opt) {
         ENTER(_n);
-        if (outer) note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
+        if (outer) {
+            note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
+            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self);
+        }
         void *r = ((void *(*)(id, SEL, id, NSUInteger))_o)(self, _s, desc, opt);
         LEAVE; return r;
     });
@@ -4154,10 +4275,45 @@ static void hook_mtl4_encoder_class(Class c) {
         ((void (*)(id, SEL, MTLSize, MTLSize))_o)(self, _s, g, t);
         ENC_LEAVE;
     });
+    HOOK(c, "endEncoding", ^void(id self) {
+        ENC_ENTER(_n);
+        if (outer) enc_event(self, @"end", nil);
+        ((void (*)(id, SEL))_o)(self, _s);
+        ENC_LEAVE;
+    });
     HOOK(c, "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:", ^void(id self, NSUInteger after, NSUInteger before, NSUInteger vis) {
         ENC_ENTER(_n);
-        if (outer) mtl4_barrier(enc_state(self), after, before);
+        if (outer) {
+            mtl4_barrier(enc_state(self), after, before);
+            enc_event(self, @"barrier", @{@"after": @(after), @"before": @(before), @"vis": @(vis)});
+        }
         ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, after, before, vis);
+        ENC_LEAVE;
+    });
+    HOOK(c, "barrierAfterQueueStages:beforeStages:visibilityOptions:", ^void(id self, NSUInteger afterQ, NSUInteger before, NSUInteger vis) {
+        ENC_ENTER(_n);
+        if (outer)
+            enc_event(self, @"q_barrier", @{@"kind": @"consumer", @"after": @(afterQ), @"before": @(before), @"vis": @(vis)});
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, afterQ, before, vis);
+        ENC_LEAVE;
+    });
+    HOOK(c, "barrierAfterStages:beforeQueueStages:visibilityOptions:", ^void(id self, NSUInteger after, NSUInteger beforeQ, NSUInteger vis) {
+        ENC_ENTER(_n);
+        if (outer)
+            enc_event(self, @"q_barrier", @{@"kind": @"producer", @"after": @(after), @"before": @(beforeQ), @"vis": @(vis)});
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, after, beforeQ, vis);
+        ENC_LEAVE;
+    });
+    HOOK(c, "updateFence:afterEncoderStages:", ^void(id self, id f, NSUInteger after) {
+        ENC_ENTER(_n);
+        if (outer && f) enc_event(self, @"fence_update", @{@"fence": @(obj_uid(f)), @"stages": @(after)});
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, after);
+        ENC_LEAVE;
+    });
+    HOOK(c, "waitForFence:beforeEncoderStages:", ^void(id self, id f, NSUInteger before) {
+        ENC_ENTER(_n);
+        if (outer && f) enc_event(self, @"fence_wait", @{@"fence": @(obj_uid(f)), @"stages": @(before)});
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, before);
         ENC_LEAVE;
     });
     HOOK(c, "dispatchThreadgroupsWithIndirectBuffer:threadsPerThreadgroup:", ^void(id self, uint64_t a, MTLSize t) {
@@ -4191,13 +4347,26 @@ static void hook_mtl4_encoder_class(Class c) {
     // ---- the copy and fill commands Metal 4 folds into the compute encoder
     HOOK(c, "copyFromBuffer:sourceOffset:toBuffer:destinationOffset:size:", ^void(id self, id src, NSUInteger so, id dst, NSUInteger dof, NSUInteger sz) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) {
+            RecEnc *e = enc_state(self);
+            mtl4_blit_op(e);
+            if (src) register_buffer(src);
+            if (dst) { register_buffer(dst); if (e) touch(e->cb, dst); }
+            if (g_events) enc_event(self, @"blit", @{@"op": @"copy", @"src": bref(src), @"src_off": @(so),
+                                                     @"dst": bref(dst), @"dst_off": @(dof), @"size": @(sz)});
+        }
         ((void (*)(id, SEL, id, NSUInteger, id, NSUInteger, NSUInteger))_o)(self, _s, src, so, dst, dof, sz);
         ENC_LEAVE;
     });
     HOOK(c, "fillBuffer:range:value:", ^void(id self, id buf, NSRange rg, uint8_t v) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, buf);
+        if (outer) {
+            RecEnc *e = enc_state(self);
+            mtl4_blit_op(e);
+            if (buf) { register_buffer(buf); if (e) touch(e->cb, buf); }
+            if (g_events) enc_event(self, @"blit", @{@"op": @"fill", @"dst": bref(buf), @"dst_off": @(rg.location),
+                                                     @"size": @(rg.length), @"value": @(v)});
+        }
         ((void (*)(id, SEL, id, NSRange, uint8_t))_o)(self, _s, buf, rg, v);
         ENC_LEAVE;
     });
@@ -4394,7 +4563,7 @@ static void write_meta(NSString *phase) {
     UNLOCK;
     if ([phase isEqualToString:@"start"])
         [m addEntriesFromDictionary:@{@"format": @MTLREC_FORMAT, @"format_version": @MTLREC_FORMAT_VERSION,
-                                      @"requires": @[@"snapshot-validity", @"blob-store", @"icb-range"]}];
+                                      @"requires": @[@"snapshot-validity", @"blob-store", @"icb-range", @"mtl4-order"]}];
     if ([phase isEqualToString:@"start"] && g_env) m[@"env"] = g_env;
     if (g_census && ![phase isEqualToString:@"start"]) m[@"census"] = census_dict();
     if ([phase isEqualToString:@"exit"] && atomic_load(&g_meta_lost) &&

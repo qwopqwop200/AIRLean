@@ -975,7 +975,7 @@ def test_metal4_dispatches_are_recorded(tmp_path, capsys):
     """Metal 4 dispatches bind GPU addresses through an argument table, which the recorder maps
     to buffers; memory a command buffer touches stays pending until the recorder's own event,
     signalled on the queue after each commit, fires. Launches it cannot model are counted as not
-    analysed, and Metal 4 work is not in the ordering trace."""
+    analysed, and Metal 4 ordering events (barriers, queue events, commits) are recorded."""
     p = tmp_path / "m4.jsonl"
     ds = record([sys.executable, "-c", M4_PROG], p)
     got = [(d.kernel, d.dispatch_kind, tuple(d.grid), d.origin.split()[1:]) for d in ds]
@@ -992,10 +992,12 @@ def test_metal4_dispatches_are_recorded(tmp_path, capsys):
     assert ds[3].extra["textures"] == [{"index": 0}]
     assert not [u for m in load_meta(p) for u in m.get("unsupported") or [] if "not recorded" in u]
     (t,) = load_traces(events_path(p)).values()
-    assert t.mtl4 and not t.ops and not t.cbs
+    assert t.mtl4 and len(t.ops) == 5 and len(t.cbs) == 2 and all(c["mtl4"] and c["q"] for c in t.cbs.values())
+    assert sum(len(e["buf_barriers"]) for e in t.encs.values()) == 1
+    assert len(t.q_signals) == 2 and len(t.host_events) >= 2
     assert cli.main(["analyze", str(p), "--no-gpu"]) == FINDINGS
     out = capsys.readouterr().out
-    assert "[DEFINITE] oob-read in shift_oob" in out and "5 Metal 4 dispatch(es)" in out
+    assert "[DEFINITE] oob-read in shift_oob" in out and "Metal 4 ordering is not modelled" not in out
 
 
 # Textures: a kernel writes a texture made from a buffer, then a plain one; a

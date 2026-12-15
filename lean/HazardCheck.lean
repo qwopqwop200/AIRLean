@@ -117,13 +117,17 @@ def parseTrace (j : Json) : Except String (Trace × (Op → Nat → Bool)) := do
   let mwl : Std.HashSet (Nat × Nat) := Std.HashSet.ofList (← rows j "may_write" fun r => do pure (← natAt r 0, ← natAt r 1))
   let evc (r : Json) : Except String EvCmd := do
     pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3⟩
+  let qevc (r : Json) : Except String QEvCmd := do
+    pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3⟩
   let hev (r : Json) : Except String HostEv := do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩
   let fev (r : Json) : Except String FenceEv := do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩
+  let boolD (r : Json) (i : Nat) : Except String Bool :=
+    match r.getArrVal? i with | .ok v => v.getBool? | .error _ => pure false
   let t : Trace := {
     cbs := ← rows j "cbs" fun r => do
-      pure (← natAt r 0, ⟨← natAt r 1, ← optAt r 2, ← optAt r 3, ← optAt r 4, ← optAt r 5⟩)
+      pure (← natAt r 0, ⟨← natAt r 1, ← optAt r 2, ← optAt r 3, ← optAt r 4, ← optAt r 5, ← boolD r 6⟩)
     encs := ← rows j "encs" fun r => do
-      pure (← natAt r 0, ⟨← natAt r 1, ← natAt r 2, ← boolAt r 3, ← boolAt r 4⟩)
+      pure (← natAt r 0, ⟨← natAt r 1, ← natAt r 2, ← boolAt r 3, ← boolAt r 4, ← boolD r 5⟩)
     ops := ← rows j "ops" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natsAt r 3⟩
     barriers := ← rows j "barriers" fun r => do
       pure ⟨← natAt r 0, ← natAt r 1, ← boolAt r 2, ← natsAt r 3⟩
@@ -138,7 +142,17 @@ def parseTrace (j : Json) : Except String (Trace × (Op → Nat → Bool)) := do
     -- absent (a trace without indirect command buffer calls): every serial encoder orders all
     calls := ← match j.getObjValD "icb_calls" with
       | Json.null => pure []
-      | _ => rows j "icb_calls" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩ }
+      | _ => rows j "icb_calls" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩
+    qBarriers := ← match j.getObjValD "q_barriers" with
+      | Json.null => pure []
+      | _ => rows j "q_barriers" fun r => do
+          pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← boolAt r 3, ← natAt r 4, ← natAt r 5, ← natAt r 6⟩
+    qSignals := ← match j.getObjValD "q_signals" with
+      | Json.null => pure []
+      | _ => rows j "q_signals" qevc
+    qWaits := ← match j.getObjValD "q_waits" with
+      | Json.null => pure []
+      | _ => rows j "q_waits" qevc }
   return (t, fun o u => mwl.contains (o.n, u))
 
 /-- The rows of question `k`; none when the key is absent. (The trace's keys are all required:

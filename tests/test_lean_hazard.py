@@ -286,3 +286,113 @@ def test_caps_and_confirmations(exe):
     assert got["confirm"] == (
         ["confirmed" if t == "definite" and ok and st and d else t for _k, t, ok, st, d in race]
         + [["confirmed" if skipped(ok, u, c) else t, skipped(ok, u, c)] for _k, t, ok, u, c in launch])
+
+
+_M4_DISP = 1 << 27
+_M4_BLIT = 1 << 28
+_M4_BYTE = [0, 1, 0, 1, 0, 0, True, True, 2, 1, 0, 0, 1, 1, 1, 1]   # exact RAW witness (1 -> 2)
+
+
+def _m4_check(exe, tmp_path, name: str, evs: list):
+    p = tmp_path / f"{name}.events.jsonl"
+    p.write_text("".join(json.dumps(dict(e, pid=1, n=i)) + "\n" for i, e in enumerate(evs)))
+    (t,) = hazard.load_traces(p).values()
+    mw = lambda op, u: True                                         # noqa: E731
+    a, b = t.ops[0], t.ops[-1]
+    u = next(iter(a.bufs))
+    q = {"trace": trace_rows(t, mw, {}), "ctx": {"blits": [], "icb": [], "mtl4": t.mtl4, "efault": False},
+         "order": [[a.n, b.n, u]], "race": [[a.n, b.n, u, [_M4_BYTE]]]}
+    (ans,) = _ask(exe, [q])
+    return ans["order"][0], ans["race"][0]
+
+
+def test_metal4_ordering_rules(exe, tmp_path):
+    """Metal 4 ordering in CmdOrder/HazardRules: intra-encoder barriers (vis != 0 orders, vis == 0
+    is partial/SUSPECT), consumer/producer queue barriers (same CB & across CBs on one queue),
+    fences with compute stages, queue events (cross-queue & host wait), no automatic hazard
+    tracking on tracked buffers, and conservative SUSPECT cap on unordered Metal 4 races."""
+    tracked = {"ev": "buffer", "uid": 9, "hazard": "tracked"}
+    op = lambda enc, cb: {"ev": "dispatch", "enc": enc, "cb": cb, "bufs": [["x", 9]]}  # noqa: E731
+
+    # 1. Intra-encoder: unordered (SUSPECT cap), vis=1 ordered, vis=0 partial/SUSPECT
+    def intra(bar):
+        return [tracked, {"ev": "mtl4", "q": 100}, {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+                {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1},
+                op(10, 1), *bar, op(10, 1), {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100}]
+
+    assert _m4_check(exe, tmp_path, "intra_none", intra([])) == ("u", ["u", "concurrent-encoder", "suspect"])
+    assert _m4_check(exe, tmp_path, "intra_ok", intra([
+        {"ev": "barrier", "enc": 10, "after": _M4_DISP, "before": _M4_DISP, "vis": 1}])) == (
+        "o", ["o", "concurrent-encoder-partial-barrier", "none"])
+    assert _m4_check(exe, tmp_path, "intra_vis0", intra([
+        {"ev": "barrier", "enc": 10, "after": _M4_DISP, "before": _M4_DISP, "vis": 0}])) == (
+        "u", ["u", "concurrent-encoder-partial-barrier", "suspect"])
+    assert _m4_check(exe, tmp_path, "intra_blit_disp", intra([
+        {"ev": "barrier", "enc": 10, "after": _M4_BLIT, "before": _M4_DISP, "vis": 1}]))[0] == "o"
+
+    # 2. No automatic hazard tracking on tracked buffers across encoders or CBs on the same queue
+    no_track_cb = [tracked, {"ev": "mtl4", "q": 100},
+                   {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+                   {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(10, 1),
+                   {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100},
+                   {"ev": "cb", "cb": 2, "q": 0, "unretained": 1, "mtl4": 1},
+                   {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
+                   {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 100}]
+    assert _m4_check(exe, tmp_path, "no_track_cb", no_track_cb) == ("u", ["u", "cross-command-buffer", "suspect"])
+
+    # 3. Consumer & producer queue barriers: same CB and across CBs on the same queue
+    def same_cb_qb(qb1, qb2):
+        return [tracked, {"ev": "mtl4", "q": 100}, {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+                {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(10, 1), *qb1,
+                {"ev": "end", "enc": 10},
+                {"ev": "enc", "enc": 20, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, *qb2, op(20, 1),
+                {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 1, "q": 100}]
+
+    assert _m4_check(exe, tmp_path, "qb_same_none", same_cb_qb([], []))[0] == "u"
+    assert _m4_check(exe, tmp_path, "qb_same_cons", same_cb_qb([], [
+        {"ev": "q_barrier", "enc": 20, "cb": 1, "kind": "consumer", "after": _M4_DISP, "before": _M4_DISP, "vis": 1}]))[0] == "o"
+    assert _m4_check(exe, tmp_path, "qb_same_prod", same_cb_qb([
+        {"ev": "q_barrier", "enc": 10, "cb": 1, "kind": "producer", "after": _M4_DISP, "before": _M4_DISP, "vis": 1}], []))[0] == "o"
+    assert _m4_check(exe, tmp_path, "qb_same_vis0", same_cb_qb([], [
+        {"ev": "q_barrier", "enc": 20, "cb": 1, "kind": "consumer", "after": _M4_DISP, "before": _M4_DISP, "vis": 0}]))[0] == "u"
+
+    # Across CBs on same queue
+    cross_cons = no_track_cb[:9] + [
+        {"ev": "q_barrier", "enc": 20, "cb": 2, "kind": "consumer", "after": _M4_DISP, "before": _M4_DISP, "vis": 1}
+    ] + no_track_cb[9:]
+    assert _m4_check(exe, tmp_path, "qb_cross_cons", cross_cons)[0] == "o"
+    cross_prod = no_track_cb[:5] + [
+        {"ev": "q_barrier", "enc": 10, "cb": 1, "kind": "producer", "after": _M4_DISP, "before": _M4_DISP, "vis": 1}
+    ] + no_track_cb[5:]
+    assert _m4_check(exe, tmp_path, "qb_cross_prod", cross_prod)[0] == "o"
+
+    # 4. Metal 4 fences
+    fence_ok = same_cb_qb([{"ev": "fence_update", "enc": 10, "fence": 5, "stages": _M4_DISP}],
+                          [{"ev": "fence_wait", "enc": 20, "fence": 5, "stages": _M4_DISP}])
+    assert _m4_check(exe, tmp_path, "fence_ok", fence_ok)[0] == "o"
+    fence_wrong_stage = same_cb_qb([{"ev": "fence_update", "enc": 10, "fence": 5, "stages": 1}],
+                                   [{"ev": "fence_wait", "enc": 20, "fence": 5, "stages": _M4_DISP}])
+    assert _m4_check(exe, tmp_path, "fence_stage", fence_wrong_stage)[0] == "u"
+
+    # 5. Metal 4 queue events: q1.signalEvent -> q2.waitForEvent, and host waitUntilSignaledValue
+    q_ev_gpu = [tracked, {"ev": "mtl4", "q": 100}, {"ev": "mtl4", "q": 200},
+                {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+                {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(10, 1),
+                {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100},
+                {"ev": "q_signal", "q": 100, "event": 7, "value": 1},
+                {"ev": "q_wait", "q": 200, "event": 7, "value": 1},
+                {"ev": "cb", "cb": 2, "q": 0, "unretained": 1, "mtl4": 1},
+                {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
+                {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 200}]
+    assert _m4_check(exe, tmp_path, "q_ev_gpu", q_ev_gpu)[0] == "o"
+
+    q_ev_host = [tracked, {"ev": "mtl4", "q": 100}, {"ev": "mtl4", "q": 200},
+                 {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+                 {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(10, 1),
+                 {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100},
+                 {"ev": "q_signal", "q": 100, "event": 7, "value": 1},
+                 {"ev": "host_event", "event": 7, "value": 1},
+                 {"ev": "cb", "cb": 2, "q": 0, "unretained": 1, "mtl4": 1},
+                 {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
+                 {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 200}]
+    assert _m4_check(exe, tmp_path, "q_ev_host", q_ev_host)[0] == "o"

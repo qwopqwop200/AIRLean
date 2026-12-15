@@ -170,7 +170,8 @@ def unmeasured (cx : Ctx) (a b : Op) (r : Rel) : Bool :=
     match queuedOf t bl.cb, queuedOf t ot.cb with
     | some qb, some qo => decide (qb < qo)
     | _, _ => true
-  (cross && !t.mlx.isEmpty) || (cross && cx.mtl4) || (r == .crossQueue && !(knownQ a && knownQ b)) ||
+  (cross && !t.mlx.isEmpty) || ((cross && cx.mtl4) || isMtl4 t a || isMtl4 t b) ||
+    (r == .crossQueue && !(knownQ a && knownQ b)) ||
     (ba && bb) || (r == .crossCB && ba != bb && ahead) ||
     (r == .concurrent && icbAfterDirect t cx a b)
 
@@ -401,7 +402,9 @@ def DoneBefore (c n : Nat) : Prop :=
 /-- The program saw, before `n`, an event value that `o`'s command buffer
 signals after `o`. -/
 def SeenByHost (o : Op) (n : Nat) : Prop :=
-  ∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧ ∃ h ∈ t.hostEv, h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v
+  (∃ g ∈ t.signals, g.cb = o.cb ∧ o.n < g.n ∧ ∃ h ∈ t.hostEv, h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v) ∨
+  (∃ ci ∈ (t.cb o.cb).toList, ci.q ≠ 0 ∧ ∃ k ∈ ci.commit.toList,
+    ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧ ∃ h ∈ t.hostEv, h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v)
 
 /-- The command buffer signals or waits for an event, or one ahead of it in
 its queue (or of unknown queue) waits for one. -/
