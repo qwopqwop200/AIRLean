@@ -162,14 +162,17 @@ def twist (mt : Array UInt32) : Array UInt32 := Id.run do
     mt := step mt k (k + 1) (k + 397 - N)
   return step mt (N - 1) 0 396
 
-/-- `genrand_uint32`. -/
-@[inline] def MT.next (g : MT) : UInt32 × MT :=
-  let g := if g.idx ≥ N then { mt := twist g.mt, idx := 0 } else g
-  let y := g.mt[g.idx]!
+/-- Temper one MT19937 word. -/
+@[inline] def temper (y : UInt32) : UInt32 :=
   let y := y ^^^ (y >>> 11)
   let y := y ^^^ ((y <<< 7) &&& 0x9d2c5680)
   let y := y ^^^ ((y <<< 15) &&& 0xefc60000)
-  (y ^^^ (y >>> 18), { g with idx := g.idx + 1 })
+  y ^^^ (y >>> 18)
+
+/-- `genrand_uint32`. -/
+@[inline] def MT.next (g : MT) : UInt32 × MT :=
+  let g := if g.idx ≥ N then { mt := twist g.mt, idx := 0 } else g
+  (temper g.mt[g.idx]!, { g with idx := g.idx + 1 })
 
 /-- `random.Random(s)` for a `str` `s` (version 2 seeding). -/
 def ofString (s : String) : MT :=

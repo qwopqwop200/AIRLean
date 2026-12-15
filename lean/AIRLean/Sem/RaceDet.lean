@@ -391,7 +391,12 @@ structure Access where
 /-- Two plain writes of identical bytes (`_same_value`). -/
 def sameValue (r : Rec) (mask : UInt8) (a : Access) (snap : UInt32) : Bool :=
   a.write && r.write && !a.atomic && !r.atomic &&
-    (List.range 4).all fun i => !bit (r.mask &&& mask) i || byte snap i == byte r.snap i
+    let m := r.mask &&& mask
+    let d := snap ^^^ r.snap
+    (m &&& 1 == 0 || d &&& (0xFF : UInt32) == 0) &&
+    (m &&& 2 == 0 || d &&& (0xFF00 : UInt32) == 0) &&
+    (m &&& 4 == 0 || d &&& (0xFF0000 : UInt32) == 0) &&
+    (m &&& 8 == 0 || d &&& (0xFF000000 : UInt32) == 0)
 
 /-- The read of a test-and-set against its store, either order (`Machine._flag_set`); `none`
 when this module cannot tell. -/
@@ -505,7 +510,10 @@ def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : Array Rec) (mask : U
             let old := m.mask &&& ~~~mask
             -- this thread's own last value of the bytes it wrote before (`flush_ww`)
             let snap' := if a.write && old != 0 then
-                (List.range 4).foldl (fun x j => x ||| ((if bit old j then byte m.snap j else byte snap j) <<< (8 * j).toUInt32)) 0
+                (if old &&& 1 != 0 then m.snap &&& 0xFF else snap &&& 0xFF) |||
+                (if old &&& 2 != 0 then m.snap &&& 0xFF00 else snap &&& 0xFF00) |||
+                (if old &&& 4 != 0 then m.snap &&& 0xFF0000 else snap &&& 0xFF0000) |||
+                (if old &&& 8 != 0 then m.snap &&& 0xFF000000 else snap &&& 0xFF000000)
               else snap
             (m.mask ||| mask, snap')
           else (mask, snap)
@@ -519,7 +527,9 @@ def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : Array Rec) (mask : U
 `space` (`snapOf w`: word `w` after the access), with the races it makes. -/
 def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : Nat → UInt32) :
     Except String (St × Array Out) := do
-  let mut S := S
+  let isTg := space == 3
+  let mut tbl := if isTg then S.tgm else S.dev
+  let mut S := if isTg then { S with tgm := {} } else { S with dev := {} }
   let mut outs := #[]
   for w in [off / 4 : (off + n - 1) / 4 + 1] do
     let lo := max off (w * 4)
@@ -527,11 +537,13 @@ def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : N
     let mask : UInt8 := ((1 <<< (hi - lo).toUInt8) - 1) <<< (lo - w * 4).toUInt8
     let k := key alloc w
     let snap := if a.write then snapOf w else 0
-    let ent := ((if space == 3 then S.tgm else S.dev).get? k).getD #[]
+    let ent := (tbl.get? k).getD #[]
+    tbl := tbl.erase k
     let (S', ent, outs') ← recWord C S space alloc w ent mask a snap outs
-    S := if space == 3 then { S' with tgm := S'.tgm.insert k ent } else { S' with dev := S'.dev.insert k ent }
+    S := S'
+    tbl := tbl.insert k ent
     outs := outs'
-  return (S, outs)
+  return (if isTg then { S with tgm := tbl } else { S with dev := tbl }, outs)
 
 /-- `Machine.flush_ww`: the write/write races of the interval that ends. Benign when the writers'
 last values agree byte by byte (`BenignRaces.flush_sound`). -/

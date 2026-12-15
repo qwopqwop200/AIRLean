@@ -2,6 +2,7 @@
 or a blit's ranges) and the conflict decision between two of them (decide -> Verdict)."""
 from __future__ import annotations
 
+import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Optional
@@ -39,13 +40,14 @@ class Access:
     simd_dropped: int = 0
 
 
-def access_sets(d: Dispatch, *, time_limit: float = 60.0) -> Access:
+def access_sets(d: Dispatch, *, time_limit: float = 60.0,
+                tg_threads: Optional[int] = None) -> Access:
     """The device bytes `d` accessed (run_access)."""
-    return run_access(d, time_limit)
+    return run_access(d, time_limit) if tg_threads is None else run_access(d, time_limit, tg_threads=tg_threads)
 
 
 def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
-               ll=None, simd: bool = False) -> Access:
+               ll=None, simd: bool = False, tg_threads: Optional[int] = None) -> Access:
     """The access sets of launch `d` from the Lean finder (`leaneval`, an access-set run:
     `Finder.Hz`, docs/lean.md "Inter-dispatch rules"): the launch set up in Lean as the
     interpreter's setup makes it (lean/AIRLean/Rec/FinderCase.lean), every threadgroup run
@@ -76,7 +78,10 @@ def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
         return acc
     leanexe.require("leaneval", "the inter-dispatch access sets")
     opt = SemOptions(time_limit=time_limit)
-    keys = {"findings_only": True, "access": {"time_limit_ms": int(time_limit * 1000), "simd": simd}}
+    n_threads = tg_threads if tg_threads is not None else max(1, os.cpu_count() or 1)
+    keys = {"findings_only": True, "no_memory": True,
+            "tg_threads": n_threads if n_threads > 1 else None,
+            "access": {"time_limit_ms": int(time_limit * 1000), "simd": simd}}
     tgs = _threadgroups(d, opt)
     for again in (True, False):
         r = leanstageb.ask(str(ll), d, tgs, 0, MAX_STEPS, opt,

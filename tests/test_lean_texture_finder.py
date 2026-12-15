@@ -175,6 +175,12 @@ def test_written_texels_are_the_interpreters(ll, monkeypatch, kernel, sfmt, dfmt
     ask = leanstageb._lean.ask
 
     def spy(case, timeout, *a):
+        import json
+        p = case / "launch.json"
+        j = json.loads(p.read_text())
+        if isinstance(j.get("case"), dict):
+            j["case"].pop("no_memory", None)
+            p.write_text(json.dumps(j))
         r = ask(case, timeout, *a)
         seen.append(r)
         return r

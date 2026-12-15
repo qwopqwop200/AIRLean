@@ -1209,8 +1209,7 @@ def taintCopy (ft : FT) (ins : PI) (ms : MemShs) : Except String (MemShs × UInt
     let bads := match b with
       | some b => d.bads.insert (o2 + i) b
       | none => d.bads.erase (o2 + i)
-    let (st, d') := (d.st, { d with st := .empty })
-    d := { d' with st := setBytes st (o2 + i) (o2 + i + 1) 0 y, bads }
+    d := { d.setRange (o2 + i) (o2 + i + 1) 0 y with bads }
   return (ms.modify q2.alloc fun (_, sp) => (d, sp), l)
 
 /-! ### `simdgroup_matrix` loads and stores of shared memory
@@ -1708,7 +1707,7 @@ where
         | none => (o, sh')
       | _, _ => (o, sh')
     -- a `ptrtoint` constant operand: the result joins its taint (`ptrLines`)
-    let sh' := if !c.ptrLines.contains ins.line || ins.dst == 0 then sh' else
+    let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || !c.ptrLines.contains ins.line then sh' else
       { sh' with regs := sh'.regs.modify ins.dst fun s => s.map ptrSh }
     let ft := match o with
       | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh' }
@@ -2365,7 +2364,33 @@ structure Hz where
   masks : Std.HashMap (Nat × Nat) ByteArray := {}
   seeded : Std.HashSet Nat := {}
   uses : Array Fnd := #[]
+  /-- Parallel TG mode: log `(alloc, kind, off, n, bit)` instead of allocating whole-buffer masks. -/
+  log : Option (Array (Nat × Nat × Nat × Nat × UInt8)) := none
   deriving Inhabited
+
+/-- Page size of `DevOv` (parallel threadgroup mode). -/
+def devOvPage : Nat := 4096
+
+/-- Per-threadgroup device memory overlay over read-only `Mem` (parallel TG mode). -/
+structure DevOv where
+  tgIds : Std.HashSet Nat := {}
+  pages : Std.HashMap (Nat × Nat) (ByteArray × ByteArray) := {}
+  reads : Array (Nat × Nat × Nat) := #[]
+  writes : Array (Nat × Nat × Nat) := #[]
+  spun : Bool := false
+  deriving Inhabited
+
+@[inline] def DevOv.pushRange (rs : Array (Nat × Nat × Nat)) (alloc off n : Nat) :
+    Array (Nat × Nat × Nat) :=
+  if n == 0 then rs else
+  match rs.back? with
+  | some (a, lo, len) =>
+    if a == alloc && off ≤ lo + len && lo ≤ off + n then
+      let lo' := min lo off
+      let hi' := max (lo + len) (off + n)
+      rs.set! (rs.size - 1) (a, lo', hi' - lo')
+    else rs.push (alloc, off, n)
+  | none => rs.push (alloc, off, n)
 
 /-- The state of a run: the threadgroup, the byte shadows, the findings so far (one per kind and
 line, the first witness), race detection. -/
@@ -2433,6 +2458,8 @@ structure Run where
   tr : Option WitTrace := none
   /-- The performance channel's SIMD access counts (`Sem.PerfFacts`); none unless asked. -/
   pf : Option PerfFacts.St := none
+  /-- Per-threadgroup device memory overlay (parallel TG mode). -/
+  devOv : Option DevOv := none
 
 /-- The interpreter's may-write budget (`MW_BUDGET`): past it, its findings are SUSPECT (an
 access-set run says so, `mw_saturated`). -/
@@ -2555,14 +2582,22 @@ def Run.hzRec (r : Run) (l : Loc) (n : Nat) (write atomic taint : Bool) : Run :=
   | none => r
   | some size =>
     if n == 0 || (l.space == 2 && r.viewHolders.contains l.alloc) then r else
-    let key := (l.alloc, if atomic then 2 else if write then 1 else 0)
-    -- (the masks are taken out of the run first, to be updated in place)
-    let (hz, r) := (r.hz, { r with hz := {} })
-    let (ms, hz) := (hz.masks, { hz with masks := {} })
-    let m := (ms.get? key).getD (Shadow.fillBytes 0 size)
-    let ms := ms.erase key
-    let m := Shadow.setBytes m l.off (l.off + n) 0xFF (if taint then 2 else 1)
-    { r with hz := { hz with masks := ms.insert key m } }
+    let kind := if atomic then 2 else if write then 1 else 0
+    let bit : UInt8 := if taint then 2 else 1
+    match r.hz.log with
+    | some entries =>
+      let (hz, r) := (r.hz, { r with hz := {} })
+      let hz := { hz with log := none }
+      { r with hz := { hz with log := some (entries.push (l.alloc, kind, l.off, n, bit)) } }
+    | none =>
+      let key := (l.alloc, kind)
+      -- (the masks are taken out of the run first, to be updated in place)
+      let (hz, r) := (r.hz, { r with hz := {} })
+      let (ms, hz) := (hz.masks, { hz with masks := {} })
+      let m := (ms.get? key).getD (Shadow.fillBytes 0 size)
+      let ms := ms.erase key
+      let m := Shadow.setBytes m l.off (l.off + n) 0xFF bit
+      { r with hz := { hz with masks := ms.insert key m } }
 
 /-- `Machine.rec` of thread `j`'s access of `n` bytes at `l` (`s`: the thread; `m`: the memory
 after the access): the races it makes are reported (`Machine._race`); a plain load's value takes
@@ -2604,9 +2639,15 @@ def Run.access (r : Run) (j : Nat) (s : FT) (l : Loc) (n : Nat) (write atomic : 
   let sp := r.sparse.get? l.alloc
   let byte (i : Nat) : UInt8 := match sp with
     | some (d, _) => d.get i
-    | none => data[i]?.getD 0
-  let snapOf (w : Nat) : UInt32 := (List.range 4).foldl (fun x i =>
-    x ||| ((byte (w * 4 + i)).toUInt32 <<< (8 * i).toUInt32)) 0
+    | none => match r.devOv with
+      | some ov => match ov.pages.get? (l.alloc, i / devOvPage) with
+        | some (dp, _) => dp[i % devOvPage]?.getD 0
+        | none => data[i]?.getD 0
+      | none => data[i]?.getD 0
+  let snapOf (w : Nat) : UInt32 :=
+    let base := w * 4
+    (byte base).toUInt32 ||| ((byte (base + 1)).toUInt32 <<< 8) |||
+    ((byte (base + 2)).toUInt32 <<< 16) ||| ((byte (base + 3)).toUInt32 <<< 24)
   -- the race records are taken out of the run, to be updated in place (a shared table would be
   -- copied at each access: quadratic over the threadgroups of an access-set run)
   let rd0 := r.rd
@@ -2676,7 +2717,51 @@ def Run.sparseAccess (r : Run) (l : Loc) (n : Nat) (bs : Option ByteArray) :
 def Run.memLoad (r : Run) (m : Mem) (l : Loc) (n : Nat) (why : Fault → String) :
     Except String (Run × ByteArray) :=
   if r.sparse.contains l.alloc then r.sparseAccess l n none
-  else match Concrete.bytes.load m l n with
+  else match r.devOv with
+  | some ov =>
+    if ov.tgIds.contains l.alloc then
+      match Concrete.bytes.load m l n with
+      | .ok bs => .ok (r, bs)
+      | .error f => .error (why f)
+    else match m.access ⟨l.alloc, l.off⟩ n false with
+      | .error f => .error (why f)
+      | .ok (k, o) =>
+        let r0 := { r with devOv := none }
+        let ⟨tgIds, pages, reads, writes, spun⟩ := ov
+        let reads := DevOv.pushRange reads l.alloc o n
+        let a := m.allocs[k]!
+        if n == 0 || pages.isEmpty then
+          let d := a.data.extract o (o + n)
+          let bs := if Concrete.allInit a.state o n then d else d ++ a.state.extract o (o + n)
+          .ok ({ r0 with devOv := some ⟨tgIds, pages, reads, writes, spun⟩ }, bs)
+        else
+          let p0 := o / devOvPage
+          let p1 := (o + n - 1) / devOvPage
+          let hasOv := Id.run do
+            for p in [p0 : p1 + 1] do
+              if pages.contains (l.alloc, p) then return true
+            return false
+          let bs := if !hasOv then
+              let d := a.data.extract o (o + n)
+              if Concrete.allInit a.state o n then d else d ++ a.state.extract o (o + n)
+            else Id.run do
+              let mut d := ByteArray.emptyWithCapacity n
+              let mut s := ByteArray.emptyWithCapacity n
+              let mut initAll := true
+              for p in [p0 : p1 + 1] do
+                let pLo := p * devOvPage
+                let segLo := max o pLo
+                let segHi := min (o + n) (pLo + devOvPage)
+                let len := segHi - segLo
+                let (dp, sp, off0) := match pages.get? (l.alloc, p) with
+                  | some (dp, sp) => (dp, sp, segLo - pLo)
+                  | none => (a.data, a.state, segLo)
+                d := d ++ dp.extract off0 (off0 + len)
+                if initAll && !Concrete.allInit sp off0 len then initAll := false
+                s := s ++ sp.extract off0 (off0 + len)
+              return if initAll then d else d ++ s
+          .ok ({ r0 with devOv := some ⟨tgIds, pages, reads, writes, spun⟩ }, bs)
+  | none => match Concrete.bytes.load m l n with
     | .ok bs => .ok (r, bs)
     | .error f => .error (why f)
 
@@ -2684,7 +2769,44 @@ def Run.memLoad (r : Run) (m : Mem) (l : Loc) (n : Nat) (why : Fault → String)
 def Run.memStore (r : Run) (m : Mem) (l : Loc) (bs : ByteArray) (why : Fault → String) :
     Except String (Run × Mem) :=
   if r.sparse.contains l.alloc then (fun (r, _) => (r, m)) <$> r.sparseAccess l bs.size (some bs)
-  else match Concrete.bytes.store m l bs with
+  else match r.devOv with
+  | some ov =>
+    if ov.tgIds.contains l.alloc then
+      match Concrete.bytes.store m l bs with
+      | .ok m => .ok (r, m)
+      | .error f => .error (why f)
+    else match m.access ⟨l.alloc, l.off⟩ bs.size true with
+      | .error f => .error (why f)
+      | .ok (k, o) =>
+        if bs.size == 0 then .ok (r, m) else
+        let a := m.allocs[k]!
+        let r0 := { r with devOv := none }
+        let ⟨tgIds, pages, reads, writes, spun⟩ := ov
+        let writes := DevOv.pushRange writes l.alloc o bs.size
+        let pages := Id.run do
+          let mut pages := pages
+          let p0 := o / devOvPage
+          let p1 := (o + bs.size - 1) / devOvPage
+          for p in [p0 : p1 + 1] do
+            let pLo := p * devOvPage
+            let pHi := min (pLo + devOvPage) a.data.size
+            let segLo := max o pLo
+            let segHi := min (o + bs.size) pHi
+            let dstOff := segLo - pLo
+            let srcOff := segLo - o
+            let len := segHi - segLo
+            let (dp, sp) := match pages.get? (l.alloc, p) with
+              | some pair => pair
+              | none => (a.data.extract pLo pHi, a.state.extract pLo pHi)
+            pages := pages.erase (l.alloc, p)
+            let (dp, sp) := if 4 ≤ l.space then
+                (dp, bs.copySlice srcOff sp dstOff len)
+              else
+                (bs.copySlice srcOff dp dstOff len, fill sp dstOff stInit len)
+            pages := pages.insert (l.alloc, p) (dp, sp)
+          return pages
+        .ok ({ r0 with devOv := some ⟨tgIds, pages, reads, writes, spun⟩ }, m)
+  | none => match Concrete.bytes.store m l bs with
     | .ok m => .ok (r, m)
     | .error f => .error (why f)
 
@@ -3156,6 +3278,9 @@ partial def runTg (st : GSt) (r : Run) : Except String (GSt × Run × TgEnd) := 
     runTg st r
   | none =>
     -- spinners whose polled bytes changed run first (`Group.wake`)
+    if let some ov := r.devOv then
+      if st.ths.any fun | .spin l .. => !ov.tgIds.contains l.alloc | _ => false then
+        return (st, { r with devOv := some { ov with spun := true } }, .parked)
     if let some st := Group.wake lazyNext Concrete.bytes st then runTg st r else
     if st.ths.any (·.isColl) then
       if let some (st, r) ← tensorFire c st r then

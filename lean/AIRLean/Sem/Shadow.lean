@@ -430,6 +430,67 @@ def pagedSet (p : Paged) (lo hi : Nat) (keep set : UInt8) : Paged :=
   if p.over then p else
   (Paged.segs p.page lo (min hi p.size)).foldl (fun p (k, a, b) => p.modify k (setBytes · a b keep set)) p
 
+/-- Page size of a `ShOverlay` (parallel threadgroup mode). -/
+def ovPage : Nat := 4096
+
+/-- Sparse 4 KiB page overlay over a read-only `MemSh.st`, recording modified byte ranges. -/
+structure ShOverlay where
+  pages : Std.HashMap Nat ByteArray := {}
+  ranges : Array (Nat × Nat) := #[]
+  deriving Inhabited
+
+/-- Byte `i` through `ov` over `st`. -/
+@[inline] def ovByte (st : ByteArray) (ov : ShOverlay) (i : Nat) : UInt8 :=
+  match ov.pages.get? (i / ovPage) with
+  | some pg => byteAt pg (i % ovPage)
+  | none => byteAt st i
+
+/-- `scanBytes` through `ov` over `st`. -/
+def ovScan (st : ByteArray) (ov : ShOverlay) (lo hi : Nat) (acc : UInt32) : UInt32 :=
+  if lo < hi then
+    let acc := if hi ≤ st.size then acc else acc &&& 0xFF
+    let stop := min hi st.size
+    if lo ≥ stop then acc else
+    let p0 := lo / ovPage
+    let p1 := (stop - 1) / ovPage
+    if p0 == p1 then
+      match ov.pages.get? p0 with
+      | some pg => scanBytes pg (lo - p0 * ovPage) (stop - p0 * ovPage) acc
+      | none => scanBytes st lo stop acc
+    else Id.run do
+      let mut acc := acc
+      for p in [p0 : p1 + 1] do
+        let pLo := p * ovPage
+        let a := max lo pLo
+        let b := min stop (pLo + ovPage)
+        acc := match ov.pages.get? p with
+          | some pg => scanBytes pg (a - pLo) (b - pLo) acc
+          | none => scanBytes st a b acc
+      return acc
+  else acc
+
+/-- `setBytes` into `ov` over read-only `st`. -/
+def ovSetRange (st : ByteArray) (ov : ShOverlay) (lo hi : Nat) (keep set : UInt8) : ShOverlay := Id.run do
+  let stop := min hi st.size
+  if lo ≥ stop then return ov
+  let ⟨pages, ranges⟩ := ov
+  let mut pages := pages
+  for p in [lo / ovPage : (stop - 1) / ovPage + 1] do
+    let pLo := p * ovPage
+    let pHi := min (pLo + ovPage) st.size
+    let a := max lo pLo - pLo
+    let b := min stop pHi - pLo
+    let pg := match pages.get? p with
+      | some pg => pg
+      | none => st.extract pLo pHi
+    pages := pages.erase p
+    pages := pages.insert p (setBytes pg a b keep set)
+  let ranges := match ranges.back? with
+    | some (a, b) => if lo ≤ b && a ≤ stop then ranges.set! (ranges.size - 1) (min a lo, max b stop)
+      else ranges.push (lo, stop)
+    | none => ranges.push (lo, stop)
+  return { pages, ranges }
+
 /-- The shadow of one allocation (Python `Alloc.state` and `Alloc.bad`): the state bits of each
 byte (`fInit`, ...). The array covers the allocation rounded up to 64 bytes; a byte past it has
 no bit set. -/
@@ -440,6 +501,8 @@ structure MemSh where
   bads : Std.HashMap Nat Bad := {}
   /-- A sparse buffer's states by page (`Sem.Paged`); `st` is then empty. -/
   pg : Option Paged := none
+  /-- Per-threadgroup page overlay over read-only `st` (parallel TG mode). -/
+  ov : Option ShOverlay := none
   deriving Inhabited
 
 /-- A new allocation: `init` for recorded bytes, `gen` for generated ones (unknown contents),
@@ -449,22 +512,30 @@ def MemSh.new (size : Nat) (init gen : Bool) : MemSh :=
       ((size + 63) / 64 * 64) }
 
 @[inline] def MemSh.byte (m : MemSh) (i : Nat) : UInt8 :=
-  match m.pg with
-  | none => byteAt m.st i
-  | some p => p.get i
+  match m.pg, m.ov with
+  | none, none => byteAt m.st i
+  | some p, _ => p.get i
+  | none, some ov => ovByte m.st ov i
 
 /-- `scanBytes` of the states. -/
 @[inline] def MemSh.scan (m : MemSh) (lo hi : Nat) (acc : UInt32) : UInt32 :=
-  match m.pg with
-  | none => scanBytes m.st lo hi acc
-  | some p => pagedScan p lo hi acc
+  match m.pg, m.ov with
+  | none, none => scanBytes m.st lo hi acc
+  | some p, _ => pagedScan p lo hi acc
+  | none, some ov => ovScan m.st ov lo hi acc
 
 /-- `setBytes` of the states (in place when nothing else holds them). -/
 def MemSh.setRange (m : MemSh) (lo hi : Nat) (keep set : UInt8) : MemSh :=
-  let (st, pg, m) := (m.st, m.pg, { m with st := .empty, pg := none })
-  match pg with
-  | none => { m with st := setBytes st lo hi keep set }
-  | some p => { m with pg := some (pagedSet p lo hi keep set) }
+  match m.pg, m.ov with
+  | none, none =>
+    let (st, m) := (m.st, { m with st := .empty })
+    { m with st := setBytes st lo hi keep set }
+  | some p, _ =>
+    let m := { m with pg := none }
+    { m with pg := some (pagedSet p lo hi keep set) }
+  | none, some ov =>
+    let m := { m with ov := none }
+    { m with ov := some (ovSetRange m.st ov lo hi keep set) }
 
 /-- Set (`v`) or clear the bits `f` of bytes `[off, off + n)`. -/
 def MemSh.setBits (m : MemSh) (off n : Nat) (f : UInt8) (v : Bool) : MemSh :=

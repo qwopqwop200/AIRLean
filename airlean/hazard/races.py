@@ -83,7 +83,9 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
     # is already DEFINITE): run ahead in the pool
     todo = list({id(d): d for p, da, db, *_ in pairs[:max_pairs] if sem
                  for d in (da, db) if d is not None}.values())
-    ahead = _Ahead(todo, lambda d: (_access_job, (full(d), time_limit)),
+    import os
+    pool_tg_threads = max(1, (os.cpu_count() or 1) // max(1, workers))
+    ahead = _Ahead(todo, lambda d: (_access_job, (full(d), time_limit, pool_tg_threads)),
                    lambda d: access_sets(full(d), time_limit=time_limit), workers)
 
     def run(d: Dispatch):
@@ -146,8 +148,8 @@ def _finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional
 
 def _access_job(args) -> Access:
     """access_sets in a pool worker (_Ahead)."""
-    d, time_limit = args
-    return access_sets(d, time_limit=time_limit)
+    d, time_limit, tg_threads = args
+    return access_sets(d, time_limit=time_limit, tg_threads=tg_threads)
 
 
 class _Ahead:

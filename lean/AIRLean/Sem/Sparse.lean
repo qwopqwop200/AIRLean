@@ -70,40 +70,69 @@ def genFillG (sp : Spec) (n : Nat) (g : MT) : ByteArray × MT := Id.run do
   let mut out := ByteArray.emptyWithCapacity n
   if sp.fill != "" then
     let u := fillUnit sp.fill tn es
-    for _ in [0:n / u.size] do
+    let full := n / u.size * u.size
+    if full > 0 then
       out := out ++ u
-  else
-    let mut g := g
-    -- (bytes, significand bits, `max 0 (emin + 52)` for the least normal exponent `emin`, bias,
-    -- width) of a float element (`roundBits`)
-    let fmt : Option (Nat × UInt64 × UInt64 × UInt64 × UInt64) :=
-      if tn.startsWith "float" then some (4, 24, 0, 127, 32)
-      else if tn.startsWith "half" then some (2, 11, 38, 15, 16)
-      else if tn.startsWith "bfloat" then some (2, 8, 0, 127, 16)
-      else none
-    match fmt with
-    | some (w, p, mlo, bias, bits) =>
-      for _ in [0:n / w] do
-        let (k, g') := g.res53
-        g := g'
+      while out.size < full do
+        out := out.copySlice 0 out out.size (min out.size (full - out.size))
+    let tail := n - out.size
+    return (if tail == 0 then out else out ++ bytesOf tail 0, g)
+  let ⟨mt0, idx0⟩ := g
+  let mut mt := mt0
+  let mut idx := idx0
+  -- (bytes, significand bits, `max 0 (emin + 52)` for the least normal exponent `emin`, bias,
+  -- width) of a float element (`roundBits`)
+  let fmt : Option (Nat × UInt64 × UInt64 × UInt64 × UInt64) :=
+    if tn.startsWith "float" then some (4, 24, 0, 127, 32)
+    else if tn.startsWith "half" then some (2, 11, 38, 15, 16)
+    else if tn.startsWith "bfloat" then some (2, 8, 0, 127, 16)
+    else none
+  match fmt with
+  | some (w, p, mlo, bias, bits) =>
+    if w == 4 then
+      for _ in [0:n / 4] do
+        if idx ≥ PyRandom.N then mt := twist mt; idx := 0
+        let a := temper mt[idx]!
+        idx := idx + 1
+        if idx ≥ PyRandom.N then mt := twist mt; idx := 0
+        let b := temper mt[idx]!
+        idx := idx + 1
+        let k := ((a >>> 5).toUInt64 <<< 26) ||| (b >>> 6).toUInt64
         let x := uniformBits k p mlo bias bits
         out := out.push x.toUInt8 |>.push (x >>> 8).toUInt8
-        if w == 4 then out := out.push (x >>> 16).toUInt8 |>.push (x >>> 24).toUInt8
-    | none =>
-      if tn == "bool" then
-        for _ in [0:n] do
-          let (x, g') := g.below 2
-          g := g'
-          out := out.push x.toUInt8
-      else
-        for _ in [0:n / es] do
-          let (x, g') := g.below 8
-          g := g'
-          out := out.push x.toUInt8
-          for _ in [1:es] do
-            out := out.push 0
-    return (out ++ bytesOf (n - out.size) 0, g)
-  return (out ++ bytesOf (n - out.size) 0, g)
+          |>.push (x >>> 16).toUInt8 |>.push (x >>> 24).toUInt8
+    else
+      for _ in [0:n / 2] do
+        if idx ≥ PyRandom.N then mt := twist mt; idx := 0
+        let a := temper mt[idx]!
+        idx := idx + 1
+        if idx ≥ PyRandom.N then mt := twist mt; idx := 0
+        let b := temper mt[idx]!
+        idx := idx + 1
+        let k := ((a >>> 5).toUInt64 <<< 26) ||| (b >>> 6).toUInt64
+        let x := uniformBits k p mlo bias bits
+        out := out.push x.toUInt8 |>.push (x >>> 8).toUInt8
+  | none =>
+    if tn == "bool" then
+      for _ in [0:n] do
+        let mut r : UInt32 := 2
+        while r ≥ 2 do
+          if idx ≥ PyRandom.N then mt := twist mt; idx := 0
+          r := temper mt[idx]! >>> 30
+          idx := idx + 1
+        out := out.push r.toUInt8
+    else
+      for _ in [0:n / es] do
+        let mut r : UInt32 := 8
+        while r ≥ 8 do
+          if idx ≥ PyRandom.N then mt := twist mt; idx := 0
+          r := temper mt[idx]! >>> 28
+          idx := idx + 1
+        out := out.push r.toUInt8
+        for _ in [1:es] do
+          out := out.push 0
+  let tail := n - out.size
+  return (if tail == 0 then out else out ++ bytesOf tail 0, { mt, idx })
 
 /-- `_gen_fill` of `n` bytes with generator `g` (a page is at most 64 KiB). -/
 def genFill (sp : Spec) (n : Nat) (g : MT) : ByteArray := (genFillG sp n g).1

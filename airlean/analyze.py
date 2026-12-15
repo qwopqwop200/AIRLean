@@ -114,14 +114,15 @@ class Analysis:
 
 
 def _sem_one(args):
-    d, tl, symb_budget, tgs = (tuple(args) + (None, None))[:4]
+    d, tl, symb_budget, tgs, tg_threads = (tuple(args) + (None, None, None))[:5]
     from .pipeline import analyze_dispatch, owner
     from .runopts import SemOptions
     t0 = time.time()
     # Options.threadgroups; by default every threadgroup of the user's own kernels,
     # in priority order under the time limit (Machine.tg_list)
     tgs = tgs or ("all" if owner(d).startswith("your kernel") else "auto")
-    run = functools.partial(analyze_dispatch, d, None, tg_sample=tgs, options=SemOptions(time_limit=tl))
+    run = functools.partial(analyze_dispatch, d, None, tg_sample=tgs,
+                            options=SemOptions(time_limit=tl, tg_threads=tg_threads))
     r = run()
     r.elapsed = time.time() - t0
     r.symb_findings = []
@@ -174,6 +175,19 @@ def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=No
         interpreting = False
 
 
+def _est_work(d: Dispatch, tgs) -> int:
+    tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
+    total = tpg[0] * tpg[1] * tpg[2]
+    tpt = (list(d.threads_per_threadgroup) + [1, 1, 1])[:3]
+    n_threads = tpt[0] * tpt[1] * tpt[2]
+    if total == 0 or n_threads == 0:
+        return 0
+    from .pipeline import owner
+    mode = tgs or ("all" if owner(d).startswith("your kernel") else "auto")
+    est_tgs = min(total, leanstageb.MAX_THREADGROUPS) if mode == "all" else min(total, 64)
+    return est_tgs * n_threads
+
+
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
              first, out):
     for d in ds:
@@ -187,15 +201,19 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
         (todo if r is None else out).append(d if r is None else r)
     n = len(first)
     if workers <= 1:
+        tg_threads = max(1, os.cpu_count() or 1)
         for d in todo:
-            out.append(_sem_one((d, time_limit, symb_budget, threadgroups)))
+            out.append(_sem_one((d, time_limit, symb_budget, threadgroups, tg_threads)))
             if progress:
                 progress(len(out) - 1, n, out[-1])
         return out
+    if len(todo) > 1:
+        todo.sort(key=lambda d: _est_work(d, threadgroups), reverse=True)
+    tg_threads = max(1, (os.cpu_count() or 1) // max(1, min(workers, max(1, len(todo)))))
     # a dead worker (killed, out of memory, a crash in native code) breaks the whole pool and
     # every launch still queued in it: retry those once in a new pool
     for _attempt in range(2):
-        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), workers, out, n, progress)
+        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups, tg_threads), workers, out, n, progress)
         if not todo:
             return out
     for d in todo:

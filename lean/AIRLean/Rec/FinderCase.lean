@@ -177,7 +177,8 @@ def finderOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s
     let (lo, n) := if view.isSome then (0, st.data.size) else (a.sbase, a.size)
     if lo + n > st.data.size then
       throw s!"{a.name}: a view of part of its bytes (logical length or offset)"
-    let state := valueRuns (st.state.extract lo (lo + n))
+    let stSlice := if lo == 0 && n == st.state.size then st.state else st.state.extract lo (lo + n)
+    let state := valueRuns stSlice
     if state.any fun (c, _) => c != 1 && c != 2 && c != 4 && !(uninit && c == 0) then
       throw s!"{a.name}: byte states after setup"
     let resource : List (String × Json) := if a.resource then [("resource", toJson true)] else []
@@ -190,7 +191,8 @@ def finderOf (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (s
       allocs := allocs.push (Json.mkObj (base ++ [("file", toJson s!"a{k}.bin"),
         ("generated", pairs (runs state 2)), ("stale", pairs (runs state 4))] ++
         (if unset.isEmpty then [] else [("uninit", pairs unset)]) ++ store ++ resource))
-      files := files.push (s!"a{k}.bin", st.data.extract lo (lo + n))
+      let dataSlice := if lo == 0 && n == st.data.size then st.data else st.data.extract lo (lo + n)
+      files := files.push (s!"a{k}.bin", dataSlice)
   -- the holders made for views no device view covers (`Rec.Views`), after every allocation
   for ((st, ks), j) in made.zipIdx do
     let k := s.allocs.size + j
