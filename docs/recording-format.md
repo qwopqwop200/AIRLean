@@ -5,7 +5,7 @@ program, the bytes they read, and enough of the host's Metal calls to order them
 the recorder (`airlean/record/interpose.m`); the reader is `airlean/recording.py` (the
 ordering trace is parsed by `airlean/hazard/` through the same line reader). A second reader in
 Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
-against the Python one, not proved equal to it. This page is the specification of format 2.3;
+against the Python one, not proved equal to it. This page is the specification of format 2.4;
 older versions are in [Versions](#versions).
 
 - [Files](#files) and [Process images](#process-images)
@@ -160,7 +160,7 @@ Each has `phase`, `pid` and `epoch`.
 
 | `phase` | Fields | Written |
 |---|---|---|
-| `start` | `format` (`airlean-recording`), `format_version` (`"2.3"`), `requires` (`["snapshot-validity", "blob-store", "icb-range"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `env` (optional, see below) | first, when the recorder starts in an image |
+| `start` | `format` (`airlean-recording`), `format_version` (`"2.4"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `env` (optional, see below) | first, when the recorder starts in an image |
 | `exit` | `classes`, `counts` (calls per hooked selector), `unsupported` (API the recorder saw but does not record, e.g. Metal 4 render and machine-learning encoders), `dispatches` (the image's dispatch count), `command_buffers`; with `MTLREC_CENSUS=1`, `census` (below) | at `exit` and `_exit`, after waiting up to 2 s for the completion handlers of committed command buffers; on SIGTERM (when the program left its default action) only `unsupported` (empty), `dispatches`, `command_buffers` and `signal: "SIGTERM"`, and only when no recorded command buffer has work open, `unsupported` would be empty and the census is off: otherwise the image has no exit line |
 | `exec` | `path`, `dispatches` | before an `exec` replaces the image |
 | `exec-failed` | | the `exec` returned: the image goes on, its `exit` line comes later |
@@ -231,17 +231,19 @@ distinguishes buffers that reuse an address.
 | `ev` | Fields | API |
 |---|---|---|
 | `buffer` | `buf`, `uid`, `len`, `storage`, `heap`, `hazard_raw`, `hazard` (`tracked` / `untracked`) | first time a buffer is bound |
-| `cb` | `cb`, `q`, `unretained` | a command buffer is created |
-| `enc` | `enc`, `cb`, `kind` (`compute` / `blit`), `concurrent` | an encoder is created |
+| `cb` | `cb`, `q`, `unretained`, optional `mtl4` (format 2.4: `1` for an `MTL4CommandBuffer`, whose `q` is `0` until `commit`) | a command buffer is created (or begun with `beginCommandBufferWithAllocator:`) |
+| `enc` | `enc`, `cb`, `kind` (`compute` / `blit`), `concurrent`, optional `mtl4` (format 2.4: `1` for an `MTL4ComputeCommandEncoder`) | an encoder is created |
 | `dispatch` | `seq`, `enc`, `cb`, `bufs`, `pso` (`max_threads`, `exec_width`, `static_tg`); `icb_call` (format 2.2) for a command of an indirect command buffer: the number `K` of its `executeCommandsInBuffer` call, as in its origin; `icb_pending` `[i, i + 1]` (format 2.3) for a candidate command (`icb_range_pending`): dropped unless it ran | a dispatch (its dispatch line has the same `seq`). Commands of one call run concurrently, also in a serial encoder, unless a `setBarrier` (a `barrier` event) orders them (MEASURED, docs/apple-gpu.md 6); without `icb_call` (older recordings) the hazard checker takes them as ordered in a serial encoder |
-| `barrier` | `enc`, `scope` (`MTLBarrierScope` bits) or `resources`; `icb` (command index) for an indirect command; `icb_call` and `icb_pending` `[lo, hi)` (format 2.3) for a barrier of a call whose range the GPU wrote: a command with `setBarrier`, or a run of commands the recorder did not see (`unseen`); dropped when the copied range misses it | `memoryBarrier*`, `setBarrier` of an indirect compute command |
-| `fence_update`, `fence_wait` | `enc`, `fence` | `updateFence:`, `waitForFence:` |
+| `barrier` | `enc`, `scope` (`MTLBarrierScope` bits) or `resources`; `after`, `before`, `vis` (format 2.4: `MTLStages` and `MTL4VisibilityOptions` of `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`); `icb` (command index) for an indirect command; `icb_call` and `icb_pending` `[lo, hi)` (format 2.3) for a barrier of a call whose range the GPU wrote: a command with `setBarrier`, or a run of commands the recorder did not see (`unseen`); dropped when the copied range misses it | `memoryBarrier*`, `barrierAfterEncoderStages:...`, `setBarrier` of an indirect compute command |
+| `q_barrier` | `enc`, `cb`, `kind` (`consumer` / `producer`), `after`, `before`, `vis` (format 2.4) | `barrierAfterQueueStages:beforeStages:visibilityOptions:` (`consumer`) and `barrierAfterStages:beforeQueueStages:visibilityOptions:` (`producer`) |
+| `fence_update`, `fence_wait` | `enc`, `fence`, optional `stages` (format 2.4: `MTLStages`) | `updateFence:`, `waitForFence:`, `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` |
 | `signal`, `wait` | `cb`, `event`, `value` | `encodeSignalEvent:value:`, `encodeWaitForEvent:value:` |
+| `q_signal`, `q_wait` | `q`, `event`, `value` (format 2.4) | `MTL4CommandQueue` `signalEvent:value:`, `waitForEvent:value:` |
 | `blit` | `enc`, `cb`, `op` (`copy` / `fill`), `src`, `src_off`, `dst`, `dst_off`, `size`, `value` | `copyFromBuffer:...`, `fillBuffer:range:value:`; without `dst` for a texture copy or `generateMipmapsForTexture:` that writes a buffer (a buffer-backed texture or a `...toBuffer:` copy), and after a dispatch that binds a buffer-backed texture: the image's buffers are then not followed across it |
-| `mtl4` | `q` | a Metal 4 command queue was created. Metal 4 work writes no other events, so its dispatches are not checked against other GPU operations (a coverage note), and the cross-command-buffer and cross-queue races of the image are capped at SUSPECT (its command buffers may be ordered through Metal 4 queue events) |
+| `mtl4` | `q` | a Metal 4 command queue was created. In format 2.4 Metal 4 work writes ordering events (`cb`, `enc`, `commit`, `dispatch`, `blit`, `barrier`, `q_barrier`, `q_signal`, `q_wait`, `fence_update`, `fence_wait`, `complete`, `host_wait`); races involving Metal 4 queues or operations remain capped at SUSPECT |
 | `end` | `enc` | `endEncoding` |
 | `enqueue` | `cb` | an explicit `enqueue` |
-| `commit` | `cb` | `commit` |
+| `commit` | `cb`, optional `q` (format 2.4: queue id for `MTL4CommandQueue` `commit:count:`) | `commit`, `commit:count:` |
 | `complete` | `cb`, `status`; on error `domain`, `code`, `error` | the recorder's completion handler |
 | `host_wait` | `cb`, `status` | the program saw the command buffer finish (`waitUntilCompleted`, a final `status`) |
 | `host_event` | `event`, `value` | the program saw a shared event's value |
@@ -397,6 +399,7 @@ AIRLean").
 | 2.1 | `function_tables` and `preloaded_libraries` on dispatch lines, `libraries` in `compile_options`, the [dynamic library](#dynamic-libraries) entries, `table-changed` meta lines. A 2.0 reader ignores them: a launch with a table stays `function-table(unsupported)`, a call into a dynamic library stops its run |
 | 2.2 | `icb_call` on dispatch events and `call=K` in the `icb(...)` origin word of an indirect command; GPU copies of an indirect command's bindings (with `unordered`). Nothing in `requires`: an older reader ignores `icb_call` (a serial encoder's commands of one call stay ordered) and reads the copies as it reads a direct dispatch's |
 | 2.3 | `requires: [..., "icb-range"]`: candidate commands of `executeCommandsInBuffer:indirectBuffer:` calls whose range the GPU wrote (`icb_range_pending` on dispatch lines, `icb_pending` and `icb_call` on dispatch and barrier events) and the GPU copy of each call's range (GPU lines with `icb_call`); GPU copies of Metal 4 indirect arguments (`indirect_args` with `len` 24 for `dispatchThreadsWithIndirectBuffer:`). In `requires`: an older reader would read every candidate as a command that ran |
+| 2.4 | `requires: [..., "mtl4-order"]`: Metal 4 ordering events (`mtl4` on `cb` and `enc`, `q` on `commit`, `after`/`before`/`vis` on `barrier`, `stages` on `fence_update`/`fence_wait`, `q_barrier`, `q_signal`, `q_wait`). In `requires`: an older reader would ignore Metal 4 barriers and queue events and apply Metal 3 hazard tracking to Metal 4 passes |
 
 Older recordings are read as follows: a line without `epoch` is epoch 0; a dispatch line
 without `pid` takes it from `origin`; after lines without `pid` match no dispatch; an image with

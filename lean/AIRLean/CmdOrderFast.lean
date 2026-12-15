@@ -106,9 +106,14 @@ end Tables
 /-- The times `hostTimes` lists, by command buffer (`index`). -/
 def hostList (t : Trace) : List (Nat × Nat) :=
   let sigs := group (t.signals.map fun g => (g.ev, g))
+  let qsigs := group (t.qSignals.map fun g => (g.ev, g))
+  let cbsQ := group (t.cbs.filterMap fun p => if p.2.q == 0 then none else some (p.2.q, p))
   t.cbs.filterMap (fun p => p.2.host.map (p.1, ·)) ++
-    t.hostEv.flatMap fun h => ((sigs.getD h.ev []).filter fun g =>
-      decide (g.v ≤ h.v) && decide (g.n < h.n)).map fun g => (g.cb, h.n)
+    (t.hostEv.flatMap fun h => ((sigs.getD h.ev []).filter fun g =>
+      decide (g.v ≤ h.v) && decide (g.n < h.n)).map fun g => (g.cb, h.n)) ++
+    (t.hostEv.flatMap fun h => ((qsigs.getD h.ev []).filter fun g =>
+      decide (g.v ≤ h.v) && decide (g.n < h.n)).flatMap fun g =>
+        ((cbsQ.getD g.q []).filter fun p => p.2.commit.any (· < g.n)).map fun p => (p.1, h.n))
 
 /-- Hash tables of a trace, built once. -/
 structure Index where
@@ -116,6 +121,7 @@ structure Index where
   enc : HashMap Nat EncInfo
   encsOf : HashMap Nat (List (Nat × EncInfo))   -- the encoders of each command buffer
   encsAll : HashMap Nat (List EncInfo)          -- every entry of an encoder id
+  cbsOfQ : HashMap Nat (List (Nat × CBInfo))    -- the command buffers of each known queue
   vals : HashMap Nat (List Nat)                 -- `vals`
   host : HashMap Nat (List Nat)                 -- `hostTimes`
   lax : HashMap Nat (List Nat)                  -- `laxTimes`
@@ -126,7 +132,9 @@ def index (t : Trace) : Index :=
   { cb := table t.cbs, enc := table t.encs,
     encsOf := group (t.encs.map fun p => (p.2.cb, p)),
     encsAll := group t.encs,
-    vals := group (t.signals.map (fun g => (g.ev, g.v)) ++ t.hostSig.map (fun h => (h.ev, h.v))),
+    cbsOfQ := group (t.cbs.filterMap fun p => if p.2.q == 0 then none else some (p.2.q, p)),
+    vals := group (t.signals.map (fun g => (g.ev, g.v)) ++ t.hostSig.map (fun h => (h.ev, h.v)) ++
+      t.qSignals.map (fun g => (g.ev, g.v))),
     host := group hl,
     lax := group (hl ++ t.cbs.filterMap fun p => p.2.complete.map (p.1, ·)),
     bnd := bnd t }
@@ -138,7 +146,9 @@ def Index.encQ (ix : Index) (e : Nat) : Option Nat :=
 /-- `useQ`. -/
 def Index.useQ (ix : Index) (t : Trace) (o : Op) (u : Nat) : List Nat :=
   match ix.cb[o.cb]? with
-  | some c => if u ∈ o.bufs ∧ t.untracked u = false ∧ c.q ≠ 0 ∧ c.commit.isSome then [c.q] else []
+  | some c =>
+    if u ∈ o.bufs ∧ t.untracked u = false ∧ c.mtl4 = false ∧ (ix.enc[o.enc]?).all (!·.mtl4) ∧
+        c.q ≠ 0 ∧ c.commit.isSome then [c.q] else []
   | none => []
 
 /-- `tkey`. -/
@@ -193,9 +203,47 @@ def mlxEdges (bv : Bool) : List (Node × Node) :=
     decide (m1.enc ≠ m2.enc ∧ ∀ v ∈ m1.v.toList, ∀ w ∈ m2.v.toList,
       Releases bv (uv.getD m2.fence []) v w)).map fun m1 => (Node.enc m1.enc, Node.enc m2.enc)
 
+def qBarrierEdges : List (Node × Node) :=
+  (t.qBarriers.filter (·.effective)).flatMap fun qb =>
+    match ix.enc[qb.enc]? with
+    | none => []
+    | some iq =>
+      if !qb.isProducer then
+        (((ix.encsOf.getD iq.cb []).filter fun p => decide (p.1 ≠ qb.enc ∧ p.2.n < iq.n)).map
+          fun p => (Node.enc p.1, Node.enc qb.enc)) ++
+        match ix.cb[iq.cb]? with
+        | some c2 =>
+          if c2.q == 0 then [] else
+          match c2.commit with
+          | none => []
+          | some k2 =>
+            ((ix.cbsOfQ.getD c2.q []).filter fun p => p.2.commit.any (· < k2)).flatMap fun p =>
+              ((ix.encsOf.getD p.1 []).filter fun q => q.1 != qb.enc).map
+                fun q => (Node.enc q.1, Node.enc qb.enc)
+        | none => []
+      else
+        (((ix.encsOf.getD iq.cb []).filter fun p => decide (qb.enc ≠ p.1 ∧ iq.n < p.2.n)).map
+          fun p => (Node.enc qb.enc, Node.enc p.1)) ++
+        match ix.cb[iq.cb]? with
+        | some c1 =>
+          if c1.q == 0 then [] else
+          match c1.commit with
+          | none => []
+          | some k1 =>
+            ((ix.cbsOfQ.getD c1.q []).filter fun p => p.2.commit.any (k1 < ·)).flatMap fun p =>
+              ((ix.encsOf.getD p.1 []).filter fun q => qb.enc != q.1).map
+                fun q => (Node.enc qb.enc, Node.enc q.1)
+        | none => []
+
 def signalEdges : List (Node × Node) :=
   t.signals.flatMap fun g => ((ix.encsOf.getD g.cb []).filter fun p => decide (p.2.n < g.n)).map
     fun p => (Node.enc p.1, Node.ev g.ev g.v)
+
+def qSignalEdges : List (Node × Node) :=
+  t.qSignals.flatMap fun g =>
+    if g.q == 0 then [] else
+    ((ix.cbsOfQ.getD g.q []).filter fun p => p.2.commit.any (· < g.n)).flatMap fun p =>
+      (ix.encsOf.getD p.1 []).map fun q => (Node.enc q.1, Node.ev g.ev g.v)
 
 def valueEdges : List (Node × Node) :=
   ix.vals.toList.flatMap fun p =>
@@ -207,18 +255,30 @@ def waitEdges : List (Node × Node) :=
         fun p => (Node.ev w.ev v, Node.enc p.1)
     | none => []
 
+def qWaitEdges : List (Node × Node) :=
+  t.qWaits.flatMap fun w =>
+    if w.q == 0 then [] else
+    match least (ix.vals.getD w.ev []) w.v with
+    | some v =>
+      ((ix.cbsOfQ.getD w.q []).filter fun p => p.2.commit.any (w.n < ·)).flatMap fun p =>
+        (ix.encsOf.getD p.1 []).map fun q => (Node.ev w.ev v, Node.enc q.1)
+    | none => []
+
 def stepEdges : List (Node × Node) :=
   (t.cbs.flatMap fun p => match p.2.commit with
     | some s => (ix.encsOf.getD p.1 []).map fun q => (Node.step s, Node.enc q.1)
     | none => []) ++
   (t.signals.filterMap fun g =>
     ((ix.cb[g.cb]?).bind (·.commit)).map fun s => (Node.step s, Node.ev g.ev g.v)) ++
-  t.hostSig.map fun h => (Node.step h.n, Node.ev h.ev h.v)
+  t.hostSig.map (fun h => (Node.step h.n, Node.ev h.ev h.v)) ++
+  t.qSignals.map fun g => (Node.step g.n, Node.ev g.ev g.v)
 
 /-- The edges of `GE bv`, up to paths (`ge_plus`). -/
 def edgeList (bv : Bool) : List (Node × Node) :=
-  (fenceEdges t ix ++ trackedEdges t mw ix ++ mlxEdges t bv ++ signalEdges t ix ++
-    (if bv then valueEdges ix else []) ++ waitEdges t ix ++ stepEdges t ix).filter
+  (fenceEdges t ix ++ trackedEdges t mw ix ++ mlxEdges t bv ++ qBarrierEdges t ix ++
+    signalEdges t ix ++ qSignalEdges t ix ++
+    (if bv then valueEdges ix else []) ++ waitEdges t ix ++ qWaitEdges t ix ++
+    stepEdges t ix).filter
     fun e => e.1 != e.2
 
 end Edges
@@ -325,7 +385,7 @@ theorem index_encQ (e : Nat) : (index t).encQ e = encQueued t e := by
   simp only [Index.encQ, index_cb, index_enc, encQueued, queuedOf]
 
 theorem index_useQ (o : Op) (u : Nat) : (index t).useQ t o u = useQ t o u := by
-  unfold Index.useQ useQ; rw [index_cb]; rfl
+  unfold Index.useQ useQ; rw [index_cb, index_enc]; rfl
 
 theorem index_tkey (o : Op) : (index t).tkey o = tkey t o := by
   simp only [Index.tkey, index_cb, tkey, qpos, queuedOf]; rfl
@@ -335,11 +395,13 @@ theorem mem_index_vals {ev v : Nat} : v ∈ (index t).vals.getD ev [] ↔ v ∈ 
   rw [mem_group]
   simp only [vals, List.mem_append, List.mem_map, List.mem_filter, Prod.mk.injEq, beq_iff_eq]
   constructor
-  · rintro (⟨g, h1, h2, h3⟩ | ⟨g, h1, h2, h3⟩)
-    · exact Or.inl ⟨g, ⟨h1, h2⟩, h3⟩
+  · rintro ((⟨g, h1, h2, h3⟩ | ⟨g, h1, h2, h3⟩) | ⟨g, h1, h2, h3⟩)
+    · exact Or.inl (Or.inl ⟨g, ⟨h1, h2⟩, h3⟩)
+    · exact Or.inl (Or.inr ⟨g, ⟨h1, h2⟩, h3⟩)
     · exact Or.inr ⟨g, ⟨h1, h2⟩, h3⟩
-  · rintro (⟨g, ⟨h1, h2⟩, h3⟩ | ⟨g, ⟨h1, h2⟩, h3⟩)
-    · exact Or.inl ⟨g, h1, h2, h3⟩
+  · rintro ((⟨g, ⟨h1, h2⟩, h3⟩ | ⟨g, ⟨h1, h2⟩, h3⟩) | ⟨g, ⟨h1, h2⟩, h3⟩)
+    · exact Or.inl (Or.inl ⟨g, h1, h2, h3⟩)
+    · exact Or.inl (Or.inr ⟨g, h1, h2, h3⟩)
     · exact Or.inr ⟨g, h1, h2, h3⟩
 
 theorem encsOf_index {e : Nat} {i : EncInfo} (h : (e, i) ∈ t.encs) :
@@ -352,6 +414,29 @@ theorem encsAll_index {e : Nat} {i : EncInfo} (h : (e, i) ∈ t.encs) :
   show _ ∈ (group _).getD _ []
   rw [mem_group]; exact h
 
+theorem cbsOfQ_index {c : Nat} {ci : CBInfo} (h : (c, ci) ∈ t.cbs) (hq : ci.q ≠ 0) :
+    (c, ci) ∈ (index t).cbsOfQ.getD ci.q [] := by
+  show _ ∈ (group _).getD _ []
+  rw [mem_group]
+  refine List.mem_filterMap.mpr ⟨(c, ci), h, ?_⟩
+  simp [hq]
+
+theorem mem_cbsOfQ {q : Nat} {p : Nat × CBInfo} :
+    p ∈ (index t).cbsOfQ.getD q [] ↔ p ∈ t.cbs ∧ p.2.q ≠ 0 ∧ p.2.q = q := by
+  show _ ∈ (group _).getD _ [] ↔ _
+  rw [mem_group]
+  simp only [List.mem_filterMap]
+  constructor
+  · rintro ⟨p', hp', h⟩
+    by_cases hq : p'.2.q = 0
+    · simp [hq] at h
+    · simp only [show (p'.2.q == 0) = false by simp [hq], Bool.false_eq_true, ite_false,
+        Option.some.injEq, Prod.mk.injEq] at h
+      obtain ⟨rfl, rfl⟩ := h
+      exact ⟨hp', hq, rfl⟩
+  · rintro ⟨hp, hq, rfl⟩
+    exact ⟨p, hp, by simp [hq]⟩
+
 theorem enc_mem {e : Nat} {i : EncInfo} (h : i ∈ (t.enc e).toList) : (e, i) ∈ t.encs :=
   lookup_mem _ _ _ (by simpa [Trace.enc] using h)
 
@@ -362,7 +447,7 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
   unfold hostTimes at h
   unfold hostList
   rcases List.mem_append.mp h with h | h
-  · apply List.mem_append_left
+  · apply List.mem_append_left; apply List.mem_append_left
     cases hc : t.cb c with
     | none => rw [hc] at h; simp at h
     | some ci =>
@@ -373,14 +458,28 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
       | some y =>
         simp [hh] at h; subst h
         exact List.mem_filterMap.mpr ⟨(c, ci), hci, by simp [hh]⟩
-  · apply List.mem_append_right
-    simp only [List.mem_map, List.mem_filter, List.any_eq_true, Bool.and_eq_true, beq_iff_eq,
-      decide_eq_true_eq] at h
-    obtain ⟨hv, ⟨hm, g, hg, ⟨⟨hgc, hge⟩, hgv⟩, hgn⟩, rfl⟩ := h
-    refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩, ?_⟩⟩
-    · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
-    · simp [hgv, hgn]
-    · rw [hgc]
+  · simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true,
+      beq_iff_eq, decide_eq_true_eq] at h
+    obtain ⟨hv, ⟨hm, ⟨g, hg, ⟨⟨hgc, hge⟩, hgv⟩, hgn⟩ | ⟨g, hg, hq⟩⟩, rfl⟩ := h
+    · apply List.mem_append_left; apply List.mem_append_right
+      refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩, ?_⟩⟩
+      · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
+      · simp [hgv, hgn]
+      · rw [hgc]
+    · apply List.mem_append_right
+      cases hc : t.cb c with
+      | none => rw [hc] at hq; cases hq
+      | some ci =>
+        rw [hc] at hq
+        simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq, decide_eq_true_eq] at hq
+        obtain ⟨⟨⟨⟨⟨hq0, hqg⟩, hcm⟩, hge⟩, hgv⟩, hgn⟩ := hq
+        have hci := cb_mem t (c := c) (ci := ci) (by rw [hc]; simp)
+        refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_flatMap.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩,
+          List.mem_map.mpr ⟨(c, ci), List.mem_filter.mpr ⟨?_, hcm⟩, rfl⟩⟩⟩
+        · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
+        · simp [hgv, hgn]
+        · rw [mem_group, ← hqg]
+          exact List.mem_filterMap.mpr ⟨(c, ci), hci, by simp [hq0]⟩
 
 theorem host_index {c x : Nat} (h : x ∈ hostTimes t c) : x ∈ (index t).host.getD c [] := by
   show _ ∈ (group _).getD _ []
@@ -586,26 +685,96 @@ theorem mlx_mem {bv : Bool} {e1 e2 : Nat} (h : MlxE t bv e1 e2) :
         obtain ⟨m, ⟨hm, hu, hmf⟩, hy⟩ := h
         exact ⟨m, ⟨hm, hu⟩, x, hy, hmf, rfl⟩
 
+theorem qBarrier_mem {e1 e2 : Nat} (h : QBarrierE t e1 e2) :
+    (Node.enc e1, Node.enc e2) ∈ qBarrierEdges t (index t) := by
+  obtain ⟨⟨hne, i1, hi1, i2, hi2, hord⟩, qb, hqb, heff, ⟨hnp, rfl⟩ | ⟨hp, rfl⟩⟩ := h
+  · unfold qBarrierEdges
+    refine List.mem_flatMap.mpr ⟨qb, List.mem_filter.mpr ⟨hqb, heff⟩, ?_⟩
+    have he2 : t.enc qb.enc = some i2 := by simpa using hi2
+    rw [index_enc, he2]
+    simp only [hnp, Bool.not_false, ite_true]
+    rcases hord with ⟨hcb, hlt⟩ | ⟨c1, hc1, c2, hc2, hq0, hqq, k1, hk1, k2, hk2, hlt⟩
+    · apply List.mem_append_left
+      refine List.mem_map.mpr ⟨(e1, i1), List.mem_filter.mpr ⟨?_, by simp [hne, hlt]⟩, rfl⟩
+      rw [← hcb]; exact encsOf_index t (enc_mem t hi1)
+    · apply List.mem_append_right
+      have hc2' : t.cb i2.cb = some c2 := by simpa using hc2
+      have hk2' : c2.commit = some k2 := by simpa using hk2
+      have hk1' : c1.commit = some k1 := by simpa using hk1
+      rw [index_cb, hc2']; dsimp only
+      rw [show (c2.q == 0) = false by simp [← hqq, hq0], hk2']
+      simp only [Bool.false_eq_true, ite_false]
+      refine List.mem_flatMap.mpr ⟨(i1.cb, c1), List.mem_filter.mpr ⟨?_, ?_⟩,
+        List.mem_map.mpr ⟨(e1, i1), List.mem_filter.mpr ⟨encsOf_index t (enc_mem t hi1), by simp [hne]⟩, rfl⟩⟩
+      · rw [← hqq]; exact cbsOfQ_index t (cb_mem t hc1) hq0
+      · simp [hk1', hlt]
+  · unfold qBarrierEdges
+    refine List.mem_flatMap.mpr ⟨qb, List.mem_filter.mpr ⟨hqb, heff⟩, ?_⟩
+    have he1 : t.enc qb.enc = some i1 := by simpa using hi1
+    rw [index_enc, he1]
+    simp only [hp, Bool.not_true, Bool.false_eq_true, ite_false]
+    rcases hord with ⟨hcb, hlt⟩ | ⟨c1, hc1, c2, hc2, hq0, hqq, k1, hk1, k2, hk2, hlt⟩
+    · apply List.mem_append_left
+      refine List.mem_map.mpr ⟨(e2, i2), List.mem_filter.mpr ⟨?_, by simp [hne, hlt]⟩, rfl⟩
+      rw [hcb]; exact encsOf_index t (enc_mem t hi2)
+    · apply List.mem_append_right
+      have hc1' : t.cb i1.cb = some c1 := by simpa using hc1
+      have hk1' : c1.commit = some k1 := by simpa using hk1
+      have hk2' : c2.commit = some k2 := by simpa using hk2
+      rw [index_cb, hc1']; dsimp only
+      rw [show (c1.q == 0) = false by simp [hq0], hk1']
+      simp only [Bool.false_eq_true, ite_false]
+      refine List.mem_flatMap.mpr ⟨(i2.cb, c2), List.mem_filter.mpr ⟨?_, ?_⟩,
+        List.mem_map.mpr ⟨(e2, i2), List.mem_filter.mpr ⟨encsOf_index t (enc_mem t hi2), by simp [hne]⟩, rfl⟩⟩
+      · rw [hqq]; exact cbsOfQ_index t (cb_mem t hc2) (by rw [← hqq]; exact hq0)
+      · simp [hk2', hlt]
+
+theorem qSignal_mem {e ev v : Nat} (h : ∃ g ∈ t.qSignals, g.ev = ev ∧ g.v = v ∧ EncBeforeQ t e g.q g.n) :
+    (Node.enc e, Node.ev ev v) ∈ qSignalEdges t (index t) := by
+  obtain ⟨g, hg, rfl, rfl, hq0, i, hi, c, hc, hcq, k, hk, hlt⟩ := h
+  have hk' : c.commit = some k := by simpa using hk
+  unfold qSignalEdges
+  refine List.mem_flatMap.mpr ⟨g, hg, ?_⟩
+  rw [show (g.q == 0) = false by simp [hq0]]
+  simp only [Bool.false_eq_true, ite_false]
+  refine List.mem_flatMap.mpr ⟨(i.cb, c), List.mem_filter.mpr ⟨?_, by simp [hk', hlt]⟩,
+    List.mem_map.mpr ⟨(e, i), encsOf_index t (enc_mem t hi), rfl⟩⟩
+  rw [← hcq]; exact cbsOfQ_index t (cb_mem t hc) (by rw [hcq]; exact hq0)
+
+theorem qWait_mem {ev v e : Nat}
+    (h : ∃ w ∈ t.qWaits, w.ev = ev ∧ least (vals t ev) w.v = some v ∧ EncAfterQ t e w.q w.n) :
+    (Node.ev ev v, Node.enc e) ∈ qWaitEdges t (index t) := by
+  obtain ⟨w, hw, rfl, hl, hq0, i, hi, c, hc, hcq, k, hk, hlt⟩ := h
+  have hk' : c.commit = some k := by simpa using hk
+  unfold qWaitEdges
+  refine List.mem_flatMap.mpr ⟨w, hw, ?_⟩
+  rw [show (w.q == 0) = false by simp [hq0]]
+  simp only [Bool.false_eq_true, ite_false]
+  rw [least_congr (fun x => mem_index_vals t) w.v, hl]
+  refine List.mem_flatMap.mpr ⟨(i.cb, c), List.mem_filter.mpr ⟨?_, by simp [hk', hlt]⟩,
+    List.mem_map.mpr ⟨(e, i), encsOf_index t (enc_mem t hi), rfl⟩⟩
+  rw [← hcq]; exact cbsOfQ_index t (cb_mem t hc) (by rw [hcq]; exact hq0)
+
 theorem step_enc_mem {s e : Nat} (h : CommittedAt t e s) :
     (Node.step s, Node.enc e) ∈ stepEdges t (index t) := by
   obtain ⟨i, hi, c, hc, hs⟩ := h
   unfold stepEdges
-  apply List.mem_append_left; apply List.mem_append_left
+  apply List.mem_append_left; apply List.mem_append_left; apply List.mem_append_left
   refine List.mem_flatMap.mpr ⟨(i.cb, c), cb_mem t hc, ?_⟩
   simp only [hs]
   exact List.mem_map.mpr ⟨(e, i), encsOf_index t (enc_mem t hi), rfl⟩
 
-theorem step_ev_mem {s ev v : Nat}
-    (h : (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v ∧ ∃ c ∈ (t.cb g.cb).toList, c.commit = some s) ∨
-      ∃ h ∈ t.hostSig, h.n = s ∧ h.ev = ev ∧ h.v = v) :
+theorem step_ev_mem {s ev v : Nat} (h : StepEv t s ev v) :
     (Node.step s, Node.ev ev v) ∈ stepEdges t (index t) := by
   unfold stepEdges
-  rcases h with ⟨g, hg, rfl, rfl, c, hc, hs⟩ | ⟨h, hh, rfl, rfl, rfl⟩
-  · apply List.mem_append_left; apply List.mem_append_right
+  rcases h with ⟨g, hg, rfl, rfl, c, hc, hs⟩ | ⟨h, hh, rfl, rfl, rfl⟩ | ⟨g, hg, rfl, rfl, rfl⟩
+  · apply List.mem_append_left; apply List.mem_append_left; apply List.mem_append_right
     refine List.mem_filterMap.mpr ⟨g, hg, ?_⟩
     have : t.cb g.cb = some c := by simpa using hc
     simp [index_cb, this, hs]
-  · exact List.mem_append_right _ (List.mem_map.mpr ⟨h, hh, rfl⟩)
+  · apply List.mem_append_left; apply List.mem_append_right
+    exact List.mem_map.mpr ⟨h, hh, rfl⟩
+  · exact List.mem_append_right _ (List.mem_map.mpr ⟨g, hg, rfl⟩)
 
 theorem value_star {ev v v' : Nat} (hv : v ∈ vals t ev) (hv' : v' ∈ vals t ev) (hlt : v' < v) :
     Plus (fun x y => (x, y) ∈ valueEdges (index t)) (Node.ev ev v) (Node.ev ev v') := by
@@ -803,8 +972,9 @@ theorem tracked_mem (hok : trackedOk t (index t) = true) {e1 e2 : Nat} (h : Trac
 theorem ge_plus (hok : trackedOk t (index t) = true) {bv : Bool} :
     ∀ {x y : Node}, GE t mw bv x y → Plus (fun a b => (a, b) ∈ edgeList t mw (index t) bv) x y := by
   have one : ∀ {x y : Node}, x ≠ y → (x, y) ∈ fenceEdges t (index t) ++ trackedEdges t mw (index t) ++
-      mlxEdges t bv ++ signalEdges t (index t) ++ (if bv then valueEdges (index t) else []) ++
-      waitEdges t (index t) ++ stepEdges t (index t) → (x, y) ∈ edgeList t mw (index t) bv := by
+      mlxEdges t bv ++ qBarrierEdges t (index t) ++ signalEdges t (index t) ++ qSignalEdges t (index t) ++
+      (if bv then valueEdges (index t) else []) ++ waitEdges t (index t) ++ qWaitEdges t (index t) ++
+      stepEdges t (index t) → (x, y) ∈ edgeList t mw (index t) bv := by
     intro x y hne h
     unfold edgeList
     exact List.mem_filter.mpr ⟨h, by simpa using hne⟩
@@ -813,16 +983,21 @@ theorem ge_plus (hok : trackedOk t (index t) = true) {bv : Bool} :
   case enc.enc e1 e2 =>
     have hne : Node.enc e1 ≠ Node.enc e2 := by
       intro he; cases he
-      rcases h with h | h | h
+      rcases h with h | h | h | h
       · exact h.1 rfl
       · exact h.1 rfl
       · exact h.1 rfl
+      · exact h.1.1 rfl
     apply Plus.single; apply one hne
-    rcases h with h | h | h
+    rcases h with h | h | h | h
     · simp [fence_mem t h]
     · simp [tracked_mem t mw hok h]
     · simp [mlx_mem t h]
-  case enc.ev => exact Plus.single (one (by simp) (by simp [signal_mem t h]))
+    · simp [qBarrier_mem t h]
+  case enc.ev =>
+    rcases h with h | h
+    · exact Plus.single (one (by simp) (by simp [signal_mem t h]))
+    · exact Plus.single (one (by simp) (by simp [qSignal_mem t h]))
   case ev.ev ev v ev' v' =>
     obtain ⟨hb, rfl, hlt, hv, hv'⟩ := h
     subst hb
@@ -836,7 +1011,10 @@ theorem ge_plus (hok : trackedOk t (index t) = true) {bv : Bool} :
     rw [← h2] at h1
     have : q.1 = q.2 := by injection h1
     omega
-  case ev.enc => exact Plus.single (one (by simp) (by simp [wait_mem t h]))
+  case ev.enc =>
+    rcases h with h | h
+    · exact Plus.single (one (by simp) (by simp [wait_mem t h]))
+    · exact Plus.single (one (by simp) (by simp [qWait_mem t h]))
   case step.enc => exact Plus.single (one (by simp) (by simp [step_enc_mem t h]))
   case step.ev => exact Plus.single (one (by simp) (by simp [step_ev_mem t h]))
 

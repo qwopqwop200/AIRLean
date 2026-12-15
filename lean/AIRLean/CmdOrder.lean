@@ -110,6 +110,7 @@ structure CBInfo where
   host : Option Nat       -- the program saw it complete (`host_wait`)
   complete : Option Nat   -- the recorder's completion handler ran (`complete`)
   enqueue : Option Nat    -- an explicit `enqueue`
+  mtl4 : Bool := false
   deriving DecidableEq
 
 /-- `Trace.queued`: the command buffer's position in its queue, its explicit enqueue, else its
@@ -125,6 +126,7 @@ structure EncInfo where
   n : Nat
   compute : Bool          -- kind == "compute"
   concurrent : Bool
+  mtl4 : Bool := false
   deriving DecidableEq
 
 /-- A GPU operation (`hazard.Op`). -/
@@ -183,6 +185,32 @@ structure IcbCall where
   hi : Nat
   deriving DecidableEq
 
+/-- Compute/blit stage bits (`MTLStageDispatch | MTLStageBlit`). -/
+def stageCompute : Nat := (1 <<< 27) ||| (1 <<< 28)
+
+/-- A Metal 4 queue-level barrier (`q_barrier` event): consumer (`barrierAfterQueueStages:`)
+or producer (`barrierAfterStages:beforeQueueStages:`). -/
+structure QBarrier where
+  enc : Nat
+  cb : Nat
+  n : Nat
+  isProducer : Bool
+  after : Nat
+  before : Nat
+  vis : Nat
+  deriving DecidableEq
+
+def QBarrier.effective (qb : QBarrier) : Bool :=
+  qb.vis != 0 && (qb.after &&& stageCompute) != 0 && (qb.before &&& stageCompute) != 0
+
+/-- A Metal 4 queue-level event signal or wait (`q_signal`, `q_wait`). -/
+structure QEvCmd where
+  n : Nat
+  q : Nat
+  ev : Nat
+  v : Nat
+  deriving DecidableEq
+
 /-- One process image's ordering trace. -/
 structure Trace where
   cbs : List (Nat × CBInfo)
@@ -198,6 +226,9 @@ structure Trace where
   hostSig : List HostEv
   mlx : List Mlx
   calls : List IcbCall := []
+  qBarriers : List QBarrier := []
+  qSignals : List QEvCmd := []
+  qWaits : List QEvCmd := []
 
 def Trace.cb (t : Trace) (c : Nat) : Option CBInfo := t.cbs.lookup c
 def Trace.enc (t : Trace) (e : Nat) : Option EncInfo := t.encs.lookup e
@@ -299,7 +330,9 @@ def FenceE (e1 e2 : Nat) : Prop :=
 
 /-- `vals` in `Order._build`: the values event `ev` is signalled or set to. -/
 def vals (ev : Nat) : List Nat :=
-  (t.signals.filter (·.ev == ev)).map (·.v) ++ (t.hostSig.filter (·.ev == ev)).map (·.v)
+  (t.signals.filter (·.ev == ev)).map (·.v) ++
+    (t.hostSig.filter (·.ev == ev)).map (·.v) ++
+    (t.qSignals.filter (·.ev == ev)).map (·.v)
 
 /-- A value `v` set on an event (or MLX fence word) whose set values are `l` releases a wait
 for `w`: generously any `v ≥ w` (`bv`, the forward order), else only the least set value
@@ -312,6 +345,30 @@ def EncBefore (e c n : Nat) : Prop := ∃ i ∈ (t.enc e).toList, i.cb = c ∧ i
 
 /-- `e` is an encoder of command buffer `c` created after position `n`. -/
 def EncAfter (e c n : Nat) : Prop := ∃ i ∈ (t.enc e).toList, i.cb = c ∧ n < i.n
+
+/-- `e` belongs to a command buffer committed on queue `q` before position `n`. -/
+def EncBeforeQ (e q n : Nat) : Prop :=
+  q ≠ 0 ∧ ∃ i ∈ (t.enc e).toList, ∃ c ∈ (t.cb i.cb).toList, c.q = q ∧ ∃ k ∈ c.commit.toList, k < n
+
+/-- `e` belongs to a command buffer committed on queue `q` after position `n`. -/
+def EncAfterQ (e q n : Nat) : Prop :=
+  q ≠ 0 ∧ ∃ i ∈ (t.enc e).toList, ∃ c ∈ (t.cb i.cb).toList, c.q = q ∧ ∃ k ∈ c.commit.toList, n < k
+
+/-- Encoder `e1` precedes `e2` on the same command buffer or on an earlier-committed command buffer
+of the same known queue. -/
+def PriorEnc (e1 e2 : Nat) : Prop :=
+  e1 ≠ e2 ∧ ∃ i1 ∈ (t.enc e1).toList, ∃ i2 ∈ (t.enc e2).toList,
+    (i1.cb = i2.cb ∧ i1.n < i2.n) ∨
+    (∃ c1 ∈ (t.cb i1.cb).toList, ∃ c2 ∈ (t.cb i2.cb).toList,
+      c1.q ≠ 0 ∧ c1.q = c2.q ∧ ∃ k1 ∈ c1.commit.toList, ∃ k2 ∈ c2.commit.toList, k1 < k2)
+
+/-- A Metal 4 consumer or producer queue barrier ordering `e1` before `e2`. -/
+def QBarrierE (e1 e2 : Nat) : Prop :=
+  PriorEnc t e1 e2 ∧ ∃ qb ∈ t.qBarriers, qb.effective = true ∧
+    ((qb.isProducer = false ∧ qb.enc = e2) ∨ (qb.isProducer = true ∧ qb.enc = e1))
+
+/-- Operation `o` belongs to a Metal 4 command buffer or encoder. -/
+def isMtl4 (o : Op) : Bool := (t.cb o.cb).any (·.mtl4) || (t.enc o.enc).any (·.mtl4)
 
 /-- The known values the `fence_update` kernels store to fence word `f`. -/
 def updVals (f : Option Nat) : List Nat :=
@@ -340,7 +397,9 @@ def tkey (o : Op) : Nat := qpos t o.cb * bnd t + o.n
 buffer committed on a known queue (empty: not looked at). -/
 def useQ (o : Op) (u : Nat) : List Nat :=
   match t.cb o.cb with
-  | some c => if u ∈ o.bufs ∧ t.untracked u = false ∧ c.q ≠ 0 ∧ c.commit.isSome then [c.q] else []
+  | some c =>
+    if u ∈ o.bufs ∧ t.untracked u = false ∧ c.mtl4 = false ∧ (t.enc o.enc).all (!·.mtl4) ∧
+        c.q ≠ 0 ∧ c.commit.isSome then [c.q] else []
   | none => []
 
 /-- An operation `_tracked_edges` looks at: it binds tracked buffer `u`, and its command buffer
@@ -373,29 +432,45 @@ inductive Node where
 def CommittedAt (e s : Nat) : Prop :=
   ∃ i ∈ (t.enc e).toList, ∃ c ∈ (t.cb i.cb).toList, c.commit = some s
 
+/-- Encoder `e` precedes a signal of `(ev, v)` (command-buffer or queue level). -/
+def SigEnc (e ev v : Nat) : Prop :=
+  (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v ∧ EncBefore t e g.cb g.n) ∨
+  (∃ g ∈ t.qSignals, g.ev = ev ∧ g.v = v ∧ EncBeforeQ t e g.q g.n)
+
+/-- Host step `s` causes `(ev, v)` to be signalled. -/
+def StepEv (s ev v : Nat) : Prop :=
+  (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v ∧ ∃ c ∈ (t.cb g.cb).toList, c.commit = some s) ∨
+  (∃ h ∈ t.hostSig, h.n = s ∧ h.ev = ev ∧ h.v = v) ∨
+  (∃ g ∈ t.qSignals, g.n = s ∧ g.ev = ev ∧ g.v = v)
+
 /-- `Order._succ` (`bv`: the former `Order(by_value=True)`): encoder edges (fences, tracked resources, MLX
-fence kernels); an encoder before a signal → the node of the signalled value; a value's node →
-the next lower value's (`bv` only); the node of the least value `≥ w` → the encoders after a wait
-for `w`; a host step → the encoders of the command buffer it commits and the nodes of that
-command buffer's signals, or the node of the value it sets. -/
+fence kernels, Metal 4 queue barriers); an encoder before a signal → the node of the signalled value;
+a value's node → the next lower value's (`bv` only); the node of the least value `≥ w` → the encoders
+after a wait for `w`; a host step → the encoders of the command buffer it commits and the nodes of
+that command buffer's signals, or the node of the value it sets. -/
 def GE (bv : Bool) : Node → Node → Prop
-  | .enc e1, .enc e2 => FenceE t e1 e2 ∨ TrackedE t mw e1 e2 ∨ MlxE t bv e1 e2
-  | .enc e, .ev ev v => ∃ g ∈ t.signals, g.ev = ev ∧ g.v = v ∧ EncBefore t e g.cb g.n
+  | .enc e1, .enc e2 => FenceE t e1 e2 ∨ TrackedE t mw e1 e2 ∨ MlxE t bv e1 e2 ∨ QBarrierE t e1 e2
+  | .enc e, .ev ev v => SigEnc t e ev v
   | .ev ev v, .ev ev' v' => bv = true ∧ ev' = ev ∧ v' < v ∧ v ∈ vals t ev ∧ v' ∈ vals t ev
   | .ev ev v, .enc e =>
-    ∃ w ∈ t.waits, w.ev = ev ∧ least (vals t ev) w.v = some v ∧ EncAfter t e w.cb w.n
+    (∃ w ∈ t.waits, w.ev = ev ∧ least (vals t ev) w.v = some v ∧ EncAfter t e w.cb w.n) ∨
+    (∃ w ∈ t.qWaits, w.ev = ev ∧ least (vals t ev) w.v = some v ∧ EncAfterQ t e w.q w.n)
   | .step s, .enc e => CommittedAt t e s
-  | .step s, .ev ev v =>
-    (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v ∧ ∃ c ∈ (t.cb g.cb).toList, c.commit = some s) ∨
-    ∃ h ∈ t.hostSig, h.n = s ∧ h.ev = ev ∧ h.v = v
+  | .step s, .ev ev v => StepEv t s ev v
   | _, _ => False
 
 /-- `done_at` (`Order._build`): the times the program saw command buffer `c` complete
-(`host_wait`), or saw a shared event reach a value `c` signalled. -/
+(`host_wait`), or saw a shared event reach a value `c` (or its queue after `c`'s commit) signalled. -/
 def hostTimes (c : Nat) : List Nat :=
   ((t.cb c).bind CBInfo.host).toList ++
-    (t.hostEv.filter fun h => t.signals.any fun g =>
-      g.cb == c && g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)).map (·.n)
+    (t.hostEv.filter fun h =>
+      (t.signals.any fun g =>
+        g.cb == c && g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)) ||
+      (t.qSignals.any fun g =>
+        match t.cb c with
+        | some ci => ci.q != 0 && ci.q == g.q && ci.commit.any (· < g.n) &&
+            g.ev == h.ev && decide (g.v ≤ h.v) && decide (g.n < h.n)
+        | none => false)).map (·.n)
 
 /-- `weak_at`: the recorder saw command buffer `c` complete. -/
 def doneTimes (c : Nat) : List Nat := ((t.cb c).bind CBInfo.complete).toList
@@ -403,15 +478,16 @@ def doneTimes (c : Nat) : List Nat := ((t.cb c).bind CBInfo.complete).toList
 /-- Completions seen by the program or only by the recorder. -/
 def laxTimes (c : Nat) : List Nat := hostTimes t c ++ doneTimes t c
 
-/-- The host steps (`steps` in `Order._build`): commits and `setSignaledValue:` calls. -/
-def stepTimes : List Nat := t.cbs.filterMap (·.2.commit) ++ t.hostSig.map (·.n)
+/-- The host steps (`steps` in `Order._build`): commits, `setSignaledValue:` and `q_signal` calls. -/
+def stepTimes : List Nat := t.cbs.filterMap (·.2.commit) ++ t.hostSig.map (·.n) ++ t.qSignals.map (·.n)
 
 /-- Every node an edge can start or end at. -/
 def nodes : List Node :=
   t.encs.map (fun p => Node.enc p.1) ++ t.fenceUpd.map (fun u => Node.enc u.enc) ++
     t.fenceWait.map (fun w => Node.enc w.enc) ++ t.ops.map (fun o => Node.enc o.enc) ++
     t.mlx.map (fun m => Node.enc m.enc) ++ t.signals.map (fun g => Node.ev g.ev g.v) ++
-    t.hostSig.map (fun h => Node.ev h.ev h.v) ++ (stepTimes t).map Node.step
+    t.hostSig.map (fun h => Node.ev h.ev h.v) ++ t.qSignals.map (fun g => Node.ev g.ev g.v) ++
+    (stepTimes t).map Node.step
 
 variable (R : Node → Node → Prop)
 
@@ -453,10 +529,11 @@ def IntraOrdered (a b : Op) (u : Nat) : Prop :=
   ∀ i ∈ (t.enc a.enc).toList, i.compute = false ∨ (i.concurrent = false ∧ ¬ InCall t a b) ∨
     BarrierBetween t a b u
 
-/-- `Order.ordered`: a tracked buffer orders operations of different encoders unless
-`Order.relation` is "cross-queue" (one command buffer, or one known queue). -/
+/-- `Order.ordered`: a tracked buffer orders Metal 3 operations of different encoders unless
+`Order.relation` is "cross-queue" (one command buffer, or one known queue). Metal 4 has no
+automatic hazard tracking. -/
 def Shortcut (a b : Op) (u : Nat) : Prop :=
-  t.untracked u = false ∧
+  t.untracked u = false ∧ isMtl4 t a = false ∧ isMtl4 t b = false ∧
     (a.cb = b.cb ∨ ∃ ca ∈ (t.cb a.cb).toList, ∃ cb ∈ (t.cb b.cb).toList, ca.q ≠ 0 ∧ ca.q = cb.q)
 
 end Checker
@@ -473,6 +550,18 @@ instance decEncBefore (e c n : Nat) : Decidable (EncBefore t e c n) := by
   unfold EncBefore; infer_instance
 instance decEncAfter (e c n : Nat) : Decidable (EncAfter t e c n) := by
   unfold EncAfter; infer_instance
+instance decEncBeforeQ (e q n : Nat) : Decidable (EncBeforeQ t e q n) := by
+  unfold EncBeforeQ; infer_instance
+instance decEncAfterQ (e q n : Nat) : Decidable (EncAfterQ t e q n) := by
+  unfold EncAfterQ; infer_instance
+instance decPriorEnc (e1 e2 : Nat) : Decidable (PriorEnc t e1 e2) := by
+  unfold PriorEnc; infer_instance
+instance decQBarrierE (e1 e2 : Nat) : Decidable (QBarrierE t e1 e2) := by
+  unfold QBarrierE; infer_instance
+instance decSigEnc (e ev v : Nat) : Decidable (SigEnc t e ev v) := by
+  unfold SigEnc; infer_instance
+instance decStepEv (s ev v : Nat) : Decidable (StepEv t s ev v) := by
+  unfold StepEv; infer_instance
 instance decMlxE (bv : Bool) (e1 e2 : Nat) : Decidable (MlxE t bv e1 e2) := by
   unfold MlxE; infer_instance
 instance decTUse (o : Op) (u q : Nat) : Decidable (TUse t o u q) := by unfold TUse; infer_instance
@@ -558,11 +647,14 @@ end Verdict
 section Spec
 variable (t : Trace) (mwR : Op → Nat → Bool)
 
-/-- Signal `g` releases wait `w` (the same event): encoders of `g`'s command buffer created
-before `g` precede the encoders of `w`'s created after `w`. -/
+/-- Value `v` on `ev` releases a wait (command-buffer or queue level) before encoder `e`. -/
+def WaitEnc (bv : Bool) (ev v e : Nat) : Prop :=
+  (∃ w ∈ t.waits, w.ev = ev ∧ Releases bv (vals t ev) v w.v ∧ EncAfter t e w.cb w.n) ∨
+  (∃ w ∈ t.qWaits, w.ev = ev ∧ Releases bv (vals t ev) v w.v ∧ EncAfterQ t e w.q w.n)
+
+/-- Signal releases wait (the same event): encoders before the signal precede encoders after the wait. -/
 def EventE (bv : Bool) (e1 e2 : Nat) : Prop :=
-  ∃ g ∈ t.signals, ∃ w ∈ t.waits, g.ev = w.ev ∧ Releases bv (vals t g.ev) g.v w.v ∧
-    EncBefore t e1 g.cb g.n ∧ EncAfter t e2 w.cb w.n
+  ∃ ev v, SigEnc t e1 ev v ∧ WaitEnc t bv ev v e2
 
 /-- Hazard tracking: passes `o1` before `o2` in one queue (queue order), both bind tracked
 buffer `u`, one of them at an argument that may be written (`mwR`). -/
@@ -575,16 +667,12 @@ def SpecTracked (e1 e2 : Nat) : Prop :=
 
 /-- Encoder-to-encoder edges carried out by the GPU. -/
 def SpecGpu (bv : Bool) (e1 e2 : Nat) : Prop :=
-  FenceE t e1 e2 ∨ EventE t bv e1 e2 ∨ MlxE t bv e1 e2 ∨ SpecTracked t mwR e1 e2
+  FenceE t e1 e2 ∨ EventE t bv e1 e2 ∨ MlxE t bv e1 e2 ∨ SpecTracked t mwR e1 e2 ∨ QBarrierE t e1 e2
 
-/-- Host step `s` starts encoder `e`: it commits `e`'s command buffer, or sets (or commits a
-command buffer that signals) a value that releases a wait before `e`. -/
+/-- Host step `s` starts encoder `e`: it commits `e`'s command buffer, or sets / commits / queues a
+signal that releases a wait before `e`. -/
 def StepTo (bv : Bool) (s e : Nat) : Prop :=
-  CommittedAt t e s ∨
-  (∃ h ∈ t.hostSig, h.n = s ∧ ∃ w ∈ t.waits, w.ev = h.ev ∧ Releases bv (vals t h.ev) h.v w.v ∧
-    EncAfter t e w.cb w.n) ∨
-  (∃ g ∈ t.signals, (∃ c ∈ (t.cb g.cb).toList, c.commit = some s) ∧ ∃ w ∈ t.waits,
-    w.ev = g.ev ∧ Releases bv (vals t g.ev) g.v w.v ∧ EncAfter t e w.cb w.n)
+  CommittedAt t e s ∨ ∃ ev v, StepEv t s ev v ∧ WaitEnc t bv ev v e
 
 /-- Host synchronisation: `e1`'s command buffer was seen done (times `tm`), then a host step
 started `e2`. -/
@@ -774,21 +862,30 @@ theorem enc_mem_keys {e : Nat} {i : EncInfo} (h : i ∈ (t.enc e).toList) :
   List.mem_map.mpr ⟨(e, i), lookup_mem t.encs e i (Option.mem_toList.mp h), rfl⟩
 
 theorem mem_vals {ev v : Nat} (h : v ∈ vals t ev) :
-    (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v) ∨ ∃ h ∈ t.hostSig, h.ev = ev ∧ h.v = v := by
+    (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v) ∨ (∃ h ∈ t.hostSig, h.ev = ev ∧ h.v = v) ∨
+    (∃ g ∈ t.qSignals, g.ev = ev ∧ g.v = v) := by
   unfold vals at h
   rcases List.mem_append.mp h with h | h
+  · rcases List.mem_append.mp h with h | h
+    · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
+      obtain ⟨hg, he⟩ := List.mem_filter.mp hg
+      exact Or.inl ⟨g, hg, by simpa using he, rfl⟩
+    · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
+      obtain ⟨hg, he⟩ := List.mem_filter.mp hg
+      exact Or.inr (Or.inl ⟨g, hg, by simpa using he, rfl⟩)
   · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
     obtain ⟨hg, he⟩ := List.mem_filter.mp hg
-    exact Or.inl ⟨g, hg, by simpa using he, rfl⟩
-  · obtain ⟨g, hg, rfl⟩ := List.mem_map.mp h
-    obtain ⟨hg, he⟩ := List.mem_filter.mp hg
-    exact Or.inr ⟨g, hg, by simpa using he, rfl⟩
+    exact Or.inr (Or.inr ⟨g, hg, by simpa using he, rfl⟩)
 
 theorem signal_mem_vals {g : EvCmd} (h : g ∈ t.signals) : g.v ∈ vals t g.ev := by
   unfold vals
-  exact List.mem_append_left _ (List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨h, by simp⟩, rfl⟩)
+  exact List.mem_append_left _ (List.mem_append_left _ (List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨h, by simp⟩, rfl⟩))
 
 theorem hostSig_mem_vals {g : HostEv} (h : g ∈ t.hostSig) : g.v ∈ vals t g.ev := by
+  unfold vals
+  exact List.mem_append_left _ (List.mem_append_right _ (List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨h, by simp⟩, rfl⟩))
+
+theorem qSignal_mem_vals {g : QEvCmd} (h : g ∈ t.qSignals) : g.v ∈ vals t g.ev := by
   unfold vals
   exact List.mem_append_right _ (List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨h, by simp⟩, rfl⟩)
 
@@ -798,17 +895,19 @@ theorem enc_mem_nodes {e : Nat} (h : e ∈ t.encs.map Prod.fst ∨ (∃ u ∈ t.
   simp only [nodes, List.mem_append, List.mem_map]
   rcases h with h | ⟨x, hx, rfl⟩ | ⟨x, hx, rfl⟩ | ⟨x, hx, rfl⟩ | ⟨x, hx, rfl⟩
   · obtain ⟨p, hp, rfl⟩ := List.mem_map.mp h
-    exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl ⟨p, hp, rfl⟩))))))
+    exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl ⟨p, hp, rfl⟩)))))))
+  · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩)))))))
   · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩))))))
   · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩)))))
   · exact Or.inl (Or.inl (Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩))))
-  · exact Or.inl (Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩)))
 
 theorem ev_mem_nodes {ev v : Nat}
-    (h : (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v) ∨ ∃ h ∈ t.hostSig, h.ev = ev ∧ h.v = v) :
+    (h : (∃ g ∈ t.signals, g.ev = ev ∧ g.v = v) ∨ (∃ h ∈ t.hostSig, h.ev = ev ∧ h.v = v) ∨
+      (∃ g ∈ t.qSignals, g.ev = ev ∧ g.v = v)) :
     Node.ev ev v ∈ nodes t := by
   simp only [nodes, List.mem_append, List.mem_map]
-  rcases h with ⟨x, hx, rfl, rfl⟩ | ⟨x, hx, rfl, rfl⟩
+  rcases h with ⟨x, hx, rfl, rfl⟩ | ⟨x, hx, rfl, rfl⟩ | ⟨x, hx, rfl, rfl⟩
+  · exact Or.inl (Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩)))
   · exact Or.inl (Or.inl (Or.inr ⟨x, hx, rfl⟩))
   · exact Or.inl (Or.inr ⟨x, hx, rfl⟩)
 
@@ -818,32 +917,37 @@ theorem step_mem_nodes {s : Nat} (h : s ∈ stepTimes t) : Node.step s ∈ nodes
 
 theorem commit_mem_steps {c : Nat} {ci : CBInfo} {s : Nat} (hc : ci ∈ (t.cb c).toList)
     (hs : ci.commit = some s) : s ∈ stepTimes t :=
-  List.mem_append_left _ (List.mem_filterMap.mpr
-    ⟨(c, ci), lookup_mem t.cbs c ci (Option.mem_toList.mp hc), hs⟩)
+  List.mem_append_left _ (List.mem_append_left _ (List.mem_filterMap.mpr
+    ⟨(c, ci), lookup_mem t.cbs c ci (Option.mem_toList.mp hc), hs⟩))
 
 /-- Every edge ends at a node of `nodes`. -/
 theorem target_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → y ∈ nodes t
   | .enc _, .enc _, h => by
-    rcases h with ⟨_, _, _, w, hw, _, rfl, _⟩ | ⟨_, o, ho, rfl, _⟩ | ⟨_, _, _, m2, hm2, _, _, _, _, rfl, _⟩
+    rcases h with ⟨_, _, _, w, hw, _, rfl, _⟩ | ⟨_, o, ho, rfl, _⟩ | ⟨_, _, _, m2, hm2, _, _, _, _, rfl, _⟩ |
+      ⟨⟨_, _, _, i2, hi2, _⟩, _⟩
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inl ⟨w, hw, rfl⟩)))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨o, ho, rfl⟩))))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inr ⟨m2, hm2, rfl⟩))))
+    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi2))
   | .enc _, .ev _ _, h => by
-    obtain ⟨g, hg, rfl, rfl, _⟩ := h
-    exact ev_mem_nodes t (Or.inl ⟨g, hg, rfl, rfl⟩)
+    rcases h with ⟨g, hg, rfl, rfl, _⟩ | ⟨g, hg, rfl, rfl, _⟩
+    · exact ev_mem_nodes t (Or.inl ⟨g, hg, rfl, rfl⟩)
+    · exact ev_mem_nodes t (Or.inr (Or.inr ⟨g, hg, rfl, rfl⟩))
   | .ev _ _, .ev _ _, h => by
     obtain ⟨_, rfl, _, _, hv⟩ := h
     exact ev_mem_nodes t (mem_vals t hv)
   | .ev _ _, .enc _, h => by
-    obtain ⟨_, _, _, _, i, hi, _⟩ := h
-    exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
+    rcases h with ⟨_, _, _, _, i, hi, _⟩ | ⟨_, _, _, _, _, i, hi, _⟩
+    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
+    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
   | .step _, .enc _, h => by
     obtain ⟨i, hi, _⟩ := h
     exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
   | .step _, .ev _ _, h => by
-    rcases h with ⟨g, hg, rfl, rfl, _⟩ | ⟨g, hg, _, rfl, rfl⟩
+    rcases h with ⟨g, hg, rfl, rfl, _⟩ | ⟨g, hg, _, rfl, rfl⟩ | ⟨g, hg, _, rfl, rfl⟩
     · exact ev_mem_nodes t (Or.inl ⟨g, hg, rfl, rfl⟩)
-    · exact ev_mem_nodes t (Or.inr ⟨g, hg, rfl, rfl⟩)
+    · exact ev_mem_nodes t (Or.inr (Or.inl ⟨g, hg, rfl, rfl⟩))
+    · exact ev_mem_nodes t (Or.inr (Or.inr ⟨g, hg, rfl, rfl⟩))
   | .enc _, .step _, h => h.elim
   | .ev _ _, .step _, h => h.elim
   | .step _, .step _, h => h.elim
@@ -852,26 +956,31 @@ theorem target_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → y ∈ node
 theorem source_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → x ∈ nodes t
   | .enc _, .enc _, h => by
     rcases h with ⟨_, u, hu, _, _, rfl, _⟩ | ⟨_, o, ho, _, uu, _, q, _, ⟨w, hw, _, rfl⟩ |
-      ⟨_, r, hr, _, _, _, rfl, _⟩⟩ | ⟨_, m1, hm1, _, _, _, _, _, rfl, _⟩
+      ⟨_, r, hr, _, _, _, rfl, _⟩⟩ | ⟨_, m1, hm1, _, _, _, _, _, rfl, _⟩ |
+      ⟨⟨_, i1, hi1, _⟩, _⟩
     · exact enc_mem_nodes t (Or.inr (Or.inl ⟨u, hu, rfl⟩))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨w, hw, rfl⟩))))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, hr, rfl⟩))))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inr ⟨m1, hm1, rfl⟩))))
+    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi1))
   | .enc _, .ev _ _, h => by
-    obtain ⟨_, _, _, _, i, hi, _⟩ := h
-    exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
+    rcases h with ⟨_, _, _, _, i, hi, _⟩ | ⟨_, _, _, _, _, i, hi, _⟩
+    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
+    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
   | .ev _ _, .ev _ _, h => by
     obtain ⟨_, rfl, _, hv, _⟩ := h
     exact ev_mem_nodes t (mem_vals t hv)
   | .ev _ _, .enc _, h => by
-    obtain ⟨w, _, rfl, hl, _⟩ := h
-    exact ev_mem_nodes t (mem_vals t (least_spec _ _ _ hl).1)
+    rcases h with ⟨w, _, rfl, hl, _⟩ | ⟨w, _, rfl, hl, _⟩
+    · exact ev_mem_nodes t (mem_vals t (least_spec _ _ _ hl).1)
+    · exact ev_mem_nodes t (mem_vals t (least_spec _ _ _ hl).1)
   | .step _, .enc _, h => by
     obtain ⟨_, _, c, hc, hs⟩ := h
     exact step_mem_nodes t (commit_mem_steps t hc hs)
   | .step _, .ev _ _, h => by
-    rcases h with ⟨g, _, _, _, c, hc, hs⟩ | ⟨g, hg, rfl, _, _⟩
+    rcases h with ⟨g, _, _, _, c, hc, hs⟩ | ⟨g, hg, rfl, _, _⟩ | ⟨g, hg, rfl, _, _⟩
     · exact step_mem_nodes t (commit_mem_steps t hc hs)
+    · exact step_mem_nodes t (List.mem_append_left _ (List.mem_append_right _ (List.mem_map.mpr ⟨g, hg, rfl⟩)))
     · exact step_mem_nodes t (List.mem_append_right _ (List.mem_map.mpr ⟨g, hg, rfl⟩))
   | .enc _, .step _, h => h.elim
   | .ev _ _, .step _, h => h.elim
@@ -888,11 +997,12 @@ theorem releases_mono {l : List Nat} {v w : Nat} (bv : Bool) (h : Releases false
 /-- The exact graph is part of the generous one. -/
 theorem ge_mono (bv : Bool) : ∀ x y, GE t mw false x y → GE t mw bv x y
   | .enc _, .enc _, h => by
-    rcases h with h | h | ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2, hr⟩
+    rcases h with h | h | ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2, hr⟩ | h
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2,
-        fun v hv w hw' => releases_mono bv (hr v hv w hw')⟩)
+    · exact Or.inr (Or.inr (Or.inl ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2,
+        fun v hv w hw' => releases_mono bv (hr v hv w hw')⟩))
+    · exact Or.inr (Or.inr (Or.inr h))
   | .enc _, .ev _ _, h => h
   | .ev _ _, .ev _ _, h => absurd h.1 (by decide)
   | .ev _ _, .enc _, h => h
@@ -902,19 +1012,36 @@ theorem ge_mono (bv : Bool) : ∀ x y, GE t mw false x y → GE t mw bv x y
   | .ev _ _, .step _, h => h.elim
   | .step _, .step _, h => h.elim
 
+theorem sigEnc_mem_vals {e ev v : Nat} (h : SigEnc t e ev v) : v ∈ vals t ev := by
+  rcases h with ⟨g, hg, rfl, rfl, _⟩ | ⟨g, hg, rfl, rfl, _⟩
+  · exact signal_mem_vals t hg
+  · exact qSignal_mem_vals t hg
+
+theorem stepEv_mem_vals {s ev v : Nat} (h : StepEv t s ev v) : v ∈ vals t ev := by
+  rcases h with ⟨g, hg, rfl, rfl, _⟩ | ⟨g, hg, _, rfl, rfl⟩ | ⟨g, hg, _, rfl, rfl⟩
+  · exact signal_mem_vals t hg
+  · exact hostSig_mem_vals t hg
+  · exact qSignal_mem_vals t hg
+
 /-- From the node of a value that releases a wait to the encoders after the wait. -/
-theorem ev_to_wait (bv : Bool) {ev v e : Nat} {w : EvCmd} (hv : v ∈ vals t ev) (hw : w ∈ t.waits)
-    (hev : w.ev = ev) (hr : Releases bv (vals t ev) v w.v) (ha : EncAfter t e w.cb w.n) :
+theorem ev_to_wait (bv : Bool) {ev v e : Nat} (hv : v ∈ vals t ev) (hw : WaitEnc t bv ev v e) :
     Star (GE t mw bv) (.ev ev v) (.enc e) := by
-  rcases hr with ⟨rfl, hle⟩ | ⟨rfl, hl⟩
-  · obtain ⟨m, hm⟩ := least_exists _ _ _ hv hle
-    obtain ⟨hm1, _, hm3⟩ := least_spec _ _ _ hm
-    have hwait : GE t mw true (.ev ev m) (.enc e) := ⟨w, hw, hev, hm, ha⟩
-    rcases Nat.lt_or_eq_of_le (hm3 v hv hle) with hlt | heq
-    · exact Star.tail (Star.single (show GE t mw true (.ev ev v) (.ev ev m) from
-        ⟨rfl, rfl, hlt, hv, hm1⟩)) hwait
-    · rw [← heq]; exact Star.single hwait
-  · exact Star.single ⟨w, hw, hev, hl, ha⟩
+  have go : ∀ {wv : Nat}, Releases bv (vals t ev) v wv →
+      (∀ m, least (vals t ev) wv = some m → GE t mw bv (.ev ev m) (.enc e)) →
+      Star (GE t mw bv) (.ev ev v) (.enc e) := by
+    intro wv hr hstep
+    rcases hr with ⟨rfl, hle⟩ | ⟨rfl, hl⟩
+    · obtain ⟨m, hm⟩ := least_exists _ _ _ hv hle
+      obtain ⟨hm1, _, hm3⟩ := least_spec _ _ _ hm
+      have hwait := hstep m hm
+      rcases Nat.lt_or_eq_of_le (hm3 v hv hle) with hlt | heq
+      · exact Star.tail (Star.single (show GE t mw true (.ev ev v) (.ev ev m) from
+          ⟨rfl, rfl, hlt, hv, hm1⟩)) hwait
+      · rw [← heq]; exact Star.single hwait
+    · exact Star.single (hstep v hl)
+  rcases hw with ⟨w, hw, hev, hr, ha⟩ | ⟨w, hw, hev, hr, ha⟩
+  · exact go hr fun m hm => Or.inl ⟨w, hw, hev, hm, ha⟩
+  · exact go hr fun m hm => Or.inr ⟨w, hw, hev, hm, ha⟩
 
 theorem star_enc {r : Nat → Nat → Prop} {bv : Bool}
     (hr : ∀ a b, r a b → GE t mw bv (.enc a) (.enc b)) {e1 e2 : Nat} (h : Star r e1 e2) :
@@ -925,23 +1052,22 @@ theorem star_enc {r : Nat → Nat → Prop} {bv : Bool}
 
 theorem gpu_star (hn : DistinctN t) (hmw : ∀ o u, mwR o u = true → mw o u = true) (bv : Bool)
     {e1 e2 : Nat} (h : SpecGpu t mwR bv e1 e2) : Star (GE t mw bv) (.enc e1) (.enc e2) := by
-  rcases h with h | ⟨g, hg, w, hw, hev, hr, hb, ha⟩ | h | ⟨u, q, o1, o2, ⟨h1, h2, hne, hlt, hw⟩, rfl, rfl⟩
+  rcases h with h | ⟨ev, v, hsig, hwait⟩ | h | ⟨u, q, o1, o2, ⟨h1, h2, hne, hlt, hw⟩, rfl, rfl⟩ | h
   · exact Star.single (Or.inl h)
-  · exact Star.trans (Star.single (show GE t mw bv (.enc e1) (.ev g.ev g.v) from
-      ⟨g, hg, rfl, rfl, hb⟩)) (ev_to_wait t mw bv (signal_mem_vals t hg) hw hev.symm hr ha)
-  · exact Star.single (Or.inr (Or.inr h))
+  · exact Star.trans (Star.single (show GE t mw bv (.enc e1) (.ev ev v) from hsig))
+      (ev_to_wait t mw bv (sigEnc_mem_vals t hsig) hwait)
+  · exact Star.single (Or.inr (Or.inr (Or.inl h)))
   · have hp : TPair t mw u q o1 o2 := ⟨h1, h2, hne, hlt, hw.imp (hmw _ _) (hmw _ _)⟩
     exact star_enc t mw (fun _ _ h => Or.inr (Or.inl h))
       (tracked_closure t mw hn (tkey t o2 + 1) o1 o2 (Nat.lt_succ_self _) hp)
+  · exact Star.single (Or.inr (Or.inr (Or.inr h)))
 
 theorem step_star (bv : Bool) {s e : Nat} (h : StepTo t bv s e) :
     Star (GE t mw bv) (.step s) (.enc e) := by
-  rcases h with h | ⟨g, hg, rfl, w, hw, hev, hr, ha⟩ | ⟨g, hg, hc, w, hw, hev, hr, ha⟩
+  rcases h with h | ⟨ev, v, hsev, hwait⟩
   · exact Star.single h
-  · exact Star.trans (Star.single (show GE t mw bv (.step g.n) (.ev g.ev g.v) from
-      Or.inr ⟨g, hg, rfl, rfl, rfl⟩)) (ev_to_wait t mw bv (hostSig_mem_vals t hg) hw hev hr ha)
-  · exact Star.trans (Star.single (show GE t mw bv (.step s) (.ev g.ev g.v) from
-      Or.inl ⟨g, hg, rfl, rfl, hc⟩)) (ev_to_wait t mw bv (signal_mem_vals t hg) hw hev hr ha)
+  · exact Star.trans (Star.single (show GE t mw bv (.step s) (.ev ev v) from hsev))
+      (ev_to_wait t mw bv (stepEv_mem_vals t hsev) hwait)
 
 /-- A spec chain is a path of exact GPU edges, or reaches an encoder `x` whose command buffer
 was seen done before a host step from which a path of exact edges leads to the end. -/

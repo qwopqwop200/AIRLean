@@ -15,7 +15,14 @@ from ..errors import ToolError
 from ..recording import icb_event_kept, icb_ranges, missing, read_lines
 
 BARRIER_SCOPE_BUFFERS = 1          # MTLBarrierScopeBuffers
+STAGE_COMPUTE = (1 << 27) | (1 << 28)   # MTLStageDispatch | MTLStageBlit
 STATUS_ERROR = 5                    # MTLCommandBufferStatusError
+
+
+def _nat(v) -> int:
+    if type(v) is not int or v < 0:
+        raise ValueError(f"expected non-negative int: {v!r}")
+    return v
 
 
 def events_path(rec: str | Path) -> Path:
@@ -52,6 +59,9 @@ class Trace:
     fence_waits: list = field(default_factory=list)   # (n, enc, fence)
     signals: list = field(default_factory=list)       # (n, cb, event, value)
     waits: list = field(default_factory=list)         # (n, cb, event, value)
+    q_barriers: list = field(default_factory=list)    # (enc, cb, n, is_producer, after, before, vis)
+    q_signals: list = field(default_factory=list)     # (n, q, event, value)
+    q_waits: list = field(default_factory=list)       # (n, q, event, value)
     host_events: list = field(default_factory=list)   # (n, event, value)
     host_signals: list = field(default_factory=list)  # (n, event, value): setSignaledValue:
     host_accesses: list = field(default_factory=list)  # guard mode traps (host.check_host_races)
@@ -109,14 +119,15 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
         if ev == "cb":
             t.cbs[e["cb"]] = dict(q=e.get("q", 0), unretained=e.get("unretained"), n=n, commit=None,
                                   enqueue=None, complete=None, status=None, error="", host=None,
-                                  encs=[])
+                                  encs=[], mtl4=bool(e.get("mtl4")))
         elif ev == "enc":
+            m4 = bool(e.get("mtl4"))
             t.encs[e["enc"]] = dict(cb=e.get("cb", 0), kind=e.get("kind"), n=n, end=None,
                                     concurrent=bool(e.get("concurrent")), barriers=[],
                                     buf_barriers=[], res_barriers=defaultdict(list),
-                                    updates=[], waits=[])
+                                    updates=[], waits=[], mtl4=m4)
             t.cbs.setdefault(e.get("cb", 0), dict(q=0, n=n, commit=None, complete=None, status=None,
-                                                 error="", host=None, encs=[]))["encs"].append(e["enc"])
+                                                 error="", host=None, encs=[], mtl4=m4))["encs"].append(e["enc"])
         elif ev == "end":
             if e.get("enc") in t.encs:
                 t.encs[e["enc"]]["end"] = n
@@ -144,30 +155,67 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
         elif ev == "barrier":
             enc = t.encs.get(e.get("enc"))
             if enc is not None:
-                res = e.get("resources")
-                scope = e.get("scope")
-                enc["barriers"].append((n, scope,
-                                        {int(u) for _b, u in res} if res is not None else None))
-                if res is None and scope is not None and scope & BARRIER_SCOPE_BUFFERS:
-                    enc["buf_barriers"].append(n)
-                for _b, u in (res or ()):
-                    enc["res_barriers"][int(u)].append(n)
+                if any(e.get(k) is not None for k in ("after", "before", "vis")):
+                    after = 0 if e.get("after") is None else _nat(e["after"])
+                    before = 0 if e.get("before") is None else _nat(e["before"])
+                    vis = 0 if e.get("vis") is None else _nat(e["vis"])
+                    ok = bool(vis) and bool(after & STAGE_COMPUTE) and bool(before & STAGE_COMPUTE)
+                    enc["barriers"].append((n, BARRIER_SCOPE_BUFFERS if ok else 0, None))
+                    if ok:
+                        enc["buf_barriers"].append(n)
+                else:
+                    res = e.get("resources")
+                    scope = e.get("scope")
+                    enc["barriers"].append((n, scope,
+                                            {int(u) for _b, u in res} if res is not None else None))
+                    if res is None and scope is not None and scope & BARRIER_SCOPE_BUFFERS:
+                        enc["buf_barriers"].append(n)
+                    for _b, u in (res or ()):
+                        enc["res_barriers"][int(u)].append(n)
+        elif ev == "q_barrier":
+            enc_id = _nat(e["enc"])
+            if enc_id in t.encs:
+                kind = e.get("kind")
+                if kind not in ("consumer", "producer"):
+                    raise ValueError(f"q_barrier kind {kind!r}")
+                cb = 0 if e.get("cb") is None else _nat(e["cb"])
+                after = 0 if e.get("after") is None else _nat(e["after"])
+                before = 0 if e.get("before") is None else _nat(e["before"])
+                vis = 0 if e.get("vis") is None else _nat(e["vis"])
+                t.q_barriers.append((enc_id, cb, n, kind == "producer", after, before, vis))
         elif ev == "fence_update":
-            t.fence_updates[e["fence"]].append((n, e.get("enc")))
-            if e.get("enc") in t.encs:
-                t.encs[e["enc"]]["updates"].append(e["fence"])
+            f = e["fence"]
+            st = e.get("stages")
+            if st is None or (_nat(st) & STAGE_COMPUTE):
+                t.fence_updates[f].append((n, e.get("enc")))
+                if e.get("enc") in t.encs:
+                    t.encs[e["enc"]]["updates"].append(f)
         elif ev == "fence_wait":
-            t.fence_waits.append((n, e.get("enc"), e["fence"]))
-            if e.get("enc") in t.encs:
-                t.encs[e["enc"]]["waits"].append((n, e["fence"]))
+            f = e["fence"]
+            st = e.get("stages")
+            if st is None or (_nat(st) & STAGE_COMPUTE):
+                t.fence_waits.append((n, e.get("enc"), f))
+                if e.get("enc") in t.encs:
+                    t.encs[e["enc"]]["waits"].append((n, f))
         elif ev == "signal":
             t.signals.append((n, e.get("cb"), e.get("event"), e.get("value", 0)))
         elif ev == "wait":
             t.waits.append((n, e.get("cb"), e.get("event"), e.get("value", 0)))
+        elif ev == "q_signal":
+            val = 0 if e.get("value") is None else _nat(e["value"])
+            t.q_signals.append((n, _nat(e["q"]), _nat(e["event"]), val))
+        elif ev == "q_wait":
+            val = 0 if e.get("value") is None else _nat(e["value"])
+            t.q_waits.append((n, _nat(e["q"]), _nat(e["event"]), val))
         elif ev in ("commit", "enqueue"):
             c = t.cbs.get(e.get("cb"))
-            if c is not None and c.get(ev) is None:
-                c[ev] = n
+            if c is not None:
+                if c.get(ev) is None:
+                    c[ev] = n
+                if ev == "commit" and e.get("q") is not None:
+                    q = _nat(e["q"])
+                    if not c.get("q") and q:
+                        c["q"] = q
         elif ev in ("complete", "host_wait"):
             c = t.cbs.get(e.get("cb"))
             if c is not None:

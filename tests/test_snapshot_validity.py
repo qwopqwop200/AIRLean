@@ -115,7 +115,7 @@ cb.waitUntilCompleted()
     assert not ds[0].buffer(0).data_valid and ds[1].buffer(0).exact()
     meta = [json.loads(line) for line in open(str(out) + ".meta.jsonl")]
     start = meta[0]
-    assert start["requires"] == ["snapshot-validity", "blob-store", "icb-range"]
+    assert start["requires"] == ["snapshot-validity", "blob-store", "icb-range", "mtl4-order"]
     assert [(m["seq"], m["buffer"]) for m in meta if m["phase"] == "invalid"] == [
         (ds[0].seq, ds[0].buffer(0).buffer_id)]
 

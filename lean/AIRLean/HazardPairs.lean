@@ -624,10 +624,12 @@ def intra (rb : HashMap (Nat × Nat) (List Nat)) (a b : Use) (u : Nat) : Bool :=
 
 /-- `Shortcut`, from the tables. -/
 def short (a b : Use) (u : Nat) : Bool :=
-  !t.untracked u && (a.o.cb == b.o.cb ||
-    match a.cb, b.cb with
-    | some ca, some cb => ca.q != 0 && ca.q == cb.q
-    | _, _ => false)
+  !t.untracked u && !a.cb.any (·.mtl4) && !a.ei.any (·.mtl4) &&
+    !b.cb.any (·.mtl4) && !b.ei.any (·.mtl4) &&
+    (a.o.cb == b.o.cb ||
+      match a.cb, b.cb with
+      | some ca, some cb => ca.q != 0 && ca.q == cb.q
+      | _, _ => false)
 
 /-- `a`'s encoder reaches one whose command buffer the program saw done before `b`'s was
 committed. -/
@@ -729,14 +731,15 @@ theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) 
     · -- a tracked buffer
       left
       unfold short mkUse at h
-      simp only [index_cb, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq] at h
-      refine ⟨h.1, ?_⟩
-      rcases h.2 with h | h
+      simp only [index_cb, index_enc, Bool.and_eq_true, Bool.not_eq_true', Bool.or_eq_true, beq_iff_eq] at h
+      obtain ⟨⟨⟨⟨⟨hu, hca⟩, hea⟩, hcb⟩, heb⟩, hord⟩ := h
+      refine ⟨hu, by simp [isMtl4, hca, hea], by simp [isMtl4, hcb, heb], ?_⟩
+      rcases hord with h | h
       · exact Or.inl h
       · split at h
-        · rename_i ca cb hca hcb
+        · rename_i ca cb hca' hcb'
           simp only [Bool.and_eq_true, bne_iff_ne, ne_eq, beq_iff_eq] at h
-          exact Or.inr ⟨ca, by simp [hca], cb, by simp [hcb], h.1, h.2⟩
+          exact Or.inr ⟨ca, by simp [hca'], cb, by simp [hcb'], h.1, h.2⟩
         · cases h
     · -- a path of edges
       right; left

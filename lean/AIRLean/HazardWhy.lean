@@ -48,8 +48,8 @@ def RaceWhy.text (r : Rel) : RaceWhy → String
       "unordered per the Metal spec but were never observed to overlap on Apple M4, docs/apple-gpu.md 6"
   | .mlx => "the process runs MLX fast-synch fence kernels, MLX_METAL_FAST_SYNCH=1: MLX's CPU " ++
       "stream also releases and polls their memory word, which the recording cannot show"
-  | .mtl4 => "the process uses a Metal 4 command queue, whose events may order the two; the " ++
-      "recording does not trace Metal 4 work"
+  | .mtl4 => "Metal 4 ordering overlaps were not measured on Apple M4; races involving Metal 4 " ++
+      "queues or operations stay SUSPECT"
   | .unknownQueue => "a command buffer of the pair was created outside the recorder's queue hooks: " ++
       "its queue is unknown, so a tracked buffer both bind may order them"
   | .blitAhead => "a dispatch in a later command buffer of the queue never overtook a blit ahead of " ++
@@ -83,7 +83,7 @@ def raceWhy (ws : List Byte) (a b : Op) (r : Rel) (v : Verdict) : Option RaceWhy
     some (if ba && bb then .trackedBlits else if ba || bb then .trackedBlitDispatch else .trackedDispatches)
   else if !measured r .raw then some .unmeasuredRel
   else if cross && !t.mlx.isEmpty then some .mlx
-  else if cross && cx.mtl4 then some .mtl4
+  else if (cross && cx.mtl4) || isMtl4 t a || isMtl4 t b then some .mtl4
   else if r == .crossQueue && !(knownQueue t a && knownQueue t b) then some .unknownQueue
   else if ba && bb then some .twoBlits
   else if unmeasured t cx a b r && r == .crossCB then some .blitAhead
@@ -97,7 +97,7 @@ theorem measured_dir (r : Rel) (d : Dir) : measured r d = measured r .raw := by
 /-- `unmeasured` in the terms of `raceWhy`. -/
 theorem unmeasured_eq (a b : Op) (r : Rel) : unmeasured t cx a b r =
     (((r == .crossCB || r == .crossQueue) && !t.mlx.isEmpty) ||
-      ((r == .crossCB || r == .crossQueue) && cx.mtl4) ||
+      (((r == .crossCB || r == .crossQueue) && cx.mtl4) || isMtl4 t a || isMtl4 t b) ||
       (r == .crossQueue && !(knownQueue t a && knownQueue t b)) ||
       (cx.blits.contains a.n && cx.blits.contains b.n) ||
       (r == .crossCB && cx.blits.contains a.n != cx.blits.contains b.n && blitFirst t cx a b) ||
@@ -111,7 +111,7 @@ def RaceWhy.Holds (a b : Op) (r : Rel) : RaceWhy → Prop
     r = .crossQueueTracked ∧ cx.blits.contains a.n = false ∧ cx.blits.contains b.n = false
   | .unmeasuredRel => ∀ d, measured r d = false
   | .mlx => (r = .crossCB ∨ r = .crossQueue) ∧ t.mlx ≠ []
-  | .mtl4 => (r = .crossCB ∨ r = .crossQueue) ∧ cx.mtl4 = true
+  | .mtl4 => ((r = .crossCB ∨ r = .crossQueue) ∧ cx.mtl4 = true) ∨ isMtl4 t a = true ∨ isMtl4 t b = true
   | .unknownQueue => r = .crossQueue ∧ (knownQueue t a = false ∨ knownQueue t b = false)
   | .twoBlits => cx.blits.contains a.n ∧ cx.blits.contains b.n
   | .blitAhead => r = .crossCB ∧ cx.blits.contains a.n ≠ cx.blits.contains b.n ∧ blitFirst t cx a b
@@ -140,7 +140,7 @@ theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {w : R
       Bool.and_false, Bool.and_true, Bool.not_true, Bool.not_false,
       ite_false, ite_true, hA, hB] at h <;>
     (repeat' split at h) <;> (try cases h) <;>
-    simp_all [RaceWhy.Holds, unmeasured_eq, measured]
+    simp_all [RaceWhy.Holds, unmeasured_eq, measured, or_assoc]
 
 /-- **A SUSPECT unordered pair with a byte that backs a direction gets a reason.** -/
 theorem raceWhy_some {ix : Index} {gt gf : Graph} {ws : List Byte} {a b : Op} {u : Nat}

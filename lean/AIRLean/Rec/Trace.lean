@@ -51,6 +51,7 @@ structure CbRow where
   status : Json := .null
   code : Json := .null
   domain : Json := .str ""
+  mtl4 : Bool := false
 
 /-- A GPU operation as `trace.Op` keeps it, for the Metal API table and the hazard observations
 (`Rec/Api.lean`, `Rec/Observe.lean`). -/
@@ -89,6 +90,7 @@ structure EncRow where
   n : Nat
   compute : Bool
   concurrent : Bool
+  mtl4 : Bool := false
 
 /-- The trace of one image while its events are read. -/
 structure TraceAcc where
@@ -102,10 +104,13 @@ structure TraceAcc where
   /-- uid → its last `buffer` line says untracked -/
   untracked : HashMap Nat Bool := {}
   barriers : Array Json := #[]
+  qBarriers : Array Json := #[]
   fenceUpdates : Array Json := #[]
   fenceWaits : Array Json := #[]
   signals : Array Json := #[]
   waits : Array Json := #[]
+  qSignals : Array Json := #[]
+  qWaits : Array Json := #[]
   hostEvents : Array Json := #[]
   hostSignals : Array Json := #[]
   mtl4 : Bool := false
@@ -142,17 +147,22 @@ def addUid (uids : Array Nat) (u : Nat) : Array Nat := if uids.contains u then u
 def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except String TraceAcc := do
   let req k := asNat w k (field e k)
   let opt k := match get? e k with | some (.num x) => (asNat w k (.num x)).toOption | _ => none
+  let optNatD k := match get? e k with | none | some .null => pure 0 | some v => asNat w k v
+  let stageCompute : Nat := (1 <<< 27) ||| (1 <<< 28)
   match get? e "ev" with
   | some (.str "cb") =>
     let cb ← req "cb"
-    let q ← match get? e "q" with | none | some .null => pure 0 | some v => asNat w "q" v
+    let q ← optNatD "q"
     return { t with cbIds := t.cbIds.push cb,
-                    cbs := t.cbs.insert cb { q, unretained := isOne (field e "unretained") } }
+                    cbs := t.cbs.insert cb { q, unretained := isOne (field e "unretained"),
+                                             mtl4 := truthy (field e "mtl4") } }
   | some (.str "enc") =>
     let enc ← req "enc"
     let cb ← natD w e "cb" 0
-    let r : EncRow := ⟨cb, n, get? e "kind" == some (.str "compute"), truthy (field e "concurrent")⟩
-    let t := if t.cbs.contains cb then t else { t with cbIds := t.cbIds.push cb, cbs := t.cbs.insert cb { q := 0 } }
+    let m4 := truthy (field e "mtl4")
+    let r : EncRow := ⟨cb, n, get? e "kind" == some (.str "compute"), truthy (field e "concurrent"), m4⟩
+    let t := if t.cbs.contains cb then t
+      else { t with cbIds := t.cbIds.push cb, cbs := t.cbs.insert cb { q := 0, mtl4 := m4 } }
     return { t with encIds := t.encIds.push enc, encs := t.encs.insert enc r }
   | some (.str "buffer") =>
     return { t with untracked := t.untracked.insert (← req "uid") (get? e "hazard" == some (.str "untracked")) }
@@ -206,22 +216,60 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
   | some (.str "barrier") =>
     let some enc := opt "enc" | return t
     unless t.encs.contains enc do return t
-    let res ← match get? e "resources" with
-      | none | some .null => pure none
-      | some (.arr a) => some <$> a.mapM fun r => do asNat w "resources" (← pair w "resources" r).2
-      | some _ => throw s!"{w}: resources is not a list"
-    let scope ← match get? e "scope" with | none | some .null => pure 0 | some v => asNat w "scope" v
-    let all := res.isNone && scope % 2 == 1
-    let us := ((res.getD #[]).toList.eraseDups.mergeSort (· ≤ ·)).toArray
-    return { t with barriers := t.barriers.push (.arr #[nj enc, nj n, .bool all, .arr (us.map nj)]) }
+    let hasM4 := (get? e "after").any (· != .null) || (get? e "before").any (· != .null) ||
+      (get? e "vis").any (· != .null)
+    if hasM4 then
+      let after ← optNatD "after"
+      let before ← optNatD "before"
+      let vis ← optNatD "vis"
+      let all := vis != 0 && (after &&& stageCompute) != 0 && (before &&& stageCompute) != 0
+      return { t with barriers := t.barriers.push (.arr #[nj enc, nj n, .bool all, .arr #[]]) }
+    else
+      let res ← match get? e "resources" with
+        | none | some .null => pure none
+        | some (.arr a) => some <$> a.mapM fun r => do asNat w "resources" (← pair w "resources" r).2
+        | some _ => throw s!"{w}: resources is not a list"
+      let scope ← optNatD "scope"
+      let all := res.isNone && scope % 2 == 1
+      let us := ((res.getD #[]).toList.eraseDups.mergeSort (· ≤ ·)).toArray
+      return { t with barriers := t.barriers.push (.arr #[nj enc, nj n, .bool all, .arr (us.map nj)]) }
+  | some (.str "q_barrier") =>
+    let enc ← req "enc"
+    unless t.encs.contains enc do return t
+    let isProd ← match get? e "kind" with
+      | some (.str "consumer") => pure false
+      | some (.str "producer") => pure true
+      | _ => throw s!"{w}: q_barrier kind is not consumer or producer"
+    let cb ← optNatD "cb"
+    let after ← optNatD "after"
+    let before ← optNatD "before"
+    let vis ← optNatD "vis"
+    return { t with qBarriers := t.qBarriers.push (.arr #[nj enc, nj cb, nj n, .bool isProd,
+                                                          nj after, nj before, nj vis]) }
   | some (.str "fence_update") =>
-    return { t with fenceUpdates := t.fenceUpdates.push (.arr #[nj n, nj (← req "enc"), nj (← req "fence")]) }
+    let enc ← req "enc"
+    let fence ← req "fence"
+    let ok ← match get? e "stages" with
+      | none | some .null => pure true
+      | some v => do pure (((← asNat w "stages" v) &&& stageCompute) != 0)
+    if ok then return { t with fenceUpdates := t.fenceUpdates.push (.arr #[nj n, nj enc, nj fence]) }
+    else return t
   | some (.str "fence_wait") =>
-    return { t with fenceWaits := t.fenceWaits.push (.arr #[nj n, nj (← req "enc"), nj (← req "fence")]) }
+    let enc ← req "enc"
+    let fence ← req "fence"
+    let ok ← match get? e "stages" with
+      | none | some .null => pure true
+      | some v => do pure (((← asNat w "stages" v) &&& stageCompute) != 0)
+    if ok then return { t with fenceWaits := t.fenceWaits.push (.arr #[nj n, nj enc, nj fence]) }
+    else return t
   | some (.str "signal") =>
     return { t with signals := t.signals.push (.arr #[nj n, nj (← req "cb"), nj (← req "event"), nj (← natD w e "value" 0)]) }
   | some (.str "wait") =>
     return { t with waits := t.waits.push (.arr #[nj n, nj (← req "cb"), nj (← req "event"), nj (← natD w e "value" 0)]) }
+  | some (.str "q_signal") =>
+    return { t with qSignals := t.qSignals.push (.arr #[nj n, nj (← req "q"), nj (← req "event"), nj (← optNatD "value")]) }
+  | some (.str "q_wait") =>
+    return { t with qWaits := t.qWaits.push (.arr #[nj n, nj (← req "q"), nj (← req "event"), nj (← optNatD "value")]) }
   | some (.str "host_event") =>
     return { t with hostEvents := t.hostEvents.push (.arr #[nj n, nj (← req "event"), nj (← natD w e "value" 0)]) }
   | some (.str "host_signal") =>
@@ -231,11 +279,13 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
       let some cb := opt "cb" | return t
       let some c := t.cbs.get? cb | return t
       let set (o : Option Nat) := o.getD n
-      let c := match ev with
-        | "commit" => { c with commit := some (set c.commit) }
-        | "enqueue" => { c with enqueue := some (set c.enqueue) }
-        | "complete" => { c with complete := some (set c.complete) }
-        | _ => { c with host := some (set c.host) }
+      let c ← match ev with
+        | "commit" => do
+          let q ← optNatD "q"
+          pure { c with commit := some (set c.commit), q := if c.q == 0 && q != 0 then q else c.q }
+        | "enqueue" => pure { c with enqueue := some (set c.enqueue) }
+        | "complete" => pure { c with complete := some (set c.complete) }
+        | _ => pure { c with host := some (set c.host) }
       let st := field e "status"
       let isError := match st with | .num x => x.exponent == 0 && x.mantissa == 5 | _ => false
       let c := if (ev == "complete" || ev == "host_wait") && (c.status == .null || isError) then
@@ -261,16 +311,19 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
 read from the events (`blits`, `mtl4`, `efault`). -/
 def TraceAcc.json (t : TraceAcc) : Json :=
   let cb (i : Nat) : Json := match t.cbs.get? i with
-    | some c => .arr #[nj i, nj c.q, oj c.commit, oj c.host, oj c.complete, oj c.enqueue]
+    | some c => .arr #[nj i, nj c.q, oj c.commit, oj c.host, oj c.complete, oj c.enqueue, .bool c.mtl4]
     | none => .null
   let enc (i : Nat) : Json := match t.encs.get? i with
-    | some r => .arr #[nj i, nj r.cb, nj r.n, .bool r.compute, .bool r.concurrent]
+    | some r => .arr #[nj i, nj r.cb, nj r.n, .bool r.compute, .bool r.concurrent, .bool r.mtl4]
     | none => .null
   let untr := (t.untracked.toList.filterMap fun (u, b) => if b then some u else none).mergeSort (· ≤ ·)
   Json.mkObj [("cbs", .arr (t.cbIds.map cb)), ("encs", .arr (t.encIds.map enc)), ("ops", .arr t.ops),
     ("untracked", .arr (untr.map nj).toArray), ("barriers", .arr t.barriers),
+    ("q_barriers", .arr t.qBarriers),
     ("fence_updates", .arr t.fenceUpdates), ("fence_waits", .arr t.fenceWaits),
-    ("signals", .arr t.signals), ("waits", .arr t.waits), ("host_events", .arr t.hostEvents),
+    ("signals", .arr t.signals), ("waits", .arr t.waits),
+    ("q_signals", .arr t.qSignals), ("q_waits", .arr t.qWaits),
+    ("host_events", .arr t.hostEvents),
     ("host_signals", .arr t.hostSignals), ("blits", .arr (t.blits.map nj)), ("mtl4", .bool t.mtl4),
     ("efault", .bool t.efault),
     ("icb_calls", .arr (t.calls.map fun (e, lo, hi) => .arr #[nj e, nj lo, nj hi]))]
