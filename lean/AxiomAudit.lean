@@ -382,6 +382,8 @@ end AxiomAudit
   AIRLean.Check.Race.judge_confirmed
   AIRLean.Check.Replay.judgeBarrier_confirmed
   AIRLean.Check.Replay.judgeMisaligned_confirmed
+  AIRLean.Check.Replay.judgeTensorScope_confirmed
+  AIRLean.Check.Replay.judgeTensorUniform_confirmed
   AIRLean.Check.Replay.judgeDiff_confirmed
   AIRLean.Check.Replay.slotAt_load
   AIRLean.Check.Replay.aliasLoc_view

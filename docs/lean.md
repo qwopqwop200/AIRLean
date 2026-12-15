@@ -134,7 +134,6 @@ Not by design, SUSPECT until the work is done ("Not done"):
 
 | Class | Why it is SUSPECT now |
 |---|---|
-| Metal 4 tensor operations (`tensor-op`, preview) | The finder runs `matmul2d` and `convolution2d`, but no Lean checker decides their findings (`findings.LEAN`) |
 | `non-resident` (`api-residency`, preview) | The access's exact address comes from the search; `airlean-check` does not replay it |
 | Races of the inter-dispatch all-threadgroup runs (`hazard-sem`, preview) | They come from the finder's runs over every threadgroup, which no Lean checker replays |
 | `infinite-loop`, `race-relaxed-flag` from stage B | The witness replay does not replay these kinds (`verify.REPLAYED_RULES`) |
@@ -307,7 +306,7 @@ sections give the definitions and the remaining theorems.
 | `Check/Relaxed.lean` | `hb_fwd`, `eco_fwd`, `coherent`, `atomicity`, `hb_relaxed`, `judge_relaxed` | In a model of MSL's atomics on the replayed run (reads-from the last write, modification order in run order, synchronises-with from release to acquire atomics and fences, barrier order), happens-before and the coherence order go forward in the run, so the run is coherent and read-modify-writes are atomic; with no fence and relaxed atomics only, happens-before is `Race.HB`, so a race the judge confirms is a data race of the model. |
 | `Check/Replay.lean` | `judgeRace_refuted` | A race claim is refuted only from an exact, complete run of the witness's threadgroup alone that is evidence for every schedule (`everyText`: no atomic, fence, note or unknown value, lawful memory, `tableExclB`) and in which the judge finds no unordered conflict with the claimed access. |
 | `Check/AccessList.lean` | `items_of_zipAll`, `move_step`, `loop_adds`, `items_loop` | The items the race judge reads are the scheduler's: for a threadgroup run from `Group.start` whose trace did not fill up, `Race.items` of the final (or stopped) state's trace and log is exactly what the run's moves did, in order: each answered load, store and atomic as its request names it (threadgroup, thread, line, bytes, size, write, atomic, stored bytes) and each barrier firing; a faulting or refused move adds nothing. |
-| `Check/Replay.lean` | `judgeRace_confirmed`, `judgeBarrier_confirmed`, `judgeMisaligned_confirmed`, `judgeDiff_confirmed` | A race finding is confirmed only from a run with no value choice and no store the replay drops gone past (`knownValues`) whose items `Race.judge` confirms; barrier divergence only when the scheduler fired a barrier while the witness threadgroup's threads waited at two sites, one the claimed line, under `knownValues`; a misaligned access only when the witness thread made an access at the line whose address is not a multiple of the align, under `knownValues`; an inactive-lane or never-written value only when two runs that give it all zero and all one bits both finish with no unknown value at all (`valueChoices`) and leave different device memory. |
+| `Check/Replay.lean` | `judgeRace_confirmed`, `judgeBarrier_confirmed`, `judgeMisaligned_confirmed`, `judgeTensorScope_confirmed`, `judgeTensorUniform_confirmed`, `judgeDiff_confirmed` | A race finding is confirmed only from a run with no value choice and no store the replay drops gone past (`knownValues`) whose items `Race.judge` confirms; barrier divergence only when the scheduler fired a barrier while the witness threadgroup's threads waited at two sites, one the claimed line, under `knownValues`; a misaligned access only when the witness thread made an access at the line whose address is not a multiple of the align, under `knownValues`; a `tensor-op-scope` mismatch only when the witness thread reached the claimed `run` line with the claimed SIMD-group counts under `knownValues`; a `tensor-op-uniform` violation only when the witness thread entered the claimed `run` line while another live thread of its execution scope waited elsewhere under `knownValues`; an inactive-lane or never-written value only when two runs that give it all zero and all one bits both finish with no unknown value at all (`valueChoices`) and leave different device memory. |
 | `Check/Replay.lean` | `aliasLoc_view`, `aliasLoc_out`, `aliasMem_load`, `slotAt_load` | Views of one `MTLBuffer` (views with logical lengths, one buffer bound in two address spaces) share its bytes: an access in a view's bounds is made at its offset in the allocation that holds them, so what one view writes the others read; an access outside the view's bounds stays the view's (it faults with the view's bounds); every access of the replay's shared memory goes through that map. A load the replay makes as usual that touches the 8 bytes of a pointer the host stored (an argument buffer) is a load of a pointer at their first byte. |
 | `Check/GpuAddr.lean` | `gaPtr_raw`, `gaAddr_some` | An access through a raw GPU address is moved only when the address lies in a recorded `MTLBuffer` range, to that range's allocation at the address minus the range's start; `ptrtoint` gives a raw address (the GPU's), never the replay's own encoding of a pointer into an allocation. |
 | `Check/PoisonBranch.lean` | `step_pure`, `joinLeaf_self`, `joinLeaf_cases`, `joinLanes_get`, `join_cases` | A step of an instruction `pureOp` takes makes no event but a fault and leaves the memory, function, callers and call depth as they were; a value two paths' registers join to is their common value, or poison or undef, lane by lane in a vector; a scalar joined with itself is itself. |
@@ -537,8 +536,11 @@ table).
 - **Approximate values:** precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh` and `pow` (no
   table model fits them), the replay's coarse conversion to half or bfloat, and the replay's
   fast fp32 division without the reciprocal table.
-- **Metal 4 tensor operations:** no Lean decider for `tensor-op` findings; the replay keeps them
-  "cannot check" ("Textures, tensor operations and MPS kernels").
+- **Metal 4 tensor operations:** `airlean-check` replays `matmul2d`, `convolution2d`,
+  `tensor-op-scope`, and `tensor-op-uniform` via `Sem/Tensor.lean` (still gated behind `--preview`);
+  unmodelled tensor intrinsics (slices, element pointers) and value-dependent faults past unmeasured
+  cooperative layouts or non-exact type combinations stay "cannot check" ("Textures, tensor
+  operations and MPS kernels").
 - **Fences and ordered atomics** in the race judge: "cannot check".
 - **Stage C:** for `int-overflow` claims and unknown values in private memory or vectors the
   decision is on a translated formula (`Tab.query`) whose translation is not proved.
@@ -1606,7 +1608,8 @@ runs when its SIMD group fires, or, for a threadgroup scope, when only such runs
 or with poison-like operands, thread memory reached through an inexact address, a race on a
 tensor access, NaN elements, a threadgroup run while SIMD-group collectives wait, a
 `convolution2d` of more than 2^20 multiply-adds or of integer and float elements together, slices
-and element pointers. No Lean checker decides `tensor-op` findings ("SUSPECT by design").
+and element pointers. The witness replay (`airlean-check`) decides `tensor-op` findings ("Textures,
+tensor operations and MPS kernels"), gated behind `--preview`.
 
 **Textures** (`Sem/Texture.lean`). The interpreter's texture model (`tests/sem_ref/texture.py`):
 a texture argument is a handle, an allocation of no bytes, so each texture call is a call event
@@ -2144,16 +2147,18 @@ texture shares memory only with the buffer it was made from (the recorder does n
 placed in a heap over a buffer). The taint monitor answers texture calls by the same rules
 (`MonitorCheck.texAnswer`). Tests: `tests/test_lean_texture.py`.
 
-**Metal 4 tensor operations.** The interpreter models tensor descriptors, `matmul2d` and
-`convolution2d` of MetalPerformancePrimitives (`tests/sem_ref/tensorops.py`,
-[apple-gpu.md](apple-gpu.md) 7). The replay models none of them ("cannot check"), and their
-findings have no Lean decider: every finding of a launch that uses them has source `tensor-op`
-(preview, SUSPECT by `findings.LEAN`). Modelling them would need the descriptors in thread memory
-(`tensorops.read_desc`); `run` as a collective of its execution scope that reads and writes the
-operands' elements, which the scheduler's collectives cannot express; the cooperative tensors'
-element layout, measured only for the shapes of `tensorops.GRIDS`; and the results as unknown
-values except the measured exact type combinations (`tensorops.EXACT_TYPES`,
-`tensorops.CONV_EXACT`).
+**Metal 4 tensor operations.** The replay wires `Sem/Tensor.lean` into `Check/Replay.lean`
+(`replayPort`, `replayLoop`, `judgeTensorScope`, `judgeTensorUniform`), handling tensor descriptors
+and MetalPerformancePrimitives `matmul2d` and `convolution2d` ([apple-gpu.md](apple-gpu.md) 7).
+Non-`run` calls execute through `Tensor.anyCall`; `run` calls check execution scope
+(`tensor-op-scope`), coordinate collective arrival across the scope (`tensor-op-uniform`, confirming
+only when another live thread of the scope waits elsewhere, not when it returned), and execute
+`Tensor.runMatmul` or `Tensor.runConv` probing every element read and write against the claim. When
+`Tensor.layout` is not measured (`tensorops.GRIDS`) or operand types are outside
+`tensorops.EXACT_TYPES` / `tensorops.CONV_EXACT`, outputs are written as poison and the thread marks
+`chose`, so value-dependent downstream claims stay "cannot check" while exact-extent out-of-bounds
+accesses, `tensor-op-scope` and `tensor-op-uniform` still verify. Findings keep source `tensor-op`
+and remain preview-gated behind `--preview`. Tests: `tests/test_lean_tensor_replay.py`.
 
 **MPS kernels.** MPS's dispatches run Apple code ([findings.md](findings.md) "Apple code"):
 without `--apple-air` their AIR is not disassembled and only stage A's GPU replays look at them;

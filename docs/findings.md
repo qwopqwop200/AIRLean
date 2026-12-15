@@ -109,7 +109,6 @@ done"):
 
 | Class | Why it is SUSPECT now |
 |---|---|
-| Metal 4 tensor operations (`tensor-op`, preview) | Lean's evaluator runs `matmul2d` and `convolution2d`, but no Lean checker decides their findings |
 | `non-resident` (`api-residency`, preview) | The access's exact address comes from stage B's run; `airlean-check` does not replay it |
 | Races of the inter-dispatch all-threadgroup runs (`hazard-sem`, preview) | No Lean checker replays these runs |
 | A stage B finding of a rule `airlean-check` does not replay (for example `infinite-loop`, `race-relaxed-flag`) | Only the rules of `verify.REPLAYED_RULES` are replayed; the others end SUSPECT, with the tier they had in `details.lean_tier` |
@@ -166,10 +165,12 @@ capped at SUSPECT before that (`pipeline.cap_apple`, [Apple code](#apple-code)).
 **Which Lean checker decides.** A finding that passes its rule keeps CONFIRMED or DEFINITE only
 when a Lean checker decided it (`findings.LEAN`):
 
-- a stage B finding: `airlean-check` replayed its witness and confirmed it (`details.lean` =
-  `verified: ...`). It replays the rules of `verify.REPLAYED_RULES`: faults, races, barrier
-  divergence, misaligned accesses, and uses of an inactive lane's, uninitialised or stale
-  value. A stage B out-of-bounds access CONFIRMED by a GPU validation replay counts too;
+- a stage B finding (`sem` or `tensor-op`): `airlean-check` replayed its witness and confirmed it
+  (`details.lean` = `verified: ...`). It replays the rules of `verify.REPLAYED_RULES`: faults,
+  races, barrier divergence, misaligned accesses, uses of an inactive lane's, uninitialised or
+  stale value, and Metal 4 tensor-op execution-scope and uniform-entry violations
+  (`tensor-op-scope`, `tensor-op-uniform`). A stage B out-of-bounds access CONFIRMED by a GPU
+  validation replay counts too;
 - a stage C finding: `symbcheck` decided it;
 - an inter-dispatch finding: `hazardcheck` decided its tier (`details.lean` = `hazardcheck`);
 - a Metal API finding: `apicheck` decided it;
@@ -185,7 +186,7 @@ when a Lean checker decided it (`findings.LEAN`):
 
 Every other CONFIRMED or DEFINITE finding becomes SUSPECT with `details.lean` =
 `no checker: <why>` and its old tier in `details.lean_tier` (counted as `lean:no checker`).
-That covers whole producers (`tensor-op`, `hazard-sem`, `api-residency`) and single findings: a
+That covers whole producers (`hazard-sem`, `api-residency`) and single findings: a
 stage B finding `airlean-check` did not confirm, a stage C finding `symbcheck` did not decide,
 and a DEFINITE from stage A, stage D or live validation. `tests/test_lean_tiers.py` lists every
 place in the code that names a CONFIRMED or DEFINITE tier, so a new one fails until it is

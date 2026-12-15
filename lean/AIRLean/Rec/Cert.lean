@@ -116,6 +116,10 @@ def factFalse (d : Dispatch) (f : Json) : Option String := Id.run do
   if kind == .str "launch-limit" && get? f "source" == some (.str "launch") then
     if !d.threadsPerGrid.any (· > 0xFFFFFFFF) then
       return some "no axis of the grid has more than 2^32-1 threads"
+  if kind == .str "launch-limit" && get? fact "rule" == some (.str "tensor-op-scope") then
+    if let (some s, some l) := (num "scope_simdgroups", num "launch_simdgroups") then
+      if s == l then
+        return some s!"scope_simdgroups ({s}) equals launch_simdgroups ({l})"
   return none
 
 /-- The bindings an input list names, in `verify.input_hashes` order: buffers by index, then
