@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean.air.compile import compile_metal
+from conftest import compile_test_kernel
 from air_ref.parse import load_kernel
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from sem_ref import run_dispatch
@@ -27,7 +27,7 @@ FENCE = Path(__file__).parents[1] / "corpus/mlx/mlx/backend/metal/kernels/fence.
 
 @lru_cache(maxsize=None)
 def _ll(src, std):
-    return str(compile_metal(src, std=std))
+    return str(compile_test_kernel(src, std=std))
 
 
 @lru_cache(maxsize=None)

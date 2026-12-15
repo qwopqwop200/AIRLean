@@ -96,6 +96,55 @@ def test_frexp(ll):
     assert list(zip(m, e)) == [math.frexp(x) for x in xs]
 
 
+def test_metal_frexp_helper_matches_air_frexp(tmp_path):
+    """Metal 4.0 (Xcode 17.6) lowers frexp(float, thread int&) to ___metal_frexp_float_pthreadint32."""
+    from air_ref.parse import load_kernel
+    from airlean import leanstageb
+    from sem_ref import run_dispatch
+    ll_text = """\
+target datalayout = "e-p:64:64:64-i32:32:32-f32:32:32"
+declare float @___metal_frexp_float_pthreadint32(float, i32*)
+define void @frexp_f32(float addrspace(1)* %x, float addrspace(1)* %m, i32 addrspace(1)* %e, i32 %i) {
+  %ex = alloca i32, align 4
+  %idx = zext i32 %i to i64
+  %px = getelementptr inbounds float, float addrspace(1)* %x, i64 %idx
+  %v = load float, float addrspace(1)* %px, align 4
+  %mv = call float @___metal_frexp_float_pthreadint32(float %v, i32* %ex)
+  %pm = getelementptr inbounds float, float addrspace(1)* %m, i64 %idx
+  store float %mv, float addrspace(1)* %pm, align 4
+  %ev = load i32, i32* %ex, align 4
+  %pe = getelementptr inbounds i32, i32 addrspace(1)* %e, i64 %idx
+  store i32 %ev, i32 addrspace(1)* %pe, align 4
+  ret void
+}
+!air.kernel = !{!0}
+!0 = !{void (float addrspace(1)*, float addrspace(1)*, i32 addrspace(1)*, i32)* @frexp_f32, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5, !6}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read"}
+!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.write"}
+!5 = !{i32 2, !"air.buffer", !"air.location_index", i32 2, i32 1, !"air.write"}
+!6 = !{i32 3, !"air.thread_position_in_grid"}
+"""
+    ll_path = tmp_path / "frexp_helper.ll"
+    ll_path.write_text(ll_text)
+    xs = [8.0, -0.375, 0.0, 1.5]
+    d = _disp("frexp_f32", 4, [_buf(0, struct.pack("<4f", *xs), 16), _buf(1, b"", 16),
+                               _buf(2, b"", 16)])
+    r_py = run_dispatch(load_kernel(str(ll_path), "frexp_f32"), d)
+    assert r_py.unsupported is None and r_py.findings == []
+    m = struct.unpack("<4f", r_py.buffers_out[1][:16])
+    e = struct.unpack("<4i", r_py.buffers_out[2][:16])
+    assert list(zip(m, e)) == [math.frexp(x) for x in xs]
+    r_lean = leanstageb.run_dispatch(str(ll_path), d)
+    assert r_lean.unsupported is None and r_lean.findings == []
+    d_oob = _disp("frexp_f32", 4, [_buf(0, struct.pack("<4f", *xs), 16), _buf(1, b"", 16),
+                                   _buf(2, b"", 8)])
+    for r in (run_dispatch(load_kernel(str(ll_path), "frexp_f32"), d_oob),
+              leanstageb.run_dispatch(str(ll_path), d_oob)):
+        assert ("oob-write", DEFINITE) in _kinds(r)
+
+
 @pytest.mark.toolchain
 def test_fill_up_constant_filling_from_inactive_lane_is_suspect(ll):
     """A constant filling operand read from an inactive lane: SUSPECT, not DEFINITE (torch

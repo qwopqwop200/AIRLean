@@ -183,8 +183,8 @@ def test_regression_kernels_agree(airparse, tmp_path):
 
 @pytest.mark.toolchain
 def test_suite_kernels_agree(airparse, tmp_path):
-    from airlean.air.compile import compile_metal
-    files = [compile_metal(k, out_dir=tmp_path) for k in sorted(KERNELS.glob("*.metal"))]
+    from conftest import compile_test_kernel
+    files = [compile_test_kernel(k, out_dir=tmp_path) for k in sorted(KERNELS.glob("*.metal"))]
     jobs = [(ll, k) for ll in files for k in list_kernels(str(ll))]
     n, bad = disagreements(airparse, jobs, tmp_path)
     assert not bad, bad[:10]

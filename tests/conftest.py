@@ -59,6 +59,24 @@ def metal_toolchain() -> bool:
     return r.returncode == 0
 
 
+def compile_test_kernel(path: Path | str, *, std: str | None = None,
+                        out_dir: Path | str | None = None) -> Path:
+    """Compile a kernel under tests/kernels/, falling back to the precompiled Metal 4.1 AIR
+    fixture for sem_sync.metal when the installed toolchain predates Metal 4.1."""
+    from airlean.air.compile import compile_metal, std_supported
+    p = Path(path)
+    if p.name == "sem_sync.metal" and not std_supported("metal4.1"):
+        import gzip
+        from airlean.paths import OUT
+        dst = Path(out_dir) if out_dir is not None else OUT / "cache" / "compile"
+        dst.mkdir(parents=True, exist_ok=True)
+        out = dst / "sem_sync_metal41.ll"
+        if not out.exists() or out.stat().st_size == 0:
+            out.write_bytes(gzip.decompress((TESTS / "fixtures" / "sem_sync_metal41.ll.gz").read_bytes()))
+        return out
+    return compile_metal(p, std=std, out_dir=out_dir)
+
+
 @functools.lru_cache(maxsize=None)
 def missing_data(paths: tuple) -> str | None:
     """The first of `paths` (default: the MLX AIR corpus) that does not exist, or None."""

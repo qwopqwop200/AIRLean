@@ -162,27 +162,20 @@ def test_tensor_op_uniform_verified_and_returned_lane_not_certified(check_bin, t
     assert v_ret == verify.REFUTED, w_ret
 
 
-MM_METAL4 = r"""
-#include <metal_stdlib>
-#include <metal_tensor>
-#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>
-using namespace metal;
-using namespace mpp::tensor_ops;
-using ext2 = dextents<int32_t, 2>;
-
-kernel void mm_oob(device float* a [[buffer(0)]], device float* b [[buffer(1)]],
-                   device float* c [[buffer(2)]]) {
-  auto A = tensor<device float, ext2, tensor_inline>(a, ext2(16, 16));
-  auto B = tensor<device float, ext2, tensor_inline>(b, ext2(16, 16));
-  auto C = tensor<device float, ext2, tensor_inline>(c, ext2(16, 16));
-  constexpr auto desc = matmul2d_descriptor(16, 16, 16, false, false, false,
-                                            matmul2d_descriptor::mode::multiply);
-  matmul2d<desc, execution_simdgroups<1>> op;
-  auto cT = op.template get_destination_cooperative_tensor<decltype(A), decltype(B), float>();
-  op.run(A, B, cT);
-  cT.store(C);
-}
-"""
+def _conv_pipeline_run(tmp_path: Path, name: str, lengths, *, preview: bool):
+    nt, arrays = conv_case("f32_acc_b2", "dv", edge=False)
+    d = conv_dispatch("f32_acc_b2_dv", arrays, nt, lengths)
+    d.library_kind = "source"
+    d.source = CONV_SRC
+    d.compile_options = {"languageVersionStr": "4.0"}
+    d.pid, d.seq = 1, 0
+    for i, b in enumerate(d.buffers):
+        b.buffer_id = f"0x{i + 1}"
+        b.alloc_length = b.length
+    rec = tmp_path / f"{name}.jsonl"
+    rec.write_text(d.to_json() + "\n")
+    opts = analyze.Options(gpu=False, hazard=False, workers=1, preview=preview, witness=True)
+    return analyze.run_pipeline(load_jsonl(str(rec)), rec=str(rec), opts=opts)
 
 
 @pytest.mark.toolchain
@@ -190,26 +183,9 @@ kernel void mm_oob(device float* a [[buffer(0)]], device float* b [[buffer(1)]],
 def test_pipeline_preview_gate_and_lean_verification(check_bin, tmp_path, preview):
     """End-to-end `run_pipeline`: `preview=True` yields `DEFINITE` verified by `airlean-check`;
     `preview=False` stays capped at `SUSPECT` by `gate_preview` while still recording Lean verification."""
-    rng = np.random.default_rng(0)
-    a = rng.integers(-3, 4, 256).astype(np.float32)
-    b = rng.integers(-3, 4, 256).astype(np.float32)
-    short_b = 1024 - 64
-    d = Dispatch(
-        kernel="mm_oob", library_kind="source", source=MM_METAL4,
-        compile_options={"languageVersionStr": "4.0"},
-        dispatch_kind="threads", grid=(32, 1, 1), threads_per_threadgroup=(32, 1, 1),
-        pid=1, seq=0,
-        buffers=[
-            BufferBinding(0, 1024, buffer_id="0xa", alloc_length=1024, data=a.tobytes(), data_valid=True),
-            BufferBinding(1, short_b, buffer_id="0xb", alloc_length=short_b,
-                          data=b.tobytes()[:short_b], data_valid=True),
-            BufferBinding(2, 1024, buffer_id="0xc", alloc_length=1024, data=bytes(1024), data_valid=True),
-        ],
-    )
-    rec = tmp_path / "mm_pipe.jsonl"
-    rec.write_text(d.to_json() + "\n")
-    opts = analyze.Options(gpu=False, hazard=False, workers=1, preview=preview, witness=True)
-    res = analyze.run_pipeline(load_jsonl(str(rec)), rec=str(rec), opts=opts)
+    _, arrays = conv_case("f32_acc_b2", "dv", edge=False)
+    cut = 4 * conv_st(arrays[0].shape)[2] * 4
+    res = _conv_pipeline_run(tmp_path, f"pipe_{preview}", {0: cut}, preview=preview)
     (f,) = [x for x in res.findings if x.kind == "oob-read"]
     assert f.details["source"] == "tensor-op"
     assert str(f.details.get("lean", "")).startswith("verified"), f.details
@@ -226,28 +202,13 @@ def test_pipeline_preview_gate_and_lean_verification(check_bin, tmp_path, previe
 def test_convolution2d_oob_verified_and_fixed_clean(check_bin, tmp_path):
     """Compiled Metal 4 `convolution2d` with short activation buffer: `airlean-check` confirms
     the `oob-read` through `run_pipeline(preview=True)`; full buffer is clean."""
-    nt, arrays = conv_case("f32_acc_b2", "dv", edge=False)
-    a = arrays[0]
-    cut = 4 * conv_st(a.shape)[2] * 4
+    _, arrays = conv_case("f32_acc_b2", "dv", edge=False)
+    cut = 4 * conv_st(arrays[0].shape)[2] * 4
 
-    def _run_conv(lengths):
-        d = conv_dispatch("f32_acc_b2_dv", arrays, nt, lengths)
-        d.library_kind = "source"
-        d.source = CONV_SRC
-        d.compile_options = {"languageVersionStr": "4.0"}
-        d.pid, d.seq = 1, 0
-        for i, b in enumerate(d.buffers):
-            b.buffer_id = f"0x{i + 1}"
-            b.alloc_length = b.length
-        rec = tmp_path / f"conv_{'bug' if lengths else 'fix'}.jsonl"
-        rec.write_text(d.to_json() + "\n")
-        opts = analyze.Options(gpu=False, hazard=False, workers=1, preview=True, witness=True)
-        return analyze.run_pipeline(load_jsonl(str(rec)), rec=str(rec), opts=opts)
-
-    res_bug = _run_conv({0: cut})
+    res_bug = _conv_pipeline_run(tmp_path, "conv_bug", {0: cut}, preview=True)
     (f,) = [x for x in res_bug.findings if x.kind == "oob-read"]
     assert f.tier == DEFINITE and f.details["source"] == "tensor-op"
     assert str(f.details.get("lean", "")).startswith("verified"), f.details
 
-    res_fix = _run_conv(None)
+    res_fix = _conv_pipeline_run(tmp_path, "conv_fix", None, preview=True)
     assert [x for x in res_fix.findings if x.tier != SUSPECT] == []

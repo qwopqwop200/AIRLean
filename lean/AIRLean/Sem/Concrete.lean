@@ -464,7 +464,16 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
         ret (← perLane (floatLane k (Float.airFloat fam k ftz) name) args)
       | .int _ => ret (← Int.V.intrinsic name args)
       | _ => unsup name
-  | _ => unsup s!"call of @{name}"
+  | _ =>
+    if name.startsWith "___metal_frexp_" then
+      match rty, (args[0]? : Option Val) with
+      | .float k, some (.flt k' x) =>
+        if k != k' then unsup name else
+        let (mv, e) := frexp k x
+        let m' ← Mem.store L m (.int 32) (.int 32 e) (← ptrArg 1)
+        pure (some (.flt k mv), m')
+      | _, _ => unsup s!"{name}: operands"
+    else unsup s!"call of @{name}"
 
 /-! ## Approximate results -/
 
@@ -502,6 +511,7 @@ def callApprox (name : String) (rty : Ty) : Bool :=
     let nm := Float.stripPrec fam
     !Float.exactAir fam k || k == .double || nm == "copysign" || nm == "frexp"
   | "llvm" :: b :: _, some k => !Float.exactLlvm b || k == .double || b == "copysign"
+  | _, some _ => name.startsWith "___metal_frexp_"
   | _, _ => false
 
 def approx (ins : Instr) : Bool :=

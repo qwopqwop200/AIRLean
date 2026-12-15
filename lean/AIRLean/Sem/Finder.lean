@@ -995,7 +995,7 @@ def memWrites (ft : FT) (ins : PI) (args : Array Val) (ms : MemShs) (apply : Boo
   let .ext name _ opnds := ins.op | return ms
   let mem := name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove"
   let set := name.startsWith "llvm.memset"
-  let frexp := name.startsWith "air.frexp"
+  let frexp := isFrexp name
   let sc := isSincos name
   if !(mem || set || frexp || sc) then return ms
   if args.any fun | .ptr _ q => (c.view q.alloc).isSome | _ => false then
@@ -1470,7 +1470,8 @@ def outsideCall (name : String) : String :=
 
 /-- A callee no evaluator models: not an intrinsic (`intrinsics._make`) nor a tensor operation. -/
 def isOutside (name : String) : Bool :=
-  !name.startsWith "air." && !name.startsWith "llvm." && !name.startsWith "__tensorops_impl_"
+  !name.startsWith "air." && !name.startsWith "llvm." && !name.startsWith "__tensorops_impl_" &&
+    !name.startsWith "___metal_frexp_"
 
 /-- The scheduling key of the call at the thread's pc (`Eval.prioOf`, as `Eval.prepare` gives
 collectives). -/

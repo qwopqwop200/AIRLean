@@ -755,6 +755,10 @@ def copyBytes (src : MemSh) (o1 : Nat) (dst : MemSh) (o2 n : Nat) : MemSh := Id.
 def isSincos (name : String) : Bool :=
   ["air.sincos.", "air.fast_sincos.", "air.precise_sincos."].any fun (p : String) => name.startsWith p
 
+/-- `air.frexp` and its Metal 4.0 helper form `___metal_frexp_*`. -/
+def isFrexp (name : String) : Bool :=
+  name.startsWith "air.frexp" || name.startsWith "___metal_frexp_"
+
 /-- Byte shadows after a call that writes memory through its operands (`Machine.memset`,
 `Machine.memcpy`, `air.frexp`'s exponent, `air.sincos`'s cosine; a `simdgroup_matrix` store, whose values are not
 computed, makes its pointer's allocations unknown): the destination bytes get the value's shadow or the
@@ -794,7 +798,7 @@ def callWrites (mf : MFn) (regs : Array Val) (sh : Array Shd) (pa : Path) (name 
   else if name.startsWith simdMatrix && hasSub name "_store" then
     -- not computed: what the pointer may be based on becomes unknown
     taintRoots env regs sh ms (opndRoots mf (arg 1))
-  else if name.startsWith "air.frexp" then
+  else if isFrexp name then
     write 1 true fun q c =>
       let c := c.store q.off.toNat 4 (sa 0)
       if pa.high then c.taint q.off.toNat 4 else c

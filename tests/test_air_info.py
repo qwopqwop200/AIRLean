@@ -62,8 +62,8 @@ def test_regression_kernels_agree(tmp_path):
 
 @pytest.mark.toolchain
 def test_suite_kernels_agree(tmp_path):
-    from airlean.air.compile import compile_metal
-    files = [compile_metal(k, out_dir=tmp_path) for k in sorted((TESTS / "kernels").glob("*.metal"))]
+    from conftest import compile_test_kernel
+    files = [compile_test_kernel(k, out_dir=tmp_path) for k in sorted((TESTS / "kernels").glob("*.metal"))]
     n, bad = disagreements(files)
     assert not bad, bad[:3]
     assert n > 50

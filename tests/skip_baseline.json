@@ -1,5 +1,5 @@
 {
- "note": "Most skipped tests scripts/preflight.sh allows per Python version, counted in a fresh checkout without out/ or corpus/ and with only the [test] extra installed (no mlx or torch; llvmlite with LLVM 14 only below Python 3.13). Lower it when skips go away; raise it only with a reason in the commit message.",
- "3.11": 43,
- "3.13": 113
+ "note": "Most skipped tests scripts/preflight.sh allows per Python version, counted in a fresh checkout without out/ or corpus/ and with only the [test] extra installed (no mlx or torch; llvmlite with LLVM 14 only below Python 3.13; no measured GPU math tables). Lower it when skips go away; raise it only with a reason in the commit message.",
+ "3.11": 46,
+ "3.13": 116
 }
