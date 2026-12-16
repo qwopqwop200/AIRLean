@@ -15,5 +15,6 @@ stages and writes the results to `out/targets/<target>/`:
 `executorch` records and analyses ExecuTorch Metal tests (`run_metal_test.sh`) reusing the Inductor target utilities;
 `candle` discovers and records Rust `candle` Metal test/harness binaries (`cargo test --no-run` or `--bin`);
 `tinygrad` runs tinygrad Metal/CPU elementwise, reduction, and in-place assign workloads via `driver`;
+`ollama_mlx` records and analyses Ollama's `mlxrunner` binary / Go tests, focusing stage B on its custom Metal kernels;
 `models` defines the model-level targets that scripts/model_targets.py checks.
 """
