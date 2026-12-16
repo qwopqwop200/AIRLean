@@ -6,7 +6,7 @@ import os
 import pytest
 
 from airlean import bench, cli, doctor
-from airlean.errors import FINDINGS, OK, TOOL, ToolError
+from airlean.errors import FINDINGS, OK, TOOL
 from airlean.tools import selftest
 
 MANIFEST = {"airlean": "0123456789ab", "python": "3.12.7", "macos": "27.2 (26B123)",
@@ -59,10 +59,22 @@ def test_share_summary(gate, capfd):
         assert private not in block
 
 
-def test_without_the_repository(monkeypatch, tmp_path):
+def test_without_the_repository_runs_wheel_selftest(monkeypatch, tmp_path, capfd):
     monkeypatch.setattr(selftest, "GATE", tmp_path / "gpu_gate.py")
-    with pytest.raises(ToolError, match="needs the source repository"):
-        selftest.run()
+    monkeypatch.setattr(doctor, "run", lambda with_probes=False: OK)
+    monkeypatch.setattr(doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
+    monkeypatch.setattr(doctor, "toolchain", lambda: doctor.Check(doctor.OK, "Metal toolchain", "Apple metal version 1"))
+    ran = []
+    monkeypatch.setattr(selftest, "_run_wheel_case",
+                        lambda prog, expect: ran.append((prog.stem, expect)) or ("pass", ""))
+    assert selftest.run(share=True) == OK
+    assert ("metal_oob", True) in ran and ("metal_oob_fixed", False) in ran
+    out = capfd.readouterr().out
+    assert "metal_oob: pass" in out and "metal_oob_fixed: pass" in out
+    block = out[out.index("```"):]
+    assert "chip: Apple M4 Pro" in block and "pass, 0 differ, 0 could not run" in block
+    for private in (os.path.expanduser("~"), os.getcwd(), getpass.getuser()):
+        assert private not in block
 
 
 def test_a_gate_that_crashes_is_a_tool_failure(monkeypatch, capfd):

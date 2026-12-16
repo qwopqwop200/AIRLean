@@ -127,6 +127,46 @@ def test_version_synced_across_metadata():
     assert pyproject == cit_m.group(1) == chg_m.group(1)
 
 
+def test_bundled_demo_examples_match_repo():
+    """Bundled airlean/examples/ stays in sync with examples/ and includes the Metal fallback."""
+    pkg_ex = REPO / "airlean" / "examples"
+    for name in ("mlx_oob.py", "mlx_oob_fixed.py", "torch_oob.py", "torch_oob_fixed.py"):
+        assert (pkg_ex / name).read_text() == (REPO / "examples" / name).read_text(), name
+    for name in ("metal_oob.py", "metal_oob_fixed.py"):
+        assert (pkg_ex / name).is_file(), name
+
+
+@pytest.mark.slow
+@pytest.mark.gpu
+def test_wheel_doctor_demo_selftest(tmp_path):
+    """Install only the built macOS arm64 wheel into a clean venv outside the checkout;
+    `doctor --probes`, `demo` and `selftest` must all succeed."""
+    import os
+    uv = shutil.which("uv")
+    if not uv:
+        pytest.skip("needs uv to build and install the wheel")
+    dist = tmp_path / "dist"
+    subprocess.run([sys.executable, str(REPO / "scripts" / "build_wheel.py"), str(dist)],
+                   cwd=REPO, check=True)
+    (whl,) = dist.glob("airlean-*.whl")
+    venv = tmp_path / "venv"
+    subprocess.run([uv, "venv", "--python", sys.executable, str(venv)], check=True)
+    subprocess.run([uv, "pip", "install", "--python", str(venv / "bin" / "python"), str(whl)], check=True)
+    airlean_bin = str(venv / "bin" / "airlean")
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+    env["AIRLEAN_OUT"] = str(tmp_path / "out")
+    work = tmp_path / "work"
+    work.mkdir()
+    doc = subprocess.run([airlean_bin, "doctor", "--probes"], cwd=work, env=env, capture_output=True, text=True)
+    assert doc.returncode == 0, doc.stdout + doc.stderr
+    demo = subprocess.run([airlean_bin, "demo"], cwd=work, env=env, capture_output=True, text=True)
+    assert demo.returncode == 1, demo.stdout + demo.stderr
+    assert "[CONFIRMED] oob-read" in demo.stdout and "[DEFINITE] oob-read" in demo.stdout
+    st = subprocess.run([airlean_bin, "selftest"], cwd=work, env=env, capture_output=True, text=True)
+    assert st.returncode == 0, st.stdout + st.stderr
+    assert "metal_oob: pass" in st.stdout and "metal_oob_fixed: pass" in st.stdout
+
+
 def test_release_workflow_gates_publish_on_preflight():
     """Publish jobs in release.yml depend on both `build` and `preflight`."""
     import re

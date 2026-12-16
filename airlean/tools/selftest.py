@@ -13,16 +13,20 @@ could not run (or the gate could not start).
 """
 from __future__ import annotations
 
+import importlib.util
+import platform
 import re
 import subprocess
 import sys
+from pathlib import Path
 
-from airlean.errors import FINDINGS, TOOL, ToolError
+from airlean.errors import FINDINGS, OK, TOOL, ToolError
 from airlean.paths import REPO
 
 GATE = REPO / "scripts" / "gpu_gate.py"
 DEFAULT_VENV = "mlx0324"        # airlean.bench.VENVS: the repository's .venv, MLX 0.32.4
 CASE_LINE = re.compile(r"^(\S+): (unchanged|changed|new|FAILED) ")
+BUNDLED_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
 
 def run_gate(cases: list) -> tuple:
@@ -59,11 +63,88 @@ def share_block(m: dict, family: str, toolchain: str, result: dict, venvs: set) 
     return "\n".join(lines)
 
 
+def _wheel_cases() -> list[tuple[str, Path, bool]]:
+    """Bundled (case_id, script_path, expect_bug) pairs runnable from an installed wheel."""
+    libs = ["metal"] + [lib for lib in ("mlx", "torch") if importlib.util.find_spec(lib)]
+    out = []
+    for lib in libs:
+        for suffix, expect_bug in (("_oob.py", True), ("_oob_fixed.py", False)):
+            p = BUNDLED_EXAMPLES / f"{lib}{suffix}"
+            if p.is_file():
+                out.append((p.stem, p, expect_bug))
+    return out
+
+
+def _run_wheel_case(prog: Path, expect_bug: bool) -> tuple[str, str]:
+    """Run `airlean check` on a bundled example; return (outcome, detail)."""
+    r = subprocess.run([sys.executable, "-m", "airlean.cli", "check", "-q", "--", sys.executable, str(prog)],
+                       capture_output=True, text=True)
+    if expect_bug:
+        if r.returncode == FINDINGS and "[CONFIRMED] oob-read" in r.stdout and "[DEFINITE] oob-read" in r.stdout:
+            return "pass", ""
+        if r.returncode in (OK, FINDINGS):
+            return "differ", f"expected CONFIRMED+DEFINITE oob-read (exit 1), got exit {r.returncode}"
+        return "could not run", f"exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1:]}"
+    if r.returncode == OK and "no findings" in r.stdout:
+        return "pass", ""
+    if r.returncode == FINDINGS:
+        return "differ", "expected no findings (exit 0), got exit 1"
+    return "could not run", f"exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1:]}"
+
+
+def _wheel_manifest() -> dict:
+    from airlean import cli
+    env = cli.host_environment()
+    libs = [f"python {platform.python_version()}"]
+    for mod in ("mlx", "torch", "numpy"):
+        if importlib.util.find_spec(mod):
+            try:
+                v = getattr(__import__(mod), "__version__", "?")
+            except Exception:  # noqa: BLE001
+                v = "?"
+            libs.append(f"{mod} {v}")
+    return {"airlean": env.get("airlean_commit") or "wheel",
+            "gpu": env.get("gpu") or "unknown",
+            "macos": f"{env.get('macos') or '?'} ({env.get('macos_build') or '?'})",
+            "venv:wheel": " ".join(libs)}
+
+
+def run_wheel(full: bool = False, share: bool = False) -> int:
+    """Self-test for an installed wheel (no source checkout): run `doctor --probes` and the
+    bundled buggy/fixed example pairs."""
+    from airlean import doctor
+    if full:
+        print("airlean selftest: --full gate cases need the source checkout; running bundled wheel self-test",
+              file=sys.stderr)
+    if doctor.run(with_probes=True) != OK:
+        return TOOL
+    cases = _wheel_cases()
+    if not cases:
+        raise ToolError(f"bundled self-test examples not found under {BUNDLED_EXAMPLES}")
+    result: dict[str, str] = {}
+    for name, prog, expect_bug in cases:
+        outcome, detail = _run_wheel_case(prog, expect_bug)
+        result[name] = outcome
+        print(f"{name}: {outcome}" + (f" ({detail})" if detail else ""), flush=True)
+    if share:
+        try:
+            family = doctor.device()[1] or "not Apple"
+        except RuntimeError:
+            family = "none (no Metal device)"
+        tc = doctor.toolchain()
+        print("\nPaste this into a platform report (no paths or user names):\n")
+        print(share_block(_wheel_manifest(), family, tc.detail if tc.status == doctor.OK else "missing",
+                          result, {"wheel"}))
+    if "could not run" in result.values():
+        return TOOL
+    if "differ" in result.values():
+        return FINDINGS
+    return OK
+
+
 def run(full: bool = False, share: bool = False) -> int:
     if not GATE.exists():
-        raise ToolError(f"selftest needs the source repository (scripts/gpu_gate.py, tests/golden/gpu/ "
-                        f"and its .venv), not found under {REPO}; `airlean doctor --probes` checks an "
-                        f"installed package")
+        return run_wheel(full=full, share=share)
     from airlean import bench, doctor
     cases = [] if full else [c.id for c in bench.registry() if c.venv == DEFAULT_VENV]
     m = bench.manifest()

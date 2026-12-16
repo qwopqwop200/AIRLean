@@ -25,7 +25,17 @@ GPU operations across launches.
 
 ## Install
 
-The [README's quick start](../README.md#quick-start) is the install:
+The [README's quick start](../README.md#quick-start) installs the macOS arm64 wheel (which
+bundles the 12 prebuilt Lean executables, so elan is not needed):
+
+```bash
+uv venv --python 3.12 .venv
+uv pip install --python .venv/bin/python airlean
+.venv/bin/airlean doctor --probes
+.venv/bin/airlean demo
+```
+
+From a source checkout (needs elan):
 
 ```bash
 uv venv --python 3.12 .venv
@@ -52,11 +62,11 @@ drivers: the tests that need one build it (`cd lean && lake build NAME` builds o
 `.github/workflows/release.yml`; about 57 MB) carries the 12 executables prebuilt, with the Lean
 sources they were built from; it needs no elan and runs them only when they match those sources
 (otherwise exit 4). Any other wheel, and the sdist, has no Lean executables: every analysis
-stops with exit 4. An installed wheel runs `check`, `record`, `analyze`, `doctor`, `setup` and
-`rec` on its own and writes to `~/.cache/airlean`. `demo`, `selftest` and
-`python -m airlean.bench` read files of the source repository (`examples/`, `scripts/`,
-`tests/`) and say so when run from a wheel; there `setup --lean` only checks the wheel's
-executables.
+stops with exit 4. An installed wheel runs `check`, `record`, `analyze`, `doctor`, `demo`,
+`selftest`, `setup` and `rec` on its own and writes to `~/.cache/airlean`. `selftest` in a wheel
+runs `doctor --probes` and the bundled buggy/fixed example pairs; the full regression gate
+(`selftest --full` and `python -m airlean.bench`) still reads `scripts/` and `tests/` from a
+source checkout. There `setup --lean` only checks the wheel's executables.
 
 `airlean --version` (and `airlean.__version__`) prints the installed version; every `--report`
 and `--json` file names it too. Give it in issue reports.

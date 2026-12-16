@@ -10,7 +10,7 @@ import sys
 import pytest
 
 from airlean import cli
-from airlean.errors import FINDINGS, OK, TOOL
+from airlean.errors import FINDINGS, OK
 from airlean.paths import REPO
 
 EXAMPLES = REPO / "examples"
@@ -69,8 +69,12 @@ def test_demo_uses_torch_without_mlx(monkeypatch, capfd):
     assert "-- python " not in out
 
 
-def test_demo_needs_mlx_or_torch(monkeypatch, capfd):
+def test_demo_uses_bundled_metal_without_mlx_or_torch(monkeypatch, capfd):
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None if n in ("mlx", "torch") else real(n, *a))
-    assert cli.main(["demo"]) == TOOL
-    assert "pip install mlx==0.32.4" in capfd.readouterr().err
+    ran = []
+    monkeypatch.setattr(cli, "cmd_check", lambda a: ran.append(a.cmd) or FINDINGS)
+    assert cli.main(["demo"]) == FINDINGS
+    assert len(ran) == 1 and ran[0][1].endswith("airlean/examples/metal_oob.py")
+    out = capfd.readouterr().out
+    assert "custom Metal kernel" in out and "metal_oob_fixed.py" in out

@@ -69,9 +69,9 @@ process.
 
 ## Quick start
 
-**Requirements:** Apple Silicon Mac with Xcode, Python 3.11+ from Homebrew, uv, or conda (the
-system `/usr/bin/python3` is SIP-protected and cannot be recorded), and
-[elan](https://github.com/leanprover/elan) (`brew install elan-init`).
+**Requirements:** Apple Silicon Mac with Xcode, and Python 3.11+ from Homebrew, uv, or conda (the
+system `/usr/bin/python3` is SIP-protected and cannot be recorded). The macOS arm64 wheel bundles
+the 12 Lean 4 verdict executables, so **no elan or Lean install is needed**.
 
 1. **Install the Metal toolchain** (Xcode 26+ downloads it separately; skip if
    `xcrun metal --version` already works):
@@ -80,24 +80,26 @@ system `/usr/bin/python3` is SIP-protected and cannot be recorded), and
    xcodebuild -downloadComponent MetalToolchain
    ```
 
-2. **Install AIRLean** (`mlx` is optional, needed only for the demo and MLX programs):
+2. **Install AIRLean** (add `mlx` or `torch` if you want to check MLX/PyTorch programs):
+
+   ```bash
+   uv venv --python 3.12 .venv && source .venv/bin/activate
+   uv pip install airlean
+   ```
+
+   Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install airlean`.
+
+   To install from a source checkout instead (needs [elan](https://github.com/leanprover/elan),
+   `brew install elan-init`):
 
    ```bash
    git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
    uv venv --python 3.12 .venv && source .venv/bin/activate
    uv pip install -e . mlx
-   ```
-
-   Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install -e . mlx`.
-
-3. **Build the 12 Lean 4 verdict executables** (takes a few minutes once; re-run after editing
-   `lean/`):
-
-   ```bash
    airlean setup --lean
    ```
 
-4. **Check your environment:**
+3. **Check your environment:**
 
    ```bash
    airlean doctor --probes
@@ -106,8 +108,8 @@ system `/usr/bin/python3` is SIP-protected and cannot be recorded), and
    Every check prints `ok` and ends with `all checks passed`
    ([troubleshooting](docs/usage.md#troubleshooting)).
 
-5. **Run the demo** ([examples/mlx_oob.py](examples/mlx_oob.py), a custom MLX kernel that reads
-   one element past `inp`):
+4. **Run the demo** (runs [examples/mlx_oob.py](examples/mlx_oob.py) if MLX is installed, else
+   PyTorch or the bundled Metal kernel, whose last thread reads one element past `inp`):
 
    ```bash
    airlean demo
