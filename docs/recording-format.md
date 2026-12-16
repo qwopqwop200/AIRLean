@@ -6,7 +6,8 @@ the recorder (`airlean/record/interpose.m`); the reader is `airlean/recording.py
 ordering trace is parsed by `airlean/hazard/` through the same line reader). A second reader in
 Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
 against the Python one, not proved equal to it. This page is the specification of format 2.5;
-older versions are in [Versions](#versions).
+older versions are in [Versions](#versions). The machine-readable JSON Schema for format 2.x
+lines is [schema/recording-v2.json](schema/recording-v2.json).
 
 - [Files](#files) and [Process images](#process-images)
 - Line types: [Dispatch lines](#dispatch-lines), [Meta lines](#meta-lines), [Events lines](#events-lines), [GPU lines](#gpu-lines), [Blob store](#blob-store), [After lines](#after-lines)
