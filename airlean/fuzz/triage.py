@@ -502,6 +502,7 @@ def _halve_row(case: Case):
 
 
 def shrink_candidates(spec: OpSpec, case: Case, m: Mismatch):
+    from .minimise import dd_param_candidates, dd_shape_candidates
     out = []
     if any(case.views.values()):
         out.append(_contig(case))
@@ -515,20 +516,25 @@ def shrink_candidates(spec: OpSpec, case: Case, m: Mismatch):
         if c is not None:
             out.append(c)
             out += _halve_row(c) or []
+    out += dd_shape_candidates(case, m)
+    out += dd_param_candidates(case)
     return out
 
 
-def minimise(spec: OpSpec, case: Case, m0: Mismatch, max_evals=24, log=None):
+def minimise(spec: OpSpec, case: Case, m0: Mismatch, max_evals=36, log=None):
+    from .leanfuzz import MAX_VALUES
+    from .minimise import case_complexity
     cur, cur_m = case, m0
     evals = 0
     progress = True
-    while progress and evals < max_evals:
+    while progress and (evals < max_evals or (cur.nelem() > MAX_VALUES and evals < max_evals + 16)):
         progress = False
-        cands = sorted(shrink_candidates(spec, cur, cur_m), key=lambda c: c.nelem())
+        cur_score = case_complexity(cur)
+        cands = sorted(shrink_candidates(spec, cur, cur_m), key=case_complexity)
         for c in cands:
-            if evals >= max_evals:
+            if evals >= max_evals and not (cur.nelem() > MAX_VALUES and evals < max_evals + 16):
                 break
-            if c.nelem() > cur.nelem() or (c.nelem() == cur.nelem() and not any(cur.views.values())):
+            if case_complexity(c) >= cur_score:
                 continue
             evals += 1
             try:

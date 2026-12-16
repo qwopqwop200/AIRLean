@@ -1300,17 +1300,21 @@ class MetaTriage:
             tier = DP.CONFIRMED
             reason.append(f"relation violated 3/3 on the GPU; CPU backend {'satisfies it' if cpu_status == 'holds' else 'cannot run it; reference judges variant(s) ' + str(wrong) + ' wrong'}")
         fid = self._fid(mc, m0)
-        msg = (f"{spec.lib}.{spec.name} ({mc.variants[0].case.dtype}): {mc.relation} relation violated "
-               f"[{mc.kind}]: {m0.n_bad}/{m0.n_total} elements differ; {m0.note}; e.g. at {m0.where}: "
-               f"{_jsonable(m0.got)!r} vs {_jsonable(m0.exp)!r}")
+        mmc, mm, mevals = mc, m0, 0
+        if tier == DP.CONFIRMED:
+            from .minimise import minimise_meta
+            mmc, mm, mevals = minimise_meta(mc, m0, require_cpu_holds=(cpu_status == "holds"))
+        msg = (f"{spec.lib}.{spec.name} ({mmc.variants[0].case.dtype}): {mmc.relation} relation violated "
+               f"[{mmc.kind}]: {mm.n_bad}/{mm.n_total} elements differ; {mm.note}; e.g. at {mm.where}: "
+               f"{_jsonable(mm.got)!r} vs {_jsonable(mm.exp)!r}")
         f = DP.Finding(kind="numeric", tier=tier, kernel=f"{spec.lib}.{spec.name}", message=msg,
-                       dispatch_origin=mc.variants[-1].case.describe(), details={})
+                       dispatch_origin=mmc.variants[-1].case.describe(), details={})
         rec = f.to_dict()
         rec.update({
             "id": fid, "lib": spec.lib, "op": spec.name, "dtype": mc.variants[0].case.dtype,
             "category": "incorrect algorithm", "versions": versions(spec.lib), "reason": "; ".join(reason),
-            "reproductions": f"{reps}/3", "mismatch": m0.to_dict(), "original_case": mc.describe()[:1500],
-            "original_seed": mc.variants[0].case.seed, "minimised_case": mc.describe()[:1500], "minimise_evals": 0,
+            "reproductions": f"{reps}/3", "mismatch": mm.to_dict(), "original_case": mc.describe()[:1500],
+            "original_seed": mc.variants[0].case.seed, "minimised_case": mmc.describe()[:1500], "minimise_evals": mevals,
             "cpu": cpu_status, "kind_detail": "metamorphic", "hits": 1, "samples": [],
             "oracle": "metamorphic", "relation": mc.relation, "relation_kind": mc.kind, "relation_class": mc.cls,
             "relation_why": mc.rel.why, "reference": verd, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
@@ -1320,7 +1324,7 @@ class MetaTriage:
         if tier == DP.CONFIRMED or rec.get("known"):
             try:
                 from .repro import write_meta_repro
-                rec["repro"] = write_meta_repro(os.path.join(self.outdir, "repros", fid + ".py"), mc, rec)
+                rec["repro"] = write_meta_repro(os.path.join(self.outdir, "repros", fid + ".py"), mmc, rec)
             except Exception as e:  # noqa: BLE001
                 rec["repro"] = f"repro writer failed: {e}"
         if rec["tier"] == DP.CONFIRMED:
