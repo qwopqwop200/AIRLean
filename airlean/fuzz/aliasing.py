@@ -441,15 +441,14 @@ def alias_specs(lib: str) -> list[OpSpec]:
 
 def build_alias(spec: OpSpec, case: Case, rel, rng) -> Optional[object]:
     """Build a `MetaCase` for an aliasing / donated-buffer spec, resolving exact vs round class."""
-    from .metamorphic import Compare, MetaCase, Variant, _is_float, _logical, _with_inputs
+    from .metamorphic import Compare, MetaCase, Variant, _is_float, _with_inputs
 
     op_name = case.params.get("op", "copy")
     cls = alias_cls(op_name, case.dtype)
-    lg = _logical(case)
     ins = {}
-    for n, a in lg.items():
+    for n, raw in case.inputs.items():
         d = case.dt(n)
-        a = np.array(a, copy=True)
+        a = np.array(raw, copy=True)
         if _is_float(d):
             a64 = a.astype(np.float64)
             if d in ("float32", "bfloat16"):
@@ -458,7 +457,7 @@ def build_alias(spec: OpSpec, case: Case, rel, rng) -> Optional[object]:
             a64[bad] = 1.0
             a = D.round_to(a64, d)
         ins[n] = _store(a, d)
-    c = _with_inputs(case, ins, views={}, tag="+alias")
+    c = _with_inputs(case, ins, views=case.views, tag="+alias")
     kind = f"{spec.name}:{op_name}:{case.params.get('mode', 'default')}"
     mc = MetaCase("alias", kind, spec, cls, rel, [Variant("program", spec, c)])
     mc.compares = [Compare((0, 0, []), (0, 1, []))]

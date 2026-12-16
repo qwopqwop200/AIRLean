@@ -169,7 +169,10 @@ def test_beyond_sentinel_and_cases_for_lead():
     min_lead = sentinel_leads(_BUGGY_MIN_SELECT_IR)["min_reduce_f32"][0]
     mcases = cases_for_lead(min_lead, lib="torch")
     assert len(mcases) == 1
-    assert mcases[0].op == "amin"
+    assert mcases[0].op == "min"
+    from airlean.fuzz import ops
+    assert ops.get("torch", mcases[0].op) is not None
+    assert ops.get("mlx", mcases[0].op) is not None
     assert float(np.min(mcases[0].inputs["x"])) > 1e9
 
     # Non-sentinel lead yields no variant cases.
