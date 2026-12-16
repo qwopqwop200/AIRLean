@@ -61,7 +61,7 @@ TEST_FILES = ("tests/test_sem_kernels.py", "tests/test_sem_control.py", "tests/t
               "tests/test_sem_simd_extra.py", "tests/test_sem_sync.py", "tests/test_sem_extent.py",
               "tests/test_sem_ir.py", "tests/test_sem_tiers.py", "tests/test_taint_memory.py",
               "tests/test_overflow.py", "tests/test_golden.py", "tests/test_regression_known.py",
-              "tests/test_regression_fp.py")
+              "tests/test_regression_fp.py", "tests/test_texture_race_simd_barrier.py")
 
 # counts Machine runs, which the export adds to
 GC_TEST = "tests/test_sem_ir.py::test_gc_gen0_threshold_raised_only_while_running"
@@ -348,14 +348,36 @@ def capturing(run_dispatch):
     return run
 
 
+def capturing_leanstageb(run_dispatch):
+    """leanstageb.run_dispatch that also exports each call as a case into $AIRLEAN_LEANDIFF."""
+    def run(ll, d, *, tg_sample="auto", max_steps_per_thread=2_000_000, seed=0, options=None):
+        res = run_dispatch(ll, d, tg_sample=tg_sample, max_steps_per_thread=max_steps_per_thread,
+                           seed=seed, options=options)
+        from air_ref.parse import load_kernel
+        from airlean.runopts import SemOptions
+        try:
+            mod = load_kernel(str(ll), d.kernel)
+        except Exception as e:  # noqa: BLE001
+            _log(os.environ[ENV], {"kernel": d.kernel, "skipped": f"load_kernel: {e}"})
+            return res
+        capture(os.environ[ENV], mod, d, tg_sample, max_steps_per_thread, seed,
+                options or SemOptions())
+        return res
+    run.capturing = True
+    return run
+
+
 def capture_all() -> None:
-    """Make the interpreter's run_dispatch (`sem_ref`'s and `machine`'s) export every call
+    """Make both sem_ref.run_dispatch and airlean.leanstageb.run_dispatch export every call
     into $AIRLEAN_LEANDIFF (tests/conftest.py does this when the variable is set, before the test
     modules import run_dispatch)."""
     import sem_ref
+    from airlean import leanstageb
     from sem_ref import machine
     if not getattr(machine.run_dispatch, "capturing", False):
         sem_ref.run_dispatch = machine.run_dispatch = capturing(machine.run_dispatch)
+    if not getattr(leanstageb.run_dispatch, "capturing", False):
+        leanstageb.run_dispatch = capturing_leanstageb(leanstageb.run_dispatch)
 
 
 def capture(out_dir, module, d, tg_sample, max_steps, seed, opt) -> None:
@@ -409,8 +431,6 @@ def export(out_dir: Path, module, d, tg_sample, max_steps, seed, opt, *,
     untargeted = len(d.pointer_targets()) < len(d.resources) if aliasing else bool(d.resources)
     if (not aliasing and d.pointer_fixups) or (untargeted and _forms_pointers(air_file(module), d.kernel)):
         raise Skip("stored pointers (resources, pointer fixups)")
-    if not aliasing and any(ka.kind == "texture" for ka in module.kernels[d.kernel].args):
-        raise Skip("textures")
     if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
         raise Skip("no threads")
     inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(b.data or b"")) for b in d.buffers)
@@ -542,7 +562,7 @@ def _case(module, d, obs, res, seed, max_steps, stored=False, aliasing=False, un
         extra = {}
     if aliasing and d.pointer_fixups:
         extra.update(slots=_slots(M, d, obs.allocs), pointer_fixups=_jsonable(d.pointer_fixups))
-    if aliasing and (d.extra or {}).get("textures"):
+    if (d.extra or {}).get("textures"):
         extra["textures"] = _jsonable(d.extra["textures"])
     return {**extra, "format": FORMAT, "source": _source(), "air": "kernel.ll", "kernel": d.kernel,
             "dispatch": d.dispatch_kind, "grid": list(d.grid),
@@ -555,9 +575,8 @@ def _case(module, d, obs, res, seed, max_steps, stored=False, aliasing=False, un
                                              (d.function_constants or {}).items()}),
             "threadgroup_memory": {str(k): v for k, v in (d.threadgroup_memory or {}).items()},
             "allocs": allocs, "bindings": sorted(binds, key=lambda b: b["index"]),
-            # the finder's textures as the setup made them (`LeanEval.setupTextures`); an
-            # export's are the recorded entries (`aliasing`), which monitorcheck reads
-            **({"texture_args": _textures(M, obs)} if stored and M.textures else {})}
+            # the finder's textures as the setup made them (`LeanEval.setupTextures`)
+            **({"texture_args": _textures(M, obs)} if M.textures else {})}
 
 
 def setup_facts(M, obs, made=True) -> dict:
