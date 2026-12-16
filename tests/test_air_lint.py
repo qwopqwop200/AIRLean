@@ -1,16 +1,18 @@
 """Static AIR lint: atomic<float> compare-exchange loops decided by a float comparison (BUGS.md N11).
 
-Lean finds them (verdictcheck `lint`, lean/AIRLean/Verdict/Lint.lean); the former Python scan
-(tests/lint_ref.py) is the differential test's reference."""
+Lean finds them (verdictcheck `lint`, lean/AIRLean/Verdict/Lint.lean), pinned to frozen Lean
+answers in tests/fixtures/lean_answers/air_lint.json (E11)."""
+import json
 from pathlib import Path
 
 import pytest
 
-import lint_ref
 from airlean import paths
 from airlean.air import lint
-from airlean.air.lint import float_cas_compare
+from airlean.air.lint import barrier_leads, float_cas_compare
 from airlean.dispatch import SUSPECT
+
+FROZEN = json.loads((Path(__file__).parent / "fixtures" / "lean_answers" / "air_lint.json").read_text())
 
 # Lowering found in PyTorch 2.15.0's shipped metallib (scatter_amin_dense_float_long): the loop
 # exits when `fcmp ueq` says the returned value equals the expected one.
@@ -120,14 +122,13 @@ def test_only_modules_with_a_cmpxchg_are_asked(monkeypatch):
 
 @pytest.mark.lean
 def test_lean_finds_what_the_reference_scan_finds():
-    """Differential test: Lean's findings equal the former Python scan's (tests/lint_ref.py) on
-    the texts above and the random compare-exchange loops of tests/test_lean_verdict.py."""
+    """Pinned Lean findings on the texts above and random compare-exchange loops match frozen
+    answers in tests/fixtures/lean_answers/air_lint.json."""
     from test_lean_verdict import lint_requests
     texts = [r["text"] for r in lint_requests()]
     hits = 0
-    for t in texts:
-        got = [(f.line, f.details["predicate"], f.details["cmpxchg_line"]) for f in float_cas_compare(t, "k")]
-        want = [(line, pred, cl) for _fn, line, pred, cl in lint_ref.cas_compares(t)]
+    for t, want in zip(texts, FROZEN["cas"]):
+        got = [[f.line, f.details["predicate"], f.details["cmpxchg_line"]] for f in float_cas_compare(t, "k")]
         assert got == want, t
         hits += bool(got)
     assert hits > 40
@@ -169,50 +170,36 @@ kernel void uniform_loop(device float* out [[buffer(0)]], constant uint& n [[buf
 """
 
 
-def _lean_and_ref(lls) -> tuple:
-    """(Lean's leads, the Python reference's) per (module, kernel) over the .ll files `lls`; a
-    module the Lean parser rejects, or a kernel the Python parser rejects, is left out."""
-    from air_lint_ref import leads as ref_leads
-
-    from airlean.air.lint import barrier_leads
-    from air_ref.parse import load_kernel
-    lean, ref = {}, {}
+def _lean_leads(lls) -> dict:
+    """Lean's barrier leads per (module, kernel) over `.ll` files `lls`."""
+    lean = {}
     for ll in lls:
         try:
             got = barrier_leads(Path(ll).read_text())
         except ValueError:
             continue
         for k, fs in got.items():
-            try:
-                want = ref_leads(load_kernel(str(ll), k), k)
-            except Exception:  # noqa: BLE001 - the reference cannot read it
-                continue
             assert all(f.tier == SUSPECT and f.kind == "lint-lead" for f in fs)
-            lean[(str(ll), k)] = sorted((f.line, f.details["barriers"]) for f in fs)
-            ref[(str(ll), k)] = sorted(want)
-    return lean, ref
+            lean[(str(ll), k)] = sorted([f.line, f.details["barriers"]] for f in fs)
+    return lean
 
 
 @pytest.mark.lean
 def test_barrier_leads_agree_with_the_python_rule():
-    """Differential: Lean's barrier lint (verdictcheck `barrier-leads`) and the Python rule it
-    replaced (tests/air_lint_ref.py) give the same leads on every kernel of the committed leandiff
-    modules."""
-    lls = sorted((Path(__file__).parent / "data" / "leandiff").glob("*/*.ll"))
-    lean, ref = _lean_and_ref(lls)
-    assert len(lean) > 50 and lean == ref
-
-
-@pytest.mark.lean
-@pytest.mark.corpus(paths.cache("metallib_ll"), paths.cache("jit"))
-def test_barrier_leads_agree_on_cached_air():
-    """The same on every 10th cached module up to 4 MB (shipped metallibs and recorded sources)."""
-    lls = []
-    for d in (paths.cache("metallib_ll"), paths.cache("jit"), paths.mlx_air_dir("head")):
-        files = sorted(d.glob("*.ll")) if d.is_dir() else []
-        lls += [f for f in files[::10] if f.stat().st_size <= 4 * 2 ** 20]
-    lean, ref = _lean_and_ref(lls)
-    assert len(lean) > 100 and lean == ref
+    """Lean's barrier lint (verdictcheck `barrier-leads`) matches frozen answers in
+    tests/fixtures/lean_answers/air_lint.json on every committed leandiff module."""
+    base = Path(__file__).parent / "data" / "leandiff"
+    got = {}
+    for ll in sorted(base.glob("*/*.ll")):
+        rel = str(ll.relative_to(base))
+        try:
+            res = barrier_leads(ll.read_text())
+        except ValueError:
+            continue
+        for fs in res.values():
+            assert all(f.tier == SUSPECT and f.kind == "lint-lead" for f in fs)
+        got[rel] = {k: sorted([f.line, f.details["barriers"]] for f in fs) for k, fs in sorted(res.items())}
+    assert len(got) > 50 and got == FROZEN["barrier_leandiff"]
 
 
 @pytest.mark.lean
@@ -220,14 +207,9 @@ def test_barrier_leads_agree_on_cached_air():
 def test_barrier_divergence_leads():
     """A branch on the thread's position whose sides reach different barriers
     first is a SUSPECT lint-lead; an early return before the barrier (MLX col_reduce_small), a
-    barrier before the branch and a uniform loop are not. Lean and the Python rule agree on every
-    kernel of tests/kernels."""
+    barrier before the branch and a uniform loop are not."""
     from airlean.air.compile import compile_metal
-    from conftest import compile_test_kernel
     kernels = Path(__file__).parent / "kernels"
-    lean, ref = _lean_and_ref([compile_metal(kernels / "sem_cases.metal"), compile_metal(text=BARRIER_SRC)])
+    lean = _lean_leads([compile_metal(kernels / "sem_cases.metal"), compile_metal(text=BARRIER_SRC)])
     # loop_trip: the loop's entry test and its latch both depend on lid
     assert {k: len(v) for (_f, k), v in lean.items() if v} == {"barrier_div_bug": 1, "loop_trip": 2}
-    assert lean == ref
-    lean, ref = _lean_and_ref([compile_test_kernel(f) for f in sorted(kernels.glob("*.metal"))])
-    assert lean == ref

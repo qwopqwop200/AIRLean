@@ -1,0 +1,1895 @@
+{
+ "mlx4430_strided_scan.buggy_ll": {
+  "facts": {
+   "strided_scan_inclusive_sum_float32_float32": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "in",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "out",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "axis_size",
+      "type_name": "ulong",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "stride",
+      "type_name": "ulong",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "stride_blocks",
+      "type_name": "ulong",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 5,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "gid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "gsize",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lane_id",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 9,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_group_id",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "strided_scan_inclusive_sum_float32_float32"
+  ]
+ },
+ "mlx4653_conv2d_out_channels.buggy_ll": {
+  "facts": {
+   "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "A",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "B",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "C",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "params",
+      "type_name": "MLXConvParams",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "gemm_params",
+      "type_name": "mlx::steel::ImplicitGemmConv2DParams",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 5,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": true
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_gid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lid",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s"
+  ]
+ },
+ "mlx4653_conv2d_out_channels.fixed_ll": {
+  "facts": {
+   "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "A",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "B",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "C",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "params",
+      "type_name": "MLXConvParams",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "gemm_params",
+      "type_name": "mlx::steel::ImplicitGemmConv2DParams",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 5,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": true
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_gid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lid",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s"
+  ]
+ },
+ "mlx4740_fft.buggy_ll": {
+  "facts": {
+   "rader_fft_mem_256_float2_float2": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "in",
+      "type_name": "float2",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "out",
+      "type_name": "float2",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "raders_b_q",
+      "type_name": "float2",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "int",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "raders_g_q",
+      "type_name": "short",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "raders_g_minus_q",
+      "type_name": "short",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 5,
+      "kind": "buffer",
+      "location_index": 5,
+      "name": "n",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 6,
+      "kind": "buffer",
+      "location_index": 6,
+      "name": "batch_size",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 7,
+      "kind": "buffer",
+      "location_index": 7,
+      "name": "rader_n",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "elem",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 9,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "grid",
+      "type_name": "uint3",
+      "unused": false
+     }
+    ],
+    "ext_globals": [
+     "_Z14is_power_of_2_.MTL_FC_INIT_1_b",
+     "_Z14rader_2_steps_.MTL_FC_INIT_21_i",
+     "_Z14rader_3_steps_.MTL_FC_INIT_20_i",
+     "_Z14rader_4_steps_.MTL_FC_INIT_19_i",
+     "_Z14rader_5_steps_.MTL_FC_INIT_18_i",
+     "_Z14rader_6_steps_.MTL_FC_INIT_17_i",
+     "_Z14rader_7_steps_.MTL_FC_INIT_16_i",
+     "_Z14rader_8_steps_.MTL_FC_INIT_15_i",
+     "_Z14radix_2_steps_.MTL_FC_INIT_12_i",
+     "_Z14radix_3_steps_.MTL_FC_INIT_11_i",
+     "_Z14radix_4_steps_.MTL_FC_INIT_10_i",
+     "_Z14radix_5_steps_.MTL_FC_INIT_9_i",
+     "_Z14radix_6_steps_.MTL_FC_INIT_8_i",
+     "_Z14radix_7_steps_.MTL_FC_INIT_7_i",
+     "_Z14radix_8_steps_.MTL_FC_INIT_6_i",
+     "_Z15rader_11_steps_.MTL_FC_INIT_14_i",
+     "_Z15rader_13_steps_.MTL_FC_INIT_13_i",
+     "_Z15radix_11_steps_.MTL_FC_INIT_5_i",
+     "_Z15radix_13_steps_.MTL_FC_INIT_4_i",
+     "_Z17elems_per_thread_.MTL_FC_INIT_2_i",
+     "_Z4inv_.MTL_FC_INIT_0_b",
+     "_Z8rader_m_.MTL_FC_INIT_3_i"
+    ],
+    "function_constants": [
+     {
+      "global": "_Z4inv_.MTL_FC_INIT_0_b",
+      "index": 0,
+      "name": "inv_",
+      "type": "bool"
+     },
+     {
+      "global": "_Z14is_power_of_2_.MTL_FC_INIT_1_b",
+      "index": 1,
+      "name": "is_power_of_2_",
+      "type": "bool"
+     },
+     {
+      "global": "_Z17elems_per_thread_.MTL_FC_INIT_2_i",
+      "index": 2,
+      "name": "elems_per_thread_",
+      "type": "int"
+     },
+     {
+      "global": "_Z8rader_m_.MTL_FC_INIT_3_i",
+      "index": 3,
+      "name": "rader_m_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15radix_13_steps_.MTL_FC_INIT_4_i",
+      "index": 4,
+      "name": "radix_13_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15radix_11_steps_.MTL_FC_INIT_5_i",
+      "index": 5,
+      "name": "radix_11_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_8_steps_.MTL_FC_INIT_6_i",
+      "index": 6,
+      "name": "radix_8_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_7_steps_.MTL_FC_INIT_7_i",
+      "index": 7,
+      "name": "radix_7_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_6_steps_.MTL_FC_INIT_8_i",
+      "index": 8,
+      "name": "radix_6_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_5_steps_.MTL_FC_INIT_9_i",
+      "index": 9,
+      "name": "radix_5_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_4_steps_.MTL_FC_INIT_10_i",
+      "index": 10,
+      "name": "radix_4_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_3_steps_.MTL_FC_INIT_11_i",
+      "index": 11,
+      "name": "radix_3_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_2_steps_.MTL_FC_INIT_12_i",
+      "index": 12,
+      "name": "radix_2_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15rader_13_steps_.MTL_FC_INIT_13_i",
+      "index": 13,
+      "name": "rader_13_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15rader_11_steps_.MTL_FC_INIT_14_i",
+      "index": 14,
+      "name": "rader_11_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_8_steps_.MTL_FC_INIT_15_i",
+      "index": 15,
+      "name": "rader_8_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_7_steps_.MTL_FC_INIT_16_i",
+      "index": 16,
+      "name": "rader_7_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_6_steps_.MTL_FC_INIT_17_i",
+      "index": 17,
+      "name": "rader_6_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_5_steps_.MTL_FC_INIT_18_i",
+      "index": 18,
+      "name": "rader_5_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_4_steps_.MTL_FC_INIT_19_i",
+      "index": 19,
+      "name": "rader_4_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_3_steps_.MTL_FC_INIT_20_i",
+      "index": 20,
+      "name": "rader_3_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_2_steps_.MTL_FC_INIT_21_i",
+      "index": 21,
+      "name": "rader_2_steps_",
+      "type": "int"
+     }
+    ],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "rader_fft_mem_256_float2_float2"
+  ]
+ },
+ "mlx4740_fft.fixed_ll": {
+  "facts": {
+   "rader_fft_mem_256_float2_float2": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "in",
+      "type_name": "float2",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "out",
+      "type_name": "float2",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "raders_b_q",
+      "type_name": "float2",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "int",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "raders_g_q",
+      "type_name": "short",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "raders_g_minus_q",
+      "type_name": "short",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 5,
+      "kind": "buffer",
+      "location_index": 5,
+      "name": "n",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 6,
+      "kind": "buffer",
+      "location_index": 6,
+      "name": "batch_size",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 7,
+      "kind": "buffer",
+      "location_index": 7,
+      "name": "rader_n",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "elem",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 9,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "grid",
+      "type_name": "uint3",
+      "unused": false
+     }
+    ],
+    "ext_globals": [
+     "_Z14is_power_of_2_.MTL_FC_INIT_1_b",
+     "_Z14rader_2_steps_.MTL_FC_INIT_21_i",
+     "_Z14rader_3_steps_.MTL_FC_INIT_20_i",
+     "_Z14rader_4_steps_.MTL_FC_INIT_19_i",
+     "_Z14rader_5_steps_.MTL_FC_INIT_18_i",
+     "_Z14rader_6_steps_.MTL_FC_INIT_17_i",
+     "_Z14rader_7_steps_.MTL_FC_INIT_16_i",
+     "_Z14rader_8_steps_.MTL_FC_INIT_15_i",
+     "_Z14radix_2_steps_.MTL_FC_INIT_12_i",
+     "_Z14radix_3_steps_.MTL_FC_INIT_11_i",
+     "_Z14radix_4_steps_.MTL_FC_INIT_10_i",
+     "_Z14radix_5_steps_.MTL_FC_INIT_9_i",
+     "_Z14radix_6_steps_.MTL_FC_INIT_8_i",
+     "_Z14radix_7_steps_.MTL_FC_INIT_7_i",
+     "_Z14radix_8_steps_.MTL_FC_INIT_6_i",
+     "_Z15rader_11_steps_.MTL_FC_INIT_14_i",
+     "_Z15rader_13_steps_.MTL_FC_INIT_13_i",
+     "_Z15radix_11_steps_.MTL_FC_INIT_5_i",
+     "_Z15radix_13_steps_.MTL_FC_INIT_4_i",
+     "_Z17elems_per_thread_.MTL_FC_INIT_2_i",
+     "_Z4inv_.MTL_FC_INIT_0_b",
+     "_Z8rader_m_.MTL_FC_INIT_3_i"
+    ],
+    "function_constants": [
+     {
+      "global": "_Z4inv_.MTL_FC_INIT_0_b",
+      "index": 0,
+      "name": "inv_",
+      "type": "bool"
+     },
+     {
+      "global": "_Z14is_power_of_2_.MTL_FC_INIT_1_b",
+      "index": 1,
+      "name": "is_power_of_2_",
+      "type": "bool"
+     },
+     {
+      "global": "_Z17elems_per_thread_.MTL_FC_INIT_2_i",
+      "index": 2,
+      "name": "elems_per_thread_",
+      "type": "int"
+     },
+     {
+      "global": "_Z8rader_m_.MTL_FC_INIT_3_i",
+      "index": 3,
+      "name": "rader_m_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15radix_13_steps_.MTL_FC_INIT_4_i",
+      "index": 4,
+      "name": "radix_13_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15radix_11_steps_.MTL_FC_INIT_5_i",
+      "index": 5,
+      "name": "radix_11_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_8_steps_.MTL_FC_INIT_6_i",
+      "index": 6,
+      "name": "radix_8_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_7_steps_.MTL_FC_INIT_7_i",
+      "index": 7,
+      "name": "radix_7_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_6_steps_.MTL_FC_INIT_8_i",
+      "index": 8,
+      "name": "radix_6_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_5_steps_.MTL_FC_INIT_9_i",
+      "index": 9,
+      "name": "radix_5_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_4_steps_.MTL_FC_INIT_10_i",
+      "index": 10,
+      "name": "radix_4_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_3_steps_.MTL_FC_INIT_11_i",
+      "index": 11,
+      "name": "radix_3_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14radix_2_steps_.MTL_FC_INIT_12_i",
+      "index": 12,
+      "name": "radix_2_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15rader_13_steps_.MTL_FC_INIT_13_i",
+      "index": 13,
+      "name": "rader_13_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z15rader_11_steps_.MTL_FC_INIT_14_i",
+      "index": 14,
+      "name": "rader_11_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_8_steps_.MTL_FC_INIT_15_i",
+      "index": 15,
+      "name": "rader_8_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_7_steps_.MTL_FC_INIT_16_i",
+      "index": 16,
+      "name": "rader_7_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_6_steps_.MTL_FC_INIT_17_i",
+      "index": 17,
+      "name": "rader_6_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_5_steps_.MTL_FC_INIT_18_i",
+      "index": 18,
+      "name": "rader_5_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_4_steps_.MTL_FC_INIT_19_i",
+      "index": 19,
+      "name": "rader_4_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_3_steps_.MTL_FC_INIT_20_i",
+      "index": 20,
+      "name": "rader_3_steps_",
+      "type": "int"
+     },
+     {
+      "global": "_Z14rader_2_steps_.MTL_FC_INIT_21_i",
+      "index": 21,
+      "name": "rader_2_steps_",
+      "type": "int"
+     }
+    ],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "rader_fft_mem_256_float2_float2"
+  ]
+ },
+ "mlx4750_conv1d_flip.buggy_ll": {
+  "facts": {
+   "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "A",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "B",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "C",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "params",
+      "type_name": "MLXConvParams",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "gemm_params",
+      "type_name": "mlx::steel::ImplicitGemmConv2DParams",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 5,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": true
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_gid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lid",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l"
+  ]
+ },
+ "mlx4750_conv1d_flip.fixed_ll": {
+  "facts": {
+   "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "A",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "B",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "C",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "params",
+      "type_name": "MLXConvParams",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": null,
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "gemm_params",
+      "type_name": "mlx::steel::ImplicitGemmConv2DParams",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 5,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": true
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_gid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lid",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_l"
+  ]
+ },
+ "mlx4772_layer_norm.buggy_ll": {
+  "facts": {
+   "layer_normfloat16": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "half",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "x",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "half",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "w",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "half",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "b",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "half",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "out",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "float",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "eps",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 5,
+      "kind": "buffer",
+      "location_index": 5,
+      "name": "axis_size",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 6,
+      "kind": "buffer",
+      "location_index": 6,
+      "name": "w_stride",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 7,
+      "kind": "buffer",
+      "location_index": 7,
+      "name": "b_stride",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "gid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 9,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 10,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lane_id",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 11,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_group_id",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "half"
+   }
+  },
+  "kernels": [
+   "layer_normfloat16"
+  ]
+ },
+ "mlx4772_layer_norm.fixed_ll": {
+  "facts": {
+   "layer_normfloat16": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "half",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "x",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "half",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "w",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "half",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "b",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "half",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "out",
+      "type_name": "half",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "float",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "eps",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 5,
+      "kind": "buffer",
+      "location_index": 5,
+      "name": "axis_size",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 6,
+      "kind": "buffer",
+      "location_index": 6,
+      "name": "w_stride",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 7,
+      "kind": "buffer",
+      "location_index": 7,
+      "name": "b_stride",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "gid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 9,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 10,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_lane_id",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 11,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "simd_group_id",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "half"
+   }
+  },
+  "kernels": [
+   "layer_normfloat16"
+  ]
+ },
+ "mlx4807_sort_partition.buggy_ll": {
+  "facts": {
+   "partition_mbsort_float32_uint32_bn512_tn4": {
+    "args": [
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "int",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "block_partitions",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "dev_vals",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "int",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "dev_idxs",
+      "type_name": "uint",
+      "unused": true
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "size_sorted_axis",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "merge_tiles",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 5,
+      "kind": "buffer",
+      "location_index": 5,
+      "name": "n_blocks",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tgp_dims",
+      "type_name": "uint3",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": null
+   }
+  },
+  "kernels": [
+   "partition_mbsort_float32_uint32_bn512_tn4"
+  ]
+ },
+ "mlx4807_sort_partition.fixed_ll": {
+  "facts": {
+   "partition_mbsort_float32_uint32_bn512_tn4": {
+    "args": [
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "int",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "block_partitions",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "float",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "dev_vals",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 1,
+      "elem": "int",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "dev_idxs",
+      "type_name": "uint",
+      "unused": true
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "size_sorted_axis",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "merge_tiles",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 5,
+      "kind": "buffer",
+      "location_index": 5,
+      "name": "n_blocks",
+      "type_name": "int",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "lid",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tgp_dims",
+      "type_name": "uint3",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": null
+   }
+  },
+  "kernels": [
+   "partition_mbsort_float32_uint32_bn512_tn4"
+  ]
+ },
+ "torch207900_int8pack_race.buggy_ll": {
+  "facts": {
+   "large_m_int8pack_mm_float": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "A",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "B",
+      "type_name": "char",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "scalesAndZeros",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "outputData",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "sizes",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 3,
+      "elem": "int",
+      "index": 5,
+      "kind": "threadgroup",
+      "location_index": 0,
+      "name": "shared_memory",
+      "type_name": "char",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tgpig",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tiitg",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "sgitg",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "large_m_int8pack_mm_float"
+  ]
+ },
+ "torch207900_int8pack_race.fixed_ll": {
+  "facts": {
+   "large_m_int8pack_mm_float": {
+    "args": [
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "float",
+      "index": 0,
+      "kind": "buffer",
+      "location_index": 0,
+      "name": "A",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 1,
+      "kind": "buffer",
+      "location_index": 1,
+      "name": "B",
+      "type_name": "char",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "float",
+      "index": 2,
+      "kind": "buffer",
+      "location_index": 2,
+      "name": "scalesAndZeros",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 1,
+      "elem": "float",
+      "index": 3,
+      "kind": "buffer",
+      "location_index": 3,
+      "name": "outputData",
+      "type_name": "float",
+      "unused": false
+     },
+     {
+      "access": "read",
+      "address_space": 2,
+      "elem": "int",
+      "index": 4,
+      "kind": "buffer",
+      "location_index": 4,
+      "name": "sizes",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": "read_write",
+      "address_space": 3,
+      "elem": "int",
+      "index": 5,
+      "kind": "threadgroup",
+      "location_index": 0,
+      "name": "shared_memory",
+      "type_name": "char",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 6,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tgpig",
+      "type_name": "uint3",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 7,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "tiitg",
+      "type_name": "uint",
+      "unused": false
+     },
+     {
+      "access": null,
+      "address_space": null,
+      "elem": "int",
+      "index": 8,
+      "kind": "builtin",
+      "location_index": null,
+      "name": "sgitg",
+      "type_name": "uint",
+      "unused": false
+     }
+    ],
+    "ext_globals": [],
+    "function_constants": [],
+    "parsed": true,
+    "store_kind": "float"
+   }
+  },
+  "kernels": [
+   "large_m_int8pack_mm_float"
+  ]
+ }
+}

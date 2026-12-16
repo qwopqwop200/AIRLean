@@ -24,7 +24,7 @@ ordering of a tracked buffer, which is what Metal's hazard tracking goes by (the
 not what the kernel does); `HazardBind.mayWrite_false` states that a binding read as never
 written is declared read-only at every index it is bound at, so the edge is dropped only by
 the declaration Metal reads. `tests/test_hazard_air.py` pins them to the Python definitions
-they replaced (`tests/hazard_air_ref.py`).
+they replaced (frozen in `tests/fixtures/lean_answers/hazard_air.json`).
 -/
 
 namespace AIRLean.HazardAir

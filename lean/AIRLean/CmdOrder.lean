@@ -6,7 +6,7 @@ nothing the program did orders them. A false "unordered" is a false positive, so
 that matters is: **every ordering the program can rely on is found by the checker**.
 
 This file states the checker's rules as Lean definitions (first written as mirrors of the
-Python checker, `Order` (now `tests/order_ref.py`), whose names the doc strings keep; `lake exe hazardcheck` now
+Python checker, `Order` (retired in E11), whose names the doc strings keep; `lake exe hazardcheck` now
 decides with them): fences (call order and queue order), shared events through one node per signalled
 value (chained downwards in the forward order, exact in the reverse one), MLX fast-synch fence
 kernels, tracked-resource pass edges in queue order, host synchronisation as a step of any chain
@@ -313,7 +313,7 @@ theorem least_exists : ∀ (l : List Nat) (w v : Nat), v ∈ l → w ≤ v →
 section Checker
 variable (t : Trace) (mw : Op → Nat → Bool)
 
-/-! ## The checker (`Order`, `tests/order_ref.py`) -/
+/-! ## The checker (`Order`) -/
 
 /-- `Trace.queued` of command buffer `c` (none: unknown or never committed). -/
 def queuedOf (c : Nat) : Option Nat := (t.cb c).bind CBInfo.queued

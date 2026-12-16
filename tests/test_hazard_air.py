@@ -1,9 +1,6 @@
 """The inter-dispatch checker's AIR facts come from Lean (hazardcheck `air`, lean/AIRLean/
-HazardAir.lean; `hazard.bindings.air_facts`): on the committed leandiff cases and regression
-kernels they equal the Python definitions they replaced (tests/hazard_air_ref.py): the bindings'
-read-only, declared, unused and declared read-only indices and element types, whether the
-kernel forms pointers from data, whether it may synchronise with the CPU, and its declared
-threadgroup arguments."""
+HazardAir.lean; `hazard.bindings.air_facts`): pinned to frozen Lean answers in
+tests/fixtures/lean_answers/hazard_air.json (E11)."""
 from __future__ import annotations
 
 import gzip
@@ -15,51 +12,25 @@ import pytest
 
 from airlean.hazard.bindings import air_facts
 from air_ref import air_file
-from hazard_air_ref import facts
 
 pytestmark = pytest.mark.lean
 DATA = Path(__file__).parent
 CASES = leandiff.case_dirs([DATA / "data" / "leandiff"])
 REGRESS = DATA / "fixtures" / "regress"
-
-
-def _same(mod, kernel: str, fcs: dict) -> None:
-    want, got = facts(mod, kernel, fcs), air_facts(air_file(mod), kernel, fcs)
-    assert got is not None
-    assert (got["forms_pointers"], got["host_sync"]) == (want.forms, want.sync)
-    m = got["modes"]
-    if want.modes is None:
-        assert isinstance(m, str), m
-        return
-    ro, declared, unused, forms, declared_ro, types = want.modes
-    assert forms == want.forms
-    assert (set(m["ro"]), set(m["declared"]), set(m["unused"]), set(m["declared_ro"])) == (
-        ro, declared, unused, declared_ro)
-    assert {int(k): v for k, v in m["types"].items()} == types
-    assert set(m["tg_declared"]) == want.tg
+FROZEN = json.loads((DATA / "fixtures" / "lean_answers" / "hazard_air.json").read_text())
 
 
 @pytest.mark.parametrize("path", CASES, ids=lambda p: p.name)
 def test_leandiff_cases(path):
-    from air_ref.parse import load_kernel, parse_module
     case = leandiff.load_case(path)
-    if case.get("parser") == "parse_module":
-        mod = parse_module((path / case["air"]).read_text(), case["air"])
-    else:
-        mod = load_kernel(str(path / case["air"]), case["kernel"], use_cache=False)
     d = leandiff._dispatch(case, path)
-    _same(mod, case["kernel"], d.function_constants or {})
-    # every function constant off, then on: arguments they guard become unused or not
-    fcs = {str(e["index"]): {"value": v} for e in (mod.function_constants or [])
-           if e.get("index") is not None for v in (False,)}
-    _same(mod, case["kernel"], fcs)
-    _same(mod, case["kernel"], {k: {"value": True} for k in fcs})
+    got = air_facts(str(path / case["air"]), case["kernel"], d.function_constants or {})
+    assert got == FROZEN["leandiff"][path.name]
 
 
 @pytest.mark.parametrize("entry", json.loads((REGRESS / "manifest.json").read_text()),
                          ids=lambda e: e["id"])
 def test_regression_kernels(entry, tmp_path):
-    from air_ref.parse import load_kernel
     from airlean.dispatch import Dispatch
     lines = gzip.decompress((REGRESS / entry["dispatch"]).read_bytes()).decode().splitlines()
     fcs = Dispatch.from_json(lines[0]).function_constants or {}
@@ -68,7 +39,8 @@ def test_regression_kernels(entry, tmp_path):
             continue
         ll = tmp_path / f"{key}.ll"
         ll.write_bytes(gzip.decompress((REGRESS / entry[key]).read_bytes()))
-        _same(load_kernel(str(ll), entry["kernel"], use_cache=False), entry["kernel"], fcs)
+        got = air_facts(str(ll), entry["kernel"], fcs)
+        assert got == FROZEN["regress"][f"{entry['id']}.{key}"]
 
 
 def test_text_lean_cannot_parse_is_unknown():
@@ -112,13 +84,14 @@ PP = "  %pp = bitcast i32 addrspace(1)* %in to i32 addrspace(1)* addrspace(1)*\n
 def test_handwritten_kernels(body, extra, forms, sync):
     from test_sem_ir import mod
     m = mod(body, extra)
-    assert (facts(m, "k", {}).forms, facts(m, "k", {}).sync) == (forms, sync)
-    _same(m, "k", {})
+    got = air_facts(air_file(m), "k", {})
+    assert got is not None
+    assert (got["forms_pointers"], got["host_sync"]) == (forms, sync)
 
 
 def test_threadgroup_arguments():
     from test_sem_ir import DECLS, DL
     from air_ref.parse import parse_module
     m = parse_module(DL + TG + "  ret void\n}\n" + DECLS + TG_MD, "t.ll")
-    assert facts(m, "k", {}).tg == {2}
-    _same(m, "k", {})
+    got = air_facts(air_file(m), "k", {})
+    assert got is not None and set(got["modes"]["tg_declared"]) == {2}

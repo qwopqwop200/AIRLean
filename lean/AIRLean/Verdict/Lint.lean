@@ -16,7 +16,7 @@ loop spins). The lint reports it DEFINITE: the AIR itself is the evidence.
 
 `findings` is the lint's rule over a parsed module (`AIRLean.IR.Parse.parseModule`), function by
 function in text order. It generates the findings: Python only words them (the former Python
-scan of the text, `tests/lint_ref.py`, is the differential test's reference):
+former Python scan of the text, frozen in `tests/fixtures/lean_answers/air_lint.json`):
 
 * a CAS is a call to `@air.atomic.[\w.]*cmpxchg[\w.]*.f32` that returns `float`, its result a
   plain name `%[\w.]+` (`_CAS`);

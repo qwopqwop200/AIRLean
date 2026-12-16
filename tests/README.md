@@ -38,7 +38,7 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
   committed differential cases of the Lean evaluator, `data/leandiff/`; docs/leandiff.md),
   `golden_cases.py` (how a golden case is computed and compared), `forged.py` (hand-made findings
   for report and exit-code tests), `hazard_programs.py` (recorded Metal programs of the
-  inter-dispatch tests), `leancheck.py`, `air_dump.py`, `rule_ids.py`, `taint_mutants.py`.
+  inter-dispatch tests), `leancheck.py`, `air_dump.py`, `rule_ids.py`.
 - `kernels/`: Metal sources of the GPU and toolchain tests.
 - `fixtures/`: committed inputs. `regress/` holds the single-kernel AIR of known upstream bugs,
   buggy and fixed, with a recorded launch (`manifest.json`; rebuilt by

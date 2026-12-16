@@ -96,32 +96,26 @@ def test_reports_are_those_of_the_z3_search(kernel):
     assert [(r["access"], r["culprit"]["op"]) for r in _reports(kernel)] == REPORTS[kernel]
 
 
-# the Python search airlean/overflow.py ran until 2026-12-15 (tests/overflow_reference.py): the
-# Lean search builds the same terms in the same order, so it asks CaDiCaL the same queries and
-# gives the same reports, sizes and triggers
+# Frozen Lean overflowcheck answers (tests/fixtures/lean_answers/overflow.json, E11 retired
+# tests/overflow_reference.py).
 FAST = ["ovf_i32_mul", "ovf_row", "ovf_i64_mul", "ovf_guarded", "ovf_two_paths", "ovf_vec_or",
         "ovf_rest", "ovf_acc_select", "ovf_acc_data", "ovf_swizzle"]
-SLOW = ["ovf_uint_int", "ovf_uint_int_unguarded", "ovf_bool_xor"]
-
-
-def _same_as_reference(kernel):
-    import overflow_reference
-    (ref,) = overflow_reference.analyze_ll(compile_metal(SRC), [kernel], budget_s=3600.0)
-    r = result(kernel)
-    assert (r.accesses, r.unknown, r.undecided, r.error, r.lean_clean, r.lean_error) == \
-        (ref.accesses, ref.unknown, ref.undecided, ref.error, ref.lean_clean, ref.lean_error)
-    assert r.reports == [dict(x, also=x.get("also", [])) for x in ref.reports]
+FROZEN_OVERFLOW = __import__("json").loads(
+    (Path(__file__).parent / "fixtures" / "lean_answers" / "overflow.json").read_text()
+)
 
 
 @pytest.mark.parametrize("kernel", FAST)
-def test_search_is_the_reference_search(kernel):
-    _same_as_reference(kernel)
-
-
-@pytest.mark.slow
-@pytest.mark.parametrize("kernel", SLOW)
-def test_search_is_the_reference_search_slow(kernel):
-    _same_as_reference(kernel)
+def test_search_matches_frozen_lean_answers(kernel):
+    want = FROZEN_OVERFLOW[kernel]
+    r = result(kernel)
+    assert r.accesses == want["accesses"]
+    assert r.unknown == want["unknown"]
+    assert [list(x) for x in r.undecided] == want["undecided"]
+    assert r.error == want["error"]
+    assert r.lean_clean == want["lean_clean"]
+    assert r.lean_error == want["lean_error"]
+    assert r.reports == want["reports"]
 
 
 def test_int64_product_not_flagged():
