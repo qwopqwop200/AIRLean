@@ -186,13 +186,21 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 2. **Lean's compiler.** The deciders run compiled code, including the LRAT checker of Lean's
    `Std` on SAT proofs. The project's code uses no `implemented_by`, `extern` or `unsafe`
    (`scripts/lean_forbidden.py`).
-3. **The models.** The theorems say that a decider's rule is sound for a Lean model: of AIR's
+3. **Apple's AIR disassembler and Metal front end (`xcrun -sdk macosx metal-opt -S`, `metal`).**
+   For metallib launches, `airlean-check` binds each witness certificate directly to the recorded
+   library inside Lean (`AIRLean.Rec.Metallib`): `Recording.open` verifies the `.metallib` file's
+   SHA-256 against the recording's library manifest, Lean parses the `MTLB` container to extract
+   the kernel's bitcode slice and checks its SHA-256 (`bitcode_sha256`), and then invokes Apple's
+   disassembler (`metal-opt -S`) to verify the textual `.ll` at `air_path` matches that bitcode
+   (rejecting substituted AIR files). For runtime-compiled MSL source, the Metal compiler's
+   source-to-AIR translation (`metal`) is likewise trusted.
+4. **The models.** The theorems say that a decider's rule is sound for a Lean model: of AIR's
    integers (LLVM 14 semantics on `BitVec`), floats (IEEE 754 with Apple's flush and rounding
    rules), memory, a threadgroup's interleavings, Metal's command ordering and API, and the
    numeric error of the library operations the fuzzer checks. A model that differs from Metal
    makes a theorem true and a verdict wrong. The models' hardware hypotheses are listed under
    "Assumptions and gaps"; most are measured ([apple-gpu.md](apple-gpu.md)).
-4. **The links that are tested, not proved:**
+5. **The links that are tested, not proved:**
    - the recording reader (`Rec/`), against the Python reader (`airlean/recording.py`) and the
      format specification ([recording-format.md](recording-format.md));
    - the AIR parser (`IR/Parse.lean`), against the reference parser in `tests/air_ref` and by

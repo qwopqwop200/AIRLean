@@ -160,6 +160,26 @@ def _unrenamed(d: Dispatch) -> Optional[Dispatch]:
     return old
 
 
+def _bitcode_sha256(d: Dispatch, kernel: str) -> Optional[str]:
+    """SHA-256 of `kernel`'s LLVM bitcode slice inside `d.library_path` (metallib launches only)."""
+    if d.library_kind != "metallib" or not d.library_path:
+        return None
+    p = Path(d.library_path)
+    if not p.is_file():
+        return None
+    try:
+        from .air.compile import list_metallib_functions
+        fe = list_metallib_functions(p).get(kernel)
+        if fe is None:
+            return None
+        with p.open("rb") as fh:
+            fh.seek(fe.bitcode_offset)
+            bc = fh.read(fe.bitcode_size)
+        return _sha(bc)
+    except Exception:  # noqa: BLE001 - non-MTLB or synthetic test path
+        return None
+
+
 def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str], rec,
                 line: Optional[dict] = None) -> dict:
     """The certificate of finding f, seen in launch d (with the inputs the interpreter got) of
@@ -173,6 +193,7 @@ def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str],
     threads = [jsonable(t) for t in (f.thread, f.other_thread) if t is not None]
     old = _unrenamed(d)
     shown = old or d
+    bc_sha = _bitcode_sha256(shown, shown.kernel)
     return {"schema": SCHEMA, "schema_version": VERSION, "airlean_version": __version__,
             "recording": str(Path(rec).resolve()) if rec else None,
             "dispatch": {"pid": d.pid, "epoch": d.epoch, "seq": d.seq, "kernel": shown.kernel,
@@ -183,6 +204,7 @@ def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str],
                          **({"renamed_to": d.kernel} if old else {})},
             "air_sha256": _sha(Path(ll).read_bytes()) if ll else None,
             "air_path": str(Path(ll).resolve()) if ll else None,
+            **({"bitcode_sha256": bc_sha} if bc_sha is not None else {}),
             "inputs": input_hashes(d, recorded),
             "witness": {"threadgroups": list({json.dumps(t[0]): t[0] for t in threads}.values()),
                         "fill": list(FILLS)},
