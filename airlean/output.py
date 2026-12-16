@@ -8,12 +8,36 @@ import os
 import re
 
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT
-from .findings import REPO_URL
+from .findings import ADVICE, REPO_URL
 
 FORMATS = ("sarif", "junit", "github", "suppress")
 BUGS = (CONFIRMED, DEFINITE)
 ANNOTATIONS = 10        # GitHub shows at most 10 error annotations per step
 _FILE_LINE = re.compile(r"(?P<path>[^~/\s][^:\s]*):(?P<line>\d+)")     # a relative "path:line"
+
+#: Static per-kind CWE and SARIF `security-severity` (0.0-10.0). Never changes finding tiers.
+KIND_CWE: dict[str, tuple[str, str]] = {
+    "oob-write": ("CWE-787", "8.8"),
+    "oob-read": ("CWE-125", "7.5"),
+    "oob-tensor": ("CWE-125", "6.5"),
+    "oob-annotated": ("CWE-125", "6.5"),
+    "use-after-free": ("CWE-416", "8.8"),
+    "stack-overflow": ("CWE-121", "7.8"),
+    "race": ("CWE-362", "7.0"),
+    "dispatch-race": ("CWE-362", "7.0"),
+    "host-race": ("CWE-362", "7.0"),
+    "api-concurrent-use": ("CWE-362", "6.5"),
+    "uninit-read": ("CWE-908", "5.5"),
+    "unwritten-read": ("CWE-908", "5.5"),
+    "undef-use": ("CWE-908", "5.5"),
+    "int-overflow": ("CWE-190", "6.5"),
+    "div-by-zero": ("CWE-369", "5.3"),
+    "misaligned": ("CWE-704", "4.0"),
+    "infinite-loop": ("CWE-835", "5.3"),
+    "nonterminating": ("CWE-835", "5.3"),
+    "occupancy-hang": ("CWE-833", "5.3"),
+    "barrier-divergence": ("CWE-833", "5.3"),
+}
 
 
 def fingerprint(kind: str, kernel: str, src: str, line: int, anchor: str = "") -> str:
@@ -100,22 +124,35 @@ def sarif(doc: dict) -> dict:
         loc = ({"physicalLocation": {"artifactLocation": {"uri": m["path"]},
                                      "region": {"startLine": int(m["line"])}}} if m else {})
         loc["logicalLocations"] = [{"name": f["kernel"], "kind": "function"}]
+        props = {"tier": f["tier"], "kernel": f["kernel"], "group": f.get("group"),
+                 "owner": (f.get("details") or {}).get("owner"), "air_line": f.get("line")}
+        if info := KIND_CWE.get(f["kind"]):
+            props["cwe"], props["security-severity"] = info
         r = {"ruleId": f["kind"], "ruleIndex": kinds.index(f["kind"]),
              "level": "error" if f["tier"] in BUGS else "note",
              "message": {"text": f"{_title(f)}{' at ' + _where(f) if _where(f) else ''}: {f['message']}"},
              "locations": [loc],
              "partialFingerprints": {"airlean/v2": _fp(f)},
-             "properties": {"tier": f["tier"], "kernel": f["kernel"], "group": f.get("group"),
-                            "owner": (f.get("details") or {}).get("owner"), "air_line": f.get("line")}}
+             "properties": props}
         if _suppressed(f):
             r["suppressions"] = [{"kind": "external", "justification": _suppressed(f)}]
         results.append(r)
+    rules = []
+    for k in kinds:
+        help_text = ADVICE.get(k) or f"See {REPO_URL}/blob/main/docs/findings.md for {k}."
+        rule = {"id": k, "name": k, "helpUri": f"{REPO_URL}/blob/main/docs/findings.md",
+                "shortDescription": {"text": f"{k} (docs/findings.md)"},
+                "help": {"text": help_text}}
+        if info := KIND_CWE.get(k):
+            cwe, sev = info
+            rule["properties"] = {"cwe": cwe, "security-severity": sev,
+                                  "tags": ["security", f"external/cwe/{cwe.lower()}"]}
+        rules.append(rule)
     code = doc["exit_code"]
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
             "runs": [{"tool": {"driver": {
                 "name": "AIRLean", "version": doc["airlean_version"], "informationUri": REPO_URL,
-                "rules": [{"id": k, "name": k, "helpUri": f"{REPO_URL}/blob/main/docs/findings.md",
-                           "shortDescription": {"text": f"{k} (docs/findings.md)"}} for k in kinds]}},
+                "rules": rules}},
                 "invocations": [{"executionSuccessful": code in (0, 1), "exitCode": code,
                                  "toolExecutionNotifications": [{"level": "error", "message": {"text": n}}
                                                                 for n in doc["notes"]]}],
