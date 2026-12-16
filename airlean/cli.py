@@ -1080,9 +1080,100 @@ def cmd_report(a) -> int:
 
 def cmd_kernel(a) -> int:
     from . import kernel
-    d = kernel.build_dispatch(a.file, a.name, kernel.dims(a.grid), kernel.dims(a.threadgroup),
-                              [kernel.buffer_bytes(s) for s in a.bufs or ()])
-    res = _analyze_and_print([d], a, f"airlean kernel {a.file}")
+    spec = kernel.load_spec(a.spec) if a.spec else {}
+
+    file_path = a.file or spec.get("file")
+    name = a.name or spec.get("kernel")
+    grid_s = a.grid if a.grid is not None else spec.get("grid")
+    tg_s = a.threadgroup if a.threadgroup is not None else spec.get("threadgroup")
+    if not file_path:
+        raise UsageError("give FILE.metal / FILE.metallib or set 'file' in --spec")
+    if not name:
+        raise UsageError("give --kernel NAME or set 'kernel' in --spec")
+    if grid_s is None:
+        raise UsageError("give --grid X[,Y,Z] or set 'grid' in --spec")
+    if tg_s is None:
+        raise UsageError("give --threadgroup X[,Y,Z] or set 'threadgroup' in --spec")
+
+    def _to_dims(v):
+        if isinstance(v, (list, tuple)) and 1 <= len(v) <= 3:
+            t = tuple(int(x) for x in v) + (1,) * (3 - len(v))
+            if min(t) < 1:
+                raise UsageError(f"bad size {v!r}: give positive integers")
+            return t
+        return kernel.dims(str(v))
+
+    buf_specs = list(spec.get("buffers") or ()) + list(a.bufs or ())
+    includes = list(spec.get("include") or ()) + list(a.includes or ())
+
+    defines = {}
+    spec_defs = spec.get("define") or ()
+    if isinstance(spec_defs, dict):
+        for k, v in spec_defs.items():
+            defines[str(k)] = None if v is None else str(v)
+    else:
+        for item in spec_defs:
+            k, v = kernel.parse_define(str(item))
+            defines[k] = v
+    for item in a.defines or ():
+        k, v = kernel.parse_define(item)
+        defines[k] = v
+
+    fcs = {}
+    spec_fcs = spec.get("function_constants") or ()
+    if isinstance(spec_fcs, dict):
+        for k, v in spec_fcs.items():
+            if isinstance(v, dict) and "type" in v and "raw" in v:
+                fcs[str(k)] = v
+            else:
+                fk, fv = kernel.parse_fc(f"{k}={v}")
+                fcs[fk] = fv
+    else:
+        for item in spec_fcs:
+            fk, fv = kernel.parse_fc(str(item))
+            fcs[fk] = fv
+    for item in a.fcs or ():
+        fk, fv = kernel.parse_fc(item)
+        fcs[fk] = fv
+
+    tgmem = {}
+    spec_tg = spec.get("threadgroup_memory") or ()
+    if isinstance(spec_tg, dict):
+        for k, v in spec_tg.items():
+            tk, tv = kernel.parse_tgmem(f"{k}={v}")
+            tgmem[tk] = tv
+    else:
+        for item in spec_tg:
+            tk, tv = kernel.parse_tgmem(str(item))
+            tgmem[tk] = tv
+    for item in a.tgmems or ():
+        tk, tv = kernel.parse_tgmem(item)
+        tgmem[tk] = tv
+
+    tex_by_idx = {}
+    for item in spec.get("textures") or ():
+        t = item if isinstance(item, dict) else kernel.parse_tex(str(item))
+        tex_by_idx[int(t["index"])] = t
+    for item in a.textures or ():
+        t = kernel.parse_tex(item)
+        tex_by_idx[int(t["index"])] = t
+
+    compile_flags = list(spec.get("compile_flags") or ()) + list(a.compile_flags or ())
+    std = a.std if a.std is not None else spec.get("std")
+    math_mode = a.math_mode if a.math_mode is not None else spec.get("math_mode")
+    fp32_math = a.fp32_math if a.fp32_math is not None else spec.get("fp32_math")
+    dispatch_kind = a.dispatch_kind or spec.get("dispatch_kind") or "threads"
+
+    d = kernel.build_dispatch(
+        file_path, name, _to_dims(grid_s), _to_dims(tg_s),
+        [kernel.buffer_bytes(s) for s in buf_specs],
+        include_dirs=includes, defines=defines, std=std, math_mode=math_mode,
+        fp32_math=fp32_math, compile_flags=compile_flags,
+        function_constants=fcs, threadgroup_memory=tgmem,
+        textures=[tex_by_idx[i] for i in sorted(tex_by_idx)],
+        dispatch_kind=dispatch_kind,
+    )
+    res = _analyze_and_print([d], a, f"airlean kernel {file_path}")
     return _finish(res.findings, res.status, a.fail_on)
 
 
@@ -1687,18 +1778,40 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
     ck.set_defaults(fn=cmd_check)
 
-    kn = sub.add_parser("kernel", description="check one kernel of a Metal source file: one launch "
-                                              "built from the grid and the buffers given, through "
-                                              "stages A and B (docs/custom-kernels.md)")
-    kn.add_argument("file", metavar="FILE.metal", help="self-contained Metal source")
-    kn.add_argument("--kernel", dest="name", required=True, metavar="NAME", help="the kernel function")
-    kn.add_argument("--grid", required=True, metavar="X[,Y,Z]",
-                    help="threads in the grid (dispatchThreads, as MLX and PyTorch launch)")
-    kn.add_argument("--threadgroup", required=True, metavar="X[,Y,Z]", help="threads per threadgroup")
+    kn = sub.add_parser("kernel", description="check one kernel of a Metal source file or .metallib: "
+                                              "one launch built from the grid, buffers, and options given, "
+                                              "through stages A and B (docs/custom-kernels.md)")
+    kn.add_argument("file", nargs="?", metavar="FILE.metal|FILE.metallib",
+                    help="Metal source file or compiled .metallib (optional when set in --spec)")
+    kn.add_argument("--spec", metavar="LAUNCH.json",
+                    help="JSON launch-spec file (CLI flags override spec values)")
+    kn.add_argument("--kernel", dest="name", metavar="NAME", help="the kernel function")
+    kn.add_argument("--grid", metavar="X[,Y,Z]",
+                    help="threads in the grid (or threadgroups with --dispatch-kind threadgroups)")
+    kn.add_argument("--threadgroup", metavar="X[,Y,Z]", help="threads per threadgroup")
+    kn.add_argument("--dispatch-kind", choices=("threads", "threadgroups"), default=None,
+                    help="whether --grid counts threads (default) or threadgroups")
     kn.add_argument("--buf", action="append", dest="bufs", metavar="NAME=SHAPE:DTYPE[:FILL]",
                     help="a buffer argument, by name or [[buffer(i)]] number: SHAPE like 64x64, "
                          "DTYPE like float32, FILL a number (default 0), arange or rand; or "
                          "NAME=FILE.npy (repeat for every buffer argument)")
+    kn.add_argument("-I", "--include", action="append", dest="includes", metavar="DIR",
+                    help="header search directory for #include (repeatable)")
+    kn.add_argument("-D", "--define", action="append", dest="defines", metavar="NAME[=VALUE]",
+                    help="preprocessor macro definition (repeatable)")
+    kn.add_argument("--std", metavar="VER", help="Metal language version, e.g. metal3.2 or 4.0")
+    kn.add_argument("--math-mode", choices=("safe", "relaxed", "fast"), default=None,
+                    help="Metal math mode (default: fast)")
+    kn.add_argument("--fp32-math", choices=("fast", "precise"), default=None,
+                    help="Metal fp32 math function precision")
+    kn.add_argument("--compile-flag", action="append", dest="compile_flags", metavar="FLAG",
+                    help="extra flag passed to the Metal compiler (repeatable)")
+    kn.add_argument("--fc", action="append", dest="fcs", metavar="INDEX=TYPE:VALUE",
+                    help="function constant binding, e.g. 0=bool:true or 1=uint32:16 (repeatable)")
+    kn.add_argument("--tgmem", action="append", dest="tgmems", metavar="INDEX=BYTES",
+                    help="threadgroup memory binding length in bytes, e.g. 0=1024 (repeatable)")
+    kn.add_argument("--tex", action="append", dest="textures", metavar="INDEX=WxH[xD][:FMT[:TYPE]]",
+                    help="texture argument descriptor, e.g. 0=64x64:rgba32float:2d (repeatable)")
     _common(kn)
     _time_opts(kn)
     _preview(kn)

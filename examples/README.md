@@ -62,3 +62,14 @@ Run any pair with `airlean prove`:
 airlean prove examples/prove/reduce.metal examples/prove/reduce.spec
 airlean prove examples/prove/reduce.metal examples/prove/reduce_short.spec
 ```
+
+## Multi-file shader project (`airlean kernel --spec`)
+
+[examples/shader_project/stencil.metal](shader_project/stencil.metal) includes a local header
+([include/tile_math.h](shader_project/include/tile_math.h)) and uses `-D`, function constants,
+and threadgroup memory through JSON launch-spec files:
+
+```bash
+airlean kernel --spec examples/shader_project/launch_bug.json --no-gpu
+airlean kernel --spec examples/shader_project/launch_fixed.json --no-gpu
+```
