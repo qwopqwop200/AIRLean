@@ -532,6 +532,12 @@ SHELL_CMDS = [
       for cmd, cut, ok in SHELL_CMDS],
     ([START, {**_sh("uname if 0 else 0"), "path": "/usr/bin/python3"}, EXIT],    # not a shell
      "/usr/bin/python3 (a SIP-protected shell"),
+    ([START, {"phase": "note", "what": "unrecorded-child",
+              "path": "/System/Library/Frameworks/Metal.framework/Versions/A/XPCServices/MTLCompilerService.xpc/Contents/MacOS/MTLCompilerService",
+              "why": "protected", "pid": 3}, EXIT], None),
+    ([START, {"phase": "note", "what": "unrecorded-child",
+              "path": "/tmp/MTLCompilerService", "why": "protected", "pid": 3}, EXIT],
+     "/tmp/MTLCompilerService (a SIP-protected shell"),
 ])
 def test_missing_gpu_work(tmp_path, capsys, meta, reason):
     """A process image with no exit or exec line, a child the recorder could
