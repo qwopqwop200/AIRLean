@@ -156,3 +156,31 @@ def test_alias_specs_cpu_roundtrip_torch_and_mlx(tmp_path: Path):
                     )
                     ast.parse(Path(repro).read_text())
         assert seen_exact and seen_round, f"{lib}: expected both exact and round alias cases"
+
+
+def test_a9_fuzzer_recall_bug_regressions():
+    """Regressions for A9: complex64 repro serialization, ops_promote dtype Mismatch(exp=),
+    and build_alias preserving non-contiguous case.views."""
+    from airlean.fuzz import ops_promote, repro
+    from airlean.fuzz.metamorphic import MetaRel
+
+    # 1. repro._arr_code handles complex64 without losing imaginary part or raising TypeError.
+    arr_c = np.array([1.5 - 2.25j, complex(np.nan, np.inf)], dtype=np.complex64)
+    code = repro._arr_code("z", arr_c, {})
+    ns: dict = {"np": np}
+    exec(code, ns)
+    assert ns["z"].dtype == np.complex64
+    assert ns["z"][0] == np.complex64(1.5 - 2.25j)
+    assert np.isnan(ns["z"][1].real) and np.isposinf(ns["z"][1].imag)
+
+    # 2. ops_promote._promote_check returns Mismatch(exp=...) on dtype mismatch (not TypeError).
+    c_prom = Case("promote_add", "torch", "float32", {"a": np.ones(4, np.float32), "b": np.ones(4, np.float32)})
+    ms = ops_promote._promote_check([np.ones(4, np.float16)], [(None, [np.ones(4, np.float64)])], c_prom)
+    assert len(ms) == 1 and ms[0].kind == "dtype" and ms[0].got == "float16" and ms[0].exp == "float32"
+
+    # 3. aliasing.build_alias preserves non-contiguous case.views.
+    spec = aliasing.alias_specs("torch")[0]
+    c_view = Case(spec.name, "torch", "float32", {"x": np.arange(12, dtype=np.float32).reshape(3, 4)},
+                  views={"x": [("transpose", (1, 0))]}, params={"op": "copy", "mode": "default"})
+    mc = aliasing.build_alias(spec, c_view, MetaRel("alias", "exact", "t"), np.random.default_rng(0))
+    assert mc.variants[0].case.views == {"x": [("transpose", (1, 0))]}

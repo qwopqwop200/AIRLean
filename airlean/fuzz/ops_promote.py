@@ -92,7 +92,7 @@ def _promote_check(got, variants, case: Case):
     g = np.asarray(got[0])
     want_np = np.dtype(D.storage_np(out_dt))
     if g.dtype != want_np:
-        return [Mismatch("dtype", got=str(g.dtype), ref=str(want_np), out=0)]
+        return [Mismatch("dtype", got=str(g.dtype), exp=str(want_np), out=0)]
     if out_dt == "bool" or out_dt in D.INTS:
         return cmp_exact(g, variants[0][1][0], out=0)
     # float: single op on values already cast to out_dt -> 1 ulp bound

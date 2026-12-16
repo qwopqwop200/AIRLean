@@ -17,6 +17,8 @@ def _arr_code(name, a: np.ndarray, npz_ref) -> str:
         dt = "np.float32" if a.dtype == np.float32 else f"np.{a.dtype.name}"
         if a.dtype.kind == "f":
             vals = ", ".join(_flit(v) for v in a.reshape(-1))
+        elif a.dtype.kind == "c":
+            vals = ", ".join(f"complex({_flit(v.real)}, {_flit(v.imag)})" for v in a.reshape(-1))
         elif a.dtype == np.bool_:
             vals = ", ".join("True" if v else "False" for v in a.reshape(-1))
         else:

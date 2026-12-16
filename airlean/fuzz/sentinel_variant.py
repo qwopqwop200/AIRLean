@@ -91,13 +91,13 @@ def cases_for_lead(lead, lib: str = "torch", dtype: str | None = None) -> list[C
     elif direction == "max":
         x = np.full((2, 1024), target, dtype=np.float32)
         out.append(Case(
-            "amax", lib, dt, {"x": x},
+            "max", lib, dt, {"x": x},
             params={"axis": -1, "keepdims": False},
             tag=f"sentinel-variant:{direction}:{sentinel:g}"))
     elif direction == "min":
         x = np.full((2, 1024), target, dtype=np.float32)
         out.append(Case(
-            "amin", lib, dt, {"x": x},
+            "min", lib, dt, {"x": x},
             params={"axis": -1, "keepdims": False},
             tag=f"sentinel-variant:{direction}:{sentinel:g}"))
     return out
