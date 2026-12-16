@@ -618,5 +618,9 @@ end AxiomAudit
   AIRLean.Rec.Sha256Proof.nist_empty_block
   AIRLean.Rec.Sha256Proof.nist_abc_block
   AIRLean.Rec.Sha256Proof.nist_448bit_blocks
+  AIRLean.Sem.PackedFloat.fp4E2M1_roundtrip
+  AIRLean.Sem.PackedFloat.fp8E4M3_finite_roundtrip
+  AIRLean.Sem.PackedFloat.fp8E5M2_nonnan_roundtrip
+  AIRLean.Sem.PackedFloat.fp8UE8M0_nonnan
   AIRLean.Rec.Sha256Proof.nist_896bit_blocks
   AIRLean.Rec.unshuffle4_shuffle4
