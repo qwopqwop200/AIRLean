@@ -16,6 +16,7 @@ from ..recording import icb_event_kept, icb_ranges, missing, read_lines
 
 BARRIER_SCOPE_BUFFERS = 1          # MTLBarrierScopeBuffers
 STAGE_COMPUTE = (1 << 27) | (1 << 28)   # MTLStageDispatch | MTLStageBlit
+STAGE_ML = 1 << 30                      # MTLStageMachineLearning
 STATUS_ERROR = 5                    # MTLCommandBufferStatusError
 
 
@@ -188,14 +189,18 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
         elif ev == "fence_update":
             f = e["fence"]
             st = e.get("stages")
-            if st is None or (_nat(st) & STAGE_COMPUTE):
+            enc_info = t.encs.get(e.get("enc"))
+            mask = STAGE_ML if (enc_info and enc_info.get("kind") == "ml") else STAGE_COMPUTE
+            if st is None or (_nat(st) & mask):
                 t.fence_updates[f].append((n, e.get("enc")))
                 if e.get("enc") in t.encs:
                     t.encs[e["enc"]]["updates"].append(f)
         elif ev == "fence_wait":
             f = e["fence"]
             st = e.get("stages")
-            if st is None or (_nat(st) & STAGE_COMPUTE):
+            enc_info = t.encs.get(e.get("enc"))
+            mask = STAGE_ML if (enc_info and enc_info.get("kind") == "ml") else STAGE_COMPUTE
+            if st is None or (_nat(st) & mask):
                 t.fence_waits.append((n, e.get("enc"), f))
                 if e.get("enc") in t.encs:
                     t.encs[e["enc"]]["waits"].append((n, f))

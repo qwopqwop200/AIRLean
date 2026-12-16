@@ -273,12 +273,12 @@ private def parseHzTrace (j : Json) :
 
 private def parseHzCtx (j : Json) : Except String AIRLean.HazardRules.Ctx := do
   match j.getObjValD "ctx" with
-  | .null => pure { blits := [], icb := [], mtl4 := false, efault := false }
+  | .null => pure { blits := [], icb := [], mtl4 := false, efault := false, opaquePass := false }
   | c =>
     let nats (k : String) : Except String (List Nat) := do
       (← hzArr c k).toList.mapM Json.getNat?
     pure { blits := ← nats "blits", icb := ← nats "icb",
-           mtl4 := boolOf c "mtl4", efault := boolOf c "efault" }
+           mtl4 := boolOf c "mtl4", efault := boolOf c "efault", opaquePass := boolOf c "opaque" }
 
 private def parseHzByte (b : Json) : Except String AIRLean.HazardRules.Byte := do
   pure { ar := ← natAt b 0, aw := ← natAt b 1, ax := ← natAt b 2,

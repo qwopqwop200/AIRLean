@@ -161,3 +161,94 @@ def test_g12_ml_dispatch_and_opaque_pass_trace_parsing(tmp_path: Path) -> None:
     assert len(tr.ml_dispatches) == 1
     assert tr.ml_dispatches[0]["label"] == "tiny_net"
     assert tr.ml_dispatches[0]["heap"] == 50
+
+
+def test_e1_opaque_pass_caps_cross_cb_race_to_suspect_but_keeps_concurrent_definite() -> None:
+    """E1: an opaque_pass caps cross-CB / cross-queue races to SUSPECT (unrecorded fence chain
+    may order them), while intra-encoder concurrent races remain DEFINITE."""
+    from airlean import leanexe
+
+    # Witness byte: op a writes 1 (exact), op b reads (exact), initial byte was 0 (valid).
+    byte = [0, 1, 0, 1, 0, 0, True, True, 1, 1, 0, 0, 0, 1, 0, 1]
+
+    cross_trace = {
+        "cbs": [[1, 10, 5, None, None, None, False], [2, 10, 9, None, None, None, False]],
+        "encs": [[11, 1, 2, True, False, False], [12, 2, 6, True, False, False]],
+        "ops": [[3, 11, 1, [100]], [7, 12, 2, [100]]],
+        "may_write": [[3, 100]],
+        "untracked": [100],
+        "barriers": [],
+        "fence_updates": [],
+        "fence_waits": [],
+        "signals": [],
+        "waits": [],
+        "host_events": [],
+        "host_signals": [],
+        "mlx": [],
+    }
+    conc_trace = {
+        "cbs": [[1, 10, 5, None, None, None, False]],
+        "encs": [[11, 1, 2, True, True, False]],
+        "ops": [[3, 11, 1, [100]], [4, 11, 1, [100]]],
+        "may_write": [[3, 100]],
+        "untracked": [100],
+        "barriers": [],
+        "fence_updates": [],
+        "fence_waits": [],
+        "signals": [],
+        "waits": [],
+        "host_events": [],
+        "host_signals": [],
+        "mlx": [],
+    }
+    reqs = [
+        {"trace": cross_trace, "ctx": {"blits": [], "icb": [], "mtl4": False, "efault": False, "opaque": True},
+         "race": [[3, 7, 100, [byte]]]},
+        {"trace": cross_trace, "ctx": {"blits": [], "icb": [], "mtl4": False, "efault": False, "opaque": False},
+         "race": [[3, 7, 100, [byte]]]},
+        {"trace": conc_trace, "ctx": {"blits": [], "icb": [], "mtl4": False, "efault": False, "opaque": True},
+         "race": [[3, 4, 100, [byte]]]},
+    ]
+    res = leanexe.ask_json("hazardcheck", "e1 test", reqs)
+    # Cross-CB with opaque pass -> SUSPECT with opaque-pass explanation
+    assert res[0]["race"][0][2] == "suspect", res[0]
+    assert "unrecorded render" in res[0]["race_why"][0], res[0]
+    # Cross-CB without opaque pass -> DEFINITE
+    assert res[1]["race"][0][2] == "definite", res[1]
+    # Same concurrent encoder even with opaque pass elsewhere -> still DEFINITE
+    assert res[2]["race"][0][2] == "definite", res[2]
+
+
+def test_e1_recread_and_trace_agree_on_opaque_and_ml_fences(tmp_path: Path) -> None:
+    """E1: Lean recread trace and Python load_traces agree on opaque_pass, ml_dispatch,
+    and Metal 4 ML encoder fence_wait/fence_update with MTLStageMachineLearning."""
+    import subprocess
+    from conftest import lean_bin
+
+    rec = tmp_path / "ml_sync.jsonl"
+    rec.write_text("")
+    ev = Path(str(rec) + ".events.jsonl")
+    stage_ml = 1 << 30
+    lines = [
+        {"n": 0, "pid": 1, "epoch": 0, "ev": "mtl4", "q": 10},
+        {"n": 1, "pid": 1, "epoch": 0, "ev": "cb", "cb": 1, "q": 10, "mtl4": True},
+        {"n": 2, "pid": 1, "epoch": 0, "ev": "opaque_pass", "cb": 1, "kind": "ml"},
+        {"n": 3, "pid": 1, "epoch": 0, "ev": "enc", "enc": 20, "cb": 1, "kind": "ml", "concurrent": False, "mtl4": True},
+        {"n": 4, "pid": 1, "epoch": 0, "ev": "fence_wait", "enc": 20, "cb": 1, "fence": 77, "stages": stage_ml},
+        {"n": 5, "pid": 1, "epoch": 0, "ev": "ml_dispatch", "cb": 1, "enc": 20, "pipeline": 30, "label": "net", "arg_table": 40, "heap": 50},
+        {"n": 6, "pid": 1, "epoch": 0, "ev": "fence_update", "enc": 20, "cb": 1, "fence": 88, "stages": stage_ml},
+        {"n": 7, "pid": 1, "epoch": 0, "ev": "end", "enc": 20},
+    ]
+    ev.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    tr = load_traces(ev)[(1, 0)]
+    assert tr.fence_waits == [(4, 20, 77)]
+    assert tr.fence_updates[88] == [(6, 20)]
+
+    recread = lean_bin("recread") / "recread"
+    out = subprocess.run([str(recread), "trace", str(rec)], capture_output=True, text=True, check=True)
+    rows = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
+    trace_row = next(r["trace"] for r in rows if "trace" in r)
+    assert trace_row["opaque"] is True
+    assert trace_row["fence_waits"] == [[4, 20, 77]]
+    assert trace_row["fence_updates"] == [[6, 20, 88]]
+

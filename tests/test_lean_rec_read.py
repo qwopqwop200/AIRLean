@@ -75,7 +75,8 @@ def py_traces(rec) -> dict:
             if any(_null(c[:2]) for c in r["cbs"]) or any(_null(v) for x, v in r.items() if x != "cbs"):
                 return {"error": "a null where hazardcheck reads a number"}
             out[k] = dict(r, blits=[op.n for op in t.ops if op.kind != "dispatch"], mtl4=t.mtl4,
-                          efault=bool(t.guard_efaults), lost=[list(x) for x in t.lost])
+                          efault=bool(t.guard_efaults), opaque=bool(t.opaque_passes or t.ml_dispatches),
+                          lost=[list(x) for x in t.lost])
         return out
     except Exception as e:      # noqa: BLE001 - the messages are not compared
         return {"error": f"{type(e).__name__}: {e}"}
@@ -148,7 +149,8 @@ def test_random_traces(bins, tmp_path):
         evs, meta = [], []
         for epoch in (0, 1):
             es, _ = _random_events(rng)
-            es += rng.sample([{"ev": "mtl4"}, {"ev": "guard_efault"}, {"ev": "buffer", "uid": 1, "hazard": "tracked"},
+            es += rng.sample([{"ev": "mtl4"}, {"ev": "guard_efault"}, {"ev": "opaque_pass", "cb": 1, "kind": "render"},
+                              {"ev": "buffer", "uid": 1, "hazard": "tracked"},
                               {"ev": "host_access", "uid": 1, "off": 0, "write": True, "cbs": [[1, 2]]}],
                              rng.randint(0, 3))
             im = {"pid": 5, **({"epoch": epoch} if epoch else {})}

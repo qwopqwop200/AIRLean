@@ -91,6 +91,7 @@ structure EncRow where
   compute : Bool
   concurrent : Bool
   mtl4 : Bool := false
+  ml : Bool := false
 
 /-- The trace of one image while its events are read. -/
 structure TraceAcc where
@@ -115,6 +116,7 @@ structure TraceAcc where
   hostSignals : Array Json := #[]
   mtl4 : Bool := false
   efault : Bool := false
+  opaquePass : Bool := false
   /-- every operation, in `n` order -/
   opRows : Array OpRow := #[]
   /-- the `release` and `concurrent` events (`Trace.api`) -/
@@ -149,6 +151,7 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
   let opt k := match get? e k with | some (.num x) => (asNat w k (.num x)).toOption | _ => none
   let optNatD k := match get? e k with | none | some .null => pure 0 | some v => asNat w k v
   let stageCompute : Nat := (1 <<< 27) ||| (1 <<< 28)
+  let stageML : Nat := 1 <<< 30
   match get? e "ev" with
   | some (.str "cb") =>
     let cb ← req "cb"
@@ -160,7 +163,8 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
     let enc ← req "enc"
     let cb ← natD w e "cb" 0
     let m4 := truthy (field e "mtl4")
-    let r : EncRow := ⟨cb, n, get? e "kind" == some (.str "compute"), truthy (field e "concurrent"), m4⟩
+    let r : EncRow := ⟨cb, n, get? e "kind" == some (.str "compute"), truthy (field e "concurrent"),
+                       m4, get? e "kind" == some (.str "ml")⟩
     let t := if t.cbs.contains cb then t
       else { t with cbIds := t.cbIds.push cb, cbs := t.cbs.insert cb { q := 0, mtl4 := m4 } }
     return { t with encIds := t.encIds.push enc, encs := t.encs.insert enc r }
@@ -249,17 +253,19 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
   | some (.str "fence_update") =>
     let enc ← req "enc"
     let fence ← req "fence"
+    let mask := if (t.encs.get? enc).any (·.ml) then stageML else stageCompute
     let ok ← match get? e "stages" with
       | none | some .null => pure true
-      | some v => do pure (((← asNat w "stages" v) &&& stageCompute) != 0)
+      | some v => do pure (((← asNat w "stages" v) &&& mask) != 0)
     if ok then return { t with fenceUpdates := t.fenceUpdates.push (.arr #[nj n, nj enc, nj fence]) }
     else return t
   | some (.str "fence_wait") =>
     let enc ← req "enc"
     let fence ← req "fence"
+    let mask := if (t.encs.get? enc).any (·.ml) then stageML else stageCompute
     let ok ← match get? e "stages" with
       | none | some .null => pure true
-      | some v => do pure (((← asNat w "stages" v) &&& stageCompute) != 0)
+      | some v => do pure (((← asNat w "stages" v) &&& mask) != 0)
     if ok then return { t with fenceWaits := t.fenceWaits.push (.arr #[nj n, nj enc, nj fence]) }
     else return t
   | some (.str "signal") =>
@@ -303,6 +309,7 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
       return { t with traps := t.traps.push (n, e) }
     else if ev == "guard_efault" then return { t with efault := true }
     else if ev == "mtl4" then return { t with mtl4 := true }
+    else if ev == "opaque_pass" || ev == "ml_dispatch" then return { t with opaquePass := true }
     else if ev == "release" || ev == "concurrent" then return { t with api := t.api.push (n, e) }
     else return t
   | _ => return t
@@ -325,7 +332,7 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     ("q_signals", .arr t.qSignals), ("q_waits", .arr t.qWaits),
     ("host_events", .arr t.hostEvents),
     ("host_signals", .arr t.hostSignals), ("blits", .arr (t.blits.map nj)), ("mtl4", .bool t.mtl4),
-    ("efault", .bool t.efault),
+    ("efault", .bool t.efault), ("opaque", .bool t.opaquePass),
     ("icb_calls", .arr (t.calls.map fun (e, lo, hi) => .arr #[nj e, nj lo, nj hi]))]
 
 /-- The runs `[a, b]` of the integers from `lo` (none: the first of `seen`) to the last of the

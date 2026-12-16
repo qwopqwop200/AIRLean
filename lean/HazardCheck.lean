@@ -197,7 +197,7 @@ def ctxOf (j : Json) : Except String Ctx := do
     | Json.null => pure []
     | v => (← v.getArr?).toList.mapM Json.getNat?
   let flag (k : String) : Bool := (j.getObjValD k).getBool?.toOption.getD false
-  pure ⟨← nats "blits", ← nats "icb", flag "mtl4", flag "efault"⟩
+  pure ⟨← nats "blits", ← nats "icb", flag "mtl4", flag "efault", flag "opaque"⟩
 
 def strs (l : List String) : Json := Json.arr (l.map Json.str).toArray
 
@@ -407,7 +407,7 @@ def withEvents (j : Json) :
         if rows.all (fun r => (r >>= launchTiers).toOption == (r0 >>= launchTiers).toOption) then return r0
         return .error "the dispatch lines that share this launch's key give other tiers"
     let icb := if asked "race" then AIRLean.Rec.icbOps t idx pid epoch else []
-    let cx := Json.mkObj ((["blits", "mtl4", "efault"].map fun k => (k, tj.getObjValD k)) ++
+    let cx := Json.mkObj ((["blits", "mtl4", "efault", "opaque"].map fun k => (k, tj.getObjValD k)) ++
       [("icb", toJson icb)])
     pure ((j.setObjVal! "trace" ((j.getObjValD "trace").mergeObj tj)).setObjVal! "ctx" cx,
       [("lost", AIRLean.Rec.lostJson im.lost)], bad1 ++ bad2 ++ bad3 ++ bad4, some (rec, t, pid, epoch))
