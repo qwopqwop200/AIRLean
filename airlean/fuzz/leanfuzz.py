@@ -447,6 +447,10 @@ EXTRACT = {
     "any": _reduce, "all": _reduce, "quantize": _quant, "rms_norm": _norm, "layer_norm": _norm,
     "rms_norm_wview": _norm, "layer_norm_wview": _norm, "cumsum_vjp": _scan_vjp,
 }
+from .leanfuzz_move import MOVE_EXTRACT
+
+EXTRACT.update(MOVE_EXTRACT)
+
 ELEM = ("add", "subtract", "multiply", "divide", "square", "maximum", "minimum", "abs", "negative",
         "reciprocal", "sqrt", "rsqrt", "exp", "expm1", "log", "logaddexp", "remainder", "int_add",
         "int_sub", "int_mul", "int_floor_divide", "int_remainder", "int_maximum", "int_abs",

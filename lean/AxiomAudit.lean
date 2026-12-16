@@ -571,3 +571,5 @@ end AxiomAudit
   AIRLean.Verdict.Observed.layout_replay_confirmed
   AIRLean.Verdict.BuildFail.build_fail_definite_requires_non_apple_and_exit
   AIRLean.Verdict.BuildFail.build_fail_recovered_is_suspect
+  AIRLean.Fuzz.decideExact_confirmed_ne
+  AIRLean.Fuzz.decideIntList_confirmed_not_mem

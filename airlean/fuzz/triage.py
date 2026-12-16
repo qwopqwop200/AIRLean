@@ -543,7 +543,10 @@ def minimise(spec: OpSpec, case: Case, m0: Mismatch, max_evals=36, log=None):
                 continue
             if r.error or r.ref_error or not same_failure(m0, r.mismatches):
                 continue
-            rc = evaluate(spec, c, dev="cpu", sentinel=False)
+            try:
+                rc = evaluate(spec, c, dev="cpu", sentinel=False)
+            except Exception:
+                continue
             if rc.error or candidate(rc.mismatches) is not None:
                 continue
             cur, cur_m = c, candidate(r.mismatches)
@@ -1024,6 +1027,8 @@ class Triage:
                 if prior is not None:
                     from . import call_order
                     co = call_order.check_pair(spec, prior, mcase, outdir=self.outdir)
+                    if (co is None or co.get("tier") != DP.CONFIRMED) and mcase is not case:
+                        co = call_order.check_pair(spec, prior, case, outdir=self.outdir)
                     if co is not None and co.get("tier") == DP.CONFIRMED:
                         rec["tier"] = DP.CONFIRMED
                         rec["repro"] = co["repro"]
