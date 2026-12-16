@@ -500,6 +500,11 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
             o = int(f["offset"])
             if f["in"] == "bytes":
                 bytes_args[int(f["index"])][o:o + 8] = addr
+            elif f["in"] == "resource":
+                holder = mtlbufs.get(f["buffer"])
+                if holder is None:
+                    return GpuResult(status="error", error=f"pointer fixup holder {f['buffer']} not recorded")
+                holder[1][o:o + 8] = addr
             else:
                 mv = mtlbufs[key_of[int(f["index"])]][1]
                 base = off_of[int(f["index"])] + o

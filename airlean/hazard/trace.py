@@ -68,6 +68,8 @@ class Trace:
     guard_efaults: list = field(default_factory=list)  # n of system calls the guard made fail
     lost: list = field(default_factory=list)          # runs of `n` missing (recording.missing)
     api: list = field(default_factory=list)           # (n, event): release / concurrent (apicheck)
+    opaque_passes: list = field(default_factory=list)  # (n, cb, kind): render/accel/resource_state/ml
+    ml_dispatches: list = field(default_factory=list)  # Metal 4 ML encoder dispatch events
     mtl4: bool = False        # the process created a Metal 4 command queue (its work is not traced)
     rec: Optional[str] = None  # the recording it was read from: hazardcheck reads the trace there
 
@@ -243,6 +245,14 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
             t.api.append((n, e))
         elif ev == "mtl4":
             t.mtl4 = True
+        elif ev == "opaque_pass":
+            t.opaque_passes.append((n, e.get("cb", 0), str(e.get("kind") or "unknown")))
+        elif ev == "ml_dispatch":
+            t.ml_dispatches.append(dict(
+                n=n, cb=e.get("cb", 0), enc=e.get("enc", 0),
+                pipeline=e.get("pipeline", 0), label=str(e.get("label") or ""),
+                arg_table=e.get("arg_table", 0), heap=e.get("heap", 0),
+            ))
     for k, grp in groupby(evs, key=lambda e: (e.get("pid", 0), e.get("epoch", 0))):
         im = (imgs or {}).get(k) or dict(starts=0, lost_n=set())
         traces[k].lost = missing(heapq.merge((e.get("n", 0) for e in grp), sorted(im["lost_n"])),

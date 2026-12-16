@@ -480,7 +480,8 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
   let holderOf (i : Int) : String := ((holders.reverse.find? (·.1 == i)).map (·.2)).getD ""
   let rawFixups := match Rec.get? o "pointer_fixups" with | some (.arr a) => a | _ => #[]
   let howOf (f : Json) : Option String :=
-    pointerHolder (match (Rec.get? f "index").bind intOf? with | some i => holderOf i | none => "")
+    if Rec.get? f "in" == some (.str "resource") then some "taint"
+    else pointerHolder (match (Rec.get? f "index").bind intOf? with | some i => holderOf i | none => "")
   let wanted := rawFixups.filterMap fun f => if (howOf f).isSome then Rec.get? f "target" else none
   for r in d.resources do
     let bid := r.bufferId
@@ -528,14 +529,23 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
   for f in rawFixups do
     let some how := howOf f | continue
     let some (.str tgt) := Rec.get? f "target" | continue
-    let (some idx, some off) := ((Rec.get? f "index").bind intOf?, (Rec.get? f "offset").bind intOf?) | continue
+    let some off := (Rec.get? f "offset").bind intOf? | continue
     let some (_, ta, start) := targets.find? (·.1 == tgt) | continue
     let some toff := (Rec.get? f "target_offset").bind intOf? | continue
     if how == "raw" then continue
     let inBytes := Rec.get? f "in" == some (.str "bytes")
+    let inRes := Rec.get? f "in" == some (.str "resource")
     let holder : Option (Nat × Int) :=
-      if inBytes then ((bytesAllocs.find? (·.1 == idx)).map (·.2)).map (·, off)
-      else (s.views.find? (·.idx == idx)).map fun v => (v.alloc, (v.start : Int) + off)
+      if inRes then
+        match Rec.get? f "buffer" with
+        | some (.str hbid) => (targets.find? (·.1 == hbid)).map fun (_, ha, hstart) => (ha, (hstart : Int) + off)
+        | _ => none
+      else
+        match (Rec.get? f "index").bind intOf? with
+        | some idx =>
+          if inBytes then ((bytesAllocs.find? (·.1 == idx)).map (·.2)).map (·, off)
+          else (s.views.find? (·.idx == idx)).map fun v => (v.alloc, (v.start : Int) + off)
+        | none => none
     let some (ha, pos) := holder | continue
     let a := s.allocs[ha]!
     -- (a sparse store has no bytes here: the finder's case refuses stored pointers with one)
@@ -545,8 +555,16 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
       s := s.modifyStore a.store fun x => { x with state := (List.range 8).foldl (fun st i =>
         if st[pos + i]! == 1 then st.set! (pos + i) 2 else st) x.state }
     written := (written.filter fun (h, p, _, _) => !(h == a.store && p == pos)).push (a.store, pos, ta, toff - start)
-    let rec_ := if inBytes then (d.bytesArgs.find? (·.1 == idx)).map (·.2)
-      else (d.buffers.find? (·.index == idx)).bind fun b => (bytesOf b.data).toOption.join
+    let rec_ : Option ByteArray :=
+      if inRes then
+        match Rec.get? f "buffer" with
+        | some (.str hbid) => (d.resources.find? (fun b => b.bufferId == hbid)).bind fun b => (bytesOf b.data).toOption.join
+        | _ => none
+      else match (Rec.get? f "index").bind intOf? with
+        | some idx =>
+          if inBytes then (d.bytesArgs.find? (fun p => p.1 == idx)).map (·.2)
+          else (d.buffers.find? (fun b => b.index == idx)).bind fun b => (bytesOf b.data).toOption.join
+        | none => none
     let host := rec_.bind fun r =>
       if r.size > 0 && 0 ≤ off && off.toNat + 8 ≤ r.size then
         some ((List.range 8).foldl (fun acc i => acc + r[off.toNat + i]!.toNat <<< (8 * i)) 0)

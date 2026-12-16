@@ -232,7 +232,7 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
         if a["index"] in bytes_len:
             out.append(f"two bytes_args at index {a['index']}")
         bytes_len[a["index"]] = n
-    bindings, buf_len = [], {}
+    bindings, buf_len, res_len = [], {}, {}
     for key in ("buffers", "resources"):
         lst = o.get(key, [])
         if not isinstance(lst, list):
@@ -242,17 +242,25 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
             got = _binding(b, f"{key}[{i}]", out, blob_len)
             if got is None:
                 continue
+            bid = b.get("buffer_id", "")
             if key == "buffers":
                 if got[0] in buf_len:
                     out.append(f"two buffers at index {got[0]}")
                 buf_len[got[0]] = got[1]
-            bindings.append((b.get("buffer_id", ""), *got))
+            if bid:
+                res_len[bid] = max(res_len.get(bid, 0), got[1])
+            bindings.append((bid, *got))
     fixups = o.get("pointer_fixups", [])
     for i, f in enumerate(fixups if isinstance(fixups, list) else [None]):
         size = None
         if isinstance(f, dict):
-            size = (bytes_len if f.get("in") == "bytes" else buf_len if f.get("in") == "buffer"
-                    else {}).get(f.get("index"))
+            where = f.get("in")
+            if where == "bytes":
+                size = bytes_len.get(f.get("index"))
+            elif where == "buffer":
+                size = buf_len.get(f.get("index"))
+            elif where == "resource":
+                size = res_len.get(f.get("buffer"))
         if not (isinstance(f, dict) and _size(f.get("offset")) and _size(f.get("target_offset"))
                 and _str(f.get("target")) and size is not None and f["offset"] + 8 <= size):
             out.append(f"pointer_fixups[{i}] {f!r} does not patch 8 bytes of a recorded binding")

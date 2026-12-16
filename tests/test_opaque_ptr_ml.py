@@ -1,0 +1,164 @@
+"""Tests for G3 (opaque pass events), G8 (deeper GPU pointer discovery), and G12 (Metal 4 ML encoder)."""
+
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+from airlean.analyze import Options, run_pipeline
+from airlean.gpu.runner import run_on_gpu
+from airlean.hazard.trace import events_path, load_traces
+from airlean.record.recorder import record
+from airlean import recording
+from airlean.validate import validate
+
+_DEPTH2_PROG = r"""
+import ctypes, struct, sys
+import Metal
+
+buggy = (sys.argv[1] == "buggy")
+dev = Metal.MTLCreateSystemDefaultDevice()
+q = dev.newCommandQueue()
+
+src = '''
+#include <metal_stdlib>
+using namespace metal;
+
+struct Level2 { device const uint *data; };
+struct Level1 { device const Level2 *next; };
+
+kernel void read_chain(
+    device const Level1 *root [[buffer(0)]],
+    device uint *out [[buffer(1)]],
+    constant uint &idx [[buffer(2)]],
+    uint tid [[thread_position_in_grid]])
+{
+    device const uint *leaf = root->next->data;
+    out[tid] = leaf[tid + idx];
+}
+'''
+lib, err = dev.newLibraryWithSource_options_error_(src, None, None)
+assert lib is not None, err
+fn = lib.newFunctionWithName_("read_chain")
+pso, err = dev.newComputePipelineStateWithFunction_error_(fn, None)
+assert pso is not None, err
+
+# Three-level chain: buf_root -> buf_mid -> buf_leaf (only buf_root is bound!)
+buf_leaf = dev.newBufferWithLength_options_(16, Metal.MTLResourceStorageModeShared)
+buf_mid = dev.newBufferWithLength_options_(16, Metal.MTLResourceStorageModeShared)
+buf_root = dev.newBufferWithLength_options_(16, Metal.MTLResourceStorageModeShared)
+buf_out = dev.newBufferWithLength_options_(16, Metal.MTLResourceStorageModeShared)
+
+leaf_mv = buf_leaf.contents().as_buffer(16)
+leaf_mv[:] = struct.pack("<4I", 10, 20, 30, 40)
+mid_mv = buf_mid.contents().as_buffer(16)
+mid_mv[:8] = struct.pack("<Q", buf_leaf.gpuAddress())
+root_mv = buf_root.contents().as_buffer(16)
+root_mv[:8] = struct.pack("<Q", buf_mid.gpuAddress())
+
+cb = q.commandBuffer()
+enc = cb.computeCommandEncoder()
+enc.setComputePipelineState_(pso)
+enc.setBuffer_offset_atIndex_(buf_root, 0, 0)
+enc.setBuffer_offset_atIndex_(buf_out, 0, 1)
+idx_bytes = struct.pack("<I", 4 if buggy else 0)
+enc.setBytes_length_atIndex_(idx_bytes, 4, 2)
+enc.useResource_usage_(buf_mid, Metal.MTLResourceUsageRead)
+enc.useResource_usage_(buf_leaf, Metal.MTLResourceUsageRead)
+enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(4, 1, 1), Metal.MTLSizeMake(4, 1, 1))
+enc.endEncoding()
+cb.commit()
+cb.waitUntilCompleted()
+"""
+
+_OPAQUE_PROG = r"""
+import Metal
+
+dev = Metal.MTLCreateSystemDefaultDevice()
+q = dev.newCommandQueue()
+cb = q.commandBuffer()
+
+tdesc = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
+    Metal.MTLPixelFormatRGBA8Unorm, 16, 16, False
+)
+tdesc.setUsage_(Metal.MTLTextureUsageRenderTarget)
+tex = dev.newTextureWithDescriptor_(tdesc)
+
+rpd = Metal.MTLRenderPassDescriptor.renderPassDescriptor()
+rpd.colorAttachments().objectAtIndexedSubscript_(0).setTexture_(tex)
+rpd.colorAttachments().objectAtIndexedSubscript_(0).setLoadAction_(Metal.MTLLoadActionClear)
+rpd.colorAttachments().objectAtIndexedSubscript_(0).setStoreAction_(Metal.MTLStoreActionStore)
+renc = cb.renderCommandEncoderWithDescriptor_(rpd)
+renc.endEncoding()
+cb.commit()
+cb.waitUntilCompleted()
+"""
+
+
+@pytest.mark.gpu
+def test_g3_opaque_render_pass_emits_event(tmp_path: Path) -> None:
+    """G3: an opaque render encoder emits an opaque_pass event into events.jsonl."""
+    rec = tmp_path / "opaque.jsonl"
+    prog = tmp_path / "prog.py"
+    prog.write_text(_OPAQUE_PROG)
+    record([sys.executable, str(prog)], rec)
+
+    traces = load_traces(events_path(rec))
+    assert traces, "expected trace for recorded process"
+    passes = [p for tr in traces.values() for p in tr.opaque_passes]
+    assert any(kind == "render" for _n, _cb, kind in passes), passes
+
+
+@pytest.mark.gpu
+def test_g8_deeper_gpu_pointer_discovery_buggy_and_fixed(tmp_path: Path) -> None:
+    """G8: depth-2 indirect GPU pointers (root -> mid -> leaf) are discovered, validated, replayed, and checked."""
+    prog = tmp_path / "chain.py"
+    prog.write_text(_DEPTH2_PROG)
+
+    rec_fix = tmp_path / "fix.jsonl"
+    ds_fix = record([sys.executable, str(prog), "fixed"], rec_fix)
+    assert validate(rec_fix).problems == []
+    assert len(ds_fix) == 1
+    d_fix = ds_fix[0]
+    assert any(fx.get("in") == "resource" for fx in d_fix.pointer_fixups), d_fix.pointer_fixups
+    # GPU replay patches both depth-1 (buffer) and depth-2 (resource) fixups cleanly
+    gpu = run_on_gpu(d_fix)
+    assert gpu.status == "ok", gpu.error
+    assert gpu.buffers_out[1] == (10).to_bytes(4, "little") + (20).to_bytes(4, "little") + (30).to_bytes(4, "little") + (40).to_bytes(4, "little")
+
+    res_fix = run_pipeline(ds_fix, rec_fix, Options())
+    assert res_fix.findings == [], res_fix.findings
+
+    # Buggy: reads leaf[tid + 4] past 16-byte leaf buffer -> caught as oob-read!
+    rec_bug = tmp_path / "bug.jsonl"
+    ds_bug = record([sys.executable, str(prog), "buggy"], rec_bug)
+    assert validate(rec_bug).problems == []
+
+    res_bug = run_pipeline(ds_bug, rec_bug, Options())
+    assert any(f.kind == "oob-read" for f in res_bug.findings), res_bug.findings
+
+
+def test_g12_ml_dispatch_and_opaque_pass_trace_parsing(tmp_path: Path) -> None:
+    """G12 & G3: trace reader parses opaque_pass and Metal 4 ml_dispatch events."""
+    rec = tmp_path / "ml.jsonl"
+    rec.write_text("")
+    ev = Path(str(rec) + ".events.jsonl")
+    lines = [
+        {"n": 0, "pid": 1, "epoch": 0, "ev": "mtl4", "q": 10},
+        {"n": 1, "pid": 1, "epoch": 0, "ev": "cb", "cb": 1, "q": 0, "mtl4": 1},
+        {"n": 2, "pid": 1, "epoch": 0, "ev": "opaque_pass", "cb": 1, "kind": "ml"},
+        {"n": 3, "pid": 1, "epoch": 0, "ev": "enc", "enc": 20, "cb": 1, "kind": "ml", "concurrent": False},
+        {"n": 4, "pid": 1, "epoch": 0, "ev": "ml_dispatch", "cb": 1, "enc": 20, "pipeline": 30, "label": "tiny_net", "arg_table": 40, "heap": 50},
+        {"n": 5, "pid": 1, "epoch": 0, "ev": "end", "enc": 20},
+    ]
+    ev.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
+    traces = load_traces(ev)
+    tr = traces[(1, 0)]
+    assert tr.mtl4 is True
+    assert tr.opaque_passes == [(2, 1, "ml")]
+    assert len(tr.ml_dispatches) == 1
+    assert tr.ml_dispatches[0]["label"] == "tiny_net"
+    assert tr.ml_dispatches[0]["heap"] == 50
