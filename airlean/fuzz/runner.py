@@ -140,6 +140,10 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
     cur_path = os.path.join(outdir, f"current{tag}.json")
     prog_path = os.path.join(outdir, f"progress{tag}.json")
     load_seen(tri.seen, outdir, tag)
+    if oracle == "exhaustive":
+        from . import exhaustive
+        exhaustive.run(lib, specs, outdir=outdir, tag=tag, log=log, budget_s=budget_s)
+        return
     if oracle == "special":
         specs = [s for s in specs if s.family in G.PLACE_FAMILIES]
         if not specs:
@@ -359,7 +363,7 @@ def main(argv=None):
                     help="with --replay: print the known bug that explains a worker death of this kind on the case")
     ap.add_argument("--preview", action="store_true", help="oracle special: CONFIRMED above SUSPECT")
     ap.add_argument("--oracle", default="diff",
-                    choices=["diff", "metamorphic", "boundary", "special", "determinism", "views"],
+                    choices=["diff", "metamorphic", "boundary", "special", "determinism", "views", "exhaustive"],
                     help="diff: GPU vs float64 reference + CPU; metamorphic: GPU vs GPU relations; "
                          "boundary: diff on cases with a size pinned to a boundary value; "
                          "special: diff on cases with one NaN / inf / -0 / subnormal at a structural position; "
