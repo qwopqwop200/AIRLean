@@ -610,6 +610,8 @@ one `check` saves under `out/results/check/`).
 | `sarif` | SARIF 2.1.0 for GitHub code scanning and other SARIF viewers: one result per finding, rule id = kind. CONFIRMED and DEFINITE are `error`, SUSPECT `note`. `partialFingerprints["airlean/v2"]` is the fingerprint. A finding whose source line is in a file under the current folder has a file location; the others (library kernels, AIR lines) only the kernel as a logical location. A suppressed finding has an `external` suppression with the reason. `invocations` hold the exit status and the notes of an untrustworthy run |
 | `junit` | JUnit XML: a test case `run` (an error when the run is not trustworthy, exit 3 or 4), then one per group of findings: CONFIRMED and DEFINITE fail, SUSPECT and suppressed groups are skipped. `--fail-on` does not change which cases fail |
 | `github` | GitHub workflow commands: one `::error` annotation per group of CONFIRMED/DEFINITE findings that is not suppressed, with file and line when the source is under the current folder; at most 10 (GitHub's limit per step), then one warning with the number left; one warning per note of an untrustworthy run. SUSPECT findings are not annotated. When `$GITHUB_STEP_SUMMARY` is set, a Markdown summary (counts, coverage, every group) is appended to it |
+| `markdown` | Standalone Markdown report generated from a saved findings JSON, including grouped findings, source and AIR excerpts, remediation advice, and the coverage table |
+| `html` | Self-contained single-file HTML5 report (zero external assets, inline CSS only) with summary cards, expandable findings, highlighted source/AIR fault excerpts, and the coverage table |
 
 ### GitHub Action
 

@@ -10,7 +10,7 @@ import re
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT
 from .findings import ADVICE, REPO_URL
 
-FORMATS = ("sarif", "junit", "github", "suppress")
+FORMATS = ("sarif", "junit", "github", "suppress", "markdown", "html")
 BUGS = (CONFIRMED, DEFINITE)
 ANNOTATIONS = 10        # GitHub shows at most 10 error annotations per step
 _FILE_LINE = re.compile(r"(?P<path>[^~/\s][^:\s]*):(?P<line>\d+)")     # a relative "path:line"
@@ -277,6 +277,12 @@ def render(fmt: str, doc: dict) -> str:
         return json.dumps(sarif(doc), indent=1) + "\n"
     if fmt == "suppress":
         return suppress_rules(doc)
+    if fmt == "markdown":
+        from .htmlreport import markdown_report
+        return markdown_report(doc)
+    if fmt == "html":
+        from .htmlreport import html_report
+        return html_report(doc)
     return junit(doc) if fmt == "junit" else github(doc)
 
 
