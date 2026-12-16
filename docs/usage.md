@@ -532,6 +532,30 @@ airlean check --json main.json -- python model.py                 # on the main 
 airlean check --changed-since main.json --new-since main.json -- python model.py   # on a PR
 ```
 
+### `airlean diff`
+
+`airlean diff A.json B.json` compares two saved schema-v1 findings documents (`--json`):
+
+```bash
+airlean diff main.json pr.json
+airlean diff main.json pr.json --json diff.json --fail-on-coverage-drop
+```
+
+Findings are matched by [fingerprint](#fingerprints) (unsuppressed by default; pass
+`--include-suppressed` to include suppressed entries). The report lists:
+
+- **added findings** present in `B.json` and absent from `A.json`,
+- **tier changes** where the same fingerprint moved between tiers (`upgraded` when more severe,
+  e.g. `SUSPECT -> DEFINITE`, or `downgraded` when weaker),
+- **resolved findings** present in `A.json` and absent from `B.json`, and
+- **coverage changes** across launches, `full`, `generated_inputs`, `represented`, `not_analysed`
+  reasons, recording gaps, `crashed`, `gpu_validation`, `inter_dispatch`, and `exit_code`.
+
+Exit status: `1` when any added finding or upward tier move lands in `--fail-on` (default
+`confirmed,definite`), `3` when `--fail-on-coverage-drop` is set and coverage regressed (lower
+`full / launches` ratio, a new recording gap, or `crashed` became true), `2` on usage or invalid
+JSON errors, and `0` otherwise.
+
 ### Output formats
 
 `--format` writes other formats made from the findings document; `airlean report
