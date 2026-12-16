@@ -224,6 +224,8 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
                     c["error"] = e.get("error", "") or c["error"]
                     c["domain"] = e.get("domain", "")
                     c["code"] = e.get("code")
+                    if isinstance(e.get("encoder_info"), list):
+                        c["encoder_info"] = e["encoder_info"]
                 key = "complete" if ev == "complete" else "host"
                 if c[key] is None:
                     c[key] = n

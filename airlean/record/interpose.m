@@ -134,7 +134,7 @@ static pid_t g_pid;                   // this process, and the epoch of its imag
 static unsigned long long g_epoch;
 static long g_evn;                    // events.jsonl line counter
 static long g_objid;                  // serials of queues, encoders, fences, events, buffers
-static BOOL g_snapshot, g_after_on, g_trace;
+static BOOL g_snapshot, g_after_on, g_trace, g_encoder_status;
 static unsigned long long g_snap_max = 64ull << 20;
 static BOOL g_snap_window = YES;      // over the cap, snapshot [offset, offset + cap) (MTLREC_SNAPSHOT_WINDOW=0: nothing)
 static unsigned long long g_max_bytes; // MTLREC_MAX_BYTES: snapshot budget, bytes of the JSONL and blob store (0: none)
@@ -1472,6 +1472,18 @@ static NSDictionary *error_info(NSError *err) {
     d[@"domain"] = err.domain ?: @"";
     d[@"code"] = @(err.code);
     d[@"error"] = err.localizedDescription ?: @"";
+    NSArray *infos = err.userInfo[MTLCommandBufferEncoderInfoErrorKey];
+    if ([infos isKindOfClass:[NSArray class]] && infos.count) {
+        NSMutableArray *arr = [NSMutableArray arrayWithCapacity:infos.count];
+        for (id<MTLCommandBufferEncoderInfo> info in infos) {
+            NSMutableDictionary *ent = [NSMutableDictionary dictionary];
+            ent[@"label"] = info.label ?: @"";
+            ent[@"state"] = @((NSInteger)info.errorState);
+            if (info.debugSignposts.count) ent[@"signposts"] = [info.debugSignposts copy];
+            [arr addObject:ent];
+        }
+        d[@"encoder_info"] = arr;
+    }
     return d;
 }
 static void write_gpu_snaps(RecCB *s, MTLCommandBufferStatus status);
@@ -1584,8 +1596,16 @@ static void encoder_created(id enc, id cb, BOOL compute, NSInteger dispatchType)
     emit(@{@"ev": @"enc", @"enc": @(e->eid), @"cb": @(e->cb ? e->cb->cbid : 0),
            @"kind": compute ? @"compute" : @"blit",
            @"concurrent": @(dispatchType == MTLDispatchTypeConcurrent)});
-    if (compute) hook_compute_encoder_class(object_getClass(enc));
-    else hook_blit_encoder_class(object_getClass(enc));
+    if (compute) {
+        if (g_encoder_status) {
+            @try {
+                if (![(id<MTLCommandEncoder>)enc label].length) {
+                    [(id<MTLCommandEncoder>)enc setLabel:[NSString stringWithFormat:@"airlean:enc:%ld", e->eid]];
+                }
+            } @catch (NSException *ex) {}
+        }
+        hook_compute_encoder_class(object_getClass(enc));
+    } else hook_blit_encoder_class(object_getClass(enc));
 }
 static RecEnc *enc_busy_in(id enc, const char *sel) {
     RecEnc *e = enc_state(enc);
@@ -2275,6 +2295,11 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         }
     }
     if (t_icb_pend) d[@"icb_range_pending"] = @{@"call": @(t_icb_call), @"cmd": @(t_icb_cmd)};
+    if (g_encoder_status && t_enc && [t_enc respondsToSelector:@selector(insertDebugSignpost:)]) {
+        @try {
+            [(id<MTLCommandEncoder>)t_enc insertDebugSignpost:[NSString stringWithFormat:@"airlean:seq:%ld", seq]];
+        } @catch (NSException *ex) {}
+    }
     if (t_copies) encode_gpu_snapshots(t_enc, enc_state(t_enc), @(seq), nil);   // e: an ICB command's state
     write_line(g_out, d);
     if (g_events) {
@@ -2722,25 +2747,51 @@ static void hook_queue_class(Class c) {
     if (!claim(@"queue", c)) return;
     HOOK(c, "commandBuffer", ^void *(id self) {
         ENTER(_n);
-        void *r = ((IMP_o)_o)(self, _s);
+        void *r = NULL;
+        if (outer && g_encoder_status && [self respondsToSelector:@selector(commandBufferWithDescriptor:)]) {
+            MTLCommandBufferDescriptor *desc = [MTLCommandBufferDescriptor new];
+            desc.retainedReferences = YES;
+            desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+            t_depth++;
+            id cb = [(id<MTLCommandQueue>)self commandBufferWithDescriptor:desc];
+            t_depth--;
+            if (cb) r = (__bridge void *)cb;
+        }
+        if (!r) r = ((IMP_o)_o)(self, _s);
         if (r) hook_cb_class(object_getClass((__bridge id)r));
         if (r && outer) cb_state_q((__bridge id)r, obj_uid(self), 0);
         LEAVE; return r;
     });
     HOOK(c, "commandBufferWithUnretainedReferences", ^void *(id self) {
         ENTER(_n);
-        void *r = ((IMP_o)_o)(self, _s);
+        void *r = NULL;
+        if (outer && g_encoder_status && [self respondsToSelector:@selector(commandBufferWithDescriptor:)]) {
+            MTLCommandBufferDescriptor *desc = [MTLCommandBufferDescriptor new];
+            desc.retainedReferences = NO;
+            desc.errorOptions = MTLCommandBufferErrorOptionEncoderExecutionStatus;
+            t_depth++;
+            id cb = [(id<MTLCommandQueue>)self commandBufferWithDescriptor:desc];
+            t_depth--;
+            if (cb) r = (__bridge void *)cb;
+        }
+        if (!r) r = ((IMP_o)_o)(self, _s);
         if (r) hook_cb_class(object_getClass((__bridge id)r));
         if (r && outer) cb_state_q((__bridge id)r, obj_uid(self), 1);
         LEAVE; return r;
     });
     HOOK(c, "commandBufferWithDescriptor:", ^void *(id self, id desc) {
         ENTER(_n);
-        void *r = ((IMP_oo)_o)(self, _s, desc);
+        id use_desc = desc;
+        if (outer && g_encoder_status && [desc isKindOfClass:[MTLCommandBufferDescriptor class]]) {
+            MTLCommandBufferDescriptor *cp = [(MTLCommandBufferDescriptor *)desc copy];
+            cp.errorOptions |= MTLCommandBufferErrorOptionEncoderExecutionStatus;
+            use_desc = cp;
+        }
+        void *r = ((IMP_oo)_o)(self, _s, use_desc);
         if (r) hook_cb_class(object_getClass((__bridge id)r));
         if (r && outer) {
             int unret = 0;
-            @try { unret = ![(MTLCommandBufferDescriptor *)desc retainedReferences]; } @catch (NSException *e) {}
+            @try { unret = ![(MTLCommandBufferDescriptor *)use_desc retainedReferences]; } @catch (NSException *e) {}
             cb_state_q((__bridge id)r, obj_uid(self), unret);
         }
         LEAVE; return r;
@@ -5357,6 +5408,8 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         s = getenv("MTLREC_AFTER");
         g_after_on = s && *s && strcmp(s, "0") != 0;
         if (g_after_on) g_after = open_side(out, ".after.jsonl");
+        s = getenv("MTLREC_GPU_ERROR_STATUS");
+        g_encoder_status = s && *s && strcmp(s, "0") != 0;
         s = getenv("MTLREC_GPU_SNAPSHOT");
         g_gpu_snap = !g_snapshot ? 0 : !s || !*s ? 1 : (int)strtol(s, NULL, 10);
         if (g_gpu_snap) g_gpu = open_side(out, ".gpu.jsonl");

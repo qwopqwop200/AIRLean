@@ -247,7 +247,7 @@ distinguishes buffers that reuse an address.
 | `end` | `enc` | `endEncoding` |
 | `enqueue` | `cb` | an explicit `enqueue` |
 | `commit` | `cb`, optional `q` (format 2.4: queue id for `MTL4CommandQueue` `commit:count:`) | `commit`, `commit:count:` |
-| `complete` | `cb`, `status`; on error `domain`, `code`, `error` | the recorder's completion handler |
+| `complete` | `cb`, `status`; on error `domain`, `code`, `error`, and with `MTLREC_GPU_ERROR_STATUS=1` optional `encoder_info` (`[{label, state, signposts}]`) | the recorder's completion handler |
 | `host_wait` | `cb`, `status` | the program saw the command buffer finish (`waitUntilCompleted`, a final `status`) |
 | `host_event` | `event`, `value` | the program saw a shared event's value |
 | `host_signal` | `event`, `value` | `setSignaledValue:` on a shared event |

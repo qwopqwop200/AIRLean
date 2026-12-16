@@ -1219,6 +1219,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_AFTER` | `1`: also write the bound buffers when each command buffer completes (`<out>.after.jsonl`) | overwritten (`0`) |
 | `MTLREC_EVENTS` | `0`: write no ordering trace | overwritten (`1`; only `record(..., events=False)` gives `0`) |
 | `MTLREC_TRACE` | `1`: print each hooked Metal call on stderr | yours |
+| `MTLREC_GPU_ERROR_STATUS` | `1`: opt-in `MTLCommandBufferErrorOptionEncoderExecutionStatus` and per-dispatch signposts so failed command buffers carry `encoder_info` attributing `gpu-error` findings to their dispatch(es) (evidence only) | yours |
 | `MTLREC_CENSUS` | `1`: count the program's calls of Metal methods the recorder does not hook (exit meta line `census`; [recording-format.md](recording-format.md)) | yours |
 | `MTLREC_LIBDIR` | Folder for the metallibs the program loads from memory (default `libs/` next to the recording) | yours |
 | `MTLREC_TORCH_EXTENTS` | `1`: the Python hook reports PyTorch's tensor extents and custom kernels' array sizes (`oob-tensor`) | overwritten (`1`) |
