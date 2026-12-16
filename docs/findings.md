@@ -250,7 +250,9 @@ A new finding kind, a new producer (`details["source"]`) or a new DEFINITE rule
 (`details["rule"]`, for example `dispatch-race-war-waw`: dispatch races whose differing bytes
 are write-after-read or write-after-write only) starts in preview. It is listed in the preview
 table (`previewTable` in `lean/AIRLean/Verdict/Guards.lean`, copied for the tests in
-`tests/verdict_tables_ref.py`) with the AIRLean version that added it. Without `--preview` its
+`tests/verdict_tables_ref.py`) with the AIRLean version that added it (the `0.2.0`–`0.4.0`
+version strings in `RuleIds.lean` and `Guards.lean` predate the `0.1.0b1` public versioning
+scheme and stay gated under the graduation rules below). Without `--preview` its
 CONFIRMED and DEFINITE findings become SUSPECT; the tier they had is kept in
 `details.preview_tier`, and every finding of a preview checker has `details.preview` set. The
 gate runs on the final list of `analyze.run_pipeline`, so it holds for every entry point. Fuzz

@@ -61,7 +61,7 @@ there.
 | MLX | 0.32.4, 0.32.5, main at `b38ebf4` | other releases (the AIR is read from the shipped metallib) |
 | PyTorch (MPS) | 2.9.1, 2.15.0, nightly 2.17.0.dev20261209 | other releases |
 | llama.cpp / ggml | tag `b13115` | other tags (`airlean.targets.ggml --tag`) |
-| tinygrad | 0.14.0 | other releases |
+| tinygrad | — (bench case is `path: none`; dedicated target driver planned) | 0.14.0 and other releases (recorded as run-time compiled source) |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured

@@ -1049,7 +1049,8 @@ threadgroup otherwise) that applies the numerics and layouts above. Values are e
 combinations listed above (and u8 × i8 → i32 for `convolution2d`); shapes whose SIMD-group grid
 was not measured, other type combinations, and K that differs between A and B give APPROX values.
 Every finding of a launch that uses tensor operations has source `tensor-op` and is a preview
-finding (`findings.gate_preview`; SUSPECT, no Lean decider), and stage D does not confirm its
+finding (`findings.gate_preview`; SUSPECT without `--preview`; `airlean-check` replays `matmul2d`,
+`convolution2d`, `tensor-op-scope` and `tensor-op-uniform`), and stage D does not confirm its
 mismatches. Not modelled (the launch stops as unsupported): `matmul2d` into a non-cooperative
 destination, cooperative inputs over more than one SIMD-group, older
 `cooperative_destination_tensor_*` helper forms, the `_v2` scale arguments (fp8 / int4 formats),
