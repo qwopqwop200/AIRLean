@@ -586,3 +586,7 @@ end AxiomAudit
   MonitorCheck.run_add_definite_mono
   MonitorCheck.run_add_definite_requires_definite
   MonitorCheck.jsonOf_error_not_ok
+  AIRLean.Verdict.Trust.forFinding_decider_nonempty
+  AIRLean.Verdict.Trust.forFinding_theorems_nonempty
+  AIRLean.Rec.DeciderCert.fuzzVerdict_verified_iff
+  AIRLean.Rec.DeciderCert.observedVerdict_verified_iff

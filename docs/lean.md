@@ -351,6 +351,8 @@ sections give the definitions and the remaining theorems.
 | `Verdict/Lint.lean` | `findings_sound`, `findings_eq_pred` | The float-CAS lint's DEFINITE: each finding is an equality `fcmp` at its line, on the result of a `float` compare-exchange call at its CAS line, tested by a conditional branch of the same function. |
 | `Verdict/Select.lean` | `gridLossAxes_pass`, `merge_strongest`, `mergeNew_won`, `capStrong_rank`, `multiFill_definite` | The candidates and selections Lean makes: every grid-loss candidate is a loss the tier guard recomputes (fewer threadgroups run than launched); a merge keeps, for every finding, one of its key at least as strong; a stage-D finding replaces only weaker ones of its key; a cap never raises a tier and leaves no CONFIRMED or DEFINITE where it applies; a DEFINITE survives the multi-fill re-runs only when each ran and saw it DEFINITE. |
 | `Verdict/Seal.lean` | `verifySeals_ok`, `verifySeals_empty_rejects`, `verifySeals_confirmed_needs_confirmed` | The verdict seal log (`AIRLEAN_SEAL_LOG`, `verdictcheck` `verify_seals`): when verification succeeds, every CONFIRMED/DEFINITE finding in the report has a matching seal record written by an authorized Lean decider of its producer, of the same kind, at least as strong a tier, and matching kernel and AIR line when recorded; an empty seal log rejects any strong finding, and a CONFIRMED finding requires a CONFIRMED seal record. |
+| `Verdict/Trust.lean` | `forFinding_decider_nonempty`, `forFinding_theorems_nonempty` | Every finding's `details.trust` record names a non-empty Lean decider and at least one proved theorem (`verdictcheck` `op = "trust"`). |
+| `Rec/DeciderCert.lean` | `fuzzVerdict_verified_iff`, `observedVerdict_verified_iff` | Decider certificate verification (`airlean verify` for `fuzzcheck`, `observed`, `apicheck`, `hazardcheck`, `overflowcheck`): a `fuzzcheck` certificate verifies iff Lean's `Fuzz.answerAll` returns `"confirmed"`, and an `observed` certificate verifies iff `Observed.missing` returns `[]`. |
 
 ### Inter-dispatch ordering and the Metal API
 
@@ -570,8 +572,12 @@ table).
   `[[visible]]` function chosen at run time (a select of function pointers), a table the
   recorder could not describe or that changed after the launch was encoded, a table entry not
   set or past the table.
-- **A per-finding trust record** (`details.trust`, naming the theorems and assumptions a finding
-  rests on) is not written.
+- **Per-finding trust records** (`details.trust`, naming the Lean decider, proved theorems, and
+  assumptions a CONFIRMED/DEFINITE finding rests on) are emitted by `verdictcheck`
+  (`Verdict/Trust.lean`), attached by `findings.guard_tiers`, and embedded in certificates;
+  `airlean verify` (`Rec/DeciderCert.lean`) re-verifies certificates for `fuzzcheck`, `observed`,
+  `apicheck`, `hazardcheck`, and `overflowcheck` in addition to stage-B and launch-limit
+  certificates.
 - **Links from the Lean scheduler** to `Atomics.lean` (`GroupSafe` accepts the `AtomicOK` class
   only at bytes a clean run does not touch), `SimdPhases.lean` (the weaker SIMD-phase race
   check) and `Grid.lean` (across threadgroups); see "Threadgroup scheduler".

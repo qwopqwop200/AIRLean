@@ -105,6 +105,8 @@ import AIRLean.Verdict.Replays
 import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Seal
+import AIRLean.Verdict.Trust
+import AIRLean.Rec.DeciderCert
 import AIRLean.Bounds.Fuzz
 import AIRLean.Bounds.FuzzSound
 import AIRLean.Fuzz.Num

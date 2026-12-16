@@ -15,6 +15,7 @@ import AIRLean.Verdict.PatchAccept
 import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Seal
+import AIRLean.Verdict.Trust
 
 /-!
 `lake exe verdictcheck`: the verdict rules of `AIRLean.Verdict` for
@@ -193,6 +194,7 @@ def answer (j : Json) : Except String Json := do
     | v => throw s!"path is not a string: {v.compress}"
   | .str "build-fail" => pure (BuildFail.answer j)
   | .str "kernel-identity" => pure (KernelIdentity.answer j)
+  | .str "trust" => pure (Trust.answer j)
   | .str "tables" => pure (tables (← extraBugs j))
   | .str "echo" => pure (Json.mkObj [("value", get j "value")])
   | .str op => match Select.answer? op j with
