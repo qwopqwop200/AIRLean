@@ -19,5 +19,7 @@ stages and writes the results to `out/targets/<target>/`:
 `openmm` records and analyses OpenMM Metal (`openmm-metal`) Python MD workloads and `TestMetal*` binaries (atomics-focused);
 `cubecl` discovers and records Rust CubeCL/Burn Metal test binaries (`cargo test --features metal`);
 `mnn` discovers and records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries;
+`core_ai` records and analyses Core AI / custom Apple Silicon Metal kernel harnesses, separating custom kernels from Apple framework dispatches;
+`mojo_max` provides local-only AIR capture for user-installed Mojo/MAX Metal workloads (no proprietary compiler artifacts are bundled);
 `models` defines the model-level targets that scripts/model_targets.py checks.
 """
