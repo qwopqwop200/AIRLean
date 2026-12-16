@@ -22,9 +22,9 @@ time, so later runs ask lake again only after a source changed.
 An installed AIRLean (no source checkout) runs the executables its macOS arm64 wheel carries in
 airlean/_lean/bin, built in CI from the Lean sources in airlean/_lean/src and linked against
 the Lean toolchain's runtime and library in airlean/_lean/lib (scripts/build_wheel.py). Each
-NAME.airlean holds the hash of those sources and the sizes of the executable and the library;
-an executable is current only when they match the installed files. There is no lake and no
-fallback: a missing or stale one stops the run (exit 4).
+NAME.airlean holds the SHA-256 of those sources, the executable and the shared library;
+an executable is current only when all three hashes match the installed files. There is no lake and no
+fallback: a missing, stale or tampered one stops the run (exit 4).
 """
 from __future__ import annotations
 
@@ -150,6 +150,18 @@ def sources_hash(root: Path | None = None) -> str:
     return _hashes[root]
 
 
+def file_sha256(p: Path) -> str:
+    """SHA-256 hex digest of file `p`, or '' if `p` cannot be read."""
+    d = hashlib.sha256()
+    try:
+        with p.open("rb") as fh:
+            for chunk in iter(lambda: fh.read(1 << 20), b""):
+                d.update(chunk)
+    except OSError:
+        return ""
+    return d.hexdigest()
+
+
 def stale(name: str) -> str:
     """"" when `name` is built from the current Lean sources, else why not (once per process
     and build of the executable)."""
@@ -159,7 +171,8 @@ def stale(name: str) -> str:
     except OSError:
         return f"no {name}"
     if BUNDLED:
-        return "" if _read(exe.with_name(name + ".airlean")) == bundle_stamp(exe) else \
+        expected = bundle_stamp(exe)
+        return "" if (expected and _read(exe.with_name(name + ".airlean")) == expected) else \
             f"{name} is stale: not built from the installed Lean sources"
     memo = (exe, st.st_size, st.st_mtime_ns)
     if memo not in _said:
@@ -169,14 +182,12 @@ def stale(name: str) -> str:
 
 def bundle_stamp(exe: Path) -> str:
     """What NAME.airlean next to a wheel's executable holds (scripts/build_wheel.py): the
-    sources' hash, its size and the size of the library in ../lib it is linked against."""
-    sizes = []
-    for p in (exe, exe.parent.parent / "lib" / SHARED):
-        try:
-            sizes.append(p.stat().st_size)
-        except OSError:
-            sizes.append(-1)
-    return f"{sources_hash()} {sizes[0]} {sizes[1]}\n"
+    SHA-256 of the Lean sources, the executable itself and the shared library in ../lib."""
+    exe_sha = file_sha256(exe)
+    shared_sha = file_sha256(exe.parent.parent / "lib" / SHARED)
+    if not exe_sha or not shared_sha:
+        return ""
+    return f"sha256 {sources_hash()} {exe_sha} {shared_sha}\n"
 
 
 def _read(p: Path) -> str:

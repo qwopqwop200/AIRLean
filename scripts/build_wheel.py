@@ -9,8 +9,8 @@
    linked again from lake's objects (NAME.rsp) against the toolchain's libleanshared.dylib in
    lib/ instead of Lean's static libraries, and the Lean sources they were built from in src/.
    Statically linked, each executable holds Lean's runtime and library (about 100 MB); linked
-   once, the wheel is about 50 MB. bin/NAME.airlean holds the hash of the sources and the sizes
-   of the executable and the library, which an installed AIRLean checks (leanexe.stale);
+   once, the wheel is about 50 MB. bin/NAME.airlean holds the SHA-256 of the sources, the
+   executable and libleanshared.dylib, which an installed AIRLean checks (leanexe.stale);
 3. `uv build --wheel` of that copy, tagged py3-none-macosx_14_0_arm64.
 
 The checkout is not changed. Exit 0, or 1 with what failed.
@@ -53,11 +53,12 @@ def relink(name: str, out: Path) -> None:
         raise ToolError(f"linking {name} against {leanexe.SHARED} failed: {r.stderr[-1000:]}")
 
 
-def bundle(dest: Path) -> None:
-    """dest/bin: every executable of EXES, relinked, with its NAME.airlean; dest/lib: the
-    library they are linked against; dest/src: the Lean sources. ToolError unless each
-    executable is built from the current sources."""
-    bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
+def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
+    """dest/bin: every executable of `names` (default EXES), relinked, with its NAME.airlean;
+    dest/lib: the library they are linked against; dest/src: the Lean sources. ToolError unless
+    each executable is built from the current sources."""
+    targets = tuple(names) if names is not None else tuple(leanexe.EXES)
+    bad = [why for name in targets if (why := leanexe.stale(name))]
     if bad:
         raise ToolError("; ".join(bad))
     for p in leanexe._sources(leanexe.LEAN):
@@ -65,17 +66,41 @@ def bundle(dest: Path) -> None:
         q.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, q)
     (dest / "lib").mkdir(parents=True, exist_ok=True)
-    toolchain, _ = lake_link(next(iter(leanexe.EXES)))
+    toolchain, _ = lake_link(targets[0])
     shutil.copyfile(toolchain / "lib" / "lean" / leanexe.SHARED, dest / "lib" / leanexe.SHARED)
     (dest / "bin").mkdir(parents=True, exist_ok=True)
-    for name in leanexe.EXES:
+    for name in targets:
         exe = dest / "bin" / name
         relink(name, exe)
         (dest / "bin" / f"{name}.airlean").write_text(leanexe.bundle_stamp(exe))
 
 
+def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
+    """Bundle `names` (default EXES) twice in separate directories and verify that every
+    executable, libleanshared.dylib and .airlean stamp has identical SHA-256 across both builds."""
+    targets = tuple(names) if names is not None else tuple(leanexe.EXES)
+    with tempfile.TemporaryDirectory() as tmp:
+        d1, d2 = Path(tmp) / "build1", Path(tmp) / "build2"
+        bundle(d1, targets)
+        bundle(d2, targets)
+        hashes: dict[str, str] = {}
+        rels = [f"lib/{leanexe.SHARED}"] + [f"bin/{n}" for n in targets] + [f"bin/{n}.airlean" for n in targets]
+        diffs = []
+        for rel in rels:
+            h1 = leanexe.file_sha256(d1 / rel)
+            h2 = leanexe.file_sha256(d2 / rel)
+            hashes[rel] = h1
+            if not h1 or h1 != h2:
+                diffs.append(f"{rel}: {h1[:16]} != {h2[:16]}")
+        if diffs:
+            raise ToolError("reproducibility check failed: " + "; ".join(diffs))
+        return hashes
+
+
 def main(argv: list) -> int:
-    out = Path(argv[0] if argv else REPO / "dist").resolve()
+    verify = "--verify-reproducible" in argv
+    pos = [a for a in argv if a != "--verify-reproducible"]
+    out = Path(pos[0] if pos else REPO / "dist").resolve()
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         print("build_wheel: the Lean executables are built for macOS arm64 only", file=sys.stderr)
         return 1
@@ -83,6 +108,15 @@ def main(argv: list) -> int:
     if r.returncode:
         print(f"build_wheel: lake build failed (exit {r.returncode})", file=sys.stderr)
         return 1
+    if verify:
+        try:
+            hashes = verify_reproducible()
+        except ToolError as e:
+            print(f"build_wheel: {e}", file=sys.stderr)
+            return 1
+        print(f"build_wheel: reproducible ({len(hashes)} files verified)")
+        if not pos:
+            return 0
     files = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True,
                            check=True).stdout.splitlines()
     with tempfile.TemporaryDirectory() as tmp:

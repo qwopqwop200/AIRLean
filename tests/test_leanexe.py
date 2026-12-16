@@ -238,9 +238,33 @@ def test_a_wheel_runs_the_executables_built_from_its_sources(tree, tmp_path, mon
     assert leanexe.stale("x") == ""
     (dest / "lib" / leanexe.SHARED).write_text("another lib")        # another library
     assert leanexe.stale("x") == stale
+    # Same-size 1-byte tamper in libleanshared.dylib must still be caught by SHA-256 (exit 4)
+    (dest / "lib" / leanexe.SHARED).write_text("lic")
+    assert leanexe.stale("x") == stale
+    with pytest.raises(ToolError, match=f"this needs `lake exe x`: {stale}"):
+        leanexe.require("x", "this")
     (dest / "lib" / leanexe.SHARED).write_text("lib")
     assert leanexe.stale("x") == ""
+    # Same-size 1-byte tamper in executable must also be caught by SHA-256 (exit 4)
+    (dest / "bin" / "x").write_text("exf")
+    assert leanexe.stale("x") == stale
+    with pytest.raises(ToolError, match=f"this needs `lake exe x`: {stale}"):
+        leanexe.require("x", "this")
+    (dest / "bin" / "x").write_text("exe")
+    assert leanexe.stale("x") == ""
+    stamp_parts = (dest / "bin" / "x.airlean").read_text().strip().split()
+    assert stamp_parts[0] == "sha256" and len(stamp_parts) == 4 and all(len(h) == 64 for h in stamp_parts[1:])
     (dest / "bin" / "x").write_text("exe, cut")                      # another executable
     assert leanexe.stale("x") == stale
     (dest / "bin" / "x.airlean").unlink()
     assert leanexe.stale("x") == stale
+
+
+def test_wheel_bundle_reproducible_across_two_builds():
+    """Relinking a real Lean executable twice in separate folders yields identical SHA-256 hashes."""
+    spec = importlib.util.spec_from_file_location("build_wheel_repro", REPO / "scripts" / "build_wheel.py")
+    bw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bw)
+    hashes = bw.verify_reproducible(("verdictcheck",))
+    assert set(hashes) == {f"lib/{leanexe.SHARED}", "bin/verdictcheck", "bin/verdictcheck.airlean"}
+    assert all(len(h) == 64 for h in hashes.values())
