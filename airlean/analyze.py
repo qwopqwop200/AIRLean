@@ -160,7 +160,7 @@ interpreting = False            # the interpreter stage runs: an interrupt repor
 
 
 def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=None,
-                  threadgroups=None, served=None, deadline=None, risk_key=None):
+                  threadgroups=None, served=None, deadline=None, risk_key=None, on_done=None):
     """served(d): the stored report of launch d (the result cache), None to analyse it. An
     interrupt (Interrupted) ends the stage: the launches not analysed yet get reports that say
     so, and `status` says the run was interrupted."""
@@ -170,7 +170,7 @@ def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=No
     try:
         interpreting = True
         return _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups,
-                        served, first, out, deadline=deadline, risk_key=risk_key)
+                        served, first, out, deadline=deadline, risk_key=risk_key, on_done=on_done)
     except Interrupted as e:
         done = {(r.dispatch.key(), launch_signature(r.dispatch)) for r in out}
         lost = [d for d in first.values() if (d.key(), launch_signature(d)) not in done]
@@ -339,7 +339,7 @@ def _spill_dispatch(d: Dispatch, store) -> Dispatch:
 
 
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
-             first, out, *, deadline=None, risk_key=None):
+             first, out, *, deadline=None, risk_key=None, on_done=None):
     groups: dict = {}
     for d in ds:
         groups.setdefault(launch_signature(d), []).append(d)
@@ -385,6 +385,8 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
             if clamped:
                 r.budget_clamped = True
             out.append(r)
+            if on_done is not None:
+                on_done(r)
             if progress:
                 progress(len(out) - 1, n, r)
             if stage_cb is not None and symb_budget and getattr(r, "symb_findings", None) is not None:
@@ -396,7 +398,7 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
     # every launch still queued in it: retry those once in a new pool
     for _attempt in range(2):
         todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), eff_workers, out, n, progress,
-                         deadline=deadline)
+                         deadline=deadline, on_done=on_done)
         if not todo:
             return out
     for d in todo:
@@ -458,7 +460,7 @@ def _crashed(d, why: str, how: str = "worker crashed"):
     return r
 
 
-def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None) -> list:
+def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=None) -> list:
     """Run `todo` in a pool of `workers` processes (_sem_one with `args` and a dynamically
     allocated `tg_threads` per launch), appending reports to `out`; return the launches lost
     because the pool broke."""
@@ -513,6 +515,8 @@ def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None) -> list:
                 if clamped:
                     r.budget_clamped = True
                 out.append(r)
+                if on_done is not None:
+                    on_done(r)
                 if progress:
                     progress(len(out) - 1, n, r)
                 if stage_cb is not None and symb_budget and getattr(r, "symb_findings", None) is not None:
@@ -548,7 +552,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                        threadgroups: Optional[str] = None, witness: bool = False,
                        cache_ctx: Optional[str] = None, unchanged: frozenset = frozenset(),
                        deadline: Optional[float] = None, budget: Optional[float] = None,
-                       changed_code: frozenset = frozenset()) -> Analysis:
+                       changed_code: frozenset = frozenset(), journal=None) -> Analysis:
     """rec: the recording path; its events file lets stage A chain outputs into the next
     dispatch's inputs (without it nothing is chained). symb: also run the symbolic all-threads stage (airlean.symb) on launches the interpreter
     did not run whole (sampled, or cut by the time limit). triage: auto-triage SUSPECT findings
@@ -572,6 +576,14 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     from .pipeline import tag_code
     keys = {d.key(): cache.launch_key(d, cache_ctx) for d in sel} if cache_ctx else {}
     stored = {k: cache.get(key) for k, key in keys.items() if key}
+    if journal is not None:
+        for d in sel:
+            dk = d.key()
+            ent = stored.setdefault(dk, {})
+            if "a" not in ent and (ja := journal.get("a", dk)):
+                ent["a"] = ja
+            if "b" not in ent and (jb := journal.get("b", dk)):
+                ent["b"] = jb
     served_a = set()
     replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
     from .dispatch import ContentStore
@@ -621,8 +633,11 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 found += tag_code(r.findings, r.dispatch)
                 replays.append([*r.dispatch.key(), r.status, bool(r.inputs_exact), str(r.error or "")])
                 if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
-                    cache.put(keys.get(r.dispatch.key()), "a", {"status": r.status, "findings": [
-                        f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""})
+                    a_entry = {"status": r.status, "findings": [
+                        f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""}
+                    cache.put(keys.get(r.dispatch.key()), "a", a_entry)
+                    if journal is not None:
+                        journal.record("a", r.dispatch.key(), a_entry)
             gres = {r.dispatch.key(): r for r in res}
             sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres else d for d in sel]
             for r in res:
@@ -657,10 +672,19 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                  else 1 if d.key() in cached_truncated else 2)
                 if (deadline is not None or changed_code or cached_truncated) else None
             )
+            def _on_sem_done(r):
+                if journal is None:
+                    return
+                if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
+                        or r.how in (BUDGET, INTERRUPTED)
+                        or (getattr(r, "budget_clamped", False) and r.time_limited)):
+                    journal.record("b", r.dispatch.key(), _stored(r))
+
             # workers finish in any order; recording order keeps stats and findings deterministic
             reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
                                         symb_budget if symb else None, out.status, threadgroups,
-                                        _serve_b, deadline=deadline, risk_key=risk_key),
+                                        _serve_b, deadline=deadline, risk_key=risk_key,
+                                        on_done=_on_sem_done),
                           key=lambda r: r.dispatch.key())
             for r in reps:
                 tag_code(r.findings, r.dispatch)
@@ -857,6 +881,7 @@ class Options:
     witness: bool = False             # witness certificates of DEFINITE findings (airlean.verify)
     allow_gpu: bool = False           # stage A also with --untrusted (airlean.sandbox)
     cache: bool = False               # the result cache (airlean.cache); never with witness
+    resume: Optional[object] = None   # True (default journal path) or path to per-run journal (--resume)
     unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
     changed_code: frozenset = frozenset()  # risk-ordering priority tier 0: (kernel, code_hash) changed since baseline
     live: Optional[object] = None     # --live-validation: the second run (airlean.live.LiveRun)
@@ -929,10 +954,26 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         changed_code = frozenset(c for c in code.values() if c[1] and c not in o.unchanged)
     ctx = None
     # a certificate needs the AIR file of this run
+    ctx_opts = {"gpu": gpu, "sem": o.sem, "repeats": o.repeats, "symb": o.symb,
+                "sem_time_limit": o.sem_time_limit, "threadgroups": o.threadgroups}
     if o.cache and not o.witness:
         from .cache import context
-        ctx = context({"gpu": gpu, "sem": o.sem, "repeats": o.repeats, "symb": o.symb,
-                       "sem_time_limit": o.sem_time_limit, "threadgroups": o.threadgroups})
+        ctx = context(ctx_opts)
+    run_journal = None
+    if o.resume and not o.witness:
+        from .cache import context
+        from .journal import RunJournal, default_journal_path, recording_stamp
+        jctx = ctx or context(ctx_opts)
+        if isinstance(o.resume, (str, Path)):
+            jpath = Path(o.resume)
+        elif rec:
+            jpath = default_journal_path(rec)
+        else:
+            jpath = None
+        if jpath is not None:
+            run_journal = RunJournal(jpath, jctx, recording_stamp(rec))
+            if run_journal.resumed_count:
+                o.log(f"--resume: loaded {run_journal.resumed_count} completed launch result(s) from {jpath}")
     crashed_imgs: set = set()
     if rec:
         pre_imgs = meta_images(rec)
@@ -953,7 +994,11 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
                              gpu_workers=o.gpu_workers, rec=rec, only=only,
                              threadgroups=o.threadgroups, witness=o.witness, cache_ctx=ctx,
                              unchanged=unchanged, deadline=deadline, budget=o.budget,
-                             changed_code=changed_code)
+                             changed_code=changed_code, journal=run_journal)
+    if run_journal is not None and not res.status.interrupted and not any(
+        "stopped at --budget" in u for u in res.status.untrusted
+    ):
+        run_journal.mark_complete()
     n = len(ds) if only is None else len(only)
     o.log(f"analysed {n} launches in {time.time() - t0:.1f} s"
           + (f"; the result cache served {res.coverage.from_cache} of them" if ctx else ""))

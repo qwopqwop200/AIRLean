@@ -387,7 +387,9 @@ file or app bundle is never modified. SIP-protected platform binaries under `/us
 but before the command (`record run.jsonl -c CODE` works). It streams the program's output and
 exits as described in [Program status](#program-status): 3 when the program failed, hit
 `--timeout` or recorded nothing (unless `--allow-empty`), else 0. `analyze` takes the analysis
-options of `check`. From Python, `airlean.record.recorder.record()` captures the output
+options of `check`, plus `--resume [JOURNAL.jsonl]` to persist completed per-launch results
+incrementally to a per-run journal and resume after an interruption (matching a fresh run from
+scratch whenever the recording, options, and AIRLean build are unchanged). From Python, `airlean.record.recorder.record()` captures the output
 instead (`record.last_stdout`, `record.last_stderr`; `tee=True` streams it), leaves how the
 program ended in `record.last_status`, and raises `RecorderError` at `timeout=` unless
 `partial=True`.
