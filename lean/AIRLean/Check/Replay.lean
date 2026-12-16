@@ -11,6 +11,7 @@ import AIRLean.Check.Texture
 import AIRLean.Sem.MathTab
 import AIRLean.Check.PoisonBranch
 import AIRLean.Sem.Tensor
+import AIRLean.Sem.SpecUlp
 
 /-!
 # Replaying a stage-B witness
@@ -843,6 +844,10 @@ poison: that thread `chose`, so a poison use is never confirmed on it and no ver
 /-- The note `unknowns` gives the instructions it rewrites (a bit `Eval` does not use). -/
 def noteUnknown : UInt8 := 4
 
+/-- Note marking a `SpecUlp`-covered math intrinsic whose result is tracked as a closed float
+interval rather than immediately replaced with poison (`8-3 / L5`). -/
+def noteSpecUlp : UInt8 := 8
+
 /-- The instructions of `mod` by line (one instruction per line of the AIR). -/
 def instrsByLine (mod : IR.Module) : Std.HashMap Nat Instr :=
   mod.functions.foldl (fun m f => f.blocks.foldl (fun m b => b.instrs.foldl (fun m i => m.insert i.line i) m) m) {}
@@ -865,6 +870,16 @@ def unknowns (mod : IR.Module) (p : Eval.Prog) : Eval.Prog :=
     -- a collective is the scheduler's (`GroupEval`: an approximate reduction is `Th.approx`);
     -- `Ops.approx`'s static bound would make a shuffle's exact result poison
     | .sync .. => i
+    | .ext name (.float k) _ =>
+      if i.note &&& Eval.noteApprox != 0 && (SpecUlp.specUlp name k).isSome then
+        { i with note := (i.note &&& ~~~Eval.noteApprox) ||| noteSpecUlp }
+      else if i.note &&& Eval.noteApprox == 0 then i else
+      match byLine.get? i.line with
+      | some ins =>
+        match resultOnly ins, Eval.poisonOf mod ins.ty with
+        | true, .ok pz => { i with op := .select pz1 pz1 pz1 pz, note := noteUnknown }
+        | _, _ => i
+      | none => i
     | _ =>
       if i.note &&& Eval.noteApprox == 0 then i else
       match byLine.get? i.line with
@@ -1163,6 +1178,8 @@ structure RTh (P : Type) where
   hits : Nat := 0
   /-- Events `Hooks.watch` marked as making the run no evidence (answer 3). -/
   marks : Nat := 0
+  /-- Spec-ULP enclosing intervals for registers holding approximate math results (`Sem.SpecUlp`). -/
+  ivs : Std.HashMap Nat SpecUlp.Interval := {}
   /-- Fences and atomics whose order is not relaxed it requested (`liftY`): the race judge
   models relaxed atomics only (`Check/Relaxed.lean`). -/
   orders : Nat := 0
@@ -1693,10 +1710,154 @@ def watchRTh {P : Type} (hk : Hooks) (rt : RTh P) (e : ThreadEvent) : RTh P :=
   | 3 => { rt with marks := rt.marks + 1 }
   | _ => { rt with seen := rt.seen + 1, hits := rt.hits + 1 }
 
+/-- Single-thread run loop with Spec-ULP interval tracking (`Sem.SpecUlp`): identical to
+`Eval.runEvent`, except `noteSpecUlp` math intrinsics store `.poison` in `t.regs[dst]` and their
+enclosing `[lo, hi]` interval in `ivs[dst]`; affine float ops propagate intervals soundly while
+keeping `.poison` in `t.regs`; `fcmp` and `fptosi`/`fptoui` collapse an interval to an exact
+concrete value ONLY when every float in `[lo, hi]` yields the exact same result. Any unhandled
+use sees `.poison` and sets `chose := true`. -/
+def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel : Nat)
+    (t0 : Eval.Thread) (pm0 : P) (ivs0 : Std.HashMap Nat SpecUlp.Interval) :
+    ThreadEvent × Eval.Thread × P × Bool × Std.HashMap Nat SpecUlp.Interval := Id.run do
+  let mut t := t0
+  let mut pm := pm0
+  let mut u := false
+  let mut ivs := ivs0
+  let mut k := fuel
+  while k > 0 do
+    k := k - 1
+    let ins := (q.fns.getD t.fn default).code.getD t.pc default
+    let ivOf (ivs : Std.HashMap Nat SpecUlp.Interval) (regs : Array Val) : Eval.Opnd → Option SpecUlp.Interval
+      | .reg r =>
+        match ivs.get? r with
+        | some iv => some iv
+        | none => match Eval.fetch regs (.reg r) with
+          | .flt fk b => SpecUlp.point fk b
+          | _ => none
+      | .const (.flt fk b) => SpecUlp.point fk b
+      | _ => none
+    let hasIv (ivs : Std.HashMap Nat SpecUlp.Interval) : Eval.Opnd → Bool
+      | .reg r => ivs.contains r
+      | .const _ => false
+    if ins.note &&& noteSpecUlp != 0 then
+      match ins.op with
+      | .ext name rty args =>
+        let vals := args.map (Eval.fetch t.regs)
+        let okOps := !vals.any (fun v => deepPoison v || deepUndef v)
+        let pz := Val.poison rty
+        match (if okOps then SpecUlp.evalCall name ftz rty vals else none) with
+        | some iv =>
+          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst pz else t.regs
+          t := { t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }
+          ivs := if ins.dst != 0 then ivs.insert ins.dst iv else ivs
+          continue
+        | none =>
+          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst pz else t.regs
+          t := { t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }
+          ivs := if ins.dst != 0 then ivs.erase ins.dst else ivs
+          u := true
+          continue
+      | _ => pure ()
+    let handled : Option (Eval.Thread × Bool × Std.HashMap Nat SpecUlp.Interval) :=
+      if ivs.isEmpty then none else
+      match ins.op with
+      | .fneg _ fk x =>
+        if !hasIv ivs x then none else
+        match (ivOf ivs t.regs x).bind SpecUlp.fnegIv with
+        | some iv =>
+          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
+          some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
+                if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
+        | none => none
+      | .fbin op _ fk x y =>
+        if !(hasIv ivs x || hasIv ivs y) then none else
+        match ivOf ivs t.regs x, ivOf ivs t.regs y with
+        | some ix, some iy =>
+          match SpecUlp.fbinIv op ftz ix iy with
+          | some iv =>
+            let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
+            some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
+                  if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
+          | none => none
+        | _, _ => none
+      | .fcmp pred _ _ x y =>
+        if !(hasIv ivs x || hasIv ivs y) then none else
+        match ivOf ivs t.regs x, ivOf ivs t.regs y with
+        | some ix, some iy =>
+          match SpecUlp.fcmpIv pred ix iy with
+          | some bres =>
+            let v := Val.int 1 (if bres then 1 else 0)
+            let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
+            some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
+                  if ins.dst != 0 then ivs.erase ins.dst else ivs)
+          | none => none
+        | _, _ => none
+      | .cast op _ (.float _) (.int w) x _ =>
+        if !(op == .fptosi || op == .fptoui) || !hasIv ivs x then none else
+        match (ivOf ivs t.regs x).bind (SpecUlp.fptoiIv (op == .fptosi) w) with
+        | some bits =>
+          let v := Val.int w bits
+          let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
+          some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
+                if ins.dst != 0 then ivs.erase ins.dst else ivs)
+        | none => none
+      | .ext name rty args =>
+        match SpecUlp.airConvertInt? name, rty, args.toList with
+        | some (signed, w), .int w', [x] =>
+          if w != w' || !hasIv ivs x then none else
+          match (ivOf ivs t.regs x).bind (SpecUlp.fptoiIv signed w) with
+          | some bits =>
+            let v := Val.int w bits
+            let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst v else t.regs
+            some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
+                  if ins.dst != 0 then ivs.erase ins.dst else ivs)
+          | none => none
+        | _, .float fk, [xa, xb, xc] =>
+          if !SpecUlp.isFmaName name || !(hasIv ivs xa || hasIv ivs xb || hasIv ivs xc) then none else
+          match ivOf ivs t.regs xa, ivOf ivs t.regs xb, ivOf ivs t.regs xc with
+          | some ia, some ib, some ic =>
+            match SpecUlp.fmaIv ftz ia ib ic with
+            | some iv =>
+              let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
+              some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
+                    if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
+            | none => none
+          | _, _, _ => none
+        | _, _, _ => none
+      | _ => none
+    if let some (t', u', ivs') := handled then
+      t := t'
+      u := u || u'
+      ivs := ivs'
+      continue
+    let clearIvs (m : Std.HashMap Nat SpecUlp.Interval) : Std.HashMap Nat SpecUlp.Interval :=
+      if m.isEmpty then m
+      else if ins.op matches .call .. || ins.op matches .ret .. then {}
+      else
+        let m1 := if ins.dst != 0 then m.erase ins.dst else m
+        match ins.op with
+        | .br e => e.moves.foldl (fun acc (d, _) => acc.erase d) m1
+        | .condbr _ et ef =>
+          ef.moves.foldl (fun acc (d, _) => acc.erase d) (et.moves.foldl (fun acc (d, _) => acc.erase d) m1)
+        | .switch _ ed cs =>
+          let m2 := ed.moves.foldl (fun acc (d, _) => acc.erase d) m1
+          cs.foldl (fun acc (_, e) => e.moves.foldl (fun a (d, _) => a.erase d) acc) m2
+        | _ => m1
+    match Eval.step ops q unknownHook t pm u with
+    | .next t' pm' u' =>
+      let fellBack := !ivs.isEmpty && ins.dst != 0 && (t'.regs[ins.dst]?.any deepPoison)
+      t := t'
+      pm := pm'
+      u := u' || fellBack
+      ivs := clearIvs ivs
+    | .stop e t' pm' u' =>
+      return (e, t', pm', u', clearIvs ivs)
+  return (.fault .budget 0, t, pm, u, ivs)
+
 /-- Thread `rt` up to its next scheduler request (`GroupEval.next`), going past the faults the
 interpreter goes past unless `want` (thread index, line, fault) says to stop there. `k` bounds
 the evaluator runs. -/
-def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
+def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Yield (RTh P) M
   | 0, rt => .fault .budget 0 rt
   | k + 1, rt =>
     if rt.th.spinning then liftY hk rt (notedAtomic (GroupEval.next (M := M) ops p cd cap rt.th)) else
@@ -1705,9 +1866,14 @@ def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
       let lim := match rt.th.stepCap with
         | some c => min c cap
         | none => cap
-      let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
+      let (e, t, pm, u, ivs') :=
+        if hasSpecUlp then
+          runEventSpecUlp ops q cd.ftz (lim - rt.th.t.steps) rt.th.t rt.th.pm rt.ivs
+        else
+          let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
+          (e, t, pm, u, rt.ivs)
       let e := gaEvent ga e
-      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u }
+      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u, ivs := ivs' }
       let rt := watchRTh hk rt e
       let line := evLine e
       if let some (name, rty, args, tline, th) := tensorCallOf p ga rt.th e then
@@ -1753,16 +1919,16 @@ def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
         match a with
         | .cont th c =>
           let dropped := rt.dropped || droppedAt p rt.th e
-          rgo q k { rt with th, past := gone, chose := rt.chose || c, dropped }
+          rgo q hasSpecUlp k { rt with th, past := gone, chose := rt.chose || c, dropped }
         | .exit => .done { rt with past := gone }
-        | .select th => rgo q k { rt with th, chose := true }
+        | .select th => rgo q hasSpecUlp k { rt with th, chose := true }
         | .stop => .fault f line rt
       | none =>
         match hk.tex e with
-        | some (.now v u) => rgo q k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || u }
+        | some (.now v u) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || u }
         | some (.load l n u f) =>
           -- memory a dropped store may have written gives no known texel
-          if unknownMem l.alloc then rgo q k { rt with th := GroupEval.resumed rt.th (some u), chose := true } else
+          if unknownMem l.alloc then rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := true } else
           .load l n line rt fun r bs => match f bs with
             | some v => { r with th := GroupEval.resumed r.th (some v) }
             | none => { r with th := GroupEval.resumed r.th (some u), chose := true }
@@ -1772,7 +1938,7 @@ def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
         | none =>
         if let some r := (unknownMemAt unknownMem poisonOf e).orElse fun _ => slotAt cd poisonOf slots e then
           match r with
-          | .ok u => rgo q k { rt with th := GroupEval.resumed rt.th (some u), chose := rt.chose || deepPoison u }
+          | .ok u => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := rt.chose || deepPoison u }
           | .error w => .fault (.unsupported w) line rt
         else
         let (e, uk) := storeUndefPoison e
@@ -1785,22 +1951,22 @@ def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
         | some ss =>
           match GroupEval.storesY (M := M) rt.th line ss with
           | .inl y => liftY hk { rt with chose := true } y
-          | .inr th => rgo q k { rt with th, chose := true }
+          | .inr th => rgo q hasSpecUlp k { rt with th, chose := true }
         | none =>
           match GroupEval.request (M := M) ops cd rt.th e with
           | .inl y =>
             match atomicAccess probe e y, pastAtomic p poisonOf rt.th with
             | some f, some th =>
               if want rt.idx line f then .fault f line rt
-              else rgo q k { rt with th, past := rt.past.push (f, line), chose := true, dropped := true }
-            | none, some th => if unknownAtomic unknownMem e then rgo q k { rt with th, chose := true }
+              else rgo q hasSpecUlp k { rt with th, past := rt.past.push (f, line), chose := true, dropped := true }
+            | none, some th => if unknownAtomic unknownMem e then rgo q hasSpecUlp k { rt with th, chose := true }
               else liftY hk rt (if atomicStore e then y else notedAtomic y)
             | _, _ => liftY hk rt (if atomicStore e then y else notedAtomic y)
-          | .inr th => rgo q k { rt with th }
+          | .inr th => rgo q hasSpecUlp k { rt with th }
     | .mload ety n _ [] got =>
       -- the last element read: answer the vector and run on (as `GroupEval.next`)
       let v := Val.vec (got ++ Array.replicate (n - got.size) (.undef ety))
-      rgo q k { rt with th := GroupEval.resumed rt.th (some v) }
+      rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some v) }
     | _ => liftY hk rt (notedAtomic (GroupEval.next (M := M) ops p cd cap rt.th))
 
 end
@@ -3026,11 +3192,12 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   -- `simdgroup_matrix` products are unknown, except on a GPU whose fma chain was measured
   let mma := if mach.measured then {} else mmaLines mod
   let tprios := tensorPrios mod
+  let hasSpecUlp := q.fns.any fun fn => fn.code.any fun ins => ins.note &&& noteSpecUlp != 0
   let go (ops : Ops P) (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) :
       Group.Yield (RTh P) M :=
     rgo (M := M) ops prog cd lim.stepCap poisonOf probe want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf, tprios }
-      q (lim.stepCap + 1) rt
+      q hasSpecUlp (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem
   for name in mod.staticInits do

@@ -9,6 +9,7 @@ import AIRLean.Sem.Texture
 import AIRLean.Sem.DiffExec
 import AIRLean.Sem.WitTrace
 import AIRLean.Sem.PerfFacts
+import AIRLean.Sem.SpecUlp
 
 /-!
 # The evaluator as a stage B finder
@@ -366,6 +367,8 @@ structure FT where
   seg : Nat := 0
   /-- Its store is a texture write's, which the interpreter does not record (`Texture.Ans`). -/
   quiet : Bool := false
+  /-- Spec-ULP enclosing intervals for registers holding approximate math results (`Sem.SpecUlp`). -/
+  ivs : Std.HashMap Nat SpecUlp.Interval := {}
 
 instance : Inhabited FT := ⟨{ g := default, sh := default }⟩
 
@@ -2221,8 +2224,118 @@ private def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : M
   -- a `ptrtoint` constant operand: the result joins its taint (`ptrLines`)
   let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || !c.ptrLines.contains ins.line then sh' else
     { sh' with regs := sh'.regs.modify ins.dst fun s => s.map ptrSh }
+  -- Spec-ULP interval tracking (`Sem.SpecUlp`): enclose approximate math calls and collapse
+  -- comparisons / integer conversions to exact only when every float in [lo, hi] agrees.
+  let (o, sh', ivs') :=
+    let needUlp := !ft.ivs.isEmpty || (match ins.op with
+      | .ext name (.float k) _ => (SpecUlp.specUlp name k).isSome
+      | _ => false)
+    if !needUlp then (o, sh', ft.ivs)
+    else match o with
+    | .next t' pm a =>
+      let ivs0 := ft.ivs
+      let ivs1 :=
+        if ins.op matches .call .. || ins.op matches .ret .. then ({} : Std.HashMap Nat SpecUlp.Interval)
+        else
+          let m1 := if ins.dst != 0 then ivs0.erase ins.dst else ivs0
+          match ins.op with
+          | .br e => e.moves.foldl (fun m (d, _) => m.erase d) m1
+          | .condbr _ et ef =>
+            ef.moves.foldl (fun m (d, _) => m.erase d) (et.moves.foldl (fun m (d, _) => m.erase d) m1)
+          | .switch _ ed cs =>
+            let m2 := ed.moves.foldl (fun m (d, _) => m.erase d) m1
+            cs.foldl (fun m (_, e) => e.moves.foldl (fun m' (d, _) => m'.erase d) m) m2
+          | _ => m1
+      let hasIv : Opnd → Bool
+        | .reg r => ivs0.contains r
+        | .const _ => false
+      let ivOf (op : Opnd) : Option SpecUlp.Interval :=
+        match op with
+        | .reg r =>
+          match ivs0.get? r with
+          | some iv => some iv
+          | none =>
+            if exactSh (shOf sh'.regs op) then
+              match fetch t'.regs op with
+              | .flt k b => SpecUlp.point k b
+              | _ => none
+            else none
+        | .const (.flt k b) => SpecUlp.point k b
+        | _ => none
+      let ftz := c.cd.ftz
+      match ins.op with
+      | .ext name rty args =>
+        if ins.dst != 0 && !high then
+          match SpecUlp.airConvertInt? name, rty, args.toList with
+          | some (signed, w), .int w', [x] =>
+            if w == w' && hasIv x then
+              match (ivOf x).bind (SpecUlp.fptoiIv signed w) with
+              | some bits =>
+                let v := Val.int w bits
+                (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
+                 { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
+              | none => (o, sh', ivs1)
+            else (o, sh', ivs1)
+          | _, _, [xa, xb, xc] =>
+            if SpecUlp.isFmaName name && (hasIv xa || hasIv xb || hasIv xc) then
+              match ivOf xa, ivOf xb, ivOf xc with
+              | some ia, some ib, some ic =>
+                match SpecUlp.fmaIv ftz ia ib ic with
+                | some iv => (o, sh', ivs1.insert ins.dst iv)
+                | none => (o, sh', ivs1)
+              | _, _, _ => (o, sh', ivs1)
+            else if args.all (fun x => exactSh (shOf sh'.regs x)) then
+              match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
+              | some iv => (o, sh', ivs1.insert ins.dst iv)
+              | none => (o, sh', ivs1)
+            else (o, sh', ivs1)
+          | _, _, _ =>
+            if args.all (fun x => exactSh (shOf sh'.regs x)) then
+              match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
+              | some iv => (o, sh', ivs1.insert ins.dst iv)
+              | none => (o, sh', ivs1)
+            else (o, sh', ivs1)
+        else (o, sh', ivs1)
+      | .fneg _ _ x =>
+        if ins.dst != 0 && !high && hasIv x then
+          match (ivOf x).bind SpecUlp.fnegIv with
+          | some iv => (o, sh', ivs1.insert ins.dst iv)
+          | none => (o, sh', ivs1)
+        else (o, sh', ivs1)
+      | .fbin op _ _ x y =>
+        if ins.dst != 0 && !high && (hasIv x || hasIv y) then
+          match ivOf x, ivOf y with
+          | some ix, some iy =>
+            match SpecUlp.fbinIv op ftz ix iy with
+            | some iv => (o, sh', ivs1.insert ins.dst iv)
+            | none => (o, sh', ivs1)
+          | _, _ => (o, sh', ivs1)
+        else (o, sh', ivs1)
+      | .fcmp pred _ _ x y =>
+        if ins.dst != 0 && !high && (hasIv x || hasIv y) then
+          match ivOf x, ivOf y with
+          | some ix, some iy =>
+            match SpecUlp.fcmpIv pred ix iy with
+            | some bres =>
+              let v := Val.int 1 (if bres then 1 else 0)
+              (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
+               { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
+            | none => (o, sh', ivs1)
+          | _, _ => (o, sh', ivs1)
+        else (o, sh', ivs1)
+      | .cast op _ (.float _) (.int w) x _ =>
+        if ins.dst != 0 && !high && (op == .fptosi || op == .fptoui) && hasIv x then
+          match (ivOf x).bind (SpecUlp.fptoiIv (op == .fptosi) w) with
+          | some bits =>
+            let v := Val.int w bits
+            (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
+             { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
+          | none => (o, sh', ivs1)
+        else (o, sh', ivs1)
+      | _ => (o, sh', ivs1)
+    | .stop .. => (o, sh', if ins.dst != 0 then ft.ivs.erase ins.dst else ft.ivs)
   let ft := match o with
-    | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh' }
+    | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh', ivs := ivs' }
   let gep := match ins.op with
     | .load _ a _ | .store _ _ a _ => gepOf (shOf sh'.regs a).summary
     | _ => none
