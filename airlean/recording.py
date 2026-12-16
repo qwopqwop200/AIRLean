@@ -455,22 +455,31 @@ def file_sha256(path: str | Path) -> str:
     return _hashed[k]
 
 
-def check_library(m: dict, where: str, notes: Optional[list] = None) -> None:
+def resolve_library_path(path: str, rec: str | Path) -> str:
+    """Resolve a recording-relative `libs/...` library path against `rec`'s folder."""
+    if not path or os.path.isabs(path):
+        return path
+    cand = Path(rec).resolve().parent / path
+    return str(cand.resolve()) if cand.exists() else str(cand)
+
+
+def check_library(m: dict, where: str, notes: Optional[list] = None, rec: str | Path | None = None) -> None:
     """Refuse (ToolError) the library file of a meta "library" line when its contents are not
     the recorded ones. A file that is gone is only noted: its kernels cannot be read from it."""
     try:
-        path, size, want = str(m["path"]), int(m["size"]), str(m["sha256"])
+        raw_path, size, want = str(m["path"]), int(m["size"]), str(m["sha256"])
     except (KeyError, TypeError, ValueError) as e:
         raise ToolError(f"corrupt recording: {where}: bad library line: {e!r}") from None
+    path = resolve_library_path(raw_path, rec) if rec is not None else raw_path
     try:
         same = os.path.getsize(path) == size and file_sha256(path) == want
     except FileNotFoundError:
-        _note(notes, f"{path}, a library of the recorded program, is gone ({where})")
+        _note(notes, f"{raw_path}, a library of the recorded program, is gone ({where})")
         return
     except OSError as e:
-        raise ToolError(f"cannot read {path}, a library of the recorded program: {e}") from None
+        raise ToolError(f"cannot read {raw_path}, a library of the recorded program: {e}") from None
     if not same:
-        raise ToolError(f"{path} changed since it was recorded ({where}): its kernels would be "
+        raise ToolError(f"{raw_path} changed since it was recorded ({where}): its kernels would be "
                         f"analysed in a version that did not run; record the program again")
 
 
@@ -508,7 +517,7 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
             k = (str(m.get("path")), str(m.get("sha256")))
             if k not in libs:
                 libs.add(k)
-                check_library(m, f"{rec}.meta.jsonl", notes)
+                check_library(m, f"{rec}.meta.jsonl", notes, rec=rec)
         elif m.get("phase") == "mark" and str(m.get("label", "")).startswith(ARGS_MARK):
             try:
                 r = json.loads(m["label"][len(ARGS_MARK):])

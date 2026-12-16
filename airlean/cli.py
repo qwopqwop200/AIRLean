@@ -12,7 +12,7 @@ Commands:
   selftest [--full] [--share]                      AIRLean's verdicts here against the committed ones
   clean    [--recordings] [--cache] [--results]    list disposable data in out/; --yes deletes it
            [--older-than DAYS] [--yes]
-  rec      info|validate|rotate ...                describe, check, or rotate a recording
+  rec      info|validate|rotate|pack|unpack ...    describe, check, rotate, or pack a recording
   verify   CERT.json ...                           re-check witness certificates (analyze --witness)
   report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit or
                                                    GitHub annotations
@@ -1362,7 +1362,27 @@ def cmd_verify(a) -> int:
 
 def cmd_rec(a) -> int:
     """`rec info` (exit 0), `rec validate` (exit 0 valid, 4 corrupt, 3 incomplete),
-    or `rec rotate PID` (signal a running recorded process to call `mtlrec_rotate`)."""
+    `rec rotate PID` (signal a running recorded process to call `mtlrec_rotate`),
+    `rec pack` / `rec unpack` (portable redacted recording archives)."""
+    if a.rec_cmd == "pack":
+        from .pack import pack_recording
+        out_arc = a.out or f"{a.input}.pack.tar.gz"
+        m = pack_recording(
+            a.input,
+            out_arc,
+            redact_weights=a.redact_weights,
+            weight_min_bytes=a.weight_min_bytes,
+        )
+        print(
+            f"packed {m['dispatches']} dispatches and {len(m['libraries'])} metallib(s) -> {m['archive']}"
+            + (" (weights redacted)" if m["redacted_weights"] else "")
+        )
+        return 0
+    if a.rec_cmd == "unpack":
+        from .pack import unpack_recording
+        rec = unpack_recording(a.archive, a.out)
+        print(f"unpacked -> {rec}")
+        return 0
     if a.rec_cmd == "rotate":
         import signal
         if a.pid <= 0:
@@ -1425,6 +1445,26 @@ def _rec_parser(sub) -> None:
     rot.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
                      help="print the traceback of an AIRLean error")
     rot.set_defaults(fn=cmd_rec, usage_parser=rot)
+
+    pk = rsub.add_parser("pack", description="pack a recording and its metallibs into a portable, "
+                                             "path-redacted .tar.gz archive for `analyze --untrusted`")
+    pk.add_argument("input", metavar="REC.jsonl")
+    pk.add_argument("--out", metavar="PACK.tar.gz",
+                    help="output archive path (default: REC.jsonl.pack.tar.gz)")
+    pk.add_argument("--redact-weights", action="store_true",
+                    help="strip buffer snapshots of at least --weight-min-bytes and mark them inexact")
+    pk.add_argument("--weight-min-bytes", type=_count, default=65536, metavar="BYTES",
+                    help="minimum buffer size redacted by --redact-weights (default: 65536)")
+    pk.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                    help="print the traceback of an AIRLean error")
+    pk.set_defaults(fn=cmd_rec, usage_parser=pk)
+
+    upk = rsub.add_parser("unpack", description="safely extract a packed recording archive")
+    upk.add_argument("archive", metavar="PACK.tar.gz")
+    upk.add_argument("--out", required=True, metavar="DIR", help="destination folder")
+    upk.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                     help="print the traceback of an AIRLean error")
+    upk.set_defaults(fn=cmd_rec, usage_parser=upk)
 
 
 def cmd_suite_record(a) -> int:

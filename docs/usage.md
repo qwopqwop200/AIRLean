@@ -426,6 +426,22 @@ airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recor
 airlean analyze out/recordings/req1.jsonl
 ```
 
+**Portable redacted recordings (`airlean rec pack` / `airlean rec unpack`).** Bundle a
+recording and every non-system `.metallib` it references into a single `.tar.gz` archive with
+host paths, `argv`, `cwd`, and call-site directory prefixes redacted (and optional
+`--redact-weights` stripping large buffer snapshots and marking them inexact):
+
+```bash
+airlean rec pack out/recordings/run.jsonl --out run.pack.tar.gz --redact-weights
+# on another machine:
+airlean rec unpack run.pack.tar.gz --out /tmp/unpacked
+airlean analyze --untrusted /tmp/unpacked/recording.jsonl
+```
+
+`env.gpu_family` and OS metadata are preserved in `.meta.jsonl` so findings resting on
+chip-specific MEASURED rules are automatically capped at `SUSPECT` when analysed on a different
+Apple GPU family.
+
 For PyTorch programs the recorder also records which bytes of each MTLBuffer hold the tensor's
 storage (`extent` on each binding; a dispatch mode installed right after `import torch`, see
 `airlean/record/pyhook/_airlean_torch_extents.py`), so reads past a tensor that stay inside
