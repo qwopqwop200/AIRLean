@@ -80,3 +80,11 @@ airlean kernel --spec examples/shader_project/launch_fixed.json --no-gpu
 using `qwopqwop200/AIRLean@v1` alone: wheel install by default, baseline save on `push`, baseline
 restore + `airlean diff` on `pull_request`, and SARIF upload. See
 [examples/github-action/README.md](github-action/README.md).
+
+## Native project recipes (`native/`)
+
+Examples for CMake/`ctest` + `.metallib` build phase ([native/cmake_metal/](native/cmake_metal/)),
+SwiftPM ([native/swift_metal/](native/swift_metal/)), Rust `cargo test`
+([native/cargo_metal/](native/cargo_metal/)), and Xcode Run Script build phases
+([native/xcode_build_phase.sh](native/xcode_build_phase.sh)). See
+[docs/native-projects.md](../docs/native-projects.md).
