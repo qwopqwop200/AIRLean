@@ -111,9 +111,9 @@ from .dispatch import Dispatch, LazyBytes, pid_of_origin, stored
 from .errors import ToolError
 
 FORMAT = "airlean-recording"
-FORMAT_VERSION = "2.4"          # major.minor written by this version and the newest major it reads;
+FORMAT_VERSION = "2.5"          # major.minor written by this version and the newest major it reads;
                                 # the recorder's MTLREC_FORMAT_VERSION (record/interpose.m) is the same
-FEATURES: frozenset = frozenset({"snapshot-validity", "blob-store", "icb-range", "mtl4-order"})  # `requires` names this reader implements
+FEATURES: frozenset = frozenset({"snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"})  # `requires` names this reader implements
 
 
 SIDE_FILES = ("meta.jsonl", "events.jsonl", "after.jsonl", "gpu.jsonl", "blobs")   # <rec>.<suffix>

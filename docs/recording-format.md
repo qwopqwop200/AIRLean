@@ -5,7 +5,7 @@ program, the bytes they read, and enough of the host's Metal calls to order them
 the recorder (`airlean/record/interpose.m`); the reader is `airlean/recording.py` (the
 ordering trace is parsed by `airlean/hazard/` through the same line reader). A second reader in
 Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
-against the Python one, not proved equal to it. This page is the specification of format 2.4;
+against the Python one, not proved equal to it. This page is the specification of format 2.5;
 older versions are in [Versions](#versions).
 
 - [Files](#files) and [Process images](#process-images)
@@ -160,7 +160,7 @@ Each has `phase`, `pid` and `epoch`.
 
 | `phase` | Fields | Written |
 |---|---|---|
-| `start` | `format` (`airlean-recording`), `format_version` (`"2.4"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `env` (optional, see below) | first, when the recorder starts in an image |
+| `start` | `format` (`airlean-recording`), `format_version` (`"2.5"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `env` (optional, see below) | first, when the recorder starts in an image |
 | `exit` | `classes`, `counts` (calls per hooked selector), `unsupported` (API the recorder saw but does not record, e.g. Metal 4 render and machine-learning encoders), `dispatches` (the image's dispatch count), `command_buffers`; with `MTLREC_CENSUS=1`, `census` (below) | at `exit` and `_exit`, after waiting up to 2 s for the completion handlers of committed command buffers; on SIGTERM (when the program left its default action) only `unsupported` (empty), `dispatches`, `command_buffers` and `signal: "SIGTERM"`, and only when no recorded command buffer has work open, `unsupported` would be empty and the census is off: otherwise the image has no exit line |
 | `exec` | `path`, `dispatches` | before an `exec` replaces the image |
 | `exec-failed` | | the `exec` returned: the image goes on, its `exit` line comes later |
@@ -362,11 +362,13 @@ content:
 | 25 | codec: 0 stored as is, 1 zlib (level 1, only when smaller) |
 | 26-27 | zero |
 
-A line names a record by its id in hex (32 characters). Content up to 64 KiB is one record of
-kind 0. Longer content is cut into 64 KiB chunks, counted from its first byte, each a record of
-kind 0, and named by a manifest record whose content is the chunks' ids in order. So
-successive snapshots of one buffer share every chunk that did not change, and a repeated
-snapshot or source costs one id. Each process image writes a record once (several images may
+A line names a record by its id in hex (32 characters). Content that fits in a single 64 KiB
+aligned block is one record of kind 0. Longer or cross-boundary buffer snapshots are cut on 64 KiB
+boundaries counted from byte 0 of the buffer (format 2.5, `aligned-chunks`; non-buffer blobs such
+as sources are cut from byte 0 of their own content), each piece a record of kind 0, and named by
+a manifest record whose content is the chunks' ids in order. So windows of one large buffer bound
+at different offsets share every interior 64 KiB chunk, successive snapshots of one buffer share
+every chunk that did not change, and a repeated snapshot or source costs one id. Each process image writes a record once (several images may
 write the same one; the reader keeps the first). The reader reads a record when it is used,
 decompresses it and refuses it when it does not match its id; of a manifest it reads only the
 chunks the bytes it needs span. A torn last record (the writer died) is dropped with a note.
@@ -400,6 +402,7 @@ AIRLean").
 | 2.2 | `icb_call` on dispatch events and `call=K` in the `icb(...)` origin word of an indirect command; GPU copies of an indirect command's bindings (with `unordered`). Nothing in `requires`: an older reader ignores `icb_call` (a serial encoder's commands of one call stay ordered) and reads the copies as it reads a direct dispatch's |
 | 2.3 | `requires: [..., "icb-range"]`: candidate commands of `executeCommandsInBuffer:indirectBuffer:` calls whose range the GPU wrote (`icb_range_pending` on dispatch lines, `icb_pending` and `icb_call` on dispatch and barrier events) and the GPU copy of each call's range (GPU lines with `icb_call`); GPU copies of Metal 4 indirect arguments (`indirect_args` with `len` 24 for `dispatchThreadsWithIndirectBuffer:`). In `requires`: an older reader would read every candidate as a command that ran |
 | 2.4 | `requires: [..., "mtl4-order"]`: Metal 4 ordering events (`mtl4` on `cb` and `enc`, `q` on `commit`, `after`/`before`/`vis` on `barrier`, `stages` on `fence_update`/`fence_wait`, `q_barrier`, `q_signal`, `q_wait`). In `requires`: an older reader would ignore Metal 4 barriers and queue events and apply Metal 3 hazard tracking to Metal 4 passes |
+| 2.5 | `requires: [..., "aligned-chunks"]`: buffer snapshot blobs cut on 64 KiB boundaries relative to byte 0 of the buffer rather than the start of the snapshot range, so the first chunk of a manifest may be shorter than 64 KiB and windows of one large buffer bound at different offsets share interior 64 KiB chunks |
 
 Older recordings are read as follows: a line without `epoch` is epoch 0; a dispatch line
 without `pid` takes it from `origin`; after lines without `pid` match no dispatch; an image with
