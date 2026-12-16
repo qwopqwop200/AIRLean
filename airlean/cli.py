@@ -601,7 +601,8 @@ def pipeline_options(a):
                    repeats=a.repeats,
                    workers=a.workers, kernels=tuple(a.kernels or ()),
                    skip_kernels=tuple(a.skip_kernels or ()), after_mark=a.after_mark,
-                   before_mark=a.before_mark, preview=a.preview, canaries=True,
+                   before_mark=a.before_mark, only=getattr(a, "_shard_only", None),
+                   preview=a.preview, canaries=True,
                    precision=getattr(a, "precision", False),
                    sem_time_limit=a.sem_time_limit or (10 if a.quick else 60),
                    budget=budget,
@@ -674,6 +675,8 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
     if a.json or a.format or save:
         doc = findings_document(res, env, exit_code(res.findings, res.status, a.fail_on),
                                 getattr(a, "run_info", None))
+        if getattr(a, "_shard_meta", None):
+            doc["shard"] = dict(a._shard_meta)
         text = json.dumps(doc, indent=1) + "\n"
         if a.json == "-":
             a.json_to.write(text)
@@ -905,14 +908,80 @@ def cmd_record(a) -> int:
 
 def cmd_analyze(a) -> int:
     from .sandbox import untrusted_run
+    from .shard import parse_shard, partition_dispatches
     config.suppression(a.suppress)      # a bad suppression file is a usage error before the analysis
     read_baselines(a)
     rec = existing_recording(a.input)
+    shard_spec = getattr(a, "shard", None)
+    shard_pair = None
+    if shard_spec:
+        try:
+            shard_pair = parse_shard(shard_spec)
+        except ValueError as e:
+            raise UsageError(str(e)) from e
     with untrusted_run(rec) if a.untrusted else contextlib.nullcontext():
-        res = _analyze_and_print(load_jsonl(rec), a, rec, path=rec)
+        all_ds = load_jsonl(rec)
+        if shard_pair is not None:
+            idx, total = shard_pair
+            shard_ds = partition_dispatches(all_ds, idx, total)
+            a._shard_only = {d.key() for d in shard_ds}
+            a._shard_meta = {"index": idx, "total": total, "selected": len(shard_ds), "total_launches": len(all_ds)}
+            if idx > 1:
+                a.no_hazard = True
+        res = _analyze_and_print(all_ds, a, rec, path=rec)
         if a.perf:
             perf_channel(rec, gpu=not a.no_gpu and (not a.untrusted or a.allow_gpu))
     return _finish(res.findings, res.status, a.fail_on)
+
+
+def cmd_merge(a) -> int:
+    from .shard import merge_json_files
+    try:
+        merged = merge_json_files(a.inputs, out_path=a.output)
+    except (OSError, ValueError, json.JSONDecodeError) as e:
+        raise UsageError(f"merge: {e}") from e
+    if a.output is None:
+        print(json.dumps(merged, indent=2))
+    else:
+        print(f"merged {len(a.inputs)} shard report(s) into {a.output}")
+    st = merged.get("status") or {}
+    if st.get("untrusted") or st.get("interrupted"):
+        return UNTRUSTED
+    summary = merged.get("summary") or {}
+    if summary.get(CONFIRMED, 0) or summary.get(DEFINITE, 0):
+        return 1
+    return 0
+
+
+def cmd_stream(a) -> int:
+    from .analyze import Options
+    from .stream import analyze_stream
+    opts = pipeline_options(a) if hasattr(a, "no_gpu") else Options()
+    res = analyze_stream(
+        a.directory,
+        pattern=a.pattern,
+        options=opts,
+        max_pending=a.max_pending,
+        settle_s=a.settle,
+        duration_s=a.duration,
+        once=a.once,
+    )
+    doc = res.to_dict()
+    if a.json == "-":
+        print(json.dumps(doc, indent=2))
+    elif a.json:
+        Path(a.json).parent.mkdir(parents=True, exist_ok=True)
+        Path(a.json).write_text(json.dumps(doc, indent=2) + "\n")
+    else:
+        print(
+            f"stream: {res.segments_analysed} segment(s) analysed, "
+            f"{res.segments_dropped} dropped, {len(res.findings)} finding(s)"
+        )
+    if res.segments_dropped > 0:
+        return UNTRUSTED
+    if any(f.tier in (CONFIRMED, DEFINITE) for f in res.findings):
+        return 1
+    return 0
 
 
 def perf_channel(rec, gpu: bool) -> None:
@@ -1946,6 +2015,8 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--resume", nargs="?", const=True, default=None, metavar="JOURNAL.jsonl",
                     help="write completed launch results incrementally to a per-run journal and "
                          "resume from it after an interruption (default path under out/cache/journals/)")
+    an.add_argument("--shard", metavar="I/N", default=None,
+                    help="analyse deterministic shard I of N (1-based, e.g. 1/4); merge with `airlean merge`")
     _filter_opts(an)
     _preview(an)
     _report_opts(an)
@@ -1961,6 +2032,24 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("input", metavar="REC.jsonl")
     pf.add_argument("--no-gpu", action="store_true", help="no timing replay on the GPU")
     pf.set_defaults(fn=cmd_perf)
+
+    mg = sub.add_parser("merge", description="merge JSON reports from `airlean analyze --shard I/N --json`")
+    mg.add_argument("inputs", nargs="+", metavar="SHARD.json")
+    mg.add_argument("-o", "--output", metavar="MERGED.json", default=None,
+                    help="write merged JSON report to file (default: stdout)")
+    mg.set_defaults(fn=cmd_merge)
+
+    st = sub.add_parser("stream", description="incrementally analyse rotated recording segments in a directory")
+    st.add_argument("directory", metavar="DIR")
+    st.add_argument("--pattern", default="*.jsonl", help="segment filename glob (default: *.jsonl)")
+    st.add_argument("--max-pending", type=int, default=8,
+                    help="max queued closed segments before dropping oldest as not analysed (default: 8)")
+    st.add_argument("--settle", type=float, default=0.25,
+                    help="seconds a segment without an exit meta line must be idle before analysis")
+    st.add_argument("--duration", type=float, default=None, help="stop polling after N seconds")
+    st.add_argument("--once", action="store_true", help="analyse currently present segments and exit")
+    st.add_argument("--json", metavar="FILE", default=None, help="write JSON summary to FILE (or '-')")
+    st.set_defaults(fn=cmd_stream)
 
     vf = sub.add_parser("verify", description="re-check witness certificates written by --witness: "
                                               "verified (exit 0), refuted (1), cannot check (3)")
