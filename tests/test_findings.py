@@ -6,7 +6,8 @@ import pytest
 
 from airlean import analyze, cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
-from airlean.findings import gate_preview, INVARIANT, LEAN, TierInvariantError, guard_tiers, tier_violation
+from airlean.findings import (cap_untested, gate_preview, INVARIANT, LEAN, TierInvariantError,
+                              guard_tiers, tier_violation)
 from airlean.paths import REPO
 
 
@@ -289,6 +290,56 @@ def test_preview_producer_stays_suspect_after_a_preview_promotion():
     f = F("oob-read", CONFIRMED, "tensor-op", observed="neighbour-fill", promoted_from=DEFINITE)
     gate_preview([f])
     assert (f.tier, f.details["preview_tier"]) == (SUSPECT, CONFIRMED)
+
+
+def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
+    """On a build outside Lean's testedBuilds, CONFIRMED/DEFINITE findings resting on MEASURED
+    rules become SUSPECT while spec-only rules stay at their tier."""
+    from airlean import doctor
+    launch = LAUNCH([(1 << 26) + 3, 1, 1], 3, (1 << 26) + 3)
+    launch.details["rule"] = "grid-axis-wrap"
+    measured = [
+        F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck"),
+        launch,
+        F("gpu-interp-mismatch", CONFIRMED, "diffexec", rule="format-signature", inputs_exact=True,
+          signatures=["half-bits-in-bfloat"]),
+        F("race", DEFINITE, "sem", thread=T1, other=T2, rule="race-relaxed-flag", lean="verified: replay"),
+    ]
+    spec = [
+        F("oob-read", DEFINITE, "sem", thread=T1, rule="out-of-bounds", offset=16, size=16, bytes=4,
+          lean="verified: replay"),
+        F("gpu-error", CONFIRMED, "hazard-gpu-error", rule="gpu-error", cb=1, code=3,
+          lean="hazardcheck"),
+    ]
+    cap_untested(measured + spec, build=("Apple9", "27.2"))
+    assert [f.tier for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
+    assert all("untested_hardware" not in f.details for f in measured + spec)
+    cap_untested(measured + spec, build=("apple9", "27.2.1"))
+    assert [f.tier for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
+
+    cap_untested(measured + spec, build=("Apple8", "26.1"))
+    assert [f.tier for f in measured] == [SUSPECT] * len(measured)
+    assert [f.details["untested_tier"] for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
+    assert all(f.details["untested_hardware"] is True for f in measured)
+    assert [f.tier for f in spec] == [DEFINITE, CONFIRMED]
+    assert all("untested_hardware" not in f.details for f in spec)
+
+    # End-to-end through run_pipeline using recorded env in meta.jsonl even on a tested host
+    rec = tmp_path / "r.jsonl"
+    rec.write_text("")
+    rec.with_suffix(".jsonl.meta.jsonl").write_text(
+        '{"phase":"start","pid":1,"epoch":1,"env":{"gpu_family":"apple8","macos":"26.1"}}\n')
+    m_race = F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", relation="concurrent-encoder",
+               directions=["RAW"], bytes=4, seq_a=0, seq_b=1, lean="hazardcheck")
+    s_oob = F("oob-read", DEFINITE, "sem", rule="out-of-bounds", offset=16, size=16, bytes=4,
+              lean="verified: replay", thread=((0, 0, 0), (0, 0, 0)))
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2"))
+    monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(findings=[m_race, s_oob]))
+    res = analyze.run_pipeline([], str(rec), analyze.Options(gpu=False, hazard=False))
+    by_kind = {f.kind: f for f in res.findings}
+    assert by_kind["dispatch-race"].tier == SUSPECT
+    assert by_kind["dispatch-race"].details["untested_hardware"] is True
+    assert by_kind["oob-read"].tier == DEFINITE
 
 
 # --------------------------------------------------------------------------- known bugs

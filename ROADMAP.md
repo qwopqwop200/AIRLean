@@ -40,11 +40,8 @@ Criteria before tagging 1.0.0:
 
 - **Skip and flake gates**: switch `tests/skip_baseline.json` from counts to named skips with
   GPU flip-rate reporting (`scripts/sanitize_recorder.sh` runs ASan/UBSan, TSan stress, and
-  `clang --analyze` today).
-- **Untested-hardware cap**: cap findings that rest on MEASURED hardware facts at SUSPECT on
-  builds outside `doctor.TESTED` (later lifted per-fact by `doctor --probes`; parallel-TG
-  DEFINITE findings are already rechecked sequentially in `LeanEval.lean` with exit 4 on
-  mismatch until parallel-TG soundness is proved).
+  `clang --analyze` today; parallel-TG DEFINITE findings are rechecked sequentially in
+  `LeanEval.lean`, and untested builds cap MEASURED-rule findings at SUSPECT via `verdictcheck`).
 - **Measurement baseline**: per-reason witness-replay counts (`cannot check` / `no checker`),
   throughput/RSS in `scripts/ledger.py`, committed stage B support ledger, cross-oracle
   disagreement ledger, and regenerated public benchmark/FP-sweep results from a public commit.

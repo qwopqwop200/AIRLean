@@ -137,6 +137,27 @@ def gate_preview(findings, preview: bool = False) -> None:
             f.tier = g["tier"]
 
 
+def cap_untested(findings, build: Optional[tuple] = None) -> None:
+    """On a build outside Lean's `testedBuilds`, cap CONFIRMED/DEFINITE findings resting on
+    MEASURED rules at SUSPECT (details["untested_hardware"] = True, details["untested_tier"]).
+    Decided by verdictcheck (Verdict.hwGate)."""
+    if not findings:
+        return
+    from . import doctor
+    fam, mac = build if build is not None else doctor.current_build()
+    got = verdict.answers("the hardware build gate", [
+        {"op": "hw_gate", "finding": _record(f), "family": fam or "", "macos": mac or ""}
+        for f in findings])
+    where = f"{fam or 'unknown GPU'} on macOS {mac or 'unknown'}"
+    for f, g in zip(findings, got):
+        if not g["capped"]:
+            continue
+        rule = (f.details or {}).get("rule", "")
+        f.details = dict(f.details or {}, untested_hardware=True, untested_tier=f.tier)
+        f.message += f" [SUSPECT: untested hardware ({where}); rule {rule} is MEASURED; was {f.tier.upper()}]"
+        f.tier = g["tier"]
+
+
 def violations(findings) -> list:
     """Why each finding may not carry its tier (None when it may; SUSPECT findings always may):
     verdictcheck's tier guard (Verdict.violation) of the CONFIRMED/DEFINITE ones."""
