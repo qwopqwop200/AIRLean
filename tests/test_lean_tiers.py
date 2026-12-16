@@ -73,6 +73,7 @@ SITES = {
                                                       "when Lean does not confirm"),
     "airlean/targets/ggml_audit/runner.py:exit_status": (1, READ),
     "airlean/targets/ggml_audit/runner.py:format_summary": (2, READ),
+    "airlean/targets/ggml_audit/exact.py:judge_exact": (1, LEAN),
     "airlean/targets/triage.py:triage_case": (2, FUZZ),
 }
 

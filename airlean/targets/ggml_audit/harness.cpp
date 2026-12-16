@@ -340,7 +340,8 @@ static uint64_t mix(uint64_t x) {
 // fill kinds: r uniform(-1,1); w uniform(-150,150); x uniform(-10,10); p positive (0.1..1.1); n negative; z zero; m mask (0 or -inf, never a
 // whole row); u distinct values (a permutation of 0..n-1 scaled, ties impossible); d diagonal
 // dominant (2+|r| on the diagonal, 0.1*r elsewhere); iN integers (r*7+c) % N, distinct within a
-// row of length <= N; s position (index % ne0); gK small integers in [0, K); eN integers
+// row of length <= N; s position (index % ne0); gK small integers in [0, K); qK signed small
+// integers in [-K, K] (exact order-independent integer fill for float ops); eN integers
 // N - 1 - (r*7+c) % N (indices of the last rows of an N-row table); lN mask that leaves only the
 // last N columns visible (attention to the last N KV positions).
 struct FillGen {
@@ -372,6 +373,7 @@ struct FillGen {
             case 'i': { int64_t N = std::max<int64_t>(1, atoll(kind.c_str() + 1)); v = (float) ((row * 7 + col) % N); break; }
             case 's': v = (float) col; break;
             case 'g': { int64_t K = std::max<int64_t>(1, atoll(kind.c_str() + 1)); v = (float) (h % K); break; }
+            case 'q': { int64_t K = std::max<int64_t>(1, atoll(kind.c_str() + 1)); v = (float) ((int64_t) (h % (uint64_t) (2 * K + 1)) - K); break; }
             case 'e': { int64_t N = std::max<int64_t>(1, atoll(kind.c_str() + 1)); v = (float) (N - 1 - (row * 7 + col) % N); break; }
             default: break;
         }
@@ -619,23 +621,24 @@ static std::string compare_json(const std::vector<float> & a0, const std::vector
         }
     }
     double num = 0, den = 0, maxabs = 0;
-    size_t nan_mis = 0, inf_mis = 0, nan_both = 0, nbad = 0, first = (size_t) -1;
+    size_t nan_mis = 0, inf_mis = 0, nan_both = 0, nbad = 0, exact_diff = 0, first = (size_t) -1;
     for (size_t i = 0; i < a.size(); i++) {
         const bool na = std::isnan(a[i]), nb = std::isnan(b[i]);
         if (na || nb) {
-            if (na != nb) { nan_mis++; if (first == (size_t) -1) first = i; } else nan_both++;
+            if (na != nb) { nan_mis++; exact_diff++; if (first == (size_t) -1) first = i; } else nan_both++;
             continue;
         }
         if (isinf_or_max(a[i]) || isinf_or_max(b[i])) {
             if (!(isinf_or_max(a[i]) && isinf_or_max(b[i]) && std::signbit(a[i]) == std::signbit(b[i]))) {
-                inf_mis++; if (first == (size_t) -1) first = i;
+                inf_mis++; exact_diff++; if (first == (size_t) -1) first = i;
             }
             continue;
         }
         const double d = (double) a[i] - (double) b[i];
         num += d * d; den += (double) a[i] * a[i];
+        if (d != 0.0) { exact_diff++; if (first == (size_t) -1) first = i; }
         if (std::fabs(d) > maxabs) maxabs = std::fabs(d);
-        if (std::fabs(d) > 1e-3 + 1e-2 * std::fabs(a[i])) { nbad++; if (first == (size_t) -1) first = i; }
+        if (std::fabs(d) > 1e-3 + 1e-2 * std::fabs(a[i])) { nbad++; }
     }
     const double nmse = den > 0 ? num / den : (num > 0 ? INFINITY : 0.0);
     std::string fv = "null", fa = "null", fb = "null";
@@ -648,9 +651,9 @@ static std::string compare_json(const std::vector<float> & a0, const std::vector
     char nm[64];
     if (std::isfinite(nmse)) snprintf(nm, sizeof nm, "%.6g", nmse); else snprintf(nm, sizeof nm, "\"inf\"");
     snprintf(out, sizeof out,
-             "{\"n\":%zu,\"nmse\":%s,\"maxabs\":%.6g,\"nbad\":%zu,\"nan_mismatch\":%zu,\"inf_mismatch\":%zu,"
+             "{\"n\":%zu,\"nmse\":%s,\"maxabs\":%.6g,\"nbad\":%zu,\"exact_diff\":%zu,\"nan_mismatch\":%zu,\"inf_mismatch\":%zu,"
              "\"nan_both\":%zu,\"first\":%s,\"ref_at_first\":%s,\"val_at_first\":%s}",
-             a.size(), nm, maxabs, nbad, nan_mis, inf_mis, nan_both, fv.c_str(), fa.c_str(), fb.c_str());
+             a.size(), nm, maxabs, nbad, exact_diff, nan_mis, inf_mis, nan_both, fv.c_str(), fa.c_str(), fb.c_str());
     return out;
 }
 
@@ -717,6 +720,10 @@ static void run_case(int i, const CaseSpec & c, bool verbose) {
     }
     set_phase("mtl");
     RunOut rm = exec(mtl_backend(), c, false);
+    RunOut rmc;
+    if (!rm.status && has_ref) {
+        rmc = exec(mtl_backend(), c, true);
+    }
     set_phase("compare");
     if (rm.status) {
         printf("RESULT {\"i\":%d,\"status\":\"mtl_fail\",\"why\":%s}\n", i, json_str(rm.why).c_str()); fflush(stdout);
@@ -730,12 +737,14 @@ static void run_case(int i, const CaseSpec & c, bool verbose) {
     const std::string cmp_rs = compare_json(rc.out, rm.out, rc.ne[0], true);
     const std::string ref = has_ref ? compare_json(rr.out, rc.out, rc.ne[0], false) : "null";
     const std::string ref_rs = has_ref ? compare_json(rr.out, rc.out, rc.ne[0], true) : "null";
+    const std::string mref = (has_ref && !rmc.status) ? compare_json(rmc.out, rm.out, rm.ne[0], false) : "null";
     printf("RESULT {\"i\":%d,\"status\":\"ran\",\"out_type\":\"%s\",\"out_ne\":[%lld,%lld,%lld,%lld],"
            "\"mtl_vs_cpu\":%s,\"mtl_vs_cpu_rowsorted\":%s,\"cpu_vs_cpuref\":%s,\"cpu_vs_cpuref_rowsorted\":%s,"
+           "\"mtl_vs_mtlref\":%s,"
            "\"guard_bytes\":%zu,\"guard_cpu\":%zu,\"guard_cpuref\":%zu,\"guard_mtl\":%zu,\"cpu_unwritten\":%zu,"
            "\"cpu_stat\":%s,\"mtl_stat\":%s}\n",
            i, rc.out_type.c_str(), (long long) rc.ne[0], (long long) rc.ne[1], (long long) rc.ne[2], (long long) rc.ne[3],
-           cmp.c_str(), cmp_rs.c_str(), ref.c_str(), ref_rs.c_str(),
+           cmp.c_str(), cmp_rs.c_str(), ref.c_str(), ref_rs.c_str(), mref.c_str(),
            rm.guard_bytes, rc.guard_changed, has_ref ? rr.guard_changed : (size_t) 0, rm.guard_changed, cpu_unwritten,
            stat_json(rc.out).c_str(), stat_json(rm.out).c_str());
     if (verbose) {
