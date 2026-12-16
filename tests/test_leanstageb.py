@@ -948,6 +948,9 @@ def test_lean_engine_reads_a_global_of_address_space_0(body):
 
 IN_READ = """  %v = load i32, i32 addrspace(1)* %in, align 4
 """ + STORE
+IN_GEP_READ = """  %ip = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %v = load i32, i32 addrspace(1)* %ip, align 4
+""" + STORE
 IN_WRITE = """  store i32 1, i32 addrspace(1)* %in, align 4
   ret void"""
 # the address of `in` through private memory: its roots are unknown
@@ -959,7 +962,8 @@ IN_VIA_ALLOCA = """  %a = alloca i32 addrspace(1)*, align 8
 
 
 @pytest.mark.parametrize("nil", [False, True], ids=["unbound", "nil"])
-@pytest.mark.parametrize("body", [IN_READ, IN_WRITE, IN_VIA_ALLOCA], ids=["read", "write", "via-alloca"])
+@pytest.mark.parametrize("body", [IN_READ, IN_GEP_READ, IN_WRITE, IN_VIA_ALLOCA],
+                         ids=["read", "gep-read", "write", "via-alloca"])
 def test_lean_engine_access_of_an_unbound_buffer_is_suspect(body, nil):
     """A buffer argument the launch never binds is null, as on the GPU, but Metal does not say
     what an unbound index holds: an access through it is SUSPECT (docs/findings.md), the
@@ -975,5 +979,5 @@ def test_lean_engine_access_of_an_unbound_buffer_is_suspect(body, nil):
     assert not (got.unsupported or "").startswith(leanstageb.NOT_TAKEN), got.unsupported
     assert [(f.kind, f.tier) for f in got.findings] == [(f.kind, f.tier) for f in want.findings]
     assert {f.tier for f in got.findings} == {DEFINITE if nil else SUSPECT}
-    if nil or body != IN_VIA_ALLOCA:
+    if nil or body not in (IN_VIA_ALLOCA, IN_GEP_READ):
         assert _view(got) == _view(want)

@@ -36,6 +36,7 @@ PROBES = [
     ("memory.sync_patterns", "sync", "run_all", {"reps": 100}, False, 900),
     ("oob.no_validation", "oob", "run_all", {"validation": False}, False, 300),
     ("oob.shader_validation", "oob", "run_all", {"validation": True}, True, 600),
+    ("oob.unbound_buffer", "oob", "unbound_buffer", {}, False, 120),
     ("fp.arithmetic", "fp", "arithmetic", {}, False, 600),
     ("fp.contraction", "fp", "contraction", {}, False, 300),
     ("fp.denormals", "fp", "denormals", {}, False, 120),

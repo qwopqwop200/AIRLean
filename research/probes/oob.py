@@ -313,6 +313,138 @@ def threadgroup_map():
     return out
 
 
+def unbound_buffer():
+    """Measure what an Apple GPU reads/writes at an unbound [[buffer(k)]] index vs setBuffer:nil,
+    across encoders in one command buffer and across command buffers, and what Metal API
+    validation (MTL_DEBUG_LAYER=1) reports."""
+    import os
+    import subprocess
+    import sys
+
+    g = gpu()
+    M = g.M
+    dev = g.dev
+    q = dev.newCommandQueue()
+    src = HDR + r"""
+kernel void probe_unbound_ptr(device ulong* out [[buffer(0)]], device const uint* in [[buffer(1)]],
+                              uint tid [[thread_position_in_grid]]) {
+  out[tid] = (ulong)in;
+}
+kernel void probe_unbound_read(device uint* out [[buffer(0)]], device const uint* in [[buffer(1)]],
+                               uint tid [[thread_position_in_grid]]) {
+  out[tid] = in[tid];
+}
+kernel void probe_unbound_read_off(device uint* out [[buffer(0)]], device const uint* in [[buffer(1)]],
+                                   uint tid [[thread_position_in_grid]]) {
+  out[tid] = in[tid + 1024];
+}
+kernel void probe_unbound_write(device uint* out [[buffer(0)]], device uint* in [[buffer(1)]],
+                                uint tid [[thread_position_in_grid]]) {
+  in[tid] = 0x12345678u + tid;
+  out[tid] = 0xDEADBEEFu;
+}
+kernel void probe_unbound_guarded(device uint* out [[buffer(0)]], device const uint* in [[buffer(1)]],
+                                  uint tid [[thread_position_in_grid]]) {
+  out[tid] = (in != nullptr) ? in[tid] : 0xCAFEBABEu;
+}
+"""
+    lib, err = dev.newLibraryWithSource_options_error_(src, None, None)
+    assert lib is not None, err
+
+    def pso(name):
+        p, e = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_(name), None)
+        assert p is not None, e
+        return p
+
+    out_buf = dev.newBufferWithLength_options_(32, M.MTLResourceStorageModeShared)
+    in_buf = dev.newBufferWithLength_options_(32, M.MTLResourceStorageModeShared)
+    np.frombuffer(in_buf.contents().as_buffer(32), dtype=np.uint32)[:4] = [
+        0x11111111, 0x22222222, 0x33333333, 0x44444444
+    ]
+
+    def run_single(name, bind_nil=False, dtype=np.uint32):
+        memoryview(out_buf.contents().as_buffer(32))[:] = b"\xaa" * 32
+        cb = q.commandBuffer()
+        enc = cb.computeCommandEncoder()
+        enc.setComputePipelineState_(pso(name))
+        enc.setBuffer_offset_atIndex_(out_buf, 0, 0)
+        if bind_nil:
+            enc.setBuffer_offset_atIndex_(None, 0, 1)
+        enc.dispatchThreads_threadsPerThreadgroup_(M.MTLSize(4, 1, 1), M.MTLSize(4, 1, 1))
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        vals = [hex(int(x)) for x in np.frombuffer(bytes(out_buf.contents().as_buffer(32)), dtype=dtype)[:4]]
+        return {"status": int(cb.status()), "err": str(cb.error()) if cb.error() else None, "out": vals}
+
+    def run_two_encoders(second_name, set_nil=False, dtype=np.uint32):
+        memoryview(out_buf.contents().as_buffer(32))[:] = b"\xaa" * 32
+        cb = q.commandBuffer()
+        enc1 = cb.computeCommandEncoder()
+        enc1.setComputePipelineState_(pso("probe_unbound_read"))
+        enc1.setBuffer_offset_atIndex_(out_buf, 0, 0)
+        enc1.setBuffer_offset_atIndex_(in_buf, 0, 1)
+        enc1.dispatchThreads_threadsPerThreadgroup_(M.MTLSize(4, 1, 1), M.MTLSize(4, 1, 1))
+        enc1.endEncoding()
+
+        enc2 = cb.computeCommandEncoder()
+        enc2.setComputePipelineState_(pso(second_name))
+        enc2.setBuffer_offset_atIndex_(out_buf, 0, 0)
+        if set_nil:
+            enc2.setBuffer_offset_atIndex_(None, 0, 1)
+        enc2.dispatchThreads_threadsPerThreadgroup_(M.MTLSize(4, 1, 1), M.MTLSize(4, 1, 1))
+        enc2.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        vals = [hex(int(x)) for x in np.frombuffer(bytes(out_buf.contents().as_buffer(32)), dtype=dtype)[:4]]
+        return {"status": int(cb.status()), "err": str(cb.error()) if cb.error() else None, "out": vals}
+
+    fresh_ptr = run_single("probe_unbound_ptr", dtype=np.uint64)
+    fresh_read = run_single("probe_unbound_read")
+    fresh_read_off = run_single("probe_unbound_read_off")
+    fresh_write = run_single("probe_unbound_write")
+    same_cb_ptr = run_two_encoders("probe_unbound_ptr", set_nil=False, dtype=np.uint64)
+    same_cb_read = run_two_encoders("probe_unbound_read", set_nil=False)
+    same_cb_guarded = run_two_encoders("probe_unbound_guarded", set_nil=False)
+    next_cb_ptr = run_single("probe_unbound_ptr", dtype=np.uint64)
+    same_cb_nil_ptr = run_two_encoders("probe_unbound_ptr", set_nil=True, dtype=np.uint64)
+
+    # Check Metal API validation (MTL_DEBUG_LAYER=1, errors only) in an isolated child.
+    child = (
+        "import Metal\n"
+        "dev = Metal.MTLCreateSystemDefaultDevice(); q = dev.newCommandQueue()\n"
+        f"lib, _ = dev.newLibraryWithSource_options_error_({src!r}, None, None)\n"
+        "out = dev.newBufferWithLength_options_(32, Metal.MTLResourceStorageModeShared)\n"
+        "for name, nil in [('probe_unbound_guarded', False), ('probe_unbound_guarded', True)]:\n"
+        "  p, _ = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_(name), None)\n"
+        "  cb = q.commandBuffer(); enc = cb.computeCommandEncoder()\n"
+        "  enc.setComputePipelineState_(p); enc.setBuffer_offset_atIndex_(out, 0, 0)\n"
+        "  if nil: enc.setBuffer_offset_atIndex_(None, 0, 1)\n"
+        "  enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSize(4,1,1), Metal.MTLSize(4,1,1))\n"
+        "  enc.endEncoding(); cb.commit(); cb.waitUntilCompleted()\n"
+    )
+    env = dict(os.environ, MTL_DEBUG_LAYER="1", MTL_DEBUG_LAYER_ERROR_MODE="nslog",
+               MTL_DEBUG_LAYER_WARNING_MODE="ignore")
+    p = subprocess.run([sys.executable, "-c", child], env=env, capture_output=True, text=True, timeout=60)
+    missing_lines = [line.split("] ", 1)[1] for line in p.stderr.splitlines()
+                     if "missing Buffer binding" in line and "] " in line]
+
+    in_addr = hex(int(in_buf.gpuAddress()))
+    return {
+        "fresh_cb_unbound_ptr": fresh_ptr,
+        "fresh_cb_unbound_read": fresh_read,
+        "fresh_cb_unbound_read_off4096": fresh_read_off,
+        "fresh_cb_unbound_write": fresh_write,
+        "same_cb_diff_encoder_leaks_prior_addr": same_cb_ptr["out"][0] == in_addr,
+        "same_cb_diff_encoder_unbound_read": same_cb_read["out"],
+        "same_cb_diff_encoder_guarded_takes_nonnull": same_cb_guarded["out"] == same_cb_read["out"],
+        "next_cb_unbound_ptr_is_zero": all(x == "0x0" for x in next_cb_ptr["out"]),
+        "same_cb_diff_encoder_set_nil_clears_to_zero": all(x == "0x0" for x in same_cb_nil_ptr["out"]),
+        "api_validation_missing_binding_error_count": len(missing_lines),
+        "api_validation_sample": missing_lines[0] if missing_lines else None,
+    }
+
+
 def run_all(validation=False):
     r = {"device": device(validation), "threadgroup": threadgroup(validation)}
     if not validation:

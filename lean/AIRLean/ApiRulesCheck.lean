@@ -67,7 +67,7 @@ theorem validationGo_sound : ∀ (seen : List (String × String)) (l : List (Str
 /-- **A validation row is a curated message of its kind.** -/
 theorem validationRows_sound {msgs : List String} {i : Nat} {k : String}
     (h : (i, k) ∈ validationRows msgs) :
-    ∃ m, msgs[i]? = some m ∧ ∃ p, (p, k) ∈ validation ∧ p.isPrefixOf m = true := by
+    ∃ m, msgs[i]? = some m ∧ ∃ p, (p, k) ∈ validation ∧ isInfix p.toList m.toList = true := by
   obtain ⟨m, hm, hk⟩ := validationGo_sound [] _ i k h
   exact ⟨m, List.mem_zipIdx_iff_getElem?.mp hm, kindOf_sound hk⟩
 

@@ -152,6 +152,11 @@ CASES = [
      F("use-after-free", DEFINITE, "api-validation", validation="unused binding in compute encoder"),
      F("use-after-free", DEFINITE, "api-validation", validation="The following Metal object is being destroyed "
        "while still required to be alive by the command buffer 0x1")),
+    ("api-validation: missing buffer binding",
+     F("use-after-free", DEFINITE, "api-validation",
+       validation="Compute Function(k): missing Buffer binding at index 1 for in[0]."),
+     F("gpu-validation", DEFINITE, "api-validation",
+       validation="Compute Function(k): missing Buffer binding at index 1 for in[0].")),
     ("api-residency: exact address, complete residency information",
      F("non-resident", DEFINITE, "api-residency", exact_address=True),
      F("non-resident", DEFINITE, "api-residency", exact_address=True, residency_complete=True)),

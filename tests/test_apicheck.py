@@ -190,6 +190,7 @@ UAF_LOG = """2026-12-13 07:28:14.569 python[16221:4635560] Metal API Validation 
 2026-12-13 07:28:14.715 python[16221:4635560] The following Metal object is being destroyed while still required to be alive by the command buffer 0x10d0b6e00 (label: <no label set>):
 <MTLToolsObject: 0x10c7460d0> -> <AGXG16XFamilyBuffer: 0x10c745ea0>
 2026-12-13 07:28:15.148 python[16221:4635829] unused binding in compute encoder at Buffer index 5.
+2026-12-13 07:28:15.200 python[16221:4635829] Compute Function(max_pool_float): missing Buffer binding at index 2 for indices[0].
 """
 
 
@@ -197,16 +198,23 @@ def test_api_validation_messages(tmp_path):
     """The curated messages of Metal's API validation layer are findings (DEFINITE,
     preview), once per message; style warnings (unused bindings) are not."""
     msgs = apicheck.validation_messages(UAF_LOG)
-    assert [(pid, m[:40]) for pid, m in msgs] == [(16221, "The following Metal object is being dest")]
+    assert [(pid, m[:40]) for pid, m in msgs] == [
+        (16221, "The following Metal object is being dest"),
+        (16221, "Compute Function(max_pool_float): missin"),
+    ]
     t = _trace(tmp_path, [{"ev": "cb", "cb": 1, "q": 1}])
     # Lean reads the messages from the meta file's notes
     (tmp_path / "r.jsonl.meta.jsonl").write_text("".join(
         json.dumps({"phase": "note", "what": "api-validation", "pid": 1, "message": m}) + "\n"
-        for m in (msgs[0][1], msgs[0][1].replace("0x10d0b6e00", "0x2"))))
-    (f,) = apicheck.check(t, {}, meta_images(tmp_path / "r.jsonl")[(1, 0)])
-    assert (f.kind, f.tier, f.details["source"]) == ("use-after-free", DEFINITE, "api-validation")
-    assert guard_tiers([f], strict=True) == [f]
-    assert apicheck.validation_messages(UAF_LOG.replace("being destroyed", "kept")) == []
+        for m in (msgs[0][1], msgs[0][1].replace("0x10d0b6e00", "0x2"), msgs[1][1], msgs[1][1])))
+    fs = apicheck.check(t, {}, meta_images(tmp_path / "r.jsonl")[(1, 0)])
+    assert [(f.kind, f.tier, f.kernel, f.details["source"]) for f in fs] == [
+        ("use-after-free", DEFINITE, "<command buffer>", "api-validation"),
+        ("gpu-validation", DEFINITE, "max_pool_float", "api-validation"),
+    ]
+    assert guard_tiers(fs, strict=True) == fs
+    assert apicheck.validation_messages(
+        UAF_LOG.replace("being destroyed", "kept").replace("missing Buffer binding", "ok")) == []
 
 
 @pytest.mark.parametrize("census,late,tier", [

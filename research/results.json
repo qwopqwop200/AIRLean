@@ -6,7 +6,7 @@
   "macos": "27.2",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-16 14:58:18",
+ "_date": "2026-12-16 15:07:17",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6458,5 +6458,60 @@
    }
   },
   "_elapsed_s": 0.4
+ },
+ "oob.unbound_buffer": {
+  "fresh_cb_unbound_ptr": {
+   "status": 4,
+   "err": null,
+   "out": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ]
+  },
+  "fresh_cb_unbound_read": {
+   "status": 4,
+   "err": null,
+   "out": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ]
+  },
+  "fresh_cb_unbound_read_off4096": {
+   "status": 4,
+   "err": null,
+   "out": [
+    "0x0",
+    "0x0",
+    "0x0",
+    "0x0"
+   ]
+  },
+  "fresh_cb_unbound_write": {
+   "status": 4,
+   "err": null,
+   "out": [
+    "0xdeadbeef",
+    "0xdeadbeef",
+    "0xdeadbeef",
+    "0xdeadbeef"
+   ]
+  },
+  "same_cb_diff_encoder_leaks_prior_addr": true,
+  "same_cb_diff_encoder_unbound_read": [
+   "0x11111111",
+   "0x22222222",
+   "0x33333333",
+   "0x44444444"
+  ],
+  "same_cb_diff_encoder_guarded_takes_nonnull": true,
+  "next_cb_unbound_ptr_is_zero": true,
+  "same_cb_diff_encoder_set_nil_clears_to_zero": true,
+  "api_validation_missing_binding_error_count": 2,
+  "api_validation_sample": "Compute Function(probe_unbound_guarded): missing Buffer binding at index 1 for in[0].",
+  "_elapsed_s": 0.7
  }
 }

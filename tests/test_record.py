@@ -914,6 +914,22 @@ def test_api_validation_layer(tmp_path, mode):
     assert fs == ({("use-after-free", "api-lifetime"), ("use-after-free", "api-validation")} if mode == "uaf" else set())
 
 
+@pytest.mark.parametrize("mode", ["unset", "bound"])
+def test_api_validation_missing_buffer_binding(tmp_path, mode):
+    """Recorded with Metal's API validation layer, a missing compute buffer binding is
+    reported as an api-validation gpu-validation finding naming the compute function."""
+    from airlean.hazard import check_recording
+    p = tmp_path / "r.jsonl"
+    prog = NIL_PROG.replace(
+        'if mode == "nil":\n    enc.setBuffer_offset_atIndex_(scale, 0, 1)\n    enc.setBuffer_offset_atIndex_(None, 0, 1)',
+        'if mode == "bound":\n    enc.setBuffer_offset_atIndex_(scale, 0, 1)',
+    )
+    record([sys.executable, "-c", prog, mode], p, check=False, api_validation=True)
+    fs = {(f.kind, f.kernel, f.details["source"]) for f in check_recording(p, sem=False, gpu=False)
+          if f.kind != "gpu-error"}
+    assert fs == ({("gpu-validation", "opt_scale", "api-validation")} if mode == "unset" else set())
+
+
 # Metal 4: a pipeline from an MTL4Compiler, an argument table,
 # two dispatches of one command buffer, then an indirect dispatch, a texture and an address no
 # buffer has.
