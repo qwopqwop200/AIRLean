@@ -601,6 +601,22 @@ Exit status: `1` when any added finding or upward tier move lands in `--fail-on`
 `full / launches` ratio, a new recording gap, or `crashed` became true), `2` on usage or invalid
 JSON errors, and `0` otherwise.
 
+### `airlean osv`
+
+`airlean osv` exposes AIRLean's public known-bug table in [OSV](https://ossf.github.io/osv-schema/)
+1.6.0 format and checks installed library versions without running any GPU workload:
+
+```bash
+airlean osv check                                  # inspect installed mlx/torch/tinygrad/macOS
+airlean osv check --version mlx=0.32.4 --json      # check an explicit version
+airlean osv export -o airlean-osv.json             # export JSON bundle
+airlean osv export --dir -o out/osv-advisories     # one AIRLEAN-*.json file per bug
+```
+
+Only public known bugs (Lean's built-in table plus public `bugdb/` entries, excluding documented
+non-bug behaviors) are exported. Pass `--fail-on-match` to `airlean osv check` to exit `1` when
+any checked library version matches an advisory.
+
 ### Output formats
 
 `--format` writes other formats made from the findings document; `airlean report

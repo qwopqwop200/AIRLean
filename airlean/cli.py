@@ -18,6 +18,8 @@ Commands:
                                                    GitHub annotations
   diff     A.json B.json [--json [FILE]]           compare two findings documents: added, resolved,
                                                    tier moves, and coverage changes
+  osv      export|check [...]                      export public known bugs in OSV format or check
+                                                   installed library versions offline
   report-fp REC.jsonl --seq N|--fingerprint ID     redacted repro bundle, environment summary and issue template
   nan-origin REC.jsonl | -- PYTHON SCRIPT.py ...   the first launch that made NaN/Inf [--instr]
   explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
@@ -1872,6 +1874,49 @@ def _prove(a) -> int:
     return cmd_prove(a)
 
 
+def cmd_osv_export(a) -> int:
+    from . import osv
+    recs = osv.to_osv_records()
+    if a.out:
+        out = Path(a.out)
+        osv.export_feed(out, directory=a.dir, records=recs)
+        what = f"{len(recs)} OSV advisory files -> {out}" if a.dir else f"{len(recs)} OSV advisories -> {out}"
+        print(what)
+    else:
+        bundle = {"schema_version": osv.OSV_SCHEMA_VERSION, "vulnerabilities": recs}
+        print(json.dumps(bundle, indent=2))
+    return OK
+
+
+def cmd_osv_check(a) -> int:
+    from . import osv
+    versions: dict[str, str] | None = None
+    if a.version:
+        versions = {}
+        for item in a.version:
+            if "=" not in item:
+                raise UsageError(f"--version expects LIB=VER, got {item!r}")
+            lib, ver = item.split("=", 1)
+            lib, ver = lib.strip(), ver.strip()
+            if not lib or not ver:
+                raise UsageError(f"--version expects LIB=VER, got {item!r}")
+            versions[lib] = ver
+    res = osv.check_versions(versions=versions)
+    if a.json:
+        text = json.dumps(res, indent=2) + "\n"
+        if a.json == "-":
+            getattr(a, "json_to", sys.stdout).write(text)
+        else:
+            p = Path(a.json)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(text, encoding="utf-8")
+    else:
+        print(osv.format_check_text(res))
+    if a.fail_on_match and res["matches"]:
+        return FINDINGS
+    return OK
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(prog="airlean", description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -2108,6 +2153,25 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write the diff as JSON (- for stdout, with any other output on stderr)")
     df.set_defaults(fn=cmd_diff)
 
+    ov = sub.add_parser("osv", description="public known-bug feed in OSV 1.6.0 schema and offline version check")
+    ovsub = ov.add_subparsers(dest="osv_cmd", required=True, metavar="ACTION")
+    ove = ovsub.add_parser("export", description="export public known bugs in OSV 1.6.0 JSON format")
+    ove.add_argument("-o", "--out", metavar="PATH",
+                     help="output file (JSON bundle) or directory (with --dir); default stdout")
+    ove.add_argument("--dir", action="store_true",
+                     help="write one <ID>.json advisory file per bug into --out directory")
+    ove.set_defaults(fn=cmd_osv_export)
+    ovc = ovsub.add_parser("check", description="check installed (or specified) library versions against "
+                                                "public known bugs without running GPU workloads")
+    ovc.add_argument("--version", action="append", metavar="LIB=VER",
+                     help="library version to check (repeatable, e.g. --version mlx=0.32.4); "
+                          "default: inspect installed packages")
+    ovc.add_argument("--json", nargs="?", const="-", metavar="FILE",
+                     help="write check results as JSON (- for stdout)")
+    ovc.add_argument("--fail-on-match", action="store_true",
+                     help="exit 1 when any checked version matches a known bug")
+    ovc.set_defaults(fn=cmd_osv_check)
+
     rfp = sub.add_parser("report-fp", description="write an attachable false-positive report folder: "
                                                   "redacted `export` bundle, path-free environment "
                                                   "summary, and pre-filled issue template (ISSUE.md)")
@@ -2317,7 +2381,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help="print the traceback of an AIRLean error")
         q.set_defaults(usage_parser=q)
     hu.set_defaults(fn=cmd_hunt)
-    for q in {id(q): q for q in [p, *sub.choices.values(), *ssub.choices.values()]}.values():
+    for q in {id(q): q for q in [p, *sub.choices.values(), *ssub.choices.values(), *ovsub.choices.values()]}.values():
         # accepted before or after the command; SUPPRESS keeps a subcommand from resetting it
         q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
                        help="print the traceback of an AIRLean error")
