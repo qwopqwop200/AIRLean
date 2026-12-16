@@ -144,6 +144,10 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
         from . import exhaustive
         exhaustive.run(lib, specs, outdir=outdir, tag=tag, log=log, budget_s=budget_s)
         return
+    if oracle == "call-order":
+        from . import call_order
+        call_order.run(lib, specs, outdir=outdir, seed=seed, budget_s=budget_s, tag=tag, log=log)
+        return
     if oracle == "special":
         specs = [s for s in specs if s.family in G.PLACE_FAMILIES]
         if not specs:
@@ -224,6 +228,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
                 stats.add(spec.name, rec["tier"])
                 kn = f" known: {rec['known']}" if rec.get("known") else ""
                 log(f"[{rec['tier'].upper()}{kn}] {rec['id']}: {rec['message'][:250]} ({rec['reason'][:150]})")
+        tri.record_case(spec, case)
         if n % 50 == 0:
             gc.collect()
         if time.time() - last_prog > 20:
@@ -363,7 +368,8 @@ def main(argv=None):
                     help="with --replay: print the known bug that explains a worker death of this kind on the case")
     ap.add_argument("--preview", action="store_true", help="oracle special: CONFIRMED above SUSPECT")
     ap.add_argument("--oracle", default="diff",
-                    choices=["diff", "metamorphic", "boundary", "special", "determinism", "views", "exhaustive"],
+                    choices=["diff", "metamorphic", "boundary", "special", "determinism",
+                             "views", "exhaustive", "call-order"],
                     help="diff: GPU vs float64 reference + CPU; metamorphic: GPU vs GPU relations; "
                          "boundary: diff on cases with a size pinned to a boundary value; "
                          "special: diff on cases with one NaN / inf / -0 / subnormal at a structural position; "

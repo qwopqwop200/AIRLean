@@ -799,6 +799,7 @@ class Triage:
         self.log = log
         self.seen = {}          # dedup key -> finding record
         self._versions = {}
+        self._last_case = {}    # (lib, op) -> most recent prior Case (for call-order follow-up)
 
     def _version(self, lib):
         if lib not in self._versions:
@@ -848,7 +849,12 @@ class Triage:
         return (spec.lib, spec.name, case.dtype, m.kind,
                 self._layout_bucket(case), self._size_bucket(case))
 
-    def run(self, spec: OpSpec, case: Case, res, _arbiter=None):
+    def record_case(self, spec: OpSpec, case: Case) -> None:
+        """Remember the most recent case run for `(spec.lib, spec.name)` so a later
+        `state-dependent?` failure can be checked with the two-call call-order oracle."""
+        self._last_case[(spec.lib, spec.name)] = case
+
+    def run(self, spec: OpSpec, case: Case, res, _arbiter=None, prev_case: Optional[Case] = None):
         """Returns a finding dict (or None if dropped). `_arbiter`: (Arbitration, original case,
         original mismatch) when `case` is the sub-case chosen by the float64 arbiter."""
         t0 = time.time()
@@ -1008,6 +1014,19 @@ class Triage:
             obs["fresh"] = rec["fresh_process"] = run_repro_fresh(rec.get("repro"))
             if obs["fresh"] != "REPRODUCED":
                 rec["reason"] += f"; standalone repro in a fresh process: {obs['fresh']} (state-dependent?)"
+                prior = prev_case if prev_case is not None else self._last_case.get((spec.lib, spec.name))
+                if prior is not None:
+                    from . import call_order
+                    co = call_order.check_pair(spec, prior, mcase, outdir=self.outdir)
+                    if co is not None and co.get("tier") == DP.CONFIRMED:
+                        rec["tier"] = DP.CONFIRMED
+                        rec["repro"] = co["repro"]
+                        rec["fresh_process"] = co["fresh_process"]
+                        rec["call_order"] = co["details"]
+                        rec["details"]["lean_gate"] = co["details"]["lean"]
+                        rec["reason"] += f"; confirmed by two-call call-order oracle ({co['details']['lean']})"
+                        self.seen[k] = rec
+                        return rec
             else:
                 obs["lean"] = self._lean(spec, mcase, mres, mm, rec, case, rc, r32 if arbitrated else None)
             missing = self._gate(obs)

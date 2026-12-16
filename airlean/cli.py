@@ -1888,7 +1888,7 @@ def build_parser() -> argparse.ArgumentParser:
     fz.add_argument("--python", default=None, help="interpreter of the library under test")
     fz.add_argument("--oracle", default="diff",
                     choices=["diff", "metamorphic", "large-stride", "boundary", "special",
-                             "determinism", "views", "exhaustive"],
+                             "determinism", "views", "exhaustive", "call-order"],
                     help="diff: GPU vs float64 reference and CPU backend (default); metamorphic: GPU vs GPU "
                          "relations (layout / batch / dtype widening / identities), default tag _<lib>_meta; "
                          "large-stride: MLX / PyTorch MPS 32-bit index-overflow probes (views of 2-4 GiB buffers; --ops "
