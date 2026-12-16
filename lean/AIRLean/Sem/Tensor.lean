@@ -1,5 +1,6 @@
 import AIRLean.Sem.GroupEval
 import AIRLean.Sem.Float
+import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.Shadow
 import AIRLean.Sem.Mem
 
@@ -26,34 +27,55 @@ open AIRLean.Sem.Shadow (Sh Lvl)
 
 inductive DT where
   | f32 | f16 | bf16 | i8 | u8 | i16 | u16 | i32 | u32
+  | int2b | uint2b | int4b | uint4b | fp4e2m1 | fp8e4m3 | fp8e5m2 | ue8m0
   deriving BEq, Repr, Inhabited
+
+/-- Bit width of one element (sub-byte formats are 2 or 4 bits). -/
+def DT.bits : DT → Nat
+  | .f32 | .i32 | .u32 => 32
+  | .f16 | .bf16 | .i16 | .u16 => 16
+  | .i8 | .u8 | .fp8e4m3 | .fp8e5m2 | .ue8m0 => 8
+  | .int4b | .uint4b | .fp4e2m1 => 4
+  | .int2b | .uint2b => 2
 
 def DT.size : DT → Nat
   | .f32 | .i32 | .u32 => 4
   | .f16 | .bf16 | .i16 | .u16 => 2
-  | .i8 | .u8 => 1
+  | _ => 1
 
 def DT.ty : DT → Ty
   | .f32 => .float .float | .f16 => .float .half | .bf16 => .float .bfloat
-  | .i8 | .u8 => .int 8 | .i16 | .u16 => .int 16 | .i32 | .u32 => .int 32
+  | .i8 | .u8 | .fp8e4m3 | .fp8e5m2 | .ue8m0 | .int4b | .uint4b | .fp4e2m1 | .int2b | .uint2b => .int 8
+  | .i16 | .u16 => .int 16 | .i32 | .u32 => .int 32
 
 def DT.fk? : DT → Option FKind
   | .f32 => some .float | .f16 => some .half | .bf16 => some .bfloat
   | _ => none
 
 def DT.signed : DT → Bool
-  | .i8 | .i16 | .i32 => true
+  | .i8 | .i16 | .i32 | .int4b | .int2b => true
   | _ => false
 
 /-- The interpreter's names (its stop texts print them). -/
 def DT.name : DT → String
   | .f32 => "f32" | .f16 => "f16" | .bf16 => "bf16" | .i8 => "i8" | .u8 => "u8"
   | .i16 => "i16" | .u16 => "u16" | .i32 => "i32" | .u32 => "u32"
+  | .int2b => "int2b" | .uint2b => "uint2b" | .int4b => "int4b" | .uint4b => "uint4b"
+  | .fp4e2m1 => "fp4e2m1" | .fp8e4m3 => "fp8e4m3" | .fp8e5m2 => "fp8e5m2" | .ue8m0 => "ue8m0"
 
-/-- `TENSOR_DTYPE`: the element type code of `air.init_strided_private_tensor`. -/
-def codes : Array DT := #[.f32, .f16, .bf16, .i8, .u8, .i16, .u16, .i32, .u32]
+/-- `TENSOR_DTYPE`: the element type code of `air.init_strided_private_tensor` (measured on Metal 4.1). -/
+def ofCode : Nat → Option DT
+  | 0 => some .f32 | 1 => some .f16 | 2 => some .bf16 | 3 => some .i8 | 4 => some .u8
+  | 5 => some .i16 | 6 => some .u16 | 7 => some .i32 | 8 => some .u32
+  | 16 => some .int2b | 17 => some .uint2b | 20 => some .int4b | 21 => some .uint4b
+  | 22 => some .fp4e2m1 | 25 => some .fp8e4m3 | 26 => some .fp8e5m2 | 27 => some .ue8m0
+  | _ => none
 
-def DT.code (d : DT) : Nat := (codes.findIdx? (· == d)).getD 0
+def DT.code : DT → Nat
+  | .f32 => 0 | .f16 => 1 | .bf16 => 2 | .i8 => 3 | .u8 => 4
+  | .i16 => 5 | .u16 => 6 | .i32 => 7 | .u32 => 8
+  | .int2b => 16 | .uint2b => 17 | .int4b => 20 | .uint4b => 21
+  | .fp4e2m1 => 22 | .fp8e4m3 => 25 | .fp8e5m2 => 26 | .ue8m0 => 27
 
 /-- `MPP_DTYPE`: MetalPerformancePrimitives data type codes. -/
 def ofMpp : Nat → Option DT
@@ -197,7 +219,12 @@ structure Desc where
   ext : Array Int
   strides : Array Int
   sh : Sh
+  scaleBase : Int := 0
+  blockSize : Nat := 0
+  scaleDt : Option DT := none
   deriving Inhabited
+
+def Desc.isMultiplane (d : Desc) : Bool := d.blockSize > 0 && d.scaleDt.isSome
 
 def Desc.key (d : Desc) : Int × Nat × Nat × List Int × List Int :=
   (d.base, d.rank, d.dt.code, d.ext.toList, d.strides.toList)
@@ -217,17 +244,31 @@ def readDesc (j line : Nat) (p : Val) (sp : Sh) : TM σ Desc := do
   let (r, s2) ← ld P j line p 8 sp (.int 16)
   let (code, s3) ← ld P j line p 10 sp (.int 8)
   let (space, _) ← ld P j line p 11 sp (.int 8)
-  let mut sh := comb (comb (comb sp s1) s2) s3
+  let (flags, s4) ← ld P j line p 12 sp (.int 8)
+  let mut sh := comb (comb (comb (comb sp s1) s2) s3) s4
   let rank ← natOf r
-  let some dt := codes[(← natOf code)]? | stp s!"tensor descriptor without a known element type or rank (line {line})"
+  let some dt := ofCode (← natOf code) | stp s!"tensor descriptor without a known element type or rank (line {line})"
   if !(0 < rank && rank ≤ 8) then stp s!"tensor descriptor without a known element type or rank (line {line})"
   let mut xs : Array Int := #[]
   for i in [0:2 * rank] do
     let (v, si) ← ld P j line p (16 + 4 * i) sp (.int 32)
     xs := xs.push (sext 32 (← bitsOf v))
     sh := comb sh si
+  let mut scaleBase : Int := 0
+  let mut blockSize : Nat := 0
+  let mut scaleDt : Option DT := none
+  if (← natOf flags) == 1 then
+    let tail := (16 + 8 * rank : Int)
+    let (sb, s5) ← ld P j line p tail sp (.int 64)
+    let (bs, s6) ← ld P j line p (tail + 8) sp (.int 32)
+    let (sc, s7) ← ld P j line p (tail + 12) sp (.int 8)
+    scaleBase := (← bitsOf sb).toNat
+    blockSize := (← natOf bs)
+    scaleDt := ofCode (← natOf sc)
+    sh := comb (comb (comb sh s5) s6) s7
   pure { base := (← bitsOf b).toNat, rank, dt, space := (← natOf space),
-         ext := xs.extract 0 rank, strides := xs.extract rank (2 * rank), sh }
+         ext := xs.extract 0 rank, strides := xs.extract rank (2 * rank), sh,
+         scaleBase, blockSize, scaleDt }
 
 /-- `write_desc`. -/
 def writeDesc (j line : Nat) (p : Val) (sp : Sh) (d : Desc) : TM σ Unit := do
@@ -237,23 +278,50 @@ def writeDesc (j line : Nat) (p : Val) (sp : Sh) (d : Desc) : TM σ Unit := do
   st P j line p 8 sp (.int 16) (w 16 d.rank) sv
   st P j line p 10 sp (.int 8) (w 8 d.dt.code) sv
   st P j line p 11 sp (.int 8) (w 8 d.space) sv
+  st P j line p 12 sp (.int 8) (w 8 (if d.isMultiplane then 1 else 0)) sv
   for (x, i) in (d.ext ++ d.strides).zipIdx do
     st P j line p (16 + 4 * i) sp (.int 32) (w 32 x) sv
+  if d.isMultiplane then
+    let tail := (16 + 8 * d.rank : Int)
+    st P j line p tail sp (.int 64) (w 64 d.scaleBase) sv
+    st P j line p (tail + 8) sp (.int 32) (w 32 d.blockSize) sv
+    st P j line p (tail + 12) sp (.int 8) (w 8 ((d.scaleDt.map (·.code)).getD 0xFF)) sv
 
 end
 
 /-- `_addr`: the address of the element at tensor index `idx`, none outside the extents
-(dimensions in `free` are not checked). -/
+(dimensions in `free` are not checked). Supports sub-byte packed formats (`dt.bits < 8`). -/
 def Desc.addr (d : Desc) (idx : Array Int) (line : Nat) (free : List Nat := []) : TM σ (Option Int) := do
   let mut off : Int := 0
   for h : i in [0:idx.size] do
     let x := idx[i]
     if !(0 ≤ x && x < d.ext.getD i 0) && !free.contains i then return none
     off := off + x * d.strides.getD i 0
-  let b := off * d.dt.size
+  let totalBits := off * d.dt.bits
+  if totalBits % 8 != 0 then
+    stp s!"sub-byte tensor element at non-byte-aligned bit offset {totalBits} (line {line})"
+  let b := totalBits / 8
   if !(-(2 ^ 31) ≤ b && b < 2 ^ 31) then
     stp s!"tensor element offset beyond 2^31 bytes: address width not measured (line {line})"
   pure (some (d.base + b))
+
+/-- Scale-plane address for a multi-plane `tensor_blockwise` descriptor (plane 1).
+Block size applies to dimension 0 (`blockSizes = (blockSize, 1, ..., 1)` per Metal 4.1). -/
+def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TM σ (Option Int) := do
+  let some sdt := d.scaleDt | stp s!"scale-plane access on single-plane tensor (line {line})"
+  if d.blockSize == 0 then stp s!"scale-plane access with zero block size (line {line})"
+  let bs : Int := d.blockSize
+  let mut off : Int := 0
+  for h : i in [0:idx.size] do
+    let x := idx[i]
+    let lim := if i == 0 then d.ext.getD 0 0 / bs else d.ext.getD i 0
+    if !(0 ≤ x && x < lim) then return none
+    let st := if i == 0 then (1 : Int) else d.strides.getD i 0 / bs
+    off := off + x * st
+  let b := off * sdt.size
+  if !(-(2 ^ 31) ≤ b && b < 2 ^ 31) then
+    stp s!"tensor scale-plane offset beyond 2^31 bytes (line {line})"
+  pure (some (d.scaleBase + b))
 
 /-! ## Values
 
@@ -362,7 +430,8 @@ def prefixes : List String :=
   [MM, "__tensorops_impl_convolution2d_op_", "__tensorops_impl_conv2d_cooperative_destination_",
    "air.get_descriptor_size_tensor", "air.init_strided_private_tensor",
    "air.get_extent_private_tensor", "air.slice_private_tensor_private_tensor",
-   "air.get_data_pointer_private_tensor"]
+   "air.get_data_pointer_private_tensor", "air.load_private_tensor",
+   "air.store_private_tensor", "air.pack.", "air.unpack."]
 
 def isTensor (name : String) : Bool := prefixes.any (name.startsWith ·)
 
@@ -383,6 +452,28 @@ def zero (d : DT) : TM σ Val := match d.fk? with
   | some k => pure (.flt k 0)
   | none => intRes d.ty 0
 
+def zeroOfTy : Ty → TM σ Val
+  | .int w => pure (.int w 0)
+  | .float k => pure (.flt k 0)
+  | .vec n elem => do
+    let z ← zeroOfTy elem
+    pure (.vec (Array.replicate n z))
+  | _ => fb "unsupported tensor zero type"
+
+def scalarValTy : Val → TM σ Ty
+  | .int w _ => pure (.int w)
+  | .flt k _ => pure (.float k)
+  | _ => fb "unsupported scalar value in tensor store"
+
+def valTy : Val → TM σ Ty
+  | .int w _ => pure (.int w)
+  | .flt k _ => pure (.float k)
+  | .vec xs => do
+    let some x0 := xs[0]? | fb "empty vector in tensor store"
+    let et ← scalarValTy x0
+    pure (.vec xs.size et)
+  | _ => fb "unsupported value in tensor store"
+
 /-- A tensor operation that is no `run`, in thread `j` (`make`): the result, if the call has
 one. -/
 def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
@@ -391,20 +482,38 @@ def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
   let line := c.line
   let name := c.name
   let n := a.size
+  if name.startsWith "air.pack." || name.startsWith "air.unpack." then
+    let some res := PackedFloat.evalPackUnpack name a S | fb s!"packed numeric intrinsic {name}"
+    return some res
   if name.startsWith "air.get_descriptor_size_tensor" then
     if n != 2 then fb s!"{name} with {n} arguments"
-    let v ← intRes c.rty (16 + 2 * (← natOf a[0]!) * (← natOf a[1]!))
+    let v ← intRes c.rty (32 + 2 * (← natOf a[0]!) * (← natOf a[1]!))
     return some (v, comb S[0]! S[1]!)
   if (name == "air.init_strided_private_tensor.i32.global" ||
       name == "air.init_strided_private_tensor.i32.local") && (n == 6 || n == 9) then
+    let mut scaleBase : Int := 0
+    let mut blockSize : Nat := 0
+    let mut scaleDt : Option DT := none
+    let mut extraSh : Sh := {}
     if n == 9 then     -- (a `←` in a condition runs whether or not the condition needs it)
-      if (← addrOf a[6]!) != 0 || (← natOf a[7]!) != 0 || (← natOf a[8]!) != 0xFF then
-        stp s!"tensor descriptor with a resource argument (line {line})"
+      let sb ← addrOf a[6]!
+      let bs ← natOf a[7]!
+      let sc ← natOf a[8]!
+      if sb != 0 || bs != 0 || sc != 0xFF then
+        match ofCode sc with
+        | some sdt =>
+          if bs == 0 then stp s!"multi-plane tensor descriptor with zero block size (line {line})"
+          scaleBase := sb
+          blockSize := bs
+          scaleDt := some sdt
+          extraSh := comb (comb S[6]! S[7]!) S[8]!
+        | none =>
+          stp s!"tensor descriptor with unsupported scale plane type {sc} (line {line})"
     let rank ← natOf a[1]!
     let code ← natOf a[5]!
-    let some dt := codes[code]? | stp s!"tensor element type {code} or rank {rank} (line {line})"
+    let some dt := ofCode code | stp s!"tensor element type {code} or rank {rank} (line {line})"
     if !(0 < rank && rank ≤ 8) then stp s!"tensor element type {code} or rank {rank} (line {line})"
-    let mut sh := comb (comb S[1]! S[2]!) S[5]!
+    let mut sh := comb (comb (comb S[1]! S[2]!) S[5]!) extraSh
     let mut xs : Array Int := #[]
     for arr in [3, 4] do
       for k in [0:rank] do
@@ -412,47 +521,112 @@ def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
         xs := xs.push (sext 32 (← bitsOf v))
         sh := comb sh sk
     let d : Desc := { base := ← addrOf a[2]!, rank, dt, space := if name.endsWith "global" then 1 else 3,
-                      ext := xs.extract 0 rank, strides := xs.extract rank (2 * rank), sh }
+                      ext := xs.extract 0 rank, strides := xs.extract rank (2 * rank), sh,
+                      scaleBase, blockSize, scaleDt }
     writeDesc P j line a[0]! S[0]! d
     return none
   if name == "air.get_extent_private_tensor.i32" && (n == 3 || n == 4) then
-    if n == 4 then
-      if (← natOf a[3]!) != 0 then stp s!"get_extent with a non-zero fourth argument (line {line})"
+    let plane ← if n == 4 then natOf a[3]! else pure 0
     let dim ← natOf a[2]!
     if dim ≥ (← natOf a[1]!) then stp s!"get_extent of dimension {dim} (line {line})"
-    let (v, sv) ← ld P j line a[0]! (16 + 4 * dim) S[0]! (.int 32)
-    return some (v, comb sv S[2]!)
+    if plane == 0 then
+      let (v, sv) ← ld P j line a[0]! (16 + 4 * dim) S[0]! (.int 32)
+      return some (v, comb sv S[2]!)
+    else if plane == 1 then
+      let desc ← readDesc P j line a[0]! S[0]!
+      if !desc.isMultiplane then stp s!"get_extent of scale plane on single-plane tensor (line {line})"
+      let extVal := if dim == 0 then desc.ext.getD 0 0 / (desc.blockSize : Int) else desc.ext.getD dim 0
+      return some (← intRes c.rty extVal, comb (comb desc.sh S[2]!) S[3]!)
+    else
+      stp s!"get_extent of plane {plane} (line {line})"
   if name == "air.slice_private_tensor_private_tensor.s.i32" && n == 5 then
     let d ← readDesc P j line a[1]! S[1]!
     let mut sh := comb d.sh S[2]!
     let mut off : Int := 0
+    let mut offs : Array Int := #[]
     let mut ext := d.ext
     for i in [0:d.rank] do
       let (o, s1) ← ld P j line a[3]! (4 * i) S[3]! (.int 32)
       let (e, s2) ← ld P j line a[4]! (4 * i) S[4]! (.int 32)
-      off := off + sext 32 (← bitsOf o) * d.strides.getD i 0
+      let oi := sext 32 (← bitsOf o)
+      offs := offs.push oi
+      off := off + oi * d.strides.getD i 0
       ext := ext.set! i (sext 32 (← bitsOf e))
       sh := comb (comb sh s1) s2
-    writeDesc P j line a[0]! S[0]! { d with base := d.base + off * d.dt.size, ext, sh }
+    let totalBits := off * d.dt.bits
+    if totalBits % 8 != 0 then
+      stp s!"slice of sub-byte tensor at non-byte-aligned bit offset {totalBits} (line {line})"
+    let mut scaleBase := d.scaleBase
+    if d.isMultiplane then
+      let bs : Int := d.blockSize
+      let o0 := offs.getD 0 0
+      if o0 % bs != 0 then
+        stp s!"slice of multi-plane tensor with unaligned dim-0 offset {o0} (block {bs}, line {line})"
+      let mut soff : Int := o0 / bs
+      for i in [1:d.rank] do
+        soff := soff + offs.getD i 0 * (d.strides.getD i 0 / bs)
+      let ssz := (d.scaleDt.map (·.size)).getD 1
+      scaleBase := scaleBase + soff * ssz
+    writeDesc P j line a[0]! S[0]! { d with base := d.base + totalBits / 8, ext, sh, scaleBase }
     return none
   if (name == "air.get_data_pointer_private_tensor.s.i32.global" ||
       name == "air.get_data_pointer_private_tensor.s.i32.local") && n == 5 then
     let desc ← readDesc P j line a[0]! S[0]!
     let code ← natOf a[3]!
-    if (← natOf a[4]!) != 0 || codes[code]? != some desc.dt then
-      stp s!"tensor element pointer of another element type (line {line})"
+    let plane ← natOf a[4]!
+    let expectedDt := if plane == 0 then some desc.dt else if plane == 1 then desc.scaleDt else none
+    if expectedDt.isNone || ofCode code != expectedDt then
+      stp s!"tensor element pointer of another element type or plane {plane} (line {line})"
     let mut sh := desc.sh
     let mut idx : Array Int := #[]
     for i in [0:desc.rank] do
       let (v, s) ← ld P j line a[2]! (4 * i) S[2]! (.int 32)
       idx := idx.push (sext 32 (← bitsOf v))
       sh := comb sh s
-    let some addr ← desc.addr idx line
+    let addr? ← if plane == 0 then desc.addr idx line else desc.scaleAddr idx line
+    let some addr := addr?
       | stp s!"tensor element {pyList idx} outside the extents {pyList desc.ext} (line {line})"
     let sp := match c.rty with
       | .ptr _ as => as
       | _ => if name.endsWith "local" then 3 else 1
     return some (← ptrAt addr sp, sh)
+  if (name.startsWith "air.load_private_tensor.s.i32.global." ||
+      name.startsWith "air.load_private_tensor.s.i32.local.") && n == 7 then
+    let desc ← readDesc P j line a[0]! S[0]!
+    let plane ← natOf a[6]!
+    if plane > 1 then stp s!"tensor load from plane {plane} (line {line})"
+    let mut sh := comb desc.sh S[6]!
+    let mut idx : Array Int := #[]
+    for i in [0:desc.rank] do
+      let (v, s) ← ld P j line a[2]! (4 * i) S[2]! (.int 32)
+      idx := idx.push (sext 32 (← bitsOf v))
+      sh := comb sh s
+    let sp := if name.startsWith "air.load_private_tensor.s.i32.local." then 3 else 1
+    let addr? ← if plane == 0 then desc.addr idx line else desc.scaleAddr idx line
+    match addr? with
+    | some addr =>
+      let (v, sv) ← P.ld j line (← ptrAt addr sp) sh c.rty
+      return some (← copyable v, sv)
+    | none =>
+      let z ← zeroOfTy c.rty
+      return some (z, if plane == 1 then sh.approx else sh)
+  if (name.startsWith "air.store_private_tensor.s.i32.global." ||
+      name.startsWith "air.store_private_tensor.s.i32.local.") && n == 8 then
+    let desc ← readDesc P j line a[0]! S[0]!
+    let plane ← natOf a[7]!
+    if plane > 1 then stp s!"tensor store to plane {plane} (line {line})"
+    let mut sh := comb desc.sh S[7]!
+    let mut idx : Array Int := #[]
+    for i in [0:desc.rank] do
+      let (v, s) ← ld P j line a[2]! (4 * i) S[2]! (.int 32)
+      idx := idx.push (sext 32 (← bitsOf v))
+      sh := comb sh s
+    let sp := if name.startsWith "air.store_private_tensor.s.i32.local." then 3 else 1
+    let addr? ← if plane == 0 then desc.addr idx line else desc.scaleAddr idx line
+    if let some addr := addr? then
+      let ty ← valTy a[5]!
+      P.st j line (← ptrAt addr sp) sh ty (← copyable a[5]!) S[5]!
+    return none
   if !name.startsWith MM then fb s!"tensor operation {name}"
   let rest := (name.drop MM.length).toString
   if let some (_, k) := mmHelpers.find? (·.1 == rest) then

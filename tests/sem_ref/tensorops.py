@@ -279,7 +279,7 @@ def _desc_size(C, ins, d):
     r, ib = _regs(C, ins)
 
     def f(fr):
-        fr.R[d] = H_EXT + 2 * fr.R[r] * fr.R[ib]
+        fr.R[d] = H_EXT + 16 + 2 * fr.R[r] * fr.R[ib]
         fr.S[d] = comb(fr.S[r], fr.S[ib])
     return f
 

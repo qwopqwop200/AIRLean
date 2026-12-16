@@ -39,6 +39,7 @@ import AIRLean.IR.DataDep
 import AIRLean.IR.Devirt
 import AIRLean.Sem.Value
 import AIRLean.Sem.SpecUlp
+import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.Ops
 import AIRLean.Sem.Events
 import AIRLean.Sem.Eval
