@@ -573,3 +573,4 @@ end AxiomAudit
   AIRLean.Verdict.BuildFail.build_fail_recovered_is_suspect
   AIRLean.Fuzz.decideExact_confirmed_ne
   AIRLean.Fuzz.decideIntList_confirmed_not_mem
+  AIRLean.Fuzz.special_confirmed_ne

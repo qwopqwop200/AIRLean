@@ -145,9 +145,6 @@ def crash_triage(py, cur, out, tag, preview=False, hung=0.0):
            "mismatch": {"kind": "crash"}, "dtype": "", "hits": 1, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
            "repro": f"{py} -m airlean.fuzz.runner --lib {lib} --replay {op} {seed} --dev gpu --oracle {oracle}"}
     Triage._label_known(rec, _known_dead(py, lib, op, seed, oracle, "hang" if hung else "crash"))
-    if oracle == "special":
-        from airlean.fuzz.runner import gate_special
-        gate_special(rec, preview)
     from airlean import observed
     observed.check(rec, "worker-crash", {"gpu": [list(g) for g in gpu], "hung": bool(hung),
                                          "cpu": {"rc": cpu[0], "tail": cpu[1]}})

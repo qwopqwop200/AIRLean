@@ -471,7 +471,7 @@ def previewTable : List (String × String) :=
   [("tensor-op", "0.2.0"), ("boundary-rows", "0.2.0"), ("hazard-sem", "0.2.0"),
    ("dispatch-race-war-waw", "0.2.0"), ("neighbour-fill", "0.2.0"), ("host-race", "0.4.0"),
    ("hazard-unwritten", "0.4.0"), ("oob-annotated", "0.3.0"), ("api-lifetime", "0.2.0"),
-   ("api-concurrent", "0.2.0"), ("api-validation", "0.2.0"), ("special-values", "0.2.0"),
+   ("api-concurrent", "0.2.0"), ("api-validation", "0.2.0"),
    ("precision", "0.2.0"), ("infinite-loop", "0.2.0"), ("non-resident", "0.2.0"),
    ("linked-pipeline", "0.2.0"), ("live-validation", "0.2.0")]
 

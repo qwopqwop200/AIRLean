@@ -1,5 +1,5 @@
 import AIRLean.Fuzz.Special
-import AIRLean.Fuzz.ValueMove
+import AIRLean.Fuzz.SpecialVal
 import AIRLean.Bounds.Fuzz
 
 /-!
@@ -678,21 +678,64 @@ def checkAll (r : Req) : M Outcome := do
     | "m_scatter_set" => kScatSet r
     | "grad_hardtanh" | "grad_relu6" => kGradAct r
     | "grad_max_pool1d" | "grad_max_pool2d" | "grad_max_pool3d" => kPoolIdx r
-    | "group_norm" => viaModel r (kGroupNorm r ·)
+    | "group_norm" =>
+      match ← kNormSpecial r with
+      | some o => pure o
+      | none => viaModel r (kGroupNorm r ·)
     | "irfft_cdc" => viaModel r (kIrfft r ·)
     | "cu_sqrt" => viaModel r (kCuSqrt r ·)
     | "c_sinh" => kCSinh r
     | "gammainc" => viaModel r (kGammainc r ·)
     | "polygamma2" => viaModel r (kPsi2 r ·)
-    | "expm1" | "logaddexp" => kElemX r name
+    | "expm1" | "logaddexp" =>
+      match ← kElemSpecial r name with
+      | some o => pure o
+      | none => kElemX r name
     | "quantize" => viaModel r (kQuant r ·)
-    | "rms_norm" | "rms_norm_wview" => viaModel r (kRms r ·)
-    | "layer_norm" | "layer_norm_wview" => viaModel r (kLn r ·)
+    | "rms_norm" | "rms_norm_wview" =>
+      match ← kNormSpecial r with
+      | some o => pure o
+      | none => viaModel r (kRms r ·)
+    | "layer_norm" | "layer_norm_wview" =>
+      match ← kNormSpecial r with
+      | some o => pure o
+      | none => viaModel r (kLn r ·)
     | "cumsum_vjp" => viaModel r (kScanVjp r ·)
     | "remainder" => if op == "torch.remainder" then (do
         match ← kRemInf r with
         | some o => pure o
-        | none => check r) else check r
+        | none =>
+          match ← kElemSpecial r name with
+          | some o => pure o
+          | none => check r) else (do
+        match ← kElemSpecial r name with
+        | some o => pure o
+        | none => check r)
+    | "add" | "subtract" | "multiply" | "divide" | "square" | "maximum" | "minimum"
+    | "abs" | "negative" | "reciprocal" | "sqrt" | "rsqrt" | "exp" | "log" =>
+      match ← kElemSpecial r name with
+      | some o => pure o
+      | none => check r
+    | "sum" | "mean" | "cumsum" | "u_sum" | "u_cumsum" =>
+      match ← kSumSpecial r with
+      | some o => pure o
+      | none => check r
+    | "max" | "min" | "cummax" | "cummin" =>
+      match ← kExtSpecial r with
+      | some o => pure o
+      | none => check r
+    | "logsumexp" =>
+      match ← kLseSpecial r with
+      | some o => pure o
+      | none => check r
+    | "softmax" | "log_softmax" =>
+      match ← kSoftmaxSpecial r (name == "log_softmax") with
+      | some o => pure o
+      | none => check r
+    | "matmul" | "addmm" | "gather_mm" | "segmented_mm" | "conv1d" | "conv2d" | "grad_conv1d" =>
+      match ← kDotSpecial r with
+      | some o => pure o
+      | none => check r
     -- Value-movement, indexing, shape, comparison, uint, in-place, search, and order ops (ValueMove.lean)
     | "as_strided" | "diagonal" | "diag_embed" | "flip" | "flip_slice" | "pad"
     | "repeat" | "repeat_interleave" | "roll" | "tile" | "cat"
