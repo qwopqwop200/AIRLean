@@ -283,7 +283,7 @@ def resource_growth_diagnostics(
                     cur_bytes = sum(live.values())
                     if cur_bytes > peak_bytes:
                         peak_bytes = cur_bytes
-            elif kind == "release":
+            elif kind == "buffer_free" or (kind == "release" and ev.get("how", "free") == "free"):
                 uid = ev.get("uid")
                 if uid in live:
                     del live[uid]
@@ -348,13 +348,27 @@ def diagnose_recording(
     return diags
 
 
+def format_diagnostics(diags: list[Diagnostic]) -> str:
+    """Human-readable summary of non-tiered operational diagnostics."""
+    if not diags:
+        return "diagnostics: none (non-tiered)"
+    lines = [f"diagnostics: {len(diags)} note(s) (non-tiered, exit status unchanged)"]
+    for d in diags:
+        lines.append(f"  [{d.channel}] {d.summary}")
+    return "\n".join(lines)
+
+
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Run non-tiered diagnostics (B14, B10, B11) on a recording.")
     ap.add_argument("recording", type=Path, help="Primary recording JSONL path")
     ap.add_argument("--compare", type=Path, help="Second recording JSONL to check kernel-selection nondeterminism")
+    ap.add_argument("--json", action="store_true", help="Emit JSON output")
     args = ap.parse_args(argv)
     diags = diagnose_recording(args.recording, compare_to=args.compare)
-    print(json.dumps({"tiered": False, "diagnostics": [d.to_dict() for d in diags]}, indent=2))
+    if args.json:
+        print(json.dumps({"tiered": False, "diagnostics": [d.to_dict() for d in diags]}, indent=2))
+    else:
+        print(format_diagnostics(diags))
     return 0
 
 
