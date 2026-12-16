@@ -502,6 +502,11 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
 /-- Snapshot validity (`recording.apply_validity`); `fmt`: the line was written by the recorder. -/
 def applyValidity (m : Meta) (fmt : Bool) (d : Dispatch) : Dispatch :=
   let image := (d.pid, d.epoch)
+  let d := if m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*indirect*") then
+    { d with dispatchKind := "indirect", grid := #[0, 0, 0],
+             origin := if d.origin.isEmpty then "indirect(changed-before-commit)"
+                       else d.origin ++ " indirect(changed-before-commit)" }
+  else d
   let inexact (b : Binding) : Bool :=
     if m.checked.contains image then m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
     else m.starts.contains image || fmt
