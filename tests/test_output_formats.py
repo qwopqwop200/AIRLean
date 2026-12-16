@@ -74,8 +74,16 @@ def test_formats_from_one_document(run, tmp_path, monkeypatch):
 
     log = json.loads((tmp_path / "o/a.sarif").read_text())
     check_sarif(log)
+    rules = {r["id"]: r for r in log["runs"][0]["tool"]["driver"]["rules"]}
+    assert rules["oob-read"]["properties"]["cwe"] == "CWE-125"
+    assert "external/cwe/cwe-125" in rules["oob-read"]["properties"]["tags"]
+    assert rules["oob-read"]["properties"]["security-severity"] == "7.5"
+    assert rules["oob-read"]["help"]["text"]
+    assert rules["race"]["properties"]["cwe"] == "CWE-362"
+    assert f["cwe"] == "CWE-125" and f["security_severity"] == "7.5"
     res = log["runs"][0]["results"]
     assert [(x["ruleId"], x["level"]) for x in res] == [("oob-read", "error"), ("race", "note")]
+    assert res[0]["properties"]["cwe"] == "CWE-125"
     assert res[0]["locations"][0]["physicalLocation"] == {"artifactLocation": {"uri": "k.py"},
                                                           "region": {"startLine": 12}}
     assert "physicalLocation" not in res[1]["locations"][0]

@@ -476,7 +476,10 @@ def findings_document(res, env: dict, code: int, run: dict | None = None) -> dic
             "notes": res.status.notes(),
             "stats": dict(sorted(res.stats.items())), "coverage": res.coverage.to_dict(),
             "findings": [dict(f.to_dict(), group=group[id(f)],
-                              fingerprint=finding_fingerprint(f)) for f in res.findings],
+                              fingerprint=finding_fingerprint(f),
+                              **({"cwe": output.KIND_CWE[f.kind][0],
+                                  "security_severity": output.KIND_CWE[f.kind][1]}
+                                 if f.kind in output.KIND_CWE else {})) for f in res.findings],
             "not_analysed": [{"kernel": k, "reason": clip(why)} for k, why in sorted(set(res.not_analysed))]})
 
 

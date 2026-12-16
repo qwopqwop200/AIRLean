@@ -126,6 +126,8 @@
       "properties": {
         "group": {"type": "integer", "description": "findings of one root cause share this number, 1 for the first group (docs/findings.md, Grouping)"},
         "fingerprint": {"type": "string", "description": "16 hex digits from kind, kernel and place (source file name and line, else the normalised AIR instruction, else the AIR line); SARIF partialFingerprints, the suppression file and --new-since use it (docs/usage.md#fingerprints)"},
+        "cwe": {"type": "string", "description": "static CWE identifier for this finding kind (e.g. CWE-125, CWE-787, CWE-362), when mapped"},
+        "security_severity": {"type": "string", "description": "static CVSS-scale security-severity string (0.0-10.0) for SARIF/Code Scanning, when mapped"},
         "kind": {"type": "string", "description": "finding kind (docs/findings.md)"},
         "tier": {"enum": ["confirmed", "definite", "suspect"]},
         "kernel": {"type": "string"},
