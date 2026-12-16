@@ -1,0 +1,31 @@
+name: AIRLean PR mode example
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  airlean:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python workload environment
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip
+          .venv/bin/pip install mlx
+
+      - id: airlean
+        uses: qwopqwop200/AIRLean@v1
+        with:
+          command: .venv/bin/python tests/gpu_smoke.py
+          args: --quick
+          baseline: auto
+          upload-sarif: "true"

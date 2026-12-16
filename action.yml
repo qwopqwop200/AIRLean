@@ -1,7 +1,8 @@
 name: AIRLean check
 description: >-
   Record a program's Metal compute launches and check them for GPU kernel bugs
-  (`airlean check`). macOS only. See docs/usage.md#github-action for what a hosted runner can run.
+  (`airlean check`), with PR-mode baseline save/restore, `airlean diff`, and optional
+  SARIF upload. macOS only. See docs/usage.md#github-action for what a hosted runner can run.
 branding:
   icon: cpu
   color: gray-dark
@@ -10,23 +11,54 @@ inputs:
   command:
     description: >-
       The program to check, with its interpreter, e.g. `.venv/bin/python tests/gpu_smoke.py`
-      (split like a shell command line).
-    required: true
+      (split like a shell command line). Required unless `kernel-spec` is given.
+    required: false
+    default: ""
+  kernel-spec:
+    description: >-
+      Run `airlean kernel --spec PATH` instead of `airlean check -- COMMAND`.
+    required: false
+    default: ""
   args:
-    description: Further options of `airlean check`, e.g. `--quick --fail-on confirmed`.
+    description: Further options of `airlean check` or `airlean kernel`, e.g. `--quick --fail-on confirmed`.
     required: false
     default: ""
   airlean:
     description: >-
-      What to install, as a pip requirement: the macOS arm64 wheel, which carries the Lean
-      executables. Default, the AIRLean of this action's commit, whose Lean executables are built
-      here (elan; lean/.lake is cached).
+      What to install: by default `airlean` (the published macOS arm64 wheel carrying the
+      Lean executables). Pass a pip requirement or wheel URL (e.g. `airlean==0.1.0`), or
+      `source` to install this action's checkout and build the Lean executables (cached).
     required: false
-    default: ""
+    default: "airlean"
+  baseline:
+    description: >-
+      PR-mode baseline handling: `auto` (save on push, restore+diff on pull_request),
+      `save`, `compare`, or `off`.
+    required: false
+    default: "auto"
+  baseline-key:
+    description: Cache key prefix used to save and restore the baseline findings JSON.
+    required: false
+    default: "airlean-baseline"
+  changed-since:
+    description: >-
+      When a baseline is restored, also pass `--changed-since` to skip unchanged kernels.
+    required: false
+    default: "false"
+  upload-sarif:
+    description: >-
+      Upload the generated SARIF 2.1.0 file to GitHub Code Scanning via
+      `github/codeql-action/upload-sarif` (requires `security-events: write`).
+    required: false
+    default: "false"
+  sarif-category:
+    description: Category passed to `github/codeql-action/upload-sarif`.
+    required: false
+    default: "airlean"
 
 outputs:
   exit-code:
-    description: The exit status of `airlean check` (docs/exit-codes.md).
+    description: The exit status of `airlean check` or `airlean kernel` (docs/exit-codes.md).
     value: ${{ steps.check.outputs.exit-code }}
   sarif:
     description: Path of the SARIF 2.1.0 file.
@@ -34,6 +66,12 @@ outputs:
   json:
     description: Path of the findings document (docs/schema/findings-v1.json).
     value: ${{ steps.check.outputs.json }}
+  diff-json:
+    description: Path of the `airlean diff` JSON when a baseline was compared (empty otherwise).
+    value: ${{ steps.check.outputs.diff-json }}
+  baseline-restored:
+    description: "`true` when a baseline findings document was restored from cache."
+    value: ${{ steps.baseline-restore.outputs.cache-hit || 'false' }}
 
 runs:
   using: composite
@@ -42,18 +80,57 @@ runs:
       if: runner.os != 'macOS'
       shell: bash
       run: echo "::error title=AIRLean::AIRLean needs macOS with Metal (runs-on a macOS runner)"; exit 2
+
+    - name: Resolve baseline mode
+      id: mode
+      shell: bash
+      env:
+        BASELINE: ${{ inputs.baseline }}
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_REF: ${{ github.base_ref }}
+        REF_NAME: ${{ github.ref_name }}
+        KEY_PREFIX: ${{ inputs.baseline-key }}
+        SHA: ${{ github.sha }}
+      run: |
+        branch="${BASE_REF:-$REF_NAME}"
+        save=false
+        compare=false
+        case "$BASELINE" in
+          auto)
+            if [ "$EVENT_NAME" = "pull_request" ] || [ "$EVENT_NAME" = "pull_request_target" ]; then
+              compare=true
+            elif [ "$EVENT_NAME" = "push" ]; then
+              save=true
+            fi
+            ;;
+          save) save=true ;;
+          compare) compare=true ;;
+          off) ;;
+          *)
+            echo "::error title=AIRLean::invalid baseline mode '$BASELINE' (expected auto, save, compare, or off)"
+            exit 2
+            ;;
+        esac
+        {
+          echo "save=$save"
+          echo "compare=$compare"
+          echo "restore-prefix=${KEY_PREFIX}-${branch}-"
+          echo "save-key=${KEY_PREFIX}-${branch}-${SHA}"
+        } >> "$GITHUB_OUTPUT"
+
     - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       with:
         enable-cache: false
+
     - name: Install AIRLean
       id: install
       shell: bash
       env:
         SPEC: ${{ inputs.airlean }}
       run: |
-        # the action's own commit is installed editable, so that it runs from this source tree and
-        # its lean/ (the Lean executables are built below); a given wheel carries them
-        if [ -n "$SPEC" ]; then
+        # Default installs the macOS arm64 wheel carrying the Lean executables.
+        # Pass `airlean: source` to install this action checkout and build Lean via elan.
+        if [ "$SPEC" != "source" ]; then
           uv tool install --python 3.12 "$SPEC"
         else
           uv tool install --python 3.12 --editable "$GITHUB_ACTION_PATH"
@@ -65,16 +142,18 @@ runs:
         fi
         uv tool dir --bin >> "$GITHUB_PATH"
         xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+
     - name: Cache the Lean build
-      if: inputs.airlean == ''
+      if: inputs.airlean == 'source'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ github.action_path }}/lean/.lake
         key: ${{ steps.install.outputs.lake-key }}
+
     - name: Lean executables
       # elan with lean/lean-toolchain, then `lake build` of every executable AIRLean runs
       # (airlean.leanexe.EXES); a cold build takes long, a cached one nothing
-      if: inputs.airlean == ''
+      if: inputs.airlean == 'source'
       uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
       with:
         lake-package-directory: ${{ github.action_path }}/lean
@@ -85,14 +164,33 @@ runs:
         lint: false
         use-mathlib-cache: false
         use-github-cache: false
+
+    - name: Restore baseline
+      id: baseline-restore
+      if: steps.mode.outputs.compare == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/airlean/baseline
+        key: ${{ steps.mode.outputs.restore-prefix }}none
+        restore-keys: |
+          ${{ steps.mode.outputs.restore-prefix }}
+
     - name: Check
       id: check
       shell: bash
       env:
         AIRLEAN_OUT: ${{ runner.temp }}/airlean
         COMMAND: ${{ inputs.command }}
+        KERNEL_SPEC: ${{ inputs.kernel-spec }}
         ARGS: ${{ inputs.args }}
+        COMPARE_BASELINE: ${{ steps.mode.outputs.compare }}
+        SAVE_BASELINE: ${{ steps.mode.outputs.save }}
+        CHANGED_SINCE: ${{ inputs.changed-since }}
       run: |
+        if [ -z "$COMMAND" ] && [ -z "$KERNEL_SPEC" ]; then
+          echo "::error title=AIRLean::set either 'command' or 'kernel-spec'"
+          exit 2
+        fi
         # capability probe: when doctor fails (no Apple GPU, e.g. a hosted runner's paravirtual
         # device), stage A does not run and the summary says so; the coverage block says the same
         degraded=()
@@ -101,11 +199,73 @@ runs:
           { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` failed)"; echo '```'
             cat "$RUNNER_TEMP/airlean-doctor.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         fi
-        eval "cmd=($COMMAND)"
         eval "extra=($ARGS)"
         out="$AIRLEAN_OUT/results"
+        mkdir -p "$out" "$RUNNER_TEMP/airlean/baseline"
+        baseline_file="$RUNNER_TEMP/airlean/baseline/baseline.json"
+        pr_args=()
+        if [ "$COMPARE_BASELINE" = "true" ] && [ -f "$baseline_file" ] && [ -z "$KERNEL_SPEC" ]; then
+          pr_args+=(--new-since "$baseline_file")
+          if [ "$CHANGED_SINCE" = "true" ]; then
+            pr_args+=(--changed-since "$baseline_file")
+          fi
+        fi
+
         code=0
-        airlean check --format github --format "sarif:$out/airlean.sarif" --json "$out/airlean.json" \
-          ${degraded[@]+"${degraded[@]}"} ${extra[@]+"${extra[@]}"} -- "${cmd[@]}" || code=$?
-        { echo "exit-code=$code"; echo "sarif=$out/airlean.sarif"; echo "json=$out/airlean.json"; } >> "$GITHUB_OUTPUT"
-        exit "$code"
+        if [ -n "$KERNEL_SPEC" ]; then
+          airlean kernel --spec "$KERNEL_SPEC" --format github --format "sarif:$out/airlean.sarif" \
+            --json "$out/airlean.json" ${degraded[@]+"${degraded[@]}"} ${extra[@]+"${extra[@]}"} || code=$?
+        else
+          eval "cmd=($COMMAND)"
+          airlean check --format github --format "sarif:$out/airlean.sarif" --json "$out/airlean.json" \
+            ${degraded[@]+"${degraded[@]}"} ${pr_args[@]+"${pr_args[@]}"} ${extra[@]+"${extra[@]}"} \
+            -- "${cmd[@]}" || code=$?
+        fi
+
+        diff_json=""
+        if [ "$COMPARE_BASELINE" = "true" ] && [ -f "$baseline_file" ] && [ -f "$out/airlean.json" ]; then
+          diff_json="$out/airlean-diff.json"
+          diff_txt="$out/airlean-diff.txt"
+          diff_code=0
+          airlean diff "$baseline_file" "$out/airlean.json" --json "$diff_json" > "$diff_txt" || diff_code=$?
+          {
+            echo "### AIRLean baseline diff"
+            echo '```'
+            cat "$diff_txt"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          if [ -n "$KERNEL_SPEC" ]; then
+            code="$diff_code"
+          fi
+        fi
+
+        if [ "$SAVE_BASELINE" = "true" ] && [ -f "$out/airlean.json" ]; then
+          cp "$out/airlean.json" "$baseline_file"
+        fi
+
+        {
+          echo "exit-code=$code"
+          echo "sarif=$out/airlean.sarif"
+          echo "json=$out/airlean.json"
+          echo "diff-json=$diff_json"
+        } >> "$GITHUB_OUTPUT"
+
+    - name: Save baseline
+      if: steps.mode.outputs.save == 'true' && hashFiles(format('{0}/airlean/baseline/baseline.json', runner.temp)) != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/airlean/baseline
+        key: ${{ steps.mode.outputs.save-key }}
+
+    - name: Upload SARIF
+      if: always() && inputs.upload-sarif == 'true' && hashFiles(steps.check.outputs.sarif) != ''
+      uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c  # v4.39.7
+      with:
+        sarif_file: ${{ steps.check.outputs.sarif }}
+        category: ${{ inputs.sarif-category }}
+
+    - name: Report exit status
+      shell: bash
+      env:
+        EXIT_CODE: ${{ steps.check.outputs.exit-code }}
+      run: exit "${EXIT_CODE:-0}"
