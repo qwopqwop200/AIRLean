@@ -155,6 +155,9 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
         Job("nightly", "daily", "every day: the generator and the gates", [
             Chunk("suite without GPU tests", [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not gpu"],
                   timeout=7200, show=1),
+            Chunk("airparse vs llvmlite", _script("parse_crosscheck.py", "--parser", "lean",
+                                                  str(REPO / "tests" / "data" / "leandiff")),
+                  timeout=1800, show=5),
             Chunk("leandiff collect + compare", _script("scheduled.py", "leandiff"), timeout=3600, show=3),
             Chunk("airsmith", _script("airsmith_run.py", "fuzz", "--minutes", "10", "--seed", str(today.toordinal() * 1000),
                                       "--max-load", L, "--out", str(smith / today.isoformat())),

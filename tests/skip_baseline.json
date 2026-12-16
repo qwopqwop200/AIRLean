@@ -119,6 +119,8 @@
   "tests/test_metamorphic.py::test_write_meta_repro_is_valid_python",
   "tests/test_nan_origin.py::test_compare_modules_blames_the_module_not_its_successors",
   "tests/test_nan_origin.py::test_nan_watch_names_the_tensors_and_restores_the_step",
+  "tests/test_parse_crosscheck_lean.py::test_airparse_json_matches_llvmlite_on_fixtures",
+  "tests/test_parse_crosscheck_lean.py::test_airparse_json_mismatch_fails_with_exit_1",
   "tests/test_scripts.py::test_parse_crosscheck_fails_when_nothing_was_compared",
   "tests/test_scripts.py::test_parse_crosscheck_stops_on_a_folder_without_ll_files",
   "tests/test_scripts.py::test_script_import_has_no_side_effects[parse_crosscheck.py]",
