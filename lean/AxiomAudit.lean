@@ -570,6 +570,7 @@ end AxiomAudit
   AIRLean.Verdict.Observed.non_interference_confirmed
   AIRLean.Verdict.Observed.layout_replay_confirmed
   AIRLean.Verdict.Observed.random_invariant_confirmed
+  AIRLean.Verdict.Observed.ggml_exact_confirmed
   AIRLean.Verdict.BuildFail.build_fail_definite_requires_non_apple_and_exit
   AIRLean.Verdict.BuildFail.build_fail_recovered_is_suspect
   AIRLean.Fuzz.decideExact_confirmed_ne

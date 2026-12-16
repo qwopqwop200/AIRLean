@@ -417,13 +417,25 @@ def randomInvariant (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
+/-- `targets/ggml_audit/exact.py`: exact integer-fill and strided-vs-contiguous value check on ggml
+Metal: order-independent exact op with bounded integer fill (`< 2^p`), CPU strided/cont exact
+agreement, exact-diff > 0 on Metal (vs CPU or vs Metal contiguous), 3/3 reproduction, and
+fresh-process reproduction. -/
+def ggmlExact (j : Json) : List (String × Bool) :=
+  [("exact op", isTrue (get j "exact_op")),
+   ("exact fill", isTrue (get j "exact_fill")),
+   ("cpu consistent", isTrue (get j "cpu_consistent")),
+   ("exact diff", match strictInt (get j "exact_diff") with | some d => decide (0 < d) | none => false),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
    ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder),
    ("non-interference", nonInterference), ("layout-replay", layoutReplay),
-   ("random-invariant", randomInvariant)]
+   ("random-invariant", randomInvariant), ("ggml-exact", ggmlExact)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
@@ -558,5 +570,27 @@ theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) =
   | some r =>
     simp only [hr, decide_eq_true_eq] at h3
     exact ⟨r, rfl, h3⟩
+
+theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
+    isTrue (get j "exact_op") = true ∧ isTrue (get j "exact_fill") = true ∧
+      isTrue (get j "cpu_consistent") = true ∧
+      (∃ d, strictInt (get j "exact_diff") = some d ∧ 0 < d) ∧
+      (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [ggmlExact, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  refine ⟨this.1, this.2.1, this.2.2.1, ?_, ?_, this.2.2.2.2.2⟩
+  · have hd := this.2.2.2.1
+    cases hdv : strictInt (get j "exact_diff") with
+    | none => simp [hdv] at hd
+    | some d =>
+      simp only [hdv, decide_eq_true_eq] at hd
+      exact ⟨d, rfl, hd⟩
+  · have hr := this.2.2.2.2.1
+    cases hrv : strictInt (get j "reps") with
+    | none => simp [hrv] at hr
+    | some r =>
+      simp only [hrv, decide_eq_true_eq] at hr
+      exact ⟨r, rfl, hr⟩
 
 end AIRLean.Verdict.Observed
