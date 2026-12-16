@@ -281,7 +281,7 @@ DEFAULT_MAX_BYTES = int(os.environ.get("AIRLEAN_RECORD_MAX_BYTES", 1 << 30))
 def recorder_env(out_path: str | Path, base: dict, *, dylib: Optional[Path] = None, snapshot: bool = True,
                  after: bool = False, snapshot_max: Optional[int] = None, dedupe_n: Optional[int] = None,
                  extents: bool = True, events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
-                 trace: bool = False) -> dict:
+                 trace: bool = False, gpu_error_status: bool = False) -> dict:
     """`base` (an environment) with what makes a program started with it record into `out_path`:
     the recorder dylib (ensure_built), the MTLREC_* settings of record()'s arguments of the same
     names and, with extents, the pyhook in front of PYTHONPATH. Used by record(), `airlean env`
@@ -305,6 +305,8 @@ def recorder_env(out_path: str | Path, base: dict, *, dylib: Optional[Path] = No
         e["MTLREC_MAX_BYTES"] = str(int(max_bytes))
     if trace:
         e["MTLREC_TRACE"] = "1"
+    if gpu_error_status:
+        e["MTLREC_GPU_ERROR_STATUS"] = "1"
     e["MTLREC_EVENTS"] = "1" if events else "0"
     return e
 
@@ -316,7 +318,8 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
            dedupe_n: Optional[int] = None, extents: bool = True,
            events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
            tee: bool | tuple = False, partial: bool = False,
-           api_validation: bool = False, keep_kernels: Optional[list[str]] = None) -> list[Dispatch]:
+           api_validation: bool = False, keep_kernels: Optional[list[str]] = None,
+           gpu_error_status: bool = False) -> list[Dispatch]:
     """Run `cmd` (argv list, or Python source text run with `python -c`) under the recorder and
     return the recorded dispatches (also left in `out_path` as JSONL).
 
@@ -351,7 +354,8 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
     if env:
         e.update(env)
     e = recorder_env(out_path, e, dylib=dylib, snapshot=snapshot, after=after, snapshot_max=snapshot_max,
-                     dedupe_n=dedupe_n, extents=extents, events=events, max_bytes=max_bytes, trace=trace)
+                     dedupe_n=dedupe_n, extents=extents, events=events, max_bytes=max_bytes, trace=trace,
+                     gpu_error_status=gpu_error_status)
     if api_validation:
         e["MTL_DEBUG_LAYER"] = "1"
     if keep_kernels:
