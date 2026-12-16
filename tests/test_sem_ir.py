@@ -1532,3 +1532,29 @@ def test_geom_and_packing_approx_intrinsics():
   ret void"""
     r_apx = run(approx_addr, extra=decls)
     assert kinds(r_apx) == [] and kinds(r_apx, SUSPECT) == ["oob-write"]
+
+
+def test_packed_float_fp8_exact_unpack_and_pack():
+    """OCP packed float intrinsics (`air.unpack.f.pn*`/`air.pack.f.pn*`) evaluate bit-exactly
+    and never fall into the APPROX `air.pack.*` stub: an OOB driven by an unpacked FP8 E4M3
+    value (0x48 = 4.0) is DEFINITE, while an in-bounds value (0x38 = 1.0) is clean."""
+    decls = (
+        "declare <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8>)\n"
+        "declare <4 x i8> @air.pack.f.pn4e4m3.f.v4f32(<4 x float>, i8, i8)\n"
+    )
+    prefix = """  %uf = call <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8> <i8 72, i8 56, i8 56, i8 56>)
+  %pk = call <4 x i8> @air.pack.f.pn4e4m3.f.v4f32(<4 x float> %uf, i8 0, i8 1)
+  %uf2 = call <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8> %pk)
+"""
+    buggy = prefix + """  %f0 = extractelement <4 x float> %uf2, i32 0
+  %idx = fptosi float %f0 to i32
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    fixed = prefix + """  %f1 = extractelement <4 x float> %uf2, i32 1
+  %idx = fptosi float %f1 to i32
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    assert kinds(run(buggy, extra=decls)) == ["oob-write"]
+    assert kinds(run(fixed, extra=decls)) == []

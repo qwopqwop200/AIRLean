@@ -224,6 +224,10 @@ def f32ToFp4E2M1 (bits : UInt64) (rm : Nat := 0) (_sm : Nat := 1) : UInt8 :=
 
 /-! ## AIR intrinsic evaluation (`air.unpack.f.pn*`, `air.pack.f.pn*`) -/
 
+/-- True when `name` is an OCP packed-float intrinsic (`air.pack.f.pn*` or `air.unpack.f.pn*`). -/
+def isPackedNumeric (name : String) : Bool :=
+  name.startsWith "air.pack.f.pn" || name.startsWith "air.unpack.f.pn"
+
 inductive PackedFmt where
   | e4m3 | e5m2 | e2m1
   deriving BEq, Repr

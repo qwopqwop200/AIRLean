@@ -241,7 +241,7 @@ def tensorPrefixes : List String :=
    "air.get_descriptor_size_tensor", "air.init_strided_private_tensor",
    "air.get_extent_private_tensor", "air.slice_private_tensor_private_tensor",
    "air.get_data_pointer_private_tensor", "air.load_private_tensor",
-   "air.store_private_tensor", "air.pack.", "air.unpack."]
+   "air.store_private_tensor", "air.pack.f.pn", "air.unpack.f.pn"]
 
 def tensorOps (fs : List Function) : Bool :=
   fs.any fun f => tensorPrefixes.any (startsWith f.name ·)

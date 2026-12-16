@@ -434,7 +434,7 @@ def prefixes : List String :=
    "air.get_descriptor_size_tensor", "air.init_strided_private_tensor",
    "air.get_extent_private_tensor", "air.slice_private_tensor_private_tensor",
    "air.get_data_pointer_private_tensor", "air.load_private_tensor",
-   "air.store_private_tensor", "air.pack.", "air.unpack."]
+   "air.store_private_tensor", "air.pack.f.pn", "air.unpack.f.pn"]
 
 def isTensor (name : String) : Bool := prefixes.any (name.startsWith ·)
 
@@ -485,7 +485,7 @@ def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
   let line := c.line
   let name := c.name
   let n := a.size
-  if name.startsWith "air.pack." || name.startsWith "air.unpack." then
+  if PackedFloat.isPackedNumeric name then
     let some res := PackedFloat.evalPackUnpack name a S | fb s!"packed numeric intrinsic {name}"
     return some res
   if name.startsWith "air.get_descriptor_size_tensor" then
