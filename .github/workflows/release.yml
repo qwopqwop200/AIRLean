@@ -79,7 +79,7 @@ jobs:
       - name: sdist
         run: uv build --sdist -o dist
       - name: macOS arm64 wheel with the Lean executables
-        run: uv run --no-project --python 3.12 python scripts/build_wheel.py dist
+        run: uv run --no-project --python 3.12 python scripts/build_wheel.py --verify-reproducible dist
       - name: The tag names the package version
         if: github.event_name == 'push'
         run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_14_0_arm64.whl"
