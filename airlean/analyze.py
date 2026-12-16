@@ -1435,7 +1435,7 @@ def _validation_verdict(f, d: Dispatch, chk) -> Optional[str]:
         return None
     from .gpucheck import replay_view
     rd, sure = replay_view(d)
-    if chk is None or chk.status in ("duplicate", "not-replayable", "error", "timeout") \
+    if chk is None or chk.status in ("duplicate", "duplicate-exact", "not-replayable", "error", "timeout") \
             or not chk.inputs_exact:
         from .gpu.runner import run_on_gpu
         val = run_on_gpu(rd, validation=True, timeout_s=120)
