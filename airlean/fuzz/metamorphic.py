@@ -134,9 +134,8 @@ FAMILY_RELS = {
     "stats": (_r("layout", "exact", W_MOVE), _r("batch", "exact", W_MOVE)),
     "embedding": (_r("layout", "exact", W_MOVE), _r("batch", "exact", W_MOVE)),
     "matmul": (_r("layout", "intify", W_SUM), _r("batch", "intify", W_SUM)),
-    "conv": (_r("layout", "round", W_ROUND + " (Winograd / implicit GEMM per layout)"),
-             _r("batch", "round", W_ROUND + " (kernel choice depends on the batch size)")),
-    "conv_t": (_r("layout", "round", W_ROUND), _r("batch", "round", W_ROUND)),
+    "conv": (_r("layout", "intify", W_SUM), _r("batch", "intify", W_SUM)),
+    "conv_t": (_r("layout", "intify", W_SUM), _r("batch", "intify", W_SUM)),
     "norm": (_r("layout", "round", W_ROUND), _r("batch", "round", W_ROUND)),
     "norm_w": (_r("layout", "round", W_ROUND), _r("batch", "round", W_ROUND)),
     "norm2": (_r("layout", "round", W_ROUND), _r("batch", "round", W_ROUND)),
@@ -197,13 +196,13 @@ OP_RELS = {
     ("torch", "fold"): (_r("layout", "round", "overlapping patches are summed: " + W_ROUND),),
     ("torch", "index_put"): (),          # duplicate indices: which write wins is unspecified
     ("torch", "put"): (_r("layout", "int", W_ATOMIC),),
-    ("torch", "index_put_acc"): (_r("layout", "int", W_ATOMIC),),
+    ("torch", "index_put_acc"): (_r("layout", "intify", W_ATOMIC + "; " + W_SUM),),
     ("torch", "scatter"): (),            # duplicate indices: unspecified winner (identity id_scatter_gather covers scatter)
     ("mlx", "put_along_axis"): (),       # idem
     ("torch", "u_scatter"): (),          # idem
-    ("mlx", "at_add"): (_r("layout", "int", W_ATOMIC), _r("widen", "exact", W_WIDEN)),
-    ("torch", "index_add"): (_r("layout", "int", W_ATOMIC), _r("widen", "exact", W_WIDEN)),
-    ("torch", "scatter_add"): (_r("layout", "int", W_ATOMIC), _r("widen", "exact", W_WIDEN)),
+    ("mlx", "at_add"): (_r("layout", "intify", W_ATOMIC + "; " + W_SUM), _r("widen", "exact", W_WIDEN)),
+    ("torch", "index_add"): (_r("layout", "intify", W_ATOMIC + "; " + W_SUM), _r("widen", "exact", W_WIDEN)),
+    ("torch", "scatter_add"): (_r("layout", "intify", W_ATOMIC + "; " + W_SUM), _r("widen", "exact", W_WIDEN)),
     ("mlx", "scatter_reduce"): (_r("layout", "int", W_ATOMIC + "; amax/amin exact (see resolve_cls)"),
                                 _r("widen", "exact", W_WIDEN)),
     ("torch", "scatter_reduce"): (_r("layout", "int", W_ATOMIC + "; amax/amin exact (see resolve_cls)"),
@@ -239,7 +238,8 @@ OP_RELS = {
                    _r("widen", "exact", W_WIDEN)),
     ("*", "prod"): (_r("layout", "int", _SUMINT + "float products round in an order-dependent way"),
                     _r("batch", "int", _SUMINT), _r("widen", "exact", W_WIDEN)),
-    ("*", "mean"): (_r("batch", "round", W_ROUND),),
+    ("*", "mean"): (_r("layout", "intify", "power-of-two mean of small integers with sum < 2^p is exact (intify)"),
+                    _r("batch", "intify", "power-of-two mean of small integers with sum < 2^p is exact (intify)")),
     ("*", "logsumexp"): (_r("batch", "round", W_ROUND),),
     ("*", "var"): (_r("batch", "round", W_ROUND),),
     ("*", "std"): (_r("batch", "round", W_ROUND),),
@@ -278,8 +278,13 @@ OP_RELS = {
                            _r("widen", "exact", W_TIE, tie_outs=(1,))),
     ("torch", "t_gcd"): (_r("layout", "exact", W_INT + "; " + W_ELEM),),
     ("torch", "t_lcm"): (_r("layout", "exact", W_INT + "; " + W_ELEM),),   # overflow wraps per width: no widen
-    ("torch", "index_add_"): (_r("layout", "int", "unique indices: one add per element; float adds may round "
-                                                  "differently between kernels (half types), integers exact"),),
+    ("torch", "avg_pool1d"): (_r("layout", "intify", "power-of-two window average of small integers with sum < 2^p is exact (intify)"),
+                              _r("batch", "intify", "power-of-two window average of small integers with sum < 2^p is exact (intify)")),
+    ("torch", "avg_pool2d"): (_r("layout", "intify", "power-of-two window average of small integers with sum < 2^p is exact (intify)"),
+                              _r("batch", "intify", "power-of-two window average of small integers with sum < 2^p is exact (intify)")),
+    ("torch", "avg_pool3d"): (_r("layout", "intify", "power-of-two window average of small integers with sum < 2^p is exact (intify)"),
+                              _r("batch", "intify", "power-of-two window average of small integers with sum < 2^p is exact (intify)")),
+    ("torch", "index_add_"): (_r("layout", "intify", W_ATOMIC + "; " + W_SUM),),
 }
 
 
@@ -390,14 +395,60 @@ def _sanitize(spec: OpSpec, case: Case, rng, cls: str, drop_specials: bool) -> C
     return _with_inputs(case, out, views={}, tag="+san")
 
 
+def _pow2_mean_divisor(spec: OpSpec, case: Case, dtype: str) -> Optional[int]:
+    """For `mean` and `avg_pool*`, return the exact divisor N iff every output divides by the
+    same positive power of two with `1 / N` normal in `dtype`; else None."""
+    nm = spec.name
+    if nm == "mean":
+        x = case.logical("x")
+        ax = case.params.get("axis")
+        if ax is None:
+            axes = tuple(range(x.ndim))
+        elif isinstance(ax, int):
+            axes = (ax,)
+        else:
+            axes = tuple(ax)
+        n = 1
+        for a in axes:
+            n *= int(x.shape[a])
+    elif nm in ("avg_pool1d", "avg_pool2d", "avg_pool3d"):
+        if case.params.get("ceil", False):
+            return None
+        div = case.params.get("div")
+        if div is not None:
+            n = int(div)
+        else:
+            pad = case.params.get("pad") or ()
+            if not case.params.get("cip", True) and any(int(p) != 0 for p in pad):
+                return None
+            n = 1
+            for kv in case.params.get("k") or ():
+                n *= int(kv)
+    else:
+        return None
+    if n <= 0 or (n & (n - 1)) != 0:
+        return None
+    if (1.0 / n) < float(D.min_normal(dtype)):
+        return None
+    return n
+
+
 def intify(spec: OpSpec, case: Case, rng):
     """Replace float data by small integers so that every partial sum is exact. Returns
     (case, exact: bool)."""
     fl = [n for n in case.inputs if _is_float(case.dt(n))]
     if not fl:
         return case, True
+    if spec.name == "scatter_reduce" and case.params.get("reduce") != "sum":
+        return case, False
     d = case.dt(fl[0])
     p = D._P.get(d, 24)
+    mean_div = 1
+    if spec.name in ("mean", "avg_pool1d", "avg_pool2d", "avg_pool3d"):
+        div = _pow2_mean_divisor(spec, case, d)
+        if div is None:
+            return case, False
+        mean_div = div
     # alpha / beta (powers of two): a kernel may accumulate a@b unscaled, scale each term, or
     # start from beta*c, so the bound takes each scale as at least 1 and the partial sums lie on
     # the grid of the smallest scale: exact while below 2^p times that grid
@@ -424,7 +475,7 @@ def intify(spec: OpSpec, case: Case, rng):
                        for b in bnd] + [0.0])
         except Exception:
             return c, False
-        if mx_ < 2.0 ** p * grid:
+        if mx_ * mean_div < 2.0 ** p * grid:
             return c, True
     return c, False
 
