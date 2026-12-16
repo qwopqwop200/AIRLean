@@ -167,8 +167,11 @@ provides the fuzzer adapter). `airlean.targets.ollama_mlx` records and analyses 
 `mlxrunner` binary (or `go test -c` test binary) with stage B focused on its custom Metal
 kernels. `airlean.targets.openmm` is the first non-ML target, recording OpenMM Metal
 (`openmm-metal`) Python MD workloads and `TestMetal*` C++ binaries (atomics and pairwise
-force reductions). `airlean.targets.cubecl` records Rust CubeCL/Burn Metal test binaries, and
-`airlean.targets.mnn` records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries.
+force reductions). `airlean.targets.cubecl` records Rust CubeCL/Burn Metal test binaries,
+`airlean.targets.mnn` records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries,
+`airlean.targets.core_ai` records Core AI / custom Metal kernel harnesses while isolating Apple
+framework dispatches, and `airlean.targets.mojo_max` provides local-only AIR capture for
+user-installed Mojo/MAX workloads (skipped if `mojo` is not installed).
 
 Not covered by a target: mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
 kernels, whose findings stay SUSPECT).

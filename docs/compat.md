@@ -68,6 +68,8 @@ there.
 | OpenMM (`openmm-metal`) | — | Python MD workloads or `TestMetal*` C++ binaries via `airlean.targets.openmm` (atomics-focused non-ML target) |
 | CubeCL / Burn (Metal) | — | Rust test binaries via `airlean.targets.cubecl` (`cargo test --features metal`) |
 | MNN (Metal) | — | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) via `airlean.targets.mnn` |
+| Core AI custom Metal kernels | — | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses via `airlean.targets.core_ai` (Apple framework dispatches remain capped at SUSPECT) |
+| Mojo / MAX (Metal, AIR-only) | — | Local-only AIR capture via `airlean.targets.mojo_max` when a user-licensed local `mojo` binary is installed (not bundled; skipped when absent) |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured
