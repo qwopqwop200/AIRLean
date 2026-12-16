@@ -167,8 +167,8 @@ def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=No
         return _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups,
                         served, first, out)
     except Interrupted as e:
-        done = {r.dispatch.key() for r in out}
-        lost = [d for d in first.values() if d.key() not in done]
+        done = {(r.dispatch.key(), launch_signature(r.dispatch)) for r in out}
+        lost = [d for d in first.values() if (d.key(), launch_signature(d)) not in done]
         if status is not None:
             status.interrupted = True
             status.untrusted.append(f"interrupted ({e}) in the interpreter: {len(first) - len(lost)} "

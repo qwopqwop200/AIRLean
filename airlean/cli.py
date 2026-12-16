@@ -589,13 +589,17 @@ def pipeline_options(a):
                    live=getattr(a, "live", None))
 
 
-def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None):
+def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecord_cmd=None):
     """Analyse, print the findings and the coverage block, write --report and --json, and the
     findings document to `save` too (check keeps one per run); return the Analysis. untrusted:
     why the program's run failed (program_status); then an empty recording is no news."""
     from .analyze import run_pipeline
     from .config import suppress
-    res = run_pipeline(ds, path, pipeline_options(a))
+    opts = pipeline_options(a)
+    res = run_pipeline(ds, path, opts)
+    if rerecord_cmd is not None and path and not untrusted and not res.status.interrupted and opts.sem:
+        from .rerecord import rerecord_and_recheck
+        rerecord_and_recheck(rerecord_cmd, res, ds, path, a, opts)
     if getattr(a, "debug", False):
         print(f"stats: {dict(sorted(res.stats.items()))}")
     sup_file, sup, sup_warnings = suppress(res.findings, a.suppress)
@@ -998,7 +1002,8 @@ def cmd_check(a) -> int:
         print("running the program again under Metal's shader and API validation (--live-validation)")
         a.live = live.run(cmd, out.with_name(out.stem + "-live.jsonl"), a.timeout)
     try:
-        res = _analyze_and_print(ds, a, "check", path=str(out), untrusted=untrusted, save=save)
+        res = _analyze_and_print(ds, a, "check", path=str(out), untrusted=untrusted, save=save,
+                                 rerecord_cmd=None if untrusted else cmd)
     except BaseException:
         print(f"airlean: the recording is kept: {out}", file=sys.stderr)
         raise
