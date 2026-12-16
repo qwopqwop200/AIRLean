@@ -71,6 +71,7 @@ class Coverage:
     recorder: list = field(default_factory=list)   # what the recorder left out on purpose
                                # (recording.recorder_notes); not a reason for exit 3
     recorder_counts: dict = field(default_factory=dict)  # recording.recorder_counts
+    crashed: bool = False      # at least one recorded process ended in phase "crashed"
 
     def fraction(self) -> float:
         return self.full / self.launches if self.launches else 0.0
@@ -83,19 +84,22 @@ class Coverage:
 
     def to_dict(self) -> dict:
         part = ("kernel", "pid", "seq", "threadgroups_run", "threadgroups")
-        return {"launches": self.launches, "full": self.full,
-                "sampled": [dict(zip(part, x)) for x in self.sampled],
-                "time_limited": [dict(zip(part, x)) for x in self.time_limited],
-                "generated_inputs": self.generated, "represented": self.represented,
-                "from_cache": self.from_cache, "apple_replayed": self.apple_replayed,
-                "not_analysed": dict(sorted(self.not_analysed.items())),
-                "apple_not_replayed": dict(sorted(self.apple_not_replayed.items())),
-                "replay_failed": dict(sorted(self.replay_failed.items())),
-                "lean_cannot_check": dict(sorted(self.lean_cannot_check.items())),
-                "lean_no_checker": dict(sorted(self.lean_no_checker.items())),
-                "inter_dispatch": self.inter_dispatch, "gpu_validation": self.gpu_validation,
-                "recording": self.recording, "recorder": self.recorder,
-                "recorder_counts": self.recorder_counts}
+        d = {"launches": self.launches, "full": self.full,
+             "sampled": [dict(zip(part, x)) for x in self.sampled],
+             "time_limited": [dict(zip(part, x)) for x in self.time_limited],
+             "generated_inputs": self.generated, "represented": self.represented,
+             "from_cache": self.from_cache, "apple_replayed": self.apple_replayed,
+             "not_analysed": dict(sorted(self.not_analysed.items())),
+             "apple_not_replayed": dict(sorted(self.apple_not_replayed.items())),
+             "replay_failed": dict(sorted(self.replay_failed.items())),
+             "lean_cannot_check": dict(sorted(self.lean_cannot_check.items())),
+             "lean_no_checker": dict(sorted(self.lean_no_checker.items())),
+             "inter_dispatch": self.inter_dispatch, "gpu_validation": self.gpu_validation,
+             "recording": self.recording, "recorder": self.recorder,
+             "recorder_counts": self.recorder_counts}
+        if self.crashed:
+            d["crashed"] = True
+        return d
 
 
 @dataclass
@@ -919,6 +923,20 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         from .cache import context
         ctx = context({"gpu": gpu, "sem": o.sem, "repeats": o.repeats, "symb": o.symb,
                        "sem_time_limit": o.sem_time_limit, "threadgroups": o.threadgroups})
+    crashed_imgs: set = set()
+    if rec:
+        pre_imgs = meta_images(rec)
+        crashed_imgs = {k for k, im in pre_imgs.items() if im.get("crashed")}
+        if crashed_imgs:
+            from .recording import completed_command_buffers
+            done_cbs = completed_command_buffers(rec)
+            for d in ds:
+                if (d.pid, d.epoch) in crashed_imgs and (d.pid, d.epoch, d.command_buffer) not in done_cbs:
+                    for b in d.buffers:
+                        b.data_valid = False
+                    for r in d.resources:
+                        r.data_valid = False
+                    d.extra["uncompleted_crash"] = True
     res = analyze_dispatches(ds, gpu=gpu, sem=o.sem, repeats=o.repeats,
                              sem_time_limit=o.sem_time_limit, progress=o.progress,
                              workers=o.workers, symb=o.symb, triage=o.triage,
@@ -1004,6 +1022,8 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         res.status.untrusted.append(f"none of the {c.launches} recorded launches was analysed{hint}")
     if rec:         # lost lines, crashed processes, unrecorded children, late load
         imgs = meta_images(rec)
+        if any(im.get("crashed") for im in imgs.values()):
+            c.crashed = True
         gaps = recording_gaps(rec, ds, imgs)
         res.status.untrusted += gaps
         c.recording += gaps

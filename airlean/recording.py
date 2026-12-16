@@ -1208,11 +1208,12 @@ def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
     for m in iter_meta(rec, notes):
         ph, what = m.get("phase"), m.get("what")
         label = str(m.get("label", "")) if ph == "mark" else ""
-        if ph not in ("start", "exit", "exec", "exec-failed", "note", "invalid") and \
+        if ph not in ("start", "exit", "crashed", "exec", "exec-failed", "note", "invalid") and \
                 not label.startswith((ROTATED_MARK, LIB_MARK)):
             continue
         im = res.setdefault((m.get("pid", 0), m.get("epoch", 0)),
-                            dict(starts=0, start=None, exit=None, exited=False, execs=False, lost=set(),
+                            dict(starts=0, start=None, exit=None, exited=False, crashed=False,
+                                 crash_signal=None, active_cbs=None, execs=False, lost=set(),
                                  lost_n=set(), children=Counter(), late=False, invalid=0,
                                  unrecorded=set(), rotated=[], census=None, validation=[],
                                  late_residency=set(), torch_mode=False))
@@ -1228,6 +1229,12 @@ def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
             if isinstance(u, list):
                 im["unrecorded"].update(x for x in u if isinstance(x, str) and any(w in x for w in UNRECORDED))
             im["census"] = _census(m.get("census")) if ph == "exit" else None
+        elif ph == "crashed":
+            im["crashed"] = True
+            im["crash_signal"] = str(m.get("signal") or "signal")
+            im["exit"] = v
+            if isinstance(m.get("active_cbs"), int):
+                im["active_cbs"] = m["active_cbs"]
         elif ph == "exec-failed":       # the image goes on: its exit line is still to come
             im["exited"], im["exit"] = False, None
         elif ph == "invalid":
@@ -1368,7 +1375,11 @@ def gaps(rec: str | Path, ds: list, imgs: Optional[dict] = None) -> list[str]:
             out.append(f"{len(late)} dispatch line(s) of {who} come after its exit line (seq "
                        f"{fmt_runs(runs(late))}); they may not have run as recorded")
         execd = not im.get("execs") and any(p == k[0] and e > k[1] for p, e in seen.keys() | imgs.keys())
-        if (k in seen or im.get("starts")) and has_meta and not im["exited"] and not execd:
+        if im.get("crashed"):
+            sig = im.get("crash_signal") or "signal"
+            out.append(f"{who} crashed ({sig}): partial recording — only completed command buffers "
+                       f"are trusted; completeness is not claimed")
+        elif (k in seen or im.get("starts")) and has_meta and not im["exited"] and not execd:
             after = f"after seq {max(seen[k])} " if k in seen else ""
             out.append(f"{who} has no exit line (it crashed, was killed or its recording was "
                        f"cut): dispatches {after}may be missing")
@@ -1446,6 +1457,19 @@ def recorder_notes(imgs: dict, counts: dict) -> list[str]:
         out.append(f"{counts['invalid']} snapshot(s) changed before their command buffer was committed "
                    f"(read as inexact)")
     return out
+
+
+def completed_command_buffers(rec: str | Path) -> set[tuple[int, int, int]]:
+    """`(pid, epoch, cb)` of every command buffer that recorded a `complete` event in
+    `<rec>.events.jsonl`."""
+    p = Path(str(rec) + ".events.jsonl")
+    if not p.is_file():
+        return set()
+    done: set[tuple[int, int, int]] = set()
+    for _no, e in read_lines(p):
+        if e.get("ev") == "complete" and isinstance(e.get("cb"), int):
+            done.add((int(e.get("pid", 0)), int(e.get("epoch", 0)), int(e["cb"])))
+    return done
 
 
 def read_after(rec: str | Path, notes: Optional[list] = None) -> dict:

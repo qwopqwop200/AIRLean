@@ -285,6 +285,8 @@ def provenance(data_len: Optional[int], length: int, valid: bool, why: Optional[
 _META = {
     "start": {"dispatches": (_count, False), "command_buffers": (_count, False)},
     "exit": {"dispatches": (_count, False), "command_buffers": (_count, False)},
+    "crashed": {"signal": (_str, True), "dispatches": (_count, False),
+                "command_buffers": (_count, False), "active_cbs": (_count, False)},
     "exec": {"dispatches": (_count, False), "path": (_str, False)},
     "library": {"path": (_str, True), "size": (_size, True), "mtime_ns": (_count, False),
                 "sha256": (lambda v: isinstance(v, str) and len(v) == 64
