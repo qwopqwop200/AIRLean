@@ -114,6 +114,10 @@ FORMAT = "airlean-recording"
 FORMAT_VERSION = "2.5"          # major.minor written by this version and the newest major it reads;
                                 # the recorder's MTLREC_FORMAT_VERSION (record/interpose.m) is the same
 FEATURES: frozenset = frozenset({"snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"})  # `requires` names this reader implements
+MAX_LINE_BYTES = 128 << 20      # 128 MiB per JSONL line (prevents OOM on crafted single-line files)
+MAX_BLOB_RECORD_BYTES = 64 << 20  # 64 MiB max uncompressed single blob record (chunks are 4 MiB)
+MAX_MANIFEST_DEPTH = 16
+MAX_MANIFEST_NODES = 65536
 
 
 SIDE_FILES = ("meta.jsonl", "events.jsonl", "after.jsonl", "gpu.jsonl", "blobs")   # <rec>.<suffix>
@@ -140,16 +144,30 @@ def _major(v) -> int:
 
 
 def read_lines(path: str | Path, notes: Optional[list] = None,
-               offsets: bool = False) -> Iterator[tuple]:
+               offsets: bool = False,
+               max_line_bytes: Optional[int] = None) -> Iterator[tuple]:
     """(line number, object) of every non-blank line of a JSONL file, under the policy above;
     offsets: (line number, object, byte offset of the line), read in binary mode (slower)."""
     bad = None      # (line number, reason) of a line that does not parse: torn if it is the last
+    cap = MAX_LINE_BYTES if max_line_bytes is None else int(max_line_bytes)
+    if max_line_bytes is None and os.environ.get("AIRLEAN_MAX_LINE_BYTES"):
+        try:
+            cap = int(os.environ["AIRLEAN_MAX_LINE_BYTES"])
+        except ValueError:
+            pass
     # text mode reads long lines faster than bytes; surrogateescape: a multi-byte character
     # cut by a torn last line must not stop the read before that line
     how = dict(mode="rb") if offsets else dict(encoding="utf-8", errors="surrogateescape")
     pos = 0
     with open(path, **how) as f:
-        for no, raw in enumerate(f, 1):
+        no = 0
+        while True:
+            raw = f.readline(cap + 1)
+            if not raw:
+                break
+            no += 1
+            if len(raw) > cap and not raw.endswith(b"\n" if offsets else "\n"):
+                raise ToolError(f"corrupt recording: {path}:{no}: line exceeds {cap} bytes")
             at, pos = pos, pos + len(raw)
             if raw.isspace():
                 continue
@@ -256,6 +274,13 @@ class Store:
 
     def __init__(self, file: tuple, notes: Optional[list] = None):
         self.file, self.index = file, {}    # id -> (offset of the content, length, stored, kind, codec)
+        self._sizes: dict[bytes, int] = {}  # memoized manifest/blob sizes
+        self.max_record_bytes = MAX_BLOB_RECORD_BYTES
+        if os.environ.get("AIRLEAN_MAX_BLOB_RECORD_BYTES"):
+            try:
+                self.max_record_bytes = int(os.environ["AIRLEAN_MAX_BLOB_RECORD_BYTES"])
+            except ValueError:
+                pass
         path, (_, size, _) = file[0], file[1]
         with open(path, "rb") as f:
             pos = 0
@@ -277,6 +302,11 @@ class Store:
         if e is None:
             raise ToolError(f"corrupt recording: {self.file[0]} has no blob {bid.hex()}")
         at, n, sn, kind, codec = e
+        if n > self.max_record_bytes:
+            raise ToolError(
+                f"corrupt recording: blob {bid.hex()} of {self.file[0]} claims {n} bytes, "
+                f"above cap of {self.max_record_bytes}"
+            )
         v = _recall(("blob", self.file, bid))
         if v is None:
             with open(self.file[0], "rb") as f:
@@ -296,13 +326,36 @@ class Store:
             _remember(("blob", self.file, bid), v)
         return kind, v
 
-    def size(self, bid: bytes) -> int:
+    def size(self, bid: bytes, *, _depth: int = 0, _visiting: Optional[set] = None,
+             _budget: Optional[list] = None) -> int:
+        cached = self._sizes.get(bid)
+        if cached is not None:
+            return cached
+        if _depth > MAX_MANIFEST_DEPTH:
+            raise ToolError(f"corrupt recording: manifest depth exceeds {MAX_MANIFEST_DEPTH} in {self.file[0]}")
+        visiting = set() if _visiting is None else _visiting
+        if bid in visiting:
+            raise ToolError(f"corrupt recording: cyclic blob manifest {bid.hex()} in {self.file[0]}")
+        budget = [0] if _budget is None else _budget
+        budget[0] += 1
+        if budget[0] > MAX_MANIFEST_NODES:
+            raise ToolError(f"corrupt recording: manifest traversal exceeds {MAX_MANIFEST_NODES} nodes in {self.file[0]}")
         e = self.index.get(bid)
         if e is None:
             raise ToolError(f"corrupt recording: {self.file[0]} has no blob {bid.hex()}")
         if e[3] == 0:
+            self._sizes[bid] = e[1]
             return e[1]
-        return sum(self.size(bytes(c)) for c in _ids(self._record(bid)[1]))
+        visiting.add(bid)
+        try:
+            total = sum(
+                self.size(bytes(c), _depth=_depth + 1, _visiting=visiting, _budget=budget)
+                for c in _ids(self._record(bid)[1])
+            )
+        finally:
+            visiting.discard(bid)
+        self._sizes[bid] = total
+        return total
 
     def read(self, bid: bytes, lo: int, n: int) -> bytes:
         """Bytes [lo, lo + n) of blob `bid` (of a manifest: only the chunks they span are read)."""
