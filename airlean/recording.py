@@ -490,8 +490,24 @@ def check_library(m: dict, where: str, notes: Optional[list] = None, rec: str | 
     except (KeyError, TypeError, ValueError) as e:
         raise ToolError(f"corrupt recording: {where}: bad library line: {e!r}") from None
     path = resolve_library_path(raw_path, rec) if rec is not None else raw_path
+    import stat as _stat
+    from . import sandbox as _sandbox
+    if _sandbox.untrusted():
+        try:
+            path = str(_sandbox.library(path))
+        except FileNotFoundError:
+            _note(notes, f"{raw_path}, a library of the recorded program, is gone ({where})")
+            return
+        except ValueError as e:
+            _note(notes, f"{e} ({where})")
+            return
+        except OSError as e:
+            raise ToolError(f"cannot read {raw_path}, a library of the recorded program: {e}") from None
     try:
-        same = os.path.getsize(path) == size and file_sha256(path) == want
+        st = os.stat(path)
+        if not _stat.S_ISREG(st.st_mode):
+            raise ToolError(f"{raw_path} is not a regular file ({where})")
+        same = st.st_size == size and file_sha256(path) == want
     except FileNotFoundError:
         _note(notes, f"{raw_path}, a library of the recorded program, is gone ({where})")
         return

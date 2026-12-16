@@ -93,10 +93,19 @@ def code_hash(d: Dispatch) -> Optional[str]:
         return None
     if d.source:
         return _text_hash(d.source + "\0" + json.dumps(d.compile_options or {}, sort_keys=True, default=str))
+    import stat as _stat
+    from . import sandbox as _sandbox
+    lp = d.library_path or ""
+    if not lp:
+        return None
     try:
-        st = os.stat(d.library_path or "")
-        return _file_hash(d.library_path, st.st_size, st.st_mtime_ns)
-    except OSError:
+        if _sandbox.untrusted():
+            lp = str(_sandbox.library(lp))
+        st = os.stat(lp)
+        if not _stat.S_ISREG(st.st_mode):
+            return None
+        return _file_hash(lp, st.st_size, st.st_mtime_ns)
+    except (OSError, ValueError):
         return None
 
 
