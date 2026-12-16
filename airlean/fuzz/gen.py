@@ -20,9 +20,10 @@ MAX_ELEMS = 1 << 22         # regular case cap (elements of the largest tensor)
 class Ctx:
     """Per-case random context."""
 
-    def __init__(self, rng: np.random.Generator, lib: str):
+    def __init__(self, rng: np.random.Generator, lib: str, *, extended: bool = False):
         self.rng = rng
         self.lib = lib
+        self.extended = extended
 
     def choice(self, seq, p=None):
         i = self.rng.choice(len(seq), p=p)
@@ -39,14 +40,24 @@ class Ctx:
 
     def shape(self, ndim=None, pool=None, cap=MAX_ELEMS, allow_zero=False):
         if ndim is None:
-            ndim = int(self.choice([1, 1, 2, 2, 2, 3, 3, 4]))
+            ranks = [0, 1, 2, 2, 3, 4, 5, 6, 7, 8] if self.extended else [1, 1, 2, 2, 2, 3, 3, 4]
+            ndim = int(self.choice(ranks))
+        if ndim == 0:
+            return ()
+        zero_p = 0.12 if self.extended else (0.04 if allow_zero else 0.0)
+        hi_pool = [1, 2, 3] if ndim >= 5 else [1, 2, 3, 5, 7, 8, 9]
         for _ in range(50):
-            sh = [self.size(pool) for _ in range(ndim)]
-            # higher dims are mostly small batch dims
-            for i in range(max(0, ndim - 2)):
-                if self.coin(0.7):
-                    sh[i] = int(self.choice([1, 2, 3, 5, 7, 8, 9]))
-            if allow_zero and self.coin(0.04):
+            if ndim >= 5:
+                sh = [int(self.choice(hi_pool)) for _ in range(ndim - 2)] + [
+                    self.size(pool or SMALL, small_bias=0.8) for _ in range(2)
+                ]
+            else:
+                sh = [self.size(pool) for _ in range(ndim)]
+                # higher dims are mostly small batch dims
+                for i in range(max(0, ndim - 2)):
+                    if self.coin(0.7):
+                        sh[i] = int(self.choice(hi_pool))
+            if zero_p > 0 and self.coin(zero_p):
                 sh[int(self.rng.integers(ndim))] = 0
             if math.prod(sh) <= cap:
                 return tuple(sh)
@@ -137,24 +148,22 @@ def values(ctx: Ctx, shape, d: str, **kw) -> np.ndarray:
 
 # ----------------------------------------------------------------------------- layouts
 
-def layout_for(ctx: Ctx, shape, allow=("contig", "transpose", "slice", "flip", "broadcast")):
-    """Choose a base shape and view ops such that the logical tensor has `shape`.
-    Returns (base_shape, ops)."""
-    shape = tuple(shape)
+def _single_view_step(ctx: Ctx, shape: tuple, kind: str):
+    """Inverse of one view op `kind`: return (prev_shape, op) whose op(prev) has `shape`,
+    or (shape, None) if `kind` does not apply to `shape`."""
     nd = len(shape)
-    opts = [a for a in allow if a != "flip" or ctx.lib == "mlx"]
-    kind = ctx.choice(["contig"] * 3 + opts) if nd > 0 else "contig"
     if kind == "transpose" and nd >= 2:
         perm = list(range(nd))
         if ctx.coin(0.6):
             perm[-1], perm[-2] = perm[-2], perm[-1]
         else:
             ctx.rng.shuffle(perm)
+        if perm == list(range(nd)):
+            perm[-1], perm[-2] = perm[-2], perm[-1]
         inv = list(np.argsort(perm))
         base = tuple(shape[p] for p in inv)
-        # base transposed by perm' gives shape: base[perm'[i]] == shape[i] -> perm' = argsort(inv)
         permp = [int(v) for v in np.argsort(inv)]
-        return base, [("transpose", permp)]
+        return base, ("transpose", permp)
     if kind == "slice" and nd >= 1:
         ax = int(ctx.rng.integers(nd))
         step = int(ctx.choice([2, 3, 2]))
@@ -163,9 +172,9 @@ def layout_for(ctx: Ctx, shape, allow=("contig", "transpose", "slice", "flip", "
         base[ax] = start + (shape[ax] - 1) * step + 1 + int(ctx.choice([0, 1])) if shape[ax] > 0 else 0
         sl = [[None, None, None] for _ in range(nd)]
         sl[ax] = [start, start + (shape[ax] - 1) * step + 1 if shape[ax] > 0 else start, step]
-        return tuple(base), [("slice", sl)]
+        return tuple(base), ("slice", sl)
     if kind == "flip" and nd >= 1:
-        return shape, [("flip", int(ctx.rng.integers(nd)))]
+        return shape, ("flip", int(ctx.rng.integers(nd)))
     if kind == "broadcast" and nd >= 1:
         cand = [i for i in range(nd) if shape[i] > 1]
         if cand:
@@ -174,8 +183,79 @@ def layout_for(ctx: Ctx, shape, allow=("contig", "transpose", "slice", "flip", "
                 if ctx.coin(0.5):
                     base[i] = 1
             if tuple(base) != shape:
-                return tuple(base), [("broadcast", list(shape))]
-    return shape, []
+                return tuple(base), ("broadcast", list(shape))
+    if kind == "expand_dims" and nd >= 1:
+        ones = [i for i in range(nd) if shape[i] == 1]
+        if ones:
+            ax = int(ctx.choice(ones))
+            base = shape[:ax] + shape[ax + 1:]
+            return base, ("expand_dims", ax)
+    return shape, None
+
+
+def compose_views(ctx: Ctx, shape, allow=("transpose", "slice", "flip", "broadcast", "expand_dims"),
+                  depth: int = 2, cap: int = MAX_ELEMS):
+    """Compose up to `depth` view ops whose chain maps a base tensor of `base_shape` to `shape`."""
+    cur = tuple(shape)
+    opts = [a for a in allow if a != "contig" and (a != "flip" or ctx.lib == "mlx")]
+    if not opts or len(cur) == 0:
+        return cur, []
+    rev_ops = []
+    for _ in range(max(1, depth)):
+        if len(cur) == 0:
+            break
+        kind = ctx.choice(opts)
+        nxt, op = _single_view_step(ctx, cur, kind)
+        if op is None or math.prod(nxt) > cap:
+            continue
+        rev_ops.append(op)
+        cur = nxt
+    rev_ops.reverse()
+    return cur, rev_ops
+
+
+def layout_for(ctx: Ctx, shape, allow=("contig", "transpose", "slice", "flip", "broadcast")):
+    """Choose a base shape and view ops such that the logical tensor has `shape`.
+    Returns (base_shape, ops)."""
+    shape = tuple(shape)
+    nd = len(shape)
+    opts = [a for a in allow if a != "flip" or ctx.lib == "mlx"]
+    if ctx.extended and nd >= 1 and ctx.coin(0.5):
+        ext_allow = tuple(opts) + (("expand_dims",) if "expand_dims" not in opts else ())
+        base, ops = compose_views(ctx, shape, allow=ext_allow, depth=int(ctx.choice([2, 2, 3])))
+        if ops:
+            return base, ops
+    kind = ctx.choice(["contig"] * 3 + opts) if nd > 0 else "contig"
+    if kind == "contig":
+        return shape, []
+    base, op = _single_view_step(ctx, shape, kind)
+    return (base, [op]) if op is not None else (shape, [])
+
+
+def zero_size_case(case, rng):
+    """Return a copy of `case` with one dimension of its primary input (and any other inputs
+    sharing that shape) set to length 0, keeping views contiguous and valid. None if all inputs
+    are 0-d."""
+    from dataclasses import replace
+    nonscalar = [n for n in case.inputs if case.logical(n).ndim >= 1]
+    if not nonscalar:
+        return None
+    primary = max(nonscalar, key=lambda k: case.logical(k).size)
+    pshape = case.logical(primary).shape
+    ax = int(rng.integers(len(pshape)))
+    new_inputs = {}
+    new_views = {}
+    for n, arr in case.inputs.items():
+        log = case.logical(n)
+        if n == primary or log.shape == pshape:
+            zshape = list(log.shape)
+            zshape[ax] = 0
+            new_inputs[n] = np.empty(tuple(zshape), dtype=arr.dtype)
+        else:
+            new_inputs[n] = arr
+            if n in case.views:
+                new_views[n] = case.views[n]
+    return replace(case, inputs=new_inputs, views=new_views, tag=(case.tag + "+zero").lstrip("+"))
 
 
 def make_input(ctx: Ctx, shape, d: str, layout=True, allow=None, **kw):
