@@ -212,3 +212,43 @@ def test_convolution2d_oob_verified_and_fixed_clean(check_bin, tmp_path):
 
     res_fix = _conv_pipeline_run(tmp_path, "conv_fix", None, preview=True)
     assert [x for x in res_fix.findings if x.tier != SUSPECT] == []
+
+
+def test_tensor_slice_data_pointer_oob_verified_and_fixed_clean(check_bin, tmp_path):
+    """`air.slice_private_tensor_private_tensor` + `air.get_data_pointer_private_tensor`:
+    `airlean-check` confirms the OOB read through the sliced pointer, refutes a tampered offset,
+    and reports clean on the full-size buffer."""
+    from test_lean_tensor import SLICE_EXTRA, _slice_body
+    ll = str(air_file(mod(_slice_body(1, 1), SLICE_EXTRA)))
+    a = np.arange(16, dtype=np.float32) + 1.5
+
+    def disp(in_bytes: int) -> Dispatch:
+        return Dispatch(
+            kernel="k", dispatch_kind="threads", grid=(1, 1, 1),
+            threads_per_threadgroup=(1, 1, 1), pid=1, seq=0,
+            buffers=[
+                BufferBinding(0, 16, buffer_id="0xa", alloc_length=16, data=bytes(16), data_valid=True),
+                BufferBinding(1, in_bytes, buffer_id="0xb", alloc_length=in_bytes,
+                              data=a.tobytes()[:in_bytes], data_valid=True),
+            ],
+        )
+
+    d_bug = disp(24)
+    r_bug = leanstageb.run_dispatch(ll, d_bug)
+    (f,) = [x for x in r_bug.findings if x.kind == "oob-read"]
+    assert f.tier == DEFINITE and verify.certifiable(f) and verify.replayed(f)
+
+    _, cert, cp = _write_rec_and_cert(tmp_path, "slice_oob", d_bug, ll, f)
+    verdict, why = verify.lean_check(cp)
+    assert verdict == verify.VERIFIED, why
+
+    bad = copy.deepcopy(cert)
+    bad["finding"]["fact"]["offset"] += 64
+    bp = tmp_path / "slice_oob_bad.cert.json"
+    bp.write_text(json.dumps(bad))
+    verdict_bad, why_bad = verify.lean_check(bp)
+    assert verdict_bad != verify.VERIFIED, why_bad
+
+    d_fix = disp(64)
+    r_fix = leanstageb.run_dispatch(ll, d_fix)
+    assert r_fix.findings == []

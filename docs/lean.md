@@ -1647,10 +1647,12 @@ runs when its SIMD group fires, or, for a threadgroup scope, when only such runs
 (`Finder.tensorFire`), after the check that its whole scope entered (`tensor-op-uniform`,
 `tensor-op-scope`). Not modelled (the launch is not taken): a tensor operation on a tainted path
 or with poison-like operands, thread memory reached through an inexact address, a race on a
-tensor access, NaN elements, a threadgroup run while SIMD-group collectives wait, a
-`convolution2d` of more than 2^20 multiply-adds or of integer and float elements together, slices
-and element pointers. The witness replay (`airlean-check`) decides `tensor-op` findings ("Textures,
-tensor operations and MPS kernels"), gated behind `--preview`.
+tensor access, NaN elements, a threadgroup run while SIMD-group collectives wait, or a
+`convolution2d` of more than 2^20 multiply-adds or of integer and float elements together. Slices
+(`air.slice_private_tensor_private_tensor`) and element pointers
+(`air.get_data_pointer_private_tensor`) are modelled in `Sem/Tensor.lean`. The witness replay
+(`airlean-check`) decides `tensor-op` findings ("Textures, tensor operations and MPS kernels"),
+gated behind `--preview`.
 
 **Textures** (`Sem/Texture.lean`). The interpreter's texture model (`tests/sem_ref/texture.py`):
 a texture argument is a handle, an allocation of no bytes, so each texture call is a call event
