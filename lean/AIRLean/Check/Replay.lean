@@ -115,6 +115,12 @@ inductive Expect where
   /-- Threads of a Metal 4 tensor operation's execution scope enter non-uniformly while
   another live thread of the scope waits elsewhere (`tensor-op-uniform`). -/
   | tensorUniform
+  /-- The witness thread accesses a raw GPU address lying in a buffer not made resident
+  (`non-resident`). -/
+  | nonResident
+  /-- The witness thread enters a proven non-terminating loop whose state repeats at a block
+  entry while reading only memory no thread writes (`infinite-loop`). -/
+  | infiniteLoop
   deriving Repr, BEq
 
 structure Claim where
@@ -163,7 +169,7 @@ def claimOf (f : Json) : Except String Claim := do
     else if use == "divisor" then mk (.poison "divisor") at_
     else if use.startsWith "branch condition" then mk (.poison "branch") at_
     else throw s!"poison used as {use}: not a fault of the evaluator"
-  | "race-threadgroup" | "race-device" =>
+  | "race-threadgroup" | "race-device" | "race-relaxed-flag" =>
     if kind != "race" then throw s!"{kind} with rule {rule}"
     let some addr := s "address" | throw "the race names no address"
     let alloc := ((addr.splitOn " (size ").head?).getD addr
@@ -193,6 +199,10 @@ def claimOf (f : Json) : Except String Claim := do
     | _, _ => throw "the tensor-op-scope fact is incomplete"
   | "tensor-op-uniform" =>
     if kind == "barrier-divergence" then mk .tensorUniform else throw s!"{kind} with rule {rule}"
+  | "non-resident" =>
+    if kind == "non-resident" then mk .nonResident else throw s!"{kind} with rule {rule}"
+  | "infinite-loop" =>
+    if kind == "infinite-loop" then mk .infiniteLoop else throw s!"{kind} with rule {rule}"
   | _ => throw s!"Lean does not replay {kind} findings (rule {rule})"
 
 /-! ## The launch -/
@@ -292,6 +302,8 @@ structure Launch (M : Type) where
   abase : Array (Nat × Nat) := #[]
   /-- The texture and sampler arguments (`Check/Texture.lean`). -/
   texs : Array Texture.Tex := #[]
+  /-- Raw GPU address ranges `[lo, hi)` of recorded resources not made resident (`r.resident == some "none"`). -/
+  nonres : Array (Int × Int) := #[]
 
 /-- The fills of the bytes the recording does not give (`runopts.FILLS`). -/
 def fills : List String := ["zero", "ones", "max"]
@@ -404,13 +416,17 @@ bytes there; they are a slot (`Launch.slots`, `slotAt`). Not modelled: a fixup t
 cannot read, a target bound only as views with logical lengths, not in the recording, or not
 made resident, a holder other views share or that does not hold the 8 bytes. -/
 def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) (binds : Array Bound)
-    (total : Nat) (la : Launch M) : Except String (Launch M) := do
+    (total : Nat) (la : Launch M) (allowNonRes : Bool := false) : Except String (Launch M) := do
   if d.fixups.isEmpty then return la
   let mut la := la
   let mut total := total
   let mut targets : List (String × Ptr × AddrSpace) := []
   for fx in d.fixups do
     let some f := fx | throw "a pointer fixup the reader cannot read"
+    if allowNonRes && (binds.find? (·.buffer == f.target)).isNone &&
+        (d.pointerTargets.find? (·.bufferId == f.target)).any (·.resident == some "none") then
+      -- Leave the raw GPU address untouched in the holder buffer; `nonresTable` records its range.
+      continue
     let (base, sp) ← match targets.lookup f.target with
       | some t => pure t
       | none =>
@@ -465,6 +481,15 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
     la := { la with mem := m, slots := la.slots.push (bd.ptr.alloc, pos.toNat, want) }
   return la
 
+/-- Raw GPU address ranges `[lo, hi)` of resources recorded as not made resident. -/
+def nonresTable (d : Dispatch) : Array (Int × Int) :=
+  d.resources.filterMap fun r =>
+    if r.resident == some "none" && r.gpuAddress.any (· != 0) then
+      let size : Nat := max (r.allocLength.getD 0) (r.offset + r.length)
+      let lo : Int := (r.gpuAddress.getD 0 : Int) - (r.offset : Int)
+      some (lo, lo + (size : Int))
+    else none
+
 /-- The GPU addresses of the launch's allocations of whole `MTLBuffer`s (`Check/GpuAddr.lean`): for
 each buffer id whose bindings and resources record `gpuAddress + offset`, all agreeing on its
 first byte's, the range from there over `max(alloc_length, offset + length)` bytes, for each
@@ -494,7 +519,7 @@ def gaTable (d : Dispatch) (binds : Array Bound) (names : Array (Nat × String))
 `fill`, or why it is not modelled. Under `zero` an inexact snapshot keeps its bytes (as the
 interpreter's runs do); under another fill it is unknown bytes too. -/
 def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → Bytes) (f : Function)
-    (ki : KernelInfo) : Except String (Launch M) := do
+    (ki : KernelInfo) (allowNonRes : Bool := false) : Except String (Launch M) := do
   let mut m := mach.empty
   let mut total := 0
   let mut gen := false
@@ -764,8 +789,8 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     | none => true
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total
-    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs }
-  return { la with ga := gaTable d binds la.names }
+    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs } allowNonRes
+  return { la with ga := gaTable d binds la.names, nonres := nonresTable d }
 
 end
 
@@ -1811,6 +1836,8 @@ def expectText : Expect → String
   | .stale => "use of bytes read outside the bound tensor's storage"
   | .tensorScope ss ls => s!"tensor operation built for {ss} SIMD-groups in a launch of {ls} SIMD-groups"
   | .tensorUniform => "non-uniform entry into a tensor operation"
+  | .nonResident => "access through a non-resident GPU address"
+  | .infiniteLoop => "proven infinite loop"
 
 /-- Does `nm` (a binding name of the replay, `buffer(0)`) name the interpreter's allocation `a`
 (`buffer(0) 'x'`, `buffer(0) 'x' = buffer(1) 'y'`)? -/
@@ -2347,6 +2374,290 @@ def misalignedAt (cd : GroupEval.Codec) (abase : Array (Nat × Nat)) (align : Na
     some (addr % a != 0 && !(0 < elem && elem < a && addr % elem == 0))
   | _ => none
 
+/-! ## Non-resident GPU address accesses and proven infinite loops -/
+
+/-- `Hooks.watch` for `non-resident`: at `line` for thread `wit`, a load/store/atomic through a
+raw GPU address (`q.alloc == 0`) inside a recorded non-resident range `nonres` is a hit (2);
+any other access at `line` is seen (1). -/
+def nonresWatch (nonres : Array (Int × Int)) (wit line : Nat) (j : Nat) (e : ThreadEvent) : Nat :=
+  if j != wit || evLine e != line then 0 else
+  match e with
+  | .load _ (.ptr _ q) _ _ | .store _ _ (.ptr _ q) _ _ | .atomic _ _ (.ptr _ q) _ _ =>
+    if q.alloc == 0 && nonres.any (fun (lo, hi) => lo ≤ q.off && q.off < hi) then 2 else 1
+  | _ => 0
+
+/-- Verdict for `non-resident`: confirmed when the witness thread hits a non-resident GPU address
+at the claimed line with no choices or earlier faults gone past; refuted when the threadgroup
+terminates cleanly without hitting one. -/
+def judgeNonResident {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
+    (notes : Array Group.Note) (fin : Bool) : Outcome :=
+  if let some why := choices ths notes then .unsupported s!"{why} in the witness threadgroup"
+  else if ths.any (!·.past.isEmpty) then .unsupported "a thread went past a fault in the witness threadgroup"
+  else match ths[wit]? with
+  | none => .unsupported "the witness thread is missing"
+  | some w =>
+    if 0 < w.hits then
+      .confirmed s!"thread {wit} accesses a non-resident GPU address at line {c.line}"
+    else if fin then
+      .refuted s!"thread {wit} completed without accessing a non-resident GPU address at line {c.line}"
+    else
+      .unsupported s!"the witness threadgroup stopped before thread {wit} accessed a non-resident address at line {c.line}"
+
+/-- Value equality for loop-cycle detection (floats by bits, pointers by address). -/
+def replayValEq : Val → Val → Bool
+  | .int _ a, .int _ b => a == b
+  | .flt _ a, .flt _ b => a == b
+  | .ptr _ p, .ptr _ q => p == q
+  | .poison _, .poison _ | .undef _, .undef _ => true
+  | .vec xs, .vec ys | .agg xs, .agg ys =>
+    if h : xs.size = ys.size then
+      xs.attach.zipIdx.all fun (⟨x, _⟩, i) =>
+        if hi : i < ys.size then replayValEq x ys[i] else false
+    else false
+  | _, _ => false
+
+/-- Lines of `volatile` loads in function `f`. -/
+def replayVolatileLines (f : Function) : Std.HashSet Nat := Id.run do
+  let mut out : Std.HashSet Nat := {}
+  for b in f.blocks do
+    for i in b.instrs do
+      if i.op matches .load .. && i.flags.contains "volatile" then
+        out := out.insert i.line
+  return out
+
+/-- Substrings of impure intrinsics that prevent a pure loop-cycle proof (`Finder.impure`). -/
+def replayImpure : List String :=
+  ["barrier", "fence", "simd", "quad", "atomic", "wg.", "texture", "sample", "read", "write",
+   "get_", "tensor", "matrix", "printf", "trap", "imageblock"]
+
+/-- Statically writable allocations of prepared kernel `fn` given its current register values
+`regs` and textures `texs`; `none` when any write target has an unknown root (a defined-function
+call, loaded pointer, raw GPU address, or unhandled pointer-taking external call). -/
+def replayWrittenAllocs (fn : Eval.PFn) (regs : Array Val) (texs : Array Texture.Tex) :
+    Option (Std.HashSet Nat) := Id.run do
+  let mut defOf : Std.HashMap Nat Eval.PI := {}
+  let mut phiIn : Std.HashMap Nat (Array Eval.Opnd) := {}
+  let addMoves (ms : List (Nat × Eval.Opnd)) (m : Std.HashMap Nat (Array Eval.Opnd)) :=
+    ms.foldl (fun acc (d, s) => acc.insert d ((acc.getD d #[]).push s)) m
+  for ins in fn.code do
+    if ins.dst != 0 then defOf := defOf.insert ins.dst ins
+    match ins.op with
+    | .br e => phiIn := addMoves e.moves phiIn
+    | .condbr _ t f => phiIn := addMoves f.moves (addMoves t.moves phiIn)
+    | .switch _ d cs =>
+      phiIn := addMoves d.moves phiIn
+      for (_, e) in cs do phiIn := addMoves e.moves phiIn
+    | _ => pure ()
+  let traceRoots (start : Eval.Opnd) : Option (Array Nat) := Id.run do
+    let mut out : Array Nat := #[]
+    let mut seen : Std.HashSet Nat := {}
+    let mut stack : List Eval.Opnd := [start]
+    let mut fuel := fn.code.size + 1024
+    while fuel > 0 do
+      fuel := fuel - 1
+      match stack with
+      | [] => return some out
+      | x :: rest =>
+        stack := rest
+        match x with
+        | .const (.ptr _ q) =>
+          if q.alloc == 0 && q.off ≥ 2 ^ 32 then return none
+          out := out.push q.alloc
+        | .const (.undef _) | .const (.poison _) =>
+          out := out.push 0
+        | .reg r =>
+          if seen.contains r then continue
+          seen := seen.insert r
+          match defOf.get? r with
+          | none =>
+            match regs[r]? with
+            | some (v@(.ptr _ q)) =>
+              if let some tx := Texture.handle? texs v then
+                match tx.back with
+                | some (l, _, _) => out := out.push l.alloc
+                | none => return none
+              else if q.alloc == 0 && q.off ≥ 2 ^ 32 then return none
+              else out := out.push q.alloc
+            | _ => return none
+          | some ins =>
+            match ins.op with
+            | .alloca .. =>
+              match regs[r]? with
+              | some (.ptr _ q) => out := out.push q.alloc
+              | _ => return none
+            | .gep _ _ b _ _ => stack := b :: stack
+            | .cast .bitcast _ _ _ a _ | .cast .addrspacecast _ _ _ a _ => stack := a :: stack
+            | .select _ a b _ => stack := a :: b :: stack
+            | _ => return none
+          if let some srcs := phiIn.get? r then
+            for s in srcs do stack := s :: stack
+        | _ => return none
+    return none
+  let mut wkeys : Std.HashSet Nat := {}
+  let addPtr (op : Eval.Opnd) (wk : Std.HashSet Nat) : Option (Std.HashSet Nat) := do
+    let rs ← traceRoots op
+    pure (rs.foldl (fun s a => s.insert a) wk)
+  let isAtomicLoad (name : String) : Bool :=
+    (name.splitOn ".").any (· == "load")
+  for ins in fn.code do
+    match ins.op with
+    | .store _ _ p _ | .atomicrmw _ _ _ p _ | .cmpxchg _ _ _ _ p _ _ =>
+      let some wk := addPtr p wkeys | return none
+      wkeys := wk
+    | .call _ _ => return none
+    | .sync (.atomic name) _ args _ =>
+      if !isAtomicLoad name then
+        for a in args do
+          if Eval.fetch regs a matches .ptr .. then
+            let some wk := addPtr a wkeys | return none
+            wkeys := wk
+    | .ext name _ args =>
+      if name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" || name.startsWith "llvm.memset" then
+        if let some dst := args[0]? then
+          let some wk := addPtr dst wkeys | return none
+          wkeys := wk
+      else if args.any (fun a => Eval.fetch regs a matches .ptr ..) then
+        let hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
+        let isTexRead := name.startsWith "air.read_texture" || name.startsWith "air.sample_texture" ||
+          name.startsWith "air.gather_texture" || name.startsWith "air.is_null_texture" ||
+          (name.startsWith "air.get_" && hasSub name "_texture")
+        if !isTexRead then return none
+    | _ => pure ()
+  return some wkeys
+
+/-- Concrete Brent's cycle detection starting from witness thread `t0` after it exhausted `stepCap`
+without choices or faults (`infinite-loop` witness replay). Confirms only when the thread repeats
+`(pc, regs)` at a block entry while executing only pure deterministic instructions and reading
+only memory that no thread in the launch can write (and no private slot written in the cycle). -/
+def proveCycleReplay {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
+    (cd : GroupEval.Codec) (ga : Array GA) (f : Function)
+    (wkeys : Std.HashSet Nat) (t0 : Eval.Thread) (pm0 : P) (mem0 : M) (line : Nat) (wit : Nat) :
+    Outcome := Id.run do
+  if !t0.stack.isEmpty then
+    return .unsupported "infinite-loop replay: witness thread is inside a called function"
+  let vol := replayVolatileLines f
+  let hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
+  let mut t := t0
+  let mut pm := pm0
+  let mut started := false
+  let mut snapPc : Nat := 0
+  let mut snap : Array Val := #[]
+  let mut power : Nat := 1
+  let mut lam : Nat := 1
+  let mut entries : Nat := 0
+  let mut steps : Nat := 0
+  let mut loaded : Std.HashSet Nat := {}
+  let mut stored : Std.HashSet Nat := {}
+  let maxSteps := 1 <<< 18
+  let maxEntries := 1 <<< 16
+  for _ in [0:maxSteps] do
+    let ins := (q.fns.getD t.fn default).code.getD t.pc default
+    -- Check instruction purity before stepping
+    match ins.op with
+    | .atomicrmw .. | .cmpxchg .. | .fence _ | .alloca .. | .sync .. | .call .. | .ret _ | .fault _ =>
+      return .unsupported s!"infinite-loop replay: impure or control instruction at line {ins.line}"
+    | .ext name _ args =>
+      let pureExt := (name.startsWith "air." || name.startsWith "llvm.") &&
+        !replayImpure.any (hasSub name ·) &&
+        !args.any (fun a => Eval.fetch t.regs a matches .ptr ..)
+      if !pureExt then
+        return .unsupported s!"infinite-loop replay: impure call {name} at line {ins.line}"
+    | .load _ p _ =>
+      if vol.contains ins.line then
+        return .unsupported s!"infinite-loop replay: volatile load at line {ins.line}"
+      match gaPtr ga (Eval.fetch t.regs p) with
+      | .ptr as ptr =>
+        if ptr.alloc == 0 then
+          return .unsupported s!"infinite-loop replay: raw or null load at line {ins.line}"
+        if as == 0 then loaded := loaded.insert ptr.alloc
+        else if as != 2 && wkeys.contains ptr.alloc then
+          return .unsupported s!"infinite-loop replay: load of writable memory at line {ins.line}"
+      | _ => return .unsupported s!"infinite-loop replay: non-pointer load at line {ins.line}"
+    | .store _ _ p _ =>
+      match gaPtr ga (Eval.fetch t.regs p) with
+      | .ptr as ptr =>
+        if ptr.alloc == 0 then
+          return .unsupported s!"infinite-loop replay: raw or null store at line {ins.line}"
+        if as == 0 then stored := stored.insert ptr.alloc
+      | _ => return .unsupported s!"infinite-loop replay: non-pointer store at line {ins.line}"
+    | _ => pure ()
+    let oldNotes := t.notes
+    match Eval.step ops q unknownHook t pm false with
+    | .next t' pm' u =>
+      if u || t'.notes != oldNotes then
+        return .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
+      if ins.dst != 0 then
+        if let some v := t'.regs[ins.dst]? then
+          if deepPoison v || deepUndef v then
+            return .unsupported s!"infinite-loop replay: poison/undef value at line {ins.line}"
+      t := t'
+      pm := pm'
+      if started then steps := steps + 1
+      if ins.op matches .br .. || ins.op matches .condbr .. || ins.op matches .switch .. then
+        if !started then
+          started := true
+          snapPc := t.pc
+          snap := t.regs
+          power := 1
+          lam := 1
+          steps := 0
+          loaded := {}
+          stored := {}
+        else
+          entries := entries + 1
+          if t.pc == snapPc && t.regs.size == snap.size &&
+              (List.range snap.size).all (fun i => replayValEq t.regs[i]! snap[i]!) then
+            if loaded.toList.any stored.contains then
+              return .unsupported "infinite-loop replay: cycle reads a private slot it also writes"
+            return .confirmed s!"thread {wit} repeats its loop state at line {line} (period {lam} block entries, {steps} steps)"
+          if power == lam then
+            snapPc := t.pc
+            snap := t.regs
+            power := 2 * power
+            lam := 0
+            steps := 0
+            loaded := {}
+            stored := {}
+          lam := lam + 1
+          if entries ≥ maxEntries then
+            return .unsupported "infinite-loop replay: block-entry cycle limit reached"
+    | .stop ev t' pm' u =>
+      if u || t'.notes != oldNotes then
+        return .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
+      match gaEvent ga ev with
+      | .load ty (.ptr as ptr) _ l =>
+        if vol.contains l || ptr.alloc == 0 || (as != 2 && wkeys.contains ptr.alloc) then
+          return .unsupported s!"infinite-loop replay: load of writable or unknown address at line {l}"
+        if ptr.off < 0 then
+          return .unsupported s!"infinite-loop replay: negative load offset at line {l}"
+        let n := cd.size ty
+        match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ n with
+        | .error _ => return .unsupported s!"infinite-loop replay: memory load fault at line {l}"
+        | .ok bs =>
+          if n < bs.size && (bs.extract n bs.size).data.any (· != stInit) then
+            return .unsupported s!"infinite-loop replay: uninitialised or poison load at line {l}"
+          match cd.dec ty (bs.extract 0 n) with
+          | .error _ => return .unsupported s!"infinite-loop replay: load decode error at line {l}"
+          | .ok v =>
+            if deepPoison v || deepUndef v then
+              return .unsupported s!"infinite-loop replay: poison/undef load at line {l}"
+            t := Eval.resume t' (some v)
+            pm := pm'
+            if started then steps := steps + 1
+      | .store ty _ (.ptr as ptr) _ l =>
+        if ptr.alloc == 0 || ptr.off < 0 then
+          return .unsupported s!"infinite-loop replay: invalid shared store at line {l}"
+        let n := cd.size ty
+        match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ n with
+        | .error _ => return .unsupported s!"infinite-loop replay: out-of-bounds shared store at line {l}"
+        | .ok _ =>
+          t := Eval.resume t' none
+          pm := pm'
+          if started then steps := steps + 1
+      | _ =>
+        return .unsupported s!"infinite-loop replay: thread stopped at line {ins.line}"
+  return .unsupported "infinite-loop replay: cycle search step limit reached"
+
 /-! ## Metal 4 tensor operations in the replay -/
 
 structure TensorSt (P M : Type) where
@@ -2676,7 +2987,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     | return (.unsupported s!"{d.kernel} is not a kernel", false)
   if !(d.dispatchKind == "threads" || d.dispatchKind == "threadgroups") then
     return (.unsupported s!"a {d.dispatchKind} dispatch", false)
-  let la ← match setup mach mod L fill d line bytesOf f ki with
+  let la ← match setup mach mod L fill d line bytesOf f ki (c.expect matches .nonResident) with
     | .ok la => pure la
     | .error w => return (.unsupported s!"the launch has {w}", false)
   -- views of one MTLBuffer read and write its bytes
@@ -2940,6 +3251,41 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       if !fin then return un parkedText
       return (judgeTensorUniform c wit (st.ths.map (·.state)) true, la.gen)
     | .ok (.error (_, st)) => return (judgeTensorUniform c wit (st.ths.map (·.state)) false, la.gen)
+  | .nonResident =>
+    let watch := nonresWatch la.nonres wit c.line
+    match runTg mach.lax never known { watch, uninitUnknown := true } 0 c.tg mem with
+    | .error w => return un w
+    | .ok (.ok (st, fin)) =>
+      if !fin then return un parkedText
+      return (judgeNonResident c wit (st.ths.map (·.state)) st.notes true, la.gen)
+    | .ok (.error (_, st)) =>
+      return (judgeNonResident c wit (st.ths.map (·.state)) st.notes false, la.gen)
+  | .infiniteLoop =>
+    match runTg mach.bytes never known {} 0 c.tg mem with
+    | .error w => return un w
+    | .ok (.ok (st, fin)) =>
+      let ths := st.ths.map (·.state)
+      if !fin then return un parkedText
+      if let some why := choices ths st.notes then return un s!"{why} in the witness threadgroup"
+      if ths.any (!·.past.isEmpty) then return un "a thread went past a fault in the witness threadgroup"
+      return (.refuted s!"thread {wit} terminated cleanly", la.gen)
+    | .ok (.error (stop, st)) =>
+      let ths := st.ths.map (·.state)
+      if let some why := choices ths st.notes then return un s!"{why} in the witness threadgroup"
+      if ths.any (fun r => !r.past.isEmpty || r.dropped) then
+        return un "a thread went past a fault in the witness threadgroup"
+      match stop with
+      | .fault _ (some j) _ .budget =>
+        if j != wit then return un s!"thread {j} hit the step budget before witness thread {wit}"
+        match ths[wit]? with
+        | none => return un "the witness thread is missing"
+        | some rw =>
+          let fn := q.fns.getD rw.th.t.fn default
+          match replayWrittenAllocs fn rw.th.t.regs texs with
+          | none => return un "infinite-loop replay: kernel has a write with unknown roots"
+          | some wkeys =>
+            return (proveCycleReplay ops q mach.bytes cd la.ga f wkeys rw.th.t rw.th.pm st.mem c.line wit, la.gen)
+      | _ => return un s!"the witness threadgroup stopped before the step budget: {stopText stop}"
   | _ =>
   -- an access of a buffer the launch never binds is SUSPECT at most: Metal does not say what
   -- an unbound index holds (docs/findings.md)
