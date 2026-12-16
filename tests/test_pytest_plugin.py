@@ -98,7 +98,7 @@ def test_findings_fail_the_test_and_suspects_are_summarised(pytester, monkeypatc
     assert moves == ["test-1.jsonl", "test-2.jsonl", "test-3.jsonl"]
     out = r.stdout.str()
     r.stdout.fnmatch_lines(["*_ test_bug _*", "AIRLean: 1 finding(s) in this test's GPU work*",
-                            "[[]DEFINITE] oob-read in k: read past the end"])
+                            "[[]DEFINITE] oob-read in k: read past the end [[]id *]"])
     assert "its own failure" in out and "Captured airlean call" in out
     assert "::test_suspect: 0 confirmed, 0 definite, 1 suspect; 1 of 1 launches fully analysed" in out
     assert "3 test(s) checked; recordings deleted" in out

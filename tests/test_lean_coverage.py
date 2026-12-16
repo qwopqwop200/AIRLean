@@ -123,10 +123,12 @@ def _py_claims(ds, reps, only, replays, unchanged) -> dict:
         if status in ("error", "timeout"):
             failed[_replay_gap(status, True)] += 1
     by_sig = {launch_signature(r.dispatch): r for r in reps or ()}
+    by_key_sig = {(r.dispatch.key(), launch_signature(r.dispatch)): r for r in reps or ()}
     keys = Counter(d.key() for d in ds)
     facts = []
     for d in ds:
-        r = by_sig.get(launch_signature(d))
+        sig = launch_signature(d)
+        r = by_key_sig.get((d.key(), sig)) or by_sig.get(sig)
         sel = ("chosen" if only is None or d.key() in only else
                "unchanged" if d.key() in unchanged else "filtered")
         own = r is not None and r.dispatch.key() == d.key() and keys[d.key()] == 1

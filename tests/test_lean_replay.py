@@ -502,7 +502,7 @@ def test_fault_on_a_faults_result_is_never_confirmed(bins, tmp_path, monkeypatch
     (f, c), = [(f, c) for f, c in out.certificates if f.kind == kind]
     if name in ("use", "device"):
         # thread 0's read is DEFINITE; claim its store to o[64] (the line the threads race on)
-        store = max(g.line for g in out.findings if g.kind == "race")
+        store = max(g.line for g in [*out.findings, *out.dismissed] if g.kind == "race")
         c = _set(_set(c, ("finding", "kind"), "oob-write"), ("finding", "line"), store)
         c["finding"]["fact"].update(alloc="buffer(0) 'o'")
     else:

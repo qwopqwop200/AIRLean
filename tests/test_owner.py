@@ -81,8 +81,9 @@ def test_label_in_text_and_json(monkeypatch, tmp_path, capsys):
     argv = ["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "--no-gpu", "--json", str(js),
             "--report", str(tmp_path / "r.md"), "-c", "pass"]
     assert cli.main(argv) == FINDINGS
-    line = ("[DEFINITE] oob-write in custom_kernel_twice [your kernel (mx.fast.metal_kernel)] thread (1, 0, 0) "
-            "of threadgroup (0, 0, 0): m")
+    from airlean.output import finding_fingerprint
+    line = (f"[DEFINITE] oob-write in custom_kernel_twice [your kernel (mx.fast.metal_kernel)] thread (1, 0, 0) "
+            f"of threadgroup (0, 0, 0): m [seq 0, id {finding_fingerprint(f)}]")
     assert line in capsys.readouterr().out.splitlines()
     assert cli.md(line) in (tmp_path / "r.md").read_text()
     assert json.loads(js.read_text())["findings"][0]["details"]["owner"] == "your kernel (mx.fast.metal_kernel)"
