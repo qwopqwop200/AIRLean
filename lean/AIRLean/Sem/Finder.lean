@@ -681,6 +681,11 @@ def texFnd (ann : Std.HashSet Nat) (ft : FT) (line : Nat) : Texture.TF → Excep
     let ctx := ft.g.t.ctx
     pure { kind := if w then "oob-write" else "oob-read", line, tg := ctx.tg, lid := ctx.lid,
            rule := "", definite := false, texture := some (k, coord, lod, sl) }
+  | .race w ow k coord lod sl otg olid oline =>
+    let ctx := ft.g.t.ctx
+    pure { kind := "race", line, tg := ctx.tg, lid := ctx.lid, other := some (otg, olid),
+           rule := "", definite := false, texture := some (k, coord, lod, sl),
+           sizes := [if w then 1 else 0, if ow then 1 else 0, oline] }
 
 /-- The largest leaf of a loaded or stored type (`machine._elem_size`). -/
 def maxLeaf : LTree → Nat
@@ -1990,8 +1995,9 @@ private def fnextTexCall (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
   let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
   let pa := ft.sh.path
   let zero (t : Ty) : Option Val := (c.zero t).toOption
+  let ctx := ft.g.t.ctx
   match Texture.call c.tex fs.tex ms name (c.env.layout.resolve ty) args
-      (opnds.map (shOf ft.sh.regs)) pa.high zero with
+      (opnds.map (shOf ft.sh.regs)) pa.high zero ctx.tidx ctx.tg ctx.lid line with
   | .error why => fail s!"{why} at line {line}" ms fs
   | .ok o =>
   match o.fnds.mapM (texFnd c.annotated ft line) with
@@ -3332,6 +3338,53 @@ def barrierCheck (st : GSt) (r : Run) : Except String Run := do
   | _, _, _ => pure ()
   return r
 
+/-- One SIMD group's `simdgroup_barrier` arrival check. -/
+def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Except String Run :=
+  let lanes := Group.sgLanes ths.size g
+  let syncs := lanes.filter fun j => match ths[j]! with
+    | .coll _ _ c _ _ _ => match c.kind with | .sync => true | _ => false
+    | _ => false
+  if syncs.isEmpty then pure r
+  else
+    let collSites := lanes.foldl (fun (acc : List Nat) j => match ths[j]! with
+      | .coll s _ _ _ _ _ => if acc.contains s then acc else acc ++ [s]
+      | _ => acc) []
+    let other := lanes.find? fun j => match ths[j]! with
+      | .done _ | .barrier .. => true
+      | _ => false
+    let firstSync := syncs[0]!
+    let syncSite := match ths[firstSync]! with
+      | .coll s _ _ _ _ _ => s
+      | _ => 0
+    if collSites.length > 1 then
+      let otherLane := (lanes.find? fun j => match ths[j]! with
+        | .coll s _ _ _ _ _ => s != syncSite
+        | _ => false).getD firstSync
+      let t1 := ths[firstSync]!.state.g.t.ctx
+      let t0 := ths[otherLane]!.state.g.t.ctx
+      let f : Fnd := { kind := "barrier-divergence", line := syncSite, tg := t1.tg, lid := t1.lid,
+                       other := some (t0.tg, t0.lid), rule := "", definite := false,
+                       lines := collSites.mergeSort (· ≤ ·),
+                       sizes := [syncs.length, lanes.length, 1],
+                       note := "simdgroup_barrier divergence within SIMD group" }
+      r.addAll #[f] (drop := false)
+    else if let some oj := other then
+      let t1 := ths[firstSync]!.state.g.t.ctx
+      let t0 := ths[oj]!.state.g.t.ctx
+      let f : Fnd := { kind := "barrier-divergence", line := syncSite, tg := t1.tg, lid := t1.lid,
+                       other := some (t0.tg, t0.lid), rule := "", definite := false,
+                       sizes := [syncs.length, lanes.length, 2],
+                       note := "partial SIMD-group arrival at simdgroup_barrier" }
+      r.addAll #[f] (drop := false)
+    else pure r
+
+/-- Per-SIMD-group barrier arrival check (`air.simdgroup.barrier`): if lanes of a single SIMD group
+diverge at a `simdgroup_barrier` (reaching different barrier/collective sites, or some lanes exiting
+or waiting at a threadgroup barrier while peers wait at `simdgroup_barrier`), emit a SUSPECT
+`barrier-divergence` finding. Different SIMD groups diverging from each other is valid and clean. -/
+def simdBarCheck (st : GSt) (r : Run) : Except String Run :=
+  (List.range ((st.ths.size + SIMD - 1) / SIMD)).foldlM (simdBarCheckOne st.ths) r
+
 /-- Fire the collective of every SIMD group whose lanes wait at one (`Group.fireRound`), and give
 each lane's result its shadow (`CollSh.collShs`, `intrinsics.fire_collective`): the work is in
 the SIMD groups that fire. -/
@@ -3428,6 +3481,8 @@ inductive TgStep where
     if let some (st, r) ← tensorFire c st r then
       if r.done then return .stop st r .done
       return .cont st r
+    let r ← simdBarCheck st r
+    if r.done then return .stop st r .done
     let before := collMasks st
     match fireColl c st with
     | .ok st' => return .cont st' { r with rd := fired before st' r.rd }
@@ -3454,7 +3509,8 @@ inductive TgStep where
     let all := waiting.foldl (fun a j => a &&& fl st.ths[j]!) flags
     let rd := r.rd.barrier flags r.rc.usesAtomics waiting all r.rc.strict
     match Group.fireBarrier lazyNext st with
-    | .ok st => return .cont st { r with epoch := r.epoch + 1, rd }
+    | .ok st => return .cont st { r with epoch := r.epoch + 1, rd,
+                                         tex := if all &&& 4 != 0 then r.tex.clearRaces else r.tex }
     | .error (.fault _ _ _ (.unsupported w), _) => throw w
     | .error (e, _) => throw s!"barrier: {repr e}"
 

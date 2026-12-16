@@ -108,6 +108,12 @@ theorem texFnd_oob_suspect {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w : B
   unfold texFnd at h
   cases h; rfl
 
+theorem texFnd_race_suspect {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w ow : Bool} {k : Nat}
+    {coord : Array Nat} {lod sl : Nat} {otg olid : Dim3} {oline : Nat} {f : Fnd}
+    (h : texFnd ann ft line (.race w ow k coord lod sl otg olid oline) = .ok f) : f.definite = false := by
+  unfold texFnd at h
+  cases h; rfl
+
 /-- A monitor finding converted to the interpreter's is DEFINITE only when the monitor's is
 (so on its basis), except the use of a racing read's value, which is DEFINITE on an untainted
 path (the race's tier is the replay's: `Check/Race.lean`). -/
@@ -1477,6 +1483,81 @@ private theorem finalize_hz {r r' : Run} (h : r.finalize = .ok r') :
   unfold Run.finalize at h
   exact addAll_hz_fields (r := { r with pending := #[] }) h
 
+private theorem simdBarCheckOne_defOK {P : Fnd → Prop} (hP : Stable P) {ths : Array (Group.Yield FT Mem)}
+    {r r' : Run} {g : Nat} (hr : DefOK P r) (hp : PendingOK P r) (h : simdBarCheckOne ths r g = .ok r') :
+    DefOK P r' ∧ PendingOK P r' := by
+  unfold simdBarCheckOne at h
+  dsimp only at h
+  split at h
+  · cases h; exact ⟨hr, hp⟩
+  · split at h
+    · have hinv := addAll_inv hP hr hp (fun f hf => by
+        simp only [List.mem_toArray, List.mem_singleton] at hf
+        subst hf
+        exact ValidAdd.of_no_raceUse rfl fun hd => by cases hd) h
+      exact ⟨hinv.1, hinv.2.1⟩
+    · split at h
+      · have hinv := addAll_inv hP hr hp (fun f hf => by
+          simp only [List.mem_toArray, List.mem_singleton] at hf
+          subst hf
+          exact ValidAdd.of_no_raceUse rfl fun hd => by cases hd) h
+        exact ⟨hinv.1, hinv.2.1⟩
+      · cases h; exact ⟨hr, hp⟩
+
+private theorem simdBarCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
+    (hr : DefOK P r) (hp : PendingOK P r) (h : simdBarCheck st r = .ok r') :
+    DefOK P r' ∧ PendingOK P r' := by
+  unfold simdBarCheck at h
+  have hfold : ∀ (xs : List Nat) (acc : Run), DefOK P acc → PendingOK P acc →
+      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' → DefOK P r' ∧ PendingOK P r' := by
+    intro xs
+    induction xs with
+    | nil => intro acc ha hp' hf; cases hf; exact ⟨ha, hp'⟩
+    | cons g gs ih =>
+      intro acc ha hp' hf
+      simp only [List.foldlM_cons, bind, Except.bind] at hf
+      cases h1 : simdBarCheckOne st.ths acc g with
+      | error e => rw [h1] at hf; cases hf
+      | ok acc1 =>
+        rw [h1] at hf
+        obtain ⟨hd1, hp1⟩ := simdBarCheckOne_defOK hP ha hp' h1
+        exact ih acc1 hd1 hp1 hf
+  exact hfold _ r hr hp h
+
+private theorem simdBarCheckOne_hz {ths : Array (Group.Yield FT Mem)} {r r' : Run} {g : Nat}
+    (h : simdBarCheckOne ths r g = .ok r') :
+    r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
+  unfold simdBarCheckOne at h
+  dsimp only at h
+  split at h
+  · cases h; exact ⟨rfl, rfl, rfl⟩
+  · split at h
+    · exact addAll_hz_fields h
+    · split at h
+      · exact addAll_hz_fields h
+      · cases h; exact ⟨rfl, rfl, rfl⟩
+
+private theorem simdBarCheck_hz {st : GSt} {r r' : Run} (h : simdBarCheck st r = .ok r') :
+    r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
+  unfold simdBarCheck at h
+  have hfold : ∀ (xs : List Nat) (acc : Run),
+      xs.foldlM (simdBarCheckOne st.ths) acc = .ok r' →
+      r'.hz.masks = acc.hz.masks ∧ r'.hz.track = acc.hz.track ∧ r'.hz.log = acc.hz.log := by
+    intro xs
+    induction xs with
+    | nil => intro acc hf; cases hf; exact ⟨rfl, rfl, rfl⟩
+    | cons g gs ih =>
+      intro acc hf
+      simp only [List.foldlM_cons, bind, Except.bind] at hf
+      cases h1 : simdBarCheckOne st.ths acc g with
+      | error e => rw [h1] at hf; cases hf
+      | ok acc1 =>
+        rw [h1] at hf
+        have ha := simdBarCheckOne_hz h1
+        have hb := ih acc1 hf
+        exact ⟨hb.1.trans ha.1, hb.2.1.trans ha.2.1, hb.2.2.trans ha.2.2⟩
+  exact hfold _ r h
+
 private theorem barrierCheck_hz {st : GSt} {r r' : Run} (h : barrierCheck st r = .ok r') :
     r'.hz.masks = r.hz.masks ∧ r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log := by
   have hstep2 : ∀ (r1 : Run) (gone waiting : List Nat) (site : Nat → Nat × Nat),
@@ -2089,14 +2170,21 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg} {st : GSt} 
           split at hn <;> (cases hn; exact hpair)
         | none =>
           dsimp only at hn
-          cases hfc : fireColl c st with
-          | ok st' => rw [hfc] at hn; dsimp only at hn; cases hn; exact ⟨hr, hp⟩
-          | error e =>
-            rw [hfc] at hn
-            rcases e with ⟨e1, e2⟩
-            cases e1 with
-            | fault _ _ _ f => cases f <;> cases hn
-            | _ => cases hn
+          cases hsbc : simdBarCheck st r with
+          | error e => rw [hsbc] at hn; cases hn
+          | ok r1 =>
+            rw [hsbc] at hn; dsimp only at hn
+            obtain ⟨hd1, hp1⟩ := simdBarCheck_defOK hP hr hp hsbc
+            split at hn
+            · cases hn; exact ⟨hd1, hp1⟩
+            · cases hfc : fireColl c st with
+              | ok st' => rw [hfc] at hn; dsimp only at hn; cases hn; exact ⟨hd1, hp1⟩
+              | error e =>
+                rw [hfc] at hn
+                rcases e with ⟨e1, e2⟩
+                cases e1 with
+                | fault _ _ _ f => cases f <;> cases hn
+                | _ => cases hn
     · split at hn
       · cases hn; exact ⟨hr, hp⟩
       · split at hn
@@ -2550,14 +2638,26 @@ theorem runTgStep_hz_mono {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
           split at hn <;> (cases hn; exact hpair)
         | none =>
           dsimp only at hn
-          cases hfc : fireColl c st with
-          | ok st' => rw [hfc] at hn; dsimp only at hn; cases hn; exact ⟨hv, HzMono.refl hv.1⟩
-          | error e =>
-            rw [hfc] at hn
-            rcases e with ⟨e1, e2⟩
-            cases e1 with
-            | fault _ _ _ f => cases f <;> cases hn
-            | _ => cases hn
+          cases hsbc : simdBarCheck st r with
+          | error e => rw [hsbc] at hn; cases hn
+          | ok r1 =>
+            rw [hsbc] at hn; dsimp only at hn
+            have hf1 := simdBarCheck_hz hsbc
+            split at hn
+            · cases hn
+              exact ⟨hzValid_of_fields hv hf1.1 hf1.2.1 hf1.2.2,
+                     hzMono_of_fields hv.1 hf1.1 hf1.2.1 hf1.2.2⟩
+            · cases hfc : fireColl c st with
+              | ok st' =>
+                rw [hfc] at hn; dsimp only at hn; cases hn
+                exact ⟨hzValid_of_fields hv hf1.1 hf1.2.1 hf1.2.2,
+                       hzMono_of_fields hv.1 hf1.1 hf1.2.1 hf1.2.2⟩
+              | error e =>
+                rw [hfc] at hn
+                rcases e with ⟨e1, e2⟩
+                cases e1 with
+                | fault _ _ _ f => cases f <;> cases hn
+                | _ => cases hn
     · split at hn
       · cases hn; exact ⟨hv, HzMono.refl hv.1⟩
       · split at hn

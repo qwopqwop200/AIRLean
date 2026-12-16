@@ -436,7 +436,10 @@ def _finding(L, f) -> Finding:
     address = None
     det = {}
     if kind == "race":
-        msg, address, det = _race(L, line, x["race"])
+        if x.get("texture") is not None:
+            msg, address, det = _texture_race(L, x["texture"], x.get("sizes") or [])
+        else:
+            msg, address, det = _race(L, line, x["race"])
     elif x.get("texture") is not None:
         msg, address, det = _texture_oob(L, kind, x["texture"])
     elif rule == "out-of-bounds":
@@ -517,12 +520,24 @@ def _finding(L, f) -> Finding:
         det = {"apple_mpp": "convolution2d writes outside its destination"}
     elif rule is None and kind == "undef-use":
         msg = "llvm.assume(false): an assumption the compiler relies on is violated"
-    elif rule is None:          # a thread returned before a barrier others wait at
-        gone, waiting = x["sizes"]
-        msg = (f"{gone} thread(s) of threadgroup {th[0]} returned before the threadgroup barrier "
-               f"at line {line} that {waiting} other thread(s) execute: UB per the Metal spec; "
-               f"completes on Apple GPUs (exited threads do not block a barrier there)")
-        det = {"exited": gone, "waiting": waiting, "exit_before_barrier": True}
+    elif rule is None:          # exit before barrier, or SIMD-group barrier divergence
+        sizes = x.get("sizes") or []
+        if len(sizes) == 3:
+            arrived, total, mode = sizes
+            if mode == 1:
+                msg = (f"threads of one SIMD group in threadgroup {th[0]} wait at different "
+                       f"simdgroup_barrier sites ({arrived}/{total} lanes at line {line})")
+                det = {"lines": x.get("lines") or [], "simdgroup_barrier": True}
+            else:
+                msg = (f"only {arrived} of {total} lanes in a SIMD group of threadgroup {th[0]} "
+                       f"reached simdgroup_barrier at line {line}")
+                det = {"arrived": arrived, "lanes": total, "simdgroup_barrier": True}
+        else:
+            gone, waiting = sizes
+            msg = (f"{gone} thread(s) of threadgroup {th[0]} returned before the threadgroup barrier "
+                   f"at line {line} that {waiting} other thread(s) execute: UB per the Metal spec; "
+                   f"completes on Apple GPUs (exited threads do not block a barrier there)")
+            det = {"exited": gone, "waiting": waiting, "exit_before_barrier": True}
     elif rule in ("div-by-zero", "sdiv-overflow"):
         ins = L.instr(line)
         op = ins.op if ins is not None else "division"
@@ -620,6 +635,21 @@ def _tensor_scope(line, other, sizes):
 
 # tensorops._uniform and _collective
 _TENSOR = {"tensor-op-uniform": _tensor_uniform, "tensor-op-scope": _tensor_scope}
+
+def _texture_race(L, t, sizes):
+    """Unsynchronized texture access racing across threads of one threadgroup."""
+    idx, name, _ = L.textures[t["index"]]
+    coord, lod, sl = t["coord"], t["lod"], t["slice"]
+    w = bool(sizes[0]) if len(sizes) > 0 else False
+    ow = bool(sizes[1]) if len(sizes) > 1 else True
+    oline = sizes[2] if len(sizes) > 2 else 0
+    a_op = "write" if w else "read"
+    b_op = "write" if ow else "read"
+    msg = (f"unsynchronized texture {a_op} racing with {b_op} (line {oline}) on {name} at "
+           f"coord {tuple(coord)}, mip {lod}, slice {sl} without threadgroup_barrier(mem_texture)")
+    return msg, name, {"texture": idx, "coord": list(coord), "lod": lod, "slice": sl,
+                       "other_line": oline, "texture_race": True}
+
 
 def _texture_oob(L, kind, t):
     """The out-of-range access of the texture at position t['index'] of the launch's (an
