@@ -509,6 +509,10 @@ end AxiomAudit
   AIRLean.Fuzz.meanU_sound
   AIRLean.Overflow.run_ni
   AIRLean.Overflow.definite_sound
+  AIRLean.Overflow.inlineCalls_zero_depth
+  AIRLean.Overflow.inlineCalls_preserves_kernels
+  AIRLean.Overflow.inlineCalls_preserves_globals
+  AIRLean.Overflow.inlineCalls_other_fn
   AIRLean.Nan.site_exact
   AIRLean.Nan.loses_iff
   AIRLean.HazardRules.raceWhy_holds
