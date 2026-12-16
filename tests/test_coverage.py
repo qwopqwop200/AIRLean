@@ -307,3 +307,25 @@ def test_support_lists_unmodelled_constructs(tmp_path):
     assert "1 of 1 kernels" in text and "| intrinsic air.frobnicate.f32 | 1 | 3 |" in text
     ll.write_text(DL + HDR + "  ret void\n}\n" + DECLS + MD)
     assert C.support_scan([ll])[0] == {"k": []}
+
+
+def test_stageb_support_ledger_matches_docs():
+    """docs/coverage.md's committed Stage B support ledger and runtime stop histogram match
+    docs/stageb-support.json."""
+    from airlean.paths import REPO
+    data = json.loads((REPO / "docs/stageb-support.json").read_text())
+    doc = (REPO / "docs/coverage.md").read_text()
+    sec = doc.split("### Committed support ledger", 1)[1]
+    assert f"`{data['commit']}`" in sec
+    for lib in ("mlx", "torch", "ggml"):
+        row = data["static_support"][lib]
+        tot, blk = row["shipped_kernels"], row["blocked_kernels"]
+        pct = f"{100.0 * (tot - blk) / tot:.2f}%"
+        assert f"| {row['version']} | {tot:,} | {blk:,} | {pct} |" in sec
+        for construct, count in row["by_construct"].items():
+            short = construct.removeprefix("intrinsic ")
+            assert f"`{short}` ({count})" in sec
+    for name, r in data["runtime_stops"]["runs"].items():
+        stops_n = sum(r["value_dependent_stops"].values())
+        assert (f"| `{name}` | {r['library']} | {r['launches']} | {r['analysed']} | "
+                f"{r['apple_code_skipped']} | {stops_n} |") in sec
