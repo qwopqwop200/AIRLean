@@ -1487,3 +1487,97 @@ cb2.waitUntilCompleted()
     assert launches[1][3] == 1, launches[1]
     assert cli.main(["analyze", str(p), "--no-gpu"]) == 0
 
+
+def test_d3_unbind_texture_and_vft_clears_stale_buffer_slot(tmp_path):
+    """Regression for D3:
+    1. setTexture:nil clears e->textures when no textures/samplers remain bound.
+    2. setVisibleFunctionTable:atBufferIndex: clears stale buffer/bytes at that buffer index,
+       and overwriting the slot with setBuffer: clears e->tables.
+    """
+    prog = """\
+import Metal
+SRC = '''
+#include <metal_stdlib>
+using namespace metal;
+[[visible]] float f_id(float x) { return x + 1.0f; }
+kernel void with_tex(texture2d<float, access::read> t [[texture(0)]],
+                     device float* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    out[i] = t.read(uint2(0, 0)).x;
+}
+kernel void plain(device float* out [[buffer(0)]], device float* extra [[buffer(1)]],
+                  uint i [[thread_position_in_grid]]) {
+    out[i] = extra[i];
+}
+kernel void with_vft(device float* out [[buffer(0)]],
+                     visible_function_table<float(float)> tbl [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) {
+    out[i] = tbl[0](float(i));
+}
+'''
+dev = Metal.MTLCreateSystemDefaultDevice()
+lib, err = dev.newLibraryWithSource_options_error_(SRC, None, None)
+p_tex, _ = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("with_tex"), None)
+p_plain, _ = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("plain"), None)
+lf = Metal.MTLLinkedFunctions.new()
+f_id = lib.newFunctionWithName_("f_id")
+lf.setFunctions_([f_id])
+desc = Metal.MTLComputePipelineDescriptor.new()
+desc.setComputeFunction_(lib.newFunctionWithName_("with_vft"))
+desc.setLinkedFunctions_(lf)
+p_vft, _ = dev.newComputePipelineStateWithDescriptor_options_reflection_error_(desc, 0, None, None)
+tdesc = Metal.MTLVisibleFunctionTableDescriptor.new()
+tdesc.setFunctionCount_(1)
+vft = p_vft.newVisibleFunctionTableWithDescriptor_(tdesc)
+vft.setFunction_atIndex_(p_vft.functionHandleWithFunction_(f_id), 0)
+
+texd = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
+    Metal.MTLPixelFormatR32Float, 4, 4, False)
+tex = dev.newTextureWithDescriptor_(texd)
+out = dev.newBufferWithLength_options_(16 * 4, Metal.MTLResourceStorageModeShared)
+stale = dev.newBufferWithLength_options_(16 * 4, Metal.MTLResourceStorageModeShared)
+G = Metal.MTLSizeMake(16, 1, 1)
+
+q = dev.newCommandQueue()
+cb = q.commandBuffer()
+enc = cb.computeCommandEncoder()
+
+# Dispatch 0: texture bound
+enc.setComputePipelineState_(p_tex)
+enc.setTexture_atIndex_(tex, 0)
+enc.setBuffer_offset_atIndex_(out, 0, 0)
+enc.dispatchThreads_threadsPerThreadgroup_(G, G)
+
+# Unbind texture -> Dispatch 1 must NOT have textures-bound(unsupported)
+enc.setTexture_atIndex_(None, 0)
+enc.setComputePipelineState_(p_plain)
+enc.setBuffer_offset_atIndex_(out, 0, 0)
+enc.setBuffer_offset_atIndex_(stale, 0, 1)
+enc.dispatchThreads_threadsPerThreadgroup_(G, G)
+
+# Overwrite buffer(1) with VFT -> Dispatch 2 must NOT have stale buffer at index 1
+enc.setComputePipelineState_(p_vft)
+enc.setVisibleFunctionTable_atBufferIndex_(vft, 1)
+enc.dispatchThreads_threadsPerThreadgroup_(G, G)
+
+# Overwrite buffer(1) back with buffer -> Dispatch 3 must NOT have function-table(unsupported)
+enc.setComputePipelineState_(p_plain)
+enc.setBuffer_offset_atIndex_(stale, 0, 1)
+enc.dispatchThreads_threadsPerThreadgroup_(G, G)
+
+enc.endEncoding()
+cb.commit()
+cb.waitUntilCompleted()
+"""
+    p = tmp_path / "d3.jsonl"
+    ds = record([sys.executable, "-c", prog], p)
+    assert len(ds) == 4
+    d_tex, d_plain1, d_vft, d_plain2 = ds
+    assert "textures-bound(unsupported)" in d_tex.origin
+    assert "textures-bound(unsupported)" not in d_plain1.origin
+    assert "textures-bound(unsupported)" not in d_vft.origin
+    assert [b.index for b in d_vft.buffers] == [0], d_vft.buffers
+    assert "function-table" in d_vft.origin
+    assert "function-table" not in d_plain2.origin
+    assert [b.index for b in d_plain2.buffers] == [0, 1], d_plain2.buffers
+
+

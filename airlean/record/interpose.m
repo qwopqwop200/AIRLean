@@ -266,6 +266,8 @@ static void drop_gpu_snaps(NSArray *gs);
     NSMutableIndexSet *samplers;  // indices of bound sampler states
     BOOL heaps;
     BOOL tables;               // visible function tables: calls the replay cannot rebuild
+    NSMutableIndexSet *rtSlots; // buffer indices holding intersection function tables / accel structs
+    BOOL stageIn;              // setStageInRegion: called on this encoder
     NSMutableArray *used;      // resources from useResource(s):usage:
     NSMutableArray *usedHeaps; // heaps from useHeap(s):
     NSHashTable *everBound;    // every buffer bound on it at an index so far (weak)
@@ -1204,6 +1206,7 @@ static void pso_created(id pso, id fn, NSString *img) {
     if (img && !p[@"caller_image"]) p[@"caller_image"] = img;
     if (g_dedupe_n > 0 || g_max_bytes > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
     set_prov(pso, p);
+    hook_pso_class(object_getClass(pso));   // visible function tables and derived pipelines
 }
 
 // Linked and stitched functions: enough to rebuild the pipeline for a
@@ -1406,15 +1409,33 @@ static void vft_set(id table, NSUInteger idx, id handle) {
     for (NSDictionary *l in lines) write_line(g_meta, l);
 }
 
-// The encoder state's table at buffer index idx (nil: none).
-static void vft_bind(RecEnc *e, id table, NSUInteger idx) {
+// Clear any visible function table bound at buffer index idx (when overwritten by a buffer/bytes/RT).
+static void vft_unbind(RecEnc *e, NSUInteger idx) {
     if (!e) return;
     NSMutableDictionary *b = objc_getAssociatedObject(e, kVftBind);
+    if (b) {
+        [b removeObjectForKey:@(idx)];
+        e->tables = b.count > 0;
+    }
+}
+
+// The encoder state's table at buffer index idx (nil: none). Replaces any buffer/bytes/RT slot at idx.
+static void vft_bind(RecEnc *e, id table, NSUInteger idx) {
+    if (!e) return;
+    if (idx < MAXB) {
+        e->bufs[idx] = nil;
+        e->bytes[idx] = nil;
+        e->nilset[idx] = NO;
+        [e->rtSlots removeIndex:idx];
+    }
+    NSMutableDictionary *b = objc_getAssociatedObject(e, kVftBind);
     if (!b) {
+        if (!table) { e->tables = NO; return; }
         b = [NSMutableDictionary dictionary];
         objc_setAssociatedObject(e, kVftBind, b, OBJC_ASSOCIATION_RETAIN);
     }
     b[@(idx)] = table;
+    e->tables = b.count > 0;
 }
 
 // d["function_tables"]: the tables bound to e for dispatch `seq`, with their entries now; left
@@ -1456,6 +1477,18 @@ static void hook_pso_class(Class c) {
         void *r = ((void *(*)(id, SEL, id))_o)(self, _s, fn);
         if (outer && r && [(id<MTLFunction>)fn name])
             objc_setAssociatedObject((__bridge id)r, kVft, [(id<MTLFunction>)fn name], OBJC_ASSOCIATION_RETAIN);
+        LEAVE; return r;
+    });
+    HOOK(c, "newComputePipelineStateWithAdditionalBinaryFunctions:error:", ^void *(id self, NSArray *fns, void *err) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, void *))_o)(self, _s, fns, err);
+        if (outer && r) {
+            id child = (__bridge id)r;
+            NSMutableDictionary *p = [get_prov(self) mutableCopy] ?: [NSMutableDictionary dictionary];
+            if (fns.count) p[@"note"] = @"linked-functions(unsupported)";
+            set_prov(child, p);
+            hook_pso_class(object_getClass(child));
+        }
         LEAVE; return r;
     });
 }
@@ -1716,6 +1749,8 @@ static void set_buf(id enc, id buf, NSUInteger off, NSUInteger stride, NSUIntege
     if (!e || idx >= MAXB) return;
     e->bufs[idx] = buf; e->offs[idx] = off; e->strides[idx] = stride; e->bytes[idx] = nil;
     e->nilset[idx] = buf == nil;
+    vft_unbind(e, idx);
+    [e->rtSlots removeIndex:idx];
     if (buf) { register_buffer(buf); [e->everBound addObject:buf]; }
 }
 static void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, NSUInteger idx) {
@@ -1723,6 +1758,20 @@ static void set_bytes(id enc, const void *p, NSUInteger len, NSUInteger stride, 
     if (!e || idx >= MAXB) return;
     e->bufs[idx] = nil; e->strides[idx] = stride; e->bytes[idx] = [NSData dataWithBytes:p length:len];
     e->nilset[idx] = NO;
+    vft_unbind(e, idx);
+    [e->rtSlots removeIndex:idx];
+}
+static void rt_bind(id enc, id obj, NSUInteger idx) {
+    RecEnc *e = enc_state(enc);
+    if (!e || idx >= MAXB) return;
+    e->bufs[idx] = nil; e->bytes[idx] = nil; e->nilset[idx] = NO;
+    vft_unbind(e, idx);
+    if (obj) {
+        if (!e->rtSlots) e->rtSlots = [NSMutableIndexSet indexSet];
+        [e->rtSlots addIndex:idx];
+    } else {
+        [e->rtSlots removeIndex:idx];
+    }
 }
 
 static NSArray *size3(MTLSize s) { return @[@(s.width), @(s.height), @(s.depth)]; }
@@ -2260,6 +2309,8 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     for (id r in e->used) tables |= [r conformsToProtocol:@protocol(MTLVisibleFunctionTable)];
     if (tables) [origin appendString:@" function-table(unsupported)"];
     if (e->tables) put_function_tables(d, e, seq);
+    if (e->rtSlots.count) [origin appendString:@" raytracing(unsupported)"];
+    if (e->stageIn) [origin appendString:@" stage-in(unsupported)"];
     d[@"origin"] = origin;
     // Test suites and models repeat the same launch many times: after N snapshots of a launch
     // signature, record it without data (MTLREC_DEDUPE_N). Under a byte budget (MTLREC_MAX_BYTES),
@@ -3409,6 +3460,8 @@ static long icb_record(id enc, RecEnc *e, RecICB *s, RecICmd *cm, NSUInteger i, 
     st->samplers = e->samplers;
     st->heaps = e->heaps;
     st->tables = e->tables;
+    st->rtSlots = e->rtSlots;
+    st->stageIn = e->stageIn;
     st->used = e->used;
     st->usedHeaps = e->usedHeaps;
     st->everBound = e->everBound;
@@ -3579,7 +3632,11 @@ static NSDictionary *texture_dict(id<MTLTexture> t, NSUInteger idx) {
 static void bind_texture(id enc, id t, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e) return;
-    if (!t) { [e->texs removeObjectForKey:@(idx)]; return; }
+    if (!t) {
+        [e->texs removeObjectForKey:@(idx)];
+        e->textures = (e->texs.count > 0 || e->samplers.count > 0);
+        return;
+    }
     e->textures = YES;
     if (!e->texs) e->texs = [NSMutableDictionary dictionary];
     e->texs[@(idx)] = texture_dict(t, idx);
@@ -3589,7 +3646,11 @@ static void bind_texture(id enc, id t, NSUInteger idx) {
 static void bind_sampler(id enc, id s, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
     if (!e) return;
-    if (!s) { [e->samplers removeIndex:idx]; return; }
+    if (!s) {
+        [e->samplers removeIndex:idx];
+        e->textures = (e->texs.count > 0 || e->samplers.count > 0);
+        return;
+    }
     e->textures = YES;
     if (!e->samplers) e->samplers = [NSMutableIndexSet indexSet];
     [e->samplers addIndex:idx];
@@ -3833,16 +3894,44 @@ static void hook_compute_encoder_class(Class c) {
     });
     HOOK(c, "setVisibleFunctionTable:atBufferIndex:", ^void(id self, id t, NSUInteger idx) {
         ENC_ENTER(_n);
-        if (outer && t) { RecEnc *e = enc_state(self); if (e) e->tables = YES; }
         if (outer) vft_bind(enc_state(self), t, idx);
         ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, t, idx);
         ENC_LEAVE;
     });
     HOOK(c, "setVisibleFunctionTables:withBufferRange:", ^void(id self, const __unsafe_unretained id *ts, NSRange range) {
         ENC_ENTER(_n);
-        if (outer && range.length) { RecEnc *e = enc_state(self); if (e) e->tables = YES; }
         if (outer) for (NSUInteger i = 0; i < range.length; i++) vft_bind(enc_state(self), ts[i], range.location + i);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSRange))_o)(self, _s, ts, range);
+        ENC_LEAVE;
+    });
+    HOOK(c, "setIntersectionFunctionTable:atBufferIndex:", ^void(id self, id t, NSUInteger idx) {
+        ENC_ENTER(_n);
+        if (outer) rt_bind(self, t, idx);
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, t, idx);
+        ENC_LEAVE;
+    });
+    HOOK(c, "setIntersectionFunctionTables:withBufferRange:", ^void(id self, const __unsafe_unretained id *ts, NSRange range) {
+        ENC_ENTER(_n);
+        if (outer) for (NSUInteger i = 0; i < range.length; i++) rt_bind(self, ts[i], range.location + i);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSRange))_o)(self, _s, ts, range);
+        ENC_LEAVE;
+    });
+    HOOK(c, "setAccelerationStructure:atBufferIndex:", ^void(id self, id a, NSUInteger idx) {
+        ENC_ENTER(_n);
+        if (outer) rt_bind(self, a, idx);
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, a, idx);
+        ENC_LEAVE;
+    });
+    HOOK(c, "setStageInRegion:", ^void(id self, MTLRegion rg) {
+        ENC_ENTER(_n);
+        if (outer) { RecEnc *e = enc_state(self); if (e) e->stageIn = YES; }
+        ((void (*)(id, SEL, MTLRegion))_o)(self, _s, rg);
+        ENC_LEAVE;
+    });
+    HOOK(c, "setStageInRegionWithIndirectBuffer:indirectBufferOffset:", ^void(id self, id ib, NSUInteger off) {
+        ENC_ENTER(_n);
+        if (outer) { RecEnc *e = enc_state(self); if (e) e->stageIn = YES; }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, ib, off);
         ENC_LEAVE;
     });
     HOOK(c, "dispatchThreadgroups:threadsPerThreadgroup:", ^void(id self, MTLSize g, MTLSize t) {
