@@ -53,6 +53,37 @@ def test_bad_choices_are_usage_errors(tmp_path):
     rec = _rec(tmp_path)
     assert cli.main(["explain", str(rec), "--seq", "6"]) == 2
     assert cli.main(["explain", str(rec), "--seq", "5", "--finding", "9"]) == 2
+    assert cli.main(["explain", str(rec)]) == 2
+    assert cli.main(["explain", str(rec), "--fingerprint", "zzzz"]) == 2
+    assert cli.main(["explain", str(rec), "--fingerprint", "0000000000000000"]) == 2
+
+
+@pytest.mark.toolchain
+def test_next_command_from_analyze_runs_explain(tmp_path, capsys):
+    """Copying and executing the `next:` line from finding output works as-is."""
+    import shlex
+    import subprocess
+    import sys
+
+    rec = _rec(tmp_path)
+    assert cli.main(["analyze", "--no-gpu", "--no-hazard", str(rec)]) == 1
+    out = capsys.readouterr().out.splitlines()
+    assert any("[seq 5, id " in line for line in out)
+    nxt = next(line.split("next: ", 1)[1] for line in out if line.startswith("  next: "))
+    assert "explain" in nxt and "--fingerprint" in nxt
+    # Execute the exact copied `next:` command as a subprocess
+    r = subprocess.run(shlex.split(nxt), capture_output=True, text=True, check=False)
+    assert r.returncode == 0, r.stderr
+    assert r.stdout.splitlines()[0].startswith("[DEFINITE] oob-read in shift")
+    assert "<- oob-read" in r.stdout
+    # Also works with a short unique hex prefix and for export --fingerprint
+    fp = shlex.split(nxt)[-1]
+    assert cli.main(["explain", str(rec), "--fingerprint", fp[:8], "--last", "1"]) == 0
+    assert "<- oob-read" in capsys.readouterr().out
+    assert cli.main(["export", str(rec)]) == 2
+    assert cli.main(["export", str(rec), "--seq", "5", "--fingerprint", fp]) == 2
+    assert cli.main(["export", str(rec), "--fingerprint", "0000000000000000"]) == 2
+    assert sys.executable in nxt or "airlean" in nxt
 
 
 @pytest.mark.toolchain

@@ -448,6 +448,34 @@ def test_check_saves_the_findings_and_deletes_the_recording(monkeypatch, capsys)
     assert json.loads(saved.read_text())["coverage"]["launches"] == 1
 
 
+def test_check_keeps_recording_when_findings_are_reported(monkeypatch, capsys):
+    from airlean.dispatch import DEFINITE, Dispatch
+    from airlean.record.recorder import ProgramStatus
+    from forged import fault
+
+    seen = []
+
+    def record(cmd, out, a, snapshot=True):
+        from pathlib import Path
+        out = Path(out)
+        out.write_text("")
+        (out.parent / "libs").mkdir(exist_ok=True)
+        seen.append(out)
+        return [Dispatch(kernel="k", seq=0, pid=1)], ProgramStatus(0)
+
+    monkeypatch.setattr(cli, "_record", record)
+    f = fault("oob-read", DEFINITE, "k", "read past end", line=10,
+              thread=((0, 0, 0), (0, 0, 0)), witness=(1, 0, 0))
+    monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
+        findings=[f], coverage=_cov(1, 1)))
+    code = cli.main(["check", "--no-hazard", "--", sys.executable, "my_model.py"])
+    out = capsys.readouterr().out
+    assert code == FINDINGS
+    assert seen[0].exists()
+    assert f"recording kept: {seen[0]} (findings reported;" in out
+    assert "  next: " in out and "--fingerprint" in out
+
+
 def test_check_keep_and_out(monkeypatch, tmp_path, capsys):
     code, rec = _check_writing_files(monkeypatch, "--keep")
     assert code == OK and rec.exists() and (rec.parent / "libs").exists()

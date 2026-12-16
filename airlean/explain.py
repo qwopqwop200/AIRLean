@@ -92,13 +92,67 @@ def load_air(d: Dispatch):
     return ll
 
 
+def resolve_fingerprint(rec, fp: str, *, pid: Optional[int] = None, need_thread: bool = False,
+                        allow_gpu: bool = False) -> tuple[int, Optional[int]]:
+    """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(seq, pid)`."""
+    import re
+    from . import analyze
+    from .output import finding_fingerprint
+    from .recording import read_without_snapshots
+    want = (fp or "").strip().lower()
+    if not want or not re.fullmatch(r"[0-9a-f]{4,16}", want):
+        raise UsageError(f"--fingerprint {fp!r}: expected 4-16 hex characters")
+    ds, _full = read_without_snapshots(rec)
+    if pid is not None:
+        ds = [d for d in ds if d.pid == pid]
+    if not ds:
+        raise UsageError(f"no launches in {rec}" + (f" for pid {pid}" if pid is not None else ""))
+
+    def _matches(fs):
+        out = {}
+        for f in fs:
+            if need_thread and not f.thread:
+                continue
+            f_fp = finding_fingerprint(f)
+            if not f_fp.startswith(want):
+                continue
+            if f.witness is not None:
+                f_pid, _, f_seq = f.witness
+            elif (f.details or {}).get("seq") is not None:
+                f_pid, f_seq = (f.details or {}).get("pid"), f.details["seq"]
+            else:
+                continue
+            if pid is not None and f_pid != pid:
+                continue
+            out.setdefault(f_fp, (f_seq, f_pid))
+        return out
+
+    workers = 1 if len(ds) <= 4 else 4
+    res = analyze.run_pipeline(ds, str(rec), analyze.Options(gpu=False, sem=True, hazard=False,
+                                                             cache=True, workers=workers, canaries=False))
+    hits = _matches(res.findings)
+    if not hits and allow_gpu:
+        res = analyze.run_pipeline(ds, str(rec), analyze.Options(gpu=True, sem=False, hazard=False,
+                                                                 cache=True, workers=1, canaries=False))
+        hits = _matches(res.findings)
+    if not hits:
+        raise UsageError(f"no finding matching fingerprint {want} in {rec}")
+    if len(hits) > 1:
+        raise UsageError(f"fingerprint prefix {want} matches {len(hits)} findings: "
+                         f"{', '.join(sorted(hits))}")
+    return next(iter(hits.values()))
+
+
 def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last: int = TRACE,
-            patch: bool = False) -> list:
+            patch: bool = False, fingerprint: Optional[str] = None) -> list:
     """The text of `airlean explain`: finding number `finding` (1-based, among the dispatch's
-    stage B findings that name a witness thread) and its witness thread's last `last`
-    instructions; with `patch`, an advisory AIR patch for it (airlean/patch.py)."""
+    stage B findings that name a witness thread) — or the one matching `fingerprint` — and its
+    witness thread's last `last` instructions; with `patch`, an advisory AIR patch for it
+    (airlean/patch.py)."""
+    from .analyze import anchor
     from .cli import format_finding
     from .export import launch
+    from .output import finding_fingerprint
     from .pipeline import analyze_dispatch, source_place
     from .recording import read_without_snapshots
     ds, full = read_without_snapshots(rec)
@@ -110,9 +164,20 @@ def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last:
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         return [f"seq {seq} ({d.kernel}): no stage B finding with a witness thread"]
-    if not 1 <= finding <= len(fs):
-        raise UsageError(f"--finding {finding}: seq {seq} has {len(fs)} findings with a witness thread")
-    f = fs[finding - 1]
+    anchor(fs, lambda _: rep.ll)
+    if fingerprint:
+        want = fingerprint.strip().lower()
+        hits = [x for x in fs if finding_fingerprint(x).startswith(want)]
+        if not hits:
+            raise UsageError(f"--fingerprint {fingerprint}: no matching stage B finding in seq {seq}")
+        if len({finding_fingerprint(x) for x in hits}) > 1:
+            fps = ", ".join(sorted({finding_fingerprint(x) for x in hits}))
+            raise UsageError(f"--fingerprint {fingerprint} matches multiple findings in seq {seq}: {fps}")
+        f = hits[0]
+    else:
+        if not 1 <= finding <= len(fs):
+            raise UsageError(f"--finding {finding}: seq {seq} has {len(fs)} findings with a witness thread")
+        f = fs[finding - 1]
     ll = Path(rep.ll)                   # the AIR the finding's line numbers refer to
     wit = (tuple(f.thread[0]), tuple(f.thread[1]))
     trace, hit, notes = lean_trace(ll, d, f, last)
@@ -163,7 +228,14 @@ def cmd_explain(a) -> int:
         raise UsageError(f"no recording {rec}")
     if a.last < 1:
         raise UsageError("--last must be at least 1")
+    seq, pid = a.seq, a.pid
+    if a.fingerprint:
+        if seq is None:
+            seq, pid = resolve_fingerprint(rec, a.fingerprint, pid=pid, need_thread=True)
+    elif seq is None:
+        raise UsageError("give --seq N or --fingerprint ID")
     from .cli import tidy
-    for line in explain(rec, a.seq, pid=a.pid, finding=a.finding, last=a.last, patch=a.patch):
+    for line in explain(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
+                        fingerprint=a.fingerprint):
         print(tidy(line))
     return 0

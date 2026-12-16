@@ -167,6 +167,16 @@ def _thread(t, beside=None) -> str:
     return f"thread {tid}" + ("" if near else f" of threadgroup {tg}")
 
 
+def _finding_launch(f) -> tuple[int | None, int | None]:
+    """(seq, pid) of finding `f`'s witness launch, or (None, None)."""
+    if f.witness:
+        return f.witness[2], f.witness[0]
+    det = f.details or {}
+    if det.get("seq") is not None:
+        return det["seq"], det.get("pid")
+    return None, None
+
+
 def format_finding(f) -> str:
     loc = ", ".join(x for x in (f.src, f"AIR line {f.line}" if f.line else "") if x)
     loc = f" ({loc})" if loc else ""
@@ -175,7 +185,21 @@ def format_finding(f) -> str:
         who += f" and {_thread(f.other_thread, f.thread)}"
     owner = (f.details or {}).get("owner")
     owner = f" [{owner}]" if owner else ""
-    return tidy(demangle(f"[{f.tier.upper()}] {f.kind} in {f.kernel}{owner}{loc}{who}: {f.message}"))
+    seq, _ = _finding_launch(f)
+    tag = ", ".join(x for x in (f"seq {seq}" if seq is not None else "",
+                                f"id {finding_fingerprint(f)}") if x)
+    return tidy(demangle(f"[{f.tier.upper()}] {f.kind} in {f.kernel}{owner}{loc}{who}: {f.message} [{tag}]"))
+
+
+def next_command(f, rec) -> str | None:
+    """A copy-pasteable command for the next step on finding `f` given recording `rec`, or None."""
+    if not rec:
+        return None
+    seq, _ = _finding_launch(f)
+    if seq is None:
+        return None
+    sub = "explain" if f.thread else "export"
+    return f"{airlean_command()} {sub} {shlex.quote(shown_path(rec))} --fingerprint {finding_fingerprint(f)}"
 
 
 LISTED = 8      # places of a group's findings named in its entry
@@ -203,9 +227,10 @@ def _why(f) -> str:
             "threads": "with the same witness threads"}.get(root_cause(f)[2], "at the same place")
 
 
-def format_group(g) -> list:
+def format_group(g, rec=None) -> list:
     """The report entry of a group of findings with one root cause (findings.group_findings):
-    the first finding, where the others are, and one line of what to do."""
+    the first finding, where the others are, one line of what to do, and (with a recording)
+    the next command to run."""
     f = g[0]
     out = [format_finding(f)]
     if len(g) > 1:
@@ -216,6 +241,8 @@ def format_group(g) -> list:
         out.append(tidy(f"  python: {site}"))
     if advice(f):
         out.append(tidy(f"  what to do: {advice(f)}"))
+    if nxt := next_command(f, rec):
+        out.append(f"  next: {nxt}")
     return out
 
 
@@ -549,7 +576,7 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None):
     shown = [g for g in group_findings(f for f in res.findings if not suppressed(f))
              if g[0].tier in (CONFIRMED, DEFINITE) or g[0].tier in a.fail_on or a.all]
     for g in shown:
-        print("\n".join(format_group(g)))
+        print("\n".join(format_group(g, rec=path)))
     if shown:
         print(f"what the tiers mean and what to do with a finding: {tidy(DOCS)}")
     if old:
@@ -759,7 +786,7 @@ def airlean_command() -> str:
     """How this AIRLean was started, as one types it again here: `airlean` when that name on
     PATH is this one, else its path (`.venv/bin/airlean`), or `PYTHON -m airlean.cli`."""
     arg0 = sys.argv[0] if sys.argv and sys.argv[0] else ""
-    if not arg0 or arg0.endswith(".py") or arg0 == "-c":
+    if not arg0 or arg0.endswith(".py") or arg0 == "-c" or "airlean" not in Path(arg0).name:
         return f"{shown_path(sys.executable)} -m airlean.cli"
     on_path = shutil.which(Path(arg0).name)
     if on_path and os.path.realpath(on_path) == os.path.realpath(arg0):
@@ -942,9 +969,13 @@ def cmd_check(a) -> int:
     except BaseException:
         print(f"airlean: the recording is kept: {out}", file=sys.stderr)
         raise
-    if a.keep or res.status.interrupted:
-        print(f"recording kept: {out}" + ("" if a.keep else f" (`airlean analyze {out}` analyses all of it)"))
-    else:       # the findings are saved; the raw recording goes
+    has_findings = bool(res.findings)
+    if a.keep or res.status.interrupted or has_findings:
+        why = ("" if a.keep else
+               f" (`airlean analyze {out}` analyses all of it)" if res.status.interrupted else
+               " (findings reported; `airlean clean` removes old recordings)")
+        print(f"recording kept: {out}{why}")
+    else:       # no findings; the findings are saved, the raw recording goes
         if own:
             shutil.rmtree(out.parent, ignore_errors=True)
         for p in recording_files(out) + (recording_files(a.live.rec) if getattr(a, "live", None) else []):
@@ -962,8 +993,8 @@ evaluator of their AIR.
   [DEFINITE]   The evaluator found the same read with the real inputs, and names a thread
                that makes it and the buffer ('inp'), whose size is 16384 bytes.
   coverage     What was analysed: here every threadgroup of every launch, with the real inputs.
-Exit status 1: there is a finding ({exit_codes}). The recording is deleted; the findings
-stay in the file named on the `findings:` line.
+Exit status 1: there is a finding ({exit_codes}). The recording is kept so the `next:` commands
+work; the findings stay in the file named on the `findings:` line.
 
 The fixed twin gives no findings:  {check} -- {python} {fixed}
 Check your own kernel the same way: {custom}. Tiers: {tiers}."""
@@ -1000,12 +1031,21 @@ def cmd_kernel(a) -> int:
 
 
 def cmd_export(a) -> int:
+    rec = existing_recording(a.input)
+    seq, pid = a.seq, a.pid
+    if a.fingerprint:
+        if seq is not None:
+            raise UsageError("give either --seq or --fingerprint, not both")
+        from .explain import resolve_fingerprint
+        seq, pid = resolve_fingerprint(rec, a.fingerprint, pid=pid, allow_gpu=True)
+    elif seq is None:
+        raise UsageError("give --seq N or --fingerprint ID")
     if a.gputrace:
         from .perf import gputrace
-        gputrace(existing_recording(a.input), a.seq, a.out, pid=a.pid)
+        gputrace(rec, seq, a.out, pid=pid)
         return 0
     from .export import export
-    export(existing_recording(a.input), a.seq, a.out, pid=a.pid, air=a.air, minimise=not a.no_minimise)
+    export(rec, seq, a.out, pid=pid, air=a.air, minimise=not a.no_minimise)
     return 0
 
 
@@ -1573,7 +1613,9 @@ def build_parser() -> argparse.ArgumentParser:
                                               "findings need, with a run.py that replays it with PyObjC "
                                               "alone (docs/usage.md#repro-bundles)")
     ex.add_argument("input", metavar="REC.jsonl")
-    ex.add_argument("--seq", type=int, required=True, metavar="N", help="the launch's sequence number")
+    ex.add_argument("--seq", type=int, metavar="N", help="the launch's sequence number")
+    ex.add_argument("--fingerprint", metavar="ID",
+                    help="select the launch by a finding's fingerprint (or unique hex prefix)")
     ex.add_argument("--pid", type=int, metavar="PID",
                     help="the launch's process, when several recorded processes have launch N")
     ex.add_argument("--out", metavar="DIR", help="bundle folder (default: out/results/bundles/<kernel>-<seq>)")
@@ -1680,7 +1722,9 @@ def build_parser() -> argparse.ArgumentParser:
     ex = sub.add_parser("explain", description="the instructions a finding's witness thread ran "
                         "before the finding (docs/usage.md#airlean-explain)")
     ex.add_argument("input", help="a recording (REC.jsonl)")
-    ex.add_argument("--seq", type=int, required=True, help="the launch (its seq in the recording)")
+    ex.add_argument("--seq", type=int, help="the launch (its seq in the recording)")
+    ex.add_argument("--fingerprint", metavar="ID",
+                    help="select the finding (and launch, without --seq) by its fingerprint or unique hex prefix")
     ex.add_argument("--pid", type=int, help="its process, when the recording holds several")
     ex.add_argument("--finding", type=int, default=1, metavar="K",
                     help="the K-th interpreter finding of the launch that names a thread (default 1)")
