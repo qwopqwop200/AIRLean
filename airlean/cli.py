@@ -1306,9 +1306,13 @@ def cmd_kernel(a) -> int:
         return d, fp, includes
 
     if a.watch:
+        import contextlib
+        import io
+
         def _run_watch_once():
             d, fp, _ = _build_and_opts()
-            res = _analyze_and_print([d], a, f"airlean kernel {fp}")
+            with contextlib.redirect_stdout(io.StringIO()):
+                res = _analyze_and_print([d], a, f"airlean kernel {fp}")
             rc = _finish(res.findings, res.status, a.fail_on)
             return res.findings, rc
 

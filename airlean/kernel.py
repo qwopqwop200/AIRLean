@@ -555,8 +555,9 @@ def _files_stamp(paths: list[Path]) -> dict[str, tuple[int, int]]:
 
 
 def finding_key(f) -> tuple:
-    """Stable identity of a finding across watch re-checks."""
-    return (f.tier, f.kind, f.kernel, f.line, f.message)
+    """Stable identity of a finding across watch re-checks (uses fingerprint when available)."""
+    from .output import finding_fingerprint
+    return (f.tier, finding_fingerprint(f))
 
 
 def format_finding_line(f) -> str:
@@ -779,6 +780,15 @@ class ShaderLibrary:
             self._lib = torch.mps.compile_shader(self.source)
         return getattr(self._lib, name)
 
+    def check(self, name: str, *args, timeout: float | None = None, **call) -> dict:
+        """The findings document of `airlean check` on the one call lib.NAME(*args, **call),
+        made in a new process with copies of the tensors."""
+        arrays: dict = {}
+        spec = {"lib": "torch", "make": {"source": self.source}, "name": name,
+                "args": [_plain(v, arrays) for v in args],
+                "call": {k: _plain(v, arrays) for k, v in call.items()}}
+        return check_call(spec, arrays, name, timeout)
+
 
 def check_batch(
     specs: list[dict | str | Path],
@@ -932,15 +942,6 @@ def check_batch(
                     "not_analysed": [],
                 })
     return results
-
-    def check(self, name: str, *args, timeout: float | None = None, **call) -> dict:
-        """The findings document of `airlean check` on the one call lib.NAME(*args, **call),
-        made in a new process with copies of the tensors."""
-        arrays: dict = {}
-        spec = {"lib": "torch", "make": {"source": self.source}, "name": name,
-                "args": [_plain(v, arrays) for v in args],
-                "call": {k: _plain(v, arrays) for k, v in call.items()}}
-        return check_call(spec, arrays, name, timeout)
 
 
 def metal_kernel(**make) -> MetalKernel:

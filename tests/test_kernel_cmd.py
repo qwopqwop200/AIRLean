@@ -262,3 +262,62 @@ def test_kernel_watch_prints_only_changed_findings_and_recovers_from_syntax_erro
     assert "watch:" in out and "does not compile" in out, out
     assert any(ln.startswith("- [DEFINITE] oob-read in k") for ln in lines), out
     assert "all findings resolved (clean)" in out, out
+
+
+def test_shader_library_check_method_exists_and_calls_check_call(monkeypatch):
+    """Regression for A4: ShaderLibrary.check() must be defined on ShaderLibrary."""
+    from airlean import kernel
+
+    called = {}
+
+    def fake_check_call(spec, arrays, name, timeout):
+        called["spec"] = spec
+        called["name"] = name
+        called["timeout"] = timeout
+        return {"findings": [], "exit_code": 0}
+
+    monkeypatch.setattr(kernel, "check_call", fake_check_call)
+    lib = kernel.compile_shader("kernel void foo() {}")
+    assert hasattr(kernel.ShaderLibrary, "check")
+    res = lib.check("foo", 1, timeout=12.0, n=4)
+    assert res["exit_code"] == 0
+    assert called["name"] == "foo" and called["timeout"] == 12.0
+    assert called["spec"]["lib"] == "torch" and called["spec"]["args"] == [1]
+
+
+def test_watch_finding_key_invariant_to_air_line_shifts():
+    """Regression for A4: watch diff keys on stable fingerprint rather than raw AIR line."""
+    from airlean import kernel
+    from airlean.dispatch import DEFINITE, Finding
+
+    f1 = Finding(kind="oob-read", tier=DEFINITE, kernel="k", message="m", line=12,
+                 details={"air_anchor": "load float, float addrspace(1)* %"})
+    f2 = Finding(kind="oob-read", tier=DEFINITE, kernel="k", message="m", line=25,
+                 details={"air_anchor": "load float, float addrspace(1)* %"})
+    added, resolved = kernel.diff_watch_findings([f1], [f2])
+    assert added == [] and resolved == []
+
+
+def test_cli_kernel_watch_does_not_duplicate_stdout(tmp_path, monkeypatch, capsys):
+    """Regression for A4: `airlean kernel --watch` should print findings once via watch_loop."""
+    from airlean import cli, kernel
+
+    shader = tmp_path / "k.metal"
+    shader.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k(device const float* inp [[buffer(0)]], device float* out [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { out[i] = inp[i + 1]; }\n"
+    )
+    orig_watch = kernel.watch_loop
+    monkeypatch.setattr(
+        kernel,
+        "watch_loop",
+        lambda run_once, get_paths, interval=0.3: orig_watch(run_once, get_paths, interval=0.01, max_runs=1),
+    )
+    rc = cli.main([
+        "kernel", str(shader), "--kernel", "k", "--grid", "8", "--threadgroup", "8",
+        "--buf", "inp=8:float32:arange", "--buf", "out=8:float32", "--no-gpu", "--watch",
+    ])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert out.count("[DEFINITE] oob-read in k") == 1, out
