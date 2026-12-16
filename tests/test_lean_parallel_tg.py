@@ -213,3 +213,28 @@ def test_leaneval_error_exits_4_and_raises_tool_error(tmp_path, monkeypatch):
         "status": "error", "reason": "parallel-tg definite finding disagreed with sequential recheck"})
     with pytest.raises(ToolError, match="sequential recheck"):
         leanstageb.run_dispatch(ll, d, tg_sample="all", options=SemOptions(tg_threads=4))
+
+
+def test_dynamic_core_redistribution_allocates_spare_cores():
+    """Large multi-TG launches receive spare cores; single-TG launches stay at 1 core;
+    as remaining launches drop, later launches receive more cores without oversubscribing."""
+    from airlean.analyze import _alloc_tg_threads
+    big = _launch(n_tgs=64, tpt=32)
+    small = _launch(n_tgs=1, tpt=32)
+    assert _alloc_tg_threads(small, in_flight=0, remaining=1, workers=8, cpus=14, used_cores=0) == 1
+    # 20 big launches queued on 14 cores / 8 workers: largest gets 7 cores, next 7 get 1 each
+    c0 = _alloc_tg_threads(big, in_flight=0, remaining=20, workers=8, cpus=14, used_cores=0)
+    assert c0 == 7
+    used = c0
+    for slot in range(1, 8):
+        c = _alloc_tg_threads(big, in_flight=slot, remaining=20 - slot, workers=8, cpus=14, used_cores=used)
+        assert c == 1
+        used += c
+    assert used == 14
+    # Tail: only 2 launches left (1 in flight using 1 core) -> new big launch gets 13 cores
+    assert _alloc_tg_threads(big, in_flight=1, remaining=2, workers=8, cpus=14, used_cores=1) == 13
+    # Last launch alone gets all 14 cores
+    assert _alloc_tg_threads(big, in_flight=0, remaining=1, workers=8, cpus=14, used_cores=0) == 14
+    # Capped by launch's own TG count
+    med = _launch(n_tgs=4, tpt=32)
+    assert _alloc_tg_threads(med, in_flight=0, remaining=1, workers=8, cpus=14, used_cores=0) == 4
