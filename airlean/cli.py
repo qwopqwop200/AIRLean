@@ -70,7 +70,7 @@ from pathlib import Path
 from . import config, doctor, output, paths
 from .covcheck import TENSOR_OPS, below_claim
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
-from .findings import DOCS, advice, group_findings, known_line, root_cause
+from .findings import DOCS, advice, group_findings, kernel_family, known_line, root_cause
 from .output import finding_fingerprint
 from .errors import (FAIL_ON, FINDINGS, OK, TOOL, UNTRUSTED, USAGE, Interrupted, RunStatus, ToolError, UsageError,
                      exit_code)
@@ -207,10 +207,15 @@ LISTED = 8      # places of a group's findings named in its entry
 
 def _places(g) -> str:
     """Where the findings of group g are: the launch pairs (seq) of inter-dispatch findings,
-    the AIR lines when one launch showed them all, else each one's place; at most LISTED."""
+    the AIR lines when one launch showed them all, the kernel instantiations for a SUSPECT
+    family spanning several kernels, else each one's place; at most LISTED."""
     dets = [x.details or {} for x in g]
     if all(d.get("seq_a") is not None for d in dets):
         head, items = "seq ", [f"{a}->{b}" for a, b in sorted((d["seq_a"], d["seq_b"]) for d in dets)]
+    elif root_cause(g[0])[2] == "family" and len({x.kernel for x in g}) > 1:
+        head = ""
+        items = [x.kernel + (f" (AIR line {x.line})" if x.line else "")
+                 + (f" (seq {x.witness[2]})" if x.witness else "") for x in g]
     elif all(x.line and not x.src for x in g) and len({x.witness for x in g}) == 1:
         head, items = "AIR lines ", [str(n) for n in sorted({x.line for x in g})]
     else:
@@ -222,9 +227,12 @@ def _places(g) -> str:
 
 def _why(f) -> str:
     det = f.details or {}
+    rule = det.get("rule")
+    fam = f"in family {kernel_family(f.kernel)}" + (f" ({rule})" if rule else "")
     return {"buffer": f"on buffer {det.get('buffer')}",
             "partner": f"against the access at AIR line {det.get('other_line')}",
-            "threads": "with the same witness threads"}.get(root_cause(f)[2], "at the same place")
+            "threads": "with the same witness threads",
+            "family": fam}.get(root_cause(f)[2], "at the same place")
 
 
 def format_group(g, rec=None) -> list:

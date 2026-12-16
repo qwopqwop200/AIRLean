@@ -365,12 +365,29 @@ def advice(f) -> Optional[str]:
     return f"check first that it is real ({how}); then {a}"
 
 
+_DTYPE_TOK = re.compile(
+    r"^(?:b?float(?:16|32|64)?|half|double|fp(?:16|32|64)|bf16|f(?:16|32|64)|"
+    r"u?int(?:8|16|32|64)?|u?(?:char|short|long)|bool|complex(?:32|64|128))(?:\d+)?$"
+)
+_NUM_TOK = re.compile(r"^\d+(?:x\d+)*$")
+
+
+def kernel_family(kernel: str) -> str:
+    """Template-independent kernel family name: strips `<...>` template args, dtype tokens and
+    numeric tile/size suffixes so repeated SUSPECTs across instantiations share one family."""
+    base = re.sub(r"<[^>]*>", "", kernel or "")
+    base = re.sub(r"(?:^|_)u?int(?:8|16|32|64)_t(?=_|$)", "", base)
+    parts = [p for p in base.split("_") if p and not _DTYPE_TOK.match(p) and not _NUM_TOK.match(p)]
+    return "_".join(parts) or base or kernel
+
+
 def root_cause(f) -> tuple:
     """The report's grouping key (docs/findings.md, Grouping): findings with one key are shown
     as one entry. A finding is anchored, in this order, at the buffer two GPU operations share
     (dispatch-race), the other access of a race on a different line, the pair of witness
-    threads, or its location; the anchor's name is the key's third item. Presentation only:
-    no tier changes and `--json` keeps each finding."""
+    threads, the SUSPECT kernel family (for template-instantiated SUSPECTs such as gep-roundtrip),
+    or its location; the anchor's name is the key's third item. Presentation only: no tier
+    changes and `--json` keeps each finding."""
     det = f.details or {}
     if f.kind == "dispatch-race" and det.get("buffer"):
         return (f.tier, f.kind, "buffer", det.get("pid"), det.get("epoch"), det["buffer"])
@@ -379,6 +396,8 @@ def root_cause(f) -> tuple:
         return (f.tier, f.kind, "partner", *code, det["other_line"])
     if f.thread is not None and f.other_thread is not None:
         return (f.tier, f.kind, "threads", *code, f.witness, str(f.thread), str(f.other_thread))
+    if f.tier == SUSPECT:
+        return (f.tier, f.kind, "family", det.get("owner") or "", det.get("rule") or "", kernel_family(f.kernel))
     return (f.tier, f.kind, "at", *code, f.src or f.line)
 
 
