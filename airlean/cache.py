@@ -141,7 +141,9 @@ def launch_key(d: Dispatch, ctx: str) -> Optional[str]:
               [binding(b) for b in sorted(d.buffers, key=lambda b: b.index)],
               sorted((b.index, data(b.data)) for b in d.bytes_args),
               [binding(r) for r in d.resources or ()],
-              [dict(f, target=nid(f.get("target"))) for f in d.pointer_fixups or ()],
+              [dict(f, target=nid(f.get("target")),
+                    **({"buffer": nid(f["buffer"])} if f.get("in") == "resource" else {}))
+               for f in d.pointer_fixups or ()],
               origin, json.dumps(d.extra, sort_keys=True, default=str)]
     return hashlib.sha256((ctx + json.dumps(launch, sort_keys=True, default=str)).encode()).hexdigest()
 

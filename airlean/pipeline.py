@@ -379,7 +379,8 @@ def launch_signature(d: Dispatch) -> tuple:
             tuple(sorted(d.nil_buffers)),
             # buffers reached through pointers stored in memory, and where those pointers point
             tuple(sorted({(r.length, r.offset) for r in (getattr(d, "resources", None) or ())})),
-            tuple(sorted((f.get("in"), f.get("index"), f.get("offset"), f.get("target_offset"))
+            tuple(sorted((f.get("in") or "", -1 if f.get("index") is None else int(f["index"]),
+                          int(f.get("offset", 0)), int(f.get("target_offset", 0)))
                          for f in (getattr(d, "pointer_fixups", None) or ()))),
             # tensor extents (PyTorch storages): the same launch over a smaller tensor in the
             # same-size MTLBuffer has more slack after it

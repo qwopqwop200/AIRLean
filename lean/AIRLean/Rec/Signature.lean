@@ -148,7 +148,8 @@ def sigKey (t : SigTab) (o : Json) (d : Dispatch) : String × SigTab := Id.run d
   let res := (sortStr (d.resources.toList.map fun b => (Json.arr #[toJson b.length, toJson b.offset]).compress)).eraseDups
   let fix := sortStr (match field o "pointer_fixups" with
     | .arr fs => fs.toList.map fun f =>
-      (Json.arr #[field f "in", field f "index", field f "offset", field f "target_offset"]).compress
+      let idx := match field f "index" with | .null => toJson (-1 : Int) | v => v
+      (Json.arr #[field f "in", idx, field f "offset", field f "target_offset"]).compress
     | _ => [])
   let ext := (byIdx (·.index) d.buffers).filterMap fun b => b.extent.map fun (lo, hi) =>
     Json.arr #[toJson b.index, .arr #[toJson lo, toJson hi], match b.extentSrc with

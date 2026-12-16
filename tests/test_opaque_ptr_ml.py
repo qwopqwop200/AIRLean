@@ -138,6 +138,11 @@ def test_g8_deeper_gpu_pointer_discovery_buggy_and_fixed(tmp_path: Path) -> None
 
     res_bug = run_pipeline(ds_bug, rec_bug, Options())
     assert any(f.kind == "oob-read" for f in res_bug.findings), res_bug.findings
+    # Export and schema also handle live depth-2 `"in": "resource"` fixups
+    from airlean import export
+    allocs, _binds, _res, fxs = export.allocations_full(d_fix)
+    res_fxs = [fx for fx in fxs if fx["in"] == "resource"]
+    assert res_fxs and all(fx["buffer"] in allocs and fx["target"] in allocs for fx in res_fxs), fxs
 
 
 def test_g12_ml_dispatch_and_opaque_pass_trace_parsing(tmp_path: Path) -> None:
@@ -251,4 +256,107 @@ def test_e1_recread_and_trace_agree_on_opaque_and_ml_fences(tmp_path: Path) -> N
     assert trace_row["opaque"] is True
     assert trace_row["fence_waits"] == [[4, 20, 77]]
     assert trace_row["fence_updates"] == [[6, 20, 88]]
+
+
+def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp_path: Path) -> None:
+    """A5: depth-2/3 `"in": "resource"` pointer fixups work across JSON schema, launch_signature
+    (even with 2+ resource fixups), cache keys, export, gpucheck._patched_bytes, and Lean recread."""
+    import base64
+    import subprocess
+    import jsonschema
+    from conftest import lean_bin
+    from airlean import cache, export, gpucheck, pipeline
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    schema_path = Path(__file__).resolve().parent.parent / "docs" / "schema" / "recording-v2.json"
+    schema = json.loads(schema_path.read_text())
+
+    def make_dispatch(root_id: str, mid_id: str, leaf1_id: str, leaf2_id: str) -> tuple[Dispatch, dict]:
+        root_bytes = (0x10000).to_bytes(8, "little")
+        mid_bytes = (0x20000).to_bytes(8, "little") + (0x30000).to_bytes(8, "little")
+        leaf_bytes = (42).to_bytes(8, "little")
+        fixups = [
+            {"in": "buffer", "index": 0, "offset": 0, "target": mid_id, "target_offset": 0},
+            {"in": "resource", "buffer": mid_id, "offset": 0, "target": leaf1_id, "target_offset": 0},
+            {"in": "resource", "buffer": mid_id, "offset": 8, "target": leaf2_id, "target_offset": 0},
+        ]
+        d = Dispatch(
+            kernel="k",
+            library_kind="source",
+            source="kernel void k(device ulong* r [[buffer(0)]]) {}",
+            dispatch_kind="threads",
+            grid=(1, 1, 1),
+            threads_per_threadgroup=(1, 1, 1),
+            buffers=[BufferBinding(index=0, length=8, offset=0, buffer_id=root_id, alloc_length=8,
+                                   data=root_bytes, data_valid=True, gpu_address=0x08000)],
+            resources=[
+                BufferBinding(index=-1, length=16, offset=0, buffer_id=mid_id, alloc_length=16,
+                              data=mid_bytes, data_valid=True, gpu_address=0x10000),
+                BufferBinding(index=-1, length=8, offset=0, buffer_id=leaf1_id, alloc_length=8,
+                              data=leaf_bytes, data_valid=True, gpu_address=0x20000),
+                BufferBinding(index=-1, length=8, offset=0, buffer_id=leaf2_id, alloc_length=8,
+                              data=leaf_bytes, data_valid=True, gpu_address=0x30000),
+            ],
+            pointer_fixups=fixups,
+        )
+        line = {
+            "fmt": 2,
+            "kernel": "k",
+            "library_kind": "source",
+            "source": d.source,
+            "dispatch_kind": "threads",
+            "grid": [1, 1, 1],
+            "threads_per_threadgroup": [1, 1, 1],
+            "buffers": [{"index": 0, "length": 8, "offset": 0, "buffer_id": root_id, "alloc_length": 8,
+                         "data": base64.b64encode(root_bytes).decode(), "data_valid": True}],
+            "resources": [
+                {"index": -1, "length": 16, "offset": 0, "buffer_id": mid_id, "alloc_length": 16,
+                 "data": base64.b64encode(mid_bytes).decode(), "data_valid": True},
+                {"index": -1, "length": 8, "offset": 0, "buffer_id": leaf1_id, "alloc_length": 8,
+                 "data": base64.b64encode(leaf_bytes).decode(), "data_valid": True},
+                {"index": -1, "length": 8, "offset": 0, "buffer_id": leaf2_id, "alloc_length": 8,
+                 "data": base64.b64encode(leaf_bytes).decode(), "data_valid": True},
+            ],
+            "pointer_fixups": fixups,
+            "seq": 0,
+            "pid": 1,
+            "epoch": 0,
+        }
+        return d, line
+
+    d1, line1 = make_dispatch("0x100", "0x200", "0x300", "0x400")
+    d2, line2 = make_dispatch("0x900", "0xa00", "0xb00", "0xc00")
+
+    # 1. Schema accepts `"in": "resource"` pointer fixups
+    dispatch_schema = {"$ref": "#/$defs/dispatch_line", "$defs": schema["$defs"]}
+    jsonschema.validate(line1, dispatch_schema)
+
+    # 2. launch_signature handles 2+ `"in": "resource"` fixups without TypeError and matches across runs
+    assert pipeline.launch_signature(d1) == pipeline.launch_signature(d2)
+
+    # 3. cache.launch_key normalizes `"buffer"` on resource fixups (buffer_id-invariant)
+    assert cache.launch_key(d1, "ctx") == cache.launch_key(d2, "ctx")
+
+    # 4. export.allocations_full rewrites `"buffer"` and `"target"` on resource fixups
+    allocs, bindings, resources, exported_fixups = export.allocations_full(d1)
+    res_fxs = [fx for fx in exported_fixups if fx["in"] == "resource"]
+    assert len(res_fxs) == 2
+    assert all(fx["buffer"] in allocs and fx["target"] in allocs for fx in res_fxs), res_fxs
+
+    # 5. gpucheck._patched_bytes masks resource fixups when the holder is also bound
+    d_bound = Dispatch(
+        kernel="k",
+        buffers=[BufferBinding(index=1, length=16, offset=0, buffer_id="0x200", alloc_length=16)],
+        pointer_fixups=[{"in": "resource", "buffer": "0x200", "offset": 8, "target": "0x300", "target_offset": 0}],
+    )
+    assert gpucheck._patched_bytes(d_bound) == {1: [(8, 16)]}
+
+    # 6. Lean recread sigs agrees that d1 and d2 share one signature
+    rec = tmp_path / "a5.jsonl"
+    rec.write_text(json.dumps(line1) + "\n" + json.dumps({**line2, "seq": 1}) + "\n")
+    recread = lean_bin("recread") / "recread"
+    out = subprocess.run([str(recread), "sigs", str(rec)], capture_output=True, text=True, check=True)
+    sigs = json.loads(out.stdout.strip())["sigs"]
+    assert sigs == [[0, False], [0, False]], sigs
+
 

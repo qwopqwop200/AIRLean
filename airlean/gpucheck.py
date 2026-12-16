@@ -317,6 +317,15 @@ def _patched_bytes(d: Dispatch) -> dict:
     where = {b.index: (b.buffer_id or f"__idx{b.index}", b.offset) for b in d.buffers}
     out: dict = {}
     for f in d.pointer_fixups or ():
+        if f.get("in") == "resource":
+            key = f.get("buffer")
+            if not key:
+                continue
+            a = int(f["offset"])
+            for b in d.buffers:
+                if where[b.index][0] == key and b.offset < a + 8 and a < b.offset + b.length:
+                    out.setdefault(b.index, []).append((a - b.offset, a + 8 - b.offset))
+            continue
         i = f.get("index")
         if f.get("in") != "buffer" or not str(i).isdigit() or int(i) not in where:
             continue
