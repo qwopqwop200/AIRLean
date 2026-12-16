@@ -1093,6 +1093,14 @@ def build_identity(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[Meta
 BUILDERS["identity"] = build_identity
 
 
+def _build_alias(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCase]:
+    from .aliasing import build_alias
+    return build_alias(spec, case, rel, rng)
+
+
+BUILDERS["alias"] = _build_alias
+
+
 # ----------------------------------------------------------------------------- execution & comparison
 
 def run_variants(mc: MetaCase, dev: str):
@@ -1370,6 +1378,11 @@ def select(lib, ops=None) -> list:
         if ops and s.name not in ops and "identity" not in ops:
             continue
         out.append(s)
+    from .aliasing import alias_specs
+    for s in alias_specs(lib):
+        if ops and s.name not in ops and "alias" not in ops:
+            continue
+        out.append(s)
     return out
 
 
@@ -1518,7 +1531,10 @@ def meta_case(lib, op, seed) -> Optional[MetaCase]:
     """The metamorphic case of (op, seed), as the worker built it."""
     from .ops import registry
     reg = annotate(registry())
-    spec = reg.get((lib, op)) or next((s for s in identity_specs(lib) if s.name == op), None)
+    from .aliasing import alias_specs
+    spec = (reg.get((lib, op))
+            or next((s for s in identity_specs(lib) if s.name == op), None)
+            or next((s for s in alias_specs(lib) if s.name == op), None))
     return make_meta_case(spec, seed, lib)
 
 
