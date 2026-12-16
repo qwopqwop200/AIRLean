@@ -67,6 +67,7 @@ def test_dry_run_of_the_real_jobs_writes_nothing(sched, monkeypatch, capsys):
     for job in ("apple", "nightly", "gpu-suite", "canary"):
         assert f"\n{job} (" in out
     assert "gpu doctor --probes: /x/slot.sh " in out                              # GPU chunks hold a slot
+    assert "gpu hardware facts drift: /x/slot.sh " in out and "--compare --fast" in out
     assert "gpu gate C-" in out and "--max-load 9" in out
     assert "cpu suite without GPU tests: " in out and "cpu self-coverage: " in out
     assert "cpu leandiff collect + compare: " in out

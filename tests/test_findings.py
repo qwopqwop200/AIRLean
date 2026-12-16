@@ -166,6 +166,23 @@ CASES = [
      F("precision-loss", DEFINITE, "precision"), F("precision-loss", SUSPECT, "precision")),
     ("live-validation: the first report of the run",
      F("oob-read", CONFIRMED, "live-validation", order=1), F("oob-read", CONFIRMED, "live-validation", order=0)),
+    ("non-interference: exact inputs, stable A/B/A/B, fresh repro",
+     F("outside-view-read", CONFIRMED, "non-interference", inputs_exact=True, abab_stable=True, fresh="FAILED"),
+     F("outside-view-read", CONFIRMED, "non-interference", inputs_exact=True, abab_stable=True, fresh="REPRODUCED")),
+    ("layout-replay: exact op, no specials, stable A/B/A/B, fresh repro",
+     F("layout-mismatch", CONFIRMED, "layout-replay", exact_op=True, specials=True, abab_stable=True,
+       fresh="REPRODUCED"),
+     F("layout-mismatch", CONFIRMED, "layout-replay", exact_op=True, specials=False, abab_stable=True,
+       fresh="REPRODUCED")),
+    ("build-fail: non-Apple and program exited with matching error",
+     F("kernel-build-failed", DEFINITE, "build-fail", apple=False, matched_exit=False),
+     F("kernel-build-failed", DEFINITE, "build-fail", apple=False, matched_exit=True)),
+    ("op-cpu-check: 3/3 GPU, CPU within Lean bound, fuzzcheck confirmed, fresh repro",
+     F("numeric", CONFIRMED, "op-cpu-check", reps=3, cpu_within=True, lean_confirmed=False, fresh="REPRODUCED"),
+     F("numeric", CONFIRMED, "op-cpu-check", reps=3, cpu_within=True, lean_confirmed=True, fresh="REPRODUCED")),
+    ("kernel-identity: eager, unambiguous, single-dispatch bracket",
+     F("kernel-identity-mismatch", DEFINITE, "kernel-identity", lazy=True, ambiguous=False, dispatches_in_call=1),
+     F("kernel-identity-mismatch", DEFINITE, "kernel-identity", lazy=False, ambiguous=False, dispatches_in_call=1)),
     ("unknown producer", F("numeric", CONFIRMED, "fuzz"), F("numeric", SUSPECT, "fuzz")),
 ]
 
@@ -320,13 +337,21 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
         F("gpu-error", CONFIRMED, "hazard-gpu-error", rule="gpu-error", cb=1, code=3,
           lean="hazardcheck"),
     ]
-    cap_untested(measured + spec, build=("Apple9", "27.2"))
+    cap_untested(measured + spec, build=("Apple9", "27.2", "26B123", "Apple M4 Pro"))
     assert [f.tier for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
     assert all("untested_hardware" not in f.details for f in measured + spec)
-    cap_untested(measured + spec, build=("apple9", "27.2.1"))
+    cap_untested(measured + spec, build=("apple9", "27.2.1", "26b123", "Apple M4 Pro"))
     assert [f.tier for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
 
-    cap_untested(measured + spec, build=("Apple8", "26.1"))
+    # Different OS build or chip on the same family/macOS minor caps MEASURED rules.
+    diff_build = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
+    cap_untested(diff_build, build=("Apple9", "27.2", "26B999", "Apple M4 Pro"))
+    assert diff_build[0].tier == SUSPECT and diff_build[0].details["untested_hardware"] is True
+    diff_chip = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
+    cap_untested(diff_chip, build=("Apple9", "27.2", "26B123", "Apple M4 Max"))
+    assert diff_chip[0].tier == SUSPECT and diff_chip[0].details["untested_hardware"] is True
+
+    cap_untested(measured + spec, build=("Apple8", "26.1", "25A100", "Apple M2"))
     assert [f.tier for f in measured] == [SUSPECT] * len(measured)
     assert [f.details["untested_tier"] for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
     assert all(f.details["untested_hardware"] is True for f in measured)
@@ -337,12 +362,12 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
     rec = tmp_path / "r.jsonl"
     rec.write_text("")
     rec.with_suffix(".jsonl.meta.jsonl").write_text(
-        '{"phase":"start","pid":1,"epoch":1,"env":{"gpu_family":"apple8","macos":"26.1"}}\n')
+        '{"phase":"start","pid":1,"epoch":1,"env":{"gpu_family":"apple8","macos":"26.1","macos_build":"25A100","gpu":"Apple M2"}}\n')
     m_race = F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", relation="concurrent-encoder",
                directions=["RAW"], bytes=4, seq_a=0, seq_b=1, lean="hazardcheck")
     s_oob = F("oob-read", DEFINITE, "sem", rule="out-of-bounds", offset=16, size=16, bytes=4,
               lean="verified: replay", thread=((0, 0, 0), (0, 0, 0)))
-    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2"))
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2", "26B123", "Apple M4 Pro"))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(findings=[m_race, s_oob]))
     from forged import allow_forged
     allow_forged(monkeypatch)

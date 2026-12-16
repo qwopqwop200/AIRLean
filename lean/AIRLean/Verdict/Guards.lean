@@ -518,9 +518,10 @@ def gate (f : Finding) (preview : Bool) : Bool × String :=
 
 /-! ## Untested-hardware cap (`findings.cap_untested`) -/
 
-/-- Builds `(GPU family, macOS major.minor)` on which MEASURED rules were validated
+/-- Builds `(GPU family, macOS major.minor, OS build, chip)` on which MEASURED rules were validated
 (`airlean.doctor.TESTED`). -/
-def testedBuilds : List (String × String) := [("Apple9", "27.2")]
+def testedBuilds : List (String × String × String × String) :=
+  [("Apple9", "27.2", "26B123", "Apple M4 Pro")]
 
 def normFamily (s : String) : String :=
   match s.toList with
@@ -532,10 +533,19 @@ def normMacos (s : String) : String :=
   | a :: b :: _ => s!"{a}.{b}"
   | _ => s
 
-def buildTested (family macos : String) : Bool :=
+def normBuild (s : String) : String :=
+  s.trimAscii.toString.toUpper
+
+def normChip (s : String) : String :=
+  s.trimAscii.toString
+
+def buildTested (family macos osBuild chip : String) : Bool :=
   let fam := normFamily family
   let mac := normMacos macos
-  testedBuilds.any fun (tf, tm) => tf == fam && tm == mac
+  let bld := normBuild osBuild
+  let ch := normChip chip
+  testedBuilds.any fun (tf, tm, tb, tc) =>
+    tf == fam && tm == mac && tb == bld && tc == ch
 
 def usesMeasuredRule (f : Finding) : Bool :=
   match f.d "rule" with
@@ -544,8 +554,8 @@ def usesMeasuredRule (f : Finding) : Bool :=
 
 /-- On a build outside `testedBuilds`, CONFIRMED/DEFINITE findings resting on a rule in
 `measuredRules` are capped at SUSPECT. Returns `(capped, tier)`. -/
-def hwGate (f : Finding) (family macos : String) : Bool × String :=
-  if buildTested family macos then (false, f.tier)
+def hwGate (f : Finding) (family macos osBuild chip : String) : Bool × String :=
+  if buildTested family macos osBuild chip then (false, f.tier)
   else if usesMeasuredRule f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
   else (false, f.tier)
 
@@ -1040,7 +1050,8 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
   · simp [hazardRule, h1] at h
 
 /-- The hardware build gate never makes a verdict stronger. -/
-theorem hwGate_rank (f : Finding) (fam mac : String) : rank f.tier ≤ rank (hwGate f fam mac).2 := by
+theorem hwGate_rank (f : Finding) (fam mac bld chip : String) :
+    rank f.tier ≤ rank (hwGate f fam mac bld chip).2 := by
   unfold hwGate
   split
   · exact Nat.le_refl _
@@ -1051,22 +1062,24 @@ theorem hwGate_rank (f : Finding) (fam mac : String) : rank f.tier ≤ rank (hwG
     · exact Nat.le_refl _
 
 /-- On a tested build the hardware build gate leaves every finding unchanged. -/
-theorem hwGate_tested (f : Finding) (fam mac : String) (h : buildTested fam mac = true) :
-    hwGate f fam mac = (false, f.tier) := by
+theorem hwGate_tested (f : Finding) (fam mac bld chip : String)
+    (h : buildTested fam mac bld chip = true) :
+    hwGate f fam mac bld chip = (false, f.tier) := by
   simp [hwGate, h]
 
 /-- On an untested build every CONFIRMED/DEFINITE finding resting on a MEASURED rule becomes SUSPECT. -/
-theorem hwGate_untested_measured (f : Finding) (fam mac : String)
-    (hu : buildTested fam mac = false) (hm : usesMeasuredRule f = true)
+theorem hwGate_untested_measured (f : Finding) (fam mac bld chip : String)
+    (hu : buildTested fam mac bld chip = false) (hm : usesMeasuredRule f = true)
     (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
-    hwGate f fam mac = (true, SUSPECT) := by
+    hwGate f fam mac bld chip = (true, SUSPECT) := by
   have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
     rcases ht with h | h <;> simp [h]
   simp [hwGate, hu, hm, htier]
 
 /-- Findings that do not rest on a MEASURED rule are untouched by the hardware build gate. -/
-theorem hwGate_unmeasured (f : Finding) (fam mac : String) (hm : usesMeasuredRule f = false) :
-    hwGate f fam mac = (false, f.tier) := by
+theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)
+    (hm : usesMeasuredRule f = false) :
+    hwGate f fam mac bld chip = (false, f.tier) := by
   unfold hwGate
   split
   · rfl

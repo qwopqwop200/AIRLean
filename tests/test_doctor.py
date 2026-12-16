@@ -51,13 +51,23 @@ def test_gpu(monkeypatch):
 def test_tested_build(monkeypatch):
     monkeypatch.setattr(doctor, "device", lambda: ("Apple M2", "Apple8"))
     monkeypatch.setattr(doctor, "macos", lambda: "26.1")
+    monkeypatch.setattr(doctor, "macos_build", lambda: "25A100")
     assert doctor.tested_build().lines() == [
-        "warn  tested build: Apple8 on macOS 26.1 is not a build AIRLean was tested on "
-        "(Apple9 on macOS 27.2)",
+        "warn  tested build: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLean was tested on "
+        "(Apple9 (Apple M4 Pro) on macOS 27.2 (26B123))",
         "      fix: run `airlean doctor --probes`; if a probe fails, do not trust the results on "
         "this build"]
+    # Same GPU family & macOS minor, but different OS build or chip must still warn.
     monkeypatch.setattr(doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
     monkeypatch.setattr(doctor, "macos", lambda: "27.2")
+    monkeypatch.setattr(doctor, "macos_build", lambda: "26B999")
+    assert doctor.tested_build().status == doctor.WARN
+    monkeypatch.setattr(doctor, "device", lambda: ("Apple M4 Max", "Apple9"))
+    monkeypatch.setattr(doctor, "macos_build", lambda: "26B123")
+    assert doctor.tested_build().status == doctor.WARN
+    # Exact tested build passes.
+    monkeypatch.setattr(doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
+    monkeypatch.setattr(doctor, "macos_build", lambda: "26B123")
     assert doctor.tested_build().status == doctor.OK
 
 
@@ -99,8 +109,9 @@ def test_exit_status(monkeypatch, capsys, status, code):
 def test_compat_doc_lists_the_tested_builds():
     from airlean import verdict
     doc = (REPO / "docs" / "compat.md").read_text()
-    for family, macos in doctor.TESTED:
+    for family, macos, os_build, chip in doctor.TESTED:
         assert f"{family} GPU family" in doc and f"macOS {macos}" in doc
+        assert os_build in doc and chip in doc
     tables = verdict.decide("tables", {"op": "tables"})
     assert doctor.TESTED == {tuple(b) for b in tables["tested_builds"]}
     measured = {r for r, basis in tables["rule_ids"] if "MEASURED" in basis}
@@ -110,12 +121,14 @@ def test_compat_doc_lists_the_tested_builds():
 def test_check_warns_on_an_untested_build(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(doctor, "device", lambda: ("Apple M2", "Apple8"))
     monkeypatch.setattr(doctor, "macos", lambda: "26.1")
+    monkeypatch.setattr(doctor, "macos_build", lambda: "25A100")
     monkeypatch.setattr(cli, "_record", lambda c, out, a, snapshot=True: ([], ProgramStatus(0)))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis())
     cli.main(["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "-c", "pass"])
-    assert ("airlean: warning: Apple8 on macOS 26.1 is not a build AIRLean was tested on "
-            "(Apple9 on macOS 27.2); verdicts are not validated here (docs/compat.md)\n"
+    assert ("airlean: warning: Apple8 (Apple M2) on macOS 26.1 (25A100) is not a build AIRLean was tested on "
+            "(Apple9 (Apple M4 Pro) on macOS 27.2 (26B123)); verdicts are not validated here (docs/compat.md)\n"
             in capsys.readouterr().err)
     monkeypatch.setattr(doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
     monkeypatch.setattr(doctor, "macos", lambda: "27.2")
+    monkeypatch.setattr(doctor, "macos_build", lambda: "26B123")
     assert doctor.untested_warning() is None

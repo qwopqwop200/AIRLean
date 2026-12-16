@@ -161,6 +161,11 @@ capped at SUSPECT before that (`pipeline.cap_apple`, [Apple code](#apple-code)).
 | `api-residency` (preview) | `non-resident`, DEFINITE | an exact address (`exact_address`) and complete residency information (`residency_complete`, set by `apicheck.promote_residency`). No Lean checker replays the address: reported SUSPECT, `details.lean_tier` DEFINITE |
 | `precision` (preview) | `precision-loss`, SUSPECT only | none: the shadow-precision mode never reports above SUSPECT |
 | `live-validation` (preview) | `oob-read` / `oob-write`, CONFIRMED | the first shader-validation report of the second run (`order` 0), in a kernel that is not Apple code, its name standing for one code (`airlean/live.py`) |
+| `non-interference` | `outside-view-read`, CONFIRMED | `inputs_exact`, A/B/A/B outside-view fill stability (`abab_stable`), and fresh-process reproduction (`fresh` = `REPRODUCED`) |
+| `layout-replay` | `layout-mismatch`, CONFIRMED | `exact_op`, no NaN/Inf inputs (`specials` false), A/B/A/B stability (`abab_stable`), and fresh-process reproduction (`fresh` = `REPRODUCED`) |
+| `build-fail` | `kernel-build-failed`, DEFINITE | non-Apple library (`apple` false) and program exit matching the recorded build error (`matched_exit`) |
+| `op-cpu-check` | `numeric`, CONFIRMED | non-Apple code, 3/3 GPU reproduction (`reps` 3), CPU value within Lean bound (`cpu_within`), Lean `fuzzcheck` confirmation (`lean_confirmed`), and fresh-process reproduction (`fresh` = `REPRODUCED`) |
+| `kernel-identity` | `kernel-identity-mismatch`, DEFINITE | non-Apple code, eager execution (`lazy` false), unambiguous mark bracket (`ambiguous` false), and exactly one bracketed dispatch (`dispatches_in_call` 1) |
 
 **Which Lean checker decides.** A finding that passes its rule keeps CONFIRMED or DEFINITE only
 when a Lean checker decided it (`findings.LEAN`):

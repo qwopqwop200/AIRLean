@@ -864,21 +864,26 @@ class Options:
     log: Callable = _silent           # one line per stage (print, for the command line)
 
 
-def _run_builds(rec, gpu: bool) -> list[tuple[str, str]]:
-    """Hardware builds `(gpu_family, macos)` that executed this recording/analysis."""
+def _run_builds(rec, gpu: bool) -> list[tuple[str, str, str, str]]:
+    """Hardware builds `(gpu_family, macos, macos_build, chip)` that executed this recording/analysis."""
     from . import doctor
     from .recording import iter_meta
     rec_builds = []
     if rec:
         for m in iter_meta(rec, []):
             e = m.get("env") if m.get("phase") == "start" else None
-            if isinstance(e, dict) and (e.get("gpu_family") or e.get("macos")):
-                rec_builds.append((str(e.get("gpu_family") or ""), str(e.get("macos") or "")))
+            if isinstance(e, dict) and (e.get("gpu_family") or e.get("macos") or e.get("macos_build") or e.get("gpu")):
+                rec_builds.append((
+                    str(e.get("gpu_family") or ""),
+                    str(e.get("macos") or ""),
+                    str(e.get("macos_build") or ""),
+                    str(e.get("gpu") or ""),
+                ))
     builds = (rec_builds + ([doctor.current_build()] if gpu else [])) if rec_builds else [doctor.current_build()]
     return list(dict.fromkeys(builds))
 
 
-def _cap_untested_builds(findings, builds: list[tuple[str, str]]) -> None:
+def _cap_untested_builds(findings, builds: list[tuple[str, str, str, str]]) -> None:
     for build in builds:
         cap_untested(findings, build=build)
 
