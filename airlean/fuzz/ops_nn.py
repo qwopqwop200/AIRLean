@@ -499,6 +499,17 @@ def sdpa_check(got, variants, case):
         am = np.abs(np.where(np.isfinite(x["m"]), x["m"], 0)) if p["mask"] == "additive" else 0.0
         ds = bg.sdpa_ds(Dh, u, A, np.abs(np.where(np.isfinite(s), s, 0)), am)
         ds = np.where(allowed, ds, 0)
+        if p["mask"] == "additive":
+            dot_abs = np.einsum("bhqd,bhkd->bhqk", np.abs(q), np.abs(k))
+            mb = np.broadcast_to(x["m"], s.shape)
+            mn = D.min_normal(d)
+            m_fin = np.where(allowed, mb, np.nan)
+            m_min = np.nanmin(m_fin, axis=-1, keepdims=True)
+            m_max = np.nanmax(m_fin, axis=-1, keepdims=True)
+            exact_row = (np.all((dot_abs == 0) | ~allowed, axis=-1, keepdims=True)
+                         & np.isfinite(m_min) & (m_min == m_max)
+                         & ((m_min == 0) | (np.abs(m_min) >= mn)))
+            ds = np.where(exact_row, 0.0, ds)
         eps_row = 2 * np.max(ds, axis=-1, keepdims=True) if Tkv else 0
         ss = np.where(allowed, s, -np.inf)
         m = np.max(ss, axis=-1, keepdims=True)

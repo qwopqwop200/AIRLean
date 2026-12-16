@@ -27,7 +27,7 @@ Contents:
 - The Lean evaluator: [Single-thread evaluator](#single-thread-evaluator-semevallean-semopslean-semeventslean), [Integers](#integers-semintspeclean-semintlean-intchecklean), [Floats](#floats-semfloatspeclean-semfloatlean-semfloatprooflean-floatchecklean), [Layout and memory](#layout-and-memory-semlayoutlean-semmemlean-memchecklean), [AIR parser](#air-parser-irlexlean-irparselean-irdumplean-irprintlean), [Threadgroup scheduler](#threadgroup-scheduler-semgrouplean-semcombinelean-semgroupspeclean-semgroupevallean), [Access-set check](#executable-access-set-check-accesssetslean-accesschecklean), [Differential tests](#differential-tests-of-the-lean-evaluator), [Concrete evaluator](#concrete-evaluator-semconcretelean-leanevallean)
 - Taint and the stage B finder: [Taint noninterference](#taint-noninterference-taintnilean), [Taint monitor on the full instruction set](#taint-monitor-on-the-full-instruction-set-taintnifulllean-ircfglean-semshadowlean-semruleslean), [Taint monitor in the evaluator](#taint-monitor-in-the-evaluator-semmonitorlean-monitorchecklean), [Soundness of the monitor's DEFINITE](#soundness-of-the-monitors-definite-semmonitorsoundlean), [The evaluator as a stage B finder](#the-evaluator-as-a-stage-b-finder-semfinderlean-leanevallean), [Soundness of the finder](#soundness-of-the-finder-semfindersoundlean-semfindersoundshlean), [Stage D's reference run](#stage-ds-reference-run-semdiffexeclean-leanevallean), [The witness trace](#the-witness-trace-of-airlean-explain-semwittracelean-leanevallean)
 - Witness certificates and replay: [Recording reader and witness certificates](#recording-reader-and-witness-certificates-rec), [Witness replay](#witness-replay-checklean)
-- Verdict rules: [Verdict rules](#verdict-rules-verdictlean-verdictchecklean), [Float-CAS lint](#float-cas-lint-verdictlintlean-verdictcheck-lint), [Barrier-uniformity lint](#barrier-uniformity-lint-verdictbarrierlintlean-verdictcheck-barrier-leads), [CONFIRMED from GPU observations](#confirmed-from-gpu-observations-verdictobservedlean-verdictcheck-observed), [Grid-axis wrap](#grid-axis-wrap-verdictguardslean-launchrule), [Candidates and selection](#candidates-and-selection-verdictselectlean-verdictcheck)
+- Verdict rules: [Verdict rules](#verdict-rules-verdictlean-verdictchecklean), [Float-CAS lint](#float-cas-lint-verdictlintlean-verdictcheck-lint), [Barrier-uniformity lint](#barrier-uniformity-lint-verdictbarrierlintlean-verdictcheck-barrier-leads), [Identity-sentinel lint](#identity-sentinel-lint-verdictsentinellintlean-verdictcheck-sentinel-leads), [CONFIRMED from GPU observations](#confirmed-from-gpu-observations-verdictobservedlean-verdictcheck-observed), [Grid-axis wrap](#grid-axis-wrap-verdictguardslean-launchrule), [Candidates and selection](#candidates-and-selection-verdictselectlean-verdictcheck)
 - Inter-dispatch ordering and the Metal API: [Inter-dispatch ordering](#inter-dispatch-ordering-cmdorderlean), [Inter-dispatch rules](#inter-dispatch-rules-cmdorderfastlean-hazardruleslean), [Candidate pairs](#candidate-pairs-enumerated-in-lean-cmdorderexactlean-hazardpairslean), [Metal API rules](#metal-api-rules-apiruleslean-apiruleschecklean)
 - Numerics: [Error bounds](#error-bounds-errorboundslean-formatboundslean-kernelboundslean), [Generated fuzz bounds](#generated-fuzz-bounds-boundsfuzzlean-boundsfuzzsoundlean), [Fuzz CONFIRMED](#fuzz-confirmed-decided-by-lean-fuzzlean-fuzzchecklean), [NaN origin and precision rules](#nan-origin-and-precision-rules-nanlean-nanchecklean), [32-bit index overflow](#32-bit-index-overflow-overflowlean-overflowchecklean)
 - Symbolic checks: [Bit-vector validity with a checked proof](#bit-vector-validity-with-a-checked-proof-symb-symbchecklean), [Prove mode](#prove-mode-provelean-provechecklean)
@@ -2445,6 +2445,20 @@ shown: the original run still reports the finding, the patched run is complete (
 nothing, every threadgroup the original ran, no new note but adaptive sampling) and reports
 neither the finding nor its partner nor anything the original did not. Advice only, no tier.
 Tests: `tests/test_patch.py`.
+
+## Identity-sentinel lint (`Verdict/SentinelLint.lean`, `verdictcheck` `sentinel-leads`)
+
+`airlean/air/lint.py` (`sentinel_leads`, `python -m airlean.air.lint --rule sentinel`) emits
+SUSPECT `lint-lead`s when a float `max` / `min` reduction (`air.simd_max.*`, `air.quad_max.*`,
+`air.fmax.*`, `llvm.maxnum.*`, `llvm.maximum.*` and their `min` counterparts) is seeded with a
+large finite constant (`|c| >= 2^13`, negative for `max`, positive for `min`) directly or via a
+`phi` / `select` instead of `-inf` / `+inf`. Leads are SUSPECT only; `airlean/fuzz/sentinel_variant.py`
+generates inputs strictly beyond the reported sentinel so `fuzzcheck` and `verdictcheck` decide
+confirmation (`B-torch201745`).
+
+Proved (`AIRLean.Verdict.SentinelLint.ofFunction_sound`, in `AxiomAudit.lean`): every lead emitted
+by `ofFunction` corresponds to a reduction call in the function whose reported `(dir, fkind, bits)`
+satisfies `isFiniteSentinelBits` (strictly finite, matching identity sign, `|c| >= 2^13`).
 
 ## CONFIRMED from GPU observations (`Verdict/Observed.lean`, `verdictcheck` `observed`)
 

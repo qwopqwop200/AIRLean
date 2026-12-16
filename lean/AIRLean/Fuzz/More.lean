@@ -469,8 +469,19 @@ def kSdpa (r : Req) : M Outcome := do
   let P ← softW s use
   let O := wsum P v
   let u := f.u
-  let A (k : Nat) : Rat := ab sc * (List.range Dh).foldl (fun a d => a + ab q[d]! * ab kk[k * Dh + d]!) 0
-  let ds := (List.range T).filter (use[·]!) |>.map fun k =>
+  let dotAbs (k : Nat) : Rat := (List.range Dh).foldl (fun a d => a + ab q[d]! * ab kk[k * Dh + d]!) 0
+  let A (k : Nat) : Rat := ab sc * dotAbs k
+  let allowedKs := (List.range T).filter (use[·]!)
+  -- When every allowed key has an identically zero dot product (every `q_d * k_{k,d} = 0`) and
+  -- carries the same finite non-subnormal additive mask `am0`, every score `0 + am0 = am0` and
+  -- every shifted score `am0 - am0 = 0` are exact in every IEEE rounding mode and reduction order.
+  let exactUniform : Bool := add &&
+    match allowedKs with
+    | [] => false
+    | k0 :: _ =>
+      let am0 := am[k0]!
+      f.flush am0 == am0 && allowedKs.all fun k => dotAbs k == 0 && am[k]! == am0
+  let ds := if exactUniform then [0] else allowedKs.map fun k =>
     Bounds.sdpaDs (Dh : Nat) u (A k) (ab s[k]!) (if add then ab am[k]! else 0)
   let e := 2 * ds.foldl max 0
   let em1 ← if e ≤ 1 then pure (e + e * e) else do
