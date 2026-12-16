@@ -45,4 +45,5 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 - [leandiff.md](leandiff.md): differential tests of the Lean evaluator
 - [coverage.md](coverage.md): which shipped kernels AIRLean has recorded and analysed
 - [scheduled.md](scheduled.md): unattended scheduled checks via launchd
+- [self-hosted-runner.md](self-hosted-runner.md): self-hosted Apple Silicon GPU-gate runner setup and fork PR security policy
 - [assets/](assets/): README banner SVG and font attribution

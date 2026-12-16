@@ -1,0 +1,78 @@
+name: GPU Gate (self-hosted Apple Silicon)
+
+# Security policy (docs/self-hosted-runner.md):
+# NEVER add `pull_request` or `pull_request_target` triggers to this workflow.
+# Running AIRLean executes arbitrary code and dispatches GPU shaders on the host.
+on:
+  workflow_dispatch:
+    inputs:
+      cases:
+        description: "Optional gpu_gate.sh case filter (empty = default gate)"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpu-gate-selfhosted-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gpu-gate:
+    name: Apple GPU gate
+    # Guard pushes behind a repository variable so the workflow never stalls when no
+    # self-hosted Apple Silicon runner is online; manual workflow_dispatch always runs.
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_SELFHOSTED_GPU_GATE == 'true'
+    runs-on: [self-hosted, macOS, ARM64, apple-gpu]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+
+      - name: Set up Python environment
+        run: |
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python -e ".[test]"
+
+      - name: Build Lean executables
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: false
+
+      - name: Check GPU health and canaries
+        run: |
+          .venv/bin/airlean doctor --probes
+          {
+            echo "### Self-hosted Apple GPU environment"
+            echo "- macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Run GPU tests
+        run: .venv/bin/python -m pytest -m gpu -q
+
+      - name: Run GPU gate
+        env:
+          GATE_CASES: ${{ inputs.cases }}
+        run: |
+          if [ -n "$GATE_CASES" ]; then
+            scripts/gpu_gate.sh $GATE_CASES
+          else
+            scripts/gpu_gate.sh
+          fi
+
+      - name: Clean transient outputs
+        if: always()
+        run: .venv/bin/airlean clean --recordings --results --yes || true

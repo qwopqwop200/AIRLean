@@ -626,7 +626,8 @@ not an Apple GPU. What AIRLean can do there (recording, GPU validation, the per-
 has not been measured. The action runs `airlean doctor` first; when it fails, `check` runs with
 `--no-gpu` and the step summary says so with doctor's output. The coverage block then says
 `GPU validation: not run`, so no CONFIRMED finding from the GPU stage can appear and no clean
-GPU stage is claimed. For the GPU stage use a self-hosted Apple-silicon runner.
+GPU stage is claimed. For the GPU stage use a self-hosted Apple-silicon runner
+([self-hosted-runner.md](self-hosted-runner.md)).
 
 ## Other commands
 
