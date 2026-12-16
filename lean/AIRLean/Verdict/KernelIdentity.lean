@@ -1,0 +1,134 @@
+import AIRLean.Verdict.Py
+
+/-!
+# Custom / JIT kernel identity check (`kernel-identity`, #55 / B9)
+
+Checks whether a Metal pipeline dispatched for a custom or JIT kernel call (`torch.mps.compile_shader`,
+`mx.fast.metal_kernel`) actually contains the source passed to that call:
+
+* `clean`: either source is unavailable, or the dispatched pipeline source contains the expected
+  call source as a substring.
+* `definite`: the expected source is absent from the dispatched pipeline source, the call is
+  eager (`lazy = false`), the mark bracket is unambiguous (`ambiguous = false`,
+  `dispatches_in_call = 1`), and the pipeline is not Apple code (`apple = false`).
+* `suspect`: the expected source is absent, but the call is lazily evaluated (`lazy = true`),
+  the mark bracket is ambiguous (`ambiguous = true` or `dispatches_in_call ≠ 1`), or the pipeline
+  is Apple code (`apple = true`).
+-/
+
+namespace AIRLean.Verdict.KernelIdentity
+open Lean
+
+inductive Outcome where
+  | clean
+  | suspect
+  | definite
+  deriving Repr, DecidableEq
+
+def Outcome.name : Outcome → String
+  | .clean => "clean"
+  | .suspect => "suspect"
+  | .definite => "definite"
+
+/-- Pure substring check: `needle` occurs inside `hay` (requires `!needle.isEmpty`). -/
+def containsSubstr (hay needle : String) : Bool :=
+  !needle.isEmpty && (hay.splitOn needle).length > 1
+
+/-- Verdict rule for custom / JIT kernel identity. -/
+def decide (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :
+    Outcome :=
+  if expected.isEmpty || pipeline.isEmpty then .clean
+  else if containsSubstr pipeline expected then .clean
+  else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect
+  else .definite
+
+def why (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :
+    String :=
+  if expected.isEmpty || pipeline.isEmpty then "source unavailable"
+  else if containsSubstr pipeline expected then "pipeline source contains call source"
+  else if apple then "Apple pipeline is capped at SUSPECT"
+  else if lazy then "lazy evaluation (pipeline order may not match Python call)"
+  else if ambiguous || dispatchesInCall != 1 then
+    "ambiguous mark bracket (multiple or overlapping dispatches)"
+  else "eager call's dispatched pipeline source does not contain the call's source"
+
+/-! ## Soundness theorems -/
+
+theorem match_is_clean {expected pipeline : String} {lazy ambiguous apple : Bool} {n : Nat}
+    (h : containsSubstr pipeline expected = true) :
+    decide expected pipeline lazy ambiguous apple n = .clean := by
+  unfold decide
+  split
+  · rfl
+  · simp [h]
+
+theorem lazy_never_definite {expected pipeline : String} {ambiguous apple : Bool} {n : Nat} :
+    decide expected pipeline true ambiguous apple n ≠ .definite := by
+  unfold decide
+  split
+  · simp
+  · split
+    · simp
+    · simp
+
+theorem ambiguous_never_definite {expected pipeline : String} {lazy apple : Bool} {n : Nat} :
+    decide expected pipeline lazy true apple n ≠ .definite := by
+  unfold decide
+  split
+  · simp
+  · split
+    · simp
+    · simp
+
+theorem definite_sound {expected pipeline : String} {lazy ambiguous apple : Bool} {n : Nat}
+    (h : decide expected pipeline lazy ambiguous apple n = .definite) :
+    expected.isEmpty = false ∧
+    pipeline.isEmpty = false ∧
+    containsSubstr pipeline expected = false ∧
+    apple = false ∧
+    lazy = false ∧
+    ambiguous = false ∧
+    n = 1 := by
+  unfold decide at h
+  split at h
+  · cases h
+  · split at h
+    · cases h
+    · split at h
+      · cases h
+      · rename_i h1 h2 h3
+        simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true] at h1 h2 h3
+        exact ⟨h1.1, h1.2, h2, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
+
+/-! ## JSON interface (`verdictcheck` `kernel-identity`) -/
+
+def strOf (j : Json) (k : String) : String :=
+  match Verdict.get j k with
+  | .str s => s
+  | _ => ""
+
+def boolOf (j : Json) (k : String) : Bool :=
+  match Verdict.get j k with
+  | .bool b => b
+  | _ => false
+
+def natOf (j : Json) (k : String) : Nat :=
+  match Verdict.int? (Verdict.get j k) with
+  | some i => if i ≥ 0 then i.toNat else 0
+  | none => 0
+
+def answer (j : Json) : Json :=
+  let expected := strOf j "expected_source"
+  let pipeline := strOf j "pipeline_source"
+  let lazy := boolOf j "lazy"
+  let ambiguous := boolOf j "ambiguous"
+  let apple := boolOf j "apple"
+  let n := natOf j "dispatches_in_call"
+  let res := decide expected pipeline lazy ambiguous apple n
+  Json.mkObj [
+    ("tier", .str res.name),
+    ("matched", .bool (containsSubstr pipeline expected)),
+    ("why", .str (why expected pipeline lazy ambiguous apple n)),
+  ]
+
+end AIRLean.Verdict.KernelIdentity

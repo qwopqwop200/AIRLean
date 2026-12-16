@@ -85,6 +85,7 @@ import AIRLean.Verdict.StageA
 import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
 import AIRLean.Verdict.BuildFail
+import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.FuzzGate
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.SentinelLint

@@ -431,6 +431,15 @@ def opCpuCheckRule (f : Finding) : Option String :=
   else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
   else none
 
+def kernelIdentityRule (f : Finding) : Option String :=
+  if f.tier != DEFINITE || f.kind != "kernel-identity-mismatch" then
+    some s!"kernel-identity gives no {f.tier} {f.kind}"
+  else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
+  else if truthy (f.d "lazy") then some "lazy evaluation is capped at SUSPECT"
+  else if truthy (f.d "ambiguous") then some "ambiguous mark bracket is capped at SUSPECT"
+  else if !pyEq (f.d "dispatches_in_call") (.num 1) then some "call did not bracket a single dispatch"
+  else none
+
 /-- The allow-rule of each producer (`details.source`; formerly Python's findings.RULES). -/
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
@@ -444,7 +453,8 @@ def rules : List (String × (Finding → Option String)) :=
    ("precision", fun _ => some "the shadow-precision mode gives SUSPECT only"),
    ("live-validation", liveRule),
    ("non-interference", nonInterferenceRule), ("layout-replay", layoutReplayRule),
-   ("build-fail", buildFailRule), ("op-cpu-check", opCpuCheckRule)]
+   ("build-fail", buildFailRule), ("op-cpu-check", opCpuCheckRule),
+   ("kernel-identity", kernelIdentityRule)]
 
 /-- `details.source`, `sem` when absent. -/
 def source (f : Finding) : Json := (get? f.details "source").getD (.str "sem")

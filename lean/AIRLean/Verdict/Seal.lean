@@ -91,6 +91,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "layout-replay" => [("verdictcheck", "layout-replay")]
   | "build-fail" => [("verdictcheck", "build-fail")]
   | "op-cpu-check" => [("verdictcheck", "op-cpu-check")]
+  | "kernel-identity" => [("verdictcheck", "kernel-identity")]
   | "api-lifetime" => [("apicheck", "api-lifetime")]
   | "api-concurrent" => [("apicheck", "api-concurrent")]
   | "api-validation" => [("apicheck", "api-validation")]

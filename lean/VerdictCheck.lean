@@ -4,6 +4,7 @@ import AIRLean.Verdict.StageA
 import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
 import AIRLean.Verdict.BuildFail
+import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.Fixups
 import AIRLean.Verdict.Select
@@ -188,6 +189,7 @@ def answer (j : Json) : Except String Json := do
       | none => throw s!"unknown observation path {p}"
     | v => throw s!"path is not a string: {v.compress}"
   | .str "build-fail" => pure (BuildFail.answer j)
+  | .str "kernel-identity" => pure (KernelIdentity.answer j)
   | .str "tables" => pure (tables (← extraBugs j))
   | .str "echo" => pure (Json.mkObj [("value", get j "value")])
   | .str op => match Select.answer? op j with
@@ -245,6 +247,10 @@ def sealAnswer (req ans : Json) : IO Unit := do
     let t := str ans "tier"
     if t == Seal.DEFINITE then
       emit "build-fail" "kernel-build-failed" Seal.DEFINITE (str req "kernel")
+  | .str "kernel-identity" =>
+    let t := str ans "tier"
+    if t == Seal.DEFINITE then
+      emit "kernel-identity" "kernel-identity-mismatch" Seal.DEFINITE (str req "kernel")
   | _ => pure ()
 
 partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do

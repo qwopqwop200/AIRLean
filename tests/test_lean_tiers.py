@@ -54,6 +54,7 @@ SITES = {
     "airlean/fuzz/triage.py:run": (2, LEAN),               # verdictcheck's fuzz gate + call-order observed gate
     "airlean/hazard/access.py:decide": (2, LEAN),
     "airlean/hazard/lean.py:None": (4, LEAN),
+    "airlean/kernelid.py:findings": (1, LEAN),
     "airlean/leanstageb.py:_finding": (1, GUARD),
     "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
     "airlean/noninterference.py:check_dispatch_noninterference": (1, LEAN),

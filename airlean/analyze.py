@@ -982,8 +982,13 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         found, live_note = live.findings(o.live, ds)
         res.findings += found
     if rec:
-        from . import buildfail, opcheck
+        from . import buildfail, kernelid, opcheck
         res.findings += buildfail.findings(rec)
+        kid_fs = kernelid.findings(rec, ds)
+        if only is not None:
+            cbs = {(*d.key()[:2], d.command_buffer) for d in ds if d.key() in only}
+            kid_fs = [f for f in kid_fs if _reported(f, only, cbs)]
+        res.findings += kid_fs
         if whole:
             op_fs = opcheck.findings(rec, ds, fresh_replay=gpu)
             if only is not None:

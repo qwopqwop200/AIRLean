@@ -184,9 +184,11 @@ def install() -> bool:
         kernel = make(*args, **kwargs)
         try:
             a = _bound(_FACTORY_ARGS, args, kwargs)
+            src = a.get("source")
             info = {"name": str(a["name"]), "inputs": [str(x) for x in a["input_names"]],
                     "outputs": [str(x) for x in a["output_names"]],
-                    "contiguous": bool(a.get("ensure_row_contiguous", True))}
+                    "contiguous": bool(a.get("ensure_row_contiguous", True)),
+                    "source": src if isinstance(src, str) and len(src) <= 1 << 15 else None}
         except Exception:  # noqa: BLE001 - unknown kernel: its calls stop every extent
             info = None
         else:
@@ -198,6 +200,14 @@ def install() -> bool:
             except Exception:  # noqa: BLE001
                 rec = {"name": info and info["name"], "grid": None, "args": None}
             _write(mark, "args", rec)
+            if info is not None and info.get("source"):
+                _write(mark, "kcall", {
+                    "api": "metal_kernel",
+                    "name": info["name"],
+                    "source": info["source"],
+                    "lazy": True,
+                    "traced": bool(getattr(_tracing, "depth", 0)),
+                })
             return kernel(*args, **kwargs)
         return call
 
