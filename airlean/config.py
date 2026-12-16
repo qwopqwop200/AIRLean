@@ -11,11 +11,13 @@ for the exit status."""
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 import tomllib
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 from .dispatch import KINDS
@@ -142,6 +144,10 @@ class Rule:
     kernel: str | None = None   # a regular expression for the whole kernel name
     library: str | None = None
     versions: str | None = None
+    expires: date | None = None
+
+    def expired(self, today: date | None = None) -> bool:
+        return self.expires is not None and (today or date.today()) > self.expires
 
     def matches(self, f) -> bool:
         if self.fingerprint and self.fingerprint != finding_fingerprint(f):
@@ -154,7 +160,18 @@ class Rule:
         return True
 
 
-RULE_KEYS = {"reason", "fingerprint", "kind", "kernel", "library", "versions"}
+RULE_KEYS = {"reason", "fingerprint", "kind", "kernel", "library", "versions", "expires"}
+
+
+def _parse_expires(v, where: str) -> date:
+    if type(v) is date:
+        return v
+    if isinstance(v, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+        try:
+            return date.fromisoformat(v)
+        except ValueError:
+            pass
+    raise UsageError(f"{where}: expires must be a YYYY-MM-DD date")
 
 
 def load_suppressions(path: Path) -> list:
@@ -162,22 +179,27 @@ def load_suppressions(path: Path) -> list:
     rules = []
     for i, r in enumerate(_toml(path).get("suppress", []), 1):
         where = f"{path} rule {i}"
-        if not isinstance(r, dict) or set(r) - RULE_KEYS or not all(isinstance(v, str) for v in r.values()):
-            raise UsageError(f"{where}: a rule is a table of strings with the keys {', '.join(sorted(RULE_KEYS))}")
-        if not r.get("reason", "").strip():
+        if not isinstance(r, dict) or set(r) - RULE_KEYS:
+            raise UsageError(f"{where}: a rule is a table with the keys {', '.join(sorted(RULE_KEYS))}")
+        non_exp = {k: v for k, v in r.items() if k != "expires"}
+        if not all(isinstance(v, str) for v in non_exp.values()):
+            raise UsageError(f"{where}: a rule is a table of strings (and optional expires date) with the keys "
+                             f"{', '.join(sorted(RULE_KEYS))}")
+        if not non_exp.get("reason", "").strip():
             raise UsageError(f"{where}: a rule needs a reason")
-        if not r.get("fingerprint") and not (r.get("kind") and r.get("kernel")):
+        if not non_exp.get("fingerprint") and not (non_exp.get("kind") and non_exp.get("kernel")):
             raise UsageError(f"{where}: a rule needs a fingerprint, or a kind and a kernel")
-        if r.get("kind") and r["kind"] not in KINDS:
-            raise UsageError(f"{where}: unknown kind {r['kind']!r}")
-        if bool(r.get("library")) != bool(r.get("versions")):
+        if non_exp.get("kind") and non_exp["kind"] not in KINDS:
+            raise UsageError(f"{where}: unknown kind {non_exp['kind']!r}")
+        if bool(non_exp.get("library")) != bool(non_exp.get("versions")):
             raise UsageError(f"{where}: library and versions go together")
+        expires = _parse_expires(r["expires"], where) if "expires" in r else None
         try:
-            re.compile(r.get("kernel", ""))
-            in_range("0", r.get("versions"))
+            re.compile(non_exp.get("kernel", ""))
+            in_range("0", non_exp.get("versions"))
         except (re.error, ValueError) as e:
             raise UsageError(f"{where}: {e}")
-        rules.append(Rule(where=where, **r))
+        rules.append(Rule(where=where, expires=expires, **non_exp))
     return rules
 
 
@@ -213,14 +235,54 @@ def suppression(path: str | None) -> tuple:
     return p, load_suppressions(p)
 
 
-def suppress(findings: list, path: str | None) -> tuple:
-    """Mark the findings a rule of the suppression file (suppression()) matches: details.suppressed
-    is the rule's reason. (file or None, findings marked)."""
+def suppress(findings: list, path: str | None, *, today: date | None = None) -> tuple:
+    """Mark the findings an active rule of the suppression file (suppression()) matches:
+    details.suppressed is the rule's reason. Expired rules do not suppress findings and warn;
+    active rules matching 0 findings warn too. Returns (file or None, findings marked, warnings)."""
     p, rules = suppression(path)
+    today = today or date.today()
+    warnings: list[str] = []
+    active: list[Rule] = []
+    for r in rules:
+        if r.expired(today):
+            warnings.append(f"suppression rule expired ({r.expires.isoformat()}): {r.where} ({r.reason})")
+        else:
+            active.append(r)
+    matched: set[int] = set()
     marked = []
     for f in findings:
-        r = next((r for r in rules if r.matches(f)), None)
-        if r is not None:
+        hit = next(((i, r) for i, r in enumerate(active) if r.matches(f)), None)
+        if hit is not None:
+            i, r = hit
+            matched.add(i)
             f.details = {**(f.details or {}), "suppressed": r.reason}
             marked.append(f)
-    return p, marked
+    for i, r in enumerate(active):
+        if i not in matched:
+            warnings.append(f"suppression rule matched 0 findings: {r.where} ({r.reason})")
+    return p, marked, warnings
+
+
+def format_rule(f, *, reason: str = "TODO: explain why this finding is accepted",
+                expires: str | None = None) -> str:
+    """Render a `[[suppress]]` TOML stanza for Finding or findings-JSON dict `f`."""
+    if isinstance(f, dict):
+        from .output import _fp
+        kind, kernel = f["kind"], f["kernel"]
+        src, line = f.get("src", ""), f.get("line", 0)
+        owner = (f.get("details") or {}).get("owner") or ""
+        fp = _fp(f)
+    else:
+        kind, kernel = f.kind, f.kernel
+        src, line = f.src, f.line
+        owner = (f.details or {}).get("owner") or ""
+        fp = finding_fingerprint(f)
+    place = src or (f"AIR line {line}" if line else "")
+    lines = ["[[suppress]]", f"# {kind} in {kernel}" + (f" ({place})" if place else ""),
+             f"fingerprint = {json.dumps(fp)}"]
+    if m := re.fullmatch(r"library (\S+) (\S+)", owner):
+        lines += [f"library = {json.dumps(m[1])}", f"versions = {json.dumps('==' + m[2])}"]
+    if expires:
+        lines.append(f"expires = {json.dumps(expires)}")
+    lines.append(f"reason = {json.dumps(reason)}")
+    return "\n".join(lines) + "\n"

@@ -10,7 +10,7 @@ import re
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT
 from .findings import REPO_URL
 
-FORMATS = ("sarif", "junit", "github")
+FORMATS = ("sarif", "junit", "github", "suppress")
 BUGS = (CONFIRMED, DEFINITE)
 ANNOTATIONS = 10        # GitHub shows at most 10 error annotations per step
 _FILE_LINE = re.compile(r"(?P<path>[^~/\s][^:\s]*):(?P<line>\d+)")     # a relative "path:line"
@@ -211,10 +211,28 @@ def summary(doc: dict) -> str:
     return "\n".join(out) + "\n"
 
 
+def suppress_rules(doc: dict) -> str:
+    """Draft `[[suppress]]` TOML stanzas for every unsuppressed finding in `doc` (deduped by fingerprint)."""
+    from .config import format_rule
+    seen: set[str] = set()
+    stanzas = []
+    for f in doc.get("findings", []):
+        if _suppressed(f):
+            continue
+        fp = _fp(f)
+        if fp in seen:
+            continue
+        seen.add(fp)
+        stanzas.append(format_rule(f))
+    return "\n".join(stanzas)
+
+
 def render(fmt: str, doc: dict) -> str:
     import json
     if fmt == "sarif":
         return json.dumps(sarif(doc), indent=1) + "\n"
+    if fmt == "suppress":
+        return suppress_rules(doc)
     return junit(doc) if fmt == "junit" else github(doc)
 
 
