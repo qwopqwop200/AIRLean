@@ -369,6 +369,7 @@
   "airlean rec info": ["--debug", "--help", "-h"],
   "airlean rec validate": ["--debug", "--help", "-h"],
   "airlean report": ["--debug", "--format", "--help", "-h"],
+  "airlean report-fp": ["--air", "--debug", "--fingerprint", "--help", "--no-minimise", "--out", "--pid", "--seq", "-h"],
   "airlean nan-origin": ["--code", "--debug", "--help", "--instr", "--keep", "--quiet", "--timeout", "-c", "-h", "-q"],
   "airlean explain": ["--debug", "--finding", "--help", "--last", "--pid", "--seq", "-h"],
   "airlean perf": ["--debug", "--help", "--no-gpu", "-h"],

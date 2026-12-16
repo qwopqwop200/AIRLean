@@ -764,9 +764,11 @@ the reporter's script:
    `tests/test_regression_fp.py`. A demoted kind leaves the preview table again by the rule of
    the [Preview gate](#preview-gate-findingsgate_preview).
 
-Reporters cannot share recordings: they contain buffer contents
-([SECURITY.md](../SECURITY.md#threat-model)), and AIRLean has no tool that removes user data
-from a recording. A report that cannot be reproduced without one gets the `needs-repro` label.
+Do not attach raw recordings: they contain buffer contents
+([SECURITY.md](../SECURITY.md#threat-model)). Instead, run `airlean report-fp REC.jsonl --fingerprint ID`
+to produce a redacted, minimized repro bundle alongside a path-free environment summary and
+pre-filled `ISSUE.md`, and review `bundle/buffers/` before attaching. A report that cannot be
+reproduced gets the `needs-repro` label.
 
 ## Confirming a new finding
 
