@@ -11,7 +11,7 @@ from airlean.covcheck import BUDGET
 from airlean.dispatch import BufferBinding, DEFINITE, Dispatch
 from airlean.errors import FINDINGS, UNTRUSTED, exit_code
 from airlean.pipeline import DispatchReport
-from forged import fault
+from forged import allow_forged, fault
 
 
 def _launch(seq: int, kernel: str = "k", src: str | None = None) -> Dispatch:
@@ -67,6 +67,7 @@ def test_budget_exhaustion_still_exits_1_when_definite_finding_found(tmp_path, m
 
     monkeypatch.setattr(analyze, "_sem_one", fake_sem_one)
     monkeypatch.setattr(analyze, "lean_replay", lambda fs, certs, stats, failures=None: None)
+    allow_forged(monkeypatch)
     res = analyze.run_pipeline(ds, None, analyze.Options(gpu=False, sem=True, hazard=False,
                                                          workers=1, budget=0.15))
     assert res.coverage.not_analysed.get(BUDGET) == 2

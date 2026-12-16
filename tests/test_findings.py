@@ -262,6 +262,8 @@ def test_preview_gate(monkeypatch, flag):
     old = F("float-cas-compare", DEFINITE, "lint", cmpxchg_line=4, predicate="oeq",
             lean="verified: verdictcheck lint")
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(findings=[new, old]))
+    from forged import allow_forged
+    allow_forged(monkeypatch)
     a = cli.build_parser().parse_args(["analyze", "r.jsonl", "--no-gpu"] + ["--preview"] * flag)
     res = analyze.run_pipeline([], None, cli.pipeline_options(a))
     got = {f.kind: (f.tier, f.details.get("preview"), f.details.get("preview_tier")) for f in res.findings}
@@ -276,6 +278,8 @@ def test_preview_gate_of_a_promotion(monkeypatch, flag):
                fill={"observed": True}, promoted_from=DEFINITE, offset=16, size=16, bytes=4,
                rule="out-of-bounds", lean="verified: replay: thread 1", thread=((0, 0, 0), (1, 0, 0)))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(findings=[filled]))
+    from forged import allow_forged
+    allow_forged(monkeypatch)
     a = cli.build_parser().parse_args(["analyze", "r.jsonl", "--no-gpu"] + ["--preview"] * flag)
     (f,) = analyze.run_pipeline([], None, cli.pipeline_options(a)).findings
     assert (f.tier, f.details.get("preview_tier")) == ((CONFIRMED, None) if flag else (DEFINITE, CONFIRMED))
@@ -340,6 +344,8 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
               lean="verified: replay", thread=((0, 0, 0), (0, 0, 0)))
     monkeypatch.setattr(doctor, "current_build", lambda: ("Apple9", "27.2"))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(findings=[m_race, s_oob]))
+    from forged import allow_forged
+    allow_forged(monkeypatch)
     res = analyze.run_pipeline([], str(rec), analyze.Options(gpu=False, hazard=False))
     by_kind = {f.kind: f for f in res.findings}
     assert by_kind["dispatch-race"].tier == SUSPECT

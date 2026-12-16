@@ -11,7 +11,7 @@ from airlean.errors import FINDINGS, OK, UNTRUSTED, USAGE
 from airlean.gpucheck import GpuCheck
 from airlean.pipeline import DispatchReport
 from airlean.record.recorder import ProgramStatus
-from forged import fault
+from forged import allow_forged, fault
 from test_findings_json import SCHEMA, errors
 
 SRC = "kernel void k(device float *a [[buffer(0)]]) {}"
@@ -194,6 +194,7 @@ def check(monkeypatch, tmp_path):
                                     coverage=cov)
         monkeypatch.setattr(cli, "_record", lambda c, out, a, snapshot=True: ([d], ProgramStatus(0)))
         monkeypatch.setattr(analyze, "analyze_dispatches", stub)
+        allow_forged(monkeypatch)
         (tmp_path / "f.json").unlink(missing_ok=True)
         code = cli.main(["check", "--out", "r.jsonl", "--no-hazard", "--no-gpu", "--json", "f.json", *args, "-c", "pass"])
         doc = json.loads((tmp_path / "f.json").read_text()) if (tmp_path / "f.json").exists() else None

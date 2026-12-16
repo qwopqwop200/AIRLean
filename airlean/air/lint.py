@@ -29,6 +29,7 @@ lint-lead (barrier_leads)
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 
 from ..dispatch import DEFINITE, SUSPECT, Finding
@@ -36,13 +37,16 @@ from ..dispatch import DEFINITE, SUSPECT, Finding
 _ASKED: dict = {}       # sha1 of a module text -> its _lean_lint answer (one question per process)
 
 
-def _lean_lint(text: str) -> tuple:
+def _lean_lint(text: str, kernel: str = "") -> tuple:
     """verdictcheck's lint findings of a module ((function, line, predicate, cmpxchg line)), each
     DEFINITE (Lint.findings_sound); () when the Lean parser rejects it."""
     from .. import verdict
-    key = hashlib.sha1(text.encode()).hexdigest()
+    key = (hashlib.sha1(text.encode()).hexdigest(), kernel, os.environ.get("AIRLEAN_SEAL_LOG", ""))
     if key not in _ASKED:
-        (got,) = verdict.ask([{"op": "lint", "text": text}])
+        req = {"op": "lint", "text": text}
+        if kernel:
+            req["kernel"] = kernel
+        (got,) = verdict.ask([req])
         if len(_ASKED) >= 256:
             _ASKED.clear()
         _ASKED[key] = () if "error" in got else tuple(
@@ -63,7 +67,7 @@ def float_cas_compare(text: str, kernel: str) -> list:
     if "cmpxchg" not in text:
         return []
     found = []
-    for name, line, pred, cas_line in _lean_lint(text):
+    for name, line, pred, cas_line in _lean_lint(text, kernel):
         where = "" if name == kernel else f" (in {name})"
         found.append(Finding(
             kind="float-cas-compare", tier=DEFINITE, kernel=kernel, line=line,

@@ -2,6 +2,7 @@ import AIRLean.IR.Syntax
 import AIRLean.IR.Dump
 import AIRLean.IR.Parse
 import AIRLean.Verdict.Py
+import AIRLean.Verdict.Seal
 
 /-!
 # The float-CAS lint (`airlean/air/lint.py` `float_cas_compare` asks it, BUGS.md N11)
@@ -251,15 +252,27 @@ theorem findings_eq_pred {m : Module} {x : CasFinding} (h : x ∈ findings m) :
 def predName : FCmp → String
   | .oeq => "oeq" | .ueq => "ueq" | .one => "one" | .une => "une" | _ => "?"
 
-/-- `lint` `{text}` -> `{findings}` (each DEFINITE: `findings_sound`), or `{error}` when the
-module does not parse (fail closed: no finding then). -/
-def answer (j : Lean.Json) : Except String Lean.Json := do
+/-- `lint` `{text, kernel?}` -> `(json, sealRecords)` (each DEFINITE: `findings_sound`). -/
+def answerWithSeals (j : Lean.Json) : Except String (Lean.Json × List Seal.Record) := do
   let .str text := get j "text" | throw "text is not a string"
   match AIRLean.IR.Parse.parseModule text.toUTF8 with
   | .error e => throw s!"the Lean parser rejects the module: line {e.line}: {e.msg}"
   | .ok m =>
-    pure (Lean.Json.mkObj [("findings", .arr ((findings m).map fun x => Lean.Json.mkObj [
+    let fs := findings m
+    let reqKern := match get j "kernel" with
+      | .str k => if (m.function? k).isSome then some k else none
+      | _ => none
+    let seals := fs.map fun x =>
+      { decider := "verdictcheck", source := "lint", kind := "float-cas-compare",
+        tier := Seal.DEFINITE, kernel := reqKern.getD x.function, line := some x.line : Seal.Record }
+    let out := Lean.Json.mkObj [("findings", .arr (fs.map fun x => Lean.Json.mkObj [
       ("function", .str x.function), ("line", .num x.line), ("predicate", .str (predName x.pred)),
-      ("cmpxchg_line", .num x.cmpxchgLine)]).toArray)])
+      ("cmpxchg_line", .num x.cmpxchgLine)]).toArray)]
+    pure (out, seals)
+
+/-- `lint` `{text}` -> `{findings}` (each DEFINITE: `findings_sound`), or `{error}` when the
+module does not parse (fail closed: no finding then). -/
+def answer (j : Lean.Json) : Except String Lean.Json :=
+  (answerWithSeals j).map Prod.fst
 
 end AIRLean.Verdict.Lint

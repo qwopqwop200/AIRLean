@@ -10,7 +10,7 @@ from airlean import analyze, cli, config, output
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.errors import FINDINGS, OK, USAGE
 from airlean.record.recorder import ProgramStatus
-from forged import fault
+from forged import allow_forged, fault
 from test_findings_json import SCHEMA, errors
 
 
@@ -30,6 +30,7 @@ def run(monkeypatch, tmp_path):
         monkeypatch.setattr(cli, "_record", lambda c, out, a, snapshot=True: ([d], ProgramStatus(0)))
         monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
             findings=list(findings), coverage=analyze.Coverage(launches=1, full=1)))
+        allow_forged(monkeypatch)
         code = cli.main(["check", "--out", "r.jsonl", "--no-hazard", "--no-gpu", "--json", "f.json",
                          *args, "-c", "pass"])
         return code, json.loads((tmp_path / "f.json").read_text()) if (tmp_path / "f.json").exists() else None

@@ -1,6 +1,7 @@
 import AIRLean.Rec.Cert
 import AIRLean.Check.Replay
 import AIRLean.Sem.MathTab
+import AIRLean.Verdict.Seal
 
 /-!
 `lake exe airlean-check CERT [--recording REC] [--math FILE]`: re-check a witness certificate
@@ -35,10 +36,24 @@ def main (args : List String) : IO UInt32 := do
       let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
       { m with ops := AIRLean.Sem.MathTab.ops t ftz m.ops, measured := true }
   let replay := Replay.hook mach
-  let (v, why) ← try
+  let (v, why, cert?) ← try
       match Json.parse (← IO.FS.readFile certPath) with
-      | .ok cert => run cert recArg replay
-      | .error e => pure (Verdict.cannotCheck, s!"the certificate is not JSON: {e}")
-    catch e => pure (Verdict.cannotCheck, s!"cannot read the certificate: {e}")
+      | .ok cert =>
+        let (v, why) ← run cert recArg replay
+        pure (v, why, some cert)
+      | .error e => pure (Verdict.cannotCheck, s!"the certificate is not JSON: {e}", none)
+    catch e => pure (Verdict.cannotCheck, s!"cannot read the certificate: {e}", none)
+  if v == Verdict.verified then
+    if let some cert := cert? then
+      let f := cert.getObjValD "finding"
+      let d := cert.getObjValD "dispatch"
+      let source := (f.getObjValAs? String "source").toOption.getD "sem"
+      let kind := (f.getObjValAs? String "kind").toOption.getD ""
+      let tier := (f.getObjValAs? String "tier").toOption.getD "definite"
+      let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
+        ((d.getObjValAs? String "kernel").toOption.getD "")
+      let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "airlean-check", source, kind, tier, kernel, line }
   IO.println s!"{v.text}: {why}"
   return v.exit

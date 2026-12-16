@@ -1,6 +1,7 @@
 import AIRLean.Symb.Solve
 import AIRLean.Symb.SymEvalProof
 import AIRLean.IR.Parse
+import AIRLean.Verdict.Seal
 import Lean.Data.Json
 
 /-!
@@ -294,14 +295,23 @@ def build (q : Json) : E (Prog × Array Nat) := do
   liftExcept (formula ops prog (env L ftz allocs) tgt (← nat q "fuel") t pm)
 
 def answer (o : Opts) (line : String) : IO String := do
-  let r ← (do build (← liftExcept (Json.parse line))).run
+  let parsed := Json.parse line
+  let r ← (do build (← liftExcept parsed)).run
   match r with
   | .error e => return s!"unsupported {e}"
   | .ok (p, _) =>
     let q : Query :=
       { nodes := p.nodes, names := (Array.range p.nodes.size).map (s!"n{·}"),
         widths := p.nodes.map (·.w) }
-    answerLine o q p.goal
+    let ans ← answerLine o q p.goal
+    if ans.startsWith "valid" then
+      if let .ok j := parsed then
+        let kernel := (j.getObjValAs? String "kernel").toOption.getD ""
+        let kind := (j.getObjValAs? String "kind").toOption.getD ""
+        let ln := AIRLean.Verdict.Seal.optNat (j.getObjValD "line")
+        AIRLean.Verdict.Seal.appendRecord
+          { decider := "symbcheck", source := "symb", kind, tier := "definite", kernel, line := ln }
+    return ans
 
 end Air
 

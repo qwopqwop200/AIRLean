@@ -18,7 +18,7 @@ from airlean.dispatch import DEFINITE, Dispatch
 from airlean.errors import FINDINGS, OK, UNTRUSTED, USAGE
 from airlean.record import recorder
 from airlean.record.recorder import TAIL_BYTES, ProgramStatus, run_program
-from forged import fault
+from forged import allow_forged, fault
 
 
 def _py(code, **kw):
@@ -154,6 +154,7 @@ def _check(monkeypatch, tmp_path, st, *args, cov=None, findings=(), n=3, cmd="ch
     monkeypatch.setattr(cli, "_record", lambda c, out, a, snapshot=True: (ds, st))
     res = analyze.Analysis(findings=list(findings), coverage=cov or _cov(), stats=Counter(dict(stats)))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: res)
+    allow_forged(monkeypatch)
     if cmd == "check":
         return cli.main(["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", *args,
                          "-c", "pass"])
@@ -361,6 +362,9 @@ MARK, OUT, JSON, WORKERS = sys.argv[1:5]
 
 
 class Progress:                 # the first launch's report reached the parent
+    def __init__(self, *a, **k):
+        pass
+
     def __call__(self, i, n, r=None):
         open(MARK, "w").write(f"{i} {n}")
 
@@ -376,6 +380,7 @@ if __name__ == "__main__":
     cli.Progress = Progress
     analyze._sem_one = stubsem.sem_one
     analyze.lean_replay = lambda fs, certs, stats, failures=None: None     # Lean "verified" the stub's finding
+    analyze.verify_seals = lambda fs, log: None
     sys.exit(cli.main(["check", "--no-gpu", "--no-hazard", "--no-cache", "--workers", WORKERS,
                        "--out", OUT, "--json", JSON, "-c", "pass"]))
 '''
@@ -451,7 +456,7 @@ def test_check_saves_the_findings_and_deletes_the_recording(monkeypatch, capsys)
 def test_check_keeps_recording_when_findings_are_reported(monkeypatch, capsys):
     from airlean.dispatch import DEFINITE, Dispatch
     from airlean.record.recorder import ProgramStatus
-    from forged import fault
+    from forged import allow_forged, fault
 
     seen = []
 
@@ -468,6 +473,7 @@ def test_check_keeps_recording_when_findings_are_reported(monkeypatch, capsys):
               thread=((0, 0, 0), (0, 0, 0)), witness=(1, 0, 0))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
         findings=[f], coverage=_cov(1, 1)))
+    allow_forged(monkeypatch)
     code = cli.main(["check", "--no-hazard", "--", sys.executable, "my_model.py"])
     out = capsys.readouterr().out
     assert code == FINDINGS

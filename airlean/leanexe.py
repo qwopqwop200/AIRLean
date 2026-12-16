@@ -287,7 +287,7 @@ class _Proc:
         self.err.close()
 
 
-_procs: dict = {}       # argv -> _Proc
+_procs: dict = {}       # (argv, seal_log) -> _Proc
 _procs_lock = threading.Lock()
 
 
@@ -300,20 +300,30 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
         return []
     exe = path(exe) if isinstance(exe, str) else exe
     argv = (str(exe), *map(str, args))
+    key = (argv, os.environ.get("AIRLEAN_SEAL_LOG", ""))
     with _procs_lock:
-        p = _procs.get(argv)
+        p = _procs.get(key)
         if p is None or p.pid != os.getpid() or p.p.poll() is not None:
-            p = _procs[argv] = _Proc(argv)
+            p = _procs[key] = _Proc(argv)
     data = "".join(r if r.endswith("\n") else r + "\n" for r in requests).encode()
     with p.lock:
         try:
             return p.ask(data, len(requests), timeout)
         except LeanError as e:
-            _stop(argv, p)
+            _stop(key, p)
             raise LeanError(f"{exe.name}: {e}") from None
         except BaseException:
-            _stop(argv, p)
+            _stop(key, p)
             raise
+
+
+def close_seal(seal_log: str) -> None:
+    """Close persistent Lean processes spawned for `seal_log` when its session ends."""
+    with _procs_lock:
+        keys = [k for k, p in _procs.items() if k[1] == seal_log and p.pid == os.getpid()]
+        mine = [_procs.pop(k) for k in keys]
+    for p in mine:
+        p.close()
 
 
 def ask_json(name: str, what: str, requests: list, timeout: float | None = 3600) -> list:

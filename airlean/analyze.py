@@ -30,10 +30,11 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order, load_jsonl
-from . import covcheck, leanstageb
+from . import covcheck, leanstageb, seal
 from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
 from .errors import Interrupted, RunStatus, ToolError, check_names
 from .findings import cap_strong, cap_untested, gate_preview, guard_tiers, label_known, merge_findings, merge_new
+from .seal import verify_seals
 from .pipeline import (APPLE_CODE, apple_origin, cap_apple, code_id, label_owners, launch_signature,
                        of_finding, summarize)
 from .recording import (gaps as recording_gaps, meta_images, recorder_counts, recorder_notes,
@@ -574,8 +575,11 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     store = ContentStore(Path(inputs_tmp.name))
     try:
         if gpu:
+            sealed = seal.active() is not None
             for d in sel:
                 if e := stored.get(d.key(), {}).get("a"):
+                    if sealed and any(x.get("tier") in (CONFIRMED, DEFINITE) for x in e.get("findings") or ()):
+                        continue
                     served_a.add(d.key())
                     out.stats["gpu:" + e["status"]] += 1
                     replays.append([*d.key(), e["status"], True, e.get("why", "")])
@@ -630,6 +634,11 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             def _serve_b(d: Dispatch):
                 e = stored.get(d.key(), {}).get("b")
                 if not e:
+                    return None
+                if seal.active() is not None and any(
+                    x.get("tier") in (CONFIRMED, DEFINITE)
+                    for x in (*(e.get("findings") or ()), *(e.get("symb_findings") or ()))
+                ):
                     return None
                 if e.get("time_limited") and (deadline is not None or changed_code):
                     # Under --budget / risk ordering, re-queue truncated cached results at tier 1
@@ -869,6 +878,11 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
     """Every analysis of the recorded dispatches `ds` of recording `rec` (None: dispatches
     without a recording, so nothing is chained and the inter-dispatch checks do not run). The
     one pipeline of every entry point; it prints nothing but opts.log lines."""
+    with seal.session() as seal_log:
+        return _run_pipeline(ds, rec, opts, seal_log)
+
+
+def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
     o = opts or Options()
     no_gpu = ("--no-gpu" if not o.gpu else
               "AIRLEAN_NO_GPU is set" if os.environ.get("AIRLEAN_NO_GPU") else
@@ -950,6 +964,7 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
     _cap_untested_builds(res.findings, builds)
     gate_preview(res.findings, o.preview)
     res.findings = guard_tiers(sorted(res.findings, key=finding_order), res.stats)
+    verify_seals(res.findings, seal_log)
     _fill_lean_reason_counts(res.coverage, res.stats)
     label_owners(res.findings, {d.key(): d for d in ds})
     label_known(res.findings)

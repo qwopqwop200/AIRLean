@@ -419,7 +419,7 @@ def validation_reports(d: Dispatch, val, exact: bool) -> list:
     return verdict.decide(f"stage A's validation reports of {d.kernel}", req)["reports"]
 
 
-def nondet_tier(det: dict, ll: Optional[str]) -> str:
+def nondet_tier(det: dict, ll: Optional[str], kernel: str = "") -> str:
     """The tier of a nondeterminism race (details of the finding check_dispatches made: on exact
     inputs, the plain run ok, buffers that differed): CONFIRMED when the kernel's AIR `ll` uses no
     atomics (read by verdictcheck from the file, AirFacts.atomicsOf) and the replay rewrote no
@@ -427,7 +427,7 @@ def nondet_tier(det: dict, ll: Optional[str]) -> str:
     verdictcheck (Verdict.nondetTier)."""
     req = {"op": "nondet", "exact": det.get("inputs_exact") is True, "plain_ok": True, "ll": ll,
            "differs": bool(det.get("buffers")), "fixups": bool(det.get("pointer_fixups")),
-           "oob": bool(det.get("oob"))}
+           "oob": bool(det.get("oob")), "kernel": kernel}
     return verdict.decide("stage A's nondeterminism tier", req)["tier"] or SUSPECT
 
 
@@ -569,7 +569,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 # change from run to run (another buffer of the launch, a reused allocation)
                 f.message += "; validation reports an out-of-bounds access in this launch, which may cause it"
                 f.details["oob"] = sorted(oob)
-            f.tier = nondet_tier(f.details, ll)
+            f.tier = nondet_tier(f.details, ll, f.kernel)
             chk.findings.append(f)
         if (d.extra or {}).get("linked_functions"):
             for f in chk.findings:      # a rebuilt pipeline (preview, findings.gate_preview)
