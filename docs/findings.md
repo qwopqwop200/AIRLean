@@ -241,9 +241,9 @@ stage D and the Python producers can emit is in it (the ids the finder and stage
 | `launch-threads` | MEASURED on M4: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6) |
 | `launch-tg-memory` | MEASURED on M4: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6) |
 | `dispatch-race` | Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 (docs/apple-gpu.md 6) |
-| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by research/probes/hazards.py ordering_war / ordering_waw; preview until 0.3) |
-| `host-race` | Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview until 0.4) |
-| `unwritten-read` | MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview until 0.4) |
+| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by research/probes/hazards.py ordering_war / ordering_waw; preview; review target 0.2.0) |
+| `host-race` | Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 0.2.0) |
+| `unwritten-read` | MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 0.2.0) |
 | `gpu-error` | Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers |
 | `gpu-interp-mismatch` | the GPU's result, the same in every run, differs from the Lean evaluator on the same AIR with exact inputs |
 | `format-signature` | MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8) |
@@ -255,9 +255,7 @@ A new finding kind, a new producer (`details["source"]`) or a new DEFINITE rule
 (`details["rule"]`, for example `dispatch-race-war-waw`: dispatch races whose differing bytes
 are write-after-read or write-after-write only) starts in preview. It is listed in the preview
 table (`previewTable` in `lean/AIRLean/Verdict/Guards.lean`, copied for the tests in
-`tests/verdict_tables_ref.py`) with the AIRLean version that added it (the `0.2.0`–`0.4.0`
-version strings in `RuleIds.lean` and `Guards.lean` predate the `0.1.0b1` public versioning
-scheme and stay gated under the graduation rules below). Without `--preview` its
+`tests/verdict_tables_ref.py`) with the AIRLean release series (`0.1.0`) that added it. Without `--preview` its
 CONFIRMED and DEFINITE findings become SUSPECT; the tier they had is kept in
 `details.preview_tier`, and every finding of a preview checker has `details.preview` set. The
 gate runs on the final list of `analyze.run_pipeline`, so it holds for every entry point. Fuzz
@@ -275,24 +273,26 @@ controls and the benchmark's control cases) and on at least one library test sui
 suite analyze`). The release notes say which checkers left preview, since their findings can
 newly appear above SUSPECT. Tests: `tests/test_findings.py::test_preview_gate`.
 
-In preview now:
+In preview now (`special-values` graduated after its rules moved into `fuzzcheck`; the
+remaining 16 entries stay gated until `0.1.0` completes a minor release cycle with zero false
+positives on controls and a library suite under `--preview`):
 
-| Entry | Since | What |
-|---|---|---|
-| `tensor-op` | 0.2.0 | every finding of a launch that runs Metal 4 tensor operations (`matmul2d`, `convolution2d`), with their execution-scope and uniform-entry checks |
-| `hazard-sem` | 0.2.0 | `race` findings of the inter-dispatch all-threadgroup access-set runs |
-| `dispatch-race-war-waw` | 0.2.0 | the rule above |
-| `neighbour-fill` | 0.2.0 | [Neighbour-fill confirmation](#neighbour-fill-confirmation-analyzeconfirm_by_fill) |
-| `host-race` | 0.4.0 | [Inter-dispatch findings](#inter-dispatch-findings-airleanhazard) |
-| `hazard-unwritten` | 0.4.0 | the `unwritten-read` check |
-| `oob-annotated` | 0.3.0 | reads past a byte range the program declared |
-| `api-lifetime`, `api-concurrent`, `api-validation` | 0.2.0 | [Metal API findings](#metal-api-findings-airleanapicheckpy-preview) |
-| `non-resident` | 0.2.0 | the residency check |
-| `boundary-rows` | 0.2.0 | fuzz oracle |
-| `infinite-loop` | 0.2.0 | proven non-termination |
-| `precision` | 0.2.0 | the shadow-precision mode (SUSPECT only in any case) |
-| `linked-pipeline` | 0.2.0 | a path (`details["via"]`): findings of rebuilt or joined pipelines with linked functions |
-| `live-validation` | 0.2.0 | [Live validation](#live-validation) |
+| Entry | Since | Review target | What |
+|---|---|---|---|
+| `tensor-op` | 0.1.0 | 0.2.0 | every finding of a launch that runs Metal 4 tensor operations (`matmul2d`, `convolution2d`), with their execution-scope and uniform-entry checks |
+| `hazard-sem` | 0.1.0 | 0.2.0 | `race` findings of the inter-dispatch all-threadgroup access-set runs |
+| `dispatch-race-war-waw` | 0.1.0 | 0.2.0 | the rule above |
+| `neighbour-fill` | 0.1.0 | 0.2.0 | [Neighbour-fill confirmation](#neighbour-fill-confirmation-analyzeconfirm_by_fill) |
+| `host-race` | 0.1.0 | 0.2.0 | [Inter-dispatch findings](#inter-dispatch-findings-airleanhazard) |
+| `hazard-unwritten` | 0.1.0 | 0.2.0 | the `unwritten-read` check |
+| `oob-annotated` | 0.1.0 | 0.2.0 | reads past a byte range the program declared |
+| `api-lifetime`, `api-concurrent`, `api-validation` | 0.1.0 | 0.2.0 | [Metal API findings](#metal-api-findings-airleanapicheckpy-preview) |
+| `non-resident` | 0.1.0 | 0.2.0 | the residency check |
+| `boundary-rows` | 0.1.0 | 0.2.0 | fuzz oracle |
+| `infinite-loop` | 0.1.0 | 0.2.0 | proven non-termination |
+| `precision` | 0.1.0 | 0.2.0 | the shadow-precision mode (SUSPECT only in any case) |
+| `linked-pipeline` | 0.1.0 | 0.2.0 | a path (`details["via"]`): findings of rebuilt or joined pipelines with linked functions |
+| `live-validation` | 0.1.0 | 0.2.0 | [Live validation](#live-validation) |
 
 ## Rules that prevent false positives
 

@@ -486,14 +486,16 @@ def decideTier (f : Finding) : String :=
 /-! ## The preview gate (`findings.gate_preview`) -/
 
 /-- The preview table: finding kinds, producers, rules and paths in preview, with the AIRLean
-version that added them (copied for the tests in `tests/verdict_tables_ref.py`). -/
+version that added them (copied for the tests in `tests/verdict_tables_ref.py`). Every entry
+entered under the `0.1.0` public series and is scheduled for graduation review at `0.2.0` once it
+has shipped one minor release with zero false positives on controls and a library suite. -/
 def previewTable : List (String × String) :=
-  [("tensor-op", "0.2.0"), ("boundary-rows", "0.2.0"), ("hazard-sem", "0.2.0"),
-   ("dispatch-race-war-waw", "0.2.0"), ("neighbour-fill", "0.2.0"), ("host-race", "0.4.0"),
-   ("hazard-unwritten", "0.4.0"), ("oob-annotated", "0.3.0"), ("api-lifetime", "0.2.0"),
-   ("api-concurrent", "0.2.0"), ("api-validation", "0.2.0"),
-   ("precision", "0.2.0"), ("infinite-loop", "0.2.0"), ("non-resident", "0.2.0"),
-   ("linked-pipeline", "0.2.0"), ("live-validation", "0.2.0")]
+  [("tensor-op", "0.1.0"), ("boundary-rows", "0.1.0"), ("hazard-sem", "0.1.0"),
+   ("dispatch-race-war-waw", "0.1.0"), ("neighbour-fill", "0.1.0"), ("host-race", "0.1.0"),
+   ("hazard-unwritten", "0.1.0"), ("oob-annotated", "0.1.0"), ("api-lifetime", "0.1.0"),
+   ("api-concurrent", "0.1.0"), ("api-validation", "0.1.0"),
+   ("precision", "0.1.0"), ("infinite-loop", "0.1.0"), ("non-resident", "0.1.0"),
+   ("linked-pipeline", "0.1.0"), ("live-validation", "0.1.0")]
 
 def inPreview : Json → Bool
   | .str s => previewTable.any (·.1 == s)
