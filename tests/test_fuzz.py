@@ -273,13 +273,8 @@ def test_special_value_placement_designs():
     spec = registry()[("torch", "softmax")]
     assert all(make_case(spec, s, "torch", "special").tag.endswith("+sv") for s in range(20))
     assert not any("+sv" in make_case(spec, s, "torch").tag for s in range(60))   # opt-in: old seeds keep their cases
-    from airlean.fuzz.runner import gate_special
-    r = gate_special({"tier": "confirmed", "reason": "x"}, preview=False)
-    assert r["tier"] == "suspect" and r["preview_tier"] == "confirmed" and r["preview"]
-    assert gate_special({"tier": "confirmed", "reason": "x"}, preview=True)["tier"] == "confirmed"
     from verdict_tables_ref import PREVIEW
-    from airlean.fuzz.runner import SPECIAL_KIND
-    assert SPECIAL_KIND in PREVIEW
+    assert "special-values" not in PREVIEW
 
 
 def test_unspecified_nan_semantics_are_soft():

@@ -26,7 +26,6 @@ PREVIEW: dict = {
     "api-lifetime": "0.2.0",       # buffer freed under a pending command buffer (airlean/apicheck.py)
     "api-concurrent": "0.2.0",     # one encoder used by two threads at once (airlean/apicheck.py)
     "api-validation": "0.2.0",     # curated Metal API-validation messages (airlean/apicheck.py)
-    "special-values": "0.2.0",     # fuzz oracle 'special': special values at structural positions (airlean/fuzz/gen.py)
     "precision": "0.2.0",          # shadow-precision mode, SUSPECT only (airlean/precision.py)
     "infinite-loop": "0.2.0",      # proven non-termination (tests/sem_ref/loops.py)
     "non-resident": "0.2.0",       # a buffer reached by GPU address without residency (airlean/apicheck.py)

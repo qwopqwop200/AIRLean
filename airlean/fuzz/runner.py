@@ -215,8 +215,6 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
             except Exception:
                 log(f"triage exception {spec.name}: {traceback.format_exc()[-800:]}")
                 rec = None
-            if rec is not None and oracle == "special" and rec["tier"] != "agree":
-                gate_special(rec, preview)
             if rec is not None and rec["tier"] == "agree":
                 with open(os.path.join(outdir, f"agree{tag}.jsonl"), "a") as f:
                     f.write(json.dumps(rec, default=str) + "\n")
@@ -236,19 +234,6 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
             _write_progress(prog_path, lib, n, stats, t_end, tri)
     _write_progress(prog_path, lib, n, stats, t_end, tri)
     return stats, tri
-
-
-SPECIAL_KIND = "special-values"     # in preview (findings.gate_preview): oracle 'special'
-
-
-def gate_special(rec: dict, preview: bool) -> dict:
-    """oracle 'special' is in preview (findings.gate_preview): without --preview a CONFIRMED record
-    is capped at SUSPECT; the tier it had is kept in preview_tier."""
-    rec["preview"] = True
-    if not preview and rec.get("tier") == "confirmed":
-        rec["preview_tier"], rec["tier"] = "confirmed", "suspect"
-        rec["reason"] = rec.get("reason", "") + f" [SUSPECT: preview oracle {SPECIAL_KIND}; CONFIRMED with --preview]"
-    return rec
 
 
 DET_RUNS = 3
@@ -366,7 +351,7 @@ def main(argv=None):
     ap.add_argument("--dev", default="gpu")
     ap.add_argument("--known", choices=["crash", "hang"],
                     help="with --replay: print the known bug that explains a worker death of this kind on the case")
-    ap.add_argument("--preview", action="store_true", help="oracle special: CONFIRMED above SUSPECT")
+    ap.add_argument("--preview", action="store_true", help="allow preview oracles (e.g. boundary-rows) above SUSPECT")
     ap.add_argument("--oracle", default="diff",
                     choices=["diff", "metamorphic", "boundary", "special", "determinism",
                              "views", "exhaustive", "call-order"],

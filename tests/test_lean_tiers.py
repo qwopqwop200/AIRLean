@@ -32,6 +32,8 @@ SITES = {
     "airlean/bench.py:run_ggml_audit": (3, READ),
     "airlean/bench.py:run_large": (1, "observed.decide (large-tensor)"),
     "airlean/bench.py:run_large_stride": (1, READ),
+    "airlean/bench.py:run_target": (2, READ),
+    "airlean/buildfail.py:findings": (1, LEAN),
     "airlean/cli.py:_tiers": (2, READ),
     "airlean/cli.py:write_report": (2, READ),
     "airlean/diffexec.py:_misaligned_finding": (1, GUARD),
@@ -42,17 +44,19 @@ SITES = {
     "airlean/dispatch.py:None": (6, READ),
     "airlean/errors.py:None": (2, READ),
     "airlean/fuzz/boundary.py:check_rows": (1, FUZZ),
+    "airlean/fuzz/call_order.py:check_pair": (1, FUZZ),
     "airlean/fuzz/driver.py:crash_triage": (1, FUZZ),
     "airlean/fuzz/large_stride.py:check_probe": (1, FUZZ),
     "airlean/fuzz/metamorphic.py:run": (1, FUZZ),
-    "airlean/fuzz/runner.py:gate_special": (1, READ),
     "airlean/fuzz/summary.py:write_summary": (2, READ),
     "airlean/fuzz/triage.py:_error_path": (1, FUZZ),
-    "airlean/fuzz/triage.py:run": (1, LEAN),               # verdictcheck's fuzz gate (FuzzGate.rule)
+    "airlean/fuzz/triage.py:run": (2, LEAN),               # verdictcheck's fuzz gate + call-order observed gate
     "airlean/hazard/access.py:decide": (2, LEAN),
     "airlean/hazard/lean.py:None": (4, LEAN),
     "airlean/leanstageb.py:_finding": (1, GUARD),
     "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
+    "airlean/noninterference.py:check_dispatch_noninterference": (1, LEAN),
+    "airlean/noninterference.py:check_recorded_op": (2, LEAN),
     "airlean/output.py:None": (2, READ),
     "airlean/output.py:summary": (2, READ),
     "airlean/overflow.py:lean_definite": (1, LEAN),        # overflowcheck's `definite` (definite_sound)
@@ -65,6 +69,7 @@ SITES = {
                                                       "when Lean does not confirm"),
     "airlean/targets/ggml_audit/runner.py:exit_status": (1, READ),
     "airlean/targets/ggml_audit/runner.py:format_summary": (2, READ),
+    "airlean/targets/triage.py:triage_case": (2, FUZZ),
 }
 
 
