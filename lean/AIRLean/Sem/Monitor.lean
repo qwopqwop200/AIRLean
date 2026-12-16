@@ -574,9 +574,15 @@ where
 
 /-- The leaves of a stored value's shadow with their offsets and sizes; a shadow kept for a
 whole element covers each of its leaves (`Machine._flat_shadow`). -/
-partial def leafShs (s : Shd) : LTree → Array (Sh × Nat × Nat)
+def leafShs (s : Shd) : LTree → Array (Sh × Nat × Nat)
   | .leaf o n _ => #[(s.summary, o, n)]
-  | t => t.elems.zipIdx.foldl (fun acc (x, i) => acc ++ leafShs (s.get i) x) #[]
+  | .node xs =>
+    let rec go (i : Nat) (acc : Array (Sh × Nat × Nat)) : List LTree → Array (Sh × Nat × Nat)
+      | [] => acc
+      | x :: rest => go (i + 1) (acc ++ leafShs (s.get i) x) rest
+    go 0 #[] xs.toList
+  | .run o count stride n _ =>
+    (Array.range count).map fun i => ((s.get i).summary, o + i * stride, n)
 
 /-- `Machine._reportable_bad` for a store at `base` of `n` bytes to device or constant memory
 (space `sp`, tensor extent `ext`): the leaf whose poison-like value is reported and whether the
