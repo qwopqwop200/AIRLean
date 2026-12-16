@@ -144,6 +144,7 @@ structure Ctx where
   icb : List Nat
   mtl4 : Bool
   efault : Bool
+  opaquePass : Bool := false
 
 /-- In one encoder, an indirect command buffer command encoded after the ordinary dispatch of
 the pair `a`, `b` (the earlier one), up to the later one. On Apple M4 (`hazards.ordering_icb`)
@@ -171,6 +172,7 @@ def unmeasured (cx : Ctx) (a b : Op) (r : Rel) : Bool :=
     | some qb, some qo => decide (qb < qo)
     | _, _ => true
   (cross && !t.mlx.isEmpty) || ((cross && cx.mtl4) || isMtl4 t a || isMtl4 t b) ||
+    (cross && cx.opaquePass) ||
     (r == .crossQueue && !(knownQ a && knownQ b)) ||
     (ba && bb) || (r == .crossCB && ba != bb && ahead) ||
     (r == .concurrent && icbAfterDirect t cx a b)

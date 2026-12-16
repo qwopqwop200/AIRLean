@@ -27,7 +27,7 @@ open AIRLean.CmdOrder
 dispatches), a relation never measured to overlap, then the cases of `unmeasured`. -/
 inductive RaceWhy where
   | trackedBlits | trackedBlitDispatch | trackedDispatches | unmeasuredRel | mlx | mtl4
-  | unknownQueue | twoBlits | blitAhead | icb
+  | opaquePass | unknownQueue | twoBlits | blitAhead | icb
   deriving DecidableEq, Repr
 
 /-- The relation in words. -/
@@ -50,6 +50,8 @@ def RaceWhy.text (r : Rel) : RaceWhy → String
       "stream also releases and polls their memory word, which the recording cannot show"
   | .mtl4 => "Metal 4 ordering overlaps were not measured on Apple M4; races involving Metal 4 " ++
       "queues or operations stay SUSPECT"
+  | .opaquePass => "the process runs an unrecorded render, acceleration-structure, resource-state, " ++
+      "or ML pass whose fences or barriers may order the pair across encoders or command buffers"
   | .unknownQueue => "a command buffer of the pair was created outside the recorder's queue hooks: " ++
       "its queue is unknown, so a tracked buffer both bind may order them"
   | .blitAhead => "a dispatch in a later command buffer of the queue never overtook a blit ahead of " ++
@@ -84,6 +86,7 @@ def raceWhy (ws : List Byte) (a b : Op) (r : Rel) (v : Verdict) : Option RaceWhy
   else if !measured r .raw then some .unmeasuredRel
   else if cross && !t.mlx.isEmpty then some .mlx
   else if (cross && cx.mtl4) || isMtl4 t a || isMtl4 t b then some .mtl4
+  else if cross && cx.opaquePass then some .opaquePass
   else if r == .crossQueue && !(knownQueue t a && knownQueue t b) then some .unknownQueue
   else if ba && bb then some .twoBlits
   else if unmeasured t cx a b r && r == .crossCB then some .blitAhead
@@ -98,6 +101,7 @@ theorem measured_dir (r : Rel) (d : Dir) : measured r d = measured r .raw := by
 theorem unmeasured_eq (a b : Op) (r : Rel) : unmeasured t cx a b r =
     (((r == .crossCB || r == .crossQueue) && !t.mlx.isEmpty) ||
       (((r == .crossCB || r == .crossQueue) && cx.mtl4) || isMtl4 t a || isMtl4 t b) ||
+      ((r == .crossCB || r == .crossQueue) && cx.opaquePass) ||
       (r == .crossQueue && !(knownQueue t a && knownQueue t b)) ||
       (cx.blits.contains a.n && cx.blits.contains b.n) ||
       (r == .crossCB && cx.blits.contains a.n != cx.blits.contains b.n && blitFirst t cx a b) ||
@@ -112,6 +116,7 @@ def RaceWhy.Holds (a b : Op) (r : Rel) : RaceWhy → Prop
   | .unmeasuredRel => ∀ d, measured r d = false
   | .mlx => (r = .crossCB ∨ r = .crossQueue) ∧ t.mlx ≠ []
   | .mtl4 => ((r = .crossCB ∨ r = .crossQueue) ∧ cx.mtl4 = true) ∨ isMtl4 t a = true ∨ isMtl4 t b = true
+  | .opaquePass => (r = .crossCB ∨ r = .crossQueue) ∧ cx.opaquePass = true
   | .unknownQueue => r = .crossQueue ∧ (knownQueue t a = false ∨ knownQueue t b = false)
   | .twoBlits => cx.blits.contains a.n ∧ cx.blits.contains b.n
   | .blitAhead => r = .crossCB ∧ cx.blits.contains a.n ≠ cx.blits.contains b.n ∧ blitFirst t cx a b

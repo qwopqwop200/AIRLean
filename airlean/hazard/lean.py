@@ -85,7 +85,7 @@ def _trace_query(t: Trace, dmap: dict, ctx: dict) -> dict:
     return {"trace": lean_trace(t), "image": [t.pid, t.epoch], **ka,
             "lines": [[*k, line(d)] for k, d in ds.items() if d is not None],
             "ctx": dict(ctx, blits=[op.n for op in t.ops if op.kind != "dispatch"], mtl4=t.mtl4,
-                        efault=bool(t.guard_efaults))}
+                        efault=bool(t.guard_efaults), opaque=bool(t.opaque_passes or t.ml_dispatches))}
 
 
 def _run(q: dict) -> dict:

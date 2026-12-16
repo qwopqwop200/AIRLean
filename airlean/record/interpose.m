@@ -4716,6 +4716,56 @@ static void hook_mtl4_ml_encoder_class(Class c) {
         ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
+    HOOK(c, "barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:", ^void(id self, NSUInteger after, NSUInteger before, NSUInteger vis) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) emit(@{@"ev": @"barrier", @"enc": @(st->encid), @"cb": @(st->cbid),
+                           @"after": @(after), @"before": @(before), @"vis": @(vis)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, after, before, vis);
+        LEAVE;
+    });
+    HOOK(c, "barrierAfterQueueStages:beforeStages:visibilityOptions:", ^void(id self, NSUInteger afterQ, NSUInteger before, NSUInteger vis) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) emit(@{@"ev": @"q_barrier", @"enc": @(st->encid), @"cb": @(st->cbid),
+                           @"kind": @"consumer", @"after": @(afterQ), @"before": @(before), @"vis": @(vis)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, afterQ, before, vis);
+        LEAVE;
+    });
+    HOOK(c, "barrierAfterStages:beforeQueueStages:visibilityOptions:", ^void(id self, NSUInteger after, NSUInteger beforeQ, NSUInteger vis) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) emit(@{@"ev": @"q_barrier", @"enc": @(st->encid), @"cb": @(st->cbid),
+                           @"kind": @"producer", @"after": @(after), @"before": @(beforeQ), @"vis": @(vis)});
+        }
+        ((void (*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, after, beforeQ, vis);
+        LEAVE;
+    });
+    HOOK(c, "updateFence:afterEncoderStages:", ^void(id self, id f, NSUInteger after) {
+        ENTER(_n);
+        if (outer && f) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) emit(@{@"ev": @"fence_update", @"enc": @(st->encid), @"cb": @(st->cbid),
+                           @"fence": @(obj_uid(f)), @"stages": @(after)});
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, after);
+        LEAVE;
+    });
+    HOOK(c, "waitForFence:beforeEncoderStages:", ^void(id self, id f, NSUInteger before) {
+        ENTER(_n);
+        if (outer && f) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) emit(@{@"ev": @"fence_wait", @"enc": @(st->encid), @"cb": @(st->cbid),
+                           @"fence": @(obj_uid(f)), @"stages": @(before)});
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, f, before);
+        LEAVE;
+    });
 }
 
 static void mtl4_ml_encoder_created(id enc, id cb) {
@@ -4726,7 +4776,7 @@ static void mtl4_ml_encoder_created(id enc, id cb) {
     st->cbid = s ? s->cbid : 0;
     st->encid = obj_uid(enc);
     objc_setAssociatedObject(enc, kState, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-    emit(@{@"ev": @"enc", @"enc": @(st->encid), @"cb": @(st->cbid), @"kind": @"ml", @"concurrent": @NO});
+    emit(@{@"ev": @"enc", @"enc": @(st->encid), @"cb": @(st->cbid), @"kind": @"ml", @"concurrent": @NO, @"mtl4": @YES});
 }
 
 static void hook_mtl4_cb_class(Class c) {
