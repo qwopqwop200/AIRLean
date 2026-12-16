@@ -87,7 +87,8 @@ _DT = {
     53: ("bool", "?", 1), 54: ("bool2", "?", 2), 55: ("bool3", "?", 3), 56: ("bool4", "?", 4),
     81: ("long", "q", 1), 82: ("long2", "q", 2), 83: ("long3", "q", 3), 84: ("long4", "q", 4),
     85: ("ulong", "Q", 1), 86: ("ulong2", "Q", 2), 87: ("ulong3", "Q", 3), 88: ("ulong4", "Q", 4),
-    121: ("bfloat", None, 1),
+    121: ("bfloat", None, 1), 122: ("bfloat2", None, 2),
+    123: ("bfloat3", None, 3), 124: ("bfloat4", None, 4),
 }
 _DT_BY_NAME = {v[0]: k for k, v in _DT.items()}
 
@@ -101,7 +102,9 @@ def constant_bytes(spec: dict) -> tuple[int, bytes]:
     name, fmt, n = _DT[dt]
     v = spec["value"]
     vals = list(v) if isinstance(v, (list, tuple)) else [v]
-    if fmt is None:  # bfloat: top half of float32
+    if fmt is None:  # bfloat: top half of float32 (bfloat3 padded to 4 elements)
+        if n == 3 and len(vals) == 3:
+            vals = vals + [0.0]
         return dt, b"".join(struct.pack("<f", float(x))[2:] for x in vals)
     if n == 3 and fmt not in "?bB":  # 3-vectors are padded to 4 elements
         vals = vals + [0]
@@ -588,7 +591,8 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
 
 # --------------------------------------------------------------------------- stderr parsing
 _VALIDATION_MARKERS = ("Invalid device", "Invalid threadgroup", "Invalid store", "Invalid load",
-                       "Invalid texture", "out of bounds", "-[MTLDebug", "validateFunctionArguments",
+                       "Invalid texture", "Invalid atomic", "Stack Overflow", "out of bounds",
+                       "-[MTLDebug", "validateFunctionArguments", "validateComputeFunctionArguments",
                        "failed assertion", "MTLValidation", "GPU Validation Error",
                        "Shader Validation")
 
