@@ -14,6 +14,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` and fails on forbidden constructs (`sorry`, `admit`, `native_decide`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or debug options) |
 | [sanitize_recorder.sh](sanitize_recorder.sh) | Builds `airlean/record/interpose.m` with ASan/UBSan and runs `clang --analyze` |
 | [build_wheel.py](build_wheel.py) | Builds the `macosx_14_0_arm64` wheel bundling the compiled Lean executables (used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
+| [generate_sbom.py](generate_sbom.py) | Generates a deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` from `pyproject.toml`, `uv.lock`, `lean/lean-toolchain`, and built release artifacts |
 
 ## Verification, snapshots & benchmarks
 
