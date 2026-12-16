@@ -163,7 +163,9 @@ checkpoint. `airlean.targets.executorch` records and analyses ExecuTorch's Metal
 (`tests/run_metal_test.sh` / `backends/apple/metal/tests/run_metal_test.sh`), reusing the
 Inductor runtime-kernel uniquification and pipeline utilities. `airlean.targets.candle`
 discovers and records Rust `candle` Metal test binaries (and `airlean.fuzz.candle_backend`
-provides the fuzzer adapter).
+provides the fuzzer adapter). `airlean.targets.ollama_mlx` records and analyses Ollama's
+`mlxrunner` binary (or `go test -c` test binary) with stage B focused on its custom Metal
+kernels.
 
 Not covered by a target: mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
 kernels, whose findings stay SUSPECT).
