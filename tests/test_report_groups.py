@@ -59,8 +59,16 @@ def test_readable_finding_line():
                 thread=((0, 0, 0), (0, 0, 1)), other_thread=((0, 1, 0), (0, 0, 0)))
     assert cli.format_finding(f) == (
         "[DEFINITE] race in k (AIR line 7) thread (0, 0, 1) of threadgroup (0, 0, 0) and thread "
-        "(0, 0, 0) of threadgroup (0, 1, 0): write on threadgroup global 'shared_in' (size 2048)")
+        "(0, 0, 0) of threadgroup (0, 1, 0): write on threadgroup global 'shared_in' (size 2048) "
+        "[id 573cfdbc1da37a87]")
     assert cli.demangle("@_ZZ3fooE9notthis") == "@_ZZ3fooE9notthis"   # length does not match
+    f.witness = (1, 0, 5)
+    assert "[seq 5, id 573cfdbc1da37a87]" in cli.format_finding(f)
+    lines = cli.format_group([f], rec="r.jsonl")
+    assert lines[-1].startswith("  next: ") and " explain ./r.jsonl --fingerprint 573cfdbc1da37a87" in lines[-1]
+    no_thread = Finding("oob-read", DEFINITE, "k", "m", line=7, witness=(1, 0, 5))
+    lines2 = cli.format_group([no_thread], rec="r.jsonl")
+    assert lines2[-1].startswith("  next: ") and " export ./r.jsonl --fingerprint " in lines2[-1]
 
 
 def test_every_kind_has_advice():

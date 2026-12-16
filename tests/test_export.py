@@ -93,6 +93,25 @@ def test_a_failed_export_leaves_no_folder(tmp_path, monkeypatch):
         export.export(rec, 0, tmp_path / "full")
 
 
+def test_export_accepts_fingerprint(tmp_path, monkeypatch):
+    from airlean import cli
+    from airlean.dispatch import DEFINITE, Finding
+    from airlean.output import finding_fingerprint
+
+    rec = tmp_path / "r.jsonl"
+    d = _bundle().d
+    d.seq, d.pid = 7, 42
+    rec.write_text(d.to_json() + "\n")
+    f = Finding("oob-read", DEFINITE, "k", "m", line=12, witness=(42, 0, 7))
+    fp = finding_fingerprint(f)
+    from airlean import analyze
+    monkeypatch.setattr(analyze, "run_pipeline", lambda ds, p, opts: analyze.Analysis(findings=[f]))
+    seen = []
+    monkeypatch.setattr(export, "export", lambda r, seq, out, **kw: seen.append((seq, kw["pid"])))
+    assert cli.main(["export", str(rec), "--fingerprint", fp[:8]]) == 0
+    assert seen == [(7, 42)]
+
+
 def test_halved_grid():
     d = Dispatch(kernel="k", dispatch_kind="threads", grid=(4095, 3, 1), threads_per_threadgroup=TPT)
     assert export.halved(d, (4095, 3, 1), 0) == (2047, 3, 1)       # the last group stays partial
