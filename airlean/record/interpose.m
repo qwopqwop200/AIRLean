@@ -1085,6 +1085,50 @@ static NSDictionary *with_caller(NSDictionary *prov, NSString *img) {
     return p;
 }
 
+static NSError *err_from_out(void *err) {
+    if (!err) return nil;
+    id obj = *(__unsafe_unretained id *)err;
+    return [obj isKindOfClass:[NSError class]] ? (NSError *)obj : nil;
+}
+
+static void record_build_failure(NSString *kind, NSString *api, NSString *name,
+                                 NSString *lib_path, NSString *img, NSError *err) {
+    if (!g_meta) return;
+    NSMutableDictionary *d = [@{@"phase": @"build-failed", @"kind": kind ?: @"", @"api": api ?: @""} mutableCopy];
+    if (name.length) d[@"name"] = name;
+    if (lib_path.length) d[@"library_path"] = lib_path;
+    if (img.length) d[@"caller_image"] = img;
+    if (err) {
+        NSString *desc = err.localizedDescription ?: @"";
+        if (desc.length > 2048) desc = [desc substringToIndex:2048];
+        d[@"error"] = desc;
+        if (err.domain) d[@"domain"] = err.domain;
+        d[@"code"] = @(err.code);
+    }
+    long seq;
+    LOCK; seq = g_seq; UNLOCK;
+    d[@"seq"] = @(seq);
+    write_line(g_meta, d);
+}
+
+static void pso_failed(NSString *api, id fn, NSString *img, NSError *err) {
+    NSDictionary *fp = fn ? get_prov(fn) : nil;
+    NSString *name = [fp[@"kernel"] isKindOfClass:[NSString class]] ? fp[@"kernel"] : nil;
+    if (!name.length && fn) {
+        @try { name = [(id<MTLFunction>)fn name]; } @catch (NSException *ex) {}
+    }
+    NSString *lp = [fp[@"library_path"] isKindOfClass:[NSString class]] ? fp[@"library_path"] : nil;
+    NSString *ci = [fp[@"caller_image"] isKindOfClass:[NSString class]] ? fp[@"caller_image"] : img;
+    record_build_failure(@"pipeline", api, name, lp, ci, err);
+}
+
+static void fn_failed(NSString *api, id lib, NSString *name, NSError *err) {
+    NSDictionary *lp = lib ? get_prov(lib) : nil;
+    NSString *path = [lp[@"library_path"] isKindOfClass:[NSString class]] ? lp[@"library_path"] : nil;
+    NSString *ci = [lp[@"caller_image"] isKindOfClass:[NSString class]] ? lp[@"caller_image"] : nil;
+    record_build_failure(@"function", api, name, path, ci, err);
+}
+
 static void pso_created(id pso, id fn, NSString *img) {
     if (!pso) return;
     NSMutableDictionary *p = [NSMutableDictionary dictionary];
@@ -2276,9 +2320,15 @@ static void hook_device_class(Class c) {
 
     HOOK(c, "newLibraryWithSource:options:error:", ^void *(id self, NSString *src, MTLCompileOptions *o, void *err) {
         ENTER(_n); CALLER;
-        void *r = ((IMP_ooe)_o)(self, _s, src, o, err);
-        if (outer && r) lib_created((__bridge id)r, @{@"library_kind": @"source", @"source": src ?: @"",
-                                                     @"compile_options": compile_options_dict(o)}, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_ooe)_o)(self, _s, src, o, ep);
+        if (outer) {
+            if (r) lib_created((__bridge id)r, @{@"library_kind": @"source", @"source": src ?: @"",
+                                                 @"compile_options": compile_options_dict(o)}, _img);
+            else record_build_failure(@"library", @"newLibraryWithSource:options:error:", nil, nil, _img,
+                                      err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newLibraryWithSource:options:completionHandler:", ^void(id self, NSString *src, MTLCompileOptions *o, MTLNewLibraryCompletionHandler h) {
@@ -2286,6 +2336,7 @@ static void hook_device_class(Class c) {
         NSDictionary *p = @{@"library_kind": @"source", @"source": src ?: @"", @"compile_options": compile_options_dict(o)};
         MTLNewLibraryCompletionHandler w = ^(id<MTLLibrary> lib, NSError *e) {
             if (lib) lib_created(lib, p, _img);
+            else record_build_failure(@"library", @"newLibraryWithSource:options:completionHandler:", nil, nil, _img, e);
             AS_PROGRAM(h(lib, e));
         };
         ((void (*)(id, SEL, id, id, id))_o)(self, _s, src, o, outer ? w : h);
@@ -2293,27 +2344,47 @@ static void hook_device_class(Class c) {
     });
     HOOK(c, "newLibraryWithURL:error:", ^void *(id self, NSURL *url, void *err) {
         ENTER(_n); CALLER;
-        void *r = ((IMP_oe)_o)(self, _s, url, err);
-        if (outer && r) lib_created((__bridge id)r, @{@"library_kind": @"metallib", @"library_path": url.path ?: url.absoluteString}, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_oe)_o)(self, _s, url, ep);
+        if (outer) {
+            NSString *lp = url.path ?: url.absoluteString;
+            if (r) lib_created((__bridge id)r, @{@"library_kind": @"metallib", @"library_path": lp}, _img);
+            else record_build_failure(@"library", @"newLibraryWithURL:error:", nil, lp, _img,
+                                      err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newLibraryWithFile:error:", ^void *(id self, NSString *path, void *err) {
         ENTER(_n); CALLER;
-        void *r = ((IMP_oe)_o)(self, _s, path, err);
-        if (outer && r) lib_created((__bridge id)r, @{@"library_kind": @"metallib", @"library_path": path ?: @""}, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_oe)_o)(self, _s, path, ep);
+        if (outer) {
+            if (r) lib_created((__bridge id)r, @{@"library_kind": @"metallib", @"library_path": path ?: @""}, _img);
+            else record_build_failure(@"library", @"newLibraryWithFile:error:", nil, path, _img,
+                                      err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newLibraryWithData:error:", ^void *(id self, id data, void *err) {
         ENTER(_n); CALLER;
         NSString *loader = outer ? loader_image(__builtin_return_address(0)) : nil;
-        void *r = ((IMP_oe)_o)(self, _s, data, err);
-        if (outer && r) {
-            NSString *p = nil;
-            if ([data isKindOfClass:[NSData class]]) p = save_lib_data((NSData *)data);
-            NSMutableDictionary *prov = [@{@"library_kind": @"metallib", @"library_path": p ?: [NSNull null],
-                                           @"library_origin": @"newLibraryWithData"} mutableCopy];
-            if (loader) prov[@"loader_image"] = loader;
-            lib_created((__bridge id)r, prov, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_oe)_o)(self, _s, data, ep);
+        if (outer) {
+            if (r) {
+                NSString *p = nil;
+                if ([data isKindOfClass:[NSData class]]) p = save_lib_data((NSData *)data);
+                NSMutableDictionary *prov = [@{@"library_kind": @"metallib", @"library_path": p ?: [NSNull null],
+                                               @"library_origin": @"newLibraryWithData"} mutableCopy];
+                if (loader) prov[@"loader_image"] = loader;
+                lib_created((__bridge id)r, prov, _img);
+            } else {
+                record_build_failure(@"library", @"newLibraryWithData:error:", nil, nil, loader ?: _img,
+                                     err ? err_from_out(err) : local_err);
+            }
         }
         LEAVE; return r;
     });
@@ -2361,26 +2432,45 @@ static void hook_device_class(Class c) {
     // ---- compute pipelines
     HOOK(c, "newComputePipelineStateWithFunction:error:", ^void *(id self, id fn, void *err) {
         ENTER(_n); CALLER;
-        void *r = ((IMP_oe)_o)(self, _s, fn, err);
-        if (outer && r) pso_created((__bridge id)r, fn, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_oe)_o)(self, _s, fn, ep);
+        if (outer) {
+            if (r) pso_created((__bridge id)r, fn, _img);
+            else pso_failed(@"newComputePipelineStateWithFunction:error:", fn, _img,
+                            err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newComputePipelineStateWithFunction:options:reflection:error:", ^void *(id self, id fn, NSUInteger opt, void *refl, void *err) {
         ENTER(_n); CALLER;
-        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, fn, opt, refl, err);
-        if (outer && r) pso_created((__bridge id)r, fn, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, fn, opt, refl, ep);
+        if (outer) {
+            if (r) pso_created((__bridge id)r, fn, _img);
+            else pso_failed(@"newComputePipelineStateWithFunction:options:reflection:error:", fn, _img,
+                            err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newComputePipelineStateWithDescriptor:options:reflection:error:", ^void *(id self, MTLComputePipelineDescriptor *desc, NSUInteger opt, void *refl, void *err) {
         ENTER(_n); CALLER;
-        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, err);
-        if (outer && r) pso_desc_created((__bridge id)r, desc, _img);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *, void *))_o)(self, _s, desc, opt, refl, ep);
+        if (outer) {
+            if (r) pso_desc_created((__bridge id)r, desc, _img);
+            else pso_failed(@"newComputePipelineStateWithDescriptor:options:reflection:error:", desc.computeFunction, _img,
+                            err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newComputePipelineStateWithFunction:completionHandler:", ^void(id self, id fn, MTLNewComputePipelineStateCompletionHandler h) {
         ENTER(_n); CALLER;
         MTLNewComputePipelineStateCompletionHandler w = ^(id<MTLComputePipelineState> p, NSError *e) {
             if (p) pso_created(p, fn, _img);
+            else pso_failed(@"newComputePipelineStateWithFunction:completionHandler:", fn, _img, e);
             AS_PROGRAM(h(p, e));
         };
         ((void (*)(id, SEL, id, id))_o)(self, _s, fn, outer ? w : h);
@@ -2390,6 +2480,7 @@ static void hook_device_class(Class c) {
         ENTER(_n); CALLER;
         MTLNewComputePipelineStateWithReflectionCompletionHandler w = ^(id<MTLComputePipelineState> p, MTLComputePipelineReflection *rf, NSError *e) {
             if (p) pso_created(p, fn, _img);
+            else pso_failed(@"newComputePipelineStateWithFunction:options:completionHandler:", fn, _img, e);
             AS_PROGRAM(h(p, rf, e));
         };
         ((void (*)(id, SEL, id, NSUInteger, id))_o)(self, _s, fn, opt, outer ? w : h);
@@ -2400,6 +2491,7 @@ static void hook_device_class(Class c) {
         MTLComputePipelineDescriptor *dc = outer ? [desc copy] : nil;  // the program may change desc before h runs
         MTLNewComputePipelineStateWithReflectionCompletionHandler w = ^(id<MTLComputePipelineState> p, MTLComputePipelineReflection *rf, NSError *e) {
             if (p) pso_desc_created(p, dc, _img);
+            else pso_failed(@"newComputePipelineStateWithDescriptor:options:completionHandler:", dc.computeFunction, _img, e);
             AS_PROGRAM(h(p, rf, e));
         };
         ((void (*)(id, SEL, id, NSUInteger, id))_o)(self, _s, desc, opt, outer ? w : h);
@@ -2475,13 +2567,22 @@ static void hook_library_class(Class c) {
     HOOK(c, "newFunctionWithName:", ^void *(id self, NSString *name) {
         ENTER(_n);
         void *r = ((IMP_oo)_o)(self, _s, name);
-        if (outer && r) fn_created((__bridge id)r, self, name, nil);
+        if (outer) {
+            if (r) fn_created((__bridge id)r, self, name, nil);
+            else fn_failed(@"newFunctionWithName:", self, name, nil);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newFunctionWithName:constantValues:error:", ^void *(id self, NSString *name, id cv, void *err) {
         ENTER(_n);
-        void *r = ((IMP_ooe)_o)(self, _s, name, cv, err);
-        if (outer && r) fn_created((__bridge id)r, self, name, cv ? objc_getAssociatedObject(cv, kConst) : nil);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_ooe)_o)(self, _s, name, cv, ep);
+        if (outer) {
+            if (r) fn_created((__bridge id)r, self, name, cv ? objc_getAssociatedObject(cv, kConst) : nil);
+            else fn_failed(@"newFunctionWithName:constantValues:error:", self, name,
+                           err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newFunctionWithName:constantValues:completionHandler:", ^void(id self, NSString *name, id cv, void (^h)(id<MTLFunction>, NSError *)) {
@@ -2490,6 +2591,7 @@ static void hook_library_class(Class c) {
         id lib = self;
         void (^w)(id<MTLFunction>, NSError *) = ^(id<MTLFunction> f, NSError *e) {
             if (f) fn_created(f, lib, name, consts);
+            else fn_failed(@"newFunctionWithName:constantValues:completionHandler:", lib, name, e);
             AS_PROGRAM(h(f, e));
         };
         ((void (*)(id, SEL, id, id, id))_o)(self, _s, name, cv, outer ? w : h);
@@ -2497,9 +2599,15 @@ static void hook_library_class(Class c) {
     });
     HOOK(c, "newFunctionWithDescriptor:error:", ^void *(id self, MTLFunctionDescriptor *desc, void *err) {
         ENTER(_n);
-        void *r = ((IMP_oe)_o)(self, _s, desc, err);
-        if (outer && r) fn_created((__bridge id)r, self, desc.name,
-                                   desc.constantValues ? objc_getAssociatedObject(desc.constantValues, kConst) : nil);
+        NSError * __autoreleasing local_err = nil;
+        void *ep = (outer && !err) ? (void *)&local_err : err;
+        void *r = ((IMP_oe)_o)(self, _s, desc, ep);
+        if (outer) {
+            if (r) fn_created((__bridge id)r, self, desc.name,
+                              desc.constantValues ? objc_getAssociatedObject(desc.constantValues, kConst) : nil);
+            else fn_failed(@"newFunctionWithDescriptor:error:", self, desc.name,
+                           err ? err_from_out(err) : local_err);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newFunctionWithDescriptor:completionHandler:", ^void(id self, MTLFunctionDescriptor *desc, void (^h)(id<MTLFunction>, NSError *)) {
@@ -2509,6 +2617,7 @@ static void hook_library_class(Class c) {
         id lib = self;
         void (^w)(id<MTLFunction>, NSError *) = ^(id<MTLFunction> f, NSError *e) {
             if (f) fn_created(f, lib, name, consts);
+            else fn_failed(@"newFunctionWithDescriptor:completionHandler:", lib, name, e);
             AS_PROGRAM(h(f, e));
         };
         ((void (*)(id, SEL, id, id))_o)(self, _s, desc, outer ? w : h);

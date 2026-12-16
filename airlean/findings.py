@@ -100,6 +100,8 @@ LEAN = {
     "live-validation": _lean_observed,
     "non-interference": _lean_observed,
     "layout-replay": _lean_observed,
+    "build-fail": lambda f, det: (None if str(det.get("lean", "")).startswith("verified") else
+                                  f"verdictcheck did not decide build-fail ({det.get('lean') or 'not asked'})"),
     "api-lifetime": lambda f, det: None,        # apicheck decides
     "api-concurrent": lambda f, det: None,
     "api-validation": lambda f, det: None,

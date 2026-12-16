@@ -89,6 +89,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "live-validation" => [("verdictcheck", "live-validation")]
   | "non-interference" => [("verdictcheck", "non-interference")]
   | "layout-replay" => [("verdictcheck", "layout-replay")]
+  | "build-fail" => [("verdictcheck", "build-fail")]
   | "api-lifetime" => [("apicheck", "api-lifetime")]
   | "api-concurrent" => [("apicheck", "api-concurrent")]
   | "api-validation" => [("apicheck", "api-validation")]

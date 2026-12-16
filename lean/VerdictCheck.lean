@@ -3,6 +3,7 @@ import AIRLean.Verdict.Diffexec
 import AIRLean.Verdict.StageA
 import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
+import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.JsonLax
 import AIRLean.Verdict.Fixups
 import AIRLean.Verdict.Select
@@ -184,6 +185,7 @@ def answer (j : Json) : Except String Json := do
       | some m => pure (Json.mkObj [("confirmed", .bool m.isEmpty), ("missing", .arr (m.map .str).toArray)])
       | none => throw s!"unknown observation path {p}"
     | v => throw s!"path is not a string: {v.compress}"
+  | .str "build-fail" => pure (BuildFail.answer j)
   | .str "tables" => pure (tables (← extraBugs j))
   | .str "echo" => pure (Json.mkObj [("value", get j "value")])
   | .str op => match Select.answer? op j with
@@ -235,6 +237,10 @@ def sealAnswer (req ans : Json) : IO Unit := do
       else if p == "layout-replay" then
         emit "layout-replay" "layout-mismatch" Seal.CONFIRMED k
       else pure ()
+  | .str "build-fail" =>
+    let t := str ans "tier"
+    if t == Seal.DEFINITE then
+      emit "build-fail" "kernel-build-failed" Seal.DEFINITE (str req "kernel")
   | _ => pure ()
 
 partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
