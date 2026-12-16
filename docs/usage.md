@@ -570,11 +570,25 @@ one `check` saves under `out/results/check/`).
 
 ### GitHub Action
 
-`action.yml` at the root of this repository is a composite action that installs AIRLean and
-runs `check` on a macOS runner. It writes GitHub annotations and a step summary, a SARIF file
-and the findings document, and the step fails with the exit status of `check`.
+`action.yml` at the root of this repository is a composite action (`qwopqwop200/AIRLean@v1`,
+also pinnable by commit SHA) that installs AIRLean and runs `check` (or `kernel --spec`) on a
+macOS runner. It writes GitHub annotations and a step summary, saves/restores PR-mode baselines
+via `actions/cache`, runs `airlean diff` against the restored baseline, optionally uploads
+SARIF 2.1.0, and fails with the check's exit status. See
+[examples/github-action/airlean-pr.yml](../examples/github-action/airlean-pr.yml) for a
+complete PR-mode workflow.
 
 ```yaml
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
 jobs:
   airlean:
     runs-on: macos-latest       # or a self-hosted Apple-silicon runner, see below
@@ -582,24 +596,30 @@ jobs:
       - uses: actions/checkout@<commit-sha>  # vX
       - run: python3 -m venv .venv && .venv/bin/pip install mlx
       - id: airlean
-        uses: qwopqwop200/AIRLean@<commit-sha>  # vX
+        uses: qwopqwop200/AIRLean@v1
         with:
           command: .venv/bin/python tests/gpu_smoke.py
           args: --quick
+          baseline: auto
+          upload-sarif: "true"
 ```
 
-| Input | Meaning |
-|---|---|
-| `command` | The program to check, with its interpreter (required). Split like a shell command line, with `eval`: never put untrusted text such as a pull request's title in it |
-| `args` | Further options of `check` (split the same way) |
-| `airlean` | A pip requirement to install instead of the action's own commit: the macOS arm64 wheel, which carries the Lean executables. Without it the action installs its own commit and builds them there (elan; `lean/.lake` is cached by the sources' hash, so only a new AIRLean version builds from scratch) |
+| Input | Default | Meaning |
+|---|---|---|
+| `command` | `""` | The program to check, with its interpreter. Split like a shell command line, with `eval`: never put untrusted text such as a pull request's title in it. Required unless `kernel-spec` is given |
+| `kernel-spec` | `""` | Run `airlean kernel --spec PATH` instead of `airlean check -- COMMAND` |
+| `args` | `""` | Further options of `check` or `kernel` (split the same way) |
+| `airlean` | `airlean` | Wheel install by default (`airlean`, or a pinned pip requirement / wheel URL such as `airlean==0.1.0`, which carries the Lean executables). Pass `source` to install the action's own checkout and build Lean via elan (`lean/.lake` is cached by sources hash) |
+| `baseline` | `auto` | PR-mode baseline handling: `auto` (save on `push`, restore + `--new-since` + `airlean diff` on `pull_request`), `save`, `compare`, or `off` |
+| `baseline-key` | `airlean-baseline` | Cache key prefix for saving and restoring the branch baseline JSON |
+| `changed-since` | `"false"` | When a baseline is restored for `check`, also pass `--changed-since` to skip unchanged kernels |
+| `upload-sarif` | `"false"` | Set `"true"` to upload the SARIF 2.1.0 file via `github/codeql-action/upload-sarif` (needs `security-events: write`; private repositories need GitHub Advanced Security) |
+| `sarif-category` | `airlean` | Category passed to `upload-sarif` |
 
-Outputs: `exit-code`, `sarif` and `json` (paths under `$RUNNER_TEMP/airlean/results`, where
-`AIRLEAN_OUT` points). To show the findings in code scanning, upload the SARIF file with
-`github/codeql-action/upload-sarif` (pinned by commit SHA) and
-`sarif_file: ${{ steps.airlean.outputs.sarif }}`; private repositories need GitHub Advanced
-Security for that. Findings without a file location in the repository (library kernels) may
-not show there; the step summary shows every group. The annotations need nothing.
+Outputs: `exit-code`, `sarif`, `json`, `diff-json` (when a baseline was compared), and
+`baseline-restored` (`true`/`false`). Findings without a file location in the repository
+(library kernels) may not show in code scanning; the step summary shows every group and the
+baseline diff. The annotations need nothing.
 
 Hosted runners: GitHub's macOS runners are virtual machines with a paravirtual Metal device,
 not an Apple GPU. What AIRLean can do there (recording, GPU validation, the per-run canaries)
