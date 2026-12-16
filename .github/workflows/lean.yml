@@ -3,9 +3,9 @@ name: Lean
 on:
   push:
     branches: [main]
-    paths: ["lean/**", "scripts/lean_forbidden.py", ".github/workflows/lean.yml"]
+    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", ".github/workflows/lean.yml"]
   pull_request:
-    paths: ["lean/**", "scripts/lean_forbidden.py", ".github/workflows/lean.yml"]
+    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", ".github/workflows/lean.yml"]
   workflow_dispatch:
 
 permissions:

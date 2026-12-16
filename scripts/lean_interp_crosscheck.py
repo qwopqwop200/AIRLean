@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
-"""Compare compiled Lean decider executables against `lake env lean --run` (interpreter) (D6 / #68).
+"""Compare compiled Lean decider executables against `lake env lean --run` (interpreter) (D6 / L4).
 
 Runs a suite of golden request payloads through both:
   1. the compiled native binary (`lean/.lake/build/bin/<exe>`), and
   2. the Lean interpreter (`lake env lean --run <Root>.lean`)
 
-and verifies that every output line matches exactly. This checks that Lean's native code
-generator agrees with the interpreter on the decider paths.
+and verifies that every output line matches (ignoring wall-clock timing tokens such as `ms=`).
+This checks that Lean's native code generator agrees with the interpreter across the decider
+executables: verdictcheck, coveragecheck, fuzzcheck, apicheck, nancheck, hazardcheck,
+overflowcheck (including noinline interprocedural helpers), symbcheck (formula + --air),
+airlean-check, and proveCheck.
 
 Exit 0 when every decider and golden case agrees, 1 on any mismatch or failure.
 """
@@ -14,17 +17,111 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 LEAN_DIR = REPO / "lean"
 BIN_DIR = LEAN_DIR / ".lake" / "build" / "bin"
 
+_CLEAN_LL = """\
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
+target triple = "air64-apple-macosx14.0.0"
+
+define void @k(i32 addrspace(1)* %out, i32 addrspace(1)* %in, i32 %gid) {
+entry:
+  %i = and i32 %gid, 3
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %i
+  %v = load i32, i32 addrspace(1)* %q, align 4
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  store i32 %v, i32 addrspace(1)* %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{void (i32 addrspace(1)*, i32 addrspace(1)*, i32)* @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}
+!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1}
+!5 = !{i32 2, !"air.thread_position_in_grid"}
+"""
+
+_OVF_NOINLINE_LL = """\
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
+target triple = "air64-apple-macosx14.0.0"
+
+define i32 @idx_helper(i32 %a, i32 %b) noinline {
+entry:
+  %p = mul i32 %a, %b
+  ret i32 %p
+}
+
+define void @k(i32 addrspace(1)* %out, i32 %gid) {
+entry:
+  %idx = call i32 @idx_helper(i32 %gid, i32 100000)
+  %ext = zext i32 %idx to i64
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i64 %ext
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{void (i32 addrspace(1)*, i32)* @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}
+!4 = !{i32 1, !"air.thread_position_in_grid"}
+"""
+
+_BUGGY_LL = """\
+target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
+target triple = "air64-apple-macosx14.0.0"
+
+define void @k(i32 addrspace(1)* %out, i32 addrspace(1)* %in, i32 %gid) {
+entry:
+  %i = add i32 %gid, 4
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void
+}
+
+!air.kernel = !{!0}
+!0 = !{void (i32 addrspace(1)*, i32 addrspace(1)*, i32)* @k, !1, !2}
+!1 = !{}
+!2 = !{!3, !4, !5}
+!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}
+!4 = !{i32 1, !"air.buffer", !"air.location_index", i32 1, i32 1, !"air.read", !"air.address_space", i32 1}
+!5 = !{i32 2, !"air.thread_position_in_grid"}
+"""
+
+_PROVE_SPEC = """\
+kernel k
+grid 4
+threadgroup 4
+buffer 0 out u32[4]
+buffer 1 in u32[4]
+ensure for i in 0..4: out[i] == in[i]
+"""
+
+
+def _find_cadical() -> str | None:
+    """Locate Lean's bundled cadical (or system cadical) without importing airlean."""
+    try:
+        r = subprocess.run(["elan", "which", "cadical"], cwd=LEAN_DIR, capture_output=True, text=True, timeout=10)
+        if r.returncode == 0 and r.stdout.strip():
+            return r.stdout.strip()
+    except OSError:
+        pass
+    return shutil.which("cadical")
+
 
 def golden_cases() -> list[tuple[str, str, list[str]]]:
-    """Return ``[(exe_name, root_lean_file, stdin_lines)]`` covering core Lean deciders."""
+    """Return ``[(exe_name, root_lean_file, stdin_lines)]`` covering stdin-driven Lean deciders."""
     return [
         (
             "verdictcheck",
@@ -63,12 +160,14 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                 }),
                 json.dumps({
                     "op": "observed",
-                    "kind": "ggml-exact",
-                    "exact": True,
+                    "path": "ggml-exact",
+                    "kernel": "k",
+                    "exact_op": True,
+                    "exact_fill": True,
+                    "cpu_consistent": True,
+                    "exact_diff": 1,
                     "reps": 3,
-                    "ref_within": True,
                     "fresh": "REPRODUCED",
-                    "apple_code": False,
                 }),
                 json.dumps({
                     "op": "kernel-identity",
@@ -87,25 +186,27 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                 json.dumps({
                     "sem": True,
                     "launches": [
-                        ["chosen", ["ok", "", "", "k.ll", True, 4, 4, False, True], None],
-                        ["filtered", None, None],
+                        ["chosen", ["ok", "", "", True, True, 4, 4, False, True], False, None],
+                        ["filtered", None, False, None],
                     ],
                 }),
                 json.dumps({
                     "sem": True,
                     "launches": [
-                        ["chosen", ["time_limit", "", "", "k.ll", True, 2, 16, True, True], None],
+                        ["chosen", ["time_limit", "", "", True, True, 2, 16, True, True], False, None],
                     ],
                 }),
+                json.dumps({"below": [1, 2, 3, 4]}),
             ],
         ),
         (
             "fuzzcheck",
             "FuzzCheck.lean",
             [
-                "id=c1 op=add dt=f32 gpu=1.5 ref=1.5 x=0.5 y=1.0",
-                "id=c2 op=add dt=f32 gpu=9.0 ref=1.5 x=0.5 y=1.0",
-                "id=c3 op=mul dt=f16 gpu=6.0 ref=6.0 x=2.0 y=3.0",
+                "id=c0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32",
+                "id=c1 op=torch.right_shift dt=int32 odt=int32 gpu=-1 ref=-1 x=-12 y=32",
+                "id=c2 op=torch.add dt=float32 odt=float32 gpu=4008000000000000 ref=4008000000000000 x=3ff0000000000000 y=4000000000000000",
+                "id=c3 op=torch.exp dt=float32 odt=float32 gpu=4005bf0a80000000 ref=4005bf0a8b145769 x=3ff0000000000000",
             ],
         ),
         (
@@ -120,7 +221,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                         "Compute Function(k): missing Buffer binding at index 1 for in[0].",
                         "unrelated warning",
                     ],
-                    "residency": [],
+                    "residency": [[None, False]],
                 }),
             ],
         ),
@@ -134,7 +235,7 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                     "callee": "",
                     "kind": "float",
                     "operands": [[0], [0]],
-                    "result": [0x7FC00000],
+                    "result": [0x7FF8000000000000],
                 }),
                 json.dumps({
                     "op": "origin",
@@ -142,49 +243,177 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
                 }),
             ],
         ),
+        (
+            "hazardcheck",
+            "HazardCheck.lean",
+            [
+                json.dumps({
+                    "launch": [[[32, 1, 1], 1024, True, 0, 0], [[2048, 1, 1], 1024, True, 0, 0]],
+                    "unwritten": [[True, True, False, False, False, False]],
+                }),
+                json.dumps({
+                    "trace": {
+                        "cbs": [[1, 10, 5, None, None, None]],
+                        "encs": [[2, 1, 1, True, True]],
+                        "ops": [[2, 2, 1, [7]], [3, 2, 1, [7]]],
+                        "may_write": [[2, 7]],
+                    },
+                    "order": [[2, 3, 7]],
+                }),
+            ],
+        ),
+        (
+            "overflowcheck",
+            "OverflowCheck.lean",
+            [
+                json.dumps({"text": _CLEAN_LL, "kernel": "k"}),
+                json.dumps({"text": _OVF_NOINLINE_LL, "kernel": "k"}),
+            ],
+        ),
     ]
 
 
-def _run_compiled(exe: str, payload: str, timeout: float) -> list[str]:
+def _run_compiled(exe: str, payload: str, timeout: float,
+                  *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
     bin_path = BIN_DIR / exe
     if not bin_path.exists():
         raise RuntimeError(f"missing compiled binary: {bin_path}")
-    p = subprocess.run([str(bin_path)], input=payload, capture_output=True, text=True, timeout=timeout)
-    if p.returncode != 0:
+    argv = [str(bin_path), *(extra_args or ())]
+    p = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=timeout)
+    if not allow_nonzero and p.returncode != 0:
         raise RuntimeError(f"{exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
     return p.stdout.splitlines()
 
 
-def _run_interpreted(root_lean: str, payload: str, timeout: float) -> list[str]:
+def _run_interpreted(root_lean: str, payload: str, timeout: float,
+                     *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
+    argv = ["lake", "env", "lean", "--run", root_lean, *(extra_args or ())]
     p = subprocess.run(
-        ["lake", "env", "lean", "--run", root_lean],
+        argv,
         cwd=LEAN_DIR,
         input=payload,
         capture_output=True,
         text=True,
         timeout=timeout,
     )
-    if p.returncode != 0:
+    if not allow_nonzero and p.returncode != 0:
         raise RuntimeError(f"lean --run {root_lean} failed (exit {p.returncode}): {p.stderr[-500:]}")
     return p.stdout.splitlines()
+
+
+_TIMING_TOKEN = re.compile(r"\b(?:ms|blast|sat|check)=[0-9.]+")
+
+
+def _strip_timing_json(obj):
+    if isinstance(obj, dict):
+        return {k: _strip_timing_json(v) for k, v in obj.items() if k not in ("ms", "time_ms", "times")}
+    if isinstance(obj, list):
+        return [_strip_timing_json(x) for x in obj]
+    return obj
 
 
 def _equal_line(a: str, b: str) -> bool:
     if a == b:
         return True
     try:
-        return json.loads(a) == json.loads(b)
+        return _strip_timing_json(json.loads(a)) == _strip_timing_json(json.loads(b))
     except json.JSONDecodeError:
-        return False
+        return _TIMING_TOKEN.sub("T", a).split() == _TIMING_TOKEN.sub("T", b).split()
+
+
+def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
+    """Cross-check CLI/solver deciders: symbcheck (formula + --air), airlean-check, and proveCheck."""
+    total = 0
+    mismatches: list[str] = []
+    cadical = _find_cadical()
+    cargs = ["--cadical", cadical] if cadical else []
+
+    with tempfile.TemporaryDirectory(prefix="airlean-xcheck-") as td:
+        tmp = Path(td)
+        clean_ll = tmp / "clean.ll"
+        buggy_ll = tmp / "buggy.ll"
+        spec_p = tmp / "clean.spec"
+        clean_ll.write_text(_CLEAN_LL)
+        buggy_ll.write_text(_BUGGY_LL)
+        spec_p.write_text(_PROVE_SPEC)
+
+        # 1. symbcheck formula mode
+        formula_payload = "var 8 x\neq 1 0 0\ngoal 1\nvar 8 x\neq 1 0 #1\ngoal 1\n"
+        comp = _run_compiled("symbcheck", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
+        interp = _run_interpreted("SymbCheck.lean", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
+        if len(comp) != len(interp) or len(comp) != 2:
+            mismatches.append(f"symbcheck(formula): line count mismatch (compiled {len(comp)}, interp {len(interp)})")
+        else:
+            for i, (c_line, i_line) in enumerate(zip(comp, interp)):
+                total += 1
+                if not _equal_line(c_line, i_line):
+                    mismatches.append(f"symbcheck(formula)[{i}] mismatch:\n  compiled:    {c_line}\n  interpreted: {i_line}")
+
+        # 2. symbcheck --air mode
+        air_req = json.dumps({
+            "air": str(clean_ll), "kernel": "k", "ftz": False,
+            "allocs": [
+                {"id": 1, "size": 16, "file": None, "known": []},
+                {"id": 2, "size": 16, "file": None, "known": []},
+            ],
+            "globals": {},
+            "args": [1 << 40, 2 << 40, "thread_position_in_grid"],
+            "dispatch": "threads", "grid": [4, 1, 1], "threadgroup_size": [4, 1, 1],
+            "threadgroups_per_grid": [1, 1, 1], "tg": [0, 0, 0], "lid": [0, 0, 0],
+            "kind": "oob-write", "line": 9, "fuel": 200,
+        }) + "\n"
+        comp = _run_compiled("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
+        interp = _run_interpreted("SymbCheck.lean", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
+        total += 1
+        if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
+            mismatches.append(f"symbcheck(--air) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
+
+        # 3. airlean-check (verified & refuted decider certs)
+        certs = [
+            ("verified-fuzz", {
+                "schema": "airlean-witness", "version": 2, "decider": "fuzzcheck",
+                "finding": {"kind": "numeric", "tier": "confirmed", "kernel": "k", "source": "fuzz"},
+                "payload": {"request": "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32"},
+            }),
+            ("refuted-observed", {
+                "schema": "airlean-witness", "version": 2, "decider": "observed",
+                "finding": {"kind": "ggml-exact", "tier": "confirmed", "kernel": "k", "source": "observed"},
+                "payload": {"op": "observed", "request": {
+                    "path": "ggml-exact", "kernel": "k", "exact_op": True, "exact_fill": True,
+                    "cpu_consistent": True, "exact_diff": 0, "reps": 3, "fresh": "REPRODUCED",
+                }},
+            }),
+        ]
+        for label, cert in certs:
+            cp = tmp / f"{label}.cert.json"
+            cp.write_text(json.dumps(cert))
+            comp = _run_compiled("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            interp = _run_interpreted("AirCheck.lean", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            total += 1
+            if comp != interp or not comp:
+                mismatches.append(f"airlean-check({label}) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
+
+        # 4. proveCheck (proved clean kernel + refuted buggy kernel)
+        for label, ll_p in (("proved", clean_ll), ("refuted", buggy_ll)):
+            args = [str(spec_p), str(ll_p), *cargs, "--timeout", "10", "--samples", "4", "--seed", "1"]
+            comp = _run_compiled("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            interp = _run_interpreted("ProveCheck.lean", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            total += 1
+            if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
+                mismatches.append(f"proveCheck({label}) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
+
+    return total, mismatches
 
 
 def compare_deciders(
     cases: list[tuple[str, str, list[str]]] | None = None,
     *,
     timeout: float = 120.0,
+    include_cli: bool | None = None,
 ) -> tuple[int, list[str]]:
     """Run compiled vs interpreted deciders; return ``(total_cases, mismatches)``."""
     suite = cases if cases is not None else golden_cases()
+    run_cli = (cases is None) if include_cli is None else include_cli
     total = 0
     mismatches: list[str] = []
     for exe, root_lean, lines in suite:
@@ -199,29 +428,27 @@ def compare_deciders(
         for i, (c_line, i_line) in enumerate(zip(comp, interp)):
             total += 1
             if not _equal_line(c_line, i_line):
-                mismatches.append(f"{exe}[{i}]: compiled={c_line[:160]} != interp={i_line[:160]}")
+                mismatches.append(
+                    f"{exe}[{i}] mismatch:\n  compiled:    {c_line}\n  interpreted: {i_line}"
+                )
+    if run_cli:
+        cli_total, cli_bad = _compare_cli_deciders(timeout=timeout)
+        total += cli_total
+        mismatches.extend(cli_bad)
     return total, mismatches
 
 
-def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    ap.add_argument("--only", nargs="*", help="subset of decider names to check")
-    ap.add_argument("--timeout", type=float, default=120.0)
-    a = ap.parse_args(argv)
-    suite = golden_cases()
-    if a.only:
-        want = set(a.only)
-        suite = [c for c in suite if c[0] in want]
-        if not suite:
-            print(f"error: no matching deciders for {sorted(want)}", file=sys.stderr)
-            return 2
-    total, bad = compare_deciders(suite, timeout=a.timeout)
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description="Cross-check compiled Lean deciders vs Lean interpreter.")
+    ap.add_argument("--timeout", type=float, default=120.0, help="per-process timeout in seconds")
+    args = ap.parse_args(argv)
+    total, bad = compare_deciders(timeout=args.timeout)
     if bad:
+        print(f"FAIL: {len(bad)} mismatch(es) across {total} golden cases:", file=sys.stderr)
         for m in bad:
-            print(f"MISMATCH: {m}", file=sys.stderr)
-        print(f"lean interp crosscheck FAILED: {len(bad)} mismatch(es) across {total} golden case(s)", file=sys.stderr)
+            print(" ", m, file=sys.stderr)
         return 1
-    print(f"lean interp crosscheck ok: {len(suite)} deciders, {total} golden cases matched")
+    print(f"OK: compiled binaries match Lean interpreter on all {total} golden cases.")
     return 0
 
 
