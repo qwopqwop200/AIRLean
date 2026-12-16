@@ -606,7 +606,9 @@ def pipeline_options(a):
                    max_per_kernel=(2 if a.quick else 0) if a.max_per_kernel is None else a.max_per_kernel,
                    threadgroups=a.threadgroups, witness=bool(getattr(a, "witness", None)),
                    allow_gpu=getattr(a, "allow_gpu", False), progress=Progress(budget=budget), log=print,
-                   cache=not getattr(a, "no_cache", True), unchanged=getattr(a, "unchanged", frozenset()),
+                   cache=not getattr(a, "no_cache", True),
+                   resume=getattr(a, "resume", None),
+                   unchanged=getattr(a, "unchanged", frozenset()),
                    live=getattr(a, "live", None))
 
 
@@ -1894,6 +1896,9 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--precision", action="store_true",
                     help="also run the shadow-precision mode on launches with exact inputs: SUSPECT "
                          "precision-loss findings (docs/findings.md)")
+    an.add_argument("--resume", nargs="?", const=True, default=None, metavar="JOURNAL.jsonl",
+                    help="write completed launch results incrementally to a per-run journal and "
+                         "resume from it after an interruption (default path under out/cache/journals/)")
     _filter_opts(an)
     _preview(an)
     _report_opts(an)
