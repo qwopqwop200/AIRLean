@@ -474,6 +474,16 @@ end AxiomAudit
   AIRLean.Sem.MonitorAddr.unknownLvl_inexact
   AIRLean.Sem.MathTab.ops_untabled
   AIRLean.Sem.MathTab.ops_tabled
+  AIRLean.Sem.SpecUlp.ordKey_ofOrdKey
+  AIRLean.Sem.SpecUlp.ordKey_le_top
+  AIRLean.Sem.SpecUlp.ordKey_stepDown_le
+  AIRLean.Sem.SpecUlp.ordKey_le_stepUp
+  AIRLean.Sem.SpecUlp.enclose_mem
+  AIRLean.Sem.SpecUlp.fcmpIv_olt_sound
+  AIRLean.Sem.SpecUlp.fcmpIv_ogt_sound
+  AIRLean.Sem.SpecUlp.fcmpIv_ole_sound
+  AIRLean.Sem.SpecUlp.fcmpIv_oge_sound
+  AIRLean.Sem.SpecUlp.fcmpIv_overlap_none
   AIRLean.Sem.Texture.texel_exact
   AIRLean.Sem.Texture.readSh_false
   AIRLean.Sem.Texture.decode_uint
