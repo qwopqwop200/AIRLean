@@ -159,7 +159,9 @@ would reach the half-precision instantiations.
 `airlean.targets.sdcpp` reuses the ggml Metal target for `stable-diffusion.cpp` diffusion
 kernels (`conv2d`/`im2col`, `GROUP_NORM`, `UPSCALE`/`PAD`, attention/activations), either via
 ggml's `test-backend-ops` (`SD_OPS_RUNS`) or a `sd-cli` binary with a small random-weight
-checkpoint.
+checkpoint. `airlean.targets.executorch` records and analyses ExecuTorch's Metal test suite
+(`tests/run_metal_test.sh` / `backends/apple/metal/tests/run_metal_test.sh`), reusing the
+Inductor runtime-kernel uniquification and pipeline utilities.
 
 Not covered by a target: candle, mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
 kernels, whose findings stay SUSPECT).
