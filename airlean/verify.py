@@ -194,6 +194,7 @@ def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str],
     old = _unrenamed(d)
     shown = old or d
     bc_sha = _bitcode_sha256(shown, shown.kernel)
+    trust = det.get("trust")
     return {"schema": SCHEMA, "schema_version": VERSION, "airlean_version": __version__,
             "recording": str(Path(rec).resolve()) if rec else None,
             "dispatch": {"pid": d.pid, "epoch": d.epoch, "seq": d.seq, "kernel": shown.kernel,
@@ -212,12 +213,52 @@ def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str],
             "finding": {"kind": f.kind, "tier": f.tier, "line": f.line, "source": det.get("source", "sem"),
                         "thread": jsonable(f.thread), "other_thread": jsonable(f.other_thread),
                         "fact": {k: det[k] for k in CERT_FACT_KEYS if k in det},
+                        **({"trust": trust} if trust is not None else {}),
                         "address": f.address, "message": f.message}}
 
 
+DECIDERS = ("fuzzcheck", "observed", "apicheck", "hazardcheck", "overflowcheck")
+
+
+def decider_certificate(decider: str, finding: dict, payload: dict, *,
+                        rec: Optional[str | Path] = None, dispatch: Optional[dict] = None,
+                        air_path: Optional[str | Path] = None) -> dict:
+    """Build a version-2 `airlean-witness` certificate for any non-stage-B Lean decider
+    (`fuzzcheck`, `observed`, `apicheck`, `hazardcheck`, `overflowcheck`), re-verified by
+    `airlean verify` (`airlean-check` / `AIRLean.Rec.DeciderCert`)."""
+    from . import __version__
+    from . import verdict as _verdict
+    if decider not in DECIDERS:
+        raise ValueError(f"unsupported decider {decider!r}; expected one of {DECIDERS}")
+    fdict = dict(finding)
+    if "trust" not in fdict:
+        ans = _verdict.decide("trust record", {
+            "op": "trust", "source": fdict.get("source", decider),
+            "kind": fdict.get("kind", ""), "rule": fdict.get("rule", "")})
+        fdict["trust"] = ans["trust"]
+    ll_path = str(Path(air_path).resolve()) if air_path else None
+    ll_sha = _sha(Path(air_path).read_bytes()) if air_path and Path(air_path).is_file() else None
+    if ll_sha is None and isinstance(payload.get("text"), str):
+        ll_sha = _sha(payload["text"].encode())
+    return {
+        "schema": SCHEMA,
+        "schema_version": VERSION,
+        "airlean_version": __version__,
+        "decider": decider,
+        "recording": str(Path(rec).resolve()) if rec else None,
+        "dispatch": dispatch or {"kernel": fdict.get("kernel") or decider, "seq": 0},
+        **({"air_path": ll_path} if ll_path else {}),
+        **({"air_sha256": ll_sha} if ll_sha else {}),
+        "finding": fdict,
+        "payload": payload,
+    }
+
+
 def file_name(cert: dict, n: int) -> str:
-    d, f = cert["dispatch"], cert["finding"]
-    return f"{n:03d}-{f['kind']}-{d['kernel'][:60]}-seq{d['seq']}-line{f['line']}.json"
+    d, f = cert.get("dispatch") or {}, cert["finding"]
+    kernel = str(d.get("kernel") or cert.get("decider") or "kernel")[:60]
+    seq = d.get("seq", 0)
+    return f"{n:03d}-{f['kind']}-{kernel}-seq{seq}-line{f.get('line')}.json"
 
 
 # --------------------------------------------------------------------------- the Lean check

@@ -184,15 +184,31 @@ def tier_violation(f) -> Optional[str]:
     return violations([f])[0]
 
 
+def trust_records(findings) -> list:
+    """Per-finding trust records (`details.trust`: decider, proved theorems, assumptions) from
+    verdictcheck (`AIRLean.Verdict.Trust`)."""
+    if not findings:
+        return []
+    reqs = [{"op": "trust", "source": (f.details or {}).get("source", "sem"),
+             "kind": f.kind, "rule": (f.details or {}).get("rule", "")} for f in findings]
+    return [g["trust"] for g in verdict.answers("trust records", reqs)]
+
+
+def trust_record(f) -> dict:
+    """Trust record of one finding."""
+    return trust_records([f])[0]
+
+
 def guard_tiers(findings, stats=None, *, strict: Optional[bool] = None) -> list:
     """findings with every CONFIRMED/DEFINITE finding that breaks its rule made SUSPECT
     `internal-invariant` (counted in stats["internal-invariant"]), and every one no Lean checker
     decided made SUSPECT (lean_gap; details.lean = "no checker: <why>", counted in
-    stats["lean:no checker"]); the others get details.verdict = "lean". strict (default: under
-    pytest) raises TierInvariantError instead of the internal-invariant finding."""
+    stats["lean:no checker"]); the others get details.verdict = "lean" and details.trust. strict
+    (default: under pytest) raises TierInvariantError instead of the internal-invariant finding."""
     if strict is None:
         strict = "PYTEST_CURRENT_TEST" in os.environ
     out, demoted = [], False
+    strong = []
     for f, why in zip(findings, violations(findings)):
         gap = lean_gap(f) if why is None and f.tier in (CONFIRMED, DEFINITE) else None
         if gap is not None:
@@ -217,7 +233,12 @@ def guard_tiers(findings, stats=None, *, strict: Optional[bool] = None) -> list:
                 stats[INVARIANT] = stats.get(INVARIANT, 0) + 1
         elif f.tier in (CONFIRMED, DEFINITE):
             f.details = dict(f.details or {}, verdict="lean")
+            if "trust" not in f.details:
+                strong.append(f)
         out.append(f)
+    if strong:
+        for f, tr in zip(strong, trust_records(strong)):
+            f.details["trust"] = tr
     return sorted(out, key=finding_order) if demoted else out
 
 

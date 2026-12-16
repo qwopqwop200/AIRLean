@@ -1,5 +1,6 @@
 import AIRLean.Rec.Recording
 import AIRLean.Rec.Metallib
+import AIRLean.Rec.DeciderCert
 
 /-!
 # Witness certificates, version 2
@@ -193,6 +194,14 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
   let version := (get? cert "schema_version").bind intOf
   if get? cert "schema" != some (.str SCHEMA) || !(version == some 1 || version == some 2) then
     unchecked s!"not a version-1 or -2 {SCHEMA} document"
+  -- Decider certificates (`fuzzcheck`, `observed`, `apicheck`, `hazardcheck`, `overflowcheck`):
+  -- re-verified directly inside Lean without requiring stage-B witness replay.
+  if let some (.str dec) := get? cert "decider" then
+    if !dec.isEmpty then
+      let (st, why) ← (DeciderCert.check cert recArg : IO _)
+      let v : Verdict := match st with
+        | .verified => .verified | .refuted => .refuted | .cannotCheck => .cannotCheck
+      stop v why
   let v2 := version == some 2
   let c ← need ((get? cert "dispatch").getD .null |>.getObj? |>.map Json.obj)
   let f ← need ((get? cert "finding").getD .null |>.getObj? |>.map Json.obj)
