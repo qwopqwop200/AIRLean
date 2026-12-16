@@ -16,5 +16,6 @@ stages and writes the results to `out/targets/<target>/`:
 `candle` discovers and records Rust `candle` Metal test/harness binaries (`cargo test --no-run` or `--bin`);
 `tinygrad` runs tinygrad Metal/CPU elementwise, reduction, and in-place assign workloads via `driver`;
 `ollama_mlx` records and analyses Ollama's `mlxrunner` binary / Go tests, focusing stage B on its custom Metal kernels;
+`openmm` records and analyses OpenMM Metal (`openmm-metal`) Python MD workloads and `TestMetal*` binaries (atomics-focused);
 `models` defines the model-level targets that scripts/model_targets.py checks.
 """
