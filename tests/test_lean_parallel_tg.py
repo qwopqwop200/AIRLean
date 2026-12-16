@@ -238,3 +238,34 @@ def test_dynamic_core_redistribution_allocates_spare_cores():
     # Capped by launch's own TG count
     med = _launch(n_tgs=4, tpt=32)
     assert _alloc_tg_threads(med, in_flight=0, remaining=1, workers=8, cpus=14, used_cores=0) == 4
+
+
+def test_16384_threadgroups_every_threadgroup_analysed(monkeypatch):
+    """A 16,384-threadgroup grid (4x past the old 4096 cap) reaches 'every threadgroup
+    analysed with exact inputs: 1' within the time limit, and finds an OOB at TG 10,000."""
+    from airlean import analyze, cli, pipeline
+    n_tgs = 16384
+    ll_clean = air_file(mod(DISJOINT_CLEAN))
+    d_clean = _launch(n_tgs=n_tgs, tpt=1)
+    monkeypatch.setattr(pipeline, "ll_for_dispatch", lambda d, index, prefer_index=False: (ll_clean, "test"))
+    res = analyze.run_pipeline([d_clean], None,
+                               analyze.Options(gpu=False, hazard=False, threadgroups="all",
+                                               sem_time_limit=60, workers=1, cache=False))
+    assert res.coverage.full == 1 and res.coverage.sampled == [] and res.coverage.time_limited == []
+    assert "  every threadgroup analysed with exact inputs: 1" in cli.coverage_lines(res.coverage)
+    assert res.findings == []
+    # Also verify a bug past TG 4096 (at TG 10000) is detected
+    body_late = """  %is_late = icmp eq i32 %gid, 10000
+  br i1 %is_late, label %bad, label %ok
+bad:
+  %badp = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 20000
+  %badv = load i32, i32 addrspace(1)* %badp, align 4
+  br label %ok
+ok:
+  ret void"""
+    ll_bad = air_file(mod(body_late))
+    r_bad = leanstageb.run_dispatch(ll_bad, _launch(n_tgs=n_tgs, tpt=1), tg_sample="all",
+                                    options=SemOptions(time_limit=60, tg_threads=4))
+    assert len(r_bad.threadgroups_run) == n_tgs
+    assert any(f.kind == "oob-read" and f.tier == "definite" and f.thread == ((10000, 0, 0), (0, 0, 0))
+               for f in r_bad.findings), r_bad.findings

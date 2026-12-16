@@ -7,6 +7,38 @@ import math
 import random
 
 
+def tg_plan(d, opt, seed: int, tg_sample):
+    """(head_tgs, raster_rest, extra_state): compact form of `tg_list` for `leaneval`.
+    When `raster_rest` is True, `leaneval` runs `head_tgs` first and then every remaining
+    threadgroup in raster order without serializing all grid coordinates in JSON."""
+    tpg = d.threadgroups_per_grid()
+    X, Y, Z = (list(tpg) + [1, 1, 1])[:3]
+    total = X * Y * Z
+    if isinstance(tg_sample, (list, tuple)):
+        out = []
+        for c in tg_sample:
+            c = tuple(c) + (0,) * (3 - len(c))
+            if all(0 <= c[k] < (X, Y, Z)[k] for k in range(3)):
+                out.append(c)
+        return out, False, None
+    head = dict.fromkeys((x, y, z) for z in (0, Z - 1) for y in (0, Y - 1) for x in (0, X - 1))
+    full = tg_sample == "all" or total <= opt.max_auto_threadgroups
+    if opt.shape_threadgroups:
+        n = len(head)
+        for c in shape_tgs(d, (X, Y, Z)):
+            if not full and len(head) - n >= opt.max_shape_threadgroups:
+                break
+            head.setdefault(c)
+    if full:
+        return list(head), True, None
+    rng = random.Random(seed * 7919 + 3)
+    for _ in range(opt.random_threadgroups):
+        head.setdefault((rng.randrange(X), rng.randrange(Y), rng.randrange(Z)))
+    out = list(head)
+    extra = (rng, (X, Y, Z), set(out)) if opt.tg_extra_time and opt.max_extra_threadgroups else None
+    return out, False, extra
+
+
 def tg_list(d, opt, seed: int, tg_sample):
     """(threadgroups, extra): the threadgroups to run, in priority order, so that a time limit
     (which cuts the sequence from the end) keeps the groups where index bugs show: the corners of
