@@ -37,6 +37,7 @@ from pathlib import Path
 
 from . import leanexe, monitorlean, sampling
 from .dispatch import DEFINITE, SUSPECT, Finding
+from .errors import ToolError
 from .findtext import (HB_WEAK, SAME_AREAD, SYNC_TAINT_NOTE, TENSOR_PREFIXES, UNUSED_READ_NOTE,
                        WW_FULL, ZERO_NOTE, same_sg_msg, texture_oob)
 from .runopts import PTR_CENTER
@@ -205,6 +206,8 @@ def _lean_run(ll, d, tg_sample, max_steps, seed, opt, fill, wanted=None):
         r = ask(ll, d, tgs + extra, seed, max_steps, opt, timeout, keys)
         if r.get("status") == "ok" or not (again and measure_rcp(r.get("reason", ""))):
             break
+    if r.get("status") == "error":
+        raise ToolError(f"leaneval: {r.get('reason', 'error')}")
     if r.get("status") != "ok":
         raise _NotTaken(r.get("reason", "no answer"))
     res = SemResult()

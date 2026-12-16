@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from typing import Optional
 
 from ..dispatch import DEFINITE, SUSPECT, Dispatch
+from ..errors import ToolError
 from .trace import Op
 
 ACCESS_MAX_BYTES = 256 << 20        # bound buffers of one access-set run (memory: ~5x this)
@@ -90,6 +91,8 @@ def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
         # on first use (gpu/fastdiv.py): measure it, and leaneval starts again with it
         if not (again and leanstageb.measure_rcp(r.get("reason", ""))):
             break
+    if r.get("status") == "error":
+        raise ToolError(f"leaneval: {r.get('reason', 'error')}")
     if r.get("status") != "ok":
         acc.error = f"lean: {r.get('reason', 'no answer')}"
         return acc

@@ -41,10 +41,10 @@ Criteria before tagging 1.0.0:
 - **Skip and flake gates**: switch `tests/skip_baseline.json` from counts to named skips with
   GPU flip-rate reporting (`scripts/sanitize_recorder.sh` runs ASan/UBSan, TSan stress, and
   `clang --analyze` today).
-- **Parallel-TG sequential recheck & untested-hardware cap**: sequentially recheck parallel-TG
-  DEFINITE verdicts in `LeanEval.lean` until parallel-TG soundness is proved; cap findings that
-  rest on MEASURED hardware facts at SUSPECT on builds outside `doctor.TESTED` (later lifted
-  per-fact by `doctor --probes`).
+- **Untested-hardware cap**: cap findings that rest on MEASURED hardware facts at SUSPECT on
+  builds outside `doctor.TESTED` (later lifted per-fact by `doctor --probes`; parallel-TG
+  DEFINITE findings are already rechecked sequentially in `LeanEval.lean` with exit 4 on
+  mismatch until parallel-TG soundness is proved).
 - **Measurement baseline**: per-reason witness-replay counts (`cannot check` / `no checker`),
   throughput/RSS in `scripts/ledger.py`, committed stage B support ledger, cross-oracle
   disagreement ledger, and regenerated public benchmark/FP-sweep results from a public commit.
@@ -192,7 +192,7 @@ Out of scope for now (would require strong new evidence to revisit):
 - **Semantics**: translation validation of Apple's back end, a reverse-engineered GPU ISA,
   formal verification of the Python code, and mutation testing of AIRLean's Python.
 - **Graphics & private Apple intrinsics**: render, vertex, fragment, mesh and tile shaders
-  (including `discard`), and Apple-private intrinsics (`llvm.agx3.*`).
+  (including `discard`), and Apple-private GPU intrinsics.
 - **Apple internals**: value bugs inside MPS kernels, MPS function constants, Espresso, MPSImage,
   ray tracing, Core Image, and the ANE. MPS launches are replayed on the GPU and capped at SUSPECT.
 - **GPU-encoded indirect commands**: `MTLIndirectComputeCommand` exposes setters only, so
