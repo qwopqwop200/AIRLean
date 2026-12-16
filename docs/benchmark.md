@@ -208,7 +208,8 @@ segfaults), compiler (Apple GPU back end).
 
 ## Results
 
-The result lines of the last full run, each with its environment manifest, are committed as
+The result lines of the last full run (2026-12-16, commit `797523e03dfc`, with Lean deciding
+every CONFIRMED and DEFINITE tier), each with its environment manifest, are committed as
 [bench/results.jsonl](bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
 cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
 2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp b13115. The summary below and the per-case tables
@@ -218,38 +219,32 @@ are the output of
 python -m airlean.bench --summary docs/bench/results.jsonl --markdown
 ```
 
-A bug with several cases counts once, with its best status. Cases added to the registry after
-this run are not in it.
-
-This run predates Lean deciding every CONFIRMED and DEFINITE tier. The Lean re-check
-([validation.md](validation.md#lean-re-check-of-the-known-findings)) re-ran the CONFIRMED and
-DEFINITE findings of the known bugs with Lean deciding: none refuted, all confirmed except two
-kept SUSPECT by design ([findings.md](findings.md#suspect-by-design)); the controls stayed clean.
+A bug with several cases counts once, with its best status.
 
 ### Summary
 
-**Re-detection, not recall.** All 40 bugs of this run were found by AIRLean itself: 6 in
+**Re-detection, not recall.** All 42 bugs of this run were found by AIRLean itself: 8 in
 BUGS.md section A (unreported or still open upstream when AIRLean found them) and 34 in section B
-(already reported upstream before AIRLean found them unaided). 29 of 40 are re-detected (0.72,
-Wilson 95% interval 0.57-0.84); section A 6 of 6 (1.00, 0.61-1.00), section B 23 of 34 (0.68,
-0.51-0.81). 19 of the 29 come from input the tool generated itself; for 10 only a short program
+(already reported upstream before AIRLean found them unaided). 30 of 42 are re-detected (0.71,
+Wilson 95% interval 0.56-0.83); section A 7 of 8 (0.88, 0.53-0.98), section B 23 of 34 (0.68,
+0.51-0.81). 20 of the 30 come from input the tool generated itself; for 10 only a short program
 written for the bug's code path reaches it. This says the tool still finds what it found before;
 it says nothing about bugs of a kind it has never found.
 
 | class | bugs (A + B) | re-detected | rate | Wilson 95% | from tool-generated input |
 |---|---|---|---|---|---|
-| memory safety | 18 (1 + 17) | 14 | 0.78 | 0.55-0.91 | 6 |
+| memory safety | 19 (2 + 17) | 15 | 0.79 | 0.57-0.91 | 7 |
 | race | 5 (1 + 4) | 4 | 0.80 | 0.38-0.96 | 2 |
-| numeric/semantic | 15 (4 + 11) | 11 | 0.73 | 0.48-0.89 | 11 |
+| numeric/semantic | 16 (5 + 11) | 11 | 0.69 | 0.44-0.86 | 11 |
 | missing kernel/abort | 2 (0 + 2) | 0 | 0.00 | 0.00-0.66 | 0 |
-| **all** | **40 (6 + 34)** | **29** | **0.72** | **0.57-0.84** | **19** |
+| **all** | **42 (8 + 34)** | **30** | **0.71** | **0.56-0.83** | **20** |
 
 The intervals are wide because the classes are small: a class of 5 bugs cannot tell 0.5 from
 0.9.
 
-**Controls: 29 cases, 0 CONFIRMED/DEFINITE findings.** 27 are `clean` (everything they ran was
-analysed). With 0 false positives in 27 judged controls, the rule of three bounds the
-false-positive rate per control at 3/27 = 0.111 (95%). This is a bound per control case, not per
+**Controls: 30 cases, 0 CONFIRMED/DEFINITE findings.** 28 are `clean` (everything they ran was
+analysed). With 0 false positives in 28 judged controls, the rule of three bounds the
+false-positive rate per control at 3/28 = 0.107 (95%). This is a bound per control case, not per
 launch or per real program; the controls are fixed twins of detected bugs, not a sample of
 ordinary code. Two controls are `not-analysed`: `C-regress-torch-cumsum` and
 `C-regress-torch-index_add_aligned` record only torch 2.9.1 MPS kernels (Apple code, interpreted
@@ -272,9 +267,9 @@ B-mlx4772, B-mlx4717, B-torch207900, B-torch207536. Metal's shader and API valid
 replayed launches does not see these; stage B, the lint or the launch checks do. Stage A's replay
 is not the same as running the program itself under `MTL_SHADER_VALIDATION=1`.
 
-Of the 11 bugs not re-detected:
+Of the 12 bugs not re-detected:
 
-- 7 have no detection path (`path: none`): B-torch201745, B-tinygrad18701, B-torch187089,
+- 8 have no detection path (`path: none`): N80, B-torch201745, B-tinygrad18701, B-torch187089,
   B-torch175190 and the three candle bugs.
 - 2 are untiered functional candidates: B-inductor-argtie, B-inductor-misc.
 - 2 only reach SUSPECT: B-torch202600, B-torch203356. (B-mlx5079 is SUSPECT through the
@@ -292,11 +287,11 @@ No case errored and none was `missed`.
 - **One run, one machine.** Each case ran once, on one M4 Pro. Nondeterministic bugs
   (torch#203356, torch#202600, mlx#5079 through the fuzzer) can flip between runs. Bit-exactness
   and lock-step results are M4-specific; other chips are untested ([compat.md](compat.md)).
-- **Controls.** 27 judged controls bound the per-control false-positive rate only at 11.1%, and
+- **Controls.** 28 judged controls bound the per-control false-positive rate only at 10.7%, and
   they are fixed twins of detected bugs; 2 more analysed nothing.
-- **Targeted inputs.** 10 of the 29 re-detections need a short hand-written program aimed at the
+- **Targeted inputs.** 10 of the 30 re-detections need a short hand-written program aimed at the
   bug; in a real program the same launch is one of thousands and may be sampled or capped.
-- **Coverage gaps.** 7 bugs have no detection path; they are counted in the denominator, not
+- **Coverage gaps.** 8 bugs have no detection path; they are counted in the denominator, not
   dropped.
 - **Version drift.** The torch nightly and MLX main controls are pinned builds; a later nightly
   or main commit is a different control.
@@ -465,6 +460,6 @@ From the re-detection run above:
   Inductor graph. B-inductor-misc is a deterministic Metal compile error with no CPU counterpart;
   the fuzzer's triage would classify it as internal, but the Inductor harness
   (`airlean/targets/inductor.py`) does not use the fuzz triage.
-- **No detection path (7 bugs):** B-torch201745, B-tinygrad18701, B-torch187089,
+- **No detection path (8 bugs):** N80, B-torch201745, B-tinygrad18701, B-torch187089,
   B-torch175190 and the three candle bugs. They were found by hand-written sweeps or by a Rust
   harness (candle has no target).

@@ -68,6 +68,8 @@ def run(name: str, out: Path) -> dict:
     argv = ["/usr/bin/time", "-l", sys.executable, "-m", "airlean.cli", "check", "-q",
             "--json", str(doc), "--", *command(venv, prog)]
     env = dict(os.environ, PYTHONPATH=str(REPO))
+    if venv == "ggml":
+        env["DYLD_LIBRARY_PATH"] = str(ggml_src() / "build" / "bin")
     t0 = time.time()
     p = subprocess.run(argv, env=env, capture_output=True, text=True)
     wall = time.time() - t0
