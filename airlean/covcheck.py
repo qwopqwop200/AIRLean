@@ -29,6 +29,7 @@ TENSOR_OPS = "tensor ops (OOB not checked)"
 FILTERED = "filtered"      # the launches the filters left out
 UNCHANGED = "code unchanged since the baseline"  # those --changed-since left out
 INTERRUPTED = "interrupted"     # the launches an interrupt left out (airlean check, SIGINT)
+BUDGET = "budget"               # the launches --budget did not reach
 
 
 def ask(requests: list) -> list:

@@ -80,12 +80,14 @@ def unchanged : String := "code unchanged since the baseline"
 def semOff : String := "interpreter off (--no-sem)"
 def interpError : String := "interpreter error"
 def interrupted : String := "interrupted"
+def budget : String := "budget"
 def noReplay : String := "no GPU replay"
 
 /-- The reason category of a report that stopped (formerly Python's covcheck.category). -/
 def category (r : Rep) : String :=
   if r.how == appleCode then appleCode
   else if r.how == interrupted then interrupted
+  else if r.how == budget then budget
   else if (if r.unsupported.isEmpty then r.error else r.unsupported).contains "tensor" then tensorOps
   else if r.unsupported.startsWith tooLarge then tooLarge
   else if !r.unsupported.isEmpty then "unsupported construct"

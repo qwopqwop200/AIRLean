@@ -499,7 +499,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                      dedupe: bool = True, plain_isolate: bool = True,
                      keep_outputs: bool = False, validate: bool = True,
                      workers: Optional[int] = None,
-                     events: Optional[dict] = None, keep=None, store=None) -> list:
+                     events: Optional[dict] = None, keep=None, store=None,
+                     deadline: Optional[float] = None, progress=None) -> list:
     """code_for(d) -> path of .ll/.metal/.metallib to run instead of the recorded code.
     events: the recording's ordering trace (hazard.load_traces); None: nothing is chained.
     only: Dispatch.key() of the launches to validate; the others only run plainly, for chaining
@@ -576,8 +577,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     import concurrent.futures as cf
     import threading
+    import time
     from .errors import ToolError
     from .gpu.runner import GpuResult
+    stage_cb = getattr(progress, "stage", None) if progress is not None else None
+    ordered = sorted(dispatches, key=lambda x: x.key())
+    total_a = len(ordered)
+    done_a = 0
     local = threading.local()
     pool_workers = []
     ex = cf.ThreadPoolExecutor(workers) if workers > 1 else None
@@ -612,7 +618,12 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     try:
         prev = None
-        for d in sorted(dispatches, key=lambda x: x.key()):
+        for d in ordered:
+            if deadline is not None and time.monotonic() >= deadline:
+                break
+            done_a += 1
+            if stage_cb is not None:
+                stage_cb("stage A", done_a, total_a, "launches")
             chain_to(state, d, prev, before, events)
             prev = d.key()
             inputs, exact = chained_inputs(state, d)
