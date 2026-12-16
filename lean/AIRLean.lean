@@ -54,6 +54,7 @@ import AIRLean.Rec.Launches
 import AIRLean.Rec.Signature
 import AIRLean.Rec.Api
 import AIRLean.Rec.Observe
+import AIRLean.Rec.Metallib
 import AIRLean.Rec.Cert
 import AIRLean.Rec.Case
 import AIRLean.Rec.Views

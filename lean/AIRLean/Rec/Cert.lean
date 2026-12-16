@@ -1,4 +1,5 @@
 import AIRLean.Rec.Recording
+import AIRLean.Rec.Metallib
 
 /-!
 # Witness certificates, version 2
@@ -259,8 +260,38 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
   -- the AIR
   let some (.str path) := get? cert "air_path" | unchecked "the certificate names no AIR file"
   unless ← System.FilePath.pathExists path do unchecked s!"the AIR file is gone: {path}"
-  if some (.str (Sha256.hex (← (fileSha256 path : IO _)))) != get? cert "air_sha256" then
+  let airBytes ← (IO.FS.readBinFile path : IO _)
+  if some (.str (Sha256.hex (Sha256.hash airBytes))) != get? cert "air_sha256" then
     unchecked "the AIR differs from the certificate's"
+  -- AIR provenance binding: for a metallib launch, bind the certificate and AIR file directly to
+  -- the recorded library's bitcode (Rec/Metallib.lean, docs/lean.md "Trust base").
+  if d.libraryKind == "metallib" then
+    let wantBc := match get? cert "bitcode_sha256" with | some (.str s) => some s | _ => none
+    match d.libraryPath with
+    | some libPath =>
+      let libExists ← System.FilePath.pathExists libPath
+      if libExists then
+        match ← (Metallib.extractBitcode libPath d.kernel : IO _) with
+        | .error e =>
+          -- Only enforce on real MTLB files or when the certificate pins bitcode_sha256.
+          if wantBc.isSome then unchecked s!"metallib bitcode check failed: {e}"
+        | .ok bc =>
+          let gotBc := Sha256.hex (Sha256.hash bc)
+          if let some w := wantBc then
+            if gotBc != w then
+              unchecked "the recorded metallib's bitcode hash differs from the certificate's"
+          match ← (Metallib.disassembleBitcode bc : IO _) with
+          | .error e =>
+            if wantBc.isSome then unchecked s!"cannot disassemble recorded metallib bitcode: {e}"
+          | .ok disasm =>
+            let hDisasm := Sha256.hex (Sha256.hash (Metallib.stripModuleId disasm))
+            let hAir := Sha256.hex (Sha256.hash (Metallib.stripModuleId airBytes))
+            if hDisasm != hAir then
+              unchecked "the AIR file does not match the recorded metallib's bitcode"
+      else if wantBc.isSome then
+        unchecked s!"the recorded metallib is gone: {libPath}"
+    | none =>
+      if wantBc.isSome then unchecked "the recording names no metallib for bitcode_sha256"
   replay cert r d raw path
 
 /-- The verdict on a certificate; `recArg`: the recording, instead of the one it names;
