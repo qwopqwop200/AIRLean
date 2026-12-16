@@ -68,7 +68,7 @@ import traceback
 from pathlib import Path
 
 from . import config, doctor, output, paths
-from .covcheck import below_claim
+from .covcheck import TENSOR_OPS, below_claim
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
 from .findings import DOCS, advice, group_findings, known_line, root_cause
 from .output import finding_fingerprint
@@ -252,6 +252,22 @@ def _launches(xs) -> str:
     return f"{len(xs)} ({ex}{', ...' if len(xs) > 3 else ''})"
 
 
+#: One-line remediation per `not analysed` category (lean/AIRLean/Coverage/Rules.lean;
+#: docs/usage.md#troubleshooting). Plain text (no backticks: shown in terminal and code blocks).
+COVERAGE_HINTS = {
+    APPLE_CODE: "check --live-validation checks it in a second run, --apple-air evaluates it (findings stay SUSPECT)",
+    TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean fuzz covers them",
+    "buffer too large": "exceeds the evaluator's buffer size cap; GPU validation still checks the replay",
+    "unsupported construct": "see not_analysed in --json for the construct per kernel",
+    "no AIR": "install Xcode and run xcodebuild -downloadComponent MetalToolchain, or run airlean doctor",
+    "interpreter error": "see not_analysed in --json for the error per kernel (--debug prints the traceback)",
+    "interpreter off (--no-sem)": "drop --no-sem to run the Lean evaluator",
+    "interrupted": "run airlean analyze on the kept recording to finish",
+    "filtered": "drop --kernel, --skip-kernel, --max-per-kernel or marks to analyse all launches",
+    "code unchanged since the baseline": "drop --changed-since to analyse unchanged kernels too",
+}
+
+
 def coverage_lines(c) -> list:
     """The coverage block in text form: one line per category that is not empty;
     without launches only what the recording and recorder notes say."""
@@ -261,23 +277,26 @@ def coverage_lines(c) -> list:
     out = [f"coverage: {c.launches} launches recorded",
            f"  every threadgroup analysed with exact inputs: {c.full}"]
     if c.sampled:
-        out.append(f"  part of the threadgroups: {_launches(c.sampled)}")
+        out.append(f"  part of the threadgroups: {_launches(c.sampled)}; --symbolic checks all threads")
     if c.time_limited:
-        out.append(f"  cut by the time or step limit: {_launches(c.time_limited)}")
+        out.append(f"  cut by the time or step limit: {_launches(c.time_limited)}; "
+                   f"--sem-time-limit S raises the limit, --symbolic checks all threads")
     if c.generated:
-        out.append(f"  every threadgroup, generated inputs: {c.generated}")
+        out.append(f"  every threadgroup, generated inputs: {c.generated}; "
+                   f"raise AIRLEAN_RECORD_MAX_BYTES or drop --no-snapshot for exact inputs")
     if c.represented:
         out.append(f"  same kernel, shape and arguments as an analysed launch, its data not checked: "
-                   f"{c.represented}")
+                   f"{c.represented}; MTLREC_DEDUPE_N=0 snapshots every launch")
     if c.from_cache:
         out.append(f"  results served by the result cache (--no-cache analyses again): {c.from_cache}")
     if c.apple_replayed:
         out.append(f"  Apple code, GPU replay only (validation, sentinel guards): {c.apple_replayed}")
     if c.not_analysed:
         why = ", ".join(f"{k} {n}" for k, n in sorted(c.apple_not_replayed.items()))
-        out.append("  not analysed: " + ", ".join(
-            f"{k} {n}" + (f" (not replayed: {why})" if k == APPLE_CODE and why else "")
-            for k, n in sorted(c.not_analysed.items())))
+        for k, n in sorted(c.not_analysed.items()):
+            extra = f" (not replayed: {why})" if k == APPLE_CODE and why else ""
+            hint = COVERAGE_HINTS.get(k)
+            out.append(f"  not analysed: {k} {n}{extra}" + (f"; {hint}" if hint else ""))
     if c.replay_failed:
         out.append("  GPU replay failed: " + ", ".join(f"{k} {n}" for k, n in sorted(c.replay_failed.items())))
     if c.inter_dispatch:

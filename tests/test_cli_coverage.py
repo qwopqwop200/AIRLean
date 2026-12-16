@@ -130,7 +130,7 @@ def test_coverage_of_apple_code_by_stage_a():
     assert "  Apple code, GPU replay only (validation, sentinel guards): 2" in lines
     assert ("  not analysed: Apple code 5 (not replayed: duplicate launch signature 1, inputs not "
             "reconstructed 1, not replayable: function-table(unsupported) 1, replay failed 1, replay "
-            "timed out 1)") in lines
+            "timed out 1); " + cli.COVERAGE_HINTS[APPLE_CODE]) in lines
     assert coverage(ds[:1], [rep]).apple_not_replayed == {"no GPU replay": 1}    # stage A off
     # the last result of a launch counts; a launch whose code is not Apple's has no replay line
     assert coverage(ds[:1], [rep], None, [[*ds[0].key(), "ok", True, ""],
@@ -220,7 +220,8 @@ def test_block_in_text_and_json(monkeypatch, tmp_path, capsys):
     assert "coverage: 10 launches recorded\n  every threadgroup analysed with exact inputs: 4\n" in out
     assert "part of the threadgroups: 1 (conv 4 of 151)" in out
     assert "cut by the time or step limit: 1 (mm 6 of 8)" in out
-    assert "not analysed: Apple code 1, unsupported construct 1" in out
+    assert "not analysed: Apple code 1; " in out
+    assert "not analysed: unsupported construct 1; " in out
     assert "inter-dispatch: not checked (no events file)" in out
     assert "\nno findings in 4 of 10 launches\n" in out
     assert "clean" not in out
@@ -417,3 +418,17 @@ def test_require_coverage_is_exact(full, launches, req, below):
     """--require-coverage compares N/M with FRACTION as written, exactly."""
     from airlean.covcheck import below_claim
     assert below_claim(full, launches, req) is below
+
+
+def test_every_not_analysed_reason_has_remediation():
+    """Every `not_analysed` reason in Lean Coverage/Rules.lean has a remediation line in coverage_lines."""
+    import re
+    from pathlib import Path
+    rules = (Path(__file__).resolve().parent.parent / "lean/AIRLean/Coverage/Rules.lean").read_text()
+    defs = dict(re.findall(r'^def (\w+)\s*:\s*String\s*:=\s*"([^"]+)"', rules, re.M))
+    reasons = {defs[k] for k in defs if k != "noReplay"} | {"unsupported construct", "no AIR"}
+    assert reasons <= set(cli.COVERAGE_HINTS), reasons - set(cli.COVERAGE_HINTS)
+    c = analyze.Coverage(launches=len(reasons), not_analysed=Counter({r: 1 for r in reasons}))
+    lines = cli.coverage_lines(c)
+    for r in reasons:
+        assert any(line.startswith(f"  not analysed: {r} 1") and "; " in line for line in lines), (r, lines)
