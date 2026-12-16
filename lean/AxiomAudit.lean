@@ -592,3 +592,16 @@ end AxiomAudit
   AIRLean.Verdict.Trust.forFinding_theorems_nonempty
   AIRLean.Rec.DeciderCert.fuzzVerdict_verified_iff
   AIRLean.Rec.DeciderCert.observedVerdict_verified_iff
+  AIRLean.Rec.Sha256Proof.ch_eq
+  AIRLean.Rec.Sha256Proof.maj_eq
+  AIRLean.Rec.Sha256Proof.rotr_spec
+  AIRLean.Rec.Sha256Proof.word_big_endian
+  AIRLean.Rec.Sha256Proof.toBytes_size
+  AIRLean.Rec.Sha256Proof.finish_size
+  AIRLean.Rec.Sha256Proof.hash_size
+  AIRLean.Rec.Sha256Proof.hexDigit_valid
+  AIRLean.Rec.Sha256Proof.block_eq_compressWords
+  AIRLean.Rec.Sha256Proof.nist_empty_block
+  AIRLean.Rec.Sha256Proof.nist_abc_block
+  AIRLean.Rec.Sha256Proof.nist_448bit_blocks
+  AIRLean.Rec.Sha256Proof.nist_896bit_blocks

@@ -45,19 +45,27 @@ block). -/
   (b[i].toUInt32 <<< 24) ||| (b[i + 1].toUInt32 <<< 16) ||| (b[i + 2].toUInt32 <<< 8) |||
     b[i + 3].toUInt32
 
+/-- Structural loop for `rem` remaining rounds starting at round `t = 64 - rem`. -/
+def roundsLoop : Nat → Nat → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 →
+    UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 →
+    UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → UInt32 → H8
+  | 0, _, a, b, c, d, e, f, g, h, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _ =>
+    ⟨a, b, c, d, e, f, g, h⟩
+  | rem + 1, t, a, b, c, d, e, f, g, h, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10, w11, w12, w13, w14, w15 =>
+    if ht : t < 64 then
+      let t1 := h + (rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25) + (g ^^^ (e &&& (f ^^^ g))) + K[t] + w0
+      let t2 := (rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22) + ((a &&& b) ||| (c &&& (a ||| b)))
+      let w16 := w0 + (rotr w1 7 ^^^ rotr w1 18 ^^^ (w1 >>> 3)) + w9 +
+        (rotr w14 17 ^^^ rotr w14 19 ^^^ (w14 >>> 10))
+      roundsLoop rem (t + 1) (t1 + t2) a b c (d + t1) e f g w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16
+    else ⟨a, b, c, d, e, f, g, h⟩
+
 /-- Rounds `t..63` of a compression. `w0..w15` are words `t..t+15` of the message schedule (the
 block's words when `t = 0`); each round also makes word `t + 16`, which the last 16 rounds do not
 need. A tail call per round and no array, so the 24 words stay in registers. -/
 def rounds (t : Nat) (a b c d e f g h w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 : UInt32) :
     H8 :=
-  if ht : t < 64 then
-    let t1 := h + (rotr e 6 ^^^ rotr e 11 ^^^ rotr e 25) + (g ^^^ (e &&& (f ^^^ g))) + K[t] + w0
-    let t2 := (rotr a 2 ^^^ rotr a 13 ^^^ rotr a 22) + ((a &&& b) ||| (c &&& (a ||| b)))
-    let w16 := w0 + (rotr w1 7 ^^^ rotr w1 18 ^^^ (w1 >>> 3)) + w9 +
-      (rotr w14 17 ^^^ rotr w14 19 ^^^ (w14 >>> 10))
-    rounds (t + 1) (t1 + t2) a b c (d + t1) e f g w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15 w16
-  else ⟨a, b, c, d, e, f, g, h⟩
-termination_by 64 - t
+  roundsLoop (64 - t) t a b c d e f g h w0 w1 w2 w3 w4 w5 w6 w7 w8 w9 w10 w11 w12 w13 w14 w15
 
 /-- One compression of the 64-byte block at byte `off` of `b`. -/
 def block (s : H8) (b : ByteArray) (off : Nat) (h : off + 64 ≤ b.size) : H8 :=
@@ -69,10 +77,15 @@ def block (s : H8) (b : ByteArray) (off : Nat) (h : off + 64 ≤ b.size) : H8 :=
     (word b (off + 52) (by omega)) (word b (off + 56) (by omega)) (word b (off + 60) (by omega))
   ⟨s.a + r.a, s.b + r.b, s.c + r.c, s.d + r.d, s.e + r.e, s.f + r.f, s.g + r.g, s.h + r.h⟩
 
+/-- Compressions of `n` whole blocks of `b` from byte `i` on. -/
+def blocksLoop : Nat → H8 → ByteArray → Nat → H8
+  | 0, s, _, _ => s
+  | n + 1, s, b, i =>
+    if h : i + 64 ≤ b.size then blocksLoop n (block s b i h) b (i + 64) else s
+
 /-- Compressions of the whole blocks of `b` from byte `i` on. -/
 def blocks (s : H8) (b : ByteArray) (i : Nat) : H8 :=
-  if h : i + 64 ≤ b.size then blocks (block s b i h) b (i + 64) else s
-termination_by b.size - i
+  blocksLoop ((b.size - i) / 64) s b i
 
 /-- A hash in progress: the chaining value, the bytes of an incomplete block, the length so far. -/
 structure State where
@@ -100,6 +113,20 @@ def State.update (s : State) (b : ByteArray) : State := Id.run do
     pending := pending ++ b.extract rest b.size
   return { h, pending, len := s.len + b.size }
 
+@[inline] def pushWord (out : ByteArray) (x : UInt32) : ByteArray :=
+  out.push (x >>> 24).toUInt8 |>.push (x >>> 16).toUInt8 |>.push (x >>> 8).toUInt8 |>.push x.toUInt8
+
+def H8.toBytes (h : H8) : ByteArray :=
+  let out := ByteArray.emptyWithCapacity 32
+  let out := pushWord out h.a
+  let out := pushWord out h.b
+  let out := pushWord out h.c
+  let out := pushWord out h.d
+  let out := pushWord out h.e
+  let out := pushWord out h.f
+  let out := pushWord out h.g
+  pushWord out h.h
+
 def State.finish (s : State) : ByteArray := Id.run do
   let bits := 8 * s.len
   let padLen := (if s.pending.size < 56 then 56 else 120) - s.pending.size
@@ -107,10 +134,7 @@ def State.finish (s : State) : ByteArray := Id.run do
   for k in [0:8] do
     tail := tail.push (bits >>> (8 * (7 - k))).toUInt8
   let s := s.update tail
-  let mut out := ByteArray.emptyWithCapacity 32
-  for x in [s.h.a, s.h.b, s.h.c, s.h.d, s.h.e, s.h.f, s.h.g, s.h.h] do
-    out := out.push (x >>> 24).toUInt8 |>.push (x >>> 16).toUInt8 |>.push (x >>> 8).toUInt8 |>.push x.toUInt8
-  return out
+  return s.h.toBytes
 
 def hash (b : ByteArray) : ByteArray := (init.update b).finish
 
