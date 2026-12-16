@@ -103,7 +103,9 @@ def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float =
                str(exe), *map(str, args)]
         home = str(writes[0]) if writes else "/"     # the tools crash on a cwd they cannot stat
         run.update(env={"SDKROOT": str(sdk_path), "TMPDIR": home, "PATH": "/usr/bin:/bin"}, cwd=home,
-                   timeout=min(timeout, sandbox.TIMEOUT))
+                   timeout=min(timeout, sandbox.TIMEOUT),
+                   preexec_fn=sandbox.rlimit_preexec(cpu_seconds=sandbox.TIMEOUT,
+                                                     fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT))
     try:
         r = subprocess.run(cmd, **run)
     except FileNotFoundError as e:

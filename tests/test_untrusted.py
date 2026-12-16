@@ -211,3 +211,34 @@ def test_b1_untrusted_blocks_meta_library_host_read_and_dev_zero(tmp_path, monke
     assert r.returncode == 0, r.stderr
     assert '"error"' not in r.stdout, r.stdout
 
+
+def test_b2_scrub_env_and_rlimit_preexec(monkeypatch):
+    """B2: scrub_env drops host secret variables while preserving safe/AIRLEAN_* vars, and
+    rlimit_preexec enforces CPU/fsize caps on child processes."""
+    import subprocess
+    import sys
+
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "top-secret-aws-key")
+    monkeypatch.setenv("GITHUB_TOKEN", "ghp_supersecret")
+    monkeypatch.setenv("AIRLEAN_TEST_MARKER", "keep-me")
+    env = sandbox.scrub_env(allow_airlean=True)
+    assert "AWS_SECRET_ACCESS_KEY" not in env
+    assert "GITHUB_TOKEN" not in env
+    assert env["AIRLEAN_TEST_MARKER"] == "keep-me"
+    assert "PATH" in env
+
+    env_no_airlean = sandbox.scrub_env(allow_airlean=False)
+    assert "AIRLEAN_TEST_MARKER" not in env_no_airlean
+
+    r = subprocess.run(
+        [sys.executable, "-c", "import resource; print(resource.getrlimit(resource.RLIMIT_CPU)[0])"],
+        capture_output=True,
+        text=True,
+        env=env,
+        preexec_fn=sandbox.rlimit_preexec(cpu_seconds=30, fsize_bytes=64 << 20),
+        timeout=10,
+        check=True,
+    )
+    assert int(r.stdout.strip()) <= 30
+
+
