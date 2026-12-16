@@ -212,10 +212,11 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
      each named in the "Tested only" column above;
    - the parts of the finder and the monitor that "Soundness of the monitor's DEFINITE" and
      "Soundness of the finder" list as not proved. Parallel threadgroup execution
-     (`tg_threads > 1` in `lean/LeanEval.lean`) is kept out of the DEFINITE trust base:
+     (`tg_threads > 1` in `Sem/EvalDriver.lean`) is kept out of the DEFINITE trust base:
      whenever a run that committed parallel threadgroups produces any DEFINITE finding,
      `LeanEval.recheckPar` re-runs the same threadgroups sequentially (`tg_threads = 1`) and
-     emits the result only when both runs agree (`status = "error"`, exit 4 on any mismatch).
+     emits the result only when both runs agree (`status = "error"`, exit 4 on any mismatch;
+     `LeanEval.recheckParVerdict_definite_agreed`).
 
 ## Theorems
 
@@ -312,6 +313,8 @@ sections give the definitions and the remaining theorems.
 | `Sem/FinderSound.lean` | `hzRec_sets`, `hzRec_mono`, `hzRec_exact_bit`, `access_hzRec`, `flush_defOK`, `finalize_defOK`, `barrierCheck_defOK`, `tport_hz_mono`, `runTgStep_defOK`, `runTgStep_hz_mono` | Access-set mask soundness in direct mode (`log = none`): `Run.hzRec` sets bit 1 (exact) or bit 2 (tainted) on every tracked byte in range, never clears any bit, sets bit 1 only when untainted, and `Run.access` records with `taint = s.rtaint` when `!s.quiet`. Run-loop invariants: `flush`, `finalize`, `barrierCheck` and every move of `runTgStep` preserve `DefOK ∧ PendingOK` (given `fnext` and tensor hooks emit valid findings) and preserve `HzValid` / `HzMono` (with `tport_hz_mono` proving the tensor port itself is monotone). |
 | `Sem/FinderSoundSh.lean` | `taintOne_not_bitsExact`, `ptrSh_not_bitsExact`, `racySh_not_bitsExact`, `raise_not_bitsExact`, `schedDep_rmw`, `partShadow_bitsExact`, `partVal_agree`, `partVal_trunc`, `partVal_and`, `partVal_lshr`, `partVal_ashr`, `partOp_trunc`, `partOp_and`, `partOp_lshr`, `partOp_ashr`, `untie_lane`, `untie_spec` | The finder's own shadow rules never give exact bits from an inexact input; a narrowed read of partly initialised bytes is exact only when the bits it keeps are, and the narrowing is `Sem.Int`'s `trunc`, `and`, `lshr` and `ashr`; stage D's `untie` makes an `fmin`/`fmax` exact only when the operand order and tie rule cannot change it. |
 | `Sem/RuleIdsCited.lean` | `badRule_cited`, `raceRule_cited`, `decide_rule_cited` | The rule ids the finder computes for a bad value's use and a race, and stage D's, are ids of the table `ruleIds` (docs/findings.md "Rule ids"). |
+| `Sem/EvalDriver.lean` | `parSeqAgree_findings_eq`, `recheckParVerdict_definite_agreed` | Contract for `leaneval`: a parallel-TG run containing any DEFINITE finding is accepted by `recheckParVerdict` only when the sequential (`tg_threads = 1`) recheck succeeded and agreed on all checked fields including `findings`. |
+| `Sem/MonitorDriver.lean` | `run_add_definite_mono`, `run_add_definite_requires_definite`, `jsonOf_error_not_ok` | Contract for `monitorcheck`: `Run.add` never downgrades a DEFINITE finding and never produces a DEFINITE entry unless one was already DEFINITE or the added finding itself has tier `.definite`; an errored or unsupported run never reports `"status": "ok"`. |
 
 ### Witness replay
 
