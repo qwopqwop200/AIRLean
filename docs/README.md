@@ -11,6 +11,12 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
   or `torch.mps.compile_shader`, or a single kernel in a `.metal` file (`airlean kernel`)
 - [native-projects.md](native-projects.md): recipes for `swift test`, `xcodebuild test`,
   `cargo test`, CMake/`ctest`, and `.metallib` build phases
+- [tutorial-finding-to-report.md](tutorial-finding-to-report.md): end-to-end walkthrough from
+  `airlean check` to triage, `verify`, `export`, `diff`, and an upstream bug report
+- [faq.md](faq.md): common questions on exit codes, tiers, SIP/`--resign-copy`, CI runners,
+  redaction, and offline operation
+- Target cookbooks: [MLX](cookbook/mlx.md), [PyTorch MPS](cookbook/pytorch-mps.md),
+  [llama.cpp / ggml](cookbook/llamacpp.md), [custom Metal shaders](cookbook/custom-metal.md)
 - [api.md](api.md): the Python API (`airlean.check`, `airlean.capture`), the pytest plugin,
   and the recorder's C functions
 - [prove.md](prove.md): prove a kernel against a specification for all inputs (`airlean prove`)
