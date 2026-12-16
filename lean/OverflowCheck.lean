@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import AIRLean.IR.Parse
 import AIRLean.Overflow.Analyze
+import AIRLean.Overflow.Inline
 import AIRLean.Overflow.RunNI
 import AIRLean.Overflow.Search
 
@@ -97,6 +98,7 @@ def airBytes (j : Json) : IO (Except String ByteArray) := do
 
 def handle (j : Json) (m : Module) : Except String Json := do
   let kname ← (← j.getObjVal? "kernel").getStr?
+  let m := inlineCalls m kname
   let recorded := ((j.getObjVal? "recorded").toOption.bind (·.getBool?.toOption)).getD false
   let mut recv : Std.HashMap (Nat × Nat × Nat) Int := {}
   for r in getA j "rec" do
@@ -174,6 +176,7 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let t0 ← IO.monoMsNow
   let num (k : String) (d : Nat) : Nat := ((getI sj k).map Int.toNat).getD d
   let kname := ((j.getObjVal? "kernel").toOption.bind (·.getStr?.toOption)).getD ""
+  let m := inlineCalls m kname
   -- Lean first: accesses it proves clean need no search
   let leanFirst := ((sj.getObjVal? "lean_clean").toOption.bind (·.getBool?.toOption)).getD true
   let (leanErr, clean) := if !leanFirst then (some "not asked", {}) else match handle j m with

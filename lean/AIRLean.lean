@@ -141,6 +141,7 @@ import AIRLean.Sem.Rules
 import AIRLean.IR.FromJson
 import AIRLean.IR.ParseJson
 import AIRLean.Overflow.Model
+import AIRLean.Overflow.Inline
 import AIRLean.Overflow.Check
 import AIRLean.Overflow.Run
 import AIRLean.Overflow.RunNI
