@@ -16,6 +16,8 @@ Commands:
   verify   CERT.json ...                           re-check witness certificates (analyze --witness)
   report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit or
                                                    GitHub annotations
+  diff     A.json B.json [--json [FILE]]           compare two findings documents: added, resolved,
+                                                   tier moves, and coverage changes
   report-fp REC.jsonl --seq N|--fingerprint ID     redacted repro bundle, environment summary and issue template
   nan-origin REC.jsonl | -- PYTHON SCRIPT.py ...   the first launch that made NaN/Inf [--instr]
   explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
@@ -1078,6 +1080,28 @@ def cmd_report(a) -> int:
     return 0
 
 
+def cmd_diff(a) -> int:
+    """Compare two saved findings documents (`airlean diff A.json B.json`)."""
+    from . import diff as diffmod
+    old_doc = diffmod.load_findings_doc(a.old)
+    new_doc = diffmod.load_findings_doc(a.new)
+    res = diffmod.diff_documents(old_doc, new_doc, include_suppressed=a.include_suppressed)
+    code = diffmod.diff_exit_code(res, fail_on=a.fail_on, fail_on_coverage_drop=a.fail_on_coverage_drop)
+    res["exit_code"] = code
+    if a.json:
+        payload = json.dumps(res, indent=1) + "\n"
+        if a.json == "-":
+            out = getattr(a, "json_to", sys.stdout)
+            out.write(payload)
+        else:
+            p = Path(a.json)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload, encoding="utf-8")
+    if a.json != "-":
+        sys.stdout.write(diffmod.format_diff(res, old_label=a.old, new_label=a.new))
+    return code
+
+
 def cmd_kernel(a) -> int:
     from . import kernel
     def _build_and_opts():
@@ -1925,6 +1949,23 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("input", metavar="FINDINGS.json")
     _format(rp)
     rp.set_defaults(fn=cmd_report)
+
+    df = sub.add_parser("diff", description="compare two saved findings documents: added findings, "
+                                            "resolved findings, tier moves, and coverage changes "
+                                            "(docs/usage.md#airlean-diff)")
+    df.add_argument("old", metavar="A.json", help="baseline findings document (schema v1)")
+    df.add_argument("new", metavar="B.json", help="newer findings document (schema v1)")
+    df.add_argument("--fail-on", type=_tiers, default=FAIL_ON, metavar="TIERS",
+                    help="exit 1 when an added finding or upward tier move lands in these tiers "
+                         "(default: confirmed,definite)")
+    df.add_argument("--fail-on-coverage-drop", action="store_true",
+                    help="exit 3 when full coverage ratio drops, a new recording gap appears, or "
+                         "B crashed while A did not")
+    df.add_argument("--include-suppressed", action="store_true",
+                    help="include suppressed findings in the comparison")
+    df.add_argument("--json", metavar="FILE",
+                    help="write the diff as JSON (- for stdout, with any other output on stderr)")
+    df.set_defaults(fn=cmd_diff)
 
     rfp = sub.add_parser("report-fp", description="write an attachable false-positive report folder: "
                                                   "redacted `export` bundle, path-free environment "

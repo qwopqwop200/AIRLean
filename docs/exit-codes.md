@@ -2,7 +2,9 @@
 
 `airlean check` and `airlean analyze` exit with one of these codes. The first row that applies
 wins. `airlean record` exits 3 or 0 by the same rules for the program's status and an empty
-recording.
+recording. `airlean diff A.json B.json` exits 1 when an added finding or upward tier move lands
+in `--fail-on` (default `confirmed,definite`), 3 when `--fail-on-coverage-drop` is given and
+coverage regressed, 2 on usage or invalid JSON errors, and 0 otherwise.
 
 | Code | Meaning |
 |---|---|
