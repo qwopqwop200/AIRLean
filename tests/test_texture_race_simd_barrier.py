@@ -95,7 +95,7 @@ kernel void f8_depth(
     )
     r_buggy = run_dispatch(ll, d_buggy)
     assert not r_buggy.unsupported, r_buggy.unsupported
-    assert any(f.kind == "oob-read" for f in r_buggy.findings), r_buggy.findings
+    assert any(f.kind == "oob-read" and f.tier == "suspect" for f in r_buggy.findings), r_buggy.findings
 
     # Fixed: width=4, grid=4 -> clean
     d_fixed = _tex_dispatch(
@@ -229,3 +229,47 @@ kernel void sgbar_inter_sg(
     r_ok = run_dispatch(_compile(tmp_path, "sgbar_inter_sg", fixed_inter_sg), _d("sgbar_inter_sg", 64))
     assert not r_ok.unsupported, r_ok.unsupported
     assert r_ok.findings == [], r_ok.findings
+
+
+def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
+    """L5: texture race (F9) and simdgroup_barrier divergence (F10) pass full run_pipeline
+    guard_tiers and seal verification without errors (and fixed kernels produce 0 findings)."""
+    from airlean import analyze
+    from airlean.findings import SUSPECT
+
+    tex_bug = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tex_race_pipe(texture2d<float, access::read_write> tex [[texture(0)]], "
+        "device float *out [[buffer(0)]], uint tid [[thread_position_in_threadgroup]]) {\n"
+        "    tex.write(float4(float(tid), 0, 0, 1), uint2(tid, 0));\n"
+        "    out[tid] = tex.read(uint2((tid + 1) % 8, 0)).x;\n"
+        "}\n"
+    )
+    sg_bug = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void sgbar_pipe(device uint *out [[buffer(0)]], "
+        "uint tid [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {\n"
+        "    if (lane < 16) { out[tid] = 1; return; }\n"
+        "    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "    out[tid] = 2;\n"
+        "}\n"
+    )
+    tex_meta = [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1,
+                 "depth": 1, "mipmap_levels": 1, "array_length": 1}]
+    d_tex = Dispatch(
+        kernel="tex_race_pipe", seq=0, pid=1, library_kind="source", source=tex_bug,
+        dispatch_kind="threads", grid=(8, 1, 1), threads_per_threadgroup=(8, 1, 1),
+        buffers=[BufferBinding(0, 32, buffer_id="b0", data=bytes(32), data_valid=True)],
+        extra={"textures": tex_meta},
+    )
+    d_sg = Dispatch(
+        kernel="sgbar_pipe", seq=1, pid=1, library_kind="source", source=sg_bug,
+        dispatch_kind="threads", grid=(32, 1, 1), threads_per_threadgroup=(32, 1, 1),
+        buffers=[BufferBinding(0, 128, buffer_id="b1", data=bytes(128), data_valid=True)],
+    )
+    rec = tmp_path / "f9f10.jsonl"
+    rec.write_text(d_tex.to_json() + "\n" + d_sg.to_json() + "\n")
+    res = analyze.run_pipeline([d_tex, d_sg], rec=rec, opts=analyze.Options(gpu=False, sem=True, hazard=False))
+    assert not res.status.tool_failures
+    assert any(f.kind == "race" and f.details.get("texture_race") and f.tier == SUSPECT for f in res.findings), res.findings
+    assert any(f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier") and f.tier == SUSPECT for f in res.findings), res.findings

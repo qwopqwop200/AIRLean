@@ -11,7 +11,7 @@ from airlean.hazard.access import access_sets
 from airlean.leanstageb import run_dispatch
 from research.harness import gpu
 
-pytestmark = [pytest.mark.gpu, pytest.mark.toolchain, pytest.mark.lean]
+pytestmark = [pytest.mark.toolchain, pytest.mark.lean]
 
 
 def _f32_to_bf16_u16(arr: np.ndarray) -> np.ndarray:
@@ -19,6 +19,7 @@ def _f32_to_bf16_u16(arr: np.ndarray) -> np.ndarray:
     return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize(
     "lt,rt,dt,ta,tb,tc",
     [
@@ -91,6 +92,7 @@ kernel void mm_exact(device {ta}* a [[buffer(0)]], device {tb}* b [[buffer(1)]],
     assert acc.final["b2"][0].tobytes() == r_gpu.bufs[2].tobytes()
 
 
+@pytest.mark.gpu
 @pytest.mark.parametrize(
     "ta_n,tw_n,ta,tw",
     [

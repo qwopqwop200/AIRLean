@@ -2,21 +2,80 @@
 
 from __future__ import annotations
 
+import gzip
 import subprocess
 from pathlib import Path
 
 import pytest
 
 from airlean.air.compile import compile_metal, std_supported
-from airlean.dispatch import BufferBinding, Dispatch
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.gpu.runner import run_on_gpu
 from airlean.hazard.access import access_sets
 from airlean.leanstageb import run_dispatch
 
-pytestmark = [
+_GPU_METAL41 = [
     pytest.mark.gpu,
     pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required"),
 ]
+_FIXTURE_LL_GZ = Path(__file__).parent / "fixtures" / "air" / "fp8_mx_buggy_fixed.ll.gz"
+
+
+@pytest.mark.lean
+def test_fp8_fp4_mx_precompiled_air_buggy_and_fixed(tmp_path: Path) -> None:
+    """L5: GPU-free and toolchain-free Stage B tests for Metal 4.1 FP8/FP4 pack/unpack and
+    multi-plane MX tensors from precompiled AIR."""
+    ll = tmp_path / "fp8_mx_buggy_fixed.ll"
+    ll.write_bytes(gzip.decompress(_FIXTURE_LL_GZ.read_bytes()))
+
+    # 1. Multi-plane MX tensor scale-plane OOB (buggy) vs in-bounds (fixed)
+    data_buf = bytes([0x10 + (i % 64) for i in range(128)])
+    d_mx_bug = Dispatch(
+        kernel="mx_read", dispatch_kind="threads", grid=(128, 1, 1), threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, len(data_buf), buffer_id="b0", data=data_buf, data_valid=True),
+            BufferBinding(1, 2, buffer_id="b1", data=bytes([0x7F, 0x80]), data_valid=True),
+            BufferBinding(2, 128 * 4, buffer_id="b2", data=bytes(128 * 4), data_valid=True),
+        ],
+    )
+    r_mx_bug = run_dispatch(ll, d_mx_bug)
+    assert not r_mx_bug.unsupported, r_mx_bug.unsupported
+    assert any(f.kind == "oob-read" and f.tier == DEFINITE for f in r_mx_bug.findings), r_mx_bug.findings
+
+    d_mx_ok = Dispatch(
+        kernel="mx_read", dispatch_kind="threads", grid=(128, 1, 1), threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, len(data_buf), buffer_id="b0", data=data_buf, data_valid=True),
+            BufferBinding(1, 4, buffer_id="b1", data=bytes([0x7F, 0x80, 0x81, 0x82]), data_valid=True),
+            BufferBinding(2, 128 * 4, buffer_id="b2", data=bytes(128 * 4), data_valid=True),
+        ],
+    )
+    r_mx_ok = run_dispatch(ll, d_mx_ok)
+    assert not r_mx_ok.unsupported, r_mx_ok.unsupported
+    assert r_mx_ok.findings == [], r_mx_ok.findings
+
+    # 2. FP8 E4M3/E5M2 + FP4 E2M1 unpack/pack: 0x48 == 4.0 -> OOB on 4-elem out; 0x38 == 1.0 -> clean
+    d_fp_bug = Dispatch(
+        kernel="fp8_fp4_pack_oob", dispatch_kind="threads", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        buffers=[
+            BufferBinding(0, 4, buffer_id="b0", data=bytes([0x48, 0x38, 0x38, 0x38]), data_valid=True),
+            BufferBinding(1, 16, buffer_id="b1", data=bytes(16), data_valid=True),
+        ],
+    )
+    r_fp_bug = run_dispatch(ll, d_fp_bug)
+    assert not r_fp_bug.unsupported, r_fp_bug.unsupported
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_fp_bug.findings), r_fp_bug.findings
+
+    d_fp_ok = Dispatch(
+        kernel="fp8_fp4_pack_oob", dispatch_kind="threads", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        buffers=[
+            BufferBinding(0, 4, buffer_id="b0", data=bytes([0x38, 0x38, 0x38, 0x38]), data_valid=True),
+            BufferBinding(1, 16, buffer_id="b1", data=bytes(16), data_valid=True),
+        ],
+    )
+    r_fp_ok = run_dispatch(ll, d_fp_ok)
+    assert not r_fp_ok.unsupported, r_fp_ok.unsupported
+    assert r_fp_ok.findings == [], r_fp_ok.findings
 
 
 def _compile_both(tmp_path: Path, name: str, src: str) -> tuple[Path, Path]:
@@ -48,6 +107,8 @@ def _dispatch(
     )
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_fp8_fp4_unpack_and_pack_match_gpu_bit_for_bit(tmp_path: Path) -> None:
     """Lean evaluator matches M4 Pro Metal 4.1 hardware bit-for-bit on FP8 E4M3, FP8 E5M2, and FP4 E2M1."""
     src = """
@@ -106,6 +167,8 @@ kernel void fp8_fp4_roundtrip(
         assert acc.final[f"b{idx}"][0].tobytes() == gpu.buffers_out[idx], f"mismatch on buffer {idx}"
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_multiplane_mx_tensor_scale_oob_buggy_and_fixed(tmp_path: Path) -> None:
     """Multi-plane MX tensor catches scale-plane OOB read (DEFINITE) and clears the fixed launch."""
     src = """
@@ -152,6 +215,8 @@ kernel void mx_read(
     assert acc.final["b2"][0].tobytes() == gpu.buffers_out[2]
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_multiplane_mx_tensor_slice_and_data_oob_write(tmp_path: Path) -> None:
     """Multi-plane slice advances both data and scale planes and catches data-plane OOB writes."""
     src = """
@@ -200,6 +265,8 @@ kernel void mx_slice_store(
     assert any(f.kind in ("oob-read", "oob-write") and f.tier == "definite" for f in r_buggy.findings), r_buggy.findings
 
 
+@pytest.mark.gpu
+@pytest.mark.skipif(not std_supported("metal4.1"), reason="Metal 4.1 toolchain required")
 def test_fp4_multiplane_tensor_matches_gpu(tmp_path: Path) -> None:
     """Sub-byte packed FP4 E2M1 multi-plane tensor loads match M4 Pro GPU bit-for-bit."""
     src = """

@@ -97,3 +97,50 @@ int main(void) {
     res = openmm.analyze_recording(root, name=rec["run"], workers=1, atomics_only=True)
     assert res["selected"] == 1
     assert res["bugs"] == 0, res["findings"]
+
+
+@pytest.mark.toolchain
+def test_openmm_synthetic_buggy_and_fixed_atomics_gpu_free(tmp_path, monkeypatch):
+    """L5: GPU-free synthetic OpenMM atomic force-accumulation buggy/fixed pair through openmm.analyze_recording."""
+    import struct
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    monkeypatch.setenv("AIRLEAN_NO_GPU", "1")
+    ok_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void computeNonbondedFixedPoint(device const float4* posq [[buffer(0)]], "
+        "device atomic_int* forceFixed [[buffer(1)]], uint gid [[thread_position_in_grid]]) {\n"
+        "    int fx = int(posq[gid].x * 1024.0f);\n"
+        "    atomic_fetch_add_explicit(&forceFixed[gid], fx, memory_order_relaxed);\n"
+        "}\n"
+    )
+    bug_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void computeNonbondedFixedPointOob(device const float4* posq [[buffer(0)]], "
+        "device atomic_int* forceFixed [[buffer(1)]], uint gid [[thread_position_in_grid]]) {\n"
+        "    int fx = int(posq[gid].x * 1024.0f);\n"
+        "    atomic_fetch_add_explicit(&forceFixed[gid + 1], fx, memory_order_relaxed);\n"
+        "}\n"
+    )
+    posq_bytes = b"".join(struct.pack("<4f", 0.25 * (i + 1), 0.0, 0.0, 1.0) for i in range(16))
+    bufs = [
+        BufferBinding(0, len(posq_bytes), buffer_id="0xa", alloc_length=len(posq_bytes), data=posq_bytes, data_valid=True),
+        BufferBinding(1, 16 * 4, buffer_id="0xb", alloc_length=16 * 4, data=bytes(16 * 4), data_valid=True),
+    ]
+    root = tmp_path / "openmm_out"
+    (root / "rec").mkdir(parents=True)
+    (root / "rec" / "ok.jsonl").write_text(Dispatch(
+        kernel="computeNonbondedFixedPoint", seq=0, pid=1, library_kind="source", source=ok_src,
+        dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1), buffers=bufs,
+    ).to_json() + "\n")
+    (root / "rec" / "bug.jsonl").write_text(Dispatch(
+        kernel="computeNonbondedFixedPointOob", seq=0, pid=1, library_kind="source", source=bug_src,
+        dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1), buffers=bufs,
+    ).to_json() + "\n")
+
+    r_ok = openmm.analyze_recording(root, name="ok", workers=1, atomics_only=True)
+    assert r_ok["selected"] == 1 and r_ok["bugs"] == 0, r_ok
+
+    r_bug = openmm.analyze_recording(root, name="bug", workers=1, atomics_only=True)
+    assert r_bug["selected"] == 1 and r_bug["bugs"] >= 1, r_bug
+    assert any(f["kind"] == "oob-write" and f["tier"] == "definite" for f in r_bug["findings"]), r_bug["findings"]
