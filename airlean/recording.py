@@ -1245,8 +1245,15 @@ def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
                     im[key].add(m[num])
         elif what == "unrecorded-child":
             path, why = str(m.get("path", "?")), str(m.get("why", ""))
-            progs = why == "protected" and path.rsplit("/", 1)[-1] in SHELLS and _gpu_free_shell(m)
-            im["children"][(f"{path} -c {' '.join(progs)}", "gpu-free") if progs else (path, why)] += 1
+            base = path.rsplit("/", 1)[-1]
+            progs = why == "protected" and base in SHELLS and _gpu_free_shell(m)
+            helper = why == "protected" and base in NO_GPU_HELPERS and path.startswith(NO_GPU_HELPER_PREFIXES)
+            if progs:
+                im["children"][(f"{path} -c {' '.join(progs)}", "gpu-free")] += 1
+            elif helper:
+                im["children"][(path, "gpu-free")] += 1
+            else:
+                im["children"][(path, why)] += 1
         elif what == "late-load":
             im["late"] = True
         elif what == "api-validation" and isinstance(m.get("message"), str):
@@ -1270,6 +1277,9 @@ def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
 # and system queries. Bare names, or a path in these directories.
 NO_GPU_PROGRAMS = {"cc", "c++", "gcc", "g++", "clang", "clang++", "sysctl", "uname"}
 NO_GPU_DIRS = ("/bin/", "/sbin/", "/usr/bin/", "/usr/sbin/")
+# System Metal shader-compiler XPC helper (CPU compilation only; never submits GPU compute).
+NO_GPU_HELPERS = {"MTLCompilerService"}
+NO_GPU_HELPER_PREFIXES = ("/System/Library/",)
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh"}
 REDIRECTIONS = {"<", ">", ">>", ">&", "<&", "&>", "&>>", ">|", "<>"}
 

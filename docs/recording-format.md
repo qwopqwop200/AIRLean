@@ -55,6 +55,20 @@ command buffer, encoder, queue, fence and event ids are per image too. A fork ch
 start line and continues its parent's counts (Metal does not work in a fork child, so it
 records nothing until it execs). AIRLean keys every dispatch by (`pid`, `epoch`, `seq`).
 
+### Out-of-process GPU work (XPC and launchd helpers)
+
+The recorder relies on `DYLD_INSERT_LIBRARIES` and tracks only the recorded process and children
+it starts directly through `fork`, `exec`, or `posix_spawn` (noting SIP-protected or excluded
+children via `unrecorded-child`). GPU compute work submitted on the program's behalf by an
+out-of-process XPC service or `launchd`-managed helper daemon is not intercepted and leaves no
+`unrecorded-child` note.
+
+Metal's own `MTLCompilerService` XPC service compiles shaders on the CPU and does not submit
+compute work (any protected `MTLCompilerService` child note is allow-listed as `gpu-free`).
+None of AIRLean's current targets (MLX, PyTorch MPS, llama.cpp/ggml) delegate Metal compute
+dispatches to XPC or `launchd` helpers; if a future target does, its out-of-process launches will
+not appear in the recording.
+
 ## Dispatch lines
 
 One line per `dispatchThreads*` / `dispatchThreadgroups*` call, also for commands of
