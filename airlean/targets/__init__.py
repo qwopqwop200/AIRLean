@@ -17,5 +17,7 @@ stages and writes the results to `out/targets/<target>/`:
 `tinygrad` runs tinygrad Metal/CPU elementwise, reduction, and in-place assign workloads via `driver`;
 `ollama_mlx` records and analyses Ollama's `mlxrunner` binary / Go tests, focusing stage B on its custom Metal kernels;
 `openmm` records and analyses OpenMM Metal (`openmm-metal`) Python MD workloads and `TestMetal*` binaries (atomics-focused);
+`cubecl` discovers and records Rust CubeCL/Burn Metal test binaries (`cargo test --features metal`);
+`mnn` discovers and records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries;
 `models` defines the model-level targets that scripts/model_targets.py checks.
 """
