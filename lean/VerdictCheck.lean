@@ -236,6 +236,8 @@ def sealAnswer (req ans : Json) : IO Unit := do
         emit "non-interference" "outside-view-read" Seal.CONFIRMED k
       else if p == "layout-replay" then
         emit "layout-replay" "layout-mismatch" Seal.CONFIRMED k
+      else if p == "fuzz" && k != "" then
+        emit "op-cpu-check" "numeric" Seal.CONFIRMED k
       else pure ()
   | .str "build-fail" =>
     let t := str ans "tier"
