@@ -823,8 +823,9 @@ def approx(f, d):
 # variants of the functions that are correctly rounded only in precise mode.
 _EXACT_AIR = (fp.EXACT1 | fp.EXACT2 | {"fabs", "copysign", "fmax", "fmin", "fma", "ldexp",
                                        "fmax3", "fmin3", "fmedian3", "clamp", "saturate",
-                                       "step", "sqrt", "rsqrt", "divide", "frexp", "nextafter"})
-_CR_PRECISE_ONLY = {"sqrt", "rsqrt", "divide", "fmod"}
+                                       "step", "sqrt", "rsqrt", "divide", "frexp", "nextafter",
+                                       "fract", "mix"})
+_CR_PRECISE_ONLY = {"sqrt", "rsqrt", "divide", "fmod", "fract"}
 
 
 def exact_air_float(fam, kind) -> bool:
@@ -1184,7 +1185,17 @@ def _air_float_impl(C, ins, fam, parts, d, kind):
     if nm == "fmod" and len(ins.args) == 2:
         return make_pure(C, ins, d, _fmod(C, kind), 2)
     if nm == "fract" and len(ins.args) == 1:
-        return make_pure(C, ins, d, _float_wrap(C, kind, fp.fract(kind), 1), 1)
+        g = _float_wrap(C, kind, fp.fract(kind), 1)
+        if kind == "double":
+            return approx(make_pure(C, ins, d, g, 1), d)
+        if kind == "half":
+            x = C.reg(ins.args[0])
+            def f_fract_h(fr):
+                v = fr.R[x]
+                fr.R[d] = g(v)
+                fr.S[d] = approx_shadow(fr.S[x]) if (v != v or math.isinf(v)) else fr.S[x]
+            return f_fract_h
+        return make_pure(C, ins, d, g, 1)
     if nm in fp.MATH1 and len(ins.args) == 1:
         return make_pure(C, ins, d, _float_wrap(C, kind, fp.MATH1[nm], 1), 1)
     if nm in fp.MATH2 and len(ins.args) == 2:
@@ -1237,7 +1248,18 @@ def _air_float_impl(C, ins, fam, parts, d, kind):
         mx, mn = _hw_minmax2(C, kind, True), _hw_minmax2(C, kind, False)
         return _folded_ties(C, ins, d, kind, make_pure(C, ins, d, lambda x, a, b: mn(mx(x, a), b), 3), 3)
     if nm == "mix":
-        return make_pure(C, ins, d, _float_wrap(C, kind, lambda x, y, a: x + (y - x) * a, 3), 3)
+        if kind == "double":
+            return approx(make_pure(C, ins, d, _float_wrap(C, kind, lambda x, y, a: x + (y - x) * a, 3), 3), d)
+        rnd = fp.ROUND[kind]
+        fz = C.M.ftz and kind in ("float", "bfloat")
+        z = fp.ftz32
+        r = fp.rz32 if (fz and kind == "float") else rnd
+        def _mix(x, y, a):
+            if fz:
+                x, y, a = z(x), z(y), z(a)
+            t = fp.fma_round(-a, x, x, r)
+            return fp.fma_round(a, y, t, r)
+        return make_pure(C, ins, d, _mix, 3)
     if nm == "step":
         return make_pure(C, ins, d, _float_wrap(C, kind, lambda e, x: 0.0 if x < e else 1.0,
                                                 2), 2)

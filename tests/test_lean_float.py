@@ -366,3 +366,37 @@ def test_exactness_classification(floatcheck):
     got = ask(floatcheck, [q for q, _ in cases])
     bad = [(q, g) for (q, w), g in zip(cases, got) if g != str(int(w))]
     assert not bad, bad[:10]
+
+
+def test_fract_mix_sign_exactness(floatcheck):
+    """F4: fract (non-fast f32 all inputs, f16 finite inputs), mix (two-FMA for float/half/bfloat),
+    and sign (float/half/bfloat) are exact; fast_fract.f32, fract.f16 on inf/NaN, and double stay approx."""
+    qs = [
+        # sign: exact on float & half (positive, negative, -0, NaN), approx on double
+        "air sign float 1 3fc00000",          # 1.5 -> 1.0, exact (0)
+        "air sign float 1 bfc00000",          # -1.5 -> -1.0, exact (0)
+        "air sign float 1 80000000",          # -0.0 -> +0.0, exact (0)
+        "air sign float 1 7fc00000",          # NaN -> +0.0, exact (0)
+        "air sign half 0 bc00",               # -1.0 -> -1.0, exact (0)
+        "air sign double 0 3ff0000000000000", # double -> approx (1)
+        # fract: exact on float (all) & half (finite); approx on fast_fract.f32, half inf/NaN, double
+        "air fract float 1 3fc00000",         # 1.5 -> 0.5, exact (0)
+        "air fract float 1 bf400000",         # -0.75 -> 0.25, exact (0)
+        "air fract float 1 80800000",         # -FLT_MIN -> 0x3f7fffff, exact (0)
+        "air fract float 1 7f800000",         # +inf -> 0.0, exact (0)
+        "air fast_fract float 1 3fc00000",    # fast_fract.f32 -> approx (1)
+        "air fract half 0 3e00",              # 1.5 -> 0.5 (0x3800), exact (0)
+        "air fract half 0 7c00",              # +inf half -> approx (1)
+        "air fract half 0 7e00",              # NaN half -> approx (1)
+        # mix: exact two-FMA on float & half (both safe and fast_mix), approx on double
+        "air mix float 1 3f800000 40400000 3e800000",        # mix(1, 3, 0.25) = 1.5, exact (0)
+        "air fast_mix float 1 3f800000 40400000 3e800000",   # fast_mix exact (0)
+        "air mix half 0 3c00 4200 3400",                     # mix(1, 3, 0.25) = 1.5 (0x3e00), exact (0)
+        "air mix double 0 3ff0000000000000 4008000000000000 3fd0000000000000",  # double -> approx (1)
+    ]
+    want = [
+        "3f800000", "bf800000", "0", "0", "bc00", "3ff0000000000000 A",
+        "3f000000", "3e800000", "3f7fffff", "0", "3f000000 A", "3800", "0 A", "7e00 A",
+        "3fc00000", "3fc00000", "3e00", "3ff8000000000000 A",
+    ]
+    assert ask(floatcheck, qs) == want

@@ -639,19 +639,19 @@ def exact12 : List String :=
 /-- `intrinsics._EXACT_AIR`. -/
 def exactAirNames : List String :=
   exact12 ++ ["fabs", "copysign", "fmax", "fmin", "fma", "ldexp", "fmax3", "fmin3", "fmedian3",
-    "clamp", "saturate", "step", "sqrt", "rsqrt", "divide", "frexp", "nextafter"]
+    "clamp", "saturate", "step", "sqrt", "rsqrt", "divide", "frexp", "nextafter", "fract", "mix"]
 
 def stripPrec (fam : String) : String :=
   ((fam.dropPrefix? "fast_").map (·.toString)).getD
     (((fam.dropPrefix? "precise_").map (·.toString)).getD fam)
 
 /-- The interpreter's result of `air.<fam>` on `k` is the GPU's (exact_air_float): the functions
-of `exactAirNames`, except the fast variants of sqrt, rsqrt, divide and fmod on float and bfloat
-(fast sqrt 1.76 ulp, fast rsqrt 0.65 ulp, division `a * rcp(b)`). -/
+of `exactAirNames`, except the fast variants of sqrt, rsqrt, divide, fmod and fract on float and
+bfloat (fast sqrt 1.76 ulp, fast rsqrt 0.65 ulp, division `a * rcp(b)`, fast_fract omits clamp). -/
 def exactAir (fam : String) (k : FKind) : Bool :=
   let nm := stripPrec fam
   exactAirNames.contains nm &&
-    !(fam.startsWith "fast_" && ["sqrt", "rsqrt", "divide", "fmod"].contains nm && k != .half)
+    !(fam.startsWith "fast_" && ["sqrt", "rsqrt", "divide", "fmod", "fract"].contains nm && k != .half)
 
 /-- exact_llvm_float: `llvm.<base>` among the float intrinsics the interpreter models
 (`llvm.sqrt` is not: the back end may not round it correctly). `llvm.fma` and `llvm.fmuladd` are
@@ -719,7 +719,11 @@ def math2 (nm : String) (x y : _root_.Float) : Option _root_.Float :=
   | _ => none
 
 /-- `fp.fract`: `fmin(x - floor(x), the largest value below 1)` in format `k`, the difference
-rounded to `k` before the `fmin`, a zero result `+0`. -/
+rounded to `k` before the `fmin`, a zero result `+0`.
+MEASURED on M4 Pro (`research/probes/fp.py` `fract_mix_sign`): bit-exact for `air.fract.f32` on
+all inputs (with fp32 FTZ) and for `air.fract.f16` on all 63,486 finite half values; `air.fract.f16`
+on inf/NaN differs between safe and fast math (`call fast half @air.fract.f16` returns `0x3bff`)
+and `air.fast_fract.f32` omits the `0x3f7fffff` clamp, so those stay approximate. -/
 def fract (k : FKind) (ftz : Bool) (a : UInt64) : UInt64 :=
   let x := toF64 k (fz32 k ftz a)
   if x != x then ofF64 k ftz x
@@ -730,6 +734,22 @@ def fract (k : FKind) (ftz : Bool) (a : UInt64) : UInt64 :=
       | .double => 0.99999999999999989
     let d := ofF64 k ftz (x - x.floor)
     if toF64 k d < top then ofF64 k ftz (toF64 k d + 0) else ofF64 k ftz top
+
+def fractR (k : FKind) (ftz : Bool) (a : UInt64) : FRes :=
+  let approx := k == .double || (k == .half && (isInf k a || isNaN k a))
+  ⟨fract k ftz a, approx⟩
+
+/-- `mix(x, y, a)` as the GPU computes it (MEASURED on M4 Pro, `research/probes/fp.py`
+`fract_mix_sign`): two FMAs `fma(a, y, fma(-a, x, x))` for float, half and bfloat (0 mismatches
+across 20k edge+random triples in safe and fast math). `double` stays approximate. -/
+def mix (k : FKind) (ftz : Bool) (x y a : UInt64) : FRes :=
+  if k == .double then
+    let f := fun u => toF64 k (fz32 k ftz u)
+    ⟨ofF64 k ftz (f x + (f y - f x) * f a), true⟩
+  else
+    let r1 := fma k ftz (a ^^^ signBit k) x x
+    let r2 := fma k ftz a y r1.bits
+    ⟨r2.bits, r1.approx || r2.approx⟩
 
 end approx
 
@@ -756,7 +776,7 @@ def airFloat (fam : String) (k : FKind) (ftz : Bool) (args : Array UInt64) : Opt
     else if nm == "rsqrt" && n == 1 then some (rsqrt k ftz a)
     else if nm == "sign" && n == 1 then some ⟨sign k ftz a, k == .double⟩
     else if nm == "fdim" && n == 2 then some (fdim k ftz a b)
-    else if nm == "fract" && n == 1 then some ⟨fract k ftz a, true⟩
+    else if nm == "fract" && n == 1 then some (fractR k ftz a)
     else if n == 1 && (math1 nm 0).isSome then
       (math1 nm (toF64 k (fz32 k ftz a))).map fun r => ⟨ofF64 k ftz r, true⟩
     else if n == 2 && (math2 nm 0 0).isSome then
@@ -773,9 +793,7 @@ def airFloat (fam : String) (k : FKind) (ftz : Bool) (args : Array UInt64) : Opt
       -- clamp(x, 0, 1) with constant bounds is a saturate: the evaluator calls `saturate`
       some ⟨clamp k ftz a b c, false⟩
     else if nm == "step" && n == 2 then some ⟨step k ftz a b, false⟩
-    else if nm == "mix" && n == 3 then
-      let f := fun x => toF64 k (fz32 k ftz x)
-      some ⟨ofF64 k ftz (f a + (f b - f a) * f c), true⟩
+    else if nm == "mix" && n == 3 then some (mix k ftz a b c)
     else none
   r.map fun r => { r with approx := r.approx || !exactAir fam k }
 

@@ -6,7 +6,7 @@
   "macos": "27.2",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-13 13:44:36",
+ "_date": "2026-12-16 14:54:48",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6314,5 +6314,28 @@
    "same_word_mod_32": true
   },
   "_elapsed_s": 0.7
+ },
+ "fp.fract_mix_sign": {
+  "safe": {
+   "sign_f16_mismatches": 0,
+   "sign_f32_mismatches": 0,
+   "fract_f16_finite_mismatches": 0,
+   "fract_f16_nonfinite_mismatches": 2045,
+   "precise_fract_f32_mismatches": 0,
+   "fast_fract_f32_vs_precise_mismatches": 1954,
+   "mix_f32_2fma_mismatches": 0,
+   "mix_f16_2fma_mismatches": 0
+  },
+  "fast": {
+   "sign_f16_mismatches": 0,
+   "sign_f32_mismatches": 0,
+   "fract_f16_finite_mismatches": 0,
+   "fract_f16_nonfinite_mismatches": 2048,
+   "precise_fract_f32_mismatches": 0,
+   "fast_fract_f32_vs_precise_mismatches": 1956,
+   "mix_f32_2fma_mismatches": 0,
+   "mix_f16_2fma_mismatches": 0
+  },
+  "_elapsed_s": 0.4
  }
 }

@@ -42,6 +42,7 @@ PROBES = [
     ("fp.nan", "fp", "nans", {}, False, 120),
     ("fp.math_ulp", "fp", "math_ulp", {}, False, 900),
     ("fp.conversions", "fp", "conversions", {}, False, 600),
+    ("fp.fract_mix_sign", "fp", "fract_mix_sign", {}, False, 120),
     ("fp.half_math_exhaustive", "hwmodels", "math16_summary", {}, False, 900),
     ("fp.rcp_model", "hwmodels", "rcp_fit", {}, False, 600),
     ("atomics", "atomics", "run_all", {}, False, 300),
