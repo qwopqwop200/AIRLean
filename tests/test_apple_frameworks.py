@@ -40,7 +40,7 @@ def _linked(off: int, **entry) -> Dispatch:
     x = np.arange(64, dtype=np.int32).tobytes()
     bufs = [BufferBinding(index=0, length=len(x), data=x, data_valid=True, buffer_id="100"),
             BufferBinding(index=1, length=256, data=bytes(256), data_valid=True, buffer_id="101")]
-    e = dict(name="rd", library_kind="source", source=FSRC, compile_options={}, **entry)
+    e = {**dict(name="rd", library_kind="source", source=FSRC, compile_options={}), **entry}
     return Dispatch(kernel="k", dispatch_kind="threads", grid=(64, 1, 1), threads_per_threadgroup=(32, 1, 1),
                     buffers=bufs, bytes_args=[BytesBinding(2, struct.pack("<I", off))], source=KSRC,
                     origin="rec:pid=1 linked-functions", extra={"linked_functions": [e]})
@@ -65,7 +65,7 @@ def test_stage_b_links_the_called_function():
     (dict(stitched={"functions": [], "graphs": []}), "stitched library"),
     (dict(library_origin="dag", dag="", dag_functions=[]), "dag library"),
     (dict(function="rd2"), "specialises rd2 under another name"),
-    (dict(function_constants={"0": {"type": "int", "value": 1}}), "function constants"),
+    (dict(function_constants={"0": {"type": "int"}}), "invalid function constants"),
     (dict(name="other"), "external function rd."),     # a stop at the call
 ])
 def test_stage_b_refuses_what_it_cannot_join(entry, why):
@@ -73,6 +73,94 @@ def test_stage_b_refuses_what_it_cannot_join(entry, why):
     d.extra["linked_functions"][0].update(entry)
     a = analyze_dispatches([d], gpu=False, workers=1)
     assert a.findings == [] and why in a.not_analysed[0][1]
+
+
+@pytest.mark.toolchain
+def test_stage_b_links_constant_specialized_and_renamed_functions():
+    fc_src = r"""
+#include <metal_stdlib>
+using namespace metal;
+constant int BIAS [[function_constant(0)]];
+constant bool USE_BIAS [[function_constant(1)]];
+constant bool HAS_BIAS = is_function_constant_defined(BIAS);
+[[visible]] int rd_impl(device const int* p, uint i) {
+  return p[i + (HAS_BIAS && USE_BIAS ? BIAS : 0)];
+}
+"""
+    # Specialized under linked name "rd" from "rd_impl" with BIAS=100000 -> OOB DEFINITE.
+    d_bug = _linked(
+        0,
+        name="rd",
+        function="rd_impl",
+        source=fc_src,
+        function_constants={"0": {"type": "int", "value": 100000}, "1": {"type": "bool", "value": True}},
+    )
+    a_bug = analyze_dispatches([d_bug], gpu=False, workers=1)
+    assert any(f.kind == "oob-read" and f.tier == DEFINITE for f in a_bug.findings), a_bug.not_analysed
+
+    # Fixed twin: USE_BIAS=False -> clean!
+    d_fix = _linked(
+        0,
+        name="rd",
+        function="rd_impl",
+        source=fc_src,
+        function_constants={"0": {"type": "int", "value": 100000}, "1": {"type": "bool", "value": False}},
+    )
+    a_fix = analyze_dispatches([d_fix], gpu=False, workers=1)
+    assert a_fix.findings == [] and a_fix.coverage.full == 1
+
+
+@pytest.mark.toolchain
+def test_stage_b_links_stitched_library_function():
+    st_src = r"""
+#include <metal_stdlib>
+using namespace metal;
+[[stitchable]] int rd(device const int* p, uint i) { return p[i]; }
+[[stitchable]] int twice(int v) { return 2 * v; }
+"""
+    st_entry = {
+        "name": "F",
+        "library_kind": "unknown",
+        "library_origin": "stitched",
+        "stitched": {
+            "functions": [
+                {"name": "rd", "library_kind": "source", "source": st_src, "compile_options": {}},
+                {"name": "twice", "library_kind": "source", "source": st_src, "compile_options": {}},
+            ],
+            "graphs": [
+                {
+                    "name": "F",
+                    "nodes": [
+                        {"name": "rd", "args": [{"input": 0}, {"input": 1}], "deps": []},
+                        {"name": "twice", "args": [{"node": 0}], "deps": []},
+                    ],
+                    "n_nodes": 1,
+                    "output": 1,
+                    "attributes": [],
+                }
+            ],
+        },
+    }
+    x = np.arange(64, dtype=np.int32).tobytes()
+    bufs = [BufferBinding(index=0, length=len(x), data=x, data_valid=True, buffer_id="100"),
+            BufferBinding(index=1, length=256, data=bytes(256), data_valid=True, buffer_id="101")]
+    for off, expect_bug in ((100000, True), (0, False)):
+        d = Dispatch(
+            kernel="k",
+            dispatch_kind="threads",
+            grid=(64, 1, 1),
+            threads_per_threadgroup=(32, 1, 1),
+            buffers=bufs,
+            bytes_args=[BytesBinding(2, struct.pack("<I", off))],
+            source=KSRC.replace("rd(", "F("),
+            origin="rec:pid=1 linked-functions",
+            extra={"linked_functions": [st_entry]},
+        )
+        a = analyze_dispatches([d], gpu=False, workers=1)
+        if expect_bug:
+            assert any(f.kind == "oob-read" and f.tier == DEFINITE for f in a.findings), a.not_analysed
+        else:
+            assert a.findings == [] and a.coverage.full == 1
 
 
 def test_linked_functions_are_part_of_the_code():
@@ -293,15 +381,18 @@ def program(mode: str, off: int) -> str:
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("mode", ["linked", "stitched"])
-def test_stage_a_rebuilds_the_pipeline(tmp_path, mode):
+def test_stage_a_and_b_handle_linked_and_stitched_pipelines(tmp_path, mode):
     from airlean.record.recorder import record
-    for off, want in ((100000, [("oob-read", CONFIRMED)]), (0, [])):
+    for off, want_a, want_b in ((100000, [("oob-read", CONFIRMED)], [("oob-read", DEFINITE)]), (0, [], [])):
         ds = record(program(mode, off), tmp_path / f"{off}.jsonl")
         (d,) = ds
         assert d.origin.endswith(" linked-functions") and d.extra["linked_functions"][0]["name"] in ("rd", "F")
         a = analyze_dispatches(ds, sem=False, gpu_workers=1)
-        assert [(f.kind, f.tier) for f in a.findings] == want, a.findings
+        assert [(f.kind, f.tier) for f in a.findings] == want_a, a.findings
         assert all(f.details["via"] == "linked-pipeline" for f in a.findings)
+        b = analyze_dispatches(ds, gpu=False, workers=1)
+        oob_b = [(f.kind, f.tier) for f in b.findings if f.kind == "oob-read"]
+        assert oob_b == want_b, (b.findings, b.not_analysed)
 
 
 @pytest.mark.gpu
