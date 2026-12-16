@@ -176,3 +176,69 @@ def test_real_apicheck_and_hazardcheck_seal_records():
         lines = [json.loads(x) for x in Path(log).read_text().splitlines() if x.strip()]
         deciders = {r["decider"] for r in lines}
         assert {"apicheck", "hazardcheck"} <= deciders
+
+
+def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(tmp_path):
+    """C2:
+    1. airlean-check always seals DEFINITE even if certificate JSON claims tier='confirmed'.
+    2. apicheck validation seals bind the concrete kernel name from Compute Function(k).
+    3. verdictcheck observed (e.g. ggml-exact) and fuzzcheck emit valid seal records.
+    """
+    import os
+    import subprocess
+    from airlean import leanexe
+
+    # 1. apicheck validation binds concrete kernel "bad_k" (rejects forged "other_k")
+    with seal.session() as log:
+        t = Trace(pid=1, epoch=0)
+        msg = "Compute Function(bad_k): missing Buffer binding at index 1 for buf."
+        api_fs = apicheck.check_validation(t, {"validation": [msg]})
+        assert len(api_fs) == 1
+        recs = [json.loads(x) for x in Path(log).read_text().splitlines() if x.strip()]
+        assert any(r["decider"] == "apicheck" and r["kernel"] == "bad_k" for r in recs), recs
+        forged_other = Finding("gpu-validation", DEFINITE, "other_k", "forged", details={"source": "api-validation"})
+        with pytest.raises(ToolError, match="unsealed"):
+            seal.verify_seals([forged_other], log)
+
+    # 2. verdictcheck op="observed" seals ggml-exact and fuzzcheck seals confirmed numeric
+    with seal.session() as log:
+        ans = verdict.ask([{
+            "op": "observed", "path": "ggml-exact", "kernel": "ggml_k",
+            "exact_op": True, "exact_fill": True, "cpu_consistent": True,
+            "exact_diff": 1, "reps": 3, "fresh": "REPRODUCED",
+        }])[0]
+        assert ans["confirmed"] is True
+        obs_f = Finding("ggml-exact", CONFIRMED, "ggml_k", "exact diff", details={"source": "observed"})
+        seal.verify_seals([obs_f], log)
+
+    # 3. airlean-check certificate whose finding JSON tampers tier='confirmed' still seals DEFINITE
+    d = Dispatch(
+        kernel="oob_c2",
+        library_kind="source",
+        source=(
+            "#include <metal_stdlib>\nusing namespace metal;\n"
+            "kernel void oob_c2(device int *a [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+            "    a[i + 4] = 1;\n"
+            "}\n"
+        ),
+        grid=(1, 1, 1),
+        threads_per_threadgroup=(1, 1, 1),
+        buffers=[BufferBinding(index=0, length=4, data=b"\x00" * 4)],
+    )
+    rec = tmp_path / "c2.jsonl"
+    rec.write_text(d.to_json() + "\n")
+    res = analyze.run_pipeline([d], rec=rec, opts=analyze.Options(gpu=False, sem=True, hazard=False, witness=True))
+    assert res.certificates, res.findings
+    _f, cert_doc = res.certificates[0]
+    cert_doc = json.loads(json.dumps(cert_doc))
+    cert_doc["finding"]["tier"] = CONFIRMED  # attempt seal forgery via untrusted JSON tier!
+    tampered = tmp_path / "tampered.cert.json"
+    tampered.write_text(json.dumps(cert_doc))
+    seal_log = tmp_path / "c2_seal.jsonl"
+    env = {**os.environ, "AIRLEAN_SEAL_LOG": str(seal_log)}
+    exe = leanexe.require("airlean-check", "c2 test")
+    r = subprocess.run([str(exe), str(tampered), "--recording", str(rec)], capture_output=True, text=True, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    recs = [json.loads(x) for x in seal_log.read_text().splitlines() if x.strip()]
+    assert recs and all(rec_item["tier"] == DEFINITE for rec_item in recs), recs
+

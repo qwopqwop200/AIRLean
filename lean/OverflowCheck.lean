@@ -4,6 +4,7 @@ import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.Inline
 import AIRLean.Overflow.RunNI
 import AIRLean.Overflow.Search
+import AIRLean.Verdict.Seal
 
 /-!
 `lake exe overflowcheck`: the 32-bit index overflow analysis for
@@ -265,12 +266,26 @@ where
     | .ok m => last.set (some (b, m)); pure m
     | .error e => throw (IO.userError s!"parse error at line {e.line}: {e.msg}")
 
+def sealAnswer (ans : Json) : IO Unit := do
+  let kname := (ans.getObjValAs? String "kernel").toOption.getD ""
+  let sealList (key : String) : IO Unit := do
+    for acc in (ans.getObjValD key).getArr?.toOption.getD #[] do
+      if (acc.getObjValAs? Bool "definite").toOption == some true then
+        let ln := AIRLean.Verdict.Seal.optNat (acc.getObjValD "line")
+        AIRLean.Verdict.Seal.appendRecord
+          { decider := "overflowcheck", source := "overflow", kind := "integer-overflow",
+            tier := AIRLean.Verdict.Seal.DEFINITE, kernel := kname, line := ln }
+  sealList "accesses"
+  sealList "lean_definite"
+
 partial def loop (last : IO.Ref (Option (ByteArray × Module))) (stdin : IO.FS.Stream)
     (stdout : IO.FS.Stream) : IO Unit := do
   let line ← stdin.getLine
   if line.isEmpty then return
   if line.trimAscii.isEmpty then loop last stdin stdout else
-  stdout.putStrLn (← answer last line).compress
+  let ans ← answer last line
+  sealAnswer ans
+  stdout.putStrLn ans.compress
   stdout.flush
   loop last stdin stdout
 
