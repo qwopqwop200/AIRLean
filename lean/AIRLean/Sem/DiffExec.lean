@@ -129,9 +129,15 @@ def family (name : String) : String × String :=
   let fam := ((ApproxRules.parts name)[1]?).getD ""
   (fam, ApproxRules.stripFP fam)
 
-/-- Float arithmetic, compare or select with flags `fl` (`_dx_fp`'s test). -/
+/-- Float arithmetic, compare or select with flags `fl` (`_dx_fp`'s test).
+For `fcmp`, relaxed-math flags (`reassoc`/`nsz`/`arcp`/`contract`/`afn`) without `nnan` still fold
+NaN comparisons on M4 Pro / macOS 27.2 (Mesa KK_WORKAROUND_14, docs/apple-gpu.md 12), so mark
+relaxed `fcmp` approximate when an operand is NaN. -/
 def fpInexact (fl : Flags) (cmp fmul : Bool) (k : FKind) (vals : Array Val) (res : Val) : Bool :=
+  let relaxedCmpNan := cmp &&
+    has fl ["reassoc", "nsz", "arcp", "contract", "afn"] && vals.any hasNaN
   let fl := if cmp then fl.filter (["fast", "nnan", "ninf"].contains ·) else fl
+  relaxedCmpNan ||
   (!cmp && has fl ["fast", "reassoc", "afn", "arcp"]) ||
   (has fl ["nnan", "ninf", "fast"] && (nonfinite res || vals.any nonfinite)) ||
   (fl.contains "nsz" && (hasZero res || vals.any hasZero)) ||

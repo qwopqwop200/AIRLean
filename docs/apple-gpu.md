@@ -1162,3 +1162,18 @@ model does not fit the rest: odd strides are not uniformly fast and small stride
 runs. So the channel reports only that pattern, per line: SIMD accesses whose lanes use more than
 one word, all the same word mod 32, and the most such words. Bank conflicts, occupancy, registers
 and divergence are left to Xcode (`export --gputrace`).
+
+## 12. Driver and compiler bug ledger (Mesa KosmicKrisp)
+
+Compute-relevant Metal runtime and MSL compiler bugs documented in Mesa's KosmicKrisp workaround
+list (`docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
+`research/probes/driver_bugs.py` (`driver_bugs` in `research/run_probes.py`) and audited with
+`--diffexec` on Apple M4 Pro / macOS 27.2 (26B123), Metal toolchain 32023.922:
+
+| Workaround | Bug class | M4 Pro / macOS 27.2 | AIRLean rule / impact |
+|---|---|---|---|
+| `KK_WORKAROUND_18` | Stale device read after memory barrier / device fence in message passing (reported macOS 26.x, fixed in macOS 27) | Not reproduced (5,120 / 5,120 fresh, 0 stale across 20 runs) | No change; device-scope release/acquire fence ordering holds |
+| `KK_WORKAROUND_19` | Threadgroup register spill reading zero under indirect compute dispatch (FB25516856; reported M1/M2 only) | Not reproduced (0 / 512 mismatches vs direct dispatch) | No change on Apple9; M1/M2 builds are outside `doctor.TESTED` |
+| `KK_WORKAROUND_15` | `device volatile coherent(device)` load miscompilation (reported macOS 27.0 beta 26A5353q) | Not reproduced (0 / 64 word mismatches; `--diffexec` clean) | No change |
+| `KK_WORKAROUND_14` | Folding `NaN * 0.0` or `0.0 < abs(NaN)` under `MTLMathModeRelaxed` (`reassoc nsz arcp contract afn`, without `nnan`) | **Reproduced** (`0.0f < abs(NaN)` returns `1` under `MTLMathModeRelaxed`; `MTLMathModeSafe` returns `0` and keeps `NaN * 0.0 = 0x7fc00000`) | Adjusted `AIRLean.Sem.ApproxRules` (`fcmp` with relaxed/fast flags on `NaN` operands) and `AIRLean.Sem.DiffExec.fpInexact` so relaxed `fcmp` on `NaN` is marked `APPROX` while `MTLMathModeSafe` stays exact |
+| `KK_WORKAROUND_9` | Loop sole-`break` branch reconvergence (`if (simd_is_first()) { ballot = simd_ballot(true); break; }` returns `0xFFFFFFFF` instead of `1 << lane`) | **Reproduced** (all 32 lanes observe `0xFFFFFFFF`) | AIRLean's SIMT post-dominator reconvergence model already agrees with M4 Pro bit-for-bit (`--diffexec` 256 / 256 exact bytes, 0 mismatch); no rule adjustment required |

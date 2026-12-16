@@ -4,9 +4,10 @@
   "platform": "macOS-27.2-arm64-arm-64bit",
   "metal_compiler": "Apple metal version 32023.922 (metalfe-32023.922.4)",
   "macos": "27.2",
+  "macos_build": "26B123",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-16 15:07:17",
+ "_date": "2026-12-16 20:49:56",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6513,5 +6514,74 @@
   "api_validation_missing_binding_error_count": 2,
   "api_validation_sample": "Compute Function(probe_unbound_guarded): missing Buffer binding at index 1 for in[0].",
   "_elapsed_s": 0.7
+ },
+ "driver_bugs": {
+  "kk18_barrier_stale_read": {
+   "workaround": "KK_WORKAROUND_18",
+   "runs": 20,
+   "pairs": 256,
+   "fresh": 5120,
+   "stale": 0,
+   "not_observed": 0,
+   "reproduced": false
+  },
+  "kk19_indirect_tg_spill": {
+   "workaround": "KK_WORKAROUND_19",
+   "threads": 512,
+   "tg_size": 256,
+   "mismatches_vs_direct": 0,
+   "zero_outputs": 0,
+   "reproduced": false
+  },
+  "kk15_volatile_coherent": {
+   "workaround": "KK_WORKAROUND_15",
+   "mismatches_volatile_coherent": 0,
+   "mismatches_volatile_only": 0,
+   "reproduced": false
+  },
+  "kk14_nan_zero_fold": {
+   "workaround": "KK_WORKAROUND_14",
+   "modes": {
+    "safe": {
+     "nan_mul_0_bits": "0x7fc00000",
+     "nan_mul_0_is_nan": true,
+     "zero_lt_abs_nan": 0,
+     "folded": false
+    },
+    "fast_math": {
+     "nan_mul_0_bits": "0x0",
+     "nan_mul_0_is_nan": false,
+     "zero_lt_abs_nan": 1,
+     "folded": true
+    },
+    "relaxed": {
+     "nan_mul_0_bits": "0x7fc00000",
+     "nan_mul_0_is_nan": true,
+     "zero_lt_abs_nan": 1,
+     "folded": true
+    }
+   },
+   "reproduced_safe": false,
+   "reproduced_relaxed": true,
+   "reproduced_fast_math": true,
+   "reproduced": true
+  },
+  "kk9_loop_break_reorder": {
+   "workaround": "KK_WORKAROUND_9",
+   "ballots_hex": [
+    "0xffffffff",
+    "0xffffffff",
+    "0xffffffff",
+    "0xffffffff",
+    "0xffffffff",
+    "0xffffffff",
+    "0xffffffff",
+    "0xffffffff"
+   ],
+   "single_bit_lanes": 0,
+   "full_mask_lanes": 32,
+   "reproduced": true
+  },
+  "_elapsed_s": 0.3
  }
 }

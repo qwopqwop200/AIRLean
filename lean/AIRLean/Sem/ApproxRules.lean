@@ -555,6 +555,13 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
         .when #[.lane a .udivBig] false
       else .none
     | .fbin op fl k a b => fbinRule op fl k a b
+    | .fcmp _ fl _ a b =>
+      -- Mesa KK_WORKAROUND_14 (measured on M4 Pro / macOS 27.2, docs/apple-gpu.md 12):
+      -- under MTLMathModeRelaxed (reassoc/nsz/arcp/contract/afn, without nnan) Apple's back end
+      -- folds `0.0 < abs(NaN)` to `true`. Mark relaxed/fast fcmp approximate when an operand is NaN.
+      if fl.any (fun x => ["fast", "nnan", "reassoc", "nsz", "arcp", "contract", "afn"].contains x) then
+        .when #[.lane a .nan, .lane b .nan] false
+      else .none
     | .cast .sitofp _ src dst a _ =>
       if laneOf src matches .int 64 then
         if laneOf dst matches .float .half then .when #[.lane a .halfInf] true else .none

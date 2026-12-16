@@ -70,6 +70,7 @@ PROBES = [
     ("hazards.gpu_error", "hazards", "gpu_error", {}, False, 120),
     ("perf.device_stride", "perf", "device_stride", {}, False, 120),
     ("perf.tg_stride", "perf", "tg_stride", {}, False, 120),
+    ("driver_bugs", "driver_bugs", "run_all", {}, False, 180),
 ]
 
 # Fast deterministic fact probes suitable for the scheduled `apple` job.
@@ -112,6 +113,7 @@ FACT_RULES: dict[str, tuple[str, ...]] = {
 PROBE_RULES: dict[str, tuple[str, ...]] = {
     "fp.fract_mix_sign": ("gpu-interp-mismatch",),
     "atomics.float_cmpxchg": ("gpu-interp-mismatch",),
+    "driver_bugs": ("gpu-interp-mismatch",),
     "hazards.ordering": ("dispatch-race",),
     "hazards.ordering_war": ("dispatch-race-war-waw",),
     "hazards.ordering_waw": ("dispatch-race-war-waw",),
