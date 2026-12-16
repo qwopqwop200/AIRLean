@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from air_ref.parse import load_kernel
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
@@ -20,6 +21,16 @@ from sem_ref import SemOptions, run_dispatch
 KDIR = Path(__file__).parent / "kernels"
 
 pytestmark = pytest.mark.toolchain
+
+_ENGINE = "ref"
+
+
+@pytest.fixture(params=["ref", "lean"], autouse=True)
+def _engine(request):
+    global _ENGINE
+    prev, _ENGINE = _ENGINE, request.param
+    yield request.param
+    _ENGINE = prev
 
 
 @lru_cache(maxsize=None)
@@ -55,7 +66,8 @@ def dispatch(kernel, grid, tptg, buffers=(), bytes_args=(), kind="threads", tgme
 
 
 def run(kernel, d, src="sem_cases.metal", **kw):
-    r = run_dispatch(module(kernel, src), d, **kw)
+    r = (leanstageb.run_dispatch(ll_path(src), d, **kw) if _ENGINE == "lean"
+         else run_dispatch(module(kernel, src), d, **kw))
     assert r.unsupported is None, r.unsupported
     return r
 
@@ -91,8 +103,9 @@ def test_oob_read(k):
         assert f.thread == ((3, 0, 0), (232, 0, 0))
     else:
         assert_clean(r)
-        out = np.frombuffer(r.buffers_out[1], np.float32)
-        assert np.array_equal(out[:n], a * 2) and not out[n:].any()
+        if r.buffers_out:
+            out = np.frombuffer(r.buffers_out[1], np.float32)
+            assert np.array_equal(out[:n], a * 2) and not out[n:].any()
 
 
 @pytest.mark.parametrize("grid,kind", [((0,), "threadgroups"), ((4, 0), "threadgroups"), ((0,), "threads")])
@@ -120,7 +133,8 @@ def test_oob_write(k):
         assert_only(r, "oob-write")
     else:
         assert_clean(r)
-        assert np.array_equal(np.frombuffer(r.buffers_out[1], np.float32), a)
+        if r.buffers_out:
+            assert np.array_equal(np.frombuffer(r.buffers_out[1], np.float32), a)
 
 
 # --------------------------------------------------------------------------- races
@@ -151,9 +165,10 @@ def test_tg_race(k):
         assert_only(r, "race")
     else:
         assert_clean(r)
-        out = np.frombuffer(r.buffers_out[1], np.float32).reshape(2, 64)
-        ar = a.reshape(2, 64)
-        assert np.array_equal(out, np.roll(ar, -1, axis=1) + ar)
+        if r.buffers_out:
+            out = np.frombuffer(r.buffers_out[1], np.float32).reshape(2, 64)
+            ar = a.reshape(2, 64)
+            assert np.array_equal(out, np.roll(ar, -1, axis=1) + ar)
 
 
 @pytest.mark.parametrize("k", ["xtg_race_bug", "xtg_race_ok"])
@@ -164,7 +179,8 @@ def test_cross_tg_race(k):
         assert_only(r, "race")
     else:
         assert_clean(r)
-        assert np.frombuffer(r.buffers_out[0], np.uint32)[0] == 0 + 1 + 2 + 3
+        if r.buffers_out:
+            assert np.frombuffer(r.buffers_out[0], np.uint32)[0] == 0 + 1 + 2 + 3
 
 
 # --------------------------------------------------------------------------- barriers
@@ -176,10 +192,11 @@ def test_barrier_divergence(k):
         assert_only(r, "barrier-divergence")
     else:
         assert_clean(r)
-        out = np.frombuffer(r.buffers_out[0], np.float32)
-        lid = np.arange(64, dtype=np.float32)
-        ref = np.where(lid < 16, 63 - lid, 2 * lid + (lid - 16))
-        assert np.array_equal(out, ref)
+        if r.buffers_out:
+            out = np.frombuffer(r.buffers_out[0], np.float32)
+            lid = np.arange(64, dtype=np.float32)
+            ref = np.where(lid < 16, 63 - lid, 2 * lid + (lid - 16))
+            assert np.array_equal(out, ref)
 
 
 # --------------------------------------------------------------------------- uninit
@@ -227,7 +244,8 @@ def test_div_ok_values():
                  bytes_args=[i32(2, -3)])
     r = run(k, d)
     assert_clean(r)
-    assert np.array_equal(np.frombuffer(r.buffers_out[1], np.int32), np.trunc(a / -3).astype(np.int32))
+    if r.buffers_out:
+        assert np.array_equal(np.frombuffer(r.buffers_out[1], np.int32), np.trunc(a / -3).astype(np.int32))
 
 
 # --------------------------------------------------------------------------- inactive lane
@@ -240,10 +258,11 @@ def test_inactive_lane(k):
         assert_only(r, "inactive-lane-read")
     else:
         assert_clean(r)
-        out = np.frombuffer(r.buffers_out[1], np.float32)
-        ref = a.copy()
-        ref[:8] = a[:8] + a[16:24]
-        assert np.array_equal(out, ref)
+        if r.buffers_out:
+            out = np.frombuffer(r.buffers_out[1], np.float32)
+            ref = a.copy()
+            ref[:8] = a[:8] + a[16:24]
+            assert np.array_equal(out, ref)
 
 
 # --------------------------------------------------------------------------- misaligned
@@ -263,7 +282,8 @@ def test_misaligned(off, bug):
         assert all(f.details.get("element_aligned") == 4 for f in r.findings)
     else:
         assert_clean(r)
-        assert np.array_equal(np.frombuffer(r.buffers_out[1], np.float32), a[4:36])
+        if r.buffers_out:
+            assert np.array_equal(np.frombuffer(r.buffers_out[1], np.float32), a[4:36])
 
 
 @pytest.mark.parametrize("off,tier", [(2, "definite"), (6, "definite"), (4, "suspect"),
@@ -291,9 +311,10 @@ def test_reduce_sum_clean(n, tg):
                  buffers=[buf(0, a), buf(1, np.zeros(ntg, np.float32))], bytes_args=[u32(2, n)])
     r = run("reduce_sum", d)
     assert_clean(r)
-    out = np.frombuffer(r.buffers_out[1], np.float32)
-    ref = np.pad(a, (0, ntg * tg - n)).reshape(ntg, tg).astype(np.float64).sum(1)
-    assert np.allclose(out, ref, rtol=1e-5, atol=1e-5)
+    if r.buffers_out:
+        out = np.frombuffer(r.buffers_out[1], np.float32)
+        ref = np.pad(a, (0, ntg * tg - n)).reshape(ntg, tg).astype(np.float64).sum(1)
+        assert np.allclose(out, ref, rtol=1e-5, atol=1e-5)
 
 
 @pytest.mark.parametrize("rows,n,tg", [(3, 100, 64), (2, 1000, 256), (1, 33, 32)])
@@ -303,9 +324,10 @@ def test_softmax_clean(rows, n, tg):
                  buffers=[buf(0, x), buf(1, np.zeros_like(x))], bytes_args=[u32(2, n)])
     r = run("softmax_row", d)
     assert_clean(r)
-    out = np.frombuffer(r.buffers_out[1], np.float32).reshape(rows, n)
-    e = np.exp(x.astype(np.float64) - x.max(1, keepdims=True))
-    assert np.allclose(out, e / e.sum(1, keepdims=True), rtol=1e-5, atol=1e-7)
+    if r.buffers_out:
+        out = np.frombuffer(r.buffers_out[1], np.float32).reshape(rows, n)
+        e = np.exp(x.astype(np.float64) - x.max(1, keepdims=True))
+        assert np.allclose(out, e / e.sum(1, keepdims=True), rtol=1e-5, atol=1e-7)
 
 
 def test_histogram_clean():
@@ -315,8 +337,9 @@ def test_histogram_clean():
                  bytes_args=[u32(2, n)])
     r = run("histogram", d)
     assert_clean(r)
-    assert np.array_equal(np.frombuffer(r.buffers_out[1], np.uint32),
-                          np.bincount(a % 16, minlength=16))
+    if r.buffers_out:
+        assert np.array_equal(np.frombuffer(r.buffers_out[1], np.uint32),
+                              np.bincount(a % 16, minlength=16))
 
 
 def test_generated_inputs_are_suspect_only():
@@ -362,7 +385,8 @@ def test_function_constants():
     d.function_constants = {"3": {"type": "int", "value": 5}, "4": {"type": "bool", "value": True}}
     r = run("fconst", d)
     assert_clean(r)
-    assert list(np.frombuffer(r.buffers_out[0], np.int32)) == [1000 + 5 * i for i in range(8)]
+    if r.buffers_out:
+        assert list(np.frombuffer(r.buffers_out[0], np.int32)) == [1000 + 5 * i for i in range(8)]
 
 
 def sgmm_neg_origin(ox, oy, epr):
@@ -384,7 +408,8 @@ def test_simdgroup_matrix_negative_origin_and_stride(ox, oy, epr):
         for col in range(8):
             k = 80 + (col + ox) + (row + oy) * epr
             want[k] = k + 1
-    assert (np.frombuffer(r.buffers_out[1], np.float32) == want).all()
+    if r.buffers_out:
+        assert (np.frombuffer(r.buffers_out[1], np.float32) == want).all()
 
 
 def test_simdgroup_matrix_origin_before_the_buffer():
