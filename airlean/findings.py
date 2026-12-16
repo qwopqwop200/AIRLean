@@ -98,6 +98,8 @@ LEAN = {
     "gpu-nondeterminism": _lean_observed,
     "diffexec": _lean_observed,
     "live-validation": _lean_observed,
+    "non-interference": _lean_observed,
+    "layout-replay": _lean_observed,
     "api-lifetime": lambda f, det: None,        # apicheck decides
     "api-concurrent": lambda f, det: None,
     "api-validation": lambda f, det: None,

@@ -397,6 +397,23 @@ def liveRule (f : Finding) : Option String :=
   else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
   else none
 
+def nonInterferenceRule (f : Finding) : Option String :=
+  if f.tier != CONFIRMED || f.kind != "outside-view-read" then
+    some s!"non-interference gives no {f.tier} {f.kind}"
+  else if !truthy (f.d "inputs_exact") then some "inputs are not exact"
+  else if !truthy (f.d "abab_stable") then some "A/B/A/B fills are not stable"
+  else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
+  else none
+
+def layoutReplayRule (f : Finding) : Option String :=
+  if f.tier != CONFIRMED || f.kind != "layout-mismatch" then
+    some s!"layout-replay gives no {f.tier} {f.kind}"
+  else if !truthy (f.d "exact_op") then some "op is not exact"
+  else if truthy (f.d "specials") then some "inputs contain NaN/Inf"
+  else if !truthy (f.d "abab_stable") then some "A/B/A/B runs are not stable"
+  else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
+  else none
+
 /-- The allow-rule of each producer (`details.source`; formerly Python's findings.RULES). -/
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
@@ -408,7 +425,8 @@ def rules : List (String × (Finding → Option String)) :=
    ("api-concurrent", apiConcurrentRule), ("api-validation", apiValidationRule),
    ("api-residency", apiResidencyRule),
    ("precision", fun _ => some "the shadow-precision mode gives SUSPECT only"),
-   ("live-validation", liveRule)]
+   ("live-validation", liveRule),
+   ("non-interference", nonInterferenceRule), ("layout-replay", layoutReplayRule)]
 
 /-- `details.source`, `sem` when absent. -/
 def source (f : Finding) : Json := (get? f.details "source").getD (.str "sem")

@@ -226,6 +226,15 @@ def sealAnswer (req ans : Json) : IO Unit := do
   | .str "launch" =>
     if !((ans.getObjValD "losses").getArr?.toOption.getD #[]).isEmpty then
       emit "launch" "launch-limit" Seal.DEFINITE (str req "kernel")
+  | .str "observed" =>
+    if ans.getObjValD "confirmed" == .bool true then
+      let p := str req "path"
+      let k := str req "kernel"
+      if p == "non-interference" then
+        emit "non-interference" "outside-view-read" Seal.CONFIRMED k
+      else if p == "layout-replay" then
+        emit "layout-replay" "layout-mismatch" Seal.CONFIRMED k
+      else pure ()
   | _ => pure ()
 
 partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do

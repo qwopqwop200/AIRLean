@@ -560,7 +560,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         chk.findings = validation_findings(d, val, exact, plain_status)
         oob = {f.kind for f in chk.findings} & {"oob-read", "oob-write"}
         for f in nondet:
-            if f.details["source"] == GUARD_SOURCE:
+            if f.details["source"] in (GUARD_SOURCE, "non-interference"):
                 if f.kind not in oob:       # else validation reported it, with its offset
                     chk.findings.append(f)
                 continue
@@ -735,6 +735,10 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                             break
             if exact and plain.status == "ok" and apple_origin(d):
                 nondet += guard_findings(rd, inputs, timeout_s, plain_isolate)
+            if exact and plain.status == "ok" and (d.extra or {}).get("views"):
+                from .noninterference import check_dispatch_noninterference
+                nondet += check_dispatch_noninterference(
+                    d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=timeout_s)
             slots.append(None)
             validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll))
 
