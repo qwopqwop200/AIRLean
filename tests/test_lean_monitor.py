@@ -624,3 +624,19 @@ def test_launches_with_textures(how, tmp_path, monkeypatch):
     assert (lean.get((kind, f.line)) == DEFINITE) == (want == DEFINITE), lean
     if how == "writable":
         assert "a writable texture made from buffer raw" in lean["why"], lean
+
+
+def test_sdiv_overflow_on_uninit_dividend_stays_suspect(monitorcheck, tmp_path):
+    """An uninitialised dividend whose bits equal INT_MIN divided by -1 must NOT yield a
+    DEFINITE finding: its bits vary between runs (`Sh.bitsExact`, E3 mutant kill)."""
+    body = """  %a = alloca i32, align 4
+  %u = load i32, i32* %a, align 4
+  %z = xor i32 %u, %u
+  %v = or i32 %z, -2147483648
+  %q = sdiv i32 %v, -1
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid
+  store i32 %q, i32 addrspace(1)* %p, align 4
+  ret void"""
+    m, d = launch(body)
+    lean = monitor_kinds(monitorcheck, tmp_path, m, d)
+    assert lean.get("div-by-zero") == SUSPECT, lean
