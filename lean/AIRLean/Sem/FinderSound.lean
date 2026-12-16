@@ -63,8 +63,7 @@ theorem nullFnd_definite {ctx : ThreadCtx} {kind : String} {line : Nat} {pa : Pa
   split at h
   · next hc =>
     cases h
-    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq,
-      Option.isNone_iff_eq_none] at hc
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, decide_eq_true_eq] at hc
     obtain ⟨⟨h0, hc⟩, -⟩ := hc
     have hlt : q.off < 2 ^ 32 := by
       simp only [isRaw, h0, beq_self_eq_true, Bool.true_and, Bool.and_eq_false_iff,

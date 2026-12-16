@@ -460,6 +460,8 @@ def _finding(L, f) -> Finding:
                f"pointer (address 0x{(o + PTR_CENTER) & ((1 << 64) - 1):x})")
         address = "null"
         det = {"alloc": fact["alloc"], "size": fact["size"], "offset": o, "bytes": n}
+        if x["gep_line"]:
+            det["gep_line"] = x["gep_line"]
     elif rule == "dead-object":
         a = L.alloc(fact["alloc"], fact["size"])
         o, n = fact["offset"], fact["bytes"]

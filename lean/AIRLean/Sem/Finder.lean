@@ -600,10 +600,14 @@ def nullFnd? (ctx : ThreadCtx) (kind : String) (line : Nat) (pa : Path) (a : Sh)
     (n : Nat) : Option Fnd :=
   -- (or `WILD` from a GEP far out of its window, tainted: `gepFar`)
   let wildPtr := wild ≤ q.off && q.off < wild + 2 ^ 39
-  if q.alloc == 0 && ((0 ≤ q.off && q.off < 2 ^ 39 && a.isExact) || wildPtr) && a.bad.isNone then
+  if q.alloc == 0 && ((0 ≤ q.off && q.off < 2 ^ 39 && a.isExact) || wildPtr) &&
+      a.bad.all (·.kind == .gepOob) then
     some { kind, line, tg := ctx.tg, lid := ctx.lid, rule := "null-access", alloc := some 0,
            offset := q.off - 2 ^ 39, bytes := n,
-           definite := (Finding.access kind line pa a).tier == .definite }
+           definite := (Finding.access kind line pa a).tier == .definite,
+           gepLine := match a.bad with
+             | some b => if b.kind == .gepOob then b.line else 0
+             | none => 0 }
   else none
 
 /-- The roots of address operand `o` of function `fn` (`opndRoots`; none: unknown). -/

@@ -373,7 +373,7 @@ def apiLifetimeRule (f : Finding) : Option String :=
 def apiValidationRule (f : Finding) : Option String :=
   let v := get f.details "validation"
   let msg := if truthy v then pyStr v else ""
-  if f.tier != DEFINITE || !ApiRules.validation.any fun (k, kind) => startsWith msg k && kind == f.kind then
+  if f.tier != DEFINITE || !ApiRules.validation.any fun (k, kind) => contains msg k && kind == f.kind then
     some s!"no curated API-validation message gives {f.tier} {f.kind}"
   else none
 

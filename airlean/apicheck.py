@@ -58,12 +58,14 @@ import re
 from . import leanexe
 from .dispatch import DEFINITE, SUSPECT, Finding
 
-# message start -> finding kind: the API-validation messages that are findings (ApiRulesCheck)
+# curated message substring -> finding kind: the API-validation messages that are findings (ApiRulesCheck)
 VALIDATION = {
     "The following Metal object is being destroyed while still required to be alive by the "
     "command buffer": "use-after-free",
+    "): missing Buffer binding at index ": "gpu-validation",
 }
 _NSLOG = re.compile(r"^\d{4}-\d\d-\d\d [\d:.]+ [^\[\n]*\[(\d+):\w+\] (.*)$")
+_COMPUTE_FN = re.compile(r"^Compute Function\(([^)]+)\):")
 
 
 def validation_messages(stderr: str) -> list:
@@ -71,7 +73,7 @@ def validation_messages(stderr: str) -> list:
     out = []
     for line in stderr.splitlines():
         m = _NSLOG.match(line)
-        if m and any(m.group(2).startswith(k) for k in VALIDATION):
+        if m and any(k in m.group(2) for k in VALIDATION):
             out.append((int(m.group(1)), m.group(2)))
     return out
 
@@ -227,11 +229,15 @@ def _concurrency(t, tb: dict, rows: list) -> list:
 
 
 def _validation(t, msgs: list, rows: list) -> list:
-    return [Finding(
-        kind=kind, tier=DEFINITE, kernel="<command buffer>", message=f"Metal API validation: {msgs[i]}",
-        details=dict(source="api-validation", pid=t.pid, epoch=t.epoch, validation=msgs[i],
-                     code=f"validation:{re.sub(r'0x[0-9a-f]+', '0x', msgs[i])[:80]}"))
-        for i, kind in rows]
+    out = []
+    for i, kind in rows:
+        m = _COMPUTE_FN.match(msgs[i])
+        kern = m.group(1) if m else "<command buffer>"
+        out.append(Finding(
+            kind=kind, tier=DEFINITE, kernel=kern, message=f"Metal API validation: {msgs[i]}",
+            details=dict(source="api-validation", pid=t.pid, epoch=t.epoch, validation=msgs[i],
+                         code=f"validation:{re.sub(r'0x[0-9a-f]+', '0x', msgs[i])[:80]}")))
+    return out
 
 
 def check_validation(t, im: dict | None) -> list:

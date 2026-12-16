@@ -296,10 +296,6 @@ def test_unguarded_read_of_unbound_buffer_stays_suspect(engine):
   store i32 %v, i32 addrspace(1)* %q, align 4
   ret void""")
     bufs = [BufferBinding(0, 16, data=bytes(16), data_valid=True, buffer_id="out")]
-    if engine == "lean":
-        r = leanstageb.run_dispatch(air_file(m), dispatch(4, buffers=bufs))
-        assert bugs(r) == []
-        pytest.xfail("Lean finder stops on unbound buffer access instead of reporting SUSPECT oob-read (tracked by A11)")
     r = run(m, dispatch(4, buffers=bufs))
     assert bugs(r) == []
     assert any(f.kind == "oob-read" and f.tier == SUSPECT for f in r.findings)

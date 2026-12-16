@@ -679,19 +679,20 @@ theorem residency_complete {calls : List ResCall} {census : Option (Bool × List
 
 /-! ## API validation (`apicheck.check_validation`) -/
 
-/-- `apicheck.VALIDATION`: message start, finding kind. -/
+/-- `apicheck.VALIDATION`: curated message substring, finding kind. -/
 def validation : List (String × String) :=
   [("The following Metal object is being destroyed while still required to be alive by the " ++
-    "command buffer", "use-after-free")]
+    "command buffer", "use-after-free"),
+   ("): missing Buffer binding at index ", "gpu-validation")]
 
 /-- The kind of a curated message. -/
 def kindOf (m : String) : Option String :=
-  (validation.find? fun e => e.1.isPrefixOf m).map Prod.snd
+  (validation.find? fun e => isInfix e.1.toList m.toList).map Prod.snd
 
 theorem kindOf_sound {m k : String} (h : kindOf m = some k) :
-    ∃ p, (p, k) ∈ validation ∧ p.isPrefixOf m = true := by
+    ∃ p, (p, k) ∈ validation ∧ isInfix p.toList m.toList = true := by
   unfold kindOf at h
-  cases hf : validation.find? (fun e => e.1.isPrefixOf m) with
+  cases hf : validation.find? (fun e => isInfix e.1.toList m.toList) with
   | none => rw [hf] at h; cases h
   | some e =>
     rw [hf] at h; simp at h; subst h
