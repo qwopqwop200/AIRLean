@@ -241,10 +241,21 @@ def build(targets=("AIRLean", *EXES), **kw) -> subprocess.CompletedProcess:
 class _Proc:
     """A running executable that answers each request with one line."""
 
-    def __init__(self, argv: tuple):
+    def __init__(self, argv: tuple, *, untrusted: bool = False):
+        from . import sandbox
         self.err = tempfile.TemporaryFile()
+        env = sandbox.scrub_env(allow_airlean=True)
+        preexec = (
+            sandbox.rlimit_preexec(
+                cpu_seconds=sandbox.UNTRUSTED_CPU_LIMIT,
+                fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT,
+                as_bytes=sandbox.UNTRUSTED_AS_LIMIT,
+            )
+            if untrusted
+            else None
+        )
         self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=self.err, bufsize=0)
+                                  stderr=self.err, bufsize=0, env=env, preexec_fn=preexec)
         os.set_blocking(self.p.stdin.fileno(), False)
         self.pid = os.getpid()
         self.lock = threading.Lock()
@@ -309,13 +320,17 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
     timeout seconds (None: no limit); the process is then stopped."""
     if not requests:
         return []
+    from . import sandbox
     exe = path(exe) if isinstance(exe, str) else exe
     argv = (str(exe), *map(str, args))
-    key = (argv, os.environ.get("AIRLEAN_SEAL_LOG", ""))
+    untrusted = sandbox.untrusted()
+    if untrusted:
+        timeout = sandbox.TIMEOUT if timeout is None else min(timeout, sandbox.TIMEOUT)
+    key = (argv, os.environ.get("AIRLEAN_SEAL_LOG", ""), untrusted)
     with _procs_lock:
         p = _procs.get(key)
         if p is None or p.pid != os.getpid() or p.p.poll() is not None:
-            p = _procs[key] = _Proc(argv)
+            p = _procs[key] = _Proc(argv, untrusted=untrusted)
     data = "".join(r if r.endswith("\n") else r + "\n" for r in requests).encode()
     with p.lock:
         try:

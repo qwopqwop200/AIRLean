@@ -24,12 +24,13 @@ The two environment variables carry the mode to the interpreter workers (spawned
 from __future__ import annotations
 
 import os
+import resource
 import shutil
 import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable
+from typing import Callable, Iterable, Optional
 
 from .errors import ToolError
 
@@ -38,7 +39,60 @@ SCRATCH_ENV = "AIRLEAN_UNTRUSTED_TMP"   # this run's scratch folder (compiles, m
 MAX_SOURCE = 4 << 20        # bytes of Metal source; the largest seen in real recordings is 55 KB
 MAX_LIBRARY = 256 << 20     # bytes of a metallib; MLX's whole mlx.metallib is 214 MB
 TIMEOUT = 120               # seconds per toolchain call (a 55 KB source compiles in under 1 s)
+UNTRUSTED_CPU_LIMIT = 600   # seconds of CPU per untrusted Lean decider process
+UNTRUSTED_FSIZE_LIMIT = 512 << 20   # max single file written by a child (512 MiB)
+UNTRUSTED_AS_LIMIT = 16 << 30       # virtual address space cap for untrusted children (16 GiB)
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
+_SAFE_ENV_KEYS = ("PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE")
+
+
+def scrub_env(extra: Optional[dict[str, str]] = None, *, allow_airlean: bool = True) -> dict[str, str]:
+    """Build a minimal allowlisted environment for external/Lean subprocesses so host secrets
+    (API keys, tokens, credentials) never leak into child processes."""
+    env: dict[str, str] = {"PATH": "/usr/bin:/bin"}
+    for k in _SAFE_ENV_KEYS:
+        v = os.environ.get(k)
+        if v is not None:
+            env[k] = v
+    if allow_airlean:
+        for k, v in os.environ.items():
+            if k.startswith("AIRLEAN_"):
+                env[k] = v
+    if extra:
+        env.update(extra)
+    return env
+
+
+def rlimit_preexec(
+    *,
+    cpu_seconds: Optional[int] = None,
+    fsize_bytes: Optional[int] = None,
+    as_bytes: Optional[int] = None,
+    nproc: Optional[int] = None,
+) -> Callable[[], None]:
+    """Return a subprocess `preexec_fn` that lowers POSIX resource limits (never raising if
+    an OS kernel refuses a specific limit)."""
+    limits = [
+        (getattr(resource, "RLIMIT_CPU", None), cpu_seconds),
+        (getattr(resource, "RLIMIT_FSIZE", None), fsize_bytes),
+        (getattr(resource, "RLIMIT_AS", None), as_bytes),
+        (getattr(resource, "RLIMIT_NPROC", None), nproc),
+    ]
+
+    def _apply() -> None:
+        for lim, val in limits:
+            if lim is None or val is None:
+                continue
+            try:
+                soft, hard = resource.getrlimit(lim)
+                nv = val if hard == resource.RLIM_INFINITY else min(val, hard)
+                if soft != resource.RLIM_INFINITY:
+                    nv = min(nv, soft)
+                resource.setrlimit(lim, (nv, hard))
+            except (OSError, ValueError):
+                pass
+
+    return _apply
 
 
 def untrusted() -> bool:

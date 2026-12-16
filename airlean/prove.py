@@ -55,7 +55,19 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--cert", str(cert)]
     if check_cert:
         args += ["--check-cert", str(check_cert)]
-    r = subprocess.run(args, capture_output=True, text=True)
+    from . import sandbox
+    wall = max(int(timeout) * 4 + 30, 60)
+    try:
+        r = subprocess.run(
+            args,
+            capture_output=True,
+            text=True,
+            timeout=wall,
+            env=sandbox.scrub_env(allow_airlean=True),
+            preexec_fn=sandbox.rlimit_preexec(cpu_seconds=wall, fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT),
+        )
+    except subprocess.TimeoutExpired:
+        raise ToolError(f"proveCheck timed out after {wall}s") from None
     try:
         return json.loads(r.stdout)
     except json.JSONDecodeError:
