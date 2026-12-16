@@ -60,7 +60,9 @@ ROUND = {"f32": fp.r32, "f16": fp.r16, "bf16": fp.rbf16}
 # GPU (relaxed_precision false and true); other combinations give APPROX results
 EXACT_TYPES = {("f32", "f32", "f32"), ("f16", "f16", "f32"), ("f16", "f16", "f16"),
                ("bf16", "bf16", "f32"), ("bf16", "bf16", "bf16"), ("f32", "f16", "f32"),
-               ("i8", "i8", "i32")}
+               ("f16", "f32", "f32"), ("f32", "bf16", "f32"), ("bf16", "f32", "f32"),
+               ("f16", "bf16", "f32"), ("bf16", "f16", "f32"),
+               ("i8", "i8", "i32"), ("u8", "u8", "i32")}
 # (rows, cols, SIMD-groups) -> (grid rows, grid cols) of the SIMD-groups over the 8 x 8
 # blocks of a cooperative tensor, MEASURED; one SIMD-group needs no entry. Other shapes use
 # _guess_grid and give APPROX values and coordinates.
@@ -80,7 +82,7 @@ CONV_CT = "__tensorops_impl_conv2d_cooperative_destination_"
 # the GPU; other combinations give APPROX results
 CONV_EXACT = {("f32", "f32", "f32"), ("f16", "f16", "f16"), ("f16", "f16", "f32"),
               ("bf16", "bf16", "bf16"), ("bf16", "bf16", "f32"), ("i8", "i8", "i32"),
-              ("u8", "i8", "i32")}
+              ("u8", "i8", "i32"), ("u8", "u8", "i32"), ("i8", "u8", "i32")}
 # names of the calls this module handles
 PREFIXES = TENSOR_PREFIXES
 H_BASE, H_RANK, H_DTYPE, H_SPACE, H_EXT = 0, 8, 10, 11, 16
