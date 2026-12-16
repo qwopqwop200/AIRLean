@@ -1124,10 +1124,9 @@ def groupSpec (c : Case) : E GroupSpec := do
   let some kfi := c.prog.find? c.kernel | unsupported "kernel not compiled"
   pure { T, G, tpg, threads, kfi }
 
-/-- Threadgroup `cj` of the case using pre-parsed `gs`: coordinates, linear index and the threads'
+/-- Threadgroup `tg` of the case using pre-parsed `gs`: coordinates, linear index and the threads'
 start states; none when it has no threads. -/
-def groupAtSpec (c : Case) (gs : GroupSpec) (cj : Json) : E (Option (Dim3 × Nat × Array Th)) := do
-  let tg ← dim3Of cj
+def groupAtDim (c : Case) (gs : GroupSpec) (tg : Dim3) : E (Option (Dim3 × Nat × Array Th)) := do
   let tsz : Dim3 := if gs.threads then
       ⟨min gs.T.x (gs.G.x - tg.x * gs.T.x), min gs.T.y (gs.G.y - tg.y * gs.T.y),
        min gs.T.z (gs.G.z - tg.z * gs.T.z)⟩
@@ -1145,6 +1144,11 @@ def groupAtSpec (c : Case) (gs : GroupSpec) (cj : Json) : E (Option (Dim3 × Nat
       | .builtin nm ty => ok (ctx.builtin nm ty)
     init := init.push (thread (← ok (Eval.start c.prog ctx gs.kfi vs)) t)
   return some (tg, lin, init)
+
+/-- Threadgroup `cj` of the case using pre-parsed `gs`: coordinates, linear index and the threads'
+start states; none when it has no threads. -/
+def groupAtSpec (c : Case) (gs : GroupSpec) (cj : Json) : E (Option (Dim3 × Nat × Array Th)) := do
+  groupAtDim c gs (← dim3Of cj)
 
 /-- Threadgroup `cj` of the case: coordinates, linear index and the threads' start states; none
 when it has no threads. (Made one at a time: an access-set run takes up to 65,536.) -/
@@ -2155,6 +2159,24 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     | some ts => pure ts
     | none => arr case "threadgroups"
   let gs ← groupSpec c
+  let rasterRest := onlyTgs.isNone && optBool case "raster_rest" false
+  let headTgs ← tgsArr.mapM dim3Of
+  let headSet : Std.HashSet (Nat × Nat × Nat) := Id.run do
+    let mut hs : Std.HashSet (Nat × Nat × Nat) := {}
+    if rasterRest then
+      for tg in headTgs do hs := hs.insert (tg.x, tg.y, tg.z)
+    return hs
+  let totalTgs := gs.tpg.x * gs.tpg.y * gs.tpg.z
+  let totalLen := if rasterRest then headTgs.size + totalTgs else headTgs.size
+  let xy := gs.tpg.x * gs.tpg.y
+  let tgAt (idx : Nat) : Option Dim3 :=
+    if idx < headTgs.size then some headTgs[idx]!
+    else
+      let r := idx - headTgs.size
+      let x := r % gs.tpg.x
+      let y := (r / gs.tpg.x) % gs.tpg.y
+      let z := r / xy
+      if headSet.contains (x, y, z) then none else some ⟨x, y, z⟩
   let runSeqTg (g : FGrid) (lin : Nat) (init : Array Th) : E (Except String FGrid) := do
     let idx := g.perTg.size
     let (m0, r0) := (g.m, g.r)
@@ -2186,23 +2208,23 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     tsz.x * tsz.y * tsz.z > 0
   let mut pos := 0
   let mut stopLoop := false
-  while pos < tgsArr.size && !stopLoop do
+  while pos < totalLen && !stopLoop do
     -- an access-set run stops at its time limit (`Machine.run`), between threadgroups
     if let some dl := deadline then
       if (← IO.monoMsNow) ≥ dl then
         timedOut := true
         break
     let canPar := parBase && seqCooldown == 0 && g.parked.isEmpty && g.r.tr.isNone &&
-      g.r.mwLvl == 0 && g.r.wanted.isEmpty && !g.r.done && !g.stopped && tgsArr.size - pos ≥ 2
+      g.r.mwLvl == 0 && g.r.wanted.isEmpty && !g.r.done && !g.stopped && totalLen - pos ≥ 2
     if canPar then
       let waveCap := tgThreads * perWorker
-      let mut items : Array (Nat × Dim3) := Array.mkEmpty (min waveCap (tgsArr.size - pos))
+      let mut items : Array (Nat × Dim3) := Array.mkEmpty (min waveCap (totalLen - pos))
       let mut scan := pos
-      while scan < tgsArr.size && items.size < waveCap do
+      while scan < totalLen && items.size < waveCap do
         let cur := scan
         scan := scan + 1
-        let tg ← dim3Of tgsArr[cur]!
-        if tgNonEmpty tg then items := items.push (cur, tg)
+        if let some tg := tgAt cur then
+          if tgNonEmpty tg then items := items.push (cur, tg)
       if items.size ≥ 2 then
         let baseNanSize := g.r.nan.size
         let outs : Array (Option ParOut) ← do
@@ -2259,7 +2281,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
               batchW := bw'
               pos := cur + 1
             else
-              let some (_, lin, init) ← groupAtSpec c gs tgsArr[cur]! | pos := cur + 1; continue
+              let some (_, lin, init) ← groupAtDim c gs tg | pos := cur + 1; continue
               ran := ran.push (coords tg)
               let g1 := g
               g := { m := {}, r := { ms := {} } }
@@ -2269,7 +2291,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
               pos := cur + 1
               fellBack := true
           | none =>
-            let some (_, lin, init) ← groupAtSpec c gs tgsArr[cur]! | pos := cur + 1; continue
+            let some (_, lin, init) ← groupAtDim c gs tg | pos := cur + 1; continue
             ran := ran.push (coords tg)
             let g1 := g
             g := { m := {}, r := { ms := {} } }
@@ -2298,8 +2320,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
         pos := scan
         continue
       else
-        let (cur, _) := items[0]!
-        let some (tg, lin, init) ← groupAtSpec c gs tgsArr[cur]! | pos := scan; continue
+        let (_, tg0) := items[0]!
+        let some (tg, lin, init) ← groupAtDim c gs tg0 | pos := scan; continue
         ran := ran.push (coords tg)
         let g1 := g
         g := { m := {}, r := { ms := {} } }
@@ -2313,9 +2335,10 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
           if (← IO.monoMsNow) - t0 > ms then break
         continue
     if seqCooldown > 0 then seqCooldown := seqCooldown - 1
-    let cj := tgsArr[pos]!
+    let cur := pos
     pos := pos + 1
-    let some (tg, lin, init) ← groupAtSpec c gs cj | continue
+    let some tg0 := tgAt cur | continue
+    let some (tg, lin, init) ← groupAtDim c gs tg0 | continue
     ran := ran.push (coords tg)
     -- (`g` is moved out of the loop's state, which would keep it alive through the call)
     let g1 := g
