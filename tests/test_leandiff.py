@@ -100,10 +100,14 @@ def test_lean_evaluator_on_the_committed_cases():
     rc = leandiff.compare(exe, cases, out=out)
     n = dict((k, int(v)) for v, k in re.findall(r"(\d+) (agree|unsupported)", out.getvalue()))
     m = re.search(r"findings (\d+), memory .*findings not decided in (\d+)", out.getvalue())
-    want_agree = 88 if rcp else 87
+    want_agree = 92 if rcp else 91
     want_unsup = 0 if rcp else 1
     assert rc == 0 and n["agree"] >= want_agree and n["unsupported"] <= want_unsup, out.getvalue()
     assert m and int(m[1]) >= want_agree and int(m[2]) == 0, out.getvalue()
+    names = {c.name for c in CASES}
+    assert any(x.startswith("stage8_simd_barrier-") for x in names)
+    assert sum(x.startswith("stage8_tex2d_read-") for x in names) >= 2
+    assert any(x.startswith("stage8_fast_exp_ok-") for x in names)
     sp = subprocess.run([str(lean_bin("leaneval") / "leaneval"), "--finder"],
                         input=f"{DATA / 'idx_fast_exp-7d2223629c'}\n",
                         capture_output=True, text=True, timeout=60, check=True)
@@ -309,3 +313,63 @@ def test_refresh_records_the_interpreters_results(tmp_path):
     leandiff.refresh([c])
     assert leandiff.load_case(c) == leandiff.load_case(src)
     assert sorted(p.name for p in c.iterdir()) == sorted(p.name for p in src.iterdir())
+
+
+@pytest.mark.lean
+def test_l3_capture_all_captures_leanstageb_and_fp8_leaneval(tmp_path):
+    """L3: AIRLEAN_LEANDIFF captures airlean.leanstageb.run_dispatch calls post-E11, and
+    leaneval --finder evaluates FP8 packed-float intrinsics bit-exactly (GPU-free)."""
+    src_case = next(c for c in CASES if c.name.startswith("stage8_simd_barrier-"))
+    code = (
+        "import sys; sys.path.insert(0, sys.argv[1]); import leandiff; leandiff.capture_all(); "
+        "from pathlib import Path; from airlean import leanstageb; "
+        "from test_leandiff import _dispatch_with_data; "
+        "p = Path(sys.argv[2]); c = leandiff.load_case(p); "
+        "leanstageb.run_dispatch(str(p / c['air']), _dispatch_with_data(c, p), tg_sample='all')"
+    )
+    out_dir = tmp_path / "captured"
+    env = {**os.environ, leandiff.ENV: str(out_dir)}
+    subprocess.run([PY, "-c", code, str(Path(__file__).parent), str(src_case)], env=env, check=True)
+    exported = leandiff.case_dirs([out_dir])
+    assert exported, f"expected leanstageb.run_dispatch to export a case, log={ (out_dir / 'log.jsonl').read_text() }"
+
+    # GPU-free FP8 packed-float check on leaneval --finder
+    fp8_dir = tmp_path / "fp8_case"
+    fp8_dir.mkdir()
+    ll = fp8_dir / "kernel.ll"
+    ll.write_text(
+        'target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"\n'
+        'target triple = "air64-apple-macosx15.0.0"\n'
+        "declare <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8>)\n"
+        "declare <4 x i8> @air.pack.f.pn4e4m3.f.v4f32(<4 x float>, i8, i8)\n"
+        "define void @fp8_oob(i32 addrspace(1)* %out, i32 %gid) {\n"
+        "entry:\n"
+        "  %uf = call <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8> <i8 72, i8 56, i8 56, i8 56>)\n"
+        "  %pk = call <4 x i8> @air.pack.f.pn4e4m3.f.v4f32(<4 x float> %uf, i8 0, i8 1)\n"
+        "  %uf2 = call <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8> %pk)\n"
+        "  %f0 = extractelement <4 x float> %uf2, i32 0\n"
+        "  %idx = fptosi float %f0 to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx\n"
+        "  store i32 1, i32 addrspace(1)* %p, align 4\n"
+        "  ret void\n"
+        "}\n"
+        "!air.kernel = !{!0}\n"
+        "!0 = !{void (i32 addrspace(1)*, i32)* @fp8_oob, !1, !2}\n"
+        "!1 = !{}\n"
+        "!2 = !{!3, !4}\n"
+        '!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", !"air.address_space", i32 1}\n'
+        '!4 = !{i32 1, !"air.thread_position_in_grid"}\n'
+    )
+    from airlean.dispatch import Dispatch
+    from airlean.runopts import SemOptions
+    d = Dispatch(
+        kernel="fp8_oob", dispatch_kind="threads", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        buffers=[BufferBinding(0, 16, buffer_id="0x10", alloc_length=16, data=bytes(16), data_valid=True)],
+    )
+    monitorlean.write_launch(fp8_dir, ll, d, [(0, 0, 0)], 10_000, 0, SemOptions())
+    sp = subprocess.run([str(lean_bin("leaneval") / "leaneval"), "--finder"],
+                        input=f"{fp8_dir}\n", capture_output=True, text=True, timeout=60, check=True)
+    got = json.loads(sp.stdout)
+    assert got["status"] == "ok" and any(
+        f["kind"] == "oob-write" and f["tier"] == "definite" for f in got["findings"]
+    ), got
