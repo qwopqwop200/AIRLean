@@ -148,11 +148,34 @@ def test_lean_finder_takes_a_float_compare_exchange_as_the_interpreter(name):
                                      ("0x7FF8000000000000", 0x7FC00000),
                                      ("1.0", 0x7FC00000)],
                          ids=["minus-zero-expected", "minus-zero-old", "nan-both", "nan-old"])
-def test_lean_finder_does_not_take_a_float_compare_exchange_the_gpu_decides_otherwise(exp, old):
-    """The interpreter compares floats (+0 equals -0, a NaN equals nothing); the GPU compares
-    bits. Where that can differ, or the old value is a NaN, the finder does not take the
-    launch."""
+def test_lean_finder_takes_bitwise_float_compare_exchange_on_nan_and_signed_zero(exp, old):
+    """F2: `air.atomic.*.cmpxchg.*.f32` compares bitwise (MEASURED on M4 Pro): +0 != -0,
+    identical NaN bit patterns succeed, distinct values fail and write back old. Neither Lean
+    nor the reference stops unsupported on NaN or signed zeros."""
     m = mod(_ONE.format(exp=exp) + _NSINK, _CAS_DECL)
     d = _launch(_bits(1, 2, 3, 4), _ints(old, 0, 0, 0))
+    want = run_dispatch(m, d)
     got = leanstageb.run_dispatch(air_file(m), d)
-    assert not _taken(got)
+    assert _taken(got), got.unsupported
+    assert want.unsupported is None
+    assert _view(got, ("count",)) == _view(want, ("count",))
+
+
+@pytest.mark.parametrize("old_bits", [np.int32(-2**31), 0x7FC00000], ids=["neg-zero", "qnan"])
+def test_scatter_amin_float_cas_buggy_and_fixed(old_bits):
+    """Buggy/fixed pair for scatter_amin-style float CAS loop on signed-zero and NaN buffers:
+    neither stops unsupported; the buggy kernel triggers DEFINITE oob-write, the fixed kernel is clean."""
+    # Fixed: loop terminates cleanly and stores in-bounds at index 0
+    m_ok = mod(_MIN_LOOP + "  store i32 1, i32 addrspace(1)* %out, align 4\n  ret void\n", _CAS_DECL)
+    # Buggy: after loop, writes out of bounds at %gid + 4 (past 4-element buffer)
+    m_bug = mod(_MIN_LOOP + "  %j = add i32 %gid, 4\n" + _AT, _CAS_DECL)
+    d = _launch(_bits(-1, -2, -3, -4), _ints(old_bits, 0, 0, 0))
+
+    for engine_fn in (lambda m: run_dispatch(m, d), lambda m: leanstageb.run_dispatch(air_file(m), d)):
+        r_ok = engine_fn(m_ok)
+        assert r_ok.unsupported is None, r_ok.unsupported
+        assert [f for f in r_ok.findings if f.kind == "oob-write"] == []
+
+        r_bug = engine_fn(m_bug)
+        assert r_bug.unsupported is None, r_bug.unsupported
+        assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_bug.findings), r_bug.findings

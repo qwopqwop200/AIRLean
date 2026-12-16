@@ -1493,19 +1493,23 @@ def _air_atomic(C, ins, name, parts, d):
         vr = C.reg(ins.args[2])
         ecodec = M.codec(vt)
         sem = _atomic_sem(ins, 3, 5, 6)
+        to_bits = FLOAT_TO_BITS[vt.kind] if isf else None
 
         def f(fr):
             exp_v, exp_s = M.load_slow(fr, fr.R[er], fr.S[er], ecodec, 1, line)
+            exp_k = to_bits(exp_v) if to_bits is not None else exp_v
             res = []
 
             def upd(old):
                 res.append(old)
-                if old == exp_v:
+                old_k = to_bits(old) if to_bits is not None else old
+                if old_k == exp_k:
                     return fr.R[vr], comb(fr.S[vr], exp_s)
                 return None
             v, s = M.atomic_access(fr, fr.R[pr], fr.S[pr], codec, line, upd, sem=sem,
                                    cmp_sh=exp_s)
-            if v != exp_v:
+            v_k = to_bits(v) if to_bits is not None else v
+            if v_k != exp_k:
                 M.store_slow(fr, fr.R[er], fr.S[er], ecodec, v, s, 1, line)
             fr.R[d] = v
             fr.S[d] = s
