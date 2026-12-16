@@ -369,11 +369,24 @@ def harness (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
+/-- `fuzz/call_order.py`: `op(pA)` followed by `op(pB)` gives a different output for `pB` than
+`op(pB)` alone in a fresh process: non-atomic op, finite inputs, differs from solo, 3/3 identical
+polluted outputs, 2/2 consistent solo outputs, CPU sequence matches CPU solo, and the standalone
+two-call repro reproduces in a fresh process. -/
+def callOrder (j : Json) : List (String × Bool) :=
+  [("non-atomic", !truthy (get j "atomic")),
+   ("finite inputs", !truthy (get j "specials")),
+   ("differs from solo", isTrue (get j "differs")),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("solo consistent", isTrue (get j "solo_consistent")),
+   ("cpu", isTrue (get j "cpu_ok")),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
-   ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness)]
+   ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
@@ -443,6 +456,21 @@ theorem harness_confirmed {j : Json} (h : failing (harness j) = []) :
   simp only [harness, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
   refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
   have h3 := this.2.2.1
+  cases hr : strictInt (get j "reps") with
+  | none => simp [hr] at h3
+  | some r =>
+    simp only [hr, decide_eq_true_eq] at h3
+    exact ⟨r, rfl, h3⟩
+
+theorem call_order_confirmed {j : Json} (h : failing (callOrder j) = []) :
+    (!truthy (get j "atomic")) = true ∧ (!truthy (get j "specials")) = true ∧
+      isTrue (get j "differs") = true ∧ (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      isTrue (get j "solo_consistent") = true ∧ isTrue (get j "cpu_ok") = true ∧
+      pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [callOrder, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2⟩
+  have h3 := this.2.2.2.1
   cases hr : strictInt (get j "reps") with
   | none => simp [hr] at h3
   | some r =>
