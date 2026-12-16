@@ -118,6 +118,9 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   (`safe`/`relaxed`/`fast`), `--fp32-math` (`fast`/`precise`), or `--compile-flag` for compiler
   options, a compiled `.metallib` file directly instead of `.metal`, or `--spec LAUNCH.json` for
   a reusable JSON launch specification (see [examples/shader_project/](../examples/shader_project/stencil.metal)).
+- Pass `--watch` to re-check automatically whenever the `.metal` file, any local `#include`
+  header, or the `--spec` file is saved; after the initial run, only findings that were added or
+  resolved (`+` / `-`) are printed.
 
 The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
 limits) are those of `check`. The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)

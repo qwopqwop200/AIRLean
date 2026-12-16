@@ -210,3 +210,55 @@ def test_metallib_and_texture_inputs(tmp_path, monkeypatch, capfd):
     ])
     assert rc_tex_ok == OK
     capfd.readouterr()
+
+
+@pytest.mark.toolchain
+def test_kernel_watch_prints_only_changed_findings_and_recovers_from_syntax_error(tmp_path):
+    """I4: `airlean kernel --watch` prints only added/resolved findings after saves and survives
+    mid-edit compile errors."""
+    import io
+    from airlean import analyze, kernel
+
+    shader = tmp_path / "k.metal"
+    buggy = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void k(device const float* inp [[buffer(0)]], device float* out [[buffer(1)]],\n"
+        "              uint i [[thread_position_in_grid]]) {\n"
+        "    out[i] = inp[i + 1];\n"
+        "}\n"
+    )
+    comment_only = buggy + "// harmless comment\n"
+    broken = buggy.replace("inp[i + 1];", "inp[i + 1")
+    fixed = buggy.replace("inp[i + 1]", "inp[i]")
+    shader.write_text(buggy)
+
+    edits = [comment_only, broken, fixed]
+    step = [0]
+
+    def fake_sleep(_interval):
+        # Simulate saving the next edit on each watch poll.
+        shader.write_text(edits[step[0]])
+        step[0] += 1
+
+    bufs = [kernel.buffer_bytes("inp=8:float32:arange"), kernel.buffer_bytes("out=8:float32")]
+
+    def run_once():
+        d = kernel.build_dispatch(shader, "k", (8, 1, 1), (8, 1, 1), bufs)
+        res = analyze.run_pipeline([d], opts=analyze.Options(gpu=False, hazard=False, workers=1))
+        return res.findings, (FINDINGS if res.findings else OK)
+
+    stream = io.StringIO()
+    rc = kernel.watch_loop(
+        run_once, lambda: kernel.watch_paths(shader),
+        interval=0.01, max_runs=4, stream=stream, sleep_fn=fake_sleep,
+    )
+    out = stream.getvalue()
+    assert rc == OK, out
+    lines = out.splitlines()
+    # Initial run reports the DEFINITE oob-read; comment-only edit prints no change;
+    # broken edit prints compile error; fixed edit prints resolved `- [DEFINITE] oob-read`.
+    assert any(ln.startswith("[DEFINITE] oob-read in k") for ln in lines), out
+    assert "(no change in findings)" in out, out
+    assert "watch:" in out and "does not compile" in out, out
+    assert any(ln.startswith("- [DEFINITE] oob-read in k") for ln in lines), out
+    assert "all findings resolved (clean)" in out, out
