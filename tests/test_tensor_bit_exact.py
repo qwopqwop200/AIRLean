@@ -1,7 +1,6 @@
 """Tests for 8-20 (L3): bit-exact tensor op value model for matmul2d and convolution2d."""
 from __future__ import annotations
 
-from pathlib import Path
 
 import numpy as np
 import pytest

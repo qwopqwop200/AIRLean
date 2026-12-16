@@ -136,6 +136,9 @@ def test_conv_gen_bounds_products():
         spec = registry()[(lib, "conv2d")]
         for seed in range(300):
             c = make_case(spec, seed, lib)
+            if c.exact_ref:
+                # intify replaces inputs with exact {-1, 0, 1} integers (no float overflow risk).
+                continue
             x, w = c.logical("x").astype(np.float64), c.logical("w").astype(np.float64)
             K = int(np.prod(w.shape[1:]))
             lim = D.max_finite(c.dtype) * 2.0 ** -20

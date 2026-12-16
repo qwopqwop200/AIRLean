@@ -447,7 +447,7 @@ EXTRACT = {
     "any": _reduce, "all": _reduce, "quantize": _quant, "rms_norm": _norm, "layer_norm": _norm,
     "rms_norm_wview": _norm, "layer_norm_wview": _norm, "cumsum_vjp": _scan_vjp,
 }
-from .leanfuzz_move import MOVE_EXTRACT
+from .leanfuzz_move import MOVE_EXTRACT  # noqa: E402
 
 EXTRACT.update(MOVE_EXTRACT)
 

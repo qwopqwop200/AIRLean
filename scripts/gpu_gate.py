@@ -58,9 +58,15 @@ RACY = {
 }
 
 
+OPTIONAL_GATE_VENVS = frozenset({"candle", "tinygrad"})
+
+
 def gate_cases() -> list:
     from airlean import bench
-    return [c for c in bench.registry() if c.control or c.path in PATHS]
+    return [
+        c for c in bench.registry()
+        if (c.control or c.path in PATHS) and c.venv not in OPTIONAL_GATE_VENVS
+    ]
 
 
 def file_name(case_id: str) -> str:

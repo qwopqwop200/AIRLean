@@ -228,7 +228,7 @@ def html_report(doc: dict[str, Any]) -> str:
         f"<style>\n{_CSS}\n</style>",
         "</head>",
         "<body>",
-        f"<h1>AIRLean Report</h1>",
+        "<h1>AIRLean Report</h1>",
         (
             f'<div class="meta">AIRLean {ver} &middot; exit code <code>{code}</code>'
             + (f" &middot; {_e(env.get('gpu'))}" if env.get("gpu") else "")

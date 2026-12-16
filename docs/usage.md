@@ -1293,6 +1293,11 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_CACHE_MAX_GB` | Size cap of the rebuildable caches under `out/cache/` in GiB (default 5, 0 = no cap) | used |
 | `AIRLEAN_PRIVATE_BUGS` | A folder of per-bug folders loaded after `bugdb/` (see [bugdb/README.md](../bugdb/README.md)); empty for none | `upstream/bugdb` of the checkout when it exists |
 | `AIRLEAN_PYTEST_REEXEC` | Set by the pytest plugin in the pytest it starts again under the recorder (the session folder); not for users ([api.md](api.md)) | not used |
+| `AIRLEAN_PYTEST_XDIST_DIR` | Shared per-run session directory used by the pytest plugin to coordinate xdist workers (`PYTEST_XDIST_WORKER`); not for users | not used |
+| `PYTEST_XDIST_WORKER` | Set by `pytest-xdist` (`gw0`, `gw1`, ...); when set, the AIRLean pytest plugin records per worker and merges summaries at session end | not used |
+| `AIRLEAN_CANDLE_BIN` | Path to a locally built `candle` Metal test/harness binary for `airlean.targets.candle` and `bench` | not used |
+| `AIRLEAN_CANDLE_BRIDGE` | Path to a local `candle` bridge binary used by `airlean.fuzz.candle_backend` | not used |
+| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for untrusted recording replay (bytes, phi moves, releases, steps, trace events) in `airlean/sandbox.py` | used |
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: 25% of physical RAM, capped at 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |
@@ -1329,6 +1334,10 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_MAX_BYTES` | Snapshot budget of the recording in bytes (0 = none) | overwritten by `AIRLEAN_RECORD_MAX_BYTES` (default 1 GiB); yours only when that is `0` |
 | `MTLREC_DEDUPE_N` | Snapshot each launch signature at most N times (0: every launch) | yours; default 2 in `check` and `suite record` |
 | `MTLREC_KEEP_KERNELS` | Comma-separated kernel names whose snapshots are kept past `MTLREC_DEDUPE_N` (data-dependent kernels via `g_keepsigs`) | yours |
+| `MTLREC_BLOB_FILE` | Shared content-addressed blob store path used across processes or suite runs (`--shared-blobs`) | yours |
+| `MTLREC_BLOB_CODEC` | Compression codec for recorder blobs (`zlib` or `zstd`) | yours |
+| `MTLREC_BLOB_LEVEL` | Compression level for recorder blobs | yours |
+| `MTLREC_ROTATE_SIGNAL` | Signal-triggered segment rotation configuration for streaming recordings (`airlean stream`) | yours |
 | `MTLREC_CHILDREN` | Which child processes get the recorder: `all` (default), `python`, `none`; a child left out is noted (`excluded`) | yours |
 | `MTLREC_AFTER` | `1`: also write the bound buffers when each command buffer completes (`<out>.after.jsonl`) | overwritten (`0`) |
 | `MTLREC_EVENTS` | `0`: write no ordering trace | overwritten (`1`; only `record(..., events=False)` gives `0`) |

@@ -10,10 +10,9 @@ from __future__ import annotations
 
 import json
 import time
-from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Iterable, Optional
+from typing import Callable, Optional
 
 from .analyze import Analysis, Coverage, Options, run_pipeline
 from .dispatch import load_jsonl
