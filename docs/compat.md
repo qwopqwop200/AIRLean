@@ -63,7 +63,7 @@ there.
 | ExecuTorch (Metal) | — | recorded via `airlean.targets.executorch` (`tests/run_metal_test.sh`, runtime-compiled AOTInductor/Metal shaders) |
 | llama.cpp / ggml | tag `b13115` | other tags (`airlean.targets.ggml --tag`) |
 | candle (Metal) | — | Rust test binaries via `airlean.targets.candle` and fuzzer adapter `airlean.fuzz.candle_backend` |
-| tinygrad | — (bench case is `path: none`; dedicated target driver planned) | 0.14.0 and other releases (recorded as run-time compiled source) |
+| tinygrad | 0.14.0 (`airlean.targets.tinygrad`, `B-tinygrad18701`) | other releases (recorded as run-time compiled source) |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured

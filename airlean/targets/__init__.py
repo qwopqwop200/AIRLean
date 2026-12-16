@@ -14,5 +14,6 @@ stages and writes the results to `out/targets/<target>/`:
 `sdcpp` reuses `ggml` for stable-diffusion.cpp diffusion kernels (conv, GROUP_NORM, UPSCALE);
 `executorch` records and analyses ExecuTorch Metal tests (`run_metal_test.sh`) reusing the Inductor target utilities;
 `candle` discovers and records Rust `candle` Metal test/harness binaries (`cargo test --no-run` or `--bin`);
+`tinygrad` runs tinygrad Metal/CPU elementwise, reduction, and in-place assign workloads via `driver`;
 `models` defines the model-level targets that scripts/model_targets.py checks.
 """
