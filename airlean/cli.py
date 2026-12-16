@@ -490,14 +490,16 @@ def findings_document(res, env: dict, code: int, run: dict | None = None) -> dic
 def _record(cmd, out, a, snapshot=True):
     """Record `cmd`, its output streamed to the terminal unless -q: (dispatches, ProgramStatus)."""
     from .record.recorder import record
-    check_program(cmd, "check" if a.sub == "check" else f"record {a.out}")
+    resign = bool(getattr(a, "resign_copy", False))
+    check_program(cmd, "check" if a.sub == "check" else f"record {a.out}", resign_copy=resign)
     # with an output on stdout (--json -) the program's stdout goes to stderr (descriptor 2),
     # like AIRLean's own lines
     tee = ((subprocess.DEVNULL,) * 2 if a.quiet else (2, None) if getattr(a, "json_to", None)
            else True)
     ds = record(cmd, out, snapshot=snapshot, check=False, tee=tee, timeout=a.timeout,
                 partial=True, dedupe_n=getattr(a, "dedupe_n", None),
-                env={"MTLREC_TORCH_MODE": "0"} if a.no_torch_mode else None)
+                env={"MTLREC_TORCH_MODE": "0"} if a.no_torch_mode else None,
+                resign_copy=resign)
     return ds, record.last_status
 
 
@@ -851,7 +853,7 @@ def airlean_command() -> str:
     return shown_path(arg0)
 
 
-def check_program(cmd, verb: str) -> None:
+def check_program(cmd, verb: str, *, resign_copy: bool = False) -> None:
     """Raise UsageError when the program's first word cannot run under the recorder: a script
     named without its interpreter, a command that does not exist, or an executable whose
     loader ignores the recorder (SIP, hardened runtime). verb: `check` or `record OUT`, for
@@ -865,7 +867,7 @@ def check_program(cmd, verb: str) -> None:
                          f"{shlex.join(cmd)}")
     from .record.recorder import RecorderError, check_interposable
     try:
-        check_interposable(w)
+        check_interposable(w, allow_resign=resign_copy)
     except RecorderError as e:
         raise UsageError(str(e)) from None
 
@@ -1715,6 +1717,10 @@ def _record_opts(p):
                    help="do not record the buffers' contents: a smaller recording, whose launches "
                         "have no exact inputs to analyse with")
     _torch_mode(p)
+    p.add_argument("--resign-copy", action="store_true",
+                   help="copy a hardened-runtime binary or .app bundle to a temporary folder, "
+                        "ad-hoc re-sign the copy without hardened runtime, and record that copy "
+                        "(original untouched; never applies to SIP system binaries)")
     _timeout(p)
     _allow_empty(p)
     p.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
@@ -1805,6 +1811,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "findings are always saved under out/results/check/)")
     _quiet(ck)
     _torch_mode(ck)
+    ck.add_argument("--resign-copy", action="store_true",
+                    help="copy a hardened-runtime binary or .app bundle to a temporary folder, "
+                         "ad-hoc re-sign the copy without hardened runtime, and record that copy")
     _timeout(ck)
     _common(ck)
     _incremental(ck)

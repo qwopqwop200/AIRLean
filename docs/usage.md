@@ -369,9 +369,19 @@ Record and analyse separately when the program runs elsewhere or the analysis sh
 repeated:
 
 ```bash
-.venv/bin/airlean record [-q] [--timeout S] [--allow-empty] [--no-snapshot] [--no-torch-mode] run.jsonl -- .venv/bin/python script.py
+.venv/bin/airlean record [-q] [--timeout S] [--allow-empty] [--no-snapshot] [--no-torch-mode] [--resign-copy] run.jsonl -- .venv/bin/python script.py
 .venv/bin/airlean analyze run.jsonl --report report.md
 ```
+
+**Hardened runtime and `.app` bundles (`--resign-copy`).** macOS strips `DYLD_INSERT_LIBRARIES`
+from binaries signed with the hardened runtime unless they carry
+`com.apple.security.cs.allow-dyld-environment-variables`. Passing `--resign-copy` to
+`airlean record` or `airlean check` copies the target binary or enclosing `.app` bundle
+(resolving `Contents/Info.plist`'s `CFBundleExecutable` when given `Foo.app` directly) into a
+private temporary directory, ad-hoc re-signs the copy (`codesign --force --sign -`) without
+hardened runtime, records the copy, and deletes the temporary copy when finished. The original
+file or app bundle is never modified. SIP-protected platform binaries under `/usr/bin`,
+`/bin`, or `/System` are still refused.
 
 `analyse` is the same command as `analyze`. `record` options go before or after `run.jsonl`,
 but before the command (`record run.jsonl -c CODE` works). It streams the program's output and

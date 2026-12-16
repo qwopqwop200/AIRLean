@@ -33,19 +33,22 @@ to the recorder (airlean/record/pyhook/_airlean_torch_extents.py), so bindings c
 """
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import io
 import json
 import os
+import plistlib
 import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 from airlean.dispatch import Dispatch, load_jsonl
 from airlean.recording import files, iter_meta, read_after
@@ -128,16 +131,44 @@ def _remove_stale(keep: Path) -> None:
             pass
 
 
-def check_interposable(exe: str) -> str:
+def _resolve_bundle_executable(path: str) -> tuple[str, Optional[Path]]:
+    """Resolve `path` (a binary or `.app` bundle) to `(executable_path, bundle_root_or_None)`."""
+    p = Path(shutil.which(path) or path)
+    real = Path(os.path.realpath(str(p)))
+    if real.is_dir() and real.suffix == ".app":
+        plist_path = real / "Contents" / "Info.plist"
+        if not plist_path.is_file():
+            raise RecorderError(f"{real}: app bundle has no Contents/Info.plist")
+        try:
+            info = plistlib.loads(plist_path.read_bytes())
+        except Exception as exc:  # noqa: BLE001
+            raise RecorderError(f"{real}: cannot read Contents/Info.plist ({exc})") from None
+        exe_name = info.get("CFBundleExecutable")
+        if not exe_name:
+            raise RecorderError(f"{real}: Info.plist has no CFBundleExecutable")
+        exe_path = real / "Contents" / "MacOS" / str(exe_name)
+        if not exe_path.is_file():
+            raise RecorderError(f"{real}: bundle executable not found at {exe_path}")
+        return str(exe_path), real
+
+    # Check whether `real` lives inside a `.app` bundle (e.g. Foo.app/Contents/MacOS/Foo)
+    for parent in real.parents:
+        if parent.suffix == ".app" and (parent / "Contents" / "Info.plist").is_file():
+            return str(real), parent
+    return str(real), None
+
+
+def check_interposable(exe: str, *, allow_resign: bool = False) -> str:
     """Raise RecorderError if DYLD_INSERT_LIBRARIES would be ignored for `exe`."""
-    path = shutil.which(exe) or exe
-    real = os.path.realpath(path)
+    real, _ = _resolve_bundle_executable(exe)
     if not os.path.exists(real):
         raise RecorderError(f"executable not found: {exe}")
     if real.startswith(_PROTECTED):
         raise RecorderError(
             f"{exe} -> {real} is a SIP-protected platform binary; dyld strips DYLD_INSERT_LIBRARIES "
             f"for it. Use a non-system interpreter (Homebrew, uv, conda, or a venv created from one).")
+    if allow_resign:
+        return real
     r = subprocess.run(["codesign", "-dv", "--verbose=2", real], capture_output=True, text=True)
     info = r.stderr
     for line in info.splitlines():
@@ -149,8 +180,48 @@ def check_interposable(exe: str) -> str:
             raise RecorderError(
                 f"{real} is signed with the hardened runtime ({line.strip()}); dyld ignores "
                 f"DYLD_INSERT_LIBRARIES unless it has the allow-dyld-environment-variables "
-                f"entitlement. Use an ad-hoc signed interpreter (e.g. a Homebrew, uv or conda Python).")
+                f"entitlement. Use an ad-hoc signed binary or pass `--resign-copy` to record a "
+                f"temporary ad-hoc re-signed copy.")
     return real
+
+
+@contextlib.contextmanager
+def prepare_resigned_copy(exe: str) -> Iterator[str]:
+    """Copy a hardened-runtime binary or `.app` bundle to a private temp dir, ad-hoc re-sign
+    the copy without hardened runtime, yield its executable path, and remove the temp dir on exit.
+
+    Never modifies the original binary or bundle, and refuses SIP-protected platform binaries.
+    """
+    real, bundle = _resolve_bundle_executable(exe)
+    if not os.path.exists(real):
+        raise RecorderError(f"executable not found: {exe}")
+    if real.startswith(_PROTECTED):
+        raise RecorderError(
+            f"{exe} -> {real} is a SIP-protected platform binary; --resign-copy only applies to "
+            f"non-system binaries and .app bundles.")
+
+    with tempfile.TemporaryDirectory(prefix="airlean-resign-") as tmp:
+        tmp_dir = Path(tmp)
+        if bundle is not None:
+            dst_bundle = tmp_dir / bundle.name
+            shutil.copytree(bundle, dst_bundle, symlinks=True)
+            rel_exe = Path(real).relative_to(bundle)
+            dst_exe = dst_bundle / rel_exe
+            sign_target = dst_bundle
+            sign_cmd = ["codesign", "--force", "--deep", "--sign", "-", str(sign_target)]
+        else:
+            dst_exe = tmp_dir / Path(real).name
+            shutil.copy2(real, dst_exe)
+            dst_exe.chmod(dst_exe.stat().st_mode | 0o700)
+            sign_target = dst_exe
+            sign_cmd = ["codesign", "--force", "--sign", "-", str(sign_target)]
+
+        res = subprocess.run(sign_cmd, capture_output=True, text=True)
+        if res.returncode != 0:
+            raise RecorderError(
+                f"failed to ad-hoc re-sign copy of {exe} ({sign_target}): {res.stderr.strip()}"
+            )
+        yield str(dst_exe)
 
 
 TAIL_BYTES = 64 << 10      # the end of the program's stderr kept for the status report
@@ -319,7 +390,7 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
            events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
            tee: bool | tuple = False, partial: bool = False,
            api_validation: bool = False, keep_kernels: Optional[list[str]] = None,
-           gpu_error_status: bool = False) -> list[Dispatch]:
+           gpu_error_status: bool = False, resign_copy: bool = False) -> list[Dispatch]:
     """Run `cmd` (argv list, or Python source text run with `python -c`) under the recorder and
     return the recorded dispatches (also left in `out_path` as JSONL).
 
@@ -348,23 +419,26 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
         argv = [python or sys.executable, "-c", cmd]
     else:
         argv = list(cmd)
-    check_interposable(argv[0])
+    ctx = prepare_resigned_copy(argv[0]) if (resign_copy and argv) else contextlib.nullcontext(argv[0])
+    with ctx as target_exe:
+        argv = [target_exe, *argv[1:]]
+        check_interposable(argv[0])
 
-    e = dict(os.environ)
-    if env:
-        e.update(env)
-    e = recorder_env(out_path, e, dylib=dylib, snapshot=snapshot, after=after, snapshot_max=snapshot_max,
-                     dedupe_n=dedupe_n, extents=extents, events=events, max_bytes=max_bytes, trace=trace,
-                     gpu_error_status=gpu_error_status)
-    if api_validation:
-        e["MTL_DEBUG_LAYER"] = "1"
-    if keep_kernels:
-        e["MTLREC_KEEP_KERNELS"] = ",".join(keep_kernels)
-    if e.get("MTL_DEBUG_LAYER") == "1":
-        e.setdefault("MTL_DEBUG_LAYER_ERROR_MODE", "nslog")
-        e.setdefault("MTL_DEBUG_LAYER_WARNING_MODE", "nslog")
-    out, err = (tee if isinstance(tee, tuple) else (None, None)) if tee else (io.BytesIO(), io.BytesIO())
-    st = run_program(argv, env=e, cwd=cwd, timeout=timeout, out=out, err=err)
+        e = dict(os.environ)
+        if env:
+            e.update(env)
+        e = recorder_env(out_path, e, dylib=dylib, snapshot=snapshot, after=after, snapshot_max=snapshot_max,
+                         dedupe_n=dedupe_n, extents=extents, events=events, max_bytes=max_bytes, trace=trace,
+                         gpu_error_status=gpu_error_status)
+        if api_validation:
+            e["MTL_DEBUG_LAYER"] = "1"
+        if keep_kernels:
+            e["MTLREC_KEEP_KERNELS"] = ",".join(keep_kernels)
+        if e.get("MTL_DEBUG_LAYER") == "1":
+            e.setdefault("MTL_DEBUG_LAYER_ERROR_MODE", "nslog")
+            e.setdefault("MTL_DEBUG_LAYER_WARNING_MODE", "nslog")
+        out, err = (tee if isinstance(tee, tuple) else (None, None)) if tee else (io.BytesIO(), io.BytesIO())
+        st = run_program(argv, env=e, cwd=cwd, timeout=timeout, out=out, err=err)
     std = ("", st.stderr_tail) if tee else (f.getvalue().decode(errors="replace") for f in (out, err))
     record.last_stdout, record.last_stderr = std  # type: ignore[attr-defined]
     record.last_status = st  # type: ignore[attr-defined]
