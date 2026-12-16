@@ -3,7 +3,7 @@
  "launches": [
   {
    "launch": "case",
-   "status": "candidate",
+   "status": "detected",
    "time_limited": false
   },
   {

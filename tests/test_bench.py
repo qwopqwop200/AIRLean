@@ -173,16 +173,21 @@ def test_san_control_with_no_analysed_launch_is_not_clean(scratch, monkeypatch):
     assert bench.run_san(ctl, 60, 1).status == bench.FP
 
 
-@pytest.mark.parametrize("rows, status", [
-    ([{"case": "a", "status": "ok"}], bench.CLEAN),
-    ([{"case": "a", "status": "ok"}, {"case": "b", "status": "mismatch"}], bench.CANDIDATE),
-    ([{"case": "a", "status": "skip"}], bench.NOT_ANALYSED),
+@pytest.mark.parametrize("rows, tier, status", [
+    ([{"case": "a", "status": "ok"}], None, bench.CLEAN),
+    ([{"case": "a", "status": "ok"}, {"case": "b", "status": "mismatch"}], "suspect", bench.SUSPECT_ONLY),
+    ([{"case": "a", "status": "ok"}, {"case": "b", "status": "mismatch"}], "confirmed", bench.FP),
+    ([{"case": "a", "status": "skip"}], None, bench.NOT_ANALYSED),
 ])
-def test_functional_control_is_judged(scratch, monkeypatch, rows, status):
+def test_functional_control_is_judged(scratch, monkeypatch, rows, tier, status):
+    from airlean.targets import triage as ttriage
     def run(argv, timeout):
         Path(argv[argv.index("--out") + 1]).write_text("".join(json.dumps(x) + "\n" for x in rows))
         return 0, ""
     monkeypatch.setattr(bench, "_run", run)
+    if tier is not None:
+        monkeypatch.setattr(ttriage, "triage_rows",
+                            lambda m, p, bad, **kw: [dict(x, tier=tier) for x in bad])
     ctl = bench.Case("C-f", "", "control", "", "torch215", "target",
                      dict(target="inductor", only="x", mode="functional", kinds=[]))
     assert bench.run_target(ctl, 60, 1).status == status

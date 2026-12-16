@@ -965,16 +965,34 @@ def run_target(case: Case, timeout: float, workers: int) -> Result:
             r.status, r.detail = ERROR, f"harness rc={rc}: {tail[-300:]}"
             return r
         bad = [x for x in rows if x.get("status") in ("mismatch", "error")]
+        if bad:
+            from airlean.targets.triage import triage_rows
+            bad = triage_rows(f"airlean.targets.{p['target']}", VENVS[case.venv], bad,
+                              timeout=min(timeout, 180.0))
         r.findings = [{"case": x.get("case"), "status": x.get("status"),
+                       "tier": x.get("tier", ""),
+                       "lean": (x.get("triage") or {}).get("lean", ""),
                        "detail": str(x.get("detail") or x.get("error"))[:240]} for x in bad][:6]
         r.detail = f"{len(rows)} harness case(s), {len(bad)} mismatch/error"
+        confirmed = [x for x in bad if x.get("tier") == "confirmed"]
+        suspect = [x for x in bad if x.get("tier") == "suspect"]
         if case.control:
-            # a mismatch has no tier: a candidate, as on a bug case; a skipped case was not compared
             compared = all(x.get("status") in ("ok", "tie") for x in rows)
-            r.status = CANDIDATE if bad else control_status(False, compared)
+            if confirmed:
+                r.status, r.stage, r.tier = FP, "functional+triage", "confirmed"
+            elif suspect:
+                r.status, r.stage, r.tier = SUSPECT_ONLY, "functional+triage", "suspect"
+            else:
+                r.status = control_status(False, compared)
         else:
-            r.status = CANDIDATE if bad else MISSED
-            r.stage, r.tier = ("functional", "none (no tier)") if bad else ("", "")
+            if confirmed:
+                r.status, r.stage, r.tier = DETECTED, "functional+triage", "confirmed"
+            elif suspect:
+                r.status, r.stage, r.tier = SUSPECT_ONLY, "functional+triage", "suspect"
+            elif bad:
+                r.status, r.stage, r.tier = CANDIDATE, "functional", "none (no tier)"
+            else:
+                r.status, r.stage, r.tier = MISSED, "", ""
         return r
     from airlean.dispatch import load_jsonl
     from airlean.record.recorder import record
