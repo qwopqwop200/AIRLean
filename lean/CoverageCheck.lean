@@ -4,6 +4,7 @@ import AIRLean.Coverage.Run
 import AIRLean.Rec.Launches
 import AIRLean.Rec.Signature
 import AIRLean.Coverage.Support
+import AIRLean.IR.DataDep
 
 /-!
 `lake exe coveragecheck`: the coverage claims of a run for
@@ -158,6 +159,13 @@ def answerIO (j : Json) : IO Json := do
   let rec? ← IO.ofExcept (match j.getObjValD "recording" with
     | .null => pure none
     | r => some <$> r.getStr?)
+  if let .str path := j.getObjValD "data_dep" then
+    let kernel ← IO.ofExcept ((j.getObjValD "kernel").getStr?)
+    let m ← match AIRLean.IR.Kernel.parseKernel (← IO.FS.readBinFile path) kernel with
+      | .ok m => pure m
+      | .error e => throw (IO.userError s!"{e.line}: {e.msg}")
+    let bufs := AIRLean.IR.DataDep.dataDepBuffers m kernel
+    return Json.mkObj [("buffers", .arr (bufs.map toJson).toArray)]
   if let .str path := j.getObjValD "support" then
     let only ← IO.ofExcept (match j.getObjValD "kernels" with
       | .null => pure none

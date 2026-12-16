@@ -35,6 +35,7 @@ import AIRLean.IR.Dump
 import AIRLean.IR.Parse
 import AIRLean.IR.Print
 import AIRLean.IR.Kernel
+import AIRLean.IR.DataDep
 import AIRLean.IR.Devirt
 import AIRLean.Sem.Value
 import AIRLean.Sem.Ops

@@ -104,12 +104,13 @@ other launch has its key (an exec recorded before format 1.1); for an Apple laun
 an Apple launch has), why stage A did not replay it (the last result of its key; `"no GPU
 replay"` when it has none). -/
 def runFacts (r : RunIn) : List Fact :=
+  let byKeyRep := lastOf (·.key) r.reports
   let bySig := lastOf (·.sig) r.reports
   let byKey := lastOf (·.key) r.replays
   let count : HashMap Key Nat := r.launches.foldl (fun m l => m.insert l.key (m.getD l.key 0 + 1)) {}
   let apple : HashSet Key := r.launches.foldl (fun s l => if l.apple then s.insert l.key else s) {}
   r.launches.map fun l =>
-    let rep := bySig[l.sig]?.map fun x =>
+    let rep := (byKeyRep[l.key]? <|> bySig[l.sig]?).map fun x =>
       { how := x.how, unsupported := x.unsupported, error := x.error, ll := x.ll,
         own := x.key == l.key && count.getD l.key 0 == 1, run := x.run, total := l.total,
         timeLimited := x.timeLimited, exact := x.exact : Rep }

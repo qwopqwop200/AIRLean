@@ -167,8 +167,8 @@ def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=No
         return _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups,
                         served, first, out)
     except Interrupted as e:
-        done = {launch_signature(r.dispatch) for r in out}
-        lost = [d for s, d in first.items() if s not in done]
+        done = {r.dispatch.key() for r in out}
+        lost = [d for d in first.values() if d.key() not in done]
         if status is not None:
             status.interrupted = True
             status.untrusted.append(f"interrupted ({e}) in the interpreter: {len(first) - len(lost)} "
@@ -211,13 +211,71 @@ def _alloc_tg_threads(d: Dispatch, *, in_flight: int, remaining: int, workers: i
     return min(n_tgs, cpus, avail)
 
 
+def _data_dep_for_repeated(groups: dict) -> dict:
+    """For base signatures with >= 2 launches, ask Lean (`coveragecheck` `data_dep`) which
+    buffer slots feed addresses or branches. Returns `base_sig -> tuple[int, ...]`."""
+    from . import covcheck
+    from .pipeline import ll_for_dispatch
+    cand: dict = {}
+    ll_cache: dict = {}
+    for sig, grp in groups.items():
+        if len(grp) < 2:
+            continue
+        d0 = grp[0]
+        ck = (d0.kernel, code_id(d0))
+        if ck not in ll_cache:
+            try:
+                ll, _ = ll_for_dispatch(d0, None)
+            except Exception:  # noqa: BLE001 - stage B reports compile errors per launch
+                ll = None
+            ll_cache[ck] = str(ll) if ll is not None else None
+        if ll_cache[ck]:
+            cand[sig] = (ll_cache[ck], d0.kernel)
+    if not cand:
+        return {}
+    try:
+        deps = covcheck.data_dep_buffers(list(cand.values()))
+    except ToolError:
+        return {}
+    return {sig: deps.get(pair, ()) for sig, pair in cand.items() if deps.get(pair)}
+
+
+def _dep_hash(d: Dispatch, slots: tuple[int, ...]) -> tuple | None:
+    """Content digest of `d`'s exact bindings in `slots`, or None if any required slot is inexact."""
+    import hashlib
+    by_idx = {b.index: b for b in d.buffers}
+    out = []
+    for i in slots:
+        b = by_idx.get(i)
+        if b is None or not b.exact():
+            return None
+        out.append((i, hashlib.blake2b(b.data, digest_size=16).digest()))
+    return tuple(out)
+
+
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
              first, out):
+    groups: dict = {}
     for d in ds:
-        # one launch per signature; prefer one whose inputs are all known (exact)
-        sig = launch_signature(d)
-        if sig not in first or (not _inputs_exact(first[sig]) and _inputs_exact(d)):
-            first[sig] = d
+        groups.setdefault(launch_signature(d), []).append(d)
+    dep_map = _data_dep_for_repeated(groups)
+    for base_sig, grp in groups.items():
+        dep_slots = dep_map.get(base_sig, ())
+        if dep_slots:
+            by_hash: dict = {}
+            for d in grp:
+                h = _dep_hash(d, dep_slots)
+                if h is not None and (h not in by_hash or (not _inputs_exact(by_hash[h]) and _inputs_exact(d))):
+                    by_hash[h] = d
+            if len(by_hash) >= 2:
+                for h, d in by_hash.items():
+                    first[(base_sig, h)] = d
+                continue
+        best = grp[0]
+        for d in grp[1:]:
+            if not _inputs_exact(best) and _inputs_exact(d):
+                best = d
+        first[base_sig] = best
     todo = []
     for d in first.values():
         r = served(d) if served else None

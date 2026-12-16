@@ -142,6 +142,7 @@ static _Atomic unsigned long long g_out_bytes;  // bytes written to g_out and g_
 static long g_dedupe_n;               // MTLREC_DEDUPE_N: snapshot a launch signature at most N times
 static NSCountedSet *g_sigs;          // launch signature -> times seen
 static NSMutableSet *g_keepsigs;      // signatures never skipped (dedupe_signature)
+static NSMutableSet *g_keep_kernels;  // kernel names never deduped (MTLREC_KEEP_KERNELS)
 static __thread BOOL t_nosnap;        // skip snapshots for the dispatch being recorded
 static __thread BOOL t_waitpend;      // an encoded event wait is unsatisfied: snapshots not final
 static NSMutableArray *g_waits;       // @[event, value, RecCB]: encodeWaitForEvent:value: calls
@@ -2116,7 +2117,9 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         sig = dedupe_signature(e, prov, kind, grid, tpt, origin);
     LOCK;
     NSUInteger seen = sig ? [g_sigs countForObject:sig] : 0;
-    BOOL keep = sig && [g_keepsigs containsObject:sig];
+    BOOL keep = (sig && [g_keepsigs containsObject:sig]) ||
+                (g_keep_kernels && [g_keep_kernels containsObject:d[@"kernel"]]);
+    if (sig && keep) [g_keepsigs addObject:sig];
     if (g_max_bytes > 0) {
         unsigned long long cap = (sig && seen > 0 && !keep)
             ? (g_max_bytes >> (seen < 30 ? seen : 30))
@@ -5213,6 +5216,14 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         if (s && *s) g_dedupe_n = strtol(s, NULL, 10);
         g_sigs = [NSCountedSet new];
         g_keepsigs = [NSMutableSet new];
+        s = getenv("MTLREC_KEEP_KERNELS");
+        if (s && *s) {
+            g_keep_kernels = [NSMutableSet new];
+            for (NSString *k in [@(s) componentsSeparatedByString:@","]) {
+                NSString *t = [k stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+                if (t.length) [g_keep_kernels addObject:t];
+            }
+        }
         s = getenv("MTLREC_CHILDREN");
         g_children = !s || !strcmp(s, "all") ? 0 : !strcmp(s, "python") ? 1 : !strcmp(s, "none") ? 2 : 0;
         if (s && g_children == 0 && strcmp(s, "all"))

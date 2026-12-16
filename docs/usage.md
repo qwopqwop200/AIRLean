@@ -1211,6 +1211,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_SNAPSHOT_WINDOW` | `0`: record nothing of a buffer over the cap instead of a window | yours |
 | `MTLREC_MAX_BYTES` | Snapshot budget of the recording in bytes (0 = none) | overwritten by `AIRLEAN_RECORD_MAX_BYTES` (default 1 GiB); yours only when that is `0` |
 | `MTLREC_DEDUPE_N` | Snapshot each launch signature at most N times (0: every launch) | yours; default 2 in `check` and `suite record` |
+| `MTLREC_KEEP_KERNELS` | Comma-separated kernel names whose snapshots are kept past `MTLREC_DEDUPE_N` (data-dependent kernels via `g_keepsigs`) | yours |
 | `MTLREC_CHILDREN` | Which child processes get the recorder: `all` (default), `python`, `none`; a child left out is noted (`excluded`) | yours |
 | `MTLREC_AFTER` | `1`: also write the bound buffers when each command buffer completes (`<out>.after.jsonl`) | overwritten (`0`) |
 | `MTLREC_EVENTS` | `0`: write no ordering trace | overwritten (`1`; only `record(..., events=False)` gives `0`) |

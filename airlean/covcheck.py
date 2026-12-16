@@ -66,3 +66,15 @@ def below_claim(full: int, launches: int, fraction: float) -> bool:
     """--require-coverage FRACTION: whether N/M is below it, exactly (FRACTION as written)."""
     q = Fraction(str(fraction))
     return ask([{"below": [full, launches, q.numerator, q.denominator]}])[0]["below"]
+
+
+def data_dep_buffers(pairs: list[tuple[str, str]]) -> dict[tuple[str, str], tuple[int, ...]]:
+    """Query `coveragecheck` for which `[[buffer(k)]]` slots each `(ll_path, kernel)`
+    statically uses in addresses or branches (`AIRLean.IR.DataDep.dataDepBuffers`)."""
+    if not pairs:
+        return {}
+    uniq = sorted(set(pairs))
+    reqs = [{"data_dep": ll, "kernel": k} for ll, k in uniq]
+    ans = leanexe.ask_json("coveragecheck", "data-dependency analysis", reqs, timeout=120)
+    return {(ll, k): tuple(a.get("buffers") or ()) if "error" not in a else ()
+            for (ll, k), a in zip(uniq, ans)}
