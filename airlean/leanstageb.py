@@ -768,7 +768,8 @@ def monitor_covers(res, d) -> bool:
         return False
     if any(f.kind in ("nonterminating", "infinite-loop", "occupancy-hang") for f in res.findings):
         return False
-    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(b.data or b"")) for b in d.buffers)
+    from .dispatch import stored
+    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(stored(b) or b"")) for b in d.buffers)
            + sum(len(b.data) for b in d.bytes_args))
     return (res.steps <= monitorlean.MAX_STEPS and inb <= monitorlean.MAX_BYTES
             and len(res.threadgroups_run) <= monitorlean.MAX_THREADGROUPS)

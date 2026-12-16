@@ -10,8 +10,12 @@ JSON form: one Dispatch per line (JSONL), produced by Dispatch.to_json().
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import os
+import threading
 from dataclasses import asdict, dataclass, field, fields
+from pathlib import Path
 from typing import Optional
 
 
@@ -44,6 +48,57 @@ class SharedBytes(LazyBytes):
 
     def __reduce__(self):
         return bytes, (self.get(),)
+
+
+class DiskBytes(LazyBytes):
+    """Snapshot bytes stored once on disk by content hash (ContentStore): holding or pickling
+    across spawn workers keeps only the path and byte length, never the payload."""
+    __slots__ = ("path", "size")
+
+    def __init__(self, path: str, size: int):
+        self.path = path
+        self.size = size
+
+    def __len__(self) -> int:
+        return self.size
+
+    def get(self) -> bytes:
+        return Path(self.path).read_bytes()
+
+    def __reduce__(self):
+        return DiskBytes, (self.path, self.size)
+
+
+class ContentStore:
+    """Content-addressed temporary disk store shared across signatures and spawn workers:
+    identical reconstructed or snapshotted buffers are written once and referenced by DiskBytes."""
+
+    def __init__(self, root: Path):
+        self.root = Path(root)
+        self.root.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.Lock()
+        self._seen: dict[str, DiskBytes] = {}
+
+    def put(self, data) -> DiskBytes:
+        if isinstance(data, DiskBytes):
+            return data
+        raw = data.get() if isinstance(data, LazyBytes) else data
+        mv = memoryview(raw)
+        n = mv.nbytes
+        key = hashlib.blake2b(mv, digest_size=16).hexdigest()
+        with self._lock:
+            hit = self._seen.get(key)
+            if hit is not None:
+                return hit
+        dst = self.root / f"{key}.bin"
+        if not dst.exists():
+            tmp = self.root / f".{key}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "wb") as fh:
+                fh.write(mv)
+            os.replace(tmp, dst)
+        ref = DiskBytes(str(dst), n)
+        with self._lock:
+            return self._seen.setdefault(key, ref)
 
 
 class _Snapshot:

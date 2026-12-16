@@ -499,7 +499,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                      dedupe: bool = True, plain_isolate: bool = True,
                      keep_outputs: bool = False, validate: bool = True,
                      workers: Optional[int] = None,
-                     events: Optional[dict] = None, keep=None) -> list:
+                     events: Optional[dict] = None, keep=None, store=None) -> list:
     """code_for(d) -> path of .ll/.metal/.metallib to run instead of the recorded code.
     events: the recording's ordering trace (hazard.load_traces); None: nothing is chained.
     only: Dispatch.key() of the launches to validate; the others only run plainly, for chaining
@@ -537,16 +537,17 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             slots.append(chk)
         else:
             slots[k] = chk
-        if keep is None:
-            return
-        g = keep(chk)
-        old = best.get(g[0]) if g else None
-        if g is None or old is not None and old[0] < g[1]:
-            chk.inputs = {}
-            return
-        if old is not None:
-            slots[old[1]].inputs = {}
-        best[g[0]] = (g[1], k)
+        if keep is not None:
+            g = keep(chk)
+            old = best.get(g[0]) if g else None
+            if g is None or old is not None and old[0] < g[1]:
+                chk.inputs = {}
+                return
+            if old is not None:
+                slots[old[1]].inputs = {}
+            best[g[0]] = (g[1], k)
+        if store is not None and chk.inputs:
+            chk.inputs = {idx: store.put(val) for idx, val in chk.inputs.items()}
 
     # 2) validation runs (phase 2), started as phase 1 hands them over
     def finish(job, val):
@@ -882,7 +883,7 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
     interpreter runs on the real data instead of generated (tainted) data. The bindings hold
     the inputs as SharedBytes: reading them gives bytes, holding them copies nothing."""
     import copy
-    from .dispatch import SharedBytes
+    from .dispatch import LazyBytes, SharedBytes
     if not chk.inputs_exact or not chk.inputs:
         return d
     d2 = copy.copy(d)
@@ -890,7 +891,8 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
     for b in d.buffers:
         b2 = copy.copy(b)
         if b.index in chk.inputs and not b.exact():
-            b2.data = SharedBytes(memoryview(chk.inputs[b.index]))
+            v = chk.inputs[b.index]
+            b2.data = v if isinstance(v, LazyBytes) else SharedBytes(memoryview(v))
             b2.data_valid = True
         bufs.append(b2)
     d2.buffers = bufs
@@ -899,7 +901,8 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
         # buffers reached through stored pointers: reconstructed by buffer_id
         r2 = copy.copy(r)
         if r.buffer_id in chk.inputs and not r.exact():
-            r2.data = SharedBytes(memoryview(chk.inputs[r.buffer_id]))
+            v = chk.inputs[r.buffer_id]
+            r2.data = v if isinstance(v, LazyBytes) else SharedBytes(memoryview(v))
             r2.data_valid = True
         res.append(r2)
     d2.resources = res
@@ -975,7 +978,7 @@ class ValidationWorker:
             req, resp = Path(td) / "req.json", Path(td) / "resp.json"
             # outputs: unused by every caller, and as large as the bindings
             with open(req, "w") as fh:
-                json.dump(_request(d, kind, payload, inputs, timeout_s, True, False), fh)
+                json.dump(_request(d, kind, payload, inputs, timeout_s, True, False, blob_dir=Path(td)), fh)
 
             def fresh():
                 # in a fresh process, so that the captured stderr and status match run_on_gpu
@@ -1054,7 +1057,7 @@ def _val_worker_main() -> int:
         if not line.strip():
             continue
         req_path, resp_path = json.loads(line)
-        r = _execute_request(json.loads(Path(req_path).read_text()))
+        r = _execute_request(json.loads(Path(req_path).read_text()), blob_dir=Path(req_path).parent)
         if r.status == "timeout":
             Path(resp_path).write_text(json.dumps(r.to_dict()))
             os._exit(3)

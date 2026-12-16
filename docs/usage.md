@@ -1179,6 +1179,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_PRIVATE_BUGS` | A folder of per-bug folders loaded after `bugdb/` (see [bugdb/README.md](../bugdb/README.md)); empty for none | `upstream/bugdb` of the checkout when it exists |
 | `AIRLEAN_PYTEST_REEXEC` | Set by the pytest plugin in the pytest it starts again under the recorder (the session folder); not for users ([api.md](api.md)) | not used |
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
+| `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: 25% of physical RAM, capped at 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |
 | `GITHUB_STEP_SUMMARY` | Set by GitHub Actions: `--format github` appends a Markdown summary to this file ([Output formats](#output-formats)) | used |
 | `AIRLEAN_RECORD_MAX_BYTES` | Snapshot budget of a recording in bytes (default 1 GiB, 0 = no limit), read when AIRLean starts; passed on as `MTLREC_MAX_BYTES` | used |
