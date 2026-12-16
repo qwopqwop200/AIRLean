@@ -99,6 +99,19 @@ def json_items(name: str) -> list:
     return out
 
 
+def public_json_items(name: str) -> list:
+    """Concatenation of ``<folder>/<name>`` over public ``bugdb/`` folders only."""
+    if not PUBLIC.is_dir():
+        return []
+    out: list = []
+    for d in sorted(PUBLIC.iterdir(), key=lambda p: p.name):
+        if d.is_dir() and not d.name.startswith((".", "_")):
+            f = d / name
+            if f.is_file():
+                out.extend(json.loads(f.read_text()))
+    return out
+
+
 def paths(sub: str) -> list[Path]:
     """Every ``<folder>/<sub>`` that exists (a file or a directory)."""
     return [d / sub for d in folders() if (d / sub).exists()]
