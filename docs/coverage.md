@@ -161,9 +161,11 @@ kernels (`conv2d`/`im2col`, `GROUP_NORM`, `UPSCALE`/`PAD`, attention/activations
 ggml's `test-backend-ops` (`SD_OPS_RUNS`) or a `sd-cli` binary with a small random-weight
 checkpoint. `airlean.targets.executorch` records and analyses ExecuTorch's Metal test suite
 (`tests/run_metal_test.sh` / `backends/apple/metal/tests/run_metal_test.sh`), reusing the
-Inductor runtime-kernel uniquification and pipeline utilities.
+Inductor runtime-kernel uniquification and pipeline utilities. `airlean.targets.candle`
+discovers and records Rust `candle` Metal test binaries (and `airlean.fuzz.candle_backend`
+provides the fuzzer adapter).
 
-Not covered by a target: candle, mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
+Not covered by a target: mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
 kernels, whose findings stay SUSPECT).
 
 ## Stage B support (`--support`)
