@@ -159,6 +159,49 @@ def test_suppression_by_fingerprint_and_bad_files(run, tmp_path, capsys):
         assert "recorded" not in capsys.readouterr().out        # refused before the program ran
 
 
+def test_suppression_lifecycle_expires_unused_and_format_rule(run, tmp_path, capsys):
+    """Expired rules stop suppressing and warn; active rules matching 0 findings warn;
+    `--format suppress` / `config.format_rule` emit valid loadable TOML rules."""
+    fp = output.fingerprint("oob-read", "softmax", "k.py:12", 7)
+    # Expired rule does not suppress and warns; unused active rule warns
+    (tmp_path / "s.toml").write_text(
+        f'[[suppress]]\nfingerprint = "{fp}"\nexpires = "2020-01-01"\nreason = "old"\n\n'
+        f'[[suppress]]\nkind = "race"\nkernel = "other"\nexpires = 2099-01-01\nreason = "unused"\n'
+    )
+    code, _ = run([oob(tmp_path)], "--suppress", "s.toml")
+    err = capsys.readouterr().err
+    assert code == FINDINGS
+    assert "suppression rule expired (2020-01-01)" in err and "(old)" in err
+    assert "suppression rule matched 0 findings" in err and "(unused)" in err
+
+    # Active future-dated rule suppresses without warning
+    (tmp_path / "s.toml").write_text(
+        f'[[suppress]]\nfingerprint = "{fp}"\nexpires = 2099-12-31\nreason = "active"\n'
+    )
+    code, _ = run([oob(tmp_path)], "--suppress", "s.toml")
+    err = capsys.readouterr().err
+    assert code == OK and "suppression rule" not in err
+
+    # Bad expires value is a usage error
+    for bad in ('expires = "not-a-date"', 'expires = "2026-02-30"', 'expires = 2026-01-01T00:00:00'):
+        (tmp_path / "s.toml").write_text(f'[[suppress]]\nfingerprint = "{fp}"\n{bad}\nreason = "x"\n')
+        assert run([oob(tmp_path)], "--suppress", "s.toml")[0] == USAGE
+
+    # Draft rule emitted by --format suppress loads cleanly and suppresses the finding
+    sup_out = tmp_path / "draft.toml"
+    code, _ = run([oob(tmp_path)], "--format", f"suppress:{sup_out}")
+    assert code == FINDINGS
+    text = sup_out.read_text()
+    assert f'fingerprint = "{fp}"' in text and 'library = "mlx"' in text and 'versions = "==0.32.4"' in text
+    assert len(config.load_suppressions(sup_out)) == 1
+    assert run([oob(tmp_path)], "--suppress", str(sup_out))[0] == OK
+    # Direct helper on Finding with expires
+    stanza = config.format_rule(oob(tmp_path), reason="accepted", expires="2099-01-01")
+    (tmp_path / "one.toml").write_text(stanza)
+    (r,) = config.load_suppressions(tmp_path / "one.toml")
+    assert r.fingerprint == fp and str(r.expires) == "2099-01-01" and r.reason == "accepted"
+
+
 def test_version_ranges():
     assert config.in_range("0.32.4", ">=0.32, <0.33") and config.in_range("0.32", "==0.32.0")
     assert not config.in_range("0.33.0", ">=0.32,<0.33") and not config.in_range("unknown", ">=0")

@@ -594,7 +594,9 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None):
     res = run_pipeline(ds, path, pipeline_options(a))
     if getattr(a, "debug", False):
         print(f"stats: {dict(sorted(res.stats.items()))}")
-    sup_file, sup = suppress(res.findings, a.suppress)
+    sup_file, sup, sup_warnings = suppress(res.findings, a.suppress)
+    for w in sup_warnings:
+        print(f"airlean: warning: {tidy(w)}", file=sys.stderr)
     base = getattr(a, "baseline", None)
     old = output.mark_baseline(res.findings, base[1], shown_path(base[0])) if base else []
     # CONFIRMED, DEFINITE and the --fail-on tiers (what can give exit 1); SUSPECT too with --all

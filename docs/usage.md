@@ -490,6 +490,7 @@ reason = "benign: identical values written (mlx issue 1234)"   # required
 
 [[suppress]]
 fingerprint = "3f9c1e0a5b7d2c44"  # from the `fingerprint` of a finding in --json
+expires = "2027-06-01"            # optional YYYY-MM-DD; expired rules stop suppressing and warn
 reason = "our kernel; the read is padded, see kernels/pad.md"
 ```
 
@@ -497,7 +498,11 @@ Every rule needs a `reason`, and a `fingerprint` or both `kind` and `kernel`. Al
 rule gives must match. A version range makes a regression show again after an upgrade: a
 finding of a version outside the range, or whose owner is not that library, is not
 suppressed. Ranges are comma-separated clauses with `>=`, `<=`, `>`, `<`, `==` or `!=` and
-numeric versions. A bad file is a usage error (exit 2). The file is read from `--suppress
+numeric versions. An optional `expires` date (`YYYY-MM-DD` or TOML date) stops a rule from
+suppressing after that date and prints a warning; active rules that match 0 findings also
+print a warning so stale suppressions are cleaned up. `airlean report FINDINGS.json --format
+suppress` (or `check --format suppress`) prints draft `[[suppress]]` rules for every
+unsuppressed finding. A bad file is a usage error (exit 2). The file is read from `--suppress
 FILE`, else `.airlean-suppress.toml` in the current folder when it exists.
 
 ### PR mode
