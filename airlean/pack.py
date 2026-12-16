@@ -14,14 +14,148 @@ import re
 import shutil
 import tarfile
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any
 
 from .errors import ToolError, UsageError
-from .recording import file_sha256, files
+from .recording import _RECORD, _unshuffle4, file_sha256, files
 
 PACK_SCHEMA = "airlean-rec-pack"
 PACK_SCHEMA_VERSION = 1
+MAX_UNPACK_MEMBERS = 10_000
+MAX_UNPACK_MEMBER_BYTES = 2 << 30       # 2 GiB per archive member
+MAX_UNPACK_TOTAL_BYTES = 4 << 30        # 4 GiB total extracted bytes
+_BLOB_REF_KEYS = ("blob", "blob_before", "source_blob", "dag_blob", "linked_blob")
+
+
+def _extract_blob_id(val: Any) -> bytes | None:
+    s = val.get("id") if isinstance(val, dict) else val
+    if isinstance(s, str) and len(s) == 32:
+        try:
+            return bytes.fromhex(s)
+        except ValueError:
+            return None
+    return None
+
+
+def _scan_blob_refs(obj: Any, out: set[bytes], linked_out: set[bytes]) -> None:
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k in _BLOB_REF_KEYS:
+                bid = _extract_blob_id(v)
+                if bid is not None:
+                    out.add(bid)
+                    if k == "linked_blob":
+                        linked_out.add(bid)
+            else:
+                _scan_blob_refs(v, out, linked_out)
+    elif isinstance(obj, list):
+        for item in obj:
+            _scan_blob_refs(item, out, linked_out)
+
+
+def _collect_referenced_blobs(stage: Path) -> tuple[set[bytes], set[bytes]]:
+    keep: set[bytes] = set()
+    linked: set[bytes] = set()
+    for name in (
+        "recording.jsonl",
+        "recording.jsonl.gpu.jsonl",
+        "recording.jsonl.after.jsonl",
+        "recording.jsonl.meta.jsonl",
+    ):
+        p = stage / name
+        if not p.is_file():
+            continue
+        with p.open("r", encoding="utf-8", errors="replace") as fh:
+            for line in fh:
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except ValueError:
+                    continue
+                _scan_blob_refs(obj, keep, linked)
+    return keep, linked
+
+
+def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set[bytes]) -> int:
+    """Stream only records reachable from `initial_keep` (expanding manifests and linked-function
+    JSON specs) from `src` into `dst`. Returns the number of kept records."""
+    size = src.stat().st_size
+    index: dict[bytes, tuple[int, int, int, int, int]] = {}  # bid -> (rec_pos, n, sn, kind, codec)
+    with src.open("rb") as fh:
+        pos = 0
+        while pos + _RECORD.size <= size:
+            fh.seek(pos)
+            bid, n, sn, kind, codec = _RECORD.unpack(fh.read(_RECORD.size))
+            if kind > 1 or codec > 2 or pos + _RECORD.size + sn > size:
+                break
+            index.setdefault(bid, (pos, n, sn, kind, codec))
+            pos += _RECORD.size + sn
+
+        def _decode(bid: bytes) -> tuple[int, bytes] | None:
+            rec = index.get(bid)
+            if rec is None:
+                return None
+            rpos, n, sn, kind, codec = rec
+            fh.seek(rpos + _RECORD.size)
+            raw = fh.read(sn)
+            if codec == 1:
+                raw = zlib.decompressobj().decompress(raw, n + 1)
+            elif codec == 2:
+                raw = _unshuffle4(zlib.decompressobj().decompress(raw, n + 1))
+            return kind, raw
+
+        keep: set[bytes] = set()
+        work = list(initial_keep)
+        while work:
+            bid = work.pop()
+            if bid in keep or bid not in index:
+                continue
+            keep.add(bid)
+            _, _, _, kind, _ = index[bid]
+            if kind == 1:
+                dec = _decode(bid)
+                if dec is not None:
+                    raw = dec[1]
+                    for i in range(0, len(raw) - (len(raw) % 16), 16):
+                        cid = raw[i:i + 16]
+                        if cid not in keep:
+                            work.append(cid)
+            if bid in linked_ids:
+                dec = _decode(bid)
+                if dec is not None:
+                    try:
+                        extra_refs: set[bytes] = set()
+                        extra_linked: set[bytes] = set()
+                        _scan_blob_refs(json.loads(dec[1].decode("utf-8")), extra_refs, extra_linked)
+                        linked_ids.update(extra_linked)
+                        for cid in extra_refs:
+                            if cid not in keep:
+                                work.append(cid)
+                    except (ValueError, UnicodeDecodeError):
+                        pass
+
+        if not keep:
+            return 0
+
+        kept = 0
+        ordered = sorted((index[bid][0], bid) for bid in keep)
+        with dst.open("wb") as out_fh:
+            for rpos, bid in ordered:
+                _, _, sn, _, _ = index[bid]
+                fh.seek(rpos)
+                rem = _RECORD.size + sn
+                while rem > 0:
+                    chunk = fh.read(min(rem, 1 << 20))
+                    if not chunk:
+                        break
+                    out_fh.write(chunk)
+                    rem -= len(chunk)
+                kept += 1
+        return kept
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
 _HOME_OR_ABS = re.compile(r"(?:/Users/[^/\s\"']+|/private/var/[^/\s\"']+|/var/folders/[^/\s\"']+|/Volumes/[^/\s\"']+)")
@@ -258,12 +392,15 @@ def pack_recording(
                     fout.write(json.dumps(red, separators=(",", ":")) + "\n")
 
         # 3) Copy or redact remaining side files (.events.jsonl, .gpu.jsonl, .after.jsonl, .blobs)
+        blobs_src: Path | None = None
         for p in files(rec):
             if p == rec or p == meta_src or not p.is_file():
                 continue
             suffix = p.name[len(rec.name):]
             dst = stage / f"recording.jsonl{suffix}"
-            if suffix in (".gpu.jsonl", ".after.jsonl") and redact_weights:
+            if suffix == ".blobs":
+                blobs_src = p
+            elif suffix in (".gpu.jsonl", ".after.jsonl") and redact_weights:
                 with p.open("r", encoding="utf-8", errors="replace") as fin, dst.open("w", encoding="utf-8") as fout:
                     for line in fin:
                         s = line.strip()
@@ -281,8 +418,15 @@ def pack_recording(
                         fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
             else:
                 shutil.copy2(p, dst)
-        if shared_blobs_src is not None and shared_blobs_src.is_file() and not (stage / "recording.jsonl.blobs").exists():
-            shutil.copy2(shared_blobs_src, stage / "recording.jsonl.blobs")
+        if blobs_src is None and shared_blobs_src is not None and shared_blobs_src.is_file():
+            blobs_src = shared_blobs_src
+        if blobs_src is not None and blobs_src.is_file():
+            blobs_dst = stage / "recording.jsonl.blobs"
+            if redact_weights:
+                keep_ids, linked_ids = _collect_referenced_blobs(stage)
+                _prune_blobs(blobs_src, blobs_dst, keep_ids, linked_ids)
+            else:
+                shutil.copy2(blobs_src, blobs_dst)
 
         manifest = {
             "schema": PACK_SCHEMA,
@@ -318,7 +462,14 @@ def pack_recording(
     return manifest
 
 
-def unpack_recording(archive_path: str | Path, out_dir: str | Path) -> Path:
+def unpack_recording(
+    archive_path: str | Path,
+    out_dir: str | Path,
+    *,
+    max_members: int = MAX_UNPACK_MEMBERS,
+    max_member_bytes: int = MAX_UNPACK_MEMBER_BYTES,
+    max_total_bytes: int = MAX_UNPACK_TOTAL_BYTES,
+) -> Path:
     """Safely extract a packed recording archive into `out_dir` and return `recording.jsonl`."""
     arc = Path(archive_path)
     if not arc.is_file():
@@ -327,13 +478,28 @@ def unpack_recording(archive_path: str | Path, out_dir: str | Path) -> Path:
     dst.mkdir(parents=True, exist_ok=True)
 
     with tarfile.open(arc, "r:*") as tf:
-        for m in tf.getmembers():
+        members = tf.getmembers()
+        if len(members) > max_members:
+            raise ToolError(f"{archive_path}: archive has {len(members)} members, above cap of {max_members}")
+        declared_total = 0
+        for m in members:
             if m.issym() or m.islnk() or m.isdev() or m.isfifo():
                 raise ToolError(f"{archive_path}: refusing special archive member {m.name!r}")
             target = (dst / m.name).resolve()
             if target != dst and not target.is_relative_to(dst):
                 raise ToolError(f"{archive_path}: refusing path traversal member {m.name!r}")
-        for m in tf.getmembers():
+            if m.isfile():
+                if m.size < 0 or m.size > max_member_bytes:
+                    raise ToolError(
+                        f"{archive_path}: member {m.name!r} size {m.size} exceeds cap of {max_member_bytes}"
+                    )
+                declared_total += m.size
+                if declared_total > max_total_bytes:
+                    raise ToolError(
+                        f"{archive_path}: total extracted size {declared_total} exceeds cap of {max_total_bytes}"
+                    )
+        total_written = 0
+        for m in members:
             target = (dst / m.name).resolve()
             if m.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -342,8 +508,19 @@ def unpack_recording(archive_path: str | Path, out_dir: str | Path) -> Path:
                 src_fh = tf.extractfile(m)
                 if src_fh is None:
                     continue
+                written = 0
                 with src_fh, target.open("wb") as out_fh:
-                    shutil.copyfileobj(src_fh, out_fh)
+                    while True:
+                        chunk = src_fh.read(65536)
+                        if not chunk:
+                            break
+                        written += len(chunk)
+                        total_written += len(chunk)
+                        if written > max_member_bytes or total_written > max_total_bytes:
+                            out_fh.close()
+                            target.unlink(missing_ok=True)
+                            raise ToolError(f"{archive_path}: extracted bytes exceeded cap ({max_total_bytes})")
+                        out_fh.write(chunk)
 
     rec = dst / "recording.jsonl"
     if not rec.is_file():

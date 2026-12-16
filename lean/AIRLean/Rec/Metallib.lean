@@ -195,10 +195,8 @@ private def sandboxProfile (tools : System.FilePath) : String :=
 private def resolveMetalOpt : IO (Except String System.FilePath) := do
   let r ← try
       IO.Process.output {
-        cmd := "/usr/bin/xcrun"
-        args := #["-sdk", "macosx", "--find", "metal-opt"]
-        env := #[("PATH", some "/usr/bin:/bin")]
-        inheritEnv := false
+        cmd := "/usr/bin/env"
+        args := #["-i", "PATH=/usr/bin:/bin", "/usr/bin/xcrun", "-sdk", "macosx", "--find", "metal-opt"]
       }
     catch e => return .error s!"cannot run xcrun --find metal-opt: {e}"
   if r.exitCode != 0 then
@@ -231,15 +229,13 @@ def disassembleBitcode (bc : ByteArray) : IO (Except String ByteArray) := do
         | .ok p => pure p
       let root ← try IO.FS.realPath (toolchainRoot exe) catch _ => pure (toolchainRoot exe)
       let prof := sandboxProfile root
-      pure ("/usr/bin/sandbox-exec", #["-p", prof, exe.toString, "-S", "-o", "-"])
+      pure ("/usr/bin/env", #["-i", "PATH=/usr/bin:/bin", "/usr/bin/sandbox-exec", "-p", prof, exe.toString, "-S", "-o", "-"])
     else
-      pure ("/usr/bin/xcrun", #["-sdk", "macosx", "metal-opt", "-S", "-o", "-"])
+      pure ("/usr/bin/env", #["-i", "PATH=/usr/bin:/bin", "/usr/bin/xcrun", "-sdk", "macosx", "metal-opt", "-S", "-o", "-"])
   let child ← try
       IO.Process.spawn {
         cmd := cmd
         args := args
-        env := #[("PATH", some "/usr/bin:/bin")]
-        inheritEnv := false
         stdin := .piped
         stdout := .piped
         stderr := .piped

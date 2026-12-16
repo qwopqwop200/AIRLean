@@ -196,3 +196,80 @@ def test_pack_preserves_gpu_family_for_cross_family_demotion(tmp_path: Path):
     from airlean.cli import recorded_environment
     envs = recorded_environment(str(unpacked))
     assert envs and envs[0]["gpu_family"] == "apple7"
+
+
+def test_b3_redact_weights_prunes_blobs_and_unpack_enforces_bomb_limits(tmp_path: Path):
+    """B3: --redact-weights purges redacted weight blobs from .blobs while keeping referenced
+    small/source blobs, and unpack_recording enforces member-count and extracted-size caps."""
+    import hashlib
+    from airlean.errors import ToolError
+    from airlean.recording import _RECORD, iter_dispatches
+
+    rec = tmp_path / "src_rec" / "r.jsonl"
+    rec.parent.mkdir(parents=True)
+    blobs = Path(f"{rec}.blobs")
+
+    def write_blob(fh, content: bytes, kind: int = 0) -> str:
+        bid = hashlib.sha256(bytes([kind]) + content).digest()[:16]
+        fh.write(_RECORD.pack(bid, len(content), len(content), kind, 0))
+        fh.write(content)
+        return bid.hex()
+
+    small_bytes = b"SMALL_KEEP_BYTES"
+    secret_weight = b"SECRET_MODEL_WEIGHT_PAYLOAD_" * 4096  # ~114 KiB >= 64 KiB
+    source_bytes = b"kernel void k(device float* a [[buffer(0)]], device float* w [[buffer(1)]]) {}"
+
+    with blobs.open("wb") as bf:
+        small_id = write_blob(bf, small_bytes)
+        weight_id = write_blob(bf, secret_weight)
+        src_id = write_blob(bf, source_bytes)
+
+    d = {
+        "fmt": 2,
+        "pid": 1,
+        "epoch": 1,
+        "seq": 0,
+        "kernel": "k",
+        "library_kind": "source",
+        "source_blob": src_id,
+        "dispatch_kind": "threads",
+        "grid": [1, 1, 1],
+        "threads_per_threadgroup": [1, 1, 1],
+        "buffers": [
+            {"index": 0, "buffer_id": "0x10", "length": len(small_bytes), "offset": 0,
+             "blob": {"id": small_id, "start": 0, "len": len(small_bytes)}, "data_valid": True},
+            {"index": 1, "buffer_id": "0x20", "length": len(secret_weight), "offset": 0,
+             "blob": {"id": weight_id, "start": 0, "len": len(secret_weight)}, "data_valid": True},
+        ],
+        "bytes_args": [],
+        "resources": [],
+    }
+    rec.write_text(json.dumps(d) + "\n", encoding="utf-8")
+
+    arc = tmp_path / "redacted.tar.gz"
+    pack_recording(rec, arc, redact_weights=True, weight_min_bytes=65536)
+
+    out_dir = tmp_path / "unpacked"
+    unpacked = unpack_recording(arc, out_dir)
+    unpacked_blobs = Path(f"{unpacked}.blobs")
+    assert unpacked_blobs.is_file()
+    raw_blobs = unpacked_blobs.read_bytes()
+    assert b"SECRET_MODEL_WEIGHT_PAYLOAD_" not in raw_blobs
+    assert b"SMALL_KEEP_BYTES" in raw_blobs
+    assert unpacked_blobs.stat().st_size < len(secret_weight) // 2
+
+    # Unpacked recording still reads small buffer and source cleanly!
+    ds = list(iter_dispatches(unpacked))
+    assert len(ds) == 1
+    assert ds[0].source == source_bytes.decode()
+    assert ds[0].buffer(0).data == small_bytes
+    assert ds[0].buffer(1).data is None and ds[0].buffer(1).data_valid is False
+
+    # Unpack bomb defenses: member count cap and total/member byte caps
+    with pytest.raises(ToolError, match="members, above cap"):
+        unpack_recording(arc, tmp_path / "u1", max_members=1)
+    with pytest.raises(ToolError, match="exceeds cap"):
+        unpack_recording(arc, tmp_path / "u2", max_total_bytes=64)
+    with pytest.raises(ToolError, match="exceeds cap"):
+        unpack_recording(arc, tmp_path / "u3", max_member_bytes=32)
+
