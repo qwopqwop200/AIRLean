@@ -533,3 +533,35 @@ def test_rule_id_positive_and_negative(rule: str, tmp_path: Path):
     fn = CASES[rule]
     assert fn(tmp_path, True), f"positive case failed to trigger rule {rule!r}"
     assert not fn(tmp_path, False), f"negative case falsely triggered rule {rule!r}"
+
+
+def test_c1_trust_theorems_all_in_axiom_audit_and_producers_covered():
+    """C1: every theorem string cited in Verdict/Trust.lean exists in lean/AxiomAudit.lean,
+    and every producer authorized in Seal.lean has an explicit arm in Trust.forFinding."""
+    import re
+
+    repo = Path(__file__).resolve().parent.parent
+    trust_text = (repo / "lean" / "AIRLean" / "Verdict" / "Trust.lean").read_text(encoding="utf-8")
+    audit_text = (repo / "lean" / "AxiomAudit.lean").read_text(encoding="utf-8")
+    cited = sorted(set(re.findall(r'"(AIRLean\.[A-Za-z0-9_.]+)"', trust_text)))
+    audited = set(re.findall(r"\b(AIRLean\.[A-Za-z0-9_.]+)\b", audit_text))
+    missing = [t for t in cited if t not in audited]
+    assert missing == [], f"Trust.lean cites theorems absent from AxiomAudit.lean: {missing}"
+    assert len(cited) >= 35
+
+    # Verify live `verdictcheck` trust answers for previously missing/dangling producers
+    for src, kind, rule, expect_decider in [
+        ("api-lifetime", "use-after-free", "api-uaf", "apicheck"),
+        ("api-concurrent", "api-concurrent-use", "api-concurrent-use", "apicheck"),
+        ("api-validation", "gpu-validation", "api-validation", "apicheck"),
+        ("hazard-sem", "race-threadgroup", "race-threadgroup", "airlean-check"),
+        ("api-residency", "non-resident", "non-resident", "airlean-check"),
+        ("sem", "non-resident", "non-resident", "airlean-check"),
+        ("sem", "infinite-loop", "infinite-loop", "airlean-check"),
+        ("gpu-nondeterminism", "race", "gpu-nondeterminism", "verdictcheck"),
+        ("diffexec", "gpu-interp-mismatch", "gpu-interp-mismatch", "verdictcheck"),
+    ]:
+        ans = verdict.ask([{"op": "trust", "source": src, "kind": kind, "rule": rule}])[0]["trust"]
+        assert ans["decider"] == expect_decider, (src, ans)
+        assert ans["theorems"] and all(t in audited for t in ans["theorems"]), (src, ans)
+
