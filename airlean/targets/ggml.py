@@ -240,6 +240,9 @@ def main(argv=None) -> int:
     if argv and argv[0] == "audit":
         from .ggml_audit.runner import main as audit_main
         return audit_main(argv[1:])
+    if argv and argv[0] == "bisect":
+        from .ggml_bisect import main as bisect_main
+        return bisect_main(argv[1:])
     ap = argparse.ArgumentParser()
     ap.add_argument("--tag", default=DEFAULT_TAG)
     ap.add_argument("--bin", default="", help="directory with llama-completion / test-backend-ops "
