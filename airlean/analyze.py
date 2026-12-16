@@ -706,7 +706,28 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
         c.recording += gaps
         c.recorder_counts = recorder_counts(ds, imgs)
         c.recorder += recorder_notes(imgs, c.recorder_counts)
+    c.recorder += validation_blind_spots(ds)
     return res
+
+
+def validation_blind_spots(ds: list) -> list[str]:
+    """Coverage notes for documented Metal shader-validation blind spots: pipelines loaded from
+    Metal binary archives, and launches using sparse resources / sparse residency."""
+    def _fmt(hits: list) -> str:
+        ks = sorted({d.kernel for d in hits})
+        ex = ", ".join(ks[:3]) + (", ..." if len(ks) > 3 else "")
+        return f"{len(hits)} launches of {len(ks)} kernels ({ex})"
+
+    archives = [d for d in ds if (d.extra or {}).get("binary_archives")]
+    sparse = [d for d in ds if (d.extra or {}).get("sparse") or (d.extra or {}).get("sparse_resources")
+              or any(isinstance(t, dict) and t.get("sparse") for t in (d.extra or {}).get("textures") or ())
+              or any((b.extra or {}).get("sparse") for b in d.buffers)]
+    out = []
+    if archives:
+        out.append(f"shader validation does not instrument pipelines from binary archives: {_fmt(archives)}")
+    if sparse:
+        out.append(f"shader validation does not check sparse resource residency: {_fmt(sparse)}")
+    return out
 
 
 def _filter_hint(ds: list, o: Options) -> str:

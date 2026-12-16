@@ -135,3 +135,12 @@ def test_shown_commands(tmp_path, monkeypatch):
     assert cli.airlean_command() == "bin/airlean"
     monkeypatch.setattr(sys, "argv", ["/x/airlean/cli.py"])
     assert cli.airlean_command() == f"{cli.shown_path(sys.executable)} -m airlean.cli"
+
+
+def test_no_color_disables_progress_ansi_escapes(monkeypatch, capsys):
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setenv("NO_COLOR", "1")
+    p = cli.Progress()
+    assert not p.tty
+    p(0, 1)
+    assert "\x1b[" not in capsys.readouterr().err

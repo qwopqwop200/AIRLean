@@ -3231,6 +3231,7 @@ static NSDictionary *texture_dict(id<MTLTexture> t, NSUInteger idx) {
             @"width": @(t.width), @"height": @(t.height), @"depth": @(t.depth),
             @"mipmap_levels": @(t.mipmapLevelCount), @"array_length": @(t.arrayLength),
             @"storage": @(t.storageMode), @"usage": @(t.usage)}];
+        if ([t respondsToSelector:@selector(isSparse)] && t.isSparse) d[@"sparse"] = @YES;
         id<MTLBuffer> b = texture_buffer(t);
         if (b) {
             d[@"buffer"] = buf_id(b);
