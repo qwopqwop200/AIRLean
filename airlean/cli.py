@@ -1068,21 +1068,29 @@ def cmd_export(a) -> int:
     return 0
 
 
-def cmd_demo(a) -> int:
-    """`check` on a bundled kernel with an out-of-bounds read (examples/), then what the output
-    says. The MLX example, or the PyTorch one when only torch is installed."""
-    import importlib.util
+def _example_file(name: str) -> Path:
+    """Return `examples/<name>` in a source checkout, else the bundled `airlean/examples/<name>`."""
     from .paths import REPO
-    lib = next((x for x in ("mlx", "torch") if importlib.util.find_spec(x)), None)
-    if lib is None:
-        raise ToolError("the demo needs MLX or PyTorch in this environment: pip install mlx==0.32.4")
-    prog = REPO / "examples" / f"{lib}_oob.py"
-    if not prog.exists():
-        raise ToolError(f"the demo runs examples/{prog.name} of the source repository, which an installed "
-                        f"package does not include (not found at {prog.parent}); clone the repository, or "
-                        f"check a program of your own: {airlean_command()} check -- {shown_path(sys.executable)} "
-                        f"your_script.py")
-    print(f"airlean demo: checking {shown_path(prog)}, a custom {'MLX' if lib == 'mlx' else 'PyTorch'} kernel "
+    repo_p = REPO / "examples" / name
+    if repo_p.is_file():
+        return repo_p
+    pkg_p = Path(__file__).resolve().parent / "examples" / name
+    if pkg_p.is_file():
+        return pkg_p
+    raise ToolError(f"bundled example {name} not found")
+
+
+def cmd_demo(a) -> int:
+    """`check` on a bundled kernel with an out-of-bounds read, then what the output says.
+    Uses MLX when installed, else PyTorch, else the bundled PyObjC Metal example."""
+    import importlib.util
+    from .findings import REPO_URL
+    from .paths import REPO
+    lib = next((x for x in ("mlx", "torch") if importlib.util.find_spec(x)), "metal")
+    prog = _example_file(f"{lib}_oob.py")
+    fixed = _example_file(f"{lib}_oob_fixed.py")
+    label = {"mlx": "MLX", "torch": "PyTorch", "metal": "Metal"}[lib]
+    print(f"airlean demo: checking {shown_path(prog)}, a custom {label} kernel "
           f"whose last thread reads one element past the end of its input\n", flush=True)
     ck = build_parser().parse_args(["check", "-q", "--", sys.executable, str(prog)])
     ck.cmd = ck.cmd[1:]
@@ -1090,11 +1098,12 @@ def cmd_demo(a) -> int:
     if code == FINDINGS:
         # the commands as typed here: this interpreter and entry point, never a bare `python`
         docs = REPO / "docs"
+        doc_ref = (lambda f: shown_path(docs / f)) if docs.is_dir() else (lambda f: f"{REPO_URL}/blob/main/docs/{f}")
         print(DEMO_TEXT.format(check=f"{airlean_command()} check", python=shown_path(sys.executable),
-                               prog=shown_path(prog), fixed=shown_path(prog.with_name(f"{prog.stem}_fixed.py")),
-                               exit_codes=shown_path(docs / "exit-codes.md"),
-                               custom=shown_path(docs / "custom-kernels.md"),
-                               tiers=shown_path(docs / "findings.md")))
+                               prog=shown_path(prog), fixed=shown_path(fixed),
+                               exit_codes=doc_ref("exit-codes.md"),
+                               custom=doc_ref("custom-kernels.md"),
+                               tiers=doc_ref("findings.md")))
     else:
         print(f"\nThe demo expects a CONFIRMED and a DEFINITE oob-read and did not get them (exit "
               f"{code}). Run `{airlean_command()} doctor --probes`, and report the output above if it "
