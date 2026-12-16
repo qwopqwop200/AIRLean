@@ -15,7 +15,10 @@ _spec.loader.exec_module(LIC)
 def test_compiled_matches_interpreter_on_golden_deciders():
     total, bad = LIC.compare_deciders()
     assert bad == [], bad
-    assert total >= 10
+    assert total >= 20
+    exes = {exe for exe, _, _ in LIC.golden_cases()}
+    assert {"verdictcheck", "coveragecheck", "fuzzcheck", "apicheck", "nancheck",
+            "hazardcheck", "overflowcheck"} <= exes
 
 
 def test_compiled_vs_interpreter_catches_divergence(monkeypatch):
@@ -36,3 +39,4 @@ def test_lean_workflow_runs_leanchecker_and_interp_crosscheck():
     yml = (REPO / ".github" / "workflows" / "lean.yml").read_text()
     assert "leanchecker AIRLean" in yml
     assert "scripts/lean_interp_crosscheck.py" in yml
+    assert yml.count("scripts/lean_interp_crosscheck.py") >= 3
