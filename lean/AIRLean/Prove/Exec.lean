@@ -264,6 +264,37 @@ def minmaxOf (name : String) : Option (Bool × Bool) :=
   | ["air", "min", s, _] => some (s == "s", false)
   | _ => none
 
+/-- `air.clamp.{s,u}.*`: `some signed`. -/
+def clampOf (name : String) : Option Bool :=
+  match name.splitOn "." with
+  | ["air", "clamp", s, _] => some (s == "s")
+  | _ => none
+
+/-- `air.max3.{s,u}.*` and `air.min3.{s,u}.*`: `some (signed, max)`. -/
+def minmax3Of (name : String) : Option (Bool × Bool) :=
+  match name.splitOn "." with
+  | ["air", "max3", s, _] => some (s == "s", true)
+  | ["air", "min3", s, _] => some (s == "s", false)
+  | _ => none
+
+/-- `air.abs.{s,u}.*`: `some signed`. -/
+def airAbsOf (name : String) : Option Bool :=
+  match name.splitOn "." with
+  | ["air", "abs", s, _] => some (s == "s")
+  | _ => none
+
+/-- `air.abs_diff.{s,u}.*`: `some signed`. -/
+def absDiffOf (name : String) : Option Bool :=
+  match name.splitOn "." with
+  | ["air", "abs_diff", s, _] => some (s == "s")
+  | _ => none
+
+/-- `llvm.expect.*`: returns its first operand unchanged. -/
+def isExpect (name : String) : Bool :=
+  match name.splitOn "." with
+  | "llvm" :: "expect" :: _ => true
+  | _ => false
+
 def isFma (name : String) : Bool :=
   match name.splitOn "." with
   | ["llvm", "fma", _] | ["llvm", "fmuladd", _] | ["air", "fma", _] => true
@@ -441,6 +472,50 @@ def step (c : Code) (th : STh) : SM SOut := do
         let hi ← bin .shl w x sl
         let lo ← bin .lshr w y sr
         pure (put (.int w (← bin .or w hi lo)))
+      | _ => unsup s!"{name} operands"
+    else if isExpect name then
+      match vs with
+      | [.int w x, .int w' _] =>
+        unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+        pure (put (.int w x))
+      | _ => unsup s!"{name} operands"
+    else if let some s := clampOf name then
+      match vs with
+      | [.int w x, .int w1 lo, .int w2 hi] =>
+        unless w == w1 && w == w2 && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+        let lt1 ← cmp (if s then .slt else .ult) w x lo
+        let m1 ← ite w lt1 lo x
+        let lt2 ← cmp (if s then .slt else .ult) w m1 hi
+        pure (put (.int w (← ite w lt2 m1 hi)))
+      | _ => unsup s!"{name} operands"
+    else if let some (s, mx) := minmax3Of name then
+      match vs with
+      | [.int w x, .int w1 y, .int w2 z] =>
+        unless w == w1 && w == w2 && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+        let lt1 ← cmp (if s then .slt else .ult) w x y
+        let m1 ← if mx then ite w lt1 y x else ite w lt1 x y
+        let lt2 ← cmp (if s then .slt else .ult) w m1 z
+        pure (put (.int w (← if mx then ite w lt2 z m1 else ite w lt2 m1 z)))
+      | _ => unsup s!"{name} operands"
+    else if let some s := airAbsOf name then
+      match vs with
+      | [.int w x] =>
+        unless okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+        if s then
+          let neg ← cmp .slt w x (.imm 0)
+          let nx ← bin .sub w (.imm 0) x
+          pure (put (.int w (← ite w neg nx x)))
+        else
+          pure (put (.int w x))
+      | _ => unsup s!"{name} operands"
+    else if let some s := absDiffOf name then
+      match vs with
+      | [.int w x, .int w' y] =>
+        unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+        let lt ← cmp (if s then .slt else .ult) w x y
+        let d1 ← bin .sub w y x
+        let d2 ← bin .sub w x y
+        pure (put (.int w (← ite w lt d1 d2)))
       | _ => unsup s!"{name} operands"
     else match minmaxOf name, vs with
       | some (s, mx), [.int w x, .int w' y] =>

@@ -624,3 +624,8 @@ end AxiomAudit
   AIRLean.Sem.PackedFloat.fp8UE8M0_nonnan
   AIRLean.Rec.Sha256Proof.nist_896bit_blocks
   AIRLean.Rec.unshuffle4_shuffle4
+  AIRLean.Prove.IntObl.call_expect
+  AIRLean.Prove.IntObl.call_clamp
+  AIRLean.Prove.IntObl.call_minmax3
+  AIRLean.Prove.IntObl.call_air_abs
+  AIRLean.Prove.IntObl.call_abs_diff

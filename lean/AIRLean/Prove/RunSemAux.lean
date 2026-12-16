@@ -208,6 +208,7 @@ def SOut.regsN (n : Nat) : SOut → Prop
   | .barrier _ _ th => th.regs.size = n
   | .done | .fault _ => True
 
+set_option maxHeartbeats 400000 in
 /-- **A step extends the DAG** and keeps the number of registers. -/
 theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.regsN th.regs.size) := by
   unfold step
