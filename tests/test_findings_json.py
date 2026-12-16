@@ -11,7 +11,7 @@ from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.errors import FINDINGS, UNTRUSTED
 from airlean.paths import REPO
 from airlean.record.recorder import ProgramStatus
-from forged import fault
+from forged import allow_forged, fault
 
 SCHEMA = json.loads((REPO / "docs/schema/findings-v1.json").read_text())
 TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
@@ -48,6 +48,7 @@ def _check(monkeypatch, tmp_path, ds, findings, st=ProgramStatus(0), js=None):
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
         findings=list(findings), coverage=analyze.Coverage(launches=len(ds), full=len(ds)),
         not_analysed=[("k2", "no AIR")]))
+    allow_forged(monkeypatch)
     code = cli.main(["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "--no-gpu",
                      "--json", str(js or tmp_path / "f.json"), "-c", "pass"])
     return code, None if js == "-" else json.loads((tmp_path / "f.json").read_text())

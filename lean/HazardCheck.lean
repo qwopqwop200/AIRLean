@@ -13,6 +13,7 @@ import AIRLean.HazardWalk
 import AIRLean.PerfWrites
 import AIRLean.HazardBindRead
 import AIRLean.HazardAirFile
+import AIRLean.Verdict.Seal
 
 /-!
 `lake exe hazardcheck`: the inter-dispatch decider. Reads one JSON object per
@@ -411,6 +412,34 @@ def withEvents (j : Json) :
     pure ((j.setObjVal! "trace" ((j.getObjValD "trace").mergeObj tj)).setObjVal! "ctx" cx,
       [("lost", AIRLean.Rec.lostJson im.lost)], bad1 ++ bad2 ++ bad3 ++ bad4, some (rec, t, pid, epoch))
 
+def sealAnswer (req out : Json) : IO Unit := do
+  let emit (source kind tier : String) : IO Unit :=
+    if AIRLean.Verdict.Seal.isStrong tier then
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "hazardcheck", source, kind, tier }
+    else pure ()
+  for r in (out.getObjValD "race").getArr?.toOption.getD #[] do
+    if let .ok (.str t) := r.getArrVal? 2 then emit "hazard" "dispatch-race" t
+  for r in (out.getObjValD "launch").getArr?.toOption.getD #[] do
+    if let .ok (.str t) := r.getArrVal? 0 then emit "hazard-launch" "launch-limit" t
+    if let .ok (.str t) := r.getArrVal? 1 then emit "hazard-launch" "launch-limit" t
+  for r in (out.getObjValD "gpu_error").getArr?.toOption.getD #[] do
+    if let .str t := r then emit "hazard-gpu-error" "gpu-error" t
+  for r in (out.getObjValD "host").getArr?.toOption.getD #[] do
+    if let .str t := r then emit "hazard-host" "host-race" t
+  for r in (out.getObjValD "unwritten").getArr?.toOption.getD #[] do
+    if let .str t := r then emit "hazard-unwritten" "unwritten-read" t
+  for r in (out.getObjValD "unwritten_read").getArr?.toOption.getD #[] do
+    if (r.getObjValAs? Bool "drop").toOption != some true then
+      if let .ok t := r.getObjValAs? String "tier" then emit "hazard-unwritten" "unwritten-read" t
+  let creqs := (req.getObjValD "confirm").getArr?.toOption.getD #[]
+  let cans := (out.getObjValD "confirm").getArr?.toOption.getD #[]
+  for i in [0:min creqs.size cans.size] do
+    match creqs[i]!.getArrVal? 0, cans[i]! with
+    | .ok (.str "race"), .str t => emit "hazard" "dispatch-race" t
+    | .ok (.str "launch"), .arr #[.str t, _] => emit "hazard-launch" "launch-limit" t
+    | _, _ => pure ()
+
 partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.FS.Stream) : IO Unit := do
   let line ← h.getLine
   if line.isEmpty then return
@@ -422,13 +451,15 @@ partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.F
         let extra := extra ++ facts ++ (← AIRLean.HazardConflict.answers j) ++
           (← AIRLean.HazardUnwritten.answers j) ++ AIRLean.HazardWalk.answers j ++
           (← AIRLean.PerfWrites.answers j) ++ (← AIRLean.HazardAirFile.answers j)
-        pure (match answer j with
-          | .ok a =>
-            let a := bad.foldl (fun a (k, i, why) =>
-              let a := setAt a k i (Json.str ("!" ++ why))
-              setAt a (k ++ "_why") i (Json.str "")) a
-            a.mergeObj (Json.mkObj extra)
-          | .error e => Json.mkObj [("error", Json.str e)])
+        match answer j with
+        | .ok a =>
+          let a := bad.foldl (fun a (k, i, why) =>
+            let a := setAt a k i (Json.str ("!" ++ why))
+            setAt a (k ++ "_why") i (Json.str "")) a
+          let full := a.mergeObj (Json.mkObj extra)
+          sealAnswer j full
+          pure full
+        | .error e => pure (Json.mkObj [("error", Json.str e)])
       | .error e => pure (Json.mkObj [("error", Json.str e)])
     catch e => pure (Json.mkObj [("error", Json.str (toString e))])
   o.putStrLn out.compress

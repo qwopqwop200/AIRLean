@@ -7,7 +7,7 @@ from airlean import analyze, cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
 from airlean.errors import (FINDINGS, OK, TOOL, UNTRUSTED, USAGE, RunStatus, ToolError, UsageError,
                             exit_code)
-from forged import fault
+from forged import allow_forged, fault
 
 
 def _f(tier):
@@ -126,6 +126,7 @@ def _analyze(monkeypatch, tmp_path, findings, status):
     res = analyze.Analysis(findings=findings, status=status,
                            coverage=analyze.Coverage(launches=1, full=1))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: res)
+    allow_forged(monkeypatch)
     return cli.main(["analyze", str(rec), "--no-hazard"])
 
 
@@ -149,6 +150,7 @@ def test_fail_on_flag(monkeypatch, tmp_path, fail_on, findings, code):
     rec.write_text("")
     res = analyze.Analysis(findings=findings, coverage=analyze.Coverage(launches=1, full=1))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: res)
+    allow_forged(monkeypatch)
     assert cli.main(["analyze", str(rec), "--no-hazard", "--fail-on", fail_on]) == code
 
 

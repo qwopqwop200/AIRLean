@@ -1,6 +1,7 @@
 import Lean.Data.Json
 import AIRLean.ApiRulesCheck
 import AIRLean.Rec.Api
+import AIRLean.Verdict.Seal
 
 /-!
 `lake exe apicheck`: the Metal API rules (`AIRLean.ApiRules`) on tables of recorded events, one
@@ -106,12 +107,26 @@ def answer (j : Json) : IO Json := do
       a.setObjVal! "uaf" (Json.arr ((a.getObjValD "uaf").getArr?.toOption.getD #[] |>.map cap))
     return a.mergeObj (Json.mkObj [("table", tb), ("trusted", Json.bool trusted)])
 
+def sealAnswer (a : Json) : IO Unit := do
+  for r in (a.getObjValD "uaf").getArr?.toOption.getD #[] do
+    if r.getArrVal? 2 matches .ok (Json.str "d") then
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "apicheck", source := "api-lifetime", kind := "use-after-free", tier := "definite" }
+  for r in (a.getObjValD "concurrent").getArr?.toOption.getD #[] do
+    if r == Json.str "d" then
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "apicheck", source := "api-concurrent", kind := "api-concurrent-use", tier := "definite" }
+  for r in (a.getObjValD "validation").getArr?.toOption.getD #[] do
+    if let .ok (.str kind) := r.getArrVal? 1 then
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "apicheck", source := "api-validation", kind, tier := "definite" }
+
 partial def loop (inp out : IO.FS.Stream) : IO UInt32 := do
   let line ← inp.getLine
   if line.isEmpty then return 0
   if line.trimAscii.isEmpty then return ← loop inp out
   match ← (IO.ofExcept (Json.parse line) >>= answer).toBaseIO with
-  | .ok v => out.putStrLn v.compress; out.flush; loop inp out
+  | .ok v => sealAnswer v; out.putStrLn v.compress; out.flush; loop inp out
   | .error e => IO.eprintln s!"apicheck: {e}"; return 2
 
 def main : IO UInt32 := do loop (← IO.getStdin) (← IO.getStdout)

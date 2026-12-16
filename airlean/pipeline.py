@@ -401,7 +401,7 @@ def check_launch(d: Dispatch) -> list:
     from . import verdict
     grid, tpt = [int(x) for x in d.grid], [int(x) for x in d.threads_per_threadgroup]
     got = verdict.decide("the launch check", {"op": "launch", "grid": grid, "tpt": tpt,
-                                               "kind": d.dispatch_kind})
+                                               "kind": d.dispatch_kind, "kernel": d.kernel})
     # MEASURED on M4 (docs/apple-gpu.md 6, C7): the thread count along the axis wraps modulo
     # 2^32, so only ceil((N mod 2^32) / T) threadgroups run along it, silently
     return [Finding(

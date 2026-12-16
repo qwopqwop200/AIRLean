@@ -2,6 +2,7 @@ import AIRLean.Symb.Exec
 import AIRLean.Symb.Solve
 import AIRLean.Symb.SymEval
 import AIRLean.Rec.Codec
+import AIRLean.Verdict.Seal
 
 /-!
 # Stage C's all-threads check (`airlean/symb/check.py` `check_all_threads`, `lean.py`)
@@ -532,6 +533,9 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
         else reasons := reasons.push s!"tg {tupStr tg}: concrete run did not reproduce it"
     match done with
     | some (cand, tg, lid, f, text, path, sv, dc) =>
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "leaneval", source := "symb", kind, tier := "definite",
+          kernel := inp.kernel, line := some line }
       let mut fields : List (String × Json) := [("tier", "definite"), ("finding", f), ("msg", cand.msg),
         ("witness_tg", natArr tg), ("witness_lid", natArr lid),
         ("region", match cand.region with | some r => Json.str r | none => Json.null),

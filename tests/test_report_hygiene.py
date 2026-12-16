@@ -7,7 +7,7 @@ from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, Dispatch
 from airlean.findings import DOCS
 from airlean.record.recorder import ProgramStatus
-from forged import fault
+from forged import allow_forged, fault
 
 
 def test_paths_markdown_and_stderr(monkeypatch, tmp_path, capsys):
@@ -27,6 +27,7 @@ def test_paths_markdown_and_stderr(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
         findings=findings, coverage=analyze.Coverage(launches=2, full=2),
         not_analysed=[("k_2", stderr)]))
+    allow_forged(monkeypatch)
     cli.main(["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "--no-gpu",
               "--report", "r.md", "--json", "f.json", "-c", "pass"])
 

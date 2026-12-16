@@ -11,6 +11,7 @@ import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.PatchAccept
 import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
+import AIRLean.Verdict.Seal
 
 /-!
 `lake exe verdictcheck`: the verdict rules of `AIRLean.Verdict` for
@@ -190,6 +191,43 @@ def answer (j : Json) : Except String Json := do
     | none => throw s!"unknown op {op}"
   | op => throw s!"unknown op {op.compress}"
 
+def sealAnswer (req ans : Json) : IO Unit := do
+  let str (j : Json) (k : String) : String :=
+    match get j k with | .str s => s | _ => ""
+  let emit (source kind tier kernel : String) (line : Option Nat := none) : IO Unit :=
+    if Seal.isStrong tier then
+      Seal.appendRecord { decider := "verdictcheck", source, kind, tier, kernel, line }
+    else pure ()
+  match get req "op" with
+  | .str "validation" =>
+    let kernel := str req "kernel"
+    for r in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
+      emit "gpu-validation" (str r "kind") (str r "tier") kernel
+  | .str "nondet" =>
+    emit "gpu-nondeterminism" "race" (str ans "tier") (str req "kernel")
+  | .str "stage_d" =>
+    let kernel := str req "kernel"
+    if ans.getObjValD "confirmed" == .bool true then
+      emit "diffexec" "misaligned" Seal.CONFIRMED kernel
+    for f in (ans.getObjValD "found").getArr?.toOption.getD #[] do
+      emit "diffexec" "gpu-interp-mismatch" (str f "tier") kernel
+  | .str "mismatch" =>
+    emit "diffexec" "gpu-interp-mismatch" (str ans "tier") (str req "kernel")
+  | .str "misaligned" =>
+    if ans.getObjValD "confirmed" == .bool true then
+      emit "diffexec" "misaligned" Seal.CONFIRMED (str req "kernel")
+  | .str "triage" =>
+    if str ans "verdict" == Seal.CONFIRMED then
+      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+  | .str "live" =>
+    for grp in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
+      for r in grp.getArr?.toOption.getD #[] do
+        emit "live-validation" (str r "kind") (str r "tier") (str r "function")
+  | .str "launch" =>
+    if !((ans.getObjValD "losses").getArr?.toOption.getD #[]).isEmpty then
+      emit "launch" "launch-limit" Seal.DEFINITE (str req "kernel")
+  | _ => pure ()
+
 partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let line ← inp.getLine
   if line.isEmpty then return
@@ -197,15 +235,24 @@ partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stre
   unless t.isEmpty do
     let res ← match JsonLax.parse t with
       | .ok j => do
-        let info ← AirInfo.answer? j
-        let a := match ← Requests.answer? cache j with
-          | some a => a
-          | none => match info with
-            | some a => .ok a
-            | none => answer j
-        pure (match a with
-          | .ok a => a
-          | .error e => Json.mkObj [("error", .str e)])
+        if get j "op" == .str "verify_seals" then
+          Seal.answer j
+        else if get j "op" == .str "lint" then
+          match Lint.answerWithSeals j with
+          | .ok (a, seals) =>
+            for s in seals do Seal.appendRecord s
+            pure a
+          | .error e => pure (Json.mkObj [("error", .str e)])
+        else
+          let info ← AirInfo.answer? j
+          let a := match ← Requests.answer? cache j with
+            | some a => a
+            | none => match info with
+              | some a => .ok a
+              | none => answer j
+          match a with
+          | .ok a => sealAnswer j a; pure a
+          | .error e => pure (Json.mkObj [("error", .str e)])
       | .error e => pure (Json.mkObj [("error", .str s!"not JSON: {e}")])
     out.putStrLn res.compress
     out.flush

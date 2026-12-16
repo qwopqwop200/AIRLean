@@ -100,6 +100,7 @@ import AIRLean.Verdict.StageD
 import AIRLean.Verdict.Replays
 import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
+import AIRLean.Verdict.Seal
 import AIRLean.Bounds.Fuzz
 import AIRLean.Bounds.FuzzSound
 import AIRLean.Fuzz.Num

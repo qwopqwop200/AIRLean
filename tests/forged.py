@@ -14,3 +14,10 @@ def fault(kind: str, tier: str, kernel: str, message: str, **kw) -> Finding:
     kw["details"] = dict(kw.get("details") or {}, rule=RULES.get(kind, "out-of-bounds"),
                          lean="verified: replay (test)")
     return Finding(kind, tier, kernel, message, **kw)
+
+
+def allow_forged(monkeypatch) -> None:
+    """Allow hand-made `fault()` findings through analyze.run_pipeline's verdict-seal check in
+    tests that stub out analyze_dispatches / _sem_one to test downstream reporting or exit codes."""
+    from airlean import analyze
+    monkeypatch.setattr(analyze, "verify_seals", lambda findings, seal_log: None)

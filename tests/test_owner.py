@@ -9,7 +9,7 @@ from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.errors import FINDINGS
 from airlean.pipeline import label_owners, owner
 from airlean.record.recorder import ProgramStatus
-from forged import fault
+from forged import allow_forged, fault
 
 MPS = "/System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Resources/default.metallib"
 MLX_JIT = "\n// Copyright 2025 Apple Inc.\n\n// Auto generated source for mlx/backend/metal/kernels/utils.h\n"
@@ -77,6 +77,7 @@ def test_label_in_text_and_json(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cli, "_record", lambda c, out, a, snapshot=True: ([d], ProgramStatus(0)))
     monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
         findings=[f], coverage=analyze.Coverage(launches=1, full=1)))
+    allow_forged(monkeypatch)
     js = tmp_path / "f.json"
     argv = ["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "--no-gpu", "--json", str(js),
             "--report", str(tmp_path / "r.md"), "-c", "pass"]
