@@ -27,6 +27,99 @@ structure BlobRec where
 
 def cacheBytes : Nat := 64 <<< 20
 
+private def shuffle4Arr (a : Array UInt8) : Array UInt8 :=
+  let n := a.size
+  if hlt : n < 4 then a
+  else
+    let q := n / 4
+    Array.ofFn fun (i : Fin n) =>
+      if hi : i.val < 4 * q then
+        a[(i.val % q) * 4 + (i.val / q)]'(by
+          have hq : 0 < q := by omega
+          have hmod : i.val % q < q := Nat.mod_lt _ hq
+          have hdiv : i.val / q < 4 := Nat.div_lt_of_lt_mul (by omega)
+          omega)
+      else a[i.val]
+
+private def unshuffle4Arr (a : Array UInt8) : Array UInt8 :=
+  let n := a.size
+  if hlt : n < 4 then a
+  else
+    let q := n / 4
+    Array.ofFn fun (i : Fin n) =>
+      if hi : i.val < 4 * q then
+        a[(i.val % 4) * q + (i.val / 4)]'(by
+          have hdiv : i.val / 4 < q := by omega
+          have hmod : i.val % 4 < 4 := Nat.mod_lt _ (by omega)
+          have hmul : (i.val % 4) * q ≤ 3 * q := Nat.mul_le_mul_right q (by omega)
+          omega)
+      else a[i.val]
+
+/-- 4-byte byte-plane shuffle (codec 2 pre-filter): groups byte lanes `0, 1, 2, 3` of every
+4-byte word into four contiguous planes, copying trailing `n % 4` bytes unchanged. -/
+def shuffle4 (bs : ByteArray) : ByteArray := ⟨shuffle4Arr bs.data⟩
+
+/-- Inverse of `shuffle4` (codec 2 post-filter). -/
+def unshuffle4 (bs : ByteArray) : ByteArray := ⟨unshuffle4Arr bs.data⟩
+
+private theorem shuffle4Arr_size (a : Array UInt8) : (shuffle4Arr a).size = a.size := by
+  unfold shuffle4Arr
+  dsimp only
+  split <;> simp
+
+private theorem unshuffle4Arr_size (a : Array UInt8) : (unshuffle4Arr a).size = a.size := by
+  unfold unshuffle4Arr
+  dsimp only
+  split <;> simp
+
+private theorem unshuffle4Arr_shuffle4Arr (a : Array UInt8) :
+    unshuffle4Arr (shuffle4Arr a) = a := by
+  apply Array.ext
+  · rw [unshuffle4Arr_size, shuffle4Arr_size]
+  · intro i hi1 hi2
+    have hsz : (shuffle4Arr a).size = a.size := shuffle4Arr_size a
+    unfold unshuffle4Arr
+    dsimp only
+    by_cases hlt : a.size < 4
+    · have hlt' : (shuffle4Arr a).size < 4 := by omega
+      simp only [hlt', ↓reduceDIte]
+      unfold shuffle4Arr; dsimp only; simp only [hlt, ↓reduceDIte]
+    · have hlt' : ¬(shuffle4Arr a).size < 4 := by omega
+      simp only [hlt', ↓reduceDIte, Array.getElem_ofFn]
+      have hq : 0 < a.size / 4 := by omega
+      by_cases hi : i < 4 * (a.size / 4)
+      · have hi' : i < 4 * ((shuffle4Arr a).size / 4) := by omega
+        simp only [hi', ↓reduceDIte]
+        have hdiv : i / 4 < a.size / 4 := by omega
+        have hmod : i % 4 < 4 := Nat.mod_lt _ (by omega)
+        have hmul : i % 4 * (a.size / 4) ≤ 3 * (a.size / 4) :=
+          Nat.mul_le_mul_right (a.size / 4) (by omega)
+        have hj : i % 4 * (a.size / 4) + i / 4 < 4 * (a.size / 4) := by omega
+        have hjEq : i % 4 * ((shuffle4Arr a).size / 4) + i / 4 = i % 4 * (a.size / 4) + i / 4 := by
+          rw [hsz]
+        simp only [hjEq]
+        unfold shuffle4Arr
+        dsimp only
+        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hj]
+        have hjmod : (i % 4 * (a.size / 4) + i / 4) % (a.size / 4) = i / 4 := by
+          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_mod_self_left, Nat.mod_eq_of_lt hdiv]
+        have hjdiv : (i % 4 * (a.size / 4) + i / 4) / (a.size / 4) = i % 4 := by
+          rw [Nat.add_comm, Nat.mul_comm, Nat.add_mul_div_left _ _ hq, Nat.div_eq_of_lt hdiv,
+              Nat.zero_add]
+        have hidx : (i % 4 * (a.size / 4) + i / 4) % (a.size / 4) * 4 +
+            (i % 4 * (a.size / 4) + i / 4) / (a.size / 4) = i := by
+          rw [hjmod, hjdiv]; omega
+        simp only [hidx]
+      · have hi' : ¬i < 4 * ((shuffle4Arr a).size / 4) := by omega
+        simp only [hi', ↓reduceDIte]
+        unfold shuffle4Arr
+        dsimp only
+        simp only [hlt, ↓reduceDIte, Array.getElem_ofFn, hi]
+
+theorem unshuffle4_shuffle4 (bs : ByteArray) : unshuffle4 (shuffle4 bs) = bs := by
+  cases bs with
+  | mk data => simp [unshuffle4, shuffle4, unshuffle4Arr_shuffle4Arr]
+
 structure Store where
   path : System.FilePath
   index : HashMap String BlobRec
@@ -42,7 +135,7 @@ def Store.open (path : System.FilePath) (notes : IO.Ref (Array String)) : IO Sto
     if hd.size < 28 then break
     let kind := hd[24]!
     let codec := hd[25]!
-    if kind > 1 || codec > 1 then corrupt s!"{path}: bad blob record at byte {pos}"
+    if kind > 1 || codec > 2 then corrupt s!"{path}: bad blob record at byte {pos}"
     let sn := Codec.le32 hd 20
     let before ← r.pos.get
     r.seek (before + sn)
@@ -67,7 +160,10 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
   if let some v := (← s.cache.get).1.get? id then return (e.kind, v)
   s.reader.seek e.ofs
   let raw ← s.reader.read e.sn
-  let v := if e.codec == 1 then (Inflate.zlib raw e.n).toOption.getD .empty else raw
+  let v :=
+    if e.codec == 1 then (Inflate.zlib raw e.n).toOption.getD .empty
+    else if e.codec == 2 then ((Inflate.zlib raw e.n).toOption.map unshuffle4).getD .empty
+    else raw
   let ok := raw.size == e.sn && v.size == e.n &&
     Sha256.hex ((Sha256.hash ((ByteArray.mk #[e.kind]) ++ v)).extract 0 16) == id
   unless ok do corrupt s!"blob {id} of {s.path} does not match its id"

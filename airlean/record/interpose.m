@@ -517,13 +517,16 @@ static BOOL write_line(FILE *f, NSDictionary *obj) {
 // snapshots of one buffer share the chunks that did not change) and stored as a manifest
 // record listing the chunks' ids. A record: id (16 bytes: the start of SHA-256 over the kind
 // byte and the content), content length and stored length (uint32 LE), kind (0 bytes,
-// 1 manifest), codec (0 none, 1 zlib), 2 zero bytes; then the stored content. A line names a
+// 1 manifest), codec (0 none, 1 zlib, 2 4-byte shuffle + zlib), 2 zero bytes; then the stored content. A line names a
 // record by its id in hex. The budget (MTLREC_MAX_BYTES) counts the stored bytes.
 #define BLOB_CHUNK (64u << 10)
 #define BLOB_ID 16
-static NSMutableSet *g_blob_ids;      // NSData ids of the records this image wrote
-static pthread_mutex_t g_blob_lock;   // the store's index and its compression buffer
+static NSMutableSet *g_blob_ids;      // NSData ids of the records this image wrote or saw in shared store
+static pthread_mutex_t g_blob_lock;   // the store's index and its compression buffers
 static NSMutableDictionary *g_src_blobs;  // source text -> its blob id (sources repeat)
+static NSString *g_shared_blobs_path; // non-nil when MTLREC_BLOB_FILE shares one blob store across runs
+static int g_blob_codec;              // 0 auto (min of raw, zlib, shuffle4+zlib), 1 zlib only, 2 shuffle4+zlib
+static int g_blob_level = 1;          // zlib compression level 1..9
 
 static void blob_id(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB_ID]) {
     CC_SHA256_CTX c;
@@ -535,10 +538,44 @@ static void blob_id(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB_ID
     memcpy(id, md, BLOB_ID);
 }
 
-// Store one record (n <= 4 GiB) unless this image did already. NO when it cannot be written.
+static void shuffle4(uint8_t *dst, const uint8_t *src, size_t n) {
+    size_t q = n / 4, rem = n % 4;
+    for (size_t i = 0; i < q; i++) {
+        dst[i] = src[4 * i];
+        dst[q + i] = src[4 * i + 1];
+        dst[2 * q + i] = src[4 * i + 2];
+        dst[3 * q + i] = src[4 * i + 3];
+    }
+    if (rem) memcpy(dst + 4 * q, src + 4 * q, rem);
+}
+
+static void preload_blob_ids(FILE *fp) {
+    if (!fp || !g_blob_ids) return;
+    int fd = fileno(fp);
+    if (fd < 0) return;
+    flock(fd, LOCK_SH);
+    struct stat st;
+    if (fstat(fd, &st) == 0 && st.st_size >= 28) {
+        off_t pos = 0, sz = st.st_size;
+        uint8_t hd[28];
+        while (pos + 28 <= sz) {
+            if (pread(fd, hd, 28, pos) != 28) break;
+            uint32_t sn = 0;
+            memcpy(&sn, hd + 20, 4);
+            uint8_t kind = hd[24], codec = hd[25];
+            if (kind > 1 || codec > 2) break;
+            if ((off_t)sn > sz - pos - 28) break;
+            [g_blob_ids addObject:[NSData dataWithBytes:hd length:BLOB_ID]];
+            pos += 28 + (off_t)sn;
+        }
+    }
+    flock(fd, LOCK_UN);
+}
+
+// Store one record (n <= 4 GiB) unless this image (or shared store) did already. NO when it cannot be written.
 static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB_ID]) {
-    static uint8_t *z;
-    static uLong zcap;
+    static uint8_t *z, *z2, *shuf;
+    static uLong zcap, z2cap, shufcap;
     blob_id(kind, p, n, id);
     NSData *key = [NSData dataWithBytes:id length:BLOB_ID];
     pthread_mutex_lock(&g_blob_lock);
@@ -546,10 +583,31 @@ static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB
     if (!ok && g_blobs) {
         uLong need = compressBound((uLong)n) + 32;
         if (need > zcap) { free(z); z = malloc(need); zcap = z ? need : 0; }
-        uLongf zn = zcap - 32;
-        uint8_t codec = z && compress2(z + 32, &zn, p, (uLong)n, 1) == Z_OK && zn < n;
-        const uint8_t *body = codec ? z + 32 : p;
-        uint32_t len[2] = {(uint32_t)n, codec ? (uint32_t)zn : (uint32_t)n};
+        uint8_t codec = 0;
+        const uint8_t *body = p;
+        uLong best_len = (uLong)n;
+        if (g_blob_codec != 2 && z) {
+            uLongf zn = zcap - 32;
+            if (compress2(z + 32, &zn, p, (uLong)n, g_blob_level) == Z_OK && zn < best_len) {
+                codec = 1;
+                body = z + 32;
+                best_len = zn;
+            }
+        }
+        if (kind == 0 && n >= 64 && g_blob_codec != 1) {
+            if (n > shufcap) { free(shuf); shuf = malloc(n); shufcap = shuf ? n : 0; }
+            if (need > z2cap) { free(z2); z2 = malloc(need); z2cap = z2 ? need : 0; }
+            if (shuf && z2) {
+                shuffle4(shuf, p, n);
+                uLongf zn2 = z2cap - 32;
+                if (compress2(z2 + 32, &zn2, shuf, (uLong)n, g_blob_level) == Z_OK && zn2 < best_len) {
+                    codec = 2;
+                    body = z2 + 32;
+                    best_len = zn2;
+                }
+            }
+        }
+        uint32_t len[2] = {(uint32_t)n, (uint32_t)best_len};
         uint8_t head[32] = {0};
         memcpy(head, id, BLOB_ID);
         memcpy(head + BLOB_ID, len, 8);
@@ -557,7 +615,13 @@ static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB
         head[25] = codec;
         NSMutableData *rec = [NSMutableData dataWithBytes:head length:28];
         [rec appendBytes:body length:len[1]];
+        int shared_fd = g_shared_blobs_path ? fileno(g_blobs) : -1;
+        if (shared_fd >= 0) flock(shared_fd, LOCK_EX);
         ok = append(g_blobs, rec.bytes, rec.length, NO) == 0;
+        if (shared_fd >= 0) {
+            fflush(g_blobs);
+            flock(shared_fd, LOCK_UN);
+        }
         if (ok) {
             [g_blob_ids addObject:key];
             g_out_bytes += rec.length;
@@ -4798,6 +4862,7 @@ static void write_meta(NSString *phase) {
         [m addEntriesFromDictionary:@{@"format": @MTLREC_FORMAT, @"format_version": @MTLREC_FORMAT_VERSION,
                                       @"requires": @[@"snapshot-validity", @"blob-store", @"icb-range", @"mtl4-order", @"aligned-chunks"]}];
     if ([phase isEqualToString:@"start"] && g_env) m[@"env"] = g_env;
+    if ([phase isEqualToString:@"start"] && g_shared_blobs_path) m[@"blobs_path"] = g_shared_blobs_path;
     if (g_census && ![phase isEqualToString:@"start"]) m[@"census"] = census_dict();
     if ([phase isEqualToString:@"exit"] && atomic_load(&g_meta_lost) &&
         !write_line(g_meta, @{@"phase": @"note", @"what": @"write-failed", @"file": @"meta"}))
@@ -5262,6 +5327,12 @@ static FILE *open_private(const char *p) {
     if (fd >= 0 && !f) close(fd);
     return f;
 }
+static FILE *open_shared_blobs(const char *p) {
+    int fd = open(p, O_RDWR | O_APPEND | O_CREAT, 0600);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "a+");
+    if (fd >= 0 && !f) close(fd);
+    return f;
+}
 
 // Paths are bytes: never through a format string, which reads %s in the system encoding.
 static FILE *open_side(const char *out, const char *suffix) {
@@ -5449,14 +5520,17 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
         g_out = out;
         FILE **files[] = {&g_meta, &g_events, &g_after, &g_gpu, &g_blobs};
         const char *suffix[] = {".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs"};
-        for (int i = 0; i < 5; i++)
+        int nrot = g_shared_blobs_path ? 4 : 5;
+        for (int i = 0; i < nrot; i++)
             if (*files[i]) {
                 fclose(*files[i]);
                 *files[i] = open_side(path, suffix[i]);
             }
-        // the new store holds none of the old one's blobs: store everything again
-        [g_blob_ids removeAllObjects];
-        [g_src_blobs removeAllObjects];
+        if (!g_shared_blobs_path) {
+            // the new store holds none of the old one's blobs: store everything again
+            [g_blob_ids removeAllObjects];
+            [g_src_blobs removeAllObjects];
+        }
         g_out_path = strdup(path);
         g_meta_path = meta_path;
         new_epoch();
@@ -5508,9 +5582,32 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         if (g_gpu_snap) g_gpu = open_side(out, ".gpu.jsonl");
         s = getenv("MTLREC_GPU_INFLIGHT");
         if (s && *s) g_gpu_inflight_max = strtoull(s, NULL, 10);
-        if (g_snapshot) g_blobs = open_side(out, ".blobs");
         g_blob_ids = [NSMutableSet new];
         g_src_blobs = [NSMutableDictionary new];
+        s = getenv("MTLREC_BLOB_CODEC");
+        if (s && *s) {
+            if (strcmp(s, "zlib") == 0) g_blob_codec = 1;
+            else if (strcmp(s, "shuffle-zlib") == 0 || strcmp(s, "shuffle4-zlib") == 0) {
+                g_blob_codec = 2;
+                g_blob_level = 6;
+            } else g_blob_codec = 0;
+        }
+        s = getenv("MTLREC_BLOB_LEVEL");
+        if (s && *s) {
+            long lv = strtol(s, NULL, 10);
+            if (lv >= 1 && lv <= 9) g_blob_level = (int)lv;
+        }
+        if (g_snapshot) {
+            const char *bf = getenv("MTLREC_BLOB_FILE");
+            if (bf && *bf) {
+                g_blobs = open_shared_blobs(bf);
+                if (g_blobs) {
+                    g_shared_blobs_path = path_string(bf);
+                    preload_blob_ids(g_blobs);
+                }
+            }
+            if (!g_blobs) g_blobs = open_side(out, ".blobs");
+        }
         g_copy_psos = [NSMutableArray array];
         s = getenv("MTLREC_SNAPSHOT_MAX");
         if (s && *s) g_snap_max = strtoull(s, NULL, 10);

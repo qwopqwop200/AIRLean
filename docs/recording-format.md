@@ -377,7 +377,7 @@ content:
 | 16-19 | content length (uint32, little-endian) |
 | 20-23 | stored length (uint32, little-endian) |
 | 24 | kind: 0 bytes, 1 manifest |
-| 25 | codec: 0 stored as is, 1 zlib (level 1, only when smaller) |
+| 25 | codec: 0 stored as is, 1 zlib, 2 4-byte byte-plane shuffle + zlib (whichever is smallest; controlled by `MTLREC_BLOB_CODEC` and `MTLREC_BLOB_LEVEL`) |
 | 26-27 | zero |
 
 A line names a record by its id in hex (32 characters). Content that fits in a single 64 KiB
@@ -390,7 +390,11 @@ every chunk that did not change, and a repeated snapshot or source costs one id.
 write the same one; the reader keeps the first). The reader reads a record when it is used,
 decompresses it and refuses it when it does not match its id; of a manifest it reads only the
 chunks the bytes it needs span. A torn last record (the writer died) is dropped with a note.
-`MTLREC_MAX_BYTES` counts the bytes the store and the dispatch file take on disk.
+`MTLREC_MAX_BYTES` counts the bytes the store and the dispatch file take on disk. Setting
+`MTLREC_BLOB_FILE` (`record(..., shared_blobs=PATH)`) points multiple processes or test suites at
+one shared append-only blob store: the recorder preloads existing record ids on start, appends new
+records under `flock`, and records `blobs_path` on the `start` meta line (`airlean rec pack`
+copies the blobs into `recording.jsonl.blobs` and strips `blobs_path`).
 
 ## After lines
 

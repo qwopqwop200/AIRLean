@@ -151,6 +151,8 @@ structure Meta where
   marks : Array (Image × Nat × Json) := #[]
   /-- The custom-kernel calls of the images with one start line (`kernelCalls`). -/
   calls : HashMap Image (Array Calls) := {}
+  /-- Shared blob store path declared on a `start` line (`blobs_path`), when used. -/
+  blobsPath : Option String := none
 
 def imageOf (w : String) (m : Json) : Except String Image :=
   return (← natD w m "pid" 0, ← natD w m "epoch" 0)
@@ -226,8 +228,12 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
       checkFormat m w
       let req := match get? m "requires" with | some (.arr rs) => rs | _ => #[]
       let checked := req.any (· == .str "snapshot-validity")
+      let bp := match get? m "blobs_path" with
+        | some (.str s) => if s.isEmpty then md.blobsPath else some s
+        | _ => md.blobsPath
       return ({ md with starts := md.starts.alter image (some <| ·.getD 0 + 1),
-                          checked := if checked then md.checked.insert image else md.checked }, libs)
+                          checked := if checked then md.checked.insert image else md.checked,
+                          blobsPath := bp }, libs)
     | some (.str "invalid") =>
       match get? m "seq", get? m "buffer" with
       | some (.num s), some (.str b) =>
@@ -859,7 +865,11 @@ def Recording.open (rec : String) : IO Recording := do
   let notes ← IO.mkRef #[]
   let md ← readMeta rec notes
   let bp := rec ++ ".blobs"
-  let store ← if ← System.FilePath.pathExists bp then some <$> Store.open bp notes else pure none
+  let store ←
+    if ← System.FilePath.pathExists bp then some <$> Store.open bp notes
+    else match md.blobsPath with
+      | some sp => if ← System.FilePath.pathExists sp then some <$> Store.open sp notes else pure none
+      | none => pure none
   let (ranges, gone) ← readIcbCalls rec store notes
   -- commands that did not run ran unordered with no copy
   let copies := (← readCopies rec store notes).map fun (p, e, _) cs => if gone.isEmpty then cs else

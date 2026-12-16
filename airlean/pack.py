@@ -240,6 +240,7 @@ def pack_recording(
 
         # 2) Rewrite .meta.jsonl (bundling libraries + redacting paths/argv/cwd)
         meta_src = Path(f"{rec}.meta.jsonl")
+        shared_blobs_src: Optional[Path] = None
         if meta_src.is_file():
             meta_dst = stage / "recording.jsonl.meta.jsonl"
             with meta_src.open("r", encoding="utf-8", errors="replace") as fin, meta_dst.open("w", encoding="utf-8") as fout:
@@ -248,6 +249,11 @@ def pack_recording(
                     if not s:
                         continue
                     obj = json.loads(s)
+                    if isinstance(obj, dict) and obj.get("phase") == "start":
+                        bp = obj.get("blobs_path")
+                        if isinstance(bp, str) and bp and shared_blobs_src is None:
+                            shared_blobs_src = Path(bp)
+                        obj.pop("blobs_path", None)
                     red = _redact_meta_obj(obj, rec_parent, libs_dir, bundled)
                     fout.write(json.dumps(red, separators=(",", ":")) + "\n")
 
@@ -275,6 +281,8 @@ def pack_recording(
                         fout.write(json.dumps(obj, separators=(",", ":")) + "\n")
             else:
                 shutil.copy2(p, dst)
+        if shared_blobs_src is not None and shared_blobs_src.is_file() and not (stage / "recording.jsonl.blobs").exists():
+            shutil.copy2(shared_blobs_src, stage / "recording.jsonl.blobs")
 
         manifest = {
             "schema": PACK_SCHEMA,
