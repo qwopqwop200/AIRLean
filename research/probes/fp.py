@@ -565,9 +565,139 @@ def conversions(n=1 << 20):
     return out
 
 
+FRACT_MIX_SIGN = """#include <metal_stdlib>
+using namespace metal;
+kernel void f_fract16(device const ushort* a [[buffer(0)]], device ushort* o [[buffer(1)]],
+                      uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<ushort>(fract(as_type<half>(a[i])));
+}
+kernel void f_fract32(device const uint* a [[buffer(0)]], device uint* o [[buffer(1)]],
+                      uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<uint>(precise::fract(as_type<float>(a[i])));
+}
+kernel void f_fast_fract32(device const uint* a [[buffer(0)]], device uint* o [[buffer(1)]],
+                           uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<uint>(fast::fract(as_type<float>(a[i])));
+}
+kernel void f_sign16(device const ushort* a [[buffer(0)]], device ushort* o [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<ushort>(sign(as_type<half>(a[i])));
+}
+kernel void f_sign32(device const uint* a [[buffer(0)]], device uint* o [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<uint>(sign(as_type<float>(a[i])));
+}
+kernel void f_mix16(device const ushort* x [[buffer(0)]], device const ushort* y [[buffer(1)]],
+                    device const ushort* a [[buffer(2)]], device ushort* o [[buffer(3)]],
+                    uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<ushort>(mix(as_type<half>(x[i]), as_type<half>(y[i]), as_type<half>(a[i])));
+}
+kernel void f_mix16_2fma(device const ushort* x [[buffer(0)]], device const ushort* y [[buffer(1)]],
+                         device const ushort* a [[buffer(2)]], device ushort* o [[buffer(3)]],
+                         uint i [[thread_position_in_grid]]) {
+    half hx = as_type<half>(x[i]), hy = as_type<half>(y[i]), ha = as_type<half>(a[i]);
+    o[i] = as_type<ushort>(fma(ha, hy, fma(-ha, hx, hx)));
+}
+kernel void f_mix32(device const uint* x [[buffer(0)]], device const uint* y [[buffer(1)]],
+                    device const uint* a [[buffer(2)]], device uint* o [[buffer(3)]],
+                    uint i [[thread_position_in_grid]]) {
+    o[i] = as_type<uint>(mix(as_type<float>(x[i]), as_type<float>(y[i]), as_type<float>(a[i])));
+}
+kernel void f_mix32_2fma(device const uint* x [[buffer(0)]], device const uint* y [[buffer(1)]],
+                         device const uint* a [[buffer(2)]], device uint* o [[buffer(3)]],
+                         uint i [[thread_position_in_grid]]) {
+    float fx = as_type<float>(x[i]), fy = as_type<float>(y[i]), fa = as_type<float>(a[i]);
+    o[i] = as_type<uint>(fma(fa, fy, fma(-fa, fx, fx)));
+}
+"""
+
+
+def fract_mix_sign():
+    """Measure bit-exactness of `fract`, `mix`, and `sign` on float and half (safe and fast math).
+    Supports lean/AIRLean/Sem/Float.lean (F4):
+      - sign(x): bit-exact on all 65,536 half and edge+random float (with fp32 FTZ) in safe & fast;
+      - fract(x): bit-exact for air.fract.f32 on all inputs (with fp32 FTZ) and air.fract.f16 on
+        all 63,486 finite half values; fast_fract.f32 omits the 0x3f7fffff clamp and fast-math
+        fract.f16 maps inf/NaN to 0x3bff;
+      - mix(x, y, a): bit-exact two-FMA `fma(a, y, fma(-a, x, x))` for float & half in safe & fast."""
+    g = gpu()
+    out = {}
+    all16 = np.arange(65536, dtype=np.uint16)
+    f16_vals = all16.view(np.float16).astype(np.float64)
+    finite16 = np.isfinite(f16_vals)
+    # Reference half sign & fract
+    ref_s16 = np.where(np.isnan(f16_vals) | (f16_vals == 0.0), 0x0000,
+                       np.where(f16_vals < 0.0, 0xBC00, 0x3C00)).astype(np.uint16)
+    with np.errstate(all="ignore"):
+        d16 = (f16_vals - np.floor(f16_vals)).astype(np.float16)
+        top16 = np.float16(0.99951171875)
+        r16 = np.where(d16 < top16, d16, top16).astype(np.float16)
+        r16 = np.where(r16 == 0, np.float16(0.0), r16)
+    ref_fr16 = np.where(np.isnan(f16_vals), 0x7E00,
+                        np.where(np.isinf(f16_vals), 0x0000, r16.view(np.uint16))).astype(np.uint16)
+
+    rng = np.random.default_rng(42)
+    edges32 = np.array([
+        0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007FFFFF, 0x807FFFFF,
+        0x00800000, 0x80800000, 0x3F7FFFFF, 0xBF7FFFFF, 0x3F800000, 0xBF800000,
+        0x3FC00000, 0xBFC00000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000,
+        0x7FC00000, 0xFFC00000, 0x7FC00001, 0x7F800001,
+    ], dtype=np.uint32)
+    u32 = np.concatenate([edges32, rng.integers(0, 1 << 32, 10000, dtype=np.uint32)])
+    u32_ftz = np.where(((u32 >> 23) & 0xFF) == 0, u32 & 0x80000000, u32).astype(np.uint32)
+    f32_vals = u32_ftz.view(np.float32).astype(np.float64)
+    ref_s32 = np.where(np.isnan(f32_vals) | (f32_vals == 0.0), 0x00000000,
+                       np.where(f32_vals < 0.0, 0xBF800000, 0x3F800000)).astype(np.uint32)
+    with np.errstate(all="ignore"):
+        d32 = (f32_vals - np.floor(f32_vals)).astype(np.float32)
+        top32 = np.array([0x3F7FFFFF], dtype=np.uint32).view(np.float32)[0]
+        r32 = np.where(d32 < top32, d32, top32).astype(np.float32)
+        r32 = np.where(r32 == 0, np.float32(0.0), r32)
+    r32_u = r32.view(np.uint32)
+    r32_u = np.where(((r32_u >> 23) & 0xFF) == 0, r32_u & 0x80000000, r32_u).astype(np.uint32)
+    ref_fr32 = np.where(np.isnan(f32_vals), 0x7FC00000,
+                        np.where(np.isinf(f32_vals), 0x00000000, r32_u)).astype(np.uint32)
+
+    m_n = 20000
+    mx32, my32, ma32 = (rng.integers(0, 1 << 32, m_n, dtype=np.uint32) for _ in range(3))
+    mx16, my16, ma16 = (rng.integers(0, 1 << 16, m_n, dtype=np.uint16) for _ in range(3))
+
+    for fast in (False, True):
+        s16 = g.run(FRACT_MIX_SIGN, "f_sign16", (65536,), (256,),
+                    [all16, np.zeros(65536, np.uint16)], fast=fast).bufs[1]
+        fr16 = g.run(FRACT_MIX_SIGN, "f_fract16", (65536,), (256,),
+                     [all16, np.zeros(65536, np.uint16)], fast=fast).bufs[1]
+        s32 = g.run(FRACT_MIX_SIGN, "f_sign32", (len(u32),), (256,),
+                    [u32, np.zeros(len(u32), np.uint32)], fast=fast).bufs[1]
+        fr32 = g.run(FRACT_MIX_SIGN, "f_fract32", (len(u32),), (256,),
+                     [u32, np.zeros(len(u32), np.uint32)], fast=fast).bufs[1]
+        ffr32 = g.run(FRACT_MIX_SIGN, "f_fast_fract32", (len(u32),), (256,),
+                      [u32, np.zeros(len(u32), np.uint32)], fast=fast).bufs[1]
+        m32 = g.run(FRACT_MIX_SIGN, "f_mix32", (m_n,), (256,),
+                    [mx32, my32, ma32, np.zeros(m_n, np.uint32)], fast=fast).bufs[3]
+        m32_ref = g.run(FRACT_MIX_SIGN, "f_mix32_2fma", (m_n,), (256,),
+                        [mx32, my32, ma32, np.zeros(m_n, np.uint32)], fast=fast).bufs[3]
+        m16 = g.run(FRACT_MIX_SIGN, "f_mix16", (m_n,), (256,),
+                    [mx16, my16, ma16, np.zeros(m_n, np.uint16)], fast=fast).bufs[3]
+        m16_ref = g.run(FRACT_MIX_SIGN, "f_mix16_2fma", (m_n,), (256,),
+                        [mx16, my16, ma16, np.zeros(m_n, np.uint16)], fast=fast).bufs[3]
+        out["fast" if fast else "safe"] = {
+            "sign_f16_mismatches": int((s16 != ref_s16).sum()),
+            "sign_f32_mismatches": int((s32 != ref_s32).sum()),
+            "fract_f16_finite_mismatches": int(((fr16 != ref_fr16) & finite16).sum()),
+            "fract_f16_nonfinite_mismatches": int(((fr16 != ref_fr16) & ~finite16).sum()),
+            "precise_fract_f32_mismatches": int((fr32 != ref_fr32).sum()),
+            "fast_fract_f32_vs_precise_mismatches": int((ffr32 != ref_fr32).sum()),
+            "mix_f32_2fma_mismatches": int((m32 != m32_ref).sum()),
+            "mix_f16_2fma_mismatches": int((m16 != m16_ref).sum()),
+        }
+    return out
+
+
 def run_all():
     return {"arithmetic": arithmetic(), "contraction": contraction(), "denormals": denormals(),
-            "nan": nans(), "math_ulp": math_ulp(), "conversions": conversions()}
+            "nan": nans(), "math_ulp": math_ulp(), "conversions": conversions(),
+            "fract_mix_sign": fract_mix_sign()}
 
 
 if __name__ == "__main__":
