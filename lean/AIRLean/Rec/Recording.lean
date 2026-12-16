@@ -326,11 +326,13 @@ structure Binding where
   extentSrc : Option String := none
 
 /-- A GPU address the host stored in memory (`pointer_fixups`): 8 bytes at `offset` of the
-`setBytes` data (`inBytes`) or the visible bytes of buffer `index`, pointing `targetOffset` bytes
-into MTLBuffer `target`. -/
+`setBytes` data (`inBytes`), the visible bytes of buffer `index`, or resource buffer `buffer`
+(`inResource`), pointing `targetOffset` bytes into MTLBuffer `target`. -/
 structure Fixup where
   inBytes : Bool
-  index : Int
+  inResource : Bool := false
+  index : Int := 0
+  buffer : String := ""
   offset : Int
   target : String
   targetOffset : Int
@@ -470,9 +472,14 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
       let int k := (get? f k).bind fun | .num n => if n.exponent == 0 then some n.mantissa else none | _ => none
       let .str t ← get? f "target" | none
       let .str i ← get? f "in" | none
-      if i != "bytes" && i != "buffer" then none
-      pure ({ inBytes := i == "bytes", index := ← int "index", offset := ← int "offset", target := t,
-              targetOffset := ← int "target_offset" } : Fixup)
+      if i == "resource" then
+        let .str buf ← get? f "buffer" | none
+        pure ({ inBytes := false, inResource := true, buffer := buf,
+                offset := ← int "offset", target := t, targetOffset := ← int "target_offset" } : Fixup)
+      else if i == "bytes" || i == "buffer" then
+        pure ({ inBytes := i == "bytes", inResource := false, index := ← int "index",
+                offset := ← int "offset", target := t, targetOffset := ← int "target_offset" } : Fixup)
+      else none
     let indirect := match get? o "indirect_args" with
       | some a@(.obj _) => match get? a "buffer", get? a "offset", get? a "len" with
         | some (.str b), some (.num n), none => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 12) else none

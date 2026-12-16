@@ -223,13 +223,26 @@ def allocations_full(d: Dispatch) -> tuple:
         tgt_id = str(fx["target"])
         if tgt_id not in id_to_name:
             raise ToolError(f"launch {d.seq}: pointer fixup target {tgt_id!r} was not recorded")
-        fixups.append({
-            "in": str(fx["in"]),
-            "index": int(fx["index"]),
-            "offset": int(fx["offset"]),
-            "target": id_to_name[tgt_id],
-            "target_offset": int(fx["target_offset"]),
-        })
+        where = str(fx["in"])
+        if where == "resource":
+            holder_id = str(fx["buffer"])
+            if holder_id not in id_to_name:
+                raise ToolError(f"launch {d.seq}: pointer fixup holder {holder_id!r} was not recorded")
+            fixups.append({
+                "in": "resource",
+                "buffer": id_to_name[holder_id],
+                "offset": int(fx["offset"]),
+                "target": id_to_name[tgt_id],
+                "target_offset": int(fx["target_offset"]),
+            })
+        else:
+            fixups.append({
+                "in": where,
+                "index": int(fx["index"]),
+                "offset": int(fx["offset"]),
+                "target": id_to_name[tgt_id],
+                "target_offset": int(fx["target_offset"]),
+            })
     return allocs, bindings, resources, fixups
 
 
@@ -518,13 +531,26 @@ def export_pair(
             tgt = str(fx["target"])
             if tgt not in id_to_name:
                 raise ToolError(f"launch {d.seq}: pointer fixup target {tgt!r} was not recorded")
-            fixups.append({
-                "in": str(fx["in"]),
-                "index": int(fx["index"]),
-                "offset": int(fx["offset"]),
-                "target": id_to_name[tgt],
-                "target_offset": int(fx["target_offset"]),
-            })
+            where = str(fx["in"])
+            if where == "resource":
+                holder = str(fx["buffer"])
+                if holder not in id_to_name:
+                    raise ToolError(f"launch {d.seq}: pointer fixup holder {holder!r} was not recorded")
+                fixups.append({
+                    "in": "resource",
+                    "buffer": id_to_name[holder],
+                    "offset": int(fx["offset"]),
+                    "target": id_to_name[tgt],
+                    "target_offset": int(fx["target_offset"]),
+                })
+            else:
+                fixups.append({
+                    "in": where,
+                    "index": int(fx["index"]),
+                    "offset": int(fx["offset"]),
+                    "target": id_to_name[tgt],
+                    "target_offset": int(fx["target_offset"]),
+                })
         return {
             "seq": d.seq,
             "kernel": d.kernel,

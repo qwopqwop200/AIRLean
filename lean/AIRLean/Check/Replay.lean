@@ -438,20 +438,22 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
         (d.pointerTargets.find? (·.bufferId == f.target)).any (·.resident == some "none") then
       -- Leave the raw GPU address untouched in the holder buffer; `nonresTable` records its range.
       continue
-    let (base, sp) ← match targets.lookup f.target with
-      | some t => pure t
+    let allocTarget (bid : String) (la : Launch M) (total : Nat) (targets : List (String × Ptr × AddrSpace)) :
+        Except String ((Ptr × AddrSpace) × Launch M × Nat × List (String × Ptr × AddrSpace)) := do
+      match targets.lookup bid with
+      | some t => pure (t, la, total, targets)
       | none =>
-        let t ← match binds.find? (·.buffer == f.target) with
+        let (t, la, total) ← match binds.find? (·.buffer == bid) with
           | some bd =>
             if !bd.whole then throw "a stored pointer into an MTLBuffer bound as views with logical lengths"
-            pure ((⟨bd.ptr.alloc, 0⟩ : Ptr), bd.space)
+            pure (((⟨bd.ptr.alloc, 0⟩ : Ptr), bd.space), la, total)
           | none =>
-            let some r := d.pointerTargets.find? (·.bufferId == f.target)
+            let some r := d.pointerTargets.find? (·.bufferId == bid) <|> d.resources.find? (·.bufferId == bid)
               | throw "a stored pointer into a buffer the recording does not give"
             if r.resident == some "none" then throw "a stored pointer into a buffer not made resident"
             let x := bytesOf r
             let size := max (r.allocLength.getD 0) (r.offset + max r.length ((x.data.map (·.size)).getD 0))
-            total := total + size
+            let total := total + size
             if total > byteCap then throw s!"more than {byteCap} bytes of memory"
             let mut data := fillBytes fill "" 4 size
             let mut known : List (Nat × Nat) := []
@@ -464,24 +466,36 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
                 data := copyAt data r.offset dd
                 known := (r.offset, r.offset + dd.size) :: known
             let (m', p) := mach.alloc la.mem 1 size (some data)
-            la := { la with mem := m', gen := la.gen || !x.exact || !covers known size,
-                            names := la.names.push (p.alloc, s!"resource {r.bufferId}"),
-                            allocs := la.allocs.push (1, p.alloc, size) }
-            pure (p, (1 : AddrSpace))
-        targets := (f.target, t) :: targets
-        pure t
-    let some bd := binds.find? fun bd => bd.index == f.index && bd.bytes == f.inBytes
-      | throw "a stored pointer in memory the launch does not bind"
-    if la.alias.any fun a => a.view == bd.ptr.alloc || a.base == bd.ptr.alloc then
-      throw "a stored pointer in an MTLBuffer bound more than once"
-    let pos := bd.ptr.off + f.offset
-    let recorded : Option ByteArray :=
-      if f.inBytes then (d.bytesArgs.find? (·.1 == f.index)).map (·.2)
-      else (d.buffer? f.index).bind fun b => (bytesOf b).data
+            let la := { la with mem := m', gen := la.gen || !x.exact || !covers known size,
+                                names := la.names.push (p.alloc, s!"resource {r.bufferId}"),
+                                allocs := la.allocs.push (1, p.alloc, size) }
+            pure ((p, (1 : AddrSpace)), la, total)
+        pure (t, la, total, (bid, t) :: targets)
+    let ((base, sp), la', total', targets') ← allocTarget f.target la total targets
+    la := la'; total := total'; targets := targets'
+    let (hAlloc, hSpace, pos, recorded) ←
+      if f.inResource then do
+        let ((hBase, hSp), la', total', targets') ← allocTarget f.buffer la total targets
+        la := la'; total := total'; targets := targets'
+        if la.alias.any fun a => a.view == hBase.alloc || a.base == hBase.alloc then
+          throw "a stored pointer in an MTLBuffer bound more than once"
+        let recData : Option ByteArray :=
+          (d.resources.find? (·.bufferId == f.buffer)).bind (fun r => (bytesOf r).data) <|>
+          (d.buffers.find? (·.bufferId == f.buffer)).bind (fun b => (bytesOf b).data)
+        pure (hBase.alloc, hSp, hBase.off + f.offset, recData)
+      else do
+        let some bd := binds.find? fun bd => bd.index == f.index && bd.bytes == f.inBytes
+          | throw "a stored pointer in memory the launch does not bind"
+        if la.alias.any fun a => a.view == bd.ptr.alloc || a.base == bd.ptr.alloc then
+          throw "a stored pointer in an MTLBuffer bound more than once"
+        let recData : Option ByteArray :=
+          if f.inBytes then (d.bytesArgs.find? (·.1 == f.index)).map (·.2)
+          else (d.buffer? f.index).bind fun b => (bytesOf b).data
+        pure (bd.ptr.alloc, bd.space, bd.ptr.off + f.offset, recData)
     let some want := recorded.map (·.extract f.offset.toNat (f.offset.toNat + 8))
       | throw "a stored pointer outside the recorded bytes"
     if pos < 0 || f.offset < 0 || want.size != 8 then throw "a stored pointer outside the recorded bytes"
-    let l : Group.Loc := ⟨bd.space, bd.ptr.alloc, pos.toNat⟩
+    let l : Group.Loc := ⟨hSpace, hAlloc, pos.toNat⟩
     -- where the launch does not hold the recorded bytes (an inexact snapshot under another fill),
     -- they are unknown bytes like the rest
     let cur ← (mach.bytes.load la.mem l 8).mapError fun _ => "a stored pointer outside its holder"
@@ -489,7 +503,7 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
     let bs ← (mach.codec.enc (.ptr (.int 8) sp) (.ptr sp ⟨base.alloc, f.targetOffset⟩)).mapError
       fun _ => "a stored pointer the replay cannot encode"
     let m ← (mach.bytes.store la.mem l bs).mapError fun _ => "a stored pointer outside its holder"
-    la := { la with mem := m, slots := la.slots.push (bd.ptr.alloc, pos.toNat, want) }
+    la := { la with mem := m, slots := la.slots.push (hAlloc, pos.toNat, want) }
   return la
 
 /-- Raw GPU address ranges `[lo, hi)` of resources recorded as not made resident. -/
@@ -796,7 +810,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     pure (bd.buffer, bd.ptr.alloc, bd.space, -(off : Int), size)
   let reached (b : String) : Bool := binds.any (·.buffer == b) || d.pointerTargets.any (·.bufferId == b)
   let fixed (b : String) : Bool := d.fixups.any fun
-    | some f => !f.inBytes && (d.buffer? f.index).any (·.bufferId == b)
+    | some f => (f.inResource && f.buffer == b) || (!f.inBytes && !f.inResource && (d.buffer? f.index).any (·.bufferId == b))
     | none => true
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total

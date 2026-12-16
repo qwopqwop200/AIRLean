@@ -95,15 +95,30 @@
       }
     },
     "pointer_fixup": {
-      "type": "object",
-      "required": ["in", "index", "offset", "target", "target_offset"],
-      "properties": {
-        "in": {"enum": ["bytes", "buffer"]},
-        "index": {"type": "integer", "minimum": -1, "maximum": 4294967295},
-        "offset": {"$ref": "#/$defs/byte_size"},
-        "target": {"$ref": "#/$defs/short_str"},
-        "target_offset": {"$ref": "#/$defs/byte_size"}
-      }
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["in", "index", "offset", "target", "target_offset"],
+          "properties": {
+            "in": {"enum": ["bytes", "buffer"]},
+            "index": {"type": "integer", "minimum": -1, "maximum": 4294967295},
+            "offset": {"$ref": "#/$defs/byte_size"},
+            "target": {"$ref": "#/$defs/short_str"},
+            "target_offset": {"$ref": "#/$defs/byte_size"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["in", "buffer", "offset", "target", "target_offset"],
+          "properties": {
+            "in": {"const": "resource"},
+            "buffer": {"$ref": "#/$defs/short_str"},
+            "offset": {"$ref": "#/$defs/byte_size"},
+            "target": {"$ref": "#/$defs/short_str"},
+            "target_offset": {"$ref": "#/$defs/byte_size"}
+          }
+        }
+      ]
     },
     "dispatch_line": {
       "type": "object",

@@ -113,6 +113,9 @@ def _encode_one(Metal, dev, enc, pso, spec, grid, bufs):
         o = int(fx["offset"])
         if fx["in"] == "bytes":
             bytes_args[int(fx["index"])][o:o + 8] = addr
+        elif fx["in"] == "resource":
+            mv = bufs[fx["buffer"]][1]
+            mv[o:o + 8] = addr
         else:
             b = bind_by_idx[int(fx["index"])]
             mv = bufs[b["buffer"]][1]
