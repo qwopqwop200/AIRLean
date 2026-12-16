@@ -26,16 +26,18 @@ def tgTotal (kind : String) (grid tpt : Array Nat) : Nat :=
     else (grid.zip tpt).map fun (g, t) => if t == 0 then 0 else (g + t - 1) / t
   ((tgs.toList ++ [1, 1, 1]).take 3).foldl (· * ·) 1
 
-/-- A dispatch line read without its bindings (`Recording.parseDispatch`'s defaults): its key,
-dispatch kind and launch. -/
-def lineLaunch (w : String) (o : Json) : Except String (String × Launch) := do
+/-- A dispatch line read without its bindings (`Recording.parseDispatch`'s defaults): whether
+it may need `Recording.open` (unresolved indirect or encode-resolved indirect subject to
+commit-time invalidation) and its launch. -/
+def lineLaunch (w : String) (o : Json) : Except String (Bool × Launch) := do
   let origin ← strD w o "origin" ""
   if (get? o "kernel").isNone then throw s!"{w}: not a dispatch: no kernel"
   let _ ← asStr w "kernel" ((get? o "kernel").getD .null)
   let nats k := do if (get? o k).isSome then (← arrD w o k).mapM (asNat w k) else pure #[1, 1, 1]
   let kind ← strD w o "dispatch_kind" "threadgroups"
   let key := (← natD w o "pid" (pidOfOrigin origin), ← natD w o "epoch" 0, ← natD w o "seq" 0)
-  return (kind, key, tgTotal kind (← nats "grid") (← nats "threads_per_threadgroup"),
+  let needsFull := kind == "indirect" || (origin.splitOn "indirect(").length > 1
+  return (needsFull, key, tgTotal kind (← nats "grid") (← nats "threads_per_threadgroup"),
     truthy (field o "skipped"))
 
 /-- The launches of recording `rec`, in file order. -/
@@ -44,8 +46,8 @@ def launches (rec : String) : IO (Array Launch) := do
   let ranges ← readIcbRanges rec none notes
   let (ls, indirect) ← forLines rec notes (#[], false) fun (ls, ind) no _ _ o => do
     if !(← lift (icbRan ranges s!"{rec}:{no}" o)) then return (ls, ind)
-    let (kind, l) ← lift (lineLaunch s!"{rec}:{no}" o)
-    return (ls.push l, ind || kind == "indirect")
+    let (needsFull, l) ← lift (lineLaunch s!"{rec}:{no}" o)
+    return (ls.push l, ind || needsFull)
   if !indirect then return ls
   let r ← Recording.open rec
   let ds ← r.forDispatches #[] fun acc _ _ d => return acc.push (d.key, tgTotal d.dispatchKind d.grid d.tpt)

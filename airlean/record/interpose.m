@@ -2122,8 +2122,9 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
             NSString *id = (slen == len || valid) ? store_blob_aligned(whole.bytes, wlen, start) : nil;
             if (id) blob = @{@"id": id, @"start": @(start), @"len": @(wlen)};
             else valid = NO;
-            if (valid && cb && cpu_visible(b)) {
-                NSArray *c = @[@(seq), b, @(start), @(wlen), @(snap_hash(whole.bytes, wlen))];
+            if (valid && cb) {
+                NSObject *hval = cpu_visible(b) ? @(snap_hash(whole.bytes, wlen)) : [NSNull null];
+                NSArray *c = @[@(seq), b, @(start), @(wlen), hval];
                 LOCK; [cb->checks addObject:c]; UNLOCK;
             }
         }
@@ -2956,10 +2957,15 @@ static void recheck_snapshots(RecCB *s) {
     for (NSArray *c in cs) @autoreleasepool {
         id<MTLBuffer> b = c[1];
         NSUInteger start = [c[2] unsignedLongValue], len = [c[3] unsignedLongValue];
-        const uint8_t *p = b.contents;
-        NSString *why = !p || b.length < start + len || snap_hash(p + start, len) != [c[4] unsignedLongLongValue]
-            ? @"changed before commit" : all || pending_in(ahead, b) ? @"GPU work committed before" : nil;
-        if (why) write_line(g_meta, @{@"phase": @"invalid", @"seq": c[0], @"buffer": buf_id(b), @"why": why});
+        NSString *why = nil;
+        if (c[4] != (id)[NSNull null]) {
+            const uint8_t *p = b.contents;
+            if (!p || b.length < start + len || snap_hash(p + start, len) != [c[4] unsignedLongLongValue])
+                why = @"changed before commit";
+        }
+        if (!why && (all || pending_in(ahead, b))) why = @"GPU work committed before";
+        NSString *bname = c.count >= 6 ? c[5] : buf_id(b);
+        if (why) write_line(g_meta, @{@"phase": @"invalid", @"seq": c[0], @"buffer": bname, @"why": why});
     }
 }
 
@@ -3856,10 +3862,16 @@ static void hook_compute_encoder_class(Class c) {
         if (outer) {
             // Resolve the grid from the indirect buffer when its contents are already final.
             RecEnc *e = enc_state(self);
-            BOOL dirty = is_dirty(ib) || waits_pending();
+            BOOL dirty = is_dirty(ib) || waits_pending() || enqueued_ahead(e ? e->cb : nil);
             if (!dirty && cpu_visible(ib) && ib.length >= off + 12) {
                 const uint32_t *g = (const uint32_t *)((const uint8_t *)ib.contents + off);
+                uint64_t h = snap_hash((const uint8_t *)g, 12);
+                t_seq_out = -1;
                 record_dispatch(self, @"threadgroups", MTLSizeMake(g[0], g[1], g[2]), t, @"indirect(resolved-at-encode)");
+                if (e && e->cb && t_seq_out >= 0) {
+                    NSArray *c = @[@(t_seq_out), ib, @(off), @(12), @(h), @"*indirect*"];
+                    LOCK; [e->cb->checks addObject:c]; UNLOCK;
+                }
             } else {
                 t_ind = ib;
                 t_ind_off = off;
@@ -3881,9 +3893,20 @@ static void hook_compute_encoder_class(Class c) {
         ENC_ENTER(_n);
         if (outer) {
             // the range (location, length as uint32) comes from a GPU buffer: usable when final
-            if (ib && !is_dirty(ib) && !waits_pending() && cpu_visible(ib) && ib.length >= off + 8) {
+            RecEnc *e = enc_state(self);
+            if (ib && !is_dirty(ib) && !waits_pending() && !enqueued_ahead(e ? e->cb : nil)
+                && cpu_visible(ib) && ib.length >= off + 8) {
                 const uint32_t *r = (const uint32_t *)((const uint8_t *)ib.contents + off);
+                uint64_t h = snap_hash((const uint8_t *)r, 8);
+                long seq0 = __atomic_load_n(&g_seq, __ATOMIC_SEQ_CST);
                 execute_icb(self, icb, NSMakeRange(r[0], r[1]), @"indirect-range");
+                long seq1 = __atomic_load_n(&g_seq, __ATOMIC_SEQ_CST);
+                if (e && e->cb && seq1 > seq0) {
+                    LOCK;
+                    for (long sq = seq0; sq < seq1; sq++)
+                        [e->cb->checks addObject:@[@(sq), ib, @(off), @(8), @(h), @"*indirect*"]];
+                    UNLOCK;
+                }
             } else if (ib) {
                 execute_icb_pending(self, icb, ib, off);
             } else {
@@ -4363,24 +4386,40 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
 }
 // `n` uint32 at GPU address `addr` (indirect arguments) when their encode-time bytes are final;
 // the buffer they are in, which the command reads, is touched.
-static const uint32_t *mtl4_args(id enc, uint64_t addr, NSUInteger n) {
+static const uint32_t *mtl4_args_info(id enc, uint64_t addr, NSUInteger n, id<MTLBuffer> *outBuf, NSUInteger *outOff) {
     uint64_t base = 0;
     id<MTLBuffer> b = lookup_gpu_address(addr, &base);
     if (!b) return NULL;
     RecEnc *e = enc_state(enc);
-    BOOL final = !is_dirty(b) && !waits_pending() && cpu_visible(b) && b.length >= addr - base + 4 * n;
+    BOOL final = !is_dirty(b) && !waits_pending() && !enqueued_ahead(e ? e->cb : nil)
+                 && cpu_visible(b) && b.length >= addr - base + 4 * n;
     if (e) touch(e->cb, b);       // after the check: this command's own read is not pending work
-    return final ? (const uint32_t *)((const uint8_t *)b.contents + (addr - base)) : NULL;
+    if (!final) return NULL;
+    if (outBuf) *outBuf = b;
+    if (outOff) *outOff = (NSUInteger)(addr - base);
+    return (const uint32_t *)((const uint8_t *)b.contents + (addr - base));
 }
 static void mtl4_indirect(id enc, uint64_t addr, MTLSize tpt, BOOL threads) {
-    const uint32_t *g = mtl4_args(enc, addr, threads ? 6 : 3);
+    id<MTLBuffer> ib = nil;
+    NSUInteger ioff = 0;
+    NSUInteger n = threads ? 6 : 3;
+    const uint32_t *g = mtl4_args_info(enc, addr, n, &ib, &ioff);
     if (!g) {
         t_ind4 = addr;            // copied on the GPU (record_dispatch_state, mtl4_copy)
         t_ind4_threads = threads;
         mtl4_dispatch(enc, @"indirect", MTLSizeMake(0, 0, 0), tpt, @"indirect(unresolved)");
         t_ind4 = 0;
-    } else mtl4_dispatch(enc, threads ? @"threads" : @"threadgroups", MTLSizeMake(g[0], g[1], g[2]),
-                       threads ? MTLSizeMake(g[3], g[4], g[5]) : tpt, @"indirect(resolved-at-encode)");
+    } else {
+        uint64_t h = snap_hash((const uint8_t *)g, 4 * n);
+        t_seq_out = -1;
+        mtl4_dispatch(enc, threads ? @"threads" : @"threadgroups", MTLSizeMake(g[0], g[1], g[2]),
+                      threads ? MTLSizeMake(g[3], g[4], g[5]) : tpt, @"indirect(resolved-at-encode)");
+        RecEnc *e = enc_state(enc);
+        if (e && e->cb && ib && t_seq_out >= 0) {
+            NSArray *c = @[@(t_seq_out), ib, @(ioff), @(4 * n), @(h), @"*indirect*"];
+            LOCK; [e->cb->checks addObject:c]; UNLOCK;
+        }
+    }
 }
 static void mtl4_execute(id enc, id icb, NSRange rg, NSString *how) {
     RecEnc *e = enc_state(enc);
@@ -4784,8 +4823,22 @@ static void hook_mtl4_encoder_class(Class c) {
     HOOK(c, "executeCommandsInBuffer:indirectBuffer:", ^void(id self, id icb, uint64_t a) {
         ENC_ENTER(_n);
         if (outer) {
-            const uint32_t *r = mtl4_args(self, a, 2);     // location, length
-            if (r) mtl4_execute(self, icb, NSMakeRange(r[0], r[1]), @"indirect-range");
+            id<MTLBuffer> ib = nil;
+            NSUInteger ioff = 0;
+            const uint32_t *r = mtl4_args_info(self, a, 2, &ib, &ioff);     // location, length
+            if (r) {
+                uint64_t h = snap_hash((const uint8_t *)r, 8);
+                long seq0 = __atomic_load_n(&g_seq, __ATOMIC_SEQ_CST);
+                mtl4_execute(self, icb, NSMakeRange(r[0], r[1]), @"indirect-range");
+                long seq1 = __atomic_load_n(&g_seq, __ATOMIC_SEQ_CST);
+                RecEnc *e = enc_state(self);
+                if (e && e->cb && ib && seq1 > seq0) {
+                    LOCK;
+                    for (long sq = seq0; sq < seq1; sq++)
+                        [e->cb->checks addObject:@[@(sq), ib, @(ioff), @(8), @(h), @"*indirect*"]];
+                    UNLOCK;
+                }
+            }
             else note_unsupported(@"executeCommandsInBuffer with a GPU-written range (not recorded)");
         }
         ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, icb, a);

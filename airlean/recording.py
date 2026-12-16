@@ -680,6 +680,10 @@ def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid) -
     recorder_line: the line carried `fmt`."""
     if (d.pid, d.epoch) in checked and not invalid:
         return
+    if (d.pid, d.epoch) in checked and (d.pid, d.epoch, d.seq, "*indirect*") in invalid:
+        d.dispatch_kind = "indirect"
+        d.grid = (0, 0, 0)
+        d.origin = f"{d.origin} indirect(changed-before-commit)".strip()
     bs = d.buffers + d.resources
     for b, why in zip(bs, validity_reasons((d.pid, d.epoch), d.seq, [b.buffer_id for b in bs],
                                            recorder_line, starts, checked, invalid)):

@@ -1398,3 +1398,92 @@ buf.setPurgeableState_(Metal.MTLPurgeableStateVolatile)
     rels = [e for e in evs if e.get("ev") == "release"]
     assert rels, evs
     assert all(p_entry[1] >= 0 for r in rels for p_entry in r["pending"]), rels
+
+
+def test_d2_indirect_mutated_before_commit_and_private_buf_commit_order(tmp_path):
+    """Regression for D2:
+    1. CPU mutating an indirect args buffer between encode and commit invalidates the
+       encode-time grid in both Python recording.py and Lean recread (no false OOB).
+    2. Private buffer snapshots are added to commit recheck so an earlier-encoded CB
+       committed before this CB invalidates the private buffer snapshot.
+    """
+    import json
+    import subprocess
+    from conftest import lean_bin
+
+    prog = """\
+import struct, Metal
+SRC = '''
+#include <metal_stdlib>
+using namespace metal;
+kernel void read_one(device const float* a [[buffer(0)]], device float* out [[buffer(1)]],
+                     uint i [[thread_position_in_grid]]) {
+    out[i] = a[i];
+}
+'''
+dev = Metal.MTLCreateSystemDefaultDevice()
+lib, err = dev.newLibraryWithSource_options_error_(SRC, None, None)
+pso, err = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("read_one"), None)
+q = dev.newCommandQueue()
+
+# Case 1: indirect args start as (100, 1, 1) (would OOB 32-float buffers!), mutated to (1, 1, 1) before commit.
+a = dev.newBufferWithLength_options_(32 * 4, Metal.MTLResourceStorageModeShared)
+out = dev.newBufferWithLength_options_(32 * 4, Metal.MTLResourceStorageModeShared)
+args = dev.newBufferWithLength_options_(12, Metal.MTLResourceStorageModeShared)
+args.contents().as_buffer(12)[:] = struct.pack("<3I", 100, 1, 1)
+cb = q.commandBuffer()
+enc = cb.computeCommandEncoder()
+enc.setComputePipelineState_(pso)
+enc.setBuffer_offset_atIndex_(a, 0, 0)
+enc.setBuffer_offset_atIndex_(out, 0, 1)
+enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup_(
+    args, 0, Metal.MTLSizeMake(32, 1, 1))
+enc.endEncoding()
+# Mutate indirect args on CPU before commit so the actual GPU dispatch is in-bounds.
+args.contents().as_buffer(12)[:] = struct.pack("<3I", 1, 1, 1)
+cb.commit()
+cb.waitUntilCompleted()
+
+# Case 2: CB2 encodes reading private buffer FIRST (while pbuf is clean, taking an encode-time
+# private_snapshot); THEN CB1 encodes a blit writing pbuf and commits BEFORE CB2 commits.
+pbuf = dev.newBufferWithLength_options_(32 * 4, Metal.MTLResourceStorageModePrivate)
+src = dev.newBufferWithLength_options_(32 * 4, Metal.MTLResourceStorageModeShared)
+src.contents().as_buffer(32 * 4)[:] = struct.pack("<32f", *range(32))
+
+cb2 = q.commandBuffer()
+cenc = cb2.computeCommandEncoder()
+cenc.setComputePipelineState_(pso)
+cenc.setBuffer_offset_atIndex_(pbuf, 0, 0)
+cenc.setBuffer_offset_atIndex_(out, 0, 1)
+cenc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(32, 1, 1), Metal.MTLSizeMake(32, 1, 1))
+cenc.endEncoding()
+
+cb1 = q.commandBuffer()
+benc = cb1.blitCommandEncoder()
+benc.copyFromBuffer_sourceOffset_toBuffer_destinationOffset_size_(src, 0, pbuf, 0, 32 * 4)
+benc.endEncoding()
+
+cb1.commit()
+cb2.commit()
+cb2.waitUntilCompleted()
+"""
+    p = tmp_path / "d2.jsonl"
+    ds = record([sys.executable, "-c", prog], p, env={"MTLREC_SNAPSHOT_PRIVATE": "1"})
+    assert len(ds) == 2
+    d_ind, d_priv = ds
+    # Case 1: indirect dispatch invalidated by commit recheck -> no false positive!
+    assert d_ind.dispatch_kind == "indirect"
+    assert tuple(d_ind.grid) == (0, 0, 0)
+    assert "indirect(changed-before-commit)" in d_ind.origin
+    # Case 2: private buffer snapshot invalidated because cb1 committed before cb2
+    assert not d_priv.buffer(0).exact()
+    # Verify Lean recread agrees on both!
+    recread = lean_bin("recread") / "recread"
+    r = subprocess.run([str(recread), "launches", str(p)], capture_output=True, text=True, check=True)
+    rec_row = json.loads(r.stdout.strip())
+    launches = rec_row["launches"]
+    assert len(launches) == 2
+    assert launches[0][3] == 0, launches[0]  # threadgroups == 0 after commit-time invalidation
+    assert launches[1][3] == 1, launches[1]
+    assert cli.main(["analyze", str(p), "--no-gpu"]) == 0
+
