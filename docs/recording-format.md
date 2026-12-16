@@ -263,8 +263,8 @@ distinguishes buffers that reuse an address.
 | `enqueue` | `cb` | an explicit `enqueue` |
 | `commit` | `cb`, optional `q` (format 2.4: queue id for `MTL4CommandQueue` `commit:count:`) | `commit`, `commit:count:` |
 | `complete` | `cb`, `status`; on error `domain`, `code`, `error`, and with `MTLREC_GPU_ERROR_STATUS=1` optional `encoder_info` (`[{label, state, signposts}]`) | the recorder's completion handler |
-| `host_wait` | `cb`, `status` | the program saw the command buffer finish (`waitUntilCompleted`, a final `status`) |
-| `host_event` | `event`, `value` | the program saw a shared event's value |
+| `host_wait` | `cb`, `status`, optional `via` | the program saw the command buffer finish (`waitUntilCompleted`, a final `status`, `addCompletedHandler:`, or Metal 4 `addFeedbackHandler:`) |
+| `host_event` | `event`, `value`, optional `via` | the program saw a shared event's value (`signaledValue`, `waitUntilSignaledValue:timeoutMS:`, or `notifyListener:atValue:block:`) |
 | `host_signal` | `event`, `value` | `setSignaledValue:` on a shared event |
 | `release` | `uid`, `how` (`free` / `empty` / `volatile`), `pending` (`[[cb, status, committed]]`) | a buffer was freed (its dealloc) or made purgeable (`setPurgeableState:`) while command buffers that use it had not completed; `status` is each one's status at that moment (-1: unknown). Not written when none is pending |
 | `concurrent` | `enc`, `cb`, `sel`, `other_sel`, `tid`, `other_tid` | a thread called a hooked method of an encoder while another thread was inside one (once per encoder) |

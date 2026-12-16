@@ -84,8 +84,8 @@
 // fence_update / fence_wait (enc, fence),
 // signal / wait (cb, event, value), blit (enc, op copy|fill, src/dst [[buffer_id, uid]],
 // offsets, size), enqueue (cb: an explicit enqueue), commit (cb), complete (cb, status,
-// domain, code, error: from a completion handler), host_wait (cb, status: waitUntilCompleted returned / the program saw a final
-// status), host_event (event, value: the program saw a shared event's value), host_signal
+// domain, code, error: from a completion handler), host_wait (cb, status, optional via: waitUntilCompleted returned / the program saw a final
+// status / a completion or feedback handler ran), host_event (event, value, optional via: the program saw a shared event's value or notification), host_signal
 // (event, value: the program set a shared event's value, setSignaledValue:), buffer (buf,
 // uid, len, storage, hazard tracked|untracked, heap), mtl4 (q: a Metal 4 queue was created;
 // its work has no other events, see "Metal 4"). Buffer "uid"s distinguish MTLBuffers that
@@ -1554,9 +1554,10 @@ static RecCB *cb_state_q(id cb, long qid, int unretained) {
     return s;
 }
 static RecCB *cb_state(id cb) { return cb_state_q(cb, 0, -1); }
-// The program learnt that a command buffer finished (waitUntilCompleted returned, or it read a
-// final status): GPU work it encodes from now on is ordered after that command buffer.
-static void host_saw(id cb) {
+// The program learnt that a command buffer finished (waitUntilCompleted returned, it read a
+// final status, or its completion handler ran): GPU work it encodes from now on is ordered
+// after that command buffer.
+static void host_saw_via(id cb, NSString *via) {
     RecCB *s = objc_getAssociatedObject(cb, kState);
     if (!s || atomic_load(&s->hostSaw)) return;
     NSInteger st = (NSInteger)[(id<MTLCommandBuffer>)cb status];
@@ -1569,8 +1570,10 @@ static void host_saw(id cb) {
     ev[@"ev"] = @"host_wait";
     ev[@"cb"] = @(cbid);
     ev[@"status"] = @(st);
+    if (via) ev[@"via"] = via;
     emit(ev);
 }
+static void host_saw(id cb) { host_saw_via(cb, nil); }
 
 static RecEnc *enc_state(id enc) { return enc ? objc_getAssociatedObject(enc, kState) : nil; }
 
@@ -2937,6 +2940,24 @@ static void hook_cb_class(Class c) {
         if (outer && r >= MTLCommandBufferStatusCompleted) host_saw(self);
         LEAVE; return r;
     });
+    HOOK(c, "addCompletedHandler:", ^void(id self, MTLCommandBufferHandler block) {
+        ENTER(_n);
+        MTLCommandBufferHandler pass = block;
+        if (outer && !t_ours && block) {
+            (void)cb_state(self);
+            MTLCommandBufferHandler copy = [block copy];
+            pass = ^(id<MTLCommandBuffer> done) {
+                atomic_fetch_add(&g_handlers, 1);
+                t_depth++;
+                host_saw_via(done, @"completed_handler");
+                t_depth--;
+                atomic_fetch_sub(&g_handlers, 1);
+                AS_PROGRAM(copy(done));
+            };
+        }
+        ((void (*)(id, SEL, MTLCommandBufferHandler))_o)(self, _s, pass);
+        LEAVE;
+    });
     HOOK(c, "enqueue", ^void(id self) {
         ENTER(_n);
         if (outer) {
@@ -4263,6 +4284,8 @@ static void hook_mtl4_commit_options_class(Class c) {
             LOCK; o->handlers++; UNLOCK;
             void (^copy)(id) = [blk copy];
             pass = ^(id fb) {
+                atomic_fetch_add(&g_handlers, 1);
+                t_depth++;
                 NSArray *committed = nil;
                 LOCK;
                 if (o->batches.count) {
@@ -4275,19 +4298,18 @@ static void hook_mtl4_commit_options_class(Class c) {
                 NSError *err = [fb respondsToSelector:@selector(error)] ? [fb error] : nil;
                 NSInteger st = err ? MTLCommandBufferStatusError : MTLCommandBufferStatusCompleted;
                 for (RecCB *s in committed) {
-                    LOCK;
-                    BOOL first = !s->hostSaw;
-                    s->hostSaw = YES;
-                    UNLOCK;
-                    if (first) {
+                    if (!atomic_exchange(&s->hostSaw, YES)) {
                         NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithDictionary:error_info(err)];
                         ev[@"ev"] = @"host_wait";
                         ev[@"cb"] = @(s->cbid);
                         ev[@"status"] = @(st);
+                        ev[@"via"] = @"feedback_handler";
                         emit(ev);
                     }
                 }
-                copy(fb);
+                t_depth--;
+                atomic_fetch_sub(&g_handlers, 1);
+                AS_PROGRAM(copy(fb));
             };
         }
         ((void (*)(id, SEL, void (^)(id)))_o)(self, _s, pass);
@@ -4707,6 +4729,26 @@ static void hook_event_class(Class c) {
         BOOL r = ((BOOL (*)(id, SEL, uint64_t, uint64_t))_o)(self, _s, v, ms);
         if (outer && r) emit(@{@"ev": @"host_event", @"event": @(obj_uid(self)), @"value": @(v)});
         LEAVE; return r;
+    });
+    HOOK(c, "notifyListener:atValue:block:", ^void(id self, id listener, uint64_t v, MTLSharedEventNotificationBlock block) {
+        ENTER(_n);
+        MTLSharedEventNotificationBlock pass = block;
+        if (outer && !t_ours && block) {
+            MTLSharedEventNotificationBlock copy = [block copy];
+            pass = ^(id<MTLSharedEvent> ev, uint64_t value) {
+                atomic_fetch_add(&g_handlers, 1);
+                t_depth++;
+                if (g_events) {
+                    uint64_t seen = value >= v ? value : v;
+                    emit(@{@"ev": @"host_event", @"event": @(obj_uid(ev)), @"value": @(seen), @"via": @"notify"});
+                }
+                t_depth--;
+                atomic_fetch_sub(&g_handlers, 1);
+                AS_PROGRAM(copy(ev, value));
+            };
+        }
+        ((void (*)(id, SEL, id, uint64_t, MTLSharedEventNotificationBlock))_o)(self, _s, listener, v, pass);
+        LEAVE;
     });
 }
 
