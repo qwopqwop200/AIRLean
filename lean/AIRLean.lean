@@ -84,6 +84,7 @@ import AIRLean.Verdict.Diffexec
 import AIRLean.Verdict.StageA
 import AIRLean.Verdict.Lint
 import AIRLean.Verdict.Observed
+import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.FuzzGate
 import AIRLean.Verdict.BarrierLint
 import AIRLean.Verdict.PatchAccept

@@ -414,6 +414,13 @@ def layoutReplayRule (f : Finding) : Option String :=
   else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
   else none
 
+def buildFailRule (f : Finding) : Option String :=
+  if f.tier != DEFINITE || f.kind != "kernel-build-failed" then
+    some s!"build-fail gives no {f.tier} {f.kind}"
+  else if truthy (f.d "apple") then some "Apple library or caller is capped at SUSPECT"
+  else if !truthy (f.d "matched_exit") then some "program did not exit with the build failure error"
+  else none
+
 /-- The allow-rule of each producer (`details.source`; formerly Python's findings.RULES). -/
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
@@ -426,7 +433,8 @@ def rules : List (String × (Finding → Option String)) :=
    ("api-residency", apiResidencyRule),
    ("precision", fun _ => some "the shadow-precision mode gives SUSPECT only"),
    ("live-validation", liveRule),
-   ("non-interference", nonInterferenceRule), ("layout-replay", layoutReplayRule)]
+   ("non-interference", nonInterferenceRule), ("layout-replay", layoutReplayRule),
+   ("build-fail", buildFailRule)]
 
 /-- `details.source`, `sem` when absent. -/
 def source (f : Finding) : Json := (get? f.details "source").getD (.str "sem")

@@ -170,6 +170,8 @@ Each has `phase`, `pid` and `epoch`.
 | `table-changed` | `seq`, `table` (a buffer index) | an entry of a visible function table was set before a command buffer that launch `seq` was encoded in, with the table bound at `table`, completed: its `function_tables` are not what the GPU read |
 | `mark` | `label`, `seq` (the next dispatch) | `mtlrec_mark(label)` called by the program; labels starting `airlean:` come from the Python hook (below) |
 | `extent` | `buffer`, `nbytes`, `seq_lo`, `seq_hi` | a PyTorch op result occupied `[0, nbytes)` of the buffer for dispatches `[seq_lo, seq_hi)` |
+| `build-failed` | `kind` (`library` / `function` / `pipeline`), `api`, `name` (optional), `library_path` (optional), `caller_image` (optional), `error` (optional `NSError` text), `domain` / `code` (optional), `seq` | a Metal library, function, or compute-pipeline creation call returned `nil` |
+| `program-exit` | `returncode`, `stderr_tail` | written after recording by `recorder.record` when the recorded process exited non-zero |
 
 `env` says where the image ran: `executable` (the path it was started as), `python` (the
 version, when the executable is a Python; absent otherwise), `macos` and `macos_build`

@@ -959,6 +959,9 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         from . import live
         found, live_note = live.findings(o.live, ds)
         res.findings += found
+    if rec:
+        from . import buildfail
+        res.findings += buildfail.findings(rec)
     # again on what stage D and the later passes added (all are idempotent)
     cap_apple(res.findings, {d.key(): why for d in ds if (why := apple_origin(d))})
     _cap_untested_builds(res.findings, builds)

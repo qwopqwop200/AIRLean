@@ -163,6 +163,7 @@ class ProgramStatus:
     returncode: int            # Popen convention: -N when killed by signal N
     timed_out: bool = False    # stopped at the time limit
     stderr_tail: str = ""      # the last TAIL_BYTES of its stderr
+    stdout_tail: str = ""      # the last TAIL_BYTES of its stdout
 
     def describe(self) -> str:
         if self.timed_out:
@@ -223,15 +224,26 @@ def run_program(argv: list[str], *, env: Optional[dict] = None, cwd: Optional[st
     group is stopped (_stop). The program has ended when its main process has."""
     sys.stdout.flush()
     sys.stderr.flush()
-    direct = out is None or isinstance(out, int)    # inherited, a descriptor or DEVNULL
     p = subprocess.Popen(argv, env=env, cwd=cwd, start_new_session=True,
-                         stdout=out if direct else subprocess.PIPE, stderr=subprocess.PIPE)
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     RUNNING.add(p.pid)
     tail = bytearray()
-    sink = sys.stderr.buffer if err is None else None if err == subprocess.DEVNULL else err
-    pumps = [threading.Thread(target=_pump, daemon=True, args=(p.stderr, sink, tail))]
-    if not direct:
-        pumps.append(threading.Thread(target=_pump, args=(p.stdout, out, None), daemon=True))
+    out_tail = bytearray()
+    sink_err = sys.stderr.buffer if err is None else None if err == subprocess.DEVNULL else err
+    dup_out = None
+    if out is None:
+        sink_out = sys.stdout.buffer
+    elif out == subprocess.DEVNULL:
+        sink_out = None
+    elif isinstance(out, int):
+        dup_out = os.fdopen(os.dup(out), "wb", buffering=0)
+        sink_out = dup_out
+    else:
+        sink_out = out
+    pumps = [
+        threading.Thread(target=_pump, daemon=True, args=(p.stderr, sink_err, tail)),
+        threading.Thread(target=_pump, daemon=True, args=(p.stdout, sink_out, out_tail)),
+    ]
     for t in pumps:
         t.start()
     timed_out = False
@@ -249,7 +261,11 @@ def run_program(argv: list[str], *, env: Optional[dict] = None, cwd: Optional[st
         t.join(GRACE_SECONDS)   # a child left running may hold the pipe open
         if not t.is_alive():
             f.close()
-    return ProgramStatus(p.returncode, timed_out, bytes(tail).decode(errors="replace"))
+    if dup_out is not None:
+        dup_out.close()
+    return ProgramStatus(p.returncode, timed_out,
+                         bytes(tail).decode(errors="replace"),
+                         bytes(out_tail).decode(errors="replace"))
 
 
 def hook_pythonpath(current: Optional[str]) -> str:
@@ -351,6 +367,16 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
     meta = Path(str(out_path) + ".meta.jsonl")
     if e.get("MTL_DEBUG_LAYER") == "1" and meta.exists():
         _validation_notes(meta, record.last_stderr)
+    if meta.exists() and not st.ok() and not st.timed_out:
+        err_part = record.last_stderr or st.stderr_tail or ""
+        out_part = record.last_stdout or st.stdout_tail or ""
+        combined = "\n".join(x for x in (err_part, out_part) if x)
+        with open(meta, "a") as fh:
+            fh.write(json.dumps({
+                "phase": "program-exit",
+                "returncode": int(st.returncode),
+                "stderr_tail": combined[-4000:],
+            }) + "\n")
     if not meta.exists() and not st.timed_out:
         raise RecorderError(
             f"recorder did not load in {argv[0]} (no {meta.name}); DYLD_INSERT_LIBRARIES was "
