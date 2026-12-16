@@ -31,6 +31,7 @@ from ..paths import OUT
 MODULES = {
     "inductor": "airlean.targets.inductor",
     "mlx_jit": "airlean.targets.mlx_jit",
+    "tinygrad": "airlean.targets.tinygrad",
 }
 
 

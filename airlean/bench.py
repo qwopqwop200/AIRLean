@@ -376,8 +376,8 @@ def registry() -> list:
                  known="mlx#4780", attr="expm1"))
     C.append(Case("B-torch201745", "B-torch201745", "B", "numeric", "torch215", "sentinel_variant",
                   dict(code=SNIP_TORCH201745, known="pytorch#201745"), input_origin="auto"))
-    C.append(_none("B-tinygrad18701", "B", "abort", "tinygrad target cases are functional only "
-                   "(status error: CompileError); not re-run here (bench covers no tinygrad venv path yet)"))
+    C.append(_tgt("B-tinygrad18701", "B-tinygrad18701", "B", "abort", "tinygrad",
+                  "dtype=bfloat16/kind=un/op=floor", "functional", target="tinygrad"))
     C.append(_fz("B-mlx4605", "B-mlx4605", "B", "memory", "mlx0325", "rms_norm_wview", [2552555999798518307],
                  known="mlx#4605", ops=["rms_norm_wview", "layer_norm_wview"]))
     C.append(_tgt("B-torch207536", "B-torch207536", "B", "memory", "torch215",
