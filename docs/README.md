@@ -29,6 +29,8 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 - [recording-format.md](recording-format.md): on-disk recording format specification
 - [schema/findings-v1.json](schema/findings-v1.json): JSON schema for the `--json` findings
   document
+- [schema/doctor-v1.json](schema/doctor-v1.json): JSON schema for `airlean doctor --json`
+- [schema/explain-v1.json](schema/explain-v1.json): JSON schema for `airlean explain --json`
 
 ## Architecture & formal verification
 

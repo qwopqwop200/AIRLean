@@ -779,6 +779,160 @@ class ShaderLibrary:
             self._lib = torch.mps.compile_shader(self.source)
         return getattr(self._lib, name)
 
+
+def check_batch(
+    specs: list[dict | str | Path],
+    *,
+    no_gpu: bool = True,
+    workers: int = 4,
+    sem_time_limit: float = 30.0,
+) -> list[dict]:
+    """Batch-check multiple kernel launch specs in-process for generate-and-check loops.
+
+    Each entry of `specs` may be:
+      - a path (`str` / `Path`) to a JSON launch-spec file, or
+      - a launch-spec `dict` with either `"file"` (`.metal` / `.metallib`) or inline `"source"`
+        (Metal source text, written to a temp `.metal` file automatically).
+
+    Returns one result dict per spec:
+      `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "coverage"}`.
+    """
+    from .analyze import Options, run_pipeline
+    from .dispatch import CONFIRMED, DEFINITE
+    from .output import finding_fingerprint
+
+    results: list[dict] = []
+    with tempfile.TemporaryDirectory(prefix="airlean-batch-") as tmp:
+        tmp_dir = Path(tmp)
+        for i, item in enumerate(specs):
+            sp = load_spec(item) if isinstance(item, (str, Path)) else dict(item)
+            kname = str(sp.get("kernel") or "")
+            try:
+                if "source" in sp and not sp.get("file"):
+                    src_file = tmp_dir / f"kernel_{i}.metal"
+                    src_file.write_text(str(sp["source"]), encoding="utf-8")
+                    fpath = src_file
+                else:
+                    if not sp.get("file"):
+                        raise UsageError("spec must set 'file' or inline 'source'")
+                    fpath = Path(sp["file"])
+                if not kname:
+                    raise UsageError("spec must set 'kernel'")
+                if sp.get("grid") is None or sp.get("threadgroup") is None:
+                    raise UsageError("spec must set 'grid' and 'threadgroup'")
+
+                grid = dims(sp["grid"]) if isinstance(sp["grid"], str) else tuple(int(x) for x in sp["grid"])
+                tg = (
+                    dims(sp["threadgroup"])
+                    if isinstance(sp["threadgroup"], str)
+                    else tuple(int(x) for x in sp["threadgroup"])
+                )
+                grid = (grid + (1, 1, 1))[:3]
+                tg = (tg + (1, 1, 1))[:3]
+
+                buf_specs = sp.get("buffers") or []
+                buf_pairs = [buffer_bytes(b if isinstance(b, str) else str(b)) for b in buf_specs]
+                includes = list(sp.get("include") or ())
+                defines: dict[str, str | None] = {}
+                sdefs = sp.get("define") or ()
+                if isinstance(sdefs, dict):
+                    for dk, dv in sdefs.items():
+                        defines[str(dk)] = None if dv is None else str(dv)
+                else:
+                    for dk_item in sdefs:
+                        dk, dv = parse_define(str(dk_item))
+                        defines[dk] = dv
+                fcs = {}
+                sfcs = sp.get("function_constants") or ()
+                if isinstance(sfcs, dict):
+                    for fk, fv in sfcs.items():
+                        if isinstance(fv, dict) and "type" in fv and "raw" in fv:
+                            fcs[str(fk)] = fv
+                        else:
+                            k2, v2 = parse_fc(f"{fk}={fv}")
+                            fcs[k2] = v2
+                else:
+                    for fc_item in sfcs:
+                        k2, v2 = parse_fc(str(fc_item))
+                        fcs[k2] = v2
+                tgmem = {}
+                stg = sp.get("threadgroup_memory") or ()
+                if isinstance(stg, dict):
+                    for tk, tv in stg.items():
+                        k2, v2 = parse_tgmem(f"{tk}={tv}")
+                        tgmem[k2] = v2
+                else:
+                    for tg_item in stg:
+                        k2, v2 = parse_tgmem(str(tg_item))
+                        tgmem[k2] = v2
+                textures = [
+                    t if isinstance(t, dict) else parse_tex(str(t))
+                    for t in (sp.get("textures") or ())
+                ]
+
+                d = build_dispatch(
+                    fpath,
+                    kname,
+                    grid,
+                    tg,
+                    buf_pairs,
+                    include_dirs=includes,
+                    defines=defines,
+                    std=sp.get("std"),
+                    math_mode=sp.get("math_mode"),
+                    fp32_math=sp.get("fp32_math"),
+                    compile_flags=list(sp.get("compile_flags") or ()),
+                    dispatch_kind=sp.get("dispatch_kind") or "threads",
+                    function_constants=fcs,
+                    threadgroup_memory=tgmem,
+                    textures=textures,
+                )
+                ana = run_pipeline(
+                    [d],
+                    None,
+                    Options(
+                        gpu=not no_gpu,
+                        hazard=False,
+                        diffexec=False,
+                        workers=workers,
+                        sem_time_limit=sem_time_limit,
+                        threadgroups="all",
+                    ),
+                )
+                fs = [
+                    {
+                        "fingerprint": finding_fingerprint(f),
+                        "tier": f.tier,
+                        "kind": f.kind,
+                        "kernel": f.kernel,
+                        "line": int(f.line),
+                        "src": f.src or "",
+                        "message": f.message,
+                    }
+                    for f in ana.findings
+                ]
+                has_bug = any(f["tier"] in (CONFIRMED, DEFINITE) for f in fs)
+                results.append({
+                    "index": i,
+                    "kernel": kname,
+                    "exit_code": 1 if has_bug else 0,
+                    "ok": not has_bug and not ana.not_analysed,
+                    "compile_error": None,
+                    "findings": fs,
+                    "not_analysed": [{"kernel": k, "reason": r} for k, r in ana.not_analysed],
+                })
+            except Exception as exc:  # noqa: BLE001
+                results.append({
+                    "index": i,
+                    "kernel": kname,
+                    "exit_code": 2 if isinstance(exc, UsageError) else 4,
+                    "ok": False,
+                    "compile_error": str(exc),
+                    "findings": [],
+                    "not_analysed": [],
+                })
+    return results
+
     def check(self, name: str, *args, timeout: float | None = None, **call) -> dict:
         """The findings document of `airlean check` on the one call lib.NAME(*args, **call),
         made in a new process with copies of the tensors."""

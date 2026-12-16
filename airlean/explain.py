@@ -222,7 +222,135 @@ def patch_lines(ll, d: Dispatch, f, place) -> list:
             "is gone and nothing new is reported"]
 
 
+def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
+                 last: int = TRACE, patch: bool = False, fingerprint: Optional[str] = None) -> dict:
+    """Structured explanation document (docs/schema/explain-v1.json) for one stage B finding."""
+    from . import __version__
+    from .analyze import anchor
+    from .cli import tidy
+    from .export import launch
+    from .output import finding_fingerprint
+    from .pipeline import analyze_dispatch, source_place
+    from .recording import read_without_snapshots
+
+    ds, full = read_without_snapshots(rec)
+    d = full(launch(ds, seq, pid))
+    del ds
+    rep = analyze_dispatch(d, None)
+    if rep.ll is None or rep.unsupported or rep.error:
+        raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
+    fs = [f for f in rep.findings if f.thread]
+    if not fs:
+        return {
+            "schema": "airlean-explain",
+            "schema_version": 1,
+            "airlean_version": __version__,
+            "recording": tidy(str(rec)),
+            "seq": int(seq),
+            "kernel": d.kernel,
+            "finding": None,
+            "hit": False,
+            "steps": [],
+            "fault": None,
+            "partner": None,
+            "notes": [f"seq {seq} ({d.kernel}): no stage B finding with a witness thread"],
+            "advisory_patch": None,
+            "air_path": tidy(str(rep.ll)),
+        }
+    anchor(fs, lambda _: rep.ll)
+    if fingerprint:
+        want = fingerprint.strip().lower()
+        hits = [x for x in fs if finding_fingerprint(x).startswith(want)]
+        if not hits:
+            raise UsageError(f"--fingerprint {fingerprint}: no matching stage B finding in seq {seq}")
+        if len({finding_fingerprint(x) for x in hits}) > 1:
+            fps = ", ".join(sorted({finding_fingerprint(x) for x in hits}))
+            raise UsageError(f"--fingerprint {fingerprint} matches multiple findings in seq {seq}: {fps}")
+        f = hits[0]
+    else:
+        if not 1 <= finding <= len(fs):
+            raise UsageError(f"--finding {finding}: seq {seq} has {len(fs)} findings with a witness thread")
+        f = fs[finding - 1]
+    ll = Path(rep.ll)
+    trace, hit, notes = lean_trace(ll, d, f, last)
+    place = source_place(d, ll) or (lambda n: None)
+
+    steps = [
+        {
+            "line": int(line),
+            "instruction": ll_text(ll, line),
+            "value": None if v is None else fmt_value(v),
+            "src": tidy(src) if (src := place(line)) else None,
+        }
+        for line, v in trace
+    ]
+    fault = None
+    if hit:
+        fsrc = place(f.line)
+        fault = {
+            "line": int(f.line),
+            "instruction": ll_text(ll, f.line),
+            "kind": f.kind,
+            "src": tidy(fsrc) if fsrc else None,
+        }
+    det = f.details or {}
+    partner = None
+    if det.get("other_line") and f.other_thread:
+        partner = {
+            "thread": [list(f.other_thread[0]), list(f.other_thread[1])],
+            "line": int(det["other_line"]),
+            "instruction": ll_text(ll, det["other_line"]),
+        }
+    all_notes = list(notes)
+    if not hit:
+        all_notes.insert(
+            0,
+            "the finding did not occur again when only the witness threadgroups ran "
+            "(it may depend on another threadgroup); the trace shows the thread's last instructions",
+        )
+    adv_patch = None
+    if patch:
+        from .patch import suggest
+        p = suggest(ll, d, f)
+        if p is not None:
+            psrc = place(f.line)
+            adv_patch = {
+                "summary": p.summary,
+                "src": tidy(psrc) if psrc else None,
+                "diff": list(p.diff),
+                "verified_by_stage_b": True,
+            }
+    return {
+        "schema": "airlean-explain",
+        "schema_version": 1,
+        "airlean_version": __version__,
+        "recording": tidy(str(rec)),
+        "seq": int(seq),
+        "kernel": d.kernel,
+        "finding": {
+            "fingerprint": finding_fingerprint(f),
+            "kind": f.kind,
+            "tier": f.tier,
+            "line": int(f.line),
+            "src": tidy(f.src) if f.src else "",
+            "message": tidy(f.message),
+            "thread": [list(f.thread[0]), list(f.thread[1])],
+            "other_thread": ([list(f.other_thread[0]), list(f.other_thread[1])] if f.other_thread else None),
+        },
+        "hit": bool(hit),
+        "steps": steps,
+        "fault": fault,
+        "partner": partner,
+        "notes": all_notes,
+        "advisory_patch": adv_patch,
+        "air_path": tidy(str(ll)),
+    }
+
+
 def cmd_explain(a) -> int:
+    import json
+    import sys
+
     rec = Path(a.input)
     if not rec.exists():
         raise UsageError(f"no recording {rec}")
@@ -234,6 +362,18 @@ def cmd_explain(a) -> int:
             seq, pid = resolve_fingerprint(rec, a.fingerprint, pid=pid, need_thread=True)
     elif seq is None:
         raise UsageError("give --seq N or --fingerprint ID")
+    if getattr(a, "json", None):
+        doc = explain_data(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
+                           fingerprint=a.fingerprint)
+        payload = json.dumps(doc, indent=1) + "\n"
+        if a.json == "-":
+            out = getattr(a, "json_to", sys.stdout)
+            out.write(payload)
+        else:
+            p = Path(a.json)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload, encoding="utf-8")
+        return 0
     from .cli import tidy
     for line in explain(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
                         fingerprint=a.fingerprint):

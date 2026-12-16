@@ -713,8 +713,9 @@ first use, so `setup` only does it ahead of time.
 ### `airlean doctor`
 
 Checks that AIRLean can run on this machine and that its results can be trusted here. Each
-check prints `ok`, `warn` or `fail`, and under a warning or a failure one line of what to do.
-Exit status 0 when no check failed (warnings allowed), 4 when one did.
+check prints `ok`, `warn` or `fail` and, under a warning or a failure one line of what to do.
+Exit status 0 when no check failed (warnings allowed), 4 when one did. Pass `--json [FILE]`
+for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); default stdout).
 
 | Check | Fails or warns when |
 |---|---|

@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIRLean doctor document, schema version 1",
+  "description": "What `airlean doctor --json [FILE]` writes: environment and readiness checks.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "airlean_version",
+    "exit_code",
+    "passed",
+    "failed_count",
+    "warning_count",
+    "build",
+    "checks"
+  ],
+  "properties": {
+    "schema": {"const": "airlean-doctor"},
+    "schema_version": {"const": 1},
+    "airlean_version": {"type": "string"},
+    "exit_code": {"type": "integer", "enum": [0, 4]},
+    "passed": {"type": "boolean"},
+    "failed_count": {"type": "integer", "minimum": 0},
+    "warning_count": {"type": "integer", "minimum": 0},
+    "build": {
+      "type": "object",
+      "required": ["gpu_family", "macos", "macos_build", "chip"],
+      "properties": {
+        "gpu_family": {"type": ["string", "null"]},
+        "macos": {"type": ["string", "null"]},
+        "macos_build": {"type": ["string", "null"]},
+        "chip": {"type": ["string", "null"]}
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["status", "what", "detail", "fix"],
+        "properties": {
+          "status": {"enum": ["ok", "warn", "fail"]},
+          "what": {"type": "string"},
+          "detail": {"type": "string"},
+          "fix": {"type": "string"}
+        }
+      }
+    }
+  }
+}
