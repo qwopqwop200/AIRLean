@@ -1,4 +1,5 @@
 import AIRLean.Fuzz.Special
+import AIRLean.Fuzz.ValueMove
 import AIRLean.Bounds.Fuzz
 
 /-!
@@ -692,6 +693,67 @@ def checkAll (r : Req) : M Outcome := do
         match ← kRemInf r with
         | some o => pure o
         | none => check r) else check r
+    -- Value-movement, indexing, shape, comparison, uint, in-place, search, and order ops (ValueMove.lean)
+    | "as_strided" | "diagonal" | "diag_embed" | "flip" | "flip_slice" | "pad"
+    | "repeat" | "repeat_interleave" | "roll" | "tile" | "cat"
+    | "channel_shuffle" | "pixel_shuffle" | "pixel_unshuffle"
+    | "unfold" | "unfold2d" | "masked_select" | "copy_"
+    | "nonzero" | "argwhere" | "triu_indices" => kMove r
+    | "take" | "take_along_axis" | "take_flat" | "gather" | "index_select"
+    | "m_take" | "m_take_along" | "m_gather" | "u_gather" => kLookup r
+    | "put_along_axis" | "m_put_along" | "slice_update" | "scatter" | "u_scatter"
+    | "index_put" | "index_copy_" | "index_fill_" | "masked_scatter" => kScatSet r
+    | "at_add" | "scatter_add" | "index_add" | "index_add_" | "index_put_acc"
+    | "u_scatter_add" | "u_index_add" | "put" =>
+      if r.has "ti" then kScatSet r
+      else if (intBits (← r.str "dt")).isSome then kIntExt r "scatter_sum"
+      else viaModel r (kSum r · false)
+    | "m_scatter_op" | "index_reduce_" =>
+      if r.has "hits" then kIntExt r "scatter_sum"
+      else if r.has "x" && !r.has "self" then viaModel r (kSum r · false)
+      else kScatRed r
+    | "where" | "where_bcast" | "where_promote" | "m_where"
+    | "masked_fill" | "masked_fill_" => kSelect r
+    | "tril" | "triu" => kTri r
+    | "clip" | "clamp_t" => kClamp r
+    | "nan_to_num" => kNanToNum r
+    | "m_equal" | "m_not_equal" | "m_less" | "m_less_equal" | "m_greater" | "m_greater_equal"
+    | "t_eq" | "t_ne" | "t_lt" | "t_le" | "t_gt" | "t_ge"
+    | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "u_eq" | "u_ne" => kCmp r
+    | "m_logical_and" | "m_logical_or" | "m_logical_not"
+    | "t_logical_and" | "t_logical_or" | "t_logical_xor"
+    | "logical_and" | "logical_or" | "logical_xor" | "logical_not" => kLogic r
+    | "u_add" => kInt r "add"
+    | "u_sub" => kInt r "subtract"
+    | "u_mul" => kInt r "multiply"
+    | "u_maximum" => kInt r "maximum"
+    | "u_minimum" => kIntExt r "minimum"
+    | "u_bitwise_and" => kInt r "bitwise_and"
+    | "u_bitwise_xor" => kInt r "bitwise_xor"
+    | "u_bitwise_or" | "bitwise_or" => kIntExt r "bitwise_or"
+    | "bitwise_not" => kIntExt r "bitwise_not"
+    | "lshift" => kIntExt r "left_shift"
+    | "rshift" => kIntExt r "right_shift"
+    | "u_cast" => kIntExt r "cast"
+    | "u_prod" | "u_cumprod" => kIntExt r "prod"
+    | "u_any" => kAnyAll r false
+    | "u_all" => kAnyAll r true
+    | "t_gcd" | "gcd" => kIntExt r "gcd"
+    | "t_lcm" | "lcm" => kIntExt r "lcm"
+    | "m_divmod" =>
+      if (← r.str "part") == "0" then kIntExt r "divmod_q" else kIntExt r "divmod_r"
+    | "count_nonzero" | "u_count_nonzero" => kCountNZ r
+    | "searchsorted" | "searchsorted_batched" | "bucketize" => kSearch r
+    | "unique" => kUnique r
+    | "topk" => if op == "mlx.topk" then kOrder r "topk_unordered" else kSort r
+    | "topk_dt" => kSort r
+    | "argpartition" => kOrder r "argpartition"
+    | "kthvalue" => kOrder r "kthvalue"
+    | "median" => if op == "mlx.median" then kOrder r "mlx_median" else kOrder r "median"
+    | "median_dim" => kOrder r "median_dim"
+    | "nanmedian_dim" => kOrder r "nanmedian_dim"
+    | "mode" => kOrder r "mode"
+    | "minmax" => if (← r.str "part") == "0" then kExt r false else kExt r true
     | _ => check r
   | _ => check r
 
