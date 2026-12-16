@@ -38,10 +38,10 @@ Criteria before tagging 1.0.0:
 
 ## Measurement baseline
 
-- **Measurement baseline**: throughput/RSS in `scripts/ledger.py`, committed stage B support
-  ledger, cross-oracle disagreement ledger, and regenerated public benchmark/FP-sweep results
-  from a public commit (per-reason `cannot check` / `no checker` counts are in `stats`,
-  `coverage`, and `scripts/ledger.py`).
+- **Measurement baseline**: committed stage B support ledger, cross-oracle disagreement ledger,
+  and regenerated public benchmark/FP-sweep results from a public commit (per-reason
+  `cannot check` / `no checker` counts and throughput/RSS metrics are in `stats`, `coverage`,
+  and `scripts/ledger.py`).
 
 ## Proofs and the trust base
 

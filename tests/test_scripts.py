@@ -71,3 +71,12 @@ def test_parse_crosscheck_fails_when_nothing_was_compared(tmp_path, monkeypatch,
     monkeypatch.setattr(sys, "argv", ["parse_crosscheck.py", str(tmp_path), "--max-mb", "0"])
     assert mod["main"]() == 1
     assert "no kernel was compared" in capsys.readouterr().out
+
+
+def test_ledger_throughput_metrics_and_diff():
+    mod = runpy.run_path(str(SCRIPTS[0].parent / "ledger.py"), run_name="__mp_main__")
+    t = mod["throughput_metrics"](10000, 20, 2.5, 1.0, 2.5, 512.0)
+    assert t == {"steps_per_s": 4000.0, "launches_per_s": 8.0, "record_overhead_x": 2.5, "peak_rss_mb": 512.0}
+    a = {"r": {"launches": 10, "throughput": t, "counts": {}, "findings": []}}
+    b = {"r": {"launches": 10, "throughput": {**t, "steps_per_s": 5000.0}, "counts": {}, "findings": []}}
+    assert mod["diff"](a, b) == []

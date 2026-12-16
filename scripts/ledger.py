@@ -31,7 +31,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import resource
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -138,6 +140,23 @@ RUNS = {
 }
 
 
+def _peak_rss_mb() -> float:
+    self_rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    child_rss = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+    scale = 1024 * 1024 if sys.platform == "darwin" else 1024
+    return round(max(self_rss, child_rss) / scale, 1)
+
+
+def throughput_metrics(steps: int, launches: int, analyze_s: float,
+                       plain_s: float, record_s: float, peak_rss_mb: float) -> dict:
+    return {
+        "steps_per_s": round(steps / analyze_s, 1) if analyze_s > 0 else 0.0,
+        "launches_per_s": round(launches / analyze_s, 2) if analyze_s > 0 else 0.0,
+        "record_overhead_x": round(record_s / plain_s, 2) if plain_s > 0 else 0.0,
+        "peak_rss_mb": round(peak_rss_mb, 1),
+    }
+
+
 def run(name: str, models: Path, work: Path) -> dict:
     """Record run `name` into `work`, analyse it and return its ledger entry."""
     from airlean import bench, hazard
@@ -148,22 +167,37 @@ def run(name: str, models: Path, work: Path) -> dict:
     rec = work / f"{name}.jsonl"
     if prog == "llama":
         binary = Path(bench.GGML_SRC) / "build" / "bin" / "llama-completion"
-        ds = record([str(binary), "-m", str(models / "stories15M-q4_0.gguf")] + LLAMA_ARGS, rec,
-                    snapshot=True, check=True, timeout=600)
+        cmd = [str(binary), "-m", str(models / "stories15M-q4_0.gguf")] + LLAMA_ARGS
+        t0 = time.monotonic()
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+        plain_s = time.monotonic() - t0
+        t0 = time.monotonic()
+        ds = record(cmd, rec, snapshot=True, check=True, timeout=600)
+        record_s = time.monotonic() - t0
     else:
+        t0 = time.monotonic()
+        subprocess.run([str(bench.VENVS[venv]), "-c", prog], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+        plain_s = time.monotonic() - t0
+        t0 = time.monotonic()
         ds = record(prog, rec, snapshot=True, python=bench.VENVS[venv], check=True, timeout=600)
+        record_s = time.monotonic() - t0
     uniquify_kernel_names(ds)
     reps = []
+    t0 = time.monotonic()
     a = analyze_dispatches(ds, gpu=True, sem=True, repeats=3, sem_time_limit=SEM_TIME_LIMIT,
                            workers=1, gpu_workers=1, progress=lambda i, n, r: reps.append(r))
     hazard.merge_into(a, rec)
+    analyze_s = time.monotonic() - t0
     n = len(reps)
+    steps = sum(getattr(r, "steps", 0) or 0 for r in reps)
     analysed = [r for r in reps if not (r.unsupported or r.error)]
     bugs = a.bugs()
     return {"library": bench.LIBVER[venv], "dispatches": len(ds), "launches": n,
             "analysed_share": round(len(analysed) / n, 3) if n else 0.0,
             "exact_input_share": round(sum(bool(r.inputs_exact) for r in reps) / n, 3) if n else 0.0,
             "time_limited": sum(getattr(r, "elapsed", 0.0) >= SEM_TIME_LIMIT for r in reps),
+            "throughput": throughput_metrics(steps, n, analyze_s, plain_s, record_s, _peak_rss_mb()),
             "lean_cannot_check": dict(sorted(a.coverage.lean_cannot_check.items())),
             "lean_no_checker": dict(sorted(a.coverage.lean_no_checker.items())),
             "counts": dict(sorted(Counter(f"{f.tier} {f.kind}" for f in bugs).items())),
@@ -179,7 +213,7 @@ def diff(old: dict, new: dict) -> list[str]:
             out.append(f"{name}: {'new' if a is None else 'missing'}")
             continue
         out += [f"{name}: {k} {a.get(k)!r} -> {b.get(k)!r}" for k in a
-                if k not in ("findings", "counts") and a.get(k) != b.get(k)]
+                if k not in ("findings", "counts", "throughput") and a.get(k) != b.get(k)]
         fa, fb = [G._fmt(f) for f in a["findings"]], [G._fmt(f) for f in b["findings"]]
         out += [f"{name}: - {s}" for s in fa if s not in fb] + [f"{name}: + {s}" for s in fb if s not in fa]
     return out
