@@ -138,6 +138,7 @@ def test_lean_gate(monkeypatch):
     assert all(f.tier != SUSPECT and f.details["verdict"] == "lean" for f in KEEP)
     assert all(f.tier == SUSPECT and f.details["lean"].startswith("no checker: ") for f in DEMOTE)
     assert stats["lean:no checker"] == len(DEMOTE) and len(out) == len(fs)
+    assert sum(v for k, v in stats.items() if k.startswith("lean:no checker:")) == len(DEMOTE)
 
 
 def test_bench_fixtures_replay_in_lean(monkeypatch, tmp_path):

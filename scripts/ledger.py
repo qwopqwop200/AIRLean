@@ -164,6 +164,8 @@ def run(name: str, models: Path, work: Path) -> dict:
             "analysed_share": round(len(analysed) / n, 3) if n else 0.0,
             "exact_input_share": round(sum(bool(r.inputs_exact) for r in reps) / n, 3) if n else 0.0,
             "time_limited": sum(getattr(r, "elapsed", 0.0) >= SEM_TIME_LIMIT for r in reps),
+            "lean_cannot_check": dict(sorted(a.coverage.lean_cannot_check.items())),
+            "lean_no_checker": dict(sorted(a.coverage.lean_no_checker.items())),
             "counts": dict(sorted(Counter(f"{f.tier} {f.kind}" for f in bugs).items())),
             "findings": G._sorted(bugs)}
 

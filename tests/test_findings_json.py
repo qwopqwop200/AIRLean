@@ -129,3 +129,26 @@ def test_environment_names_the_analyser_and_the_recorded_program(monkeypatch, tm
 def test_report_requires_the_schema_keys():
     from airlean import cli
     assert list(cli.DOC_REQUIRED) == SCHEMA["required"]
+
+
+def test_witness_replay_reason_counts_in_json_stats_and_coverage(monkeypatch, tmp_path):
+    """Per-reason counts for 'cannot check' and 'no checker' appear in stats and coverage."""
+    from collections import Counter
+    d = Dispatch(kernel="k")
+    f_no_chk = Finding("race", DEFINITE, "k", "m", line=4, thread=((0, 0, 0), (0, 0, 0)),
+                       other_thread=((0, 0, 0), (1, 0, 0)),
+                       details={"source": "hazard-sem", "rule": "race-threadgroup"})
+    st = Counter({"lean:cannot check": 2, "lean:cannot check:replay: unsupported op": 2})
+    monkeypatch.setattr(cli, "_record", lambda c, out, a, snapshot=True: ([d], ProgramStatus(0)))
+    monkeypatch.setattr(analyze, "analyze_dispatches", lambda ds, **kw: analyze.Analysis(
+        findings=[f_no_chk], stats=st, coverage=analyze.Coverage(launches=1, full=1)))
+    js = tmp_path / "f.json"
+    cli.main(["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "--no-gpu", "--preview",
+              "--json", str(js), "-c", "pass"])
+    doc = json.loads(js.read_text())
+    assert errors(doc, SCHEMA) == []
+    assert doc["stats"]["lean:cannot check:replay: unsupported op"] == 2
+    assert doc["coverage"]["lean_cannot_check"] == {"replay: unsupported op": 2}
+    assert doc["stats"]["lean:no checker"] == 1
+    assert any(k.startswith("lean:no checker:") for k in doc["stats"])
+    assert sum(doc["coverage"]["lean_no_checker"].values()) == 1

@@ -244,6 +244,9 @@ def lean_replay(findings: list, certs: list, stats, failures: Optional[list] = N
                 p.write_text(json.dumps(c))
                 verdict, why = lean_check(p)
             stats[f"lean:{verdict}"] += 1
+            if verdict == UNCHECKED:
+                key = " ".join((why or "unknown").split())[:120]
+                stats[f"lean:cannot check:{key}"] += 1
             f.details = dict(f.details or {}, lean=f"{verdict}: {why}")
             if verdict == VERIFIED:
                 continue

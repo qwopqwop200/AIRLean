@@ -60,6 +60,8 @@
         "not_analysed": {"type": "object", "additionalProperties": {"type": "integer"}},
         "apple_not_replayed": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "why stage A did not replay the launches of not_analysed[\"Apple code\"]"},
         "replay_failed": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "launches whose stage A replay failed or timed out, by reason"},
+        "lean_cannot_check": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "stage B findings Lean witness replay could not check, by reason"},
+        "lean_no_checker": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "findings demoted because no Lean checker decided them, by reason"},
         "inter_dispatch": {"type": "string"},
         "gpu_validation": {"type": "string"},
         "recording": {"type": "array", "items": {"type": "string"},
