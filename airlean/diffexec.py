@@ -85,10 +85,12 @@ import contextlib
 import itertools
 import json
 import math
+import re
 import struct
 import sys
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from pathlib import Path
 from typing import Optional
 
 from . import verdict
@@ -96,6 +98,52 @@ from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 from .errors import ToolError
 
 KIND = "gpu-interp-mismatch"
+
+# AIR patterns associated with Apple Metal GPU back-end miscompiles (highest weight first):
+# bfloat conversions / bfloat arithmetic, SIMD-group / quad operations, emulated 64-bit ops.
+_RISK_BFLOAT_CONV = re.compile(
+    r"\bfptrunc\b[^\n]*\bto\s+(?:<\d+\s*x\s*)?bfloat\b"
+    r"|\bfpext\s+(?:<\d+\s*x\s*)?bfloat\b"
+    r"|@air\.convert\.[^\s(]*bfloat"
+)
+_RISK_BFLOAT = re.compile(r"\bbfloat\b")
+_RISK_SIMD = re.compile(r"@air\.(?:simd_|quad_|simdgroup_matrix)")
+_RISK_EMU64 = re.compile(
+    r"\b(?:sdiv|udiv|srem|urem)\s+(?:<\d+\s*x\s*)?i64\b"
+    r"|@air\.(?:s|u)?mul_hi\.i64"
+    r"|\b(?:sitofp|uitofp)\s+(?:<\d+\s*x\s*)?i64\b"
+    r"|\b(?:fptosi|fptoui)\b[^\n]*\bto\s+(?:<\d+\s*x\s*)?i64\b"
+    r"|\bdouble\b"
+)
+
+
+def risk_score_text(text: str) -> tuple[int, list[str]]:
+    """Compiler/driver miscompile risk score for textual AIR (`.ll`), used to prioritise the
+    default budget-limited Stage D sample. Returns `(score, tags)`; `0` means no risk pattern."""
+    score = 0
+    tags: list[str] = []
+    if _RISK_BFLOAT_CONV.search(text):
+        score += 4
+        tags.append("bfloat-conv")
+    elif _RISK_BFLOAT.search(text):
+        score += 3
+        tags.append("bfloat")
+    if _RISK_SIMD.search(text):
+        score += 2
+        tags.append("simd-group")
+    if _RISK_EMU64.search(text):
+        score += 1
+        tags.append("emulated-i64")
+    return score, tags
+
+
+def risk_score(ll_path: str | Path) -> tuple[int, list[str]]:
+    """Read textual AIR from `ll_path` and return its `(score, tags)`; `(0, [])` on read error."""
+    try:
+        text = Path(ll_path).read_text(errors="replace")
+    except OSError:
+        return 0, []
+    return risk_score_text(text)
 
 
 @dataclass
@@ -647,7 +695,7 @@ def diff_recording(path, *, only=None, max_n: Optional[int] = None, per_kernel: 
 
 def diff_dispatches(source, *, max_n: Optional[int] = None, per_kernel: int = 1,
                     opts: Optional[DiffOptions] = None, exact_only: bool = True, chain=False,
-                    progress=None, rec=None) -> list:
+                    progress=None, rec=None, deadline: Optional[float] = None) -> list:
     """diff_recording over dispatches already in memory (used by `airlean analyze/check
     --diffexec`). With `chain`, invalid snapshots are first reconstructed by chained GPU replay."""
     from .analyze import _inputs_exact
@@ -665,6 +713,8 @@ def diff_dispatches(source, *, max_n: Optional[int] = None, per_kernel: int = 1,
     for d in source:
         if max_n is not None and compared >= max_n:
             break
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if exact_only and not _inputs_exact(d):
             continue
         sig = launch_signature(d)
@@ -675,8 +725,16 @@ def diff_dispatches(source, *, max_n: Optional[int] = None, per_kernel: int = 1,
         if per.get(key, 0) >= per_kernel:
             continue
         per[key] = per.get(key, 0) + 1
+        d_opts = opts
+        if deadline is not None:
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                break
+            if rem < opts.time_limit or rem < opts.full_time:
+                d_opts = replace(opts, time_limit=min(opts.time_limit, rem),
+                                 full_time=min(opts.full_time, rem))
         try:
-            r = diff_dispatch(d, opts)
+            r = diff_dispatch(d, d_opts)
         except ToolError:       # verdictcheck failed: exit 4
             raise
         except Exception as e:  # noqa: BLE001
