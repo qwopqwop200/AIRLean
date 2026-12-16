@@ -269,8 +269,9 @@ is not the same as running the program itself under `MTL_SHADER_VALIDATION=1`.
 
 Of the 12 bugs not re-detected:
 
-- 8 have no detection path (`path: none`): N80, B-torch201745, B-tinygrad18701, B-torch187089,
-  B-torch175190 and the three candle bugs.
+- 8 had no detection path (`path: none`) in that run: N80, B-torch201745 (now detected via
+  `sentinel_variant`: Lean `sentinel-leads` -> beyond-sentinel fuzz query -> `CONFIRMED`
+  `pytorch#201745`), B-tinygrad18701, B-torch187089, B-torch175190 and the three candle bugs.
 - 2 were untiered functional candidates in that run: B-inductor-argtie, B-inductor-misc (now
   triaged to `CONFIRMED` by `airlean/targets/triage.py` via `verdictcheck` `observed` `harness`
   and `gpu-error`; see GPU gate snapshots).
@@ -463,6 +464,6 @@ From the re-detection run above:
   Non-exact float mismatches stay `SUSPECT` unless stage D or `fuzzcheck` confirms them;
   B-inductor-argtie (exact index mismatch) and B-inductor-misc (deterministic Metal compile
   error with CPU passing) both reach `CONFIRMED` in the GPU gate.
-- **No detection path (8 bugs):** N80, B-torch201745, B-tinygrad18701, B-torch187089,
-  B-torch175190 and the three candle bugs. They were found by hand-written sweeps or by a Rust
-  harness (candle has no target).
+- **No detection path (7 bugs; 8 in the snapshot above):** N80, B-tinygrad18701, B-torch187089,
+  B-torch175190 and the three candle bugs (`B-torch201745` now uses `sentinel_variant`). They were
+  found by hand-written sweeps or by a Rust harness (candle has no target).

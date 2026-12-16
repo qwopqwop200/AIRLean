@@ -87,6 +87,7 @@ import AIRLean.Verdict.Observed
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.FuzzGate
 import AIRLean.Verdict.BarrierLint
+import AIRLean.Verdict.SentinelLint
 import AIRLean.Verdict.PatchAccept
 import AIRLean.PerfWrites
 import AIRLean.Nan.Count

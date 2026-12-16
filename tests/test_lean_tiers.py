@@ -32,6 +32,7 @@ SITES = {
     "airlean/bench.py:run_ggml_audit": (3, READ),
     "airlean/bench.py:run_large": (1, "observed.decide (large-tensor)"),
     "airlean/bench.py:run_large_stride": (1, READ),
+    "airlean/bench.py:run_sentinel_variant": (1, READ),
     "airlean/bench.py:run_target": (2, READ),
     "airlean/buildfail.py:findings": (1, LEAN),
     "airlean/cli.py:_tiers": (2, READ),

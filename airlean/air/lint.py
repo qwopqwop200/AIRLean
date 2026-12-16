@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import struct
 
 from ..dispatch import DEFINITE, SUSPECT, Finding
 
@@ -106,14 +107,59 @@ def barrier_leads(text: str, kernel=None) -> dict:
     return out
 
 
+def _decode_bits(fkind: str, bits: int) -> float:
+    """Decode an IEEE float bit pattern (`half`, `bfloat`, `float`, `double`) to Python float."""
+    if fkind == "half":
+        return float(struct.unpack("<e", struct.pack("<H", bits & 0xFFFF))[0])
+    if fkind == "bfloat":
+        return float(struct.unpack("<f", struct.pack("<I", (bits & 0xFFFF) << 16))[0])
+    if fkind == "float":
+        return float(struct.unpack("<f", struct.pack("<I", bits & 0xFFFFFFFF))[0])
+    if fkind == "double":
+        return float(struct.unpack("<d", struct.pack("<Q", bits & 0xFFFFFFFFFFFFFFFF))[0])
+    return float("nan")
+
+
+def sentinel_leads(text: str, kernel=None) -> dict:
+    """SUSPECT `lint-lead` findings per function of the module `text` (of `kernel`, or of every
+    defined function): verdictcheck derives them (`sentinel-leads`,
+    lean/AIRLean/Verdict/SentinelLint.lean) for float max/min reductions seeded with a large finite
+    sentinel constant instead of +-inf. Always SUSPECT only; feed leads to
+    `airlean.fuzz.sentinel_variant` to confirm via the Lean fuzz gate."""
+    from .. import verdict
+    (got,) = verdict.ask([{"op": "sentinel-leads", "text": text, "kernel": kernel}])
+    if "error" in got:
+        raise ValueError(str(got["error"])[:300])
+    out = {}
+    for k in got["kernels"]:
+        fs = []
+        for x in k["leads"]:
+            val = _decode_bits(x["fkind"], int(x["bits"]))
+            ide = "-inf" if x["dir"] == "max" else "+inf"
+            fs.append(Finding(
+                kind="lint-lead", tier=SUSPECT, kernel=k["name"], line=x["line"],
+                message=(f"float {x['dir']} reduction (`{x['callee']}`) at AIR line {x['line']} "
+                         f"is seeded with finite sentinel {val:g} (AIR line {x['seed_line']}) "
+                         f"instead of {ide}: rows whose elements all lie beyond {val:g} can "
+                         f"return the sentinel instead of the true extremum (a lead: run a "
+                         f"variant query beyond {val:g} through the fuzz gate to confirm)"),
+                details={"source": "lint", "rule": "identity-sentinel", "dir": x["dir"],
+                         "fkind": x["fkind"], "bits": int(x["bits"]), "sentinel": val,
+                         "seed_line": x["seed_line"], "callee": x["callee"]}))
+        out[k["name"]] = fs
+    return out
+
+
 def main(argv=None) -> int:
-    """`python -m airlean.air.lint FILE.ll | LIB.metallib ... [-k REGEX]`: print the lint-lead
-    findings (barrier divergence) of every kernel."""
+    """`python -m airlean.air.lint FILE.ll | LIB.metallib ... [-k REGEX] [--rule ...]`: print
+    lint-lead findings (barrier divergence and/or finite identity sentinels) of every kernel."""
     import argparse
 
     ap = argparse.ArgumentParser(prog="python -m airlean.air.lint", description=main.__doc__)
     ap.add_argument("inputs", nargs="+")
     ap.add_argument("--kernel", "-k", default=None, help="regex on kernel names")
+    ap.add_argument("--rule", choices=("barrier", "sentinel", "all"), default="barrier",
+                    help="which lint-lead rule to run (default: barrier)")
     a = ap.parse_args(argv)
     rx = re.compile(a.kernel) if a.kernel else None
     n = leads = 0
@@ -126,7 +172,14 @@ def main(argv=None) -> int:
             jobs = [(None, lambda: inp)]
         for k, ll in jobs:
             try:
-                got = barrier_leads(open(str(ll())).read(), k)
+                src = open(str(ll())).read()
+                got: dict = {}
+                if a.rule in ("barrier", "all"):
+                    for nm, fs in barrier_leads(src, k).items():
+                        got.setdefault(nm, []).extend(fs)
+                if a.rule in ("sentinel", "all"):
+                    for nm, fs in sentinel_leads(src, k).items():
+                        got.setdefault(nm, []).extend(fs)
             except (OSError, ValueError) as e:  # one bad module must not stop the audit
                 print(f"{k or inp}: not analysed ({type(e).__name__}: {e})")
                 continue

@@ -270,6 +270,15 @@ w = torch.zeros(37, 8, device=dev); off = torch.tensor([0], device=dev); ready()
 r = F.embedding_bag(torch.tensor([1, 37], device=dev), w, off, mode='sum'); ready()
 """
 
+SNIP_TORCH201745 = _TORCH + """
+import torch.nn.functional as F
+q = torch.randn(1, 2, 1, 64, device=dev, dtype=torch.float32)
+k = torch.randn(1, 2, 1024, 64, device=dev, dtype=torch.float32)
+v = torch.randn(1, 2, 1024, 64, device=dev, dtype=torch.float32)
+m = torch.zeros(1, 2, 1, 1024, device=dev, dtype=torch.float32); ready()
+r = F.scaled_dot_product_attention(q, k, v, attn_mask=m); ready()
+"""
+
 
 def _regress(lib):
     mod = __import__(f"airlean.workloads.{lib}_known", fromlist=["script"])
@@ -363,9 +372,8 @@ def registry() -> list:
                       input_origin="targeted"))
     C.append(_fz("B-mlx4780", "B-mlx4780", "B", "numeric", "mlx0324", "expm1", [2160680981896200463, 1528043031722395530],
                  known="mlx#4780", attr="expm1"))
-    C.append(_none("B-torch201745", "B", "numeric", "no fuzz seed of the original attention sweep was "
-                   "kept; the KnownBug signature exists (pytorch#201745) but needs kL >= 1024, qL <= 8 and "
-                   "a finfo.min mask, which the sdpa generator rarely draws"))
+    C.append(Case("B-torch201745", "B-torch201745", "B", "numeric", "torch215", "sentinel_variant",
+                  dict(code=SNIP_TORCH201745, known="pytorch#201745"), input_origin="auto"))
     C.append(_none("B-tinygrad18701", "B", "abort", "tinygrad target cases are functional only "
                    "(status error: CompileError); not re-run here (bench covers no tinygrad venv path yet)"))
     C.append(_fz("B-mlx4605", "B-mlx4605", "B", "memory", "mlx0325", "rms_norm_wview", [2552555999798518307],
@@ -1254,6 +1262,68 @@ def run_diffexec_probe(case: Case, timeout: float) -> Result:
     return r
 
 
+def run_sentinel_variant(case: Case, timeout: float) -> Result:
+    """Record a clean program, scan its AIR with Lean `sentinel-leads` (SUSPECT leads only), and
+    run the derived beyond-sentinel variant queries through the fuzz Triage gate in the case venv."""
+    from airlean.fuzz.sentinel_variant import leads_from_dispatches
+    from airlean.record.recorder import record
+
+    p = case.params
+    lib = "mlx" if case.venv.startswith("mlx") else "torch"
+    wd = _workdir(case.id)
+    rec_path = wd / "rec.jsonl"
+    r = _result(case)
+    try:
+        ds = record(p["code"], str(rec_path), snapshot=True, python=VENVS[case.venv],
+                    timeout=timeout, check=False)
+    except Exception as e:  # noqa: BLE001
+        r.status, r.detail = ERROR, f"record: {type(e).__name__}: {str(e)[-300:]}"
+        return r
+    if not ds:
+        r.status, r.detail = ERROR, "no dispatches recorded"
+        return r
+    leads = leads_from_dispatches(ds)
+    if not leads:
+        r.detail = f"{len(ds)} dispatches; 0 sentinel leads"
+        r.status = CLEAN if case.control else MISSED
+        return r
+    leads_file = wd / "leads.json"
+    out_file = wd / "variant_result.json"
+    leads_file.write_text(json.dumps([l.to_dict() for l in leads]))
+    out_file.unlink(missing_ok=True)
+    worker = (
+        "import json, sys; from airlean.dispatch import Finding; "
+        "from airlean.fuzz.sentinel_variant import cases_for_lead, run_variant_cases; "
+        "leads = [Finding(**d) for d in json.loads(open(sys.argv[1]).read())]; "
+        "cases = [c for l in leads for c in cases_for_lead(l, lib=sys.argv[2])]; "
+        "recs = run_variant_cases(cases, sys.argv[2], sys.argv[3]); "
+        "open(sys.argv[4], 'w').write(json.dumps({'cases': len(cases), 'records': recs}, default=str))"
+    )
+    rc, tail = _run([VENVS[case.venv], "-c", worker, str(leads_file), lib, str(wd / "fuzz"), str(out_file)], timeout)
+    if rc == TOOL:
+        raise ToolError(f"{case.id}: sentinel variant worker stopped with a tool failure: {tail[-400:]}")
+    if not out_file.exists():
+        r.status, r.detail = ERROR, f"sentinel variant worker rc={rc}: {tail[-400:]}"
+        return r
+    out = json.loads(out_file.read_text())
+    recs = out.get("records") or []
+    r.detail = f"{len(leads)} sentinel lead(s), {out.get('cases', 0)} variant case(s), {len(recs)} triage record(s)"
+    conf = [x for x in recs if x.get("tier") == "confirmed"]
+    if case.control:
+        r.status = control_status(bool(conf), True)
+        r.findings = conf
+        return r
+    if conf:
+        r.status, r.stage, r.tier = DETECTED, "sentinel-lint+fuzz", "CONFIRMED"
+        r.known = conf[0].get("known") or ""
+        r.labelled_known = bool(p.get("known")) and r.known == p["known"]
+        r.findings = conf[:4]
+    else:
+        r.status, r.stage, r.tier = SUSPECT_ONLY, "sentinel-lint", "SUSPECT"
+        r.findings = [_fsum(l.to_dict()) for l in leads[:4]]
+    return r
+
+
 def _result(case: Case) -> Result:
     return Result(case.id, case.bug, case.section, case.cls, LIBVER.get(case.venv, case.venv), case.path,
                   status=MISSED, input_origin=case.input_origin, detail=case.reason)
@@ -1297,6 +1367,8 @@ def execute(case: Case, *, timeout: float, workers: int) -> Result:
             r = run_diffexec_probe(case, timeout)
         elif case.path == "ggml_audit":
             r = run_ggml_audit(case, timeout)
+        elif case.path == "sentinel_variant":
+            r = run_sentinel_variant(case, timeout)
         else:
             r = _result(case)
             r.status = SKIP_NONE

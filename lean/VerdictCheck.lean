@@ -9,6 +9,7 @@ import AIRLean.Verdict.Fixups
 import AIRLean.Verdict.Select
 import AIRLean.Verdict.RuleIds
 import AIRLean.Verdict.BarrierLint
+import AIRLean.Verdict.SentinelLint
 import AIRLean.Verdict.PatchAccept
 import AIRLean.Verdict.Requests
 import AIRLean.Verdict.AirInfo
@@ -177,6 +178,7 @@ def answer (j : Json) : Except String Json := do
       reportJson r (validationTier exact late sure mfp kernel r)).toArray)])
   | .str "lint" => Lint.answer j
   | .str "barrier-leads" => BarrierLint.answer j
+  | .str "sentinel-leads" => SentinelLint.answer j
   | .str "patch-accept" => PatchAccept.answer j
   | .str "fixups" => Fixups.answer j
   | .str "observed" =>

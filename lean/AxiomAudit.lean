@@ -574,3 +574,4 @@ end AxiomAudit
   AIRLean.Fuzz.decideExact_confirmed_ne
   AIRLean.Fuzz.decideIntList_confirmed_not_mem
   AIRLean.Fuzz.special_confirmed_ne
+  AIRLean.Verdict.SentinelLint.ofFunction_sound
