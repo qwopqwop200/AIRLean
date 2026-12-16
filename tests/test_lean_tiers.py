@@ -20,6 +20,7 @@ LEAN = "the tier is a Lean checker's answer"
 SITES = {
     "airlean/__init__.py:None": (2, READ),
     "airlean/air/lint.py:float_cas_compare": (1, LEAN),     # verdictcheck lint's findings (findings_sound)
+    "airlean/air/matrix.py:to_findings": (1, LEAN),         # verdictcheck build-fail's tier answer
     "airlean/analyze.py:confirm_by_fill": (2, GUARD),          # replayed: verify.lean_replay
     "airlean/analyze.py:triage_suspects": (1, GUARD),
     "airlean/apicheck.py:_concurrency": (1, LEAN),
@@ -36,6 +37,7 @@ SITES = {
     "airlean/bench.py:run_target": (2, READ),
     "airlean/buildfail.py:findings": (1, LEAN),
     "airlean/cli.py:_tiers": (2, READ),
+    "airlean/cli.py:cmd_merge": (2, READ),
     "airlean/cli.py:write_report": (2, READ),
     "airlean/diffexec.py:_misaligned_finding": (1, GUARD),
     "airlean/diffexec.py:_compare": (2, LEAN),                 # verdictcheck's stage_d answer
@@ -55,6 +57,9 @@ SITES = {
     "airlean/fuzz/triage.py:run": (2, LEAN),               # verdictcheck's fuzz gate + call-order observed gate
     "airlean/hazard/access.py:decide": (2, LEAN),
     "airlean/hazard/lean.py:None": (4, LEAN),
+    "airlean/htmlreport.py:_counts": (2, READ),
+    "airlean/htmlreport.py:html_report": (2, READ),
+    "airlean/htmlreport.py:markdown_report": (2, READ),
     "airlean/kernelid.py:findings": (1, LEAN),
     "airlean/leanstageb.py:_finding": (1, GUARD),
     "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
@@ -68,7 +73,9 @@ SITES = {
     # regress --fixed-air: a DEFINITE on the fixed build fails the run; never reported as a bug
     "airlean/pipeline.py:summarize": (2, READ),
     "airlean/pytest_plugin.py:None": (2, READ),
-    "airlean/pytest_plugin.py:pytest_terminal_summary": (2, READ),
+    "airlean/pytest_plugin.py:pytest_terminal_summary": (4, READ),
+    "airlean/shard.py:None": (2, READ),
+    "airlean/shard.py:merge_json_reports": (4, READ),
     "airlean/targets/ggml_audit/runner.py:audit": (4, "ggml audit: observed.decide (ggml); 'confirmed' is None "
                                                       "when Lean does not confirm"),
     "airlean/targets/ggml_audit/runner.py:exit_status": (1, READ),
@@ -169,7 +176,7 @@ def test_verify_takes_no_python_check(monkeypatch, tmp_path, capsys):
     import json
 
     from airlean import cli, verify
-    monkeypatch.setattr(verify, "lean_check", lambda *a: ("cannot check", "replay: no model of x"))
+    monkeypatch.setattr(verify, "lean_check", lambda *a, **kw: ("cannot check", "replay: no model of x"))
     assert not hasattr(verify, "verify")
     p = tmp_path / "c.json"
     p.write_text(json.dumps({"schema": verify.SCHEMA, "finding": {"kind": "oob-read"}}))

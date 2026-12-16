@@ -6,6 +6,8 @@ import struct
 import pytest
 
 from airlean import leanstageb
+
+pytestmark = pytest.mark.toolchain
 from airlean.air.compile import available_sdks, supported_stds
 from airlean.air.matrix import compile_matrix
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch

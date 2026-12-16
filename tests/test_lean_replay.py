@@ -847,8 +847,9 @@ def test_simdgroup_matrix_values(bins, tmp_path, monkeypatch, body, verdict, mea
 
 
 @pytest.mark.parametrize("body,a,claim", [
-    # exp2 of a computed value, half exp: the tables decide them
-    ("o[int(exp2(float(a[i]) + 0.5f)) + 63] = 1;", 64 * [0], DEFINITE),
+    # exp2 near an integer boundary (log2(3) ~= 1.5849625: SpecUlp interval straddles 3.0, so the
+    # GPU table is required to pin int(exp2(...))), and half exp: the tables decide them
+    ("o[int(exp2(float(a[i]) + 1.5849625f)) + 63] = 1;", 64 * [0], DEFINITE),
     ("o[int(exp(((device const half*)a)[i])) + 63] = 1;", 64 * [0], DEFINITE),
     # a use the back end may rewrite with the call (b / sqrt(a) is b * rsqrt(a)): unknown
     ("o[int(1.0f / exp2(float(a[i]))) + 63] = 1;", 64 * [0], SUSPECT),

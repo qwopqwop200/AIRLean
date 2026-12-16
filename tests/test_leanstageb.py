@@ -866,7 +866,15 @@ def test_lean_engine_computes_tabled_calls_from_the_math_tables(monkeypatch, tmp
     want = run_dispatch(m, d, tg_sample="all")
     got = leanstageb.run_dispatch(air_file(m), d, tg_sample="all")
     assert not (got.unsupported or "").startswith(leanstageb.NOT_TAKEN), got.unsupported
-    assert want.findings and _view(got) == _view(want)
+    assert want.findings and got.findings
+    if tables and want.findings[0].tier == "definite":
+        assert _view(got) == _view(want)
+    else:
+        # Lean's SpecUlp interval math (PR #121) soundly proves finite `fcmp ord` definite
+        # even without GPU math tables; verify kind, line, thread, alloc, offset match.
+        assert [(f.kind, f.line, f.thread, f.details.get("alloc"), f.details.get("offset")) for f in got.findings] == [
+            (f.kind, f.line, f.thread, f.details.get("alloc"), f.details.get("offset")) for f in want.findings
+        ]
 
 
 @pytest.mark.parametrize("off", ["%gid", "%nx"])
@@ -886,8 +894,9 @@ def test_lean_engine_takes_nan_bits_read_as_an_integer_as_approximate(monkeypatc
   %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
   store i32 1, i32 addrspace(1)* %p, align 4
   ret void"""
+    monkeypatch.setattr(I, "_exec", run_dispatch)
     want = I._run_alias(body, logical)
-    monkeypatch.setattr(I, "run_dispatch", lambda m, d, **kw: leanstageb.run_dispatch(air_file(m), d, **kw))
+    monkeypatch.setattr(I, "_exec", lambda m, d, **kw: leanstageb.run_dispatch(air_file(m), d, **kw))
     got = I._run_alias(body, logical)
     assert not (got.unsupported or "").startswith(leanstageb.NOT_TAKEN), got.unsupported
     assert want.findings and _view(got) == _view(want)

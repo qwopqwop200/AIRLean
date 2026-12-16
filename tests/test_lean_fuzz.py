@@ -243,18 +243,19 @@ def test_nan_inputs(fuzzcheck):
 
 
 def test_undocumented_inputs_unchecked(fuzzcheck):
-    """Inputs the libraries document no rule for stay unchecked: NaN in any / all and in
-    logaddexp, a quantization step below MLX's scale floor, PyTorch's norms (no documented
-    algorithm); expm1 propagates NaN (IEEE 754)."""
+    """Inputs the libraries document no rule for stay unchecked: NaN in any / all,
+    a quantization step below MLX's scale floor, PyTorch's norms (no documented
+    algorithm); expm1 and logaddexp propagate NaN (IEEE 754 / SpecialVal)."""
     nan, one, zero = LF.hx(np.nan), LF.hx(1.0), LF.hx(0.0)
     tiny = ",".join(LF.hx(1.0 + k * 2.0 ** -23) for k in range(32))
     lines = [f"op=mlx.any dt=float32 gpu=1 x={zero},{nan}", f"op=mlx.any dt=float32 gpu=0 x={zero},{one}",
              f"op=torch.logaddexp dt=float32 gpu={one} x={nan} y={one}",
+             f"op=torch.logaddexp dt=float32 gpu={nan} x={nan} y={one}",
              f"op=mlx.quantize dt=float32 gpu={LF.hx(2.0)} x={tiny} j=0 bits=8",
              f"op=mlx.expm1 dt=float32 gpu={one} x={nan}", f"op=mlx.expm1 dt=float32 gpu={nan} x={nan}",
              f"op=torch.layer_norm dt=float32 gpu={LF.hx(9.0)} x={zero},{one} j=0 eps={LF.hx(1e-5)}"]
-    assert [a["verdict"] for a in fuzzcheck(lines)] == ["unchecked", "confirmed", "unchecked", "unchecked",
-                                                        "confirmed", "within", "unchecked"]
+    assert [a["verdict"] for a in fuzzcheck(lines)] == ["unchecked", "confirmed", "confirmed", "within",
+                                                        "unchecked", "confirmed", "within", "unchecked"]
 
 
 def test_remainder_infinite_divisor(fuzzcheck):

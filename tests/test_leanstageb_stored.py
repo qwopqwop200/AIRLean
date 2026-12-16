@@ -59,8 +59,10 @@ def both_engines(monkeypatch):
             return want
         return both
 
-    for mod in (test_sem_pointers, test_sem_sparse, test_sem_ir):
+    for mod in (test_sem_pointers, test_sem_sparse):
         monkeypatch.setattr(mod, "run_dispatch", check(mod.run_dispatch))
+    from sem_ref import run_dispatch as ref_run_dispatch
+    monkeypatch.setattr(test_sem_ir, "_exec", check(ref_run_dispatch))
     yield
     assert seen, "no launch ran"
 

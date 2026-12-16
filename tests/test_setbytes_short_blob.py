@@ -3,10 +3,14 @@ from __future__ import annotations
 
 import struct
 
+import pytest
+
 from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
 from airlean.runopts import SemOptions
+
+pytestmark = pytest.mark.toolchain
 
 _METAL_SRC = """\
 #include <metal_stdlib>

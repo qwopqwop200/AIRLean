@@ -55,7 +55,7 @@ def test_a_check_run_that_was_not_trustworthy_is_a_failure(monkeypatch, code, wa
     clean run: the script fails (exit 4) instead of passing the target."""
     mt = _module(SCRIPT, "model_targets")
     name = next(iter(TARGETS))
-    monkeypatch.setattr(mt, "check", lambda *a: {"exit": code, "notes": [], "findings": []})
+    monkeypatch.setattr(mt, "check", lambda *a, **kw: {"exit": code, "notes": [], "findings": []})
     assert mt.main([name]) == want
 
 
@@ -65,10 +65,10 @@ def test_a_known_finding_does_not_hide_an_untrusted_run(monkeypatch):
     mt = _module(SCRIPT, "model_targets")
     name, known = next(iter(TARGETS)), "definite div-by-zero kernel_x"
     monkeypatch.setitem(TARGETS, name, replace(TARGETS[name], known=(known,)))
-    monkeypatch.setattr(mt, "check", lambda *a: {"exit": 1, "findings": [known],
-                                                 "notes": ["run not trustworthy: the program crashed"]})
+    monkeypatch.setattr(mt, "check", lambda *a, **kw: {"exit": 1, "findings": [known],
+                                                       "notes": ["run not trustworthy: the program crashed"]})
     assert mt.main([name]) == 4
-    monkeypatch.setattr(mt, "check", lambda *a: {"exit": 1, "findings": [known], "notes": []})
+    monkeypatch.setattr(mt, "check", lambda *a, **kw: {"exit": 1, "findings": [known], "notes": []})
     assert mt.main([name]) == 0
 
 

@@ -137,9 +137,18 @@ def step_clock(monkeypatch):
 
 
 def _ir_run(body, gen, **kw):
-    from test_sem_ir import run
+    from sem_ref import run_dispatch as ref_run_dispatch
+    from test_sem_ir import mod
+    from airlean.dispatch import BufferBinding, Dispatch
     inp = False if gen else np.array([0] * 4, np.int32)
-    return run(body + "  ret void", inp=inp, options=SemOptions(time_limit=60), **kw)
+    bufs = [BufferBinding(0, 16, data=bytes(16), data_valid=True),
+            BufferBinding(1, 16, data=None) if inp is False
+            else BufferBinding(1, inp.nbytes, data=inp.tobytes(), data_valid=True)]
+    d = Dispatch(kernel="k", dispatch_kind="threads", grid=(4, 1, 1),
+                 threads_per_threadgroup=(4, 1, 1), buffers=bufs)
+    r = ref_run_dispatch(mod(body + "  ret void"), d, options=SemOptions(time_limit=60), **kw)
+    assert r.unsupported is None, r.unsupported
+    return r
 
 
 def test_time_limit_stops_inside_a_threadgroup(step_clock):

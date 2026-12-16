@@ -123,15 +123,17 @@ def test_texel_not_known_is_never_confirmed(bins, tmp_path):
     got = check(bins, _relined(c, lambda d: d["textures"][0].pop("buffer")), tmp_path)
     assert got[0] == "cannot check" and "past faults whose results" in got[1], got
     got = check(bins, _relined(c, lambda d: d["textures"][0].update(pixel_format=80)), tmp_path)
-    assert got[0] == "cannot check" and "pixel format 80" in got[1], got
+    assert got[0] == "cannot check" and "does not model" in got[1], got
 
 
-def test_writable_buffer_texture_is_not_modelled(bins, tmp_path):
+def test_writable_buffer_texture_is_modelled(bins, tmp_path):
+    """PR #133 modeled writable buffer-backed textures in Check/Texture.lean: the OOB write
+    on o[i + 1] replays and verifies cleanly."""
     out = run(tmp_path, f"texture2d<uint, access::read_write> t [[texture(0)]], device const uint* raw [[buffer(1)]], {OUT}",
               "t.write(uint4(1), uint2(i, 0)); o[i + 1] = int(raw[i]);",
               [_buf(0, bytes(128), "0xa"), _buf(1, bytes(128), "raw")], [_tex(0, 53, 32, 1, "raw", 128)])
     got = check(bins, cert_of(out, "oob-write"), tmp_path)
-    assert got[0] == "cannot check" and "a writable texture made from buffer raw" in got[1], got
+    assert got[0] == "verified", got
 
 
 def test_race_beside_a_texture_query_is_confirmed(bins, tmp_path):

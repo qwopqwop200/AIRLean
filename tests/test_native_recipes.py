@@ -33,6 +33,7 @@ def test_native_recipe_files_and_docs():
         assert (NATIVE / rel).is_file(), rel
 
 
+@pytest.mark.toolchain
 def test_metallib_build_phase_script(tmp_path: Path):
     """Compile cmake_metal/kernel.metal -> default.metallib and check via xcode_build_phase.sh."""
     air = tmp_path / "kernel.air"
