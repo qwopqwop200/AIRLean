@@ -189,7 +189,6 @@ def test_freeze_keeps_garbage_but_stops_poison():
 
 @pytest.fixture(scope="module")
 def ll():
-    pytest.importorskip("llvmlite")
     from conftest import metal_toolchain
     if not metal_toolchain():
         pytest.skip("Metal compiler not available")

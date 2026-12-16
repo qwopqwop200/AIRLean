@@ -13,6 +13,7 @@ Exit 1 when a module/kernel mismatches or nothing was compared, else 0.
 from __future__ import annotations
 
 import argparse
+import gzip
 import json
 import math
 import os
@@ -25,10 +26,144 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-import llvmlite.binding as llvm  # noqa: E402
-
 from airlean import leanexe  # noqa: E402
 from airlean.paths import mlx_air_dir  # noqa: E402
+
+
+def _load_llvm():
+    import llvmlite.binding as llvm
+    try:
+        llvm.initialize()           # llvmlite >= 0.45 initializes itself and raises here
+    except RuntimeError:
+        pass
+    llvm.initialize_native_target()
+    llvm.initialize_native_asmparser()
+    return llvm
+
+
+class _FrozenOperand:
+    """Minimal operand view matching llvmlite's operand methods used by compare_*."""
+    __slots__ = ("_kind", "_val")
+
+    def __init__(self, spec):
+        if spec is None:
+            self._kind, self._val = None, None
+        else:
+            self._kind, self._val = spec[0], spec[1]
+
+    def get_constant_value(self, round_fp: bool = False):
+        if self._kind == "i":
+            return int(self._val)
+        if self._kind == "f" and round_fp:
+            if self._val == "nan":
+                return float("nan")
+            if self._val == "inf":
+                return float("inf")
+            if self._val == "-inf":
+                return float("-inf")
+            return float(self._val)
+        return None
+
+    def __str__(self) -> str:
+        return f"frozen({self._kind}:{self._val})"
+
+
+class _FrozenInstr:
+    __slots__ = ("opcode", "operands")
+
+    def __init__(self, opcode: str, operands: list):
+        self.opcode = opcode
+        self.operands = [_FrozenOperand(o) for o in operands]
+
+
+class _FrozenBlock:
+    __slots__ = ("instructions",)
+
+    def __init__(self, instructions: list):
+        self.instructions = instructions
+
+
+class _FrozenFunction:
+    __slots__ = ("name", "is_declaration", "blocks")
+
+    def __init__(self, name: str, data: dict):
+        self.name = name
+        self.is_declaration = False
+        n_blocks = int(data["n_blocks"])
+        ops = data["ops"]
+        same_ops = data["same_ops"]
+        instrs = []
+        si = 0
+        for op in ops:
+            if op in _SAME_ORDER:
+                instrs.append(_FrozenInstr(op, same_ops[si]))
+                si += 1
+            else:
+                instrs.append(_FrozenInstr(op, []))
+        # Group all instructions into block 0 and pad empty blocks so len(blocks) matches.
+        if n_blocks <= 0:
+            self.blocks = []
+        else:
+            self.blocks = [_FrozenBlock(instrs)] + [_FrozenBlock([]) for _ in range(n_blocks - 1)]
+
+
+class FrozenModule:
+    """Serializable LLVM 14 module view consumed by compare_lean_module and compare_kernel."""
+
+    def __init__(self, data: dict):
+        self._fns = {name: _FrozenFunction(name, fdata) for name, fdata in data.items()}
+        self.functions = list(self._fns.values())
+
+    def get_function(self, name: str):
+        return self._fns[name]
+
+
+def _encode_operand(lo):
+    try:
+        v = lo.get_constant_value()
+    except Exception:
+        v = None
+    if isinstance(v, int) and not isinstance(v, bool):
+        return ["i", v]
+    try:
+        fv = lo.get_constant_value(round_fp=True)
+    except Exception:
+        fv = None
+    if isinstance(fv, float):
+        if math.isnan(fv):
+            return ["f", "nan"]
+        if math.isinf(fv):
+            return ["f", "inf" if fv > 0 else "-inf"]
+        return ["f", fv]
+    return None
+
+
+def extract_llvm_module(lm) -> dict:
+    """Extract the compact JSON-serializable LLVM 14 view of `lm` for FrozenModule."""
+    out = {}
+    for f in lm.functions:
+        if f.is_declaration:
+            continue
+        blocks = list(f.blocks)
+        ops = []
+        same_ops = []
+        for b in blocks:
+            for ins in b.instructions:
+                op = ins.opcode
+                ops.append(op)
+                if op in _SAME_ORDER:
+                    same_ops.append([_encode_operand(lo) for lo in ins.operands])
+        out[f.name] = {"n_blocks": len(blocks), "ops": ops, "same_ops": same_ops}
+    return out
+
+
+def _load_frozen(path: str) -> dict:
+    p = Path(path)
+    raw = gzip.decompress(p.read_bytes()).decode() if p.suffix == ".gz" else p.read_text()
+    data = json.loads(raw)
+    if isinstance(data, dict) and "leandiff" in data and isinstance(data["leandiff"], dict):
+        return data["leandiff"]
+    return data
 
 # ops whose LLVM operand order equals ours (instr.args)
 _SAME_ORDER = {"add", "sub", "mul", "sdiv", "udiv", "srem", "urem", "shl", "lshr", "ashr", "and",
@@ -176,6 +311,8 @@ def _compare_ref_kernel(m, lm) -> tuple:
     return bad, n_fn, nconst
 
 
+compare_kernel = _compare_ref_kernel
+
 DEFAULT_DIR = str(mlx_air_dir("head"))
 
 
@@ -184,16 +321,12 @@ def main(argv=None) -> int:
     ap.add_argument("ll_dir", nargs="?", default=DEFAULT_DIR)
     ap.add_argument("--parser", choices=("lean", "ref"), default="lean",
                     help="parser to cross-check against llvmlite (default: lean)")
+    ap.add_argument("--frozen", default=None,
+                    help="JSON(.gz) file with frozen LLVM 14 reference snapshots (no llvmlite needed)")
     ap.add_argument("--n", type=int, default=200)
     ap.add_argument("--max-mb", type=float, default=30.0)
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
-    try:
-        llvm.initialize()           # llvmlite >= 0.45 initializes itself and raises here
-    except RuntimeError:
-        pass
-    llvm.initialize_native_target()
-    llvm.initialize_native_asmparser()
 
     every = _collect_ll_files(args.ll_dir)
     if not every:
@@ -201,6 +334,21 @@ def main(argv=None) -> int:
     files = [f for f in every if os.path.getsize(f) <= args.max_mb * 1e6]
     skipped = [os.path.basename(f) for f in every if f not in files]
     rng = random.Random(args.seed)
+
+    frozen_map = _load_frozen(args.frozen) if args.frozen else None
+    llvm = None
+    if frozen_map is None and files:
+        llvm = _load_llvm()
+
+    def _get_lm(fpath: str):
+        if frozen_map is not None:
+            for key in (fpath, os.path.basename(fpath),
+                        os.path.relpath(fpath, args.ll_dir) if os.path.isdir(args.ll_dir) else fpath):
+                if key in frozen_map:
+                    return FrozenModule(frozen_map[key])
+            raise KeyError(f"no frozen LLVM 14 snapshot for {os.path.basename(fpath)}")
+        with open(fpath) as fh:
+            return llvm.parse_assembly(fh.read())
 
     t0 = time.time()
     n_ok = n_bad = n_fn = nconst = 0
@@ -211,8 +359,7 @@ def main(argv=None) -> int:
         parsed = parse_with_airparse(sample_files) if sample_files else {}
         for f in sorted(sample_files):
             try:
-                with open(f) as fh:
-                    lm = llvm.parse_assembly(fh.read())
+                lm = _get_lm(f)
             except Exception as e:
                 rejected.append((os.path.basename(f), str(e).splitlines()[0][:200]))
                 continue
@@ -239,8 +386,7 @@ def main(argv=None) -> int:
             by_file.setdefault(f, []).append(k)
         for f, ks in sorted(by_file.items()):
             try:
-                with open(f) as fh:
-                    lm = llvm.parse_assembly(fh.read())
+                lm = _get_lm(f)
             except Exception as e:
                 rejected.append((os.path.basename(f), str(e).splitlines()[0][:200]))
                 continue

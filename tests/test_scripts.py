@@ -55,7 +55,6 @@ def test_sanitize_recorder_shows_why_the_analyzer_failed(tmp_path):
 
 
 def test_parse_crosscheck_stops_on_a_folder_without_ll_files(tmp_path, monkeypatch):
-    pytest.importorskip("llvmlite")
     mod = runpy.run_path(str(SCRIPTS[0].parent / "parse_crosscheck.py"), run_name="__mp_main__")
     monkeypatch.setattr(sys, "argv", ["parse_crosscheck.py", str(tmp_path)])
     with pytest.raises(SystemExit) as e:
@@ -65,7 +64,6 @@ def test_parse_crosscheck_stops_on_a_folder_without_ll_files(tmp_path, monkeypat
 
 def test_parse_crosscheck_fails_when_nothing_was_compared(tmp_path, monkeypatch, capsys):
     """Every file skipped (too large) or rejected by llvmlite is not a pass."""
-    pytest.importorskip("llvmlite")
     (tmp_path / "k.ll").write_text("define void @k() {\n  ret void\n}\n")
     mod = runpy.run_path(str(SCRIPTS[0].parent / "parse_crosscheck.py"), run_name="__mp_main__")
     monkeypatch.setattr(sys, "argv", ["parse_crosscheck.py", str(tmp_path), "--max-mb", "0"])
