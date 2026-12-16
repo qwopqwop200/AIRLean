@@ -178,7 +178,10 @@ def test_layer_norm():
 When pytest was not started under the recorder, the plugin starts it again in the same process
 under the recorder, with the same arguments: with `--airlean` before collecting the tests, for
 marked tests after collecting them (they are then collected twice). A pytest started under
-`airlean env` is used as it is. pytest-xdist (`-n`) is not supported.
+`airlean env` is used as it is. With pytest-xdist (`-n`), pass `--airlean` (or start pytest
+under `airlean env`): the controller restarts once under the recorder with a shared blob store so
+every worker inherits `DYLD_INSERT_LIBRARIES`, isolates each worker in its own subfolder, and
+aggregates worker summaries and wall-clock overhead in the terminal report.
 
 For each checked test, the GPU work of its call phase (not its fixtures' setup and teardown) is
 recorded into a recording of its own, analysed when the test ends, and the recording is deleted
