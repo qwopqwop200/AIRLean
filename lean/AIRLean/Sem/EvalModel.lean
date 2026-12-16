@@ -871,10 +871,10 @@ private theorem evalAddr_undefOf_none {v : Val} (h : evalAddr v = none) :
   | ptr _ p => exact h
   | _ => rfl
 
-private theorem gep_allocOf {L : Layout} {src : Ty} {b : Val} {idx : Array Val} {v : Val}
-    (h : Concrete.gep L src b idx = .ok v) :
+private theorem gep1_allocOf {L : Layout} {src : Ty} {b : Val} {idx : Array Val} {v : Val}
+    (h : Concrete.gep1 L src b idx = .ok v) :
     (evalAddr b).map Prod.fst = (evalAddr v).map Prod.fst := by
-  unfold Concrete.gep at h
+  unfold Concrete.gep1 at h
   cases b with
   | ptr as p =>
     simp only [bind, Except.bind] at h
@@ -886,6 +886,21 @@ private theorem gep_allocOf {L : Layout} {src : Ty} {b : Val} {idx : Array Val} 
         subst h
         by_cases h0 : p.alloc = 0 <;> simp [evalAddr, h0]
   | _ => simp [Concrete.unsup] at h
+
+private theorem gep_allocOf {L : Layout} {src : Ty} {b : Val} {idx : Array Val} {v : Val}
+    (h : Concrete.gep L src b idx = .ok v) :
+    (evalAddr v).map Prod.fst = none ∨ (evalAddr b).map Prod.fst = (evalAddr v).map Prod.fst := by
+  unfold Concrete.gep Concrete.gepWith at h
+  split at h
+  · exact .inr (gep1_allocOf h)
+  · split at h
+    · simp [Concrete.unsup] at h
+    · simp only [bind, Except.bind, pure, Except.pure] at h
+      split at h
+      · cases h
+      · simp only [Except.ok.injEq] at h
+        subst h
+        exact .inl rfl
 
 private theorem addrspacecast_allocOf {dst : Ty} {x v : Val}
     (h : Eval.lift1 (fun u => match u with
@@ -966,8 +981,9 @@ theorem evalSem_ok (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat → 
                 · simp only [pure, Except.pure, Except.ok.injEq] at hdet
                   subst hdet
                   left; simp [TaintNIFull.Sem.allocOf, evalSem, hpz]
-                · right
-                  exact ⟨0, by simp, _, rfl, gep_allocOf hdet⟩
+                · rcases gep_allocOf hdet with hnone | heq
+                  · left; simp [TaintNIFull.Sem.allocOf, evalSem, hnone]
+                  · right; exact ⟨0, by simp, _, rfl, heq⟩
       · cases hp
     | cast op fl src dst pz ap =>
       simp only [evalSem, evalProv] at hp hs

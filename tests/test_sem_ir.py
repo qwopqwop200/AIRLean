@@ -1424,3 +1424,74 @@ def test_approximate_result_of_garbage_is_suspect():
     use as an address is SUSPECT (`approx_shadow` taints the Bad; Lean `Sh.approx` too)."""
     r = run(APPROX_UNINIT)
     assert kinds(r) == [] and "uninit-read" in kinds(r, SUSPECT)
+
+
+def test_vector_extract_bits_buggy_and_fixed():
+    """Vector air.extract_bits (F11): buggy extracts an OOB index (DEFINITE oob-write),
+    fixed masks it in bounds (clean)."""
+    decl = "declare <2 x i32> @air.extract_bits.u.v2i32(<2 x i32>, <2 x i32>, <2 x i32>)\n"
+    buggy = """  %v0 = insertelement <2 x i32> undef, i32 %gid, i32 0
+  %v1 = insertelement <2 x i32> %v0, i32 80, i32 1
+  %ex = call <2 x i32> @air.extract_bits.u.v2i32(<2 x i32> %v1, <2 x i32> <i32 0, i32 4>, <2 x i32> <i32 2, i32 4>)
+  %idx = extractelement <2 x i32> %ex, i32 1
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    fixed = buggy.replace("i32 80, i32 1", "i32 48, i32 1")  # 48 >> 4 = 3 (in bounds of 4-int out)
+    assert kinds(run(buggy, extra=decl)) == ["oob-write"]
+    assert kinds(run(fixed, extra=decl)) == []
+
+
+def test_vector_insert_bits_buggy_and_fixed():
+    """Vector air.insert_bits (F11): buggy inserts bits creating OOB index 5 (DEFINITE oob-write),
+    fixed creates in-bounds index 3 (clean)."""
+    decl = "declare <2 x i32> @air.insert_bits.v2i32(<2 x i32>, <2 x i32>, <2 x i32>, <2 x i32>)\n"
+    buggy = """  %ins = call <2 x i32> @air.insert_bits.v2i32(<2 x i32> <i32 0, i32 1>, <2 x i32> <i32 1, i32 1>, <2 x i32> <i32 0, i32 2>, <2 x i32> <i32 1, i32 2>)
+  %idx = extractelement <2 x i32> %ins, i32 1
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    fixed = buggy.replace("<i32 0, i32 2>, <2 x i32> <i32 1, i32 2>",
+                          "<i32 0, i32 1>, <2 x i32> <i32 1, i32 1>")  # 1 | (1 << 1) = 3
+    assert kinds(run(buggy, extra=decl)) == ["oob-write"]
+    assert kinds(run(fixed, extra=decl)) == []
+
+
+def test_vector_with_overflow_buggy_and_fixed():
+    """Vector llvm.uadd.with.overflow.v2i32 (F11): lane 1 overflows; buggy ignores the overflow
+    bit and writes OOB via zext(ovf)+3=4, fixed guards on the overflow bit (clean)."""
+    decl = "declare { <2 x i32>, <2 x i1> } @llvm.uadd.with.overflow.v2i32(<2 x i32>, <2 x i32>)\n"
+    buggy = """  %r = call { <2 x i32>, <2 x i1> } @llvm.uadd.with.overflow.v2i32(<2 x i32> <i32 1, i32 -1>, <2 x i32> <i32 2, i32 2>)
+  %ovfs = extractvalue { <2 x i32>, <2 x i1> } %r, 1
+  %ov1 = extractelement <2 x i1> %ovfs, i32 1
+  %o = zext i1 %ov1 to i32
+  %idx = add i32 %o, 3
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    fixed = """  %r = call { <2 x i32>, <2 x i1> } @llvm.uadd.with.overflow.v2i32(<2 x i32> <i32 1, i32 -1>, <2 x i32> <i32 2, i32 2>)
+  %ovfs = extractvalue { <2 x i32>, <2 x i1> } %r, 1
+  %ov1 = extractelement <2 x i1> %ovfs, i32 1
+  br i1 %ov1, label %done, label %wr
+wr:
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 10
+  store i32 1, i32 addrspace(1)* %p, align 4
+  br label %done
+done:
+  ret void"""
+    assert kinds(run(buggy, extra=decl)) == ["oob-write"]
+    assert kinds(run(fixed, extra=decl)) == []
+
+
+def test_vector_gep_buggy_and_fixed():
+    """Vector GEP index (F11): scalar base + <2 x i32> index produces <2 x ptr>; buggy extracts
+    lane 1 (index 4 -> DEFINITE oob-write), fixed extracts lane 1 (index 3 -> clean)."""
+    buggy = """  %v0 = insertelement <2 x i32> undef, i32 %gid, i32 0
+  %v1 = insertelement <2 x i32> %v0, i32 4, i32 1
+  %ptrs = getelementptr inbounds i32, i32 addrspace(1)* %out, <2 x i32> %v1
+  %p = extractelement <2 x i32 addrspace(1)*> %ptrs, i32 1
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    fixed = buggy.replace("i32 4, i32 1", "i32 3, i32 1")
+    assert kinds(run(buggy)) == ["oob-write"]
+    assert kinds(run(fixed)) == []

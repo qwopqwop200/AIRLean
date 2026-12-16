@@ -230,13 +230,33 @@ def bitcast (L : Layout) (src dst : Ty) (x : Val) : R Val := do
   let (d, s) ← L.encode src x n
   L.decode dst d s 0
 
-def gep (L : Layout) (src : Ty) (b : Val) (idx : Array Val) : R Val := do
+/-- Scalar `getelementptr`: one base pointer and scalar integer indices. -/
+def gep1 (L : Layout) (src : Ty) (b : Val) (idx : Array Val) : R Val := do
   let .ptr as p := b | unsup "getelementptr base"
   let is ← idx.toList.mapM fun
     | .int w x => if okW w then pure (w, x) else unsup s!"GEP index i{w}"
     | _ => unsup "vector or non-integer GEP index"
   let d ← L.gepOffset src is
   pure (.ptr as ⟨p.alloc, p.off + wrap64 d⟩)
+
+/-- Lift a scalar GEP evaluator `f` to handle scalar or vector base/index operands. -/
+def gepWith (f : Ty → Val → Array Val → R Val) (src : Ty) (b : Val) (idx : Array Val) : R Val :=
+  match Int.V.vecLen (#[b] ++ idx) with
+  | none => f src b idx
+  | some n =>
+    match (#[b] ++ idx).mapM (Int.V.lanes n) with
+    | none => unsup "vector GEP operands of different lengths"
+    | some ls => do
+      let mut out := #[]
+      for i in [0:n] do
+        let lane := ls.map (·[i]!)
+        out := out.push (← f src lane[0]! (lane.extract 1 lane.size))
+      return .vec out
+
+/-- `getelementptr`, supporting both scalar and vector base/index operands (broadcasting scalars
+to the vector length per LLVM IR LangRef). -/
+def gep (L : Layout) (src : Ty) (b : Val) (idx : Array Val) : R Val :=
+  gepWith (gep1 L) src b idx
 
 /-! ## Intrinsics -/
 
