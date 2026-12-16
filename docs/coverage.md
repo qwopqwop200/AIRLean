@@ -176,3 +176,24 @@ construct". The list is an upper bound per kernel (the construct may sit on a pa
 takes), and it does not see stops that depend on values (an operand outside a modelled case, a
 launch's limits). `--json FILE` keeps the per-kernel lists; for recordings the table also counts
 launches.
+
+### Committed support ledger
+
+The figures below come from [stageb-support.json](stageb-support.json) (commit `9077afd9`,
+Metal toolchain `32023.922`); `tests/test_coverage.py` checks that the tables match the file.
+
+| Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
+|---|---:|---:|---:|---|
+| MLX 0.32.5 | 19,723 | 3 | 99.98% | `air.load.system_coherent.volatile.i32.p1i32` (2), `air.store.system_coherent.volatile.i32.p1i32` (2) |
+| PyTorch 2.15.0 MPS | 19,455 | 0 | 100.00% | — |
+| llama.cpp b13115 | 1,643 | 12 | 99.27% | `__tensorops_impl_matmul2d_op_run_tg_b16_dv_b16_tg_f32_v2` (6), `__tensorops_impl_matmul2d_op_run_tg_f16_dv_f16_tg_f32_v2` (6) |
+
+Runtime value-dependent stop histogram on the four ledger workloads (`scripts/ledger.py`,
+`fixed_sampling`):
+
+| Workload | Library | Launches | Analysed | Apple code skipped | Value-dependent stops |
+|---|---|---:|---:|---:|---|
+| `mlx_tiny_lm_q4` | mlx 0.32.5 | 280 | 280 | 0 | 0 |
+| `torch_tiny_lm_f16` | torch 2.15.0 | 163 | 75 | 88 | 0 |
+| `torch_cnn` | torch 2.15.0 | 19 | 8 | 11 | 0 |
+| `llama_s15m_q4_0` | llama.cpp/ggml b13115 | 215 | 215 | 0 | 0 |

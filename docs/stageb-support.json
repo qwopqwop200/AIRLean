@@ -1,0 +1,67 @@
+{
+ "date": "2026-12-16",
+ "commit": "9077afd9",
+ "metal_toolchain": "32023.922",
+ "static_support": {
+  "mlx": {
+   "version": "MLX 0.32.5",
+   "source": "mlx.metallib",
+   "shipped_kernels": 19723,
+   "blocked_kernels": 3,
+   "by_construct": {
+    "intrinsic air.load.system_coherent.volatile.i32.p1i32": 2,
+    "intrinsic air.store.system_coherent.volatile.i32.p1i32": 2
+   }
+  },
+  "torch": {
+   "version": "PyTorch 2.15.0 MPS",
+   "source": "libtorch_cpu.dylib (embedded metallib)",
+   "shipped_kernels": 19455,
+   "blocked_kernels": 0,
+   "by_construct": {}
+  },
+  "ggml": {
+   "version": "llama.cpp b13115",
+   "source": "ggml-metal embedded sources (39 files)",
+   "shipped_kernels": 1643,
+   "blocked_kernels": 12,
+   "by_construct": {
+    "intrinsic __tensorops_impl_matmul2d_op_run_tg_b16_dv_b16_tg_f32_v2": 6,
+    "intrinsic __tensorops_impl_matmul2d_op_run_tg_f16_dv_f16_tg_f32_v2": 6
+   }
+  }
+ },
+ "runtime_stops": {
+  "runs": {
+   "mlx_tiny_lm_q4": {
+    "library": "mlx 0.32.5",
+    "launches": 280,
+    "analysed": 280,
+    "apple_code_skipped": 0,
+    "value_dependent_stops": {}
+   },
+   "torch_tiny_lm_f16": {
+    "library": "torch 2.15.0",
+    "launches": 163,
+    "analysed": 75,
+    "apple_code_skipped": 88,
+    "value_dependent_stops": {}
+   },
+   "torch_cnn": {
+    "library": "torch 2.15.0",
+    "launches": 19,
+    "analysed": 8,
+    "apple_code_skipped": 11,
+    "value_dependent_stops": {}
+   },
+   "llama_s15m_q4_0": {
+    "library": "llama.cpp/ggml b13115",
+    "launches": 215,
+    "analysed": 215,
+    "apple_code_skipped": 0,
+    "value_dependent_stops": {}
+   }
+  },
+  "overall_value_dependent_stops": {}
+ }
+}
