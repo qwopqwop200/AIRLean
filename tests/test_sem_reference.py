@@ -23,10 +23,23 @@ import numpy as np
 import pytest
 
 from air_ref.parse import load_kernel, parse_module
+from airlean.dispatch import BufferBinding, Dispatch
+from sem_ref import run_dispatch as _ref_run_dispatch
 from sem_ref.compile import make_icmp_fn, make_int_binop_closure, make_int_scalar_fn
 from sem_ref.layout import Layout
 from sem_ref.state import Bad
-from test_sem_ir import kinds, out, run
+from test_sem_ir import kinds, mod, out
+
+
+def run(body, n=4, inp=None, extra="", **kw):
+    inp = np.arange(n, dtype=np.int32) if inp is None else inp
+    bufs = [BufferBinding(0, 4 * n, data=bytes(4 * n), data_valid=True),
+            BufferBinding(1, inp.nbytes, data=inp.tobytes(), data_valid=True)]
+    d = Dispatch(kernel="k", dispatch_kind="threads", grid=(n, 1, 1),
+                 threads_per_threadgroup=(n, 1, 1), buffers=bufs)
+    r = _ref_run_dispatch(mod(body, extra), d, **kw)
+    assert r.unsupported is None, r.unsupported
+    return r
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = sorted((ROOT / "tests/fixtures/regress").glob("*.ll.gz"))

@@ -4,9 +4,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.leanstageb import run_dispatch
+
+pytestmark = pytest.mark.toolchain
 
 
 def _compile(tmp_path: Path, name: str, src: str) -> Path:

@@ -14,6 +14,8 @@ from airlean.pack import pack_recording, unpack_recording
 from airlean.recording import file_sha256
 from airlean.validate import validate
 
+pytestmark = pytest.mark.toolchain
+
 _OOB_METAL = """
 #include <metal_stdlib>
 using namespace metal;

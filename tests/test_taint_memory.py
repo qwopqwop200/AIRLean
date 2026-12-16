@@ -95,9 +95,18 @@ def test_unknown_writes_taint_all_writable_memory():
     assert got == [(DEFINITE, None), (SUSPECT, "all")]
 
 
+def _ref_run(kernel, d, **kw):
+    from air_ref.parse import load_kernel
+    from sem_ref import run_dispatch as ref_run_dispatch
+    from test_sem_kernels import ll_path
+    r = ref_run_dispatch(load_kernel(ll_path(SRC), kernel), d, **kw)
+    assert r.unsupported is None, r.unsupported
+    return r
+
+
 def test_budget_exhausted_demotes_later_definites(monkeypatch):
     monkeypatch.setattr(machine, "MW_BUDGET", 0)
-    [f] = findings("imp_other_alloc", None)
+    [f] = _ref_run("imp_other_alloc", launch("imp_other_alloc", None, THREADS["imp_other_alloc"]), seed=0).findings
     assert (f.kind, f.tier, f.details["taint_fallback"]) == ("oob-read", SUSPECT, "saturated")
 
 
@@ -110,9 +119,9 @@ def test_multi_fill_catches_implicit_flows_without_hybrid_taint(monkeypatch):
     monkeypatch.setattr(machine.Machine, "taint_writes", lambda self, fr, descs: None)
     for kernel, fill in (("imp_mem", "max"), ("imp_dev", "max"), ("imp_addr", "zero")):
         d = launch(kernel, None, THREADS[kernel])
-        [f] = run(kernel, d, src=SRC, options=machine.SemOptions(fills=())).findings
+        [f] = _ref_run(kernel, d, options=machine.SemOptions(fills=())).findings
         assert f.tier == DEFINITE                       # the gap the multi-fill net has to catch
-        [f] = run(kernel, d, src=SRC).findings
+        [f] = _ref_run(kernel, d).findings
         assert (f.tier, f.details["multi_fill"][fill]) == (SUSPECT, "absent"), kernel
 
 

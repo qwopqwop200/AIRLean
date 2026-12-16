@@ -380,6 +380,8 @@
   "airlean nan-origin": ["--code", "--debug", "--help", "--instr", "--keep", "--quiet", "--timeout", "-c", "-h", "-q"],
   "airlean explain": ["--debug", "--finding", "--help", "--last", "--pid", "--seq", "-h"],
   "airlean perf": ["--debug", "--help", "--no-gpu", "-h"],
-  "airlean prove": ["--cert", "--check-cert", "--debug", "--gpu", "--help", "--json", "--samples", "--seed", "--timeout", "-h"]
+  "airlean prove": ["--cert", "--check-cert", "--debug", "--gpu", "--help", "--json", "--samples", "--seed", "--timeout", "-h"],
+  "airlean merge": ["--debug", "--help", "--output", "-h", "-o"],
+  "airlean stream": ["--debug", "--duration", "--help", "--json", "--max-pending", "--once", "--pattern", "--settle", "-h"]
  }
 }

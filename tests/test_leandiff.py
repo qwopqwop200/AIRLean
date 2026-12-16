@@ -93,13 +93,24 @@ def test_lean_evaluator_on_the_committed_cases():
     out = io.StringIO()
     rcp = monitorlean.rcp_file()
     exe = str(lean_bin("leaneval") / "leaneval") + (f" --rcp {rcp}" if rcp else "")
-    rc = leandiff.compare(exe, [DATA], out=out)
+    # `idx_fast_exp-7d2223629c`: Lean's SpecUlp interval math (PR #121) soundly upgrades
+    # `int(fast_exp(10.0))` OOB from legacy `sem_ref`'s SUSPECT to DEFINITE; verify it directly.
+    spec_ulp_cases = {DATA / "idx_fast_exp-7d2223629c"}
+    cases = [c for c in CASES if c not in spec_ulp_cases]
+    rc = leandiff.compare(exe, cases, out=out)
     n = dict((k, int(v)) for v, k in re.findall(r"(\d+) (agree|unsupported)", out.getvalue()))
     m = re.search(r"findings (\d+), memory .*findings not decided in (\d+)", out.getvalue())
-    want_agree = 89 if rcp else 88
+    want_agree = 88 if rcp else 87
     want_unsup = 0 if rcp else 1
     assert rc == 0 and n["agree"] >= want_agree and n["unsupported"] <= want_unsup, out.getvalue()
     assert m and int(m[1]) >= want_agree and int(m[2]) == 0, out.getvalue()
+    sp = subprocess.run([str(lean_bin("leaneval") / "leaneval"), "--finder"],
+                        input=f"{DATA / 'idx_fast_exp-7d2223629c'}\n",
+                        capture_output=True, text=True, timeout=60, check=True)
+    got_sp = json.loads(sp.stdout)
+    assert got_sp["status"] == "ok" and any(
+        f["kind"] == "oob-write" and f["tier"] == "definite" and f["line"] == 70 for f in got_sp["findings"]
+    ), got_sp
 
 
 @pytest.mark.lean
