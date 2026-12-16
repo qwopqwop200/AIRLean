@@ -1077,7 +1077,7 @@ static void pso_created(id pso, id fn, NSString *img) {
     if (fp) [p addEntriesFromDictionary:fp];
     if (!p[@"kernel"]) p[@"kernel"] = [(id<MTLFunction>)fn name] ?: @"";
     if (img && !p[@"caller_image"]) p[@"caller_image"] = img;
-    if (g_dedupe_n > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
+    if (g_dedupe_n > 0 || g_max_bytes > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
     set_prov(pso, p);
 }
 
@@ -2105,22 +2105,29 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     if (e->tables) put_function_tables(d, e, seq);
     d[@"origin"] = origin;
     // Test suites and models repeat the same launch many times: after N snapshots of a launch
-    // signature, record it without data (MTLREC_DEDUPE_N); over the budget, every launch.
+    // signature, record it without data (MTLREC_DEDUPE_N). Under a byte budget (MTLREC_MAX_BYTES),
+    // allocate fairly across signatures: unseen signatures (seen == 0) may use up to the full
+    // budget, while repeated snapshots (seen >= 1) stop at budget >> seen so reserve remains for
+    // new signatures.
     t_nosnap = NO;
     t_waitpend = g_snapshot && (waits_pending() || enqueued_ahead(e->cb));
     NSString *skipped = nil, *sig = nil;
+    if ((g_dedupe_n > 0 || g_max_bytes > 0) && !t_ind && !t_ind4 && !t_icb_pend)
+        sig = dedupe_signature(e, prov, kind, grid, tpt, origin);
+    LOCK;
+    NSUInteger seen = sig ? [g_sigs countForObject:sig] : 0;
+    BOOL keep = sig && [g_keepsigs containsObject:sig];
     if (g_max_bytes > 0) {
-        LOCK;
-        if (g_out_bytes >= g_max_bytes) skipped = @"budget";
-        UNLOCK;
+        unsigned long long cap = (sig && seen > 0 && !keep)
+            ? (g_max_bytes >> (seen < 30 ? seen : 30))
+            : g_max_bytes;
+        if (g_out_bytes >= cap) skipped = @"budget";
     }
-    if (g_dedupe_n > 0 && !skipped && !t_ind && !t_ind4 && !t_icb_pend && (sig = dedupe_signature(e, prov, kind, grid, tpt, origin))) {
-        LOCK;
+    if (!skipped && g_dedupe_n > 0 && sig && seen >= (NSUInteger)g_dedupe_n && !keep)
+        skipped = @"dedupe";
+    if (!skipped && sig)
         [g_sigs addObject:sig];
-        if ([g_sigs countForObject:sig] > (NSUInteger)g_dedupe_n && ![g_keepsigs containsObject:sig])
-            skipped = @"dedupe";
-        UNLOCK;
-    }
+    UNLOCK;
     t_nosnap = skipped != nil;
     NSMutableArray *bufs = [NSMutableArray array], *byts = [NSMutableArray array], *nils = [NSMutableArray array];
     NSMutableArray *res = [NSMutableArray array], *fix = [NSMutableArray array];
