@@ -113,7 +113,8 @@ def tables (extra : List KnownBug) : Json :=
       ("macos", match kb.macos with | some (lo, hi) => .arr #[.str lo, optStr hi] | none => .arr #[]),
       ("when", kb.when.toJson), ("documented", .bool kb.documented)]).toArray),
     ("preview", Json.mkObj (previewTable.map fun (k, v) => (k, .str v))),
-    ("tested_builds", .arr (testedBuilds.map fun (f, m) => .arr #[.str f, .str m]).toArray),
+    ("tested_builds", .arr (testedBuilds.map fun (f, m, b, c) =>
+      .arr #[.str f, .str m, .str b, .str c]).toArray),
     ("measured_rules", .arr (measuredRules.map .str).toArray),
     ("rules", .arr (rules.map fun p => .str p.1).toArray),
     ("rule_ids", .arr (ruleIds.map fun (k, v) => .arr #[.str k, .str v]).toArray),
@@ -139,7 +140,9 @@ def answer (j : Json) : Except String Json := do
     let f ← Finding.ofJson (get j "finding")
     let fam := match get j "family" with | .str s => s | _ => ""
     let mac := match get j "macos" with | .str s => s | _ => ""
-    let (capped, tier) := hwGate f fam mac
+    let bld := match get j "macos_build" with | .str s => s | _ => ""
+    let chip := match get j "chip" with | .str s => s | _ => ""
+    let (capped, tier) := hwGate f fam mac bld chip
     pure (Json.mkObj [("capped", .bool capped), ("tier", .str tier)])
   | .str "known" =>
     let f ← Finding.ofJson (get j "finding")

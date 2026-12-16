@@ -151,11 +151,16 @@ def cap_untested(findings, build: Optional[tuple] = None) -> None:
     if not findings:
         return
     from . import doctor
-    fam, mac = build if build is not None else doctor.current_build()
+    raw = build if build is not None else doctor.current_build()
+    fam = raw[0] if len(raw) > 0 else ""
+    mac = raw[1] if len(raw) > 1 else ""
+    bld = raw[2] if len(raw) > 2 else ""
+    chip = raw[3] if len(raw) > 3 else ""
     got = verdict.answers("the hardware build gate", [
-        {"op": "hw_gate", "finding": _record(f), "family": fam or "", "macos": mac or ""}
+        {"op": "hw_gate", "finding": _record(f),
+         "family": fam or "", "macos": mac or "", "macos_build": bld or "", "chip": chip or ""}
         for f in findings])
-    where = f"{fam or 'unknown GPU'} on macOS {mac or 'unknown'}"
+    where = doctor._fmt_build(fam, mac or "", bld or "", chip or "")
     for f, g in zip(findings, got):
         if not g["capped"]:
             continue

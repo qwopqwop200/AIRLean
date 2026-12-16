@@ -17,10 +17,10 @@ from .errors import OK as EXIT_OK, TOOL
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
-# The builds (GPU family, macOS major.minor) AIRLean's MEASURED hardware rules were measured on
-# (docs/apple-gpu.md, research/results.json) and its test suite runs on. docs/compat.md lists
-# the same builds (tests/test_doctor.py checks it).
-TESTED = {("Apple9", "27.2")}
+# The builds (GPU family, macOS major.minor, OS build, chip) AIRLean's MEASURED hardware rules
+# were measured on (docs/apple-gpu.md, research/results.json) and its test suite runs on.
+# docs/compat.md lists the same builds (tests/test_doctor.py checks it).
+TESTED = {("Apple9", "27.2", "26B123", "Apple M4 Pro")}
 
 TOOLS = ("metal", "metal-as", "metal-opt", "metallib")    # what airlean.air.compile runs
 
@@ -97,13 +97,32 @@ def macos() -> str:
     return ".".join(platform.mac_ver()[0].split(".")[:2])
 
 
-def current_build() -> tuple[str, str]:
-    """(GPU family, macOS major.minor) of this machine, or ('', macos) with no Apple GPU."""
+@functools.lru_cache(maxsize=1)
+def macos_build() -> str:
+    """macOS build string (e.g. '26B123'), or '' when unavailable."""
+    for cmd in (["sysctl", "-n", "kern.osversion"], ["sw_vers", "-buildVersion"]):
+        try:
+            r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+            if r.returncode == 0 and r.stdout.strip():
+                return r.stdout.strip()
+        except (OSError, subprocess.SubprocessError):
+            continue
+    return ""
+
+
+def current_build() -> tuple[str, str, str, str]:
+    """(GPU family, macOS major.minor, OS build, chip) of this machine."""
     try:
-        _, family = device()
+        name, family = device()
     except RuntimeError:
-        family = None
-    return (family or "", macos())
+        name, family = "", None
+    return (family or "", macos(), macos_build(), name or "")
+
+
+def _fmt_build(family: str | None, mac: str, build: str, chip: str) -> str:
+    hw = f"{family} ({chip})" if (family and chip) else (family or chip or "unknown GPU")
+    os_part = f"macOS {mac or 'unknown'}" + (f" ({build})" if build else "")
+    return f"{hw} on {os_part}"
 
 
 def tested_build() -> Check:
@@ -112,10 +131,11 @@ def tested_build() -> Check:
         name, family = device()
     except RuntimeError:
         name, family = "unknown GPU", None
-    here = f"{family or name} on macOS {macos() or 'unknown'}"
-    if (family, macos()) in TESTED:
+    mac, bld = macos(), macos_build()
+    here = _fmt_build(family, mac, bld, name)
+    if (family, mac, bld, name) in TESTED:
         return Check(OK, what, here)
-    tested = ", ".join(f"{f} on macOS {v}" for f, v in sorted(TESTED))
+    tested = ", ".join(_fmt_build(f, v, b, c) for f, v, b, c in sorted(TESTED))
     return Check(WARN, what, f"{here} is not a build AIRLean was tested on ({tested})",
                  "run `airlean doctor --probes`; if a probe fails, do not trust the results "
                  "on this build")
