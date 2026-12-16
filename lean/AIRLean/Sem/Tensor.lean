@@ -179,10 +179,13 @@ def addrOf : Val → TM σ Int
   | .int _ b => pure b.toNat
   | _ => fb "a tensor pointer operand"
 
+/-- Python's `str` of a list of integers. -/
+def pyList (xs : Array Int) : String := "[" ++ ", ".intercalate (xs.toList.map toString) ++ "]"
+
 /-- The pointer at an interpreter address (its space is the allocation's: the port's business). -/
-def ptrAt (a : Int) : TM σ Val :=
+def ptrAt (a : Int) (sp : Nat := 1) : TM σ Val :=
   if a < 0 || a ≥ 2 ^ 64 then fb "a tensor address outside 64 bits"
-  else pure (.ptr 1 (Ptr.ofAddr a.toNat.toUInt64))
+  else pure (.ptr sp (Ptr.ofAddr a.toNat.toUInt64))
 
 /-! ## Descriptors -/
 
@@ -419,6 +422,37 @@ def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
     if dim ≥ (← natOf a[1]!) then stp s!"get_extent of dimension {dim} (line {line})"
     let (v, sv) ← ld P j line a[0]! (16 + 4 * dim) S[0]! (.int 32)
     return some (v, comb sv S[2]!)
+  if name == "air.slice_private_tensor_private_tensor.s.i32" && n == 5 then
+    let d ← readDesc P j line a[1]! S[1]!
+    let mut sh := comb d.sh S[2]!
+    let mut off : Int := 0
+    let mut ext := d.ext
+    for i in [0:d.rank] do
+      let (o, s1) ← ld P j line a[3]! (4 * i) S[3]! (.int 32)
+      let (e, s2) ← ld P j line a[4]! (4 * i) S[4]! (.int 32)
+      off := off + sext 32 (← bitsOf o) * d.strides.getD i 0
+      ext := ext.set! i (sext 32 (← bitsOf e))
+      sh := comb (comb sh s1) s2
+    writeDesc P j line a[0]! S[0]! { d with base := d.base + off * d.dt.size, ext, sh }
+    return none
+  if (name == "air.get_data_pointer_private_tensor.s.i32.global" ||
+      name == "air.get_data_pointer_private_tensor.s.i32.local") && n == 5 then
+    let desc ← readDesc P j line a[0]! S[0]!
+    let code ← natOf a[3]!
+    if (← natOf a[4]!) != 0 || codes[code]? != some desc.dt then
+      stp s!"tensor element pointer of another element type (line {line})"
+    let mut sh := desc.sh
+    let mut idx : Array Int := #[]
+    for i in [0:desc.rank] do
+      let (v, s) ← ld P j line a[2]! (4 * i) S[2]! (.int 32)
+      idx := idx.push (sext 32 (← bitsOf v))
+      sh := comb sh s
+    let some addr ← desc.addr idx line
+      | stp s!"tensor element {pyList idx} outside the extents {pyList desc.ext} (line {line})"
+    let sp := match c.rty with
+      | .ptr _ as => as
+      | _ => if name.endsWith "local" then 3 else 1
+    return some (← ptrAt addr sp, sh)
   if !name.startsWith MM then fb s!"tensor operation {name}"
   let rest := (name.drop MM.length).toString
   if let some (_, k) := mmHelpers.find? (·.1 == rest) then
@@ -710,9 +744,6 @@ structure Conv where
   deriving Inhabited
 
 def Conv.key (c : Conv) : List Int := (c.dst ++ c.src ++ c.k ++ c.st ++ c.dl).toList ++ [c.mode]
-
-/-- Python's `str` of a list of integers. -/
-def pyList (xs : Array Int) : String := "[" ++ ", ".intercalate (xs.toList.map toString) ++ "]"
 
 def cdiv (a b : Nat) : Nat := (a + b - 1) / b
 

@@ -196,4 +196,5 @@ Runtime value-dependent stop histogram on the four ledger workloads (`scripts/le
 | `mlx_tiny_lm_q4` | mlx 0.32.5 | 280 | 280 | 0 | 0 |
 | `torch_tiny_lm_f16` | torch 2.15.0 | 163 | 75 | 88 | 0 |
 | `torch_cnn` | torch 2.15.0 | 19 | 8 | 11 | 0 |
+| `torch_conv_mpp` | torch 2.15.0 | 6 | 6 | 0 | 0 |
 | `llama_s15m_q4_0` | llama.cpp/ggml b13115 | 215 | 215 | 0 | 0 |

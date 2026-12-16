@@ -54,6 +54,13 @@
     "apple_code_skipped": 11,
     "value_dependent_stops": {}
    },
+   "torch_conv_mpp": {
+    "library": "torch 2.15.0",
+    "launches": 6,
+    "analysed": 6,
+    "apple_code_skipped": 0,
+    "value_dependent_stops": {}
+   },
    "llama_s15m_q4_0": {
     "library": "llama.cpp/ggml b13115",
     "launches": 215,
