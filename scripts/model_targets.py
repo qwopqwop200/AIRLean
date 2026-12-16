@@ -39,7 +39,8 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from airlean.paths import OUT, VENVS, ggml_src  # noqa: E402
-from airlean.targets.models import TARGETS, command, fetch  # noqa: E402
+from airlean.targets.model_sweep import generate_sweep  # noqa: E402
+from airlean.targets.models import TARGETS, Target, command, fetch  # noqa: E402
 
 
 def row(doc: dict) -> dict:
@@ -62,14 +63,14 @@ def source(runtime: str) -> Path:
     return ggml_src()
 
 
-def check(name: str, models: Path, work: Path, a) -> dict:
-    t = TARGETS[name]
+def check(name: str, t: Target, models: Path, work: Path, a, *, sweep: bool = False) -> dict:
     if t.source:
         fetch(t, models, ggml_src(), VENVS)
     js = work / f"{name}.json"
+    cmd = [sys.executable, "-c", t.program] if sweep else command(t, models, source(t.runtime), VENVS)
     argv = [sys.executable, "-m", "airlean.cli", "check", "-q", "--out", str(work / f"{name}.jsonl"),
             "--json", str(js), "--workers", str(a.workers), "--sem-time-limit", str(a.sem_time_limit),
-            "--", *command(t, models, source(t.runtime), VENVS)]
+            "--", *cmd]
     p = subprocess.run(argv, cwd=work, capture_output=True, text=True, errors="replace",
                        env=dict(os.environ, PYTHONPATH=str(REPO)))
     if not js.exists():
@@ -83,23 +84,34 @@ def main(argv=None) -> int:
     ap.add_argument("--models", help="folder of the GGUF files (kept; default: a temporary one)")
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--sem-time-limit", type=float, default=60)
+    ap.add_argument("--sweep", type=int, default=0,
+                    help="also run N random-weight tile-remainder sweep models (airlean.targets.model_sweep)")
+    ap.add_argument("--sweep-seed", type=int, default=0, help="RNG seed for --sweep")
+    ap.add_argument("--sweep-only", action="store_true", help="run only --sweep models, not the fixed targets")
     a = ap.parse_args(argv)
     bad = [n for n in a.names if n not in TARGETS]
     if bad:
         ap.error(f"unknown target(s) {', '.join(bad)}; valid: {', '.join(TARGETS)}")
     work = Path(tempfile.mkdtemp(prefix="airlean-models-"))
     models = Path(a.models) if a.models else work / "models"
+    plan: list[tuple[str, Target, bool]] = []
+    if not a.sweep_only:
+        for name in a.names or list(TARGETS):
+            plan.append((name, TARGETS[name], False))
+    if a.sweep > 0:
+        for spec in generate_sweep(a.sweep, seed=a.sweep_seed):
+            plan.append((spec.name, spec.as_target(), True))
     unexpected, failed = 0, []
     try:
-        for name in a.names or list(TARGETS):
+        for name, t, is_sweep in plan:
             t0 = time.time()
             try:
-                r = check(name, models, work, a)
+                r = check(name, t, models, work, a, sweep=is_sweep)
             except Exception as e:  # noqa: BLE001 - reported; the other targets go on
                 failed.append(name)
                 print(f"{name}: FAILED: {type(e).__name__}: {str(e)[-600:]}", flush=True)
                 continue
-            new = [f for f in r["findings"] if f not in TARGETS[name].known]
+            new = [f for f in r["findings"] if f not in t.known]
             unexpected += len(new)
             print(f"{name}: {json.dumps(r)} ({time.time() - t0:.0f} s)"
                   + (f"\n  UNEXPECTED (adjudicate): {new}" if new else ""), flush=True)
