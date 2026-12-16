@@ -822,11 +822,15 @@ files 0600). [SECURITY.md](../SECURITY.md) has the details.
 
 ```bash
 .venv/bin/airlean export run.jsonl --seq 12 [--pid PID] [--out DIR] [--air FILE.ll] [--no-minimise]
+.venv/bin/airlean export run.jsonl --seq 12 --seq-b 13 [--relation concurrent-encoder|same-encoder|cross-cb]
 ```
 
-`export` writes a folder that reproduces one recorded launch: the one whose line in the
-recording has `"seq": N` (`--pid` chooses the process when several have one; for a seq that no
-launch has, `export` lists the recorded launches). The folder is `--out DIR` (new or empty),
+`export` writes a folder that reproduces one recorded launch—including GPU-pointer launches
+(`resources` + `pointer_fixups`) and indirect dispatches (`dispatch_kind: "indirect"`)—or a
+2-launch inter-dispatch pair (`--seq A --seq-b B`) sharing common buffers: the one whose line
+in the recording has `"seq": N` (`--pid` chooses the process when several have one; for a seq
+that no launch has, `export` lists the recorded launches). The folder is `--out DIR` (new or
+empty),
 by default `out/results/bundles/<kernel>-<seq>`. It is meant to be shared: it holds only the
 input bytes the launch's symptoms need, versions but no paths of this machine, and the kernel's
 code (source without its `#line` markers); it runs without AIRLean. Read the source before

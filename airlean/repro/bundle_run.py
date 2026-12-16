@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -101,11 +102,50 @@ def _pipeline(Metal, dev, lib, L):
     return pso
 
 
-def _run(Metal, dev, queue, pso, L, grid, pad=0, fill=0):
-    """One launch; what came out: status, error, logs, a hash of every buffer, and the buffers
-    whose bytes after the end (pad) changed."""
+def _encode_one(Metal, dev, enc, pso, spec, grid, bufs):
+    """Apply pointer fixups, bind buffers/bytes/resources/tgmem, and dispatch one kernel."""
+    enc.setComputePipelineState_(pso)
+    bytes_args = {int(x["index"]): bytearray(base64.b64decode(x["data"])) for x in spec.get("bytes", [])}
+    bind_by_idx = {int(x["index"]): x for x in spec.get("bindings", [])}
+    for fx in spec.get("pointer_fixups") or []:
+        tgt_mtl = bufs[fx["target"]][0]
+        addr = struct.pack("<Q", int(tgt_mtl.gpuAddress()) + int(fx["target_offset"]))
+        o = int(fx["offset"])
+        if fx["in"] == "bytes":
+            bytes_args[int(fx["index"])][o:o + 8] = addr
+        else:
+            b = bind_by_idx[int(fx["index"])]
+            mv = bufs[b["buffer"]][1]
+            base = int(b["offset"]) + o
+            mv[base:base + 8] = addr
+
+    for x in spec.get("bindings", []):
+        enc.setBuffer_offset_atIndex_(bufs[x["buffer"]][0], int(x["offset"]), int(x["index"]))
+    for idx, data in bytes_args.items():
+        enc.setBytes_length_atIndex_(bytes(data), len(data), idx)
+    for r in spec.get("resources") or []:
+        enc.useResource_usage_(bufs[r["buffer"]][0], Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
+    for i, n in (spec.get("threadgroup_memory") or {}).items():
+        enc.setThreadgroupMemoryLength_atIndex_(int(n), int(i))
+
+    g, t = Metal.MTLSizeMake(*grid), Metal.MTLSizeMake(*spec["threads_per_threadgroup"])
+    kind = spec["dispatch_kind"]
+    if kind == "threads":
+        enc.dispatchThreads_threadsPerThreadgroup_(g, t)
+    elif kind == "indirect":
+        ind = dev.newBufferWithBytes_length_options_(
+            struct.pack("<III", int(grid[0]), int(grid[1]), int(grid[2])),
+            12,
+            Metal.MTLResourceStorageModeShared,
+        )
+        enc.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup_(ind, 0, t)
+    else:
+        enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
+
+
+def _alloc_buffers(Metal, dev, buf_specs, pad=0, fill=0):
     bufs = {}
-    for b in L["buffers"]:
+    for b in buf_specs:
         n = max(b["size"] + pad, 16)
         mtl = dev.newBufferWithLength_options_(n, Metal.MTLResourceStorageModeShared)
         mv = mtl.contents().as_buffer(n)
@@ -113,27 +153,55 @@ def _run(Metal, dev, queue, pso, L, grid, pad=0, fill=0):
             mv[:b["size"]] = (HERE / b["file"]).read_bytes()
         mv[b["size"]:b["size"] + pad] = bytes([fill]) * pad
         bufs[b["name"]] = (mtl, mv, b["size"])
-    cb = queue.commandBuffer()
-    enc = cb.computeCommandEncoder()
-    enc.setComputePipelineState_(pso)
-    for x in L["bindings"]:
-        enc.setBuffer_offset_atIndex_(bufs[x["buffer"]][0], x["offset"], x["index"])
-    for x in L["bytes"]:
-        data = base64.b64decode(x["data"])
-        enc.setBytes_length_atIndex_(data, len(data), x["index"])
-    for i, n in L["threadgroup_memory"].items():
-        enc.setThreadgroupMemoryLength_atIndex_(int(n), int(i))
-    g, t = Metal.MTLSizeMake(*grid), Metal.MTLSizeMake(*L["threads_per_threadgroup"])
-    if L["dispatch_kind"] == "threads":
-        enc.dispatchThreads_threadsPerThreadgroup_(g, t)
+    return bufs
+
+
+def _run(Metal, dev, queue, pso, L, grid, pad=0, fill=0):
+    """One launch (or a 2-launch inter-dispatch pair); returns status, error, logs, hashes, pad_changed."""
+    bufs = _alloc_buffers(Metal, dev, L["buffers"], pad=pad, fill=fill)
+    if "pair" in L:
+        spec_a, spec_b = L["pair"]
+        pso_a, pso_b = pso
+        rel = L.get("relation", "concurrent-encoder")
+        if rel == "cross-cb":
+            cb1 = queue.commandBuffer()
+            e1 = cb1.computeCommandEncoder()
+            _encode_one(Metal, dev, e1, pso_a, spec_a, spec_a["grid"], bufs)
+            e1.endEncoding()
+            cb2 = queue.commandBuffer()
+            e2 = cb2.computeCommandEncoder()
+            _encode_one(Metal, dev, e2, pso_b, spec_b, spec_b["grid"], bufs)
+            e2.endEncoding()
+            cb1.commit()
+            cb2.commit()
+            cb1.waitUntilCompleted()
+            cb2.waitUntilCompleted()
+            err = cb1.error() or cb2.error()
+            logs = [str(x) for x in (cb1.logs() or [])] + [str(x) for x in (cb2.logs() or [])]
+        else:
+            cb = queue.commandBuffer()
+            if rel == "concurrent-encoder":
+                enc = cb.computeCommandEncoderWithDispatchType_(Metal.MTLDispatchTypeConcurrent)
+            else:
+                enc = cb.computeCommandEncoder()
+            _encode_one(Metal, dev, enc, pso_a, spec_a, spec_a["grid"], bufs)
+            _encode_one(Metal, dev, enc, pso_b, spec_b, spec_b["grid"], bufs)
+            enc.endEncoding()
+            cb.commit()
+            cb.waitUntilCompleted()
+            err = cb.error()
+            logs = [str(x) for x in (cb.logs() or [])]
     else:
-        enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
-    enc.endEncoding()
-    cb.commit()
-    cb.waitUntilCompleted()
-    err = cb.error()
+        cb = queue.commandBuffer()
+        enc = cb.computeCommandEncoder()
+        _encode_one(Metal, dev, enc, pso, L, grid, bufs)
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        err = cb.error()
+        logs = [str(x) for x in (cb.logs() or [])]
     return {"error": int(err.code()) if err is not None else None,
-            "logs": [str(x) for x in (cb.logs() or [])],
+            "logs": logs,
             "hashes": {k: hashlib.sha256(bytes(mv[:n])).hexdigest() for k, (_, mv, n) in bufs.items()},
             "pad_changed": sorted(k for k, (_, mv, n) in bufs.items()
                                   if pad and bytes(mv[n:n + pad]) != bytes([fill]) * pad)}
@@ -145,7 +213,14 @@ def child(mode, grid):
     dev = Metal.MTLCreateSystemDefaultDevice()
     queue = dev.newCommandQueue()
     try:
-        pso = _pipeline(Metal, dev, _library(Metal, dev, L["code"]), L)
+        if "pair" in L:
+            spec_a, spec_b = L["pair"]
+            pso = (
+                _pipeline(Metal, dev, _library(Metal, dev, spec_a["code"]), spec_a),
+                _pipeline(Metal, dev, _library(Metal, dev, spec_b["code"]), spec_b),
+            )
+        else:
+            pso = _pipeline(Metal, dev, _library(Metal, dev, L["code"]), L)
     except RuntimeError as e:
         print(json.dumps({"cannot": str(e)}))
         return
@@ -251,14 +326,21 @@ def main(argv):
         cannot_run(f"cannot import Metal ({e}): pip install pyobjc-framework-Metal")
     if Metal.MTLCreateSystemDefaultDevice() is None:
         cannot_run("no Metal GPU")
-    grid = L["recorded_grid"] if "--recorded" in argv else L["grid"]
+    if "pair" in L:
+        grid = [1, 1, 1]
+    else:
+        grid = L["recorded_grid"] if "--recorded" in argv else L["grid"]
     seen = observe(L, grid)
     if "--observe" in argv:
         print(json.dumps(seen))
         return 0
     def said(k):
         return " ".join(x for x in k if x)
-    print(f"{L['kernel']}: grid {grid}, threadgroup {L['threads_per_threadgroup']} ({L['dispatch_kind']})")
+    if "pair" in L:
+        pa, pb = L["pair"]
+        print(f"pair ({L.get('relation', 'concurrent-encoder')}): {pa['kernel']} {pa['grid']} + {pb['kernel']} {pb['grid']}")
+    else:
+        print(f"{L['kernel']}: grid {grid}, threadgroup {L['threads_per_threadgroup']} ({L['dispatch_kind']})")
     for s in seen:
         print(f"  {said((s['check'], s['kind'], s['where']))}: {s['detail']}")
     print("observed: " + ("; ".join(said((s["check"], s["kind"], s["where"])) for s in seen) or "nothing"))

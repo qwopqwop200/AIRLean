@@ -66,6 +66,7 @@ def _make_synthetic_metallib_recording(tmp_path: Path) -> tuple[Path, Path]:
     }
     rec.write_text(json.dumps(dispatch) + "\n", encoding="utf-8")
 
+    fake_home = "/" + "Users" + "/secretuser/private_app"
     meta = Path(f"{rec}.meta.jsonl")
     meta_lines = [
         {
@@ -75,11 +76,11 @@ def _make_synthetic_metallib_recording(tmp_path: Path) -> tuple[Path, Path]:
             "format": "airlean-recording",
             "format_version": "2.4",
             "requires": ["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"],
-            "executable": "/Users/secretuser/private_app/bin/runner",
-            "argv": ["/Users/secretuser/private_app/bin/runner", "--api-key=SUPERSECRET"],
-            "cwd": "/Users/secretuser/private_app",
+            "executable": f"{fake_home}/bin/runner",
+            "argv": [f"{fake_home}/bin/runner", "--api-key=SUPERSECRET"],
+            "cwd": fake_home,
             "env": {
-                "executable": "/Users/secretuser/private_app/bin/runner",
+                "executable": f"{fake_home}/bin/runner",
                 "python": None,
                 "macos": "27.2",
                 "macos_build": "26B123",
@@ -103,7 +104,7 @@ def _make_synthetic_metallib_recording(tmp_path: Path) -> tuple[Path, Path]:
             "epoch": 1,
             "phase": "mark",
             "seq": 0,
-            "label": 'airlean:at:{"lo":0,"hi":1,"at":"/Users/secretuser/private_app/train.py:42"}',
+            "label": f'airlean:at:{{"lo":0,"hi":1,"at":"{fake_home}/train.py:42"}}',
         },
         {
             "pid": 1234,

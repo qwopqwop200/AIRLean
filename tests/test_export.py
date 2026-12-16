@@ -285,3 +285,136 @@ def test_bytes_before_every_offset_must_be_known(tmp_path, monkeypatch):
     assert not (tmp_path / "out").exists()
     with pytest.raises(AssertionError, match="not refused"):
         export.export(rec(data_before=b"A" * 8), 0, tmp_path / "out2")
+
+
+def test_allocations_full_gpu_pointers_and_indirect(tmp_path):
+    """GPU-pointer launches (resources + pointer_fixups) and indirect launches export cleanly."""
+    from airlean.dispatch import BytesBinding
+
+    d = Dispatch(
+        kernel="ptr_k",
+        dispatch_kind="indirect",
+        grid=(2, 1, 1),
+        threads_per_threadgroup=(32, 1, 1),
+        buffers=[BufferBinding(index=0, length=16, offset=0, buffer_id="0x100", alloc_length=16,
+                               data=b"\x01" * 16, data_valid=True)],
+        resources=[BufferBinding(index=-1, length=32, offset=0, buffer_id="0x200", alloc_length=32,
+                                 data=b"\x02" * 32, data_valid=True)],
+        bytes_args=[BytesBinding(index=1, data=b"\x00" * 8)],
+        pointer_fixups=[{"in": "bytes", "index": 1, "offset": 0, "target": "0x200", "target_offset": 0}],
+    )
+    allocs, bindings, resources, fixups = export.allocations_full(d)
+    assert set(allocs) == {"b0", "r0"}
+    assert resources == [{"buffer": "r0", "usage": "rw"}]
+    assert fixups == [{"in": "bytes", "index": 1, "offset": 0, "target": "r0", "target_offset": 0}]
+    assert export.halved(d, (2, 1, 1), 0) == (1, 1, 1)
+
+
+@pytest.mark.gpu
+def test_export_gpu_pointer_indirect_and_pair_live(tmp_path):
+    """End-to-end live GPU test: export + run.py for GPU-pointer, indirect, and 2-launch pair bundles."""
+    from airlean.dispatch import BytesBinding
+
+    # 1) GPU pointer launch (reads through 64-bit device pointer in setBytes, OOB read past r0!)
+    ptr_src = (
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "struct Args { device const float *ptr; };\n"
+        "kernel void ptr_oob(device float *out [[buffer(0)]],\n"
+        "                    constant Args &args [[buffer(1)]],\n"
+        "                    uint gid [[thread_position_in_grid]]) {\n"
+        "    out[gid] = args.ptr[gid + 1];\n"
+        "}\n"
+    )
+    d_ptr = Dispatch(
+        seq=0,
+        kernel="ptr_oob",
+        source=ptr_src,
+        library_kind="source",
+        dispatch_kind="threads",
+        grid=(4, 1, 1),
+        threads_per_threadgroup=(4, 1, 1),
+        buffers=[BufferBinding(index=0, length=16, offset=0, buffer_id="0x100", alloc_length=16,
+                               data=b"\x00" * 16, data_valid=True)],
+        resources=[BufferBinding(index=-1, length=16, offset=0, buffer_id="0x200", alloc_length=16,
+                                 data=b"\x00\x00\x80\x3f" * 4, data_valid=True)],
+        bytes_args=[BytesBinding(index=1, data=b"\x00" * 8)],
+        pointer_fixups=[{"in": "bytes", "index": 1, "offset": 0, "target": "0x200", "target_offset": 0}],
+    )
+    rec_ptr = tmp_path / "ptr.jsonl"
+    rec_ptr.write_text(d_ptr.to_json() + "\n", encoding="utf-8")
+    b_ptr = export.export(rec_ptr, 0, tmp_path / "b_ptr", log=lambda _: None)
+    L_ptr = json.loads((b_ptr / "launch.json").read_text())
+    assert L_ptr["resources"] and L_ptr["pointer_fixups"]
+    r_ptr = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_ptr, capture_output=True, text=True)
+    assert r_ptr.returncode == 1, r_ptr.stdout + r_ptr.stderr
+
+    # 2) Indirect dispatch launch
+    ind_src = (
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void ind_add(device const float *a [[buffer(0)]],\n"
+        "                    device float *b [[buffer(1)]],\n"
+        "                    uint gid [[thread_position_in_grid]]) {\n"
+        "    b[gid] = a[gid] + 1.0f;\n"
+        "}\n"
+    )
+    d_ind = Dispatch(
+        seq=0,
+        kernel="ind_add",
+        source=ind_src,
+        library_kind="source",
+        dispatch_kind="indirect",
+        grid=(2, 1, 1),
+        threads_per_threadgroup=(4, 1, 1),
+        buffers=[
+            BufferBinding(index=0, length=32, offset=0, buffer_id="0x300", alloc_length=32,
+                          data=b"\x00" * 32, data_valid=True),
+            BufferBinding(index=1, length=32, offset=0, buffer_id="0x301", alloc_length=32,
+                          data=b"\x00" * 32, data_valid=True),
+        ],
+    )
+    rec_ind = tmp_path / "ind.jsonl"
+    rec_ind.write_text(d_ind.to_json() + "\n", encoding="utf-8")
+    b_ind = export.export(rec_ind, 0, tmp_path / "b_ind", log=lambda _: None)
+    L_ind = json.loads((b_ind / "launch.json").read_text())
+    assert L_ind["dispatch_kind"] == "indirect"
+    r_ind = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_ind, capture_output=True, text=True)
+    assert r_ind.returncode == 0, r_ind.stdout + r_ind.stderr
+
+    # 3) 2-launch inter-dispatch pair sharing buffer 0x400
+    src_a = (
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void write_a(device float *buf [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "    buf[gid] = 1.0f;\n"
+        "}\n"
+    )
+    src_b = (
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void write_b(device float *buf [[buffer(0)]], uint gid [[thread_position_in_grid]]) {\n"
+        "    buf[gid] = 2.0f;\n"
+        "}\n"
+    )
+    da = Dispatch(
+        seq=0, kernel="write_a", source=src_a, library_kind="source",
+        dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1),
+        buffers=[BufferBinding(index=0, length=64, offset=0, buffer_id="0x400", alloc_length=64,
+                               data=b"\x00" * 64, data_valid=True)],
+    )
+    db = Dispatch(
+        seq=1, kernel="write_b", source=src_b, library_kind="source",
+        dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1),
+        buffers=[BufferBinding(index=0, length=64, offset=0, buffer_id="0x400", alloc_length=64,
+                               data=b"\x00" * 64, data_valid=True)],
+    )
+    rec_pair = tmp_path / "pair.jsonl"
+    rec_pair.write_text(da.to_json() + "\n" + db.to_json() + "\n", encoding="utf-8")
+    b_pair = export.export_pair(rec_pair, 0, 1, tmp_path / "b_pair", relation="concurrent-encoder", log=lambda _: None)
+    L_pair = json.loads((b_pair / "launch.json").read_text())
+    assert L_pair["format_version"] == 2
+    assert len(L_pair["pair"]) == 2
+    assert len(L_pair["buffers"]) == 1  # shared buffer 0x400 merged into 1 MTLBuffer!
+    r_pair = subprocess.run([sys.executable, "-I", "run.py"], cwd=b_pair, capture_output=True, text=True)
+    assert r_pair.returncode in (0, 1), r_pair.stdout + r_pair.stderr
