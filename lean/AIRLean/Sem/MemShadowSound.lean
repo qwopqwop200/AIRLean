@@ -1668,6 +1668,65 @@ termination_by lt _ _ _ _ _ => sizeOf lt
 decreasing_by
   all_goals exact Nat.lt_of_lt_of_le (Array.sizeOf_lt_of_mem hx) (by simp [LTree.node.sizeOf_spec])
 
+private theorem storeLeaf_outside {m : MemSh} (hf : m.Flat) (off n : Nat) (s : Sh) :
+    (storeLeaf m off n s).Flat ∧ (storeLeaf m off n s).size = m.size ∧
+    (storeLeaf m off n s).st.size = m.st.size ∧
+    ∀ j, ¬ (off ≤ j ∧ j < off + n) → (storeLeaf m off n s).byte j = m.byte j := by
+  have hdef : ∀ (m : MemSh), m.Flat →
+      (m.store off n s).Flat ∧ (m.store off n s).size = m.size ∧
+      (m.store off n s).st.size = m.st.size ∧
+      ∀ j, ¬ (off ≤ j ∧ j < off + n) → (m.store off n s).byte j = m.byte j := by
+    intro m hm
+    obtain ⟨hf', hsz', hst', hb'⟩ := memSh_store_byte hm off n s
+    refine ⟨hf', hsz', hst', fun j hj => ?_⟩
+    rw [hb' j, ite_eq_right (fun h => by omega)]
+  unfold storeLeaf
+  cases hb : s.bad with
+  | none => exact hdef m hf
+  | some b =>
+    simp only
+    cases hk : b.kind <;> cases hp : b.part <;> simp only
+    all_goals try exact hdef m hf
+    rename_i p
+    rcases p with ⟨u, t⟩
+    split
+    · suffices ∀ (is : List Nat) (m0 : MemSh), m0.Flat → (∀ i ∈ is, i < n) →
+          let res := is.foldl (fun m i =>
+            let mask : UInt64 := (0xFF : UInt64) <<< (8 * i).toUInt64
+            if u &&& mask != 0 then
+              m.store (off + i) 1 { lvl := s.lvl, bad := some { b with part := none } }
+            else
+              let lvl := if t &&& mask != 0 || b.taint then s.lvl else .exact
+              m.store (off + i) 1 { lvl, bad := none }) m0
+          res.Flat ∧ res.size = m0.size ∧ res.st.size = m0.st.size ∧
+          ∀ j, ¬ (off ≤ j ∧ j < off + n) → res.byte j = m0.byte j by
+        simpa [hk] using this (List.range n) m hf (fun i hi => List.mem_range.1 hi)
+      intro is
+      induction is with
+      | nil => intro m0 hm0 _; exact ⟨hm0, rfl, rfl, fun _ _ => rfl⟩
+      | cons i is ih =>
+        intro m0 hm0 his
+        simp only [List.foldl_cons]
+        have hi : i < n := his i List.mem_cons_self
+        have hstep : ∀ (sh1 : Sh),
+            let m1 := m0.store (off + i) 1 sh1
+            m1.Flat ∧ m1.size = m0.size ∧ m1.st.size = m0.st.size ∧
+            ∀ j, ¬ (off ≤ j ∧ j < off + n) → m1.byte j = m0.byte j := by
+          intro sh1
+          obtain ⟨hf1, hsz1, hst1, hb1⟩ := memSh_store_byte hm0 (off + i) 1 sh1
+          refine ⟨hf1, hsz1, hst1, fun j hj => ?_⟩
+          rw [hb1 j, ite_eq_right (fun h => by omega)]
+        split
+        · obtain ⟨hf1, hsz1, hst1, hb1⟩ := hstep _
+          have hrec := ih _ hf1 (fun x hx => his x (List.mem_cons_of_mem _ hx))
+          exact ⟨hrec.1, hrec.2.1.trans hsz1, hrec.2.2.1.trans hst1,
+            fun j hj => (hrec.2.2.2 j hj).trans (hb1 j hj)⟩
+        · obtain ⟨hf1, hsz1, hst1, hb1⟩ := hstep _
+          have hrec := ih _ hf1 (fun x hx => his x (List.mem_cons_of_mem _ hx))
+          exact ⟨hrec.1, hrec.2.1.trans hsz1, hrec.2.2.1.trans hst1,
+            fun j hj => (hrec.2.2.2 j hj).trans (hb1 j hj)⟩
+    · exact hdef m hf
+
 private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree) (ys : Array Shd)
     (hf : ms.Flat)
     (hsize : ys.size = xs.size)
@@ -1691,10 +1750,10 @@ private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree)
           let sh := y.summary
           match run with
           | some (a, k, r) => if r == sh then (ms, some (a, k + n, r))
-              else (ms.store (base + a) k r, some (o, n, sh))
+              else (storeLeaf ms (base + a) k r, some (o, n, sh))
           | none => (ms, some (o, n, sh))
         | _ => (ms, run)) (m, run)
-      let fin := match r' with | some (a, k, r) => m'.store (base + a) k r | none => m'
+      let fin := match r' with | some (a, k, r) => storeLeaf m' (base + a) k r | none => m'
       fin.Flat ∧ fin.size = m.size ∧ fin.st.size = m.st.size ∧
       ∀ j, (∀ a k r, run = some (a, k, r) → ¬ (base + a ≤ j ∧ j < base + a + k)) →
         (∀ p ∈ ps, ∀ o n int, p.1 = .leaf o n int → ¬ (base + o ≤ j ∧ j < base + o + n)) →
@@ -1730,10 +1789,8 @@ private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree)
     | none => exact ⟨hm, rfl, rfl, fun _ _ _ => rfl⟩
     | some seg =>
       obtain ⟨a, k, r⟩ := seg
-      obtain ⟨hf', hsz', hst', hb'⟩ := memSh_store_byte hm (base + a) k r
-      refine ⟨hf', hsz', hst', fun j hr _ => ?_⟩
-      rw [hb' j, if_neg]
-      have := hr a k r rfl; omega
+      obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hm (base + a) k r
+      exact ⟨hf', hsz', hst', fun j hr _ => hb' j (hr a k r rfl)⟩
   | cons p ps ih =>
     intro m run hm hlf hrun hcn
     obtain ⟨x, y⟩ := p
@@ -1782,8 +1839,8 @@ private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree)
         have h2 := hps (.leaf o n int, y) List.mem_cons_self o n int rfl
         omega
       · simp only [heq, Bool.false_eq_true, ite_false]
-        obtain ⟨hf1, hsz1, hst1, hb1⟩ := memSh_store_byte hm (base + a) k r
-        have hrec := ih (m.store (base + a) k r) (some (o, n, y.summary)) hf1 hlf' (fun a' k' r' he => by
+        obtain ⟨hf1, hsz1, hst1, hb1⟩ := storeLeaf_outside hm (base + a) k r
+        have hrec := ih (storeLeaf m (base + a) k r) (some (o, n, y.summary)) hf1 hlf' (fun a' k' r' he => by
           injection he with h'; injection h' with ha' hkr'; injection hkr' with hk' _
           subst ha'; subst hk'; exact hnext_end) hcn'
         dsimp only at hrec ⊢
@@ -1792,7 +1849,7 @@ private theorem storeLeafRuns_sound (base : Nat) (ms : MemSh) (xs : Array LTree)
             injection he with h'; injection h' with ha' hkr'; injection hkr' with hk' _
             subst ha'; subst hk'; exact hps (.leaf o n int, y) List.mem_cons_self o n int rfl)
           (fun q hq => hps q (List.mem_cons_of_mem _ hq))]
-        rw [hb1 j, ite_cond_eq_false _ _ (eq_false (by have := hnr a k r rfl; omega))]
+        exact hb1 j (hnr a k r rfl)
 
 private theorem ltree_node_span_cont {xs : Array LTree} {lo hi : Nat}
     (hsp : (LTree.node xs).span = some (lo, hi))
@@ -1856,7 +1913,7 @@ private theorem ltree_node_span_cont {xs : Array LTree} {lo hi : Nat}
 
 /-- Soundness of `storeSh`: preserves `MemSh.Flat` and backing size, leaves every byte outside the
 layout tree untouched, and for a uniform shadow `.one x` on a tiled tree equals a single
-`MemSh.store`. -/
+`storeLeaf`. -/
 theorem storeSh_sound (s : Shd) (base : Nat) :
     ∀ {ms : MemSh} {lt : LTree}, ms.Flat →
       (storeSh s base ms lt).Flat ∧ (storeSh s base ms lt).size = ms.size ∧
@@ -1864,15 +1921,15 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
       (∀ j, (∀ o n int, lt.HasLeaf o n int → ¬ (base + o ≤ j ∧ j < base + o + n)) →
         (storeSh s base ms lt).byte j = ms.byte j) ∧
       (∀ x lo hi, s = .one x → lt.span = some (lo, hi) →
-        storeSh s base ms lt = ms.store (base + lo) (hi - lo) x) := by
+        storeSh s base ms lt = storeLeaf ms (base + lo) (hi - lo) x) := by
   intro ms lt hf
   cases lt with
   | leaf o n int =>
     unfold storeSh
-    obtain ⟨hf', hsz', hst', hb'⟩ := memSh_store_byte hf (base + o) n s.summary
+    obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + o) n s.summary
     refine ⟨hf', hsz', hst', fun j hj => ?_, fun x lo hi hs hsp => ?_⟩
     · have hhl : (LTree.leaf o n int).HasLeaf o n int := by unfold LTree.HasLeaf; exact ⟨rfl, rfl, rfl⟩
-      rw [hb' j, ite_cond_eq_false _ _ (eq_false (by have := hj o n int hhl; omega))]
+      exact hb' j (hj o n int hhl)
     · subst hs
       unfold LTree.span at hsp; injection hsp with h'; injection h' with h1 h2; subst h1; subst h2
       simp [Shd.summary]
@@ -1881,7 +1938,7 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
     have hfold_run : ∀ (s0 : Shd) (ms0 : MemSh), ms0.Flat →
         let xs := (LTree.run o m st sz int).elems
         let res := (xs.zipIdx).foldl (fun m (x, i) => match x with
-          | .leaf o' n' _ => m.store (base + o') n' (s0.get i).summary
+          | .leaf o' n' _ => storeLeaf m (base + o') n' (s0.get i).summary
           | _ => m) ms0
         res.Flat ∧ res.size = ms0.size ∧ res.st.size = ms0.st.size ∧
         ∀ j, (∀ o' n' i', (LTree.run o m st sz int).HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n')) →
@@ -1892,7 +1949,7 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
       suffices ∀ (ps : List (LTree × Nat)) (m0 : MemSh), m0.Flat →
           (∀ p ∈ ps, ∀ o' n' i', p.1 = .leaf o' n' i' → (LTree.run o m st sz int).HasLeaf o' n' i') →
           let res := ps.foldl (fun m (x, i) => match x with
-            | .leaf o' n' _ => m.store (base + o') n' (s0.get i).summary
+            | .leaf o' n' _ => storeLeaf m (base + o') n' (s0.get i).summary
             | _ => m) m0
           res.Flat ∧ res.size = m0.size ∧ res.st.size = m0.st.size ∧
           ∀ j, (∀ o' n' i', (LTree.run o m st sz int).HasLeaf o' n' i' → ¬ (base + o' ≤ j ∧ j < base + o' + n')) →
@@ -1914,11 +1971,11 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
         simp only [List.foldl_cons]
         cases x with
         | leaf o' n' i' =>
-          obtain ⟨hf1, hsz1, hst1, hb1⟩ := memSh_store_byte hm0 (base + o') n' (s0.get i).summary
+          obtain ⟨hf1, hsz1, hst1, hb1⟩ := storeLeaf_outside hm0 (base + o') n' (s0.get i).summary
           have hrec := ih _ hf1 (fun q hq => hp q (List.mem_cons_of_mem _ hq))
           refine ⟨hrec.1, hrec.2.1.trans hsz1, hrec.2.2.1.trans hst1, fun j hj => ?_⟩
-          rw [hrec.2.2.2 j hj, hb1 j, ite_cond_eq_false _ _ (eq_false (by
-            have := hj o' n' i' (hp (.leaf o' n' i', i) List.mem_cons_self o' n' i' rfl); omega))]
+          rw [hrec.2.2.2 j hj]
+          exact hb1 j (hj o' n' i' (hp (.leaf o' n' i', i) List.mem_cons_self o' n' i' rfl))
         | node _ => exact ih m0 hm0 (fun q hq => hp q (List.mem_cons_of_mem _ hq))
         | run _ _ _ _ _ => exact ih m0 hm0 (fun q hq => hp q (List.mem_cons_of_mem _ hq))
     cases s with
@@ -1931,13 +1988,12 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
       | some seg =>
         obtain ⟨lo, hi⟩ := seg
         simp only [hsp]
-        obtain ⟨hf', hsz', hst', hb'⟩ := memSh_store_byte hf (base + lo) (hi - lo) x
+        obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + lo) (hi - lo) x
         obtain ⟨hle, hcov⟩ := ltree_span_covers hsp
         refine ⟨hf', hsz', hst', fun j hj => ?_, fun x' lo' hi' hx hsp' => ?_⟩
-        · rw [hb' j, ite_cond_eq_false _ _ (eq_false (by
-            intro ⟨h1, h2⟩
+        · exact hb' j (fun ⟨h1, h2⟩ => by
             obtain ⟨o', n', i', hl, ho1, ho2⟩ := (hcov (j - base)).2 (by omega)
-            exact hj o' n' i' hl (by omega)))]
+            exact hj o' n' i' hl (by omega))
         · injection hx with hx'; subst hx'
           injection hsp' with h'; injection h' with h1 h2; subst h1; subst h2; rfl
     | many ys =>
@@ -2010,13 +2066,12 @@ theorem storeSh_sound (s : Shd) (base : Nat) :
       | some seg =>
         obtain ⟨lo, hi⟩ := seg
         simp only [hsp]
-        obtain ⟨hf', hsz', hst', hb'⟩ := memSh_store_byte hf (base + lo) (hi - lo) x
+        obtain ⟨hf', hsz', hst', hb'⟩ := storeLeaf_outside hf (base + lo) (hi - lo) x
         obtain ⟨hle, hcov⟩ := ltree_span_covers hsp
         refine ⟨hf', hsz', hst', fun j hj => ?_, fun x' lo' hi' hx hsp' => ?_⟩
-        · rw [hb' j, ite_cond_eq_false _ _ (eq_false (by
-            intro ⟨h1, h2⟩
+        · exact hb' j (fun ⟨h1, h2⟩ => by
             obtain ⟨o', n', i', hl, ho1, ho2⟩ := (hcov (j - base)).2 (by omega)
-            exact hj o' n' i' hl (by omega)))]
+            exact hj o' n' i' hl (by omega))
         · injection hx with hx'; subst hx'
           injection hsp' with h'; injection h' with h1 h2; subst h1; subst h2; rfl
     | many ys =>

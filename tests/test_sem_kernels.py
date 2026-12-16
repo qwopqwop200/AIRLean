@@ -210,6 +210,127 @@ def test_uninit(k):
         assert_clean(r)
 
 
+_UNINIT_MEMCPY_SRC = r"""
+#include <metal_stdlib>
+using namespace metal;
+
+struct Padded {
+    uchar tag;
+    uint val;
+};
+
+// Byte-wise uchar* type-punned memcpy of a padded struct: padding bytes 1..3 are copied,
+// but only the initialised fields (tag, val) are read back.
+kernel void uninit_memcpy_ok(
+    device const uint* inp [[buffer(0)]],
+    device uint* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]]) {
+    threadgroup Padded src[32];
+    threadgroup Padded dst[32];
+    src[lid].tag = uchar(inp[gid] & 0xffu);
+    src[lid].val = inp[gid] + 1u;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup const uchar* sp = reinterpret_cast<threadgroup const uchar*>(&src[lid]);
+    threadgroup uchar* dp = reinterpret_cast<threadgroup uchar*>(&dst[lid]);
+    for (uint i = 0; i < sizeof(Padded); ++i) dp[i] = sp[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[gid] = uint(dst[lid].tag) + dst[lid].val;
+}
+
+// Buggy twin: same byte-wise copy, then reads a copied padding byte and uses it.
+kernel void uninit_memcpy_bug(
+    device const uint* inp [[buffer(0)]],
+    device uint* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]]) {
+    threadgroup Padded src[32];
+    threadgroup Padded dst[32];
+    src[lid].tag = uchar(inp[gid] & 0xffu);
+    src[lid].val = inp[gid] + 1u;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup const uchar* sp = reinterpret_cast<threadgroup const uchar*>(&src[lid]);
+    threadgroup uchar* dp = reinterpret_cast<threadgroup uchar*>(&dst[lid]);
+    for (uint i = 0; i < sizeof(Padded); ++i) dp[i] = sp[i];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[gid] = (uint(dp[1]) > 0u) ? (dst[lid].val + 7u) : dst[lid].val;
+}
+
+// Struct assignment lowered by Clang to a type-punned i64 load/store across padding bytes:
+// initialised fields (tag, val) must stay clean.
+kernel void uninit_struct_copy_ok(
+    device const uint* inp [[buffer(0)]],
+    device uint* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]]) {
+    threadgroup Padded src[32];
+    threadgroup Padded dst[32];
+    src[lid].tag = uchar(inp[gid] & 0xffu);
+    src[lid].val = inp[gid] + 1u;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    dst[lid] = src[lid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    out[gid] = uint(dst[lid].tag) + dst[lid].val;
+}
+
+// Buggy twin of struct assignment: reads copied padding byte 1 after the i64 copy.
+kernel void uninit_struct_copy_bug(
+    device const uint* inp [[buffer(0)]],
+    device uint* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]],
+    uint lid [[thread_position_in_threadgroup]]) {
+    threadgroup Padded src[32];
+    threadgroup Padded dst[32];
+    src[lid].tag = uchar(inp[gid] & 0xffu);
+    src[lid].val = inp[gid] + 1u;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    dst[lid] = src[lid];
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup const uchar* dp = reinterpret_cast<threadgroup const uchar*>(&dst[lid]);
+    out[gid] = (uint(dp[1]) > 0u) ? (dst[lid].val + 7u) : dst[lid].val;
+}
+
+// Byte-wise type-punned float -> uint memcpy in thread-private memory.
+kernel void uninit_typepun_float_uint_ok(
+    device const float* inp [[buffer(0)]],
+    device uint* out [[buffer(1)]],
+    uint gid [[thread_position_in_grid]]) {
+    float f = inp[gid];
+    uint u;
+    thread const uchar* sp = reinterpret_cast<thread const uchar*>(&f);
+    thread uchar* dp = reinterpret_cast<thread uchar*>(&u);
+    for (uint i = 0; i < 4; ++i) dp[i] = sp[i];
+    out[gid] = u;
+}
+"""
+
+
+@pytest.mark.parametrize("k", [
+    "uninit_memcpy_ok",
+    "uninit_memcpy_bug",
+    "uninit_struct_copy_ok",
+    "uninit_struct_copy_bug",
+    "uninit_typepun_float_uint_ok",
+])
+def test_uninit_typepun_memcpy(k, tmp_path):
+    """L15 audit: byte-wise and Clang i64-lowered type-punned copies of padded structs must not
+    report DEFINITE uninit-read when only initialised bytes are used, while using a copied
+    uninitialised padding byte must still report DEFINITE uninit-read."""
+    src = tmp_path / "uninit_memcpy.metal"
+    src.write_text(_UNINIT_MEMCPY_SRC)
+    ll = str(compile_metal(src))
+    inp = np.arange(32, dtype=np.float32 if "float" in k else np.uint32)
+    out = np.zeros(32, dtype=np.uint32)
+    d = dispatch(k, (32,), (32,), buffers=[buf(0, inp), buf(1, out)])
+    r = (leanstageb.run_dispatch(ll, d) if _ENGINE == "lean"
+         else run_dispatch(load_kernel(ll, k), d))
+    assert r.unsupported is None, r.unsupported
+    if k.endswith("_bug"):
+        assert_only(r, "uninit-read")
+    else:
+        assert_clean(r)
+
+
 # --------------------------------------------------------------------------- int overflow
 @pytest.mark.parametrize("k", ["idx_overflow_bug", "idx_overflow_ok"])
 def test_index_overflow(k):

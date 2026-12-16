@@ -1851,8 +1851,20 @@ class Machine:
         if a.clean:
             _unclean(a)
         if s.__class__ is Bad:
-            a.state[o:o + n] = bytes([3]) * n
-            a.bad.update(dict.fromkeys(range(o, o + n), s))
+            if s.kind == "uninit" and s.part is not None and n <= 8:
+                u, t = s.part
+                b_byte = Bad(s.kind, s.line, s.taint, s.msg, s.th, s.addr, s.loc, None, s.gen)
+                for i in range(n):
+                    mask = 0xFF << (8 * i)
+                    if u & mask:
+                        a.state[o + i] = 3
+                        a.bad[o + i] = b_byte
+                    else:
+                        a.state[o + i] = 2 if ((t & mask) or s.taint) else 1
+                        a.bad.pop(o + i, None)
+            else:
+                a.state[o:o + n] = bytes([3]) * n
+                a.bad.update(dict.fromkeys(range(o, o + n), s))
         else:
             a.state[o:o + n] = bytes([2]) * n
             if a.bad:
