@@ -57,6 +57,7 @@ SITES = {
     "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
     "airlean/noninterference.py:check_dispatch_noninterference": (1, LEAN),
     "airlean/noninterference.py:check_recorded_op": (2, LEAN),
+    "airlean/opcheck.py:findings": (2, LEAN),
     "airlean/output.py:None": (2, READ),
     "airlean/output.py:summary": (2, READ),
     "airlean/overflow.py:lean_definite": (1, LEAN),        # overflowcheck's `definite` (definite_sound)

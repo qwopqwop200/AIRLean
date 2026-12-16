@@ -69,8 +69,11 @@ import functools
 import json
 import os
 import sys
+import time
+import zipfile
 
 _installed = None
+_in_cpu_check = False
 
 
 def _lib():
@@ -259,6 +262,9 @@ def install() -> bool:
 
     HOP = getattr(getattr(torch, "_ops", None), "HigherOrderOperator", None)
     tls_keys = _view_keys(torch)
+    cpu_chk = (_CpuCrossCheck(torch, mark)
+               if mark is not None and os.environ.get("MTLREC_CPU_CHECK", "1") != "0"
+               else None)
 
     class _ExtentMode(TorchDispatchMode):
         # Higher-order operators (flex_attention, cond, while_loop, ...) reach a mode only if
@@ -277,7 +283,7 @@ def install() -> bool:
 
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
             kwargs = kwargs or {}
-            if (HOP is not None and isinstance(func, HOP)) or not hasattr(func, "_schema"):
+            if _in_cpu_check or (HOP is not None and isinstance(func, HOP)) or not hasattr(func, "_schema"):
                 return func(*args, **kwargs)
             pushed = []
             read_views: dict = {}
@@ -339,6 +345,8 @@ def install() -> bool:
                     if mark is not None and s1 > s0:
                         site.write(mark, s0, s1, op=str(func), module=module_path())
                         _emit_views(mark, s0, s1, read_views, writes)
+                        if cpu_chk is not None and not writes:
+                            cpu_chk.maybe_check(func, args, kwargs, res, s0, s1)
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -438,6 +446,347 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
             except Exception:  # noqa: BLE001
                 pass
     cls.__call__ = __call__
+
+
+def _json_scalar(v):
+    if v is None or isinstance(v, (bool, int, float, str)):
+        return v
+    if isinstance(v, (list, tuple)):
+        out = [_json_scalar(x) for x in v]
+        return out if all(x is not _UNSER for x in out) else _UNSER
+    return _UNSER
+
+
+_UNSER = object()
+
+
+class _CpuCrossCheck:
+    """Bounded op-level CPU cross-check inside `_ExtentMode` (`MTLREC_CPU_CHECK`, default on).
+
+    Re-runs deterministic read-only MPS aten ops that launched GPU kernels on PyTorch's CPU
+    backend and emits `airlean:opdiff` marks (with a `.zip` tensor bundle next to the recording)
+    on clear mismatches. Clean ops incur zero extra MPS dispatches.
+    """
+
+    MAX_OPS = 64
+    MAX_ELEMS = 1 << 18
+    MAX_TIME_S = 5.0
+    SKIP_PREFIXES = (
+        "aten.empty", "aten.new_empty", "aten.zeros", "aten.ones", "aten.full", "aten.arange",
+        "aten.rand", "aten.randn", "aten.randint", "aten.normal", "aten.uniform", "aten.bernoulli",
+        "aten.multinomial", "aten.dropout", "aten._fused_dropout", "aten.native_dropout",
+        "aten._to_copy", "aten.copy", "aten.clone", "aten.detach", "aten.alias", "aten.view",
+        "aten._unsafe_view", "aten.reshape", "aten.permute", "aten.transpose", "aten.t.",
+        "aten.slice", "aten.select", "aten.expand", "aten.squeeze", "aten.unsqueeze",
+        "aten.as_strided", "aten.contiguous", "aten.resize", "aten.set_", "aten.fill_",
+        "aten.zero_", "aten.lift_fresh", "aten.pin_memory", "aten._local_scalar_dense",
+        "aten.item", "aten.is_same_size",
+    )
+
+    def __init__(self, torch, mark):
+        self.torch = torch
+        self.mark = mark
+        self.seen: set = set()
+        self.checked = 0
+        self.diff_n = 0
+        self.spent = 0.0
+        out = os.environ.get("MTLREC_OUT", "")
+        self.bundle_dir = os.path.join(os.path.dirname(os.path.abspath(out)), "opcheck") if out else None
+
+    def _skip_op(self, name: str) -> bool:
+        if any(name.startswith(p) for p in self.SKIP_PREFIXES):
+            return True
+        # Skip in-place ops ending with '_' before overload dot
+        base = name.split(".")[1] if "." in name else name
+        return base.endswith("_")
+
+    def _to_cpu_arg(self, v, total: list):
+        torch = self.torch
+        if isinstance(v, torch.Tensor):
+            if v.device.type != "mps" or v.is_sparse or v.is_nested:
+                return v
+            if v.is_complex():
+                return _UNSER
+            nel = int(v.numel())
+            total[0] += nel
+            if total[0] > self.MAX_ELEMS:
+                return _UNSER
+            return v.detach().to("cpu")
+        if isinstance(v, (list, tuple)):
+            xs = [self._to_cpu_arg(x, total) for x in v]
+            if any(x is _UNSER for x in xs):
+                return _UNSER
+            return type(v)(xs)
+        if isinstance(v, torch.device):
+            return torch.device("cpu")
+        return v
+
+    def _run_cpu(self, name: str, func, c_args, c_kwargs):
+        torch = self.torch
+        if name == "aten._scaled_dot_product_attention_math_for_mps.default":
+            # MPS-only SDPA aten op -> cross-check with CPU F.scaled_dot_product_attention
+            q, k, v = c_args[0], c_args[1], c_args[2]
+            mask = c_args[3] if len(c_args) > 3 else c_kwargs.get("attn_mask")
+            drop = float(c_args[4]) if len(c_args) > 4 else float(c_kwargs.get("dropout_p", 0.0))
+            if drop != 0.0:
+                return None
+            causal = bool(c_args[5]) if len(c_args) > 5 else bool(c_kwargs.get("is_causal", False))
+            scale = c_kwargs.get("scale")
+            if scale is None and len(c_args) > 7:
+                scale = c_args[7]
+            # Broadcast batch dims if needed so CPU matches PyTorch SDPA spec cleanly
+            return (torch.nn.functional.scaled_dot_product_attention(
+                q, k, v, attn_mask=mask, dropout_p=0.0, is_causal=causal, scale=scale),)
+        return func(*c_args, **c_kwargs)
+
+    def _compare(self, g, c):
+        torch = self.torch
+        if not isinstance(g, torch.Tensor) or not isinstance(c, torch.Tensor):
+            return None
+        if g.is_complex() or c.is_complex():
+            return None
+        g_cpu = g.detach().to("cpu")
+        c_cpu = c.detach().to("cpu")
+        if tuple(g_cpu.shape) != tuple(c_cpu.shape):
+            return {
+                "kind": "shape",
+                "where": [],
+                "gpu_val": str(tuple(g_cpu.shape)),
+                "cpu_val": str(tuple(c_cpu.shape)),
+                "n_bad": int(g_cpu.numel()),
+                "n_total": int(c_cpu.numel()),
+                "g_cpu": g_cpu,
+                "c_cpu": c_cpu,
+            }
+        if g_cpu.numel() == 0 or g_cpu.numel() > self.MAX_ELEMS:
+            return None
+        dt = str(g_cpu.dtype).replace("torch.", "")
+        if dt in ("bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64"):
+            diff = g_cpu != c_cpu
+            if not bool(diff.any()):
+                return None
+            flat_idx = int(diff.reshape(-1).nonzero(as_tuple=False)[0].item())
+            w = self._unravel(flat_idx, tuple(g_cpu.shape))
+            return {
+                "kind": "exact",
+                "where": list(w),
+                "gpu_val": int(g_cpu[w].item()),
+                "cpu_val": int(c_cpu[w].item()),
+                "n_bad": int(diff.sum().item()),
+                "n_total": int(g_cpu.numel()),
+                "g_cpu": g_cpu,
+                "c_cpu": c_cpu,
+            }
+        if dt not in ("float32", "float16", "bfloat16"):
+            return None
+        gf = g_cpu.to(torch.float64)
+        cf = c_cpu.to(torch.float64)
+        gn, cn = torch.isnan(gf), torch.isnan(cf)
+        gi, ci = torch.isinf(gf), torch.isinf(cf)
+        special_bad = (gn != cn) | (gi != ci) | (gi & ci & (torch.sign(gf) != torch.sign(cf)))
+        if bool(special_bad.any()):
+            flat_idx = int(special_bad.reshape(-1).nonzero(as_tuple=False)[0].item())
+            w = self._unravel(flat_idx, tuple(g_cpu.shape))
+            return {
+                "kind": "special",
+                "where": list(w),
+                "gpu_val": float(gf[w].item()),
+                "cpu_val": float(cf[w].item()),
+                "n_bad": int(special_bad.sum().item()),
+                "n_total": int(g_cpu.numel()),
+                "g_cpu": g_cpu,
+                "c_cpu": c_cpu,
+            }
+        finite = (~gn) & (~gi) & (~cn) & (~ci)
+        if not bool(finite.any()):
+            return None
+        abs_tol, rel_tol = (1e-3, 1e-2) if dt == "float32" else (2e-2, 5e-2)
+        err = torch.where(finite, (gf - cf).abs(), torch.zeros_like(gf))
+        tol = abs_tol + rel_tol * torch.where(finite, cf.abs(), torch.zeros_like(cf))
+        bad = finite & (err > tol)
+        if not bool(bad.any()):
+            return None
+        ratio = torch.where(bad, err / tol, torch.zeros_like(err))
+        flat_idx = int(ratio.reshape(-1).argmax().item())
+        w = self._unravel(flat_idx, tuple(g_cpu.shape))
+        return {
+            "kind": "value",
+            "where": list(w),
+            "gpu_val": float(gf[w].item()),
+            "cpu_val": float(cf[w].item()),
+            "max_abs": float(err.max().item()),
+            "n_bad": int(bad.sum().item()),
+            "n_total": int(g_cpu.numel()),
+            "g_cpu": g_cpu,
+            "c_cpu": c_cpu,
+        }
+
+    @staticmethod
+    def _unravel(flat: int, shape: tuple) -> tuple:
+        if not shape:
+            return ()
+        out = []
+        for s in reversed(shape):
+            out.append(flat % s)
+            flat //= s
+        return tuple(reversed(out))
+
+    def _save_bundle(self, name: str, c_args, c_kwargs, cmp_info: dict, out_idx: int, reps: int) -> str | None:
+        if not self.bundle_dir:
+            return None
+        torch = self.torch
+        try:
+            os.makedirs(self.bundle_dir, exist_ok=True)
+            self.diff_n += 1
+            path = os.path.join(self.bundle_dir, f"op-{os.getpid()}-{self.diff_n}.zip")
+            tensors: dict = {}
+
+            def pack_tensor(key: str, t):
+                tc = t.detach().to("cpu")
+                st = tc.untyped_storage()
+                # Copy only storage bytes if reasonable; else materialize contiguous
+                if st.nbytes() <= 16 * 1024 * 1024:
+                    raw = bytes(st)
+                    desc = {
+                        "__tensor__": key,
+                        "dtype": str(tc.dtype).replace("torch.", ""),
+                        "shape": [int(s) for s in tc.shape],
+                        "strides": [int(s) for s in tc.stride()],
+                        "offset": int(tc.storage_offset()),
+                    }
+                else:
+                    cc = tc.contiguous()
+                    raw = bytes(cc.untyped_storage())
+                    desc = {
+                        "__tensor__": key,
+                        "dtype": str(cc.dtype).replace("torch.", ""),
+                        "shape": [int(s) for s in cc.shape],
+                        "strides": [int(s) for s in cc.stride()],
+                        "offset": 0,
+                    }
+                tensors[key] = raw
+                return desc
+
+            def encode(v, prefix: str):
+                if isinstance(v, torch.Tensor):
+                    return pack_tensor(prefix, v)
+                if isinstance(v, (list, tuple)):
+                    return {"__seq__": [encode(x, f"{prefix}_{j}") for j, x in enumerate(v)]}
+                s = _json_scalar(v)
+                return None if s is _UNSER else s
+
+            args_enc = [encode(a, f"a{i}") for i, a in enumerate(c_args)]
+            kw_enc = {k: encode(v, f"k_{k}") for k, v in c_kwargs.items()}
+            g_desc = pack_tensor("gpu_out", cmp_info["g_cpu"])
+            c_desc = pack_tensor("cpu_out", cmp_info["c_cpu"])
+            meta = {
+                "op": name,
+                "args": args_enc,
+                "kwargs": kw_enc,
+                "out_idx": out_idx,
+                "kind": cmp_info["kind"],
+                "where": cmp_info["where"],
+                "gpu_out": g_desc,
+                "cpu_out": c_desc,
+                "reps": reps,
+                "python": sys.executable,
+            }
+            with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_STORED) as zf:
+                zf.writestr("meta.json", json.dumps(meta))
+                for k, raw in tensors.items():
+                    zf.writestr(f"{k}.bin", raw)
+            return path
+        except Exception:  # noqa: BLE001
+            return None
+
+    def maybe_check(self, func, args, kwargs, res, s0: int, s1: int) -> None:
+        global _in_cpu_check
+        if self.checked >= self.MAX_OPS or self.spent >= self.MAX_TIME_S:
+            return
+        name = str(func)
+        if self._skip_op(name):
+            return
+        torch = self.torch
+        # Build signature from op name and tensor shapes/dtypes
+        sig_parts = [name]
+        has_mps = False
+        for a in args:
+            if isinstance(a, torch.Tensor):
+                if a.device.type == "mps":
+                    has_mps = True
+                sig_parts.append(f"{tuple(a.shape)}:{a.dtype}:{a.is_contiguous()}")
+        if not has_mps:
+            return
+        sig = tuple(sig_parts)
+        if sig in self.seen:
+            return
+        self.seen.add(sig)
+        t0 = time.monotonic()
+        _in_cpu_check = True
+        try:
+            total = [0]
+            c_args = tuple(self._to_cpu_arg(a, total) for a in args)
+            if any(a is _UNSER for a in c_args):
+                return
+            c_kwargs = {k: self._to_cpu_arg(v, total) for k, v in kwargs.items()}
+            if any(v is _UNSER for v in c_kwargs.values()):
+                return
+            self.checked += 1
+            with torch.no_grad():
+                c_res = self._run_cpu(name, func, c_args, c_kwargs)
+            if c_res is None:
+                return
+            g_list = res if isinstance(res, (list, tuple)) else (res,)
+            c_list = c_res if isinstance(c_res, (list, tuple)) else (c_res,)
+            for out_idx, (gt, ct) in enumerate(zip(g_list, c_list)):
+                cmp_info = self._compare(gt, ct)
+                if cmp_info is None:
+                    continue
+                # Determinism check: 2 extra GPU runs (total 3/3) only when mismatch seen
+                reps = 1
+                g0_cpu = cmp_info["g_cpu"]
+                for _ in range(2):
+                    with torch.no_grad():
+                        r_rep = func(*args, **kwargs)
+                    rl = r_rep if isinstance(r_rep, (list, tuple)) else (r_rep,)
+                    if out_idx < len(rl) and isinstance(rl[out_idx], torch.Tensor):
+                        gr = rl[out_idx].detach().to("cpu")
+                        if tuple(gr.shape) == tuple(g0_cpu.shape):
+                            if gr.dtype.is_floating_point:
+                                eq = bool(((gr == g0_cpu) | (torch.isnan(gr) & torch.isnan(g0_cpu))).all())
+                            else:
+                                eq = bool(torch.equal(gr, g0_cpu))
+                            if eq:
+                                reps += 1
+                in_dt = next((str(a.dtype).replace("torch.", "") for a in args
+                              if isinstance(a, torch.Tensor) and a.device.type == "mps"), "")
+                out_dt = str(g0_cpu.dtype).replace("torch.", "")
+                bundle = self._save_bundle(name, c_args, c_kwargs, cmp_info, out_idx, reps)
+                rec = {
+                    "op": name,
+                    "lo": s0,
+                    "hi": s1,
+                    "out_idx": out_idx,
+                    "kind": cmp_info["kind"],
+                    "dtype": in_dt,
+                    "out_dtype": out_dt,
+                    "where": cmp_info["where"],
+                    "gpu_val": cmp_info["gpu_val"],
+                    "cpu_val": cmp_info["cpu_val"],
+                    "n_bad": cmp_info["n_bad"],
+                    "n_total": cmp_info["n_total"],
+                    "reps": reps,
+                    "bundle": bundle,
+                }
+                if "max_abs" in cmp_info:
+                    rec["max_abs"] = cmp_info["max_abs"]
+                self.mark(b"airlean:opdiff " + json.dumps(rec, separators=(",", ":")).encode())
+                break
+        except Exception:  # noqa: BLE001 - CPU unsupported or error: never affect program
+            pass
+        finally:
+            _in_cpu_check = False
+            self.spent += time.monotonic() - t0
 
 
 def install_safely() -> None:

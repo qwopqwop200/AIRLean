@@ -1225,6 +1225,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_LIBDIR` | Folder for the metallibs the program loads from memory (default `libs/` next to the recording) | yours |
 | `MTLREC_TORCH_EXTENTS` | `1`: the Python hook reports PyTorch's tensor extents and custom kernels' array sizes (`oob-tensor`) | overwritten (`1`) |
 | `MTLREC_TORCH_MODE` | `0`: the Python hook does not run PyTorch ops under its dispatch mode ([`airlean record`](#airlean-record--airlean-analyze)): no extents and no Python lines for aten ops | yours (`--no-torch-mode` gives `0`) |
+| `MTLREC_CPU_CHECK` | `0`: disable the bounded op-level CPU cross-check inside PyTorch's dispatch mode (default `1` when the mode is active; promotes to `CONFIRMED` only via Lean's `fuzzcheck` + `verdictcheck` fuzz gate) | yours |
 | `DYLD_INSERT_LIBRARIES` | The recorder dylib; the recorder checks that it was loaded at launch through it | overwritten |
 | `PATH` | The recorder looks up the program a `posix_spawnp` child runs, to name it in its notes | yours |
 | `PYTHONPATH` | `record` puts the Python hook in front of it; the ordering canary and `repro` put the repository in front | extended |

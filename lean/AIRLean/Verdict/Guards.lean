@@ -421,6 +421,16 @@ def buildFailRule (f : Finding) : Option String :=
   else if !truthy (f.d "matched_exit") then some "program did not exit with the build failure error"
   else none
 
+def opCpuCheckRule (f : Finding) : Option String :=
+  if f.tier != CONFIRMED || f.kind != "numeric" then
+    some s!"op-cpu-check gives no {f.tier} {f.kind}"
+  else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
+  else if !pyEq (f.d "reps") (.num 3) then some "not reproduced 3/3 on GPU"
+  else if !truthy (f.d "cpu_within") then some "CPU value not within Lean bound"
+  else if !truthy (f.d "lean_confirmed") then some "GPU value not confirmed by fuzzcheck"
+  else if !pyEq (f.d "fresh") (.str "REPRODUCED") then some "not reproduced in a fresh process"
+  else none
+
 /-- The allow-rule of each producer (`details.source`; formerly Python's findings.RULES). -/
 def rules : List (String × (Finding → Option String)) :=
   [("sem", semRule), ("tensor-op", tensorOpRule), ("symb", symbRule), ("lint", lintRule),
@@ -434,7 +444,7 @@ def rules : List (String × (Finding → Option String)) :=
    ("precision", fun _ => some "the shadow-precision mode gives SUSPECT only"),
    ("live-validation", liveRule),
    ("non-interference", nonInterferenceRule), ("layout-replay", layoutReplayRule),
-   ("build-fail", buildFailRule)]
+   ("build-fail", buildFailRule), ("op-cpu-check", opCpuCheckRule)]
 
 /-- `details.source`, `sem` when absent. -/
 def source (f : Finding) : Json := (get? f.details "source").getD (.str "sem")

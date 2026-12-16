@@ -1,0 +1,192 @@
+"""Unit and integration tests for op-level CPU cross-check (#53, B1)."""
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from airlean import analyze, opcheck, seal
+from airlean.dispatch import BufferBinding, Dispatch
+
+
+def _write_bundle(path: Path, op: str, args_tensors: dict[str, np.ndarray], gpu_out: np.ndarray,
+                  cpu_out: np.ndarray, *, extra_args=(), kwargs=None, where=(0,), kind="value",
+                  reps=3, python_exe="/usr/bin/python3") -> Path:
+    def pack(zf, key: str, arr: np.ndarray) -> dict:
+        c = np.ascontiguousarray(arr)
+        zf.writestr(f"{key}.bin", c.tobytes())
+        return {
+            "__tensor__": key,
+            "dtype": c.dtype.name,
+            "shape": list(c.shape),
+            "strides": [s // c.itemsize for s in c.strides],
+            "offset": 0,
+        }
+
+    with zipfile.ZipFile(path, "w") as zf:
+        arg_list = [pack(zf, k, v) for k, v in args_tensors.items()] + list(extra_args)
+        meta = {
+            "op": op,
+            "args": arg_list,
+            "kwargs": kwargs or {},
+            "out_idx": 0,
+            "kind": kind,
+            "where": list(where),
+            "gpu_out": pack(zf, "gpu_out", gpu_out),
+            "cpu_out": pack(zf, "cpu_out", cpu_out),
+            "reps": reps,
+            "python": python_exe,
+        }
+        zf.writestr("meta.json", json.dumps(meta))
+    return path
+
+
+def _write_rec_with_opdiff(tmp_path: Path, opdiff: dict, kernel: str = "k_test") -> tuple[Path, list[Dispatch]]:
+    rec = tmp_path / "rec.jsonl"
+    rec.write_text("")
+    (tmp_path / "rec.jsonl.meta.jsonl").write_text(
+        json.dumps({"phase": "mark", "label": "airlean:opdiff " + json.dumps(opdiff)}) + "\n"
+    )
+    d = Dispatch(
+        kernel=kernel,
+        grid=(1, 1, 1),
+        threads_per_threadgroup=(1, 1, 1),
+        buffers=[BufferBinding(index=0, length=4, data=b"\x00" * 4, data_valid=True)],
+        seq=opdiff.get("lo", 0),
+    )
+    return rec, [d]
+
+
+def test_opcheck_promotes_via_lean_fuzz_gate_and_seals(tmp_path: Path, monkeypatch):
+    """A real wrong MPS sum output with 3/3 + CPU within + fresh REPRODUCED -> CONFIRMED + sealed."""
+    x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+    cpu_out = np.array([10.0], dtype=np.float32)
+    gpu_out = np.array([99.0], dtype=np.float32)
+    bundle = _write_bundle(tmp_path / "b.zip", "aten.sum.dim_IntList", {"a0": x}, gpu_out, cpu_out,
+                           extra_args=[[-1], False], where=(0,), reps=3)
+    opdiff = {
+        "op": "aten.sum.dim_IntList", "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0], "gpu_val": 99.0, "cpu_val": 10.0,
+        "n_bad": 1, "n_total": 1, "reps": 3, "bundle": str(bundle),
+    }
+    rec, ds = _write_rec_with_opdiff(tmp_path, opdiff, kernel="sum_f32_kernel")
+    monkeypatch.setattr(opcheck, "_fresh_replay", lambda _b, _p: "REPRODUCED")
+
+    with seal.session() as seal_log:
+        fs = opcheck.findings(rec, ds, fresh_replay=True)
+        assert len(fs) == 1
+        f = fs[0]
+        assert f.tier == "confirmed"
+        assert f.kind == "numeric"
+        assert f.kernel == "sum_f32_kernel"
+        assert f.details["source"] == "op-cpu-check"
+        assert f.details["lean"] == "verified: verdictcheck fuzz"
+        # Must pass the Lean verdict seal check without raising!
+        seal.verify_seals(fs, seal_log)
+
+
+def test_opcheck_dismisses_benign_rounding_within_lean_bound(tmp_path: Path):
+    """A tiny GPU-vs-CPU difference inside Lean's proved sum bound is dismissed (0 findings)."""
+    x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+    cpu_out = np.array([10.0], dtype=np.float32)
+    gpu_out = np.array([np.nextafter(np.float32(10.0), np.float32(11.0))], dtype=np.float32)
+    bundle = _write_bundle(tmp_path / "b.zip", "aten.sum.dim_IntList", {"a0": x}, gpu_out, cpu_out,
+                           extra_args=[[-1], False], where=(0,), reps=3)
+    opdiff = {
+        "op": "aten.sum.dim_IntList", "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0], "gpu_val": float(gpu_out[0]),
+        "cpu_val": 10.0, "n_bad": 1, "n_total": 1, "reps": 3, "bundle": str(bundle),
+    }
+    rec, ds = _write_rec_with_opdiff(tmp_path, opdiff)
+    assert opcheck.findings(rec, ds, fresh_replay=False) == []
+
+
+def test_opcheck_unmodelled_op_or_failed_fresh_stays_suspect(tmp_path: Path, monkeypatch):
+    """CPU-only diff on an op without a fuzzcheck model (or without fresh repro) stays SUSPECT."""
+    # 1. Unmodelled op (e.g. grid_sampler_3d) -> SUSPECT
+    opdiff1 = {
+        "op": "aten.grid_sampler_3d.default", "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0, 0, 0, 0, 0],
+        "gpu_val": 1.0, "cpu_val": 0.0, "n_bad": 1, "n_total": 2, "reps": 3, "bundle": None,
+    }
+    (tmp_path / "u").mkdir(exist_ok=True)
+    rec1, ds1 = _write_rec_with_opdiff(tmp_path / "u", opdiff1, kernel="grid_sampler_3d_k")
+    fs1 = opcheck.findings(rec1, ds1, fresh_replay=False)
+    assert len(fs1) == 1 and fs1[0].tier == "suspect"
+
+    # 2. Modelled op where fresh-process replay returns CLEAN -> SUSPECT
+    x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+    bundle = _write_bundle(tmp_path / "b2.zip", "aten.sum.dim_IntList", {"a0": x},
+                           np.array([99.0], np.float32), np.array([10.0], np.float32),
+                           extra_args=[[-1], False], where=(0,), reps=3)
+    opdiff2 = {
+        "op": "aten.sum.dim_IntList", "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0], "gpu_val": 99.0, "cpu_val": 10.0,
+        "n_bad": 1, "n_total": 1, "reps": 3, "bundle": str(bundle),
+    }
+    rec2, ds2 = _write_rec_with_opdiff(tmp_path, opdiff2, kernel="sum_f32_kernel")
+    monkeypatch.setattr(opcheck, "_fresh_replay", lambda _b, _p: "CLEAN")
+    fs2 = opcheck.findings(rec2, ds2, fresh_replay=True)
+    assert len(fs2) == 1 and fs2[0].tier == "suspect"
+
+
+def test_opcheck_sdpa_promoted_through_lean_kSdpa(tmp_path: Path, monkeypatch):
+    """SDPA mismatch on float32 goes through fuzzcheck kSdpa -> CONFIRMED + sealed."""
+    rng = np.random.default_rng(0)
+    q = rng.standard_normal((1, 2, 4, 8)).astype(np.float32)
+    k = rng.standard_normal((1, 2, 4, 8)).astype(np.float32)
+    v = rng.standard_normal((1, 2, 4, 8)).astype(np.float32)
+    # Exact CPU attention
+    scores = np.matmul(q, np.swapaxes(k, -1, -2)) / np.sqrt(8.0)
+    scores -= scores.max(axis=-1, keepdims=True)
+    w_sm = np.exp(scores)
+    w_sm /= w_sm.sum(axis=-1, keepdims=True)
+    cpu_out = np.matmul(w_sm, v).astype(np.float32)
+    gpu_out = cpu_out.copy()
+    gpu_out[0, 0, 0, 0] += 5.0  # clear wrong value
+
+    bundle = _write_bundle(
+        tmp_path / "sdpa.zip",
+        "aten._scaled_dot_product_attention_math_for_mps.default",
+        {"a0": q, "a1": k, "a2": v},
+        gpu_out,
+        cpu_out,
+        extra_args=[None, 0.0, False],
+        where=(0, 0, 0, 0),
+        reps=3,
+    )
+    opdiff = {
+        "op": "aten._scaled_dot_product_attention_math_for_mps.default",
+        "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0, 0, 0, 0],
+        "gpu_val": float(gpu_out[0, 0, 0, 0]), "cpu_val": float(cpu_out[0, 0, 0, 0]),
+        "n_bad": 1, "n_total": int(cpu_out.size), "reps": 3, "bundle": str(bundle),
+    }
+    rec, ds = _write_rec_with_opdiff(tmp_path, opdiff, kernel="sdpa_vector_float_64_64")
+    monkeypatch.setattr(opcheck, "_fresh_replay", lambda _b, _p: "REPRODUCED")
+    with seal.session() as seal_log:
+        fs = opcheck.findings(rec, ds, fresh_replay=True)
+        assert len(fs) == 1 and fs[0].tier == "confirmed"
+        seal.verify_seals(fs, seal_log)
+
+
+@pytest.mark.gpu
+def test_opcheck_clean_torch_program_has_zero_findings(tmp_path: Path):
+    """Recording and analysing a clean PyTorch MPS program produces 0 op-cpu-check findings."""
+    from airlean.record.recorder import record
+    prog = (
+        "import torch, torch.nn.functional as F\n"
+        "torch.manual_seed(0)\n"
+        "x = torch.randn(2, 4, 8, 16, device='mps')\n"
+        "y = F.scaled_dot_product_attention(x, x, x, is_causal=True)\n"
+        "z = (y.sum(dim=-1) + torch.softmax(x, dim=-1).mean(dim=-1)).cpu()\n"
+        "assert z.shape == (2, 4, 8)\n"
+    )
+    rec = tmp_path / "clean.jsonl"
+    ds = record(prog, rec, snapshot=True, check=True, timeout=60)
+    res = analyze.run_pipeline(ds, rec, analyze.Options(workers=1, gpu_workers=1, diffexec_sample=0))
+    assert not res.bugs()
+    assert not [f for f in res.findings if (f.details or {}).get("source") == "op-cpu-check"]

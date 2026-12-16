@@ -982,8 +982,14 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         found, live_note = live.findings(o.live, ds)
         res.findings += found
     if rec:
-        from . import buildfail
+        from . import buildfail, opcheck
         res.findings += buildfail.findings(rec)
+        if whole:
+            op_fs = opcheck.findings(rec, ds, fresh_replay=gpu)
+            if only is not None:
+                cbs = {(*d.key()[:2], d.command_buffer) for d in ds if d.key() in only}
+                op_fs = [f for f in op_fs if _reported(f, only, cbs)]
+            res.findings += op_fs
     # again on what stage D and the later passes added (all are idempotent)
     cap_apple(res.findings, {d.key(): why for d in ds if (why := apple_origin(d))})
     _cap_untested_builds(res.findings, builds)
