@@ -45,22 +45,78 @@ def roundtrip (m : Module) : String :=
     | none => "roundtrip ok"
     | some k => s!"roundtrip differs: {d1[k]?.getD "<none>"} | {d2[k]?.getD "<none>"}"
 
+def valSummary : Value → Lean.Json
+  | .int (.int bits) v =>
+    Lean.Json.mkObj [("k", .str "int"), ("bits", .num bits), ("val", .str (toString v))]
+  | .float (.float fk) bits =>
+    Lean.Json.mkObj [("k", .str "float"), ("kind", .str (Dump.fkind fk)), ("bits", .str (toString bits))]
+  | _ => Lean.Json.mkObj [("k", .str "other")]
+
+def opSummary : Op → String × List Value
+  | .bin op a b => (Dump.binop op, [a, b])
+  | .fneg a => ("fneg", [a])
+  | .freeze a => ("freeze", [a])
+  | .icmp _ a b => ("icmp", [a, b])
+  | .fcmp _ a b => ("fcmp", [a, b])
+  | .select c t f => ("select", [c, t, f])
+  | .cast op v _ => (Dump.castop op, [v])
+  | .phi _ => ("phi", [])
+  | .gep _ base idx => ("getelementptr", base :: idx)
+  | .load _ ptr _ => ("load", [ptr])
+  | .store v ptr _ => ("store", [v, ptr])
+  | .alloca _ _ _ => ("alloca", [])
+  | .call _ _ args _ => ("call", args)
+  | .br _ => ("br", [])
+  | .condbr _ _ _ => ("br", [])
+  | .switch _ _ _ => ("switch", [])
+  | .ret v => ("ret", match v with | some x => [x] | none => [])
+  | .unreachable => ("unreachable", [])
+  | .extractelement v idx => ("extractelement", [v, idx])
+  | .insertelement v elt idx => ("insertelement", [v, elt, idx])
+  | .shufflevector a b _ => ("shufflevector", [a, b])
+  | .extractvalue a _ => ("extractvalue", [a])
+  | .insertvalue a elt _ => ("insertvalue", [a, elt])
+  | .atomicrmw _ ptr v _ => ("atomicrmw", [ptr, v])
+  | .cmpxchg ptr cmp new _ _ _ => ("cmpxchg", [ptr, cmp, new])
+  | .fence _ => ("fence", [])
+
+def moduleJson (m : Module) : Lean.Json :=
+  let fns := m.functions.filter (!·.blocks.isEmpty) |>.map fun f =>
+    let blks := f.blocks.map fun b =>
+      let ins := b.instrs.map fun i =>
+        let (op, args) := opSummary i.op
+        Lean.Json.mkObj [
+          ("line", .num i.line),
+          ("op", .str op),
+          ("args", .arr (args.map valSummary).toArray)
+        ]
+      Lean.Json.mkObj [("label", .str b.label), ("instrs", .arr ins)]
+    Lean.Json.mkObj [("name", .str f.name), ("blocks", .arr blks)]
+  Lean.Json.mkObj [("ok", .bool true), ("functions", .arr fns.toArray)]
+
 def jsonLine (line : String) : IO String := do
-  let (path, jpath) := match line.splitOn "\t" with
-    | [p, j] => (p, j)
-    | _ => (line, "")
-  let r ← try pure (Parse.parseModule (← IO.FS.readBinFile path))
-    catch e => pure (.error ⟨0, s!"cannot read: {e}"⟩)
-  match r with
-  | .error e => return s!"{path} error {e.line}: {e.msg}"
-  | .ok m =>
-    let py ← try pure (Lean.Json.parse (← IO.FS.readFile jpath) >>= FromJson.module)
-      catch e => pure (.error s!"cannot read: {e}")
-    match py with
-    | .error e => return s!"{path} json: {e}"
-    | .ok p => return match ParseJson.diff m p with
-      | none => s!"{path} same"
-      | some d => s!"{path} differ: {d}"
+  match line.splitOn "\t" with
+  | [path, jpath] =>
+    let r ← try pure (Parse.parseModule (← IO.FS.readBinFile path))
+      catch e => pure (.error ⟨0, s!"cannot read: {e}"⟩)
+    match r with
+    | .error e => return s!"{path} error {e.line}: {e.msg}"
+    | .ok m =>
+      let py ← try pure (Lean.Json.parse (← IO.FS.readFile jpath) >>= FromJson.module)
+        catch e => pure (.error s!"cannot read: {e}")
+      match py with
+      | .error e => return s!"{path} json: {e}"
+      | .ok p => return match ParseJson.diff m p with
+        | none => s!"{path} same"
+        | some d => s!"{path} differ: {d}"
+  | _ =>
+    let path := line
+    let r ← try pure (Parse.parseModule (← IO.FS.readBinFile path))
+      catch e => pure (.error ⟨0, s!"cannot read: {e}"⟩)
+    match r with
+    | .error e =>
+      return (Lean.Json.mkObj [("ok", .bool false), ("line", .num e.line), ("error", .str e.msg)]).compress
+    | .ok m => return (moduleJson m).compress
 
 def main (args : List String) : IO UInt32 := do
   if args.contains "--json" then
