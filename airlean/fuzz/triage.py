@@ -821,10 +821,32 @@ class Triage:
         rec["upstream"] = kb.upstream
         rec["reason"] = (rec.get("reason", "") + f"; known: {kb.id} ({kb.title})").lstrip("; ")
 
+    @staticmethod
+    def _layout_bucket(case: Case) -> str:
+        """Canonical layout class of `case`: 'contig' without view ops, else sorted unique view
+        kinds across its inputs (e.g. 'transpose', 'slice', 'broadcast', 'slice+transpose')."""
+        kinds = sorted({op[0] for ops in (case.views or {}).values() for op in (ops or ()) if op})
+        return "+".join(kinds) if kinds else "contig"
+
+    @staticmethod
+    def _size_bucket(case: Case) -> str:
+        """Coarse element-count class matching GPU kernel dispatch regimes."""
+        n = case.nelem()
+        if n == 0:
+            return "empty"
+        if n <= 32:
+            return "tiny"
+        if n <= 1024:
+            return "small"
+        if n <= 65536:
+            return "medium"
+        return "large"
+
     def key(self, spec, case, m):
         if m.kind in ("tie", "semantics"):
             return (spec.lib, spec.name, "*", m.kind)
-        return (spec.lib, spec.name, case.dtype, m.kind)
+        return (spec.lib, spec.name, case.dtype, m.kind,
+                self._layout_bucket(case), self._size_bucket(case))
 
     def run(self, spec: OpSpec, case: Case, res, _arbiter=None):
         """Returns a finding dict (or None if dropped). `_arbiter`: (Arbitration, original case,
