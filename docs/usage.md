@@ -131,8 +131,9 @@ All options (`analyze` takes the same analysis options):
 | `--max-per-kernel N` | Run stage B on at most N launch signatures per kernel and code: the first, the last and evenly spaced ones between (default: all, 2 with `--quick`). The others count as `not analysed: filtered` |
 | `--quick` | `--sem-time-limit 10 --max-per-kernel 2`, unless those are given |
 | `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, Lean's `symbcheck`), on launches stage B ran only in part ([symbolic.md](symbolic.md)) |
-| `--diffexec` | Also run stage D (`airlean/diffexec.py`): run launches with exact inputs on the GPU and in the evaluator on the same AIR and compare the output bytes. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`) |
-| `--diffexec-max N` | Launches compared by stage D, one per kernel and code (default 50) |
+| `--diffexec` | Run stage D (`airlean/diffexec.py`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels (bfloat conversions, SIMD-group ops, emulated 64-bit ops) |
+| `--no-diffexec` | Disable the default budget-limited stage D sample on risk-ordered launches |
+| `--diffexec-max N` | Launches compared by stage D with `--diffexec`, one per kernel and code (default 50) |
 | `--diffexec-time-limit S` | Evaluator time limit per launch in stage D (default 60 s) |
 | `--precision` | `analyze` only: also run the shadow-precision search on launches with exact inputs, one per kernel and code (at most 50, 60 s each): SUSPECT `precision-loss` findings where an operation loses half the significand bits on the recorded inputs ([findings.md](findings.md#precision-analyze---precision-airleanprecisionpy)) |
 | `--report R.md` | Markdown report |

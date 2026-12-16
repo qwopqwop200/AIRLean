@@ -830,9 +830,11 @@ class Options:
     hazard: bool = True               # inter-dispatch checks
     symb: bool = False                # stage C
     triage: bool = False
-    diffexec: bool = False            # stage D
+    diffexec: bool = False            # stage D (full run on up to diffexec_max launches)
     diffexec_max: int = 50
     diffexec_time_limit: float = 60.0
+    diffexec_sample: int = 4          # default budgeted stage D on risk-ordered sample (0: off)
+    diffexec_budget: float = 15.0     # wall-clock budget (s) for the default stage D sample
     precision: bool = False           # the shadow-precision mode (airlean.precision)
     repeats: int = 3
     workers: int = 8
@@ -966,7 +968,9 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
     whole = not res.status.interrupted and not budget_hit     # else: report the findings so far, at once
     if o.diffexec and gpu and whole:
         # analyze_dispatches frees snapshot data as it goes: stage D reads the recording again
-        run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, only)
+        run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, only, deadline=deadline)
+    elif not o.diffexec and o.sem and o.diffexec_sample > 0 and gpu and whole:
+        _run_diffexec_sample(ds, o, res, rec, only, deadline=deadline)
     if o.precision and whole:
         run_precision(ds, o, res, rec, only)
     from .apicheck import promote_residency
@@ -1163,12 +1167,60 @@ def _hazard(rec, o: Options, gpu: bool, res: Analysis, *, deadline=None) -> str:
     return "checked"
 
 
-def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None) -> None:
+def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None,
+                         *, deadline: Optional[float] = None) -> None:
+    """Default budget-limited Stage D: score already-disassembled AIR files by compiler-miscompile
+    risk (bfloat conversions, SIMD-group ops, emulated 64-bit ops) and compare up to
+    `o.diffexec_sample` highest-risk launches within `o.diffexec_budget` seconds."""
+    if not res.air or o.diffexec_sample <= 0 or o.diffexec_budget <= 0:
+        return
+    if deadline is not None and time.monotonic() >= deadline:
+        return
+    from .diffexec import risk_score
+    scores: dict = {}
+    for ck, ll_path in res.air.items():
+        sc, _tags = risk_score(ll_path)
+        if sc > 0:
+            scores[ck] = sc
+    if not scores:
+        return
+    # Pick candidate (kernel, code_id) keys ordered by (-risk_score, first appearance).
+    first_pos: dict = {}
+    by_ck: dict = {}
+    for pos, d in enumerate(ds):
+        if only is not None and d.key() not in only:
+            continue
+        if apple_origin(d):
+            continue
+        ck = (d.kernel, code_id(d))
+        if ck not in scores:
+            continue
+        first_pos.setdefault(ck, pos)
+        by_ck.setdefault(ck, []).append(d.key())
+    if not by_ck:
+        return
+    ranked = sorted(by_ck, key=lambda ck: (-scores[ck], first_pos[ck]))
+    # Keep up to 2x sample distinct kernels as candidates in case a higher-ranked one is skipped.
+    cand_keys = {k for ck in ranked[:max(o.diffexec_sample * 2, o.diffexec_sample)] for k in by_ck[ck]}
+    stage_deadline = time.monotonic() + o.diffexec_budget
+    if deadline is not None:
+        stage_deadline = min(stage_deadline, deadline)
+    tl = min(o.diffexec_time_limit, o.diffexec_budget)
+    run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, cand_keys,
+                 max_n=o.diffexec_sample, time_limit=tl, deadline=stage_deadline,
+                 priority=scores, tag="diffexec (risk sample)")
+
+
+def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None,
+                 *, max_n: Optional[int] = None, time_limit: Optional[float] = None,
+                 deadline: Optional[float] = None, priority: Optional[dict] = None,
+                 tag: str = "diffexec") -> None:
     """Stage D (airlean.diffexec): compare the GPU with the interpreter on launches whose inputs
     are exact (of `only`, when given); findings (kind gpu-interp-mismatch) are merged into `res`."""
     from .diffexec import DiffOptions, diff_dispatches
     t0 = time.time()
-    dopts, chain = DiffOptions(time_limit=o.diffexec_time_limit), True
+    eff_tl = o.diffexec_time_limit if time_limit is None else time_limit
+    dopts, chain = DiffOptions(time_limit=eff_tl), True
     if only is not None:
         # chain here, so that stage D compares the selected launches only (and only they keep
         # their reconstructed inputs)
@@ -1177,7 +1229,11 @@ def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = 
                                 dedupe=False, events=recording_events(rec),
                                 keep=lambda c: (id(c), 0) if c.dispatch.key() in only else None)
         ds, chain = [with_reconstructed_inputs(c.dispatch, c) for c in chks if c.dispatch.key() in only], False
-    rs = diff_dispatches(ds, max_n=o.diffexec_max, per_kernel=1, opts=dopts, chain=chain, rec=rec)
+    if priority:
+        ds = [d for _, d in sorted(enumerate(ds),
+                                   key=lambda t: (-priority.get((t[1].kernel, code_id(t[1])), 0), t[0]))]
+    rs = diff_dispatches(ds, max_n=o.diffexec_max if max_n is None else max_n, per_kernel=1,
+                         opts=dopts, chain=chain, rec=rec, deadline=deadline)
     n = sum(r.status == "compared" for r in rs)
     new = [f for r in rs for f in r.findings]
     res.stats["diffexec_compared"] = n
@@ -1189,7 +1245,7 @@ def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = 
     kept, won = merge_new(list(res.findings), new)
     res.findings = guard_tiers(sorted(kept + won, key=finding_order), res.stats)
     kinds = ", ".join(f"{k} {sum(f.kind == k for f in new)}" for k in sorted({f.kind for f in new}))
-    o.log(f"diffexec: compared {n} launches in {time.time() - t0:.1f}s, "
+    o.log(f"{tag}: compared {n} launches in {time.time() - t0:.1f}s, "
           f"{len(new)} finding(s){' (' + kinds + ')' if kinds else ''}")
 
 

@@ -590,7 +590,9 @@ def pipeline_options(a):
     budget = getattr(a, "budget", None)
     return Options(gpu=not a.no_gpu, sem=not a.no_sem, hazard=not a.no_hazard, symb=a.symbolic,
                    triage=a.triage, diffexec=a.diffexec, diffexec_max=a.diffexec_max,
-                   diffexec_time_limit=a.diffexec_time_limit, repeats=a.repeats,
+                   diffexec_time_limit=a.diffexec_time_limit,
+                   diffexec_sample=0 if (getattr(a, "no_diffexec", False) or a.quick) else 4,
+                   repeats=a.repeats,
                    workers=a.workers, kernels=tuple(a.kernels or ()),
                    skip_kernels=tuple(a.skip_kernels or ()), after_mark=a.after_mark,
                    before_mark=a.before_mark, preview=a.preview, canaries=True,
@@ -1434,10 +1436,14 @@ def _preview(p):
 
 def _diffexec_opts(p):
     p.add_argument("--diffexec", action="store_true",
-                   help="also run stage D: compare the GPU result with the AIR interpreter's on "
-                        "launches with exact inputs (finds compiler/driver miscompiles)")
+                   help="also run stage D on up to --diffexec-max launches: compare the GPU result "
+                        "with the AIR interpreter's on launches with exact inputs (finds "
+                        "compiler/driver miscompiles)")
+    p.add_argument("--no-diffexec", action="store_true",
+                   help="disable the default budget-limited stage D sample on risk-ordered launches "
+                        "(bfloat conversions, SIMD-group ops, emulated 64-bit ops)")
     p.add_argument("--diffexec-max", type=_count, default=50, metavar="N",
-                   help="launches compared by stage D (one per kernel and code; default 50)")
+                   help="launches compared by stage D with --diffexec (one per kernel and code; default 50)")
     p.add_argument("--diffexec-time-limit", type=_seconds, default=60.0, metavar="S",
                    help="interpreter time limit per launch in stage D")
 
@@ -1698,8 +1704,8 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(kn)
     _report_opts(kn)
     kn.set_defaults(fn=cmd_kernel, no_hazard=True, symbolic=False, triage=False, diffexec=False,
-                    diffexec_max=0, diffexec_time_limit=0.0, kernels=None, skip_kernels=None,
-                    after_mark=None, before_mark=None)
+                    no_diffexec=True, diffexec_max=0, diffexec_time_limit=0.0, kernels=None,
+                    skip_kernels=None, after_mark=None, before_mark=None)
 
     ex = sub.add_parser("export", description="write a standalone, redacted repro bundle of one recorded "
                                               "launch: its code, launch and only the input bytes its "
