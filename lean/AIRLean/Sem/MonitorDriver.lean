@@ -349,7 +349,8 @@ def ops (L : Layout) (ftz : Bool) (rcp? : Option ByteArray := none) (peers : Pee
       | some k => Float.rcpDivision .div i.flags k
       | none => false
     | .call n _ _ _ =>
-      if Concrete.isApproxGeomOrPack n then true
+      if PackedFloat.isPackedNumeric n then false
+      else if Concrete.isApproxGeomOrPack n then true
       else match fkindOf i.ty with
       | some k => callApprox n k
       | none => false

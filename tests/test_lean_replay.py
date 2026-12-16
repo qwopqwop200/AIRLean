@@ -1287,3 +1287,44 @@ def test_race_after_a_branch_on_poison_is_decided(bins, tmp_path, monkeypatch):
     for c in certs:
         verdict, why = check(bins, _set(c, ("finding", "tier"), DEFINITE), tmp_path)
         assert verdict == "verified", why
+
+
+def test_packed_float_fp8_replays_exact_in_airlean_check(bins, tmp_path):
+    """Regression for A1: Concrete.call/callApprox must evaluate `air.unpack.f.pn*`/`air.pack.f.pn*`
+    bit-exactly rather than shadowing them with APPROX `isGeomOrPackFam`."""
+    ll_text = (
+        'target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-'
+        'f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-'
+        'v192:256:256-v256:256:256-v512:512:512-v1024:1024:1024-n8:16:32"\n'
+        'target triple = "air64_v29-apple-macosx27.2.0"\n'
+        "define void @k(i32 addrspace(1)* %out, i32 %gid) {\n"
+        "  %uf = call <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8> <i8 72, i8 56, i8 56, i8 56>)\n"
+        "  %pk = call <4 x i8> @air.pack.f.pn4e4m3.f.v4f32(<4 x float> %uf, i8 0, i8 1)\n"
+        "  %uf2 = call <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8> %pk)\n"
+        "  %f0 = extractelement <4 x float> %uf2, i32 0\n"
+        "  %idx = fptosi float %f0 to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx\n"
+        "  store i32 1, i32 addrspace(1)* %p, align 4\n"
+        "  ret void\n"
+        "}\n"
+        "declare <4 x float> @air.unpack.f.pn4e4m3.f.v4f32(<4 x i8>)\n"
+        "declare <4 x i8> @air.pack.f.pn4e4m3.f.v4f32(<4 x float>, i8, i8)\n"
+        "!air.kernel = !{!0}\n"
+        "!0 = !{void (i32 addrspace(1)*, i32)* @k, !1, !2}\n"
+        "!1 = !{}\n"
+        "!2 = !{!3, !4}\n"
+        '!3 = !{i32 0, !"air.buffer", !"air.location_index", i32 0, i32 1, !"air.read_write", '
+        '!"air.address_space", i32 1, !"air.arg_type_size", i32 4, !"air.arg_type_align_size", '
+        'i32 4, !"air.arg_type_name", !"int", !"air.arg_name", !"out"}\n'
+        '!4 = !{i32 1, !"air.thread_position_in_grid", !"air.arg_type_name", !"uint", !"air.arg_name", !"gid"}\n'
+    )
+    ll = tmp_path / "fp8.ll"
+    ll.write_text(ll_text)
+    rec = tmp_path / "fp8.jsonl"
+    rec.write_text(Dispatch(
+        kernel="k", dispatch_kind="threads", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        pid=1, seq=0, buffers=[BufferBinding(0, 16, buffer_id="0xa", alloc_length=16,
+                                             data=bytes(16), data_valid=True)],
+    ).to_json() + "\n")
+    got = replay_all(bins, tmp_path, rec, ll, [(0, 0, 0)])
+    assert got and all(k == "oob-write" and v == "verified" for k, v, _ in got), got

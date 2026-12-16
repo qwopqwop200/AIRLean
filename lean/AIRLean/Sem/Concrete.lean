@@ -1,6 +1,7 @@
 import AIRLean.Sem.Eval
 import AIRLean.Sem.Int
 import AIRLean.Sem.Float
+import AIRLean.Sem.PackedFloat
 import AIRLean.Sem.Mem
 import AIRLean.Sem.GroupEval
 
@@ -408,7 +409,8 @@ def isGeomOrPackFam (fam : String) : Bool :=
 
 /-- True when AIR intrinsic `name` is a geometry or packing builtin modelled as APPROX. -/
 def isApproxGeomOrPack (name : String) : Bool :=
-  match name.splitOn "." with
+  if PackedFloat.isPackedNumeric name then false
+  else match name.splitOn "." with
   | "air" :: fam :: _ => isGeomOrPackFam fam
   | _ => false
 
@@ -523,7 +525,12 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
         return ← matrix L (ctx.tidx % ctx.simdWidth) ((fam.drop 21).toString) rty args m
       if fam.startsWith "simdgroup_matrix" then unsup name
       if isGeomOrPackFam fam then
-        ret (← approxResultVal L rty args)
+        if PackedFloat.isPackedNumeric name then
+          match PackedFloat.evalPackUnpack name args #[] with
+          | some (v, _) => ret v
+          | none => unsup name
+        else
+          ret (← approxResultVal L rty args)
       else match laneTy (L.resolve rty) with
       | .float k =>
         ret (← perLane (floatLane k (Float.airFloat fam k ftz) name) args)
@@ -563,6 +570,7 @@ def swapsTie (name : String) (args : List Value) : Bool :=
 
 /-- Can the result of a call of `name` with result type `rty` be approximate? -/
 def callApprox (name : String) (rty : Ty) : Bool :=
+  if PackedFloat.isPackedNumeric name then false else
   if isApproxGeomOrPack name then true else
   match name.splitOn ".", kindOf? rty with
   | "air" :: "convert" :: rest, _ =>
