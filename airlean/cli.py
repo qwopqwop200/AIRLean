@@ -272,6 +272,7 @@ COVERAGE_HINTS = {
     "interpreter error": "see not_analysed in --json for the error per kernel (--debug prints the traceback)",
     "interpreter off (--no-sem)": "drop --no-sem to run the Lean evaluator",
     "interrupted": "run airlean analyze on the kept recording to finish",
+    "budget": "increase or remove --budget to analyse the remaining launches",
     "filtered": "drop --kernel, --skip-kernel, --max-per-kernel or marks to analyse all launches",
     "code unchanged since the baseline": "drop --changed-since to analyse unchanged kernels too",
 }
@@ -502,26 +503,38 @@ PROGRESS_EVERY = 10.0       # seconds between progress lines when stderr is not 
 
 
 class Progress:
-    """Progress of the interpreter stage on stderr (analyze_dispatches' callback): one line
-    rewritten in place on a terminal, else a line every PROGRESS_EVERY seconds. No time left:
-    the clock starts before stage A and pool start-up, and launches take from milliseconds to
-    the time limit, so an estimate was off tenfold in a newcomer's first run."""
+    """Progress of analysis stages on stderr (stage A, interpreter, inter-dispatch, symbolic):
+    one line rewritten in place on a terminal, else a line every PROGRESS_EVERY seconds. Reports
+    step counts and elapsed time (and the whole-run budget deadline when set), never an ETA."""
 
-    def __init__(self):
+    def __init__(self, budget: float | None = None):
         self.tty = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
         self.t0 = time.monotonic()
-        self.last = None
+        self.budget = budget
+        self.last: dict[str, float] = {}
+
+    def _suffix(self, took: float) -> str:
+        if self.budget is None:
+            return f"{took:.0f} s so far"
+        rem = max(0.0, self.budget - took)
+        return f"{took:.0f} s / {self.budget:g} s budget ({rem:.0f} s left)"
+
+    def stage(self, name: str, done: int, total: int, unit: str = "steps") -> None:
+        if total <= 0:
+            return
+        now = time.monotonic()
+        prev = self.last.get(name)
+        if prev is not None and done < total and now - prev < (0.5 if self.tty else PROGRESS_EVERY):
+            return
+        self.last[name] = now
+        took = now - self.t0
+        line = (f"{name}: {total} {unit} in {took:.0f} s" if done >= total else
+                f"{name}: {done} of {total} {unit}, {self._suffix(took)}")
+        end = "\n" if done >= total or not self.tty else ""
+        print(f"\r{line}\x1b[K" if self.tty else line, end=end, file=sys.stderr, flush=True)
 
     def __call__(self, i, n, _report=None) -> None:
-        now, done = time.monotonic(), i + 1
-        if self.last is not None and done < n and now - self.last < (0.5 if self.tty else PROGRESS_EVERY):
-            return
-        self.last = now
-        took = now - self.t0
-        line = (f"interpreter: {n} distinct launches in {took:.0f} s" if done >= n else
-                f"interpreter: {done} of {n} distinct launches, {took:.0f} s so far")
-        end = "\n" if done >= n or not self.tty else ""
-        print(f"\r{line}\x1b[K" if self.tty else line, end=end, file=sys.stderr, flush=True)
+        self.stage("interpreter", i + 1, n, "distinct launches")
 
 
 TAIL_LINES = 10     # lines of a failed program's stderr repeated after its status
@@ -574,6 +587,7 @@ def read_baselines(a, command=None) -> None:
 def pipeline_options(a):
     """analyze.Options of `check` and `analyze` from their parsed command line."""
     from .analyze import Options
+    budget = getattr(a, "budget", None)
     return Options(gpu=not a.no_gpu, sem=not a.no_sem, hazard=not a.no_hazard, symb=a.symbolic,
                    triage=a.triage, diffexec=a.diffexec, diffexec_max=a.diffexec_max,
                    diffexec_time_limit=a.diffexec_time_limit, repeats=a.repeats,
@@ -582,9 +596,10 @@ def pipeline_options(a):
                    before_mark=a.before_mark, preview=a.preview, canaries=True,
                    precision=getattr(a, "precision", False),
                    sem_time_limit=a.sem_time_limit or (10 if a.quick else 60),
+                   budget=budget,
                    max_per_kernel=(2 if a.quick else 0) if a.max_per_kernel is None else a.max_per_kernel,
                    threadgroups=a.threadgroups, witness=bool(getattr(a, "witness", None)),
-                   allow_gpu=getattr(a, "allow_gpu", False), progress=Progress(), log=print,
+                   allow_gpu=getattr(a, "allow_gpu", False), progress=Progress(budget=budget), log=print,
                    cache=not getattr(a, "no_cache", True), unchanged=getattr(a, "unchanged", frozenset()),
                    live=getattr(a, "live", None))
 
@@ -597,7 +612,8 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
     from .config import suppress
     opts = pipeline_options(a)
     res = run_pipeline(ds, path, opts)
-    if rerecord_cmd is not None and path and not untrusted and not res.status.interrupted and opts.sem:
+    budget_hit = any("stopped at --budget" in u for u in res.status.untrusted)
+    if rerecord_cmd is not None and path and not untrusted and not res.status.interrupted and not budget_hit and opts.sem:
         from .rerecord import rerecord_and_recheck
         rerecord_and_recheck(rerecord_cmd, res, ds, path, a, opts)
     if getattr(a, "debug", False):
@@ -1384,6 +1400,9 @@ def _stage_opts(p):
 def _time_opts(p):
     p.add_argument("--sem-time-limit", type=_seconds, metavar="S",
                    help="stage B time limit per launch signature (default 60; 10 with --quick)")
+    p.add_argument("--budget", type=parse_duration, metavar="DURATION",
+                   help="whole-run wall-clock budget (e.g. 30s, 10m, 1h); prioritises changed code "
+                        "and cached truncated launches, marks unreached launches 'not analysed: budget'")
     p.add_argument("--max-per-kernel", type=_count, metavar="N",
                    help="run stage B on at most N launch signatures per kernel: the first, the last and "
                         "evenly spaced ones between (default: all; 2 with --quick)")
@@ -1449,6 +1468,26 @@ def _seconds(s: str) -> float:
     if not x > 0:
         raise argparse.ArgumentTypeError(f"{s} is not a positive number of seconds")
     return x
+
+
+_DUR_PART = re.compile(r"(\d+(?:\.\d+)?)\s*(h|m|s)?")
+_DUR_UNIT = {None: 1.0, "s": 1.0, "m": 60.0, "h": 3600.0}
+
+
+def parse_duration(s: str) -> float:
+    """Parse a positive duration like '30', '45s', '10m', '1h', '1m30s' into seconds."""
+    text = s.strip().lower()
+    if not text:
+        raise argparse.ArgumentTypeError("duration must not be empty")
+    pos, total = 0, 0.0
+    for m in _DUR_PART.finditer(text):
+        if m.start() != pos:
+            raise argparse.ArgumentTypeError(f"invalid duration {s!r} (expected e.g. 30s, 10m, 1h)")
+        total += float(m.group(1)) * _DUR_UNIT[m.group(2)]
+        pos = m.end()
+    if pos != len(text) or not total > 0:
+        raise argparse.ArgumentTypeError(f"invalid duration {s!r} (expected a positive duration like 30s, 10m, 1h)")
+    return total
 
 
 def _untrusted(p):

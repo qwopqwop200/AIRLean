@@ -150,12 +150,12 @@ def without_snapshots(d: Dispatch) -> Dispatch:
                    resources=[replace(b, data=None, data_before=None) for b in d.resources or ()])
 
 
-from .covcheck import INTERRUPTED  # noqa: E402 - not-analysed category of the launches an interrupt left out
+from .covcheck import BUDGET, INTERRUPTED  # noqa: E402 - not-analysed categories for budget/interrupt
 interpreting = False            # the interpreter stage runs: an interrupt reports what it found
 
 
 def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=None,
-                  threadgroups=None, served=None):
+                  threadgroups=None, served=None, deadline=None, risk_key=None):
     """served(d): the stored report of launch d (the result cache), None to analyse it. An
     interrupt (Interrupted) ends the stage: the launches not analysed yet get reports that say
     so, and `status` says the run was interrupted."""
@@ -165,7 +165,7 @@ def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=No
     try:
         interpreting = True
         return _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups,
-                        served, first, out)
+                        served, first, out, deadline=deadline, risk_key=risk_key)
     except Interrupted as e:
         done = {(r.dispatch.key(), launch_signature(r.dispatch)) for r in out}
         lost = [d for d in first.values() if (d.key(), launch_signature(d)) not in done]
@@ -334,7 +334,7 @@ def _spill_dispatch(d: Dispatch, store) -> Dispatch:
 
 
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
-             first, out):
+             first, out, *, deadline=None, risk_key=None):
     groups: dict = {}
     for d in ds:
         groups.setdefault(launch_signature(d), []).append(d)
@@ -361,20 +361,37 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
         r = served(d) if served else None
         (todo if r is None else out).append(d if r is None else r)
     n = len(first)
+    if len(todo) > 1:
+        if risk_key is not None:
+            todo.sort(key=lambda d: (risk_key(d), -_est_work(d, threadgroups)))
+        elif workers > 1:
+            todo.sort(key=lambda d: _est_work(d, threadgroups), reverse=True)
+    stage_cb = getattr(progress, "stage", None) if progress is not None else None
+    symb_done = 0
     if workers <= 1:
         tg_threads = max(1, os.cpu_count() or 1)
-        for d in todo:
-            out.append(_sem_one((d, time_limit, symb_budget, threadgroups, tg_threads)))
+        for i, d in enumerate(todo):
+            if deadline is not None and time.monotonic() >= deadline:
+                for rem_d in todo[i:]:
+                    out.append(_budget_cut(rem_d))
+                return out
+            eff_tl, clamped = _clamped_limit(time_limit, deadline)
+            r = _sem_one((d, eff_tl, symb_budget, threadgroups, tg_threads))
+            if clamped:
+                r.budget_clamped = True
+            out.append(r)
             if progress:
-                progress(len(out) - 1, n, out[-1])
+                progress(len(out) - 1, n, r)
+            if stage_cb is not None and symb_budget and getattr(r, "symb_findings", None) is not None:
+                symb_done += 1
+                stage_cb("symbolic", symb_done, n, "launches")
         return out
-    if len(todo) > 1:
-        todo.sort(key=lambda d: _est_work(d, threadgroups), reverse=True)
     eff_workers = _memory_workers(todo, workers)
     # a dead worker (killed, out of memory, a crash in native code) breaks the whole pool and
     # every launch still queued in it: retry those once in a new pool
     for _attempt in range(2):
-        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), eff_workers, out, n, progress)
+        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), eff_workers, out, n, progress,
+                         deadline=deadline)
         if not todo:
             return out
     for d in todo:
@@ -383,6 +400,21 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
         status.tool_failures.append(f"the interpreter worker pool died twice; {len(todo)} of {n} "
                                     f"launch signatures not analysed")
     return out
+
+
+def _clamped_limit(time_limit, deadline) -> tuple[Optional[float], bool]:
+    """Effective per-launch time limit under whole-run `deadline` and whether it was tightened."""
+    if deadline is None:
+        return time_limit, False
+    rem = max(0.5, deadline - time.monotonic())
+    if time_limit is None or rem < time_limit:
+        return rem, True
+    return time_limit, False
+
+
+def _budget_cut(d: Dispatch):
+    """The report of a launch that `--budget` did not reach (not analysed: budget)."""
+    return _crashed(without_snapshots(d), "stopped by --budget", BUDGET)
 
 
 # stage A results cached; not "duplicate": a launch validated in its place need not be in the
@@ -421,7 +453,7 @@ def _crashed(d, why: str, how: str = "worker crashed"):
     return r
 
 
-def _sem_pool(todo, args, workers, out, n, progress) -> list:
+def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None) -> list:
     """Run `todo` in a pool of `workers` processes (_sem_one with `args` and a dynamically
     allocated `tg_threads` per launch), appending reports to `out`; return the launches lost
     because the pool broke."""
@@ -429,23 +461,31 @@ def _sem_pool(todo, args, workers, out, n, progress) -> list:
     import multiprocessing as mp
     from collections import deque
     from concurrent.futures.process import BrokenProcessPool
+    time_limit, symb_budget, threadgroups = args
     cpus = max(1, os.cpu_count() or 1)
     pending = deque(todo)
     broken = []
     wait = True
+    stage_cb = getattr(progress, "stage", None) if progress is not None else None
+    symb_done = 0
     ex = cf.ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
     try:
-        futs: dict = {}        # Future -> (Dispatch, allocated_cores)
+        futs: dict = {}        # Future -> (Dispatch, allocated_cores, clamped)
         used_cores = 0
 
         def _fill():
             nonlocal used_cores
             while pending and len(futs) < workers:
+                if deadline is not None and time.monotonic() >= deadline:
+                    while pending:
+                        out.append(_budget_cut(pending.popleft()))
+                    return
                 d = pending.popleft()
                 remaining = len(futs) + 1 + len(pending)
                 cores = _alloc_tg_threads(d, in_flight=len(futs), remaining=remaining,
                                           workers=workers, cpus=cpus, used_cores=used_cores)
-                futs[ex.submit(_sem_one, (d, *args, cores))] = (d, cores)
+                eff_tl, clamped = _clamped_limit(time_limit, deadline)
+                futs[ex.submit(_sem_one, (d, eff_tl, symb_budget, threadgroups, cores))] = (d, cores, clamped)
                 used_cores += cores
 
         _fill()
@@ -453,7 +493,7 @@ def _sem_pool(todo, args, workers, out, n, progress) -> list:
             done, _ = cf.wait(futs, return_when=cf.FIRST_COMPLETED)
             pool_broken = False
             for f in done:
-                d, cores = futs.pop(f)
+                d, cores, clamped = futs.pop(f)
                 used_cores -= cores
                 try:
                     r = f.result()
@@ -465,9 +505,14 @@ def _sem_pool(todo, args, workers, out, n, progress) -> list:
                     raise
                 except Exception as e:  # noqa: BLE001 - one launch must not stop the batch
                     r = _crashed(d, f"{type(e).__name__}: {e}")
+                if clamped:
+                    r.budget_clamped = True
                 out.append(r)
                 if progress:
                     progress(len(out) - 1, n, r)
+                if stage_cb is not None and symb_budget and getattr(r, "symb_findings", None) is not None:
+                    symb_done += 1
+                    stage_cb("symbolic", symb_done, n, "launches")
             if pool_broken:
                 broken.extend(pending)
                 pending.clear()
@@ -496,7 +541,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                        triage: bool = False, gpu_workers: Optional[int] = None,
                        rec=None, only: Optional[set] = None,
                        threadgroups: Optional[str] = None, witness: bool = False,
-                       cache_ctx: Optional[str] = None, unchanged: frozenset = frozenset()) -> Analysis:
+                       cache_ctx: Optional[str] = None, unchanged: frozenset = frozenset(),
+                       deadline: Optional[float] = None, budget: Optional[float] = None,
+                       changed_code: frozenset = frozenset()) -> Analysis:
     """rec: the recording path; its events file lets stage A chain outputs into the next
     dispatch's inputs (without it nothing is chained). symb: also run the symbolic all-threads stage (airlean.symb) on launches the interpreter
     did not run whole (sampled, or cut by the time limit). triage: auto-triage SUSPECT findings
@@ -550,9 +597,15 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if not unique:      # gres below cannot tell such launches apart: all keep them
                     return id(d), 0
                 return launch_signature(d), (not _inputs_exact(with_reconstructed_inputs(d, chk)), pos[id(d)])
+            gpu_kw = {}
+            if deadline is not None:
+                gpu_kw["deadline"] = deadline
+            if getattr(progress, "stage", None) is not None:
+                gpu_kw["progress"] = progress
             res = [] if todo == set() else check_dispatches(
                 ds if todo is None else chain_sources(ds, todo), repeats=repeats, plain_isolate=False,
-                workers=gpu_workers, events=recording_events(rec), only=todo, keep=keep, store=store)
+                workers=gpu_workers, events=recording_events(rec), only=todo, keep=keep, store=store,
+                **gpu_kw)
             if todo is not None:    # the others ran only to chain their outputs
                 res = [r for r in res if r.dispatch.key() in todo]
             for r in res:
@@ -572,10 +625,29 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             if workers > 1:
                 sel = [_spill_dispatch(d, store) for d in sel]
             exact = {d.key(): _inputs_exact(d) for d in sel}
+            cached_truncated: set = set()
+
+            def _serve_b(d: Dispatch):
+                e = stored.get(d.key(), {}).get("b")
+                if not e:
+                    return None
+                if e.get("time_limited") and (deadline is not None or changed_code):
+                    # Under --budget / risk ordering, re-queue truncated cached results at tier 1
+                    # rather than serving a stale cut result as done.
+                    cached_truncated.add(d.key())
+                    return None
+                return _served(e, d)
+
+            code_hashes = {d.key(): (d.kernel, cache.code_hash(d)) for d in sel} if changed_code else {}
+            risk_key = (
+                (lambda d: 0 if code_hashes.get(d.key()) in changed_code
+                 else 1 if d.key() in cached_truncated else 2)
+                if (deadline is not None or changed_code or cached_truncated) else None
+            )
             # workers finish in any order; recording order keeps stats and findings deterministic
             reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
                                         symb_budget if symb else None, out.status, threadgroups,
-                                        lambda d: _served(stored.get(d.key(), {}).get("b"), d)),
+                                        _serve_b, deadline=deadline, risk_key=risk_key),
                           key=lambda r: r.dispatch.key())
             for r in reps:
                 tag_code(r.findings, r.dispatch)
@@ -583,7 +655,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if r.ll:
                     out.air[(r.dispatch.kernel, code_id(r.dispatch))] = r.ll
                     anchor([*r.findings, *(getattr(r, "symb_findings", None) or ())], lambda f, p=r.ll: p)
-                if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)):
+                # Never pollute the cache with budget-skipped or budget-clamped truncated results
+                if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
+                        or r.how == BUDGET or (getattr(r, "budget_clamped", False) and r.time_limited)):
                     cache.put(keys.get(r.dispatch.key()), "b", _stored(r))
                 # per launch, before findings merge: a capped copy must not stand in for the finding
                 # of another launch of the same code (stage A gives no DEFINITE to cap)
@@ -611,8 +685,13 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             out.coverage.from_cache = sum(1 for d in sel if (not gpu or d.key() in served_a)
                                           and (not sem or launch_signature(d) in by_sig))
         out.findings += merge_findings(found, key=lambda f: (f.key(), _stage(f)))
-        # after an interrupt: the findings so far, without the passes that take time
-        whole = not out.status.interrupted
+        budget_hit = (any(r.how == BUDGET for r in reps)
+                      or (deadline is not None and time.monotonic() >= deadline))
+        if budget_hit:
+            label = f" ({budget:g} s)" if budget is not None else ""
+            out.status.untrusted.append(f"stopped at --budget{label}; analysis incomplete")
+        # after an interrupt or budget exhaustion: the findings so far, without the passes that take time
+        whole = not out.status.interrupted and not budget_hit
         if witness and sem and whole:
             out.certificates = certificates(out.findings, sel, ds, reps, rec)
         if sem and whole:
@@ -746,6 +825,7 @@ class Options:
     workers: int = 8
     gpu_workers: Optional[int] = None
     sem_time_limit: Optional[float] = 60   # interpreter seconds per launch signature
+    budget: Optional[float] = None    # whole-run wall-clock budget in seconds (--budget)
     threadgroups: Optional[str] = None  # "all" | "auto"; None: all for your own kernels (owner)
     max_per_kernel: int = 0           # analyse at most N launch signatures per kernel (0: all)
     canaries: bool = False            # per-run canaries (airlean.canary): check and analyze only
@@ -760,6 +840,7 @@ class Options:
     allow_gpu: bool = False           # stage A also with --untrusted (airlean.sandbox)
     cache: bool = False               # the result cache (airlean.cache); never with witness
     unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
+    changed_code: frozenset = frozenset()  # risk-ordering priority tier 0: (kernel, code_hash) changed since baseline
     live: Optional[object] = None     # --live-validation: the second run (airlean.live.LiveRun)
     progress: Optional[Callable] = None   # the interpreter's progress callback
     log: Callable = _silent           # one line per stage (print, for the command line)
@@ -814,6 +895,10 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
     if o.sem:
         leanstageb.ready()
     t0 = time.time()
+    deadline = (time.monotonic() + o.budget) if o.budget is not None else None
+    changed_code = o.changed_code
+    if not changed_code and o.unchanged:
+        changed_code = frozenset(c for c in code.values() if c[1] and c not in o.unchanged)
     ctx = None
     # a certificate needs the AIR file of this run
     if o.cache and not o.witness:
@@ -825,11 +910,12 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
                              workers=o.workers, symb=o.symb, triage=o.triage,
                              gpu_workers=o.gpu_workers, rec=rec, only=only,
                              threadgroups=o.threadgroups, witness=o.witness, cache_ctx=ctx,
-                             unchanged=unchanged)
+                             unchanged=unchanged, deadline=deadline, budget=o.budget,
+                             changed_code=changed_code)
     n = len(ds) if only is None else len(only)
     o.log(f"analysed {n} launches in {time.time() - t0:.1f} s"
           + (f"; the result cache served {res.coverage.from_cache} of them" if ctx else ""))
-    res.coverage.inter_dispatch = _hazard(rec, o, gpu, res)
+    res.coverage.inter_dispatch = _hazard(rec, o, gpu, res, deadline=deadline)
     if only is not None:
         # the inter-dispatch checks saw every dispatch; report what concerns the selected ones
         cbs = {(*d.key()[:2], d.command_buffer) for d in ds if d.key() in only}
@@ -840,7 +926,12 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
     cap_apple(res.findings, {d.key(): why for d in ds if (why := apple_origin(d))})
     _cap_untested_builds(res.findings, builds)
     gate_preview(res.findings, o.preview)
-    whole = not res.status.interrupted     # else: report the findings so far, at once
+    budget_hit = (deadline is not None and time.monotonic() >= deadline) or any(
+        "stopped at --budget" in u for u in res.status.untrusted)
+    if budget_hit and not any("stopped at --budget" in u for u in res.status.untrusted):
+        label = f" ({o.budget:g} s)" if o.budget is not None else ""
+        res.status.untrusted.append(f"stopped at --budget{label}; analysis incomplete")
+    whole = not res.status.interrupted and not budget_hit     # else: report the findings so far, at once
     if o.diffexec and gpu and whole:
         # analyze_dispatches frees snapshot data as it goes: stage D reads the recording again
         run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, only)
@@ -992,7 +1083,7 @@ def _reported(f, only: set, cbs: set) -> bool:
     return f.witness is None and all(det.get(s) is None for s in ("seq", "seq_a", "seq_b"))
 
 
-def _hazard(rec, o: Options, gpu: bool, res: Analysis) -> str:
+def _hazard(rec, o: Options, gpu: bool, res: Analysis, *, deadline=None) -> str:
     """Run the inter-dispatch checks (airlean.hazard) on the recording's ordering trace and
     say what they covered."""
     if not rec:
@@ -1001,15 +1092,23 @@ def _hazard(rec, o: Options, gpu: bool, res: Analysis) -> str:
         return "not checked (--no-hazard)"
     if res.status.interrupted:
         return f"not checked ({INTERRUPTED})"
+    if deadline is not None and time.monotonic() >= deadline:
+        return f"not checked ({BUDGET})"
     from .hazard import events_path, merge_into
     if not events_path(rec).exists():
         return "not checked (no events file)"
     t1 = time.time()
     n = len(res.not_analysed)
+    stage_cb = getattr(o.progress, "stage", None) if o.progress is not None else None
+    hz_progress = ((lambda i, total, _p, _v: stage_cb("inter-dispatch", i + 1, total, "pairs"))
+                   if stage_cb is not None else None)
+    eff_tl = o.sem_time_limit
+    if deadline is not None:
+        eff_tl = min(eff_tl or 60.0, max(0.5, deadline - time.monotonic()))
     # the access-set runs are interpreter runs: the same time limit (--quick, --sem-time-limit);
     # a cut run cannot clear a pair (hazard.access.decide: SUSPECT without an observed conflict)
-    hz = merge_into(res, rec, sem=o.sem, gpu=gpu, time_limit=o.sem_time_limit,
-                    workers=o.workers)
+    hz = merge_into(res, rec, sem=o.sem, gpu=gpu, time_limit=eff_tl,
+                    workers=o.workers, progress=hz_progress)
     o.log(f"inter-dispatch checks: {len(hz)} finding(s) in {time.time() - t1:.1f} s")
     if any(" events file" in w for w in write_failures(rec)):
         # a lost events line can be a lost barrier: no ordering verdict above SUSPECT

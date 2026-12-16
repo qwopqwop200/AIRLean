@@ -265,14 +265,14 @@ def trace_notes(traces: dict, dmap: dict, imgs: dict) -> list:
 
 
 def merge_into(analysis, rec: str | Path, *, sem: bool = True, gpu: bool = True,
-               time_limit: float = 60.0, workers: int = 1) -> list:
+               time_limit: float = 60.0, workers: int = 1, progress=None) -> list:
     """Run the checker on recording `rec` and add its findings to an analyze.Analysis (stats
     "hazard:<tier>") and its notes on lost parts of the trace to the coverage block (the
     untrusted ones also to the run status, exit 3). Returns the new findings."""
     notes: list = []
     try:
         fs = check_recording(rec, sem=sem, gpu=gpu, time_limit=time_limit, notes=notes,
-                             workers=workers)
+                             workers=workers, progress=progress)
     except ToolError:
         raise       # a damaged recording or no hazardcheck (exit 4), not a failure of this stage
     except Exception as e:  # noqa: BLE001 - an optional stage must not lose the other results
