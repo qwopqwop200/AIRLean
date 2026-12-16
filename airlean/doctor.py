@@ -198,6 +198,43 @@ def probes() -> list:
     return out
 
 
+def collect(with_probes: bool = False) -> tuple[list[Check], int]:
+    """Run all checks and return `(checks, exit_code)` without printing."""
+    checks: list[Check] = []
+    for check in (toolchain, gpu, tested_build, recorder, lean, *([probes] if with_probes else [])):
+        got = check()
+        checks.extend(got if isinstance(got, list) else [got])
+    n_fail = sum(c.status == FAIL for c in checks)
+    return checks, (TOOL if n_fail else EXIT_OK)
+
+
+def to_document(checks: list[Check], code: int) -> dict:
+    """Build the schema-v1 `airlean-doctor` JSON document (docs/schema/doctor-v1.json)."""
+    from . import __version__
+    fam, mac, bld, chip = current_build()
+    n_fail = sum(c.status == FAIL for c in checks)
+    n_warn = sum(c.status == WARN for c in checks)
+    return {
+        "schema": "airlean-doctor",
+        "schema_version": 1,
+        "airlean_version": __version__,
+        "exit_code": int(code),
+        "passed": n_fail == 0,
+        "failed_count": n_fail,
+        "warning_count": n_warn,
+        "build": {
+            "gpu_family": fam or None,
+            "macos": mac or None,
+            "macos_build": bld or None,
+            "chip": chip or None,
+        },
+        "checks": [
+            {"status": c.status, "what": c.what, "detail": c.detail, "fix": c.fix}
+            for c in checks
+        ],
+    }
+
+
 def run(with_probes: bool = False) -> int:
     """Run the checks, printing each as it ends; exit 0, or 4 when a check failed."""
     checks = []

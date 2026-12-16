@@ -1106,6 +1106,35 @@ def cmd_diff(a) -> int:
 
 def cmd_kernel(a) -> int:
     from . import kernel
+    if getattr(a, "batch", None):
+        p = Path(a.batch)
+        if not p.is_file():
+            raise UsageError(f"batch file not found: {a.batch}")
+        specs = []
+        for lineno, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            s = line.strip()
+            if not s:
+                continue
+            try:
+                specs.append(json.loads(s))
+            except ValueError as exc:
+                raise UsageError(f"{a.batch}:{lineno}: invalid JSON ({exc})") from None
+        res = kernel.check_batch(
+            specs,
+            no_gpu=a.no_gpu,
+            workers=a.workers,
+            sem_time_limit=a.sem_time_limit,
+        )
+        doc = {"schema": "airlean-kernel-batch", "schema_version": 1, "results": res}
+        payload = json.dumps(doc, indent=1) + "\n"
+        if a.json == "-":
+            getattr(a, "json_to", sys.stdout).write(payload)
+        elif a.json:
+            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.json).write_text(payload, encoding="utf-8")
+        else:
+            sys.stdout.write(payload)
+        return 1 if any(r["exit_code"] == 1 for r in res) else (4 if any(r["exit_code"] == 4 for r in res) else 0)
     def _build_and_opts():
         sp = kernel.load_spec(a.spec) if a.spec else {}
         fp = a.file or sp.get("file")
@@ -1326,6 +1355,17 @@ def cmd_env(a) -> int:
 
 
 def cmd_doctor(a) -> int:
+    if getattr(a, "json", None):
+        checks, code = doctor.collect(with_probes=a.probes)
+        doc = doctor.to_document(checks, code)
+        payload = json.dumps(doc, indent=1) + "\n"
+        if a.json == "-":
+            getattr(a, "json_to", sys.stdout).write(payload)
+        else:
+            p = Path(a.json)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(payload, encoding="utf-8")
+        return code
     return doctor.run(with_probes=a.probes)
 
 
@@ -1916,6 +1956,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Metal source file or compiled .metallib (optional when set in --spec)")
     kn.add_argument("--spec", metavar="LAUNCH.json",
                     help="JSON launch-spec file (CLI flags override spec values)")
+    kn.add_argument("--batch", metavar="SPECS.jsonl",
+                    help="check a JSONL stream of launch specs (inline 'source' or 'file') in one run")
     kn.add_argument("--kernel", dest="name", metavar="NAME", help="the kernel function")
     kn.add_argument("--grid", metavar="X[,Y,Z]",
                     help="threads in the grid (or threadgroups with --dispatch-kind threadgroups)")
@@ -1999,6 +2041,8 @@ def build_parser() -> argparse.ArgumentParser:
     dr.add_argument("--probes", action="store_true",
                     help="also run the per-run canaries: GPU validation and the ordering checker "
                          "must find planted bugs (a few seconds)")
+    dr.add_argument("--json", nargs="?", const="-", metavar="FILE",
+                    help="write the check results as JSON (docs/schema/doctor-v1.json); default stdout (-)")
     dr.set_defaults(fn=cmd_doctor)
 
     en = sub.add_parser("env", description="print shell `export` lines that make the programs this shell "
@@ -2119,6 +2163,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also try an advisory AIR patch (a barrier for a race, a bounds guard for "
                          "an out-of-bounds access) and show it if the finding is gone when the "
                          "patched kernel is checked again; advice only")
+    ex.add_argument("--json", nargs="?", const="-", metavar="FILE",
+                    help="write the explanation as JSON (docs/schema/explain-v1.json); default stdout (-)")
     ex.set_defaults(fn=_explain)
 
     su = sub.add_parser("suite", description="record / analyse a library's own test suite")

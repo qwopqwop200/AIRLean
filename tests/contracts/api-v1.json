@@ -360,7 +360,7 @@
   "airlean kernel": ["--all", "--allow-empty", "--buf", "--debug", "--fail-on", "--format", "--grid", "--help", "--json", "--kernel", "--max-per-kernel", "--no-gpu", "--no-sem", "--preview", "--quick", "--repeats", "--report", "--require-coverage", "--sem-time-limit", "--suppress", "--threadgroup", "--threadgroups", "--witness", "--workers", "-h"],
   "airlean export": ["--air", "--debug", "--help", "--no-minimise", "--out", "--pid", "--seq", "-h"],
   "airlean setup": ["--debug", "--force", "--help", "--jobs", "--lean", "--mlx-air", "--python", "--rebuild", "-h"],
-  "airlean doctor": ["--debug", "--help", "--probes", "-h"],
+  "airlean doctor": ["--debug", "--help", "--json", "--probes", "-h"],
   "airlean env": ["--debug", "--help", "--out", "-h"],
   "airlean demo": ["--debug", "--help", "-h"],
   "airlean selftest": ["--debug", "--full", "--help", "--share", "-h"],
