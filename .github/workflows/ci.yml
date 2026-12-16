@@ -29,7 +29,14 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
       - name: Metal toolchain
         # Xcode 26+ ships the Metal compiler separately; pre-flight fails without it.
-        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          {
+            echo "### Runner environment"
+            echo "- macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lean executables
         # Lean decides every verdict, so every check needs them: elan with lean/lean-toolchain,
         # lean/.lake cached, `lake build` (the proofs and every executable of airlean.leanexe.EXES)

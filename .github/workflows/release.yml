@@ -18,6 +18,42 @@ concurrency:                    # one release run per ref at a time; never cance
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Pre-flight (no GPU, no local corpus)
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      AIRLEAN_NO_GPU: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+      - name: Metal toolchain
+        run: |
+          xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+          {
+            echo "### Release pre-flight environment"
+            echo "- macOS: $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+            echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
+            echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Lean executables
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: false
+      - name: Lean forbidden check and AxiomAudit
+        run: |
+          python3 scripts/lean_forbidden.py lean
+          (cd lean && lake env lean AxiomAudit.lean)
+      - name: Pre-flight
+        run: scripts/preflight.sh
+
   build:
     name: Build sdist and macOS arm64 wheel
     runs-on: macos-14           # arm64: the wheel is tagged macosx_14_0_arm64
@@ -71,7 +107,7 @@ jobs:
   pypi:
     name: Publish to PyPI
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:
@@ -91,7 +127,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -114,7 +150,7 @@ jobs:
   testpypi:
     name: Publish to TestPyPI
     if: github.event_name == 'workflow_dispatch'
-    needs: build
+    needs: [build, preflight]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment:

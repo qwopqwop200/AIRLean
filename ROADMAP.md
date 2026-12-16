@@ -38,10 +38,9 @@ Criteria before tagging 1.0.0:
 
 ## Safety net and measurement
 
-- **Release and sanitizer gates**: require preflight before publishing in `release.yml`, add a
-  version-sync test across `pyproject.toml`, `CITATION.cff` and `CHANGELOG.md`, add TSan builds
-  and multithreaded stress tests to `scripts/sanitize_recorder.sh`, and switch
-  `tests/skip_baseline.json` from counts to named skips with GPU flip-rate reporting.
+- **Sanitizer and skip gates**: add TSan builds and multithreaded stress tests to
+  `scripts/sanitize_recorder.sh`, and switch `tests/skip_baseline.json` from counts to named
+  skips with GPU flip-rate reporting.
 - **Parallel-TG sequential recheck & untested-hardware cap**: sequentially recheck parallel-TG
   DEFINITE verdicts in `LeanEval.lean` until parallel-TG soundness is proved; cap findings that
   rest on MEASURED hardware facts at SUSPECT on builds outside `doctor.TESTED` (later lifted
