@@ -581,3 +581,8 @@ end AxiomAudit
   AIRLean.Verdict.KernelIdentity.lazy_never_definite
   AIRLean.Verdict.KernelIdentity.ambiguous_never_definite
   AIRLean.Verdict.KernelIdentity.definite_sound
+  LeanEval.parSeqAgree_findings_eq
+  LeanEval.recheckParVerdict_definite_agreed
+  MonitorCheck.run_add_definite_mono
+  MonitorCheck.run_add_definite_requires_definite
+  MonitorCheck.jsonOf_error_not_ok
