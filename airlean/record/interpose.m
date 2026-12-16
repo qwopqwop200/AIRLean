@@ -213,9 +213,9 @@ static void note_unsupported(NSString *what) {
     NSMutableArray *checks;    // @[seq, buffer, start, length, hash] of valid CPU snapshots
     NSMutableArray *gsnaps;    // @[seq | NSNull, buffer id, start, staging, length, group | NSNull, line fields
                                // | NSNull, objects kept alive | NSNull]: GPU copies (write_gpu_snaps)
-    BOOL committed;
+    _Atomic BOOL committed;
     BOOL released;             // touched entries removed from the pending memory
-    BOOL hostSaw;              // a host_wait event was written for this command buffer
+    _Atomic BOOL hostSaw;      // a host_wait event was written for this command buffer
     BOOL opaque;               // it has an encoder whose writes the recorder does not follow
     __weak id obj;             // the command buffer (its live status, see buffer_released)
     _Atomic BOOL finished;     // our completion handler has returned (at_exit waits for it)
@@ -1445,9 +1445,12 @@ static RecCB *cb_state_q(id cb, long qid, int unretained) {
         atomic_fetch_add(&g_handlers, 1);
         t_depth++;     // our own status / error reads are not the program's
         if (g_events) {
+            LOCK;
+            long cbid = st->cbid;
+            UNLOCK;
             NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithDictionary:error_info(done.error)];
             ev[@"ev"] = @"complete";
-            ev[@"cb"] = @(st->cbid);
+            ev[@"cb"] = @(cbid);
             ev[@"status"] = @((NSInteger)done.status);
             emit(ev);
         }
@@ -1484,13 +1487,16 @@ static RecCB *cb_state(id cb) { return cb_state_q(cb, 0, -1); }
 // final status): GPU work it encodes from now on is ordered after that command buffer.
 static void host_saw(id cb) {
     RecCB *s = objc_getAssociatedObject(cb, kState);
-    if (!s || s->hostSaw) return;
+    if (!s || atomic_load(&s->hostSaw)) return;
     NSInteger st = (NSInteger)[(id<MTLCommandBuffer>)cb status];
     if (st < MTLCommandBufferStatusCompleted) return;
-    s->hostSaw = YES;
+    if (atomic_exchange(&s->hostSaw, YES)) return;
+    LOCK;
+    long cbid = s->cbid;
+    UNLOCK;
     NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithDictionary:error_info([(id<MTLCommandBuffer>)cb error])];
     ev[@"ev"] = @"host_wait";
-    ev[@"cb"] = @(s->cbid);
+    ev[@"cb"] = @(cbid);
     ev[@"status"] = @(st);
     emit(ev);
 }
