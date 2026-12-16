@@ -234,7 +234,8 @@ The llama.cpp run hit the default 1 GiB snapshot budget (`AIRLEAN_RECORD_MAX_BYT
   (the differential fuzzer explores unseen shapes).
 - **Apple system kernels, Metal 4 tensors & textures:** MPS/MPSGraph kernels get GPU replay only
   and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 tensors have
-  preview models; textures get no GPU replay. Unsupported launches are always counted in coverage.
+  preview models; only 2D textures made from a recorded buffer replay on the GPU. Unsupported
+  launches are always counted in coverage.
 - **PyTorch `TorchDispatchMode`:** enabled during recording for tensor extents and Python call
   sites; a few composite ops behave differently under it (`--no-torch-mode` disables it;
   [docs/usage.md](docs/usage.md#airlean-record--airlean-analyze)).
