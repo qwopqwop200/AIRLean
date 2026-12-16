@@ -124,10 +124,17 @@ def sarif(doc: dict) -> dict:
         loc = ({"physicalLocation": {"artifactLocation": {"uri": m["path"]},
                                      "region": {"startLine": int(m["line"])}}} if m else {})
         loc["logicalLocations"] = [{"name": f["kernel"], "kind": "function"}]
+        det = f.get("details") or {}
         props = {"tier": f["tier"], "kernel": f["kernel"], "group": f.get("group"),
-                 "owner": (f.get("details") or {}).get("owner"), "air_line": f.get("line")}
+                 "owner": det.get("owner"), "air_line": f.get("line")}
         if info := KIND_CWE.get(f["kind"]):
             props["cwe"], props["security-severity"] = info
+        if "primitive" in det:
+            props["primitive"] = det["primitive"]
+        if "input_controllable" in det:
+            props["input-controllable"] = bool(det["input_controllable"])
+            if det["input_controllable"]:
+                props["tags"] = ["input-controllable"]
         r = {"ruleId": f["kind"], "ruleIndex": kinds.index(f["kind"]),
              "level": "error" if f["tier"] in BUGS else "note",
              "message": {"text": f"{_title(f)}{' at ' + _where(f) if _where(f) else ''}: {f['message']}"},

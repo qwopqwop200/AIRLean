@@ -719,6 +719,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                             out.status.tool_failures)
         cap_apple(out.findings, apple)      # again: triage and the fill may promote
         out.findings = guard_tiers(out.findings, out.stats)
+        if sem and whole:
+            from . import controllability
+            controllability.label_oob(out.findings, sel, reps)
         _fill_lean_reason_counts(out.coverage, out.stats)
         if gpu and sem:
             out.disagreements = cross_oracle_disagreements(gres, reps)
