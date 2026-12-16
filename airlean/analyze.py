@@ -253,6 +253,86 @@ def _dep_hash(d: Dispatch, slots: tuple[int, ...]) -> tuple | None:
     return tuple(out)
 
 
+_SPILL_MIN_BYTES = 64 * 1024
+_WORKER_BASE_BYTES = 256 * 1024 * 1024
+_DEFAULT_MEM_CAP_BYTES = 8 * 1024 * 1024 * 1024
+
+
+def _launch_bytes(d: Dispatch) -> int:
+    """Total buffer/resource byte footprint of launch `d` without loading LazyBytes."""
+    from .dispatch import stored
+    return (sum(max(b.alloc_length or 0, b.offset + b.length, len(stored(b) or b"")) for b in d.buffers)
+            + sum(max(r.alloc_length or 0, r.offset + r.length, len(stored(r) or b"")) for r in d.resources))
+
+
+def _mem_budget_bytes() -> int:
+    """Memory budget for concurrent Stage B workers (AIRLEAN_MEM_BUDGET_MB overrides)."""
+    raw = os.environ.get("AIRLEAN_MEM_BUDGET_MB", "").strip()
+    if raw:
+        try:
+            mb = float(raw)
+            if mb > 0:
+                return int(mb * 1024 * 1024)
+        except ValueError:
+            pass
+    try:
+        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        if total > 0:
+            return min(total // 4, _DEFAULT_MEM_CAP_BYTES)
+    except (AttributeError, OSError, ValueError):
+        pass
+    return _DEFAULT_MEM_CAP_BYTES
+
+
+def _memory_workers(todo: list, workers: int, budget_bytes: Optional[int] = None) -> int:
+    """Cap concurrent Stage B workers so the largest concurrent launch footprints fit within
+    the host memory budget. Always returns at least 1."""
+    if workers <= 1 or len(todo) <= 1:
+        return max(1, min(workers, len(todo) or 1))
+    budget = _mem_budget_bytes() if budget_bytes is None else budget_bytes
+    est = sorted((max(_WORKER_BASE_BYTES, 4 * _launch_bytes(d)) for d in todo), reverse=True)
+    acc, cap = 0, 0
+    for need in est[:workers]:
+        if cap > 0 and acc + need > budget:
+            break
+        acc += need
+        cap += 1
+    return max(1, cap)
+
+
+def _spill_dispatch(d: Dispatch, store) -> Dispatch:
+    """Move large in-memory snapshot bytes on a shallow copy of `d` into `store` (DiskBytes) so
+    pickling to spawn workers never copies payload bytes."""
+    import copy
+    from .dispatch import SharedBytes, stored
+    changed = False
+    replaced = {}
+    for kind in ("buffers", "resources"):
+        items = getattr(d, kind)
+        out_items = None
+        for i, b in enumerate(items):
+            b2 = None
+            for attr in ("data", "data_before"):
+                v = stored(b, attr)
+                if isinstance(v, (bytes, bytearray, memoryview, SharedBytes)) and len(v) >= _SPILL_MIN_BYTES:
+                    if b2 is None:
+                        b2 = copy.copy(b)
+                    setattr(b2, attr, store.put(v))
+            if b2 is not None:
+                if out_items is None:
+                    out_items = list(items)
+                out_items[i] = b2
+                changed = True
+        if out_items is not None:
+            replaced[kind] = out_items
+    if not changed:
+        return d
+    d2 = copy.copy(d)
+    for kind, items in replaced.items():
+        setattr(d2, kind, items)
+    return d2
+
+
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
              first, out):
     groups: dict = {}
@@ -290,10 +370,11 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
         return out
     if len(todo) > 1:
         todo.sort(key=lambda d: _est_work(d, threadgroups), reverse=True)
+    eff_workers = _memory_workers(todo, workers)
     # a dead worker (killed, out of memory, a crash in native code) breaks the whole pool and
     # every launch still queued in it: retry those once in a new pool
     for _attempt in range(2):
-        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), workers, out, n, progress)
+        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), eff_workers, out, n, progress)
         if not todo:
             return out
     for d in todo:
@@ -441,109 +522,119 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     stored = {k: cache.get(key) for k, key in keys.items() if key}
     served_a = set()
     replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
-    if gpu:
-        for d in sel:
-            if e := stored.get(d.key(), {}).get("a"):
-                served_a.add(d.key())
-                out.stats["gpu:" + e["status"]] += 1
-                replays.append([*d.key(), e["status"], True, e.get("why", "")])
-                found += tag_code([cache.finding(x, d) for x in e["findings"]], d)
-        todo = only if not served_a else {d.key() for d in sel} - served_a
-        from .gpucheck import check_dispatches, with_reconstructed_inputs
-        pos = {id(d): i for i, d in enumerate(ds)}
-        unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
-        reconstructed = 0
+    from .dispatch import ContentStore
+    inputs_tmp = tempfile.TemporaryDirectory(prefix="airlean-inputs-")
+    store = ContentStore(Path(inputs_tmp.name))
+    try:
+        if gpu:
+            for d in sel:
+                if e := stored.get(d.key(), {}).get("a"):
+                    served_a.add(d.key())
+                    out.stats["gpu:" + e["status"]] += 1
+                    replays.append([*d.key(), e["status"], True, e.get("why", "")])
+                    found += tag_code([cache.finding(x, d) for x in e["findings"]], d)
+            todo = only if not served_a else {d.key() for d in sel} - served_a
+            from .gpucheck import check_dispatches, with_reconstructed_inputs
+            pos = {id(d): i for i, d in enumerate(ds)}
+            unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
+            reconstructed = 0
 
-        def keep(chk):
-            # only the launch _sem_parallel will run per signature keeps its reconstructed
-            # inputs: the first with exact inputs, else the first (lowest rank)
-            nonlocal reconstructed
-            d = chk.dispatch
-            if todo is not None and d.key() not in todo:
-                return None if unique else (id(d), 0)
-            reconstructed += bool(chk.inputs_exact and chk.inputs)
-            if not unique:      # gres below cannot tell such launches apart: all keep them
-                return id(d), 0
-            return launch_signature(d), (not _inputs_exact(with_reconstructed_inputs(d, chk)), pos[id(d)])
-        res = [] if todo == set() else check_dispatches(
-            ds if todo is None else chain_sources(ds, todo), repeats=repeats, plain_isolate=False,
-            workers=gpu_workers, events=recording_events(rec), only=todo, keep=keep)
-        if todo is not None:    # the others ran only to chain their outputs
-            res = [r for r in res if r.dispatch.key() in todo]
-        for r in res:
-            out.stats["gpu:" + r.status] += 1
-            found += tag_code(r.findings, r.dispatch)
-            replays.append([*r.dispatch.key(), r.status, bool(r.inputs_exact), str(r.error or "")])
-            if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
-                cache.put(keys.get(r.dispatch.key()), "a", {"status": r.status, "findings": [
-                    f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""})
-        gres = {r.dispatch.key(): r for r in res}
-        sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres else d for d in sel]
-        out.stats["inputs-reconstructed"] = reconstructed
-    reps = []
-    if sem:
-        exact = {d.key(): _inputs_exact(d) for d in sel}
-        # workers finish in any order; recording order keeps stats and findings deterministic
-        reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
-                                    symb_budget if symb else None, out.status, threadgroups,
-                                    lambda d: _served(stored.get(d.key(), {}).get("b"), d)),
-                      key=lambda r: r.dispatch.key())
-        for r in reps:
-            tag_code(r.findings, r.dispatch)
-            tag_code(getattr(r, "symb_findings", None) or [], r.dispatch)
-            if r.ll:
-                out.air[(r.dispatch.kernel, code_id(r.dispatch))] = r.ll
-                anchor([*r.findings, *(getattr(r, "symb_findings", None) or ())], lambda f, p=r.ll: p)
-            if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)):
-                cache.put(keys.get(r.dispatch.key()), "b", _stored(r))
-            # per launch, before findings merge: a capped copy must not stand in for the finding
-            # of another launch of the same code (stage A gives no DEFINITE to cap)
-            cap_apple([*r.findings, *(getattr(r, "symb_findings", None) or ())], apple)
-        s = summarize(reps)
-        for k, v in s["counts"].items():
-            out.stats["sem:" + k] += v
-        found += s["findings"]
-        for r in reps:
-            r.inputs_exact = exact.get(r.dispatch.key(), False)
-            if r.unsupported or r.error:
-                out.not_analysed.append((r.dispatch.kernel, r.unsupported or r.error))
-            for f in getattr(r, "symb_findings", None) or []:
-                found.append(f)
-                out.stats["symb:" + f.tier] += 1
-        failed = [r.symb_error for r in reps if getattr(r, "symb_error", None)]
-        if failed:
-            # symbolic_stage skips kernels it cannot check by itself: an error here means the
-            # stage could not run at all
-            out.status.tool_failures.append(f"the symbolic stage failed on {len(failed)} launch "
-                                            f"signatures ({failed[0]})")
-    out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
-    if cache_ctx:
-        by_sig = {launch_signature(r.dispatch): r for r in reps if getattr(r, "cached", False)}
-        out.coverage.from_cache = sum(1 for d in sel if (not gpu or d.key() in served_a)
-                                      and (not sem or launch_signature(d) in by_sig))
-    out.findings += merge_findings(found, key=lambda f: (f.key(), _stage(f)))
-    # after an interrupt: the findings so far, without the passes that take time
-    whole = not out.status.interrupted
-    if witness and sem and whole:
-        out.certificates = certificates(out.findings, sel, ds, reps, rec)
-    if sem and whole:
-        dismiss_benign_races(out, sel, reps)
-    if triage and sem and whole:
-        triage_suspects(out, sel, reps, gres, gpu=gpu)
-    if gpu and sem and whole:
-        confirm_by_fill(out, sel, {r.dispatch.key(): r for r in reps})
-    if fs := [f for f in out.findings if replayed(f)] if sem else []:
-        with launches_file(rec, ds, {f.witness for f in fs}) as path:
-            lean_replay(fs, certificates(fs, sel, ds, reps, path, keep=replayed), out.stats,
-                        out.status.tool_failures)
-    cap_apple(out.findings, apple)      # again: triage and the fill may promote
-    out.findings = guard_tiers(out.findings, out.stats)
-    _fill_lean_reason_counts(out.coverage, out.stats)
-    if gpu and sem:
-        out.disagreements = cross_oracle_disagreements(gres, reps)
-        if out.disagreements:
-            out.stats["cross-oracle-disagreements"] = len(out.disagreements)
-    return out
+            def keep(chk):
+                # only the launch _sem_parallel will run per signature keeps its reconstructed
+                # inputs: the first with exact inputs, else the first (lowest rank)
+                nonlocal reconstructed
+                d = chk.dispatch
+                if todo is not None and d.key() not in todo:
+                    return None if unique else (id(d), 0)
+                reconstructed += bool(chk.inputs_exact and chk.inputs)
+                if not unique:      # gres below cannot tell such launches apart: all keep them
+                    return id(d), 0
+                return launch_signature(d), (not _inputs_exact(with_reconstructed_inputs(d, chk)), pos[id(d)])
+            res = [] if todo == set() else check_dispatches(
+                ds if todo is None else chain_sources(ds, todo), repeats=repeats, plain_isolate=False,
+                workers=gpu_workers, events=recording_events(rec), only=todo, keep=keep, store=store)
+            if todo is not None:    # the others ran only to chain their outputs
+                res = [r for r in res if r.dispatch.key() in todo]
+            for r in res:
+                out.stats["gpu:" + r.status] += 1
+                found += tag_code(r.findings, r.dispatch)
+                replays.append([*r.dispatch.key(), r.status, bool(r.inputs_exact), str(r.error or "")])
+                if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
+                    cache.put(keys.get(r.dispatch.key()), "a", {"status": r.status, "findings": [
+                        f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""})
+            gres = {r.dispatch.key(): r for r in res}
+            sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres else d for d in sel]
+            for r in res:
+                r.inputs = {}
+            out.stats["inputs-reconstructed"] = reconstructed
+        reps = []
+        if sem:
+            if workers > 1:
+                sel = [_spill_dispatch(d, store) for d in sel]
+            exact = {d.key(): _inputs_exact(d) for d in sel}
+            # workers finish in any order; recording order keeps stats and findings deterministic
+            reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
+                                        symb_budget if symb else None, out.status, threadgroups,
+                                        lambda d: _served(stored.get(d.key(), {}).get("b"), d)),
+                          key=lambda r: r.dispatch.key())
+            for r in reps:
+                tag_code(r.findings, r.dispatch)
+                tag_code(getattr(r, "symb_findings", None) or [], r.dispatch)
+                if r.ll:
+                    out.air[(r.dispatch.kernel, code_id(r.dispatch))] = r.ll
+                    anchor([*r.findings, *(getattr(r, "symb_findings", None) or ())], lambda f, p=r.ll: p)
+                if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)):
+                    cache.put(keys.get(r.dispatch.key()), "b", _stored(r))
+                # per launch, before findings merge: a capped copy must not stand in for the finding
+                # of another launch of the same code (stage A gives no DEFINITE to cap)
+                cap_apple([*r.findings, *(getattr(r, "symb_findings", None) or ())], apple)
+            s = summarize(reps)
+            for k, v in s["counts"].items():
+                out.stats["sem:" + k] += v
+            found += s["findings"]
+            for r in reps:
+                r.inputs_exact = exact.get(r.dispatch.key(), False)
+                if r.unsupported or r.error:
+                    out.not_analysed.append((r.dispatch.kernel, r.unsupported or r.error))
+                for f in getattr(r, "symb_findings", None) or []:
+                    found.append(f)
+                    out.stats["symb:" + f.tier] += 1
+            failed = [r.symb_error for r in reps if getattr(r, "symb_error", None)]
+            if failed:
+                # symbolic_stage skips kernels it cannot check by itself: an error here means the
+                # stage could not run at all
+                out.status.tool_failures.append(f"the symbolic stage failed on {len(failed)} launch "
+                                                f"signatures ({failed[0]})")
+        out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
+        if cache_ctx:
+            by_sig = {launch_signature(r.dispatch): r for r in reps if getattr(r, "cached", False)}
+            out.coverage.from_cache = sum(1 for d in sel if (not gpu or d.key() in served_a)
+                                          and (not sem or launch_signature(d) in by_sig))
+        out.findings += merge_findings(found, key=lambda f: (f.key(), _stage(f)))
+        # after an interrupt: the findings so far, without the passes that take time
+        whole = not out.status.interrupted
+        if witness and sem and whole:
+            out.certificates = certificates(out.findings, sel, ds, reps, rec)
+        if sem and whole:
+            dismiss_benign_races(out, sel, reps)
+        if triage and sem and whole:
+            triage_suspects(out, sel, reps, gres, gpu=gpu)
+        if gpu and sem and whole:
+            confirm_by_fill(out, sel, {r.dispatch.key(): r for r in reps})
+        if fs := [f for f in out.findings if replayed(f)] if sem else []:
+            with launches_file(rec, ds, {f.witness for f in fs}) as path:
+                lean_replay(fs, certificates(fs, sel, ds, reps, path, keep=replayed), out.stats,
+                            out.status.tool_failures)
+        cap_apple(out.findings, apple)      # again: triage and the fill may promote
+        out.findings = guard_tiers(out.findings, out.stats)
+        _fill_lean_reason_counts(out.coverage, out.stats)
+        if gpu and sem:
+            out.disagreements = cross_oracle_disagreements(gres, reps)
+            if out.disagreements:
+                out.stats["cross-oracle-disagreements"] = len(out.disagreements)
+        return out
+    finally:
+        inputs_tmp.cleanup()
 
 
 _STAGE_A_CHECKED = ("ok", "validation", "nondeterministic")

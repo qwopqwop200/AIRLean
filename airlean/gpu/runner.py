@@ -709,23 +709,75 @@ def _without_replaced(d: Dispatch, inputs: dict) -> Dispatch:
 
 
 def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, validation: bool,
-             outputs: bool) -> dict:
-    """A run_on_gpu job as JSON (the dispatch, its code, base64 input overrides), without the
-    snapshots its inputs replace."""
-    return {"dispatch": _without_replaced(d, inputs).to_dict(), "kind": kind, "payload": payload,
-            "inputs": [[k, base64.b64encode(v).decode()] for k, v in inputs.items()],
+             outputs: bool, blob_dir: Path | None = None) -> dict:
+    """A run_on_gpu job as JSON (the dispatch, its code, input overrides), without the snapshots
+    its inputs replace. When `blob_dir` is given, snapshots and inputs are written as raw binary
+    files beside req.json (hardlinking DiskBytes) instead of base64-encoded inside JSON."""
+    d_clean = _without_replaced(d, inputs)
+    if blob_dir is None:
+        return {"dispatch": d_clean.to_dict(), "kind": kind, "payload": payload,
+                "inputs": [[k, base64.b64encode(v).decode()] for k, v in inputs.items()],
+                "timeout_s": timeout_s, "validation": validation, "outputs": outputs}
+    import shutil
+    from ..dispatch import DiskBytes, LazyBytes
+    d_bare = copy.copy(d_clean)
+    snaps = []
+    for attr_kind in ("buffers", "resources"):
+        stripped = []
+        for i, b in enumerate(getattr(d_clean, attr_kind) or ()):
+            b2 = copy.copy(b)
+            for attr in ("data", "data_before"):
+                v = stored(b, attr)
+                if v is not None:
+                    name = f"{attr_kind[0]}{i}_{attr}.bin"
+                    dst = blob_dir / name
+                    if isinstance(v, DiskBytes):
+                        try:
+                            os.link(v.path, dst)
+                        except OSError:
+                            shutil.copyfile(v.path, dst)
+                    else:
+                        dst.write_bytes(v.get() if isinstance(v, LazyBytes) else v)
+                    snaps.append([attr_kind, i, attr, name])
+                setattr(b2, attr, None)
+            stripped.append(b2)
+        setattr(d_bare, attr_kind, stripped)
+    in_files = []
+    for j, (k, v) in enumerate(inputs.items()):
+        name = f"in_{j}.bin"
+        dst = blob_dir / name
+        if isinstance(v, DiskBytes):
+            try:
+                os.link(v.path, dst)
+            except OSError:
+                shutil.copyfile(v.path, dst)
+        else:
+            with open(dst, "wb") as fh:
+                fh.write(v.get() if isinstance(v, LazyBytes) else v)
+        in_files.append([k, name])
+    return {"dispatch": d_bare.to_dict(), "kind": kind, "payload": payload,
+            "inputs": [], "input_files": in_files, "snapshot_files": snaps,
             "timeout_s": timeout_s, "validation": validation, "outputs": outputs}
 
 
-def _execute_request(req: dict) -> GpuResult:
+def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
+    from ..dispatch import DiskBytes
     inputs = {k: base64.b64decode(v) for k, v in req.get("inputs", [])}
-    return _execute(Dispatch.from_json(req["dispatch"]), req["kind"], req["payload"], inputs,
+    if blob_dir is not None:
+        for k, name in req.get("input_files", ()):
+            inputs[k] = (blob_dir / name).read_bytes()
+    d = Dispatch.from_json(req["dispatch"])
+    if blob_dir is not None:
+        for attr_kind, i, attr, name in req.get("snapshot_files", ()):
+            p = blob_dir / name
+            setattr(getattr(d, attr_kind)[i], attr, DiskBytes(str(p), p.stat().st_size))
+    return _execute(d, req["kind"], req["payload"], inputs,
                     float(req["timeout_s"]), req.get("outputs", True))
 
 
 def _worker(req_path: str, resp_path: str) -> int:
     req = json.loads(Path(req_path).read_text())
-    r = _execute_request(req)
+    r = _execute_request(req, blob_dir=Path(req_path).parent)
     Path(resp_path).write_text(json.dumps(r.to_dict()))
     if r.status == "timeout":
         sys.stdout.flush()

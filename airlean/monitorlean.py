@@ -115,7 +115,8 @@ def no_case(ll, d) -> Optional[str]:
         return "stored pointers (resources, pointer fixups)"
     if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
         return "no threads"
-    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(b.data or b"")) for b in d.buffers)
+    from .dispatch import stored
+    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(stored(b) or b"")) for b in d.buffers)
            + sum(len(b.data) for b in d.bytes_args))
     return f"inputs of {inb} bytes" if inb > MAX_BYTES else None
 
@@ -130,17 +131,38 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
     sparse span and page (`runopts.SPARSE_FROM`, `PAGE`). leaneval's: `case`, keys added to its
     case (`findings_only`, the multi-fill pattern `fill`, ...); `gaps` ({buffer id: mask over its
     bytes}), the bytes an access-set run seeds uninitialised (`hazard.access`)."""
+    import copy
+    import os
+    import shutil
     from . import runopts
+    from .dispatch import DiskBytes, LazyBytes, stored
     path.mkdir(parents=True, exist_ok=True)
-    # the snapshots as raw files beside the line (tens of MiB of base64 parse slowly in Lean)
-    line, snaps = d.to_dict(), []
+    # Strip snapshots before to_dict() so LazyBytes are never loaded or base64-encoded just to be
+    # discarded; hardlink DiskBytes directly from ContentStore for zero-copy handoff to Lean.
+    d_bare = copy.copy(d)
+    for kind in ("buffers", "resources"):
+        stripped = []
+        for b in getattr(d, kind):
+            b2 = copy.copy(b)
+            b2.data = None
+            b2.data_before = None
+            stripped.append(b2)
+        setattr(d_bare, kind, stripped)
+    line, snaps = d_bare.to_dict(), []
     for kind in ("buffers", "resources"):
         for i, b in enumerate(getattr(d, kind)):
             for k in ("data", "data_before"):
-                v = getattr(b, k)
+                v = stored(b, k)
                 if v is not None:
                     name = f"{kind[0]}{i}{k[4:]}.bin"
-                    (path / name).write_bytes(v)
+                    dst = path / name
+                    if isinstance(v, DiskBytes):
+                        try:
+                            os.link(v.path, dst)
+                        except OSError:
+                            shutil.copyfile(v.path, dst)
+                    else:
+                        dst.write_bytes(v.get() if isinstance(v, LazyBytes) else v)
                     snaps.append([kind, i, k, name])
                     line[kind][i][k] = None
     (path / "dispatch.json").write_text(json.dumps(line) + "\n")
