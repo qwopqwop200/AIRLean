@@ -213,6 +213,45 @@ def test_snapshot_off_and_cap():
     assert all(b.data is None for b in ds[-1].buffers if b.length > 1024)
 
 
+def test_recording_size_budget_is_fair_across_signatures():
+    """Under MTLREC_MAX_BYTES, repeated signatures stop at budget >> seen so unseen
+    signatures still get their first snapshot within the remaining budget."""
+    code = """
+import Metal, numpy as np
+dev = Metal.MTLCreateSystemDefaultDevice()
+src = '''
+#include <metal_stdlib>
+using namespace metal;
+kernel void k1(device uchar* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = a[i]; }
+kernel void k2(device uchar* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] = a[i]; }
+'''
+lib, err = dev.newLibraryWithSource_options_error_(src, None, None)
+p1, _ = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("k1"), None)
+p2, _ = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("k2"), None)
+q = dev.newCommandQueue()
+rng = np.random.default_rng(7)
+for idx, p in enumerate([p1, p1, p1, p2]):
+    raw = rng.integers(0, 256, 200_000, dtype=np.uint8).tobytes()
+    b = dev.newBufferWithBytes_length_options_(raw, len(raw), Metal.MTLResourceStorageModeShared)
+    cb = q.commandBuffer()
+    enc = cb.computeCommandEncoder()
+    enc.setComputePipelineState_(p)
+    enc.setBuffer_offset_atIndex_(b, 0, 0)
+    enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(64, 1, 1), Metal.MTLSizeMake(64, 1, 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+"""
+    # Launch 0 (k1, ~200 KB incompressible) uses > half of a 300 KB budget; repeats of k1
+    # must yield the remaining budget so unseen k2 still gets its first snapshot.
+    ds = _rec("budget_fair", code, max_bytes=300_000, dedupe_n=None)
+    assert [d.kernel for d in ds] == ["k1", "k1", "k1", "k2"]
+    assert any(b.data is not None for b in ds[0].buffers)
+    assert all(b.data is None for b in ds[1].buffers) and ds[1].extra.get("skipped") == "budget"
+    assert all(b.data is None for b in ds[2].buffers) and ds[2].extra.get("skipped") == "budget"
+    assert any(b.data is not None for b in ds[3].buffers) and not ds[3].extra.get("skipped")
+
+
 def test_recording_size_budget():
     """MTLREC_MAX_BYTES: once the JSONL reaches the budget, later dispatches are still recorded
     but without buffer data, so a long run cannot fill the disk."""
