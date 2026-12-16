@@ -17,16 +17,23 @@ pytestmark = pytest.mark.lean
 
 
 def test_lean_adversarial_soak_clean():
-    """Fast deterministic adversarial soak across all 10 Lean executables: 0 crashes, 0 forged verdicts."""
+    """Fast deterministic adversarial soak across all 12 Lean executables: 0 crashes, 0 forged verdicts."""
+    from airlean import leanexe
+
     rep = SOAK.run_soak(iterations=20, seed=42)
     assert rep.violations == [], rep.violations
-    expected_targets = {
-        "verdictcheck", "coveragecheck", "hazardcheck", "apicheck",
-        "fuzzcheck", "overflowcheck", "nancheck", "leaneval",
-        "monitorcheck", "airlean-check",
-    }
-    assert set(rep.per_target.keys()) == expected_targets
+    assert set(rep.per_target.keys()) == set(leanexe.EXES.keys())
+    assert len(rep.per_target) == 12
     assert all(n >= 6 for n in rep.per_target.values()), rep.per_target
+
+
+def test_soak_selfcheck_catches_bad_schema():
+    """L1 negative self-test: a wrong-schema seed fails the unmutated self-check immediately."""
+    from airlean import leanexe
+
+    rep = SOAK.SoakReport(seed=0, iterations=1)
+    SOAK._selfcheck_json_seeds("coveragecheck", leanexe.require("coveragecheck", "test"), [{"op": "summary"}], rep)
+    assert any(v.kind == "seed-selfcheck" for v in rep.violations), rep.violations
 
 
 def test_lean_soak_cli_json(capsys):
