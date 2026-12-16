@@ -199,7 +199,12 @@ runs:
           { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` failed)"; echo '```'
             cat "$RUNNER_TEMP/airlean-doctor.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         fi
-        eval "extra=($ARGS)"
+        extra=()
+        if [ -n "$ARGS" ]; then
+          while IFS= read -r -d '' tok; do extra+=("$tok"); done < <(
+            python3 -c 'import os, shlex, sys; sys.stdout.buffer.write(b"".join(t.encode() + b"\0" for t in shlex.split(os.environ["ARGS"])))'
+          )
+        fi
         out="$AIRLEAN_OUT/results"
         mkdir -p "$out" "$RUNNER_TEMP/airlean/baseline"
         baseline_file="$RUNNER_TEMP/airlean/baseline/baseline.json"
@@ -216,7 +221,10 @@ runs:
           airlean kernel --spec "$KERNEL_SPEC" --format github --format "sarif:$out/airlean.sarif" \
             --json "$out/airlean.json" ${degraded[@]+"${degraded[@]}"} ${extra[@]+"${extra[@]}"} || code=$?
         else
-          eval "cmd=($COMMAND)"
+          cmd=()
+          while IFS= read -r -d '' tok; do cmd+=("$tok"); done < <(
+            python3 -c 'import os, shlex, sys; sys.stdout.buffer.write(b"".join(t.encode() + b"\0" for t in shlex.split(os.environ["COMMAND"])))'
+          )
           airlean check --format github --format "sarif:$out/airlean.sarif" --json "$out/airlean.json" \
             ${degraded[@]+"${degraded[@]}"} ${pr_args[@]+"${pr_args[@]}"} ${extra[@]+"${extra[@]}"} \
             -- "${cmd[@]}" || code=$?

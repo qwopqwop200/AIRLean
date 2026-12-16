@@ -95,3 +95,34 @@ def test_action_pr_mode_flow_end_to_end(tmp_path: Path):
     diff_doc = json.loads(Path(outs["diff-json"]).read_text(encoding="utf-8"))
     assert diff_doc["summary"]["added"] >= 1
     assert "### AIRLean baseline diff" in summary.read_text(encoding="utf-8")
+
+
+def test_b5_action_has_no_eval_and_blocks_shell_injection(tmp_path: Path):
+    """B5: action.yml never uses bash eval and does not execute $(...) in ARGS/COMMAND."""
+    yaml = pytest.importorskip("yaml")
+    raw = (REPO / "action.yml").read_text(encoding="utf-8")
+    assert "eval " not in raw, "action.yml must not use bash eval"
+    doc = yaml.safe_load(raw)
+    check_step = next(s for s in doc["runs"]["steps"] if s.get("id") == "check")
+    script = check_step["run"]
+    marker = tmp_path / "pwned"
+    runner_temp = tmp_path / "temp"
+    runner_temp.mkdir()
+    bin_dir = str(Path(sys.executable).parent)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:{os.environ.get('PATH', '')}",
+        "RUNNER_TEMP": str(runner_temp),
+        "AIRLEAN_OUT": str(runner_temp / "airlean"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        "GITHUB_OUTPUT": str(tmp_path / "gh_output.txt"),
+        "COMMAND": "",
+        "KERNEL_SPEC": str(REPO / "examples" / "shader_project" / "launch_fixed.json"),
+        "ARGS": f"--no-gpu $(touch {marker})",
+        "COMPARE_BASELINE": "false",
+        "SAVE_BASELINE": "false",
+        "CHANGED_SINCE": "false",
+    }
+    subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
+    assert not marker.exists(), "command substitution in ARGS must not execute"
+

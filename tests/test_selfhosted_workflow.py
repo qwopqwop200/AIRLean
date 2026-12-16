@@ -33,3 +33,7 @@ def test_selfhosted_gpu_gate_workflow_security_contract():
     assert "airlean doctor --probes" in runs
     assert "pytest -m gpu" in runs
     assert "scripts/gpu_gate.sh" in runs
+    assert "scripts/gpu_gate.sh $GATE_CASES" not in runs, "GATE_CASES must be validated and quoted"
+    assert 'scripts/gpu_gate.sh "${cases[@]}"' in runs
+    assert "^[A-Za-z0-9_.-]+$" in runs
+
