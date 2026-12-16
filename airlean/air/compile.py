@@ -58,9 +58,10 @@ from typing import Optional, Sequence, Union
 
 from airlean import sandbox
 
-__all__ = ["CompileError", "compile_metal", "std_supported", "source_lines", "without_line_markers",
-           "compile_ll_to_metallib", "verify_air", "ll_from_metallib", "list_metallib_functions",
-           "toolchain_version", "MetallibFunction", "load_metallib_functions"]
+__all__ = ["CompileError", "compile_metal", "std_supported", "supported_stds", "available_sdks",
+           "source_lines", "without_line_markers", "compile_ll_to_metallib", "verify_air",
+           "ll_from_metallib", "list_metallib_functions", "toolchain_version",
+           "MetallibFunction", "load_metallib_functions"]
 
 
 class CompileError(RuntimeError):
@@ -89,19 +90,19 @@ def _toolchain_root(exe: Path) -> Path:
 
 
 def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float = 600,
-         reads: Sequence[Path] = (), writes: Sequence[Path] = ()):
-    """Run `xcrun tool args`. With --untrusted (airlean.sandbox) the tool runs in a sandbox that
-    may read only the folders `reads` and `writes` (besides the toolchain) and write `writes`,
-    in the first of `writes`, with an empty environment (the user's variables, tokens
+         reads: Sequence[Path] = (), writes: Sequence[Path] = (), sdk: str = "macosx"):
+    """Run `xcrun -sdk <sdk> tool args`. With --untrusted (airlean.sandbox) the tool runs in a
+    sandbox that may read only the folders `reads` and `writes` (besides the toolchain) and write
+    `writes`, in the first of `writes`, with an empty environment (the user's variables, tokens
     included, must not reach the tool or its messages) and at most sandbox.TIMEOUT seconds."""
-    cmd = ["xcrun", "-sdk", "macosx", tool, *map(str, args)]
+    cmd = ["xcrun", "-sdk", sdk, tool, *map(str, args)]
     run = dict(capture_output=True, text=True, timeout=timeout)
     if sandbox.untrusted():
-        exe, sdk = _resolved(tool)
-        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(_toolchain_root(exe), [sdk, *reads], writes),
+        exe, sdk_path = _resolved(tool, sdk)
+        cmd = [sandbox.SANDBOX_EXEC, "-p", sandbox.profile(_toolchain_root(exe), [sdk_path, *reads], writes),
                str(exe), *map(str, args)]
         home = str(writes[0]) if writes else "/"     # the tools crash on a cwd they cannot stat
-        run.update(env={"SDKROOT": str(sdk), "TMPDIR": home, "PATH": "/usr/bin:/bin"}, cwd=home,
+        run.update(env={"SDKROOT": str(sdk_path), "TMPDIR": home, "PATH": "/usr/bin:/bin"}, cwd=home,
                    timeout=min(timeout, sandbox.TIMEOUT))
     try:
         r = subprocess.run(cmd, **run)
@@ -120,24 +121,25 @@ def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float =
 _RESOLVED: dict = {}
 
 
-def _resolved(tool: str) -> tuple:
+def _resolved(tool: str, sdk: str = "macosx") -> tuple:
     """(path of `tool`, SDK path), found by xcrun outside the sandbox (xcrun itself needs more
     than the sandbox allows). A missing tool raises the error `xcrun tool` would give, so
     pipeline.missing_tool still names it."""
-    if tool not in _RESOLVED:
+    key = (tool, sdk)
+    if key not in _RESOLVED:
         found = []
         for args in (["-f", tool], ["--show-sdk-path"]):
-            cmd = ["xcrun", "-sdk", "macosx", *args]
+            cmd = ["xcrun", "-sdk", sdk, *args]
             try:
                 r = subprocess.run(cmd, capture_output=True, text=True)
             except FileNotFoundError as e:
                 raise CompileError(f"cannot run xcrun ({e})", cmd) from e
             if r.returncode != 0:
-                raise CompileError(f"xcrun cannot find {tool}", ["xcrun", "-sdk", "macosx", tool],
+                raise CompileError(f"xcrun cannot find {tool}", ["xcrun", "-sdk", sdk, tool],
                                    r.stderr, r.returncode)
             found.append(Path(r.stdout.strip()).resolve())
-        _RESOLVED[tool] = tuple(found)
-    return _RESOLVED[tool]
+        _RESOLVED[key] = tuple(found)
+    return _RESOLVED[key]
 
 
 _VERSION: Optional[str] = None
@@ -153,25 +155,50 @@ def toolchain_version() -> str:
 
 # --------------------------------------------------------------------------- MSL -> .ll
 
-_STD_OK: dict[str, bool] = {}
+_STD_OK: dict[tuple[str, str], bool] = {}
 _VALID_STD = re.compile(r"^(?:macos-|ios-)?metal\d+\.\d+$")
+_CANDIDATE_STDS = ("metal3.0", "metal3.1", "metal3.2", "metal4.0", "metal4.1")
+_CANDIDATE_SDKS = ("macosx", "iphoneos", "appletvos", "xros")
 
 
-def std_supported(std: str) -> bool:
-    """Whether the installed Metal compiler accepts `-std=<std>`."""
+def available_sdks(candidates: Sequence[str] = _CANDIDATE_SDKS) -> list[str]:
+    """Return Apple device SDKs installed for `xcrun -sdk <sdk> metal` (excludes simulators)."""
+    out = []
+    for sdk in candidates:
+        if "simulator" in sdk.lower():
+            continue
+        try:
+            r = subprocess.run(["xcrun", "-sdk", sdk, "--show-sdk-path"],
+                               capture_output=True, text=True, timeout=30)
+            if r.returncode == 0 and r.stdout.strip():
+                out.append(sdk)
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+    return out
+
+
+def std_supported(std: str, *, sdk: str = "macosx") -> bool:
+    """Whether the installed Metal compiler accepts `-std=<std>` for `sdk`."""
     flag = _std_flag(std)
     name = flag[len("-std="):]
     if not _VALID_STD.fullmatch(name):
         return False
-    if name not in _STD_OK:
+    key = (name, sdk)
+    if key not in _STD_OK:
         try:
-            r = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "-x", "metal",
+            r = subprocess.run(["xcrun", "-sdk", sdk, "metal", "-x", "metal",
                                 "-fsyntax-only", flag, "/dev/null"],
                                capture_output=True, text=True, timeout=60)
-            _STD_OK[name] = r.returncode == 0
+            _STD_OK[key] = r.returncode == 0
         except (OSError, subprocess.TimeoutExpired):
-            _STD_OK[name] = False
-    return _STD_OK[name]
+            _STD_OK[key] = False
+    return _STD_OK[key]
+
+
+def supported_stds(*, sdk: str = "macosx",
+                   candidates: Sequence[str] = _CANDIDATE_STDS) -> list[str]:
+    """Return the MSL standards from `candidates` accepted by the local Metal toolchain."""
+    return [s for s in candidates if std_supported(s, sdk=sdk)]
 
 
 def _std_flag(std: str) -> str:
@@ -187,7 +214,8 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
                   include_dirs: Sequence[Union[str, Path]] = (),
                   defines=None, std: Optional[str] = None,
                   fast_math: bool = False, extra_flags: Sequence[str] = (),
-                  out_dir: Optional[Union[str, Path]] = None) -> Path:
+                  out_dir: Optional[Union[str, Path]] = None,
+                  sdk: str = "macosx") -> Path:
     """Compile MSL to textual AIR (LLVM IR) and return the .ll path.
 
     `defines` is a dict {NAME: value-or-None} or an iterable of "NAME[=value]" strings.
@@ -218,7 +246,7 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
         flags.extend(f"-D{d}" for d in (defines or ()))
     flags.extend(extra_flags)
     h = hashlib.sha256()
-    for part in (toolchain_version(), str(src_path or ""), text, "\0".join(flags)):
+    for part in (toolchain_version(), sdk, str(src_path or ""), text, "\0".join(flags)):
         h.update(part.encode())
         h.update(b"\0\0")
     key = h.hexdigest()[:24]
@@ -234,7 +262,7 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
         shutil.copyfile(cached, out)
         return out
     if sandbox.untrusted():
-        _compile_untrusted(flags, text, include_dirs, stem, out)
+        _compile_untrusted(flags, text, include_dirs, stem, out, sdk=sdk)
         return out
     if src_path is None:
         src_file = dst_dir / f"{stem}.metal"       # next to its output: out_dir keeps out/ clean
@@ -243,7 +271,7 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
         src_file = src_path
     tmp = out.with_suffix(f".tmp{os.getpid()}.ll")
     try:
-        _run("metal", [*flags, str(src_file), "-o", str(tmp)])
+        _run("metal", [*flags, str(src_file), "-o", str(tmp)], sdk=sdk)
         os.replace(tmp, out)
     finally:
         if tmp.exists():
@@ -251,7 +279,8 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
     return out
 
 
-def _compile_untrusted(flags: list, text: str, include_dirs, stem: str, out: Path) -> None:
+def _compile_untrusted(flags: list, text: str, include_dirs, stem: str, out: Path,
+                       *, sdk: str = "macosx") -> None:
     """compile_metal's compile with --untrusted: the source goes to a new input folder and the
     output to a new output folder, both in the run's scratch folder; clang's module cache is
     the run's own, so one recording's compile cannot change what another's reads."""
@@ -266,7 +295,7 @@ def _compile_untrusted(flags: list, text: str, include_dirs, stem: str, out: Pat
         dst.mkdir()
         (src / f"{stem}.metal").write_text(text)
         _run("metal", [*flags, f"-fmodules-cache-path={mods}", str(src / f"{stem}.metal"), "-o",
-                       str(dst / "out.ll")], reads=[src, *include_dirs], writes=[dst, mods])
+                       str(dst / "out.ll")], reads=[src, *include_dirs], writes=[dst, mods], sdk=sdk)
         tmp = out.with_suffix(f".tmp{os.getpid()}.ll")
         shutil.copyfile(dst / "out.ll", tmp)
         os.replace(tmp, out)
