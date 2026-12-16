@@ -1,0 +1,126 @@
+"""Tests for signal/CLI interval recording (`airlean rec rotate PID` / SIGUSR1 -> mtlrec_rotate)."""
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from airlean import cli
+from airlean.dispatch import load_jsonl
+from airlean.record.recorder import ensure_built, recorder_env
+from airlean.validate import validate
+
+_SERVER_SCRIPT = """
+import sys
+import mlx.core as mx
+
+def run_req(tag: str, n: int):
+    x = mx.arange(n, dtype=mx.float32)
+    y = mx.sin(x) + 1.0
+    mx.eval(y)
+    mx.synchronize()
+    print(f"DONE {tag}", flush=True)
+
+print("READY", flush=True)
+for line in sys.stdin:
+    parts = line.strip().split()
+    if not parts:
+        continue
+    if parts[0] == "QUIT":
+        break
+    run_req(parts[0], int(parts[1]))
+"""
+
+
+def test_rec_rotate_usage_errors():
+    assert cli.main(["rec", "rotate", "0"]) == 2
+    assert cli.main(["rec", "rotate", "99999999"]) == 2
+    assert cli.main(["rec", "rotate", str(os.getpid()), "--to", "/tmp/next.jsonl"]) == 2
+
+
+def _wait_meta_exit(rec: Path, timeout: float = 5.0) -> bool:
+    import json
+    meta = Path(f"{rec}.meta.jsonl")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if meta.is_file():
+            for line in meta.read_text(encoding="utf-8", errors="ignore").splitlines():
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    if json.loads(line).get("phase") == "exit":
+                        return True
+                except ValueError:
+                    pass
+        time.sleep(0.05)
+    return False
+
+
+def _wait_file_exists(p: Path, timeout: float = 5.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if p.is_file():
+            return True
+        time.sleep(0.05)
+    return False
+
+
+@pytest.mark.gpu
+def test_server_interval_recording_rotate_live(tmp_path: Path):
+    """Capture a single request window from a live long-running Metal server via `airlean rec rotate`."""
+    dylib = ensure_built()
+    base = tmp_path / "server.jsonl"
+    req_seg = tmp_path / "req2.jsonl"
+    env = recorder_env(base, os.environ.copy(), dylib=dylib, snapshot=True)
+
+    proc = subprocess.Popen(
+        [sys.executable, "-c", _SERVER_SCRIPT],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    try:
+        assert proc.stdout is not None and proc.stdin is not None
+        assert proc.stdout.readline().strip() == "READY"
+
+        # Request 1 lands in server.jsonl
+        proc.stdin.write("req1 16\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "DONE req1"
+
+        # Rotate into explicit req2.jsonl before Request 2
+        assert cli.main(["rec", "rotate", str(proc.pid), "--recording", str(base), "--to", str(req_seg)]) == 0
+        assert _wait_meta_exit(base), "server.jsonl did not receive exit line after rotate"
+        assert _wait_file_exists(Path(f"{req_seg}.meta.jsonl")), "req2.jsonl.meta.jsonl was not created"
+
+        # Request 2 lands in req2.jsonl
+        proc.stdin.write("req2 32\n")
+        proc.stdin.flush()
+        assert proc.stdout.readline().strip() == "DONE req2"
+
+        # Auto-numbered rotate (server.seg1.jsonl) closes req2.jsonl while server keeps running!
+        assert cli.main(["rec", "rotate", str(proc.pid)]) == 0
+        assert _wait_meta_exit(req_seg), "req2.jsonl did not receive exit line after second rotate"
+        assert _wait_file_exists(tmp_path / "server.seg1.jsonl.meta.jsonl")
+
+        # Validate and analyse req2.jsonl while server is STILL running
+        v = validate(str(req_seg))
+        assert not v.problems and not v.gaps, (v.problems, v.gaps)
+        ds = load_jsonl(str(req_seg))
+        assert len(ds) >= 1
+        assert cli.main(["analyze", str(req_seg), "--no-gpu"]) == 0
+
+        proc.stdin.write("QUIT\n")
+        proc.stdin.flush()
+        proc.wait(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)

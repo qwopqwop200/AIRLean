@@ -12,7 +12,7 @@ Commands:
   selftest [--full] [--share]                      AIRLean's verdicts here against the committed ones
   clean    [--recordings] [--cache] [--results]    list disposable data in out/; --yes deletes it
            [--older-than DAYS] [--yes]
-  rec      info|validate REC.jsonl                 describe or check a recording
+  rec      info|validate|rotate ...                describe, check, or rotate a recording
   verify   CERT.json ...                           re-check witness certificates (analyze --witness)
   report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit or
                                                    GitHub annotations
@@ -1361,8 +1361,32 @@ def cmd_verify(a) -> int:
 # --------------------------------------------------------------------------- airlean rec
 
 def cmd_rec(a) -> int:
-    """`rec info` (exit 0) and `rec validate` (exit 0 valid, 4 corrupt, 3 incomplete):
-    airlean/validate.py."""
+    """`rec info` (exit 0), `rec validate` (exit 0 valid, 4 corrupt, 3 incomplete),
+    or `rec rotate PID` (signal a running recorded process to call `mtlrec_rotate`)."""
+    if a.rec_cmd == "rotate":
+        import signal
+        if a.pid <= 0:
+            raise UsageError(f"invalid PID: {a.pid}")
+        if a.to and not a.recording:
+            raise UsageError("--to requires --recording BASE.jsonl (the server's initial MTLREC_OUT)")
+        if a.to:
+            base = Path(a.recording)
+            target = Path(a.to).resolve()
+            target.parent.mkdir(parents=True, exist_ok=True)
+            ctl = Path(f"{base}.rotate-target")
+            tmp = Path(f"{base}.rotate-target.{os.getpid()}.tmp")
+            tmp.write_text(f"{target}\n", encoding="utf-8")
+            os.replace(tmp, ctl)
+        try:
+            os.kill(a.pid, signal.SIGUSR1)
+        except ProcessLookupError:
+            raise UsageError(f"no process with PID {a.pid}") from None
+        except PermissionError as exc:
+            raise UsageError(f"cannot signal PID {a.pid}: {exc}") from None
+        dest = f" -> {a.to}" if a.to else ""
+        print(f"sent SIGUSR1 to PID {a.pid} to rotate recording{dest}")
+        return 0
+
     from .validate import info, validate
     r = validate(existing_recording(a.input))
     if a.rec_cmd == "info":
@@ -1380,7 +1404,7 @@ def cmd_rec(a) -> int:
 
 
 def _rec_parser(sub) -> None:
-    rc = sub.add_parser("rec", description="describe or check a recording (docs/recording-format.md)")
+    rc = sub.add_parser("rec", description="describe, check, or rotate a recording (docs/recording-format.md)")
     rsub = rc.add_subparsers(dest="rec_cmd", required=True, metavar="ACTION")
     for name, desc in (("info", "what a recording holds: format, size, processes, dispatches, kernels, "
                                 "snapshot validity, libraries, notes"),
@@ -1391,6 +1415,16 @@ def _rec_parser(sub) -> None:
         q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
                        help="print the traceback of an AIRLean error")
         q.set_defaults(fn=cmd_rec, usage_parser=q)
+    rot = rsub.add_parser("rotate", description="trigger mtlrec_rotate in a running recorded server via SIGUSR1 "
+                                                "(captures one request interval without stopping the server)")
+    rot.add_argument("pid", type=int, metavar="PID", help="PID of the recorded server process")
+    rot.add_argument("--recording", metavar="BASE.jsonl",
+                     help="the server's initial MTLREC_OUT path (required with --to)")
+    rot.add_argument("--to", metavar="NEXT.jsonl",
+                     help="path for the next recording segment (default: auto-numbered BASE.segN.jsonl)")
+    rot.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                     help="print the traceback of an AIRLean error")
+    rot.set_defaults(fn=cmd_rec, usage_parser=rot)
 
 
 def cmd_suite_record(a) -> int:

@@ -409,6 +409,23 @@ A recording is JSONL with one dispatch per line plus side files;
 - A recording of a newer major format, or one that requires a feature this AIRLean does not
   know, is refused with exit 4.
 
+**Interval recording for long-running servers (`airlean rec rotate`).** When recording a
+long-running server such as `llama-server`, sending `SIGUSR1` (or running `airlean rec rotate
+PID`) invokes `mtlrec_rotate` safely on a GCD signal queue: the current segment receives its
+clean `exit` line and subsequent dispatches go to a fresh recording (`BASE.seg1.jsonl`,
+`BASE.seg2.jsonl`, … by default, or the path passed to `--to NEXT.jsonl` with `--recording
+BASE.jsonl`). Set `MTLREC_ROTATE_SIGNAL=0` if the server uses `SIGUSR1` itself.
+
+```bash
+eval "$(airlean env --out out/recordings/server.jsonl)"
+llama-server -m model.gguf --port 8080 &
+PID=$!
+airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recordings/req1.jsonl
+# send one request to the server...
+airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recordings/idle.jsonl
+airlean analyze out/recordings/req1.jsonl
+```
+
 For PyTorch programs the recorder also records which bytes of each MTLBuffer hold the tensor's
 storage (`extent` on each binding; a dispatch mode installed right after `import torch`, see
 `airlean/record/pyhook/_airlean_torch_extents.py`), so reads past a tensor that stay inside

@@ -5330,6 +5330,56 @@ static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMu
 // synchronizes MLX and PyTorch first). Old path strings are not freed: exec and spawn hooks
 // may read them without the lock.
 static BOOL g_late;                     // the recorder was loaded after the program started
+static char *g_out_base;                // initial MTLREC_OUT path (read-only after mtlrec_init)
+static atomic_long g_rotate_seq;        // auto-numbered segment counter for SIGUSR1 rotation
+static dispatch_source_t g_sigusr1_src; // GCD signal source triggering mtlrec_rotate on SIGUSR1
+__attribute__((visibility("default"))) int mtlrec_rotate(const char *path);
+
+static char *read_rotate_target(void) {
+    if (!g_out_base || !*g_out_base) return NULL;
+    char *ctl = NULL;
+    if (asprintf(&ctl, "%s.rotate-target", g_out_base) < 0 || !ctl) return NULL;
+    FILE *f = fopen(ctl, "r");
+    if (!f) {
+        free(ctl);
+        return NULL;
+    }
+    char buf[PATH_MAX];
+    char *line = fgets(buf, sizeof(buf), f);
+    fclose(f);
+    unlink(ctl);
+    free(ctl);
+    if (!line) return NULL;
+    size_t n = strlen(line);
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' || line[n - 1] == '\t')) {
+        line[--n] = '\0';
+    }
+    return n > 0 ? strdup(line) : NULL;
+}
+
+static char *next_segment_path(void) {
+    char *explicit_target = read_rotate_target();
+    if (explicit_target) return explicit_target;
+    if (!g_out_base || !*g_out_base) return NULL;
+    long seg = atomic_fetch_add(&g_rotate_seq, 1) + 1;
+    size_t len = strlen(g_out_base);
+    char *out = NULL;
+    if (len > 6 && strcmp(g_out_base + len - 6, ".jsonl") == 0) {
+        if (asprintf(&out, "%.*s.seg%ld.jsonl", (int)(len - 6), g_out_base, seg) < 0) return NULL;
+    } else {
+        if (asprintf(&out, "%s.seg%ld", g_out_base, seg) < 0) return NULL;
+    }
+    return out;
+}
+
+static void rotate_from_signal(void) {
+    if (!g_started || getpid() != g_pid) return;
+    char *next_path = next_segment_path();
+    if (!next_path) return;
+    (void)mtlrec_rotate(next_path);
+    free(next_path);
+}
+
 __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
     if (!g_out || !path || !*path || !g_started || getpid() != g_pid) return -1;
     @autoreleasepool {
@@ -5396,6 +5446,7 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_out = open_private(out);
         if (!g_out) { fprintf(stderr, "[mtlrec] cannot open %s\n", out); return; }
         g_out_path = strdup(out);
+        g_out_base = strdup(out);
         g_meta = open_side(out, ".meta.jsonl");
         if (asprintf(&g_meta_path, "%s.meta.jsonl", out) < 0) g_meta_path = NULL;
         const char *s = getenv("MTLREC_EVENTS");
@@ -5530,6 +5581,19 @@ __attribute__((constructor)) static void mtlrec_init(void) {
             if (!sigaction(crash_sigs[i], NULL, &cur) && cur.sa_handler == SIG_DFL) {
                 struct sigaction sa = {.sa_handler = on_crash_signal};
                 sigaction(crash_sigs[i], &sa, NULL);
+            }
+        }
+        const char *rsig = getenv("MTLREC_ROTATE_SIGNAL");
+        if (!(rsig && strcmp(rsig, "0") == 0)) {
+            struct sigaction usr1;
+            if (!sigaction(SIGUSR1, NULL, &usr1) && usr1.sa_handler == SIG_DFL) {
+                signal(SIGUSR1, SIG_IGN);
+                dispatch_queue_t rq = dispatch_queue_create("org.airlean.mtlrec.rotate", DISPATCH_QUEUE_SERIAL);
+                g_sigusr1_src = dispatch_source_create(DISPATCH_SOURCE_TYPE_SIGNAL, SIGUSR1, 0, rq);
+                if (g_sigusr1_src) {
+                    dispatch_source_set_event_handler(g_sigusr1_src, ^{ rotate_from_signal(); });
+                    dispatch_resume(g_sigusr1_src);
+                }
             }
         }
         pthread_atfork(fork_prepare, fork_parent, fork_child);
