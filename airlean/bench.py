@@ -965,11 +965,21 @@ def run_san(case: Case, timeout: float, workers: int) -> Result:
     return r
 
 
+def _target_argv(case: Case, func: Path) -> list[str]:
+    p = case.params
+    if p["target"] == "candle":
+        from airlean.targets.candle import CANDLE_CASES
+        c = CANDLE_CASES.get(p["only"])
+        filt = c.test_filter if c else p["only"]
+        return [VENVS[case.venv], filt] if filt else [VENVS[case.venv]]
+    return [VENVS[case.venv], "-m", f"airlean.targets.{p['target']}", "--only", p["only"], "--out", str(func)]
+
+
 def run_target(case: Case, timeout: float, workers: int) -> Result:
     p = case.params
     wd = _workdir(case.id)
     func = wd / "func.jsonl"
-    argv = [VENVS[case.venv], "-m", f"airlean.targets.{p['target']}", "--only", p["only"], "--out", str(func)]
+    argv = _target_argv(case, func)
     r = _result(case)
     if p["mode"] == "functional":
         rc, tail = _run(argv, timeout)
@@ -1016,11 +1026,11 @@ def run_target(case: Case, timeout: float, workers: int) -> Result:
     except Exception as e:  # noqa: BLE001
         r.status, r.detail = ERROR, f"record: {type(e).__name__}: {str(e)[-300:]}"
         return r
-    sel = [d for d in ds if d.source]
+    sel = [d for d in ds if d.source or (p["target"] == "candle" and d.library_path)]
     from airlean.targets.driver import uniquify_kernel_names
     uniquify_kernel_names(sel)
     if not sel:
-        r.status, r.detail = ERROR, f"no runtime-compiled dispatches ({len(ds)} recorded)"
+        r.status, r.detail = ERROR, f"no analysable dispatches ({len(ds)} recorded)"
         return r
     if p["mode"] == "diffexec":
         from airlean.diffexec import diff_dispatches

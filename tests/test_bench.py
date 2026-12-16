@@ -442,3 +442,36 @@ def test_bench_fixture_case_end_to_end(tmp_path):
     (case,) = bench.select_cases(bench.registry(), "B-mlx4772/fixture")
     r = bench.execute(case, timeout=300, workers=1)
     assert r.status == bench.DETECTED, r
+
+
+def test_run_target_candle_invokes_rust_binary_and_accepts_metallib(scratch, monkeypatch):
+    """Regression for A10: candle cases invoke the Rust binary directly (no `-m`) and keep
+    `.metallib` dispatches (`d.library_path`) even when `d.source` is None."""
+    from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.record import recorder as rec_mod
+
+    seen = {}
+    d_lib = Dispatch(
+        kernel="kquant_q5_K", library_kind="file", library_path="/tmp/fake.metallib", source=None,
+        dispatch_kind="threads", grid=(32, 1, 1), threads_per_threadgroup=(32, 1, 1),
+        pid=1, seq=0, buffers=[BufferBinding(0, 16, data=bytes(16), data_valid=True)],
+    )
+
+    def fake_record(argv, out_path, **kw):
+        seen["argv"] = argv
+        Path(out_path).write_text(d_lib.to_json() + "\n")
+        return [d_lib]
+
+    def fake_analyze(ds, workers, rec, only=None):
+        seen["only"] = only
+        return ([{"kind": "oob-read", "tier": "definite", "kernel": "kquant_q5_K", "details": {}}],
+                {"sem:analysed": 1}, [])
+
+    monkeypatch.setattr(rec_mod, "record", fake_record)
+    monkeypatch.setattr(bench, "_analyze", fake_analyze)
+    case = next(c for c in bench.registry() if c.id == "B-candle3863")
+    res = bench.run_target(case, timeout=60, workers=1)
+    assert "-m" not in seen["argv"]
+    assert seen["argv"] == [bench.VENVS["candle"], "quantized"]
+    assert seen["only"] == {d_lib.key()}
+    assert res.status == bench.DETECTED
