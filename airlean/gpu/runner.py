@@ -52,6 +52,7 @@ from airlean.paths import GPU_CACHE as CACHE_DIR, GPU_TMP, REPO
 @dataclass
 class GpuResult:
     buffers_out: dict = field(default_factory=dict)   # index -> bytes (visible bytes after completion)
+    buffers_before: dict = field(default_factory=dict)  # index -> bytes [0, offset) after completion
     status: str = "ok"                                 # 'ok' | 'error' | 'timeout' | 'validation'
     error: str = ""
     validation_messages: list = field(default_factory=list)
@@ -61,12 +62,14 @@ class GpuResult:
     def to_dict(self) -> dict:
         d = asdict(self)
         d["buffers_out"] = {str(k): base64.b64encode(v).decode() for k, v in self.buffers_out.items()}
+        d["buffers_before"] = {str(k): base64.b64encode(v).decode() for k, v in self.buffers_before.items()}
         return d
 
     @staticmethod
     def from_dict(d: dict) -> "GpuResult":
         d = dict(d)
         d["buffers_out"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_out", {}).items()}
+        d["buffers_before"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_before", {}).items()}
         return GpuResult(**d)
 
 
@@ -458,6 +461,10 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         # visible bytes and chained inputs of any binding of this buffer take precedence
         for b in bs:
             pre = getattr(b, "data_before", None)
+            if inputs and not pre:
+                pre = inputs.get(("before", b.index)) if b.index >= 0 else None
+                if pre is None and b.buffer_id:
+                    pre = inputs.get(("before", b.buffer_id))
             if pre:
                 n = min(len(pre), b.offset, size)
                 mv[0:n] = bytes(pre[:n])
@@ -550,11 +557,14 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         for info in ui.get(Metal.MTLCommandBufferEncoderInfoErrorKey, None) or []:
             errtxt += f" [encoder {info.label()} state={info.errorState()}]"
     out = {}
+    out_before = {}
     for key, bs in groups.items() if outputs else ():
         mv = mtlbufs[key][1]
         for b in bs:
             if b.index >= 0:
                 out[b.index] = bytes(mv[b.offset:b.offset + b.length])
+                if b.offset > 0:
+                    out_before[b.index] = bytes(mv[0:b.offset])
     gpu_t = max(0.0, float(cb.GPUEndTime() - cb.GPUStartTime()))
     if msgs:
         status = "validation"
@@ -567,8 +577,8 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
             status = "validation"
     else:
         status = "ok"
-    return GpuResult(buffers_out=out, status=status, error=errtxt, validation_messages=msgs,
-                     gpu_time_s=gpu_t)
+    return GpuResult(buffers_out=out, buffers_before=out_before, status=status, error=errtxt,
+                     validation_messages=msgs, gpu_time_s=gpu_t)
 
 
 # --------------------------------------------------------------------------- stderr parsing

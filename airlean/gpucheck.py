@@ -528,7 +528,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                         # first, and buffer ids may repeat across images: nothing is chained
     state: dict = {}   # (pid, epoch, command_buffer, buffer_id) -> Chained
     before = blits_before(events)
-    seen_sig: set = set()
+    seen_exact: set = set()
+    seen_inexact: set = set()
     slots = []         # GpuCheck per dispatch in recording order (None: its validation pending)
     best: dict = {}    # group -> (rank, index into slots) of the GpuCheck keeping its inputs
 
@@ -638,6 +639,16 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 put(GpuCheck(d, "not-replayable", exact, error=why))
                 continue
 
+            sig = launch_signature(d) if dedupe else None
+            if (validate and dedupe and not exact and not keep_outputs
+                    and (only is None or d.key() in only) and sig in seen_exact):
+                # An exact-input replay of this signature already ran (validation + guards);
+                # skipping the plain/validation replay on garbage bytes avoids wasted GPU work
+                # and keeps coverage honest (duplicate launch signature, not unreconstructed).
+                forget([*d.buffers, *d.pointer_targets()])
+                put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
+                continue
+
             # 1) plain run to obtain outputs for chaining (and for the nondeterminism check)
             code = code_for(d) if code_for else None
             rd = replay_view(d)[0]      # what every replay of d runs
@@ -646,16 +657,25 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
                                isolate=plain_isolate, outputs=exact or keep_outputs)
             if plain.status == "ok" and exact:
+                out_before = getattr(plain, "buffers_before", None) or {}
                 for b in d.buffers:
                     key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
                     size = max(b.alloc_length or 0, b.offset + b.length)
                     st = state.get(key)
+                    had_before = st is not None and b.offset > 0 and st.has(0, b.offset)
                     if st is None or len(st.data) < size:
                         st = state[key] = Chained(size)
                         if b.exact():
                             st.write(b.offset, b.data)
                     if not st.write(b.offset, plain.buffers_out[b.index]):
                         del state[key]
+                        continue
+                    if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
+                        pre = out_before.get(b.index)
+                        if pre is None and b.data_before and len(b.data_before) == b.offset:
+                            pre = bytes(b.data_before)
+                        if pre is not None and len(pre) == b.offset:
+                            st.write(0, pre)
             else:
                 # a replay on stale/unknown inputs produces outputs we must not chain into later
                 # dispatches: they would then look "exact" (same failure mode as the merge-sort
@@ -670,11 +690,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                              outputs=dict(plain.buffers_out) if keep_outputs else {}))
                 continue
             if dedupe:
-                sig = (launch_signature(d), exact)
-                if sig in seen_sig:
-                    put(GpuCheck(d, "duplicate", exact, inputs=inputs))
+                if sig in seen_exact:
+                    put(GpuCheck(d, "duplicate" if exact else "duplicate-exact", exact, inputs=inputs))
                     continue
-                seen_sig.add(sig)
+                if not exact and sig in seen_inexact:
+                    put(GpuCheck(d, "duplicate", False, inputs=inputs))
+                    continue
+                (seen_exact if exact else seen_inexact).add(sig)
 
             # 3) nondeterminism (race / uninitialised-read evidence)
             nondet = []

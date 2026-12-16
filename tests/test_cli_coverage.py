@@ -114,21 +114,22 @@ def test_coverage_of_apple_code_by_stage_a():
     """An Apple launch that stage A replayed with exact inputs has its own line;
     one it did not replay stays "not analysed: Apple code", with the reason (Lean's replayGap,
     lean/AIRLean/Coverage/Run.lean)."""
-    ds = [_apple(i) for i in range(7)]
-    # stage A skipped a duplicate: neither validation nor sentinel guards ran on its data
+    ds = [_apple(i) for i in range(8)]
+    # stage A skipped a duplicate: neither validation nor sentinel guards ran on its data;
+    # "duplicate-exact" means an earlier launch of the same signature already ran on exact inputs
     res = [("ok", True, ""), ("duplicate", False, ""), ("timeout", True, ""),
            ("not-replayable", True, "function-table(unsupported)"), ("validation", True, ""),
-           ("error", True, "x"), ("duplicate", True, "")]
+           ("error", True, "x"), ("duplicate", True, ""), ("duplicate-exact", False, "")]
     rep = _rep(ds[0], how=APPLE_CODE, ll=None, unsupported="Apple code (x)")
     c = coverage(ds, [rep], None, [[*d.key(), *r] for d, r in zip(ds, res)])
-    assert c.apple_replayed == 2 and c.not_analysed == {APPLE_CODE: 5} and c.full == 0
+    assert c.apple_replayed == 2 and c.not_analysed == {APPLE_CODE: 6} and c.full == 0
     assert c.apple_not_replayed == {"inputs not reconstructed": 1, "replay timed out": 1,
                                     "not replayable: function-table(unsupported)": 1, "replay failed": 1,
-                                    "duplicate launch signature": 1}
+                                    "duplicate launch signature": 2}
     assert c.replay_failed == {"replay timed out": 1, "replay failed": 1}
     lines = cli.coverage_lines(c)
     assert "  Apple code, GPU replay only (validation, sentinel guards): 2" in lines
-    assert ("  not analysed: Apple code 5 (not replayed: duplicate launch signature 1, inputs not "
+    assert ("  not analysed: Apple code 6 (not replayed: duplicate launch signature 2, inputs not "
             "reconstructed 1, not replayable: function-table(unsupported) 1, replay failed 1, replay "
             "timed out 1); " + cli.COVERAGE_HINTS[APPLE_CODE]) in lines
     assert coverage(ds[:1], [rep]).apple_not_replayed == {"no GPU replay": 1}    # stage A off

@@ -104,6 +104,8 @@ def _replay_gap(status: str, exact: bool, why: str = "") -> str:
     """Python's analyze.replay_gap before Lean's replayGap."""
     if status == "not-replayable":
         return f"not replayable: {why}" if why else "not replayable"
+    if status == "duplicate-exact":
+        return "duplicate launch signature"
     if status not in ("ok", "validation", "duplicate"):
         return "replay timed out" if status == "timeout" else "replay failed"
     if not exact:
@@ -164,7 +166,7 @@ def _run(rng: random.Random):
             reps.append(r)
     only = None if rng.random() < 0.5 else {d.key() for d in ds if rng.random() < 0.6}
     unchanged = frozenset(d.key() for d in ds if rng.random() < 0.3)
-    st = ("ok", "ok", "validation", "duplicate", "timeout", "error", "not-replayable")
+    st = ("ok", "ok", "validation", "duplicate", "duplicate-exact", "timeout", "error", "not-replayable")
     replays = [[*d.key(), rng.choice(st), rng.random() < 0.7, rng.choice(("", "", "why"))]
                for d in ds for _ in range(rng.choice((0, 1, 1, 2)))]
     rng.shuffle(replays)

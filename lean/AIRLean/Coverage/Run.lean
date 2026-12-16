@@ -82,6 +82,7 @@ ran on its data. -/
 def replayGap (status : String) (exact : Bool) (why : String) : String :=
   if status == "not-replayable" then
     (if why.isEmpty then "not replayable" else "not replayable: " ++ why)
+  else if status == "duplicate-exact" then "duplicate launch signature"
   else if !(status == "ok" || status == "validation" || status == "duplicate") then
     (if status == "timeout" then "replay timed out" else "replay failed")
   else if !exact then "inputs not reconstructed"
@@ -145,12 +146,14 @@ theorem replayGap_empty (s : String) (e : Bool) (w : String) (h : replayGap s e 
     · have := congrArg String.length h
       simp at this
   · split at h
-    · split at h <;> exact absurd h (by decide)
+    · exact absurd h (by decide)
     · split at h
-      · exact absurd h (by decide)
+      · split at h <;> exact absurd h (by decide)
       · split at h
         · exact absurd h (by decide)
-        · by_cases hs : s = "ok" <;> simp_all
+        · split at h
+          · exact absurd h (by decide)
+          · by_cases hs : s = "ok" <;> simp_all
 
 theorem lastOf_mem {α κ} [BEq κ] [Hashable κ] [LawfulBEq κ] [LawfulHashable κ] (f : α → κ)
     (xs : List α) (k : κ) (x : α) (h : (lastOf f xs)[k]? = some x) : x ∈ xs ∧ f x = k := by
