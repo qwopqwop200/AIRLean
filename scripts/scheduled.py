@@ -241,9 +241,21 @@ def blocked(max_load: float, min_free_gb: float, deadline: float, poll: float = 
 
 def selfcov(out: str, args: list) -> int:
     """pytest `args` in this process; the lines of airlean/ it ran go to `out` (stdlib
-    sys.monitoring). Code run in child processes (GPU workers) is not seen."""
+    sys.monitoring). Fails on any skipped test not listed in tests/skip_baseline.json["gpu"]."""
     mon = sys.monitoring
     tool, root, hits = mon.COVERAGE_ID, str(REPO / "airlean") + os.sep, {}
+    skipped: dict[str, str] = {}
+
+    class _SkipCollector:
+        def pytest_collectreport(self, report):
+            if report.skipped:
+                skipped[report.nodeid] = str(report.longrepr)
+
+        def pytest_runtest_logreport(self, report):
+            if report.skipped and not hasattr(report, "wasxfail"):
+                reason = (report.longrepr[2] if isinstance(report.longrepr, tuple) and len(report.longrepr) >= 3
+                          else str(report.longrepr))
+                skipped[report.nodeid] = str(reason)
 
     def line(code, n):
         if code.co_filename.startswith(root):
@@ -255,12 +267,24 @@ def selfcov(out: str, args: list) -> int:
     mon.set_events(tool, mon.events.LINE)
     try:
         import pytest
-        return pytest.main(args)
+        rc = pytest.main(args, plugins=[_SkipCollector()])
     finally:
         mon.set_events(tool, 0)
         mon.free_tool_id(tool)
         Path(out).parent.mkdir(parents=True, exist_ok=True)
         Path(out).write_text(json.dumps({str(Path(f).relative_to(REPO)): sorted(v) for f, v in hits.items()}))
+    if rc == 0 and skipped:
+        if str(REPO / "scripts") not in sys.path:
+            sys.path.insert(0, str(REPO / "scripts"))
+        import check_skips
+        baseline = Path(os.environ.get("AIRLEAN_SKIP_BASELINE", str(REPO / "tests" / "skip_baseline.json")))
+        bad = check_skips.unexpected_skips(skipped, check_skips.load_allowed(baseline, "gpu"))
+        if bad:
+            print(f"gpu-suite: {len(bad)} unexpected skipped test(s):", file=sys.stderr)
+            for nodeid, reason in bad:
+                print(f"  SKIPPED {nodeid}: {reason}", file=sys.stderr)
+            return 1
+    return rc
 
 
 def executable_lines(path: Path) -> set:

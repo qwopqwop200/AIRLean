@@ -182,12 +182,50 @@ def run_child(case_id: str, timeout: float) -> dict | str:
         shutil.rmtree(work, ignore_errors=True)
 
 
+def flip_stats(case_id: str, results: list[tuple[str, dict | str]]) -> dict:
+    """Compute repeat stability and flip rate for one gate case.
+    `results` is a list of `(outcome, snap_or_err)` where outcome is 'unchanged', 'changed', 'new', or 'failed'."""
+    n = len(results)
+    flips = 0
+    for (o1, s1), (o2, s2) in zip(results, results[1:]):
+        if o1 != o2:
+            flips += 1
+        elif isinstance(s1, dict) and isinstance(s2, dict) and compare(s1, s2):
+            flips += 1
+    rate = flips / (n - 1) if n > 1 else 0.0
+    return {
+        "case": case_id,
+        "runs": n,
+        "unchanged": sum(o == "unchanged" for o, _ in results),
+        "changed": sum(o in ("changed", "new") for o, _ in results),
+        "failed": sum(o == "failed" for o, _ in results),
+        "flips": flips,
+        "flip_rate": rate,
+    }
+
+
+def format_flip_table(rows: list[dict]) -> str:
+    """Format flip-rate rows as a Markdown table."""
+    lines = [
+        "| case | runs | unchanged | changed | failed | flips | flip rate |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ]
+    for r in rows:
+        lines.append(
+            f"| {r['case']} | {r['runs']} | {r['unchanged']} | {r['changed']} | "
+            f"{r['failed']} | {r['flips']} | {100.0 * r['flip_rate']:.1f}% |"
+        )
+    return "\n".join(lines)
+
+
 def main(argv=None) -> int:
     from airlean import bench
     from airlean.errors import FINDINGS, OK, TOOL
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("cases", nargs="*", help="case ids or globs (default: all gate cases)")
     ap.add_argument("--update", action="store_true", help="rewrite the snapshots of the cases that ran")
+    ap.add_argument("--repeats", type=int, default=1, help="repeat each case N times and print a flip-rate table")
+    ap.add_argument("--flip-report", default="", help="write the flip-rate summary JSON to this path")
     ap.add_argument("--timeout", type=float, default=1800, help="per case (s)")
     ap.add_argument("--max-load", type=float, help=loadwait.HELP)
     ap.add_argument("--max-mem-gb", type=float, default=8.0)
@@ -195,6 +233,8 @@ def main(argv=None) -> int:
     ap.add_argument("--run-one", default="", help=argparse.SUPPRESS)
     ap.add_argument("--result-file", default="", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
+    if a.repeats < 1:
+        ap.error("--repeats must be >= 1")
     loadwait.set_limit(a.max_load)
     if a.run_one:
         Path(a.result_file).write_text(json.dumps(run_one(a.run_one, a.timeout), indent=1))
@@ -211,31 +251,43 @@ def main(argv=None) -> int:
     from airlean import leanexe
     if leanexe.lake():          # the Lean deciders, current (airlean.leanexe; as `setup --lean`)
         leanexe.build(tuple(leanexe.EXES), capture_output=True)
-    failed, differ = [], []
+    failed, differ, flip_rows = [], [], []
     for c in sel:
-        pre = bench.precheck(c, a.max_mem_gb)
-        if pre is None:
-            loadwait.wait()
-        t0 = time.time()
-        snap = run_child(c.id, a.timeout) if pre is None else f"error: cannot run: {pre.status}: {pre.detail}"
-        if isinstance(snap, dict) and snap["launches"][0]["status"] in (bench.ERROR, bench.SKIP_MEM, bench.SKIP_NONE,
-                                                                       bench.SKIP_UNAVAIL):
-            snap = f"error: bench status {snap['launches'][0]['status']}"
-        took = f"({time.time() - t0:.0f} s)"
-        if isinstance(snap, str):
-            failed.append(c.id)
-            print(f"{c.id}: FAILED {took}: {snap}", flush=True)
-            continue
         name = file_name(c.id)
         where = snapshot_dir(name)
         old = G.load(name, where) if (where / f"{name}.json").exists() else None
-        changes = ["no committed snapshot"] if old is None else compare(old, snap)
-        if a.update:
-            G.save(snap, where, name)
-        elif changes:
+        runs: list[tuple[str, dict | str]] = []
+        for rep in range(a.repeats):
+            pre = bench.precheck(c, a.max_mem_gb)
+            if pre is None:
+                loadwait.wait()
+            t0 = time.time()
+            snap = run_child(c.id, a.timeout) if pre is None else f"error: cannot run: {pre.status}: {pre.detail}"
+            if isinstance(snap, dict) and snap["launches"][0]["status"] in (
+                    bench.ERROR, bench.SKIP_MEM, bench.SKIP_NONE, bench.SKIP_UNAVAIL):
+                snap = f"error: bench status {snap['launches'][0]['status']}"
+            took = f"({time.time() - t0:.0f} s)"
+            tag = f" [{rep + 1}/{a.repeats}]" if a.repeats > 1 else ""
+            if isinstance(snap, str):
+                runs.append(("failed", snap))
+                print(f"{c.id}{tag}: FAILED {took}: {snap}", flush=True)
+                continue
+            changes = ["no committed snapshot"] if old is None else compare(old, snap)
+            if a.update and rep == a.repeats - 1:
+                G.save(snap, where, name)
+            what = "unchanged" if not changes else ("new" if old is None else "changed")
+            runs.append((what, snap))
+            print(f"{c.id}{tag}: {what} {took}" + "".join(f"\n  {x}" for x in changes if old is not None), flush=True)
+        if any(o == "failed" for o, _ in runs):
+            failed.append(c.id)
+        elif not a.update and any(o in ("changed", "new") for o, _ in runs):
             differ.append(c.id)
-        what = "unchanged" if not changes else ("new" if old is None else "changed")
-        print(f"{c.id}: {what} {took}" + "".join(f"\n  {x}" for x in changes if old is not None), flush=True)
+        flip_rows.append(flip_stats(c.id, runs))
+    if a.repeats > 1 or a.flip_report:
+        print(f"\nFlip-rate report ({a.repeats} repeat(s)):")
+        print(format_flip_table(flip_rows))
+        if a.flip_report:
+            Path(a.flip_report).write_text(json.dumps({"repeats": a.repeats, "cases": flip_rows}, indent=1) + "\n")
     print(f"{len(sel)} case(s): {len(failed)} could not run {failed or ''}; "
           f"{len(differ)} differ from the committed snapshots {differ or ''}")
     return FINDINGS if differ else TOOL if failed else OK

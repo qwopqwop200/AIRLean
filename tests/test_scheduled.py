@@ -168,3 +168,57 @@ def test_launchd_template_is_a_plist_that_runs_the_script():
     assert p["WorkingDirectory"] == "/r" and set(p["StartCalendarInterval"]) == {"Hour", "Minute"}
     assert p["StandardOutPath"] == "/r/out/results/scheduled/launchd.log"
     assert "/h/.local/bin" in p["EnvironmentVariables"]["PATH"]
+
+
+def test_check_skips_fails_on_single_unexpected_skip(tmp_path, capsys):
+    if str(REPO / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO / "scripts"))
+    import check_skips
+    base = tmp_path / "base.json"
+    base.write_text(json.dumps({"3.11": ["tests/test_a.py::test_ok", "tests/test_b.py::test_p[*]"]}))
+    log = tmp_path / "skips.json"
+    log.write_text(json.dumps({"tests/test_a.py::test_ok": "no torch", "tests/test_b.py::test_p[1]": "no llvm"}))
+    assert check_skips.main([str(base), "3.11", str(log)]) == 0
+    log.write_text(json.dumps({"tests/test_a.py::test_ok": "no torch", "tests/test_c.py::test_surprise": "oops"}))
+    assert check_skips.main([str(base), "3.11", str(log)]) == 1
+    assert "tests/test_c.py::test_surprise" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.version_info < (3, 12), reason="self-coverage uses sys.monitoring (Python 3.12)")
+def test_selfcov_fails_on_unexpected_skip(tmp_path):
+    t = tmp_path / "test_skip.py"
+    t.write_text("import pytest\ndef test_unexpected():\n    pytest.skip('surprise')\n")
+    out = tmp_path / "cov" / "s.json"
+    r = subprocess.run([PY, str(REPO / "scripts" / "scheduled.py"), "selfcov", str(out), "--", "-q",
+                        "-p", "no:cacheprovider", str(t)], cwd=tmp_path, capture_output=True, text=True,
+                       env={"PYTHONPATH": str(REPO), "PATH": "/usr/bin:/bin"}, timeout=120)
+    assert r.returncode == 1
+    assert "unexpected skipped test" in r.stderr and "test_unexpected" in r.stderr
+
+
+def test_gpu_gate_flip_rate_report(tmp_path, monkeypatch, capsys):
+    if str(REPO / "scripts") not in sys.path:
+        sys.path.insert(0, str(REPO / "scripts"))
+    import gpu_gate
+    from airlean import bench, leanexe
+
+    snap_a = {"case": "C-a", "launches": [{"launch": "case", "status": "ok", "time_limited": False, "findings": []}]}
+    snap_b = {"case": "C-a", "launches": [{"launch": "case", "status": "ok", "time_limited": False,
+                                           "findings": [{"kind": "race", "tier": "definite", "kernel": "k", "line": 1}]}]}
+    seq = iter([snap_a, snap_b, snap_a])
+    import types
+    fake_case = types.SimpleNamespace(id="C-a", path="san", venv="mlx", control=True)
+    monkeypatch.setattr(gpu_gate, "gate_cases", lambda: [fake_case])
+    monkeypatch.setattr(gpu_gate, "snapshot_dir", lambda name: tmp_path)
+    (tmp_path / "C-a.json").write_text(json.dumps(snap_a))
+    monkeypatch.setattr(bench, "precheck", lambda *a, **kw: None)
+    monkeypatch.setattr(bench, "manifest", lambda: {})
+    monkeypatch.setattr(leanexe, "lake", lambda: None)
+    monkeypatch.setattr(gpu_gate, "run_child", lambda cid, t: next(seq))
+    rep = tmp_path / "flips.json"
+    rc = gpu_gate.main(["C-a", "--repeats", "3", "--flip-report", str(rep)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "| C-a | 3 | 2 | 1 | 0 | 2 | 100.0% |" in out
+    data = json.loads(rep.read_text())
+    assert data["repeats"] == 3 and data["cases"][0]["flips"] == 2 and data["cases"][0]["flip_rate"] == 1.0

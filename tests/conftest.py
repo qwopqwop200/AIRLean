@@ -170,3 +170,25 @@ def _check_output(monkeypatch, tmp_path_factory):
     monkeypatch.setattr(cache, "ROOT", base / "result-cache" / uuid.uuid4().hex)
     monkeypatch.setattr(paths, "recordings", lambda *p: base.joinpath("recordings", *p))
     monkeypatch.setattr(paths, "results", lambda *p: base.joinpath("results", *p))
+
+
+_SKIPPED: dict[str, str] = {}
+
+
+def pytest_collectreport(report):
+    if report.skipped:
+        _SKIPPED[report.nodeid] = str(report.longrepr)
+
+
+def pytest_runtest_logreport(report):
+    if report.skipped and not hasattr(report, "wasxfail"):
+        reason = report.longrepr[2] if isinstance(report.longrepr, tuple) and len(report.longrepr) >= 3 else str(report.longrepr)
+        _SKIPPED[report.nodeid] = str(reason)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    path = os.environ.get("AIRLEAN_SKIP_LOG")
+    if path:
+        import json
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        Path(path).write_text(json.dumps(dict(sorted(_SKIPPED.items())), indent=1) + "\n")

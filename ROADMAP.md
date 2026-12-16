@@ -36,12 +36,8 @@ Criteria before tagging 1.0.0:
 11. False-positive regression tests run through the production Lean finder.
 12. Published benchmark numbers are reproducible from a commit in the public repository.
 
-## Safety net and measurement
+## Measurement baseline
 
-- **Skip and flake gates**: switch `tests/skip_baseline.json` from counts to named skips with
-  GPU flip-rate reporting (`scripts/sanitize_recorder.sh` runs ASan/UBSan, TSan stress, and
-  `clang --analyze` today; parallel-TG DEFINITE findings are rechecked sequentially in
-  `LeanEval.lean`, and untested builds cap MEASURED-rule findings at SUSPECT via `verdictcheck`).
 - **Measurement baseline**: per-reason witness-replay counts (`cannot check` / `no checker`),
   throughput/RSS in `scripts/ledger.py`, committed stage B support ledger, cross-oracle
   disagreement ledger, and regenerated public benchmark/FP-sweep results from a public commit.
