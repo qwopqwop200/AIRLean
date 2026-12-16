@@ -56,6 +56,8 @@ class Bundle:
     grid: tuple
     checks: list
     environment: dict
+    resources: list = field(default_factory=list)
+    pointer_fixups: list = field(default_factory=list)
     redacted: set = field(default_factory=set)
 
     def data(self, name: str) -> bytes:
@@ -183,6 +185,54 @@ def allocations(d: Dispatch) -> tuple:
     return allocs, sorted(bindings, key=lambda x: x["index"])
 
 
+def allocations_full(d: Dispatch) -> tuple:
+    """(allocs, bindings, resources, pointer_fixups) of `d`.
+
+    Includes both bound buffers and pointer-reachable `d.resources`, rewriting `d.pointer_fixups`
+    targets from recorded `buffer_id` strings to bundle buffer names (`b0`, `r0`, ...).
+    """
+    allocs, bindings = allocations(d)
+    id_to_name: dict[str, str] = {}
+    groups: dict[str, list] = {}
+    for b in sorted(d.buffers, key=lambda b: b.index):
+        key = b.buffer_id or f"#{b.index}"
+        groups.setdefault(key, []).append(b)
+    for key, bs in groups.items():
+        id_to_name[key] = f"b{bs[0].index}"
+
+    resources: list[dict] = []
+    r_idx = 0
+    for r in (d.resources or []):
+        key = r.buffer_id or f"__res{r_idx}"
+        if key not in id_to_name:
+            name = f"r{r_idx}"
+            r_idx += 1
+            size = max(r.offset + r.length, r.alloc_length or 0)
+            data = bytearray(size)
+            if r.data_before:
+                n = min(len(r.data_before), r.offset)
+                data[:n] = r.data_before[:n]
+            if r.data:
+                data[r.offset:r.offset + min(len(r.data), r.length)] = r.data[:r.length]
+            allocs[name] = bytes(data)
+            id_to_name[key] = name
+        resources.append({"buffer": id_to_name[key], "usage": "rw"})
+
+    fixups: list[dict] = []
+    for fx in (d.pointer_fixups or []):
+        tgt_id = str(fx["target"])
+        if tgt_id not in id_to_name:
+            raise ToolError(f"launch {d.seq}: pointer fixup target {tgt_id!r} was not recorded")
+        fixups.append({
+            "in": str(fx["in"]),
+            "index": int(fx["index"]),
+            "offset": int(fx["offset"]),
+            "target": id_to_name[tgt_id],
+            "target_offset": int(fx["target_offset"]),
+        })
+    return allocs, bindings, resources, fixups
+
+
 def function_constants(d: Dispatch) -> list:
     from .gpu.runner import constant_bytes
     out = []
@@ -233,10 +283,16 @@ def standalone(b: Bundle) -> Dispatch:
                                   data=data[x["offset"]:x["offset"] + x["length"]], data_valid=True,
                                   data_before=data[:x["offset"]] or None, extent=x.get("extent"),
                                   extent_src=x.get("extent_src")))
+    res_bufs = []
+    for r in b.resources:
+        data = b.data(r["buffer"])
+        res_bufs.append(BufferBinding(index=-1, length=len(data), offset=0, buffer_id=r["buffer"],
+                                      alloc_length=len(data), data=data, data_valid=True))
     return Dispatch(kernel=d.kernel, library_kind="metallib", compile_options=d.compile_options,
                     function_constants=d.function_constants, dispatch_kind=d.dispatch_kind,
                     grid=tuple(b.grid), threads_per_threadgroup=tuple(d.threads_per_threadgroup),
                     threadgroup_memory=dict(d.threadgroup_memory), buffers=bufs,
+                    resources=res_bufs, pointer_fixups=list(b.pointer_fixups),
                     bytes_args=list(d.bytes_args), origin="airlean export")
 
 
@@ -264,7 +320,10 @@ def write(b: Bundle, out: Path, expect=(), found=()) -> None:
         "threads_per_threadgroup": list(d.threads_per_threadgroup),
         "threadgroup_memory": {str(k): int(v) for k, v in d.threadgroup_memory.items()},
         "bytes": [{"index": x.index, "data": base64.b64encode(x.data).decode()} for x in d.bytes_args],
-        "buffers": buffers, "bindings": b.bindings, "checks": b.checks,
+        "buffers": buffers, "bindings": b.bindings,
+        **({"resources": b.resources} if b.resources else {}),
+        **({"pointer_fixups": b.pointer_fixups} if b.pointer_fixups else {}),
+        "checks": b.checks,
         "expect": [list(k) for k in sorted(expect)],
         "interpreter": [{"kind": f.kind, "tier": f.tier, "line": f.line, "message": _tidy(f.message)}
                         for f in found],
@@ -324,7 +383,7 @@ def halved(d: Dispatch, grid: tuple, axis: int) -> Optional[tuple]:
     """`grid` with half of the threadgroups along `axis` left out, the last ones; None for one
     threadgroup. For a grid of threads a partial last threadgroup stays partial."""
     g = list(grid)
-    if d.dispatch_kind == "threadgroups":
+    if d.dispatch_kind in ("threadgroups", "indirect"):
         if g[axis] <= 1:
             return None
         g[axis] //= 2
@@ -353,11 +412,10 @@ def export(rec, seq: int, out=None, *, pid: Optional[int] = None, air=None, mini
     out = Path(out).absolute()
     if out.exists() and any(out.iterdir()):
         raise UsageError(f"{out} exists and is not empty")
-    if d.resources or d.pointer_fixups:
-        raise ToolError(f"launch {seq} reads buffers through GPU pointers stored in memory: "
-                        f"export does not bundle those yet")
-    if d.dispatch_kind not in ("threads", "threadgroups"):
-        raise ToolError(f"launch {seq} is a {d.dispatch_kind} launch: export bundles compute grids only")
+    if d.dispatch_kind not in ("threads", "threadgroups", "indirect", "non-uniform"):
+        raise ToolError(f"launch {seq} has unsupported dispatch_kind {d.dispatch_kind!r}")
+    if any(int(x) <= 0 for x in d.grid) or any(int(x) <= 0 for x in d.threads_per_threadgroup):
+        raise ToolError(f"launch {seq} has empty grid {list(d.grid)} or threadgroup {list(d.threads_per_threadgroup)}")
     apple = apple_origin(d) is not None
     code, code_file, ll = code_of(d, air)
     if unknown := unknown_prefix(d):
@@ -365,15 +423,174 @@ def export(rec, seq: int, out=None, *, pid: Optional[int] = None, air=None, mini
                         f"known (no valid snapshot): a bundle would replay other bytes there")
     d = exact_inputs(ds, full, d, rec)
     del ds
-    allocs, bindings = allocations(d)
+    allocs, bindings, resources, pointer_fixups = allocations_full(d)
     atomics = ll is None or "@air.atomic." in Path(ll).read_text()
     b = Bundle(d=d, code=code, code_file=code_file, ll=ll, allocs=allocs, bindings=bindings,
+               resources=resources, pointer_fixups=pointer_fixups,
                grid=tuple(d.grid), checks=["validation", "neighbour"] + ([] if atomics else ["repeat"]),
                environment=environment(d, rec, apple))
     try:
         _make(b, out, minimise, log)
     except BaseException:
         shutil.rmtree(out, ignore_errors=True)      # never leave a bundle that was not checked
+        raise
+    return out
+
+
+def export_pair(
+    rec,
+    seq_a: int,
+    seq_b: int,
+    out=None,
+    *,
+    pid: Optional[int] = None,
+    relation: str = "concurrent-encoder",
+    air_a=None,
+    air_b=None,
+    log=print,
+) -> Path:
+    """Write a 2-launch inter-dispatch repro bundle (`format_version: 2`, `pair: [A, B]`)
+    sharing common buffers by `buffer_id`."""
+    from .pipeline import apple_origin
+    from .recording import read_without_snapshots
+
+    if relation not in ("concurrent-encoder", "same-encoder", "cross-cb"):
+        raise UsageError(f"unknown inter-dispatch relation {relation!r}")
+    ds, full = read_without_snapshots(rec)
+    da = exact_inputs(ds, full, full(launch(ds, seq_a, pid)), rec)
+    db = exact_inputs(ds, full, full(launch(ds, seq_b, pid)), rec)
+    del ds
+
+    if out is None:
+        from .paths import results
+        out = results("bundles", f"{da.kernel[:30]}-{da.seq}-{db.kernel[:30]}-{db.seq}")
+    out = Path(out).absolute()
+    if out.exists() and any(out.iterdir()):
+        raise UsageError(f"{out} exists and is not empty")
+
+    code_a, file_a, _ = code_of(da, air_a)
+    code_b, file_b, _ = code_of(db, air_b)
+    if code_a.get("file"):
+        ext_a = Path(code_a["file"]).suffix
+        code_a = {**code_a, "file": f"kernel_a{ext_a}"}
+    if code_b.get("file"):
+        ext_b = Path(code_b["file"]).suffix
+        code_b = {**code_b, "file": f"kernel_b{ext_b}"}
+
+    # Merge buffers across launch A and launch B by buffer_id so shared MTLBuffers stay shared!
+    shared_allocs: dict[str, bytes] = {}
+    id_to_name: dict[str, str] = {}
+    next_id = 0
+
+    def _spec_for(d: Dispatch, code: dict, tag: str) -> dict:
+        nonlocal next_id
+        bindings = []
+        for b in sorted(d.buffers, key=lambda x: x.index):
+            key = b.buffer_id or f"{tag}#{b.index}"
+            if key not in id_to_name:
+                name = f"b{next_id}"
+                next_id += 1
+                id_to_name[key] = name
+                size = max(b.offset + b.length, b.alloc_length or 0)
+                buf = bytearray(size)
+                if b.data_before:
+                    n = min(len(b.data_before), b.offset)
+                    buf[:n] = b.data_before[:n]
+                if b.data:
+                    buf[b.offset:b.offset + min(len(b.data), b.length)] = b.data[:b.length]
+                shared_allocs[name] = bytes(buf)
+            bindings.append({"index": b.index, "buffer": id_to_name[key], "offset": b.offset, "length": b.length})
+        resources = []
+        for r in (d.resources or []):
+            key = r.buffer_id or f"{tag}#res{next_id}"
+            if key not in id_to_name:
+                name = f"b{next_id}"
+                next_id += 1
+                id_to_name[key] = name
+                size = max(r.offset + r.length, r.alloc_length or 0)
+                buf = bytearray(size)
+                if r.data:
+                    buf[r.offset:r.offset + min(len(r.data), r.length)] = r.data[:r.length]
+                shared_allocs[name] = bytes(buf)
+            resources.append({"buffer": id_to_name[key], "usage": "rw"})
+        fixups = []
+        for fx in (d.pointer_fixups or []):
+            tgt = str(fx["target"])
+            if tgt not in id_to_name:
+                raise ToolError(f"launch {d.seq}: pointer fixup target {tgt!r} was not recorded")
+            fixups.append({
+                "in": str(fx["in"]),
+                "index": int(fx["index"]),
+                "offset": int(fx["offset"]),
+                "target": id_to_name[tgt],
+                "target_offset": int(fx["target_offset"]),
+            })
+        return {
+            "seq": d.seq,
+            "kernel": d.kernel,
+            "code": code,
+            "function_constants": function_constants(d),
+            "dispatch_kind": d.dispatch_kind,
+            "grid": list(d.grid),
+            "threads_per_threadgroup": list(d.threads_per_threadgroup),
+            "threadgroup_memory": {str(k): int(v) for k, v in d.threadgroup_memory.items()},
+            "bytes": [{"index": x.index, "data": base64.b64encode(x.data).decode()} for x in d.bytes_args],
+            "bindings": bindings,
+            **({"resources": resources} if resources else {}),
+            **({"pointer_fixups": fixups} if fixups else {}),
+        }
+
+    spec_a = _spec_for(da, code_a, "a")
+    spec_b = _spec_for(db, code_b, "b")
+    env = environment(da, rec, apple_origin(da) is not None or apple_origin(db) is not None)
+
+    try:
+        out.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(RUN, out / "run.py")
+        for code, cf in ((code_a, file_a), (code_b, file_b)):
+            if isinstance(cf, str):
+                (out / code["file"]).write_text(cf, encoding="utf-8")
+            elif cf is not None:
+                shutil.copyfile(cf, out / code["file"])
+        (out / "buffers").mkdir(exist_ok=True)
+        buf_entries = []
+        for name, data in shared_allocs.items():
+            if data.strip(b"\0"):
+                (out / "buffers" / f"{name}.bin").write_bytes(data)
+                buf_entries.append({"name": name, "size": len(data), "file": f"buffers/{name}.bin"})
+            else:
+                buf_entries.append({"name": name, "size": len(data), "file": None})
+
+        launch_json = {
+            "format": "airlean-bundle",
+            "format_version": 2,
+            "relation": relation,
+            "pair": [spec_a, spec_b],
+            "buffers": buf_entries,
+            "checks": ["validation", "repeat", "neighbour"],
+            "expect": [],
+            "interpreter": [],
+            "environment": env,
+        }
+        (out / "launch.json").write_text(json.dumps(launch_json, indent=1) + "\n", encoding="utf-8")
+
+        r = subprocess.run([sys.executable, "-I", str(out / "run.py"), "--observe"], cwd=out,
+                           capture_output=True, text=True, timeout=RUN_TIMEOUT)
+        if r.returncode != 0:
+            raise ToolError(f"run.py of the pair bundle cannot run: {(r.stdout + r.stderr).strip()[-1500:]}")
+        seen = json.loads(r.stdout.strip().splitlines()[-1])
+        keys = sorted({(s["check"], s["kind"], s["where"]) for s in seen})
+        launch_json["expect"] = [list(k) for k in keys]
+        (out / "launch.json").write_text(json.dumps(launch_json, indent=1) + "\n", encoding="utf-8")
+        (out / "README.md").write_text(
+            f"# Inter-dispatch repro bundle: {da.kernel} (#{da.seq}) + {db.kernel} (#{db.seq})\n\n"
+            f"Relation: `{relation}`. Run with `python3 run.py`.\n\n"
+            f"Observed on export: {_said(keys)}.\n",
+            encoding="utf-8",
+        )
+        log(f"pair bundle ({relation}): {da.kernel} #{da.seq} + {db.kernel} #{db.seq} -> {out} ({_said(keys)})")
+    except BaseException:
+        shutil.rmtree(out, ignore_errors=True)
         raise
     return out
 

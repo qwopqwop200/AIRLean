@@ -1237,6 +1237,10 @@ def cmd_export(a) -> int:
         from .perf import gputrace
         gputrace(rec, seq, a.out, pid=pid)
         return 0
+    if a.seq_b is not None:
+        from .export import export_pair
+        export_pair(rec, seq, a.seq_b, a.out, pid=pid, relation=a.relation, air_a=a.air)
+        return 0
     from .export import export
     export(rec, seq, a.out, pid=pid, air=a.air, minimise=not a.no_minimise)
     return 0
@@ -1958,6 +1962,11 @@ def build_parser() -> argparse.ArgumentParser:
                                               "alone (docs/usage.md#repro-bundles)")
     ex.add_argument("input", metavar="REC.jsonl")
     ex.add_argument("--seq", type=int, metavar="N", help="the launch's sequence number")
+    ex.add_argument("--seq-b", type=int, metavar="M",
+                    help="second launch sequence number for a 2-launch inter-dispatch repro bundle")
+    ex.add_argument("--relation", choices=("concurrent-encoder", "same-encoder", "cross-cb"),
+                    default="concurrent-encoder",
+                    help="encoder relation for --seq-b pair bundles (default: concurrent-encoder)")
     ex.add_argument("--fingerprint", metavar="ID",
                     help="select the launch by a finding's fingerprint (or unique hex prefix)")
     ex.add_argument("--pid", type=int, metavar="PID",
