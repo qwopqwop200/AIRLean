@@ -38,9 +38,9 @@ Criteria before tagging 1.0.0:
 
 ## Safety net and measurement
 
-- **Sanitizer and skip gates**: add TSan builds and multithreaded stress tests to
-  `scripts/sanitize_recorder.sh`, and switch `tests/skip_baseline.json` from counts to named
-  skips with GPU flip-rate reporting.
+- **Skip and flake gates**: switch `tests/skip_baseline.json` from counts to named skips with
+  GPU flip-rate reporting (`scripts/sanitize_recorder.sh` runs ASan/UBSan, TSan stress, and
+  `clang --analyze` today).
 - **Parallel-TG sequential recheck & untested-hardware cap**: sequentially recheck parallel-TG
   DEFINITE verdicts in `LeanEval.lean` until parallel-TG soundness is proved; cap findings that
   rest on MEASURED hardware facts at SUSPECT on builds outside `doctor.TESTED` (later lifted
