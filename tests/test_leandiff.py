@@ -96,8 +96,10 @@ def test_lean_evaluator_on_the_committed_cases():
     rc = leandiff.compare(exe, [DATA], out=out)
     n = dict((k, int(v)) for v, k in re.findall(r"(\d+) (agree|unsupported)", out.getvalue()))
     m = re.search(r"findings (\d+), memory .*findings not decided in (\d+)", out.getvalue())
-    assert rc == 0 and n["agree"] >= 80 and n["unsupported"] <= 8, out.getvalue()
-    assert m and int(m[1]) >= 62 and int(m[2]) <= 19, out.getvalue()
+    want_agree = 89 if rcp else 88
+    want_unsup = 0 if rcp else 1
+    assert rc == 0 and n["agree"] >= want_agree and n["unsupported"] <= want_unsup, out.getvalue()
+    assert m and int(m[1]) >= want_agree and int(m[2]) == 0, out.getvalue()
 
 
 @pytest.mark.lean

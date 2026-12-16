@@ -38,9 +38,6 @@ Criteria before tagging 1.0.0:
 
 ## Safety net and measurement
 
-- **Nightly `leandiff` regression**: run full `leandiff` collection and comparison in scheduled
-  nightly jobs with tightened bounds (`tests/test_regression_fp.py`, `test_sem_kernels.py` and
-  `test_sem_ir.py` run on both `sem_ref` and `airlean.leanstageb` today).
 - **Release and sanitizer gates**: require preflight before publishing in `release.yml`, add a
   version-sync test across `pyproject.toml`, `CITATION.cff` and `CHANGELOG.md`, add TSan builds
   and multithreaded stress tests to `scripts/sanitize_recorder.sh`, and switch

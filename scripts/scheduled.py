@@ -10,8 +10,9 @@ start runs the jobs that are due, in this order:
   apple      once per macOS build and Metal compiler: `doctor --probes`, airsmith on fixed seeds,
              the gate's diffexec cases, and the boundary engine through PyTorch MPS (the Apple
              sentinel and the back-end differential)
-  nightly    once a day: the suite without the GPU tests (slow and corpus included), airsmith for
-             10 minutes on new seeds, and the GPU gate one case at a time
+  nightly    once a day: the suite without the GPU tests (slow and corpus included), full leandiff
+             collection and Lean comparison, airsmith for 10 minutes on new seeds, and the GPU gate
+             one case at a time
   gpu-suite  once per ISO week: each GPU test file, with self-coverage of airlean/, then the report
   canary     once per ISO week: `hunt run` on the newest MLX release and PyTorch nightly, then the
              examples' out-of-bounds program and its fixed twin checked on the newest builds
@@ -152,6 +153,7 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
         Job("nightly", "daily", "every day: the generator and the gates", [
             Chunk("suite without GPU tests", [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not gpu"],
                   timeout=7200, show=1),
+            Chunk("leandiff collect + compare", _script("scheduled.py", "leandiff"), timeout=3600, show=3),
             Chunk("airsmith", _script("airsmith_run.py", "fuzz", "--minutes", "10", "--seed", str(today.toordinal() * 1000),
                                       "--max-load", L, "--out", str(smith / today.isoformat())),
                   gpu=True, timeout=1800, show=1),
@@ -345,6 +347,24 @@ def plan_text(plan: list, skipped: list) -> list:
     return out
 
 
+def leandiff_run() -> int:
+    """Collect every test-suite leandiff case into a temporary folder and compare with leaneval."""
+    from airlean import leanexe, monitorlean
+    if leanexe.stale("leaneval"):
+        r = leanexe.build(("leaneval",), capture_output=True, text=True)
+        if r.returncode != 0:
+            print(r.stdout[-2000:] + r.stderr[-2000:], file=sys.stderr)
+            return r.returncode
+    rcp = monitorlean.rcp_file()
+    exe = str(leanexe.BIN / "leaneval") + (f" --rcp {rcp}" if rcp else "")
+    script = str(REPO / "tests" / "leandiff.py")
+    with tempfile.TemporaryDirectory(prefix="airlean-leandiff-") as td:
+        r = subprocess.run([PY, script, "collect", "--out", td], cwd=REPO)
+        if r.returncode != 0:
+            return r.returncode
+        return subprocess.run([PY, script, "compare", "--exe", exe, td], cwd=REPO).returncode
+
+
 def main(argv=None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if args[:1] == ["selfcov"]:     # before airlean is imported, so its import is covered too
@@ -353,6 +373,8 @@ def main(argv=None) -> int:
     if args[:1] == ["selfcov-report"]:
         print("\n".join(selfcov_report(home() / "selfcov")))
         return 0
+    if args[:1] == ["leandiff"]:
+        return leandiff_run()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--dry-run", action="store_true", help="print what would run; start nothing, write nothing")
     ap.add_argument("--only", nargs="+", metavar="JOB", choices=["apple", "nightly", "gpu-suite", "canary"])

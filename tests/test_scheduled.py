@@ -69,6 +69,7 @@ def test_dry_run_of_the_real_jobs_writes_nothing(sched, monkeypatch, capsys):
     assert "gpu doctor --probes: /x/slot.sh " in out                              # GPU chunks hold a slot
     assert "gpu gate C-" in out and "--max-load 9" in out
     assert "cpu suite without GPU tests: " in out and "cpu self-coverage: " in out
+    assert "cpu leandiff collect + compare: " in out
     jobs = S.jobs(9.0, datetime.date(2026, 12, 13), "27C5/x")
     for j in jobs:
         assert len({c.name for c in j.chunks}) == len(j.chunks), j.name           # the state keys on names
