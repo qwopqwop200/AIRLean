@@ -46,6 +46,7 @@ PROBES = [
     ("fp.half_math_exhaustive", "hwmodels", "math16_summary", {}, False, 900),
     ("fp.rcp_model", "hwmodels", "rcp_fit", {}, False, 600),
     ("atomics", "atomics", "run_all", {}, False, 300),
+    ("atomics.float_cmpxchg", "atomics", "float_cmpxchg", {}, False, 120),
     ("atomics.misaligned_validation", "atomics", "misaligned", {}, True, 300),
     ("limits", "limits", "run_all", {}, False, 600),
     ("tensor", "tensor", "run_all", {}, False, 300),

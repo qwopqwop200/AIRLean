@@ -6,7 +6,7 @@
   "macos": "27.2",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-16 14:54:48",
+ "_date": "2026-12-16 14:58:18",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6335,6 +6335,127 @@
    "fast_fract_f32_vs_precise_mismatches": 1956,
    "mix_f32_2fma_mismatches": 0,
    "mix_f16_2fma_mismatches": 0
+  },
+  "_elapsed_s": 0.4
+ },
+ "atomics.float_cmpxchg": {
+  "safe": {
+   "all_bitwise": true,
+   "cases": {
+    "pos0_eq_pos0": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x0",
+     "matches_bitwise": true
+    },
+    "pos0_ne_neg0": {
+     "ok": 0,
+     "mem": "0x0",
+     "exp_out": "0x0",
+     "matches_bitwise": true
+    },
+    "neg0_ne_pos0": {
+     "ok": 0,
+     "mem": "0x80000000",
+     "exp_out": "0x80000000",
+     "matches_bitwise": true
+    },
+    "neg0_eq_neg0": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x80000000",
+     "matches_bitwise": true
+    },
+    "qnan_eq_qnan": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x7fc00000",
+     "matches_bitwise": true
+    },
+    "nan_payload_eq": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x7fc00005",
+     "matches_bitwise": true
+    },
+    "nan_payload_ne": {
+     "ok": 0,
+     "mem": "0x7fc00001",
+     "exp_out": "0x7fc00001",
+     "matches_bitwise": true
+    },
+    "denorm_ne_pos0": {
+     "ok": 0,
+     "mem": "0x1",
+     "exp_out": "0x1",
+     "matches_bitwise": true
+    },
+    "denorm_eq_denorm": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x1",
+     "matches_bitwise": true
+    }
+   }
+  },
+  "fast": {
+   "all_bitwise": true,
+   "cases": {
+    "pos0_eq_pos0": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x0",
+     "matches_bitwise": true
+    },
+    "pos0_ne_neg0": {
+     "ok": 0,
+     "mem": "0x0",
+     "exp_out": "0x0",
+     "matches_bitwise": true
+    },
+    "neg0_ne_pos0": {
+     "ok": 0,
+     "mem": "0x80000000",
+     "exp_out": "0x80000000",
+     "matches_bitwise": true
+    },
+    "neg0_eq_neg0": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x80000000",
+     "matches_bitwise": true
+    },
+    "qnan_eq_qnan": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x7fc00000",
+     "matches_bitwise": true
+    },
+    "nan_payload_eq": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x7fc00005",
+     "matches_bitwise": true
+    },
+    "nan_payload_ne": {
+     "ok": 0,
+     "mem": "0x7fc00001",
+     "exp_out": "0x7fc00001",
+     "matches_bitwise": true
+    },
+    "denorm_ne_pos0": {
+     "ok": 0,
+     "mem": "0x1",
+     "exp_out": "0x1",
+     "matches_bitwise": true
+    },
+    "denorm_eq_denorm": {
+     "ok": 1,
+     "mem": "0x3f800000",
+     "exp_out": "0x1",
+     "matches_bitwise": true
+    }
+   }
   },
   "_elapsed_s": 0.4
  }

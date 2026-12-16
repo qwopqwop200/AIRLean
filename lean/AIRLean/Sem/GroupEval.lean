@@ -405,20 +405,17 @@ def casY (th : Th P) (l : Loc) (w : Nat) (exp new : ByteArray) (expAt : Val) (or
       else writeBack ops th expAt (dataOf (w / 8) old) w line
 
 /-- A float compare-exchange (`air.atomic.*.cmpxchg.*.f<w>`) whose expected value `e` was read
-from thread memory at `expAt`: it writes `nv` when the old value's bits are `e`, as the GPU
-compares; on failure the old value is written back to `expAt`. The interpreter compares them as
-floats (`intrinsics._air_atomic`): where that can differ (zeros of different signs, a NaN) and
-whenever the old value is a NaN (whose write-back the interpreter notes, `nan_stored`), the
-thread stops unsupported. -/
+from thread memory at `expAt`: it writes `nv` when the old value's bits equal `e` (bitwise
+comparison, MEASURED on M4 Pro `research/probes/atomics.py` `float_cmpxchg`: `+0` != `-0`,
+identical NaN bit patterns match, distinct NaN payloads fail, denormals are not flushed); on
+failure the old value is written back to `expAt`. -/
 def casFY (th : Th P) (k : FKind) (l : Loc) (e nv : UInt64) (expAt : Val) (ord : IR.Ordering)
     (sc line : Nat) : Yield (Th P) M :=
   let n := k.bits / 8
   .atomic l n (fun old => if word n old == e then some (leBytes n nv) else none) ord sc line th
     fun th old =>
       let o := word n old
-      if Float.isNaN k o || (Float.isZero k o && Float.isZero k e && o != e) then
-        failed th (.unsupported s!"a float compare-exchange the GPU may decide otherwise (line {line})") line
-      else if o == e then resumed th (some (.flt k o))
+      if o == e then resumed th (some (.flt k o))
       else match ops.store th.pm (.float k) (.flt k o) expAt none with
         | .ok pm => resumed { th with pm } (some (.flt k o))
         | .error f => failed th f line

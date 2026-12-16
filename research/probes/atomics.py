@@ -128,8 +128,64 @@ def misaligned():
     return out
 
 
+FLOAT_CAS_SRC = """#include <metal_stdlib>
+using namespace metal;
+kernel void cas_f32(device atomic_float* mem [[buffer(0)]],
+                    device uint* exp_io [[buffer(1)]],
+                    device const uint* des [[buffer(2)]],
+                    device uint* ok_out [[buffer(3)]],
+                    uint i [[thread_position_in_grid]]) {
+    float expected = as_type<float>(exp_io[i]);
+    float desired = as_type<float>(des[i]);
+    bool ok = atomic_compare_exchange_weak_explicit(&mem[i], &expected, desired,
+                                                    memory_order_relaxed, memory_order_relaxed);
+    ok_out[i] = ok ? 1u : 0u;
+    exp_io[i] = as_type<uint>(expected);
+}
+"""
+
+
+def float_cmpxchg():
+    """Verify `atomic_compare_exchange_weak_explicit` on `atomic_float` compares bitwise
+    (supports lean/AIRLean/Sem/GroupEval.lean `casFY`, F2): +0 != -0, identical NaNs succeed,
+    distinct NaN payloads fail and write old back, denormals are not flushed."""
+    g = gpu()
+    cases = [
+        ("pos0_eq_pos0", 0x00000000, 0x00000000, 0x3F800000),
+        ("pos0_ne_neg0", 0x00000000, 0x80000000, 0x3F800000),
+        ("neg0_ne_pos0", 0x80000000, 0x00000000, 0x3F800000),
+        ("neg0_eq_neg0", 0x80000000, 0x80000000, 0x3F800000),
+        ("qnan_eq_qnan", 0x7FC00000, 0x7FC00000, 0x3F800000),
+        ("nan_payload_eq", 0x7FC00005, 0x7FC00005, 0x3F800000),
+        ("nan_payload_ne", 0x7FC00001, 0x7FC00002, 0x3F800000),
+        ("denorm_ne_pos0", 0x00000001, 0x00000000, 0x3F800000),
+        ("denorm_eq_denorm", 0x00000001, 0x00000001, 0x3F800000),
+    ]
+    mem = np.array([c[1] for c in cases], dtype=np.uint32)
+    exp = np.array([c[2] for c in cases], dtype=np.uint32)
+    des = np.array([c[3] for c in cases], dtype=np.uint32)
+    ok = np.zeros(len(cases), dtype=np.uint32)
+    out = {}
+    for fast in (False, True):
+        r = g.run(FLOAT_CAS_SRC, "cas_f32", (len(cases),), (len(cases),),
+                  [mem, exp, des, ok], fast=fast)
+        all_bitwise = True
+        rows = {}
+        for (name, m0, e0, d0), m1, e1, o1 in zip(cases, r.bufs[0], r.bufs[1], r.bufs[3]):
+            want_ok = int(m0 == e0)
+            want_mem = d0 if want_ok else m0
+            want_exp = e0 if want_ok else m0
+            match = (int(o1) == want_ok and int(m1) == want_mem and int(e1) == want_exp)
+            all_bitwise = all_bitwise and match
+            rows[name] = {"ok": int(o1), "mem": hex(int(m1)), "exp_out": hex(int(e1)),
+                          "matches_bitwise": match}
+        out["fast" if fast else "safe"] = {"all_bitwise": all_bitwise, "cases": rows}
+    return out
+
+
 def run_all():
-    return {"float_add": float_add(), "atomics64": atomics64(), "misaligned": misaligned()}
+    return {"float_add": float_add(), "atomics64": atomics64(), "misaligned": misaligned(),
+            "float_cmpxchg": float_cmpxchg()}
 
 
 if __name__ == "__main__":
