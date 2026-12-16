@@ -521,3 +521,70 @@ def test_simdgroup_matrix_origin_before_the_buffer():
     r = run("sgmm_neg_origin", sgmm_neg_origin(0, -11, 8))
     assert {(f.kind, f.tier) for f in r.findings} >= {("oob-read", DEFINITE)}
     assert all("null" not in f.message for f in r.findings)
+
+
+_GEOM_PACK_SRC = """#include <metal_stdlib>
+using namespace metal;
+kernel void geom_pack_bug(
+    device const float4* a [[buffer(0)]],
+    device const float4* b [[buffer(1)]],
+    device float4* out [[buffer(2)]],
+    device uint* pout [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    float3 x = a[i].xyz;
+    float3 y = b[i].xyz;
+    float l = length(x) + distance(x, y) + dot(x, y);
+    float3 n = normalize(x) + cross(x, y) + reflect(x, y) + refract(x, y, 0.5f) + faceforward(x, y, x);
+    uint p1 = pack_float_to_unorm4x8(a[i]);
+    uint p2 = pack_float_to_snorm4x8(a[i]);
+    uint p3 = pack_float_to_unorm2x16(a[i].xy);
+    uint p4 = pack_float_to_snorm2x16(a[i].xy);
+    uint p5 = pack_float_to_srgb_unorm4x8(a[i]);
+    float4 u = unpack_unorm4x8_to_float(p1) + unpack_snorm4x8_to_float(p2) + unpack_unorm4x8_srgb_to_float(p5);
+    float2 u2 = unpack_unorm2x16_to_float(p3) + unpack_snorm2x16_to_float(p4);
+    out[i + 1] = float4(n + l, u.x + u2.x);
+    pout[i] = p1 ^ p2 ^ p3 ^ p4 ^ p5;
+}
+kernel void geom_pack_ok(
+    device const float4* a [[buffer(0)]],
+    device const float4* b [[buffer(1)]],
+    device float4* out [[buffer(2)]],
+    device uint* pout [[buffer(3)]],
+    uint i [[thread_position_in_grid]]
+) {
+    float3 x = a[i].xyz;
+    float3 y = b[i].xyz;
+    float l = length(x) + distance(x, y) + dot(x, y);
+    float3 n = normalize(x) + cross(x, y) + reflect(x, y) + refract(x, y, 0.5f) + faceforward(x, y, x);
+    uint p1 = pack_float_to_unorm4x8(a[i]);
+    uint p2 = pack_float_to_snorm4x8(a[i]);
+    uint p3 = pack_float_to_unorm2x16(a[i].xy);
+    uint p4 = pack_float_to_snorm2x16(a[i].xy);
+    uint p5 = pack_float_to_srgb_unorm4x8(a[i]);
+    float4 u = unpack_unorm4x8_to_float(p1) + unpack_snorm4x8_to_float(p2) + unpack_unorm4x8_srgb_to_float(p5);
+    float2 u2 = unpack_unorm2x16_to_float(p3) + unpack_snorm2x16_to_float(p4);
+    out[i] = float4(n + l, u.x + u2.x);
+    pout[i] = p1 ^ p2 ^ p3 ^ p4 ^ p5;
+}
+"""
+
+
+@pytest.mark.parametrize("k", ["geom_pack_bug", "geom_pack_ok"])
+def test_compiled_geom_and_packing_kernel_not_unsupported(k, tmp_path):
+    """F7: custom MSL kernels using length/distance/normalize/cross/reflect/refract/faceforward
+    and pack/unpack builtins do not stop with unsupported."""
+    src = tmp_path / "geom_pack.metal"
+    src.write_text(_GEOM_PACK_SRC)
+    ll = str(compile_metal(src))
+    a = np.ones((8, 4), dtype=np.float32) * 0.5
+    b = np.ones((8, 4), dtype=np.float32) * 0.25
+    d = dispatch(k, (8,), (8,), buffers=[
+        buf(0, a), buf(1, b), buf(2, np.zeros((8, 4), np.float32)), buf(3, np.zeros(8, np.uint32)),
+    ])
+    r = leanstageb.run_dispatch(ll, d)
+    assert r.unsupported is None, r.unsupported
+    if k.endswith("_bug"):
+        assert_only(r, "oob-write")
+    else:
+        assert_clean(r)

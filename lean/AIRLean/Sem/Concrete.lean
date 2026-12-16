@@ -395,6 +395,49 @@ def matrix (L : Layout) (lane : Nat) (op : String) (rty : Ty) (args : Array Val)
     pure (none, ← Mem.store L m e (es.getD 1 default) (shift p d1))
   | _, _ => unsup s!"air.simdgroup_matrix_8x8_{op}"
 
+/-- Geometry and packing AIR intrinsics modelled as approximate (`APPROX`, #85 F7):
+their results are always tainted `.apx`, so custom kernels using them do not stop with
+`unsupported` while no DEFINITE verdict can rest on their approximate bits. -/
+def isGeomOrPackFam (fam : String) : Bool :=
+  let nm := Float.stripPrec fam
+  nm == "pack" || nm == "unpack" ||
+  nm == "length" || nm == "length_squared" ||
+  nm == "distance" || nm == "distance_squared" ||
+  nm == "normalize" || nm == "cross" ||
+  nm == "reflect" || nm == "refract" || nm == "faceforward"
+
+/-- True when AIR intrinsic `name` is a geometry or packing builtin modelled as APPROX. -/
+def isApproxGeomOrPack (name : String) : Bool :=
+  match name.splitOn "." with
+  | "air" :: fam :: _ => isGeomOrPackFam fam
+  | _ => false
+
+/-- True if any scalar or vector lane in `args` is poison. -/
+private def anyPoisonVal (args : Array Val) : Bool :=
+  args.any fun
+    | .poison _ => true
+    | .vec xs => xs.any fun | .poison _ => true | _ => false
+    | _ => false
+
+/-- Approximate result value of the exact AIR return type `rty` for APPROX-modelled geometry
+and packing intrinsics (poison-propagating). -/
+private def approxResultVal (L : Layout) (rty : Ty) (args : Array Val) : R Val := do
+  let ty := L.resolve rty
+  if anyPoisonVal args then
+    match ty with
+    | .float k => pure (.poison (.float k))
+    | .int w => pure (.poison (.int w))
+    | .vec n (.float k) => pure (.vec (Array.replicate n (.poison (.float k))))
+    | .vec n (.int w) => pure (.vec (Array.replicate n (.poison (.int w))))
+    | _ => unsup "approximate intrinsic return type"
+  else
+    match ty with
+    | .float k => pure (.flt k 0)
+    | .int w => pure (.int w 0)
+    | .vec n (.float k) => pure (.vec (Array.replicate n (.flt k 0)))
+    | .vec n (.int w) => pure (.vec (Array.replicate n (.int w 0)))
+    | _ => unsup "approximate intrinsic return type"
+
 /-- The scalar (lane) type of a type. -/
 def laneTy : Ty → Ty
   | .vec _ e => e
@@ -479,7 +522,9 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
       if fam.startsWith "simdgroup_matrix_8x8_" then
         return ← matrix L (ctx.tidx % ctx.simdWidth) ((fam.drop 21).toString) rty args m
       if fam.startsWith "simdgroup_matrix" then unsup name
-      match laneTy (L.resolve rty) with
+      if isGeomOrPackFam fam then
+        ret (← approxResultVal L rty args)
+      else match laneTy (L.resolve rty) with
       | .float k =>
         ret (← perLane (floatLane k (Float.airFloat fam k ftz) name) args)
       | .int _ => ret (← Int.V.intrinsic name args)
@@ -518,6 +563,7 @@ def swapsTie (name : String) (args : List Value) : Bool :=
 
 /-- Can the result of a call of `name` with result type `rty` be approximate? -/
 def callApprox (name : String) (rty : Ty) : Bool :=
+  if isApproxGeomOrPack name then true else
   match name.splitOn ".", kindOf? rty with
   | "air" :: "convert" :: rest, _ =>
     -- to binary64 (NaN sign), signed 64-bit to half (Float.itof)

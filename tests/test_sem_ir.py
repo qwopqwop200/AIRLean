@@ -1495,3 +1495,40 @@ def test_vector_gep_buggy_and_fixed():
     fixed = buggy.replace("i32 4, i32 1", "i32 3, i32 1")
     assert kinds(run(buggy)) == ["oob-write"]
     assert kinds(run(fixed)) == []
+
+
+def test_geom_and_packing_approx_intrinsics():
+    """Geometry & packing AIR intrinsics (F7): kernels do not stop with unsupported; an
+    independent exact OOB stays DEFINITE (and fixed is clean), while an OOB whose address
+    depends on the APPROX result stays SUSPECT (never a false DEFINITE)."""
+    decls = (
+        "declare float @air.length.v3f32(<3 x float>)\n"
+        "declare <3 x float> @air.normalize.v3f32(<3 x float>)\n"
+        "declare <3 x float> @air.cross.v3f32(<3 x float>, <3 x float>)\n"
+        "declare i32 @air.pack.unorm4x8.v4f32(<4 x float>)\n"
+        "declare <4 x float> @air.unpack.unorm4x8.v4f32(i32)\n"
+    )
+    prefix = """  %l = call float @air.length.v3f32(<3 x float> <float 1.0, float 2.0, float 2.0>)
+  %n = call <3 x float> @air.normalize.v3f32(<3 x float> <float 1.0, float 2.0, float 2.0>)
+  %c = call <3 x float> @air.cross.v3f32(<3 x float> %n, <3 x float> <float 0.0, float 1.0, float 0.0>)
+  %pk = call i32 @air.pack.unorm4x8.v4f32(<4 x float> <float 0.5, float 0.25, float 0.75, float 1.0>)
+  %up = call <4 x float> @air.unpack.unorm4x8.v4f32(i32 %pk)
+"""
+    # 1. Exact OOB index after geom/pack calls -> DEFINITE; in-bounds -> clean.
+    buggy_exact = prefix + """  %i = add i32 %gid, 4
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  store i32 %pk, i32 addrspace(1)* %p, align 4
+  ret void"""
+    fixed_exact = prefix + """  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid
+  store i32 %pk, i32 addrspace(1)* %p, align 4
+  ret void"""
+    assert kinds(run(buggy_exact, extra=decls)) == ["oob-write"]
+    assert kinds(run(fixed_exact, extra=decls)) == []
+
+    # 2. Address depending on APPROX pack/length result -> SUSPECT only (no false DEFINITE).
+    approx_addr = prefix + """  %i = add i32 %pk, 10
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    r_apx = run(approx_addr, extra=decls)
+    assert kinds(r_apx) == [] and kinds(r_apx, SUSPECT) == ["oob-write"]
