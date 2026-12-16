@@ -184,8 +184,106 @@ def numerics():
     return res
 
 
+def exact_types_probe():
+    """Verify bit-exact sequential FMA / exact-int32 accumulation for all `Tensor.exactTypes` triples."""
+    import ctypes
+    import ctypes.util
+
+    libm = ctypes.CDLL(ctypes.util.find_library("m"))
+    libm.fmaf.argtypes = [ctypes.c_float, ctypes.c_float, ctypes.c_float]
+    libm.fmaf.restype = ctypes.c_float
+
+    def f32_to_bf16(a: np.ndarray) -> np.ndarray:
+        u = np.asarray(a, np.float32).view(np.uint32)
+        return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype(np.uint16)
+
+    def bf16_to_f32(u: np.ndarray) -> np.ndarray:
+        return (np.asarray(u, np.uint16).astype(np.uint32) << 16).view(np.float32)
+
+    g = gpu()
+    rng = np.random.default_rng(42)
+    M, N, K = 16, 16, 32
+    triples = [
+        ("f32", "f32", "f32", "float", "float", "float"),
+        ("f16", "f16", "f32", "half", "half", "float"),
+        ("f16", "f16", "f16", "half", "half", "half"),
+        ("bf16", "bf16", "f32", "bfloat", "bfloat", "float"),
+        ("bf16", "bf16", "bf16", "bfloat", "bfloat", "bfloat"),
+        ("f32", "f16", "f32", "float", "half", "float"),
+        ("f16", "f32", "f32", "half", "float", "float"),
+        ("f32", "bf16", "f32", "float", "bfloat", "float"),
+        ("bf16", "f32", "f32", "bfloat", "float", "float"),
+        ("f16", "bf16", "f32", "half", "bfloat", "float"),
+        ("bf16", "f16", "f32", "bfloat", "half", "float"),
+        ("i8", "i8", "i32", "int8_t", "int8_t", "int32_t"),
+        ("u8", "u8", "i32", "uint8_t", "uint8_t", "int32_t"),
+    ]
+    results = {}
+    for lt, rt, dt, ta, tb, tc in triples:
+        src = (
+            "#include <metal_stdlib>\n#include <metal_tensor>\n"
+            "#include <MetalPerformancePrimitives/MetalPerformancePrimitives.h>\n"
+            "using namespace metal; using namespace mpp::tensor_ops;\n"
+            f"kernel void k(device {ta}* a [[buffer(0)]], device {tb}* b [[buffer(1)]], "
+            f"device {tc}* c [[buffer(2)]]) {{\n"
+            f"  auto A = tensor<device {ta}, dextents<int32_t, 2>, tensor_inline>(a, dextents<int32_t, 2>({K}, {M}));\n"
+            f"  auto B = tensor<device {tb}, dextents<int32_t, 2>, tensor_inline>(b, dextents<int32_t, 2>({N}, {K}));\n"
+            f"  auto C = tensor<device {tc}, dextents<int32_t, 2>, tensor_inline>(c, dextents<int32_t, 2>({N}, {M}));\n"
+            f"  constexpr auto desc = matmul2d_descriptor({M}, {N}, {K}, false, false, false);\n"
+            "  matmul2d<desc, execution_simdgroups<1>> op;\n"
+            f"  auto cT = op.template get_destination_cooperative_tensor<decltype(A), decltype(B), {tc}>();\n"
+            "  for (uint16_t i = 0; i < cT.get_capacity(); ++i) if (cT.is_valid_element(i)) cT[i] = 0;\n"
+            "  op.run(A, B, cT); cT.store(C);\n}\n"
+        )
+        key = f"{lt}x{rt}->{dt}"
+        if dt == "i32":
+            buf_a = rng.integers(-128, 128, (M, K), dtype=np.int8) if lt == "i8" else rng.integers(0, 256, (M, K), dtype=np.uint8)
+            buf_b = rng.integers(-128, 128, (K, N), dtype=np.int8) if rt == "i8" else rng.integers(0, 256, (K, N), dtype=np.uint8)
+            r = g.run(src, "k", (1,), (32,), [buf_a, buf_b, np.zeros((M, N), np.int32)], kind="threadgroups", std="4.0")
+            ref = (buf_a.astype(np.int64) @ buf_b.astype(np.int64)).astype(np.int32)
+            results[key] = {"ok": r.ok, "bit_exact": bool(r.ok and np.array_equal(r.bufs[2].reshape(M, N), ref))}
+        else:
+            raw_a = rng.standard_normal((M, K)).astype(np.float32) * 3.0
+            raw_b = rng.standard_normal((K, N)).astype(np.float32) * 3.0
+            raw_a[:, 0], raw_b[0, :] = 1e3, 1.0
+            raw_a[:, K - 1], raw_b[K - 1, :] = -1e3, 1.0
+
+            def _enc(arr, t):
+                if t == "f32":
+                    return arr.astype(np.float32), arr.astype(np.float32)
+                if t == "f16":
+                    x = arr.astype(np.float16)
+                    return x, x.astype(np.float32)
+                u = f32_to_bf16(arr)
+                return u, bf16_to_f32(u)
+
+            buf_a, ref_a = _enc(raw_a, lt)
+            buf_b, ref_b = _enc(raw_b, rt)
+            out_dt = np.float32 if dt == "f32" else (np.float16 if dt == "f16" else np.uint16)
+            r = g.run(src, "k", (1,), (32,), [buf_a, buf_b, np.zeros((M, N), out_dt)], kind="threadgroups", std="4.0")
+            ref32 = np.zeros((M, N), np.float32)
+            for rr in range(M):
+                for cc in range(N):
+                    acc = 0.0
+                    for kk in range(K):
+                        acc = libm.fmaf(float(ref_a[rr, kk]), float(ref_b[kk, cc]), acc)
+                    ref32[rr, cc] = np.float32(acc)
+            if not r.ok:
+                results[key] = {"ok": False, "bit_exact": False}
+            else:
+                got = r.bufs[2].reshape(M, N)
+                if dt == "f32":
+                    eq = np.array_equal(got.view(np.uint32), ref32.view(np.uint32))
+                elif dt == "f16":
+                    eq = np.array_equal(got.view(np.uint16), ref32.astype(np.float16).view(np.uint16))
+                else:
+                    eq = np.array_equal(got.view(np.uint16), f32_to_bf16(ref32))
+                results[key] = {"ok": True, "bit_exact": bool(eq)}
+    return results
+
+
 def run_all():
-    return {"layout": layout(), "numerics": numerics()}
+    return {"layout": layout(), "numerics": numerics(), "exact_types": exact_types_probe()}
 
 
 if __name__ == "__main__":

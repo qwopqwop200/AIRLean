@@ -88,10 +88,13 @@ def ofName : String → Option DT
   | "f32" => some .f32 | "f16" => some .f16 | "b16" | "bf" => some .bf16 | "i8" => some .i8
   | "ui8" => some .u8 | "i32" => some .i32 | _ => none
 
-/-- `EXACT_TYPES`: (left, right, destination) of `matmul2d` compared bit for bit with the GPU. -/
+/-- `EXACT_TYPES`: (left, right, destination) of `matmul2d` compared bit for bit with the GPU
+(M4 Pro Apple9, both `relaxed_precision = false` and `true`). -/
 def exactTypes : List (DT × DT × DT) :=
   [(.f32, .f32, .f32), (.f16, .f16, .f32), (.f16, .f16, .f16), (.bf16, .bf16, .f32),
-   (.bf16, .bf16, .bf16), (.f32, .f16, .f32), (.i8, .i8, .i32)]
+   (.bf16, .bf16, .bf16), (.f32, .f16, .f32), (.f16, .f32, .f32),
+   (.f32, .bf16, .f32), (.bf16, .f32, .f32), (.f16, .bf16, .f32), (.bf16, .f16, .f32),
+   (.i8, .i8, .i32), (.u8, .u8, .i32)]
 
 /-! ## Cooperative tensor layout (`layout`) -/
 
@@ -904,7 +907,8 @@ def CONVCT : String := "__tensorops_impl_conv2d_cooperative_destination_"
 /-- `CONV_EXACT`: (activation, weights, destination) compared bit for bit with the GPU. -/
 def convExact : List (DT × DT × DT) :=
   [(.f32, .f32, .f32), (.f16, .f16, .f16), (.f16, .f16, .f32), (.bf16, .bf16, .bf16),
-   (.bf16, .bf16, .f32), (.i8, .i8, .i32), (.u8, .i8, .i32)]
+   (.bf16, .bf16, .f32), (.i8, .i8, .i32), (.u8, .i8, .i32), (.u8, .u8, .i32),
+   (.i8, .u8, .i32)]
 
 /-- A `convolution2d_descriptor` (`Conv`): destination (O, W, H, N) and source (C, W, H, N)
 dimensions, kernel, strides and dilations (x, y), mode. -/
