@@ -1338,6 +1338,36 @@ def flag (v : Option Val) : R Bool :=
 
 def ok1 (w : Nat) (r : UInt64) : R Val := pure (.int w r)
 
+/-- Scalar `llvm.{s,u}{add,sub,mul}.with.overflow` returning `{ iW, i1 }`. -/
+def withOverflow1 (b : String) (a : Array Val) : R Val := do
+  match ← ints a with
+  | none => pure (.agg #[.poison (.int (← width a)), .poison (.int 1)])
+  | some (w, xs) =>
+    let (x, y) := (xs[0]!, xs[1]!)
+    match b with
+    | "sadd" => pure (saddo w x y)
+    | "uadd" => pure (uaddo w x y)
+    | "ssub" => pure (ssubo w x y)
+    | "usub" => pure (usubo w x y)
+    | "smul" => pure (smulo w x y)
+    | "umul" => pure (umulo w x y)
+    | _ => unsupported s!"llvm.{b}.with.overflow"
+
+/-- Vector `llvm.{s,u}{add,sub,mul}.with.overflow` returning `{ <n x iW>, <n x i1> }`. -/
+def withOverflowVec (b : String) (a : Array Val) (n : Nat) : R Val :=
+  match a.mapM (lanes n) with
+  | none => unsupported "vector operands of different lengths"
+  | some ls => do
+    let mut vals := #[]
+    let mut ovfs := #[]
+    for i in [0:n] do
+      match ← withOverflow1 b (ls.map fun l => l[i]!) with
+      | .agg xs =>
+        if xs.size == 2 then vals := vals.push xs[0]!; ovfs := ovfs.push xs[1]!
+        else unsupported s!"llvm.{b}.with.overflow"
+      | _ => unsupported s!"llvm.{b}.with.overflow"
+    return .agg #[.vec vals, .vec ovfs]
+
 def llvmIntr (base : String) (rest : List String) (args : Array Val) : R Val := do
   let a := args.extract 0 2
   match base, rest with
@@ -1362,19 +1392,21 @@ def llvmIntr (base : String) (rest : List String) (args : Array Val) : R Val := 
   | "fshr", _ => pure1 (fun w xs => ok1 w (fshr w xs[0]! xs[1]! xs[2]!)) (args.extract 0 3)
   | "expect", _ => pure args[0]!
   | b, "with" :: "overflow" :: _ => do
-    if (vecLen a).isSome then unsupported "with.overflow on vectors"
-    match ← ints a with
-    | none => pure (.agg #[.poison (.int (← width a)), .poison (.int 1)])
-    | some (w, xs) =>
-      let (x, y) := (xs[0]!, xs[1]!)
-      match b with
-      | "sadd" => pure (saddo w x y)
-      | "uadd" => pure (uaddo w x y)
-      | "ssub" => pure (ssubo w x y)
-      | "usub" => pure (usubo w x y)
-      | "smul" => pure (smulo w x y)
-      | "umul" => pure (umulo w x y)
-      | _ => unsupported s!"llvm.{b}.with.overflow"
+    match vecLen a with
+    | some n => withOverflowVec b a n
+    | none =>
+      match ← ints a with
+      | none => pure (.agg #[.poison (.int (← width a)), .poison (.int 1)])
+      | some (w, xs) =>
+        let (x, y) := (xs[0]!, xs[1]!)
+        match b with
+        | "sadd" => pure (saddo w x y)
+        | "uadd" => pure (uaddo w x y)
+        | "ssub" => pure (ssubo w x y)
+        | "usub" => pure (usubo w x y)
+        | "smul" => pure (smulo w x y)
+        | "umul" => pure (umulo w x y)
+        | _ => unsupported s!"llvm.{b}.with.overflow"
   | b, "sat" :: _ =>
     match b with
     | "sadd" => pure1 (fun w xs => ok1 w (addSat true w xs[0]! xs[1]!)) a
@@ -1390,6 +1422,26 @@ def natArg (v : Option Val) : R (Option Nat) :=
   | some (.int _ x) => pure (some x.toNat)
   | some (.poison _) => pure none
   | _ => unsupported "bit-field operand"
+
+/-- Scalar `air.extract_bits`. -/
+def extractBits1 (s : Bool) (args : Array Val) : R Val := do
+  let w ← width args
+  match ← natArg args[1]?, ← natArg args[2]?, ← ints #[args[0]!] with
+  | some off, some bits, some (_, xs) =>
+    match extractBits s w xs[0]! off bits with
+    | some r => ok1 w r
+    | none => unsupported "extract_bits outside the value"
+  | _, _, _ => pure (.poison (.int w))
+
+/-- Scalar `air.insert_bits`. -/
+def insertBits1 (args : Array Val) : R Val := do
+  let w ← width args
+  match ← natArg args[2]?, ← natArg args[3]?, ← ints #[args[0]!, args[1]!] with
+  | some off, some bits, some (_, xs) =>
+    match insertBits w xs[0]! xs[1]! off bits with
+    | some r => ok1 w r
+    | none => unsupported "insert_bits outside the value"
+  | _, _, _ => pure (.poison (.int w))
 
 def airIntr (fam : String) (s : Bool) (args : Array Val) : R Val := do
   let a2 := args.extract 0 2
@@ -1423,23 +1475,13 @@ def airIntr (fam : String) (s : Bool) (args : Array Val) : R Val := do
   | "mul24" => pure1 (fun w xs => ok1 w (mul24 s w xs[0]! xs[1]!)) a2
   | "mad24" => pure1 (fun w xs => ok1 w (mad24 s w xs[0]! xs[1]! xs[2]!)) a3
   | "extract_bits" =>
-    if (vecLen args).isSome then unsupported "extract_bits on vectors" else do
-    let w ← width args
-    match ← natArg args[1]?, ← natArg args[2]?, ← ints #[args[0]!] with
-    | some off, some bits, some (_, xs) =>
-      match extractBits s w xs[0]! off bits with
-      | some r => ok1 w r
-      | none => unsupported "extract_bits outside the value"
-    | _, _, _ => pure (.poison (.int w))
+    match vecLen args with
+    | some _ => lift (extractBits1 s) (args.extract 0 3)
+    | none => extractBits1 s args
   | "insert_bits" =>
-    if (vecLen args).isSome then unsupported "insert_bits on vectors" else do
-    let w ← width args
-    match ← natArg args[2]?, ← natArg args[3]?, ← ints #[args[0]!, args[1]!] with
-    | some off, some bits, some (_, xs) =>
-      match insertBits w xs[0]! xs[1]! off bits with
-      | some r => ok1 w r
-      | none => unsupported "insert_bits outside the value"
-    | _, _, _ => pure (.poison (.int w))
+    match vecLen args with
+    | some _ => lift insertBits1 (args.extract 0 4)
+    | none => insertBits1 args
   | f => unsupported s!"air.{f}"
 
 /-- A call of an integer intrinsic by its full name (`llvm.smax.i32`, `air.min.s.v4i32`). -/

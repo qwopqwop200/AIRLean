@@ -1132,8 +1132,7 @@ theorem air_extract_bits (X : BitVec w) (v1 v2 : Nat) (o b : UInt64)
     vecLen_none (by simp [scalar_int])
   have hi : ints #[Val.int w (u64 X)] = .ok (some (w, #[u64 X])) :=
     ints_ofW1 (okW_of h0 hw) (.value X)
-  simp (config := { decide := true }) only [airIntr, hv, Option.isSome_none,
-    Bool.false_eq_true, ite_false, get3_0, hi]
+  simp (config := { decide := true }) only [airIntr, extractBits1, hv, get3_0, hi]
   show (match extractBits s w (u64 X) o.toNat b.toNat with
     | some r => ok1 w r
     | none => unsupported "extract_bits outside the value") = _
@@ -1148,8 +1147,7 @@ theorem air_insert_bits (B X : BitVec w) (v1 v2 : Nat) (o b : UInt64)
     vecLen_none (by simp [scalar_int])
   have hi : ints #[Val.int w (u64 B), .int w (u64 X)] = .ok (some (w, #[u64 B, u64 X])) :=
     ints_ofW2 (okW_of h0 hw) (.value B) (.value X)
-  simp (config := { decide := true }) only [airIntr, hv, Option.isSome_none,
-    Bool.false_eq_true, ite_false]
+  simp (config := { decide := true }) only [airIntr, insertBits1, hv]
   show (do
     let off ← natArg (some (.int v1 o)); let bits ← natArg (some (.int v2 b))
     let r ← ints #[Val.int w (u64 B), .int w (u64 X)]

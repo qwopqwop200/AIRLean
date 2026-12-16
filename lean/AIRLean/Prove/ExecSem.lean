@@ -467,11 +467,46 @@ def gepIdx : Val → R (Nat × UInt64)
   | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
   | _ => Concrete.unsup "vector or non-integer GEP index"
 
-theorem c_gep (L : Layout) (src : Ty) (as : Nat) (p : Ptr) (idx : Array Val) :
+private theorem gepIdx_not_vec {v : Val} {p : Nat × UInt64} (h : gepIdx v = .ok p) :
+    (match v with | .vec xs => some xs.size | .poison (.vec n _) => some n | _ => none) = none := by
+  cases v <;> simp [gepIdx, Concrete.unsup] at h ⊢
+
+private theorem hall_gepIdx_not_vec : ∀ {xs : List Val} {is : List (Nat × UInt64)},
+    xs.mapM gepIdx = .ok is → ∀ v ∈ xs,
+    (match v with | .vec ys => some ys.size | .poison (.vec n _) => some n | _ => none) = none
+  | [], _, _, _, hv => nomatch hv
+  | x :: xs, is, hm, v, hv => by
+    simp only [List.mapM_cons, bind, Except.bind, pure, Except.pure] at hm
+    split at hm
+    · cases hm
+    · next r hr =>
+      split at hm
+      · cases hm
+      · next rs hrs =>
+        rcases List.mem_cons.mp hv with rfl | hv'
+        · exact gepIdx_not_vec hr
+        · exact hall_gepIdx_not_vec hrs v hv'
+
+private theorem vecLen_none_of_gepIdx {as : Nat} {p : Ptr} {idx : Array Val} {is : List (Nat × UInt64)}
+    (hm : idx.toList.mapM gepIdx = .ok is) :
+    Int.V.vecLen (#[Val.ptr as p] ++ idx) = none := by
+  unfold Int.V.vecLen
+  rw [Array.findSome?_eq_none_iff]
+  intro v hv
+  have hv' : v = Val.ptr as p ∨ v ∈ idx.toList := by simpa using hv
+  rcases hv' with rfl | hmem
+  · rfl
+  · exact hall_gepIdx_not_vec hm v hmem
+
+theorem c_gep (L : Layout) (src : Ty) (as : Nat) (p : Ptr) (idx : Array Val)
+    {is : List (Nat × UInt64)} (hm : idx.toList.mapM gepIdx = .ok is) :
     Concrete.gep L src (.ptr as p) idx = (do
       let is ← idx.toList.mapM gepIdx
       let d ← L.gepOffset src is
-      pure (.ptr as ⟨p.alloc, p.off + Concrete.wrap64 d⟩)) := rfl
+      pure (.ptr as ⟨p.alloc, p.off + Concrete.wrap64 d⟩)) := by
+  unfold Concrete.gep Concrete.gepWith
+  simp only [vecLen_none_of_gepIdx hm]
+  rfl
 
 theorem gepIdx_int {w : Nat} (h0 : 0 < w) (hw : w ≤ 64) (b : UInt64) :
     gepIdx (.int w b) = .ok (w, b) := by
@@ -1189,7 +1224,7 @@ theorem sim_gep {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {src : Ty} {fl : 
     have hg : (Concrete.ops c.L c.ftz).gep src fl (.ptr as ⟨al, (o.val e.V 64).toInt⟩)
         (idx.map (fetch regs)) = .ok (.ptr as ⟨al, (r.val e.V 64).toInt⟩) := by
       simp only [Concrete.ops]
-      rw [c_gep, Array.toList_map, hm]
+      rw [c_gep (hm := by rw [Array.toList_map]; exact hm), Array.toList_map, hm]
       simp only [bind, Except.bind, hD, pure, Except.pure, hoff]
     simp only [hci, hb, e1, e2, e3, e4, hg, isUnset, hasPoison, Bool.false_eq_true, ite_false,
       Bool.or_false]

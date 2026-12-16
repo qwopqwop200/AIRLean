@@ -117,7 +117,7 @@ theorem gepOffset_eq (L : Layout) (srcTy : Ty) (is : List (Nat × UInt64)) :
     simp only [gepOffset, Layout.gepOffset, sext_eq, gepRest_eq, allocF_eq, Layout.info,
       bind_assoc, pure_bind]
 
-def gep (L : Layout) (a8 : Nat) (src : Ty) (b : Val) (idx : Array Val) : R Val := do
+def gep1 (L : Layout) (a8 : Nat) (src : Ty) (b : Val) (idx : Array Val) : R Val := do
   let .ptr as p := b | Concrete.unsup "getelementptr base"
   let is ← idx.toList.mapM fun
     | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
@@ -125,11 +125,21 @@ def gep (L : Layout) (a8 : Nat) (src : Ty) (b : Val) (idx : Array Val) : R Val :
   let d ← gepOffset L a8 src is
   pure (.ptr as ⟨p.alloc, p.off + wrap d⟩)
 
+theorem gep1_eq (L : Layout) (src : Ty) (b : Val) (idx : Array Val) :
+    gep1 L (i8Alloc L) src b idx = Concrete.gep1 L src b idx := by
+  unfold gep1 Concrete.gep1
+  simp only [gepOffset_eq, wrap_eq]
+  rfl
+
+def gep (L : Layout) (a8 : Nat) (src : Ty) (b : Val) (idx : Array Val) : R Val :=
+  Concrete.gepWith (gep1 L a8) src b idx
+
 theorem gep_eq (L : Layout) (src : Ty) (b : Val) (idx : Array Val) :
     gep L (i8Alloc L) src b idx = Concrete.gep L src b idx := by
   unfold gep Concrete.gep
-  simp only [gepOffset_eq, wrap_eq]
-  rfl
+  have hf : gep1 L (i8Alloc L) = Concrete.gep1 L := by
+    funext s b0 i0; exact gep1_eq L s b0 i0
+  rw [hf]
 
 /-- `Concrete.ops` with this GEP (equal by `gep_eq`). -/
 def ops (L : Layout) (ftz : Bool) : Ops Concrete.Priv :=
