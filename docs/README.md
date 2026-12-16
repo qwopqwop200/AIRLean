@@ -9,6 +9,8 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
   configuration, troubleshooting, environment variables, and the `out/` directory
 - [custom-kernels.md](custom-kernels.md): check a kernel written with `mx.fast.metal_kernel`
   or `torch.mps.compile_shader`, or a single kernel in a `.metal` file (`airlean kernel`)
+- [native-projects.md](native-projects.md): recipes for `swift test`, `xcodebuild test`,
+  `cargo test`, CMake/`ctest`, and `.metallib` build phases
 - [api.md](api.md): the Python API (`airlean.check`, `airlean.capture`), the pytest plugin,
   and the recorder's C functions
 - [prove.md](prove.md): prove a kernel against a specification for all inputs (`airlean prove`)
