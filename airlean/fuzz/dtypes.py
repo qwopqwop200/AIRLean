@@ -113,3 +113,65 @@ def int_wrap(x_exact, d: str) -> np.ndarray:
     mask = (1 << (8 * dt.itemsize)) - 1
     # the low bits as uint64; the cast to dt keeps them (numpy integer casts are modular)
     return np.array([int(v) & mask for v in xo.reshape(-1)], np.uint64).astype(dt).reshape(xo.shape)
+
+
+# ----------------------------------------------------------------------------- dtype promotion
+
+TORCH_DTYPES = ("bool", "uint8", "int8", "int16", "int32", "int64", "float16", "bfloat16", "float32")
+MLX_DTYPES = ("bool", "uint8", "uint16", "uint32", "uint64", "int8", "int16", "int32", "int64",
+              "float16", "bfloat16", "float32")
+
+_INT_BITS = {"uint8": 8, "uint16": 16, "uint32": 32, "uint64": 64,
+             "int8": 8, "int16": 16, "int32": 32, "int64": 64}
+
+
+def promote(lib: str, a: str, b: str) -> str:
+    """Result dtype of combining two tensors of dtypes `a` and `b` in library `lib` ('torch'|'mlx'),
+    matching `torch.result_type` and `mx.result_type`."""
+    if a == b:
+        return a
+    if a == "bool":
+        return b
+    if b == "bool":
+        return a
+    if a in FLOATS or b in FLOATS:
+        if a in FLOATS and b in FLOATS:
+            return "float32"  # distinct floats: (f16, bf16), (f16, f32), (bf16, f32) -> f32
+        return a if a in FLOATS else b
+    # both integers
+    au, bu = a in UINTS, b in UINTS
+    if au == bu:
+        return a if _INT_BITS[a] >= _INT_BITS[b] else b
+    u_dt, s_dt = (a, b) if au else (b, a)
+    ub, sb = _INT_BITS[u_dt], _INT_BITS[s_dt]
+    if ub == 64:
+        return "float32"
+    need = max(sb, ub * 2)
+    return f"int{need}"
+
+
+def promote_scalar(lib: str, tensor_dt: str, scalar) -> str:
+    """Result dtype of combining a tensor of dtype `tensor_dt` with a weak Python scalar
+    (`bool`, `int`, or `float`) in library `lib` ('torch'|'mlx')."""
+    if isinstance(scalar, bool):
+        return tensor_dt
+    if isinstance(scalar, int):
+        if tensor_dt == "bool":
+            return "int64" if lib == "torch" else "int32"
+        return tensor_dt
+    if isinstance(scalar, float):
+        return tensor_dt if tensor_dt in FLOATS else "float32"
+    raise TypeError(f"unsupported weak scalar type: {type(scalar).__name__}")
+
+
+def promote_many(lib: str, dts, scalars=()) -> str:
+    """Fold `promote` over tensor dtypes `dts` and `promote_scalar` over weak `scalars`."""
+    dts = list(dts)
+    if not dts:
+        raise ValueError("promote_many needs at least one tensor dtype")
+    cur = dts[0]
+    for d in dts[1:]:
+        cur = promote(lib, cur, d)
+    for s in scalars:
+        cur = promote_scalar(lib, cur, s)
+    return cur
