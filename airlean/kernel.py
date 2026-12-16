@@ -522,6 +522,116 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
     )
 
 
+# --------------------------------------------------------------------------- watch loop (I4)
+
+def watch_paths(file_path: str | Path, include_dirs: list | tuple = (),
+                spec_path: str | Path | None = None) -> list[Path]:
+    """Files whose modification triggers a re-check in `airlean kernel --watch`:
+    the shader/metallib, all transitively `#include "..."` local headers, and `--spec`."""
+    p = Path(file_path).resolve()
+    paths: list[Path] = [p]
+    if p.suffix != ".metallib" and p.is_file():
+        inc_paths = tuple(Path(d) for d in include_dirs)
+        for inc_str, _ in _collect_local_includes(p, inc_paths):
+            ip = Path(inc_str)
+            if ip not in paths:
+                paths.append(ip)
+    if spec_path:
+        sp = Path(spec_path).resolve()
+        if sp not in paths:
+            paths.append(sp)
+    return paths
+
+
+def _files_stamp(paths: list[Path]) -> dict[str, tuple[int, int]]:
+    out: dict[str, tuple[int, int]] = {}
+    for p in paths:
+        try:
+            st = p.stat()
+            out[str(p)] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            out[str(p)] = (-1, -1)
+    return out
+
+
+def finding_key(f) -> tuple:
+    """Stable identity of a finding across watch re-checks."""
+    return (f.tier, f.kind, f.kernel, f.line, f.message)
+
+
+def format_finding_line(f) -> str:
+    loc = f" (AIR line {f.line})" if f.line is not None else ""
+    return f"[{f.tier.upper()}] {f.kind} in {f.kernel}{loc}: {f.message}"
+
+
+def diff_watch_findings(prev: list, curr: list) -> tuple[list, list]:
+    """Return `(added, resolved)` comparing finding lists across two watch runs."""
+    prev_map = {finding_key(f): f for f in prev}
+    curr_map = {finding_key(f): f for f in curr}
+    added = [curr_map[k] for k in curr_map if k not in prev_map]
+    resolved = [prev_map[k] for k in prev_map if k not in curr_map]
+    return added, resolved
+
+
+def watch_loop(run_once, get_paths, *, interval: float = 0.3, max_runs: int | None = None,
+               stream=None, sleep_fn=None) -> int:
+    """Re-run `run_once() -> (findings, exit_code)` whenever any watched file changes, printing
+    only the findings that changed after the initial run. Mid-edit compile errors (`UsageError`)
+    are printed without exiting the loop."""
+    import time
+    out = stream if stream is not None else sys.stdout
+    do_sleep = sleep_fn if sleep_fn is not None else time.sleep
+    prev: list | None = None
+    last_rc = 0
+    runs = 0
+    stamp = _files_stamp(get_paths())
+
+    try:
+        while True:
+            runs += 1
+            try:
+                findings, rc = run_once()
+                last_rc = rc
+                if prev is None:
+                    if findings:
+                        for f in findings:
+                            print(format_finding_line(f), file=out, flush=True)
+                    else:
+                        print("no findings", file=out, flush=True)
+                else:
+                    added, resolved = diff_watch_findings(prev, findings)
+                    if not added and not resolved:
+                        print("(no change in findings)", file=out, flush=True)
+                    else:
+                        for f in resolved:
+                            print(f"- {format_finding_line(f)}", file=out, flush=True)
+                        for f in added:
+                            print(f"+ {format_finding_line(f)}", file=out, flush=True)
+                        if not findings:
+                            print("all findings resolved (clean)", file=out, flush=True)
+                prev = list(findings)
+            except UsageError as e:
+                print(f"watch: {e}", file=out, flush=True)
+                last_rc = 2
+
+            if max_runs is not None and runs >= max_runs:
+                return last_rc
+
+            stamp = _files_stamp(get_paths())
+            while True:
+                do_sleep(interval)
+                cur_paths = get_paths()
+                cur_stamp = _files_stamp(cur_paths)
+                if cur_stamp != stamp:
+                    changed = sorted(Path(k).name for k in set(stamp) | set(cur_stamp)
+                                     if stamp.get(k) != cur_stamp.get(k))
+                    print(f"--- changed: {', '.join(changed)} ---", file=out, flush=True)
+                    stamp = cur_stamp
+                    break
+    except KeyboardInterrupt:
+        return last_rc
+
+
 # --------------------------------------------------------------------------- framework helpers
 # The checked call runs in a new process under `airlean check`, from a script that imports only
 # the framework: arrays travel in an .npz file, everything else in JSON.

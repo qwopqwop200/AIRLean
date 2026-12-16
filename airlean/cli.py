@@ -1080,99 +1080,119 @@ def cmd_report(a) -> int:
 
 def cmd_kernel(a) -> int:
     from . import kernel
-    spec = kernel.load_spec(a.spec) if a.spec else {}
+    def _build_and_opts():
+        sp = kernel.load_spec(a.spec) if a.spec else {}
+        fp = a.file or sp.get("file")
+        nm = a.name or sp.get("kernel")
+        gs = a.grid if a.grid is not None else sp.get("grid")
+        ts = a.threadgroup if a.threadgroup is not None else sp.get("threadgroup")
+        if not fp:
+            raise UsageError("give FILE.metal / FILE.metallib or set 'file' in --spec")
+        if not nm:
+            raise UsageError("give --kernel NAME or set 'kernel' in --spec")
+        if gs is None:
+            raise UsageError("give --grid X[,Y,Z] or set 'grid' in --spec")
+        if ts is None:
+            raise UsageError("give --threadgroup X[,Y,Z] or set 'threadgroup' in --spec")
 
-    file_path = a.file or spec.get("file")
-    name = a.name or spec.get("kernel")
-    grid_s = a.grid if a.grid is not None else spec.get("grid")
-    tg_s = a.threadgroup if a.threadgroup is not None else spec.get("threadgroup")
-    if not file_path:
-        raise UsageError("give FILE.metal / FILE.metallib or set 'file' in --spec")
-    if not name:
-        raise UsageError("give --kernel NAME or set 'kernel' in --spec")
-    if grid_s is None:
-        raise UsageError("give --grid X[,Y,Z] or set 'grid' in --spec")
-    if tg_s is None:
-        raise UsageError("give --threadgroup X[,Y,Z] or set 'threadgroup' in --spec")
+        def _to_dims(v):
+            if isinstance(v, (list, tuple)) and 1 <= len(v) <= 3:
+                t = tuple(int(x) for x in v) + (1,) * (3 - len(v))
+                if min(t) < 1:
+                    raise UsageError(f"bad size {v!r}: give positive integers")
+                return t
+            return kernel.dims(str(v))
 
-    def _to_dims(v):
-        if isinstance(v, (list, tuple)) and 1 <= len(v) <= 3:
-            t = tuple(int(x) for x in v) + (1,) * (3 - len(v))
-            if min(t) < 1:
-                raise UsageError(f"bad size {v!r}: give positive integers")
-            return t
-        return kernel.dims(str(v))
+        buf_specs = list(sp.get("buffers") or ()) + list(a.bufs or ())
+        includes = list(sp.get("include") or ()) + list(a.includes or ())
 
-    buf_specs = list(spec.get("buffers") or ()) + list(a.bufs or ())
-    includes = list(spec.get("include") or ()) + list(a.includes or ())
-
-    defines = {}
-    spec_defs = spec.get("define") or ()
-    if isinstance(spec_defs, dict):
-        for k, v in spec_defs.items():
-            defines[str(k)] = None if v is None else str(v)
-    else:
-        for item in spec_defs:
-            k, v = kernel.parse_define(str(item))
+        defines = {}
+        spec_defs = sp.get("define") or ()
+        if isinstance(spec_defs, dict):
+            for k, v in spec_defs.items():
+                defines[str(k)] = None if v is None else str(v)
+        else:
+            for item in spec_defs:
+                k, v = kernel.parse_define(str(item))
+                defines[k] = v
+        for item in a.defines or ():
+            k, v = kernel.parse_define(item)
             defines[k] = v
-    for item in a.defines or ():
-        k, v = kernel.parse_define(item)
-        defines[k] = v
 
-    fcs = {}
-    spec_fcs = spec.get("function_constants") or ()
-    if isinstance(spec_fcs, dict):
-        for k, v in spec_fcs.items():
-            if isinstance(v, dict) and "type" in v and "raw" in v:
-                fcs[str(k)] = v
-            else:
-                fk, fv = kernel.parse_fc(f"{k}={v}")
+        fcs = {}
+        spec_fcs = sp.get("function_constants") or ()
+        if isinstance(spec_fcs, dict):
+            for k, v in spec_fcs.items():
+                if isinstance(v, dict) and "type" in v and "raw" in v:
+                    fcs[str(k)] = v
+                else:
+                    fk, fv = kernel.parse_fc(f"{k}={v}")
+                    fcs[fk] = fv
+        else:
+            for item in spec_fcs:
+                fk, fv = kernel.parse_fc(str(item))
                 fcs[fk] = fv
-    else:
-        for item in spec_fcs:
-            fk, fv = kernel.parse_fc(str(item))
+        for item in a.fcs or ():
+            fk, fv = kernel.parse_fc(item)
             fcs[fk] = fv
-    for item in a.fcs or ():
-        fk, fv = kernel.parse_fc(item)
-        fcs[fk] = fv
 
-    tgmem = {}
-    spec_tg = spec.get("threadgroup_memory") or ()
-    if isinstance(spec_tg, dict):
-        for k, v in spec_tg.items():
-            tk, tv = kernel.parse_tgmem(f"{k}={v}")
+        tgmem = {}
+        spec_tg = sp.get("threadgroup_memory") or ()
+        if isinstance(spec_tg, dict):
+            for k, v in spec_tg.items():
+                tk, tv = kernel.parse_tgmem(f"{k}={v}")
+                tgmem[tk] = tv
+        else:
+            for item in spec_tg:
+                tk, tv = kernel.parse_tgmem(str(item))
+                tgmem[tk] = tv
+        for item in a.tgmems or ():
+            tk, tv = kernel.parse_tgmem(item)
             tgmem[tk] = tv
-    else:
-        for item in spec_tg:
-            tk, tv = kernel.parse_tgmem(str(item))
-            tgmem[tk] = tv
-    for item in a.tgmems or ():
-        tk, tv = kernel.parse_tgmem(item)
-        tgmem[tk] = tv
 
-    tex_by_idx = {}
-    for item in spec.get("textures") or ():
-        t = item if isinstance(item, dict) else kernel.parse_tex(str(item))
-        tex_by_idx[int(t["index"])] = t
-    for item in a.textures or ():
-        t = kernel.parse_tex(item)
-        tex_by_idx[int(t["index"])] = t
+        tex_by_idx = {}
+        for item in sp.get("textures") or ():
+            t = item if isinstance(item, dict) else kernel.parse_tex(str(item))
+            tex_by_idx[int(t["index"])] = t
+        for item in a.textures or ():
+            t = kernel.parse_tex(item)
+            tex_by_idx[int(t["index"])] = t
 
-    compile_flags = list(spec.get("compile_flags") or ()) + list(a.compile_flags or ())
-    std = a.std if a.std is not None else spec.get("std")
-    math_mode = a.math_mode if a.math_mode is not None else spec.get("math_mode")
-    fp32_math = a.fp32_math if a.fp32_math is not None else spec.get("fp32_math")
-    dispatch_kind = a.dispatch_kind or spec.get("dispatch_kind") or "threads"
+        compile_flags = list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
+        std = a.std if a.std is not None else sp.get("std")
+        math_mode = a.math_mode if a.math_mode is not None else sp.get("math_mode")
+        fp32_math = a.fp32_math if a.fp32_math is not None else sp.get("fp32_math")
+        dispatch_kind = a.dispatch_kind or sp.get("dispatch_kind") or "threads"
 
-    d = kernel.build_dispatch(
-        file_path, name, _to_dims(grid_s), _to_dims(tg_s),
-        [kernel.buffer_bytes(s) for s in buf_specs],
-        include_dirs=includes, defines=defines, std=std, math_mode=math_mode,
-        fp32_math=fp32_math, compile_flags=compile_flags,
-        function_constants=fcs, threadgroup_memory=tgmem,
-        textures=[tex_by_idx[i] for i in sorted(tex_by_idx)],
-        dispatch_kind=dispatch_kind,
-    )
+        d = kernel.build_dispatch(
+            fp, nm, _to_dims(gs), _to_dims(ts),
+            [kernel.buffer_bytes(s) for s in buf_specs],
+            include_dirs=includes, defines=defines, std=std, math_mode=math_mode,
+            fp32_math=fp32_math, compile_flags=compile_flags,
+            function_constants=fcs, threadgroup_memory=tgmem,
+            textures=[tex_by_idx[i] for i in sorted(tex_by_idx)],
+            dispatch_kind=dispatch_kind,
+        )
+        return d, fp, includes
+
+    if a.watch:
+        def _run_watch_once():
+            d, fp, _ = _build_and_opts()
+            res = analyze.run_pipeline([d], opts=_opts(a))
+            rc = _finish(res.findings, res.status, a.fail_on)
+            return res.findings, rc
+
+        def _get_watch_paths():
+            sp = kernel.load_spec(a.spec) if a.spec else {}
+            fp = a.file or sp.get("file")
+            includes = list(sp.get("include") or ()) + list(a.includes or ())
+            if not fp:
+                return [Path(a.spec).resolve()] if a.spec else []
+            return kernel.watch_paths(fp, includes, a.spec)
+
+        return kernel.watch_loop(_run_watch_once, _get_watch_paths, interval=a.watch_interval)
+
+    d, file_path, _ = _build_and_opts()
     res = _analyze_and_print([d], a, f"airlean kernel {file_path}")
     return _finish(res.findings, res.status, a.fail_on)
 
@@ -1812,6 +1832,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help="threadgroup memory binding length in bytes, e.g. 0=1024 (repeatable)")
     kn.add_argument("--tex", action="append", dest="textures", metavar="INDEX=WxH[xD][:FMT[:TYPE]]",
                     help="texture argument descriptor, e.g. 0=64x64:rgba32float:2d (repeatable)")
+    kn.add_argument("--watch", action="store_true",
+                    help="re-run whenever the shader, its local #include headers, or --spec change, "
+                         "printing only findings that changed")
+    kn.add_argument("--watch-interval", type=float, default=0.3, metavar="SEC",
+                    help="poll interval in seconds for --watch (default: 0.3)")
     _common(kn)
     _time_opts(kn)
     _preview(kn)
