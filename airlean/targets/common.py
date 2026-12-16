@@ -43,13 +43,23 @@ def parser() -> argparse.ArgumentParser:
     ap.add_argument("--nchunks", type=int, default=1)
     ap.add_argument("--out", default="-")
     ap.add_argument("--only", default="", help="comma-separated substrings a case id must all contain")
+    ap.add_argument("--exact-case", default="", help="run only the case with this exact id")
+    ap.add_argument("--device", choices=("gpu", "cpu"), default="gpu",
+                    help="run cases on GPU (default) or CPU (for triage verification)")
+    ap.add_argument("--repeat", type=int, default=1, help="repeat each selected case N times")
     ap.add_argument("--list", action="store_true", help="print the chunk's case ids and exit")
     return ap
 
 
 def select(ap: argparse.ArgumentParser, a, cases: list) -> list:
-    """The (case id, spec) pairs of chunk a.chunk of a.nchunks among those --only matches; a
-    usage error (exit 2) when --only matches no case, so a typo does not give an empty run."""
+    """The (case id, spec) pairs of chunk a.chunk of a.nchunks among those --only/--exact-case
+    matches; a usage error (exit 2) when a filter matches no case, so a typo does not give an
+    empty run."""
+    if getattr(a, "exact_case", ""):
+        cs = [c for c in cases if c[0] == a.exact_case]
+        if not cs:
+            ap.error(f"no case id equals {a.exact_case!r}")
+        return cs
     parts = [o for o in a.only.split(",") if o]
     cs = [c for c in cases if all(o in c[0] for o in parts)]
     if parts and not cs:
@@ -69,14 +79,16 @@ def run_chunk(a, mine: list, run, extra: dict | None = None) -> int:
     line per case ({"case", "seed", **extra, **result}) to a.out ('-': stdout). An exception is
     that case's result, with status 'error'."""
     fh = sys.stdout if a.out == "-" else open(a.out, "w")
+    reps = max(1, int(getattr(a, "repeat", 1)))
     t0 = time.time()
     for cid, spec in mine:
-        mark(cid)
-        try:
-            r = run(cid, spec)
-        except Exception as e:  # noqa: BLE001 - the case's result
-            r = {"status": "error", "error": short_error(e), "tb": traceback.format_exc()[-600:]}
-        fh.write(json.dumps({"case": cid, "seed": case_seed(cid), **(extra or {}), **r}, default=str) + "\n")
-        fh.flush()
+        for _ in range(reps):
+            mark(cid)
+            try:
+                r = run(cid, spec)
+            except Exception as e:  # noqa: BLE001 - the case's result
+                r = {"status": "error", "error": short_error(e), "tb": traceback.format_exc()[-600:]}
+            fh.write(json.dumps({"case": cid, "seed": case_seed(cid), **(extra or {}), **r}, default=str) + "\n")
+            fh.flush()
     print(f"{len(mine)} cases in {time.time() - t0:.0f}s", file=sys.stderr)
     return 0

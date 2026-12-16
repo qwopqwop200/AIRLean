@@ -359,11 +359,21 @@ def ggml (j : Json) : List (String × Bool) :=
    ("same outcome again", ggmlKind a == k && (ggmlLoc a k == ggmlLoc m k || k == "crash")),
    ("control ok", !Ggml.largeOffset (str (get m "spec")) || ggmlKind (get j "control") == "ok")]
 
+/-- `targets/triage.py` (mismatch path): an exact-comparison harness mismatch (no float rounding
+ambiguity) on finite inputs, reproduced 3/3 on the GPU with the same detail, CPU exact, and
+reproduced in a fresh process. -/
+def harness (j : Json) : List (String × Bool) :=
+  [("exact comparison", isTrue (get j "exact")),
+   ("finite inputs", !truthy (get j "specials")),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("cpu", isTrue (get j "cpu_ok")),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
-   ("ggml", ggml), ("fuzz", FuzzGate.rule)]
+   ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
@@ -424,5 +434,19 @@ theorem ggml_confirmed {j : Json} (h : failing (ggml j) = []) :
   · rcases hc with h1 | h1
     · simp [ho] at h1
     · exact h1
+
+theorem harness_confirmed {j : Json} (h : failing (harness j) = []) :
+    isTrue (get j "exact") = true ∧ (!truthy (get j "specials")) = true ∧
+      (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      isTrue (get j "cpu_ok") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [harness, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
+  have h3 := this.2.2.1
+  cases hr : strictInt (get j "reps") with
+  | none => simp [hr] at h3
+  | some r =>
+    simp only [hr, decide_eq_true_eq] at h3
+    exact ⟨r, rfl, h3⟩
 
 end AIRLean.Verdict.Observed

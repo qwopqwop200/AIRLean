@@ -193,6 +193,8 @@ def main(argv=None) -> int:
     ap.add_argument("--no-record", action="store_true", help="reuse existing recordings")
     ap.add_argument("--no-analyze", action="store_true")
     ap.add_argument("--functional-only", action="store_true", help="run cases without recorder")
+    ap.add_argument("--triage", action="store_true",
+                    help="run functional mismatch/error candidates through the fuzz triage gate")
     ap.add_argument("--all-kernels", action="store_true")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--repeats", type=int, default=3)
@@ -226,6 +228,13 @@ def main(argv=None) -> int:
             rows.append(r)
             log_row(log, "analyze", r, 1500)
     s = summarize(root, a.chunks)
+    if a.triage and s["functional_non_ok"]:
+        from .triage import triage_rows
+        triaged = triage_rows(MODULES[a.target], a.python, s["functional_non_ok"],
+                              timeout=min(a.timeout, 180.0))
+        s["functional_non_ok"] = triaged
+        s["bugs"] += [r for r in triaged if r.get("tier") == "confirmed"]
+        (root / "summary.json").write_text(json.dumps(s, indent=1, default=str))
     print(json.dumps({"functional": s["functional"], "findings": s["findings"],
                       "bugs": len(s["bugs"])}))
     return exit_status(rows, len(s["bugs"]))

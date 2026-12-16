@@ -412,10 +412,19 @@ def _tolerances(spec, x_list):
     return 0.0, 0.0, True
 
 
-def run_case(torch, cid, spec, seed):
+def _sync(torch, dev: str) -> None:
+    if dev == "mps":
+        torch.mps.synchronize()
+
+
+def _compile(torch, fn, dev: str, **kw):
+    return fn if dev == "cpu" else torch.compile(fn, **kw)
+
+
+def run_case(torch, cid, spec, seed, device: str = "mps"):
     g = torch.Generator().manual_seed(seed)
     kind, op, dtype = spec["kind"], spec["op"], spec["dtype"]
-    dev = "mps"
+    dev = device
     res = {"case": cid}
     if kind == "red":
         fn = _red_ops(torch)[op]
@@ -424,23 +433,24 @@ def run_case(torch, cid, spec, seed):
             fn0 = fn
             fn = lambda t, fn0=fn0: fn0(t.reshape(1, -1))  # noqa: E731
         xm = x.to(dev)
-        torch.mps.synchronize()
-        cfn = torch.compile(lambda t, fn=fn, layout=layout: fn(_view(t, layout)), dynamic=False, fullgraph=False)
+        _sync(torch, dev)
+        cfn = _compile(torch, lambda t, fn=fn, layout=layout: fn(_view(t, layout)), dev,
+                       dynamic=False, fullgraph=False)
         got = cfn(xm)
-        torch.mps.synchronize()
+        _sync(torch, dev)
         eager = fn(_view(xm, layout))
         ref = _reference(torch, lambda t: fn(_view(t, layout)), [x])
         inputs = [_view(x, layout)]
     elif kind == "dyn":
         fn = _red_ops(torch)[op]
-        cfn = torch.compile(fn, dynamic=True)
+        cfn = _compile(torch, fn, dev, dynamic=True)
         worst = []
         for n in (5, 33, 257, 1025, 3000):
             _, x = _red_input(torch, g, op, dtype, n, "c")
             xm = x.to(dev)
-            torch.mps.synchronize()
+            _sync(torch, dev)
             got = cfn(xm)
-            torch.mps.synchronize()
+            _sync(torch, dev)
             eager = fn(xm)
             ref = _reference(torch, fn, [x])
             sub = dict(spec, n=n, kind="red", layout="c")
@@ -470,10 +480,10 @@ def run_case(torch, cid, spec, seed):
             inputs = [x, yy.t()]
         else:
             ms = [t.to(dev) for t in inputs]
-        torch.mps.synchronize()
-        cfn = torch.compile(fn, dynamic=False)
+        _sync(torch, dev)
+        cfn = _compile(torch, fn, dev, dynamic=False)
         got = cfn(*ms)
-        torch.mps.synchronize()
+        _sync(torch, dev)
         eager = fn(*ms)
         ref = _reference(torch, fn, inputs)
     elif kind == "int":
@@ -491,10 +501,10 @@ def run_case(torch, cid, spec, seed):
             a = (a % 50).to(dt)
         inputs = [a, b]
         ms = [t.to(dev) for t in inputs]
-        torch.mps.synchronize()
-        cfn = torch.compile(fn, dynamic=False)
+        _sync(torch, dev)
+        cfn = _compile(torch, fn, dev, dynamic=False)
         got = cfn(*ms)
-        torch.mps.synchronize()
+        _sync(torch, dev)
         eager = fn(*ms)
         ref = fn(*inputs)  # same dtype on CPU: exact integer semantics (wrap-around included)
     elif kind == "idx":
@@ -507,24 +517,24 @@ def run_case(torch, cid, spec, seed):
             i = i % n
         inputs = [x, i]
         ms = [t.to(dev) for t in inputs]
-        torch.mps.synchronize()
-        cfn = torch.compile(fn, dynamic=False)
+        _sync(torch, dev)
+        cfn = _compile(torch, fn, dev, dynamic=False)
         got = cfn(*ms)
-        torch.mps.synchronize()
+        _sync(torch, dev)
         eager = fn(*ms)
         ref = _reference(torch, fn, inputs)
     elif kind == "misc":
-        return {**res, **run_misc(torch, spec, g)}
+        return {**res, **run_misc(torch, spec, g, dev)}
     elif kind == "flex":
-        return {**res, **run_flex(torch, spec, g)}
+        return {**res, **run_flex(torch, spec, g, dev)}
     elif kind == "edge":
-        return {**res, **run_edge(torch, spec, g)}
+        return {**res, **run_edge(torch, spec, g, dev)}
     elif kind == "argtie":
-        return {**res, **run_argtie(torch, spec, g)}
+        return {**res, **run_argtie(torch, spec, g, dev)}
     elif kind == "flexmod":
-        return {**res, **run_flexmod(torch, spec, g)}
+        return {**res, **run_flexmod(torch, spec, g, dev)}
     elif kind == "flexbf16":
-        return {**res, **run_flexbf16(torch, spec, g)}
+        return {**res, **run_flexbf16(torch, spec, g, dev)}
     else:
         raise ValueError(kind)
     res.update(_judge(torch, spec, got, eager, ref, inputs))
@@ -536,15 +546,14 @@ MISC = ["bn_train", "bn_train_big", "const_sum_big", "const_sum_big_int", "compl
         "mean_dims_3d", "amax_nan"]
 
 
-def run_misc(torch, spec, g):
+def run_misc(torch, spec, g, dev: str = "mps"):
     """Hand-written cases (several outputs, in-place buffers, autograd). Returns a result dict."""
     op, dyn = spec["op"], bool(spec["n"])
     F = torch.nn.functional
-    dev = "mps"
     outs = []  # (name, compiled, reference float64/CPU, tolerance abs, rel)
 
     def comp(fn):
-        return torch.compile(fn, dynamic=dyn)
+        return _compile(torch, fn, dev, dynamic=dyn)
     if op in ("bn_train", "bn_train_big"):
         shape = (4, 64, 7, 7) if op == "bn_train" else (16, 512, 14, 14)
         x = torch.randn(shape, generator=g) + 1
@@ -552,9 +561,9 @@ def run_misc(torch, spec, g):
         rm, rv = torch.zeros(C), torch.ones(C)
         rm_m, rv_m = rm.to(dev), rv.to(dev)
         xm = x.to(dev)
-        torch.mps.synchronize()
+        _sync(torch, dev)
         y = comp(lambda a, m, v: F.batch_norm(a, m, v, training=True, momentum=0.1))(xm, rm_m, rv_m)
-        torch.mps.synchronize()
+        _sync(torch, dev)
         rm64, rv64 = rm.double(), rv.double()
         y64 = F.batch_norm(x.double(), rm64, rv64, training=True, momentum=0.1)
         n = x.numel() // C
@@ -611,16 +620,21 @@ def run_misc(torch, spec, g):
         outs.append(("nanprop", got, torch.stack([x.amax(-1), x.amin(-1), x.sum(-1)]).double(), 1e-3, 1e-4))
     else:
         raise ValueError(op)
-    torch.mps.synchronize()
+    _sync(torch, dev)
     out = {"status": "ok"}
     det = []
+    exact_all = True
     for name, got, ref, ta, tr in outs:
-        ratio, ns, d = _compare(torch, got, ref, tol_abs=ta, tol_rel=tr, exact=(ta == 0 and tr == 0))
+        is_exact = ta == 0 and tr == 0
+        ratio, ns, d = _compare(torch, got, ref, tol_abs=ta, tol_rel=tr, exact=is_exact)
         if ratio > 10 or ns:
             out["status"] = "mismatch"
+            exact_all = exact_all and is_exact
             det.append(f"{name}: {d}")
     if det:
         out["detail"] = det
+        out["exact"] = exact_all
+        out["specials"] = op == "amax_nan"
     return out
 
 
@@ -628,7 +642,7 @@ FLEX = ["plain", "causal", "gqa_causal", "lse_causal", "doc_mask", "d12_causal",
         "relbias_neg", "nan_key"]
 
 
-def run_flex(torch, spec, g):
+def run_flex(torch, spec, g, dev: str = "mps"):
     """Compiled FlexAttention on MPS vs uncompiled flex_attention on CPU in float64 (and eager
     MPS). relbias_neg indexes a captured tensor with q_idx - kv_idx (negative half the time,
     which wraps like any torch index); nan_key puts one NaN into K, which eager propagates."""
@@ -663,11 +677,10 @@ def run_flex(torch, spec, g):
             mm = lambda b, h, qi, kv: dd[qi] == dd[kv]  # noqa: E731
         bm = create_block_mask(mm, B, H, L, L, device=dev) if mm else None
         return dict(score_mod=sm, block_mask=bm, enable_gqa=H != Hkv, return_lse=op == "lse_causal")
-    dev = "mps"
     ms = [t.to(dev, dt) for t in (q, k, v)]
-    torch.mps.synchronize()
-    got = torch.compile(flex_attention)(*ms, **mods(dev))
-    torch.mps.synchronize()
+    _sync(torch, dev)
+    got = _compile(torch, flex_attention, dev)(*ms, **mods(dev))
+    _sync(torch, dev)
     eager = flex_attention(*ms, **mods(dev))
     ref = flex_attention(q.double(), k.double(), v.double(), **mods("cpu"))
     tol = 1e-3 if dt == torch.float32 else 3e-2
@@ -682,6 +695,8 @@ def run_flex(torch, spec, g):
             det.append(f"out[{i}] compiled vs ref: {d} | eager-mps vs ref ratio {eratio:.3g} special {ens}")
     if det:
         out["detail"] = det
+        out["exact"] = False
+        out["specials"] = op == "nan_key"
     return out
 
 
@@ -689,7 +704,7 @@ EDGE = ["u8_mul_cmp", "argmax_ties_dyn", "i64_amax_neg", "i64_argmax_neg", "f32_
         "nearest_sf_dyn", "argmax_2p32"]
 
 
-def run_edge(torch, spec, g):
+def run_edge(torch, spec, g, dev: str = "mps"):
     """Small graphs for semantics the generic families miss (see the notes of each)."""
     op = spec["op"]
     dyn, ref = False, None
@@ -718,16 +733,16 @@ def run_edge(torch, spec, g):
         ref = torch.tensor((n - 2) * n + n - 2)   # eager and CPU would materialise 17 GB
     else:
         raise ValueError(op)
-    xm = x.to("mps")
-    torch.mps.synchronize()
-    got = torch.compile(fn, dynamic=dyn)(xm)
-    torch.mps.synchronize()
+    xm = x.to(dev)
+    _sync(torch, dev)
+    got = _compile(torch, fn, dev, dynamic=dyn)(xm)
+    _sync(torch, dev)
     own_ref = ref is not None
     ref = fn(x) if ref is None else ref
     ratio, ns, d = _compare(torch, got, ref, tol_abs=0, tol_rel=0, exact=True)
     out = {"status": "ok"}
     if ratio > 0 or ns:
-        out.update(status="mismatch", detail=[d])
+        out.update(status="mismatch", detail=[d], exact=True, specials=False)
         if not own_ref:
             eratio, _, _ = _compare(torch, fn(xm), ref, tol_abs=0, tol_rel=0, exact=True)
             out["eager_also_bad"] = bool(eratio > 0)
@@ -738,7 +753,7 @@ ARGTIE = ["argmax", "argmin", "max_dim", "min_dim", "first_true", "nan_argmax", 
           "random_ties"]
 
 
-def run_argtie(torch, spec, g):
+def run_argtie(torch, spec, g, dev: str = "mps"):
     """argmax / argmin / max(dim) / min(dim) document the index of the FIRST extreme value. Rows of
     2000-3100 elements (> 1024: multistage reduction) whose extreme value repeats, one early
     occurrence (< 1024) and later ones at or past 1024. n=1 compiles with dynamic=True (symbolic
@@ -756,7 +771,7 @@ def run_argtie(torch, spec, g):
            "first_true": lambda a: (a == 9).int().argmax(-1)}
     fn = fns[op]
     got, ref, eager = [], [], []
-    cf = torch.compile(fn, dynamic=dyn)
+    cf = _compile(torch, fn, dev, dynamic=dyn)
     for n in ((3000, 3100) if dyn else (3000,)):
         if op == "random_ties":  # few distinct values: the maximum repeats many times per row
             x = torch.randint(0, 4, (4, n), generator=g).to(dt)
@@ -769,10 +784,10 @@ def run_argtie(torch, spec, g):
             for r in range(4):
                 for c in [early[r]] + late[r]:
                     x[r, c] = special
-        xm = x.to("mps")
-        torch.mps.synchronize()
+        xm = x.to(dev)
+        _sync(torch, dev)
         got.append(cf(xm).cpu())
-        torch.mps.synchronize()
+        _sync(torch, dev)
         eager.append(fn(xm).cpu())
         ref.append(fn(x.float() if dt == torch.float16 else x))
     out = {"status": "ok"}
@@ -782,7 +797,8 @@ def run_argtie(torch, spec, g):
             det.append(f"call {i}: compiled {c.tolist()} eager-mps {e.tolist()} cpu {r.tolist()}")
             out["eager_also_bad"] = out.get("eager_also_bad", False) or not torch.equal(e.to(torch.int64), r.to(torch.int64))
     if det:
-        out.update(status="mismatch", detail=det)
+        out.update(status="mismatch", detail=det, exact=True,
+                   specials=op in ("nan_argmax", "nan_argmin"))
     return out
 
 
@@ -791,7 +807,7 @@ FLEXMOD = ["chunk_long", "chunk_int", "bucket_int64", "bucket_neg_int64", "bool_
            "ctl_scaled_add"]
 
 
-def run_flexmod(torch, spec, g):
+def run_flexmod(torch, spec, g, dev: str = "mps"):
     """score_mod / mask_mod graphs with dtype conversions and add/sub alpha, compiled through the
     MPS FlexAttention template (its own FX -> Metal translation, _fx_graph_to_metal) vs uncompiled
     flex_attention on CPU in float64 and eager MPS. ctl_* are the same functions written without
@@ -828,11 +844,11 @@ def run_flexmod(torch, spec, g):
         if op in masks:
             kw["block_mask"] = create_block_mask(masks[op], B, H, L, L, device=dev)
         return kw
-    ms = [t.to("mps", dt) for t in (q, k, v)]
-    torch.mps.synchronize()
-    got = torch.compile(flex_attention)(*ms, **mods("mps"))
-    torch.mps.synchronize()
-    eager = flex_attention(*ms, **mods("mps"))
+    ms = [t.to(dev, dt) for t in (q, k, v)]
+    _sync(torch, dev)
+    got = _compile(torch, flex_attention, dev)(*ms, **mods(dev))
+    _sync(torch, dev)
+    eager = flex_attention(*ms, **mods(dev))
     ref = flex_attention(q.double(), k.double(), v.double(), **mods("cpu"))
     tol = 1e-3 if dt == torch.float32 else 3e-2
     out = {"status": "ok"}
@@ -840,6 +856,7 @@ def run_flexmod(torch, spec, g):
     if ratio > 1 or ns:
         eratio, ens, _ = _compare(torch, eager, ref, tol_abs=tol, tol_rel=tol)
         out.update(status="mismatch", eager_also_bad=bool(eratio > 1 or ens),
+                   exact=False, specials=False,
                    detail=[f"compiled vs ref: {d} | eager-mps vs ref ratio {eratio:.3g}"])
     return out
 
@@ -847,7 +864,7 @@ def run_flexmod(torch, spec, g):
 FLEXBF16_D = [16, 32, 48, 64, 80, 96, 112, 128]
 
 
-def run_flexbf16(torch, spec, g):
+def run_flexbf16(torch, spec, g, dev: str = "mps"):
     """Compiled FlexAttention in bfloat16 over head dims (n = D), with or without a causal mask, vs
     CPU float64 and eager MPS. The detail names the wrong output channels."""
     import warnings
@@ -859,18 +876,18 @@ def run_flexbf16(torch, spec, g):
 
     def bm(dev):
         return create_block_mask(lambda b, h, qi, kv: qi >= kv, B, H, L, L, device=dev) if causal else None
-    ms = [t.to("mps") for t in (q, k, v)]
-    torch.mps.synchronize()
-    got = torch.compile(flex_attention)(*ms, block_mask=bm("mps"))
-    torch.mps.synchronize()
-    eager = flex_attention(*ms, block_mask=bm("mps"))
+    ms = [t.to(dev) for t in (q, k, v)]
+    _sync(torch, dev)
+    got = _compile(torch, flex_attention, dev)(*ms, block_mask=bm(dev))
+    _sync(torch, dev)
+    eager = flex_attention(*ms, block_mask=bm(dev))
     ref = flex_attention(q.double(), k.double(), v.double(), block_mask=bm("cpu"))
     err = (got.cpu().double() - ref).abs()
     out = {"status": "ok"}
     if not (err.max().item() <= 3e-2):
         eerr = (eager.cpu().double() - ref).abs().max().item()
         cols = (err.amax((0, 1, 2)) > 3e-2).nonzero().flatten().tolist()
-        out.update(status="mismatch", eager_also_bad=bool(eerr > 3e-2),
+        out.update(status="mismatch", eager_also_bad=bool(eerr > 3e-2), exact=False, specials=False,
                    detail=[f"max |compiled - ref| {err.max().item():.3g}, eager {eerr:.3g}, wrong channels {cols}"])
     return out
 
@@ -914,6 +931,11 @@ def _judge(torch, spec, got, eager, ref, inputs):
             out["eager_also_bad"] = out.get("eager_also_bad", False) or bool(eratio > 10 or ens)
     if worst > 10:
         out["status"] = "mismatch"
+        out["exact"] = bool(exact)
+        out["specials"] = any(
+            hasattr(t, "is_floating_point") and t.is_floating_point() and not bool(torch.isfinite(t).all().item())
+            for t in inputs
+        )
     elif out.get("tie"):
         out["status"] = "tie"
     if details:
@@ -933,11 +955,12 @@ def main(argv=None):
     torch._dynamo.config.accumulated_cache_size_limit = 1 << 20
     torch._dynamo.config.automatic_dynamic_shapes = False
     torch._dynamo.config.suppress_errors = False
+    dev = "cpu" if a.device == "cpu" else "mps"
 
     def run(cid, spec):
         torch._dynamo.config.automatic_dynamic_shapes = spec["kind"] == "dyn"
         try:
-            return run_case(torch, cid, spec, seed=case_seed(cid))
+            return run_case(torch, cid, spec, seed=case_seed(cid), device=dev)
         finally:
             torch._dynamo.config.automatic_dynamic_shapes = False
             torch._dynamo.reset()

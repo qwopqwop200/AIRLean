@@ -194,7 +194,7 @@ def run_elementwise(np, mx, spec, seed):
         status = "mismatch"   # compiled clearly worse than eager
     elif max(e_["max_ulp"], c["max_ulp"]) >= 10 * max(tol, p["max_ulp"]) or e_["special"] > p["special"]:
         status = "gpu_worse"  # GPU (eager and compiled) worse than CPU
-    return {"status": status, **res}
+    return {"status": status, "exact": False, "specials": spec.get("range") == "special", **res}
 
 
 def run_index(np, mx, spec, seed):
@@ -306,7 +306,8 @@ def run_index(np, mx, spec, seed):
     g = np.array(got.astype(mx.float32) if dt == "float16" else got)
     r = np.asarray(ref)
     if g.shape != r.shape:
-        return {"status": "mismatch", "detail": f"shape {g.shape} vs {r.shape}"}
+        return {"status": "mismatch", "exact": True, "specials": False,
+                "detail": f"shape {g.shape} vs {r.shape}"}
     if dt.startswith("float"):
         tol = 2 * EPS[dt] * np.maximum(np.abs(r.astype(np.float64)), 1.0) * (n if "dup" in op else 1)
         bad = ~(np.abs(g.astype(np.float64) - r.astype(np.float64)) <= tol * 10)
@@ -315,7 +316,8 @@ def run_index(np, mx, spec, seed):
         bad = g.astype(np.int64) != r.astype(np.int64)
     if bad.any():
         k = int(np.flatnonzero(bad.reshape(-1))[0])
-        return {"status": "mismatch", "detail": f"{int(bad.sum())}/{bad.size} wrong; first flat {k}: got {g.reshape(-1)[k]} ref {r.reshape(-1)[k]}"}
+        return {"status": "mismatch", "exact": not dt.startswith("float"), "specials": False,
+                "detail": f"{int(bad.sum())}/{bad.size} wrong; first flat {k}: got {g.reshape(-1)[k]} ref {r.reshape(-1)[k]}"}
     return {"status": "ok"}
 
 
@@ -327,7 +329,7 @@ def main(argv=None):
         return list_cases(mine)
     import mlx.core as mx
     import numpy as np
-    mx.set_default_device(mx.gpu)
+    mx.set_default_device(mx.cpu if a.device == "cpu" else mx.gpu)
 
     def run(cid, spec):
         f = run_elementwise if spec["kind"] in ("un", "bin") else run_index

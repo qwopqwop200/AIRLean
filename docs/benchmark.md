@@ -271,7 +271,9 @@ Of the 12 bugs not re-detected:
 
 - 8 have no detection path (`path: none`): N80, B-torch201745, B-tinygrad18701, B-torch187089,
   B-torch175190 and the three candle bugs.
-- 2 are untiered functional candidates: B-inductor-argtie, B-inductor-misc.
+- 2 were untiered functional candidates in that run: B-inductor-argtie, B-inductor-misc (now
+  triaged to `CONFIRMED` by `airlean/targets/triage.py` via `verdictcheck` `observed` `harness`
+  and `gpu-error`; see GPU gate snapshots).
 - 2 only reach SUSPECT: B-torch202600, B-torch203356. (B-mlx5079 is SUSPECT through the
   fuzzer but re-detected by its `san` case.)
 
@@ -454,12 +456,13 @@ From the re-detection run above:
   fresh-process rules reject them. Replaying the minimised repro under the dispatch recorder and
   the analysis stages can confirm the underlying memory bug or race: `B-mlx5079/san` does this
   for B-mlx5079 (CONFIRMED at stages A and B).
-- **Inductor functional mismatches have no tier** (B-inductor-argtie, B-inductor-misc):
-  functional mismatches are candidates by design. Running stage D on the generated kernels of a
-  mismatch can give CONFIRMED where the wrong value comes from the kernel and not from the
-  Inductor graph. B-inductor-misc is a deterministic Metal compile error with no CPU counterpart;
-  the fuzzer's triage would classify it as internal, but the Inductor harness
-  (`airlean/targets/inductor.py`) does not use the fuzz triage.
+- **Target-harness functional candidates are now tiered** (B-inductor-argtie, B-inductor-misc):
+  `airlean/targets/triage.py` routes `inductor` and `mlx_jit` functional `mismatch` and `error`
+  candidates through the 3/3 GPU, CPU, and fresh-process gate decided by `verdictcheck`
+  (`observed` `harness` for exact finite mismatches, `gpu-error` for library-internal errors).
+  Non-exact float mismatches stay `SUSPECT` unless stage D or `fuzzcheck` confirms them;
+  B-inductor-argtie (exact index mismatch) and B-inductor-misc (deterministic Metal compile
+  error with CPU passing) both reach `CONFIRMED` in the GPU gate.
 - **No detection path (8 bugs):** N80, B-torch201745, B-tinygrad18701, B-torch187089,
   B-torch175190 and the three candle bugs. They were found by hand-written sweeps or by a Rust
   harness (candle has no target).
