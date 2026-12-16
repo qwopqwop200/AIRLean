@@ -3,7 +3,7 @@ import Std.Data.HashSet
 import AIRLean.Rec.Blobs
 
 /-!
-# Recordings (format 2.4 and every older version)
+# Recordings (format 2.5 and every older version)
 
 The reading side of `airlean/recording.py` that the checker needs, on the files of
 `docs/recording-format.md`: the dispatch lines (`forDispatches`) with their bindings, grid and
@@ -31,7 +31,7 @@ open Lean Std
 
 def FORMAT : String := "airlean-recording"
 def MAJOR : Nat := 2
-def FEATURES : List String := ["snapshot-validity", "blob-store", "icb-range", "mtl4-order"]
+def FEATURES : List String := ["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]
 
 /-- A process image: (pid, epoch). -/
 abbrev Image := Nat × Nat

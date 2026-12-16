@@ -125,7 +125,7 @@
 // same, tests/test_recording.py checks): in the meta start line, and its major as "fmt" on every
 // dispatch line, because a dispatch file can travel without its meta file.
 #define MTLREC_FORMAT "airlean-recording"
-#define MTLREC_FORMAT_VERSION "2.4"
+#define MTLREC_FORMAT_VERSION "2.5"
 
 static pthread_mutex_t g_lock;
 static FILE *g_out, *g_after, *g_meta, *g_events, *g_gpu, *g_blobs;
@@ -573,20 +573,34 @@ static NSString *hex(const uint8_t *p, size_t n) {
     return h;
 }
 
-// Store bytes p[0, n): the id (hex) of their record, or nil when they could not be stored.
-static NSString *store_blob(const void *p, size_t n) {
+// Store bytes p[0, n) starting at byte offset `buf_start` in their buffer: chunks are cut on
+// BLOB_CHUNK boundaries relative to buffer start 0 so windows of one large buffer at different
+// offsets share interior chunks. Returns the record id (hex), or nil on error.
+static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
     uint8_t id[BLOB_ID];
     if (n > (1ull << 32) - 1) return nil;
-    if (n <= BLOB_CHUNK) return put_record(0, p, n, id) ? hex(id, BLOB_ID) : nil;
-    size_t k = (n + BLOB_CHUNK - 1) / BLOB_CHUNK;
+    size_t rem_in_block = (size_t)BLOB_CHUNK - (buf_start % (size_t)BLOB_CHUNK);
+    size_t first = n < rem_in_block ? n : rem_in_block;
+    if (first == n) return put_record(0, p, n, id) ? hex(id, BLOB_ID) : nil;
+    size_t rest = n - first;
+    size_t k = 1 + (rest + BLOB_CHUNK - 1) / BLOB_CHUNK;
     uint8_t *ids = malloc(k * BLOB_ID);
     BOOL ok = ids != NULL;
-    for (size_t i = 0; ok && i < k; i++)
-        ok = put_record(0, (const uint8_t *)p + i * BLOB_CHUNK, MIN((size_t)BLOB_CHUNK, n - i * BLOB_CHUNK),
-                        ids + i * BLOB_ID);
+    if (ok) ok = put_record(0, (const uint8_t *)p, first, ids);
+    size_t off = first;
+    for (size_t i = 1; ok && i < k; i++) {
+        size_t clen = MIN((size_t)BLOB_CHUNK, n - off);
+        ok = put_record(0, (const uint8_t *)p + off, clen, ids + i * BLOB_ID);
+        off += clen;
+    }
     ok = ok && put_record(1, ids, k * BLOB_ID, id);
     free(ids);
     return ok ? hex(id, BLOB_ID) : nil;
+}
+
+// Store bytes p[0, n): the id (hex) of their record, or nil when they could not be stored.
+static NSString *store_blob(const void *p, size_t n) {
+    return store_blob_aligned(p, n, 0);
 }
 
 // d[key] = text when short, else d[key + "_blob"] = the id of the text in the blob store (stored
@@ -1884,7 +1898,7 @@ static void write_gpu_snaps(RecCB *s, MTLCommandBufferStatus status) {
         id<MTLBuffer> st = g[3];
         NSString *blob = nil;
         if (status == MTLCommandBufferStatusCompleted && st.contents)
-            blob = store_blob(st.contents, [g[4] unsignedLongValue]);
+            blob = store_blob_aligned(st.contents, [g[4] unsignedLongValue], [g[2] unsignedLongValue]);
         NSMutableDictionary *l = [NSMutableDictionary dictionaryWithDictionary:
             @{@"buffer": g[1], @"start": g[2], @"len": g[4], @"blob": blob ?: (id)[NSNull null],
               @"status": @((NSInteger)status)}];
@@ -1964,7 +1978,7 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
             // A window of a buffer that pending GPU work touches is not emitted: it would only
             // be generated data in the interpreter. The blob holds bytes [start, start + wlen)
             // of the buffer: data from the offset, data_before [0, off) when start is 0.
-            NSString *id = (slen == len || valid) ? store_blob(whole.bytes, wlen) : nil;
+            NSString *id = (slen == len || valid) ? store_blob_aligned(whole.bytes, wlen, start) : nil;
             if (id) blob = @{@"id": id, @"start": @(start), @"len": @(wlen)};
             else valid = NO;
             if (valid && cb && cpu_visible(b)) {
@@ -4580,7 +4594,7 @@ static void write_meta(NSString *phase) {
     UNLOCK;
     if ([phase isEqualToString:@"start"])
         [m addEntriesFromDictionary:@{@"format": @MTLREC_FORMAT, @"format_version": @MTLREC_FORMAT_VERSION,
-                                      @"requires": @[@"snapshot-validity", @"blob-store", @"icb-range", @"mtl4-order"]}];
+                                      @"requires": @[@"snapshot-validity", @"blob-store", @"icb-range", @"mtl4-order", @"aligned-chunks"]}];
     if ([phase isEqualToString:@"start"] && g_env) m[@"env"] = g_env;
     if (g_census && ![phase isEqualToString:@"start"]) m[@"census"] = census_dict();
     if ([phase isEqualToString:@"exit"] && atomic_load(&g_meta_lost) &&

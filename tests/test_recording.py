@@ -557,7 +557,7 @@ def test_gpu_free_shell_children_are_named_in_the_coverage_block(tmp_path, capsy
 
 
 FORMATS = Path(__file__).parent / "fixtures" / "formats"
-VERSIONS = {"v0": None, "v1.0": "1.0", "v1.1": "1.1", "v1.2": "1.2", "v1.3": "1.3", "v2.0": "2.0", "v2.1": "2.1", "v2.2": "2.2", "v2.3": "2.3", "v2.4": "2.4"}
+VERSIONS = {"v0": None, "v1.0": "1.0", "v1.1": "1.1", "v1.2": "1.2", "v1.3": "1.3", "v2.0": "2.0", "v2.1": "2.1", "v2.2": "2.2", "v2.3": "2.3", "v2.4": "2.4", "v2.5": "2.5"}
 
 
 def corpus(tmp_path, version: str) -> Path:
@@ -687,3 +687,112 @@ def test_snapshot_cache_survives_threads(monkeypatch):
         sys.setswitchinterval(old)
     assert errors == []
     assert recording._cached[0] == sum(len(v) for v in recording._cache.values())
+
+
+def test_aligned_chunks_manifest_with_short_first_chunk(tmp_path):
+    """Format 2.5 aligned-chunks: a manifest whose first chunk is shorter than 64 KiB
+    (ending on a 64 KiB buffer boundary) reads back identically in Python and Lean."""
+    from conftest import lean_bin
+    from airlean import validate
+    from test_lean_rec import same_as_python
+
+    c0 = bytes((i * 13 + 7) & 0xFF for i in range(61440))     # [4096, 65536)
+    c1 = bytes((i * 29 + 3) & 0xFF for i in range(65536))     # [65536, 131072)
+    c2 = bytes((i * 41 + 1) & 0xFF for i in range(4096))      # [131072, 135168)
+    full = c0 + c1 + c2
+    rec = tmp_path / "r.jsonl"
+    with open(tmp_path / "r.jsonl.blobs", "wb") as f:
+        id0 = _put(f, c0, kind=0, codec=1)
+        id1 = _put(f, c1, kind=0, codec=0)
+        id2 = _put(f, c2, kind=0, codec=1)
+        bid = _put(f, bytes.fromhex(id0) + bytes.fromhex(id1) + bytes.fromhex(id2), kind=1)
+
+    meta = [
+        {"phase": "start", "pid": 1, "epoch": 1, "format": "airlean-recording",
+         "format_version": "2.5",
+         "requires": ["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"],
+         "classes": {}, "counts": {}, "unsupported": [], "dispatches": 0, "command_buffers": 0},
+        {"phase": "exit", "pid": 1, "epoch": 1, "classes": {}, "counts": {}, "unsupported": [],
+         "dispatches": 1, "command_buffers": 1},
+    ]
+    (tmp_path / "r.jsonl.meta.jsonl").write_text("\n".join(json.dumps(m) for m in meta) + "\n")
+    disp = {
+        "fmt": 2, "kernel": "k", "library_kind": "source", "source": "kernel void k(){}",
+        "dispatch_kind": "threads", "grid": [1, 1, 1], "threads_per_threadgroup": [1, 1, 1],
+        "buffers": [{"index": 0, "length": 200000, "offset": 4096, "alloc_length": 204096,
+                     "buffer_id": "0x1", "data": None, "data_before": None, "data_valid": True,
+                     "blob": {"id": bid, "start": 4096, "len": len(full)}}],
+        "bytes_args": [], "resources": [], "pointer_fixups": [],
+        "origin": "rec:pid=1", "seq": 0, "command_buffer": 1, "pid": 1, "epoch": 1,
+    }
+    rec.write_text(json.dumps(disp) + "\n")
+
+    ds = read_dispatches(rec)
+    assert len(ds) == 1
+    assert ds[0].buffers[0].data == full
+    assert validate.validate(rec).n_problems == 0
+    same_as_python(lean_bin("recread"), [rec])
+
+
+@pytest.mark.gpu
+def test_aligned_chunks_shrink_multi_offset_recording(tmp_path):
+    """Recording one large buffer bound at 8 non-64KiB-aligned offsets shares interior 64 KiB
+    chunks in REC.blobs (format 2.5) and reads back byte-for-byte in Python and Lean."""
+    import os
+    import sys
+    from conftest import lean_bin
+    from airlean import validate
+    from airlean.record.recorder import record
+    from test_lean_rec import same_as_python
+
+    n_bytes = 2 * 1024 * 1024
+    snap_cap = 512 * 1024
+    prog = tmp_path / "p.py"
+    prog.write_text(
+        "import Metal\n"
+        "dev = Metal.MTLCreateSystemDefaultDevice()\n"
+        "q = dev.newCommandQueue()\n"
+        "src = 'kernel void noop(device const uchar *a [[buffer(0)]], device uchar *o [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { o[i] = a[i]; }'\n"
+        "lib, err = dev.newLibraryWithSource_options_error_(src, None, None)\n"
+        "assert lib is not None, err\n"
+        "pso, err = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_('noop'), None)\n"
+        "assert pso is not None, err\n"
+        f"N = {n_bytes}\n"
+        "rng = bytearray(N)\n"
+        "x = 0x12345678\n"
+        "for i in range(0, N, 4):\n"
+        "    x = (1664525 * x + 1013904223) & 0xFFFFFFFF\n"
+        "    rng[i:i+4] = x.to_bytes(4, 'little')\n"
+        "buf = dev.newBufferWithBytes_length_options_(bytes(rng), N, Metal.MTLResourceStorageModeShared)\n"
+        "out = dev.newBufferWithLength_options_(64, Metal.MTLResourceStorageModeShared)\n"
+        "cb = q.commandBuffer()\n"
+        "enc = cb.computeCommandEncoder()\n"
+        "enc.setComputePipelineState_(pso)\n"
+        "for off in range(4096, 4096 * 9, 4096):\n"
+        "    enc.setBuffer_offset_atIndex_(buf, off, 0)\n"
+        "    enc.setBuffer_offset_atIndex_(out, 0, 1)\n"
+        "    enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSize(16, 1, 1), Metal.MTLSize(16, 1, 1))\n"
+        "enc.endEncoding()\n"
+        "cb.commit()\n"
+        "cb.waitUntilCompleted()\n"
+    )
+    rng = bytearray(n_bytes)
+    x = 0x12345678
+    for i in range(0, n_bytes, 4):
+        x = (1664525 * x + 1013904223) & 0xFFFFFFFF
+        rng[i:i + 4] = x.to_bytes(4, "little")
+
+    rec = tmp_path / "r.jsonl"
+    env = dict(os.environ, MTLREC_SNAPSHOT_MAX=str(snap_cap), MTLREC_DEDUPE_N="0")
+    record([sys.executable, str(prog)], rec, env=env, timeout=60)
+
+    blobs_size = Path(str(rec) + ".blobs").stat().st_size
+    # 8 unaligned 512 KiB windows would take ~4 MiB; aligned chunks share interior 64 KiB blocks (~0.94 MiB)
+    assert blobs_size < 1_500_000, f"expected aligned chunk dedupe, got {blobs_size} bytes"
+    ds = read_dispatches(rec)
+    assert len(ds) == 8
+    for d, off in zip(ds, range(4096, 4096 * 9, 4096)):
+        assert d.buffers[0].data == bytes(rng[off:off + snap_cap])
+    assert validate.validate(rec).n_problems == 0
+    same_as_python(lean_bin("recread"), [rec])
