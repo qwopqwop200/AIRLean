@@ -39,6 +39,13 @@ def make_case(spec, seed, lib, oracle="diff"):
     if oracle == "boundary":
         from .boundary import size_case
         c = size_case(spec, seed)
+    elif oracle == "views":
+        ctx = G.Ctx(np.random.default_rng(seed), lib, extended=True)
+        c = spec.gen(ctx)
+        c.seed = int(seed)
+        vrng = np.random.default_rng([int(seed), 4])
+        if vrng.random() < 0.20:
+            c = G.zero_size_case(c, vrng) or c
     else:
         ctx = G.Ctx(np.random.default_rng(seed), lib)
         c = spec.gen(ctx)
@@ -152,8 +159,9 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
         else:
             spec = specs[int(rng.choice(len(specs), p=w))]
             cseed = int(rng.integers(1 << 62))
+        case_oracle = "views" if (oracle == "diff" and rng.random() < 0.15) else oracle
         try:
-            case = make_case(spec, cseed, lib, oracle)
+            case = make_case(spec, cseed, lib, case_oracle)
         except Exception as e:
             stats.add(spec.name, "gen_error")
             log(f"gen error {spec.name}: {e}")
@@ -350,7 +358,8 @@ def main(argv=None):
     ap.add_argument("--known", choices=["crash", "hang"],
                     help="with --replay: print the known bug that explains a worker death of this kind on the case")
     ap.add_argument("--preview", action="store_true", help="oracle special: CONFIRMED above SUSPECT")
-    ap.add_argument("--oracle", default="diff", choices=["diff", "metamorphic", "boundary", "special", "determinism"],
+    ap.add_argument("--oracle", default="diff",
+                    choices=["diff", "metamorphic", "boundary", "special", "determinism", "views"],
                     help="diff: GPU vs float64 reference + CPU; metamorphic: GPU vs GPU relations; "
                          "boundary: diff on cases with a size pinned to a boundary value; "
                          "special: diff on cases with one NaN / inf / -0 / subnormal at a structural position; "
