@@ -29,6 +29,8 @@ class Access:
     complete: bool = False     # every threadgroup ran, nothing stopped the run
     error: str = ""
     tgs: tuple = (0, 0)        # (threadgroups run, threadgroups in the grid)
+    tgs_run: set = field(default_factory=set)  # distinct threadgroup coords executed
+    stopped: bool = False      # stopped early (error, nonterminating, or time limit)
     races: list = field(default_factory=list)  # race findings of the run (_races)
     # a run with seeded bytes (run_access's gaps): the uses of their uninitialised values,
     # (use line, use, origin line, tainted, MTLBuffer offset, bytes) in the order they happened
@@ -42,13 +44,19 @@ class Access:
 
 
 def access_sets(d: Dispatch, *, time_limit: float = 60.0,
-                tg_threads: Optional[int] = None) -> Access:
+                tg_threads: Optional[int] = None, tgs: Optional[list] = None) -> Access:
     """The device bytes `d` accessed (run_access)."""
-    return run_access(d, time_limit) if tg_threads is None else run_access(d, time_limit, tg_threads=tg_threads)
+    kw = {}
+    if tg_threads is not None:
+        kw["tg_threads"] = tg_threads
+    if tgs is not None:
+        kw["tgs"] = tgs
+    return run_access(d, time_limit, **kw)
 
 
 def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
-               ll=None, simd: bool = False, tg_threads: Optional[int] = None) -> Access:
+               ll=None, simd: bool = False, tg_threads: Optional[int] = None,
+               tgs: Optional[list] = None) -> Access:
     """The access sets of launch `d` from the Lean finder (`leaneval`, an access-set run:
     `Finder.Hz`, docs/lean.md "Inter-dispatch rules"): the launch set up in Lean as the
     interpreter's setup makes it (lean/AIRLean/Rec/FinderCase.lean), every threadgroup run
@@ -60,6 +68,12 @@ def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
     docs/lean.md) has unknown access sets, with the reason in `error`, as one whose AIR cannot
     be read. `ll`: the launch's AIR file (default: found here). `simd`: also
     the SIMD access counts of airlean.perf (`Access.simd`)."""
+    return _run_access(d, time_limit, gaps=gaps, ll=ll, simd=simd, tg_threads=tg_threads, tgs=tgs)
+
+
+def _run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
+                ll=None, simd: bool = False, tg_threads: Optional[int] = None,
+                tgs: Optional[list] = None) -> Access:
     from .. import leanexe, leanstageb
     from ..runopts import SemOptions
     acc = Access()
@@ -80,12 +94,16 @@ def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
     leanexe.require("leaneval", "the inter-dispatch access sets")
     opt = SemOptions(time_limit=time_limit)
     n_threads = tg_threads if tg_threads is not None else max(1, os.cpu_count() or 1)
+    if tgs is None:
+        head_tgs, raster_rest = _threadgroups_plan(d, opt)
+    else:
+        head_tgs, raster_rest = list(tgs), False
     keys = {"findings_only": True, "no_memory": True,
             "tg_threads": n_threads if n_threads > 1 else None,
+            "raster_rest": raster_rest or None,
             "access": {"time_limit_ms": int(time_limit * 1000), "simd": simd}}
-    tgs = _threadgroups(d, opt)
     for again in (True, False):
-        r = leanstageb.ask(str(ll), d, tgs, 0, MAX_STEPS, opt,
+        r = leanstageb.ask(str(ll), d, head_tgs, 0, MAX_STEPS, opt,
                            time_limit + ASK_SLACK, keys, gaps=gaps, read=lambda path, r: dict(r, access=_masks(path, r)))
         # a fast fp32 division needs the GPU's reciprocal table, which is measured
         # on first use (gpu/fastdiv.py): measure it, and leaneval starts again with it
@@ -107,8 +125,10 @@ def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
     acc.reads, acc.writes, acc.atomics, acc.final = r["access"]
     tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
     total = tpg[0] * tpg[1] * tpg[2]
-    acc.tgs = (len({tuple(c) for c in r["threadgroups"]}), total)
-    stopped = "stopped" in r or r.get("stopped_nonterminating") or r.get("timed_out")
+    acc.tgs_run = {tuple(c) for c in r["threadgroups"]}
+    acc.tgs = (len(acc.tgs_run), total)
+    stopped = bool("stopped" in r or r.get("stopped_nonterminating") or r.get("timed_out"))
+    acc.stopped = stopped
     if "stopped" in r:          # the interpreter stops the launch there (`StopDispatch`)
         acc.error = f"stopped: {r['stopped']}"
     acc.complete = not stopped and acc.tgs[0] >= total
@@ -220,26 +240,233 @@ def _races(d: Dispatch, r: dict, acc: Access) -> list:
     return out
 
 
-def _threadgroups(d: Dispatch, opt) -> list:
-    """Threadgroups of an access-set run: stage B's usual sample first (corners, shape
-    boundaries, random groups: where an overlap is most likely), then every other threadgroup
-    in order, until the time limit. Only a run that covered every threadgroup is `complete`,
-    and only complete access sets can show that a pair touches disjoint bytes; a sampled run
-    left every pair of a dispatch with more than 64 threadgroups SUSPECT. A grid of more than
-    ACCESS_MAX_THREADGROUPS: the sample and its adaptive extra threadgroups (`sampling.extra`)."""
+def _threadgroups_plan(d: Dispatch, opt) -> tuple[list, bool]:
+    """(head_tgs, raster_rest) for an access-set run: stage B's sample first (corners, shape
+    boundaries, random groups), then `raster_rest=True` for grids up to ACCESS_MAX_THREADGROUPS
+    so Lean streams the remaining threadgroups lazily without building a large list in JSON.
+    Grids above ACCESS_MAX_THREADGROUPS stay sampled (refine_for_pair targets specific groups)."""
     from .. import sampling
     if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
-        return []                   # no threads: only the static initialisers run
+        return [], False            # no threads: only the static initialisers run
     tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
     total = tpg[0] * tpg[1] * tpg[2]
     first, state = sampling.tg_list(d, opt, 0, "auto")
     if total > ACCESS_MAX_THREADGROUPS:
-        return first + sampling.extra(state, opt, len(first))
+        return first + sampling.extra(state, opt, len(first)), False
     if len(first) >= total:
-        return first
-    seen = set(first)
-    return first + [(x, y, z) for z in range(tpg[2]) for y in range(tpg[1]) for x in range(tpg[0])
-                    if (x, y, z) not in seen]
+        return first, False
+    return first, True
+
+
+def _threadgroups(d: Dispatch, opt) -> list:
+    """Explicit threadgroup list for callers/tests inspecting _threadgroups directly."""
+    head, rest = _threadgroups_plan(d, opt)
+    if not rest:
+        return head
+    tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
+    seen = set(head)
+    return head + [(x, y, z) for z in range(tpg[2]) for y in range(tpg[1]) for x in range(tpg[0])
+                   if (x, y, z) not in seen]
+
+
+TARGET_MAX_TGS = 1024               # max targeted threadgroups per refinement run
+
+
+def _accessed_ranges(acc: Optional[Access], bid: str) -> list[tuple[int, int]]:
+    """Merged contiguous [lo, hi) MTLBuffer byte ranges accessed by `acc` on `bid`."""
+    if acc is None:
+        return []
+    import numpy as np
+    masks = [m[bid] for m in (acc.reads, acc.writes, acc.atomics) if bid in m]
+    if not masks:
+        return []
+    n = max(len(m) for m in masks)
+    if n == 0:
+        return []
+    any_m = np.zeros(n, dtype=bool)
+    for m in masks:
+        any_m[:len(m)] |= (m > 0)
+    nz = np.flatnonzero(any_m)
+    if len(nz) == 0:
+        return []
+    # split runs where consecutive indices differ by > 1
+    splits = np.flatnonzero(np.diff(nz) > 1) + 1
+    runs = np.split(nz, splits)
+    return [(int(r[0]), int(r[-1]) + 1) for r in runs]
+
+
+def _span_of(acc: Access, bid: str) -> Optional[tuple[int, int]]:
+    rs = _accessed_ranges(acc, bid)
+    return (rs[0][0], rs[-1][1]) if rs else None
+
+
+def _probe_affine(d: Dispatch, bid: str, time_limit: float) -> Optional[tuple[int, int, tuple[int, int, int]]]:
+    """Probe basis threadgroups (0,0,0), (1,0,0), (0,1,0), (0,0,1) of `d` to infer an affine
+    per-threadgroup byte footprint `(lo0, hi0, (sx, sy, sz))` on buffer `bid`. Search heuristic
+    only: Lean still runs every chosen threadgroup concretely and decides all verdicts."""
+    tpg = tuple((list(d.threadgroups_per_grid()) + [1, 1, 1])[:3])
+    if 0 in tpg:
+        return None
+    probe_limit = min(time_limit, 5.0)
+    a0 = _run_access(d, probe_limit, tg_threads=1, tgs=[(0, 0, 0)])
+    if a0.error:
+        return None
+    s0 = _span_of(a0, bid)
+    if s0 is None:
+        return None
+    lo0, hi0 = s0
+    strides = [0, 0, 0]
+    width = hi0 - lo0
+    for axis, unit in ((0, (1, 0, 0)), (1, (0, 1, 0)), (2, (0, 0, 1))):
+        if tpg[axis] <= 1:
+            continue
+        ae = _run_access(d, probe_limit, tg_threads=1, tgs=[unit])
+        se = _span_of(ae, bid)
+        if se is not None:
+            strides[axis] = se[0] - lo0
+            width = max(width, se[1] - se[0])
+    return lo0, lo0 + width, (strides[0], strides[1], strides[2])
+
+
+def _solve_target_tgs(tpg: tuple[int, int, int], lo0: int, hi0: int,
+                      strides: tuple[int, int, int], ranges: list[tuple[int, int]],
+                      exclude: set, cap: int = TARGET_MAX_TGS) -> list[tuple[int, int, int]]:
+    """Threadgroup coordinates in `tpg` whose predicted byte footprint
+    `[lo0 + x*sx + y*sy + z*sz, hi0 + x*sx + y*sy + z*sz)` overlaps any `[t_lo, t_hi)` in
+    `ranges` (with a ±1 neighbor margin along each active axis), excluding `exclude`."""
+    import math
+    active = [(ax, strides[ax], tpg[ax]) for ax in range(3) if tpg[ax] > 1 and strides[ax] != 0]
+    if not active or not ranges:
+        return []
+    # Sort active axes by |stride| descending so outer bounds prune tightly in 2D/3D grids
+    active.sort(key=lambda item: abs(item[1]), reverse=True)
+    # Precompute suffix min/max offset contributions from smaller active axes
+    suf_min = [0] * (len(active) + 1)
+    suf_max = [0] * (len(active) + 1)
+    for i in range(len(active) - 1, -1, -1):
+        _, s, dim = active[i]
+        lo_c, hi_c = (0, s * (dim - 1)) if s > 0 else (s * (dim - 1), 0)
+        suf_min[i] = suf_min[i + 1] + lo_c
+        suf_max[i] = suf_max[i + 1] + hi_c
+
+    out: list[tuple[int, int, int]] = []
+    seen = set(exclude)
+
+    def rec(i: int, cur_lo: int, cur_hi: int, coord: list[int], t_lo: int, t_hi: int) -> None:
+        if len(out) >= cap:
+            return
+        if i == len(active):
+            tg = (coord[0], coord[1], coord[2])
+            if tg not in seen:
+                seen.add(tg)
+                out.append(tg)
+            return
+        ax, s, dim = active[i]
+        rem_lo, rem_hi = suf_min[i + 1], suf_max[i + 1]
+        # Need k*s + cur_lo + rem_lo < t_hi  AND  k*s + cur_hi + rem_hi > t_lo
+        if s > 0:
+            k_min = math.floor((t_lo - (cur_hi + rem_hi)) / s) + 1
+            k_max = math.ceil((t_hi - (cur_lo + rem_lo)) / s) - 1
+        else:
+            ns = -s
+            k_min = math.floor(((cur_lo + rem_lo) - t_hi) / ns) + 1
+            k_max = math.ceil(((cur_hi + rem_hi) - t_lo) / ns) - 1
+        lo_k = max(0, k_min - 1)
+        hi_k = min(dim - 1, k_max + 1)
+        for k in range(lo_k, hi_k + 1):
+            if len(out) >= cap:
+                return
+            coord[ax] = k
+            rec(i + 1, cur_lo + k * s, cur_hi + k * s, coord, t_lo, t_hi)
+        coord[ax] = 0
+
+    for t_lo, t_hi in ranges:
+        if len(out) >= cap:
+            break
+        rec(0, lo0, hi0, [0, 0, 0], t_lo, t_hi)
+    return out
+
+
+def _merge_masks(a: dict, b: dict) -> dict:
+    import numpy as np
+    out = dict(a)
+    for bid, bm in b.items():
+        am = out.get(bid)
+        if am is None:
+            out[bid] = bm.copy()
+        else:
+            n = max(len(am), len(bm))
+            merged = np.zeros(n, np.uint8)
+            merged[:len(am)] = am
+            merged[:len(bm)] = np.maximum(merged[:len(bm)], bm)
+            out[bid] = merged
+    return out
+
+
+def _merge_access(base: Access, extra: Access, total: int) -> Access:
+    """Merge an additional targeted access-set run into `base`. Preserves soundness: `complete`
+    holds only when every threadgroup ran without stopping, and `final` is kept only from a
+    single complete run (never synthesized across independent partial runs)."""
+    tgs_run = set(base.tgs_run) | set(extra.tgs_run)
+    stopped = base.stopped or extra.stopped
+    single_complete = base.complete or extra.complete
+    complete = single_complete or (not stopped and total > 0 and len(tgs_run) >= total)
+    final = dict(base.final) if base.complete else dict(extra.final) if extra.complete else {}
+    may_write = dict(base.may_write)
+    for k, v in extra.may_write.items():
+        may_write[k] = may_write.get(k, False) or v
+    return Access(
+        reads=_merge_masks(base.reads, extra.reads),
+        writes=_merge_masks(base.writes, extra.writes),
+        atomics=_merge_masks(base.atomics, extra.atomics),
+        final=final,
+        may_write=may_write,
+        complete=complete,
+        error=base.error or extra.error,
+        tgs=(len(tgs_run), total),
+        tgs_run=tgs_run,
+        stopped=stopped,
+        races=list(base.races) + list(extra.races),
+        uses=list(base.uses) + list(extra.uses),
+        generated=base.generated or extra.generated,
+        saturated=base.saturated or extra.saturated,
+    )
+
+
+def refine_for_pair(da: Optional[Dispatch], db: Optional[Dispatch],
+                    aa: Optional[Access], ab: Optional[Access], bid: str, *,
+                    time_limit: float = 60.0, probe_cache: Optional[dict] = None
+                    ) -> tuple[Optional[Access], Optional[Access]]:
+    """For a SUSPECT pair where at least one side's access set is incomplete (sampled or
+    time-limited), probe that side's affine byte footprint on `bid` and run only the
+    threadgroups that can touch the partner's accessed byte ranges. Incomplete merged access
+    sets remain incomplete (`complete=False`) so Lean keeps unresolved pairs SUSPECT."""
+    cache = {} if probe_cache is None else probe_cache
+
+    def _refine_one(d: Optional[Dispatch], acc: Optional[Access], partner: Optional[Access]) -> Optional[Access]:
+        if d is None or acc is None or acc.complete or acc.error or partner is None:
+            return acc
+        ranges = _accessed_ranges(partner, bid)
+        if not ranges:
+            return acc
+        pkey = (d.key(), bid)
+        if pkey not in cache:
+            cache[pkey] = _probe_affine(d, bid, time_limit)
+        affine = cache[pkey]
+        if affine is None:
+            return acc
+        lo0, hi0, strides = affine
+        tpg = tuple((list(d.threadgroups_per_grid()) + [1, 1, 1])[:3])
+        total = tpg[0] * tpg[1] * tpg[2]
+        targets = _solve_target_tgs(tpg, lo0, hi0, strides, ranges, acc.tgs_run)
+        if not targets:
+            return acc
+        extra = _run_access(d, time_limit, tgs=targets)
+        return _merge_access(acc, extra, total)
+
+    aa2 = _refine_one(da, aa, ab)
+    ab2 = _refine_one(db, ab, aa2)
+    return aa2, ab2
 
 
 def _input_bytes(d: Dispatch, bid: str, limit: Optional[int] = None) -> tuple:

@@ -9,7 +9,8 @@ from typing import Optional
 
 from ..dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from ..findings import keep_strongest
-from .access import Access, Verdict, _blit_access, _fmt_ranges, _input_bytes, _lru, access_sets, decide
+from .access import (Access, Verdict, _blit_access, _fmt_ranges, _input_bytes, _lru, access_sets,
+                     decide, refine_for_pair)
 from . import lean
 from .order import Pair
 from .trace import Op, Trace, _opname
@@ -100,6 +101,7 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
         d = dmap.get((t.pid, t.epoch, op.seq))
         return sets(d) if d is not None and sem else None
     evaluated = 0
+    probe_cache: dict = {}
     try:
         for i, (p, da, db, bid, key0) in enumerate(pairs):
             if evaluated >= max_pairs:
@@ -110,6 +112,19 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
             aa, ab = acc_of(p.a, bid, p.uid), acc_of(p.b, bid, p.uid)
             v = decide(aa, ab, bid, lambda n: (_input_bytes(full(da), bid, n) if da else None,
                                                _input_bytes(full(db), bid, n) if db else None))
+            if (v.tier == SUSPECT and not v.bytes_ and sem
+                    and ((da is not None and aa is not None and not aa.complete and not aa.error)
+                         or (db is not None and ab is not None and not ab.complete and not ab.error))):
+                aa2, ab2 = refine_for_pair(full(da) if da is not None else None,
+                                           full(db) if db is not None else None,
+                                           aa, ab, bid, time_limit=time_limit, probe_cache=probe_cache)
+                if aa2 is not aa or ab2 is not ab:
+                    v = decide(aa2, ab2, bid, lambda n: (_input_bytes(full(da), bid, n) if da else None,
+                                                         _input_bytes(full(db), bid, n) if db else None))
+                    if aa2 is not aa and aa2 is not None:
+                        races.extend(aa2.races[len(aa.races) if aa is not None else 0:])
+                    if ab2 is not ab and ab2 is not None:
+                        races.extend(ab2.races[len(ab.races) if ab is not None else 0:])
             if progress:
                 progress(i, len(pairs), p, v)
             if v.tier is None:
