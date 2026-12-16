@@ -793,18 +793,14 @@ def _bad(L, kind, line, fact, x):
 def monitor_covers(res, d) -> bool:
     """Does `monitor_said` stand for `monitorlean.check` on this launch: the finder ran it with
     the monitor alone (`res.monitored`) to its end (not stopped at a construct no evaluator
-    models), no thread ran past its step budget or spun out, and the launch is within
-    `monitorcheck`'s limits (else `monitorlean.check` runs)."""
-    from . import monitorlean
+    models) and no thread ran past its step budget or spun out. Because `leaneval` already ran
+    `Monitor.mstep` on every executed step, it is not capped by `monitorcheck`'s smaller replay
+    limits (MAX_THREADGROUPS / MAX_BYTES / MAX_STEPS)."""
     if not getattr(res, "monitored", False) or res.cut_threadgroup or res.unsupported:
         return False
     if any(f.kind in ("nonterminating", "infinite-loop", "occupancy-hang") for f in res.findings):
         return False
-    from .dispatch import stored
-    inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(stored(b) or b"")) for b in d.buffers)
-           + sum(len(b.data) for b in d.bytes_args))
-    return (res.steps <= monitorlean.MAX_STEPS and inb <= monitorlean.MAX_BYTES
-            and len(res.threadgroups_run) <= monitorlean.MAX_THREADGROUPS)
+    return True
 
 
 def monitor_said(res) -> None:
