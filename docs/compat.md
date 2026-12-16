@@ -65,6 +65,7 @@ there.
 | candle (Metal) | — | Rust test binaries via `airlean.targets.candle` and fuzzer adapter `airlean.fuzz.candle_backend` |
 | tinygrad | 0.14.0 (`airlean.targets.tinygrad`, `B-tinygrad18701`) | other releases (recorded as run-time compiled source) |
 | Ollama (`mlxrunner`) | — | source-built `mlxrunner` / Go test binary via `airlean.targets.ollama_mlx` (with `--resign-copy` for hardened-runtime builds) |
+| OpenMM (`openmm-metal`) | — | Python MD workloads or `TestMetal*` C++ binaries via `airlean.targets.openmm` (atomics-focused non-ML target) |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured
