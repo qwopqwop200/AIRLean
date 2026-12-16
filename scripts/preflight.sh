@@ -47,19 +47,17 @@ for py in 3.11 3.13; do
     fail "tests on Python $py: install failed"
     continue
   fi
-  max="$("$venv/bin/python" -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' \
-         tests/skip_baseline.json "$py")"
-  if AIRLEAN_REQUIRE_TOOLCHAIN=1 run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE \
+  skip_log="$LOGS/skips-$py.json"
+  if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
+       run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE \
        --durations=25 -p no:cacheprovider -m "$markers"; then
     awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print "preflight: WARN over 30 s, mark it slow: " $0 }' \
       "$LOGS/tests-$py.log"
     result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
-    skipped="$(tail -n 1 "$LOGS/tests-$py.log" | grep -Eo '[0-9]+ skipped' | grep -Eo '[0-9]+' || echo 0)"
-    if [ "$skipped" -gt "$max" ]; then
-      grep '^SKIPPED' "$LOGS/tests-$py.log" || true
-      fail "tests on Python $py: $skipped skipped, more than the baseline $max (tests/skip_baseline.json)"
+    if "$venv/bin/python" scripts/check_skips.py tests/skip_baseline.json "$py" "$skip_log"; then
+      pass "tests on Python $py: $result"
     else
-      pass "tests on Python $py: $result (skip baseline $max)"
+      fail "tests on Python $py: unexpected skipped tests (tests/skip_baseline.json)"
     fi
   else
     fail "tests on Python $py"
