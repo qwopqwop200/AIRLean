@@ -300,7 +300,7 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
            dedupe_n: Optional[int] = None, extents: bool = True,
            events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
            tee: bool | tuple = False, partial: bool = False,
-           api_validation: bool = False) -> list[Dispatch]:
+           api_validation: bool = False, keep_kernels: Optional[list[str]] = None) -> list[Dispatch]:
     """Run `cmd` (argv list, or Python source text run with `python -c`) under the recorder and
     return the recorded dispatches (also left in `out_path` as JSONL).
 
@@ -338,6 +338,8 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
                      dedupe_n=dedupe_n, extents=extents, events=events, max_bytes=max_bytes, trace=trace)
     if api_validation:
         e["MTL_DEBUG_LAYER"] = "1"
+    if keep_kernels:
+        e["MTLREC_KEEP_KERNELS"] = ",".join(keep_kernels)
     if e.get("MTL_DEBUG_LAYER") == "1":
         e.setdefault("MTL_DEBUG_LAYER_ERROR_MODE", "nslog")
         e.setdefault("MTL_DEBUG_LAYER_WARNING_MODE", "nslog")
