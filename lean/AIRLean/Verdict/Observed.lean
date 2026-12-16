@@ -403,12 +403,27 @@ def layoutReplay (j : Json) : List (String × Bool) :=
    ("A/B/A/B stable", isTrue (get j "abab_stable")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
+/-- The exact, non-statistical random-op invariant kinds accepted for CONFIRMED. Distribution or
+statistical tests are never in this list. -/
+def exactRandomInvariants : List String :=
+  ["range", "permutation", "zero-support", "same-seed"]
+
+/-- `fuzz/random_ops.py`: exact invariants on random ops (range bounds, exact permutations,
+zero-probability support exclusion, and same-seed bitwise determinism; no statistical tests). -/
+def randomInvariant (j : Json) : List (String × Bool) :=
+  [("exact invariant", exactRandomInvariants.contains (str (get j "invariant"))),
+   ("violated", isTrue (get j "violated")),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("cpu", isTrue (get j "cpu_ok")),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
    ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder),
-   ("non-interference", nonInterference), ("layout-replay", layoutReplay)]
+   ("non-interference", nonInterference), ("layout-replay", layoutReplay),
+   ("random-invariant", randomInvariant)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
@@ -521,6 +536,23 @@ theorem layout_replay_confirmed {j : Json} (h : failing (layoutReplay j) = []) :
   simp only [layoutReplay, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
   refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2.1, this.2.2.2.2.2⟩
   have h3 := this.2.2.2.1
+  cases hr : strictInt (get j "reps") with
+  | none => simp [hr] at h3
+  | some r =>
+    simp only [hr, decide_eq_true_eq] at h3
+    exact ⟨r, rfl, h3⟩
+
+theorem random_invariant_confirmed {j : Json} (h : failing (randomInvariant j) = []) :
+    str (get j "invariant") ∈ exactRandomInvariants ∧
+      isTrue (get j "violated") = true ∧
+      (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      isTrue (get j "cpu_ok") = true ∧
+      pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [randomInvariant, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq,
+    List.contains_iff_mem] at this
+  refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
+  have h3 := this.2.2.1
   cases hr : strictInt (get j "reps") with
   | none => simp [hr] at h3
   | some r =>

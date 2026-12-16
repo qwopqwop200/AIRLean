@@ -49,6 +49,7 @@ SITES = {
     "airlean/fuzz/driver.py:crash_triage": (1, FUZZ),
     "airlean/fuzz/large_stride.py:check_probe": (1, FUZZ),
     "airlean/fuzz/metamorphic.py:run": (1, FUZZ),
+    "airlean/fuzz/random_ops.py:judge_violation": (1, LEAN),
     "airlean/fuzz/summary.py:write_summary": (2, READ),
     "airlean/fuzz/triage.py:_error_path": (1, FUZZ),
     "airlean/fuzz/triage.py:run": (2, LEAN),               # verdictcheck's fuzz gate + call-order observed gate
