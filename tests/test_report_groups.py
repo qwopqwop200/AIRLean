@@ -71,6 +71,33 @@ def test_readable_finding_line():
     assert lines2[-1].startswith("  next: ") and " export ./r.jsonl --fingerprint " in lines2[-1]
 
 
+def test_suspect_family_grouping():
+    """Template-instantiated SUSPECT findings (e.g. gep-roundtrip) collapse into one report entry
+    while JSON keeps every individual finding and DEFINITE findings stay separate."""
+    g1 = Finding("oob-read", SUSPECT, "radix_sort_float_4", "m", line=42, witness=(1, 0, 1),
+                 details={"rule": "gep-roundtrip", "owner": "library torch 2.15.0"})
+    g2 = Finding("oob-read", SUSPECT, "radix_sort_half_8", "m", line=48, witness=(1, 0, 2),
+                 details={"rule": "gep-roundtrip", "owner": "library torch 2.15.0"})
+    g3 = Finding("oob-read", SUSPECT, "radix_sort_int64_t_16", "m", line=55, witness=(1, 0, 3),
+                 details={"rule": "gep-roundtrip", "owner": "library torch 2.15.0"})
+    other_rule = Finding("oob-read", SUSPECT, "radix_sort_float_4", "m", line=60, witness=(1, 0, 4),
+                         details={"rule": "oob", "owner": "library torch 2.15.0"})
+    other_fam = Finding("oob-read", SUSPECT, "merge_path_float_4", "m", line=70, witness=(1, 0, 5),
+                        details={"rule": "gep-roundtrip", "owner": "library torch 2.15.0"})
+    d1 = Finding("oob-read", DEFINITE, "radix_sort_float_4", "m", line=42, witness=(1, 0, 1))
+    d2 = Finding("oob-read", DEFINITE, "radix_sort_half_8", "m", line=48, witness=(1, 0, 2))
+    gs = group_findings([g1, g2, g3, other_rule, other_fam, d1, d2])
+    assert gs == [[g1, g2, g3], [other_rule], [other_fam], [d1], [d2]]
+    lines = cli.format_group(gs[0])
+    assert lines[1] == ("  3 findings in family radix_sort (gep-roundtrip): "
+                        "radix_sort_float_4 (AIR line 42) (seq 1), "
+                        "radix_sort_half_8 (AIR line 48) (seq 2), "
+                        "radix_sort_int64_t_16 (AIR line 55) (seq 3)")
+    doc = cli.findings_document(analyze.Analysis(findings=[g1, g2, g3, other_fam]), [], 0)
+    assert len(doc["findings"]) == 4
+    assert [x["group"] for x in doc["findings"]] == [1, 1, 1, 2]
+
+
 def test_every_kind_has_advice():
     assert set(ADVICE) == KINDS - {"unsupported"} | {INVARIANT}
     assert advice(Finding("race", DEFINITE, "k", "m")) == ADVICE["race"]
