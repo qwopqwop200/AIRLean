@@ -567,3 +567,5 @@ end AxiomAudit
   AIRLean.Verdict.Seal.verifySeals_confirmed_needs_confirmed
   AIRLean.Verdict.Observed.harness_confirmed
   AIRLean.Verdict.Observed.call_order_confirmed
+  AIRLean.Verdict.Observed.non_interference_confirmed
+  AIRLean.Verdict.Observed.layout_replay_confirmed

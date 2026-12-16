@@ -382,11 +382,33 @@ def callOrder (j : Json) : List (String × Bool) :=
    ("cpu", isTrue (get j "cpu_ok")),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
+/-- `noninterference.py` (outside-view byte refill): refilling bytes strictly outside an input
+view (or past its storage extent) with sentinels A, B, A, B changes the output 3/3 on exact
+inputs while A1 == A2 and B1 == B2, and repeats in a fresh process. -/
+def nonInterference (j : Json) : List (String × Bool) :=
+  [("exact inputs", isTrue (get j "inputs_exact")),
+   ("differs", isTrue (get j "differs")),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("A/B/A/B stable", isTrue (get j "abab_stable")),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
+/-- `noninterference.py` (contiguous-copy layout replay): re-running a recorded exact op on
+contiguous copies of its non-contiguous inputs differs 3/3 on finite inputs, passes A/B/A/B
+stability, and repeats in a fresh process. -/
+def layoutReplay (j : Json) : List (String × Bool) :=
+  [("exact op", isTrue (get j "exact_op")),
+   ("finite inputs", !truthy (get j "specials")),
+   ("differs", isTrue (get j "differs")),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("A/B/A/B stable", isTrue (get j "abab_stable")),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
-   ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder)]
+   ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder),
+   ("non-interference", nonInterference), ("layout-replay", layoutReplay)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
@@ -470,6 +492,34 @@ theorem call_order_confirmed {j : Json} (h : failing (callOrder j) = []) :
   have := failing_nil h
   simp only [callOrder, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
   refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2.1, this.2.2.2.2.2.1, this.2.2.2.2.2.2⟩
+  have h3 := this.2.2.2.1
+  cases hr : strictInt (get j "reps") with
+  | none => simp [hr] at h3
+  | some r =>
+    simp only [hr, decide_eq_true_eq] at h3
+    exact ⟨r, rfl, h3⟩
+
+theorem non_interference_confirmed {j : Json} (h : failing (nonInterference j) = []) :
+    isTrue (get j "inputs_exact") = true ∧ isTrue (get j "differs") = true ∧
+      (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      isTrue (get j "abab_stable") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [nonInterference, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  refine ⟨this.1, this.2.1, ?_, this.2.2.2.1, this.2.2.2.2⟩
+  have h3 := this.2.2.1
+  cases hr : strictInt (get j "reps") with
+  | none => simp [hr] at h3
+  | some r =>
+    simp only [hr, decide_eq_true_eq] at h3
+    exact ⟨r, rfl, h3⟩
+
+theorem layout_replay_confirmed {j : Json} (h : failing (layoutReplay j) = []) :
+    isTrue (get j "exact_op") = true ∧ (!truthy (get j "specials")) = true ∧
+      isTrue (get j "differs") = true ∧ (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      isTrue (get j "abab_stable") = true ∧ pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [layoutReplay, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2.1, this.2.2.2.2.2⟩
   have h3 := this.2.2.2.1
   cases hr : strictInt (get j "reps") with
   | none => simp [hr] at h3

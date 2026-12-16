@@ -145,6 +145,45 @@ def _storage(torch, t):
     return int(p), int(n)
 
 
+def _view_desc(t, nbytes: int):
+    """View descriptor dict for a non-contiguous / offset / sub-storage MPS tensor, or None."""
+    try:
+        nel = int(t.numel())
+        if nel > (1 << 20):
+            return None
+        isz = int(t.element_size())
+        off = int(t.storage_offset()) * isz
+        contig = bool(t.is_contiguous())
+        if contig and off == 0 and nel * isz >= nbytes:
+            return None
+        return {
+            "nbytes": nbytes,
+            "offset": off,
+            "shape": [int(s) for s in t.shape],
+            "strides": [int(s) * isz for s in t.stride()],
+            "itemsize": isz,
+            "dtype": str(t.dtype).replace("torch.", ""),
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _emit_views(mark, lo: int, hi: int, read_views: dict, writes: set) -> None:
+    if mark is None or hi <= lo or not read_views:
+        return
+    for p, vlist in read_views.items():
+        if p in writes or not vlist:
+            continue
+        if any(v is None for v in vlist):
+            continue
+        try:
+            payload = json.dumps({"lo": lo, "hi": hi, "buffer": f"0x{p:x}", "views": vlist},
+                                 separators=(",", ":")).encode()
+            mark(b"airlean:view " + payload)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _tensors(torch, v):
     if isinstance(v, torch.Tensor):
         yield v
@@ -216,8 +255,7 @@ def install() -> bool:
         pass
     if os.environ.get("MTLREC_TORCH_MODE") == "0":
         return lib_mark(False)  # `--no-torch-mode`: aten ops get no extents and no lines
-    if not hasattr(TorchDispatchMode, "ignore_compile_internals"):
-        return lib_mark(False)  # older torch: an active mode would make torch.compile skip frames
+    has_ignore_compile = hasattr(TorchDispatchMode, "ignore_compile_internals")
 
     HOP = getattr(getattr(torch, "_ops", None), "HigherOrderOperator", None)
     tls_keys = _view_keys(torch)
@@ -242,10 +280,12 @@ def install() -> bool:
             if (HOP is not None and isinstance(func, HOP)) or not hasattr(func, "_schema"):
                 return func(*args, **kwargs)
             pushed = []
+            read_views: dict = {}
+            writes: set = set()
             s0 = -1
             try:
                 schema = func._schema
-                reads, writes = [], set()
+                reads = []
                 for i, a in enumerate(schema.arguments):
                     if i < len(args) and not a.kwarg_only:
                         v = args[i]
@@ -262,6 +302,11 @@ def install() -> bool:
                             writes.add(s[0])
                         else:
                             reads.append(s)
+                            vd = _view_desc(t, s[1])
+                            if vd is not None:
+                                read_views.setdefault(s[0], []).append(vd)
+                            elif s[0] in read_views:
+                                read_views[s[0]].append(None)
                 seen = set()
                 for p, n in reads:
                     if p in writes or p in seen:
@@ -293,6 +338,7 @@ def install() -> bool:
                     s1 = seq()
                     if mark is not None and s1 > s0:
                         site.write(mark, s0, s1, op=str(func), module=module_path())
+                        _emit_views(mark, s0, s1, read_views, writes)
                 except Exception:  # noqa: BLE001
                     pass
                 try:
@@ -311,6 +357,20 @@ def install() -> bool:
     m = _ExtentMode()
     m.__enter__()
     _installed = m
+    if not has_ignore_compile and hasattr(torch, "compile"):
+        # On PyTorch < 2.9, exit the dispatch mode before torch.compile so Dynamo still compiles.
+        _orig_compile = torch.compile
+
+        def _compile_no_mode(*cargs, **ckwargs):
+            global _installed
+            if _installed is m:
+                try:
+                    m.__exit__(None, None, None)
+                except Exception:  # noqa: BLE001
+                    pass
+                _installed = False
+            return _orig_compile(*cargs, **ckwargs)
+        torch.compile = functools.wraps(_orig_compile)(_compile_no_mode)
     return lib_mark(True)
 
 
@@ -344,6 +404,8 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
 
     def __call__(self, *args, **kwargs):
         pushed = []
+        arg_views: dict = {}
+        dup_ptrs: set = set()
         s0 = -1
         try:
             s0 = seq()
@@ -352,7 +414,14 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                     s = _storage(torch, t)
                     if s is not None:
                         push(*s)
+                        if s[0] in pushed:
+                            dup_ptrs.add(s[0])
                         pushed.append(s[0])
+                        vd = _view_desc(t, s[1])
+                        if vd is not None:
+                            arg_views.setdefault(s[0], []).append(vd)
+                        elif s[0] in arg_views:
+                            arg_views[s[0]].append(None)
         except Exception:  # noqa: BLE001 - no extents for this call; what was pushed is popped
             pass
         try:
@@ -363,7 +432,9 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                     pop(p)
                 s1 = seq() if mark is not None and s0 >= 0 else s0
                 if s1 > s0:
-                    site.write(mark, s0, s1, op="compile_shader")
+                    if site is not None:
+                        site.write(mark, s0, s1, op="compile_shader")
+                    _emit_views(mark, s0, s1, arg_views, dup_ptrs)
             except Exception:  # noqa: BLE001
                 pass
     cls.__call__ = __call__

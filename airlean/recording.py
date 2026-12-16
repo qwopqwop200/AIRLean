@@ -491,7 +491,7 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
       * sites: (pid, epoch) -> [(lo, hi, record)] of the "airlean:at" marks; the record of an
         aten op gets "lib": "torch VERSION" from the image's "airlean:lib" mark (pipeline.owner)."""
     res: dict = {}
-    marks, made, sites, torch_version = [], {}, {}, {}
+    marks, made, sites, views, torch_version = [], {}, {}, {}, {}
     starts: Counter = Counter()
     checked, invalid, libs = set(), set(), set()
     for m in iter_meta(rec, notes):
@@ -539,6 +539,14 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
                 continue
             if type(lo) is int and type(hi) is int and lo < hi and isinstance(r.get("at"), str):
                 sites.setdefault(image, []).append((lo, hi, r))
+        elif m.get("phase") == "mark" and str(m.get("label", "")).startswith(VIEW_MARK):
+            try:
+                r = json.loads(m["label"][len(VIEW_MARK):])
+                lo, hi, buf, vlist = r["lo"], r["hi"], r["buffer"], r["views"]
+            except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+                continue
+            if type(lo) is int and type(hi) is int and lo < hi and isinstance(buf, str) and isinstance(vlist, list):
+                views.setdefault((*image, buf), []).append((lo, hi, vlist))
         elif m.get("phase") == "extent":
             try:
                 e = (int(m["seq_lo"]), int(m["seq_hi"]), int(m["nbytes"]))
@@ -552,7 +560,7 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
                 r["lib"] = f"torch {v}"
     calls = {m[0] for m in marks if starts[m[0]] <= 1}
     return ({k: v for k, v in res.items() if starts[k[:2]] <= 1}, starts, checked, invalid, calls, made,
-            sites)
+            sites, {k: v for k, v in views.items() if starts[k[:2]] <= 1})
 
 
 ROTATED_MARK = "airlean:rotated "  # PATH: GPU work from here on went to recording PATH (airlean/api.py)
@@ -560,6 +568,7 @@ ARGS_MARK = "airlean:args "     # a custom-kernel call (airlean/record/pyhook/_a
 KERNEL_MARK = "airlean:kernel "  # a kernel made from Python source (both hooks there)
 AT_MARK = "airlean:at "         # Python call site of a range of dispatches (pyhook/_airlean_site.py)
 LIB_MARK = "airlean:lib "       # {"torch": VERSION, "mode": BOOL}: the torch hook's, once per process image
+VIEW_MARK = "airlean:view "     # non-contiguous/offset input tensor view descriptors (noninterference.py)
 
 
 def python_site(p: Optional[dict]) -> str:
@@ -648,6 +657,23 @@ def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid) -
                                            recorder_line, starts, checked, invalid)):
         if why:
             b.data_valid = False
+
+
+def attach_views(dispatches: list, views: dict) -> int:
+    """Attach recorded input tensor view descriptors (`d.extra["views"][b.index]`) from
+    `airlean:view` marks to bindings whose `buffer_id` and `seq` match."""
+    n = 0
+    for d in dispatches if views else ():
+        for b in d.buffers:
+            k = (d.pid, d.epoch, b.buffer_id)
+            if k not in views:
+                continue
+            for lo, hi, vlist in views[k]:
+                if lo <= d.seq < hi:
+                    d.extra.setdefault("views", {})[b.index] = vlist
+                    n += 1
+                    break
+    return n
 
 
 def attach_output_extents(dispatches: list, ext: dict) -> int:
@@ -1063,6 +1089,7 @@ def _complete(rec, batch: list, copies: dict, ext: list, meta: tuple, notes: Opt
         _attach_kernel_extents(batch, ext[0])
     attach_source_origins(ds, meta[5])
     attach_python_sites(ds, meta[6])
+    attach_views(ds, meta[7])
     attach_output_extents(ds, meta[0])
     return ds
 
