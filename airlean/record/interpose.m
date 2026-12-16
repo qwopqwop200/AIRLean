@@ -2308,23 +2308,65 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
             [known addObject:buf_id(r)];   // once, even if also found by the pointer scan
             [extra addObject:r];
         }
-    // GPU pointers passed by value.
-    for (NSArray *sc in scan) {
+    // GPU pointers passed by value (bounded BFS up to depth 3 across indirect resource buffers).
+    // scan entries: @[@"bytes"|"buffer"|"resource", index_or_bufid, NSData, @(depth)]
+    static const int MAX_PTR_DEPTH = 3;
+    static const NSUInteger MAX_PTR_EXTRA = 256;
+    NSMutableArray *queue = [NSMutableArray arrayWithCapacity:scan.count];
+    for (NSArray *sc in scan) [queue addObject:@[sc[0], sc[1], sc[2], @0]];
+    NSMutableDictionary *resDicts = [NSMutableDictionary dictionary]; // buf_id -> binding_dict
+    // Also snapshot and enqueue explicitly-resident (useResource:) buffers for depth-1 pointer scan.
+    for (id<MTLBuffer> r in extra) {
+        NSData *rraw = nil;
+        NSMutableDictionary *bd = binding_dict(r, -1, 0, &rraw, cb, seq);
+        NSString *rid = buf_id(r);
+        resDicts[rid] = bd;
+        if (rraw.length) {
+            NSData *slice = rraw.length <= SCAN_BUFFER_MAX ? rraw :
+                            [rraw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
+            [queue addObject:@[@"resource", rid, slice, @1]];
+        }
+    }
+    for (NSUInteger qi = 0; qi < queue.count; qi++) {
+        NSArray *sc = queue[qi];
+        NSString *kind = sc[0];
+        id holder = sc[1];
         NSData *raw = sc[2];
+        int depth = [sc[3] intValue];
         const uint8_t *p = raw.bytes;
         for (NSUInteger off = 0; off + 8 <= raw.length; off += 8) {
             uint64_t v; memcpy(&v, p + off, 8);
             uint64_t base = 0;
             id<MTLBuffer> t = lookup_gpu_address(v, &base);
             if (!t) continue;
-            [fix addObject:@{@"in": sc[0], @"index": sc[1], @"offset": @(off), @"target": buf_id(t),
-                             @"target_offset": @(v - base)}];
-            if (![known containsObject:buf_id(t)]) { [known addObject:buf_id(t)]; [extra addObject:t]; }
+            NSString *tid = buf_id(t);
+            if ([kind isEqualToString:@"resource"]) {
+                [fix addObject:@{@"in": @"resource", @"buffer": holder, @"offset": @(off),
+                                 @"target": tid, @"target_offset": @(v - base)}];
+            } else {
+                [fix addObject:@{@"in": kind, @"index": holder, @"offset": @(off),
+                                 @"target": tid, @"target_offset": @(v - base)}];
+            }
+            if (![known containsObject:tid] && extra.count < MAX_PTR_EXTRA) {
+                [known addObject:tid];
+                [extra addObject:t];
+                if (depth + 1 < MAX_PTR_DEPTH) {
+                    NSData *traw = nil;
+                    NSMutableDictionary *bd = binding_dict(t, -1, 0, &traw, cb, seq);
+                    resDicts[tid] = bd;
+                    if (traw.length) {
+                        NSData *slice = traw.length <= SCAN_BUFFER_MAX ? traw :
+                                        [traw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
+                        [queue addObject:@[@"resource", tid, slice, @(depth + 1)]];
+                    }
+                }
+            }
         }
     }
     BOOL none = NO;
     for (id<MTLBuffer> r in extra) {
-        NSMutableDictionary *bd = binding_dict(r, -1, 0, NULL, cb, seq);
+        NSString *rid = buf_id(r);
+        NSMutableDictionary *bd = resDicts[rid] ?: binding_dict(r, -1, 0, NULL, cb, seq);
         bd[@"resident"] = residency(e, r);
         none = none || [bd[@"resident"] isEqualToString:@"none"];
         [res addObject:bd];
@@ -2912,35 +2954,43 @@ static void recheck_snapshots(RecCB *s) {
 }
 
 // An encoder whose work the recorder does not follow (render, acceleration structures, resource
-// state) writes memory it cannot name: all memory is pending (is_dirty) until its command buffer
-// completes. Its work is not recorded: it runs no compute kernel.
-static void opaque_encoder(id cb) {
+// state, ML) writes memory it cannot name: all memory is pending (is_dirty) until its command
+// buffer completes, and an opaque_pass event is emitted into the ordering trace.
+static void opaque_encoder(id cb, NSString *kind) {
     RecCB *s = cb_state(cb);
+    uint64_t cbid = s ? s->cbid : 0;
     LOCK;
     if (s && !s->opaque && !s->released) { s->opaque = YES; g_opaque++; }
     UNLOCK;
+    emit(@{@"ev": @"opaque_pass", @"cb": @(cbid), @"kind": kind ?: @"unknown"});
 }
 
 static void hook_cb_class(Class c) {
     if (!claim(@"commandbuffer", c)) return;
     static const char *const opaque0[] = {"accelerationStructureCommandEncoder", "resourceStateCommandEncoder"};
+    static const char *const opaque0k[] = {"accel", "resource_state"};
     static const char *const opaque1[] = {"renderCommandEncoderWithDescriptor:",
         "parallelRenderCommandEncoderWithDescriptor:", "accelerationStructureCommandEncoderWithDescriptor:",
         "resourceStateCommandEncoderWithDescriptor:"};
-    for (size_t i = 0; i < 2; i++)
+    static const char *const opaque1k[] = {"render", "parallel_render", "accel", "resource_state"};
+    for (size_t i = 0; i < 2; i++) {
+        NSString *kind = [NSString stringWithUTF8String:opaque0k[i]];
         HOOK(c, opaque0[i], ^void *(id self) {
             ENTER(_n);
             void *r = ((IMP_o)_o)(self, _s);
-            if (outer && r) opaque_encoder(self);
+            if (outer && r) opaque_encoder(self, kind);
             LEAVE; return r;
         });
-    for (size_t i = 0; i < 4; i++)
+    }
+    for (size_t i = 0; i < 4; i++) {
+        NSString *kind = [NSString stringWithUTF8String:opaque1k[i]];
         HOOK(c, opaque1[i], ^void *(id self, id desc) {
             ENTER(_n);
             void *r = ((IMP_oo)_o)(self, _s, desc);
-            if (outer && r) opaque_encoder(self);
+            if (outer && r) opaque_encoder(self, kind);
             LEAVE; return r;
         });
+    }
     HOOK(c, "encodeWaitForEvent:value:", ^void(id self, id ev, uint64_t value) {
         ENTER(_n);
         if (outer && ev) {
@@ -4432,6 +4482,82 @@ static void hook_mtl4_queue_class(Class c) {
     });
 }
 
+@interface RecMLEnc : NSObject { @public
+    uint64_t cbid;
+    uint64_t encid;
+    uint64_t pipeid;
+    uint64_t argtable;
+    NSString *pipeLabel;
+} @end
+@implementation RecMLEnc @end
+
+static void hook_mtl4_ml_encoder_class(Class c) {
+    if (!c || !claim(@"mtl4_ml_encoder", c)) return;
+    HOOK(c, "setPipelineState:", ^void(id self, id pso) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) {
+                st->pipeid = pso ? obj_uid(pso) : 0;
+                NSString *lbl = nil;
+                if (pso && [pso respondsToSelector:@selector(label)]) {
+                    lbl = ((id (*)(id, SEL))objc_msgSend)(pso, @selector(label));
+                }
+                st->pipeLabel = [lbl isKindOfClass:[NSString class]] ? lbl : nil;
+            }
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, pso);
+        LEAVE;
+    });
+    HOOK(c, "setArgumentTable:", ^void(id self, id tbl) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) st->argtable = tbl ? obj_uid(tbl) : 0;
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, tbl);
+        LEAVE;
+    });
+    HOOK(c, "dispatchNetworkWithIntermediatesHeap:", ^void(id self, id heap) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            uint64_t cbid = st ? st->cbid : 0;
+            uint64_t encid = st ? st->encid : 0;
+            uint64_t pid = st ? st->pipeid : 0;
+            uint64_t tid = st ? st->argtable : 0;
+            uint64_t hid = heap ? obj_uid(heap) : 0;
+            NSString *lbl = (st && st->pipeLabel) ? st->pipeLabel : @"";
+            emit(@{@"ev": @"ml_dispatch", @"cb": @(cbid), @"enc": @(encid),
+                   @"pipeline": @(pid), @"label": lbl, @"arg_table": @(tid), @"heap": @(hid)});
+            write_line(g_meta, @{@"phase": @"ml_dispatch", @"cb": @(cbid), @"enc": @(encid),
+                                 @"pipeline": @(pid), @"label": lbl, @"arg_table": @(tid), @"heap": @(hid)});
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, heap);
+        LEAVE;
+    });
+    HOOK(c, "endEncoding", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecMLEnc *st = objc_getAssociatedObject(self, kState);
+            if (st) emit(@{@"ev": @"end", @"enc": @(st->encid)});
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+}
+
+static void mtl4_ml_encoder_created(id enc, id cb) {
+    if (!enc) return;
+    hook_mtl4_ml_encoder_class(object_getClass(enc));
+    RecCB *s = cb_state(cb);
+    RecMLEnc *st = [RecMLEnc new];
+    st->cbid = s ? s->cbid : 0;
+    st->encid = obj_uid(enc);
+    objc_setAssociatedObject(enc, kState, st, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    emit(@{@"ev": @"enc", @"enc": @(st->encid), @"cb": @(st->cbid), @"kind": @"ml", @"concurrent": @NO});
+}
+
 static void hook_mtl4_cb_class(Class c) {
     if (!claim(@"mtl4_commandbuffer", c)) return;
     HOOK(c, "beginCommandBufferWithAllocator:", ^void(id self, id alloc) {
@@ -4454,18 +4580,19 @@ static void hook_mtl4_cb_class(Class c) {
     });
     HOOK(c, "machineLearningCommandEncoder", ^void *(id self) {
         ENTER(_n);
+        void *r = ((IMP_o)_o)(self, _s);
         if (outer) {
             note_unsupported(@"MTL4MachineLearningCommandEncoder (its GPU work is not recorded)");
-            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self);
+            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self, @"ml");
+            if (r) mtl4_ml_encoder_created((__bridge id)r, self);
         }
-        void *r = ((IMP_o)_o)(self, _s);
         LEAVE; return r;
     });
     HOOK(c, "renderCommandEncoderWithDescriptor:", ^void *(id self, id desc) {
         ENTER(_n);
         if (outer) {
             note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
-            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self);
+            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self, @"render");
         }
         void *r = ((IMP_oo)_o)(self, _s, desc);
         LEAVE; return r;
@@ -4474,7 +4601,7 @@ static void hook_mtl4_cb_class(Class c) {
         ENTER(_n);
         if (outer) {
             note_unsupported(@"MTL4RenderCommandEncoder (its GPU work is not recorded)");
-            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self);
+            if (objc_getAssociatedObject(self, kState)) opaque_encoder(self, @"render");
         }
         void *r = ((void *(*)(id, SEL, id, NSUInteger))_o)(self, _s, desc, opt);
         LEAVE; return r;

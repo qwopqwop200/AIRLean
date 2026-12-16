@@ -94,7 +94,7 @@ indirect command buffers. The fields are those of `Dispatch` in `airlean/dispatc
 | `buffers` | list of [bindings](#bindings) | `setBuffer`-bound buffers |
 | `bytes_args` | list of `{index, data}` | `setBytes` arguments |
 | `resources` | list of bindings, `index` -1 | buffers reachable only through a GPU address stored in memory (`useResource`) |
-| `pointer_fixups` | list | `{in: bytes / buffer, index, offset, target, target_offset}`: an 8-byte GPU address inside `bytes_args[index]` or buffer `index` that points `target_offset` bytes into buffer `target` |
+| `pointer_fixups` | list | `{in: bytes / buffer / resource, index / buffer, offset, target, target_offset}`: an 8-byte GPU address inside `bytes_args[index]`, bound buffer `index`, or resource `buffer` (discovered via bounded depth-3 BFS) that points `target_offset` bytes into buffer `target` |
 | `nil_buffers` | list of ints, optional | indices bound with `setBuffer:nil` (the kernel sees a null pointer there); an index in neither `buffers`, `bytes_args` nor this list was never bound |
 | `origin` | string | `rec:pid=N`, then words: `mtl4` (a Metal 4 dispatch), `indirect(...)` (how the grid of an indirect dispatch was found), `icb(HOW cmd=N call=K)` (command `N` of an indirect command buffer, run by the process image's `K`-th `executeCommandsInBuffer` call; `HOW` `range` or `indirect-range`; `call` from format 2.2), `linked-functions` (linked functions with complete provenance), and a word ending in `(unsupported)` for each construct the recorder could not capture (`textures-bound`, `function-table`, `linked-functions` when one cannot be rebuilt, `unknown-gpu-address` and `argument-table-resource` for an argument-table address or `MTLResourceID` no recorded buffer has, ...): such a launch is not analysed (`textures-bound` only by stages other than the interpreter) |
 | `textures` | list, optional | the textures bound (`setTexture*`, an argument table): `{index, type, pixel_format, width, height, depth, mipmap_levels, array_length, storage, usage}`, plus `buffer`, `buffer_offset`, `bytes_per_row` for a texture made from a buffer (its writes make that buffer pending). The launch's origin has `textures-bound(unsupported)`: stage B analyses it ([apple-gpu.md](apple-gpu.md#8-textures)), every other stage skips it. Two launches whose textures differ in any field but `storage` and `usage` have different dedupe signatures |
@@ -187,6 +187,7 @@ Each has `phase`, `pid` and `epoch`.
 | `mark` | `label`, `seq` (the next dispatch) | `mtlrec_mark(label)` called by the program; labels starting `airlean:` come from the Python hook (below) |
 | `extent` | `buffer`, `nbytes`, `seq_lo`, `seq_hi` | a PyTorch op result occupied `[0, nbytes)` of the buffer for dispatches `[seq_lo, seq_hi)` |
 | `build-failed` | `kind` (`library` / `function` / `pipeline`), `api`, `name` (optional), `library_path` (optional), `caller_image` (optional), `error` (optional `NSError` text), `domain` / `code` (optional), `seq` | a Metal library, function, or compute-pipeline creation call returned `nil` |
+| `ml_dispatch` | `cb`, `enc`, `pipeline`, `label`, `arg_table`, `heap` | an `MTL4MachineLearningCommandEncoder` invoked `dispatchNetworkWithIntermediatesHeap:` |
 | `program-exit` | `returncode`, `stderr_tail` | written after recording by `recorder.record` when the recorded process exited non-zero |
 
 `env` says where the image ran: `executable` (the path it was started as), `python` (the
@@ -268,6 +269,8 @@ distinguishes buffers that reuse an address.
 | `host_signal` | `event`, `value` | `setSignaledValue:` on a shared event |
 | `release` | `uid`, `how` (`free` / `empty` / `volatile`), `pending` (`[[cb, status, committed]]`) | a buffer was freed (its dealloc) or made purgeable (`setPurgeableState:`) while command buffers that use it had not completed; `status` is each one's status at that moment (-1: unknown). Not written when none is pending |
 | `concurrent` | `enc`, `cb`, `sel`, `other_sel`, `tid`, `other_tid` | a thread called a hooked method of an encoder while another thread was inside one (once per encoder) |
+| `opaque_pass` | `cb`, `kind` (`render` / `parallel_render` / `accel` / `resource_state` / `ml`) | an unrecorded non-compute encoder was created on command buffer `cb` |
+| `ml_dispatch` | `cb`, `enc`, `pipeline`, `label`, `arg_table`, `heap` | an `MTL4MachineLearningCommandEncoder` dispatched a network |
 
 ### Guard mode events
 
