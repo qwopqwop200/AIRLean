@@ -1558,3 +1558,23 @@ def test_packed_float_fp8_exact_unpack_and_pack():
   ret void"""
     assert kinds(run(buggy, extra=decls)) == ["oob-write"]
     assert kinds(run(fixed, extra=decls)) == []
+
+
+def test_bf16_atomic_width_is_two_bytes():
+    """Regression for A8: `air.atomic.global.*.bf16` width must be 16 bits (2 bytes), not 0."""
+    decls = "declare bfloat @air.atomic.global.add.bf16(bfloat addrspace(1)*, bfloat, i32, i32, i1)\n"
+    # Buffer %out has 4 bytes (n=1 i32); byte offset 3 leaves 1 byte -> 2-byte bf16 atomic is OOB;
+    # byte offset 2 leaves 2 bytes (2-byte aligned) -> clean.
+    buggy = """  %raw = bitcast i32 addrspace(1)* %out to i8 addrspace(1)*
+  %p8 = getelementptr inbounds i8, i8 addrspace(1)* %raw, i32 3
+  %pbf = bitcast i8 addrspace(1)* %p8 to bfloat addrspace(1)*
+  %r = call bfloat @air.atomic.global.add.bf16(bfloat addrspace(1)* %pbf, bfloat 0xR3F80, i32 0, i32 2, i1 true)
+  ret void"""
+    fixed = """  %raw = bitcast i32 addrspace(1)* %out to i8 addrspace(1)*
+  %p8 = getelementptr inbounds i8, i8 addrspace(1)* %raw, i32 2
+  %pbf = bitcast i8 addrspace(1)* %p8 to bfloat addrspace(1)*
+  %r = call bfloat @air.atomic.global.add.bf16(bfloat addrspace(1)* %pbf, bfloat 0xR3F80, i32 0, i32 2, i1 true)
+  ret void"""
+    r_bug = run(buggy, n=1, extra=decls)
+    assert any(f.kind == "oob-write" and f.details.get("bytes") == 2 for f in r_bug.findings), r_bug.findings
+    assert run(fixed, n=1, extra=decls).findings == []

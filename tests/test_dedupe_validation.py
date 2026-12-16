@@ -206,6 +206,27 @@ def test_python_tracebacks_on_stderr_are_not_validation_reports():
     assert _parse_stderr(text) == [LOAD.format(64), "* frame #0: k() - /k.metal:3:1"]
 
 
+def test_bfloat_vector_function_constants_and_extra_stderr_markers():
+    """Regression for A8: bfloat2/3/4 function constants pack without KeyError and stderr
+    markers capture Invalid atomic, Stack Overflow, and validateComputeFunctionArguments."""
+    from airlean.gpu.runner import _parse_stderr, constant_bytes
+
+    dt2, b2 = constant_bytes({"type": "bfloat2", "value": [1.0, -2.0]})
+    assert dt2 == 122 and len(b2) == 4
+    dt3, b3 = constant_bytes({"type": "bfloat3", "value": [1.0, 2.0, 3.0]})
+    assert dt3 == 123 and len(b3) == 8  # 3-vector padded to 4 bfloat16 elements
+    dt4, b4 = constant_bytes({"type": "bfloat4", "value": [1.0, 2.0, 3.0, 4.0]})
+    assert dt4 == 124 and len(b4) == 8
+
+    stderr = "\n".join([
+        "Invalid atomic access at address 0x100",
+        "Stack Overflow in compute kernel k",
+        "validateComputeFunctionArguments: buffer(0) too small",
+    ])
+    got = _parse_stderr(stderr)
+    assert len(got) == 3 and all(k in "\n".join(got) for k in ("Invalid atomic", "Stack Overflow", "validateComputeFunctionArguments"))
+
+
 def test_frame_src_follows_line_directives():
     from airlean.gpucheck import frame_src
     src = "\n".join(["#include <metal_stdlib>", '#line 1 "mlx/kernels/utils.h"', "a", "b", "c",

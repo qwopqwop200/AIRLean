@@ -1844,7 +1844,9 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
       | .float k => k.bits
       | _ => 0
     | .cmpxchg .. => width vals[0]?
-    | .air name => (((name.splitOn ".").getLastD "").drop 1).toString.toNat?.getD 0
+    | .air name => match fk with
+      | some k => k.bits
+      | none => (((name.splitOn ".").getLastD "").drop 1).toString.toNat?.getD 0
   let n := w / 8
   let leaf : LTree := .leaf 0 n fk.isNone
   match ptr with
