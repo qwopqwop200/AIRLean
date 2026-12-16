@@ -494,6 +494,53 @@ def validation_findings(d: Dispatch, val, exact: bool, plain_status: str = "ok")
     return out
 
 
+def _cb_waves(ordered: list, events: Optional[dict] = None) -> list[list]:
+    """Partition recording-ordered dispatches into contiguous waves whose command buffers
+    `(pid, epoch, command_buffer)` do not overlap across wave boundaries.
+
+    Because `chain_to` only shares state within a command buffer (and cross-CB blits only
+    affect command buffers open at the same point in the trace), distinct waves can run
+    their phase-1 plain replays independently in parallel and produce identical chained
+    inputs to serial execution."""
+    if not ordered:
+        return []
+    key_to_idx = {d.key(): idx for idx, d in enumerate(ordered)}
+    first_of: dict = {}
+    last_of: dict = {}
+    for idx, d in enumerate(ordered):
+        cb = (d.pid, d.epoch, d.command_buffer)
+        first_of.setdefault(cb, idx)
+        last_of[cb] = idx
+    # If events record a blit on `cb` before an earlier dispatch of another command buffer,
+    # pull `cb`'s start back to that point so both command buffers stay in one wave.
+    for img, t in (events or {}).items():
+        cur_idx = -1
+        for op in t.ops:
+            if op.kind == "dispatch":
+                idx = key_to_idx.get((*img, op.seq))
+                if idx is not None:
+                    cur_idx = idx
+            else:
+                cb = (*img, op.cb)
+                if cb in first_of and cur_idx >= 0 and cur_idx < first_of[cb]:
+                    first_of[cb] = cur_idx
+    # Expand each index to the furthest end of any CB active at or before it.
+    span_end = [idx for idx in range(len(ordered))]
+    for cb, lo in first_of.items():
+        hi = last_of[cb]
+        if hi > span_end[lo]:
+            span_end[lo] = hi
+    waves: list[list] = []
+    start, end = 0, -1
+    for idx in range(len(ordered)):
+        if span_end[idx] > end:
+            end = span_end[idx]
+        if idx == end:
+            waves.append(ordered[start:idx + 1])
+            start = idx + 1
+    return waves
+
+
 def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int = 0,
                      only: Optional[set] = None, code_for=None,
                      dedupe: bool = True, plain_isolate: bool = True,
@@ -509,9 +556,11 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     them); analyze keeps those of the launch stage B runs per signature, so the bytes do not add
     up over a long recording.
 
-    Phase 1 (serial, in recording order): plain runs that chain outputs into later dispatches
-    of the same command buffer (through the blits recorded between them), the deduplication
-    decision and the nondeterminism repeats.
+    Phase 1: plain runs that chain outputs into later dispatches of the same command buffer
+    (through the blits recorded between them). With `workers > 1` and `plain_isolate=True`,
+    independent command-buffer waves (`_cb_waves`) run their phase-1 plain replays in parallel
+    while deduplication and timing-sensitive nondeterminism repeats (`repeats > 1`) stay
+    serialized in recording order (draining in-flight plain waves before running repeats).
     Phase 2: the validation replays, which depend only on phase 1's reconstructed inputs, run
     in `workers` parallel worker processes (default: half the cores, at most 8) while phase 1
     goes on, at most 2 * workers waiting, so the reconstructed inputs of a long recording are
@@ -617,43 +666,30 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         pending[ex.submit(run_job, job)] = job
         collect(2 * workers)
 
-    try:
-        prev = None
-        for d in ordered:
+    def run_wave_plain(wave: list, prev_key: Optional[tuple]) -> list:
+        """Run phase-1 plain chaining for one independent command-buffer wave."""
+        wstate: dict = {}
+        wprev = prev_key
+        out = []
+        for d in wave:
             if deadline is not None and time.monotonic() >= deadline:
                 break
-            done_a += 1
-            if stage_cb is not None:
-                stage_cb("stage A", done_a, total_a, "launches")
-            chain_to(state, d, prev, before, events)
-            prev = d.key()
-            inputs, exact = chained_inputs(state, d)
+            chain_to(wstate, d, wprev, before, events)
+            wprev = d.key()
+            inputs, exact = chained_inputs(wstate, d)
 
-            def forget(bs):
+            def wforget(bs):
                 for b in bs:
-                    state.pop((d.pid, d.epoch, d.command_buffer, b.buffer_id), None)
+                    wstate.pop((d.pid, d.epoch, d.command_buffer, b.buffer_id), None)
 
             why = not_replayable(d)
             if why:
-                forget([*d.buffers, *d.pointer_targets()])
-                put(GpuCheck(d, "not-replayable", exact, error=why))
+                wforget([*d.buffers, *d.pointer_targets()])
+                out.append((d, None, None, inputs, exact, None, why))
                 continue
 
-            sig = launch_signature(d) if dedupe else None
-            if (validate and dedupe and not exact and not keep_outputs
-                    and (only is None or d.key() in only) and sig in seen_exact):
-                # An exact-input replay of this signature already ran (validation + guards);
-                # skipping the plain/validation replay on garbage bytes avoids wasted GPU work
-                # and keeps coverage honest (duplicate launch signature, not unreconstructed).
-                forget([*d.buffers, *d.pointer_targets()])
-                put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
-                continue
-
-            # 1) plain run to obtain outputs for chaining (and for the nondeterminism check)
             code = code_for(d) if code_for else None
-            rd = replay_view(d)[0]      # what every replay of d runs
-            # the outputs are needed only to chain them, for the repeats and keep_outputs (copying
-            # them makes every page of every binding resident: 4 GiB for a 4 GiB buffer)
+            rd = replay_view(d)[0]
             plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
                                isolate=plain_isolate, outputs=exact or keep_outputs)
             if plain.status == "ok" and exact:
@@ -661,14 +697,14 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 for b in d.buffers:
                     key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
                     size = max(b.alloc_length or 0, b.offset + b.length)
-                    st = state.get(key)
+                    st = wstate.get(key)
                     had_before = st is not None and b.offset > 0 and st.has(0, b.offset)
                     if st is None or len(st.data) < size:
-                        st = state[key] = Chained(size)
+                        st = wstate[key] = Chained(size)
                         if b.exact():
                             st.write(b.offset, b.data)
                     if not st.write(b.offset, plain.buffers_out[b.index]):
-                        del state[key]
+                        del wstate[key]
                         continue
                     if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
                         pre = out_before.get(b.index)
@@ -677,73 +713,177 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                         if pre is not None and len(pre) == b.offset:
                             st.write(0, pre)
             else:
-                # a replay on stale/unknown inputs produces outputs we must not chain into later
-                # dispatches: they would then look "exact" (same failure mode as the merge-sort
-                # false positive)
-                forget(d.buffers)
-            # the buffers reached through stored pointers may have been written, and the replay
-            # returns the bound buffers only
-            forget(d.pointer_targets())
+                wforget(d.buffers)
+            wforget(d.pointer_targets())
+            out.append((d, rd, code, inputs, exact, plain, None))
+        return out
 
-            if not validate or (only is not None and d.key() not in only):
-                put(GpuCheck(d, plain.status, exact, inputs=inputs,
-                             outputs=dict(plain.buffers_out) if keep_outputs else {}))
-                continue
-            if dedupe:
-                if sig in seen_exact:
-                    put(GpuCheck(d, "duplicate" if exact else "duplicate-exact", exact, inputs=inputs))
-                    continue
-                if not exact and sig in seen_inexact:
-                    put(GpuCheck(d, "duplicate", False, inputs=inputs))
-                    continue
-                (seen_exact if exact else seen_inexact).add(sig)
+    waves = _cb_waves(ordered, events)
+    p1_workers = min(workers, 4) if (workers > 1 and plain_isolate and len(waves) > 1) else 1
+    p1_ex = cf.ThreadPoolExecutor(p1_workers) if p1_workers > 1 else None
+    p1_futs: dict[int, cf.Future] = {}
 
-            # 3) nondeterminism (race / uninitialised-read evidence)
-            nondet = []
-            ll = None
-            if repeats > 1 and exact and plain.status == "ok":
-                # the repeats run only where verdictcheck can confirm a race (no atomics); the
-                # AIR is that of the code the replays run
-                ll = (str(code) if code and str(code).endswith(".ll") else None if code
-                      or (d.extra or {}).get("linked_functions") else _ll_of(d))
-                if _atomics(ll) is False:
-                    # the runner writes each run's own replay addresses over stored pointers
-                    patched = _patched_bytes(rd)
-                    first = {b.index: _masked(plain.buffers_out.get(b.index), patched.get(b.index))
-                             for b in d.buffers}
-                    for _ in range(repeats - 1):
-                        again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
-                                           isolate=plain_isolate)
-                        if again.status != "ok":
-                            break
-                        diff = [b.index for b in d.buffers
-                                if _masked(again.buffers_out.get(b.index), patched.get(b.index))
-                                != first[b.index]]
-                        if diff:
-                            # a rewritten address the kernel reads (or copies) can make any output
-                            # differ between runs
-                            fixed = bool(rd.pointer_fixups)
-                            nondet.append(Finding(
-                                kind="race", tier=SUSPECT, kernel=d.kernel,     # nondet_tier decides
-                                message=(f"nondeterministic output in buffer(s) {diff} across "
-                                         f"identical replays of a kernel without atomics"
-                                         + ("; the replay rewrites GPU addresses stored in its "
-                                            "inputs, which may differ between runs" if fixed else "")),
-                                dispatch_origin=d.origin,
-                                details=dict(source="gpu-nondeterminism", inputs_exact=exact, buffers=diff,
-                                             pointer_fixups=fixed)))
-                            break
-            if exact and plain.status == "ok" and apple_origin(d):
-                nondet += guard_findings(rd, inputs, timeout_s, plain_isolate)
-            if exact and plain.status == "ok" and (d.extra or {}).get("views"):
-                from .noninterference import check_dispatch_noninterference
-                nondet += check_dispatch_noninterference(
-                    d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=timeout_s)
-            slots.append(None)
-            validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll))
+    def _finish_phase1_item(d, rd, code, inputs, exact, plain, why, drain_p1) -> None:
+        nonlocal done_a
+        done_a += 1
+        if stage_cb is not None:
+            stage_cb("stage A", done_a, total_a, "launches")
+        if why:
+            put(GpuCheck(d, "not-replayable", exact, error=why))
+            return
+        sig = launch_signature(d) if dedupe else None
+        if (validate and dedupe and not exact and not keep_outputs
+                and (only is None or d.key() in only) and sig in seen_exact):
+            put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
+            return
+        if not validate or (only is not None and d.key() not in only):
+            put(GpuCheck(d, plain.status, exact, inputs=inputs,
+                         outputs=dict(plain.buffers_out) if keep_outputs else {}))
+            return
+        if dedupe:
+            if sig in seen_exact:
+                put(GpuCheck(d, "duplicate" if exact else "duplicate-exact", exact, inputs=inputs))
+                return
+            if not exact and sig in seen_inexact:
+                put(GpuCheck(d, "duplicate", False, inputs=inputs))
+                return
+            (seen_exact if exact else seen_inexact).add(sig)
+
+        # 3) nondeterminism (race / uninitialised-read evidence)
+        nondet = []
+        ll = None
+        if repeats > 1 and exact and plain.status == "ok":
+            # the repeats run only where verdictcheck can confirm a race (no atomics); the
+            # AIR is that of the code the replays run
+            ll = (str(code) if code and str(code).endswith(".ll") else None if code
+                  or (d.extra or {}).get("linked_functions") else _ll_of(d))
+            if _atomics(ll) is False:
+                # Timing-sensitive: drain any concurrent phase-1 plain waves before repeats.
+                drain_p1()
+                patched = _patched_bytes(rd)
+                first = {b.index: _masked(plain.buffers_out.get(b.index), patched.get(b.index))
+                         for b in d.buffers}
+                for _ in range(repeats - 1):
+                    again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+                                       isolate=plain_isolate)
+                    if again.status != "ok":
+                        break
+                    diff = [b.index for b in d.buffers
+                            if _masked(again.buffers_out.get(b.index), patched.get(b.index))
+                            != first[b.index]]
+                    if diff:
+                        fixed = bool(rd.pointer_fixups)
+                        nondet.append(Finding(
+                            kind="race", tier=SUSPECT, kernel=d.kernel,     # nondet_tier decides
+                            message=(f"nondeterministic output in buffer(s) {diff} across "
+                                     f"identical replays of a kernel without atomics"
+                                     + ("; the replay rewrites GPU addresses stored in its "
+                                        "inputs, which may differ between runs" if fixed else "")),
+                            dispatch_origin=d.origin,
+                            details=dict(source="gpu-nondeterminism", inputs_exact=exact, buffers=diff,
+                                         pointer_fixups=fixed)))
+                        break
+        if exact and plain.status == "ok" and apple_origin(d):
+            nondet += guard_findings(rd, inputs, timeout_s, plain_isolate)
+        if exact and plain.status == "ok" and (d.extra or {}).get("views"):
+            from .noninterference import check_dispatch_noninterference
+            nondet += check_dispatch_noninterference(
+                d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=timeout_s)
+        slots.append(None)
+        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll))
+
+    try:
+        if p1_ex is not None:
+            prev_keys = [None, *(w[-1].key() for w in waves[:-1])]
+            next_sub = 0
+            window = 2 * p1_workers
+
+            def submit_more() -> None:
+                nonlocal next_sub
+                while next_sub < len(waves) and len(p1_futs) < window:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
+                    p1_futs[next_sub] = p1_ex.submit(run_wave_plain, waves[next_sub], prev_keys[next_sub])
+                    next_sub += 1
+
+            def drain_p1() -> None:
+                if p1_futs:
+                    cf.wait(list(p1_futs.values()))
+
+            submit_more()
+            for wi in range(len(waves)):
+                if wi not in p1_futs:
+                    break
+                wave_out = p1_futs.pop(wi).result()
+                submit_more()
+                for item in wave_out:
+                    if deadline is not None and time.monotonic() >= deadline:
+                        break
+                    _finish_phase1_item(*item, drain_p1)
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+        else:
+            prev = None
+            for d in ordered:
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
+                chain_to(state, d, prev, before, events)
+                prev = d.key()
+                inputs, exact = chained_inputs(state, d)
+
+                def forget(bs):
+                    for b in bs:
+                        state.pop((d.pid, d.epoch, d.command_buffer, b.buffer_id), None)
+
+                why = not_replayable(d)
+                if why:
+                    forget([*d.buffers, *d.pointer_targets()])
+                    _finish_phase1_item(d, None, None, inputs, exact, None, why, lambda: None)
+                    continue
+
+                sig = launch_signature(d) if dedupe else None
+                if (validate and dedupe and not exact and not keep_outputs
+                        and (only is None or d.key() in only) and sig in seen_exact):
+                    forget([*d.buffers, *d.pointer_targets()])
+                    done_a += 1
+                    if stage_cb is not None:
+                        stage_cb("stage A", done_a, total_a, "launches")
+                    put(GpuCheck(d, "duplicate-exact", False, inputs=inputs))
+                    continue
+
+                code = code_for(d) if code_for else None
+                rd = replay_view(d)[0]
+                plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+                                   isolate=plain_isolate, outputs=exact or keep_outputs)
+                if plain.status == "ok" and exact:
+                    out_before = getattr(plain, "buffers_before", None) or {}
+                    for b in d.buffers:
+                        key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
+                        size = max(b.alloc_length or 0, b.offset + b.length)
+                        st = state.get(key)
+                        had_before = st is not None and b.offset > 0 and st.has(0, b.offset)
+                        if st is None or len(st.data) < size:
+                            st = state[key] = Chained(size)
+                            if b.exact():
+                                st.write(b.offset, b.data)
+                        if not st.write(b.offset, plain.buffers_out[b.index]):
+                            del state[key]
+                            continue
+                        if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
+                            pre = out_before.get(b.index)
+                            if pre is None and b.data_before and len(b.data_before) == b.offset:
+                                pre = bytes(b.data_before)
+                            if pre is not None and len(pre) == b.offset:
+                                st.write(0, pre)
+                else:
+                    forget(d.buffers)
+                forget(d.pointer_targets())
+                _finish_phase1_item(d, rd, code, inputs, exact, plain, None, lambda: None)
 
         collect(0)
     finally:
+        if p1_ex is not None:
+            p1_ex.shutdown(cancel_futures=True)
         if ex is not None:
             ex.shutdown(cancel_futures=True)
         for w in pool_workers:
