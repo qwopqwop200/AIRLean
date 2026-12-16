@@ -4908,6 +4908,43 @@ static BOOL raw_meta(const char *body, BOOL wait) {
 // Txt). It reads g_seq before g_active_cbs, and a dispatch makes its command buffer active
 // before it takes its seq: a dispatch another thread records meanwhile comes after the exit
 // line's count (recording.gaps names it).
+static const char *crash_sig_name(int sig) {
+    switch (sig) {
+        case SIGABRT: return "SIGABRT";
+        case SIGSEGV: return "SIGSEGV";
+        case SIGBUS:  return "SIGBUS";
+        case SIGINT:  return "SIGINT";
+        case SIGHUP:  return "SIGHUP";
+        default:      return "SIGNAL";
+    }
+}
+
+// Async-signal-safe crash / interrupt handler (G1): writes a `"phase":"crashed"` record with
+// the signal name, dispatch count, command-buffer count and active (uncompleted) command-buffer
+// count, then restores SIG_DFL and re-raises the signal so the process dies identically.
+static void on_crash_signal(int sig) {
+    int saved = errno;
+    long seq = __atomic_load_n(&g_seq, __ATOMIC_SEQ_CST);
+    long cbs = __atomic_load_n(&g_cbid, __ATOMIC_SEQ_CST);
+    long active = atomic_load(&g_active_cbs);
+    if (g_started && !g_ended && getpid() == g_pid) {
+        char body[256];
+        Txt t = {body, 0, sizeof body, NO};
+        t_str(&t, "\"phase\":\"crashed\",\"signal\":\"");
+        t_str(&t, crash_sig_name(sig));
+        t_str(&t, "\",\"dispatches\":");
+        t_num(&t, seq);
+        t_str(&t, ",\"command_buffers\":");
+        t_num(&t, cbs);
+        t_str(&t, ",\"active_cbs\":");
+        t_num(&t, active);
+        if (!t.cut && raw_meta(body, NO)) g_ended = YES;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+    errno = saved;
+}
+
 static void on_sigterm(int sig) {
     int saved = errno;
     long seq = __atomic_load_n(&g_seq, __ATOMIC_SEQ_CST), cbs = __atomic_load_n(&g_cbid, __ATOMIC_SEQ_CST);
@@ -5433,6 +5470,14 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         if (!sigaction(SIGTERM, NULL, &term) && term.sa_handler == SIG_DFL) {
             term = (struct sigaction){.sa_handler = on_sigterm};
             sigaction(SIGTERM, &term, NULL);
+        }
+        static const int crash_sigs[] = {SIGABRT, SIGSEGV, SIGBUS, SIGINT, SIGHUP};
+        for (size_t i = 0; i < sizeof(crash_sigs) / sizeof(crash_sigs[0]); i++) {
+            struct sigaction cur;
+            if (!sigaction(crash_sigs[i], NULL, &cur) && cur.sa_handler == SIG_DFL) {
+                struct sigaction sa = {.sa_handler = on_crash_signal};
+                sigaction(crash_sigs[i], &sa, NULL);
+            }
         }
         pthread_atfork(fork_prepare, fork_parent, fork_child);
     }

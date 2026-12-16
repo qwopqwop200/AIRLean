@@ -66,6 +66,8 @@
         "gpu_validation": {"type": "string"},
         "recording": {"type": "array", "items": {"type": "string"},
                       "description": "parts of the recording found missing, naming the launches affected"},
+        "crashed": {"type": "boolean",
+                    "description": "true when at least one recorded process ended in phase 'crashed' (only completed command buffers trusted; completeness not claimed)"},
         "recorder": {"type": "array", "items": {"type": "string"},
                      "description": "what the recorder left out on purpose (not a reason for exit 3)"},
         "recorder_counts": {
