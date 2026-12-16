@@ -29,6 +29,14 @@ def test_wgsl_translator_missing_raises_clear_error(monkeypatch):
         conformance.translate_wgsl_to_msl("@compute fn k() {}")
 
 
+@pytest.mark.toolchain
+@pytest.mark.lean
+@pytest.mark.parametrize("case", conformance.CONFORMANCE_CASES, ids=lambda c: c.name)
+def test_conformance_case_stageb_gpu_free(case, tmp_path):
+    res = conformance.run_conformance_case(case, run_gpu=False, out_dir=tmp_path)
+    assert res.ok, f"{case.name} failed (GPU-free Stage B): {res}"
+
+
 @pytest.mark.gpu
 @pytest.mark.parametrize("case", conformance.CONFORMANCE_CASES, ids=lambda c: c.name)
 def test_conformance_case_matches_gpu_bit_for_bit(case, tmp_path):
