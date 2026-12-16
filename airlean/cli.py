@@ -933,6 +933,8 @@ def cmd_analyze(a) -> int:
         res = _analyze_and_print(all_ds, a, rec, path=rec)
         if a.perf:
             perf_channel(rec, gpu=not a.no_gpu and (not a.untrusted or a.allow_gpu))
+        if getattr(a, "diagnostics", False):
+            diagnostics_channel(rec)
     return _finish(res.findings, res.status, a.fail_on)
 
 
@@ -999,6 +1001,29 @@ def perf_channel(rec, gpu: bool) -> None:
 def cmd_perf(a) -> int:
     from . import perf
     perf.run(existing_recording(a.input), gpu=not a.no_gpu)
+    return 0
+
+
+def diagnostics_channel(rec) -> None:
+    """`analyze --diagnostics`: non-tiered operational diagnostics after the analysis.
+    Never changes findings or exit status."""
+    from . import diagnostics
+    try:
+        diags = diagnostics.diagnose_recording(rec)
+        print(diagnostics.format_diagnostics(diags))
+    except Exception as e:  # noqa: BLE001 - non-tiered channel must not alter exit status
+        print(f"airlean: diagnostics channel failed: {type(e).__name__}: {e}", file=sys.stderr)
+
+
+def cmd_diagnose(a) -> int:
+    from . import diagnostics
+    rec = existing_recording(a.input)
+    cmp = existing_recording(a.compare) if a.compare else None
+    diags = diagnostics.diagnose_recording(rec, compare_to=cmp)
+    if a.json:
+        print(json.dumps({"tiered": False, "diagnostics": [d.to_dict() for d in diags]}, indent=2))
+    else:
+        print(diagnostics.format_diagnostics(diags))
     return 0
 
 
@@ -2030,7 +2055,18 @@ def build_parser() -> argparse.ArgumentParser:
     an.add_argument("--perf", action="store_true",
                     help="then run the performance channel (as `airlean perf`): facts, not "
                          "findings, never in the exit status")
+    an.add_argument("--diagnostics", action="store_true",
+                    help="then run non-tiered operational diagnostics (as `airlean diagnose`): "
+                         "never affects findings or exit status")
     an.set_defaults(fn=cmd_analyze)
+
+    dg = sub.add_parser("diagnose", description="non-tiered operational diagnostics on a recording "
+                                                "(GPU timeouts, resource growth, kernel selection); exit 0")
+    dg.add_argument("input", metavar="REC.jsonl")
+    dg.add_argument("--compare", metavar="REC2.jsonl", default=None,
+                    help="second recording to compare kernel selection against")
+    dg.add_argument("--json", action="store_true", help="emit JSON output")
+    dg.set_defaults(fn=cmd_diagnose)
 
     pf = sub.add_parser("perf", description="performance facts of a recording, apart from the "
                                             "findings: GPU time per launch signature "

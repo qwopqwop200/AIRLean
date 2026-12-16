@@ -164,3 +164,74 @@ for _ in range(10):
     assert len(record([sys.executable, "-c", prog], rec_a)) == 10
     assert len(record([sys.executable, "-c", prog], rec_b)) == 10
     assert diagnose_recording(rec_a, compare_to=rec_b) == []
+
+
+@pytest.mark.gpu
+def test_a7_live_short_lived_buffers_emit_buffer_free_no_false_growth(tmp_path: Path):
+    """A7: live Metal recording allocating and freeing fresh buffers each iteration emits
+    `buffer_free` events so `resource_growth_diagnostics` does not falsely flag steady-state churn."""
+    from airlean import cli
+    from airlean.record.recorder import record
+
+    prog = """\
+import gc, Metal
+SRC = '''
+#include <metal_stdlib>
+using namespace metal;
+kernel void bump(device float* a [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    a[i] = float(i);
+}
+'''
+dev = Metal.MTLCreateSystemDefaultDevice()
+lib, _ = dev.newLibraryWithSource_options_error_(SRC, None, None)
+pso, _ = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("bump"), None)
+q = dev.newCommandQueue()
+for _ in range(16):
+    b = dev.newBufferWithLength_options_(256, Metal.MTLResourceStorageModeShared)
+    cb = q.commandBuffer()
+    enc = cb.computeCommandEncoder()
+    enc.setComputePipelineState_(pso)
+    enc.setBuffer_offset_atIndex_(b, 0, 0)
+    enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(64, 1, 1), Metal.MTLSizeMake(64, 1, 1))
+    enc.endEncoding()
+    cb.commit()
+    cb.waitUntilCompleted()
+    del enc, cb, b
+    gc.collect()
+"""
+    rec = tmp_path / "churn.jsonl"
+    record([sys.executable, "-c", prog], rec, events=True)
+    evp = Path(str(rec) + ".events.jsonl")
+    evs = [json.loads(line) for line in evp.read_text().splitlines() if line.strip()]
+    frees = [e for e in evs if e.get("ev") == "buffer_free"]
+    assert len(frees) >= 8, f"expected buffer_free events for cleanly freed buffers, got {len(frees)}"
+    assert resource_growth_diagnostics(rec) == []
+    assert cli.main(["diagnose", str(rec), "--json"]) == 0
+    assert cli.main(["analyze", str(rec), "--no-gpu", "--diagnostics"]) == 0
+
+
+def test_a7_cli_diagnose_json_and_text(tmp_path: Path, capsys):
+    """A7: `airlean diagnose` CLI exits 0 (non-tiered) in both text and JSON modes."""
+    from airlean import cli
+
+    rec = tmp_path / "grow.jsonl"
+    rec.write_text("")
+    ev = Path(str(rec) + ".events.jsonl")
+    rows = []
+    n = 0
+    for i in range(16):
+        rows.append({"n": n, "pid": 1, "epoch": 0, "ev": "buffer", "uid": 100 + i, "len": 4096})
+        n += 1
+        rows.append({"n": n, "pid": 1, "epoch": 0, "ev": "dispatch", "cb": 1, "enc": 1, "seq": i})
+        n += 1
+    ev.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+
+    assert cli.main(["diagnose", str(rec), "--json"]) == 0
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["tiered"] is False
+    assert any(d["channel"] == "resource-growth" for d in doc["diagnostics"]), doc
+
+    assert cli.main(["diagnose", str(rec)]) == 0
+    out = capsys.readouterr().out
+    assert "[resource-growth]" in out
+

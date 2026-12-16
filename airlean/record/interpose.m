@@ -1873,6 +1873,7 @@ static void buffer_released(long uid, const void *ptr, NSString *how) {
     }
     t_depth--;
     if (pending.count) emit(@{@"ev": @"release", @"uid": @(uid), @"how": how, @"pending": pending});
+    else if ([how isEqualToString:@"free"]) emit(@{@"ev": @"buffer_free", @"uid": @(uid)});
 }
 
 // [buffer_id, uid] of a buffer for the ordering trace (registers it first)
