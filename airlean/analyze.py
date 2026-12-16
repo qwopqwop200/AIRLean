@@ -193,6 +193,24 @@ def _est_work(d: Dispatch, tgs) -> int:
     return est_tgs * n_threads
 
 
+def _tg_count(d: Dispatch) -> int:
+    tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]
+    return tpg[0] * tpg[1] * tpg[2]
+
+
+def _alloc_tg_threads(d: Dispatch, *, in_flight: int, remaining: int, workers: int, cpus: int,
+                      used_cores: int) -> int:
+    """Cores for one launch's parallel TG runner: single-TG launches get 1 core; multi-TG
+    launches inherit spare cores not needed by other active/queued worker slots, capped by
+    their TG count and `cpus`."""
+    n_tgs = _tg_count(d)
+    if n_tgs <= 1 or cpus <= 1:
+        return 1
+    need_others = max(0, min(workers, remaining) - 1 - in_flight)
+    avail = max(1, cpus - used_cores - need_others)
+    return min(n_tgs, cpus, avail)
+
+
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
              first, out):
     for d in ds:
@@ -214,11 +232,10 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
         return out
     if len(todo) > 1:
         todo.sort(key=lambda d: _est_work(d, threadgroups), reverse=True)
-    tg_threads = max(1, (os.cpu_count() or 1) // max(1, min(workers, max(1, len(todo)))))
     # a dead worker (killed, out of memory, a crash in native code) breaks the whole pool and
     # every launch still queued in it: retry those once in a new pool
     for _attempt in range(2):
-        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups, tg_threads), workers, out, n, progress)
+        todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), workers, out, n, progress)
         if not todo:
             return out
     for d in todo:
@@ -266,29 +283,57 @@ def _crashed(d, why: str, how: str = "worker crashed"):
 
 
 def _sem_pool(todo, args, workers, out, n, progress) -> list:
-    """Run `todo` in a pool of `workers` processes (_sem_one with `args` after the launch),
-    appending reports to `out`; return the launches lost because the pool broke."""
+    """Run `todo` in a pool of `workers` processes (_sem_one with `args` and a dynamically
+    allocated `tg_threads` per launch), appending reports to `out`; return the launches lost
+    because the pool broke."""
     import concurrent.futures as cf
     import multiprocessing as mp
+    from collections import deque
     from concurrent.futures.process import BrokenProcessPool
+    cpus = max(1, os.cpu_count() or 1)
+    pending = deque(todo)
     broken = []
     wait = True
     ex = cf.ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
     try:
-        futs = {ex.submit(_sem_one, (d, *args)): d for d in todo}
-        for f in cf.as_completed(futs):
-            try:
-                r = f.result()
-            except BrokenProcessPool:
-                broken.append(futs[f])
-                continue
-            except ToolError:
-                raise
-            except Exception as e:  # noqa: BLE001 - one launch must not stop the batch
-                r = _crashed(futs[f], f"{type(e).__name__}: {e}")
-            out.append(r)
-            if progress:
-                progress(len(out) - 1, n, r)
+        futs: dict = {}        # Future -> (Dispatch, allocated_cores)
+        used_cores = 0
+
+        def _fill():
+            nonlocal used_cores
+            while pending and len(futs) < workers:
+                d = pending.popleft()
+                remaining = len(futs) + 1 + len(pending)
+                cores = _alloc_tg_threads(d, in_flight=len(futs), remaining=remaining,
+                                          workers=workers, cpus=cpus, used_cores=used_cores)
+                futs[ex.submit(_sem_one, (d, *args, cores))] = (d, cores)
+                used_cores += cores
+
+        _fill()
+        while futs:
+            done, _ = cf.wait(futs, return_when=cf.FIRST_COMPLETED)
+            pool_broken = False
+            for f in done:
+                d, cores = futs.pop(f)
+                used_cores -= cores
+                try:
+                    r = f.result()
+                except BrokenProcessPool:
+                    broken.append(d)
+                    pool_broken = True
+                    continue
+                except ToolError:
+                    raise
+                except Exception as e:  # noqa: BLE001 - one launch must not stop the batch
+                    r = _crashed(d, f"{type(e).__name__}: {e}")
+                out.append(r)
+                if progress:
+                    progress(len(out) - 1, n, r)
+            if pool_broken:
+                broken.extend(pending)
+                pending.clear()
+            else:
+                _fill()
     except Interrupted:
         wait = False        # the interrupt stopped the workers
         raise
