@@ -432,3 +432,18 @@ def test_every_not_analysed_reason_has_remediation():
     lines = cli.coverage_lines(c)
     for r in reasons:
         assert any(line.startswith(f"  not analysed: {r} 1") and "; " in line for line in lines), (r, lines)
+
+
+def test_validation_blind_spot_coverage_notes():
+    """Launches using binary archives or sparse resources emit coverage notes."""
+    d_plain = Dispatch(kernel="plain", seq=0)
+    d_arch = Dispatch(kernel="archived_k", seq=1, extra={"binary_archives": 1})
+    d_sparse = Dispatch(kernel="sparse_k", seq=2, extra={"textures": [{"index": 0, "sparse": True}]})
+    assert analyze.validation_blind_spots([d_plain]) == []
+    notes = analyze.validation_blind_spots([d_plain, d_arch, d_sparse])
+    assert len(notes) == 2
+    assert "binary archives: 1 launches of 1 kernels (archived_k)" in notes[0]
+    assert "sparse resource residency: 1 launches of 1 kernels (sparse_k)" in notes[1]
+    res = analyze.run_pipeline([d_arch, d_sparse], None, analyze.Options(gpu=False, sem=False, hazard=False))
+    lines = cli.coverage_lines(res.coverage)
+    assert any("binary archives" in x for x in lines) and any("sparse resource residency" in x for x in lines)

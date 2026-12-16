@@ -508,7 +508,7 @@ class Progress:
     the time limit, so an estimate was off tenfold in a newcomer's first run."""
 
     def __init__(self):
-        self.tty = sys.stderr.isatty()
+        self.tty = sys.stderr.isatty() and not os.environ.get("NO_COLOR")
         self.t0 = time.monotonic()
         self.last = None
 
