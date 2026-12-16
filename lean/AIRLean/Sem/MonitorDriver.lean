@@ -251,6 +251,7 @@ def texAnswer (texs : Array Tex) (zeroOf : Ty → Option Val) (name : String) (t
       | some v => pure (some v, false, some (l, n))
       | none => pure (some u, true, none)
     | .error _ => pure (some u, true, none)
+  | .store .. => .error "aliased buffer texture write"
 
 /-- Does a call with operands `args` name a texture or sampler handle? -/
 def texCall (texs : Array Tex) (args : Array Val) : Bool :=

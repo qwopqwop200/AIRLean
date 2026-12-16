@@ -215,14 +215,23 @@ structure Bytes where
   before : Option ByteArray
   exact : Bool := true
 
-/-- Thread count limit of the bytes the replay allocates. -/
+/-- Thread count limit of the bytes the replay allocates (default 256 MiB). -/
 def maxBytes : Nat := 256 * 1024 * 1024
 
-/-- Per-thread step budget (`run_dispatch`'s `max_steps_per_thread`). -/
+/-- Per-thread step budget (`run_dispatch`'s `max_steps_per_thread`, default 2,000,000). -/
 def stepCap : Nat := 2000000
 
-/-- Scheduler moves of the threadgroup. -/
+/-- Scheduler moves of the threadgroup (default 2^28). -/
 def moveCap : Nat := 1 <<< 28
+
+/-- Configurable resource limits of a witness replay (`airlean-check --max-*`). -/
+structure Limits where
+  maxBytes : Nat := maxBytes
+  stepCap : Nat := stepCap
+  moveCap : Nat := moveCap
+  traceCap : Nat := 1 <<< 20
+  releaseCap : Nat := 1024
+  deriving Repr, Inhabited
 
 /-- Allocation `view` of `size` bytes whose bytes in bounds are those of allocation `base` (in
 address space `space`) from offset `at_` on (`aliasMem`). -/
@@ -416,7 +425,8 @@ bytes there; they are a slot (`Launch.slots`, `slotAt`). Not modelled: a fixup t
 cannot read, a target bound only as views with logical lengths, not in the recording, or not
 made resident, a holder other views share or that does not hold the 8 bytes. -/
 def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) (binds : Array Bound)
-    (total : Nat) (la : Launch M) (allowNonRes : Bool := false) : Except String (Launch M) := do
+    (total : Nat) (la : Launch M) (allowNonRes : Bool := false) (byteCap : Nat := maxBytes) :
+    Except String (Launch M) := do
   if d.fixups.isEmpty then return la
   let mut la := la
   let mut total := total
@@ -441,7 +451,7 @@ def storedPointers (fill : String) (d : Dispatch) (bytesOf : Binding → Bytes) 
             let x := bytesOf r
             let size := max (r.allocLength.getD 0) (r.offset + max r.length ((x.data.map (·.size)).getD 0))
             total := total + size
-            if total > maxBytes then throw "more than 256 MiB of memory"
+            if total > byteCap then throw s!"more than {byteCap} bytes of memory"
             let mut data := fillBytes fill "" 4 size
             let mut known : List (Nat × Nat) := []
             if x.exact || fill == "zero" then
@@ -519,7 +529,7 @@ def gaTable (d : Dispatch) (binds : Array Bound) (names : Array (Nat × String))
 `fill`, or why it is not modelled. Under `zero` an inexact snapshot keeps its bytes (as the
 interpreter's runs do); under another fill it is unknown bytes too. -/
 def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → Bytes) (f : Function)
-    (ki : KernelInfo) (allowNonRes : Bool := false) : Except String (Launch M) := do
+    (ki : KernelInfo) (allowNonRes : Bool := false) (byteCap : Nat := maxBytes) : Except String (Launch M) := do
   let mut m := mach.empty
   let mut total := 0
   let mut gen := false
@@ -542,7 +552,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     if let .func .. := mod.resolve g.ty then continue
     let .ok i := L.info g.ty | continue
     total := total + i.alloc
-    if total > maxBytes then throw "more than 256 MiB of memory"
+    if total > byteCap then throw s!"more than {byteCap} bytes of memory"
     let (m', p) := mach.alloc m g.as i.alloc none
     m := m'
     allocs := allocs.push (g.as, p.alloc, i.alloc)
@@ -616,7 +626,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
       else
         let size := len.getD 0
         total := total + size
-        if total > maxBytes then throw "more than 256 MiB of memory"
+        if total > byteCap then throw s!"more than {byteCap} bytes of memory"
         let (m', ptr) := mach.alloc m 3 size none
         m := m'
         allocs := allocs.push (3, ptr.alloc, size)
@@ -630,7 +640,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
         match if off then none else d.bytesArgs.find? (·.1 == Int.ofNat idx) with
         | some (_, bs) =>
           total := total + bs.size
-          if total > maxBytes then throw "more than 256 MiB of memory"
+          if total > byteCap then throw s!"more than {byteCap} bytes of memory"
           let (m', ptr) := mach.alloc m 2 bs.size (some bs)
           m := m'
           allocs := allocs.push (2, ptr.alloc, bs.size)
@@ -644,7 +654,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
             -- `_deref_size(...) or ka.buffer_size or 4096`
             let size := [derefSize p.attrs, ka.bufferSize].findSome? (·.filter (· != 0)) |>.getD 4096
             total := total + size
-            if total > maxBytes then throw "more than 256 MiB of memory"
+            if total > byteCap then throw s!"more than {byteCap} bytes of memory"
             gen := true
             let (m', ptr) := mach.alloc m as size (some (fillBytes fill ka.typeName (ka.typeSize.getD 4) size))
             m := m'
@@ -678,7 +688,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
               let n := ((bytesOf v).data.map (·.size)).getD 0
               max h (max (v.allocLength.getD 0) (v.offset + max v.length n))) 0
             total := total + hi
-            if total > maxBytes then throw "more than 256 MiB of memory"
+            if total > byteCap then throw s!"more than {byteCap} bytes of memory"
             match shared.find? (·.1.1 == b.bufferId) with
             | some ((_, sp0), p0) =>
               -- bound in another address space too: an allocation of its own (pointers of this
@@ -719,7 +729,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
             | some l => if l < 0 then throw s!"buffer({idx}): a negative logical length" else pure l.toNat
           if size > max b.length dsize then throw s!"buffer({idx}): a logical length past its bytes"
           total := total + size
-          if total > maxBytes then throw "more than 256 MiB of memory"
+          if total > byteCap then throw s!"more than {byteCap} bytes of memory"
           let given := (mine.data.getD .empty).extract 0 size
           if !mine.exact || given.size < size then gen := true
           let mut ptr : Ptr := default
@@ -762,7 +772,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     let lo := vs.foldl (fun l v => min l v.offset) ((vs.head?.map (·.offset)).getD 0)
     let hi := vs.foldl (fun h v => max h (v.offset + max v.length (((bytesOf v).data.map (·.size)).getD 0))) lo
     total := total + (hi - lo)
-    if total > maxBytes then throw "more than 256 MiB of memory"
+    if total > byteCap then throw s!"more than {byteCap} bytes of memory"
     let put (data : ByteArray) (v : Binding) : ByteArray :=
       let x := bytesOf v
       match x.data with
@@ -789,7 +799,7 @@ def setup (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → By
     | none => true
   let texs ← Texture.make line texArgs views reached fixed
   let la ← storedPointers mach fill d bytesOf binds total
-    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs } allowNonRes
+    { mem := m, args, builtins, names, globals, gen, alias, allocs, abase, texs } allowNonRes byteCap
   return { la with ga := gaTable d binds la.names, nonres := nonresTable d }
 
 end
@@ -1756,6 +1766,8 @@ def rgo (q : Eval.Prog) : Nat → RTh P → Group.Yield (RTh P) M
           .load l n line rt fun r bs => match f bs with
             | some v => { r with th := GroupEval.resumed r.th (some v) }
             | none => { r with th := GroupEval.resumed r.th (some u), chose := true }
+        | some (.store l bs) =>
+          .store l bs line { rt with th := GroupEval.resumed rt.th none }
         | some (.fail w) => .fault (.unsupported w) line rt
         | none =>
         if let some r := (unknownMemAt unknownMem poisonOf e).orElse fun _ => slotAt cd poisonOf slots e then
@@ -2979,7 +2991,8 @@ variable {P M : Type} [Inhabited P] [Inhabited M] (mach : Machine P M) (mod : IR
 /-- Replay claim `c` on launch `d` (`line`: its recording line, `bytesOf`: the interpreter's
 bytes per binding index) with the unknown bytes under fill `fill`; and whether the launch has
 unknown bytes (otherwise every fill gives this run). -/
-def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → Bytes) (c : Claim) :
+def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → Bytes) (c : Claim)
+    (lim : Limits := {}) :
     Outcome × Bool := Id.run do
   let L := Layout.ofModule mod
   let some f := mod.function? d.kernel | return (.unsupported s!"the AIR has no function {d.kernel}", false)
@@ -2987,7 +3000,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     | return (.unsupported s!"{d.kernel} is not a kernel", false)
   if !(d.dispatchKind == "threads" || d.dispatchKind == "threadgroups") then
     return (.unsupported s!"a {d.dispatchKind} dispatch", false)
-  let la ← match setup mach mod L fill d line bytesOf f ki (c.expect matches .nonResident) with
+  let la ← match setup mach mod L fill d line bytesOf f ki (c.expect matches .nonResident) lim.maxBytes with
     | .ok la => pure la
     | .error w => return (.unsupported s!"the launch has {w}", false)
   -- views of one MTLBuffer read and write its bytes
@@ -3015,9 +3028,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let tprios := tensorPrios mod
   let go (ops : Ops P) (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) :
       Group.Yield (RTh P) M :=
-    rgo (M := M) ops prog cd stepCap poisonOf probe want unk la.slots la.ga
+    rgo (M := M) ops prog cd lim.stepCap poisonOf probe want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf, tprios }
-      q (stepCap + 1) rt
+      q (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem
   for name in mod.staticInits do
@@ -3027,7 +3040,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       { tg := ⟨0, 0, 0⟩, lid := ⟨0, 0, 0⟩, tsz := one, dispatchTsz := one, tgs := one, grid := one, tidx := 0 }
     let .ok t := Eval.start prog ctx sfi #[] | return un s!"static initialiser {name} cannot start"
     let nx := go ops (fun _ _ _ => false) (fun _ => false) {}
-    let .ok (st, true) := Group.loop nx mach.bytes moveCap
+    let .ok (st, true) := Group.loop nx mach.bytes lim.moveCap
         (Group.start nx (fun _ => { th := { t, pm := mach.priv 0 }, idx := 0 }) 1 0 mem) []
       | return un s!"static initialiser {name} does not finish"
     let fin := st.ths.map (·.state)
@@ -3075,7 +3088,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let nx := go ops want unk hk
     let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
-    pure (replayLoop nx bytes port poisonOf moveCap { st with traceCap := cap })
+    pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap })
   -- a threadgroup that parks on a spin-wait runs again after the threadgroups launched before
   -- it, each alone to its end (`releaseCap`, "Spin-waits on other threadgroups")
   let tgAllocs := (la.allocs.filter (·.1 == 3)).map (·.2.1)
@@ -3088,8 +3101,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let r ← runOnce ops nanExact bytes want unk hk cap tg m
     let .ok (_, false) := r | pure r
     if tgLinOf tg == 0 then return r
-    if tgLinOf tg > releaseCap then
-      throw s!"cannot check (limit): the threadgroup spin-waits, and the {tgLinOf tg} threadgroups launched before it are more than the replay runs to release it ({releaseCap})"
+    if tgLinOf tg > lim.releaseCap then
+      throw s!"cannot check (limit): the threadgroup spin-waits, and the {tgLinOf tg} threadgroups launched before it are more than the replay runs to release it ({lim.releaseCap})"
     let mut m := m
     for lin in [0:tgLinOf tg] do
       let other := coordOf lin
@@ -3150,14 +3163,14 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       first := false
       -- a parked threadgroup is not released by running earlier ones again (`runTg`): `m`
       -- already holds the partner's writes; the part of the run before it parked is judged
-      let r ← match runOnce ops false mach.lax never known hk traceCap tg m with
+      let r ← match runOnce ops false mach.lax never known hk lim.traceCap tg m with
         | .ok r => pure r
         | .error w => return un w
       let (st, done) := match r with
         | .ok (st, fin) => (st, fin)
         | .error (_, st) => (st, false)
       if !done then complete := false
-      if st.trace.size ≥ traceCap then complete := false
+      if st.trace.size ≥ lim.traceCap then complete := false
       let fin := st.ths.map (·.state)
       if exact.isNone then
         exact := (knownValues fin).orElse fun _ =>
@@ -3333,7 +3346,7 @@ with machine `mach` (built for the parsed module) under each fill the certificat
 (`witness.fill`, one of `fills` or a list of them). Confirmed when every fill confirms; refuted
 when one refutes. -/
 def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine P M) (cert : Json) (r : Recording) (d : Dispatch)
-    (raw : ByteArray) (air : String) : CheckM Unit := do
+    (raw : ByteArray) (air : String) (lim : Limits := {}) : CheckM Unit := do
   if (get? cert "schema_version").bind intOf != some 2 then
     unchecked "replay: needs a version-2 certificate"
   -- a kernel the target driver renamed (`uniquify_kernel_names`: `name__` and 10 hex digits of
@@ -3382,7 +3395,7 @@ def hook {P M : Type} [Inhabited P] [Inhabited M] (mach : IR.Module → Machine 
     ((got.find? (·.1 == (b.index, b.bufferId))).map (·.2)).getD ⟨none, none, true⟩
   let mut outs : Array (String × Outcome) := #[]
   for fl in fs do
-    let (o, gen) := replay (mach mod) mod fl d line bytesOf c
+    let (o, gen) := replay (mach mod) mod fl d line bytesOf c lim
     outs := outs.push (fl, o)
     if !gen then break
   let under (fl : String) : String := if outs.size > 1 then s!" ({fl} fill)" else ""
