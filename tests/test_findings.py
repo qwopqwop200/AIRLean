@@ -318,6 +318,26 @@ def test_preview_producer_stays_suspect_after_a_preview_promotion():
     assert (f.tier, f.details["preview_tier"]) == (SUSPECT, CONFIRMED)
 
 
+def test_preview_table_matches_docs_and_current_version_scheme():
+    """Every previewTable entry uses the 0.1.0 public version scheme and appears in docs/findings.md
+    with an explicit review target."""
+    import re
+    from airlean import verdict
+    preview = verdict.ask([{"op": "tables"}])[0]["preview"]
+    assert preview and all(v == "0.1.0" for v in preview.values())
+    text = (REPO / "docs" / "findings.md").read_text()
+    part = text[text.index("| Entry | Since | Review target | What |"):]
+    part = part[:part.index("\n## ", 1)]
+    documented = {}
+    for entries, since, target in re.findall(
+        r"^\| ([^|]+) \| ([0-9]+\.[0-9]+\.[0-9]+) \| ([0-9]+\.[0-9]+\.[0-9]+) \|", part, re.M
+    ):
+        for name in re.findall(r"`([\w-]+)`", entries):
+            documented[name] = (since, target)
+    assert set(documented) == set(preview)
+    assert all(since == preview[k] and target == "0.2.0" for k, (since, target) in documented.items())
+
+
 def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
     """On a build outside Lean's testedBuilds, CONFIRMED/DEFINITE findings resting on MEASURED
     rules become SUSPECT while spec-only rules stay at their tier."""

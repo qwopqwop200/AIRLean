@@ -15,22 +15,22 @@ from typing import Optional
 # CONFIRMED/DEFINITE on the controls and a library suite; then it leaves this table.
 # Checkers that promote a finding (details["observed"]) are listed too.
 PREVIEW: dict = {
-    "tensor-op": "0.2.0",          # Metal 4 matmul2d / convolution2d models, launch contract
-    "boundary-rows": "0.2.0",      # row-replication oracle of the boundary engine (airlean/fuzz/boundary.py)
-    "hazard-sem": "0.2.0",         # races of the all-threadgroup access-set runs (airlean/hazard/)
-    "dispatch-race-war-waw": "0.2.0",  # dispatch races whose differing bytes are WAR/WAW only
-    "neighbour-fill": "0.2.0",     # OOB promoted to CONFIRMED by a sentinel-fill GPU replay
-    "host-race": "0.4.0",          # CPU access to a buffer of an in-flight command buffer (airlean/hazard/host.py)
-    "hazard-unwritten": "0.4.0",   # reads of MLX custom kernel output bytes never written (airlean/hazard/unwritten.py)
-    "oob-annotated": "0.3.0",      # reads outside a range the program declared (airlean.client.extent)
-    "api-lifetime": "0.2.0",       # buffer freed under a pending command buffer (airlean/apicheck.py)
-    "api-concurrent": "0.2.0",     # one encoder used by two threads at once (airlean/apicheck.py)
-    "api-validation": "0.2.0",     # curated Metal API-validation messages (airlean/apicheck.py)
-    "precision": "0.2.0",          # shadow-precision mode, SUSPECT only (airlean/precision.py)
-    "infinite-loop": "0.2.0",      # proven non-termination (tests/sem_ref/loops.py)
-    "non-resident": "0.2.0",       # a buffer reached by GPU address without residency (airlean/apicheck.py)
-    "linked-pipeline": "0.2.0",    # pipelines rebuilt or AIR joined with linked functions (gpu/runner.py, pipeline.link_visible)
-    "live-validation": "0.2.0",    # shader validation of a second run of the program (airlean/live.py)
+    "tensor-op": "0.1.0",          # Metal 4 matmul2d / convolution2d models, launch contract
+    "boundary-rows": "0.1.0",      # row-replication oracle of the boundary engine (airlean/fuzz/boundary.py)
+    "hazard-sem": "0.1.0",         # races of the all-threadgroup access-set runs (airlean/hazard/)
+    "dispatch-race-war-waw": "0.1.0",  # dispatch races whose differing bytes are WAR/WAW only
+    "neighbour-fill": "0.1.0",     # OOB promoted to CONFIRMED by a sentinel-fill GPU replay
+    "host-race": "0.1.0",          # CPU access to a buffer of an in-flight command buffer (airlean/hazard/host.py)
+    "hazard-unwritten": "0.1.0",   # reads of MLX custom kernel output bytes never written (airlean/hazard/unwritten.py)
+    "oob-annotated": "0.1.0",      # reads outside a range the program declared (airlean.client.extent)
+    "api-lifetime": "0.1.0",       # buffer freed under a pending command buffer (airlean/apicheck.py)
+    "api-concurrent": "0.1.0",     # one encoder used by two threads at once (airlean/apicheck.py)
+    "api-validation": "0.1.0",     # curated Metal API-validation messages (airlean/apicheck.py)
+    "precision": "0.1.0",          # shadow-precision mode, SUSPECT only (airlean/precision.py)
+    "infinite-loop": "0.1.0",      # proven non-termination (tests/sem_ref/loops.py)
+    "non-resident": "0.1.0",       # a buffer reached by GPU address without residency (airlean/apicheck.py)
+    "linked-pipeline": "0.1.0",    # pipelines rebuilt or AIR joined with linked functions (gpu/runner.py, pipeline.link_visible)
+    "live-validation": "0.1.0",    # shader validation of a second run of the program (airlean/live.py)
 }
 
 
