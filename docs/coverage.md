@@ -156,9 +156,13 @@ targets' unanalysed launches are Apple MPS code (stage B skips it unless `--appl
 launches with tensor operations. The MLX targets run in float32; float16 or bfloat16 checkpoints
 would reach the half-precision instantiations.
 
-Not covered by a target: stable-diffusion.cpp (its smallest checkpoints are 1-2 GB), candle,
-mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple kernels, whose findings stay
-SUSPECT).
+`airlean.targets.sdcpp` reuses the ggml Metal target for `stable-diffusion.cpp` diffusion
+kernels (`conv2d`/`im2col`, `GROUP_NORM`, `UPSCALE`/`PAD`, attention/activations), either via
+ggml's `test-backend-ops` (`SD_OPS_RUNS`) or a `sd-cli` binary with a small random-weight
+checkpoint.
+
+Not covered by a target: candle, mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
+kernels, whose findings stay SUSPECT).
 
 ## Stage B support (`--support`)
 
