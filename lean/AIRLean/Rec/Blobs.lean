@@ -120,11 +120,19 @@ theorem unshuffle4_shuffle4 (bs : ByteArray) : unshuffle4 (shuffle4 bs) = bs := 
   cases bs with
   | mk data => simp [unshuffle4, shuffle4, unshuffle4Arr_shuffle4Arr]
 
+/-- Maximum uncompressed size of a single blob record (64 MiB; recorder chunks are 4 MiB). -/
+def maxRecordBytes : Nat := 64 * 1024 * 1024
+
+/-- Maximum nesting depth and visited nodes for manifest size traversal. -/
+def maxManifestDepth : Nat := 16
+def maxManifestNodes : Nat := 65536
+
 structure Store where
   path : System.FilePath
   index : HashMap String BlobRec
   reader : Reader
   cache : IO.Ref (HashMap String ByteArray × Nat)
+  sizes : IO.Ref (HashMap String Nat)
 
 def Store.open (path : System.FilePath) (notes : IO.Ref (Array String)) : IO Store := do
   let r ← Reader.open path
@@ -147,7 +155,7 @@ def Store.open (path : System.FilePath) (notes : IO.Ref (Array String)) : IO Sto
   let size := (← System.FilePath.metadata path).byteSize.toNat
   if pos != size then
     notes.modify (·.push s!"{path}: torn last blob record dropped (byte {pos})")
-  return { path, index, reader := ← Reader.open path, cache := ← IO.mkRef ({}, 0) }
+  return { path, index, reader := ← Reader.open path, cache := ← IO.mkRef ({}, 0), sizes := ← IO.mkRef {} }
 
 def Store.entry (s : Store) (id : String) : IO BlobRec :=
   match s.index.get? id with
@@ -157,6 +165,8 @@ def Store.entry (s : Store) (id : String) : IO BlobRec :=
 /-- (kind, content) of record `id`, checked against its id. -/
 def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
   let e ← s.entry id
+  if e.n > maxRecordBytes then
+    corrupt s!"blob {id} of {s.path} claims {e.n} bytes, above cap of {maxRecordBytes}"
   if let some v := (← s.cache.get).1.get? id then return (e.kind, v)
   s.reader.seek e.ofs
   let raw ← s.reader.read e.sn
@@ -176,11 +186,28 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
 def chunkIds (manifest : ByteArray) : Array String :=
   (Array.range (manifest.size / 16)).map fun i => Sha256.hex (manifest.extract (16 * i) (16 * i + 16))
 
-partial def Store.size (s : Store) (id : String) : IO Nat := do
+private partial def Store.sizeAux (s : Store) (id : String) (depth : Nat) (visiting : List String)
+    (nodes : IO.Ref Nat) : IO Nat := do
+  if let some sz := (← s.sizes.get).get? id then return sz
+  if depth > maxManifestDepth then
+    corrupt s!"manifest depth exceeds {maxManifestDepth} in {s.path}"
+  if visiting.contains id then
+    corrupt s!"cyclic blob manifest {id} in {s.path}"
+  let cnt ← nodes.modifyGet fun n => (n + 1, n + 1)
+  if cnt > maxManifestNodes then
+    corrupt s!"manifest traversal exceeds {maxManifestNodes} nodes in {s.path}"
   let e ← s.entry id
-  if e.kind == 0 then return e.n
+  if e.kind == 0 then
+    s.sizes.modify (·.insert id e.n)
+    return e.n
   let (_, m) ← s.record id
-  (chunkIds m).foldlM (fun acc c => return acc + (← s.size c)) 0
+  let total ← (chunkIds m).foldlM (fun acc c => return acc + (← s.sizeAux c (depth + 1) (id :: visiting) nodes)) 0
+  s.sizes.modify (·.insert id total)
+  return total
+
+def Store.size (s : Store) (id : String) : IO Nat := do
+  let nodes ← IO.mkRef 0
+  s.sizeAux id 0 [] nodes
 
 /-- Bytes `[lo, lo + n)` of blob `id`. A chunk of a manifest that is not in the store is
 corruption even outside the range (its length is unknown, so the positions after it are). -/

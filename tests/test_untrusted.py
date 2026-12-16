@@ -242,3 +242,68 @@ def test_b2_scrub_env_and_rlimit_preexec(monkeypatch):
     assert int(r.stdout.strip()) <= 30
 
 
+def test_b4_jsonl_line_cap_zlib_bomb_and_manifest_dag(tmp_path):
+    """B4: read_lines enforces max_line_bytes, Store rejects oversized zlib records before
+    decompressing, and Store.size memoizes diamond DAGs while rejecting deep/cyclic manifests."""
+    import hashlib
+    import zlib
+    from airlean import recording
+
+    # 1. Oversized single JSONL line is rejected without reading unbounded memory
+    big_jsonl = tmp_path / "big.jsonl"
+    big_jsonl.write_text('{"x":"' + ("a" * 2048) + '"}\n')
+    with pytest.raises(ToolError, match="line exceeds"):
+        list(recording.read_lines(big_jsonl, max_line_bytes=256))
+
+    # 2. Forged u32 uncompressed length > MAX_BLOB_RECORD_BYTES is rejected before zlib inflate
+    bomb_path = tmp_path / "bomb.blobs"
+    payload = zlib.compress(b"\x00" * 1024)
+    fake_id = b"\xaa" * 16
+    with bomb_path.open("wb") as fh:
+        fh.write(recording._RECORD.pack(fake_id, 200 << 20, len(payload), 0, 1))
+        fh.write(payload)
+    fd0 = os.open(bomb_path, os.O_RDONLY)
+    try:
+        st_bomb = recording.Store((str(bomb_path), recording._stamp(fd0)))
+    finally:
+        os.close(fd0)
+    with pytest.raises(ToolError, match="above cap"):
+        st_bomb._record(fake_id)
+
+    # 3. Diamond manifest DAG (2^12 = 4096 paths, depth 12) completes instantly via memoization;
+    #    depth > MAX_MANIFEST_DEPTH (20) is rejected cleanly.
+    dag_path = tmp_path / "dag.blobs"
+    leaf = b"ABCD"
+    leaf_id = hashlib.sha256(b"\x00" + leaf).digest()[:16]
+    records = [(leaf_id, leaf, 0)]
+    cur = leaf_id
+    for _ in range(12):
+        body = cur + cur
+        mid = hashlib.sha256(b"\x01" + body).digest()[:16]
+        records.append((mid, body, 1))
+        cur = mid
+    ok_root = cur
+    for _ in range(8):
+        body = cur + cur
+        mid = hashlib.sha256(b"\x01" + body).digest()[:16]
+        records.append((mid, body, 1))
+        cur = mid
+    too_deep_root = cur
+    with dag_path.open("wb") as fh:
+        for bid, body, kind in records:
+            fh.write(recording._RECORD.pack(bid, len(body), len(body), kind, 0))
+            fh.write(body)
+    fd = os.open(dag_path, os.O_RDONLY)
+    try:
+        stamp = recording._stamp(fd)
+    finally:
+        os.close(fd)
+    st_dag = recording.Store((str(dag_path), stamp))
+    assert st_dag.size(ok_root) == 4 * (2 ** 12)
+    # Fresh store (no warm cache from ok_root) hits MAX_MANIFEST_DEPTH on 20-level chain
+    st_dag_deep = recording.Store((str(dag_path), stamp))
+    with pytest.raises(ToolError, match="manifest depth exceeds"):
+        st_dag_deep.size(too_deep_root)
+
+
+
