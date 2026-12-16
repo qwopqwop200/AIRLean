@@ -203,7 +203,11 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    - the facts and observations Python sends to a decider (access sets, AIR facts, GPU runs),
      each named in the "Tested only" column above;
    - the parts of the finder and the monitor that "Soundness of the monitor's DEFINITE" and
-     "Soundness of the finder" list as not proved.
+     "Soundness of the finder" list as not proved. Parallel threadgroup execution
+     (`tg_threads > 1` in `lean/LeanEval.lean`) is kept out of the DEFINITE trust base:
+     whenever a run that committed parallel threadgroups produces any DEFINITE finding,
+     `LeanEval.recheckPar` re-runs the same threadgroups sequentially (`tg_threads = 1`) and
+     emits the result only when both runs agree (`status = "error"`, exit 4 on any mismatch).
 
 ## Theorems
 
@@ -1811,7 +1815,8 @@ between different bits, and then the result does not depend on the operand order
    parametricity (their `tport` callbacks are proved monotone by `tport_hz_mono`). An
    `infinite-loop` is never DEFINITE (not replayed: `findings.guard_tiers`).
 2. `MemSh` parallel-TG overlay mode (`ov = some _`) and `Hz` parallel-TG log mode (`log = some _`)
-   and `hzOut` serialization (flat `MemSh` and direct `Hz` masks are proved above).
+   and `hzOut` serialization (flat `MemSh` and direct `Hz` masks are proved above; any parallel-TG
+   DEFINITE finding is rechecked sequentially by `LeanEval.recheckPar` with exit 4 on mismatch).
 3. Stage D's classes (`LeanEval.dxViews`, `DiffExec.post`), beyond `untie`.
 4. The `ptrtoint`, raw-address and paged tables of the setup (`Cfg`, `SizesAgree` for device
    buffers).

@@ -1915,12 +1915,14 @@ def runParChunk (cfg : Finder.Cfg) (s : Setup) (args : Array Arg) (gs : GroupSpe
 launch as the interpreter does (the caller falls back). With `dx`, stage D's reference run
 (`dxViews` in `dir`); with `stopAfterMs`, no threadgroup starts after that many milliseconds. -/
 def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts := none)
-    (stopAfterMs : Option Nat := none) (mem0 : Option Mem := none) : E (Except String Json) := do
+    (stopAfterMs : Option Nat := none) (mem0 : Option Mem := none)
+    (forceSeq : Bool := false) (onlyTgs : Option (Array Json) := none) :
+    E (Except String (Json × Bool × Array Json)) := do
   let t0 ← IO.monoMsNow
   let ⟨case, _, mod, kernel, L, ops, s, args, gv, prog, _, ftz, _, cap, cd, _, prep, rcp?, math?⟩ := c
   let m0 := mem0.getD s.mem
   let noMem := optBool case "no_memory" false
-  let tgThreads := (case.getObjValAs? Nat "tg_threads").toOption.getD 1
+  let tgThreads := if forceSeq then 1 else (case.getObjValAs? Nat "tg_threads").toOption.getD 1
   let opts ← fld case "options"
   -- an access-set run of the inter-dispatch checker (`hzOut`): the case allocations it tracks,
   -- its time limit (a stage B run's: `time_limit_ms` of the case)
@@ -1928,7 +1930,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
   let hzTrack ← match hzCase.bind (·.getObjValAs? (Array Nat) "track" |>.toOption) with
     | some t => pure t
     | none => if hzCase.isNone then pure #[] else trackedAllocs case
-  let deadline ← match (hzCase.getD case).getObjValAs? Nat "time_limit_ms" |>.toOption with
+  let deadline ← if onlyTgs.isSome then pure none else
+    match (hzCase.getD case).getObjValAs? Nat "time_limit_ms" |>.toOption with
     | some ms => pure (some ((← IO.monoMsNow) + ms))
     | none => pure none
   let mut timedOut := false
@@ -2147,7 +2150,10 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       g := { g' with r := { g'.r with init := false }, perTg := #[], lins := g.lins.push none }
   let maxTotal := (case.getObjValAs? Nat "max_total_steps").toOption
   let mut ran : Array Json := #[]
-  let tgsArr ← arr case "threadgroups"
+  let mut usedPar := false
+  let tgsArr ← match onlyTgs with
+    | some ts => pure ts
+    | none => arr case "threadgroups"
   let gs ← groupSpec c
   let runSeqTg (g : FGrid) (lin : Nat) (init : Array Th) : E (Except String FGrid) := do
     let idx := g.perTg.size
@@ -2244,6 +2250,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
           match outs[i]! with
           | some o =>
             if canCommit g baseNanSize batchW o then
+              usedPar := true
               ran := ran.push (coords tg)
               let g1 := g
               g := { m := {}, r := { ms := {} } }
@@ -2381,7 +2388,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     (if timedOut && hzTrack.isEmpty then [("timed_out", Json.bool true)] else []) ++
     (r.tr.map fun w => [("trace", traceJson w)]).getD [] ++
     -- the interpreter's stop (`StopDispatch`): its reason, with the findings so far
-    (r.stopped.map fun w => [("stopped", Json.str w)]).getD [] ++ dxOut)))
+    (r.stopped.map fun w => [("stopped", Json.str w)]).getD [] ++ dxOut), usedPar, ran))
 
 /-- What Python's messages and its choice of monitor read of the kernel's module (`Launch` in
 `airlean/leanstageb.py`): the names of its functions, its texture arguments (`[slot, name]`) and
@@ -2429,8 +2436,43 @@ def dxRun (dir : System.FilePath) (c : Case) (j : Json) : E Json := do
                     mcRel := (j.getObjValAs? Float "mc_rel").toOption.getD o.mcRel,
                     noapx := (j.getObjValAs? Bool "noapprox").toOption.getD false }
   match ← finder c dir (some o) ((j.getObjValAs? Nat "stop_after_ms").toOption) with
-  | .ok j => pure (withSetup c j)
+  | .ok (j, _, _) => pure (withSetup c j)
   | .error why => unsupported s!"finder: {why}"
+
+def hasDefinite (j : Json) : Bool :=
+  ((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).any fun f =>
+    (f.getObjValAs? String "tier").toOption == some "definite"
+
+def parSeqAgree (j jSeq : Json) : Bool :=
+  j.getObjValD "findings" == jSeq.getObjValD "findings" &&
+  j.getObjValD "threadgroups" == jSeq.getObjValD "threadgroups" &&
+  j.getObjValD "steps" == jSeq.getObjValD "steps" &&
+  j.getObjValD "read_tainted" == jSeq.getObjValD "read_tainted" &&
+  j.getObjValD "generated" == jSeq.getObjValD "generated" &&
+  j.getObjValD "stopped" == jSeq.getObjValD "stopped" &&
+  j.getObjValD "stopped_nonterminating" == jSeq.getObjValD "stopped_nonterminating" &&
+  j.getObjValD "cut" == jSeq.getObjValD "cut" &&
+  j.getObjValD "inexact" == jSeq.getObjValD "inexact" &&
+  j.getObjValD "memory" == jSeq.getObjValD "memory"
+
+/-- Re-run a parallel-TG launch that produced any DEFINITE finding sequentially (`tg_threads = 1`)
+on the same threadgroups; disagreeing is a tool error (exit 4). -/
+def recheckPar (dir : System.FilePath) (rcp? : Option ByteArray) (math? : Option MathTab.Tab)
+    (j : Json) (usedPar : Bool) (ranTgs : Array Json) : E Json := do
+  if !usedPar || !hasDefinite j then return j
+  let cSeq ← load dir rcp? math?
+  let m0 := cSeq.s.mem
+  let cSeq := { cSeq with s := { cSeq.s with mem := {} } }
+  match ← finder cSeq dir none none (some m0) true (some ranTgs) with
+  | .ok (jSeq, _, _) =>
+    if parSeqAgree j jSeq then
+      pure (j.setObjVal! "seq_rechecked" (Json.bool true))
+    else
+      stop (Json.mkObj [("status", "error"),
+        ("reason", "parallel-tg definite finding disagreed with sequential recheck")])
+  | .error why =>
+    stop (Json.mkObj [("status", "error"),
+      ("reason", s!"parallel-tg definite finding failed sequential recheck: {why}")])
 
 /-- The finder's result, else the evaluator's with the reason the finder gave up
 (`findings_unsupported`); with `findings_only` set in the case, the reason alone. -/
@@ -2443,11 +2485,15 @@ def run (dir : System.FilePath) (trace : Bool := false) (rcp? : Option ByteArray
     let m0 := c.s.mem
     let c := { c with s := { c.s with mem := {} } }
     match ← finder c dir none none (some m0) with
-    | .ok j => pure (withSetup c j)
+    | .ok (j, usedPar, ranTgs) =>
+      let j ← recheckPar dir rcp? math? j usedPar ranTgs
+      pure (withSetup c j)
     | .error why => unsupported s!"finder: {why}"
   else
     match ← finder c dir with
-    | .ok j => pure (withSetup c j)
+    | .ok (j, usedPar, ranTgs) =>
+      let j ← recheckPar dir rcp? math? j usedPar ranTgs
+      pure (withSetup c j)
     | .error why =>
       let j ← tryCatch (plain c false) fun e => match Json.parse e with
         | .ok j => throw (j.setObjVal! "findings_unsupported" why).compress
@@ -2508,7 +2554,7 @@ def symbInput (dir : System.FilePath) (c : Case) (cadical : String) : E AIRLean.
   let finderOn (tg : Dim3) : IO (Except String Json) := do
     let case := (c.case.setObjVal! "threadgroups" (Json.arr #[coords tg])).setObjVal! "findings_only" true
     match ← (finder { c with case } dir).run with
-    | .ok (.ok j) => match j.getObjValAs? String "stopped" with
+    | .ok (.ok (j, _, _)) => match j.getObjValAs? String "stopped" with
       | .ok w => pure (.error w)
       | .error _ => pure (.ok j)
     | .ok (.error why) => pure (.error s!"finder: {why}")
@@ -2693,7 +2739,7 @@ def main (args : List String) : IO UInt32 := do
     | _ => pure none
   let stdin ← IO.getStdin
   let out ← IO.getStdout
-  -- `--symb`: a tool bug (status `error`) makes the exit status 4
+  -- a tool error (status `error`) makes the exit status 4
   let mut failed := false
   let cad ← if args.contains "--symb" || args.contains "--symb-debug" then LeanEval.cadicalPath else pure ""
   repeat
@@ -2709,10 +2755,9 @@ def main (args : List String) : IO UInt32 := do
         | some m => LeanEval.observe path m rcp? math?
         | none => LeanEval.run path trace rcp? math?).run catch e => pure (.error
       (Json.mkObj [("status", "error"), ("reason", toString e)]).compress)
-    if mode == some "symb" then
-      if let .error s := r then
-        if (Json.parse s).toOption.any (fun j => (j.getObjValAs? String "status").toOption == some "error") then
-          failed := true
+    if let .error s := r then
+      if (Json.parse s).toOption.any (fun j => (j.getObjValAs? String "status").toOption == some "error") then
+        failed := true
     let body := match r with
       | .ok j => j.compress
       | .error s => s

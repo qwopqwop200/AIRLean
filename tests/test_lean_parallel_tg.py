@@ -1,12 +1,16 @@
 """Parity tests for parallel threadgroup evaluation (`tg_threads > 1`) in `leaneval`."""
 from __future__ import annotations
 
+import json
+import subprocess
+
 import numpy as np
 import pytest
 
 from air_ref import air_file
-from airlean import leanstageb
+from airlean import leanexe, leanstageb
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.errors import ToolError
 from airlean.hazard.access import run_access
 from airlean.runopts import SemOptions
 from test_sem_ir import STORE, mod
@@ -51,12 +55,14 @@ def _assert_stageb_parity(ll, d, *, tg_sample="all"):
     return r1, r4
 
 
-def _assert_raw_memory_parity(ll, d, n_tgs):
+def _assert_raw_memory_parity(ll, d, n_tgs, *, expect_rechecked=False):
     tgs = [(i, 0, 0) for i in range(n_tgs)]
     opt = SemOptions()
     a1 = leanstageb.ask(ll, d, tgs, 0, 2_000_000, opt, 60.0, {"findings_only": True, "tg_threads": 1})
     a4 = leanstageb.ask(ll, d, tgs, 0, 2_000_000, opt, 60.0, {"findings_only": True, "tg_threads": 4})
     assert a1["status"] == "ok" and a4["status"] == "ok"
+    assert a1.get("seq_rechecked") is None
+    assert bool(a4.get("seq_rechecked")) is expect_rechecked
     assert a4["memory"] == a1["memory"]
     assert a4["findings"] == a1["findings"]
     assert a4["steps"] == a1["steps"]
@@ -121,7 +127,7 @@ def test_parallel_disjoint_oob_read():
     d = _launch(n_tgs=16, tpt=16)
     r1, _ = _assert_stageb_parity(ll, d)
     assert [f.kind for f in r1.findings] == ["oob-read"]
-    _assert_raw_memory_parity(ll, d, 16)
+    _assert_raw_memory_parity(ll, d, 16, expect_rechecked=True)
 
 
 def test_parallel_oob_write():
@@ -129,7 +135,7 @@ def test_parallel_oob_write():
     d = _launch(n_tgs=16, tpt=16)
     r1, _ = _assert_stageb_parity(ll, d)
     assert [f.kind for f in r1.findings] == ["oob-write"]
-    _assert_raw_memory_parity(ll, d, 16)
+    _assert_raw_memory_parity(ll, d, 16, expect_rechecked=True)
 
 
 def test_parallel_inplace_rmw_disjoint():
@@ -146,7 +152,7 @@ def test_parallel_xtg_race_fallback():
     d = _launch(n_tgs=16, tpt=8, out_init=np.arange(1, 129, dtype=np.int32))
     r1, _ = _assert_stageb_parity(ll, d)
     assert any(f.kind == "race" for f in r1.findings)
-    _assert_raw_memory_parity(ll, d, 16)
+    _assert_raw_memory_parity(ll, d, 16, expect_rechecked=True)
 
 
 def test_parallel_shared_readonly_word_on_writable_buffer():
@@ -191,3 +197,19 @@ def test_parallel_access_sets_parity(body, out_extra):
     for bid in a1.final:
         assert np.array_equal(a4.final[bid][0], a1.final[bid][0])
         assert np.array_equal(a4.final[bid][1], a1.final[bid][1])
+
+
+def test_leaneval_error_exits_4_and_raises_tool_error(tmp_path, monkeypatch):
+    missing = tmp_path / "no-such-case"
+    p = subprocess.run([str(leanexe.path("leaneval"))], input=f"{missing}\n",
+                       capture_output=True, text=True, check=False)
+    assert p.returncode == 4
+    ans = json.loads(p.stdout.strip())
+    assert ans["status"] == "error"
+
+    ll = air_file(mod(DISJOINT_OOB_READ))
+    d = _launch(n_tgs=2, tpt=8)
+    monkeypatch.setattr(leanstageb, "ask", lambda *a, **kw: {
+        "status": "error", "reason": "parallel-tg definite finding disagreed with sequential recheck"})
+    with pytest.raises(ToolError, match="sequential recheck"):
+        leanstageb.run_dispatch(ll, d, tg_sample="all", options=SemOptions(tg_threads=4))

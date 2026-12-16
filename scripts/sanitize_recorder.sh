@@ -22,16 +22,6 @@ mkdir -p "$(dirname "$OUT")"
 clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
   -framework Metal -framework Foundation -lz -o "$OUT" "$SRC"
 
-TSAN_DYLIB="$TMP/libmtlrec-tsan.dylib"
-clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
-  -framework Metal -framework Foundation -lz -o "$TSAN_DYLIB" "$SRC"
-
-clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
-  "$ROOT/scripts/tsan_stress.m" -o "$TMP/tsan_stress"
-MTLREC_OUT="$TMP/tsan.jsonl" MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
-  TSAN_OPTIONS="halt_on_error=1:exitcode=66" \
-  DYLD_INSERT_LIBRARIES="$TSAN_DYLIB" "$TMP/tsan_stress"
-
 if ! clang --analyze -fobjc-arc -o /dev/null "$SRC" 2>"$TMP/analyze.txt"; then
   cat "$TMP/analyze.txt" >&2
   echo "clang --analyze failed on interpose.m" >&2
@@ -42,3 +32,13 @@ if grep -q "warning:" "$TMP/analyze.txt"; then
   echo "clang --analyze: $(grep -c "warning:" "$TMP/analyze.txt") warning(s) in interpose.m" >&2
   exit 1
 fi
+
+TSAN_DYLIB="$TMP/libmtlrec-tsan.dylib"
+clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
+  -framework Metal -framework Foundation -lz -o "$TSAN_DYLIB" "$SRC"
+
+clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
+  "$ROOT/scripts/tsan_stress.m" -o "$TMP/tsan_stress"
+MTLREC_OUT="$TMP/tsan.jsonl" MTLREC_EVENTS=1 MTLREC_GPU_SNAPSHOT=1 MTLREC_AFTER=1 \
+  TSAN_OPTIONS="halt_on_error=1:exitcode=66" \
+  DYLD_INSERT_LIBRARIES="$TSAN_DYLIB" "$TMP/tsan_stress"
