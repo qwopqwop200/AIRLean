@@ -168,11 +168,13 @@ def run(name: str, models: Path, work: Path) -> dict:
     if prog == "llama":
         binary = Path(bench.GGML_SRC) / "build" / "bin" / "llama-completion"
         cmd = [str(binary), "-m", str(models / "stories15M-q4_0.gguf")] + LLAMA_ARGS
+        lib_env = {"DYLD_LIBRARY_PATH": str(binary.parent)}
         t0 = time.monotonic()
-        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=600)
+        subprocess.run(cmd, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       timeout=600, env={**os.environ, **lib_env})
         plain_s = time.monotonic() - t0
         t0 = time.monotonic()
-        ds = record(cmd, rec, snapshot=True, check=True, timeout=600)
+        ds = record(cmd, rec, snapshot=True, check=True, timeout=600, env=lib_env)
         record_s = time.monotonic() - t0
     else:
         t0 = time.monotonic()
@@ -200,6 +202,7 @@ def run(name: str, models: Path, work: Path) -> dict:
             "throughput": throughput_metrics(steps, n, analyze_s, plain_s, record_s, _peak_rss_mb()),
             "lean_cannot_check": dict(sorted(a.coverage.lean_cannot_check.items())),
             "lean_no_checker": dict(sorted(a.coverage.lean_no_checker.items())),
+            "disagreements": a.disagreements,
             "counts": dict(sorted(Counter(f"{f.tier} {f.kind}" for f in bugs).items())),
             "findings": G._sorted(bugs)}
 

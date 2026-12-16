@@ -109,6 +109,7 @@ class Analysis:
     air: dict = field(default_factory=dict)          # (kernel, code_id) -> .ll path stage B ran
     kernels: list = field(default_factory=list)      # (kernel, cache.code_hash) of the selected launches
     skipped: Counter = field(default_factory=Counter)  # the same -> launches --changed-since left out
+    disagreements: list = field(default_factory=list)  # exact-input stage A vs stage B disagreements
 
     def by_tier(self, tier: str) -> list:
         return [f for f in self.findings if f.tier == tier]
@@ -433,6 +434,52 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     cap_apple(out.findings, apple)      # again: triage and the fill may promote
     out.findings = guard_tiers(out.findings, out.stats)
     _fill_lean_reason_counts(out.coverage, out.stats)
+    if gpu and sem:
+        out.disagreements = cross_oracle_disagreements(gres, reps)
+        if out.disagreements:
+            out.stats["cross-oracle-disagreements"] = len(out.disagreements)
+    return out
+
+
+_STAGE_A_CHECKED = ("ok", "validation", "nondeterministic")
+_OOB_KINDS = ("oob-read", "oob-write")
+
+
+def cross_oracle_disagreements(gres: dict, reps: list) -> list[dict]:
+    """Exact-input launches where stage A (GPU validation / repeats) and stage B (Lean finder)
+    disagree: stage B DEFINITE OOB with stage A validation clean, or stage A CONFIRMED with
+    stage B clean."""
+    out = []
+    for r in reps:
+        if r.unsupported or r.error or not getattr(r, "inputs_exact", False):
+            continue
+        chk = gres.get(r.dispatch.key())
+        if chk is None or not chk.inputs_exact or chk.status not in _STAGE_A_CHECKED:
+            continue
+        a_conf = [f for f in chk.findings if f.tier == CONFIRMED]
+        a_oob = [f for f in chk.findings if f.kind in _OOB_KINDS]
+        b_def = [f for f in r.findings if f.tier == DEFINITE]
+        b_oob = [f for f in b_def if f.kind in _OOB_KINDS]
+        if b_oob and not a_oob:
+            out.append({
+                "direction": "stage_b_oob_stage_a_clean",
+                "kernel": r.dispatch.kernel,
+                "seq": r.dispatch.seq,
+                "stage_a_status": chk.status,
+                "stage_a_confirmed": sorted({f.kind for f in a_conf}),
+                "stage_b_definite": sorted({f.kind for f in b_def}),
+                "stage_b_tgs": list(getattr(r, "tgs", (0, 0))),
+            })
+        if a_conf and not b_def:
+            out.append({
+                "direction": "stage_a_confirmed_stage_b_clean",
+                "kernel": r.dispatch.kernel,
+                "seq": r.dispatch.seq,
+                "stage_a_status": chk.status,
+                "stage_a_confirmed": sorted({f.kind for f in a_conf}),
+                "stage_b_definite": [],
+                "stage_b_tgs": list(getattr(r, "tgs", (0, 0))),
+            })
     return out
 
 

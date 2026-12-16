@@ -80,3 +80,38 @@ def test_ledger_throughput_metrics_and_diff():
     a = {"r": {"launches": 10, "throughput": t, "counts": {}, "findings": []}}
     b = {"r": {"launches": 10, "throughput": {**t, "steps_per_s": 5000.0}, "counts": {}, "findings": []}}
     assert mod["diff"](a, b) == []
+
+
+def test_cross_oracle_disagreements():
+    import types
+    from airlean.analyze import cross_oracle_disagreements
+    from airlean.dispatch import CONFIRMED, DEFINITE, Dispatch, Finding
+
+    d1, d2, d3, d4 = (Dispatch(kernel=f"k{i}", seq=i) for i in (1, 2, 3, 4))
+    rep = lambda d, fs, exact=True, unsup=None: types.SimpleNamespace(  # noqa: E731
+        dispatch=d, findings=fs, inputs_exact=exact, unsupported=unsup, error=None, tgs=(4, 4))
+    chk = lambda d, st, fs, exact=True: types.SimpleNamespace(  # noqa: E731
+        dispatch=d, status=st, findings=fs, inputs_exact=exact)
+
+    oob_b = Finding("oob-write", DEFINITE, "k1", "m", line=5)
+    oob_a = Finding("oob-read", CONFIRMED, "k2", "m")
+    both_b = Finding("oob-read", DEFINITE, "k3", "m", line=9)
+    both_a = Finding("oob-read", CONFIRMED, "k3", "m")
+
+    gres = {
+        d1.key(): chk(d1, "ok", []),
+        d2.key(): chk(d2, "validation", [oob_a]),
+        d3.key(): chk(d3, "validation", [both_a]),
+        d4.key(): chk(d4, "ok", [], exact=False),
+    }
+    reps = [
+        rep(d1, [oob_b]),
+        rep(d2, []),
+        rep(d3, [both_b]),
+        rep(d4, [oob_b], exact=False),
+    ]
+    got = cross_oracle_disagreements(gres, reps)
+    assert [(x["direction"], x["kernel"], x["seq"]) for x in got] == [
+        ("stage_b_oob_stage_a_clean", "k1", 1),
+        ("stage_a_confirmed_stage_b_clean", "k2", 2),
+    ]
