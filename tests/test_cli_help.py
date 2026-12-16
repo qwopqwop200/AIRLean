@@ -6,7 +6,7 @@ from airlean import analyze, cli
 from airlean.errors import OK
 
 USER = ["check", "analyze", "record", "kernel", "export", "setup", "doctor", "demo", "selftest", "clean",
-        "rec", "verify", "report", "nan-origin", "explain", "env", "perf", "prove"]
+        "rec", "verify", "report", "report-fp", "nan-origin", "explain", "env", "perf", "prove"]
 DEVELOPER = ["suite", "regress", "fuzz", "fuzzsan", "upstream-check", "repro", "versions", "facts", "hunt"]
 
 

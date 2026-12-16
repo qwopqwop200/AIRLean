@@ -16,6 +16,7 @@ Commands:
   verify   CERT.json ...                           re-check witness certificates (analyze --witness)
   report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit or
                                                    GitHub annotations
+  report-fp REC.jsonl --seq N|--fingerprint ID     redacted repro bundle, environment summary and issue template
   nan-origin REC.jsonl | -- PYTHON SCRIPT.py ...   the first launch that made NaN/Inf [--instr]
   explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
   env      [--out REC.jsonl]                       shell lines that record what the shell runs next
@@ -1093,6 +1094,13 @@ def _example_file(name: str) -> Path:
     raise ToolError(f"bundled example {name} not found")
 
 
+def cmd_report_fp(a) -> int:
+    from .tools import report_fp
+    report_fp.run(existing_recording(a.input), a.seq, fingerprint=a.fingerprint, pid=a.pid,
+                  out=a.out, air=a.air, minimise=not a.no_minimise)
+    return 0
+
+
 def cmd_demo(a) -> int:
     """`check` on a bundled kernel with an out-of-bounds read, then what the output says.
     Uses MLX when installed, else PyTorch, else the bundled PyObjC Metal example."""
@@ -1729,6 +1737,22 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("input", metavar="FINDINGS.json")
     _format(rp)
     rp.set_defaults(fn=cmd_report)
+
+    rfp = sub.add_parser("report-fp", description="write an attachable false-positive report folder: "
+                                                  "redacted `export` bundle, path-free environment "
+                                                  "summary, and pre-filled issue template (ISSUE.md)")
+    rfp.add_argument("input", metavar="REC.jsonl")
+    rfp.add_argument("--seq", type=int, metavar="N", help="the launch's sequence number")
+    rfp.add_argument("--fingerprint", metavar="ID",
+                     help="select the launch by a finding's fingerprint (or unique hex prefix)")
+    rfp.add_argument("--pid", type=int, metavar="PID",
+                     help="the launch's process, when several recorded processes have launch N")
+    rfp.add_argument("--out", metavar="DIR",
+                     help="output folder (default: out/results/fp-reports/<kernel>-<seq>)")
+    rfp.add_argument("--air", metavar="FILE.ll",
+                     help="the kernel's AIR, instead of the code the recording names")
+    rfp.add_argument("--no-minimise", action="store_true", help="keep the recorded grid")
+    rfp.set_defaults(fn=cmd_report_fp)
 
     no = sub.add_parser("nan-origin", description="the first launch that made NaN or Inf from exact, "
                         "finite inputs, in a recording or a program it records (a lead, not a finding; "

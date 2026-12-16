@@ -16,9 +16,11 @@ being checked and every file it reads.
   can therefore read local files or run code. Analyse a recording from someone else only with
   `airlean analyze --untrusted` (below). The analysis cache under `out/cache/` uses Python
   `pickle`: do not share your `out/` directory or use someone else's.
-- **Do not attach recordings to issues.** They contain buffer contents. Attach the printed
-  finding and a small repro script instead (see the issue templates). AIRLean has no way to
-  strip user data from a recording.
+- **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
+  either a small public-API repro script or a redacted bundle made with
+  `airlean report-fp REC.jsonl --fingerprint ID` (which zeroes every buffer not needed to
+  reproduce the finding and strips local paths and usernames; review `bundle/buffers/` before
+  sharing).
 
 ## Analysing a recording from someone else
 

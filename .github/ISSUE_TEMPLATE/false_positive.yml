@@ -8,9 +8,10 @@ body:
         AIRLean's first rule is no false positives, so these reports come first. How they are
         handled: docs/findings.md, "False-positive reports".
 
-        **Do not attach recordings or anything from `out/`.** Recordings contain the contents of
-        your program's GPU buffers. Paste the finding as printed and, if you can, a small script
-        that uses only the library's public API.
+        **Do not attach raw recordings or anything from `out/recordings/`.** Raw recordings contain
+        the contents of your program's GPU buffers. Run `airlean report-fp REC.jsonl --fingerprint ID`
+        to build a redacted, minimized repro bundle + environment summary + pre-filled `ISSUE.md`
+        (review `bundle/buffers/` before attaching), or paste the finding and a small public-API script.
 
         SUSPECT findings (shown with `--all`) do not claim a bug; if one is wrong or noisy, use
         the bug report template instead.
