@@ -15,23 +15,17 @@ from air_ref import air_file
 from air_ref.parse import parse_module
 from airlean import leanstageb
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
-from sem_ref import run_dispatch
 from test_hazard import TraceBuilder, _races
 from hazard_ref import lean_diff  # noqa: F401
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")
 
-_ENGINE = "ref"
 
-
-@pytest.fixture(params=["ref", "lean"])
-def engine(request):
-    """Run interpreter regression tests on both the reference engine and the Lean finder."""
-    global _ENGINE
-    prev, _ENGINE = _ENGINE, request.param
-    yield request.param
-    _ENGINE = prev
+@pytest.fixture
+def engine():
+    """Run interpreter regression tests on the production Lean finder (E11 single-engine)."""
+    return "lean"
 
 DL = ('target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-'
       'f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-'
@@ -84,8 +78,7 @@ def bugs(r):
 
 
 def run(mod, d, **kw):
-    r = (leanstageb.run_dispatch(air_file(mod), d, **kw) if _ENGINE == "lean"
-         else run_dispatch(mod, d, **kw))
+    r = leanstageb.run_dispatch(air_file(mod), d, **kw)
     assert r.unsupported is None, r.unsupported
     return r
 

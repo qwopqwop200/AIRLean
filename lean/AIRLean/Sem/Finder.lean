@@ -2372,9 +2372,11 @@ def fnextFuel : Nat → Bool → FT → MemShs → Acc → Res
   | fuel + 1, true, ft, ms, fs => fnextEntry c (fnextFuel fuel false) ft ms fs
   | fuel + 1, false, ft, ms, fs => fnextGo c (fnextFuel fuel true) (fnextFuel fuel false) ft ms fs
 
-/-- Run thread `ft` until its next scheduler request, with the monitor on every step. -/
+/-- Run thread `ft` until its next scheduler request, with the monitor on every step.
+Fuel covers both the thread's step budget `c.cap` and the non-termination cycle proof
+(`maxEntries` block entries after `c.cap`). -/
 def fnext (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
-  fnextFuel c (2 * c.cap + 100000) true ft ms fs
+  fnextFuel c (2 * c.cap + 64 * maxEntries + 100000) true ft ms fs
 end
 
 /-! ## The run loop -/

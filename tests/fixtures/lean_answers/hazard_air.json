@@ -1,0 +1,2770 @@
+{
+ "leandiff": {
+  "alias_pointer_compare-29251b9fe7": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "uint"
+    },
+    "unused": []
+   }
+  },
+  "alias_pointer_diff-25dabc3d7a": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "long"
+    },
+    "unused": []
+   }
+  },
+  "bytes_in_partial_word-4a0fcad3e8": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "uchar"
+    },
+    "unused": []
+   }
+  },
+  "data_fast_exp-532aa0f533": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "div_zero_bug-55315b0a60": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "dlb_scan_relacq-3edbdf7998": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "<struct of numbers narrower than a pointer>",
+     "2": "int",
+     "3": "int",
+     "4": "int"
+    },
+    "unused": []
+   }
+  },
+  "early_return-2c2d2a3431": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "uint"
+    },
+    "unused": []
+   }
+  },
+  "fc_disabled_arg-c66b2fddf3": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float4"
+    },
+    "unused": [
+     1
+    ]
+   }
+  },
+  "fconst-82cdf13666": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int"
+    },
+    "unused": []
+   }
+  },
+  "fill_up_const_scan-226fcabdb4": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "uint"
+    },
+    "unused": []
+   }
+  },
+  "frexp_f32-dc7f5e5bcf": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "garbage_branch_controls_store-0ed1780d6f": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "float"
+    },
+    "unused": []
+   }
+  },
+  "garbage_branch_discarded-b53213746d": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "float"
+    },
+    "unused": []
+   }
+  },
+  "garbage_times_zero-c041b928e9": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "float",
+     "2": "float",
+     "3": "int",
+     "4": "float"
+    },
+    "unused": []
+   }
+  },
+  "gather_idx-c68b8994b6": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "uint",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "gather_rows-7f84487680": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "int",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "gep_roundtrip-31a2c7983b": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "int2"
+    },
+    "unused": []
+   }
+  },
+  "idx_div-718a7bbb96": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "int",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "idx_div-d670b59f5f": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "int",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "idx_exact-434338e722": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "idx_fast_exp-7d2223629c": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "idx_overflow_bug-4646531974": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "int",
+     "3": "int"
+    },
+    "unused": []
+   }
+  },
+  "idx_overflow_ok-a7af102e02": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "int",
+     "3": "int"
+    },
+    "unused": []
+   }
+  },
+  "imp_collateral-30b1a48cea": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "uint"
+    },
+    "unused": [
+     0
+    ]
+   }
+  },
+  "imp_dev-ef5bab0f16": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "uint",
+     "4": "uint"
+    },
+    "unused": []
+   }
+  },
+  "imp_gep_oob-cac0d847fe": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "float",
+     "2": "float",
+     "3": "uint",
+     "4": "uint"
+    },
+    "unused": []
+   }
+  },
+  "imp_loop-f39703f740": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "float",
+     "2": "float",
+     "3": "uint"
+    },
+    "unused": []
+   }
+  },
+  "imp_mem-d6b383f456": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "uint"
+    },
+    "unused": []
+   }
+  },
+  "imp_other_alloc-9e8b4f72d3": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "float",
+     "2": "float",
+     "3": "uint",
+     "4": "uint"
+    },
+    "unused": []
+   }
+  },
+  "k-04b1bd4477": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-13b8c9c1b9": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-1978019ec3": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-20ecf60a6c": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-273eff7069": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": []
+   }
+  },
+  "k-58cb5b4ca1": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-609a1e1107": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": []
+   }
+  },
+  "k-67ec8739ef": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-69e61818e1": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-6b943b3bd3": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": []
+   }
+  },
+  "k-76ddb38445": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-7b56afc379": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-7b7dd78372": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-7c987182e2": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-822aedf805": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": []
+   }
+  },
+  "k-8dbff7fad2": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": []
+   }
+  },
+  "k-a0676bfecf": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": [
+     0,
+     2
+    ]
+   }
+  },
+  "k-aad4fc5827": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": [
+     1,
+     2
+    ]
+   }
+  },
+  "k-af052154d3": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-bf1828072a": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "k-ec2c48e7f2": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "int",
+     "2": "float",
+     "3": "half",
+     "4": "uint",
+     "5": "int",
+     "6": "float",
+     "7": "half"
+    },
+    "unused": [
+     3
+    ]
+   }
+  },
+  "k-f2738345c5": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "int"
+    },
+    "unused": []
+   }
+  },
+  "masked_vec_tail-8872b2802e": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float4",
+     "1": "float",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "misaligned_bug-73c37c0f7b": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float4",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "misaligned_elem_bug-4d27e39b1f": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "char",
+     "1": "float4",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "nil_read-b256b6d4f3": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float"
+    },
+    "unused": []
+   }
+  },
+  "opt_scale-3c04a12ef2": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     1
+    ],
+    "ro": [
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float"
+    },
+    "unused": []
+   }
+  },
+  "prefix_excl_garbage-17ecf57487": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     2,
+     3
+    ],
+    "ro": [
+     0,
+     2,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "uint",
+     "3": "uint"
+    },
+    "unused": []
+   }
+  },
+  "prefix_incl_garbage-df61dbd0cb": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "prod64_tg-dcd7c9f39f": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "long",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "reduce_sum-e67d39422a": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "reverse_view-301f33d546": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float"
+    },
+    "unused": []
+   }
+  },
+  "s_copyfloat16float16-e05b77c657": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "half",
+     "1": "half",
+     "2": "uint"
+    },
+    "unused": [
+     2
+    ]
+   }
+  },
+  "scatter_reversed-11ce6d5934": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "<struct of numbers narrower than a pointer>"
+    },
+    "unused": []
+   }
+  },
+  "sg_collective_after_return-61894fa01c": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "sg_convergent-e7033c3893": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "sg_divergent-5c8801aad7": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "sg_divergent_collective-8b22e91fef": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "sg_sequential-a5bda3891e": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "sgmm_frag_lane-303393fa49": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "sgmm_neg_origin-9f21243b9b": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "long3"
+    },
+    "unused": []
+   }
+  },
+  "shuffle_inactive_bug-d8fd2f347d": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float"
+    },
+    "unused": []
+   }
+  },
+  "shuffle_inactive_ok-d979eeb575": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float"
+    },
+    "unused": []
+   }
+  },
+  "spin_forever-d1b6f04f86": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     1,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "1": "<struct of numbers narrower than a pointer>",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "spin_on_later-60205447fd": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "<struct of numbers narrower than a pointer>",
+     "2": "int"
+    },
+    "unused": []
+   }
+  },
+  "ss_Multiplyfloat32-65a5d0a58c": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "ss_Subtractfloat32-5ca111d732": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "stale_index-70938bc6f0": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "int",
+     "1": "float",
+     "2": "float"
+    },
+    "unused": []
+   }
+  },
+  "tg_race_ok-fdf1a9ad5a": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float"
+    },
+    "unused": []
+   }
+  },
+  "uninit_bug-8c976a770c": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "float"
+    },
+    "unused": []
+   }
+  },
+  "uninit_ok-07a85e89b0": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "float"
+    },
+    "unused": []
+   }
+  },
+  "uninit_tg-353a14d972": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "int"
+    },
+    "unused": []
+   }
+  },
+  "usub_sat-640f2ebfc2": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     1
+    ],
+    "ro": [
+     0,
+     1
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "uint",
+     "2": "uint"
+    },
+    "unused": []
+   }
+  },
+  "v_copyfloat32float16-359da947c5": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "half",
+     "2": "uint"
+    },
+    "unused": [
+     2
+    ]
+   }
+  },
+  "v_copyuint32float32-89d4dea0bb": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2
+    ],
+    "declared_ro": [
+     0,
+     2
+    ],
+    "ro": [
+     0,
+     2
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "float",
+     "2": "uint"
+    },
+    "unused": [
+     2
+    ]
+   }
+  },
+  "vec_copy-6c2bc12063": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1
+    ],
+    "declared_ro": [
+     0
+    ],
+    "ro": [
+     0
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float4",
+     "1": "float4"
+    },
+    "unused": []
+   }
+  },
+  "vs_Addfloat32-8a35ccfe0c": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "uint"
+    },
+    "unused": [
+     3
+    ]
+   }
+  },
+  "vs_Dividefloat32-80e3d0d2c5": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3
+    ],
+    "ro": [
+     0,
+     1,
+     3
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "uint"
+    },
+    "unused": [
+     3
+    ]
+   }
+  },
+  "xtg_race_bug-cecf9d67a3": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "uint"
+    },
+    "unused": []
+   }
+  },
+  "xtg_race_ok-5f7ce94a32": {
+   "forms_pointers": false,
+   "host_sync": true,
+   "modes": {
+    "declared": [
+     0
+    ],
+    "declared_ro": [],
+    "ro": [],
+    "tg_declared": [],
+    "types": {
+     "0": "<struct of numbers narrower than a pointer>"
+    },
+    "unused": []
+   }
+  }
+ },
+ "regress": {
+  "mlx4430_strided_scan.buggy_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     2,
+     3,
+     4
+    ],
+    "ro": [
+     0,
+     2,
+     3,
+     4
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "ulong",
+     "3": "ulong",
+     "4": "ulong"
+    },
+    "unused": []
+   }
+  },
+  "mlx4653_conv2d_out_channels.buggy_ll": {
+   "forms_pointers": true,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "MLXConvParams",
+     "4": "<struct of numbers narrower than a pointer>"
+    },
+    "unused": []
+   }
+  },
+  "mlx4653_conv2d_out_channels.fixed_ll": {
+   "forms_pointers": true,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "MLXConvParams",
+     "4": "<struct of numbers narrower than a pointer>"
+    },
+    "unused": []
+   }
+  },
+  "mlx4740_fft.buggy_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "ro": [
+     0,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float2",
+     "1": "float2",
+     "2": "float2",
+     "3": "short",
+     "4": "short",
+     "5": "int",
+     "6": "int",
+     "7": "int"
+    },
+    "unused": []
+   }
+  },
+  "mlx4740_fft.fixed_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "ro": [
+     0,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float2",
+     "1": "float2",
+     "2": "float2",
+     "3": "short",
+     "4": "short",
+     "5": "int",
+     "6": "int",
+     "7": "int"
+    },
+    "unused": []
+   }
+  },
+  "mlx4750_conv1d_flip.buggy_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "MLXConvParams",
+     "4": "<struct of numbers narrower than a pointer>"
+    },
+    "unused": []
+   }
+  },
+  "mlx4750_conv1d_flip.fixed_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     3,
+     4
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "float",
+     "1": "float",
+     "2": "float",
+     "3": "MLXConvParams",
+     "4": "<struct of numbers narrower than a pointer>"
+    },
+    "unused": []
+   }
+  },
+  "mlx4772_layer_norm.buggy_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     4,
+     5,
+     6,
+     7
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     4,
+     5,
+     6,
+     7
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "half",
+     "1": "half",
+     "2": "half",
+     "3": "half",
+     "4": "float",
+     "5": "uint",
+     "6": "uint",
+     "7": "uint"
+    },
+    "unused": []
+   }
+  },
+  "mlx4772_layer_norm.fixed_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5,
+     6,
+     7
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     4,
+     5,
+     6,
+     7
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     4,
+     5,
+     6,
+     7
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "half",
+     "1": "half",
+     "2": "half",
+     "3": "half",
+     "4": "float",
+     "5": "uint",
+     "6": "uint",
+     "7": "uint"
+    },
+    "unused": []
+   }
+  },
+  "mlx4807_sort_partition.buggy_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "declared_ro": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "ro": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "float",
+     "2": "uint",
+     "3": "int",
+     "4": "int",
+     "5": "int"
+    },
+    "unused": [
+     2
+    ]
+   }
+  },
+  "mlx4807_sort_partition.fixed_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "declared_ro": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "ro": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "tg_declared": [],
+    "types": {
+     "0": "uint",
+     "1": "float",
+     "2": "uint",
+     "3": "int",
+     "4": "int",
+     "5": "int"
+    },
+    "unused": [
+     2
+    ]
+   }
+  },
+  "torch207900_int8pack_race.buggy_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     4
+    ],
+    "tg_declared": [
+     0
+    ],
+    "types": {
+     "0": "float",
+     "1": "char",
+     "2": "float",
+     "3": "float",
+     "4": "uint3"
+    },
+    "unused": []
+   }
+  },
+  "torch207900_int8pack_race.fixed_ll": {
+   "forms_pointers": false,
+   "host_sync": false,
+   "modes": {
+    "declared": [
+     0,
+     1,
+     2,
+     3,
+     4
+    ],
+    "declared_ro": [
+     0,
+     1,
+     2,
+     4
+    ],
+    "ro": [
+     0,
+     1,
+     2,
+     4
+    ],
+    "tg_declared": [
+     0
+    ],
+    "types": {
+     "0": "float",
+     "1": "char",
+     "2": "float",
+     "3": "float",
+     "4": "uint3"
+    },
+    "unused": []
+   }
+  }
+ }
+}

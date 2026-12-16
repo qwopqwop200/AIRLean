@@ -15,12 +15,16 @@ from pathlib import Path
 import pytest
 from conftest import lean_bin
 
-from overflow_reference import lean_request
-
-from airlean import overflow
+from air_ref import air_file
+from airlean import airinfo, overflow
 from airlean.air.compile import compile_metal
 from air_ref.parse import load_kernel
 from airlean.errors import ToolError
+
+
+def lean_request(module, kname, **kw):
+    ll = air_file(module)
+    return overflow.lean_request(ll, kname, airinfo.kernel(ll, kname), **kw)
 
 SRC = Path(__file__).parent / "kernels" / "overflow_cases.metal"
 

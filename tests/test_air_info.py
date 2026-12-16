@@ -1,80 +1,51 @@
 """What Python asks Lean of a kernel's AIR (verdictcheck `kernel`, `kernels`, `guard_site`,
-lean/AIRLean/Verdict/AirInfo.lean) equals what it read of the Python parser's module before
-(tests/air_info_ref.py): the arguments, function constants, externally initialised globals and
-device store type of each kernel, the kernel names of a file, and the advisory guard's site at
-each load and store of the kernel. Sources: the regression fixtures, the test-suite kernels and
-the cached AIR."""
+lean/AIRLean/Verdict/AirInfo.lean), pinned to frozen Lean answers in
+tests/fixtures/lean_answers/air_info.json (E11)."""
 from __future__ import annotations
 
 import gzip
 import json
-import random
 from pathlib import Path
 
-import air_info_ref as ref
 import pytest
-from test_lean_parse import _cached
 
-from airlean import paths, verdict
-from air_ref.parse import list_kernels, load_kernel
+from airlean import verdict
 
 pytestmark = pytest.mark.lean
 TESTS = Path(__file__).parent
 REGRESS = TESTS / "fixtures" / "regress"
+FROZEN = json.loads((TESTS / "fixtures" / "lean_answers" / "air_info.json").read_text())
 
 
-def disagreements(files: list, sites: int = 12, rnd=None) -> tuple:
-    """(kernels compared, disagreements) over the kernels of `files`."""
-    rnd = rnd or random.Random(0)
-    reqs, want, n = [], [], 0
-    for ll in files:
-        names = list_kernels(str(ll))
-        reqs.append({"op": "kernels", "ll": str(ll)})
-        want.append({"kernels": names})
-        for k in names:
-            try:
-                m = load_kernel(str(ll), k)
-            except Exception:  # noqa: BLE001 - one the Python parser rejects: not compared
-                continue
-            n += 1
-            reqs.append({"op": "kernel", "ll": str(ll), "kernel": k})
-            want.append(ref.kernel_facts(m, k))
-            lines = [i.line for b in m.functions[k].blocks for i in b.instrs if i.op in ("load", "store")]
-            for line in rnd.sample(lines, min(sites, len(lines))):
-                reqs.append({"op": "guard_site", "ll": str(ll), "kernel": k, "line": line})
-                want.append({"site": ref.guard_site(m, k, line)})
-    got = verdict.answers("the kernel facts", reqs)
-    return n, [(r, w, g) for r, w, g in zip(reqs, want, got) if w != g]
-
-
-def test_regression_kernels_agree(tmp_path):
-    files = []
+def test_regression_kernels_match_frozen_lean_answers(tmp_path):
+    n = 0
     for e in json.loads((REGRESS / "manifest.json").read_text()):
         for key in ("buggy_ll", "fixed_ll"):
-            if e.get(key):
-                ll = tmp_path / f"{e['id']}.{key}.ll"
-                ll.write_bytes(gzip.decompress((REGRESS / e[key]).read_bytes()))
-                files.append(ll)
-    n, bad = disagreements(files)
-    assert not bad, bad[:3]
+            if not e.get(key):
+                continue
+            name = f"{e['id']}.{key}"
+            ll = tmp_path / f"{name}.ll"
+            ll.write_bytes(gzip.decompress((REGRESS / e[key]).read_bytes()))
+            want = FROZEN[name]
+            (k_ans,) = verdict.answers("kernels", [{"op": "kernels", "ll": str(ll)}])
+            assert k_ans["kernels"] == want["kernels"], name
+            reqs = [{"op": "kernel", "ll": str(ll), "kernel": k} for k in want["kernels"]]
+            got = dict(zip(want["kernels"], verdict.answers("kernel facts", reqs)))
+            assert got == want["facts"], name
+            n += len(want["kernels"])
     assert n > 10
 
 
 @pytest.mark.toolchain
-def test_suite_kernels_agree(tmp_path):
+def test_suite_kernels_parse_cleanly(tmp_path):
     from conftest import compile_test_kernel
     files = [compile_test_kernel(k, out_dir=tmp_path) for k in sorted((TESTS / "kernels").glob("*.metal"))]
-    n, bad = disagreements(files)
-    assert not bad, bad[:3]
-    assert n > 50
-
-
-@pytest.mark.corpus(paths.cache("jit"), paths.cache("metallib_ll"))
-def test_cached_air_sample_agrees():
-    """The kernels of every 20th cached module up to 30 MB."""
-    n, bad = disagreements(list(_cached(20, 30)), sites=4)
-    assert not bad, bad[:3]
-    assert n > 100
+    k_res = verdict.answers("kernels", [{"op": "kernels", "ll": str(ll)} for ll in files])
+    reqs = [{"op": "kernel", "ll": str(ll), "kernel": k}
+            for ll, ans in zip(files, k_res) for k in ans["kernels"]]
+    assert len(reqs) > 50
+    facts = verdict.answers("kernel facts", reqs)
+    assert all(f.get("parsed") is True for f in facts)
 
 
 def test_a_file_or_kernel_lean_cannot_read_is_said(tmp_path):

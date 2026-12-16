@@ -633,7 +633,7 @@ _LEAN_TEXTS = [ROOT / "docs" / "lean.md", LEAN / "README.md",
                *sorted(p for p in LEAN.glob("*.lean") if p.name != "AIRLean.lean"),
                *sorted((LEAN / "AIRLean").rglob("*.lean"))]
 _PY = {"Machine": "tests/sem_ref/machine.py", "TGState": "tests/sem_ref/machine.py",
-       "CFunc": "tests/sem_ref/compile.py", "Order": "tests/order_ref.py",
+       "CFunc": "tests/sem_ref/compile.py",
        "order": "airlean/hazard/order.py", "races": "airlean/hazard/races.py",
        "access": "airlean/hazard/access.py", "host": "airlean/hazard/host.py",
        "launch": "airlean/hazard/launch.py", "gpu_error": "airlean/hazard/gpu_error.py",

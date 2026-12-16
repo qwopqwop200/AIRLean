@@ -1,4 +1,5 @@
-"""sem_ref on real compiled kernels: buggy / fixed pairs and clean kernels.
+"""Lean stage B finder (`airlean.leanstageb`) on real compiled kernels: buggy / fixed pairs
+and clean kernels (E11 retired the dual-engine Python reference run).
 
 Each *_bug kernel must produce exactly one DEFINITE finding of the expected kind (SUSPECT
 findings are allowed, they are not bugs by default), each *_ok twin and every clean kernel
@@ -14,33 +15,17 @@ import pytest
 
 from airlean import leanstageb
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
-from sem_ref import SemOptions, run_dispatch
+from airlean.runopts import SemOptions
 
 KDIR = Path(__file__).parent / "kernels"
 
 pytestmark = pytest.mark.toolchain
 
-_ENGINE = "ref"
-
-
-@pytest.fixture(params=["ref", "lean"], autouse=True)
-def _engine(request):
-    global _ENGINE
-    prev, _ENGINE = _ENGINE, request.param
-    yield request.param
-    _ENGINE = prev
-
 
 @lru_cache(maxsize=None)
 def ll_path(src: str = "sem_cases.metal") -> str:
     return str(compile_metal(KDIR / src))
-
-
-@lru_cache(maxsize=None)
-def module(kernel: str, src: str = "sem_cases.metal"):
-    return load_kernel(ll_path(src), kernel)
 
 
 def buf(index, arr=None, nbytes=None, valid=True, **kw):
@@ -66,8 +51,7 @@ def dispatch(kernel, grid, tptg, buffers=(), bytes_args=(), kind="threads", tgme
 
 
 def run(kernel, d, src="sem_cases.metal", **kw):
-    r = (leanstageb.run_dispatch(ll_path(src), d, **kw) if _ENGINE == "lean"
-         else run_dispatch(module(kernel, src), d, **kw))
+    r = leanstageb.run_dispatch(ll_path(src), d, **kw)
     assert r.unsupported is None, r.unsupported
     return r
 
@@ -322,8 +306,7 @@ def test_uninit_typepun_memcpy(k, tmp_path):
     inp = np.arange(32, dtype=np.float32 if "float" in k else np.uint32)
     out = np.zeros(32, dtype=np.uint32)
     d = dispatch(k, (32,), (32,), buffers=[buf(0, inp), buf(1, out)])
-    r = (leanstageb.run_dispatch(ll, d) if _ENGINE == "lean"
-         else run_dispatch(load_kernel(ll, k), d))
+    r = leanstageb.run_dispatch(ll, d)
     assert r.unsupported is None, r.unsupported
     if k.endswith("_bug"):
         assert_only(r, "uninit-read")

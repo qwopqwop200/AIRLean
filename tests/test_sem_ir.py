@@ -1,4 +1,5 @@
-"""sem_ref on small handwritten AIR snippets (precise poison / taint semantics)."""
+"""Lean stage B finder (`airlean.leanstageb`) on small handwritten AIR snippets
+(precise poison / taint semantics; E11 retired the dual-engine Python reference run)."""
 from __future__ import annotations
 
 import numpy as np
@@ -8,21 +9,11 @@ from air_ref import air_file
 from air_ref.parse import parse_module
 from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from sem_ref import SemOptions, run_dispatch
-
-_ENGINE = "ref"
-
-
-@pytest.fixture(params=["ref", "lean"], autouse=True)
-def _engine(request):
-    global _ENGINE
-    prev, _ENGINE = _ENGINE, request.param
-    yield request.param
-    _ENGINE = prev
+from airlean.runopts import SemOptions
 
 
 def _exec(m, d, **kw):
-    return leanstageb.run_dispatch(air_file(m), d, **kw) if _ENGINE == "lean" else run_dispatch(m, d, **kw)
+    return leanstageb.run_dispatch(air_file(m), d, **kw)
 
 DL = ('target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-'
       'f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-'
@@ -92,7 +83,7 @@ def test_gc_gen0_threshold_raised_only_while_running(monkeypatch):
     """Machine.run raises the young-generation GC threshold for the run, then restores it."""
     import gc
 
-    from sem_ref import machine
+    from sem_ref import machine, run_dispatch
     seen = []
     inner = machine.Machine._run
 

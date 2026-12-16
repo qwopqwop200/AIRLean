@@ -80,9 +80,8 @@ constants, and prints the answers. For each access:
    analysed.
 
 The search also runs in `overflowcheck` (`lean/AIRLean/Overflow/Search.lean`; terms in
-`Term.lean`, the checked solver calls in `Solve.lean`). `tests/overflow_reference.py` is a
-Python form of the same search; `tests/test_overflow.py` checks that both make the same queries
-and reports.
+`Term.lean`, the checked solver calls in `Solve.lean`). `tests/test_overflow.py` pins its queries
+and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow.json`.
 
 ## The search (SUSPECT reports)
 

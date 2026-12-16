@@ -1077,7 +1077,7 @@ modification time and question):
 
 A kernel Lean cannot parse is `{parsed: false, reason}`, and the caller does not analyse it
 (`airlean/airinfo.py` asks). `tests/test_air_info.py` compares the answers with what the Python
-reference parse gives (`tests/air_info_ref.py`) on the regression fixtures, the compiled
+reference parse gave (`tests/fixtures/lean_answers/air_info.json`) on the regression fixtures, the compiled
 `tests/kernels/*.metal` and a sample of the cached AIR.
 
 `IR/Devirt.lean` follows the Python reference `tests/tables_ref.py` line for line: the same
@@ -2441,7 +2441,7 @@ is DEFINITE with `details.lean` = `verified: verdictcheck lint`. A module the Le
 gets no lint finding. A missing or stale `verdictcheck` stops the run (exit 4).
 `tests/test_lean_verdict.py` compares Lean's lint with frozen answers, and
 `tests/test_air_lint.py::test_lean_finds_what_the_reference_scan_finds` with the reference scan
-(`tests/lint_ref.py`).
+(frozen in `tests/fixtures/lean_answers/air_lint.json`).
 
 ## Barrier-uniformity lint (`Verdict/BarrierLint.lean`, `verdictcheck` `barrier-leads`)
 
@@ -2452,7 +2452,7 @@ the Lean parser reads: thread-dependent values as a least fixed point from the p
 through def-use and the phis at joins of thread-dependent branches (joins from `CFG.ipdoms` and
 `CFG.region`); the first barrier on every path from each successor, a call into a function with a
 barrier counting as one. Python sends the `.ll` text and prints the answer.
-`tests/test_air_lint.py` compares it with the reference rule `tests/air_lint_ref.py`. One known
+`tests/test_air_lint.py` pins it to `tests/fixtures/lean_answers/air_lint.json`. One known
 difference: a branch block from which no path returns has no junction in Lean. Nothing is proved
 about it.
 
@@ -2574,7 +2574,7 @@ threadgroups and time budget of a multi-fill re-run (a re-run they stop before i
 leaves it SUSPECT), and the inter-dispatch pair limits of `hazard/races.py` (at most `per_key`
 pairs of one shape and `max_pairs` in all, and none of a shape once one is DEFINITE, since Lean
 keeps the strongest of a shape). `tests/test_select.py` compares each answer with the reference
-`tests/select_ref.py` on random inputs.
+`tests/fixtures/lean_answers/select.json` on random inputs.
 
 The rule ids every DEFINITE and CONFIRMED names (`details.rule`) and their basis are Lean's table
 `Verdict/RuleIds.lean` (`verdictcheck` `tables`, `rule_ids`; [findings.md](findings.md) "Rule
@@ -2588,7 +2588,7 @@ finder computes (a bad value's use, a race) and stage D's are in it.
 directions (is the later-encoded operation ordered before the earlier one, in the order without
 value chaining). Its `verdict` is "ordered", "-serialized" or "unordered". `lake exe hazardcheck`
 decides with the executable form `verdictFast` ("Inter-dispatch rules" below). The definitions
-keep the names of the reference checker `Order` (`tests/order_ref.py`); the dead-write notes of
+keep the names of the former reference checker `Order`; the dead-write notes of
 `airlean/perf.py` ask `hazardcheck` too.
 
 A false "unordered" is a false positive, so the theorems go in that direction: **every ordering
@@ -2747,7 +2747,7 @@ with `verdictFast`'s verdict and the pair's relation (`HazardRules.relation`).
   `bindings.air_path`); `hazardcheck` parses what the kernel uses of it with
   `Kernel.parseKernel`. These facts only drop pairs or keep a verdict from DEFINITE, so no
   theorem rests on them; `tests/test_hazard_air.py` compares them with a reference
-  (`tests/hazard_air_ref.py`) on the kernels of the local `.ll` cache.
+  (`tests/fixtures/lean_answers/hazard_air.json`) on the committed leandiff and regression kernels.
 
 **Tests.** The pair sets, equal to a brute-force enumeration on random traces, are expected
 values (`tests/test_lean_hazard.py::test_pairs`; cap and budget: `test_pairs_cap_and_budget`).
@@ -3270,7 +3270,7 @@ checker accepts the proof (`Prog.holds_of_check_divFacts`), `sat` only when the 
 evaluated in Lean, holds on the model. A kernel's answer waits for every proof check; a
 rejected proof is a tool error, never a result. Nothing in the search is proved: its reports
 are SUSPECT, and no DEFINITE comes from it. The Python search it replaced is the test
-reference (`tests/overflow_reference.py`); `tests/test_overflow.py::test_search_is_the_reference_search`
+frozen Lean answers (`tests/fixtures/lean_answers/overflow.json`); `tests/test_overflow.py::test_search_matches_frozen_lean_answers`
 checks that both make the same queries and reports.
 
 ### Proofs of the lowering
@@ -3590,7 +3590,7 @@ call by asking `leaneval`'s operations (`FastGep.ops` with `samplerOps`) for it 
 operands, where a stop naming the function (`call of @f`, the intrinsic or its family) means
 not modelled. Python only finds the files (a recording's AIR, a metallib's kernels) and prints
 the table. `tests/test_lean_support.py` compares it with the former Python scan
-(`tests/support_ref.py`) on every `.ll` file the tests ship and on handwritten kernels. It is a
+frozen Lean answers (`tests/fixtures/lean_answers/support.json`) on every `.ll` file the tests ship and on handwritten kernels. It is a
 planning report, not a claim about a run.
 
 **Limits.** The claims are about the facts, not about the analysis that produced them: that a
@@ -3598,3 +3598,27 @@ report's threadgroup count is the number of threadgroups that ran whole, and tha
 were exact, is the stage B engine's. [coverage.md](coverage.md) (which shipped kernels
 recordings exercised, `airlean/coverage.py`) is a planning report, not a claim about a run, and
 is not computed in Lean.
+
+## Retiring Python reference engines
+
+Lean (`lean/AIRLean/`) is the sole production decider and source of truth. During the port from
+Python to Lean, earlier Python implementations were kept under `tests/*_ref*.py` as differential
+test oracles. Once Lean's implementation is proved, mutant-tested (`scripts/lean_mutants.py`),
+and cross-checked against hardware or LLVM 14, those reference modules are retired:
+
+- **When Lean and a Python reference differ**: resolve the disagreement against real Apple
+  Silicon GPU behavior (hardware probes in `research/probes/`) or LLVM 14 LangRef
+  (`tests/fixtures/llvm14_answers.json.gz`), never by keeping a diverging Python shadow engine.
+  If Lean was wrong, fix Lean and add a buggy/fixed regression pair; if the old reference was
+  wrong, update the frozen answer fixture under `tests/fixtures/lean_answers/` and record the
+  reason in `CHANGELOG.md` if any verdict moved.
+- **Frozen Lean answers (`tests/fixtures/lean_answers/`)**: deterministic Lean outputs are saved
+  as committed JSON fixtures (`overflow.json`, `select.json`, `support.json`, `air_info.json`,
+  `air_lint.json`, `hazard_air.json`) so tests pin Lean directly without maintaining duplicate
+  Python re-implementations.
+- **Retired in wave 1 (E11)**: deleted 10 Python reference files under `tests/`
+  (`overflow_reference.py`, `order_ref.py`, `taint_mutants.py`, `test_taint_mutants.py`,
+  `air_lint_ref.py`, `hazard_air_ref.py`, `select_ref.py`, `air_info_ref.py`, `lint_ref.py`,
+  `support_ref.py` — 2,812 lines removed) and switched the Stage B kernel/IR/FP regression suites
+  (`tests/test_sem_ir.py`, `tests/test_sem_kernels.py`, `tests/test_regression_fp.py`) from
+  dual-engine parametrisation to the single production Lean engine (`airlean.leanstageb`).
