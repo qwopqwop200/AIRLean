@@ -360,6 +360,8 @@ SIG_CHANGES = [
     {"origin": "rec:pid=3 textures(unsupported) heap(unsupported)"}, {"origin": "rec:pid=3 a b"},
     {"library_path": "/System/Library/x.metallib", "source": None}, {"caller_image": ["/usr/lib/x", "/System/y"]},
     {"caller_image": "/System/z"}, {"linked_libraries": "/System/l"}, {"skipped": "dedupe", "command_buffer": 7},
+    {"compile_options": {"preprocessorMacros": {"N": "4"}}}, {"compile_options": {}},
+    {"preloaded_libraries": [{"install_name": "a.metallib"}]}, {"preloaded_libraries": []},
 ]
 
 
@@ -379,10 +381,64 @@ def test_launch_signatures(bins, tmp_path):
     for rec in recs:
         assert got[str(rec)] == py_sigs(rec), rec
     assert sum(got[str(r)] != "error" for r in recs) >= len(VERSIONS) + len(SIG_CHANGES)
-    # nine changes are not parts of a signature: none, empty linked functions, buffer ids, the
-    # buffers' order, origin words, the three Apple-only fields, skipped
-    assert sum(len({s for s, _ in got[str(r)]}) == 2 for r in recs[-len(SIG_CHANGES):]) == len(SIG_CHANGES) - 9
+    # 11 changes are not parts of a signature: none, empty linked functions, buffer ids, the
+    # buffers' order, origin words, the three Apple-only fields, skipped, empty compile_options,
+    # empty preloaded_libraries
+    assert sum(len({s for s, _ in got[str(r)]}) == 2 for r in recs[-len(SIG_CHANGES):]) == len(SIG_CHANGES) - 11
     assert sum(any(a for _, a in got[str(r)]) for r in recs[-len(SIG_CHANGES):]) == 4
+
+
+def test_g1_compile_options_and_function_tables_split_signatures(bins, tmp_path):
+    """G1: differing compile_options (#define), function_tables, or preloaded_libraries never
+    collapse into the same launch_signature / code_id (no silent false clean)."""
+    from airlean import analyze
+    from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.findings import DEFINITE
+    from airlean.pipeline import code_id
+
+    src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void macro_k(device int *a [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "    a[i + OFFSET] = 1;\n"
+        "}\n"
+    )
+    d_safe = Dispatch(
+        kernel="macro_k", seq=0, pid=1, library_kind="source", source=src,
+        compile_options={"preprocessorMacros": {"OFFSET": "0"}},
+        grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        buffers=[BufferBinding(index=0, length=4, data=b"\x00" * 4)],
+    )
+    d_bug = Dispatch(
+        kernel="macro_k", seq=1, pid=1, library_kind="source", source=src,
+        compile_options={"preprocessorMacros": {"OFFSET": "4"}},
+        grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        buffers=[BufferBinding(index=0, length=4, data=b"\x00" * 4)],
+    )
+    assert code_id(d_safe) != code_id(d_bug)
+    assert launch_signature(d_safe) != launch_signature(d_bug)
+
+    rec = tmp_path / "macro.jsonl"
+    rec.write_text(d_safe.to_json() + "\n" + d_bug.to_json() + "\n")
+    res = analyze.run_pipeline([d_safe, d_bug], rec=rec, opts=analyze.Options(gpu=False, sem=True, hazard=False))
+    assert any(f.tier == DEFINITE and f.kind == "oob-write" for f in res.findings), res.findings
+
+    # function_tables kept under snapshot-validity split signatures identically in Python & Lean
+    ft_rec = tmp_path / "ft.jsonl"
+    ft_meta = tmp_path / "ft.jsonl.meta.jsonl"
+    ft_meta.write_text(json.dumps({
+        "phase": "start", "pid": 3, "epoch": 0, "format_version": "2.1",
+        "requires": ["snapshot-validity"],
+    }) + "\n")
+    l0 = dict(SIG_BASE, seq=0, origin="rec:pid=3 function-table(unsupported)",
+              function_tables=[{"index": 0, "size": 1, "entries": ["safe_fn"]}])
+    l1 = dict(SIG_BASE, seq=1, origin="rec:pid=3 function-table(unsupported)",
+              function_tables=[{"index": 0, "size": 1, "entries": ["buggy_fn"]}])
+    ft_rec.write_text(json.dumps(l0) + "\n" + json.dumps(l1) + "\n")
+    r = subprocess.run([str(bins / "recread"), "sigs", str(ft_rec)], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    lean_sigs = json.loads(r.stdout.splitlines()[0])["sigs"]
+    assert lean_sigs == py_sigs(ft_rec)
+    assert len({s for s, _ in lean_sigs}) == 2, lean_sigs
 
 def test_coverage_takes_the_grid_from_the_recording(tmp_path):
     """coveragecheck counts a launch's threadgroups as the recording gives them, whatever the

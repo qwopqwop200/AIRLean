@@ -340,14 +340,21 @@ class DispatchReport:
 
 def code_id(d: Dispatch) -> str:
     """Identity of the code a dispatch runs: JIT compilers reuse kernel names for different
-    sources (torch.compile emits `generated_kernel_0` for every graph). A pipeline with linked
-    functions runs them too: the same kernel linked with other functions is other code."""
+    sources (torch.compile emits `generated_kernel_0` for every graph). Compile options
+    (macros, math mode, language version, dynamic libraries), linked functions, and preloaded
+    dynamic libraries also change the code that runs."""
     cid = ("src:" + hashlib.sha1(d.source.encode()).hexdigest()[:16] if d.source
            else f"lib:{d.library_path or ''}")
+    if d.compile_options:
+        opts = json.dumps(d.compile_options, sort_keys=True, default=str)
+        cid += "+opts:" + hashlib.sha1(opts.encode()).hexdigest()[:16]
     ex = d.extra or {}
     if ex.get("linked_functions"):
         spec = json.dumps([ex["linked_functions"], ex.get("linked_groups")], sort_keys=True)
         cid += "+linked:" + hashlib.sha1(spec.encode()).hexdigest()[:16]
+    if ex.get("preloaded_libraries"):
+        pre = json.dumps(ex["preloaded_libraries"], sort_keys=True, default=str)
+        cid += "+pre:" + hashlib.sha1(pre.encode()).hexdigest()[:16]
     return cid
 
 
@@ -389,6 +396,8 @@ def launch_signature(d: Dispatch) -> tuple:
             tuple(sorted((k, json.dumps(v, sort_keys=True)) for k, v in d.function_constants.items())),
             # the bound textures (the recorder's TEX_SIG_KEYS)
             tuple(tuple(t.get(k) for k in ("index", *TEX_SIG_KEYS)) for t in (d.extra or {}).get("textures") or ()),
+            # visible function tables bound to the encoder (after apply_function_tables)
+            json.dumps((d.extra or {}).get("function_tables") or [], sort_keys=True, default=str),
             # what the recorder could not capture (a Metal 4 address no buffer has): such a
             # launch is not analysed, so no analysed launch stands for it
             tuple(sorted(w for w in (d.origin or "").split() if w.endswith("(unsupported)"))))

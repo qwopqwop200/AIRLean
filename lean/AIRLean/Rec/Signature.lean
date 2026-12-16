@@ -100,6 +100,47 @@ def withLinked (store : Option Store) (w : String) (t : SigTab) (o : Json) : IO 
   let o := kv.foldl (fun o k x => o.setObjVal! k x) (dropKey o "linked_blob")
   return (o, t)
 
+/-- Expand `source_blob` inside dynamic library entries (`recording.dynamic_library_entries`):
+`compile_options.libraries`, `preloaded_libraries`, and nested `compile_options.libraries`. -/
+partial def expandDynLibs (store : Option Store) (w : String) (v : Json) : IO Json := do
+  match v with
+  | .arr xs =>
+    pure (.arr (← xs.mapM fun e => do
+      let .obj _ := e | corrupt s!"{w}: a dynamic library is not an object"
+      let mut e := e
+      if let some sb := get? e "source_blob" then
+        e := dropKey (e.setObjVal! "source" (.str (← blobText store w sb))) "source_blob"
+      match get? e "compile_options" with
+      | some co@(.obj _) =>
+        match get? co "libraries" with
+        | some libs@(.arr _) =>
+          e := e.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expandDynLibs store w libs))
+        | some .null | none => pure ()
+        | _ => corrupt s!"{w}: libraries is not a list"
+      | some .null | none => pure ()
+      | _ => corrupt s!"{w}: compile_options is not an object"
+      pure e))
+  | .null => pure .null
+  | _ => corrupt s!"{w}: dynamic libraries is not a list"
+
+def withDynLibs (store : Option Store) (w : String) (o : Json) : IO Json := do
+  let mut o := o
+  match get? o "compile_options" with
+  | some co@(.obj _) =>
+    match get? co "libraries" with
+    | some libs@(.arr _) =>
+      o := o.setObjVal! "compile_options" (co.setObjVal! "libraries" (← expandDynLibs store w libs))
+    | some .null | none => pure ()
+    | _ => corrupt s!"{w}: libraries is not a list"
+  | some .null | none => pure ()
+  | _ => corrupt s!"{w}: compile_options is not an object"
+  match get? o "preloaded_libraries" with
+  | some libs@(.arr _) =>
+    o := o.setObjVal! "preloaded_libraries" (← expandDynLibs store w libs)
+  | some .null | none => pure ()
+  | _ => corrupt s!"{w}: preloaded_libraries is not a list"
+  return o
+
 /-- Python's `str.split()`: the words of `s`. -/
 def pyWords (s : String) : List String :=
   let (ws, cur) := s.toList.foldl (fun (ws, cur) c =>
@@ -139,6 +180,24 @@ def sigKey (t : SigTab) (o : Json) (d : Dispatch) : String × SigTab := Id.run d
       t := t'
       pure (toJson n)
     else pure .null
+  let co := objD o "compile_options"
+  let copts : Json ← if truthy co then do
+      let (n, t') := t.intern co.compress
+      t := t'
+      pure (toJson n)
+    else pure .null
+  let pre := field o "preloaded_libraries"
+  let preloaded : Json ← if truthy pre then do
+      let (n, t') := t.intern pre.compress
+      t := t'
+      pure (toJson n)
+    else pure .null
+  let ft := field o "function_tables"
+  let ftables : Json ← if truthy ft then do
+      let (n, t') := t.intern ft.compress
+      t := t'
+      pure (toJson n)
+    else pure .null
   let nats (a : Array Nat) : Json := .arr (a.map toJson)
   let byIdx {α} (f : α → Int) (xs : Array α) : List α := xs.toList.mergeSort fun a b => decide (f a ≤ f b)
   let bytes := (byIdx (·.1) d.bytesArgs).map fun (i, b) => Json.arr #[toJson i, .str (hexBytes b)]
@@ -159,10 +218,10 @@ def sigKey (t : SigTab) (o : Json) (d : Dispatch) : String × SigTab := Id.run d
     | .arr ts => ts.toList.map fun x => Json.arr (texKeys.map (field x ·)).toArray
     | _ => []
   let uns := sortStr ((pyWords d.origin).filter (·.endsWith "(unsupported)"))
-  let key := Json.arr #[.str d.kernel, code, linked, .str d.dispatchKind, nats d.grid, nats d.tpt,
+  let key := Json.arr #[.str d.kernel, code, copts, linked, preloaded, .str d.dispatchKind, nats d.grid, nats d.tpt,
     objD o "threadgroup_memory", .arr bytes.toArray, .arr bufs.toArray, .arr nils.toArray,
     .arr (res.map Json.str).toArray, .arr (fix.map Json.str).toArray, .arr ext.toArray,
-    objD o "function_constants", .arr tex.toArray, .arr (uns.map Json.str).toArray]
+    objD o "function_constants", .arr tex.toArray, ftables, .arr (uns.map Json.str).toArray]
   return (key.compress, t)
 
 /-- A path under `/System/` among `v` (a path or a list of paths). -/
@@ -202,7 +261,14 @@ def launchSigs (rec : String) : IO (Array LaunchSig × SigTab) := do
     let w := s!"{rec}:{no}"
     if !(← lift (icbRan r.ranges w o)) then return (ls, t)
     let (o, t) ← withLinked r.store w t (bare o)
+    let o ← withDynLibs r.store w o
     let d ← r.dispatch w o
+    let tablesKept := match d.tables with
+      | some ts =>
+        r.md.checked.contains (d.pid, d.epoch) &&
+          !ts.any (fun tidx => r.md.tableChanged.contains (d.pid, d.epoch, d.seq, tidx))
+      | none => false
+    let o := if tablesKept then o else dropKey o "function_tables"
     let (k, t) := sigKey t o d
     let (n, t) := t.number k
     return (ls.push { key := d.key, total := tgTotal d.dispatchKind d.grid d.tpt,
