@@ -413,10 +413,11 @@ def withEvents (j : Json) :
       [("lost", AIRLean.Rec.lostJson im.lost)], bad1 ++ bad2 ++ bad3 ++ bad4, some (rec, t, pid, epoch))
 
 def sealAnswer (req out : Json) : IO Unit := do
-  let emit (source kind tier : String) : IO Unit :=
+  let reqKernel := (req.getObjValAs? String "kernel").toOption.getD ""
+  let emit (source kind tier : String) (kernel : String := reqKernel) : IO Unit :=
     if AIRLean.Verdict.Seal.isStrong tier then
       AIRLean.Verdict.Seal.appendRecord
-        { decider := "hazardcheck", source, kind, tier }
+        { decider := "hazardcheck", source, kind, tier, kernel }
     else pure ()
   for r in (out.getObjValD "race").getArr?.toOption.getD #[] do
     if let .ok (.str t) := r.getArrVal? 2 then emit "hazard" "dispatch-race" t

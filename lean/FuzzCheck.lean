@@ -1,4 +1,5 @@
 import AIRLean.Fuzz.More
+import AIRLean.Verdict.Seal
 
 /-!
 `lake exe fuzzcheck`: decides fuzz CONFIRMED findings (`AIRLean.Fuzz.Check`, `AIRLean.Fuzz.More`). Reads one request
@@ -12,7 +13,12 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   if line.isEmpty then return
   let l := line.trimAsciiEnd.toString
   unless l.isEmpty do
-    out.putStrLn (AIRLean.Fuzz.answerAll l)
+    let ans := AIRLean.Fuzz.answerAll l
+    if (ans.splitOn " ").getD 1 "" == "confirmed" then
+      AIRLean.Verdict.Seal.appendRecord
+        { decider := "fuzzcheck", source := "fuzz", kind := "numeric",
+          tier := AIRLean.Verdict.Seal.CONFIRMED }
+    out.putStrLn ans
     out.flush
   loop inp out
 

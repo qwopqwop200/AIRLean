@@ -107,7 +107,13 @@ def answer (j : Json) : IO Json := do
       a.setObjVal! "uaf" (Json.arr ((a.getObjValD "uaf").getArr?.toOption.getD #[] |>.map cap))
     return a.mergeObj (Json.mkObj [("table", tb), ("trusted", Json.bool trusted)])
 
-def sealAnswer (a : Json) : IO Unit := do
+/-- Extract `k` from a Metal API validation message `"Compute Function(k): ..."`. -/
+def validationKernel (msg : String) : String :=
+  match msg.splitOn "Compute Function(" with
+  | _ :: rest :: _ => (rest.splitOn ")").headD ""
+  | _ => ""
+
+def sealAnswer (req a : Json) : IO Unit := do
   for r in (a.getObjValD "uaf").getArr?.toOption.getD #[] do
     if r.getArrVal? 2 matches .ok (Json.str "d") then
       AIRLean.Verdict.Seal.appendRecord
@@ -116,17 +122,27 @@ def sealAnswer (a : Json) : IO Unit := do
     if r == Json.str "d" then
       AIRLean.Verdict.Seal.appendRecord
         { decider := "apicheck", source := "api-concurrent", kind := "api-concurrent-use", tier := "definite" }
+  let rawMsgs := match (a.getObjValD "table").getObjValD "validation" with
+    | Json.arr arr => arr
+    | _ => (req.getObjValD "validation").getArr?.toOption.getD #[]
   for r in (a.getObjValD "validation").getArr?.toOption.getD #[] do
     if let .ok (.str kind) := r.getArrVal? 1 then
+      let msg := match r.getArrVal? 0 with
+        | .ok (.str s) => s
+        | .ok v => match v.getNat? with
+          | .ok idx => (rawMsgs[idx]?.bind fun m => m.getStr?.toOption).getD ""
+          | .error _ => ""
+        | _ => ""
       AIRLean.Verdict.Seal.appendRecord
-        { decider := "apicheck", source := "api-validation", kind, tier := "definite" }
+        { decider := "apicheck", source := "api-validation", kind, tier := "definite",
+          kernel := validationKernel msg }
 
 partial def loop (inp out : IO.FS.Stream) : IO UInt32 := do
   let line ← inp.getLine
   if line.isEmpty then return 0
   if line.trimAscii.isEmpty then return ← loop inp out
-  match ← (IO.ofExcept (Json.parse line) >>= answer).toBaseIO with
-  | .ok v => sealAnswer v; out.putStrLn v.compress; out.flush; loop inp out
+  match ← (do let req ← IO.ofExcept (Json.parse line); pure (req, ← answer req)).toBaseIO with
+  | .ok (req, v) => sealAnswer req v; out.putStrLn v.compress; out.flush; loop inp out
   | .error e => IO.eprintln s!"apicheck: {e}"; return 2
 
 def main : IO UInt32 := do loop (← IO.getStdin) (← IO.getStdout)

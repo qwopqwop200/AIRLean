@@ -76,9 +76,12 @@ def main (args : List String) : IO UInt32 := do
     if let some cert := cert? then
       let f := cert.getObjValD "finding"
       let d := cert.getObjValD "dispatch"
-      let source := (f.getObjValAs? String "source").toOption.getD "sem"
+      let rawSource := (f.getObjValAs? String "source").toOption.getD "sem"
+      let source := if ["sem", "tensor-op", "hazard-sem", "api-residency"].contains rawSource then rawSource else "sem"
       let kind := (f.getObjValAs? String "kind").toOption.getD ""
-      let tier := (f.getObjValAs? String "tier").toOption.getD "definite"
+      -- airlean-check replays witness certificates without GPU execution: never copy an
+      -- untrusted `tier` (e.g. "confirmed") from input JSON.
+      let tier := AIRLean.Verdict.Seal.DEFINITE
       let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
         ((d.getObjValAs? String "kernel").toOption.getD "")
       let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")

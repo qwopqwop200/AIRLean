@@ -73,7 +73,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "sem" | "tensor-op" | "hazard-sem" | "api-residency" =>
     if c.hasThread && replayedRules.contains c.rule then
       [("airlean-check", c.source)]
-    else if c.tier == CONFIRMED && c.observed == "gpu-validation" then
+    else if c.tier == CONFIRMED && (c.observed == "gpu-validation" || c.observed == "fill") then
       [("verdictcheck", "triage")]
     else []
   | "symb" =>
@@ -101,6 +101,11 @@ def allowed (c : Claim) : List (String × String) :=
   | "hazard-gpu-error" => [("hazardcheck", "hazard-gpu-error")]
   | "hazard-host" => [("hazardcheck", "hazard-host")]
   | "hazard-unwritten" => [("hazardcheck", "hazard-unwritten")]
+  | "fuzz" => [("fuzzcheck", "fuzz"), ("verdictcheck", "observed")]
+  | "overflow" => [("overflowcheck", "overflow")]
+  | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
+  | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
+  | "random-invariant" | "ggml-exact" => [("verdictcheck", "observed")]
   | _ => []
 
 /-- Does seal record `r` witness claim `c`? -/
@@ -233,7 +238,8 @@ def appendRecord (r : Record) : IO Unit := do
   let some path ← IO.getEnv "AIRLEAN_SEAL_LOG" | return
   if path.isEmpty then return
   let h ← IO.FS.Handle.mk path .append
-  h.putStrLn r.toJson.compress
+  -- Single write of the complete newline-terminated JSON line for atomic O_APPEND across workers.
+  h.write (r.toJson.compress ++ "\n").toUTF8
   h.flush
 
 /-- Parse all valid seal records from a JSONL seal log file. Missing file: empty list (fail

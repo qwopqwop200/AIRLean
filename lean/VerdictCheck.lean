@@ -230,6 +230,9 @@ def sealAnswer (req ans : Json) : IO Unit := do
   | .str "triage" =>
     if str ans "verdict" == Seal.CONFIRMED then
       emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+  | .str "fill" =>
+    if ans.getObjValD "observed" == .bool true then
+      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
   | .str "live" =>
     for grp in (ans.getObjValD "reports").getArr?.toOption.getD #[] do
       for r in grp.getArr?.toOption.getD #[] do
@@ -241,13 +244,15 @@ def sealAnswer (req ans : Json) : IO Unit := do
     if ans.getObjValD "confirmed" == .bool true then
       let p := str req "path"
       let k := str req "kernel"
+      let kind := let rk := str req "kind"; if rk.isEmpty then p else rk
       if p == "non-interference" then
         emit "non-interference" "outside-view-read" Seal.CONFIRMED k
       else if p == "layout-replay" then
         emit "layout-replay" "layout-mismatch" Seal.CONFIRMED k
       else if p == "fuzz" && k != "" then
         emit "op-cpu-check" "numeric" Seal.CONFIRMED k
-      else pure ()
+      else
+        emit "observed" kind Seal.CONFIRMED k
   | .str "build-fail" =>
     let t := str ans "tier"
     if t == Seal.DEFINITE then
