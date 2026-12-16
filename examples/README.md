@@ -88,3 +88,8 @@ SwiftPM ([native/swift_metal/](native/swift_metal/)), Rust `cargo test`
 ([native/cargo_metal/](native/cargo_metal/)), and Xcode Run Script build phases
 ([native/xcode_build_phase.sh](native/xcode_build_phase.sh)). See
 [docs/native-projects.md](../docs/native-projects.md).
+
+## Upstream test suite recipes (`upstream-suites/`)
+
+One-command recipes and starter baselines for MLX, PyTorch `test_mps.py`, and llama.cpp
+`test-backend-ops` ([upstream-suites/README.md](upstream-suites/README.md)).
