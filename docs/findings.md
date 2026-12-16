@@ -490,7 +490,8 @@ needs; dismissed findings leave the report (`Analysis.dismissed`, reason in
 `details["triage"]`).
 
 1. **Benign races** (same-value writes, every writer's last value identical, the read of a
-   test-and-set `if (flag[i] == C) store(flag[i], K)` against that store): dismissed. Not
+   test-and-set `if (flag[i] == C) store(flag[i], K)` against that store): dismissed by default
+   (`analyze.dismiss_benign_races`, without needing `--triage`). Not
    benign, and kept as SUSPECT: identical values in a run where an atomic returned a value from
    shared memory (another schedule may give other values), and a last-value overlap on a word
    with more writers than `max_records_per_word` (an unrecorded writer may differ). The
