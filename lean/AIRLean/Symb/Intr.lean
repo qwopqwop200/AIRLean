@@ -208,8 +208,42 @@ def airInt (name fam : String) (parts : List String) (args : Array SV) (tys : Ar
           let ext := if signed then sextT w else zextT w
           extractT (2 * w - 1) w (← bin .mul (← ext (z a w)) (← ext (z b w)))
         return .s ⟨e, w, 0, mask w, ddOf #[a, b]⟩
-  | "popcount" | "clz" | "ctz" | "reverse_bits" | "rotate" | "add_sat" | "sub_sat" | "mad_sat"
-  | "hadd" | "rhadd" | "mul24" | "mad24" | "extract_bits" | "insert_bits" =>
+  | "add_sat" | "sub_sat" => some <$> lift L rt (args.extract 0 2) fun xs => tm do
+      let (a, b) := (a3 xs 0, a3 xs 1)
+      let ww := w + 1
+      let ae ← resize a w ww signed
+      let be ← resize b w ww signed
+      let raw ← binop (if fam == "add_sat" then .add else .sub) ae be ww
+      let (lo, hi) : Int × Int := if signed then (-(2 ^ (w - 1) : Int), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
+      let lov := SV.i (toU lo ww)
+      let hiv := SV.i (toU hi ww)
+      let clampedHi ← ite (← icmp .sgt raw hiv ww) hiv raw ww
+      let clamped ← ite (← icmp .slt clampedHi lov ww) lov clampedHi ww
+      truncV clamped ww w
+  | "hadd" | "rhadd" => some <$> lift L rt (args.extract 0 2) fun xs => tm do
+      let (a, b) := (a3 xs 0, a3 xs 1)
+      let ww := w + 1
+      let ae ← resize a w ww signed
+      let be ← resize b w ww signed
+      let s0 ← binop .add ae be ww
+      let s1 ← if fam == "rhadd" then binop .add s0 (.i 1) ww else pure s0
+      let sh ← binop (if signed then .ashr else .lshr) s1 (.i 1) ww
+      truncV sh ww w
+  | "rotate" => some <$> lift L rt (args.extract 0 2) fun xs => tm do
+      let (a, b) := (a3 xs 0, a3 xs 1)
+      let s ← binop .urem b (.i w) w
+      let inv ← binop .sub (.i w) s w
+      let hi ← binop .shl a s w
+      let lo ← binop .lshr a inv w
+      binop .or hi lo w
+  | "mul24" | "mad24" => some <$> lift L rt (args.extract 0 (if fam == "mad24" then 3 else 2)) fun xs => tm do
+      let (a, b) := (a3 xs 0, a3 xs 1)
+      let a24 ← if w > 24 then do let t ← truncV a w 24; resize t 24 w signed else pure a
+      let b24 ← if w > 24 then do let t ← truncV b w 24; resize t 24 w signed else pure b
+      let p ← binop .mul a24 b24 w
+      if fam == "mad24" then binop .add p (a3 xs 2) w else pure p
+  | "popcount" | "clz" | "ctz" | "reverse_bits" | "mad_sat"
+  | "extract_bits" | "insert_bits" =>
     if args.all (·.isInt) then
       match ← concCall name rt tys args with
       | some v => return some v
@@ -317,7 +351,36 @@ def llvmCall (ins : Instr) (name : String) (parts : List String) (tys : Array Ty
       else if !cs.isEmpty then
         poi ← pmerge poi #[(line, .c (← tm (orT cs.toList)), "llvm.abs of INT_MIN")]
     return some (r, poi)
-  | "ctpop" | "ctlz" | "cttz" | "bitreverse" | "bswap" | "fshl" | "fshr" =>
+  | "fshl" | "fshr" =>
+    let left := base == "fshl"
+    let r ← lift L rt (args.extract 0 3) fun xs => tm do
+      let (x, y, z) := (xs.getD 0 .none, xs.getD 1 .none, xs.getD 2 .none)
+      let s ← binop .urem z (.i w) w
+      let inv ← binop .sub (.i w) s w
+      let (sl, sr) := if left then (s, inv) else (inv, s)
+      let hi ← binop .shl x sl w
+      let lo ← binop .lshr y sr w
+      binop .or hi lo w
+    return some (r, poi)
+  | "uadd" | "usub" | "sadd" | "ssub" =>
+    if parts.getD 2 "" == "sat" then
+      let signed := base.startsWith "s"
+      let isAdd := base.endsWith "add"
+      let r ← lift L rt (args.extract 0 2) fun xs => tm do
+        let (a, b) := (xs.getD 0 .none, xs.getD 1 .none)
+        let ww := w + 1
+        let ae ← resize a w ww signed
+        let be ← resize b w ww signed
+        let raw ← binop (if isAdd then .add else .sub) ae be ww
+        let (lo, hi) : Int × Int := if signed then (-(2 ^ (w - 1) : Int), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
+        let lov := SV.i (toU lo ww)
+        let hiv := SV.i (toU hi ww)
+        let clampedHi ← ite (← icmp .sgt raw hiv ww) hiv raw ww
+        let clamped ← ite (← icmp .slt clampedHi lov ww) lov clampedHi ww
+        truncV clamped ww w
+      return some (r, poi)
+    unknownCall name args rt
+  | "ctpop" | "ctlz" | "cttz" | "bitreverse" | "bswap" =>
     if args.all (·.isInt) then
       match ← concCall name rt tys args with
       | some v => return some (v, poi)

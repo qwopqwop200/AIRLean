@@ -1392,31 +1392,185 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {name : String} {
             exact sim_put hr hsteps (by show Val.int w _ = Val.int w (u64 (r.val e.V w)); rw [hrv])
               _ _ _ _ _ _ _ _
         · exact wp_unsup
-      · -- min/max
-        split
-        · rename_i sg mx w x w' y hmm
-          refine wp_if_unsup fun hk => ?_
-          simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
-          obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
-          have hcall := IntObl.call_minmax (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw hmm
-            (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
-          rw [IntObl.minmax_ite] at hcall
-          cases sg <;> cases mx
-          all_goals
-            simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
-            refine wp_bind (wp_cmp e (by decide) fun lt s1 h1 v1 => wp_bind (wp_ite e
-              fun r s2 h2 v2 => wp_pure fun g => ?_))
-            have e1 := v1 (g.mono h2)
-            have e2 := v2 g
-            simp only [Node.sem, setWidth1] at e1
+      · split
+        · -- llvm.expect
+          rename_i hexp
+          split
+          · rename_i w x w' y
+            refine wp_if_unsup fun hk => ?_
+            simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+            obtain ⟨⟨rfl, _h0, _hw⟩, hres⟩ := hk
+            refine wp_pure fun _ => ?_
             rw [hconc rfl, hA]
             simp only [List.map, SV.toVal, List.toArray]
-            rw [hcall]
+            rw [IntObl.call_expect hexp (isIntTy_eq hres)]
             refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
-            show Val.int w _ = Val.int w (u64 (r.val e.V w))
-            rw [e2, e1, BitVec.getLsbD_ofBool]
-            simp only [decide_true, Bool.true_and]
-        · exact wp_unsup
+            show Val.int w _ = Val.int w (u64 (x.val e.V w))
+            rfl
+          · exact wp_unsup
+        · split
+          · -- air.clamp
+            rename_i sg hcl
+            split
+            · rename_i w x w1 lo w2 hi
+              refine wp_if_unsup fun hk => ?_
+              simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+              obtain ⟨⟨⟨rfl, rfl⟩, h0, hw⟩, hres⟩ := hk
+              have hcall := IntObl.call_clamp (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw hcl
+                (isIntTy_eq hres) (x.val e.V w) (lo.val e.V w) (hi.val e.V w)
+              have hcl_eq : IntSpec.clamp sg (x.val e.V w) (lo.val e.V w) (hi.val e.V w) =
+                  IntObl.minmax sg false (IntObl.minmax sg true (x.val e.V w) (lo.val e.V w))
+                    (hi.val e.V w) := rfl
+              rw [hcl_eq, IntObl.minmax_ite, IntObl.minmax_ite] at hcall
+              cases sg
+              all_goals
+                simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
+                refine wp_bind (wp_cmp e (by decide) fun lt1 s1 h1 v1 =>
+                  wp_bind (wp_ite e fun m1 s2 h2 v2 =>
+                    wp_bind (wp_cmp e (by decide) fun lt2 s3 h3 v3 =>
+                      wp_bind (wp_ite e fun r s4 h4 v4 => wp_pure fun g => ?_))))
+                have e4 := v4 g
+                have e3 := v3 (g.mono h4)
+                have e2 := v2 ((g.mono h4).mono h3)
+                have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                simp only [Node.sem, setWidth1] at e1 e3
+                rw [hconc rfl, hA]
+                simp only [List.map, SV.toVal, List.toArray]
+                rw [hcall]
+                refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
+                show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                rw [e4, e3, e2, e1, BitVec.getLsbD_ofBool, BitVec.getLsbD_ofBool]
+                simp only [decide_true, Bool.true_and]
+            · exact wp_unsup
+          · split
+            · -- air.max3 / air.min3
+              rename_i sg mx hmm3
+              split
+              · rename_i w x w1 y w2 z
+                refine wp_if_unsup fun hk => ?_
+                simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+                obtain ⟨⟨⟨rfl, rfl⟩, h0, hw⟩, hres⟩ := hk
+                have hcall := IntObl.call_minmax3 (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw hmm3
+                  (isIntTy_eq hres) (x.val e.V w) (y.val e.V w) (z.val e.V w)
+                have hm3 : (if mx then IntSpec.max3 sg (x.val e.V w) (y.val e.V w) (z.val e.V w)
+                    else IntSpec.min3 sg (x.val e.V w) (y.val e.V w) (z.val e.V w)) =
+                    IntObl.minmax sg mx (IntObl.minmax sg mx (x.val e.V w) (y.val e.V w))
+                      (z.val e.V w) := by cases mx <;> rfl
+                rw [hm3, IntObl.minmax_ite, IntObl.minmax_ite] at hcall
+                cases sg <;> cases mx
+                all_goals
+                  simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
+                  refine wp_bind (wp_cmp e (by decide) fun lt1 s1 h1 v1 =>
+                    wp_bind (wp_ite e fun m1 s2 h2 v2 =>
+                      wp_bind (wp_cmp e (by decide) fun lt2 s3 h3 v3 =>
+                        wp_bind (wp_ite e fun r s4 h4 v4 => wp_pure fun g => ?_))))
+                  have e4 := v4 g
+                  have e3 := v3 (g.mono h4)
+                  have e2 := v2 ((g.mono h4).mono h3)
+                  have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                  simp only [Node.sem, setWidth1] at e1 e3
+                  rw [hconc rfl, hA]
+                  simp only [List.map, SV.toVal, List.toArray]
+                  rw [hcall]
+                  refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e4, e3, e2, e1, BitVec.getLsbD_ofBool, BitVec.getLsbD_ofBool]
+                  simp only [decide_true, Bool.true_and]
+              · exact wp_unsup
+            · split
+              · -- air.abs
+                rename_i sg habs
+                split
+                · rename_i w x
+                  refine wp_if_unsup fun hk => ?_
+                  simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hk
+                  obtain ⟨⟨h0, hw⟩, hres⟩ := hk
+                  have hcall := IntObl.call_air_abs (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw habs
+                    (isIntTy_eq hres) (x.val e.V w)
+                  cases sg
+                  · simp only [Bool.false_eq_true, ite_false]
+                    refine wp_pure fun _ => ?_
+                    rw [hconc rfl, hA]
+                    simp only [List.map, SV.toVal, List.toArray]
+                    rw [hcall]
+                    refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
+                    show Val.int w _ = Val.int w (u64 (x.val e.V w))
+                    rfl
+                  · simp only [ite_true]
+                    rw [IntObl.airAbs_ite] at hcall
+                    refine wp_bind (wp_cmp e (by decide) fun neg s1 h1 v1 =>
+                      wp_bind (wp_bin e (by decide) fun nx s2 h2 v2 =>
+                        wp_bind (wp_ite e fun r s3 h3 v3 => wp_pure fun g => ?_)))
+                    have e3 := v3 g
+                    have e2 := v2 (g.mono h3)
+                    have e1 := v1 ((g.mono h3).mono h2)
+                    simp only [Node.sem, setWidth1] at e1 e2
+                    have hz : Arg.val e.V w (.imm 0) = 0 := rfl
+                    rw [hz] at e1 e2
+                    rw [hconc rfl, hA]
+                    simp only [List.map, SV.toVal, List.toArray]
+                    rw [hcall]
+                    refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
+                    show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                    rw [e3, e2, e1, BitVec.getLsbD_ofBool]
+                    simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]
+                · exact wp_unsup
+              · split
+                · -- air.abs_diff
+                  rename_i sg had
+                  split
+                  · rename_i w x w' y
+                    refine wp_if_unsup fun hk => ?_
+                    simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+                    obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+                    have hcall := IntObl.call_abs_diff (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw had
+                      (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
+                    rw [IntObl.absDiff_ite] at hcall
+                    cases sg
+                    all_goals
+                      simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
+                      refine wp_bind (wp_cmp e (by decide) fun lt s1 h1 v1 =>
+                        wp_bind (wp_bin e (by decide) fun d1 s2 h2 v2 =>
+                          wp_bind (wp_bin e (by decide) fun d2 s3 h3 v3 =>
+                            wp_bind (wp_ite e fun r s4 h4 v4 => wp_pure fun g => ?_))))
+                      have e4 := v4 g
+                      have e3 := v3 (g.mono h4)
+                      have e2 := v2 ((g.mono h4).mono h3)
+                      have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                      simp only [Node.sem, setWidth1] at e1 e2 e3
+                      rw [hconc rfl, hA]
+                      simp only [List.map, SV.toVal, List.toArray]
+                      rw [hcall]
+                      refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
+                      show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                      rw [e4, e3, e2, e1, BitVec.getLsbD_ofBool]
+                      simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]
+                  · exact wp_unsup
+                · -- min/max
+                  split
+                  · rename_i sg mx w x w' y hmm
+                    refine wp_if_unsup fun hk => ?_
+                    simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+                    obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+                    have hcall := IntObl.call_minmax (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw hmm
+                      (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
+                    rw [IntObl.minmax_ite] at hcall
+                    cases sg <;> cases mx
+                    all_goals
+                      simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
+                      refine wp_bind (wp_cmp e (by decide) fun lt s1 h1 v1 => wp_bind (wp_ite e
+                        fun r s2 h2 v2 => wp_pure fun g => ?_))
+                      have e1 := v1 (g.mono h2)
+                      have e2 := v2 g
+                      simp only [Node.sem, setWidth1] at e1
+                      rw [hconc rfl, hA]
+                      simp only [List.map, SV.toVal, List.toArray]
+                      rw [hcall]
+                      refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
+                      show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                      rw [e2, e1, BitVec.getLsbD_ofBool]
+                      simp only [decide_true, Bool.true_and]
+                  · exact wp_unsup
 
 theorem tho_jump {V : Nat → PBV} {kfi : Nat} {s : STh} {ss' : Array SV} {regs : Array Val}
     {steps : Nat} (hsteps : steps ≤ s.steps) (pc : Nat) (h : RegsOK V ss' regs) (ctx : ThreadCtx)

@@ -288,6 +288,10 @@ theorem val_flt (pm : Concrete.Priv) (k : FKind) (a : UInt64) :
     pm.val (.flt k a) = .ok (.flt k a) :=
   rfl
 
+theorem mapM_val1 (pm : Concrete.Priv) (a : Val) (ha : pm.val a = .ok a) :
+    (#[a]).mapM pm.val = .ok #[a] := by
+  simp [Array.mapM_eq_mapM_toList, ha]; rfl
+
 theorem mapM_val2 (pm : Concrete.Priv) (a b : Val) (ha : pm.val a = .ok a)
     (hb : pm.val b = .ok b) : (#[a, b]).mapM pm.val = .ok #[a, b] := by
   simp [Array.mapM_eq_mapM_toList, ha, hb]; rfl
@@ -340,6 +344,151 @@ theorem call_fshr {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {r
       = .ok (some (.int w (Int.u64 (IntSpec.fshr x y z))), pm) :=
   ops_call (mapM_val3 pm _ _ _ (val_int ..) (val_int ..) (val_int ..))
     (call_llvm_int h hr (by decide) (Int.V.llvm_fshr h0 hw [s] (.value x) (.value y) (.value z)))
+
+private theorem dropPrefix_none (s p : String) (h : ¬ p.toList <+: s.toList) :
+    s.dropPrefix? p = none := by
+  simp only [String.dropPrefix?, String.Slice.dropPrefix?, Option.map_eq_none_iff,
+    String.Slice.skipPrefix?_eq_none_iff]
+  cases hs : s.toSlice.startsWith p
+  · rfl
+  · exfalso; exact h (by simpa [String.copy_toSlice] using String.Slice.startsWith_string_iff.mp hs)
+
+private theorem stripPrec_id (s : String)
+    (h1 : ¬ ("fast_".toList <+: s.toList)) (h2 : ¬ ("precise_".toList <+: s.toList)) :
+    Float.stripPrec s = s := by
+  simp [Float.stripPrec, dropPrefix_none s "fast_" h1, dropPrefix_none s "precise_" h2]
+
+theorem call_air_int {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {m : Mem} {fam : String} {rest : List String} {args : Array Val} {r : Val}
+    (h : name.splitOn "." = "air" :: fam :: rest)
+    (hf : fam = "max" ∨ fam = "min" ∨ fam = "clamp" ∨ fam = "max3" ∨ fam = "min3" ∨ fam = "abs" ∨ fam = "abs_diff")
+    (hr : L.resolve rty = .int w)
+    (e : Int.V.airIntr fam (rest.dropLast.contains "s") args = .ok r) :
+    Concrete.call L ftz ctx name rty args m = .ok (some r, m) := by
+  have hg : Concrete.isGeomOrPackFam fam = false := by
+    rcases hf with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+    all_goals
+      unfold Concrete.isGeomOrPackFam
+      rw [stripPrec_id _ (by decide) (by decide)]
+      decide
+  unfold Concrete.call
+  rcases hf with rfl | rfl | rfl | rfl | rfl | rfl | rfl
+  all_goals
+    simp only [h, hr, Concrete.laneTy, Int.V.intrinsic_air _ h, e]
+    simp [hg]; rfl
+
+theorem call_expect {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {pm : Concrete.Priv}
+    (h : Prove.isExpect name = true) (hr : L.resolve rty = .int w) (x y : BitVec w) :
+    (Concrete.ops L ftz).call ctx name rty #[.int w (Int.u64 x), .int w (Int.u64 y)] pm
+      = .ok (some (.int w (Int.u64 x)), pm) := by
+  refine ops_call (mapM_val2 pm _ _ (val_int ..) (val_int ..)) ?_
+  unfold Prove.isExpect at h
+  split at h
+  · rename_i rest heq
+    exact call_llvm_int heq hr (by decide) (by rw [Int.V.llvm_expect]; rfl)
+  · cases h
+
+theorem call_clamp {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {pm : Concrete.Priv} {sg : Bool} (h0 : 0 < w) (hw : w ≤ 64)
+    (h : Prove.clampOf name = some sg) (hr : L.resolve rty = .int w) (x lo hi : BitVec w) :
+    (Concrete.ops L ftz).call ctx name rty
+        #[.int w (Int.u64 x), .int w (Int.u64 lo), .int w (Int.u64 hi)] pm
+      = .ok (some (.int w (Int.u64 (IntSpec.clamp sg x lo hi))), pm) := by
+  refine ops_call (mapM_val3 pm _ _ _ (val_int ..) (val_int ..) (val_int ..)) ?_
+  unfold Prove.clampOf at h
+  split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+  subst h
+  rename_i s t heq
+  have hs : [s, t].dropLast.contains "s" = (s == "s") := by simp [eq_comm]; rfl
+  refine call_air_int heq (by decide) hr ?_
+  rw [hs]; exact Int.V.air_clamp h0 hw (s == "s") (.value x) (.value lo) (.value hi)
+
+theorem call_minmax3 {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {pm : Concrete.Priv} {sg mx : Bool} (h0 : 0 < w) (hw : w ≤ 64)
+    (h : Prove.minmax3Of name = some (sg, mx)) (hr : L.resolve rty = .int w) (x y z : BitVec w) :
+    (Concrete.ops L ftz).call ctx name rty
+        #[.int w (Int.u64 x), .int w (Int.u64 y), .int w (Int.u64 z)] pm
+      = .ok (some (.int w (Int.u64 (if mx then IntSpec.max3 sg x y z else IntSpec.min3 sg x y z))), pm) := by
+  refine ops_call (mapM_val3 pm _ _ _ (val_int ..) (val_int ..) (val_int ..)) ?_
+  unfold Prove.minmax3Of at h
+  split at h <;> simp only [Option.some.injEq, Prod.mk.injEq, reduceCtorEq] at h
+  all_goals obtain ⟨rfl, rfl⟩ := h
+  all_goals
+    rename_i s t heq
+    have hs : [s, t].dropLast.contains "s" = (s == "s") := by simp [eq_comm]; rfl
+  · refine call_air_int heq (by decide) hr ?_
+    rw [hs]; exact Int.V.air_max3 h0 hw (s == "s") (.value x) (.value y) (.value z)
+  · refine call_air_int heq (by decide) hr ?_
+    rw [hs]; exact Int.V.air_min3 h0 hw (s == "s") (.value x) (.value y) (.value z)
+
+theorem call_air_abs {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {pm : Concrete.Priv} {sg : Bool} (h0 : 0 < w) (hw : w ≤ 64)
+    (h : Prove.airAbsOf name = some sg) (hr : L.resolve rty = .int w) (x : BitVec w) :
+    (Concrete.ops L ftz).call ctx name rty #[.int w (Int.u64 x)] pm
+      = .ok (some (.int w (Int.u64 (IntSpec.airAbs sg x))), pm) := by
+  refine ops_call (mapM_val1 pm _ (val_int ..)) ?_
+  unfold Prove.airAbsOf at h
+  split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+  subst h
+  rename_i s t heq
+  have hs : [s, t].dropLast.contains "s" = (s == "s") := by simp [eq_comm]; rfl
+  refine call_air_int heq (by decide) hr ?_
+  rw [hs]; exact Int.V.air_abs h0 hw (s == "s") (.value x)
+
+theorem call_abs_diff {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {pm : Concrete.Priv} {sg : Bool} (h0 : 0 < w) (hw : w ≤ 64)
+    (h : Prove.absDiffOf name = some sg) (hr : L.resolve rty = .int w) (x y : BitVec w) :
+    (Concrete.ops L ftz).call ctx name rty #[.int w (Int.u64 x), .int w (Int.u64 y)] pm
+      = .ok (some (.int w (Int.u64 (IntSpec.absDiff sg x y))), pm) := by
+  refine ops_call (mapM_val2 pm _ _ (val_int ..) (val_int ..)) ?_
+  unfold Prove.absDiffOf at h
+  split at h <;> simp only [Option.some.injEq, reduceCtorEq] at h
+  subst h
+  rename_i s t heq
+  have hs : [s, t].dropLast.contains "s" = (s == "s") := by simp [eq_comm]; rfl
+  refine call_air_int heq (by decide) hr ?_
+  rw [hs]; exact Int.V.air_abs_diff h0 hw (s == "s") (.value x) (.value y)
+
+theorem airAbs_ite {w : Nat} (x : BitVec w) :
+    IntSpec.airAbs true x = if x.slt 0 then 0 - x else x := by
+  simp only [IntSpec.airAbs, BitVec.abs, BitVec.slt, BitVec.msb_eq_toInt]
+  by_cases h : x.toInt < 0
+  · simp [h, BitVec.zero_sub]
+  · simp [h]
+
+private theorem ofInt_sub_toInt {w : Nat} (a b : BitVec w) :
+    BitVec.ofInt w (a.toInt - b.toInt) = a - b := by
+  rw [Int.sub_eq_add_neg, BitVec.ofInt_add, BitVec.ofInt_neg, BitVec.ofInt_toInt, BitVec.ofInt_toInt]
+  rw [BitVec.sub_eq_add_neg]
+
+theorem absDiff_ite {w : Nat} (sg : Bool) (x y : BitVec w) :
+    IntSpec.absDiff sg x y = if (if sg then x.slt y else x.ult y) then y - x else x - y := by
+  cases sg
+  · simp only [IntSpec.absDiff, IntSpec.ival, Bool.false_eq_true, ↓reduceIte, BitVec.ult]
+    by_cases h : x.toNat < y.toNat
+    · simp only [decide_eq_true_eq, h, ↓reduceIte]
+      have hsub : ((x.toNat : Int) - (y.toNat : Int)).natAbs = y.toNat - x.toNat := by omega
+      rw [hsub]
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_ofInt, ← Int.natCast_emod, Int.toNat_natCast,
+        BitVec.toNat_sub_of_le (by rw [BitVec.le_def]; omega)]
+      exact Nat.mod_eq_of_lt (by omega)
+    · simp only [decide_eq_true_eq, h, ↓reduceIte]
+      have hsub : ((x.toNat : Int) - (y.toNat : Int)).natAbs = x.toNat - y.toNat := by omega
+      rw [hsub]
+      apply BitVec.eq_of_toNat_eq
+      rw [BitVec.toNat_ofInt, ← Int.natCast_emod, Int.toNat_natCast,
+        BitVec.toNat_sub_of_le (by rw [BitVec.le_def]; omega)]
+      exact Nat.mod_eq_of_lt (by omega)
+  · simp only [IntSpec.absDiff, IntSpec.ival, ↓reduceIte, BitVec.slt]
+    by_cases h : x.toInt < y.toInt
+    · simp only [decide_eq_true_eq, h, ↓reduceIte]
+      have hsub : ((x.toInt - y.toInt).natAbs : Int) = y.toInt - x.toInt := by omega
+      rw [hsub, ofInt_sub_toInt]
+    · simp only [decide_eq_true_eq, h, ↓reduceIte]
+      have hsub : ((x.toInt - y.toInt).natAbs : Int) = x.toInt - y.toInt := by omega
+      rw [hsub, ofInt_sub_toInt]
 
 theorem call_air_minmax {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
     {m : Mem} {fam : String} {rest : List String} {args : Array Val} {r : Val}
