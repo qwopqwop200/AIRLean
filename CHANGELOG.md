@@ -33,3 +33,4 @@ change will be listed here.
 ### Changes to findings
 
 - Untested hardware/OS builds (outside `doctor.TESTED`): findings resting on MEASURED hardware rules are now capped at `SUSPECT` by `verdictcheck` (`Verdict.hwGate`); tested builds (`Apple9` on macOS 27.2) and committed snapshots are unchanged.
+- `regress_mlx4740_fft` report (`tests/golden/report/regress_mlx4740_fft.txt`): 2 proved-benign `SUSPECT` same-value write race groups dismissed by default (`analyze.dismiss_benign_races`, backed by `lean/AIRLean/BenignRaces.lean`); no `CONFIRMED` or `DEFINITE` findings changed.

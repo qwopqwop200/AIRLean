@@ -423,6 +423,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     whole = not out.status.interrupted
     if witness and sem and whole:
         out.certificates = certificates(out.findings, sel, ds, reps, rec)
+    if sem and whole:
+        dismiss_benign_races(out, sel, reps)
     if triage and sem and whole:
         triage_suspects(out, sel, reps, gres, gpu=gpu)
     if gpu and sem and whole:
@@ -962,6 +964,26 @@ def _is_benign(f) -> bool:
     return f.kind == "race" and (det.get("benign") or "benign" in f.message)
 
 
+def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
+    """Dismiss proved-benign SUSPECT stage B races by default (same-value writes, identical
+    last values, test-and-set flags; lean/AIRLean/BenignRaces.lean). Dismissed findings move
+    to `out.dismissed` (reason in `details["triage"]`). Never touches CONFIRMED or DEFINITE."""
+    by_key = {d.key(): d for d in ds}
+    rep_of = {id(f): r for r in reps for f in r.findings}
+    keep = []
+    for f in out.findings:
+        if f.tier == SUSPECT and (f.details or {}).get("source", "sem") in ("sem", "symb") and _is_benign(f):
+            r = rep_of.get(id(f))
+            d = by_key.get(r.dispatch.key()) if r is not None else None
+            if d is not None and "(unsupported)" not in (d.origin or "") and not _tensor_ops(r):
+                f.details["triage"] = "dismissed: benign race (result does not depend on the order)"
+                out.dismissed.append(f)
+                out.stats["triage:dismissed-benign"] += 1
+                continue
+        keep.append(f)
+    out.findings = keep
+
+
 def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: bool = True,
                     time_limit: float = 120) -> None:
     """Try to promote or dismiss SUSPECT interpreter findings automatically. Promotion needs
@@ -972,7 +994,8 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
           reconstructs inputs, and of the launches sharing a signature the interpreter runs one
           whose inputs are all exact (_sem_parallel), so a finding that the real data makes
           DEFINITE already is;
-      (b) benign races (same-value writes, every writer's last value equal): dismissed;
+      (b) benign races (same-value writes, every writer's last value equal): also dismissed by
+          default (dismiss_benign_races);
       (c) out-of-bounds SUSPECTs on a device buffer of a dispatch with exact inputs: the GPU
           validation replay of that dispatch (stage A's, or a new one) decides. An invalid
           access of the same kind at the same offset of the same binding, in the device or

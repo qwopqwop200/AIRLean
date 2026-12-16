@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 
 from airlean.analyze import analyze_dispatches
-from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 
 pytestmark = pytest.mark.toolchain
 
@@ -34,14 +34,16 @@ def disp(kernel, n, tpt, bufs, seq=0):
                     threads_per_threadgroup=(tpt, 1, 1), buffers=bufs, source=SRC, seq=seq)
 
 
-def test_benign_race_is_dismissed_by_triage():
+def test_benign_race_is_dismissed_by_default():
     d = disp("same_value", 64, 32, [buf(0, np.zeros(65, np.int32))])
     a = analyze_dispatches([d], gpu=False, sem=True, workers=1)
-    assert any(f.kind == "race" and f.tier == SUSPECT for f in a.findings), a.findings
-    a = analyze_dispatches([d], gpu=False, sem=True, workers=1, triage=True)
     assert not any(f.kind == "race" for f in a.findings), a.findings
     assert a.dismissed and "benign" in a.dismissed[0].details["triage"]
     assert a.stats["triage:dismissed-benign"] == 1
+    # --triage does not double-count already dismissed benign races
+    a2 = analyze_dispatches([d], gpu=False, sem=True, workers=1, triage=True)
+    assert not any(f.kind == "race" for f in a2.findings), a2.findings
+    assert a2.stats["triage:dismissed-benign"] == 1
 
 
 def test_launch_with_exact_inputs_is_preferred():
