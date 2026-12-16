@@ -2460,6 +2460,22 @@ Proved (`AIRLean.Verdict.SentinelLint.ofFunction_sound`, in `AxiomAudit.lean`): 
 by `ofFunction` corresponds to a reduction call in the function whose reported `(dir, fkind, bits)`
 satisfies `isFiniteSentinelBits` (strictly finite, matching identity sign, `|c| >= 2^13`).
 
+## Custom / JIT kernel identity (`Verdict/KernelIdentity.lean`, `verdictcheck` `kernel-identity`)
+
+`airlean/kernelid.py` checks `airlean:kcall` marks written by `torch.mps.compile_shader` and
+`mx.fast.metal_kernel` against the recorded Metal pipeline source of the dispatched kernel.
+`KernelIdentity.decide` returns `clean` when the pipeline source contains the call's source (or
+when either source is absent), `definite` (`kernel-identity-mismatch`, sealed by `verdictcheck`)
+when an eager call with an unambiguous single-dispatch bracket (`[s0, s1)`) dispatches a non-Apple
+pipeline whose source does not contain the call's source, and `suspect` when evaluation is lazy
+(`mx.fast.metal_kernel`), the mark bracket is ambiguous or covers multiple dispatches, or the
+pipeline is Apple code.
+
+Proved (in `AxiomAudit.lean`): `AIRLean.Verdict.KernelIdentity.match_is_clean`,
+`AIRLean.Verdict.KernelIdentity.lazy_never_definite`,
+`AIRLean.Verdict.KernelIdentity.ambiguous_never_definite`, and
+`AIRLean.Verdict.KernelIdentity.definite_sound`.
+
 ## CONFIRMED from GPU observations (`Verdict/Observed.lean`, `verdictcheck` `observed`)
 
 Seven producers make a finding CONFIRMED from what the GPU did, with no model of the kernel: the

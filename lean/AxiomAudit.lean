@@ -575,3 +575,7 @@ end AxiomAudit
   AIRLean.Fuzz.decideIntList_confirmed_not_mem
   AIRLean.Fuzz.special_confirmed_ne
   AIRLean.Verdict.SentinelLint.ofFunction_sound
+  AIRLean.Verdict.KernelIdentity.match_is_clean
+  AIRLean.Verdict.KernelIdentity.lazy_never_definite
+  AIRLean.Verdict.KernelIdentity.ambiguous_never_definite
+  AIRLean.Verdict.KernelIdentity.definite_sound

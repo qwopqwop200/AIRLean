@@ -69,6 +69,7 @@ import functools
 import json
 import os
 import sys
+import weakref
 import time
 import zipfile
 
@@ -382,23 +383,53 @@ def install() -> bool:
     return lib_mark(True)
 
 
+_shader_lib_src: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_shader_kern_info: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_shader_getattr_wrapped = False
+
+
 def _wrap_compile_shader(torch) -> None:
-    """Write the `airlean:kernel` mark of every `torch.mps.compile_shader` call."""
+    """Write the `airlean:kernel` mark of every `torch.mps.compile_shader` call and track the
+    source of each returned `_mps_ShaderLibrary` / `_mps_MetalKernel` for `airlean:kcall`."""
+    global _shader_getattr_wrapped
     compile_shader = getattr(getattr(torch, "mps", None), "compile_shader", None)
     if compile_shader is None:
         return
     mark = _mark()
 
+    lib_cls = getattr(torch._C, "_mps_ShaderLibrary", None)
+    if lib_cls is not None and not _shader_getattr_wrapped:
+        orig_getattr = lib_cls.__getattr__
+
+        def _lib_getattr(self, name):
+            kern = orig_getattr(self, name)
+            try:
+                src = _shader_lib_src.get(self)
+                if src is not None:
+                    _shader_kern_info[kern] = (str(name), src)
+            except Exception:  # noqa: BLE001
+                pass
+            return kern
+
+        lib_cls.__getattr__ = _lib_getattr
+        _shader_getattr_wrapped = True
+
     def wrapped(*args, **kwargs):
+        source = args[0] if args else kwargs.get("source")
         try:
-            source = args[0] if args else kwargs.get("source")
             f = sys._getframe(1).f_code.co_filename
             if isinstance(source, str) and len(source) <= 1 << 14 and os.path.isfile(f):
                 rec = json.dumps({"source": source, "file": os.path.abspath(f)}, separators=(",", ":"))
                 mark(b"airlean:kernel " + rec.encode())
         except Exception:  # noqa: BLE001 - never change the program's behaviour
             pass
-        return compile_shader(*args, **kwargs)
+        lib = compile_shader(*args, **kwargs)
+        try:
+            if isinstance(source, str) and len(source) <= 1 << 15:
+                _shader_lib_src[lib] = source
+        except Exception:  # noqa: BLE001
+            pass
+        return lib
     torch.mps.compile_shader = functools.wraps(compile_shader)(wrapped)
 
 
@@ -443,6 +474,14 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                     if site is not None:
                         site.write(mark, s0, s1, op="compile_shader")
                     _emit_views(mark, s0, s1, arg_views, dup_ptrs)
+                    kinfo = _shader_kern_info.get(self)
+                    if kinfo is not None and mark is not None:
+                        kname, ksrc = kinfo
+                        krec = json.dumps(
+                            {"api": "compile_shader", "name": kname, "source": ksrc,
+                             "s0": int(s0), "s1": int(s1), "lazy": False},
+                            separators=(",", ":"))
+                        mark(b"airlean:kcall " + krec.encode())
             except Exception:  # noqa: BLE001
                 pass
     cls.__call__ = __call__
