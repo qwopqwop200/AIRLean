@@ -255,16 +255,32 @@ def test_llvm_int_intrinsics_follow_langref(name):
 
 # --------------------------------------------------------------------------- DataLayout
 
-llvm = pytest.importorskip("llvmlite.binding")
+FROZEN_LLVM14 = ROOT / "tests" / "fixtures" / "llvm14_answers.json.gz"
+
+
+def _live_llvm14():
+    """Return initialized llvmlite.binding when LLVM 14 is installed, else None."""
+    try:
+        import llvmlite.binding as llvm
+    except ImportError:
+        return None
+    if llvm.llvm_version_info[0] != 14:
+        return None
+    try:
+        llvm.initialize()
+    except RuntimeError:
+        pass
+    llvm.initialize_native_target()
+    llvm.initialize_native_asmparser()
+    return llvm
 
 
 @pytest.fixture(scope="module")
-def llvm_ready():
-    if llvm.llvm_version_info[0] != 14:
-        pytest.skip("needs llvmlite with LLVM 14 (AIR uses typed pointers); pip install 'llvmlite<0.44'")
-    llvm.initialize()
-    llvm.initialize_native_target()
-    llvm.initialize_native_asmparser()
+def llvm14_ref():
+    """Frozen LLVM 14 answers plus optional live llvmlite (LLVM 14) binding."""
+    import json
+    frozen = json.loads(gzip.decompress(FROZEN_LLVM14.read_bytes()).decode())
+    return frozen, _live_llvm14()
 
 
 EXTRA_TYPES = ["i1", "i8", "i16", "i24", "i32", "i48", "i64", "i128", "half", "bfloat", "float",
@@ -281,30 +297,41 @@ def _ll_text(path):
 
 
 @pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.name[:-6])
-def test_layout_matches_llvm_datalayout(path, llvm_ready):
+def test_layout_matches_llvm_datalayout(path, llvm14_ref):
     """Size, alignment and field offsets of every named struct of the fixture and of
-    EXTRA_TYPES under its datalayout, each probed as an external global."""
+    EXTRA_TYPES under its datalayout, checked against frozen LLVM 14 answers (and live
+    llvmlite when LLVM 14 is installed)."""
+    frozen, llvm = llvm14_ref
     text = _ll_text(path)
     probes = re.findall(r"^(%[-\w.$]+) = type ", text, re.M) + EXTRA_TYPES
     text += "".join(f"@__lay{i} = external global {t}\n" for i, t in enumerate(probes))
-    lm = llvm.parse_assembly(text)
-    td = llvm.create_target_data(lm.data_layout)
     m = parse_module(text, str(path))
     L = Layout(m)
+    entries = frozen["datalayout"][path.name]
+    assert [e[0] for e in entries] == probes
+    lm = llvm.parse_assembly(text) if llvm is not None else None
+    td = llvm.create_target_data(lm.data_layout) if lm is not None else None
     bad = []
-    for i, t in enumerate(probes):
-        g = lm.get_global_variable(f"__lay{i}")
+    for i, (t, f_size, f_align, f_offsets) in enumerate(entries):
         ours = m.globals[f"__lay{i}"].ty
         got = (L.alloc_size(ours), L.align(ours))
-        want = (td.get_pointee_abi_size(g.type), td.get_pointee_abi_alignment(g.type))
+        want = (f_size, f_align)
         if got != want:
             bad.append((t, got, want))
-        lt = g.type.element_type
-        if lt.is_struct:
+        if f_offsets is not None:
             fo = L.field_offsets(ours)
-            lo = tuple(td.get_element_offset(lt, j) for j in range(len(fo)))
-            if fo != lo:
-                bad.append((t, fo, lo))
+            if fo != tuple(f_offsets):
+                bad.append((t, fo, tuple(f_offsets)))
+        if lm is not None:
+            g = lm.get_global_variable(f"__lay{i}")
+            live = (td.get_pointee_abi_size(g.type), td.get_pointee_abi_alignment(g.type))
+            if live != want:
+                bad.append((t, "frozen!=live", want, live))
+            lt = g.type.element_type
+            if lt.is_struct:
+                lo = tuple(td.get_element_offset(lt, j) for j in range(len(f_offsets)))
+                if lo != tuple(f_offsets):
+                    bad.append((t, "frozen_fo!=live_fo", tuple(f_offsets), lo))
     assert bad == []
 
 
@@ -320,18 +347,20 @@ def _crosscheck():
     spec = importlib.util.spec_from_file_location("parse_crosscheck", ROOT / "scripts/parse_crosscheck.py")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    return mod.compare_kernel
+    return mod
 
 
 @pytest.mark.parametrize("path", FIXTURES, ids=lambda p: p.name[:-6])
-def test_parser_matches_llvm_on_fixtures(path, llvm_ready, tmp_path):
+def test_parser_matches_llvm_on_fixtures(path, llvm14_ref, tmp_path):
     from air_ref.parse import list_kernels
+    frozen, llvm = llvm14_ref
     ll = tmp_path / path.name[:-3]
-    ll.write_text(_ll_text(path))
-    lm = llvm.parse_assembly(ll.read_text())
-    compare = _crosscheck()
+    text = _ll_text(path)
+    ll.write_text(text)
+    pc = _crosscheck()
+    lm = llvm.parse_assembly(text) if llvm is not None else pc.FrozenModule(frozen["parser_fixtures"][path.name])
     kernels = list_kernels(str(ll))
     assert kernels
     for k in kernels:
-        bad, nfn, _ = compare(load_kernel(str(ll), k), lm)
+        bad, nfn, _ = pc.compare_kernel(load_kernel(str(ll), k), lm)
         assert nfn >= 1 and bad == [], (k, bad[:3])

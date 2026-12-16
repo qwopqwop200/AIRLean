@@ -29,7 +29,6 @@ def _disp(kernel, n, buffers, bytes_args=()):
 
 @pytest.fixture(scope="module")
 def ll():
-    pytest.importorskip("llvmlite")
     from conftest import metal_toolchain
     if not metal_toolchain():
         pytest.skip("Metal compiler not available")
