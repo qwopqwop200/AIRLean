@@ -104,9 +104,10 @@ def test_relation_table_covers_known_nondeterministic_ops_conservatively():
         assert not reg[(lib, op)].metamorphic, (lib, op)
     for lib, op in (("torch", "scatter_add"), ("torch", "index_add"), ("mlx", "at_add"), ("torch", "index_put_acc")):
         lay = [r for r in reg[(lib, op)].metamorphic if r.name == "layout"]
-        assert lay and lay[0].cls == "int", (lib, op)
-    # float reductions are never exact by the relation alone
-    for op in ("mean", "var", "std", "logsumexp", "norm"):
+        assert lay and lay[0].cls == "intify", (lib, op)
+    # float reductions are never exact by the relation alone (mean is intify for power-of-2 sizes)
+    assert all(r.cls == "intify" for r in reg[("torch", "mean")].metamorphic)
+    for op in ("var", "std", "logsumexp", "norm"):
         assert all(r.cls == "round" for r in reg[("torch", op)].metamorphic)
     # shifts are never widened (semantics depend on the bit width)
     assert not any(r.name == "widen" for r in reg[("mlx", "left_shift")].metamorphic)
@@ -121,7 +122,7 @@ def test_resolve_cls():
                                                 "v": np.zeros(3, np.int32)}, {"i": "int64"})
     cf = Case("scatter_add", "torch", "float32", {"x": np.zeros(3, np.float32), "i": np.zeros(3, np.int64),
                                                   "v": np.zeros(3, np.float32)}, {"i": "int64"})
-    assert M.resolve_cls(sa, rel, ci) == "exact" and M.resolve_cls(sa, rel, cf) is None
+    assert M.resolve_cls(sa, rel, ci) == "exact" and M.resolve_cls(sa, rel, cf) == "intify"
 
 
 @pytest.mark.parametrize("lib", ["mlx", "torch"])
