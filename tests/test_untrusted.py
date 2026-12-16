@@ -176,3 +176,38 @@ def test_oversized_source_is_refused(tmp_path):
     reasons = {x["kernel"]: x["reason"] for x in doc["not_analysed"]}
     assert "above the --untrusted cap" in reasons["custom_kernel_diff_float_float"]
     assert os.environ.get(sandbox.LIBS_ENV) is None
+
+
+def test_b1_untrusted_blocks_meta_library_host_read_and_dev_zero(tmp_path, monkeypatch):
+    """B1: --untrusted sets AIRLEAN_UNTRUSTED before validate(), and neither Python nor Lean
+    check_library nor cache.code_hash opens or hashes host paths outside libs/ or /dev/zero."""
+    import subprocess
+    from conftest import lean_bin
+    from airlean import cache, recording
+
+    rec = unpack(tmp_path, "mlx_oob")
+    meta = Path(str(rec) + ".meta.jsonl")
+    extra = [
+        {"phase": "library", "path": "/etc/passwd", "size": 1, "sha256": "0" * 64},
+        {"phase": "library", "path": "/dev/zero", "size": 1, "sha256": "0" * 64},
+    ]
+    meta.write_text(meta.read_text() + "".join(json.dumps(x) + "\n" for x in extra))
+
+    # 1. untrusted_run sets env BEFORE validate(), so validate() never hangs on /dev/zero or reads /etc/passwd
+    with sandbox.untrusted_run(str(rec)):
+        assert sandbox.untrusted()
+        assert cache.code_hash(Dispatch(kernel="k", library_path="/etc/passwd")) is None
+        assert cache.code_hash(Dispatch(kernel="k", library_path="/dev/zero")) is None
+
+    # 2. Even outside --untrusted, /dev/zero is refused immediately as a non-regular file (never hangs)
+    with pytest.raises(ToolError, match="not a regular file"):
+        recording.check_library({"path": "/dev/zero", "size": 1, "sha256": "0" * 64}, "test")
+    assert cache.code_hash(Dispatch(kernel="k", library_path="/dev/zero")) is None
+
+    # 3. Lean recread with AIRLEAN_UNTRUSTED also refuses /etc/passwd and /dev/zero without hanging
+    recread = lean_bin("recread") / "recread"
+    env = {**os.environ, sandbox.LIBS_ENV: str(rec.parent / "libs")}
+    r = subprocess.run([str(recread), "dump", str(rec)], capture_output=True, text=True, env=env, timeout=15)
+    assert r.returncode == 0, r.stderr
+    assert '"error"' not in r.stdout, r.stdout
+

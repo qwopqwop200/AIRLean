@@ -87,9 +87,42 @@ def findBitcodeRange (data : ByteArray) (kernel : String) : Except String (Nat �
     p := entryEnd
   return .error s!"function '{kernel}' not found in metallib"
 
+private def maxUntrustedLibrary : Nat := 256 * 1024 * 1024
+
+private def checkMetallibPath (metallibPath : String) : IO (Except String System.FilePath) := do
+  let untrusted ← IO.getEnv "AIRLEAN_UNTRUSTED"
+  let mut p : System.FilePath := metallibPath
+  if let some libs := untrusted then
+    if !libs.isEmpty then
+      let libsP : System.FilePath := libs
+      let lmd ← try libsP.symlinkMetadata catch _ =>
+        return .error s!"{metallibPath} lies outside the recording's libs/ folder (refused with --untrusted)"
+      if lmd.type == .symlink then
+        return .error s!"{metallibPath}: the recording's libs/ folder is a symbolic link (refused with --untrusted)"
+      let rlibs ← try IO.FS.realPath libsP catch _ =>
+        return .error s!"{metallibPath} lies outside the recording's libs/ folder (refused with --untrusted)"
+      let rpath ← try IO.FS.realPath p catch _ =>
+        return .error s!"{metallibPath} lies outside the recording's libs/ folder (refused with --untrusted)"
+      let ls := rlibs.toString
+      let ps := rpath.toString
+      if !(ps == ls || ps.startsWith (ls ++ "/")) then
+        return .error s!"{metallibPath} lies outside the recording's libs/ folder (refused with --untrusted)"
+      p := rpath
+  let md ← try p.metadata catch e =>
+    return .error s!"cannot stat metallib {metallibPath}: {e}"
+  if md.type != .file then
+    return .error s!"metallib {metallibPath} is not a regular file"
+  if let some libs := untrusted then
+    if !libs.isEmpty && md.byteSize.toNat > maxUntrustedLibrary then
+      return .error s!"metallib {metallibPath} has {md.byteSize.toNat} bytes, above the --untrusted cap"
+  return .ok p
+
 /-- Extract the raw LLVM bitcode bytes of `kernel` from `metallibPath`. -/
 def extractBitcode (metallibPath kernel : String) : IO (Except String ByteArray) := do
-  let data ← try IO.FS.readBinFile metallibPath
+  let p ← match ← checkMetallibPath metallibPath with
+    | .error e => return .error e
+    | .ok p => pure p
+  let data ← try IO.FS.readBinFile p
     catch e => return .error s!"cannot read metallib {metallibPath}: {e}"
   match findBitcodeRange data kernel with
   | .error e => return .error e
@@ -117,18 +150,101 @@ def stripModuleId (bs : ByteArray) : ByteArray := Id.run do
     nl := nl + 1
   if nl < bs.size then bs.extract (nl + 1) bs.size else ByteArray.empty
 
+private def quoteSB (s : String) : String :=
+  "\"" ++ (s.replace "\\" "\\\\").replace "\"" "\\\"" ++ "\""
+
+private def ancestorsOf (p : System.FilePath) : List String := Id.run do
+  let mut out : List String := []
+  let mut cur : Option System.FilePath := p.parent
+  for _ in [0:64] do
+    match cur with
+    | none => break
+    | some d =>
+      let s := d.toString
+      if !out.contains s then out := s :: out
+      if d.parent == some d then break
+      cur := d.parent
+  return out
+
+private def toolchainRoot (exe : System.FilePath) : System.FilePath := Id.run do
+  let mut cur : Option System.FilePath := exe.parent
+  for _ in [0:64] do
+    match cur with
+    | none => break
+    | some d =>
+      if d.toString.endsWith ".xctoolchain" then return d
+      if d.parent == some d then break
+      cur := d.parent
+  return (exe.parent.bind (·.parent)).bind (·.parent) |>.getD exe
+
+private def sandboxProfile (tools : System.FilePath) : String :=
+  let ts := tools.toString
+  let ancMeta := String.intercalate " " ((ancestorsOf tools).map fun a => s!"(literal {quoteSB a})")
+  String.intercalate "\n" [
+    "(version 1)",
+    "(deny default)",
+    s!"(allow process-exec (subpath {quoteSB ts}))",
+    "(allow process-fork)",
+    "(allow sysctl-read)",
+    s!"(allow file-read-metadata {ancMeta})",
+    s!"(allow file-read* (literal \"/\") (subpath \"/System\") (subpath \"/usr\") (literal \"/dev/null\") (literal \"/dev/urandom\") (literal \"/dev/random\") (subpath {quoteSB ts}))",
+    "(allow file-write* (literal \"/dev/null\"))",
+    "(deny file-read* (subpath \"/usr/local\"))"
+  ]
+
+private def resolveMetalOpt : IO (Except String System.FilePath) := do
+  let r ← try
+      IO.Process.output {
+        cmd := "/usr/bin/xcrun"
+        args := #["-sdk", "macosx", "--find", "metal-opt"]
+        env := #[("PATH", some "/usr/bin:/bin")]
+        inheritEnv := false
+      }
+    catch e => return .error s!"cannot run xcrun --find metal-opt: {e}"
+  if r.exitCode != 0 then
+    return .error s!"xcrun --find metal-opt failed (exit {r.exitCode}): {r.stderr.take 240}"
+  let exe := r.stdout.trimAscii.toString
+  if exe.isEmpty then return .error "xcrun --find metal-opt returned empty path"
+  try return .ok (← IO.FS.realPath exe)
+  catch _ => return .ok exe
+
+private def waitWithTimeout {cfg} (child : IO.Process.Child cfg) (timeoutMs : Nat) : IO (Except String UInt32) := do
+  let mut elapsed : Nat := 0
+  let stepMs : UInt32 := 20
+  while elapsed < timeoutMs do
+    if let some rc ← child.tryWait then
+      return .ok rc
+    IO.sleep stepMs
+    elapsed := elapsed + stepMs.toNat
+  try child.kill catch _ => pure ()
+  let _ ← try child.wait catch _ => pure 1
+  return .error s!"metal-opt -S timed out after {timeoutMs / 1000}s"
+
 /-- Disassemble wrapped/raw AIR bitcode `bc` to textual `.ll` using Apple's `metal-opt -S`
-(part of the trust base, `docs/lean.md` "Trust base"). -/
+(part of the trust base, `docs/lean.md` "Trust base"). Runs with a scrubbed environment and a
+120s timeout; under `AIRLEAN_UNTRUSTED`, runs inside a deny-default `sandbox-exec` profile. -/
 def disassembleBitcode (bc : ByteArray) : IO (Except String ByteArray) := do
+  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
+  let (cmd, args) ← if untrusted then do
+      let exe ← match ← resolveMetalOpt with
+        | .error e => return .error e
+        | .ok p => pure p
+      let root ← try IO.FS.realPath (toolchainRoot exe) catch _ => pure (toolchainRoot exe)
+      let prof := sandboxProfile root
+      pure ("/usr/bin/sandbox-exec", #["-p", prof, exe.toString, "-S", "-o", "-"])
+    else
+      pure ("/usr/bin/xcrun", #["-sdk", "macosx", "metal-opt", "-S", "-o", "-"])
   let child ← try
       IO.Process.spawn {
-        cmd := "xcrun"
-        args := #["-sdk", "macosx", "metal-opt", "-S", "-o", "-"]
+        cmd := cmd
+        args := args
+        env := #[("PATH", some "/usr/bin:/bin")]
+        inheritEnv := false
         stdin := .piped
         stdout := .piped
         stderr := .piped
       }
-    catch e => return .error s!"cannot spawn xcrun metal-opt: {e}"
+    catch e => return .error s!"cannot spawn {cmd}: {e}"
   let child ← do
     let (stdin, child) ← child.takeStdin
     stdin.write bc
@@ -136,7 +252,9 @@ def disassembleBitcode (bc : ByteArray) : IO (Except String ByteArray) := do
     pure child
   let outTask ← IO.asTask child.stdout.readToEnd
   let errTask ← IO.asTask child.stderr.readToEnd
-  let exitCode ← child.wait
+  let exitCode ← match ← waitWithTimeout child 120000 with
+    | .error e => return .error e
+    | .ok rc => pure rc
   let stdout ← IO.ofExcept outTask.get
   let stderr ← IO.ofExcept errTask.get
   if exitCode != 0 then

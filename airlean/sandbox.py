@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import stat
 import tempfile
 from contextlib import contextmanager
 from pathlib import Path
@@ -57,8 +58,11 @@ def library(path) -> Path:
         raise ValueError(f"{path}: the recording's libs/ folder is a symbolic link (refused with --untrusted)")
     if not p.is_relative_to(libs.resolve()):
         raise ValueError(f"{path} lies outside the recording's libs/ folder (refused with --untrusted)")
-    if p.stat().st_size > MAX_LIBRARY:
-        raise ValueError(f"{path} has {p.stat().st_size} bytes, above the --untrusted cap of {MAX_LIBRARY}")
+    st = p.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise ValueError(f"{path} is not a regular file (refused with --untrusted)")
+    if st.st_size > MAX_LIBRARY:
+        raise ValueError(f"{path} has {st.st_size} bytes, above the --untrusted cap of {MAX_LIBRARY}")
     return p
 
 
@@ -106,15 +110,15 @@ def untrusted_run(rec: str):
     from .validate import validate
     if not Path(SANDBOX_EXEC).exists():
         raise ToolError(f"--untrusted needs {SANDBOX_EXEC}, which is missing")
-    r = validate(rec)
-    if r.n_problems:
-        raise ToolError(f"--untrusted: {rec} is corrupt ({r.n_problems} problem(s); first: "
-                        f"{r.problems[0]}); `airlean rec validate` lists them")
     tmp = tempfile.mkdtemp(prefix="airlean-untrusted-")
     old = {k: os.environ.get(k) for k in (LIBS_ENV, SCRATCH_ENV)}
     os.environ[LIBS_ENV] = str(Path(rec).resolve().parent / "libs")
     os.environ[SCRATCH_ENV] = tmp
     try:
+        r = validate(rec)
+        if r.n_problems:
+            raise ToolError(f"--untrusted: {rec} is corrupt ({r.n_problems} problem(s); first: "
+                            f"{r.problems[0]}); `airlean rec validate` lists them")
         yield
     finally:
         for k, v in old.items():

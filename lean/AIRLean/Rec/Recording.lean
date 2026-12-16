@@ -157,17 +157,53 @@ structure Meta where
 def imageOf (w : String) (m : Json) : Except String Image :=
   return (← natD w m "pid" 0, ← natD w m "epoch" 0)
 
+/-- Whether `path` resolves inside `libs` (and `libs` itself is not a symbolic link). -/
+def untrustedAllowedPath (libs path : System.FilePath) : IO (Except String System.FilePath) := do
+  let lmd ← try libs.symlinkMetadata catch _ =>
+    return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
+  if lmd.type == .symlink then
+    return .error s!"{path}: the recording's libs/ folder is a symbolic link (refused with --untrusted)"
+  let rlibs ← try IO.FS.realPath libs catch _ =>
+    return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
+  let rpath ← try IO.FS.realPath path catch _ =>
+    return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
+  let ls := rlibs.toString
+  let ps := rpath.toString
+  if ps == ls || ps.startsWith (ls ++ "/") then
+    return .ok rpath
+  return .error s!"{path} lies outside the recording's libs/ folder (refused with --untrusted)"
+
 /-- Refuse a library file whose contents are not the recorded ones (`recording.check_library`);
-a file that is gone is only noted. -/
+a file that is gone is only noted. Under `AIRLEAN_UNTRUSTED`, paths outside `libs/` are never
+opened or hashed; non-regular files (e.g. `/dev/zero`) are always refused. -/
 def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String)) : IO Unit := do
   let (path, size, want) ← lift (do
     return (← asStr where_ "path" ((get? m "path").getD .null), ← asNat where_ "size" ((get? m "size").getD .null),
       ← asStr where_ "sha256" ((get? m "sha256").getD .null)) : Except String _)
-  if !(← System.FilePath.pathExists path) then
+  let untrusted ← IO.getEnv "AIRLEAN_UNTRUSTED"
+  let mut checkPath : System.FilePath := path
+  if let some libs := untrusted then
+    if !libs.isEmpty then
+      if !(← System.FilePath.pathExists path) then
+        notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})")
+        return
+      match ← untrustedAllowedPath libs path with
+      | .error msg =>
+        notes.modify (·.push s!"{msg} ({where_})")
+        return
+      | .ok rp => checkPath := rp
+  if !(← checkPath.pathExists) then
     notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})")
     return
-  let same := (← System.FilePath.metadata path).byteSize.toNat == size &&
-    Sha256.hex (← fileSha256 path) == want
+  let md ← checkPath.metadata
+  if md.type != .file then
+    throw (IO.userError s!"{path} is not a regular file ({where_})")
+  if let some libs := untrusted then
+    if !libs.isEmpty && md.byteSize.toNat > (256 * 1024 * 1024) then
+      notes.modify (·.push s!"{path} has {md.byteSize.toNat} bytes, above the --untrusted cap ({where_})")
+      return
+  let same := md.byteSize.toNat == size &&
+    Sha256.hex (← fileSha256 checkPath.toString) == want
   unless same do
     throw (IO.userError s!"{path} changed since it was recorded ({where_}): its kernels would be analysed in a version that did not run; record the program again")
 
