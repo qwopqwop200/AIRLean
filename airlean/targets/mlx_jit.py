@@ -42,6 +42,9 @@ def cases():
         for dt in ("float32", "float16", "int32", "int64", "uint8"):
             for n in (1, 7, 33, 1025, 70000):
                 add(kind="idx", op=op, dtype=dt, n=n)
+    for dt in FDTYPES:
+        for dag_id in range(8):
+            add(kind="dag", op=f"dag{dag_id}", dtype=dt, exact_int=int(dag_id % 2 == 0))
     return out
 
 
@@ -321,6 +324,12 @@ def run_index(np, mx, spec, seed):
     return {"status": "ok"}
 
 
+def run_dag(np, mx, spec, seed):
+    from ..fuzz.fused_dag import generate_dag, run_mlx_dag
+    dag = generate_dag(seed, exact_int=bool(spec.get("exact_int")))
+    return run_mlx_dag(dag, dtype=spec["dtype"])
+
+
 def main(argv=None):
     ap = parser()
     a = ap.parse_args(argv)
@@ -332,7 +341,12 @@ def main(argv=None):
     mx.set_default_device(mx.cpu if a.device == "cpu" else mx.gpu)
 
     def run(cid, spec):
-        f = run_elementwise if spec["kind"] in ("un", "bin") else run_index
+        if spec["kind"] in ("un", "bin"):
+            f = run_elementwise
+        elif spec["kind"] == "dag":
+            f = run_dag
+        else:
+            f = run_index
         return f(np, mx, spec, case_seed(cid))
     return run_chunk(a, mine, run)
 

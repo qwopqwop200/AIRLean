@@ -235,6 +235,10 @@ def cases():
             if dt == "int64" and op in ("var_mean", "softmax", "layer_norm", "logsumexp", "rms_norm"):
                 continue
             add(kind="dyn", op=op, dtype=dt, n=0)
+    # random elementwise fused DAGs (correctly rounded / exact ops only)
+    for dt in FLOATS:
+        for dag_id in range(8):
+            add(kind="dag", op=f"dag{dag_id}", dtype=dt, n=dag_id % 2)
     return out
 
 
@@ -426,6 +430,10 @@ def run_case(torch, cid, spec, seed, device: str = "mps"):
     kind, op, dtype = spec["kind"], spec["op"], spec["dtype"]
     dev = device
     res = {"case": cid}
+    if kind == "dag":
+        from ..fuzz.fused_dag import generate_dag, run_torch_dag
+        dag = generate_dag(seed, exact_int=bool(spec.get("n")))
+        return {"case": cid, **run_torch_dag(dag, dtype=dtype, device=dev)}
     if kind == "red":
         fn = _red_ops(torch)[op]
         layout, x = _red_input(torch, g, op, dtype, spec["n"], spec["layout"])
