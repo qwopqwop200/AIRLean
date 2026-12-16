@@ -63,9 +63,11 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
-  kernel name. Add a test to `tests/test_regression_fp.py`.
+  kernel name. Add a test to `tests/test_regression_fp.py` (which runs interpreter regressions on
+  both `sem_ref` and the production Lean finder `airlean.leanstageb`).
 - A new bug class or evaluator feature needs a buggy/fixed pair of kernels: one that must
-  produce the finding, one that must not (`tests/test_sem_kernels.py`, `tests/test_sem_ir.py`).
+  produce the finding, one that must not (`tests/test_sem_kernels.py`, `tests/test_sem_ir.py`;
+  both run on `sem_ref` and `airlean.leanstageb`).
 - A change that moves a verdict fails `tests/test_golden.py`. Refresh a snapshot only when the
   move is intended (`python scripts/golden_update.py CASE`; GPU gate: `scripts/gpu_gate.sh CASE
   --update`) and add a line to "Changes to findings" in [CHANGELOG.md](CHANGELOG.md).

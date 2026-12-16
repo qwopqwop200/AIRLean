@@ -60,7 +60,8 @@ OPTION_KEYS = ("races", "strict_memflags", "report_suspect", "exit_before_barrie
 TEST_FILES = ("tests/test_sem_kernels.py", "tests/test_sem_control.py", "tests/test_sem_pointers.py",
               "tests/test_sem_simd_extra.py", "tests/test_sem_sync.py", "tests/test_sem_extent.py",
               "tests/test_sem_ir.py", "tests/test_sem_tiers.py", "tests/test_taint_memory.py",
-              "tests/test_overflow.py", "tests/test_golden.py", "tests/test_regression_known.py")
+              "tests/test_overflow.py", "tests/test_golden.py", "tests/test_regression_known.py",
+              "tests/test_regression_fp.py")
 
 # counts Machine runs, which the export adds to
 GC_TEST = "tests/test_sem_ir.py::test_gc_gen0_threshold_raised_only_while_running"

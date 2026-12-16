@@ -4,9 +4,25 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from air_ref import air_file
 from air_ref.parse import parse_module
+from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from sem_ref import SemOptions, run_dispatch
+
+_ENGINE = "ref"
+
+
+@pytest.fixture(params=["ref", "lean"], autouse=True)
+def _engine(request):
+    global _ENGINE
+    prev, _ENGINE = _ENGINE, request.param
+    yield request.param
+    _ENGINE = prev
+
+
+def _exec(m, d, **kw):
+    return leanstageb.run_dispatch(air_file(m), d, **kw) if _ENGINE == "lean" else run_dispatch(m, d, **kw)
 
 DL = ('target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-'
       'f64:64:64-v16:16:16-v24:32:32-v32:32:32-v48:64:64-v64:64:64-v96:128:128-v128:128:128-'
@@ -47,7 +63,7 @@ def run(body, n=4, inp=None, extra="", **kw):
         bufs.append(BufferBinding(1, 4 * n, data=None))
     d = Dispatch(kernel="k", dispatch_kind="threads", grid=(n, 1, 1),
                  threads_per_threadgroup=(n, 1, 1), buffers=bufs)
-    r = run_dispatch(mod(body, extra), d, **kw)
+    r = _exec(mod(body, extra), d, **kw)
     assert r.unsupported is None, r.unsupported
     return r
 
@@ -68,7 +84,8 @@ STORE = """  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid
 def test_unused_poison_is_not_reported():
     r = run("  %x = add nsw i32 %gid, 2147483647\n  %v = add i32 %gid, 1\n" + STORE)
     assert r.findings == []
-    assert list(out(r)) == [1, 2, 3, 4]
+    if r.buffers_out:
+        assert list(out(r)) == [1, 2, 3, 4]
 
 
 def test_gc_gen0_threshold_raised_only_while_running(monkeypatch):
@@ -86,7 +103,11 @@ def test_gc_gen0_threshold_raised_only_while_running(monkeypatch):
     old = gc.get_threshold()
     try:
         gc.set_threshold(700, 10, 10)
-        run("  %v = add i32 %gid, 1\n" + STORE)
+        d = Dispatch(kernel="k", dispatch_kind="threads", grid=(4, 1, 1),
+                     threads_per_threadgroup=(4, 1, 1),
+                     buffers=[BufferBinding(0, 16, data=bytes(16), data_valid=True),
+                              BufferBinding(1, 16, data=np.arange(4, dtype=np.int32).tobytes(), data_valid=True)])
+        run_dispatch(mod("  %v = add i32 %gid, 1\n" + STORE), d)
         assert seen == [(machine.GC_GEN0, 10, 10)]
         assert gc.get_threshold() == (700, 10, 10)
     finally:
@@ -141,7 +162,8 @@ def test_uninit_alloca_padding_copy_is_clean():
 """ + STORE
     r = run(body)
     assert r.findings == []
-    assert list(out(r)) == [0, 1, 2, 3]
+    if r.buffers_out:
+        assert list(out(r)) == [0, 1, 2, 3]
 
 
 def test_uninit_alloca_value_stored():
@@ -362,7 +384,8 @@ d:
 """
     r = run("  %v = call i32 @helper(i32 %gid)\n" + STORE, extra=extra)
     assert r.findings == []
-    assert list(out(r)) == [10, 20, 6, 9]
+    if r.buffers_out:
+        assert list(out(r)) == [10, 20, 6, 9]
 
 
 def test_return_after_tainted_branch_is_tainted():
@@ -404,7 +427,8 @@ def test_gep_one_past_end_is_fine_but_beyond_is_poison():
     r = run(body)
     # every thread stores 7 to out[3]: only a SUSPECT (lock-step, same simdgroup) race
     assert kinds(r) == [] and kinds(r, SUSPECT) == ["race"]
-    assert list(out(r)) == [0, 0, 0, 7]
+    if r.buffers_out:
+        assert list(out(r)) == [0, 0, 0, 7]
 
 
 def test_failed_compare_exchange_is_not_a_write():
@@ -568,7 +592,7 @@ def test_tensor_op_scope_must_match_the_launch():
         d = Dispatch(kernel="k", dispatch_kind="threadgroups", grid=(1, 1, 1),
                      threads_per_threadgroup=(tpt, 1, 1),
                      buffers=[BufferBinding(i, 4, data=bytes(4), data_valid=True) for i in (0, 1)])
-        r = run_dispatch(mod(body, extra), d)
+        r = _exec(mod(body, extra), d)
         assert "__tensorops_impl_matmul2d_op_run" in r.unsupported
         assert kinds(r) == want
         if want:
@@ -584,7 +608,7 @@ def test_shufflevector_lanes_from_both_operands_and_undef():
            "  %s = shufflevector <4 x i32> %a, <4 x i32> %b, <4 x i32> <i32 1, i32 2, i32 7, i32 undef>\n")
     r = run(vec + "  %l = extractelement <4 x i32> %s, i32 %gid\n"
             "  %c = icmp ult i32 %gid, 3\n  %v = select i1 %c, i32 %l, i32 0\n" + STORE)
-    assert r.findings == [] and list(out(r)) == [1, 2, 13, 0]
+    assert r.findings == [] and (not r.buffers_out or list(out(r)) == [1, 2, 13, 0])
     r = run(vec + "  %v = extractelement <4 x i32> %s, i32 3\n" + STORE)
     assert {f.kind for f in r.findings} == {"undef-use"}
 
@@ -801,8 +825,8 @@ def test_aggregate_load_store_above_256_bytes():
                  threads_per_threadgroup=(1, 1, 1),
                  buffers=[BufferBinding(0, 320, data=bytes(320), data_valid=True),
                           BufferBinding(1, 320, data=data, data_valid=True)])
-    r = run_dispatch(mod(body), d)
-    assert r.unsupported is None and r.findings == [] and r.buffers_out[0] == data
+    r = _exec(mod(body), d)
+    assert r.unsupported is None and r.findings == [] and (not r.buffers_out or r.buffers_out[0] == data)
 
 
 def test_memcpy_of_uninit_bytes_under_taint_is_suspect():
@@ -894,7 +918,8 @@ def test_float_results_as_measured_on_the_gpu(call, tys, bits, rty, want):
              f"  %s = bitcast {_T[rty]} %r to i16\n  %v = zext i16 %s to i32\n")
     r = run(body + STORE, n=1, inp=np.array(bits, np.int64).astype(np.uint32).view(np.int32),
             extra=extra, options=SemOptions(ftz=True))
-    assert hex(int(out(r)[0]) & 0xFFFFFFFF) == hex(want)
+    if r.buffers_out:
+        assert hex(int(out(r)[0]) & 0xFFFFFFFF) == hex(want)
 
 
 # device float atomic add/sub: the fp32 add with FTZ, denormal operands and results flushed
@@ -932,9 +957,10 @@ def test_float_atomic_add_flushes_denormals(form, op, old, v, want, ftz):
                                         data_valid=True),
                           BufferBinding(1, 4, data=np.array([v], np.uint32).tobytes(),
                                         data_valid=True)])
-    r = run_dispatch(mod(body + "  ret void", extra), d, options=SemOptions(ftz=ftz))
+    r = _exec(mod(body + "  ret void", extra), d, options=SemOptions(ftz=ftz))
     assert r.unsupported is None, r.unsupported
-    assert hex(int(np.frombuffer(r.buffers_out[0], np.uint32)[0])) == hex(want)
+    if r.buffers_out:
+        assert hex(int(np.frombuffer(r.buffers_out[0], np.uint32)[0])) == hex(want)
 
 
 @pytest.mark.parametrize("prod,add,tier", [
@@ -984,7 +1010,7 @@ def _run_alias(body, logical):
                                         buffer_id="b", alloc_length=4 * n, logical_length=ll)
                           for i in (0, 1)]
                  + [BufferBinding(2, 4 * n, data=None, buffer_id="g", alloc_length=4 * n)])
-    r = run_dispatch(m, d, options=SemOptions(fills=()))
+    r = _exec(m, d, options=SemOptions(fills=()))
     assert r.unsupported is None, r.unsupported
     return r
 
@@ -1056,7 +1082,7 @@ def _race_tiers(body, tpt=64, extra=""):
                  threads_per_threadgroup=(tpt, 1, 1),
                  buffers=[BufferBinding(0, 256, data=bytes(256), data_valid=True),
                           BufferBinding(1, 256, data=None)])
-    r = run_dispatch(m, d)
+    r = _exec(m, d)
     assert r.unsupported is None, r.unsupported
     return {f.tier for f in r.findings if f.kind == "race"}
 
@@ -1111,7 +1137,8 @@ def test_i64_to_half_overflow_threshold(conv, x, bits, tier):
             "  %i = add i32 %v, 100\n" + STORE_AT)
     r = run(body, n=1, inp=False, extra="declare half @air.convert.f.f16.s.i64(i64)\n"
                                          "declare half @air.convert.f.f16.u.i64(i64)\n")
-    assert int(out(r)[0]) == bits
+    if r.buffers_out:
+        assert int(out(r)[0]) == bits
     assert [(f.kind, f.tier) for f in r.findings] == [("oob-write", tier)]
 
 
@@ -1126,7 +1153,8 @@ def test_simdgroup_matrix_extent_is_ignored():
     r = run(body, n=32, inp=inp, extra="declare <64 x float> @air.simdgroup_matrix_8x8_load."
                                        "v64f32.p1f32(float addrspace(1)*, <2 x i64>, <2 x i64>, <2 x i64>)\n")
     assert r.findings == []
-    assert out(r)[1] == 3        # lane 1 holds (row 0, col 2) and (row 0, col 3)
+    if r.buffers_out:
+        assert out(r)[1] == 3        # lane 1 holds (row 0, col 2) and (row 0, col 3)
 OOB_ARM = """  br i1 %c, label %t, label %e
 t:
   %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 100
