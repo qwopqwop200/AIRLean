@@ -69,6 +69,28 @@ source, or an AIR index ([architecture.md](architecture.md)). Kernels of Apple's
 frameworks (libraries under `/System/`, such as MPS and MPSGraph) are replayed on the GPU but
 not interpreted unless `--apple-air` is given; their findings are capped at SUSPECT.
 
+## Support windows
+
+| Dependency | Support window | Policy |
+|---|---|---|
+| Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
+| macOS | Current major release and the previous major release on Apple Silicon | Only builds listed in `airlean.doctor.TESTED` are validated for MEASURED rules; other supported macOS builds cap MEASURED rules at `SUSPECT`. |
+| Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
+| AIRLean releases | Latest release / `main` | Security fixes and false-positive demotions ship on the latest minor release line; no backports to older 0.x releases. |
+
+## Offline operation and telemetry
+
+AIRLean runs **completely offline** and collects **no telemetry**:
+
+- `check`, `record`, `analyze`, `kernel`, `explain`, `export`, `report`, `report-fp`, `verify`,
+  `prove`, `doctor`, `demo`, `selftest`, `rec`, `perf`, `nan-origin`, `env`, and `clean` make
+  **zero network connections** and phone home nothing.
+- Recordings, caches, and findings stay local under `out/` (or `~/.cache/airlean` for an installed
+  wheel, or `$AIRLEAN_OUT`).
+- Network access occurs only when you explicitly invoke commands that fetch external sources or
+  tools (`airlean setup --mlx-air`, `airlean hunt`, `xcodebuild -downloadComponent MetalToolchain`,
+  or `pip`/`uv` package installation).
+
 ## Stability
 
 AIRLean's version is MAJOR.MINOR.PATCH. From 1.0.0 on, the contracts below change only
