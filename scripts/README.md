@@ -25,6 +25,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [fp_sweep/](fp_sweep/run.py) | False-positive sweep running `airlean check --json` across small real MLX (`mlx_lm.py`, `mlx_ops.py`, `mlx_train.py`), PyTorch MPS (`torch_compile.py`, `torch_ops.py`, `torch_train.py`), and llama.cpp workloads |
 | [flake_check.sh](flake_check.sh) | Runs solver-backed tests repeatedly under synthetic CPU load to confirm deterministic resource-bounded results |
 | [parse_crosscheck.py](parse_crosscheck.py) | Cross-checks the Lean AIR parser (`airparse --json`, default) or reference parser (`--parser ref`) against `llvmlite` on `.ll` modules |
+| [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to the compiled Lean executables |
 | [model_targets.py](model_targets.py) | Runs `airlean check` on model-level targets (`airlean/targets/models.py`) and prints a summary table |
 | [make_regression_fixtures.py](make_regression_fixtures.py) | Rebuilds the committed minimal dispatch/AIR fixtures in `tests/fixtures/regress/` |
 
