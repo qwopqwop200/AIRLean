@@ -68,7 +68,14 @@ jobs:
           GATE_CASES: ${{ inputs.cases }}
         run: |
           if [ -n "$GATE_CASES" ]; then
-            scripts/gpu_gate.sh $GATE_CASES
+            read -r -a cases <<< "$GATE_CASES"
+            for c in "${cases[@]}"; do
+              if ! [[ "$c" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+                echo "::error title=GPU gate::invalid case name: $c"
+                exit 2
+              fi
+            done
+            scripts/gpu_gate.sh "${cases[@]}"
           else
             scripts/gpu_gate.sh
           fi
