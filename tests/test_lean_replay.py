@@ -976,6 +976,8 @@ def test_lean_decides_the_faults(bins, tmp_path, monkeypatch, capsys):
     assert p.tier == DEFINITE and p.details["lean"].startswith("verified: replay: thread")
     assert w.tier == SUSPECT and w.details["lean"].startswith("cannot check: replay: the certificate's fill"), w.details
     assert out.stats["lean:verified"] == 1 and out.stats["lean:cannot check"] == 1
+    assert sum(v for k, v in out.stats.items() if k.startswith("lean:cannot check:")) == 1
+    assert sum(out.coverage.lean_cannot_check.values()) == 1
     monkeypatch.setattr(verify, "certificate", cert)
     monkeypatch.setattr(leanexe, "stale", lambda name: "no airlean-check" if name == "airlean-check" else "")
     with pytest.raises(ToolError, match="needs `lake exe airlean-check`: no airlean-check"):

@@ -190,6 +190,8 @@ def guard_tiers(findings, stats=None, *, strict: Optional[bool] = None) -> list:
             demoted = True
             if stats is not None:
                 stats["lean:no checker"] = stats.get("lean:no checker", 0) + 1
+                key = f"lean:no checker:{' '.join(str(gap).split())[:120]}"
+                stats[key] = stats.get(key, 0) + 1
         if why is not None:
             if strict:
                 raise TierInvariantError(f"{f.tier} {f.kind} in {f.kernel}: {why}")

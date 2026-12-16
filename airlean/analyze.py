@@ -61,6 +61,8 @@ class Coverage:
                                # the launches of not_analysed["Apple code"] -> launches
     replay_failed: Counter = field(default_factory=Counter)  # stage A replays that failed or
                                # timed out, by reason -> launches
+    lean_cannot_check: Counter = field(default_factory=Counter)  # witness-replay "cannot check" by reason
+    lean_no_checker: Counter = field(default_factory=Counter)    # tier-guard "no checker" by reason
     inter_dispatch: str = ""   # set by the command line (hazard checker)
     gpu_validation: str = ""   # set by the command line (stage A and its canaries)
     recording: list = field(default_factory=list)  # parts of the recording found missing, naming
@@ -88,6 +90,8 @@ class Coverage:
                 "not_analysed": dict(sorted(self.not_analysed.items())),
                 "apple_not_replayed": dict(sorted(self.apple_not_replayed.items())),
                 "replay_failed": dict(sorted(self.replay_failed.items())),
+                "lean_cannot_check": dict(sorted(self.lean_cannot_check.items())),
+                "lean_no_checker": dict(sorted(self.lean_no_checker.items())),
                 "inter_dispatch": self.inter_dispatch, "gpu_validation": self.gpu_validation,
                 "recording": self.recording, "recorder": self.recorder,
                 "recorder_counts": self.recorder_counts}
@@ -428,7 +432,15 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                         out.status.tool_failures)
     cap_apple(out.findings, apple)      # again: triage and the fill may promote
     out.findings = guard_tiers(out.findings, out.stats)
+    _fill_lean_reason_counts(out.coverage, out.stats)
     return out
+
+
+def _fill_lean_reason_counts(cov: Coverage, stats) -> None:
+    cov.lean_cannot_check = Counter(
+        {k.removeprefix("lean:cannot check:"): v for k, v in stats.items() if k.startswith("lean:cannot check:") and v})
+    cov.lean_no_checker = Counter(
+        {k.removeprefix("lean:no checker:"): v for k, v in stats.items() if k.startswith("lean:no checker:") and v})
 
 
 @contextlib.contextmanager
@@ -604,6 +616,7 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
     _cap_untested_builds(res.findings, builds)
     gate_preview(res.findings, o.preview)
     res.findings = guard_tiers(sorted(res.findings, key=finding_order), res.stats)
+    _fill_lean_reason_counts(res.coverage, res.stats)
     label_owners(res.findings, {d.key(): d for d in ds})
     label_known(res.findings)
     # findings of the other stages on code stage B ran (inter-dispatch, stage D, stage A)
