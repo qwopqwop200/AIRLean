@@ -57,28 +57,39 @@ inductive Chan where
   | unorm | snorm | uint | sint | float
   deriving BEq, Repr
 
-/-- A pixel format: channels, channel kind, bits per channel. -/
+/-- A pixel format: channels, channel kind, bits per channel, BGRA channel swap, sRGB transfer. -/
 structure Format where
   n : Nat
   kind : Chan
   bits : Nat
+  bgra : Bool := false
+  srgb : Bool := false
   deriving BEq, Repr
 
-/-- The `MTLPixelFormat`s the interpreter models (36, `texture.FORMATS`). -/
+/-- The `MTLPixelFormat`s the interpreter models (`texture.FORMATS` + macOS BGRA/sRGB/depth). -/
 def format? (f : Nat) : Option Format :=
-  let ch : List (Nat × Nat) := [(1, 0), (2, 1), (4, 2)]
-  ch.findSome? fun (n, i) =>
-    let b8 := [0, 20, 60][i]!
-    let b16 := [20, 60, 110][i]!
-    let b32 := [53, 103, 123][i]!
-    if f == 10 + b8 then some ⟨n, .unorm, 8⟩ else if f == 12 + b8 then some ⟨n, .snorm, 8⟩
-    else if f == 13 + b8 then some ⟨n, .uint, 8⟩ else if f == 14 + b8 then some ⟨n, .sint, 8⟩
-    else if f == b16 then some ⟨n, .unorm, 16⟩ else if f == b16 + 2 then some ⟨n, .snorm, 16⟩
-    else if f == b16 + 3 then some ⟨n, .uint, 16⟩ else if f == b16 + 4 then some ⟨n, .sint, 16⟩
-    else if f == b16 + 5 then some ⟨n, .float, 16⟩
-    else if f == b32 then some ⟨n, .uint, 32⟩ else if f == b32 + 1 then some ⟨n, .sint, 32⟩
-    else if f == b32 + 2 then some ⟨n, .float, 32⟩
-    else none
+  match f with
+  | 11 => some ⟨1, .unorm, 8, false, true⟩   -- R8Unorm_sRGB
+  | 31 => some ⟨2, .unorm, 8, false, true⟩   -- RG8Unorm_sRGB
+  | 71 => some ⟨4, .unorm, 8, false, true⟩   -- RGBA8Unorm_sRGB
+  | 80 => some ⟨4, .unorm, 8, true, false⟩   -- BGRA8Unorm
+  | 81 => some ⟨4, .unorm, 8, true, true⟩    -- BGRA8Unorm_sRGB
+  | 250 => some ⟨1, .unorm, 16, false, false⟩ -- Depth16Unorm
+  | 252 => some ⟨1, .float, 32, false, false⟩ -- Depth32Float
+  | _ =>
+    let ch : List (Nat × Nat) := [(1, 0), (2, 1), (4, 2)]
+    ch.findSome? fun (n, i) =>
+      let b8 := [0, 20, 60][i]!
+      let b16 := [20, 60, 110][i]!
+      let b32 := [53, 103, 123][i]!
+      if f == 10 + b8 then some ⟨n, .unorm, 8, false, false⟩ else if f == 12 + b8 then some ⟨n, .snorm, 8, false, false⟩
+      else if f == 13 + b8 then some ⟨n, .uint, 8, false, false⟩ else if f == 14 + b8 then some ⟨n, .sint, 8, false, false⟩
+      else if f == b16 then some ⟨n, .unorm, 16, false, false⟩ else if f == b16 + 2 then some ⟨n, .snorm, 16, false, false⟩
+      else if f == b16 + 3 then some ⟨n, .uint, 16, false, false⟩ else if f == b16 + 4 then some ⟨n, .sint, 16, false, false⟩
+      else if f == b16 + 5 then some ⟨n, .float, 16, false, false⟩
+      else if f == b32 then some ⟨n, .uint, 32, false, false⟩ else if f == b32 + 1 then some ⟨n, .sint, 32, false, false⟩
+      else if f == b32 + 2 then some ⟨n, .float, 32, false, false⟩
+      else none
 
 /-- Bytes per texel. -/
 def Format.bpp (f : Format) : Nat := f.n * (f.bits / 8)
@@ -86,18 +97,30 @@ def Format.bpp (f : Format) : Nat := f.n * (f.bits / 8)
 /-- AIR texture type (the name's suffix) → `MTLTextureType`, coordinate dimensions, arrayed. -/
 def type? : String → Option (Nat × Nat × Bool)
   | "1d" => some (0, 1, false) | "1d_array" => some (1, 1, true) | "2d" => some (2, 2, false)
-  | "2d_array" => some (3, 2, true) | "3d" => some (7, 3, false) | "buffer_1d" => some (9, 1, false)
+  | "2d_array" => some (3, 2, true) | "2d_ms" => some (4, 2, false)
+  | "cube" => some (5, 2, true) | "cube_array" => some (6, 2, true)
+  | "3d" => some (7, 3, false) | "2d_ms_array" => some (8, 2, true) | "buffer_1d" => some (9, 1, false)
   | _ => none
 
+/-- Split an AIR texture/depth intrinsic stem (`read_texture_2d`, `read_depth_2d`, `get_width_texture_cube`)
+into `(op, typeName, isDepth)`. -/
+def splitTexName (head : String) : String × String × Bool :=
+  match head.splitOn "_texture_" with
+  | [o, t] => (o, t, false)
+  | _ => match head.splitOn "_depth_" with
+    | [o, t] => (o, t, true)
+    | _ => (head, "", false)
+
 /-- The shader element type a read or write names (`.v4f32` float, `.v4f16` half, `.u.v4i32`
-uint, `.s.v4i32` int). -/
+uint, `.s.v4i32` int, and scalar `.f32`/`.f16` for depth reads). -/
 inductive Shader where
   | float | half | uint | int
   deriving BEq, Repr
 
 def shader? (sign last : String) : Option Shader :=
   match sign, last with
-  | "", "v4f32" => some .float | "", "v4f16" => some .half
+  | "", "v4f32" | "", "f32" => some .float
+  | "", "v4f16" | "", "f16" => some .half
   | "u", "v4i32" => some .uint | "s", "v4i32" => some .int
   | _, _ => none
 
@@ -240,10 +263,11 @@ def exactLanes (f : Format) (s : Shader) (raw : ByteArray) : Option (Array Val) 
     else none
   | _, _ => none
 
-/-- A read's result of type `ty` (`{ <4 x T>, i8 }`) from its lanes. -/
+/-- A read's result of type `ty` (`{ <4 x T>, i8 }` or scalar depth `{ float, i8 }`) from its lanes. -/
 def readVal (ty : Ty) (lanes : Array Val) : Option Val :=
   match ty with
   | .struct [.vec 4 _, .int 8] _ => some (.agg #[.vec lanes, .int 8 0])
+  | .struct [.float _, .int 8] _ => lanes[0]?.map fun v => .agg #[v, .int 8 0]
   | _ => none
 
 /-- The texel read answer for bytes `bs`: known when they are the `n` initialised bytes `snap`
@@ -276,20 +300,32 @@ def unknown (ty : Ty) : Answer :=
   | none => .fail "a texture call's result of a type without poison"
 
 /-- Argument positions (coord, slice, offset, lod, value) of a read or write of `nargs`
-operands of a texture of type `tname` (`texture._arg_layout`). -/
-def argLayout (read : Bool) (tname : String) (arrayed : Bool) (nargs : Nat) : Option (List (String × Nat)) :=
-  let i := if read then 2 else 1
-  let ps := [("coord", i)]
-  let i := i + 1
-  let (ps, i) := if arrayed then (ps ++ [("slice", i)], i + 1) else (ps, i)
-  let (ps, i) := if read && ["2d", "2d_array", "3d"].contains tname then (ps ++ [("offset", i)], i + 1) else (ps, i)
-  let (ps, i) := if !read then (ps ++ [("value", i)], i + 1) else (ps, i)
-  let (ps, i) := if tname != "buffer_1d" then (ps ++ [("lod", i)], i + 1) else (ps, i)
-  if i + 1 == nargs then some ps else none
+operands of a texture of type `tname` (`texture._arg_layout`), including depth and multisample forms. -/
+def argLayout (read : Bool) (tname : String) (arrayed : Bool) (nargs : Nat) (isDepth : Bool := false) :
+    Option (List (String × Nat)) :=
+  if isDepth && read then
+    -- air.read_depth_2d.f32(tex, sampler, flags/sample, coord, offset, lod, flags)
+    let i := 3
+    let ps := [("coord", i)]
+    let i := i + 1
+    let (ps, i) := if arrayed then (ps ++ [("slice", i)], i + 1) else (ps, i)
+    let (ps, i) := if ["2d", "2d_array"].contains tname then (ps ++ [("offset", i)], i + 1) else (ps, i)
+    let (ps, i) := if !tname.startsWith "2d_ms" then (ps ++ [("lod", i)], i + 1) else (ps, i)
+    if i + 1 == nargs then some ps else none
+  else
+    let i := if read then 2 else 1
+    let ps := [("coord", i)]
+    let i := i + 1
+    let (ps, i) := if arrayed then (ps ++ [("slice", i)], i + 1) else (ps, i)
+    let (ps, i) := if read && ["2d", "2d_array", "3d"].contains tname then (ps ++ [("offset", i)], i + 1) else (ps, i)
+    let (ps, i) := if !read then (ps ++ [("value", i)], i + 1) else (ps, i)
+    let (ps, i) := if tname != "buffer_1d" && !tname.startsWith "2d_ms" then (ps ++ [("lod", i)], i + 1) else (ps, i)
+    if i + 1 == nargs then some ps else none
 
 /-- A read or write the interpreter models (`texture.make`'s closure): the texture's format, the
 shader type and the operands' positions, or why not. -/
-def modelled (t : Tex) (read : Bool) (tname : String) (quals : List String) (args : Array Val) :
+def modelled (t : Tex) (read : Bool) (tname : String) (quals : List String) (args : Array Val)
+    (isDepth : Bool := false) :
     Except String (Format × Shader × List (String × Nat)) := do
   let some (mtype, _, arrayed) := type? tname | throw s!"a texture of type {tname}"
   let some f := format? t.fmt | throw s!"{t.name}: pixel format {t.fmt}, which the interpreter does not model"
@@ -297,7 +333,7 @@ def modelled (t : Tex) (read : Bool) (tname : String) (quals : List String) (arg
     | _ :: s :: _ => if s == "u" || s == "s" then s else ""
     | _ => ""
   let some s := shader? sign (quals.getLast?.getD "") | throw s!"a texture access as {quals}"
-  let some pos := argLayout read tname arrayed args.size | throw s!"a texture access of {args.size} operands"
+  let some pos := argLayout read tname arrayed args.size isDepth | throw s!"a texture access of {args.size} operands"
   if t.type != mtype || !compatible f.kind s then
     throw s!"an access of {t.name} as {tname} {quals}, which the interpreter does not model"
   let off := (pos.lookup "offset").bind (args[·]?)
@@ -333,8 +369,9 @@ def encodeLanes (f : Format) (s : Shader) : Val → Option ByteArray
   | _ => none
 
 /-- The answer to a read or write. -/
-def access (t : Tex) (read : Bool) (tname : String) (quals : List String) (ty : Ty) (args : Array Val) : Answer :=
-  match modelled t read tname quals args with
+def access (t : Tex) (read : Bool) (tname : String) (quals : List String) (ty : Ty) (args : Array Val)
+    (isDepth : Bool := false) : Answer :=
+  match modelled t read tname quals args isDepth with
   | .error w => .fail w
   | .ok (f, s, pos) =>
     let arg (k : String) : Option Val := (pos.lookup k).bind (args[·]?)
@@ -389,9 +426,7 @@ def call (name : String) (ty : Ty) (args : Array Val) : Answer :=
   let parts := name.splitOn "."
   let head := parts.getD 1 ""
   let quals := parts.drop 2
-  let (op, tname) := match head.splitOn "_texture_" with
-    | [o, t] => (o, t)
-    | _ => (head, "")
+  let (op, tname, isDepth) := splitTexName head
   if parts.head? != some "air" then .fail s!"a call of {name} on a texture or sampler" else
   match args[0]?.bind (handle? texs) with
   | none => .fail s!"{name} of a texture the replay cannot identify"
@@ -403,7 +438,7 @@ def call (name : String) (ty : Ty) (args : Array Val) : Answer :=
     else if op == "fence" && (type? tname).isSome then .now none false
     else if (op == "sample" || op == "gather") && (type? tname).isSome then unknown poisonOf ty
     else if op.startsWith "get_" && (type? tname).isSome then query poisonOf t (op.drop 4).toString ty args
-    else if op == "read" || op == "write" then access poisonOf t (op == "read") tname quals ty args
+    else if op == "read" || op == "write" then access poisonOf t (op == "read") tname quals ty args isDepth
     else .fail s!"texture call {name}"
 
 /-- The replay's answer to event `e`, if it involves a texture or sampler handle. -/

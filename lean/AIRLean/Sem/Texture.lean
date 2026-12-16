@@ -41,7 +41,7 @@ layouts it shares):
 namespace AIRLean.Sem.Texture
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Sem.Shadow AIRLean.Sem.Monitor
 open AIRLean.Check.Texture (Tex Format Chan Shader type? format? modelled lanesOf intVal axis? leAt
-  readVal)
+  readVal splitTexName)
 
 /-! ## Conversions (`texture.decode`, `encode`) -/
 
@@ -74,7 +74,7 @@ def channel (f : Format) (s : Shader) (c : Nat) : Val :=
   | .uint => .int 32 c.toUInt64
 
 /-- The 4 register lanes a read of the texel bytes `raw` gives: missing channels read 0, alpha
-1. -/
+1. Swaps R and B channels for BGRA unorm formats. -/
 def decode (f : Format) (s : Shader) (raw : ByteArray) : Array Val :=
   let w := f.bits / 8
   let (z, one) : Val × Val := match s with
@@ -82,7 +82,10 @@ def decode (f : Format) (s : Shader) (raw : ByteArray) : Array Val :=
     | .half => (.flt .half 0, .flt .half 0x3C00)
     | _ => (.int 32 0, .int 32 1)
   (Array.range 4).map fun i =>
-    if i < f.n then channel f s (leAt raw (i * w) w) else if i == 3 then one else z
+    let ci := match f.bgra, f.kind with
+      | true, .unorm => if i == 0 then 2 else if i == 2 then 0 else i
+      | _, _ => i
+    if i < f.n then channel f s (leAt raw (ci * w) w) else if i == 3 then one else z
 
 /-- A NaN lane: the interpreter holds it as a host float, whose payload the finder does not
 follow. -/
@@ -151,18 +154,33 @@ def store (f : Format) (s : Shader) (v : Val) : Option Nat := do
 def encode (f : Format) (s : Shader) (vals : Array Val) : Option ByteArray := do
   let w := f.bits / 8
   if vals.size < f.n then none
-  let cs ← (vals.extract 0 f.n).mapM (store f s)
+  let ordered := if f.bgra && f.kind == .unorm && vals.size ≥ 4 then
+    #[vals[2]!, vals[1]!, vals[0]!, vals[3]!]
+  else vals.extract 0 f.n
+  let cs ← ordered.mapM (store f s)
   pure ⟨cs.foldl (fun bs c => bs ++ (Array.range w).map fun i => (c >>> (8 * i)).toUInt8) #[]⟩
 
 /-! ## The textures' state -/
 
+/-- A texel identity: `(texIdx, x, y, z, slice, lod)`. -/
+abbrev TexKey := Nat × Nat × Nat × Nat × Nat × Nat
+
+/-- One thread's in-epoch texture access: `(threadIdx, line, tg, lid)`. -/
+abbrev TexAcc := Nat × Nat × Dim3 × Dim3
+
 /-- What the launch's texture calls changed, by position in the launch's textures
-(`Texture.written`, `dirty`). -/
+(`Texture.written`, `dirty`) plus per-epoch texel race tracking (`reads`, `writes`). -/
 structure Dyn where
-  /-- Texels written: texture, x, y, z, slice, mip level. -/
-  written : Std.HashSet (Nat × Nat × Nat × Nat × Nat × Nat) := {}
+  /-- Texels written across the launch: texture, x, y, z, slice, mip level. -/
+  written : Std.HashSet TexKey := {}
   dirty : Std.HashSet Nat := {}
+  /-- In-epoch texel reads and writes (cleared on `threadgroup_barrier(mem_flags::mem_texture)`). -/
+  reads : Std.HashMap TexKey TexAcc := {}
+  writes : Std.HashMap TexKey TexAcc := {}
   deriving Inhabited
+
+/-- Clear per-epoch texel race history after a `mem_texture` barrier. -/
+def Dyn.clearRaces (d : Dyn) : Dyn := { d with reads := {}, writes := {} }
 
 /-- The launch's texture a handle value names (`texture.of_handle`). -/
 def handle? (txs : Array Tex) (v : Val) : Option Nat :=
@@ -191,6 +209,10 @@ inductive TF where
   /-- `_report_oob`: a write or read out of range (SUSPECT) of the texture at position `k`, at
   coordinate, mip level and slice. -/
   | oob (write : Bool) (k : Nat) (coord : Array Nat) (lod slice : Nat)
+  /-- Unsynchronized concurrent texture access across threads in the same threadgroup epoch
+  without `threadgroup_barrier(mem_flags::mem_texture)` (SUSPECT). -/
+  | race (write otherWrite : Bool) (k : Nat) (coord : Array Nat) (lod slice : Nat)
+      (otherTg otherLid : Dim3) (otherLine : Nat)
 
 /-- How a call is answered. -/
 inductive Ans where
@@ -258,11 +280,12 @@ def query (t : Tex) (what : String) (ty : Ty) (args : Array Val) (shs : Array Sh
            (if sh then .one { lvl := .gen } else .exact), dyn, ms }
 
 /-- A read or write of the texture at position `k` (`texture.make`'s closure), on a tainted path
-when `pt`. -/
+when `pt`, from thread `(tid, tg, lid)` at `line`. -/
 def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List String) (ty : Ty)
-    (args : Array Val) (shs : Array Shd) (pt : Bool) : Except String Out := do
+    (args : Array Val) (shs : Array Shd) (pt : Bool) (isDepth : Bool := false)
+    (tid : Nat := 0) (tg lid : Dim3 := default) (line : Nat := 0) : Except String Out := do
   let op := if read then "read" else "write"
-  let (f, s, pos) ← modelled t read tname quals args
+  let (f, s, pos) ← modelled t read tname quals args isDepth
   let arg (n : String) : Option Val := (pos.lookup n).bind (args[·]?)
   let sh (n : String) : Option Shd := (pos.lookup n).bind (shs[·]?)
   let int (n : String) : Except String Nat := match arg n with
@@ -282,18 +305,24 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
   let inb := lod < t.mips && sl < t.slices &&
     (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
   if !inb then fnds := fnds.push (.oob (!read) k coord lod sl)
-  let key := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, lod)
+  let key : TexKey := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, lod)
   let at0 (l0 : Group.Loc) (bpr : Nat) : Nat × Group.Loc :=
     let r := coord.getD 1 0 * bpr + coord.getD 0 0 * f.bpp
     (r, l0.add r)
+  let mut dyn := dyn
   if read then
+    if inb then
+      if let some (wTid, wLine, wTg, wLid) := dyn.writes.get? key then
+        if wTid != tid then
+          fnds := fnds.push (.race false true k coord lod sl wTg wLid wLine)
+      dyn := { dyn with reads := dyn.reads.insert key (tid, line, tg, lid) }
     match t.back, inb with
     | some (l0, bpr, snap), true =>
       let (r, l) := at0 l0 bpr
       let ex := (ms.get? l.alloc).any fun (m, _) => m.exactIn l.off f.bpp
-      let pre := !dyn.dirty.contains k && !dyn.written.contains key && ex
+      let pre := !dyn.dirty.contains k && !dyn.written.contains key && ex && !f.srgb
       pure { ans := .texel (GroupEval.stateLoc l) f.bpp
-               (texel f s ty pre taint (snap.extract r (r + f.bpp))),
+               (texel f s ty pre (taint || f.srgb) (snap.extract r (r + f.bpp))),
              fnds, dyn, ms, rt := !pre }
     | _, _ =>
       -- not backed, or out of range: zero, tainted
@@ -307,30 +336,37 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
       | x => x
     if let some b := stored.bind firstBad then
       fnds := fnds.push (.bad b s!"value stored to {t.name}" .store "")
-    let dyn := if inb then { dyn with written := dyn.written.insert key } else dyn
+    if inb then
+      if let some (wTid, wLine, wTg, wLid) := dyn.writes.get? key then
+        if wTid != tid then
+          fnds := fnds.push (.race true true k coord lod sl wTg wLid wLine)
+      else if let some (rTid, rLine, rTg, rLid) := dyn.reads.get? key then
+        if rTid != tid then
+          fnds := fnds.push (.race true false k coord lod sl rTg rLid rLine)
+      dyn := { dyn with written := dyn.written.insert key,
+                        writes := dyn.writes.insert key (tid, line, tg, lid) }
     match t.back, inb with
     | some (l0, bpr, _), true =>
       let some bs := encode f s vals | throw "a texture write's value"
       let l := (at0 l0 bpr).2
       -- the bytes are tainted for plain loads (no ordering), then `taint_all` when tainted
       let ms := ms.modify l.alloc fun (m, as) => (m.store l.off f.bpp { lvl := .gen }, as)
-      let (dyn, ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
-      pure { ans := .write l bs, fnds, dyn, ms }
+      let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+      pure { ans := .write l bs, fnds, dyn := dyn', ms }
     | _, _ =>
-      let (dyn, ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
-      pure { ans := .now none .exact, fnds, dyn, ms }
+      let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+      pure { ans := .now none .exact, fnds, dyn := dyn', ms }
 
 /-- The answer to call `name` with result type `ty` (resolved), operands `args` (one of them a
 texture handle) and their shadows `shs`, on a tainted path when `pt` (`texture.make`). `zero`:
 the zero value of a type. -/
 def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bool)
-    (zero : Ty → Option Val) : Except String Out := do
+    (zero : Ty → Option Val) (tid : Nat := 0) (tg lid : Dim3 := default) (line : Nat := 0) :
+    Except String Out := do
   let parts := name.splitOn "."
   let head := parts.getD 1 ""
   let quals := parts.drop 2
-  let (op, tname) := match head.splitOn "_texture_" with
-    | [o, t] => (o, t)
-    | _ => (head, "")
+  let (op, tname, isDepth) := splitTexName head
   if parts.head? != some "air" || tname.isEmpty then throw s!"a call of {name} on a texture"
   if op == "fence" && (type? tname).isSome then return { ans := .now none .exact, dyn, ms }
   -- undef operands are zero (the interpreter's constants); poison is not modelled here
@@ -340,7 +376,7 @@ def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bo
   let some k := (args[0]?).bind (handle? txs) | throw s!"{name} of a texture the finder cannot identify"
   if !((shs[0]?).all Shd.clean) then throw s!"{name} of a texture the finder cannot identify"
   let t := txs[k]!
-  let sample := (op == "sample" || op == "gather") && !(tname.startsWith "depth" || tname.startsWith "cube")
+  let sample := (op == "sample" || op == "gather") && (type? tname).isSome
   if !sample && (type? tname).isNone then throw s!"texture call {name}"
   if op == "is_null" then
     let .int w := ty | throw s!"{name} of type {repr ty}"
@@ -348,7 +384,10 @@ def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bo
   if !t.described then throw s!"{name} of {t.name}, which is not bound or not recorded"
   if sample then
     -- filtering is not modelled: zero, approximate
-    let .struct (.vec .. :: _) _ := ty | throw s!"texture sample returning {repr ty}"
+    let validSampleTy := match ty with
+      | .struct (.vec .. :: _) _ | .struct (.float _ :: _) _ => true
+      | _ => false
+    if !validSampleTy then throw s!"texture sample returning {repr ty}"
     let some z := zero ty | throw "zero value"
     let fnds := match (shs[2]?).bind firstBad with
       | some b => #[TF.bad b "texture sample coordinate" .address
@@ -357,7 +396,7 @@ def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bo
     return { ans := .now (some z) (.many #[.one { lvl := .apx }, .one { lvl := .apx }]), fnds, dyn, ms }
   if op.startsWith "get_" then return ← query dyn ms t (op.drop 4).toString ty args shs
   if op == "read" || op == "write" then
-    return ← access txs dyn ms k t (op == "read") tname quals ty args shs pt
+    return ← access txs dyn ms k t (op == "read") tname quals ty args shs pt isDepth tid tg lid line
   throw s!"texture call {name}"
 
 end
