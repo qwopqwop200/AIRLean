@@ -28,6 +28,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to the compiled Lean executables |
 | [lean_mutants.py](lean_mutants.py) | Mutant testing harness for Lean verdict deciders (`lean/AIRLean/Verdict/*.lean`) and taint shadow rules (`Sem/Shadow.lean`, `Sem/Rules.lean`) |
 | [model_targets.py](model_targets.py) | Runs `airlean check` on model-level targets (`airlean/targets/models.py`) and prints a summary table |
+| [upstream_suite.py](upstream_suite.py) | One-command runner to record, analyse, and baseline-diff upstream MLX, PyTorch `test_mps.py`, and llama.cpp `test-backend-ops` suites |
 | [make_regression_fixtures.py](make_regression_fixtures.py) | Rebuilds the committed minimal dispatch/AIR fixtures in `tests/fixtures/regress/` |
 
 ## Maintainer & fuzzing utilities

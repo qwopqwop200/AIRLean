@@ -1,0 +1,40 @@
+# Upstream test suite recipes
+
+One-command recipes for recording, analysing, and baseline-diffing the upstream test suites
+of MLX, PyTorch MPS (`test_mps.py`), and llama.cpp (`test-backend-ops`) via
+[scripts/upstream_suite.py](../../scripts/upstream_suite.py).
+
+## 1. MLX unit tests
+
+```bash
+.venv/bin/python scripts/upstream_suite.py \
+  --suite mlx \
+  --test-path /path/to/mlx/python/tests \
+  -k test_fft \
+  --baseline examples/upstream-suites/baselines/mlx.json
+```
+
+## 2. PyTorch MPS (`test_mps.py`)
+
+```bash
+.venv/bin/python scripts/upstream_suite.py \
+  --suite torch-mps \
+  --test-path /path/to/pytorch/test/test_mps.py \
+  -k test_add \
+  --baseline examples/upstream-suites/baselines/torch-mps.json
+```
+
+## 3. llama.cpp / ggml (`test-backend-ops`)
+
+```bash
+.venv/bin/python scripts/upstream_suite.py \
+  --suite llama-tbo \
+  --bin out/build/llama.cpp-b13115/build/bin \
+  --ops GROUP_NORM,UPSCALE \
+  --baseline examples/upstream-suites/baselines/llama-tbo.json
+```
+
+## Updating a baseline
+
+Pass `--update-baseline PATH.json` after verifying a clean run on your target release; future
+runs pass `--new-since` and run `airlean diff` automatically against that baseline.
