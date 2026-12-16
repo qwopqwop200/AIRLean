@@ -14,7 +14,7 @@ Only the latest AIRLean commit is supported.
 | Tier | Builds | Notes |
 |---|---|---|
 | tested | Apple9 GPU family (M4 Pro) on macOS 27.2 | `airlean.doctor.TESTED` holds this list |
-| expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested build only. AIRLean never weakens a finding on a MEASURED-only fact |
+| expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested build only. Findings resting on MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT on untested builds; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (a paravirtual Metal device) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
 On a build that is not tested, `airlean doctor` warns and `airlean check` prints one line:

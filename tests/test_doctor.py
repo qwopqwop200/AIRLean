@@ -97,9 +97,14 @@ def test_exit_status(monkeypatch, capsys, status, code):
 
 
 def test_compat_doc_lists_the_tested_builds():
+    from airlean import verdict
     doc = (REPO / "docs" / "compat.md").read_text()
     for family, macos in doctor.TESTED:
         assert f"{family} GPU family" in doc and f"macOS {macos}" in doc
+    tables = verdict.decide("tables", {"op": "tables"})
+    assert doctor.TESTED == {tuple(b) for b in tables["tested_builds"]}
+    measured = {r for r, basis in tables["rule_ids"] if "MEASURED" in basis}
+    assert set(tables["measured_rules"]) == measured
 
 
 def test_check_warns_on_an_untested_build(monkeypatch, tmp_path, capsys):

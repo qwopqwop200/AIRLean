@@ -97,6 +97,15 @@ def macos() -> str:
     return ".".join(platform.mac_ver()[0].split(".")[:2])
 
 
+def current_build() -> tuple[str, str]:
+    """(GPU family, macOS major.minor) of this machine, or ('', macos) with no Apple GPU."""
+    try:
+        _, family = device()
+    except RuntimeError:
+        family = None
+    return (family or "", macos())
+
+
 def tested_build() -> Check:
     what = "tested build"
     try:

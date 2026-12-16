@@ -48,4 +48,18 @@ def ruleIds : List (String × String) := [
 /-- The ids of `ruleIds`. -/
 def ruleIdList : List String := ruleIds.map (·.1)
 
+/-- Rules in `ruleIds` that rest on MEASURED hardware facts (`docs/apple-gpu.md`). On a build
+outside `testedBuilds`, `hwGate` caps CONFIRMED/DEFINITE findings with these rules at SUSPECT. -/
+def measuredRules : List String := [
+  "race-relaxed-flag",
+  "grid-axis-wrap",
+  "launch-threads",
+  "launch-tg-memory",
+  "dispatch-race",
+  "dispatch-race-war-waw",
+  "format-signature"
+]
+
+theorem measuredRules_subset : ∀ r ∈ measuredRules, r ∈ ruleIdList := by decide
+
 end AIRLean.Verdict

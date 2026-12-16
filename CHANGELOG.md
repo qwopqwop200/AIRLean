@@ -32,4 +32,4 @@ change will be listed here.
 
 ### Changes to findings
 
-None (first release).
+- Untested hardware/OS builds (outside `doctor.TESTED`): findings resting on MEASURED hardware rules are now capped at `SUSPECT` by `verdictcheck` (`Verdict.hwGate`); tested builds (`Apple9` on macOS 27.2) and committed snapshots are unchanged.

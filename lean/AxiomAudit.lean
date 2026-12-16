@@ -244,6 +244,11 @@ end AxiomAudit
   AIRLean.Symb.SymEval.concrete_sound_of_check
   AIRLean.Verdict.violation_rule
   AIRLean.Verdict.gate_rank
+  AIRLean.Verdict.measuredRules_subset
+  AIRLean.Verdict.hwGate_rank
+  AIRLean.Verdict.hwGate_tested
+  AIRLean.Verdict.hwGate_untested_measured
+  AIRLean.Verdict.hwGate_unmeasured
   AIRLean.Verdict.known_mem
   AIRLean.Verdict.diffexec_pass
   AIRLean.Verdict.signature_far

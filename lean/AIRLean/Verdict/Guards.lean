@@ -1,4 +1,5 @@
 import AIRLean.Verdict.Py
+import AIRLean.Verdict.RuleIds
 import AIRLean.ApiRules
 
 /-!
@@ -468,6 +469,39 @@ def gate (f : Finding) (preview : Bool) : Bool × String :=
   if !previewMade f && !inPreview (f.d "observed") then (false, f.tier)
   else if !preview && rank f.tier < rank (previewCap f) then (true, previewCap f)
   else (true, f.tier)
+
+/-! ## Untested-hardware cap (`findings.cap_untested`) -/
+
+/-- Builds `(GPU family, macOS major.minor)` on which MEASURED rules were validated
+(`airlean.doctor.TESTED`). -/
+def testedBuilds : List (String × String) := [("Apple9", "27.2")]
+
+def normFamily (s : String) : String :=
+  match s.toList with
+  | [] => ""
+  | c :: cs => String.ofList (c.toUpper :: cs.map Char.toLower)
+
+def normMacos (s : String) : String :=
+  match s.splitOn "." with
+  | a :: b :: _ => s!"{a}.{b}"
+  | _ => s
+
+def buildTested (family macos : String) : Bool :=
+  let fam := normFamily family
+  let mac := normMacos macos
+  testedBuilds.any fun (tf, tm) => tf == fam && tm == mac
+
+def usesMeasuredRule (f : Finding) : Bool :=
+  match f.d "rule" with
+  | .str r => measuredRules.contains r
+  | _ => false
+
+/-- On a build outside `testedBuilds`, CONFIRMED/DEFINITE findings resting on a rule in
+`measuredRules` are capped at SUSPECT. Returns `(capped, tier)`. -/
+def hwGate (f : Finding) (family macos : String) : Bool × String :=
+  if buildTested family macos then (false, f.tier)
+  else if usesMeasuredRule f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
+  else (false, f.tier)
 
 /-! ## Known-bug labels (`findings.label_known`)
 
@@ -958,5 +992,38 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
       · simp [hazardRule, h1, h2, h3] at h
     · simp [hazardRule, h1, h2] at h
   · simp [hazardRule, h1] at h
+
+/-- The hardware build gate never makes a verdict stronger. -/
+theorem hwGate_rank (f : Finding) (fam mac : String) : rank f.tier ≤ rank (hwGate f fam mac).2 := by
+  unfold hwGate
+  split
+  · exact Nat.le_refl _
+  · split
+    · rename_i h
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at h
+      rcases h.2 with ht | ht <;> simp [ht, rank, CONFIRMED, DEFINITE, SUSPECT]
+    · exact Nat.le_refl _
+
+/-- On a tested build the hardware build gate leaves every finding unchanged. -/
+theorem hwGate_tested (f : Finding) (fam mac : String) (h : buildTested fam mac = true) :
+    hwGate f fam mac = (false, f.tier) := by
+  simp [hwGate, h]
+
+/-- On an untested build every CONFIRMED/DEFINITE finding resting on a MEASURED rule becomes SUSPECT. -/
+theorem hwGate_untested_measured (f : Finding) (fam mac : String)
+    (hu : buildTested fam mac = false) (hm : usesMeasuredRule f = true)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    hwGate f fam mac = (true, SUSPECT) := by
+  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
+    rcases ht with h | h <;> simp [h]
+  simp [hwGate, hu, hm, htier]
+
+/-- Findings that do not rest on a MEASURED rule are untouched by the hardware build gate. -/
+theorem hwGate_unmeasured (f : Finding) (fam mac : String) (hm : usesMeasuredRule f = false) :
+    hwGate f fam mac = (false, f.tier) := by
+  unfold hwGate
+  split
+  · rfl
+  · simp [hm]
 
 end AIRLean.Verdict
