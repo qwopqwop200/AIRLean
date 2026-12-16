@@ -12,7 +12,6 @@ from airlean.analyze import Options, run_pipeline
 from airlean.gpu.runner import run_on_gpu
 from airlean.hazard.trace import events_path, load_traces
 from airlean.record.recorder import record
-from airlean import recording
 from airlean.validate import validate
 
 _DEPTH2_PROG = r"""

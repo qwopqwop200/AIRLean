@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from airlean.analyze import Analysis, Coverage, Options
+from airlean.analyze import Analysis, Coverage
 from airlean.dispatch import BufferBinding, DEFINITE, Dispatch, Finding
 from airlean.record.recorder import record
-from airlean.shard import merge_json_files, merge_json_reports, parse_shard, partition_dispatches
+from airlean.shard import merge_json_reports, parse_shard, partition_dispatches
 from airlean.stream import DROPPED_CATEGORY, StreamAnalyzer, analyze_stream
 
 

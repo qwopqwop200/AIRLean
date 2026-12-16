@@ -7,7 +7,6 @@ from pathlib import Path
 
 import pytest
 
-from airlean import paths
 from airlean.air import lint
 from airlean.air.lint import barrier_leads, float_cas_compare
 from airlean.dispatch import SUSPECT

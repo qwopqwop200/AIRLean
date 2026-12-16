@@ -579,7 +579,6 @@ def _shape_move(case, x, i, w, out):
         dh, dw = p["dil"]
         ph, pw_ = p["pad"]
         H, W = a.shape[2], a.shape[3]
-        oh = (H + 2 * ph - dh * (kh - 1) - 1) // sh + 1
         ow = (W + 2 * pw_ - dw * (kw - 1) - 1) // sw_ + 1
         n, ck, l = w
         c = ck // (kh * kw)

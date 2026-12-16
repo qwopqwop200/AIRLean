@@ -18,6 +18,8 @@ Commands:
                                                    GitHub annotations
   diff     A.json B.json [--json [FILE]]           compare two findings documents: added, resolved,
                                                    tier moves, and coverage changes
+  merge    SHARD.json ... [-o OUT.json]            merge sharded `analyze --shard I/N` JSON reports
+  stream   DIR [--poll-interval S]                 incrementally analyse closed rotated recording segments
   osv      export|check [...]                      export public known bugs in OSV format or check
                                                    installed library versions offline
   report-fp REC.jsonl --seq N|--fingerprint ID     redacted repro bundle, environment summary and issue template
@@ -1306,7 +1308,7 @@ def cmd_kernel(a) -> int:
     if a.watch:
         def _run_watch_once():
             d, fp, _ = _build_and_opts()
-            res = analyze.run_pipeline([d], opts=_opts(a))
+            res = _analyze_and_print([d], a, f"airlean kernel {fp}")
             rc = _finish(res.findings, res.status, a.fail_on)
             return res.findings, rc
 

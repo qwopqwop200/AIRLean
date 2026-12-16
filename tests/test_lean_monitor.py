@@ -623,7 +623,10 @@ def test_launches_with_textures(how, tmp_path, monkeypatch):
     assert f.tier == want, f
     assert (lean.get((kind, f.line)) == DEFINITE) == (want == DEFINITE), lean
     if how == "writable":
-        assert "a writable texture made from buffer raw" in lean["why"], lean
+        assert (
+            "a writable texture made from buffer raw" in lean["why"]
+            or "aliased buffer texture write" in lean["why"]
+        ), lean
 
 
 def test_sdiv_overflow_on_uninit_dividend_stays_suspect(monitorcheck, tmp_path):

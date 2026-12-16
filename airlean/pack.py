@@ -240,7 +240,7 @@ def pack_recording(
 
         # 2) Rewrite .meta.jsonl (bundling libraries + redacting paths/argv/cwd)
         meta_src = Path(f"{rec}.meta.jsonl")
-        shared_blobs_src: Optional[Path] = None
+        shared_blobs_src: Path | None = None
         if meta_src.is_file():
             meta_dst = stage / "recording.jsonl.meta.jsonl"
             with meta_src.open("r", encoding="utf-8", errors="replace") as fin, meta_dst.open("w", encoding="utf-8") as fout:

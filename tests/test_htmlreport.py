@@ -1,7 +1,6 @@
 """Tests for single-file HTML and Markdown reports (`airlean.htmlreport` / `airlean report`)."""
 from __future__ import annotations
 
-import json
 import re
 from pathlib import Path
 

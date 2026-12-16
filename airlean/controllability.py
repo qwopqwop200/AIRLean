@@ -21,7 +21,7 @@ import re
 from typing import Optional
 
 from . import leanstageb
-from .dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch, Finding
+from .dispatch import DEFINITE, BytesBinding, Dispatch, Finding
 from .runopts import SemOptions
 
 OOB_KINDS = ("oob-read", "oob-write", "oob-tensor", "oob-annotated")

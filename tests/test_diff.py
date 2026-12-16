@@ -204,7 +204,8 @@ def test_diff_json_and_usage_errors(tmp_path: Path, capsys):
     bad.write_text(json.dumps({"schema": "other", "schema_version": 1}))
     assert cli.main(["diff", str(bad), str(b)]) == 2
     assert cli.main(["diff", str(tmp_path / "nope.json"), str(b)]) == 2
-    with pytest.raises(Exception):
+    from airlean.errors import UsageError
+    with pytest.raises(UsageError):
         load_findings_doc(bad)
 
 
