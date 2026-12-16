@@ -833,6 +833,38 @@ def certificates(findings, sel: list, ds: list, reps: list, rec, keep=None) -> l
                             lines.get(f.witness))) for f in fs]
 
 
+def _replay_late_findings(res: Analysis, ds: list, rec, *, witness: bool = False) -> None:
+    """Replay late DEFINITE/CONFIRMED findings (hazard-sem races, promoted api-residency
+    non-resident accesses) through `airlean-check` before the final tier guard."""
+    from .pipeline import code_id
+    from .verify import certificate, dispatch_lines
+    by_key = {d.key(): d for d in ds}
+    late = [f for f in res.findings if replayed(f)
+            and (f.details or {}).get("source") in ("hazard-sem", "api-residency")
+            and not str((f.details or {}).get("lean", "")).startswith(("verified", "refuted", "cannot check"))
+            and (d := by_key.get(f.witness)) is not None and (d.source or d.library_path)]
+    if not late:
+        return
+    with launches_file(rec, ds, {f.witness for f in late}) as path:
+        lines = dispatch_lines(path, {f.witness for f in late}) if path else {}
+        certs = []
+        for f in late:
+            d = by_key[f.witness]
+            ll = res.air.get((d.kernel, code_id(d)))
+            if not ll:
+                try:
+                    from .pipeline import ll_for_dispatch
+                    p_ll, _ = ll_for_dispatch(d, None)
+                    ll = str(p_ll) if p_ll else None
+                except Exception:  # noqa: BLE001
+                    ll = None
+            if ll:
+                certs.append((f, certificate(f, d, d, ll, path, lines.get(f.witness))))
+        lean_replay(late, certs, res.stats, res.status.tool_failures)
+        if witness and certs:
+            res.certificates.extend(certs)
+
+
 def chain_sources(ds: list, only: set) -> list:
     """The launches `only` and the earlier dispatches of their command buffers: what stage A
     replays so that chaining (which stays inside a command buffer) still carries outputs into
@@ -1029,6 +1061,8 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
     from .apicheck import promote_residency
     promote_residency(res.findings, {d.key(): d for d in ds}, meta_images(rec) if rec else {},
                       rec if rec and Path(rec).is_file() else None)
+    if o.sem:
+        _replay_late_findings(res, ds, rec, witness=o.witness)
     live_note = ""
     if o.live is not None and whole:
         from . import live

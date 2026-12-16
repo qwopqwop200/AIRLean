@@ -57,9 +57,10 @@ CERT_FACT_KEYS = (*FACT_KEYS, "use_line", "other_line", "word_offset", "lines", 
 # races, barrier divergence, misaligned accesses, uses of inactive-lane and never-written values,
 # values read past a bound tensor's storage, and Metal 4 tensor-op scope / uniform-entry rules
 REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "div-by-zero", "sdiv-overflow",
-                  "unreachable", "poison-use", "race-threadgroup", "race-device",
+                  "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
                   "barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
-                  "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform")
+                  "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",
+                  "non-resident", "infinite-loop")
 VERIFIED, REFUTED, UNCHECKED = "verified", "refuted", "cannot check"
 
 
@@ -128,7 +129,9 @@ def certifiable(f) -> bool:
     thread, or of the launch check."""
     det = f.details or {}
     src = det.get("source", "sem")
-    return _from_definite(f) and (src == "launch" or (src in ("sem", "tensor-op") and f.thread is not None))
+    return _from_definite(f) and (
+        src == "launch" or (src in ("sem", "tensor-op", "hazard-sem", "api-residency") and f.thread is not None)
+    )
 
 
 def replayed(f) -> bool:
@@ -136,7 +139,8 @@ def replayed(f) -> bool:
     tier Lean decides (lean_replay): DEFINITE, or CONFIRMED (from DEFINITE, or a SUSPECT triage
     promoted)."""
     det = f.details or {}
-    return (det.get("source", "sem") in ("sem", "tensor-op") and det.get("rule") in REPLAYED_RULES
+    return (det.get("source", "sem") in ("sem", "tensor-op", "hazard-sem", "api-residency")
+            and det.get("rule") in REPLAYED_RULES
             and f.tier in (DEFINITE, CONFIRMED) and f.thread is not None)
 
 

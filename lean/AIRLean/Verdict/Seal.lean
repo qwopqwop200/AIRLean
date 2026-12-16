@@ -39,9 +39,10 @@ def isStrong (t : String) : Bool := t == CONFIRMED || t == DEFINITE
 /-- Stage-B rules replayed by `airlean-check` (`airlean/verify.py` `REPLAYED_RULES`). -/
 def replayedRules : List String :=
   ["out-of-bounds", "null-access", "dead-object", "div-by-zero", "sdiv-overflow",
-   "unreachable", "poison-use", "race-threadgroup", "race-device",
+   "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
    "barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
-   "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform"]
+   "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",
+   "non-resident", "infinite-loop"]
 
 /-- One decision sealed by a Lean executable into `AIRLEAN_SEAL_LOG`. -/
 structure Record where
@@ -69,7 +70,7 @@ structure Claim where
 produce a `CONFIRMED`/`DEFINITE` finding for `c` (fail closed). -/
 def allowed (c : Claim) : List (String × String) :=
   match c.source with
-  | "sem" | "tensor-op" =>
+  | "sem" | "tensor-op" | "hazard-sem" | "api-residency" =>
     if c.hasThread && replayedRules.contains c.rule then
       [("airlean-check", c.source)]
     else if c.tier == CONFIRMED && c.observed == "gpu-validation" then

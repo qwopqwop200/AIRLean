@@ -867,13 +867,12 @@ def test_exit_waits_for_committed_command_buffers(tmp_path):
 RES_PROG = 'import sys, struct\nimport Metal\nmode = sys.argv[1]\nSRC = """\n#include <metal_stdlib>\nusing namespace metal;\nstruct Args { device const float* src; };\nkernel void through(constant Args& a [[buffer(0)]], device float* out [[buffer(1)]],\n                    uint i [[thread_position_in_grid]]) { out[i] = a.src[i] + 1.0f; }\n"""\ndev = Metal.MTLCreateSystemDefaultDevice()\nlib, err = dev.newLibraryWithSource_options_error_(SRC, None, None)\np, err = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("through"), None)\nN = 64\nsrc = dev.newBufferWithLength_options_(N * 4, Metal.MTLResourceStorageModeShared)\nsrc.contents().as_buffer(N * 4)[:] = struct.pack(f"<{N}f", *range(N))\nout = dev.newBufferWithLength_options_(N * 4, Metal.MTLResourceStorageModeShared)\nq = dev.newCommandQueue()\nif mode == "set":\n    rs, err = dev.newResidencySetWithDescriptor_error_(Metal.MTLResidencySetDescriptor.new(), None)\n    rs.addAllocation_(src)\n    rs.commit()\n    q.addResidencySet_(rs)\ncb = q.commandBuffer()\nenc = cb.computeCommandEncoder()\nenc.setComputePipelineState_(p)\nenc.setBytes_length_atIndex_(struct.pack("<QQ", src.gpuAddress(), 0), 16, 0)\nenc.setBuffer_offset_atIndex_(out, 0, 1)\nif mode == "use":\n    enc.useResource_usage_(src, Metal.MTLResourceUsageRead)\nenc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(N, 1, 1), Metal.MTLSizeMake(32, 1, 1))\nif mode == "late":\n    enc.useResource_usage_(src, Metal.MTLResourceUsageRead)\nenc.endEncoding()\ncb.commit()\ncb.waitUntilCompleted()\nprint("ok", cb.status(), struct.unpack("<4f", bytes(out.contents().as_buffer(16))))\n'
 
 
-@pytest.mark.parametrize("mode, tier", [("none", "suspect"), ("use", None), ("set", None),
+@pytest.mark.parametrize("mode, tier", [("none", "definite"), ("use", None), ("set", None),
                                         ("late", "suspect")])
 def test_residency(tmp_path, mode, tier):
     """Residency, planted and clean twins: a kernel reads a buffer through a GPU address
     passed with setBytes. Not made resident: non-resident, DEFINITE by apicheck's rule (census,
-    --preview) but SUSPECT since Lean is the only decider: airlean-check does not replay the
-    exact address (findings.LEAN "api-residency"). Made resident
+    --preview) and confirmed by airlean-check witness replay. Made resident
     with useResource or a residency set: nothing. useResource after the dispatch: SUSPECT."""
     from airlean.analyze import Options, run_pipeline
     p = tmp_path / "r.jsonl"
@@ -882,7 +881,8 @@ def test_residency(tmp_path, mode, tier):
     fs = [(f.kind, f.tier) for f in res.findings if f.kind == "non-resident"]
     assert fs == ([("non-resident", tier)] if tier else []), [f.message for f in res.findings]
     if mode == "none":
-        assert [f.details.get("lean_tier") for f in res.findings if f.kind == "non-resident"] == ["definite"]
+        assert all(str(f.details.get("lean", "")).startswith("verified:") for f in res.findings
+                   if f.kind == "non-resident")
 
 
 NIL_PROG = 'import sys, struct\nimport Metal\nmode = sys.argv[1]\nSRC = """\nkernel void opt_scale(device float* out [[buffer(0)]], device const float* scale [[buffer(1)]],\n                      uint i [[thread_position_in_grid]]) { out[i] = scale ? out[i] / *scale : out[i]; }\n"""\ndev = Metal.MTLCreateSystemDefaultDevice()\nlib, err = dev.newLibraryWithSource_options_error_(SRC, None, None)\np, err = dev.newComputePipelineStateWithFunction_error_(lib.newFunctionWithName_("opt_scale"), None)\nout = dev.newBufferWithLength_options_(64 * 4, Metal.MTLResourceStorageModeShared)\nout.contents().as_buffer(256)[:] = struct.pack("<64f", *[6.0] * 64)\nscale = dev.newBufferWithLength_options_(4, Metal.MTLResourceStorageModeShared)\nscale.contents().as_buffer(4)[:] = struct.pack("<f", 2.0)\nq = dev.newCommandQueue()\ncb = q.commandBuffer()\nenc = cb.computeCommandEncoder()\nenc.setComputePipelineState_(p)\nenc.setBuffer_offset_atIndex_(out, 0, 0)\nif mode == "nil":\n    enc.setBuffer_offset_atIndex_(scale, 0, 1)\n    enc.setBuffer_offset_atIndex_(None, 0, 1)\nenc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(64, 1, 1), Metal.MTLSizeMake(32, 1, 1))\nenc.endEncoding()\ncb.commit()\ncb.waitUntilCompleted()\nprint("ok", cb.status(), struct.unpack("<f", bytes(out.contents().as_buffer(4)))[0])\n'

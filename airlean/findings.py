@@ -89,7 +89,7 @@ LEAN = {
                             f"({det.get('lean') or 'not asked'})"),
     "launch": lambda f, det: None,      # verdictcheck's guard recomputes the loss from the grid
     "hazard": _lean_hazard,
-    "hazard-sem": lambda f, det: "the races of the all-threadgroup runs are no Lean checker's",
+    "hazard-sem": _lean_sem,
     "hazard-launch": _lean_hazard,
     "hazard-gpu-error": _lean_hazard,
     "hazard-host": _lean_hazard,
@@ -108,8 +108,7 @@ LEAN = {
     "api-lifetime": lambda f, det: None,        # apicheck decides
     "api-concurrent": lambda f, det: None,
     "api-validation": lambda f, det: None,
-    "api-residency": lambda f, det: "the exact address of the access is stage B's "
-                                    "(airlean-check does not replay non-resident)",
+    "api-residency": _lean_sem,
     "precision": lambda f, det: "SUSPECT only",
 }
 
