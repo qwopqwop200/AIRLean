@@ -619,3 +619,4 @@ end AxiomAudit
   AIRLean.Rec.Sha256Proof.nist_abc_block
   AIRLean.Rec.Sha256Proof.nist_448bit_blocks
   AIRLean.Rec.Sha256Proof.nist_896bit_blocks
+  AIRLean.Rec.unshuffle4_shuffle4

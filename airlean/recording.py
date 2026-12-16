@@ -232,6 +232,22 @@ _RECORD = struct.Struct("<16sIIBB2x")   # blob store record: id, length, stored 
 _stores: dict = {}                      # file -> Store, in this process
 
 
+def _unshuffle4(data: bytes) -> bytes:
+    """Inverse of 4-byte byte-plane shuffle (blob codec 2)."""
+    n = len(data)
+    q, rem = divmod(n, 4)
+    if q == 0:
+        return data
+    out = bytearray(n)
+    out[0:4 * q:4] = data[0:q]
+    out[1:4 * q:4] = data[q:2 * q]
+    out[2:4 * q:4] = data[2 * q:3 * q]
+    out[3:4 * q:4] = data[3 * q:4 * q]
+    if rem:
+        out[4 * q:] = data[4 * q:]
+    return bytes(out)
+
+
 class Store:
     """The blob store of a recording, `<rec>.blobs` (format 2, docs/recording-format.md): records
     by id, each read, decompressed and checked against its id when first used. A torn last
@@ -246,7 +262,7 @@ class Store:
             while pos + _RECORD.size <= size:
                 f.seek(pos)
                 bid, n, sn, kind, codec = _RECORD.unpack(f.read(_RECORD.size))
-                if kind > 1 or codec > 1:
+                if kind > 1 or codec > 2:
                     raise ToolError(f"corrupt recording: {path}: bad blob record at byte {pos}")
                 if pos + _RECORD.size + sn > size:
                     break
@@ -269,7 +285,10 @@ class Store:
                 f.seek(at)
                 v = f.read(sn)
             try:        # at most n + 1 bytes: a forged record cannot inflate beyond its length
-                v = zlib.decompressobj().decompress(v, n + 1) if codec else v
+                if codec == 1:
+                    v = zlib.decompressobj().decompress(v, n + 1)
+                elif codec == 2:
+                    v = _unshuffle4(zlib.decompressobj().decompress(v, n + 1))
             except zlib.error:
                 v = b""
             if len(v) != n or hashlib.sha256(bytes([kind]) + v).digest()[:16] != bid:
@@ -1036,10 +1055,46 @@ def apply_gpu_snapshots(ds: list, copies, checked, invalid) -> None:
                 best[id(b)] = c[1]
 
 
+def _shared_blobs_path(rec) -> Optional[str]:
+    """Return `blobs_path` from `<rec>.meta.jsonl`'s `start` line when present (never outside the
+    recording's directory under --untrusted)."""
+    mp = str(rec) + ".meta.jsonl"
+    if not os.path.exists(mp):
+        return None
+    try:
+        with open(mp, "rb") as f:
+            for raw in f:
+                s = raw.strip()
+                if not s:
+                    continue
+                try:
+                    m = json.loads(s)
+                except ValueError:
+                    continue
+                if isinstance(m, dict) and m.get("phase") == "start":
+                    bp = m.get("blobs_path")
+                    if isinstance(bp, str) and bp:
+                        from . import sandbox
+                        if sandbox.untrusted():
+                            try:
+                                Path(bp).resolve().relative_to(Path(rec).resolve().parent)
+                            except ValueError:
+                                return None
+                        return bp
+    except OSError:
+        return None
+    return None
+
+
 def open_store(rec, notes: Optional[list] = None) -> Optional[Store]:
-    """The Store of recording `rec` (None: it has no `<rec>.blobs`)."""
+    """The Store of recording `rec` (`<rec>.blobs`, or a shared `blobs_path` recorded in meta)."""
     p = str(rec) + ".blobs"
-    return store((p, _stamp(p)), notes) if os.path.exists(p) else None
+    if os.path.exists(p):
+        return store((p, _stamp(p)), notes)
+    sp = _shared_blobs_path(rec)
+    if sp and os.path.exists(sp):
+        return store((sp, _stamp(sp)), notes)
+    return None
 
 
 BATCH = 1024                    # dispatches iter_dispatches completes at a time
