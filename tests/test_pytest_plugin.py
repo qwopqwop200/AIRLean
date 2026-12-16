@@ -194,4 +194,86 @@ def test_plugin_on_mlx_tests(pytester, monkeypatch, tmp_path):
     out = r.stdout.str()
     r.stdout.fnmatch_lines(["*_ test_oob _*", "AIRLean: 2 finding(s) in this test's GPU work*"])
     assert "[CONFIRMED] oob-read" in out and "2 test(s) checked; recordings deleted" in out
+    assert "overhead:" in out and "analysis" in out
     assert not list((tmp_path / "out" / "recordings" / "pytest").iterdir())
+
+
+def test_xdist_worker_isolates_recordings_and_writes_summary(pytester, monkeypatch, tmp_path):
+    """Under pytest-xdist, each worker isolates recordings in `<session>/<wid>/`, uses a
+    worker-prefixed file name, writes `<session>/summary-<wid>.jsonl`, and leaves the
+    session root for the controller to aggregate and clean up."""
+    sess = tmp_path / "xdist_session"
+    sess.mkdir()
+    monkeypatch.setattr(client, "running", lambda: True)
+    monkeypatch.setenv("MTLREC_OUT", str(sess / "idle.jsonl"))
+    monkeypatch.setenv(pytest_plugin.XDIST_DIR, str(sess))
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw1")
+    recorded_paths = []
+    moved_paths = []
+    monkeypatch.setattr(api, "begin", lambda rec: recorded_paths.append(rec))
+    monkeypatch.setattr(api, "end", lambda scratch: None)
+    monkeypatch.setattr(api, "move", lambda path: moved_paths.append(str(path)))
+
+    def analyse(rec, options=None):
+        res = analyze.Analysis()
+        res.findings = [Finding("oob-read", SUSPECT, "k", "xdist suspect")]
+        res.coverage.launches = res.coverage.full = 1
+        return res
+
+    monkeypatch.setattr(api, "analyse", analyse)
+    pytester.makepyfile("import pytest\n\n@pytest.mark.airlean\ndef test_w():\n    pass\n")
+    r = pytester.runpytest(*_plugin())
+    r.assert_outcomes(passed=1)
+    assert len(recorded_paths) == 1
+    assert recorded_paths[0].parent == sess / "gw1"
+    assert recorded_paths[0].name == "gw1-test-1.jsonl"
+    assert any(p.endswith("gw1/idle.jsonl") for p in moved_paths)
+    # Worker wrote its summary row and left session root intact for controller aggregation.
+    summary_file = sess / "summary-gw1.jsonl"
+    assert summary_file.is_file()
+    rows = pytest_plugin._load_worker_summaries(sess)
+    assert len(rows) == 1 and rows[0]["worker"] == "gw1" and rows[0]["suspect"] == 1
+    assert rows[0]["test_s"] >= 0.0 and rows[0]["analyse_s"] >= 0.0
+    assert not (sess / "gw1").exists()
+
+
+def test_xdist_worker_without_recorder_gives_actionable_usage_error(pytester, monkeypatch):
+    monkeypatch.setattr(client, "running", lambda: False)
+    monkeypatch.setenv("PYTEST_XDIST_WORKER", "gw0")
+    pytester.makepyfile("import pytest\n\n@pytest.mark.airlean\ndef test_a():\n    pass\n")
+    r = pytester.runpytest(*_plugin())
+    assert r.ret == pytest.ExitCode.USAGE_ERROR
+    assert "pytest-xdist" in r.stderr.str() and "--airlean" in r.stderr.str()
+
+
+def test_xdist_controller_aggregates_worker_summaries_and_overhead(tmp_path):
+    """Controller terminal summary aggregates rows across multiple xdist workers."""
+    import json
+    from types import SimpleNamespace
+
+    sess = tmp_path / "sess"
+    sess.mkdir()
+    (sess / "summary-gw0.jsonl").write_text(json.dumps({
+        "worker": "gw0", "nodeid": "test_a.py::test_1", "error": "",
+        "confirmed": 0, "definite": 0, "suspect": 1, "launches": 2, "full": 2,
+        "notes": [], "test_s": 0.12, "analyse_s": 0.35,
+    }) + "\n")
+    (sess / "summary-gw1.jsonl").write_text(json.dumps({
+        "worker": "gw1", "nodeid": "test_b.py::test_2", "error": "",
+        "confirmed": 0, "definite": 0, "suspect": 0, "launches": 1, "full": 1,
+        "notes": [], "test_s": 0.08, "analyse_s": 0.25,
+    }) + "\n")
+
+    lines = []
+    tr = SimpleNamespace(section=lambda title: lines.append(f"[{title}]"), write_line=lines.append)
+    st = pytest_plugin._State(
+        folder=sess, main=str(sess / "idle.jsonl"), owned=True,
+        fail_on=frozenset({"confirmed", "definite"}), keep=False,
+        worker_id=None, session_dir=sess,
+    )
+    cfg = SimpleNamespace(stash={pytest_plugin.STATE: st})
+    pytest_plugin.pytest_terminal_summary(tr, cfg)
+    out = "\n".join(lines)
+    assert "test_a.py::test_1: 0 confirmed, 0 definite, 1 suspect; 2 of 2 launches fully analysed" in out
+    assert "2 test(s) checked across 2 xdist worker(s); recordings deleted" in out
+    assert "overhead: 0.20s test, 0.60s analysis" in out
