@@ -221,6 +221,8 @@ static void note_unsupported(NSString *what) {
     __weak id obj;             // the command buffer (its live status, see buffer_released)
     _Atomic BOOL finished;     // our completion handler has returned (at_exit waits for it)
     _Atomic BOOL active;       // counted in g_active_cbs
+    BOOL isMtl4;               // MTL4CommandBuffer (no -status selector; tracked via finished/committed)
+    long allocUid;             // backing MTL4CommandAllocator uid (0: none/Metal 3)
 }
 @end
 // Recorded command buffers with recorded work not done: a dispatch recorded or a commit begun,
@@ -1808,9 +1810,17 @@ static void buffer_released(long uid, const void *ptr, NSString *how) {
         BOOL committed = s->committed;
         UNLOCK;
         if (!uses) continue;
-        id cb = s->obj;
-        [pending addObject:@[@(s->cbid), @(cb ? (NSInteger)[(id<MTLCommandBuffer>)cb status] : -1),
-                             @(committed)]];
+        NSInteger st;
+        if (s->isMtl4) {
+            st = atomic_load(&s->finished) ? (NSInteger)MTLCommandBufferStatusCompleted
+                : (committed ? (NSInteger)MTLCommandBufferStatusCommitted
+                             : (NSInteger)MTLCommandBufferStatusNotEnqueued);
+        } else {
+            id cb = s->obj;
+            st = (cb && [cb respondsToSelector:@selector(status)])
+                ? (NSInteger)[(id<MTLCommandBuffer>)cb status] : -1;
+        }
+        [pending addObject:@[@(s->cbid), @(st), @(committed)]];
     }
     t_depth--;
     if (pending.count) emit(@{@"ev": @"release", @"uid": @(uid), @"how": how, @"pending": pending});
@@ -4127,10 +4137,43 @@ static void mtl4_queue_created(id q) {
     objc_setAssociatedObject(q, kState, rq, OBJC_ASSOCIATION_RETAIN);
     emit(@{@"ev": @"mtl4", @"q": @(obj_uid(q))});
 }
-static void mtl4_cb_begin(id cb) {
+static void hook_mtl4_allocator_class(Class c) {
+    if (!c || !claim(@"mtl4_allocator", c)) return;
+    HOOK(c, "reset", ^void(id self) {
+        ENTER(_n);
+        if (outer && g_events && g_live_cbs) {
+            long auid = obj_uid(self);
+            NSMutableArray *pending = [NSMutableArray array];
+            LOCK;
+            NSArray *live = g_live_cbs.allObjects;
+            UNLOCK;
+            for (RecCB *s in live) {
+                if (!s->isMtl4 || s->allocUid != auid) continue;
+                BOOL fin = atomic_load(&s->finished);
+                BOOL comm = atomic_load(&s->committed);
+                if (!fin && comm) {
+                    [pending addObject:@[@(s->cbid), @((NSInteger)MTLCommandBufferStatusCommitted), @YES]];
+                }
+            }
+            if (pending.count) {
+                emit(@{@"ev": @"allocator_reset", @"uid": @(auid), @"pending": pending});
+            }
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+}
+static void mtl4_cb_begin(id cb, id alloc) {
     RecCB *s = new_cb_state(cb);
     s->obj = cb;
-    emit(@{@"ev": @"cb", @"cb": @(s->cbid), @"q": @0, @"unretained": @1, @"mtl4": @1});
+    s->isMtl4 = YES;
+    s->allocUid = alloc ? obj_uid(alloc) : 0;
+    if (alloc) hook_mtl4_allocator_class(object_getClass(alloc));
+    LOCK;
+    if (g_live_cbs) [g_live_cbs addObject:s];
+    UNLOCK;
+    emit(@{@"ev": @"cb", @"cb": @(s->cbid), @"q": @0, @"unretained": @1, @"mtl4": @1,
+           @"allocator": @(s->allocUid)});
 }
 static NSArray *mtl4_committing(id q, const __unsafe_unretained id *cbs, NSUInteger n) {
     long qid = obj_uid(q);
@@ -4562,13 +4605,13 @@ static void hook_mtl4_cb_class(Class c) {
     if (!claim(@"mtl4_commandbuffer", c)) return;
     HOOK(c, "beginCommandBufferWithAllocator:", ^void(id self, id alloc) {
         ENTER(_n);
-        if (outer) mtl4_cb_begin(self);
+        if (outer) mtl4_cb_begin(self, alloc);
         ((void (*)(id, SEL, id))_o)(self, _s, alloc);
         LEAVE;
     });
     HOOK(c, "beginCommandBufferWithAllocator:options:", ^void(id self, id alloc, id opt) {
         ENTER(_n);
-        if (outer) mtl4_cb_begin(self);
+        if (outer) mtl4_cb_begin(self, alloc);
         ((void (*)(id, SEL, id, id))_o)(self, _s, alloc, opt);
         LEAVE;
     });

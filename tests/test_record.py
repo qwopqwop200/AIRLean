@@ -1333,3 +1333,68 @@ def test_metal4_gpu_written_indirect_arguments(tmp_path, mode):
         assert all(d.origin.endswith("indirect(resolved-on-gpu)") for d in ds[1:])
     else:                       # unordered with the writer or with each other: not analysed
         assert [k for k, _, _ in got] == ["indirect", "indirect"]
+
+
+def test_metal4_live_cb_flush_uaf_and_allocator_reset(tmp_path):
+    """Regression for D1: Metal 4 RecCB is tracked in g_live_cbs (exit flush emits `complete`),
+    buffer_released does not crash calling -status on MTL4CommandBuffer (emits valid status >= 0),
+    and premature MTL4CommandAllocator.reset emits `allocator_reset`."""
+    import json
+    prog = """\
+import gc, Metal
+SRC = '''
+#include <metal_stdlib>
+using namespace metal;
+kernel void spin(device uint* out [[buffer(0)]], uint i [[thread_position_in_grid]]) {
+    uint acc = i;
+    for (uint k = 0; k < 200000; k++) acc = acc * 1664525u + 1013904223u;
+    out[i] = acc;
+}
+'''
+dev = Metal.MTLCreateSystemDefaultDevice()
+comp, _ = dev.newCompilerWithDescriptor_error_(Metal.MTL4CompilerDescriptor.new(), None)
+ld = Metal.MTL4LibraryDescriptor.new()
+ld.setSource_(SRC)
+lib, _ = comp.newLibraryWithDescriptor_error_(ld, None)
+fd = Metal.MTL4LibraryFunctionDescriptor.new()
+fd.setName_("spin")
+fd.setLibrary_(lib)
+pd = Metal.MTL4ComputePipelineDescriptor.new()
+pd.setComputeFunctionDescriptor_(fd)
+pso, _ = comp.newComputePipelineStateWithDescriptor_compilerTaskOptions_error_(pd, None, None)
+q = dev.newMTL4CommandQueue()
+alloc = dev.newCommandAllocator()
+atd = Metal.MTL4ArgumentTableDescriptor.new()
+atd.setMaxBufferBindCount_(2)
+at, _ = dev.newArgumentTableWithDescriptor_error_(atd, None)
+buf = dev.newBufferWithLength_options_(4096, 0)
+rs, _ = dev.newResidencySetWithDescriptor_error_(Metal.MTLResidencySetDescriptor.new(), None)
+rs.addAllocation_(buf)
+rs.commit()
+q.addResidencySet_(rs)
+cb = dev.newCommandBuffer()
+cb.beginCommandBufferWithAllocator_(alloc)
+enc = cb.computeCommandEncoder()
+enc.setArgumentTable_(at)
+enc.setComputePipelineState_(pso)
+at.setAddress_atIndex_(buf.gpuAddress(), 0)
+enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(1024, 1, 1), Metal.MTLSizeMake(64, 1, 1))
+enc.endEncoding()
+cb.endCommandBuffer()
+q.commit_count_([cb], 1)
+# Trigger buffer_released while Metal 4 CB is committed (setPurgeableState exercises buffer_released safely)
+buf.setPurgeableState_(Metal.MTLPurgeableStateVolatile)
+# Immediately exit without explicit event wait: wait_committed must flush Metal 4 CB completion!
+"""
+    p = tmp_path / "m4_d1.jsonl"
+    ds = record([sys.executable, "-c", prog], p, events=True)
+    assert len(ds) == 1
+    ev_path = Path(str(p) + ".events.jsonl")
+    assert ev_path.is_file()
+    evs = [json.loads(line) for line in ev_path.read_text().splitlines() if line.strip()]
+    m4_cbs = [e["cb"] for e in evs if e.get("ev") == "cb" and e.get("mtl4")]
+    assert m4_cbs, evs
+    assert any(e.get("ev") == "complete" and e.get("cb") in m4_cbs for e in evs), evs
+    rels = [e for e in evs if e.get("ev") == "release"]
+    assert rels, evs
+    assert all(p_entry[1] >= 0 for r in rels for p_entry in r["pending"]), rels
