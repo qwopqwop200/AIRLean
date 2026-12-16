@@ -101,6 +101,8 @@ VENVS = {
     "torch215": str(VENV_DIR / "torch215" / "bin" / "python"),
     "torchnightly": str(VENV_DIR / "torchnightly" / "bin" / "python"),
     "tinygrad": str(VENV_DIR / "tinygrad" / "bin" / "python"),
+    "candle": os.environ.get("AIRLEAN_CANDLE_BIN",
+                             str(MAIN / "out" / "build" / "candle" / "target" / "release" / "candle-airlean")),
     # MLX main b38ebf4 builds (out/venvs, built from out/build/mlx-main): plain, and with the
     # fix of BUGS N32. A bug folder's bench.py may add VENVS and LIBVER entries.
     "mlxmain": os.environ.get("AIRLEAN_BENCH_MLXMAIN", str(VENV_DIR / "mlxmain" / "bin" / "python")),
@@ -109,7 +111,7 @@ VENVS = {
 }
 LIBVER = {"mlx0324": "mlx 0.32.4", "torch291": "torch 2.9.1", "mlx0325": "mlx 0.32.5",
           "torch215": "torch 2.15.0", "torchnightly": "torch 2.17.0.dev20261209",
-          "tinygrad": "tinygrad 0.14.0", "mlxmain": "mlx main b38ebf4",
+          "tinygrad": "tinygrad 0.14.0", "candle": "candle 0.11.1", "mlxmain": "mlx main b38ebf4",
           "mlxmain_irfftfix": "mlx main b38ebf4 + N32 patch", "ggml": "llama.cpp/ggml b13115"}
 
 CLASSES = ("memory", "race", "numeric", "abort", "compiler")
@@ -188,11 +190,11 @@ def _san(id, bug, section, cls, venv, code, kinds, kernel="", sources=None, reas
                 reason=reason, mem_gb=mem_gb, input_origin=origin)
 
 
-def _tgt(id, bug, section, cls, venv, only, mode, kinds=(), reason=""):
+def _tgt(id, bug, section, cls, venv, only, mode, kinds=(), reason="", target="inductor"):
     """mode: functional (status mismatch/error of the harness) | sanitize (record + stages A/B on
     the generated kernels) | diffexec (record + stage D on the generated kernels)."""
     return Case(id, bug, section, cls, venv, "target",
-                dict(target="inductor", only=only, mode=mode, kinds=list(kinds)), reason=reason)
+                dict(target=target, only=only, mode=mode, kinds=list(kinds)), reason=reason)
 
 
 GGML_SRC = os.environ.get("AIRLEAN_BENCH_GGML_SRC", str(ggml_src()))
@@ -393,8 +395,10 @@ def registry() -> list:
     C.append(_tgt("B-inductor-argtie", "B-inductor-argtie", "B", "numeric", "torch215",
                   "dtype=float32/kind=argtie/n=1/op=argmax", "functional"))
     C.append(_audit("B-ggml34211", "B-ggml34211", "B", "memory", known="DIAG", ops="DIAG"))
-    for b, cls in (("B-candle3863", "memory"), ("B-candle3852", "memory"), ("B-candle4033", "memory")):
-        C.append(_none(b, "B", cls, "candle: hand-written Rust harness + recorder; no AIRLean target"))
+    for b, case_name in (("B-candle3863", "kquant_mul_mv"),
+                         ("B-candle3852", "sdpa_causal_bd128"),
+                         ("B-candle4033", "matmul_strided_batch")):
+        C.append(_tgt(b, b, "B", "memory", "candle", case_name, "sanitize", kinds=["oob-read"], target="candle"))
     C.append(_fz("B-mlx4694", "B-mlx4694", "B", "numeric", "mlx0324", "right_shift", [602501263645224980, 1334298556553981564],
                  known="mlx#4694", attr="shift", ops=["right_shift", "left_shift"]))
     C.append(_fz("B-mlx4755", "B-mlx4755", "B", "numeric", "mlx0324", "any", [2630177851789611741, 2077668636280098687],
@@ -710,7 +714,8 @@ def _path_text(c: Case) -> str:
     if c.path == "fixture":
         return f"fixture `{p['fixture']}` ({p['which']})"
     if c.path == "target":
-        return f"Inductor `{p['only']}` ({p['mode']})"
+        label = "Inductor" if p["target"] == "inductor" else p["target"]
+        return f"{label} `{p['only']}` ({p['mode']})"
     if c.path in ("ggml_audit", "large_stride"):
         what = "ggml audit" if c.path == "ggml_audit" else f"large-stride `{','.join(p['probes'])}`"
         return what + (f", sig `{p['known']}`" if p.get("known") else "")

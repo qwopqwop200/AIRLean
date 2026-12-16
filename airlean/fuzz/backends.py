@@ -186,7 +186,13 @@ _B = {}
 
 def get(lib: str) -> Backend:
     if lib not in _B:
-        _B[lib] = MLXBackend() if lib == "mlx" else TorchBackend()
+        if lib == "mlx":
+            _B[lib] = MLXBackend()
+        elif lib == "candle":
+            from .candle_backend import CandleBackend
+            _B[lib] = CandleBackend()
+        else:
+            _B[lib] = TorchBackend()
     return _B[lib]
 
 

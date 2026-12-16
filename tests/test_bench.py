@@ -41,7 +41,8 @@ def test_case_ids_unique_and_fields_valid():
     assert len(ids) == len(set(ids))
     for c in cases:
         assert c.section in ("A", "B", "control"), c.id
-        assert c.path in ("fuzz", "san", "fixture", "target", "large", "diffexec", "ggml_audit", "large_stride", "boundary", "none"), c.id
+        assert c.path in ("fuzz", "san", "fixture", "target", "large", "diffexec", "ggml_audit",
+                          "large_stride", "boundary", "sentinel_variant", "none"), c.id
         assert c.input_origin in ("auto", "targeted"), c.id
         if c.control:
             assert c.id.startswith("C-") and c.bug == "" and c.path != "none", c.id

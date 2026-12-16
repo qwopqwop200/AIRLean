@@ -13,5 +13,6 @@ stages and writes the results to `out/targets/<target>/`:
 `ggml` records llama.cpp runs and runs the ggml Metal supports_op audit (`ggml_audit/`);
 `sdcpp` reuses `ggml` for stable-diffusion.cpp diffusion kernels (conv, GROUP_NORM, UPSCALE);
 `executorch` records and analyses ExecuTorch Metal tests (`run_metal_test.sh`) reusing the Inductor target utilities;
+`candle` discovers and records Rust `candle` Metal test/harness binaries (`cargo test --no-run` or `--bin`);
 `models` defines the model-level targets that scripts/model_targets.py checks.
 """
