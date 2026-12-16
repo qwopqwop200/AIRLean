@@ -1397,7 +1397,9 @@ def cmd_verify(a) -> int:
         if not isinstance(cert, dict) or cert.get("schema") != SCHEMA:
             raise UsageError(f"{name} is not a witness certificate ({SCHEMA}; `analyze --witness DIR` "
                              f"writes them)")
-        verdict, why = lean_check(name, a.recording)
+        limits = {k: getattr(a, k, None) for k in ("max_bytes", "max_steps", "max_moves", "max_trace", "max_releases")}
+        limits = {k: v for k, v in limits.items() if v is not None}
+        verdict, why = lean_check(name, a.recording, limits=limits or None)
         why += " (Lean)"
         f = cert.get("finding") or {}
         print(tidy(f"{name}: {verdict}: {f.get('kind')} in {(cert.get('dispatch') or {}).get('kernel')} "
@@ -1967,6 +1969,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="the recording (default: the path the certificate names)")
     vf.add_argument("--no-gpu", action="store_true",
                     help="no effect, kept for compatibility: Lean replays without the GPU")
+    vf.add_argument("--max-bytes", type=int, default=None, metavar="N",
+                    help="override airlean-check's memory limit in bytes (default 256 MiB)")
+    vf.add_argument("--max-steps", type=int, default=None, metavar="N",
+                    help="override airlean-check's per-thread step budget (default 2000000)")
+    vf.add_argument("--max-moves", type=int, default=None, metavar="N",
+                    help="override airlean-check's threadgroup move budget")
+    vf.add_argument("--max-trace", type=int, default=None, metavar="N",
+                    help="override airlean-check's race trace event cap")
+    vf.add_argument("--max-releases", type=int, default=None, metavar="N",
+                    help="override airlean-check's spin-wait release threadgroup cap")
     vf.set_defaults(fn=cmd_verify)
 
     ck = sub.add_parser("check", description="record a program and analyse it")

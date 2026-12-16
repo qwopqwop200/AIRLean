@@ -14,15 +14,44 @@ Prints `VERDICT: REASON`; exit 0 verified, 1 refuted, 3 cannot check, 2 usage.
 
 open Lean AIRLean.Rec.Cert AIRLean.Check
 
+def parseArgs (args : List String) :
+    Except String (String × Option String × Option String × Replay.Limits) := do
+  let rec go (rest : List String) (cert? : Option String) (rec? : Option String)
+      (math? : Option String) (lim : Replay.Limits) :
+      Except String (String × Option String × Option String × Replay.Limits) := do
+    match rest with
+    | [] =>
+      match cert? with
+      | some c => pure (c, rec?, math?, lim)
+      | none => throw "missing certificate path"
+    | "--recording" :: r :: xs => go xs cert? (some r) math? lim
+    | "--math" :: m :: xs => go xs cert? rec? (some m) lim
+    | "--max-bytes" :: v :: xs =>
+      let some n := v.toNat? | throw s!"invalid --max-bytes: {v}"
+      go xs cert? rec? math? { lim with maxBytes := n }
+    | "--max-steps" :: v :: xs =>
+      let some n := v.toNat? | throw s!"invalid --max-steps: {v}"
+      go xs cert? rec? math? { lim with stepCap := n }
+    | "--max-moves" :: v :: xs =>
+      let some n := v.toNat? | throw s!"invalid --max-moves: {v}"
+      go xs cert? rec? math? { lim with moveCap := n }
+    | "--max-trace" :: v :: xs =>
+      let some n := v.toNat? | throw s!"invalid --max-trace: {v}"
+      go xs cert? rec? math? { lim with traceCap := n }
+    | "--max-releases" :: v :: xs =>
+      let some n := v.toNat? | throw s!"invalid --max-releases: {v}"
+      go xs cert? rec? math? { lim with releaseCap := n }
+    | flag :: xs =>
+      if flag.startsWith "-" then throw s!"unknown option: {flag}"
+      else if cert?.isSome then throw s!"unexpected argument: {flag}"
+      else go xs (some flag) rec? math? lim
+  go args none none none {}
+
 def main (args : List String) : IO UInt32 := do
-  let (args, math) := match args.reverse with
-    | f :: "--math" :: rest => (rest.reverse, some f)
-    | _ => (args, none)
-  let (certPath, recArg) ← match args with
-    | [c] => pure (c, none)
-    | [c, "--recording", r] => pure (c, some r)
-    | _ =>
-      IO.eprintln "usage: airlean-check CERT.json [--recording REC.jsonl] [--math FILE]"
+  let (certPath, recArg, math, lim) ← match parseArgs args with
+    | .ok parsed => pure parsed
+    | .error e =>
+      IO.eprintln s!"usage: airlean-check CERT.json [--recording REC.jsonl] [--math FILE] [--max-bytes N] [--max-steps N] [--max-moves N] [--max-trace N] [--max-releases N] ({e})"
       return 2
   let tab? ← match math with
     | none => pure none
@@ -35,7 +64,7 @@ def main (args : List String) : IO UInt32 := do
       let m := Machine.concrete mod
       let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
       { m with ops := AIRLean.Sem.MathTab.ops t ftz m.ops, measured := true }
-  let replay := Replay.hook mach
+  let replay cert r d raw air := Replay.hook mach cert r d raw air lim
   let (v, why, cert?) ← try
       match Json.parse (← IO.FS.readFile certPath) with
       | .ok cert =>

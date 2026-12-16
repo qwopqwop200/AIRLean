@@ -127,9 +127,11 @@ structure Tex where
   size : Array Nat := #[0, 0, 0]
   mips : Nat := 1
   slices : Nat := 1
-  /-- A read-only 2D texture made from a buffer the launch binds: where texel (0, 0) is, bytes per
-  row, and the bytes of its span at the launch's start, all initialised (`snapshot`). -/
+  /-- A 2D texture made from a buffer the launch binds: where texel (0, 0) is, bytes per
+  row, and (for read-only textures) the bytes of its span at the launch's start, all initialised (`snapshot`). -/
   back : Option (Group.Loc × Nat × ByteArray) := none
+  /-- True when bound with write or read_write access (writes store into `back`). -/
+  writable : Bool := false
   deriving Inhabited
 
 /-- The extent of axis `k` at mip level `lod`. -/
@@ -160,25 +162,34 @@ def make (line : Json) (args : Array (KernelArg × Nat))
                      size := #[n "width" 0, n "height" 0, n "depth" 0], mips := n "mipmap_levels" 1,
                      slices := n "array_length" 1 }
     let some (.str bid) := get? e "buffer" | return t
-    if ka.access == some "write" || ka.access == some "read_write" then
-      if reached bid then throw s!"{name}: a writable texture made from buffer {bid}, whose bytes its writes change"
-      return t
+    let isWritable := ka.access == some "write" || ka.access == some "read_write"
     let w := t.size[0]!
     let h := t.size[1]!
-    match format? t.fmt, (get? e "bytes_per_row").bind natOf, (get? e "buffer_offset").bind natOf with
-    | some f, some bpr, some off =>
-      if type != 2 || t.mips != 1 || h == 0 || bpr == 0 || fixed bid then return t
-      let span := (h - 1) * bpr + w * f.bpp
-      let fit := views.find? fun (b, _, _, base, size) =>
-        b == bid && 0 ≤ base + off && base + off + span ≤ size
-      match fit with
-      | some (_, a, sp, base, _) => return { t with back := some (⟨sp, a, (base + off).toNat⟩, bpr, .empty) }
-      | none => return t
-    | _, _, _ => return t
+    let backed : Option Tex :=
+      match format? t.fmt, (get? e "bytes_per_row").bind natOf, (get? e "buffer_offset").bind natOf with
+      | some f, some bpr, some off =>
+        let plainFmt := !isWritable || f.kind == .uint || f.kind == .sint ||
+          (f.kind == .float && (f.bits == 16 || f.bits == 32))
+        if type != 2 || t.mips != 1 || h == 0 || bpr == 0 || fixed bid || !plainFmt then none
+        else
+          let span := (h - 1) * bpr + w * f.bpp
+          let fit := views.find? fun (b, _, _, base, size) =>
+            b == bid && 0 ≤ base + off && base + off + span ≤ size
+          fit.map fun (_, a, sp, base, _) =>
+            { t with writable := isWritable, back := some (⟨sp, a, (base + off).toNat⟩, bpr, .empty) }
+      | _, _, _ => none
+    match backed with
+    | some tb => return tb
+    | none =>
+      if isWritable && reached bid then
+        throw s!"{name}: a writable texture made from buffer {bid}, whose bytes its writes change"
+      return t
 
 /-- The bytes of each backing span at the launch's start (memory `m`): a span not all
-initialised gives no backing (its reads are unknown). -/
+initialised gives no backing (its reads are unknown). Writable aliased textures keep their
+backing location so writes store into the aliased buffer. -/
 def snapshot {M : Type} (mem : Group.Mem M) (m : M) (t : Tex) : Tex :=
+  if t.writable then t else
   match t.back, format? t.fmt with
   | some (l, bpr, _), some f =>
     let span := (t.size[1]! - 1) * bpr + t.size[0]! * f.bpp
@@ -197,6 +208,8 @@ inductive Answer where
   /-- After a load of `n` bytes at `l` (an exact texel read): the result from the bytes, if they
   give one; the unknown value `u` otherwise. -/
   | load (l : Group.Loc) (n : Nat) (u : Val) (k : ByteArray → Option Val)
+  /-- A store of `bs` to `l` (an exact texel write into an aliased buffer-backed texture). -/
+  | store (l : Group.Loc) (bs : ByteArray)
   /-- Not modelled: cannot check. -/
   | fail (why : String)
 
@@ -291,13 +304,55 @@ def modelled (t : Tex) (read : Bool) (tname : String) (quals : List String) (arg
   if off.any fun o => !((lanesOf o).any (·.all (· == 0))) then throw "a texture read with a texel offset"
   pure (f, s, pos)
 
+/-- Encode a single shader channel value into `f.bits` raw bits (matching `Sem.Texture.store` for
+plain integer and float formats); `none` for poison, undef, or unsupported formats. -/
+def encodeChannel (f : Format) (s : Shader) (v : Val) : Option Nat :=
+  match f.kind, s, v with
+  | .uint, .uint, .int 32 x =>
+    let cap : Nat := 2 ^ f.bits - 1
+    some (min cap x.toNat)
+  | .sint, .int, .int 32 x =>
+    if f.bits == 32 then some x.toNat else
+    let sv : Int := if x ≥ 0x80000000 then (x.toNat : Int) - 2 ^ 32 else x.toNat
+    let h : Int := 2 ^ (f.bits - 1)
+    let clamped : Int := max (-h) (min (h - 1) sv)
+    some (Int.toNat (clamped % (2 ^ f.bits : Int)))
+  | .float, .float, .flt .float b =>
+    if f.bits == 32 then some b.toNat else none
+  | .float, .half, .flt .half b =>
+    if f.bits == 16 then some b.toNat else none
+  | _, _, _ => none
+
+/-- Encode a `<4 x T>` texel value into `f.bpp` little-endian bytes for an aliased buffer texture write. -/
+def encodeLanes (f : Format) (s : Shader) : Val → Option ByteArray
+  | .vec vals => do
+    let w := f.bits / 8
+    if vals.size < f.n then none
+    let cs ← (vals.extract 0 f.n).mapM (encodeChannel f s)
+    pure ⟨cs.foldl (fun bs c => bs ++ (Array.range w).map fun i => (c >>> (8 * i)).toUInt8) #[]⟩
+  | _ => none
+
 /-- The answer to a read or write. -/
 def access (t : Tex) (read : Bool) (tname : String) (quals : List String) (ty : Ty) (args : Array Val) : Answer :=
   match modelled t read tname quals args with
   | .error w => .fail w
   | .ok (f, s, pos) =>
-    if !read then .now none false else
     let arg (k : String) : Option Val := (pos.lookup k).bind (args[·]?)
+    if !read then
+      match t.back with
+      | none => .now none false
+      | some (l0, bpr, _) =>
+        match ((arg "coord").bind lanesOf).map Array.toList, (arg "lod").bind intVal, arg "value" with
+        | some [x, y], some lod, some val =>
+          if lod != 0 then .fail s!"{t.name}: aliased buffer texture write at non-zero mip level"
+          else if x < t.size[0]! && y < t.size[1]! then
+            match encodeLanes f s val with
+            | some bs => .store (l0.add (y * bpr + x * f.bpp)) bs
+            | none => .fail s!"{t.name}: aliased buffer texture write with unknown or unsupported value"
+          else .now none false
+        | _, _, _ => .fail s!"{t.name}: aliased buffer texture write with unknown coordinate or lod"
+    else if t.writable then unknown poisonOf ty
+    else
     match t.back, (arg "coord").bind lanesOf, (arg "lod").bind intVal, poisonOf ty with
     | some (l0, bpr, snap), some #[x, y], some lod, some u =>
       -- a read-only 2D texture made from a bound buffer: the texel, if in bounds
@@ -396,15 +451,24 @@ theorem answer_none (texs : Array Tex) (poisonOf : Ty → Option Val) (e : Threa
     simp [hn]
   · rfl
 
-/-- **A write is never seen.** A write the replay models answers at once with no result and no
-unknown value: it changes no memory the replay reads. -/
+/-- **A write is never seen when it answers immediately.** An immediate write answer carries no
+result and no unknown value. -/
 theorem access_write (poisonOf : Ty → Option Val) (t : Tex) (tname : String) (quals : List String)
     (ty : Ty) (args : Array Val) (v : Option Val) (u : Bool)
     (h : access poisonOf t false tname quals ty args = .now v u) : v = none ∧ u = false := by
   unfold access at h
   split at h
   · cases h
-  · simp at h; exact ⟨h.1.symm, h.2⟩
+  · simp only [Bool.not_false, ↓reduceIte] at h
+    split at h
+    · cases h; exact ⟨rfl, rfl⟩
+    · split at h
+      · split at h
+        · cases h
+        · split at h
+          · split at h <;> cases h
+          · cases h; exact ⟨rfl, rfl⟩
+      · cases h
 
 /-- **The exact lanes of an unsigned texel are its channels.** -/
 theorem exactLanes_uint (f : Format) (raw : ByteArray) (hk : f.kind = .uint) (i : Nat) (hi : i < f.n) :

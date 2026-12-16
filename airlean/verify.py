@@ -270,7 +270,29 @@ def file_name(cert: dict, n: int) -> str:
 _LEAN_VERDICTS = {"verified": VERIFIED, "refuted": REFUTED, "cannot check": UNCHECKED}
 
 
-def lean_check(cert_path, rec=None) -> tuple:
+_REPLAY_LIMIT_FLAGS = (
+    ("max_bytes", "--max-bytes", "AIRLEAN_REPLAY_MAX_BYTES"),
+    ("max_steps", "--max-steps", "AIRLEAN_REPLAY_MAX_STEPS"),
+    ("max_moves", "--max-moves", "AIRLEAN_REPLAY_MAX_MOVES"),
+    ("max_trace", "--max-trace", "AIRLEAN_REPLAY_MAX_TRACE"),
+    ("max_releases", "--max-releases", "AIRLEAN_REPLAY_MAX_RELEASES"),
+)
+
+
+def _limit_args(limits: Optional[dict] = None) -> list[str]:
+    import os
+    out: list[str] = []
+    cfg = limits or {}
+    for key, flag, env in _REPLAY_LIMIT_FLAGS:
+        val = cfg.get(key)
+        if val is None and (ev := os.environ.get(env)):
+            val = int(ev)
+        if val is not None:
+            out.extend([flag, str(int(val))])
+    return out
+
+
+def lean_check(cert_path, rec=None, *, limits: Optional[dict] = None) -> tuple:
     """(verdict, reason) of `airlean-check` (lean/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
     is stale (leanexe.require), is a tool failure (ToolError)."""
@@ -280,7 +302,7 @@ def lean_check(cert_path, rec=None) -> tuple:
     exe = leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
     r = subprocess.run([str(exe), str(cert_path), *(["--recording", str(rec)] if rec else []),
-                        *(["--math", str(math)] if math else [])],
+                        *(["--math", str(math)] if math else []), *_limit_args(limits)],
                        capture_output=True, text=True, timeout=3600)
     verdict, _, why = r.stdout.strip().partition(": ")
     if verdict not in _LEAN_VERDICTS or r.returncode != {"verified": 0, "refuted": 1}.get(verdict, 3):
