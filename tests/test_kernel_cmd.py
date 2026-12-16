@@ -127,3 +127,86 @@ def test_torch_helper_checks_one_call():
     assert doc["exit_code"] == FINDINGS and ("oob-read", "definite") in _kinds(doc), doc["findings"]
     doc = lib.check("diff_fixed", x, y, 4096)
     assert doc["exit_code"] == OK and doc["findings"] == []
+
+
+def test_real_project_parsers():
+    from airlean.kernel import parse_define, parse_fc, parse_tex, parse_tgmem
+    assert parse_define("FOO") == ("FOO", None)
+    assert parse_define("STENCIL_RADIUS=2") == ("STENCIL_RADIUS", "2")
+    idx, fc = parse_fc("0=bool:true")
+    assert idx == "0" and fc["type"] == "bool" and fc["value"] is True
+    idx2, fc2 = parse_fc("1=uint32:16")
+    assert idx2 == "1" and fc2["type"] == "uint" and fc2["value"] == 16
+    assert parse_tgmem("0=1024") == ("0", 1024)
+    tex = parse_tex("0=64x32:rgba32float:2d")
+    assert tex["index"] == 0 and tex["width"] == 64 and tex["height"] == 32
+    assert tex["pixel_format"] == 125 and tex["type"] == 2
+    for bad_fn, bad_val in (
+        (parse_define, "123BAD=1"),
+        (parse_fc, "0=nope:1"),
+        (parse_tgmem, "0=0"),
+        (parse_tex, "0=64x64:bogusfmt:2d"),
+    ):
+        with pytest.raises(UsageError):
+            bad_fn(bad_val)
+
+
+@pytest.mark.toolchain
+def test_multifile_shader_project_example_and_cli_overrides(monkeypatch, capfd):
+    """Multi-file #include example with -I, -D, --std, --math-mode, --fc, --tgmem, and --spec."""
+    monkeypatch.chdir(REPO)
+    assert cli.main(["kernel", "--spec", "examples/shader_project/launch_bug.json", "--no-gpu"]) == FINDINGS
+    out = capfd.readouterr().out
+    assert "[DEFINITE] oob-read in stencil_1d" in out
+    assert cli.main(["kernel", "--spec", "examples/shader_project/launch_fixed.json", "--no-gpu"]) == OK
+    assert "no findings in 1 of 1 launches" in capfd.readouterr().out
+    # CLI flag overrides spec value (flip function constant 0 to true on the bug spec -> clean).
+    assert cli.main(["kernel", "--spec", "examples/shader_project/launch_bug.json",
+                     "--fc", "0=bool:true", "--no-gpu"]) == OK
+    capfd.readouterr()
+
+
+@pytest.mark.toolchain
+def test_metallib_and_texture_inputs(tmp_path, monkeypatch, capfd):
+    """Prebuilt .metallib input and texture-argument binding through `airlean kernel`."""
+    from airlean.kernel import compile_to_metallib
+    monkeypatch.chdir(REPO)
+    # 1. Prebuilt .metallib from examples/shader_project/stencil.metal
+    lib = compile_to_metallib(
+        REPO / "examples/shader_project/stencil.metal",
+        include_dirs=(REPO / "examples/shader_project/include",),
+        defines={"STENCIL_RADIUS": "2"},
+    )
+    rc = cli.main([
+        "kernel", str(lib), "--kernel", "stencil_1d", "--grid", "64", "--threadgroup", "32",
+        "--fc", "0=bool:false", "--tgmem", "0=128",
+        "--buf", "inp=64:float32:arange", "--buf", "out=64:float32", "--buf", "n=1:uint32:64",
+        "--no-gpu",
+    ])
+    assert rc == FINDINGS
+    assert "[DEFINITE] oob-read in stencil_1d" in capfd.readouterr().out
+
+    # 2. Texture argument kernel using texture width query to index buffer out of bounds vs in bounds
+    tex_src = tmp_path / "tex_oob.metal"
+    tex_src.write_text(
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void tex_w(texture2d<float, access::read> t [[texture(0)]],\n"
+        "                  device uint* out [[buffer(0)]],\n"
+        "                  uint gid [[thread_position_in_grid]]) {\n"
+        "    uint w = t.get_width();\n"
+        "    out[gid + w] = w;\n"
+        "}\n"
+    )
+    rc_tex = cli.main([
+        "kernel", str(tex_src), "--kernel", "tex_w", "--grid", "4", "--threadgroup", "4",
+        "--tex", "0=16x8:rgba32float:2d", "--buf", "out=4:uint32", "--no-gpu",
+    ])
+    assert rc_tex == FINDINGS
+    assert "[DEFINITE] oob-write in tex_w" in capfd.readouterr().out
+    rc_tex_ok = cli.main([
+        "kernel", str(tex_src), "--kernel", "tex_w", "--grid", "4", "--threadgroup", "4",
+        "--tex", "0=16x8:rgba32float:2d", "--buf", "out=32:uint32", "--no-gpu",
+    ])
+    assert rc_tex_ok == OK
+    capfd.readouterr()

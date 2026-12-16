@@ -18,10 +18,13 @@ in a new process under `airlean check` and return its findings document.
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import math
 import os
 import re
+import struct
 import subprocess
 import sys
 import tempfile
@@ -34,6 +37,55 @@ from .errors import ToolError, UsageError
 DTYPES = ("float32", "float16", "bfloat16", "int8", "uint8", "int16", "uint16", "int32", "uint32",
           "int64", "uint64", "bool")
 FILLS = "a number, arange or rand"
+
+# MTLDataType strings and struct encodings for --fc INDEX=TYPE:VALUE
+_FC_TYPES = {
+    "bool": ("bool", "?"),
+    "int8": ("char", "<b"),
+    "uint8": ("uchar", "<B"),
+    "int16": ("short", "<h"),
+    "uint16": ("ushort", "<H"),
+    "int32": ("int", "<i"),
+    "uint32": ("uint", "<I"),
+    "int64": ("long", "<q"),
+    "uint64": ("ulong", "<Q"),
+    "float16": ("half", "<e"),
+    "float32": ("float", "<f"),
+    "bfloat16": ("bfloat", "bf16"),
+}
+
+# MTLTextureType names supported by Lean's Check/Texture.lean
+_TEX_TYPES = {
+    "1d": 0,
+    "1d_array": 1,
+    "2d": 2,
+    "2d_array": 3,
+    "3d": 7,
+    "buffer_1d": 9,
+}
+
+
+def _build_pixel_formats() -> dict[str, int]:
+    """The 36 MTLPixelFormat names modelled by lean/AIRLean/Check/Texture.lean."""
+    out: dict[str, int] = {}
+    for ch, b8, b16, b32 in (("r", 0, 20, 53), ("rg", 20, 60, 103), ("rgba", 60, 110, 123)):
+        out[f"{ch}8unorm"] = 10 + b8
+        out[f"{ch}8snorm"] = 12 + b8
+        out[f"{ch}8uint"] = 13 + b8
+        out[f"{ch}8sint"] = 14 + b8
+        out[f"{ch}16unorm"] = b16
+        out[f"{ch}16snorm"] = b16 + 2
+        out[f"{ch}16uint"] = b16 + 3
+        out[f"{ch}16sint"] = b16 + 4
+        out[f"{ch}16float"] = b16 + 5
+        out[f"{ch}32uint"] = b32
+        out[f"{ch}32sint"] = b32 + 1
+        out[f"{ch}32float"] = b32 + 2
+    return out
+
+
+PIXEL_FORMATS = _build_pixel_formats()
+_LOCAL_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*"([^"]+)"', re.M)
 
 
 def dims(s: str) -> tuple:
@@ -85,48 +137,345 @@ def buffer_bytes(spec: str) -> tuple[str, bytes]:
     return name, a.tobytes()
 
 
-def buffer_slots(ll, kernel: str) -> dict:
-    """{argument name: [[buffer(i)]] slot} of `kernel`'s used buffer arguments in AIR file `ll`;
-    UsageError for arguments a launch built here cannot bind (threadgroup memory, textures)."""
+def parse_define(spec: str) -> tuple[str, str | None]:
+    """Parse `-D NAME` or `-D NAME=VALUE` into (NAME, value-or-None)."""
+    if not spec or not spec.strip():
+        raise UsageError(f"bad -D/--define {spec!r}: give NAME or NAME=VALUE")
+    name, eq, val = spec.partition("=")
+    name = name.strip()
+    if not re.fullmatch(r"[A-Za-z_]\w*", name):
+        raise UsageError(f"bad -D/--define macro name {name!r}")
+    return (name, val) if eq else (name, None)
+
+
+def parse_fc(spec: str) -> tuple[str, dict]:
+    """Parse `--fc INDEX=TYPE:VALUE` into (str(index), {type, value, raw})."""
+    idx_s, eq, rest = spec.partition("=")
+    if not eq or not idx_s.strip().isdigit():
+        raise UsageError(f"bad --fc {spec!r}: give INDEX=TYPE:VALUE (e.g. 0=bool:true or 1=uint32:16)")
+    dtype, col, val_s = rest.partition(":")
+    dtype = dtype.strip().lower()
+    if not col or dtype not in _FC_TYPES:
+        raise UsageError(f"--fc {idx_s}: unknown type {dtype!r} (types: {', '.join(sorted(_FC_TYPES))})")
+    mtl_type, fmt = _FC_TYPES[dtype]
+    val_s = val_s.strip()
+    try:
+        if dtype == "bool":
+            low = val_s.lower()
+            if low in ("true", "1"):
+                py_val, raw = True, struct.pack("?", True)
+            elif low in ("false", "0"):
+                py_val, raw = False, struct.pack("?", False)
+            else:
+                raise ValueError("expected true/false/1/0")
+        elif dtype in ("float16", "float32", "bfloat16"):
+            fv = float(val_s)
+            if fmt == "bf16":
+                raw = struct.pack("<H", struct.unpack("<I", struct.pack("<f", fv))[0] >> 16)
+            else:
+                raw = struct.pack(fmt, fv)
+            if math.isnan(fv):
+                py_val = "nan"
+            elif math.isinf(fv):
+                py_val = "inf" if fv > 0 else "-inf"
+            else:
+                py_val = fv
+        else:
+            iv = int(val_s, 0)
+            py_val, raw = iv, struct.pack(fmt, iv)
+    except (ValueError, struct.error, OverflowError) as e:
+        raise UsageError(f"--fc {idx_s}: bad {dtype} value {val_s!r}: {e}") from None
+    return str(int(idx_s)), {"type": mtl_type, "value": py_val, "raw": base64.b64encode(raw).decode()}
+
+
+def parse_tgmem(spec: str) -> tuple[str, int]:
+    """Parse `--tgmem INDEX=BYTES` into (str(index), positive_bytes)."""
+    idx_s, eq, size_s = spec.partition("=")
+    if not eq or not idx_s.strip().isdigit():
+        raise UsageError(f"bad --tgmem {spec!r}: give INDEX=BYTES (e.g. 0=1024)")
+    try:
+        n = int(size_s.strip(), 0)
+    except ValueError:
+        raise UsageError(f"bad --tgmem {spec!r}: BYTES must be a positive integer") from None
+    if n < 1:
+        raise UsageError(f"bad --tgmem {spec!r}: BYTES must be positive")
+    return str(int(idx_s)), n
+
+
+def parse_tex(spec: str) -> dict:
+    """Parse `--tex INDEX=WxH[xD][:FORMAT[:TYPE]]` into a recording texture descriptor dict."""
+    idx_s, eq, rest = spec.partition("=")
+    if not eq or not idx_s.strip().isdigit():
+        raise UsageError(f"bad --tex {spec!r}: give INDEX=WxH[xD][:FORMAT[:TYPE]] (e.g. 0=64x64:rgba32float:2d)")
+    parts = rest.split(":")
+    if not 1 <= len(parts) <= 3:
+        raise UsageError(f"bad --tex {spec!r}: give INDEX=WxH[xD][:FORMAT[:TYPE]]")
+    w, h, d = dims(parts[0])
+    fmt_s = parts[1].strip().lower() if len(parts) >= 2 and parts[1].strip() else "rgba32float"
+    if fmt_s.isdigit():
+        pixel_format = int(fmt_s)
+    elif fmt_s in PIXEL_FORMATS:
+        pixel_format = PIXEL_FORMATS[fmt_s]
+    else:
+        raise UsageError(f"--tex {idx_s}: unknown pixel format {fmt_s!r} (e.g. rgba32float, r32float, rgba8unorm)")
+    type_s = parts[2].strip().lower() if len(parts) >= 3 and parts[2].strip() else ("3d" if d > 1 else "2d")
+    if type_s.isdigit():
+        tex_type = int(type_s)
+    elif type_s in _TEX_TYPES:
+        tex_type = _TEX_TYPES[type_s]
+    else:
+        raise UsageError(f"--tex {idx_s}: unknown texture type {type_s!r} (types: {', '.join(sorted(_TEX_TYPES))})")
+    return {
+        "index": int(idx_s),
+        "type": tex_type,
+        "pixel_format": pixel_format,
+        "width": w,
+        "height": h,
+        "depth": d,
+        "mipmap_levels": 1,
+        "array_length": 1,
+        "storage": 0,
+        "usage": 1,
+    }
+
+
+def _collect_local_includes(path: Path, include_dirs: tuple[Path, ...]) -> list[tuple[str, bytes]]:
+    """Collect transitively included local headers (`#include "..."`) for cache invalidation."""
+    seen: set[Path] = set()
+    out: list[tuple[str, bytes]] = []
+    search = [path.parent, *include_dirs]
+
+    def walk(cur: Path) -> None:
+        if cur in seen or not cur.is_file():
+            return
+        seen.add(cur)
+        raw = cur.read_bytes()
+        out.append((str(cur), raw))
+        text = raw.decode("utf-8", errors="replace")
+        for inc in _LOCAL_INCLUDE_RE.findall(text):
+            for base in [cur.parent, *search]:
+                cand = (base / inc).resolve()
+                if cand.is_file():
+                    walk(cand)
+                    break
+
+    walk(path.resolve())
+    return out
+
+
+def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
+                        defines: dict[str, str | None] | None = None,
+                        std: str | None = None, fast_math: bool = True,
+                        extra_flags: list[str] | tuple[str, ...] = ()) -> Path:
+    """Compile a Metal source file (with -I/-D/local #include/compile flags) into a cached
+    `.metallib` so both Stage A (GPU replay) and Stage B (AIR extraction) see the exact binary."""
+    from .air.compile import CompileError, _repo_out, _run, _std_flag, toolchain_version
+    src = path.resolve()
+    flags = ["-x", "metal", "-c", "-gline-tables-only"]
+    flags.append("-ffast-math" if fast_math else "-fno-fast-math")
+    if std:
+        flags.append(_std_flag(std))
+    for d in [src.parent, *include_dirs]:
+        flags.append(f"-I{d.resolve()}")
+    for k, v in sorted((defines or {}).items()):
+        flags.append(f"-D{k}" if v is None else f"-D{k}={v}")
+    flags.extend(extra_flags)
+
+    h = hashlib.sha256()
+    h.update(toolchain_version().encode() + b"\0")
+    h.update("\0".join(flags).encode() + b"\0")
+    for p_str, raw in _collect_local_includes(src, include_dirs):
+        h.update(p_str.encode() + b"\0" + raw + b"\0")
+    key = h.hexdigest()[:24]
+
+    cache = _repo_out() / "cache" / "kernel_metallib"
+    cache.mkdir(parents=True, exist_ok=True)
+    out = cache / f"{src.stem}_{key}.metallib"
+    if out.exists() and out.stat().st_size > 0:
+        return out
+    air_tmp = out.with_suffix(f".tmp{os.getpid()}.air")
+    lib_tmp = out.with_suffix(f".tmp{os.getpid()}.metallib")
+    try:
+        _run("metal", [*flags, str(src), "-o", str(air_tmp)])
+        _run("metallib", [str(air_tmp), "-o", str(lib_tmp)])
+        os.replace(lib_tmp, out)
+    except CompileError:
+        raise
+    finally:
+        for tmp in (air_tmp, lib_tmp):
+            if tmp.exists():
+                tmp.unlink()
+    return out
+
+
+def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
+    """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
     from . import airinfo
     from .errors import Unsupported
     try:
         info = airinfo.kernel(ll, kernel)
     except Unsupported as e:
         raise UsageError(f"no kernel {kernel!r} in the source ({e})") from None
-    out = {}
+    bufs, tgs, texs, samps = {}, {}, {}, []
     for a in info["args"]:
         if a["unused"] or a["kind"] == "builtin":
             continue
-        if a["kind"] != "buffer":
-            raise UsageError(f"argument {a['name']!r} of {kernel} is a {a['kind']} argument; `airlean kernel` "
-                             f"binds only buffers")
-        out[a["name"] or str(a["location_index"])] = a["location_index"]
+        name = a["name"] or str(a["location_index"])
+        idx = a["location_index"]
+        kind = a["kind"]
+        if kind == "buffer":
+            bufs[name] = idx
+        elif kind == "threadgroup":
+            tgs[name] = idx
+        elif kind == "texture":
+            texs[name] = idx
+        elif kind == "sampler":
+            samps.append(idx)
+        else:
+            raise UsageError(f"argument {a['name']!r} of {kernel} is a {kind} argument; "
+                             f"`airlean kernel` binds buffers, threadgroup memory, textures, and samplers")
+    return bufs, tgs, texs, sorted(set(samps))
+
+
+def buffer_slots(ll, kernel: str) -> dict:
+    """{argument name: [[buffer(i)]] slot} of `kernel`'s used buffer arguments in AIR file `ll`."""
+    bufs, tgs, texs, _ = kernel_slots(ll, kernel)
+    if tgs or texs:
+        kind = "threadgroup" if tgs else "texture"
+        name = next(iter(tgs or texs))
+        raise UsageError(f"argument {name!r} of {kernel} is a {kind} argument; pass "
+                         f"{'--tgmem' if kind == 'threadgroup' else '--tex'}")
+    return bufs
+
+
+def load_spec(path: str | Path) -> dict:
+    """Load a JSON launch-spec file for `airlean kernel --spec`. Relative paths inside the spec
+    resolve relative to the spec file's parent directory."""
+    p = Path(path)
+    try:
+        data = json.loads(p.read_text())
+    except (OSError, ValueError) as e:
+        raise UsageError(f"cannot read launch spec {path}: {e}") from None
+    if not isinstance(data, dict):
+        raise UsageError(f"launch spec {path} must be a JSON object")
+    base = p.resolve().parent
+    out = dict(data)
+    if isinstance(out.get("file"), str):
+        fp = Path(out["file"])
+        out["file"] = str(fp if fp.is_absolute() else (base / fp))
+    if isinstance(out.get("include"), list):
+        out["include"] = [str(Path(d) if Path(d).is_absolute() else (base / d)) for d in out["include"]]
+    if isinstance(out.get("buffers"), list):
+        resolved_bufs = []
+        for b in out["buffers"]:
+            if isinstance(b, str) and "=" in b:
+                k, _, v = b.partition("=")
+                if v.endswith(".npy") and not Path(v).is_absolute():
+                    b = f"{k}={base / v}"
+            resolved_bufs.append(b)
+        out["buffers"] = resolved_bufs
     return out
 
 
 # MTLCompileOptions' default math mode is fast, for source compiled at run time
 COMPILE_OPTIONS = {"mathMode": 2}
+_MATH_MODE_INT = {"safe": 0, "relaxed": 1, "fast": 2}
+_FP32_MATH_INT = {"fast": 0, "precise": 1}
 
 
-def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: list) -> Dispatch:
-    """The launch `airlean kernel` checks: `kernel` of the Metal source file `path` over `grid`
-    threads, with the buffers `bufs` ([(name or slot, bytes)]) bound by name or slot number."""
-    from .air.compile import CompileError, compile_metal
+def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: list, *,
+                   include_dirs: list | tuple = (),
+                   defines: dict[str, str | None] | list[str] | tuple[str, ...] = (),
+                   std: str | None = None,
+                   math_mode: str | None = None,
+                   fp32_math: str | None = None,
+                   compile_flags: list[str] | tuple[str, ...] = (),
+                   function_constants: dict | None = None,
+                   threadgroup_memory: dict[str, int] | None = None,
+                   textures: list[dict] | None = None,
+                   dispatch_kind: str = "threads") -> Dispatch:
+    """The launch `airlean kernel` checks: `kernel` of a `.metal` source file or `.metallib`
+    library over `grid`, with buffers, optional `-I`/`-D`/compile options, function constants,
+    threadgroup memory, and textures."""
+    from .air.compile import CompileError, compile_metal, ll_from_metallib
+    from .cli import shown_path
     from .pipeline import compile_flags_for_options, missing_tool
-    try:
-        text = Path(path).read_text()
-    except (OSError, UnicodeDecodeError) as e:
-        raise UsageError(f"cannot read {path}: {e}") from None
-    std, fast, extra = compile_flags_for_options(COMPILE_OPTIONS)
-    try:
-        ll = compile_metal(text=text, std=std, fast_math=fast, extra_flags=extra)
-    except CompileError as e:
-        tool = missing_tool(e)
-        if tool:
-            raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
-        raise UsageError(f"{path} does not compile:\n{getattr(e, 'stderr', '') or e}") from None
-    slots = buffer_slots(ll, kernel)
+
+    p = Path(path)
+    if not p.is_file():
+        raise UsageError(f"cannot read {path}: file not found")
+    if dispatch_kind not in ("threads", "threadgroups"):
+        raise UsageError(f"bad --dispatch-kind {dispatch_kind!r}: expected threads or threadgroups")
+
+    def_map: dict[str, str | None] = {}
+    if isinstance(defines, dict):
+        def_map = dict(defines)
+    else:
+        for item in defines:
+            k, v = parse_define(item)
+            def_map[k] = v
+
+    opts = dict(COMPILE_OPTIONS)
+    if std:
+        opts["languageVersionStr"] = std.removeprefix("metal").removeprefix("macos-metal")
+    if math_mode is not None:
+        m = math_mode.lower()
+        if m not in _MATH_MODE_INT:
+            raise UsageError(f"bad --math-mode {math_mode!r}: expected safe, relaxed, or fast")
+        opts["mathMode"] = _MATH_MODE_INT[m]
+    if fp32_math is not None:
+        fp = fp32_math.lower()
+        if fp not in _FP32_MATH_INT:
+            raise UsageError(f"bad --fp32-math {fp32_math!r}: expected fast or precise")
+        opts["mathFloatingPointFunctions"] = _FP32_MATH_INT[fp]
+    if def_map:
+        opts["preprocessorMacros"] = {k: ("" if v is None else str(v)) for k, v in def_map.items()}
+
+    inc_paths = tuple(Path(d) for d in include_dirs)
+    is_metallib = p.suffix == ".metallib"
+    extra_meta: dict = {}
+
+    if is_metallib:
+        lib_path = str(p.resolve())
+        try:
+            ll = ll_from_metallib(lib_path, kernel)
+        except Exception as e:  # noqa: BLE001
+            tool = missing_tool(e)
+            if tool:
+                raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
+            raise UsageError(f"cannot extract kernel {kernel!r} from {path}: {e}") from None
+        library_kind, source_text, metallib_path = "metallib", None, lib_path
+    else:
+        try:
+            text = p.read_text()
+        except (OSError, UnicodeDecodeError) as e:
+            raise UsageError(f"cannot read {path}: {e}") from None
+        std_flag, fast, extra = compile_flags_for_options(opts)
+        extra = [*extra, *compile_flags]
+        needs_metallib = bool(inc_paths or compile_flags or _LOCAL_INCLUDE_RE.search(text))
+        try:
+            if needs_metallib:
+                built_lib = compile_to_metallib(
+                    p, include_dirs=inc_paths, defines=def_map, std=std_flag,
+                    fast_math=fast, extra_flags=extra,
+                )
+                ll = ll_from_metallib(built_lib, kernel)
+                library_kind, source_text, metallib_path = "metallib", None, str(built_lib)
+            else:
+                ll = compile_metal(text=text, std=std_flag, fast_math=fast,
+                                   defines=def_map or None, extra_flags=extra)
+                library_kind, source_text, metallib_path = "source", text, None
+                extra_meta["source_origin"] = {
+                    "file": shown_path(path), "file_line": 1, "source_line": 1,
+                    "lines": text.count("\n") + 1,
+                }
+        except CompileError as e:
+            tool = missing_tool(e)
+            if tool:
+                raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
+            raise UsageError(f"{path} does not compile:\n{getattr(e, 'stderr', '') or e}") from None
+
+    slots, tg_slots, tex_slots, sampler_slots = kernel_slots(ll, kernel)
     given = {}
     for name, data in bufs:
         slot = int(name) if name.isdigit() else slots.get(name)
@@ -137,18 +486,40 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
     missing = [f"{n} [[buffer({i})]]" for n, i in slots.items() if i not in given]
     if missing:
         raise UsageError(f"no --buf for {', '.join(missing)}")
-    if not given:
-        raise UsageError(f"{kernel} has no buffer arguments to check")
-    from .cli import shown_path
+
+    tgmem = {str(k): int(v) for k, v in (threadgroup_memory or {}).items()}
+    missing_tg = [f"{n} [[threadgroup({i})]]" for n, i in tg_slots.items() if str(i) not in tgmem]
+    if missing_tg:
+        raise UsageError(f"no --tgmem for {', '.join(missing_tg)}")
+
+    tex_list = list(textures or ())
+    tex_by_idx = {int(t["index"]): t for t in tex_list}
+    missing_tex = [f"{n} [[texture({i})]]" for n, i in tex_slots.items() if i not in tex_by_idx]
+    if missing_tex:
+        raise UsageError(f"no --tex for {', '.join(missing_tex)}")
+
+    if not given and not tex_list:
+        raise UsageError(f"{kernel} has no buffer or texture arguments to check")
+
+    if tex_list:
+        extra_meta["textures"] = tex_list
+    if sampler_slots:
+        extra_meta["samplers"] = sampler_slots
+    origin = f"airlean kernel {p.name}"
+    if tex_list:
+        origin += " textures-bound(unsupported)"
+
     return Dispatch(
-        kernel=kernel, library_kind="source", source=text, compile_options=dict(COMPILE_OPTIONS),
-        dispatch_kind="threads", grid=grid, threads_per_threadgroup=threadgroup,
+        kernel=kernel, library_kind=library_kind, library_path=metallib_path,
+        source=source_text, compile_options=opts if library_kind == "source" else {},
+        function_constants=dict(function_constants or {}),
+        dispatch_kind=dispatch_kind, grid=grid, threads_per_threadgroup=threadgroup,
+        threadgroup_memory=tgmem,
         buffers=[BufferBinding(index=i, length=len(b), buffer_id=f"buf{i}", alloc_length=len(b),
                                data=b, data_valid=True) for i, b in sorted(given.items())],
-        origin=f"airlean kernel {Path(path).name}",
-        # findings name lines of FILE (pipeline.place_in_source)
-        extra={"source_origin": {"file": shown_path(path), "file_line": 1, "source_line": 1,
-                                 "lines": text.count("\n") + 1}})
+        origin=origin,
+        extra=extra_meta,
+    )
 
 
 # --------------------------------------------------------------------------- framework helpers

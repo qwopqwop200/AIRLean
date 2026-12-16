@@ -109,11 +109,15 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `rand` (seeded: [0, 1) for floats, [0, 100) for integers). `NAME=FILE.npy` binds the bytes
   of a NumPy file. A scalar argument such as `constant uint& n [[buffer(2)]]` is a buffer of one
   element: `--buf n=1:uint32:4096`.
-- Every buffer argument the kernel uses needs a `--buf`. Threadgroup-memory and texture
-  arguments are not supported. The buffer is exactly as long as its data, so the first byte
-  past the end counts as out of bounds.
-- The source must compile by itself (no `#include` of local files); it is compiled with the
-  default options of a runtime compile (fast math).
+- Every buffer argument the kernel uses needs a `--buf`. Bind threadgroup-memory arguments with
+  `--tgmem INDEX=BYTES`, texture arguments with `--tex INDEX=WxH[xD][:FORMAT[:TYPE]]`, and
+  function constants with `--fc INDEX=TYPE:VALUE` (e.g. `--fc 0=bool:false`). The buffer is
+  exactly as long as its data, so the first byte past the end counts as out of bounds.
+- Multi-file shader projects and prebuilt libraries are supported: pass `-I DIR` for local
+  `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--std`, `--math-mode`
+  (`safe`/`relaxed`/`fast`), `--fp32-math` (`fast`/`precise`), or `--compile-flag` for compiler
+  options, a compiled `.metallib` file directly instead of `.metal`, or `--spec LAUNCH.json` for
+  a reusable JSON launch specification (see [examples/shader_project/](../examples/shader_project/stencil.metal)).
 
 The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
 limits) are those of `check`. The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)
