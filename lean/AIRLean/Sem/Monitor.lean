@@ -598,6 +598,28 @@ def reportable (ext : Option (Nat × Nat)) (sp : AddrSpace) (base : Int) (n : Na
       if !(a ≥ hi || a + k ≤ lo) then return some (x, false)
   return unknown.map (·, true)
 
+/-- Store one scalar leaf shadow `s` at `[off, off + n)`.
+When `s` carries a partial-init byte mask `part = some (u, t)` from an integer load of a
+partly initialised object (such as Clang's type-punned `load i64` / `store i64` copy of a
+padded struct), write each byte according to its own mask so initialised fields stay clean
+while uninitialised padding bytes retain their `uninit` Bad. -/
+def storeLeaf (ms : MemSh) (off n : Nat) (s : Sh) : MemSh :=
+  match s.bad with
+  | some b =>
+    match b.kind, b.part with
+    | .uninit, some (u, t) =>
+      if n ≤ 8 then
+        (List.range n).foldl (fun m i =>
+          let mask : UInt64 := (0xFF : UInt64) <<< (8 * i).toUInt64
+          if u &&& mask != 0 then
+            m.store (off + i) 1 { lvl := s.lvl, bad := some { b with part := none } }
+          else
+            let lvl := if t &&& mask != 0 || b.taint then s.lvl else .exact
+            m.store (off + i) 1 { lvl, bad := none }) ms
+      else ms.store off n s
+    | _, _ => ms.store off n s
+  | none => ms.store off n s
+
 /-- Scalar elements: a store for each run of equal shadows (`storeSh`). -/
 def storeLeafRuns (base : Nat) (ms : MemSh) (xs : Array LTree) (ys : Array Shd) : MemSh :=
   let (ms, run) := (xs.zip ys).foldl (init := (ms, (none : Option (Nat × Nat × Sh))))
@@ -607,33 +629,33 @@ def storeLeafRuns (base : Nat) (ms : MemSh) (xs : Array LTree) (ys : Array Shd) 
         match run with
         | some (a, k, r) =>
           if r == sh then (ms, some (a, k + n, r))
-          else (ms.store (base + a) k r, some (o, n, sh))
+          else (storeLeaf ms (base + a) k r, some (o, n, sh))
         | none => (ms, some (o, n, sh))
       | _ => (ms, run)
   match run with
-  | some (a, k, r) => ms.store (base + a) k r
+  | some (a, k, r) => storeLeaf ms (base + a) k r
   | none => ms
 
 def storeSh (s : Shd) (base : Nat) (ms : MemSh) : LTree → MemSh
-  | .leaf o n _ => ms.store (base + o) n s.summary
+  | .leaf o n _ => storeLeaf ms (base + o) n s.summary
   | t@(.run _ _ _ _ _) =>
     -- one shadow for every leaf and the leaves tile their bytes: one store
     match s, t.span with
-    | .one x, some (lo, hi) => ms.store (base + lo) (hi - lo) x
+    | .one x, some (lo, hi) => storeLeaf ms (base + lo) (hi - lo) x
     | .many ys, some _ =>
       let xs := t.elems
       if ys.size == xs.size && xs.all (· matches .leaf ..) then storeLeafRuns base ms xs ys
       else (xs.zipIdx).foldl (fun m (x, i) => match x with
-        | .leaf o' n' _ => m.store (base + o') n' (s.get i).summary
+        | .leaf o' n' _ => storeLeaf m (base + o') n' (s.get i).summary
         | _ => m) ms
     | _, _ =>
       let xs := t.elems
       (xs.zipIdx).foldl (fun m (x, i) => match x with
-        | .leaf o' n' _ => m.store (base + o') n' (s.get i).summary
+        | .leaf o' n' _ => storeLeaf m (base + o') n' (s.get i).summary
         | _ => m) ms
   | t@(.node xs) =>
     match s, t.span with
-    | .one x, some (lo, hi) => ms.store (base + lo) (hi - lo) x
+    | .one x, some (lo, hi) => storeLeaf ms (base + lo) (hi - lo) x
     | .many ys, some _ =>
       if ys.size == xs.size && xs.all (· matches .leaf ..) then storeLeafRuns base ms xs ys
       else (xs.attach.zipIdx).foldl (fun m (⟨x, _⟩, i) => storeSh (s.get i) base m x) ms
