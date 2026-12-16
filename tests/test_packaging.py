@@ -114,3 +114,26 @@ def test_wheel_holds_every_package_file(tmp_path):
     assert {f"{info}/licenses/LICENSE", f"{info}/licenses/NOTICE"} <= names
     assert {n for n in names if not n.startswith(("airlean/", info))} == set()
     assert "airlean = airlean.cli:main" in zipfile.ZipFile(whl).read(f"{info}/entry_points.txt").decode()
+
+
+def test_version_synced_across_metadata():
+    """pyproject.toml, CITATION.cff, and the top release heading of CHANGELOG.md share one version."""
+    import re
+    import tomllib
+    pyproject = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
+    cit_m = re.search(r"^version:\s*(\S+)\s*$", (REPO / "CITATION.cff").read_text(), re.M)
+    chg_m = re.search(r"^##\s+(\S+)\s*$", (REPO / "CHANGELOG.md").read_text(), re.M)
+    assert cit_m and chg_m
+    assert pyproject == cit_m.group(1) == chg_m.group(1)
+
+
+def test_release_workflow_gates_publish_on_preflight():
+    """Publish jobs in release.yml depend on both `build` and `preflight`."""
+    import re
+    text = (REPO / ".github" / "workflows" / "release.yml").read_text()
+    assert re.search(r"^  preflight:\s*$", text, re.M)
+    for job in ("pypi", "github-release", "testpypi"):
+        m = re.search(rf"^  {job}:\n(.*?)(?=^  \S|\Z)", text, re.M | re.S)
+        assert m, f"missing job {job}"
+        needs = re.search(r"^\s+needs:\s*(.+)$", m.group(1), re.M)
+        assert needs and "build" in needs.group(1) and "preflight" in needs.group(1), (job, needs and needs.group(1))
