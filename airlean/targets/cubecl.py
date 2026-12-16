@@ -22,9 +22,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from ..errors import exit_code
 from ..paths import OUT
 from .candle import parse_cargo_test_executables
-from .driver import exit_status, log_row, uniquify_kernel_names
+from .driver import log_row, uniquify_kernel_names
 
 DEFAULT_TAG = "cubecl"
 
@@ -116,8 +117,10 @@ def analyze_recording(
     ds = list(recording.iter_dispatches(rec_path))
     uniquify_kernel_names(ds)
     fams = Counter(classify_cubecl_kernel(d.kernel) for d in ds)
-    res = analyze.analyze_dispatches(
-        ds, gpu=gpu, sem=sem, gpu_workers=gpu_workers, workers=workers,
+    res = analyze.run_pipeline(
+        ds,
+        rec_path,
+        analyze.Options(gpu=gpu, sem=sem, gpu_workers=gpu_workers, workers=workers, diffexec_sample=0),
     )
     return {
         "recording": str(rec_path),
@@ -140,7 +143,7 @@ def analyze_recording(
             "full": res.coverage.full,
             "not_analysed": dict(res.coverage.not_analysed),
         },
-        "exit_code": exit_status(res.status, [f for f in res.findings if f.tier in ("confirmed", "definite")]),
+        "exit_code": exit_code(res.findings, res.status),
     }
 
 
@@ -178,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         summary = analyze_recording(rec, gpu=not args.no_gpu, sem=not args.no_sem)
         summary["binary"] = str(b)
         summary["seconds"] = round(time.monotonic() - t0, 3)
-        log_row(out_dir / "results.jsonl", summary)
+        log_row(out_dir / "results.jsonl", "cubecl", summary, 200)
         print(json.dumps(summary, indent=2))
         worst = max(worst, int(summary["exit_code"]))
     return worst

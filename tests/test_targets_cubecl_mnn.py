@@ -96,3 +96,58 @@ for kname in ("cubecl_reduce_sum_f32", "mnn_binary_add_oob"):
     assert m_res["dispatches"] == 2
     assert m_res["families"]["elementwise"] == 1
     assert any(f["kind"] == "oob-read" and f["family"] == "elementwise" for f in m_res["findings"])
+
+
+@pytest.mark.toolchain
+def test_cubecl_and_mnn_clean_and_buggy_synthetic_and_cli(tmp_path, monkeypatch):
+    """GPU-free regression for A3: 0-bug runs do not TypeError in exit_code, log_row logs 4 args,
+    and run_pipeline guards (guard_tiers, cap_apple) are enforced."""
+    import json
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    ok_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void cubecl_ok(device const float* a [[buffer(0)]], device float* out [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { out[i] = a[i]; }\n"
+    )
+    bug_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void mnn_binary_oob(device const float* a [[buffer(0)]], device float* out [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { out[i] = a[i + 1]; }\n"
+    )
+    bufs = [
+        BufferBinding(0, 64, buffer_id="0xa", alloc_length=64, data=bytes(64), data_valid=True),
+        BufferBinding(1, 64, buffer_id="0xb", alloc_length=64, data=bytes(64), data_valid=True),
+    ]
+    rec_ok = tmp_path / "ok.jsonl"
+    rec_ok.write_text(Dispatch(kernel="cubecl_ok", library_kind="source", source=ok_src,
+                               dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1),
+                               pid=1, seq=0, buffers=bufs).to_json() + "\n")
+    rec_bug = tmp_path / "bug.jsonl"
+    rec_bug.write_text(Dispatch(kernel="mnn_binary_oob", library_kind="source", source=bug_src,
+                                dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1),
+                                pid=1, seq=0, buffers=bufs).to_json() + "\n")
+
+    assert cubecl.analyze_recording(rec_ok, gpu=False, sem=True, workers=1)["exit_code"] == 0
+    assert mnn.analyze_recording(rec_ok, gpu=False, sem=True, workers=1)["exit_code"] == 0
+    bug_res = mnn.analyze_recording(rec_bug, gpu=False, sem=True, workers=1)
+    assert bug_res["exit_code"] == 1
+    assert any(f["kind"] == "oob-read" and f["tier"] == "definite" for f in bug_res["findings"])
+
+    # Exercise CLI main() paths (with stubbed record_binary writing rec_ok) so log_row is verified.
+    fake_bin = tmp_path / "run_test.out"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n")
+    fake_bin.chmod(fake_bin.stat().st_mode | stat.S_IXUSR)
+    monkeypatch.setattr(cubecl, "OUT", tmp_path / "out_c")
+    monkeypatch.setattr(cubecl, "record_binary",
+                        lambda b, out_p, **kw: out_p.write_text(rec_ok.read_text()) or [])
+    assert cubecl.main(["--bin", str(fake_bin), "--no-gpu"]) == 0
+    rows_c = [json.loads(line) for line in (tmp_path / "out_c" / "targets" / "cubecl" / "results.jsonl").read_text().splitlines()]
+    assert rows_c and "cubecl" in rows_c[0]
+
+    monkeypatch.setattr(mnn, "OUT", tmp_path / "out_m")
+    monkeypatch.setattr(mnn, "record_binary",
+                        lambda b, out_p, **kw: out_p.write_text(rec_bug.read_text()) or [])
+    assert mnn.main(["--bin", str(fake_bin), "--no-gpu"]) == 1
+    rows_m = [json.loads(line) for line in (tmp_path / "out_m" / "targets" / "mnn" / "results.jsonl").read_text().splitlines()]
+    assert rows_m and "mnn" in rows_m[0]
