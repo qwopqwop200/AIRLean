@@ -1474,6 +1474,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
     """Dismiss proved-benign SUSPECT stage B races by default (same-value writes, identical
     last values, test-and-set flags; lean/AIRLean/BenignRaces.lean). Dismissed findings move
     to `out.dismissed` (reason in `details["triage"]`). Never touches CONFIRMED or DEFINITE."""
+    from .dispatch import not_interpreted
     by_key = {d.key(): d for d in ds}
     rep_of = {id(f): r for r in reps for f in r.findings}
     keep = []
@@ -1481,7 +1482,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
         if f.tier == SUSPECT and (f.details or {}).get("source", "sem") in ("sem", "symb") and _is_benign(f):
             r = rep_of.get(id(f))
             d = by_key.get(r.dispatch.key()) if r is not None else None
-            if d is not None and "(unsupported)" not in (d.origin or "") and not _tensor_ops(r):
+            if d is not None and not not_interpreted(d.origin) and not _tensor_ops(r):
                 f.details["triage"] = "dismissed: benign race (result does not depend on the order)"
                 out.dismissed.append(f)
                 out.stats["triage:dismissed-benign"] += 1
@@ -1512,6 +1513,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
     Dispatches recorded as "(unsupported)" (e.g. MPS pipelines with linked functions) are not
     analysed and their findings are left alone, and so are the findings of launches with
     tensor operations, whose out-of-bounds accesses GPU validation does not see."""
+    from .dispatch import not_interpreted
     by_key = {d.key(): d for d in ds}
     rep_of = {}
     for r in reps:
@@ -1525,7 +1527,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
             continue
         r = rep_of.get(id(f))
         d = by_key.get(r.dispatch.key()) if r is not None else None
-        if d is None or "(unsupported)" in (d.origin or "") or _tensor_ops(r):
+        if d is None or not_interpreted(d.origin) or _tensor_ops(r):
             keep.append(f)
             continue
         # (b)
@@ -1535,7 +1537,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
             out.stats["triage:dismissed-benign"] += 1
             continue
         # (c)
-        if gpu:
+        if gpu and "(unsupported)" not in (d.origin or ""):
             v = _validation_verdict(f, d, gres.get(d.key()))
             if v == "confirmed":
                 f.tier = CONFIRMED

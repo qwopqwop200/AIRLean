@@ -100,7 +100,7 @@ def rerecord_and_recheck(cmd, res: analyze.Analysis, ds: list, rec_path: str, a,
                 res.stats["rerecord:dismissed"] += 1
 
         apple = {d.key(): why for d in matched.values() if (why := apple_origin(d))}
-        label_owners(added, list(matched.values()))
+        label_owners(added, {d.key(): d for d in matched.values()})
         label_known(added)
         analyze.anchor(added, lambda f: sub.air.get((f.kernel, (f.details or {}).get("code"))))
         cap_apple(added, apple)

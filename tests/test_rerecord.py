@@ -162,3 +162,54 @@ cb2.waitUntilCompleted()
         assert "[DEFINITE] oob-read in gather" in out
     else:
         assert "no findings" in out
+
+
+def test_a11_rerecord_owner_texture_benign_dismiss_and_monitor_covers(tmp_path, monkeypatch):
+    """Regressions for A11: rerecord passes a dict to label_owners, dismiss_benign_races uses
+    not_interpreted(origin) so textures-bound launches work, and monitor_covers does not cap
+    completed leaneval monitored runs at monitorcheck's legacy limits."""
+    from types import SimpleNamespace
+    from airlean import leanstageb
+    from airlean.dispatch import BufferBinding, Dispatch, Finding
+
+    # 1. rerecord sets owner cleanly via dict mapping (previously passed list -> AttributeError/skipped).
+    d_inexact = _disp([0, 1, 2, 3], valid=False, seq=0)
+    opts = analyze.Options(gpu=False, hazard=False, workers=1, diffexec_sample=0)
+    res = analyze.run_pipeline([d_inexact], None, opts)
+    d_exact = _disp([0, 1, 2, 3], valid=True, seq=0)
+    d_exact.extra["python"] = "demo.py:7"
+
+    def rec_exact(cmd, out_path, **kw):
+        rec_exact.last_status = recorder.ProgramStatus(0)
+        return [d_exact]
+
+    monkeypatch.setattr(recorder, "record", rec_exact)
+    rerecord.rerecord_and_recheck("pass", res, [d_inexact], str(tmp_path / "r.jsonl"), _args(), opts)
+    promoted = [f for f in res.findings if f.kind == "oob-read"]
+    assert promoted and promoted[0].details.get("owner") == "runtime-compiled source"
+    assert promoted[0].details.get("python") == "demo.py:7"
+
+    # 2. dismiss_benign_races dismisses benign races on textures-bound(unsupported) launches,
+    #    while still leaving other (unsupported) launches untouched.
+    d_tex = Dispatch(kernel="k_tex", origin="textures-bound(unsupported)", pid=1, seq=1)
+    d_icb = Dispatch(kernel="k_icb", origin="icb(unsupported)", pid=1, seq=2)
+    f_tex = Finding(kind="race", tier=SUSPECT, kernel="k_tex", message="benign",
+                    witness=d_tex.key(), details={"source": "sem", "benign": True})
+    f_icb = Finding(kind="race", tier=SUSPECT, kernel="k_icb", message="benign",
+                    witness=d_icb.key(), details={"source": "sem", "benign": True})
+    out = analyze.Analysis(findings=[f_tex, f_icb])
+    reps = [
+        SimpleNamespace(dispatch=d_tex, findings=[f_tex], unsupported=None, error=None),
+        SimpleNamespace(dispatch=d_icb, findings=[f_icb], unsupported=None, error=None),
+    ]
+    analyze.dismiss_benign_races(out, [d_tex, d_icb], reps)
+    assert out.dismissed == [f_tex] and out.findings == [f_icb]
+
+    # 3. monitor_covers accepts completed leaneval monitored runs above monitorcheck's legacy caps.
+    big_res = SimpleNamespace(
+        monitored=True, cut_threadgroup=None, unsupported=None, findings=[],
+        steps=100_000_000, threadgroups_run=[(i, 0, 0) for i in range(512)],
+    )
+    big_d = Dispatch(kernel="big", buffers=[BufferBinding(0, 256 << 20, alloc_length=256 << 20)])
+    assert leanstageb.monitor_covers(big_res, big_d) is True
+    assert leanstageb.monitor_covers(SimpleNamespace(**{**big_res.__dict__, "monitored": False}), big_d) is False
