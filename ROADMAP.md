@@ -36,13 +36,6 @@ Criteria before tagging 1.0.0:
 11. False-positive regression tests run through the production Lean finder.
 12. Published benchmark numbers are reproducible from a commit in the public repository.
 
-## Measurement baseline
-
-- **Measurement baseline**: regenerate public benchmark, ledger, and FP-sweep results from a
-  public commit (per-reason `cannot check` / `no checker` counts, throughput/RSS, cross-oracle
-  disagreements in `scripts/ledger.py`, and the committed Stage B support ledger in
-  [docs/stageb-support.json](docs/stageb-support.json) are in place).
-
 ## Proofs and the trust base
 
 The theorems are about the Lean model; [docs/lean.md](docs/lean.md), section "Not done", lists

@@ -18,7 +18,7 @@ cd lean && lake build && lake env lean AxiomAudit.lean  # no axiom beyond propex
 ## Lean re-check of the known findings
 
 Every CONFIRMED or DEFINITE finding of the known bugs, re-checked with Lean as the only decider.
-Latest full run: 2026-12-15 on commit 694a38e2, after every verdict rule moved into Lean.
+Latest full re-detection run: 2026-12-16 on public `main` commit `797523e03dfc`, with Lean deciding every CONFIRMED and DEFINITE tier (`docs/bench/results.jsonl`).
 
 | source | findings | confirmed | SUSPECT by design | refuted | lost |
 |---|---|---|---|---|---|
@@ -58,8 +58,8 @@ of these, and an intended change is listed under "Changes to findings" in
 
 ## Test suite
 
-5131 tests in 184 files (2026-12-15): 4527 in the fast suite (no GPU, no corpus, not slow),
-462 that need a Metal device, 136 slow and 66 that need the downloaded corpus. Count them with
+5320 tests in 187 files (2026-12-16, commit `797523e03dfc`): 4729 in the fast suite (no GPU, no corpus, not slow),
+449 that need a Metal device, 134 slow and 54 that need the downloaded corpus. Count them with
 `pytest --collect-only -q [-m MARKERS]`.
 
 ```bash
@@ -69,14 +69,14 @@ pytest -q -m gpu                                     # on a Mac with a GPU
 
 ## Benchmarks
 
-Measured on 2026-12-13, before Lean became the only decider of CONFIRMED and DEFINITE. The Lean
-re-check above re-ran the re-detection cases with Lean deciding; the other two runs were not
-re-run. Method, limits and per-case tables:
-[benchmark.md](benchmark.md).
+Re-detection and the real-workload FP sweep were re-run on 2026-12-16 at public `main` commit
+`797523e03dfc` with Lean deciding every CONFIRMED and DEFINITE tier. The held-out historical run
+was frozen on 2026-12-13 across the historical upstream builds. Method, limits and per-case
+tables: [benchmark.md](benchmark.md).
 
-- **Re-detection** (bugs AIRLean found itself, so a regression rate, not recall): 29 of 40
-  re-detected (0.72, Wilson 95% 0.57-0.84). Controls: 29 cases, 0 CONFIRMED or DEFINITE findings
-  (27 judged; rule of three: at most 11.1% per control).
+- **Re-detection** (bugs AIRLean found itself, so a regression rate, not recall): 30 of 42
+  re-detected (0.71, Wilson 95% 0.56-0.83). Controls: 30 cases, 0 CONFIRMED or DEFINITE findings
+  (28 judged; rule of three: at most 10.7% per control).
   `python -m airlean.bench --summary docs/bench/results.jsonl` prints it from the committed run.
 - **Held-out upstream bugs** (fixed upstream in llama.cpp, MLX and PyTorch, chosen without
   AIRLean): recall 17 of 55 (0.31, Wilson 95% 0.20-0.44); most misses are wrong values with no
@@ -85,8 +85,10 @@ re-run. Method, limits and per-case tables:
   `tests/test_sem_extent.py`).
   `python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl` prints it.
 - **Real workloads**: `airlean check` with default settings on 14 small MLX, PyTorch and
-  llama.cpp runs (12,927 launches): 0 false positives; the 3 DEFINITE findings are one known
-  upstream bug (mlx#4772, in MLX 0.32.4 only). `python scripts/fp_sweep/run.py` reruns it.
+  llama.cpp runs (12,927 launches; 4,316 full exact-input, 7,609 represented, 305 Apple code,
+  198 sampled, 49 generated-input, 4 unsupported construct, 0 time-limited): 0 false positives
+  (the MLX 0.32.4 DEFINITE finding is the known upstream bug mlx#4772, fixed in MLX 0.32.5).
+  `python scripts/fp_sweep/run.py` reruns it.
 
 ## False-positive policy
 
