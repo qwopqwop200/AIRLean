@@ -340,21 +340,26 @@ def f64Bits : Json → Except String UInt64
   | _ => throw "a function constant value"
 
 /-- The value of function constant `v` for a global of type `t` (`Machine._init_function_constant`
-`conv`, as `leaneval` does). -/
-partial def fcValue (L : Layout) (t : Ty) (v : Json) : Except String Val := do
-  match L.resolve t, v with
-  | .int w, .bool b => pure (.int w (if b then 1 else 0))
-  | .int w, .num n =>
-    if n.exponent = 0 then pure (.int w (Sem.Float.intBits w n.mantissa))
-    else throw "a non-integral function constant for an integer"
-  | .float k, _ =>
-    let b ← f64Bits v
-    pure (.flt k (if k == .double then b else Sem.Float.cvtR .double k (Sem.Float.rndFor k) b))
-  | .vec n e, .arr xs =>
-    let xs := (xs.toList ++ List.replicate n (Json.num 0)).take n
-    pure (.vec (← xs.toArray.mapM (fcValue L e)))
-  | .vec n e, x => pure (.vec (Array.replicate n (← fcValue L e x)))
-  | _, _ => throw "a function constant type"
+`conv`, as `leaneval` does), bounded by nesting depth `fuel`. -/
+def fcValueFuel (L : Layout) : Nat → Ty → Json → Except String Val
+  | 0, _, _ => throw "function constant type nesting limit"
+  | fuel + 1, t, v => do
+    match L.resolve t, v with
+    | .int w, .bool b => pure (.int w (if b then 1 else 0))
+    | .int w, .num n =>
+      if n.exponent = 0 then pure (.int w (Sem.Float.intBits w n.mantissa))
+      else throw "a non-integral function constant for an integer"
+    | .float k, _ =>
+      let b ← f64Bits v
+      pure (.flt k (if k == .double then b else Sem.Float.cvtR .double k (Sem.Float.rndFor k) b))
+    | .vec n e, .arr xs =>
+      let xs := (xs.toList ++ List.replicate n (Json.num 0)).take n
+      pure (.vec (← xs.toArray.mapM (fcValueFuel L fuel e)))
+    | .vec n e, x => pure (.vec (Array.replicate n (← fcValueFuel L fuel e x)))
+    | _, _ => throw "a function constant type"
+
+def fcValue (L : Layout) (t : Ty) (v : Json) : Except String Val :=
+  fcValueFuel L 64 t v
 
 /-- The names `!"..."` in metadata text `t`, in order (`re.findall(r'!"([^"]+)"', t)`). -/
 def mdNames (t : String) : List String :=
@@ -773,15 +778,15 @@ def evLine : ThreadEvent → Nat
   | .done _ => 0
 
 /-- Does `v` hold undef anywhere (vector lanes and aggregate elements included)? -/
-partial def deepUndef : Val → Bool
+def deepUndef : Val → Bool
   | .undef _ => true
-  | .vec es | .agg es => es.any deepUndef
+  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => deepUndef e
   | _ => false
 
 /-- Does `v` hold poison anywhere? -/
-partial def deepPoison : Val → Bool
+def deepPoison : Val → Bool
   | .poison _ => true
-  | .vec es | .agg es => es.any deepPoison
+  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => deepPoison e
   | _ => false
 
 /-! ## Unknown values: `freeze` and approximate results
@@ -939,8 +944,8 @@ def approxNotes (p : Eval.Prog) (tab : Option Bool := none) : Eval.Prog :=
       else i } }
 
 /-- Does a lane of `v` satisfy `q`? -/
-partial def anyLane (q : Val → Bool) : Val → Bool
-  | .vec es => es.any (anyLane q)
+def anyLane (q : Val → Bool) : Val → Bool
+  | .vec es => es.attach.any fun ⟨e, _⟩ => anyLane q e
   | v => q v
 
 /-- A NaN an operation can give: every arithmetic NaN is the canonical one (`Sem.Float.qnan`) and a
@@ -952,10 +957,10 @@ def arithNaN : Val → Bool
   | _ => false
 
 /-- `v` with its lanes `arithNaN` poison. -/
-partial def nanPoison : Val → Val
+def nanPoison : Val → Val
   | .flt k b => if arithNaN (.flt k b) then .poison (.float k) else .flt k b
-  | .vec es => .vec (es.map nanPoison)
-  | .agg es => .agg (es.map nanPoison)
+  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => nanPoison e)
+  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => nanPoison e)
   | v => v
 
 /-- Primitives `o` with the value-dependent approximate results poison (see above). -/
@@ -1183,10 +1188,10 @@ of a dead allocation (`atomicAccess`) is gone past as the interpreter does
 (`Machine.atomic_access`): it writes nothing and its result is poison (`pastAtomic`). -/
 
 /-- `v` with its undef leaves poison. -/
-partial def undefPoison : Val → Val
+def undefPoison : Val → Val
   | .undef t => .poison t
-  | .vec es => .vec (es.map undefPoison)
-  | .agg es => .agg (es.map undefPoison)
+  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => undefPoison e)
+  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => undefPoison e)
   | v => v
 
 /-- Event `e` with the undef of a store's value poison, and whether it had any. -/
@@ -2308,14 +2313,23 @@ def uninitFill (fill : UInt8) (n : Nat) (bs : ByteArray) : ByteArray :=
     ⟨(Array.range n).map fun i => if bs.get! (n + i) == stUninit then fill else bs.get! i⟩
   else bs
 
+mutual
 /-- A value of the shape of `v` with all its bits zero or one (`none` for pointers, poison and
 undef). -/
-partial def fillVal (ones : Bool) : Val → Option Val
+def fillVal (ones : Bool) : Val → Option Val
   | .int w _ => some (.int w (if ones then mask w else 0))
   | .flt k _ => some (.flt k (if ones then mask k.bits else 0))
-  | .vec es => (es.mapM (fillVal ones)).map .vec
-  | .agg es => (es.mapM (fillVal ones)).map .agg
+  | .vec es => (fillValList ones es.toList).map fun xs => .vec xs.toArray
+  | .agg es => (fillValList ones es.toList).map fun xs => .agg xs.toArray
   | _ => none
+
+def fillValList (ones : Bool) : List Val → Option (List Val)
+  | [] => some []
+  | v :: vs => do
+    let v' ← fillVal ones v
+    let vs' ← fillValList ones vs
+    pure (v' :: vs')
+end
 
 /-- Whether shared access `e` misses alignment `align` (`none`: not an access of that align):
 its address is its offset plus its allocation's offset in its `MTLBuffer` (`abase`), whose base

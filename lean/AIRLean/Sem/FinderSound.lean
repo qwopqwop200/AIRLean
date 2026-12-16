@@ -25,10 +25,12 @@ This file proves:
   accesses, and is monotone across every `runTgStep` (`hzRec_sets`, `hzRec_mono`,
   `hzRec_exact_bit`, `access_hzRec`, `runTgStep_hz_mono`).
 
-The per-thread inner loop (`fnext`) remains `partial`, and the tensor execution loops
-(`Tensor.anyCall`, `Tensor.runConv`, `Tensor.runMatmul`) are taken as hypotheses in
-`runTgStep_defOK` and `runTgStep_hz_mono` (with `tport_hz_mono` proving that every `tport`
-memory operation preserves `HzMono`).
+The per-thread inner loop (`fnext` via `fnextFuel`) and threadgroup loop (`runTg` via `runTgFuel`)
+are total by structural recursion on fuel; `runTg_defOK` and `runTg_hz_mono` lift the single-step
+invariants across the entire threadgroup run by induction on fuel. The tensor execution loops
+(`Tensor.anyCall`, `Tensor.runConv`, `Tensor.runMatmul`) remain as hypotheses in `runTgStep_defOK`
+and `runTgStep_hz_mono` (with `tport_hz_mono` proving that every `tport` memory operation preserves
+`HzMono`).
 -/
 
 namespace AIRLean.Sem.FinderSound
@@ -2634,5 +2636,108 @@ theorem runTgStep_hz_mono {c : Cfg} {st : GSt} {r : Run} {step : TgStep}
     · split at h
       · cases h; exact ⟨hv, HzMono.refl hv.1⟩
       · exact hnone (by simpa only [Except.bind] using h)
+
+/-- Multi-step lift of `runTgStep_defOK` across `runTgFuel` by induction on `fuel`. -/
+theorem runTgFuel_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg}
+    (hfnext : ∀ (r0 : Run) (s : FT) (ms : MemShs) (acc0 : Acc),
+      (∀ f ∈ acc0.fs, ValidAdd P r0.racy f) →
+      ∀ f ∈ (fnext c s ms acc0).acc.fs, ValidAdd P r0.racy f)
+    (hrace : ∀ o : RaceDet.Out, o.definite = true → P (raceFnd o.info true))
+    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
+      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      f.raceUse = none → f.definite = true → P f)
+    (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
+      DefOK P r0 → PendingOK P r0 →
+      tensorStep c st0 r0 j s = .ok (s', st', r') →
+      DefOK P r' ∧ PendingOK P r')
+    (htensRun : ∀ (st0 : GSt) (r0 : Run) (js : List Nat) (site : Nat) (st' : GSt) (r' : Run),
+      DefOK P r0 → PendingOK P r0 →
+      tensorRun c st0 r0 js site = .ok (st', r') →
+      DefOK P r' ∧ PendingOK P r')
+    : ∀ (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd},
+      DefOK P r → PendingOK P r →
+      runTgFuel c fuel st r = .ok (st', r', e) →
+      DefOK P r' ∧ PendingOK P r'
+  | 0, _, _, _, _, _, _, _, h => by simp [runTgFuel] at h
+  | fuel + 1, st, st', r, r', e, hr, hp, h => by
+    unfold runTgFuel at h
+    simp only [bind, Except.bind] at h
+    cases hs : runTgStep c st r with
+    | error err => rw [hs] at h; cases h
+    | ok step =>
+      rw [hs] at h
+      have hstep := runTgStep_defOK hP hr hp hfnext hrace hbar htensStep htensRun hs
+      cases step with
+      | stop st1 r1 e1 =>
+        simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨_, rfl, _⟩ := h
+        exact hstep
+      | cont st1 r1 =>
+        exact runTgFuel_defOK hP hfnext hrace hbar htensStep htensRun fuel hstep.1 hstep.2 h
+
+/-- The full threadgroup loop `runTg` preserves `DefOK P r ∧ PendingOK P r`. -/
+theorem runTg_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg} {st st' : GSt} {r r' : Run}
+    {e : TgEnd} (hr : DefOK P r) (hp : PendingOK P r)
+    (hfnext : ∀ (r0 : Run) (s : FT) (ms : MemShs) (acc0 : Acc),
+      (∀ f ∈ acc0.fs, ValidAdd P r0.racy f) →
+      ∀ f ∈ (fnext c s ms acc0).acc.fs, ValidAdd P r0.racy f)
+    (hrace : ∀ o : RaceDet.Out, o.definite = true → P (raceFnd o.info true))
+    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
+      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      f.raceUse = none → f.definite = true → P f)
+    (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
+      DefOK P r0 → PendingOK P r0 →
+      tensorStep c st0 r0 j s = .ok (s', st', r') →
+      DefOK P r' ∧ PendingOK P r')
+    (htensRun : ∀ (st0 : GSt) (r0 : Run) (js : List Nat) (site : Nat) (st' : GSt) (r' : Run),
+      DefOK P r0 → PendingOK P r0 →
+      tensorRun c st0 r0 js site = .ok (st', r') →
+      DefOK P r' ∧ PendingOK P r')
+    (h : runTg c st r = .ok (st', r', e)) :
+    DefOK P r' ∧ PendingOK P r' :=
+  runTgFuel_defOK hP hfnext hrace hbar htensStep htensRun _ hr hp h
+
+/-- Multi-step lift of `runTgStep_hz_mono` across `runTgFuel` by induction on `fuel`. -/
+theorem runTgFuel_hz_mono {c : Cfg}
+    (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
+      HzValid r0.hz → tensorStep c st0 r0 j s = .ok (s', st', r') →
+      HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    (htensRun : ∀ (st0 : GSt) (r0 : Run) (js : List Nat) (site : Nat) (st' : GSt) (r' : Run),
+      HzValid r0.hz → tensorRun c st0 r0 js site = .ok (st', r') →
+      HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    : ∀ (fuel : Nat) {st st' : GSt} {r r' : Run} {e : TgEnd},
+      HzValid r.hz →
+      runTgFuel c fuel st r = .ok (st', r', e) →
+      HzValid r'.hz ∧ HzMono r.hz r'.hz
+  | 0, _, _, _, _, _, _, h => by simp [runTgFuel] at h
+  | fuel + 1, st, st', r, r', e, hv, h => by
+    unfold runTgFuel at h
+    simp only [bind, Except.bind] at h
+    cases hs : runTgStep c st r with
+    | error err => rw [hs] at h; cases h
+    | ok step =>
+      rw [hs] at h
+      have hstep := runTgStep_hz_mono hv htensStep htensRun hs
+      cases step with
+      | stop st1 r1 e1 =>
+        simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+        obtain ⟨_, rfl, _⟩ := h
+        exact hstep
+      | cont st1 r1 =>
+        have hrest := runTgFuel_hz_mono htensStep htensRun fuel hstep.1 h
+        exact ⟨hrest.1, HzMono.trans hstep.2 hrest.2⟩
+
+/-- The full threadgroup loop `runTg` preserves `HzValid` and monotonicity (`HzMono`). -/
+theorem runTg_hz_mono {c : Cfg} {st st' : GSt} {r r' : Run} {e : TgEnd}
+    (hv : HzValid r.hz)
+    (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
+      HzValid r0.hz → tensorStep c st0 r0 j s = .ok (s', st', r') →
+      HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    (htensRun : ∀ (st0 : GSt) (r0 : Run) (js : List Nat) (site : Nat) (st' : GSt) (r' : Run),
+      HzValid r0.hz → tensorRun c st0 r0 js site = .ok (st', r') →
+      HzValid r'.hz ∧ HzMono r0.hz r'.hz)
+    (h : runTg c st r = .ok (st', r', e)) :
+    HzValid r'.hz ∧ HzMono r.hz r'.hz :=
+  runTgFuel_hz_mono htensStep htensRun _ hv h
 
 end AIRLean.Sem.FinderSound

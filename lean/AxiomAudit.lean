@@ -562,6 +562,8 @@ end AxiomAudit
   AIRLean.Sem.FinderSound.tport_hz_mono
   AIRLean.Sem.FinderSound.runTgStep_defOK
   AIRLean.Sem.FinderSound.runTgStep_hz_mono
+  AIRLean.Sem.FinderSound.runTg_defOK
+  AIRLean.Sem.FinderSound.runTg_hz_mono
   AIRLean.Verdict.Seal.verifySeals_ok
   AIRLean.Verdict.Seal.verifySeals_empty_rejects
   AIRLean.Verdict.Seal.verifySeals_confirmed_needs_confirmed
