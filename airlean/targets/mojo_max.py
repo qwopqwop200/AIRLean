@@ -24,8 +24,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from ..errors import exit_code
 from ..paths import OUT
-from .driver import exit_status, log_row, uniquify_kernel_names
+from .driver import log_row, uniquify_kernel_names
 
 DEFAULT_TAG = "mojo_max"
 
@@ -120,12 +121,10 @@ def analyze_air_recording(
     fams = Counter(classify_mojo_kernel(d.kernel) for d in ds)
     air_backed = sum(1 for d in ds if bool(d.library_path or d.source))
 
-    res = analyze.analyze_dispatches(
+    res = analyze.run_pipeline(
         ds,
-        gpu=gpu,
-        sem=sem,
-        gpu_workers=gpu_workers,
-        workers=workers,
+        rec_path,
+        analyze.Options(gpu=gpu, sem=sem, gpu_workers=gpu_workers, workers=workers, diffexec_sample=0),
     ) if ds else None
 
     findings = [
@@ -147,10 +146,7 @@ def analyze_air_recording(
         "families": dict(sorted(fams.items())),
         "findings": findings,
         "license_notice": MODULAR_LICENSE_NOTICE,
-        "exit_code": exit_status(
-            res.status,
-            [f for f in res.findings if f.tier in ("confirmed", "definite")],
-        ) if res else 0,
+        "exit_code": exit_code(res.findings, res.status) if res else 0,
     }
 
 
@@ -184,7 +180,8 @@ def main(argv: Optional[list[str]] = None) -> int:
 
     summary = analyze_air_recording(rec, gpu=not args.no_gpu, sem=not args.no_sem)
     summary["elapsed_s"] = round(time.monotonic() - t0, 2)
-    log_row(args.out / "summary.jsonl", summary)
+    args.out.mkdir(parents=True, exist_ok=True)
+    log_row(args.out / "summary.jsonl", "mojo_max", summary, 200)
     print(json.dumps(summary, indent=2))
     return int(summary["exit_code"])
 

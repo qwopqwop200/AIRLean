@@ -103,3 +103,45 @@ for kname in ("custom_rmsnorm_ok", "custom_rope_oob"):
     assert mj["dispatches"] == 2
     assert mj["air_backed_dispatches"] == 2
     assert any(f["kind"] == "oob-read" and f["kernel"] == "custom_rope_oob" for f in mj["findings"])
+
+
+@pytest.mark.toolchain
+def test_core_ai_and_mojo_clean_buggy_and_cli_main(tmp_path):
+    """GPU-free regression for A3: 0-bug/1-bug exit codes, run_pipeline guards, and CLI log_row."""
+    import json
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    ok_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void custom_norm_ok(device const float* a [[buffer(0)]], device float* out [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { out[i] = a[i]; }\n"
+    )
+    bug_src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void custom_rope_oob(device const float* a [[buffer(0)]], device float* out [[buffer(1)]], "
+        "uint i [[thread_position_in_grid]]) { out[i] = a[i + 1]; }\n"
+    )
+    bufs = [
+        BufferBinding(0, 64, buffer_id="0xa", alloc_length=64, data=bytes(64), data_valid=True),
+        BufferBinding(1, 64, buffer_id="0xb", alloc_length=64, data=bytes(64), data_valid=True),
+    ]
+    rec_ok = tmp_path / "ok.jsonl"
+    rec_ok.write_text(Dispatch(kernel="custom_norm_ok", library_kind="source", source=ok_src,
+                               dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1),
+                               pid=1, seq=0, buffers=bufs).to_json() + "\n")
+    rec_bug = tmp_path / "bug.jsonl"
+    rec_bug.write_text(Dispatch(kernel="custom_rope_oob", library_kind="source", source=bug_src,
+                                dispatch_kind="threads", grid=(16, 1, 1), threads_per_threadgroup=(16, 1, 1),
+                                pid=1, seq=0, buffers=bufs).to_json() + "\n")
+
+    out_ca = tmp_path / "ca_out"
+    assert core_ai.main(["--analyze", str(rec_ok), "--out", str(out_ca), "--no-gpu"]) == 0
+    assert core_ai.main(["--analyze", str(rec_bug), "--out", str(out_ca), "--no-gpu"]) == 1
+    ca_rows = [json.loads(line) for line in (out_ca / "summary.jsonl").read_text().splitlines()]
+    assert len(ca_rows) == 2 and all("core_ai" in r for r in ca_rows)
+
+    out_mj = tmp_path / "mj_out"
+    assert mojo_max.main(["--analyze", str(rec_ok), "--out", str(out_mj), "--no-gpu"]) == 0
+    assert mojo_max.main(["--analyze", str(rec_bug), "--out", str(out_mj), "--no-gpu"]) == 1
+    mj_rows = [json.loads(line) for line in (out_mj / "summary.jsonl").read_text().splitlines()]
+    assert len(mj_rows) == 2 and all("mojo_max" in r for r in mj_rows)

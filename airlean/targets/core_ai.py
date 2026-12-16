@@ -19,8 +19,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
+from ..errors import exit_code
 from ..paths import OUT
-from .driver import exit_status, log_row, uniquify_kernel_names
+from .driver import log_row, uniquify_kernel_names
 
 DEFAULT_TAG = "core_ai"
 
@@ -97,12 +98,17 @@ def analyze_recording(
     target_ds = custom_ds if custom_only else ds
     fams = Counter(classify_core_ai_kernel(d.kernel) for d in target_ds)
 
-    res = analyze.analyze_dispatches(
-        target_ds,
-        gpu=gpu,
-        sem=sem,
-        gpu_workers=gpu_workers,
-        workers=workers,
+    res = analyze.run_pipeline(
+        ds,
+        rec_path,
+        analyze.Options(
+            gpu=gpu,
+            sem=sem,
+            gpu_workers=gpu_workers,
+            workers=workers,
+            diffexec_sample=0,
+            only={d.key() for d in target_ds} if custom_only else None,
+        ),
     ) if target_ds else None
 
     findings = [
@@ -125,10 +131,7 @@ def analyze_recording(
         "analysed_dispatches": len(target_ds),
         "families": dict(sorted(fams.items())),
         "findings": findings,
-        "exit_code": exit_status(
-            res.status,
-            [f for f in res.findings if f.tier in ("confirmed", "definite")],
-        ) if res else 0,
+        "exit_code": exit_code(res.findings, res.status) if res else 0,
     }
 
 
@@ -162,7 +165,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         custom_only=not args.include_apple,
     )
     summary["elapsed_s"] = round(time.monotonic() - t0, 2)
-    log_row(args.out / "summary.jsonl", summary)
+    args.out.mkdir(parents=True, exist_ok=True)
+    log_row(args.out / "summary.jsonl", "core_ai", summary, 200)
     print(json.dumps(summary, indent=2))
     return int(summary["exit_code"])
 
