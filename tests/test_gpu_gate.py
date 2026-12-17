@@ -94,10 +94,37 @@ def test_gate_max_load_is_the_limit_of_its_case_processes(monkeypatch):
 def test_gate_cases_and_snapshots_match():
     """Every gate case has one snapshot and every snapshot a case, in tests/golden/gpu/ and the
     bug folders' gate/ (airlean.bugdb): with the private root both include its bugs, without it
-    neither does."""
+    neither does. Optional-venv snapshots (candle, tinygrad) are permitted when present."""
     gate = _script("gpu_gate")
     snaps = [p.stem for d in gate.snapshot_dirs() for p in d.glob("*.json")]
     cases = {gate.file_name(c.id) for c in gate.gate_cases()}
+    all_cases = {gate.file_name(c.id) for c in gate.gate_cases(include_optional=True)}
     assert sorted(set(snaps)) == sorted(snaps), "a snapshot in two folders"
-    assert sorted(set(snaps) - cases) == [], "snapshots without a gate case"
+    assert sorted(set(snaps) - all_cases) == [], "snapshots without a gate case"
     assert sorted(cases - set(snaps)) == [], "gate cases without a snapshot"
+    assert "B-torch201745" in cases
+
+
+def test_gate_sentinel_variant_snapshot_and_include_optional():
+    gate = _script("gpu_gate")
+    default_ids = {c.id for c in gate.gate_cases()}
+    opt_ids = {c.id for c in gate.gate_cases(include_optional=True)}
+    assert "B-torch201745" in default_ids
+    assert not any(c.venv in gate.OPTIONAL_GATE_VENVS for c in gate.gate_cases())
+    assert any(c.venv == "candle" for c in gate.gate_cases(include_optional=True))
+    assert any(c.venv == "tinygrad" for c in gate.gate_cases(include_optional=True))
+    assert opt_ids > default_ids
+
+    seen = {"analysis": [], "diff": [], "probes": []}
+    r = NS(
+        status="detected",
+        findings=[{"op": "torch.sdpa", "tier": "confirmed", "kind": "numeric", "known": "pytorch#201745"}],
+    )
+    snap = gate.snapshot(NS(id="B-torch201745", path="sentinel_variant", params={}), r, seen)
+    assert snap == {
+        "case": "B-torch201745",
+        "launches": [
+            {"launch": "case", "status": "detected", "time_limited": False},
+            {"launch": "torch.sdpa", "tier": "confirmed", "kind": "numeric", "known": "pytorch#201745"},
+        ],
+    }

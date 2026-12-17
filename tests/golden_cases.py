@@ -13,6 +13,10 @@ Cases:
                      pipeline.check_launch only, as tests/test_regression_known.py does
   kernels_sem_cases  launches of tests/kernels/sem_cases.metal built as in
                      tests/test_sem_kernels.py (needs the Metal toolchain, no GPU)
+  kernels_stage8     launches of tests/kernels/stage8_cases.metal plus Metal 4 tensor-op scope/
+                     uniform AIR (SpecUlp, depth2d OOB, texture race, simdgroup_barrier, relaxed-
+                     flag race, infinite-loop, non-resident, tensor-op-scope, tensor-op-uniform;
+                     needs the Metal toolchain, no GPU)
   hazard_<name>      MLX ordering traces in tests/fixtures/hazard/ (data, library paths and
                      sources stripped), checked by hazard.check_recording at the buffer level
                      (no AIR, no interpreter, no GPU), so the verdicts do not depend on the
@@ -53,7 +57,7 @@ NOT_COMPARED = ("time_limited", "nondeterministic")   # nondeterministic: GPU ga
 # --------------------------------------------------------------------------- case list
 
 def case_names() -> list[str]:
-    return ([f"regress_{c['id']}" for c in MANIFEST] + ["kernels_sem_cases"]
+    return ([f"regress_{c['id']}" for c in MANIFEST] + ["kernels_sem_cases", "kernels_stage8"]
             + sorted(f"hazard_{p.name[:-len('.jsonl')]}" for p in HZ.glob("*.jsonl")
                      if not p.name.endswith(".events.jsonl")))
 
@@ -70,6 +74,8 @@ def launch_names(name: str) -> list[str]:
         return ["buggy", "fixed"] if "fixed_ll" in c else ["buggy"]
     if name == "kernels_sem_cases":
         return list(_sem_case_dispatches())
+    if name == "kernels_stage8":
+        return list(_stage8_case_specs())
     if name.startswith("hazard_"):
         return ["trace"]
     raise KeyError(name)
@@ -82,6 +88,8 @@ def compute_launch(name: str, launch: str) -> dict:
         return _regress_launch(_manifest(name), launch)
     if name == "kernels_sem_cases":
         return _sem_case_launch(launch)
+    if name == "kernels_stage8":
+        return _stage8_case_launch(launch)
     if name.startswith("hazard_"):
         return _hazard_trace(name[len("hazard_"):])
     raise KeyError(name)
@@ -264,6 +272,159 @@ def _sem_case_dispatches() -> dict:
 def _sem_case_launch(launch: str) -> dict:
     from test_sem_kernels import ll_path
     return _analyse(launch, _sem_case_dispatches()[launch], ll_path())
+
+
+@functools.lru_cache(maxsize=1)
+def _stage8_ll_path() -> Path:
+    from airlean.air.compile import compile_metal
+    return compile_metal(TESTS / "kernels" / "stage8_cases.metal")
+
+
+def _stage8_case_specs() -> dict:
+    """launch name -> (Dispatch, ll_kind): Stage 8 golden launches (SpecUlp, depth2d OOB,
+    texture race, simdgroup_barrier, relaxed-flag race, infinite-loop, non-resident,
+    tensor-op-scope, tensor-op-uniform)."""
+    import struct
+
+    import numpy as np
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    def buf(idx: int, arr: np.ndarray, *, bid: str | None = None, alloc: int | None = None) -> BufferBinding:
+        raw = arr.tobytes()
+        return BufferBinding(
+            index=idx,
+            length=len(raw),
+            buffer_id=bid or f"b{idx}",
+            alloc_length=alloc if alloc is not None else len(raw),
+            data=raw,
+            data_valid=True,
+        )
+
+    def make_d(kernel: str, grid, tptg, buffers, *, kind: str = "threads", extra=None,
+               resources=None, pointer_fixups=None) -> Dispatch:
+        return Dispatch(
+            kernel=kernel,
+            dispatch_kind=kind,
+            grid=grid,
+            threads_per_threadgroup=tptg,
+            pid=1,
+            seq=0,
+            buffers=buffers,
+            resources=resources or [],
+            pointer_fixups=pointer_fixups or [],
+            extra=extra or {},
+        )
+
+    out: dict = {}
+    x4 = np.array([0.0, 0.5, 1.0, 1.5], dtype=np.float32)
+    z4 = np.zeros(4, dtype=np.float32)
+    for k in ("spec_ulp_branch_bug", "spec_ulp_branch_ok"):
+        out[k] = (make_d(k, (4, 1, 1), (4, 1, 1), [buf(0, x4), buf(1, z4)]), "metal")
+    ones4 = np.ones(4, dtype=np.float32)
+    out["spec_ulp_straddle_suspect"] = (
+        make_d("spec_ulp_straddle_suspect", (4, 1, 1), (4, 1, 1), [buf(0, ones4), buf(1, z4)]),
+        "metal",
+    )
+
+    for tag, width in (("tex_depth_oob_bug", 2), ("tex_depth_oob_ok", 4)):
+        tex = [{"index": 0, "type": 2, "pixel_format": 252, "width": width, "height": 2,
+                "depth": 1, "mipmap_levels": 1, "array_length": 1}]
+        out[tag] = (make_d("tex_depth_read", (4, 1, 1), (4, 1, 1), [buf(0, z4)],
+                           extra={"textures": tex}), "metal")
+
+    tex_rw = [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1,
+               "depth": 1, "mipmap_levels": 1, "array_length": 1}]
+    z8 = np.zeros(8, dtype=np.float32)
+    for k in ("tex_race_bug", "tex_race_ok"):
+        out[k] = (make_d(k, (8, 1, 1), (8, 1, 1), [buf(0, z8)], extra={"textures": tex_rw}), "metal")
+
+    z64 = np.zeros(64, dtype=np.float32)
+    for k in ("simd_bar_bug", "simd_bar_ok"):
+        out[k] = (make_d(k, (64, 1, 1), (64, 1, 1), [buf(0, z64)]), "metal")
+
+    for k in ("mp_relaxed_bug", "mp_relacq_ok"):
+        out[k] = (
+            make_d(
+                k, (2, 1, 1), (1, 1, 1),
+                [buf(0, np.zeros(1, np.int32)), buf(1, np.zeros(1, np.int32)), buf(2, np.zeros(1, np.int32))],
+                kind="threadgroups",
+            ),
+            "metal",
+        )
+
+    for tag, stride in (("infinite_loop_bug", 0), ("infinite_loop_ok", 4)):
+        arr = np.array([stride, 1, 2, 3], dtype=np.int32)
+        out[tag] = (make_d("stride_loop", (4, 1, 1), (4, 1, 1), [buf(0, arr), buf(1, np.zeros(4, np.int32))]), "metal")
+
+    src_va, dst_va = 0x1_0000_0000, 0x2_0000_0000
+    args_bytes = struct.pack("<QQ", src_va, dst_va)
+    for tag, resident in (("non_resident_bug", "none"), ("non_resident_ok", "use")):
+        src_r = BufferBinding(
+            index=-1, buffer_id="src", length=16, alloc_length=16, gpu_address=src_va,
+            data=x4.tobytes(), data_valid=True, extra={"resident": resident},
+        )
+        dst_r = BufferBinding(
+            index=-1, buffer_id="dst", length=16, alloc_length=16, gpu_address=dst_va,
+            data=z4.tobytes(), data_valid=True, extra={"resident": "use"},
+        )
+        args_b = BufferBinding(index=0, length=len(args_bytes), buffer_id="args",
+                               alloc_length=len(args_bytes), data=args_bytes, data_valid=True)
+        fixups = [
+            {"in": "buffer", "index": 0, "offset": 0, "target": "src", "target_offset": 0},
+            {"in": "buffer", "index": 0, "offset": 8, "target": "dst", "target_offset": 0},
+        ]
+        out[tag] = (
+            make_d("non_resident_ptr", (4, 1, 1), (4, 1, 1), [args_b],
+                   resources=[src_r, dst_r], pointer_fixups=fixups),
+            "metal",
+        )
+
+    for tag, tpt in (("tensor_op_scope_bug", 64), ("tensor_op_scope_ok", 128)):
+        out[tag] = (
+            make_d(
+                "k", (1, 1, 1), (tpt, 1, 1),
+                [buf(0, np.zeros(1, np.int32), bid="0x1"), buf(1, np.zeros(1, np.int32), bid="0x2")],
+                kind="threadgroups",
+            ),
+            "tensor_scope",
+        )
+
+    a512 = np.random.default_rng(0).integers(-4, 5, 512).astype(np.float32)
+    mm_bufs = [
+        BufferBinding(0, 1024, buffer_id="0xa", alloc_length=1024, data=bytes(1024), data_valid=True),
+        BufferBinding(1, 2048, buffer_id="0xb", alloc_length=2048, data=a512.tobytes(), data_valid=True),
+    ]
+    out["tensor_op_uniform_bug"] = (make_d("k", (32, 1, 1), (32, 1, 1), mm_bufs), "tensor_uniform_bug")
+    out["tensor_op_uniform_ok"] = (make_d("k", (32, 1, 1), (32, 1, 1), mm_bufs), "tensor_uniform_ok")
+    return out
+
+
+def _stage8_case_launch(launch: str) -> dict:
+    from air_ref import air_file
+    from test_sem_ir import mod
+    from test_sem_tensor import EXTRA as TENSOR_EXTRA, _body as tensor_body
+
+    d, kind = _stage8_case_specs()[launch]
+    if kind == "metal":
+        ll = _stage8_ll_path()
+    elif kind == "tensor_scope":
+        body = (
+            "  %s = call i32 @air.get_simdgroup_size.i32()\n  %t = shl i32 %s, 2\n"
+            "  call void @__tensorops_impl_matmul2d_op_run_cooperative_dv_f32_dv_f32_f32(i8* null, i32 %t)\n"
+            "  ret void"
+        )
+        extra = (
+            "declare i32 @air.get_simdgroup_size.i32()\n"
+            "declare void @__tensorops_impl_matmul2d_op_run_cooperative_dv_f32_dv_f32_f32(i8*, i32)\n"
+        )
+        ll = air_file(mod(body, extra))
+    elif kind == "tensor_uniform_bug":
+        ll = air_file(mod(tensor_body(split="site"), TENSOR_EXTRA))
+    elif kind == "tensor_uniform_ok":
+        ll = air_file(mod(tensor_body(), TENSOR_EXTRA))
+    else:
+        raise KeyError(kind)
+    return _analyse(launch, d, ll)
 
 
 # --------------------------------------------------------------------------- hazard traces

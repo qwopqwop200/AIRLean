@@ -1,0 +1,233 @@
+{
+ "case": "kernels_stage8",
+ "launches": [
+  {
+   "launch": "spec_ulp_branch_bug",
+   "kernel": "spec_ulp_branch_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "definite",
+     "kernel": "spec_ulp_branch_bug",
+     "line": 28
+    }
+   ]
+  },
+  {
+   "launch": "spec_ulp_branch_ok",
+   "kernel": "spec_ulp_branch_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "spec_ulp_straddle_suspect",
+   "kernel": "spec_ulp_straddle_suspect",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-write",
+     "tier": "suspect",
+     "kernel": "spec_ulp_straddle_suspect",
+     "line": 66
+    }
+   ]
+  },
+  {
+   "launch": "tex_depth_oob_bug",
+   "kernel": "tex_depth_read",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "oob-read",
+     "tier": "suspect",
+     "kernel": "tex_depth_read",
+     "line": 77
+    }
+   ]
+  },
+  {
+   "launch": "tex_depth_oob_ok",
+   "kernel": "tex_depth_read",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "tex_race_bug",
+   "kernel": "tex_race_bug",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "tex_race_bug",
+     "line": 90
+    },
+    {
+     "kind": "race",
+     "tier": "suspect",
+     "kernel": "tex_race_bug",
+     "line": 95
+    }
+   ]
+  },
+  {
+   "launch": "tex_race_ok",
+   "kernel": "tex_race_ok",
+   "inputs_exact": false,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "simd_bar_bug",
+   "kernel": "simd_bar_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "barrier-divergence",
+     "tier": "suspect",
+     "kernel": "simd_bar_bug",
+     "line": 138
+    }
+   ]
+  },
+  {
+   "launch": "simd_bar_ok",
+   "kernel": "simd_bar_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "mp_relaxed_bug",
+   "kernel": "mp_relaxed_bug",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "race",
+     "tier": "definite",
+     "kernel": "mp_relaxed_bug",
+     "line": 193
+    }
+   ]
+  },
+  {
+   "launch": "mp_relacq_ok",
+   "kernel": "mp_relacq_ok",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "infinite_loop_bug",
+   "kernel": "stride_loop",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "infinite-loop",
+     "tier": "definite",
+     "kernel": "stride_loop",
+     "line": 241
+    }
+   ]
+  },
+  {
+   "launch": "infinite_loop_ok",
+   "kernel": "stride_loop",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "non_resident_bug",
+   "kernel": "non_resident_ptr",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "non-resident",
+     "tier": "suspect",
+     "kernel": "non_resident_ptr",
+     "line": 260
+    }
+   ]
+  },
+  {
+   "launch": "non_resident_ok",
+   "kernel": "non_resident_ptr",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "tensor_op_scope_bug",
+   "kernel": "k",
+   "inputs_exact": true,
+   "not_analysed": "tensor operation: __tensorops_impl_matmul2d_op_run_cooperative_dv_f32_dv_f32_f32 in a threadgroup that does not match its scope (line 6)",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "launch-limit",
+     "tier": "definite",
+     "kernel": "k",
+     "line": 6
+    }
+   ]
+  },
+  {
+   "launch": "tensor_op_scope_ok",
+   "kernel": "k",
+   "inputs_exact": true,
+   "not_analysed": "intrinsic __tensorops_impl_matmul2d_op_run_cooperative_dv_f32_dv_f32_f32 (line 6)",
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "tensor_op_uniform_bug",
+   "kernel": "k",
+   "inputs_exact": true,
+   "not_analysed": "tensor operation: run entered by part of its execution scope (line 74)",
+   "time_limited": false,
+   "findings": [
+    {
+     "kind": "barrier-divergence",
+     "tier": "definite",
+     "kernel": "k",
+     "line": 74
+    }
+   ]
+  },
+  {
+   "launch": "tensor_op_uniform_ok",
+   "kernel": "k",
+   "inputs_exact": true,
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  }
+ ]
+}
