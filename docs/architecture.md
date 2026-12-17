@@ -32,12 +32,14 @@ it: stage D and the random kernels of [apple-gpu.md](apple-gpu.md) 4.11).
 ## Python searches, Lean decides
 
 Python records the program, finds candidate findings, runs the GPU and gathers observations.
-Every CONFIRMED or DEFINITE finding is decided by a Lean executable (`lean/`, located and
-checked by `airlean/leanexe.py`). There is no Python form of those rules and no switch: a
-finding no executable decides is SUSPECT, and a missing or stale executable stops the run with
-exit 4 ([exit-codes.md](exit-codes.md)). Stage B's search itself also runs in Lean (`leaneval`).
-The deciders, what each rests on and what is proved are in [lean.md](lean.md#what-lean-decides);
-the table of executables is in [lean/README.md](../lean/README.md).
+Every CONFIRMED or DEFINITE finding is decided by one of the 12 Lean 4 executables in `lean/`
+(located and checked by `airlean/leanexe.py`). There is no Python form of those rules and no
+switch: a finding no executable decides is SUSPECT, and a missing or stale executable stops the
+run with exit 4 ([exit-codes.md](exit-codes.md)). Every run also verifies verdict seal records
+(`AIRLEAN_SEAL_LOG`, `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are
+rejected before returning. Stage B's search itself also runs in Lean (`leaneval`). The deciders,
+what each rests on and what is proved are in [lean.md](lean.md#what-lean-decides); the table of
+executables is in [lean/README.md](../lean/README.md).
 
 ## Data flow of a run
 
@@ -152,7 +154,8 @@ Commands, integrations and evaluation:
 | Path | Role |
 |---|---|
 | `airlean/cli.py`, `airlean/tools/` | The `airlean` command and its sub-commands (setup, clean, suite, regress, upstream-check, ...). |
-| `airlean/errors.py`, `airlean/output.py`, `airlean/config.py` | Exit codes; text, JSON, SARIF, JUnit and GitHub output; `airlean.toml` and the suppression file. |
+| `airlean/errors.py`, `airlean/output.py`, `airlean/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, HTML and GitHub output; `airlean.toml` and the suppression file. |
+| `airlean/diff.py`, `airlean/shard.py`, `airlean/stream.py`, `airlean/osv.py`, `airlean/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
 | `airlean/kernel.py`, `export.py`, `explain.py`, `patch.py`, `perf.py` | The commands `kernel`, `export`, `explain` (`--patch`) and `perf`. |
 | `airlean/api.py`, `airlean/client.py`, `airlean/pytest_plugin.py` | The Python API and the pytest plugin ([api.md](api.md)). |
 | `airlean/fuzz/` | API-level differential fuzzer (float64 reference, boundary sizes, special values, non-contiguous views, minimisation, fresh-process repro); `driver.py` (`airlean fuzz`), `sanitize.py` (`airlean fuzzsan`). Its value verdicts are `fuzzcheck`'s. |
@@ -176,21 +179,23 @@ Test references (in `tests/`, not in the package; nothing in `airlean` imports t
 
 The Lean finder and the reference interpreter implement the same semantics.
 
-- **Values:** integers are fixed-width; floats are bit-exact per format. With
+- **Values:** integers are fixed-width; floats are bit-exact per format, including macOS 27 packed
+  FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scale types (`Sem/PackedFloat.lean`). With
   `air.compile.denorms_disable`, float32 subnormals are flushed to zero, as on the GPU.
   Results of fast-math division and of math functions that are not bit-exact on the GPU are
-  approximate: an address, branch or divisor that depends on one makes a finding SUSPECT, unless
-  the GPU's measured tables (`--math`, `--rcp`) give the exact value.
+  approximate: `Sem/SpecUlp.lean` encloses single-precision transcendents in sound ULP intervals
+  so definite ordered comparisons can still be decided while straddling branches stay SUSPECT,
+  and the GPU's measured tables (`--math`, `--rcp`) give exact values where verified.
 - **Memory:** each allocation keeps its bytes and a per-byte initialisation state. Pointers
   are (allocation, offset, address space). A device buffer is the **whole MTLBuffer**, not the
   range from the binding offset, because negative-stride views legally read before the
   binding. When the recorder knows a tensor's storage (`BufferBinding.extent`), the other bytes
   of the MTLBuffer read as stale data, reported as `oob-tensor` when they reach an observable
   use. MTLBuffers of 256 MiB or more are kept sparse, filled page by page.
-- **Stored GPU pointers:** device addresses the host wrote into a buffer or a `setBytes` blob
-  (argument buffers, PyTorch `pointerArgs`) are moved to the buffers they point into
-  (`Dispatch.pointer_fixups`, `Dispatch.resources`). An address that cannot be resolved is a
-  SUSPECT `unresolved-pointer`.
+- **Stored GPU pointers:** device addresses the host wrote into a buffer, a `setBytes` blob, or
+  a depth-2/3 pointer target resource (argument buffers, PyTorch `pointerArgs`) are moved to the
+  buffers they point into (`Dispatch.pointer_fixups`, `Dispatch.resources`). An address that
+  cannot be resolved is a SUSPECT `unresolved-pointer`.
 - **Taint:** bytes generated because no snapshot exists, values computed from them, and writes
   under a branch that depends on them are tainted; a finding that rests on a tainted value is
   SUSPECT. When a branch on a tainted value is taken, every location a write in the region it
@@ -209,9 +214,12 @@ The Lean finder and the reference interpreter implement the same semantics.
 - **poison and undef** are reported where they are observed (address, branch condition,
   divisor; a store of overflowed data only as SUSPECT), not where they are created, so legal
   hoisting of `nsw` arithmetic is not reported.
-- **Schedule:** each thread runs to its next synchronisation point (barrier, SIMD-group
-  collective, exit). Races are judged per barrier interval from per-thread access sets; the Lean
-  proofs show that this verdict holds for every schedule ([lean.md](lean.md)).
+- **Schedule:** each thread runs to its next synchronisation point (barrier, `simdgroup_barrier`,
+  SIMD-group collective, exit). Races are judged per barrier interval from per-thread access sets
+  (including intra-threadgroup texture races in `Sem/Texture.lean`, currently SUSPECT); the Lean
+  proofs show that the memory race verdict holds for every schedule ([lean.md](lean.md)). Metal 4
+  command buffers, ML encoders (`ml_dispatch`), and opaque render/blit passes (`opaque_pass`) are
+  recorded into the ordering trace and tracked by `Rec/Trace.lean` and `HazardRules.lean`.
 - **Atomics:** every atomic carries its memory order, scope and `mem_flags`; happens-before
   through release/acquire atomics, fences and barriers is tracked at a "guaranteed by Metal"
   level and a weaker level (SUSPECT).

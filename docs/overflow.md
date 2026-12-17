@@ -62,7 +62,9 @@ A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit
 
 Everything runs in Lean: `lake exe overflowcheck` (built by `airlean setup --lean`;
 [lean.md](lean.md#32-bit-index-overflow-overflowlean-overflowchecklean) has the model and the
-theorems). `airlean/overflow.py` sends each kernel's `.ll`, recorded launch and function
+theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of same-module
+`noinline` helper functions so address arithmetic inside helper routines is analyzed inline.
+`airlean/overflow.py` sends each kernel's `.ll`, recorded launch and function
 constants, and prints the answers. For each access:
 
 1. **Clean.** An interval analysis with a checked certificate. An access it proves clean (no
@@ -223,7 +225,9 @@ CONFIRMED only when its control is exact (`runner.audit`).
   threads along one grid dimension, or wraps of a loop counter itself; accumulators other than
   `acc += c ? a : b` are followed for one iteration (undecided when nothing wraps there, never
   clean).
-- **No inter-procedural precision.** A pointer passed to a non-inlined function counts as an
-  access at offset 0; values returned from calls are unconstrained.
+- **Bounded inter-procedural precision.** Same-module `noinline` helper functions are inlined up to
+  a bounded call depth and block cap (`Overflow/Inline.lean`). External calls or recursive/deep
+  helpers past the inlining cap still fall back to offset 0 for passed pointers and unconstrained
+  return values.
 - **Data-dependent addresses** (an index loaded from device memory) are reported but tagged; the
   loaded value is unconstrained.

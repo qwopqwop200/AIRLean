@@ -161,6 +161,8 @@ spec): private memory (`alloca`), calls of defined functions,
 atomics, SIMD-group functions, vectors and aggregates in registers, stores at computed offsets,
 loads at computed offsets of elements whose size is not a power of two,
 pointer comparisons and pointer-integer casts, approximate float functions, `double`, loops whose
-trip count depends on the inputs, more than 512 paths per thread and interval. A float value
+trip count depends on the inputs, more than 512 paths per thread and interval. Proved integer
+intrinsics include `fshl`/`fshr`, min/max, `minmax3`, `clamp`, `air.abs`, `abs_diff`, `expect`,
+and `fma` (`Prove/IntObl.lean`). A float value
 stored and loaded again is a new term (the formula does not know a float's upper 32 bits are
 zero), so float kernels that keep values in memory between steps are usually not proved.
