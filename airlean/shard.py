@@ -4,10 +4,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import platform
+import sys
 from collections import Counter
 from pathlib import Path
 from typing import Iterable
 
+from . import covcheck, errors, verdict
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch
 from .pipeline import launch_signature
 
@@ -57,8 +61,54 @@ def _finding_key(f: dict) -> tuple:
     )
 
 
-def _merge_findings_dicts(all_findings: list[dict]) -> list[dict]:
-    """Deduplicate JSON findings keeping the strongest tier for each key."""
+def _normalize_finding(f: dict, group: int) -> dict:
+    """Ensure every merged finding satisfies `docs/schema/findings-v1.json` required fields."""
+    out = dict(f)
+    out.setdefault("kind", "unknown")
+    out.setdefault("tier", SUSPECT)
+    out.setdefault("kernel", "")
+    out.setdefault("message", "")
+    out["line"] = int(out.get("line") or 0)
+    out.setdefault("src", "")
+    out.setdefault("thread", None)
+    out.setdefault("other_thread", None)
+    out.setdefault("address", "")
+    out.setdefault("dispatch_origin", "")
+    out["details"] = dict(out.get("details") or {})
+    out["group"] = group
+    return out
+
+
+def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) -> list[dict]:
+    """Verify every strong (CONFIRMED/DEFINITE) merged finding with Lean `verdictcheck`."""
+    strong_idx = [i for i, f in enumerate(findings) if f.get("tier") in (CONFIRMED, DEFINITE)]
+    if not strong_idx:
+        return findings
+    reqs = [{"op": "guard", "finding": findings[i]} for i in strong_idx]
+    answers = verdict.ask(reqs)
+    out = [dict(f) for f in findings]
+    for i, ans in zip(strong_idx, answers):
+        why = ans.get("violation")
+        if why is not None:
+            f = out[i]
+            det = dict(f.get("details") or {})
+            det["guard_tier"] = f["tier"]
+            det["guard_violation"] = why
+            f["details"] = det
+            f["message"] = f"{f.get('message', '')} [SUSPECT: Lean guard: {why}]".strip()
+            f["tier"] = SUSPECT
+            lean_no_checker[f"merge-guard: {why}"] += 1
+    out.sort(key=lambda f: (
+        _TIER_RANK.get(f.get("tier", SUSPECT), 9),
+        f.get("kind", ""),
+        f.get("kernel", ""),
+        int(f.get("line") or 0),
+    ))
+    return out
+
+
+def _merge_findings_dicts(all_findings: list[dict], lean_no_checker: Counter[str]) -> list[dict]:
+    """Deduplicate JSON findings keeping the strongest Lean-approved tier for each key."""
     best: dict[tuple, dict] = {}
     for f in all_findings:
         k = _finding_key(f)
@@ -70,13 +120,54 @@ def _merge_findings_dicts(all_findings: list[dict]) -> list[dict]:
         _TIER_RANK.get(f.get("tier", SUSPECT), 9),
         f.get("kind", ""),
         f.get("kernel", ""),
-        f.get("line", 0),
+        int(f.get("line") or 0),
     ))
-    return out
+    out = _guard_merged_findings(out, lean_no_checker)
+    return [_normalize_finding(f, idx) for idx, f in enumerate(out, 1)]
+
+
+def _default_env() -> dict:
+    return {
+        "python": platform.python_version(),
+        "macos": platform.mac_ver()[0] or None,
+        "macos_build": None,
+        "machine": platform.machine(),
+        "gpu": None,
+        "metal_compiler": None,
+        "xcode": None,
+        "airlean_commit": None,
+        "libraries": [],
+        "recorded": [],
+    }
+
+
+def _merge_channel_note(vals: list[str]) -> str:
+    seen: list[str] = []
+    for v in vals:
+        if v and v not in seen:
+            seen.append(v)
+    if not seen:
+        return ""
+    for pref in ("checked", "ran; self-check passed"):
+        if pref in seen:
+            return pref
+    return "; ".join(seen)
+
+
+def _airlean_version(reports: list[dict]) -> str:
+    for r in reports:
+        if isinstance(r.get("airlean_version"), str) and r["airlean_version"]:
+            return r["airlean_version"]
+    try:
+        from importlib.metadata import version as _pkg_ver
+        return _pkg_ver("airlean")
+    except Exception:  # noqa: BLE001
+        return "0.0.0"
 
 
 def merge_json_reports(reports: list[dict]) -> dict:
-    """Merge JSON reports emitted by sharded `airlean analyze --shard I/N --json` runs."""
+    """Merge JSON reports emitted by sharded `airlean analyze --shard I/N --json` runs into
+    a `findings-v1.json`-compliant document."""
     if not reports:
         raise ValueError("no shard reports provided to merge")
 
@@ -94,12 +185,20 @@ def merge_json_reports(reports: list[dict]) -> dict:
     replay_failed: Counter[str] = Counter()
     lean_cannot_check: Counter[str] = Counter()
     lean_no_checker: Counter[str] = Counter()
+    stats_out: Counter[str] = Counter()
+    not_analysed_rows: list[tuple[str, str]] = []
     recording_notes: list[str] = []
     recorder_notes: list[str] = []
+    inter_dispatch_vals: list[str] = []
+    gpu_validation_vals: list[str] = []
+    recorder_counts: dict = {}
     crashed = False
     shards_seen: list[dict] = []
     untrusted_msgs: list[str] = []
+    tool_failure_msgs: list[str] = []
     interrupted = False
+    kernels_seen: list[dict] = []
+    skipped_seen: list[dict] = []
 
     for rep in reports:
         findings_in.extend(rep.get("findings") or [])
@@ -122,21 +221,66 @@ def merge_json_reports(reports: list[dict]) -> dict:
             lean_cannot_check[k] += int(v)
         for k, v in (cov.get("lean_no_checker") or {}).items():
             lean_no_checker[k] += int(v)
+        for k, v in (rep.get("stats") or {}).items():
+            if isinstance(v, int):
+                stats_out[k] += v
+        for row in rep.get("not_analysed") or []:
+            if isinstance(row, dict) and "kernel" in row and "reason" in row:
+                pair = (str(row["kernel"]), str(row["reason"]))
+                if pair not in not_analysed_rows:
+                    not_analysed_rows.append(pair)
         for note in cov.get("recording") or []:
             if note not in recording_notes:
                 recording_notes.append(note)
         for note in cov.get("recorder") or []:
             if note not in recorder_notes:
                 recorder_notes.append(note)
+        if cov.get("inter_dispatch"):
+            inter_dispatch_vals.append(str(cov["inter_dispatch"]))
+        if cov.get("gpu_validation"):
+            gpu_validation_vals.append(str(cov["gpu_validation"]))
+        if isinstance(cov.get("recorder_counts"), dict) and cov["recorder_counts"] and not recorder_counts:
+            recorder_counts = dict(cov["recorder_counts"])
         crashed = crashed or bool(cov.get("crashed"))
         if "shard" in rep:
             shards_seen.append(rep["shard"])
+        for kd in rep.get("kernels") or []:
+            if kd not in kernels_seen:
+                kernels_seen.append(kd)
+        for sk in rep.get("skipped") or []:
+            if sk not in skipped_seen:
+                skipped_seen.append(sk)
+
+        # Read both findings-v1 `exit_code`/`notes` and legacy `status` dict
+        ec = rep.get("exit_code")
+        notes = [str(n) for n in (rep.get("notes") or [])]
+        if ec == errors.TOOL:
+            if notes:
+                for n in notes:
+                    if n not in tool_failure_msgs:
+                        tool_failure_msgs.append(n)
+            else:
+                tool_failure_msgs.append("a shard report exited with tool failure (exit 4)")
+        elif ec == errors.UNTRUSTED:
+            for n in notes:
+                if "interrupted" in n.lower():
+                    interrupted = True
+                if n not in untrusted_msgs:
+                    untrusted_msgs.append(n)
+        else:
+            for n in notes:
+                if n not in untrusted_msgs:
+                    untrusted_msgs.append(n)
+
         st = rep.get("status") or {}
         if isinstance(st, dict):
             interrupted = interrupted or bool(st.get("interrupted"))
             for u in st.get("untrusted") or []:
                 if u not in untrusted_msgs:
                     untrusted_msgs.append(u)
+            for tf in st.get("tool_failures") or []:
+                if tf not in tool_failure_msgs:
+                    tool_failure_msgs.append(tf)
 
     # Check shard completeness if shard headers are present
     shard_meta: dict = {"count": len(reports)}
@@ -152,25 +296,42 @@ def merge_json_reports(reports: list[dict]) -> dict:
             if missing:
                 untrusted_msgs.append(f"missing shard(s) {missing} of {tot}")
                 not_analysed["missing shard"] += len(missing)
-            # Each shard ran over the full recording with other shards' launches marked "filtered out".
-            # When combining k shards of the same recording, normalize launches and filtered-out counts.
+            # Each shard ran over the full recording with other shards' launches marked filtered
+            # (Lean `covcheck.FILTERED == "filtered"`, plus legacy `"filtered out"`).
             if all("total_launches" in s for s in shards_seen):
                 rec_launches = int(shards_seen[0]["total_launches"])
                 k = len(shards_seen)
                 launches = rec_launches
-                if k > 1 and not_analysed.get("filtered out", 0) > 0:
-                    adj = not_analysed["filtered out"] - (k - 1) * rec_launches
-                    if adj <= 0:
-                        not_analysed.pop("filtered out", None)
-                    else:
-                        not_analysed["filtered out"] = adj
-                # An individual shard that received 0 launches had all launches filtered out;
-                # clear that per-shard untrusted message when all shards are present.
+                if k > 1:
+                    for filt_key in (covcheck.FILTERED, "filtered out"):
+                        if not_analysed.get(filt_key, 0) > 0:
+                            adj = not_analysed[filt_key] - (k - 1) * rec_launches
+                            if adj <= 0:
+                                not_analysed.pop(filt_key, None)
+                            else:
+                                not_analysed[filt_key] = adj
                 if not missing:
-                    untrusted_msgs = [u for u in untrusted_msgs if "filtered out" not in u and "none of the" not in u]
+                    untrusted_msgs = [
+                        u for u in untrusted_msgs
+                        if "filtered" not in u and "none of the" not in u
+                    ]
 
-    merged_findings = _merge_findings_dicts(findings_in)
+    merged_findings = _merge_findings_dicts(findings_in, lean_no_checker)
     tier_counts = Counter(f.get("tier", SUSPECT) for f in merged_findings)
+
+    all_notes: list[str] = []
+    for m in tool_failure_msgs + untrusted_msgs:
+        if m not in all_notes:
+            all_notes.append(m)
+
+    if tool_failure_msgs:
+        exit_code = errors.TOOL
+    elif interrupted or untrusted_msgs:
+        exit_code = errors.UNTRUSTED
+    elif tier_counts.get(CONFIRMED, 0) or tier_counts.get(DEFINITE, 0):
+        exit_code = errors.FINDINGS
+    else:
+        exit_code = errors.OK
 
     cov_out: dict = {
         "launches": launches,
@@ -185,26 +346,49 @@ def merge_json_reports(reports: list[dict]) -> dict:
         "apple_not_replayed": dict(sorted(apple_not_replayed.items())),
         "replay_failed": dict(sorted(replay_failed.items())),
         "lean_cannot_check": dict(sorted(lean_cannot_check.items())),
+        "lean_no_checker": dict(sorted(lean_no_checker.items())),
+        "inter_dispatch": _merge_channel_note(inter_dispatch_vals),
+        "gpu_validation": _merge_channel_note(gpu_validation_vals),
         "recording": recording_notes,
         "recorder": recorder_notes,
+        "recorder_counts": recorder_counts,
     }
     if crashed:
         cov_out["crashed"] = True
 
+    env = next((r["environment"] for r in reports if isinstance(r.get("environment"), dict)), None) or _default_env()
+    cwd = next((r["cwd"] for r in reports if isinstance(r.get("cwd"), str)), None) or os.getcwd()
+
     out: dict = {
-        "format": reports[0].get("format", "airlean-report"),
+        "schema": "airlean-findings",
+        "schema_version": 1,
+        "airlean_version": _airlean_version(reports),
+        "environment": env,
+        "cwd": cwd,
+        "exit_code": exit_code,
+        "notes": all_notes,
+        "stats": dict(sorted(stats_out.items())),
+        "coverage": cov_out,
         "findings": merged_findings,
+        "not_analysed": [{"kernel": k, "reason": r} for k, r in not_analysed_rows],
         "summary": {
             "total": len(merged_findings),
             CONFIRMED: tier_counts.get(CONFIRMED, 0),
             DEFINITE: tier_counts.get(DEFINITE, 0),
             SUSPECT: tier_counts.get(SUSPECT, 0),
         },
-        "coverage": cov_out,
         "shards": shard_meta,
     }
-    if interrupted or untrusted_msgs:
-        out["status"] = {"interrupted": interrupted, "untrusted": untrusted_msgs}
+    if kernels_seen:
+        out["kernels"] = kernels_seen
+    if skipped_seen:
+        out["skipped"] = skipped_seen
+    if interrupted or untrusted_msgs or tool_failure_msgs:
+        out["status"] = {
+            "interrupted": interrupted,
+            "untrusted": untrusted_msgs,
+            **({"tool_failures": tool_failure_msgs} if tool_failure_msgs else {}),
+        }
     return out
 
 
@@ -215,3 +399,13 @@ def merge_json_files(paths: Iterable[str | Path], out_path: str | Path | None = 
     if out_path is not None:
         Path(out_path).write_text(json.dumps(merged, indent=2) + "\n")
     return merged
+
+
+__all__ = [
+    "merge_json_files",
+    "merge_json_reports",
+    "parse_shard",
+    "partition_dispatches",
+    "shard_of_dispatch",
+    "sys",
+]
