@@ -312,10 +312,10 @@ theorem call_llvm_int {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
     {m : Mem} {b : String} {rest : List String} {args : Array Val} {r : Val}
     (h : name.splitOn "." = "llvm" :: b :: rest) (hr : L.resolve rty = .int w)
     (hb : b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-      b ≠ "dbg")
+      b ≠ "dbg" ∧ b ≠ "powi" ∧ b ≠ "vector")
     (e : Int.V.llvmIntr b rest args = .ok r) :
     Concrete.call L ftz ctx name rty args m = .ok (some r, m) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hb
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := hb
   unfold Concrete.call
   simp only [h, hr, Concrete.laneTy]
   split
@@ -323,7 +323,7 @@ theorem call_llvm_int {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
   · rename_i heq
     simp only [List.cons.injEq] at heq
     obtain ⟨-, rfl, rfl⟩ := heq
-    simp [h2, h3, h4, h5, h6, Int.V.intrinsic_llvm _ h, e]; rfl
+    simp [h2, h3, h4, h5, h6, h7, h8, Int.V.intrinsic_llvm _ h, e]; rfl
   · rename_i heq; simp at heq
   · rename_i _ hne _; exact absurd rfl (hne b rest)
 
@@ -542,10 +542,10 @@ theorem call_llvm_flt {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
     {m : Mem} {k : FKind} {b : String} {rest : List String} {args : Array Val} {r : Val}
     (h : name.splitOn "." = "llvm" :: b :: rest) (hr : L.resolve rty = .float k)
     (hb : b ≠ "lifetime" ∧ b ≠ "memcpy" ∧ b ≠ "memmove" ∧ b ≠ "memset" ∧ b ≠ "assume" ∧
-      b ≠ "dbg")
+      b ≠ "dbg" ∧ b ≠ "powi" ∧ b ≠ "vector")
     (e : Concrete.perLane (Concrete.floatLane k (Float.llvmFloat b k ftz) name) args = .ok r) :
     Concrete.call L ftz ctx name rty args m = .ok (some r, m) := by
-  obtain ⟨h1, h2, h3, h4, h5, h6⟩ := hb
+  obtain ⟨h1, h2, h3, h4, h5, h6, h7, h8⟩ := hb
   unfold Concrete.call
   simp only [h, hr, Concrete.laneTy]
   split
@@ -553,7 +553,7 @@ theorem call_llvm_flt {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
   · rename_i heq
     simp only [List.cons.injEq] at heq
     obtain ⟨-, rfl, rfl⟩ := heq
-    simp [h2, h3, h4, h5, h6, e]; rfl
+    simp [h2, h3, h4, h5, h6, h7, h8, e]; rfl
   · rename_i heq; simp at heq
   · rename_i _ hne _; exact absurd rfl (hne b rest)
 

@@ -266,9 +266,9 @@ def test_air_and_llvm_intrinsics(floatcheck, k, monkeypatch):
            "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh", "asinh", "acosh",
            "atanh", "sinpi", "cospi", "tanpi", "fract", "erf", "frexp"]
     three = ["fma", "fmax3", "fmin3", "fmedian3", "clamp", "mix"]
-    lone = ["sqrt", "floor", "ceil", "trunc", "rint", "round", "fabs", "exp", "exp2", "log",
-            "log2", "log10", "sin", "cos", "minimum"]
-    ltwo = ["minnum", "maxnum", "copysign", "pow"]
+    lone = ["sqrt", "floor", "ceil", "trunc", "rint", "round", "nearbyint", "roundeven",
+            "fabs", "exp", "exp2", "log", "log2", "log10", "sin", "cos"]
+    ltwo = ["minnum", "maxnum", "minimum", "maximum", "copysign", "pow"]
     cases = []
     for z in (0, 1):
         for i, (a, b) in enumerate(ops):

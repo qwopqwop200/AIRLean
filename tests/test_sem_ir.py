@@ -1683,3 +1683,174 @@ def test_system_coherent_and_device_coherent_load_store():
     assert r_dbug.unsupported is None and kinds(r_dbug) == ["oob-read"], r_dbug.findings
     r_dfix = run(fixed_dev, extra=decls)
     assert r_dfix.unsupported is None and r_dfix.findings == [], r_dfix.findings
+
+
+@pytest.mark.parametrize(
+    "op,vec,want",
+    [
+        ("add", "<i32 1, i32 2, i32 3, i32 4>", 10),
+        ("mul", "<i32 1, i32 2, i32 3, i32 2>", 12),
+        ("and", "<i32 15, i32 14, i32 13, i32 12>", 12),
+        ("or", "<i32 1, i32 2, i32 4, i32 0>", 7),
+        ("xor", "<i32 15, i32 3, i32 4, i32 0>", 8),
+        ("smin", "<i32 10, i32 -1, i32 5, i32 8>", -1),
+        ("smax", "<i32 -5, i32 6, i32 2, i32 -1>", 6),
+        ("umin", "<i32 10, i32 5, i32 8, i32 9>", 5),
+        ("umax", "<i32 1, i32 7, i32 3, i32 2>", 7),
+    ],
+)
+def test_llvm_vector_reduce_int_buggy_and_fixed(op, vec, want):
+    """F6: integer `llvm.vector.reduce.*` is bit-exact: OOB indexed by reduction result is DEFINITE,
+    in-bounds is clean, and `sem_ref` / Lean match."""
+    decl = f"declare i32 @llvm.vector.reduce.{op}.v4i32(<4 x i32>)\n"
+    body_bug = (
+        f"  %r = call i32 @llvm.vector.reduce.{op}.v4i32(<4 x i32> {vec})\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %r\n"
+        "  store i32 %r, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    body_fix = (
+        f"  %r = call i32 @llvm.vector.reduce.{op}.v4i32(<4 x i32> {vec})\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
+        "  store i32 %r, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    r_bug = run(body_bug, n=1, extra=decl)
+    assert r_bug.unsupported is None and kinds(r_bug) == ["oob-write"], (op, r_bug.findings)
+    r_fix = run(body_fix, n=1, extra=decl)
+    assert r_fix.unsupported is None and r_fix.findings == [], (op, r_fix.findings)
+    if r_fix.buffers_out:
+        assert int(out(r_fix)[0]) == want
+
+
+@pytest.mark.parametrize(
+    "op,sig,call_args",
+    [
+        ("fadd", "(float, <4 x float>)", "float 1.0, <4 x float> <float 1.0, float 2.0, float 3.0, float 4.0>"),
+        ("fmul", "(float, <4 x float>)", "float 1.0, <4 x float> <float 2.0, float 2.0, float 2.0, float 1.0>"),
+        ("fmin", "(<4 x float>)", "<4 x float> <float 8.0, float 5.0, float 6.0, float 7.0>"),
+        ("fmax", "(<4 x float>)", "<4 x float> <float 1.0, float 5.0, float 3.0, float 2.0>"),
+        ("fminimum", "(<4 x float>)", "<4 x float> <float 8.0, float 5.0, float 6.0, float 7.0>"),
+        ("fmaximum", "(<4 x float>)", "<4 x float> <float 1.0, float 5.0, float 3.0, float 2.0>"),
+    ],
+)
+def test_llvm_vector_reduce_float_buggy_and_fixed(op, sig, call_args):
+    """F6: float `llvm.vector.reduce.*` is supported and conservatively approximate (SUSPECT OOB,
+    clean in-bounds, 0 unsupported stops)."""
+    decl = f"declare float @llvm.vector.reduce.{op}.v4f32{sig}\n"
+    body_oob = (
+        f"  %r = call float @llvm.vector.reduce.{op}.v4f32({call_args})\n"
+        "  %i = fptosi float %r to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i\n"
+        "  store i32 %i, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    body_fix = (
+        f"  %r = call float @llvm.vector.reduce.{op}.v4f32({call_args})\n"
+        "  %i = fptosi float %r to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
+        "  store i32 %i, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    r_oob = run(body_oob, n=1, extra=decl)
+    assert r_oob.unsupported is None and kinds(r_oob) == [] and kinds(r_oob, SUSPECT) == ["oob-write"]
+    r_fix = run(body_fix, n=1, extra=decl)
+    assert r_fix.unsupported is None and r_fix.findings == []
+
+
+def test_llvm_minimum_maximum_nearbyint_roundeven_powi_buggy_and_fixed(tmp_path):
+    """F6: `llvm.nearbyint`/`roundeven` (exact round-to-even + `airlean-check` verified),
+    `llvm.minimum`/`maximum` (IEEE 754-2019 NaN-propagating, approximate), and `llvm.powi`."""
+    import json
+
+    from air_ref import air_file
+    from airlean import leanstageb, verify
+
+    decls = (
+        "declare float @llvm.nearbyint.f32(float)\n"
+        "declare float @llvm.roundeven.f32(float)\n"
+        "declare float @llvm.minimum.f32(float, float)\n"
+        "declare float @llvm.maximum.f32(float, float)\n"
+        "declare float @llvm.powi.f32.i32(float, i32)\n"
+    )
+    # 1. nearbyint(2.5)=2.0 + roundeven(3.5)=4.0 -> 6 -> DEFINITE OOB on 4-elem buffer, VERIFIED!
+    body_rnd_bug = (
+        "  %a = call float @llvm.nearbyint.f32(float 2.5)\n"
+        "  %b = call float @llvm.roundeven.f32(float 3.5)\n"
+        "  %s = fadd float %a, %b\n"
+        "  %i = fptosi float %s to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i\n"
+        "  store i32 %i, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    body_rnd_fix = (
+        "  %a = call float @llvm.nearbyint.f32(float 2.5)\n"
+        "  %b = call float @llvm.roundeven.f32(float 3.5)\n"
+        "  %s = fadd float %a, %b\n"
+        "  %i = fptosi float %s to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
+        "  store i32 %i, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    r_rb = run(body_rnd_bug, n=1, extra=decls)
+    assert r_rb.unsupported is None and kinds(r_rb) == ["oob-write"], r_rb.findings
+    r_rf = run(body_rnd_fix, n=1, extra=decls)
+    assert r_rf.unsupported is None and r_rf.findings == []
+    if r_rf.buffers_out:
+        assert int(out(r_rf)[0]) == 6
+
+    m_rb = mod(body_rnd_bug, decls)
+    ll_rb = str(air_file(m_rb))
+    d_rb = Dispatch(
+        kernel="k", dispatch_kind="threads", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+        pid=1, seq=0,
+        buffers=[
+            BufferBinding(0, 16, buffer_id="0x1", alloc_length=16, data=bytes(16), data_valid=True),
+            BufferBinding(1, 16, buffer_id="0x2", alloc_length=16, data=bytes(16), data_valid=True),
+        ],
+    )
+    rl = leanstageb.run_dispatch(ll_rb, d_rb)
+    (f0,) = [f for f in rl.findings if f.kind == "oob-write" and f.tier == DEFINITE]
+    rec = tmp_path / "rnd.jsonl"
+    rec.write_text(d_rb.to_json() + "\n")
+    lines = verify.dispatch_lines(rec, {d_rb.key()})
+    cert = verify.certificate(f0, d_rb, d_rb, ll_rb, rec, lines[d_rb.key()])
+    cp = tmp_path / "rnd.cert.json"
+    cp.write_text(json.dumps(cert))
+    assert verify.lean_check(cp)[0] == verify.VERIFIED
+
+    # 2. minimum / maximum: NaN propagation & approximate OOB (SUSPECT), clean in-bounds
+    body_mm = (
+        "  %m0 = call float @llvm.minimum.f32(float 1.0, float 0x7FF8000000000000)\n"
+        "  %m1 = call float @llvm.maximum.f32(float 5.0, float 7.0)\n"
+        "  %i = fptosi float %m1 to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i\n"
+        "  %n = fcmp uno float %m0, %m0\n"
+        "  %nz = zext i1 %n to i32\n"
+        "  store i32 %nz, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    r_mm = run(body_mm, n=1, extra=decls)
+    assert r_mm.unsupported is None and kinds(r_mm) == [] and kinds(r_mm, SUSPECT) == ["oob-write"]
+
+    # 3. powi(2.0, 3) = 8.0 -> approximate OOB (SUSPECT), clean in-bounds
+    body_pi_oob = (
+        "  %v = call float @llvm.powi.f32.i32(float 2.0, i32 3)\n"
+        "  %i = fptosi float %v to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i\n"
+        "  store i32 %i, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    body_pi_fix = (
+        "  %v = call float @llvm.powi.f32.i32(float -2.0, i32 3)\n"
+        "  %i = fptosi float %v to i32\n"
+        "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
+        "  store i32 %i, i32 addrspace(1)* %p, align 4\n"
+        "  ret void"
+    )
+    r_pb = run(body_pi_oob, n=1, extra=decls)
+    assert r_pb.unsupported is None and kinds(r_pb) == [] and kinds(r_pb, SUSPECT) == ["oob-write"]
+    r_pf = run(body_pi_fix, n=1, extra=decls)
+    assert r_pf.unsupported is None and r_pf.findings == []
+    if r_pf.buffers_out:
+        assert int(out(r_pf)[0]) == -8
