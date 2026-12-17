@@ -94,7 +94,8 @@ def callStop (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) (name : Strin
     -- a pointer operand outside address space 0 makes the call the scheduler's (`Eval.step`
     -- yields it, `GroupEval.callY`), which models only copies, fills and lifetimes
     if tys.any (fun | .ptr _ as => as != 0 | _ => false) then
-      if ["llvm.lifetime", "llvm.memcpy", "llvm.memmove", "llvm.memset"].any (name.startsWith ·)
+      if ["llvm.lifetime", "llvm.memcpy", "llvm.memmove", "llvm.memset",
+          "air.frexp", "___metal_frexp_", "air.sincos.", "air.fast_sincos.", "air.precise_sincos."].any (name.startsWith ·)
       then none else some (callText name)
     else
     let args := (tys.map (zeroOf L 16)).toArray

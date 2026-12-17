@@ -2641,15 +2641,19 @@ theorem callWrites_sound {σ : Type} (env : Env σ) (mf : MFn) (regs : Array Val
                 · exact prefix_disjoint 4 hfr' h3 (by decide) (by decide) (by decide)
               · rcases hs with h1 | h1 | h1 <;>
                   exact prefix_disjoint 0 hfr' h1 (by decide) (by decide) (by decide)
+          let v0 := fetch regs (args.getD 0 (.const unset))
+          let n := frexpStoreBytes v0
+          let s := if frexpNonNormal v0 then (shOf sh (args.getD 0 (.const unset))).summary.approx
+            else (shOf sh (args.getD 0 (.const unset))).summary
           exact write_taint_helper env mf regs sh hf args 1 true
             (fun q c =>
-              let c := c.store q.off.toNat 4 (shOf sh (args.getD 0 (.const unset))).summary
-              if pa.high then c.taint q.off.toNat 4 else c)
+              let c := c.store q.off.toNat n s
+              if pa.high then c.taint q.off.toNat n else c)
             (fun q _ _ _ _ => by
               simp only [hpa, ite_true]
-              exact modify_store_taint_diff hf q.alloc q.off.toNat 4 _)
+              exact modify_store_taint_diff hf q.alloc q.off.toNat n _)
         · split
-          · let n := match fetch regs (args.getD 0 (.const unset)) with | .flt k _ => k.bits / 8 | _ => 4
+          · let n := sincosStoreBytes (fetch regs (args.getD 0 (.const unset)))
             exact write_taint_helper env mf regs sh hf args 1 true
               (fun q c =>
                 let c := c.store q.off.toNat n (shOf sh (args.getD 0 (.const unset))).summary.approx

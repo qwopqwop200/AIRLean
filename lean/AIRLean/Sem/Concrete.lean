@@ -338,6 +338,40 @@ def convert (ftz : Bool) (p : List String) (x : Val) : R Val := do
     pure (.int w2 (Int.ofInt w2 v))
   | _, _, _ => unsup "air.convert operands"
 
+/-- `air.frexp` / `___metal_frexp_*` on scalar or vector float `x`: returns `(mantissa, expTy, expVal)`. -/
+def frexpVal (L : Layout) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  match L.resolve rty, x with
+  | .float k, .flt k' b =>
+    if k != k' then unsup name else
+    let (mv, e) := frexp k b
+    pure (.flt k mv, .int 32, .int 32 e)
+  | .vec n (.float k), .vec xs =>
+    if xs.size != n then unsup s!"{name}: operands" else do
+    let pairs ← xs.mapM fun
+      | .flt k' b => if k == k' then pure (frexp k b) else unsup name
+      | _ => unsup s!"{name}: operands"
+    pure (.vec (pairs.map fun (mv, _) => .flt k mv), .vec n (.int 32), .vec (pairs.map fun (_, e) => .int 32 e))
+  | _, _ => unsup s!"{name}: operands"
+
+/-- `air.sincos` / `fast_sincos` / `precise_sincos` on scalar or vector float `x`: returns `(sinVal, cosTy, cosVal)`. -/
+def sincosVal (L : Layout) (ftz : Bool) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  let one (k : FKind) (b : UInt64) : R (Val × Val) := do
+    let some rs := Float.airFloat "sin" k ftz #[b] | unsup name
+    let some rc := Float.airFloat "cos" k ftz #[b] | unsup name
+    pure (.flt k rs.bits, .flt k rc.bits)
+  match L.resolve rty, x with
+  | .float k, .flt k' b =>
+    if k != k' then unsup name else do
+    let (s, c) ← one k b
+    pure (s, .float k, c)
+  | .vec n (.float k), .vec xs =>
+    if xs.size != n then unsup s!"{name}: operands" else do
+    let pairs ← xs.mapM fun
+      | .flt k' b => if k == k' then one k b else unsup name
+      | _ => unsup s!"{name}: operands"
+    pure (.vec (pairs.map (·.1)), .vec n (.float k), .vec (pairs.map (·.2)))
+  | _, _ => unsup s!"{name}: operands"
+
 /-- `air.dot` of two float vectors of format `k` (`intrinsics._dot`): the forward chain
 `fma(x[n-1], y[n-1], ... fma(x[1], y[1], x[0] · y[0]))` in the element type, every step
 flushed for fp32 when the module flushes (docs/apple-gpu.md 4.14, MEASURED for float and half
@@ -498,24 +532,14 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
       | .int w, some (.poison _) => ret (.poison (.int w))
       | _, _ => unsup name
     | "frexp" =>
-      match rty, (args[0]? : Option Val) with
-      | .float k, some (.flt k' x) =>
-        if k != k' then unsup name else
-        let (mv, e) := frexp k x
-        let m' ← Mem.store L m (.int 32) (.int 32 e) (← ptrArg 1)
-        pure (some (.flt k mv), m')
-      | _, _ => unsup s!"{name}: operands"
+      let (mv, ety, ev) ← frexpVal L name rty (args.getD 0 default)
+      let m' ← Mem.store L m ety ev (← ptrArg 1)
+      pure (some mv, m')
     | "sincos" | "fast_sincos" | "precise_sincos" =>
       -- sin(x), cos(x) stored through the second operand (`intrinsics._sincos`)
-      match rty, (args[0]? : Option Val) with
-      | .float k, some (.flt k' x) =>
-        let f (nm : String) : R UInt64 := match Float.airFloat nm k ftz #[x] with
-          | some r => pure r.bits
-          | none => unsup name
-        if k != k' then unsup name else
-        let m' ← Mem.store L m (.float k) (.flt k (← f "cos")) (← ptrArg 1)
-        pure (some (.flt k (← f "sin")), m')
-      | _, _ => unsup s!"{name}: operands"
+      let (sv, cty, cv) ← sincosVal L ftz name rty (args.getD 0 default)
+      let m' ← Mem.store L m cty cv (← ptrArg 1)
+      pure (some sv, m')
     | "dot" =>
       match laneTy (L.resolve rty) with
       | .float k => ret (← dot ftz k (args.getD 0 default) (args.getD 1 default))
@@ -538,13 +562,9 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
       | _ => unsup name
   | _ =>
     if name.startsWith "___metal_frexp_" then
-      match rty, (args[0]? : Option Val) with
-      | .float k, some (.flt k' x) =>
-        if k != k' then unsup name else
-        let (mv, e) := frexp k x
-        let m' ← Mem.store L m (.int 32) (.int 32 e) (← ptrArg 1)
-        pure (some (.flt k mv), m')
-      | _, _ => unsup s!"{name}: operands"
+      let (mv, ety, ev) ← frexpVal L name rty (args.getD 0 default)
+      let m' ← Mem.store L m ety ev (← ptrArg 1)
+      pure (some mv, m')
     else unsup s!"call of @{name}"
 
 /-! ## Approximate results -/
@@ -582,10 +602,9 @@ def callApprox (name : String) (rty : Ty) : Bool :=
     !((k == .float || k == .half) && 2 ≤ n && n ≤ 4)
   | "air" :: fam :: _, some k =>
     if fam.startsWith "simdgroup_matrix_8x8_" then false else
-    let nm := Float.stripPrec fam
-    !Float.exactAir fam k || k == .double || nm == "copysign" || nm == "frexp"
+    !Float.exactAir fam k || k == .double || Float.stripPrec fam == "copysign"
   | "llvm" :: b :: _, some k => !Float.exactLlvm b || k == .double || b == "copysign"
-  | _, some _ => name.startsWith "___metal_frexp_"
+  | _, some k => name.startsWith "___metal_frexp_" && k == .double
   | _, _ => false
 
 def approx (ins : Instr) : Bool :=

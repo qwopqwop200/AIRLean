@@ -973,7 +973,8 @@ def valueApprox (op : Eval.POp) : Bool :=
   -- an address the recording does not give (`gaOps`)
   | .cast .ptrtoint .. => true
   | .icmp _ lane .. => (laneOf lane matches .ptr ..)
-  | .ext name _ _ => hasSub name "mad_sat" || hasSub name "popcount" || hasSub name "ctpop"
+  | .ext name _ _ => hasSub name "mad_sat" || hasSub name "popcount" || hasSub name "ctpop" ||
+      Monitor.isFrexp name
   | _ => false
 
 /-- Is the instruction approximate whatever its operands' values: `rules` says `.always` (`r`),
@@ -1062,6 +1063,14 @@ def approxOps {P : Type} (o : Ops P) (poisonOf : Ty → Option Val) (nanStores :
       if r.isSome && ((hasSub name "mad_sat" && (args.extract 0 2).any (anyLane zero)) ||
           ((hasSub name "popcount" || hasSub name "ctpop") && (args[0]?).any (anyLane ones))) then
         pure (some (← unknown rty), m')
+      else if r.isSome && Monitor.isFrexp name && (args[0]?).any Monitor.frexpNonNormal then
+        let ety := match (args[0]? : Option Val) with
+          | some (.vec es) => Ty.vec es.size (.int 32)
+          | _ => Ty.int 32
+        let m'' ← match (args[1]? : Option Val), poisonOf ety with
+          | some p@(.ptr 0 _), some pz => o.store m' ety pz p none
+          | _, _ => pure m'
+        pure (some (← unknown rty), m'')
       else pure (r, m') }
 
 /-- Event `e` with the NaN of a store's value poison, and whether it had any. -/
@@ -1962,6 +1971,13 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         let (e, nk) := if rt.nanExact then (e, false) else storeNanPoison e
         let rt := if nk then { rt with chose := true } else rt
         let rt := if storesUndef ops rt.th e then { rt with undefShared := true } else rt
+        let (e, fk) := match e with
+          | .call name _ args line =>
+            if Monitor.isFrexp name && (args[0]?).any Monitor.frexpNonNormal then
+              (ThreadEvent.fault (.unsupported "frexp of an infinity, NaN or denormal") line, true)
+            else (e, false)
+          | _ => (e, false)
+        let rt := if fk then { rt with chose := true } else rt
         match (poisonStore cd e).orElse fun _ => matrixPoisonStore cd rt.th e with
         | some ss =>
           match GroupEval.storesY (M := M) rt.th line ss with
