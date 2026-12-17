@@ -980,16 +980,37 @@ def parseAirText (air : ByteArray) : E Module :=
   | .ok m => pure m
   | .error e => unsupported s!"parse error at line {e.line}: {e.msg}"
 
+private def lruCap : Nat := 256
+
+private def lruGet {κ α : Type} [BEq κ] (ref : IO.Ref (Array (κ × α))) (key : κ) : IO (Option α) := do
+  let a ← ref.get
+  match a.findIdx? (·.1 == key) with
+  | none => pure none
+  | some idx =>
+    match a[idx]? with
+    | none => pure none
+    | some entry =>
+      if idx + 1 < a.size then
+        ref.set ((a.eraseIdx! idx).push entry)
+      pure (some entry.2)
+
+private def lruPut {κ α : Type} [BEq κ] (ref : IO.Ref (Array (κ × α))) (key : κ) (val : α) : IO Unit := do
+  ref.modify fun a =>
+    let a := match a.findIdx? (·.1 == key) with
+      | some idx => a.eraseIdx! idx
+      | none => if a.size ≥ lruCap then a.extract 1 a.size else a
+    a.push (key, val)
+
 abbrev AirKey := String × Nat × Int × UInt32 × String
 
 /-- The modules `Kernel.parseKernel` gave in this process, by file (path, size, modification
-time) and kernel, the last 64: the launches of a kernel parse its AIR file once. -/
+time) and kernel, the last 256 (LRU): the launches of a kernel parse its AIR file once. -/
 initialize airCache : IO.Ref (Array (AirKey × Module)) ←
   IO.mkRef #[]
 
 abbrev PrepKey := AirKey × Bool × Bool × Bool
 
-/-- Cached static analysis bundles (`Prepared`), by `(airKey, ftz, hasRcp, hasMath)`, the last 64. -/
+/-- Cached static analysis bundles (`Prepared`), by `(airKey, ftz, hasRcp, hasMath)`, the last 256 (LRU). -/
 initialize prepCache : IO.Ref (Array (PrepKey × Prepared)) ←
   IO.mkRef #[]
 
@@ -997,10 +1018,10 @@ initialize prepCache : IO.Ref (Array (PrepKey × Prepared)) ←
 def parseAir (path : System.FilePath) (kernel : String) : E (AirKey × Module) := do
   let md ← path.metadata
   let key : AirKey := (path.toString, md.byteSize.toNat, md.modified.sec, md.modified.nsec, kernel)
-  if let some (_, m) := (← airCache.get).find? (·.1 == key) then return (key, m)
+  if let some m := ← lruGet airCache key then return (key, m)
   match Kernel.parseKernel (← IO.FS.readBinFile path) kernel with
   | .ok m =>
-    airCache.modify fun a => (if a.size ≥ 64 then a.extract 1 a.size else a).push (key, m)
+    lruPut airCache key m
     pure (key, m)
   | .error e => unsupported s!"parse error at line {e.line}: {e.msg}"
 
@@ -1047,7 +1068,7 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
   let opts ← fld case "options"
   let ftz ← liftExcept ((← fld opts "ftz").getBool?)
   let prepKey : PrepKey := (airKey, ftz, rcp?.isSome, math?.isSome)
-  let cached? := ((← prepCache.get).find? (·.1 == prepKey)).map (·.2)
+  let cached? ← lruGet prepCache prepKey
   let L := match cached? with
     | some p => p.L
     | none => Layout.ofModule mod
@@ -1086,7 +1107,7 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
       let allocas := allocaNames mod
       let p : Prepared := { L, prog := prog0, rules, needRcp, ptrConst, ptrLines := ptrL, mp, ctlSync,
                             flags, unsure, usesAtomics, written, volatile, allocas }
-      prepCache.modify fun a => (if a.size ≥ 64 then a.extract 1 a.size else a).push (prepKey, p)
+      lruPut prepCache prepKey p
       pure p
   -- a global declared in address space 0 is shared memory all the same (`Machine.setup`);
   -- store only the id set and sizes so the closures do not retain `s.mem`
