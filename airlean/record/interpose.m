@@ -2467,23 +2467,125 @@ static NSArray *size3(MTLSize s) { return @[@(s.width), @(s.height), @(s.depth)]
 // small argument buffers) can be mapped back to the buffer they point into.  A tag object
 // associated with each buffer removes its entry when the buffer is deallocated. The entry holds
 // the buffer weakly: a lookup on another thread never revives a buffer being deallocated.
-@interface RecBufRef : NSObject { @public __weak id buf; const void *ptr; NSUInteger len; } @end
+@interface RecBufRef : NSObject { @public __weak id buf; const void *ptr; NSUInteger len; long uid; BOOL dead; } @end
 @implementation RecBufRef
 @end
-static NSMutableDictionary *g_bufreg;   // NSNumber(gpuAddress) -> RecBufRef
+typedef struct {
+    uint64_t addr;
+    uint64_t end;
+    uint64_t sub_max_end;
+    long uid;
+    const void *ptr;
+    void *ref;                  // CFBridgingRetain(RecBufRef *), released on compaction
+} BufRegEntry;
+static BufRegEntry *g_bufreg = NULL;
+static size_t g_bufreg_n = 0, g_bufreg_cap = 0, g_bufreg_dead = 0;
+static BOOL g_bufreg_dirty = NO;
+static _Atomic uint64_t g_va_lo = 0, g_va_hi = 0;  // bounds of registered buffer GPU addresses
 static NSMutableDictionary *g_extents;  // NSNumber(MTLBuffer ptr) -> @[refcount, nbytes] (tensor extents)
 static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMutableDictionary *bb);
-@interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; BOOL nocopy; } @end
+@interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; BOOL nocopy; RecBufRef *ref; } @end
 static void buffer_released(long uid, const void *ptr, NSString *how);
 @implementation RecBufTag
 - (void)dealloc {
     buffer_released(uid, ptr, @"free");   // inside the buffer's dealloc: the exact moment
     LOCK;
-    RecBufRef *r = g_bufreg[@(addr)];
-    if (r && r->ptr == ptr) [g_bufreg removeObjectForKey:@(addr)];
+    if (ref && !ref->dead) {
+        ref->dead = YES;
+        g_bufreg_dead++;
+        if (g_bufreg_dead * 2 >= g_bufreg_n && g_bufreg_n >= 64) g_bufreg_dirty = YES;
+    }
     UNLOCK;
 }
 @end
+static int bufreg_cmp(const void *a, const void *b) {
+    const BufRegEntry *x = (const BufRegEntry *)a, *y = (const BufRegEntry *)b;
+    if (x->addr != y->addr) return x->addr < y->addr ? -1 : 1;
+    if (x->end != y->end) return x->end > y->end ? -1 : 1;
+    if (x->uid != y->uid) return x->uid > y->uid ? -1 : 1;
+    if (x->ptr != y->ptr) return x->ptr < y->ptr ? -1 : 1;
+    return 0;
+}
+static uint64_t bufreg_build_tree(size_t lo, size_t hi) {
+    size_t m = lo + (hi - lo) / 2;
+    uint64_t mx = g_bufreg[m].end;
+    if (m > lo) {
+        uint64_t lm = bufreg_build_tree(lo, m - 1);
+        if (lm > mx) mx = lm;
+    }
+    if (m < hi) {
+        uint64_t rm = bufreg_build_tree(m + 1, hi);
+        if (rm > mx) mx = rm;
+    }
+    g_bufreg[m].sub_max_end = mx;
+    return mx;
+}
+// Called under LOCK: compact dead entries, sort by addr, and build augmented max-end tree.
+static void bufreg_rebuild(void) {
+    size_t w = 0;
+    uint64_t lo = 0, hi = 0;
+    for (size_t i = 0; i < g_bufreg_n; i++) {
+        RecBufRef *r = (__bridge RecBufRef *)g_bufreg[i].ref;
+        if (!r || r->dead) {
+            if (g_bufreg[i].ref) CFRelease(g_bufreg[i].ref);
+            continue;
+        }
+        if (w != i) g_bufreg[w] = g_bufreg[i];
+        if (!lo || g_bufreg[w].addr < lo) lo = g_bufreg[w].addr;
+        if (g_bufreg[w].end > hi) hi = g_bufreg[w].end;
+        w++;
+    }
+    g_bufreg_n = w;
+    g_bufreg_dead = 0;
+    if (g_bufreg_n > 1) qsort(g_bufreg, g_bufreg_n, sizeof(BufRegEntry), bufreg_cmp);
+    if (g_bufreg_n > 0) bufreg_build_tree(0, g_bufreg_n - 1);
+    atomic_store_explicit(&g_va_lo, lo, memory_order_release);
+    atomic_store_explicit(&g_va_hi, hi, memory_order_release);
+    g_bufreg_dirty = NO;
+}
+// Called under LOCK: append a live buffer interval and mark the tree dirty.
+static void bufreg_add(uint64_t addr, NSUInteger len, long uid, const void *ptr, RecBufRef *r) {
+    if (g_bufreg_n == g_bufreg_cap) {
+        size_t ncap = g_bufreg_cap ? g_bufreg_cap * 2 : 64;
+        BufRegEntry *nb = (BufRegEntry *)realloc(g_bufreg, ncap * sizeof(BufRegEntry));
+        if (!nb) return;
+        g_bufreg = nb;
+        g_bufreg_cap = ncap;
+    }
+    uint64_t end = (len <= UINT64_MAX - addr) ? (addr + (uint64_t)len) : UINT64_MAX;
+    g_bufreg[g_bufreg_n++] = (BufRegEntry){
+        .addr = addr, .end = end, .sub_max_end = end, .uid = uid, .ptr = ptr,
+        .ref = (__bridge_retained void *)r,
+    };
+    g_bufreg_dirty = YES;
+    uint64_t lo = atomic_load_explicit(&g_va_lo, memory_order_relaxed);
+    uint64_t hi = atomic_load_explicit(&g_va_hi, memory_order_relaxed);
+    if (!lo || addr < lo) atomic_store_explicit(&g_va_lo, addr, memory_order_release);
+    if (end > hi) atomic_store_explicit(&g_va_hi, end, memory_order_release);
+}
+static void bufreg_query_rec(size_t lo, size_t hi, uint64_t v,
+                             NSMutableArray *outBufs, uint64_t *outBases, long *outUids,
+                             size_t *outCount, size_t maxOut) {
+    if (*outCount >= maxOut) return;
+    size_t m = lo + (hi - lo) / 2;
+    if (g_bufreg[m].sub_max_end <= v) return;
+    if (m > lo) bufreg_query_rec(lo, m - 1, v, outBufs, outBases, outUids, outCount, maxOut);
+    if (*outCount < maxOut && g_bufreg[m].addr <= v && v < g_bufreg[m].end) {
+        RecBufRef *r = (__bridge RecBufRef *)g_bufreg[m].ref;
+        if (r && !r->dead) {
+            id<MTLBuffer> b = r->buf;
+            if (b) {
+                [outBufs addObject:b];
+                if (outBases) outBases[*outCount] = g_bufreg[m].addr;
+                if (outUids) outUids[*outCount] = g_bufreg[m].uid;
+                (*outCount)++;
+            }
+        }
+    }
+    if (*outCount < maxOut && m < hi && g_bufreg[m].addr <= v) {
+        bufreg_query_rec(m + 1, hi, v, outBufs, outBases, outUids, outCount, maxOut);
+    }
+}
 static const void *kTag = &kTag;
 static BOOL guard_buf_info(id buf, uint64_t *outUid) {
     RecBufTag *tag = objc_getAssociatedObject(buf, kTag);
@@ -2495,7 +2597,6 @@ static BOOL guard_buf_info(id buf, uint64_t *outUid) {
     if (outUid) *outUid = (uint64_t)tag->uid;
     return YES;
 }
-static uint64_t g_va_lo, g_va_hi;       // bounds of every registered buffer's GPU address range
 static NSString *buf_id(id b);
 static void register_buffer(id<MTLBuffer> b) {
     if (!b) return;
@@ -2514,12 +2615,11 @@ static void register_buffer(id<MTLBuffer> b) {
             t = [RecBufTag new];
             t->addr = addr; t->ptr = (__bridge const void *)b; t->uid = ++g_objid;
             atomic_init(&t->gen, -1);
-            objc_setAssociatedObject(b, kTag, t, OBJC_ASSOCIATION_RETAIN);
             RecBufRef *r = [RecBufRef new];
-            r->buf = b; r->ptr = t->ptr; r->len = len;
-            g_bufreg[@(addr)] = r;
-            if (!g_va_lo || addr < g_va_lo) g_va_lo = addr;
-            if (addr + len > g_va_hi) g_va_hi = addr + len;
+            r->buf = b; r->ptr = t->ptr; r->len = len; r->uid = t->uid; r->dead = NO;
+            t->ref = r;
+            objc_setAssociatedObject(b, kTag, t, OBJC_ASSOCIATION_RETAIN);
+            bufreg_add(addr, len, t->uid, t->ptr, r);
         }
         UNLOCK;
         if (fresh) hook_buffer_class(object_getClass(b));
@@ -2623,22 +2723,42 @@ static NSArray *bref(id b) {
     RecBufTag *t = objc_getAssociatedObject(b, kTag);
     return @[buf_id(b), @(t ? t->uid : 0)];
 }
-// Returns the registered live buffer containing GPU address v, or nil.
-static id<MTLBuffer> lookup_gpu_address(uint64_t v, uint64_t *base) {
-    if (v < 0x100000000ull || v < g_va_lo || v >= g_va_hi) return nil;   // cheap reject (data)
-    id<MTLBuffer> found = nil;
+// Returns all registered live buffers whose GPU address range contains v (O(log N + K)).
+static size_t lookup_gpu_addresses(uint64_t v, NSMutableArray *outBufs, uint64_t *outBases,
+                                   long *outUids, size_t maxOut) {
+    uint64_t lo = atomic_load_explicit(&g_va_lo, memory_order_acquire);
+    uint64_t hi = atomic_load_explicit(&g_va_hi, memory_order_acquire);
+    if (v < 0x100000000ull || !lo || v < lo || v >= hi) return 0;   // cheap reject (data)
+    size_t count = 0;
     LOCK;
-    for (NSNumber *k in g_bufreg) {
-        uint64_t a = k.unsignedLongLongValue;
-        RecBufRef *r = g_bufreg[k];
-        if (v >= a && v < a + r->len) {
-            found = r->buf;
-            *base = a;
-            break;
+    if (g_bufreg_dirty) bufreg_rebuild();
+    if (g_bufreg_n > 0) bufreg_query_rec(0, g_bufreg_n - 1, v, outBufs, outBases, outUids, &count, maxOut);
+    UNLOCK;
+    return count;
+}
+// Returns the highest-priority registered live buffer containing GPU address v, or nil.
+static id<MTLBuffer> lookup_gpu_address(uint64_t v, uint64_t *base) {
+    NSMutableArray *matches = [NSMutableArray arrayWithCapacity:4];
+    uint64_t bases[16];
+    long uids[16];
+    size_t n = lookup_gpu_addresses(v, matches, bases, uids, 16);
+    if (!n) return nil;
+    size_t best = 0;
+    if (n > 1) {
+        int bestScore = -1;
+        long bestUid = -1;
+        for (size_t i = 0; i < n; i++) {
+            id<MTLBuffer> mb = matches[i];
+            BOOL aliasable = NO;
+            @try { aliasable = mb.isAliasable; } @catch (NSException *ex) {}
+            int score = aliasable ? 0 : 1;
+            if (score > bestScore || (score == bestScore && uids[i] > bestUid)) {
+                best = i; bestScore = score; bestUid = uids[i];
+            }
         }
     }
-    UNLOCK;
-    return found;
+    if (base) *base = bases[best];
+    return matches[best];
 }
 
 static NSString *buf_id(id b) {
@@ -3215,6 +3335,8 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     NSMutableArray *bound = [NSMutableArray array];       // @[index, buffer, offset]
     NSMutableSet *known = [NSMutableSet set];             // buffer ids already recorded
     NSMutableArray *scan = [NSMutableArray array];        // @[@"bytes"|@"buffer", index, NSData]
+    NSMutableArray *unscannedPriv = [NSMutableArray array];
+    NSMutableArray *unscannedPrivRes = [NSMutableArray array];
     for (int i = 0; i < MAXB; i++) {
         if (e->bytes[i]) {
             [byts addObject:@{@"index": @(i), @"data": [e->bytes[i] base64EncodedStringWithOptions:0]}];
@@ -3232,6 +3354,8 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         // of per-kernel argument blocks): scan the first SCAN_BUFFER_MAX bytes
         if (raw.length) [scan addObject:@[@"buffer", @(i), raw.length <= SCAN_BUFFER_MAX ? raw :
                                            [raw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)]]];
+        else if (!skipped && b.storageMode == MTLStorageModePrivate && b.length >= 8)
+            [unscannedPriv addObject:@(i)];
     }
     // Resources made resident explicitly (useResource:) and not bound at an index.
     NSMutableArray *extra = [NSMutableArray array];
@@ -3247,6 +3371,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     NSMutableArray *queue = [NSMutableArray arrayWithCapacity:scan.count];
     for (NSArray *sc in scan) [queue addObject:@[sc[0], sc[1], sc[2], @0]];
     NSMutableDictionary *resDicts = [NSMutableDictionary dictionary]; // buf_id -> binding_dict
+    NSMutableSet *aliasCovered = [NSMutableSet set];                  // aliased buf_ids whose primary is resident
     // Also snapshot and enqueue explicitly-resident (useResource:) buffers for depth-1 pointer scan.
     for (id<MTLBuffer> r in extra) {
         NSData *rraw = nil;
@@ -3257,6 +3382,8 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
             NSData *slice = rraw.length <= SCAN_BUFFER_MAX ? rraw :
                             [rraw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
             [queue addObject:@[@"resource", rid, slice, @1]];
+        } else if (!skipped && r.storageMode == MTLStorageModePrivate && r.length >= 8) {
+            [unscannedPrivRes addObject:rid];
         }
     }
     for (NSUInteger qi = 0; qi < queue.count; qi++) {
@@ -3268,28 +3395,68 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         const uint8_t *p = raw.bytes;
         for (NSUInteger off = 0; off + 8 <= raw.length; off += 8) {
             uint64_t v; memcpy(&v, p + off, 8);
-            uint64_t base = 0;
-            id<MTLBuffer> t = lookup_gpu_address(v, &base);
-            if (!t) continue;
-            NSString *tid = buf_id(t);
-            if ([kind isEqualToString:@"resource"]) {
-                [fix addObject:@{@"in": @"resource", @"buffer": holder, @"offset": @(off),
-                                 @"target": tid, @"target_offset": @(v - base)}];
+            NSMutableArray *matches = [NSMutableArray arrayWithCapacity:4];
+            uint64_t bases[16];
+            long uids[16];
+            size_t nm = lookup_gpu_addresses(v, matches, bases, uids, 16);
+            if (!nm) continue;
+            size_t best = 0;
+            BOOL bestResident = NO;
+            if (nm > 1) {
+                int bestScore = -1;
+                long bestUid = -1;
+                for (size_t mi = 0; mi < nm; mi++) {
+                    id<MTLBuffer> mb = matches[mi];
+                    BOOL isRes = ![residency(e, mb) isEqualToString:@"none"];
+                    BOOL aliasable = NO;
+                    @try { aliasable = mb.isAliasable; } @catch (NSException *ex) {}
+                    int score = (isRes ? 4 : 0) + (aliasable ? 0 : 2);
+                    if (score > bestScore || (score == bestScore && uids[mi] > bestUid)) {
+                        best = mi; bestScore = score; bestUid = uids[mi]; bestResident = isRes;
+                    }
+                }
             } else {
-                [fix addObject:@{@"in": kind, @"index": holder, @"offset": @(off),
-                                 @"target": tid, @"target_offset": @(v - base)}];
+                bestResident = ![residency(e, matches[0]) isEqualToString:@"none"];
             }
-            if (![known containsObject:tid] && extra.count < MAX_PTR_EXTRA) {
-                [known addObject:tid];
-                [extra addObject:t];
-                if (depth + 1 < MAX_PTR_DEPTH) {
-                    NSData *traw = nil;
-                    NSMutableDictionary *bd = binding_dict(t, -1, 0, &traw, cb, seq);
-                    resDicts[tid] = bd;
-                    if (traw.length) {
-                        NSData *slice = traw.length <= SCAN_BUFFER_MAX ? traw :
-                                        [traw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
-                        [queue addObject:@[@"resource", tid, slice, @(depth + 1)]];
+            id<MTLBuffer> t = matches[best];
+            uint64_t base = bases[best];
+            NSString *tid = buf_id(t);
+            NSMutableDictionary *fx;
+            if ([kind isEqualToString:@"resource"]) {
+                fx = [@{@"in": @"resource", @"buffer": holder, @"offset": @(off),
+                        @"target": tid, @"target_offset": @(v - base)} mutableCopy];
+            } else {
+                fx = [@{@"in": kind, @"index": holder, @"offset": @(off),
+                        @"target": tid, @"target_offset": @(v - base)} mutableCopy];
+            }
+            if (nm > 1) {
+                NSMutableArray *aliases = [NSMutableArray arrayWithCapacity:nm - 1];
+                for (size_t mi = 0; mi < nm; mi++) {
+                    if (mi == best) continue;
+                    NSString *aid = buf_id(matches[mi]);
+                    [aliases addObject:@{@"target": aid, @"target_offset": @(v - bases[mi])}];
+                    if (bestResident) [aliasCovered addObject:aid];
+                }
+                fx[@"aliases"] = aliases;
+            }
+            [fix addObject:fx];
+            for (size_t mi = 0; mi < nm; mi++) {
+                id<MTLBuffer> mt = matches[mi];
+                NSString *mtid = buf_id(mt);
+                if (![known containsObject:mtid] && extra.count < MAX_PTR_EXTRA) {
+                    [known addObject:mtid];
+                    [extra addObject:mt];
+                    if (depth + 1 < MAX_PTR_DEPTH) {
+                        NSData *traw = nil;
+                        NSMutableDictionary *bd = binding_dict(mt, -1, 0, &traw, cb, seq);
+                        resDicts[mtid] = bd;
+                        if (traw.length) {
+                            NSData *slice = traw.length <= SCAN_BUFFER_MAX ? traw :
+                                            [traw subdataWithRange:NSMakeRange(0, SCAN_BUFFER_MAX)];
+                            [queue addObject:@[@"resource", mtid, slice, @(depth + 1)]];
+                        } else if (!skipped && mt.storageMode == MTLStorageModePrivate && mt.length >= 8) {
+                            [unscannedPrivRes addObject:mtid];
+                        }
                     }
                 }
             }
@@ -3299,8 +3466,12 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     for (id<MTLBuffer> r in extra) {
         NSString *rid = buf_id(r);
         NSMutableDictionary *bd = resDicts[rid] ?: binding_dict(r, -1, 0, NULL, cb, seq);
-        bd[@"resident"] = residency(e, r);
-        none = none || [bd[@"resident"] isEqualToString:@"none"];
+        NSString *rs = residency(e, r);
+        if ([rs isEqualToString:@"none"] && [aliasCovered containsObject:rid]) {
+            rs = @"alias";
+        }
+        bd[@"resident"] = rs;
+        none = none || [rs isEqualToString:@"none"];
         [res addObject:bd];
         [bound addObject:@[@(-1), r, @0]];
     }
@@ -3330,6 +3501,8 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     d[@"bytes_args"] = byts;
     d[@"resources"] = res;
     d[@"pointer_fixups"] = fix;
+    if (unscannedPriv.count) d[@"private_unscanned_buffers"] = unscannedPriv;
+    if (unscannedPrivRes.count) d[@"private_unscanned_resources"] = unscannedPrivRes;
     if (skipped) d[@"skipped"] = skipped;
     (void)put_textures(d, e);
     d[@"seq"] = @(seq);
@@ -3855,9 +4028,10 @@ static void hook_heap_class(Class c) {
             LOCK;
             NSHashTable *hb = objc_getAssociatedObject(self, kHeapBufs);
             if (hb) [bufs addObjectsFromArray:hb.allObjects];
-            for (NSNumber *k in g_bufreg) {
-                RecBufRef *ref = g_bufreg[k];
-                id<MTLBuffer> b = ref ? ref->buf : nil;
+            for (size_t i = 0; i < g_bufreg_n; i++) {
+                RecBufRef *ref = (__bridge RecBufRef *)g_bufreg[i].ref;
+                if (!ref || ref->dead) continue;
+                id<MTLBuffer> b = ref->buf;
                 if (b && b.heap == self && [bufs indexOfObjectIdenticalTo:b] == NSNotFound)
                     [bufs addObject:b];
             }
@@ -7752,7 +7926,10 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_enq = [NSMutableArray array];
         g_live_cbs = [NSHashTable weakObjectsHashTable];
         g_rsets = [NSHashTable weakObjectsHashTable];
-        g_bufreg = [NSMutableDictionary new];
+        g_bufreg = NULL;
+        g_bufreg_n = 0; g_bufreg_cap = 0; g_bufreg_dead = 0; g_bufreg_dirty = NO;
+        atomic_store_explicit(&g_va_lo, 0, memory_order_release);
+        atomic_store_explicit(&g_va_hi, 0, memory_order_release);
         g_counts = [NSCountedSet new];
         g_hooked = [NSMutableSet new];
         g_ourImps = [NSMutableSet new];
