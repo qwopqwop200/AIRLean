@@ -213,7 +213,7 @@ def hazardLaunchRule (f : Finding) : Option String :=
 /-- `hazard.OBSERVED_UNORDERED`: the relations seen to overlap on M4, in every direction
 (docs/apple-gpu.md 6). -/
 def overlapRelations : List String :=
-  ["concurrent-encoder", "icb-call", "cross-command-buffer", "cross-queue"]
+  ["concurrent-encoder", "icb-call", "cross-encoder-mtl4", "cross-command-buffer", "cross-queue"]
 def directionNames : List String := ["RAW", "WAR", "WAW"]
 
 /-- Whether `relation` is one of `overlapRelations` and `directions` names a direction (formerly

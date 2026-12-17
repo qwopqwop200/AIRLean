@@ -29,6 +29,7 @@ _OVERLAP = {
     "icb-call": True,                   # two commands of one executeCommandsInBuffer call in a
                                         # serial encoder, no setBarrier: 50/50 (ordering_icb)
     "cross-encoder": False,             # two encoders of one command buffer, no fence: 0/50
+    "cross-encoder-mtl4": True,         # two Metal 4 encoders of one CB, no barrier/fence: 50/50
     "cross-command-buffer": True,       # one queue, untracked, no sync: 49-50/50
     "cross-queue": True,                # untracked, no sync: 50/50
     "cross-queue-tracked": False,       # tracked, no sync: 0-1/50 (too rare to replay)

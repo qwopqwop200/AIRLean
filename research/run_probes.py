@@ -69,6 +69,7 @@ PROBES = [
     ("hazards.ordering_blits", "hazards", "ordering_blits", {"runs": 50}, False, 300),
     ("hazards.tracked_pass_edge", "hazards", "tracked_pass_edge", {"runs": 50}, False, 120),
     ("hazards.ordering_icb", "hazards", "ordering_icb", {"runs": 50}, False, 300),
+    ("hazards.ordering_mtl4", "hazards", "ordering_mtl4", {"runs": 50}, False, 300),
     ("hazards.limits", "hazards", "limits", {}, False, 120),
     ("hazards.gpu_error", "hazards", "gpu_error", {}, False, 120),
     ("perf.device_stride", "perf", "device_stride", {}, False, 120),
@@ -121,6 +122,7 @@ FACT_RULES: dict[str, tuple[str, ...]] = {
     "INT_DIV_BY_ZERO": ("div-by-zero",),
     "SIMDGROUP_MATRIX_MAC": ("gpu-interp-mismatch",),
     "SIMDGROUP_BARRIER": ("race",),
+    "MTL4_ORDERING": ("dispatch-race", "dispatch-race-war-waw"),
 }
 
 # Probe keys whose direct rules aren't tied through a single REGISTRY entry.
@@ -134,6 +136,7 @@ PROBE_RULES: dict[str, tuple[str, ...]] = {
     "hazards.ordering": ("dispatch-race",),
     "hazards.ordering_war": ("dispatch-race-war-waw",),
     "hazards.ordering_waw": ("dispatch-race-war-waw",),
+    "hazards.ordering_mtl4": ("dispatch-race", "dispatch-race-war-waw"),
     "hazards.gpu_error": ("gpu-error",),
 }
 
@@ -144,6 +147,7 @@ _VOLATILE_KEYS = frozenset({"_elapsed_s", "elapsed_s", "maxBufferLength", "recom
 _QUALITATIVE_PATHS = frozenset({
     "memory.message_passing/plain_data+relaxed_atomic_flag",
     "execution.forward_progress/all_wait_for_last",
+    "hazards.ordering_mtl4",
 })
 
 

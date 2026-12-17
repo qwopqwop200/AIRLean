@@ -7,7 +7,7 @@
   "macos_build": "26B123",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-17 18:51:33",
+ "_date": "2026-12-17 18:54:20",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6756,5 +6756,204 @@
    "exited_lanes_do_not_block": true
   },
   "_elapsed_s": 0.2
+ },
+ "hazards.ordering_mtl4": {
+  "intra_none": {
+   "RAW": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 50,
+    "runs": 50
+   }
+  },
+  "intra_bar_none": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "intra_bar_dev": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "enc2_none": {
+   "RAW": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 50,
+    "runs": 50
+   }
+  },
+  "enc2_qbar_vis0": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "enc2_qbar_cons": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "enc2_qbar_prod": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "enc2_fence": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "cb2_none": {
+   "RAW": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 49,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 50,
+    "runs": 50
+   }
+  },
+  "cb2_same_commit": {
+   "RAW": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 50,
+    "runs": 50
+   }
+  },
+  "cb2_qbar_cons": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "cb2_qbar_prod": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "q2_none": {
+   "RAW": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 50,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 50,
+    "runs": 50
+   }
+  },
+  "q2_event": {
+   "RAW": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAR": {
+    "stale_runs": 0,
+    "runs": 50
+   },
+   "WAW": {
+    "stale_runs": 0,
+    "runs": 50
+   }
+  },
+  "_elapsed_s": 1.6
  }
 }

@@ -378,7 +378,8 @@ def test_observed_unordered_table():
     """Relations measured to overlap on M4 in each direction (docs/apple-gpu.md 6,
     `hazards.ordering`, `ordering_war`, `ordering_waw`) back DEFINITE."""
     assert {k for k, v in hazard.OBSERVED_UNORDERED.items() if v} == {
-        (rel, d) for rel in ("concurrent-encoder", "icb-call", "cross-command-buffer", "cross-queue")
+        (rel, d) for rel in ("concurrent-encoder", "icb-call", "cross-encoder-mtl4",
+                             "cross-command-buffer", "cross-queue")
         for d in ("RAW", "WAR", "WAW")}
 
 

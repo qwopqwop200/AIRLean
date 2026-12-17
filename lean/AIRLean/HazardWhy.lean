@@ -33,7 +33,8 @@ inductive RaceWhy where
 /-- The relation in words. -/
 def relText : Rel → String
   | .concurrent => "concurrent-encoder" | .partialBarrier => "concurrent encoder partial barrier"
-  | .crossEncoder => "cross encoder" | .crossCB => "cross-command-buffer"
+  | .crossEncoder => "cross encoder" | .crossEncoderMtl4 => "Metal 4 cross-encoder"
+  | .crossCB => "cross-command-buffer"
   | .crossQueue => "cross-queue" | .crossQueueTracked => "cross-queue-tracked"
   | .icbCall => "indirect command buffer call"
 
@@ -48,8 +49,8 @@ def RaceWhy.text (r : Rel) : RaceWhy → String
       "unordered per the Metal spec but were never observed to overlap on Apple M4, docs/apple-gpu.md 6"
   | .mlx => "the process runs MLX fast-synch fence kernels, MLX_METAL_FAST_SYNCH=1: MLX's CPU " ++
       "stream also releases and polls their memory word, which the recording cannot show"
-  | .mtl4 => "Metal 4 ordering overlaps were not measured on Apple M4; races involving Metal 4 " ++
-      "queues or operations stay SUSPECT"
+  | .mtl4 => "unmeasured Metal 4 ordering case (mixed Metal 3/4, Metal 4 blit or ICB, vis=0 or " ++
+      "partial queue barrier, or Metal 3 work alongside a Metal 4 queue); stays SUSPECT"
   | .opaquePass => "the process runs an unrecorded render, acceleration-structure, resource-state, " ++
       "or ML pass whose fences or barriers may order the pair across encoders or command buffers"
   | .unknownQueue => "a command buffer of the pair was created outside the recorder's queue hooks: " ++
@@ -73,20 +74,33 @@ def blitFirst (a b : Op) : Bool :=
   | some qb, some qo => decide (qb < qo)
   | _, _ => true
 
+/-- The Metal 4 unmeasured guard of `unmeasured`: Metal 3 cross-CB/queue in a process with a
+Metal 4 queue, mixed Metal 3/4 pairs, Metal 4 blits or ICBs, or a partial Metal 4 queue barrier. -/
+def mtl4Unmeasured (a b : Op) (r : Rel) : Bool :=
+  let cross := r == .crossCB || r == .crossQueue
+  let m4a := isMtl4 t a
+  let m4b := isMtl4 t b
+  let bothM4 := m4a && m4b
+  let anyM4 := m4a || m4b
+  (cross && cx.mtl4 && !bothM4) || (m4a != m4b) ||
+    (anyM4 && (cx.blits.contains a.n || cx.blits.contains b.n ||
+      cx.icb.contains a.n || cx.icb.contains b.n)) ||
+    (bothM4 && partialMtl4QBarrier t a b)
+
 /-- Why the pair `a`, `b` with relation `r`, verdict `v` and witness bytes `ws` is SUSPECT;
 none when it is not unordered or no byte backs a direction (the access sets' own reason is in
 the message then). -/
 def raceWhy (ws : List Byte) (a b : Op) (r : Rel) (v : Verdict) : Option RaceWhy :=
   let ba := cx.blits.contains a.n
   let bb := cx.blits.contains b.n
-  let cross := r == .crossCB || r == .crossQueue
+  let crossM4 := r == .crossCB || r == .crossQueue || r == .crossEncoderMtl4
   if v != .unordered || !ws.any (fun x => x.backs.isSome) then none
   else if r == .crossQueueTracked then
     some (if ba && bb then .trackedBlits else if ba || bb then .trackedBlitDispatch else .trackedDispatches)
   else if !measured r .raw then some .unmeasuredRel
-  else if cross && !t.mlx.isEmpty then some .mlx
-  else if (cross && cx.mtl4) || isMtl4 t a || isMtl4 t b then some .mtl4
-  else if cross && cx.opaquePass then some .opaquePass
+  else if crossM4 && !t.mlx.isEmpty then some .mlx
+  else if mtl4Unmeasured t cx a b r then some .mtl4
+  else if crossM4 && cx.opaquePass then some .opaquePass
   else if r == .crossQueue && !(knownQueue t a && knownQueue t b) then some .unknownQueue
   else if ba && bb then some .twoBlits
   else if unmeasured t cx a b r && r == .crossCB then some .blitAhead
@@ -99,9 +113,9 @@ theorem measured_dir (r : Rel) (d : Dir) : measured r d = measured r .raw := by
 
 /-- `unmeasured` in the terms of `raceWhy`. -/
 theorem unmeasured_eq (a b : Op) (r : Rel) : unmeasured t cx a b r =
-    (((r == .crossCB || r == .crossQueue) && !t.mlx.isEmpty) ||
-      (((r == .crossCB || r == .crossQueue) && cx.mtl4) || isMtl4 t a || isMtl4 t b) ||
-      ((r == .crossCB || r == .crossQueue) && cx.opaquePass) ||
+    (((r == .crossCB || r == .crossQueue || r == .crossEncoderMtl4) && !t.mlx.isEmpty) ||
+      mtl4Unmeasured t cx a b r ||
+      ((r == .crossCB || r == .crossQueue || r == .crossEncoderMtl4) && cx.opaquePass) ||
       (r == .crossQueue && !(knownQueue t a && knownQueue t b)) ||
       (cx.blits.contains a.n && cx.blits.contains b.n) ||
       (r == .crossCB && cx.blits.contains a.n != cx.blits.contains b.n && blitFirst t cx a b) ||
@@ -114,9 +128,9 @@ def RaceWhy.Holds (a b : Op) (r : Rel) : RaceWhy → Prop
   | .trackedDispatches =>
     r = .crossQueueTracked ∧ cx.blits.contains a.n = false ∧ cx.blits.contains b.n = false
   | .unmeasuredRel => ∀ d, measured r d = false
-  | .mlx => (r = .crossCB ∨ r = .crossQueue) ∧ t.mlx ≠ []
-  | .mtl4 => ((r = .crossCB ∨ r = .crossQueue) ∧ cx.mtl4 = true) ∨ isMtl4 t a = true ∨ isMtl4 t b = true
-  | .opaquePass => (r = .crossCB ∨ r = .crossQueue) ∧ cx.opaquePass = true
+  | .mlx => (r = .crossCB ∨ r = .crossQueue ∨ r = .crossEncoderMtl4) ∧ t.mlx ≠ []
+  | .mtl4 => mtl4Unmeasured t cx a b r = true
+  | .opaquePass => (r = .crossCB ∨ r = .crossQueue ∨ r = .crossEncoderMtl4) ∧ cx.opaquePass = true
   | .unknownQueue => r = .crossQueue ∧ (knownQueue t a = false ∨ knownQueue t b = false)
   | .twoBlits => cx.blits.contains a.n ∧ cx.blits.contains b.n
   | .blitAhead => r = .crossCB ∧ cx.blits.contains a.n ≠ cx.blits.contains b.n ∧ blitFirst t cx a b
@@ -128,6 +142,7 @@ theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {w : R
     (h : raceWhy t cx ws a b r v = some w) :
     v = .unordered ∧ (∃ x ∈ ws, x.backs.isSome) ∧ w.Holds t cx a b r := by
   unfold raceWhy at h
+  dsimp only at h
   split at h
   · cases h
   rename_i h0
@@ -140,12 +155,48 @@ theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {w : R
     obtain ⟨x, hx, hs⟩ := hb
     exact ⟨x, hx, by cases hc : x.backs <;> simp_all⟩
   refine ⟨hv, hb', ?_⟩
-  cases r <;> cases hA : cx.blits.contains a.n <;> cases hB : cx.blits.contains b.n <;>
-    simp only [measured, beq_iff_eq, reduceCtorEq, Bool.false_or, Bool.or_false, Bool.true_or,
-      Bool.and_false, Bool.and_true, Bool.not_true, Bool.not_false,
-      ite_false, ite_true, hA, hB] at h <;>
-    (repeat' split at h) <;> (try cases h) <;>
-    simp_all [RaceWhy.Holds, unmeasured_eq, measured, or_assoc]
+  split at h
+  · rename_i h1
+    cases h; simp only [beq_iff_eq] at h1; subst h1
+    cases hA : cx.blits.contains a.n <;> cases hB : cx.blits.contains b.n <;> simp_all [RaceWhy.Holds]
+  split at h
+  · rename_i h1 h2
+    cases h; intro d; rw [measured_dir]; exact Bool.eq_false_iff.mpr (by simpa using h2)
+  split at h
+  · rename_i h1 h2 h3
+    cases h; simp_all [RaceWhy.Holds, or_assoc]
+  split at h
+  · rename_i h1 h2 h3 h4
+    cases h; exact h4
+  split at h
+  · rename_i h1 h2 h3 h4 h5
+    cases h; simp_all [RaceWhy.Holds, or_assoc]
+  split at h
+  · rename_i h1 h2 h3 h4 h5 h6
+    cases h; simp_all [RaceWhy.Holds]
+  split at h
+  · rename_i h1 h2 h3 h4 h5 h6 h7
+    cases h; simp_all [RaceWhy.Holds]
+  split at h
+  · rename_i h1 h2 h3 h4 h5 h6 h7 h8
+    cases h
+    simp only [Bool.and_eq_true, beq_iff_eq] at h8
+    obtain ⟨hun, rfl⟩ := h8
+    rw [unmeasured_eq] at hun
+    simp_all [RaceWhy.Holds]
+    rcases hun with ⟨ha, hb⟩ | h'
+    · exact absurd hb (h7 ha)
+    · exact h'
+  split at h
+  · rename_i h1 h2 h3 h4 h5 h6 h7 h8 h9
+    cases h
+    have h9' := h9
+    rw [unmeasured_eq] at h9
+    cases r <;> simp_all [RaceWhy.Holds]
+    · rcases h9 with ⟨ha, hb⟩ | h'
+      · exact absurd hb (h7 ha)
+      · exact h'
+  · cases h
 
 /-- **A SUSPECT unordered pair with a byte that backs a direction gets a reason.** -/
 theorem raceWhy_some {ix : Index} {gt gf : Graph} {ws : List Byte} {a b : Op} {u : Nat}
@@ -358,6 +409,7 @@ def relWhy : Rel → String
   | .partialBarrier => "the only memory barriers between them in a concurrent encoder cover " ++
       "textures / render targets or other resources, not this buffer"
   | .crossEncoder => "untracked buffer, cross encoder without fence, event or host sync"
+  | .crossEncoderMtl4 => "Metal 4 cross-encoder without queue barrier, fence, event or host sync"
   | .crossCB => "untracked buffer, cross command buffer without fence, event or host sync"
   | .crossQueue => "untracked buffer, cross queue without fence, event or host sync"
   | .crossQueueTracked => "tracked buffer, cross queue without fence, event or host sync"

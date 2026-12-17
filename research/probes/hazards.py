@@ -588,5 +588,213 @@ def gpu_error():
     return out
 
 
+def ordering_mtl4(runs: int = 50):
+    """Metal 4 queue/encoder ordering overlap measurements (RAW, WAR, WAW) on Apple M4 Pro:
+    intra-encoder (none, vis=0, vis=device), two encoders in one CB (none, vis=0 q_barrier,
+    consumer/producer q_barrier, fence), two CBs on one queue (none, same commit, q_barrier),
+    and two Metal 4 queues (none, shared event)."""
+    g = gpu()
+    M, dev = g.M, g.dev
+    if not hasattr(dev, "newMTL4CommandQueue"):
+        return {"status": "unavailable"}
+    comp, err = dev.newCompilerWithDescriptor_error_(M.MTL4CompilerDescriptor.new(), None)
+    if comp is None:
+        return {"status": "error", "error": str(err)}
+    ld = M.MTL4LibraryDescriptor.new()
+    ld.setSource_(SRC)
+    lib, err = comp.newLibraryWithDescriptor_error_(ld, None)
+    if lib is None:
+        return {"status": "error", "error": str(err)}
+
+    def _pso(name: str):
+        fd = M.MTL4LibraryFunctionDescriptor.new()
+        fd.setName_(name)
+        fd.setLibrary_(lib)
+        pd = M.MTL4ComputePipelineDescriptor.new()
+        pd.setComputeFunctionDescriptor_(fd)
+        p, e = comp.newComputePipelineStateWithDescriptor_compilerTaskOptions_error_(pd, None, None)
+        if p is None:
+            raise RuntimeError(f"MTL4 PSO {name}: {e}")
+        return p
+
+    psos = {k: _pso(k) for k in ("slow_write", "copy_read", "slow_read", "fast_write")}
+    q1 = dev.newMTL4CommandQueue()
+    q2 = dev.newMTL4CommandQueue()
+    alloc1 = dev.newCommandAllocator()
+    alloc2 = dev.newCommandAllocator()
+    atd = M.MTL4ArgumentTableDescriptor.new()
+    atd.setMaxBufferBindCount_(4)
+    at1, _ = dev.newArgumentTableWithDescriptor_error_(atd, None)
+    at2, _ = dev.newArgumentTableWithDescriptor_error_(atd, None)
+    itbuf = dev.newBufferWithLength_options_(16, M.MTLResourceStorageModeShared)
+    itbuf.contents().as_buffer(16)[:4] = struct.pack("<I", ITERS)
+    x = dev.newBufferWithLength_options_(4 * N, M.MTLResourceStorageModeShared)
+    y = dev.newBufferWithLength_options_(4 * N, M.MTLResourceStorageModeShared)
+    rs, _ = dev.newResidencySetWithDescriptor_error_(M.MTLResidencySetDescriptor.new(), None)
+    for b in (x, y, itbuf):
+        rs.addAllocation_(b)
+    rs.commit()
+    q1.addResidencySet_(rs)
+    q2.addResidencySet_(rs)
+    ev1 = dev.newSharedEvent()
+    ev2 = dev.newSharedEvent()
+    fence = dev.newFence()
+    G = M.MTLSizeMake(N, 1, 1)
+    T = M.MTLSizeMake(256, 1, 1)
+    DISP = M.MTLStageDispatch
+    VIS_DEV = M.MTL4VisibilityOptionDevice
+    VIS_NONE = M.MTL4VisibilityOptionNone
+    seq = [0]
+
+    def _disp(enc, at, slot: str, direction: str) -> None:
+        if slot == "a":
+            if direction in ("RAW", "WAW"):
+                enc.setComputePipelineState_(psos["slow_write"])
+                at.setAddress_atIndex_(x.gpuAddress(), 0)
+                at.setAddress_atIndex_(itbuf.gpuAddress(), 1)
+            else:
+                enc.setComputePipelineState_(psos["slow_read"])
+                at.setAddress_atIndex_(x.gpuAddress(), 0)
+                at.setAddress_atIndex_(y.gpuAddress(), 1)
+                at.setAddress_atIndex_(itbuf.gpuAddress(), 2)
+        else:
+            if direction == "RAW":
+                enc.setComputePipelineState_(psos["copy_read"])
+                at.setAddress_atIndex_(x.gpuAddress(), 0)
+                at.setAddress_atIndex_(y.gpuAddress(), 1)
+            else:
+                enc.setComputePipelineState_(psos["fast_write"])
+                at.setAddress_atIndex_(x.gpuAddress(), 0)
+        enc.dispatchThreads_threadsPerThreadgroup_(G, T)
+
+    def _stale(direction: str) -> int:
+        xv = np.frombuffer(bytes(x.contents().as_buffer(4 * N)), dtype=np.uint32)
+        yv = np.frombuffer(bytes(y.contents().as_buffer(4 * N)), dtype=np.uint32)
+        if direction == "RAW":
+            return int((yv != xv).sum())
+        if direction == "WAR":
+            return int((yv != 0).sum())
+        want = np.arange(N, dtype=np.uint32) | 1
+        return int((xv != want).sum())
+
+    cfgs = (
+        "intra_none", "intra_bar_none", "intra_bar_dev",
+        "enc2_none", "enc2_qbar_vis0", "enc2_qbar_cons", "enc2_qbar_prod", "enc2_fence",
+        "cb2_none", "cb2_same_commit", "cb2_qbar_cons", "cb2_qbar_prod",
+        "q2_none", "q2_event",
+    )
+    out = {}
+    for cfg in cfgs:
+        per_dir = {}
+        for direction in ("RAW", "WAR", "WAW"):
+            stale_runs = 0
+            for _ in range(runs):
+                x.contents().as_buffer(4 * N)[:] = bytes(4 * N)
+                y.contents().as_buffer(4 * N)[:] = bytes(4 * N)
+                seq[0] += 1
+                v = seq[0]
+                if cfg.startswith("intra_"):
+                    cb = dev.newCommandBuffer()
+                    cb.beginCommandBufferWithAllocator_(alloc1)
+                    enc = cb.computeCommandEncoder()
+                    enc.setArgumentTable_(at1)
+                    _disp(enc, at1, "a", direction)
+                    if cfg == "intra_bar_dev":
+                        enc.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions_(DISP, DISP, VIS_DEV)
+                    elif cfg == "intra_bar_none":
+                        enc.barrierAfterEncoderStages_beforeEncoderStages_visibilityOptions_(DISP, DISP, VIS_NONE)
+                    _disp(enc, at1, "b", direction)
+                    enc.endEncoding()
+                    cb.endCommandBuffer()
+                    q1.commit_count_([cb], 1)
+                    q1.signalEvent_value_(ev1, v)
+                    assert ev1.waitUntilSignaledValue_timeoutMS_(v, 10000)
+                    alloc1.reset()
+                elif cfg.startswith("enc2_"):
+                    cb = dev.newCommandBuffer()
+                    cb.beginCommandBufferWithAllocator_(alloc1)
+                    e1 = cb.computeCommandEncoder()
+                    e1.setArgumentTable_(at1)
+                    _disp(e1, at1, "a", direction)
+                    if cfg == "enc2_qbar_prod":
+                        e1.barrierAfterStages_beforeQueueStages_visibilityOptions_(DISP, DISP, VIS_DEV)
+                    elif cfg == "enc2_fence":
+                        e1.updateFence_afterEncoderStages_(fence, DISP)
+                    e1.endEncoding()
+                    e2 = cb.computeCommandEncoder()
+                    e2.setArgumentTable_(at2)
+                    if cfg == "enc2_qbar_cons":
+                        e2.barrierAfterQueueStages_beforeStages_visibilityOptions_(DISP, DISP, VIS_DEV)
+                    elif cfg == "enc2_qbar_vis0":
+                        e2.barrierAfterQueueStages_beforeStages_visibilityOptions_(DISP, DISP, VIS_NONE)
+                    elif cfg == "enc2_fence":
+                        e2.waitForFence_beforeEncoderStages_(fence, DISP)
+                    _disp(e2, at2, "b", direction)
+                    e2.endEncoding()
+                    cb.endCommandBuffer()
+                    q1.commit_count_([cb], 1)
+                    q1.signalEvent_value_(ev1, v)
+                    assert ev1.waitUntilSignaledValue_timeoutMS_(v, 10000)
+                    alloc1.reset()
+                elif cfg.startswith("cb2_"):
+                    cb1 = dev.newCommandBuffer()
+                    cb1.beginCommandBufferWithAllocator_(alloc1)
+                    e1 = cb1.computeCommandEncoder()
+                    e1.setArgumentTable_(at1)
+                    _disp(e1, at1, "a", direction)
+                    if cfg == "cb2_qbar_prod":
+                        e1.barrierAfterStages_beforeQueueStages_visibilityOptions_(DISP, DISP, VIS_DEV)
+                    e1.endEncoding()
+                    cb1.endCommandBuffer()
+                    cb2 = dev.newCommandBuffer()
+                    cb2.beginCommandBufferWithAllocator_(alloc2)
+                    e2 = cb2.computeCommandEncoder()
+                    e2.setArgumentTable_(at2)
+                    if cfg == "cb2_qbar_cons":
+                        e2.barrierAfterQueueStages_beforeStages_visibilityOptions_(DISP, DISP, VIS_DEV)
+                    _disp(e2, at2, "b", direction)
+                    e2.endEncoding()
+                    cb2.endCommandBuffer()
+                    if cfg == "cb2_same_commit":
+                        q1.commit_count_([cb1, cb2], 2)
+                    else:
+                        q1.commit_count_([cb1], 1)
+                        q1.commit_count_([cb2], 1)
+                    q1.signalEvent_value_(ev1, v)
+                    assert ev1.waitUntilSignaledValue_timeoutMS_(v, 10000)
+                    alloc1.reset()
+                    alloc2.reset()
+                else:  # q2_
+                    cb1 = dev.newCommandBuffer()
+                    cb1.beginCommandBufferWithAllocator_(alloc1)
+                    e1 = cb1.computeCommandEncoder()
+                    e1.setArgumentTable_(at1)
+                    _disp(e1, at1, "a", direction)
+                    e1.endEncoding()
+                    cb1.endCommandBuffer()
+                    cb2 = dev.newCommandBuffer()
+                    cb2.beginCommandBufferWithAllocator_(alloc2)
+                    e2 = cb2.computeCommandEncoder()
+                    e2.setArgumentTable_(at2)
+                    _disp(e2, at2, "b", direction)
+                    e2.endEncoding()
+                    cb2.endCommandBuffer()
+                    q1.commit_count_([cb1], 1)
+                    q1.signalEvent_value_(ev1, v)
+                    if cfg == "q2_event":
+                        q2.waitForEvent_value_(ev1, v)
+                    q2.commit_count_([cb2], 1)
+                    q2.signalEvent_value_(ev2, v)
+                    assert ev1.waitUntilSignaledValue_timeoutMS_(v, 10000)
+                    assert ev2.waitUntilSignaledValue_timeoutMS_(v, 10000)
+                    alloc1.reset()
+                    alloc2.reset()
+                if _stale(direction) > 0:
+                    stale_runs += 1
+            per_dir[direction] = {"stale_runs": stale_runs, "runs": runs}
+        out[cfg] = per_dir
+    return out
+
+
 def run_all():
     return {"ordering": ordering(), "limits": limits()}
