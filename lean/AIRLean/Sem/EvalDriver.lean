@@ -2219,6 +2219,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     tsz.x * tsz.y * tsz.z > 0
   let mut pos := 0
   let mut stopLoop := false
+  let mut workerCfgs : Array Finder.Cfg := #[]
   while pos < totalLen && !stopLoop do
     -- an access-set run stops at its time limit (`Machine.run`), between threadgroups
     if let some dl := deadline then
@@ -2238,7 +2239,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
           if tgNonEmpty tg then items := items.push (cur, tg)
       if items.size ≥ 2 then
         let baseNanSize := g.r.nan.size
-        let outs : Array (Option ParOut) ← do
+        let (outs, workerCfgs') : Array (Option ParOut) × Array Finder.Cfg ← do
           let (msBase, devIds) := wrapMsOv g.r.ms g.r.tgIds
           let mBase := g.m
           let tgs0 := g.r.tgs
@@ -2253,23 +2254,31 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
             let lo := w * baseChunk + min w rem
             let len := baseChunk + (if w < rem then 1 else 0)
             (lo, lo + len)
-          let mut tasks : Array (Task (Array (Option ParOut))) := Array.mkEmpty (nw - 1)
+          let mut tasks : Array (Task (Finder.Cfg × Array (Option ParOut))) := Array.mkEmpty (nw - 1)
           for w in [1 : nw] do
             let (lo, hi) := sliceOf w
             let slice := (items.extract lo hi).map (·.2)
             let ser0 := tgs0 + lo
+            let cachedCfg? := workerCfgs[w - 1]?
             tasks := tasks.push (Task.spawn fun _ =>
-              let wCfg := buildWorkerCfg mod kernel ftz rcp? math? s.globals genericSet
-                allocSizes cap info' extents' stores' annotated pl st prep.written
-                prep.volatile s.unbound
-              runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice ser0)
+              let wCfg := match cachedCfg? with
+                | some c => c
+                | none => buildWorkerCfg mod kernel ftz rcp? math? s.globals genericSet
+                    allocSizes cap info' extents' stores' annotated pl st prep.written
+                    prep.volatile s.unbound
+              (wCfg, runParChunk wCfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice ser0))
           let (lo0, hi0) := sliceOf 0
           let slice0 := (items.extract lo0 hi0).map (·.2)
           let out0 := runParChunk cfg s args gs mBase msBase devIds rSnap tgAllocsInfo slice0 tgs0
           let mut outs := out0
-          for t in tasks do
-            outs := outs ++ t.get
-          pure outs
+          let mut cfgs := workerCfgs
+          for h : i in [0 : tasks.size] do
+            let (wCfg, wOut) := tasks[i].get
+            if i ≥ cfgs.size then
+              cfgs := cfgs.push wCfg
+            outs := outs ++ wOut
+          pure (outs, cfgs)
+        workerCfgs := workerCfgs'
         let mut batchW : BatchWrites := {}
         let mut fellBack := false
         for i in [0 : items.size] do
