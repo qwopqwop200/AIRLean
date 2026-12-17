@@ -80,10 +80,28 @@ def test_unchecked_gather_faults():
     assert cex["fault"].startswith("read of 4 bytes")
 
 
-def test_unmodelled_kernel_refuted_by_a_concrete_run():
-    # a store at a computed offset is not modelled symbolically; a random input stores past `out`
-    r = prove.prove(EX / "scatter.metal", EX / "scatter.spec")
-    assert "store at a non-constant offset" in r["symbolic"], r
+def test_unmodelled_kernel_refuted_by_a_concrete_run(tmp_path):
+    # an atomic instruction is not modelled symbolically; a random input writes past `out`
+    src = tmp_path / "unmod.metal"
+    src.write_text(
+        "#include <metal_stdlib>\n"
+        "using namespace metal;\n"
+        "kernel void atom_oob(device atomic_uint* cnt [[buffer(0)]],\n"
+        "                     device const uint* idx [[buffer(1)]],\n"
+        "                     device uint* out [[buffer(2)]],\n"
+        "                     uint i [[thread_position_in_grid]]) {\n"
+        "  atomic_fetch_add_explicit(cnt, 1u, memory_order_relaxed);\n"
+        "  out[idx[i]] = i;\n"
+        "}\n"
+    )
+    spec = _spec(
+        tmp_path,
+        "kernel atom_oob\ngrid 4\nthreadgroup 4\n"
+        "buffer 0 cnt u32[1]\nbuffer 1 idx u32[4]\nbuffer 2 out u32[4]\n"
+        "ensure for i in 0..4: out[i] < 4\n",
+    )
+    r = prove.prove(src, spec)
+    assert "symbolic" in r and r["symbolic"], r
     cex = r["counterexample"]
     assert cex["kind"] == "fault" and cex["fault"].startswith("write of 4 bytes")
     assert cex["origin"].startswith("sample")

@@ -581,34 +581,39 @@ open AIRLean.Sem.Group (Loc)
 /-- Byte `i` of a store at offset `o` of allocation `(as, al)`. -/
 def sloc (as al o i : Nat) : Loc := { space := as, alloc := al, off := o + i }
 
-/-- One byte of `explore`'s store into the path's writes. -/
+/-- One byte of `explore`'s constant-offset store into the path's writes and write guards. -/
 def storeStep (bs : Array Arg) (as al o : Nat) :
-    Std.HashMap Loc Arg × Array Loc → Nat → Std.HashMap Loc Arg × Array Loc :=
-  fun (w, wo) i =>
+    Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg → Nat →
+      Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg :=
+  fun (w, wo, wc) i =>
     let l : Loc := { space := as, alloc := al, off := o + i }
-    (w.insert l bs[i]!, if w.contains l then wo else wo.push l)
+    (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1))
 
 theorem sloc_inj {as al o i j : Nat} (h : sloc as al o i = sloc as al o j) : i = j := by
   simp only [sloc, Loc.mk.injEq] at h; omega
 
 theorem storeFold_spec (bs : Array Arg) (as al o : Nat) (w0 : Std.HashMap Loc Arg)
-    (wo0 : Array Loc) : ∀ k, let F := (List.range k).foldl (storeStep bs as al o) (w0, wo0)
+    (wo0 : Array Loc) (wc0 : Std.HashMap Loc Arg) :
+    ∀ k, let F := (List.range k).foldl (storeStep bs as al o) (w0, wo0, wc0)
     (∀ i < k, F.1.get? (sloc as al o i) = some bs[i]!) ∧
     (∀ l, (∀ i < k, l ≠ sloc as al o i) → F.1.get? l = w0.get? l) ∧
-    (∀ l ∈ wo0, l ∈ F.2) ∧
-    (∀ l ∈ F.2, l ∈ wo0 ∨ ∃ i < k, l = sloc as al o i) ∧
-    ((∀ l, l ∈ wo0 ↔ w0.contains l) → (∀ i < k, sloc as al o i ∈ F.2) ∧
-      ∀ l, l ∈ F.2 ↔ F.1.contains l)
+    (∀ l ∈ wo0, l ∈ F.2.1) ∧
+    (∀ l ∈ F.2.1, l ∈ wo0 ∨ ∃ i < k, l = sloc as al o i) ∧
+    ((∀ l, l ∈ wo0 ↔ w0.contains l) → (∀ i < k, sloc as al o i ∈ F.2.1) ∧
+      ∀ l, l ∈ F.2.1 ↔ F.1.contains l) ∧
+    (∀ i < k, F.2.2.get? (sloc as al o i) = some (.imm 1)) ∧
+    (∀ l, (∀ i < k, l ≠ sloc as al o i) → F.2.2.get? l = wc0.get? l)
   | 0 => by simp
   | k + 1 => by
-    obtain ⟨h1, h2, h3, h4, h5⟩ := storeFold_spec bs as al o w0 wo0 k
+    obtain ⟨h1, h2, h3, h4, h5, h6, h7⟩ := storeFold_spec bs as al o w0 wo0 wc0 k
     simp only [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
-    generalize (List.range k).foldl (storeStep bs as al o) (w0, wo0) = F at *
-    obtain ⟨w, wo⟩ := F
+    generalize (List.range k).foldl (storeStep bs as al o) (w0, wo0, wc0) = F at *
+    obtain ⟨w, wo, wc⟩ := F
     simp only [storeStep] at *
     have hl : ∀ i, { space := as, alloc := al, off := o + i : Loc } = sloc as al o i := fun _ => rfl
     simp only [hl]
-    refine ⟨fun i hi => ?_, fun l hl' => ?_, fun l hl' => ?_, fun l hl' => ?_, fun hw => ?_⟩
+    refine ⟨fun i hi => ?_, fun l hl' => ?_, fun l hl' => ?_, fun l hl' => ?_, fun hw => ?_,
+      fun i hi => ?_, fun l hl' => ?_⟩
     · rw [Std.HashMap.get?_insert]
       by_cases hik : i = k
       · subst hik; simp
@@ -656,6 +661,16 @@ theorem storeFold_spec (bs : Array Arg) (as al o : Nat) (w0 : Std.HashMap Loc Ar
           · subst e; simp
           · have e' : ¬ l = sloc as al o k := fun h => e h.symm
             simp [e, e']
+    · rw [Std.HashMap.get?_insert]
+      by_cases hik : i = k
+      · subst hik; simp
+      · have : (sloc as al o k == sloc as al o i) = false := by
+          simp only [beq_eq_false_iff_ne]; exact fun e => hik (sloc_inj e).symm
+        rw [this]; exact h6 i (by omega)
+    · rw [Std.HashMap.get?_insert]
+      have : (sloc as al o k == l) = false := by
+        simp only [beq_eq_false_iff_ne]; exact fun e => hl' k (by omega) e.symm
+      rw [this]; exact h7 l fun i hi => hl' i (by omega)
 
 /-- Inserting the elements of an array into a hash set. -/
 theorem hs_foldl_insert {α : Type} [BEq α] [Hashable α] [LawfulBEq α] (xs : Array α)

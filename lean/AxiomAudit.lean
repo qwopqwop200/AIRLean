@@ -721,3 +721,8 @@ end AxiomAudit
   AIRLean.Prove.IntObl.call_mad_hi
   AIRLean.Prove.IntObl.call_norm_fc
   AIRLean.Prove.GroupLink.go_lifetime
+  AIRLean.Prove.selOf_ok
+  AIRLean.Prove.scatterStore_ok
+  AIRLean.Prove.ex_scatter
+  AIRLean.Prove.wcond_fold_ok
+  AIRLean.Prove.raceCheck_ok
