@@ -479,13 +479,19 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     if !targets.any (·.1 == bid) then targets := targets.push (bid, k, 0)
   let holderOf (i : Int) : String := ((holders.reverse.find? (·.1 == i)).map (·.2)).getD ""
   let rawFixups := match Rec.get? o "pointer_fixups" with | some (.arr a) => a | _ => #[]
+  let texs := match Rec.get? o "textures" with | some (.arr a) => a | _ => #[]
+  let texBids : Array String := texs.filterMap fun t =>
+    match Rec.get? t "buffer" with
+    | some (.str bid) => if bid.isEmpty then none else some bid
+    | _ => none
   let howOf (f : Json) : Option String :=
     if Rec.get? f "in" == some (.str "resource") then some "taint"
     else pointerHolder (match (Rec.get? f "index").bind intOf? with | some i => holderOf i | none => "")
   let wanted := rawFixups.filterMap fun f => if (howOf f).isSome then Rec.get? f "target" else none
   for r in d.resources do
     let bid := r.bufferId
-    if bid == "" || targets.any (·.1 == bid) || !wanted.contains (.str bid) then continue
+    let isTexBack := r.resident == some "texture" && texBids.contains bid
+    if bid == "" || targets.any (·.1 == bid) || !(wanted.contains (.str bid) || isTexBack) then continue
     if r.resident == some "none" && r.gpuAddress.any (· != 0) then
       let size := max (r.allocLength.getD 0) (r.offset + r.length)
       let lo : Int := (r.gpuAddress.getD 0 : Int) - r.offset
@@ -577,8 +583,8 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     | some (_, _, ta', toff') => (ha, pos, ta', toff', host)
     | none => (ha, pos, ta, toff, host) }
   -- the textures (`texture.setup`): one made from a buffer lies in the first view of it it fits
-  -- in (`_place`); one that cannot be placed taints that buffer if it may write it
-  let texs := match Rec.get? o "textures" with | some (.arr a) => a | _ => #[]
+  -- in (`_place`), or in a backing resource allocation created for a buffer-backed texture;
+  -- one that cannot be placed taints that buffer if it may write it
   for ka in ki.args do
     if ka.kind != .texture then continue
     let idx := ka.location.getD 0
@@ -598,7 +604,7 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     let back : Option (Nat × Nat × Nat) :=
       if nat "type" 0 == 2 && nat "mipmap_levels" 1 == 1 && bpp > 0 && bpr > 0 && h > 0 && toff.isSome
          && !hasSwizzle && !nonZeroBase then
-        s.views.findSome? fun v =>
+        let fromView := s.views.findSome? fun v =>
           if v.b.bufferId != bid then none else
           let a := s.allocs[v.alloc]!
           -- the texel (0, 0) in the allocation: the kernel's pointer is at the binding's offset
@@ -606,6 +612,14 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
           let o : Int := toff.getD 0 - (if wholeAllocs.any (·.2.2 == v.alloc) then 0 else (v.b.offset : Int))
           if 0 ≤ o && o + ((h - 1) * bpr + w * bpp) ≤ a.size then some (v.alloc, o.toNat + a.sbase, bpr)
           else none
+        fromView.orElse fun _ =>
+          targets.findSome? fun (tbid, k, start) =>
+            if tbid != bid || start != 0 then none else
+            let a := s.allocs[k]!
+            if !a.resource || a.space != 1 || s.stores[a.store]!.sp.isSome then none else
+            let o : Int := toff.getD 0
+            if 0 ≤ o && o + ((h - 1) * bpr + w * bpp) ≤ a.size then some (k, o.toNat + a.sbase, bpr)
+            else none
       else none
     if back.isSome then
       s := { s with texs := s.texs.modify (s.texs.size - 1) fun (i, n, e, _) => (i, n, e, back) }

@@ -274,6 +274,7 @@ static void drop_gpu_snaps(NSArray *gs);
     BOOL tgset[MAXB];
     BOOL textures;
     NSMutableDictionary *texs; // NSNumber(index) -> bound texture (texture_dict), see "textures"
+    NSMutableDictionary *texBufs; // NSNumber(index) -> backing id<MTLBuffer> of buffer-backed texture
     NSMutableIndexSet *samplers;  // indices of bound sampler states
     BOOL heaps;
     BOOL tables;               // visible function tables: calls the replay cannot rebuild
@@ -2975,6 +2976,20 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         [e->noneSeqs addObject:@(seq)];
         if (e->cb) { LOCK; [e->cb->noneSeqs addObject:@(seq)]; UNLOCK; }
     }
+    // Include backing MTLBuffers of bound buffer-backed textures in resources (for Stage B
+    // texture-backed buffer views) and in `bound` (so the dispatch event lists their uid).
+    for (NSNumber *k in [e->texBufs.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+        id<MTLBuffer> tb = e->texBufs[k];
+        if (!tb) continue;
+        BOOL seen = NO;
+        for (NSArray *a in bound) if (a[1] == tb) { seen = YES; break; }
+        if (!seen) {
+            NSMutableDictionary *bd = binding_dict(tb, -1, 0, NULL, cb, seq);
+            bd[@"resident"] = @"texture";
+            [res addObject:bd];
+            [bound addObject:@[@(-1), tb, @0]];
+        }
+    }
     // a signature whose launch reaches memory through GPU pointers or useResource: is never
     // skipped (where the pointers lead is not part of it, see dedupe_signature)
     if (sig && !skipped && (fix.count || res.count)) { LOCK; [g_keepsigs addObject:sig]; UNLOCK; }
@@ -2984,7 +2999,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     d[@"resources"] = res;
     d[@"pointer_fixups"] = fix;
     if (skipped) d[@"skipped"] = skipped;
-    BOOL texmem = put_textures(d, e);
+    (void)put_textures(d, e);
     d[@"seq"] = @(seq);
     d[@"command_buffer"] = @(cb ? cb->cbid : 0);
     d[@"fmt"] = @(atoi(MTLREC_FORMAT_VERSION));    // the major version
@@ -3030,7 +3045,6 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         if (t_icb_call) ev[@"icb_call"] = @(t_icb_call);
         if (t_icb_pend) ev[@"icb_pending"] = @[@(t_icb_cmd), @(t_icb_cmd + 1)];
         emit(ev);
-        if (texmem) emit(@{@"ev": @"blit", @"op": @"copy", @"enc": @(e->eid), @"cb": @(cb ? cb->cbid : 0)});
     }
     if (cb) {
         for (NSArray *a in bound) {
@@ -4653,6 +4667,7 @@ static void bind_texture(id enc, id t, NSUInteger idx) {
     if (!e) return;
     if (!t) {
         [e->texs removeObjectForKey:@(idx)];
+        [e->texBufs removeObjectForKey:@(idx)];
         e->textures = (e->texs.count > 0 || e->samplers.count > 0);
         return;
     }
@@ -4660,7 +4675,13 @@ static void bind_texture(id enc, id t, NSUInteger idx) {
     if (!e->texs) e->texs = [NSMutableDictionary dictionary];
     e->texs[@(idx)] = texture_dict(t, idx);
     id b = texture_buffer(t);
-    if (b) { register_buffer(b); touch(e->cb, b); }
+    if (b) {
+        if (!e->texBufs) e->texBufs = [NSMutableDictionary dictionary];
+        e->texBufs[@(idx)] = b;
+        register_buffer(b);
+    } else {
+        [e->texBufs removeObjectForKey:@(idx)];
+    }
 }
 static void bind_sampler(id enc, id s, NSUInteger idx) {
     RecEnc *e = enc_state(enc);
@@ -4728,69 +4749,117 @@ static void hook_texture_bindings(Class c) {
 // A blit (or a Metal 4 copy or fill) writes `dst`: a buffer, or a texture whose memory may be a
 // buffer's.
 static void mtl4_blit_op(RecEnc *e);
-static void blit_wrote(id enc, id dst) {
+static NSUInteger tensor_buffer_offset(id t) {
+    @try {
+        if ([t respondsToSelector:@selector(bufferOffset)])
+            return ((NSUInteger (*)(id, SEL))objc_msgSend)(t, @selector(bufferOffset));
+    } @catch (NSException *ex) {}
+    return 0;
+}
+static id<MTLBuffer> res_backing_buf(id obj, NSUInteger *outOff) {
+    if (!obj) return nil;
+    if ([obj conformsToProtocol:@protocol(MTLBuffer)]) return (id<MTLBuffer>)obj;
+    if ([obj conformsToProtocol:@protocol(MTLTexture)]) {
+        id<MTLTexture> owner = texture_buffer_owner((id<MTLTexture>)obj);
+        if (owner && owner.buffer) {
+            if (outOff) *outOff = owner.bufferOffset;
+            return owner.buffer;
+        }
+        return nil;
+    }
+    @try {
+        if ([obj respondsToSelector:@selector(buffer)]) {
+            id b = [obj buffer];
+            if (b && [b conformsToProtocol:@protocol(MTLBuffer)]) {
+                if (outOff) *outOff = tensor_buffer_offset(obj);
+                return (id<MTLBuffer>)b;
+            }
+        }
+    } @catch (NSException *ex) {}
+    return nil;
+}
+static NSUInteger tex_copy_bytes(NSUInteger bpr, NSUInteger bpi, MTLSize sz, id<MTLBuffer> fallback, NSUInteger off) {
+    NSUInteger n = bpi ? bpi * (sz.depth ?: 1) : (bpr * (sz.height ?: 1) * (sz.depth ?: 1));
+    if (!n && fallback && fallback.length > off) n = fallback.length - off;
+    return n;
+}
+// A texture or tensor blit copying from `src` to `dst`: resolves buffer-backed textures and
+// tensors to their underlying MTLBuffers and emits a named "blit" event for hazard ordering.
+static void blit_copy_res(id enc, id src, NSUInteger so, id dst, NSUInteger dof, NSUInteger sz) {
     RecEnc *e = enc_state(enc);
     mtl4_blit_op(e);
-    if (!e || !dst) return;
-    id b = [dst conformsToProtocol:@protocol(MTLBuffer)] ? dst : texture_buffer(dst);
-    if (!b) return;             // a texture of its own: no buffer's memory changes
-    register_buffer(b);
-    touch(e->cb, b);
-    enc_event(enc, @"blit", @{@"op": @"copy"});
+    if (!e) return;
+    NSUInteger srcOff = so, dstOff = dof;
+    id<MTLBuffer> sb = res_backing_buf(src, &srcOff);
+    id<MTLBuffer> db = res_backing_buf(dst, &dstOff);
+    if (!sb && !db) return;
+    if (sb) register_buffer(sb);
+    if (db) { register_buffer(db); touch(e->cb, db); }
+    NSUInteger nbytes = sz;
+    if (!nbytes) {
+        NSUInteger slen = (sb && sb.length > srcOff) ? (sb.length - srcOff) : 0;
+        NSUInteger dlen = (db && db.length > dstOff) ? (db.length - dstOff) : 0;
+        nbytes = (slen && dlen) ? MIN(slen, dlen) : (slen ?: dlen);
+    }
+    if (!g_events_on) return;
+    NSMutableDictionary *ev = [@{@"op": @"copy", @"size": @(nbytes)} mutableCopy];
+    if (sb) { ev[@"src"] = bref(sb); ev[@"src_off"] = @(srcOff); }
+    if (db) { ev[@"dst"] = bref(db); ev[@"dst_off"] = @(dstOff); }
+    enc_event(enc, @"blit", ev);
 }
 // Texture copies of a blit encoder, and of a Metal 4 compute encoder (the same selectors).
 static void hook_texture_blits(Class c) {
     HOOK(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
          ^void(id self, id src, NSUInteger ss, NSUInteger sl, MTLOrigin so, MTLSize sz, id dst, NSUInteger ds, NSUInteger dl, MTLOrigin dor) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, 0, dst, 0, 0);
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLOrigin, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin))_o)(self, _s, src, ss, sl, so, sz, dst, ds, dl, dor);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromTexture:sourceSlice:sourceLevel:toTexture:destinationSlice:destinationLevel:sliceCount:levelCount:",
          ^void(id self, id src, NSUInteger ss, NSUInteger sl, id dst, NSUInteger ds, NSUInteger dl, NSUInteger sc, NSUInteger lc) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, 0, dst, 0, 0);
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, id, NSUInteger, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, src, ss, sl, dst, ds, dl, sc, lc);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromTexture:toTexture:", ^void(id self, id src, id dst) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, 0, dst, 0, 0);
         ((void (*)(id, SEL, id, id))_o)(self, _s, src, dst);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:",
          ^void(id self, id src, NSUInteger so, NSUInteger bpr, NSUInteger bpi, MTLSize sz, id dst, NSUInteger ds, NSUInteger dl, MTLOrigin dor) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, so, dst, 0, tex_copy_bytes(bpr, bpi, sz, src, so));
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin))_o)(self, _s, src, so, bpr, bpi, sz, dst, ds, dl, dor);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromBuffer:sourceOffset:sourceBytesPerRow:sourceBytesPerImage:sourceSize:toTexture:destinationSlice:destinationLevel:destinationOrigin:options:",
          ^void(id self, id src, NSUInteger so, NSUInteger bpr, NSUInteger bpi, MTLSize sz, id dst, NSUInteger ds, NSUInteger dl, MTLOrigin dor, NSUInteger opt) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, so, dst, 0, tex_copy_bytes(bpr, bpi, sz, src, so));
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger, MTLSize, id, NSUInteger, NSUInteger, MTLOrigin, NSUInteger))_o)(self, _s, src, so, bpr, bpi, sz, dst, ds, dl, dor, opt);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:",
          ^void(id self, id src, NSUInteger ss, NSUInteger sl, MTLOrigin so, MTLSize sz, id dst, NSUInteger dof, NSUInteger bpr, NSUInteger bpi) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, 0, dst, dof, tex_copy_bytes(bpr, bpi, sz, dst, dof));
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLOrigin, MTLSize, id, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, src, ss, sl, so, sz, dst, dof, bpr, bpi);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromTexture:sourceSlice:sourceLevel:sourceOrigin:sourceSize:toBuffer:destinationOffset:destinationBytesPerRow:destinationBytesPerImage:options:",
          ^void(id self, id src, NSUInteger ss, NSUInteger sl, MTLOrigin so, MTLSize sz, id dst, NSUInteger dof, NSUInteger bpr, NSUInteger bpi, NSUInteger opt) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, dst);
+        if (outer) blit_copy_res(self, src, 0, dst, dof, tex_copy_bytes(bpr, bpi, sz, dst, dof));
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLOrigin, MTLSize, id, NSUInteger, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, src, ss, sl, so, sz, dst, dof, bpr, bpi, opt);
         ENC_LEAVE;
     });
     HOOK(c, "generateMipmapsForTexture:", ^void(id self, id t) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, t);
+        if (outer) blit_copy_res(self, t, 0, t, 0, 0);
         ((void (*)(id, SEL, id))_o)(self, _s, t);
         ENC_LEAVE;
     });
@@ -5539,9 +5608,6 @@ static void mtl4_execute(id enc, id icb, NSRange rg, NSString *how) {
         t_m4 = nil;
     }
 }
-static id tensor_buffer(id t) {
-    @try { return [t respondsToSelector:@selector(buffer)] ? [t buffer] : nil; } @catch (NSException *ex) { return nil; }
-}
 
 static void hook_device_mtl4(Class c) {
     Class oc = NSClassFromString(@"MTL4CommitOptions");
@@ -6083,14 +6149,14 @@ static void hook_mtl4_encoder_class(Class c) {
     HOOK(c, "copyFromTensor:sourceOrigin:sourceDimensions:toTensor:destinationOrigin:destinationDimensions:",
          ^void(id self, id src, id so, id sd, id dst, id dor, id dd) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, tensor_buffer(dst));
+        if (outer) blit_copy_res(self, src, 0, dst, 0, 0);
         ((void (*)(id, SEL, id, id, id, id, id, id))_o)(self, _s, src, so, sd, dst, dor, dd);
         ENC_LEAVE;
     });
     HOOK(c, "copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:",
          ^void(id self, id src, id so, id sd, NSInteger sp, id dst, id dor, id dd, NSInteger dp) {
         ENC_ENTER(_n);
-        if (outer) blit_wrote(self, tensor_buffer(dst));
+        if (outer) blit_copy_res(self, src, 0, dst, 0, 0);
         ((void (*)(id, SEL, id, id, id, NSInteger, id, id, id, NSInteger))_o)(self, _s, src, so, sd, sp, dst, dor, dd, dp);
         ENC_LEAVE;
     });

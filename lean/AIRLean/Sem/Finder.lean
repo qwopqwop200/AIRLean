@@ -3056,11 +3056,11 @@ the shadow of its first DEFINITE race when it holds no poison-like value, and th
 SUSPECT until that value reaches a use (`Run.add`). -/
 def Run.access (r : Run) (j : Nat) (s : FT) (l : Loc) (n : Nat) (write atomic : Bool) (line : Nat)
     (m : Mem) : Except String (Run × FT) := do
+  let r := r.hzRec l n write atomic s.rtaint
   if s.quiet then return (r, { s with quiet := false, via := none })
   -- a race names the view the access went through, at the word's offset there (`Machine._race`)
   let via := s.via.filter fun (_, h, _) => h == l.alloc
   let s := { s with via := none }
-  let r := r.hzRec l n write atomic s.rtaint
   let trk := if atomic then r.rc.trkW.contains l.alloc || r.rc.trkR.contains l.alloc
     else if write then r.rc.trkW.contains l.alloc else r.rc.trkR.contains l.alloc
   let r := r.pfRec s l n write atomic trk line
