@@ -9,14 +9,16 @@ re-run rule (airlean/fuzz/triage.py, Triage.run: 3 of 3 runs, the CPU passes, a 
   kernel's AIR (argument types; a store-only output of unknown type takes the one float type
   the kernel stores), never from a guess, so Apple code (no AIR without --apple-air) and
   byte buffers of unknown type are not judged. The output is read from the after-snapshot of
-  the command buffer when no later dispatch of it binds the buffer, else from the exact
-  snapshot of the next dispatch that binds the buffer (blits in between are not tracked).
-  A binding without a buffer id is read only from the after-snapshot, and only when its
-  dispatch is the last of the command buffer.
+  the command buffer when no later dispatch or blit of it overwrites the binding's byte range,
+  else from the exact snapshot of the next dispatch that reads that byte range (following
+  recorded blit copies from `<rec>.events.jsonl` and matching sub-allocated pooled buffers by
+  byte interval rather than buffer id alone). A binding without a buffer id is read only from
+  the after-snapshot, and only when its dispatch is the last of the command buffer.
   Only elements whose bytes changed count when the dispatch's own snapshot of that binding is
   exact. Every binding the kernel may read (all but write-only ones; constant-space structs are
   host parameters and are not checked) must be exact and finite, or the dispatch is not
-  named: a NaN that came in through an input is not born there.
+  named: a NaN that came in through an input is not born there. Each image entry also carries
+  `lineage`, the multi-hop compute and blit propagation chain forward from the origin.
 * `nan_births(d)` (`--instr`): the origin dispatch run again in the Lean evaluator on its exact
   inputs (`leaneval --births`), naming the first instructions that make NaN or Inf from finite
   operands and, for arithmetic, conversions, sqrt and fma, the cause (0/0, division or
@@ -211,21 +213,338 @@ def _origin(images: list) -> list:
                         for ls in images])
 
 
+def _overlaps(lo1: int, hi1: int, lo2: int, hi2: int) -> bool:
+    return lo1 < hi2 and lo2 < hi1
+
+
+def _read_timeline_events(rec) -> dict:
+    """Read dispatch and blit events from `<rec>.events.jsonl`, grouped by `(pid, epoch)`."""
+    from .recording import read_lines
+    path = Path(str(rec) + ".events.jsonl")
+    if not path.exists():
+        return {}
+    by_image: dict = {}
+    for _no, r in read_lines(path, []):
+        ev = r.get("ev")
+        if ev not in ("dispatch", "blit"):
+            continue
+        img = (r.get("pid", 0), r.get("epoch", 0))
+        by_image.setdefault(img, []).append(r)
+    for evs in by_image.values():
+        if all(isinstance(r.get("n"), int) for r in evs):
+            evs.sort(key=lambda r: r["n"])
+    return by_image
+
+
+def _build_timeline(xs: list, raw_events: list) -> tuple[list, dict]:
+    """Unified ordered list of compute dispatches and blits for one process image, plus
+    `seq -> timeline index`."""
+    seq_set = {d.seq for d in xs}
+    timeline: list = []
+    pos_of_seq: dict = {}
+    if raw_events:
+        for r in raw_events:
+            ev = r.get("ev")
+            if ev == "dispatch":
+                seq = r.get("seq")
+                if seq in seq_set and seq not in pos_of_seq:
+                    pos_of_seq[seq] = len(timeline)
+                    timeline.append(("dispatch", seq, r.get("cb", 0)))
+            elif ev == "blit":
+                src = r.get("src") or [None, 0]
+                dst = r.get("dst") or [None, 0]
+                src_bid = src[0] if isinstance(src, (list, tuple)) and src else None
+                dst_bid = dst[0] if isinstance(dst, (list, tuple)) and dst else None
+                timeline.append((
+                    "blit",
+                    str(r.get("op", "copy")),
+                    src_bid or "",
+                    int(r.get("src_off", 0) or 0),
+                    dst_bid or "",
+                    int(r.get("dst_off", 0) or 0),
+                    int(r.get("size", 0) or 0),
+                    r.get("cb", 0),
+                ))
+    for d in xs:
+        if d.seq not in pos_of_seq:
+            pos_of_seq[d.seq] = len(timeline)
+            timeline.append(("dispatch", d.seq, d.command_buffer))
+    return timeline, pos_of_seq
+
+
+def _may_write_region(d: Dispatch, bid: str, lo: int, hi: int, types: dict) -> bool:
+    """True when dispatch `d` binds `bid` at an interval overlapping `[lo, hi)` with write or
+    unknown access."""
+    if not bid or lo >= hi:
+        return False
+    overlapping = [b for b in d.buffers if b.buffer_id == bid and _overlaps(*_region(b), lo, hi)]
+    if not overlapping:
+        return False
+    kinds = _types(d, types)
+    if kinds is None:
+        return True
+    return any(kinds.get(b.index, (None, None, None))[1] != "read" for b in overlapping)
+
+
+def _after_valid_for_region(timeline: list, start_pos: int, cb, bid: str, lo: int, hi: int,
+                            seq_map: dict, types: dict) -> bool:
+    """True when no later operation in command buffer `cb` overwrites `(bid, [lo, hi))`."""
+    for item in timeline[start_pos + 1:]:
+        if item[0] == "dispatch":
+            _, eseq, ecb = item
+            if ecb != cb:
+                continue
+            if not bid:
+                return False
+            e = seq_map.get(eseq)
+            if e is not None and _may_write_region(e, bid, lo, hi, types):
+                return False
+        else:
+            _, _op, _sbid, _soff, dbid, doff, size, bcb = item
+            if bcb != cb or not bid or not dbid or size <= 0:
+                continue
+            if dbid == bid and _overlaps(lo, hi, doff, doff + size):
+                return False
+    return True
+
+
+def _observe_region(d: Dispatch, b, lo: int, hi: int, *, timeline: list, pos_of_seq: dict,
+                    seq_map: dict, full: Callable, after: _After, types: dict) -> tuple:
+    """Observe the output bytes of binding `b` on `[lo, hi)` after dispatch `d`, checking
+    after-snapshots when unoverwritten in `d.command_buffer`, then following disjoint-offset
+    suballocations and recorded blit copies forward to the first exact reading snapshot."""
+    pos = pos_of_seq[d.seq]
+    if _after_valid_for_region(timeline, pos, d.command_buffer, b.buffer_id, lo, hi, seq_map, types):
+        a = after.get(d.key(), b.index)
+        if a is not None:
+            w = _window((b.offset, a), lo, hi)
+            if w is not None:
+                return w, "after-snapshot"
+    if not b.buffer_id or lo >= hi:
+        return None, None
+    aliases: list[tuple[str, int, int, tuple[str, ...]]] = [(b.buffer_id, lo, hi, ())]
+    for item in timeline[pos + 1:]:
+        if not aliases:
+            break
+        if item[0] == "blit":
+            _, op, sbid, soff, dbid, doff, size, _bcb = item
+            if size <= 0:
+                continue
+            added: list[tuple[str, int, int, tuple[str, ...]]] = []
+            if op == "copy" and sbid and dbid:
+                for abid, alo, ahi, chain in aliases:
+                    if abid == sbid and soff <= alo and ahi <= soff + size:
+                        dlo = doff + (alo - soff)
+                        dhi = doff + (ahi - soff)
+                        cand = (dbid, dlo, dhi, chain + (f"blit copy to {dbid}+{dlo}",))
+                        if len(aliases) + len(added) < 16 and not any(
+                            x[:3] == cand[:3] for x in (*aliases, *added)
+                        ):
+                            added.append(cand)
+            if dbid:
+                aliases = [
+                    x for x in aliases
+                    if not (x[0] == dbid and _overlaps(x[1], x[2], doff, doff + size))
+                ]
+            aliases.extend(added)
+        else:
+            _, eseq, _ecb = item
+            e = seq_map.get(eseq)
+            if e is None:
+                continue
+            # Fast metadata check before loading snapshots from disk.
+            touched = [
+                (abid, alo, ahi, chain)
+                for abid, alo, ahi, chain in aliases
+                if any(eb.buffer_id == abid and _overlaps(*_region(eb), alo, ahi) for eb in e.buffers)
+            ]
+            if not touched:
+                continue
+            fe = full(e)
+            for abid, alo, ahi, chain in touched:
+                for eb in fe.buffers:
+                    if eb.buffer_id == abid and eb.exact():
+                        w = _window(_span(eb), alo, ahi)
+                        if w is not None:
+                            prefix = f"{' -> '.join(chain)} -> " if chain else ""
+                            return w, f"{prefix}input of seq {e.seq}"
+            aliases = [
+                x for x in aliases
+                if not _may_write_region(e, x[0], x[1], x[2], types)
+            ]
+    return None, None
+
+
+def _trace_lineage(anchor: dict, role: str, *, timeline: list, pos_of_seq: dict,
+                   seq_map: dict, full: Callable, types: dict, max_hops: int = 32) -> list:
+    """Trace multi-hop NaN/Inf propagation forward from `anchor` through compute dispatches
+    (matched by buffer id + overlapping byte interval) and recorded blit copies."""
+    d0: Dispatch = anchor["d"]
+    tainted: list[tuple[str, int, int, Optional[str]]] = []
+    if role in ("origin", "first_output"):
+        out_kinds = {i: k for i, k, _n, _inf, _via in anchor["outputs"]}
+        for b in d0.buffers:
+            if b.index in out_kinds and b.buffer_id:
+                lo, hi = _region(b)
+                if lo < hi:
+                    tainted.append((b.buffer_id, lo, hi, out_kinds[b.index]))
+    else:
+        kinds0 = _types(d0, types) or {}
+        in_set = set(anchor["inputs_nan"])
+        for b in d0.buffers:
+            if b.index in in_set and b.buffer_id:
+                lo, hi = _region(b)
+                if lo < hi:
+                    tainted.append((b.buffer_id, lo, hi, kinds0.get(b.index, (None, None, None))[0]))
+
+    lineage: list[dict] = [{
+        "kind": "dispatch",
+        "role": role,
+        "seq": d0.seq,
+        "kernel": d0.kernel,
+        "outputs": anchor["outputs"],
+        "inputs_nan": anchor["inputs_nan"],
+    }]
+    if not tainted:
+        return lineage
+
+    for item in timeline[pos_of_seq[d0.seq] + 1:]:
+        if len(lineage) >= max_hops or not tainted:
+            break
+        if item[0] == "blit":
+            _, op, sbid, soff, dbid, doff, size, _bcb = item
+            if size <= 0:
+                continue
+            added: list[tuple[str, int, int, Optional[str]]] = []
+            if op == "copy" and sbid and dbid:
+                for tbid, tlo, thi, tkind in tainted:
+                    if tbid == sbid and _overlaps(tlo, thi, soff, soff + size):
+                        clo, chi = max(tlo, soff), min(thi, soff + size)
+                        dlo, dhi = doff + (clo - soff), doff + (chi - soff)
+                        added.append((dbid, dlo, dhi, tkind))
+            if dbid:
+                tainted = [
+                    x for x in tainted
+                    if not (x[0] == dbid and _overlaps(x[1], x[2], doff, doff + size))
+                ]
+            if added:
+                for x in added:
+                    if x[:3] not in {t[:3] for t in tainted}:
+                        tainted.append(x)
+                lineage.append({
+                    "kind": "blit",
+                    "op": op,
+                    "src": sbid,
+                    "src_offset": soff,
+                    "dst": dbid,
+                    "dst_offset": doff,
+                    "size": size,
+                })
+        else:
+            _, eseq, _ecb = item
+            e = seq_map.get(eseq)
+            if e is None:
+                continue
+            ekinds = _types(e, types)
+            matched_in: list[tuple] = []
+            for eb in e.buffers:
+                if not eb.buffer_id:
+                    continue
+                elo, ehi = _region(eb)
+                if elo >= ehi:
+                    continue
+                eaccess = ekinds.get(eb.index, (None, None, None))[1] if ekinds else None
+                if eaccess == "write":
+                    continue
+                for tbid, tlo, thi, tkind in tainted:
+                    if eb.buffer_id == tbid and _overlaps(elo, ehi, tlo, thi):
+                        matched_in.append((eb, max(elo, tlo), min(ehi, thi), tkind))
+                        break
+            if not matched_in:
+                tainted = [
+                    x for x in tainted
+                    if not _may_write_region(e, x[0], x[1], x[2], types)
+                ]
+                continue
+            # If every matched binding has an exact snapshot of a known float kind and none holds
+            # NaN/Inf on the overlapping slice, the NaN did not propagate into this dispatch.
+            fe = full(e)
+            fb_by_idx = {fb.index: fb for fb in fe.buffers}
+            verified_in: list[int] = []
+            confirmed_nan = 0
+            confirmed_inf = 0
+            all_exact_clean = True
+            for eb, olo, ohi, tkind in matched_in:
+                fb = fb_by_idx.get(eb.index)
+                ekind = (ekinds.get(eb.index, (None, None, None))[0] if ekinds else None) or tkind
+                if fb is not None and fb.exact() and ekind in FLOATS:
+                    w = _window(_span(fb), olo, ohi)
+                    if w is not None:
+                        nn, ni = nonfinite(ekind, w)
+                        if nn or ni:
+                            verified_in.append(eb.index)
+                            confirmed_nan += nn
+                            confirmed_inf += ni
+                            all_exact_clean = False
+                        continue
+                verified_in.append(eb.index)
+                all_exact_clean = False
+            if all_exact_clean:
+                tainted = [
+                    x for x in tainted
+                    if not _may_write_region(e, x[0], x[1], x[2], types)
+                ]
+                continue
+            out_bindings: list[int] = []
+            new_tainted: list[tuple[str, int, int, Optional[str]]] = []
+            for eb in e.buffers:
+                if not eb.buffer_id:
+                    continue
+                elo, ehi = _region(eb)
+                if elo >= ehi:
+                    continue
+                ekind, eaccess, _ = ekinds.get(eb.index, (None, None, None)) if ekinds else (None, None, None)
+                if eaccess in ("write", "read_write") or (ekinds is None and eb.index not in verified_in):
+                    out_bindings.append(eb.index)
+                    new_tainted.append((eb.buffer_id, elo, ehi, ekind if ekind in FLOATS else None))
+            tainted = [
+                x for x in tainted
+                if not _may_write_region(e, x[0], x[1], x[2], types)
+            ]
+            for nt in new_tainted:
+                if nt[:3] not in {t[:3] for t in tainted}:
+                    tainted.append(nt)
+            lineage.append({
+                "kind": "dispatch",
+                "role": "propagated",
+                "seq": e.seq,
+                "kernel": e.kernel,
+                "in_bindings": sorted(set(verified_in)),
+                "out_bindings": sorted(set(out_bindings)),
+                "nan_in": confirmed_nan,
+                "inf_in": confirmed_inf,
+            })
+    return lineage
+
+
 def dispatch_origin(rec, notes: Optional[list] = None) -> list:
     """One entry per process image of the recording, in file order: {"image", "launches",
-    "judged", "not_judged" {reason: n}, "unobserved", "origin", "first_output", "first_input"},
-    the origin and first ones a dispatch entry {"d", "outputs", "inputs_bad",
+    "judged", "not_judged" {reason: n}, "unobserved", "origin", "first_output", "first_input",
+    "lineage"}, the origin and first ones a dispatch entry {"d", "outputs", "inputs_bad",
     "inputs_nan"} or None:
       * origin: the first dispatch with exact, finite inputs and NaN/Inf in an output;
       * first_output: the first dispatch with NaN/Inf in an output, when it is not the origin
         ("why": its inputs were not all exact and finite);
       * first_input: the first dispatch with NaN/Inf in an exact input, when before the origin
-        (the NaN was made by a dispatch that could not be judged).
+        (the NaN was made by a dispatch that could not be judged);
+      * lineage: multi-hop compute + blit propagation chain forward from the origin (or first
+        output/input when no origin is named).
     Lean decides the rule (airlean.nanlean)."""
     from .pipeline import apple_air, apple_origin
     from .recording import read_without_snapshots
     ds, full = read_without_snapshots(rec, notes)
     after = _After(rec)
+    raw_events = _read_timeline_events(rec)
     images: dict = {}
     for d in ds:
         images.setdefault(d.key()[:2], []).append(d)
@@ -233,19 +552,9 @@ def dispatch_origin(rec, notes: Optional[list] = None) -> list:
     res, seen = [], []
     for image, xs in images.items():
         xs.sort(key=lambda d: d.seq)
-        # the next dispatch binding each buffer; the last binder of a buffer in a command buffer.
-        # A binding without a buffer id may be any buffer: it has no next binder, and only the
-        # last dispatch of its command buffer is its last binder.
-        nxt, later, last_in_cb = {}, {}, {}
-        for d in reversed(xs):
-            last_in_cb.setdefault((d.command_buffer, ""), d.seq)
-            for b in d.buffers:
-                if b.buffer_id:
-                    nxt[(d.seq, b.buffer_id)] = later.get(b.buffer_id)
-                    last_in_cb.setdefault((d.command_buffer, b.buffer_id), d.seq)
-            for b in d.buffers:
-                later[b.buffer_id] = d
-        ent = {"image": image, "launches": len(xs), "not_judged": {}, "unobserved": 0}
+        seq_map = {d.seq: d for d in xs}
+        timeline, pos_of_seq = _build_timeline(xs, raw_events.get(image, []))
+        ent = {"image": image, "launches": len(xs), "not_judged": {}, "unobserved": 0, "lineage": []}
         res.append(ent)
         launches, by_seq = [], {}
         for d in xs:
@@ -262,19 +571,14 @@ def dispatch_origin(rec, notes: Optional[list] = None) -> list:
             fd = full(d)
             unobserved = []
 
-            def observe(b, lo, hi, d=d, fd=fd, unobserved=unobserved):
-                if last_in_cb.get((d.command_buffer, b.buffer_id)) == d.seq:
-                    a = after.get(d.key(), b.index)
-                    if a is not None:
-                        return _window((b.offset, a), lo, hi), "after-snapshot"
-                e = nxt.get((d.seq, b.buffer_id))
-                if e is not None:
-                    fe = full(e)
-                    for eb in fe.buffers:
-                        if eb.buffer_id == b.buffer_id and eb.exact():
-                            w = _window(_span(eb), lo, hi)
-                            if w is not None:
-                                return w, f"input of seq {e.seq}"
+            def observe(b, lo, hi, d=d, unobserved=unobserved):
+                w, via = _observe_region(
+                    d, b, lo, hi,
+                    timeline=timeline, pos_of_seq=pos_of_seq, seq_map=seq_map,
+                    full=full, after=after, types=types,
+                )
+                if w is not None:
+                    return w, via
                 unobserved.append(b.index)
                 return None, None
             obs = _observe(fd, kinds, observe)
@@ -283,8 +587,10 @@ def dispatch_origin(rec, notes: Optional[list] = None) -> list:
             ent["unobserved"] += bool(unobserved)
             if _origin([[(d.seq, None, obs)]])[0]["origin"] is not None:
                 break                                   # the origin: the rest is not read
-        seen.append((ent, launches, by_seq))
-    for (ent, _ls, by_seq), a in zip(seen, _origin([ls for _e, ls, _b in seen])):
+        seen.append((ent, launches, by_seq, timeline, pos_of_seq, seq_map))
+    for (ent, _ls, by_seq, timeline, pos_of_seq, seq_map), a in zip(
+        seen, _origin([ls for _e, ls, _b, _t, _p, _s in seen])
+    ):
         ent["judged"] = a["judged"]
         for k in ("origin", "first_output", "first_input"):
             ent[k] = None if a[k] is None else dict(a[k][1], d=by_seq[a[k][0]])
@@ -293,6 +599,12 @@ def dispatch_origin(rec, notes: Optional[list] = None) -> list:
             fo["why"] = fo["inputs_bad"] + [f"binding {i} holds NaN/Inf" for i in fo["inputs_nan"]]
         if ent["origin"] is not None:
             ent["origin"]["d"] = full(ent["origin"]["d"])      # with its snapshots, for nan_births
+        anchor_role = next((r for r in ("origin", "first_output", "first_input") if ent[r] is not None), None)
+        if anchor_role is not None:
+            ent["lineage"] = _trace_lineage(
+                ent[anchor_role], anchor_role,
+                timeline=timeline, pos_of_seq=pos_of_seq, seq_map=seq_map, full=full, types=types,
+            )
     return res
 
 
@@ -353,6 +665,16 @@ def _outputs(outs) -> str:
     return "; ".join(f"binding {i} ({k}): {n} NaN, {inf} Inf (seen in the {via})" for i, k, n, inf, via in outs)
 
 
+def _fmt_lineage(lineage: list) -> str:
+    parts = []
+    for hop in lineage:
+        if hop["kind"] == "blit":
+            parts.append(f"blit {hop['op']} {hop['src']}+{hop['src_offset']}->{hop['dst']}+{hop['dst_offset']}")
+        else:
+            parts.append(f"seq {hop['seq']} {hop['kernel']}")
+    return " -> ".join(parts)
+
+
 def report_lines(res: list, instr: bool = False, failures: Optional[list] = None) -> list:
     """The text of `airlean nan-origin` for dispatch_origin's result; with instr, the origin's
     first NaN/Inf-making instructions (nan_births, whose tool failures go to failures)."""
@@ -382,10 +704,14 @@ def report_lines(res: list, instr: bool = False, failures: Optional[list] = None
                 out.append("no NaN or Inf in the outputs of the judged launches")
             else:
                 out.append("no launch with exact, finite inputs made NaN or Inf")
+            if len(ent.get("lineage") or []) > 1:
+                out.append(f"  propagation ({len(ent['lineage'])} hops): {_fmt_lineage(ent['lineage'])}")
             continue
         d = o["d"]
         out.append(f"NaN/Inf origin: seq {d.seq} {d.kernel}{_owner_and_site(d)}")
         out.append(f"  {_outputs(o['outputs'])}, from exact inputs without NaN or Inf")
+        if len(ent.get("lineage") or []) > 1:
+            out.append(f"  propagation ({len(ent['lineage'])} hops): {_fmt_lineage(ent['lineage'])}")
         if instr:
             out += _instr_lines(d, failures)
     out.append("a lead, not a finding: a library bug is CONFIRMED only by the fuzzer's GPU re-run "
