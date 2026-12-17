@@ -277,3 +277,60 @@ def test_xdist_controller_aggregates_worker_summaries_and_overhead(tmp_path):
     assert "test_a.py::test_1: 0 confirmed, 0 definite, 1 suspect; 2 of 2 launches fully analysed" in out
     assert "2 test(s) checked across 2 xdist worker(s); recordings deleted" in out
     assert "overhead: 0.20s test, 0.60s analysis" in out
+
+
+def test_xdist_real_parallel_workers_e2e(pytester, tmp_path):
+    """L6: real `pytest -n 2` E2E run of the airlean pytest plugin across 2 xdist workers."""
+    sess = tmp_path / "real_xdist_session"
+    sess.mkdir()
+    pytester.makeconftest(
+        """
+from airlean import analyze, api, client, pytest_plugin
+from airlean.dispatch import Finding, SUSPECT
+
+client.running = lambda: True
+api.begin = lambda rec: None
+api.end = lambda scratch: None
+api.move = lambda path: None
+
+def _fake_analyse(rec, options=None):
+    res = analyze.Analysis()
+    res.findings = [Finding("oob-read", SUSPECT, "k", f"from {rec.name}")]
+    res.coverage.launches = res.coverage.full = 1
+    return res
+
+api.analyse = _fake_analyse
+"""
+    )
+    pytester.makepyfile(
+        """
+import pytest
+
+@pytest.mark.airlean
+def test_w1():
+    pass
+
+@pytest.mark.airlean
+def test_w2():
+    pass
+
+@pytest.mark.airlean
+def test_w3():
+    pass
+
+@pytest.mark.airlean
+def test_w4():
+    pass
+"""
+    )
+    import os
+    env = {**os.environ, "MTLREC_OUT": str(sess / "idle.jsonl"), pytest_plugin.XDIST_DIR: str(sess)}
+    import subprocess
+    import sys
+    r = subprocess.run(
+        [sys.executable, "-m", "pytest", "-n", "2", "--dist", "load", *_plugin(), str(pytester.path)],
+        capture_output=True, text=True, env=env, timeout=60,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "4 passed" in r.stdout, r.stdout
+    assert "4 test(s) checked across" in r.stdout, r.stdout

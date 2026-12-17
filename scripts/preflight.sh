@@ -53,8 +53,12 @@ for py in 3.11 3.13; do
     continue
   fi
   skip_log="$LOGS/skips-$py.json"
+  xdist_args=()
+  if "$venv/bin/python" -c "import xdist" >/dev/null 2>&1; then
+    xdist_args=(-n auto --dist loadscope)
+  fi
   if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
-       run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE \
+       run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE "${xdist_args[@]}" \
        --durations=25 -p no:cacheprovider -m "$markers"; then
     slow_lines="$(awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print $0 }' "$LOGS/tests-$py.log")"
     if [ -n "$slow_lines" ]; then
