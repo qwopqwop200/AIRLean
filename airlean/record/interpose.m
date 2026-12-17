@@ -227,6 +227,9 @@ static void note_unsupported(NSString *what) {
     _Atomic BOOL finished;     // our completion handler has returned (at_exit waits for it)
     _Atomic BOOL active;       // counted in g_active_cbs
     BOOL isMtl4;               // MTL4CommandBuffer (no -status selector; tracked via finished/committed)
+    BOOL isIO;                 // MTLIOCommandBuffer (MTLIOStatus != MTLCommandBufferStatus)
+    long ioEncId;              // synthetic blit encoder id for MTLIOCommandBuffer writes
+    BOOL ioEncEnded;           // synthetic encoder end emitted on commit
     long allocUid;             // backing MTL4CommandAllocator uid (0: none/Metal 3)
 }
 @end
@@ -1310,6 +1313,8 @@ static void hook_fcv_class(Class c);
 static void hook_heap_class(Class c);
 static void hook_residency_set_class(Class c);
 static void hook_ioqueue_class(Class c);
+static void hook_event_class(Class c);
+static const void *kIOQueueSerial = &kIOQueueSerial;
 static void hook_buffer_class(Class c);
 static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n);
 
@@ -2230,6 +2235,20 @@ static void buffer_released(long uid, const void *ptr, NSString *how) {
             st = atomic_load(&s->finished) ? (NSInteger)MTLCommandBufferStatusCompleted
                 : (committed ? (NSInteger)MTLCommandBufferStatusCommitted
                              : (NSInteger)MTLCommandBufferStatusNotEnqueued);
+        } else if (s->isIO) {
+            id cb = s->obj;
+            if (atomic_load(&s->finished)) {
+                st = (NSInteger)MTLCommandBufferStatusCompleted;
+            } else if (cb && [cb respondsToSelector:@selector(status)]) {
+                NSInteger ios = (NSInteger)[(id<MTLIOCommandBuffer>)cb status];
+                st = (ios == MTLIOStatusComplete || ios == MTLIOStatusCancelled)
+                    ? (NSInteger)MTLCommandBufferStatusCompleted
+                    : (ios == MTLIOStatusError ? (NSInteger)MTLCommandBufferStatusError
+                                               : (committed ? (NSInteger)MTLCommandBufferStatusCommitted
+                                                            : (NSInteger)MTLCommandBufferStatusNotEnqueued));
+            } else {
+                st = -1;
+            }
         } else {
             id cb = s->obj;
             st = (cb && [cb respondsToSelector:@selector(status)])
@@ -3118,7 +3137,14 @@ static void hook_device_class(Class c) {
     HOOK(c, "newIOCommandQueueWithDescriptor:error:", ^void *(id self, id desc, void *err) {
         ENTER(_n);
         void *r = ((IMP_oe)_o)(self, _s, desc, err);
-        if (r) hook_ioqueue_class(object_getClass((__bridge id)r));
+        if (r) {
+            id q = (__bridge id)r;
+            BOOL serial = NO;
+            @try { serial = ([(MTLIOCommandQueueDescriptor *)desc type] == MTLIOCommandQueueTypeSerial); }
+            @catch (NSException *ex) {}
+            objc_setAssociatedObject(q, kIOQueueSerial, @(serial), OBJC_ASSOCIATION_RETAIN);
+            hook_ioqueue_class(object_getClass(q));
+        }
         LEAVE; return r;
     });
 
@@ -3567,24 +3593,89 @@ static void hook_cb_class(Class c) {
 
 
 // --------------------------------------------------------------------------- IO command queues
-// An IO command buffer (MTLIOCommandQueue) loads file data into buffers or memory when the
-// system gets to it: the destination is pending memory (touch) until the IO command buffer
-// completes, like the buffers of a compute command buffer in flight.
-static RecCB *io_state(id cb) {
+// An IO command buffer (MTLIOCommandQueue) loads file data into buffers, textures, or raw host
+// memory when the system gets to it: destinations stay pending memory (touch / opaque) until
+// completion, and the CB is tracked in g_live_cbs with its events (cb/enc/blit/wait/signal/
+// enqueue/commit/complete/host_wait) so hazard ordering and buffer lifetime (UAF) see IO work.
+static NSInteger io_to_cb_status(NSInteger ios) {
+    if (ios == MTLIOStatusError) return (NSInteger)MTLCommandBufferStatusError;
+    if (ios == MTLIOStatusComplete || ios == MTLIOStatusCancelled) return (NSInteger)MTLCommandBufferStatusCompleted;
+    return (NSInteger)MTLCommandBufferStatusCommitted;
+}
+static RecCB *io_state_q(id cb, long qid, int unretained) {
+    if (!cb) return nil;
     RecCB *s = objc_getAssociatedObject(cb, kState);
     if (s) return s;
-    s = [RecCB new];
-    s->touched = [NSMutableSet set];
-    objc_setAssociatedObject(cb, kState, s, OBJC_ASSOCIATION_RETAIN);
+    s = new_cb_state(cb);
+    s->qid = qid;
+    s->obj = cb;
+    s->isIO = YES;
+    LOCK;
+    if (g_live_cbs) [g_live_cbs addObject:s];
+    UNLOCK;
+    emit(@{@"ev": @"cb", @"cb": @(s->cbid), @"q": @(qid), @"unretained": @(unretained), @"io": @1});
     RecCB *strong = s;
-    [(id<MTLIOCommandBuffer>)cb addCompletedHandler:^(id<MTLIOCommandBuffer> done) { release_touched(strong); }];
+    t_ours = YES;
+    [(id<MTLIOCommandBuffer>)cb addCompletedHandler:^(id<MTLIOCommandBuffer> done) {
+        RecCB *st = strong;
+        atomic_fetch_add(&g_handlers, 1);
+        t_depth++;
+        if (g_events_on) {
+            NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithDictionary:error_info(done.error)];
+            ev[@"ev"] = @"complete";
+            ev[@"cb"] = @(st->cbid);
+            ev[@"status"] = @(io_to_cb_status((NSInteger)done.status));
+            emit(ev);
+        }
+        release_touched(st);
+        cb_done(st);
+        t_depth--;
+        atomic_fetch_sub(&g_handlers, 1);
+    }];
+    t_ours = NO;
     return s;
+}
+static RecCB *io_state(id cb) { return io_state_q(cb, 0, -1); }
+static long io_enc_id(RecCB *s) {
+    if (!s) return 0;
+    LOCK;
+    long eid = s->ioEncId;
+    if (!eid) {
+        eid = ++g_objid;
+        s->ioEncId = eid;
+        UNLOCK;
+        emit(@{@"ev": @"enc", @"enc": @(eid), @"cb": @(s->cbid), @"kind": @"blit", @"concurrent": @NO});
+        return eid;
+    }
+    UNLOCK;
+    return eid;
+}
+static void io_host_saw(id cb, NSString *via) {
+    RecCB *s = objc_getAssociatedObject(cb, kState);
+    if (!s || atomic_exchange(&s->hostSaw, YES)) return;
+    NSInteger ios = (NSInteger)[(id<MTLIOCommandBuffer>)cb status];
+    NSMutableDictionary *ev = [NSMutableDictionary dictionaryWithDictionary:
+        error_info([(id<MTLIOCommandBuffer>)cb error])];
+    ev[@"ev"] = @"host_wait";
+    ev[@"cb"] = @(s->cbid);
+    ev[@"status"] = @(io_to_cb_status(ios));
+    if (via) ev[@"via"] = via;
+    emit(ev);
 }
 static void hook_iocb_class(Class c) {
     if (!claim(@"io_commandbuffer", c)) return;
     HOOK(c, "loadBuffer:offset:size:sourceHandle:sourceHandleOffset:", ^void(id self, id buf, NSUInteger off, NSUInteger size, id h, NSUInteger hoff) {
         ENTER(_n);
-        if (outer && buf) touch(io_state(self), buf);
+        if (outer && buf) {
+            RecCB *st = io_state(self);
+            register_buffer(buf);
+            touch(st, buf);
+            if (g_events_on) {
+                long eid = io_enc_id(st);
+                emit(@{@"ev": @"blit", @"enc": @(eid), @"cb": @(st->cbid), @"op": @"fill",
+                       @"dst": bref(buf), @"dst_off": @(off), @"size": @(size), @"io": @YES});
+            }
+        }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, id, NSUInteger))_o)(self, _s, buf, off, size, h, hoff);
         LEAVE;
     });
@@ -3597,6 +3688,163 @@ static void hook_iocb_class(Class c) {
         ((void (*)(id, SEL, void *, NSUInteger, id, NSUInteger))_o)(self, _s, p, size, h, hoff);
         LEAVE;
     });
+    HOOK(c, "loadTexture:slice:level:size:sourceBytesPerRow:sourceBytesPerImage:destinationOrigin:sourceHandle:sourceHandleOffset:",
+         ^void(id self, id tex, NSUInteger slice, NSUInteger level, MTLSize size,
+               NSUInteger bytesPerRow, NSUInteger bytesPerImage, MTLOrigin origin, id h, NSUInteger hoff) {
+        ENTER(_n);
+        if (outer && tex) {
+            RecCB *st = io_state(self);
+            id<MTLBuffer> bb = nil;
+            NSUInteger boff = 0;
+            @try {
+                id<MTLTexture> t = (id<MTLTexture>)tex;
+                bb = t.buffer;
+                boff = bb ? t.bufferOffset : 0;
+                if (!bb && t.parentTexture) {
+                    bb = t.parentTexture.buffer;
+                    boff = bb ? t.parentTexture.bufferOffset : 0;
+                }
+            } @catch (NSException *ex) {}
+            if (bb) {
+                register_buffer(bb);
+                touch(st, bb);
+                if (g_events_on) {
+                    NSUInteger nbytes = bytesPerImage ? bytesPerImage * (size.depth ?: 1)
+                                                      : (bytesPerRow * (size.height ?: 1) * (size.depth ?: 1));
+                    if (!nbytes && bb.length > boff) nbytes = bb.length - boff;
+                    long eid = io_enc_id(st);
+                    emit(@{@"ev": @"blit", @"enc": @(eid), @"cb": @(st->cbid), @"op": @"fill",
+                           @"dst": bref(bb), @"dst_off": @(boff), @"size": @(nbytes), @"io": @YES});
+                }
+            } else {
+                LOCK;
+                if (st && !st->opaque && !st->released) { st->opaque = YES; g_opaque++; }
+                UNLOCK;
+                emit(@{@"ev": @"opaque_pass", @"cb": @(st ? st->cbid : 0), @"kind": @"io_texture"});
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger, NSUInteger, MTLSize, NSUInteger, NSUInteger, MTLOrigin, id, NSUInteger))_o)(
+            self, _s, tex, slice, level, size, bytesPerRow, bytesPerImage, origin, h, hoff);
+        LEAVE;
+    });
+    HOOK(c, "copyStatusToBuffer:offset:", ^void(id self, id buf, NSUInteger off) {
+        ENTER(_n);
+        if (outer && buf) {
+            RecCB *st = io_state(self);
+            register_buffer(buf);
+            touch(st, buf);
+            if (g_events_on) {
+                long eid = io_enc_id(st);
+                emit(@{@"ev": @"blit", @"enc": @(eid), @"cb": @(st->cbid), @"op": @"fill",
+                       @"dst": bref(buf), @"dst_off": @(off), @"size": @(sizeof(MTLIOStatus)), @"io": @YES});
+            }
+        }
+        ((void (*)(id, SEL, id, NSUInteger))_o)(self, _s, buf, off);
+        LEAVE;
+    });
+    HOOK(c, "waitForEvent:value:", ^void(id self, id ev, uint64_t value) {
+        ENTER(_n);
+        if (outer && ev) {
+            hook_event_class(object_getClass(ev));
+            RecCB *st = io_state(self);
+            LOCK; [g_waits addObject:@[ev, @(value), st ?: (id)[NSNull null]]]; UNLOCK;
+            emit(@{@"ev": @"wait", @"cb": @(st ? st->cbid : 0), @"event": @(obj_uid(ev)), @"value": @(value)});
+        }
+        ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, ev, value);
+        LEAVE;
+    });
+    HOOK(c, "signalEvent:value:", ^void(id self, id ev, uint64_t value) {
+        ENTER(_n);
+        if (outer && ev) {
+            hook_event_class(object_getClass(ev));
+            RecCB *st = io_state(self);
+            emit(@{@"ev": @"signal", @"cb": @(st ? st->cbid : 0), @"event": @(obj_uid(ev)), @"value": @(value)});
+        }
+        ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, ev, value);
+        LEAVE;
+    });
+    HOOK(c, "addBarrier", ^void(id self) {
+        ENTER(_n);
+        if (outer && g_events_on) {
+            RecCB *st = objc_getAssociatedObject(self, kState);
+            if (st && st->ioEncId) {
+                emit(@{@"ev": @"barrier", @"enc": @(st->ioEncId), @"cb": @(st->cbid),
+                       @"scope": @((NSUInteger)(MTLBarrierScopeBuffers | MTLBarrierScopeTextures))});
+            }
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "enqueue", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecCB *st = io_state(self);
+            LOCK;
+            if (st && !st->enq && !st->committed) { st->enq = st->pos = ++g_enqn; [g_enq addObject:st]; }
+            UNLOCK;
+            emit(@{@"ev": @"enqueue", @"cb": @(st ? st->cbid : 0)});
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "commit", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecCB *st = io_state(self);
+            if (st) {
+                if (!st->committed) cb_active(st);
+                LOCK;
+                long eid = st->ioEncId;
+                BOOL closeEnc = (eid != 0 && !st->ioEncEnded);
+                if (closeEnc) st->ioEncEnded = YES;
+                UNLOCK;
+                if (closeEnc) emit(@{@"ev": @"end", @"enc": @(eid)});
+                recheck_snapshots(st);
+                LOCK;
+                st->committed = YES;
+                [g_enq removeObjectIdenticalTo:st];
+                UNLOCK;
+                emit(@{@"ev": @"commit", @"cb": @(st->cbid)});
+            }
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "waitUntilCompleted", ^void(id self) {
+        ENTER(_n);
+        ((void (*)(id, SEL))_o)(self, _s);
+        if (outer) io_host_saw(self, nil);
+        LEAVE;
+    });
+    HOOK(c, "status", ^NSInteger(id self) {
+        ENTER(_n);
+        NSInteger r = ((NSInteger (*)(id, SEL))_o)(self, _s);
+        if (outer && (r == MTLIOStatusComplete || r == MTLIOStatusCancelled || r == MTLIOStatusError))
+            io_host_saw(self, nil);
+        LEAVE; return r;
+    });
+    HOOK(c, "addCompletedHandler:", ^void(id self, MTLIOCommandBufferHandler block) {
+        ENTER(_n);
+        MTLIOCommandBufferHandler pass = block;
+        if (outer && !t_ours && block) {
+            (void)io_state(self);
+            MTLIOCommandBufferHandler copy = [block copy];
+            pass = ^(id<MTLIOCommandBuffer> done) {
+                atomic_fetch_add(&g_handlers, 1);
+                t_depth++;
+                io_host_saw(done, @"completed_handler");
+                t_depth--;
+                atomic_fetch_sub(&g_handlers, 1);
+                AS_PROGRAM(copy(done));
+            };
+        }
+        ((void (*)(id, SEL, MTLIOCommandBufferHandler))_o)(self, _s, pass);
+        LEAVE;
+    });
+}
+static long io_queue_id(id q) {
+    NSNumber *ser = objc_getAssociatedObject(q, kIOQueueSerial);
+    return (ser && ser.boolValue) ? obj_uid(q) : 0;
 }
 static void hook_ioqueue_class(Class c) {
     if (!claim(@"io_queue", c)) return;
@@ -3604,12 +3852,14 @@ static void hook_ioqueue_class(Class c) {
         ENTER(_n);
         void *r = ((IMP_o)_o)(self, _s);
         if (r) hook_iocb_class(object_getClass((__bridge id)r));
+        if (r && outer) io_state_q((__bridge id)r, io_queue_id(self), 0);
         LEAVE; return r;
     });
     HOOK(c, "commandBufferWithUnretainedReferences", ^void *(id self) {
         ENTER(_n);
         void *r = ((IMP_o)_o)(self, _s);
         if (r) hook_iocb_class(object_getClass((__bridge id)r));
+        if (r && outer) io_state_q((__bridge id)r, io_queue_id(self), 1);
         LEAVE; return r;
     });
 }
