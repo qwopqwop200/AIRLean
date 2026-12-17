@@ -594,7 +594,7 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
           | _ => .none
         else .none
       | .float k =>
-        if n.startsWith simdMatrix then .always
+        if n.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then .always
         else if p.head? == some "air" && fam == "convert" then
           let rest := p.drop 2
           let rest := if rest.head? == some "sat" then rest.drop 1 else rest
@@ -616,7 +616,7 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
         else if p.head? == some "air" && ["sqrt", "rsqrt"].contains (stripFP fam) &&
             k == .float && (as[0]?).any I.isNarrow then .always
         else .none
-      | _ => if n.startsWith simdMatrix then .always else .none
+      | _ => if n.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then .always else .none
     | _ => .none
   return (rules, folds)
 

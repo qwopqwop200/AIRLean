@@ -846,6 +846,29 @@ def test_simdgroup_matrix_values(bins, tmp_path, monkeypatch, body, verdict, mea
     assert got == ("verified" if measured else verdict), why
 
 
+def test_simdgroup_matrix_non_mma_exact_without_math(bins, tmp_path, monkeypatch):
+    """F9: Without `--math`, non-MMA `simdgroup_matrix` ops (`load`, `store`, `init_filled`,
+    transposed non-zero origin) are bit-exact and replay to `verified` instead of being tainted
+    approximate."""
+    from airlean.gpu import mathtab
+    monkeypatch.setattr(mathtab, "table_file", lambda measure_missing=True: None)
+    # Load from buffer(1) with transposed non-zero origin (1, 1) and epr=4 (max index 8*4+8=40 < 64),
+    # store to TG, and use the exact loaded value to index an OOB write (without any MMA).
+    body = (
+        "simdgroup_float8x8 x; "
+        "simdgroup_load(x, (device const float*)a, 4, ulong2(1, 1), true); "
+        "threadgroup float t[64]; "
+        "simdgroup_store(x, t, 8); "
+        "threadgroup_barrier(mem_flags::mem_threadgroup); "
+        "o[int(t[0]) + 64] = 1;"
+    )
+    found = [(f, c) for f, c in planted(tmp_path, body, 64 * [0]) if f.kind == "oob-write"]
+    f, c = max(found, key=lambda fc: fc[0].line)
+    assert f.tier == DEFINITE, f.details
+    got, why = check(bins, c, tmp_path, None)
+    assert got == "verified", why
+
+
 @pytest.mark.parametrize("body,a,claim", [
     # exp2 near an integer boundary (log2(3) ~= 1.5849625: SpecUlp interval straddles 3.0, so the
     # GPU table is required to pin int(exp2(...))), and half exp: the tables decide them

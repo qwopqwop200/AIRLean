@@ -1001,7 +1001,7 @@ def approxNotes (p : Eval.Prog) (tab : Option Bool := none) : Eval.Prog :=
     { f with code := f.code.mapIdx fun pc i =>
       if dec.getD pc false then { i with note := i.note &&& ~~~Eval.noteApprox }
       else if tab.isSome && (match i.op with
-          | .ext n _ _ => n.startsWith Monitor.simdMatrix
+          | .ext n _ _ => n.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate"
           | _ => false) then i
       else if alwaysApprox folds rs[pc]? i.op then { i with note := i.note ||| Eval.noteApprox }
       else if valueApprox i.op then { i with note := i.note ||| noteUnknown }

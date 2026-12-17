@@ -284,8 +284,8 @@ def fragAt (l : Nat) : Nat := let (r, c) := fragCoords l; r * 8 + c
 4.17, MEASURED): element `(r, c + k)` is at `((c + k + origin.0) · stride.0 + (r + origin.1) ·
 stride.1) · esz`, the operands signed 64-bit, the extent ignored. `rest` holds the operands after
 the pointer: `(extent, stride, origin)`, or `(elements_per_row, origin, transpose)` with stride
-`(1, epr)`, `(epr, 1)` when transposed (a transposed access with a non-zero origin is
-unsupported, as in the interpreter). -/
+`(1, epr)`, or `(epr, 1)` with swapped origin `(origin.1, origin.0)` when transposed (so `origin`
+always indexes non-transposed memory `(x, y)` while the 8x8 tile is transposed; MEASURED on M4 Pro). -/
 def matOffsets (l esz : Nat) (rest : Array Val) : R (Int × Int) := do
   let s64 (x : UInt64) : Int := if x ≥ 0x8000000000000000 then (x.toNat : Int) - 2 ^ 64 else x.toNat
   let pair (v : Val) : R (Int × Int) := match v with
@@ -296,10 +296,7 @@ def matOffsets (l esz : Nat) (rest : Array Val) : R (Int × Int) := do
       let org ← pair (rest.getD 1 default)
       match (rest[2]? : Option Val) with
       | some (.int _ 0) => pure ((1, s64 e), org)
-      | some (.int _ _) =>
-        if org != (0, 0) then
-          throw (.unsupported "simdgroup_matrix transposed access with non-zero origin")
-        pure ((s64 e, 1), org)
+      | some (.int _ _) => pure ((s64 e, 1), (org.2, org.1))
       | _ => throw (.unsupported "simdgroup_matrix transpose operand")
     | some (.vec _) => pure (← pair (rest.getD 1 default), ← pair (rest.getD 2 default))
     | _ => throw (.unsupported "simdgroup_matrix address operands")

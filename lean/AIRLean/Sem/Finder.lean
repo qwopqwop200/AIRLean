@@ -2094,6 +2094,155 @@ private def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins 
       | .error why => fail why ms fs
   | _ => fnextRequest c nextF { ft with rtaint := false, plain := false } e ms fs
 
+/-- One element of a thread-private `simdgroup_matrix` load from an `alloca`: checks bounds,
+lifetime, misalignment, and address/data shadows just like `elemLoad`, returning the loaded
+element and its shadow (zero and tainted on OOB/dead). -/
+def elemPrivLoad (ft : FT) (a : Sh) (ety : Ty) (p : Val) (line : Nat) (ms : MemShs) (fs : Acc) :
+    Except String (FT × Acc × Val × Shd) := do
+  let pa := ft.sh.path
+  let n := c.cd.size ety
+  let pm := ft.g.pm
+  let .ptr 0 q := p | throw s!"access of null, unknown or wild memory at line {line}"
+  if nanLoad c.env.layout fs ety (c.home p) then throw s!"load of NaN bits at line {line}"
+  let some al := ft.allocas.get? q.alloc
+    | throw s!"access of null, unknown or wild memory at line {line}"
+  if q.off.natAbs ≥ wildOff then throw s!"wild access at line {line}"
+  let z ← match c.zero ety with
+    | .ok z => pure z
+    | .error _ => throw "zero value"
+  match c.ops.load pm ety p none with
+  | .ok v =>
+    let (out, taint) := addrUse false line pa a #[]
+    let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
+    let size := ((pm.mem.get? (q.alloc - pm.base + firstId)).map (·.size)).getD 0
+    let new := if n > 1 && q.off % n != 0 then
+        let f := misFnd c.env.layout ft.g.t.ctx line pa a ety q.alloc q.off n 0 n
+        new.push { f with allocaLine := some al, allocaSize := size }
+      else new
+    let s : Shd := match ltree c.env.layout 64 ety 0, ms.get? q.alloc with
+      | some lt, some (cell, _) => loadSh cell q.alloc q.off.toNat line lt
+      | _, _ => .one { lvl := .both }
+    let fs := if fs.rt then fs else { fs with rt := readsTainted ms q.alloc q.off n }
+    let ft := { noteOrigin ft line s with rtaint := pa.high || taint }
+    pure (ft, { fs with fs := fs.fs ++ new }, v, if taint then s.raise else s)
+  | .error (.oob id off msz size false) =>
+    let pre := match a.bad with
+      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
+        | some x => #[x]
+        | none => #[]
+      | none => #[]
+    let pre ← convAll c.annotated ft line pre
+    let x : Fnd := { kind := "oob-read", line, tg := ft.g.t.ctx.tg, lid := ft.g.t.ctx.lid,
+                     rule := "out-of-bounds", alloc := some id, offset := off, bytes := msz,
+                     allocaLine := some al, allocaSize := size,
+                     definite := !pa.high && a.isExact && a.bad.isNone,
+                     gepLine := (gepOf a).getD 0,
+                     approx := a.bad.isNone && a.lvl == .apx }
+    pure (ft, { fs with fs := fs.fs ++ pre.push x }, z, taintedSh)
+  | .error (.dead id false) =>
+    let t := ft.g.t
+    let mine := t.allocs ++ t.stack.foldr (fun fr l => fr.allocs ++ l) []
+    let ret := !mine.any (fun | .ptr _ q' => q'.alloc == id | _ => false)
+    if !(a.isExact && a.bad.isNone) || (ret && fs.frees > reuseAfter) then
+      throw s!"stopped at a fault (line {line}): {faultText (.dead id false)}"
+    let size := ((pm.mem.get? (id - pm.base + firstId)).map (·.size)).getD 0
+    let x : Fnd := { kind := "oob-read", line, tg := t.ctx.tg, lid := t.ctx.lid,
+                     rule := "dead-object", alloc := some id, offset := q.off, bytes := n,
+                     allocaLine := some al, allocaSize := size,
+                     definite := !pa.high, afterReturn := ret }
+    pure (ft, { fs with fs := fs.fs.push x }, z, taintedSh)
+  | .error f => throw s!"stopped at a fault (line {line}): {faultText f}"
+
+/-- One element of a thread-private `simdgroup_matrix` store to an `alloca`: checks bounds,
+lifetime, misalignment, and updates thread-private memory and byte shadows (dropped on OOB/dead). -/
+def elemPrivStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd) (p : Val)
+    (pm : Concrete.Priv) (line : Nat) (ms : MemShs) (fs : Acc) :
+    Except String (Concrete.Priv × MemShs × Acc) := do
+  let pa := ft.sh.path
+  let (ms, mw) := match (c.mp.fns[ft.g.t.fn]?).getD none with
+    | some mf => addrTaint c.env mf ft.g.t.regs ft.sh.regs pa aop a ms
+    | none => (taintEverything ms, 2)
+  let fs := (nanStore fs v (c.home p)).stamp mw
+  let fs := if exactSh (.one a) then fs else { fs with mw := fs.mw + 1 }
+  let n := c.cd.size ety
+  let .ptr 0 q := p | throw s!"access of null, unknown or wild memory at line {line}"
+  let some al := ft.allocas.get? q.alloc
+    | throw s!"access of null, unknown or wild memory at line {line}"
+  if q.off.natAbs ≥ wildOff then throw s!"wild access at line {line}"
+  match c.ops.store pm ety v p none with
+  | .ok pm' =>
+    let (out, taint) := addrUse true line pa a #[]
+    let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
+    let size := ((pm'.mem.get? (q.alloc - pm'.base + firstId)).map (·.size)).getD 0
+    let new := if n > 1 && q.off % n != 0 then
+        let f := misFnd c.env.layout ft.g.t.ctx line pa a ety q.alloc q.off n 0 n
+        new.push { f with allocaLine := some al, allocaSize := size }
+      else new
+    let sv := if taint || pa.high then sv.raise else sv
+    let some lt := ltree c.env.layout 64 ety 0 | throw s!"simdgroup_matrix element type at line {line}"
+    let ms := match ms.get? q.alloc with
+      | some _ => ms.modify q.alloc fun (cell, sp) => (storeSh sv q.off.toNat cell lt, sp)
+      | none => taintEverything ms
+    pure (pm', ms, { fs with fs := fs.fs ++ new })
+  | .error (.oob id off msz size true) =>
+    let pre := match a.bad with
+      | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
+        | some x => #[x]
+        | none => #[]
+      | none => #[]
+    let pre ← convAll c.annotated ft line pre
+    let x : Fnd := { kind := "oob-write", line, tg := ft.g.t.ctx.tg, lid := ft.g.t.ctx.lid,
+                     rule := "out-of-bounds", alloc := some id, offset := off, bytes := msz,
+                     allocaLine := some al, allocaSize := size,
+                     definite := !pa.high && a.isExact && a.bad.isNone,
+                     gepLine := (gepOf a).getD 0,
+                     approx := a.bad.isNone && a.lvl == .apx }
+    pure (pm, ms, { fs with fs := fs.fs ++ pre.push x })
+  | .error (.dead id true) =>
+    let t := ft.g.t
+    let mine := t.allocs ++ t.stack.foldr (fun fr l => fr.allocs ++ l) []
+    let ret := !mine.any (fun | .ptr _ q' => q'.alloc == id | _ => false)
+    if !(a.isExact && a.bad.isNone) || (ret && fs.frees > reuseAfter) then
+      throw s!"stopped at a fault (line {line}): {faultText (.dead id true)}"
+    let size := ((pm.mem.get? (id - pm.base + firstId)).map (·.size)).getD 0
+    let x : Fnd := { kind := "oob-write", line, tg := t.ctx.tg, lid := t.ctx.lid,
+                     rule := "dead-object", alloc := some id, offset := q.off, bytes := n,
+                     allocaLine := some al, allocaSize := size,
+                     definite := !pa.high, afterReturn := ret }
+    pure (pm, ms, { fs with fs := fs.fs.push x })
+  | .error f => throw s!"stopped at a fault (line {line}): {faultText f}"
+
+private def fnextPrivMat (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name : String)
+    (ty : Ty) (opnds : Array Opnd) (ms : MemShs) (fs : Acc) : Res :=
+  let line := ins.line
+  let t := ft.g.t
+  let args := opnds.map (fetch t.regs)
+  let r : Except String (FT × MemShs × Acc) :=
+    if hasSub name "_load" then do
+      let .vec n ety := c.env.layout.resolve ty | throw s!"simdgroup_matrix load type at line {line}"
+      let ety := c.env.layout.resolve ety
+      let (a, p0, p1) ← matAddrs ft (c.cd.size ety) opnds args 0
+      let (ft, fs, v0, s0) ← elemPrivLoad c ft a ety p0 line ms fs
+      let (ft, fs, v1, s1) ← elemPrivLoad c ft a ety p1 line ms fs
+      let und : Shd := .one { bad := some { kind := .undef, line } }
+      let v : Val := .vec (#[v0, v1] ++ Array.replicate (n - 2) (.undef ety))
+      let s : Shd := .many (#[s0, s1] ++ Array.replicate (n - 2) und)
+      let ft := skip ft ins (some v) s
+      pure ({ ft with g := { ft.g with t := { ft.g.t with steps := ft.g.t.steps + 1 } } }, ms, fs)
+    else do
+      let .vec es := args.getD 0 default | throw s!"simdgroup_matrix store value at line {line}"
+      let some ety := es[0]? >>= Group.leafTy | throw s!"simdgroup_matrix store value at line {line}"
+      let (a, p0, p1) ← matAddrs ft (c.cd.size ety) opnds args 1
+      let sv := shOf ft.sh.regs (opnds.getD 0 (.const unset))
+      let aop := opnds.getD 1 (.const unset)
+      let (pm, ms, fs) ← elemPrivStore c ft a aop ety (es.getD 0 default) (sv.get 0) p0 ft.g.pm line ms fs
+      let (pm, ms, fs) ← elemPrivStore c ft a aop ety (es.getD 1 default) (sv.get 1) p1 pm line ms fs
+      let ft := skip ft ins none .exact
+      pure ({ ft with g := { ft.g with pm, t := { ft.g.t with steps := ft.g.t.steps + 1 } } }, ms, fs)
+  match r with
+  | .ok (ft, ms, fs) => go ft ms fs
+  | .error why => fail why ms fs
+
 private def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
   let t := ft.g.t
   let ins := insAt c t
@@ -2133,13 +2282,18 @@ private def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : M
   if (match ins.op with | .ext name _ _ => Tensor.isTensor name | _ => false) then
     if ft.proof.isSome then fail s!"a tensor operation in the proof at line {ins.line}" ms fs
     else tensorGo c ft ins ms fs else
-  -- a `simdgroup_matrix` load or store of thread memory: its elements are not checked here
-  -- (one of shared memory is a call event, `matLoad`, `matStore`)
-  if (match ins.op with
-      | .ext name _ as => name.startsWith "air.simdgroup_matrix" &&
+  -- a `simdgroup_matrix` load or store of thread memory (`alloca`): check its elements
+  -- directly against thread-private memory (`fnextPrivMat`); shared memory goes through
+  -- `fnextMatLoad` / `fnextMatStore`.
+  let privMat? : Option (String × Ty × Array Opnd) := match ins.op with
+    | .ext name ty as =>
+      if name.startsWith "air.simdgroup_matrix" &&
           (hasSub name "_load" || hasSub name "_store") &&
-          !as.any (GroupEval.isShared ∘ fetch t.regs)
-      | _ => false) then fail s!"simdgroup_matrix access of thread memory at line {ins.line}" ms fs else
+          !as.any (GroupEval.isShared ∘ fetch t.regs) then some (name, ty, as)
+      else none
+    | _ => none
+  if let some (name, ty, as) := privMat? then
+    fnextPrivMat c go ft ins name ty as ms fs else
   -- non-float bits of a NaN the kernel stored in thread memory: APPROX after the step
   -- (`Machine.load_slow`; one of shared memory is checked by the scheduler against the bytes
   -- it reads, `nanLd`)
