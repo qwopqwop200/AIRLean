@@ -682,3 +682,16 @@ end AxiomAudit
   AIRLean.Sem.FinderSound.tensorRun_hz_mono
   AIRLean.Sem.FinderSound.tensorStep_defOK
   AIRLean.Sem.FinderSound.tensorRun_defOK
+  AIRLean.Fuzz.ivPlus_mem
+  AIRLean.Fuzz.ivNeg_mem
+  AIRLean.Fuzz.ivCmul_mem
+  AIRLean.Fuzz.ivSub_mem
+  AIRLean.Fuzz.ivInv_mem
+  AIRLean.Fuzz.ivDiv_mem
+  AIRLean.Fuzz.asinCheck_sound
+  AIRLean.Fuzz.acosCheck_sound
+  AIRLean.Fuzz.atanCheck_sound
+  AIRLean.Fuzz.asinhCheck_sound
+  AIRLean.Fuzz.acoshCheck_sound
+  AIRLean.Fuzz.atanhCheck_sound
+  AIRLean.Fuzz.roundEven_near

@@ -448,15 +448,22 @@ EXTRACT = {
     "rms_norm_wview": _norm, "layer_norm_wview": _norm, "cumsum_vjp": _scan_vjp,
 }
 from .leanfuzz_move import MOVE_EXTRACT  # noqa: E402
+from .leanfuzz_ext import EXT_EXTRACT  # noqa: E402
 
 EXTRACT.update(MOVE_EXTRACT)
+EXTRACT.update(EXT_EXTRACT)
 
 ELEM = ("add", "subtract", "multiply", "divide", "square", "maximum", "minimum", "abs", "negative",
         "reciprocal", "sqrt", "rsqrt", "exp", "expm1", "log", "logaddexp", "remainder", "int_add",
         "int_sub", "int_mul", "int_floor_divide", "int_remainder", "int_maximum", "int_abs",
         "int_negative", "left_shift", "right_shift", "bitwise_and", "bitwise_xor")
-# outputs the check does not model (indices of torch max_pool / cummax / cummin)
-SKIP_OUT = {("max_pool1d", 1), ("max_pool2d", 1), ("max_pool3d", 1), ("cummax", 1), ("cummin", 1)}
+# outputs the check does not model (indices of torch max_pool / adaptive_max_pool / cummax / cummin,
+# dummy second output of MLX c_abs)
+SKIP_OUT = {
+    ("max_pool1d", 1), ("max_pool2d", 1), ("max_pool3d", 1),
+    ("adaptive_max_pool1d", 1), ("adaptive_max_pool2d", 1), ("adaptive_max_pool3d", 1),
+    ("cummax", 1), ("cummin", 1), ("c_abs", 1),
+}
 
 
 def _value(v, d) -> str:
