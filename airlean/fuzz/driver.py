@@ -575,3 +575,12 @@ def run_layout_mismatch(
         "lib": lib, "seed": seed, "checked": checked, "findings": len(findings),
     }, indent=2) + "\n")
     return str(summary), findings, status
+
+
+def run_cross_framework(ops=None, *, seed: int = 0, out: str | None = None,
+                        tag: str = "", cases_per_op: int = 3) -> tuple[str, list[dict], str]:
+    """Run the 3-way MLX-vs-PyTorch-vs-Lean cross-framework differential oracle."""
+    from .cross_framework import run_cross_framework as _run_cf
+
+    op_list = [x.strip() for x in ops.split(",") if x.strip()] if isinstance(ops, str) else ops
+    return _run_cf(ops=op_list, seed=seed, cases_per_op=cases_per_op, out=out, tag=tag)

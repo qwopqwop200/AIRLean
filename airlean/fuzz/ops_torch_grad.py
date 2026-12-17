@@ -361,6 +361,66 @@ def _ctc_extra(xv, r, case, i, d):
     return k * (1.0 + np.abs(np.nan_to_num(np.asarray(r, np.float64), posinf=0, neginf=0)))
 
 
+# ----------------------------------------------------------------------------- softmax / norm / sdpa / matmul grad
+
+def _softmax_grad_gen(name):
+    def g(ctx):
+        d = _fdt(ctx)
+        nd = int(ctx.choice([1, 2, 3]))
+        shape = tuple(int(ctx.choice([1, 2, 4, 7, 16, 33, 64])) for _ in range(nd))
+        ax = int(ctx.rng.integers(-nd, nd))
+        xb, xo = G.layout_for(ctx, shape, ("contig", "transpose", "slice"))
+        x = _v(ctx, xb, d) * 2.0
+        gv, go = _gin(ctx, shape, d)
+        return _case(name, d, {"x": x, "g": gv}, {"axis": ax}, {"x": xo, "g": go}, tag=f"{name}:ax{ax}")
+    return g
+
+
+def _ln_grad_gen(ctx):
+    d = _fdt(ctx)
+    B = int(ctx.choice([1, 2, 4, 8]))
+    C = int(ctx.choice([2, 4, 8, 16, 33, 64]))
+    shape = (B, C)
+    xb, xo = G.layout_for(ctx, shape, ("contig", "transpose", "slice"))
+    x = _v(ctx, xb, d)
+    w = _v(ctx, (C,), d)
+    b = _v(ctx, (C,), d)
+    gv, go = _gin(ctx, shape, d)
+    return _case("grad_layer_norm", d, {"x": x, "w": w, "b": b, "g": gv},
+                 {"shape": [C], "eps": float(ctx.choice([1e-5, 1e-3]))},
+                 {"x": xo, "g": go}, tag=f"grad_layer_norm:C{C}")
+
+
+def _sdpa_grad_gen(ctx):
+    d = _fdt(ctx)
+    B = int(ctx.choice([1, 2]))
+    H = int(ctx.choice([1, 2, 4]))
+    L = int(ctx.choice([2, 4, 8, 17]))
+    S = int(ctx.choice([2, 4, 8, 17]))
+    D_ = int(ctx.choice([8, 16, 32]))
+    q = _v(ctx, (B, H, L, D_), d) * 0.5
+    k = _v(ctx, (B, H, S, D_), d) * 0.5
+    v = _v(ctx, (B, H, S, D_), d) * 0.5
+    gv, go = _gin(ctx, (B, H, L, D_), d)
+    causal = bool(ctx.coin(0.4)) and S >= L
+    return _case("grad_sdpa", d, {"q": q, "k": k, "v": v, "g": gv},
+                 {"causal": causal}, {"g": go}, tag="grad_sdpa" + ("_causal" if causal else ""))
+
+
+def _matmul_grad_gen(ctx):
+    d = _fdt(ctx)
+    M = int(ctx.choice([1, 3, 8, 17, 32]))
+    K = int(ctx.choice([1, 4, 9, 16, 33]))
+    N = int(ctx.choice([1, 3, 8, 17, 32]))
+    ab, ao = G.layout_for(ctx, (M, K), ("contig", "transpose", "slice"))
+    bb, bo = G.layout_for(ctx, (K, N), ("contig", "transpose", "slice"))
+    a = _v(ctx, ab, d)
+    b = _v(ctx, bb, d)
+    gv, go = _gin(ctx, (M, N), d)
+    return _case("grad_matmul", d, {"a": a, "b": b, "g": gv}, {}, {"a": ao, "b": bo, "g": go},
+                 tag=f"grad_matmul:{M}x{K}x{N}")
+
+
 # ----------------------------------------------------------------------------- build
 
 def build():
@@ -406,3 +466,23 @@ def build():
           "zero_infinity=p['zi']), g)",
           mode="pert", extra=_ctc_extra, dtypes=("float32",), weight=0.7,
           note="outputs: d log_probs, loss")
+    gspec("grad_softmax", "grad_nn", _softmax_grad_gen("grad_softmax"),
+          "torch.autograd.grad(F.softmax((xg := x.detach().requires_grad_()), dim=p['axis']), xg, g)[0]",
+          mode="pert", weight=1.0)
+    gspec("grad_log_softmax", "grad_nn", _softmax_grad_gen("grad_log_softmax"),
+          "torch.autograd.grad(F.log_softmax((xg := x.detach().requires_grad_()), dim=p['axis']), xg, g)[0]",
+          mode="pert", weight=1.0)
+    gspec("grad_layer_norm", "grad_nn", _ln_grad_gen,
+          "(lambda xg, wg, bg, g: torch.autograd.grad("
+          "F.layer_norm(xg, p['shape'], wg, bg, p['eps']), (xg, wg, bg), g))"
+          "(x.detach().requires_grad_(), w.detach().requires_grad_(), b.detach().requires_grad_(), g)",
+          mode="pert", weight=1.0, note="outputs: dx, dw, db")
+    gspec("grad_sdpa", "grad_nn", _sdpa_grad_gen,
+          "(lambda qg, kg, vg, g: torch.autograd.grad("
+          "F.scaled_dot_product_attention(qg, kg, vg, is_causal=p['causal']), (qg, kg, vg), g))"
+          "(q.detach().requires_grad_(), k.detach().requires_grad_(), v.detach().requires_grad_(), g)",
+          mode="pert", weight=1.0, note="outputs: dQ, dK, dV")
+    gspec("grad_matmul", "grad_linalg", _matmul_grad_gen,
+          "(lambda ag, bg, g: torch.autograd.grad(torch.matmul(ag, bg), (ag, bg), g))"
+          "(a.detach().requires_grad_(), b.detach().requires_grad_(), g)",
+          K=lambda c: max(c.logical("a").shape + c.logical("b").shape), weight=1.0, note="outputs: dA, dB")
