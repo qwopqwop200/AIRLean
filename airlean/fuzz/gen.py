@@ -190,10 +190,22 @@ def _single_view_step(ctx: Ctx, shape: tuple, kind: str):
             ax = int(ctx.choice(ones))
             base = shape[:ax] + shape[ax + 1:]
             return base, ("expand_dims", ax)
+    if kind == "offset" and nd >= 1:
+        # Unaligned element offset (odd 1/3/5/7 -> 2..28 byte offset, breaking 16B alignment)
+        elem_off = int(ctx.choice([1, 3, 5, 7]))
+        tail = int(ctx.choice([0, 1, 3]))
+        total = elem_off + int(math.prod(shape)) + tail
+        return (total,), ("offset", elem_off, list(shape))
     return shape, None
 
 
-def compose_views(ctx: Ctx, shape, allow=("transpose", "slice", "flip", "broadcast", "expand_dims"),
+def unaligned_offset_view(ctx: Ctx, shape: tuple) -> tuple[tuple[int, ...], list]:
+    """Return `(base_shape, [("offset", elem_off, list(shape))])` with an unaligned element offset."""
+    base, op = _single_view_step(ctx, tuple(shape), "offset")
+    return (base, [op]) if op is not None else (tuple(shape), [])
+
+
+def compose_views(ctx: Ctx, shape, allow=("transpose", "slice", "flip", "broadcast", "expand_dims", "offset"),
                   depth: int = 2, cap: int = MAX_ELEMS):
     """Compose up to `depth` view ops whose chain maps a base tensor of `base_shape` to `shape`."""
     cur = tuple(shape)
@@ -221,7 +233,7 @@ def layout_for(ctx: Ctx, shape, allow=("contig", "transpose", "slice", "flip", "
     nd = len(shape)
     opts = [a for a in allow if a != "flip" or ctx.lib == "mlx"]
     if ctx.extended and nd >= 1 and ctx.coin(0.5):
-        ext_allow = tuple(opts) + (("expand_dims",) if "expand_dims" not in opts else ())
+        ext_allow = tuple(opts) + tuple(x for x in ("expand_dims", "offset") if x not in opts)
         base, ops = compose_views(ctx, shape, allow=ext_allow, depth=int(ctx.choice([2, 2, 3])))
         if ops:
             return base, ops
