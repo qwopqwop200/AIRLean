@@ -95,7 +95,7 @@ def test_validation_canary_fires_and_break_is_caught(monkeypatch):
     assert canary.validation_failures() == []
     monkeypatch.setenv(canary.BREAK_ENV, "validation")
     msgs = canary.validation_failures()
-    assert len(msgs) == 1 and "was not CONFIRMED (replay status ok)" in msgs[0]
+    assert len(msgs) == 3 and all("was not CONFIRMED (replay status ok)" in m for m in msgs), msgs
 
 
 @pytest.mark.gpu

@@ -39,23 +39,35 @@ def _launch(kernel: str, seq: int = 0, bufs=("A",)) -> Dispatch:
 
 
 def validation_failures(timeout_s: float = 60) -> list:
-    """Run the out-of-bounds pair under GPU validation; one message per missed check."""
+    """Run the in-bounds twin and OOB write, OOB read, and threadgroup OOB canaries under GPU
+    validation; one message per missed check."""
     from .gpucheck import ValidationWorker, validation_findings
     w = ValidationWorker(validation=os.environ.get(BREAK_ENV) != "validation")
     out = []
+    # Run the in-bounds twin first so a late layer report cannot land in its replay.
+    cases = (
+        ("canary_inb", ("A",), None, "", ""),
+        ("canary_oob", ("A",), "oob-write", "device", "an out-of-bounds write"),
+        ("canary_oob_read", ("A", "B"), "oob-read", "device", "an out-of-bounds read"),
+        ("canary_tg_oob", ("A",), "oob-write", "threadgroup", "a threadgroup out-of-bounds write"),
+    )
     try:
-        # the twin first: a report the layer writes late cannot then land in the twin's replay
-        for kernel, fires in (("canary_inb", False), ("canary_oob", True)):
-            d = _launch(kernel)
+        for kernel, bufs, want_kind, want_space, label in cases:
+            d = _launch(kernel, bufs=bufs)
             val = w.run(d, timeout_s=timeout_s)
             fs = validation_findings(d, val, exact=True)
-            hit = any(f.kind == "oob-write" and f.tier == CONFIRMED for f in fs)
-            if fires and not hit:
-                why = f"replay status {val.status}" + (f": {val.error[:200]}" if val.error else "")
-                out.append(f"the GPU validation canary (an out-of-bounds write) was not CONFIRMED "
-                           f"({why}); the Metal validation layer may not be running, so stage A "
-                           f"cannot be trusted")
-            elif not fires and (fs or val.status != "ok"):
+            if want_kind is not None:
+                hit = any(
+                    f.kind == want_kind and f.tier == CONFIRMED
+                    and (not want_space or want_space in (f.address or ""))
+                    for f in fs
+                )
+                if not hit:
+                    why = f"replay status {val.status}" + (f": {val.error[:200]}" if val.error else "")
+                    out.append(f"the GPU validation canary ({label}) was not CONFIRMED "
+                               f"({why}); the Metal validation layer may not be running, so stage A "
+                               f"cannot be trusted")
+            elif fs or val.status != "ok":
                 out.append(f"the in-bounds twin of the GPU validation canary gave replay status "
                            f"{val.status} and {len(fs)} finding(s)")
     finally:

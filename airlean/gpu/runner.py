@@ -960,7 +960,7 @@ _VALIDATION_MARKERS = ("Invalid device", "Invalid threadgroup", "Invalid store",
                        "Invalid texture", "Invalid atomic", "Stack Overflow", "out of bounds",
                        "-[MTLDebug", "validateFunctionArguments", "validateComputeFunctionArguments",
                        "failed assertion", "MTLValidation", "GPU Validation Error",
-                       "Shader Validation")
+                       "Shader Validation", "Metal API Validation")
 
 
 def _parse_stderr(text: str) -> list:

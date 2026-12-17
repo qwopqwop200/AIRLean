@@ -1439,15 +1439,13 @@ def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: Optional
         return
     if deadline is not None and time.monotonic() >= deadline:
         return
-    from .diffexec import risk_score
-    scores: dict = {}
+    from .diffexec import dispatch_risk_bonus, risk_score
+    air_info: dict = {}
     for ck, ll_path in res.air.items():
-        sc, _tags = risk_score(ll_path)
-        if sc > 0:
-            scores[ck] = sc
-    if not scores:
-        return
-    # Pick candidate (kernel, code_id) keys ordered by (-risk_score, first appearance).
+        air_info[ck] = risk_score(ll_path)
+    # Pick candidate (kernel, code_id) keys ordered by (-risk_score, first appearance),
+    # combining AIR patterns with dispatch-level risk (linked pipelines, buffers_before, relaxed-math).
+    scores: dict = {}
     first_pos: dict = {}
     by_ck: dict = {}
     for pos, d in enumerate(ds):
@@ -1456,8 +1454,15 @@ def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: Optional
         if apple_origin(d):
             continue
         ck = (d.kernel, code_id(d))
-        if ck not in scores:
+        if ck not in air_info:
             continue
+        sc, air_tags = air_info[ck]
+        d_sc, _tags = dispatch_risk_bonus(d, air_tags)
+        tot = sc + d_sc
+        if tot <= 0:
+            continue
+        if tot > scores.get(ck, 0):
+            scores[ck] = tot
         first_pos.setdefault(ck, pos)
         by_ck.setdefault(ck, []).append(d.key())
     if not by_ck:

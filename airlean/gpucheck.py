@@ -150,11 +150,14 @@ def validation_kinds(msgs: list) -> list:
 
 
 def _ll_of(d: Dispatch) -> Optional[str]:
-    """The `.ll` file of the code d runs, None when there is none (verdictcheck then takes its
-    atomics as not known)."""
-    from .pipeline import ll_for_dispatch
+    """The `.ll` file of the code d runs (including statically linked functions when present),
+    None when there is none (verdictcheck then takes its atomics as not known)."""
+    from .pipeline import linked_ll_for_dispatch, ll_for_dispatch
     try:
-        p, _ = ll_for_dispatch(d, None)
+        if (d.extra or {}).get("linked_functions"):
+            p, _ = linked_ll_for_dispatch(d, None)
+        else:
+            p, _ = ll_for_dispatch(d, None)
     except Exception:  # noqa: BLE001
         return None
     return None if p is None else str(p)
@@ -436,6 +439,29 @@ def _patched_bytes(d: Dispatch) -> dict:
         for b in d.buffers:
             if where[b.index][0] == key and b.offset < a + 8 and a < b.offset + b.length:
                 out.setdefault(b.index, []).append((a - b.offset, a + 8 - b.offset))
+    return out
+
+
+def _patched_bytes_before(d: Dispatch) -> dict:
+    """Binding index -> [(start, end)] in `[0, b.offset)` (`buffers_before`) overwritten by
+    pointer fixups on the same MTLBuffer."""
+    where = {b.index: (b.buffer_id or f"__idx{b.index}", b.offset) for b in d.buffers}
+    out: dict = {}
+    for f in d.pointer_fixups or ():
+        if f.get("in") == "resource":
+            key = f.get("buffer")
+            if not key:
+                continue
+            a = int(f["offset"])
+        else:
+            i = f.get("index")
+            if f.get("in") != "buffer" or not str(i).isdigit() or int(i) not in where:
+                continue
+            key, off = where[int(i)]
+            a = off + int(f["offset"])
+        for b in d.buffers:
+            if b.offset > 0 and where[b.index][0] == key and a < b.offset and a + 8 > 0:
+                out.setdefault(b.index, []).append((a, a + 8))
     return out
 
 
@@ -989,16 +1015,21 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         ll = None
         if repeats > 1 and exact and plain.status == "ok":
             # the repeats run only where verdictcheck can confirm a race (no atomics); the
-            # AIR is that of the code the replays run
-            ll = (str(code) if code and str(code).endswith(".ll") else None if code
-                  or (d.extra or {}).get("linked_functions") else _ll_of(d))
+            # AIR is that of the code the replays run (including linked pipelines)
+            ll = str(code) if code and str(code).endswith(".ll") else None if code else _ll_of(d)
             if _atomics(ll) is False:
                 # Timing-sensitive: drain any concurrent phase-1 plain waves before repeats.
                 drain_p1()
                 patched = _patched_bytes(rd)
+                patched_before = _patched_bytes_before(rd)
                 checked_bufs = [b for b in d.buffers if b.index in plain.buffers_out]
                 first = {b.index: _masked(plain.buffers_out.get(b.index), patched.get(b.index))
                          for b in checked_bufs}
+                plain_before = getattr(plain, "buffers_before", None) or {}
+                first_before = {
+                    b.index: _masked(plain_before.get(b.index), patched_before.get(b.index))
+                    for b in checked_bufs if b.index in plain_before
+                }
                 for _ in range(repeats - 1):
                     if _expired():
                         break
@@ -1007,9 +1038,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                                        outputs=True if out_spec is None else out_spec)
                     if again.status != "ok":
                         break
+                    again_before = getattr(again, "buffers_before", None) or {}
                     diff = [b.index for b in checked_bufs
                             if _masked(again.buffers_out.get(b.index), patched.get(b.index))
-                            != first[b.index]]
+                            != first[b.index]
+                            or (b.index in first_before and b.index in again_before
+                                and _masked(again_before.get(b.index), patched_before.get(b.index))
+                                != first_before[b.index])]
                     if diff:
                         fixed = bool(rd.pointer_fixups)
                         nondet.append(Finding(
