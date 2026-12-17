@@ -724,3 +724,18 @@ def test_theorems_named_in_docs_are_proved():
             if not re.search(rf"^\s*(private )?(theorem|lemma) (\w+\.)*{short}\b", src, re.M):
                 missing.append((f, name))
     assert missing == []
+
+
+def test_axiom_audit_theorems_and_modules_are_in_docs():
+    """Drift guard (M3): every theorem in lean/AxiomAudit.lean and every module under
+    lean/AIRLean/ is documented in docs/lean.md."""
+    import re
+    doc = (ROOT / "docs" / "lean.md").read_text()
+    audit = (LEAN / "AxiomAudit.lean").read_text().split("#audit_axioms", 1)[1]
+    thms = re.findall(r"^\s+(AIRLean\.[\w.]+)", audit, re.M)
+    assert len(thms) >= 500
+    missing_thms = [t for t in thms if t.split(".")[-1] not in doc and t not in doc]
+    assert missing_thms == [], f"AxiomAudit theorems missing from docs/lean.md: {missing_thms}"
+    mods = sorted(str(p.relative_to(LEAN / "AIRLean")) for p in (LEAN / "AIRLean").rglob("*.lean"))
+    missing_mods = [m for m in mods if m not in doc and Path(m).name not in doc]
+    assert missing_mods == [], f"Lean modules missing from docs/lean.md: {missing_mods}"

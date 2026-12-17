@@ -134,14 +134,11 @@ Not by design, SUSPECT until the work is done ("Not done"):
 
 | Class | Why it is SUSPECT now |
 |---|---|
-| `non-resident` (`api-residency`, preview) | The access's exact address comes from the search; `airlean-check` does not replay it |
-| Races of the inter-dispatch all-threadgroup runs (`hazard-sem`, preview) | They come from the finder's runs over every threadgroup, which no Lean checker replays |
-| `infinite-loop`, `race-relaxed-flag` from stage B | The witness replay does not replay these kinds (`verify.REPLAYED_RULES`) |
+| `simdgroup_barrier` divergence, intra-threadgroup texture races | Modeled in `Sem/Finder.lean` and `Sem/Texture.lean`; not yet replayed by `airlean-check` |
 | A fault that rests on a fast fp32 division | The replay has no reciprocal table (`airlean-check` takes `--math`, not `--rcp`; `leaneval` and `monitorcheck` take both), so it keeps the quotient unknown |
 | A race in a kernel with fences or ordered atomics | The replay judges races beside relaxed atomics only (`Check/Relaxed.lean`) |
-| A finding in a launch that writes a texture made from a buffer it reaches | The replay does not model the texture's writes to that buffer: "cannot check" |
 | A value-dependent `simdgroup_matrix` claim without the GPU's measured tables | Without `--math` the replay and the monitor take a product as unknown (`mmaUnknown`, `unknownSh`) |
-| A replay past its limits | More than 2,000,000 steps in a thread, calls nested deeper than 256, more than 1,024 earlier threadgroups to release a spin: "cannot check (limit: ...)" |
+| A replay past its limits | Configurable via `AIRLEAN_REPLAY_MAX_STEPS` (default 2,000,000), `AIRLEAN_REPLAY_MAX_DEPTH` (default 256), and `AIRLEAN_REPLAY_MAX_SPIN_TGS` (default 1,024): "cannot check (limit: ...)" |
 
 ### Tool failures (exit 4)
 
@@ -315,6 +312,8 @@ sections give the definitions and the remaining theorems.
 | `Sem/RuleIdsCited.lean` | `badRule_cited`, `raceRule_cited`, `decide_rule_cited` | The rule ids the finder computes for a bad value's use and a race, and stage D's, are ids of the table `ruleIds` (docs/findings.md "Rule ids"). |
 | `Sem/EvalDriver.lean` | `parSeqAgree_findings_eq`, `recheckParVerdict_definite_agreed` | Contract for `leaneval`: a parallel-TG run containing any DEFINITE finding is accepted by `recheckParVerdict` only when the sequential (`tg_threads = 1`) recheck succeeded and agreed on all checked fields including `findings`. |
 | `Sem/MonitorDriver.lean` | `run_add_definite_mono`, `run_add_definite_requires_definite`, `jsonOf_error_not_ok` | Contract for `monitorcheck`: `Run.add` never downgrades a DEFINITE finding and never produces a DEFINITE entry unless one was already DEFINITE or the added finding itself has tier `.definite`; an errored or unsupported run never reports `"status": "ok"`. |
+| `Sem/SpecUlp.lean` | `ordKey_ofOrdKey`, `ordKey_le_top`, `ordKey_stepDown_le`, `ordKey_le_stepUp`, `enclose_mem`, `fcmpIv_olt_sound`, `fcmpIv_ogt_sound`, `fcmpIv_ole_sound`, `fcmpIv_oge_sound`, `fcmpIv_overlap_none` | Order-preserving IEEE float-key bijection and ULP interval soundness: `enclose` contains the nominal float value, ordered comparisons (`olt`/`ogt`/`ole`/`oge`) decided by `fcmpIv` hold for every float in the interval, and overlapping intervals return `none` (capping the branch at SUSPECT). |
+| `Sem/PackedFloat.lean` | `fp4E2M1_roundtrip`, `fp8E4M3_finite_roundtrip`, `fp8E5M2_nonnan_roundtrip`, `fp8UE8M0_nonnan` | Packed macOS 27 FP4/FP8/MX scale formats (`E2M1`, `E4M3`, `E5M2`, `UE8M0`): encode/decode round-trip identities for finite/non-NaN values and non-NaN guarantee for `UE8M0` scales. |
 
 ### Witness replay
 
@@ -354,6 +353,7 @@ sections give the definitions and the remaining theorems.
 | `Verdict/Trust.lean` | `forFinding_decider_nonempty`, `forFinding_theorems_nonempty` | Every finding's `details.trust` record names a non-empty Lean decider and at least one proved theorem (`verdictcheck` `op = "trust"`). |
 | `Rec/DeciderCert.lean` | `fuzzVerdict_verified_iff`, `observedVerdict_verified_iff` | Decider certificate verification (`airlean verify` for `fuzzcheck`, `observed`, `apicheck`, `hazardcheck`, `overflowcheck`): a `fuzzcheck` certificate verifies iff Lean's `Fuzz.answerAll` returns `"confirmed"`, and an `observed` certificate verifies iff `Observed.missing` returns `[]`. |
 | `Rec/Sha256Proof.lean` | `ch_eq`, `maj_eq`, `rotr_spec`, `word_big_endian`, `toBytes_size`, `finish_size`, `hash_size`, `hexDigit_valid`, `block_eq_compressWords`, `nist_empty_block`, `nist_abc_block`, `nist_448bit_blocks`, `nist_896bit_blocks` | Verification of `Rec/Sha256.lean`: proves FIPS 180-4 round identities (`Ch`, `Maj`, 32-bit `rotr`), big-endian word packing, 32-byte digest length and lowercase hex-digit invariants, and kernel-checked NIST FIPS 180-4 compression vectors on `Sha256.rounds` / `Sha256.block`. |
+| `Rec/Blobs.lean` | `unshuffle4_shuffle4` | The 4-byte transpose codec (`shuffle4`/`unshuffle4`) used by `.blobs` storage is a lossless involution on every byte array. |
 
 ### Inter-dispatch ordering and the Metal API
 
@@ -392,6 +392,7 @@ sections give the definitions and the remaining theorems.
 | `Fuzz/SpecialVal.lean` | `special_confirmed_ne` | Documented IEEE 754-2019 and per-library NaN/Inf conventions for `fuzzcheck` (`--oracle special`): confirms only violations of documented rules and leaves undocumented or library-varying edge cases `unchecked`. |
 | `Fuzz/Series.lean` | `gtail`, `gRun_sound`, `gEncl_sound`, `trOk_sound`, `trEncl_sound` | A series whose term ratios stay at most `1/2` in magnitude from some index on has its tail bounded by twice the next term; the rounded-interval run holds every partial sum past some point, hence the limit; the Taylor series of `sin`, `cos`, `sinh`, `cosh` qualify. |
 | `Fuzz/Special.lean` | `gincOk_sound`, `gincS_sound` | The series of the regularized incomplete gamma function, `Σ x^k / ((a+1)···(a+k))`, is enclosed once `2x ≤ a + k + 1`. |
+| `Fuzz/More.lean` | `em1Ok_sound`, `em1S_sound` | The `expm1` Taylor series is soundly enclosed by `gEncl_sound` once `em1Ok` holds. |
 | `Nan/Ieee.lean` | `add_fin0`, `sub_fin0`, `mul_fin0`, `fma_fin0`, `roundTo_fin0`, `ofInt_fin0`, `div_nan`, `div_inf`, `rem_nan`, `sqrt_nan`, `pack_nan`, `unpack_pack` | In the IEEE specification (`Sem/FloatSpec.lean`), `+`, `-`, `*`, fused multiply-add, narrowing and integer conversion of zero or finite operands give a zero or finite value (an infinity only when `pack` overflows the exponent); a NaN quotient is `0/0`, an infinite quotient has a zero divisor, `frem` is NaN only for a zero divisor, a square root only of a negative value; `pack` writes NaN bits only for NaN. |
 | `Nan/Birth.lean` | `lane_cls`, `birth_impossible`, `birth_cause` | `nancheck` classifies an interpreter value as `FloatSpec.unpack` does; when it refuses a NaN made at an instruction from finite operands, no IEEE execution on the values the operands stand for (flushed or not) has NaN bits; a cause it names holds of every IEEE execution showing the result. |
 | `Nan/Origin.lean` | `origin_named`, `judge_clean`, `judge_output` | The launch `nancheck` names the NaN/Inf origin is the first in recording order with clean inputs (every readable binding typed, exact and free of NaN/Inf) and an output whose first changed element is NaN or infinite in its format. |
@@ -406,6 +407,7 @@ sections give the definitions and the remaining theorems.
 | `Overflow/RunNI.lean` | `run_ni`, `definite_sound` | An untainted wrap of a thread run is found again with any other in-range values of the loaded data; a wrap `definiteWrap` accepts (untainted, inside `cap`, no `nsw`/`nuw`) is reached for every such value. |
 | `Overflow/LowerProof.lean` | `binInt_spec`, `anch_spec`, `aop_rep`, `ring_nsw`, `ring_nuw`, `Execs.reach` | The model instructions the lowering emits for an integer binary instruction turn registers that represent the IR operands (mod `2^w`) into one that represents the defined `IntSpec` result; across `add`/`sub`/`mul nsw` (`nuw`) the exact value stays the IR's signed (unsigned) value. |
 | `Overflow/LowerSpec.lean` | `gepWith_spec`, `gepIdx_spec`, `gepScale_spec`, `ofModule_resolve`, `castRV_spec`, `cmp_eval`, `nz_eval`, `selectRV_int`, `selectRV_ptr`, `minmax_spec`, `value_int`, `value_undef`, `dataVal_spec`, `applyMoves_get`, `applyMoves_other` | The other constructs of the overflow lowering in the same form: a `getelementptr` into a kernel buffer adds `Sem.Layout`'s `gepOffset` (mod `2^64`); `zext`/`sext`/`trunc`/`bitcast` represent `IntSpec`'s casts; the conditions built for `icmp` and `i1` values evaluate to `IntSpec.icmp`; `select`, `min`/`max` calls, integer constants and opaque values (`undef`, loaded data: a havoc that can take the IR's value, within `±2^40` when wider than 40 bits) represent the IR's value; phi moves are parallel. |
+| `Overflow/Inline.lean` | `inlineCalls_zero_depth`, `inlineCalls_preserves_kernels`, `inlineCalls_preserves_globals`, `inlineCalls_other_fn` | Bounded interprocedural helper inlining for `overflowcheck`: zero depth is the identity, kernel metadata and module globals are preserved unchanged, and non-target functions are untouched. |
 
 ### Bit-vector validity and prove mode
 
@@ -419,7 +421,7 @@ sections give the definitions and the remaining theorems.
 | `Symb/SymEvalProof.lean` | `concrete_sound_of_check`, `formula_sound`, `run_ok`, `sstep_ok`, `intOK_concrete`, `fltOK_concrete` | If the formula the symbolic evaluator builds from the AIR for one thread (`SymEval.formula`) holds for every value of its inputs (a proof Lean's LRAT checker accepts), that thread, run by `Eval.step` with the interpreter's primitives, reaches the claimed fault for every answer of the rest of the launch to its unknown loads and collectives, and every result of its approximate float instructions. |
 | `Prove/Rewrite.lean` | `extract_extract`, `extract_zext`, `extract_concat_lo`, `extract_concat_hi`, `concat_extract`, `concat_ite`, `fshl_shifts`, `fshr_shifts` | The term rewrites prove mode applies when it builds a term keep its value: the bytes of a stored value read back are the value, bytes merged under one condition are the merged value, and `llvm.fshl`/`fshr` are two shifts and an or. |
 | `Prove/Rewrite.lean` | `add_nsw_of`, `sub_nsw_of`, `add_nuw_of`, `sub_nuw_of`, `add_value`, `sub_value` | Prove mode's `nsw`/`nuw` obligation for `add` and `sub` (the operation one bit wider on extended operands gives the extended result) excludes the overflow, so the `IntSpec` result is the wrapped value, not poison. |
-| `Prove/IntObl.lean` | `mul_value`, `shl_value`, `lshr_value`, `ashr_value`, `udiv_value`, `urem_value`, `sdiv_value`, `srem_value`, `fshl_nodes`, `fshr_nodes`, `minmax_ite`, `call_fshl`, `call_fshr`, `call_minmax`, `call_fma` | Prove mode's other integer obligations (no overflow of the wider product, shift amount below the width, exact shifts and divisions, nonzero divisor, no `INT_MIN / -1`) make the `IntSpec` result the value of the node it builds; the interpreter's `fshl`/`fshr`/min-max/`fma` calls are the nodes it builds. |
+| `Prove/IntObl.lean` | `mul_value`, `shl_value`, `lshr_value`, `ashr_value`, `udiv_value`, `urem_value`, `sdiv_value`, `srem_value`, `fshl_nodes`, `fshr_nodes`, `minmax_ite`, `call_fshl`, `call_fshr`, `call_minmax`, `call_fma`, `call_expect`, `call_clamp`, `call_minmax3`, `call_air_abs`, `call_abs_diff` | Prove mode's other integer obligations (no overflow of the wider product, shift amount below the width, exact shifts and divisions, nonzero divisor, no `INT_MIN / -1`) make the `IntSpec` result the value of the node it builds; the interpreter's `fshl`/`fshr`/min-max/`fma`/`expect`/`clamp`/`minmax3`/`air.abs`/`abs_diff` calls are the nodes it builds. |
 | `Prove/GroupLink.lean` | `Steps.trans`, `footprint_of_halt`, `load_run`, `store_run`, `next_step`, `next_load`, `next_store`, `next_barrier`, `next_done`, `answer_ok`, `dec_int`, `enc_int`, `dec_flt`, `enc_flt` | The interpreter's threads in the threadgroup model: solo runs with footprints, a load or store as its byte steps, `GroupEval.next` one evaluator step at a time, the codec on scalars as little-endian numbers. |
 | `Prove/Prune.lean` | `prune_sound`, `prune_wf` | The formula prove mode checks (the goal's cone of the DAG, `var` nodes plain unknowns) is well formed, and its validity gives the goal under every consistent valuation of the DAG. |
 | `Prove/DagSem.lean` | `evalV_cons`, `evalV_sub`, `node_val`, `bin_val`, `extract_val`, `concat_val`, `ite_val`, `all_val`, `eq_val`, `eqImm_val`, `addImm_val`, `opaque_val`, `inputByte_val`, `outByte_val` | Every term-builder step of prove mode extends the DAG and gives the value of its operation (rewrites, constant folding, hash-consing and an equality with a constant taken at a narrower width included), under the node values `Dag.evalV` gives for the bytes before and after the launch. |
@@ -554,10 +556,16 @@ A finding that depends on one of these items is SUSPECT for now ("SUSPECT by des
 table).
 
 - **Remaining monitor and finder pieces:** vector, aggregate, `mfast`, flat `MemSh`, `loadSh`/`storeSh`/`callWrites`, `CollSh`, `partOp`/`partVal` for `ashr`, direct-mode access sets (`Run.hzRec`/`Run.access`), `flush`/`finalize`/`barrierCheck`, `tport_hz_mono` and `runTgStep` are now proved (`Sem/ShadowSound.lean`, `Sem/MemShadowSound.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`), and `Sem/EvalModel.lean` builds a `TaintNIFull.Sem` instance from `Eval` + `Concrete.ops` with single-function simulation and `bitsMon` noninterference. Still tested only (not proved): executable root/may-write tables (`taintDescs`, `taintRoots`, `FnInfo.regionWrites`), calls and frames, `MemSh` overlay mode (`ov = some _`), parallel-TG access-set log mode (`log = some _`), `partial def fnext`, the race detector (`RaceDet`), `Tensor` parametricity, and end-to-end induction over `mstep`.
-- **Results of searches no decider checks:** the races of the inter-dispatch all-threadgroup
-  runs (`hazard-sem`); the exact address of a `non-resident` access; the stage B report of a
-  launch, which the coverage block counts; the evaluator's values the NaN and precision searches
-  report (`Nan/Run.lean`).
+- **Results of searches no decider checks:** the stage B report of a launch, which the coverage
+  block counts; the evaluator's values the NaN and precision searches report (`Nan/Run.lean`);
+  `simdgroup_barrier` divergence and intra-threadgroup texture races (still SUSPECT in `Sem/Finder.lean`).
+  By contrast, `race-relaxed-flag`, `hazard-sem`, `non-resident`, and `infinite-loop` are now
+  replayed by `airlean-check` (`Check/Replay.lean`).
+- **Support and helper modules:** the library also splits shared representations and I/O helpers
+  into `Sem/Value.lean`, `IR/DataDep.lean`, `IR/ParseJson.lean`, `HazardBindRead.lean`,
+  `Rec/Codec.lean`, `Rec/Metallib.lean`, `Rec/Views.lean`, `Verdict/Requests.lean`, and prove-mode
+  auxiliaries `Prove/ExecSemAux.lean`, `Prove/RunSemAux.lean`, and `Prove/SoundAux.lean` (all
+  covered by `AxiomAudit.lean`).
 - **Approximate values:** precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh` and `pow` (no
   table model fits them), the replay's coarse conversion to half or bfloat, and the replay's
   fast fp32 division without the reciprocal table.
@@ -2012,9 +2020,12 @@ executable differential tests.
 `airlean-check` re-runs the witness threadgroup of a stage B finding with the Lean evaluator and
 answers confirmed (`verified`), refuted or "cannot check". This section covers faults (out of
 bounds, null and dead accesses, division by zero, `sdiv` overflow, `unreachable`, poison used as
-an address, divisor or branch condition); races and the other non-fault findings follow in
-"Races and the other non-fault findings". `Check/Replay.lean`'s module comment has the full
-rules.
+an address, divisor or branch condition), races (including `race-relaxed-flag` and `hazard-sem`),
+`non-resident`, `infinite-loop`, `tensor-op-scope`, `tensor-op-uniform`, aliased buffer-backed
+texture writes, and the other non-fault findings ("Races and the other non-fault findings").
+Replay limits are configurable via `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_DEPTH`, and
+`AIRLEAN_REPLAY_MAX_SPIN_TGS` (`airlean/verify.py`). `Check/Replay.lean`'s module comment has the
+full rules.
 
 An analysis keeps a finding of these rules DEFINITE or CONFIRMED only when Lean confirms it
 (`airlean/verify.py`); otherwise it becomes SUSPECT with `details.lean` saying why. A
@@ -3211,6 +3222,7 @@ blocks a path. `Reach` is the nondeterministic step relation.
 ### Lowering and the decision
 
 `Overflow/Lower.lean` lowers one kernel (parsed from its `.ll` by the Lean parser, "AIR parser")
+after `Overflow/Inline.lean` performs bounded inlining of same-module `noinline` helper functions,
 with these ranges:
 - kernel arguments, constant-buffer scalars and function constants are non-negative when
   signed; every source wider than 40 bits (loaded data and call results included) is below
