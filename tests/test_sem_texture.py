@@ -23,9 +23,10 @@ def _f32(bits):
 
 
 def test_formats_are_the_common_ones():
-    assert len(FORMATS) == 36
+    assert len(FORMATS) == 43
     assert FORMATS[RGBA8U] == (4, "unorm", 8) and FORMATS[R16F] == (1, "float", 16)
-    assert FORMATS[RGBA32F] == (4, "float", 32) and 80 not in FORMATS    # BGRA8Unorm
+    assert FORMATS[RGBA32F] == (4, "float", 32) and FORMATS[80] == (4, "unorm", 8)  # BGRA8Unorm
+    assert 999 not in FORMATS
 
 
 @pytest.mark.parametrize("fmt,raw,kind,want", [
@@ -237,9 +238,9 @@ def test_sampled_value_is_approximate(ll):
 
 
 @pytest.mark.toolchain
-@pytest.mark.parametrize("tex", [_tex(0, 80, 4, 1, "i", 16), {"index": 0}])
+@pytest.mark.parametrize("tex", [_tex(0, 999, 4, 1, "i", 16), {"index": 0}])
 def test_unmodelled_texture_stops(ll, tex):
-    """BGRA8Unorm is not modelled; a Metal 4 argument table records only the index."""
+    """An unknown pixel format is not modelled; a Metal 4 argument table records only the index."""
     r = _run(ll, "gather_idx", (4, 1, 1), [_buf(0, bytes(16), "i"), _buf(1, bytes(16)), _buf(2, bytes(16))],
              [tex])
     assert r.unsupported and r.findings == []

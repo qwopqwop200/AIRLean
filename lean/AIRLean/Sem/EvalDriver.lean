@@ -445,7 +445,7 @@ def setupTextures (case : Json) (L : Layout) (kfn : Function) (ki : KernelInfo) 
       { alloc := h.alloc, name := ← str e "name", bound := b "bound", described := b "described",
         type := n "type" 0, fmt := n "pixel_format" 0,
         size := #[n "width" 0, n "height" 0, n "depth" 0], mips := n "mipmap_levels" 1,
-        slices := n "array_length" 1 }
+        slices := n "array_length" 1, samples := n "sample_count" 1 }
     if let .ok bk@(.obj _) := e.getObjVal? "back" then
       let k ← nat bk "alloc"
       let off ← nat bk "offset"

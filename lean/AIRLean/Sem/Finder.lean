@@ -2076,6 +2076,16 @@ private def fnextTexCall (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
   | .write l bs =>
     let ft := { ft with quiet := true }
     ⟨.store l bs line (cont ft (GroupEval.resumed ft.g none)), o.ms, fs, ft⟩
+  | .rmw l n upd =>
+    let y : Yield FT Mem := .load (GroupEval.stateLoc l) n line (cont ft ft.g) fun ft bs =>
+      match upd bs with
+      | .ok (newBs, v?, s) =>
+        let th := match v? with
+          | some v => { ft.g with stage := .storesRet [(l, newBs)] line (some v) }
+          | none => { ft.g with stage := .stores [(l, newBs)] line }
+        cont' (setDst { ft with quiet := true } s) fun _ => th
+      | .error why => cont' ft fun g => GroupEval.failed g (.unsupported s!"{why} at line {line}") line
+    ⟨y, o.ms, fs, ft⟩
 
 private def fnextMatLoad (nextF : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (args : Array Val) (line : Nat) (ms : MemShs)
     (fs : Acc) : Res :=

@@ -99,12 +99,10 @@ def test_unmodelled_texture_is_not_analysed(ll, tex):
 def test_uninit_coordinate_and_value(ll):
     want, got = _both(ll, "coord_uninit", (4, 1, 1), [_buf(0, bytes(16), "i")], [_tex(0, 53, 4, 1, "i", 16)])
     assert not (got.unsupported or "").startswith(leanstageb.NOT_TAKEN), got.unsupported
-    # PR #133 added intra-threadgroup texture-race detection to Lean (not in legacy sem_ref).
     tex_races = [f for f in got.findings if f.details.get("texture_race")]
     assert tex_races
-    non_tr = [r for r in _view(got) if not r[-1].get("texture_race")]
-    assert non_tr == _view(want)
-    assert {f.details["use"].split(" of ")[0] for f in want.findings} == {
+    assert _view(got) == _view(want)
+    assert {f.details["use"].split(" of ")[0] for f in want.findings if "use" in f.details} == {
         "texture coordinate", "value stored to texture(0) 't'"}
 
 

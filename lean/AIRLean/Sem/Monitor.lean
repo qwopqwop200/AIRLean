@@ -265,8 +265,10 @@ def mayWriteDevice (m : Module) (i : Instr) : Bool :=
 where
   texRead (n : String) : Bool :=
     ["air.read_texture", "air.sample_texture", "air.gather_texture", "air.is_null_texture",
-     "air.fence_texture"].any (n.startsWith ·) ||
-      (n.startsWith "air.get_" && hasSub n "_texture")
+     "air.fence_texture", "air.atomic_load_explicit_texture",
+     "air.read_depth", "air.sample_depth", "air.sample_compare_depth",
+     "air.gather_depth", "air.gather_compare_depth", "air.is_null_depth", "air.fence_depth"].any (n.startsWith ·) ||
+      (n.startsWith "air.get_" && (hasSub n "_texture" || hasSub n "_depth"))
 
 /-- One defined function: its `FnInfo`, the block of each pc of `Eval.prepare`'s layout, and for
 each block ending in a conditional branch the region's registers (in `Eval` numbering), its

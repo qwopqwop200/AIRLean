@@ -610,7 +610,7 @@ def setup_facts(M, obs, made=True) -> dict:
         "tg": [[name, size] for _uid, size, name in M.tg_globals + M.tg_params]}
 
 
-_TEX_KEYS = ("type", "pixel_format", "width", "height", "depth", "mipmap_levels", "array_length")
+_TEX_KEYS = ("type", "pixel_format", "width", "height", "depth", "mipmap_levels", "array_length", "sample_count")
 
 
 def _textures(M, obs) -> list:

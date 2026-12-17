@@ -276,6 +276,9 @@ class TGState:
         self.pending_ww = {}      # (alloc uid, word) -> (alloc, word, epoch, {line: finding
                                   # kwargs}) awaiting epoch end (Machine._defer_ww)
         self.sync_taint = False   # in this barrier interval a tainted branch decided a sync
+        self.tex_reads = {}       # (tex_idx, x, y, z, sl, lod) -> (tid, line, wit)
+        self.tex_writes = {}      # (tex_idx, x, y, z, sl, lod) -> (tid, line, wit)
+        self.tex_samples = {}     # tex_idx -> (tid, line, wit)
 
     def next_phase(self, sg, lanes):
         """A collective (or simdgroup_barrier) of `lanes` (sorted by lane) of SIMD group sg
@@ -3135,6 +3138,10 @@ class Machine:
                 tgs.mepoch[1] = tgs.mepoch.get(1, 0) + 1
             if flags & 2:
                 tgs.mepoch[3] = tgs.mepoch.get(3, 0) + 1
+            if flags & 4:
+                tgs.tex_reads.clear()
+                tgs.tex_writes.clear()
+                tgs.tex_samples.clear()
             if not self.opt.strict_memflags:
                 for a in tgs.tg_allocs:
                     if a.acc:

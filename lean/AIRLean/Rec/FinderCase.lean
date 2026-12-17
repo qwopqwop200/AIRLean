@@ -91,7 +91,7 @@ def views (s : Setup) (made : Bool := false) :
 
 /-- The texture keys the finder reads (`leandiff._TEX_KEYS`). -/
 def texKeys : List String :=
-  ["type", "pixel_format", "width", "height", "depth", "mipmap_levels", "array_length"]
+  ["type", "pixel_format", "width", "height", "depth", "mipmap_levels", "array_length", "sample_count"]
 
 /-- `leandiff._textures`: per texture argument its recorded entry and the allocation span a 2D
 texture is made from. -/

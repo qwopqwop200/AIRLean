@@ -1890,7 +1890,9 @@ def _flag_reads(fn):
 
 _ATOMIC_LOAD = re.compile(r"air\.(atomic\.\w+\.load|load\.(?:system|device)_coherent)")
 _READ_ONLY = re.compile(r"(^|[._])load([._]|$)")    # intrinsics whose pointer arguments are read
-_TEX_READ = re.compile(r"air\.(read|sample|gather|get_\w+|is_null|fence)_texture")  # no texture write
+_TEX_READ = re.compile(
+    r"air\.(read|sample|sample_compare|gather|gather_compare|get_\w+|is_null|fence|atomic_load_explicit)_(?:texture|depth)"
+)  # no texture write
 # instructions without side effects whose closures may run on a copy of a frame (address
 # computations of may-write sets; division is left out: it reports a zero divisor)
 _PURE = frozenset(("getelementptr", "bitcast", "addrspacecast", "ptrtoint", "inttoptr", "zext",
