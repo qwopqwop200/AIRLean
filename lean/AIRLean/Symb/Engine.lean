@@ -136,6 +136,7 @@ structure Cand where
   formula : Tm
   dd : Bool
   region : Option String
+  useLine : Nat := 0
   deriving Inhabited
 
 /-- What a symbolic host parameter of size mode is (`check.SymSpec`'s `sym` values). -/
@@ -778,7 +779,7 @@ def candsOf (key : String × Nat) : EM (Array Cand) := do
   return (((← get).cands.find? (·.1 == key)).map (·.2)).getD #[]
 
 def check (kind : String) (line : Nat) (cond : PC) (condDd : Bool) (msg : String)
-    (region : Option String := none) : EM Unit := do
+    (region : Option String := none) (useLine : Nat := 0) : EM Unit := do
   let key := (kind, line)
   if (← candsOf key).size ≥ (← read).maxCands then stat "checks-skipped"; return
   stat "checks"
@@ -790,7 +791,7 @@ def check (kind : String) (line : Nat) (cond : PC) (condDd : Bool) (msg : String
   let st ← getSt
   let parts := st.pc ++ (match cond with | .c e => #[e] | .t => #[])
   let f ← if parts.isEmpty then pure Tm.tt else tm (andT parts.toList)
-  let cd : Cand := { kind, line, msg, formula := f, dd := st.pcDd || condDd, region }
+  let cd : Cand := { kind, line, msg, formula := f, dd := st.pcDd || condDd, region, useLine }
   modify fun e => { e with cands := match e.cands.findIdx? (·.1 == key) with
     | some i => e.cands.modify i fun (k, l) => (k, l.push cd)
     | none => e.cands.push (key, #[cd]) }
@@ -821,7 +822,7 @@ def poisonUse (p : Poi) (useLine : Nat) (use : String) : EM Unit := do
         return
   for (ln, c, m) in live do
     check "int-overflow" ln c (← exprDd c)
-      s!"{m} (line {ln}); the value is used as {use} (line {useLine})"
+      s!"{m} (line {ln}); the value is used as {use} (line {useLine})" none useLine
 
 def regionName (uid : Nat) : EM String := do
   match (← getSt).mem.get? uid with

@@ -209,8 +209,9 @@ def airEnv (L : Layout) (ftz : Bool) (allocs : Std.HashMap Nat (Nat × ByteArray
     if !(known.any fun (l, h) => l ≤ lo && lo + n ≤ h) || data.size < lo + n then none
     ((Concrete.codec L ftz).dec t (data.extract lo (lo + n))).toOption
   fixed a := ((allocs.get? a).map (!·.2.2.isEmpty)).getD false
+  layout := L
 
-def AIR_KINDS : List String := ["oob-read", "oob-write", "div-by-zero"]
+def AIR_KINDS : List String := ["oob-read", "oob-write", "div-by-zero", "int-overflow"]
 
 /-- The formula of the claim that thread (tg, lid) reaches `kind` at `line`, from the AIR
 (`air_claim` of tests/symb_ref/lean.py and `symbcheck --air`'s `Air.build`); none when Lean's evaluator cannot build it. -/
@@ -223,6 +224,7 @@ def airFormula (inp : Input) (kind : String) (line : Nat) (tg lid : Array Nat) :
     | "oob-read" => pure .read
     | "oob-write" => pure .write
     | "div-by-zero" => pure .div
+    | "int-overflow" => pure .ovf
     | _ => return none
   let L := inp.L
   let mut allocs : Std.HashMap Nat (Nat × ByteArray × Array (Nat × Nat)) := {}
@@ -311,7 +313,8 @@ def leanCheck (inp : Input) (cand : Cand) (tg lid : Array Nat) (symVals : Array 
   let (hyps, claim) ← faultQuery cand.formula tg lid symVals
   -- the allocation ids of the engine's `concOk`
   if inp.mem.allocs.size == (← read).inp.mem.allocs.size then
-    if let some (ok, text) ← checkAir inp cand.kind cand.line tg lid hyps claim then
+    let airLine := if cand.kind == "int-overflow" then cand.useLine else cand.line
+    if let some (ok, text) ← checkAir inp cand.kind airLine tg lid hyps claim then
       return (ok, text, "air")
   let (ok, text) ← checkFault hyps claim
   return (ok, text, "to_query")

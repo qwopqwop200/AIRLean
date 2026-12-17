@@ -24,7 +24,7 @@ from airlean.symb.lean import Mismatch, _mismatch, run  # noqa: F401
 
 TIMEOUT = 20            # seconds of CaDiCaL per query of a finding
 FUEL = 2_000_000        # steps of the witness thread (run_dispatch's max_steps_per_thread)
-AIR_KINDS = ("oob-read", "oob-write", "div-by-zero")    # what `symbcheck --air` can claim
+AIR_KINDS = ("oob-read", "oob-write", "div-by-zero", "int-overflow")    # what `symbcheck --air` can claim
 AIR_KNOWN_LIMIT = 1 << 26   # known bytes written for one claim (more: the to_query path)
 
 
