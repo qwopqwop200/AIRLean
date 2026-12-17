@@ -48,7 +48,7 @@ def test_a_failed_command_buffer_with_validation_reports_on_stderr_is_a_validati
     report = ("=" * 65 + "\nInvalid Metal usage: Invalid store in 'device' or 'constant' address space "
               'at offset 256, executing compute function: "k" \n' + "=" * 65 + "\n")
     for status, want in (("error", "validation"), ("ok", "validation"), ("timeout", "timeout")):
-        monkeypatch.setattr(runner, "run_worker", lambda *a, s=status: (
+        monkeypatch.setattr(runner, "run_worker", lambda *a, s=status, **kw: (
             subprocess.CompletedProcess([], 0, "", report), {"status": s, "error": "x"}))
         r = runner.run_on_gpu(Dispatch(kernel="k", source="//"), validation=True)
         assert r.status == want and r.validation_messages[0].startswith("Invalid Metal usage"), status

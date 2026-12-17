@@ -893,9 +893,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
         if sem and whole:
             dismiss_benign_races(out, sel, reps)
         if triage and sem and whole:
-            triage_suspects(out, sel, reps, gres, gpu=gpu)
+            triage_suspects(out, sel, reps, gres, gpu=gpu, deadline=deadline)
         if gpu and sem and whole:
-            confirm_by_fill(out, sel, {r.dispatch.key(): r for r in reps})
+            confirm_by_fill(out, sel, {r.dispatch.key(): r for r in reps}, deadline=deadline)
         if fs := [f for f in out.findings if replayed(f)] if sem else []:
             with launches_file(rec, ds, {f.witness for f in fs}) as path:
                 lean_replay(fs, certificates(fs, sel, ds, reps, path, keep=replayed), out.stats,
@@ -1662,7 +1662,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
 
 
 def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: bool = True,
-                    time_limit: float = 120) -> None:
+                    time_limit: float = 120, deadline: Optional[float] = None) -> None:
     """Try to promote or dismiss SUSPECT interpreter findings automatically. Promotion needs
     the same evidence as the target tier; dismissed findings move to out.dismissed (reason in
     details["triage"]) and leave the report.
@@ -1707,7 +1707,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
             out.stats["triage:dismissed-benign"] += 1
             continue
         # (c)
-        if gpu and "(unsupported)" not in (d.origin or ""):
+        if gpu and "(unsupported)" not in (d.origin or "") and (deadline is None or time.monotonic() < deadline):
             v = _validation_verdict(f, d, gres.get(d.key()))
             if v == "confirmed":
                 f.tier = CONFIRMED
@@ -1738,7 +1738,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
 FILL_MAX = 8        # findings checked by neighbour fill per run (four GPU runs each)
 
 
-def confirm_by_fill(out: Analysis, ds: list, reps: dict) -> None:
+def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: Optional[float] = None) -> None:
     """Neighbour-fill confirmation (gpucheck.neighbour_fill): a DEFINITE
     interpreter oob-read/oob-write past the end of a device buffer of a launch with exact inputs
     becomes CONFIRMED when the GPU, replayed with sentinels in the bytes after the buffer, reads
@@ -1749,6 +1749,8 @@ def confirm_by_fill(out: Analysis, ds: list, reps: dict) -> None:
     by_key = {d.key(): d for d in ds}
     n = 0
     for f in out.findings:
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         det = f.details or {}
         d = by_key.get(f.witness)
         r = reps.get(f.witness)
@@ -1762,7 +1764,8 @@ def confirm_by_fill(out: Analysis, ds: list, reps: dict) -> None:
         nbytes = int(det.get("bytes") or 1)
         if not a["applies"] or not fill_applies(d, a["binding"], det["offset"], nbytes):
             continue
-        fill = neighbour_fill(d, a["binding"], det["offset"], nbytes, f.kind == "oob-write")
+        rem_t = 60.0 if deadline is None else min(60.0, max(0.5, deadline - time.monotonic()))
+        fill = neighbour_fill(d, a["binding"], det["offset"], nbytes, f.kind == "oob-write", timeout_s=rem_t)
         n += 1
         out.stats["fill:" + ("observed" if fill and fill["observed"] else "not-observed")] += 1
         if fill and fill["observed"]:

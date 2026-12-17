@@ -836,19 +836,38 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     val_batch_sz = (1 if (ex is None or patched_run)
                     else min(VAL_BATCH, workers, max(1, (total_a + workers - 1) // workers)))
 
+    def _expired() -> bool:
+        return deadline is not None and time.monotonic() >= deadline
+
+    def _rem_timeout(default_s: float = timeout_s) -> float:
+        if deadline is None:
+            return default_s
+        return min(default_s, max(0.1, deadline - time.monotonic()))
+
     def run_batch_job(batch):
+        if _expired():
+            return [None] * len(batch)
         w = getattr(local, "w", None)
         if w is None:
             w = local.w = ValidationWorker()
             pool_workers.append(w)
+        rem = _rem_timeout()
         if len(batch) == 1:
             j = batch[0]
-            return [w.run(j[1], code=j[2], inputs=j[3], timeout_s=timeout_s)]
-        return w.run_batch([(j[1], j[2], j[3], timeout_s) for j in batch])
+            return [w.run(j[1], code=j[2], inputs=j[3], timeout_s=rem)]
+        per = max(0.1, rem / len(batch)) if deadline is not None else rem
+        return w.run_batch([(j[1], j[2], j[3], per) for j in batch])
 
-    def collect(limit_jobs: int) -> None:
+    def collect(limit_jobs: int) -> bool:
         while pending and sum(len(b) for b in pending.values()) + len(val_queue) > limit_jobs:
-            done, _ = cf.wait(pending, return_when=cf.FIRST_COMPLETED)
+            wait_t = None
+            if deadline is not None:
+                wait_t = deadline - time.monotonic()
+                if wait_t <= 0:
+                    return False
+            done, _ = cf.wait(pending, timeout=wait_t, return_when=cf.FIRST_COMPLETED)
+            if not done:
+                return False
             for f in done:
                 batch = pending.pop(f)
                 try:
@@ -858,23 +877,30 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 except Exception as e:  # noqa: BLE001  one launch's failure, not the stage's
                     vals = [GpuResult(status="error", error=f"{type(e).__name__}: {e}")] * len(batch)
                 for job, val in zip(batch, vals):
-                    finish(job, val)
+                    if val is not None:
+                        finish(job, val)
+        return True
 
     def flush_val(force: bool = False) -> None:
-        if ex is None or not val_queue:
+        if ex is None or not val_queue or _expired():
             return
         if not force and len(val_queue) < val_batch_sz:
             return
         while val_queue and (force or len(val_queue) >= val_batch_sz):
+            if _expired():
+                break
             take = min(val_batch_sz, len(val_queue))
             batch = val_queue[:take]
             del val_queue[:take]
             pending[ex.submit(run_batch_job, batch)] = batch
-            collect(2 * workers)
+            if not collect(2 * workers):
+                break
 
     def validate_later(job) -> None:
+        if _expired():
+            return
         if ex is None:
-            finish(job, run_on_gpu(job[1], code=job[2], inputs=job[3], timeout_s=timeout_s,
+            finish(job, run_on_gpu(job[1], code=job[2], inputs=job[3], timeout_s=_rem_timeout(),
                                    validation=True, isolate=True, outputs=False))
             return
         val_queue.append(job)
@@ -917,7 +943,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             code = code_for(d) if code_for else None
             rd = replay_view(d)[0]
             out_spec, writable = _plain_outputs(d, code, exact)
-            plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+            plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                isolate=plain_isolate, outputs=out_spec)
             if plain.status == "ok" and exact:
                 _update_chained_after_plain(wstate, d, plain, writable)
@@ -974,7 +1000,9 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 first = {b.index: _masked(plain.buffers_out.get(b.index), patched.get(b.index))
                          for b in checked_bufs}
                 for _ in range(repeats - 1):
-                    again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+                    if _expired():
+                        break
+                    again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                        isolate=plain_isolate,
                                        outputs=True if out_spec is None else out_spec)
                     if again.status != "ok":
@@ -994,15 +1022,18 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                             details=dict(source="gpu-nondeterminism", inputs_exact=exact, buffers=diff,
                                          pointer_fixups=fixed)))
                         break
-        if exact and plain.status == "ok" and apple_origin(d):
-            nondet += guard_findings(rd, inputs, timeout_s, plain_isolate)
-        if exact and plain.status == "ok" and (d.extra or {}).get("views"):
+        if exact and plain.status == "ok" and apple_origin(d) and not _expired():
+            nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate)
+        if exact and plain.status == "ok" and (d.extra or {}).get("views") and not _expired():
             from .noninterference import check_dispatch_noninterference
             nondet += check_dispatch_noninterference(
-                d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=timeout_s)
+                d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=_rem_timeout())
+        if _expired():
+            return
         slots.append(None)
         validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll))
 
+    drained = True
     try:
         if p1_ex is not None:
             prev_keys = [None, *(w[-1].key() for w in waves[:-1])]
@@ -1012,31 +1043,42 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             def submit_more() -> None:
                 nonlocal next_sub
                 while next_sub < len(waves) and len(p1_futs) < window:
-                    if deadline is not None and time.monotonic() >= deadline:
+                    if _expired():
                         break
                     p1_futs[next_sub] = p1_ex.submit(run_wave_plain, waves[next_sub], prev_keys[next_sub])
                     next_sub += 1
 
             def drain_p1() -> None:
                 if p1_futs:
-                    cf.wait(list(p1_futs.values()))
+                    wait_t = max(0.0, deadline - time.monotonic()) if deadline is not None else None
+                    cf.wait(list(p1_futs.values()), timeout=wait_t)
 
             submit_more()
             for wi in range(len(waves)):
-                if wi not in p1_futs:
+                if wi not in p1_futs or _expired():
                     break
-                wave_out = p1_futs.pop(wi).result()
+                fut = p1_futs.pop(wi)
+                if deadline is not None:
+                    rem_w = deadline - time.monotonic()
+                    if rem_w <= 0:
+                        break
+                    try:
+                        wave_out = fut.result(timeout=rem_w)
+                    except cf.TimeoutError:
+                        break
+                else:
+                    wave_out = fut.result()
                 submit_more()
                 for item in wave_out:
-                    if deadline is not None and time.monotonic() >= deadline:
+                    if _expired():
                         break
                     _finish_phase1_item(*item, drain_p1)
-                if deadline is not None and time.monotonic() >= deadline:
+                if _expired():
                     break
         else:
             prev = None
             for d in ordered:
-                if deadline is not None and time.monotonic() >= deadline:
+                if _expired():
                     break
                 chain_to(state, d, prev, before, events)
                 prev = d.key()
@@ -1066,7 +1108,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 code = code_for(d) if code_for else None
                 rd = replay_view(d)[0]
                 out_spec, writable = _plain_outputs(d, code, exact)
-                plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
+                plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                    isolate=plain_isolate, outputs=out_spec)
                 if plain.status == "ok" and exact:
                     _update_chained_after_plain(state, d, plain, writable)
@@ -1075,16 +1117,23 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 forget(d.pointer_targets())
                 _finish_phase1_item(d, rd, code, inputs, exact, plain, None, out_spec, lambda: None)
 
-        flush_val(force=True)
-        collect(0)
+        if _expired():
+            val_queue.clear()
+        else:
+            flush_val(force=True)
+        drained = collect(0)
     finally:
+        wait_shutdown = drained and not _expired()
+        if not wait_shutdown:
+            for w in pool_workers:
+                w.close()
         if p1_ex is not None:
-            p1_ex.shutdown(cancel_futures=True)
+            p1_ex.shutdown(wait=wait_shutdown, cancel_futures=True)
         if ex is not None:
-            ex.shutdown(cancel_futures=True)
+            ex.shutdown(wait=wait_shutdown, cancel_futures=True)
         for w in pool_workers:
             w.close()
-    return slots
+    return [s for s in slots if s is not None]
 
 
 # --------------------------------------------------------------------------- neighbour fill
