@@ -160,7 +160,8 @@ interpreting = False            # the interpreter stage runs: an interrupt repor
 
 
 def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=None,
-                  threadgroups=None, served=None, deadline=None, risk_key=None, on_done=None):
+                  threadgroups=None, served=None, deadline=None, risk_key=None, on_done=None,
+                  dep_map=None, rep_of=None):
     """served(d): the stored report of launch d (the result cache), None to analyse it. An
     interrupt (Interrupted) ends the stage: the launches not analysed yet get reports that say
     so, and `status` says the run was interrupted."""
@@ -170,7 +171,8 @@ def _sem_parallel(ds, time_limit, workers, progress, symb_budget=None, status=No
     try:
         interpreting = True
         return _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups,
-                        served, first, out, deadline=deadline, risk_key=risk_key, on_done=on_done)
+                        served, first, out, deadline=deadline, risk_key=risk_key, on_done=on_done,
+                        dep_map=dep_map, rep_of=rep_of)
     except Interrupted as e:
         done = {(r.dispatch.key(), launch_signature(r.dispatch)) for r in out}
         lost = [d for d in first.values() if (d.key(), launch_signature(d)) not in done]
@@ -342,28 +344,38 @@ def _spill_dispatch(d: Dispatch, store) -> Dispatch:
 
 
 def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroups, served,
-             first, out, *, deadline=None, risk_key=None, on_done=None):
+             first, out, *, deadline=None, risk_key=None, on_done=None, dep_map=None, rep_of=None):
     groups: dict = {}
     for d in ds:
         groups.setdefault(launch_signature(d), []).append(d)
-    dep_map = _data_dep_for_repeated(groups)
+    if dep_map is None:
+        dep_map = _data_dep_for_repeated(groups)
     for base_sig, grp in groups.items():
         dep_slots = dep_map.get(base_sig, ())
         if dep_slots:
             by_hash: dict = {}
+            hashes: list = []
             for d in grp:
                 h = _dep_hash(d, dep_slots)
+                hashes.append((d, h))
                 if h is not None and (h not in by_hash or (not _inputs_exact(by_hash[h]) and _inputs_exact(d))):
                     by_hash[h] = d
             if len(by_hash) >= 2:
                 for h, d in by_hash.items():
                     first[(base_sig, h)] = d
+                if rep_of is not None:
+                    for d, h in hashes:
+                        if h is not None:
+                            rep_of[d.key()] = by_hash[h].key()
                 continue
         best = grp[0]
         for d in grp[1:]:
             if not _inputs_exact(best) and _inputs_exact(d):
                 best = d
         first[base_sig] = best
+        if rep_of is not None:
+            for d in grp:
+                rep_of[d.key()] = best.key()
     todo = []
     for d in first.values():
         r = served(d) if served else None
@@ -593,6 +605,12 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     from .dispatch import ContentStore, use_content_store
     inputs_tmp = tempfile.TemporaryDirectory(prefix="airlean-inputs-")
     store = ContentStore(Path(inputs_tmp.name))
+    dep_map: dict = {}
+    if sem:
+        _pre_groups: dict = {}
+        for d in sel:
+            _pre_groups.setdefault(launch_signature(d), []).append(d)
+        dep_map = _data_dep_for_repeated(_pre_groups)
     store_cm = use_content_store(store)
     store_cm.__enter__()
     try:
@@ -616,8 +634,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             reconstructed = 0
 
             def keep(chk):
-                # only the launch _sem_parallel will run per signature keeps its reconstructed
-                # inputs: the first with exact inputs, else the first (lowest rank)
+                # Keep reconstructed inputs for every representative Stage B will run: one per
+                # (launch_signature, dep_hash) for data-dependent kernels, else one per signature.
                 nonlocal reconstructed
                 d = chk.dispatch
                 if todo is not None and d.key() not in todo:
@@ -625,7 +643,14 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 reconstructed += bool(chk.inputs_exact and chk.inputs)
                 if not unique:      # gres below cannot tell such launches apart: all keep them
                     return id(d), 0
-                return launch_signature(d), (not _inputs_exact(with_reconstructed_inputs(d, chk)), pos[id(d)])
+                base_sig = launch_signature(d)
+                d_rec = with_reconstructed_inputs(d, chk)
+                dep_slots = dep_map.get(base_sig, ())
+                if dep_slots:
+                    h = _dep_hash(d_rec, dep_slots)
+                    if h is not None:
+                        return (base_sig, h), (not _inputs_exact(d_rec), pos[id(d)])
+                return base_sig, (not _inputs_exact(d_rec), pos[id(d)])
             gpu_kw = {}
             if deadline is not None:
                 gpu_kw["deadline"] = deadline
@@ -654,6 +679,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 r.inputs = {}
             out.stats["inputs-reconstructed"] = reconstructed
         reps = []
+        rep_of: dict = {}
         if sem:
             if workers > 1:
                 sel = [_spill_dispatch(d, store) for d in sel]
@@ -707,7 +733,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
                                         symb_budget if symb else None, out.status, threadgroups,
                                         _serve_b, deadline=deadline, risk_key=risk_key,
-                                        on_done=_on_sem_done),
+                                        on_done=_on_sem_done, dep_map=dep_map, rep_of=rep_of),
                           key=lambda r: r.dispatch.key())
             for r in reps:
                 tag_code(r.findings, r.dispatch)
@@ -741,9 +767,12 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                                                 f"signatures ({failed[0]})")
         out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
         if ctx_a or ctx_b:
-            by_sig = {launch_signature(r.dispatch): r for r in reps if getattr(r, "cached", False)}
-            out.coverage.from_cache = sum(1 for d in sel if (not gpu or d.key() in served_a)
-                                          and (not sem or launch_signature(d) in by_sig))
+            cached_reps = {r.dispatch.key() for r in reps if getattr(r, "cached", False)}
+            out.coverage.from_cache = sum(
+                1 for d in sel
+                if (not gpu or d.key() in served_a)
+                and (not sem or rep_of.get(d.key()) in cached_reps)
+            )
         out.findings += merge_findings(found, key=lambda f: (f.key(), _stage(f)))
         budget_hit = (any(r.how == BUDGET for r in reps)
                       or (deadline is not None and time.monotonic() >= deadline))

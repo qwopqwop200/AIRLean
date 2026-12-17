@@ -109,6 +109,7 @@
 #include <sys/file.h>
 #include <sys/stat.h>
 #include <fcntl.h>
+#include <fnmatch.h>
 #include <unistd.h>
 #include <stdatomic.h>
 #include <os/lock.h>
@@ -142,7 +143,8 @@ static _Atomic unsigned long long g_out_bytes;  // bytes written to g_out and g_
 static long g_dedupe_n;               // MTLREC_DEDUPE_N: snapshot a launch signature at most N times
 static NSCountedSet *g_sigs;          // launch signature -> times seen
 static NSMutableSet *g_keepsigs;      // signatures never skipped (dedupe_signature)
-static NSMutableSet *g_keep_kernels;  // kernel names never deduped (MTLREC_KEEP_KERNELS)
+static NSMutableSet *g_keep_kernels;  // exact kernel names never deduped (MTLREC_KEEP_KERNELS)
+static NSMutableArray<NSString *> *g_keep_patterns; // wildcard patterns (*gather*, ...) from MTLREC_KEEP_KERNELS
 static __thread BOOL t_nosnap;        // skip snapshots for the dispatch being recorded
 static __thread BOOL t_waitpend;      // an encoded event wait is unsatisfied: snapshots not final
 static NSMutableArray *g_waits;       // @[event, value, RecCB]: encodeWaitForEvent:value: calls
@@ -1108,6 +1110,21 @@ static void fn_created(id fn, id lib, NSString *name, NSDictionary *constsByKey)
 // file (airlean.pipeline.code_id), and its function constants (index, type, raw bytes); its
 // linked functions are added by pso_desc_created. nil when unknown: its launches are never
 // skipped. Once per pipeline, only with MTLREC_DEDUPE_N.
+static BOOL kernel_is_kept(NSString *k) {
+    if (!k.length) return NO;
+    if (g_keep_kernels && [g_keep_kernels containsObject:k]) return YES;
+    if (g_keep_patterns) {
+        const char *ks = k.UTF8String;
+        if (ks) {
+            for (NSString *pat in g_keep_patterns) {
+                const char *ps = pat.UTF8String;
+                if (ps && fnmatch(ps, ks, FNM_CASEFOLD) == 0) return YES;
+            }
+        }
+    }
+    return NO;
+}
+
 static NSString *code_key(NSDictionary *p) {
     NSMutableString *k = [NSMutableString string];
     NSString *src = p[@"source"], *lib = p[@"library_path"];
@@ -2325,8 +2342,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         sig = dedupe_signature(e, prov, kind, grid, tpt, origin);
     LOCK;
     NSUInteger seen = sig ? [g_sigs countForObject:sig] : 0;
-    BOOL keep = (sig && [g_keepsigs containsObject:sig]) ||
-                (g_keep_kernels && [g_keep_kernels containsObject:d[@"kernel"]]);
+    BOOL keep = (sig && [g_keepsigs containsObject:sig]) || kernel_is_kept(d[@"kernel"]);
     if (sig && keep) [g_keepsigs addObject:sig];
     if (g_max_bytes > 0) {
         unsigned long long cap = (sig && seen > 0 && !keep)
@@ -5986,10 +6002,17 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         s = getenv("MTLREC_KEEP_KERNELS");
         if (s && *s) {
             g_keep_kernels = [NSMutableSet new];
+            g_keep_patterns = [NSMutableArray new];
             for (NSString *k in [@(s) componentsSeparatedByString:@","]) {
                 NSString *t = [k stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
-                if (t.length) [g_keep_kernels addObject:t];
+                if (!t.length) continue;
+                if ([t containsString:@"*"] || [t containsString:@"?"] || [t containsString:@"["])
+                    [g_keep_patterns addObject:t];
+                else
+                    [g_keep_kernels addObject:t];
             }
+            if (!g_keep_patterns.count) g_keep_patterns = nil;
+            if (!g_keep_kernels.count) g_keep_kernels = nil;
         }
         s = getenv("MTLREC_CHILDREN");
         g_children = !s || !strcmp(s, "all") ? 0 : !strcmp(s, "python") ? 1 : !strcmp(s, "none") ? 2 : 0;
