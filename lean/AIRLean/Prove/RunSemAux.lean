@@ -188,6 +188,38 @@ theorem gepOff_pres {L : Layout} {t : Ty} {is : List SV} : SPres (gepOff L t is)
   unfold gepOff
   repeat' first | exact gepRest_pres | spres
 
+theorem clampToWidth_pres {vw w2 : Nat} {ds : Bool} {v : Arg} :
+    SPres (clampToWidth vw w2 ds v) (fun _ => True) := by
+  unfold clampToWidth; repeat' spres
+
+theorem extConvert_pres {c : Code} {rty : Ty} {name : String} {sat : Bool} {dk dt sk : String}
+    {vs : List SV} {put : SV → SOut} {Q : SOut → Prop} (hq : ∀ v, Q (put v)) :
+    SPres (extConvert c rty name sat dk dt sk vs put) Q := by
+  unfold extConvert; dsimp only
+  repeat' first
+    | with_reducible exact SPres.pure' (hq _)
+    | with_reducible exact clampToWidth_pres
+    | spres
+
+theorem extTail_pres {c : Code} {rty : Ty} {name : String} {vs : List SV}
+    {put : SV → SOut} {Q : SOut → Prop} (hq : ∀ v, Q (put v)) :
+    SPres (extTail c rty name vs put) Q := by
+  unfold extTail; dsimp only
+  repeat' first
+    | with_reducible exact SPres.pure' (hq _)
+    | with_reducible exact clampToWidth_pres
+    | spres
+
+theorem extMore_pres {c : Code} {rty : Ty} {name : String} {vs : List SV}
+    {put : SV → SOut} {Q : SOut → Prop} (hq : ∀ v, Q (put v)) :
+    SPres (extMore c rty name vs put) Q := by
+  unfold extMore; dsimp only
+  repeat' first
+    | with_reducible exact SPres.pure' (hq _)
+    | (with_reducible exact extTail_pres hq)
+    | with_reducible exact clampToWidth_pres
+    | spres
+
 theorem castS_pres {c : Code} {op : CastOp} {src dst : Ty} {x : SV} {put : SV → SOut}
     {Q : SOut → Prop} (hq : ∀ v, Q (put v)) : SPres (castS c op src dst x put) Q := by
   unfold castS
@@ -208,7 +240,7 @@ def SOut.regsN (n : Nat) : SOut → Prop
   | .barrier _ _ th => th.regs.size = n
   | .done | .fault _ => True
 
-set_option maxHeartbeats 400000 in
+set_option maxHeartbeats 800000 in
 /-- **A step extends the DAG** and keeps the number of registers. -/
 theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.regsN th.regs.size) := by
   unfold step
@@ -216,11 +248,14 @@ theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.regsN th.regs
   repeat' first
     | (with_reducible refine bind_jump fun _ _ => ?_)
     | (with_reducible refine castS_pres fun _ => ?_)
-    | exact intBin_pres
-    | exact icmpN_pres
-    | exact fetchS_pres
-    | exact defined_pres
-    | exact gepOff_pres
+    | (with_reducible refine extConvert_pres fun _ => ?_)
+    | (with_reducible refine extMore_pres fun _ => ?_)
+    | with_reducible exact intBin_pres
+    | with_reducible exact icmpN_pres
+    | with_reducible exact fetchS_pres
+    | with_reducible exact defined_pres
+    | with_reducible exact gepOff_pres
+    | with_reducible exact clampToWidth_pres
     | (with_reducible exact noOvf_pres (fun _ _ _ => SPres.sext') (by simp))
     | (with_reducible refine discard_pres ?_)
     | (with_reducible refine SPres.mapM' (fun _ => ?_) _)

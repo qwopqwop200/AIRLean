@@ -28,8 +28,9 @@ immediates), so the thread and group ids of a concrete launch give concrete cont
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem
 
-/-- An operation the bit-vector language does not have. Floats are 64-bit nodes holding the
-exact `UInt64` pattern of `Val.flt`; comparisons are 1-bit nodes. -/
+/-- An operation the bit-vector language does not have. Floats are `k.bits`-bit nodes holding the
+exact low-bit pattern of `Val.flt k`; comparisons and validity predicates are 1-bit nodes;
+float-to-int conversions are `w`-bit nodes. -/
 inductive Opq where
   /-- `Float.binop`: operands `a`, `b`. -/
   | fbin (op : Float.FBin) (k : FKind) (ftz : Bool)
@@ -42,10 +43,47 @@ inductive Opq where
   | fptrunc (k ko : FKind) (ftz : Bool)
   /-- `Float.itof` of a `w`-bit integer node. -/
   | itof (signed : Bool) (w : Nat) (ko : FKind)
+  /-- Whether `Float.fptoi signed w k a` is non-poison (`some`). -/
+  | ftoiOk (signed : Bool) (w : Nat) (k : FKind)
+  /-- `Float.fptoi signed w k a` (`getD 0` when poison; guarded by `ftoiOk`). -/
+  | ftoi (signed : Bool) (w : Nat) (k : FKind)
+  /-- `air.convert.f.*.f.*` (`Float.convertF`). -/
+  | fconvert (k ko : FKind) (ftz : Bool)
+  /-- `air.convert.f.*.[su]*` (`Float.fz32 ko ftz (Float.itof ...).bits`). -/
+  | airItof (signed : Bool) (w : Nat) (ko : FKind) (ftz : Bool)
+  /-- `air.convert.[su].*.f.*` (`Float.fsat`, saturating, never poison). -/
+  | fsatI (signed : Bool) (w : Nat) (k : FKind) (ftz : Bool)
+  /-- `llvm.fabs` / `air.fabs` (`Float.fabs`). -/
+  | fabs (k : FKind)
+  /-- `llvm.minnum`/`maxnum`, `air.fmin`/`fmax` (`Float.minmax`). -/
+  | fminmax (isMax : Bool) (k : FKind) (ftz : Bool)
+  /-- `floor`/`ceil`/`trunc`/`rint`/`round`/`nearbyint`/`roundeven` (`Float.roundOp`). -/
+  | fround (mode : Float.RMode) (keepNaN : Bool) (k : FKind) (ftz : Bool)
+  /-- `air.saturate` (`Float.saturate`). -/
+  | fsat (k : FKind) (ftz : Bool)
+  /-- `air.clamp` on floats (`Float.clamp`). -/
+  | fclamp (k : FKind) (ftz : Bool)
+  /-- `air.fmax3` / `air.fmin3` (`Float.fmax3`). -/
+  | fmax3 (isMax : Bool) (k : FKind) (ftz : Bool)
+  /-- `air.fmedian3` (`Float.fmedian3`). -/
+  | fmedian3 (k : FKind) (ftz : Bool)
+  /-- `air.sqrt` (`Float.sqrt`). -/
+  | fsqrt (k : FKind) (ftz : Bool)
+  /-- `air.fdim` (`Float.fdim`). -/
+  | fdim (k : FKind) (ftz : Bool)
+  /-- `air.fmod` (`Float.fmod`). -/
+  | fmod (k : FKind) (ftz : Bool)
+  /-- `air.step` (`Float.step`). -/
+  | fstep (k : FKind) (ftz : Bool)
+  /-- `air.divide` (`Float.binop .div` on `.float`, else `Float.wrapBin .div`). -/
+  | fdivide (k : FKind) (ftz : Bool)
   deriving BEq, Repr, Inhabited
 
 def FBin.code : Float.FBin → Nat
   | .add => 0 | .sub => 1 | .mul => 2 | .div => 3 | .rem => 4
+
+def RMode.code : Float.RMode → Nat
+  | .floor => 0 | .ceil => 1 | .trunc => 2 | .rint => 3 | .away => 4
 
 instance : Hashable Opq where
   hash
@@ -56,16 +94,42 @@ instance : Hashable Opq where
     | .fpext k ko ftz => mixHash 5 (mixHash (hash k) (mixHash (hash ko) (hash ftz)))
     | .fptrunc k ko ftz => mixHash 6 (mixHash (hash k) (mixHash (hash ko) (hash ftz)))
     | .itof s w ko => mixHash 7 (mixHash (hash s) (mixHash (hash w) (hash ko)))
+    | .ftoiOk s w k => mixHash 8 (mixHash (hash s) (mixHash (hash w) (hash k)))
+    | .ftoi s w k => mixHash 9 (mixHash (hash s) (mixHash (hash w) (hash k)))
+    | .fconvert k ko ftz => mixHash 10 (mixHash (hash k) (mixHash (hash ko) (hash ftz)))
+    | .airItof s w ko ftz => mixHash 11 (mixHash (hash s) (mixHash (hash w) (mixHash (hash ko) (hash ftz))))
+    | .fsatI s w k ftz => mixHash 12 (mixHash (hash s) (mixHash (hash w) (mixHash (hash k) (hash ftz))))
+    | .fabs k => mixHash 13 (hash k)
+    | .fminmax mx k ftz => mixHash 14 (mixHash (hash mx) (mixHash (hash k) (hash ftz)))
+    | .fround m kn k ftz => mixHash 15 (mixHash (hash (RMode.code m)) (mixHash (hash kn) (mixHash (hash k) (hash ftz))))
+    | .fsat k ftz => mixHash 16 (mixHash (hash k) (hash ftz))
+    | .fclamp k ftz => mixHash 17 (mixHash (hash k) (hash ftz))
+    | .fmax3 mx k ftz => mixHash 18 (mixHash (hash mx) (mixHash (hash k) (hash ftz)))
+    | .fmedian3 k ftz => mixHash 19 (mixHash (hash k) (hash ftz))
+    | .fsqrt k ftz => mixHash 20 (mixHash (hash k) (hash ftz))
+    | .fdim k ftz => mixHash 21 (mixHash (hash k) (hash ftz))
+    | .fmod k ftz => mixHash 22 (mixHash (hash k) (hash ftz))
+    | .fstep k ftz => mixHash 23 (mixHash (hash k) (hash ftz))
+    | .fdivide k ftz => mixHash 24 (mixHash (hash k) (hash ftz))
 
-/-- Result width of an opaque operation. -/
+/-- Result width of an opaque operation: exact format width `k.bits` for floats, 1 for
+comparisons/predicates, `w` for float-to-int conversions. -/
 def Opq.width : Opq → Nat
-  | .fcmp .. => 1
-  | _ => 64
+  | .fcmp .. | .ftoiOk .. => 1
+  | .ftoi _ w _ | .fsatI _ w _ _ => w
+  | .fbin _ k _ | .fneg k | .fma k _ | .fabs k | .fminmax _ k _ | .fround _ _ k _
+  | .fsat k _ | .fclamp k _ | .fmax3 _ k _ | .fmedian3 k _ | .fsqrt k _
+  | .fdim k _ | .fmod k _ | .fstep k _ | .fdivide k _ => k.bits
+  | .fpext _ ko _ | .fptrunc _ ko _ | .fconvert _ ko _ | .itof _ _ ko | .airItof _ _ ko _ => ko.bits
 
-/-- Width at which operand `i` is read: floats are 64-bit nodes, `itof`'s operand `w` bits. -/
+/-- Width at which operand `i` is read: `k.bits` for float operands, `w` for integer operands. -/
 def Opq.argWidth : Opq → Nat → Nat
-  | .itof _ w _, _ => w
-  | _, _ => 64
+  | .itof _ w _, _ | .airItof _ w _ _, _ => w
+  | .fbin _ k _, _ | .fcmp _ k _, _ | .fneg k, _ | .fma k _, _ | .fpext k _ _, _
+  | .fptrunc k _ _, _ | .ftoiOk _ _ k, _ | .ftoi _ _ k, _ | .fconvert k _ _, _
+  | .fsatI _ _ k _, _ | .fabs k, _ | .fminmax _ k _, _ | .fround _ _ k _, _
+  | .fsat k _, _ | .fclamp k _, _ | .fmax3 _ k _, _ | .fmedian3 k _, _
+  | .fsqrt k _, _ | .fdim k _, _ | .fmod k _, _ | .fstep k _, _ | .fdivide k _, _ => k.bits
 
 /-- The meaning of an opaque operation on its operands' values (as `Sem.Concrete` computes it on
 `Val.flt` / `Val.int` bit patterns). -/
@@ -78,6 +142,23 @@ def Opq.eval (o : Opq) (x y z : UInt64) : UInt64 :=
   | .fpext k ko ftz => Float.fpext k ko ftz x
   | .fptrunc k ko ftz => Float.fptrunc k ko ftz x
   | .itof s w ko => (Float.itof s w ko x).bits
+  | .ftoiOk s w k => if (Float.fptoi s w k x).isSome then 1 else 0
+  | .ftoi s w k => (Float.fptoi s w k x).getD 0
+  | .fconvert k ko ftz => (Float.convertF k ko ftz x).bits
+  | .airItof s w ko ftz => Float.fz32 ko ftz (Float.itof s w ko x).bits
+  | .fsatI s w k ftz => Float.fsat s w k ftz x
+  | .fabs k => Float.fabs k x
+  | .fminmax mx k ftz => Float.minmax mx false k ftz x y
+  | .fround m kn k ftz => (Float.roundOp m kn k ftz x).bits
+  | .fsat k ftz => Float.saturate k ftz x
+  | .fclamp k ftz => Float.clamp k ftz x y z
+  | .fmax3 mx k ftz => Float.fmax3 mx k ftz x y z
+  | .fmedian3 k ftz => Float.fmedian3 k ftz x y z
+  | .fsqrt k ftz => (Sem.Float.sqrt k ftz x).bits
+  | .fdim k ftz => (Float.fdim k ftz x y).bits
+  | .fmod k ftz => (Float.fmod k ftz x y).bits
+  | .fstep k ftz => Float.step k ftz x y
+  | .fdivide k ftz => (if k == .float then Float.binop .div k ftz x y else Float.wrapBin .div k ftz x y).bits
 
 /-- The DAG of a prove run: the nodes of a `Symb.Prog` and what its `var` nodes stand for. -/
 structure Dag where

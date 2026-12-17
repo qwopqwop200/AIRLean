@@ -701,3 +701,23 @@ end AxiomAudit
   AIRLean.Fuzz.acoshCheck_sound
   AIRLean.Fuzz.atanhCheck_sound
   AIRLean.Fuzz.roundEven_near
+  AIRLean.Prove.Opq.eval_lt
+  AIRLean.Prove.Opq.evalA_lt
+  AIRLean.Prove.u64_opq_eq
+  AIRLean.Prove.IntObl.clampBits_eq
+  AIRLean.Prove.IntObl.call_fltIntr1
+  AIRLean.Prove.IntObl.call_fltIntr2
+  AIRLean.Prove.IntObl.call_fltIntr3
+  AIRLean.Prove.IntObl.call_convert_ff
+  AIRLean.Prove.IntObl.call_convert_if
+  AIRLean.Prove.IntObl.call_convert_fi
+  AIRLean.Prove.IntObl.call_convert_ii
+  AIRLean.Prove.IntObl.call_median3
+  AIRLean.Prove.IntObl.call_rotate
+  AIRLean.Prove.IntObl.call_llvm_abs
+  AIRLean.Prove.IntObl.call_sat_arith
+  AIRLean.Prove.IntObl.call_hadd
+  AIRLean.Prove.IntObl.call_mul_hi
+  AIRLean.Prove.IntObl.call_mad_hi
+  AIRLean.Prove.IntObl.call_norm_fc
+  AIRLean.Prove.GroupLink.go_lifetime

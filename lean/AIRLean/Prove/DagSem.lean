@@ -57,6 +57,7 @@ def Dag.evalV (d : Dag) (m0 mf : Loc → UInt8) : Nat → PBV := getA (d.evalArr
 deriving instance ReflBEq, LawfulBEq for AIRLean.IR.FKind
 deriving instance ReflBEq, LawfulBEq for AIRLean.IR.FCmp
 deriving instance ReflBEq, LawfulBEq for AIRLean.Sem.Float.FBin
+deriving instance ReflBEq, LawfulBEq for AIRLean.Sem.Float.RMode
 deriving instance ReflBEq, LawfulBEq for Opq
 
 section

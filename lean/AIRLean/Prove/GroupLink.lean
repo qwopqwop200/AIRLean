@@ -227,6 +227,12 @@ theorem steps_of_next {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} 
     t'.steps = t.steps + 1 := by
   have := step_steps ops p hook t m acc; rw [h] at this; exact this
 
+theorem steps_of_stop {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} {e : ThreadEvent}
+    {t t' : Thread} {m m' : σ} {acc acc' : α}
+    (h : Eval.step ops p hook t m acc = .stop e t' m' acc') :
+    t'.steps = t.steps + 1 := by
+  have := step_steps ops p hook t m acc; rw [h] at this; exact this
+
 theorem runEvent_next {σ α : Type} {ops : Ops σ} {p : Prog} {hook : Hook α} {t t' : Thread}
     {m m' : σ} {acc acc' : α} (h : Eval.step ops p hook t m acc = .next t' m' acc') (n : Nat) :
     runEvent ops p hook (n + 1) t m acc = runEvent ops p hook n t' m' acc' := by
@@ -320,6 +326,105 @@ theorem next_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false
   simp only at hst hsp hsc hcap h ⊢
   subst hst hsp hsc
   simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  rfl
+
+/-- Fuel-parametric versions of `next_*`, plus `go_lifetime` for `llvm.lifetime.*` on shared
+pointers (which `GroupEval.callY` answers inline in one `go` iteration). -/
+theorem go_step {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () = .next t' pm' ())
+    (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1)
+        { th with t := t', pm := pm' } := by
+  have hs := steps_of_next h
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h hs ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t'.steps) + 1 by omega, runEvent_next h]
+  rfl
+
+theorem go_lifetime {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hl : name.startsWith "llvm.lifetime" = true) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
+        (resumed { th with t := t', pm := pm' } none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  simp [request, callY, hl, pure, Except.pure]
+
+theorem go_load {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
+    {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.load ty (.ptr as ⟨al, off⟩) algn line) t' pm' ())
+    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_load ops p cd cap hst hsp hsc hcap h has has3 hoff]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  simp [request, locAt, locOf, hoff, Int.not_lt.mpr hoff, Nat.pos_iff_ne_zero.mp has,
+    Nat.not_lt.mpr has3, bind, Except.bind, pure, Except.pure]
+
+theorem go_store {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
+    {v : Val} {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat} {bs : ByteArray}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.store ty v (.ptr as ⟨al, off⟩) algn line) t' pm' ())
+    (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (henc : cd.enc ty v = .ok bs)
+    (hsz : bs.size ≤ cd.size ty) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_store ops p cd cap hst hsp hsc hcap h has has3 hoff henc hsz]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  simp [request, locAt, locOf, hoff, Int.not_lt.mpr hoff, Nat.pos_iff_ne_zero.mp has,
+    Nat.not_lt.mpr has3, bind, Except.bind, pure, Except.pure, henc, storeOf, storesOf,
+    Nat.not_lt.mpr hsz, storesY]
+
+theorem go_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {args : Array Val} {prio line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.barrier false args prio line) t' pm' ()) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_barrier ops p cd cap hst hsp hsc hcap h]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  rfl
+
+theorem go_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {rv : Option Val}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.done rv) t' pm' ()) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_done ops p cd cap hst hsp hsc hcap h]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
   rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
   rfl
 
