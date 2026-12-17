@@ -269,3 +269,75 @@ ok:
     assert len(r_bad.threadgroups_run) == n_tgs
     assert any(f.kind == "oob-read" and f.tier == "definite" and f.thread == ((10000, 0, 0), (0, 0, 0))
                for f in r_bad.findings), r_bad.findings
+
+
+def test_c7_recheck_covers_suspect_barrier_overflow_and_rejects_unrechecked(monkeypatch):
+    """C7: every finding kind (SUSPECT, barrier-divergence, simdgroup_barrier, poison/overflow)
+    goes through sequential recheck when parallel TG runs; an un-rechecked parallel finding
+    raises ToolError and can never become DEFINITE."""
+    # 1. SUSPECT finding (gep-roundtrip): parallel run must trigger seq_rechecked=True
+    gep_rt = """  %i = add i32 %gid, 100000
+  %p1 = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %i
+  %p2 = getelementptr inbounds i32, i32 addrspace(1)* %p1, i32 -100000
+  %v = load i32, i32 addrspace(1)* %p2, align 4
+""" + STORE
+    ll_sus = air_file(mod(gep_rt))
+    d_sus = _launch(n_tgs=16, tpt=16)
+    r1, _ = _assert_stageb_parity(ll_sus, d_sus)
+    assert any(f.tier == "suspect" for f in r1.findings), r1.findings
+    _assert_raw_memory_parity(ll_sus, d_sus, 16, expect_rechecked=True)
+
+    # 2. Barrier divergence (simdgroup_barrier) across multi-TG parallel launch triggers seq_rechecked
+    sgbar_ir = mod(
+        """  %lane = and i32 %gid, 31
+  %c = icmp ult i32 %lane, 16
+  br i1 %c, label %a, label %e
+a:
+  call void @air.simdgroup.barrier(i32 2, i32 1)
+  br label %e
+e:
+  ret void""",
+        extra="declare void @air.simdgroup.barrier(i32, i32)\n",
+    )
+    ll_sg = air_file(sgbar_ir)
+    d_sg = _launch(n_tgs=16, tpt=32)
+    r1_sg, _ = _assert_stageb_parity(ll_sg, d_sg)
+    assert any(f.kind == "barrier-divergence" and f.tier == "definite" for f in r1_sg.findings), r1_sg.findings
+    _assert_raw_memory_parity(ll_sg, d_sg, 16, expect_rechecked=True)
+
+    # 3. Overflow / poison-use finding (disjoint per-TG stores so parallel waves commit,
+    #    with shift overflow poison on a later TG -> used_par=True and seq_rechecked=True)
+    poison_ir = mod(
+        """  %is_hi = icmp eq i32 %gid, 130
+  %sh = select i1 %is_hi, i32 32, i32 0
+  %q = shl i32 1, %sh
+  %off = and i32 %q, 1
+  %idx = add i32 %gid, %off
+  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 1, i32 addrspace(1)* %p, align 4
+  ret void"""
+    )
+    ll_p = air_file(poison_ir)
+    d_p = _launch(n_tgs=16, tpt=16, out_elems=16 * 16 + 4)
+    r1_p, _ = _assert_stageb_parity(ll_p, d_p)
+    assert any(f.tier == "definite" and f.details.get("rule") == "poison-use" for f in r1_p.findings), r1_p.findings
+    _assert_raw_memory_parity(ll_p, d_p, 16, expect_rechecked=True)
+
+    # 4. Defense-in-depth: an un-rechecked parallel finding (used_par=True, seq_rechecked=False)
+    # is rejected as a ToolError and never surfaces as DEFINITE.
+    d2 = _launch(n_tgs=4, tpt=8)
+    monkeypatch.setattr(leanstageb, "ask", lambda *a, **kw: {
+        "status": "ok",
+        "used_par": True,
+        "seq_rechecked": False,
+        "findings": [{"kind": "oob-read", "tier": "definite", "line": 1,
+                      "thread": [[0, 0, 0], [0, 0, 0]], "other_thread": None,
+                      "fact": {"rule": "out-of-bounds"}, "extra": {}}],
+        "threadgroups": [[0, 0, 0]],
+        "steps": 10,
+        "read_tainted": False,
+        "generated": False,
+        "setup": {"notes": [], "views": [], "paged": False, "tg": [], "air": {"functions": [], "textures": [], "instrs": []}},
+    })
+    with pytest.raises(ToolError, match="missing sequential recheck"):
+        leanstageb.run_dispatch(ll_p, d2, tg_sample="all", options=SemOptions(tg_threads=4))
