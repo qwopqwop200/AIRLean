@@ -489,6 +489,49 @@ def _input_bytes(d: Dispatch, bid: str, limit: Optional[int] = None) -> tuple:
     return bytes(data), bytes(valid)
 
 
+def _input_bytes_slice(d: Dispatch, bid: str, off: int, limit: int) -> tuple:
+    """(data, valid mask) of MTLBuffer `bid` sliced over `[off, off + limit)`."""
+    if limit <= 0:
+        return b"", b""
+    data, valid = _input_bytes(d, bid, off + limit)
+    if off >= len(data):
+        return b"", b""
+    return data[off:off + limit], valid[off:off + limit]
+
+
+def slice_access(acc: Optional[Access], bid: str, off: int, span: int, dst_bid: str) -> Optional[Access]:
+    """Project `acc`'s accesses on `bid` over `[off, off + span)` into `[0, span)` under `dst_bid`."""
+    if acc is None:
+        return None
+    import numpy as np
+    out = Access(
+        complete=acc.complete,
+        error=acc.error,
+        tgs=acc.tgs,
+        tgs_run=acc.tgs_run,
+        stopped=acc.stopped,
+        generated=acc.generated,
+        saturated=acc.saturated,
+    )
+    if bid in acc.may_write:
+        out.may_write[dst_bid] = acc.may_write[bid]
+    for src_d, dst_d in ((acc.reads, out.reads), (acc.writes, out.writes), (acc.atomics, out.atomics)):
+        m = src_d.get(bid)
+        if m is not None and off < len(m) and span > 0:
+            sl = m[off:off + span]
+            if len(sl) and np.any(sl):
+                dst_d[dst_bid] = sl.copy()
+    fin = acc.final.get(bid)
+    if fin is not None and span > 0:
+        fd, fs = fin
+        if off < len(fd):
+            fd_a = fd[off:off + span]
+            fs_a = fs[off:off + span]
+            out.final[dst_bid] = (fd_a.copy() if isinstance(fd_a, np.ndarray) else bytes(fd_a),
+                                  fs_a.copy() if isinstance(fs_a, np.ndarray) else bytes(fs_a))
+    return out
+
+
 def _fmt_ranges(rs, limit=3) -> str:
     s = ", ".join(f"[{lo}, {hi})" for lo, hi in rs[:limit])
     return s + (f" (+{len(rs) - limit} more)" if len(rs) > limit else "")

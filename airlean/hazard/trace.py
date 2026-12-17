@@ -135,7 +135,18 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
             if e.get("enc") in t.encs:
                 t.encs[e["enc"]]["end"] = n
         elif ev == "buffer":
+            prev = t.buffers.get(e["uid"])
+            if prev and prev.get("aliasable") and not e.get("aliasable"):
+                e = dict(e, aliasable=True)
             t.buffers[e["uid"]] = e
+        elif ev == "aliasable":
+            uid = e.get("uid")
+            if uid is not None:
+                b = dict(t.buffers.get(uid) or {"uid": uid, "heap_uid": e.get("heap_uid", 0)})
+                b["aliasable"] = True
+                if not b.get("heap_uid") and e.get("heap_uid"):
+                    b["heap_uid"] = e["heap_uid"]
+                t.buffers[uid] = b
         elif ev == "dispatch":
             bufs = {int(u): bid for bid, u in (e.get("bufs") or []) if u}
             call = e.get("icb_call")

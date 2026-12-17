@@ -4,6 +4,7 @@ import AIRLean.CmdOrderFastComplete
 import AIRLean.HazardPairs
 import AIRLean.Rec.Trace
 import AIRLean.HazardWhy
+import AIRLean.HeapAlias
 import AIRLean.Rec.Observe
 import AIRLean.HazardAir
 import AIRLean.HazardConflict
@@ -226,15 +227,33 @@ def pairS (t : Trace) (byN : Std.HashMap Nat Op) : Nat × Nat × Nat × Except S
       | .error e => "!" ++ e), Json.str ((rel.map relS).getD ""),
       Json.str ((rel.map (pairWhy · r)).getD "")]
 
-/-- The answers about the trace (`order`, `race`, `pairs`, `host`, `gpu_error`). -/
+def bufRangesOf (j : Json) : Except String (List AIRLean.HeapAlias.BufRange) := do
+  match j.getObjValD "buf_ranges" with
+  | Json.null => pure []
+  | _ => rows j "buf_ranges" fun r => do
+      pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3, ← natAt r 4, ← natAt r 5,
+            ← boolAt r 6, ← boolAt r 7⟩
+
+def aliasPairS (ap : AIRLean.HeapAlias.AliasPair) : Json :=
+  Json.arr #[toJson ap.na, toJson ap.nb, toJson ap.ov.u1, toJson ap.ov.u2, toJson ap.ov.heapUid,
+    .bool ap.ov.exact, toJson ap.ov.offA, toJson ap.ov.offB, toJson ap.ov.span,
+    Json.str (match ap.verdict with | .ok v => verdictS v | .error e => "!" ++ e),
+    Json.str (relS ap.rel), Json.str ap.why]
+
+/-- The answers about the trace (`order`, `race`, `alias_race`, `pairs`, `host`, `gpu_error`). -/
 def traceAnswers (j : Json) : Except String (List (String × Json)) := do
-  let (t, mw) ← parseTrace (j.getObjValD "trace")
+  let tj := j.getObjValD "trace"
+  let (t, mw) ← parseTrace tj
+  let branges ← bufRangesOf tj
   let cx ← ctxOf (j.getObjValD "ctx")
   let ix := index t
   let byN : Std.HashMap Nat Op := Std.HashMap.ofList (t.ops.map fun o => (o.n, o))
   let qs ← qrows j "order" fun r => do pure (← natAt r 0, ← natAt r 1, ← natAt r 2)
   let rs ← qrows j "race" fun r => do
     pure (← natAt r 0, ← natAt r 1, ← natAt r 2, ← (← (← r.getArrVal? 3).getArr?).toList.mapM byteOf)
+  let ars ← qrows j "alias_race" fun r => do
+    pure (← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3, ← natAt r 4, ← natAt r 5,
+          ← boolAt r 6, ← (← (← r.getArrVal? 7).getArr?).toList.mapM byteOf)
   let pq := j.getObjValD "pairs"
   let modes ← qrows pq "modes" fun r => do pure ((← natAt r 0, ← natAt r 1), ← natAt r 2)
   let fws ← qrows j "fence_ops" fun r => do pure (← natAt r 0, ← natAt r 1)
@@ -242,14 +261,17 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
   let cap := (pq.getObjValD "cap").getNat?.toOption.getD 100000
   let budget := (pq.getObjValD "budget").getNat?.toOption.getD 100000
   -- the graphs only when a question needs them
-  let (gt, gf) := if qs.isEmpty && rs.isEmpty then (⟨{}, {}, 0⟩, ⟨{}, {}, 0⟩)
+  let (gt, gf) := if qs.isEmpty && rs.isEmpty && ars.isEmpty then (⟨{}, {}, 0⟩, ⟨{}, {}, 0⟩)
     else (graph t mw ix true, graph t mw ix false)
   let pairs := if pq.isNull then [] else
     let k := AIRLean.HazardPairs.ctx t mw cap budget
     let st : AIRLean.HazardPairs.St := AIRLean.HazardPairs.pairsWith k x
-    [("pairs", Json.mkObj [("pairs", Json.arr (st.out.reverse.map (pairS t byN)).toArray),
-      ("found", toJson st.n), ("decided", toJson st.spent), ("trusted", toJson k.ok)])]
-  let asked := !(qs.isEmpty && rs.isEmpty)
+    let aps := AIRLean.HeapAlias.aliasPairs t mw x branges cap budget
+    let pairFields := [("pairs", Json.arr (st.out.reverse.map (pairS t byN)).toArray),
+      ("found", toJson st.n), ("decided", toJson st.spent), ("trusted", toJson k.ok)] ++
+      (if aps.isEmpty then [] else [("alias_pairs", Json.arr (aps.map aliasPairS).toArray)])
+    [("pairs", Json.mkObj pairFields)]
+  let asked := !(qs.isEmpty && rs.isEmpty && ars.isEmpty)
   let ok := !asked || trackedOk t ix
   -- `verdictFast_eq` needs `KeysUnique`
   let uniq := !asked || keysUniqueB t
@@ -272,6 +294,20 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
         Json.str (relS r ++ if v == Verdict.serialized then "-serialized" else ""), Json.str (tierS k)]
     | .error e => Json.str ("!" ++ e)
   let raceW := raced.map fun | .ok (_, _, _, w) => w | .error _ => ""
+  let araced := ars.map fun (na, nb, u1, u2, offA, offB, exact, ws) =>
+    (pair na nb fun a b => do
+      let ov : AIRLean.HeapAlias.AliasOverlap := ⟨u1, u2, 0, exact, offA, offB, 1⟩
+      let (v, r, k) ← AIRLean.HeapAlias.aliasRaceTier t ix gt gf cx ov ws a b
+      let why :=
+        if k != Tier.suspect then ""
+        else if !exact then "aliasing heap offsets are unknown"
+        else ((raceWhy t cx ws a b r v).map (RaceWhy.text r)).getD ""
+      pure (v, r, k, why))
+  let arace := araced.map fun
+    | .ok (v, r, k, _) => Json.arr #[Json.str (verdictS v),
+        Json.str (relS r ++ if v == Verdict.serialized then "-serialized" else ""), Json.str (tierS k)]
+    | .error e => Json.str ("!" ++ e)
+  let araceW := araced.map fun | .ok (_, _, _, w) => w | .error _ => ""
   let ids := keysUniqueB t
   let gpu ← qrows j "gpu_error" fun r => do
     if !ids then return "!a command buffer or encoder id is repeated"
@@ -286,9 +322,11 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
         ← natAt r 12, ← boolAt r 13⟩
       let k := AIRLean.HazardPairs.hostTierW t cx x (← natAt r 14) tr
       pure (tierS k, if k == .suspect then ((hostWhy t cx tr).map HostWhy.text).getD "" else "")
+  let aliasOut := if (j.getObjValD "alias_race").isNull then [] else
+    [("alias_race", Json.arr arace.toArray), ("alias_race_why", strs araceW)]
   return [("order", Json.arr order.toArray), ("race", Json.arr race.toArray),
     ("race_why", strs raceW), ("gpu_error", strs gpu), ("host", strs (host.map (·.1))),
-    ("host_why", strs (host.map (·.2)))] ++ pairs
+    ("host_why", strs (host.map (·.2)))] ++ aliasOut ++ pairs
 
 /-- The answer to a `launch` row: `[threads tier, memory tier]`. -/
 def launchTiers (r : Json) : Except String Json := do
@@ -355,7 +393,7 @@ def withEvents (j : Json) :
     let t := im.acc
     let tj := t.json
     let asked (k : String) := match j.getObjValD k with | .arr rs => !rs.isEmpty | _ => false
-    let idx ← if asked "race" || asked "host" || asked "launch" then AIRLean.Rec.lineIndex rec (ims.map (·.1)) else pure {}
+    let idx ← if asked "race" || asked "alias_race" || asked "host" || asked "launch" then AIRLean.Rec.lineIndex rec (ims.map (·.1)) else pure {}
     let snaps ← IO.mkRef (none : Option AIRLean.Rec.Snapshots)
     let snap : IO AIRLean.Rec.Snapshots := do
       match ← snaps.get with
@@ -407,6 +445,23 @@ def withEvents (j : Json) :
           return Json.arr ((a.extract 0 12).push (nat ai.1) |>.push (nat ai.2) |>.push (nat bi.1)
             |>.push (nat bi.2))
         return .ok (.arr #[nat na, nat nb, nat u, .arr ws])
+    let (j, bad3b) ← rewrite j "alias_race" fun r => do
+      match (do pure (← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3, ← natAt r 4, ← natAt r 5,
+                      ← boolAt r 6, ← (← r.getArrVal? 7).getArr?) : Except String _) with
+      | .error e => return .error e
+      | .ok (na, nb, u1, u2, offA, offB, exact, ws) =>
+        let ops := (opOf na, opOf nb)
+        let bid1 := (ops.1.bind (·.bid? u1)).getD .null
+        let bid2 := (ops.2.bind (·.bid? u2)).getD .null
+        let ws ← ws.mapM fun w => do
+          let some a := w.getArr?.toOption | return w
+          let (ai, bi) ← match a[16]?.bind (·.getNat?.toOption), ops with
+            | some relOff, (some oa, some ob) =>
+              pure (← before oa bid1 (offA + relOff), ← before ob bid2 (offB + relOff))
+            | _, _ => pure ((0, 0), (0, 0))
+          return Json.arr ((a.extract 0 12).push (nat ai.1) |>.push (nat ai.2) |>.push (nat bi.1)
+            |>.push (nat bi.2))
+        return .ok (.arr #[nat na, nat nb, nat u1, nat u2, nat offA, nat offB, .bool exact, .arr ws])
     let (j, bad4) ← rewrite j "launch" fun r => do
       let some a := r.getArr?.toOption | return .error "not a launch row"
       let some n := a[5]?.bind (·.getNat?.toOption) | return .error "the launch names no operation"
@@ -419,11 +474,11 @@ def withEvents (j : Json) :
       | some r0 =>
         if rows.all (fun r => (r >>= launchTiers).toOption == (r0 >>= launchTiers).toOption) then return r0
         return .error "the dispatch lines that share this launch's key give other tiers"
-    let icb := if asked "race" then AIRLean.Rec.icbOps t idx pid epoch else []
+    let icb := if asked "race" || asked "alias_race" then AIRLean.Rec.icbOps t idx pid epoch else []
     let cx := Json.mkObj ((["blits", "mtl4", "efault", "opaque"].map fun k => (k, tj.getObjValD k)) ++
       [("icb", toJson icb)])
     pure ((j.setObjVal! "trace" ((j.getObjValD "trace").mergeObj tj)).setObjVal! "ctx" cx,
-      [("lost", AIRLean.Rec.lostJson im.lost)], bad1 ++ bad2 ++ bad3 ++ bad4, some (rec, t, pid, epoch))
+      [("lost", AIRLean.Rec.lostJson im.lost)], bad1 ++ bad2 ++ bad3 ++ bad3b ++ bad4, some (rec, t, pid, epoch))
 
 def sealAnswer (req out : Json) : IO Unit := do
   let reqKernel := (req.getObjValAs? String "kernel").toOption.getD ""
@@ -433,6 +488,8 @@ def sealAnswer (req out : Json) : IO Unit := do
         { decider := "hazardcheck", source, kind, tier, kernel }
     else pure ()
   for r in (out.getObjValD "race").getArr?.toOption.getD #[] do
+    if let .ok (.str t) := r.getArrVal? 2 then emit "hazard" "dispatch-race" t
+  for r in (out.getObjValD "alias_race").getArr?.toOption.getD #[] do
     if let .ok (.str t) := r.getArrVal? 2 then emit "hazard" "dispatch-race" t
   for r in (out.getObjValD "launch").getArr?.toOption.getD #[] do
     if let .ok (.str t) := r.getArrVal? 0 then emit "hazard-launch" "launch-limit" t

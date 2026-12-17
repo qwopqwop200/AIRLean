@@ -91,6 +91,9 @@ end AxiomAudit
   AIRLean.CmdOrder.m4BarrierBetween_single
   AIRLean.CmdOrder.m4BarrierBetween_trans
   AIRLean.CmdOrder.m4Direct_ordered
+  AIRLean.HeapAlias.aliasOverlap_exact_sound
+  AIRLean.HeapAlias.aliasOverlap_disjoint_none
+  AIRLean.HeapAlias.aliasRaceTier_sound
   AIRLean.ApiRules.definite_sound
   AIRLean.ApiRules.excluded_status
   AIRLean.ApiRules.excluded_seen
