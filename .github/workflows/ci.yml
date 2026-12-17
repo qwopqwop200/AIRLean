@@ -48,6 +48,8 @@ jobs:
           test: false
           lint: false
           use-mathlib-cache: false
+      - name: Pre-publish hygiene audit
+        run: python3 scripts/prepublish_audit.py
       - name: Pre-flight
         # ruff, the fast suite on Python 3.11 and 3.13, recorder sanitizers and analyzer
         run: scripts/preflight.sh

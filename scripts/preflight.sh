@@ -37,6 +37,11 @@ if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
 fi
 
 if run ruff uvx ruff check; then pass "ruff"; else fail "ruff"; fi
+if run prepublish-audit python3 scripts/prepublish_audit.py; then
+  pass "prepublish audit"
+else
+  fail "prepublish audit"
+fi
 
 markers="not gpu and not corpus and not slow"
 
