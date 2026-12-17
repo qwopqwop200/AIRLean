@@ -342,6 +342,13 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
         return state.get((d.pid, d.epoch, d.command_buffer, bid))
     want = [(b.index, b) for b in d.buffers if not b.exact()]
     want += [(r.buffer_id, r) for r in d.pointer_targets() if not r.exact()]
+    texs = (d.extra or {}).get("textures") or ()
+    tex_bids = {t.get("buffer") for t in texs if isinstance(t, dict) and t.get("buffer")}
+    want_ids = {k for k, _ in want}
+    for r in (getattr(d, "resources", None) or ()):
+        if r.buffer_id in tex_bids and r.buffer_id not in want_ids and not r.exact():
+            want.append((r.buffer_id, r))
+            want_ids.add(r.buffer_id)
     known = [(k, b) for k, b in want
              if (st := chained(b.buffer_id)) is not None and st.has(b.offset, b.offset + b.length)]
     span: dict = {}         # buffer_id -> (lo, hi): the bytes its known bindings span
@@ -353,7 +360,17 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
     for k, b in known:
         lo, v = views[b.buffer_id]
         inputs[k] = v[b.offset - lo:b.offset - lo + b.length]
-    return inputs, len(known) == len(want)
+    exact_bids = ({b.buffer_id for b in d.buffers if b.exact() or b.index in inputs}
+                  | {r.buffer_id for r in (getattr(d, "resources", None) or ())
+                     if r.exact() or r.buffer_id in inputs})
+    tex_exact = all(
+        isinstance(t, dict) and int(t.get("type", 2)) == 2
+        and t.get("buffer") in exact_bids
+        and t.get("bytes_per_row") is not None
+        and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0
+        for t in texs
+    )
+    return inputs, len(known) == len(want) and tex_exact
 
 
 def _patched_bytes(d: Dispatch) -> dict:
@@ -395,15 +412,29 @@ def _masked(data: Optional[bytes], spans) -> Optional[bytes]:
     return bytes(out)
 
 
+def _textures_replayable(d: Dispatch) -> bool:
+    from .gpu.runner import REPLAY_TEX_TYPES
+    for t in (d.extra or {}).get("textures") or ():
+        if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
+            return False
+        if int(t.get("type", 2)) not in REPLAY_TEX_TYPES:
+            return False
+    return True
+
+
 def not_replayable(d: Dispatch) -> str:
     """Why stage A cannot replay launch d ("": it can): the replay rebuilds only direct
     dispatches of a pipeline whose code the recording names (source, or a metallib by path: for
     Apple code the metallib under /System/, by function name and constants) and whose linked
-    functions and function tables it can rebuild (the recorder marks those it cannot)."""
+    functions, function tables and textures it can rebuild (the recorder marks those it cannot)."""
     if d.dispatch_kind not in ("threads", "threadgroups"):
         return f"dispatch kind {d.dispatch_kind}"
     if "(unsupported)" in d.origin:
-        return ", ".join(w for w in d.origin.split() if w.endswith("(unsupported)")) or "unsupported pipeline"
+        unsup = [w for w in d.origin.split() if w.endswith("(unsupported)")]
+        if "textures-bound(unsupported)" in unsup and _textures_replayable(d):
+            unsup = [w for w in unsup if w != "textures-bound(unsupported)"]
+        if unsup:
+            return ", ".join(unsup) or "unsupported pipeline"
     if not (d.source or d.library_path):
         return "no code recorded"
     return ""
