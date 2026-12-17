@@ -604,11 +604,26 @@ def _unresolved(L, kind, line, th, x) -> Finding:
         address = f"buffer {bid}+{p - lo}"
         det = {"buffer": bid, "offset": p - lo, "bytes": n, "exact_address": exact}
     else:
+        unscanned = L.d.extra.get("private_unscanned_buffers") or []
+        unscanned_res = L.d.extra.get("private_unscanned_resources") or []
+        priv_note = ""
+        if unscanned or unscanned_res:
+            parts = []
+            if unscanned:
+                parts.append(f"bound private buffers {unscanned}")
+            if unscanned_res:
+                parts.append(f"private resources {unscanned_res}")
+            priv_note = (f"; {', '.join(parts)} could not be CPU-scanned for embedded GPU pointers "
+                         f"(record with MTLREC_SNAPSHOT_PRIVATE=1 to snapshot clean private buffers)")
         msg = (f"{what} of {n} bytes through GPU address 0x{p & ((1 << 64) - 1):x}, which the "
                f"recording does not map to a recorded MTLBuffer (a device pointer stored in memory "
-               f"by the host without a pointer fixup): not checked")
+               f"by the host without a pointer fixup{priv_note}): not checked")
         address = "unresolved GPU address"
         det = {"address": p & ((1 << 64) - 1), "bytes": n}
+        if unscanned:
+            det["private_unscanned_buffers"] = list(unscanned)
+        if unscanned_res:
+            det["private_unscanned_resources"] = list(unscanned_res)
     if x.get("taint_fallback"):
         det["taint_fallback"] = x["taint_fallback"]
     det["count"] = x.get("count", 1)
