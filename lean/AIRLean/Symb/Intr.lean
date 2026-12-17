@@ -170,6 +170,203 @@ def convert (parts : List String) (args : Array SV) (rt : Ty) : EM SV := do
         truncV cv ww w2
   lift c.inp.L rt (args.extract 0 1) g
 
+/-! ## Bit-manipulation symbolic builders (#98, J1) -/
+
+private def bitPopcount (x : SV) (w : Nat) : TM SV := do
+  if w == 0 then return .i 0
+  let dd := ddOf #[x]
+  match x with
+  | .i v =>
+    let mut c := 0
+    for i in [0:w] do
+      if (v >>> i) % 2 == 1 then c := c + 1
+    return .i c
+  | _ =>
+    let ex := z x w
+    let mut acc : Tm := Tm.c 0 w
+    for i in [0:w] do
+      let b ← extractT i i ex
+      let bz ← if w > 1 then zextT (w - 1) b else pure b
+      acc ← bin .add acc bz
+    return mkS acc w 0 w dd
+
+private def bitClz (x : SV) (w : Nat) : TM SV := do
+  if w == 0 then return .i 0
+  let dd := ddOf #[x]
+  match x with
+  | .i v =>
+    let mut c := w
+    for i in [0:w] do
+      if (v >>> (w - 1 - i)) % 2 == 1 then
+        c := i
+        break
+    return .i c
+  | _ =>
+    let ex := z x w
+    let mut acc : Tm := Tm.c w w
+    for i in [0:w] do
+      let b ← extractT i i ex
+      acc ← iteT b (Tm.c (w - 1 - i) w) acc
+    return mkS acc w 0 w dd
+
+private def bitCtz (x : SV) (w : Nat) : TM SV := do
+  if w == 0 then return .i 0
+  let dd := ddOf #[x]
+  match x with
+  | .i v =>
+    let mut c := w
+    for i in [0:w] do
+      if (v >>> i) % 2 == 1 then
+        c := i
+        break
+    return .i c
+  | _ =>
+    let ex := z x w
+    let mut acc : Tm := Tm.c w w
+    for k in [0:w] do
+      let i := w - 1 - k
+      let b ← extractT i i ex
+      acc ← iteT b (Tm.c i w) acc
+    return mkS acc w 0 w dd
+
+private def bitReverse (x : SV) (w : Nat) : TM SV := do
+  if w ≤ 1 then return x
+  let dd := ddOf #[x]
+  match x with
+  | .i v =>
+    let mut out := 0
+    for i in [0:w] do
+      if (v >>> i) % 2 == 1 then out := out ||| (1 <<< (w - 1 - i))
+    return .i out
+  | _ =>
+    let ex := z x w
+    let mut acc ← extractT 0 0 ex
+    for i in [1:w] do
+      let b ← extractT i i ex
+      acc ← concatT acc b
+    return mkS acc w 0 (mask w) dd
+
+private def bitBswap (x : SV) (w : Nat) : TM SV := do
+  if w < 16 || w % 8 != 0 then return x
+  let nb := w / 8
+  let dd := ddOf #[x]
+  match x with
+  | .i v =>
+    let mut out := 0
+    for i in [0:nb] do
+      let byte := (v >>> (8 * i)) &&& 0xFF
+      out := out ||| (byte <<< (8 * (nb - 1 - i)))
+    return .i out
+  | _ =>
+    let ex := z x w
+    let mut acc ← extractT 7 0 ex
+    for i in [1:nb] do
+      let byte ← extractT (8 * i + 7) (8 * i) ex
+      acc ← concatT acc byte
+    return mkS acc w 0 (mask w) dd
+
+private def bitExtract (signed : Bool) (x off bits : SV) (w ow bw : Nat) : TM (Option SV) := do
+  if w == 0 then return some (.i 0)
+  let dd := ddOf #[x, off, bits]
+  match off, bits with
+  | .i o, .i b =>
+    if o + b > w then return none
+    if b == 0 then return some (.i 0)
+    match x with
+    | .i v =>
+      let raw := (v >>> o) % (2 ^ b)
+      let res := if signed && raw >>> (b - 1) % 2 == 1 then toU ((raw : Int) - 2 ^ b) w else raw
+      return some (.i res)
+    | _ =>
+      let slice ← extractT (o + b - 1) o (z x w)
+      let full ← if b == w then pure slice
+        else if signed then sextT (w - b) slice
+        else zextT (w - b) slice
+      let hi := if signed then mask w else mask b
+      return some (mkS full w 0 hi dd)
+  | _, _ =>
+    let offW ← resize off ow w false
+    let bitsW ← resize bits bw w false
+    let shifted ← binop .lshr x offW w
+    let rem ← binop .sub (.i w) bitsW w
+    let shlV ← binop .shl shifted rem w
+    let extV ← binop (if signed then .ashr else .lshr) shlV rem w
+    let zeroC ← icmp .eq bitsW (.i 0) w
+    let fullC ← icmp .uge bitsW (.i w) w
+    let r1 ← ite fullC shifted extV w
+    let r2 ← ite zeroC (.i 0) r1 w
+    return some r2
+
+private def bitInsert (base ins off bits : SV) (w ow bw : Nat) : TM (Option SV) := do
+  if w == 0 then return some (.i 0)
+  match off, bits with
+  | .i o, .i b =>
+    if o ≥ w || o + b > w then return none
+    if b == 0 then return some base
+    let m : Nat := ((2 ^ b - 1) <<< o) &&& mask w
+    let invM : Nat := (mask w) ^^^ m
+    let kept ← binop .and base (.i invM) w
+    let shifted ← binop .shl ins (.i o) w
+    let masked ← binop .and shifted (.i m) w
+    some <$> binop .or kept masked w
+  | _, _ =>
+    let offW ← resize off ow w false
+    let bitsW ← resize bits bw w false
+    let oneSh ← binop .shl (.i 1) bitsW w
+    let rawM ← binop .sub oneSh (.i 1) w
+    let fullC ← icmp .uge bitsW (.i w) w
+    let lowM ← ite fullC (.i (mask w)) rawM w
+    let m ← binop .shl lowM offW w
+    let invM ← binop .xor m (.i (mask w)) w
+    let kept ← binop .and base invM w
+    let shifted ← binop .shl ins offW w
+    let masked ← binop .and shifted m w
+    let r1 ← binop .or kept masked w
+    let zeroC ← icmp .eq bitsW (.i 0) w
+    some <$> ite zeroC base r1 w
+
+private def zeroPoison (line : Nat) (msg : String) (arg0 arg1 : SV) (w : Nat) (poi : Poi) : EM Poi := do
+  let mut poi := poi
+  if arg1 matches .i 1 then
+    let xs := match arg0 with | .t es => es | a => #[a]
+    let mut always := false
+    let mut cs : Array Tm := #[]
+    for x in xs do
+      match x with
+      | .s sx =>
+        let c ← tm (eqT sx.e (Tm.c 0 w))
+        match c.cv? with
+        | some 1 => always := true
+        | some _ => pure ()
+        | none => cs := cs.push c
+      | .i v => if v == 0 then always := true
+      | _ => pure ()
+    if always then poi ← pmerge poi #[(line, .t, msg)]
+    else if !cs.isEmpty then poi ← pmerge poi #[(line, .c (← tm (orT cs.toList)), msg)]
+  return poi
+
+private def withOverflowScalar (base : String) (a b : SV) (w : Nat) : TM (SV × SV) := do
+  let bop : IR.BinOp :=
+    if base.endsWith "add" then .add
+    else if base.endsWith "sub" then .sub
+    else .mul
+  let res ← binop bop a b w
+  if !a.isS && !b.isS then
+    let signed := base.startsWith "s"
+    let ov := concPoison bop signed (!signed) false a.iv b.iv w
+    return (res, .i (if ov then 1 else 0))
+  let ea := z a w
+  let eb := z b w
+  let ovTm ← match base with
+    | "uadd" => uaddOvf ea eb
+    | "usub" => ultT ea eb
+    | "sadd" => saddOvf ea eb
+    | "ssub" => ssubOvf ea eb
+    | "umul" => umulOvf ea eb
+    | "smul" => smulOvf ea eb
+    | _ => pure Tm.ff
+  return (res, mkS ovTm 1 0 1 (ddOf #[a, b]))
+
 /-! ## Integer `air.*` (`intr._air_int`) -/
 
 def airInt (name fam : String) (parts : List String) (args : Array SV) (tys : Array Ty) (rt : Ty)
@@ -242,8 +439,27 @@ def airInt (name fam : String) (parts : List String) (args : Array SV) (tys : Ar
       let b24 ← if w > 24 then do let t ← truncV b w 24; resize t 24 w signed else pure b
       let p ← binop .mul a24 b24 w
       if fam == "mad24" then binop .add p (a3 xs 2) w else pure p
-  | "popcount" | "clz" | "ctz" | "reverse_bits" | "mad_sat"
-  | "extract_bits" | "insert_bits" =>
+  | "popcount" => some <$> lift L rt (args.extract 0 1) fun xs => tm (bitPopcount (a3 xs 0) w)
+  | "clz" => some <$> lift L rt (args.extract 0 1) fun xs => tm (bitClz (a3 xs 0) w)
+  | "ctz" => some <$> lift L rt (args.extract 0 1) fun xs => tm (bitCtz (a3 xs 0) w)
+  | "reverse_bits" => some <$> lift L rt (args.extract 0 1) fun xs => tm (bitReverse (a3 xs 0) w)
+  | "extract_bits" =>
+    let ow := match elemTy L (tys.getD 1 (.int 32)) with | .int k => k | _ => 32
+    let bw := match elemTy L (tys.getD 2 (.int 32)) with | .int k => k | _ => 32
+    let r ← lift L rt (args.extract 0 3) fun xs => do
+      match ← tm (bitExtract signed (a3 xs 0) (a3 xs 1) (a3 xs 2) w ow bw) with
+      | some v => return v
+      | none => fresh (.int w) (ddOf xs) "extbits"
+    return some r
+  | "insert_bits" =>
+    let ow := match elemTy L (tys.getD 2 (.int 32)) with | .int k => k | _ => 32
+    let bw := match elemTy L (tys.getD 3 (.int 32)) with | .int k => k | _ => 32
+    let r ← lift L rt (args.extract 0 4) fun xs => do
+      match ← tm (bitInsert (a3 xs 0) (a3 xs 1) (a3 xs 2) (a3 xs 3) w ow bw) with
+      | some v => return v
+      | none => fresh (.int w) (ddOf xs) "insbits"
+    return some r
+  | "mad_sat" =>
     if args.all (·.isInt) then
       match ← concCall name rt tys args with
       | some v => return some v
@@ -362,8 +578,8 @@ def llvmCall (ins : Instr) (name : String) (parts : List String) (tys : Array Ty
       let lo ← binop .lshr y sr w
       binop .or hi lo w
     return some (r, poi)
-  | "uadd" | "usub" | "sadd" | "ssub" =>
-    if parts.getD 2 "" == "sat" then
+  | "uadd" | "usub" | "sadd" | "ssub" | "umul" | "smul" =>
+    if parts.getD 2 "" == "sat" && base != "umul" && base != "smul" then
       let signed := base.startsWith "s"
       let isAdd := base.endsWith "add"
       let r ← lift L rt (args.extract 0 2) fun xs => tm do
@@ -379,13 +595,39 @@ def llvmCall (ins : Instr) (name : String) (parts : List String) (tys : Array Ty
         let clamped ← ite (← icmp .slt clampedHi lov ww) lov clampedHi ww
         truncV clamped ww w
       return some (r, poi)
+    if parts.getD 2 "" == "with" && parts.getD 3 "" == "overflow" then
+      match L.resolve rt with
+      | .struct fs _ =>
+        if fs.length == 2 then
+          match L.resolve fs[0]! with
+          | .int sw =>
+            let (res, ovf) ← tm (withOverflowScalar base (args.getD 0 .none) (args.getD 1 .none) sw)
+            return some (.t #[res, ovf], poi)
+          | .vec n (.int sw) =>
+            let a0 := match args.getD 0 .none with | .t es => es | a => Array.replicate n a
+            let b0 := match args.getD 1 .none with | .t es => es | b => Array.replicate n b
+            let mut rs := #[]
+            let mut os := #[]
+            for k in [0:n] do
+              let (rv, ov) ← tm (withOverflowScalar base (a0.getD k .none) (b0.getD k .none) sw)
+              rs := rs.push rv
+              os := os.push ov
+            return some (.t #[.t rs, .t os], poi)
+          | _ => pure ()
+      | _ => pure ()
     unknownCall name args rt
-  | "ctpop" | "ctlz" | "cttz" | "bitreverse" | "bswap" =>
-    if args.all (·.isInt) then
-      match ← concCall name rt tys args with
-      | some v => return some (v, poi)
-      | none => abort s!"{name} on concrete operands"
-    return some (← fresh rt (ddOf args) "bit", poi)
+  | "ctpop" =>
+    return some (← lift L rt (args.extract 0 1) fun xs => tm (bitPopcount (xs.getD 0 .none) w), poi)
+  | "ctlz" =>
+    let poi ← if args.size > 1 then zeroPoison line "llvm.ctlz of 0" args[0]! args[1]! w poi else pure poi
+    return some (← lift L rt (args.extract 0 1) fun xs => tm (bitClz (xs.getD 0 .none) w), poi)
+  | "cttz" =>
+    let poi ← if args.size > 1 then zeroPoison line "llvm.cttz of 0" args[0]! args[1]! w poi else pure poi
+    return some (← lift L rt (args.extract 0 1) fun xs => tm (bitCtz (xs.getD 0 .none) w), poi)
+  | "bitreverse" =>
+    return some (← lift L rt (args.extract 0 1) fun xs => tm (bitReverse (xs.getD 0 .none) w), poi)
+  | "bswap" =>
+    return some (← lift L rt (args.extract 0 1) fun xs => tm (bitBswap (xs.getD 0 .none) w), poi)
   | "fmuladd" | "fma" =>
     let .float k := et | return ← unknownCall name args rt
     let ftz := (← read).inp.ftz
@@ -538,6 +780,12 @@ def callIntrinsic (ins : Instr) (fi : FnInfo) (name : String) (tys : Array Ty)
   if fam == "get_thread_index_in_simdgroup" then
     let w := match rt with | .int w => w | _ => 32
     return some (← tm (resize (← get).lane 32 w), #[])
+  if fam == "any" || fam == "all" then
+    let isAny := fam == "any"
+    let lanes := match args.getD 0 .none with | .t es => es | a => #[a]
+    let init : SV := .i (if isAny then 0 else 1)
+    let r ← tm (lanes.foldlM (fun acc x => binop (if isAny then .or else .and) acc x 1) init)
+    return some (r, poi)
   if fam == "normalize_function_constant_predicate" then
     let mut x := args.getD 0 .none
     if let .int b := L.resolve (tys.getD 0 .void) then
