@@ -654,3 +654,23 @@ end AxiomAudit
   AIRLean.Prove.IntObl.call_minmax3
   AIRLean.Prove.IntObl.call_air_abs
   AIRLean.Prove.IntObl.call_abs_diff
+  AIRLean.Check.Replay.judgeNonResident_confirmed
+  AIRLean.Check.Replay.judgeNonResident_refuted
+  AIRLean.Check.Replay.proveCycleLoop_confirmed
+  AIRLean.Check.Replay.proveCycleReplay_confirmed
+  AIRLean.Sem.Tensor.TProg.exec_preserves
+  AIRLean.Sem.Tensor.anyCall_preserves
+  AIRLean.Sem.Tensor.runMatmul_preserves
+  AIRLean.Sem.Tensor.runConv_preserves
+  AIRLean.Sem.FinderSoundFnext.isFinderDefRule_in_ruleIdList
+  AIRLean.Sem.FinderSoundFnext.elemLoad_fndOK
+  AIRLean.Sem.FinderSoundFnext.elemStore_fndOK
+  AIRLean.Sem.FinderSoundFnext.elemPrivLoad_fndOK
+  AIRLean.Sem.FinderSoundFnext.elemPrivStore_fndOK
+  AIRLean.Sem.FinderSoundFnext.fnextFuel_resOK
+  AIRLean.Sem.FinderSoundFnext.fnext_resOK
+  AIRLean.Sem.FinderSound.tport_defOK
+  AIRLean.Sem.FinderSound.tensorStep_hz_mono
+  AIRLean.Sem.FinderSound.tensorRun_hz_mono
+  AIRLean.Sem.FinderSound.tensorStep_defOK
+  AIRLean.Sem.FinderSound.tensorRun_defOK

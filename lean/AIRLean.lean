@@ -160,6 +160,7 @@ import AIRLean.Sem.MonitorSound
 import AIRLean.Sem.ShadowSound
 import AIRLean.Sem.MemShadowSound
 import AIRLean.Sem.EvalModel
+import AIRLean.Sem.FinderSoundFnext
 import AIRLean.Sem.FinderSound
 import AIRLean.Sem.FinderSoundSh
 import AIRLean.Sem.FinderUnbound
