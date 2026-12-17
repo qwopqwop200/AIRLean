@@ -271,7 +271,7 @@ def suppress_rules(doc: dict) -> str:
     return "\n".join(stanzas)
 
 
-def render(fmt: str, doc: dict) -> str:
+def render(fmt: str, doc: dict, *, diagnostics=None, perf=None) -> str:
     import json
     if fmt == "sarif":
         return json.dumps(sarif(doc), indent=1) + "\n"
@@ -279,10 +279,10 @@ def render(fmt: str, doc: dict) -> str:
         return suppress_rules(doc)
     if fmt == "markdown":
         from .htmlreport import markdown_report
-        return markdown_report(doc)
+        return markdown_report(doc, diagnostics=diagnostics, perf=perf)
     if fmt == "html":
         from .htmlreport import html_report
-        return html_report(doc)
+        return html_report(doc, diagnostics=diagnostics, perf=perf)
     return junit(doc) if fmt == "junit" else github(doc)
 
 

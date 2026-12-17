@@ -67,7 +67,20 @@ def _fmt_thread(t: Any) -> str:
     return str(t)
 
 
-def markdown_report(doc: dict[str, Any]) -> str:
+def _non_tiered(doc: dict[str, Any], diagnostics: list[dict[str, Any]] | None,
+                perf: dict[str, Any] | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    nt = doc.get("non_tiered") if isinstance(doc.get("non_tiered"), dict) else {}
+    diags = list(diagnostics) if diagnostics is not None else list(nt.get("diagnostics") or [])
+    pf = perf if perf is not None else (nt.get("perf") if isinstance(nt.get("perf"), dict) else None)
+    return diags, pf
+
+
+def markdown_report(
+    doc: dict[str, Any],
+    *,
+    diagnostics: list[dict[str, Any]] | None = None,
+    perf: dict[str, Any] | None = None,
+) -> str:
     """Render a standalone Markdown report from a schema-v1 `airlean-findings` document."""
     gs = groups(doc)
     cnt, sup = _counts(gs)
@@ -159,6 +172,45 @@ def markdown_report(doc: dict[str, Any]) -> str:
         lines += ["", "### Recording gaps", ""]
         for gap in c["recording"]:
             lines.append(f"- {gap}")
+
+    diags, pf = _non_tiered(doc, diagnostics, perf)
+    if diags or pf:
+        lines += [
+            "",
+            "## Operational Diagnostics & Performance (non-tiered)",
+            "",
+            "_Non-tiered operational facts — never assigned a bug tier and never affect exit code._",
+            "",
+        ]
+        if diags:
+            lines += ["### Operational diagnostics", ""]
+            for d in diags:
+                lines.append(f"- `{d.get('channel', 'diagnostic')}`: {d.get('summary', '')}")
+            lines.append("")
+        if pf:
+            notes = pf.get("notes") or []
+            lines += ["### Performance facts", ""]
+            if notes:
+                times = [n for n in notes if n.get("kind") == "perf-time"]
+                if times:
+                    lines += [
+                        "| Kernel | Launches | Median (us) | Total (ms) |",
+                        "|---|---:|---:|---:|",
+                    ]
+                    for n in times[:20]:
+                        q = n.get("quantity") or {}
+                        lines.append(
+                            f"| `{n.get('kernel', '')}` | {int(q.get('launches', 0))} | "
+                            f"{float(q.get('median_s', 0.0)) * 1e6:.1f} | "
+                            f"{float(q.get('total_s', 0.0)) * 1e3:.3f} |"
+                        )
+                    lines.append("")
+                others = [n for n in notes if n.get("kind") != "perf-time"]
+                for n in others[:20]:
+                    q = n.get("quantity") or {}
+                    lines.append(f"- `{n.get('kind', '')}` in `{n.get('kernel', '')}`: `{q}`")
+            else:
+                lines.append("No performance notes recorded.")
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -208,7 +260,12 @@ def _e(x: Any) -> str:
     return html.escape("" if x is None else str(x), quote=True)
 
 
-def html_report(doc: dict[str, Any]) -> str:
+def html_report(
+    doc: dict[str, Any],
+    *,
+    diagnostics: list[dict[str, Any]] | None = None,
+    perf: dict[str, Any] | None = None,
+) -> str:
     """Render a self-contained single-file HTML5 report (zero external resources)."""
     gs = groups(doc)
     cnt, sup = _counts(gs)
@@ -325,6 +382,49 @@ def html_report(doc: dict[str, Any]) -> str:
     for gap in (c.get("recording") or []):
         parts.append(f"<tr><th>Recording gap</th><td>{_e(gap)}</td></tr>")
     parts.append("</tbody></table>")
+
+    diags, pf = _non_tiered(doc, diagnostics, perf)
+    if diags or pf:
+        parts.append("<h2>Operational Diagnostics &amp; Performance (non-tiered)</h2>")
+        parts.append(
+            '<p class="kv">Non-tiered operational facts &mdash; never assigned a bug tier '
+            "and never affect exit code.</p>"
+        )
+        if diags:
+            parts.append("<table><thead><tr><th>Channel</th><th>Summary</th></tr></thead><tbody>")
+            for d in diags:
+                parts.append(
+                    f"<tr><td><code>{_e(d.get('channel', 'diagnostic'))}</code></td>"
+                    f"<td>{_e(d.get('summary', ''))}</td></tr>"
+                )
+            parts.append("</tbody></table>")
+        if pf:
+            notes = pf.get("notes") or []
+            times = [n for n in notes if n.get("kind") == "perf-time"]
+            if times:
+                parts.append(
+                    "<table><thead><tr><th>Kernel</th><th>Launches</th>"
+                    "<th>Median (us)</th><th>Total (ms)</th></tr></thead><tbody>"
+                )
+                for n in times[:20]:
+                    q = n.get("quantity") or {}
+                    parts.append(
+                        f"<tr><td><code>{_e(n.get('kernel', ''))}</code></td>"
+                        f"<td>{int(q.get('launches', 0))}</td>"
+                        f"<td>{float(q.get('median_s', 0.0)) * 1e6:.1f}</td>"
+                        f"<td>{float(q.get('total_s', 0.0)) * 1e3:.3f}</td></tr>"
+                    )
+                parts.append("</tbody></table>")
+            others = [n for n in notes if n.get("kind") != "perf-time"]
+            if others:
+                parts.append("<table><thead><tr><th>Kind</th><th>Kernel</th><th>Quantity</th></tr></thead><tbody>")
+                for n in others[:20]:
+                    parts.append(
+                        f"<tr><td><code>{_e(n.get('kind', ''))}</code></td>"
+                        f"<td><code>{_e(n.get('kernel', ''))}</code></td>"
+                        f"<td><code>{_e(n.get('quantity') or {})}</code></td></tr>"
+                    )
+                parts.append("</tbody></table>")
 
     parts += ["</body>", "</html>", ""]
     return "\n".join(parts)

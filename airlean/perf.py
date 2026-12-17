@@ -72,6 +72,197 @@ def write(rec, notes: list, skipped: list, environment: dict) -> Path:
     return p
 
 
+def load(path: Path | str) -> tuple[dict, list[PerfNote]]:
+    """Read a `<rec>.perf.jsonl` file: `(header, [PerfNote, ...])`."""
+    from .errors import UsageError
+    p = Path(path)
+    if not p.exists():
+        raise UsageError(f"no perf file {p}")
+    lines = [ln for ln in p.read_text(encoding="utf-8", errors="replace").splitlines() if ln.strip()]
+    if not lines:
+        raise UsageError(f"{p}: empty perf file")
+    try:
+        head = json.loads(lines[0])
+    except ValueError as e:
+        raise UsageError(f"{p}: invalid perf header: {e}") from None
+    if not isinstance(head, dict) or head.get("schema") != SCHEMA[0]:
+        raise UsageError(f"{p}: not an airlean-perf file")
+    notes: list[PerfNote] = []
+    for i, ln in enumerate(lines[1:], 2):
+        try:
+            row = json.loads(ln)
+        except ValueError as e:
+            raise UsageError(f"{p}:{i}: invalid perf note: {e}") from None
+        if not isinstance(row, dict) or "kind" not in row or "kernel" not in row:
+            continue
+        notes.append(PerfNote(
+            kind=str(row["kind"]),
+            kernel=str(row["kernel"]),
+            quantity=dict(row.get("quantity") or {}),
+            method=str(row.get("method") or ""),
+            seq=row.get("seq"),
+            pid=int(row.get("pid", 0) or 0),
+            coverage=str(row.get("coverage") or ""),
+            extra=dict(row.get("extra") or {}),
+        ))
+    return head, notes
+
+
+def diff(old_path: Path | str, new_path: Path | str) -> dict:
+    """Factual comparison between two `.perf.jsonl` files (no tier, no pass/fail, exit 0)."""
+    old_head, old_notes = load(old_path)
+    new_head, new_notes = load(new_path)
+
+    def _time_by_kernel(notes: list[PerfNote]) -> dict[str, dict]:
+        agg: dict[str, dict] = {}
+        for n in notes:
+            if n.kind != "perf-time":
+                continue
+            q = n.quantity
+            cur = agg.setdefault(n.kernel, {"total_s": 0.0, "launches": 0, "medians": []})
+            cur["total_s"] += float(q.get("total_s", 0.0))
+            cur["launches"] += int(q.get("launches", 0))
+            cur["medians"].append(float(q.get("median_s", 0.0)))
+        for cur in agg.values():
+            cur["median_s"] = statistics.median(cur["medians"]) if cur["medians"] else 0.0
+            del cur["medians"]
+        return agg
+
+    def _bytes_by_kernel(notes: list[PerfNote], kind: str) -> dict[str, int]:
+        agg: dict[str, int] = {}
+        for n in notes:
+            if n.kind == kind:
+                agg[n.kernel] = agg.get(n.kernel, 0) + int(n.quantity.get("bytes", 0))
+        return agg
+
+    def _access_by_site(notes: list[PerfNote]) -> dict[tuple, dict]:
+        agg: dict[tuple, dict] = {}
+        for n in notes:
+            if n.kind != "perf-access":
+                continue
+            x = n.extra
+            key = (n.kernel, int(x.get("line", 0)), str(x.get("space", "")), str(x.get("access", "")))
+            agg[key] = n.quantity
+        return agg
+
+    ot, nt = _time_by_kernel(old_notes), _time_by_kernel(new_notes)
+    timing_rows = []
+    for k in sorted(set(ot) | set(nt)):
+        a, b = ot.get(k), nt.get(k)
+        old_tot = a["total_s"] if a else 0.0
+        new_tot = b["total_s"] if b else 0.0
+        old_med = a["median_s"] if a else 0.0
+        new_med = b["median_s"] if b else 0.0
+        timing_rows.append({
+            "kernel": k,
+            "status": "both" if (a and b) else ("added" if b else "removed"),
+            "old_launches": a["launches"] if a else 0,
+            "new_launches": b["launches"] if b else 0,
+            "old_median_s": old_med,
+            "new_median_s": new_med,
+            "delta_median_s": new_med - old_med,
+            "ratio_median": (new_med / old_med) if old_med > 0 and new_med > 0 else None,
+            "old_total_s": old_tot,
+            "new_total_s": new_tot,
+            "delta_total_s": new_tot - old_tot,
+            "ratio_total": (new_tot / old_tot) if old_tot > 0 and new_tot > 0 else None,
+        })
+    timing_rows.sort(key=lambda r: -abs(r["delta_total_s"]))
+
+    def _diff_bytes(kind: str) -> list[dict]:
+        oa, nb = _bytes_by_kernel(old_notes, kind), _bytes_by_kernel(new_notes, kind)
+        rows = []
+        for k in sorted(set(oa) | set(nb)):
+            o, n = oa.get(k, 0), nb.get(k, 0)
+            if o != n:
+                rows.append({"kernel": k, "old_bytes": o, "new_bytes": n, "delta_bytes": n - o})
+        rows.sort(key=lambda r: -abs(r["delta_bytes"]))
+        return rows
+
+    oa, na = _access_by_site(old_notes), _access_by_site(new_notes)
+    access_rows = []
+    for key in sorted(set(oa) | set(na)):
+        k, line, space, access = key
+        qa, qb = oa.get(key), na.get(key)
+        if space == "device":
+            old_v = (qa["segments_64B"] / max(1, qa["simd_accesses"])) if qa else None
+            new_v = (qb["segments_64B"] / max(1, qb["simd_accesses"])) if qb else None
+            metric = "segments_64B_per_simd_access"
+        else:
+            old_v = int(qa.get("same_word_mod_32", 0)) if qa else None
+            new_v = int(qb.get("same_word_mod_32", 0)) if qb else None
+            metric = "same_word_mod_32"
+        if old_v != new_v:
+            access_rows.append({
+                "kernel": k, "line": line, "space": space, "access": access,
+                "metric": metric, "old": old_v, "new": new_v,
+                "delta": (new_v - old_v) if (old_v is not None and new_v is not None) else None,
+            })
+
+    old_env = old_head.get("environment") or {}
+    new_env = new_head.get("environment") or {}
+    env_diffs = {
+        k: {"old": old_env.get(k), "new": new_env.get(k)}
+        for k in ("gpu", "macos", "macos_build")
+        if old_env.get(k) != new_env.get(k)
+    }
+
+    old_total = sum(r["old_total_s"] for r in timing_rows)
+    new_total = sum(r["new_total_s"] for r in timing_rows)
+    return {
+        "schema": "airlean-perf-diff",
+        "schema_version": 1,
+        "tiered": False,
+        "old": str(old_path),
+        "new": str(new_path),
+        "environment_diffs": env_diffs,
+        "old_total_s": old_total,
+        "new_total_s": new_total,
+        "delta_total_s": new_total - old_total,
+        "timing": timing_rows,
+        "dead_writes": _diff_bytes("perf-dead-write"),
+        "noop_writes": _diff_bytes("perf-noop-write"),
+        "access": access_rows,
+    }
+
+
+def format_diff(res: dict, old_label: Optional[str] = None, new_label: Optional[str] = None) -> list[str]:
+    """Human-readable factual perf diff lines (never tiered, always exit 0)."""
+    out = [
+        "performance diff (facts, not findings: no tier, no effect on the exit status)",
+        f"  old: {old_label or res['old']}",
+        f"  new: {new_label or res['new']}",
+    ]
+    if res.get("environment_diffs"):
+        bits = ", ".join(f"{k}: {v['old']} -> {v['new']}" for k, v in res["environment_diffs"].items())
+        out.append(f"  note: environments differ ({bits})")
+    timing_rows = res.get("timing") or []
+    if timing_rows:
+        out.append(
+            f"  total GPU time: {res['old_total_s'] * 1e3:.3f} ms -> {res['new_total_s'] * 1e3:.3f} ms "
+            f"({res['delta_total_s'] * 1e3:+.3f} ms)"
+        )
+        out.append(f"  {'old ms':>9} {'new ms':>9} {'delta ms':>10} {'ratio':>7}  {'status':>7}  kernel")
+        for r in timing_rows[:20]:
+            ratio = f"{r['ratio_total']:.2f}x" if r["ratio_total"] is not None else "-"
+            out.append(
+                f"  {r['old_total_s'] * 1e3:9.3f} {r['new_total_s'] * 1e3:9.3f} "
+                f"{r['delta_total_s'] * 1e3:+10.3f} {ratio:>7}  {r['status']:>7}  {r['kernel']}"
+            )
+    for r in (res.get("dead_writes") or [])[:10]:
+        out.append(f"  dead write {r['kernel']}: {r['old_bytes']} B -> {r['new_bytes']} B ({r['delta_bytes']:+d} B)")
+    for r in (res.get("noop_writes") or [])[:10]:
+        out.append(f"  no-op write {r['kernel']}: {r['old_bytes']} B -> {r['new_bytes']} B ({r['delta_bytes']:+d} B)")
+    for r in (res.get("access") or [])[:10]:
+        out.append(
+            f"  access {r['kernel']} line {r['line']} ({r['space']} {r['access']} {r['metric']}): "
+            f"{r['old']} -> {r['new']}"
+        )
+    if not (timing_rows or res.get("dead_writes") or res.get("noop_writes") or res.get("access")):
+        out.append("  no measured differences")
+    return out
+
+
 def run(rec, *, gpu: bool = True, log=print) -> Path:
     """The whole channel on recording `rec`: compute the notes, write the perf file, print the
     section. gpu=False: no timing replay."""

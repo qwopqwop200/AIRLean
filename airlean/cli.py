@@ -702,11 +702,11 @@ def write_certificates(folder: Path, certs: list) -> None:
           + (f" (check one with `{airlean_command()} verify FILE`)" if certs else ""))
 
 
-def write_formats(doc: dict, a) -> None:
+def write_formats(doc: dict, a, *, diagnostics=None, perf=None) -> None:
     """The --format outputs of a findings document: each to its FILE, or to stdout (a.json_to);
     with `github` also the step summary when $GITHUB_STEP_SUMMARY is set."""
     for fmt, file in a.format or ():
-        text = output.render(fmt, doc)
+        text = output.render(fmt, doc, diagnostics=diagnostics, perf=perf)
         if file:
             Path(file).parent.mkdir(parents=True, exist_ok=True)
             Path(file).write_text(text)
@@ -1003,6 +1003,18 @@ def perf_channel(rec, gpu: bool) -> None:
 
 def cmd_perf(a) -> int:
     from . import perf
+    if a.input == "diff":
+        if len(a.rest) != 2:
+            raise UsageError("usage: airlean perf diff OLD.perf.jsonl NEW.perf.jsonl [--json]")
+        res = perf.diff(a.rest[0], a.rest[1])
+        if a.json:
+            print(json.dumps(res, indent=2))
+        else:
+            for ln in perf.format_diff(res, a.rest[0], a.rest[1]):
+                print(ln)
+        return 0
+    if a.rest:
+        raise UsageError(f"unexpected arguments to `airlean perf`: {' '.join(a.rest)}")
     perf.run(existing_recording(a.input), gpu=not a.no_gpu)
     return 0
 
@@ -1176,6 +1188,34 @@ DOC_REQUIRED = ("schema", "schema_version", "airlean_version", "environment", "c
                 "stats", "coverage", "findings", "not_analysed")
 
 
+def _load_report_diagnostics(path: str | None) -> list | None:
+    if not path:
+        return None
+    p = Path(path)
+    if not p.exists():
+        raise UsageError(f"no diagnostics input {p}")
+    if p.suffix == ".json":
+        try:
+            obj = json.loads(p.read_text(encoding="utf-8"))
+        except ValueError as e:
+            raise UsageError(f"{p}: invalid diagnostics JSON: {e}") from None
+        if isinstance(obj, dict) and isinstance(obj.get("diagnostics"), list):
+            return obj["diagnostics"]
+        if isinstance(obj, list):
+            return obj
+        raise UsageError(f"{p}: expected a diagnostics JSON list or {{\"diagnostics\": [...]}}")
+    from . import diagnostics
+    return [d.to_dict() for d in diagnostics.diagnose_recording(p)]
+
+
+def _load_report_perf(path: str | None) -> dict | None:
+    if not path:
+        return None
+    from . import perf
+    head, notes = perf.load(path)
+    return {"header": head, "notes": [n.to_dict() for n in notes]}
+
+
 def cmd_report(a) -> int:
     """Convert a findings document (--json, out/results/check/) to the --format outputs."""
     if not a.format:
@@ -1189,7 +1229,9 @@ def cmd_report(a) -> int:
     missing = [k for k in DOC_REQUIRED if k not in doc]
     if missing:
         raise UsageError(f"{a.input}: not a complete findings document: no {', '.join(missing)}")
-    write_formats(doc, a)
+    diags = _load_report_diagnostics(getattr(a, "diagnostics", None))
+    pf = _load_report_perf(getattr(a, "perf", None))
+    write_formats(doc, a, diagnostics=diags, perf=pf)
     return 0
 
 
@@ -2079,11 +2121,12 @@ def build_parser() -> argparse.ArgumentParser:
     dg.add_argument("--json", action="store_true", help="emit JSON output")
     dg.set_defaults(fn=cmd_diagnose)
 
-    pf = sub.add_parser("perf", description="performance facts of a recording, apart from the "
-                                            "findings: GPU time per launch signature "
-                                            "(docs/usage.md#performance-channel); exit 0")
-    pf.add_argument("input", metavar="REC.jsonl")
+    pf = sub.add_parser("perf", description="performance facts of a recording, or `perf diff OLD NEW`, "
+                                            "apart from findings (docs/usage.md#performance-channel); exit 0")
+    pf.add_argument("input", metavar="REC.jsonl | diff")
+    pf.add_argument("rest", nargs="*", metavar="ARG")
     pf.add_argument("--no-gpu", action="store_true", help="no timing replay on the GPU")
+    pf.add_argument("--json", action="store_true", help="emit JSON output (for `perf diff`)")
     pf.set_defaults(fn=cmd_perf)
 
     mg = sub.add_parser("merge", description="merge JSON reports from `airlean analyze --shard I/N --json`")
@@ -2294,6 +2337,10 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("report", description="convert a findings document (--json FILE, or the one "
                                               "`check` saves under out/results/check/) to other formats")
     rp.add_argument("input", metavar="FINDINGS.json")
+    rp.add_argument("--diagnostics", metavar="DIAG.json | REC.jsonl", default=None,
+                    help="attach non-tiered operational diagnostics to markdown/html reports")
+    rp.add_argument("--perf", metavar="REC.perf.jsonl", default=None,
+                    help="attach non-tiered performance facts to markdown/html reports")
     _format(rp)
     rp.set_defaults(fn=cmd_report)
 
