@@ -444,6 +444,28 @@ def _same_library(d: Dispatch, e: dict) -> bool:
     return bool(e.get("library_path")) and e.get("library_path") == d.library_path
 
 
+def needs_link(d: Dispatch) -> bool:
+    """True when dispatch `d` carries linked functions, visible function tables, or dynamic libraries."""
+    ex = d.extra or {}
+    return bool(ex.get("linked_functions") or ex.get("function_tables") or dynamic_libraries(d))
+
+
+def linked_ll_for_dispatch(d: Dispatch, index: Optional[AirIndex] = None,
+                           prefer_index: bool = False) -> tuple[Optional[Path], str]:
+    """The AIR file for `d` with visible/linked functions, function tables, and dynamic libraries
+    linked in when present. Raises Unsupported if linking fails."""
+    ll, how = ll_for_dispatch(d, index, prefer_index)
+    if ll is None:
+        return None, how
+    if needs_link(d):
+        ll2 = link_visible(d, Path(ll))
+        ex = d.extra or {}
+        if str(ll2) != str(ll) or ex.get("linked_functions") or ex.get("function_tables"):
+            return ll2, "linked"
+        return ll2, how
+    return ll, how
+
+
 def link_visible(d: Dispatch, ll: Path) -> Path:
     """The kernel's AIR `ll` joined with the linked functions it calls:
     each external declaration `@X.<marker>` is bound to the definition of X from the AIR of X's
@@ -451,10 +473,8 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
     definition of X when X is linked from the kernel's own library. A declaration of a function
     the pipeline does not link (one another kernel of the library calls) stays: the interpreter
     stops if the kernel calls it. Functions of Apple's libraries are disassembled only with
-    --apple-air. Raises Unsupported when a linked function comes from a stitched or
-    DAG library, is specialised under another name or has function constants (the interpreter
-    specialises the kernel's own constants only), or when the module defines X and the pipeline
-    links an X from another library.
+    --apple-air. Raises Unsupported when a linked function comes from a DAG library or cannot be
+    joined.
 
     Calls through the recorded visible function tables (d.extra["function_tables"]) become
     direct calls of the linked functions their entries name (`devirtualize`), and calls of
@@ -463,6 +483,7 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
     from .errors import Unsupported
     from .air.compile import CompileError, _run, ll_from_metallib
     text = ll.read_text()
+    own = set(_DEFINED.findall(text))
     refs = {}                           # declared symbol -> linked function name
     for quoted, sym in _EXTERNAL.findall(text):
         if quoted:
@@ -471,17 +492,59 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
             refs[sym] = sym.partition(".")[0]
     entries = {e.get("name"): e for e in (d.extra or {}).get("linked_functions") or ()}
     refs = {sym: n for sym, n in refs.items() if n in entries}
+
+    # When a linked function collides with a definition in the kernel's own module (either because
+    # it comes from another library or is specialised/renamed), emit it under a fresh symbol so
+    # metal-link joins it without a duplicate-definition error.
+    rename: dict[str, str] = {}
+    rev_rename: dict[str, str] = {}
+    used_names = set(own) | {str(k) for k in entries if k}
+    for n, e in entries.items():
+        if not n or n not in own:
+            continue
+        if e.get("library_origin") == "dag" or "dag_functions" in e:
+            continue
+        if e.get("stitched") is not None or e.get("library_origin") == "stitched":
+            continue
+        orig_name = str(e.get("function") or n)
+        fc = e.get("function_constants") or {}
+        if orig_name != n or fc or not _same_library(d, e):
+            cand = f"__airlean_linked_{n}"
+            idx = 1
+            while cand in used_names:
+                cand = f"__airlean_linked_{n}_{idx}"
+                idx += 1
+            used_names.add(cand)
+            rename[n] = cand
+            rev_rename[cand] = n
+
     called = {}
     if (d.extra or {}).get("function_tables"):
-        text, called = devirtualize(text, d.kernel, d.extra["function_tables"])
-        for n in called:
-            if n not in entries:
-                raise Unsupported(f"function table entry {n} is not a linked function of the pipeline")
-    names = sorted(set(refs.values()) | set(called))
-    own = set(_DEFINED.findall(text))
+        tables = d.extra["function_tables"]
+        if rename:
+            def _rename_entries(ent):
+                if isinstance(ent, list):
+                    return [rename.get(v, v) if isinstance(v, str) else v for v in ent]
+                if isinstance(ent, dict):
+                    return {k: (rename.get(v, v) if isinstance(v, str) else v) for k, v in ent.items()}
+                return ent
+            tables = [
+                {**t, "entries": _rename_entries(t.get("entries"))}
+                if isinstance(t, dict) and "entries" in t else t
+                for t in tables
+            ]
+        text, called = devirtualize(text, d.kernel, tables)
+        for fn in called:
+            orig_key = rev_rename.get(fn, fn)
+            if orig_key not in entries and fn not in own:
+                raise Unsupported(f"function table entry {fn} is not a linked function of the pipeline")
+    called_orig = {rev_rename.get(fn, fn) for fn in called}
+    names = sorted(set(refs.values()) | called_orig)
     out_dir = OUT / "cache" / "linked"
     parts = []
     for n in names:
+        if n not in entries:
+            continue                    # function table entry already defined in kernel's own module
         e = entries[n]
         if e.get("library_origin") == "dag" or "dag_functions" in e:
             raise Unsupported(f"{n} comes from a dag library")
@@ -490,28 +553,26 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
             continue
         orig_name = str(e.get("function") or n)
         fc = e.get("function_constants") or {}
-        if n in own and orig_name == n and not fc:
-            if not _same_library(d, e):
-                raise Unsupported(f"{n} is defined in the kernel's library and linked from another")
-            continue
-        if n in own and (orig_name != n or fc):
-            raise Unsupported(f"{n} is defined in the kernel's library and specialised")
+        target = rename.get(n, n)
+        if n in own and target == n:
+            continue                    # same library, unspecialised: already defined in text
         try:
             p = _library_ll(e, orig_name, ll_from_metallib)
         except (CompileError, KeyError) as ex:
             raise Unsupported(f"the AIR of {n}: {ex}") from None
         ll_txt = Path(p).read_text()
-        if orig_name != n or fc or "!air.function_constants" in ll_txt:
-            p = _specialize_linked_ll(Path(p), n, orig_name, fc, out_dir)
+        if orig_name != target or fc or "!air.function_constants" in ll_txt:
+            p = _specialize_linked_ll(Path(p), target, orig_name, fc, out_dir)
         parts.append(p)
     parts += _dylib_parts(d, text, parts)
     if not names and not parts:
         return ll
     out_dir.mkdir(parents=True, exist_ok=True)
     for sym, n in refs.items():
-        if n in own:                    # the reference's declaration would redefine n
+        target = rename.get(n, n)
+        if target in own:               # the reference's declaration would redefine target
             text = re.sub(rf"^declare [^@\n]*@{re.escape(sym)}\(.*\n", "", text, flags=re.M)
-        text = re.sub(rf"@{re.escape(sym)}(?![\w.$])", f"@{n}", text)
+        text = re.sub(rf"@{re.escape(sym)}(?![\w.$])", f"@{target}", text)
     key = hashlib.sha1("\0".join([text, *(str(p) for p in parts)]).encode()).hexdigest()[:20]
     out = out_dir / f"{key}.ll"
     if out.exists():
@@ -1123,13 +1184,13 @@ def analyze_dispatch(d: Dispatch, index: Optional[AirIndex], prefer_index: bool 
             rep.findings.append(f)
     except OSError:
         pass
-    if (d.extra or {}).get("linked_functions") or dynamic_libraries(d):
+    if needs_link(d):
         try:
             ll = link_visible(d, Path(ll))
         except Unsupported as e:
             rep.unsupported = f"linked functions: {e}"
             return rep
-        if str(ll) != rep.ll or (d.extra or {}).get("linked_functions"):
+        if str(ll) != rep.ll or (d.extra or {}).get("linked_functions") or (d.extra or {}).get("function_tables"):
             rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
     try:
         # Lean parses what the kernel uses of the AIR (lean/AIRLean/IR/Kernel.lean): a kernel it

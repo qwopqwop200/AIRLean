@@ -89,11 +89,19 @@ def test_a_visible_function_of_the_kernels_own_library_is_joined():
 
 
 @pytest.mark.toolchain
-def test_a_function_of_another_library_under_the_kernels_name_is_refused():
-    d = _dispatch("vis_direct", FAR, linked=["rd"], origin=" linked-functions")
-    d.extra["linked_functions"][0]["source"] = SRC.replace("p[i]", "p[i] + 1")
-    fs, why = _run(d)
-    assert fs == [] and "rd is defined in the kernel's library" in why[0]
+def test_a_function_of_another_library_under_the_kernels_name_is_linked():
+    """When a pipeline links a function from another library with the same name as one in the
+    kernel's library, link_visible renames the linked definition to avoid metal-link collisions
+    and uses the linked library's implementation."""
+    d_bug = _dispatch("vis_direct", 0, linked=["rd"], origin=" linked-functions")
+    d_bug.extra["linked_functions"][0]["source"] = SRC.replace("p[i]", "p[i + 100000]")
+    fs_bug, why_bug = _run(d_bug)
+    assert fs_bug == [("oob-read", DEFINITE)] and why_bug == []
+
+    d_ok = _dispatch("vis_direct", 0, linked=["rd"], origin=" linked-functions")
+    d_ok.extra["linked_functions"][0]["source"] = SRC.replace("p[i]", "p[i] + 1")
+    fs_ok, why_ok = _run(d_ok)
+    assert fs_ok == [] and why_ok == []
 
 
 def _table(kernel, off, entries, linked=("twice", "inc")):
