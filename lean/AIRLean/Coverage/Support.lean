@@ -63,14 +63,14 @@ def callText (name : String) : String :=
 texture call. -/
 def textureCall? (name : String) : Option Bool :=
   let parts := name.splitOn "."
-  match parts.head?, (parts.getD 1 "").splitOn "_texture_" with
-  | some "air", [op, tname] =>
-    if tname.isEmpty then none else
-    let typed := (Check.Texture.type? tname).isSome
-    let sample := (op == "sample" || op == "gather") && !(tname.startsWith "depth" || tname.startsWith "cube")
-    some ((op == "fence" && typed) || op == "is_null" || sample ||
-      (typed && (op.startsWith "get_" || op == "read" || op == "write")))
-  | _, _ => none
+  let head := parts.getD 1 ""
+  let (op, tname, _) := Check.Texture.splitTexName head
+  if parts.head? != some "air" || tname.isEmpty then none else
+  let typed := (Check.Texture.type? tname).isSome
+  let sample := (op == "sample" || op == "gather" || op == "sample_compare" || op == "gather_compare") && typed
+  let atomic := (Check.Texture.texAtomicOp? op).isSome && typed
+  some ((op == "fence" && typed) || op == "is_null" || sample || atomic ||
+    (typed && (op.startsWith "get_" || op == "read" || op == "write")))
 
 /-- The stop of a call of declared function `name` (result type `rty`, `n` operands, which of
 them are constants: `consts`) that the finder does not model; `none` when it models it. -/

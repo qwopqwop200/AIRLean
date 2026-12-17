@@ -40,8 +40,8 @@ layouts it shares):
 
 namespace AIRLean.Sem.Texture
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval AIRLean.Sem.Shadow AIRLean.Sem.Monitor
-open AIRLean.Check.Texture (Tex Format Chan Shader type? format? modelled lanesOf intVal axis? leAt
-  readVal splitTexName)
+open AIRLean.Check.Texture (Tex Format Chan Shader type? format? modelled modelledAtomic
+  lanesOf signedLanesOf applyOffset intVal axis? leAt readVal splitTexName texAtomicOp?)
 
 /-! ## Conversions (`texture.decode`, `encode`) -/
 
@@ -177,10 +177,12 @@ structure Dyn where
   /-- In-epoch texel reads and writes (cleared on `threadgroup_barrier(mem_flags::mem_texture)`). -/
   reads : Std.HashMap TexKey TexAcc := {}
   writes : Std.HashMap TexKey TexAcc := {}
+  /-- In-epoch whole-texture `sample`/`gather` reads (keyed by texture index). -/
+  samples : Std.HashMap Nat TexAcc := {}
   deriving Inhabited
 
 /-- Clear per-epoch texel race history after a `mem_texture` barrier. -/
-def Dyn.clearRaces (d : Dyn) : Dyn := { d with reads := {}, writes := {} }
+def Dyn.clearRaces (d : Dyn) : Dyn := { d with reads := {}, writes := {}, samples := {} }
 
 /-- The launch's texture a handle value names (`texture.of_handle`). -/
 def handle? (txs : Array Tex) (v : Val) : Option Nat :=
@@ -223,6 +225,9 @@ inductive Ans where
   | texel (l : Group.Loc) (n : Nat) (k : ByteArray → Except String (Val × Shd))
   /-- After a store of the texel bytes `bs` at `l`, which the race detector does not record. -/
   | write (l : Group.Loc) (bs : ByteArray)
+  /-- After an atomic read-modify-write of `n` bytes at `l`: reads current bytes quietly,
+  computes `(newBytes, result?, resultShadow)`, and writes `newBytes` quietly. -/
+  | rmw (l : Group.Loc) (n : Nat) (upd : ByteArray → Except String (ByteArray × Option Val × Shd))
 
 structure Out where
   ans : Ans
@@ -264,7 +269,7 @@ variable (txs : Array Tex) (dyn : Dyn) (ms : MemShs)
 def query (t : Tex) (what : String) (ty : Ty) (args : Array Val) (shs : Array Shd) :
     Except String Out := do
   let axis := axis? what
-  if axis.isNone && what != "num_mip_levels" && what != "array_size" then
+  if axis.isNone && what != "num_mip_levels" && what != "array_size" && what != "num_samples" then
     throw s!"texture query get_{what}"
   let .int w := ty | throw s!"get_{what} of type {repr ty}"
   let some lod := (match args[1]? with
@@ -274,6 +279,7 @@ def query (t : Tex) (what : String) (ty : Ty) (args : Array Val) (shs : Array Sh
   let (v, sh) := match what, axis with
     | "num_mip_levels", _ => (t.mips, sh)
     | "array_size", _ => (t.slices, sh)
+    | "num_samples", _ => (t.samples, sh)
     | _, some k => if lod < t.mips then (t.extent lod k, sh) else (0, true)
     | _, none => (0, sh)
   pure { ans := .now (some (.int w (v.toUInt64 &&& mask w)))
@@ -293,16 +299,24 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
     | some v => match intVal v with
       | some x => pure x
       | none => throw s!"a texture {op}'s {n}"
-  let some coord := (arg "coord").bind lanesOf | throw s!"a texture {op}'s coordinate"
+  let some rawCoord := (arg "coord").bind lanesOf | throw s!"a texture {op}'s coordinate"
+  let off? : Option (Array Int) ← match arg "offset" with
+    | none => pure none
+    | some ov => match signedLanesOf ov with
+      | some o => pure (some o)
+      | none => throw s!"a texture {op}'s offset"
   let sl ← int "slice"
   let lod ← int "lod"
-  let cs := ["coord", "slice", "lod"].filterMap sh
+  let cs := ["coord", "slice", "lod", "offset"].filterMap sh
   let mut fnds : Array TF := #[]
   if let some b := cs.findSome? firstBad then
     fnds := fnds.push (.bad b s!"texture coordinate of a {op} of {t.name}" .address
       "; SUSPECT: MSL defines out-of-range texture accesses")
   let taint := pt || cs.any tainted
-  let inb := lod < t.mips && sl < t.slices &&
+  let (coord, negOff) := match applyOffset rawCoord off? with
+    | some c => (c, false)
+    | none => (rawCoord, true)
+  let inb := !negOff && lod < t.mips && sl < t.slices &&
     (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
   if !inb then fnds := fnds.push (.oob (!read) k coord lod sl)
   let key : TexKey := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, lod)
@@ -343,6 +357,9 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
       else if let some (rTid, rLine, rTg, rLid) := dyn.reads.get? key then
         if rTid != tid then
           fnds := fnds.push (.race true false k coord lod sl rTg rLid rLine)
+      else if let some (sTid, sLine, sTg, sLid) := dyn.samples.get? k then
+        if sTid != tid then
+          fnds := fnds.push (.race true false k coord lod sl sTg sLid sLine)
       dyn := { dyn with written := dyn.written.insert key,
                         writes := dyn.writes.insert key (tid, line, tg, lid) }
     match t.back, inb with
@@ -356,6 +373,135 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
     | _, _ =>
       let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
       pure { ans := .now none .exact, fnds, dyn := dyn', ms }
+
+/-- Apply a 32-bit texture atomic integer RMW operation to one channel. -/
+private def texRmwLane (aop : String) (signed : Bool) (o v : UInt64) : Option UInt64 :=
+  let m := mask 32
+  let sb : UInt64 := 0x80000000
+  let sle (a b : UInt64) := (a ^^^ sb) ≤ (b ^^^ sb)
+  match aop with
+  | "xchg" => some (v &&& m)
+  | "add" => some ((o + v) &&& m)
+  | "sub" => some ((o - v) &&& m)
+  | "and" => some ((o &&& v) &&& m)
+  | "or" => some ((o ||| v) &&& m)
+  | "xor" => some ((o ^^^ v) &&& m)
+  | "min" => some ((if signed then (if sle o v then o else v) else (if o ≤ v then o else v)) &&& m)
+  | "max" => some ((if signed then (if sle v o then o else v) else (if v ≤ o then o else v)) &&& m)
+  | _ => none
+
+/-- Format a texture atomic return value (`<4 x i32>` or `{ <4 x i32>, i8 }`). -/
+private def atomicRetVal (ty : Ty) (lanes : Array Val) : Option Val :=
+  match ty with
+  | .vec 4 _ => some (.vec lanes)
+  | _ => readVal ty lanes
+
+/-- A texture atomic (`atomic_{load,store,exchange,fetch_*}_explicit_texture_*`). -/
+def atomicAccess (k : Nat) (t : Tex) (aop tname : String) (quals : List String) (ty : Ty)
+    (args : Array Val) (shs : Array Shd) (pt : Bool) (tid : Nat := 0) (tg lid : Dim3 := default)
+    (line : Nat := 0) : Except String Out := do
+  let (f, s, pos) ← modelledAtomic t aop tname quals args
+  let arg (n : String) : Option Val := (pos.lookup n).bind (args[·]?)
+  let sh (n : String) : Option Shd := (pos.lookup n).bind (shs[·]?)
+  let some rawCoord := (arg "coord").bind lanesOf | throw s!"a texture atomic {aop}'s coordinate"
+  let off? : Option (Array Int) ← match arg "offset" with
+    | none => pure none
+    | some ov => match signedLanesOf ov with
+      | some o => pure (some o)
+      | none => throw s!"a texture atomic {aop}'s offset"
+  let sl ← match arg "slice" with
+    | none => pure 0
+    | some v => match intVal v with
+      | some x => pure x
+      | none => throw s!"a texture atomic {aop}'s slice"
+  let cs := ["coord", "slice", "offset"].filterMap sh
+  let isRead := aop == "load"
+  let mut fnds : Array TF := #[]
+  if let some b := cs.findSome? firstBad then
+    fnds := fnds.push (.bad b s!"texture coordinate of an atomic {aop} of {t.name}" .address
+      "; SUSPECT: MSL defines out-of-range texture accesses")
+  let taint := pt || cs.any tainted
+  let (coord, negOff) := match applyOffset rawCoord off? with
+    | some c => (c, false)
+    | none => (rawCoord, true)
+  let inb := !negOff && sl < t.slices &&
+    (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent 0 i
+  if !inb then fnds := fnds.push (.oob (!isRead) k coord 0 sl)
+  let key : TexKey := (k, coord.getD 0 0, coord.getD 1 0, coord.getD 2 0, sl, 0)
+  let at0 (l0 : Group.Loc) (bpr : Nat) : Nat × Group.Loc :=
+    let r := coord.getD 1 0 * bpr + coord.getD 0 0 * f.bpp
+    (r, l0.add r)
+  let mut dyn := dyn
+  if isRead then
+    match t.back, inb with
+    | some (l0, bpr, snap), true =>
+      let (r, l) := at0 l0 bpr
+      let ex := (ms.get? l.alloc).any fun (m, _) => m.exactIn l.off f.bpp
+      let pre := !dyn.dirty.contains k && !dyn.written.contains key && ex && !f.srgb
+      pure { ans := .texel (GroupEval.stateLoc l) f.bpp fun bs => do
+               let raw := bs.extract 0 f.bpp
+               if pre && raw.data != (snap.extract r (r + f.bpp)).data then throw "a texel an exact store changed"
+               let lanes := decode f s raw
+               let some v := atomicRetVal ty lanes | throw s!"a texture atomic load of type {repr ty}"
+               pure (v, if !pre || taint then .one { lvl := .gen } else .exact),
+             fnds, dyn, ms, rt := !pre }
+    | _, _ =>
+      let some u := atomicRetVal ty (decode f s (ByteArray.mk (Array.replicate f.bpp 0)))
+        | throw s!"a texture atomic load of type {repr ty}"
+      pure { ans := .now (some u) (.one { lvl := .gen }), fnds, dyn, ms }
+  else
+    let some (.vec vals) := arg "value" | throw s!"a texture atomic {aop}'s value"
+    let stored := match sh "value" with
+      | some (.many xs) => some (Shd.many (xs.extract 0 f.n))
+      | x => x
+    if let some b := stored.bind firstBad then
+      fnds := fnds.push (.bad b s!"value stored to {t.name}" .store "")
+    if inb then
+      dyn := { dyn with written := dyn.written.insert key,
+                        writes := dyn.writes.insert key (tid, line, tg, lid) }
+    if aop == "store" then
+      match t.back, inb with
+      | some (l0, bpr, _), true =>
+        let some bs := encode f s vals | throw "a texture atomic store's value"
+        let l := (at0 l0 bpr).2
+        let ms := ms.modify l.alloc fun (m, as) => (m.store l.off f.bpp { lvl := .gen }, as)
+        let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+        pure { ans := .write l bs, fnds, dyn := dyn', ms }
+      | _, _ =>
+        let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+        pure { ans := .now none .exact, fnds, dyn := dyn', ms }
+    else
+      let signed := s == .int
+      match t.back, inb with
+      | some (l0, bpr, _), true =>
+        let l := (at0 l0 bpr).2
+        let ms := ms.modify l.alloc fun (m, as) => (m.store l.off f.bpp { lvl := .gen }, as)
+        let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+        pure { ans := .rmw l f.bpp fun bs => do
+                 let oldLanes := decode f s (bs.extract 0 f.bpp)
+                 let newLanes ← (Array.range 4).mapM fun i =>
+                   match (oldLanes[i]? : Option Val), (vals[i]? : Option Val) with
+                   | some (.int 32 o), some (.int 32 v) =>
+                     match texRmwLane aop signed o v with
+                     | some nv => pure (.int 32 nv)
+                     | none => throw s!"texture atomic {aop}"
+                   | some ov, _ => pure ov
+                   | _, _ => throw s!"texture atomic {aop}"
+                 let some newBs := encode f s newLanes | throw s!"texture atomic {aop} encode"
+                 let ret? ← if ty == .void then pure none else
+                   match atomicRetVal ty oldLanes with
+                   | some v => pure (some v)
+                   | none => throw s!"a texture atomic {aop} of type {repr ty}"
+                 pure (newBs, ret?, .one { lvl := .gen }),
+               fnds, dyn := dyn', ms }
+      | _, _ =>
+        let (dyn', ms) := if taint then taintAll txs k dyn ms else (dyn, ms)
+        if ty == .void then
+          pure { ans := .now none .exact, fnds, dyn := dyn', ms }
+        else
+          let some u := atomicRetVal ty (decode f s (ByteArray.mk (Array.replicate f.bpp 0)))
+            | throw s!"a texture atomic {aop} of type {repr ty}"
+          pure { ans := .now (some u) (.one { lvl := .gen }), fnds, dyn := dyn', ms }
 
 /-- The answer to call `name` with result type `ty` (resolved), operands `args` (one of them a
 texture handle) and their shadows `shs`, on a tainted path when `pt` (`texture.make`). `zero`:
@@ -376,27 +522,35 @@ def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bo
   let some k := (args[0]?).bind (handle? txs) | throw s!"{name} of a texture the finder cannot identify"
   if !((shs[0]?).all Shd.clean) then throw s!"{name} of a texture the finder cannot identify"
   let t := txs[k]!
-  let sample := (op == "sample" || op == "gather") && (type? tname).isSome
+  let sample := (op == "sample" || op == "gather" || op == "sample_compare" || op == "gather_compare") &&
+    (type? tname).isSome
   if !sample && (type? tname).isNone then throw s!"texture call {name}"
   if op == "is_null" then
     let .int w := ty | throw s!"{name} of type {repr ty}"
     return { ans := .now (some (.int w (if t.bound then 0 else 1))) .exact, dyn, ms }
   if !t.described then throw s!"{name} of {t.name}, which is not bound or not recorded"
   if sample then
-    -- filtering is not modelled: zero, approximate
+    -- filtering is not modelled: zero, approximate; detect sample-vs-write races in the epoch
     let validSampleTy := match ty with
       | .struct (.vec .. :: _) _ | .struct (.float _ :: _) _ => true
       | _ => false
     if !validSampleTy then throw s!"texture sample returning {repr ty}"
     let some z := zero ty | throw "zero value"
-    let fnds := match (shs[2]?).bind firstBad with
+    let coordIdx := if isDepth && (op == "sample_compare" || op == "gather_compare") then 3 else 2
+    let mut fnds : Array TF := match (shs[coordIdx]?).bind firstBad with
       | some b => #[TF.bad b "texture sample coordinate" .address
           "; SUSPECT: the sampler defines out-of-range coordinates"]
       | none => #[]
+    if let some (_, (wTid, wLine, wTg, wLid)) := dyn.writes.toList.find? (fun (wk, w) => wk.1 == k && w.1 != tid) then
+      let _ := wTid
+      fnds := fnds.push (.race false true k #[0, 0] 0 0 wTg wLid wLine)
+    let dyn := { dyn with samples := dyn.samples.insert k (tid, line, tg, lid) }
     return { ans := .now (some z) (.many #[.one { lvl := .apx }, .one { lvl := .apx }]), fnds, dyn, ms }
   if op.startsWith "get_" then return ← query dyn ms t (op.drop 4).toString ty args shs
   if op == "read" || op == "write" then
     return ← access txs dyn ms k t (op == "read") tname quals ty args shs pt isDepth tid tg lid line
+  if let some aop := texAtomicOp? op then
+    return ← atomicAccess txs dyn ms k t aop tname quals ty args shs pt tid tg lid line
   throw s!"texture call {name}"
 
 end

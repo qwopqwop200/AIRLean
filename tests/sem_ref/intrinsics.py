@@ -458,7 +458,7 @@ def _make(C, ins, name, d):
     if not name.startswith("air."):
         return None
     fam = parts[1]
-    if "_texture_" in fam or fam == "get_read_sampler":
+    if "_texture_" in fam or "_depth_" in fam or fam == "get_read_sampler":
         return texture.make(C, ins, name, d)
     # ---------------------------------------------------------------- sync points
     if fam == "wg" and parts[2] == "barrier":

@@ -150,6 +150,7 @@ structure Tex where
   size : Array Nat := #[0, 0, 0]
   mips : Nat := 1
   slices : Nat := 1
+  samples : Nat := 1
   /-- A 2D texture made from a buffer the launch binds: where texel (0, 0) is, bytes per
   row, and (for read-only textures) the bytes of its span at the launch's start, all initialised (`snapshot`). -/
   back : Option (Group.Loc × Nat × ByteArray) := none
@@ -183,7 +184,7 @@ def make (line : Json) (args : Array (KernelArg × Nat))
     let n (k : String) (d : Nat) : Nat := ((get? e k).bind natOf).getD d
     let t : Tex := { alloc, name, bound := true, described := true, type, fmt := n "pixel_format" 0,
                      size := #[n "width" 0, n "height" 0, n "depth" 0], mips := n "mipmap_levels" 1,
-                     slices := n "array_length" 1 }
+                     slices := n "array_length" 1, samples := n "sample_count" 1 }
     let some (.str bid) := get? e "buffer" | return t
     let isWritable := ka.access == some "write" || ka.access == some "read_write"
     let w := t.size[0]!
@@ -285,6 +286,78 @@ def lanesOf : Val → Option (Array Nat)
   | .vec es => es.mapM intVal
   | v => (intVal v).map (#[·])
 
+/-- The signed 32-bit integer value of `v` (none for poison, undef, anything else). -/
+def signedIntVal : Val → Option Int
+  | .int w b =>
+    let n := b.toNat
+    if w > 0 && n ≥ 2 ^ (w - 1) then some ((n : Int) - (2 ^ w : Int)) else some (n : Int)
+  | _ => none
+
+/-- The signed integer lanes of a texel offset (a scalar or a vector). -/
+def signedLanesOf : Val → Option (Array Int)
+  | .vec es => es.mapM signedIntVal
+  | v => (signedIntVal v).map (#[·])
+
+/-- Apply a signed texel offset `off?` to unsigned coordinate `coord`. Returns `none` when any
+shifted lane becomes negative (out of range). -/
+def applyOffset (coord : Array Nat) (off? : Option (Array Int)) : Option (Array Nat) :=
+  match off? with
+  | none => some coord
+  | some off =>
+    (Array.range coord.size).mapM fun i =>
+      let c : Int := Int.ofNat (coord.getD i 0) + off.getD i 0
+      if c < 0 then none else some c.toNat
+
+/-- Parse a texture atomic operation stem (e.g. `atomic_fetch_add_explicit` → `add`,
+`atomic_load_explicit` → `load`, `atomic_store_explicit` → `store`,
+`atomic_exchange_explicit` → `xchg`). -/
+def texAtomicOp? : String → Option String
+  | "atomic_load_explicit" => some "load"
+  | "atomic_store_explicit" => some "store"
+  | "atomic_exchange_explicit" => some "xchg"
+  | "atomic_fetch_add_explicit" => some "add"
+  | "atomic_fetch_sub_explicit" => some "sub"
+  | "atomic_fetch_and_explicit" => some "and"
+  | "atomic_fetch_or_explicit" => some "or"
+  | "atomic_fetch_xor_explicit" => some "xor"
+  | "atomic_fetch_min_explicit" | "atomic_min_explicit" => some "min"
+  | "atomic_fetch_max_explicit" | "atomic_max_explicit" => some "max"
+  | _ => none
+
+/-- Argument positions (`coord`, `slice`, `offset`, `value`) of a texture atomic of kind `aop`
+(`load`, `store`, or an RMW op) on texture type `tname` (`arrayed` or not) with `nargs` operands. -/
+def atomicArgLayout (aop : String) (tname : String) (arrayed : Bool) (nargs : Nat) :
+    Option (List (String × Nat)) :=
+  let hasOff := ["2d", "2d_array", "3d"].contains tname
+  if aop == "store" then
+    let ps := [("value", 1), ("coord", 2)]
+    let i := 3
+    let (ps, i) := if arrayed then (ps ++ [("slice", i)], i + 1) else (ps, i)
+    let (ps, i) := if hasOff then (ps ++ [("offset", i)], i + 1) else (ps, i)
+    if i + 2 == nargs then some ps else none
+  else
+    let ps := [("coord", 1)]
+    let i := 2
+    let (ps, i) := if arrayed then (ps ++ [("slice", i)], i + 1) else (ps, i)
+    let (ps, i) := if hasOff then (ps ++ [("offset", i)], i + 1) else (ps, i)
+    let (ps, i) := if aop != "load" then (ps ++ [("value", i)], i + 1) else (ps, i)
+    if i + 2 == nargs then some ps else none
+
+/-- Validate a texture atomic call (`aop` from `texAtomicOp?`): format, shader type, and operand
+positions. -/
+def modelledAtomic (t : Tex) (aop tname : String) (quals : List String) (args : Array Val) :
+    Except String (Format × Shader × List (String × Nat)) := do
+  let some (mtype, _, arrayed) := type? tname | throw s!"a texture of type {tname}"
+  let some f := format? t.fmt | throw s!"{t.name}: pixel format {t.fmt}, which the interpreter does not model"
+  let sign := match quals.reverse with
+    | _ :: s :: _ => if s == "u" || s == "s" then s else ""
+    | _ => ""
+  let some s := shader? sign (quals.getLast?.getD "") | throw s!"a texture atomic as {quals}"
+  let some pos := atomicArgLayout aop tname arrayed args.size | throw s!"a texture atomic of {args.size} operands"
+  if t.type != mtype || !compatible f.kind s then
+    throw s!"a texture atomic of {t.name} as {tname} {quals}, which the interpreter does not model"
+  pure (f, s, pos)
+
 section
 variable (texs : Array Tex) (poisonOf : Ty → Option Val)
 
@@ -336,8 +409,6 @@ def modelled (t : Tex) (read : Bool) (tname : String) (quals : List String) (arg
   let some pos := argLayout read tname arrayed args.size isDepth | throw s!"a texture access of {args.size} operands"
   if t.type != mtype || !compatible f.kind s then
     throw s!"an access of {t.name} as {tname} {quals}, which the interpreter does not model"
-  let off := (pos.lookup "offset").bind (args[·]?)
-  if off.any fun o => !((lanesOf o).any (·.all (· == 0))) then throw "a texture read with a texel offset"
   pure (f, s, pos)
 
 /-- Encode a single shader channel value into `f.bits` raw bits (matching `Sem.Texture.store` for
@@ -391,13 +462,19 @@ def access (t : Tex) (read : Bool) (tname : String) (quals : List String) (ty : 
     else if t.writable then unknown poisonOf ty
     else
     match t.back, (arg "coord").bind lanesOf, (arg "lod").bind intVal, poisonOf ty with
-    | some (l0, bpr, snap), some #[x, y], some lod, some u =>
-      -- a read-only 2D texture made from a bound buffer: the texel, if in bounds
-      if lod == 0 && x < t.size[0]! && y < t.size[1]! then
-        let r := y * bpr + x * f.bpp
-        .load (l0.add r) f.bpp u
-          (texel (fun bs => (exactLanes f s bs).bind (readVal ty)) (snap.extract r (r + f.bpp)) f.bpp)
-      else .now (some u) true
+    | some (l0, bpr, snap), some rawCoord, some lod, some u =>
+      let off? : Option (Option (Array Int)) := match arg "offset" with
+        | none => some none
+        | some ov => (signedLanesOf ov).map some
+      match off?.bind (applyOffset rawCoord) with
+      | some #[x, y] =>
+        -- a read-only 2D texture made from a bound buffer: the texel, if in bounds
+        if lod == 0 && x < t.size[0]! && y < t.size[1]! then
+          let r := y * bpr + x * f.bpp
+          .load (l0.add r) f.bpp u
+            (texel (fun bs => (exactLanes f s bs).bind (readVal ty)) (snap.extract r (r + f.bpp)) f.bpp)
+        else .now (some u) true
+      | _ => .now (some u) true
     | _, _, _, _ => unknown poisonOf ty
 
 /-- The axis a size query names. -/
@@ -415,6 +492,7 @@ def query (t : Tex) (what : String) (ty : Ty) (args : Array Val) : Answer :=
     match what, axis? what, lod with
     | "num_mip_levels", _, _ => res t.mips
     | "array_size", _, _ => res t.slices
+    | "num_samples", _, _ => res t.samples
     | _, some k, some l => if l < t.mips then res (t.extent l k) else unknown poisonOf ty
     | _, some _, none => unknown poisonOf ty
     | _, none, _ => .fail s!"texture query get_{what}"
@@ -436,9 +514,20 @@ def call (name : String) (ty : Ty) (args : Array Val) : Answer :=
       .now (some (.int 1 (if t.bound then 0 else 1))) false
     else if !t.described then .fail s!"{name} of {t.name}, which is not bound or not recorded"
     else if op == "fence" && (type? tname).isSome then .now none false
-    else if (op == "sample" || op == "gather") && (type? tname).isSome then unknown poisonOf ty
+    else if (op == "sample" || op == "gather" || op == "sample_compare" || op == "gather_compare") && (type? tname).isSome then
+      unknown poisonOf ty
     else if op.startsWith "get_" && (type? tname).isSome then query poisonOf t (op.drop 4).toString ty args
     else if op == "read" || op == "write" then access poisonOf t (op == "read") tname quals ty args isDepth
+    else if let some aop := texAtomicOp? op then
+      match modelledAtomic t aop tname quals args with
+      | .error w => .fail w
+      | .ok _ =>
+        if aop == "store" || ty == .void then
+          if t.back.isSome then .fail s!"{t.name}: aliased buffer texture atomic write"
+          else .now none false
+        else if aop != "load" && t.back.isSome then
+          .fail s!"{t.name}: aliased buffer texture atomic RMW"
+        else unknown poisonOf ty
     else .fail s!"texture call {name}"
 
 /-- The replay's answer to event `e`, if it involves a texture or sampler handle. -/

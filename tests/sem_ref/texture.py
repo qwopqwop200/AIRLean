@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import math
 
-from air_ref.ast import Unsupported, VecType
+from air_ref.ast import FloatType, Unsupported, VecType, VoidType
 from airlean.dispatch import SUSPECT
 from airlean.findtext import texture_oob
 
@@ -48,12 +48,42 @@ for _n, _base in ((1, 20), (2, 60), (4, 110)):
                     _base + 5: (_n, "float", 16)})
 for _n, _base in ((1, 53), (2, 103), (4, 123)):
     FORMATS.update({_base: (_n, "uint", 32), _base + 1: (_n, "sint", 32), _base + 2: (_n, "float", 32)})
+# macOS BGRA, sRGB, and depth formats (matching Check/Texture.lean)
+FORMATS.update({
+    11: (1, "unorm", 8),    # R8Unorm_sRGB
+    31: (2, "unorm", 8),    # RG8Unorm_sRGB
+    71: (4, "unorm", 8),    # RGBA8Unorm_sRGB
+    80: (4, "unorm", 8),    # BGRA8Unorm
+    81: (4, "unorm", 8),    # BGRA8Unorm_sRGB
+    250: (1, "unorm", 16),  # Depth16Unorm
+    252: (1, "float", 32),  # Depth32Float
+})
+_BGRA_FMTS = frozenset((80, 81))
+_SRGB_FMTS = frozenset((11, 31, 71, 81))
 
 # AIR texture type -> (MTLTextureType, coordinate dimensions, arrayed)
 TYPES = {"1d": (0, 1, False), "1d_array": (1, 1, True), "2d": (2, 2, False),
-         "2d_array": (3, 2, True), "3d": (7, 3, False), "buffer_1d": (9, 1, False)}
+         "2d_array": (3, 2, True), "2d_ms": (4, 2, False), "cube": (5, 2, True),
+         "cube_array": (6, 2, True), "3d": (7, 3, False), "2d_ms_array": (8, 2, True),
+         "buffer_1d": (9, 1, False)}
 # shader element type of the intrinsic name -> register kind
-ELEMS = {("", "v4f32"): "float", ("", "v4f16"): "half", ("u", "v4i32"): "uint", ("s", "v4i32"): "int"}
+ELEMS = {("", "v4f32"): "float", ("", "f32"): "float",
+         ("", "v4f16"): "half", ("", "f16"): "half",
+         ("u", "v4i32"): "uint", ("s", "v4i32"): "int"}
+_TEX_ATOMIC_OPS = {
+    "atomic_load_explicit": "load",
+    "atomic_store_explicit": "store",
+    "atomic_exchange_explicit": "xchg",
+    "atomic_fetch_add_explicit": "add",
+    "atomic_fetch_sub_explicit": "sub",
+    "atomic_fetch_and_explicit": "and",
+    "atomic_fetch_or_explicit": "or",
+    "atomic_fetch_xor_explicit": "xor",
+    "atomic_fetch_min_explicit": "min",
+    "atomic_min_explicit": "min",
+    "atomic_fetch_max_explicit": "max",
+    "atomic_max_explicit": "max",
+}
 COMPATIBLE = {"unorm": ("float", "half"), "snorm": ("float", "half"), "float": ("float", "half"),
               "uint": ("uint",), "sint": ("int",)}
 _ROUND = {"float": fp.r32, "half": fp.r16}
@@ -67,8 +97,10 @@ def decode(fmt: int, raw: bytes, kind: str) -> list:
     n, k, bits = FORMATS[fmt]
     w = bits // 8
     out = [0.0, 0.0, 0.0, 1.0] if kind in ("float", "half") else [0, 0, 0, 1]
+    bgra = fmt in _BGRA_FMTS and k == "unorm"
     for i in range(n):
-        c = int.from_bytes(raw[i * w:(i + 1) * w], "little")
+        ci = 2 if (bgra and i == 0) else (0 if (bgra and i == 2) else i)
+        c = int.from_bytes(raw[ci * w:(ci + 1) * w], "little")
         if k == "unorm":
             out[i] = _ROUND[kind](c / ((1 << bits) - 1))
         elif k == "snorm":
@@ -105,7 +137,8 @@ def encode(fmt: int, vals, kind: str) -> bytes:
     """The texel bytes a write of register values `vals` (shader type `kind`) stores."""
     n, k, bits = FORMATS[fmt]
     out = bytearray()
-    for v in vals[:n]:
+    ordered = (vals[2], vals[1], vals[0], vals[3]) if (fmt in _BGRA_FMTS and k == "unorm" and len(vals) >= 4) else vals[:n]
+    for v in ordered[:n]:
         if k in ("unorm", "snorm"):
             top = (1 << bits) - 1 if k == "unorm" else (1 << (bits - 1)) - 1
             x = 0.0 if v != v else min(max(v, 0.0 if k == "unorm" else -1.0), 1.0)
@@ -128,7 +161,7 @@ def encode(fmt: int, vals, kind: str) -> bytes:
 # =========================================================================== texture objects
 
 class Texture:
-    __slots__ = ("idx", "name", "e", "fmt", "type", "size", "mips", "slices", "bpp", "back",
+    __slots__ = ("idx", "name", "e", "fmt", "type", "size", "mips", "slices", "samples", "bpp", "back",
                  "snap", "written", "dirty")
 
     def __init__(self, idx, name, e):
@@ -139,6 +172,7 @@ class Texture:
         self.size = (e.get("width", 0), e.get("height", 0), e.get("depth", 0))
         self.mips = e.get("mipmap_levels", 1)
         self.slices = e.get("array_length", 1)
+        self.samples = e.get("sample_count", 1)
         self.bpp = FORMATS[self.fmt][0] * FORMATS[self.fmt][2] // 8 if self.fmt in FORMATS else 0
         self.back = None        # (Alloc, store offset of texel (0, 0), bytes per row)
         self.snap = b""         # the backing bytes at launch start
@@ -163,7 +197,7 @@ class Texture:
         raw = bytes(a.data[o:o + self.bpp])
         r = o - self.back[1]
         exact = not self.dirty and pos not in self.written and raw == self.snap[r:r + self.bpp] \
-            and a.state[o:o + self.bpp] == b"\1" * self.bpp
+            and a.state[o:o + self.bpp] == b"\1" * self.bpp and self.fmt not in _SRGB_FMTS
         if not exact:
             M.read_tainted = True       # as a load of tainted bytes: arms the multi-fill net
         return decode(self.fmt, raw, kind), 0 if exact else 1
@@ -240,9 +274,33 @@ def _texture(M, v, s, line, op):
     return tex
 
 
-def _arg_layout(op, tname, nargs):
+def _split_tex_name(head: str):
+    if "_texture_" in head:
+        op, _, tname = head.partition("_texture_")
+        return op, tname, False
+    if "_depth_" in head:
+        op, _, tname = head.partition("_depth_")
+        return op, tname, True
+    return head, "", False
+
+
+def _arg_layout(op, tname, nargs, is_depth=False):
     """Argument positions (coord, slice, offset, lod, value) of a read / write, or None."""
     _, _, arrayed = TYPES[tname]
+    if is_depth and op == "read":
+        i = 3
+        pos = {"coord": i}
+        i += 1
+        if arrayed:
+            pos["slice"] = i
+            i += 1
+        if tname in ("2d", "2d_array"):
+            pos["offset"] = i
+            i += 1
+        if not tname.startswith("2d_ms"):
+            pos["lod"] = i
+            i += 1
+        return pos if i + 1 == nargs else None
     i = 2 if op == "read" else 1
     pos = {"coord": i}
     i += 1
@@ -255,16 +313,89 @@ def _arg_layout(op, tname, nargs):
     if op == "write":
         pos["value"] = i
         i += 1
-    if tname != "buffer_1d":
+    if tname != "buffer_1d" and not tname.startswith("2d_ms"):
         pos["lod"] = i
         i += 1
     return pos if i + 1 == nargs else None
 
 
+def _atomic_arg_layout(aop, tname, nargs):
+    _, _, arrayed = TYPES[tname]
+    has_off = tname in ("2d", "2d_array", "3d")
+    if aop == "store":
+        pos = {"value": 1, "coord": 2}
+        i = 3
+        if arrayed:
+            pos["slice"] = i
+            i += 1
+        if has_off:
+            pos["offset"] = i
+            i += 1
+        return pos if i + 2 == nargs else None
+    pos = {"coord": 1}
+    i = 2
+    if arrayed:
+        pos["slice"] = i
+        i += 1
+    if has_off:
+        pos["offset"] = i
+        i += 1
+    if aop != "load":
+        pos["value"] = i
+        i += 1
+    return pos if i + 2 == nargs else None
+
+
+def _s32(x: int) -> int:
+    x &= 0xFFFFFFFF
+    return x - 0x100000000 if x >= 0x80000000 else x
+
+
+def _apply_offset(coord, off):
+    if off is None:
+        return coord, False
+    shifted = tuple(c + _s32(o) for c, o in zip(coord, off))
+    if any(c < 0 for c in shifted):
+        return coord, True
+    return shifted, False
+
+
+def _report_tex_race(M, fr, tex, write, other_write, coord, sl, lod, other_wit, other_line, line):
+    a_op = "write" if write else "read"
+    b_op = "write" if other_write else "read"
+    msg = (f"unsynchronized texture {a_op} racing with {b_op} (line {other_line}) on {tex.name} at "
+           f"coord {tuple(coord)}, mip {lod}, slice {sl} without threadgroup_barrier(mem_texture)")
+    M.add_finding("race", SUSPECT, line, msg, th=fr.th.wit, other=other_wit, address=tex.name,
+                  details={"texture": tex.idx, "coord": list(coord), "lod": lod, "slice": sl,
+                           "other_line": other_line, "texture_race": True})
+
+
+def _tex_rmw_lane(aop: str, signed: bool, o: int, v: int) -> int:
+    o &= 0xFFFFFFFF
+    v &= 0xFFFFFFFF
+    if aop == "xchg":
+        return v
+    if aop == "add":
+        return (o + v) & 0xFFFFFFFF
+    if aop == "sub":
+        return (o - v) & 0xFFFFFFFF
+    if aop == "and":
+        return o & v
+    if aop == "or":
+        return o | v
+    if aop == "xor":
+        return o ^ v
+    if aop == "min":
+        return (o if _s32(o) <= _s32(v) else v) if signed else (o if o <= v else v)
+    if aop == "max":
+        return (o if _s32(o) >= _s32(v) else v) if signed else (o if o >= v else v)
+    raise Unsupported(f"texture atomic {aop}")
+
+
 def make(C, ins, name, d):
-    """Closure for an air.*texture* intrinsic, or None (unsupported)."""
+    """Closure for an air.*texture* / air.*depth* intrinsic, or None (unsupported)."""
     head, *quals = name.split(".")[1:]
-    op, _, tname = head.partition("_texture_")
+    op, tname, is_depth = _split_tex_name(head)
     M, line = C.M, ins.line
     if name == "air.get_read_sampler":
         def f(fr):
@@ -272,8 +403,8 @@ def make(C, ins, name, d):
         return f
     if op == "fence" and tname in TYPES:
         return lambda fr: None
-    if op in ("sample", "gather") and not tname.startswith(("depth", "cube")):
-        return _sample(C, ins, d)
+    if op in ("sample", "gather", "sample_compare", "gather_compare") and tname in TYPES:
+        return _sample(C, ins, d, is_depth=is_depth, op=op)
     if tname not in TYPES:
         return None
     t = C.reg(ins.args[0])
@@ -286,17 +417,21 @@ def make(C, ins, name, d):
         return f
     if op.startswith("get_"):
         return _query(C, ins, op[4:], tname, t, d)
+    if op in _TEX_ATOMIC_OPS:
+        return _make_atomic(C, ins, name, _TEX_ATOMIC_OPS[op], tname, quals, t, d)
     if op not in ("read", "write"):
         return None
     sign = quals[-2] if len(quals) >= 2 and quals[-2] in ("u", "s") else ""
     kind = ELEMS.get((sign, quals[-1] if quals else ""))
-    pos = _arg_layout(op, tname, len(ins.args))
+    pos = _arg_layout(op, tname, len(ins.args), is_depth=is_depth)
     if kind is None or pos is None:
         return None
     regs = {k: C.reg(ins.args[i]) for k, i in pos.items()}
     mtype, ndim, _ = TYPES[tname]
     get = (lambda R, r: R[r]) if ndim > 1 else (lambda R, r: (R[r],))
     is_read = op == "read"
+    rty = C.L.resolve(ins.ty)
+    scalar_ret = is_read and getattr(rty, "fields", None) and isinstance(C.L.resolve(rty.fields[0]), FloatType)
 
     def f(fr):
         R, S = fr.R, fr.S
@@ -304,28 +439,36 @@ def make(C, ins, name, d):
         if tex.type != mtype or tex.fmt not in FORMATS or kind not in COMPATIBLE[FORMATS[tex.fmt][1]]:
             M.stop_unsupported(f"texture {op} ({name}) of {tex.name}: type {tex.type}, pixel format "
                                f"{tex.fmt} not modelled (line {line})")
-        if "offset" in regs and any(get(R, regs["offset"])):
-            M.stop_unsupported(f"texture read with a texel offset (line {line})")
-        coord = get(R, regs["coord"])
+        raw_coord = get(R, regs["coord"])
+        off = get(R, regs["offset"]) if "offset" in regs else None
+        coord, neg_off = _apply_offset(raw_coord, off)
         sl = R[regs["slice"]] if "slice" in regs else 0
         lod = R[regs["lod"]] if "lod" in regs else 0
-        shs = [S[regs[k]] for k in ("coord", "slice", "lod") if k in regs]
+        shs = [S[regs[k]] for k in ("coord", "slice", "lod", "offset") if k in regs]
         b = next((x for x in map(first_bad, shs) if x is not None), None)
         if b is not None:
             M.report_bad(fr, b, line, f"texture coordinate of a {op} of {tex.name}",
                          suspect_note="; SUSPECT: MSL defines out-of-range texture accesses")
         tainted = fr.th.pt or any(map(is_tainted, shs))
         ext = tex.extent(lod)
-        inb = lod < tex.mips and sl < tex.slices and all(c < n for c, n in zip(coord, ext))
+        inb = not neg_off and lod < tex.mips and sl < tex.slices and all(c < n for c, n in zip(coord, ext))
         if not inb:
             _report_oob(M, fr, tex, op, coord, sl, lod, line)
         key = (coord + (0, 0))[:3] + (sl, lod)
+        tkey = (tex.idx,) + key
+        tgs = fr.th.tgs
+        tid = fr.th.tidx
         if is_read:
+            if inb:
+                w = tgs.tex_writes.get(tkey)
+                if w is not None and w[0] != tid:
+                    _report_tex_race(M, fr, tex, False, True, coord, sl, lod, w[2], w[1], line)
+                tgs.tex_reads[tkey] = (tid, line, fr.th.wit)
             if inb:
                 vals, sh = tex.read(M, key, kind)
             else:
                 vals, sh = decode(tex.fmt, bytes(tex.bpp), kind), 1
-            R[d] = (tuple(vals), 0)
+            R[d] = (vals[0] if scalar_ret else tuple(vals), 0)
             S[d] = (1 if (sh or tainted) else 0, 1)
             return
         v, vs = R[regs["value"]], S[regs["value"]]
@@ -333,9 +476,94 @@ def make(C, ins, name, d):
         if vb is not None:
             M.report_bad(fr, vb, line, f"value stored to {tex.name}")
         if inb:
+            w = tgs.tex_writes.get(tkey)
+            r = tgs.tex_reads.get(tkey)
+            sp = tgs.tex_samples.get(tex.idx)
+            if w is not None and w[0] != tid:
+                _report_tex_race(M, fr, tex, True, True, coord, sl, lod, w[2], w[1], line)
+            elif r is not None and r[0] != tid:
+                _report_tex_race(M, fr, tex, True, False, coord, sl, lod, r[2], r[1], line)
+            elif sp is not None and sp[0] != tid:
+                _report_tex_race(M, fr, tex, True, False, coord, sl, lod, sp[2], sp[1], line)
+            tgs.tex_writes[tkey] = (tid, line, fr.th.wit)
             tex.write(M, key, encode(tex.fmt, v, kind))
         if tainted:
             tex.taint_all(M)
+    return f
+
+
+def _make_atomic(C, ins, name, aop, tname, quals, t, d):
+    M, line = C.M, ins.line
+    sign = quals[-2] if len(quals) >= 2 and quals[-2] in ("u", "s") else ""
+    kind = ELEMS.get((sign, quals[-1] if quals else ""))
+    pos = _atomic_arg_layout(aop, tname, len(ins.args))
+    if kind is None or pos is None:
+        return None
+    regs = {k: C.reg(ins.args[i]) for k, i in pos.items()}
+    mtype, ndim, _ = TYPES[tname]
+    get = (lambda R, r: R[r]) if ndim > 1 else (lambda R, r: (R[r],))
+    is_read = aop == "load"
+    is_void = isinstance(C.L.resolve(ins.ty), VoidType)
+    is_struct_ret = bool(getattr(C.L.resolve(ins.ty), "fields", None))
+    signed = kind == "int"
+
+    def f(fr):
+        R, S = fr.R, fr.S
+        tex = _texture(M, R[t], S[t], line, f"atomic_{aop}")
+        if tex.type != mtype or tex.fmt not in FORMATS or kind not in COMPATIBLE[FORMATS[tex.fmt][1]]:
+            M.stop_unsupported(f"texture atomic {aop} ({name}) of {tex.name}: type {tex.type}, pixel format "
+                               f"{tex.fmt} not modelled (line {line})")
+        raw_coord = get(R, regs["coord"])
+        off = get(R, regs["offset"]) if "offset" in regs else None
+        coord, neg_off = _apply_offset(raw_coord, off)
+        sl = R[regs["slice"]] if "slice" in regs else 0
+        shs = [S[regs[k]] for k in ("coord", "slice", "offset") if k in regs]
+        b = next((x for x in map(first_bad, shs) if x is not None), None)
+        if b is not None:
+            M.report_bad(fr, b, line, f"texture coordinate of an atomic {aop} of {tex.name}",
+                         suspect_note="; SUSPECT: MSL defines out-of-range texture accesses")
+        tainted = fr.th.pt or any(map(is_tainted, shs))
+        ext = tex.extent(0)
+        inb = not neg_off and sl < tex.slices and all(c < n for c, n in zip(coord, ext))
+        if not inb:
+            _report_oob(M, fr, tex, "read" if is_read else "write", coord, sl, 0, line)
+        key = (coord + (0, 0))[:3] + (sl, 0)
+        tkey = (tex.idx,) + key
+        tgs = fr.th.tgs
+        tid = fr.th.tidx
+        if is_read:
+            if inb:
+                vals, sh = tex.read(M, key, kind)
+            else:
+                vals, sh = decode(tex.fmt, bytes(tex.bpp), kind), 1
+            R[d] = (tuple(vals), 0) if is_struct_ret else tuple(vals)
+            S[d] = (1 if (sh or tainted) else 0, 1) if is_struct_ret else (1 if (sh or tainted) else 0)
+            return
+        v, vs = R[regs["value"]], S[regs["value"]]
+        vb = first_bad(vs[:FORMATS[tex.fmt][0]] if vs.__class__ is tuple else vs)
+        if vb is not None:
+            M.report_bad(fr, vb, line, f"value stored to {tex.name}")
+        if inb:
+            tgs.tex_writes[tkey] = (tid, line, fr.th.wit)
+        if aop == "store":
+            if inb:
+                tex.write(M, key, encode(tex.fmt, v, kind))
+            if tainted:
+                tex.taint_all(M)
+            return
+        if inb and tex.back is not None:
+            old_vals, _ = tex.read(M, key, kind)
+            new_vals = tuple(_tex_rmw_lane(aop, signed, o, nv) for o, nv in zip(old_vals, v))
+            tex.write(M, key, encode(tex.fmt, new_vals, kind))
+        else:
+            if inb:
+                tex.written.add(key)
+            old_vals = decode(tex.fmt, bytes(tex.bpp), kind)
+        if tainted:
+            tex.taint_all(M)
+        if not is_void:
+            R[d] = (tuple(old_vals), 0) if is_struct_ret else tuple(old_vals)
+            S[d] = (1, 1) if is_struct_ret else 1
     return f
 
 
@@ -355,7 +583,7 @@ def _query(C, ins, what, tname, t, d):
     M, line = C.M, ins.line
     lod_r = C.reg(ins.args[1]) if len(ins.args) > 1 else None
     axis = {"width": 0, "height": 1, "depth": 2}.get(what)
-    if axis is None and what not in ("num_mip_levels", "array_size"):
+    if axis is None and what not in ("num_mip_levels", "array_size", "num_samples"):
         return None
 
     def f(fr):
@@ -366,6 +594,8 @@ def _query(C, ins, what, tname, t, d):
             v = tex.mips
         elif what == "array_size":
             v = tex.slices
+        elif what == "num_samples":
+            v = tex.samples
         else:
             v = tex.extent(lod)[axis] if lod < tex.mips else 0
             sh = sh or lod >= tex.mips
@@ -373,22 +603,31 @@ def _query(C, ins, what, tname, t, d):
     return f
 
 
-def _sample(C, ins, d):
-    """sample / gather: the filtered value is not modelled (APPROX)."""
+def _sample(C, ins, d, is_depth=False, op="sample"):
+    """sample / gather / sample_compare / gather_compare: the filtered value is APPROX."""
     M, line = C.M, ins.line
     t = C.reg(ins.args[0])
     rty = C.L.resolve(ins.ty)
-    if not getattr(rty, "fields", None) or not isinstance(C.L.resolve(rty.fields[0]), VecType):
+    f0 = C.L.resolve(rty.fields[0]) if getattr(rty, "fields", None) else None
+    if not isinstance(f0, (VecType, FloatType)):
         raise Unsupported(f"texture sample returning {rty}")
     z = zero_value(C.L, rty)
     sh = (APPROX, APPROX)
-    c = C.reg(ins.args[2])
+    c_idx = 3 if (is_depth and op in ("sample_compare", "gather_compare")) else 2
+    c = C.reg(ins.args[c_idx])
 
     def f(fr):
-        _texture(M, fr.R[t], fr.S[t], line, "sample")
+        tex = _texture(M, fr.R[t], fr.S[t], line, op)
         b = first_bad(fr.S[c])
         if b is not None:
             M.report_bad(fr, b, line, "texture sample coordinate",
                          suspect_note="; SUSPECT: the sampler defines out-of-range coordinates")
+        tgs = fr.th.tgs
+        tid = fr.th.tidx
+        for wk, w in tgs.tex_writes.items():
+            if wk[0] == tex.idx and w[0] != tid:
+                _report_tex_race(M, fr, tex, False, True, (0, 0), 0, 0, w[2], w[1], line)
+                break
+        tgs.tex_samples[tex.idx] = (tid, line, fr.th.wit)
         fr.R[d], fr.S[d] = z, sh
     return f
