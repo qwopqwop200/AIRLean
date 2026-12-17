@@ -1259,6 +1259,31 @@ def cmd_diff(a) -> int:
 
 def cmd_kernel(a) -> int:
     from . import kernel
+    if getattr(a, "msl_matrix", False):
+        if not a.file:
+            raise UsageError("give FILE.metal for --msl-matrix")
+        from .air import matrix as msl_matrix
+        stds = [s.strip() for s in a.matrix_stds.split(",") if s.strip()] if a.matrix_stds else None
+        fm_modes = (False, True) if a.matrix_fast_math else (False,)
+        res = msl_matrix.compile_matrix(
+            a.file,
+            stds=stds,
+            fast_math_modes=fm_modes,
+            verify_air_ir=a.matrix_verify,
+            check_lean_parse=a.matrix_lean_parse,
+        )
+        doc = res.to_dict()
+        if a.json:
+            payload = json.dumps(doc, indent=2) + "\n"
+            if a.json == "-":
+                getattr(a, "json_to", sys.stdout).write(payload)
+            else:
+                p = Path(a.json)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(payload, encoding="utf-8")
+        else:
+            print(res.summary())
+        return 0 if not res.failed else 1
     if getattr(a, "batch", None):
         p = Path(a.batch)
         if not p.is_file():
@@ -1528,7 +1553,7 @@ def cmd_doctor(a) -> int:
 
 def cmd_selftest(a) -> int:
     from .tools import selftest
-    return selftest.run(full=a.full, share=a.share)
+    return selftest.run(full=a.full, share=a.share, conformance=a.conformance, no_gpu=a.no_gpu)
 
 
 def cmd_clean(a) -> int:
@@ -1697,18 +1722,80 @@ def cmd_regress(a) -> int:
 
 def cmd_fuzz(a) -> int:
     from .fuzz import driver
+    if getattr(a, "directed_shapes", None):
+        cmd_tpl = list(a.directed_cmd) if a.directed_cmd else None
+        path, findings, status = driver.run_directed_shapes(
+            a.directed_shapes, cmd_template=cmd_tpl, out=a.out, tag=a.tag,
+        )
+        print("summary:", path)
+        return _finish(findings, status)
+    if not a.lib:
+        raise UsageError("--lib is required unless --directed-shapes is given")
     if a.oracle == "large-stride":
         path, status = driver.run_large_stride(a.lib, ops=a.ops, out=a.out, tag=a.tag,
                                                python=a.python, max_gb=a.max_gb or 4.5)
+        findings = []
     elif a.oracle == "boundary":
         path, status = driver.run_boundary(a.lib, ops=a.ops, budget_minutes=a.budget_minutes, seed=a.seed,
                                            out=a.out, tag=a.tag, python=a.python, max_gb=a.max_gb,
                                            preview=a.preview)
+        findings = []
+    elif a.oracle == "fused-optim":
+        path, findings, status = driver.run_fused_optim(a.lib, ops=a.ops, seed=a.seed, out=a.out, tag=a.tag)
+    elif a.oracle == "random-ops":
+        path, findings, status = driver.run_random_ops(a.lib, seed=a.seed, out=a.out, tag=a.tag)
+    elif a.oracle == "layout-mismatch":
+        path, findings, status = driver.run_layout_mismatch(a.lib, ops=a.ops, seed=a.seed, out=a.out, tag=a.tag)
     else:
         path, status = driver.run(a.lib, ops=a.ops, budget_minutes=a.budget_minutes, seed=a.seed,
                                   out=a.out, tag=a.tag, python=a.python, oracle=a.oracle, preview=a.preview)
+        findings = []
     print("summary:", path)
-    return _finish([], status)
+    return _finish(findings, status)
+
+
+def cmd_fuzz_model(a) -> int:
+    from .errors import RunStatus
+    from .fuzz import model_mutate
+
+    cases = []
+    if a.model_format in ("safetensors", "both"):
+        cases.extend(model_mutate.mutate_safetensors_cases())
+    if a.model_format in ("gguf", "both"):
+        cases.extend(model_mutate.mutate_gguf_cases())
+    out_dir = Path(a.out) if a.out else Path("out/results/fuzz-model")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    cmd = list(a.cmd or [])
+    if cmd and cmd[0] == "--":
+        cmd = cmd[1:]
+    findings = []
+    if cmd:
+        def _cmd(model_path, _case):
+            parts = [w.replace("{model}", str(model_path)) for w in cmd]
+            if not any("{model}" in w for w in cmd):
+                parts.append(str(model_path))
+            return parts
+
+        outcomes = model_mutate.run_mutation_campaign(_cmd, cases, out_dir, timeout=a.timeout)
+        rows = []
+        for o in outcomes:
+            findings.extend(o.findings)
+            rows.append({
+                "name": o.case.name, "format": o.case.fmt, "outcome": o.outcome,
+                "dispatches": o.dispatches, "findings": len(o.findings), "model": str(o.model_path),
+            })
+    else:
+        rows = []
+        for idx, c in enumerate(cases):
+            ext = ".gguf" if c.fmt == "gguf" else ".safetensors"
+            p = out_dir / f"{idx:03d}_{c.name}{ext}"
+            p.write_bytes(c.payload)
+            rows.append({"name": c.name, "format": c.fmt, "bytes": len(c.payload), "model": str(p)})
+    if a.json:
+        print(json.dumps({"format": a.model_format, "cases": rows, "findings": len(findings)}, indent=2))
+    else:
+        print(f"fuzz-model: {len(rows)} case(s) written under {out_dir}; {len(findings)} finding(s)")
+    return _finish(findings, RunStatus())
 
 
 def cmd_fuzzsan(a) -> int:
@@ -2212,6 +2299,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="JSON launch-spec file (CLI flags override spec values)")
     kn.add_argument("--batch", metavar="SPECS.jsonl",
                     help="check a JSONL stream of launch specs (inline 'source' or 'file') in one run")
+    kn.add_argument("--msl-matrix", action="store_true",
+                    help="compile FILE.metal across local MSL standards/fast-math targets (airlean.air.matrix)")
+    kn.add_argument("--matrix-stds", default="", metavar="STD,...",
+                    help="comma-separated MSL standards for --msl-matrix (default: all locally supported)")
+    kn.add_argument("--matrix-fast-math", action="store_true",
+                    help="compile both strict and fast-math cells in --msl-matrix")
+    kn.add_argument("--matrix-verify", action="store_true",
+                    help="run AIR IR verification on each compiled --msl-matrix cell")
+    kn.add_argument("--matrix-lean-parse", action="store_true",
+                    help="check Lean AIR parsing on each compiled --msl-matrix cell")
     kn.add_argument("--kernel", dest="name", metavar="NAME", help="the kernel function")
     kn.add_argument("--grid", metavar="X[,Y,Z]",
                     help="threads in the grid (or threadgroups with --dispatch-kind threadgroups)")
@@ -2320,6 +2417,10 @@ def build_parser() -> argparse.ArgumentParser:
     stt.add_argument("--share", action="store_true",
                      help="end with a summary to paste into a platform report: chip, macOS, "
                           "versions, outcome per case; no paths or user names")
+    stt.add_argument("--conformance", action="store_true",
+                     help="run the MSL/WGSL conformance suite (airlean.fuzz.conformance)")
+    stt.add_argument("--no-gpu", action="store_true",
+                     help="with --conformance, run Lean evaluator checks without GPU replay")
     stt.set_defaults(fn=cmd_selftest)
 
     cl = sub.add_parser("clean", description="list disposable data under out/ (recordings and caches "
@@ -2479,16 +2580,21 @@ def build_parser() -> argparse.ArgumentParser:
     rg.set_defaults(fn=cmd_regress)
 
     fz = sub.add_parser("fuzz", description="API-level differential fuzzer (GPU vs float64 reference)")
-    fz.add_argument("--lib", required=True, choices=["mlx", "torch"])
+    fz.add_argument("--lib", required=False, default=None, choices=["mlx", "torch"])
     fz.add_argument("--ops", default="", help="comma-separated op names or families")
     fz.add_argument("--budget-minutes", type=float, default=10)
     fz.add_argument("--seed", type=int, default=0)
     fz.add_argument("--out", default=None, help="output folder (default out/results/fuzz)")
     fz.add_argument("--tag", default=None, help="file suffix (default: _<lib>)")
     fz.add_argument("--python", default=None, help="interpreter of the library under test")
+    fz.add_argument("--directed-shapes", metavar="REC.jsonl", default=None,
+                    help="synthesize boundary shapes from a recording's AIR constants (airlean.fuzz.shapes)")
+    fz.add_argument("--directed-cmd", nargs="+", metavar="ARG", default=None,
+                    help="command template (with optional {shape} placeholder) to record each directed shape")
     fz.add_argument("--oracle", default="diff",
                     choices=["diff", "metamorphic", "large-stride", "boundary", "special",
-                             "determinism", "views", "exhaustive", "call-order"],
+                             "determinism", "views", "exhaustive", "call-order",
+                             "fused-optim", "random-ops", "layout-mismatch"],
                     help="diff: GPU vs float64 reference and CPU backend (default); metamorphic: GPU vs GPU "
                          "relations (layout / batch / dtype widening / identities), default tag _<lib>_meta; "
                          "large-stride: MLX / PyTorch MPS 32-bit index-overflow probes (views of 2-4 GiB buffers; --ops "
@@ -2503,6 +2609,16 @@ def build_parser() -> argparse.ArgumentParser:
                          "boundary: memory budget per case (default: half of the free memory)")
     _preview(fz)
     fz.set_defaults(fn=cmd_fuzz)
+
+    fm = sub.add_parser("fuzz-model", description="generate and test mutated SafeTensors / GGUF model "
+                                                  "headers against a loader (airlean.fuzz.model_mutate)")
+    fm.add_argument("--format", dest="model_format", choices=("safetensors", "gguf", "both"), default="both")
+    fm.add_argument("--out", default=None, help="output directory for mutated models and recordings")
+    fm.add_argument("--timeout", type=float, default=60.0, help="per-case loader timeout (s)")
+    fm.add_argument("--json", action="store_true", help="emit JSON summary")
+    fm.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- LOADER_CMD ...",
+                    help="optional loader command (uses {model} placeholder or appends model path)")
+    fm.set_defaults(fn=cmd_fuzz_model)
 
     fs = sub.add_parser("fuzzsan", description="fuzzer edge cases recorded and analysed by both stages")
     fs.add_argument("--lib", required=True, choices=["mlx", "torch"])

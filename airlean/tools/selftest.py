@@ -142,7 +142,24 @@ def run_wheel(full: bool = False, share: bool = False) -> int:
     return OK
 
 
-def run(full: bool = False, share: bool = False) -> int:
+def run_conformance(*, run_gpu: bool = True) -> int:
+    """Run the WGSL/MSL conformance suite (`airlean.fuzz.conformance`) and report pass/fail."""
+    from airlean.fuzz.conformance import run_conformance_suite
+    results = run_conformance_suite(run_gpu=run_gpu)
+    failed = 0
+    for r in results:
+        status = "pass" if r.ok else "FAIL"
+        detail = f" ({r.note})" if r.note else (f" (unsupported: {r.lean_unsupported})" if r.lean_unsupported else "")
+        print(f"conformance {r.category}/{r.name}: {status} [gpu={r.gpu_status}]{detail}", flush=True)
+        if not r.ok:
+            failed += 1
+    print(f"conformance: {len(results) - failed}/{len(results)} passed", flush=True)
+    return FINDINGS if failed else OK
+
+
+def run(full: bool = False, share: bool = False, conformance: bool = False, no_gpu: bool = False) -> int:
+    if conformance:
+        return run_conformance(run_gpu=not no_gpu)
     if not GATE.exists():
         return run_wheel(full=full, share=share)
     from airlean import bench, doctor

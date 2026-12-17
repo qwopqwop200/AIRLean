@@ -254,6 +254,8 @@ def main(argv=None) -> int:
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--include-optional", action="store_true",
                     help="include optional-venv gate cases (candle, tinygrad)")
+    ap.add_argument("--conformance", action="store_true",
+                    help="also run the MSL/WGSL conformance suite (airlean.fuzz.conformance)")
     ap.add_argument("--run-one", default="", help=argparse.SUPPRESS)
     ap.add_argument("--result-file", default="", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -314,7 +316,11 @@ def main(argv=None) -> int:
             Path(a.flip_report).write_text(json.dumps({"repeats": a.repeats, "cases": flip_rows}, indent=1) + "\n")
     print(f"{len(sel)} case(s): {len(failed)} could not run {failed or ''}; "
           f"{len(differ)} differ from the committed snapshots {differ or ''}")
-    return FINDINGS if differ else TOOL if failed else OK
+    conf_failed = False
+    if a.conformance:
+        from airlean.tools.selftest import run_conformance
+        conf_failed = run_conformance(run_gpu=True) != OK
+    return FINDINGS if (differ or conf_failed) else TOOL if failed else OK
 
 
 if __name__ == "__main__":

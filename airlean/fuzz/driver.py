@@ -320,3 +320,258 @@ def run(lib: str, *, ops: str = "", budget_minutes: float = 10, seed: int = 0,
             status.tool_failures.append(f"the fuzz worker died {restarts} times; stopped")
             break
     return write_summary(out, tag, lib), status
+
+
+def run_directed_shapes(
+    rec_path: str,
+    *,
+    cmd_template: list[str] | None = None,
+    out: str | None = None,
+    tag: str | None = None,
+    max_proposals: int = 16,
+) -> tuple[str, list, RunStatus]:
+    """Synthesize boundary shapes from a recording's AIR constants (`airlean.fuzz.shapes`),
+    optionally recording and analysing each shape with `cmd_template` (replacing `{shape}`)."""
+    from pathlib import Path
+
+    from airlean.fuzz import shapes as shmod
+
+    status = RunStatus()
+    out_dir = Path(out or results("fuzz"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tag = tag if tag is not None else "_directed_shapes"
+    consts_by_kernel = shmod.extract_recording_constants(Path(rec_path))
+    proposals: list = []
+    seen_shapes: set[tuple[int, ...]] = set()
+    for kc in consts_by_kernel.values():
+        for p in shmod.synthesize_shapes(kc):
+            if p.shape not in seen_shapes:
+                seen_shapes.add(p.shape)
+                proposals.append(p)
+                if len(proposals) >= max(1, max_proposals):
+                    break
+        if len(proposals) >= max(1, max_proposals):
+            break
+    findings: list = []
+    rows = []
+    if cmd_template:
+        def _cmd(prop):
+            s = ",".join(str(x) for x in prop.shape)
+            parts = [w.replace("{shape}", s) for w in cmd_template]
+            if not any("{shape}" in w for w in cmd_template):
+                parts.append(s)
+            return parts
+
+        camp = shmod.run_directed_campaign(_cmd, proposals, out_dir / f"directed{tag}")
+        for r in camp:
+            findings.extend(r.findings)
+            rows.append({
+                "shape": list(r.proposal.shape),
+                "reason": r.proposal.reason,
+                "source_const": r.proposal.source_const,
+                "dispatches": r.dispatches,
+                "findings": len(r.findings),
+                "recording": str(r.recording),
+            })
+    else:
+        rows = [
+            {"shape": list(p.shape), "reason": p.reason, "source_const": p.source_const}
+            for p in proposals
+        ]
+    summary = out_dir / f"directed_shapes{tag}.json"
+    summary.write_text(json.dumps({
+        "recording": str(rec_path),
+        "kernels": {
+            k: {
+                "tile_candidates": list(kc.tile_candidates()),
+                "divisors": list(kc.divisors),
+                "masks": list(kc.masks),
+                "thresholds": list(kc.thresholds),
+            }
+            for k, kc in consts_by_kernel.items()
+        },
+        "proposals": rows,
+        "findings": len(findings),
+    }, indent=2) + "\n")
+    return str(summary), findings, status
+
+
+def run_fused_optim(
+    lib: str,
+    *,
+    ops: str = "",
+    seed: int = 0,
+    out: str | None = None,
+    tag: str | None = None,
+) -> tuple[str, list, RunStatus]:
+    """Run fused vs unfused optimizer differential checks (`airlean.fuzz.fused_optim`)."""
+    from pathlib import Path
+
+    from airlean.dispatch import SUSPECT, Finding
+    from airlean.errors import UsageError
+    from airlean.fuzz import fused_optim
+
+    if lib != "torch":
+        raise UsageError("--oracle fused-optim supports --lib torch")
+    status = RunStatus()
+    out_dir = Path(out or results("fuzz"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tag = tag if tag is not None else f"_{lib}_fused_optim"
+    kinds = [k.strip() for k in ops.split(",") if k.strip()] if ops else ["adam", "adamw", "sgd"]
+    rows = []
+    findings: list[Finding] = []
+    for kind in kinds:
+        for dtype in ("float32", "float16"):
+            res = fused_optim.run_torch_optimizer(kind, dtype=dtype, steps=3, seed=seed)
+            rows.append({
+                "kind": kind, "dtype": dtype, "ok": res.ok, "tier": res.tier,
+                "max_err": res.max_err, "max_ratio": res.max_ratio, "detail": res.detail,
+            })
+            if not res.ok:
+                findings.append(Finding(
+                    kind="fused-optimizer-mismatch",
+                    tier=SUSPECT,
+                    kernel=f"torch.optim.{kind}",
+                    message=f"fused {kind} ({dtype}) diverged from unfused reference "
+                            f"(max_err={res.max_err:.3g}, max_ratio={res.max_ratio:.3g}): {res.detail}",
+                    details={"source": "fused-optim", "optimizer": kind, "dtype": dtype,
+                             "max_err": res.max_err, "max_ratio": res.max_ratio},
+                ))
+    summary = out_dir / f"fused_optim{tag}.json"
+    summary.write_text(json.dumps({"lib": lib, "seed": seed, "results": rows}, indent=2) + "\n")
+    return str(summary), findings, status
+
+
+def run_random_ops(
+    lib: str,
+    *,
+    seed: int = 0,
+    out: str | None = None,
+    tag: str | None = None,
+    fresh: bool = True,
+) -> tuple[str, list, RunStatus]:
+    """Run invariant checks for GPU random-number ops (`airlean.fuzz.random_ops`)."""
+    from pathlib import Path
+
+    from airlean.dispatch import CONFIRMED, SUSPECT, Finding
+    from airlean.fuzz import random_ops
+
+    status = RunStatus()
+    out_dir = Path(out or results("fuzz"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tag = tag if tag is not None else f"_{lib}_random_ops"
+    checks = random_ops.checks_for(lib)
+    rows = random_ops.run_suite(lib, seed=seed, fresh=fresh)
+    findings: list[Finding] = []
+    for r in rows:
+        tier = CONFIRMED if r.get("tier") == CONFIRMED else SUSPECT
+        findings.append(Finding(
+            kind="random-op-invariant",
+            tier=tier,
+            kernel=f"{lib}.{r['check']}",
+            message=f"random op invariant {r['invariant']} failed: {r.get('message') or r.get('lean')}",
+            details={"source": "random-ops", **r},
+        ))
+    summary = out_dir / f"random_ops{tag}.json"
+    summary.write_text(json.dumps({
+        "lib": lib, "seed": seed, "checks": len(checks), "violations": rows,
+    }, indent=2) + "\n")
+    return str(summary), findings, status
+
+
+def run_layout_mismatch(
+    lib: str,
+    *,
+    ops: str = "",
+    seed: int = 0,
+    out: str | None = None,
+    tag: str | None = None,
+) -> tuple[str, list, RunStatus]:
+    """Run outside-view non-interference and contiguous-copy layout checks via
+    `airlean.noninterference.check_recorded_op` on non-contiguous GPU views."""
+    from pathlib import Path
+
+    import numpy as np
+
+    from airlean.noninterference import RecordedOp, RecordedTensor, check_recorded_op
+
+    status = RunStatus()
+    out_dir = Path(out or results("fuzz"))
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tag = tag if tag is not None else f"_{lib}_layout_mismatch"
+    rng = np.random.default_rng(seed)
+
+    # 3x4 view inside a 6x8 backing buffer (non-zero byte offset + non-contiguous row stride + padding)
+    base = rng.standard_normal((6, 8)).astype(np.float32)
+    rt = RecordedTensor(
+        storage=base.tobytes(),
+        offset_bytes=9 * 4,
+        shape=(3, 4),
+        strides_bytes=(8 * 4, 4),
+        dtype="float32",
+        itemsize=4,
+    )
+
+    want = {k.strip() for k in ops.split(",") if k.strip()} if ops else {"neg", "abs", "relu"}
+    findings: list = []
+    checked = []
+
+    if lib == "mlx":
+        import mlx.core as mx
+
+        def _to_mlx_view(t: RecordedTensor):
+            arr = mx.array(np.frombuffer(t.storage, dtype=np.dtype(t.dtype)))
+            elem_strides = tuple(s // t.itemsize for s in t.strides_bytes)
+            return mx.as_strided(arr, shape=t.shape, strides=elem_strides, offset=t.offset_bytes // t.itemsize)
+
+        op_fns = {
+            "neg": (lambda x: -x, True),
+            "abs": (lambda x: mx.abs(x), True),
+            "relu": (lambda x: mx.maximum(x, 0), True),
+        }
+        for name, (fn, exact) in op_fns.items():
+            if name not in want:
+                continue
+
+            def _run(ts, fn=fn):
+                y = fn(_to_mlx_view(ts[0]))
+                mx.eval(y)
+                return [np.array(y)]
+
+            fs = check_recorded_op(RecordedOp(lib="mlx", op=name, inputs=[rt], run=_run, exact=exact))
+            findings.extend(fs)
+            checked.append({"op": name, "findings": len(fs)})
+    else:
+        import torch
+
+        dev = "mps" if torch.backends.mps.is_available() else "cpu"
+
+        def _to_torch_view(t: RecordedTensor):
+            arr = torch.from_numpy(np.frombuffer(t.storage, dtype=np.dtype(t.dtype)).copy()).to(dev)
+            elem_strides = tuple(s // t.itemsize for s in t.strides_bytes)
+            return torch.as_strided(arr, size=t.shape, stride=elem_strides, storage_offset=t.offset_bytes // t.itemsize)
+
+        op_fns = {
+            "neg": (lambda x: -x, True),
+            "abs": (lambda x: torch.abs(x), True),
+            "relu": (lambda x: torch.relu(x), True),
+        }
+        for name, (fn, exact) in op_fns.items():
+            if name not in want:
+                continue
+
+            def _run(ts, fn=fn):
+                y = fn(_to_torch_view(ts[0]))
+                if dev == "mps":
+                    torch.mps.synchronize()
+                return [y.detach().cpu().numpy()]
+
+            fs = check_recorded_op(RecordedOp(lib="torch", op=name, inputs=[rt], run=_run, exact=exact))
+            findings.extend(fs)
+            checked.append({"op": name, "findings": len(fs)})
+
+    summary = out_dir / f"layout_mismatch{tag}.json"
+    summary.write_text(json.dumps({
+        "lib": lib, "seed": seed, "checked": checked, "findings": len(findings),
+    }, indent=2) + "\n")
+    return str(summary), findings, status
