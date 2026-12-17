@@ -732,6 +732,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                                              findings=cached_f, error=e.get("why") or None)
             todo = only if not served_a else {d.key() for d in sel} - served_a
             pos = {id(d): i for i, d in enumerate(ds)}
+            pos_key = {d.key(): i for i, d in enumerate(ds)}
             unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
             reconstructed = 0
 
@@ -748,11 +749,12 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 base_sig = launch_signature(d)
                 d_rec = with_reconstructed_inputs(d, chk)
                 dep_slots = dep_map.get(base_sig, ())
+                p = pos.get(id(d), pos_key.get(d.key(), 0))
                 if dep_slots:
                     h = _dep_hash(d_rec, dep_slots)
                     if h is not None:
-                        return (base_sig, h), (not _inputs_exact(d_rec), pos[id(d)])
-                return base_sig, (not _inputs_exact(d_rec), pos[id(d)])
+                        return (base_sig, h), (not _inputs_exact(d_rec), p)
+                return base_sig, (not _inputs_exact(d_rec), p)
             gpu_kw = {}
             if deadline is not None:
                 gpu_kw["deadline"] = deadline
@@ -775,7 +777,10 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                     if journal is not None:
                         journal.record("a", r.dispatch.key(), a_entry)
             gres.update({r.dispatch.key(): r for r in res})
-            sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres and gres[d.key()].inputs else d
+            sel = [with_reconstructed_inputs(d, gres[d.key()])
+                   if d.key() in gres and (gres[d.key()].inputs or (
+                       d.dispatch_kind == "indirect" and gres[d.key()].dispatch.dispatch_kind != "indirect"))
+                   else d
                    for d in sel]
             for r in res:
                 r.inputs = {}
