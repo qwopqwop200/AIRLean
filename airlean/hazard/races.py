@@ -41,7 +41,10 @@ def _binding_of(d: Optional[Dispatch], bid: str) -> str:
     if d is None:
         return ""
     idx = [str(b.index) for b in d.buffers if b.buffer_id == bid]
-    return f"buffer({','.join(idx)})" if idx else "a resource"
+    if idx:
+        return f"buffer({','.join(idx)})"
+    tidx = [str(t["index"]) for t in (d.extra or {}).get("textures") or () if t.get("buffer") == bid]
+    return f"texture({','.join(tidx)})" if tidx else "a resource"
 
 
 def _shape(p: Pair, da: Optional[Dispatch], db: Optional[Dispatch], bid: str, bid2: Optional[str] = None) -> tuple:

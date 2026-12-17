@@ -111,11 +111,23 @@ def modes (m : IR.Module) (kname : String) (fcs : Json) : Except String Json := 
   let mut declared : List Nat := []
   let mut unused : List Nat := []
   let mut declaredRo : List Nat := []
+  let mut texRo : List Nat := []
+  let mut texDeclared : List Nat := []
+  let mut texUnused : List Nat := []
+  let mut texDeclaredRo : List Nat := []
   let mut types : List (String × Json) := []
   let mut tg : List Nat := []
   for ka in ki.args do
     let some idx := ka.location | continue
     if ka.kind == .threadgroup && !ka.unused then tg := idx :: tg
+    if ka.kind == .texture then
+      texDeclared := idx :: texDeclared
+      let off := ka.unused || Check.Replay.fcGuard m fcs ka == some (some true)
+      if off then texUnused := idx :: texUnused
+      let dro := ka.access == some "read" || ka.access == some "sample"
+      if dro then texDeclaredRo := idx :: texDeclaredRo
+      if off || dro then texRo := idx :: texRo
+      continue
     if ka.kind != .buffer then continue
     let some p := f.params[ka.index]? | throw s!"argument {ka.index} is not a parameter"
     declared := idx :: declared
@@ -125,9 +137,12 @@ def modes (m : IR.Module) (kname : String) (fcs : Json) : Except String Json := 
     let dro := ka.access == some "read" || ka.addressSpace == some 2
     if dro then declaredRo := idx :: declaredRo
     if off || p.attrs.contains "readonly" || dro then ro := idx :: ro
-  return Json.mkObj [("ro", nats ro.reverse), ("declared", nats declared.reverse),
+  let texFields := if texDeclared.isEmpty then [] else
+    [("tex_ro", nats texRo.reverse), ("tex_declared", nats texDeclared.reverse),
+     ("tex_unused", nats texUnused.reverse), ("tex_declared_ro", nats texDeclaredRo.reverse)]
+  return Json.mkObj ([("ro", nats ro.reverse), ("declared", nats declared.reverse),
     ("unused", nats unused.reverse), ("declared_ro", nats declaredRo.reverse),
-    ("types", Json.mkObj types.reverse), ("tg_declared", nats tg.reverse)]
+    ("types", Json.mkObj types.reverse), ("tg_declared", nats tg.reverse)] ++ texFields)
 
 /-- The answer to an `air` row `[text, kernel, function constants]`: the facts above, or
 `"!why"` when the text does not parse. `modes` is `"!why"` when the kernel's metadata cannot be

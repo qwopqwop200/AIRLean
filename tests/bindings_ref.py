@@ -14,15 +14,22 @@ from airlean.recording import sub
 FENCE_KERNELS = ("fence_update", "fence_wait")
 
 
+def _has_other_unsupported(origin: str) -> bool:
+    return any(w.endswith("(unsupported)") and w != "textures-bound(unsupported)"
+               for w in (origin or "").split())
+
+
 def binding_modes(d, facts) -> Optional[tuple]:
     """`bindings._binding_modes` of d from its AIR facts `facts` (hazardcheck `air`'s answer)."""
-    if d is None or "(unsupported)" in (d.origin or ""):
+    if d is None or _has_other_unsupported(d.origin or ""):
         return None
     m = facts and facts["modes"]
     if not isinstance(m, dict):
         return None
     return (set(m["ro"]), set(m["declared"]), set(m["unused"]), facts["forms_pointers"],
-            set(m["declared_ro"]), {int(k): v for k, v in m["types"].items()})
+            set(m["declared_ro"]), {int(k): v for k, v in m["types"].items()},
+            set(m.get("tex_ro", ())), set(m.get("tex_declared", ())),
+            set(m.get("tex_unused", ())), set(m.get("tex_declared_ro", ())))
 
 
 def pointer_targets(d: Dispatch, modes) -> set:
@@ -56,6 +63,14 @@ def may_write_buffers(d: Dispatch, modes) -> Optional[set]:
             if b.index in declared and b.index not in unused and b.index not in declared_ro}
 
 
+def _tex_idx(d, bid: str) -> list[int]:
+    if d is None or not bid:
+        return []
+    texs = (getattr(d, "extra", None) or {}).get("textures") or []
+    return [t["index"] for t in texs
+            if isinstance(t, dict) and isinstance(t.get("index"), int) and t.get("buffer") == bid]
+
+
 def only_reads(d, bid: str, modes) -> bool:
     if d is None or bid in pointer_targets(d, modes):
         return False
@@ -63,8 +78,11 @@ def only_reads(d, bid: str, modes) -> bool:
     if m is None:
         return False
     ro, declared = m[0], m[1]
+    tex_ro, tex_declared = m[6], m[7]
     idx = [b.index for b in d.buffers if b.buffer_id == bid]
-    return bool(idx) and all(i in ro or i not in declared for i in idx)
+    tidx = _tex_idx(d, bid)
+    return (bool(idx) or bool(tidx)) and all(i in ro or i not in declared for i in idx) \
+        and all(j in tex_ro or j not in tex_declared for j in tidx)
 
 
 def no_access(d, bid: str, modes) -> bool:
@@ -74,8 +92,11 @@ def no_access(d, bid: str, modes) -> bool:
     if m is None:
         return False
     declared, unused = m[1], m[2]
+    tex_declared, tex_unused = m[7], m[8]
     idx = [b.index for b in d.buffers if b.buffer_id == bid]
-    return all(i not in declared or i in unused for i in idx)
+    tidx = _tex_idx(d, bid)
+    return all(i not in declared or i in unused for i in idx) \
+        and all(j not in tex_declared or j in tex_unused for j in tidx)
 
 
 def may_write(op, uid: int, d, modes) -> bool:
@@ -84,8 +105,10 @@ def may_write(op, uid: int, d, modes) -> bool:
     m = modes(d) if d is not None else None
     if m is None:
         return True
-    idx = [b.index for b in d.buffers if b.buffer_id == op.bufs.get(uid)]
-    return not idx or not all(i in m[4] for i in idx)
+    bid = op.bufs.get(uid)
+    idx = [b.index for b in d.buffers if b.buffer_id == bid]
+    tidx = _tex_idx(d, bid)
+    return (not idx and not tidx) or not all(i in m[4] for i in idx) or not all(j in m[9] for j in tidx)
 
 
 def race_mode(op, uid: int, d, modes) -> int:

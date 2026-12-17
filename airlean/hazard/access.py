@@ -7,7 +7,7 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Optional
 
-from ..dispatch import DEFINITE, SUSPECT, Dispatch
+from ..dispatch import DEFINITE, SUSPECT, Dispatch, not_interpreted
 from ..errors import ToolError
 from .trace import Op
 
@@ -77,7 +77,7 @@ def _run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
     from .. import leanexe, leanstageb
     from ..runopts import SemOptions
     acc = Access()
-    if "(unsupported)" in (d.origin or "") or d.dispatch_kind not in ("threads", "threadgroups"):
+    if not_interpreted(d.origin) or d.dispatch_kind not in ("threads", "threadgroups"):
         acc.error = "pipeline not modelled"
         return acc
     sizes = {}
@@ -104,7 +104,8 @@ def _run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
             "access": {"time_limit_ms": int(time_limit * 1000), "simd": simd}}
     for again in (True, False):
         r = leanstageb.ask(str(ll), d, head_tgs, 0, MAX_STEPS, opt,
-                           time_limit + ASK_SLACK, keys, gaps=gaps, read=lambda path, r: dict(r, access=_masks(path, r)))
+                           time_limit + ASK_SLACK, keys, gaps=gaps,
+                           read=lambda path, r: dict(r, access=_masks(path, r)) if r.get("status") == "ok" else r)
         # a fast fp32 division needs the GPU's reciprocal table, which is measured
         # on first use (gpu/fastdiv.py): measure it, and leaneval starts again with it
         if not (again and leanstageb.measure_rcp(r.get("reason", ""))):
@@ -161,7 +162,7 @@ def _masks(path, r: dict) -> tuple:
     import numpy as np
     out: tuple = ({}, {}, {}, {})
     writer = {}
-    for k, *lens in r["access"]:
+    for k, *lens in r.get("access") or ():
         a = r["setup"]["allocs"][k]
         bid = a["store"]
         if not bid or bid.startswith("#"):  # an MTLBuffer without a recorded id: in no other op

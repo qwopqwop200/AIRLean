@@ -66,7 +66,9 @@ def airOfAnswer (j : Json) : Option Air := do
     | .obj kv => kv.toList.filterMap fun (k, v) => do pure (← k.toNat?, ← v.getStr?.toOption)
     | _ => []
   return { ro := natsOf m "ro", declared := natsOf m "declared", unused := natsOf m "unused",
-           declaredRo := natsOf m "declared_ro", types, forms }
+           declaredRo := natsOf m "declared_ro", types, forms,
+           texRo := natsOf m "tex_ro", texDeclared := natsOf m "tex_declared",
+           texUnused := natsOf m "tex_unused", texDeclaredRo := natsOf m "tex_declared_ro" }
 
 /-- The AIR facts of each dispatch key `kernel_air` names. -/
 def kernelAir (c : Cache) (j : Json) : IO (HashMap Key (Option Air)) := do
@@ -108,6 +110,14 @@ def fixupOf (f : Json) : Option HazardBind.Fixup :=
         | v => some v.getNat?.toOption }
   | _ => none
 
+def texBindsOf (o : Json) : List (Nat × String) :=
+  match o.getObjValD "textures" with
+  | .arr a => a.toList.filterMap fun t => do
+      let idx ← (t.getObjValD "index").getNat?.toOption
+      let bid ← (t.getObjValD "buffer").getStr?.toOption
+      if bid.isEmpty then none else some (idx, bid)
+  | _ => []
+
 /-- The line `o`, read as dispatch `d`, as `HazardBind` reads it. -/
 def lineOf (d : Rec.Dispatch) (o : Json) : Line :=
   let fx := match o.getObjValD "pointer_fixups" with | .arr a => a.toList.filterMap fixupOf | _ => []
@@ -115,7 +125,7 @@ def lineOf (d : Rec.Dispatch) (o : Json) : Line :=
     if b.size ≥ 4 then some (Codec.le32 b 0) else none
   { kernel := d.kernel, origin := d.origin, source := !(d.source.getD "").isEmpty,
     buffers := (d.buffers.map bindOf).toList, resources := (d.resources.map bindOf).toList,
-    fixups := fx, value1 := v1 }
+    fixups := fx, value1 := v1, texBindings := texBindsOf o }
 
 /-- Every dispatch line of `rec` by its own key; a key two lines share is left out. -/
 def readLines (c : Cache) (rec : String) : IO (HashMap Key Line) := do

@@ -1122,8 +1122,12 @@ def test_texture_bindings_are_described_and_their_writes_pending(tmp_path):
     # the texture's buffer and the blit's destination are written by the first command buffer
     assert [d.buffer(0).data_valid for d in ds[2:]] == [False, False]
     (t,) = load_traces(events_path(p)).values()
-    # after the dispatch through the buffer's texture, and the blit: what they wrote is not named
-    assert [(op.kind, op.bufs) for op in t.ops if op.kind != "dispatch"] == [("copy", {})] * 2
+    # E5: dispatch seq 0 names the buffer-backed texture's backing buffer, and copyFromTexture:toBuffer:
+    # names its destination buffer (readback)
+    d0 = next(op for op in t.ops if op.kind == "dispatch" and op.seq == 0)
+    assert t0["buffer"] in d0.bufs.values()
+    blits = [op for op in t.ops if op.kind != "dispatch"]
+    assert len(blits) == 1 and blits[0].kind == "copy" and blits[0].writes
     from airlean.analyze import analyze_dispatches
     a = analyze_dispatches(ds, gpu=False, workers=1)
     assert not a.coverage.not_analysed and not a.findings     # the interpreter models textures

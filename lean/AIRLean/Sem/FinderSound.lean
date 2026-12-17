@@ -843,31 +843,29 @@ private theorem pfRec_pres (r : Run) (s : FT) (l : Loc) (n : Nat) (write atomic 
     cases (atomic || n == 0 || r.init || !trk || !(l.space == 1 || l.space == 3)) <;>
       exact ⟨rfl, rfl, rfl, rfl⟩
 
-/-- `Run.access` records the access via `Run.hzRec` with `taint = s.rtaint` when `!s.quiet`
-(leaving `r.hz` unchanged when `s.quiet`), and always preserves `HzValid` and `HzMono`. -/
+/-- `Run.access` always records the access via `Run.hzRec` with `taint = s.rtaint` (including
+quiet texture writes into a backing buffer), and preserves `HzValid` and `HzMono`. -/
 theorem access_hzRec {r r' : Run} {j : Nat} {s s' : FT} {l : Loc} {n : Nat}
     {write atomic : Bool} {line : Nat} {m : Mem}
     (hv : HzValid r.hz) (h : r.access j s l n write atomic line m = .ok (r', s')) :
-    (s.quiet = true → r'.hz = r.hz) ∧
-    (s.quiet = false →
-      r'.hz.masks = (r.hzRec l n write atomic s.rtaint).hz.masks ∧
-      r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log) ∧
+    r'.hz.masks = (r.hzRec l n write atomic s.rtaint).hz.masks ∧
+    (r'.hz.track = r.hz.track ∧ r'.hz.log = r.hz.log) ∧
     HzValid r'.hz ∧ HzMono r.hz r'.hz := by
   have hr_hz : (r.hzRec l n write atomic s.rtaint).hz.track = r.hz.track ∧
       (r.hzRec l n write atomic s.rtaint).hz.log = r.hz.log := by
     have hm := (hzRec_mono hv l n write atomic s.rtaint).1
     exact ⟨hm.2.2.1, hm.2.1.trans hv.1.symm⟩
+  have hv1 : HzValid (r.hzRec l n write atomic s.rtaint).hz := hzRec_valid hv l n write atomic s.rtaint
+  have hm1 : HzMono r.hz (r.hzRec l n write atomic s.rtaint).hz := (hzRec_mono hv l n write atomic s.rtaint).1
   unfold Run.access at h
+  generalize hr1_eq : r.hzRec l n write atomic s.rtaint = r1 at hv1 hm1 hr_hz h
   cases hq : s.quiet with
   | true =>
     simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
     obtain ⟨rfl, _⟩ := h
-    exact ⟨fun _ => rfl, fun hf => (by cases hf), hv, HzMono.refl hv.1⟩
+    exact ⟨rfl, hr_hz, hv1, hm1⟩
   | false =>
     simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
-    have hv1 : HzValid (r.hzRec l n write atomic s.rtaint).hz := hzRec_valid hv l n write atomic s.rtaint
-    have hm1 : HzMono r.hz (r.hzRec l n write atomic s.rtaint).hz := (hzRec_mono hv l n write atomic s.rtaint).1
-    generalize hr1_eq : r.hzRec l n write atomic s.rtaint = r1 at hv1 hm1 hr_hz h
     have hr2_hz : (r1.pfRec { s with quiet := false, via := none } l n write atomic
         (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).hz = r1.hz :=
@@ -878,7 +876,7 @@ theorem access_hzRec {r r' : Run} {j : Nat} {s s' : FT} {l : Loc} {n : Nat}
     suffices hfields : r'.hz.masks = r1.hz.masks ∧ r'.hz.track = r1.hz.track ∧ r'.hz.log = r1.hz.log by
       have hv' := hzValid_of_fields hv1 hfields.1 hfields.2.1 hfields.2.2
       have hm1' := hzMono_of_fields hv1.1 hfields.1 hfields.2.1 hfields.2.2
-      exact ⟨fun ht => (by cases ht), fun _ => ⟨hfields.1, hfields.2.1.trans hr_hz.1, hfields.2.2.trans hr_hz.2⟩,
+      exact ⟨hfields.1, ⟨hfields.2.1.trans hr_hz.1, hfields.2.2.trans hr_hz.2⟩,
              hv', hm1.trans hm1'⟩
     cases hcond : (!r2.races || n == 0 || l.space > 3 ||
         !(if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
@@ -1304,17 +1302,17 @@ private theorem access_defOK {P : Fnd → Prop} (hP : Stable P) {r r' : Run} {j 
     (h : r.access j s l n write atomic line m = .ok (r', s')) :
     DefOK P r' ∧ PendingOK P r' := by
   unfold Run.access at h
+  have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
+  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq h
+  have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
+  have hp1 : PendingOK P r1 := by
+    intro f hf; rw [hr1_eq.2.2]; exact hp f (hr1_eq.2.1 ▸ hf)
   cases hq : s.quiet with
   | true =>
     simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, _⟩ := h; exact ⟨hr, hp⟩
+    obtain ⟨rfl, _⟩ := h; exact ⟨hr1, hp1⟩
   | false =>
     simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
-    have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
-    generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq h
-    have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
-    have hp1 : PendingOK P r1 := by
-      intro f hf; rw [hr1_eq.2.2]; exact hp f (hr1_eq.2.1 ▸ hf)
     have hr2_eq := (pfRec_pres r1 { s with quiet := false, via := none } l n write atomic
         (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).2
@@ -2156,16 +2154,16 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
     (h : r.access j s l n write atomic line m = .ok (r', s')) :
     DefOK P r' ∧ PendingFndOK P r' ∧ s'.pendAt = s.pendAt := by
   unfold Run.access at h
+  have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
+  generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq h
+  have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
+  have hp1 : PendingFndOK P r1 := by intro f hf; exact hp f (hr1_eq.2.1 ▸ hf)
   cases hq : s.quiet with
   | true =>
     simp only [hq, ↓reduceIte, pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-    obtain ⟨rfl, rfl⟩ := h; exact ⟨hr, hp, rfl⟩
+    obtain ⟨rfl, rfl⟩ := h; exact ⟨hr1, hp1, rfl⟩
   | false =>
     simp only [hq, Bool.false_eq_true, ↓reduceIte] at h
-    have hr1_eq := hzRec_pres_def (r := r) l n write atomic s.rtaint
-    generalize hr1_def : r.hzRec l n write atomic s.rtaint = r1 at hr1_eq h
-    have hr1 : DefOK P r1 := by intro k g hk hd; rw [hr1_eq.1] at hk; exact hr k g hk hd
-    have hp1 : PendingFndOK P r1 := by intro f hf; exact hp f (hr1_eq.2.1 ▸ hf)
     have hr2_eq := (pfRec_pres r1 { s with quiet := false, via := none } l n write atomic
         (if atomic then r1.rc.trkW.contains l.alloc || r1.rc.trkR.contains l.alloc
          else if write then r1.rc.trkW.contains l.alloc else r1.rc.trkR.contains l.alloc) line).2

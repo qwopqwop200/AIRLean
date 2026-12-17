@@ -45,6 +45,10 @@ structure Air where
   declaredRo : List Nat
   types : List (Nat × String)
   forms : Bool
+  texRo : List Nat := []
+  texDeclared : List Nat := []
+  texUnused : List Nat := []
+  texDeclaredRo : List Nat := []
 
 /-- A recorded binding as these facts read it. -/
 structure Bind where
@@ -79,14 +83,23 @@ structure Line where
   fixups : List Fixup
   /-- the first four bytes, little-endian, of its setBytes argument at index 1 -/
   value1 : Option Nat := none
+  /-- buffer-backed textures bound by this launch: `(texture_index, backing_buffer_id)` -/
+  texBindings : List (Nat × String) := []
 
 /-- Index `i` (an `Int`) is in `l`. -/
 def has (l : List Nat) (i : Int) : Bool := decide (0 ≤ i) && l.contains i.toNat
 
 def sub (s t : String) : Bool := (s.splitOn t).length > 1
 
-/-- The kernel's AIR facts, unless the launch is not one the AIR describes (`(unsupported)`). -/
-def modesOf (d : Line) (a : Option Air) : Option Air := if sub d.origin "(unsupported)" then none else a
+/-- Words of `origin` that say the pipeline is not modelled (`Verdict.Guards.notInterpreted`):
+`textures-bound(unsupported)` is modelled by Stage B and AIR texture modes, so it does not drop
+AIR facts. -/
+def hasOtherUnsupported (origin : String) : Bool :=
+  (origin.splitOn " ").any fun w => w.endsWith "(unsupported)" && w != "textures-bound(unsupported)"
+
+/-- The kernel's AIR facts, unless the launch is not one the AIR describes (`(unsupported)` other
+than `textures-bound(unsupported)`). -/
+def modesOf (d : Line) (a : Option Air) : Option Air := if hasOtherUnsupported d.origin then none else a
 
 def skips (decl : Option (List Nat)) (f : Fixup) : Bool :=
   match decl with
@@ -110,16 +123,24 @@ def pointerTargets (d : Line) (a : Option Air) : List String :=
 /-- The indices `d` binds buffer `bid` at. -/
 def idx (d : Line) (bid : String) : List Int := (d.buffers.filter (·.bid == bid)).map (·.index)
 
+/-- The texture indices `d` binds buffer-backed textures backed by `bid` at. -/
+def texIdx (d : Line) (bid : String) : List Nat := (d.texBindings.filter (·.2 == bid)).map (·.1)
+
 /-- `bindings_ref.only_reads`. -/
 def onlyReads (d : Line) (a : Option Air) (bid : String) : Bool :=
   !(pointerTargets d a).contains bid && match modesOf d a with
-    | some m => !(idx d bid).isEmpty && (idx d bid).all fun i => has m.ro i || !has m.declared i
+    | some m =>
+      (!(idx d bid).isEmpty || !(texIdx d bid).isEmpty) &&
+      (idx d bid).all (fun i => has m.ro i || !has m.declared i) &&
+      (texIdx d bid).all (fun j => m.texRo.contains j || !m.texDeclared.contains j)
     | none => false
 
 /-- `bindings_ref.no_access`. -/
 def noAccess (d : Line) (a : Option Air) (bid : String) : Bool :=
   !(pointerTargets d a).contains bid && match modesOf d a with
-    | some m => (idx d bid).all fun i => !has m.declared i || has m.unused i
+    | some m =>
+      (idx d bid).all (fun i => !has m.declared i || has m.unused i) &&
+      (texIdx d bid).all (fun j => !m.texDeclared.contains j || m.texUnused.contains j)
     | none => false
 
 /-- `bindings_ref.may_write` of a dispatch (none: it has no line). -/
@@ -128,7 +149,10 @@ def mayWrite (d : Option Line) (a : Option Air) (bid : String) : Bool :=
   | none => true
   | some l => match modesOf l a with
     | none => true
-    | some m => (idx l bid).isEmpty || !(idx l bid).all (has m.declaredRo)
+    | some m =>
+      ((idx l bid).isEmpty && (texIdx l bid).isEmpty) ||
+      !(idx l bid).all (has m.declaredRo) ||
+      !(texIdx l bid).all (m.texDeclaredRo.contains ·)
 
 /-- An operation of the trace: a dispatch (its line, if one, and its kernel's AIR facts) or a
 blit (the uid it writes). -/
@@ -394,12 +418,14 @@ theorem untaint_disjoint {b : Bind} {peer : Int → Option (Line × Option Air)}
 
 /-! ## May-write and no-access -/
 
-/-- **A binding read as never written is declared read-only at every index.** `mayWrite` is
-false only for a dispatch with a line whose AIR facts are known, that binds the buffer at least
-once, each time at an argument the AIR declares read-only (access `read` or the constant address
-space): what Metal's hazard tracking goes by (the may-write edges of `CmdOrder`). -/
+/-- **A binding read as never written is declared read-only at every buffer and buffer-backed
+texture index.** `mayWrite` is false only for a dispatch with a line whose AIR facts are known,
+that binds the buffer at least once (as a raw buffer or buffer-backed texture), each time at an
+argument the AIR declares read-only (`read`, `sample`, or `constant` address space). -/
 theorem mayWrite_false {d : Option Line} {a : Option Air} {bid : String} (h : mayWrite d a bid = false) :
-    ∃ l m, d = some l ∧ modesOf l a = some m ∧ idx l bid ≠ [] ∧ ∀ i ∈ idx l bid, has m.declaredRo i = true := by
+    ∃ l m, d = some l ∧ modesOf l a = some m ∧ (idx l bid ≠ [] ∨ texIdx l bid ≠ []) ∧
+      (∀ i ∈ idx l bid, has m.declaredRo i = true) ∧
+      (∀ j ∈ texIdx l bid, m.texDeclaredRo.contains j = true) := by
   unfold mayWrite at h
   cases d with
   | none => simp at h
@@ -407,15 +433,17 @@ theorem mayWrite_false {d : Option Line} {a : Option Air} {bid : String} (h : ma
     cases hm : modesOf l a with
     | none => simp [hm] at h
     | some m =>
-      simp only [hm, Bool.or_eq_false_iff, List.isEmpty_eq_false_iff, Bool.not_eq_false', List.all_eq_true] at h
-      exact ⟨l, m, rfl, hm, h.1, h.2⟩
+      simp only [hm, Bool.or_eq_false_iff, Bool.and_eq_false_iff, List.isEmpty_eq_false_iff,
+        Bool.not_eq_false', List.all_eq_true] at h
+      exact ⟨l, m, rfl, hm, h.1.1, h.1.2, h.2⟩
 
 /-- **An operation read as not accessing a buffer.** `raceMode` is 0 only for a dispatch with a
 line whose AIR facts are known, where the buffer is no target of a stored pointer and every
-binding of it is at an index the AIR does not declare, or declares unused. -/
+buffer and buffer-backed texture binding of it is undeclared or unused. -/
 theorem raceMode_zero {k : OpK} {u : Nat} {bid : String} (h : raceMode k u bid = 0) :
     ∃ l a m, k = .dispatch (some l) a ∧ modesOf l a = some m ∧ bid ∉ pointerTargets l a ∧
-      ∀ i ∈ idx l bid, has m.declared i = false ∨ has m.unused i = true := by
+      (∀ i ∈ idx l bid, has m.declared i = false ∨ has m.unused i = true) ∧
+      (∀ j ∈ texIdx l bid, m.texDeclared.contains j = false ∨ m.texUnused.contains j = true) := by
   cases k with
   | blit dst => simp [raceMode] at h
   | dispatch d a =>
@@ -429,8 +457,8 @@ theorem raceMode_zero {k : OpK} {u : Nat} {bid : String} (h : raceMode k u bid =
         cases hm : modesOf l a with
         | none => simp [hm] at hn
         | some m =>
-          simp only [hm, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hn
-          refine ⟨l, a, m, rfl, hm, by simpa using hn.1, hn.2⟩
+          simp only [hm, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at hn
+          refine ⟨l, a, m, rfl, hm, by simpa using hn.1, hn.2.1, hn.2.2⟩
     · omega
 
 end AIRLean.HazardBind
