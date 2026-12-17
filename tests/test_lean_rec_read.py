@@ -126,10 +126,9 @@ def same_as_python(bins: Path, recs: list) -> int:
 
 
 def test_shipped_and_out_recordings(bins):
-    """Every events file under tests/fixtures and out/ (read in place)."""
-    recs = sorted(str(p)[:-len(".events.jsonl")] for d in (FIXTURES, OUT) if d.is_dir()
-                  for p in d.rglob("*.events.jsonl"))
-    assert len([r for r in recs if r.startswith(str(FIXTURES))]) >= 13
+    """Every events file under tests/fixtures (read in place; local out/ runs under @pytest.mark.corpus)."""
+    recs = sorted(str(p)[:-len(".events.jsonl")] for p in FIXTURES.rglob("*.events.jsonl"))
+    assert len(recs) >= 13
     # the v0 and v1.0 corpus recordings run an exec without epochs: two images under one pid
     assert same_as_python(bins, recs) >= 2
 
@@ -277,9 +276,9 @@ def py_launches(rec):
         return "error"
 
 
-def _recordings(tmp_path) -> list:
-    """The format corpus, the v0.1 golden recordings, the regression fixtures and hazard traces,
-    and every recording under out/."""
+def _recordings(tmp_path, *, include_out: bool = False) -> list:
+    """The format corpus, the v0.1 golden recordings, and the regression/hazard fixtures
+    (local out/ is included only when `include_out=True`, under @pytest.mark.corpus)."""
     recs = []
     for v in VERSIONS:
         (tmp_path / v).mkdir()
@@ -291,7 +290,7 @@ def _recordings(tmp_path) -> list:
         _unzip(FIX / d, tmp_path / d)
         recs += sorted(p for p in (tmp_path / d).glob("*.jsonl") if p.name.count(".") == 1
                        or p.name.endswith(".dispatch.jsonl"))
-    if OUT.is_dir():
+    if include_out and OUT.is_dir():
         recs += sorted(p for p in OUT.rglob("*.jsonl") if p.name.count(".") == 1)
     return recs
 
@@ -564,10 +563,9 @@ OBS_CASES = {
 
 def test_observations(bins, tmp_path):
     """The Metal API table, indirect commands, failed command buffers and host traps Lean reads
-    equal Python's on every recording under tests/fixtures and out/ and on one case per reader
+    equal Python's on every shipped recording under tests/fixtures and on one case per reader
     rule; API-validation notes and indirect commands come from the meta and dispatch files."""
-    recs = sorted(str(p)[:-len(".events.jsonl")] for d in (FIXTURES, OUT) if d.is_dir()
-                  for p in d.rglob("*.events.jsonl"))
+    recs = sorted(str(p)[:-len(".events.jsonl")] for p in FIXTURES.rglob("*.events.jsonl"))
     for i, (name, evs) in enumerate(OBS_CASES.items()):
         evs = [{"n": n, "pid": 3, **e} for n, e in enumerate(evs)]
         recs.append(_write(tmp_path / f"o{i}.jsonl", evs))
@@ -642,10 +640,10 @@ def _snapshots(path: Path) -> str:
 
 def test_bytes_before(bins, tmp_path):
     """The byte a dispatch saw before it ran equals hazard.access._input_bytes of its snapshots,
-    at offsets around every binding of the dispatches of the shipped and out/ recordings and of
-    `_snapshots`."""
-    recs = sorted(str(p)[:-len(".events.jsonl")] for d in (FIXTURES, OUT) if d.is_dir()
-                  for p in d.rglob("*.events.jsonl")) + [_snapshots(tmp_path / "s.jsonl")]
+    at offsets around every binding of the dispatches of the shipped recordings and `_snapshots`."""
+    recs = sorted(str(p)[:-len(".events.jsonl")] for p in FIXTURES.rglob("*.events.jsonl")) + [
+        _snapshots(tmp_path / "s.jsonl")
+    ]
     rng, checked, not_valid = random.Random(3), 0, 0
     for rec in recs:
         try:
@@ -760,8 +758,7 @@ def test_residency_rows(tmp_path):
              {"phase": "exit", "pid": 6, "census": {"calls": [], "complete": True}},
              {"phase": "exec-failed", "pid": 6}]
     Path(f"{m}.meta.jsonl").write_text("".join(json.dumps(x) + "\n" for x in lines))
-    recs = [m] + sorted(Path(str(p)[:-len(".meta.jsonl")]) for d in (FIXTURES, OUT) if d.is_dir()
-                        for p in d.rglob("*.meta.jsonl"))
+    recs = [m] + sorted(Path(str(p)[:-len(".meta.jsonl")]) for p in FIXTURES.rglob("*.meta.jsonl"))
     seen = set()
     for rec in recs:
         imgs = meta_images(rec)
@@ -774,3 +771,22 @@ def test_residency_rows(tmp_path):
         assert got["residency"] == want["residency"], rec
         seen |= {w[0] for w in got["residency"]}
     assert seen == {"complete", "late", "unhooked", "incomplete", "no-census"}
+
+
+@pytest.mark.corpus
+def test_out_recordings_corpus(bins):
+    """L7: compare Lean vs Python readers on any local recordings under out/ (corpus-only)."""
+    if not OUT.is_dir():
+        pytest.skip("no local out/ directory")
+    ev_recs = sorted(str(p)[:-len(".events.jsonl")] for p in OUT.rglob("*.events.jsonl"))
+    if ev_recs:
+        same_as_python(bins, ev_recs)
+        same_obs(bins, ev_recs)
+    all_recs = sorted(p for p in OUT.rglob("*.jsonl") if p.name.count(".") == 1)
+    if all_recs:
+        for cmd, py in (("launches", py_launches), ("sigs", py_sigs)):
+            r = subprocess.run([str(bins / "recread"), cmd, *map(str, all_recs)],
+                               capture_output=True, text=True, timeout=1800)
+            got = {x["recording"]: x.get(cmd, "error") for x in map(json.loads, r.stdout.splitlines())}
+            for rec in all_recs:
+                assert got[str(rec)] == py(rec), rec
