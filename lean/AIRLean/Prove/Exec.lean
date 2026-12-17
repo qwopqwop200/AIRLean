@@ -354,9 +354,9 @@ def castS (c : Code) (op : CastOp) (src dst : Ty) (x : SV) (put : SV → SOut) :
     unless w0 == w && okW w do unsup "int to float width"
     return put (.flt ko (← opq (.itof (op == .sitofp) w ko) y))
   | .addrspacecast =>
-    let .ptr _ al o := x | unsup "addrspacecast operand"
+    let .ptr as0 al o := x | unsup "addrspacecast operand"
     let .ptr _ as := dst | unsup "addrspacecast type"
-    return put (.ptr as al o)
+    return put (.ptr (if al == 0 then as else as0) al o)
   | _ => unsup s!"cast {reprStr op}"
 
 /-- Execute the instruction at the thread's pc (`Eval.step` on symbolic values). -/
@@ -437,14 +437,14 @@ def step (c : Code) (th : STh) : SM SOut := do
   | .load ty a _ =>
     match ← fetch a with
     | p@(.ptr as _ _) =>
-      if as == 0 then unsup "private memory" else
+      if as == 0 || as == 4 then unsup "private memory" else
       pure (.load ty p ins.dst ⟨th.pc + 1, regs, steps⟩)
     | _ => unsup "load address"
   | .store ty v a _ =>
     let x ← fetch v
     match ← fetch a with
     | p@(.ptr as _ _) =>
-      if as == 0 then unsup "private memory" else
+      if as == 0 || as == 4 then unsup "private memory" else
       pure (.store ty x p ⟨th.pc + 1, regs, steps⟩)
     | _ => unsup "store address"
   | .ext name rty args =>

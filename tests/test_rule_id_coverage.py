@@ -108,6 +108,17 @@ def _case_dead_object(tmp_path: Path, positive: bool) -> bool:
     return "dead-object" in _run_lean(tmp_path, f"dead_{positive}", body, extra)
 
 
+def _case_constant_write(tmp_path: Path, positive: bool) -> bool:
+    extra = "\n@c = internal addrspace(2) constant [4 x i32] [i32 1, i32 2, i32 3, i32 4], align 4\n"
+    if positive:
+        body = ("  %p = getelementptr inbounds [4 x i32], [4 x i32] addrspace(2)* @c, i32 0, i32 %gid\n"
+                "  store i32 9, i32 addrspace(2)* %p, align 4\n  ret void")
+    else:
+        body = ("  %p = getelementptr inbounds [4 x i32], [4 x i32] addrspace(2)* @c, i32 0, i32 %gid\n"
+                "  %v = load i32, i32 addrspace(2)* %p, align 4\n" + STORE)
+    return "constant-write" in _run_lean(tmp_path, f"constw_{positive}", body, extra)
+
+
 def _case_misaligned(tmp_path: Path, positive: bool) -> bool:
     off = "1" if positive else "0"
     body = (f"  %p = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 {off}\n"
@@ -489,6 +500,7 @@ CASES = {
     "null-access": _case_null_access,
     "gep-roundtrip": _case_gep_roundtrip,
     "dead-object": _case_dead_object,
+    "constant-write": _case_constant_write,
     "misaligned": _case_misaligned,
     "race-threadgroup": _case_race_threadgroup,
     "race-device": _case_race_device,

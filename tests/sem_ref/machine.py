@@ -1667,6 +1667,19 @@ class Machine:
             self.add_finding(kind, tier, line, msg, th=th.wit, address=where, details=det,
                              rule=rule)
             return None
+        if write and a.space == 2 and th.tgs.lin != -1:
+            tier = self.tier(taint, badp is not None and is_tainted(badp))
+            msg = f"write of {n} bytes to read-only constant memory {a.name} at offset {o}"
+            det = {"alloc": a.name, "size": a.size, "offset": o, "bytes": n}
+            if badp is not None and badp.kind == "gep-oob":
+                det["gep_line"] = badp.line
+            if sp and is_approx(sp):
+                det["approximate"] = True
+                msg += (" (the address depends on an approximate fast-math / transcendental "
+                        "result: the GPU may compute a different value)")
+            self.add_finding("oob-write", tier, line, msg, th=th.wit, address=a.describe(o, n),
+                             details=det, rule="constant-write")
+            return None
         if badp is not None and badp.kind == "gep-oob":
             self.add_finding(kind, SUSPECT, line,
                              f"access through a pointer formed by an out-of-bounds inbounds "

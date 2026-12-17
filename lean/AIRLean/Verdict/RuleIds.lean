@@ -17,6 +17,7 @@ def ruleIds : List (String × String) := [
   ("null-access", "LangRef: an access through a null or invalid pointer is UB"),
   ("gep-roundtrip", "LangRef getelementptr inbounds: a pointer outside its object is poison, also when later arithmetic brings it back (SUSPECT only: the access is in bounds)"),
   ("dead-object", "LangRef llvm.lifetime.end: an access outside the object's lifetime is UB"),
+  ("constant-write", "MSL 4.1 constant address space: writing to read-only constant memory is UB"),
   ("misaligned", "LangRef load/store: an address below the stated `align` is UB"),
   ("race-threadgroup", "MSL memory model: conflicting non-atomic accesses of one threadgroup with no barrier in between (race-free epochs are schedule independent: lean/AIRLean/Epoch.lean)"),
   ("race-device", "MSL memory model: conflicting non-atomic accesses of different threadgroups with no happens-before order (release/acquire atomics or fences)"),

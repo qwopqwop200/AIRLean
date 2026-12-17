@@ -418,7 +418,7 @@ def insertVal : Val → List Nat → Val → R Val
 
 /-- A pointer into shared memory that `p` hands to the scheduler. -/
 @[inline] def Prog.shared (p : Prog) : Val → Bool
-  | .ptr as q => p.yieldShared && (as != 0 || p.sharedAlloc q.alloc)
+  | .ptr as q => p.yieldShared && (if p.sharedAlloc q.alloc then true else as != 0 && as != 4)
   | _ => false
 
 /-- The pointer operand of a memory access. -/

@@ -203,6 +203,7 @@ def faultText : Fault → String
   | .oob a off n size w => s!"{if w then "write" else "read"} of {n} bytes at {off} of allocation {a} (size {size})"
   | .nullDeref w => s!"{if w then "write" else "read"} through null"
   | .dead a w => s!"{if w then "write" else "read"} of dead allocation {a}"
+  | .constWrite a off n => s!"write of {n} bytes to read-only constant allocation {a} at {off}"
   | .divByZero => "division by zero"
   | .divOverflow => "division overflow"
   | .unreachable => "unreachable"

@@ -471,6 +471,18 @@ def _finding(L, f) -> Finding:
         msg = f"{'write' if kind == 'oob-write' else 'read'} of {n} bytes of dead {a.name} at +{o}"
         address = a.describe(o, n)
         det = {"alloc": a.name, "size": a.size, "offset": o, "bytes": n, "dead": True}
+    elif rule == "constant-write":
+        a = L.alloc(fact["alloc"], fact["size"])
+        o, n = fact["offset"], fact["bytes"]
+        msg = f"write of {n} bytes to read-only constant memory {a.name} at offset {o}"
+        address = a.describe(o, n)
+        det = {"alloc": a.name, "size": a.size, "offset": o, "bytes": n}
+        if x["gep_line"]:
+            det["gep_line"] = x["gep_line"]
+        if x.get("approximate"):
+            det["approximate"] = True
+            msg += (" (the address depends on an approximate fast-math / transcendental "
+                    "result: the GPU may compute a different value)")
     elif rule == "gep-roundtrip":
         a = L.alloc(x["alloc"], 0)
         msg = (f"access through a pointer formed by an out-of-bounds inbounds GEP (line "

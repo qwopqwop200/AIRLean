@@ -95,7 +95,8 @@ def semRule (f : Finding) : Option String :=
     some "interpreter finding on a pipeline the interpreter does not model"
   else
     let oob : Option (Option String) :=
-      if OOB.contains f.kind && !truthy (f.d "dead") && has "offset" && has "size" && has "bytes" then
+      if OOB.contains f.kind && !truthy (f.d "dead") && !pyEq (f.d "rule") (.str "constant-write") &&
+          has "offset" && has "size" && has "bytes" then
         match detInt f "offset", detInt f "bytes", detInt f "size" with
         | some o, some n, some size =>
           if 0 ≤ o && o + n ≤ size then
@@ -926,15 +927,16 @@ theorem gate_rank (f : Finding) (p : Bool) : rank f.tier ≤ rank (gate f p).2 :
     · simp [h1, h2]
 
 /-- An interpreter DEFINITE out-of-bounds access needs an access outside its allocation (or a
-dead allocation). -/
+dead allocation, or a write to read-only constant memory). -/
 theorem sem_oob_inside (f : Finding) (hk : f.kind ∈ OOB) (ht : f.tier = DEFINITE)
     (hs : source f = .str "sem") (ha : appleCode f = false) (hn : notInterpreted f.origin = [])
-    (hd : truthy (f.d "dead") = false) (o n size : Int)
+    (hd : truthy (f.d "dead") = false) (hc : pyEq (f.d "rule") (.str "constant-write") = false)
+    (o n size : Int)
     (ho : get? f.details "offset" = some (.num ⟨o, 0⟩)) (hb : get? f.details "bytes" = some (.num ⟨n, 0⟩))
     (hz : get? f.details "size" = some (.num ⟨size, 0⟩)) (hin : 0 ≤ o ∧ o + n ≤ size) :
     (violation f).isSome := by
   rw [violation_rule f "sem" semRule (.inr ht) ha hs (by simp [rules])]
-  simp [semRule, ht, DEFINITE, CONFIRMED, hn, hk, hd, ho, hb, hz, detInt, get, int?, hin]
+  simp [semRule, ht, DEFINITE, CONFIRMED, hn, hk, hd, hc, ho, hb, hz, detInt, get, int?, hin]
 
 /-- A CONFIRMED GPU/interpreter mismatch passes only on the exact path without caps, with the
 format-confusion signature, or with a confirmed merged-load model. -/

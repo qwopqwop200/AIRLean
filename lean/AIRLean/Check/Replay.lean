@@ -91,6 +91,7 @@ inductive Expect where
   | oob (write : Bool) (off : Int) (bytes size : Nat) (alloc : String)
   | null (write : Bool)
   | dead (write : Bool)
+  | constWrite
   | divZero
   | divOverflow
   | unreachable
@@ -157,6 +158,7 @@ def claimOf (f : Json) : Except String Claim := do
     | _, _, _, _ => throw "the out-of-bounds fact is incomplete"
   | "null-access" => if oob then mk (.null write) else throw s!"{kind} with rule {rule}"
   | "dead-object" => if oob then mk (.dead write) else throw s!"{kind} with rule {rule}"
+  | "constant-write" => if kind == "oob-write" then mk .constWrite else throw s!"{kind} with rule {rule}"
   | "div-by-zero" =>
     if kind == "div-by-zero" then mk .divZero else throw s!"{kind} with rule {rule}"
   | "sdiv-overflow" =>
@@ -1246,7 +1248,7 @@ inductive After (P : Type) where
 
 /-- An access out of bounds, through null or of a dead allocation (`machine.check_access`). -/
 def accessFault : Fault → Bool
-  | .oob .. | .nullDeref _ | .dead .. => true
+  | .oob .. | .nullDeref _ | .dead .. | .constWrite .. => true
   | _ => false
 
 /-- A division by zero, a signed overflow or a poison divisor (`compile.make_int_scalar_fn`). -/
@@ -2017,6 +2019,7 @@ def faultText (f : Fault) : String :=
   | .oob _ o n s w => s!"{rw w} of {n} bytes at offset {o} of an allocation of {s} bytes"
   | .nullDeref w => s!"{rw w} through a null pointer"
   | .dead _ w => s!"{rw w} of a dead allocation"
+  | .constWrite _ o n => s!"write of {n} bytes to read-only constant memory at offset {o}"
   | .divByZero => "division by zero"
   | .divOverflow => "signed division overflow"
   | .unreachable => "unreachable executed"
@@ -2033,6 +2036,7 @@ def expectText : Expect → String
   | .oob w o n s a => s!"{rw w} of {n} bytes at offset {o} of {a}, size {s}"
   | .null w => s!"{rw w} through a null pointer"
   | .dead w => s!"{rw w} of a dead allocation"
+  | .constWrite => "write to read-only constant memory"
   | .divZero => "division by zero"
   | .divOverflow => "signed division overflow"
   | .unreachable => "unreachable executed"
@@ -2070,6 +2074,7 @@ def same (names : Array (Nat × String)) (priv : Nat → Bool) (e : Expect) (f :
        else names.any fun (id, nm) => id == al && nameIs a nm)
   | .null w, .nullDeref w' => w == w'
   | .dead w, .dead _ w' => w == w'
+  | .constWrite, .constWrite .. => true
   | .divZero, .divByZero | .divOverflow, .divOverflow | .unreachable, .unreachable => true
   | .poison u, .poisonUse w =>
     u == w || (u == "branch" && (w == "branch condition" || w == "switch condition"))
@@ -3211,22 +3216,35 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let prog := unknowns mod (approxNotes (Eval.prepare mach.ops mod (la.globals.lookup ·))
     (if mach.measured then some ftz else none))
   let some fi := prog.find? d.kernel | return un "the kernel was not compiled"
-  let genericSet : Std.HashSet Nat :=
-    la.allocs.foldl (fun s (as, a, _) => if as == 0 then s.insert a else s) {}
+  let (genericSet, sharedSet, spaceMap) : Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat AddrSpace :=
+    la.allocs.foldl (fun (g, sh, sp) (as, a, _) =>
+      (if as == 0 then g.insert a else g, sh.insert a, sp.insert a as)) ({}, {}, {})
   let generic (a : Nat) : Bool := genericSet.contains a
-  let q : Eval.Prog := { prog with yieldShared := true, sharedAlloc := generic }
+  let q : Eval.Prog := { prog with yieldShared := true, sharedAlloc := sharedSet.contains }
   -- shared allocations neither grow nor die during the run: probe them as set up, and give
   -- their sizes (an access at a negative offset is out of bounds)
-  let probe (ptr : Ptr) (n : Nat) (w : Bool) : Option Fault := mach.probe la.mem ptr n w
-  let cd := { mach.codec with allocSize := mach.allocSize la.mem, generic }
+  let probeOf (allowConst : Bool) (ptr : Ptr) (n : Nat) (w : Bool) : Option Fault :=
+    match mach.probe la.mem ptr n w with
+    | some (.constWrite ..) => if allowConst then none else some (.constWrite ptr.alloc ptr.off n)
+    | f => f
+  let probe := probeOf false
+  let roCheck (bm : Group.Mem M) : Group.Mem M :=
+    { load := bm.load
+      store := fun m l bs =>
+        if l.space < 4 then
+          match probe ⟨l.alloc, l.off⟩ bs.size true with
+          | some f@(.constWrite ..) => throw f
+          | _ => bm.store m l bs
+        else bm.store m l bs }
+  let cd := { mach.codec with allocSize := mach.allocSize la.mem, generic, allocSpace := spaceMap.get? }
   let ops := approxOps mach.ops poisonOf
   -- `simdgroup_matrix` products are unknown, except on a GPU whose fma chain was measured
   let mma := if mach.measured then {} else mmaLines mod
   let tprios := tensorPrios mod
   let hasSpecUlp := q.fns.any fun fn => fn.code.any fun ins => ins.note &&& noteSpecUlp != 0
-  let go (ops : Ops P) (want : Nat → Nat → Fault → Bool) (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) :
-      Group.Yield (RTh P) M :=
-    rgo (M := M) ops prog cd lim.stepCap poisonOf probe want unk la.slots la.ga
+  let go (ops : Ops P) (prb : Ptr → Nat → Bool → Option Fault) (want : Nat → Nat → Fault → Bool)
+      (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
+    rgo (M := M) ops prog cd lim.stepCap poisonOf prb want unk la.slots la.ga
       { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf, tprios }
       q hasSpecUlp (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
@@ -3237,7 +3255,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
     let ctx : ThreadCtx :=
       { tg := ⟨0, 0, 0⟩, lid := ⟨0, 0, 0⟩, tsz := one, dispatchTsz := one, tgs := one, grid := one, tidx := 0 }
     let .ok t := Eval.start prog ctx sfi #[] | return un s!"static initialiser {name} cannot start"
-    let nx := go ops (fun _ _ _ => false) (fun _ => false) {}
+    let nx := go ops (probeOf true) (fun _ _ _ => false) (fun _ => false) {}
     let .ok (st, true) := Group.loop nx mach.bytes lim.moveCap
         (Group.start nx (fun _ => { th := { t, pm := mach.priv 0 }, idx := 0 }) 1 0 mem) []
       | return un s!"static initialiser {name} does not finish"
@@ -3282,8 +3300,9 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let runOnce (ops : Ops P) (nanExact : Bool) (bytes : Group.Mem M) (want : Nat → Nat → Fault → Bool)
       (unk : Nat → Bool) (hk : Hooks) (cap : Nat) (tg : Array Nat) (m : M) :
       Except String (Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)) := do
+    let bytes := roCheck bytes
     let ths := (← threadsOf tg).map ({ · with nanExact })
-    let nx := go ops want unk hk
+    let nx := go ops probe want unk hk
     let port := replayPort ops cd bytes poisonOf probe want unk la.slots mach.isPrivate la.allocs hk
     let st := Group.start nx (fun j => ths.getD j default) ths.size (tgLinOf tg) m
     pure (replayLoop nx bytes port poisonOf lim.moveCap { st with traceCap := cap })

@@ -103,7 +103,9 @@ def factFalse (d : Dispatch) (f : Json) : Option String := Id.run do
   let kind := (get? f "kind").getD .null
   let fact := (get? f "fact").getD .null
   let num k := (get? fact k).bind intOf
-  if kind == .str "oob-read" || kind == .str "oob-write" then
+  if (kind == .str "oob-read" || kind == .str "oob-write") &&
+      get? fact "rule" != some (.str "dead-object") &&
+      get? fact "rule" != some (.str "constant-write") then
     if let (some o, some n, some size) := (num "offset", num "bytes", num "size") then
       if 0 ≤ o && o + n ≤ size then
         return some s!"the access [{o}, {o + n}) lies inside size {size}"

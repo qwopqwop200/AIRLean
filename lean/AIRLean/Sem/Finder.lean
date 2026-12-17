@@ -82,6 +82,7 @@ def faultText : Fault → String
   | .oob a off n size w => s!"{if w then "write" else "read"} of {n} bytes at {off} of allocation {a} (size {size})"
   | .nullDeref w => s!"{if w then "write" else "read"} through null"
   | .dead a w => s!"{if w then "write" else "read"} of dead allocation {a}"
+  | .constWrite a off n => s!"write of {n} bytes to read-only constant allocation {a} at +{off}"
   | .divByZero => "division by zero"
   | .divOverflow => "division overflow"
   | .unreachable => "unreachable"
@@ -171,6 +172,8 @@ structure Cfg where
   env : Env Concrete.Priv
   cd : GroupEval.Codec
   cap : Nat
+  /-- Static initialisers may populate `constant` (`addrspace(2)`) globals before kernel entry. -/
+  inInit : Bool := false
   shared : Std.HashMap Nat AInfo
   zero : Ty → R Val
   /-- Allocations whose tensor extent the program declared (`oob-annotated`). -/
@@ -564,6 +567,11 @@ def accessFnd (ctx : ThreadCtx) (kind : String) (line : Nat) (pa : Path) (a : Sh
         gepLine := match a.bad with
           | some b => if b.kind == .gepOob then b.line else 0
           | none => 0 }
+
+/-- A write to read-only `constant` (`addrspace(2)`) memory (`rule := "constant-write"`). -/
+def constWriteFnd (ctx : ThreadCtx) (line : Nat) (pa : Path) (a : Sh) (q : Ptr) (n : Nat) :
+    Except String Fnd :=
+  (accessFnd ctx "oob-write" line pa a q n).map fun f => { f with rule := "constant-write" }
 
 /-- The interpreter's `WILD` address (`state.WILD`), as a raw pointer. -/
 def wild : Int := -2 ^ 63
@@ -1312,6 +1320,16 @@ def elemStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd) (p
     let x ← accessFnd ft.g.t.ctx "oob-write" line pa a q n
     pure (ms, { fs with fs := fs.fs ++ pre.push x }, none)
   | some i =>
+    if !c.inInit && i.space == 2 then
+      let pre := match a.bad with
+        | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
+          | some x => #[x]
+          | none => #[]
+        | none => #[]
+      let pre ← convAll c.annotated ft line pre
+      let x ← constWriteFnd ft.g.t.ctx line pa a q n
+      pure (ms, { fs with fs := fs.fs ++ pre.push x }, none)
+    else
     let (out, taint) := addrUse true line pa a #[]
     let new ← convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n))
     let new := if n > 1 && (q.off.toNat + i.abase) % n != 0 then
@@ -1334,7 +1352,7 @@ def elemStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd) (p
     let ms := match ms.get? q.alloc with
       | some _ => ms.modify q.alloc fun (cell, sp) => (storeSh sv q.off.toNat cell lt, sp)
       | none => taintEverything ms
-    let ss ← match GroupEval.locOf p >>= fun l => c.cd.enc ety v >>= GroupEval.storeOf l n with
+    let ss ← match GroupEval.locAt c.cd p n true >>= fun l => c.cd.enc ety v >>= GroupEval.storeOf l n with
       | .ok ss => pure ss
       | .error f => throw s!"{faultText f} at line {line}"
     pure (ms, { fs with fs := fs.fs ++ new }, some ss)
@@ -1747,6 +1765,18 @@ private def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins
       let new := pre.push x
       go (answer ft none) ms ({ fs with fs := fs.fs ++ new })
   | some i =>
+    if !c.inInit && i.space == 2 then
+      let pre := match a.bad with
+        | some b => if b.kind == Shadow.Kind.gepOob then #[] else match Finding.use? line pa a .address with
+          | some x => #[x]
+          | none => #[]
+        | none => #[]
+      match convAll c.annotated ft line pre, constWriteFnd ft.g.t.ctx line pa a q n with
+      | .error why, _ | _, .error why => fail why ms fs
+      | .ok pre, .ok x =>
+        let new := pre.push x
+        go (answer ft none) ms ({ fs with fs := fs.fs ++ new })
+    else
     let (out, taint) := addrUse true line pa a #[]
     match convAll c.annotated ft line out (gep := gepOf a) (acc := some (q, n)) with
     | .error why => fail why ms fs
@@ -1915,6 +1945,16 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
     | _, _, _ => fail s!"atomic out of bounds at line {line}" ms fs
   | none, _ | _, none => fail s!"atomic out of bounds at line {line}" ms fs
   | some i, some (cell, _) =>
+    if !c.inInit && writes && i.space == 2 then
+      match ret, constWriteFnd ft.g.t.ctx line pa a q n with
+      | some rt, .ok x =>
+        let fs := { fs with fs := fs.fs.push x }
+        if rt matches .void then go (answer ft none) ms fs
+        else match c.zero rt with
+          | .ok z => go (answer (setDst ft taintedSh) (some z)) ms fs
+          | .error _ => fail "zero value" ms fs
+      | _, _ => fail s!"atomic write to constant memory at line {line}" ms fs
+    else
     -- PyTorch's two-word 64-bit atomic add emulation (`note_add32`): an add on the high word
     -- right after one on the low word of an 8-byte aligned device slot; SUSPECT when a
     -- second thread does it
@@ -2098,8 +2138,11 @@ private def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins 
       let n := if isFrexp name then frexpStoreBytes (args.getD 0 default) else sincosStoreBytes (args.getD 0 default)
       match args.getD 1 default with
       | .ptr _ q =>
-        if c.shared.contains q.alloc && (sharedAcc c q n).isNone && q.off.natAbs < wildOff && (c.view q.alloc).isNone then
-          match accessFnd ft.g.t.ctx "oob-write" line ft.sh.path a q n with
+        let isConst := !c.inInit && match sharedAcc c q n with | some i => i.space == 2 | none => false
+        if c.shared.contains q.alloc && ((sharedAcc c q n).isNone || isConst) && q.off.natAbs < wildOff && (c.view q.alloc).isNone then
+          let fndRes := if isConst then constWriteFnd ft.g.t.ctx line ft.sh.path a q n
+            else accessFnd ft.g.t.ctx "oob-write" line ft.sh.path a q n
+          match fndRes with
           | .error why => fail why ms fs
           | .ok x =>
             let retVal : Except String Val :=
@@ -2115,6 +2158,18 @@ private def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins 
           | .ok ms => fnextRequest c nextF { setDst ft rsh with rtaint := false, plain := false } e ms (nanCopy fs ins args)
           | .error why => fail why ms fs
       | _ => fail s!"{name} destination at line {line}" ms fs
+    else if !c.inInit && (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" || name.startsWith "llvm.memset") &&
+        (match (args[0]? : Option Val), GroupEval.natArg args[2]? with
+          | some (.ptr _ q), some n => n > 0 && (match sharedAcc c q n with | some i => i.space == 2 | none => false)
+          | _, _ => false) then
+      let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
+      let a := (shOf ft.sh.regs (opnds.getD 0 (.const unset))).summary
+      match (args[0]? : Option Val), GroupEval.natArg args[2]? with
+      | some (.ptr _ q), some n =>
+        match constWriteFnd ft.g.t.ctx line ft.sh.path a q n with
+        | .ok x => go (answer ft none) ms { fs with fs := fs.fs.push x }
+        | .error why => fail why ms fs
+      | _, _ => fail s!"{name} destination at line {line}" ms fs
     else match memWrites c ft ins args ms true with
       | .ok ms => fnextRequest c nextF { ft with rtaint := false, plain := false } e ms (nanCopy fs ins args)
       | .error why => fail why ms fs
@@ -2315,7 +2370,7 @@ private def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : M
     | .ext name ty as =>
       if name.startsWith "air.simdgroup_matrix" &&
           (hasSub name "_load" || hasSub name "_store") &&
-          !as.any (GroupEval.isShared ∘ fetch t.regs) then some (name, ty, as)
+          !as.any (c.prog.shared ∘ fetch t.regs) then some (name, ty, as)
       else none
     | _ => none
   if let some (name, ty, as) := privMat? then
