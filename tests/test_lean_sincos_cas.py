@@ -339,3 +339,257 @@ def test_frexp_and_sincos_vector_and_shared_pointer_buggy_and_fixed(tmp_path):
         cp.write_text(json.dumps(cert))
         verdict, why = verify.lean_check(cp)
         assert verdict == verify.VERIFIED, why
+
+
+# --------------------------------------------------------------------------- F4: expanded atomics
+_F4_DECL = (
+    "declare void @air.atomic.global.max.u.i64(i64 addrspace(1)*, i64, i32, i32, i32, i1)\n"
+    "declare i64 @air.atomic.global.load.i64(i64 addrspace(1)*, i32, i32, i32, i1)\n"
+    "declare void @air.atomic.global.store.i32(i32 addrspace(1)*, i32, i32, i32, i32, i1)\n"
+    "declare i32 @air.atomic.global.load.i32(i32 addrspace(1)*, i32, i32, i32, i1)\n"
+    "declare float @air.atomic.global.cmpxchg.weak.f32(float addrspace(1)*, float addrspace(3)*, float, "
+    "i32, i32, i32, i32, i1)\n"
+    "declare <2 x half> @air.atomic.global.add.v2f16(<2 x half> addrspace(1)*, <2 x half>, i32, i32, i32, i1)\n"
+    "declare <2 x i32> @air.atomic.global.max.u.v2i32(<2 x i32> addrspace(1)*, <2 x i32>, i32, i32, i32, i1)\n"
+    "declare <2 x i32> @air.atomic.global.load.v2i32(<2 x i32> addrspace(1)*, i32, i32, i32, i1)\n"
+    "declare void @air.atomic.global.store.v2i32(<2 x i32> addrspace(1)*, <2 x i32>, i32, i32, i32, i1)\n"
+)
+
+
+def _check_replay(tmp_path, tag, f, d, ll):
+    import json
+
+    from airlean import verify
+
+    rec = tmp_path / f"{tag}.jsonl"
+    rec.write_text(d.to_json() + "\n")
+    lines = verify.dispatch_lines(rec, {d.key()})
+    cert = verify.certificate(f, d, d, ll, rec, lines[d.key()])
+    cp = tmp_path / f"{tag}.cert.json"
+    cp.write_text(json.dumps(cert))
+    verdict, why = verify.lean_check(cp)
+    assert verdict == verify.VERIFIED, why
+
+
+def _cert_launch(inp, out, n=1):
+    d = _launch(inp, out=out, n=n)
+    d.pid, d.seq = 1, 0
+    for i, b in enumerate(d.buffers):
+        b.buffer_id = f"0x{i + 1}"
+        b.alloc_length = b.length
+    return d
+
+
+def test_f4_atomic64_void_max_and_load_buggy_and_fixed(tmp_path):
+    """F4: Metal 3.2 non-fetch `void @air.atomic.global.max.u.i64` + `load.i64` (64-bit, exact
+    value propagation -> DEFINITE + `airlean-check` `verified`; fixed buffer -> clean)."""
+    body = (
+        "  %o64 = bitcast i32 addrspace(1)* %out to i64 addrspace(1)*\n"
+        "  call void @air.atomic.global.max.u.i64(i64 addrspace(1)* %o64, i64 5, i32 0, i32 1, i32 1, i1 true)\n"
+        "  %v = call i64 @air.atomic.global.load.i64(i64 addrspace(1)* %o64, i32 0, i32 1, i32 1, i1 true)\n"
+        "  %j = trunc i64 %v to i32\n" + _AT
+    )
+    m = mod(body, _F4_DECL)
+    ll = str(air_file(m))
+
+    # Buggy: 4 i32s (16 bytes), max(2, 5) = 5 -> store at out[5] is OOB -> DEFINITE + VERIFIED
+    d_bug = _cert_launch(_ints(0), np.array([2, 0, 0, 0], dtype=np.int32), n=1)
+    want = run_dispatch(m, d_bug)
+    got = leanstageb.run_dispatch(ll, d_bug)
+    assert _taken(got) and want.unsupported is None
+    assert [(f.kind, f.tier) for f in got.findings] == [("oob-write", DEFINITE)]
+    assert _view(got) == _view(want)
+    _check_replay(tmp_path, "f4_i64_max", got.findings[0], d_bug, ll)
+
+    # Fixed: 8 i32s (32 bytes) -> out[5] in bounds -> clean
+    d_fix = _cert_launch(_ints(0), np.array([2, 0, 0, 0, 0, 0, 0, 0], dtype=np.int32), n=1)
+    assert leanstageb.run_dispatch(ll, d_fix).findings == []
+    assert run_dispatch(m, d_fix).findings == []
+
+
+def test_f4_llvm_float_atomicrmw_and_cmpxchg_buggy_and_fixed(tmp_path):
+    """F4: LLVM `atomicrmw fmax`/`fmin` and LLVM float `cmpxchg` (bitwise: `+0 != -0`, identical
+    NaN matches) produce exact values, DEFINITE OOB + `airlean-check` `verified`, and clean fixed."""
+    # 1. atomicrmw fmax + fmin (IEEE maxNum/minNum: NaN loses); reading stored value is exact
+    body_rmw = (
+        "  %o = bitcast i32 addrspace(1)* %out to float addrspace(1)*\n"
+        "  %old = atomicrmw fmax float addrspace(1)* %o, float 6.0 monotonic\n"
+        "  %old2 = atomicrmw fmin float addrspace(1)* %o, float 0x7FF8000000000000 monotonic\n"
+        "  %cur = load float, float addrspace(1)* %o, align 4\n"
+        "  %j = fptosi float %cur to i32\n" + _AT
+    )
+    m_rmw = mod(body_rmw)
+    ll_rmw = str(air_file(m_rmw))
+    # Initial out[0] = 2.0 -> fmax(2.0, 6.0) stores 6.0 -> fmin(6.0, NaN) keeps 6.0 -> out[6] OOB
+    d_bug = _cert_launch(_ints(0), _bits(2.0, 0.0, 0.0, 0.0), n=1)
+    want = run_dispatch(m_rmw, d_bug)
+    got = leanstageb.run_dispatch(ll_rmw, d_bug)
+    assert _taken(got) and want.unsupported is None
+    assert [(f.kind, f.tier) for f in got.findings] == [("oob-write", DEFINITE)]
+    assert _view(got) == _view(want)
+    _check_replay(tmp_path, "f4_llvm_fmax", got.findings[0], d_bug, ll_rmw)
+
+    d_fix = _cert_launch(_ints(0), _bits(2.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), n=1)
+    assert leanstageb.run_dispatch(ll_rmw, d_fix).findings == []
+    assert run_dispatch(m_rmw, d_fix).findings == []
+
+    # 2. LLVM float cmpxchg: +0.0 vs -0.0 must FAIL (bitwise), +0.0 -> qNaN -> 6.0 must SUCCEED
+    body_cas = (
+        "  %o = bitcast i32 addrspace(1)* %out to float addrspace(1)*\n"
+        "  %c1 = cmpxchg float addrspace(1)* %o, float -0.0, float 9.0 monotonic monotonic\n"
+        "  %c2 = cmpxchg float addrspace(1)* %o, float 0.0, float 0x7FF8000000000000 monotonic monotonic\n"
+        "  %c3 = cmpxchg float addrspace(1)* %o, float 0x7FF8000000000000, float 6.0 monotonic monotonic\n"
+        "  %cur = load float, float addrspace(1)* %o, align 4\n"
+        "  %j = fptosi float %cur to i32\n" + _AT
+    )
+    m_cas = mod(body_cas)
+    ll_cas = str(air_file(m_cas))
+    # c1 fails (+0 != -0), c2 stores qNaN, c3 matches identical qNaN and stores 6.0 -> out[6] OOB
+    d_cbug = _cert_launch(_ints(0), _bits(0.0, 0.0, 0.0, 0.0), n=1)
+    want_c = run_dispatch(m_cas, d_cbug)
+    got_c = leanstageb.run_dispatch(ll_cas, d_cbug)
+    assert _taken(got_c) and want_c.unsupported is None
+    assert [(f.kind, f.tier) for f in got_c.findings] == [("oob-write", DEFINITE)]
+    assert _view(got_c) == _view(want_c)
+    _check_replay(tmp_path, "f4_llvm_fcas", got_c.findings[0], d_cbug, ll_cas)
+
+    d_cfix = _cert_launch(_ints(0), _bits(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), n=1)
+    assert leanstageb.run_dispatch(ll_cas, d_cfix).findings == []
+    assert run_dispatch(m_cas, d_cfix).findings == []
+
+
+def test_f4_float_air_cmpxchg_shared_expected_pointer(tmp_path):
+    """F4: `air.atomic.global.cmpxchg.weak.f32` with `addrspace(3)` expected-value pointer writes
+    back the old float on failure in both Lean finder and `airlean-check`."""
+    decls = "@tg_exp = internal addrspace(3) global float undef, align 4\n" + _F4_DECL
+    body = (
+        "  %o = bitcast i32 addrspace(1)* %out to float addrspace(1)*\n"
+        "  store float 1.0, float addrspace(3)* @tg_exp, align 4\n"
+        "  %r = call float @air.atomic.global.cmpxchg.weak.f32("
+        "float addrspace(1)* %o, float addrspace(3)* @tg_exp, float 2.0, "
+        "i32 0, i32 0, i32 1, i32 1, i1 true)\n"
+        "  %wb = load float, float addrspace(3)* @tg_exp, align 4\n"
+        "  %j = fptosi float %wb to i32\n" + _AT
+    )
+    m = mod(body, decls)
+    ll = str(air_file(m))
+
+    # out[0] = 6.0 != 1.0 -> CAS fails and writes 6.0 back to @tg_exp -> out[6] OOB -> DEFINITE + VERIFIED
+    d_bug = _cert_launch(_ints(0), _bits(6.0, 0.0, 0.0, 0.0), n=1)
+    want = run_dispatch(m, d_bug)
+    got = leanstageb.run_dispatch(ll, d_bug)
+    assert _taken(got) and want.unsupported is None
+    assert [(f.kind, f.tier) for f in got.findings] == [("oob-write", DEFINITE)]
+    assert _view(got) == _view(want)
+    _check_replay(tmp_path, "f4_tg_fcas", got.findings[0], d_bug, ll)
+
+    # Fixed: 8-elem buffer -> clean
+    d_fix = _cert_launch(_ints(0), _bits(6.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0), n=1)
+    assert leanstageb.run_dispatch(ll, d_fix).findings == []
+    assert run_dispatch(m, d_fix).findings == []
+
+
+def test_f4_vector_air_atomics_buggy_and_fixed(tmp_path):
+    """F4: vector `air.atomic.global.{add.v2f16,max.u.v2i32,load.v2i32,store.v2i32}` model exact
+    lane-by-lane RMW and byte width (4 bytes for `v2f16`, 8 bytes for `v2i32`), pass `coveragecheck`
+    with 0 blocked, and verify in `airlean-check`."""
+    from airlean.coverage import lean_support
+
+    # 1. v2i32 max + load + store: max(<1, 6>, <2, 4>) = <2, 6> -> lane 1 = 6 -> out[6] OOB
+    body_v2i = (
+        "  %o = bitcast i32 addrspace(1)* %out to <2 x i32> addrspace(1)*\n"
+        "  call void @air.atomic.global.store.v2i32(<2 x i32> addrspace(1)* %o, <2 x i32> <i32 1, i32 6>, "
+        "i32 0, i32 1, i32 1, i1 true)\n"
+        "  %old = call <2 x i32> @air.atomic.global.max.u.v2i32(<2 x i32> addrspace(1)* %o, "
+        "<2 x i32> <i32 2, i32 4>, i32 0, i32 1, i32 1, i1 true)\n"
+        "  %cur = call <2 x i32> @air.atomic.global.load.v2i32(<2 x i32> addrspace(1)* %o, "
+        "i32 0, i32 1, i32 1, i1 true)\n"
+        "  %j = extractelement <2 x i32> %cur, i32 1\n" + _AT
+    )
+    m_v2i = mod(body_v2i, _F4_DECL)
+    ll_v2i = str(air_file(m_v2i))
+    assert lean_support([(ll_v2i, None)])[0] == {"k": []}
+
+    d_bug = _cert_launch(_ints(0), np.zeros(4, dtype=np.int32), n=1)
+    want = run_dispatch(m_v2i, d_bug)
+    got = leanstageb.run_dispatch(ll_v2i, d_bug)
+    assert _taken(got) and want.unsupported is None
+    assert [(f.kind, f.tier) for f in got.findings] == [("oob-write", DEFINITE)]
+    assert _view(got) == _view(want)
+    _check_replay(tmp_path, "f4_v2i32", got.findings[0], d_bug, ll_v2i)
+
+    d_fix = _cert_launch(_ints(0), np.zeros(8, dtype=np.int32), n=1)
+    assert leanstageb.run_dispatch(ll_v2i, d_fix).findings == []
+    assert run_dispatch(m_v2i, d_fix).findings == []
+
+    # 2. v2f16 add: 4-byte access at byte offset 2 of a 4-byte buffer is OOB (4 bytes); at 0 is clean
+    body_v2h_bug = (
+        "  %raw = bitcast i32 addrspace(1)* %out to i8 addrspace(1)*\n"
+        "  %p8 = getelementptr inbounds i8, i8 addrspace(1)* %raw, i32 2\n"
+        "  %p = bitcast i8 addrspace(1)* %p8 to <2 x half> addrspace(1)*\n"
+        "  %r = call <2 x half> @air.atomic.global.add.v2f16(<2 x half> addrspace(1)* %p, "
+        "<2 x half> <half 1.0, half 2.0>, i32 0, i32 1, i32 1, i1 true)\n"
+        "  ret void"
+    )
+    body_v2h_fix = (
+        "  %p = bitcast i32 addrspace(1)* %out to <2 x half> addrspace(1)*\n"
+        "  %r = call <2 x half> @air.atomic.global.add.v2f16(<2 x half> addrspace(1)* %p, "
+        "<2 x half> <half 1.0, half 2.0>, i32 0, i32 1, i32 1, i1 true)\n"
+        "  ret void"
+    )
+    m_hb = mod(body_v2h_bug, _F4_DECL)
+    m_hf = mod(body_v2h_fix, _F4_DECL)
+    ll_hb, ll_hf = str(air_file(m_hb)), str(air_file(m_hf))
+    assert lean_support([(ll_hb, None)])[0] == {"k": []}
+
+    d_1 = _cert_launch(_ints(0), np.zeros(1, dtype=np.int32), n=1)
+    got_hb = leanstageb.run_dispatch(ll_hb, d_1)
+    want_hb = run_dispatch(m_hb, d_1)
+    assert _taken(got_hb) and want_hb.unsupported is None
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE and f.details.get("bytes") == 4 for f in got_hb.findings)
+    assert _view(got_hb) == _view(want_hb)
+    _check_replay(tmp_path, "f4_v2f16", got_hb.findings[0], d_1, ll_hb)
+
+    assert leanstageb.run_dispatch(ll_hf, d_1).findings == []
+    assert run_dispatch(m_hf, d_1).findings == []
+
+
+def test_f4_ordered_release_acquire_synchronizes_vs_relaxed_race():
+    """F4: ordered `air.atomic.global.{store,load}.i32` with release(3)/acquire(2) and mem_flags=1
+    synchronizes a cross-thread data write/read (no race), while relaxed(0) reports the race."""
+    def _mk(store_ord: int, load_ord: int) -> str:
+        return (
+            "entry:\n"
+            "  %is0 = icmp eq i32 %gid, 0\n"
+            "  %flag = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 1\n"
+            "  br i1 %is0, label %t0, label %t1\n"
+            "t0:\n"
+            "  store i32 42, i32 addrspace(1)* %out, align 4\n"
+            f"  call void @air.atomic.global.store.i32(i32 addrspace(1)* %flag, i32 1, i32 {store_ord}, i32 2, i32 1, i1 true)\n"
+            "  ret void\n"
+            "t1:\n"
+            "  br label %spin\n"
+            "spin:\n"
+            f"  %f = call i32 @air.atomic.global.load.i32(i32 addrspace(1)* %flag, i32 {load_ord}, i32 2, i32 1, i1 true)\n"
+            "  %ok = icmp ne i32 %f, 0\n"
+            "  br i1 %ok, label %use, label %spin\n"
+            "use:\n"
+            "  %v = load i32, i32 addrspace(1)* %out, align 4\n"
+            "  %dst = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 2\n"
+            "  store i32 %v, i32 addrspace(1)* %dst, align 4\n"
+            "  ret void"
+        )
+
+    d = _launch(_ints(0, 0), out=np.zeros(4, dtype=np.int32), n=2)
+    m_rel_acq = mod(_mk(3, 2), _F4_DECL)
+    r_sync_l = leanstageb.run_dispatch(air_file(m_rel_acq), d)
+    r_sync_p = run_dispatch(m_rel_acq, d)
+    assert _taken(r_sync_l) and r_sync_p.unsupported is None
+    assert r_sync_l.findings == [] and r_sync_p.findings == []
+
+    m_relaxed = mod(_mk(0, 0), _F4_DECL)
+    r_race_l = leanstageb.run_dispatch(air_file(m_relaxed), d)
+    r_race_p = run_dispatch(m_relaxed, d)
+    assert _taken(r_race_l) and r_race_p.unsupported is None
+    assert any(f.kind == "race" for f in r_race_l.findings), r_race_l.findings
+    assert _view(r_race_l) == _view(r_race_p)

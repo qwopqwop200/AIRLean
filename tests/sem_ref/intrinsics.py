@@ -1635,8 +1635,10 @@ def _air_atomic(C, ins, name, parts, d):
     ptr_ty = _ty(C, ins.args[0].ty)
     vt = _ty(C, ptr_ty.pointee)
     codec = M.codec(vt)
-    isf = isinstance(vt, FloatType)
-    w = vt.bits
+    is_vec = isinstance(vt, VecType)
+    et = vt.elem if is_vec else vt
+    isf = isinstance(et, FloatType)
+    w = et.bits
     m = (1 << w) - 1
     pr = C.reg(ins.args[0])
     if op == "load":
@@ -1691,22 +1693,27 @@ def _air_atomic(C, ins, name, parts, d):
     vr = C.reg(ins.args[1])
     sem = _atomic_sem(ins, 2, 3, 4)
     add32 = op == "add" and not isf and w == 32 and parts[2] == "global"
-    fadd = _float_add(vt.kind, op == "sub") if isf and op in ("add", "sub") else None
+    fadd = _float_add(et.kind, op == "sub") if isf and op in ("add", "sub") else None
 
     def f(fr):
         val = fr.R[vr]
         sval = fr.S[vr]
 
-        def upd(old):
+        def _upd_one(old_v, new_v):
             if isf:
                 if op in ("add", "sub"):
-                    return fadd(old, val), sval
+                    return fadd(old_v, new_v)
                 if op == "xchg":
-                    return val, sval
+                    return new_v
                 if op in ("min", "max"):
-                    return (fp._fmin if op == "min" else fp._fmax)(old, val), sval
+                    return (fp._fmin if op == "min" else fp._fmax)(old_v, new_v)
                 M.stop_unsupported(f"float atomic {op}")
-            return fn(old, val, w, signed, False) & m, sval
+            return fn(old_v, new_v, w, signed, False) & m
+
+        def upd(old):
+            if is_vec:
+                return tuple(_upd_one(o, v) for o, v in zip(old, val, strict=True)), sval
+            return _upd_one(old, val), sval
         v, s = M.atomic_access(fr, fr.R[pr], fr.S[pr], codec, line, upd, sem=sem)
         if d >= 0:
             fr.R[d] = v
@@ -1753,6 +1760,10 @@ def make_llvm_atomicrmw(C, ins):
              "xchg": "xchg", "max": "max", "min": "min", "umax": "max", "umin": "min"}
     if op in ("fadd", "fsub"):
         g = _float_add(vt.kind, op == "fsub")
+    elif op in ("fmin", "fmax"):
+        g = fp._fmin if op == "fmin" else fp._fmax
+    elif op == "xchg" and isinstance(vt, FloatType):
+        g = lambda o, v: v
     elif op in table:
         base = _RMW[table[op]]
         sgn = op in ("max", "min")
@@ -1780,12 +1791,16 @@ def make_llvm_cmpxchg(C, ins):
     d = C.dst(ins)
     sem = _llvm_sem(ins)
 
+    to_bits = FLOAT_TO_BITS[vt.kind] if isinstance(vt, FloatType) else None
+
     def f(fr):
         cmpv = fr.R[cr]
+        cmpk = to_bits(cmpv) if to_bits is not None else cmpv
         ok = []
 
         def upd(old):
-            if old == cmpv:
+            oldk = to_bits(old) if to_bits is not None else old
+            if oldk == cmpk:
                 ok.append(1)
                 return fr.R[nr], fr.S[nr]
             return None
