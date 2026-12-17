@@ -195,7 +195,7 @@ launches.
 
 ### Committed support ledger
 
-The figures below come from [stageb-support.json](stageb-support.json) (commit `9077afd9`,
+The figures below come from [stageb-support.json](stageb-support.json) (commit `d6f09b22`,
 Metal toolchain `32023.922`); `tests/test_coverage.py` checks that the tables match the file.
 
 | Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
