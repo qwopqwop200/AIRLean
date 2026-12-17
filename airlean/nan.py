@@ -129,9 +129,13 @@ class _After:
     byte offset: they can be as large as the recording."""
 
     def __init__(self, rec):
-        from .recording import read_lines
+        from .recording import open_store, read_lines
+        self.rec = rec
         self.path = Path(str(rec) + ".after.jsonl")
         self.at: dict = {}
+        self._store = None
+        self._store_open = False
+        self._open_store = open_store
         if self.path.exists():
             for _no, r, at in read_lines(self.path, [], offsets=True):
                 key = (r.get("pid", 0), r.get("epoch", 0), r.get("seq"))
@@ -144,7 +148,17 @@ class _After:
         with open(self.path, "rb") as f:
             f.seek(at)
             r = json.loads(f.readline())
-        if r.get("data") is None or r.get("status", 4) != 4:     # 4: completed
+        if r.get("status", 4) != 4:     # 4: completed
+            return None
+        if r.get("blob") is not None:
+            if not self._store_open:
+                self._store = self._open_store(self.rec, [])
+                self._store_open = True
+            if self._store is None:
+                return None
+            bid = bytes.fromhex(r["blob"])
+            return self._store.read(bid, 0, self._store.size(bid))
+        if r.get("data") is None:
             return None
         return base64.b64decode(r["data"])
 

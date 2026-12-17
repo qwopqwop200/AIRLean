@@ -269,6 +269,98 @@ def _unshuffle4(data: bytes) -> bytes:
     return bytes(out)
 
 
+def _decompress_lz4_raw_py(src: bytes, expected_len: int) -> bytes:
+    """Pure-Python LZ4 raw block decoder (blob codec 3) with strict output cap `expected_len`."""
+    if expected_len == 0:
+        return b"" if not src else b"\x00"
+    out = bytearray()
+    i, n = 0, len(src)
+    while i < n:
+        token = src[i]
+        i += 1
+        lit_len = token >> 4
+        if lit_len == 15:
+            while True:
+                if i >= n:
+                    return b""
+                extra = src[i]
+                i += 1
+                lit_len += extra
+                if extra != 255:
+                    break
+        if i + lit_len > n or len(out) + lit_len > expected_len:
+            return b""
+        if lit_len:
+            out.extend(src[i:i + lit_len])
+            i += lit_len
+        if i >= n:
+            break
+        if i + 2 > n:
+            return b""
+        offset = src[i] | (src[i + 1] << 8)
+        i += 2
+        if offset == 0 or offset > len(out):
+            return b""
+        match_len = (token & 0x0F) + 4
+        if (token & 0x0F) == 15:
+            while True:
+                if i >= n:
+                    return b""
+                extra = src[i]
+                i += 1
+                match_len += extra
+                if extra != 255:
+                    break
+        if len(out) + match_len > expected_len:
+            return b""
+        start = len(out) - offset
+        if offset >= match_len:
+            out.extend(out[start:start + match_len])
+        else:
+            for j in range(match_len):
+                out.append(out[start + j])
+    return bytes(out)
+
+
+_LIBCOMPRESSION = None
+
+
+def _get_libcompression():
+    global _LIBCOMPRESSION
+    if _LIBCOMPRESSION is not None:
+        return _LIBCOMPRESSION
+    if sys.platform != "darwin":
+        _LIBCOMPRESSION = False
+        return False
+    try:
+        import ctypes
+        lib = ctypes.CDLL("/usr/lib/libcompression.dylib")
+        lib.compression_decode_buffer.argtypes = [
+            ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
+            ctypes.c_void_p, ctypes.c_int,
+        ]
+        lib.compression_decode_buffer.restype = ctypes.c_size_t
+        _LIBCOMPRESSION = lib
+    except Exception:  # noqa: BLE001
+        _LIBCOMPRESSION = False
+    return _LIBCOMPRESSION
+
+
+def _decompress_lz4_raw(src: bytes, expected_len: int) -> bytes:
+    """Decode an LZ4 raw block (codec 3, Apple COMPRESSION_LZ4_RAW = 0x101) bounded by `expected_len`."""
+    if expected_len == 0:
+        return b"" if not src else b"\x00"
+    lib = _get_libcompression()
+    if lib:
+        import ctypes
+        dst = ctypes.create_string_buffer(expected_len + 1)
+        got = lib.compression_decode_buffer(dst, expected_len + 1, src, len(src), None, 0x101)
+        if got == expected_len:
+            return dst.raw[:expected_len]
+        return b""
+    return _decompress_lz4_raw_py(src, expected_len)
+
+
 class Store:
     """The blob store of a recording, `<rec>.blobs` (format 2, docs/recording-format.md): records
     by id, each read, decompressed and checked against its id when first used. A torn last
@@ -297,7 +389,7 @@ class Store:
                 if len(hdr) < _RECORD.size:
                     break
                 bid, n, sn, kind, codec = _RECORD.unpack(hdr)
-                if kind > 1 or codec > 2:
+                if kind > 1 or codec > 3:
                     raise ToolError(f"corrupt recording: {path}: bad blob record at byte {pos}")
                 if pos + _RECORD.size + sn > size:
                     break
@@ -372,6 +464,8 @@ class Store:
                     v = zlib.decompressobj().decompress(v, n + 1)
                 elif codec == 2:
                     v = _unshuffle4(zlib.decompressobj().decompress(v, n + 1))
+                elif codec == 3:
+                    v = _decompress_lz4_raw(v, n)
             except zlib.error:
                 v = b""
             if len(v) != n or hashlib.sha256(bytes([kind]) + v).digest()[:16] != bid:
@@ -1701,16 +1795,33 @@ def completed_command_buffers(rec: str | Path) -> set[tuple[int, int, int]]:
 
 def read_after(rec: str | Path, notes: Optional[list] = None) -> dict:
     """Dispatch.key() -> {buffer index -> bytes | None} from `<rec>.after.jsonl` (empty when
-    missing): buffer contents when the dispatch's command buffer completed. Lines older than
-    format 1.1 have no pid: they key as pid 0, which matches no recorded dispatch."""
+    missing): buffer contents when the dispatch's command buffer completed. Supports both
+    blob-store ids (`blob`) and legacy inline base64 (`data`). Lines older than format 1.1
+    have no pid: they key as pid 0, which matches no recorded dispatch."""
     p = Path(str(rec) + ".after.jsonl")
     res: dict = {}
     if not p.exists():
         return res
+    st: Optional[Store] = None
+    st_checked = False
     for no, r in read_lines(p, notes):
         try:
-            res.setdefault((r.get("pid", 0), r.get("epoch", 0), r["seq"]), {})[r["index"]] = (
-                base64.b64decode(r["data"]) if r.get("data") is not None else None)
+            val: Optional[bytes]
+            if r.get("blob") is not None:
+                if not st_checked:
+                    st = open_store(rec, notes)
+                    st_checked = True
+                if st is None:
+                    raise ToolError(f"corrupt recording: {p}:{no}: references blob {r['blob']} without a blob store")
+                bid = bytes.fromhex(r["blob"])
+                val = st.read(bid, 0, st.size(bid))
+            elif r.get("data") is not None:
+                val = base64.b64decode(r["data"])
+            else:
+                val = None
+            res.setdefault((r.get("pid", 0), r.get("epoch", 0), r["seq"]), {})[r["index"]] = val
+        except ToolError:
+            raise
         except (KeyError, TypeError, ValueError) as e:
             raise ToolError(f"corrupt recording: {p}:{no}: not an after-snapshot: {e!r}") from None
     return res

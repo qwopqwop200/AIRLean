@@ -20,7 +20,7 @@ OUT="${1:-$TMP/libmtlrec-asan.dylib}"
 mkdir -p "$(dirname "$OUT")"
 
 clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=address,undefined \
-  -framework Metal -framework Foundation -lz -o "$OUT" "$SRC"
+  -framework Metal -framework Foundation -lz -lcompression -o "$OUT" "$SRC"
 
 if ! clang --analyze -fobjc-arc -o /dev/null "$SRC" 2>"$TMP/analyze.txt"; then
   cat "$TMP/analyze.txt" >&2
@@ -35,7 +35,7 @@ fi
 
 TSAN_DYLIB="$TMP/libmtlrec-tsan.dylib"
 clang -dynamiclib -fobjc-arc -O1 -g -Wall -Wno-unused-variable -fsanitize=thread \
-  -framework Metal -framework Foundation -lz -o "$TSAN_DYLIB" "$SRC"
+  -framework Metal -framework Foundation -lz -lcompression -o "$TSAN_DYLIB" "$SRC"
 
 clang -fobjc-arc -O1 -g -fsanitize=thread -framework Metal -framework Foundation \
   "$ROOT/scripts/tsan_stress.m" -o "$TMP/tsan_stress"

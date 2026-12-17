@@ -395,14 +395,17 @@ def _events(rec: Path, r: Report, torn: list) -> None:
         seen.add(k)
 
 
-def _after(rec: Path, r: Report, torn: list, lengths: dict) -> None:
+def _after(rec: Path, r: Report, torn: list, lengths: dict, blob_len=None) -> None:
     p = Path(str(rec) + ".after.jsonl")
     for no, a in _lines(p, r, torn):
         out: list = []
         if not (_count(a.get("seq")) and type(a.get("index")) is int and _count(a.get("pid", 0))
                 and _count(a.get("epoch", 0))):
             out.append("an after line needs seq, index, pid and epoch (integers)")
-        n = _blob(a.get("data"), "data", out)
+        if a.get("blob") is not None:
+            n = _ref(a["blob"], "blob", out, blob_len)
+        else:
+            n = _blob(a.get("data"), "data", out)
         ln = lengths.get((a.get("pid", 0), a.get("epoch", 0), a.get("seq"), a.get("index")))
         if n is not None and ln is not None and n > ln:
             out.append(f"{n} bytes after completion for a binding of length {ln}")
@@ -538,7 +541,7 @@ def validate(rec: str | Path) -> Report:
             if after:
                 lengths[(*k, idx)] = ln
     _events(rec, r, torn)
-    _after(rec, r, torn, lengths)
+    _after(rec, r, torn, lengths, blob_len)
     r.notes = [n for n in r.notes if n not in torn]     # _read_meta also notes a torn meta line
     if r.n_problems:
         return r

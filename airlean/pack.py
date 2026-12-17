@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ToolError, UsageError
-from .recording import _RECORD, _unshuffle4, file_sha256, files
+from .recording import _RECORD, _decompress_lz4_raw, _unshuffle4, file_sha256, files
 
 PACK_SCHEMA = "airlean-rec-pack"
 PACK_SCHEMA_VERSION = 1
@@ -90,7 +90,7 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
         while pos + _RECORD.size <= size:
             fh.seek(pos)
             bid, n, sn, kind, codec = _RECORD.unpack(fh.read(_RECORD.size))
-            if kind > 1 or codec > 2 or pos + _RECORD.size + sn > size:
+            if kind > 1 or codec > 3 or pos + _RECORD.size + sn > size:
                 break
             index.setdefault(bid, (pos, n, sn, kind, codec))
             pos += _RECORD.size + sn
@@ -106,6 +106,8 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
                 raw = zlib.decompressobj().decompress(raw, n + 1)
             elif codec == 2:
                 raw = _unshuffle4(zlib.decompressobj().decompress(raw, n + 1))
+            elif codec == 3:
+                raw = _decompress_lz4_raw(raw, n)
             return kind, raw
 
         keep: set[bytes] = set()
