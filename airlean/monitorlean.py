@@ -133,7 +133,7 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
     import os
     import shutil
     from . import runopts
-    from .dispatch import DiskBytes, LazyBytes, stored
+    from .dispatch import DiskBytes, LazyBytes, active_content_store, stored
     path.mkdir(parents=True, exist_ok=True)
     # Strip snapshots before to_dict() so LazyBytes are never loaded or base64-encoded just to be
     # discarded; hardlink DiskBytes directly from ContentStore for zero-copy handoff to Lean.
@@ -159,6 +159,12 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
                             os.link(v.path, dst)
                         except OSError:
                             shutil.copyfile(v.path, dst)
+                    elif isinstance(getattr(v, "src", None), tuple) and v.src and v.src[0] == "pack":
+                        ref = active_content_store().put_blob(v)
+                        try:
+                            os.link(ref.path, dst)
+                        except OSError:
+                            shutil.copyfile(ref.path, dst)
                     else:
                         dst.write_bytes(v.get() if isinstance(v, LazyBytes) else v)
                     snaps.append([kind, i, k, name])

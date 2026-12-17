@@ -31,7 +31,7 @@ from . import paths
 from .dispatch import Dispatch, Finding
 
 ROOT = paths.cache("results")
-NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG"}     # variables that do not change a result
+NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG", "AIRLEAN_CONTENT_STORE"}     # variables that do not change a result
 
 
 @functools.lru_cache(maxsize=None)

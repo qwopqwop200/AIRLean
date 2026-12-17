@@ -9,10 +9,13 @@ JSON form: one Dispatch per line (JSONL), produced by Dispatch.to_json().
 """
 from __future__ import annotations
 
+import atexit
 import base64
+import contextlib
 import hashlib
 import json
 import os
+import tempfile
 import threading
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
@@ -79,9 +82,33 @@ class ContentStore:
         self._lock = threading.Lock()
         self._seen: dict[str, DiskBytes] = {}
 
+    def put_blob(self, blob) -> DiskBytes:
+        """Materialize a format-2 recording `Blob` once into this store and return a `DiskBytes`
+        that all subsequent handoffs (even across spawn workers) can zero-copy hardlink."""
+        file_info, bid = blob.src[1], blob.src[2]
+        fh = hashlib.blake2b(f"{file_info[0]}\0{file_info[1]}".encode(), digest_size=8).hexdigest()
+        key = f"pack-{fh}-{bid.hex()}-{blob.lo}-{blob.n}"
+        with self._lock:
+            hit = self._seen.get(key)
+            if hit is not None:
+                return hit
+        dst = self.root / f"{key}.bin"
+        if not dst.exists():
+            raw = blob.get()
+            tmp = self.root / f".{key}.{os.getpid()}.{threading.get_ident()}.tmp"
+            with open(tmp, "wb") as out:
+                out.write(raw)
+            os.replace(tmp, dst)
+        ref = DiskBytes(str(dst), len(blob))
+        with self._lock:
+            return self._seen.setdefault(key, ref)
+
     def put(self, data) -> DiskBytes:
         if isinstance(data, DiskBytes):
             return data
+        src = getattr(data, "src", None)
+        if isinstance(src, tuple) and len(src) >= 3 and src[0] == "pack":
+            return self.put_blob(data)
         raw = data.get() if isinstance(data, LazyBytes) else data
         mv = memoryview(raw)
         n = mv.nbytes
@@ -99,6 +126,65 @@ class ContentStore:
         ref = DiskBytes(str(dst), n)
         with self._lock:
             return self._seen.setdefault(key, ref)
+
+
+_STORE_LOCK = threading.Lock()
+_ACTIVE_STORE: Optional[ContentStore] = None
+_ENV_STORE: Optional[tuple[str, ContentStore]] = None
+_DEFAULT_TMP: Optional[tempfile.TemporaryDirectory] = None
+_DEFAULT_STORE: Optional[ContentStore] = None
+
+
+def _cleanup_default_store() -> None:
+    global _DEFAULT_TMP, _DEFAULT_STORE
+    if _DEFAULT_TMP is not None:
+        try:
+            _DEFAULT_TMP.cleanup()
+        except OSError:
+            pass
+        _DEFAULT_TMP = None
+        _DEFAULT_STORE = None
+
+
+atexit.register(_cleanup_default_store)
+
+
+def active_content_store() -> ContentStore:
+    """Return the active run's `ContentStore` (explicit, inherited via AIRLEAN_CONTENT_STORE in
+    spawn workers, or a process-scoped temporary store)."""
+    global _ENV_STORE, _DEFAULT_TMP, _DEFAULT_STORE
+    with _STORE_LOCK:
+        if _ACTIVE_STORE is not None:
+            return _ACTIVE_STORE
+        env_dir = os.environ.get("AIRLEAN_CONTENT_STORE")
+        if env_dir:
+            if _ENV_STORE is None or _ENV_STORE[0] != env_dir:
+                _ENV_STORE = (env_dir, ContentStore(Path(env_dir)))
+            return _ENV_STORE[1]
+        if _DEFAULT_STORE is None:
+            _DEFAULT_TMP = tempfile.TemporaryDirectory(prefix="airlean-blobs-")
+            _DEFAULT_STORE = ContentStore(Path(_DEFAULT_TMP.name))
+        return _DEFAULT_STORE
+
+
+@contextlib.contextmanager
+def use_content_store(store: ContentStore):
+    """Bind `store` as the active `ContentStore` for this process and any spawned child workers."""
+    global _ACTIVE_STORE
+    with _STORE_LOCK:
+        prev_store = _ACTIVE_STORE
+        prev_env = os.environ.get("AIRLEAN_CONTENT_STORE")
+        _ACTIVE_STORE = store
+        os.environ["AIRLEAN_CONTENT_STORE"] = str(store.root)
+    try:
+        yield store
+    finally:
+        with _STORE_LOCK:
+            _ACTIVE_STORE = prev_store
+            if prev_env is None:
+                os.environ.pop("AIRLEAN_CONTENT_STORE", None)
+            else:
+                os.environ["AIRLEAN_CONTENT_STORE"] = prev_env
 
 
 class _Snapshot:
