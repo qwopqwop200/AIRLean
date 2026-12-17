@@ -2221,9 +2221,13 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     pure (FGrid.run cfg s.tgAllocs g1 idx lin st >>= fun g =>
       if g.parked.isEmpty || g.r.done || g.stopped then pure g else FGrid.resume cfg s.tgAllocs g)
   let parBase := tgThreads > 1 && !rc.usesAtomics && s.sparse.isEmpty && s.tex.isEmpty && dx.isNone
-  let maxPerWorker := if deadline.isSome || stopAfterMs.isSome then 8 else 64
+  let extraStart : Option Nat := (case.getObjValAs? Nat "extra_start").toOption
+  let extraTimeMs : Option Nat := (case.getObjValAs? Nat "extra_time_ms").toOption
+  let extraFactorMilli : Nat := (case.getObjValAs? Nat "extra_factor_milli").toOption.getD 500
+  let maxPerWorker := if deadline.isSome || stopAfterMs.isSome || extraTimeMs.isSome then 8 else 64
   let mut perWorker := 4
   let mut seqCooldown := 0
+  let mut extraDeadline : Option Nat := none
   let genericSet : Std.HashSet Nat := Id.run do
     let mut gs0 : Std.HashSet Nat := {}
     for h : i in [0:m0.allocs.size] do
@@ -2247,13 +2251,26 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       if (← IO.monoMsNow) ≥ dl then
         timedOut := true
         break
+    if let (some es, some ems) := (extraStart, extraTimeMs) then
+      if pos ≥ es then
+        if extraDeadline.isNone then
+          let now ← IO.monoMsNow
+          let spent := now - t0
+          let budget := min ems (max 10 (spent * extraFactorMilli / 1000))
+          extraDeadline := some (now + budget)
+        if let some edl := extraDeadline then
+          if (← IO.monoMsNow) ≥ edl then
+            break
+    let scanEnd := match extraStart with
+      | some es => if pos < es then min totalLen es else totalLen
+      | none => totalLen
     let canPar := parBase && seqCooldown == 0 && g.parked.isEmpty && g.r.tr.isNone &&
-      g.r.mwLvl == 0 && g.r.wanted.isEmpty && !g.r.done && !g.stopped && totalLen - pos ≥ 2
+      g.r.mwLvl == 0 && g.r.wanted.isEmpty && !g.r.done && !g.stopped && scanEnd - pos ≥ 2
     if canPar then
       let waveCap := tgThreads * perWorker
-      let mut items : Array (Nat × Dim3) := Array.mkEmpty (min waveCap (totalLen - pos))
+      let mut items : Array (Nat × Dim3) := Array.mkEmpty (min waveCap (scanEnd - pos))
       let mut scan := pos
-      while scan < totalLen && items.size < waveCap do
+      while scan < scanEnd && items.size < waveCap do
         let cur := scan
         scan := scan + 1
         if let some tg := tgAt cur then
@@ -2307,6 +2324,10 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
             if let some dl := deadline then
               if (← IO.monoMsNow) ≥ dl then
                 timedOut := true
+                stopLoop := true
+                break
+            if let some edl := extraDeadline then
+              if (← IO.monoMsNow) ≥ edl then
                 stopLoop := true
                 break
           let (cur, tg) := items[i]!

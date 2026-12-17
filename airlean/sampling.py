@@ -3,7 +3,6 @@ finder's, airlean/leanstageb.py, and the interpreter's, `Machine.tg_list`)."""
 from __future__ import annotations
 
 import itertools
-import math
 import random
 
 
@@ -103,6 +102,38 @@ def shape_tgs(d, tpg) -> list:
             lt = L // Tn                   # linear threadgroup index x threads per group
             if lt < X * Y * Z:
                 add((lt % X, (lt // X) % Y, lt // (X * Y)))
+    # penultimate threadgroups (right before the final/partial tile on each axis, where
+    # off-by-one and halo/neighbor bugs commonly trigger)
+    if X >= 3:
+        add((X - 2, 0, 0))
+        if Y >= 2 or Z >= 2:
+            add((X - 2, Y - 1, Z - 1))
+    if Y >= 3:
+        add((0, Y - 2, 0))
+        if X >= 2 or Z >= 2:
+            add((X - 1, Y - 2, Z - 1))
+    if Z >= 3:
+        add((0, 0, Z - 2))
+        if X >= 2 or Y >= 2:
+            add((X - 1, Y - 1, Z - 2))
+    if X >= 3 and Y >= 3:
+        add((X - 2, Y - 2, 0))
+        if Z >= 3:
+            add((X - 2, Y - 2, Z - 2))
+    # 2D and 3D edge midpoints and interior center
+    if X >= 3 and Y >= 2:
+        add((X // 2, 0, 0))
+        add((X // 2, Y - 1, 0))
+    if Y >= 3 and X >= 2:
+        add((0, Y // 2, 0))
+        add((X - 1, Y // 2, 0))
+    if X >= 3 and Y >= 3:
+        add((X // 2, Y // 2, 0))
+    if Z >= 3 and (X >= 2 or Y >= 2):
+        add((0, 0, Z // 2))
+        add((X - 1, Y - 1, Z // 2))
+        add((X // 2, Y // 2, Z - 1))
+        add((X // 2, Y // 2, Z // 2))
     # power-of-two boundaries of the threadgroup grid, largest first
     for ax in range(3):
         n = tpg[ax]
@@ -118,13 +149,13 @@ def shape_tgs(d, tpg) -> list:
 
 
 def extra(state, opt, n: int) -> list:
-    """The adaptive sampling's seeded random threadgroups (`Machine._run_extra`'s sequence), as
-    many as `tg_extra_factor` times the `n` sampled (at most `max_extra_threadgroups`); `state`:
-    `tg_list`'s, which this advances."""
+    """The adaptive sampling's seeded random threadgroups (`Machine._run_extra`'s sequence), up to
+    `max_extra_threadgroups` (bounded at runtime by `tg_extra_time` and `tg_extra_factor`);
+    `state`: `tg_list`'s, which this advances."""
     if state is None or not opt.tg_extra_time > 0:
         return []
     rng, (X, Y, Z), done = state
-    want = min(opt.max_extra_threadgroups, math.ceil(opt.tg_extra_factor * n), X * Y * Z - len(done))
+    want = min(opt.max_extra_threadgroups, X * Y * Z - len(done))
     out = []
     while len(out) < want:
         c = (rng.randrange(X), rng.randrange(Y), rng.randrange(Z))
