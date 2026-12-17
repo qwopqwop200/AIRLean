@@ -1146,6 +1146,67 @@ def test_simdgroup_matrix_extent_is_ignored():
     assert r.findings == []
     if r.buffers_out:
         assert out(r)[1] == 3        # lane 1 holds (row 0, col 2) and (row 0, col 3)
+
+
+def test_simdgroup_matrix_transposed_nonzero_origin_buggy_and_fixed():
+    """F9: `simdgroup_matrix` transposed access with non-zero origin `(ox, oy)` indexes memory at
+    `(ox + r) + (oy + c) * epr` (MEASURED on M4 Pro): short buffer is DEFINITE `oob-read`, full
+    buffer is clean and loads the exact transposed elements."""
+    body = (
+        "  %a = bitcast i32 addrspace(1)* %in to float addrspace(1)*\n"
+        "  %m = call <64 x float> @air.simdgroup_matrix_8x8_load.v64f32.p1f32("
+        "float addrspace(1)* %a, i64 16, <2 x i64> <i64 3, i64 2>, i1 true)\n"
+        "  %x = extractelement <64 x float> %m, i64 1\n"
+        "  %v = bitcast float %x to i32\n" + STORE
+    )
+    extra = (
+        "declare <64 x float> @air.simdgroup_matrix_8x8_load.v64f32.p1f32("
+        "float addrspace(1)*, i64, <2 x i64>, i1)\n"
+    )
+    # Full 16x16 buffer: origin (3, 2) reaches row 2..9, col 3..10 (max index 9*16 + 10 = 154)
+    inp_ok = np.arange(256, dtype=np.int32)
+    r_ok = run(body, n=32, inp=inp_ok, extra=extra)
+    assert r_ok.unsupported is None and r_ok.findings == []
+    if r_ok.buffers_out:
+        # Lane 0 holds (r=0, c=0) and (r=0, c=1) -> transposed (ox=3, oy=2) reads (y=2, x=3)=35 and (y=3, x=3)=51
+        assert out(r_ok)[0] == 3 * 16 + 3
+
+    # Short buffer (128 ints -> rows 0..7): rows 8..9 read OOB
+    r_bug = run(body, n=32, inp=inp_ok[:128], extra=extra)
+    assert r_bug.unsupported is None and kinds(r_bug) == ["oob-read"]
+
+
+def test_simdgroup_matrix_private_alloca_buggy_and_fixed():
+    """F9: `simdgroup_matrix` load/store on thread-private `alloca` memory checks bounds instead
+    of aborting as unsupported: small alloca is DEFINITE `oob-write`/`oob-read`, full 64-float
+    alloca is clean."""
+    extra = (
+        "declare <64 x float> @air.simdgroup_matrix_8x8_init_filled.v64f32(float)\n"
+        "declare void @air.simdgroup_matrix_8x8_store.v64f32.p0f32(<64 x float>, float*, <2 x i64>, <2 x i64>, <2 x i64>)\n"
+        "declare <64 x float> @air.simdgroup_matrix_8x8_load.v64f32.p0f32(float*, <2 x i64>, <2 x i64>, <2 x i64>)\n"
+    )
+
+    def make_body(sz: int) -> str:
+        return (
+            f"  %buf = alloca [{sz} x float], align 4\n"
+            f"  %p = getelementptr [{sz} x float], [{sz} x float]* %buf, i64 0, i64 0\n"
+            "  %m0 = call <64 x float> @air.simdgroup_matrix_8x8_init_filled.v64f32(float 2.0)\n"
+            "  call void @air.simdgroup_matrix_8x8_store.v64f32.p0f32("
+            "<64 x float> %m0, float* %p, <2 x i64> <i64 8, i64 8>, <2 x i64> <i64 1, i64 8>, <2 x i64> zeroinitializer)\n"
+            "  %m1 = call <64 x float> @air.simdgroup_matrix_8x8_load.v64f32.p0f32("
+            "float* %p, <2 x i64> <i64 8, i64 8>, <2 x i64> <i64 1, i64 8>, <2 x i64> zeroinitializer)\n"
+            "  %x = extractelement <64 x float> %m1, i64 0\n"
+            "  %v = fptosi float %x to i32\n" + STORE
+        )
+
+    r_ok = run(make_body(64), n=32, extra=extra)
+    assert r_ok.unsupported is None and r_ok.findings == []
+    if r_ok.buffers_out:
+        assert out(r_ok)[0] == 2
+
+    r_bug = run(make_body(32), n=32, extra=extra)
+    assert r_bug.unsupported is None
+    assert "oob-write" in kinds(r_bug) and "oob-read" in kinds(r_bug)
 OOB_ARM = """  br i1 %c, label %t, label %e
 t:
   %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 100

@@ -2156,9 +2156,9 @@ def _simdgroup_matrix(C, ins, name, parts, d):
         # Two AIR forms exist:
         #   (ptr, <2 x i64> extent, <2 x i64> stride, <2 x i64> origin)          (MLX)
         #   (ptr, i64 elements_per_row, <2 x i64> origin, i1 transpose)          (PyTorch)
-        # The second maps onto the first with stride (1, epr), or (epr, 1) when transposed.
-        # A transposed load with a non-zero origin is refused: we have not verified how the
-        # origin is interpreted in that case.
+        # The second maps onto the first with stride (1, epr), or (epr, 1) with swapped origin
+        # (origin[1], origin[0]) when transposed (MEASURED on M4 Pro: origin always indexes
+        # non-transposed memory (x, y) while the 8x8 tile is transposed).
         epr_form = isinstance(rest[0].ty, IntType)
         if epr_form:
             eprr, orr, trr = (C.reg(a) for a in rest[:3])
@@ -2170,10 +2170,7 @@ def _simdgroup_matrix(C, ins, name, parts, d):
                 org = (sext(org[0], 64), sext(org[1], 64))
                 tr = R[trr]
                 if tr:
-                    if org[0] or org[1]:
-                        raise Unsupported(f"simdgroup_matrix transposed access with non-zero "
-                                          f"origin (line {line})")
-                    return (epr, 1), org
+                    return (epr, 1), (org[1], org[0])
                 return (1, epr), org
         else:
             sr, orr = C.reg(rest[1]), C.reg(rest[2])     # rest[0], the extent, is ignored
