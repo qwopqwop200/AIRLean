@@ -114,8 +114,8 @@ def has_subnormals(case: Case) -> bool:
 def run_device(spec: OpSpec, case: Case, dev: str, sentinel_shapes=None):
     """Execute on 'gpu' or 'cpu'. Returns (outputs list[np.ndarray], sentinel or None)."""
     B = backends.get(spec.lib)
-    L = B.mx if spec.lib == "mlx" else B.torch
-    devname = dev if spec.lib == "mlx" else B.devname(dev)
+    L = B.mx if spec.lib == "mlx" else (B.torch if spec.lib == "torch" else B)
+    devname = B.devname(dev) if spec.lib == "torch" else dev
     sent = None
     with B.device_ctx(dev):
         args = {}

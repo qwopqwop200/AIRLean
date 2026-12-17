@@ -14,7 +14,8 @@ from .opbase import REGISTRY
 
 MODULES = ("ops_elem", "ops_reduce", "ops_nn", "ops_linalg", "ops_index", "ops_misc", "ops_promote",
            "ops_torch_extra", "ops_mlx_extra", "ops_mlx_extra2", "ops_mlx_grad", "ops_torch_grad",
-           "ops_torch_big", "ops_inplace", "ops_act_grad", "ops_cov_torch", "ops_cov_mlx")
+           "ops_torch_big", "ops_inplace", "ops_act_grad", "ops_cov_torch", "ops_cov_mlx",
+           "ops_candle")
 _BUILT = False
 
 
