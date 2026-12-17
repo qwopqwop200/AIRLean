@@ -609,10 +609,6 @@ def check_rows(python: str, lib: str, op: str, seed: int, *, max_gb: float | Non
     tier = DP.SUSPECT if why else DP.CONFIRMED
     rec.update(R=R, control_R=Rc, runs=[t2, c, cpu], what=what,
                reason="; ".join(why) or f"control R = {Rc} exact, CPU backend exact, reproduced in a fresh process")
-    if tier == DP.CONFIRMED and not preview:
-        rec["preview_tier"] = tier
-        tier = DP.SUSPECT
-        rec["reason"] += f" [SUSPECT: preview checker {PREVIEW_KIND}; CONFIRMED with --preview]"
     rec["tier"] = tier
     observed.check(rec, "boundary-rows", {"fail": f, "again": t2r, "control": cr, "cpu": cpur, "preview": preview})
     rec["known"] = label(rec)

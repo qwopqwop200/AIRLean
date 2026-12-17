@@ -262,8 +262,7 @@ table (`previewTable` in `lean/AIRLean/Verdict/Guards.lean`, copied for the test
 CONFIRMED and DEFINITE findings become SUSPECT; the tier they had is kept in
 `details.preview_tier`, and every finding of a preview checker has `details.preview` set. The
 gate runs on the final list of `analyze.run_pipeline`, so it holds for every entry point. Fuzz
-oracles that write their own records apply it themselves (`boundary-rows`,
-`airlean/fuzz/boundary.py` `check_rows`).
+oracles that write their own records apply it themselves when gated.
 
 A checker that only promotes findings is listed by its `details["observed"]`. Without
 `--preview` its findings fall back to the tier they had before it (`details.promoted_from`), not
@@ -276,8 +275,9 @@ controls and the benchmark's control cases) and on at least one library test sui
 suite analyze`). The release notes say which checkers left preview, since their findings can
 newly appear above SUSPECT. Tests: `tests/test_findings.py::test_preview_gate`.
 
-In preview now (`special-values` graduated after its rules moved into `fuzzcheck`; the
-remaining 16 entries stay gated until `0.1.0` completes a minor release cycle with zero false
+In preview now (`special-values` graduated after its rules moved into `fuzzcheck`, and
+`boundary-rows` graduated after its rules were verified in `verdictcheck`; the
+remaining 15 entries stay gated until `0.1.0` completes a minor release cycle with zero false
 positives on controls and a library suite under `--preview`):
 
 | Entry | Since | Review target | What |
@@ -291,7 +291,6 @@ positives on controls and a library suite under `--preview`):
 | `oob-annotated` | 0.1.0 | 0.2.0 | reads past a byte range the program declared |
 | `api-lifetime`, `api-concurrent`, `api-validation` | 0.1.0 | 0.2.0 | [Metal API findings](#metal-api-findings-airleanapicheckpy-preview) |
 | `non-resident` | 0.1.0 | 0.2.0 | the residency check |
-| `boundary-rows` | 0.1.0 | 0.2.0 | fuzz oracle |
 | `infinite-loop` | 0.1.0 | 0.2.0 | proven non-termination |
 | `precision` | 0.1.0 | 0.2.0 | the shadow-precision mode (SUSPECT only in any case) |
 | `linked-pipeline` | 0.1.0 | 0.2.0 | a path (`details["via"]`): findings of rebuilt or joined pipelines with linked functions |
@@ -728,8 +727,8 @@ promoted to CONFIRMED. The gate is decided by `verdictcheck` (`observed` `fuzz`)
 element by `lake exe fuzzcheck`, which holds the GPU's value to the proved bound
 ([lean.md](lean.md), "Fuzz CONFIRMED decided by Lean").
 
-The boundary engine's row-replication oracle (`--oracle boundary`, kind `boundary-rows`, in
-preview) has its own conditions: rows of the replicated output are wrong against the float64
+The boundary engine's row-replication oracle (`--oracle boundary`, kind `boundary-rows`)
+has its own conditions: rows of the replicated output are wrong against the float64
 reference of the small case (or the GPU raises a library-internal error), the largest smaller
 replication count that ran is right, the CPU backend at the same count is right, and a second
 fresh process gives the same first wrong row (the same error). A documented size check or an

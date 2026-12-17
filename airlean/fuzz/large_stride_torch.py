@@ -76,6 +76,10 @@ PROBES = [
        note="qL 32, kL 33, K seq stride L: the key-block step K += BK * k_seq_stride crosses"),
     _p("sdpa_prefill_v_step_bf16", "sdpa", "prefill_v_step", 32, 64, dtype="bfloat16",
        note="bfloat16, qL 32, kL 33, V seq stride L: the key-block step crosses"),
+    _p("sdpa_prefill_k_bf16", "sdpa", "prefill_k", 31, 64, dtype="bfloat16",
+       note="bfloat16, qL 32, K seq stride L, key row 31 of the 32-row K block"),
+    _p("sdpa_prefill_q_bf16", "sdpa", "prefill_q", 31, 64, dtype="bfloat16",
+       note="bfloat16, qL 32, Q seq stride L, query row 31 of the Q block"),
     _p("sdpa_prefill_v_stride", "sdpa", "prefill_v_stride", 1, 64, dtype="float16",
        note="qL 32, kL 2, V seq stride itself >= 2^31 (int(V_strides[2]) narrows it)"),
     _p("sdpa_prefill_mask_q", "sdpa", "prefill_mask_q", 31, 32, dtype="float16",
@@ -107,6 +111,14 @@ PROBES = [
        note="torch.gather(x, 1, idx), x (64, 8) rows L apart (long offsets, control)"),
     _p("sum_rows", "generic", "sum", 63, 8, dtype="uint8", params={"expect": "clean"},
        note="x.sum(1) and x.sum(), x (64, 8) rows L apart (canUse32BitIndexMath guard, control)"),
+    _p("softmax_rows", "generic", "softmax", 63, 8, dtype="float16", params={"expect": "clean"},
+       note="F.softmax(x, dim=-1), x (64, 8) float16 rows L apart (64-bit stride indexing)"),
+    _p("layer_norm_rows", "generic", "layer_norm", 63, 8, dtype="float16", params={"expect": "clean"},
+       note="F.layer_norm(x, (8,)), x (64, 8) float16 rows L apart"),
+    _p("rms_norm_rows", "generic", "rms_norm", 63, 8, dtype="float16", params={"expect": "clean"},
+       note="rms_norm(x), x (64, 8) float16 rows L apart"),
+    _p("transpose_copy_rows", "generic", "transpose_copy", 63, 8, dtype="uint8", params={"expect": "clean"},
+       note="x.transpose(0, 1).contiguous(), x (64, 8) uint8 rows L apart"),
     # -- quantized matmuls: the weight-row offset n * K in uint (rows probes)
     _p("int4mm_rows", "qmm", "int4", K_ROWS, 1, limit=U32, dtype="uint8", landing=True,
        params={"N": (K_ROWS + 8, K_ROWS), "M": 1, "step": 4},
@@ -351,6 +363,26 @@ def _ops(torch, p: Probe):
         if k == "sum":
             fn = lambda x: [x.sum(1), x.sum()]
             return fn, (lambda v: [v.sum(1), v.sum()]), fn
+        if k == "softmax":
+            fn = lambda x: [F.softmax(x.float(), dim=-1)]
+            def _ref_sm(v):
+                z = v - v.max(axis=-1, keepdims=True)
+                e = np.exp(z)
+                return [e / e.sum(axis=-1, keepdims=True)]
+            return fn, _ref_sm, fn
+        if k == "layer_norm":
+            fn = lambda x: [F.layer_norm(x.float(), (8,))]
+            def _ref_ln(v):
+                m = v.mean(axis=-1, keepdims=True)
+                var = ((v - m) ** 2).mean(axis=-1, keepdims=True)
+                return [(v - m) / np.sqrt(var + 1e-5)]
+            return fn, _ref_ln, fn
+        if k == "rms_norm":
+            fn = lambda x: [x.float() * torch.rsqrt((x.float() ** 2).mean(dim=-1, keepdim=True) + 1e-5)]
+            return fn, (lambda v: [v / np.sqrt((v ** 2).mean(axis=-1, keepdims=True) + 1e-5)]), fn
+        if k == "transpose_copy":
+            fn = lambda x: [x.transpose(0, 1).contiguous()]
+            return fn, (lambda v: [np.ascontiguousarray(v.T)]), fn
     raise KeyError(p.name)
 
 

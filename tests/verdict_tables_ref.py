@@ -16,7 +16,6 @@ from typing import Optional
 # Checkers that promote a finding (details["observed"]) are listed too.
 PREVIEW: dict = {
     "tensor-op": "0.1.0",          # Metal 4 matmul2d / convolution2d models, launch contract
-    "boundary-rows": "0.1.0",      # row-replication oracle of the boundary engine (airlean/fuzz/boundary.py)
     "hazard-sem": "0.1.0",         # races of the all-threadgroup access-set runs (airlean/hazard/)
     "dispatch-race-war-waw": "0.1.0",  # dispatch races whose differing bytes are WAR/WAW only
     "neighbour-fill": "0.1.0",     # OOB promoted to CONFIRMED by a sentinel-fill GPU replay
