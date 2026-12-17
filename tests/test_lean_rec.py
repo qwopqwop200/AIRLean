@@ -564,8 +564,13 @@ def test_certificate_hashes_and_facts_are_checked(bins, oob, tmp_path):
         (("inputs", 0, "sha256"), "0" * 64, "cannot check", "bytes differ"),
         (("inputs", 0, "bytes"), 63, "cannot check", "not the 63"),         # a snapshot is all of it
         (("inputs", 0, "before_sha256"), "0" * 64, "cannot check", "before its offset differ"),
+        (("inputs", 0, "before_sha256"), KeyError, "cannot check", "omits before_sha256"),
         (("inputs", 1, "from"), "chained", "cannot check", "chained replay"),
         (("inputs", 1, "buffer_id"), "0xc", "cannot check", "differ from the recorded bindings"),
+        (("inputs", 1, "buffer_id"), KeyError, "cannot check", "differ from the recorded bindings"),
+        (("inputs", 1, "length"), KeyError, "cannot check", "differ from the recorded bindings"),
+        (("inputs", 1, "length"), 32, "cannot check", "differ from the recorded bindings"),
+        (("finding", "tier"), KeyError, "cannot check", "only DEFINITE"),
         (("inputs",), [], "cannot check", "differ from the recorded bindings"),
         (("air_sha256",), "0" * 64, "cannot check", "AIR differs"),
         (("air_path",), "/nonexistent.ll", "cannot check", "AIR file is gone"),

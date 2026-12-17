@@ -610,6 +610,15 @@ end AxiomAudit
   AIRLean.Verdict.Trust.forFinding_theorems_nonempty
   AIRLean.Rec.DeciderCert.fuzzVerdict_verified_iff
   AIRLean.Rec.DeciderCert.observedVerdict_verified_iff
+  AIRLean.Rec.DeciderCert.tierAllowed_iff
+  AIRLean.Rec.DeciderCert.checkFuzz_verified
+  AIRLean.Rec.DeciderCert.checkObserved_verified
+  AIRLean.Rec.DeciderCert.checkApiPure_verified
+  AIRLean.Rec.DeciderCert.checkHazard_verified
+  AIRLean.Rec.DeciderCert.checkOverflowPure_verified
+  AIRLean.Rec.Cert.inputBindingOk_sound
+  AIRLean.Rec.Cert.tierFieldOk_v2_sound
+  AIRLean.Rec.Cert.extentEntryDiffer_v2_missing
   AIRLean.Rec.Sha256Proof.ch_eq
   AIRLean.Rec.Sha256Proof.maj_eq
   AIRLean.Rec.Sha256Proof.rotr_spec
