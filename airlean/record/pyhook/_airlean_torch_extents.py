@@ -66,15 +66,21 @@ from __future__ import annotations
 import contextlib
 import ctypes
 import functools
+import hashlib
 import json
 import os
 import sys
+import threading
 import weakref
 import time
 import zipfile
 
 _installed = None
-_in_cpu_check = False
+_mode_cls = None
+_thread_hook_installed = False
+_tls = threading.local()
+_MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
+_PREFIX_BYTES = 4096
 
 
 def _lib():
@@ -284,7 +290,7 @@ def install() -> bool:
 
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
             kwargs = kwargs or {}
-            if _in_cpu_check or (HOP is not None and isinstance(func, HOP)) or not hasattr(func, "_schema"):
+            if getattr(_tls, "in_cpu_check", False) or (HOP is not None and isinstance(func, HOP)) or not hasattr(func, "_schema"):
                 return func(*args, **kwargs)
             pushed = []
             read_views: dict = {}
@@ -363,9 +369,23 @@ def install() -> bool:
                     pass
             return res
 
+    global _mode_cls, _thread_hook_installed
+    _mode_cls = _ExtentMode
     m = _ExtentMode()
     m.__enter__()
     _installed = m
+    if not _thread_hook_installed:
+        _orig_bootstrap = threading.Thread._bootstrap_inner
+
+        def _bootstrap_with_mode(self):
+            cls = _mode_cls
+            if cls is not None and _installed is not False:
+                with cls():
+                    return _orig_bootstrap(self)
+            return _orig_bootstrap(self)
+
+        threading.Thread._bootstrap_inner = _bootstrap_with_mode
+        _thread_hook_installed = True
     if not has_ignore_compile and hasattr(torch, "compile"):
         # On PyTorch < 2.9, exit the dispatch mode before torch.compile so Dynamo still compiles.
         _orig_compile = torch.compile
@@ -418,15 +438,27 @@ def _wrap_compile_shader(torch) -> None:
         source = args[0] if args else kwargs.get("source")
         try:
             f = sys._getframe(1).f_code.co_filename
-            if isinstance(source, str) and len(source) <= 1 << 14 and os.path.isfile(f):
-                rec = json.dumps({"source": source, "file": os.path.abspath(f)}, separators=(",", ":"))
+            if isinstance(source, str) and source and os.path.isfile(f):
+                if len(source) <= _MAX_SOURCE_BYTES:
+                    rec = json.dumps({"source": source, "file": os.path.abspath(f)}, separators=(",", ":"))
+                else:
+                    rec = json.dumps({
+                        "source_sha256": hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest(),
+                        "source_prefix": source[:_PREFIX_BYTES],
+                        "source_len": len(source),
+                        "truncated": True,
+                        "file": os.path.abspath(f),
+                    }, separators=(",", ":"))
                 mark(b"airlean:kernel " + rec.encode())
         except Exception:  # noqa: BLE001 - never change the program's behaviour
             pass
         lib = compile_shader(*args, **kwargs)
         try:
-            if isinstance(source, str) and len(source) <= 1 << 15:
-                _shader_lib_src[lib] = source
+            if isinstance(source, str) and source:
+                if len(source) <= _MAX_SOURCE_BYTES:
+                    _shader_lib_src[lib] = source
+                else:
+                    _shader_lib_src[lib] = source[:_PREFIX_BYTES]
         except Exception:  # noqa: BLE001
             pass
         return lib
@@ -739,7 +771,6 @@ class _CpuCrossCheck:
             return None
 
     def maybe_check(self, func, args, kwargs, res, s0: int, s1: int) -> None:
-        global _in_cpu_check
         if self.checked >= self.MAX_OPS or self.spent >= self.MAX_TIME_S:
             return
         name = str(func)
@@ -761,7 +792,7 @@ class _CpuCrossCheck:
             return
         self.seen.add(sig)
         t0 = time.monotonic()
-        _in_cpu_check = True
+        _tls.in_cpu_check = True
         try:
             total = [0]
             c_args = tuple(self._to_cpu_arg(a, total) for a in args)
@@ -824,7 +855,7 @@ class _CpuCrossCheck:
         except Exception:  # noqa: BLE001 - CPU unsupported or error: never affect program
             pass
         finally:
-            _in_cpu_check = False
+            _tls.in_cpu_check = False
             self.spent += time.monotonic() - t0
 
 

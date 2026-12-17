@@ -792,8 +792,9 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
                 r = json.loads(m["label"][len(KERNEL_MARK):])
             except (ValueError, RecursionError):
                 continue
-            if isinstance(r, dict) and isinstance(r.get("source"), str) and r["source"] \
-                    and isinstance(r.get("file"), str):
+            if isinstance(r, dict) and isinstance(r.get("file"), str) and (
+                    (isinstance(r.get("source"), str) and r["source"]) or
+                    (isinstance(r.get("source_prefix"), str) and r["source_prefix"])):
                 made.setdefault(image, []).append(r)
         elif m.get("phase") == "mark" and str(m.get("label", "")).startswith(LIB_MARK):
             try:
@@ -876,21 +877,28 @@ def attach_python_sites(dispatches: list, sites: dict) -> None:
 
 def _origin(source: str, made: list) -> Optional[dict]:
     """Where recorded source `source` came from: the one kernel made (made: records of the
-    "airlean:kernel" marks) whose source text occurs exactly once in `source` and exactly once
-    in its Python file. {"file", "file_line", "source_line", "lines"}: line source_line + k of
-    `source` is line file_line + k of the file, for k < lines."""
-    hits = {(m["source"], m["file"]) for m in made if source.count(m["source"]) == 1}
+    "airlean:kernel" marks) whose source text (or truncated prefix) occurs exactly once in
+    `source` and exactly once in its Python file. {"file", "file_line", "source_line", "lines"}:
+    line source_line + k of `source` is line file_line + k of the file, for k < lines."""
+    hits = set()
+    for m in made:
+        text = m.get("source") or m.get("source_prefix") or ""
+        if text and source.count(text) == 1:
+            hits.add((text, m["file"], bool(m.get("truncated")), int(m.get("source_len") or 0)))
     if len(hits) != 1:
         return None
-    ((text, file),) = hits
+    ((text, file, truncated, _slen),) = hits
     try:
         py = Path(file).read_text()
     except (OSError, ValueError):
         return None
     if py.count(text) != 1:
         return None
-    return {"file": file, "file_line": py[:py.index(text)].count("\n") + 1,
-            "source_line": source[:source.index(text)].count("\n") + 1, "lines": text.count("\n") + 1}
+    out = {"file": file, "file_line": py[:py.index(text)].count("\n") + 1,
+           "source_line": source[:source.index(text)].count("\n") + 1, "lines": text.count("\n") + 1}
+    if truncated:
+        out["truncated"] = True
+    return out
 
 
 def attach_source_origins(dispatches: list, made: dict) -> None:
@@ -1558,7 +1566,7 @@ def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
             path, why = str(m.get("path", "?")), str(m.get("why", ""))
             base = path.rsplit("/", 1)[-1]
             progs = why == "protected" and base in SHELLS and _gpu_free_shell(m)
-            helper = why == "protected" and base in NO_GPU_HELPERS and path.startswith(NO_GPU_HELPER_PREFIXES)
+            helper = why in ("protected", "hardened") and base in NO_GPU_HELPERS and path.startswith(NO_GPU_HELPER_PREFIXES)
             if progs:
                 im["children"][(f"{path} -c {' '.join(progs)}", "gpu-free")] += 1
             elif helper:
@@ -1642,6 +1650,7 @@ UNRECORDED = ("not recorded", "outside the hooked")
 
 CHILD_WHY = {"protected": "a SIP-protected shell or launcher: dyld removes DYLD_INSERT_LIBRARIES "
                           "for it and for what it starts",
+             "hardened": "signed with the hardened runtime: dyld ignores DYLD_INSERT_LIBRARIES for it",
              "environment": "started with an environment without the recorder"}
 
 

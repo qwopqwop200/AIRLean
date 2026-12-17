@@ -71,7 +71,9 @@ def _install(file):
 
 if os.environ.get("MTLREC_TORCH_EXTENTS") == "1":
     for _name, _file in (("torch", "_airlean_torch_extents.py"), ("mlx.core", "_airlean_mlx_kernels.py")):
-        if _name not in sys.modules:
+        if _name in sys.modules:
+            _install(_file)
+        else:
             sys.meta_path.insert(0, _ImportHook(_name, _file))
 
 
