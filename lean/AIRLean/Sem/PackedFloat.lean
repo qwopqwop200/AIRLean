@@ -391,4 +391,105 @@ theorem fp8UE8M0_nonnan :
   simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.not_eq_true'] at h
   exact h.resolve_left (by have := b.isLt; omega)
 
+/-- Every 4-bit FP4 E2M1 nibble round-trips exactly through f32 decode + RTZ (`rm = 1`) encode. -/
+theorem fp4E2M1_rtz_roundtrip :
+    ∀ n : Fin 16, f32ToFp4E2M1 (fp4E2M1ToF32 (UInt8.ofNat n.val)) 1 1 = UInt8.ofNat n.val := by
+  decide
+
+/-- Every finite FP8 E4M3FN byte (`b & 0x7f != 0x7f`) round-trips exactly through f32 decode + RTZ (`rm = 1`) encode. -/
+theorem fp8E4M3_finite_rtz_roundtrip :
+    ∀ b : Fin 256, (b.val &&& 0x7F) ≠ 0x7F →
+      f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat b.val)) 1 1 = UInt8.ofNat b.val := by
+  have hall : checkTree 8 0 (fun k =>
+      decide ((k &&& 0x7F) = 0x7F) || (f32ToFp8E4M3 (fp8E4M3ToF32 (UInt8.ofNat k)) 1 1 == UInt8.ofNat k)) = true := by
+    decide
+  intro b hb
+  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
+  simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+  exact h.resolve_left hb
+
+/-- Every non-NaN FP8 E5M2 byte round-trips exactly through f32 decode + RTZ (`rm = 1`, `sm = 0`) encode. -/
+theorem fp8E5M2_nonnan_rtz_roundtrip :
+    ∀ b : Fin 256, ((b.val &&& 0x7C) ≠ 0x7C ∨ (b.val &&& 0x03) = 0) →
+      f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) 1 0 = UInt8.ofNat b.val := by
+  have hall : checkTree 8 0 (fun k =>
+      !(decide ((k &&& 0x7C) ≠ 0x7C ∨ (k &&& 0x03) = 0)) ||
+        (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 1 0 == UInt8.ofNat k)) = true := by
+    decide
+  intro b hb
+  have h := checkTree_spec hall b.val (Nat.zero_le _) (by simp [b.isLt])
+  simp only [Bool.or_eq_true, Bool.not_eq_true', decide_eq_false_iff_not, beq_iff_eq] at h
+  exact h.resolve_left (fun hc => hc hb)
+
+/-- Every finite FP8 E5M2 byte (`b & 0x7c != 0x7c`) round-trips exactly under saturating (`sm = 1`)
+encode for both RNE (`rm = 0`) and RTZ (`rm = 1`). -/
+theorem fp8E5M2_finite_sat_roundtrip :
+    ∀ (rm : Fin 2) (b : Fin 256), (b.val &&& 0x7C) ≠ 0x7C →
+      f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat b.val)) rm.val 1 = UInt8.ofNat b.val := by
+  have h0 : checkTree 8 0 (fun k =>
+      decide ((k &&& 0x7C) = 0x7C) || (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 0 1 == UInt8.ofNat k)) = true := by
+    decide
+  have h1 : checkTree 8 0 (fun k =>
+      decide ((k &&& 0x7C) = 0x7C) || (f32ToFp8E5M2 (fp8E5M2ToF32 (UInt8.ofNat k)) 1 1 == UInt8.ofNat k)) = true := by
+    decide
+  intro rm b hb
+  rcases rm with ⟨v, hv⟩
+  have hcase : v = 0 ∨ v = 1 := by omega
+  rcases hcase with rfl | rfl
+  · have h := checkTree_spec h0 b.val (Nat.zero_le _) (by simp [b.isLt])
+    simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+    exact h.resolve_left hb
+  · have h := checkTree_spec h1 b.val (Nat.zero_le _) (by simp [b.isLt])
+    simp only [Bool.or_eq_true, decide_eq_true_eq, beq_iff_eq] at h
+    exact h.resolve_left hb
+
+/-- ±Inf in binary32 saturates to ±448.0 (`0x7E` / `0xFE`) in FP8 E4M3FN for any rounding mode. -/
+theorem fp8E4M3_inf_saturates (sign : Bool) (rm : Nat) :
+    f32ToFp8E4M3 (if sign then 0xFF800000 else 0x7F800000) rm 1 =
+      UInt8.ofNat ((if sign then 0x80 else 0) ||| 0x7E) := by
+  cases sign <;> rfl
+
+/-- ±Inf in binary32 saturates to max finite ±57344.0 (`0x7B` / `0xFB`) in saturating FP8 E5M2
+(`sm = 1`) and maps to ±Inf (`0x7C` / `0xFC`) in non-saturating FP8 E5M2 (`sm = 0`). -/
+theorem fp8E5M2_inf_saturates (sign : Bool) (rm : Nat) (sat : Bool) :
+    f32ToFp8E5M2 (if sign then 0xFF800000 else 0x7F800000) rm (if sat then 1 else 0) =
+      UInt8.ofNat ((if sign then 0x80 else 0) ||| (if sat then 0x7B else 0x7C)) := by
+  cases sign <;> cases sat <;> rfl
+
+/-- ±Inf in binary32 saturates to ±6.0 (`0x7` / `0xF`) in FP4 E2M1 for any rounding mode. -/
+theorem fp4E2M1_inf_saturates (sign : Bool) (rm : Nat) :
+    f32ToFp4E2M1 (if sign then 0xFF800000 else 0x7F800000) rm 1 =
+      UInt8.ofNat ((if sign then 0x8 else 0) ||| 0x7) := by
+  cases sign <;> rfl
+
+/-- Every valid OCP UE8M0 MX-plane scale byte (`b < 255`) decodes to a strictly positive, finite,
+non-NaN binary32 value (`neg = false`, `isNaN = false`, `isInf = false`, `isZero = false`),
+while `0xFF` decodes to canonical quiet NaN (`qnan32`). -/
+theorem fp8UE8M0_mx_scale_positive_finite :
+    (∀ b : Fin 255,
+      let x := fp8UE8M0ToF32 (UInt8.ofNat b.val)
+      Float.neg .float x = false ∧ Float.isNaN .float x = false ∧
+      Float.isInf .float x = false ∧ Float.isZero .float x = false) ∧
+    fp8UE8M0ToF32 0xFF = qnan32 := by
+  have hall : checkTree 8 0 (fun k =>
+      decide (k ≥ 255) ||
+        (let x := fp8UE8M0ToF32 (UInt8.ofNat k)
+         !Float.neg .float x && !Float.isNaN .float x &&
+         !Float.isInf .float x && !Float.isZero .float x)) = true := by
+    decide
+  refine ⟨fun b => ?_, rfl⟩
+  have h := checkTree_spec hall b.val (Nat.zero_le _) (by have := b.isLt; omega)
+  simp only [Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true, Bool.not_eq_true'] at h
+  rcases h.resolve_left (by have := b.isLt; omega) with ⟨⟨⟨h1, h2⟩, h3⟩, h4⟩
+  exact ⟨h1, h2, h3, h4⟩
+
+/-- Packing any two 4-bit FP4 E2M1 nibbles into an MX-plane byte (`lo | (hi << 4)`) and extracting
+the low and high nibbles (`b &&& 0xF`, `b >>> 4`) recovers both decoded binary32 values exactly. -/
+theorem fp4E2M1_mx_plane_nibble_roundtrip :
+    ∀ lo hi : Fin 16,
+      let byte := UInt8.ofNat (lo.val ||| (hi.val <<< 4))
+      fp4E2M1ToF32 (byte &&& 0xF) = fp4E2M1ToF32 (UInt8.ofNat lo.val) ∧
+      fp4E2M1ToF32 (byte >>> 4) = fp4E2M1ToF32 (UInt8.ofNat hi.val) := by
+  decide
+
 end AIRLean.Sem.PackedFloat

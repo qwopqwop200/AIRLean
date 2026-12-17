@@ -622,6 +622,15 @@ end AxiomAudit
   AIRLean.Sem.PackedFloat.fp8E4M3_finite_roundtrip
   AIRLean.Sem.PackedFloat.fp8E5M2_nonnan_roundtrip
   AIRLean.Sem.PackedFloat.fp8UE8M0_nonnan
+  AIRLean.Sem.PackedFloat.fp4E2M1_rtz_roundtrip
+  AIRLean.Sem.PackedFloat.fp8E4M3_finite_rtz_roundtrip
+  AIRLean.Sem.PackedFloat.fp8E5M2_nonnan_rtz_roundtrip
+  AIRLean.Sem.PackedFloat.fp8E5M2_finite_sat_roundtrip
+  AIRLean.Sem.PackedFloat.fp8E4M3_inf_saturates
+  AIRLean.Sem.PackedFloat.fp8E5M2_inf_saturates
+  AIRLean.Sem.PackedFloat.fp4E2M1_inf_saturates
+  AIRLean.Sem.PackedFloat.fp8UE8M0_mx_scale_positive_finite
+  AIRLean.Sem.PackedFloat.fp4E2M1_mx_plane_nibble_roundtrip
   AIRLean.Rec.Sha256Proof.nist_896bit_blocks
   AIRLean.Rec.unshuffle4_shuffle4
   AIRLean.Prove.IntObl.call_expect
