@@ -617,6 +617,52 @@ Only public known bugs (Lean's built-in table plus public `bugdb/` entries, excl
 non-bug behaviors) are exported. Pass `--fail-on-match` to `airlean osv check` to exit `1` when
 any checked library version matches an advisory.
 
+### `airlean diagnose`
+
+`airlean diagnose` reports non-tiered operational diagnostics on a recording — GPU command-buffer
+timeouts (B10), unbounded live Metal buffer growth (B11), and kernel-selection or launch-geometry
+nondeterminism between two recordings (B14):
+
+```bash
+airlean diagnose run.jsonl
+airlean diagnose run_a.jsonl --compare run_b.jsonl --json
+airlean analyze run.jsonl --diagnostics
+```
+
+Diagnostics are never assigned a bug tier (`CONFIRMED`, `DEFINITE`, `SUSPECT`) and never change
+`airlean`'s exit status. The JSON shape is specified in
+[docs/schema/diagnostics-v1.json](schema/diagnostics-v1.json).
+
+### Sharded analysis and `airlean merge`
+
+Large recordings can be partitioned deterministically across workers or machines with `--shard K/N`
+and merged back into a single schema-v1 findings document:
+
+```bash
+airlean analyze run.jsonl --shard 1/2 --json shard1.json
+airlean analyze run.jsonl --shard 2/2 --json shard2.json
+airlean merge shard1.json shard2.json --json merged.json
+```
+
+`airlean merge` deduplicates findings, verifies strong tiers via `verdictcheck`, combines coverage
+counters and `not_analysed` reasons, preserves inter-dispatch hazards, and flags missing or
+duplicate shards under `notes` (exiting `3` when incomplete).
+
+### `airlean stream`
+
+`airlean stream DIR` incrementally analyses rotated recording segments written into `DIR` (using
+`MTLREC_ROTATE_SIGNAL` or `mtlrec_rotate`), waiting for each segment to close (`exit`/`crashed`
+meta line, a newer segment, or `--settle` seconds of inactivity):
+
+```bash
+airlean stream out/stream_dir --json stream.json
+airlean stream out/stream_dir --follow --settle 2 --poll-interval 0.5 --fail-on definite
+```
+
+Any unreadable or rotated-away segment is counted explicitly under `coverage.not_analysed` and
+`dropped_reasons` (exiting `3` rather than reporting a false clean). The JSON shape is specified
+in [docs/schema/stream-v1.json](schema/stream-v1.json).
+
 ### Output formats
 
 `--format` writes other formats made from the findings document; `airlean report
@@ -1297,7 +1343,8 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `PYTEST_XDIST_WORKER` | Set by `pytest-xdist` (`gw0`, `gw1`, ...); when set, the AIRLean pytest plugin records per worker and merges summaries at session end | not used |
 | `AIRLEAN_CANDLE_BIN` | Path to a locally built `candle` Metal test/harness binary for `airlean.targets.candle` and `bench` | not used |
 | `AIRLEAN_CANDLE_BRIDGE` | Path to a local `candle` bridge binary used by `airlean.fuzz.candle_backend` | not used |
-| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for untrusted recording replay (bytes, phi moves, releases, steps, trace events) in `airlean/sandbox.py` | used |
+| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) read in `airlean/verify.py` | used |
+| `AIRLEAN_MAX_LINE_BYTES`, `AIRLEAN_MAX_BLOB_RECORD_BYTES` | Hard DoS caps on a single recording JSONL line (default 256 MiB) and a single decompressed `.blobs` record (default 512 MiB) in `airlean/recording.py` | used |
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: 25% of physical RAM, capped at 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |
@@ -1335,7 +1382,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_DEDUPE_N` | Snapshot each launch signature at most N times (0: every launch) | yours; default 2 in `check` and `suite record` |
 | `MTLREC_KEEP_KERNELS` | Comma-separated kernel names whose snapshots are kept past `MTLREC_DEDUPE_N` (data-dependent kernels via `g_keepsigs`) | yours |
 | `MTLREC_BLOB_FILE` | Shared content-addressed blob store path used across processes or suite runs (`--shared-blobs`) | yours |
-| `MTLREC_BLOB_CODEC` | Compression codec for recorder blobs (`zlib` or `zstd`) | yours |
+| `MTLREC_BLOB_CODEC` | Compression codec for recorder blobs (`zlib`, `shuffle-zlib`, `shuffle4-zlib`, or `raw`) | yours |
 | `MTLREC_BLOB_LEVEL` | Compression level for recorder blobs | yours |
 | `MTLREC_ROTATE_SIGNAL` | Signal-triggered segment rotation configuration for streaming recordings (`airlean stream`) | yours |
 | `MTLREC_CHILDREN` | Which child processes get the recorder: `all` (default), `python`, `none`; a child left out is noted (`excluded`) | yours |
