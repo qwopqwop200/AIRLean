@@ -104,6 +104,8 @@ structure TraceAcc where
   blits : Array Nat := #[]
   /-- uid → its last `buffer` line says untracked -/
   untracked : HashMap Nat Bool := {}
+  /-- uid → non-buffer-backed texture resource (`tex: true`) -/
+  textures : HashMap Nat Bool := {}
   /-- uid → physical range `[uid, heap_uid, heap_type, gpu_addr, heap_offset, len, aliasable, untracked]` -/
   bufRanges : HashMap Nat (Nat × Nat × Nat × Nat × Nat × Bool × Bool) := {}
   barriers : Array Json := #[]
@@ -181,7 +183,8 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
     let ranges := if huid != 0 then
         t.bufRanges.insert uid (huid, htype, addr, hoff, blen, alias, untr)
       else t.bufRanges
-    return { t with untracked := t.untracked.insert uid untr, bufRanges := ranges }
+    let texs := if truthy (field e "tex") then t.textures.insert uid true else t.textures
+    return { t with untracked := t.untracked.insert uid untr, bufRanges := ranges, textures := texs }
   | some (.str "aliasable") =>
     let uid ← req "uid"
     let huid ← optNatD "heap_uid"
@@ -274,8 +277,13 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
         | some _ => throw s!"{w}: resources is not a list"
       let scope ← optNatD "scope"
       let all := res.isNone && scope % 2 == 1
+      let allTex := res.isNone && (scope / 2) % 2 == 1
       let us := ((res.getD #[]).toList.eraseDups.mergeSort (· ≤ ·)).toArray
-      return { t with barriers := t.barriers.push (.arr #[nj enc, nj n, .bool all, .arr (us.map nj)]) }
+      let row := if allTex then
+          Json.arr #[nj enc, nj n, .bool all, .arr (us.map nj), .bool false, nj 0, nj 0, nj 0, .bool true]
+        else
+          Json.arr #[nj enc, nj n, .bool all, .arr (us.map nj)]
+      return { t with barriers := t.barriers.push row }
   | some (.str "q_barrier") =>
     let enc ← req "enc"
     unless t.encs.contains enc do return t
@@ -359,9 +367,10 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     | some r => .arr #[nj i, nj r.cb, nj r.n, .bool r.compute, .bool r.concurrent, .bool r.mtl4]
     | none => .null
   let untr := (t.untracked.toList.filterMap fun (u, b) => if b then some u else none).mergeSort (· ≤ ·)
+  let texs := (t.textures.toList.filterMap fun (u, b) => if b then some u else none).mergeSort (· ≤ ·)
   let branges := (t.bufRanges.toList.mergeSort (fun a b => a.1 ≤ b.1)).map fun (u, hu, ht, ad, ho, ln, al, un) =>
     Json.arr #[nj u, nj hu, nj ht, nj ad, nj ho, nj ln, .bool al, .bool un]
-  Json.mkObj [("cbs", .arr (t.cbIds.map cb)), ("encs", .arr (t.encIds.map enc)), ("ops", .arr t.ops),
+  Json.mkObj ([("cbs", .arr (t.cbIds.map cb)), ("encs", .arr (t.encIds.map enc)), ("ops", .arr t.ops),
     ("untracked", .arr (untr.map nj).toArray), ("buf_ranges", .arr branges.toArray), ("barriers", .arr t.barriers),
     ("q_barriers", .arr t.qBarriers),
     ("fence_updates", .arr t.fenceUpdates), ("fence_waits", .arr t.fenceWaits),
@@ -370,7 +379,8 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     ("host_events", .arr t.hostEvents),
     ("host_signals", .arr t.hostSignals), ("blits", .arr (t.blits.map nj)), ("mtl4", .bool t.mtl4),
     ("efault", .bool t.efault), ("opaque", .bool t.opaquePass),
-    ("icb_calls", .arr (t.calls.map fun (e, lo, hi) => .arr #[nj e, nj lo, nj hi]))]
+    ("icb_calls", .arr (t.calls.map fun (e, lo, hi) => .arr #[nj e, nj lo, nj hi]))] ++
+    if texs.isEmpty then [] else [("textures", .arr (texs.map nj).toArray)])
 
 /-- The runs `[a, b]` of the integers from `lo` (none: the first of `seen`) to the last of the
 sorted list `seen` that are not in it (`recording.missing`). -/

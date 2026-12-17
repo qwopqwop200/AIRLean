@@ -275,6 +275,7 @@ static void drop_gpu_snaps(NSArray *gs);
     BOOL textures;
     NSMutableDictionary *texs; // NSNumber(index) -> bound texture (texture_dict), see "textures"
     NSMutableDictionary *texBufs; // NSNumber(index) -> backing id<MTLBuffer> of buffer-backed texture
+    NSMutableDictionary *texObjs; // NSNumber(index) -> root id<MTLTexture> of non-buffer-backed texture
     NSMutableIndexSet *samplers;  // indices of bound sampler states
     BOOL heaps;
     BOOL tables;               // visible function tables: calls the replay cannot rebuild
@@ -1321,6 +1322,7 @@ static void hook_event_class(Class c);
 static const void *kIOQueueSerial = &kIOQueueSerial;
 static void hook_buffer_class(Class c);
 static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n, NSUInteger opt);
+static NSArray *tex_ref(id t);
 
 // --------------------------------------------------------------------------- provenance
 static NSArray *dylib_list(NSArray *ls);
@@ -3031,6 +3033,17 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     if (g_events_on) {
         NSMutableArray *refs = [NSMutableArray array];
         for (NSArray *a in bound) [refs addObject:bref(a[1])];
+        if (e->texObjs.count) {
+            NSMutableSet *seenTex = [NSMutableSet set];
+            for (NSNumber *k in [e->texObjs.allKeys sortedArrayUsingSelector:@selector(compare:)]) {
+                id rt = e->texObjs[k];
+                if (!rt) continue;
+                NSNumber *uk = @(obj_uid(rt));
+                if ([seenTex containsObject:uk]) continue;
+                [seenTex addObject:uk];
+                [refs addObject:tex_ref(rt)];
+            }
+        }
         NSMutableDictionary *pso = [NSMutableDictionary dictionary];
         @try {
             id<MTLComputePipelineState> p = e->pso;
@@ -4651,6 +4664,50 @@ static id texture_buffer(id<MTLTexture> t) {
     id<MTLTexture> owner = texture_buffer_owner(t);
     return owner ? owner.buffer : nil;
 }
+static id<MTLTexture> root_tex(id<MTLTexture> t) {
+    if (!t) return nil;
+    id<MTLTexture> root = t;
+    @try {
+        for (int depth = 0; depth < 32 && root.parentTexture; depth++)
+            root = root.parentTexture;
+    } @catch (NSException *ex) {}
+    return root;
+}
+static const void *kTexGen = &kTexGen;
+static NSArray *tex_ref(id t) {
+    if (!t) return @[[NSNull null], @0];
+    id<MTLTexture> rt = root_tex(t);
+    uint64_t uid = obj_uid(rt);
+    NSString *bid = buf_id(rt);
+    if (g_events_on) {
+        long gen = atomic_load_explicit(&g_gen, memory_order_acquire);
+        BOOL need = NO;
+        LOCK;
+        NSNumber *prev = objc_getAssociatedObject(rt, kTexGen);
+        if (!prev || prev.longValue != gen) {
+            objc_setAssociatedObject(rt, kTexGen, @(gen), OBJC_ASSOCIATION_RETAIN);
+            need = YES;
+        }
+        UNLOCK;
+        if (need) {
+            BOOL untracked = NO;
+            NSInteger storage = 0;
+            BOOL onHeap = NO;
+            @try {
+                id<MTLHeap> h = rt.heap;
+                onHeap = h != nil;
+                storage = (NSInteger)rt.storageMode;
+                NSInteger hz = (NSInteger)rt.hazardTrackingMode;
+                untracked = (hz == MTLHazardTrackingModeUntracked) ||
+                    (hz == MTLHazardTrackingModeDefault && onHeap);
+            } @catch (NSException *ex) {}
+            emit(@{@"ev": @"buffer", @"uid": @(uid), @"buf": bid, @"len": @0,
+                   @"storage": @(storage), @"hazard": untracked ? @"untracked" : @"tracked",
+                   @"heap": @(onHeap), @"tex": @YES});
+        }
+    }
+    return @[bid, @(uid)];
+}
 static NSDictionary *texture_dict(id<MTLTexture> t, NSUInteger idx) {
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:@(idx) forKey:@"index"];
     @try {
@@ -4702,6 +4759,8 @@ static NSDictionary *texture_dict(id<MTLTexture> t, NSUInteger idx) {
             d[@"buffer_offset"] = @(btex.bufferOffset);
             d[@"bytes_per_row"] = @(btex.bufferBytesPerRow);
             d[@"buffer_length"] = @(b.length);
+        } else {
+            d[@"tex_id"] = buf_id(root_tex(t));
         }
         id<MTLHeap> h = t.heap;
         if (h) {
@@ -4722,6 +4781,7 @@ static void bind_texture(id enc, id t, NSUInteger idx) {
     if (!t) {
         [e->texs removeObjectForKey:@(idx)];
         [e->texBufs removeObjectForKey:@(idx)];
+        [e->texObjs removeObjectForKey:@(idx)];
         e->textures = (e->texs.count > 0 || e->samplers.count > 0);
         return;
     }
@@ -4732,9 +4792,15 @@ static void bind_texture(id enc, id t, NSUInteger idx) {
     if (b) {
         if (!e->texBufs) e->texBufs = [NSMutableDictionary dictionary];
         e->texBufs[@(idx)] = b;
+        [e->texObjs removeObjectForKey:@(idx)];
         register_buffer(b);
     } else {
         [e->texBufs removeObjectForKey:@(idx)];
+        id<MTLTexture> rt = root_tex(t);
+        if (rt) {
+            if (!e->texObjs) e->texObjs = [NSMutableDictionary dictionary];
+            e->texObjs[@(idx)] = rt;
+        }
     }
 }
 static void bind_sampler(id enc, id s, NSUInteger idx) {
@@ -4846,7 +4912,9 @@ static void blit_copy_res(id enc, id src, NSUInteger so, id dst, NSUInteger dof,
     NSUInteger srcOff = so, dstOff = dof;
     id<MTLBuffer> sb = res_backing_buf(src, &srcOff);
     id<MTLBuffer> db = res_backing_buf(dst, &dstOff);
-    if (!sb && !db) return;
+    id st = (!sb && src && [src conformsToProtocol:@protocol(MTLTexture)]) ? root_tex(src) : nil;
+    id dt = (!db && dst && [dst conformsToProtocol:@protocol(MTLTexture)]) ? root_tex(dst) : nil;
+    if (!sb && !db && !st && !dt) return;
     if (sb) register_buffer(sb);
     if (db) { register_buffer(db); touch(e->cb, db); }
     NSUInteger nbytes = sz;
@@ -4854,11 +4922,14 @@ static void blit_copy_res(id enc, id src, NSUInteger so, id dst, NSUInteger dof,
         NSUInteger slen = (sb && sb.length > srcOff) ? (sb.length - srcOff) : 0;
         NSUInteger dlen = (db && db.length > dstOff) ? (db.length - dstOff) : 0;
         nbytes = (slen && dlen) ? MIN(slen, dlen) : (slen ?: dlen);
+        if (!nbytes && (st || dt)) nbytes = 1;
     }
     if (!g_events_on) return;
     NSMutableDictionary *ev = [@{@"op": @"copy", @"size": @(nbytes)} mutableCopy];
     if (sb) { ev[@"src"] = bref(sb); ev[@"src_off"] = @(srcOff); }
+    else if (st) { ev[@"src"] = tex_ref(st); ev[@"src_off"] = @0; }
     if (db) { ev[@"dst"] = bref(db); ev[@"dst_off"] = @(dstOff); }
+    else if (dt) { ev[@"dst"] = tex_ref(dt); ev[@"dst_off"] = @0; }
     enc_event(enc, @"blit", ev);
 }
 // Texture copies of a blit encoder, and of a Metal 4 compute encoder (the same selectors).
@@ -5239,7 +5310,15 @@ static void hook_compute_encoder_class(Class c) {
         ENC_ENTER(_n);
         if (outer) {
             NSMutableArray *refs = [NSMutableArray array];
-            for (NSUInteger i = 0; i < n; i++) if (rs[i]) [refs addObject:bref(rs[i])];
+            for (NSUInteger i = 0; i < n; i++) {
+                if (!rs[i]) continue;
+                if ([rs[i] conformsToProtocol:@protocol(MTLTexture)]) {
+                    id tb = texture_buffer(rs[i]);
+                    [refs addObject:tb ? bref(tb) : tex_ref(rs[i])];
+                } else {
+                    [refs addObject:bref(rs[i])];
+                }
+            }
             enc_event(self, @"barrier", @{@"resources": refs});
         }
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rs, n);

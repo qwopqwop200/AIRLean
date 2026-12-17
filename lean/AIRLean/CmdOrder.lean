@@ -149,7 +149,8 @@ structure Op where
   deriving DecidableEq
 
 /-- A memory barrier event. For Metal 3 (`m4 = false`): `buffers` (no resource list and scope
-includes `MTLBarrierScopeBuffers`) or `res` (resource list). For Metal 4 (`m4 = true`):
+includes `MTLBarrierScopeBuffers`), `textures` (no resource list and scope includes
+`MTLBarrierScopeTextures`), or `res` (resource list). For Metal 4 (`m4 = true`):
 stage-exact, visibility-aware `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`. -/
 structure Barrier where
   enc : Nat
@@ -160,6 +161,7 @@ structure Barrier where
   after : Nat := 0
   before : Nat := 0
   vis : Nat := 0
+  textures : Bool := false
   deriving DecidableEq
 
 /-- Whether a Metal 4 barrier flushes device/alias caches (`vis` includes Device or ResourceAlias). -/
@@ -264,6 +266,12 @@ structure Trace where
   qBarriers : List QBarrier := []
   qSignals : List QEvCmd := []
   qWaits : List QEvCmd := []
+  isTex : Nat → Bool := fun _ => false
+
+/-- Whether a Metal 3 barrier's scope covers resource `u` (`MTLBarrierScopeTextures` for
+non-buffer-backed textures, `MTLBarrierScopeBuffers` for buffers). -/
+def Barrier.coversScope (t : Trace) (br : Barrier) (u : Nat) : Bool :=
+  if t.isTex u then br.textures else br.buffers
 
 def Trace.cb (t : Trace) (c : Nat) : Option CBInfo := t.cbs.lookup c
 def Trace.enc (t : Trace) (e : Nat) : Option EncInfo := t.encs.lookup e
@@ -553,11 +561,11 @@ def MayReachR (b a : Op) : Prop :=
   (∃ ib ∈ (t.enc b.enc).toList, ∃ p ∈ t.encs, ib.n ≤ p.2.n ∧ R (.enc p.1) (.enc a.enc)) ∨
   ∃ s ∈ stepTimes t, b.n < s ∧ R (.step s) (.enc a.enc)
 
-/-- A Metal 3 memory barrier of `a`'s encoder between `a` and `b` that covers buffer `u`
-(`Order.ordered`, `buf_barriers` / `res_barriers`). -/
+/-- A Metal 3 memory barrier of `a`'s encoder between `a` and `b` that covers resource `u`
+(`Order.ordered`, `buf_barriers` / `tex_barriers` / `res_barriers`). -/
 def BarrierBetween (a b : Op) (u : Nat) : Prop :=
   ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n ∧ br.m4 = false ∧
-    (br.buffers = true ∨ u ∈ br.res)
+    (br.coversScope t u = true ∨ u ∈ br.res)
 
 /-- Insertion sort of barriers by ascending event position `n`. -/
 def insBar (x : Barrier) : List Barrier → List Barrier
@@ -864,7 +872,7 @@ inductive IntraE (u : Nat) : Op → Op → Prop
   | serial {a b : Op} {i : EncInfo} : a.enc = b.enc → t.enc a.enc = some i →
       i.concurrent = false → a.n < b.n → ¬ InCall t a b → IntraE u a b
   | barrier {a b : Op} {br : Barrier} : a.enc = b.enc → br ∈ t.barriers → br.enc = a.enc →
-      a.n < br.n → br.n < b.n → br.m4 = false → (br.buffers = true ∨ u ∈ br.res) → IntraE u a b
+      a.n < br.n → br.n < b.n → br.m4 = false → (br.coversScope t u = true ∨ u ∈ br.res) → IntraE u a b
   | m4barrier {a b : Op} {br : Barrier} : a.enc = b.enc → br ∈ t.barriers → br.enc = a.enc →
       a.n < br.n → br.n < b.n → br.m4 = true → br.visOk = true →
       (br.after &&& a.stage) != 0 → (br.before &&& b.stage) != 0 →
@@ -1738,6 +1746,36 @@ theorem definite_sound (hwf : OpWf t) (hn : DistinctN t)
       · exact h1 (Or.inl (Or.inr ⟨hne, Or.inl hs⟩))
       · exact h2 (Or.inl ⟨hne, hs, Or.inl h⟩)
   · exact h2 (Or.inr (Or.inl (reverse_complete t mw mwR _ hwf hn hmw hc hacyc ha hb hlt hcb h)))
+
+/-- **A Metal 3 barrier with `MTLBarrierScopeTextures` orders two operations on a texture.** -/
+theorem texBarrier_scope_ordered {a b : Op} {u : Nat} {br : Barrier}
+    (ht : t.isTex u = true) (he : a.enc = b.enc) (hbr : br ∈ t.barriers) (hbe : br.enc = a.enc)
+    (h1 : a.n < br.n) (h2 : br.n < b.n) (hm4 : br.m4 = false) (hbt : br.textures = true) :
+    IntraE t u a b :=
+  IntraE.barrier he hbr hbe h1 h2 hm4 (Or.inl (by simp [Barrier.coversScope, ht, hbt]))
+
+/-- **A buffer-scope-only Metal 3 barrier does not order two concurrent operations on a texture.**
+If a concurrent compute encoder has only Metal 3 barriers lacking `MTLBarrierScopeTextures` and not
+listing `u` as a resource between `a` and `b` (and no Metal 4 barrier), `IntraE t u a b` does not
+hold. -/
+theorem texBarrier_bufferScope_insufficient {a b : Op} {u : Nat} {i : EncInfo}
+    (ht : t.isTex u = true) (hi : t.enc a.enc = some i) (hcomp : i.compute = true)
+    (hconc : i.concurrent = true)
+    (hbars : ∀ br ∈ t.barriers, br.enc = a.enc → a.n < br.n → br.n < b.n →
+      br.m4 = false ∧ br.textures = false ∧ u ∉ br.res) :
+    ¬ IntraE t u a b := by
+  intro h
+  cases h with
+  | blit _ hi' hc _ => rw [hi] at hi'; cases hi'; simp [hcomp] at hc
+  | serial _ hi' hc _ _ => rw [hi] at hi'; cases hi'; simp [hconc] at hc
+  | barrier _ hbr hbe h1 h2 _ hcov =>
+    obtain ⟨_, hbt, hnr⟩ := hbars _ hbr hbe h1 h2
+    rcases hcov with hcs | hmem
+    · simp [Barrier.coversScope, ht, hbt] at hcs
+    · exact hnr hmem
+  | m4barrier _ hbr hbe h1 h2 hm4 _ _ _ _ _ =>
+    obtain ⟨hm4f, _, _⟩ := hbars _ hbr hbe h1 h2
+    simp [hm4] at hm4f
 
 end Outcomes
 

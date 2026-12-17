@@ -114,8 +114,10 @@ def texBindsOf (o : Json) : List (Nat × String) :=
   match o.getObjValD "textures" with
   | .arr a => a.toList.filterMap fun t => do
       let idx ← (t.getObjValD "index").getNat?.toOption
-      let bid ← (t.getObjValD "buffer").getStr?.toOption
-      if bid.isEmpty then none else some (idx, bid)
+      let bid := (t.getObjValD "buffer").getStr?.toOption.filter (!·.isEmpty)
+        |>.orElse fun _ => (t.getObjValD "tex_id").getStr?.toOption.filter (!·.isEmpty)
+      let bid ← bid
+      some (idx, bid)
   | _ => []
 
 /-- The line `o`, read as dispatch `d`, as `HazardBind` reads it. -/
