@@ -39,7 +39,7 @@ def isStrong (t : String) : Bool := t == CONFIRMED || t == DEFINITE
 /-- Stage-B rules replayed by `airlean-check` (`airlean/verify.py` `REPLAYED_RULES`). -/
 def replayedRules : List String :=
   ["out-of-bounds", "null-access", "dead-object", "constant-write", "div-by-zero", "sdiv-overflow",
-   "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
+   "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag", "race-texture",
    "barrier-divergence", "simdgroup-barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
    "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",
    "non-resident", "infinite-loop"]

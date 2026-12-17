@@ -165,8 +165,16 @@ def encode (f : Format) (s : Shader) (vals : Array Val) : Option ByteArray := do
 /-- A texel identity: `(texIdx, x, y, z, slice, lod)`. -/
 abbrev TexKey := Nat × Nat × Nat × Nat × Nat × Nat
 
-/-- One thread's in-epoch texture access: `(threadIdx, line, tg, lid)`. -/
-abbrev TexAcc := Nat × Nat × Dim3 × Dim3
+/-- One thread's in-epoch texture access: thread index, AIR line, `(tg, lid)`, whether path and
+coordinates were untainted (`exact`), and encoded texel bytes for exact writes (`val`). -/
+structure TexAcc where
+  tid : Nat
+  line : Nat
+  tg : Dim3
+  lid : Dim3
+  exact : Bool := true
+  val : Option ByteArray := none
+  deriving Inhabited
 
 /-- What the launch's texture calls changed, by position in the launch's textures
 (`Texture.written`, `dirty`) plus per-epoch texel race tracking (`reads`, `writes`). -/
@@ -212,9 +220,10 @@ inductive TF where
   coordinate, mip level and slice. -/
   | oob (write : Bool) (k : Nat) (coord : Array Nat) (lod slice : Nat)
   /-- Unsynchronized concurrent texture access across threads in the same threadgroup epoch
-  without `threadgroup_barrier(mem_flags::mem_texture)` (SUSPECT). -/
+  without `threadgroup_barrier(mem_flags::mem_texture)` (`exact = true` for untainted exact-texel
+  read/write or differing-value write/write races). -/
   | race (write otherWrite : Bool) (k : Nat) (coord : Array Nat) (lod slice : Nat)
-      (otherTg otherLid : Dim3) (otherLine : Nat)
+      (otherTg otherLid : Dim3) (otherLine : Nat) (exact : Bool)
 
 /-- How a call is answered. -/
 inductive Ans where
@@ -326,10 +335,10 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
   let mut dyn := dyn
   if read then
     if inb then
-      if let some (wTid, wLine, wTg, wLid) := dyn.writes.get? key then
-        if wTid != tid then
-          fnds := fnds.push (.race false true k coord lod sl wTg wLid wLine)
-      dyn := { dyn with reads := dyn.reads.insert key (tid, line, tg, lid) }
+      if let some wa := dyn.writes.get? key then
+        if wa.tid != tid then
+          fnds := fnds.push (.race false true k coord lod sl wa.tg wa.lid wa.line (!taint && wa.exact))
+      dyn := { dyn with reads := dyn.reads.insert key { tid, line, tg, lid, exact := !taint } }
     match t.back, inb with
     | some (l0, bpr, snap), true =>
       let (r, l) := at0 l0 bpr
@@ -351,17 +360,22 @@ def access (k : Nat) (t : Tex) (read : Bool) (tname : String) (quals : List Stri
     if let some b := stored.bind firstBad then
       fnds := fnds.push (.bad b s!"value stored to {t.name}" .store "")
     if inb then
-      if let some (wTid, wLine, wTg, wLid) := dyn.writes.get? key then
-        if wTid != tid then
-          fnds := fnds.push (.race true true k coord lod sl wTg wLid wLine)
-      else if let some (rTid, rLine, rTg, rLid) := dyn.reads.get? key then
-        if rTid != tid then
-          fnds := fnds.push (.race true false k coord lod sl rTg rLid rLine)
-      else if let some (sTid, sLine, sTg, sLid) := dyn.samples.get? k then
-        if sTid != tid then
-          fnds := fnds.push (.race true false k coord lod sl sTg sLid sLine)
+      let valExact := stored.all fun shv => !tainted shv && (firstBad shv).isNone
+      let wBytes := if !taint && valExact then encode f s vals else none
+      if let some wa := dyn.writes.get? key then
+        if wa.tid != tid then
+          let diffVal := match wa.val, wBytes with
+            | some a, some b => a.data != b.data
+            | _, _ => false
+          fnds := fnds.push (.race true true k coord lod sl wa.tg wa.lid wa.line (!taint && wa.exact && diffVal))
+      else if let some ra := dyn.reads.get? key then
+        if ra.tid != tid then
+          fnds := fnds.push (.race true false k coord lod sl ra.tg ra.lid ra.line (!taint && ra.exact))
+      else if let some sa := dyn.samples.get? k then
+        if sa.tid != tid then
+          fnds := fnds.push (.race true false k coord lod sl sa.tg sa.lid sa.line false)
       dyn := { dyn with written := dyn.written.insert key,
-                        writes := dyn.writes.insert key (tid, line, tg, lid) }
+                        writes := dyn.writes.insert key { tid, line, tg, lid, exact := !taint, val := wBytes } }
     match t.back, inb with
     | some (l0, bpr, _), true =>
       let some bs := encode f s vals | throw "a texture write's value"
@@ -458,7 +472,7 @@ def atomicAccess (k : Nat) (t : Tex) (aop tname : String) (quals : List String) 
       fnds := fnds.push (.bad b s!"value stored to {t.name}" .store "")
     if inb then
       dyn := { dyn with written := dyn.written.insert key,
-                        writes := dyn.writes.insert key (tid, line, tg, lid) }
+                        writes := dyn.writes.insert key { tid, line, tg, lid, exact := !taint, val := none } }
     if aop == "store" then
       match t.back, inb with
       | some (l0, bpr, _), true =>
@@ -541,10 +555,9 @@ def call (name : String) (ty : Ty) (args : Array Val) (shs : Array Shd) (pt : Bo
       | some b => #[TF.bad b "texture sample coordinate" .address
           "; SUSPECT: the sampler defines out-of-range coordinates"]
       | none => #[]
-    if let some (_, (wTid, wLine, wTg, wLid)) := dyn.writes.toList.find? (fun (wk, w) => wk.1 == k && w.1 != tid) then
-      let _ := wTid
-      fnds := fnds.push (.race false true k #[0, 0] 0 0 wTg wLid wLine)
-    let dyn := { dyn with samples := dyn.samples.insert k (tid, line, tg, lid) }
+    if let some (_, wa) := dyn.writes.toList.find? (fun (wk, w) => wk.1 == k && w.tid != tid) then
+      fnds := fnds.push (.race false true k #[0, 0] 0 0 wa.tg wa.lid wa.line false)
+    let dyn := { dyn with samples := dyn.samples.insert k { tid, line, tg, lid, exact := false } }
     return { ans := .now (some z) (.many #[.one { lvl := .apx }, .one { lvl := .apx }]), fnds, dyn, ms }
   if op.startsWith "get_" then return ← query dyn ms t (op.drop 4).toString ty args shs
   if op == "read" || op == "write" then

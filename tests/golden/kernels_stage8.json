@@ -71,13 +71,13 @@
    "findings": [
     {
      "kind": "race",
-     "tier": "suspect",
+     "tier": "definite",
      "kernel": "tex_race_bug",
      "line": 90
     },
     {
      "kind": "race",
-     "tier": "suspect",
+     "tier": "definite",
      "kernel": "tex_race_bug",
      "line": 95
     }

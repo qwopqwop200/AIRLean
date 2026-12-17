@@ -108,11 +108,17 @@ theorem texFnd_oob_suspect {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w : B
   unfold texFnd at h
   cases h; rfl
 
-theorem texFnd_race_suspect {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w ow : Bool} {k : Nat}
-    {coord : Array Nat} {lod sl : Nat} {otg olid : Dim3} {oline : Nat} {f : Fnd}
-    (h : texFnd ann ft line (.race w ow k coord lod sl otg olid oline) = .ok f) : f.definite = false := by
+/-- A texture race finding is DEFINITE only when emitted with `exact = true` (untainted
+coordinates/paths, exact texel match, and differing bytes for write/write) and carries rule
+`"race-texture"`. -/
+theorem texFnd_race_definite {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w ow : Bool} {k : Nat}
+    {coord : Array Nat} {lod sl : Nat} {otg olid : Dim3} {oline : Nat} {exact : Bool} {f : Fnd}
+    (h : texFnd ann ft line (.race w ow k coord lod sl otg olid oline exact) = .ok f)
+    (hd : f.definite = true) :
+    exact = true ∧ f.rule = "race-texture" ∧ f.kind = "race" := by
   unfold texFnd at h
-  cases h; rfl
+  cases h
+  exact ⟨hd, rfl, rfl⟩
 
 /-- A monitor finding converted to the interpreter's is DEFINITE only when the monitor's is
 (so on its basis), except the use of a racing read's value, which is DEFINITE on an untainted

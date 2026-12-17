@@ -206,6 +206,39 @@ def _case_race_relaxed_flag(tmp_path: Path, positive: bool) -> bool:
     )
 
 
+def _case_race_texture(tmp_path: Path, positive: bool) -> bool:
+    from airlean import leanstageb
+    from airlean.air import compile as air_compile
+    barrier = "    tex.fence();\n    threadgroup_barrier(mem_flags::mem_texture);\n" if not positive else ""
+    src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        f"kernel void texrace_{positive}("
+        "texture2d<float, access::read_write> tex [[texture(0)]], "
+        "device float *out [[buffer(0)]], uint tid [[thread_position_in_threadgroup]]) {\n"
+        "    tex.write(float4(float(tid), 0, 0, 1), uint2(tid, 0));\n"
+        + barrier +
+        "    out[tid] = tex.read(uint2((tid + 1) % 8, 0)).x;\n"
+        "}\n"
+    )
+    p = tmp_path / f"texrace_{positive}.metal"
+    p.write_text(src)
+    ll = air_compile.compile_metal(p)
+    assert ll is not None
+    tex_meta = [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1,
+                 "depth": 1, "mipmap_levels": 1, "array_length": 1}]
+    d = Dispatch(
+        kernel=f"texrace_{positive}",
+        dispatch_kind="threads",
+        grid=(8, 1, 1),
+        threads_per_threadgroup=(8, 1, 1),
+        buffers=[BufferBinding(0, 32, buffer_id="0x10", alloc_length=32, data=bytes(32), data_valid=True)],
+        extra={"textures": tex_meta},
+    )
+    res = leanstageb.run_dispatch(ll, d)
+    assert res.unsupported is None, res.unsupported
+    return "race-texture" in {f.details.get("rule") for f in res.findings if f.tier == DEFINITE}
+
+
 def _case_barrier_divergence(tmp_path: Path, positive: bool) -> bool:
     extra = "\ndeclare void @air.wg.barrier(i32, i32)\n"
     if positive:
@@ -522,6 +555,7 @@ CASES = {
     "race-threadgroup": _case_race_threadgroup,
     "race-device": _case_race_device,
     "race-relaxed-flag": _case_race_relaxed_flag,
+    "race-texture": _case_race_texture,
     "barrier-divergence": _case_barrier_divergence,
     "simdgroup-barrier-divergence": _case_simdgroup_barrier_divergence,
     "poison-use": _case_poison_use,

@@ -51,8 +51,12 @@ def forFinding (source kind rule : String) : TrustRecord :=
     match kind with
     | "race" | "race-threadgroup" | "race-device" =>
       { decider := "airlean-check",
-        theorems := ["AIRLean.Check.Replay.judgeRace_confirmed", "AIRLean.Check.Race.judge_confirmed",
-                     "AIRLean.Check.Relaxed.judge_relaxed"],
+        theorems := if rule == "race-texture" then
+          ["AIRLean.Check.Replay.judgeTexRace_confirmed",
+           "AIRLean.Sem.FinderSound.texFnd_race_definite"]
+        else
+          ["AIRLean.Check.Replay.judgeRace_confirmed", "AIRLean.Check.Race.judge_confirmed",
+           "AIRLean.Check.Relaxed.judge_relaxed"],
         assumptions := a }
     | "barrier-divergence" =>
       { decider := "airlean-check",

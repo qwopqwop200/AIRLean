@@ -689,10 +689,10 @@ def texFnd (ann : Std.HashSet Nat) (ft : FT) (line : Nat) : Texture.TF → Excep
     let ctx := ft.g.t.ctx
     pure { kind := if w then "oob-write" else "oob-read", line, tg := ctx.tg, lid := ctx.lid,
            rule := "", definite := false, texture := some (k, coord, lod, sl) }
-  | .race w ow k coord lod sl otg olid oline =>
+  | .race w ow k coord lod sl otg olid oline exact =>
     let ctx := ft.g.t.ctx
     pure { kind := "race", line, tg := ctx.tg, lid := ctx.lid, other := some (otg, olid),
-           rule := "", definite := false, texture := some (k, coord, lod, sl),
+           rule := "race-texture", definite := exact, texture := some (k, coord, lod, sl),
            sizes := [if w then 1 else 0, if ow then 1 else 0, oline] }
 
 /-- The largest leaf of a loaded or stored type (`machine._elem_size`). -/

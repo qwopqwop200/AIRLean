@@ -28,7 +28,7 @@ from __future__ import annotations
 import math
 
 from air_ref.ast import FloatType, Unsupported, VecType, VoidType
-from airlean.dispatch import SUSPECT
+from airlean.dispatch import DEFINITE, SUSPECT
 from airlean.findtext import texture_oob
 
 from . import fp
@@ -360,12 +360,13 @@ def _apply_offset(coord, off):
     return shifted, False
 
 
-def _report_tex_race(M, fr, tex, write, other_write, coord, sl, lod, other_wit, other_line, line):
+def _report_tex_race(M, fr, tex, write, other_write, coord, sl, lod, other_wit, other_line, line, exact=False):
     a_op = "write" if write else "read"
     b_op = "write" if other_write else "read"
     msg = (f"unsynchronized texture {a_op} racing with {b_op} (line {other_line}) on {tex.name} at "
            f"coord {tuple(coord)}, mip {lod}, slice {sl} without threadgroup_barrier(mem_texture)")
-    M.add_finding("race", SUSPECT, line, msg, th=fr.th.wit, other=other_wit, address=tex.name,
+    M.add_finding("race", DEFINITE if exact else SUSPECT, line, msg, th=fr.th.wit, other=other_wit,
+                  address=tex.name, rule="race-texture",
                   details={"texture": tex.idx, "coord": list(coord), "lod": lod, "slice": sl,
                            "other_line": other_line, "texture_race": True})
 
@@ -462,8 +463,9 @@ def make(C, ins, name, d):
             if inb:
                 w = tgs.tex_writes.get(tkey)
                 if w is not None and w[0] != tid:
-                    _report_tex_race(M, fr, tex, False, True, coord, sl, lod, w[2], w[1], line)
-                tgs.tex_reads[tkey] = (tid, line, fr.th.wit)
+                    _report_tex_race(M, fr, tex, False, True, coord, sl, lod, w[2], w[1], line,
+                                     exact=(not tainted and w[3]))
+                tgs.tex_reads[tkey] = (tid, line, fr.th.wit, not tainted)
             if inb:
                 vals, sh = tex.read(M, key, kind)
             else:
@@ -476,17 +478,24 @@ def make(C, ins, name, d):
         if vb is not None:
             M.report_bad(fr, vb, line, f"value stored to {tex.name}")
         if inb:
+            stored_sh = vs[:FORMATS[tex.fmt][0]] if vs.__class__ is tuple else vs
+            val_exact = not is_tainted(stored_sh) and first_bad(stored_sh) is None
+            raw_bytes = encode(tex.fmt, v, kind)
+            w_bytes = raw_bytes if (not tainted and val_exact) else None
             w = tgs.tex_writes.get(tkey)
             r = tgs.tex_reads.get(tkey)
             sp = tgs.tex_samples.get(tex.idx)
             if w is not None and w[0] != tid:
-                _report_tex_race(M, fr, tex, True, True, coord, sl, lod, w[2], w[1], line)
+                diff_val = w[4] is not None and w_bytes is not None and w[4] != w_bytes
+                _report_tex_race(M, fr, tex, True, True, coord, sl, lod, w[2], w[1], line,
+                                 exact=(not tainted and w[3] and diff_val))
             elif r is not None and r[0] != tid:
-                _report_tex_race(M, fr, tex, True, False, coord, sl, lod, r[2], r[1], line)
+                _report_tex_race(M, fr, tex, True, False, coord, sl, lod, r[2], r[1], line,
+                                 exact=(not tainted and r[3]))
             elif sp is not None and sp[0] != tid:
-                _report_tex_race(M, fr, tex, True, False, coord, sl, lod, sp[2], sp[1], line)
-            tgs.tex_writes[tkey] = (tid, line, fr.th.wit)
-            tex.write(M, key, encode(tex.fmt, v, kind))
+                _report_tex_race(M, fr, tex, True, False, coord, sl, lod, sp[2], sp[1], line, exact=False)
+            tgs.tex_writes[tkey] = (tid, line, fr.th.wit, not tainted, w_bytes)
+            tex.write(M, key, raw_bytes)
         if tainted:
             tex.taint_all(M)
     return f
@@ -544,7 +553,7 @@ def _make_atomic(C, ins, name, aop, tname, quals, t, d):
         if vb is not None:
             M.report_bad(fr, vb, line, f"value stored to {tex.name}")
         if inb:
-            tgs.tex_writes[tkey] = (tid, line, fr.th.wit)
+            tgs.tex_writes[tkey] = (tid, line, fr.th.wit, not tainted, None)
         if aop == "store":
             if inb:
                 tex.write(M, key, encode(tex.fmt, v, kind))
@@ -626,8 +635,8 @@ def _sample(C, ins, d, is_depth=False, op="sample"):
         tid = fr.th.tidx
         for wk, w in tgs.tex_writes.items():
             if wk[0] == tex.idx and w[0] != tid:
-                _report_tex_race(M, fr, tex, False, True, (0, 0), 0, 0, w[2], w[1], line)
+                _report_tex_race(M, fr, tex, False, True, (0, 0), 0, 0, w[2], w[1], line, exact=False)
                 break
-        tgs.tex_samples[tex.idx] = (tid, line, fr.th.wit)
+        tgs.tex_samples[tex.idx] = (tid, line, fr.th.wit, False)
         fr.R[d], fr.S[d] = z, sh
     return f
