@@ -524,10 +524,17 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
         buf = mtlbufs.get(t.get("buffer"))
         if buf is None or t.get("type", 2) != 2:
             return f"texture {t.get('index')}: only 2D textures made from a recorded buffer replay"
+        if t.get("base_level", 0) != 0 or t.get("base_slice", 0) != 0:
+            return f"texture {t.get('index')}: non-zero view base level/slice cannot replay"
+        if t.get("bytes_per_row") is None:
+            return f"texture {t.get('index')}: missing bytes_per_row"
         desc = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
             t["pixel_format"], t["width"], t["height"], False)
         desc.setStorageMode_(Metal.MTLStorageModeShared)
         desc.setUsage_(Metal.MTLTextureUsageShaderRead | Metal.MTLTextureUsageShaderWrite)
+        sw = t.get("swizzle")
+        if isinstance(sw, list) and len(sw) == 4 and hasattr(Metal, "MTLTextureSwizzleChannelsMake"):
+            desc.setSwizzle_(Metal.MTLTextureSwizzleChannelsMake(int(sw[0]), int(sw[1]), int(sw[2]), int(sw[3])))
         tex = buf[0].newTextureWithDescriptor_offset_bytesPerRow_(
             desc, t.get("buffer_offset", 0), t["bytes_per_row"])
         if tex is None:
