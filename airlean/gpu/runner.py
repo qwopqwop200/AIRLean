@@ -516,32 +516,77 @@ def _bind_tables(Metal, enc, pso, made: dict, d: Dispatch):
     return None
 
 
+REPLAY_TEX_TYPES = frozenset({0, 1, 2, 3, 5, 6, 7})  # 1D, 1DArray, 2D, 2DArray, Cube, CubeArray, 3D
+_DEPTH_FORMATS = frozenset({250, 252, 255, 260})     # Depth16Unorm, Depth32Float, Depth24Stencil8, Depth32Stencil8
+_SRGB_FORMATS = frozenset({11, 31, 71, 81})          # R8/RG8/RGBA8/BGRA8 Unorm_sRGB
+
+
+def _tex_usage(Metal, pf: int, t: dict) -> int:
+    ro = Metal.MTLTextureUsageShaderRead
+    rw = ro | Metal.MTLTextureUsageShaderWrite
+    if pf in _DEPTH_FORMATS or pf in _SRGB_FORMATS:
+        return ro
+    rec = t.get("usage")
+    if isinstance(rec, int) and rec > 0:
+        u = rec & rw
+        return u if u else ro
+    return rw
+
+
 def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
-    """Bind d.extra["textures"]: each a 2D texture made from a replay buffer (its `buffer`,
-    `buffer_offset`, `bytes_per_row`), so its contents are that buffer's bytes. Samplers get a
-    default state (nearest, clamp to edge). An error text when a texture has no buffer."""
+    """Bind d.extra["textures"]: buffer-backed 2D textures share their replay buffer's bytes;
+    standalone textures (1D, 1DArray, 2D, 2DArray, Cube, CubeArray, 3D, Depth2D, BGRA, sRGB)
+    are allocated with their recorded descriptor (zero-initialized; gpucheck.chained_inputs marks
+    their dispatch inexact so Stage A never promotes unrecorded texels to CONFIRMED)."""
     for t in (d.extra or {}).get("textures") or ():
-        buf = mtlbufs.get(t.get("buffer"))
-        if buf is None or t.get("type", 2) != 2:
-            return f"texture {t.get('index')}: only 2D textures made from a recorded buffer replay"
-        if t.get("base_level", 0) != 0 or t.get("base_slice", 0) != 0:
-            return f"texture {t.get('index')}: non-zero view base level/slice cannot replay"
-        if t.get("bytes_per_row") is None:
-            return f"texture {t.get('index')}: missing bytes_per_row"
-        desc = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
-            t["pixel_format"], t["width"], t["height"], False)
-        desc.setStorageMode_(Metal.MTLStorageModeShared)
-        desc.setUsage_(Metal.MTLTextureUsageShaderRead | Metal.MTLTextureUsageShaderWrite)
+        if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
+            return f"texture {t.get('index') if isinstance(t, dict) else '?'}: missing descriptor metadata"
+        ttype = int(t.get("type", 2))
+        if ttype not in REPLAY_TEX_TYPES:
+            return f"texture {t.get('index')}: texture type {ttype} cannot replay"
+        pf = int(t["pixel_format"])
+        w = max(1, int(t["width"]))
+        h = max(1, int(t.get("height", 1)))
+        depth = max(1, int(t.get("depth", 1)))
+        usage = _tex_usage(Metal, pf, t)
         sw = t.get("swizzle")
-        if isinstance(sw, list) and len(sw) == 4 and hasattr(Metal, "MTLTextureSwizzleChannelsMake"):
-            desc.setSwizzle_(Metal.MTLTextureSwizzleChannelsMake(int(sw[0]), int(sw[1]), int(sw[2]), int(sw[3])))
-        tex = buf[0].newTextureWithDescriptor_offset_bytesPerRow_(
-            desc, t.get("buffer_offset", 0), t["bytes_per_row"])
-        if tex is None:
-            return f"texture {t.get('index')}: cannot be made from its buffer"
-        enc.setTexture_atIndex_(tex, t["index"])
+        buf = mtlbufs.get(t.get("buffer"))
+        if buf is not None and ttype == 2 and t.get("bytes_per_row") is not None \
+                and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0:
+            desc = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
+                pf, w, h, False)
+            desc.setStorageMode_(Metal.MTLStorageModeShared)
+            desc.setUsage_(usage)
+            if isinstance(sw, list) and len(sw) == 4 and hasattr(Metal, "MTLTextureSwizzleChannelsMake"):
+                desc.setSwizzle_(Metal.MTLTextureSwizzleChannelsMake(int(sw[0]), int(sw[1]), int(sw[2]), int(sw[3])))
+            tex = buf[0].newTextureWithDescriptor_offset_bytesPerRow_(
+                desc, int(t.get("buffer_offset", 0)), int(t["bytes_per_row"]))
+            if tex is None:
+                return f"texture {t.get('index')}: cannot be made from its buffer"
+        else:
+            desc = Metal.MTLTextureDescriptor.new()
+            desc.setTextureType_(ttype)
+            desc.setPixelFormat_(pf)
+            desc.setWidth_(w)
+            desc.setHeight_(1 if ttype in (0, 1) else h)
+            desc.setDepth_(depth if ttype == 7 else 1)
+            mips = 1 if ttype in (0, 1) else max(1, int(t.get("mipmap_levels", 1)))
+            desc.setMipmapLevelCount_(mips)
+            arr = max(1, int(t.get("array_length", 1))) if ttype in (1, 3, 6) else 1
+            desc.setArrayLength_(arr)
+            if pf in _DEPTH_FORMATS or t.get("storage") == 2:
+                desc.setStorageMode_(Metal.MTLStorageModePrivate)
+            else:
+                desc.setStorageMode_(Metal.MTLStorageModeShared)
+            desc.setUsage_(usage)
+            if isinstance(sw, list) and len(sw) == 4 and hasattr(Metal, "MTLTextureSwizzleChannelsMake"):
+                desc.setSwizzle_(Metal.MTLTextureSwizzleChannelsMake(int(sw[0]), int(sw[1]), int(sw[2]), int(sw[3])))
+            tex = dev.newTextureWithDescriptor_(desc)
+            if tex is None:
+                return f"texture {t.get('index')}: cannot allocate descriptor (type={ttype}, pf={pf})"
+        enc.setTexture_atIndex_(tex, int(t["index"]))
     for i in (d.extra or {}).get("samplers") or ():
-        enc.setSamplerState_atIndex_(dev.newSamplerStateWithDescriptor_(Metal.MTLSamplerDescriptor.new()), i)
+        enc.setSamplerState_atIndex_(dev.newSamplerStateWithDescriptor_(Metal.MTLSamplerDescriptor.new()), int(i))
     return None
 
 

@@ -439,7 +439,8 @@ def diff_dispatch(d: Dispatch, opts: Optional[DiffOptions] = None, *, ll=None) -
         res.status, res.reason, res.elapsed = status, reason, time.time() - t0
         return res
 
-    if "(unsupported)" in (d.origin or ""):
+    from .dispatch import not_interpreted
+    if not_interpreted(d.origin or ""):
         return done("skipped", "pipeline not modelled")
     if d.dispatch_kind not in ("threads", "threadgroups"):
         return done("skipped", f"dispatch kind {d.dispatch_kind}")
