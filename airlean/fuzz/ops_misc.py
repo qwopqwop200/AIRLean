@@ -51,8 +51,8 @@ def fft_gen(name, lib):
             j = int(np.argmax(shape))
             shape[j] = max(1, shape[j] // 2)
         shape = tuple(shape)
-        real_in = name.startswith("rfft")
-        herm_in = name.startswith("irfft")
+        real_in = name.startswith("rfft") or name == "ihfft"
+        herm_in = name.startswith("irfft") or name == "hfft"
         n_param = None
         if not (name.endswith("n") or name.endswith("2")) and ctx.coin(0.2):
             n_param = int(ctx.choice(FFT_N[:34]))
@@ -63,7 +63,7 @@ def fft_gen(name, lib):
                 L[axes[-1]] = n_param
             sig = ctx.rng.standard_normal(tuple(L))
             spec = np.fft.rfftn(sig, axes=axes) if len(axes) > 1 else np.fft.rfft(sig, axis=axes[0])
-            x = spec.astype(np.complex64)
+            x = np.conj(spec).astype(np.complex64) if name == "hfft" else spec.astype(np.complex64)
             n_out = L[axes[-1]]
             base, ops = x.shape, []
             d_in = "complex64"
@@ -92,13 +92,13 @@ def fft_ref(x, p, c):
     nm = c.op
     axes = p["axes"]
     n = p.get("n")
-    if nm in ("fft", "ifft", "rfft", "irfft"):
+    if nm in ("fft", "ifft", "rfft", "irfft", "hfft", "ihfft"):
         f = getattr(np.fft, nm)
         return [f(a, n=n, axis=axes[0])]
-    if nm in ("fft2", "ifft2", "fftn", "ifftn", "rfftn"):
+    if nm in ("fft2", "ifft2", "fftn", "ifftn", "rfft2", "rfftn"):
         f = getattr(np.fft, nm.replace("2", "n"))
         return [f(a, axes=axes)]
-    if nm == "irfftn":
+    if nm in ("irfft2", "irfftn"):
         s = [a.shape[ax] for ax in axes]
         s[-1] = n
         return [np.fft.irfftn(a, s=s, axes=axes)]
@@ -318,24 +318,57 @@ def qmm_bound(x, r, c, i):
     return bg.scaled(qmm_coef_max(K, gs if p["transpose"] else 1, u), A)
 
 
+def dequant_gen(ctx: G.Ctx) -> Case:
+    d = ctx.choice(["float16", "bfloat16", "float32"])
+    gs = int(ctx.choice([32, 64, 128]))
+    bits = int(ctx.choice([2, 3, 4, 8]))
+    rows = int(ctx.choice([1, 2, 4, 16, 33]))
+    K = gs * int(ctx.choice([1, 2, 4]))
+    ng = K // gs
+    w_per = 32 // math.gcd(32, bits)
+    nwords = (K * bits + 31) // 32
+    wq = ctx.rng.integers(0, 1 << 32, (rows, nwords), dtype=np.uint32)
+    sc = D.round_to(ctx.rng.uniform(0.01, 2.0, (rows, ng)), d)
+    bi = D.round_to(ctx.rng.uniform(-2.0, 2.0, (rows, ng)), d)
+    _ = w_per
+    return Case("dequantize", "mlx", d, {"wq": wq, "sc": sc, "bi": bi},
+                dtypes={"wq": "uint32", "sc": d, "bi": d},
+                params={"group_size": gs, "bits": bits}, tag=f"deq:b{bits}g{gs}")
+
+
+def dequant_ref(x, p, c):
+    gs = p["group_size"]
+    q = unpack_q(c.inputs["wq"], p["bits"])
+    sc = np.repeat(np.asarray(x["sc"], np.float64), gs, axis=-1)
+    bi = np.repeat(np.asarray(x["bi"], np.float64), gs, axis=-1)
+    return [sc * q + bi]
+
+
+def dequant_bound(x, r, c, i):
+    gs = c.params["group_size"]
+    q = unpack_q(c.inputs["wq"], c.params["bits"])
+    sc = np.repeat(np.abs(np.asarray(x["sc"], np.float64)), gs, axis=-1)
+    bi = np.repeat(np.abs(np.asarray(x["bi"], np.float64)), gs, axis=-1)
+    return 4 * acc_u(c.dtype) * (sc * q + bi) + 2 * D.ulp(r, c.dtype)
+
+
 def build():
-    names = ["fft", "ifft", "rfft", "irfft", "fft2", "ifft2", "fftn", "ifftn", "rfftn", "irfftn"]
-    for lib in ("mlx", "torch"):
+    mlx_names = ["fft", "ifft", "rfft", "irfft", "fft2", "ifft2", "rfft2", "irfft2", "fftn", "ifftn", "rfftn", "irfftn"]
+    torch_names = mlx_names + ["hfft", "ihfft"]
+    for lib, names in (("mlx", mlx_names), ("torch", torch_names)):
         for nm in names:
             if lib == "mlx":
-                if nm in ("fft", "ifft", "rfft"):
+                if nm in ("fft", "ifft", "rfft", "irfft"):
                     code = f"mx.fft.{nm}(x, n=p['n'], axis=p['axes'][0])"
-                elif nm == "irfft":
-                    code = "mx.fft.irfft(x, n=p['n'], axis=p['axes'][0])"
-                elif nm == "irfftn":
-                    code = "mx.fft.irfftn(x, s=[x.shape[a] for a in p['axes'][:-1]] + [p['n']], axes=p['axes'])"
+                elif nm in ("irfft2", "irfftn"):
+                    code = f"mx.fft.{nm}(x, s=[x.shape[a] for a in p['axes'][:-1]] + [p['n']], axes=p['axes'])"
                 else:
                     code = f"mx.fft.{nm}(x, axes=p['axes'])"
             else:
-                if nm in ("fft", "ifft", "rfft", "irfft"):
+                if nm in ("fft", "ifft", "rfft", "irfft", "hfft", "ihfft"):
                     code = f"torch.fft.{nm}(x, n=p['n'], dim=p['axes'][0])"
-                elif nm == "irfftn":
-                    code = "torch.fft.irfftn(x, s=[x.shape[a] for a in p['axes'][:-1]] + [p['n']], dim=p['axes'])"
+                elif nm in ("irfft2", "irfftn"):
+                    code = f"torch.fft.{nm}(x, s=[x.shape[a] for a in p['axes'][:-1]] + [p['n']], dim=p['axes'])"
                 else:
                     code = f"torch.fft.{nm}(x, dim=p['axes'])"
             register(OpSpec(nm, lib, "fft", fft_gen(nm, lib), mkcall(lib, code), fft_ref, fft_check, code=code,
@@ -343,6 +376,9 @@ def build():
     q = "mx.dequantize(*mx.quantize(w, group_size=p['group_size'], bits=p['bits']), group_size=p['group_size'], bits=p['bits'])"
     register(OpSpec("quantize", "mlx", "quant", quant_gen, mkcall("mlx", q), quant_ref, float_check(quant_bound),
                     code=q, weight=2.0))
+    dq = "mx.dequantize(wq, sc, bi, group_size=p['group_size'], bits=p['bits'])"
+    register(OpSpec("dequantize", "mlx", "quant", dequant_gen, mkcall("mlx", dq), dequant_ref, float_check(dequant_bound),
+                    code=dq, weight=1.5))
     qm = ("mx.quantized_matmul(x, wq, sc, bi, transpose=p['transpose'], group_size=p['group_size'], bits=p['bits'])")
     register(OpSpec("quantized_matmul", "mlx", "quant", qmm_gen, mkcall("mlx", qm), qmm_ref, float_check(qmm_bound),
                     code=qm, weight=2.0))

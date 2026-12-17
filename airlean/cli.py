@@ -1746,6 +1746,8 @@ def cmd_fuzz(a) -> int:
         path, findings, status = driver.run_random_ops(a.lib, seed=a.seed, out=a.out, tag=a.tag)
     elif a.oracle == "layout-mismatch":
         path, findings, status = driver.run_layout_mismatch(a.lib, ops=a.ops, seed=a.seed, out=a.out, tag=a.tag)
+    elif a.oracle == "cross-framework":
+        path, findings, status = driver.run_cross_framework(ops=a.ops, seed=a.seed, out=a.out, tag=a.tag)
     else:
         path, status = driver.run(a.lib, ops=a.ops, budget_minutes=a.budget_minutes, seed=a.seed,
                                   out=a.out, tag=a.tag, python=a.python, oracle=a.oracle, preview=a.preview)
@@ -2594,7 +2596,7 @@ def build_parser() -> argparse.ArgumentParser:
     fz.add_argument("--oracle", default="diff",
                     choices=["diff", "metamorphic", "large-stride", "boundary", "special",
                              "determinism", "views", "exhaustive", "call-order",
-                             "fused-optim", "random-ops", "layout-mismatch"],
+                             "fused-optim", "random-ops", "layout-mismatch", "cross-framework"],
                     help="diff: GPU vs float64 reference and CPU backend (default); metamorphic: GPU vs GPU "
                          "relations (layout / batch / dtype widening / identities), default tag _<lib>_meta; "
                          "large-stride: MLX / PyTorch MPS 32-bit index-overflow probes (views of 2-4 GiB buffers; --ops "

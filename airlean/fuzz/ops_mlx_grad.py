@@ -596,6 +596,69 @@ VMAP_CODE = ("mx.vmap({'matmul': lambda a, b: a @ b, 'softmax': lambda a, b: mx.
              "[p['f']], in_axes=(p['ia'], p['ib']), out_axes=p['oa'])(a, b)")
 
 
+# ----------------------------------------------------------------------------- softmax / matmul VJP
+
+# ----------------------------------------------------------------------------- softmax / matmul VJP
+
+def _softmax_vjp_gen(name):
+    def g(ctx: G.Ctx) -> Case:
+        nd = int(ctx.choice([1, 2, 3]))
+        shape = tuple(int(ctx.choice([1, 2, 4, 7, 16, 33, 64])) for _ in range(nd))
+        ax = int(ctx.rng.integers(-nd, nd))
+        x = _f32(ctx.rng.standard_normal(shape) * 2.0)
+        c = _f32(ctx.rng.standard_normal(shape))
+        return _case(name, {"x": x, "c": c}, {"axis": ax}, f"{name}:ax{ax}")
+    return g
+
+
+def _softmax_vjp_ref(is_log: bool):
+    def r(x, p, case):
+        a = x["x"].astype(np.float64)
+        c = x["c"].astype(np.float64)
+        ax = p["axis"]
+        m = np.max(a, axis=ax, keepdims=True)
+        e = np.exp(a - m)
+        s = e / np.sum(e, axis=ax, keepdims=True)
+        if is_log:
+            dx = c - s * np.sum(c, axis=ax, keepdims=True)
+        else:
+            dx = s * (c - np.sum(c * s, axis=ax, keepdims=True))
+        return [dx]
+    return r
+
+
+def _softmax_vjp_bound(is_log: bool):
+    def b(x, r, case, i):
+        a = x["x"].astype(np.float64)
+        c = np.abs(x["c"].astype(np.float64))
+        ax = case.params["axis"]
+        n = a.shape[ax]
+        return 16 * (n + 8) * U * (c + np.max(c, axis=ax, keepdims=True) + np.abs(r)) + 1e-30
+    return b
+
+
+def _matmul_vjp_gen(ctx: G.Ctx) -> Case:
+    M = int(ctx.choice([1, 3, 8, 17, 32]))
+    K = int(ctx.choice([1, 4, 9, 16, 33]))
+    N = int(ctx.choice([1, 3, 8, 17, 32]))
+    a = _f32(ctx.rng.standard_normal((M, K)))
+    b = _f32(ctx.rng.standard_normal((K, N)))
+    c = _f32(ctx.rng.standard_normal((M, N)))
+    return _case("matmul_vjp", {"a": a, "b": b, "c": c}, {}, f"matmul_vjp:{M}x{K}x{N}")
+
+
+def _matmul_vjp_ref(x, p, case):
+    a, b, c = x["a"].astype(np.float64), x["b"].astype(np.float64), x["c"].astype(np.float64)
+    return [c @ b.T, a.T @ c]
+
+
+def _matmul_vjp_bound(x, r, case, i):
+    a, b, c = np.abs(x["a"].astype(np.float64)), np.abs(x["b"].astype(np.float64)), np.abs(x["c"].astype(np.float64))
+    if i == 0:
+        return 4 * (b.shape[1] + 4) * U * (c @ b.T) + 1e-30
+    return 4 * (a.shape[0] + 4) * U * (a.T @ c) + 1e-30
+
+
 # ----------------------------------------------------------------------------- registration
 
 def _reg(name, family, gen, code, ref, bound, weight=1.0):
@@ -614,3 +677,12 @@ def build():
         _reg(nm + "_vjp", "norm_vjp", norm_vjp_gen(nm), NORM_CODE[nm], norm_vjp_ref(nm), norm_vjp_bound(nm), weight=0.7)
     _reg("rope_vjp", "rope_vjp", rope_vjp_gen, ROPE_CODE, rope_vjp_ref, rope_vjp_bound, weight=0.7)
     _reg("vmap_axes", "vmap_axes", vmap_gen, VMAP_CODE, vmap_ref, vmap_bound, weight=1.0)
+    _reg("softmax_vjp", "nn_vjp", _softmax_vjp_gen("softmax_vjp"),
+         "mx.grad(lambda x: (mx.softmax(x, axis=p['axis']) * c).sum())(x)",
+         _softmax_vjp_ref(False), _softmax_vjp_bound(False), weight=0.8)
+    _reg("log_softmax_vjp", "nn_vjp", _softmax_vjp_gen("log_softmax_vjp"),
+         "mx.grad(lambda x: ((x - mx.logsumexp(x, axis=p['axis'], keepdims=True)) * c).sum())(x)",
+         _softmax_vjp_ref(True), _softmax_vjp_bound(True), weight=0.8)
+    _reg("matmul_vjp", "linalg_vjp", _matmul_vjp_gen,
+         "mx.grad(lambda a, b: ((a @ b) * c).sum(), argnums=(0, 1))(a, b)",
+         _matmul_vjp_ref, _matmul_vjp_bound, weight=0.8)
