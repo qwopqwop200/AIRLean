@@ -788,6 +788,36 @@ def isSincos (name : String) : Bool :=
 def isFrexp (name : String) : Bool :=
   name.startsWith "air.frexp" || name.startsWith "___metal_frexp_"
 
+/-- Byte count stored through the output pointer of `frexp` (4 per lane). -/
+def frexpStoreBytes : Val → Nat
+  | .vec es => es.size * 4
+  | _ => 4
+
+/-- Byte count stored through the output pointer of `sincos` (`k.bits / 8` per lane). -/
+def sincosStoreBytes : Val → Nat
+  | .flt k _ => k.bits / 8
+  | .vec es => match (es[0]? : Option Val) with
+    | some (.flt k _) => es.size * (k.bits / 8)
+    | _ => es.size * 4
+  | _ => 4
+
+/-- True if float bits `b` of format `k` are infinity, NaN, or subnormal. -/
+def frexpNonNormalBits (k : FKind) (b : UInt64) : Bool :=
+  let (e, mant, top) : UInt64 × UInt64 × UInt64 := match k with
+    | .half => ((b >>> 10) &&& 0x1F, b &&& 0x3FF, 0x1F)
+    | .bfloat => ((b >>> 7) &&& 0xFF, b &&& 0x7F, 0xFF)
+    | .float => ((b >>> 23) &&& 0xFF, b &&& 0x7FFFFF, 0xFF)
+    | .double => ((b >>> 52) &&& 0x7FF, b &&& 0xFFFFFFFFFFFFF, 0x7FF)
+  e == top || (e == 0 && mant != 0)
+
+/-- True if any float lane of `v` is infinity, NaN, or subnormal (where `frexp` is approximate). -/
+def frexpNonNormal : Val → Bool
+  | .flt k b => frexpNonNormalBits k b
+  | .vec es => es.any fun
+    | .flt k b => frexpNonNormalBits k b
+    | _ => true
+  | _ => true
+
 /-- Byte shadows after a call that writes memory through its operands (`Machine.memset`,
 `Machine.memcpy`, `air.frexp`'s exponent, `air.sincos`'s cosine; a `simdgroup_matrix` store, whose values are not
 computed, makes its pointer's allocations unknown): the destination bytes get the value's shadow or the
@@ -828,14 +858,15 @@ def callWrites (mf : MFn) (regs : Array Val) (sh : Array Shd) (pa : Path) (name 
     -- not computed: what the pointer may be based on becomes unknown
     taintRoots env regs sh ms (opndRoots mf (arg 1))
   else if isFrexp name then
+    let v0 := fetch regs (arg 0)
+    let n := frexpStoreBytes v0
+    let s := if frexpNonNormal v0 then (sa 0).approx else sa 0
     write 1 true fun q c =>
-      let c := c.store q.off.toNat 4 (sa 0)
-      if pa.high then c.taint q.off.toNat 4 else c
+      let c := c.store q.off.toNat n s
+      if pa.high then c.taint q.off.toNat n else c
   else if isSincos name then
     -- cos(x), approximate (`intrinsics._sincos`)
-    let n := match fetch regs (arg 0) with
-      | .flt k _ => k.bits / 8
-      | _ => 4
+    let n := sincosStoreBytes (fetch regs (arg 0))
     write 1 true fun q c =>
       let c := c.store q.off.toNat n (sa 0).approx
       if pa.high then c.taint q.off.toNat n else c

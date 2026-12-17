@@ -1027,26 +1027,20 @@ def memWrites (ft : FT) (ins : PI) (args : Array Val) (ms : MemShs) (apply : Boo
   let range (v : Option Val) : Option (Nat × Nat) := match v with
     | some (.ptr _ q) => if q.off ≥ 0 then some (q.alloc, q.off.toNat) else none
     | _ => none
-  -- frexp: the exponent of a normal or zero float, stored through the second operand
+  -- frexp: the exponent of scalar or vector floats, stored through the second operand
   let (dst, n) ← if frexp then
       match args[0]? with
-      | some (Val.flt k b) =>
-        let (e, mant) := match k with
-          | .half => ((b >>> 10) &&& 0x1F, b &&& 0x3FF)
-          | .bfloat => ((b >>> 7) &&& 0xFF, b &&& 0x7F)
-          | .float => ((b >>> 23) &&& 0xFF, b &&& 0x7FFFFF)
-          | .double => ((b >>> 52) &&& 0x7FF, b &&& 0xFFFFFFFFFFFFF)
-        let top := match k with
-          | .half => 0x1F | .bfloat | .float => 0xFF | .double => 0x7FF
-        if e == top || (e == 0 && mant != 0) then
-          throw s!"{name} of an infinity, NaN or denormal at line {ins.line}"
-        pure (range args[1]?, 4)
-      | _ => throw s!"{name} of a vector at line {ins.line}"
+      | some (Val.flt ..) => pure (range args[1]?, 4)
+      | some (Val.vec xs) => pure (range args[1]?, xs.size * 4)
+      | _ => throw s!"{name}: operands at line {ins.line}"
     else if sc then
-      -- sincos: the cosine, stored through the second operand
+      -- sincos: the cosine of scalar or vector floats, stored through the second operand
       match args[0]? with
       | some (Val.flt k _) => pure (range args[1]?, k.bits / 8)
-      | _ => throw s!"{name} of a vector at line {ins.line}"
+      | some (Val.vec xs) => match xs[0]? with
+        | some (Val.flt k _) => pure (range args[1]?, xs.size * (k.bits / 8))
+        | _ => throw s!"{name}: operands at line {ins.line}"
+      | _ => throw s!"{name}: operands at line {ins.line}"
     else pure (range args[0]?, (GroupEval.natArg args[2]?).getD 0)
   if mem then
     match range args[1]? with
@@ -2089,6 +2083,33 @@ private def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins 
     else if name.startsWith "air.simdgroup_matrix_8x8_load" then fnextMatLoad c nextF ft ins ty args line ms fs
     else if name.startsWith "air.simdgroup_matrix_8x8_store" then fnextMatStore c go ft ins args line ms fs
     else if args.any (Texture.isHandle c.tex) then fnextTexCall c go ft ins name ty args line ms fs
+    else if isFrexp name || isSincos name then
+      let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
+      let s0 := shOf ft.sh.regs (opnds.getD 0 (.const unset))
+      let rsh : Shd :=
+        if isSincos name || frexpNonNormal (args.getD 0 default) || (Concrete.kindOf? ty == some .double)
+        then .one s0.summary.approx else s0
+      let a := (shOf ft.sh.regs (opnds.getD 1 (.const unset))).summary
+      let n := if isFrexp name then frexpStoreBytes (args.getD 0 default) else sincosStoreBytes (args.getD 0 default)
+      match args.getD 1 default with
+      | .ptr _ q =>
+        if c.shared.contains q.alloc && (sharedAcc c q n).isNone && q.off.natAbs < wildOff && (c.view q.alloc).isNone then
+          match accessFnd ft.g.t.ctx "oob-write" line ft.sh.path a q n with
+          | .error why => fail why ms fs
+          | .ok x =>
+            let retVal : Except String Val :=
+              if isFrexp name then match Concrete.frexpVal c.env.layout name ty (args.getD 0 default) with
+                | .ok (mv, _, _) => .ok mv | .error f => .error (faultText f)
+              else match Concrete.sincosVal c.env.layout c.cd.ftz name ty (args.getD 0 default) with
+                | .ok (sv, _, _) => .ok sv | .error f => .error (faultText f)
+            match retVal with
+            | .error why => fail why ms fs
+            | .ok rv => go (answer (setDst ft rsh) (some rv)) ms { fs with fs := fs.fs.push x }
+        else
+          match memWrites c ft ins args ms true with
+          | .ok ms => fnextRequest c nextF { setDst ft rsh with rtaint := false, plain := false } e ms (nanCopy fs ins args)
+          | .error why => fail why ms fs
+      | _ => fail s!"{name} destination at line {line}" ms fs
     else match memWrites c ft ins args ms true with
       | .ok ms => fnextRequest c nextF { ft with rtaint := false, plain := false } e ms (nanCopy fs ins args)
       | .error why => fail why ms fs

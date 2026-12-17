@@ -43,6 +43,8 @@ inductive Pred where
   | nanOrZero
   /-- A NaN (`fp.arith_nan`: an arithmetic one, which Lean cannot tell from a loaded one). -/
   | nan
+  /-- An infinity, NaN, or subnormal (`frexp` on non-normal inputs is approximate). -/
+  | nonNormal
   deriving Inhabited, BEq
 
 /-- What the interpreter tests of the operands' values. -/
@@ -615,6 +617,9 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
           if k == .double then .none else (as[1]?.map fun y => .when #[.lane y .nan] true).getD .none
         else if p.head? == some "air" && ["sqrt", "rsqrt"].contains (stripFP fam) &&
             k == .float && (as[0]?).any I.isNarrow then .always
+        else if isFrexp n then
+          if k == .double then .always
+          else (as[0]?.map fun a => .when #[.lane a .nonNormal] true).getD .always
         else .none
       | _ => if n.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then .always else .none
     | _ => .none
@@ -657,6 +662,7 @@ def Pred.holds (ftz : Bool) : Pred → Val → Bool
     x != x || (x != 0 && x.abs != 1 / 0 && x.toBits &&& 0xFFFFFFFFFFFFF != 0)
   | .nanOrZero, .flt k b => Float.isNaN k b || Float.isZero k (Float.fz32 k ftz b)
   | .nan, .flt k b => Float.isNaN k b
+  | .nonNormal, .flt k b => Float.isInf k b || Float.isNaN k b || Float.isSub k b
   | _, _ => true
 
 /-- A binary64 value an fp32 denormal would be (`_denormal32`). -/

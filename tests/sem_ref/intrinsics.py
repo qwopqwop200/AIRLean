@@ -451,7 +451,7 @@ def _make(C, ins, name, d):
         return _llvm(C, ins, name, parts, d)
     if name.startswith(tensorops.PREFIXES):
         return tensorops.make(C, ins, name, d)
-    if name.startswith("___metal_frexp_") and len(ins.args) == 2 and not isinstance(_ty(C, ins.ty), VecType):
+    if name.startswith("___metal_frexp_") and len(ins.args) == 2:
         rel = _scalar_elem(C, ins.ty)
         if isinstance(rel, FloatType):
             return _frexp(C, ins, d, rel.kind)
@@ -1069,25 +1069,35 @@ def _air_float(C, ins, fam, parts, d, kind):
 
 
 def _frexp(C, ins, d, kind):
-    """air.frexp.f*(x, i32* e): x = m * 2**e with 0.5 <= |m| < 1, the exponent stored through e.
-    Exact for zero and normal inputs. Infinity / NaN (exponent unspecified) and denormals (may be
-    flushed on the GPU) get an approximate shadow on both results."""
-    from air_ref.ast import IntType
+    """air.frexp.f*(x, i32* e) (scalar or vector): x = m * 2**e with 0.5 <= |m| < 1, the exponent
+    stored through e. Exact for zero and normal inputs. Infinity / NaN (exponent unspecified) and
+    denormals (may be flushed on the GPU) get an approximate shadow on both results."""
+    from air_ref.ast import IntType, VecType
     M = C.M
     x, p = C.reg(ins.args[0]), C.reg(ins.args[1])
-    ecodec = M.codec(IntType(32))
+    rt = _ty(C, ins.ty)
+    is_vec = isinstance(rt, VecType)
+    ecodec = M.codec(VecType(rt.n, IntType(32)) if is_vec else IntType(32))
     line = ins.line
     tiny = {"float": 2.0 ** -126, "half": 2.0 ** -14}.get(kind, 0.0)
 
+    def _one(v):
+        if v != v or v in (math.inf, -math.inf):
+            return v, 0, False
+        mv, ev = math.frexp(v)
+        return mv, ev & 0xFFFFFFFF, (v == 0.0 or abs(v) >= tiny)
+
     def f(fr):
         v, s = fr.R[x], fr.S[x]
-        if v != v or v in (math.inf, -math.inf):
-            mv, ev, ok = v, 0, False
+        if is_vec:
+            triples = [_one(el) for el in v]
+            mv = tuple(t[0] for t in triples)
+            ev = tuple(t[1] for t in triples)
+            ok = all(t[2] for t in triples)
         else:
-            mv, ev = math.frexp(v)
-            ok = v == 0.0 or abs(v) >= tiny
+            mv, ev, ok = _one(v)
         sh = s if ok else approx_shadow(s)
-        M.store_slow(fr, fr.R[p], fr.S[p], ecodec, ev & 0xFFFFFFFF, sh, 4, line)
+        M.store_slow(fr, fr.R[p], fr.S[p], ecodec, ev, sh, ecodec.size, line)
         fr.R[d] = mv
         fr.S[d] = sh
     return f
@@ -1151,18 +1161,22 @@ def _ldexp(C, kind):
 
 
 def _sincos(C, ins, d, kind):
-    """air.sincos(x, T* c): returns sin(x) and stores cos(x) through c (a checked store); both
-    are the accuracy model of sin and cos (APPROX)."""
+    """air.sincos(x, T* c) (scalar or vector): returns sin(x) and stores cos(x) through c
+    (a checked store); both are the accuracy model of sin and cos (APPROX)."""
     M = C.M
     x, p = C.reg(ins.args[0]), C.reg(ins.args[1])
-    codec = M.codec(_ty(C, ins.ty))
+    rt = _ty(C, ins.ty)
+    is_vec = isinstance(rt, VecType)
+    codec = M.codec(rt)
     sin, cos = (_float_wrap(C, kind, fp.MATH1[n], 1) for n in ("sin", "cos"))
     line = ins.line
 
     def f(fr):
         v, sh = fr.R[x], approx_shadow(fr.S[x])
-        M.store_slow(fr, fr.R[p], fr.S[p], codec, cos(v), sh, codec.size, line)
-        fr.R[d] = sin(v)
+        cv = tuple(cos(el) for el in v) if is_vec else cos(v)
+        sv = tuple(sin(el) for el in v) if is_vec else sin(v)
+        M.store_slow(fr, fr.R[p], fr.S[p], codec, cv, sh, codec.size, line)
+        fr.R[d] = sv
         fr.S[d] = sh
     return f
 
@@ -1204,7 +1218,7 @@ def _air_float_impl(C, ins, fam, parts, d, kind):
         return _fma(C, ins, d, kind)
     if nm == "nextafter" and kind in ("float", "half"):
         return make_pure(C, ins, d, _nextafter(kind), 2)
-    if nm == "sincos" and len(ins.args) == 2 and not isinstance(_ty(C, ins.ty), VecType):
+    if nm == "sincos" and len(ins.args) == 2:
         return _sincos(C, ins, d, kind)
     if nm == "divide":
         if C.M.ftz and kind == "float":     # as fdiv: flushed on the exact value
@@ -1213,7 +1227,7 @@ def _air_float_impl(C, ins, fam, parts, d, kind):
         return make_pure(C, ins, d, _float_wrap(C, kind, fp.fdiv64, 2), 2)
     if nm == "ldexp":
         return make_pure(C, ins, d, _ldexp(C, kind), 2)
-    if nm == "frexp" and len(ins.args) == 2 and not isinstance(_ty(C, ins.ty), VecType):
+    if nm == "frexp" and len(ins.args) == 2:
         return _frexp(C, ins, d, kind)
     if nm in ("fmax3", "fmin3"):
         g = _hw_minmax2(C, kind, nm == "fmax3")

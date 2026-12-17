@@ -83,6 +83,8 @@ inductive Stage where
   | back (expAt : Loc) (old : ByteArray) (w : Nat) (line : Nat)
   /-- Plain stores at `line` still to make (`(location, bytes)`), then answer nothing. -/
   | stores (rest : List (Loc × ByteArray)) (line : Nat)
+  /-- Plain stores at `line` still to make, then answer `ret` (for `frexp`/`sincos` with shared out-ptr). -/
+  | storesRet (rest : List (Loc × ByteArray)) (line : Nat) (ret : Option Val)
   /-- A `simdgroup_matrix` load at `line` of elements of type `ety` still to read at `rest`,
   the elements read so far `got`, then answer the `n`-element vector. -/
   | mload (ety : Ty) (n line : Nat) (rest : List Loc) (got : Array Val)
@@ -397,6 +399,12 @@ def storesY (th : Th P) (line : Nat) : List (Loc × ByteArray) → Yield (Th P) 
   | [(l, bs)] => .inl (.store l bs line (resumed th none))
   | (l, bs) :: rest => .inl (.store l bs line { th with stage := .stores rest line })
 
+/-- Make the stores `ss` of the instruction at `line`, then continue with `th` answered `ret`. -/
+def storesYRet (th : Th P) (line : Nat) (ret : Option Val) : List (Loc × ByteArray) → Yield (Th P) M ⊕ Th P
+  | [] => .inr (resumed th ret)
+  | [(l, bs)] => .inl (.store l bs line (resumed th ret))
+  | (l, bs) :: rest => .inl (.store l bs line { th with stage := .storesRet rest line ret })
+
 /-- `p` moved by `d` bytes. -/
 def offsetPtr (p : Val) (d : Int) : Val :=
   match p with
@@ -592,6 +600,48 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       pure (.atomic l n (fun old => (rmw o w (word n old) v).toOption.map (leBytes n))
         (ordAt 1) (scopeAt 2) line th fun th old => resumed th (some (.int w (word n old))))
 
+/-- `air.frexp.f*(x, i32* e)` on one scalar: the mantissa in `[0.5, 1)` and the exponent. -/
+def frexpScalar (k : FKind) (x : UInt64) : UInt64 × UInt64 :=
+  if Float.isNaN k x || Float.isInf k x || Float.isZero k x then (x, 0) else
+  let m := Float.mant k x
+  let t : Int := m.log2.toNat + 1
+  let e := Float.expo k x + t
+  (Float.roundE k (Float.neg k x) m (-t) false, Float.intBits 32 e)
+
+/-- `air.frexp` / `___metal_frexp_*` on scalar or vector float `x`: returns `(mantissa, expTy, expVal)`. -/
+def frexpVal (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  match rty, x with
+  | .float k, .flt k' b =>
+    if k != k' then throw (.unsupported name) else
+    let (mv, e) := frexpScalar k b
+    pure (.flt k mv, .int 32, .int 32 e)
+  | .vec n (.float k), .vec xs =>
+    if xs.size != n then throw (.unsupported s!"{name}: operands") else do
+    let pairs ← xs.mapM fun
+      | .flt k' b => if k == k' then pure (frexpScalar k b) else throw (.unsupported name)
+      | _ => throw (.unsupported s!"{name}: operands")
+    pure (.vec (pairs.map fun (mv, _) => .flt k mv), .vec n (.int 32), .vec (pairs.map fun (_, e) => .int 32 e))
+  | _, _ => throw (.unsupported s!"{name}: operands")
+
+/-- `air.sincos` / `fast_sincos` / `precise_sincos` on scalar or vector float `x`: returns `(sinVal, cosTy, cosVal)`. -/
+def sincosVal (ftz : Bool) (name : String) (rty : Ty) (x : Val) : R (Val × Ty × Val) :=
+  let one (k : FKind) (b : UInt64) : R (Val × Val) := do
+    let some rs := Float.airFloat "sin" k ftz #[b] | throw (.unsupported name)
+    let some rc := Float.airFloat "cos" k ftz #[b] | throw (.unsupported name)
+    pure (.flt k rs.bits, .flt k rc.bits)
+  match rty, x with
+  | .float k, .flt k' b =>
+    if k != k' then throw (.unsupported name) else do
+    let (s, c) ← one k b
+    pure (s, .float k, c)
+  | .vec n (.float k), .vec xs =>
+    if xs.size != n then throw (.unsupported s!"{name}: operands") else do
+    let pairs ← xs.mapM fun
+      | .flt k' b => if k == k' then one k b else throw (.unsupported name)
+      | _ => throw (.unsupported s!"{name}: operands")
+    pure (.vec (pairs.map (·.1)), .vec n (.float k), .vec (pairs.map (·.2)))
+  | _, _ => throw (.unsupported s!"{name}: operands")
+
 /-- A call at `line` of `name` with result type `ty` and a shared pointer among `args`: its
 request, or the thread answered at once (`.inr`). `simdgroup_matrix_8x8_load`/`_store` access
 the lane's two elements one after the other (`Machine.load_slow`, `store_slow`). -/
@@ -616,6 +666,14 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
       ss := ss ++ (← storeOf (← locAt cd (offsetPtr p d) (cd.size ety) true) (cd.size ety)
         (← cd.enc ety (es.getD k default)))
     return storesY th line ss
+  if pre "air.frexp" || pre "___metal_frexp_" then
+    let (mv, ety, ev) ← frexpVal name ty (args.getD 0 default)
+    let l ← locAt cd (args.getD 1 default) (cd.size ety) true
+    return storesYRet th line (some mv) (← storeOf l (cd.size ety) (← cd.enc ety ev))
+  if pre "air.sincos." || pre "air.fast_sincos." || pre "air.precise_sincos." then
+    let (sv, cty, cv) ← sincosVal cd.ftz name ty (args.getD 0 default)
+    let l ← locAt cd (args.getD 1 default) (cd.size cty) true
+    return storesYRet th line (some sv) (← storeOf l (cd.size cty) (← cd.enc cty cv))
   unless pre "llvm.memcpy" || pre "llvm.memmove" || pre "llvm.memset" do
     throw (.unsupported s!"{name} with a shared pointer")
   let some n := natArg args[2]? | throw (.unsupported s!"{name}: length")
@@ -714,6 +772,9 @@ where
       | .cas l w exp new expAt ord sc line => pollY (casY ops th l w exp new expAt ord sc line)
       | .back expAt old w line => .store expAt old line (resumed th (some (.int w (leWord old))))
       | .stores ss line => match storesY th line ss with
+        | .inl y => y
+        | .inr th' => go q k th'
+      | .storesRet ss line ret => match storesYRet th line ret ss with
         | .inl y => y
         | .inr th' => go q k th'
       | .mload ety n line ls got =>

@@ -179,3 +179,163 @@ def test_scatter_amin_float_cas_buggy_and_fixed(old_bits):
         r_bug = engine_fn(m_bug)
         assert r_bug.unsupported is None, r_bug.unsupported
         assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_bug.findings), r_bug.findings
+
+
+# --------------------------------------------------------------------------- F7: frexp & sincos
+_F7_DECL = (
+    "declare float @air.frexp.f32(float, i32*)\n"
+    "declare <4 x float> @air.frexp.v4f32(<4 x float>, <4 x i32>*)\n"
+    "declare float @air.frexp.f32.p1i32(float, i32 addrspace(1)*)\n"
+    "declare <4 x float> @air.sincos.v4f32(<4 x float>, <4 x float>*)\n"
+    "declare float @air.sincos.f32.p1f32(float, float addrspace(1)*)\n"
+)
+
+
+def test_frexp_exact_normal_vs_approx_nonnormal_and_replay(tmp_path):
+    """F7: `air.frexp` on zero/normal inputs is bit-exact (OOB resting on mantissa or exponent is
+    DEFINITE and `airlean-check` `verified`); infinity/subnormal stays SUSPECT and is not certified."""
+    import json
+
+    from airlean import verify
+
+    body = (
+        "  %a = alloca i32, align 4\n" + _LOADF +
+        "  %m = call float @air.frexp.f32(float %x, i32* %a)\n"
+        "  %e = load i32, i32* %a, align 4\n"
+        "  %m8 = fmul float %m, 8.0\n"
+        "  %mi = fptosi float %m8 to i32\n"
+        "  %j = add i32 %mi, %e\n" + _AT
+    )
+    m = mod(body, _F7_DECL)
+    ll = str(air_file(m))
+
+    # Normal input 8.0 -> m=0.5 (m*8=4), e=4 -> j=8 -> OOB on 4-elem buffer -> DEFINITE + VERIFIED
+    d_bug = _launch(_bits(8.0, 8.0, 8.0, 8.0))
+    d_bug.pid, d_bug.seq = 1, 0
+    for i, b in enumerate(d_bug.buffers):
+        b.buffer_id = f"0x{i + 1}"
+        b.alloc_length = b.length
+    want = run_dispatch(m, d_bug)
+    got = leanstageb.run_dispatch(ll, d_bug)
+    assert _taken(got) and want.unsupported is None
+    assert [(f.kind, f.tier) for f in got.findings] == [("oob-write", DEFINITE)]
+    assert _view(got) == _view(want)
+
+    rec = tmp_path / "frexp_ok.jsonl"
+    rec.write_text(d_bug.to_json() + "\n")
+    lines = verify.dispatch_lines(rec, {d_bug.key()})
+    cert = verify.certificate(got.findings[0], d_bug, d_bug, ll, rec, lines[d_bug.key()])
+    cp = tmp_path / "frexp_ok.cert.json"
+    cp.write_text(json.dumps(cert))
+    verdict, why = verify.lean_check(cp)
+    assert verdict == verify.VERIFIED, why
+
+    # Fixed: 16-elem output buffer (single thread avoids benign same-index write) -> clean
+    d_fix = _launch(_bits(8.0), out=np.zeros(16, dtype=np.int32), n=1)
+    r_fix = leanstageb.run_dispatch(ll, d_fix)
+    assert r_fix.unsupported is None and r_fix.findings == []
+
+    # Non-normal input (subnormal / inf): must stay SUSPECT, and crafted DEFINITE cert is NOT verified
+    for bad_inp in (_ints(1, 1, 1, 1), _ints(0x7F800000, 0x7F800000, 0x7F800000, 0x7F800000)):
+        d_apx = _launch(bad_inp)
+        d_apx.pid, d_apx.seq = 1, 0
+        for i, b in enumerate(d_apx.buffers):
+            b.buffer_id = f"0x{i + 1}"
+            b.alloc_length = b.length
+        r_apx = leanstageb.run_dispatch(ll, d_apx)
+        r_ref = run_dispatch(m, d_apx)
+        assert _taken(r_apx) and r_ref.unsupported is None
+        assert all(f.tier == SUSPECT for f in r_apx.findings), r_apx.findings
+        assert all(f.tier == SUSPECT for f in r_ref.findings), r_ref.findings
+
+
+def test_frexp_and_sincos_vector_and_shared_pointer_buggy_and_fixed(tmp_path):
+    """F7: vector `air.frexp.v4f32`/`air.sincos.v4f32` and shared-pointer (`addrspace(1)`)
+    output pointers work in both `sem_ref` and Lean (including `coveragecheck` = 0 blocked)."""
+    import json
+
+    from airlean import verify
+    from airlean.coverage import lean_support
+
+    # 1. Vector frexp (normal inputs -> exact mantissa + exponent -> DEFINITE OOB / clean)
+    body_vf = (
+        "  %ea = alloca <4 x i32>, align 16\n"
+        "  %mv = call <4 x float> @air.frexp.v4f32(<4 x float> <float 8.0, float 4.0, float 2.0, float 1.0>, <4 x i32>* %ea)\n"
+        "  %ev = load <4 x i32>, <4 x i32>* %ea, align 16\n"
+        "  %e0 = extractelement <4 x i32> %ev, i32 0\n"
+        "  %m0 = extractelement <4 x float> %mv, i32 0\n"
+        "  %m0i = fptosi float %m0 to i32\n"
+        "  %j = add i32 %e0, %m0i\n" + _AT
+    )
+    m_vf = mod(body_vf, _F7_DECL)
+    ll_vf = str(air_file(m_vf))
+    # e0 = 4, int(0.5) = 0 -> j = 4 -> OOB on 4-elem buffer, clean on 8-elem buffer
+    d_vf_bug = _launch(_ints(0, 0, 0, 0))
+    want_vf = run_dispatch(m_vf, d_vf_bug)
+    got_vf = leanstageb.run_dispatch(ll_vf, d_vf_bug)
+    assert _taken(got_vf) and want_vf.unsupported is None
+    assert [(f.kind, f.tier) for f in got_vf.findings] == [("oob-write", DEFINITE)]
+    assert _view(got_vf) == _view(want_vf)
+    assert leanstageb.run_dispatch(
+        ll_vf, _launch(_ints(0), out=np.zeros(8, dtype=np.int32), n=1)
+    ).findings == []
+
+    # 2. Vector sincos: result stays SUSPECT, independent OOB stays DEFINITE
+    body_vsc = (
+        "  %ca = alloca <4 x float>, align 16\n"
+        "  %sv = call <4 x float> @air.sincos.v4f32(<4 x float> <float 1.0, float 2.0, float 3.0, float 4.0>, <4 x float>* %ca)\n"
+        "  %cv = load <4 x float>, <4 x float>* %ca, align 16\n"
+        "  %r = extractelement <4 x float> %cv, i32 1\n" + _SINKF
+    )
+    m_vsc = mod(body_vsc, _F7_DECL)
+    d_vsc = _launch(_ints(0, 0, 0, 0))
+    got_vsc = leanstageb.run_dispatch(air_file(m_vsc), d_vsc)
+    want_vsc = run_dispatch(m_vsc, d_vsc)
+    assert _taken(got_vsc) and want_vsc.unsupported is None
+    assert [(f.kind, f.tier) for f in got_vsc.findings] == [("oob-write", SUSPECT)]
+    assert _view(got_vsc) == _view(want_vsc)
+
+    # 3. Shared-pointer frexp and sincos (addrspace(1) output pointer): OOB write -> DEFINITE + VERIFIED; in-bounds -> clean
+    for fn, ty_s, extra_cast in [
+        ("air.frexp.f32.p1i32", "i32", ""),
+        ("air.sincos.f32.p1f32", "float", "  %pf = bitcast i32 addrspace(1)* %p to float addrspace(1)*\n"),
+    ]:
+        ptr_reg = "%pf" if extra_cast else "%p"
+        body_sh = (
+            _LOADF +
+            "  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n" +
+            extra_cast +
+            f"  %rv = call float @{fn}(float %x, {ty_s} addrspace(1)* {ptr_reg})\n"
+            "  ret void"
+        )
+        m_sh = mod(body_sh, _F7_DECL)
+        ll_sh = str(air_file(m_sh))
+        assert lean_support([(ll_sh, None)])[0] == {"k": []}
+
+        # Fixed: 4-elem out for 4 threads -> clean
+        d_ok = _launch(_bits(1.0, 2.0, 4.0, 8.0), out=np.zeros(4, dtype=np.int32), n=4)
+        r_ok_l = leanstageb.run_dispatch(ll_sh, d_ok)
+        r_ok_p = run_dispatch(m_sh, d_ok)
+        assert _taken(r_ok_l) and r_ok_l.findings == [] and r_ok_p.findings == []
+
+        # Buggy: 2-elem out for 4 threads -> DEFINITE oob-write + VERIFIED by airlean-check
+        d_oob = _launch(_bits(1.0, 2.0, 4.0, 8.0), out=np.zeros(2, dtype=np.int32), n=4)
+        d_oob.pid, d_oob.seq = 1, 0
+        for i, b in enumerate(d_oob.buffers):
+            b.buffer_id = f"0x{i + 1}"
+            b.alloc_length = b.length
+        r_oob_l = leanstageb.run_dispatch(ll_sh, d_oob)
+        r_oob_p = run_dispatch(m_sh, d_oob)
+        assert _taken(r_oob_l) and r_oob_p.unsupported is None
+        assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_oob_l.findings), r_oob_l.findings
+        assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_oob_p.findings), r_oob_p.findings
+
+        f0 = next(f for f in r_oob_l.findings if f.kind == "oob-write" and f.tier == DEFINITE)
+        rec = tmp_path / f"{fn}.jsonl"
+        rec.write_text(d_oob.to_json() + "\n")
+        lines = verify.dispatch_lines(rec, {d_oob.key()})
+        cert = verify.certificate(f0, d_oob, d_oob, ll_sh, rec, lines[d_oob.key()])
+        cp = tmp_path / f"{fn}.cert.json"
+        cp.write_text(json.dumps(cert))
+        verdict, why = verify.lean_check(cp)
+        assert verdict == verify.VERIFIED, why
