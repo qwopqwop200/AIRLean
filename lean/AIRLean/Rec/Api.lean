@@ -38,6 +38,13 @@ def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : Ha
     let mut s : HashSet Nat := {}
     for r in t.signals do
       if let .arr #[_, .num c, _, _] := r then s := s.insert c.mantissa.toNat
+    for r in t.qSignals do
+      if let .arr #[.num sn, .num sq, _, _] := r then
+        let qn := sq.mantissa.toNat
+        let tn := sn.mantissa.toNat
+        if qn != 0 then
+          for (cb, c) in t.cbs.toList do
+            if c.q == qn && c.commit.any (· < tn) then s := s.insert cb
     for op in t.opRows do
       if op.dispatch && !quiet.contains op.n then s := s.insert op.cb
     return s

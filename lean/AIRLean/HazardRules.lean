@@ -441,11 +441,14 @@ def SeenByHost (o : Op) (n : Nat) : Prop :=
     ∃ g ∈ t.qSignals, g.q = ci.q ∧ k < g.n ∧ ∃ h ∈ t.hostEv, h.n < n ∧ h.ev = g.ev ∧ g.v ≤ h.v)
 
 /-- The command buffer signals or waits for an event, or one ahead of it in
-its queue (or of unknown queue) waits for one. -/
+its queue (or of unknown queue) waits for one (including Metal 4 queue-level
+`qSignals` / `qWaits` on its queue). -/
 def EventSync (c : Nat) : Prop :=
   (∃ g ∈ t.signals, g.cb = c) ∨ (∃ w ∈ t.waits, w.cb = c) ∨
-    ∃ w ∈ t.waits, w.cb ≠ c ∧ ∃ kx ∈ (queuedOf t w.cb).toList, ∃ k ∈ (queuedOf t c).toList, kx < k ∧
-      ∀ cx ∈ (t.cb w.cb).toList, ∀ ci ∈ (t.cb c).toList, cx.q = 0 ∨ ci.q = 0 ∨ cx.q = ci.q
+    (∃ w ∈ t.waits, w.cb ≠ c ∧ ∃ kx ∈ (queuedOf t w.cb).toList, ∃ k ∈ (queuedOf t c).toList, kx < k ∧
+      ∀ cx ∈ (t.cb w.cb).toList, ∀ ci ∈ (t.cb c).toList, cx.q = 0 ∨ ci.q = 0 ∨ cx.q = ci.q) ∨
+    (∃ ci ∈ (t.cb c).toList, ci.q ≠ 0 ∧
+      ((∃ g ∈ t.qSignals, g.q = ci.q) ∨ (∃ w ∈ t.qWaits, w.q = ci.q)))
 
 /-- The command buffer was committed before the trap. -/
 def CommittedBefore (c n : Nat) : Prop := ∃ ci ∈ (t.cb c).toList, ∃ k ∈ ci.commit.toList, k ≤ n

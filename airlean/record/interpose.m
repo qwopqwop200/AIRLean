@@ -118,6 +118,8 @@
 #include <spawn.h>
 #include <crt_externs.h>
 #include <sys/sysctl.h>
+#include <sys/mman.h>
+#include <sys/ucontext.h>
 #include <mach-o/dyld.h>
 #include <mach-o/getsect.h>
 
@@ -136,9 +138,10 @@ static BOOL g_meta_on, g_events_on, g_gpu_on, g_blobs_on; // immutable feature f
 static _Atomic(char *) g_out_path;    // MTLREC_OUT, to reopen the files in a fork child
 static _Atomic pid_t g_pid;           // this process, and the epoch of its image (see above)
 static _Atomic unsigned long long g_epoch;
-static long g_evn;                    // events.jsonl line counter
+static _Atomic long g_evn;            // events.jsonl line counter (atomic for signal-safe guard traps)
 static long g_objid;                  // serials of queues, encoders, fences, events, buffers
-static BOOL g_snapshot, g_after_on, g_trace, g_encoder_status;
+static BOOL g_snapshot, g_after_on, g_trace, g_encoder_status, g_guard;
+static size_t g_pagesize = 16384;
 static unsigned long long g_snap_max = 64ull << 20;
 static BOOL g_snap_window = YES;      // over the cap, snapshot [offset, offset + cap) (MTLREC_SNAPSHOT_WINDOW=0: nothing)
 static unsigned long long g_max_bytes; // MTLREC_MAX_BYTES: snapshot budget, bytes of the JSONL and blob store (0: none)
@@ -217,6 +220,7 @@ static void note_unsupported(NSString *what) {
     NSMutableSet *touched;     // NSNumber(buffer ptr) bound/written earlier in this CB
     NSMutableArray *afters;    // @[seq, index, buffer, offset, staging buffer | NSNull]
     NSMutableArray *checks;    // @[seq, buffer, start, length, hash] of valid CPU snapshots
+    NSMutableArray *guardBufs; // @[buffer, @(uid)] CPU-visible buffers protected on commit (MTLREC_GUARD=1)
     NSMutableArray *gsnaps;    // @[seq | NSNull, buffer id, start, staging, length, group | NSNull, line fields
                                // | NSNull, objects kept alive | NSNull]: GPU copies (write_gpu_snaps)
     _Atomic BOOL committed;
@@ -310,15 +314,303 @@ static long obj_uid(id o) {
     return n.longValue;
 }
 static BOOL write_line(FILE **fp, NSDictionary *obj);
-// One events.jsonl line; "n" is assigned under the lock that orders the file.
+static void guard_drain_traps(void);
+// One events.jsonl line; "n" is reserved atomically so guard-mode signal traps stay ordered
+// chronologically between commit and completion/host_wait without taking locks in the handler.
 static void emit(NSDictionary *ev) {
     if (!g_events_on) return;
+    if (g_guard) guard_drain_traps();
     NSMutableDictionary *d = [ev mutableCopy];
     LOCK;
     if (!g_events) { UNLOCK; return; }
-    d[@"n"] = @(g_evn++);
+    long n = atomic_fetch_add_explicit(&g_evn, 1, memory_order_acq_rel);
+    d[@"n"] = @(n);
     write_line(&g_events, d);
     UNLOCK;
+}
+
+// --------------------------------------------------------------------------- Guard mode (MTLREC_GUARD=1)
+// Opt-in live host-GPU race detector: on commit, CPU-visible buffers touched by the command buffer
+// have their CPU pages protected with PROT_NONE; the first CPU access per page per flight traps
+// into guard_handler (SIGBUS/SIGSEGV), restores PROT_READ|PROT_WRITE, records an async-signal-safe
+// GuardTrap with an atomically reserved event `n`, and resumes execution. Traps are drained into
+// events.jsonl outside the signal handler on emit(), completion, host_wait, and process exit.
+#define GUARD_MAX_RANGES 4096
+#define GUARD_MAX_PAGES  16384
+#define GUARD_MAX_TRAPS  4096
+#define GUARD_MAX_CBS    16
+
+typedef struct {
+    uintptr_t start, end;
+    uintptr_t pstart, pend;
+    uint64_t uid;
+    long cb_id;
+    int status;
+    int active;
+} GuardRange;
+
+typedef struct {
+    uintptr_t page;
+    int refcount;
+    int tripped;
+} GuardPage;
+
+typedef struct {
+    long n;
+    uint64_t uid;
+    uint64_t off;
+    int write;
+    uint64_t tid;
+    int ncbs;
+    long cbs[GUARD_MAX_CBS];
+    int statuses[GUARD_MAX_CBS];
+    _Atomic int ready;
+} GuardTrap;
+
+static atomic_flag g_guard_spin = ATOMIC_FLAG_INIT;
+static GuardRange g_guard_ranges[GUARD_MAX_RANGES];
+static int g_guard_nrange;
+static GuardPage g_guard_pages[GUARD_MAX_PAGES];
+static int g_guard_npages;
+static GuardTrap g_guard_traps[GUARD_MAX_TRAPS];
+static _Atomic int g_guard_trap_w;
+static int g_guard_trap_r;
+static struct sigaction g_old_sigbus, g_old_sigsegv;
+static __thread int t_in_guard;
+static __thread int t_guard_suppress;
+
+static inline void guard_spin_lock(void) {
+    while (atomic_flag_test_and_set_explicit(&g_guard_spin, memory_order_acquire)) {}
+}
+static inline void guard_spin_unlock(void) {
+    atomic_flag_clear_explicit(&g_guard_spin, memory_order_release);
+}
+static void guard_chain_signal(int sig, siginfo_t *si, void *uap) {
+    struct sigaction *old = (sig == SIGBUS) ? &g_old_sigbus : &g_old_sigsegv;
+    if ((old->sa_flags & SA_SIGINFO) && old->sa_sigaction) {
+        old->sa_sigaction(sig, si, uap);
+        return;
+    }
+    if (old->sa_handler && old->sa_handler != SIG_DFL && old->sa_handler != SIG_IGN) {
+        old->sa_handler(sig);
+        return;
+    }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void guard_handler(int sig, siginfo_t *si, void *uap) {
+    if (!g_guard || t_in_guard || !si) {
+        guard_chain_signal(sig, si, uap);
+        return;
+    }
+    t_in_guard = 1;
+    uintptr_t addr = (uintptr_t)si->si_addr;
+    uintptr_t pg = addr & ~(g_pagesize - 1);
+    guard_spin_lock();
+    int pslot = -1;
+    for (int i = 0; i < g_guard_npages; i++) {
+        if (g_guard_pages[i].page == pg && g_guard_pages[i].refcount > 0) {
+            pslot = i;
+            break;
+        }
+    }
+    if (pslot < 0) {
+        guard_spin_unlock();
+        t_in_guard = 0;
+        guard_chain_signal(sig, si, uap);
+        return;
+    }
+    mprotect((void *)pg, g_pagesize, PROT_READ | PROT_WRITE);
+    g_guard_pages[pslot].tripped = 1;
+    if (!t_guard_suppress) {
+        int is_write = 0;
+#if defined(__aarch64__)
+        if (uap) {
+            ucontext_t *uc = (ucontext_t *)uap;
+            uint32_t esr = uc->uc_mcontext ? uc->uc_mcontext->__es.__esr : 0;
+            is_write = (esr & (1u << 6)) != 0;   // ARM64 ISS.WnR bit 6
+        }
+#endif
+        uint64_t tid = 0;
+        pthread_threadid_np(NULL, &tid);
+        uint64_t seen_uids[16];
+        int nseen = 0;
+        for (int i = 0; i < g_guard_nrange; i++) {
+            GuardRange *r = &g_guard_ranges[i];
+            if (!r->active || addr < r->start || addr >= r->end) continue;
+            int dup = 0;
+            for (int k = 0; k < nseen; k++) if (seen_uids[k] == r->uid) { dup = 1; break; }
+            if (dup || nseen >= 16) continue;
+            seen_uids[nseen++] = r->uid;
+            int tslot = atomic_fetch_add_explicit(&g_guard_trap_w, 1, memory_order_acq_rel);
+            if (tslot >= 0 && tslot < GUARD_MAX_TRAPS) {
+                GuardTrap *tr = &g_guard_traps[tslot];
+                tr->n = atomic_fetch_add_explicit(&g_evn, 1, memory_order_acq_rel);
+                tr->uid = r->uid;
+                tr->off = (uint64_t)(addr - r->start);
+                tr->write = is_write;
+                tr->tid = tid;
+                int nc = 0;
+                for (int j = 0; j < g_guard_nrange && nc < GUARD_MAX_CBS; j++) {
+                    GuardRange *r2 = &g_guard_ranges[j];
+                    if (!r2->active || r2->uid != r->uid || addr < r2->start || addr >= r2->end) continue;
+                    int cb_dup = 0;
+                    for (int c = 0; c < nc; c++) if (tr->cbs[c] == r2->cb_id) { cb_dup = 1; break; }
+                    if (cb_dup) continue;
+                    tr->cbs[nc] = r2->cb_id;
+                    tr->statuses[nc] = r2->status;
+                    nc++;
+                }
+                tr->ncbs = nc;
+                atomic_store_explicit(&tr->ready, 1, memory_order_release);
+            }
+        }
+    }
+    guard_spin_unlock();
+    t_in_guard = 0;
+}
+static void guard_install(void) {
+    long ps = sysconf(_SC_PAGESIZE);
+    if (ps > 0) g_pagesize = (size_t)ps;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = guard_handler;
+    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
+    sigaction(SIGBUS, &sa, &g_old_sigbus);
+    sigaction(SIGSEGV, &sa, &g_old_sigsegv);
+}
+static void guard_drain_traps(void) {
+    if (!g_guard || !g_events_on) return;
+    int w = atomic_load_explicit(&g_guard_trap_w, memory_order_acquire);
+    if (w > GUARD_MAX_TRAPS) w = GUARD_MAX_TRAPS;
+    if (g_guard_trap_r >= w) return;
+    LOCK;
+    if (!g_events) { UNLOCK; return; }
+    while (g_guard_trap_r < w) {
+        GuardTrap *tr = &g_guard_traps[g_guard_trap_r];
+        if (!atomic_load_explicit(&tr->ready, memory_order_acquire)) break;
+        NSMutableArray *cbs = [NSMutableArray arrayWithCapacity:(NSUInteger)tr->ncbs];
+        for (int i = 0; i < tr->ncbs; i++)
+            [cbs addObject:@[@(tr->cbs[i]), @(tr->statuses[i])]];
+        NSDictionary *ev = @{
+            @"ev": @"host_access",
+            @"n": @(tr->n),
+            @"uid": @(tr->uid),
+            @"off": @(tr->off),
+            @"write": @((BOOL)(tr->write != 0)),
+            @"tid": @(tr->tid),
+            @"cbs": cbs,
+        };
+        write_line(&g_events, ev);
+        g_guard_trap_r++;
+    }
+    UNLOCK;
+}
+static BOOL cpu_visible(id<MTLBuffer> b);
+static void guard_protect_cb(RecCB *s) {
+    if (!g_guard || !s) return;
+    LOCK;
+    NSArray *bufs = [s->guardBufs copy];
+    [s->guardBufs removeAllObjects];
+    long cbid = s->cbid;
+    UNLOCK;
+    if (!bufs.count) return;
+    for (NSArray *pair in bufs) {
+        id<MTLBuffer> b = pair[0];
+        uint64_t uid = [pair[1] unsignedLongLongValue];
+        uintptr_t start = 0;
+        size_t len = 0;
+        @try {
+            if (!cpu_visible(b)) continue;
+            start = (uintptr_t)b.contents;
+            len = (size_t)b.length;
+        } @catch (NSException *ex) { continue; }
+        if (!start || !len || !uid) continue;
+        uintptr_t pstart = start & ~(g_pagesize - 1);
+        uintptr_t pend = (start + len + g_pagesize - 1) & ~(g_pagesize - 1);
+        guard_spin_lock();
+        int rslot = -1;
+        for (int i = 0; i < g_guard_nrange; i++) {
+            if (!g_guard_ranges[i].active) { rslot = i; break; }
+        }
+        if (rslot < 0 && g_guard_nrange < GUARD_MAX_RANGES) rslot = g_guard_nrange++;
+        if (rslot >= 0) {
+            g_guard_ranges[rslot] = (GuardRange){start, start + len, pstart, pend, uid, cbid, 2, 1};
+            for (uintptr_t p = pstart; p < pend; p += g_pagesize) {
+                int pslot = -1;
+                for (int j = 0; j < g_guard_npages; j++) {
+                    if (g_guard_pages[j].page == p) { pslot = j; break; }
+                }
+                if (pslot < 0 && g_guard_npages < GUARD_MAX_PAGES) {
+                    pslot = g_guard_npages++;
+                    g_guard_pages[pslot] = (GuardPage){p, 0, 0};
+                }
+                if (pslot >= 0) {
+                    if (g_guard_pages[pslot].refcount == 0) {
+                        g_guard_pages[pslot].tripped = 0;
+                        mprotect((void *)p, g_pagesize, PROT_NONE);
+                    }
+                    g_guard_pages[pslot].refcount++;
+                }
+            }
+        }
+        guard_spin_unlock();
+    }
+}
+static void guard_set_cb_status(long cbid, int status) {
+    if (!g_guard || !cbid) return;
+    guard_spin_lock();
+    for (int i = 0; i < g_guard_nrange; i++) {
+        if (g_guard_ranges[i].active && g_guard_ranges[i].cb_id == cbid && g_guard_ranges[i].status < status)
+            g_guard_ranges[i].status = status;
+    }
+    guard_spin_unlock();
+}
+static void guard_unprotect_cb(long cbid, int status) {
+    if (!g_guard || !cbid) return;
+    guard_spin_lock();
+    for (int i = 0; i < g_guard_nrange; i++) {
+        GuardRange *r = &g_guard_ranges[i];
+        if (!r->active || r->cb_id != cbid) continue;
+        r->status = status;
+        r->active = 0;
+        for (uintptr_t p = r->pstart; p < r->pend; p += g_pagesize) {
+            for (int j = 0; j < g_guard_npages; j++) {
+                if (g_guard_pages[j].page == p) {
+                    if (g_guard_pages[j].refcount > 0) g_guard_pages[j].refcount--;
+                    if (g_guard_pages[j].refcount == 0) {
+                        if (!g_guard_pages[j].tripped)
+                            mprotect((void *)p, g_pagesize, PROT_READ | PROT_WRITE);
+                        g_guard_pages[j] = g_guard_pages[--g_guard_npages];
+                    }
+                    break;
+                }
+            }
+        }
+    }
+    guard_spin_unlock();
+    guard_drain_traps();
+}
+static void guard_unprotect_all(void) {
+    if (!g_guard) return;
+    guard_spin_lock();
+    for (int i = 0; i < g_guard_nrange; i++) g_guard_ranges[i].active = 0;
+    g_guard_nrange = 0;
+    for (int j = 0; j < g_guard_npages; j++) {
+        if (g_guard_pages[j].refcount > 0 && !g_guard_pages[j].tripped)
+            mprotect((void *)g_guard_pages[j].page, g_pagesize, PROT_READ | PROT_WRITE);
+    }
+    g_guard_npages = 0;
+    guard_spin_unlock();
+    guard_drain_traps();
+}
+static void guard_reset_child(void) {
+    g_guard = NO;
+    atomic_flag_clear_explicit(&g_guard_spin, memory_order_release);
+    g_guard_nrange = 0;
+    g_guard_npages = 0;
+    atomic_store_explicit(&g_guard_trap_w, 0, memory_order_release);
+    g_guard_trap_r = 0;
 }
 
 static BOOL cpu_visible(id<MTLBuffer> b) {
@@ -371,11 +663,24 @@ static void touch_mem(RecCB *cb, uintptr_t key, const uint64_t r[4]) {
     }
     UNLOCK;
 }
+static BOOL guard_buf_info(id buf, uint64_t *outUid);
 static void touch(RecCB *cb, id buf) {
     if (!cb || !buf) return;
     uint64_t r[4];
     mem_ranges(buf, r);
     touch_mem(cb, (uintptr_t)(__bridge void *)buf, r);
+    if (g_guard && !t_ours && [buf conformsToProtocol:@protocol(MTLBuffer)] && cpu_visible(buf)) {
+        uint64_t uid = 0;
+        if (guard_buf_info(buf, &uid) && uid) {
+            LOCK;
+            if (!cb->released) {
+                BOOL seen = NO;
+                for (NSArray *a in cb->guardBufs) if (a[0] == buf) { seen = YES; break; }
+                if (!seen) [cb->guardBufs addObject:@[buf, @(uid)]];
+            }
+            UNLOCK;
+        }
+    }
 }
 static void release_touched(RecCB *s) {
     LOCK;
@@ -1952,6 +2257,7 @@ static RecCB *new_cb_state(id cb) {
     s->touched = [NSMutableSet set];
     s->afters = [NSMutableArray array];
     s->checks = [NSMutableArray array];
+    s->guardBufs = [NSMutableArray array];
     s->gsnaps = [NSMutableArray array];
     s->rsets = [NSHashTable weakObjectsHashTable];
     s->noneSeqs = [NSMutableArray array];
@@ -1971,10 +2277,17 @@ static RecCB *cb_state_q(id cb, id qobj, long qid, int unretained) {
     // Registered as early as possible so it runs before the app's own handlers (which may
     // recycle buffers).
     RecCB *strong = s;
+    if (g_guard) {
+        [(id<MTLCommandBuffer>)cb addScheduledHandler:^(id<MTLCommandBuffer> sched) {
+            (void)sched;
+            guard_set_cb_status(strong->cbid, (int)MTLCommandBufferStatusScheduled);
+        }];
+    }
     [(id<MTLCommandBuffer>)cb addCompletedHandler:^(id<MTLCommandBuffer> done) {
         RecCB *st = strong;
         atomic_fetch_add(&g_handlers, 1);
         t_depth++;     // our own status / error reads are not the program's
+        if (g_guard) guard_unprotect_cb(st->cbid, (int)done.status);
         if (g_events_on) {
             LOCK;
             long cbid = st->cbid;
@@ -2033,6 +2346,7 @@ static void host_saw_via(id cb, NSString *via) {
     if (!s || atomic_load(&s->hostSaw)) return;
     NSInteger st = (NSInteger)[(id<MTLCommandBuffer>)cb status];
     if (st < MTLCommandBufferStatusCompleted) return;
+    if (g_guard) guard_unprotect_cb(s->cbid, (int)st);
     if (atomic_exchange(&s->hostSaw, YES)) return;
     LOCK;
     long cbid = s->cbid;
@@ -2159,7 +2473,7 @@ static NSArray *size3(MTLSize s) { return @[@(s.width), @(s.height), @(s.depth)]
 static NSMutableDictionary *g_bufreg;   // NSNumber(gpuAddress) -> RecBufRef
 static NSMutableDictionary *g_extents;  // NSNumber(MTLBuffer ptr) -> @[refcount, nbytes] (tensor extents)
 static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMutableDictionary *bb);
-@interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; } @end
+@interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; BOOL nocopy; } @end
 static void buffer_released(long uid, const void *ptr, NSString *how);
 @implementation RecBufTag
 - (void)dealloc {
@@ -2171,6 +2485,16 @@ static void buffer_released(long uid, const void *ptr, NSString *how);
 }
 @end
 static const void *kTag = &kTag;
+static BOOL guard_buf_info(id buf, uint64_t *outUid) {
+    RecBufTag *tag = objc_getAssociatedObject(buf, kTag);
+    if (!tag) return NO;
+    uintptr_t p = (uintptr_t)[(id<MTLBuffer>)buf contents];
+    size_t len = (size_t)[(id<MTLBuffer>)buf length];
+    if (!p || !len) return NO;
+    if (tag->nocopy && (((p & (g_pagesize - 1)) != 0) || ((len & (g_pagesize - 1)) != 0))) return NO;
+    if (outUid) *outUid = (uint64_t)tag->uid;
+    return YES;
+}
 static uint64_t g_va_lo, g_va_hi;       // bounds of every registered buffer's GPU address range
 static NSString *buf_id(id b);
 static void register_buffer(id<MTLBuffer> b) {
@@ -2572,9 +2896,15 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
         if (gpu && !cpuok) {
             // The GPU copy is the snapshot (gpu.jsonl); the CPU bytes serve the pointer scan only.
             bb[@"snap"] = @"gpu";
-            if (cpu) bytes = [NSData dataWithBytes:(uint8_t *)b.contents + off length:MIN(slen, SCAN_BUFFER_MAX)];
+            if (cpu) {
+                t_guard_suppress++;
+                bytes = [NSData dataWithBytes:(uint8_t *)b.contents + off length:MIN(slen, SCAN_BUFFER_MAX)];
+                t_guard_suppress--;
+            }
         } else if (cpu) {
+            t_guard_suppress++;
             whole = [NSData dataWithBytes:(uint8_t *)b.contents + start length:wlen];
+            t_guard_suppress--;
             valid = !dirty;
         } else if (g_snap_private && !dirty && b.storageMode == MTLStorageModePrivate) {
             whole = private_snapshot(b, start, wlen);
@@ -3277,7 +3607,12 @@ static void hook_device_class(Class c) {
     HOOK(c, "newBufferWithBytesNoCopy:length:options:deallocator:", ^void *(id self, void *p, NSUInteger len, NSUInteger opt, id dealloc) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, void *, NSUInteger, NSUInteger, id))_o)(self, _s, p, len, opt, dealloc);
-        if (outer && r) register_buffer((__bridge id)r);
+        if (outer && r) {
+            id rb = (__bridge id)r;
+            register_buffer(rb);
+            RecBufTag *tag = objc_getAssociatedObject(rb, kTag);
+            if (tag) tag->nocopy = YES;
+        }
         LEAVE; return r;
     });
     HOOK(c, "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:", ^void *(id self, id desc, NSUInteger n, NSUInteger opt) {
@@ -3768,9 +4103,11 @@ static void recheck_snapshots(RecCB *s) {
         NSUInteger start = [c[2] unsignedLongValue], len = [c[3] unsignedLongValue];
         NSString *why = nil;
         if (c[4] != (id)[NSNull null]) {
+            t_guard_suppress++;
             const uint8_t *p = b.contents;
-            if (!p || b.length < start + len || snap_hash(p + start, len) != [c[4] unsignedLongLongValue])
-                why = @"changed before commit";
+            BOOL mismatch = (!p || b.length < start + len || snap_hash(p + start, len) != [c[4] unsignedLongLongValue]);
+            t_guard_suppress--;
+            if (mismatch) why = @"changed before commit";
         }
         if (!why && (all || pending_in(ahead, b))) why = @"GPU work committed before";
         NSString *bname = c.count >= 6 ? c[5] : buf_id(b);
@@ -3960,9 +4297,12 @@ static void hook_cb_class(Class c) {
                     }
                     [be endEncoding];
                 }
+                if (g_guard) guard_protect_cb(s);
             }
         }
+        t_guard_suppress++;
         ((void (*)(id, SEL))_o)(self, _s);
+        t_guard_suppress--;
         LEAVE;
     });
 }
@@ -5550,6 +5890,7 @@ static NSArray *mtl4_committing(id q, const __unsafe_unretained id *cbs, NSUInte
         recheck_snapshots(s);
         LOCK; s->committed = YES; UNLOCK;
         emit(@{@"ev": @"commit", @"cb": @(s->cbid), @"q": @(qid)});
+        if (g_guard) guard_protect_cb(s);
         [out addObject:s];
     }
     return out;
@@ -5563,6 +5904,7 @@ static void mtl4_committed(id q, RecQ *rq, NSArray *cbs) {
         atomic_fetch_add(&g_handlers, 1);
         t_depth++;
         for (RecCB *s in cbs) {
+            if (g_guard) guard_unprotect_cb(s->cbid, (int)MTLCommandBufferStatusCompleted);
             if (g_events_on) emit(@{@"ev": @"complete", @"cb": @(s->cbid), @"status": @((NSInteger)MTLCommandBufferStatusCompleted)});
             write_gpu_snaps(s, MTLCommandBufferStatusCompleted);
             release_touched(s);
@@ -6669,7 +7011,7 @@ static void wait_committed(void) {
 static void at_exit(void) {
     if (atomic_exchange_explicit(&g_ended, true, memory_order_acq_rel)) return;
     if (g_sigusr1_src) dispatch_source_cancel(g_sigusr1_src);
-    @autoreleasepool { wait_committed(); write_meta(@"exit"); }
+    @autoreleasepool { wait_committed(); guard_unprotect_all(); write_meta(@"exit"); }
 }
 
 // os._exit() and other _exit() calls skip atexit: write the exit line here. Not in a fork child
@@ -7072,6 +7414,7 @@ static void fork_prepare(void) { pthread_mutex_lock(&g_stage_lock); pthread_mute
 static void fork_parent(void) { UNLOCK; pthread_mutex_unlock(&g_blob_lock); pthread_mutex_unlock(&g_stage_lock); }
 static void fork_child(void) {
     init_lock();
+    guard_reset_child();
     new_epoch();
     atomic_store_explicit(&g_started, false, memory_order_release);
     atomic_store_explicit(&g_ended, false, memory_order_release);   // no start line in this image
@@ -7279,7 +7622,7 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
         atomic_store_explicit(&g_meta_path, meta_path, memory_order_release);
         new_epoch();
         atomic_store_explicit(&g_seq, 0, memory_order_release);
-        g_evn = 0;
+        atomic_store_explicit(&g_evn, 0, memory_order_release);
         atomic_store_explicit(&g_out_bytes, 0, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_gen, 1, memory_order_acq_rel);
         [g_sigs removeAllObjects];
@@ -7398,6 +7741,11 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_census_done = [NSMutableSet new];
         s = getenv("MTLREC_TRACE");
         g_trace = s && *s && strcmp(s, "0") != 0;
+        s = getenv("MTLREC_GUARD");
+        if (s && *s && strcmp(s, "0") != 0 && g_events_on) {
+            g_guard = YES;
+            guard_install();
+        }
         s = getenv("MTLREC_LIBDIR");
         g_libdir = (s && *s) ? path_string(s) : [[path_string(out) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"libs"];
         g_waits = [NSMutableArray array];
