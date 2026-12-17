@@ -2878,7 +2878,15 @@ static NSString *const kCopySrc =
      "}\n"
      // Metal 4 (no setBytes): the word count is word 8 of the staging buffer (mtl4_copy)
      "kernel void mtlrec_copy4(device const uint *src [[buffer(0)]], device uint *st [[buffer(1)]],\n"
-     "                         uint i [[thread_position_in_grid]]) { if (i < st[8]) st[i] = src[i]; }\n";
+     "                         uint i [[thread_position_in_grid]]) { if (i < st[8]) st[i] = src[i]; }\n"
+     "kernel void mtlrec_copy4_bytes(device const uchar *src [[buffer(0)]], device uchar *dst [[buffer(1)]],\n"
+     "                               device const uint2 *meta [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+     "    uint lo = i * 16, n = meta->x;\n"
+     "    if (lo >= n) return;\n"
+     "    uint hi = min(lo + 16, n);\n"
+     "    if (meta->y && hi - lo == 16) { *(device uint4 *)(dst + lo) = *(device const uint4 *)(src + lo); return; }\n"
+     "    for (uint k = lo; k < hi; k++) dst[k] = src[k];\n"
+     "}\n";
 static NSMutableArray *g_copy_psos;   // @[device, kernel name, pipeline | NSNull]
 
 static id<MTLComputePipelineState> copy_pipeline_named(id<MTLDevice> dev, NSString *name) {
@@ -3320,6 +3328,7 @@ static void residency_late(RecEnc *e) {
 static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSize tpt, NSString *note);
 static BOOL put_textures(NSMutableDictionary *d, RecEnc *e);
 static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq, NSDictionary *extra);
+static void encode_mtl4_gpu_snapshots(id enc, RecEnc *e, id seq, NSDictionary *extra);
 static void record_dispatch(id enc, NSString *kind, MTLSize grid, MTLSize tpt, NSString *note) {
     RecEnc *e = enc_state(enc);
     if (!e) { note_unsupported(@"dispatch on an encoder created outside the hooked command buffers"); return; }
@@ -3627,7 +3636,11 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
             [(id<MTLCommandEncoder>)t_enc insertDebugSignpost:[NSString stringWithFormat:@"airlean:seq:%ld", seq]];
         } @catch (NSException *ex) {}
     }
-    if (t_copies) encode_gpu_snapshots(t_enc, enc_state(t_enc), @(seq), nil);   // e: an ICB command's state
+    if (t_copies) {
+        RecEnc *te = enc_state(t_enc);
+        if (te && te->mtl4) encode_mtl4_gpu_snapshots(t_enc, te, @(seq), nil);
+        else encode_gpu_snapshots(t_enc, te, @(seq), nil);   // e: an ICB command's state
+    }
     write_line(&g_out, d);
     if (reserved > 0) atomic_fetch_sub_explicit(&g_budget_reserved, reserved, memory_order_relaxed);
     if (g_events_on) {
@@ -4081,6 +4094,12 @@ static void hook_buffer_class(Class c) {
         }
         LEAVE;
     });
+    HOOK(c, "newTensorWithDescriptor:offset:error:", ^void *(id self, id desc, NSUInteger off, void *err) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, NSUInteger, void *))_o)(self, _s, desc, off, err);
+        if (outer && r) register_buffer(self);
+        LEAVE; return r;
+    });
 }
 
 static void heap_track_buffer(id heap, id buf) {
@@ -4329,6 +4348,45 @@ static void hook_queue_class(Class c) {
         ENTER(_n);
         if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
+    });
+    HOOK(c, "updateBufferMappings:heap:operations:count:", ^void(id self, id buf, id heap, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && buf) {
+            register_buffer(buf);
+            if (g_events_on)
+                emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"buffer",
+                       @"buf": bref(buf), @"heap_uid": @(heap ? obj_uid(heap) : 0), @"count": @(n)});
+        }
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, buf, heap, ops, n);
+        LEAVE;
+    });
+    HOOK(c, "copyBufferMappingsFromBuffer:toBuffer:operations:count:", ^void(id self, id src, id dst, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && (src || dst)) {
+            if (src) register_buffer(src);
+            if (dst) register_buffer(dst);
+            if (g_events_on)
+                emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"buffer_copy",
+                       @"src": bref(src), @"dst": bref(dst), @"count": @(n)});
+        }
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, src, dst, ops, n);
+        LEAVE;
+    });
+    HOOK(c, "updateTextureMappings:heap:operations:count:", ^void(id self, id tex, id heap, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && tex && g_events_on)
+            emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"texture",
+                   @"tex": tex_ref(tex), @"heap_uid": @(heap ? obj_uid(heap) : 0), @"count": @(n)});
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, tex, heap, ops, n);
+        LEAVE;
+    });
+    HOOK(c, "copyTextureMappingsFromTexture:toTexture:operations:count:", ^void(id self, id src, id dst, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && (src || dst) && g_events_on)
+            emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"texture_copy",
+                   @"src": tex_ref(src), @"dst": tex_ref(dst), @"count": @(n)});
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, src, dst, ops, n);
         LEAVE;
     });
 }
@@ -5198,11 +5256,16 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return; }
     emit_icb_exec_read(enc, icb, 0, s->maxCount);
     NSMutableArray *rc = [NSMutableArray array];
-    t_enc = enc;
-    t_copies = rc;
-    BOOL planned = g_snapshot && plan_gpu_snapshot(ib, off, 8);
-    t_enc = nil;
-    t_copies = nil;
+    BOOL planned = NO;
+    if (e->mtl4) {
+        planned = g_gpu_on && g_snapshot && e->cb && e->cb->obj && ib && ib.gpuAddress && off + 8 <= ib.length;
+    } else {
+        t_enc = enc;
+        t_copies = rc;
+        planned = g_snapshot && plan_gpu_snapshot(ib, off, 8);
+        t_enc = nil;
+        t_copies = nil;
+    }
     if (!planned) {
         note_unsupported(@"executeCommandsInBuffer with a GPU-written range (not recorded)");
         return;
@@ -5245,11 +5308,17 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     }
     for (; u < unseen.count; u++) bar([unseen[u][0] unsignedLongValue], [unseen[u][1] unsignedLongValue]);
     touch(e->cb, ib);
-    t_copies = rc;
-    t_icb_group = (NSMutableArray *)before;
-    encode_gpu_snapshots(enc, e, [NSNull null], @{@"icb_call": @(call), @"count": @(s->maxCount),
-                                                  @"unseen": unseen, @"cmds": cmds});
-    t_icb_group = nil;
+    NSDictionary *extra = @{@"icb_call": @(call), @"count": @(s->maxCount), @"unseen": unseen, @"cmds": cmds};
+    if (e->mtl4) {
+        t_icb_group = (NSMutableArray *)before;
+        (void)mtl4_copy(enc, e, ib.gpuAddress + off, 2, [NSNull null], extra);
+        t_icb_group = nil;
+    } else {
+        t_copies = rc;
+        t_icb_group = (NSMutableArray *)before;
+        encode_gpu_snapshots(enc, e, [NSNull null], extra);
+        t_icb_group = nil;
+    }
 }
 
 // --------------------------------------------------------------------------- textures
@@ -5508,6 +5577,64 @@ static id<MTLBuffer> res_backing_buf(id obj, NSUInteger *outOff) {
         }
     } @catch (NSException *ex) {}
     return nil;
+}
+static id<MTLBuffer> tensor_plane_backing_buf(id obj, NSInteger plane, NSUInteger *outOff) {
+    if (!obj) return nil;
+    if (plane == 0) return res_backing_buf(obj, outOff);
+    @try {
+        if ([obj respondsToSelector:@selector(auxiliaryPlanes)]) {
+            id raw = ((id (*)(id, SEL))objc_msgSend)(obj, @selector(auxiliaryPlanes));
+            if ([raw isKindOfClass:[NSArray class]]) {
+                for (id ap in (NSArray *)raw) {
+                    if ([ap respondsToSelector:@selector(planeType)] && (NSInteger)[ap planeType] == plane) {
+                        id b = [ap respondsToSelector:@selector(buffer)] ? [ap buffer] : nil;
+                        if (b && [b conformsToProtocol:@protocol(MTLBuffer)]) {
+                            if (outOff && [ap respondsToSelector:@selector(bufferOffset)])
+                                *outOff = (NSUInteger)[ap bufferOffset];
+                            return (id<MTLBuffer>)b;
+                        }
+                    }
+                }
+            }
+        }
+    } @catch (NSException *ex) {}
+    return nil;
+}
+static void register_tensor_buffers(id tensor) {
+    if (!tensor) return;
+    NSUInteger off = 0;
+    id<MTLBuffer> b = res_backing_buf(tensor, &off);
+    if (b) register_buffer(b);
+    @try {
+        if ([tensor respondsToSelector:@selector(auxiliaryPlanes)]) {
+            id raw = ((id (*)(id, SEL))objc_msgSend)(tensor, @selector(auxiliaryPlanes));
+            if ([raw isKindOfClass:[NSArray class]]) {
+                for (id ap in (NSArray *)raw) {
+                    id ab = [ap respondsToSelector:@selector(buffer)] ? [ap buffer] : nil;
+                    if (ab && [ab conformsToProtocol:@protocol(MTLBuffer)]) register_buffer(ab);
+                }
+            }
+        }
+    } @catch (NSException *ex) {}
+}
+static void blit_copy_tensor_planes(id enc, id src, NSInteger sp, id dst, NSInteger dp) {
+    RecEnc *e = enc_state(enc);
+    mtl4_blit_op(e);
+    if (!e) return;
+    NSUInteger srcOff = 0, dstOff = 0;
+    id<MTLBuffer> sb = tensor_plane_backing_buf(src, sp, &srcOff);
+    id<MTLBuffer> db = tensor_plane_backing_buf(dst, dp, &dstOff);
+    if (!sb && !db) return;
+    if (sb) register_buffer(sb);
+    if (db) { register_buffer(db); touch(e->cb, db); }
+    NSUInteger slen = (sb && sb.length > srcOff) ? (sb.length - srcOff) : 0;
+    NSUInteger dlen = (db && db.length > dstOff) ? (db.length - dstOff) : 0;
+    NSUInteger nbytes = (slen && dlen) ? MIN(slen, dlen) : (slen ?: dlen);
+    if (!g_events_on) return;
+    NSMutableDictionary *ev = [@{@"op": @"copy", @"size": @(nbytes)} mutableCopy];
+    if (sb) { ev[@"src"] = bref(sb); ev[@"src_off"] = @(srcOff); }
+    if (db) { ev[@"dst"] = bref(db); ev[@"dst_off"] = @(dstOff); }
+    enc_event(enc, @"blit", ev);
 }
 static NSUInteger tex_copy_bytes(NSUInteger bpr, NSUInteger bpi, MTLSize sz, id<MTLBuffer> fallback, NSUInteger off) {
     NSUInteger n = bpi ? bpi * (sz.depth ?: 1) : (bpr * (sz.height ?: 1) * (sz.depth ?: 1));
@@ -6041,6 +6168,8 @@ static void hook_blit_encoder_class(Class c) {
 @end
 static const void *kAT = &kAT;    // on an argument table: its RecAT; on an encoder: its table's
 static const void *kATObj = &kATObj;  // on an encoder: the argument table the program set (mtl4_copy)
+static const void *kArchPath = &kArchPath;  // on an MTL4Archive: NSString file path
+static const void *kBinFnProv = &kBinFnProv; // on an MTL4BinaryFunction: provenance dict
 static const void *kM4Opt = &kM4Opt;
 static MTLSharedEventListener *g_m4lis;
 
@@ -6049,6 +6178,7 @@ static void hook_mtl4_cb_class(Class c);
 static void hook_mtl4_encoder_class(Class c);
 static void hook_mtl4_table_class(Class c);
 static void hook_mtl4_compiler_class(Class c);
+static void hook_mtl4_archive_class(Class c);
 static void hook_mtl4_commit_options_class(Class c);
 
 static RecM4Opt *m4_opt_state(id opt) {
@@ -6239,8 +6369,12 @@ static void mtl4_dispatch(id enc, NSString *kind, MTLSize grid, MTLSize tpt, NSS
     @autoreleasepool {
         NSString *w = mtl4_bind(enc, e);
         t_m4 = w;
-        t_enc = enc;            // for mtl4_copy (t_copies stays nil: no Metal 3 copies)
+        t_enc = enc;
+        NSMutableArray *copies = (g_gpu_on && e->pso && e->cb && e->cb->obj && objc_getAssociatedObject(enc, kATObj))
+            ? [NSMutableArray array] : nil;
+        t_copies = copies;
         record_dispatch_state(e, kind, grid, tpt, note);
+        t_copies = nil;
         t_enc = nil;
         t_m4 = nil;
     }
@@ -6292,7 +6426,8 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
     id<MTLBuffer> b = lookup_gpu_address(addr, &base);
     id cbo = e && e->cb ? e->cb->obj : nil;
     NSUInteger n = 4 * words, off = (NSUInteger)(addr - base);
-    if (!g_gpu_on || !table || !e || !e->pso || !b || !cbo || words > 8 || off + n > b.length) return NO;
+    if (!g_gpu_on || !e || !b || !cbo || words > 8 || off + n > b.length) return NO;
+    if (!extra && (!table || !e->pso)) return NO;
     id<MTLDevice> dev = [(id<MTLComputeCommandEncoder>)enc device];
     id<MTLComputePipelineState> pso = copy_pipeline_named(dev, @"mtlrec_copy4");
     if (!pso) return NO;
@@ -6302,7 +6437,7 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
     if (ok) g_gpu_inflight += n;
     UNLOCK;
     if (!ok) return NO;
-    NSArray *group = mtl4_outside(e, b, off, off + n) ? @[@(-1)] : e->group;
+    NSArray *group = mtl4_outside(e, b, off, off + n) ? @[@(-1)] : (t_icb_group ?: e->group);
     t_depth++;          // our calls pass the hooks through: not recorded, not counted
     t_ours = YES;
     BOOL done = NO;
@@ -6323,8 +6458,11 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
             [m setArgumentTable:at];
             [m setComputePipelineState:pso];
             [m dispatchThreads:MTLSizeMake(words, 1, 1) threadsPerThreadgroup:MTLSizeMake(words, 1, 1)];
-            [m setArgumentTable:table];
-            [m setComputePipelineState:e->pso];
+            [m barrierAfterEncoderStages:MTLStageDispatch
+                     beforeEncoderStages:MTLStageDispatch
+                       visibilityOptions:MTL4VisibilityOptionDevice];
+            if (table) [m setArgumentTable:table];
+            if (e->pso) [m setComputePipelineState:e->pso];
             LOCK;
             [e->cb->gsnaps addObject:@[seq, buf_id(b), @(off), st, @(n), group, extra ?: (id)[NSNull null], @[at, rs]]];
             UNLOCK;
@@ -6337,6 +6475,94 @@ static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq
     t_depth--;
     if (!done) { LOCK; g_gpu_inflight -= n; UNLOCK; }
     return done;
+}
+// Encode planned arbitrary-length Metal 4 GPU snapshots right before the program's dispatch.
+static void encode_mtl4_gpu_snapshots(id enc, RecEnc *e, id seq, NSDictionary *extra) {
+    NSArray *plans = t_copies;
+    t_copies = nil;
+    if (!plans.count) return;
+    id table = enc ? objc_getAssociatedObject(enc, kATObj) : nil;
+    id cbo = e && e->cb ? e->cb->obj : nil;
+    if (!e || !e->pso || !table || !cbo) {
+        unsigned long long lost = 0;
+        for (NSArray *p in plans) lost += [p[2] unsignedLongLongValue];
+        LOCK; g_gpu_inflight -= lost; UNLOCK;
+        return;
+    }
+    t_depth++;
+    t_ours = YES;
+    id<MTLDevice> dev = [(id<MTLComputeCommandEncoder>)enc device];
+    id<MTLComputePipelineState> pso = copy_pipeline_named(dev, @"mtlrec_copy4_bytes");
+    NSMutableArray *done = [NSMutableArray array];
+    unsigned long long lost = 0;
+    @try {
+        id<MTLBuffer> metaBuf = pso ? [dev newBufferWithLength:plans.count * 16 options:MTLResourceStorageModeShared] : nil;
+        id<MTLResidencySet> rs = metaBuf ? [dev newResidencySetWithDescriptor:[MTLResidencySetDescriptor new] error:nil] : nil;
+        if (pso && metaBuf && rs) {
+            id<MTL4ComputeCommandEncoder> m = enc;
+            NSUInteger tg = MIN((NSUInteger)256, pso.maxTotalThreadsPerThreadgroup);
+            NSMutableArray *keep = [NSMutableArray arrayWithObjects:rs, metaBuf, nil];
+            [rs addAllocation:metaBuf];
+            NSMutableArray *encoded = [NSMutableArray array];
+            for (NSUInteger ci = 0; ci < plans.count; ci++) {
+                NSArray *p = plans[ci];
+                id<MTLBuffer> b = p[0];
+                NSUInteger start = [p[1] unsignedLongValue], n = [p[2] unsignedLongValue];
+                uint64_t ga = 0;
+                @try { ga = b.gpuAddress; } @catch (NSException *ex) {}
+                if (!ga || start + n > b.length) continue;
+                id<MTLBuffer> st = stage_acquire(dev, n);
+                if (!st) continue;
+                MTL4ArgumentTableDescriptor *ad = [MTL4ArgumentTableDescriptor new];
+                ad.maxBufferBindCount = 3;
+                id<MTL4ArgumentTable> at = [dev newArgumentTableWithDescriptor:ad error:nil];
+                if (!at) continue;
+                uint32_t *mp = (uint32_t *)((uint8_t *)metaBuf.contents + ci * 16);
+                mp[0] = (uint32_t)n;
+                mp[1] = (uint32_t)((ga + start) % 16 == 0);
+                [rs addAllocation:st];
+                [at setAddress:ga + start atIndex:0];
+                [at setAddress:st.gpuAddress atIndex:1];
+                [at setAddress:metaBuf.gpuAddress + ci * 16 atIndex:2];
+                [keep addObject:at];
+                [encoded addObject:@[b, @(start), @(n), st, at]];
+            }
+            if (encoded.count) {
+                [rs commit];
+                [(id<MTL4CommandBuffer>)cbo useResidencySet:rs];
+                [m setComputePipelineState:pso];
+                for (NSArray *item in encoded) {
+                    id<MTLBuffer> b = item[0];
+                    NSUInteger start = [item[1] unsignedLongValue], n = [item[2] unsignedLongValue];
+                    id<MTLBuffer> st = item[3];
+                    id<MTL4ArgumentTable> at = item[4];
+                    [m setArgumentTable:at];
+                    [m dispatchThreadgroups:MTLSizeMake(((n + 15) / 16 + tg - 1) / tg, 1, 1)
+                      threadsPerThreadgroup:MTLSizeMake(tg, 1, 1)];
+                    NSArray *group = mtl4_outside(e, b, start, start + n) ? @[@(-1)] : (t_icb_group ?: e->group);
+                    [done addObject:@[seq, buf_id(b), @(start), st, @(n), group ?: (id)[NSNull null],
+                                      extra ?: (id)[NSNull null], keep]];
+                }
+                [m barrierAfterEncoderStages:MTLStageDispatch
+                         beforeEncoderStages:MTLStageDispatch
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+            }
+        }
+    } @catch (NSException *ex) {
+        fprintf(stderr, "[mtlrec] a Metal 4 GPU snapshot could not be encoded: %s\n", ex.reason.UTF8String ?: "?");
+    } @finally {
+        id<MTL4ComputeCommandEncoder> m = enc;
+        if (table) [m setArgumentTable:table];
+        if (e->pso) [m setComputePipelineState:e->pso];
+    }
+    t_ours = NO;
+    t_depth--;
+    for (NSArray *p in plans) lost += [p[2] unsignedLongLongValue];
+    for (NSArray *g in done) lost -= [g[4] unsignedLongLongValue];
+    LOCK;
+    g_gpu_inflight -= lost;
+    [e->cb->gsnaps addObjectsFromArray:done];
+    UNLOCK;
 }
 // `n` uint32 at GPU address `addr` (indirect arguments) when their encode-time bytes are final;
 // the buffer they are in, which the command reads, is touched.
@@ -6420,6 +6646,37 @@ static void hook_device_mtl4(Class c) {
         ENTER(_n);
         void *r = ((IMP_oe)_o)(self, _s, desc, err);
         if (r) hook_mtl4_compiler_class(object_getClass((__bridge id)r));
+        LEAVE; return r;
+    });
+    HOOK(c, "newArchiveWithURL:error:", ^void *(id self, NSURL *url, void *err) {
+        ENTER(_n);
+        void *r = ((IMP_oe)_o)(self, _s, url, err);
+        if (outer && r) {
+            id arch = (__bridge id)r;
+            hook_mtl4_archive_class(object_getClass(arch));
+            if (url.path.length) {
+                objc_setAssociatedObject(arch, kArchPath, url.path, OBJC_ASSOCIATION_COPY_NONATOMIC);
+                manifest_library(url.path);
+            }
+        }
+        LEAVE; return r;
+    });
+    HOOK(c, "newBufferWithLength:options:placementSparsePageSize:", ^void *(id self, NSUInteger len, MTLResourceOptions opt, NSInteger ps) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, NSUInteger, MTLResourceOptions, NSInteger))_o)(self, _s, len, opt, ps);
+        if (outer && r) register_buffer((__bridge id)r);
+        LEAVE; return r;
+    });
+    HOOK(c, "newTensorWithDescriptor:error:", ^void *(id self, id desc, void *err) {
+        ENTER(_n);
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (outer && r) register_tensor_buffers((__bridge id)r);
+        LEAVE; return r;
+    });
+    HOOK(c, "newTensorWithDescriptor:attachments:error:", ^void *(id self, id desc, id att, void *err) {
+        ENTER(_n);
+        void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, att, err);
+        if (outer && r) register_tensor_buffers((__bridge id)r);
         LEAVE; return r;
     });
 }
@@ -6538,6 +6795,45 @@ static void hook_mtl4_queue_class(Class c) {
         ENTER(_n);
         if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
+    });
+    HOOK(c, "updateBufferMappings:heap:operations:count:", ^void(id self, id buf, id heap, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && buf) {
+            register_buffer(buf);
+            if (g_events_on)
+                emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"buffer",
+                       @"buf": bref(buf), @"heap_uid": @(heap ? obj_uid(heap) : 0), @"count": @(n)});
+        }
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, buf, heap, ops, n);
+        LEAVE;
+    });
+    HOOK(c, "copyBufferMappingsFromBuffer:toBuffer:operations:count:", ^void(id self, id src, id dst, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && (src || dst)) {
+            if (src) register_buffer(src);
+            if (dst) register_buffer(dst);
+            if (g_events_on)
+                emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"buffer_copy",
+                       @"src": bref(src), @"dst": bref(dst), @"count": @(n)});
+        }
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, src, dst, ops, n);
+        LEAVE;
+    });
+    HOOK(c, "updateTextureMappings:heap:operations:count:", ^void(id self, id tex, id heap, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && tex && g_events_on)
+            emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"texture",
+                   @"tex": tex_ref(tex), @"heap_uid": @(heap ? obj_uid(heap) : 0), @"count": @(n)});
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, tex, heap, ops, n);
+        LEAVE;
+    });
+    HOOK(c, "copyTextureMappingsFromTexture:toTexture:operations:count:", ^void(id self, id src, id dst, const void *ops, NSUInteger n) {
+        ENTER(_n);
+        if (outer && (src || dst) && g_events_on)
+            emit(@{@"ev": @"sparse_map", @"q": @(obj_uid(self)), @"kind": @"texture_copy",
+                   @"src": tex_ref(src), @"dst": tex_ref(dst), @"count": @(n)});
+        ((void (*)(id, SEL, id, id, const void *, NSUInteger))_o)(self, _s, src, dst, ops, n);
         LEAVE;
     });
 }
@@ -6897,8 +7193,18 @@ static void hook_mtl4_encoder_class(Class c) {
                         [e->cb->checks addObject:@[@(sq), ib, @(ioff), @(8), @(h), @"*indirect*"]];
                     UNLOCK;
                 }
+            } else if (ab) {
+                RecEnc *e = enc_state(self);
+                if (mtl4_recorded(e)) {
+                    @autoreleasepool {
+                        t_m4 = mtl4_bind(self, e);
+                        execute_icb_pending(self, icb, ab, (NSUInteger)(a - base));
+                        t_m4 = nil;
+                    }
+                }
+            } else {
+                note_unsupported(@"executeCommandsInBuffer with a GPU-written range (not recorded)");
             }
-            else note_unsupported(@"executeCommandsInBuffer with a GPU-written range (not recorded)");
         }
         ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, icb, a);
         ENC_LEAVE;
@@ -6939,7 +7245,7 @@ static void hook_mtl4_encoder_class(Class c) {
     HOOK(c, "copyFromTensor:sourceOrigin:sourceDimensions:sourcePlane:toTensor:destinationOrigin:destinationDimensions:destinationPlane:",
          ^void(id self, id src, id so, id sd, NSInteger sp, id dst, id dor, id dd, NSInteger dp) {
         ENC_ENTER(_n);
-        if (outer) blit_copy_res(self, src, 0, dst, 0, 0);
+        if (outer) blit_copy_tensor_planes(self, src, sp, dst, dp);
         ((void (*)(id, SEL, id, id, id, NSInteger, id, id, id, NSInteger))_o)(self, _s, src, so, sd, sp, dst, dor, dd, dp);
         ENC_LEAVE;
     });
@@ -6993,6 +7299,88 @@ static void mtl4_pso_created(id pso, NSArray *src, NSString *img) {
         set_prov(pso, p);
     }
 }
+static void mtl4_binfn_created(id bfn, id desc, NSString *archPath, NSString *img) {
+    if (!bfn) return;
+    NSMutableDictionary *p = [NSMutableDictionary dictionary];
+    NSString *name = nil;
+    id fd = nil;
+    @try {
+        name = [(id)bfn name];
+        if (desc && [desc respondsToSelector:@selector(functionDescriptor)]) fd = [desc functionDescriptor];
+    } @catch (NSException *ex) {}
+    if (name.length) p[@"name"] = name;
+    if (fd) {
+        id lib = nil;
+        @try {
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")])
+                fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+            if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")])
+                lib = [(MTL4LibraryFunctionDescriptor *)fd library];
+        } @catch (NSException *ex) {}
+        NSDictionary *lp = lib ? get_prov(lib) : nil;
+        if (lp) [p addEntriesFromDictionary:lp];
+    }
+    if (!p[@"library_path"] && archPath.length) {
+        p[@"library_kind"] = @"metallib";
+        p[@"library_path"] = archPath;
+        p[@"library_origin"] = @"MTL4Archive";
+    }
+    if (img && !p[@"caller_image"]) p[@"caller_image"] = img;
+    objc_setAssociatedObject(bfn, kBinFnProv, p, OBJC_ASSOCIATION_RETAIN);
+}
+static void mtl4_archive_pso_created(id pso, id arch, id desc, BOOL dynamic, NSString *img) {
+    if (!pso) return;
+    NSArray *src = mtl4_pso_source(desc, dynamic);
+    if (src) {
+        mtl4_pso_created(pso, src, img);
+        NSMutableDictionary *p = [get_prov(pso) mutableCopy] ?: [NSMutableDictionary dictionary];
+        p[@"binary_archives"] = @1;
+        set_prov(pso, p);
+        return;
+    }
+    NSString *archPath = objc_getAssociatedObject(arch, kArchPath);
+    NSString *name = nil;
+    @try {
+        id fd = [(MTL4ComputePipelineDescriptor *)desc computeFunctionDescriptor];
+        if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")])
+            fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+        if ([fd respondsToSelector:@selector(name)]) name = [fd name];
+    } @catch (NSException *ex) {}
+    NSMutableDictionary *p = [NSMutableDictionary dictionary];
+    p[@"kernel"] = name ?: @"";
+    p[@"binary_archives"] = @1;
+    if (archPath.length) {
+        p[@"library_kind"] = @"metallib";
+        p[@"library_path"] = archPath;
+        p[@"library_origin"] = @"MTL4Archive";
+    }
+    if (img) p[@"caller_image"] = img;
+    if (dynamic) p[@"note"] = @"linked-functions(unsupported)";
+    if (g_dedupe_n > 0 || g_max_bytes > 0) p[@"code_key"] = code_key(p) ?: [NSNull null];
+    set_prov(pso, p);
+    hook_pso_class(object_getClass(pso));
+}
+static void hook_mtl4_archive_class(Class c) {
+    if (!c || !claim(@"mtl4_archive", c)) return;
+    HOOK(c, "newComputePipelineStateWithDescriptor:error:", ^void *(id self, id desc, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (outer && r) mtl4_archive_pso_created((__bridge id)r, self, desc, NO, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newComputePipelineStateWithDescriptor:dynamicLinkingDescriptor:error:", ^void *(id self, id desc, id dl, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, dl, err);
+        if (outer && r) mtl4_archive_pso_created((__bridge id)r, self, desc, dl != nil, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newBinaryFunctionWithDescriptor:error:", ^void *(id self, id desc, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (outer && r) mtl4_binfn_created((__bridge id)r, desc, objc_getAssociatedObject(self, kArchPath), _img);
+        LEAVE; return r;
+    });
+}
 static void hook_mtl4_compiler_class(Class c) {
     if (!claim(@"mtl4_compiler", c)) return;
     HOOK(c, "newLibraryWithDescriptor:error:", ^void *(id self, id desc, void *err) {
@@ -7009,6 +7397,53 @@ static void hook_mtl4_compiler_class(Class c) {
             AS_PROGRAM(h(lib, e));
         };
         void *r = ((void *(*)(id, SEL, id, id))_o)(self, _s, desc, outer ? w : h);
+        LEAVE; return r;
+    });
+    HOOK(c, "newDynamicLibrary:error:", ^void *(id self, id lib, void *err) {
+        ENTER(_n);
+        void *r = ((IMP_oe)_o)(self, _s, lib, err);
+        if (outer && r) dylib_created((__bridge id)r, get_prov(lib), nil);
+        LEAVE; return r;
+    });
+    HOOK(c, "newDynamicLibrary:completionHandler:", ^void *(id self, id lib, void (^h)(id, NSError *)) {
+        ENTER(_n);
+        NSDictionary *lp = get_prov(lib);
+        void (^w)(id, NSError *) = ^(id dl, NSError *e) {
+            if (dl) dylib_created(dl, lp, nil);
+            AS_PROGRAM(h(dl, e));
+        };
+        void *r = ((void *(*)(id, SEL, id, id))_o)(self, _s, lib, outer ? w : h);
+        LEAVE; return r;
+    });
+    HOOK(c, "newDynamicLibraryWithURL:error:", ^void *(id self, NSURL *url, void *err) {
+        ENTER(_n);
+        void *r = ((IMP_oe)_o)(self, _s, url, err);
+        if (outer && r) dylib_created((__bridge id)r, nil, url.path);
+        LEAVE; return r;
+    });
+    HOOK(c, "newDynamicLibraryWithURL:completionHandler:", ^void *(id self, NSURL *url, void (^h)(id, NSError *)) {
+        ENTER(_n);
+        NSString *path = [url.path copy];
+        void (^w)(id, NSError *) = ^(id dl, NSError *e) {
+            if (dl) dylib_created(dl, nil, path);
+            AS_PROGRAM(h(dl, e));
+        };
+        void *r = ((void *(*)(id, SEL, id, id))_o)(self, _s, url, outer ? w : h);
+        LEAVE; return r;
+    });
+    HOOK(c, "newBinaryFunctionWithDescriptor:compilerTaskOptions:error:", ^void *(id self, id desc, id opt, void *err) {
+        ENTER(_n); CALLER;
+        void *r = ((void *(*)(id, SEL, id, id, void *))_o)(self, _s, desc, opt, err);
+        if (outer && r) mtl4_binfn_created((__bridge id)r, desc, nil, _img);
+        LEAVE; return r;
+    });
+    HOOK(c, "newBinaryFunctionWithDescriptor:compilerTaskOptions:completionHandler:", ^void *(id self, id desc, id opt, void (^h)(id, NSError *)) {
+        ENTER(_n); CALLER;
+        void (^w)(id, NSError *) = ^(id bfn, NSError *e) {
+            if (bfn) mtl4_binfn_created(bfn, desc, nil, _img);
+            AS_PROGRAM(h(bfn, e));
+        };
+        void *r = ((void *(*)(id, SEL, id, id, id))_o)(self, _s, desc, opt, outer ? w : h);
         LEAVE; return r;
     });
     HOOK(c, "newComputePipelineStateWithDescriptor:compilerTaskOptions:error:", ^void *(id self, id desc, id opt, void *err) {

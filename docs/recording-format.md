@@ -275,6 +275,7 @@ distinguishes buffers that reuse an address.
 | `aliasable` | `uid` | `makeAliasable` was called on a heap-allocated resource |
 | `allocator_reset` | `alloc`, `pending` | `MTL4CommandAllocator` `reset` was called while command buffers backed by it were still in flight |
 | `indirect_read` | `enc`, `cb`, `role` (`indirect_args` / `icb_range` / `icb_exec`), `buf`, `off`, `size` | an indirect compute dispatch or `executeCommandsInBuffer:` read an indirect argument or ICB range buffer |
+| `sparse_map` | `q`, `kind` (`buffer` / `buffer_copy` / `texture` / `texture_copy`), `buf` or `tex` (or `src`, `dst`), optional `heap_uid`, `count` | `MTL4CommandQueue` sparse tile mapping update or copy (`updateBufferMappings:...`, `copyBufferMappingsFromBuffer:...`, `updateTextureMappings:...`, `copyTextureMappingsFromTexture:...`) |
 | `concurrent` | `enc`, `cb`, `sel`, `other_sel`, `tid`, `other_tid` | a thread called a hooked method of an encoder while another thread was inside one (once per encoder) |
 | `opaque_pass` | `cb`, `kind` (`render` / `parallel_render` / `accel` / `resource_state` / `ml`) | an unrecorded non-compute encoder was created on command buffer `cb` |
 | `ml_dispatch` | `cb`, `enc`, `pipeline`, `label`, `arg_table`, `heap` | an `MTL4MachineLearningCommandEncoder` dispatched a network |

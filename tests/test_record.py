@@ -1041,13 +1041,14 @@ def test_metal4_dispatches_are_recorded(tmp_path, capsys):
                    ("scale2", "threads", (64, 1, 1), ["mtl4", "unknown-gpu-address(unsupported)"])]
     assert "kernel void shift_oob" in ds[0].source and ds[0].command_buffer != ds[2].command_buffer
     assert [b.exact() for b in ds[0].buffers] == [True, True]
-    # mid: written by seq 0 of the same command buffer; out is bound at an offset
-    assert not ds[1].buffer(0).data_valid and (ds[1].buffer(1).offset, ds[1].buffer(1).exact()) == (16, True)
+    # mid: written by seq 0 of the same command buffer (after barrier -> GPU-side snapshot valid); out is bound at an offset
+    assert ds[1].buffer(0).exact() and ds[1].buffer(0).extra.get("snap") == "gpu"
+    assert (ds[1].buffer(1).offset, ds[1].buffer(1).exact()) == (16, True)
     assert ds[2].buffer(0).exact()             # the first command buffer completed
     assert ds[3].extra["textures"] == [{"index": 0}]
     assert not [u for m in load_meta(p) for u in m.get("unsupported") or [] if "not recorded" in u]
     (t,) = load_traces(events_path(p)).values()
-    assert t.mtl4 and len(t.ops) == 5 and len(t.cbs) == 2 and all(c["mtl4"] and c["q"] for c in t.cbs.values())
+    assert t.mtl4 and sum(1 for o in t.ops if o.kind == "dispatch") == 5 and len(t.cbs) == 2 and all(c["mtl4"] and c["q"] for c in t.cbs.values())
     assert sum(len(e["buf_barriers"]) for e in t.encs.values()) == 1
     assert len(t.q_signals) == 2 and len(t.host_events) >= 2
     assert cli.main(["analyze", str(p), "--no-gpu"]) == FINDINGS
