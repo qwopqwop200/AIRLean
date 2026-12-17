@@ -127,6 +127,8 @@ structure St where
   nextUid : Nat := ALLOCA_UID0
   known : Std.HashMap Tm Bool := {}
   model : Option Model := none
+  /-- Sound unsigned intervals `(lo, hi)` learned from `pc`. -/
+  bounds : Std.HashMap Tm (Nat × Nat) := {}
   deriving Inhabited
 
 structure Cand where
@@ -180,6 +182,8 @@ structure Eng where
   noFork : Bool := false
   tgVars : Array (Nat × Nat) := #[]
   lidVars : Array (Nat × Nat) := #[]
+  /-- Non-data-dependent loop iteration variables introduced by affine loop summarization. -/
+  loopVars : Array Nat := #[]
   bi3 : Std.HashMap String (Array SV) := {}
   bi1 : Std.HashMap String SV := {}
   lane : SV := .i 0
@@ -743,10 +747,272 @@ def split (c : Tm) : EM (Bool × Bool × Option Model × Option Model) := do
   if rf == .unsat then return (true, false, mt, none)
   return (true, true, mt, mf)
 
+/-! ## Path-condition interval narrowing -/
+
+def intersectBound (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) (lo hi : Nat) :
+    Std.HashMap Tm (Nat × Nat) :=
+  let top := mask t.w
+  let hi := min hi top
+  let (lo0, hi0) := m.getD t (0, top)
+  let nlo := max lo lo0
+  let nhi := min hi hi0
+  if nlo ≤ nhi && (nlo > lo0 || nhi < hi0) then m.insert t (nlo, nhi) else m
+
+def argTm (w : Nat) : Arg → Tm
+  | .node i => ⟨w, .node i⟩
+  | .imm v => Tm.c v w
+
+def isNonNegHint (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) : Bool :=
+  if t.w == 0 then true else
+  let half := 2 ^ (t.w - 1)
+  match t.cv? with
+  | some v => v < half
+  | none =>
+    if (m.getD t (0, mask t.w)).2 < half then true
+    else match t.node? with
+      | some i =>
+        let n := tab.node! i
+        match n.op with
+        | .zext => n.aw < t.w
+        | .var => tab.varHi i < half
+        | _ => false
+      | none => false
+
+partial def addBound (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (t : Tm) (lo hi : Nat)
+    (fuel : Nat := 8) : Std.HashMap Tm (Nat × Nat) :=
+  if fuel == 0 || lo > hi then m else
+  let m := intersectBound m t lo hi
+  match t.node? with
+  | none => m
+  | some i =>
+    let n := tab.node! i
+    match n.op with
+    | .zext =>
+      let a := argTm n.aw n.a
+      addBound tab m a lo (min hi (mask n.aw)) (fuel - 1)
+    | .sext =>
+      if n.aw > 0 && hi < 2 ^ (n.aw - 1) then
+        addBound tab m (argTm n.aw n.a) lo hi (fuel - 1)
+      else m
+    | .add =>
+      let a := argTm n.w n.a
+      let b := argTm n.w n.b
+      match a.cv?, b.cv? with
+      | none, some k =>
+        if k ≤ lo && hi ≤ mask n.w then addBound tab m a (lo - k) (hi - k) (fuel - 1) else m
+      | some k, none =>
+        if k ≤ lo && hi ≤ mask n.w then addBound tab m b (lo - k) (hi - k) (fuel - 1) else m
+      | _, _ => m
+    | _ => m
+
+partial def learnBounds (tab : Tab) (m : Std.HashMap Tm (Nat × Nat)) (c : Tm) (pos : Bool := true)
+    (fuel : Nat := 16) : Std.HashMap Tm (Nat × Nat) :=
+  if fuel == 0 then m else
+  match c.node? with
+  | none => m
+  | some i =>
+    let n := tab.node! i
+    match n.op with
+    | .not => learnBounds tab m (argTm 1 n.a) (!pos) (fuel - 1)
+    | .and =>
+      if pos then
+        let m1 := learnBounds tab m (argTm 1 n.a) true (fuel - 1)
+        let m2 := learnBounds tab m1 (argTm 1 n.b) true (fuel - 1)
+        learnBounds tab m2 (argTm 1 n.a) true (fuel - 1)
+      else m
+    | .or =>
+      if !pos then
+        let m1 := learnBounds tab m (argTm 1 n.a) false (fuel - 1)
+        let m2 := learnBounds tab m1 (argTm 1 n.b) false (fuel - 1)
+        learnBounds tab m2 (argTm 1 n.a) false (fuel - 1)
+      else m
+    | .eq =>
+      let a := argTm n.aw n.a
+      let b := argTm n.aw n.b
+      let top := mask n.aw
+      match a.cv?, b.cv? with
+      | none, some k =>
+        if pos then addBound tab m a k k
+        else if k == 0 && top > 0 then addBound tab m a 1 top
+        else if k == top && top > 0 then addBound tab m a 0 (top - 1)
+        else m
+      | some k, none =>
+        if pos then addBound tab m b k k
+        else if k == 0 && top > 0 then addBound tab m b 1 top
+        else if k == top && top > 0 then addBound tab m b 0 (top - 1)
+        else m
+      | _, _ => m
+    | .ult =>
+      let a := argTm n.aw n.a
+      let b := argTm n.aw n.b
+      let top := mask n.aw
+      match a.cv?, b.cv? with
+      | none, some k =>
+        if pos then (if k > 0 then addBound tab m a 0 (k - 1) else m)
+        else addBound tab m a k top
+      | some k, none =>
+        if pos then (if k < top then addBound tab m b (k + 1) top else m)
+        else addBound tab m b 0 k
+      | _, _ => m
+    | .ule =>
+      let a := argTm n.aw n.a
+      let b := argTm n.aw n.b
+      let top := mask n.aw
+      match a.cv?, b.cv? with
+      | none, some k =>
+        if pos then addBound tab m a 0 k
+        else if k < top then addBound tab m a (k + 1) top else m
+      | some k, none =>
+        if pos then addBound tab m b k top
+        else if k > 0 then addBound tab m b 0 (k - 1) else m
+      | _, _ => m
+    | .slt =>
+      if n.aw == 0 then m else
+      let a := argTm n.aw n.a
+      let b := argTm n.aw n.b
+      let half := 2 ^ (n.aw - 1)
+      match a.cv?, b.cv? with
+      | none, some k =>
+        if pos then
+          if 0 < k && k < half && isNonNegHint tab m a then addBound tab m a 0 (k - 1) else m
+        else
+          -- !(a <s k) <-> k <=s a
+          if k < half then addBound tab m a k (half - 1) else m
+      | some k, none =>
+        if pos then
+          -- k <s b
+          if k + 1 < half then addBound tab m b (k + 1) (half - 1) else m
+        else
+          -- !(k <s b) <-> b <=s k
+          if k < half && isNonNegHint tab m b then addBound tab m b 0 k else m
+      | _, _ => m
+    | .sle =>
+      if n.aw == 0 then m else
+      let a := argTm n.aw n.a
+      let b := argTm n.aw n.b
+      let half := 2 ^ (n.aw - 1)
+      match a.cv?, b.cv? with
+      | none, some k =>
+        if pos then
+          if k < half && isNonNegHint tab m a then addBound tab m a 0 k else m
+        else
+          -- !(a <=s k) <-> k <s a
+          if k + 1 < half then addBound tab m a (k + 1) (half - 1) else m
+      | some k, none =>
+        if pos then
+          -- k <=s b
+          if k < half then addBound tab m b k (half - 1) else m
+        else
+          -- !(k <=s b) <-> b <s k
+          if 0 < k && k < half && isNonNegHint tab m b then addBound tab m b 0 (k - 1) else m
+      | _, _ => m
+    | _ => m
+
+/-- Evaluate a sound unsigned interval for term `e` using learned path-condition bounds. -/
+def evalInterval (tab : Tab) (bounds : Std.HashMap Tm (Nat × Nat)) (e : Tm) : Nat × Nat :=
+  let rec go : Nat → Tm → Std.HashMap Nat (Nat × Nat) → (Nat × Nat) × Std.HashMap Nat (Nat × Nat)
+    | 0, t, memo => (bounds.getD t (0, mask t.w), memo)
+    | fuel + 1, t, memo =>
+      let top := mask t.w
+      match t.cv? with
+      | some v => ((v, v), memo)
+      | none =>
+        match t.node? with
+        | none => ((0, top), memo)
+        | some i =>
+        if let some r := memo.get? i then (r, memo) else
+        let n := tab.node! i
+        let m := mask n.w
+        let half := if n.w > 0 then 2 ^ (n.w - 1) else 0
+        let ((rlo, rhi), memo) := match n.op with
+          | .const v => ((v, v), memo)
+          | .var => ((0, min (tab.varHi i) m), memo)
+          | .zext => go fuel (argTm n.aw n.a) memo
+          | .sext =>
+            let ((alo, ahi), memo) := go fuel (argTm n.aw n.a) memo
+            if n.aw > 0 && ahi < 2 ^ (n.aw - 1) then ((alo, ahi), memo) else ((0, m), memo)
+          | .extract lo0 =>
+            let ((alo, ahi), memo) := go fuel (argTm n.aw n.a) memo
+            if lo0 == 0 && ahi ≤ m then ((alo, ahi), memo) else ((0, m), memo)
+          | .add =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if ahi + bhi ≤ m then ((alo + blo, ahi + bhi), memo) else ((0, m), memo)
+          | .sub =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if alo ≥ bhi then ((alo - bhi, ahi - blo), memo) else ((0, m), memo)
+          | .mul =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if ahi * bhi ≤ m then ((alo * blo, ahi * bhi), memo) else ((0, m), memo)
+          | .shl =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if blo == bhi && blo < n.w && ahi <<< blo ≤ m then ((alo <<< blo, ahi <<< blo), memo)
+            else ((0, m), memo)
+          | .lshr =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if blo == bhi && blo < n.w then ((alo >>> blo, ahi >>> blo), memo) else ((0, ahi), memo)
+          | .ashr =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if ahi < half then
+              if blo == bhi && blo < n.w then ((alo >>> blo, ahi >>> blo), memo) else ((0, ahi), memo)
+            else ((0, m), memo)
+          | .and =>
+            let ((_, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((_, bhi), memo) := go fuel (argTm n.w n.b) memo
+            ((0, min ahi bhi), memo)
+          | .or =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            ((max alo blo, min m (np2m1 (max ahi bhi))), memo)
+          | .udiv =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if blo > 0 then ((alo / bhi, ahi / blo), memo) else ((0, m), memo)
+          | .urem =>
+            let ((_, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            if blo > 0 then ((0, min ahi (bhi - 1)), memo) else ((0, m), memo)
+          | .ite =>
+            let ((alo, ahi), memo) := go fuel (argTm n.w n.a) memo
+            let ((blo, bhi), memo) := go fuel (argTm n.w n.b) memo
+            ((min alo blo, max ahi bhi), memo)
+          | _ => ((0, m), memo)
+        let (blo, bhi) := bounds.getD t (0, m)
+        let fl := max rlo blo
+        let fh := min rhi bhi
+        let res := if fl ≤ fh then (fl, fh) else (rlo, rhi)
+        (res, memo.insert i res)
+  (go 48 e {}).1
+
+/-- Narrow a symbolic integer's unsigned interval using the path's learned bounds. -/
+def narrowS (ox : S) : EM S := do
+  let e ← get
+  let st := e.st
+  if st.pc.isEmpty && st.bounds.isEmpty then return ox
+  let mut b := st.bounds
+  -- One extra pass over `st.pc` resolves signed upper bounds that preceded `0 <=s x`.
+  for c in st.pc do b := learnBounds e.tab b c
+  let (lo1, hi1) := evalInterval e.tab b ox.e
+  let nlo := max ox.lo lo1
+  let nhi := min ox.hi hi1
+  if nlo ≤ nhi && (nlo > ox.lo || nhi < ox.hi) then
+    return { ox with lo := nlo, hi := nhi }
+  return ox
+
 /-- `State.assume`: extend the path condition with `c` (known feasible). -/
 def assume (c : Tm) (m : Option Model) : EM Unit := do
   let nc ← tm (notT c)
-  modSt fun s => { s with pc := s.pc.push c, known := (s.known.insert c true).insert nc false, model := m }
+  let tab := (← get).tab
+  modSt fun s => { s with
+    pc := s.pc.push c,
+    known := (s.known.insert c true).insert nc false,
+    model := m,
+    bounds := learnBounds tab s.bounds c }
 
 /-! ## Poison -/
 
@@ -803,7 +1069,7 @@ def exprDd (cond : PC) : EM Bool := do
   | .t => return false
   | .c e =>
     let eng ← get
-    let own := (eng.tgVars ++ eng.lidVars).map (·.2) ++
+    let own := (eng.tgVars ++ eng.lidVars).map (·.2) ++ eng.loopVars ++
       ((eng.sym.map (·.inputs eng.tab)).getD #[])
     return (eng.tab.freeVars e).any fun v => !own.contains v
 
@@ -858,6 +1124,8 @@ def access (pv : SV) (pp : Poi) (n : SV) (write : Bool) (line : Nat) : EM Unit :
     let lim := size - k
     match off with
     | .s x =>
+      if x.hi ≤ lim then return
+      let x ← narrowS x
       if x.hi ≤ lim then return
       check kind line (.c (← tm (ugtT x.e (Tm.c lim 64)))) x.dd msg name
     | _ =>
@@ -936,6 +1204,7 @@ def amemLoad (m : AMem) (off : SV) (t : Ty) (align : Option Nat) : EM (SV × Poi
   let leaves := flat L t
   match off with
   | .s ox =>
+    let ox ← narrowS ox
     if leaves.size == 1 then
       let lt := leaves[0]!.2
       let n := tySize L lt
@@ -991,6 +1260,7 @@ def loadValue (pv : SV) (t : Ty) (align : Option Nat) : EM (SV × Poi) := do
   let n := tySize L t
   match off with
   | .s ox =>
+    let ox ← narrowS ox
     match L.resolve t with
     | .int bits =>
       if bits > 1 then
@@ -1032,11 +1302,16 @@ def amemStore (m : AMem) (off : SV) (t : Ty) (v : SV) (p : Poi) (align : Option 
   let vals := flatVals L t v
   match off with
   | .s ox =>
+    let ox0 := ox
+    let ox ← narrowS ox
     let tot := tySize L t
     let hi : Int := min (ox.hi : Int) ((m.size : Int) - tot)
     let al := max (align.getD 1) 1
     let lo := ceilTo ox.lo al
     if leaves.size == 1 && (lo : Int) ≤ hi && (hi.toNat - lo) / al < 64 then
+      let hi0 : Int := min (ox0.hi : Int) ((m.size : Int) - tot)
+      let lo0 := ceilTo ox0.lo al
+      if !((lo0 : Int) ≤ hi0 && (hi0.toNat - lo0) / al < 64) then stat "narrowed-alloca"
       let lt := leaves[0]!.2
       let x := vals.getD 0 .none
       let n := tySize L lt

@@ -144,7 +144,7 @@ def guardOf (pc : Array Tm) (baseLen : Nat) : EM Tm := do
   let g := pc.extract baseLen pc.size
   if g.size > 1 then tm (andT g.toList) else return g.getD 0 Tm.tt
 
-def mergeMem (mems : Array AMem) (guards : Array Tm) : EM AMem := do
+def mergeMem (mems : Array AMem) (guards : Array Tm) (guardDds : Array Bool) : EM AMem := do
   let m0 := mems[0]!
   if mems.size == 1 then return m0
   let L ← ctxL
@@ -176,8 +176,9 @@ def mergeMem (mems : Array AMem) (guards : Array Tm) : EM AMem := do
       let k := n - 2 - i
       let c := cs[k]!.get!
       let g := guards[k]!
+      let gdd := guardDds.getD k true
       let some val := val? | break
-      match ← sel1 (.s ⟨g, 1, 0, 1, true⟩) c.v val c0.lt with
+      match ← sel1 (.s ⟨g, 1, 0, 1, gdd⟩) c.v val c0.lt with
       | none => val? := none; break
       | some v => val? := some v
       poi ← pmerge (← pguard c.p g) (← pguard poi (← tm (notT g)))
@@ -323,6 +324,57 @@ def insPath (agg : SV) (path : List Nat) (v : SV) : SV :=
   | k :: rest, .t es => .t (es.set! k (insPath (es.getD k .none) rest v))
   | _ :: _, a => a
 
+/-! ## Affine loop summarization helpers -/
+
+private def flipICmp : ICmp → ICmp
+  | .eq => .eq | .ne => .ne
+  | .ult => .ugt | .ule => .uge | .ugt => .ult | .uge => .ule
+  | .slt => .sgt | .sle => .sge | .sgt => .slt | .sge => .sle
+
+private def negateICmp : ICmp → ICmp
+  | .eq => .ne | .ne => .eq
+  | .ult => .uge | .uge => .ult | .ule => .ugt | .ugt => .ule
+  | .slt => .sge | .sge => .slt | .sle => .sgt | .sgt => .sle
+
+private def safeLoopInstr (c : Ctx) (ins : Instr) : Bool :=
+  if !isPureOp ins.op then false
+  else match ins.op with
+    | .call cal _ _ _ =>
+      !(c.inp.mod.function? cal).any (!·.isDecl) && !PURE_CALL_PREFIXES.any (cal.startsWith ·)
+    | _ => true
+
+private def safeHeaderCmpInstr (ins : Instr) : Bool :=
+  match ins.op with
+  | .icmp .. | .bin .. | .cast .. | .select .. | .freeze .. => true
+  | _ => false
+
+/-- Trace a pointer value back through GEP/cast in `insns` to check whether it can target an alloca. -/
+private def mayTargetAlloca (st : St) (fr : Frame) (insns : Array Instr) (ptr : Value) : Bool :=
+  if st.mem.isEmpty then false else
+  let rec go : Nat → Value → Bool
+    | 0, _ => true
+    | fuel + 1, v =>
+      match v with
+      | .local n _ =>
+        match insns.find? (·.res == some n) with
+        | some ins =>
+          match ins.op with
+          | .gep _ base _ | .cast .bitcast base _ | .cast .addrspacecast base _ => go fuel base
+          | _ =>
+            match fr.regs.get? n with
+            | some (.p uid _, _) => st.mem.contains uid
+            | _ => true
+        | none =>
+          match fr.regs.get? n with
+          | some (.p uid _, _) => st.mem.contains uid
+          | _ => true
+      | _ => false
+  go 16 ptr
+
+private def mustHold (c : Tm) : EM Bool := do
+  let nc ← tm (notT c)
+  return (← satModel nc).1 == .unsat
+
 mutual
 
 /-- Run the instructions of one merge sub-path's block (`try_merge`'s inner loop). -/
@@ -348,10 +400,11 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
   let fi := c.fis[fr0.fi]!
   let some P ← ipdom fr0.fi fr0.blk | return false
   let baseLen := st0.pc.size
+  let subDd := st0.pcDd || cx.dd
   let mut work : Array (St × String × Nat) := #[]
   for (label, guard) in [(t, cx.e), (f, ← tm (notT cx.e))] do
     let (_, s2) ← onSt st0 (assume guard none)
-    work := work.push ({ s2 with pcDd := true }, label, 0)
+    work := work.push ({ s2 with pcDd := subDd }, label, 0)
   let saved := (← get).noFork
   modify fun e => { e with noFork := true }
   let r ← try
@@ -381,8 +434,11 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
               let (okT, okF, mt, mf) ← split vx.e
               if okT && okF then
                 let s ← getSt
-                let (_, s3) ← onSt s (assume (← tm (notT vx.e)) mf)
+                let (_, s3) ← onSt s do
+                  assume (← tm (notT vx.e)) mf
+                  if vx.dd then modSt fun st => { st with pcDd := true }
                 assume vx.e mt
+                if vx.dd then modSt fun st => { st with pcDd := true }
                 return #[(s3, ff, nb + 1), (← getSt, tt, nb + 1)]
               return #[(← getSt, if okT then tt else ff, nb + 1)]
             | _ => return #[(← getSt, if v.iv % 2 == 1 then tt else ff, nb + 1)]
@@ -405,15 +461,16 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
           match acc with
           | none => acc := some (val, poi)
           | some (av, ap) =>
-            let some mv ← sel1 (.s ⟨ge, 1, 0, 1, true⟩) val av phi.ty | throw .noMerge
+            let some mv ← sel1 (.s ⟨ge, 1, 0, 1, s2.pcDd⟩) val av phi.ty | throw .noMerge
             acc := some (mv, ← pmerge (← pguard poi ge) (← pguard ap (← tm (notT ge))))
         out := out.push (phi.res.getD "", acc.getD (.none, #[]))
       if done.any (·.1.nextUid != st0.nextUid) then throw .noMerge
       let mut guards := #[]
       for (s2, _) in done do guards := guards.push (← guardOf s2.pc baseLen)
+      let guardDds := done.map (·.1.pcDd)
       let mut newmem : Std.HashMap Nat AMem := {}
       for (uid, _) in st0.mem.toList do
-        newmem := newmem.insert uid (← mergeMem (done.map fun (s2, _) => s2.mem.getD uid default) guards)
+        newmem := newmem.insert uid (← mergeMem (done.map fun (s2, _) => s2.mem.getD uid default) guards guardDds)
       pure (some (out, newmem))
     catch ex => do
       modify fun e => { e with noFork := saved, st := st0 }
@@ -430,42 +487,321 @@ partial def tryMerge (cx : S) (t f : String) : EM Bool := do
     setSt st0
     modFrame fun fr => { fr with regs := out.foldl (fun r (n, v) => r.insert n v) fr.regs,
                                  blk := P, ip := fi.nphi[P]! }
-    modSt fun s => { s with mem := newmem, pcDd := true }
+    modSt fun s => { s with mem := newmem, pcDd := if cx.dd then true else st0.pcDd }
     stat "merged-regions"
+    if !cx.dd then stat "merged-non-dd"
     return true
+
+/-- Soundly summarize a canonical counted affine loop (single-block rotated `h -> h` or
+two-block header-tested `h -> b -> h`) when its remaining iterations exceed `unroll`.
+Checks all remaining iterations `k ∈ [0, trips)` symbolically in one body pass and advances
+the state to the loop exit with exact affine phi values and sound `fresh` over-approximations
+for non-affine accumulators. Returns `false` if any precondition is not met. -/
+partial def trySummarizeAffineLoop (h : Nat) (cv : Value) (t f : String) (ce : Tm)
+    (okT okF : Bool) (mt mf : Option Model) (cxDd : Bool) : EM Bool := do
+  let c ← read
+  if c.unroll < 64 then return false
+  let st0 ← getSt
+  let fr0 := st0.frames.back!
+  if fr0.blk != h then return false
+  let fi := c.fis[fr0.fi]!
+  let some body := fi.body.get? h | return false
+  let inBody (l : String) : Bool := (fi.labels.get? l).any body.contains
+  let stayOnTrue := inBody t
+  if stayOnTrue == inBody f then return false
+  let stayLabel := if stayOnTrue then t else f
+  let exLabel := if stayOnTrue then f else t
+  let stayFeasible := if stayOnTrue then okT else okF
+  let exFeasible := if stayOnTrue then okF else okT
+  if !stayFeasible then return false
+  let some stayBlkIdx := fi.labels.get? stayLabel | return false
+  let hdrBlk := fi.fn.blocks[h]!
+  let nphi := fi.nphi[h]!
+  if nphi == 0 then return false
+  -- Shape 1: single-block rotated loop (`h -> h`); Shape 2: header-tested (`h -> b -> h`)
+  let isRotated := body.size == 1 && stayBlkIdx == h
+  let (backSrc, bodyIns, loopDefs) : String × Array Instr × Std.HashSet String ←
+    if isRotated then
+      let bIns := hdrBlk.instrs.extract nphi (hdrBlk.instrs.size - 1)
+      let mut defs : Std.HashSet String := {}
+      for ins in hdrBlk.instrs do
+        if let some r := ins.res then defs := defs.insert r
+      pure (hdrBlk.label, bIns, defs)
+    else if body.size == 2 && stayBlkIdx != h && body.contains stayBlkIdx then
+      let bBlk := fi.fn.blocks[stayBlkIdx]!
+      if fi.nphi[stayBlkIdx]! != 0 || bBlk.instrs.isEmpty then return false
+      match bBlk.instrs.back!.op with
+      | .br tgt => if tgt != hdrBlk.label then return false
+      | _ => return false
+      let hBody := hdrBlk.instrs.extract nphi (hdrBlk.instrs.size - 1)
+      if !hBody.all safeHeaderCmpInstr then return false
+      let bIns := bBlk.instrs.extract 0 (bBlk.instrs.size - 1)
+      let mut defs : Std.HashSet String := {}
+      for ins in hdrBlk.instrs do
+        if let some r := ins.res then defs := defs.insert r
+      for ins in bBlk.instrs do
+        if let some r := ins.res then defs := defs.insert r
+      pure (bBlk.label, bIns, defs)
+    else return false
+  if !bodyIns.all (safeLoopInstr c) then return false
+  for ins in bodyIns do
+    if let .store _ ptr _ := ins.op then
+      if mayTargetAlloca st0 fr0 bodyIns ptr then return false
+  -- Unwrap condition `cv` to `icmp pred lhs rhs` (allowing `xor i1 %cmp, true`).
+  let cmpSearch := hdrBlk.instrs.extract nphi (hdrBlk.instrs.size - 1)
+  let rec unwrapCmp (v : Value) (pol : Bool) (fuel : Nat) : Option (ICmp × Value × Value × Bool) :=
+    if fuel == 0 then none else
+    match v with
+    | .local n _ =>
+      match cmpSearch.find? (·.res == some n) with
+      | some ins => match ins.op with
+        | .icmp pred a b => some (pred, a, b, pol)
+        | .bin .xor a (.int _ 1) => unwrapCmp a (!pol) (fuel - 1)
+        | .bin .xor (.int _ 1) a => unwrapCmp a (!pol) (fuel - 1)
+        | .bin .xor a (.int _ (-1)) => unwrapCmp a (!pol) (fuel - 1)
+        | .bin .xor (.int _ (-1)) a => unwrapCmp a (!pol) (fuel - 1)
+        | _ => none
+      | none => none
+    | _ => none
+  let some (rawPred, lhs, rhs, pol) := unwrapCmp cv stayOnTrue 4 | return false
+  let isInv (v : Value) : Bool := match v with
+    | .local n _ => !loopDefs.contains n
+    | _ => true
+  -- Classify each phi in `hdrBlk`.
+  let L ← ctxL
+  let phis := hdrBlk.instrs.extract 0 nphi
+  -- Entry: (phiName, phiTy, backVal, affineInfo? : Option (width × step × backName))
+  let mut phiInfo : Array (String × Ty × Value × Option (Nat × Nat × String)) := #[]
+  for phi in phis do
+    let .phi inc := phi.op | return false
+    let some pname := phi.res | return false
+    let some (bval, _) := inc.find? (·.2 == backSrc) | return false
+    let pty := L.resolve phi.ty
+    let aff? : Option (Nat × Nat × String) ← match pty, bval with
+      | .int w, .local bname _ =>
+        if w != 32 && w != 64 then pure none
+        else if bname == pname then pure (some (w, 0, bname))
+        else match bodyIns.find? (·.res == some bname) with
+          | some bins => match bins.op with
+            | .bin .add a b =>
+              let stepVal? :=
+                if (match a with | .local an _ => an == pname | _ => false) && isInv b then some b
+                else if (match b with | .local bn _ => bn == pname | _ => false) && isInv a then some a
+                else none
+              match stepVal? with
+              | some sv =>
+                let (evS, evP) ← evIn fr0 sv
+                if evP.isEmpty && evS.isInt && evS.iv < 2 ^ (w - 1) then pure (some (w, evS.iv, bname))
+                else pure none
+              | none => pure none
+            | _ => pure none
+          | none => pure none
+      | _, _ => pure none
+    phiInfo := phiInfo.push (pname, pty, bval, aff?)
+  -- Find the induction phi referenced by `icmp`.
+  let mut ivIdx? : Option (Nat × ICmp × Value × Nat × Nat × String) := none
+  for (entry, idx) in phiInfo.zipIdx do
+    let (pname, _, _, aff?) := entry
+    let some (w, stride, bname) := aff? | continue
+    if stride == 0 then continue
+    let cmpName := if isRotated then bname else pname
+    let matched? :=
+      if (match lhs with | .local ln _ => ln == cmpName | _ => false) && isInv rhs then
+        some (if pol then rawPred else negateICmp rawPred, rhs)
+      else if (match rhs with | .local rn _ => rn == cmpName | _ => false) && isInv lhs then
+        let fp := flipICmp rawPred
+        some (if pol then fp else negateICmp fp, lhs)
+      else none
+    if let some (spred, bndVal) := matched? then
+      if spred == .ult || spred == .ule || spred == .slt || spred == .sle || (spred == .ne && stride == 1) then
+        ivIdx? := some (idx, spred, bndVal, w, stride, cmpName)
+        break
+  let some (ivIdx, spred, bndVal, w, stride, cmpName) := ivIdx? | return false
+  -- Evaluate current induction value `iv0` and loop-invariant `bound`.
+  let (iv0Raw, iv0Poi) ← evIn fr0 (.local cmpName (.int w))
+  let (bndRaw, bndPoi) ← evIn fr0 bndVal
+  if !iv0Poi.isEmpty || !bndPoi.isEmpty then return false
+  let iv0 ← match iv0Raw with | .s sx => (.s <$> narrowS sx) | v => pure v
+  let bnd ← match bndRaw with | .s sx => (.s <$> narrowS sx) | v => pure v
+  let (iv0Lo, iv0Hi) := rng iv0
+  let (bLo, bHi) := rng bnd
+  let m := mask w
+  let half := 2 ^ (w - 1)
+  -- Prepare the continuing state (with `stayCond` assumed) and check no wrap-around.
+  let stayCond ← if stayOnTrue then pure ce else tm (notT ce)
+  let stayModel := if stayOnTrue then mt else mf
+  let (_, stStay) ← onSt st0 do
+    assume stayCond stayModel
+    if cxDd || ddOf #[iv0, bnd] then modSt fun s => { s with pcDd := true }
+  let (noWrap, _) ← onSt stStay do
+    match spred with
+    | .ult =>
+      if stride == 1 then return true
+      if bHi + stride - 1 ≤ m then return true
+      mustHold (← tm (uleT (z bnd w) (Tm.c (m - stride + 1) w)))
+    | .ule =>
+      if bHi + stride ≤ m then return true
+      mustHold (← tm (uleT (z bnd w) (Tm.c (m - stride) w)))
+    | .slt =>
+      if iv0Hi < half && bHi + stride - 1 < half then return true
+      mustHold (← tm do andT [← ultT (z iv0 w) (Tm.c half w), ← uleT (z bnd w) (Tm.c (half - stride) w)])
+    | .sle =>
+      if iv0Hi < half && bHi + stride < half then return true
+      mustHold (← tm do andT [← ultT (z iv0 w) (Tm.c half w), ← ultT (z bnd w) (Tm.c (half - stride) w)])
+    | .ne =>
+      if iv0Hi < bLo then return true
+      mustHold (← tm (ultT (z iv0 w) (z bnd w)))
+    | _ => return false
+  if !noWrap then return false
+  -- Compute exact remaining trip count `trips ≥ 1` and symbolic iteration variable `k ∈ [0, trips)`.
+  let diff ← tm (binop .sub bnd iv0 w)
+  let isLe := spred == .ule || spred == .sle
+  let trips ←
+    if isLe then
+      if stride == 1 then tm (binop .add diff (.i 1) w)
+      else tm do binop .add (← binop .udiv diff (.i stride) w) (.i 1) w
+    else
+      if stride == 1 then pure diff
+      else tm do binop .add (← binop .udiv (← binop .sub diff (.i 1) w) (.i stride) w) (.i 1) w
+  let tripsM1 ← tm (binop .sub trips (.i 1) w)
+  let (_, tripsHi) := rng trips
+  let kMax := if tripsHi > 0 then tripsHi - 1 else 0
+  let loopDd := cxDd || ddOf #[iv0, bnd]
+  let kRaw ← freshInt w "loop_k" loopDd
+  let k := match kRaw with
+    | .s sx => SV.s { sx with lo := 0, hi := min kMax sx.hi }
+    | v => v
+  if !loopDd then
+    if let .s sx := k then
+      if let some nid := sx.e.node? then
+        modify fun e => { e with loopVars := e.loopVars.push nid }
+  -- Helper: compute phi register values for iteration offset `offK : SV` (width `w`).
+  let ivMax := if isLe then bHi else if bHi > 0 then bHi - 1 else 0
+  let mkPhiRegs (offK : SV) (isExit : Bool) : EM (Array (String × (SV × Poi))) := do
+    let mut vals : Array (String × (SV × Poi)) := #[]
+    for (entry, idx) in phiInfo.zipIdx do
+      let (pname, pty, bval, aff?) := entry
+      if idx == ivIdx then
+        let raw ← tm do binop .add iv0 (← binop .mul offK (.i stride) w) w
+        let v := if isExit then raw else match raw with
+          | .s sx =>
+            let nlo := max sx.lo iv0Lo
+            let nhi := min sx.hi ivMax
+            if nlo ≤ nhi then SV.s { sx with lo := nlo, hi := nhi } else raw
+          | v => v
+        vals := vals.push (pname, (v, #[]))
+      else
+        match aff? with
+        | some (pw, pstep, _) =>
+          let (p0, pp0) ← evIn fr0 (if isRotated then bval else .local pname pty)
+          if pstep == 0 then
+            vals := vals.push (pname, (p0, pp0))
+          else if pp0.isEmpty then
+            let okp ← if pw == w then pure offK else tm (resize offK w pw)
+            let pv ← tm do binop .add p0 (← binop .mul okp (.i pstep) pw) pw
+            vals := vals.push (pname, (pv, #[]))
+          else
+            vals := vals.push (pname, (← fresh pty true, #[]))
+        | none =>
+          vals := vals.push (pname, (← fresh pty true, #[]))
+    return vals
+  -- Push the immediate exit branch (after `cnt` iterations) if feasible.
+  if exFeasible then
+    let exCond ← if stayOnTrue then tm (notT ce) else pure ce
+    let exModel := if stayOnTrue then mf else mt
+    let (_, stEx) ← onSt st0 do
+      assume exCond exModel
+      if cxDd then modSt fun s => { s with pcDd := true }
+      goto exLabel
+    pushState stEx
+  -- 1. Sound body check across ALL remaining iterations `0 ≤ k < trips`.
+  let kCond ← tm (ultT (z k w) (z trips w))
+  let bodyRegs ← mkPhiRegs k false
+  let ivK := (bodyRegs[ivIdx]!).2.1
+  let ivBoundCond ← tm (if isLe then uleT (z ivK w) (z bnd w) else ultT (z ivK w) (z bnd w))
+  let _ ← onSt stStay do
+    assume kCond none
+    assume ivBoundCond none
+    modFrame fun fr => { fr with regs := bodyRegs.foldl (fun r (n, v) => r.insert n v) fr.regs }
+    for ins in bodyIns do
+      let _ ← step ins
+  -- 2. Advance the main path past the loop to `exLabel`.
+  setSt stStay
+  if isRotated then
+    let lastRegs ← mkPhiRegs tripsM1 false
+    modFrame fun fr => { fr with regs := lastRegs.foldl (fun r (n, v) => r.insert n v) fr.regs }
+    for ins in bodyIns do
+      let _ ← step ins
+    goto exLabel
+  else
+    let exitRegs ← mkPhiRegs trips true
+    modFrame fun fr => { fr with regs := exitRegs.foldl (fun r (n, v) => r.insert n v) fr.regs }
+    goto exLabel
+  stat "affine-loops"
+  return true
 
 partial def hCondbr (ins : Instr) (cv : Value) (t f : String) : EM Bool := do
   let (c, p) ← ev cv
   if !p.isEmpty then poisonUse p ins.line "branch condition"
-  let .s cx := c | do goto (if c.iv % 2 == 1 then t else f); return false
-  let ce := cx.e
-  let (okT, okF, mt, mf) ← split ce
-  if !okT then
-    goto f
-    return false
-  if !okF then
-    goto t
-    return false
-  if cx.dd then
-    if ← tryMerge cx t f then return false
   let ctx ← read
   let fr ← topFrame
   let fi := ctx.fis[fr.fi]!
-  if let some h := fi.headerOf.get? fr.blk then
-    let body := (fi.body.get? h).getD {}
-    let inBody (l : String) : Bool := (fi.labels.get? l).any body.contains
-    let exits := [t, f].filter (!inBody ·)
-    if exits.length == 1 then
-      let key := (h, fr.blk)
-      let cnt := fr.iters.getD key 0 + 1
-      modFrame fun f => { f with iters := f.iters.insert key cnt }
-      if cnt > ctx.unroll then
-        mark "loop unroll bound reached"
-        let ex := exits[0]!
-        if ex == t then assume ce mt else assume (← tm (notT ce)) mf
-        if cx.dd then modSt fun s => { s with pcDd := true }
-        goto ex
-        return false
+  let loopExit? : Option (Nat × String) :=
+    match fi.headerOf.get? fr.blk with
+    | some h =>
+      let body := (fi.body.get? h).getD {}
+      let inBody (l : String) : Bool := (fi.labels.get? l).any body.contains
+      let exits := [t, f].filter (!inBody ·)
+      if exits.length == 1 then some (h, exits[0]!) else none
+    | none => none
+  let .s cx := c | do
+    let goT := c.iv % 2 == 1
+    let tgt := if goT then t else f
+    if let some (h, ex) := loopExit? then
+      if ex != tgt && ctx.unroll ≥ 64 then
+        let key := (h, fr.blk)
+        let cnt := fr.iters.getD key 0 + 1
+        modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
+        if cnt > ctx.unroll then
+          let ce := if goT then Tm.tt else Tm.ff
+          if ← trySummarizeAffineLoop h cv t f ce goT (!goT) none none false then return false
+    goto tgt
+    return false
+  let ce := cx.e
+  let (okT, okF, mt, mf) ← split ce
+  if !okT then
+    if let some (h, ex) := loopExit? then
+      if ex != f && ctx.unroll ≥ 64 then
+        let key := (h, fr.blk)
+        let cnt := fr.iters.getD key 0 + 1
+        modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
+        if cnt > ctx.unroll then
+          if ← trySummarizeAffineLoop h cv t f ce okT okF mt mf cx.dd then return false
+    goto f
+    return false
+  if !okF then
+    if let some (h, ex) := loopExit? then
+      if ex != t && ctx.unroll ≥ 64 then
+        let key := (h, fr.blk)
+        let cnt := fr.iters.getD key 0 + 1
+        modFrame fun fr => { fr with iters := fr.iters.insert key cnt }
+        if cnt > ctx.unroll then
+          if ← trySummarizeAffineLoop h cv t f ce okT okF mt mf cx.dd then return false
+    goto t
+    return false
+  if cx.dd || loopExit?.isNone then
+    if ← tryMerge cx t f then return false
+  if let some (h, ex) := loopExit? then
+    let key := (h, fr.blk)
+    let cnt := fr.iters.getD key 0 + 1
+    modFrame fun f => { f with iters := f.iters.insert key cnt }
+    if cnt > ctx.unroll then
+      if ← trySummarizeAffineLoop h cv t f ce okT okF mt mf cx.dd then return false
+      mark "loop unroll bound reached"
+      if ex == t then assume ce mt else assume (← tm (notT ce)) mf
+      if cx.dd then modSt fun s => { s with pcDd := true }
+      goto ex
+      return false
   let st ← getSt
   let (_, st2) ← onSt st do
     assume (← tm (notT ce)) mf

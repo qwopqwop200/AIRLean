@@ -147,12 +147,14 @@ def answerText (ans : Answer) (names : Nat → String) : String :=
   | .error e => s!"error {e}"
 
 /-- `fault_query`: (hypotheses, claim) with the witness thread's coordinates substituted. -/
-def faultQuery (formula : Tm) (tg lid : Array Nat) (symVals : Array (String × Nat) := #[]) :
+def faultQuery (formula : Tm) (tg lid : Array Nat) (symVals : Array (String × Nat) := #[])
+    (loopVals : Array (Nat × Nat) := #[]) :
     EM (Array Tm × Tm) := do
   let e ← get
   let mut sub : Std.HashMap Nat Tm := {}
   for (k, v) in e.tgVars do sub := sub.insert v (Tm.c tg[k]! (e.tab.node! v).w)
   for (k, v) in e.lidVars do sub := sub.insert v (Tm.c lid[k]! (e.tab.node! v).w)
+  for (v, val) in loopVals do sub := sub.insert v (Tm.c val (e.tab.node! v).w)
   if let some sp := e.sym then
     for (n, x) in sp.names.zip (sp.inputs e.tab) do
       let v := ((symVals.find? (·.1 == n)).map (·.2)).getD 0
@@ -308,9 +310,10 @@ def checkAir (inp : Input) (kind : String) (line : Nat) (tg lid : Array Nat) (hy
 
 /-- `check._lean_check`: (may the finding be DEFINITE, symbcheck's answer, path); `inp`: the
 launch of the witness (in size mode the concrete one, `concretize`). -/
-def leanCheck (inp : Input) (cand : Cand) (tg lid : Array Nat) (symVals : Array (String × Nat)) :
+def leanCheck (inp : Input) (cand : Cand) (tg lid : Array Nat) (symVals : Array (String × Nat))
+    (loopVals : Array (Nat × Nat) := #[]) :
     EM (Bool × String × String) := do
-  let (hyps, claim) ← faultQuery cand.formula tg lid symVals
+  let (hyps, claim) ← faultQuery cand.formula tg lid symVals loopVals
   -- the allocation ids of the engine's `concOk`
   if inp.mem.allocs.size == (← read).inp.mem.allocs.size then
     let airLine := if cand.kind == "int-overflow" then cand.useLine else cand.line
@@ -514,13 +517,14 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
               | some (.ok i) => i
               | _ => inp
             | none => inp
-          let (ok, text, path) ← leanCheck inpC cand tg lid sv
+          let loopVals := (← get).loopVars.map fun v => (v, m.getD v 0)
+          let (ok, text, path) ← leanCheck inpC cand tg lid sv loopVals
           let lane : Option (Array Nat) := (f.getObjValAs? (Array (Array Nat)) "thread").toOption.bind (·[1]?)
           let mut res := (ok, text, path, lid)
           if !ok then
             if let some ln := lane then
               if ln != lid then
-                let (ok2, text2, path2) ← leanCheck inpC cand tg ln sv
+                let (ok2, text2, path2) ← leanCheck inpC cand tg ln sv loopVals
                 if ok2 then res := (ok2, text2, path2, ln)
           let (ok, text, path, wl) := res
           if ok then
