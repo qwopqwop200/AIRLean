@@ -129,29 +129,64 @@ structure EncInfo where
   mtl4 : Bool := false
   deriving DecidableEq
 
-/-- A GPU operation (`hazard.Op`). -/
+/-- Compute, blit, and ML stage bits (`MTLStageDispatch`, `MTLStageBlit`,
+`MTLStageMachineLearning`), and Metal 4 cache-flushing visibility bits
+(`MTL4VisibilityOptionDevice | MTL4VisibilityOptionResourceAlias`). -/
+def stageDispatch : Nat := 1 <<< 27
+def stageBlit : Nat := 1 <<< 28
+def stageML : Nat := 1 <<< 30
+def stageCompute : Nat := stageDispatch ||| stageBlit
+def visDevice : Nat := 1 ||| 2
+
+/-- A GPU operation (`hazard.Op`). `stage`: `MTLStages` bit of this operation (dispatch, blit,
+or ML; defaults to `stageDispatch` for legacy JSON without stage info). -/
 structure Op where
   n : Nat
   enc : Nat
   cb : Nat
   bufs : List Nat         -- uids of the bound buffers
+  stage : Nat := stageDispatch
   deriving DecidableEq
 
-/-- A memory barrier event. `buffers`: no resource list and the scope includes
-`MTLBarrierScopeBuffers` (`buf_barriers`); `res`: the resource list (`res_barriers`). -/
+/-- A memory barrier event. For Metal 3 (`m4 = false`): `buffers` (no resource list and scope
+includes `MTLBarrierScopeBuffers`) or `res` (resource list). For Metal 4 (`m4 = true`):
+stage-exact, visibility-aware `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`. -/
 structure Barrier where
   enc : Nat
   n : Nat
   buffers : Bool
   res : List Nat
+  m4 : Bool := false
+  after : Nat := 0
+  before : Nat := 0
+  vis : Nat := 0
   deriving DecidableEq
 
-/-- A fence update or wait (`Trace.fence_updates`, `Trace.fence_waits`). -/
+/-- Whether a Metal 4 barrier flushes device/alias caches (`vis` includes Device or ResourceAlias). -/
+def Barrier.visOk (br : Barrier) : Bool := (br.vis &&& visDevice) != 0
+
+/-- A fence update or wait (`Trace.fence_updates`, `Trace.fence_waits`). `stages = none` for
+Metal 3 encoder-wide fences; `stages = some s` for Metal 4 stage- and position-exact fences. -/
 structure FenceEv where
   n : Nat
   enc : Nat
   fence : Nat
+  stages : Option Nat := none
   deriving DecidableEq
+
+/-- Whether fence update `u` covers operation `a` in its encoder (`a.n < u.n` and matching
+stage for Metal 4; always true for Metal 3). -/
+def FenceEv.coversUpd (u : FenceEv) (a : Op) : Bool :=
+  match u.stages with
+  | none => true
+  | some s => decide (a.n < u.n) && (s &&& a.stage) != 0
+
+/-- Whether fence wait `w` covers operation `b` in its encoder (`w.n < b.n` and matching stage
+for Metal 4; always true for Metal 3). -/
+def FenceEv.coversWait (w : FenceEv) (b : Op) : Bool :=
+  match w.stages with
+  | none => true
+  | some s => decide (w.n < b.n) && (s &&& b.stage) != 0
 
 /-- An event signal or wait encoded in a command buffer (`Trace.signals`, `Trace.waits`). -/
 structure EvCmd where
@@ -185,9 +220,6 @@ structure IcbCall where
   hi : Nat
   deriving DecidableEq
 
-/-- Compute/blit stage bits (`MTLStageDispatch | MTLStageBlit`). -/
-def stageCompute : Nat := (1 <<< 27) ||| (1 <<< 28)
-
 /-- A Metal 4 queue-level barrier (`q_barrier` event): consumer (`barrierAfterQueueStages:`)
 or producer (`barrierAfterStages:beforeQueueStages:`). -/
 structure QBarrier where
@@ -200,8 +232,11 @@ structure QBarrier where
   vis : Nat
   deriving DecidableEq
 
+/-- Whether a Metal 4 queue barrier flushes caches (`Device` or `ResourceAlias`). -/
+def QBarrier.visOk (qb : QBarrier) : Bool := (qb.vis &&& visDevice) != 0
+
 def QBarrier.effective (qb : QBarrier) : Bool :=
-  qb.vis != 0 && (qb.after &&& stageCompute) != 0 && (qb.before &&& stageCompute) != 0
+  qb.visOk && (qb.after &&& stageCompute) != 0 && (qb.before &&& stageCompute) != 0
 
 /-- A Metal 4 queue-level event signal or wait (`q_signal`, `q_wait`). -/
 structure QEvCmd where
@@ -321,11 +356,13 @@ def queuedOf (c : Nat) : Option Nat := (t.cb c).bind CBInfo.queued
 /-- The queue position of encoder `e`'s command buffer. -/
 def encQueued (e : Nat) : Option Nat := (t.enc e).bind fun i => queuedOf t i.cb
 
-/-- `Order._build`, fences: an update of `f` anywhere in `e1`, a wait for `f` in `e2` after it in
-call order, or with `e2`'s command buffer behind `e1`'s in the queue (the GPU meets the update
-first even when the wait was encoded earlier). -/
+/-- `Order._build`, Metal 3 fences: an encoder-wide update of `f` anywhere in `e1`
+(`stages = none`), a wait for `f` in `e2` (`stages = none`) after it in call order, or with
+`e2`'s command buffer behind `e1`'s in the queue. Metal 4 stage/position-exact fences
+(`stages = some _`) are handled by `M4Ord`. -/
 def FenceE (e1 e2 : Nat) : Prop :=
-  e1 ≠ e2 ∧ ∃ u ∈ t.fenceUpd, ∃ w ∈ t.fenceWait, u.enc = e1 ∧ w.enc = e2 ∧ u.fence = w.fence ∧
+  e1 ≠ e2 ∧ ∃ u ∈ t.fenceUpd, ∃ w ∈ t.fenceWait,
+    u.stages = none ∧ w.stages = none ∧ u.enc = e1 ∧ w.enc = e2 ∧ u.fence = w.fence ∧
     (u.n < w.n ∨ ∃ k1 ∈ (encQueued t e1).toList, ∃ k2 ∈ (encQueued t e2).toList, k1 < k2)
 
 /-- `vals` in `Order._build`: the values event `ev` is signalled or set to. -/
@@ -361,6 +398,9 @@ def PriorEnc (e1 e2 : Nat) : Prop :=
     (i1.cb = i2.cb ∧ i1.n < i2.n) ∨
     (∃ c1 ∈ (t.cb i1.cb).toList, ∃ c2 ∈ (t.cb i2.cb).toList,
       c1.q ≠ 0 ∧ c1.q = c2.q ∧ ∃ k1 ∈ c1.commit.toList, ∃ k2 ∈ c2.commit.toList, k1 < k2)
+
+instance decPriorEnc (e1 e2 : Nat) : Decidable (PriorEnc t e1 e2) := by
+  unfold PriorEnc; infer_instance
 
 /-- A Metal 4 consumer or producer queue barrier ordering `e1` before `e2`. -/
 def QBarrierE (e1 e2 : Nat) : Prop :=
@@ -443,13 +483,14 @@ def StepEv (s ev v : Nat) : Prop :=
   (∃ h ∈ t.hostSig, h.n = s ∧ h.ev = ev ∧ h.v = v) ∨
   (∃ g ∈ t.qSignals, g.n = s ∧ g.ev = ev ∧ g.v = v)
 
-/-- `Order._succ` (`bv`: the former `Order(by_value=True)`): encoder edges (fences, tracked resources, MLX
-fence kernels, Metal 4 queue barriers); an encoder before a signal → the node of the signalled value;
-a value's node → the next lower value's (`bv` only); the node of the least value `≥ w` → the encoders
-after a wait for `w`; a host step → the encoders of the command buffer it commits and the nodes of
-that command buffer's signals, or the node of the value it sets. -/
+/-- `Order._succ` (`bv`: the former `Order(by_value=True)`): encoder edges (Metal 3 fences,
+tracked resources, MLX fence kernels); an encoder before a signal → the node of the signalled
+value; a value's node → the next lower value's (`bv` only); the node of the least value `≥ w` →
+the encoders after a wait for `w`; a host step → the encoders of the command buffer it commits
+and the nodes of that command buffer's signals, or the node of the value it sets. Metal 4
+stage/position-exact queue barriers and fences are decided by `M4Ord`. -/
 def GE (bv : Bool) : Node → Node → Prop
-  | .enc e1, .enc e2 => FenceE t e1 e2 ∨ TrackedE t mw e1 e2 ∨ MlxE t bv e1 e2 ∨ QBarrierE t e1 e2
+  | .enc e1, .enc e2 => FenceE t e1 e2 ∨ TrackedE t mw e1 e2 ∨ MlxE t bv e1 e2
   | .enc e, .ev ev v => SigEnc t e ev v
   | .ev ev v, .ev ev' v' => bv = true ∧ ev' = ev ∧ v' < v ∧ v ∈ vals t ev ∧ v' ∈ vals t ev
   | .ev ev v, .enc e =>
@@ -512,10 +553,38 @@ def MayReachR (b a : Op) : Prop :=
   (∃ ib ∈ (t.enc b.enc).toList, ∃ p ∈ t.encs, ib.n ≤ p.2.n ∧ R (.enc p.1) (.enc a.enc)) ∨
   ∃ s ∈ stepTimes t, b.n < s ∧ R (.step s) (.enc a.enc)
 
-/-- A memory barrier of `a`'s encoder between `a` and `b` that covers buffer `u`
+/-- A Metal 3 memory barrier of `a`'s encoder between `a` and `b` that covers buffer `u`
 (`Order.ordered`, `buf_barriers` / `res_barriers`). -/
 def BarrierBetween (a b : Op) (u : Nat) : Prop :=
-  ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n ∧ (br.buffers = true ∨ u ∈ br.res)
+  ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n ∧ br.m4 = false ∧
+    (br.buffers = true ∨ u ∈ br.res)
+
+/-- Insertion sort of barriers by ascending event position `n`. -/
+def insBar (x : Barrier) : List Barrier → List Barrier
+  | [] => [x]
+  | y :: ys => if x.n ≤ y.n then x :: y :: ys else y :: insBar x ys
+
+def sortBars : List Barrier → List Barrier
+  | [] => []
+  | x :: xs => insBar x (sortBars xs)
+
+/-- One step of stage-mask reachability across a visibility-effective Metal 4 intra-encoder barrier. -/
+def m4StageStep (init : Nat) (reached : Nat) (br : Barrier) : Nat :=
+  if ((init ||| reached) &&& br.after) != 0 then reached ||| br.before else reached
+
+/-- Visibility-effective Metal 4 intra-encoder barriers of `enc`, sorted by position `n`. -/
+def m4BarsEnc (enc : Nat) : List Barrier :=
+  sortBars (t.barriers.filter fun br => br.enc == enc && br.m4 && br.visOk)
+
+/-- Stage mask reachable from `init` across one or more visibility-effective Metal 4 intra-encoder
+barriers in `enc` strictly between `lo` and `hi` (in ascending position order). -/
+def m4ReachStages (enc lo hi init : Nat) : Nat :=
+  ((m4BarsEnc t enc).filter fun br => decide (lo < br.n) && decide (br.n < hi)).foldl
+    (m4StageStep init) 0
+
+/-- Stage-exact, visibility-aware Metal 4 intra-encoder barrier chain between `a` and `b`. -/
+def M4BarrierBetween (a b : Op) : Prop :=
+  (m4ReachStages t a.enc a.n b.n a.stage &&& b.stage) != 0
 
 /-- `a` and `b` are commands of one `executeCommandsInBuffer` call of `a`'s encoder: the call's
 positions include both. -/
@@ -524,10 +593,10 @@ def InCall (a b : Op) : Prop :=
 
 /-- `Order.ordered`, same encoder: blit encoders and serial compute encoders order their
 commands, but not two commands of one indirect command buffer call; concurrent ones need a
-barrier that covers the buffer. -/
+Metal 3 barrier covering the buffer or a stage- and visibility-effective Metal 4 barrier chain. -/
 def IntraOrdered (a b : Op) (u : Nat) : Prop :=
   ∀ i ∈ (t.enc a.enc).toList, i.compute = false ∨ (i.concurrent = false ∧ ¬ InCall t a b) ∨
-    BarrierBetween t a b u
+    BarrierBetween t a b u ∨ M4BarrierBetween t a b
 
 /-- `Order.ordered`: a tracked buffer orders Metal 3 operations of different encoders unless
 `Order.relation` is "cross-queue" (one command buffer, or one known queue). Metal 4 has no
@@ -535,6 +604,101 @@ automatic hazard tracking. -/
 def Shortcut (a b : Op) (u : Nat) : Prop :=
   t.untracked u = false ∧ isMtl4 t a = false ∧ isMtl4 t b = false ∧
     (a.cb = b.cb ∨ ∃ ca ∈ (t.cb a.cb).toList, ∃ cb ∈ (t.cb b.cb).toList, ca.q ≠ 0 ∧ ca.q = cb.q)
+
+/-- Whether the trace carries any Metal 4 cross-encoder synchronisation (`q_barrier` or
+stage-annotated Metal 4 fence); `false` on all Metal 3 traces (O(1) fast path). -/
+def hasM4Cross : Bool :=
+  !t.qBarriers.isEmpty || t.fenceUpd.any (·.stages.isSome) || t.fenceWait.any (·.stages.isSome)
+
+/-- A Metal 4 fence update/wait match (at least one side carries Metal 4 `stages`). -/
+def m4FencePair (u w : FenceEv) : Bool :=
+  (u.stages.isSome || w.stages.isSome) && u.enc != w.enc && u.fence == w.fence &&
+    (decide (u.n < w.n) ||
+      match encQueued t u.enc, encQueued t w.enc with
+      | some k1, some k2 => decide (k1 < k2)
+      | _, _ => false)
+
+/-- Inside one encoder, stage mask `st1` at `n1` reaches `st2` at `n2` (`n1 < n2`) either by
+direct stage overlap or through visibility-effective Metal 4 intra-encoder barriers. -/
+def m4StageBridge (enc n1 st1 n2 st2 : Nat) : Bool :=
+  decide (n1 < n2) && (((st1 ||| m4ReachStages t enc n1 n2 st1) &&& st2) != 0)
+
+def m4FenceStep (cur : List FenceEv) : List FenceEv :=
+  let next := t.fenceUpd.filter fun u2 =>
+    u2.stages.isSome && !cur.contains u2 &&
+    cur.any fun u1 => t.fenceWait.any fun w1 =>
+      m4FencePair t u1 w1 && w1.enc == u2.enc &&
+      m4StageBridge t w1.enc w1.n (w1.stages.getD stageCompute) u2.n (u2.stages.getD stageCompute)
+  if next.isEmpty then cur else cur ++ next
+
+def m4FenceClosureGo : Nat → List FenceEv → List FenceEv
+  | 0, cur => cur
+  | k + 1, cur =>
+    let cur' := m4FenceStep t cur
+    if cur'.length == cur.length then cur else m4FenceClosureGo k cur'
+
+/-- All Metal 4 fence updates reachable from operation `a` by 0 or more Metal 4 fence hops. -/
+def m4FenceReach (a : Op) : List FenceEv :=
+  let init := t.fenceUpd.filter fun u => u.enc == a.enc && u.coversUpd a &&
+    (u.stages.isSome || t.fenceWait.any fun w => w.fence == u.fence && w.stages.isSome)
+  m4FenceClosureGo t t.fenceUpd.length init
+
+/-- Stage-exact, position-exact, visibility-aware direct Metal 4 ordering from `a` to `b`
+(`a.enc ≠ b.enc`): consumer `q_barrier` in `b.enc` (`qb.n < b.n`), producer `q_barrier` in
+`a.enc` (`a.n < qb.n`) or an intermediate encoder (`PriorEnc` on both sides), Metal 4 fence
+chains (`u.coversUpd a` -> `w.coversWait b`), or a Metal 4 fence chain bridged to a producer
+`q_barrier`. -/
+def m4Direct (a b : Op) : Bool :=
+  a.enc != b.enc && (
+    t.qBarriers.any (fun qb =>
+      qb.visOk && (qb.after &&& a.stage) != 0 && (qb.before &&& b.stage) != 0 &&
+      if !qb.isProducer then
+        qb.enc == b.enc && decide (qb.n < b.n) && decide (PriorEnc t a.enc b.enc)
+      else
+        (qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc b.enc)) ||
+        (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc b.enc))) ||
+    (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
+      m4FencePair t u w && (
+        (w.enc == b.enc && w.coversWait b) ||
+        (decide (PriorEnc t w.enc b.enc) && t.qBarriers.any fun qb =>
+          qb.visOk && qb.isProducer && qb.enc == w.enc &&
+          m4StageBridge t w.enc w.n (w.stages.getD stageCompute) qb.n qb.after &&
+          (qb.before &&& b.stage) != 0))))
+
+/-- Operation `a` is ordered before encoder `em` (`a.enc ≠ em`) by a stage/position/visibility-exact
+Metal 4 queue barrier or fence chain (for chaining into encoder-wide `GE`/host sync). -/
+def m4Out (a : Op) (em : Nat) : Bool :=
+  a.enc != em && (
+    t.qBarriers.any (fun qb =>
+      qb.visOk && (qb.after &&& a.stage) != 0 && qb.before != 0 &&
+      if !qb.isProducer then qb.enc == em && decide (PriorEnc t a.enc em)
+      else (qb.enc == a.enc && decide (a.n < qb.n) && decide (PriorEnc t a.enc em)) ||
+           (decide (PriorEnc t a.enc qb.enc) && decide (PriorEnc t qb.enc em))) ||
+    (m4FenceReach t a).any (fun u => t.fenceWait.any fun w =>
+      w.enc == em && m4FencePair t u w && (w.stages.getD stageCompute) != 0))
+
+/-- Encoder `em` is ordered before operation `b` (`em ≠ b.enc`) by a stage/position/visibility-exact
+Metal 4 queue barrier or fence (for chaining after encoder-wide `GE`/host sync). -/
+def m4In (em : Nat) (b : Op) : Bool :=
+  em != b.enc && (
+    t.qBarriers.any (fun qb =>
+      qb.visOk && qb.after != 0 && (qb.before &&& b.stage) != 0 &&
+      if !qb.isProducer then qb.enc == b.enc && decide (qb.n < b.n) && decide (PriorEnc t em b.enc)
+      else (qb.enc == em && decide (PriorEnc t em b.enc)) ||
+           (decide (PriorEnc t em qb.enc) && decide (PriorEnc t qb.enc b.enc))) ||
+    t.fenceUpd.any (fun u => u.enc == em && (u.stages.getD stageCompute) != 0 &&
+      t.fenceWait.any fun w => w.enc == b.enc && m4FencePair t u w && w.coversWait b))
+
+/-- Metal 4 cross-encoder ordering from `a` to `b`, combining `m4Direct` with `m4Out` → `GE`/host
+reachability and `GE` reachability → `m4In`. -/
+def M4Ord (R : Node → Node → Prop) (bv : Bool) (tm : Nat → List Nat) (a b : Op) : Prop :=
+  hasM4Cross t = true ∧ a.enc ≠ b.enc ∧ (
+    m4Direct t a b = true ∨
+    (∃ em ∈ t.encs.map Prod.fst, em ≠ b.enc ∧ m4Out t a em = true ∧
+      (R (.enc em) (.enc b.enc) ∨ HopR t R tm em b)) ∨
+    (∃ em ∈ t.encs.map Prod.fst, em ≠ a.enc ∧
+      (∃ z ∈ nodes t, GE t mw bv (.enc a.enc) z ∧ R z (.enc em)) ∧
+      m4In t em b = true))
 
 end Checker
 
@@ -554,8 +718,6 @@ instance decEncBeforeQ (e q n : Nat) : Decidable (EncBeforeQ t e q n) := by
   unfold EncBeforeQ; infer_instance
 instance decEncAfterQ (e q n : Nat) : Decidable (EncAfterQ t e q n) := by
   unfold EncAfterQ; infer_instance
-instance decPriorEnc (e1 e2 : Nat) : Decidable (PriorEnc t e1 e2) := by
-  unfold PriorEnc; infer_instance
 instance decQBarrierE (e1 e2 : Nat) : Decidable (QBarrierE t e1 e2) := by
   unfold QBarrierE; infer_instance
 instance decSigEnc (e ev v : Nat) : Decidable (SigEnc t e ev v) := by
@@ -585,10 +747,15 @@ instance decReachR (bv : Bool) (tm : Nat → List Nat) (a b : Op) :
 instance decMayReachR (b a : Op) : Decidable (MayReachR t R b a) := by
   unfold MayReachR; infer_instance
 instance decInCall (a b : Op) : Decidable (InCall t a b) := by unfold InCall; infer_instance
+instance decM4BarrierBetween (a b : Op) : Decidable (M4BarrierBetween t a b) := by
+  unfold M4BarrierBetween; infer_instance
 instance decIntraOrdered (a b : Op) (u : Nat) : Decidable (IntraOrdered t a b u) := by
-  unfold IntraOrdered BarrierBetween InCall; infer_instance
+  unfold IntraOrdered BarrierBetween M4BarrierBetween InCall; infer_instance
 instance decShortcut (a b : Op) (u : Nat) : Decidable (Shortcut t a b u) := by
   unfold Shortcut; infer_instance
+instance decM4Ord (bv : Bool) (tm : Nat → List Nat) (a b : Op) :
+    Decidable (M4Ord t mw R bv tm a b) := by
+  unfold M4Ord; infer_instance
 
 end Dec
 
@@ -605,18 +772,24 @@ variable (t : Trace) (mw : Op → Nat → Bool) (Rt Rf : Node → Node → Prop)
 /-- `Order.ordered(a, b, u)` says "ordered" (`Rt`: reachability in the forward graph). -/
 def FwdOrd (a b : Op) (u : Nat) : Prop :=
   (a.enc = b.enc ∧ IntraOrdered t a b u) ∨
-  (a.enc ≠ b.enc ∧ (Shortcut t a b u ∨ ReachR t mw Rt true (hostTimes t) a b))
+  (a.enc ≠ b.enc ∧ (Shortcut t a b u ∨ ReachR t mw Rt true (hostTimes t) a b ∨
+    M4Ord t mw Rt true (hostTimes t) a b))
 
 /-- `Order.ordered(a, b, u)` says "-serialized" (when it does not say "ordered"). -/
 def FwdWeak (a b : Op) (u : Nat) : Prop :=
-  a.enc ≠ b.enc ∧ ¬ Shortcut t a b u ∧ ReachR t mw Rt true (laxTimes t) a b
+  a.enc ≠ b.enc ∧ ¬ Shortcut t a b u ∧ (ReachR t mw Rt true (laxTimes t) a b ∨
+    M4Ord t mw Rt true (laxTimes t) a b)
 
 /-- The reverse check of the former `unordered_pair` says `True` (`Rf`: reachability in the
 graph of the former `Order(by_value=False)`). -/
-def RevOrd (a b : Op) : Prop := MayReachR t Rf b a ∧ ReachR t mw Rf false (hostTimes t) b a
+def RevOrd (a b : Op) : Prop :=
+  (MayReachR t Rf b a ∧ ReachR t mw Rf false (hostTimes t) b a) ∨
+  M4Ord t mw Rf false (hostTimes t) b a
 
 /-- The reverse check says `"weak"` (when it does not say `True`). -/
-def RevWeak (a b : Op) : Prop := MayReachR t Rf b a ∧ ReachR t mw Rf false (laxTimes t) b a
+def RevWeak (a b : Op) : Prop :=
+  (MayReachR t Rf b a ∧ ReachR t mw Rf false (laxTimes t) b a) ∨
+  M4Ord t mw Rf false (laxTimes t) b a
 
 instance decFwdOrd [DecidableRel Rt] (a b : Op) (u : Nat) : Decidable (FwdOrd t mw Rt a b u) := by
   unfold FwdOrd; infer_instance
@@ -667,7 +840,7 @@ def SpecTracked (e1 e2 : Nat) : Prop :=
 
 /-- Encoder-to-encoder edges carried out by the GPU. -/
 def SpecGpu (bv : Bool) (e1 e2 : Nat) : Prop :=
-  FenceE t e1 e2 ∨ EventE t bv e1 e2 ∨ MlxE t bv e1 e2 ∨ SpecTracked t mwR e1 e2 ∨ QBarrierE t e1 e2
+  FenceE t e1 e2 ∨ EventE t bv e1 e2 ∨ MlxE t bv e1 e2 ∨ SpecTracked t mwR e1 e2
 
 /-- Host step `s` starts encoder `e`: it commits `e`'s command buffer, or sets / commits / queues a
 signal that releases a wait before `e`. -/
@@ -691,7 +864,11 @@ inductive IntraE (u : Nat) : Op → Op → Prop
   | serial {a b : Op} {i : EncInfo} : a.enc = b.enc → t.enc a.enc = some i →
       i.concurrent = false → a.n < b.n → ¬ InCall t a b → IntraE u a b
   | barrier {a b : Op} {br : Barrier} : a.enc = b.enc → br ∈ t.barriers → br.enc = a.enc →
-      a.n < br.n → br.n < b.n → (br.buffers = true ∨ u ∈ br.res) → IntraE u a b
+      a.n < br.n → br.n < b.n → br.m4 = false → (br.buffers = true ∨ u ∈ br.res) → IntraE u a b
+  | m4barrier {a b : Op} {br : Barrier} : a.enc = b.enc → br ∈ t.barriers → br.enc = a.enc →
+      a.n < br.n → br.n < b.n → br.m4 = true → br.visOk = true →
+      (br.after &&& a.stage) != 0 → (br.before &&& b.stage) != 0 →
+      (∃ k, a.stage = 1 <<< k) → (∃ k, b.stage = 1 <<< k) → IntraE u a b
 
 /-- Operation-level edges for buffer `u`: inside an encoder, or between different encoders. -/
 inductive OpE (tm : Nat → List Nat) (bv : Bool) (u : Nat) : Op → Op → Prop
@@ -923,12 +1100,11 @@ theorem commit_mem_steps {c : Nat} {ci : CBInfo} {s : Nat} (hc : ci ∈ (t.cb c)
 /-- Every edge ends at a node of `nodes`. -/
 theorem target_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → y ∈ nodes t
   | .enc _, .enc _, h => by
-    rcases h with ⟨_, _, _, w, hw, _, rfl, _⟩ | ⟨_, o, ho, rfl, _⟩ | ⟨_, _, _, m2, hm2, _, _, _, _, rfl, _⟩ |
-      ⟨⟨_, _, _, i2, hi2, _⟩, _⟩
+    rcases h with ⟨_, _, _, w, hw, _, _, _, rfl, _⟩ | ⟨_, o, ho, rfl, _⟩ |
+      ⟨_, _, _, m2, hm2, _, _, _, _, rfl, _⟩
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inl ⟨w, hw, rfl⟩)))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨o, ho, rfl⟩))))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inr ⟨m2, hm2, rfl⟩))))
-    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi2))
   | .enc _, .ev _ _, h => by
     rcases h with ⟨g, hg, rfl, rfl, _⟩ | ⟨g, hg, rfl, rfl, _⟩
     · exact ev_mem_nodes t (Or.inl ⟨g, hg, rfl, rfl⟩)
@@ -955,14 +1131,12 @@ theorem target_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → y ∈ node
 /-- Every edge starts at a node of `nodes`. -/
 theorem source_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → x ∈ nodes t
   | .enc _, .enc _, h => by
-    rcases h with ⟨_, u, hu, _, _, rfl, _⟩ | ⟨_, o, ho, _, uu, _, q, _, ⟨w, hw, _, rfl⟩ |
-      ⟨_, r, hr, _, _, _, rfl, _⟩⟩ | ⟨_, m1, hm1, _, _, _, _, _, rfl, _⟩ |
-      ⟨⟨_, i1, hi1, _⟩, _⟩
+    rcases h with ⟨_, u, hu, _, _, _, _, rfl, _⟩ | ⟨_, o, ho, _, uu, _, q, _, ⟨w, hw, _, rfl⟩ |
+      ⟨_, r, hr, _, _, _, rfl, _⟩⟩ | ⟨_, m1, hm1, _, _, _, _, _, rfl, _⟩
     · exact enc_mem_nodes t (Or.inr (Or.inl ⟨u, hu, rfl⟩))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨w, hw, rfl⟩))))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨r, hr, rfl⟩))))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inr ⟨m1, hm1, rfl⟩))))
-    · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi1))
   | .enc _, .ev _ _, h => by
     rcases h with ⟨_, _, _, _, i, hi, _⟩ | ⟨_, _, _, _, _, i, hi, _⟩
     · exact enc_mem_nodes t (Or.inl (enc_mem_keys t hi))
@@ -997,12 +1171,11 @@ theorem releases_mono {l : List Nat} {v w : Nat} (bv : Bool) (h : Releases false
 /-- The exact graph is part of the generous one. -/
 theorem ge_mono (bv : Bool) : ∀ x y, GE t mw false x y → GE t mw bv x y
   | .enc _, .enc _, h => by
-    rcases h with h | h | ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2, hr⟩ | h
+    rcases h with h | h | ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2, hr⟩
     · exact Or.inl h
     · exact Or.inr (Or.inl h)
-    · exact Or.inr (Or.inr (Or.inl ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2,
-        fun v hv w hw' => releases_mono bv (hr v hv w hw')⟩))
-    · exact Or.inr (Or.inr (Or.inr h))
+    · exact Or.inr (Or.inr ⟨hne, m1, h1, m2, h2, hu, hw, hf, he1, he2,
+        fun v hv w hw' => releases_mono bv (hr v hv w hw')⟩)
   | .enc _, .ev _ _, h => h
   | .ev _ _, .ev _ _, h => absurd h.1 (by decide)
   | .ev _ _, .enc _, h => h
@@ -1052,15 +1225,14 @@ theorem star_enc {r : Nat → Nat → Prop} {bv : Bool}
 
 theorem gpu_star (hn : DistinctN t) (hmw : ∀ o u, mwR o u = true → mw o u = true) (bv : Bool)
     {e1 e2 : Nat} (h : SpecGpu t mwR bv e1 e2) : Star (GE t mw bv) (.enc e1) (.enc e2) := by
-  rcases h with h | ⟨ev, v, hsig, hwait⟩ | h | ⟨u, q, o1, o2, ⟨h1, h2, hne, hlt, hw⟩, rfl, rfl⟩ | h
+  rcases h with h | ⟨ev, v, hsig, hwait⟩ | h | ⟨u, q, o1, o2, ⟨h1, h2, hne, hlt, hw⟩, rfl, rfl⟩
   · exact Star.single (Or.inl h)
   · exact Star.trans (Star.single (show GE t mw bv (.enc e1) (.ev ev v) from hsig))
       (ev_to_wait t mw bv (sigEnc_mem_vals t hsig) hwait)
-  · exact Star.single (Or.inr (Or.inr (Or.inl h)))
+  · exact Star.single (Or.inr (Or.inr h))
   · have hp : TPair t mw u q o1 o2 := ⟨h1, h2, hne, hlt, hw.imp (hmw _ _) (hmw _ _)⟩
     exact star_enc t mw (fun _ _ h => Or.inr (Or.inl h))
       (tracked_closure t mw hn (tkey t o2 + 1) o1 o2 (Nat.lt_succ_self _) hp)
-  · exact Star.single (Or.inr (Or.inr (Or.inr h)))
 
 theorem step_star (bv : Bool) {s e : Nat} (h : StepTo t bv s e) :
     Star (GE t mw bv) (.step s) (.enc e) := by
@@ -1132,10 +1304,277 @@ theorem may_found (hwf : OpWf t) (hn : DistinctN t)
     have := hc k x (Star.trans (Star.single hstep) hbx) ix hix h hh
     exact Or.inr ⟨s, hs, by omega, hsa⟩
 
+/-! ## Metal 4 stage-exact intra-encoder barrier chain lemmas -/
+
+private def bitSub (a b : Nat) : Prop := ∀ k, a.testBit k = true → b.testBit k = true
+
+private theorem bitSub_refl (a : Nat) : bitSub a a := fun _ h => h
+private theorem bitSub_trans {a b c : Nat} (h1 : bitSub a b) (h2 : bitSub b c) : bitSub a c :=
+  fun k hk => h2 k (h1 k hk)
+private theorem bitSub_or_left (a b : Nat) : bitSub a (a ||| b) := by
+  intro k hk; simp [Nat.testBit_or, hk]
+private theorem bitSub_or_right (a b : Nat) : bitSub b (a ||| b) := by
+  intro k hk; simp [Nat.testBit_or, hk]
+private theorem bitSub_or_mono {a1 a2 b1 b2 : Nat} (h1 : bitSub a1 a2) (h2 : bitSub b1 b2) :
+    bitSub (a1 ||| b1) (a2 ||| b2) := by
+  intro k hk
+  simp only [Nat.testBit_or, Bool.or_eq_true] at hk ⊢
+  rcases hk with h | h
+  · exact Or.inl (h1 k h)
+  · exact Or.inr (h2 k h)
+
+private theorem and_ne_zero_iff (a b : Nat) : (a &&& b) ≠ 0 ↔ ∃ k, a.testBit k = true ∧ b.testBit k = true := by
+  constructor
+  · intro h
+    refine Classical.byContradiction fun hnone => h ?_
+    apply Nat.eq_of_testBit_eq
+    intro k
+    rw [Nat.testBit_and, Nat.zero_testBit]
+    cases ha : a.testBit k <;> cases hb : b.testBit k <;> simp_all
+  · rintro ⟨k, ha, hb⟩ heq
+    have := congrArg (·.testBit k) heq
+    simp [Nat.testBit_and, ha, hb] at this
+
+private theorem and_ne_zero_mono {a1 a2 b : Nat} (hsub : bitSub a1 a2) (h : (a1 &&& b) ≠ 0) :
+    (a2 &&& b) ≠ 0 := by
+  obtain ⟨k, h1, h2⟩ := (and_ne_zero_iff a1 b).mp h
+  exact (and_ne_zero_iff a2 b).mpr ⟨k, hsub k h1, h2⟩
+
+private theorem m4StageStep_ge (init r : Nat) (br : Barrier) : bitSub r (m4StageStep init r br) := by
+  unfold m4StageStep; split
+  · exact bitSub_or_left _ _
+  · exact bitSub_refl _
+
+private theorem m4StageStep_mono {init1 init2 r1 r2 : Nat} (hi : bitSub init1 init2)
+    (hr : bitSub r1 r2) (br : Barrier) : bitSub (m4StageStep init1 r1 br) (m4StageStep init2 r2 br) := by
+  unfold m4StageStep
+  split
+  · rename_i h1
+    have h1' : ((init1 ||| r1) &&& br.after) ≠ 0 := by simpa [bne_iff_ne] using h1
+    have h2 : ((init2 ||| r2) &&& br.after) ≠ 0 := and_ne_zero_mono (bitSub_or_mono hi hr) h1'
+    have h2b : (((init2 ||| r2) &&& br.after) != 0) = true := by simpa [bne_iff_ne] using h2
+    rw [ite_eq_left h2b]
+    exact bitSub_or_mono hr (bitSub_refl _)
+  · exact bitSub_trans hr (m4StageStep_ge init2 r2 br)
+
+private theorem foldl_m4StageStep_ge (init : Nat) : ∀ (l : List Barrier) (r : Nat),
+    bitSub r (l.foldl (m4StageStep init) r)
+  | [], r => bitSub_refl r
+  | br :: l, r => bitSub_trans (m4StageStep_ge init r br) (foldl_m4StageStep_ge init l _)
+
+private theorem foldl_m4StageStep_mono {init1 init2 : Nat} (hi : bitSub init1 init2) :
+    ∀ (l : List Barrier) {r1 r2 : Nat}, bitSub r1 r2 →
+      bitSub (l.foldl (m4StageStep init1) r1) (l.foldl (m4StageStep init2) r2)
+  | [], _, _, hr => hr
+  | br :: l, _, _, hr => foldl_m4StageStep_mono hi l (m4StageStep_mono hi hr br)
+
+private theorem foldl_m4StageStep_sublist (init : Nat) : ∀ {l1 l2 : List Barrier} {r : Nat},
+    l1.Sublist l2 → bitSub (l1.foldl (m4StageStep init) r) (l2.foldl (m4StageStep init) r)
+  | _, _, _, .slnil => bitSub_refl _
+  | _, _, r, .cons br h =>
+    bitSub_trans (foldl_m4StageStep_sublist init h)
+      (foldl_m4StageStep_mono (bitSub_refl init) _ (m4StageStep_ge init r br))
+  | _, _, _, .cons_cons _ h => by
+    simp only [List.foldl_cons]
+    exact foldl_m4StageStep_sublist init h
+
+private theorem mem_insBar (x y : Barrier) : ∀ (l : List Barrier),
+    y ∈ insBar x l ↔ y = x ∨ y ∈ l
+  | [] => by simp [insBar]
+  | z :: l => by
+    unfold insBar
+    split
+    · simp [List.mem_cons]
+    · simp only [List.mem_cons, mem_insBar x y l]
+      constructor
+      · rintro (rfl | rfl | h)
+        · exact Or.inr (Or.inl rfl)
+        · exact Or.inl rfl
+        · exact Or.inr (Or.inr h)
+      · rintro (rfl | rfl | h)
+        · exact Or.inr (Or.inl rfl)
+        · exact Or.inl rfl
+        · exact Or.inr (Or.inr h)
+
+private theorem mem_sortBars (y : Barrier) : ∀ (l : List Barrier), y ∈ sortBars l ↔ y ∈ l
+  | [] => by simp [sortBars]
+  | x :: l => by simp [sortBars, mem_insBar, mem_sortBars y l]
+
+private theorem insBar_pairwise (x : Barrier) : ∀ {l : List Barrier},
+    l.Pairwise (fun a b => a.n ≤ b.n) → (insBar x l).Pairwise (fun a b => a.n ≤ b.n)
+  | [], _ => List.pairwise_singleton _ _
+  | y :: l, hp => by
+    unfold insBar
+    split
+    · rename_i hxy
+      have hp' := List.pairwise_cons.mp hp
+      refine List.pairwise_cons.mpr ⟨fun z hz => ?_, hp⟩
+      rcases List.mem_cons.mp hz with rfl | hz
+      · exact hxy
+      · exact Nat.le_trans hxy (hp'.1 z hz)
+    · rename_i hxy
+      have hp' := List.pairwise_cons.mp hp
+      refine List.pairwise_cons.mpr ⟨fun z hz => ?_, insBar_pairwise x hp'.2⟩
+      rcases (mem_insBar x z l).mp hz with rfl | hz
+      · omega
+      · exact hp'.1 z hz
+
+private theorem sortBars_pairwise : ∀ (l : List Barrier), (sortBars l).Pairwise (fun a b => a.n ≤ b.n)
+  | [] => List.Pairwise.nil
+  | x :: l => insBar_pairwise x (sortBars_pairwise l)
+
+private theorem filter_split_lt {l : List Barrier} (hp : l.Pairwise (fun a b => a.n ≤ b.n))
+    {lo mid hi : Nat} (h1 : lo < mid) (h2 : mid < hi) :
+    ∃ l1 l2, l.filter (fun br => decide (lo < br.n) && decide (br.n < hi)) = l1 ++ l2 ∧
+      (l.filter (fun br => decide (lo < br.n) && decide (br.n < mid))).Sublist l1 ∧
+      (l.filter (fun br => decide (mid < br.n) && decide (br.n < hi))).Sublist l2 := by
+  induction l with
+  | nil => exact ⟨[], [], rfl, .slnil, .slnil⟩
+  | cons x l ih =>
+    have hp' := List.pairwise_cons.mp hp
+    obtain ⟨l1, l2, heq, hs1, hs2⟩ := ih hp'.2
+    by_cases hx : lo < x.n ∧ x.n < hi
+    · have hfx : (decide (lo < x.n) && decide (x.n < hi)) = true := by simp [hx.1, hx.2]
+      by_cases hxm : x.n < mid
+      · have hfm1 : (decide (lo < x.n) && decide (x.n < mid)) = true := by simp [hx.1, hxm]
+        have hfm2 : (decide (mid < x.n) && decide (x.n < hi)) = false := by simp; omega
+        refine ⟨x :: l1, l2, by simp [hfx, heq], ?_, ?_⟩
+        · rw [List.filter_cons, hfm1]; exact .cons_cons x hs1
+        · rw [List.filter_cons, hfm2]; exact hs2
+      · have hfm1 : (decide (lo < x.n) && decide (x.n < mid)) = false := by simp; omega
+        have hl1nil : l.filter (fun br => decide (lo < br.n) && decide (br.n < mid)) = [] := by
+          rw [List.filter_eq_nil_iff]
+          intro y hy
+          have := hp'.1 y hy
+          simp; omega
+        by_cases hxm2 : mid < x.n
+        · have hfm2 : (decide (mid < x.n) && decide (x.n < hi)) = true := by simp [hxm2, hx.2]
+          refine ⟨[], x :: (l1 ++ l2), by simp [hfx, heq], ?_, ?_⟩
+          · rw [List.filter_cons, hfm1, hl1nil]; exact .slnil
+          · rw [List.filter_cons, hfm2]
+            exact .cons_cons x (List.Sublist.trans hs2 (List.sublist_append_right l1 l2))
+        · have hfm2 : (decide (mid < x.n) && decide (x.n < hi)) = false := by simp; omega
+          refine ⟨[], x :: (l1 ++ l2), by simp [hfx, heq], ?_, ?_⟩
+          · rw [List.filter_cons, hfm1, hl1nil]; exact .slnil
+          · rw [List.filter_cons, hfm2]
+            exact .cons x (List.Sublist.trans hs2 (List.sublist_append_right l1 l2))
+    · have hfx : (decide (lo < x.n) && decide (x.n < hi)) = false := by simp; omega
+      have hfm1 : (decide (lo < x.n) && decide (x.n < mid)) = false := by simp; omega
+      have hfm2 : (decide (mid < x.n) && decide (x.n < hi)) = false := by simp; omega
+      refine ⟨l1, l2, by simp [hfx, heq], ?_, ?_⟩
+      · rw [List.filter_cons, hfm1]; exact hs1
+      · rw [List.filter_cons, hfm2]; exact hs2
+
+/-- A single stage- and visibility-effective Metal 4 intra-encoder barrier establishes
+`M4BarrierBetween`. -/
+theorem m4BarrierBetween_single {a b : Op} {br : Barrier} (_he : a.enc = b.enc)
+    (hbr : br ∈ t.barriers) (hbe : br.enc = a.enc) (h1 : a.n < br.n) (h2 : br.n < b.n)
+    (hm4 : br.m4 = true) (hvis : br.visOk = true)
+    (ha : (br.after &&& a.stage) != 0) (hb : (br.before &&& b.stage) != 0) :
+    M4BarrierBetween t a b := by
+  have hmem : br ∈ (m4BarsEnc t a.enc).filter fun x => decide (a.n < x.n) && decide (x.n < b.n) := by
+    rw [List.mem_filter]
+    refine ⟨(mem_sortBars br _).mpr (List.mem_filter.mpr ⟨hbr, by simp [hbe, hm4, hvis]⟩),
+      by simp [h1, h2]⟩
+  obtain ⟨l1, l2, hsplit⟩ := List.append_of_mem hmem
+  unfold M4BarrierBetween m4ReachStages
+  rw [hsplit, List.foldl_append, List.foldl_cons]
+  have hfire : ((a.stage ||| l1.foldl (m4StageStep a.stage) 0) &&& br.after) ≠ 0 := by
+    have ha' : (a.stage &&& br.after) ≠ 0 := by rw [Nat.and_comm]; simpa [bne_iff_ne] using ha
+    exact and_ne_zero_mono (bitSub_or_left _ _) ha'
+  have hstep : bitSub br.before (m4StageStep a.stage (l1.foldl (m4StageStep a.stage) 0) br) := by
+    let r0 := l1.foldl (m4StageStep a.stage) 0
+    have hfb : (((a.stage ||| r0) &&& br.after) != 0) = true := by simpa [bne_iff_ne] using hfire
+    show bitSub br.before (if (((a.stage ||| r0) &&& br.after) != 0) = true then r0 ||| br.before else r0)
+    rw [ite_eq_left hfb]
+    exact bitSub_or_right _ _
+  have hfin : bitSub br.before (l2.foldl (m4StageStep a.stage)
+      (m4StageStep a.stage (l1.foldl (m4StageStep a.stage) 0) br)) :=
+    bitSub_trans hstep (foldl_m4StageStep_ge a.stage l2 _)
+  have hb' : (br.before &&& b.stage) ≠ 0 := by simpa [bne_iff_ne] using hb
+  exact by simpa [bne_iff_ne] using and_ne_zero_mono hfin hb'
+
+/-- Transitivity of stage-exact Metal 4 intra-encoder barrier chains across a single-stage
+intermediate operation `c` (`c.stage = 1 <<< k`). -/
+theorem m4BarrierBetween_trans {a c b : Op} (he1 : a.enc = c.enc) (_he2 : c.enc = b.enc)
+    (hl1 : a.n < c.n) (hl2 : c.n < b.n) (hcs : ∃ k, c.stage = 1 <<< k)
+    (h1 : M4BarrierBetween t a c) (h2 : M4BarrierBetween t c b) :
+    M4BarrierBetween t a b := by
+  have hp := sortBars_pairwise (t.barriers.filter fun br => br.enc == a.enc && br.m4 && br.visOk)
+  obtain ⟨l1, l2, hsplit, hs1, hs2⟩ := filter_split_lt hp hl1 hl2
+  have h1' : bitSub c.stage (l1.foldl (m4StageStep a.stage) 0) := by
+    obtain ⟨k, hk⟩ := hcs
+    have hne : (m4ReachStages t a.enc a.n c.n a.stage &&& (1 <<< k)) ≠ 0 := by
+      rw [← hk]; simpa [M4BarrierBetween, bne_iff_ne] using h1
+    obtain ⟨j, hj1, hj2⟩ := (and_ne_zero_iff _ _).mp hne
+    have hjk : j = k := by
+      have : (1 <<< k).testBit j = decide (j = k) := by
+        rw [Nat.testBit_shiftLeft]; cases Nat.lt_or_ge j k with
+        | inl h => simp [Nat.not_le_of_lt h, Nat.ne_of_lt h]
+        | inr h =>
+          have : (1 : Nat).testBit (j - k) = decide (j - k = 0) := by
+            cases hjk : j - k with
+            | zero => simp
+            | succ m => simp [Nat.testBit_succ]
+          rw [this]; by_cases hEq : j = k <;> simp [h, hEq] <;> omega
+      rw [this] at hj2; simpa using hj2
+    subst hjk
+    have hsub1 := foldl_m4StageStep_sublist a.stage (r := 0) hs1
+    intro m hm
+    rw [hk] at hm
+    have hmk : m = j := by
+      have : (1 <<< j).testBit m = decide (m = j) := by
+        rw [Nat.testBit_shiftLeft]; cases Nat.lt_or_ge m j with
+        | inl h => simp [Nat.not_le_of_lt h, Nat.ne_of_lt h]
+        | inr h =>
+          have : (1 : Nat).testBit (m - j) = decide (m - j = 0) := by
+            cases hmj : m - j with
+            | zero => simp
+            | succ p => simp [Nat.testBit_succ]
+          rw [this]; by_cases hEq : m = j <;> simp [h, hEq] <;> omega
+      rw [this] at hm; simpa using hm
+    subst hmk
+    exact hsub1 m hj1
+  have hstep2 : ∀ (l : List Barrier) (r1 r2 : Nat), bitSub c.stage r2 → bitSub r1 r2 →
+      bitSub (l.foldl (m4StageStep c.stage) r1) (l.foldl (m4StageStep a.stage) r2) := by
+    intro l
+    induction l with
+    | nil => intro r1 r2 _ hr; exact hr
+    | cons br l ih =>
+      intro r1 r2 hc2 hr
+      apply ih
+      · exact bitSub_trans hc2 (m4StageStep_ge a.stage r2 br)
+      · unfold m4StageStep
+        split
+        · rename_i hf
+          have hf' : ((c.stage ||| r1) &&& br.after) ≠ 0 := by simpa [bne_iff_ne] using hf
+          have hsub : bitSub (c.stage ||| r1) (a.stage ||| r2) := by
+            intro k hk
+            simp only [Nat.testBit_or, Bool.or_eq_true] at hk ⊢
+            rcases hk with h | h
+            · exact Or.inr (hc2 k h)
+            · exact Or.inr (hr k h)
+          have hf2 := and_ne_zero_mono hsub hf'
+          have hf2b : (((a.stage ||| r2) &&& br.after) != 0) = true := by simpa [bne_iff_ne] using hf2
+          rw [ite_eq_left hf2b]
+          exact bitSub_or_mono hr (bitSub_refl _)
+        · exact bitSub_trans hr (m4StageStep_ge a.stage r2 br)
+  have hreach2 : bitSub (m4ReachStages t a.enc c.n b.n c.stage)
+      (l2.foldl (m4StageStep a.stage) (l1.foldl (m4StageStep a.stage) 0)) := by
+    have hs2' := foldl_m4StageStep_sublist c.stage (r := 0) hs2
+    exact bitSub_trans hs2' (hstep2 l2 0 _ h1' (fun k hk => by simp at hk))
+  have hb2 : (m4ReachStages t a.enc c.n b.n c.stage &&& b.stage) ≠ 0 := by
+    rw [he1]; simpa [M4BarrierBetween, bne_iff_ne] using h2
+  unfold M4BarrierBetween m4ReachStages m4BarsEnc
+  rw [hsplit, List.foldl_append]
+  exact by simpa [bne_iff_ne] using and_ne_zero_mono hreach2 hb2
+
 /-- Chains inside one encoder reduce to one rule between the two ends. -/
 theorem intra_complete {u : Nat} {a b : Op} (h : Plus (IntraE t u) a b) :
     a.enc = b.enc ∧ a.n < b.n ∧ IntraOrdered t a b u := by
-  have key : ∀ {a b}, IntraE t u a b → a.enc = b.enc ∧ a.n < b.n ∧ IntraOrdered t a b u := by
+  have key : ∀ {a b}, IntraE t u a b → a.enc = b.enc ∧ a.n < b.n ∧
+      (∀ i ∈ (t.enc a.enc).toList, i.compute = false ∨ (i.concurrent = false ∧ ¬ InCall t a b) ∨
+        BarrierBetween t a b u ∨ (M4BarrierBetween t a b ∧ (∃ k, b.stage = 1 <<< k))) := by
     intro a b hab
     cases hab with
     | blit he hi hc hlt =>
@@ -1144,22 +1583,47 @@ theorem intra_complete {u : Nat} {a b : Op} (h : Plus (IntraE t u) a b) :
     | serial he hi hc hlt hcall =>
       refine ⟨he, hlt, fun i' hi' => ?_⟩
       rw [hi] at hi'; simp at hi'; subst hi'; exact Or.inr (Or.inl ⟨hc, hcall⟩)
-    | barrier he hbr hbe h1 h2 hcov =>
-      exact ⟨he, Nat.lt_trans h1 h2, fun _ _ => Or.inr (Or.inr ⟨_, hbr, hbe, h1, h2, hcov⟩)⟩
-  induction h with
-  | single hab => exact key hab
-  | @tail c b' _ hcb ih =>
-    obtain ⟨he1, hl1, ho1⟩ := ih
-    obtain ⟨he2, hl2, ho2⟩ := key hcb
-    refine ⟨he1.trans he2, Nat.lt_trans hl1 hl2, fun i hi => ?_⟩
-    rcases ho1 i hi with h | ⟨hc1, hn1⟩ | ⟨br, hbr, hbe, h1, h2, hcov⟩
-    · exact Or.inl h
-    · rcases ho2 i (he1 ▸ hi) with h | ⟨hc2, hn2⟩ | ⟨br, hbr, hbe, h1, h2, hcov⟩
+    | barrier he hbr hbe h1 h2 hm4 hcov =>
+      exact ⟨he, Nat.lt_trans h1 h2, fun _ _ => Or.inr (Or.inr (Or.inl ⟨_, hbr, hbe, h1, h2, hm4, hcov⟩))⟩
+    | m4barrier he hbr hbe h1 h2 hm4 hvis ha hb _ hbs =>
+      exact ⟨he, Nat.lt_trans h1 h2, fun _ _ =>
+        Or.inr (Or.inr (Or.inr ⟨m4BarrierBetween_single t he hbr hbe h1 h2 hm4 hvis ha hb, hbs⟩))⟩
+  have hstrong : a.enc = b.enc ∧ a.n < b.n ∧
+      (∀ i ∈ (t.enc a.enc).toList, i.compute = false ∨ (i.concurrent = false ∧ ¬ InCall t a b) ∨
+        BarrierBetween t a b u ∨ (M4BarrierBetween t a b ∧ (∃ k, b.stage = 1 <<< k))) := by
+    induction h with
+    | single hab => exact key hab
+    | @tail c b' _ hcb ih =>
+      obtain ⟨he1, hl1, ho1⟩ := ih
+      obtain ⟨he2, hl2, ho2⟩ := key hcb
+      refine ⟨he1.trans he2, Nat.lt_trans hl1 hl2, fun i hi => ?_⟩
+      rcases ho1 i hi with h | ⟨hc1, hn1⟩ | ⟨br, hbr, hbe, h1, h2, hm4, hcov⟩ | ⟨hm1, hcs⟩
       · exact Or.inl h
-      · refine Or.inr (Or.inl ⟨hc1, fun ⟨cl, hm, hce, hlo, hhi⟩ => hn1 ⟨cl, hm, hce, hlo, ?_⟩⟩)
-        omega
-      · exact Or.inr (Or.inr ⟨br, hbr, hbe.trans he1.symm, Nat.lt_trans hl1 h1, h2, hcov⟩)
-    · exact Or.inr (Or.inr ⟨br, hbr, hbe, h1, Nat.lt_trans h2 hl2, hcov⟩)
+      · rcases ho2 i (he1 ▸ hi) with h | ⟨hc2, hn2⟩ | ⟨br, hbr, hbe, h1, h2, hm4, hcov⟩ | ⟨hm2, hbs⟩
+        · exact Or.inl h
+        · refine Or.inr (Or.inl ⟨hc1, fun ⟨cl, hm, hce, hlo, hhi⟩ => hn1 ⟨cl, hm, hce, hlo, ?_⟩⟩)
+          omega
+        · exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe.trans he1.symm, Nat.lt_trans hl1 h1, h2, hm4, hcov⟩))
+        · -- serial encoder before c, Metal 4 barrier after c: in a serial encoder ¬InCall holds
+          -- or use m4BarrierBetween? Wait: Metal 4 encoders are always concurrent, so serial + m4barrier
+          -- still satisfies serial if not InCall; check ho1 vs ho2:
+          -- actually `serial` only holds when i.concurrent = false, which already holds if ¬InCall a b'
+          -- Wait: if InCall a b' and ¬InCall a c, then c.n > hi so b'.n > hi, contradiction!
+          refine Or.inr (Or.inl ⟨hc1, fun ⟨cl, hm, hce, hlo, hhi⟩ => hn1 ⟨cl, hm, hce, hlo, ?_⟩⟩)
+          omega
+      · exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, h1, Nat.lt_trans h2 hl2, hm4, hcov⟩))
+      · rcases ho2 i (he1 ▸ hi) with h | ⟨hc2, hn2⟩ | ⟨br, hbr, hbe, h1, h2, hm4, hcov⟩ | ⟨hm2, hbs⟩
+        · exact Or.inl h
+        · refine Or.inr (Or.inl ⟨hc2, fun ⟨cl, hm, hce, hlo, hhi⟩ => hn2 ⟨cl, hm, hce.trans he1, ?_, hhi⟩⟩)
+          omega
+        · exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe.trans he1.symm, Nat.lt_trans hl1 h1, h2, hm4, hcov⟩))
+        · exact Or.inr (Or.inr (Or.inr ⟨m4BarrierBetween_trans t he1 he2 hl1 hl2 hcs hm1 hm2, hbs⟩))
+  exact ⟨hstrong.1, hstrong.2.1, fun i hi => by
+    rcases hstrong.2.2 i hi with h | h | h | ⟨h, _⟩
+    · exact Or.inl h
+    · exact Or.inr (Or.inl h)
+    · exact Or.inr (Or.inr (Or.inl h))
+    · exact Or.inr (Or.inr (Or.inr h))⟩
 
 /-- An operation-level chain is a chain inside one encoder or a chain of encoder edges. -/
 theorem op_chain {tm : Nat → List Nat} {bv : Bool} {u : Nat} {a b : Op}
@@ -1233,8 +1697,23 @@ theorem ordered_complete (hwf : OpWf t) (hn : DistinctN t)
   rcases h with h | h
   · rcases checker_complete t mw mwR _ hwf hn hmw hc hacyc hb h true with h | ⟨hne, h⟩
     · exact Or.inl (Or.inl h)
-    · exact Or.inl (Or.inr ⟨hne, Or.inr h⟩)
-  · exact Or.inr (reverse_complete t mw mwR _ hwf hn hmw hc hacyc ha hb hlt hcb h)
+    · exact Or.inl (Or.inr ⟨hne, Or.inr (Or.inl h)⟩)
+  · exact Or.inr (Or.inl (reverse_complete t mw mwR _ hwf hn hmw hc hacyc ha hb hlt hcb h))
+
+/-- **Stage-exact, position-exact, visibility-aware Metal 4 cross-encoder synchronisation is found.**
+Any direct Metal 4 queue barrier or fence chain ordering `a` before `b` (or `b` before `a`) makes
+`verdict` "ordered". -/
+theorem m4Direct_ordered {a b : Op} {u : Nat} (hc : hasM4Cross t = true) (hne : a.enc ≠ b.enc)
+    (h : m4Direct t a b = true ∨ m4Direct t b a = true) :
+    verdict t mw a b u = .ordered := by
+  unfold verdict verdictR
+  split
+  · rfl
+  rename_i hno
+  exfalso; apply hno
+  rcases h with h | h
+  · exact Or.inl (Or.inr ⟨hne, Or.inr (Or.inr ⟨hc, hne, Or.inl h⟩)⟩)
+  · exact Or.inr (Or.inr ⟨hc, hne.symm, Or.inl h⟩)
 
 /-- **Zero false positives for "unordered".** A pair (`a` encoded before `b`) whose verdict is
 "unordered" — the only pairs that can become DEFINITE — is ordered by no spec chain in either
@@ -1257,8 +1736,8 @@ theorem definite_sound (hwf : OpWf t) (hn : DistinctN t)
     · exact h1 (Or.inl (Or.inl h))
     · by_cases hs : Shortcut t a b u
       · exact h1 (Or.inl (Or.inr ⟨hne, Or.inl hs⟩))
-      · exact h2 (Or.inl ⟨hne, hs, h⟩)
-  · exact h2 (Or.inr (reverse_complete t mw mwR _ hwf hn hmw hc hacyc ha hb hlt hcb h))
+      · exact h2 (Or.inl ⟨hne, hs, Or.inl h⟩)
+  · exact h2 (Or.inr (Or.inl (reverse_complete t mw mwR _ hwf hn hmw hc hacyc ha hb hlt hcb h)))
 
 end Outcomes
 

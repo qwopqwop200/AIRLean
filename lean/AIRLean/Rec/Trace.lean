@@ -150,8 +150,6 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
   let req k := asNat w k (field e k)
   let opt k := match get? e k with | some (.num x) => (asNat w k (.num x)).toOption | _ => none
   let optNatD k := match get? e k with | none | some .null => pure 0 | some v => asNat w k v
-  let stageCompute : Nat := (1 <<< 27) ||| (1 <<< 28)
-  let stageML : Nat := 1 <<< 30
   match get? e "ev" with
   | some (.str "cb") =>
     let cb ← req "cb"
@@ -181,7 +179,7 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
         bufs := setBuf bufs u bid
     let cb ← natD w e "cb" 0
     let enc ← natD w e "enc" 0
-    let t := { t with ops := t.ops.push (.arr #[nj n, nj enc, nj cb, .arr (uids.map nj)]),
+    let t := { t with ops := t.ops.push (.arr #[nj n, nj enc, nj cb, .arr (uids.map nj), nj (1 <<< 27)]),
                       opRows := t.opRows.push { n, cb, dispatch := true, seq := opt "seq", bufs,
                                                 pso := field e "pso" } }
     match get? e "icb_call" with
@@ -211,8 +209,9 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
         uids := addUid uids u
         bufs := setBuf bufs u bid
     let cb ← natD w e "cb" 0
-    let row := Json.arr #[nj n, nj (← natD w e "enc" 0), nj cb, .arr (uids.map nj)]
     let disp := get? e "op" == some (.str "dispatch")
+    let stage : Nat := if disp then (1 <<< 27) else (1 <<< 28)
+    let row := Json.arr #[nj n, nj (← natD w e "enc" 0), nj cb, .arr (uids.map nj), nj stage]
     -- `size` > 0: the ranges `[off, off + size)` are not empty
     let moved := match get? e "size" with | some (.num x) => if x.mantissa > 0 then uids else #[] | _ => #[]
     return { t with ops := t.ops.push row, blits := if disp then t.blits else t.blits.push n,
@@ -226,8 +225,8 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
       let after ← optNatD "after"
       let before ← optNatD "before"
       let vis ← optNatD "vis"
-      let all := vis != 0 && (after &&& stageCompute) != 0 && (before &&& stageCompute) != 0
-      return { t with barriers := t.barriers.push (.arr #[nj enc, nj n, .bool all, .arr #[]]) }
+      return { t with barriers := t.barriers.push (.arr #[nj enc, nj n, .bool false, .arr #[],
+                                                          .bool true, nj after, nj before, nj vis]) }
     else
       let res ← match get? e "resources" with
         | none | some .null => pure none
@@ -253,21 +252,17 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
   | some (.str "fence_update") =>
     let enc ← req "enc"
     let fence ← req "fence"
-    let mask := if (t.encs.get? enc).any (·.ml) then stageML else stageCompute
-    let ok ← match get? e "stages" with
-      | none | some .null => pure true
-      | some v => do pure (((← asNat w "stages" v) &&& mask) != 0)
-    if ok then return { t with fenceUpdates := t.fenceUpdates.push (.arr #[nj n, nj enc, nj fence]) }
-    else return t
+    let st : Json ← match get? e "stages" with
+      | none | some .null => pure .null
+      | some v => do pure (nj (← asNat w "stages" v))
+    return { t with fenceUpdates := t.fenceUpdates.push (.arr #[nj n, nj enc, nj fence, st]) }
   | some (.str "fence_wait") =>
     let enc ← req "enc"
     let fence ← req "fence"
-    let mask := if (t.encs.get? enc).any (·.ml) then stageML else stageCompute
-    let ok ← match get? e "stages" with
-      | none | some .null => pure true
-      | some v => do pure (((← asNat w "stages" v) &&& mask) != 0)
-    if ok then return { t with fenceWaits := t.fenceWaits.push (.arr #[nj n, nj enc, nj fence]) }
-    else return t
+    let st : Json ← match get? e "stages" with
+      | none | some .null => pure .null
+      | some v => do pure (nj (← asNat w "stages" v))
+    return { t with fenceWaits := t.fenceWaits.push (.arr #[nj n, nj enc, nj fence, st]) }
   | some (.str "signal") =>
     return { t with signals := t.signals.push (.arr #[nj n, nj (← req "cb"), nj (← req "event"), nj (← natD w e "value" 0)]) }
   | some (.str "wait") =>

@@ -47,11 +47,14 @@ def lean_trace(t: Trace) -> dict:
         "ops": [[op.n, op.enc, op.cb, list(op.bufs), op.kind == "dispatch", op.seq,
                  [[u, b] for u, b in op.bufs.items()], next(iter(op.writes), None)] for op in t.ops],
         "untracked": [u for u in t.buffers if t.untracked(u)],
-        "barriers": [[e, n, res is None and bool((scope or 0) & 1), sorted(res or ())]
+        "barriers": [([e, n, False, [], True, scope[1], scope[2], scope[3]]
+                      if isinstance(scope, tuple) and scope and scope[0] == "mtl4"
+                      else [e, n, res is None and bool((scope or 0) & 1), sorted(res or ())])
                      for e, i in t.encs.items() for n, scope, res in i["barriers"]],
         "q_barriers": [list(x) for x in t.q_barriers],
-        "fence_updates": [[n, e, f] for f, ups in t.fence_updates.items() for n, e in ups],
-        "fence_waits": [list(w) for w in t.fence_waits],
+        "fence_updates": [[u[0], u[1], f, u[2] if len(u) > 2 else None]
+                          for f, ups in t.fence_updates.items() for u in ups],
+        "fence_waits": [[w[0], w[1], w[2], w[3] if len(w) > 3 else None] for w in t.fence_waits],
         "signals": [list(x) for x in t.signals], "waits": [list(x) for x in t.waits],
         "q_signals": [list(x) for x in t.q_signals], "q_waits": [list(x) for x in t.q_waits],
         "host_events": [list(x) for x in t.host_events],

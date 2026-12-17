@@ -162,9 +162,8 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
                     after = 0 if e.get("after") is None else _nat(e["after"])
                     before = 0 if e.get("before") is None else _nat(e["before"])
                     vis = 0 if e.get("vis") is None else _nat(e["vis"])
-                    ok = bool(vis) and bool(after & STAGE_COMPUTE) and bool(before & STAGE_COMPUTE)
-                    enc["barriers"].append((n, BARRIER_SCOPE_BUFFERS if ok else 0, None))
-                    if ok:
+                    enc["barriers"].append((n, ("mtl4", after, before, vis), None))
+                    if (vis & 3) and (after & STAGE_COMPUTE) and (before & STAGE_COMPUTE):
                         enc["buf_barriers"].append(n)
                 else:
                     res = e.get("resources")
@@ -189,21 +188,17 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
         elif ev == "fence_update":
             f = e["fence"]
             st = e.get("stages")
-            enc_info = t.encs.get(e.get("enc"))
-            mask = STAGE_ML if (enc_info and enc_info.get("kind") == "ml") else STAGE_COMPUTE
-            if st is None or (_nat(st) & mask):
-                t.fence_updates[f].append((n, e.get("enc")))
-                if e.get("enc") in t.encs:
-                    t.encs[e["enc"]]["updates"].append(f)
+            st_val = None if st is None else _nat(st)
+            t.fence_updates[f].append((n, e.get("enc"), st_val))
+            if e.get("enc") in t.encs:
+                t.encs[e["enc"]]["updates"].append(f)
         elif ev == "fence_wait":
             f = e["fence"]
             st = e.get("stages")
-            enc_info = t.encs.get(e.get("enc"))
-            mask = STAGE_ML if (enc_info and enc_info.get("kind") == "ml") else STAGE_COMPUTE
-            if st is None or (_nat(st) & mask):
-                t.fence_waits.append((n, e.get("enc"), f))
-                if e.get("enc") in t.encs:
-                    t.encs[e["enc"]]["waits"].append((n, f))
+            st_val = None if st is None else _nat(st)
+            t.fence_waits.append((n, e.get("enc"), f, st_val))
+            if e.get("enc") in t.encs:
+                t.encs[e["enc"]]["waits"].append((n, f))
         elif ev == "signal":
             t.signals.append((n, e.get("cb"), e.get("event"), e.get("value", 0)))
         elif ev == "wait":

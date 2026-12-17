@@ -50,7 +50,7 @@ def RaceWhy.text (r : Rel) : RaceWhy → String
   | .mlx => "the process runs MLX fast-synch fence kernels, MLX_METAL_FAST_SYNCH=1: MLX's CPU " ++
       "stream also releases and polls their memory word, which the recording cannot show"
   | .mtl4 => "unmeasured Metal 4 ordering case (mixed Metal 3/4, Metal 4 blit or ICB, vis=0 or " ++
-      "partial queue barrier, or Metal 3 work alongside a Metal 4 queue); stays SUSPECT"
+      "partial/mispositioned queue barrier or fence, or Metal 3 work alongside a Metal 4 queue); stays SUSPECT"
   | .opaquePass => "the process runs an unrecorded render, acceleration-structure, resource-state, " ++
       "or ML pass whose fences or barriers may order the pair across encoders or command buffers"
   | .unknownQueue => "a command buffer of the pair was created outside the recorder's queue hooks: " ++
@@ -85,7 +85,7 @@ def mtl4Unmeasured (a b : Op) (r : Rel) : Bool :=
   (cross && cx.mtl4 && !bothM4) || (m4a != m4b) ||
     (anyM4 && (cx.blits.contains a.n || cx.blits.contains b.n ||
       cx.icb.contains a.n || cx.icb.contains b.n)) ||
-    (bothM4 && partialMtl4QBarrier t a b)
+    (bothM4 && (partialMtl4QBarrier t a b || partialMtl4Fence t a b))
 
 /-- Why the pair `a`, `b` with relation `r`, verdict `v` and witness bytes `ws` is SUSPECT;
 none when it is not unordered or no byte backs a direction (the access sets' own reason is in
