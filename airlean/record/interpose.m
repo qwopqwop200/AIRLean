@@ -155,7 +155,7 @@ static NSString *g_libdir;
 static _Atomic long g_seq, g_cbid;
 static NSMutableArray *g_enq;         // RecCBs enqueued explicitly and not yet committed
 static NSHashTable *g_live_cbs;       // every RecCB alive (weak), see buffer_released, recheck_snapshots
-static NSHashTable *g_in_rsets;       // every allocation ever added to an MTLResidencySet (weak), see residency
+static NSHashTable *g_rsets;          // every live RecRSet (weak), see residency
 static long g_enqn;                   // enqueue and commit counter (RecCB enq, pos)
 static BOOL g_snap_private;           // snapshot private buffers through a blit (MTLREC_SNAPSHOT_PRIVATE)
 static id<MTLCommandQueue> g_snapq;   // our own queue for private-buffer snapshots
@@ -224,6 +224,9 @@ static void note_unsupported(NSString *what) {
     _Atomic BOOL hostSaw;      // a host_wait event was written for this command buffer
     BOOL opaque;               // it has an encoder whose writes the recorder does not follow
     __weak id obj;             // the command buffer (its live status, see buffer_released)
+    __weak id queueObj;        // parent MTLCommandQueue for Metal 3 CBs (residency sets)
+    NSHashTable *rsets;        // weak RecRSet instances attached via useResidencySet(s):
+    NSMutableArray *noneSeqs;  // seqs of dispatches on this CB that had a "resident": "none" resource
     _Atomic BOOL finished;     // our completion handler has returned (at_exit waits for it)
     _Atomic BOOL active;       // counted in g_active_cbs
     BOOL isMtl4;               // MTL4CommandBuffer (no -status selector; tracked via finished/committed)
@@ -1947,15 +1950,18 @@ static RecCB *new_cb_state(id cb) {
     s->afters = [NSMutableArray array];
     s->checks = [NSMutableArray array];
     s->gsnaps = [NSMutableArray array];
+    s->rsets = [NSHashTable weakObjectsHashTable];
+    s->noneSeqs = [NSMutableArray array];
     objc_setAssociatedObject(cb, kState, s, OBJC_ASSOCIATION_RETAIN);
     return s;
 }
-static RecCB *cb_state_q(id cb, long qid, int unretained) {
+static RecCB *cb_state_q(id cb, id qobj, long qid, int unretained) {
     if (!cb) return nil;
     RecCB *s = objc_getAssociatedObject(cb, kState);
     if (s) return s;
     s = new_cb_state(cb);
     s->qid = qid;
+    s->queueObj = qobj;
     s->obj = cb;
     LOCK; [g_live_cbs addObject:s]; UNLOCK;
     emit(@{@"ev": @"cb", @"cb": @(s->cbid), @"q": @(qid), @"unretained": @(unretained)});
@@ -2015,7 +2021,7 @@ static RecCB *cb_state_q(id cb, long qid, int unretained) {
     }];
     return s;
 }
-static RecCB *cb_state(id cb) { return cb_state_q(cb, 0, -1); }
+static RecCB *cb_state(id cb) { return cb_state_q(cb, nil, 0, -1); }
 // The program learnt that a command buffer finished (waitUntilCompleted returned, it read a
 // final status, or its completion handler ran): GPU work it encodes from now on is ordered
 // after that command buffer.
@@ -2620,25 +2626,148 @@ static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind,
     return sig;
 }
 
+// Precise, conservative MTLResidencySet commit-state model (D7):
+// Allocations are buffered in pendingAdd / pendingRemove / pendingRemoveAll until commit
+// applies them to `committed`. A residency set makes its committed allocations (and their
+// heap-allocated resources) resident for a dispatch when requested globally (`requestResidency`
+// without `endResidency`), attached to the dispatch's command buffer (`useResidencySet:`), or
+// attached to the dispatch's queue (`addResidencySet:`, conservatively any queue for Metal 4).
+// Any post-dispatch commit/request/attach while a CB with "none" dispatches is still open emits
+// a "late-residency" meta note so promote_residency never over-promotes to DEFINITE.
+@interface RecRSet : NSObject {
+@public
+    NSHashTable *pendingAdd;    // weak allocations added since last commit
+    NSHashTable *pendingRemove; // weak allocations removed since last commit
+    BOOL pendingRemoveAll;      // removeAllAllocations called since last commit
+    NSHashTable *committed;     // weak allocations committed in this set
+    NSHashTable *queues;        // weak command queues this set is attached to
+    BOOL requested;             // requestResidency active (cleared by endResidency)
+}
+@end
+@implementation RecRSet @end
+
+static const void *kRSet = &kRSet;         // MTLResidencySet -> RecRSet
+static const void *kQRsets = &kQRsets;     // MTLCommandQueue / MTL4CommandQueue -> NSHashTable(weak RecRSet)
+static const void *kHeapBufs = &kHeapBufs; // MTLHeap -> NSHashTable(weak MTLBuffer)
+
+static RecRSet *rset_state(id rs) {
+    if (!rs) return nil;
+    LOCK;
+    RecRSet *s = objc_getAssociatedObject(rs, kRSet);
+    if (!s) {
+        s = [RecRSet new];
+        s->pendingAdd = [NSHashTable weakObjectsHashTable];
+        s->pendingRemove = [NSHashTable weakObjectsHashTable];
+        s->committed = [NSHashTable weakObjectsHashTable];
+        s->queues = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(rs, kRSet, s, OBJC_ASSOCIATION_RETAIN);
+        if (g_rsets) [g_rsets addObject:s];
+    }
+    UNLOCK;
+    return s;
+}
+
+static void cb_residency_late(RecCB *cb) {
+    if (!cb) return;
+    LOCK;
+    NSArray *seqs = cb->noneSeqs.count ? [cb->noneSeqs copy] : nil;
+    [cb->noneSeqs removeAllObjects];
+    UNLOCK;
+    if (seqs.count) write_line(&g_meta, @{@"phase": @"note", @"what": @"late-residency", @"seqs": seqs});
+}
+
+static void global_residency_late(void) {
+    if (!g_live_cbs) return;
+    NSMutableArray *seqs = [NSMutableArray array];
+    LOCK;
+    for (RecCB *s in g_live_cbs.allObjects) {
+        if (!atomic_load(&s->finished) && s->noneSeqs.count) {
+            [seqs addObjectsFromArray:s->noneSeqs];
+            [s->noneSeqs removeAllObjects];
+        }
+    }
+    UNLOCK;
+    if (seqs.count) write_line(&g_meta, @{@"phase": @"note", @"what": @"late-residency", @"seqs": seqs});
+}
+
+static void queue_add_rset(id q, id rs) {
+    if (!q || !rs) return;
+    hook_residency_set_class(object_getClass(rs));
+    RecRSet *s = rset_state(rs);
+    LOCK;
+    NSHashTable *qs = objc_getAssociatedObject(q, kQRsets);
+    if (!qs) {
+        qs = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(q, kQRsets, qs, OBJC_ASSOCIATION_RETAIN);
+    }
+    [qs addObject:s];
+    [s->queues addObject:q];
+    UNLOCK;
+    global_residency_late();
+}
+
+static void queue_remove_rset(id q, id rs) {
+    if (!q || !rs) return;
+    RecRSet *s = objc_getAssociatedObject(rs, kRSet);
+    if (!s) return;
+    LOCK;
+    NSHashTable *qs = objc_getAssociatedObject(q, kQRsets);
+    [qs removeObject:s];
+    [s->queues removeObject:q];
+    UNLOCK;
+}
+
+static void cb_use_rset(id cb, id rs) {
+    if (!cb || !rs) return;
+    hook_residency_set_class(object_getClass(rs));
+    RecRSet *s = rset_state(rs);
+    RecCB *cbst = objc_getAssociatedObject(cb, kState) ?: cb_state(cb);
+    if (!cbst) return;
+    LOCK;
+    [cbst->rsets addObject:s];
+    UNLOCK;
+    cb_residency_late(cbst);
+}
+
 // Residency of a buffer a dispatch reaches without a binding (useResource or a
 // GPU address in its bound bytes): "use" (useResource on the encoder), "bound" (bound at an
-// index for an earlier dispatch of the encoder), "heap" (its heap was given to useHeap), "set" (it, or its heap, was ever added to a residency set: attached or
-// not, removed later or not), else "none". A "none" dispatch whose encoder gets a useResource or
-// useHeap later is named by a "late-residency" meta note (residency_late).
+// index for an earlier dispatch of the encoder), "heap" (its heap was given to useHeap), "set"
+// (it, or its heap, is committed in an active residency set), else "none".
 static NSString *residency(RecEnc *e, id<MTLBuffer> r) {
     if ([e->used indexOfObjectIdenticalTo:r] != NSNotFound) return @"use";
     if ([e->everBound containsObject:r]) return @"bound";
     id h = r.heap;
     if (h && [e->usedHeaps indexOfObjectIdenticalTo:h] != NSNotFound) return @"heap";
+    BOOL in = NO;
     LOCK;
-    BOOL in = [g_in_rsets containsObject:r] || (h && [g_in_rsets containsObject:h]);
+    RecCB *cb = e->cb;
+    id qobj = cb ? cb->queueObj : nil;
+    NSHashTable *qsets = qobj ? objc_getAssociatedObject(qobj, kQRsets) : nil;
+    BOOL unknownQ = (cb == nil || cb->isMtl4 || qobj == nil);
+    for (RecRSet *rs in g_rsets) {
+        BOOL has = [rs->committed containsObject:r] || (h && [rs->committed containsObject:h]);
+        if (!has) continue;
+        if (rs->requested ||
+            (cb && cb->rsets && [cb->rsets containsObject:rs]) ||
+            (qsets && [qsets containsObject:rs]) ||
+            (unknownQ && rs->queues.count > 0)) {
+            in = YES;
+            break;
+        }
+    }
     UNLOCK;
     return in ? @"set" : @"none";
 }
 static void residency_late(RecEnc *e) {
     if (!e || !e->noneSeqs.count) return;
-    write_line(&g_meta, @{@"phase": @"note", @"what": @"late-residency", @"seqs": [e->noneSeqs copy]});
+    NSArray *seqs = [e->noneSeqs copy];
     [e->noneSeqs removeAllObjects];
+    if (e->cb) {
+        LOCK;
+        for (NSNumber *sq in seqs) [e->cb->noneSeqs removeObject:sq];
+        UNLOCK;
+    }
+    write_line(&g_meta, @{@"phase": @"note", @"what": @"late-residency", @"seqs": seqs});
 }
 
 static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSize tpt, NSString *note);
@@ -2821,7 +2950,10 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         [res addObject:bd];
         [bound addObject:@[@(-1), r, @0]];
     }
-    if (none) [e->noneSeqs addObject:@(seq)];
+    if (none) {
+        [e->noneSeqs addObject:@(seq)];
+        if (e->cb) { LOCK; [e->cb->noneSeqs addObject:@(seq)]; UNLOCK; }
+    }
     // a signature whose launch reaches memory through GPU pointers or useResource: is never
     // skipped (where the pointers lead is not part of it, see dedupe_signature)
     if (sig && !skipped && (fix.count || res.count)) { LOCK; [g_keepsigs addObject:sig]; UNLOCK; }
@@ -3112,6 +3244,16 @@ static void hook_device_class(Class c) {
         if (r) hook_heap_class(object_getClass((__bridge id)r));
         LEAVE; return r;
     });
+    HOOK(c, "newResidencySetWithDescriptor:error:", ^void *(id self, id desc, void *err) {
+        ENTER(_n);
+        void *r = ((IMP_oe)_o)(self, _s, desc, err);
+        if (r) {
+            id rs = (__bridge id)r;
+            hook_residency_set_class(object_getClass(rs));
+            if (outer) (void)rset_state(rs);
+        }
+        LEAVE; return r;
+    });
 
     // ---- queues
     HOOK(c, "newCommandQueue", ^void *(id self) {
@@ -3274,35 +3416,171 @@ static void hook_buffer_class(Class c) {
     });
 }
 
+static void heap_track_buffer(id heap, id buf) {
+    if (!heap || !buf) return;
+    LOCK;
+    NSHashTable *hb = objc_getAssociatedObject(heap, kHeapBufs);
+    if (!hb) {
+        hb = [NSHashTable weakObjectsHashTable];
+        objc_setAssociatedObject(heap, kHeapBufs, hb, OBJC_ASSOCIATION_RETAIN);
+    }
+    [hb addObject:buf];
+    UNLOCK;
+}
+
 static void hook_heap_class(Class c) {
     if (!claim(@"heap", c)) return;
     HOOK(c, "newBufferWithLength:options:", ^void *(id self, NSUInteger len, NSUInteger opt) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, len, opt);
-        if (outer && r) register_buffer((__bridge id)r);
+        if (outer && r) {
+            id b = (__bridge id)r;
+            heap_track_buffer(self, b);
+            register_buffer(b);
+        }
         LEAVE; return r;
     });
     HOOK(c, "newBufferWithLength:options:offset:", ^void *(id self, NSUInteger len, NSUInteger opt, NSUInteger off) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, len, opt, off);
-        if (outer && r) register_buffer((__bridge id)r);
+        if (outer && r) {
+            id b = (__bridge id)r;
+            heap_track_buffer(self, b);
+            register_buffer(b);
+        }
         LEAVE; return r;
+    });
+    HOOK(c, "setPurgeableState:", ^NSUInteger(id self, NSUInteger st) {
+        ENTER(_n);
+        if (outer && (st == MTLPurgeableStateVolatile || st == MTLPurgeableStateEmpty)) {
+            NSString *how = (st == MTLPurgeableStateEmpty) ? @"empty" : @"volatile";
+            NSMutableArray *bufs = [NSMutableArray array];
+            LOCK;
+            NSHashTable *hb = objc_getAssociatedObject(self, kHeapBufs);
+            if (hb) [bufs addObjectsFromArray:hb.allObjects];
+            for (NSNumber *k in g_bufreg) {
+                RecBufRef *ref = g_bufreg[k];
+                id<MTLBuffer> b = ref ? ref->buf : nil;
+                if (b && b.heap == self && [bufs indexOfObjectIdenticalTo:b] == NSNotFound)
+                    [bufs addObject:b];
+            }
+            UNLOCK;
+            for (id<MTLBuffer> b in bufs) {
+                RecBufTag *t = objc_getAssociatedObject(b, kTag);
+                if (t) buffer_released(t->uid, t->ptr, how);
+            }
+        }
+        NSUInteger r = ((NSUInteger (*)(id, SEL, NSUInteger))_o)(self, _s, st);
+        LEAVE;
+        return r;
     });
 }
 
-// MTLResidencySet: what it is given counts as resident (see residency)
+// MTLResidencySet: track exact add/remove/removeAll/commit and requestResidency/endResidency
 static void hook_residency_set_class(Class c) {
     if (!claim(@"residency-set", c)) return;
     HOOK(c, "addAllocation:", ^void(id self, id a) {
         ENTER(_n);
-        if (outer && a) { LOCK; [g_in_rsets addObject:a]; UNLOCK; }
+        if (outer && a) {
+            RecRSet *s = rset_state(self);
+            LOCK;
+            [s->pendingAdd addObject:a];
+            [s->pendingRemove removeObject:a];
+            UNLOCK;
+        }
         ((void (*)(id, SEL, id))_o)(self, _s, a);
         LEAVE;
     });
     HOOK(c, "addAllocations:count:", ^void(id self, const __unsafe_unretained id *as, NSUInteger n) {
         ENTER(_n);
-        if (outer) { LOCK; for (NSUInteger i = 0; i < n; i++) if (as[i]) [g_in_rsets addObject:as[i]]; UNLOCK; }
+        if (outer && as && n) {
+            RecRSet *s = rset_state(self);
+            LOCK;
+            for (NSUInteger i = 0; i < n; i++)
+                if (as[i]) { [s->pendingAdd addObject:as[i]]; [s->pendingRemove removeObject:as[i]]; }
+            UNLOCK;
+        }
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, as, n);
+        LEAVE;
+    });
+    HOOK(c, "removeAllocation:", ^void(id self, id a) {
+        ENTER(_n);
+        if (outer && a) {
+            RecRSet *s = rset_state(self);
+            LOCK;
+            [s->pendingRemove addObject:a];
+            [s->pendingAdd removeObject:a];
+            UNLOCK;
+        }
+        ((void (*)(id, SEL, id))_o)(self, _s, a);
+        LEAVE;
+    });
+    HOOK(c, "removeAllocations:count:", ^void(id self, const __unsafe_unretained id *as, NSUInteger n) {
+        ENTER(_n);
+        if (outer && as && n) {
+            RecRSet *s = rset_state(self);
+            LOCK;
+            for (NSUInteger i = 0; i < n; i++)
+                if (as[i]) { [s->pendingRemove addObject:as[i]]; [s->pendingAdd removeObject:as[i]]; }
+            UNLOCK;
+        }
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, as, n);
+        LEAVE;
+    });
+    HOOK(c, "removeAllAllocations", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecRSet *s = rset_state(self);
+            LOCK;
+            s->pendingRemoveAll = YES;
+            [s->pendingAdd removeAllObjects];
+            [s->pendingRemove removeAllObjects];
+            UNLOCK;
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "commit", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecRSet *s = rset_state(self);
+            BOOL added = NO;
+            LOCK;
+            if (s->pendingRemoveAll) {
+                [s->committed removeAllObjects];
+                s->pendingRemoveAll = NO;
+            }
+            for (id x in s->pendingRemove.allObjects) [s->committed removeObject:x];
+            [s->pendingRemove removeAllObjects];
+            NSArray *adds = s->pendingAdd.allObjects;
+            if (adds.count) {
+                added = YES;
+                for (id x in adds) [s->committed addObject:x];
+                [s->pendingAdd removeAllObjects];
+            }
+            UNLOCK;
+            if (added) global_residency_late();
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "requestResidency", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecRSet *s = rset_state(self);
+            LOCK; s->requested = YES; UNLOCK;
+            global_residency_late();
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
+    });
+    HOOK(c, "endResidency", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            RecRSet *s = rset_state(self);
+            LOCK; s->requested = NO; UNLOCK;
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
 }
@@ -3324,7 +3602,7 @@ static void hook_queue_class(Class c) {
         }
         if (!r) r = ((IMP_o)_o)(self, _s);
         if (r) hook_cb_class(object_getClass((__bridge id)r));
-        if (r && outer) cb_state_q((__bridge id)r, obj_uid(self), 0);
+        if (r && outer) cb_state_q((__bridge id)r, self, obj_uid(self), 0);
         LEAVE; return r;
     });
     HOOK(c, "commandBufferWithUnretainedReferences", ^void *(id self) {
@@ -3341,7 +3619,7 @@ static void hook_queue_class(Class c) {
         }
         if (!r) r = ((IMP_o)_o)(self, _s);
         if (r) hook_cb_class(object_getClass((__bridge id)r));
-        if (r && outer) cb_state_q((__bridge id)r, obj_uid(self), 1);
+        if (r && outer) cb_state_q((__bridge id)r, self, obj_uid(self), 1);
         LEAVE; return r;
     });
     HOOK(c, "commandBufferWithDescriptor:", ^void *(id self, id desc) {
@@ -3357,9 +3635,33 @@ static void hook_queue_class(Class c) {
         if (r && outer) {
             int unret = 0;
             @try { unret = ![(MTLCommandBufferDescriptor *)use_desc retainedReferences]; } @catch (NSException *e) {}
-            cb_state_q((__bridge id)r, obj_uid(self), unret);
+            cb_state_q((__bridge id)r, self, obj_uid(self), unret);
         }
         LEAVE; return r;
+    });
+    HOOK(c, "addResidencySet:", ^void(id self, id rs) {
+        ENTER(_n);
+        if (outer && rs) queue_add_rset(self, rs);
+        ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        LEAVE;
+    });
+    HOOK(c, "addResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
+        ENTER(_n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_add_rset(self, rss[i]);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
+    });
+    HOOK(c, "removeResidencySet:", ^void(id self, id rs) {
+        ENTER(_n);
+        if (outer && rs) queue_remove_rset(self, rs);
+        ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        LEAVE;
+    });
+    HOOK(c, "removeResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
+        ENTER(_n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
     });
 }
 
@@ -3531,6 +3833,18 @@ static void hook_cb_class(Class c) {
             };
         }
         ((void (*)(id, SEL, MTLCommandBufferHandler))_o)(self, _s, pass);
+        LEAVE;
+    });
+    HOOK(c, "useResidencySet:", ^void(id self, id rs) {
+        ENTER(_n);
+        if (outer && rs) cb_use_rset(self, rs);
+        ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        LEAVE;
+    });
+    HOOK(c, "useResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
+        ENTER(_n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) cb_use_rset(self, rss[i]);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
         LEAVE;
     });
     HOOK(c, "enqueue", ^void(id self) {
@@ -5270,6 +5584,30 @@ static void hook_mtl4_queue_class(Class c) {
         ((void (*)(id, SEL, id, uint64_t))_o)(self, _s, ev, v);
         LEAVE;
     });
+    HOOK(c, "addResidencySet:", ^void(id self, id rs) {
+        ENTER(_n);
+        if (outer && rs) queue_add_rset(self, rs);
+        ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        LEAVE;
+    });
+    HOOK(c, "addResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
+        ENTER(_n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_add_rset(self, rss[i]);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
+    });
+    HOOK(c, "removeResidencySet:", ^void(id self, id rs) {
+        ENTER(_n);
+        if (outer && rs) queue_remove_rset(self, rs);
+        ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        LEAVE;
+    });
+    HOOK(c, "removeResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
+        ENTER(_n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) queue_remove_rset(self, rss[i]);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
+    });
 }
 
 @interface RecMLEnc : NSObject { @public
@@ -5461,6 +5799,18 @@ static void hook_mtl4_cb_class(Class c) {
         }
         void *r = ((void *(*)(id, SEL, id, NSUInteger))_o)(self, _s, desc, opt);
         LEAVE; return r;
+    });
+    HOOK(c, "useResidencySet:", ^void(id self, id rs) {
+        ENTER(_n);
+        if (outer && rs) cb_use_rset(self, rs);
+        ((void (*)(id, SEL, id))_o)(self, _s, rs);
+        LEAVE;
+    });
+    HOOK(c, "useResidencySets:count:", ^void(id self, const __unsafe_unretained id *rss, NSUInteger n) {
+        ENTER(_n);
+        if (outer && rss) for (NSUInteger i = 0; i < n; i++) if (rss[i]) cb_use_rset(self, rss[i]);
+        ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, rss, n);
+        LEAVE;
     });
 }
 
@@ -6731,7 +7081,7 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         g_waits = [NSMutableArray array];
         g_enq = [NSMutableArray array];
         g_live_cbs = [NSHashTable weakObjectsHashTable];
-        g_in_rsets = [NSHashTable weakObjectsHashTable];
+        g_rsets = [NSHashTable weakObjectsHashTable];
         g_bufreg = [NSMutableDictionary new];
         g_counts = [NSCountedSet new];
         g_hooked = [NSMutableSet new];
