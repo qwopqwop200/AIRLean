@@ -147,10 +147,11 @@ inductive Val where
   | bool (b : BoolV)
   | vec (lanes : Array (Option Val))
   | ptr (p : PtrV)
+  | agg (elems : Array (Option Val))
   deriving Inhabited
 
 def Val.tag : Val → Nat
-  | .int _ => 0 | .bool _ => 1 | .vec _ => 2 | .ptr _ => 3
+  | .int _ => 0 | .bool _ => 1 | .vec _ => 2 | .ptr _ => 3 | .agg _ => 4
 
 structure Leaf where
   key : String
@@ -220,6 +221,8 @@ structure Ctx where
   md : Std.HashMap String String
   cadical : String
   trace : Option IO.FS.Handle
+  allocaStores : Std.HashMap (String × Int) (Array Value) := {}
+  escapingAllocas : Std.HashSet String := {}
   /-- definitions being lowered, outermost first: past `MAX_DEPTH` the access is undecided (the
   Python search stopped at its recursion limit; a native stack overflow would end the run) -/
   depth : Nat := 0
@@ -969,18 +972,50 @@ partial def v (val : Value) (env : EnvL) : M (Option Val) := do
         throw e
       modifyThe St fun s => { s with memo := s.memo.insert key (.done r) }
       return r
-  | .undef (.int bits) | .poison (.int bits) => return some (.int (← freshLeaf "undef" bits))
-  | .undef _ | .poison _ => return none
-  | .zero (.vec n (.int bits)) =>
-    let z ← cint 0 bits
-    return some (.vec (Array.replicate n (some (.int z))))
-  | .zero _ => return none
+  | .undef ty | .poison ty =>
+    let m := (← read).m
+    match m.resolve ty with
+    | .int bits => return some (.int (← freshLeaf "undef" bits))
+    | .struct fs _ =>
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← v (.undef ft) env)
+      return some (.agg elems)
+    | .arr n et =>
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← v (.undef et) env)
+        return some (.agg elems)
+      else return none
+    | _ => return none
+  | .zero ty =>
+    let m := (← read).m
+    match m.resolve ty with
+    | .vec n (.int bits) =>
+      let z ← cint 0 bits
+      return some (.vec (Array.replicate n (some (.int z))))
+    | .int bits => return some (.int (← cint 0 bits))
+    | .struct fs _ =>
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← v (.zero ft) env)
+      return some (.agg elems)
+    | .arr n et =>
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← v (.zero et) env)
+        return some (.agg elems)
+      else return none
+    | _ => return none
   | .agg ty elems =>
-    match ty with
+    let m := (← read).m
+    match m.resolve ty with
     | .vec _ _ =>
       let mut lanes := #[]
       for e in elems do lanes := lanes.push (← v e env)
       return some (.vec lanes)
+    | .struct _ _ | .arr _ _ =>
+      let mut out := #[]
+      for e in elems do out := out.push (← v e env)
+      return some (.agg out)
     | _ => return none
   | .null ty =>
     let sp := match ty with | .ptr _ a => a | _ => 0
@@ -1120,6 +1155,45 @@ partial def instr (ins : Instr) (env : EnvL) : M (Option Val) := do
   | .alloca _ _ _ =>
     let r := ins.res.getD ""
     return some (.ptr (mkPtr (some (.alloca r)) (← cint 0 64) 0))
+  | .extractvalue agg0 idxs =>
+    let rec getAt : Option Val → List Nat → Option Val
+      | v, [] => v
+      | some (.agg elems), idx :: rest =>
+        if idx < elems.size then getAt elems[idx]! rest else none
+      | _, _ => none
+    match getAt (← v agg0 env) idxs with
+    | some r => return some r
+    | none => opaqueV ty
+  | .insertvalue agg0 elt0 idxs =>
+    let rec initAgg (fuel : Nat) (t : Ty) : M (Option Val) := do
+      if fuel == 0 then return none
+      match (← read).m.resolve t with
+      | .struct fs _ =>
+        let mut elems := #[]
+        for ft in fs do elems := elems.push (← initAgg (fuel - 1) ft)
+        return some (.agg elems)
+      | .arr n et =>
+        if n ≤ 32 then
+          let mut elems := #[]
+          for _ in [0:n] do elems := elems.push (← initAgg (fuel - 1) et)
+          return some (.agg elems)
+        else return none
+      | _ => return none
+    let rec setAt : Option Val → List Nat → Option Val → Option Val
+      | _, [], val => val
+      | some (.agg elems), idx :: rest, val =>
+        if h : idx < elems.size then
+          some (.agg (elems.set idx (setAt elems[idx] rest val) h))
+        else none
+      | _, _, _ => none
+    let a0 ← v agg0 env
+    let a ← match a0 with
+      | some (.agg _) => pure a0
+      | _ => initAgg 6 ty
+    let ev ← v elt0 env
+    match setAt a idxs ev with
+    | some r => return some r
+    | none => opaqueV ty
   | _ => opaqueV ty
 
 partial def disjointOr (ins : Instr) (a b : IntV) : M Bool := do
@@ -1175,6 +1249,12 @@ partial def choice (vals : Array (Option Val)) : M (Option Val) := do
     let mut out := #[]
     for i in [0:l0.size] do out := out.push (← choice (ls.map (·[i]!)))
     return some (.vec out)
+  | .agg l0 =>
+    let ls := vals.filterMap fun | .agg l => some l | _ => none
+    if ls.any (·.size != l0.size) then return none
+    let mut out := #[]
+    for i in [0:l0.size] do out := out.push (← choice (ls.map (·[i]!)))
+    return some (.agg out)
 
 partial def select (c t f : Option Val) : M (Option Val) := do
   let isVec : Option Val → Bool := fun | some (.vec _) => true | _ => false
@@ -1399,6 +1479,16 @@ partial def load (_ins : Instr) (ty : Ty) (p0 : Value) (env : EnvL) : M (Option 
   let p ← v p0 env
   if let .ptr _ as := ty then return some (← nullPtr as)
   if let some (.ptr pv) := p then
+    if let some (.alloca name) := pv.root then
+      if !c.escapingAllocas.contains name && (← isConstIV pv.off) then
+        let off ← constVal pv.off
+        if let some stored := c.allocaStores.get? (name, off) then
+          if stored.size == 1 then
+            return ← v stored[0]! env
+          else if !stored.isEmpty then
+            let mut vals := #[]
+            for sv in stored do vals := vals.push (← v sv env)
+            return ← choice vals
     if let some (.param root) := pv.root then
       if pv.space == 2 && (← isConstIV pv.off) then
         return ← constLoad root (← constVal pv.off) ty
@@ -2171,11 +2261,93 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
   let g := buildCfg fn
   let fcSet : Std.HashSet String := m.functionConstants.foldl
     (fun s e => match e.global with | some x => s.insert x | none => s) {}
+  let L := Layout.ofModule m
+  -- Collect constant-offset stores to non-escaping stack allocas for load forwarding.
+  let (allocaStores, escapingAllocas) :
+      Std.HashMap (String × Int) (Array Value) × Std.HashSet String := Id.run do
+    let mut slotOf : Std.HashMap String (String × Option Int) := {}
+    for b in fn.blocks do
+      for i in b.instrs do
+        if let some r := i.res then
+          if let .alloca _ _ _ := i.op then
+            slotOf := slotOf.insert r (r, some 0)
+    let gepConstOff (src : Ty) (idx : List Value) : Option Int := Id.run do
+      match idx with
+      | [] => return some 0
+      | iv :: rest =>
+        let .int _ k0 := iv | return none
+        let .ok i0 := L.info src | return none
+        let mut off : Int := k0 * i0.alloc
+        let mut curTy := src
+        for iv' in rest do
+          match m.resolve curTy with
+          | .struct fs packed =>
+            let .int _ k := iv' | return none
+            let .ok offs := L.fieldOffsets fs packed | return none
+            let some fo := offs[k.toNat]? | return none
+            let some ft := fs[k.toNat]? | return none
+            off := off + fo
+            curTy := ft
+          | .arr _ et =>
+            let .int _ k := iv' | return none
+            let .ok ei := L.info et | return none
+            off := off + k * ei.alloc
+            curTy := et
+          | .vec _ et =>
+            let .int _ k := iv' | return none
+            let .ok ei := L.info et | return none
+            off := off + k * ei.size
+            curTy := et
+          | _ => return none
+        return some off
+    for _ in [0:4] do
+      let mut changed := false
+      for b in fn.blocks do
+        for i in b.instrs do
+          if let some r := i.res then
+            let derived : Option (String × Option Int) := match i.op with
+              | .gep src (.local bn _) idx =>
+                (slotOf.get? bn).map fun (s, bo) =>
+                  match bo, gepConstOff src idx with
+                  | some b0, some d0 => (s, some (b0 + d0))
+                  | _, _ => (s, none)
+              | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _ =>
+                slotOf.get? bn
+              | _ => none
+            if let some x := derived then
+              if slotOf.get? r != some x then
+                slotOf := slotOf.insert r x
+                changed := true
+      if !changed then break
+    let mut esc : Std.HashSet String := {}
+    let mut stores : Std.HashMap (String × Int) (Array Value) := {}
+    for b in fn.blocks do
+      for i in b.instrs do
+        match i.op with
+        | .store val p _ =>
+          if let .local vn _ := val then
+            if let some (s, _) := slotOf.get? vn then esc := esc.insert s
+          if let .local pn _ := p then
+            if let some (s, off?) := slotOf.get? pn then
+              match off? with
+              | some off =>
+                let cur := stores.getD (s, off) #[]
+                stores := stores.insert (s, off) (cur.push val)
+              | none => esc := esc.insert s
+        | .call callee _ args _ =>
+          let skip := ["llvm.lifetime", "llvm.dbg", "llvm.assume", "air.is_uniform"].any
+            (fun q => callee.startsWith q)
+          if !skip then
+            for a in args do
+              if let .local an _ := a then
+                if let some (s, _) := slotOf.get? an then esc := esc.insert s
+        | _ => pure ()
+    return (stores, esc)
   let ctx : Ctx := {
     m := m
     fn := fn
     k := ki
-    L := Layout.ofModule m
+    L := L
     cap := cfg.cap
     conflicts := cfg.conflicts
     minWork := cfg.minWork
@@ -2196,7 +2368,9 @@ def analyzeKernel (m : Module) (kname : String) (cfg : Cfg') (clean definite : S
     loopsOf := g.loopsOf
     md := m.metadata.foldl (fun h (k, v) => h.insert k v) {}
     cadical := cfg.cadical
-    trace := cfg.trace }
+    trace := cfg.trace
+    allocaStores := allocaStores
+    escapingAllocas := escapingAllocas }
   let body : M Json := do
     let mut reports := #[]
     let mut nacc := 0

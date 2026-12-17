@@ -97,9 +97,8 @@ def airBytes (j : Json) : IO (Except String ByteArray) := do
       catch e => return .error s!"cannot read {p}: {e}"
   | _, _ => return .error "no air or text"
 
-def handle (j : Json) (m : Module) : Except String Json := do
+def handleCore (j : Json) (m : Module) : Except String Json := do
   let kname ← (← j.getObjVal? "kernel").getStr?
-  let m := inlineCalls m kname
   let recorded := ((j.getObjVal? "recorded").toOption.bind (·.getBool?.toOption)).getD false
   let mut recv : Std.HashMap (Nat × Nat × Nat) Int := {}
   for r in getA j "rec" do
@@ -172,6 +171,10 @@ def handle (j : Json) (m : Module) : Except String Json := do
     ("blocks", toJson l.prog.blocks.size), ("accesses", Json.arr accs), ("runs", Json.arr stops)]
     ++ (if dump then [("prog", Json.arr prog.toArray)] else [])
 
+def handle (j : Json) (m : Module) : Except String Json := do
+  let kname ← (← j.getObjVal? "kernel").getStr?
+  handleCore j (inlineCalls m kname)
+
 /-- The whole analysis of one kernel (`search` requests). -/
 def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let t0 ← IO.monoMsNow
@@ -180,7 +183,7 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let m := inlineCalls m kname
   -- Lean first: accesses it proves clean need no search
   let leanFirst := ((sj.getObjVal? "lean_clean").toOption.bind (·.getBool?.toOption)).getD true
-  let (leanErr, clean) := if !leanFirst then (some "not asked", {}) else match handle j m with
+  let (leanErr, clean) := if !leanFirst then (some "not asked", {}) else match handleCore j m with
     | .error e => (some e, ({} : Std.HashSet (Nat × String)))
     | .ok a =>
       let err := (a.getObjVal? "error").toOption.bind (·.getStr?.toOption)
@@ -204,7 +207,7 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
       match l.getObjVal? k with
       | .ok v => r.setObjVal! k v
       | .error _ => r) (j.setObjVal! "recorded" (Json.bool true))
-    if let .ok a := handle rj m then
+    if let .ok a := handleCore rj m then
       definite := (getA a "accesses").filter fun x =>
         ((x.getObjVal? "definite").toOption.bind (·.getBool?.toOption)).getD false
   -- recorded constant-buffer values, shown beside the trigger values
