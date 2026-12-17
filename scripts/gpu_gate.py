@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """GPU gate: golden verdict snapshots of the bench cases and controls.
 
-    scripts/gpu_gate.sh [CASE ...] [--update] [--timeout S] [--max-load L] [--list]
+    scripts/gpu_gate.sh [CASE ...] [--update] [--include-optional] [--timeout S] [--max-load L] [--list]
 
 Cases: every bench control (`C-*`, all paths) and every bench bug case whose path runs the
-analysis stages (san, fixture, target, diffexec). The fuzz, large, large-stride and ggml-audit
-bug cases are left to the bench (`python -m airlean.bench`); they take hours.
+analysis stages (san, fixture, target, diffexec, sentinel_variant). The fuzz, large, large-stride
+and ggml-audit bug cases are left to the bench (`python -m airlean.bench`); they take hours.
+Pass `--include-optional` to include optional-venv cases (`candle`, `tinygrad`).
 
 Each case runs through the bench's own runner (`airlean.bench.execute`) in a child process, with
 one analysis process and stage B without the time-adaptive extra threadgroups
@@ -46,7 +47,7 @@ from airlean import bugdb, loadwait  # noqa: E402
 from airlean.dispatch import CONFIRMED, DEFINITE  # noqa: E402
 
 GPU = G.GOLDEN / "gpu"
-PATHS = ("san", "fixture", "target", "diffexec")
+PATHS = ("san", "fixture", "target", "diffexec", "sentinel_variant")
 NONDETERMINISM = "gpu-nondeterminism"   # Finding.details["source"] of stage A's repeat check
 # Cases whose recorded program is itself nondeterministic, so the recorded inputs, which launches
 # have exact inputs, and the per-launch verdicts differ between recordings. Only the bench status
@@ -61,11 +62,12 @@ RACY = {
 OPTIONAL_GATE_VENVS = frozenset({"candle", "tinygrad"})
 
 
-def gate_cases() -> list:
+def gate_cases(include_optional: bool = False) -> list:
     from airlean import bench
     return [
         c for c in bench.registry()
-        if (c.control or c.path in PATHS) and c.venv not in OPTIONAL_GATE_VENVS
+        if (c.control or c.path in PATHS)
+        and (include_optional or c.venv not in OPTIONAL_GATE_VENVS)
     ]
 
 
@@ -146,6 +148,20 @@ def snapshot(case, r, seen) -> dict:
     if case.path == "fuzz":
         out += [{"launch": f"{x['op']} seed {x['seed']}", "tier": x["tier"], "kind": x.get("kind"),
                  "known": x.get("known")} for x in r.findings]
+    if case.path == "sentinel_variant":
+        out += [
+            {
+                "launch": (
+                    f"{x.get('op') or x.get('kernel') or 'lead'} seed {x['seed']}"
+                    if "seed" in x
+                    else str(x.get("op") or x.get("kernel") or x.get("kind") or "lead")
+                ),
+                "tier": x.get("tier"),
+                "kind": x.get("kind"),
+                "known": x.get("known"),
+            }
+            for x in r.findings
+        ]
     out += [{"launch": p["probe"], "tier": p["tier"], "known": p.get("known")} for p in seen["probes"]]
     if case.path == "target" and case.params["mode"] == "functional":
         func = bench._workdir(case.id) / "func.jsonl"
@@ -236,6 +252,8 @@ def main(argv=None) -> int:
     ap.add_argument("--max-load", type=float, help=loadwait.HELP)
     ap.add_argument("--max-mem-gb", type=float, default=8.0)
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--include-optional", action="store_true",
+                    help="include optional-venv gate cases (candle, tinygrad)")
     ap.add_argument("--run-one", default="", help=argparse.SUPPRESS)
     ap.add_argument("--result-file", default="", help=argparse.SUPPRESS)
     a = ap.parse_args(argv)
@@ -245,7 +263,7 @@ def main(argv=None) -> int:
     if a.run_one:
         Path(a.result_file).write_text(json.dumps(run_one(a.run_one, a.timeout), indent=1))
         return OK
-    cases = gate_cases()
+    cases = gate_cases(include_optional=a.include_optional)
     sel = [c for c in cases if not a.cases or any(fnmatch.fnmatchcase(c.id, p) for p in a.cases)]
     if a.cases and not sel:
         ap.error(f"no gate case matches {' '.join(a.cases)}; see --list")

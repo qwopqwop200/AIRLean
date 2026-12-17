@@ -1,0 +1,16 @@
+{
+ "case": "B-torch201745",
+ "launches": [
+  {
+   "launch": "case",
+   "status": "detected",
+   "time_limited": false
+  },
+  {
+   "launch": "torch.sdpa",
+   "tier": "confirmed",
+   "kind": "numeric",
+   "known": "pytorch#201745"
+  }
+ ]
+}
