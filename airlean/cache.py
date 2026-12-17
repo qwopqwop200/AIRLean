@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import paths
-from .dispatch import Dispatch, Finding
+from .dispatch import DiskBytes, Dispatch, Finding, LazyBytes, stored
 
 ROOT = paths.cache("results")
 NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG", "AIRLEAN_CONTENT_STORE"}     # variables that do not change a result
@@ -85,17 +85,9 @@ def _text_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
-def code_hash(d: Dispatch) -> Optional[str]:
-    """Hash of the content of the code launch `d` runs: its recorded source with the compile
-    options, else its library file; None when neither can be read, and for a pipeline with
-    linked functions (their libraries are code too: such launches are never cached)."""
-    if (d.extra or {}).get("linked_functions"):
-        return None
-    if d.source:
-        return _text_hash(d.source + "\0" + json.dumps(d.compile_options or {}, sort_keys=True, default=str))
+def _regular_file_hash(lp: str) -> Optional[str]:
     import stat as _stat
     from . import sandbox as _sandbox
-    lp = d.library_path or ""
     if not lp:
         return None
     try:
@@ -109,8 +101,116 @@ def code_hash(d: Dispatch) -> Optional[str]:
         return None
 
 
+def _hash_compile_options(opts: Optional[dict]) -> Optional[dict]:
+    """Normalize compile_options for hashing: replace nested `libraries` with their content hashes."""
+    if not opts:
+        return {}
+    out = dict(opts)
+    libs = out.get("libraries")
+    if libs:
+        hashed = []
+        for lib in libs:
+            h = _hash_lib_entry(lib)
+            if h is None:
+                return None
+            hashed.append(h)
+        out["libraries"] = hashed
+    return out
+
+
+def _hash_lib_entry(entry: dict) -> Optional[dict]:
+    """Content hash of a recorded dynamic-library or linked-function entry; None if unreadable."""
+    if not isinstance(entry, dict):
+        return None
+    if entry.get("unknown") or entry.get("library_origin") == "dag" or "dag_functions" in entry:
+        return None
+    out: dict = {}
+    for k in ("name", "function", "install_name", "library_origin", "function_constants"):
+        if k in entry and entry[k] is not None:
+            out[k] = entry[k]
+    if entry.get("stitched") is not None:
+        stitched = entry["stitched"]
+        if not isinstance(stitched, dict):
+            return None
+        s_copy = dict(stitched)
+        fns = stitched.get("functions")
+        if fns is not None:
+            if not isinstance(fns, list):
+                return None
+            hfns = []
+            for f in fns:
+                hf = _hash_lib_entry(f)
+                if hf is None:
+                    return None
+                hfns.append(hf)
+            s_copy["functions"] = hfns
+        out["stitched"] = s_copy
+        return out
+    if entry.get("source"):
+        opts = _hash_compile_options(entry.get("compile_options"))
+        if opts is None:
+            return None
+        out["code"] = _text_hash(entry["source"] + "\0" + json.dumps(opts, sort_keys=True, default=str))
+        return out
+    lp = entry.get("library_path")
+    if isinstance(lp, str) and lp:
+        fh = _regular_file_hash(lp)
+        if fh is None:
+            return None
+        out["file"] = fh
+        return out
+    return None
+
+
+def code_hash(d: Dispatch) -> Optional[str]:
+    """Hash of the content of the code launch `d` runs: its recorded source with compile options
+    (hashing nested dynamic libraries by content), else its library file, plus any preloaded
+    dynamic libraries and linked functions; None when any required code artifact cannot be read."""
+    ex = d.extra or {}
+    preloaded = ex.get("preloaded_libraries") or []
+    linked = ex.get("linked_functions") or []
+    linked_groups = ex.get("linked_groups")
+    has_dylibs = bool((d.compile_options or {}).get("libraries") or preloaded)
+    has_linked = bool(linked)
+
+    if d.source:
+        opts = _hash_compile_options(d.compile_options) if has_dylibs else (d.compile_options or {})
+        if opts is None:
+            return None
+        base = _text_hash(d.source + "\0" + json.dumps(opts, sort_keys=True, default=str))
+    else:
+        base = _regular_file_hash(d.library_path or "")
+        if base is None:
+            return None
+
+    if not preloaded and not has_linked:
+        return base
+
+    extra_parts: dict = {"base": base}
+    if preloaded:
+        hp = []
+        for lib in preloaded:
+            h = _hash_lib_entry(lib)
+            if h is None:
+                return None
+            hp.append(h)
+        extra_parts["preloaded"] = hp
+    if has_linked:
+        hl = []
+        for fn in linked:
+            h = _hash_lib_entry(fn)
+            if h is None:
+                return None
+            hl.append(h)
+        extra_parts["linked"] = hl
+        if linked_groups is not None:
+            extra_parts["linked_groups"] = linked_groups
+    return _text_hash(json.dumps(extra_parts, sort_keys=True, default=str))
+
+
 def _exact(b) -> bool:
-    return b.exact() and len(b.data) == b.length
+    v = stored(b, "data")
+    return b.exact() and v is not None and len(v) == b.length
 
 
 def context(opts: dict) -> str:
@@ -123,6 +223,32 @@ def context(opts: dict) -> str:
                       default=str)
 
 
+def context_a(*, repeats: int) -> str:
+    """Stage A cache context: depends only on options that affect GPU replay."""
+    return context({"stage": "a", "repeats": repeats})
+
+
+def context_b(*, sem_time_limit: Optional[float], symb: bool, threadgroups: Optional[str]) -> str:
+    """Stage B/C cache context: depends only on options that affect semantic/symbolic analysis."""
+    return context({"stage": "b", "sem_time_limit": sem_time_limit, "symb": symb,
+                    "threadgroups": threadgroups})
+
+
+def _data_hash(v) -> Optional[str]:
+    if v is None:
+        return None
+    src = getattr(v, "src", None)
+    if isinstance(src, tuple) and len(src) >= 3 and src[0] == "pack":
+        return f"pack:{src[2].hex()}:{v.lo}:{v.n}"
+    if isinstance(v, DiskBytes) and v.digest is not None:
+        return v.digest
+    raw = v.get() if isinstance(v, LazyBytes) else v
+    return hashlib.sha256(raw).hexdigest()
+
+
+_EXTRA_NON_SEMANTIC = frozenset({"python", "linked_functions", "linked_groups", "preloaded_libraries"})
+
+
 def launch_key(d: Dispatch, ctx: str) -> Optional[str]:
     """The key of launch `d` in a run with context `ctx` (context()), or None when one of its
     inputs is unknown (no snapshot, a snapshot that earlier launches of its command buffer
@@ -132,28 +258,28 @@ def launch_key(d: Dispatch, ctx: str) -> Optional[str]:
     if code is None or d.extra.get("skipped") or not all(_exact(b) for b in (*d.buffers, *reached)):
         return None
     ids: dict = {}
+    need_gpu_addr = bool(d.pointer_fixups or d.resources)
 
     def nid(x):
         return ids.setdefault(x, len(ids)) if x else x
 
-    def data(b):
-        return None if b is None else hashlib.sha256(b).hexdigest()
-
     def binding(b):
         return [b.index, b.length, b.offset, nid(b.buffer_id), b.alloc_length, b.data_valid,
-                b.logical_length, b.gpu_address, b.extent, b.extent_src, data(b.data),
-                data(b.data_before), json.dumps(b.extra, sort_keys=True, default=str)]
+                b.logical_length, b.gpu_address if need_gpu_addr else None, b.extent, b.extent_src,
+                _data_hash(stored(b, "data")), _data_hash(stored(b, "data_before")),
+                json.dumps(b.extra, sort_keys=True, default=str)]
 
     origin = " ".join(w for w in (d.origin or "").split() if not w.startswith("rec:pid="))
-    launch = [d.kernel, d.library_kind, d.library_path, code, d.function_constants, d.dispatch_kind,
+    extra = {k: v for k, v in (d.extra or {}).items() if k not in _EXTRA_NON_SEMANTIC}
+    launch = [d.kernel, d.library_kind, code, d.function_constants, d.dispatch_kind,
               list(d.grid), list(d.threads_per_threadgroup), sorted(d.threadgroup_memory.items()),
               [binding(b) for b in sorted(d.buffers, key=lambda b: b.index)],
-              sorted((b.index, data(b.data)) for b in d.bytes_args),
+              sorted((b.index, _data_hash(b.data)) for b in d.bytes_args),
               [binding(r) for r in d.resources or ()],
               [dict(f, target=nid(f.get("target")),
                     **({"buffer": nid(f["buffer"])} if f.get("in") == "resource" else {}))
                for f in d.pointer_fixups or ()],
-              origin, json.dumps(d.extra, sort_keys=True, default=str)]
+              origin, json.dumps(extra, sort_keys=True, default=str)]
     return hashlib.sha256((ctx + json.dumps(launch, sort_keys=True, default=str)).encode()).hexdigest()
 
 
@@ -196,4 +322,10 @@ def finding(x: dict, d: Dispatch) -> Finding:
             setattr(f, k, tuple(tuple(t) if isinstance(t, list) else t for t in v))
     if f.dispatch_origin:
         f.dispatch_origin = d.origin
+    if f.details is not None:
+        py = (d.extra or {}).get("python")
+        if py:
+            f.details["python"] = py
+        else:
+            f.details.pop("python", None)
     return f

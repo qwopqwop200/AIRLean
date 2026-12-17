@@ -56,11 +56,12 @@ class SharedBytes(LazyBytes):
 class DiskBytes(LazyBytes):
     """Snapshot bytes stored once on disk by content hash (ContentStore): holding or pickling
     across spawn workers keeps only the path and byte length, never the payload."""
-    __slots__ = ("path", "size")
+    __slots__ = ("path", "size", "digest")
 
-    def __init__(self, path: str, size: int):
+    def __init__(self, path: str, size: int, digest: Optional[str] = None):
         self.path = path
         self.size = size
+        self.digest = digest
 
     def __len__(self) -> int:
         return self.size
@@ -69,7 +70,7 @@ class DiskBytes(LazyBytes):
         return Path(self.path).read_bytes()
 
     def __reduce__(self):
-        return DiskBytes, (self.path, self.size)
+        return DiskBytes, (self.path, self.size, self.digest)
 
 
 class ContentStore:
@@ -99,7 +100,7 @@ class ContentStore:
             with open(tmp, "wb") as out:
                 out.write(raw)
             os.replace(tmp, dst)
-        ref = DiskBytes(str(dst), len(blob))
+        ref = DiskBytes(str(dst), len(blob), digest=f"pack:{bid.hex()}:{blob.lo}:{blob.n}")
         with self._lock:
             return self._seen.setdefault(key, ref)
 
@@ -123,7 +124,7 @@ class ContentStore:
             with open(tmp, "wb") as fh:
                 fh.write(mv)
             os.replace(tmp, dst)
-        ref = DiskBytes(str(dst), n)
+        ref = DiskBytes(str(dst), n, digest=f"b2b:{key}:{n}")
         with self._lock:
             return self._seen.setdefault(key, ref)
 
