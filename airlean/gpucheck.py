@@ -566,10 +566,11 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     up over a long recording.
 
     Phase 1: plain runs that chain outputs into later dispatches of the same command buffer
-    (through the blits recorded between them). With `workers > 1` and `plain_isolate=True`,
-    independent command-buffer waves (`_cb_waves`) run their phase-1 plain replays in parallel
-    while deduplication and timing-sensitive nondeterminism repeats (`repeats > 1`) stay
-    serialized in recording order (draining in-flight plain waves before running repeats).
+    (through the blits recorded between them). With `workers > 1` (for both `plain_isolate=True`
+    and `plain_isolate=False`), independent command-buffer waves (`_cb_waves`) run their phase-1
+    plain replays in parallel while deduplication and timing-sensitive nondeterminism repeats
+    (`repeats > 1`) stay serialized in recording order (draining in-flight plain waves before
+    running repeats).
     Phase 2: the validation replays, which depend only on phase 1's reconstructed inputs, run
     in `workers` parallel worker processes (default: half the cores, at most 8) while phase 1
     goes on, at most 2 * workers waiting, so the reconstructed inputs of a long recording are
@@ -728,7 +729,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         return out
 
     waves = _cb_waves(ordered, events)
-    p1_workers = min(workers, 4) if (workers > 1 and plain_isolate and len(waves) > 1) else 1
+    p1_workers = min(workers, 4) if (workers > 1 and len(waves) > 1) else 1
     p1_ex = cf.ThreadPoolExecutor(p1_workers) if p1_workers > 1 else None
     p1_futs: dict[int, cf.Future] = {}
 

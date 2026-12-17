@@ -32,6 +32,7 @@ Replay semantics:
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import ctypes
 import hashlib
@@ -41,6 +42,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -124,7 +126,17 @@ def assemble_ll(ll_path: str | Path) -> Path:
     lib = CACHE_DIR / f"{_sha(ll_path.read_bytes())}.metallib"
     if lib.exists():
         return lib
-    return Path(compile_ll_to_metallib(ll_path, lib, verify_load=False))
+    tmp = CACHE_DIR / f".{lib.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        built = Path(compile_ll_to_metallib(ll_path, tmp, verify_load=False))
+        os.replace(built, lib)
+    finally:
+        if tmp.exists():
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+    return lib
 
 
 def resolve_code(d: Dispatch, code=None) -> tuple[str, str]:
@@ -151,16 +163,42 @@ def resolve_code(d: Dispatch, code=None) -> tuple[str, str]:
 
 # --------------------------------------------------------------------------- Metal execution
 _STATE: dict = {}
+_STATE_LOCK = threading.RLock()
+_EXEC_LOCK = threading.Lock()
+_THREAD_LOCAL = threading.local()
+
+
+def _autorelease_pool():
+    try:
+        import objc
+        return objc.autorelease_pool()
+    except Exception:  # noqa: BLE001 - non-macOS / stub fallback
+        return contextlib.nullcontext()
 
 
 def _metal():
-    if "dev" not in _STATE:
-        import Metal  # noqa: F401  (pyobjc)
-        dev = Metal.MTLCreateSystemDefaultDevice()
-        if dev is None:
-            raise RuntimeError("no Metal device")
-        _STATE.update(Metal=Metal, dev=dev, queue=dev.newCommandQueue(), libs={}, psos={}, linked={})
-    return _STATE
+    if "dev" in _STATE:
+        return _STATE
+    with _STATE_LOCK:
+        if "dev" not in _STATE:
+            import Metal  # noqa: F401  (pyobjc)
+            dev = Metal.MTLCreateSystemDefaultDevice()
+            if dev is None:
+                raise RuntimeError("no Metal device")
+            _STATE.update(Metal=Metal, dev=dev, queue=dev.newCommandQueue(), libs={}, psos={}, linked={})
+        return _STATE
+
+
+def _queue(st):
+    """Per-thread MTLCommandQueue for worker threads so parallel Phase-1 waves can overlap
+    on the GPU without serializing on one queue; main thread keeps `st['queue']`."""
+    if threading.current_thread() is threading.main_thread():
+        return st["queue"]
+    dev_id = id(st["dev"])
+    if getattr(_THREAD_LOCAL, "dev_id", None) != dev_id or getattr(_THREAD_LOCAL, "queue", None) is None:
+        _THREAD_LOCAL.queue = st["dev"].newCommandQueue()
+        _THREAD_LOCAL.dev_id = dev_id
+    return _THREAD_LOCAL.queue
 
 
 def _compile_options(Metal, opts: dict, st=None):
@@ -190,7 +228,8 @@ def _compile_options(Metal, opts: dict, st=None):
 def _library(st, kind: str, payload: str, copts: dict):
     key = (kind, _sha(payload.encode()) if kind == "source" else payload,
            json.dumps(copts, sort_keys=True, default=str))
-    lib = st["libs"].get(key)
+    with _STATE_LOCK:
+        lib = st["libs"].get(key)
     if lib is not None:
         return lib
     Metal, dev = st["Metal"], st["dev"]
@@ -201,15 +240,16 @@ def _library(st, kind: str, payload: str, copts: dict):
         lib, err = dev.newLibraryWithURL_error_(NSURL.fileURLWithPath_(payload), None)
     if lib is None:
         raise RuntimeError(f"library load failed ({kind}): {err}")
-    st["libs"][key] = lib
-    return lib
+    with _STATE_LOCK:
+        return st["libs"].setdefault(key, lib)
 
 
 def _dynamic_library(st, e: dict):
     """The MTLDynamicLibrary of the recorded provenance `e`: its source
     compiled as a dynamic library under its install name, or the file it was loaded from."""
     key = ("dylib", json.dumps(e, sort_keys=True, default=str), "")
-    lib = st["libs"].get(key)
+    with _STATE_LOCK:
+        lib = st["libs"].get(key)
     if lib is not None:
         return lib
     from Foundation import NSURL
@@ -231,8 +271,8 @@ def _dynamic_library(st, e: dict):
         raise RuntimeError(f"dynamic library {e.get('install_name')!r}: its library was not recorded")
     if lib is None:
         raise RuntimeError(f"dynamic library {e.get('install_name')!r}: {err}")
-    st["libs"][key] = lib
-    return lib
+    with _STATE_LOCK:
+        return st["libs"].setdefault(key, lib)
 
 
 def _constant_values(Metal, fc: dict) -> tuple:
@@ -313,7 +353,8 @@ def _linked_library(st, e: dict):
 
 def _stitched_library(st, s: dict):
     key = ("stitched", _sha(json.dumps(s, sort_keys=True).encode()), "")
-    lib = st["libs"].get(key)
+    with _STATE_LOCK:
+        lib = st["libs"].get(key)
     if lib is not None:
         return lib
     Metal, dev = st["Metal"], st["dev"]
@@ -341,15 +382,16 @@ def _stitched_library(st, s: dict):
     lib, err = dev.newLibraryWithStitchedDescriptor_error_(desc, None)
     if lib is None:
         raise RuntimeError(f"stitched library failed: {err}")
-    st["libs"][key] = lib
-    return lib
+    with _STATE_LOCK:
+        return st["libs"].setdefault(key, lib)
 
 
 def _dag_library(st, e: dict):
     """A library MPS built with the private -[MTLDevice newLibraryWithDAG:functions:error:],
     built again the same way from its recorded description and functions."""
     key = ("dag", _sha(json.dumps([e["dag"], e["dag_functions"]], sort_keys=True).encode()), "")
-    lib = st["libs"].get(key)
+    with _STATE_LOCK:
+        lib = st["libs"].get(key)
     if lib is None:
         fns = [_linked_function(st, f) for f in e["dag_functions"]]
         lib = st["dev"].newLibraryWithDAG_functions_error_(e["dag"], fns, None)
@@ -357,7 +399,8 @@ def _dag_library(st, e: dict):
             lib = lib[0]
         if lib is None:
             raise RuntimeError(f"the DAG library of {e.get('name')!r} could not be built")
-        st["libs"][key] = lib
+        with _STATE_LOCK:
+            lib = st["libs"].setdefault(key, lib)
     return lib
 
 
@@ -368,7 +411,8 @@ def _pipeline(st, lib, d: Dispatch):
     linked, preloaded = ex.get("linked_functions"), ex.get("preloaded_libraries")
     key = (id(lib), d.kernel, json.dumps([fc, linked, ex.get("linked_groups"), preloaded], sort_keys=True,
                                          default=str))
-    pso = st["psos"].get(key)
+    with _STATE_LOCK:
+        pso = st["psos"].get(key)
     if pso is not None:
         return pso
     fn = _function(st, lib, d.kernel, fc)
@@ -392,8 +436,12 @@ def _pipeline(st, lib, d: Dispatch):
         pso, err = dev.newComputePipelineStateWithDescriptor_options_reflection_error_(desc, 0, None, None)
     if pso is None:
         raise RuntimeError(f"pipeline creation failed for {d.kernel!r}: {err}")
-    st["psos"][key] = pso
-    st["linked"][id(pso)] = made
+    with _STATE_LOCK:
+        existing = st["psos"].get(key)
+        if existing is not None:
+            return existing
+        st["psos"][key] = pso
+        st["linked"][id(pso)] = made
     return pso
 
 
@@ -437,21 +485,61 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
     return None
 
 
+def _wait_completed(cb, Metal, timeout_s: float) -> bool:
+    """Commit `cb` and wait for completion via `addCompletedHandler_` + Event (no busy polling)."""
+    if hasattr(cb, "addCompletedHandler_"):
+        done = threading.Event()
+        cb.addCompletedHandler_(lambda _cb: done.set())
+        cb.commit()
+        return done.wait(max(0.0, float(timeout_s)))
+    cb.commit()
+    t0 = time.monotonic()
+    while cb.status() < Metal.MTLCommandBufferStatusCompleted:
+        if time.monotonic() - t0 > timeout_s:
+            return False
+        time.sleep(0.0002)
+    return True
+
+
 def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: float,
              outputs: bool = True) -> GpuResult:
     st = _metal()
+    with _autorelease_pool():
+        try:
+            lib = _library(st, kind, payload, d.compile_options or {})
+            pso = _pipeline(st, lib, d)
+        except Exception as e:  # compile / link errors
+            return GpuResult(status="error", error=str(e))
+        # Materialize lazy blob snapshots in parallel before taking _EXEC_LOCK so zlib
+        # decompression overlaps across Phase-1 waves while GPU buffer lifetimes stay isolated
+        # (preventing an OOB kernel in one wave from reading/writing another wave's live buffers).
+        groups: dict = {}
+        for b in list(d.buffers) + list(getattr(d, "resources", []) or []):
+            key = b.buffer_id or f"__idx{b.index}"
+            groups.setdefault(key, []).append(b)
+        preloaded: dict[int, tuple] = {}
+        for bs in groups.values():
+            for b in bs:
+                pre = getattr(b, "data_before", None)
+                if inputs and not pre:
+                    pre = inputs.get(("before", b.index)) if b.index >= 0 else None
+                    if pre is None and b.buffer_id:
+                        pre = inputs.get(("before", b.buffer_id))
+                src = None
+                if inputs:
+                    src = inputs.get(b.index) if b.index >= 0 else None
+                    if src is None and b.buffer_id:
+                        src = inputs.get(b.buffer_id)
+                preloaded[id(b)] = (pre, b.data, src)
+    with _EXEC_LOCK, _autorelease_pool():
+        return _execute_in_pool(st, d, pso, groups, preloaded, timeout_s, outputs)
+
+
+def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeout_s: float,
+                     outputs: bool = True) -> GpuResult:
     Metal, dev = st["Metal"], st["dev"]
-    try:
-        lib = _library(st, kind, payload, d.compile_options or {})
-        pso = _pipeline(st, lib, d)
-    except Exception as e:  # compile / link errors
-        return GpuResult(status="error", error=str(e))
 
     # ---- buffers: one MTLBuffer per buffer_id (aliasing preserved)
-    groups: dict = {}
-    for b in list(d.buffers) + list(getattr(d, "resources", []) or []):
-        key = b.buffer_id or f"__idx{b.index}"
-        groups.setdefault(key, []).append(b)
     mtlbufs = {}
     for key, bs in groups.items():
         size = max(max(b.offset + b.length, b.alloc_length or 0) for b in bs)
@@ -463,11 +551,7 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         # bytes before each binding offset (read by negative-stride kernels) first, so that
         # visible bytes and chained inputs of any binding of this buffer take precedence
         for b in bs:
-            pre = getattr(b, "data_before", None)
-            if inputs and not pre:
-                pre = inputs.get(("before", b.index)) if b.index >= 0 else None
-                if pre is None and b.buffer_id:
-                    pre = inputs.get(("before", b.buffer_id))
+            pre = preloaded[id(b)][0]
             if pre:
                 n = min(len(pre), b.offset, size)
                 mv[0:n] = bytes(pre[:n])
@@ -475,15 +559,12 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         # bound at several indices, an override given for one binding must not be undone by
         # another binding's recorded snapshot
         for b in bs:
-            if b.data:
-                n = min(len(b.data), size - b.offset)
-                mv[b.offset:b.offset + n] = memoryview(b.data)[:n]
+            bdata = preloaded[id(b)][1]
+            if bdata:
+                n = min(len(bdata), size - b.offset)
+                mv[b.offset:b.offset + n] = memoryview(bdata)[:n]
         for b in bs:
-            src = None
-            if inputs:
-                src = inputs.get(b.index) if b.index >= 0 else None
-                if src is None and b.buffer_id:
-                    src = inputs.get(b.buffer_id)
+            src = preloaded[id(b)][2]
             if src:
                 n = min(len(src), size - b.offset)
                 mv[b.offset:b.offset + n] = memoryview(src)[:n]
@@ -515,7 +596,7 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
 
     desc = Metal.MTLCommandBufferDescriptor.new()
     desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
-    cb = st["queue"].commandBufferWithDescriptor_(desc)
+    cb = _queue(st).commandBufferWithDescriptor_(desc)
     enc = cb.computeCommandEncoder()
     enc.setComputePipelineState_(pso)
     for key, bs in groups.items():
@@ -530,8 +611,10 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
             enc.useResource_usage_(buf, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
     for idx, ln in (d.threadgroup_memory or {}).items():
         enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
+    with _STATE_LOCK:
+        linked_map = st["linked"].get(id(pso), {})
     terr = _bind_textures(Metal, dev, enc, d, mtlbufs) or \
-        _bind_tables(Metal, enc, pso, st["linked"].get(id(pso), {}), d)
+        _bind_tables(Metal, enc, pso, linked_map, d)
     if terr:
         enc.endEncoding()
         return GpuResult(status="error", error=terr)
@@ -545,12 +628,8 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         enc.endEncoding()
         return GpuResult(status="error", error=f"unsupported dispatch_kind {d.dispatch_kind!r}")
     enc.endEncoding()
-    cb.commit()
-    t0 = time.monotonic()
-    while cb.status() < Metal.MTLCommandBufferStatusCompleted:
-        if time.monotonic() - t0 > timeout_s:
-            return GpuResult(status="timeout", error=f"command buffer not complete after {timeout_s}s")
-        time.sleep(0.0002)
+    if not _wait_completed(cb, Metal, timeout_s):
+        return GpuResult(status="timeout", error=f"command buffer not complete after {timeout_s}s")
 
     msgs = []
     logs = cb.logs()
