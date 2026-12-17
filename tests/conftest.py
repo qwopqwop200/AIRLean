@@ -129,7 +129,7 @@ def _lean_built():
     test, naming why. Without `lake` nothing is built: a test that reaches a decider fails with
     the decider's ToolError."""
     from airlean import leanexe
-    if leanexe.lake() is None:
+    if leanexe.lake() is None or os.environ.get("AIRLEAN_MUTANT_TARGET"):
         return
     r = leanexe.build(tuple(leanexe.EXES), capture_output=True, text=True, timeout=3600)
     assert r.returncode == 0, f"lake build of the Lean executables failed: {r.stdout[-2000:]}{r.stderr[-2000:]}"

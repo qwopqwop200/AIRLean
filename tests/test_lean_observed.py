@@ -403,3 +403,27 @@ def test_lean_answers_are_the_recorded_ones():
     q = {"op": "observed", "path": "gpu-error", "kb_internal": "", "cpu_error": None, "fresh": "REPRODUCED",
          "errors": ["€y: program_source:1", "€x: program_source:1", "€y: program_source:1"]}
     assert json.loads(leanexe.run("verdictcheck", [json.dumps(q)])[0])["missing"] == ["3/3"]
+
+
+def test_fuzz_gate_requires_reps3_and_cpu_within():
+    """FuzzGate.lean (op='observed', path='fuzz') requires reps == 3 and at least one
+    element confirmed on GPU and within bound on CPU."""
+    base = {
+        "op": "observed",
+        "path": "fuzz",
+        "kind": "value",
+        "dtype": "float32",
+        "reps": 3,
+        "cpu": "pass",
+        "cpu32": "pass",
+        "fresh": "REPRODUCED",
+        "lean": [["confirmed", "within"]],
+    }
+    ok, bad_reps, bad_cpu_elem = verdict.ask([
+        base,
+        dict(base, reps=2),
+        dict(base, lean=[["confirmed", "confirmed"]]),
+    ])
+    assert ok == {"confirmed": True, "missing": []}
+    assert bad_reps["confirmed"] is False and "3/3" in bad_reps["missing"]
+    assert bad_cpu_elem["confirmed"] is False and "lean element" in bad_cpu_elem["missing"]

@@ -15,12 +15,15 @@ spec.loader.exec_module(LM)
 
 
 def test_all_lean_mutant_definitions_are_valid():
-    """Every Lean verdict & taint-shadow mutant points to an existing file, unique snippet, and test."""
+    """Every Lean mutant points to an existing file, unique snippet, and test, covering all 12 exes."""
+    from airlean import leanexe
+
     problems = LM.validate_mutants()
     assert problems == [], problems
     groups = {m.group for m in LM.MUTANTS}
-    assert groups == {"verdict", "shadow"}
-    assert len(LM.MUTANTS) >= 20
+    assert groups == {"verdict", "shadow", "deciders"}
+    assert len(LM.MUTANTS) >= 55
+    assert {m.target_exe for m in LM.MUTANTS} == set(leanexe.EXES.keys())
 
 
 def test_lean_mutants_list_and_summary(capsys):
