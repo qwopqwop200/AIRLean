@@ -91,6 +91,7 @@ Files are read line by line, never as one string: recordings reach GBs.
 """
 from __future__ import annotations
 
+import atexit
 import base64
 import bisect
 import hashlib
@@ -247,7 +248,9 @@ class Blob(LazyBytes):
 
 
 _RECORD = struct.Struct("<16sIIBB2x")   # blob store record: id, length, stored length, kind, codec
-_stores: dict = {}                      # file -> Store, in this process
+_MAX_STORES = 64                        # cap open persistent .blobs file descriptors per process
+_stores: OrderedDict = OrderedDict()    # file -> Store, in this process (LRU)
+_stores_lock = threading.Lock()
 
 
 def _unshuffle4(data: bytes) -> bytes:
@@ -275,6 +278,8 @@ class Store:
     def __init__(self, file: tuple, notes: Optional[list] = None):
         self.file, self.index = file, {}    # id -> (offset of the content, length, stored, kind, codec)
         self._sizes: dict[bytes, int] = {}  # memoized manifest/blob sizes
+        self._fd: Optional[int] = None
+        self._fd_lock = threading.Lock()
         self.max_record_bytes = MAX_BLOB_RECORD_BYTES
         if os.environ.get("AIRLEAN_MAX_BLOB_RECORD_BYTES"):
             try:
@@ -282,19 +287,71 @@ class Store:
             except ValueError:
                 pass
         path, (_, size, _) = file[0], file[1]
-        with open(path, "rb") as f:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            if _stamp(fd) != file[1]:
+                raise ToolError(f"{path} changed while it was read; analyse the recording again")
             pos = 0
             while pos + _RECORD.size <= size:
-                f.seek(pos)
-                bid, n, sn, kind, codec = _RECORD.unpack(f.read(_RECORD.size))
+                hdr = self._pread_fd(fd, pos, _RECORD.size)
+                if len(hdr) < _RECORD.size:
+                    break
+                bid, n, sn, kind, codec = _RECORD.unpack(hdr)
                 if kind > 1 or codec > 2:
                     raise ToolError(f"corrupt recording: {path}: bad blob record at byte {pos}")
                 if pos + _RECORD.size + sn > size:
                     break
                 self.index.setdefault(bid, (pos + _RECORD.size, n, sn, kind, codec))
                 pos += _RECORD.size + sn
+        except BaseException:
+            os.close(fd)
+            raise
+        self._fd = fd
         if pos != size:
             _note(notes, f"{path}: torn last blob record dropped (byte {pos})")
+
+    @staticmethod
+    def _pread_fd(fd: int, offset: int, length: int) -> bytes:
+        if length == 0:
+            return b""
+        buf = os.pread(fd, length, offset)
+        if len(buf) == length or not buf:
+            return buf
+        parts = [buf]
+        got = len(buf)
+        while got < length:
+            chunk = os.pread(fd, length - got, offset + got)
+            if not chunk:
+                break
+            parts.append(chunk)
+            got += len(chunk)
+        return b"".join(parts)
+
+    def _read_bytes(self, offset: int, length: int) -> bytes:
+        with self._fd_lock:
+            fd = self._fd
+            if fd is None:
+                fd = os.open(self.file[0], os.O_RDONLY)
+                self._fd = fd
+            if _stamp(fd) != self.file[1]:
+                raise ToolError(f"{self.file[0]} changed while it was read; analyse the recording again")
+            return self._pread_fd(fd, offset, length)
+
+    def close(self) -> None:
+        with self._fd_lock:
+            fd = self._fd
+            self._fd = None
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            pass
 
     def _record(self, bid: bytes) -> tuple:
         """(kind, content) of record `bid`."""
@@ -309,11 +366,7 @@ class Store:
             )
         v = _recall(("blob", self.file, bid))
         if v is None:
-            with open(self.file[0], "rb") as f:
-                if _stamp(f.fileno()) != self.file[1]:
-                    raise ToolError(f"{self.file[0]} changed while it was read; analyse the recording again")
-                f.seek(at)
-                v = f.read(sn)
+            v = self._read_bytes(at, sn)
             try:        # at most n + 1 bytes: a forged record cannot inflate beyond its length
                 if codec == 1:
                     v = zlib.decompressobj().decompress(v, n + 1)
@@ -382,11 +435,38 @@ def _ids(manifest: bytes) -> list:
     return [manifest[i:i + 16] for i in range(0, len(manifest), 16)]
 
 
+def _close_stores() -> None:
+    with _stores_lock:
+        while _stores:
+            _, st = _stores.popitem(last=False)
+            st.close()
+
+
+atexit.register(_close_stores)
+
+
 def store(file: tuple, notes: Optional[list] = None) -> Store:
-    """The Store of blob file `file` (path, _stamp), indexed once per process."""
-    if file not in _stores:
-        _stores[file] = Store(file, notes)
-    return _stores[file]
+    """The Store of blob file `file` (path, _stamp), indexed once per process with a persistent fd."""
+    with _stores_lock:
+        st = _stores.get(file)
+        if st is not None:
+            _stores.move_to_end(file)
+            return st
+    st = Store(file, notes)
+    evicted = []
+    with _stores_lock:
+        existing = _stores.get(file)
+        if existing is not None:
+            _stores.move_to_end(file)
+            st.close()
+            return existing
+        _stores[file] = st
+        while len(_stores) > _MAX_STORES:
+            _, old = _stores.popitem(last=False)
+            evicted.append(old)
+    for old in evicted:
+        old.close()
+    return st
 
 
 def sub(data, lo: int, n: int):

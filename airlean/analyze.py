@@ -586,9 +586,11 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 ent["b"] = jb
     served_a = set()
     replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
-    from .dispatch import ContentStore
+    from .dispatch import ContentStore, use_content_store
     inputs_tmp = tempfile.TemporaryDirectory(prefix="airlean-inputs-")
     store = ContentStore(Path(inputs_tmp.name))
+    store_cm = use_content_store(store)
+    store_cm.__enter__()
     try:
         if gpu:
             sealed = seal.active() is not None
@@ -753,6 +755,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 out.stats["cross-oracle-disagreements"] = len(out.disagreements)
         return out
     finally:
+        store_cm.__exit__(None, None, None)
         inputs_tmp.cleanup()
 
 

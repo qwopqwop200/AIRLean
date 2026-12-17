@@ -738,7 +738,7 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
                 "inputs": [[k, base64.b64encode(v).decode()] for k, v in inputs.items()],
                 "timeout_s": timeout_s, "validation": validation, "outputs": outputs}
     import shutil
-    from ..dispatch import DiskBytes, LazyBytes
+    from ..dispatch import DiskBytes, LazyBytes, active_content_store
     d_bare = copy.copy(d_clean)
     snaps = []
     for attr_kind in ("buffers", "resources"):
@@ -755,6 +755,12 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
                             os.link(v.path, dst)
                         except OSError:
                             shutil.copyfile(v.path, dst)
+                    elif isinstance(getattr(v, "src", None), tuple) and v.src and v.src[0] == "pack":
+                        ref = active_content_store().put_blob(v)
+                        try:
+                            os.link(ref.path, dst)
+                        except OSError:
+                            shutil.copyfile(ref.path, dst)
                     else:
                         dst.write_bytes(v.get() if isinstance(v, LazyBytes) else v)
                     snaps.append([attr_kind, i, attr, name])
