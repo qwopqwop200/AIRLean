@@ -119,10 +119,12 @@ The properties match stage B's finding kinds, so that confirmation can match on 
 * **Loops.** Loops are unrolled while the exit condition is concrete. A loop whose exit depends
   on symbolic values is unrolled up to `unroll` symbolic iterations; after that only the exit is
   followed and the verdict becomes `incomplete`.
-* **Intrinsics.** Modelled exactly: integer min/max/clamp/abs/mul_hi, conversions (including
-  saturating ones), `llvm.smax`/`umin`/`abs`, and the memory intrinsics. Bit operations
-  (`ctpop`, `fshl`, `air.popcount`, `add_sat`, ...) and float math are computed when their
-  inputs are concrete (float math only when exact), unknown otherwise. Barriers are no-ops.
+* **Intrinsics.** Modelled symbolically: integer min/max/clamp/abs/mul_hi, saturating and
+  halving arithmetic (`add_sat`, `sub_sat`, `hadd`, `rhadd`), bit rotates (`rotate`), 24-bit
+  multiply-add (`mul24`, `mad24`), conversions (including saturating ones), `llvm.smax`/`umin`/`abs`,
+  and the memory intrinsics (`Symb/Intr.lean`). Other bit operations (`ctpop`, `fshl`,
+  `air.popcount`, ...) and float math are computed when their inputs are concrete (float math only
+  when exact), unknown otherwise. Barriers are no-ops.
   SIMD/quad collectives and `simdgroup_matrix` multiplies return fresh data-dependent values;
   `simdgroup_matrix` load/store check the two elements each lane touches. `air.sincos` and
   `air.frexp` are checked writes of an unknown value through their pointer. An unknown intrinsic
