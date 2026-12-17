@@ -805,6 +805,34 @@ the GPU's measured tables (`--math`).
 
 ---
 
+### 4.18 Metal 4.1 packed numeric formats (FP8, FP4, UE8M0) and MX `matmul2d`
+
+Measured on Apple M4 Pro with Metal 4.1 (`research/probes/packed.py`, `packed.numerics` and
+`packed.mx_matmul2d`):
+
+- **FP8 E4M3FN (`metal_fp8_e4m3_format`)**: all 256 `unpack<float>` values match OCP E4M3FN
+  bit-for-bit (`0x7f`/`0xff` decode to canonical `0x7fc00000` quiet NaN, `-0.0` sign preserved).
+  `pack` with RNE + saturate round-trips all 254 finite values bit-exactly, saturates `±Inf` and
+  overflows to `±448.0` (`0x7e`/`0xfe`), and encodes any NaN (including negative NaN with payload)
+  as canonical `0x7f`.
+- **FP8 E5M2 (`metal_fp8_e5m2_format`)**: all 256 `unpack<float>` values match OCP E5M2
+  bit-for-bit (`0x7c`/`0xfc` = `±Inf`, `0x7d..0x7f`/`0xfd..0xff` = `0x7fc00000`). `pack`
+  encodes NaN canonically as `0x7e`; `saturation_mode::none` maps overflows and `±Inf` to
+  `0x7c`/`0xfc`, while `saturation_mode::saturate` clamps overflows and `±Inf` to `±57344.0`
+  (`0x7b`/`0xfb`).
+- **FP4 E2M1 (`metal_fp4_e2m1_format`)**: all 16 nibble values match OCP E2M1 bit-for-bit with
+  the low nibble holding the even lane and the high nibble holding the odd lane; `pack` RNE +
+  saturate round-trips all 16 values, clamps `±Inf`/overflows to `±6.0` (`0x7`/`0xf`), and maps
+  NaN to `+0.0` (`0x0`).
+- **UE8M0 scales and MX `matmul2d` (`tensor_blockwise<tensor_plane_scales, ..., 32, 1>`)**:
+  for scale bytes `e` in `1..254`, `matmul2d` applies `2^(e - 127)` bit-exactly; `e = 0`
+  (`2^-127`, subnormal in fp32) flushes to `0.0` under FTZ; `e = 255` (`0xff`) behaves as `+Inf`
+  (`0x7f800000`) on a nonzero block dot product and `qNaN` (`0x7fc00000`) on a zero block dot
+  product (`0 * Inf`). Multi-block (`K = 64`) MX `matmul2d` is deterministic across runs; FP4
+  `e2m1 x e2m1 -> float` is bit-exact (`0` ULP vs exact `float64`), while FP8
+  (`e4m3 x e4m3`, `e5m2 x e5m2`, `half x e4m3`) differs from sequential FMA by up to `21..2144`
+  ULP and must be treated as approximate in the evaluator.
+
 ## 5. Atomics
 
 | Fact | Tag | Evidence |

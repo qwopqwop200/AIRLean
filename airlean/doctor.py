@@ -179,9 +179,32 @@ def lean() -> list:
     return out
 
 
+def _packed_numeric_probe() -> list[str]:
+    """Quick Metal 4.1 packed numeric sanity check (skipped cleanly on older toolchains)."""
+    try:
+        from research.probes.packed import PACKED_SRC, _ref_e4m3_bits
+        from research.harness import gpu
+        import numpy as np
+    except Exception:  # noqa: BLE001 - research/ not bundled in wheel installs
+        return []
+    g = gpu()
+    r = g.run(PACKED_SRC, "unpack_e4m3", (64,), (64,),
+              [np.arange(256, dtype=np.uint8), np.zeros(256, np.uint32)], std="4.1")
+    if r.status == "compile_error":
+        return []  # host Metal toolchain predates Metal 4.1
+    if not r.ok:
+        return [f"packed FP8 E4M3 probe failed: {r.status}: {r.error[:200]}"]
+    got = [int(x) for x in r.bufs[1]]
+    mism = [i for i in range(256) if got[i] != _ref_e4m3_bits(i)]
+    if mism:
+        return [f"FP8 E4M3 unpack mismatch on {len(mism)}/256 byte(s) (first: 0x{mism[0]:02x})"]
+    return []
+
+
 def probes() -> list:
     """The per-run canaries (airlean/canary.py), here and now: the GPU validation layer must
-    report a planted out-of-bounds write, the ordering checker a planted race."""
+    report a planted out-of-bounds write, the ordering checker a planted race, and on Metal 4.1
+    hosts FP8 E4M3 packed numeric unpack must match OCP E4M3FN."""
     from . import canary
     out = []
     for what, run, fix in (
@@ -189,7 +212,9 @@ def probes() -> list:
              "do not set MTL_SHADER_VALIDATION* or MTL_DEBUG_LAYER* yourself; if it still fails, "
              "use --no-gpu and report it"),
             ("probe: ordering checker", canary.ordering_checks,
-             "a bug in AIRLean: use --no-hazard and report it")):
+             "a bug in AIRLean: use --no-hazard and report it"),
+            ("probe: Metal 4.1 packed FP8", _packed_numeric_probe,
+             "run `research/run_probes.py --compare packed` to inspect packed numeric drift")):
         try:
             missed = run()
         except Exception as e:  # noqa: BLE001 - a probe that cannot run has failed

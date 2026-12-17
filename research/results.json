@@ -7,7 +7,7 @@
   "macos_build": "26B123",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-16 20:49:56",
+ "_date": "2026-12-17 18:48:33",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6581,6 +6581,109 @@
    "single_bit_lanes": 0,
    "full_mask_lanes": 32,
    "reproduced": true
+  },
+  "_elapsed_s": 0.3
+ },
+ "packed.numerics": {
+  "e4m3fn": {
+   "unpack_all_256_exact": true,
+   "unpack_mismatches": [],
+   "pack_roundtrip_254_exact": true,
+   "pack_roundtrip_mismatches": [],
+   "pack_pos_inf": "0x7e",
+   "pack_neg_inf": "0xfe",
+   "pack_overflow_pos": "0x7e",
+   "pack_overflow_neg": "0xfe",
+   "pack_pos_nan": "0x7f",
+   "pack_neg_nan_payload": "0x7f",
+   "pack_rne_tie_even_down": "0x38",
+   "pack_rne_tie_even_up": "0x3a",
+   "pack_pos_zero": "0x0",
+   "pack_neg_zero": "0x80",
+   "pack_half_min_subnormal": "0x0",
+   "pack_min_subnormal": "0x1"
+  },
+  "e5m2": {
+   "unpack_all_256_exact": true,
+   "unpack_mismatches": [],
+   "pack_nosat_roundtrip_exact": true,
+   "pack_nosat_roundtrip_mismatches": [],
+   "pack_nosat_pos_inf": "0x7c",
+   "pack_nosat_neg_inf": "0xfc",
+   "pack_nosat_overflow_pos": "0x7c",
+   "pack_nosat_overflow_neg": "0xfc",
+   "pack_sat_pos_inf": "0x7b",
+   "pack_sat_neg_inf": "0xfb",
+   "pack_sat_overflow_pos": "0x7b",
+   "pack_sat_overflow_neg": "0xfb",
+   "pack_pos_nan": "0x7e",
+   "pack_neg_nan_payload": "0x7e",
+   "pack_rne_tie_even_down": "0x3c",
+   "pack_rne_tie_even_up": "0x3e"
+  },
+  "fp4_e2m1": {
+   "unpack_all_16_exact": true,
+   "unpack_mismatches": [],
+   "low_nibble_is_even_lane": true,
+   "pack_roundtrip_16_exact": true,
+   "pack_pos_inf": "0x7",
+   "pack_neg_inf": "0xf",
+   "pack_overflow_pos": "0x7",
+   "pack_overflow_neg": "0xf",
+   "pack_nan": "0x0",
+   "pack_rne_0p25": "0x0",
+   "pack_rne_0p75": "0x2",
+   "pack_rne_2p5": "0x4"
+  },
+  "ue8m0": {
+   "normal_1_to_254_bit_exact": true,
+   "normal_mismatches": [],
+   "scale_0_result_bits": "0x0",
+   "scale_255_nonzero_dot_bits": "0x7f800000",
+   "scale_255_zero_dot_bits": "0x7fc00000"
+  },
+  "_elapsed_s": 0.3
+ },
+ "packed.mx_matmul2d": {
+  "e4m3_x_e4m3_k64": {
+   "status": "ok",
+   "deterministic": true,
+   "eq_exact_f32_fraction": 0.4453125,
+   "eq_block_f32_fraction": 0.43359375,
+   "max_ulp_vs_exact": 28,
+   "max_rel_err_vs_exact": 1.828531e-06,
+   "scale_255_row0_all_nonfinite": true,
+   "scale_255_other_rows_finite": true
+  },
+  "e5m2_x_e5m2_k64": {
+   "status": "ok",
+   "deterministic": true,
+   "eq_exact_f32_fraction": 0.44921875,
+   "eq_block_f32_fraction": 0.4609375,
+   "max_ulp_vs_exact": 21,
+   "max_rel_err_vs_exact": 1.227204e-06,
+   "scale_255_row0_all_nonfinite": true,
+   "scale_255_other_rows_finite": true
+  },
+  "e2m1_x_e2m1_k64": {
+   "status": "ok",
+   "deterministic": true,
+   "eq_exact_f32_fraction": 1.0,
+   "eq_block_f32_fraction": 1.0,
+   "max_ulp_vs_exact": 0,
+   "max_rel_err_vs_exact": 0.0,
+   "scale_255_row0_all_nonfinite": true,
+   "scale_255_other_rows_finite": true
+  },
+  "half_x_e4m3_k64": {
+   "status": "ok",
+   "deterministic": true,
+   "eq_exact_f32_fraction": 0.4375,
+   "eq_block_f32_fraction": 0.4375,
+   "max_ulp_vs_exact": 2144,
+   "max_rel_err_vs_exact": 0.000146722932,
+   "scale_255_col0_all_nonfinite": true,
+   "scale_255_other_cols_finite": true
   },
   "_elapsed_s": 0.3
  }
