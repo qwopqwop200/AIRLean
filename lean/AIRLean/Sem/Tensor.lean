@@ -168,11 +168,11 @@ inductive Err where
 interpreter stop are the interpreter's too). -/
 abbrev TM (σ α : Type) := EStateM Err σ α
 
-section
-variable {σ : Type}
+def fb {m : Type → Type} [MonadExceptOf Err m] {α : Type} (why : String) : m α :=
+  throw (.fallback why)
 
-def fb {α : Type} (why : String) : TM σ α := throw (.fallback why)
-def stp {α : Type} (what : String) : TM σ α := throw (.stop what)
+def stp {m : Type → Type} [MonadExceptOf Err m] {α : Type} (what : String) : m α :=
+  throw (.stop what)
 
 /-- The memory of the threads (`_ld`, `_st`: `load_slow` and `store_slow` with alignment 1):
 state `σ`, the thread whose memory or turn it is, the line, the address and its shadow, the type
@@ -185,26 +185,143 @@ structure Port (σ : Type) where
   destination. -/
   edge : Nat → Nat → String → TM σ Unit
 
+/-- Free-monad program over the three `Port` primitives (`ld`, `st`, `edge`). Executing via
+`TProg.exec P` runs tail-recursively on `EStateM Err σ` while supporting structural induction over
+all port calls (`TProg.exec_preserves`). -/
+inductive TProg (α : Type) where
+  | pure (a : α)
+  | throw (e : Err)
+  | ld (j line : Nat) (p : Val) (sp : Sh) (ty : Ty) (k : Val × Sh → TProg α)
+  | st (j line : Nat) (p : Val) (sp : Sh) (ty : Ty) (v : Val) (sv : Sh) (k : Unit → TProg α)
+  | edge (j line : Nat) (what : String) (k : Unit → TProg α)
+
+def TProg.bind {α β : Type} : TProg α → (α → TProg β) → TProg β
+  | .pure a, f => f a
+  | .throw e, _ => .throw e
+  | .ld j l p sp ty k, f => .ld j l p sp ty fun r => (k r).bind f
+  | .st j l p sp ty v sv k, f => .st j l p sp ty v sv fun r => (k r).bind f
+  | .edge j l w k, f => .edge j l w fun r => (k r).bind f
+
+instance : Monad TProg where
+  pure := TProg.pure
+  bind := TProg.bind
+
+instance : MonadExceptOf Err TProg where
+  throw := TProg.throw
+  tryCatch m h := match m with
+    | .throw e => h e
+    | other => other
+
+/-- Tail-recursive execution of a `TProg` on any `Port σ`. -/
+def TProg.exec {σ α : Type} (P : Port σ) : TProg α → TM σ α
+  | .pure a, s => .ok a s
+  | .throw e, s => .error e s
+  | .ld j l p sp ty k, s =>
+    match P.ld j l p sp ty s with
+    | .ok r s' => TProg.exec P (k r) s'
+    | .error e s' => .error e s'
+  | .st j l p sp ty v sv k, s =>
+    match P.st j l p sp ty v sv s with
+    | .ok r s' => TProg.exec P (k r) s'
+    | .error e s' => .error e s'
+  | .edge j l w k, s =>
+    match P.edge j l w s with
+    | .ok r s' => TProg.exec P (k r) s'
+    | .error e s' => .error e s'
+
+/-- State-invariant and preorder-monotonicity outcome of an `EStateM` execution. -/
+def ResPres {σ α : Type} (I : σ → Prop) (R : σ → σ → Prop) (s : σ) :
+    EStateM.Result Err σ α → Prop
+  | .ok _ s' | .error _ s' => I s' ∧ R s s'
+
+/-- Universal state-invariant and preorder-monotonicity preservation for `TProg.exec`: if every
+`Port` primitive preserves invariant `I` and advances state along a reflexive, transitive relation
+`R`, then executing any `TProg` through `P` preserves `I` and `R` (on both `.ok` and `.error`). -/
+theorem TProg.exec_preserves {σ α : Type} (I : σ → Prop) (R : σ → σ → Prop)
+    (hrefl : ∀ s, I s → R s s)
+    (htrans : ∀ a b c, R a b → R b c → R a c)
+    (P : Port σ)
+    (hld : ∀ j l p sp ty s, I s → ResPres I R s ((P.ld j l p sp ty).run s))
+    (hst : ∀ j l p sp ty v sv s, I s → ResPres I R s ((P.st j l p sp ty v sv).run s))
+    (hedge : ∀ j l w s, I s → ResPres I R s ((P.edge j l w).run s)) :
+    ∀ (prog : TProg α) (s : σ), I s → ResPres I R s ((prog.exec P).run s)
+  | .pure _, s, hs => ⟨hs, hrefl s hs⟩
+  | .throw _, s, hs => ⟨hs, hrefl s hs⟩
+  | .ld j l p sp ty k, s, hs => by
+    simp only [TProg.exec, EStateM.run]
+    have h1 := hld j l p sp ty s hs
+    simp only [EStateM.run] at h1
+    cases hres : P.ld j l p sp ty s with
+    | error e s' => rw [hres] at h1; exact h1
+    | ok r s' =>
+      rw [hres] at h1
+      have h2 := exec_preserves I R hrefl htrans P hld hst hedge (k r) s' h1.1
+      simp only [EStateM.run] at h2
+      dsimp only
+      cases hk : TProg.exec P (k r) s' with
+      | ok a s'' => rw [hk] at h2; exact ⟨h2.1, htrans s s' s'' h1.2 h2.2⟩
+      | error e s'' => rw [hk] at h2; exact ⟨h2.1, htrans s s' s'' h1.2 h2.2⟩
+  | .st j l p sp ty v sv k, s, hs => by
+    simp only [TProg.exec, EStateM.run]
+    have h1 := hst j l p sp ty v sv s hs
+    simp only [EStateM.run] at h1
+    cases hres : P.st j l p sp ty v sv s with
+    | error e s' => rw [hres] at h1; exact h1
+    | ok r s' =>
+      rw [hres] at h1
+      have h2 := exec_preserves I R hrefl htrans P hld hst hedge (k r) s' h1.1
+      simp only [EStateM.run] at h2
+      dsimp only
+      cases hk : TProg.exec P (k r) s' with
+      | ok a s'' => rw [hk] at h2; exact ⟨h2.1, htrans s s' s'' h1.2 h2.2⟩
+      | error e s'' => rw [hk] at h2; exact ⟨h2.1, htrans s s' s'' h1.2 h2.2⟩
+  | .edge j l w k, s, hs => by
+    simp only [TProg.exec, EStateM.run]
+    have h1 := hedge j l w s hs
+    simp only [EStateM.run] at h1
+    cases hres : P.edge j l w s with
+    | error e s' => rw [hres] at h1; exact h1
+    | ok r s' =>
+      rw [hres] at h1
+      have h2 := exec_preserves I R hrefl htrans P hld hst hedge (k r) s' h1.1
+      simp only [EStateM.run] at h2
+      dsimp only
+      cases hk : TProg.exec P (k r) s' with
+      | ok a s'' => rw [hk] at h2; exact ⟨h2.1, htrans s s' s'' h1.2 h2.2⟩
+      | error e s'' => rw [hk] at h2; exact ⟨h2.1, htrans s s' s'' h1.2 h2.2⟩
+
+private structure PPort where
+  ld : Nat → Nat → Val → Sh → Ty → TProg (Val × Sh)
+  st : Nat → Nat → Val → Sh → Ty → Val → Sh → TProg Unit
+  edge : Nat → Nat → String → TProg Unit
+
+private def progPort : PPort where
+  ld j l p sp ty := .ld j l p sp ty .pure
+  st j l p sp ty v sv := .st j l p sp ty v sv .pure
+  edge j l w := .edge j l w .pure
+
+section
+
 /-- Python `comb` of scalar shadows without poison-like values (the finder's ports refuse
 those). -/
 @[inline] def comb (a b : Sh) : Sh := a.join b
 
 @[inline] def isSet (s : Sh) : Bool := !s.isExact || s.bad.isSome
 
-def bitsOf : Val → TM σ UInt64
+def bitsOf : Val → TProg UInt64
   | .int _ b => pure b
   | _ => fb "a tensor operand that is no integer"
 
-def natOf (v : Val) : TM σ Nat := (·.toNat) <$> bitsOf v
+def natOf (v : Val) : TProg Nat := (·.toNat) <$> bitsOf v
 
 def sext (w : Nat) (b : UInt64) : Int :=
   let x := b.toNat % 2 ^ w
   if x ≥ 2 ^ (w - 1) then (x : Int) - 2 ^ w else x
 
-def i32Of (v : Val) : TM σ Int := sext 32 <$> bitsOf v
+def i32Of (v : Val) : TProg Int := sext 32 <$> bitsOf v
 
 /-- The interpreter's integer address of a pointer (`Ptr.toAddr?`), 0 for null. -/
-def addrOf : Val → TM σ Int
+def addrOf : Val → TProg Int
   | .ptr _ p => match Ptr.toAddr? p with
     | some a => pure a.toNat
     | none => fb "a tensor pointer without an address"
@@ -215,7 +332,7 @@ def addrOf : Val → TM σ Int
 def pyList (xs : Array Int) : String := "[" ++ ", ".intercalate (xs.toList.map toString) ++ "]"
 
 /-- The pointer at an interpreter address (its space is the allocation's: the port's business). -/
-def ptrAt (a : Int) (sp : Nat := 1) : TM σ Val :=
+def ptrAt (a : Int) (sp : Nat := 1) : TProg Val :=
   if a < 0 || a ≥ 2 ^ 64 then fb "a tensor address outside 64 bits"
   else pure (.ptr sp (Ptr.ofAddr a.toNat.toUInt64))
 
@@ -240,16 +357,16 @@ def Desc.key (d : Desc) : Int × Nat × Nat × List Int × List Int :=
   (d.base, d.rank, d.dt.code, d.ext.toList, d.strides.toList)
 
 section
-variable (P : Port σ)
+variable (P : PPort)
 
-def ld (j line : Nat) (p : Val) (off : Int) (sp : Sh) (ty : Ty) : TM σ (Val × Sh) :=
+def ld (j line : Nat) (p : Val) (off : Int) (sp : Sh) (ty : Ty) : TProg (Val × Sh) :=
   P.ld j line (GroupEval.offsetPtr p off) sp ty
 
-def st (j line : Nat) (p : Val) (off : Int) (sp : Sh) (ty : Ty) (v : Val) (sv : Sh) : TM σ Unit :=
+def st (j line : Nat) (p : Val) (off : Int) (sp : Sh) (ty : Ty) (v : Val) (sv : Sh) : TProg Unit :=
   P.st j line (GroupEval.offsetPtr p off) sp ty v sv
 
 /-- `read_desc`: the descriptor at `p` (shadow `sp`) in thread `j`'s memory. -/
-def readDesc (j line : Nat) (p : Val) (sp : Sh) : TM σ Desc := do
+def readDesc (j line : Nat) (p : Val) (sp : Sh) : TProg Desc := do
   let (b, s1) ← ld P j line p 0 sp (.int 64)
   let (r, s2) ← ld P j line p 8 sp (.int 16)
   let (code, s3) ← ld P j line p 10 sp (.int 8)
@@ -281,7 +398,7 @@ def readDesc (j line : Nat) (p : Val) (sp : Sh) : TM σ Desc := do
          scaleBase, blockSize, scaleDt }
 
 /-- `write_desc`. -/
-def writeDesc (j line : Nat) (p : Val) (sp : Sh) (d : Desc) : TM σ Unit := do
+def writeDesc (j line : Nat) (p : Val) (sp : Sh) (d : Desc) : TProg Unit := do
   let sv := d.sh
   let w (n : Nat) (x : Int) : Val := .int n (UInt64.ofNat (x % (2 ^ n : Int)).toNat)
   st P j line p 0 sp (.int 64) (w 64 d.base) sv
@@ -301,7 +418,7 @@ end
 
 /-- `_addr`: the address of the element at tensor index `idx`, none outside the extents
 (dimensions in `free` are not checked). Supports sub-byte packed formats (`dt.bits < 8`). -/
-def Desc.addr (d : Desc) (idx : Array Int) (line : Nat) (free : List Nat := []) : TM σ (Option Int) := do
+def Desc.addr (d : Desc) (idx : Array Int) (line : Nat) (free : List Nat := []) : TProg (Option Int) := do
   let mut off : Int := 0
   for h : i in [0:idx.size] do
     let x := idx[i]
@@ -317,7 +434,7 @@ def Desc.addr (d : Desc) (idx : Array Int) (line : Nat) (free : List Nat := []) 
 
 /-- Scale-plane address for a multi-plane `tensor_blockwise` descriptor (plane 1).
 Block size applies to dimension 0 (`blockSizes = (blockSize, 1, ..., 1)` per Metal 4.1). -/
-def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TM σ (Option Int) := do
+def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TProg (Option Int) := do
   let some sdt := d.scaleDt | stp s!"scale-plane access on single-plane tensor (line {line})"
   if d.blockSize == 0 then stp s!"scale-plane access with zero block size (line {line})"
   let bs : Int := d.blockSize
@@ -338,7 +455,7 @@ def Desc.scaleAddr (d : Desc) (idx : Array Int) (line : Nat) : TM σ (Option Int
 Float elements are computed as fp32 bit patterns; NaN operands and results are not modelled
 (the interpreter keeps NumPy's payloads), and fall back. -/
 
-def f32Of : Val → TM σ UInt64
+def f32Of : Val → TProg UInt64
   | .flt k b =>
     let x := match k with
       | .float => b
@@ -349,18 +466,18 @@ def f32Of : Val → TM σ UInt64
 
 /-- An element the interpreter copies through a Python value: a NaN (its payload) or a bfloat
 denormal (flushed by the bfloat encoding) may change, so neither is modelled. -/
-def copyable (v : Val) : TM σ Val := match v with
+def copyable (v : Val) : TProg Val := match v with
   | .flt k b =>
     if Float.isNaN k b || (k == .bfloat && Float.isSub k b) then fb "a NaN or denormal tensor element"
     else pure v
   | v => pure v
 
-def intOf (d : DT) : Val → TM σ Int
+def intOf (d : DT) : Val → TProg Int
   | .int w b => pure (if d.signed then sext w b else (b.toNat % 2 ^ w : Nat))
   | _ => fb "a tensor element that is no integer"
 
 /-- `ROUND[dt]` of an fp32 result (flushed, so never an fp32 denormal). -/
-def roundTo (k : FKind) (x : UInt64) : TM σ Val :=
+def roundTo (k : FKind) (x : UInt64) : TProg Val :=
   if Float.isNaN .float x then fb "a NaN tensor result" else
   match k with
   | .float => pure (.flt .float x)
@@ -375,7 +492,7 @@ def roundTo (k : FKind) (x : UInt64) : TM σ Val :=
 /-! ## `matmul2d` cooperative tensors -/
 
 /-- `_prefix`: (operand, m, n, k, transpose_left, transpose_right). -/
-def prefixOf (a : Array Val) : TM σ (Nat × Int × Int × Int × Bool × Bool) := do
+def prefixOf (a : Array Val) : TProg (Nat × Int × Int × Int × Bool × Bool) := do
   pure (← natOf a[0]!, ← i32Of a[1]!, ← i32Of a[2]!, ← i32Of a[3]!,
     (← bitsOf a[4]!) &&& 1 == 1, (← bitsOf a[5]!) &&& 1 == 1)
 
@@ -383,7 +500,7 @@ def dynamic (k : Int) : Bool := k == -1 || k == 0x7FFFFFFF
 
 /-- `_operand`: (rows, cols, transposed, element type, SIMD-groups). -/
 def operand (a : Array Val) (types : Nat × Nat × Nat) (nsgArg : Option Nat) (line : Nat) :
-    TM σ (Nat × Nat × Bool × DT × Nat) := do
+    TProg (Nat × Nat × Bool × DT × Nat) := do
   let (op, m, n, k, tl, tr) ← prefixOf a
   let dims : Option (Int × Int × Bool) := match op with
     | 0 => some (m, k, tl) | 1 => some (k, n, tr) | 2 => some (m, n, false) | _ => none
@@ -404,7 +521,7 @@ def operand (a : Array Val) (types : Nat × Nat × Nat) (nsgArg : Option Nat) (l
 where
   hex (n : Nat) : String := "0x" ++ String.ofList (Nat.toDigits 16 n)
 
-def layoutOf (R C nsg t line : Nat) : TM σ (Array (Nat × Nat) × Bool) :=
+def layoutOf (R C nsg t line : Nat) : TProg (Array (Nat × Nat) × Bool) :=
   match layout R C nsg t with
   | some l => pure l
   | none => stp s!"cooperative tensor of {R} x {C} over {nsg} SIMD-groups (line {line})"
@@ -423,7 +540,7 @@ structure Call where
   tidx : Nat
   line : Nat
 
-def intRes (ty : Ty) (x : Int) : TM σ Val := match ty with
+def intRes (ty : Ty) (x : Int) : TProg Val := match ty with
   | .int w => pure (.int w (UInt64.ofNat (x % (2 ^ w : Int)).toNat))
   | _ => fb "a tensor result that is no integer"
 
@@ -458,13 +575,13 @@ def ctLoadStore? (rest : String) : Option (Bool × DT) :=
   | _ => none
 
 section
-variable (P : Port σ)
+variable (P : PPort)
 
-def zero (d : DT) : TM σ Val := match d.fk? with
+def zero (d : DT) : TProg Val := match d.fk? with
   | some k => pure (.flt k 0)
   | none => intRes d.ty 0
 
-def zeroOfTy : Ty → TM σ Val
+def zeroOfTy : Ty → TProg Val
   | .int w => pure (.int w 0)
   | .float k => pure (.flt k 0)
   | .vec n elem => do
@@ -472,12 +589,12 @@ def zeroOfTy : Ty → TM σ Val
     pure (.vec (Array.replicate n z))
   | _ => fb "unsupported tensor zero type"
 
-def scalarValTy : Val → TM σ Ty
+def scalarValTy : Val → TProg Ty
   | .int w _ => pure (.int w)
   | .flt k _ => pure (.float k)
   | _ => fb "unsupported scalar value in tensor store"
 
-def valTy : Val → TM σ Ty
+def valTy : Val → TProg Ty
   | .int w _ => pure (.int w)
   | .flt k _ => pure (.float k)
   | .vec xs => do
@@ -488,7 +605,7 @@ def valTy : Val → TM σ Ty
 
 /-- A tensor operation that is no `run`, in thread `j` (`make`): the result, if the call has
 one. -/
-def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
+def call (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
   let a := c.args
   let S := c.shs
   let line := c.line
@@ -670,7 +787,7 @@ def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
     match rest with
     | "cooperative_tensor_init" =>
       let (R, C, _, _, nsg) ← operand a (9, 10, 11) (some 12) line
-      let _ ← layoutOf (σ := σ) R C nsg 0 line
+      let _ ← layoutOf R C nsg 0 line
       return none
     | "cooperative_tensor_data_size" =>
       let (R, C, _, dt, nsg) ← operand a (8, 9, 10) (some 11) line
@@ -797,13 +914,13 @@ structure Lane where
   deriving Inhabited
 
 section
-variable (P : Port σ)
+variable (P : PPort)
 
 /-- `operand` of `_run_impl`: the values (row-major), the shadows that are set, whether the
 layout is MEASURED, and the descriptor. -/
 def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : Nat)
     (trans v2 : Bool) (line : Nat) :
-    TM σ (Array Val × Std.HashMap Nat Sh × Bool × Option Desc) := do
+    TProg (Array Val × Std.HashMap Nat Sh × Bool × Option Desc) := do
   let mut vals := Array.replicate (rows * cols) (← zero et)
   let mut shs : Std.HashMap Nat Sh := {}
   if kind == .ct then
@@ -883,11 +1000,11 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
   return (vals, shs, !et.isPackedFloat, some desc)
 
 /-- `_matmul`: the destination values of `acc = C + A @ B` as the GPU computes them. -/
-def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TM σ (Array Val) := do
+def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TProg (Array Val) := do
   match dt.fk? with
   | some fk =>
     if lt.fk?.isNone || rt.fk?.isNone then fb "matmul2d of integer operands into floats"
-    let fl (v : Val) : TM σ UInt64 := Float.flush .float <$> f32Of v
+    let fl (v : Val) : TProg UInt64 := Float.flush .float <$> f32Of v
     let a ← A.mapM fl
     let b ← B.mapM fl
     let mut out := #[]
@@ -914,13 +1031,13 @@ def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TM σ (Array Val
     pure out
 
 /-- `_do_run` after `_uniform` (the caller checks that every thread of the scope is there). -/
-def runMatmul (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Nat)
-    (ls : Array Lane) : TM σ Unit := do
+private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Nat)
+    (ls : Array Lane) : TProg Unit := do
   let t0 := ls[0]!
   let (lk, lt) := ops[0]!
   let (rk, rt) := ops[1]!
   let (dk, dt) := ops[2]!
-  let nArg (t : Lane) : TM σ Nat := natOf t.args.back!
+  let nArg (t : Lane) : TProg Nat := natOf t.args.back!
   let nsg := (← nArg t0) / SIMD
   let mut same := true
   for t in ls do same := same && (← nArg t) == (← nArg t0)
@@ -1096,10 +1213,10 @@ def convKinds (O W H N nsg : Nat) : List String := Id.run do
   return kinds
 
 section
-variable (P : Port σ)
+variable (P : PPort)
 
 /-- `read_conv`. -/
-def readConv (j line : Nat) (p : Val) (sp : Sh) : TM σ Conv := do
+def readConv (j line : Nat) (p : Val) (sp : Sh) : TProg Conv := do
   let mut v : Array Int := #[]
   for (off, w) in (List.range 17).map (fun i => (4 * i, 32)) ++ [(68, 8), (72, 32)] do
     let (x, sx) ← ld P j line p off sp (.int w)
@@ -1115,7 +1232,7 @@ def readConv (j line : Nat) (p : Val) (sp : Sh) : TM σ Conv := do
 /-- `_conv_layout_of`: thread `t`'s layout; stops when it is not known or a SIMD-group is of kind
 `bad`. -/
 def convLayoutOf (cv : Conv) (threads t line : Nat) (bad : Option String := none) :
-    TM σ (Array (Nat × Nat × Nat × Nat × Bool)) := do
+    TProg (Array (Nat × Nat × Nat × Nat × Bool)) := do
   let d := cv.dst.map Int.toNat
   let lay := if threads % SIMD == 0 then convLayout d[0]! d[1]! d[2]! d[3]! (threads / SIMD) t else none
   let msg := s!"convolution2d destination {pyList cv.dst} over {threads} threads (line {line})"
@@ -1124,17 +1241,17 @@ def convLayoutOf (cv : Conv) (threads t line : Nat) (bad : Option String := none
   | none => stp msg
 
 /-- `_conv_edge`: the SUSPECT finding, then the stop. -/
-def convEdge {α : Type} (j line : Nat) (what : String) : TM σ α := do
+def convEdge {α : Type} (j line : Nat) (what : String) : TProg α := do
   P.edge j line what
   stp s!"convolution2d {what} (line {line})"
 
 /-- The cooperative destination helpers, loads and stores of `convolution2d` (`_conv_make`). -/
-def convCall (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
+def convCall (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
   let a := c.args
   let S := c.shs
   let line := c.line
   let n := a.size
-  let R (i : Nat) : TM σ Nat := natOf a[i]!
+  let R (i : Nat) : TProg Nat := natOf a[i]!
   let hex := operand.hex
   if c.name.startsWith CONVCT then
     let what := (c.name.drop CONVCT.length).toString
@@ -1230,10 +1347,10 @@ def convRun? (name : String) (nargs : Nat) : Option (DT × DT × DT × Bool) := 
   pure (← ofName t1, ← ofName t2, ← ofName t3, coop)
 
 section
-variable (P : Port σ)
+variable (P : PPort)
 
 /-- `_act_addr`: a batch past the extent reads from the element after the tensor's last one. -/
-def actAddr (act : Desc) (idx : Array Int) (line : Nat) : TM σ Int := do
+def actAddr (act : Desc) (idx : Array Int) (line : Nat) : TProg Int := do
   if idx[3]! < act.ext[3]! then
     let some a ← act.addr idx line | fb "an activation element outside its extents"
     return a
@@ -1245,7 +1362,7 @@ def actAddr (act : Desc) (idx : Array Int) (line : Nat) : TM σ Int := do
 + o`), and the combined shadow of every input read. -/
 def convSum (j : Nat) (cv : Conv) (off : Array Int) (act wt : Desc) (nb ob : Nat)
     (cvals : Std.HashMap (Nat × Nat × Nat × Nat) Val) (coop : Bool) (td : DT) (line : Nat) :
-    TM σ (Array Val × Sh) := do
+    TProg (Array Val × Sh) := do
   let (W, H) := (cv.dst[1]!.toNat, cv.dst[2]!.toNat)
   if act.ext.foldl min act.ext[0]! ≤ 0 then stp s!"convolution2d with an empty tensor (line {line})"
   let (KX, KY) := (cv.k[0]!.toNat, cv.k[1]!.toNat)
@@ -1313,7 +1430,7 @@ def convSum (j : Nat) (cv : Conv) (off : Array Int) (act wt : Desc) (nb ob : Nat
           let cv ← intOf td v
           acc := acc.modify (ix n y x o) (· + cv)
     return (← acc.mapM (intRes td.ty), sh)
-  let fl (v : Val) : TM σ UInt64 := Float.flush .float <$> f32Of v
+  let fl (v : Val) : TProg UInt64 := Float.flush .float <$> f32Of v
   let fA ← A.mapM fl
   let fW ← Wv.mapM fl
   let zero32 ← fl za
@@ -1346,13 +1463,13 @@ def convSum (j : Nat) (cv : Conv) (off : Array Int) (act wt : Desc) (nb ob : Nat
 end
 
 section
-variable (P : Port σ)
+variable (P : PPort)
 
 /-- `_conv_impl` after `_uniform` (the caller checks that the whole threadgroup is there). -/
-def runConv (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) : TM σ Unit := do
+private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) : TProg Unit := do
   let exact := convExact.contains (ta, tw, td)
   let (ty, esz) := (td.ty, td.size)
-  let operands (t : Lane) : TM σ (Conv × Array Int × Array Desc × Sh) := do
+  let operands (t : Lane) : TProg (Conv × Array Int × Array Desc × Sh) := do
     let (R, S) := (t.args, t.shs)
     let (k2, k4) := (← natOf R[2]!, ← natOf R[4]!)
     let k6 ← if coop then pure 2 else natOf R[6]!
@@ -1419,11 +1536,59 @@ def runConv (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) : TM σ
     | some (n, y, x, o) => P.st t.j line a sp ty out[((n * H + y) * W + x) * ob + o]! sh
 
 /-- A tensor operation that is no `run` (`make`). -/
-def anyCall (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) :=
+private def anyCallProg (j : Nat) (c : Call) : TProg (Option (Val × Sh)) :=
   if c.name.startsWith CONV || c.name.startsWith CONVCT then convCall P j c else call P j c
 
 end
 
 end
+
+/-- Execute `_do_run` (`matmul2d`) on `P : Port σ`. -/
+def runMatmul {σ : Type} (P : Port σ) (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool)
+    (line : Nat) (ls : Array Lane) : TM σ Unit :=
+  (runMatmulProg progPort ops slots v2 line ls).exec P
+
+/-- Execute `_conv_impl` (`convolution2d`) on `P : Port σ`. -/
+def runConv {σ : Type} (P : Port σ) (ta tw td : DT) (coop : Bool) (line : Nat)
+    (ls : Array Lane) : TM σ Unit :=
+  (runConvProg progPort ta tw td coop line ls).exec P
+
+/-- Execute a non-`run` tensor operation (`make`) on `P : Port σ`. -/
+def anyCall {σ : Type} (P : Port σ) (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) :=
+  (anyCallProg progPort j c).exec P
+
+/-- `anyCall` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
+theorem anyCall_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
+    (hrefl : ∀ s, I s → R s s) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (P : Port σ)
+    (hld : ∀ j l p sp ty s, I s → ResPres I R s ((P.ld j l p sp ty).run s))
+    (hst : ∀ j l p sp ty v sv s, I s → ResPres I R s ((P.st j l p sp ty v sv).run s))
+    (hedge : ∀ j l w s, I s → ResPres I R s ((P.edge j l w).run s))
+    (j : Nat) (c : Call) (s : σ) (hs : I s) :
+    ResPres I R s ((anyCall P j c).run s) :=
+  TProg.exec_preserves I R hrefl htrans P hld hst hedge (anyCallProg progPort j c) s hs
+
+/-- `runMatmul` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
+theorem runMatmul_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
+    (hrefl : ∀ s, I s → R s s) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (P : Port σ)
+    (hld : ∀ j l p sp ty s, I s → ResPres I R s ((P.ld j l p sp ty).run s))
+    (hst : ∀ j l p sp ty v sv s, I s → ResPres I R s ((P.st j l p sp ty v sv).run s))
+    (hedge : ∀ j l w s, I s → ResPres I R s ((P.edge j l w).run s))
+    (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Nat) (ls : Array Lane)
+    (s : σ) (hs : I s) :
+    ResPres I R s ((runMatmul P ops slots v2 line ls).run s) :=
+  TProg.exec_preserves I R hrefl htrans P hld hst hedge (runMatmulProg progPort ops slots v2 line ls) s hs
+
+/-- `runConv` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
+theorem runConv_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
+    (hrefl : ∀ s, I s → R s s) (htrans : ∀ a b c, R a b → R b c → R a c)
+    (P : Port σ)
+    (hld : ∀ j l p sp ty s, I s → ResPres I R s ((P.ld j l p sp ty).run s))
+    (hst : ∀ j l p sp ty v sv s, I s → ResPres I R s ((P.st j l p sp ty v sv).run s))
+    (hedge : ∀ j l w s, I s → ResPres I R s ((P.edge j l w).run s))
+    (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) (s : σ) (hs : I s) :
+    ResPres I R s ((runConv P ta tw td coop line ls).run s) :=
+  TProg.exec_preserves I R hrefl htrans P hld hst hedge (runConvProg progPort ta tw td coop line ls) s hs
 
 end AIRLean.Sem.Tensor

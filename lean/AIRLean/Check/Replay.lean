@@ -2845,6 +2845,75 @@ def judgeNonResident {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
     else
       .unsupported s!"the witness threadgroup stopped before thread {wit} accessed a non-resident address at line {c.line}"
 
+/-- `judgeNonResident` confirms only when there are no choices or earlier faults gone past and
+the witness thread hit a non-resident GPU address at the claimed line. -/
+theorem judgeNonResident_confirmed {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
+    (notes : Array Group.Note) (fin : Bool) (w : String)
+    (h : judgeNonResident c wit ths notes fin = .confirmed w) :
+    choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
+      ∃ r, ths[wit]? = some r ∧ 0 < r.hits := by
+  unfold judgeNonResident at h
+  split at h
+  · cases h
+  · next hch =>
+    have hch' : choices ths notes = none := by
+      cases hc : choices ths notes with
+      | none => rfl
+      | some why => exact absurd hc (hch why)
+    split at h
+    · cases h
+    · next hp =>
+      have hp' : ∀ r ∈ ths, r.past = #[] := by
+        intro r hr
+        cases hpe : r.past.isEmpty with
+        | true => exact Array.isEmpty_iff.mp hpe
+        | false =>
+          exfalso
+          obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
+          exact hp (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩)
+      split at h
+      · cases h
+      · next r hr =>
+        split at h
+        · next hh => exact ⟨hch', hp', r, hr, hh⟩
+        · split at h <;> cases h
+
+/-- `judgeNonResident` refutes only when there are no choices or earlier faults gone past, the
+threadgroup completed cleanly (`fin = true`), and the witness thread had zero non-resident hits. -/
+theorem judgeNonResident_refuted {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
+    (notes : Array Group.Note) (fin : Bool) (w : String)
+    (h : judgeNonResident c wit ths notes fin = .refuted w) :
+    choices ths notes = none ∧ (∀ r ∈ ths, r.past = #[]) ∧
+      fin = true ∧ ∃ r, ths[wit]? = some r ∧ r.hits = 0 := by
+  unfold judgeNonResident at h
+  split at h
+  · cases h
+  · next hch =>
+    have hch' : choices ths notes = none := by
+      cases hc : choices ths notes with
+      | none => rfl
+      | some why => exact absurd hc (hch why)
+    split at h
+    · cases h
+    · next hp =>
+      have hp' : ∀ r ∈ ths, r.past = #[] := by
+        intro r hr
+        cases hpe : r.past.isEmpty with
+        | true => exact Array.isEmpty_iff.mp hpe
+        | false =>
+          exfalso
+          obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp hr
+          exact hp (Array.any_eq_true.mpr ⟨i, hi, by simp [hpe]⟩)
+      split at h
+      · cases h
+      · next r hr =>
+        split at h
+        · cases h
+        · next hh =>
+          split at h
+          · next hfin => exact ⟨hch', hp', hfin, r, hr, by omega⟩
+          · cases h
+
 /-- Value equality for loop-cycle detection (floats by bits, pointers by address). -/
 def replayValEq : Val → Val → Bool
   | .int _ a, .int _ b => a == b
@@ -2968,6 +3037,154 @@ def replayWrittenAllocs (fn : Eval.PFn) (regs : Array Val) (texs : Array Texture
     | _ => pure ()
   return some wkeys
 
+/-- State of Brent's cycle detector during `proveCycleReplay`. -/
+structure CycleSt (P : Type) where
+  t : Eval.Thread
+  pm : P
+  started : Bool := false
+  snapPc : Nat := 0
+  snap : Array Val := #[]
+  power : Nat := 1
+  lam : Nat := 1
+  entries : Nat := 0
+  steps : Nat := 0
+  loaded : Std.HashSet Nat := {}
+  stored : Std.HashSet Nat := {}
+
+/-- Purity and memory-tracking pre-check for one step of `proveCycleLoop`. -/
+def proveCyclePure (ga : Array GA) (vol wkeys : Std.HashSet Nat)
+    (t : Eval.Thread) (ins : Eval.PI) (loaded stored : Std.HashSet Nat) :
+    Except String (Std.HashSet Nat × Std.HashSet Nat) :=
+  let hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
+  match ins.op with
+  | .atomicrmw .. | .cmpxchg .. | .fence _ | .alloca .. | .sync .. | .call .. | .ret _ | .fault _ =>
+    .error s!"infinite-loop replay: impure or control instruction at line {ins.line}"
+  | .ext name _ args =>
+    let pureExt := (name.startsWith "air." || name.startsWith "llvm.") &&
+      !replayImpure.any (hasSub name ·) &&
+      !args.any (fun a => Eval.fetch t.regs a matches .ptr ..)
+    if !pureExt then .error s!"infinite-loop replay: impure call {name} at line {ins.line}"
+    else .ok (loaded, stored)
+  | .load _ p _ =>
+    if vol.contains ins.line then
+      .error s!"infinite-loop replay: volatile load at line {ins.line}"
+    else match gaPtr ga (Eval.fetch t.regs p) with
+      | .ptr as ptr =>
+        if ptr.alloc == 0 then
+          .error s!"infinite-loop replay: raw or null load at line {ins.line}"
+        else if as == 0 then .ok (loaded.insert ptr.alloc, stored)
+        else if as != 2 && wkeys.contains ptr.alloc then
+          .error s!"infinite-loop replay: load of writable memory at line {ins.line}"
+        else .ok (loaded, stored)
+      | _ => .error s!"infinite-loop replay: non-pointer load at line {ins.line}"
+  | .store _ _ p _ =>
+    match gaPtr ga (Eval.fetch t.regs p) with
+    | .ptr as ptr =>
+      if ptr.alloc == 0 then
+        .error s!"infinite-loop replay: raw or null store at line {ins.line}"
+      else if as == 0 then .ok (loaded, stored.insert ptr.alloc)
+      else .ok (loaded, stored)
+    | _ => .error s!"infinite-loop replay: non-pointer store at line {ins.line}"
+  | _ => .ok (loaded, stored)
+
+/-- Whether instruction `ins` wrote a poison or undef value to its destination register. -/
+def cycleBadDst (ins : Eval.PI) (regs : Array Val) : Bool :=
+  ins.dst != 0 && match regs[ins.dst]? with
+    | some v => deepPoison v || deepUndef v
+    | none => false
+
+/-- Whether `op` is a block-ending branch/switch instruction checked by Brent's cycle detector. -/
+def cycleIsBranch : Eval.POp → Bool
+  | .br .. | .condbr .. | .switch .. => true
+  | _ => false
+
+/-- Tail-recursive fuel loop for `proveCycleReplay` (Brent's cycle detection). -/
+def proveCycleLoop {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
+    (cd : GroupEval.Codec) (ga : Array GA) (vol wkeys : Std.HashSet Nat) (mem0 : M)
+    (line wit maxEntries : Nat) : Nat → CycleSt P → Outcome
+  | 0, _ => .unsupported "infinite-loop replay: cycle search step limit reached"
+  | fuel + 1, st =>
+    let t := st.t
+    let pm := st.pm
+    let ins := (q.fns.getD t.fn default).code.getD t.pc default
+    match proveCyclePure ga vol wkeys t ins st.loaded st.stored with
+    | .error msg => .unsupported msg
+    | .ok (loaded, stored) =>
+      let oldNotes := t.notes
+      match Eval.step ops q unknownHook t pm false with
+      | .next t' pm' u =>
+        if u || t'.notes != oldNotes then
+          .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
+        else if cycleBadDst ins t'.regs then
+          .unsupported s!"infinite-loop replay: poison/undef value at line {ins.line}"
+        else
+          let steps := if st.started then st.steps + 1 else st.steps
+          if cycleIsBranch ins.op then
+            if !st.started then
+              proveCycleLoop ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel
+                { t := t', pm := pm', started := true, snapPc := t'.pc, snap := t'.regs,
+                  power := 1, lam := 1, entries := st.entries, steps := 0, loaded := {}, stored := {} }
+            else
+              let entries := st.entries + 1
+              if t'.pc == st.snapPc && t'.regs.size == st.snap.size &&
+                  (List.range st.snap.size).all (fun i => replayValEq t'.regs[i]! st.snap[i]!) then
+                if loaded.toList.any stored.contains then
+                  .unsupported "infinite-loop replay: cycle reads a private slot it also writes"
+                else
+                  .confirmed s!"thread {wit} repeats its loop state at line {line} (period {st.lam} block entries, {steps} steps)"
+              else
+                let (snapPc, snap, power, lam, steps, loaded, stored) :=
+                  if st.power == st.lam then
+                    (t'.pc, t'.regs, 2 * st.power, 1, 0, ({} : Std.HashSet Nat), ({} : Std.HashSet Nat))
+                  else
+                    (st.snapPc, st.snap, st.power, st.lam + 1, steps, loaded, stored)
+                if entries ≥ maxEntries then
+                  .unsupported "infinite-loop replay: block-entry cycle limit reached"
+                else
+                  proveCycleLoop ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel
+                    { t := t', pm := pm', started := true, snapPc, snap, power, lam, entries, steps, loaded, stored }
+          else
+            proveCycleLoop ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel
+              { st with t := t', pm := pm', steps, loaded, stored }
+      | .stop ev t' pm' u =>
+        if u || t'.notes != oldNotes then
+          .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
+        else match gaEvent ga ev with
+          | .load ty (.ptr as ptr) _ l =>
+            if vol.contains l || ptr.alloc == 0 || (as != 2 && wkeys.contains ptr.alloc) then
+              .unsupported s!"infinite-loop replay: load of writable or unknown address at line {l}"
+            else if ptr.off < 0 then
+              .unsupported s!"infinite-loop replay: negative load offset at line {l}"
+            else
+              let n := cd.size ty
+              match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ n with
+              | .error _ => .unsupported s!"infinite-loop replay: memory load fault at line {l}"
+              | .ok bs =>
+                if n < bs.size && (bs.extract n bs.size).data.any (· != stInit) then
+                  .unsupported s!"infinite-loop replay: uninitialised or poison load at line {l}"
+                else match cd.dec ty (bs.extract 0 n) with
+                  | .error _ => .unsupported s!"infinite-loop replay: load decode error at line {l}"
+                  | .ok v =>
+                    if deepPoison v || deepUndef v then
+                      .unsupported s!"infinite-loop replay: poison/undef load at line {l}"
+                    else
+                      let steps := if st.started then st.steps + 1 else st.steps
+                      proveCycleLoop ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel
+                        { st with t := Eval.resume t' (some v), pm := pm', steps, loaded, stored }
+          | .store ty _ (.ptr as ptr) _ l =>
+            if ptr.alloc == 0 || ptr.off < 0 then
+              .unsupported s!"infinite-loop replay: invalid shared store at line {l}"
+            else
+              let n := cd.size ty
+              match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ n with
+              | .error _ => .unsupported s!"infinite-loop replay: out-of-bounds shared store at line {l}"
+              | .ok _ =>
+                let steps := if st.started then st.steps + 1 else st.steps
+                proveCycleLoop ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel
+                  { st with t := Eval.resume t' none, pm := pm', steps, loaded, stored }
+          | _ =>
+            .unsupported s!"infinite-loop replay: thread stopped at line {ins.line}"
+
 /-- Concrete Brent's cycle detection starting from witness thread `t0` after it exhausted `stepCap`
 without choices or faults (`infinite-loop` witness replay). Confirms only when the thread repeats
 `(pc, regs)` at a block entry while executing only pure deterministic instructions and reading
@@ -2975,131 +3192,103 @@ only memory that no thread in the launch can write (and no private slot written 
 def proveCycleReplay {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
     (cd : GroupEval.Codec) (ga : Array GA) (f : Function)
     (wkeys : Std.HashSet Nat) (t0 : Eval.Thread) (pm0 : P) (mem0 : M) (line : Nat) (wit : Nat) :
-    Outcome := Id.run do
+    Outcome :=
   if !t0.stack.isEmpty then
-    return .unsupported "infinite-loop replay: witness thread is inside a called function"
-  let vol := replayVolatileLines f
-  let hasSub (s sub : String) : Bool := (s.splitOn sub).length > 1
-  let mut t := t0
-  let mut pm := pm0
-  let mut started := false
-  let mut snapPc : Nat := 0
-  let mut snap : Array Val := #[]
-  let mut power : Nat := 1
-  let mut lam : Nat := 1
-  let mut entries : Nat := 0
-  let mut steps : Nat := 0
-  let mut loaded : Std.HashSet Nat := {}
-  let mut stored : Std.HashSet Nat := {}
-  let maxSteps := 1 <<< 18
-  let maxEntries := 1 <<< 16
-  for _ in [0:maxSteps] do
-    let ins := (q.fns.getD t.fn default).code.getD t.pc default
-    -- Check instruction purity before stepping
-    match ins.op with
-    | .atomicrmw .. | .cmpxchg .. | .fence _ | .alloca .. | .sync .. | .call .. | .ret _ | .fault _ =>
-      return .unsupported s!"infinite-loop replay: impure or control instruction at line {ins.line}"
-    | .ext name _ args =>
-      let pureExt := (name.startsWith "air." || name.startsWith "llvm.") &&
-        !replayImpure.any (hasSub name ·) &&
-        !args.any (fun a => Eval.fetch t.regs a matches .ptr ..)
-      if !pureExt then
-        return .unsupported s!"infinite-loop replay: impure call {name} at line {ins.line}"
-    | .load _ p _ =>
-      if vol.contains ins.line then
-        return .unsupported s!"infinite-loop replay: volatile load at line {ins.line}"
-      match gaPtr ga (Eval.fetch t.regs p) with
-      | .ptr as ptr =>
-        if ptr.alloc == 0 then
-          return .unsupported s!"infinite-loop replay: raw or null load at line {ins.line}"
-        if as == 0 then loaded := loaded.insert ptr.alloc
-        else if as != 2 && wkeys.contains ptr.alloc then
-          return .unsupported s!"infinite-loop replay: load of writable memory at line {ins.line}"
-      | _ => return .unsupported s!"infinite-loop replay: non-pointer load at line {ins.line}"
-    | .store _ _ p _ =>
-      match gaPtr ga (Eval.fetch t.regs p) with
-      | .ptr as ptr =>
-        if ptr.alloc == 0 then
-          return .unsupported s!"infinite-loop replay: raw or null store at line {ins.line}"
-        if as == 0 then stored := stored.insert ptr.alloc
-      | _ => return .unsupported s!"infinite-loop replay: non-pointer store at line {ins.line}"
-    | _ => pure ()
-    let oldNotes := t.notes
-    match Eval.step ops q unknownHook t pm false with
-    | .next t' pm' u =>
-      if u || t'.notes != oldNotes then
-        return .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
-      if ins.dst != 0 then
-        if let some v := t'.regs[ins.dst]? then
-          if deepPoison v || deepUndef v then
-            return .unsupported s!"infinite-loop replay: poison/undef value at line {ins.line}"
-      t := t'
-      pm := pm'
-      if started then steps := steps + 1
-      if ins.op matches .br .. || ins.op matches .condbr .. || ins.op matches .switch .. then
-        if !started then
-          started := true
-          snapPc := t.pc
-          snap := t.regs
-          power := 1
-          lam := 1
-          steps := 0
-          loaded := {}
-          stored := {}
-        else
-          entries := entries + 1
-          if t.pc == snapPc && t.regs.size == snap.size &&
-              (List.range snap.size).all (fun i => replayValEq t.regs[i]! snap[i]!) then
-            if loaded.toList.any stored.contains then
-              return .unsupported "infinite-loop replay: cycle reads a private slot it also writes"
-            return .confirmed s!"thread {wit} repeats its loop state at line {line} (period {lam} block entries, {steps} steps)"
-          if power == lam then
-            snapPc := t.pc
-            snap := t.regs
-            power := 2 * power
-            lam := 0
-            steps := 0
-            loaded := {}
-            stored := {}
-          lam := lam + 1
-          if entries ≥ maxEntries then
-            return .unsupported "infinite-loop replay: block-entry cycle limit reached"
-    | .stop ev t' pm' u =>
-      if u || t'.notes != oldNotes then
-        return .unsupported s!"infinite-loop replay: undef/approx choice at line {ins.line}"
-      match gaEvent ga ev with
-      | .load ty (.ptr as ptr) _ l =>
-        if vol.contains l || ptr.alloc == 0 || (as != 2 && wkeys.contains ptr.alloc) then
-          return .unsupported s!"infinite-loop replay: load of writable or unknown address at line {l}"
-        if ptr.off < 0 then
-          return .unsupported s!"infinite-loop replay: negative load offset at line {l}"
-        let n := cd.size ty
-        match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ n with
-        | .error _ => return .unsupported s!"infinite-loop replay: memory load fault at line {l}"
-        | .ok bs =>
-          if n < bs.size && (bs.extract n bs.size).data.any (· != stInit) then
-            return .unsupported s!"infinite-loop replay: uninitialised or poison load at line {l}"
-          match cd.dec ty (bs.extract 0 n) with
-          | .error _ => return .unsupported s!"infinite-loop replay: load decode error at line {l}"
-          | .ok v =>
-            if deepPoison v || deepUndef v then
-              return .unsupported s!"infinite-loop replay: poison/undef load at line {l}"
-            t := Eval.resume t' (some v)
-            pm := pm'
-            if started then steps := steps + 1
-      | .store ty _ (.ptr as ptr) _ l =>
-        if ptr.alloc == 0 || ptr.off < 0 then
-          return .unsupported s!"infinite-loop replay: invalid shared store at line {l}"
-        let n := cd.size ty
-        match bytes.load mem0 ⟨as, ptr.alloc, ptr.off.toNat⟩ n with
-        | .error _ => return .unsupported s!"infinite-loop replay: out-of-bounds shared store at line {l}"
-        | .ok _ =>
-          t := Eval.resume t' none
-          pm := pm'
-          if started then steps := steps + 1
-      | _ =>
-        return .unsupported s!"infinite-loop replay: thread stopped at line {ins.line}"
-  return .unsupported "infinite-loop replay: cycle search step limit reached"
+    .unsupported "infinite-loop replay: witness thread is inside a called function"
+  else
+    proveCycleLoop ops q bytes cd ga (replayVolatileLines f) wkeys mem0 line wit (1 <<< 16)
+      (1 <<< 18) { t := t0, pm := pm0 }
+
+/-- `proveCycleLoop` confirms only when it observes a block entry whose `(pc, regs)` matches the
+active Brent snapshot under `replayValEq` and whose private loads are disjoint from its private
+stores in the cycle. -/
+theorem proveCycleLoop_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog) (bytes : Group.Mem M)
+    (cd : GroupEval.Codec) (ga : Array GA) (vol wkeys : Std.HashSet Nat) (mem0 : M)
+    (line wit maxEntries : Nat) :
+    ∀ (fuel : Nat) (st : CycleSt P) (w : String),
+      proveCycleLoop ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel st = .confirmed w →
+      ∃ (t : Eval.Thread) (snapPc : Nat) (snap : Array Val) (loaded stored : Std.HashSet Nat),
+        t.pc = snapPc ∧ t.regs.size = snap.size ∧
+        (∀ i < snap.size, replayValEq t.regs[i]! snap[i]! = true) ∧
+        (∀ a ∈ loaded.toList, stored.contains a = false)
+  | 0, _, _, h => by rw [proveCycleLoop] at h; cases h
+  | fuel + 1, st, w, h => by
+    rw [proveCycleLoop] at h
+    dsimp only at h
+    split at h
+    · cases h
+    · next loaded stored _ =>
+      split at h
+      · next t' pm' u _ =>
+        split at h
+        · cases h
+        · split at h
+          · cases h
+          · split at h
+            · split at h
+              · exact proveCycleLoop_confirmed ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel _ w h
+              · split at h
+                · next hmatch =>
+                  split at h
+                  · cases h
+                  · next hdisj =>
+                    simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at hmatch
+                    have hdisj' : ∀ a ∈ loaded.toList, stored.contains a = false := by
+                      intro a ha
+                      cases hc : stored.contains a with
+                      | false => rfl
+                      | true => exfalso; exact hdisj (List.any_eq_true.mpr ⟨a, ha, hc⟩)
+                    exact ⟨t', st.snapPc, st.snap, loaded, stored, hmatch.1.1, hmatch.1.2, hmatch.2, hdisj'⟩
+                · split at h
+                  · cases h
+                  · exact proveCycleLoop_confirmed ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel _ w h
+            · exact proveCycleLoop_confirmed ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel _ w h
+      · next ev t' pm' u _ =>
+        split at h
+        · cases h
+        · split at h
+          · split at h
+            · cases h
+            · split at h
+              · cases h
+              · split at h
+                · cases h
+                · split at h
+                  · cases h
+                  · split at h
+                    · cases h
+                    · split at h
+                      · cases h
+                      · exact proveCycleLoop_confirmed ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel _ w h
+          · split at h
+            · cases h
+            · split at h
+              · cases h
+              · exact proveCycleLoop_confirmed ops q bytes cd ga vol wkeys mem0 line wit maxEntries fuel _ w h
+          · cases h
+
+/-- `proveCycleReplay` confirms only when the witness thread starts at the kernel's top frame
+(`t0.stack = []`) and repeats a `(pc, regs)` state under `replayValEq` without reading any
+private slot also written during the cycle. -/
+theorem proveCycleReplay_confirmed {P M : Type} (ops : Ops P) (q : Eval.Prog)
+    (bytes : Group.Mem M) (cd : GroupEval.Codec) (ga : Array GA) (f : Function)
+    (wkeys : Std.HashSet Nat) (t0 : Eval.Thread) (pm0 : P) (mem0 : M)
+    (line wit : Nat) (w : String)
+    (h : proveCycleReplay ops q bytes cd ga f wkeys t0 pm0 mem0 line wit = .confirmed w) :
+    t0.stack = [] ∧
+      ∃ (t : Eval.Thread) (snapPc : Nat) (snap : Array Val) (loaded stored : Std.HashSet Nat),
+        t.pc = snapPc ∧ t.regs.size = snap.size ∧
+        (∀ i < snap.size, replayValEq t.regs[i]! snap[i]! = true) ∧
+        (∀ a ∈ loaded.toList, stored.contains a = false) := by
+  unfold proveCycleReplay at h
+  split at h
+  · cases h
+  · next hst =>
+    have hstack : t0.stack = [] := by
+      cases hs : t0.stack with
+      | nil => rfl
+      | cons _ _ => simp [hs] at hst
+    exact ⟨hstack, proveCycleLoop_confirmed ops q bytes cd ga (replayVolatileLines f) wkeys mem0 line wit _ _ _ w h⟩
 
 /-! ## Metal 4 tensor operations in the replay -/
 

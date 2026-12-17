@@ -1561,7 +1561,7 @@ def tensorGo (ft : FT) (ins : PI) (ms : MemShs) (fs : Acc) : Res :=
       ⟨.coll line prio { kind := .sync } #[] s (fun s _ => s), ms, fs, ft⟩
   | _ => fail "tensor operation" ms fs
 
-private def fnextRequest (nextF : FT → MemShs → Acc → Res) (ft : FT) (e : ThreadEvent) (ms : MemShs) (fs : Acc) : Res :=
+def fnextRequest (nextF : FT → MemShs → Acc → Res) (ft : FT) (e : ThreadEvent) (ms : MemShs) (fs : Acc) : Res :=
   match GroupEval.request (M := Mem) c.ops c.cd ft.g e with
   | .inr th => nextF { ft with g := th } ms fs
   | .inl (.coll site prio co args s k) =>
@@ -1573,7 +1573,7 @@ private def fnextRequest (nextF : FT → MemShs → Acc → Res) (ft : FT) (e : 
     ⟨.coll site prio co args (cont ft s) k', ms, fs, ft⟩
   | .inl y => ⟨lift ft y, ms, fs, ft⟩
 
-private def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : Fault) (line : Nat) (acc divs : Array Monitor.Finding)
+def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (f : Fault) (line : Nat) (acc divs : Array Monitor.Finding)
     (ms : MemShs) (fs : Acc) : Res :=
   match f, ins.op with
   | .oob id off n size w, .load .. | .oob id off n size w, .store .. =>
@@ -1651,7 +1651,7 @@ private def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
     else fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
   | _, _ => fail s!"stopped at a fault (line {line}): {faultText f}" ms fs
 
-private def fnextLoad (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (ptr : Val) (al : Option Nat) (line : Nat) (ms : MemShs)
+def fnextLoad (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (ptr : Val) (al : Option Nat) (line : Nat) (ms : MemShs)
     (fs : Acc) : Res :=
   let pa := ft.sh.path
   let a := match ins.op with
@@ -1725,7 +1725,7 @@ private def fnextLoad (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins 
                                            nanLd := if nl then some ty else none } s)
       (.load ty (.ptr as q) al line) ms ({ fs with fs := fs.fs ++ new })
 
-private def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (v ptr : Val) (al : Option Nat) (line : Nat) (ms : MemShs)
+def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (v ptr : Val) (al : Option Nat) (line : Nat) (ms : MemShs)
     (fs : Acc) (mf? : Option MFn) : Res :=
   let pa := ft.sh.path
   let (vo, po) := match ins.op with
@@ -1817,7 +1817,7 @@ private def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins
     fnextRequest c nextF { ft with via, rtaint := pa.high || taint, plain := false } (.store ty v (.ptr as q) al line) ms
       ({ fs with fs := fs.fs ++ new })
 
-private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val) (line : Nat)
+def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val) (line : Nat)
     (ms : MemShs) (fs : Acc) : Res :=
   let regs := ft.sh.regs
   let pa := ft.sh.path
@@ -2053,7 +2053,7 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
                           exactSh (.one ((exp.map (·.2.2)).getD sc))) }
     fnextRequest c nextF { ft with pendAt := some p, rtaint := false, plain := false } (.atomic op ty ptr vals line) ms fs
 
-private def fnextTexCall (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name : String) (ty : Ty) (args : Array Val) (line : Nat)
+def fnextTexCall (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name : String) (ty : Ty) (args : Array Val) (line : Nat)
     (ms : MemShs) (fs : Acc) : Res :=
   let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
   let pa := ft.sh.path
@@ -2088,7 +2088,7 @@ private def fnextTexCall (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
       | .error why => cont' ft fun g => GroupEval.failed g (.unsupported s!"{why} at line {line}") line
     ⟨y, o.ms, fs, ft⟩
 
-private def fnextMatLoad (nextF : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (args : Array Val) (line : Nat) (ms : MemShs)
+def fnextMatLoad (nextF : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (ty : Ty) (args : Array Val) (line : Nat) (ms : MemShs)
     (fs : Acc) : Res :=
   let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
   let r : Except String Res := do
@@ -2112,7 +2112,7 @@ private def fnextMatLoad (nextF : FT → MemShs → Acc → Res) (ft : FT) (ins 
   | .ok res => res
   | .error why => fail why ms fs
 
-private def fnextMatStore (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (args : Array Val) (line : Nat) (ms : MemShs) (fs : Acc) : Res :=
+def fnextMatStore (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (args : Array Val) (line : Nat) (ms : MemShs) (fs : Acc) : Res :=
   let opnds := match ins.op with | .ext _ _ as => as | _ => #[]
   let r : Except String (FT × MemShs × Acc × List (Loc × ByteArray)) := do
     let .vec es := args.getD 0 default | throw s!"simdgroup_matrix store value at line {line}"
@@ -2130,7 +2130,7 @@ private def fnextMatStore (go : FT → MemShs → Acc → Res) (ft : FT) (ins : 
     | .inr th => go { ft with g := th } ms fs
   | .error why => fail why ms fs
 
-private def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e : ThreadEvent) (args : Array Val) (ms : MemShs) (fs : Acc) : Res :=
+def fnextCall (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (e : ThreadEvent) (args : Array Val) (ms : MemShs) (fs : Acc) : Res :=
   match e with
   | .call name ty _ line =>
     -- a call of a function outside the kernel's AIR with a shared pointer (`faulted`)
@@ -2304,7 +2304,7 @@ def elemPrivStore (ft : FT) (a : Sh) (aop : Opnd) (ety : Ty) (v : Val) (sv : Shd
     pure (pm, ms, { fs with fs := fs.fs.push x })
   | .error f => throw s!"stopped at a fault (line {line}): {faultText f}"
 
-private def fnextPrivMat (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name : String)
+def fnextPrivMat (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name : String)
     (ty : Ty) (opnds : Array Opnd) (ms : MemShs) (fs : Acc) : Res :=
   let line := ins.line
   let t := ft.g.t
@@ -2335,312 +2335,119 @@ private def fnextPrivMat (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
   | .ok (ft, ms, fs) => go ft ms fs
   | .error why => fail why ms fs
 
-private def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
-  let t := ft.g.t
-  let ins := insAt c t
-  -- the trace of one thread (`WitTrace`): its last step done, unless it made the finding
-  let fs := match fs.tr with
-    | none => fs
-    | some w =>
-      let cur := w.isWit t.ctx.tg t.ctx.lid
-      let w := match w.pend with
-        | some (_, reg, n0) =>
-          if !cur then w
-          else if (fs.fs.extract n0 fs.fs.size).any (fun f =>
-              w.stops f.kind f.line f.tg f.lid && !lateUninit w f) then w.found true
-          else w.commit (if reg == 0 then none else t.regs[reg]?)
-        | none => w
-      { fs with tr := some { w with cur, n0 := fs.fs.size } }
-  -- the proof of non-termination: the answered result's shadow, then the next instruction
-  -- (`proofPre`); its end stops the thread with the budget fault (`runTg`)
-  -- (one test while no proof runs: the check goes round once more, `gated`)
-  if (match ft.proof with
-      | some p => !p.gated
-      | none => false) then
-    let p := ft.proof.getD default
-    let p : Except String Proof :=
-      if p.chk != 0 && !exactSh (ft.sh.regs.getD p.chk .exact) then .ok { p with result := some none }
-      else (proofPre c t ft.sh.regs ins { p with chk := 0 }).map fun
-        | some p => p
-        | none => { p with result := some none }
-    match p with
-    | .error why => fail why ms fs
-    | .ok p =>
-      if p.result.isSome then
-        let ft := { ft with proof := some p, g := { ft.g with t := { t with steps := p.steps0 } } }
-        ⟨.fault .budget p.line ft, ms, fs, ft⟩
-      else go { ft with proof := some { p with gated := true } } ms fs
-  else
-  if (match ins.op with | .ext name _ _ => Tensor.isTensor name | _ => false) then
-    if ft.proof.isSome then fail s!"a tensor operation in the proof at line {ins.line}" ms fs
-    else tensorGo c ft ins ms fs else
-  -- a `simdgroup_matrix` load or store of thread memory (`alloca`): check its elements
-  -- directly against thread-private memory (`fnextPrivMat`); shared memory goes through
-  -- `fnextMatLoad` / `fnextMatStore`.
-  let privMat? : Option (String × Ty × Array Opnd) := match ins.op with
-    | .ext name ty as =>
-      if name.startsWith "air.simdgroup_matrix" &&
-          (hasSub name "_load" || hasSub name "_store") &&
-          !as.any (c.prog.shared ∘ fetch t.regs) then some (name, ty, as)
-      else none
-    | _ => none
-  if let some (name, ty, as) := privMat? then
-    fnextPrivMat c go ft ins name ty as ms fs else
-  -- non-float bits of a NaN the kernel stored in thread memory: APPROX after the step
-  -- (`Machine.load_slow`; one of shared memory is checked by the scheduler against the bytes
-  -- it reads, `nanLd`)
-  let nanPriv : Option Bool := match ins.op with
-    | .load ty a _ => match c.home (fetch t.regs a) with
-      | h@(.ptr _ q) =>
-        if !nanLoad c.env.layout fs ty h || c.shared.contains q.alloc then some false else
-        nanBits c.env.layout ty q.off.toNat fun o =>
-          match c.ops.load ft.g.pm (.int 8) (.ptr 0 ⟨q.alloc, o⟩) none with
-          | .ok (.int _ b) => some b.toUInt8
-          | _ => none
-      | _ => some false
-    | _ => some false
-  if nanPriv.isNone then fail s!"load of NaN bits at line {ins.line}" ms fs else
-  -- a write through a non-exact address, or a branch on a non-exact condition: the
-  -- interpreter taints what it may write, each time counting up to every writable byte
-  -- (`MW_BUDGET`); a branch twice (`taint_region`, `region_end`)
-  let mw := match ins.op with
-    | .store _ _ a _ => if exactSh (shOf ft.sh.regs a) then 0 else 1
-    | .condbr a .. | .switch a .. => if exactSh (shOf ft.sh.regs a) then 0 else 2
-    | .ext name _ as =>
-      if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
-          !(exactSh (shOf ft.sh.regs (as.getD 0 (.const unset))) &&
-            exactSh (shOf ft.sh.regs (as.getD 2 (.const unset)))) then 1 else 0
-    | _ => 0
-  -- a tainted branch whose region holds a barrier, fence or atomic (`branch_shadow`'s
-  -- `ctl_sync`)
-  let fs := if mw == 2 && !fs.syncTaint && ctlSyncAt c t then { fs with syncTaint := true } else fs
-  -- stage D's probes (`DiffExec.probe`)
-  let fs := if c.dx.isNone then fs else
-    let dev := match c.mp.fns[t.fn]? with
-      | some (some mf) => mf.devStores.getD (mf.blockOf.getD t.pc 0) true
-      | _ => true
-    { fs with dx := DiffExec.probe fs.dx ins (shOf ft.sh.regs) dev (t.depth == 0) }
-  -- a tainted region with a texture write (`Texture.atBranch`)
-  match texBranch c ft ins mw ms fs with
-  | .error why => fail why ms fs
-  | .ok (ms, fs) =>
-  -- the step updates the registers, shadows and memory in place when nothing else holds
-  -- them: after it, an operand's value and shadow are read from the new ones (SSA)
-  -- (only a tainted copy of thread memory keeps the state before the step: `taintCopy`)
-  let pre := if taintedCopy ft ins then some (ft, ms) else none
-  let (tsh, pm) := (ft.sh, ft.g.pm)
-  let (mw0, high) := (tsh.mw, tsh.path.high)
-  let ft := { ft with g := { ft.g with t := default, pm := default }, sh := default }
-  let fs := if ins.op matches .ret .. then { fs with frees := fs.frees + t.allocs.length } else fs
-  let ⟨o, sh', ms, out⟩ := mstep c.env c.ops c.prog c.mp t pm tsh ms #[]
-  -- the traced thread's step waits for its next one (`WitTrace.pend`)
-  let fs := match fs.tr with
-    | some w =>
-      if w.hit || !w.cur then fs else
-      let reg := match o with
-        | .next .. => if ins.op matches .ret .. then 0 else ins.dst
-        | .stop e .. => match e with
-          | .load .. | .atomic .. => ins.dst
-          | _ => 0
-      { fs with tr := some { w with pend := some (ins.line, reg, w.n0) } }
-    | none => fs
-  -- a tainted copy of thread memory: the interpreter's shadows, not `callWrites`'
-  match (match o, pre with
-      | .next .., some (ft0, ms0) => (taintCopy c ft0 ins ms0).map some
-      | _, _ => .ok none) with
-  | .error why => fail why ms fs
-  | .ok cp =>
-  let (sh', ms) := match cp with
-    | some (ms, l) => ({ sh' with mw := max mw0 l }, ms)
-    | none => (sh', ms)
-  let fs := if sh'.mw > fs.lvl || fs.stamped != fs.fs.size then fs.stamp sh'.mw else fs
-  -- the interpreter counts only whole allocations (`_taint_whole`), which raise the may-write
-  -- fallback: while it is none, every write tainted exact bytes only (`Run.mw`). A store
-  -- of shared memory is counted where its address taints (`store`).
-  let fs := if mw == 0 || fs.lvl == 0 || o matches .stop (.store ..) _ _ _ then fs
-    else { fs with mw := fs.mw + mw }
-  -- poison an instruction made: the interpreter's bits instead, its messages on the shadow
-  -- (`pyBits`, `tagOvf`)
-  let (o, sh', fs) := match o, ins.op with
-    | .next t' pm a, .ibin .. | .next t' pm a, .cast .fptosi .. | .next t' pm a, .cast .fptoui ..
-    | .next t' pm a, .ext .. =>
-      let v := t'.regs.getD ins.dst default
-      if !hasPoison v then (o, sh', fs) else
-      match pyBits c.ops t'.regs ins.op v with
-      | some (x, msgs) =>
-        let (s, ovf) := tagOvf ins.line msgs fs.ovf (sh'.regs.getD ins.dst .exact)
-        (.next { t' with regs := t'.regs.setIfInBounds ins.dst x } pm a,
-         { sh' with regs := sh'.regs.setIfInBounds ins.dst s }, { fs with ovf })
-      | none => (o, sh', fs)
-    | .next .., .load .. =>
-      if nanPriv != some true then (o, sh', fs) else
-      (o, { sh' with regs := sh'.regs.modify ins.dst Shd.approx }, fs)
-    | .next t' pm a, .gep _ _ b _ _ =>
-      -- a GEP far out of its base's window: the interpreter's `WILD`, tainted (`gepFar`)
-      match fetch t'.regs b, t'.regs.getD ins.dst default with
-      | .ptr _ pb, .ptr as q =>
-        if !gepFar pb q then (o, sh', fs) else
-        (.next { t' with regs := t'.regs.setIfInBounds ins.dst (.ptr as ⟨0, wild⟩) } pm a,
-         { sh' with regs := sh'.regs.setIfInBounds ins.dst (taintSh (sh'.regs.getD ins.dst .exact)) },
-         fs)
-      | _, _ => (o, sh', fs)
-    | _, _ => (o, sh', fs)
-  -- stage D's approximations and Monte-Carlo perturbation (`DiffExec.untie`, `post`)
-  let (o, sh') := match c.dx, o with
-    | some dx, .next t' pm a =>
-      if ins.dst == 0 || !DiffExec.applies ins.op then (o, sh') else
-      let s := DiffExec.untie dx ins t'.regs (shOf sh'.regs) (sh'.regs.getD ins.dst .exact)
-      let (s, v?) := DiffExec.post dx ins t'.regs s t'.ctx t'.steps
-      let sh' := { sh' with regs := sh'.regs.setIfInBounds ins.dst s }
-      match v? with
-      | some v => (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a, sh')
-      | none => (o, sh')
-    | _, _ => (o, sh')
-  -- a `ptrtoint` constant operand: the result joins its taint (`ptrLines`)
-  let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || !c.ptrLines.contains ins.line then sh' else
-    { sh' with regs := sh'.regs.modify ins.dst fun s => s.map ptrSh }
-  -- Spec-ULP interval tracking (`Sem.SpecUlp`): enclose approximate math calls and collapse
-  -- comparisons / integer conversions to exact only when every float in [lo, hi] agrees.
-  let (o, sh', ivs') :=
-    let needUlp := !ft.ivs.isEmpty || (match ins.op with
-      | .ext name (.float k) _ => (SpecUlp.specUlp name k).isSome
-      | _ => false)
-    if !needUlp then (o, sh', ft.ivs)
-    else match o with
-    | .next t' pm a =>
-      let ivs0 := ft.ivs
-      let ivs1 :=
-        if ins.op matches .call .. || ins.op matches .ret .. then ({} : Std.HashMap Nat SpecUlp.Interval)
-        else
-          let m1 := if ins.dst != 0 then ivs0.erase ins.dst else ivs0
-          match ins.op with
-          | .br e => e.moves.foldl (fun m (d, _) => m.erase d) m1
-          | .condbr _ et ef =>
-            ef.moves.foldl (fun m (d, _) => m.erase d) (et.moves.foldl (fun m (d, _) => m.erase d) m1)
-          | .switch _ ed cs =>
-            let m2 := ed.moves.foldl (fun m (d, _) => m.erase d) m1
-            cs.foldl (fun m (_, e) => e.moves.foldl (fun m' (d, _) => m'.erase d) m) m2
-          | _ => m1
-      let hasIv : Opnd → Bool
-        | .reg r => ivs0.contains r
-        | .const _ => false
-      let ivOf (op : Opnd) : Option SpecUlp.Interval :=
-        match op with
-        | .reg r =>
-          match ivs0.get? r with
-          | some iv => some iv
-          | none =>
-            if exactSh (shOf sh'.regs op) then
-              match fetch t'.regs op with
-              | .flt k b => SpecUlp.point k b
-              | _ => none
-            else none
-        | .const (.flt k b) => SpecUlp.point k b
-        | _ => none
-      let ftz := c.cd.ftz
-      match ins.op with
-      | .ext name rty args =>
-        if ins.dst != 0 && !high then
-          match SpecUlp.airConvertInt? name, rty, args.toList with
-          | some (signed, w), .int w', [x] =>
-            if w == w' && hasIv x then
-              match (ivOf x).bind (SpecUlp.fptoiIv signed w) with
-              | some bits =>
-                let v := Val.int w bits
-                (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
-                 { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
-              | none => (o, sh', ivs1)
-            else (o, sh', ivs1)
-          | _, _, [xa, xb, xc] =>
-            if SpecUlp.isFmaName name && (hasIv xa || hasIv xb || hasIv xc) then
-              match ivOf xa, ivOf xb, ivOf xc with
-              | some ia, some ib, some ic =>
-                match SpecUlp.fmaIv ftz ia ib ic with
-                | some iv => (o, sh', ivs1.insert ins.dst iv)
-                | none => (o, sh', ivs1)
-              | _, _, _ => (o, sh', ivs1)
-            else if args.all (fun x => exactSh (shOf sh'.regs x)) then
-              match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
-              | some iv => (o, sh', ivs1.insert ins.dst iv)
-              | none => (o, sh', ivs1)
-            else (o, sh', ivs1)
-          | _, _, _ =>
-            if args.all (fun x => exactSh (shOf sh'.regs x)) then
-              match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
-              | some iv => (o, sh', ivs1.insert ins.dst iv)
-              | none => (o, sh', ivs1)
-            else (o, sh', ivs1)
-        else (o, sh', ivs1)
-      | .fneg _ _ x =>
-        if ins.dst != 0 && !high && hasIv x then
-          match (ivOf x).bind SpecUlp.fnegIv with
-          | some iv => (o, sh', ivs1.insert ins.dst iv)
-          | none => (o, sh', ivs1)
-        else (o, sh', ivs1)
-      | .fbin op _ _ x y =>
-        if ins.dst != 0 && !high && (hasIv x || hasIv y) then
-          match ivOf x, ivOf y with
-          | some ix, some iy =>
-            match SpecUlp.fbinIv op ftz ix iy with
-            | some iv => (o, sh', ivs1.insert ins.dst iv)
-            | none => (o, sh', ivs1)
-          | _, _ => (o, sh', ivs1)
-        else (o, sh', ivs1)
-      | .fcmp pred _ _ x y =>
-        if ins.dst != 0 && !high && (hasIv x || hasIv y) then
-          match ivOf x, ivOf y with
-          | some ix, some iy =>
-            match SpecUlp.fcmpIv pred ix iy with
-            | some bres =>
-              let v := Val.int 1 (if bres then 1 else 0)
+def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) :
+    Eval.Out Concrete.Priv Unit × TSh × Std.HashMap Nat SpecUlp.Interval :=
+  let needUlp := !ft.ivs.isEmpty || (match ins.op with
+    | .ext name (.float k) _ => (SpecUlp.specUlp name k).isSome
+    | _ => false)
+  if !needUlp then (o, sh', ft.ivs)
+  else match o with
+  | .next t' pm a =>
+    let ivs0 := ft.ivs
+    let ivs1 :=
+      if ins.op matches .call .. || ins.op matches .ret .. then ({} : Std.HashMap Nat SpecUlp.Interval)
+      else
+        let m1 := if ins.dst != 0 then ivs0.erase ins.dst else ivs0
+        match ins.op with
+        | .br e => e.moves.foldl (fun m (d, _) => m.erase d) m1
+        | .condbr _ et ef =>
+          ef.moves.foldl (fun m (d, _) => m.erase d) (et.moves.foldl (fun m (d, _) => m.erase d) m1)
+        | .switch _ ed cs =>
+          let m2 := ed.moves.foldl (fun m (d, _) => m.erase d) m1
+          cs.foldl (fun m (_, e) => e.moves.foldl (fun m' (d, _) => m'.erase d) m) m2
+        | _ => m1
+    let hasIv : Opnd → Bool
+      | .reg r => ivs0.contains r
+      | .const _ => false
+    let ivOf (op : Opnd) : Option SpecUlp.Interval :=
+      match op with
+      | .reg r =>
+        match ivs0.get? r with
+        | some iv => some iv
+        | none =>
+          if exactSh (shOf sh'.regs op) then
+            match fetch t'.regs op with
+            | .flt k b => SpecUlp.point k b
+            | _ => none
+          else none
+      | .const (.flt k b) => SpecUlp.point k b
+      | _ => none
+    let ftz := c.cd.ftz
+    match ins.op with
+    | .ext name rty args =>
+      if ins.dst != 0 && !high then
+        match SpecUlp.airConvertInt? name, rty, args.toList with
+        | some (signed, w), .int w', [x] =>
+          if w == w' && hasIv x then
+            match (ivOf x).bind (SpecUlp.fptoiIv signed w) with
+            | some bits =>
+              let v := Val.int w bits
               (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
                { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
             | none => (o, sh', ivs1)
-          | _, _ => (o, sh', ivs1)
-        else (o, sh', ivs1)
-      | .cast op _ (.float _) (.int w) x _ =>
-        if ins.dst != 0 && !high && (op == .fptosi || op == .fptoui) && hasIv x then
-          match (ivOf x).bind (SpecUlp.fptoiIv (op == .fptosi) w) with
-          | some bits =>
-            let v := Val.int w bits
+          else (o, sh', ivs1)
+        | _, _, [xa, xb, xc] =>
+          if SpecUlp.isFmaName name && (hasIv xa || hasIv xb || hasIv xc) then
+            match ivOf xa, ivOf xb, ivOf xc with
+            | some ia, some ib, some ic =>
+              match SpecUlp.fmaIv ftz ia ib ic with
+              | some iv => (o, sh', ivs1.insert ins.dst iv)
+              | none => (o, sh', ivs1)
+            | _, _, _ => (o, sh', ivs1)
+          else if args.all (fun x => exactSh (shOf sh'.regs x)) then
+            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
+            | some iv => (o, sh', ivs1.insert ins.dst iv)
+            | none => (o, sh', ivs1)
+          else (o, sh', ivs1)
+        | _, _, _ =>
+          if args.all (fun x => exactSh (shOf sh'.regs x)) then
+            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
+            | some iv => (o, sh', ivs1.insert ins.dst iv)
+            | none => (o, sh', ivs1)
+          else (o, sh', ivs1)
+      else (o, sh', ivs1)
+    | .fneg _ _ x =>
+      if ins.dst != 0 && !high && hasIv x then
+        match (ivOf x).bind SpecUlp.fnegIv with
+        | some iv => (o, sh', ivs1.insert ins.dst iv)
+        | none => (o, sh', ivs1)
+      else (o, sh', ivs1)
+    | .fbin op _ _ x y =>
+      if ins.dst != 0 && !high && (hasIv x || hasIv y) then
+        match ivOf x, ivOf y with
+        | some ix, some iy =>
+          match SpecUlp.fbinIv op ftz ix iy with
+          | some iv => (o, sh', ivs1.insert ins.dst iv)
+          | none => (o, sh', ivs1)
+        | _, _ => (o, sh', ivs1)
+      else (o, sh', ivs1)
+    | .fcmp pred _ _ x y =>
+      if ins.dst != 0 && !high && (hasIv x || hasIv y) then
+        match ivOf x, ivOf y with
+        | some ix, some iy =>
+          match SpecUlp.fcmpIv pred ix iy with
+          | some bres =>
+            let v := Val.int 1 (if bres then 1 else 0)
             (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
              { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
           | none => (o, sh', ivs1)
-        else (o, sh', ivs1)
-      | _ => (o, sh', ivs1)
-    | .stop .. => (o, sh', if ins.dst != 0 then ft.ivs.erase ins.dst else ft.ivs)
-  let ft := match o with
-    | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh', ivs := ivs' }
-  let gep := match ins.op with
-    | .load _ a _ | .store _ _ a _ => gepOf (shOf sh'.regs a).summary
-    | _ => none
-  -- an access out of bounds of thread memory, a division by zero: decided at the fault
-  let (acc, divs, out) := if out.isEmpty then (#[], #[], out) else
-    let (acc, out) := out.partition (·.basis matches .access ..)
-    let (divs, out) := out.partition fun f => f.basis matches .div .. || f.basis matches .divOverflow ..
-    (acc, divs, out)
-  match if out.isEmpty then .ok #[] else convAll c.annotated ft ins.line out (gep := gep) with
-  | .error why => fail why ms fs
-  | .ok new =>
-  let fs := { fs with fs := fs.fs ++ new }
-  -- past the step budget, checked where the interpreter checks it, after a jump to another
-  -- block (`_step_room`): the proof of non-termination starts (`proofStart`), unless a
-  -- spinner given up on ran out of its spin budget first (`spunOut`, `_SpinStuck`)
-  let start : Bool := ft.proof.isNone && match o with
-    | .next t' _ _ =>
-      let cap := match ft.g.stepCap with
-        | some n => min n c.cap
-        | none => c.cap
-      spunOut (some cap) ins.op o && !(ft.g.stepCap.isSome && t'.steps < c.cap)
-    | _ => false
-  let tracked := ft.proof.isSome || start
-  match (if !tracked then .ok none else match ft.proof, o with
-    | some p, _ => .ok (some (proofPost c ins o sh'.regs { p with gated := false }))
-    | none, .next t' _ _ =>
-      (proofStart c t' high (fs.oobw || fs.fs.any (·.kind == "oob-write"))).map some
-    | none, _ => .ok none : Except String (Option Proof)) with
-  | .error why => fail why ms fs
-  | .ok proof =>
+        | _, _ => (o, sh', ivs1)
+      else (o, sh', ivs1)
+    | .cast op _ (.float _) (.int w) x _ =>
+      if ins.dst != 0 && !high && (op == .fptosi || op == .fptoui) && hasIv x then
+        match (ivOf x).bind (SpecUlp.fptoiIv (op == .fptosi) w) with
+        | some bits =>
+          let v := Val.int w bits
+          (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a,
+           { sh' with regs := sh'.regs.setIfInBounds ins.dst .exact }, ivs1)
+        | none => (o, sh', ivs1)
+      else (o, sh', ivs1)
+    | _ => (o, sh', ivs1)
+  | .stop .. => (o, sh', if ins.dst != 0 then ft.ivs.erase ins.dst else ft.ivs)
+
+def fnextGoTail (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
+    (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) (acc divs : Array Monitor.Finding)
+    (ms : MemShs) (fs : Acc) (tracked : Bool) (proof : Option Proof) : Res :=
   let ft := if tracked then { ft with proof } else ft
   let early : Option Res := if !tracked then none else
   match proof, o with
@@ -2731,7 +2538,221 @@ private def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : M
     | .call _ _ args _ => fnextCall c nextF go ft ins e args ms fs
     | .fence .. => fnextRequest c nextF { ft with fence := some (fenceSem ins.op) } e ms fs
 
-private def fnextEntry (go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
+def fnextGoPost (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (high : Bool)
+    (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) (ivs' : Std.HashMap Nat SpecUlp.Interval)
+    (ms : MemShs) (fs : Acc) (out : Array Monitor.Finding) : Res :=
+  let ft := match o with
+    | .next t' pm _ | .stop _ t' pm _ => { ft with g := { ft.g with t := t', pm }, sh := sh', ivs := ivs' }
+  let gep := match ins.op with
+    | .load _ a _ | .store _ _ a _ => gepOf (shOf sh'.regs a).summary
+    | _ => none
+  -- an access out of bounds of thread memory, a division by zero: decided at the fault
+  let (acc, divs, out) := if out.isEmpty then (#[], #[], out) else
+    let (acc, out) := out.partition (·.basis matches .access ..)
+    let (divs, out) := out.partition fun f => f.basis matches .div .. || f.basis matches .divOverflow ..
+    (acc, divs, out)
+  match if out.isEmpty then .ok #[] else convAll c.annotated ft ins.line out (gep := gep) with
+  | .error why => fail why ms fs
+  | .ok new =>
+  let fs := { fs with fs := fs.fs ++ new }
+  -- past the step budget, checked where the interpreter checks it, after a jump to another
+  -- block (`_step_room`): the proof of non-termination starts (`proofStart`), unless a
+  -- spinner given up on ran out of its spin budget first (`spunOut`, `_SpinStuck`)
+  let start : Bool := ft.proof.isNone && match o with
+    | .next t' _ _ =>
+      let cap := match ft.g.stepCap with
+        | some n => min n c.cap
+        | none => c.cap
+      spunOut (some cap) ins.op o && !(ft.g.stepCap.isSome && t'.steps < c.cap)
+    | _ => false
+  let tracked := ft.proof.isSome || start
+  match (if !tracked then .ok none else match ft.proof, o with
+    | some p, _ => .ok (some (proofPost c ins o sh'.regs { p with gated := false }))
+    | none, .next t' _ _ =>
+      (proofStart c t' high (fs.oobw || fs.fs.any (·.kind == "oob-write"))).map some
+    | none, _ => .ok none : Except String (Option Proof)) with
+  | .error why => fail why ms fs
+  | .ok proof =>
+  fnextGoTail c nextF go ft ins o sh' acc divs ms fs tracked proof
+
+def fnextGoStep (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI)
+    (nanPriv : Option Bool) (mw : Nat) (ms : MemShs) (fs : Acc) : Res :=
+  let t := ft.g.t
+  -- the step updates the registers, shadows and memory in place when nothing else holds
+  -- them: after it, an operand's value and shadow are read from the new ones (SSA)
+  -- (only a tainted copy of thread memory keeps the state before the step: `taintCopy`)
+  let pre := if taintedCopy ft ins then some (ft, ms) else none
+  let (tsh, pm) := (ft.sh, ft.g.pm)
+  let (mw0, high) := (tsh.mw, tsh.path.high)
+  let ft := { ft with g := { ft.g with t := default, pm := default }, sh := default }
+  let fs := if ins.op matches .ret .. then { fs with frees := fs.frees + t.allocs.length } else fs
+  let ⟨o, sh', ms, out⟩ := mstep c.env c.ops c.prog c.mp t pm tsh ms #[]
+  -- the traced thread's step waits for its next one (`WitTrace.pend`)
+  let fs := match fs.tr with
+    | some w =>
+      if w.hit || !w.cur then fs else
+      let reg := match o with
+        | .next .. => if ins.op matches .ret .. then 0 else ins.dst
+        | .stop e .. => match e with
+          | .load .. | .atomic .. => ins.dst
+          | _ => 0
+      { fs with tr := some { w with pend := some (ins.line, reg, w.n0) } }
+    | none => fs
+  -- a tainted copy of thread memory: the interpreter's shadows, not `callWrites`'
+  match (match o, pre with
+      | .next .., some (ft0, ms0) => (taintCopy c ft0 ins ms0).map some
+      | _, _ => .ok none) with
+  | .error why => fail why ms fs
+  | .ok cp =>
+  let (sh', ms) := match cp with
+    | some (ms, l) => ({ sh' with mw := max mw0 l }, ms)
+    | none => (sh', ms)
+  let fs := if sh'.mw > fs.lvl || fs.stamped != fs.fs.size then fs.stamp sh'.mw else fs
+  -- the interpreter counts only whole allocations (`_taint_whole`), which raise the may-write
+  -- fallback: while it is none, every write tainted exact bytes only (`Run.mw`). A store
+  -- of shared memory is counted where its address taints (`store`).
+  let fs := if mw == 0 || fs.lvl == 0 || o matches .stop (.store ..) _ _ _ then fs
+    else { fs with mw := fs.mw + mw }
+  -- poison an instruction made: the interpreter's bits instead, its messages on the shadow
+  -- (`pyBits`, `tagOvf`)
+  let (o, sh', fs) := match o, ins.op with
+    | .next t' pm a, .ibin .. | .next t' pm a, .cast .fptosi .. | .next t' pm a, .cast .fptoui ..
+    | .next t' pm a, .ext .. =>
+      let v := t'.regs.getD ins.dst default
+      if !hasPoison v then (o, sh', fs) else
+      match pyBits c.ops t'.regs ins.op v with
+      | some (x, msgs) =>
+        let (s, ovf) := tagOvf ins.line msgs fs.ovf (sh'.regs.getD ins.dst .exact)
+        (.next { t' with regs := t'.regs.setIfInBounds ins.dst x } pm a,
+         { sh' with regs := sh'.regs.setIfInBounds ins.dst s }, { fs with ovf })
+      | none => (o, sh', fs)
+    | .next .., .load .. =>
+      if nanPriv != some true then (o, sh', fs) else
+      (o, { sh' with regs := sh'.regs.modify ins.dst Shd.approx }, fs)
+    | .next t' pm a, .gep _ _ b _ _ =>
+      -- a GEP far out of its base's window: the interpreter's `WILD`, tainted (`gepFar`)
+      match fetch t'.regs b, t'.regs.getD ins.dst default with
+      | .ptr _ pb, .ptr as q =>
+        if !gepFar pb q then (o, sh', fs) else
+        (.next { t' with regs := t'.regs.setIfInBounds ins.dst (.ptr as ⟨0, wild⟩) } pm a,
+         { sh' with regs := sh'.regs.setIfInBounds ins.dst (taintSh (sh'.regs.getD ins.dst .exact)) },
+         fs)
+      | _, _ => (o, sh', fs)
+    | _, _ => (o, sh', fs)
+  -- stage D's approximations and Monte-Carlo perturbation (`DiffExec.untie`, `post`)
+  let (o, sh') := match c.dx, o with
+    | some dx, .next t' pm a =>
+      if ins.dst == 0 || !DiffExec.applies ins.op then (o, sh') else
+      let s := DiffExec.untie dx ins t'.regs (shOf sh'.regs) (sh'.regs.getD ins.dst .exact)
+      let (s, v?) := DiffExec.post dx ins t'.regs s t'.ctx t'.steps
+      let sh' := { sh' with regs := sh'.regs.setIfInBounds ins.dst s }
+      match v? with
+      | some v => (.next { t' with regs := t'.regs.setIfInBounds ins.dst v } pm a, sh')
+      | none => (o, sh')
+    | _, _ => (o, sh')
+  -- a `ptrtoint` constant operand: the result joins its taint (`ptrLines`)
+  let sh' := if c.ptrLines.isEmpty || ins.dst == 0 || !c.ptrLines.contains ins.line then sh' else
+    { sh' with regs := sh'.regs.modify ins.dst fun s => s.map ptrSh }
+  -- Spec-ULP interval tracking (`Sem.SpecUlp`): enclose approximate math calls and collapse
+  -- comparisons / integer conversions to exact only when every float in [lo, hi] agrees.
+  let (o, sh', ivs') := fnextGoUlp c ft ins high o sh'
+  fnextGoPost c nextF go ft ins high o sh' ivs' ms fs out
+
+def fnextGoBody (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
+  let t := ft.g.t
+  let ins := insAt c t
+  -- the proof of non-termination: the answered result's shadow, then the next instruction
+  -- (`proofPre`); its end stops the thread with the budget fault (`runTg`)
+  -- (one test while no proof runs: the check goes round once more, `gated`)
+  if (match ft.proof with
+      | some p => !p.gated
+      | none => false) then
+    let p := ft.proof.getD default
+    let p : Except String Proof :=
+      if p.chk != 0 && !exactSh (ft.sh.regs.getD p.chk .exact) then .ok { p with result := some none }
+      else (proofPre c t ft.sh.regs ins { p with chk := 0 }).map fun
+        | some p => p
+        | none => { p with result := some none }
+    match p with
+    | .error why => fail why ms fs
+    | .ok p =>
+      if p.result.isSome then
+        let ft := { ft with proof := some p, g := { ft.g with t := { t with steps := p.steps0 } } }
+        ⟨.fault .budget p.line ft, ms, fs, ft⟩
+      else go { ft with proof := some { p with gated := true } } ms fs
+  else
+  if (match ins.op with | .ext name _ _ => Tensor.isTensor name | _ => false) then
+    if ft.proof.isSome then fail s!"a tensor operation in the proof at line {ins.line}" ms fs
+    else tensorGo c ft ins ms fs else
+  -- a `simdgroup_matrix` load or store of thread memory (`alloca`): check its elements
+  -- directly against thread-private memory (`fnextPrivMat`); shared memory goes through
+  -- `fnextMatLoad` / `fnextMatStore`.
+  let privMat? : Option (String × Ty × Array Opnd) := match ins.op with
+    | .ext name ty as =>
+      if name.startsWith "air.simdgroup_matrix" &&
+          (hasSub name "_load" || hasSub name "_store") &&
+          !as.any (c.prog.shared ∘ fetch t.regs) then some (name, ty, as)
+      else none
+    | _ => none
+  if let some (name, ty, as) := privMat? then
+    fnextPrivMat c go ft ins name ty as ms fs else
+  -- non-float bits of a NaN the kernel stored in thread memory: APPROX after the step
+  -- (`Machine.load_slow`; one of shared memory is checked by the scheduler against the bytes
+  -- it reads, `nanLd`)
+  let nanPriv : Option Bool := match ins.op with
+    | .load ty a _ => match c.home (fetch t.regs a) with
+      | h@(.ptr _ q) =>
+        if !nanLoad c.env.layout fs ty h || c.shared.contains q.alloc then some false else
+        nanBits c.env.layout ty q.off.toNat fun o =>
+          match c.ops.load ft.g.pm (.int 8) (.ptr 0 ⟨q.alloc, o⟩) none with
+          | .ok (.int _ b) => some b.toUInt8
+          | _ => none
+      | _ => some false
+    | _ => some false
+  if nanPriv.isNone then fail s!"load of NaN bits at line {ins.line}" ms fs else
+  -- a write through a non-exact address, or a branch on a non-exact condition: the
+  -- interpreter taints what it may write, each time counting up to every writable byte
+  -- (`MW_BUDGET`); a branch twice (`taint_region`, `region_end`)
+  let mw := match ins.op with
+    | .store _ _ a _ => if exactSh (shOf ft.sh.regs a) then 0 else 1
+    | .condbr a .. | .switch a .. => if exactSh (shOf ft.sh.regs a) then 0 else 2
+    | .ext name _ as =>
+      if (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
+          !(exactSh (shOf ft.sh.regs (as.getD 0 (.const unset))) &&
+            exactSh (shOf ft.sh.regs (as.getD 2 (.const unset)))) then 1 else 0
+    | _ => 0
+  -- a tainted branch whose region holds a barrier, fence or atomic (`branch_shadow`'s
+  -- `ctl_sync`)
+  let fs := if mw == 2 && !fs.syncTaint && ctlSyncAt c t then { fs with syncTaint := true } else fs
+  -- stage D's probes (`DiffExec.probe`)
+  let fs := if c.dx.isNone then fs else
+    let dev := match c.mp.fns[t.fn]? with
+      | some (some mf) => mf.devStores.getD (mf.blockOf.getD t.pc 0) true
+      | _ => true
+    { fs with dx := DiffExec.probe fs.dx ins (shOf ft.sh.regs) dev (t.depth == 0) }
+  -- a tainted region with a texture write (`Texture.atBranch`)
+  match texBranch c ft ins mw ms fs with
+  | .error why => fail why ms fs
+  | .ok (ms, fs) => fnextGoStep c nextF go ft ins nanPriv mw ms fs
+
+def fnextGo (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
+  let t := ft.g.t
+  -- the trace of one thread (`WitTrace`): its last step done, unless it made the finding
+  let fs := match fs.tr with
+    | none => fs
+    | some w =>
+      let cur := w.isWit t.ctx.tg t.ctx.lid
+      let w := match w.pend with
+        | some (_, reg, n0) =>
+          if !cur then w
+          else if (fs.fs.extract n0 fs.fs.size).any (fun f =>
+              w.stops f.kind f.line f.tg f.lid && !lateUninit w f) then w.found true
+          else w.commit (if reg == 0 then none else t.regs[reg]?)
+        | none => w
+      { fs with tr := some { w with cur, n0 := fs.fs.size } }
+  fnextGoBody c nextF go ft ms fs
+
+def fnextEntry (go : FT → MemShs → Acc → Res) (ft : FT) (ms : MemShs) (fs : Acc) : Res :=
   let (ft, ms, fs) := match ft.pendAt with
     | some p => match p.got with
       | some w => atomicDone ft p w ms fs
@@ -3411,6 +3432,22 @@ def tensorUniform (st : GSt) (r : Run) (js scope : List Nat) (site : Nat) :
   let r ← r.addAll #[f]
   return some { r with stopped := some s!"tensor operation: run entered by part of its execution scope (line {site})", done := true }
 
+/-- Post-processing after `Tensor.runConv` / `Tensor.runMatmul` finishes (`tensorRun`). -/
+@[inline] def tensorRunPost (st : GSt) (js : List Nat) :
+    EStateM.Result Tensor.Err TS Unit → Except String (GSt × Run)
+  | .error (.fallback w) _ => throw w
+  | .error (.stop w) ts => do return ({ st with mem := ts.mem }, ← tdone ts (some w))
+  | .ok () ts => do
+    let mut r' ← tdone ts none
+    let mut ths := st.ths
+    for j in js do
+      ths := ths.set! j (lazyNext { tpast c (ts.fts.getD j default) none false with lazy := true })
+    for g in (js.map (· / SIMD)).eraseDups do
+      let mask := js.foldl (fun (m : UInt32) j =>
+        if j / SIMD == g then m ||| (1 <<< (j % SIMD).toUInt32) else m) 0
+      r' := { r' with rd := r'.rd.collective g mask }
+    return ({ st with ths, mem := ts.mem, cur := 0 }, r')
+
 /-- Threads `js` run the tensor `run` they wait at (`site`, `fire_collective`) and continue past
 it; their SIMD groups take their next phase. -/
 def tensorRun (st : GSt) (r : Run) (js : List Nat) (site : Nat) : Except String (GSt × Run) := do
@@ -3425,19 +3462,7 @@ def tensorRun (st : GSt) (r : Run) (js : List Nat) (site : Nat) : Except String 
     | some (ta, tw, td, coop), _ => pure (Tensor.runConv (tport c) ta tw td coop site ls)
     | none, some (ops, slots, v2) => pure (Tensor.runMatmul (tport c) ops slots v2 site ls)
     | none, none => throw s!"tensor run {name}"
-  match run.run (tstate st r fts) with
-  | .error (.fallback w) _ => throw w
-  | .error (.stop w) ts => return ({ st with mem := ts.mem }, ← tdone ts (some w))
-  | .ok () ts =>
-    let mut r' ← tdone ts none
-    let mut ths := st.ths
-    for j in js do
-      ths := ths.set! j (lazyNext { tpast c (ts.fts.getD j default) none false with lazy := true })
-    for g in (js.map (· / SIMD)).eraseDups do
-      let mask := js.foldl (fun (m : UInt32) j =>
-        if j / SIMD == g then m ||| (1 <<< (j % SIMD).toUInt32) else m) 0
-      r' := { r' with rd := r'.rd.collective g mask }
-    return ({ st with ths, mem := ts.mem, cur := 0 }, r')
+  tensorRunPost c st js (run.run (tstate st r fts))
 
 /-- Tensor `run`s when no thread can run (`Machine.run_tg`): each SIMD group whose best
 collective site is a SIMD-group `run` runs it (step 1); when only threadgroup `run`s wait, the
@@ -3476,16 +3501,8 @@ def tensorFire (st : GSt) (r : Run) : Except String (Option (GSt × Run)) := do
     if r.done then return some (st, r)
   return if any then some (st, r) else none
 
-/-- Resume thread `j` with state `s` after answering its shared request (`act`'s inner `run`). -/
-@[inline] def actRun (j : Nat) (s : FT) (st : GSt) (r : Run) : Except String (GSt × Run) := do
-  -- the thread and the byte shadows are taken out of the state while the thread runs, so that
-  -- the run updates them in place
-  let ms := r.ms
-  let r := { r with ms := {} }
-  let acc0 : Acc := { nan := r.nan, rt := r.rt, lvl := r.mwLvl, awr := r.awr, ovf := r.ovf, frees := r.frees, emu64 := r.emu64, oobw := r.oobw, tex := r.tex, dx := r.dx,
-                      lin := if r.init then 0 else st.tg + 1, epoch := r.epoch,
-                      tr := r.tr.map (·.segment) }
-  let res := fnext c { s with lazy := false } ms acc0
+/-- Post-processing after `fnext` returns (`actRun`). -/
+@[inline] def actRunPost (j : Nat) (st : GSt) (r : Run) (res : Res) : Except String (GSt × Run) := do
   let acc := res.acc.stamp 0
   let r := { r with ms := res.ms, nan := acc.nan, rt := r.rt || acc.rt, mwLvl := acc.lvl, awr := acc.awr, ovf := acc.ovf, frees := acc.frees, emu64 := acc.emu64, tex := acc.tex, dx := acc.dx, tr := acc.tr, mw := r.mw + res.acc.mw * (if res.acc.mw == 0 then 0 else
     res.ms.fold (fun n _ (x : MemSh × AddrSpace) => if x.2 == 2 then n else n + x.1.size) 0) }
@@ -3494,6 +3511,17 @@ def tensorFire (st : GSt) (r : Run) : Except String (Option (GSt × Run)) := do
                                  syncTaintDev := r.rd.syncTaintDev || (r.rc.usesAtomics && acc.syncTaint) } }
     else r
   return ({ st with ths := st.ths.set! j res.y }, ← r.addAll acc.fs)
+
+/-- Resume thread `j` with state `s` after answering its shared request (`act`'s inner `run`). -/
+@[inline] def actRun (j : Nat) (s : FT) (st : GSt) (r : Run) : Except String (GSt × Run) :=
+  -- the thread and the byte shadows are taken out of the state while the thread runs, so that
+  -- the run updates them in place
+  let ms := r.ms
+  let r := { r with ms := {} }
+  let acc0 : Acc := { nan := r.nan, rt := r.rt, lvl := r.mwLvl, awr := r.awr, ovf := r.ovf, frees := r.frees, emu64 := r.emu64, oobw := r.oobw, tex := r.tex, dx := r.dx,
+                      lin := if r.init then 0 else st.tg + 1, epoch := r.epoch,
+                      tr := r.tr.map (·.segment) }
+  actRunPost j st r (fnext c { s with lazy := false } ms acc0)
 
 /-- Thread `j` makes its request (`Group.act` with the rows and shadows of this module). -/
 def act (st : GSt) (r : Run) (j : Nat) : Except String (GSt × Run) := do
