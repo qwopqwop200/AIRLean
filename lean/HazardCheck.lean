@@ -121,17 +121,29 @@ def parseTrace (j : Json) : Except String (Trace × (Op → Nat → Bool)) := do
   let qevc (r : Json) : Except String QEvCmd := do
     pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3⟩
   let hev (r : Json) : Except String HostEv := do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩
-  let fev (r : Json) : Except String FenceEv := do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2⟩
+  let fev (r : Json) : Except String FenceEv := do
+    let st ← match r.getArrVal? 3 with
+      | .ok .null | .error _ => pure none
+      | .ok v => some <$> v.getNat?
+    pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, st⟩
   let boolD (r : Json) (i : Nat) : Except String Bool :=
     match r.getArrVal? i with | .ok v => v.getBool? | .error _ => pure false
+  let natD0 (r : Json) (i : Nat) : Except String Nat :=
+    match r.getArrVal? i with | .ok v => v.getNat? | .error _ => pure 0
+  let opStage (r : Json) : Except String Nat :=
+    match r.getArrVal? 4 with
+    | .ok (.num _) => (r.getArrVal? 4).bind Json.getNat?
+    | .ok (.bool b) => pure (if b then stageDispatch else stageBlit)
+    | _ => pure stageDispatch
   let t : Trace := {
     cbs := ← rows j "cbs" fun r => do
       pure (← natAt r 0, ⟨← natAt r 1, ← optAt r 2, ← optAt r 3, ← optAt r 4, ← optAt r 5, ← boolD r 6⟩)
     encs := ← rows j "encs" fun r => do
       pure (← natAt r 0, ⟨← natAt r 1, ← natAt r 2, ← boolAt r 3, ← boolAt r 4, ← boolD r 5⟩)
-    ops := ← rows j "ops" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natsAt r 3⟩
+    ops := ← rows j "ops" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natsAt r 3, ← opStage r⟩
     barriers := ← rows j "barriers" fun r => do
-      pure ⟨← natAt r 0, ← natAt r 1, ← boolAt r 2, ← natsAt r 3⟩
+      pure ⟨← natAt r 0, ← natAt r 1, ← boolAt r 2, ← natsAt r 3,
+        ← boolD r 4, ← natD0 r 5, ← natD0 r 6, ← natD0 r 7⟩
     untracked := fun u => untr.contains u
     fenceUpd := ← rows j "fence_updates" fev
     fenceWait := ← rows j "fence_waits" fev

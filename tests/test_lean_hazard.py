@@ -329,8 +329,18 @@ def test_metal4_ordering_rules(exe, tmp_path):
     assert _m4_check(exe, tmp_path, "intra_vis0", intra([
         {"ev": "barrier", "enc": 10, "after": _M4_DISP, "before": _M4_DISP, "vis": 0}])) == (
         "u", ["u", "concurrent-encoder-partial-barrier", "suspect"])
-    assert _m4_check(exe, tmp_path, "intra_blit_disp", intra([
-        {"ev": "barrier", "enc": 10, "after": _M4_BLIT, "before": _M4_DISP, "vis": 1}]))[0] == "o"
+    # Stage-exact Metal 4 intra-encoder barrier: BLIT->DISP does NOT order two compute dispatches,
+    # while BLIT->DISP DOES order a blit before a compute dispatch.
+    assert _m4_check(exe, tmp_path, "intra_blit_disp_mismatch", intra([
+        {"ev": "barrier", "enc": 10, "after": _M4_BLIT, "before": _M4_DISP, "vis": 1}])) == (
+        "u", ["u", "concurrent-encoder-partial-barrier", "suspect"])
+    intra_blit_to_disp = [
+        tracked, {"ev": "mtl4", "q": 100}, {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+        {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1},
+        {"ev": "blit", "enc": 10, "cb": 1, "op": "fill", "dst": ["x", 9], "dst_off": 0, "size": 4, "value": 1},
+        {"ev": "barrier", "enc": 10, "after": _M4_BLIT, "before": _M4_DISP, "vis": 1},
+        op(10, 1), {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100}]
+    assert _m4_check(exe, tmp_path, "intra_blit_disp_match", intra_blit_to_disp)[0] == "o"
 
     # 2. No automatic hazard tracking on tracked buffers across encoders or CBs on the same queue
     no_track_cb = [tracked, {"ev": "mtl4", "q": 100},

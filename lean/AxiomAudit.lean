@@ -88,6 +88,9 @@ end AxiomAudit
   AIRLean.Barriers.reach_apple_iff
   AIRLean.CmdOrder.definite_sound
   AIRLean.CmdOrder.ordered_complete
+  AIRLean.CmdOrder.m4BarrierBetween_single
+  AIRLean.CmdOrder.m4BarrierBetween_trans
+  AIRLean.CmdOrder.m4Direct_ordered
   AIRLean.ApiRules.definite_sound
   AIRLean.ApiRules.excluded_status
   AIRLean.ApiRules.excluded_seen

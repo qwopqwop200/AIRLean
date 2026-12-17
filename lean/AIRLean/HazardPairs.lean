@@ -594,16 +594,16 @@ structure Use where
   lb : Array Nat          -- its encoder's labels
   cs : List (Nat × Nat)   -- its encoder's indirect command buffer calls (`IcbCall`: lo, hi)
 
-/-- Buffers-scope barriers by encoder, resource barriers by (encoder, buffer). -/
+/-- Metal 3 buffers-scope barriers by encoder, resource barriers by (encoder, buffer). -/
 def bufBars : HashMap Nat (List Nat) :=
-  group ((t.barriers.filter (·.buffers)).map fun br => (br.enc, br.n))
+  group ((t.barriers.filter fun br => !br.m4 && br.buffers).map fun br => (br.enc, br.n))
 
 /-- The indirect command buffer calls by encoder. -/
 def callsBy : HashMap Nat (List (Nat × Nat)) :=
   group (t.calls.map fun c => (c.enc, (c.lo, c.hi)))
 
 def resBars : HashMap (Nat × Nat) (List Nat) :=
-  group (t.barriers.flatMap fun br => br.res.map fun u => ((br.enc, u), br.n))
+  group ((t.barriers.filter (!·.m4)).flatMap fun br => br.res.map fun u => ((br.enc, u), br.n))
 
 def mkUse (x : Obs) (bb : HashMap Nat (List Nat)) (cl : HashMap Nat (List (Nat × Nat))) (o : Op) (u : Nat) : Use :=
   let ei := ix.enc[o.enc]?
@@ -662,21 +662,24 @@ theorem minAbove_spec {l : List Nat} {n h : Nat} (hm : minOf (l.filter (n < ·))
   · have := List.mem_filter.mp hm; simpa using this
 
 theorem mem_bufBars {e n : Nat} (h : n ∈ (bufBars t).getD e []) :
-    ∃ br ∈ t.barriers, br.enc = e ∧ br.buffers = true ∧ br.n = n := by
+    ∃ br ∈ t.barriers, br.enc = e ∧ br.m4 = false ∧ br.buffers = true ∧ br.n = n := by
   have h' := mem_group.mp h
   obtain ⟨br, hbr, he⟩ := List.mem_map.mp h'
   simp only [Prod.mk.injEq] at he
   obtain ⟨hbe, hbn⟩ := he
-  exact ⟨br, (List.mem_filter.mp hbr).1, hbe, by simpa using (List.mem_filter.mp hbr).2, hbn⟩
+  obtain ⟨hbr1, hbr2⟩ := List.mem_filter.mp hbr
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hbr2
+  exact ⟨br, hbr1, hbe, hbr2.1, hbr2.2, hbn⟩
 
 theorem mem_resBars {e u n : Nat} (h : n ∈ (resBars t).getD (e, u) []) :
-    ∃ br ∈ t.barriers, br.enc = e ∧ u ∈ br.res ∧ br.n = n := by
+    ∃ br ∈ t.barriers, br.enc = e ∧ br.m4 = false ∧ u ∈ br.res ∧ br.n = n := by
   have h' := mem_group.mp h
   obtain ⟨br, hbr, hm⟩ := List.mem_flatMap.mp h'
+  obtain ⟨hbr1, hbr2⟩ := List.mem_filter.mp hbr
   obtain ⟨u', hu', he⟩ := List.mem_map.mp hm
   simp only [Prod.mk.injEq] at he
   obtain ⟨⟨hbe, rfl⟩, hbn⟩ := he
-  exact ⟨br, hbr, hbe, hu', hbn⟩
+  exact ⟨br, hbr1, hbe, by simpa using hbr2, hu', hbn⟩
 
 /-- The graph's edges are `GE`'s. -/
 theorem E_ge (hwf : wfB t = true) (hok : trackedOk t (index t) = true) {y z : Node}
@@ -719,10 +722,10 @@ theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) 
       simp only [Bool.and_eq_true, decide_eq_true_eq] at this
       exact this ⟨hlo, hhi⟩
     · obtain ⟨hn1, hn2⟩ := minAbove_spec hn
-      obtain ⟨br, hbr, hbe, hbb, rfl⟩ := mem_bufBars t hn1
-      exact Or.inr (Or.inr ⟨br, hbr, hbe, hn2, hlt, Or.inl hbb⟩)
-    · obtain ⟨br, hbr, hbe, hbu, rfl⟩ := mem_resBars t hn
-      exact Or.inr (Or.inr ⟨br, hbr, hbe, hlt.1, hlt.2, Or.inr hbu⟩)
+      obtain ⟨br, hbr, hbe, hm4, hbb, rfl⟩ := mem_bufBars t hn1
+      exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, hn2, hlt, hm4, Or.inl hbb⟩))
+    · obtain ⟨br, hbr, hbe, hm4, hbu, rfl⟩ := mem_resBars t hn
+      exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, hlt.1, hlt.2, hm4, Or.inr hbu⟩))
   · rename_i hne
     have hne : a.enc ≠ b.enc := by simpa [mkUse] using hne
     refine Or.inr ⟨hne, ?_⟩
@@ -742,12 +745,12 @@ theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) 
           exact Or.inr ⟨ca, by simp [hca'], cb, by simp [hcb'], h.1, h.2⟩
         · cases h
     · -- a path of edges
-      right; left
+      right; left; left
       have hp := Oracle.reaches_plus hO h
       obtain ⟨z, hz, hzb⟩ := (Plus.bind (fun _ _ h => Plus.single (E_ge t mw hwf hok h)) hp).head_star
       exact ⟨z, target_mem t mw hz, hz, hzb⟩
     · -- through a hub
-      right; left
+      right; left; left
       obtain ⟨i, hia, hib⟩ := List.any_eq_true.mp h
       unfold mkUse at hia hib
       simp only [List.mem_filter, List.mem_range] at hia
@@ -763,7 +766,7 @@ theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) 
         obtain ⟨z, hz, hzb⟩ := (Plus.bind (fun _ _ h => Plus.single (E_ge t mw hwf hok h)) hp).head_star
         exact ⟨z, target_mem t mw hz, hz, hzb⟩
     · -- an encoder `a`'s reaches, whose command buffer the program saw done before `b`'s commit
-      right; right
+      right; left; right
       unfold hop mkUse at h
       simp only [index_cb] at h
       split at h
@@ -781,7 +784,7 @@ theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) 
           simpa using hk
       · cases h
     · -- ... or before a host step that reaches `b`
-      right; right
+      right; left; right
       unfold hopStep2 mkUse at h
       split at h
       · rename_i h0 c s0 hh hs

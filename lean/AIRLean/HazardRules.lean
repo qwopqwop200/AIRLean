@@ -161,13 +161,22 @@ def icbAfterDirect (cx : Ctx) (a b : Op) : Bool :=
     cx.icb.any fun n => x.n < n && n ≤ y.n && t.ops.any fun o => o.n == n && o.enc == x.enc
 
 /-- A Metal 4 queue barrier on the earlier operation's encoder (as producer) or the later
-operation's encoder (as consumer) that did not order them (e.g. `MTL4VisibilityOptionNone` or
-non-compute stages). On Apple M4 (`hazards.ordering_mtl4`, `enc2_qbar_vis0`) a `vis = 0` queue
-barrier never overlapped (0 of 50 runs in each direction), so such pairs stay SUSPECT. -/
+operation's encoder (as consumer) that did not order them (e.g. `MTL4VisibilityOptionNone`,
+wrong stage mask, or encoded on the wrong side of an op). On Apple M4 (`hazards.ordering_mtl4`)
+`vis = 0` and mispositioned queue barriers never overlapped (0 of 20–50 runs), so such pairs
+stay SUSPECT. -/
 def partialMtl4QBarrier (a b : Op) : Bool :=
   let (x, y) := if a.n ≤ b.n then (a, b) else (b, a)
   t.qBarriers.any fun qb =>
     (qb.isProducer && qb.enc == x.enc) || (!qb.isProducer && qb.enc == y.enc)
+
+/-- A Metal 4 stage-annotated fence on the earlier operation's encoder (update) or the later
+operation's encoder (wait) that did not order them (wrong stage mask or mispositioned relative
+to the op). On Apple M4 such fences never overlapped (0 of 20 runs), so such pairs stay SUSPECT. -/
+def partialMtl4Fence (a b : Op) : Bool :=
+  let (x, y) := if a.n ≤ b.n then (a, b) else (b, a)
+  t.fenceUpd.any (fun u => u.stages.isSome && u.enc == x.enc) ||
+  t.fenceWait.any (fun w => w.stages.isSome && w.enc == y.enc)
 
 /-- The measured relations still SUSPECT, because that case was never
 measured to overlap or something the recording cannot show may order the pair: MLX fast-synch
@@ -194,7 +203,7 @@ def unmeasured (cx : Ctx) (a b : Op) (r : Rel) : Bool :=
   (crossM4 && !t.mlx.isEmpty) ||
     ((cross && cx.mtl4 && !bothM4) || (m4a != m4b) ||
       (anyM4 && (ba || bb || cx.icb.contains a.n || cx.icb.contains b.n)) ||
-      (bothM4 && partialMtl4QBarrier t a b)) ||
+      (bothM4 && (partialMtl4QBarrier t a b || partialMtl4Fence t a b))) ||
     (crossM4 && cx.opaquePass) ||
     (r == .crossQueue && !(knownQ a && knownQ b)) ||
     (ba && bb) || (r == .crossCB && ba != bb && ahead) ||
