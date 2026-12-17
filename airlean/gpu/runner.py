@@ -254,6 +254,30 @@ def _queue(st):
     return _THREAD_LOCAL.queue
 
 
+def _reset_queue(st) -> None:
+    """Replace the current thread's Metal command queue after a timeout so subsequent
+    in-process replays do not stall behind a poisoned queue."""
+    if threading.current_thread() is threading.main_thread():
+        with _STATE_LOCK:
+            st["queue"] = st["dev"].newCommandQueue()
+    else:
+        _THREAD_LOCAL.queue = st["dev"].newCommandQueue()
+        _THREAD_LOCAL.dev_id = id(st["dev"])
+
+
+def _reset_mtl4_queue(st) -> None:
+    """Replace the current thread's Metal 4 command queue after a timeout."""
+    dev = st["dev"]
+    if not hasattr(dev, "newMTL4CommandQueue"):
+        return
+    if threading.current_thread() is threading.main_thread():
+        with _STATE_LOCK:
+            st["mtl4_queue"] = dev.newMTL4CommandQueue()
+    else:
+        _THREAD_LOCAL.mtl4_queue = dev.newMTL4CommandQueue()
+        _THREAD_LOCAL.mtl4_dev_id = id(dev)
+
+
 def _compile_options(Metal, opts: dict, st=None):
     o = Metal.MTLCompileOptions.new()
     if not opts:
@@ -688,6 +712,7 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     q.signalEvent_value_(ev, 1)
     ms = max(1, int(float(timeout_s) * 1000))
     if not ev.waitUntilSignaledValue_timeoutMS_(1, ms):
+        _reset_mtl4_queue(st)
         return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s")
     return GpuResult(status="ok")
 
@@ -881,6 +906,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
             return GpuResult(status="error", error=f"unsupported dispatch_kind {d.dispatch_kind!r}")
         enc.endEncoding()
         if not _wait_completed(cb, Metal, timeout_s):
+            _reset_queue(st)
             return GpuResult(status="timeout", error=f"command buffer not complete after {timeout_s}s")
         completed = True
 
@@ -914,6 +940,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
             low = errtxt.lower()
             if "timeout" in low or "timed out" in low:
                 status = "timeout"
+                _reset_queue(st)
             elif "validation" in low or "invalid" in low:
                 status = "validation"
         else:
@@ -1017,6 +1044,8 @@ def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool 
     if res_obj is None:
         # a crash (e.g. a debug layer assertion abort): a validation run if the layer reported
         res_obj = GpuResult(status="error", error=f"worker exit {p.returncode}: {p.stderr[-4000:]}")
+    elif isinstance(res_obj, dict):
+        res_obj = GpuResult.from_dict(res_obj)
     return _add_stderr(res_obj, p.stderr, validation)
 
 
