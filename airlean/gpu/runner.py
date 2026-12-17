@@ -272,6 +272,16 @@ def _compile_options(Metal, opts: dict, st=None):
         o.setFastMathEnabled_(bool(opts["fastMathEnabled"]))
     if opts.get("mathFloatingPointFunctions") is not None and hasattr(o, "setMathFloatingPointFunctions_"):
         o.setMathFloatingPointFunctions_(int(opts["mathFloatingPointFunctions"]))
+    if opts.get("optimizationLevel") is not None and hasattr(o, "setOptimizationLevel_"):
+        o.setOptimizationLevel_(int(opts["optimizationLevel"]))
+    if opts.get("enableLogging") is not None and hasattr(o, "setEnableLogging_"):
+        o.setEnableLogging_(bool(opts["enableLogging"]))
+    if opts.get("preserveInvariance") is not None and hasattr(o, "setPreserveInvariance_"):
+        o.setPreserveInvariance_(bool(opts["preserveInvariance"]))
+    if opts.get("maxTotalThreadsPerThreadgroup") and hasattr(o, "setMaxTotalThreadsPerThreadgroup_"):
+        o.setMaxTotalThreadsPerThreadgroup_(int(opts["maxTotalThreadsPerThreadgroup"]))
+    if opts.get("allowReferencingUndefinedSymbols") is not None and hasattr(o, "setAllowReferencingUndefinedSymbols_"):
+        o.setAllowReferencingUndefinedSymbols_(bool(opts["allowReferencingUndefinedSymbols"]))
     macros = opts.get("preprocessorMacros")
     if macros:
         o.setPreprocessorMacros_({str(k): v for k, v in macros.items()})
@@ -462,7 +472,8 @@ def _pipeline(st, lib, d: Dispatch):
     fc = d.function_constants or {}
     ex = d.extra or {}
     linked, preloaded = ex.get("linked_functions"), ex.get("preloaded_libraries")
-    key = (id(lib), d.kernel, json.dumps([fc, linked, ex.get("linked_groups"), preloaded], sort_keys=True,
+    popts = ex.get("pipeline_options") or {}
+    key = (id(lib), d.kernel, json.dumps([fc, linked, ex.get("linked_groups"), preloaded, popts], sort_keys=True,
                                          default=str))
     with _STATE_LOCK:
         pso = st["psos"].get(key)
@@ -470,11 +481,18 @@ def _pipeline(st, lib, d: Dispatch):
         return pso
     fn = _function(st, lib, d.kernel, fc)
     made = {}
-    if linked is None and preloaded is None:
+    if linked is None and preloaded is None and not popts:
         pso, err = dev.newComputePipelineStateWithFunction_error_(fn, None)
     else:
         desc = Metal.MTLComputePipelineDescriptor.new()
         desc.setComputeFunction_(fn)
+        if popts.get("maxTotalThreadsPerThreadgroup"):
+            desc.setMaxTotalThreadsPerThreadgroup_(int(popts["maxTotalThreadsPerThreadgroup"]))
+        if popts.get("threadGroupSizeIsMultipleOfThreadExecutionWidth") is not None:
+            desc.setThreadGroupSizeIsMultipleOfThreadExecutionWidth_(
+                bool(popts["threadGroupSizeIsMultipleOfThreadExecutionWidth"]))
+        if popts.get("maxCallStackDepth") and hasattr(desc, "setMaxCallStackDepth_"):
+            desc.setMaxCallStackDepth_(int(popts["maxCallStackDepth"]))
         if linked is not None:
             lf = Metal.MTLLinkedFunctions.new()
             for private in (False, True):
@@ -590,6 +608,90 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
     return None
 
 
+def _mtl4_queue(st):
+    """Per-thread MTL4CommandQueue when the device supports Metal 4."""
+    dev = st["dev"]
+    if not hasattr(dev, "newMTL4CommandQueue"):
+        return None
+    if threading.current_thread() is threading.main_thread():
+        q = st.get("mtl4_queue")
+        if q is None:
+            q = st["mtl4_queue"] = dev.newMTL4CommandQueue()
+        return q
+    dev_id = id(dev)
+    if getattr(_THREAD_LOCAL, "mtl4_dev_id", None) != dev_id or getattr(_THREAD_LOCAL, "mtl4_queue", None) is None:
+        _THREAD_LOCAL.mtl4_queue = dev.newMTL4CommandQueue()
+        _THREAD_LOCAL.mtl4_dev_id = dev_id
+    return _THREAD_LOCAL.mtl4_queue
+
+
+def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: float) -> GpuResult | None:
+    """Native Metal 4 MTL4ArgumentTable + MTL4ComputeCommandEncoder replay path.
+    Returns None if the dispatch requires Metal 3 features (bytes_args, textures, function tables)
+    or Metal 4 APIs are unavailable, allowing fallback to the Metal 3 encoder."""
+    Metal, dev = st["Metal"], st["dev"]
+    ex = d.extra or {}
+    if d.bytes_args or ex.get("textures") or ex.get("function_tables") or ex.get("samplers"):
+        return None
+    q = _mtl4_queue(st)
+    if q is None:
+        return None
+    max_idx = max((b.index for bs in groups.values() for b in bs if b.index >= 0), default=-1)
+    has_strides = any((b.extra or {}).get("attribute_stride") is not None
+                      for bs in groups.values() for b in bs if b.index >= 0)
+    atd = Metal.MTL4ArgumentTableDescriptor.new()
+    atd.setMaxBufferBindCount_(max(1, max_idx + 1))
+    if has_strides and hasattr(atd, "setSupportAttributeStrides_"):
+        atd.setSupportAttributeStrides_(True)
+    at, err = dev.newArgumentTableWithDescriptor_error_(atd, None)
+    if at is None:
+        return GpuResult(status="error", error=f"MTL4ArgumentTable creation failed: {err}")
+    rs, err = dev.newResidencySetWithDescriptor_error_(Metal.MTLResidencySetDescriptor.new(), None)
+    if rs is None:
+        return GpuResult(status="error", error=f"MTLResidencySet creation failed: {err}")
+    for _key, (buf, _mv) in mtlbufs.items():
+        rs.addAllocation_(buf)
+    rs.commit()
+    alloc = dev.newCommandAllocator()
+    cb = dev.newCommandBuffer()
+    cb.beginCommandBufferWithAllocator_(alloc)
+    cb.useResidencySet_(rs)
+    enc = cb.computeCommandEncoder()
+    enc.setComputePipelineState_(pso)
+    enc.setArgumentTable_(at)
+    for key, bs in groups.items():
+        base_addr = int(mtlbufs[key][0].gpuAddress())
+        for b in bs:
+            if b.index < 0:
+                continue
+            stride = (b.extra or {}).get("attribute_stride")
+            if stride is not None and hasattr(at, "setAddress_attributeStride_atIndex_"):
+                at.setAddress_attributeStride_atIndex_(base_addr + int(b.offset), int(stride), int(b.index))
+            else:
+                at.setAddress_atIndex_(base_addr + int(b.offset), int(b.index))
+    for idx, ln in (d.threadgroup_memory or {}).items():
+        enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
+    g = Metal.MTLSizeMake(*[int(x) for x in d.grid])
+    t = Metal.MTLSizeMake(*[int(x) for x in d.threads_per_threadgroup])
+    if d.dispatch_kind == "threads":
+        enc.dispatchThreads_threadsPerThreadgroup_(g, t)
+    elif d.dispatch_kind == "threadgroups":
+        enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
+    else:
+        enc.endEncoding()
+        cb.endCommandBuffer()
+        return GpuResult(status="error", error=f"unsupported dispatch_kind {d.dispatch_kind!r}")
+    enc.endEncoding()
+    cb.endCommandBuffer()
+    ev = dev.newSharedEvent()
+    q.commit_count_([cb], 1)
+    q.signalEvent_value_(ev, 1)
+    ms = max(1, int(float(timeout_s) * 1000))
+    if not ev.waitUntilSignaledValue_timeoutMS_(1, ms):
+        return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s")
+    return GpuResult(status="ok")
+
+
 def _wait_completed(cb, Metal, timeout_s: float) -> bool:
     """Commit `cb` and wait for completion via `addCompletedHandler_` + Event (no busy polling)."""
     if hasattr(cb, "addCompletedHandler_"):
@@ -689,6 +791,7 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
 
         # ---- GPU pointers passed by value: rewrite them to the replay buffers' addresses
         bytes_args = {ba.index: bytearray(ba.data) for ba in d.bytes_args}
+        bytes_strides = {ba.index: ba.attribute_stride for ba in d.bytes_args if ba.attribute_stride is not None}
         fixups = list(getattr(d, "pointer_fixups", []) or [])
         if fixups:
             key_of = {b.index: (b.buffer_id or f"__idx{b.index}") for b in d.buffers}
@@ -711,6 +814,28 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
                     base = off_of[int(f["index"])] + o
                     mv[base:base + 8] = addr
 
+        # Native Metal 4 replay via MTL4ArgumentTable when the dispatch came from Metal 4.
+        use_mtl4 = "mtl4" in (d.origin or "").split()
+        if use_mtl4:
+            m4_res = _execute_mtl4(st, pso, d, groups, mtlbufs, timeout_s)
+            if m4_res is not None:
+                if m4_res.status != "ok":
+                    if m4_res.status == "error":
+                        completed = True
+                    return m4_res
+                completed = True
+                bout: dict[int, bytes] = {}
+                bbef: dict[int, bytes] = {}
+                for b in d.buffers:
+                    if want_out is not None and b.index not in want_out:
+                        continue
+                    key = b.buffer_id or f"__idx{b.index}"
+                    mv = mtlbufs[key][1]
+                    bout[b.index] = bytes(mv[b.offset:b.offset + b.length])
+                    if b.offset > 0:
+                        bbef[b.index] = bytes(mv[0:b.offset])
+                return GpuResult(status="ok", buffers_out=bout, buffers_before=bbef)
+
         desc = Metal.MTLCommandBufferDescriptor.new()
         desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
         cb = _queue(st).commandBufferWithDescriptor_(desc)
@@ -719,9 +844,17 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
         for key, bs in groups.items():
             for b in bs:
                 if b.index >= 0:
-                    enc.setBuffer_offset_atIndex_(mtlbufs[key][0], b.offset, b.index)
+                    stride = (b.extra or {}).get("attribute_stride")
+                    if stride is not None and hasattr(enc, "setBuffer_offset_attributeStride_atIndex_"):
+                        enc.setBuffer_offset_attributeStride_atIndex_(mtlbufs[key][0], b.offset, int(stride), b.index)
+                    else:
+                        enc.setBuffer_offset_atIndex_(mtlbufs[key][0], b.offset, b.index)
         for idx, data in bytes_args.items():
-            enc.setBytes_length_atIndex_(bytes(data), len(data), idx)
+            stride = bytes_strides.get(idx)
+            if stride is not None and hasattr(enc, "setBytes_length_attributeStride_atIndex_"):
+                enc.setBytes_length_attributeStride_atIndex_(bytes(data), len(data), int(stride), idx)
+            else:
+                enc.setBytes_length_atIndex_(bytes(data), len(data), idx)
         bound_keys = {b.buffer_id or f"__idx{b.index}" for b in d.buffers}
         for key, (buf, _mv) in mtlbufs.items():
             if key not in bound_keys:   # reachable only through pointers
