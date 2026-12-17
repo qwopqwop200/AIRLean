@@ -244,6 +244,10 @@ end AxiomAudit
   AIRLean.Symb.Prog.holds_of_check_divFacts
   AIRLean.Symb.Prog.addFact_sound
   AIRLean.Symb.Prog.factors_ok
+  AIRLean.Symb.ceilDiv_le_of_le
+  AIRLean.Symb.mul_lt_of_lt_ceilDiv
+  AIRLean.Symb.Prog.addCeilFact_sound
+  AIRLean.Symb.Prog.addCeilMulFact_sound
   AIRLean.Symb.Search.applyM_eq
   AIRLean.Symb.Search.nodeCol_eq
   AIRLean.Symb.Search.modP_eq

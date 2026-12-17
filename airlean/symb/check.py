@@ -60,6 +60,7 @@ class SymSpec:
     sym maps a name to one of
         ("bytes", index, byte_offset, bits)  an integer field of setBytes(index)
         ("buffer_length", index)             BufferBinding.length of buffer(index) in bytes
+        ("tgmem", index)                     threadgroup_memory[index] length in bytes
         ("grid", axis)                       Dispatch.grid[axis]
         ("tptg", axis)                       Dispatch.threads_per_threadgroup[axis]
     Every variable is a 64-bit bit-vector (bv.py; so preconditions can be written without
@@ -79,8 +80,10 @@ def concretize(d: Dispatch, spec: SymSpec, vals: dict) -> Dispatch:
     d2 = copy.copy(d)
     d2.buffers = [copy.copy(b) for b in d.buffers]
     d2.bytes_args = [copy.copy(b) for b in d.bytes_args]
+    d2.threadgroup_memory = dict(d.threadgroup_memory)
     grid = list(d.grid)
     tptg = list(d.threads_per_threadgroup)
+    touched_buf_idx: set[int] = set()
     for n, desc in spec.sym.items():
         v = vals[n]
         if desc[0] == "bytes":
@@ -96,7 +99,10 @@ def concretize(d: Dispatch, spec: SymSpec, vals: dict) -> Dispatch:
             grid[desc[1]] = v
         elif desc[0] == "tptg":
             tptg[desc[1]] = v
+        elif desc[0] in ("tgmem", "threadgroup_memory"):
+            d2.threadgroup_memory[str(desc[1])] = v
         elif desc[0] == "buffer_length":
+            touched_buf_idx.add(desc[1])
             for b in d2.buffers:
                 if b.index == desc[1]:
                     src = b.data or b""
@@ -110,6 +116,29 @@ def concretize(d: Dispatch, spec: SymSpec, vals: dict) -> Dispatch:
                     b.data = data
                     b.data_valid = True
                     b.logical_length = None
+    if touched_buf_idx:
+        group_max: dict[str, int] = {}
+        for b in d2.buffers:
+            if b.buffer_id and b.index in touched_buf_idx:
+                ext = b.offset + b.length
+                group_max[b.buffer_id] = max(group_max.get(b.buffer_id, 0), ext)
+        for b in d2.buffers:
+            if b.buffer_id in group_max and b.index not in touched_buf_idx and b.offset > 0:
+                group_max[b.buffer_id] = max(group_max[b.buffer_id], b.offset + b.length)
+        for b in d2.buffers:
+            if b.buffer_id not in group_max:
+                continue
+            max_alloc = group_max[b.buffer_id]
+            if b.index not in touched_buf_idx and b.offset == 0:
+                src = b.data or b""
+                data = (src * (max_alloc // len(src) + 1))[:max_alloc] if src else bytes(max_alloc)
+                b.length = max_alloc
+                b.alloc_length = max_alloc
+                b.data = data
+                b.data_valid = True
+                b.logical_length = None
+            else:
+                b.alloc_length = max_alloc
     d2.grid = tuple(grid)
     d2.threads_per_threadgroup = tuple(tptg)
     return d2
