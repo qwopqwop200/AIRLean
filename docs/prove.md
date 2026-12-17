@@ -102,14 +102,20 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
    the thread; the paths are merged at the next barrier. Threads run one after another between
    barriers, the order `Phases.SeqRun` uses. What the concrete step would turn into poison or a
    fault (a signed overflow under `nsw`, a shift by the width, a division by zero, an access out
-   of bounds) becomes an **obligation** that must hold. A load at a computed offset
-   `(k + ext(y)) * size`, with `y` an index of any width extended by `zext` or `sext`, reads
-   element `j` when `y = j - k` at `y`'s own width, and a term compared with a constant is
+   of bounds) becomes an **obligation** that must hold. A load or store at a computed offset
+   `(k + ext(y)) * size` (element `size` a power of two), with `y` an index of any width extended
+   by `zext` or `sext`, accesses element `j` when `y = j - k` at `y`'s own width (with `j - k < 2 ^ width`
+   so narrow indices never wrap into a second element), and a term compared with a constant is
    compared at its own width (`x + c = j` is `x = j - c`, `zext x = j` is `x = j`), so a 32-bit
-   index and the spec's index for it give the same small comparisons.
+   index and the spec's index for it give the same small comparisons. A symbolic-offset store
+   (scatter) emits an in-bounds obligation, updates each candidate byte conditionally with `ite`,
+   and records its per-byte write guard (`wcond`).
 2. **Race check.** In each barrier interval no byte one thread writes may be read or written by
    another (`Phases.SeqDRF` on the byte footprints, a load at a computed index counting as a read
-   of the whole buffer). Then `Phases.phased_seq_det` says every schedule of the launch ends with
+   of the whole buffer). Unconditional conflicting writes fail immediately; symbolic scatter
+   writes emit linear-size (`O(T)`) non-overlap obligations (`¬(prev ∧ guard)` for write-write
+   and `¬guard` against reads or gathered regions of other threads), proved sound in
+   `Prove.raceCheck_ok`. Then `Phases.phased_seq_det` says every schedule of the launch ends with
    the memory of this one sequential run. A launch of several threadgroups runs them one after
    another (the threads of all of them as one group when the kernel has no barrier and no
    threadgroup memory), and no device byte one threadgroup writes may be read or written by
@@ -158,8 +164,8 @@ Still trusted:
 
 Not evaluated symbolically (the answer is `UNKNOWN`, or `REFUTED` when a random input breaks the
 spec): private memory (`alloca`), calls of defined functions,
-atomics, SIMD-group functions, vectors and aggregates in registers, stores at computed offsets,
-loads at computed offsets of elements whose size is not a power of two,
+atomics, SIMD-group functions, vectors and aggregates in registers,
+loads or stores at computed offsets of elements whose size is not a power of two,
 pointer comparisons and pointer-integer casts, approximate float functions, `double`, loops whose
 trip count depends on the inputs, more than 512 paths per thread and interval. Proved scalar
 operations include exact-width (`k.bits`) float values that round-trip across store/load and

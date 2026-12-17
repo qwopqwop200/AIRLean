@@ -44,6 +44,9 @@ structure Path where
   obls : Array (Arg × String) := #[]
   writes : Std.HashMap Loc Arg := {}
   worder : Array Loc := #[]
+  /-- Condition under which this path actually wrote each byte in `worder` (`.imm 1` for constant
+  stores, disjunction of hit guards for symbolic scatter stores). -/
+  wcond : Std.HashMap Loc Arg := {}
   reads : Std.HashSet Loc := {}
   /-- Allocations read at a non-constant offset: (address space, allocation). -/
   regions : Array (Nat × Nat) := #[]
@@ -121,16 +124,20 @@ def scaledOf (d : Dag) (n : Nat) (x : Arg) : Option (Nat × Bool × Arg) :=
     | none => none
   | _ => none
 
-/-- A load at a 64-bit offset `x` from an allocation of `cnt` elements of `n` bytes: in bounds
+/-- An access at a 64-bit offset `x` into an allocation of `cnt` elements of `n` bytes: in bounds
 and aligned. -/
-def generic (n : Nat) (x : Arg) (cnt : Nat) : DM ((Nat → DM Arg) × Array (Arg × String)) := do
+def genericOf (kind : String) (n : Nat) (x : Arg) (cnt : Nat) :
+    DM ((Nat → DM Arg) × Array (Arg × String)) := do
   -- the alignment test `x &&& (n - 1) = 0` needs a power of two
-  unless n == 2 ^ Nat.log2 n do throw "gather of a type whose size is not a power of two"
+  unless n == 2 ^ Nat.log2 n do throw s!"{kind} of a type whose size is not a power of two"
   let inb ← dm (·.cmp .ult 64 x (.imm (cnt * n)))
   let al0 ← dm (·.bin .and 64 x (.imm (n - 1)))
   let alg ← dm (·.eq 64 al0 (.imm 0))
   pure ((fun j => dm (·.eq 64 x (.imm (j * n)))),
-    #[(inb, "load out of bounds"), (alg, "misaligned load")])
+    #[(inb, s!"{kind} out of bounds"), (alg, s!"misaligned {kind}")])
+
+def generic (n : Nat) (x : Arg) (cnt : Nat) : DM ((Nat → DM Arg) × Array (Arg × String)) :=
+  genericOf "load" n x cnt
 
 /-- An offset `k * n + ext(y) * n` (`scaledOf`; the constant, if any, added first or second, as
 `getelementptr` from a base pointer moved by a constant adds it): `k` and `scaledOf`'s answer. -/
@@ -157,20 +164,54 @@ def indexOf (d : Dag) (n : Nat) (x : Arg) : Option (Nat × Nat × Bool × Arg) :
 def belowN (aw : Nat) (y : Arg) (m : Nat) : DM Arg :=
   if m < 2 ^ aw then dm (·.cmp .ult aw y (.imm m)) else pure (.imm 1)
 
-/-- The element tests of a load at the non-constant offset `x` from an allocation of `cnt`
-elements of `n` bytes (`hitOf j`: it reads element `j`) and the obligations that it reads one.
-When the offset is `(k + ext(y)) * n` (`indexOf`) the tests compare `y` at its own width with
-`j - k`, so they are the nodes a spec's `b[e]` builds for an index `e` of that width; otherwise
-they compare the 64-bit offset (`generic`). -/
-def gatherSel (n cnt : Nat) (x : Arg) : DM ((Nat → DM Arg) × Array (Arg × String)) := do
+/-- The element tests of an access at the non-constant offset `x` into an allocation of `cnt`
+elements of `n` bytes (`hitOf j`: it hits element `j`, unique across `0 ..< cnt`) and the
+obligations that it hits one. When the offset is `(k + ext(y)) * n` (`indexOf`) the tests compare
+`y` at its own width with `j - k`, so they are the nodes a spec's `b[e]` builds for an index `e` of
+that width; otherwise they compare the 64-bit offset (`genericOf`). -/
+def selOf (kind : String) (n cnt : Nat) (x : Arg) :
+    DM ((Nat → DM Arg) × Array (Arg × String)) := do
   match indexOf (← get) n x with
   | some (k, aw, sx, y) =>
     if aw + Nat.log2 n ≤ 63 ∧ k < cnt ∧ (sx = true → cnt - k ≤ 2 ^ (aw - 1)) then
       let inb ← belowN aw y (cnt - k)
-      pure ((fun j => if j < k then pure (.imm 0) else dm (·.eq aw y (.imm (j - k)))),
-        #[(inb, "load out of bounds")])
-    else generic n x cnt
-  | none => generic n x cnt
+      pure ((fun j => if j < k || j - k ≥ 2 ^ aw then pure (.imm 0) else dm (·.eq aw y (.imm (j - k)))),
+        #[(inb, s!"{kind} out of bounds")])
+    else genericOf kind n x cnt
+  | none => genericOf kind n x cnt
+
+def gatherSel (n cnt : Nat) (x : Arg) : DM ((Nat → DM Arg) × Array (Arg × String)) :=
+  selOf "load" n cnt x
+
+/-- Update byte `i` of element `j` (`l = ⟨as, al, j * n + i⟩`) conditionally on `hj`. -/
+def scatterByte (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (p : Path)
+    (bs : Array Arg) (as al j n : Nat) (hj : Arg)
+    (st : Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) (i : Nat) :
+    DM (Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) := do
+  let l : Loc := { space := as, alloc := al, off := j * n + i }
+  let old ← p.byte shared init l
+  let nv ← dm (·.ite 8 hj bs[i]! old)
+  let nc ← match st.2.2.get? l with
+    | some prev => dm (·.or1 prev hj)
+    | none => pure hj
+  let (w, wo, wc) := st
+  pure (w.insert l nv, if w.contains l then wo else wo.push l, wc.insert l nc)
+
+/-- Symbolic store of `bs` (`n` bytes) across `cnt` elements of `(as, al)` gated by `hitOf`. -/
+def scatterStore (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (p : Path)
+    (bs : Array Arg) (as al n cnt : Nat) (hitOf : Nat → DM Arg) :
+    DM (Std.HashMap Loc Arg × Array Loc × Std.HashMap Loc Arg) :=
+  (List.range cnt).foldlM (fun st j => do
+    let hj ← hitOf j
+    (List.range n).foldlM (scatterByte shared init p bs as al j n hj) st)
+    (p.writes, p.worder, p.wcond)
+
+/-- Extract the `n` byte nodes of a scalar value `v` of type `ty`. -/
+def storeBytes (ty : Ty) (v : SV) (n : Nat) : DM (Array Arg) :=
+  match ty, v with
+  | .int w, .int w' x => if w == w' then bytesOf w n x else throw "store width"
+  | .float k, .flt k' x => if k == k' then bytesOf k.bits n x else throw "store format"
+  | _, _ => throw "store of a value of another type"
 
 /-- `p` with `f` applied to its obligations, reads and writes: the fields are taken out of `p`
 first, so that they are not shared (and copied) while they grow. -/
@@ -239,19 +280,24 @@ def explore (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       let .ptr as al off := ptr | throw "store address"
       unless 0 < as && as ≤ 3 do throw "store address space"
       let some S := L.sizes.get? (as, al) | throw "store to an unknown allocation"
-      let .imm o := off | throw "store at a non-constant offset"
-      if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
-      if o + n > S then return #[pathFault p "store out of bounds"]
-      let bs ← match ty, v with
-        | .int w, .int w' x => if w == w' then bytesOf w n x else throw "store width"
-        | .float k, .flt k' x => if k == k' then bytesOf k.bits n x else throw "store format"
-        | _, _ => throw "store of a value of another type"
-      let p := p.grow fun (ob, r, w, wo) =>
-        let (w, wo) := (List.range n).foldl (fun (w, wo) i =>
+      match off with
+      | .imm o =>
+        if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
+        if o + n > S then return #[pathFault p "store out of bounds"]
+        let bs ← storeBytes ty v n
+        let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
           let l : Loc := { space := as, alloc := al, off := o + i }
-          (w.insert l bs[i]!, if w.contains l then wo else wo.push l)) (w, wo)
-        (ob, r, w, wo)
-      explore c L shared init fuel { p with th }
+          (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
+          (p.writes, p.worder, p.wcond)
+        explore c L shared init fuel { p with th, writes := w, worder := wo, wcond := wc }
+      | x =>
+        if S < n then return #[pathFault p "store out of bounds"]
+        let bs ← storeBytes ty v n
+        let cnt := S / n
+        let (hitOf, more) ← selOf "store" n cnt x
+        let (w, wo, wc) ← scatterStore shared init p bs as al n cnt hitOf
+        explore c L shared init fuel
+          { p with th, obls := p.obls ++ more, writes := w, worder := wo, wcond := wc }
 
 /-- One thread's interval, its paths merged. -/
 structure TSum where
@@ -262,6 +308,8 @@ structure TSum where
   writes : Array (Loc × Arg)
   reads : Std.HashSet Loc
   wset : Std.HashSet Loc
+  /-- Condition under which this thread actually wrote each byte in `wset`. -/
+  wcond : Std.HashMap Loc Arg := {}
   regions : Array (Nat × Nat)
   /-- Obligations, each under its path's condition. -/
   obls : Array (Arg × String)
@@ -347,34 +395,70 @@ def merge (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (ps : Array (Pa
     mergeSV cs (live.map fun (p, _) => p.th.regs.getD r .unset)
   let steps := live.foldl (fun m (p, _) => max m p.th.steps) 0
   -- written bytes: each live path's value, or the byte as it was
-  let writes ← (writeOrder live).toList.mapM fun l => do
+  let worder := writeOrder live
+  let writes ← worder.toList.mapM fun l => do
     let vs ← live.toList.mapM fun (p, _) => p.byte shared init l
     pure (l, ← chain 8 cs vs.toArray)
+  let wcond ← worder.toList.foldlM (fun (wc : Std.HashMap Loc Arg) l => do
+    let wcs := live.map fun (p, _) => p.wcond.getD l (.imm 0)
+    let g ← if wcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs wcs
+    pure (wc.insert l g)) {}
   pure { endAt, th := { p0.th with regs := regs.toArray, steps }, writes := writes.toArray
-         reads := a.reads, wset := a.wset, regions := a.regions, obls := a.obls }
+         reads := a.reads, wset := a.wset, wcond, regions := a.regions, obls := a.obls }
 
-/-- The race check of one interval (`SeqDRF` on the footprints): `none` if it passes, else the
-first byte in conflict. -/
-def raceFree (sums : Array TSum) : Option (Loc × Nat × Nat) :=
-  -- the first thread writing each byte, or the first byte two threads write
-  let w : Except (Loc × Nat × Nat) (Std.HashMap Loc Nat) :=
-    (List.range sums.size).foldlM (fun writer j =>
-      sums[j]!.wset.toList.foldlM (fun (writer : Std.HashMap Loc Nat) l =>
-        match writer.get? l with
-        | some i => if i != j then .error (l, i, j) else .ok writer
-        | none => .ok (writer.insert l j)) writer) {}
-  match w with
-  | .error r => some r
-  | .ok writer =>
-    let ws := writer.toList
-    (List.range sums.size).findSome? fun j =>
-      sums[j]!.reads.toList.findSome? (fun l =>
-        match writer.get? l with
-        | some i => if i != j then some (l, i, j) else none
-        | none => none) <|>
-      sums[j]!.regions.toList.findSome? fun (as, al) =>
-        ws.findSome? fun (l, i) =>
-          if l.space == as && l.alloc == al && i != j then some (l, i, j) else none
+/-- Accumulator for write-write conflict checking across threads `0 .. k-1`. -/
+structure WWAcc where
+  seen : Std.HashMap Loc (Arg × Nat) := {}
+  writers : Std.HashMap Loc (Array (Nat × Arg)) := {}
+  regWriters : Std.HashMap (Nat × Nat) (Array (Loc × Nat × Arg)) := {}
+  obls : Array (Arg × String) := #[]
+
+/-- Register thread `j`'s writes into `acc`, emitting symbolic non-overlap obligations when a byte
+may be written by another thread (or throwing immediately when both writes are unconditional).
+`seen0` is frozen before thread `j` so every entry in it belongs to a thread `< j`. -/
+def raceWWThread (sums : Array TSum) (acc : WWAcc) (j : Nat) : DM WWAcc := do
+  let seen0 := acc.seen
+  sums[j]!.wset.toList.foldlM (fun acc l => do
+    let g := sums[j]!.wcond.getD l (.imm 0)
+    if g == .imm 0 then pure acc
+    else
+      let (seen', obls') ← match seen0.get? l with
+        | none => pure (acc.seen.insert l (g, j), acc.obls)
+        | some (prev, i) =>
+          if prev == .imm 1 && g == .imm 1 then
+            throw s!"possible race on byte {l.off} of allocation {l.alloc} (threads {i} and {j})"
+          else
+            let both ← dm (·.and1 prev g)
+            let ok ← dm (·.not1 both)
+            let u ← dm (·.or1 prev g)
+            pure (acc.seen.insert l (u, i),
+              acc.obls.push (ok, s!"possible race on byte {l.off} of allocation {l.alloc} (threads {i} and {j})"))
+      let ws := (acc.writers.getD l #[]).push (j, g)
+      let rws := (acc.regWriters.getD (l.space, l.alloc) #[]).push (l, j, g)
+      pure { seen := seen', writers := acc.writers.insert l ws,
+             regWriters := acc.regWriters.insert (l.space, l.alloc) rws, obls := obls' }) acc
+
+/-- Check one writer `(i, gi)` of `l` against a reader in thread `j`. -/
+def raceWRCheck (l : Loc) (j : Nat) (obls : Array (Arg × String)) (w : Nat × Arg) :
+    DM (Array (Arg × String)) := do
+  let (i, gi) := w
+  if i == j then pure obls
+  else if gi == .imm 1 then
+    throw s!"possible race on byte {l.off} of allocation {l.alloc} (threads {i} and {j})"
+  else
+    let ok ← dm (·.not1 gi)
+    pure (obls.push (ok, s!"possible race on byte {l.off} of allocation {l.alloc} (threads {i} and {j})"))
+
+/-- The race check of one interval (`SeqDRF` on the footprints): unconditional conflicts fail
+immediately; conditional (symbolic-scatter) conflicts become non-overlap obligations. -/
+def raceCheck (sums : Array TSum) : DM (Array (Arg × String)) := do
+  let ww ← (List.range sums.size).foldlM (raceWWThread sums) {}
+  (List.range sums.size).foldlM (fun obls j => do
+    let obls ← sums[j]!.reads.toList.foldlM (fun obls l =>
+      (ww.writers.getD l #[]).toList.foldlM (raceWRCheck l j) obls) obls
+    sums[j]!.regions.toList.foldlM (fun obls (as, al) =>
+      (ww.regWriters.getD (as, al) #[]).toList.foldlM (fun obls (l, i, gi) =>
+        raceWRCheck l j obls (i, gi)) obls) obls) ww.obls
 
 /-- The bytes a run reads and writes, over all its intervals. -/
 structure Fp where
@@ -421,8 +505,8 @@ def runFrom (c : Code) (L : Launch) (initByte : Loc → DM Arg) :
     let (sums, shared, obls) ← runInterval c L initByte ths shared obls
     if sums.any (·.endAt matches .fault _) then
       return { mem := shared, obls, intervals := iv + 1, stuck := true, fp := fp.add sums }
-    if let some (l, i, j) := raceFree sums then
-      throw s!"possible race on byte {l.off} of allocation {l.alloc} (threads {i} and {j})"
+    let robs ← raceCheck sums
+    let obls := obls ++ robs
     if sums.all (·.endAt == .done) then
       return { mem := shared, obls, intervals := iv + 1, fp := fp.add sums }
     match sums[0]?.map (·.endAt) with
