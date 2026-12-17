@@ -5,6 +5,16 @@ committed snapshot (`tests/golden/`, the GPU gate in `tests/golden/gpu/`, the le
 finding, a not-analysed reason or the exact-input flag. One line per change: the case, what moved,
 and why ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
+## Unreleased
+
+- **Hardened Lean trust base & self-verification:** sealed verdict verification across all 12 Lean executables (`AIRLEAN_SEAL_LOG`, atomic single-write sealing, concrete validation kernel binding), `code_id` and `launch_signature` coverage of `compile_options`, `function_tables`, and `preloaded_libraries`, `scripts/lean_soak.py` (12/12 executables with unmutated self-checks), `scripts/lean_interp_crosscheck.py` (10 deciders), `scripts/lean_mutants.py` (60 mutants across all 12 executables, 100% kill rate), and restored `AIRLEAN_LEANDIFF` capture with Stage 7/8 cases.
+- **Metal 4, recorder, and pipeline hardening:** `MTL4CommandBuffer` / `MTL4CommandAllocator` UAF fixes, commit-time re-check of private/indirect/ICB ranges, `opaque_pass` and `ml_dispatch` wired into `Rec/Trace.lean` and `HazardRules.lean`, depth-2/3 `"in": "resource"` pointer fixups end-to-end, `--untrusted` sandbox & `.blobs`/JSONL DoS guards, and schema-v1 alignment for `airlean merge` and `airlean stream`.
+- **Schemas, golden snapshots, and docs:** added Draft 2020-12 JSON Schemas for `diff`, `stream`, `osv`, and `diagnostics`; added `B-torch201745` GPU gate snapshot and `kernels_stage8` CPU golden snapshot; made the test harness and `scripts/preflight.sh` `pytest-xdist`-safe; synced `docs/lean.md` with all `AxiomAudit.lean` theorems and Lean modules.
+
+### Changes to findings
+
+- Added new golden snapshots `tests/golden/gpu/B-torch201745.json` (`sentinel_variant`, `CONFIRMED` numeric `pytorch#201745`) and `tests/golden/kernels_stage8.json` (locking `SpecUlp`, `depth2d` OOB, texture race, `simdgroup_barrier`, relaxed-flag race, `infinite-loop`, `non-resident`, `tensor-op-scope`, and `tensor-op-uniform` verdicts); no existing committed verdicts changed.
+
 ## 0.1.0b1
 
 First public release, a beta. It contains:
