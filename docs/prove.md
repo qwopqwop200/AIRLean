@@ -163,17 +163,22 @@ Still trusted:
 ## Limits
 
 Not evaluated symbolically (the answer is `UNKNOWN`, or `REFUTED` when a random input breaks the
-spec): private memory (`alloca`), calls of defined functions,
-atomics, SIMD-group functions, vectors and aggregates in registers,
+spec): atomics, SIMD-group functions, vectors and aggregates in registers,
 loads or stores at computed offsets of elements whose size is not a power of two,
-pointer comparisons and pointer-integer casts, approximate float functions, `double`, loops whose
-trip count depends on the inputs, more than 512 paths per thread and interval. Proved scalar
-operations include exact-width (`k.bits`) float values that round-trip across store/load and
-`bitcast`, `llvm.lifetime.{start,end}` on shared or null private pointers, `fptosi`/`fptoui`,
+pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
+approximate float functions, `double`, loops whose
+trip count depends on the inputs, more than 512 paths per thread and interval. Proved constructs
+include thread-private `alloca` (constant and symbolic offsets, `llvm.lifetime.{start,end}`, and
+merging across threadgroup barriers), non-inlined calls of defined helper functions (with call stack
+and `alloca` cleanup on return), pointer comparisons (`icmp` on pointers), constant-length
+`llvm.memcpy`/`llvm.memmove`/`llvm.memset` across private and shared memory, symbolic `switch`
+statements, exact-width (`k.bits`) float values that round-trip across store/load and
+`bitcast`, `fptosi`/`fptoui`,
 `air.convert[.sat].*` (`f→f`, `i→f`, `f→i`, and `i→i` saturating and non-saturating), exact
 scalar float intrinsics (`fabs`, `fmin`/`fmax`/`minnum`/`maxnum`, `floor`/`ceil`/`trunc`/`rint`/
 `round`/`nearbyint`/`roundeven`, `saturate`, `sqrt`, `fdim`, `fmod`, `step`, `divide`,
 `fmax3`/`fmin3`/`fmedian3`, `clamp`, `fma`), and integer intrinsics (`fshl`/`fshr`, min/max,
 `minmax3`, `clamp`, `median3`, `rotate`, `air.abs`, `llvm.abs`, `abs_diff`, `add_sat`/`sub_sat`/
 `llvm.{s,u}{add,sub}.sat`, `hadd`/`rhadd`, `mul_hi`/`mad_hi`, `expect`, and
-`normalize_function_constant_predicate`, all proved in `Prove/IntObl.lean` and `Prove/FloatBounds.lean`).
+`normalize_function_constant_predicate`, all proved in `Prove/PrivSem.lean`, `Prove/IntObl.lean`,
+and `Prove/FloatBounds.lean`).

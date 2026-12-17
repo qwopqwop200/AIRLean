@@ -70,7 +70,7 @@ theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
   obtain ⟨hsz, hthok⟩ := symThreads_ok hth
   rw [pairs_length] at hsz
   by_cases hG : c.groups.size = 1
-  · obtain ⟨hsub, hsim⟩ := runGroup_sim (M := M) (p := c.prog) (kfi := c.kfi) rfl hcap hS hinit hrg
+  · obtain ⟨hsub, hsim⟩ := runGroup_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit hrg
     refine ⟨hsub, fun V mf hV hobl => ?_⟩
     obtain ⟨fin, hr, hdone, hmem⟩ := hsim V mf hV hobl c.thAt m0 (fun j hj => hthok V j hj)
       (memOK_init V m0 c.isTg)
@@ -90,7 +90,7 @@ theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
     refine ⟨fin', by simpa using h2, hr', fun j hj => ?_⟩
     rw [h1 j (by simpa [kernel] using hj)]
     exact hdone j hj
-  · obtain ⟨hsub, hsim⟩ := runGroup_blocks (M := M) (p := c.prog) (kfi := c.kfi) rfl hcap hS hinit hrg
+  · obtain ⟨hsub, hsim⟩ := runGroup_blocks (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit hrg
       (hint hG)
     refine ⟨hsub, fun V mf hV hobl => ?_⟩
     obtain ⟨ms', h0, hmem, hblk⟩ := hsim V mf hV hobl c.thAt m0 (fun j hj => hthok V j hj)

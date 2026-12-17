@@ -45,11 +45,53 @@ def SV.ofVal : Val → Option SV
   | .ptr as p => (offImm p.off).map (.ptr as p.alloc <| .imm ·)
   | v => if isUnset v then some .unset else none
 
-/-- A symbolic thread between steps: the evaluator's `fi` is the kernel, its stack empty. -/
-structure STh where
+/-- One thread-private `alloca` allocation in the symbolic state. -/
+structure SAlloc where
+  size : Nat
+  live : Bool := true
+  bytes : Std.HashMap Nat Arg := {}
+  deriving Inhabited
+
+/-- Symbolic thread-private memory (`Concrete.Priv`): allocation `i` has id `base + i`. -/
+structure SPriv where
+  base : Nat := 0
+  allocs : Array SAlloc := #[]
+  deriving Inhabited
+
+def SPriv.alloc (sp : SPriv) (sz : Nat) : SPriv × Nat :=
+  ({ sp with allocs := sp.allocs.push { size := sz, live := true, bytes := {} } },
+    sp.base + sp.allocs.size)
+
+def SPriv.setLive (sp : SPriv) (al : Nat) (lv : Bool) : SPriv :=
+  if sp.base ≤ al ∧ al < sp.base + sp.allocs.size then
+    let k := al - sp.base
+    { sp with allocs := sp.allocs.modify k fun a => { a with live := lv } }
+  else sp
+
+def SPriv.setBytes (sp : SPriv) (al : Nat) (bytes : Std.HashMap Nat Arg) : SPriv :=
+  let k := al - sp.base
+  { sp with allocs := sp.allocs.set! k { sp.allocs[k]! with bytes } }
+
+/-- A saved caller frame on the symbolic call stack (`Eval.Frame`). -/
+structure SFrame where
+  fn : Nat
   pc : Nat
   regs : Array SV
+  allocs : List Nat := []
+  rdst : Nat := 0
+  deriving Inhabited
+
+/-- A symbolic thread between steps. -/
+structure STh where
+  fn : Nat := 0
+  pc : Nat
+  regs : Array SV
+  allocs : List Nat := []
+  rdst : Nat := 0
+  stack : List SFrame := []
+  depth : Nat := 0
   steps : Nat
+  priv : SPriv := {}
   deriving Inhabited
 
 /-- What one step did. -/
@@ -57,9 +99,18 @@ inductive SOut where
   | next (th : STh)
   /-- A conditional branch on a non-constant 1-bit node: the thread after each edge. -/
   | branch (c : Arg) (t f : STh)
+  /-- A symbolic `switch`: ordered `(matchCondition, targetThread)` arms and default target. -/
+  | switch (cases : Array (Arg × STh)) (dflt : STh)
   /-- A shared-memory request (`load`: the loaded value goes to register `dst`). -/
   | load (ty : Ty) (p : SV) (dst : Nat) (th : STh)
   | store (ty : Ty) (v p : SV) (th : STh)
+  /-- A thread-private memory access (resolved in `explore` with `selOf` for symbolic offsets). -/
+  | pload (ty : Ty) (p : SV) (dst : Nat) (th : STh)
+  | pstore (ty : Ty) (v p : SV) (th : STh)
+  /-- `llvm.memset` of `n > 0` bytes (private or shared). -/
+  | memset (v : Arg) (p : SV) (n : Nat) (th : STh)
+  /-- `llvm.memcpy` / `llvm.memmove` of `n > 0` bytes (private and/or shared). -/
+  | memcpy (dst src : SV) (n : Nat) (th : STh)
   | barrier (prio line : Nat) (th : STh)
   | done
   /-- The concrete step faults on every input that reaches it. -/
@@ -180,9 +231,11 @@ def okW (w : Nat) : Bool := 0 < w && w ≤ 64
 
 /-! ## One step -/
 
-/-- The kernel's prepared code. -/
+/-- The prepared program's functions and layout. -/
 structure Code where
-  code : Array PI
+  fns : Array PFn
+  maxDepth : Nat := 256
+  sharedAlloc : Nat → Bool := fun _ => false
   /-- The module's layout (GEP offsets, value sizes). -/
   L : Layout
   ftz : Bool
@@ -433,6 +486,46 @@ def isLifetime (name : String) : Bool :=
   | "llvm" :: "lifetime" :: _ :: _ => true
   | _ => false
 
+def isLifetimeStart (name : String) : Bool :=
+  match name.splitOn "." with
+  | "llvm" :: "lifetime" :: "start" :: _ => true
+  | _ => false
+
+def notOtherCallY (name : String) : Bool :=
+  !name.startsWith "llvm.lifetime" && !name.startsWith "air.simdgroup_matrix_8x8_load" &&
+  !name.startsWith "air.simdgroup_matrix_8x8_store" && !name.startsWith "air.frexp" &&
+  !name.startsWith "___metal_frexp_" && !name.startsWith "air.sincos." &&
+  !name.startsWith "air.fast_sincos." && !name.startsWith "air.precise_sincos."
+
+/-- `llvm.memset.*`. -/
+def isMemset (name : String) : Bool :=
+  name.startsWith "llvm.memset" && notOtherCallY name &&
+  match name.splitOn "." with
+  | "llvm" :: "memset" :: _ => true
+  | _ => false
+
+/-- `llvm.memcpy.*` or `llvm.memmove.*`. -/
+def isMemcpy (name : String) : Bool :=
+  (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove") &&
+  !name.startsWith "llvm.memset" && notOtherCallY name &&
+  match name.splitOn "." with
+  | "llvm" :: "memcpy" :: _ => true
+  | "llvm" :: "memmove" :: _ => true
+  | _ => false
+
+/-- The 64-bit address encoding of pointer `(al, off)` (`Ptr.toAddr?`), with an obligation that
+the offset stays inside the allocation's address window. -/
+def ptrAddr (al : Nat) (off : Arg) : SM Arg := do
+  if al == 0 then
+    oblige (← cmp .ult 64 off (.imm (2 ^ 48))) "null or raw pointer outside address window"
+    pure off
+  else if firstId ≤ al && al < 2 ^ 24 then
+    let sh ← bin .add 64 off (.imm (2 ^ 39))
+    oblige (← cmp .ult 64 sh (.imm (2 ^ 40))) "pointer outside its allocation's address window"
+    bin .add 64 (.imm (al * 2 ^ 40)) sh
+  else
+    unsup "pointer allocation id outside address window"
+
 /-- Calls the concrete semantics treats as doing nothing (`llvm.dbg.*`, `llvm.assume`). -/
 def isNop (name : String) : Bool :=
   match name.splitOn "." with
@@ -653,11 +746,11 @@ def extMore (c : Code) (rty : Ty) (name : String) (vs : List SV) (put : SV → S
 
 /-- Execute the instruction at the thread's pc (`Eval.step` on symbolic values). -/
 def step (c : Code) (th : STh) : SM SOut := do
-  let ins := c.code.getD th.pc default
+  let ins := (c.fns.getD th.fn default).code.getD th.pc default
   let regs := th.regs
   let steps := th.steps + 1
-  let put (v : SV) : SOut := .next ⟨th.pc + 1, regs.setIfInBounds ins.dst v, steps⟩
-  let jump (e : Edge) : SM STh := do pure ⟨e.pc, ← movesS regs e.moves, steps⟩
+  let put (v : SV) : SOut := .next { th with pc := th.pc + 1, regs := regs.setIfInBounds ins.dst v, steps }
+  let jump (e : Edge) : SM STh := do pure { th with pc := e.pc, regs := ← movesS regs e.moves, steps }
   let fetch (o : Opnd) : SM SV := do defined (← fetchS regs o)
   let exactOnly : SM Unit := unless ins.note == 0 do unsup "an approximate float operation"
   match ins.op with
@@ -672,7 +765,11 @@ def step (c : Code) (th : STh) : SM SOut := do
     | .int w x, .int w' y =>
       unless w == w' && okW w do unsup "icmp of different widths"
       pure (put (.int 1 (← icmpN p w x y)))
-    | _, _ => unsup "pointer comparison"
+    | .ptr _ al1 o1, .ptr _ al2 o2 =>
+      let a1 ← ptrAddr al1 o1
+      let a2 ← ptrAddr al2 o2
+      pure (put (.int 1 (← icmpN p 64 a1 a2)))
+    | _, _ => unsup "icmp operands"
   | .fbin op _ k a b =>
     exactOnly
     let some f := Concrete.fbinOf op | unsup "float operation"
@@ -732,17 +829,44 @@ def step (c : Code) (th : STh) : SM SOut := do
     | _ => unsup "getelementptr base"
   | .load ty a _ =>
     match ← fetch a with
-    | p@(.ptr as _ _) =>
-      if as == 0 || as == 4 then unsup "private memory" else
-      pure (.load ty p ins.dst ⟨th.pc + 1, regs, steps⟩)
+    | p@(.ptr as al _) =>
+      if as == 4 then unsup "generic pointer load"
+      else if as == 0 then
+        unless !c.sharedAlloc al do unsup "shared allocation with address space 0"
+        pure (.pload ty p ins.dst { th with pc := th.pc + 1, steps })
+      else pure (.load ty p ins.dst { th with pc := th.pc + 1, steps })
     | _ => unsup "load address"
   | .store ty v a _ =>
     let x ← fetch v
     match ← fetch a with
-    | p@(.ptr as _ _) =>
-      if as == 0 || as == 4 then unsup "private memory" else
-      pure (.store ty x p ⟨th.pc + 1, regs, steps⟩)
+    | p@(.ptr as al _) =>
+      if as == 4 then unsup "generic pointer store"
+      else if as == 0 then
+        unless !c.sharedAlloc al do unsup "shared allocation with address space 0"
+        pure (.pstore ty x p { th with pc := th.pc + 1, steps })
+      else pure (.store ty x p { th with pc := th.pc + 1, steps })
     | _ => unsup "store address"
+  | .alloca ty cnt _ =>
+    let n ← match cnt with
+      | none => pure 1
+      | some o => match ← fetch o with
+        | .int w (.imm k) => if k < 2 ^ w && w ≤ 64 then pure k else unsup "alloca count"
+        | _ => unsup "non-constant alloca count"
+    let .ok info := c.L.info ty | unsup "alloca layout"
+    unless th.priv.allocs.size < Concrete.privMax do unsup "too many allocas in a thread"
+    let (priv', al) := th.priv.alloc (info.alloc * n)
+    pure (.next { th with
+      pc := th.pc + 1, regs := regs.setIfInBounds ins.dst (.ptr 0 al (.imm 0)),
+      allocs := al :: th.allocs, steps, priv := priv' })
+  | .call g args =>
+    unless th.depth < c.maxDepth do unsup "call depth"
+    let callee := c.fns.getD g default
+    let avs ← args.toList.mapM (fetchS regs)
+    let init := Array.replicate callee.nregs .unset
+    let fregs := (List.range avs.length).foldl
+      (fun r i => r.setIfInBounds (i + 1) (avs.getD i .unset)) init
+    let fr : SFrame := ⟨th.fn, th.pc + 1, regs, th.allocs, th.rdst⟩
+    pure (.next ⟨g, 0, fregs, [], ins.dst, fr :: th.stack, th.depth + 1, steps, th.priv⟩)
   | .ext name rty args =>
     exactOnly
     let vs ← args.toList.mapM fetch
@@ -755,13 +879,50 @@ def step (c : Code) (th : STh) : SM SOut := do
     else if isLifetime name then
       match vs with
       | [.int _ _, .ptr as al _] =>
-        unless (as != 0 && as != 4) || al == 0 do unsup s!"{name} on a private pointer"
-        pure (.next ⟨th.pc + 1, regs, steps⟩)
+        if (as != 0 && as != 4) || al == 0 then
+          pure (.next { th with pc := th.pc + 1, steps })
+        else if as == 0 && th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size && !c.sharedAlloc al then
+          pure (.next { th with pc := th.pc + 1, steps, priv := th.priv.setLive al (isLifetimeStart name) })
+        else unsup s!"{name} on a private pointer"
+      | _ => unsup s!"{name} operands"
+    else if isMemset name then
+      match vs with
+      | .ptr as al off :: .int 8 v :: .int w (.imm n) :: rest =>
+        unless okW w && n < 2 ^ w && as ≤ 3 && rest.all (fun | .ptr .. => false | _ => true) do
+          unsup s!"{name} operands"
+        if as == 0 then unless !c.sharedAlloc al do unsup s!"{name} shared alloc in space 0"
+        if n == 0 then
+          if as == 0 then
+            unless al < firstId || (th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size) do
+              unsup s!"{name} private pointer"
+          pure (.next { th with pc := th.pc + 1, steps })
+        else pure (.memset v (.ptr as al off) n { th with pc := th.pc + 1, steps })
+      | _ => unsup s!"{name} operands"
+    else if isMemcpy name then
+      match vs with
+      | .ptr asD alD offD :: .ptr asS alS offS :: .int w (.imm n) :: rest =>
+        unless okW w && n < 2 ^ w && asD ≤ 3 && asS ≤ 3 && rest.all (fun | .ptr .. => false | _ => true) do
+          unsup s!"{name} operands"
+        if asD == 0 then unless !c.sharedAlloc alD do unsup s!"{name} shared alloc in space 0"
+        if asS == 0 then unless !c.sharedAlloc alS do unsup s!"{name} shared alloc in space 0"
+        if n == 0 then
+          if asD == 0 then
+            unless alD < firstId || (th.priv.base ≤ alD && alD < th.priv.base + th.priv.allocs.size) do
+              unsup s!"{name} private pointer"
+          if asS == 0 then
+            unless alS < firstId || (th.priv.base ≤ alS && alS < th.priv.base + th.priv.allocs.size) do
+              unsup s!"{name} private pointer"
+          pure (.next { th with pc := th.pc + 1, steps })
+        else
+          if (asD == 0) != (asS == 0) then
+            unless ((c.L.info (.int 8)).toOption.map (·.alloc)) == some 1 do
+              unsup s!"{name} i8 layout"
+          pure (.memcpy (.ptr asD alD offD) (.ptr asS alS offS) n { th with pc := th.pc + 1, steps })
       | _ => unsup s!"{name} operands"
     else if isNop name then
       -- a pointer operand would be a scheduler event or a private-memory check
       unless vs.all (fun | .ptr .. => false | _ => true) do unsup s!"{name} on a pointer"
-      pure (.next ⟨th.pc + 1, regs, steps⟩)
+      pure (.next { th with pc := th.pc + 1, steps })
     else if let some left := funnelOf name then
       match vs with
       | [.int w x, .int w' y, .int w'' z] =>
@@ -824,7 +985,7 @@ def step (c : Code) (th : STh) : SM SOut := do
     else extMore c rty name vs put
   | .sync (.barrier false) _ args prio =>
     discard (args.toList.mapM fetch)
-    pure (.barrier prio ins.line ⟨th.pc + 1, regs, steps⟩)
+    pure (.barrier prio ins.line { th with pc := th.pc + 1, steps })
   | .br e => pure (.next (← jump e))
   | .condbr cnd te fe =>
     match ← fetch cnd with
@@ -836,10 +997,23 @@ def step (c : Code) (th : STh) : SM SOut := do
     | .int w (.imm b) =>
       unless b < 2 ^ w && w ≤ 64 do unsup "switch value"
       pure (.next (← jump ((cases.find? (·.1.toNat == b)).elim dflt (·.2))))
-    | _ => unsup "switch on a non-constant"
+    | .int w x =>
+      unless okW w do unsup "switch width"
+      let cs ← cases.toList.mapM fun (v, e) => do
+        let cond ← if v.toNat < 2 ^ w then eqN w x (.imm v.toNat) else pure (.imm 0)
+        pure (cond, ← jump e)
+      pure (.switch cs.toArray (← jump dflt))
+    | _ => unsup "switch condition"
   | .ret v =>
-    if let some o := v then discard (fetch o)
-    pure .done
+    let rv ← v.mapM fetch
+    let priv' := th.allocs.foldl (fun sp al => sp.setLive al false) th.priv
+    match th.stack with
+    | [] => pure .done
+    | ⟨cf, cpc, cregs, calloc, cdst⟩ :: rest =>
+      let cregs' := match rv with
+        | some x => cregs.setIfInBounds th.rdst x
+        | none => cregs
+      pure (.next ⟨cf, cpc, cregs', calloc, cdst, rest, th.depth - 1, steps, priv'⟩)
   | .fault f => match f with
     | .unsupported w => unsup w
     | f => pure (.fault (reprStr f))
