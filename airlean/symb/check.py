@@ -269,7 +269,8 @@ def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=N
     findings (DEFINITE only unless include_suspect) with details['source'] == 'symb' and
     details['symb_verdict']. A ToolError (no current symbcheck, symbcheck failing, or Lean and
     the search disagreeing) stops the stage; any other error skips the kernel."""
-    from airlean.pipeline import launch_signature, ll_for_dispatch
+    from airlean.errors import Unsupported
+    from airlean.pipeline import launch_signature, linked_ll_for_dispatch
     out = []
     seen = set()
     todo = []
@@ -280,7 +281,10 @@ def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=N
         seen.add(sig)
         todo.append(d)
     for i, d in enumerate(todo):
-        ll, how = ll_for_dispatch(d, index)
+        try:
+            ll, how = linked_ll_for_dispatch(d, index)
+        except Unsupported:
+            continue
         if ll is None:
             continue
         try:

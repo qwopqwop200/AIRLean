@@ -168,7 +168,7 @@ def test_linked_functions_are_part_of_the_code():
     b.extra["linked_functions"][0]["source"] = FSRC.replace("p[i]", "p[i] + 1")
     assert code_id(a) != code_id(b) and launch_signature(a) != launch_signature(b)
     assert code_id(a).startswith(code_id(Dispatch(kernel="k", source=KSRC)))
-    assert cache.code_hash(a) is None       # never cached: the linked libraries are code too
+    assert cache.code_hash(a) is not None and cache.code_hash(a) != cache.code_hash(b)
 
 
 def test_apple_linked_functions_need_the_flag(monkeypatch):

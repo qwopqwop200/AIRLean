@@ -269,7 +269,7 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, **kw) -
     dispatch are shown next to the trigger values, function constants are specialised."""
     from . import airinfo
     from .errors import Unsupported
-    from .pipeline import AirIndex, ll_for_dispatch
+    from .pipeline import AirIndex, linked_ll_for_dispatch
     index = AirIndex([Path(p) for p in index_dirs]) if index_dirs else None
     out = []
     ds = list(iter_distinct_dispatches(str(jsonl), kernel_re))
@@ -277,7 +277,11 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, **kw) -
         step = len(ds) / sample
         ds = [ds[int(i * step)] for i in range(sample)]
     for d in ds:
-        ll, how = ll_for_dispatch(d, index)
+        try:
+            ll, how = linked_ll_for_dispatch(d, index)
+        except Unsupported as e:
+            out.append(KernelResult(d.kernel, "", error=f"linked functions: {e}"))
+            continue
         if ll is None:
             out.append(KernelResult(d.kernel, "", error=f"no AIR: {how}"))
             continue

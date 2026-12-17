@@ -84,9 +84,14 @@ def ll_text(ll, line: int) -> str:
 
 
 def load_air(d: Dispatch):
-    """The .ll path of dispatch `d`; ToolError when its AIR cannot be had."""
-    from .pipeline import ll_for_dispatch
-    ll, how = ll_for_dispatch(d, None)
+    """The .ll path of dispatch `d` (linked when `d` uses linked functions/tables/dylibs);
+    ToolError when its AIR cannot be had."""
+    from .errors import Unsupported
+    from .pipeline import linked_ll_for_dispatch
+    try:
+        ll, how = linked_ll_for_dispatch(d, None)
+    except Unsupported as e:
+        raise ToolError(f"no AIR for {d.kernel}: linked functions: {e}") from None
     if ll is None:
         raise ToolError(f"no AIR for {d.kernel}: {how}")
     return ll

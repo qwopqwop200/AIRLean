@@ -220,7 +220,8 @@ def _data_dep_for_repeated(groups: dict) -> dict:
     """For base signatures with >= 2 launches, ask Lean (`coveragecheck` `data_dep`) which
     buffer slots feed addresses or branches. Returns `base_sig -> tuple[int, ...]`."""
     from . import covcheck
-    from .pipeline import ll_for_dispatch
+    from .errors import Unsupported
+    from .pipeline import linked_ll_for_dispatch, ll_for_dispatch
     cand: dict = {}
     ll_cache: dict = {}
     for sig, grp in groups.items():
@@ -230,6 +231,8 @@ def _data_dep_for_repeated(groups: dict) -> dict:
         ck = (d0.kernel, code_id(d0))
         if ck not in ll_cache:
             try:
+                ll, _ = linked_ll_for_dispatch(d0, None)
+            except Unsupported:
                 ll, _ = ll_for_dispatch(d0, None)
             except Exception:  # noqa: BLE001 - stage B reports compile errors per launch
                 ll = None
@@ -874,8 +877,8 @@ def _replay_late_findings(res: Analysis, ds: list, rec, *, witness: bool = False
             ll = res.air.get((d.kernel, code_id(d)))
             if not ll:
                 try:
-                    from .pipeline import ll_for_dispatch
-                    p_ll, _ = ll_for_dispatch(d, None)
+                    from .pipeline import linked_ll_for_dispatch
+                    p_ll, _ = linked_ll_for_dispatch(d, None)
                     ll = str(p_ll) if p_ll else None
                 except Exception:  # noqa: BLE001
                     ll = None
@@ -1378,7 +1381,8 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] =
     when given): one per kernel and code, at most precision.MAX_LAUNCHES; its SUSPECT
     precision-loss findings are merged into `res`."""
     from . import precision
-    from .pipeline import ll_for_dispatch, place_in_source, tag_code
+    from .errors import Unsupported
+    from .pipeline import linked_ll_for_dispatch, place_in_source, tag_code
     from .recording import read_dispatches
     from .leanexe import Mismatch
     t0, n, new, seen = time.time(), 0, [], set()
@@ -1389,7 +1393,10 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] =
         if (only is not None and d.key() not in only) or key in seen or apple_origin(d) \
                 or not _inputs_exact(d):
             continue
-        ll, _how = ll_for_dispatch(d, None)
+        try:
+            ll, _how = linked_ll_for_dispatch(d, None)
+        except Unsupported:
+            continue
         if ll is None:
             continue
         seen.add(key)

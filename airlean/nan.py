@@ -152,11 +152,11 @@ class _After:
 def _types(d: Dispatch, cache: dict) -> Optional[dict]:
     """binding_kinds of d's kernel from its AIR (cached by code); None without AIR."""
     from . import airinfo
-    from .pipeline import code_id, ll_for_dispatch
+    from .pipeline import code_id, linked_ll_for_dispatch
     k = (code_id(d), d.kernel)
     if k not in cache:
         try:
-            ll, _how = ll_for_dispatch(d, None)
+            ll, _how = linked_ll_for_dispatch(d, None)
             cache[k] = binding_kinds(airinfo.kernel(ll, d.kernel)) if ll else None
         except Exception:  # noqa: BLE001 - this kernel is not judged
             cache[k] = None
