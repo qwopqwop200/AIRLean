@@ -642,6 +642,7 @@ def birth_causes(births: list, failures: list) -> None:
     (cause None) is a tool failure: the evaluator's result is wrong."""
     from . import nanlean
     reqs = [{"op": "birth", "inst": b["inst"], "callee": b["callee"], "kind": b["kind"],
+             "fast": bool(b.get("fast", False)), "ftz": True,
              "operands": [[nanlean.bits(x) for x in _lanes(v)] for v in b["operands"]],
              "result": [nanlean.bits(x) for x in _lanes(b["result"])]} for b in births]
     for b, a in zip(births, nanlean.ask(reqs)):

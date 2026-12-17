@@ -78,28 +78,37 @@ def lost (k : PKind) : Option Rat → Option Rat → Float
     if v < k.p.toFloat then v else k.p.toFloat
   | _, _ => 0
 
-def unary : List String := ["sqrt", "fabs", "exp", "exp2", "log", "log2"]
+def unary : List String :=
+  ["sqrt", "rsqrt", "fabs", "exp", "exp2", "exp10", "log", "log2", "log10",
+   "sin", "cos", "tan", "asin", "acos", "atan", "sinh", "cosh", "tanh"]
 
 /-- The exact value of a modelled operation whose result is rational (`nan_search_reference._EXACT`). -/
 def opQ : String → List Rat → Option Rat
   | "fadd", [a, b] => some (a + b)
   | "fsub", [a, b] => some (a - b)
   | "fmul", [a, b] => some (a * b)
-  | "fdiv", [a, b] => if b = 0 then none else some (a / b)
+  | "fdiv", [a, b] | "divide", [a, b] => if b = 0 then none else some (a / b)
   | "fma", [a, b, c] => some (a * b + c)
   | "fmuladd", [a, b, c] => some (a * b + c)
   | "fabs", [a] => some (ab a)
   | _, _ => none
 
 /-- The cause of a crossing: underflow (an operand's shadow is a nonzero below the smallest
-normal and the operand differs from it), amplification (a unary intrinsic), cancellation (an
-addition of terms of opposite sign at least twice the result's size), else accumulation. -/
+normal and the operand differs from it, or a binary32/bfloat16 division whose divisor exceeds
+`2^(-emin)` so fast-math `rcp(b)` flushes to zero under FTZ), amplification (a unary intrinsic),
+cancellation (an addition of terms of opposite sign at least twice the result's size), else
+accumulation. -/
 def causeOf (name : String) (k : PKind) (vals shs : List (Option Rat)) (s : Option Rat) : String :=
   let tiny := pow2 k.emin
   let under : Option Rat × Option Rat → Bool
     | (some v, some t) => v != t && decide (0 < ab t) && decide (ab t < tiny)
     | _ => false
-  if (vals.zip shs).any under then "underflow"
+  let rcpFtz : Bool :=
+    (k == .float || k == .bfloat) && (name == "fdiv" || name == "divide") &&
+    match vals, shs with
+    | [_, some _], [_, some sb] => decide (1 < ab sb * tiny)
+    | _, _ => false
+  if (vals.zip shs).any under || rcpFtz then "underflow"
   else if unary.contains name then "amplification"
   else
     let terms : Option (Rat × Rat) := match name, shs with

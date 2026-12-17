@@ -149,8 +149,8 @@ partial def PV.neg : PV → Option PV
   | .tup ls => (ls.mapM PV.neg).map .tup
   | .bad => none
 
-/-- The operations that are rational on rationals (`nan_search_reference._EXACT`). -/
-def exactOps : List String := ["fadd", "fsub", "fmul", "fdiv", "fabs", "fma", "fmuladd"]
+/-- The operations that are rational on rationals (`nan_search_reference._EXACT`, plus `divide`). -/
+def exactOps : List String := ["fadd", "fsub", "fmul", "fdiv", "divide", "fabs", "fma", "fmuladd"]
 
 /-- Python's `math` function on a binary64 value: `none` where it raises (a NaN from a value
 that is not, an infinity from a finite one). -/
@@ -158,20 +158,40 @@ def mathFn (f : Float → Float) (x : Float) : Option Float :=
   let r := f x
   if (r.isNaN && !x.isNaN) || (r.isInf && x.isFinite) then none else some r
 
+/-- Binary math helper: `none` when finite inputs produce NaN or Inf. -/
+def mathFn2 (f : Float → Float → Float) (a b : Float) : Option Float :=
+  let r := f a b
+  if (r.isNaN && !a.isNaN && !b.isNaN) || (r.isInf && a.isFinite && b.isFinite) then none else some r
+
 /-- The binary64 estimate of an operation (`Approx`); `none` where Python raises. -/
 def approxOp (name : String) (xs : List Float) : Option Float :=
   match name, xs with
   | "fadd", [a, b] => some (a + b)
   | "fsub", [a, b] => some (a - b)
   | "fmul", [a, b] => some (a * b)
-  | "fdiv", [a, b] => if b == 0 then none else some (a / b)
+  | "fdiv", [a, b] | "divide", [a, b] => if b == 0 then none else some (a / b)
   | "fma", [a, b, c] | "fmuladd", [a, b, c] => some (a * b + c)
   | "fabs", [a] => some a.abs
   | "sqrt", [a] => mathFn Float.sqrt a
+  | "rsqrt", [a] => if a <= 0 then none else mathFn (fun t => 1.0 / Float.sqrt t) a
   | "exp", [a] => mathFn Float.exp a
   | "exp2", [a] => mathFn (Float.pow 2) a
+  | "exp10", [a] => mathFn (Float.pow 10) a
   | "log", [a] => mathFn Float.log a
   | "log2", [a] => mathFn Float.log2 a
+  | "log10", [a] => mathFn (fun t => Float.log t / Float.log 10.0) a
+  | "sin", [a] => mathFn Float.sin a
+  | "cos", [a] => mathFn Float.cos a
+  | "tan", [a] => mathFn Float.tan a
+  | "asin", [a] => mathFn Float.asin a
+  | "acos", [a] => mathFn Float.acos a
+  | "atan", [a] => mathFn Float.atan a
+  | "atan2", [a, b] => mathFn2 Float.atan2 a b
+  | "sinh", [a] => mathFn Float.sinh a
+  | "cosh", [a] => mathFn Float.cosh a
+  | "tanh", [a] => mathFn Float.tanh a
+  | "pow", [a, b] => mathFn2 Float.pow a b
+  | "powr", [a, b] => if a < 0 then none else mathFn2 Float.pow a b
   | _, _ => none
 
 def bitLen (n : Nat) : Nat := if n == 0 then 0 else Nat.log2 n + 1
@@ -281,14 +301,18 @@ def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind)
   | _ => (g, none)
 
 /-- `fma` of `llvm.fma.f32` or `air.fast_fma.f32`; `none` for a call of anything else
-(`nan_search_reference._base`). -/
+(`nan_search_reference._base`, extended with `divide`, `rsqrt`, transcendentals, and float-to-float
+`air.convert.f.*.f.*`). -/
 def base (callee : String) : Option String :=
   match callee.splitOn "." with
+  | "air" :: "convert" :: "f" :: _ :: "f" :: _ => some "fpconvert"
   | p0 :: b :: _ :: _ =>
     if p0 != "air" && p0 != "llvm" then none else
     let b := if b.startsWith "fast_" then (b.drop 5).toString
       else if b.startsWith "precise_" then (b.drop 8).toString else b
-    if ["sqrt", "fabs", "exp", "exp2", "log", "log2", "fma", "fmuladd"].contains b then some b else none
+    if ["sqrt", "rsqrt", "divide", "fabs", "exp", "exp2", "exp10", "log", "log2", "log10",
+        "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh",
+        "pow", "powr", "fma", "fmuladd"].contains b then some b else none
   | _ => none
 
 /-- A float format of the shadow mode, scalar or vector. -/
@@ -339,7 +363,7 @@ def modelled (g : G) (fs : Frames PV) (s : Step) (name : String) (kd : Nan.PKind
       (g, ((List.range cs.size).mapM pick).map (.tup ·.toArray))
     | _, _, _ => (g, none)
   | "fneg" => (g, shs[0]?.bind PV.neg)
-  | "fpext" | "fptrunc" => (g, shs[0]?)
+  | "fpext" | "fptrunc" | "fpconvert" => (g, shs[0]?)
   | _ =>
     match x with
     | .vec xs =>

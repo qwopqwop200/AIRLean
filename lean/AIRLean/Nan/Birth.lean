@@ -322,4 +322,94 @@ theorem birth_cause {k : FKind} {o : BOp} {os : List Lane} {us : List UF} {u : U
     have f := fma_fin0 (f := fmt k) (admits_fin0 ha) (admits_fin0 hb') (admits_fin0 hc)
     cases r <;> simp [birth] at hb <;> subst hb <;> simp [f]
 
+/-- Nonzero finite operand that FTZ flushes to zero in binary32 / bfloat16. -/
+def Lane.ftzZero (l : Lane) : Bool := l.cls == .fin && l.tiny
+
+/-- Extended operation classification covering fast-math division, `air.divide`, `air.rsqrt`,
+`air.convert`, and transcendental intrinsics while preserving `BOp` / `birth` theorems verbatim. -/
+inductive ExtBOp where
+  | core (o : BOp)
+  | fdivFast
+  | divide
+  | rsqrt
+  | convert (fromInt : Bool)
+  | logOp
+  | expOp
+  | domainOp
+  deriving DecidableEq, Repr
+
+/-- True when `callee` is an `air.convert.f.*` conversion (and whether its source is integer). -/
+def convertKind (callee : String) : Option Bool :=
+  match callee.splitOn "." with
+  | "air" :: "convert" :: "f" :: _ :: srcKind :: _ =>
+    if srcKind == "s" || srcKind == "u" then some true
+    else if srcKind == "f" then some false
+    else none
+  | _ => none
+
+/-- Classify an instruction + callee + fast-math flag for extended birth-cause attribution.
+When `ftzTag` is false (legacy requests), `air.log`/`air.exp` remain `.core .other` to preserve
+frozen `nan_expected.json` answers; `fdiv fast`, `divide`, `rsqrt`, `convert`, and other
+transcendentals are always classified. -/
+def bopExt (op callee : String) (fast : Bool := false) (ftzTag : Bool := false) : ExtBOp :=
+  if op == "fdiv" && fast then .fdivFast
+  else if op == "call" then
+    match convertKind callee with
+    | some fromInt => .convert fromInt
+    | none =>
+      let b := base callee
+      if b == "divide" then
+        if fast || callee.startsWith "air.fast_" then .fdivFast else .divide
+      else if b == "rsqrt" then .rsqrt
+      else if b == "log2" || b == "log10" || (ftzTag && b == "log") then .logOp
+      else if b == "exp2" || b == "exp10" || b == "sinh" || b == "cosh" ||
+          (ftzTag && b == "exp") then .expOp
+      else if b == "pow" || b == "powr" || b == "asin" || b == "acos" ||
+          b == "acosh" || b == "atanh" then .domainOp
+      else .core (bop op callee)
+  else .core (bop op callee)
+
+/-- Extended birth cause with explicit FTZ and fast-math attribution. When `o = .core bo` and
+`ftzTag = false`, this is identically `birth bo os r`. -/
+def birthExt (o : ExtBOp) (os : List Lane) (r : Cls) (ftzTag : Bool := false) : Option String :=
+  match o, os, r with
+  | .core bo, os, r =>
+    if !ftzTag then birth bo os r
+    else match bo, os, r with
+      | .fdiv, [a, b], .nan =>
+        if a.z && b.z then some (if a.ftzZero || b.ftzZero then "0/0 (FTZ)" else "0/0") else none
+      | .fdiv, [_, b], .inf =>
+        some (if b.z then (if b.ftzZero then "division by zero (FTZ)" else "division by zero") else "overflow")
+      | .frem, [_, b], .nan =>
+        if b.z then some (if b.ftzZero then "remainder by zero (FTZ)" else "remainder by zero") else none
+      | _, _, _ => birth bo os r
+  | .fdivFast, [a, b], .nan =>
+    if a.z && b.z then some (if a.ftzZero || b.ftzZero then "0/0 (FTZ)" else "0/0")
+    else if a.z then some "fast-math reciprocal overflow"
+    else none
+  | .fdivFast, [_, b], .inf =>
+    some (if b.z then (if b.ftzZero then "division by zero (FTZ)" else "division by zero")
+          else "overflow (fast-math)")
+  | .divide, [a, b], .nan =>
+    if a.z && b.z then some (if a.ftzZero || b.ftzZero then "0/0 (FTZ)" else "0/0") else none
+  | .divide, [_, b], .inf =>
+    some (if b.z then (if b.ftzZero then "division by zero (FTZ)" else "division by zero") else "overflow")
+  | .rsqrt, [a], .nan =>
+    if a.cls == .fin && a.neg then some "rsqrt of a negative" else none
+  | .rsqrt, [a], .inf =>
+    some (if a.z then (if a.ftzZero then "division by zero (FTZ)" else "division by zero") else "overflow")
+  | .convert _, [_], .nan => none
+  | .convert _, [_], .inf => some "overflow"
+  | .logOp, [a], .nan =>
+    if a.cls == .fin && a.neg then some "log of a negative" else none
+  | .logOp, [a], .inf =>
+    some (if a.z then (if a.ftzZero then "log of zero (FTZ)" else "log of zero") else "overflow")
+  | .expOp, [_], .inf => some "overflow"
+  | .domainOp, _, .nan => some "domain error"
+  | .domainOp, _, .inf => some "overflow"
+  | _, _, _ => some ""
+
+theorem birthExt_core_agrees (o : BOp) (os : List Lane) (r : Cls) :
+    birthExt (.core o) os r false = birth o os r := rfl
+
 end AIRLean.Nan

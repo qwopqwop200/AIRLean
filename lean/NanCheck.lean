@@ -107,8 +107,8 @@ def isBad (l : Option Lane) : Bool :=
   | none => false
 
 /-- The cause for the first NaN/Inf lane of `res`, from the operands' lanes at that position. -/
-def birthOf (o : BOp) (ops : List (List (Option Lane))) (res : List (Option Lane)) :
-    Except String (Option String) := do
+def birthOf (o : ExtBOp) (ops : List (List (Option Lane))) (res : List (Option Lane))
+    (ftzTag : Bool := false) : Except String (Option String) := do
   if ops.any (·.any isBad) then throw "an operand is NaN or Inf"
   let some i := res.findIdx? isBad | return some ""      -- a nested value: nothing to say
   let some (some r) := res[i]? | return some ""
@@ -117,9 +117,10 @@ def birthOf (o : BOp) (ops : List (List (Option Lane))) (res : List (Option Lane
   let picked := ops.map at?
   if picked.any (·.isNone) then return some ""          -- another shape: nothing to say
   let lanes := picked.filterMap id
-  if o == .itofp then return birth o (lanes.map fun _ => ⟨.fin, false, false⟩) r.cls
+  if o == .core .itofp || o == .convert true then
+    return birthExt o (lanes.map fun _ => ⟨.fin, false, false⟩) r.cls ftzTag
   if lanes.any (·.isNone) then return some ""           -- an operand that is not a float
-  return birth o (lanes.filterMap id) r.cls
+  return birthExt o (lanes.filterMap id) r.cls ftzTag
 
 /-- A binary64 value given by its bits: its rational value, `none` when not finite. -/
 def ratBits (j : Json) : Except String (Option Rat) := do
@@ -162,9 +163,11 @@ def answer (j : Json) : Except String Json := do
   | .str "birth" =>
     let k := match field j "kind" with | .str s => floatKind s | _ => none
     let callee := match field j "callee" with | .str s => s | _ => ""
-    let o := bop (← strOf (field j "inst")) callee
+    let fast := match field j "fast" with | .bool b => b | _ => false
+    let ftzTag := match field j "ftz" with | .bool b => b | _ => false
+    let o := bopExt (← strOf (field j "inst")) callee fast ftzTag
     let ops ← (← arrOf (field j "operands")).mapM (lanesOf k)
-    let c ← birthOf o ops (← lanesOf k (field j "result"))
+    let c ← birthOf o ops (← lanesOf k (field j "result")) ftzTag
     pure (Json.mkObj [("cause", match c with | some c => .str c | none => .null)])
   | .str "site" =>
     let (rep, d) ← site (← siteOf j)

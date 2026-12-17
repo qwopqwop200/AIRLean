@@ -44,6 +44,7 @@ structure Birth where
   operands : Array Val
   result : Val
   exact : Bool
+  fast : Bool := false
 
 structure G where
   /-- Bytes of a value of each type in memory (`Codec.size`). -/
@@ -128,21 +129,24 @@ def intOf : Val → Option Nat
   | .int _ b => some b.toNat
   | _ => none
 
-/-- `fadd` ...: the operation, the callee and the result's float format of a birth op. -/
-def birthOp : POp → Option (String × String × Option FKind)
-  | .fbin op _ k _ _ => (·, "", some k) <$> match op with
-    | .fadd => some "fadd" | .fsub => some "fsub" | .fmul => some "fmul" | .fdiv => some "fdiv"
-    | .frem => some "frem" | _ => none
+/-- `fadd` ...: the operation, the callee, the result's float format, and whether fast-math
+reciprocal/approximate flags apply. -/
+def birthOp : POp → Option (String × String × Option FKind × Bool)
+  | .fbin op fl k _ _ =>
+    let isFast := op == .fdiv && (fl.contains "fast" || fl.contains "arcp")
+    (·, "", some k, isFast) <$> match op with
+      | .fadd => some "fadd" | .fsub => some "fsub" | .fmul => some "fmul" | .fdiv => some "fdiv"
+      | .frem => some "frem" | _ => none
   | .cast op _ _ dst _ _ =>
     let k := match laneOf dst with
       | .float k => some k
       | _ => none
-    (·, "", k) <$> match op with
+    (·, "", k, false) <$> match op with
       | .fptrunc => some "fptrunc" | .sitofp => some "sitofp" | .uitofp => some "uitofp"
       | _ => none
   | .ext name rty _ => some ("call", name, match laneOf rty with
     | .float k => some k
-    | _ => none)
+    | _ => none, name.startsWith "air.fast_")
   | _ => none
 
 /-- A NaN or infinite float lane (`diffexec._nonfinite`). -/
@@ -154,12 +158,13 @@ partial def nonfinite : Val → Bool
   | _ => false
 
 /-- Record a birth at the step's line. -/
-def G.birth (g : G) (s : Step) (inst callee : String) (kind : Option FKind) (exact : Bool) : G :=
+def G.birth (g : G) (s : Step) (inst callee : String) (kind : Option FKind) (exact : Bool)
+    (fast : Bool := false) : G :=
   match g.seen.get? s.ins.line with
   | some i => { g with births := g.births.modify i fun b => { b with count := b.count + 1 } }
   | none =>
     let b : Birth := { line := s.ins.line, tg := s.ctx.tg, lid := s.ctx.lid, opName := inst,
-                       callee, kind, operands := s.vals, result := s.res, exact }
+                       callee, kind, operands := s.vals, result := s.res, exact, fast }
     { g with seen := g.seen.insert s.ins.line g.births.size, births := g.births.push b }
 
 /-- The observer: which registers (per frame) are tainted, births and tainted bytes for the
@@ -181,7 +186,7 @@ def obs : Obs T G where
     let fs := fs.track s (ops.map fs.opnd?) ret
     -- a birth: a NaN/Inf lane made from operands that have none (including FP8/FP4 pack)
     let g := match birthOp s.ins.op with
-      | some (inst, callee, kind) =>
+      | some (inst, callee, kind, isFast) =>
         if s.ins.dst == 0 || s.ev || s.res matches .undef .label then g
         else match PackedFloat.packedOpInfo? callee with
         | some (true, _, fmt) =>
@@ -191,7 +196,7 @@ def obs : Obs T G where
           | some dec =>
             let rv := Val.vec dec
             if nonfinite rv then
-              g.birth { s with res := rv } inst callee (some .float) !anyT
+              g.birth { s with res := rv } inst callee (some .float) (!anyT) isFast
             else g
           | none => g
         | some (false, _, fmt) =>
@@ -200,10 +205,10 @@ def obs : Obs T G where
             | some dec => dec.any nonfinite
             | none => false
           if !nonfinite s.res || inNonfin then g
-          else g.birth s inst callee kind !anyT
+          else g.birth s inst callee kind (!anyT) isFast
         | none =>
           if !nonfinite s.res || s.vals.any nonfinite then g
-          else g.birth s inst callee kind !anyT
+          else g.birth s inst callee kind (!anyT) isFast
       | none => g
     let v (i : Nat) : Val := s.vals.getD i default
     let plain := s.approx || s.undef || anyT || s.vals.any hasUndef
@@ -268,9 +273,12 @@ def kindJson : Option FKind → Json
   | some .double => "double" | none => .null
 
 def G.json (g : G) : Json :=
-  Json.arr (g.births.map fun b => Json.mkObj [("line", b.line), ("count", b.count),
-    ("thread", Json.arr #[dimJ b.tg, dimJ b.lid]), ("inst", b.opName), ("callee", b.callee),
-    ("kind", kindJson b.kind), ("operands", Json.arr (b.operands.map valJson)),
-    ("result", valJson b.result), ("exact", b.exact)])
+  Json.arr (g.births.map fun b =>
+    let base := [("line", Json.num b.line), ("count", Json.num b.count),
+      ("thread", Json.arr #[dimJ b.tg, dimJ b.lid]), ("inst", Json.str b.opName),
+      ("callee", Json.str b.callee), ("kind", kindJson b.kind),
+      ("operands", Json.arr (b.operands.map valJson)),
+      ("result", valJson b.result), ("exact", Json.bool b.exact)]
+    Json.mkObj (if b.fast then base ++ [("fast", Json.bool true)] else base))
 
 end AIRLean.Nan.BirthRun
