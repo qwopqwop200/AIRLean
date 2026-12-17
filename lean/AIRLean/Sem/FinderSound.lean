@@ -1425,7 +1425,7 @@ private theorem tensorUniform_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt
     {js scope : List Nat} {site : Nat}
     (hr : DefOK P r) (hp : PendingOK P r)
     (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
-      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
       f.raceUse = none → f.definite = true → P f)
     (h : tensorUniform st r js scope site = .ok (some r')) :
     DefOK P r' ∧ PendingOK P r' := by
@@ -1445,7 +1445,7 @@ private theorem tensorUniform_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt
           have hinv := addAll_inv hP hr hp (fun f hf => by
             simp only [List.mem_toArray, List.mem_singleton] at hf
             subst hf
-            exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl (.inr rfl) rfl hd) haa
+            exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl (.inr (.inr rfl)) rfl hd) haa
           exact ⟨hinv.1, hinv.2.1⟩
 
 private theorem tensorUniform_hz {st : GSt} {r r' : Run} {js scope : List Nat} {site : Nat}
@@ -1484,7 +1484,10 @@ private theorem finalize_hz {r r' : Run} (h : r.finalize = .ok r') :
   exact addAll_hz_fields (r := { r with pending := #[] }) h
 
 private theorem simdBarCheckOne_defOK {P : Fnd → Prop} (hP : Stable P) {ths : Array (Group.Yield FT Mem)}
-    {r r' : Run} {g : Nat} (hr : DefOK P r) (hp : PendingOK P r) (h : simdBarCheckOne ths r g = .ok r') :
+    {r r' : Run} {g : Nat} (hr : DefOK P r) (hp : PendingOK P r)
+    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "simdgroup-barrier-divergence" →
+      f.raceUse = none → f.definite = true → P f)
+    (h : simdBarCheckOne ths r g = .ok r') :
     DefOK P r' ∧ PendingOK P r' := by
   unfold simdBarCheckOne at h
   dsimp only at h
@@ -1494,18 +1497,23 @@ private theorem simdBarCheckOne_defOK {P : Fnd → Prop} (hP : Stable P) {ths : 
     · have hinv := addAll_inv hP hr hp (fun f hf => by
         simp only [List.mem_toArray, List.mem_singleton] at hf
         subst hf
-        exact ValidAdd.of_no_raceUse rfl fun hd => by cases hd) h
+        exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl rfl rfl hd) h
       exact ⟨hinv.1, hinv.2.1⟩
     · split at h
       · have hinv := addAll_inv hP hr hp (fun f hf => by
           simp only [List.mem_toArray, List.mem_singleton] at hf
           subst hf
-          exact ValidAdd.of_no_raceUse rfl fun hd => by cases hd) h
+          exact ValidAdd.of_no_raceUse rfl fun hd => hbar _ rfl rfl rfl hd) h
         exact ⟨hinv.1, hinv.2.1⟩
       · cases h; exact ⟨hr, hp⟩
 
-private theorem simdBarCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
-    (hr : DefOK P r) (hp : PendingOK P r) (h : simdBarCheck st r = .ok r') :
+/-- `simdBarCheck` preserves `DefOK P` and `PendingOK P` whenever DEFINITE
+`simdgroup-barrier-divergence` findings satisfy `P`. -/
+theorem simdBarCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt} {r r' : Run}
+    (hr : DefOK P r) (hp : PendingOK P r)
+    (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" → f.rule = "simdgroup-barrier-divergence" →
+      f.raceUse = none → f.definite = true → P f)
+    (h : simdBarCheck st r = .ok r') :
     DefOK P r' ∧ PendingOK P r' := by
   unfold simdBarCheck at h
   have hfold : ∀ (xs : List Nat) (acc : Run), DefOK P acc → PendingOK P acc →
@@ -1520,7 +1528,7 @@ private theorem simdBarCheck_defOK {P : Fnd → Prop} (hP : Stable P) {st : GSt}
       | error e => rw [h1] at hf; cases hf
       | ok acc1 =>
         rw [h1] at hf
-        obtain ⟨hd1, hp1⟩ := simdBarCheckOne_defOK hP ha hp' h1
+        obtain ⟨hd1, hp1⟩ := simdBarCheckOne_defOK hP ha hp' hbar h1
         exact ih acc1 hd1 hp1 hf
   exact hfold _ r hr hp h
 
@@ -1973,7 +1981,7 @@ private theorem tensorFire_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg} {s
     {st' : GSt} {r' : Run}
     (hr : DefOK P r) (hp : PendingOK P r)
     (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
-      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
       f.raceUse = none → f.definite = true → P f)
     (htensRun : ∀ (st0 : GSt) (r0 : Run) (js : List Nat) (site : Nat) (st' : GSt) (r' : Run),
       DefOK P r0 → PendingOK P r0 → tensorRun c st0 r0 js site = .ok (st', r') →
@@ -2143,7 +2151,7 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg} {st : GSt} 
       ∀ f ∈ (fnext c s ms acc0).acc.fs, ValidAdd P r0.racy f)
     (hrace : ∀ o : RaceDet.Out, o.definite = true → P (raceFnd o.info true))
     (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
-      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
       f.raceUse = none → f.definite = true → P f)
     (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
       DefOK P r0 → PendingOK P r0 → tensorStep c st0 r0 j s = .ok (s', st', r') →
@@ -2174,7 +2182,7 @@ theorem runTgStep_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg} {st : GSt} 
           | error e => rw [hsbc] at hn; cases hn
           | ok r1 =>
             rw [hsbc] at hn; dsimp only at hn
-            obtain ⟨hd1, hp1⟩ := simdBarCheck_defOK hP hr hp hsbc
+            obtain ⟨hd1, hp1⟩ := simdBarCheck_defOK hP hr hp (fun f hk hrl hru hd => hbar f hk (.inr (.inl hrl)) hru hd) hsbc
             split at hn
             · cases hn; exact ⟨hd1, hp1⟩
             · cases hfc : fireColl c st with
@@ -2744,7 +2752,7 @@ theorem runTgFuel_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg}
       ∀ f ∈ (fnext c s ms acc0).acc.fs, ValidAdd P r0.racy f)
     (hrace : ∀ o : RaceDet.Out, o.definite = true → P (raceFnd o.info true))
     (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
-      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
       f.raceUse = none → f.definite = true → P f)
     (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
       DefOK P r0 → PendingOK P r0 →
@@ -2783,7 +2791,7 @@ theorem runTg_defOK {P : Fnd → Prop} (hP : Stable P) {c : Cfg} {st st' : GSt} 
       ∀ f ∈ (fnext c s ms acc0).acc.fs, ValidAdd P r0.racy f)
     (hrace : ∀ o : RaceDet.Out, o.definite = true → P (raceFnd o.info true))
     (hbar : ∀ f : Fnd, f.kind = "barrier-divergence" →
-      (f.rule = "barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
+      (f.rule = "barrier-divergence" ∨ f.rule = "simdgroup-barrier-divergence" ∨ f.rule = "tensor-op-uniform") →
       f.raceUse = none → f.definite = true → P f)
     (htensStep : ∀ (st0 : GSt) (r0 : Run) (j : Nat) (s s' : FT) (st' : GSt) (r' : Run),
       DefOK P r0 → PendingOK P r0 →

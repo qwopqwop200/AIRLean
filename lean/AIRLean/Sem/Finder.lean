@@ -3611,10 +3611,13 @@ def barrierCheck (st : GSt) (r : Run) : Except String Run := do
 def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Except String Run :=
   let lanes := Group.sgLanes ths.size g
   let syncs := lanes.filter fun j => match ths[j]! with
-    | .coll _ _ c _ _ _ => match c.kind with | .sync => true | _ => false
+    | .coll _ _ c _ s _ => (match c.kind with | .sync => true | _ => false) && !s.tens
     | _ => false
   if syncs.isEmpty then pure r
   else
+    let tainted := lanes.any fun j =>
+      let s := ths[j]!.state
+      s.barTaint || s.sh.path.high
     let collSites := lanes.foldl (fun (acc : List Nat) j => match ths[j]! with
       | .coll s _ _ _ _ _ => if acc.contains s then acc else acc ++ [s]
       | _ => acc) []
@@ -3632,7 +3635,8 @@ def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Exc
       let t1 := ths[firstSync]!.state.g.t.ctx
       let t0 := ths[otherLane]!.state.g.t.ctx
       let f : Fnd := { kind := "barrier-divergence", line := syncSite, tg := t1.tg, lid := t1.lid,
-                       other := some (t0.tg, t0.lid), rule := "", definite := false,
+                       other := some (t0.tg, t0.lid), rule := "simdgroup-barrier-divergence",
+                       definite := !tainted,
                        lines := collSites.mergeSort (· ≤ ·),
                        sizes := [syncs.length, lanes.length, 1],
                        note := "simdgroup_barrier divergence within SIMD group" }
@@ -3641,7 +3645,8 @@ def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Exc
       let t1 := ths[firstSync]!.state.g.t.ctx
       let t0 := ths[oj]!.state.g.t.ctx
       let f : Fnd := { kind := "barrier-divergence", line := syncSite, tg := t1.tg, lid := t1.lid,
-                       other := some (t0.tg, t0.lid), rule := "", definite := false,
+                       other := some (t0.tg, t0.lid), rule := "simdgroup-barrier-divergence",
+                       definite := !tainted,
                        sizes := [syncs.length, lanes.length, 2],
                        note := "partial SIMD-group arrival at simdgroup_barrier" }
       r.addAll #[f] (drop := false)
@@ -3649,8 +3654,10 @@ def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Exc
 
 /-- Per-SIMD-group barrier arrival check (`air.simdgroup.barrier`): if lanes of a single SIMD group
 diverge at a `simdgroup_barrier` (reaching different barrier/collective sites, or some lanes exiting
-or waiting at a threadgroup barrier while peers wait at `simdgroup_barrier`), emit a SUSPECT
-`barrier-divergence` finding. Different SIMD groups diverging from each other is valid and clean. -/
+or waiting at a threadgroup barrier while peers wait at `simdgroup_barrier`), emit a
+`barrier-divergence` finding (`rule := "simdgroup-barrier-divergence"`, DEFINITE when no lane of
+the SIMD group reached its sync or exit on a tainted path). Different SIMD groups diverging from
+each other is valid and clean. -/
 def simdBarCheck (st : GSt) (r : Run) : Except String Run :=
   (List.range ((st.ths.size + SIMD - 1) / SIMD)).foldlM (simdBarCheckOne st.ths) r
 

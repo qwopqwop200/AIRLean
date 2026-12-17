@@ -227,6 +227,7 @@ stage D and the Python producers can emit is in it (the ids the finder and stage
 | `race-device` | MSL memory model: conflicting non-atomic accesses of different threadgroups with no happens-before order (release/acquire atomics or fences) |
 | `race-relaxed-flag` | MSL memory model: relaxed atomics do not order plain accesses; weak message passing MEASURED on M4 (docs/apple-gpu.md 2) |
 | `barrier-divergence` | MSL threadgroup_barrier: every thread of the threadgroup must execute the same barrier (lean/AIRLean/Barriers.lean) |
+| `simdgroup-barrier-divergence` | MSL simdgroup_barrier: every lane of a SIMD-group must execute the same simdgroup_barrier (MSL 6.10.1) |
 | `poison-use` | LangRef poison (nsw/nuw/exact, shift >= width, fptoi out of range, undef): UB as an address, a branch condition or a divisor |
 | `uninit-use` | LangRef: uninitialised memory reads as undef; UB as an address, a branch condition or a divisor |
 | `inactive-lane-use` | MSL SIMD-group functions: a value read from an inactive lane is undefined; used as an address, a branch condition or a divisor |

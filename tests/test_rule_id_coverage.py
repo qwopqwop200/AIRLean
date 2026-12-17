@@ -219,6 +219,23 @@ def _case_barrier_divergence(tmp_path: Path, positive: bool) -> bool:
     return "barrier-divergence" in _run_lean(tmp_path, f"bardiv_{positive}", body, extra)
 
 
+def _case_simdgroup_barrier_divergence(tmp_path: Path, positive: bool) -> bool:
+    extra = "\ndeclare void @air.simdgroup.barrier(i32, i32)\n"
+    if positive:
+        body = ("  %c = icmp ult i32 %gid, 16\n"
+                "  br i1 %c, label %a, label %e\n"
+                "a:\n  call void @air.simdgroup.barrier(i32 2, i32 1)\n  br label %e\n"
+                "e:\n  ret void")
+    else:
+        body = ("  %c = icmp ult i32 %gid, 32\n"
+                "  br i1 %c, label %a, label %e\n"
+                "a:\n  call void @air.simdgroup.barrier(i32 2, i32 1)\n  br label %e\n"
+                "e:\n  ret void")
+    return "simdgroup-barrier-divergence" in _run_lean(
+        tmp_path, f"sgbardiv_{positive}", body, extra, grid=(64, 1, 1), tpt=(64, 1, 1),
+    )
+
+
 def _case_poison_use(tmp_path: Path, positive: bool) -> bool:
     shift = "30" if positive else "1"
     body = (f"  %t = add i32 %gid, {shift}\n"
@@ -506,6 +523,7 @@ CASES = {
     "race-device": _case_race_device,
     "race-relaxed-flag": _case_race_relaxed_flag,
     "barrier-divergence": _case_barrier_divergence,
+    "simdgroup-barrier-divergence": _case_simdgroup_barrier_divergence,
     "poison-use": _case_poison_use,
     "uninit-use": _case_uninit_use,
     "inactive-lane-use": _case_inactive_lane_use,
