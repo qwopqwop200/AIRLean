@@ -1,4 +1,4 @@
-"""Non-tiered operational diagnostics (B14, B10, B11).
+"""Non-tiered operational diagnostics (B14, B10, B11, I12).
 
 This module reports diagnostic signals that sit outside AIRLean's tiered bug verdicts:
 - B14 (`kernel-selection-nondeterminism`): two recordings of the same workload select
@@ -7,9 +7,12 @@ This module reports diagnostic signals that sit outside AIRLean's tiered bug ver
   (`MTLCommandBufferErrorTimeout`, code 2) or left committed command buffers uncompleted.
 - B11 (`resource-growth`): live Metal buffer count or bytes grow without bound across
   dispatches in a recording (missing releases / allocator retention).
+- I12 (`zero-work-dispatch`, `threadgroup-underutilization`, `command-buffer-fragmentation`):
+  factual operational observations about empty launches, SIMD-unaligned threadgroups, and
+  highly fragmented command buffers.
 
 Diagnostics are NEVER assigned a bug tier (`DEFINITE`, `CONFIRMED`, `SUSPECT`) and never
-cause `airlean` to report a tiered finding.
+cause `airlean` to report a tiered finding or change an exit code.
 """
 from __future__ import annotations
 
@@ -334,6 +337,99 @@ def resource_growth_diagnostics(
     return diags
 
 
+# --------------------------------------------------------------------------- I12 safe operational diagnostics
+
+def zero_work_dispatch_diagnostics(rec: Path | str | Sequence[Dispatch]) -> list[Diagnostic]:
+    """Report dispatches launched with a zero grid or threadgroup dimension (factual no-ops)."""
+    ds = _as_dispatches(rec)
+    zeros = [
+        {"seq": d.seq, "kernel": d.kernel, "grid": list(d.grid),
+         "threads_per_threadgroup": list(d.threads_per_threadgroup)}
+        for d in ds
+        if 0 in d.grid or 0 in d.threads_per_threadgroup
+    ]
+    if not zeros:
+        return []
+    return [Diagnostic(
+        channel="zero-work-dispatch",
+        summary=f"{len(zeros)} dispatch(es) launched with a zero grid or threadgroup dimension",
+        details={"count": len(zeros), "samples": zeros[:20]},
+    )]
+
+
+def threadgroup_underutilization_diagnostics(
+    rec: Path | str | Sequence[Dispatch],
+    *,
+    simd_width: int = 32,
+    min_dispatches: int = 4,
+) -> list[Diagnostic]:
+    """Report dispatches whose threads_per_threadgroup is a non-multiple of SIMD width (32) with
+    >50% lane underutilization (excluding trivial 1D dispatches smaller than one SIMD group)."""
+    ds = _as_dispatches(rec)
+    under = []
+    for d in ds:
+        tx, ty, tz = d.threads_per_threadgroup
+        tptg = tx * ty * tz
+        gx, gy, gz = d.threads_per_grid()
+        total = gx * gy * gz
+        if tptg <= 0 or total < simd_width * 2:
+            continue
+        rem = tptg % simd_width
+        if rem != 0 and tptg > simd_width and rem <= simd_width // 2:
+            wasted_ratio = (simd_width - rem) / (tptg + (simd_width - rem))
+            under.append({
+                "seq": d.seq, "kernel": d.kernel,
+                "threads_per_threadgroup": [tx, ty, tz],
+                "tptg_size": tptg, "simd_rem": rem,
+                "wasted_lane_fraction": round(wasted_ratio, 3),
+            })
+    if len(under) < min_dispatches:
+        return []
+    return [Diagnostic(
+        channel="threadgroup-underutilization",
+        summary=(
+            f"{len(under)} dispatch(es) use threadgroup sizes not aligned to SIMD width {simd_width} "
+            f"(tail SIMD group <= {simd_width // 2} active lanes)"
+        ),
+        details={"count": len(under), "simd_width": simd_width, "samples": under[:20]},
+    )]
+
+
+def command_buffer_fragmentation_diagnostics(
+    rec: Path | str | Sequence[Dispatch],
+    *,
+    min_command_buffers: int = 16,
+    max_dispatches_per_cb: float = 1.2,
+) -> list[Diagnostic]:
+    """Report recordings with many tiny command buffers (<= 1.2 dispatches/CB on average)."""
+    ds = _as_dispatches(rec)
+    cb_counts: Counter = Counter()
+    for d in ds:
+        if d.command_buffer:
+            cb_counts[(d.pid, d.epoch, d.command_buffer)] += 1
+    n_cb = len(cb_counts)
+    if n_cb < min_command_buffers:
+        return []
+    total_d = sum(cb_counts.values())
+    avg = total_d / n_cb
+    if avg > max_dispatches_per_cb:
+        return []
+    single_cb = sum(1 for c in cb_counts.values() if c == 1)
+    return [Diagnostic(
+        channel="command-buffer-fragmentation",
+        summary=(
+            f"{n_cb} command buffers hold {total_d} dispatches "
+            f"(avg {avg:.2f}/CB; {single_cb} single-dispatch CBs)"
+        ),
+        details={
+            "command_buffers": n_cb,
+            "dispatches": total_d,
+            "avg_dispatches_per_cb": round(avg, 3),
+            "single_dispatch_cbs": single_cb,
+        },
+    )]
+
+
 def diagnose_recording(
     rec_path: Path | str,
     *,
@@ -343,6 +439,12 @@ def diagnose_recording(
     diags: list[Diagnostic] = []
     diags.extend(gpu_timeout_diagnostics(rec_path))
     diags.extend(resource_growth_diagnostics(rec_path))
+    rec = Path(rec_path)
+    if rec.exists() and rec.stat().st_size > 0:
+        ds = load_jsonl(rec)
+        diags.extend(zero_work_dispatch_diagnostics(ds))
+        diags.extend(threadgroup_underutilization_diagnostics(ds))
+        diags.extend(command_buffer_fragmentation_diagnostics(ds))
     if compare_to is not None:
         diags.extend(kernel_selection_nondeterminism(rec_path, compare_to))
     return diags
