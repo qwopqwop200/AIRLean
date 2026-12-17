@@ -84,3 +84,39 @@ def test_each_leak_fails(tmp_path, capsys):
                  "FAIL secret: d.pem:1:", "FAIL email: e.md:1: alice" + "@corp.com",
                  "FAIL local-path: f.jsonl.gz:1: /ho" + "me/bob/"):
         assert line in out, line
+
+
+def test_b6_out_corpus_archives_and_real_repo_enforced(tmp_path, capsys):
+    """B6: catches forbidden out/ and corpus/ trees, leaks inside .tar.gz/.zip archives,
+    passes on the real repository tree, and is wired into preflight.sh and ci.yml."""
+    import io
+    import tarfile
+    import zipfile
+
+    write(tmp_path, "out/cache/x.txt", "cached\n")
+    write(tmp_path, "corpus/rec.jsonl", "{}\n")
+
+    with tarfile.open(tmp_path / "pack.tar.gz", "w:gz") as tf:
+        payload = ("path=/Us" + "ers/alice/secret.metal\n").encode()
+        info = tarfile.TarInfo("rec/a.jsonl")
+        info.size = len(payload)
+        tf.addfile(info, io.BytesIO(payload))
+
+    with zipfile.ZipFile(tmp_path / "bundle.zip", "w") as zf:
+        zf.writestr("meta.txt", "key=pypi-AgEI" + "A" * 44 + "\n")
+
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "FAIL out: out/cache/x.txt" in out
+    assert "FAIL corpus: corpus/rec.jsonl" in out
+    assert "FAIL local-path: pack.tar.gz!rec/a.jsonl:1:" in out
+    assert "FAIL secret: bundle.zip!meta.txt:1:" in out
+
+    # Real repo tree passes cleanly
+    real_code = audit.main([])
+    real_out = capsys.readouterr().out
+    assert real_code == 0, real_out
+
+    # Enforced in preflight.sh and ci.yml
+    assert "prepublish_audit.py" in (REPO / "scripts" / "preflight.sh").read_text()
+    assert "prepublish_audit.py" in (REPO / ".github" / "workflows" / "ci.yml").read_text()

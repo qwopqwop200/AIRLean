@@ -39,15 +39,19 @@ import os
 import re
 import subprocess
 import sys
+import tarfile
+import zipfile
 from pathlib import Path
 
 #: private repositories nothing public may name; the parts keep this file clean
 #: (the drafts repository, and the development repository, renamed so the public one takes its name)
 PRIVATE_REPOS = ["AIRLean" + "-upstream", "AIRLean" + "-dev"]
+FORBIDDEN_TOP_DIRS = frozenset({"upstream", "out", "corpus"})
 MAX_BYTES = 32 << 20        # read at most this much of a file (decompressed)
 
 SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}"
-                    r"|hf_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,})"
+                    r"|hf_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}"
+                    r"|pypi-AgEI[A-Za-z0-9_-]{40,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"
                     r"|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")
 # not after "/": a message id in a URL path (lore.kernel.org/x/<id>@host/) is not an address;
 # not after a backslash: "\n@pytest.mark.x" in a string literal is a newline and a decorator
@@ -156,11 +160,53 @@ def leads(files: list) -> list:
     return out
 
 
+def read_archive_texts(p: Path) -> list[tuple[str, str]]:
+    """Return `[(member_name, text), ...]` for text members inside `.tar.gz`/`.tgz`/`.zip`."""
+    out: list[tuple[str, str]] = []
+    budget = MAX_BYTES
+    low = p.name.lower()
+    try:
+        if low.endswith((".tar.gz", ".tgz")):
+            with tarfile.open(p, "r:gz") as tf:
+                for m in tf.getmembers():
+                    if not m.isfile() or budget <= 0:
+                        continue
+                    f = tf.extractfile(m)
+                    if f is None:
+                        continue
+                    data = f.read(min(budget, 4 << 20))
+                    budget -= len(data)
+                    if b"\0" not in data[:8192]:
+                        out.append((m.name, data.decode("utf-8", errors="replace")))
+        elif low.endswith(".zip"):
+            with zipfile.ZipFile(p, "r") as zf:
+                for info in zf.infolist():
+                    if info.is_dir() or budget <= 0:
+                        continue
+                    with zf.open(info, "r") as f:
+                        data = f.read(min(budget, 4 << 20))
+                    budget -= len(data)
+                    if b"\0" not in data[:8192]:
+                        out.append((info.filename, data.decode("utf-8", errors="replace")))
+    except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError):
+        return []
+    return out
+
+
 def audit(files: list) -> list:
     me = Path(__file__).resolve()
-    out = [("upstream", rel) for rel, _ in files if rel.split("/", 1)[0] == "upstream"]
+    out = []
+    for rel, _ in files:
+        top = rel.split("/", 1)[0]
+        if top in FORBIDDEN_TOP_DIRS:
+            out.append((top, rel))
     for rel, p in files:
         if p.resolve() == me:
+            continue
+        low = p.name.lower()
+        if low.endswith((".tar.gz", ".tgz", ".zip")):
+            for member, text in read_archive_texts(p):
+                out += scan_text(f"{rel}!{member}", text)
             continue
         text = read_text(p)
         if text is not None:
