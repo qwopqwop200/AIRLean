@@ -86,10 +86,27 @@ REGISTRY = {
         ("fp.nan/safe/fmin(p,1)", "anomalies/minmax_folded_tie"), "4.4"),
     "DOT_FMA_CHAIN": Fact(
         "fma(a3, b3, fma(a2, b2, fma(a1, b1, a0 * b0)))", "dot() of float and half vectors of "
-        "2 to 4 elements (tests/test_sem_intrinsics_hw.py)", (), "4.14"),
+        "2 to 4 elements (tests/test_sem_intrinsics_hw.py)", ("intrinsics/dot_fma_chain",), "4.14"),
     "NEXTAFTER_BITS": Fact(
         "bit step, no flush", "nextafter() of fp32 and half: a NaN y, then a NaN x, is returned "
-        "as it is; x == y returns y (tests/test_sem_intrinsics_hw.py)", (), "4.14"),
+        "as it is; x == y returns y (tests/test_sem_intrinsics_hw.py)",
+        ("intrinsics/nextafter_bits",), "4.14"),
+    "MADSAT_ZERO_ANOMALY": Fact(
+        0, "16/32-bit madsat(0, x, c) with a compile-time zero multiplicand returns 0 instead "
+        "of c (runtime loaded 0 and 64-bit ulong return c)",
+        ("intrinsics/madsat_zero",), "4.15"),
+    "INT_DIV_BY_ZERO": Fact(
+        {"sdiv": (-1, 0, 1), "udiv": (0xFFFFFFFF, 0), "rem": "dividend"},
+        "integer division and remainder by zero do not trap and return fixed values",
+        ("intrinsics/int_div_zero",), "4.16"),
+    "SIMDGROUP_MATRIX_MAC": Fact(
+        "forward fma chain; signed origin", "simdgroup_multiply_accumulate uses a forward fp32 "
+        "FMA chain over k=0..7; simdgroup_load/store sign-extend origin/stride and ignore extent",
+        ("intrinsics/simdgroup_matrix",), "4.17"),
+    "SIMDGROUP_BARRIER": Fact(
+        "intra-SIMD-group visible; exited lanes do not block", "simdgroup_barrier orders "
+        "threadgroup and device memory across lanes of one SIMD-group without hanging on exited lanes",
+        ("intrinsics/simdgroup_barrier",), "1.4"),
     "UNINIT_READS_ZERO": Fact(
         0, "uninitialised threadgroup and thread memory reads as 0",
         ("oob.no_validation/initial_contents",), "3.3"),

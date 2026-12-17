@@ -61,6 +61,7 @@ PROBES = [
     ("tensor", "tensor", "run_all", {}, False, 300),
     ("packed.numerics", "packed", "numerics", {}, False, 120),
     ("packed.mx_matmul2d", "packed", "mx_matmul2d", {}, False, 120),
+    ("intrinsics", "intrinsics", "run_all", {}, False, 120),
     ("anomalies", "anomalies", "run_all", {}, False, 120),
     ("hazards.ordering", "hazards", "ordering", {"runs": 50}, False, 300),
     ("hazards.ordering_war", "hazards", "ordering", {"runs": 50, "direction": "WAR"}, False, 300),
@@ -83,6 +84,7 @@ FAST_DRIFT_PROBES: tuple[str, ...] = (
     "fp.fract_mix_sign",
     "packed.numerics",
     "packed.mx_matmul2d",
+    "intrinsics",
     "atomics.float_cmpxchg",
     "oob.no_validation",
     "anomalies",
@@ -113,6 +115,12 @@ FACT_RULES: dict[str, tuple[str, ...]] = {
     "NO_FORWARD_PROGRESS": ("infinite-loop",),
     "PACKED_FLOAT_FORMAT": ("gpu-interp-mismatch",),
     "MX_MATMUL2D_SCALE": ("gpu-interp-mismatch",),
+    "DOT_FMA_CHAIN": ("gpu-interp-mismatch",),
+    "NEXTAFTER_BITS": ("gpu-interp-mismatch",),
+    "MADSAT_ZERO_ANOMALY": ("gpu-interp-mismatch",),
+    "INT_DIV_BY_ZERO": ("div-by-zero",),
+    "SIMDGROUP_MATRIX_MAC": ("gpu-interp-mismatch",),
+    "SIMDGROUP_BARRIER": ("race",),
 }
 
 # Probe keys whose direct rules aren't tied through a single REGISTRY entry.
@@ -120,6 +128,7 @@ PROBE_RULES: dict[str, tuple[str, ...]] = {
     "fp.fract_mix_sign": ("gpu-interp-mismatch",),
     "packed.numerics": ("gpu-interp-mismatch",),
     "packed.mx_matmul2d": ("gpu-interp-mismatch",),
+    "intrinsics": ("gpu-interp-mismatch", "div-by-zero"),
     "atomics.float_cmpxchg": ("gpu-interp-mismatch",),
     "driver_bugs": ("gpu-interp-mismatch",),
     "hazards.ordering": ("dispatch-race",),

@@ -18,6 +18,8 @@ def test_every_entry_names_an_existing_source():
     doc = (ROOT / "docs/apple-gpu.md").read_text()
     bad = []
     for name, f in REGISTRY.items():
+        if not f.results:
+            bad.append(f"{name}: missing research/results.json measurement (empty results)")
         if not (f.results or f.docs):
             bad.append(f"{name}: no source")
         for path in f.results:
