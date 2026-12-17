@@ -122,6 +122,24 @@ def require_gpu_result(g) -> None:
     assert g.status == "ok", f"GPU run: {g.status}: {g.error[:2000]}"
 
 
+def _locked_lean_build(targets: tuple[str, ...], timeout: int = 3600):
+    """Serialize `lake build` across concurrent pytest-xdist workers via flock."""
+    import contextlib
+    import fcntl
+    import tempfile
+    from airlean import leanexe
+
+    lock_dir = leanexe.LEAN / ".lake"
+    lock_path = (lock_dir / ".airlean-build.lock") if lock_dir.is_dir() else (Path(tempfile.gettempdir()) / "airlean-lake.lock")
+    with open(lock_path, "a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            return leanexe.build(targets, capture_output=True, text=True, timeout=timeout)
+        finally:
+            with contextlib.suppress(OSError):
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def _lean_built():
     """Every Lean executable AIRLean runs is built from the current sources for the session
@@ -131,7 +149,7 @@ def _lean_built():
     from airlean import leanexe
     if leanexe.lake() is None or os.environ.get("AIRLEAN_MUTANT_TARGET"):
         return
-    r = leanexe.build(tuple(leanexe.EXES), capture_output=True, text=True, timeout=3600)
+    r = _locked_lean_build(tuple(leanexe.EXES), timeout=3600)
     assert r.returncode == 0, f"lake build of the Lean executables failed: {r.stdout[-2000:]}{r.stderr[-2000:]}"
 
 
@@ -142,7 +160,7 @@ def lean_bin(*targets: str) -> Path:
     from airlean import leanexe
     rest = tuple(t for t in targets if t not in leanexe.EXES)
     if rest:
-        r = leanexe.build(rest, capture_output=True, text=True, timeout=1800)
+        r = _locked_lean_build(rest, timeout=1800)
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
     return leanexe.BIN
 
@@ -188,7 +206,25 @@ def pytest_runtest_logreport(report):
 
 def pytest_sessionfinish(session, exitstatus):
     path = os.environ.get("AIRLEAN_SKIP_LOG")
-    if path:
-        import json
-        Path(path).parent.mkdir(parents=True, exist_ok=True)
-        Path(path).write_text(json.dumps(dict(sorted(_SKIPPED.items())), indent=1) + "\n")
+    if not path:
+        return
+    import json
+    p = Path(path)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    wid = os.environ.get("PYTEST_XDIST_WORKER")
+    if wid:
+        wp = p.with_name(f"{p.name}.{wid}.json")
+        tmp = wp.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(sorted(_SKIPPED.items())), indent=1) + "\n")
+        os.replace(tmp, wp)
+        return
+    merged = dict(_SKIPPED)
+    for wp in sorted(p.parent.glob(f"{p.name}.*.json")):
+        try:
+            merged.update(json.loads(wp.read_text()))
+        except (OSError, json.JSONDecodeError):
+            pass
+        wp.unlink(missing_ok=True)
+    tmp = p.with_suffix(".tmp")
+    tmp.write_text(json.dumps(dict(sorted(merged.items())), indent=1) + "\n")
+    os.replace(tmp, p)

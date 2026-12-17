@@ -35,7 +35,7 @@ keywords = [
 dependencies = ["numpy", "pyobjc-framework-Metal"]
 
 [project.optional-dependencies]
-test = ["pytest", "hypothesis", "mpmath", "pyyaml", "jsonschema",
+test = ["pytest", "pytest-xdist>=3.5", "hypothesis", "mpmath", "pyyaml", "jsonschema",
         "llvmlite<0.44; python_version < '3.13'"]   # LLVM 14: reads AIR's typed pointers
 
 [project.urls]
