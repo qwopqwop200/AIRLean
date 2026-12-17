@@ -21,11 +21,8 @@
    "version": "llama.cpp b13115",
    "source": "ggml-metal embedded sources (39 files)",
    "shipped_kernels": 1643,
-   "blocked_kernels": 12,
-   "by_construct": {
-    "intrinsic __tensorops_impl_matmul2d_op_run_tg_b16_dv_b16_tg_f32_v2": 6,
-    "intrinsic __tensorops_impl_matmul2d_op_run_tg_f16_dv_f16_tg_f32_v2": 6
-   }
+   "blocked_kernels": 0,
+   "by_construct": {}
   }
  },
  "runtime_stops": {

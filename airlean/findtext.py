@@ -7,8 +7,11 @@ from __future__ import annotations
 TENSOR_PREFIXES = ("__tensorops_impl_matmul2d_op_", "__tensorops_impl_convolution2d_op_",
                    "__tensorops_impl_conv2d_cooperative_destination_",
                    "air.get_descriptor_size_tensor", "air.init_strided_private_tensor",
-                   "air.get_extent_private_tensor", "air.slice_private_tensor_private_tensor",
-                   "air.get_data_pointer_private_tensor")
+                   "air.get_extent_private_tensor", "air.get_stride_private_tensor",
+                   "air.get_stride_bytes_private_tensor", "air.is_null_private_tensor",
+                   "air.slice_private_tensor_private_tensor",
+                   "air.get_data_pointer_private_tensor", "air.load_private_tensor",
+                   "air.store_private_tensor", "air.pack.f.pn", "air.unpack.f.pn")
 
 # garbage times an exact zero (`state.mul_shadow`)
 ZERO_NOTE = ("; it is multiplied by an exact zero, so it can change the result only if it is "
