@@ -119,9 +119,12 @@ theorem mapM_ofVal {f : Val → Except String SV}
         | succ i => exact hall i (by simpa using h1) (by simpa using h2)
 
 /-- A thread's start (`symStart`) stands for it. -/
-theorem symStart_ok {t : Eval.Thread} {s : STh} (h : symStart t = .ok s) (V : Nat → PBV) {kfi : Nat}
-    (hfn : t.fn = kfi) (hst : t.stack = []) (hpc : t.pc = 0) (hsteps : t.steps = 0) :
-    ThOK V kfi s t := by
+theorem symStart_ok {t : Eval.Thread} {privBase : Nat} {s : STh}
+    (h : symStart t privBase = .ok s) (V : Nat → PBV)
+    (hst : t.stack = []) (hpc : t.pc = 0) (hsteps : t.steps = 0)
+    (hallocs : t.allocs = []) (hdst : t.dst = 0) (hdepth : t.depth = 0)
+    (hb : firstId ≤ privBase) :
+    ThOK V s t { base := privBase } := by
   simp only [symStart, bind, Except.bind] at h
   split at h
   · cases h
@@ -131,7 +134,9 @@ theorem symStart_ok {t : Eval.Thread} {s : STh} (h : symStart t = .ok s) (V : Na
       split at hv
       · cases hv; assumption
       · cases hv) _ rs hm
-    refine ⟨hpc, hfn, hst, ⟨by simp [hlen], fun i h1 h2 => ?_⟩, by simp [hsteps]⟩
+    refine ⟨rfl, hpc, ⟨by simp [hlen], fun i h1 h2 => ?_⟩,
+      by simp [hallocs, AllocsOK], by simp [hdst], by simp [hst, StackOK],
+      by simp [hdepth], by simp [hsteps], privOK_empty V hb⟩
     have := hall i (by simpa using h1) (by simpa using h2)
     simp only [List.getElem_toArray, Array.getElem_toList] at this ⊢
     exact gofVal_ok this V
@@ -495,11 +500,11 @@ theorem run_bind_ok {α β : Type} {x : DM α} {g : α → DM β} {d d'' : Dag} 
   | ok p => rw [hx] at h; exact ⟨p.1, p.2, rfl, h⟩
 
 /-- Where a thread stops, as its merged summary says. -/
-def GEndOK {M : Type} (V : Nat → PBV) (kfi : Nat) (e : PEnd) (th : STh)
+def GEndOK {M : Type} (V : Nat → PBV) (e : PEnd) (th : STh)
     (x : MTh CTh M) : Prop :=
   match e with
   | .done => ∃ th', x = ⟨.done th', 0, #[]⟩
-  | .barrier prio line _ => ∃ th' f, x = ⟨.barrier line prio f th', 0, #[]⟩ ∧ GThOK V kfi th th'
+  | .barrier prio line _ => ∃ th' f, x = ⟨.barrier line prio f th', 0, #[]⟩ ∧ GThOK V th th'
   | .fault _ => False
 
 /-- The footprints of a solo run from `q` are those of summary `ts`, in bounds. -/
@@ -513,7 +518,7 @@ def FpOK {σ : Type} (V : Nat → PBV) (L : Launch) (step : σ → Act σ Loc UI
 abbrev IvAcc := Array TSum × Std.HashMap Loc Arg × Array (Arg × String)
 
 section
-variable {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog} {kfi : Nat} {L : Launch}
+variable {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog} {L : Launch}
   {init : Loc → DM Arg} {tg : Loc → Bool} {m0 : Loc → UInt8}
 
 /-- One thread of an interval (the body of `runInterval`'s fold). -/
@@ -525,7 +530,7 @@ def StepF (c : Code) (L : Launch) (init : Loc → DM Arg) (f : IvAcc → STh →
 
 /-- Threads `l` run one after another from `acc`: thread `i` is model thread `i0 + i` and its
 summary is at `acc.1.size + i`. -/
-theorem fold_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
+theorem fold_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) {f : IvAcc → STh → DM IvAcc} (hf : StepF c L init f) :
     ∀ (l : List STh) (acc : IvAcc) (d : Dag) (r : IvAcc) (d' : Dag),
     (l.foldlM f acc).run d = .ok (r, d') →
@@ -534,7 +539,7 @@ theorem fold_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap
     ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ r.2.2, holds V o.1) →
     ∀ (i0 : Nat) (ids : List Nat) (cth : Nat → CTh) (S : Nat → MTh CTh M) (Mm : Loc → UInt8),
       (∀ i < l.length, i0 + i ∈ ids) →
-      (∀ i (hi : i < l.length), GThOK V kfi l[i] (cth (i0 + i))) →
+      (∀ i (hi : i < l.length), GThOK V l[i] (cth (i0 + i))) →
       (∀ i < l.length, S (i0 + i) = ⟨nxOf M c p L.cap (cth (i0 + i)), 0, #[]⟩) →
       MemOK V m0 tg acc.2.1.get? Mm →
       ∃ starts M' S',
@@ -546,7 +551,7 @@ theorem fold_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap
         (∀ q ∈ starts, ∃ i < l.length, q.1 = i0 + i ∧
           FpOK V L (proj (kstep (nxOf M c p L.cap))) (fun j => ⟨nxOf M c p L.cap (cth j), 0, #[]⟩)
             r.1[acc.1.size + i]! q) ∧
-        (∀ i < l.length, GEndOK V kfi r.1[acc.1.size + i]!.endAt r.1[acc.1.size + i]!.th
+        (∀ i < l.length, GEndOK V r.1[acc.1.size + i]!.endAt r.1[acc.1.size + i]!.th
           (S' (i0 + i)))
   | [], acc, d, r, d', h => by
     simp only [List.foldlM_nil] at h
@@ -641,13 +646,13 @@ theorem runInterval_fold {ths : Array STh} {shared : Std.HashMap Loc Arg}
 
 /-- An interval: the threads one after another (`Seq`), an interleaving (`Reach`), the
 footprints and ends their summaries give. -/
-theorem interval_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
+theorem interval_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) {ths : Array STh} {shared sh1 : Std.HashMap Loc Arg}
     {obls ob1 : Array (Arg × String)} {sums : Array TSum} {d d1 : Dag}
     (h : (runInterval c L init ths shared obls).run d = .ok ((sums, sh1, ob1), d1)) :
     d.Sub d1 ∧ (∀ o ∈ obls, o ∈ ob1) ∧ sums.size = ths.size ∧
     ∀ V mf, d1.Cons V m0 mf → (∀ o ∈ ob1, holds V o.1) →
-    ∀ (cths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < ths.size), GThOK V kfi ths[j] (cths j)) →
+    ∀ (cths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < ths.size), GThOK V ths[j] (cths j)) →
       MemOK V m0 tg shared.get? Mm →
       ∃ starts M' S',
         Seq (proj (kstep (nxOf M c p L.cap))) (fun j => ⟨nxOf M c p L.cap (cths j), 0, #[]⟩)
@@ -659,7 +664,7 @@ theorem interval_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L
         (∀ q ∈ starts, ∃ i < ths.size, q.1 = i ∧
           FpOK V L (proj (kstep (nxOf M c p L.cap))) (fun j => ⟨nxOf M c p L.cap (cths j), 0, #[]⟩)
             sums[i]! q) ∧
-        (∀ i < ths.size, GEndOK V kfi sums[i]!.endAt sums[i]!.th (S' i)) := by
+        (∀ i < ths.size, GEndOK V sums[i]!.endAt sums[i]!.th (S' i)) := by
   obtain ⟨f, hf, h⟩ := runInterval_fold h
   obtain ⟨hsub, hob, hsz, -, hsem⟩ := fold_sim (M := M) hc hcap hS hinit hf ths.toList _ d _ d1 h
   simp only [Array.length_toList, List.size_toArray, List.length_nil, Nat.zero_add] at hsz hsem
@@ -708,13 +713,13 @@ theorem drf_of {σ : Type} {V : Nat → PBV} {step : σ → Act σ Loc UInt8} {S
     exact (hf a).2.2 ha
 
 /-- `runFrom` succeeds: a `SeqRunIn` that ends with every thread returned. -/
-theorem runFrom_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
+theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) :
     ∀ (fuel iv : Nat) (ths : Array STh) (shared : Std.HashMap Loc Arg)
       (obls : Array (Arg × String)) (fp : Fp) (d : Dag) (res : GRes) (d' : Dag),
     (runFrom c L init fuel iv ths shared obls fp).run d = .ok (res, d') →
     d.Sub d' ∧ (∀ o ∈ obls, o ∈ res.obls) ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
-    ∀ (cths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < ths.size), GThOK V kfi ths[j] (cths j)) →
+    ∀ (cths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < ths.size), GThOK V ths[j] (cths j)) →
       MemOK V m0 tg shared.get? Mm →
       ∃ fin, SeqRunIn (InB L) (kernel (nxOf M c p L.cap) ths.size)
           (fun j => ⟨nxOf M c p L.cap (cths j), 0, #[]⟩) Mm fin ∧
@@ -778,7 +783,7 @@ theorem runFrom_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.
         obtain ⟨starts, M', S', hseq, hreach, hframe, hmem', hfp, hend⟩ :=
           hsem1 V mf (hcons2.mono hsubRc) hobl_ob1 cths Mm hth hmem
         have hbar : ∀ i < ths.size, ∃ th', ∃ f, S' i = ⟨.barrier line prio f th', 0, #[]⟩ ∧
-            GThOK V kfi sums[i]!.th th' := by
+            GThOK V sums[i]!.th th' := by
           intro i hi
           have := hend i hi
           have he : sums[i]!.endAt = .barrier prio line pc := by
@@ -788,7 +793,7 @@ theorem runFrom_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.
         let cths' : Nat → CTh := fun j =>
           if hj : j < ths.size then Classical.choose (hbar j hj) else cths j
         have hc' : ∀ j (hj : j < ths.size), ∃ f,
-            S' j = ⟨.barrier line prio f (cths' j), 0, #[]⟩ ∧ GThOK V kfi sums[j]!.th (cths' j) := by
+            S' j = ⟨.barrier line prio f (cths' j), 0, #[]⟩ ∧ GThOK V sums[j]!.th (cths' j) := by
           intro j hj
           simp only [cths', hj, dite_true]
           exact Classical.choose_spec (hbar j hj)
@@ -861,13 +866,13 @@ theorem take_sum_le : ∀ (l : List Nat) (g : Nat), (l.take g).sum ≤ l.sum
     have := take_sum_le l g; omega
 
 /-- Consecutive blocks of a fold of `StepF` steps (`sizes` threads each). -/
-theorem blocks_aux (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
+theorem blocks_aux (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) {f : IvAcc → STh → DM IvAcc} (hf : StepF c L init f) :
     ∀ (sizes : List Nat) (l : List STh) (acc : IvAcc) (d : Dag) (r : IvAcc) (d' : Dag),
     l.length = sizes.sum → (l.foldlM f acc).run d = .ok (r, d') →
     ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ r.2.2, holds V o.1) →
     ∀ (cths : Nat → CTh) (Mm : Loc → UInt8),
-      (∀ i (hi : i < l.length), GThOK V kfi l[i] (cths (acc.1.size + i))) →
+      (∀ i (hi : i < l.length), GThOK V l[i] (cths (acc.1.size + i))) →
       MemOK V m0 tg acc.2.1.get? Mm →
       ∃ ms : Nat → Loc → UInt8, ms 0 = Mm ∧ MemOK V m0 tg r.2.1.get? (ms sizes.length) ∧
         ∀ g (hg : g < sizes.length), ∃ starts S',
@@ -880,7 +885,7 @@ theorem blocks_aux (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.c
           (∀ q ∈ starts, ∃ i < sizes[g], q.1 = i ∧ FpOK V L (proj (kstep (nxOf M c p L.cap)))
             (fun j => ⟨nxOf M c p L.cap (cths (acc.1.size + (sizes.take g).sum + j)), 0, #[]⟩)
             r.1[acc.1.size + (sizes.take g).sum + i]! q) ∧
-          (∀ i < sizes[g], GEndOK V kfi r.1[acc.1.size + (sizes.take g).sum + i]!.endAt
+          (∀ i < sizes[g], GEndOK V r.1[acc.1.size + (sizes.take g).sum + i]!.endAt
             r.1[acc.1.size + (sizes.take g).sum + i]!.th (S' i))
   | [], l, acc, d, r, d', hl, h => by
     intro V mf _ _ cths Mm _ hmem
@@ -939,11 +944,11 @@ theorem blocks_aux (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.c
 -- MAIN
 
 /-- **A threadgroup.** -/
-theorem runGroup_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
+theorem runGroup_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) {th0 : Array STh} {d d' : Dag} {res : GRes}
     (h : (runGroup c L init th0).run d = .ok (res, d')) :
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
-    ∀ (ths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V kfi th0[j] (ths j)) →
+    ∀ (ths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V th0[j] (ths j)) →
       MemOK V m0 tg (fun _ => none) Mm →
       ∃ fin, SeqRunIn (InB L) (kernel (nxOf M c p L.cap) th0.size)
           (fun j => ⟨nxOf M c p L.cap (ths j), 0, #[]⟩) Mm fin ∧
@@ -958,11 +963,11 @@ theorem runGroup_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L
 
 /-- **Threadgroups without barriers**: a run of one interval, split into consecutive blocks of
 `sizes` threads; block `g` starts at thread `(sizes.take g).sum`, on memory `ms g`. -/
-theorem runGroup_blocks (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
+theorem runGroup_blocks (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0) {th0 : Array STh} {d d' : Dag} {res : GRes}
     (h : (runGroup c L init th0).run d = .ok (res, d')) (h1 : res.intervals = 1) :
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
-    ∀ (ths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V kfi th0[j] (ths j)) →
+    ∀ (ths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V th0[j] (ths j)) →
       MemOK V m0 tg (fun _ => none) Mm →
       ∀ sizes : List Nat, sizes.sum = th0.size →
       ∃ ms : Nat → Loc → UInt8, ms 0 = Mm ∧ MemOK V m0 tg res.mem.get? (ms sizes.length) ∧

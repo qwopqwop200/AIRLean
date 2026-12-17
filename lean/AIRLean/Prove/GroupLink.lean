@@ -362,6 +362,349 @@ theorem go_lifetime {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fal
   rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
   simp [request, callY, hl, pure, Except.pure]
 
+/-- Zero-length `llvm.memcpy`/`memmove`/`memset` on shared pointers is answered inline in one `go` step. -/
+theorem go_mem_zero {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line w : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmem : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true ∨
+      name.startsWith "llvm.memset" = true)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hn0 : vs[2]? = some (.int w 0)) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } k
+        (resumed { th with t := t', pm := pm' } none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hdisj : (name.startsWith "llvm.memcpy" || name.startsWith "llvm.memmove" ||
+      name.startsWith "llvm.memset") = true := by
+    rcases hmem with h1 | h1 | h1 <;> simp [h1]
+  simp [request, callY, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, hdisj, hn0, natArg, pure, Except.pure]
+
+/-- Shared `llvm.memset` of `n > 0` bytes yields one scheduler store of `n` copies of `c`. -/
+theorem next_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line as al n w : Nat} {off : Int} {c : UInt64}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hms : name.startsWith "llvm.memset" = true)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (h0 : vs[0]? = some (.ptr as ⟨al, off⟩)) (h1 : vs[1]? = some (.int 8 c))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64) (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .store ⟨as, al, off.toNat⟩ ⟨Array.replicate n c.toUInt8⟩ line
+        (resumed { th with t := t', pm := pm' } none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  simp [request, callY, hms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+    Nat.ne_of_gt hn0, locOf, hoff, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
+    bind, Except.bind, pure, Except.pure]
+
+theorem go_memset {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line as al n w : Nat} {off : Int} {c : UInt64}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hms : name.startsWith "llvm.memset" = true)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (h0 : vs[0]? = some (.ptr as ⟨al, off⟩)) (h1 : vs[1]? = some (.int 8 c))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64) (has : 0 < as) (has3 : as ≤ 3) (hoff : 0 ≤ off) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_memset ops p cd cap hst hsp hsc hcap h hms hno h0 h1 h2 hn0 hn64 has has3 hoff]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  simp [request, callY, hms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+    hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+    Nat.ne_of_gt hn0, locOf, hoff, Nat.pos_iff_ne_zero.mp has, Nat.not_lt.mpr has3,
+    bind, Except.bind, pure, Except.pure]
+
+/-- A `.stores [(l, bs)] line` continuation yields a single scheduler `.store`. -/
+theorem next_stores_one {th : Th P} {l : Loc} {bs : ByteArray} {line : Nat}
+    (hst : th.stage = .stores [(l, bs)] line) (hsp : th.spinning = false) :
+    GroupEval.next (M := M) ops p cd cap th = .store l bs line (resumed th none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp ⊢
+  subst hst hsp
+  simp [GroupEval.next, GroupEval.next.go, storesY]
+
+/-- Shared-to-shared `llvm.memcpy`/`memmove` yields `.load` followed by `.stores`. -/
+theorem next_memcpy_ss {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line asD alD asS alS n w : Nat} {offD offS : Int}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr asD ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr asS ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
+    (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .load ⟨asS, alS, offS.toNat⟩ n line { th with t := t', pm := pm' }
+        (fun th bs => { th with stage := .stores (storesOf ⟨asD, alD, offD.toNat⟩ n bs) line }) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
+  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
+  rcases hmc with hm | hm <;>
+    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffD, hoffS, hcd_g,
+      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3,
+      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
+      bind, Except.bind, pure, Except.pure]
+
+theorem go_memcpy_ss {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line asD alD asS alS n w : Nat} {offD offS : Int}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr asD ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr asS ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
+    (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_memcpy_ss ops p cd cap hst hsp hsc hcap h hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64
+    hasD hasD3 hoffD hasS hasS3 hoffS]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
+  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
+  rcases hmc with hm | hm <;>
+    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffD, hoffS, hcd_g,
+      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3,
+      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
+      bind, Except.bind, pure, Except.pure]
+
+/-- Private-to-shared `llvm.memcpy`/`memmove` loads `bytesTy n` from private memory and yields `.store`. -/
+theorem next_memcpy_ps {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line asD alD alS n w : Nat} {offD offS : Int}
+    {v : Val} {bs : ByteArray}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr asD ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr 0 ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
+    (hld : ops.load pm' (bytesTy n) (.ptr 0 ⟨alS, offS⟩) none = .ok v)
+    (henc : cd.enc (bytesTy n) v = .ok bs) (hbs : bs.size = n) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .store ⟨asD, alD, offD.toNat⟩ bs line (resumed { th with t := t', pm := pm' } none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
+  have hshS : sharedPtr cd (.ptr 0 ⟨alS, offS⟩) = false := by
+    simp [sharedPtr, hcd_g, hcd_s]
+  rcases hmc with hm | hm <;>
+    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, hld, henc, locOf, hoffD, hcd_g,
+      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3, storesOf, hbs, storesY,
+      bind, Except.bind, pure, Except.pure]
+
+theorem go_memcpy_ps {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line asD alD alS n w : Nat} {offD offS : Int}
+    {v : Val} {bs : ByteArray}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr asD ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr 0 ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasD : 0 < asD) (hasD3 : asD ≤ 3) (hoffD : 0 ≤ offD)
+    (hld : ops.load pm' (bytesTy n) (.ptr 0 ⟨alS, offS⟩) none = .ok v)
+    (henc : cd.enc (bytesTy n) v = .ok bs) (hbs : bs.size = n) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_memcpy_ps ops p cd cap hst hsp hsc hcap h hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64
+    hasD hasD3 hoffD hld henc hbs]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD : sharedPtr cd (.ptr asD ⟨alD, offD⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasD, show asD ≠ 4 by omega]
+  have hshS : sharedPtr cd (.ptr 0 ⟨alS, offS⟩) = false := by
+    simp [sharedPtr, hcd_g, hcd_s]
+  rcases hmc with hm | hm <;>
+    simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, hld, henc, locOf, hoffD, hcd_g,
+      Nat.pos_iff_ne_zero.mp hasD, Nat.not_lt.mpr hasD3, storesOf, hbs, storesY,
+      bind, Except.bind, pure, Except.pure]
+
+/-- Shared-to-private `llvm.memcpy`/`memmove` yields `.load` whose continuation stores `bytesTy n` into private memory. -/
+theorem next_memcpy_sp {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line alD asS alS n w : Nat} {offD offS : Int}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr 0 ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr asS ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .load ⟨asS, alS, offS.toNat⟩ n line { th with t := t', pm := pm' }
+        (fun th bs =>
+          match cd.dec (bytesTy n) bs >>= fun v => ops.store th.pm (bytesTy n) v (.ptr 0 ⟨alD, offD⟩) none with
+          | .ok pm => resumed { th with pm } none
+          | .error f => failed th f line) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD : sharedPtr cd (.ptr 0 ⟨alD, offD⟩) = false := by
+    simp [sharedPtr, hcd_g, hcd_s]
+  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
+  rcases hmc with hm | hm <;>
+    (simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffS,
+      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
+      bind, Except.bind, pure, Except.pure]; rfl)
+
+theorem go_memcpy_sp {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {name : String} {rty : Ty} {vs : Array Val} {line alD asS alS n w : Nat} {offD offS : Int}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.call name rty vs line) t' pm' ())
+    (hmc : name.startsWith "llvm.memcpy" = true ∨ name.startsWith "llvm.memmove" = true)
+    (hnms : name.startsWith "llvm.memset" = false)
+    (hno : name.startsWith "llvm.lifetime" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_load" = false ∧
+      name.startsWith "air.simdgroup_matrix_8x8_store" = false ∧
+      name.startsWith "air.frexp" = false ∧ name.startsWith "___metal_frexp_" = false ∧
+      name.startsWith "air.sincos." = false ∧ name.startsWith "air.fast_sincos." = false ∧
+      name.startsWith "air.precise_sincos." = false)
+    (hcd_g : ∀ a, cd.generic a = false) (hcd_s : ∀ a, cd.allocSpace a = none)
+    (h0 : vs[0]? = some (.ptr 0 ⟨alD, offD⟩)) (h1 : vs[1]? = some (.ptr asS ⟨alS, offS⟩))
+    (h2 : vs[2]? = some (.int w (UInt64.ofNat n)))
+    (hn0 : 0 < n) (hn64 : n < 2 ^ 64)
+    (hasS : 0 < asS) (hasS3 : asS ≤ 3) (hoffS : 0 ≤ offS) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_memcpy_sp ops p cd cap hst hsp hsc hcap h hmc hnms hno hcd_g hcd_s h0 h1 h2 hn0 hn64
+    hasS hasS3 hoffS]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  have hnt : (UInt64.ofNat n).toNat = n := by rw [UInt64.toNat_ofNat', Nat.mod_eq_of_lt hn64]
+  have hshD : sharedPtr cd (.ptr 0 ⟨alD, offD⟩) = false := by
+    simp [sharedPtr, hcd_g, hcd_s]
+  have hshS : sharedPtr cd (.ptr asS ⟨alS, offS⟩) = true := by
+    simp [sharedPtr, hcd_g, hcd_s, Nat.pos_iff_ne_zero.mp hasS, show asS ≠ 4 by omega]
+  rcases hmc with hm | hm <;>
+    (simp [request, callY, hm, hnms, hno.1, hno.2.1, hno.2.2.1, hno.2.2.2.1, hno.2.2.2.2.1,
+      hno.2.2.2.2.2.1, hno.2.2.2.2.2.2.1, hno.2.2.2.2.2.2.2, h0, h1, h2, natArg, hnt,
+      Nat.ne_of_gt hn0, hshD, hshS, locOf, hoffS,
+      Nat.pos_iff_ne_zero.mp hasS, Nat.not_lt.mpr hasS3,
+      bind, Except.bind, pure, Except.pure]; rfl)
+
 theorem go_load {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P} {ty : Ty}
     {as al : Nat} {off : Int} {algn : Option Nat} {line : Nat}

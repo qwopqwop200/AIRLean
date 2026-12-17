@@ -513,7 +513,8 @@ theorem thAt_eq (c : Ctx) {g j : Nat} (hg : g < c.groups.size) (hj : j < groupSi
   simp only [Ctx.thAt, Ctx.pairs, this, Array.getElem_toList, getElem!_pos c.groups g hg]
 
 theorem startThread_ok {c : Ctx} {g : Dim3 × Dim3} {j : Nat} {t : Eval.Thread}
-    (h : c.startThread g j = .ok t) : t.fn = c.kfi ∧ t.stack = [] ∧ t.pc = 0 ∧ t.steps = 0 := by
+    (h : c.startThread g j = .ok t) :
+    t.fn = c.kfi ∧ t.stack = [] ∧ t.pc = 0 ∧ t.steps = 0 ∧ t.allocs = [] ∧ t.dst = 0 ∧ t.depth = 0 := by
   simp only [Ctx.startThread, bind, Except.bind] at h
   split at h
   · cases h
@@ -524,14 +525,14 @@ theorem startThread_ok {c : Ctx} {g : Dim3 × Dim3} {j : Nat} {t : Eval.Thread}
       simp only [Eval.start] at hth
       split at hth
       · split at hth
-        · cases hth; exact ⟨rfl, rfl, rfl, rfl⟩
+        · cases hth; exact ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
         · simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hth
           cases hth
       · cases hth
     · cases h
 
 theorem symThreads_ok {c : Ctx} {th0 : Array STh} (h : c.symThreads = .ok th0) :
-    th0.size = c.pairs.length ∧ ∀ V k (hk : k < th0.size), GThOK V c.kfi th0[k] (c.thAt k) := by
+    th0.size = c.pairs.length ∧ ∀ V k (hk : k < th0.size), GThOK V th0[k] (c.thAt k) := by
   simp only [Ctx.symThreads, bind, Except.bind] at h
   split at h
   · cases h
@@ -555,8 +556,8 @@ theorem symThreads_ok {c : Ctx} {th0 : Array STh} (h : c.symThreads = .ok th0) :
     · cases hf
     · rename_i t ht
       rw [ht]
-      obtain ⟨hfn, hst, hpc, hsteps⟩ := startThread_ok ht
-      exact ⟨symStart_ok hf V hfn hst hpc hsteps, rfl, rfl, rfl⟩
+      obtain ⟨-, hst, hpc, hsteps, hallocs, hdst, hdepth⟩ := startThread_ok ht
+      exact ⟨symStart_ok hf V hst hpc hsteps hallocs hdst hdepth (by simp [firstId]; omega), rfl, rfl, rfl⟩
 
 /-- The bytes before the launch, as `initByte` gives them. -/
 theorem initByte_ok {c : Ctx} {m0 : Loc → UInt8}

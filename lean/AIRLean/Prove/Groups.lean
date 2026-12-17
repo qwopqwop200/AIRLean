@@ -32,7 +32,7 @@ def Ctx.start (c : Ctx) (M : Type) [Inhabited M] (g j : Nat) : MTh CTh M :=
 /-- Each symbolic start of threadgroup `g` stands for its scheduler thread. -/
 theorem groupThreads_ok {c : Ctx} {g : Nat} {ths : Array STh} (h : c.groupThreads g = .ok ths) :
     ths.size = groupSize c.groups[g]! ∧
-      ∀ V j (hj : j < ths.size), GThOK V c.kfi ths[j] (c.cthread g j) := by
+      ∀ V j (hj : j < ths.size), GThOK V ths[j] (c.cthread g j) := by
   simp only [Ctx.groupThreads, bind, Except.bind] at h
   split at h
   · cases h
@@ -50,8 +50,8 @@ theorem groupThreads_ok {c : Ctx} {g : Nat} {ths : Array STh} (h : c.groupThread
     · cases hf
     · rename_i t ht
       rw [ht]
-      obtain ⟨hfn, hst, hpc, hsteps⟩ := startThread_ok ht
-      exact ⟨symStart_ok hf V hfn hst hpc hsteps, rfl, rfl, rfl⟩
+      obtain ⟨-, hst, hpc, hsteps, hallocs, hdst, hdepth⟩ := startThread_ok ht
+      exact ⟨symStart_ok hf V hst hpc hsteps hallocs hdst hdepth (by simp [firstId]; omega), rfl, rfl, rfl⟩
 
 /-- Dropping the bytes of threadgroup memory keeps a description of memory. -/
 theorem memOK_dropTg {V : Nat → PBV} {m0 : Loc → UInt8} {tg : Loc → Bool}
@@ -93,7 +93,7 @@ theorem groupsFrom_runs (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
     obtain ⟨rfl, rfl⟩ := pure_ok h0
     obtain ⟨r', d2, h2, h3⟩ := dm_bind_ok h
     obtain ⟨hsz, hthok⟩ := groupThreads_ok hg
-    obtain ⟨hsub2, hob2, hsem2⟩ := runFrom_sim (M := M) (p := c.prog) (kfi := c.kfi) rfl hcap hS
+    obtain ⟨hsub2, hob2, hsem2⟩ := runFrom_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS
       hinit _ _ _ _ _ _ _ _ _ h2
     obtain ⟨hsub3, hob3, hsem3⟩ := groupsFrom_runs M hcap hS hinit n _ _ _ _ _ _ _ h3
     refine ⟨hsub2.trans hsub3, fun o ho => hob3 o (hob2 o ho), fun V mf hV hobl Mm hm => ?_⟩

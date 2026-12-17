@@ -726,3 +726,25 @@ end AxiomAudit
   AIRLean.Prove.ex_scatter
   AIRLean.Prove.wcond_fold_ok
   AIRLean.Prove.raceCheck_ok
+  AIRLean.Prove.priv_alloc_ok
+  AIRLean.Prove.priv_free_fold_ok
+  AIRLean.Prove.priv_lifetime_ok
+  AIRLean.Prove.ptrAddr_ok
+  AIRLean.Prove.pcmp_of_toAddr
+  AIRLean.Prove.priv_load_int
+  AIRLean.Prove.priv_load_flt
+  AIRLean.Prove.priv_store_int
+  AIRLean.Prove.priv_store_flt
+  AIRLean.Prove.priv_memset_ok
+  AIRLean.Prove.priv_memcpy_ok
+  AIRLean.Prove.priv_loadBytes_ok
+  AIRLean.Prove.priv_storeBytes_ok
+  AIRLean.Prove.GroupLink.go_mem_zero
+  AIRLean.Prove.GroupLink.go_memset
+  AIRLean.Prove.GroupLink.go_memcpy_ss
+  AIRLean.Prove.GroupLink.go_memcpy_ps
+  AIRLean.Prove.GroupLink.go_memcpy_sp
+  AIRLean.Prove.exploreSwitch_sim
+  AIRLean.Prove.privScatterStore_ok
+  AIRLean.Prove.mergePriv_ok
+  AIRLean.Prove.mergeStack_ok

@@ -213,6 +213,27 @@ def storeBytes (ty : Ty) (v : SV) (n : Nat) : DM (Array Arg) :=
   | .float k, .flt k' x => if k == k' then bytesOf k.bits n x else throw "store format"
   | _, _ => throw "store of a value of another type"
 
+/-- Symbolic scatter store of `bs` (`n` bytes) across `cnt` elements of private allocation `bytes`. -/
+def privScatterStore (bytes : Std.HashMap Nat Arg) (bs : Array Arg) (n cnt : Nat)
+    (hitOf : Nat → DM Arg) : DM (Std.HashMap Nat Arg) :=
+  (List.range cnt).foldlM (fun m j => do
+    let hj ← hitOf j
+    (List.range n).foldlM (fun m i => do
+      let old := m.getD (j * n + i) (.imm 0)
+      let nv ← dm (·.ite 8 hj bs[i]! old)
+      pure (m.insert (j * n + i) nv)) m) bytes
+
+/-- Explore an ordered list of symbolic `switch` arms followed by the default target. -/
+def exploreSwitch (maxPaths : Nat) (run : Path → DM (Array (Path × PEnd)))
+    (dflt : STh) : List (Arg × STh) → Path → DM (Array (Path × PEnd))
+  | [], p => run { p with th := dflt }
+  | (x, th) :: rest, p => do
+    let a ← run { p with th, conds := p.conds.push x }
+    let nx ← dm (·.not1 x)
+    let b ← exploreSwitch maxPaths run dflt rest { p with conds := p.conds.push nx }
+    if a.size + b.size > maxPaths then throw "too many paths"
+    pure (a ++ b)
+
 /-- `p` with `f` applied to its obligations, reads and writes: the fields are taken out of `p`
 first, so that they are not shared (and copied) while they grow. -/
 @[inline] def Path.grow (p : Path) (f : Array (Arg × String) × Std.HashSet Loc ×
@@ -222,6 +243,26 @@ first, so that they are not shared (and copied) while they grow. -/
   let p := { p with obls := #[], reads := {}, writes := {}, worder := #[] }
   let (obls, reads, writes, worder) := f parts
   { p with obls, reads, writes, worder }
+
+/-- Read `n` source bytes for `llvm.memcpy`/`memmove`, returning `.error why` on fault. -/
+def memcpyRead (L : Launch) (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg)
+    (p : Path) (th : STh) (asS alS oS n : Nat) : DM (Except String (Array Arg × Path)) := do
+  if asS == 0 then
+    if alS == 0 then return .error "memcpy read through null"
+    unless th.priv.base ≤ alS && alS < th.priv.base + th.priv.allocs.size do
+      throw "private memcpy read from an unknown allocation"
+    let a := th.priv.allocs[alS - th.priv.base]!
+    if !a.live then return .error "memcpy read of a dead allocation"
+    if oS + n > a.size then return .error "memcpy read out of bounds"
+    return .ok ((Array.range n).map (fun i => a.bytes.getD (oS + i) (.imm 0)), p)
+  else
+    unless 0 < asS && asS ≤ 3 do throw "memcpy src address space"
+    let some S := L.sizes.get? (asS, alS) | throw "memcpy read from an unknown allocation"
+    if oS + n > S then return .error "memcpy read out of bounds"
+    let ls := (Array.range n).map fun i => ({ space := asS, alloc := alS, off := oS + i } : Loc)
+    let bs := (← ls.toList.mapM (p.byte shared init)).toArray
+    let p := p.grow fun (o, r, w, wo) => (o, ls.foldl (·.insert ·) r, w, wo)
+    return .ok (bs, p)
 
 /-- Explore thread state `p` to the end of the interval. -/
 def explore (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
@@ -242,9 +283,119 @@ def explore (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       let b ← explore c L shared init fuel { p with th := f, conds := p.conds.push nx }
       if a.size + b.size > L.maxPaths then throw "too many paths"
       pure (a ++ b)
+    | .switch cases dflt =>
+      exploreSwitch L.maxPaths (explore c L shared init fuel) dflt cases.toList p
     | .done => pure #[(p, .done)]
     | .fault why => pure #[pathFault p why]
     | .barrier prio line th => pure #[({ p with th }, .barrier prio line th.pc)]
+    | .pload ty ptr dst th =>
+      let some (n, mk) := scalarOf ty | throw "load of a non-scalar type"
+      let .ptr 0 al off := ptr | throw "private load address"
+      if al == 0 then return #[pathFault p "load through null"]
+      unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
+        throw "private load from an unknown allocation"
+      let idx := al - th.priv.base
+      let a := th.priv.allocs[idx]!
+      if !a.live then return #[pathFault p "load of a dead allocation"]
+      match off with
+      | .imm o =>
+        if o ≥ 2 ^ 63 then return #[pathFault p "load at a negative offset"]
+        if o + n > a.size then return #[pathFault p "load out of bounds"]
+        let bs := (Array.range n).map fun i => a.bytes.getD (o + i) (.imm 0)
+        let v ← mk (← concatBytes bs)
+        explore c L shared init fuel { p with th := { th with regs := th.regs.setIfInBounds dst v } }
+      | x =>
+        if a.size < n then return #[pathFault p "load out of bounds"]
+        if a.size > 2 ^ 63 then throw "private allocation too large"
+        let cnt := a.size / n
+        let (hitOf, more) ← gatherSel n cnt x
+        let acc ← (List.range cnt).foldlM (fun acc jj => do
+          let j := cnt - 1 - jj
+          let bs := (Array.range n).map fun i => a.bytes.getD (j * n + i) (.imm 0)
+          dm (·.ite (8 * n) (← hitOf j) (← concatBytes bs) acc)) (Arg.imm 0)
+        let v ← mk acc
+        explore c L shared init fuel
+          { p with obls := p.obls ++ more, th := { th with regs := th.regs.setIfInBounds dst v } }
+    | .pstore ty v ptr th =>
+      let some (n, _) := scalarOf ty | throw "store of a non-scalar type"
+      let .ptr 0 al off := ptr | throw "private store address"
+      if al == 0 then return #[pathFault p "store through null"]
+      unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
+        throw "private store to an unknown allocation"
+      let idx := al - th.priv.base
+      let a := th.priv.allocs[idx]!
+      if !a.live then return #[pathFault p "store of a dead allocation"]
+      match off with
+      | .imm o =>
+        if o ≥ 2 ^ 63 then return #[pathFault p "store at a negative offset"]
+        if o + n > a.size then return #[pathFault p "store out of bounds"]
+        let bs ← storeBytes ty v n
+        let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) bs[i]!) a.bytes
+        let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+        explore c L shared init fuel { p with th := { th with priv := priv' } }
+      | x =>
+        if a.size < n then return #[pathFault p "store out of bounds"]
+        if a.size > 2 ^ 63 then throw "private allocation too large"
+        let bs ← storeBytes ty v n
+        let cnt := a.size / n
+        let (hitOf, more) ← selOf "store" n cnt x
+        let bytes' ← privScatterStore a.bytes bs n cnt hitOf
+        let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+        explore c L shared init fuel
+          { p with obls := p.obls ++ more, th := { th with priv := priv' } }
+    | .memset v ptr n th =>
+      let .ptr as al off := ptr | throw "memset address"
+      let .imm o := off | throw "memset at a non-constant offset"
+      if o ≥ 2 ^ 63 then return #[pathFault p "memset at a negative offset"]
+      if as == 0 then
+        if al == 0 then return #[pathFault p "memset through null"]
+        unless th.priv.base ≤ al && al < th.priv.base + th.priv.allocs.size do
+          throw "private memset to an unknown allocation"
+        let idx := al - th.priv.base
+        let a := th.priv.allocs[idx]!
+        if !a.live then return #[pathFault p "memset of a dead allocation"]
+        if o + n > a.size then return #[pathFault p "memset out of bounds"]
+        let bytes' := (List.range n).foldl (fun m i => m.insert (o + i) v) a.bytes
+        let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+        explore c L shared init fuel { p with th := { th with priv := priv' } }
+      else
+        unless 0 < as && as ≤ 3 do throw "memset address space"
+        let some S := L.sizes.get? (as, al) | throw "memset to an unknown allocation"
+        if o + n > S then return #[pathFault p "memset out of bounds"]
+        let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
+          let l : Loc := { space := as, alloc := al, off := o + i }
+          (w.insert l v, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
+          (p.writes, p.worder, p.wcond)
+        explore c L shared init fuel { p with th, writes := w, worder := wo, wcond := wc }
+    | .memcpy dst src n th =>
+      let .ptr asD alD offD := dst | throw "memcpy dst address"
+      let .ptr asS alS offS := src | throw "memcpy src address"
+      let .imm oD := offD | throw "memcpy dst at a non-constant offset"
+      let .imm oS := offS | throw "memcpy src at a non-constant offset"
+      if oS ≥ 2 ^ 63 || oD ≥ 2 ^ 63 then return #[pathFault p "memcpy at a negative offset"]
+      match ← memcpyRead L shared init p th asS alS oS n with
+      | .error why => return #[pathFault p why]
+      | .ok (bs, p) =>
+        if asD == 0 then
+          if alD == 0 then return #[pathFault p "memcpy write through null"]
+          unless th.priv.base ≤ alD && alD < th.priv.base + th.priv.allocs.size do
+            throw "private memcpy write to an unknown allocation"
+          let idx := alD - th.priv.base
+          let a := th.priv.allocs[idx]!
+          if !a.live then return #[pathFault p "memcpy write of a dead allocation"]
+          if oD + n > a.size then return #[pathFault p "memcpy write out of bounds"]
+          let bytes' := (List.range n).foldl (fun m i => m.insert (oD + i) bs[i]!) a.bytes
+          let priv' := { th.priv with allocs := th.priv.allocs.set! idx { a with bytes := bytes' } }
+          explore c L shared init fuel { p with th := { th with priv := priv' } }
+        else
+          unless 0 < asD && asD ≤ 3 do throw "memcpy dst address space"
+          let some S := L.sizes.get? (asD, alD) | throw "memcpy write to an unknown allocation"
+          if oD + n > S then return #[pathFault p "memcpy write out of bounds"]
+          let (w, wo, wc) := (List.range n).foldl (fun (w, wo, wc) i =>
+            let l : Loc := { space := asD, alloc := alD, off := oD + i }
+            (w.insert l bs[i]!, if w.contains l then wo else wo.push l, wc.insert l (.imm 1)))
+            (p.writes, p.worder, p.wcond)
+          explore c L shared init fuel { p with th, writes := w, worder := wo, wcond := wc }
     | .load ty ptr dst th =>
       let some (n, mk) := scalarOf ty | throw "load of a non-scalar type"
       let .ptr as al off := ptr | throw "load address"
@@ -382,6 +533,70 @@ def writeOrder (live : Array (Path × Arg)) : Array Loc :=
       if (seen : Std.HashSet Loc).contains l then (order, seen) else (order.push l, seen.insert l))
       (order, seen)) ((#[] : Array Loc), ({} : Std.HashSet Loc))).1
 
+/-- Merge one private allocation `i` across live paths at a barrier. -/
+def mergeAlloc (cs : Array Arg) (live : Array (Path × Arg)) (i : Nat) : DM SAlloc := do
+  let a0 := live[0]!.1.th.priv.allocs[i]!
+  unless live.all fun (p, _) =>
+      let ai := p.th.priv.allocs[i]!
+      ai.size == a0.size && ai.live == a0.live do
+    throw "paths of a thread reach a barrier with different alloca sizes or lifetimes"
+  let keys := (live.toList.foldl (fun (ks, seen) (p, _) =>
+    p.th.priv.allocs[i]!.bytes.toList.foldl (fun (ks, seen) (k, _) =>
+      if (seen : Std.HashSet Nat).contains k then (ks, seen) else (ks.push k, seen.insert k))
+      (ks, seen)) ((#[] : Array Nat), ({} : Std.HashSet Nat))).1
+  let bytes ← keys.toList.foldlM (fun (m : Std.HashMap Nat Arg) k => do
+    let vs := live.map fun (p, _) => p.th.priv.allocs[i]!.bytes.getD k (.imm 0)
+    let v ← chain 8 cs vs
+    pure (m.insert k v)) {}
+  pure ({ size := a0.size, live := a0.live, bytes } : SAlloc)
+
+/-- Merge `SPriv` across live paths at a barrier (requires identical allocation shapes and liveness). -/
+def mergePriv (cs : Array Arg) (live : Array (Path × Arg)) : DM SPriv := do
+  let p0 := live[0]!.1.th.priv
+  if live.size == 1 then return p0
+  unless live.all fun (p, _) => p.th.priv.base == p0.base && p.th.priv.allocs.size == p0.allocs.size do
+    throw "paths of a thread reach a barrier with different allocas"
+  let allocs ← (List.range p0.allocs.size).mapM (mergeAlloc cs live)
+  pure { base := p0.base, allocs := allocs.toArray }
+
+/-- Merge one call-stack frame `fi` across live paths at a barrier. -/
+def mergeFrame (cs : Array Arg) (live : Array (Path × Arg)) (fi : Nat) : DM SFrame := do
+  let f0 := live[0]!.1.th.stack[fi]!
+  unless live.all fun (p, _) =>
+      let fk := p.th.stack[fi]!
+      fk.fn == f0.fn && fk.pc == f0.pc && fk.rdst == f0.rdst &&
+        fk.allocs == f0.allocs && fk.regs.size == f0.regs.size do
+    throw "paths of a thread reach a barrier from different call sites"
+  let regs ← (List.range f0.regs.size).mapM fun r =>
+    mergeSV cs (live.map fun (p, _) => p.th.stack[fi]!.regs.getD r .unset)
+  pure { f0 with regs := regs.toArray }
+
+/-- Merge call stacks across live paths at a barrier. -/
+def mergeStack (cs : Array Arg) (live : Array (Path × Arg)) : DM (List SFrame) := do
+  let s0 := live[0]!.1.th.stack
+  if live.size == 1 then return s0
+  unless live.all fun (p, _) => p.th.stack.length == s0.length do
+    throw "paths of a thread reach a barrier at different call depths"
+  (List.range s0.length).mapM (mergeFrame cs live)
+
+/-- Merge the thread state across live paths (only needed when stopping at a barrier). -/
+def mergeTh (endAt : PEnd) (cs : Array Arg) (live : Array (Path × Arg)) : DM STh :=
+  let p0 := live[0]!.1
+  let steps := live.foldl (fun m (p, _) => max m p.th.steps) 0
+  match endAt with
+  | .done => pure { p0.th with steps }
+  | _ => do
+    unless live.all fun (p, _) =>
+        p.th.fn == p0.th.fn && p.th.pc == p0.th.pc && p.th.rdst == p0.th.rdst &&
+          p.th.allocs == p0.th.allocs && p.th.depth == p0.th.depth &&
+          p.th.regs.size == p0.th.regs.size do
+      throw "paths of a thread reach a barrier in different states"
+    let regs ← (List.range p0.th.regs.size).mapM fun r =>
+      mergeSV cs (live.map fun (p, _) => p.th.regs.getD r .unset)
+    let stack ← mergeStack cs live
+    let priv ← mergePriv cs live
+    pure { p0.th with regs := regs.toArray, stack, priv, steps }
+
 def merge (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (ps : Array (Path × PEnd)) : DM TSum := do
   let a ← ps.toList.foldlM mergeOne {}
   let stuck : TSum :=
@@ -390,10 +605,7 @@ def merge (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (ps : Array (Pa
   let some endAt := a.stop | return stuck
   let live := a.live
   let cs := live.map (·.2)
-  let p0 := live[0]!.1
-  let regs ← (List.range p0.th.regs.size).mapM fun r =>
-    mergeSV cs (live.map fun (p, _) => p.th.regs.getD r .unset)
-  let steps := live.foldl (fun m (p, _) => max m p.th.steps) 0
+  let th ← mergeTh endAt cs live
   -- written bytes: each live path's value, or the byte as it was
   let worder := writeOrder live
   let writes ← worder.toList.mapM fun l => do
@@ -403,7 +615,7 @@ def merge (shared : Std.HashMap Loc Arg) (init : Loc → DM Arg) (ps : Array (Pa
     let wcs := live.map fun (p, _) => p.wcond.getD l (.imm 0)
     let g ← if wcs.all (· == .imm 1) then pure (.imm 1) else chain 1 cs wcs
     pure (wc.insert l g)) {}
-  pure { endAt, th := { p0.th with regs := regs.toArray, steps }, writes := writes.toArray
+  pure { endAt, th, writes := writes.toArray
          reads := a.reads, wset := a.wset, wcond, regions := a.regions, obls := a.obls }
 
 /-- Accumulator for write-write conflict checking across threads `0 .. k-1`. -/

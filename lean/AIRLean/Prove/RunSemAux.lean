@@ -101,6 +101,10 @@ theorem extract' {aw lo w : Nat} {a : Arg} : SPres (extract aw lo w a) (fun _ =>
   liftD' fun _ _ _ e => (extract_val e).1
 theorem ite' {w : Nat} {c a b : Arg} : SPres (ite w c a b) (fun _ => True) :=
   liftD' fun _ _ _ e => (ite_val e).1
+theorem cond' {c : Prop} [Decidable c] {α : Type} {a b : SM α} {Q : α → Prop}
+    (ha : SPres a Q) (hb : SPres b Q) : SPres (if c then a else b) Q := by
+  by_cases h : c <;> simp [h, ha, hb]
+
 theorem opq' {o : Opq} {a b c : Arg} : SPres (opq o a b c) (fun _ => True) :=
   liftD' fun _ _ _ e => (opaque_val e).1
 
@@ -124,6 +128,7 @@ macro "spres" : tactic => `(tactic| first
   | with_reducible exact SPres.pure' trivial
   | with_reducible refine SPres.bindT ?_ fun _ => ?_
   | with_reducible apply SPres.map'
+  | with_reducible refine SPres.cond' ?_ ?_
   | split)
 
 theorem noOvf_pres {ext : Nat → Nat → Arg → SM Arg} (he : ∀ a b x, SPres (ext a b x) (fun _ => True))
@@ -225,24 +230,23 @@ theorem castS_pres {c : Code} {op : CastOp} {src dst : Ty} {x : SV} {put : SV �
   unfold castS
   repeat' first | exact SPres.pure' (hq _) | spres
 
+theorem ptrAddr_pres {al : Nat} {off : Arg} : SPres (ptrAddr al off) (fun _ => True) := by
+  unfold ptrAddr; repeat' spres
+
+theorem option_mapM_pres {α β : Type} {f : α → SM β} (hf : ∀ a, SPres (f a) (fun _ => True)) :
+    ∀ o : Option α, SPres (o.mapM f) (fun _ => True)
+  | none => SPres.pure' trivial
+  | some a => SPres.bindT (hf a) fun _ => SPres.pure' trivial
+
 theorem discard_pres {α : Type} {m : SM α} (h : SPres m (fun _ => True)) :
     SPres (discard m) (fun _ => True) := by
   show SPres (Functor.mapConst PUnit.unit m) _
   rw [map_const]
   exact SPres.map' h
 
-/-- The threads a step gives have `n` registers. -/
-def SOut.regsN (n : Nat) : SOut → Prop
-  | .next th => th.regs.size = n
-  | .branch _ t f => t.regs.size = n ∧ f.regs.size = n
-  | .load _ _ _ th => th.regs.size = n
-  | .store _ _ _ th => th.regs.size = n
-  | .barrier _ _ th => th.regs.size = n
-  | .done | .fault _ => True
-
 set_option maxHeartbeats 800000 in
-/-- **A step extends the DAG** and keeps the number of registers. -/
-theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.regsN th.regs.size) := by
+/-- **A step extends the DAG** and preserves obligations. -/
+theorem step_grows {c : Code} {th : STh} : SPres (step c th) (fun _ => True) := by
   unfold step
   dsimp only
   repeat' first
@@ -252,15 +256,17 @@ theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.regsN th.regs
     | (with_reducible refine extMore_pres fun _ => ?_)
     | with_reducible exact intBin_pres
     | with_reducible exact icmpN_pres
+    | with_reducible exact ptrAddr_pres
     | with_reducible exact fetchS_pres
     | with_reducible exact defined_pres
     | with_reducible exact gepOff_pres
     | with_reducible exact clampToWidth_pres
     | (with_reducible exact noOvf_pres (fun _ _ _ => SPres.sext') (by simp))
     | (with_reducible refine discard_pres ?_)
+    | (with_reducible refine option_mapM_pres (fun _ => ?_) _)
     | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
     | spres
-    | (with_reducible refine SPres.pure' ?_)
-  all_goals simp_all [SOut.regsN]
+    | (with_reducible refine SPres.pure' trivial)
+  all_goals trivial
 
 end AIRLean.Prove

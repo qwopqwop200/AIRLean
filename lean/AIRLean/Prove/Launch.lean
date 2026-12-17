@@ -175,11 +175,12 @@ def Ctx.argVals (c : Ctx) (ctx : ThreadCtx) : Except String (Array Val) :=
 /-! ## Symbolic launch -/
 
 def Ctx.code (c : Ctx) : Code :=
-  { code := (c.prog.fns.getD c.kfi default).code, L := c.L, ftz := c.ftz }
+  { fns := c.prog.fns, maxDepth := c.prog.maxDepth, sharedAlloc := c.prog.sharedAlloc,
+    L := c.L, ftz := c.ftz }
 
-/-- Does the kernel wait at barriers? -/
+/-- Does the kernel (or any defined helper function) wait at barriers? -/
 def Ctx.hasBarrier (c : Ctx) : Bool :=
-  c.code.code.any fun i => i.op matches .sync (.barrier _) ..
+  c.prog.fns.any fun fn => fn.code.any fun i => i.op matches .sync (.barrier _) ..
 
 /-- Sizes of the allocations by (address space, id). -/
 def Ctx.sizes (c : Ctx) : Std.HashMap (Nat × Nat) Nat := Id.run do
@@ -218,12 +219,13 @@ def Ctx.startThread (c : Ctx) (g : Dim3 × Dim3) (t : Nat) : Except String Threa
   | .ok th => pure th
   | .error f => throw s!"thread start: {reprStr f}"
 
-/-- A symbolic thread at the start of a concrete one: its registers as constants. -/
-def symStart (th : Thread) : Except String STh := do
+/-- A symbolic thread at the start of a concrete one: its registers as constants, and private
+allocation base matching `mkThread`. -/
+def symStart (th : Thread) (privBase : Nat) : Except String STh := do
   let regs ← th.regs.toList.mapM fun v => match SV.ofVal v with
     | some s => pure s
     | none => throw "a kernel argument of an unsupported kind"
-  pure { pc := 0, regs := regs.toArray, steps := 0 }
+  pure { fn := th.fn, pc := 0, regs := regs.toArray, steps := 0, priv := { base := privBase } }
 
 /-- The number of threads of threadgroup `g`. -/
 def groupSize (g : Dim3 × Dim3) : Nat := g.2.x * g.2.y * g.2.z
@@ -231,13 +233,13 @@ def groupSize (g : Dim3 × Dim3) : Nat := g.2.x * g.2.y * g.2.z
 /-- The symbolic threads of the launch, threadgroup after threadgroup. -/
 def Ctx.symThreads (c : Ctx) : Except String (Array STh) := do
   let ths ← c.groups.toList.flatMap (fun g => (List.range (groupSize g)).map (g, ·)) |>.mapM
-    fun (g, t) => do symStart (← c.startThread g t)
+    fun (g, t) => do symStart (← c.startThread g t) (2 ^ 23 + Concrete.privMax * t)
   pure ths.toArray
 
 /-- The symbolic threads of threadgroup `g`. -/
 def Ctx.groupThreads (c : Ctx) (g : Nat) : Except String (Array STh) := do
   let ths ← (List.range (groupSize c.groups[g]!)).mapM fun t => do
-    symStart (← c.startThread c.groups[g]! t)
+    symStart (← c.startThread c.groups[g]! t) (2 ^ 23 + Concrete.privMax * t)
   pure ths.toArray
 
 /-- `m` without the bytes of threadgroup memory (`tg`). -/
