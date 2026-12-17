@@ -253,6 +253,7 @@ class BufferBinding:
 class BytesBinding:
     index: int                      # setBytes index (lands in constant address space)
     data: bytes
+    attribute_stride: Optional[int] = None
 
 
 def pid_of_origin(origin: str) -> int:
@@ -365,6 +366,8 @@ class Dispatch:
                     b[k] = base64.b64encode(b[k]).decode()
         for b in d["bytes_args"]:
             b["data"] = base64.b64encode(b["data"]).decode()
+            if b.get("attribute_stride") is None:
+                b.pop("attribute_stride", None)
         d["function_constants"] = {k: _nonfinite(e) for k, e in d["function_constants"].items()}
         return d
 
@@ -394,7 +397,8 @@ class Dispatch:
                 out.append(BufferBinding(**b))
             return out
         bufs = _bb(d.get("buffers", []))
-        byts = [BytesBinding(index=b["index"], data=base64.b64decode(b["data"]))
+        byts = [BytesBinding(index=b["index"], data=base64.b64decode(b["data"]),
+                             attribute_stride=b.get("attribute_stride"))
                 for b in d.get("bytes_args", [])]
         d["buffers"], d["bytes_args"] = bufs, byts
         d["resources"] = _bb(d.get("resources", []))

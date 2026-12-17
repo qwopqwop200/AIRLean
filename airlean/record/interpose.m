@@ -1684,6 +1684,12 @@ static NSDictionary *compile_options_dict(MTLCompileOptions *o) {
         if ([o respondsToSelector:@selector(optimizationLevel)]) d[@"optimizationLevel"] = @((NSInteger)o.optimizationLevel);
         d[@"libraryType"] = @((NSInteger)o.libraryType);
         if ([o respondsToSelector:@selector(enableLogging)]) d[@"enableLogging"] = @(o.enableLogging);
+        if ([o respondsToSelector:@selector(preserveInvariance)] && o.preserveInvariance)
+            d[@"preserveInvariance"] = @YES;
+        if ([o respondsToSelector:@selector(maxTotalThreadsPerThreadgroup)] && o.maxTotalThreadsPerThreadgroup > 0)
+            d[@"maxTotalThreadsPerThreadgroup"] = @(o.maxTotalThreadsPerThreadgroup);
+        if ([o respondsToSelector:@selector(allowReferencingUndefinedSymbols)] && o.allowReferencingUndefinedSymbols)
+            d[@"allowReferencingUndefinedSymbols"] = @YES;
         NSDictionary *m = o.preprocessorMacros;
         if (m.count) {
             NSMutableDictionary *mm = [NSMutableDictionary dictionary];
@@ -2031,8 +2037,18 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
     BOOL linked = lf.functions.count || lf.binaryFunctions.count || lf.privateFunctions.count || lf.groups.count;
     NSUInteger archives = desc.binaryArchives.count;
     NSArray *preloaded = desc.preloadedLibraries;
-    if (!linked && !archives && !preloaded.count) return;
+    NSMutableDictionary *popts = [NSMutableDictionary dictionary];
+    @try {
+        if (desc.maxTotalThreadsPerThreadgroup > 0)
+            popts[@"maxTotalThreadsPerThreadgroup"] = @(desc.maxTotalThreadsPerThreadgroup);
+        if (desc.threadGroupSizeIsMultipleOfThreadExecutionWidth)
+            popts[@"threadGroupSizeIsMultipleOfThreadExecutionWidth"] = @YES;
+        if ([desc respondsToSelector:@selector(maxCallStackDepth)] && desc.maxCallStackDepth > 1)
+            popts[@"maxCallStackDepth"] = @(desc.maxCallStackDepth);
+    } @catch (NSException *ex) {}
+    if (!linked && !archives && !preloaded.count && !popts.count) return;
     NSMutableDictionary *p = [get_prov(pso) mutableCopy];
+    if (popts.count) p[@"pipeline_options"] = popts;
     if (archives) p[@"binary_archives"] = @(archives);
     if (preloaded.count) {
         p[@"preloaded_libraries"] = dylib_list(preloaded);
@@ -3366,7 +3382,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     d[@"function_constants"] = prov[@"function_constants"] ?: @{};
     // Apple code and linked functions (airlean.pipeline.apple_origin)
     for (NSString *k in @[@"caller_image", @"loader_image", @"linked_libraries", @"linked_blob", @"linked_functions", @"linked_groups",
-                          @"binary_archives", @"preloaded_libraries"])
+                          @"binary_archives", @"preloaded_libraries", @"pipeline_options"])
         if (prov[k]) d[k] = prov[k];
     d[@"dispatch_kind"] = kind;
     d[@"grid"] = size3(grid);
@@ -3446,7 +3462,9 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     NSMutableArray *unscannedPrivRes = [NSMutableArray array];
     for (int i = 0; i < MAXB; i++) {
         if (e->bytes[i]) {
-            [byts addObject:@{@"index": @(i), @"data": [e->bytes[i] base64EncodedStringWithOptions:0]}];
+            NSMutableDictionary *bd = [@{@"index": @(i), @"data": [e->bytes[i] base64EncodedStringWithOptions:0]} mutableCopy];
+            if (e->strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(e->strides[i]);
+            [byts addObject:bd];
             [scan addObject:@[@"bytes", @(i), e->bytes[i]]];
             continue;
         }
@@ -3454,7 +3472,9 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         id<MTLBuffer> b = e->bufs[i];
         if (!b) continue;
         NSData *raw = nil;
-        [bufs addObject:binding_dict(b, i, e->offs[i], &raw, cb, seq)];
+        NSMutableDictionary *bd = binding_dict(b, i, e->offs[i], &raw, cb, seq);
+        if (e->strides[i] != NOSTRIDE) bd[@"attribute_stride"] = @(e->strides[i]);
+        [bufs addObject:bd];
         [bound addObject:@[@(i), b, @(e->offs[i])]];
         [known addObject:buf_id(b)];
         // argument buffers sit at the binding offset (tinygrad master binds one large buffer
@@ -7260,18 +7280,52 @@ static NSDictionary *mtl4_lib_prov(MTL4LibraryDescriptor *desc) {
     @try { src = [desc source]; o = [desc options]; } @catch (NSException *ex) {}
     return @{@"library_kind": @"source", @"source": src ?: @"", @"compile_options": compile_options_dict(o)};
 }
-// What a pipeline from an MTL4ComputePipelineDescriptor runs, read at the call: @[library,
-// function name, constants, linked] of its MTL4LibraryFunctionDescriptor (possibly inside an
-// MTL4SpecializedFunctionDescriptor with function constants), or nil for other function
-// descriptors (the pipeline gets no provenance: not analysed). Linked functions (static or
-// dynamic) make it not modelled.
+// Extract provenance for one MTL4 function descriptor (LibraryFunctionDescriptor or SpecializedFunctionDescriptor).
+static NSDictionary *mtl4_fn_desc_entry(id fd, BOOL isPrivate, BOOL *complete, NSMutableOrderedSet *libs) {
+    id lib = nil;
+    NSString *name = nil, *specName = nil;
+    MTLFunctionConstantValues *cv = nil;
+    @try {
+        if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
+            cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
+            if ([fd respondsToSelector:@selector(specializedName)]) specName = [fd specializedName];
+            fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
+        }
+        if ([fd isKindOfClass:NSClassFromString(@"MTL4LibraryFunctionDescriptor")]) {
+            lib = [(MTL4LibraryFunctionDescriptor *)fd library];
+            name = [(MTL4LibraryFunctionDescriptor *)fd name];
+        }
+    } @catch (NSException *ex) { lib = nil; }
+    if (!lib || !name) { *complete = NO; return nil; }
+    NSDictionary *lp = get_prov(lib);
+    NSMutableDictionary *e = [NSMutableDictionary dictionary];
+    e[@"name"] = specName.length ? specName : name;
+    if (specName.length && ![specName isEqualToString:name]) e[@"function"] = name;
+    if (isPrivate) e[@"private"] = @YES;
+    for (NSString *k in @[@"library_kind", @"library_path", @"library_origin", @"compile_options"])
+        if (lp[k]) e[k] = lp[k];
+    if ([lp[@"source"] isKindOfClass:[NSString class]]) put_source(e, lp[@"source"]);
+    if ([lp[@"library_path"] isKindOfClass:[NSString class]]) [libs addObject:lp[@"library_path"]];
+    if (lp[@"caller_image"]) [libs addObject:lp[@"caller_image"]];
+    NSDictionary *consts = cv ? objc_getAssociatedObject(cv, kConst) : nil;
+    if (consts.count) e[@"function_constants"] = [consts copy];
+    if (!e[@"source"] && !e[@"source_blob"] && ![lp[@"library_path"] isKindOfClass:[NSString class]])
+        *complete = NO;
+    return e;
+}
 static NSArray *mtl4_pso_source(id desc, BOOL dynamic) {
     id fd = nil, lib = nil;
     MTLFunctionConstantValues *cv = nil;
     NSString *name = nil;
+    NSMutableArray *linkedFns = [NSMutableArray array];
+    NSMutableDictionary *linkedGroups = [NSMutableDictionary dictionary];
+    NSMutableOrderedSet *linkedLibs = [NSMutableOrderedSet orderedSet];
+    NSMutableDictionary *popts = [NSMutableDictionary dictionary];
+    BOOL hasStaticLink = NO, staticComplete = YES;
     @try {
-        fd = [(MTL4ComputePipelineDescriptor *)desc computeFunctionDescriptor];
-        MTL4StaticLinkingDescriptor *link = [(MTL4ComputePipelineDescriptor *)desc staticLinkingDescriptor];
+        MTL4ComputePipelineDescriptor *cd = (MTL4ComputePipelineDescriptor *)desc;
+        fd = [cd computeFunctionDescriptor];
+        MTL4StaticLinkingDescriptor *link = [cd staticLinkingDescriptor];
         if ([fd isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
             cv = [(MTL4SpecializedFunctionDescriptor *)fd constantValues];
             fd = [(MTL4SpecializedFunctionDescriptor *)fd functionDescriptor];
@@ -7280,11 +7334,49 @@ static NSArray *mtl4_pso_source(id desc, BOOL dynamic) {
             lib = [(MTL4LibraryFunctionDescriptor *)fd library];
             name = [(MTL4LibraryFunctionDescriptor *)fd name];
         }
-        dynamic = dynamic || link.functionDescriptors.count || link.privateFunctionDescriptors.count || link.groups.count;
+        if (link) {
+            if (link.functionDescriptors.count || link.privateFunctionDescriptors.count || link.groups.count)
+                hasStaticLink = YES;
+            for (id lfd in link.functionDescriptors) {
+                NSDictionary *ent = mtl4_fn_desc_entry(lfd, NO, &staticComplete, linkedLibs);
+                if (ent) [linkedFns addObject:ent];
+            }
+            for (id lfd in link.privateFunctionDescriptors) {
+                NSDictionary *ent = mtl4_fn_desc_entry(lfd, YES, &staticComplete, linkedLibs);
+                if (ent) [linkedFns addObject:ent];
+            }
+            for (NSString *gk in link.groups) {
+                NSMutableArray *gnames = [NSMutableArray array];
+                for (id gfd in link.groups[gk]) {
+                    id cur = gfd;
+                    NSString *gn = nil;
+                    if ([cur isKindOfClass:NSClassFromString(@"MTL4SpecializedFunctionDescriptor")]) {
+                        if ([cur respondsToSelector:@selector(specializedName)]) gn = [cur specializedName];
+                        if (!gn.length) cur = [(MTL4SpecializedFunctionDescriptor *)cur functionDescriptor];
+                    }
+                    if (!gn.length && [cur respondsToSelector:@selector(name)]) gn = [cur name];
+                    [gnames addObject:gn ?: @""];
+                }
+                linkedGroups[gk] = gnames;
+            }
+        }
+        if ([cd respondsToSelector:@selector(maxTotalThreadsPerThreadgroup)] && cd.maxTotalThreadsPerThreadgroup > 0)
+            popts[@"maxTotalThreadsPerThreadgroup"] = @(cd.maxTotalThreadsPerThreadgroup);
+        if ([cd respondsToSelector:@selector(threadGroupSizeIsMultipleOfThreadExecutionWidth)] &&
+            cd.threadGroupSizeIsMultipleOfThreadExecutionWidth)
+            popts[@"threadGroupSizeIsMultipleOfThreadExecutionWidth"] = @YES;
+        if ([cd respondsToSelector:@selector(maxCallStackDepth)]) {
+            NSUInteger mcs = ((NSUInteger (*)(id, SEL))objc_msgSend)(cd, @selector(maxCallStackDepth));
+            if (mcs > 1) popts[@"maxCallStackDepth"] = @(mcs);
+        }
     } @catch (NSException *ex) { lib = nil; }
     if (!lib || !name) return nil;
     NSDictionary *consts = cv ? objc_getAssociatedObject(cv, kConst) : nil;
-    return @[lib, name, [consts copy] ?: @{}, @(dynamic)];
+    NSDictionary *linkInfo = hasStaticLink ? @{
+        @"fns": linkedFns, @"groups": linkedGroups, @"libs": linkedLibs.array,
+        @"complete": @(staticComplete && !dynamic),
+    } : @{};
+    return @[lib, name, [consts copy] ?: @{}, @(dynamic), linkInfo, popts];
 }
 static void mtl4_pso_created(id pso, NSArray *src, NSString *img) {
     if (!pso || !src) return;
@@ -7294,12 +7386,35 @@ static void mtl4_pso_created(id pso, NSArray *src, NSString *img) {
     t_ours = NO;
     fn_created(fn, lib, src[1], src[2]);
     pso_created(pso, fn, img);
-    if ([src[3] boolValue]) {
+    BOOL dyn = [src[3] boolValue];
+    NSDictionary *linkInfo = src.count > 4 ? src[4] : @{};
+    NSDictionary *popts = src.count > 5 ? src[5] : @{};
+    if (!dyn && !linkInfo.count && !popts.count) return;
+    NSMutableDictionary *p = [get_prov(pso) mutableCopy] ?: [NSMutableDictionary dictionary];
+    if (popts.count) p[@"pipeline_options"] = popts;
+    if (linkInfo.count) {
+        NSArray *fns = linkInfo[@"fns"];
+        NSDictionary *groups = linkInfo[@"groups"];
+        BOOL complete = [linkInfo[@"complete"] boolValue];
+        NSMutableDictionary *spec = [NSMutableDictionary dictionaryWithObject:fns forKey:@"linked_functions"];
+        if (groups.count) spec[@"linked_groups"] = groups;
+        NSData *j = g_blobs_on ? [NSJSONSerialization dataWithJSONObject:spec options:NSJSONWritingSortedKeys error:nil] : nil;
+        NSString *bid = j ? store_blob(j.bytes, j.length) : nil;
+        if (bid) p[@"linked_blob"] = bid;
+        else [p addEntriesFromDictionary:spec];
+        if (p[@"code_key"]) {
+            NSString *lh = bid ?: json_sha256(spec);
+            p[@"code_key"] = lh && [p[@"code_key"] isKindOfClass:[NSString class]]
+                ? [p[@"code_key"] stringByAppendingFormat:@"|linked:%@", lh] : [NSNull null];
+        }
+        p[@"linked_libraries"] = linkInfo[@"libs"] ?: @[];
+        p[@"note"] = complete ? @"linked-functions" : @"linked-functions(unsupported)";
+        if (!complete) note_unsupported(@"compute pipeline with linkedFunctions that cannot be rebuilt");
+    } else if (dyn) {
         note_unsupported(@"compute pipeline with linkedFunctions");
-        NSMutableDictionary *p = [get_prov(pso) mutableCopy];
         p[@"note"] = @"linked-functions(unsupported)";
-        set_prov(pso, p);
     }
+    set_prov(pso, p);
 }
 static void mtl4_binfn_created(id bfn, id desc, NSString *archPath, NSString *img) {
     if (!bfn) return;
