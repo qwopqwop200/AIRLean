@@ -521,7 +521,8 @@ def callIntrinsic (ins : Instr) (fi : FnInfo) (name : String) (tys : Array Ty)
     if (← getSt).mem.contains uid && op != "load" then storeValue pv vt (← fresh vt) #[] none
     if rt matches .void then return none
     return some (← fresh rt true "atomic", #[])
-  if (fam == "load" || fam == "store") && parts.contains "system_coherent" then
+  if (fam == "load" || fam == "store") &&
+      (parts.contains "system_coherent" || parts.contains "device_coherent") then
     if fam == "load" then
       let (pv, pp) := evs[0]!
       unless pv matches .p .. do abort "coherent load through unknown pointer"

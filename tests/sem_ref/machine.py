@@ -3220,7 +3220,8 @@ def _uses_atomics(m):
     for fn in m.functions.values():
         if fn.is_decl:
             if fn.name.startswith(("air.atomic.", "air.load.system_coherent",
-                                   "air.store.system_coherent")):
+                                   "air.store.system_coherent", "air.load.device_coherent",
+                                   "air.store.device_coherent")):
                 return True
             continue
         for b in fn.blocks:

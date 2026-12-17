@@ -257,6 +257,7 @@ def mayWriteDevice (m : Module) (i : Instr) : Bool :=
   | .call n _ _ _ =>
     if !(n.startsWith "air." || n.startsWith "llvm.") then true
     else n.startsWith "air.atomic.global" || n.startsWith "air.atomic.generic" ||
+      n.startsWith "air.store.system_coherent." || n.startsWith "air.store.device_coherent." ||
       ((hasSub n "memcpy" || hasSub n "memmove" || hasSub n "memset") && hasSub n ".p1") ||
       (hasSub n "simdgroup_matrix" && hasSub n "store" && hasSub n ".p1") ||
       (hasSub n "texture" && !texRead n)

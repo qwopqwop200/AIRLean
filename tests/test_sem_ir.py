@@ -1578,3 +1578,47 @@ def test_bf16_atomic_width_is_two_bytes():
     r_bug = run(buggy, n=1, extra=decls)
     assert any(f.kind == "oob-write" and f.details.get("bytes") == 2 for f in r_bug.findings), r_bug.findings
     assert run(fixed, n=1, extra=decls).findings == []
+
+
+def test_system_coherent_and_device_coherent_load_store():
+    """F1: MSL 3.2 coherent load/store (`air.load.{system,device}_coherent.*` and
+    `air.store.{system,device}_coherent.*`) model reads and writes bit-exactly with OOB checks."""
+    decls = (
+        "declare i32 @air.load.system_coherent.volatile.i32.p1i32(i32 addrspace(1)*)\n"
+        "declare void @air.store.system_coherent.volatile.i32.p1i32(i32, i32 addrspace(1)*)\n"
+        "declare i32 @air.load.device_coherent.i32.p1i32(i32 addrspace(1)*)\n"
+        "declare void @air.store.device_coherent.i32.p1i32(i32, i32 addrspace(1)*)\n"
+    )
+    buggy_sys = """  %p0 = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %v = call i32 @air.load.system_coherent.volatile.i32.p1i32(i32 addrspace(1)* %p0)
+  %o = add i32 %v, 1
+  %i = add i32 %gid, 4
+  %p1 = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
+  call void @air.store.system_coherent.volatile.i32.p1i32(i32 %o, i32 addrspace(1)* %p1)
+  ret void"""
+    fixed_sys = """  %p0 = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %v = call i32 @air.load.system_coherent.volatile.i32.p1i32(i32 addrspace(1)* %p0)
+  %o = add i32 %v, 1
+  %p1 = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid
+  call void @air.store.system_coherent.volatile.i32.p1i32(i32 %o, i32 addrspace(1)* %p1)
+  ret void"""
+    r_bug = run(buggy_sys, extra=decls)
+    assert r_bug.unsupported is None and kinds(r_bug) == ["oob-write"], r_bug.findings
+    r_fix = run(fixed_sys, extra=decls)
+    assert r_fix.unsupported is None and r_fix.findings == [], r_fix.findings
+
+    buggy_dev = """  %i = add i32 %gid, 4
+  %p0 = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %i
+  %v = call i32 @air.load.device_coherent.i32.p1i32(i32 addrspace(1)* %p0)
+  %p1 = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid
+  call void @air.store.device_coherent.i32.p1i32(i32 %v, i32 addrspace(1)* %p1)
+  ret void"""
+    fixed_dev = """  %p0 = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %v = call i32 @air.load.device_coherent.i32.p1i32(i32 addrspace(1)* %p0)
+  %p1 = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid
+  call void @air.store.device_coherent.i32.p1i32(i32 %v, i32 addrspace(1)* %p1)
+  ret void"""
+    r_dbug = run(buggy_dev, extra=decls)
+    assert r_dbug.unsupported is None and kinds(r_dbug) == ["oob-read"], r_dbug.findings
+    r_dfix = run(fixed_dev, extra=decls)
+    assert r_dfix.unsupported is None and r_dfix.findings == [], r_dfix.findings
