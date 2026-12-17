@@ -736,7 +736,7 @@ theorem select_vec {n : Nat} {t : IR.Ty} {c a b : Val} (hc : ¬ Scalar c)
     intro i hi
     have hi := List.mem_range.mp hi
     rw [select_scalar t (hs i hi), lanes_get hcs hi, lanes_get has hi, lanes_get hbs hi]
-  rcases c with _ | _ | _ | ty' | _ | xs | _
+  rcases c with _ | _ | _ | _ | ty' | _ | xs | _
   case vec =>
     rw [← list_mapM_congr body]
     unfold select; simp only [hcs, has, hbs]

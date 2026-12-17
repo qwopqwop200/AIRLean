@@ -158,8 +158,8 @@ theorem bitcast_fi (L : Layout) (k : FKind) (b : UInt64) :
   have hn8 : k.bits / 8 ≤ 8 := by cases k <;> decide
   have hb8 : 8 * (k.bits / 8) = k.bits := by cases k <;> rfl
   have hw : k.bits ≤ 64 := by cases k <;> decide
-  simp only [Concrete.bitcast, Layout.info, layoutFuel, Layout.infoF, h8, bind, Except.bind,
-    pure, Except.pure, beq_self_eq_true, ite_true]
+  simp only [Concrete.bitcast, Concrete.bitcastOk, Layout.resolve, Layout.info, layoutFuel, Layout.infoF, h8, bind, Except.bind,
+    pure, Except.pure, beq_self_eq_true, Bool.and_self, ite_true]
   have he : L.encode (.float k) (.flt k b) (k.bits / 8) =
       .ok (putLE (zeros (k.bits / 8)) 0 b (k.bits / 8),
         fill ⟨Array.replicate (k.bits / 8) stUndef⟩ 0 stInit (k.bits / 8)) := by
@@ -181,8 +181,8 @@ theorem bitcast_if (L : Layout) (k : FKind) (b : UInt64) (hb : b.toNat < 2 ^ k.b
   have hn8 : k.bits / 8 ≤ 8 := by cases k <;> decide
   have hb8 : 8 * (k.bits / 8) = k.bits := by cases k <;> rfl
   have hw : k.bits ≤ 64 := by cases k <;> decide
-  simp only [Concrete.bitcast, Layout.info, layoutFuel, Layout.infoF, h8, bind, Except.bind,
-    pure, Except.pure, beq_self_eq_true, ite_true]
+  simp only [Concrete.bitcast, Concrete.bitcastOk, Layout.resolve, Layout.info, layoutFuel, Layout.infoF, h8, bind, Except.bind,
+    pure, Except.pure, beq_self_eq_true, Bool.and_self, ite_true]
   have hm : b &&& mask k.bits = b :=
     UInt64.toNat_inj.mp (by rw [Sem.toNat_and_mask _ _ hw, Nat.mod_eq_of_lt hb])
   have he : L.encode (.int k.bits) (.int k.bits b) (k.bits / 8) =
@@ -465,6 +465,7 @@ theorem wrap64_eq (d : Int) : Concrete.wrap64 d = (BitVec.ofInt 64 d).toInt := b
 
 def gepIdx : Val → R (Nat × UInt64)
   | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
+  | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
   | _ => Concrete.unsup "vector or non-integer GEP index"
 
 private theorem gepIdx_not_vec {v : Val} {p : Nat × UInt64} (h : gepIdx v = .ok p) :

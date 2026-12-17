@@ -35,7 +35,7 @@ open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 def zeroOf (L : Layout) : Nat → Ty → Val
   | 0, t => .undef t
   | n + 1, t => match t with
-    | .int w => .int w 0
+    | .int w => if okWide w then .wide w 0 0 else .int w 0
     | .float k => .flt k 0
     | .ptr _ as => .ptr as Ptr.null
     | .vec m e => .vec (Array.replicate m (zeroOf L n e))

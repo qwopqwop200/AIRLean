@@ -203,6 +203,7 @@ theorem step_switch (s : SThread) (regs : Array Val) (m : σ) {c : Opnd} {dflt :
     step ops p nh (s.th regs) m () =
       match fetch regs c with
       | .int _ b => .next (jth s regs ((cases.find? (·.1 == b)).elim dflt (·.2))) m ()
+      | .wide _ lo hi => .next (jth s regs (if hi == 0 then (cases.find? (·.1 == lo)).elim dflt (·.2) else dflt)) m ()
       | x => if isUnset x then
           cfault s regs (insAt p s.fn s.pc) m (.unsupported "use of a local before its definition")
         else cfault s regs (insAt p s.fn s.pc) m (.poisonUse "switch condition") := by
@@ -1465,6 +1466,8 @@ theorem sswitch_ok {env : Nat → Nat} (G : Good env V bF ans) (s : SThread) (m 
   split
   · rename_i w cb hc
     exact sjump_ok (B.le_refl _) rfl fun _ regs hr => by rw [hst regs, fetch_conc hc hr]
+  · rename_i w lo hi hc
+    exact sjump_ok (B.le_refl _) rfl fun _ regs hr => by rw [hst regs, fetch_conc hc hr]
   · rename_i w ca hc
     have hcv : ∀ regs, RegsOK V s.regs regs → fetch regs c = .int w (u64 (ca.val V w)) :=
       fun regs hr => by have := hr.fetch c; rwa [hc] at this
@@ -1505,11 +1508,12 @@ theorem sswitch_ok {env : Nat → Nat} (G : Good env V bF ans) (s : SThread) (m 
         rw [hst regs, hcv regs hr]
         simp only [hn]
         rfl
-  · rename_i x hx hc
+  · rename_i x hx hxw hc
     refine sfault_ok (B.le_refl _) fun regs hr => ?_
     rw [hst regs, fetch_conc hc hr]
     cases x with
     | int w cb => exact absurd rfl (hx w cb)
+    | wide w lo hi => exact absurd rfl (hxw w lo hi)
     | _ => simp only; split <;> rfl
   · trivial
 

@@ -285,7 +285,9 @@ class Codec:
             if isinstance(t, VecType):
                 et = self.layout.resolve(t.elem)
                 if isinstance(et, IntType) and et.bits == 1:
-                    raise Unsupported("load/store of <N x i1> vectors")
+                    for i in range(t.n):
+                        self.leaves.append((off + i // 8, ("bit", i % 8), 1))
+                    return
             for fo, ft in zip(self.layout.field_offsets(t),
                               (t.fields if isinstance(t, StructType) else [t.elem] * t.n)):
                 self._flatten(ft, off + fo)
@@ -311,6 +313,8 @@ class Codec:
             return f64_from_bits(int.from_bytes(data[o:o + 8], "little"))
         if kind.__class__ is int:
             return int.from_bytes(data[o:o + n], "little") & ((1 << kind) - 1)
+        if kind.__class__ is tuple and kind[0] == "bit":
+            return (data[o] >> kind[1]) & 1
         raise Unsupported(kind)
 
     @staticmethod
@@ -319,6 +323,9 @@ class Codec:
             data[o:o + n] = (v & ((1 << (8 * n)) - 1)).to_bytes(n, "little")
         elif kind == "i1":
             data[o] = v & 1
+        elif kind.__class__ is tuple and kind[0] == "bit":
+            bit = kind[1]
+            data[o] = (data[o] & ~(1 << bit)) | ((v & 1) << bit)
         elif kind == "float":
             data[o:o + 4] = f32_bits(v).to_bytes(4, "little")
         elif kind == "half":

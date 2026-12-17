@@ -494,6 +494,29 @@ def fptoi (signed : Bool) (w : Nat) (k : FKind) (a : UInt64) : Option UInt64 :=
     let ok := if signed then -(2 ^ (w - 1) : Int) ≤ v && v < 2 ^ (w - 1) else 0 ≤ v && v < 2 ^ w
     if ok then some (intBits w v) else none
 
+/-- Wide integer (`64 < w ≤ 128`) to float (`sitofp`, `uitofp`): exact IEEE RNE rounding. -/
+def itofWide (signed : Bool) (w : Nat) (ko : FKind) (lo hi : UInt64) : FRes :=
+  let (ng, mag) : Bool × Nat :=
+    if signed then
+      let sv := wideToInt w lo hi
+      (decide (sv < 0), sv.natAbs)
+    else (false, wideToNat w lo hi)
+  if mag == 0 then ⟨0, false⟩
+  else if mag < 2 ^ 63 then ⟨rndFor ko ng (UInt64.ofNat mag) 0 false, false⟩
+  else
+    let sh := mag.log2 - 62
+    let m := mag >>> sh
+    let sticky := (mag &&& ((1 <<< sh) - 1)) != 0
+    ⟨rndFor ko ng (UInt64.ofNat m) sh sticky, false⟩
+
+/-- `fptosi` / `fptoui` to a wide integer (`64 < w ≤ 128`): truncation, poison on NaN/inf/OOB. -/
+def fptoiWide (signed : Bool) (w : Nat) (k : FKind) (a : UInt64) : Option Val :=
+  match truncI k a with
+  | none => none
+  | some v =>
+    let ok := if signed then -(2 ^ (w - 1) : Int) ≤ v && v < 2 ^ (w - 1) else 0 ≤ v && v < 2 ^ w
+    if ok then some (wideOfInt w v) else none
+
 /-- `air.convert.[su].*.f.*` (fp.air_float_to_int): truncation saturating at the destination
 range, NaN to 0, float flushed; to `bool` (w = 1): `x != 0`. -/
 def fsat (signed : Bool) (w : Nat) (k : FKind) (ftz : Bool) (a : UInt64) : UInt64 :=

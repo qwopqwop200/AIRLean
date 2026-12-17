@@ -82,6 +82,7 @@ def fkindOf : Ty → Option FKind
 
 def idxOf : Val → R (Nat × UInt64)
   | .int w b => pure (w, b)
+  | .wide w lo _ => if okWide w then pure (64, lo) else unsup s!"gep index i{w}"
   | _ => unsup "gep index"
 
 /-- Is the call's result approximate (`intrinsics.approx`): a float intrinsic not exact on the
@@ -260,8 +261,12 @@ def texCall (texs : Array Tex) (args : Array Val) : Bool :=
 def ops (L : Layout) (ftz : Bool) (rcp? : Option ByteArray := none) (peers : Peers := {})
     (texs : Array Tex := #[]) (zeroOf : Ty → Option Val := fun _ => none) :
     Ops Mem where
-  ibin op fl _ x y := Int.V.binop op (iflags fl) x y
-  icmp p _ x y := Int.V.icmpV p x y
+  ibin op fl _ x y :=
+    if Int.Wide.isWide x || Int.Wide.isWide y then Int.Wide.binop op (iflags fl) x y
+    else Int.V.binop op (iflags fl) x y
+  icmp p _ x y :=
+    if Int.Wide.isWide x || Int.Wide.isWide y then Int.Wide.icmpV p x y
+    else Int.V.icmpV p x y
   fbin op fl k x y := match Concrete.fbinOf op, x, y, rcp? with
     | some .div, .flt _ a, .flt _ b, some t =>
       if fl.contains FastDiv.fastFlag then pure (.flt k (FastDiv.fdiv t a b))
@@ -275,23 +280,34 @@ def ops (L : Layout) (ftz : Bool) (rcp? : Option ByteArray := none) (peers : Pee
     | .flt _ a, .flt _ b => pure (.int 1 (if Float.fcmp p k ftz a b then 1 else 0))
     | _, _ => unsup "fcmp"
   icast op _ d x := match d with
-    | .int w => Int.V.cast op w x
+    | .int w =>
+      if okWide w || Int.Wide.isWide x then Int.Wide.cast op w x
+      else Int.V.cast op w x
     | _ => unsup "icast"
   fcast op _ s d x := match op, s, d, x with
     | .fpext, .float k, .float ko, .flt _ a => pure (.flt ko (Float.fpext k ko ftz a))
     | .fptrunc, .float k, .float ko, .flt _ a => pure (.flt ko (Float.fptrunc k ko ftz a))
     | .sitofp, .int w, .float ko, .int _ a => pure (.flt ko (Float.itof true w ko a).bits)
     | .uitofp, .int w, .float ko, .int _ a => pure (.flt ko (Float.itof false w ko a).bits)
+    | .sitofp, .int w, .float ko, .wide _ lo hi =>
+      if okWide w then pure (.flt ko (Float.itofWide true w ko lo hi).bits) else unsup "fcast"
+    | .uitofp, .int w, .float ko, .wide _ lo hi =>
+      if okWide w then pure (.flt ko (Float.itofWide false w ko lo hi).bits) else unsup "fcast"
     | .fptosi, .float k, .int w, .flt _ a =>
-      pure ((Float.fptoi true w k a).elim (.poison (.int w)) (.int w))
+      if okWide w then pure ((Float.fptoiWide true w k a).getD (.poison (.int w)))
+      else pure ((Float.fptoi true w k a).elim (.poison (.int w)) (.int w))
     | .fptoui, .float k, .int w, .flt _ a =>
-      pure ((Float.fptoi false w k a).elim (.poison (.int w)) (.int w))
+      if okWide w then pure ((Float.fptoiWide false w k a).getD (.poison (.int w)))
+      else pure ((Float.fptoi false w k a).elim (.poison (.int w)) (.int w))
     | _, _, _, _ => unsup "fcast"
   pcast op _ d x := match op, d, x with
     | .ptrtoint, .int w, .ptr _ p => match p.toAddr? with
-      | some a => pure (.int w (a &&& mask w))
+      | some a =>
+        if okWide w then pure (wideOfNat w a.toNat)
+        else pure (.int w (a &&& mask w))
       | none => unsup "ptrtoint"
     | .inttoptr, .ptr _ as, .int _ a => pure (.ptr as (Ptr.ofAddr a))
+    | .inttoptr, .ptr _ as, .wide _ lo _ => pure (.ptr as (Ptr.ofAddr lo))
     | .addrspacecast, .ptr _ as, .ptr as0 p => pure (.ptr (if p.alloc == 0 then as else as0) p)
     | _, _, _ => unsup "pcast"
   bitcast s d x := match s, d, x with
@@ -301,7 +317,7 @@ def ops (L : Layout) (ftz : Bool) (rcp? : Option ByteArray := none) (peers : Pee
     | .float k, .float k', v => if k == k' then pure v else unsup "bitcast"
     | _, _, _ => do     -- through the bytes (a poison or undef lane spoils the bytes it covers)
       let n := (← L.info s).size
-      if n != (← L.info d).size then unsup "bitcast" else
+      if n != (← L.info d).size || !Concrete.bitcastOk L s d then unsup "bitcast" else
       let (b, st) ← L.encode s x n
       L.decode d b st 0
   pcmp p x y := match x, y with
@@ -492,6 +508,10 @@ def afterOob (L : Layout) (ins : PI) (t : Thread) : Option (Thread × Option Shd
     match fetch t.regs a with
     | .int w x =>
       let v : Val := .int w (if op == .sdiv && x == (1 : UInt64) <<< (w - 1).toUInt64 then x else 0)
+      some ({ t with pc := t.pc + 1, regs := t.regs.setIfInBounds ins.dst v, steps := t.steps + 1 },
+            some (.one { lvl := .gen }))
+    | .wide w lo hi =>
+      let v : Val := if op == .sdiv && wideToInt w lo hi == -(2 ^ (w - 1) : Int) then .wide w lo hi else .wide w 0 0
       some ({ t with pc := t.pc + 1, regs := t.regs.setIfInBounds ins.dst v, steps := t.steps + 1 },
             some (.one { lvl := .gen }))
     | _ => none

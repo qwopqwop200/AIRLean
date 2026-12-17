@@ -2559,6 +2559,7 @@ mutual
 undef). -/
 def fillVal (ones : Bool) : Val → Option Val
   | .int w _ => some (.int w (if ones then mask w else 0))
+  | .wide w _ _ => some (.wide w (if ones then 0xFFFFFFFFFFFFFFFF else 0) (if ones then mask (w - 64) else 0))
   | .flt k _ => some (.flt k (if ones then mask k.bits else 0))
   | .vec es => (fillValList ones es.toList).map fun xs => .vec xs.toArray
   | .agg es => (fillValList ones es.toList).map fun xs => .agg xs.toArray
@@ -2620,6 +2621,7 @@ def judgeNonResident {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
 /-- Value equality for loop-cycle detection (floats by bits, pointers by address). -/
 def replayValEq : Val → Val → Bool
   | .int _ a, .int _ b => a == b
+  | .wide _ l1 h1, .wide _ l2 h2 => l1 == l2 && h1 == h2
   | .flt _ a, .flt _ b => a == b
   | .ptr _ p, .ptr _ q => p == q
   | .poison _, .poison _ | .undef _, .undef _ => true

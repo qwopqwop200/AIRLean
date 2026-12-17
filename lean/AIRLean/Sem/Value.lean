@@ -30,6 +30,9 @@ inductive Val where
   /-- An integer of width `w` (1 ≤ w ≤ 64), its bits in the low `w` bits of `bits`, the rest
   zero. -/
   | int (w : Nat) (bits : UInt64)
+  /-- A wide integer of width `w` (64 < w ≤ 128): low 64 bits in `lo`, high `w - 64` bits in
+  the low bits of `hi`, upper bits zero. -/
+  | wide (w : Nat) (lo hi : UInt64)
   /-- A float: the IEEE bit pattern of format `k` in the low bits. -/
   | flt (k : FKind) (bits : UInt64)
   | ptr (as : AddrSpace) (p : Ptr)
@@ -46,6 +49,27 @@ inductive Val where
 /-- Mask of the low `w` bits (`w ≤ 64`). -/
 @[inline] def mask (w : Nat) : UInt64 :=
   if w ≥ 64 then 0xFFFFFFFFFFFFFFFF else ((1 : UInt64) <<< w.toUInt64) - 1
+
+/-- Is `w` a supported wide integer width (`64 < w ≤ 128`)? -/
+@[inline] def okWide (w : Nat) : Bool := 64 < w && w ≤ 128
+
+/-- Construct a `w`-bit wide integer (`64 < w ≤ 128`) from an unsigned `Nat` modulo `2^w`. -/
+def wideOfNat (w : Nat) (x : Nat) : Val :=
+  let m := x % 2 ^ w
+  .wide w (UInt64.ofNat (m % 2 ^ 64)) (UInt64.ofNat (m / 2 ^ 64))
+
+/-- Construct a `w`-bit wide integer (`64 < w ≤ 128`) from a signed `Int` in two's complement. -/
+def wideOfInt (w : Nat) (x : Int) : Val :=
+  wideOfNat w (x % (2 ^ w : Int)).toNat
+
+/-- Unsigned value of a `w`-bit wide integer (`64 < w ≤ 128`). -/
+def wideToNat (w : Nat) (lo hi : UInt64) : Nat :=
+  (lo.toNat + (hi &&& mask (w - 64)).toNat * 2 ^ 64) % 2 ^ w
+
+/-- Signed two's complement value of a `w`-bit wide integer (`64 < w ≤ 128`). -/
+def wideToInt (w : Nat) (lo hi : UInt64) : Int :=
+  let u := wideToNat w lo hi
+  if u ≥ 2 ^ (w - 1) then (u : Int) - (2 ^ w : Int) else (u : Int)
 
 /-- Why execution stopped at a fault. The evaluator reports the first fault of a thread with
 its instruction line; the checkers decide what kind of finding it is. -/

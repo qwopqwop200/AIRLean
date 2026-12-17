@@ -589,6 +589,7 @@ def sswitch (ins : PI) (s : SThread) (m : σ) (b : B) (c : SV) (dflt : Edge)
     (cases : Array (UInt64 × Edge)) : SOut σ :=
   match c with
   | .conc (.int _ cb) => sjump ins s m b ((cases.find? (·.1 == cb)).elim dflt (·.2))
+  | .conc (.wide _ lo hi) => sjump ins s m b (if hi == 0 then (cases.find? (·.1 == lo)).elim dflt (·.2) else dflt)
   | .int w ca =>
     if !(0 < w ∧ w ≤ 64 ∧ cases.all (·.1.toNat < 2 ^ w)) then .stop "switch widths" else
     let g := u64 (b.val w ca)
