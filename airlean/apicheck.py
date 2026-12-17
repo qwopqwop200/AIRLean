@@ -100,9 +100,16 @@ def _air_rows(t, dmap: dict) -> dict:
 
 def _signalling(t, quiet: set) -> set:
     """Command buffers that can tell the program that work in them is done (ApiRules A-OBS): an
-    event signal, or a dispatch whose kernel may hand data to the CPU through memory (an MLX
-    fence update, atomics, coherent or volatile accesses; an unknown kernel may): not `quiet`."""
-    return {s[1] for s in t.signals} | {op.cb for op in t.ops if op.kind == "dispatch" and op.n not in quiet}
+    event signal (per-CB or Metal 4 queue-level `q_signal` after commit), or a dispatch whose
+    kernel may hand data to the CPU through memory (an MLX fence update, atomics, coherent or
+    volatile accesses; an unknown kernel may): not `quiet`."""
+    qsig = set()
+    for sn, sq, _ev, _val in getattr(t, "q_signals", ()):
+        if sq:
+            for cb, c in t.cbs.items():
+                if (c.get("q") or 0) == sq and c.get("commit") is not None and c["commit"] < sn:
+                    qsig.add(cb)
+    return {s[1] for s in t.signals} | qsig | {op.cb for op in t.ops if op.kind == "dispatch" and op.n not in quiet}
 
 
 def _uses(d, bid: str) -> bool:

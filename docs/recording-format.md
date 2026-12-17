@@ -275,10 +275,11 @@ distinguishes buffers that reuse an address.
 
 ### Guard mode events
 
-Reserved for a planned guard mode of the recorder: the recorder does not write them, but
-`airlean/hazard/host.py` reads them (`host-race`). The design: at each commit the recorder
-protects the CPU pages of the command buffer's CPU-visible buffers and unprotects them in its
-first completion handler; the first CPU access to such a page traps once per flight.
+Opt-in live host-GPU race detection (`MTLREC_GUARD=1`, `recorder_env(..., guard=True)`),
+consumed by `airlean/hazard/host.py` (`host-race`). At each commit the recorder protects the
+CPU pages of the command buffer's CPU-visible buffers (`mprotect(..., PROT_NONE)`) and
+unprotects them on completion or host wait; the first CPU access to a protected page traps
+once per flight, restores `PROT_READ | PROT_WRITE`, and records a `host_access` event.
 
 | `ev` | Fields | Meaning |
 |---|---|---|
