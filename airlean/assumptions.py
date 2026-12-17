@@ -99,4 +99,14 @@ REGISTRY = {
     "NO_FORWARD_PROGRESS": Fact(
         True, "threadgroups waiting for a later threadgroup never see its write",
         ("execution.forward_progress/all_wait_for_last",), "1.3"),
+    "PACKED_FLOAT_FORMAT": Fact(
+        "OCP E4M3FN/E5M2/E2M1 RNE", "Metal 4.1 packed float pack/unpack matches OCP E4M3FN "
+        "(0x7f NaN, ±Inf saturates to ±448), E5M2 (0x7e NaN, sat/nosat overflow), and FP4 E2M1 "
+        "(low nibble = even lane, NaN -> +0.0)",
+        ("packed.numerics/e4m3fn", "packed.numerics/e5m2", "packed.numerics/fp4_e2m1"), "4.18"),
+    "MX_MATMUL2D_SCALE": Fact(
+        "UE8M0 2^(e-127); 0->0 FTZ, 255->+Inf", "Metal 4.1 MX matmul2d 32-element block scales "
+        "decode e in 1..254 bit-exactly as 2^(e-127), e=0 flushes to 0, e=255 acts as +Inf "
+        "(0*Inf->NaN); FP4 MX matmul2d is bit-exact while FP8 MX accumulation is APPROX",
+        ("packed.numerics/ue8m0", "packed.mx_matmul2d"), "4.18"),
 }
