@@ -127,6 +127,50 @@ def maxRecordBytes : Nat := 64 * 1024 * 1024
 def maxManifestDepth : Nat := 16
 def maxManifestNodes : Nat := 65536
 
+/-- Decode an LZ4 raw block (codec 3, Apple `COMPRESSION_LZ4_RAW`) with strict output cap
+`expected`. Returns `none` on truncated/corrupt input or if output would exceed `expected`. -/
+def decompressLz4Raw (raw : ByteArray) (expected : Nat) : Option ByteArray := Id.run do
+  if expected == 0 then
+    return if raw.size == 0 then some .empty else none
+  let mut out := ByteArray.emptyWithCapacity expected
+  let mut i : Nat := 0
+  let n := raw.size
+  while i < n do
+    let token := raw[i]!.toNat
+    i := i + 1
+    let mut litLen := token >>> 4
+    if litLen == 15 then
+      let mut cont := true
+      while cont do
+        if i >= n then return none
+        let extra := raw[i]!.toNat
+        i := i + 1
+        litLen := litLen + extra
+        if extra != 255 then cont := false
+    if i + litLen > n || out.size + litLen > expected then return none
+    if litLen > 0 then
+      out := out ++ raw.extract i (i + litLen)
+      i := i + litLen
+    if i >= n then break
+    if i + 2 > n then return none
+    let offset := raw[i]!.toNat ||| (raw[i + 1]!.toNat <<< 8)
+    i := i + 2
+    if offset == 0 || offset > out.size then return none
+    let mut matchLen := (token &&& 0x0f) + 4
+    if (token &&& 0x0f) == 15 then
+      let mut cont := true
+      while cont do
+        if i >= n then return none
+        let extra := raw[i]!.toNat
+        i := i + 1
+        matchLen := matchLen + extra
+        if extra != 255 then cont := false
+    if out.size + matchLen > expected then return none
+    let start := out.size - offset
+    for j in [:matchLen] do
+      out := out.push out[start + j]!
+  return some out
+
 structure Store where
   path : System.FilePath
   index : HashMap String BlobRec
@@ -143,7 +187,7 @@ def Store.open (path : System.FilePath) (notes : IO.Ref (Array String)) : IO Sto
     if hd.size < 28 then break
     let kind := hd[24]!
     let codec := hd[25]!
-    if kind > 1 || codec > 2 then corrupt s!"{path}: bad blob record at byte {pos}"
+    if kind > 1 || codec > 3 then corrupt s!"{path}: bad blob record at byte {pos}"
     let sn := Codec.le32 hd 20
     let before ← r.pos.get
     r.seek (before + sn)
@@ -173,6 +217,7 @@ def Store.record (s : Store) (id : String) : IO (UInt8 × ByteArray) := do
   let v :=
     if e.codec == 1 then (Inflate.zlib raw e.n).toOption.getD .empty
     else if e.codec == 2 then ((Inflate.zlib raw e.n).toOption.map unshuffle4).getD .empty
+    else if e.codec == 3 then (decompressLz4Raw raw e.n).getD .empty
     else raw
   let ok := raw.size == e.sn && v.size == e.n &&
     Sha256.hex ((Sha256.hash ((ByteArray.mk #[e.kind]) ++ v)).extract 0 16) == id

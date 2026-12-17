@@ -36,8 +36,9 @@ Snapshots hold the program's data, so the recorder creates the files 0600 and `l
 and `airlean record` and `check` create the recording's folder 0700.
 
 The bytes of each binding are in the blob store: its dispatch line names them (`blob`), or
-for a binding the recorder copied on the GPU, its line in `REC.gpu.jsonl` does. `setBytes`
-arguments and `REC.after.jsonl` (the bytes after completion) stay base64 in their lines. The
+for a binding the recorder copied on the GPU, its line in `REC.gpu.jsonl` does, and when
+`MTLREC_AFTER=1` its line in `REC.after.jsonl` does too (`blob`, falling back to inline `data`
+base64 only when no blob store is open). `setBytes` arguments stay base64 in their lines. The
 reader loads snapshot bytes only when the analysis uses them (`recording.Blob`), and keeps at
 most 256 MiB of them loaded. It reads the dispatch file as a stream (`recording.iter_dispatches`,
 1024 dispatches completed at a time); what a reader keeps is the dispatches' lines without
@@ -380,7 +381,7 @@ content:
 | 16-19 | content length (uint32, little-endian) |
 | 20-23 | stored length (uint32, little-endian) |
 | 24 | kind: 0 bytes, 1 manifest |
-| 25 | codec: 0 stored as is, 1 zlib, 2 4-byte byte-plane shuffle + zlib (whichever is smallest; controlled by `MTLREC_BLOB_CODEC` and `MTLREC_BLOB_LEVEL`) |
+| 25 | codec: 0 stored as is, 1 zlib, 2 4-byte byte-plane shuffle + zlib, 3 LZ4 raw block (controlled by `MTLREC_BLOB_CODEC` = `auto`/`zlib`/`shuffle-zlib`/`lz4` and `MTLREC_BLOB_LEVEL`) |
 | 26-27 | zero |
 
 A line names a record by its id in hex (32 characters). Content that fits in a single 64 KiB
@@ -401,9 +402,11 @@ copies the blobs into `recording.jsonl.blobs` and strips `blobs_path`).
 
 ## After lines
 
-`{seq, index, data, status, pid, epoch}`: the bytes `[offset, length)` of buffer `index` of
+`{seq, index, blob | data, status, pid, epoch}`: the bytes `[offset, length)` of buffer `index` of
 dispatch `seq` when its command buffer completed (`status`, an `MTLCommandBufferStatus`).
-`data` is null for a buffer the recorder could not read (a private buffer of a failed command
+When a blob store is open, the bytes are stored in `REC.blobs` and referenced by `blob` (32-char
+hex id); older recordings or runs without a blob store use inline base64 `data`.
+`blob`/`data` is null for a buffer the recorder could not read (a private buffer of a failed command
 buffer, or one over the snapshot cap).
 
 ## Versions

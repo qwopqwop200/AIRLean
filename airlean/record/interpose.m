@@ -103,6 +103,7 @@
 #import <objc/runtime.h>
 #import <objc/message.h>
 #import <CommonCrypto/CommonDigest.h>
+#include <compression.h>
 #include <zlib.h>
 #include <pthread.h>
 #include <signal.h>
@@ -430,6 +431,66 @@ static BOOL is_dirty(id buf) {
     UNLOCK;
     return d;
 }
+// Staging buffer pool for private/GPU snapshots: power-of-2 buckets [4 KiB .. 16 MiB],
+// bounded at 64 MiB total. Uses its own lock so it never nests with g_lock or g_blob_lock.
+#define STAGE_POOL_MIN_SHIFT 12          // 4 KiB
+#define STAGE_POOL_MAX_SHIFT 24          // 16 MiB
+#define STAGE_POOL_BUCKETS (STAGE_POOL_MAX_SHIFT - STAGE_POOL_MIN_SHIFT + 1)
+#define STAGE_POOL_MAX_PER_BUCKET 8
+#define STAGE_POOL_MAX_TOTAL (64ull << 20)
+static pthread_mutex_t g_stage_lock;
+static id<MTLDevice> g_stage_dev;
+static NSMutableArray *g_stage_buckets[STAGE_POOL_BUCKETS];
+static unsigned long long g_stage_total;
+
+static int stage_bucket_for(NSUInteger n, NSUInteger *out_sz) {
+    NSUInteger sz = 1ul << STAGE_POOL_MIN_SHIFT;
+    int idx = 0;
+    while (sz < n && idx + 1 < STAGE_POOL_BUCKETS) { sz <<= 1; idx++; }
+    if (sz < n) return -1;
+    if (out_sz) *out_sz = sz;
+    return idx;
+}
+
+static id<MTLBuffer> stage_acquire(id<MTLDevice> dev, NSUInteger n) {
+    if (!dev || !n) return nil;
+    NSUInteger bsz = n;
+    int idx = stage_bucket_for(n, &bsz);
+    if (idx >= 0) {
+        pthread_mutex_lock(&g_stage_lock);
+        if (g_stage_dev == dev && g_stage_buckets[idx].count > 0) {
+            id<MTLBuffer> buf = g_stage_buckets[idx].lastObject;
+            [g_stage_buckets[idx] removeLastObject];
+            g_stage_total -= bsz;
+            pthread_mutex_unlock(&g_stage_lock);
+            return buf;
+        }
+        pthread_mutex_unlock(&g_stage_lock);
+        return [dev newBufferWithLength:bsz options:MTLResourceStorageModeShared];
+    }
+    return [dev newBufferWithLength:n options:MTLResourceStorageModeShared];
+}
+
+static void stage_release(id<MTLBuffer> buf) {
+    if (!buf) return;
+    NSUInteger len = buf.length;
+    if (len < (1ul << STAGE_POOL_MIN_SHIFT) || len > (1ul << STAGE_POOL_MAX_SHIFT)) return;
+    if ((len & (len - 1)) != 0) return;
+    int idx = stage_bucket_for(len, NULL);
+    if (idx < 0) return;
+    id<MTLDevice> dev = buf.device;
+    pthread_mutex_lock(&g_stage_lock);
+    if (!g_stage_dev) g_stage_dev = dev;
+    if (g_stage_dev == dev && g_stage_total + len <= STAGE_POOL_MAX_TOTAL) {
+        if (!g_stage_buckets[idx]) g_stage_buckets[idx] = [NSMutableArray array];
+        if (g_stage_buckets[idx].count < STAGE_POOL_MAX_PER_BUCKET) {
+            [g_stage_buckets[idx] addObject:buf];
+            g_stage_total += len;
+        }
+    }
+    pthread_mutex_unlock(&g_stage_lock);
+}
+
 // Copy a private buffer's bytes through a blit on our own queue (synchronously).  Only used
 // when no incomplete command buffer touches the buffer, so its contents are final.
 static NSData *private_snapshot(id<MTLBuffer> b, NSUInteger off, NSUInteger len) {
@@ -439,16 +500,20 @@ static NSData *private_snapshot(id<MTLBuffer> b, NSUInteger off, NSUInteger len)
     if (!g_snapq) g_snapq = [dev newCommandQueue];
     id<MTLCommandQueue> q = g_snapq;
     UNLOCK;
-    id<MTLBuffer> st = [dev newBufferWithLength:len options:MTLResourceStorageModeShared];
+    t_depth++;
+    id<MTLBuffer> st = stage_acquire(dev, len);
+    t_depth--;
     id<MTLCommandBuffer> cb = st ? [q commandBuffer] : nil;
     id<MTLBlitCommandEncoder> be = [cb blitCommandEncoder];
-    if (!be) return nil;
+    if (!be) { stage_release(st); return nil; }
     [be copyFromBuffer:b sourceOffset:off toBuffer:st destinationOffset:0 size:len];
     [be endEncoding];
     [cb commit];
     [cb waitUntilCompleted];
     if (cb.status != MTLCommandBufferStatusCompleted) return nil;
-    return [NSData dataWithBytes:st.contents length:len];
+    NSData *out = [NSData dataWithBytes:st.contents length:len];
+    stage_release(st);
+    return out;
 }
 
 // --------------------------------------------------------------------------- output
@@ -456,12 +521,10 @@ static NSData *private_snapshot(id<MTLBuffer> b, NSUInteger off, NSUInteger len)
 // serialised or written is dropped and a meta "note" line names it (seq of a dispatch or an
 // after-snapshot, n of an event); the analysis then reports the run as not trustworthy.
 
-// Append one line (or one blob record: no newline) under the file lock (other processes of the
-// recording append to the same file). A failed write is cut off again, so the file stays one
-// JSON object per line. Returns 0 or the errno of the failure.
-static int append(FILE *f, const void *p, size_t n, BOOL line) {
+// Append bytes to `f` while the caller holds flock(fileno(f), LOCK_EX). A failed write is cut
+// off again so the file stays well-formed. Returns 0 or the errno of the failure.
+static int append_locked(FILE *f, const void *p, size_t n, BOOL line) {
     int fd = fileno(f);
-    flock(fd, LOCK_EX);
     off_t end = lseek(fd, 0, SEEK_END);
     int err = 0;
     if (fwrite(p, 1, n, f) != n || (line && fputc('\n', f) == EOF) || fflush(f) != 0) {
@@ -470,6 +533,15 @@ static int append(FILE *f, const void *p, size_t n, BOOL line) {
         clearerr(f);
         if (end >= 0) (void)ftruncate(fd, end);
     }
+    return err;
+}
+
+// Append one line (or one blob record: no newline) under the file lock (other processes of the
+// recording append to the same file).
+static int append(FILE *f, const void *p, size_t n, BOOL line) {
+    int fd = fileno(f);
+    flock(fd, LOCK_EX);
+    int err = append_locked(f, p, n, line);
     flock(fd, LOCK_UN);
     return err;
 }
@@ -523,16 +595,85 @@ static BOOL write_line(FILE *f, NSDictionary *obj) {
 // snapshots of one buffer share the chunks that did not change) and stored as a manifest
 // record listing the chunks' ids. A record: id (16 bytes: the start of SHA-256 over the kind
 // byte and the content), content length and stored length (uint32 LE), kind (0 bytes,
-// 1 manifest), codec (0 none, 1 zlib, 2 4-byte shuffle + zlib), 2 zero bytes; then the stored content. A line names a
-// record by its id in hex. The budget (MTLREC_MAX_BYTES) counts the stored bytes.
+// 1 manifest), codec (0 none, 1 zlib, 2 4-byte shuffle + zlib, 3 LZ4 raw), 2 zero bytes; then
+// the stored content. A line names a record by its id in hex. The budget (MTLREC_MAX_BYTES)
+// counts the stored bytes.
 #define BLOB_CHUNK (64u << 10)
 #define BLOB_ID 16
-static NSMutableSet *g_blob_ids;      // NSData ids of the records this image wrote or saw in shared store
-static pthread_mutex_t g_blob_lock;   // the store's index and its compression buffers
+
+typedef struct {
+    uint8_t *keys;   // cap * BLOB_ID bytes
+    uint8_t *used;   // cap bytes (0 empty, 1 occupied)
+    size_t cap;      // power of 2
+    size_t len;
+} BlobIdSet;
+
+static BlobIdSet g_blob_set;          // C open-addressing hash set of written/preloaded blob ids
+static pthread_mutex_t g_blob_lock;   // protects g_blob_set, g_src_blobs, and g_blobs writes
 static NSMutableDictionary *g_src_blobs;  // source text -> its blob id (sources repeat)
 static NSString *g_shared_blobs_path; // non-nil when MTLREC_BLOB_FILE shares one blob store across runs
-static int g_blob_codec;              // 0 auto (min of raw, zlib, shuffle4+zlib), 1 zlib only, 2 shuffle4+zlib
+static int g_blob_codec;              // 0 auto (min of raw, zlib, shuffle4+zlib), 1 zlib, 2 shuffle4+zlib, 3 lz4
 static int g_blob_level = 1;          // zlib compression level 1..9
+
+static BOOL blobset_grow(BlobIdSet *s, size_t new_cap) {
+    uint8_t *nk = calloc(new_cap, BLOB_ID);
+    uint8_t *nu = calloc(new_cap, 1);
+    if (!nk || !nu) { free(nk); free(nu); return NO; }
+    size_t mask = new_cap - 1;
+    for (size_t i = 0; i < s->cap; i++) {
+        if (!s->used[i]) continue;
+        const uint8_t *k = s->keys + i * BLOB_ID;
+        uint64_t h = 0;
+        memcpy(&h, k, 8);
+        size_t pos = (size_t)h & mask;
+        while (nu[pos]) pos = (pos + 1) & mask;
+        memcpy(nk + pos * BLOB_ID, k, BLOB_ID);
+        nu[pos] = 1;
+    }
+    free(s->keys);
+    free(s->used);
+    s->keys = nk;
+    s->used = nu;
+    s->cap = new_cap;
+    return YES;
+}
+
+static BOOL blobset_has(const BlobIdSet *s, const uint8_t id[BLOB_ID]) {
+    if (!s->cap) return NO;
+    uint64_t h = 0;
+    memcpy(&h, id, 8);
+    size_t mask = s->cap - 1;
+    size_t pos = (size_t)h & mask;
+    while (s->used[pos]) {
+        if (memcmp(s->keys + pos * BLOB_ID, id, BLOB_ID) == 0) return YES;
+        pos = (pos + 1) & mask;
+    }
+    return NO;
+}
+
+static void blobset_add(BlobIdSet *s, const uint8_t id[BLOB_ID]) {
+    if (!s->cap) {
+        if (!blobset_grow(s, 1024)) return;
+    } else if ((s->len + 1) * 10 >= s->cap * 7) {
+        if (!blobset_grow(s, s->cap * 2)) return;
+    }
+    uint64_t h = 0;
+    memcpy(&h, id, 8);
+    size_t mask = s->cap - 1;
+    size_t pos = (size_t)h & mask;
+    while (s->used[pos]) {
+        if (memcmp(s->keys + pos * BLOB_ID, id, BLOB_ID) == 0) return;
+        pos = (pos + 1) & mask;
+    }
+    memcpy(s->keys + pos * BLOB_ID, id, BLOB_ID);
+    s->used[pos] = 1;
+    s->len++;
+}
+
+static void blobset_clear(BlobIdSet *s) {
+    if (s->used && s->cap) memset(s->used, 0, s->cap);
+    s->len = 0;
+}
 
 static void blob_id(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB_ID]) {
     CC_SHA256_CTX c;
@@ -556,7 +697,7 @@ static void shuffle4(uint8_t *dst, const uint8_t *src, size_t n) {
 }
 
 static void preload_blob_ids(FILE *fp) {
-    if (!fp || !g_blob_ids) return;
+    if (!fp) return;
     int fd = fileno(fp);
     if (fd < 0) return;
     flock(fd, LOCK_SH);
@@ -569,75 +710,189 @@ static void preload_blob_ids(FILE *fp) {
             uint32_t sn = 0;
             memcpy(&sn, hd + 20, 4);
             uint8_t kind = hd[24], codec = hd[25];
-            if (kind > 1 || codec > 2) break;
+            if (kind > 1 || codec > 3) break;
             if ((off_t)sn > sz - pos - 28) break;
-            [g_blob_ids addObject:[NSData dataWithBytes:hd length:BLOB_ID]];
+            blobset_add(&g_blob_set, hd);
             pos += 28 + (off_t)sn;
         }
     }
     flock(fd, LOCK_UN);
 }
 
-// Store one record (n <= 4 GiB) unless this image (or shared store) did already. NO when it cannot be written.
-static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB_ID]) {
-    static uint8_t *z, *z2, *shuf;
-    static uLong zcap, z2cap, shufcap;
-    blob_id(kind, p, n, id);
-    NSData *key = [NSData dataWithBytes:id length:BLOB_ID];
-    pthread_mutex_lock(&g_blob_lock);
-    BOOL ok = [g_blob_ids containsObject:key];
-    if (!ok && g_blobs) {
-        uLong need = compressBound((uLong)n) + 32;
-        if (need > zcap) { free(z); z = malloc(need); zcap = z ? need : 0; }
-        uint8_t codec = 0;
-        const uint8_t *body = p;
-        uLong best_len = (uLong)n;
-        if (g_blob_codec != 2 && z) {
-            uLongf zn = zcap - 32;
-            if (compress2(z + 32, &zn, p, (uLong)n, g_blob_level) == Z_OK && zn < best_len) {
-                codec = 1;
-                body = z + 32;
-                best_len = zn;
+// Pack one blob record [28-byte header | body] into a newly allocated buffer (caller frees).
+// Runs completely outside g_blob_lock so concurrent threads compress in parallel.
+static uint8_t *pack_record(uint8_t kind, const uint8_t *p, size_t n, const uint8_t id[BLOB_ID],
+                            size_t *out_len) {
+    uint8_t codec = 0;
+    const uint8_t *body = p;
+    size_t best_len = n;
+    uint8_t *z1 = NULL, *z2 = NULL, *shuf = NULL;
+
+    if (g_blob_codec == 3 && n > 0) {
+        size_t cap = n + 64;
+        z1 = malloc(cap);
+        if (z1) {
+            size_t lz = compression_encode_buffer(z1, cap, p, n, NULL, COMPRESSION_LZ4_RAW);
+            if (lz > 0 && lz < best_len) {
+                codec = 3;
+                body = z1;
+                best_len = lz;
             }
         }
-        if (kind == 0 && n >= 64 && g_blob_codec != 1) {
-            if (n > shufcap) { free(shuf); shuf = malloc(n); shufcap = shuf ? n : 0; }
-            if (need > z2cap) { free(z2); z2 = malloc(need); z2cap = z2 ? need : 0; }
-            if (shuf && z2) {
-                shuffle4(shuf, p, n);
-                uLongf zn2 = z2cap - 32;
-                if (compress2(z2 + 32, &zn2, shuf, (uLong)n, g_blob_level) == Z_OK && zn2 < best_len) {
-                    codec = 2;
-                    body = z2 + 32;
-                    best_len = zn2;
+    } else if (n > 0) {
+        uLong zcap = compressBound((uLong)n);
+        if (g_blob_codec != 2) {
+            z1 = malloc(zcap);
+            if (z1) {
+                uLongf zn = zcap;
+                if (compress2(z1, &zn, p, (uLong)n, g_blob_level) == Z_OK && zn < best_len) {
+                    codec = 1;
+                    body = z1;
+                    best_len = (size_t)zn;
                 }
             }
         }
-        uint32_t len[2] = {(uint32_t)n, (uint32_t)best_len};
-        uint8_t head[32] = {0};
-        memcpy(head, id, BLOB_ID);
-        memcpy(head + BLOB_ID, len, 8);
-        head[24] = kind;
-        head[25] = codec;
-        NSMutableData *rec = [NSMutableData dataWithBytes:head length:28];
-        [rec appendBytes:body length:len[1]];
-        int shared_fd = g_shared_blobs_path ? fileno(g_blobs) : -1;
-        if (shared_fd >= 0) flock(shared_fd, LOCK_EX);
-        ok = append(g_blobs, rec.bytes, rec.length, NO) == 0;
-        if (shared_fd >= 0) {
-            fflush(g_blobs);
-            flock(shared_fd, LOCK_UN);
+        // In auto mode (0), skip redundant shuffle4+zlib when zlib already cut size by >= 80%.
+        BOOL try_shuf = (kind == 0 && n >= 64 && g_blob_codec != 1) &&
+                        (g_blob_codec == 2 || best_len * 5 > n);
+        if (try_shuf) {
+            shuf = malloc(n);
+            z2 = malloc(zcap);
+            if (shuf && z2) {
+                shuffle4(shuf, p, n);
+                uLongf zn2 = zcap;
+                if (compress2(z2, &zn2, shuf, (uLong)n, g_blob_level) == Z_OK && zn2 < best_len) {
+                    codec = 2;
+                    body = z2;
+                    best_len = (size_t)zn2;
+                }
+            }
         }
+    }
+
+    size_t total = 28 + best_len;
+    uint8_t *rec = malloc(total);
+    if (rec) {
+        uint32_t lens[2] = {(uint32_t)n, (uint32_t)best_len};
+        memset(rec, 0, 28);
+        memcpy(rec, id, BLOB_ID);
+        memcpy(rec + BLOB_ID, lens, 8);
+        rec[24] = kind;
+        rec[25] = codec;
+        if (best_len) memcpy(rec + 28, body, best_len);
+        *out_len = total;
+    }
+    free(z1);
+    free(z2);
+    free(shuf);
+    return rec;
+}
+
+typedef struct {
+    uint8_t *buf;
+    size_t len;
+    size_t cap;
+    uint8_t (*ids)[BLOB_ID];
+    size_t n_ids;
+    size_t cap_ids;
+} BlobBatch;
+
+static void batch_free(BlobBatch *b) {
+    free(b->buf);
+    free(b->ids);
+    b->buf = NULL; b->ids = NULL;
+    b->len = b->cap = b->n_ids = b->cap_ids = 0;
+}
+
+static BOOL batch_has(const BlobBatch *b, const uint8_t id[BLOB_ID]) {
+    for (size_t i = 0; i < b->n_ids; i++)
+        if (memcmp(b->ids[i], id, BLOB_ID) == 0) return YES;
+    return NO;
+}
+
+static BOOL batch_append(BlobBatch *b, const uint8_t id[BLOB_ID], const uint8_t *rec, size_t rlen) {
+    if (b->len + rlen > b->cap) {
+        size_t nc = b->cap ? b->cap * 2 : 65536;
+        while (nc < b->len + rlen) nc *= 2;
+        uint8_t *nb = realloc(b->buf, nc);
+        if (!nb) return NO;
+        b->buf = nb;
+        b->cap = nc;
+    }
+    if (b->n_ids + 1 > b->cap_ids) {
+        size_t nc = b->cap_ids ? b->cap_ids * 2 : 32;
+        uint8_t (*ni)[BLOB_ID] = realloc(b->ids, nc * BLOB_ID);
+        if (!ni) return NO;
+        b->ids = ni;
+        b->cap_ids = nc;
+    }
+    memcpy(b->buf + b->len, rec, rlen);
+    b->len += rlen;
+    memcpy(b->ids[b->n_ids++], id, BLOB_ID);
+    return YES;
+}
+
+// Flush a batch of packed records under one g_blob_lock + one flock + one fwrite/fflush.
+static BOOL flush_batch(const BlobBatch *b) {
+    if (!b->len) return YES;
+    pthread_mutex_lock(&g_blob_lock);
+    BOOL ok = NO;
+    if (g_blobs) {
+        int fd = fileno(g_blobs);
+        flock(fd, LOCK_EX);
+        ok = append_locked(g_blobs, b->buf, b->len, NO) == 0;
+        flock(fd, LOCK_UN);
         if (ok) {
-            [g_blob_ids addObject:key];
-            g_out_bytes += rec.length;
+            for (size_t i = 0; i < b->n_ids; i++) blobset_add(&g_blob_set, b->ids[i]);
+            g_out_bytes += b->len;
         }
     }
     pthread_mutex_unlock(&g_blob_lock);
     return ok;
 }
 
+// Store one record (n <= 4 GiB) unless this image (or shared store) did already. NO when it cannot be written.
+static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB_ID]) {
+    blob_id(kind, p, n, id);
+    pthread_mutex_lock(&g_blob_lock);
+    BOOL have = blobset_has(&g_blob_set, id);
+    BOOL has_file = g_blobs != NULL;
+    pthread_mutex_unlock(&g_blob_lock);
+    if (have) return YES;
+    if (!has_file) return NO;
+
+    size_t rlen = 0;
+    uint8_t *rec = pack_record(kind, p, n, id, &rlen);
+    if (!rec) return NO;
+
+    pthread_mutex_lock(&g_blob_lock);
+    BOOL ok = blobset_has(&g_blob_set, id);
+    if (!ok && g_blobs) {
+        int fd = fileno(g_blobs);
+        flock(fd, LOCK_EX);
+        ok = append_locked(g_blobs, rec, rlen, NO) == 0;
+        flock(fd, LOCK_UN);
+        if (ok) {
+            blobset_add(&g_blob_set, id);
+            g_out_bytes += rlen;
+        }
+    }
+    pthread_mutex_unlock(&g_blob_lock);
+    free(rec);
+    return ok;
+}
+
 static NSString *hex(const uint8_t *p, size_t n) {
+    static const char kHex[] = "0123456789abcdef";
+    char buf[BLOB_ID * 2 + 1];
+    if (n == BLOB_ID) {
+        for (size_t i = 0; i < BLOB_ID; i++) {
+            buf[2 * i] = kHex[p[i] >> 4];
+            buf[2 * i + 1] = kHex[p[i] & 0xf];
+        }
+        buf[BLOB_ID * 2] = '\0';
+        return [NSString stringWithUTF8String:buf];
+    }
     NSMutableString *h = [NSMutableString stringWithCapacity:2 * n];
     for (size_t i = 0; i < n; i++) [h appendFormat:@"%02x", p[i]];
     return h;
@@ -645,7 +900,8 @@ static NSString *hex(const uint8_t *p, size_t n) {
 
 // Store bytes p[0, n) starting at byte offset `buf_start` in their buffer: chunks are cut on
 // BLOB_CHUNK boundaries relative to buffer start 0 so windows of one large buffer at different
-// offsets share interior chunks. Returns the record id (hex), or nil on error.
+// offsets share interior chunks. Compresses outside g_blob_lock and writes all new chunks +
+// manifest in one batched flock/fwrite. Returns the record id (hex), or nil on error.
 static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
     uint8_t id[BLOB_ID];
     if (n > (1ull << 32) - 1) return nil;
@@ -655,15 +911,69 @@ static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
     size_t rest = n - first;
     size_t k = 1 + (rest + BLOB_CHUNK - 1) / BLOB_CHUNK;
     uint8_t *ids = malloc(k * BLOB_ID);
-    BOOL ok = ids != NULL;
-    if (ok) ok = put_record(0, (const uint8_t *)p, first, ids);
+    if (!ids) return nil;
+
+    // 1) Hash all chunks outside g_blob_lock
+    const uint8_t *base = (const uint8_t *)p;
+    blob_id(0, base, first, ids);
     size_t off = first;
-    for (size_t i = 1; ok && i < k; i++) {
+    for (size_t i = 1; i < k; i++) {
         size_t clen = MIN((size_t)BLOB_CHUNK, n - off);
-        ok = put_record(0, (const uint8_t *)p + off, clen, ids + i * BLOB_ID);
+        blob_id(0, base + off, clen, ids + i * BLOB_ID);
         off += clen;
     }
-    ok = ok && put_record(1, ids, k * BLOB_ID, id);
+    blob_id(1, ids, k * BLOB_ID, id);
+
+    // 2) Single lock check to find which chunks + manifest are missing
+    uint8_t *need = calloc(k + 1, 1);
+    if (!need) { free(ids); return nil; }
+    pthread_mutex_lock(&g_blob_lock);
+    BOOL has_file = g_blobs != NULL;
+    BOOL manifest_known = blobset_has(&g_blob_set, id);
+    if (!manifest_known && has_file) {
+        for (size_t i = 0; i < k; i++)
+            need[i] = !blobset_has(&g_blob_set, ids + i * BLOB_ID);
+        need[k] = 1;
+    }
+    pthread_mutex_unlock(&g_blob_lock);
+
+    if (manifest_known) {
+        free(need);
+        free(ids);
+        return hex(id, BLOB_ID);
+    }
+    if (!has_file) {
+        free(need);
+        free(ids);
+        return nil;
+    }
+
+    // 3) Compress all missing chunks + manifest outside g_blob_lock into one contiguous batch
+    BlobBatch batch = {0};
+    BOOL ok = YES;
+    off = 0;
+    for (size_t i = 0; ok && i < k; i++) {
+        size_t clen = (i == 0) ? first : MIN((size_t)BLOB_CHUNK, n - off);
+        const uint8_t *cid = ids + i * BLOB_ID;
+        if (need[i] && !batch_has(&batch, cid)) {
+            size_t rlen = 0;
+            uint8_t *rec = pack_record(0, base + off, clen, cid, &rlen);
+            ok = rec != NULL && batch_append(&batch, cid, rec, rlen);
+            free(rec);
+        }
+        off += clen;
+    }
+    if (ok && need[k]) {
+        size_t rlen = 0;
+        uint8_t *rec = pack_record(1, ids, k * BLOB_ID, id, &rlen);
+        ok = rec != NULL && batch_append(&batch, id, rec, rlen);
+        free(rec);
+    }
+
+    // 4) Single g_blob_lock + flock + fwrite/fflush for the whole buffer
+    if (ok) ok = flush_batch(&batch);
+    batch_free(&batch);
+    free(need);
     free(ids);
     return ok ? hex(id, BLOB_ID) : nil;
 }
@@ -1651,17 +1961,28 @@ static RecCB *cb_state_q(id cb, long qid, int unretained) {
         for (NSArray *a in afters) {
             id<MTLBuffer> b = a[2];
             NSUInteger off = [a[3] unsignedLongValue];
-            id data = [NSNull null];
+            const void *ptr = NULL;
+            size_t len = 0;
+            size_t align_off = off;
             if (a[4] != [NSNull null]) {          // private buffer, copied by our trailing blit
                 id<MTLBuffer> sb = a[4];
-                if (done.status == MTLCommandBufferStatusCompleted)
-                    data = [[NSData dataWithBytes:sb.contents length:sb.length] base64EncodedStringWithOptions:0];
-            } else if (cpu_visible(b) && b.length >= off && b.length - off <= g_snap_max) {
-                data = [[NSData dataWithBytes:(uint8_t *)b.contents + off length:b.length - off]
-                        base64EncodedStringWithOptions:0];
+                if (done.status == MTLCommandBufferStatusCompleted && sb.contents) {
+                    ptr = sb.contents;
+                    len = sb.length;
+                }
+            } else if (cpu_visible(b) && b.length >= off && b.length - off <= g_snap_max && b.contents) {
+                ptr = (const uint8_t *)b.contents + off;
+                len = b.length - off;
             }
-            write_line(g_after, @{@"seq": a[0], @"index": a[1], @"data": data,
-                                  @"status": @((NSInteger)done.status)});
+            if (ptr && g_blobs) {
+                NSString *blob = store_blob_aligned(ptr, len, align_off);
+                write_line(g_after, @{@"seq": a[0], @"index": a[1], @"blob": blob ?: [NSNull null],
+                                      @"status": @((NSInteger)done.status)});
+            } else {
+                id data = ptr ? [[NSData dataWithBytes:ptr length:len] base64EncodedStringWithOptions:0] : [NSNull null];
+                write_line(g_after, @{@"seq": a[0], @"index": a[1], @"data": data,
+                                      @"status": @((NSInteger)done.status)});
+            }
         }
         cb_done(st);
         t_depth--;
@@ -2045,7 +2366,7 @@ static void encode_gpu_snapshots(id<MTLComputeCommandEncoder> enc, RecEnc *e, id
         for (NSArray *p in plans) {
             id<MTLBuffer> b = p[0];
             NSUInteger start = [p[1] unsignedLongValue], n = [p[2] unsignedLongValue];
-            id<MTLBuffer> st = pso ? [dev newBufferWithLength:n options:MTLResourceStorageModeShared] : nil;
+            id<MTLBuffer> st = pso ? stage_acquire(dev, n) : nil;
             if (!st) continue;
             uint64_t ga = 0;
             @try { ga = b.gpuAddress; } @catch (NSException *ex) {}
@@ -2105,8 +2426,10 @@ static void write_gpu_snaps(RecCB *s, MTLCommandBufferStatus status) {
         NSArray *g = gs[i];
         id<MTLBuffer> st = g[3];
         NSString *blob = nil;
-        if (status == MTLCommandBufferStatusCompleted && st.contents)
+        if (status == MTLCommandBufferStatusCompleted && st.contents) {
             blob = store_blob_aligned(st.contents, [g[4] unsignedLongValue], [g[2] unsignedLongValue]);
+            stage_release(st);
+        }
         NSMutableDictionary *l = [NSMutableDictionary dictionaryWithDictionary:
             @{@"buffer": g[1], @"start": g[2], @"len": g[4], @"blob": blob ?: (id)[NSNull null],
               @"status": @((NSInteger)status)}];
@@ -5730,6 +6053,7 @@ static void init_lock(void) {
     pthread_mutexattr_settype(&a, PTHREAD_MUTEX_RECURSIVE);
     pthread_mutex_init(&g_lock, &a);
     pthread_mutex_init(&g_blob_lock, NULL);
+    pthread_mutex_init(&g_stage_lock, NULL);
 }
 
 static void new_epoch(void) {
@@ -5741,8 +6065,8 @@ static void new_epoch(void) {
 // The child has only the forking thread: it gets a fresh lock, a new epoch, and its own open
 // file descriptions (shared ones would make flock() order nothing between parent and child).
 // Its counters continue the parent's. Metal itself does not work in a fork child.
-static void fork_prepare(void) { pthread_mutex_lock(&g_blob_lock); LOCK; }
-static void fork_parent(void) { UNLOCK; pthread_mutex_unlock(&g_blob_lock); }
+static void fork_prepare(void) { pthread_mutex_lock(&g_stage_lock); pthread_mutex_lock(&g_blob_lock); LOCK; }
+static void fork_parent(void) { UNLOCK; pthread_mutex_unlock(&g_blob_lock); pthread_mutex_unlock(&g_stage_lock); }
 static void fork_child(void) {
     init_lock();
     new_epoch();
@@ -5908,7 +6232,7 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
             }
         if (!g_shared_blobs_path) {
             // the new store holds none of the old one's blobs: store everything again
-            [g_blob_ids removeAllObjects];
+            blobset_clear(&g_blob_set);
             [g_src_blobs removeAllObjects];
         }
         g_out_path = strdup(path);
@@ -5962,7 +6286,6 @@ __attribute__((constructor)) static void mtlrec_init(void) {
         if (g_gpu_snap) g_gpu = open_side(out, ".gpu.jsonl");
         s = getenv("MTLREC_GPU_INFLIGHT");
         if (s && *s) g_gpu_inflight_max = strtoull(s, NULL, 10);
-        g_blob_ids = [NSMutableSet new];
         g_src_blobs = [NSMutableDictionary new];
         s = getenv("MTLREC_BLOB_CODEC");
         if (s && *s) {
@@ -5970,14 +6293,15 @@ __attribute__((constructor)) static void mtlrec_init(void) {
             else if (strcmp(s, "shuffle-zlib") == 0 || strcmp(s, "shuffle4-zlib") == 0) {
                 g_blob_codec = 2;
                 g_blob_level = 6;
-            } else g_blob_codec = 0;
+            } else if (strcmp(s, "lz4") == 0) g_blob_codec = 3;
+            else g_blob_codec = 0;
         }
         s = getenv("MTLREC_BLOB_LEVEL");
         if (s && *s) {
             long lv = strtol(s, NULL, 10);
             if (lv >= 1 && lv <= 9) g_blob_level = (int)lv;
         }
-        if (g_snapshot) {
+        if (g_snapshot || g_after_on) {
             const char *bf = getenv("MTLREC_BLOB_FILE");
             if (bf && *bf) {
                 g_blobs = open_shared_blobs(bf);

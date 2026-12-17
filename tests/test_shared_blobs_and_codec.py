@@ -150,7 +150,7 @@ def test_shuffle4_zlib_codec_beats_zlib_and_matches_lean(tmp_path):
 
 def test_blob_store_rejects_unknown_codec(tmp_path):
     bad = tmp_path / "bad.jsonl.blobs"
-    # 28-byte header with codec=3 (unsupported)
-    bad.write_bytes(struct.pack("<16sIIBB2x", b"\x00" * 16, 4, 4, 0, 3) + b"abcd")
+    # 28-byte header with codec=4 (unsupported)
+    bad.write_bytes(struct.pack("<16sIIBB2x", b"\x00" * 16, 4, 4, 0, 4) + b"abcd")
     with pytest.raises(ToolError, match="bad blob record"):
         recording.open_store(tmp_path / "bad.jsonl")

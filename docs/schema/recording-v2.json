@@ -487,6 +487,8 @@
         "index": {"type": "integer"},
         "pid": {"$ref": "#/$defs/u64"},
         "epoch": {"$ref": "#/$defs/u64"},
+        "status": {"$ref": "#/$defs/u64"},
+        "blob": {"oneOf": [{"$ref": "#/$defs/blob_id"}, {"type": "null"}]},
         "data": {"oneOf": [{"$ref": "#/$defs/base64"}, {"type": "null"}]}
       }
     }
