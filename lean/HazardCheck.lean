@@ -168,7 +168,8 @@ def tierS : Tier → String
 
 def relS : Rel → String
   | .concurrent => "concurrent-encoder" | .partialBarrier => "concurrent-encoder-partial-barrier"
-  | .crossEncoder => "cross-encoder" | .crossCB => "cross-command-buffer"
+  | .crossEncoder => "cross-encoder" | .crossEncoderMtl4 => "cross-encoder-mtl4"
+  | .crossCB => "cross-command-buffer"
   | .crossQueue => "cross-queue" | .crossQueueTracked => "cross-queue-tracked"
   | .icbCall => "icb-call"
 

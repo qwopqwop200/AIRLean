@@ -310,17 +310,19 @@ def test_metal4_ordering_rules(exe, tmp_path):
     """Metal 4 ordering in CmdOrder/HazardRules: intra-encoder barriers (vis != 0 orders, vis == 0
     is partial/SUSPECT), consumer/producer queue barriers (same CB & across CBs on one queue),
     fences with compute stages, queue events (cross-queue & host wait), no automatic hazard
-    tracking on tracked buffers, and conservative SUSPECT cap on unordered Metal 4 races."""
+    tracking on tracked buffers, DEFINITE on measured Metal 4 relations (intra, cross-encoder,
+    cross-CB, cross-queue), and SUSPECT cap on unmeasured Metal 4 cases (vis=0 barriers, mixed
+    Metal 3/4, blits, ICBs)."""
     tracked = {"ev": "buffer", "uid": 9, "hazard": "tracked"}
     op = lambda enc, cb: {"ev": "dispatch", "enc": enc, "cb": cb, "bufs": [["x", 9]]}  # noqa: E731
 
-    # 1. Intra-encoder: unordered (SUSPECT cap), vis=1 ordered, vis=0 partial/SUSPECT
+    # 1. Intra-encoder: unordered (DEFINITE, measured 50/50), vis=1 ordered, vis=0 partial/SUSPECT
     def intra(bar):
         return [tracked, {"ev": "mtl4", "q": 100}, {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
                 {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1},
                 op(10, 1), *bar, op(10, 1), {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100}]
 
-    assert _m4_check(exe, tmp_path, "intra_none", intra([])) == ("u", ["u", "concurrent-encoder", "suspect"])
+    assert _m4_check(exe, tmp_path, "intra_none", intra([])) == ("u", ["u", "concurrent-encoder", "definite"])
     assert _m4_check(exe, tmp_path, "intra_ok", intra([
         {"ev": "barrier", "enc": 10, "after": _M4_DISP, "before": _M4_DISP, "vis": 1}])) == (
         "o", ["o", "concurrent-encoder-partial-barrier", "none"])
@@ -338,7 +340,7 @@ def test_metal4_ordering_rules(exe, tmp_path):
                    {"ev": "cb", "cb": 2, "q": 0, "unretained": 1, "mtl4": 1},
                    {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
                    {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 100}]
-    assert _m4_check(exe, tmp_path, "no_track_cb", no_track_cb) == ("u", ["u", "cross-command-buffer", "suspect"])
+    assert _m4_check(exe, tmp_path, "no_track_cb", no_track_cb) == ("u", ["u", "cross-command-buffer", "definite"])
 
     # 3. Consumer & producer queue barriers: same CB and across CBs on the same queue
     def same_cb_qb(qb1, qb2):
@@ -348,13 +350,15 @@ def test_metal4_ordering_rules(exe, tmp_path):
                 {"ev": "enc", "enc": 20, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, *qb2, op(20, 1),
                 {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 1, "q": 100}]
 
-    assert _m4_check(exe, tmp_path, "qb_same_none", same_cb_qb([], []))[0] == "u"
+    assert _m4_check(exe, tmp_path, "qb_same_none", same_cb_qb([], [])) == (
+        "u", ["u", "cross-encoder-mtl4", "definite"])
     assert _m4_check(exe, tmp_path, "qb_same_cons", same_cb_qb([], [
         {"ev": "q_barrier", "enc": 20, "cb": 1, "kind": "consumer", "after": _M4_DISP, "before": _M4_DISP, "vis": 1}]))[0] == "o"
     assert _m4_check(exe, tmp_path, "qb_same_prod", same_cb_qb([
         {"ev": "q_barrier", "enc": 10, "cb": 1, "kind": "producer", "after": _M4_DISP, "before": _M4_DISP, "vis": 1}], []))[0] == "o"
     assert _m4_check(exe, tmp_path, "qb_same_vis0", same_cb_qb([], [
-        {"ev": "q_barrier", "enc": 20, "cb": 1, "kind": "consumer", "after": _M4_DISP, "before": _M4_DISP, "vis": 0}]))[0] == "u"
+        {"ev": "q_barrier", "enc": 20, "cb": 1, "kind": "consumer", "after": _M4_DISP, "before": _M4_DISP, "vis": 0}])) == (
+        "u", ["u", "cross-encoder-mtl4", "suspect"])
 
     # Across CBs on same queue
     cross_cons = no_track_cb[:9] + [
@@ -396,3 +400,37 @@ def test_metal4_ordering_rules(exe, tmp_path):
                  {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
                  {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 200}]
     assert _m4_check(exe, tmp_path, "q_ev_host", q_ev_host)[0] == "o"
+
+    # 6. Cross-queue Metal 4 without event (even on tracked buffer) is DEFINITE ("cross-queue")
+    q2_none = [tracked, {"ev": "mtl4", "q": 100}, {"ev": "mtl4", "q": 200},
+               {"ev": "cb", "cb": 1, "q": 0, "unretained": 1, "mtl4": 1},
+               {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(10, 1),
+               {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1, "q": 100},
+               {"ev": "cb", "cb": 2, "q": 0, "unretained": 1, "mtl4": 1},
+               {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
+               {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 200}]
+    assert _m4_check(exe, tmp_path, "q2_none", q2_none) == ("u", ["u", "cross-queue", "definite"])
+
+    # 7. Unmeasured Metal 4 cases stay SUSPECT: mixed Metal 3/4, Metal 4 blit, Metal 4 ICB
+    mixed_m3_m4 = [{"ev": "buffer", "uid": 9, "hazard": "untracked"}, {"ev": "mtl4", "q": 200},
+                   {"ev": "cb", "cb": 1, "q": 100, "unretained": 0},
+                   {"ev": "enc", "enc": 10, "cb": 1, "kind": "compute", "concurrent": 0}, op(10, 1),
+                   {"ev": "end", "enc": 10}, {"ev": "commit", "cb": 1},
+                   {"ev": "cb", "cb": 2, "q": 0, "unretained": 1, "mtl4": 1},
+                   {"ev": "enc", "enc": 20, "cb": 2, "kind": "compute", "concurrent": 1, "mtl4": 1}, op(20, 2),
+                   {"ev": "end", "enc": 20}, {"ev": "commit", "cb": 2, "q": 200}]
+    assert _m4_check(exe, tmp_path, "mixed_m3_m4", mixed_m3_m4) == ("u", ["u", "cross-queue", "suspect"])
+
+    # Metal 4 blit and ICB in ctx stay SUSPECT
+    p_blit = tmp_path / "m4_blit.events.jsonl"
+    p_blit.write_text("".join(json.dumps(dict(e, pid=1, n=i)) + "\n" for i, e in enumerate(no_track_cb)))
+    (tb,) = hazard.load_traces(p_blit).values()
+    mw = lambda op_, u_: True  # noqa: E731
+    a, b = tb.ops[0], tb.ops[-1]
+    u = next(iter(a.bufs))
+    for ctx_extra in ({"blits": [b.n], "icb": []}, {"blits": [], "icb": [a.n]}):
+        q = {"trace": trace_rows(tb, mw, {}),
+             "ctx": {**ctx_extra, "mtl4": True, "efault": False},
+             "order": [[a.n, b.n, u]], "race": [[a.n, b.n, u, [_M4_BYTE]]]}
+        (ans,) = _ask(exe, [q])
+        assert ans["race"][0] == ["u", "cross-command-buffer", "suspect"]

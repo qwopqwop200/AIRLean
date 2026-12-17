@@ -43,7 +43,7 @@ inductive Tier where
 /-- `Order.relation`, refined as `Order.ordered` does (partial barriers, tracked buffers across
 queues). -/
 inductive Rel where
-  | concurrent | partialBarrier | crossEncoder | crossCB | crossQueue | crossQueueTracked | icbCall
+  | concurrent | partialBarrier | crossEncoder | crossEncoderMtl4 | crossCB | crossQueue | crossQueueTracked | icbCall
   deriving DecidableEq, Repr
 
 /-- Read after write, write after read, write after write (`a` encoded before `b`). -/
@@ -53,11 +53,14 @@ inductive Dir where
 
 /-- `races.OBSERVED_UNORDERED`: the unordered relations MEASURED to overlap on Apple M4, in
 every direction (docs/apple-gpu.md 6): one concurrent encoder without a barrier, two commands of
-one `executeCommandsInBuffer` call in a serial encoder without `setBarrier` between them,
-untracked buffers across command buffers of one queue, untracked buffers across queues. -/
+one `executeCommandsInBuffer` call in a serial encoder without `setBarrier` between them, two
+Metal 4 compute encoders of one command buffer without a queue barrier or fence
+(`hazards.ordering_mtl4`), untracked buffers (or Metal 4 operations) across command buffers of
+one queue, and untracked buffers (or Metal 4 operations) across queues. -/
 def measured : Rel → Dir → Bool
   | .concurrent, _ => true
   | .icbCall, _ => true
+  | .crossEncoderMtl4, _ => true
   | .crossCB, _ => true
   | .crossQueue, _ => true
   | _, _ => false
@@ -132,9 +135,10 @@ def relation (a b : Op) (u : Nat) : Rel :=
     if (t.enc a.enc).any (!·.concurrent) && decide (InCall t a b) then .icbCall
     else if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier
     else .concurrent
-  else if a.cb = b.cb then .crossEncoder
+  else if a.cb = b.cb then
+    if isMtl4 t a && isMtl4 t b then .crossEncoderMtl4 else .crossEncoder
   else if ∃ ca ∈ (t.cb a.cb).toList, ∃ cb ∈ (t.cb b.cb).toList, ca.q ≠ 0 ∧ ca.q = cb.q then .crossCB
-  else if t.untracked u = true then .crossQueue
+  else if t.untracked u = true || (isMtl4 t a && isMtl4 t b) then .crossQueue
   else .crossQueueTracked
 
 /-- What the trace says beyond `Trace`: the blit operations, the indirect command buffer
@@ -156,23 +160,42 @@ def icbAfterDirect (cx : Ctx) (a b : Op) : Bool :=
   !cx.icb.contains x.n &&
     cx.icb.any fun n => x.n < n && n ≤ y.n && t.ops.any fun o => o.n == n && o.enc == x.enc
 
+/-- A Metal 4 queue barrier on the earlier operation's encoder (as producer) or the later
+operation's encoder (as consumer) that did not order them (e.g. `MTL4VisibilityOptionNone` or
+non-compute stages). On Apple M4 (`hazards.ordering_mtl4`, `enc2_qbar_vis0`) a `vis = 0` queue
+barrier never overlapped (0 of 50 runs in each direction), so such pairs stay SUSPECT. -/
+def partialMtl4QBarrier (a b : Op) : Bool :=
+  let (x, y) := if a.n ≤ b.n then (a, b) else (b, a)
+  t.qBarriers.any fun qb =>
+    (qb.isProducer && qb.enc == x.enc) || (!qb.isProducer && qb.enc == y.enc)
+
 /-- The measured relations still SUSPECT, because that case was never
 measured to overlap or something the recording cannot show may order the pair: MLX fast-synch
-fence kernels or a Metal 4 queue in the process (across command buffers and queues), an unknown
-queue (across queues), two blits, a blit in a command buffer ahead of the dispatch's in one
-queue, an ordinary dispatch followed by an indirect command in a concurrent encoder. -/
+fence kernels, unmeasured Metal 4 cases (Metal 3 cross-CB/queue alongside a Metal 4 queue,
+mixed Metal 3/4 pairs, Metal 4 blits or ICBs, or a partial/`vis = 0` Metal 4 queue barrier), an
+opaque pass, an unknown queue (across queues), two blits, a blit in a command buffer ahead of
+the dispatch's in one queue, or an ordinary dispatch followed by an indirect command in a
+concurrent encoder. -/
 def unmeasured (cx : Ctx) (a b : Op) (r : Rel) : Bool :=
   let cross := r == .crossCB || r == .crossQueue
+  let crossM4 := cross || r == .crossEncoderMtl4
   let ba := cx.blits.contains a.n
   let bb := cx.blits.contains b.n
+  let m4a := isMtl4 t a
+  let m4b := isMtl4 t b
+  let bothM4 := m4a && m4b
+  let anyM4 := m4a || m4b
   let knownQ (o : Op) : Bool := match t.cb o.cb with | some c => c.q != 0 | none => false
   let ahead : Bool :=
     let (bl, ot) := if ba then (a, b) else (b, a)
     match queuedOf t bl.cb, queuedOf t ot.cb with
     | some qb, some qo => decide (qb < qo)
     | _, _ => true
-  (cross && !t.mlx.isEmpty) || ((cross && cx.mtl4) || isMtl4 t a || isMtl4 t b) ||
-    (cross && cx.opaquePass) ||
+  (crossM4 && !t.mlx.isEmpty) ||
+    ((cross && cx.mtl4 && !bothM4) || (m4a != m4b) ||
+      (anyM4 && (ba || bb || cx.icb.contains a.n || cx.icb.contains b.n)) ||
+      (bothM4 && partialMtl4QBarrier t a b)) ||
+    (crossM4 && cx.opaquePass) ||
     (r == .crossQueue && !(knownQ a && knownQ b)) ||
     (ba && bb) || (r == .crossCB && ba != bb && ahead) ||
     (r == .concurrent && icbAfterDirect t cx a b)

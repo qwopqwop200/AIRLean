@@ -936,11 +936,34 @@ Commands of one execute call run concurrently even in a serial encoder unless `s
 orders them. In a concurrent encoder an ICB command overlaps everything encoded after it, but
 nothing encoded after an ICB command that follows an ordinary dispatch overlapped that dispatch.
 
+**Metal 4 ordering** (`hazards.ordering_mtl4`, 50 runs each on M4 Pro, RAW / WAR / WAW, using
+default tracked `MTLBuffer`s — Metal 4 performs no automatic hazard tracking):
+
+| Setup | RAW | WAR | WAW |
+|---|---|---|---|
+| one `MTL4ComputeCommandEncoder`, no barrier | 50/50 | 50/50 | 50/50 |
+| ... + `barrierAfterEncoderStages:` with `vis = None` (`0`) or `Device` (`1`) | 0 | 0 | 0 |
+| two Metal 4 encoders of one command buffer, no barrier/fence | 50/50 | 50/50 | 50/50 |
+| ... + consumer `q_barrier` with `vis = None` (`0`) | 0 | 0 | 0 |
+| ... + consumer/producer `q_barrier` (`vis = Device`) or fence | 0 | 0 | 0 |
+| two Metal 4 command buffers of one queue (separate or same commit), no barrier | 50/50 | 49–50/50 | 50/50 |
+| ... + consumer or producer `q_barrier` (`vis = Device`) | 0 | 0 | 0 |
+| two Metal 4 command queues, no event | 50/50 | 50/50 | 50/50 |
+| ... + `signalEvent` / `waitForEvent` on the queues | 0 | 0 | 0 |
+
+Unlike Metal 3, Metal 4 encoders of one command buffer overlap (50/50 in all three directions), and
+default tracked buffers do not serialise command buffers on one queue or across queues. Both
+intra-encoder and queue barriers with `MTL4VisibilityOptionNone` (`vis = 0`) never overlapped on
+M4 Pro (0/50) even though the spec does not guarantee memory visibility.
+
 **AIRLean:** `airlean/hazard/` reports an unordered conflicting pair (`dispatch-race`) DEFINITE
-only for the relations observed to overlap here (a concurrent encoder without a barrier;
-untracked buffers across command buffers or queues), in all three directions. Lean decides the
-tier (`hazardcheck`; the measured relation is a named hypothesis in
-`lean/AIRLean/HazardRules.lean`).
+only for the relations observed to overlap here (a concurrent encoder without a barrier; two
+Metal 4 compute encoders of one command buffer without a queue barrier or fence, relation
+`cross-encoder-mtl4`; untracked buffers or Metal 4 dispatches across command buffers or queues),
+in all three directions. Lean decides the tier (`hazardcheck`; the measured relation is a named
+hypothesis in `lean/AIRLean/HazardRules.lean`). Metal 4 pairs with a `vis = 0`/partial barrier,
+Metal 4 blits or ICBs, mixed Metal 3/4 pairs, and Metal 3 cross-CB/queue pairs in a process with
+a Metal 4 queue stay SUSPECT.
 
 - A blit pair is DEFINITE only where blits overlapped: not when the blit's command buffer is ahead
   of the dispatch's in one queue, and never for two blits.

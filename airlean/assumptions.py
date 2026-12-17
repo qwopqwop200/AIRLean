@@ -126,4 +126,10 @@ REGISTRY = {
         "decode e in 1..254 bit-exactly as 2^(e-127), e=0 flushes to 0, e=255 acts as +Inf "
         "(0*Inf->NaN); FP4 MX matmul2d is bit-exact while FP8 MX accumulation is APPROX",
         ("packed.numerics/ue8m0", "packed.mx_matmul2d"), "4.18"),
+    "MTL4_ORDERING": Fact(
+        "intra, cross-encoder, cross-CB, cross-queue overlap (49-50/50); vis=0 barriers 0/50",
+        "Metal 4 compute dispatches without barriers/fences/events overlap in RAW/WAR/WAW even on "
+        "tracked buffers across encoders, command buffers, and queues; vis=0 barriers never "
+        "overlapped on M4 Pro",
+        ("hazards.ordering_mtl4",), "6"),
 }
