@@ -550,7 +550,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                        triage: bool = False, gpu_workers: Optional[int] = None,
                        rec=None, only: Optional[set] = None,
                        threadgroups: Optional[str] = None, witness: bool = False,
-                       cache_ctx: Optional[str] = None, unchanged: frozenset = frozenset(),
+                       cache_ctx: Optional[str] = None, cache_ctx_a: Optional[str] = None,
+                       cache_ctx_b: Optional[str] = None, unchanged: frozenset = frozenset(),
                        deadline: Optional[float] = None, budget: Optional[float] = None,
                        changed_code: frozenset = frozenset(), journal=None) -> Analysis:
     """rec: the recording path; its events file lets stage A chain outputs into the next
@@ -574,16 +575,16 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     apple = {d.key(): why for d in sel if (why := apple_origin(d))}
     from . import cache
     from .pipeline import tag_code
-    keys = {d.key(): cache.launch_key(d, cache_ctx) for d in sel} if cache_ctx else {}
-    stored = {k: cache.get(key) for k, key in keys.items() if key}
+    ctx_a = cache_ctx_a if cache_ctx_a is not None else cache_ctx
+    ctx_b = cache_ctx_b if cache_ctx_b is not None else cache_ctx
+    keys_a = {d.key(): cache.launch_key(d, ctx_a) for d in sel} if ctx_a else {}
+    stored_a = {k: cache.get(key) for k, key in keys_a.items() if key}
     if journal is not None:
         for d in sel:
             dk = d.key()
-            ent = stored.setdefault(dk, {})
+            ent = stored_a.setdefault(dk, {})
             if "a" not in ent and (ja := journal.get("a", dk)):
                 ent["a"] = ja
-            if "b" not in ent and (jb := journal.get("b", dk)):
-                ent["b"] = jb
     served_a = set()
     replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
     from .dispatch import ContentStore, use_content_store
@@ -593,17 +594,20 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     store_cm.__enter__()
     try:
         if gpu:
+            from .gpucheck import GpuCheck, check_dispatches, with_reconstructed_inputs
             sealed = seal.active() is not None
             for d in sel:
-                if e := stored.get(d.key(), {}).get("a"):
+                if e := stored_a.get(d.key(), {}).get("a"):
                     if sealed and any(x.get("tier") in (CONFIRMED, DEFINITE) for x in e.get("findings") or ()):
                         continue
                     served_a.add(d.key())
                     out.stats["gpu:" + e["status"]] += 1
                     replays.append([*d.key(), e["status"], True, e.get("why", "")])
-                    found += tag_code([cache.finding(x, d) for x in e["findings"]], d)
+                    cached_f = tag_code([cache.finding(x, d) for x in e["findings"]], d)
+                    found += cached_f
+                    gres[d.key()] = GpuCheck(dispatch=d, status=e["status"], inputs_exact=True,
+                                             findings=cached_f, error=e.get("why") or None)
             todo = only if not served_a else {d.key() for d in sel} - served_a
-            from .gpucheck import check_dispatches, with_reconstructed_inputs
             pos = {id(d): i for i, d in enumerate(ds)}
             unique = len({d.key() for d in ds}) == len(ds)   # not so before format 1.1 (an exec)
             reconstructed = 0
@@ -637,11 +641,12 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
                     a_entry = {"status": r.status, "findings": [
                         f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""}
-                    cache.put(keys.get(r.dispatch.key()), "a", a_entry)
+                    cache.put(keys_a.get(r.dispatch.key()), "a", a_entry)
                     if journal is not None:
                         journal.record("a", r.dispatch.key(), a_entry)
-            gres = {r.dispatch.key(): r for r in res}
-            sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres else d for d in sel]
+            gres.update({r.dispatch.key(): r for r in res})
+            sel = [with_reconstructed_inputs(d, gres[d.key()]) if d.key() in gres and gres[d.key()].inputs else d
+                   for d in sel]
             for r in res:
                 r.inputs = {}
             out.stats["inputs-reconstructed"] = reconstructed
@@ -649,11 +654,24 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
         if sem:
             if workers > 1:
                 sel = [_spill_dispatch(d, store) for d in sel]
+            # Compute stage B keys after stage A chaining so reconstructed exact-input launches
+            # participate in the result cache too.
+            if ctx_b and ctx_b == ctx_a and not gpu:
+                keys_b, stored_b = keys_a, stored_a
+            else:
+                keys_b = {d.key(): cache.launch_key(d, ctx_b) for d in sel} if ctx_b else {}
+                stored_b = {k: cache.get(key) for k, key in keys_b.items() if key}
+            if journal is not None:
+                for d in sel:
+                    dk = d.key()
+                    ent = stored_b.setdefault(dk, {})
+                    if "b" not in ent and (jb := journal.get("b", dk)):
+                        ent["b"] = jb
             exact = {d.key(): _inputs_exact(d) for d in sel}
             cached_truncated: set = set()
 
             def _serve_b(d: Dispatch):
-                e = stored.get(d.key(), {}).get("b")
+                e = stored_b.get(d.key(), {}).get("b")
                 if not e:
                     return None
                 if seal.active() is not None and any(
@@ -697,7 +715,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 # Never pollute the cache with budget-skipped or budget-clamped truncated results
                 if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
                         or r.how == BUDGET or (getattr(r, "budget_clamped", False) and r.time_limited)):
-                    cache.put(keys.get(r.dispatch.key()), "b", _stored(r))
+                    cache.put(keys_b.get(r.dispatch.key()), "b", _stored(r))
                 # per launch, before findings merge: a capped copy must not stand in for the finding
                 # of another launch of the same code (stage A gives no DEFINITE to cap)
                 cap_apple([*r.findings, *(getattr(r, "symb_findings", None) or ())], apple)
@@ -719,7 +737,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 out.status.tool_failures.append(f"the symbolic stage failed on {len(failed)} launch "
                                                 f"signatures ({failed[0]})")
         out.coverage = coverage(ds, reps if sem else None, only, replays, unchanged, rec)
-        if cache_ctx:
+        if ctx_a or ctx_b:
             by_sig = {launch_signature(r.dispatch): r for r in reps if getattr(r, "cached", False)}
             out.coverage.from_cache = sum(1 for d in sel if (not gpu or d.key() in served_a)
                                           and (not sem or launch_signature(d) in by_sig))
@@ -988,12 +1006,16 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
     if not changed_code and o.unchanged:
         changed_code = frozenset(c for c in code.values() if c[1] and c not in o.unchanged)
     ctx = None
+    ctx_a = None
+    ctx_b = None
     # a certificate needs the AIR file of this run
     ctx_opts = {"gpu": gpu, "sem": o.sem, "repeats": o.repeats, "symb": o.symb,
                 "sem_time_limit": o.sem_time_limit, "threadgroups": o.threadgroups}
     if o.cache and not o.witness:
-        from .cache import context
+        from .cache import context, context_a, context_b
         ctx = context(ctx_opts)
+        ctx_a = context_a(repeats=o.repeats)
+        ctx_b = context_b(sem_time_limit=o.sem_time_limit, symb=o.symb, threadgroups=o.threadgroups)
     run_journal = None
     if o.resume and not o.witness:
         from .cache import context
@@ -1028,6 +1050,7 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
                              workers=o.workers, symb=o.symb, triage=o.triage,
                              gpu_workers=o.gpu_workers, rec=rec, only=only,
                              threadgroups=o.threadgroups, witness=o.witness, cache_ctx=ctx,
+                             cache_ctx_a=ctx_a, cache_ctx_b=ctx_b,
                              unchanged=unchanged, deadline=deadline, budget=o.budget,
                              changed_code=changed_code, journal=run_journal)
     if run_journal is not None and not res.status.interrupted and not any(

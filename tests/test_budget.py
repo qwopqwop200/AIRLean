@@ -81,8 +81,7 @@ def test_risk_ordering_prioritises_changed_then_cached_truncated_then_rest(tmp_p
     d_changed = _launch(2, "k_changed", "kernel void k_changed() {}")
     ds = [d_rest, d_trunc, d_changed]
 
-    ctx = cache.context({"gpu": False, "sem": True, "repeats": 3, "symb": False,
-                         "sem_time_limit": 60, "threadgroups": None})
+    ctx = cache.context_b(sem_time_limit=60, symb=False, threadgroups=None)
     # Pre-populate cache with a truncated (time_limited=True) entry for k_trunc
     k_trunc_key = cache.launch_key(d_trunc, ctx)
     assert k_trunc_key is not None
