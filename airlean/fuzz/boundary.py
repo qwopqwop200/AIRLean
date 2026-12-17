@@ -122,11 +122,17 @@ def budget_bytes(max_gb: float | None = None) -> int:
 
 # ----------------------------------------------------------------------------- size source
 
-def _is_size_pool(seq) -> bool:
-    """A choice among sizes (gen.BOUNDARY, REDUCE_N, MED, SMALL and their slices)."""
-    return (isinstance(seq, (list, tuple)) and len(seq) >= 8
-            and all(isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in seq)
-            and max(seq) >= SMALL_MAX and list(seq) == sorted(seq))
+def _is_size_pool(seq, *, broad: bool = False) -> bool:
+    """A choice among sizes (gen.BOUNDARY, REDUCE_N, MED, SMALL and their slices); with
+    `broad=True` (used for ops whose generators draw sizes from smaller pools), also matches
+    positive integer pools of length >= 3 with max >= 4."""
+    if not isinstance(seq, (list, tuple)):
+        return False
+    if not all(isinstance(v, (int, np.integer)) and not isinstance(v, bool) for v in seq):
+        return False
+    if broad:
+        return len(seq) >= 3 and all(int(v) >= 1 for v in seq) and max(int(v) for v in seq) >= 4
+    return len(seq) >= 8 and max(seq) >= SMALL_MAX and list(seq) == sorted(seq)
 
 
 def _is_dtype_choice(seq) -> bool:
@@ -135,34 +141,88 @@ def _is_dtype_choice(seq) -> bool:
         for v in seq)
 
 
+class _BoundaryRng:
+    """Proxy over `np.random.Generator` that records scalar `integers(low, high)` size draws
+    for `BoundaryCtx(..., rng_fallback=True)` while keeping every value strictly in `[low, high)`."""
+
+    def __init__(self, rng, ctx: BoundaryCtx):
+        self._rng = rng
+        self._ctx = ctx
+
+    def integers(self, low, high=None, size=None, dtype=np.int64, endpoint=False):
+        if size is None and not self._ctx._in_internal:
+            lo = 0 if high is None else int(low)
+            hi_excl = (int(low) if high is None else int(high)) + (1 if endpoint else 0)
+            if lo >= 0 and hi_excl - lo >= 2:
+                return self._ctx._draw_range(lo, hi_excl)
+        return self._rng.integers(low, high=high, size=size, dtype=dtype, endpoint=endpoint)
+
+    def __getattr__(self, name):
+        return getattr(self._rng, name)
+
+
 class BoundaryCtx(G.Ctx):
     """Generator context whose `pin`-th size draw returns `target` and whose other size draws
     are small (<= small_max). A size draw is Ctx.size, one dimension of Ctx.shape, or a choice
-    from a size pool. `narrow`: dtype choices return the narrowest dtype offered."""
+    from a size pool (and with `rng_fallback=True`, also scalar `ctx.rng.integers(lo, hi)` and
+    smaller positive-int pools). `narrow`: dtype choices return the narrowest dtype offered."""
 
-    def __init__(self, rng, lib, target=None, pin=0, narrow=False, small_max=SMALL_MAX):
+    def __init__(self, rng, lib, target=None, pin=0, narrow=False, small_max=SMALL_MAX,
+                 rng_fallback: bool = False):
         super().__init__(rng, lib)
+        self._raw_rng = rng
+        self.rng_fallback = rng_fallback
+        self.rng = _BoundaryRng(rng, self) if rng_fallback else rng
         self.target, self.pin, self.narrow, self.small_max = target, pin, narrow, small_max
         self.draws = 0
         self.dtypes = set()
+        self._in_internal = False
 
-    def _draw(self, pool, cap=None):
-        """A size draw. The pinned value is clamped to the largest boundary value within the
-        generator's own range (the pool's maximum, or `cap`): its reference and checks are
-        sized for that range."""
+    def _raw_choice(self, seq, p=None):
+        self._in_internal = True
+        try:
+            return super().choice(seq, p)
+        finally:
+            self._in_internal = False
+
+    def _draw_range(self, lo: int, hi_excl: int) -> int:
+        """Scalar range draw in `[lo, hi_excl)` (strictly honoring generator bounds)."""
+        i, self.draws = self.draws, self.draws + 1
+        hi = hi_excl - 1
+        if i == self.pin and self.target is not None:
+            if lo <= self.target <= hi:
+                return int(self.target)
+            if self.target > hi:
+                edges = [v for v in SIZE_EDGES if lo <= v <= hi]
+                return int(max(edges)) if edges else hi
+            return lo
+        small_hi = min(hi_excl, max(lo + 1, self.small_max + 1))
+        return int(self._raw_rng.integers(lo, small_hi))
+
+    def _draw(self, pool, cap=None, *, member_only: bool = False):
+        """A size draw. When `member_only` is True (an explicit choice list), the returned value
+        is always a member of `pool` so per-op invariants (group sizes, Hadamard multiples) hold."""
         i, self.draws = self.draws, self.draws + 1
         if i == self.pin and self.target is not None:
+            if member_only and pool:
+                vals = sorted({int(v) for v in pool})
+                if self.target in vals:
+                    return int(self.target)
+                le = [v for v in vals if v <= self.target]
+                return int(le[-1]) if le else int(vals[0])
             top = cap or max(pool or G.BOUNDARY)
             return int(self.target) if self.target <= top else max([v for v in SIZE_EDGES if v <= top] or [1])
-        small = [int(s) for s in (pool or G.SMALL) if 1 <= s <= self.small_max] or [1, 2, 3]
-        return int(super().choice(small))
+        small = [int(s) for s in (pool or G.SMALL) if 1 <= s <= self.small_max]
+        if not small:
+            small = sorted({int(s) for s in pool})[:2] if (member_only and pool) else [1, 2, 3]
+        return int(self._raw_choice(small))
 
     def size(self, pool=None, small_bias=0.5):
         return self._draw(pool or G.BOUNDARY)
 
     def shape(self, ndim=None, pool=None, cap=G.MAX_ELEMS, allow_zero=False):
         if ndim is None:
-            ndim = int(super().choice([1, 1, 2, 2, 2, 3, 3, 4]))
+            ndim = int(self._raw_choice([1, 1, 2, 2, 2, 3, 3, 4]))
         first = self.draws
         sh = [self._draw(pool, cap) for _ in range(ndim)]
         pinned = self.pin - first if self.target is not None else -1
@@ -174,19 +234,20 @@ class BoundaryCtx(G.Ctx):
         return tuple(sh)
 
     def choice(self, seq, p=None):
-        if _is_size_pool(seq):
-            return self._draw(seq)
+        if _is_size_pool(seq, broad=self.rng_fallback):
+            return self._draw(seq, member_only=self.rng_fallback)
         if _is_dtype_choice(seq):
-            d = min(seq, key=D.itemsize) if self.narrow else super().choice(seq, p)
+            d = min(seq, key=D.itemsize) if self.narrow else self._raw_choice(seq, p)
             self.dtypes.add(d)
             return d
-        return super().choice(seq, p)
+        return self._raw_choice(seq, p)
 
 
 @dataclass(frozen=True)
 class Knobs:
     sizes: int          # size draws per case (0: the generator has no shape parameter)
     dtypes: tuple       # dtypes of its cases
+    rng_fallback: bool = False
 
 
 _KNOBS: dict = {}
@@ -205,7 +266,18 @@ def knobs(spec, n: int = 4) -> Knobs:
             except Exception:  # noqa: BLE001  (a generator that fails on small sizes)
                 pass
             sizes = max(sizes, ctx.draws)
-        _KNOBS[key] = Knobs(sizes, tuple(sorted(dts)))
+        fb = False
+        if sizes == 0:
+            fb = True
+            for s in range(n):
+                ctx = BoundaryCtx(np.random.default_rng(s), spec.lib, rng_fallback=True)
+                try:
+                    c = spec.gen(ctx)
+                    dts.add(c.dtype)
+                except Exception:  # noqa: BLE001
+                    pass
+                sizes = max(sizes, ctx.draws)
+        _KNOBS[key] = Knobs(sizes, tuple(sorted(dts)), rng_fallback=fb)
     return _KNOBS[key]
 
 
@@ -213,8 +285,10 @@ def size_case(spec, seed: int):
     """The size-source case of `seed`: bits 0-5 pick the boundary value (SIZE_EDGES), bits 6-11
     the size draw it pins (modulo the draws this case makes)."""
     ei, pin = seed & 63, (seed >> 6) & 63
+    fb = knobs(spec).rng_fallback
     for _ in range(2):
-        ctx = BoundaryCtx(np.random.default_rng(seed), spec.lib, SIZE_EDGES[ei % len(SIZE_EDGES)], pin)
+        ctx = BoundaryCtx(np.random.default_rng(seed), spec.lib, SIZE_EDGES[ei % len(SIZE_EDGES)], pin,
+                          rng_fallback=fb)
         c = spec.gen(ctx)
         if pin < ctx.draws or not ctx.draws:
             break

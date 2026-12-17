@@ -12,7 +12,7 @@ import numpy as np
 
 # view ops: ('transpose', perm) | ('slice', [[start, stop, step], ...]) | ('broadcast', shape)
 #           | ('flip', axis)  (MLX: negative-stride view; torch: copy, torch has no negative strides)
-#           | ('expand_dims', axis)
+#           | ('expand_dims', axis) | ('offset', elem_offset, shape) (unaligned storage-offset view)
 
 
 def np_view(x: np.ndarray, ops) -> np.ndarray:
@@ -28,6 +28,10 @@ def np_view(x: np.ndarray, ops) -> np.ndarray:
             x = np.flip(x, op[1])
         elif k == "expand_dims":
             x = np.expand_dims(x, op[1])
+        elif k == "offset":
+            off, shp = int(op[1]), tuple(op[2])
+            n = int(np.prod(shp)) if shp else 1
+            x = x.reshape(-1)[off:off + n].reshape(shp)
         else:
             raise ValueError(op)
     return x
@@ -83,6 +87,10 @@ class MLXBackend(Backend):
                     a = a[tuple(idx)]
                 elif k == "expand_dims":
                     a = mx.expand_dims(a, op[1])
+                elif k == "offset":
+                    off, shp = int(op[1]), tuple(op[2])
+                    n = int(np.prod(shp)) if shp else 1
+                    a = a.reshape(-1)[off:off + n].reshape(shp)
         return a
 
     def to_numpy(self, a):
@@ -154,6 +162,10 @@ class TorchBackend(Backend):
                 a = t.flip(a, [op[1]])
             elif k == "expand_dims":
                 a = a.unsqueeze(op[1])
+            elif k == "offset":
+                off, shp = int(op[1]), tuple(op[2])
+                n = int(np.prod(shp)) if shp else 1
+                a = a.reshape(-1)[off:off + n].reshape(shp)
         return a
 
     def to_numpy(self, a):

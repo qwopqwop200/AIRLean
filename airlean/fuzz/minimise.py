@@ -58,8 +58,155 @@ def _clamp_indices(ins: dict[str, np.ndarray], case: Case, new_cap: int) -> dict
     return out
 
 
-def _apply_slices(case: Case, targets: list[tuple[str, int]], start: int, stop: int, tag: str) -> Optional[Case]:
-    """Slice each `(input_name, axis)` in `targets` to `[start:stop]` on logical arrays."""
+def _adjust_coupled_params(params: dict, old_size: int, new_len: int) -> dict:
+    """Keep parameters coupled to a shrunken axis size valid (`k`, `groups`, `n`, `splits`, etc.)."""
+    if not params or new_len <= 0:
+        return dict(params or {})
+    out = dict(params)
+    for key, val in params.items():
+        if isinstance(val, bool):
+            continue
+        if isinstance(val, int):
+            if key in ("k", "topk", "n", "num_samples", "window", "kernel_size", "pool_size"):
+                if val > new_len:
+                    out[key] = max(1, new_len)
+            elif key in ("groups", "num_groups"):
+                if val > 1 and (val > new_len or new_len % val != 0):
+                    # Pick largest divisor of new_len <= val
+                    div = next((d for d in range(min(val, new_len), 0, -1) if new_len % d == 0), 1)
+                    out[key] = div
+            elif key in ("splits", "sections", "chunks") and val > new_len:
+                out[key] = max(1, new_len)
+            elif key == "diagonal" and abs(val) >= new_len:
+                out[key] = 0
+        elif isinstance(val, (list, tuple)) and val and all(isinstance(x, int) and not isinstance(x, bool) for x in val):
+            if key in ("kernel_size", "pool_size", "output_size"):
+                ctor = tuple if isinstance(val, tuple) else list
+                adj = ctor(min(x, new_len) if x == old_size or x > new_len else x for x in val)
+                if adj != val:
+                    out[key] = adj
+    return out
+
+
+def _slice_input_preserving_view(
+    base: np.ndarray,
+    vops: list,
+    ax: int,
+    start: int,
+    stop: int,
+) -> Optional[tuple[np.ndarray, list]]:
+    """Shrink logical axis `ax` to `[start:stop]` while preserving non-contiguous view ops
+    (`transpose`, `flip`, `slice`, `broadcast`, `expand_dims`, `offset`, and compositions)."""
+    from .backends import np_view
+
+    if stop <= start or start < 0:
+        return None
+    new_len = stop - start
+    if not vops:
+        if ax >= base.ndim or stop > base.shape[ax] or new_len >= base.shape[ax]:
+            return None
+        return _slice_axis(base, ax, start, stop), []
+
+    # Compute intermediate shapes forward so we can walk backward accurately.
+    shapes = [base.shape]
+    cur = base
+    for op in vops:
+        cur = np_view(cur, [op])
+        shapes.append(cur.shape)
+    if ax >= shapes[-1].__len__() or stop > shapes[-1][ax] or new_len >= shapes[-1][ax]:
+        return None
+
+    new_ops = list(vops)
+    cur_ax: Optional[int] = ax
+    cur_start, cur_stop = start, stop
+
+    for idx in range(len(vops) - 1, -1, -1):
+        op = new_ops[idx]
+        in_shape = shapes[idx]
+        out_shape = shapes[idx + 1]
+        kind = op[0]
+        if cur_ax is None:
+            continue
+        if kind == "transpose":
+            perm = list(op[1])
+            cur_ax = int(perm[cur_ax])
+        elif kind == "flip":
+            flip_ax = int(op[1]) % len(out_shape)
+            if cur_ax == flip_ax:
+                n = out_shape[cur_ax]
+                cur_start, cur_stop = n - cur_stop, n - cur_start
+        elif kind == "slice":
+            sls = [list(s) for s in op[1]]
+            s0, s1, step = sls[cur_ax]
+            step_i = 1 if step is None else int(step)
+            if step_i <= 0:
+                return None
+            n_in = in_shape[cur_ax]
+            base_start = 0 if s0 is None else (s0 if s0 >= 0 else max(0, n_in + s0))
+            new_s0 = base_start + cur_start * step_i
+            new_s1 = new_s0 + (cur_stop - cur_start - 1) * step_i + 1
+            if new_s1 > n_in:
+                return None
+            sls[cur_ax] = [new_s0, new_s1, step]
+            new_ops[idx] = ("slice", sls)
+            cur_ax = None  # absorbed cleanly into the slice view op!
+        elif kind == "broadcast":
+            tgt = list(op[1])
+            tgt[cur_ax] = cur_stop - cur_start
+            new_ops[idx] = ("broadcast", tgt)
+            if in_shape[cur_ax] == 1:
+                cur_ax = None  # broadcast dim stays 1 on base
+            elif in_shape[cur_ax] != out_shape[cur_ax]:
+                return None
+        elif kind == "expand_dims":
+            ins_ax = int(op[1]) % len(out_shape)
+            if cur_ax == ins_ax:
+                return None
+            if cur_ax > ins_ax:
+                cur_ax -= 1
+        elif kind == "offset":
+            off, shp = int(op[1]), list(op[2])
+            if cur_ax >= len(shp) or cur_stop > shp[cur_ax]:
+                return None
+            # Keep the unaligned element offset intact while shrinking the logical view shape!
+            shp[cur_ax] = cur_stop - cur_start
+            new_ops[idx] = ("offset", off, shp)
+            need = off + int(np.prod(shp))
+            if base.size < need:
+                return None
+            cur_ax = None
+        else:
+            return None
+
+    new_base = base
+    if cur_ax is not None:
+        if cur_ax >= base.ndim or cur_stop > base.shape[cur_ax] or cur_stop <= cur_start:
+            return None
+        new_base = _slice_axis(base, cur_ax, cur_start, cur_stop)
+
+    # Verify the rewritten view produces the exact expected shape.
+    try:
+        check = np_view(new_base, new_ops)
+    except Exception:  # noqa: BLE001
+        return None
+    want = list(shapes[-1])
+    want[ax] = new_len
+    if check.shape != tuple(want):
+        return None
+    return new_base, new_ops
+
+
+def _apply_slices(
+    case: Case,
+    targets: list[tuple[str, int]],
+    start: int,
+    stop: int,
+    tag: str,
+    *,
+    preserve_views: bool = False,
+) -> Optional[Case]:
+    """Slice each `(input_name, axis)` in `targets` to `[start:stop]`, optionally preserving
+    non-contiguous views and adjusting coupled parameters."""
     if stop <= start or start < 0:
         return None
     ins = {}
@@ -68,23 +215,40 @@ def _apply_slices(case: Case, targets: list[tuple[str, int]], start: int, stop: 
     for n, ax in targets:
         target_map.setdefault(n, []).append(ax)
     new_len = stop - start
+    old_size = 0
     changed = False
     for n in case.inputs:
-        a = np.asarray(case.logical(n), order="C")
         if n in target_map:
-            for ax in sorted(set(target_map[n])):
-                if ax >= a.ndim or stop > a.shape[ax] or new_len >= a.shape[ax]:
-                    return None
-                a = _slice_axis(a, ax, start, stop)
-                changed = True
-            ins[n] = a
-            views[n] = []
+            axes = sorted(set(target_map[n]))
+            vops = list(case.views.get(n) or [])
+            if preserve_views and vops:
+                cur_base, cur_vops = case.inputs[n], vops
+                old_size = max(old_size, *(case.logical(n).shape[ax] for ax in axes if ax < case.logical(n).ndim))
+                for ax in axes:
+                    res = _slice_input_preserving_view(cur_base, cur_vops, ax, start, stop)
+                    if res is None:
+                        return None
+                    cur_base, cur_vops = res
+                    changed = True
+                ins[n] = cur_base
+                views[n] = cur_vops
+            else:
+                a = np.asarray(case.logical(n), order="C")
+                for ax in axes:
+                    if ax >= a.ndim or stop > a.shape[ax] or new_len >= a.shape[ax]:
+                        return None
+                    old_size = max(old_size, a.shape[ax])
+                    a = _slice_axis(a, ax, start, stop)
+                    changed = True
+                ins[n] = a
+                views[n] = []
         else:
             ins[n] = case.inputs[n]
     if not changed:
         return None
     ins = _clamp_indices(ins, case, new_len)
-    return replace(case, inputs=ins, views=views, tag=case.tag + tag)
+    new_params = _adjust_coupled_params(case.params, old_size, new_len)
+    return replace(case, inputs=ins, views=views, params=new_params, tag=case.tag + tag)
 
 
 def _split_ranges(n: int, focus: Optional[int] = None) -> list[tuple[int, int]]:
@@ -130,10 +294,20 @@ def dd_shape_candidates(case: Case, m: Optional[Mismatch] = None) -> list[Case]:
     def _emit(c: Optional[Case]):
         if c is None:
             return
-        sig = tuple((n, c.logical(n).shape) for n in sorted(c.inputs))
+        sig = (
+            tuple((n, c.logical(n).shape, bool(c.views.get(n))) for n in sorted(c.inputs)),
+            json.dumps(c.params or {}, sort_keys=True, default=str),
+        )
         if sig not in seen_shapes:
             seen_shapes.add(sig)
             out.append(c)
+
+    has_views = any(case.views.get(n) for n in case.inputs)
+
+    def _emit_pair(targets, s, e, tag):
+        if has_views:
+            _emit(_apply_slices(case, targets, s, e, tag + "v", preserve_views=True))
+        _emit(_apply_slices(case, targets, s, e, tag, preserve_views=False))
 
     # 1. Coupled dimensions across inputs: group all (input_name, axis) with the same size > 1,
     #    ordered largest size first so tensors > 2^18 halve rapidly.
@@ -155,7 +329,7 @@ def dd_shape_candidates(case: Case, m: Optional[Mismatch] = None) -> list[Case]:
                     focus = where[ax0]
         # Try shrinking all coupled (name, axis) together
         for s, e in _split_ranges(sz, focus):
-            _emit(_apply_slices(case, group, s, e, f"+dd{sz}->{e - s}"))
+            _emit_pair(group, s, e, f"+dd{sz}->{e - s}")
         # If multiple inputs share this size (e.g. square M==K or batch==dim), also try
         # shrinking same-axis subsets and individual (name, axis) pairs.
         if len(group) > 1:
@@ -166,12 +340,12 @@ def dd_shape_candidates(case: Case, m: Optional[Mismatch] = None) -> list[Case]:
                 if len(sub) < len(group):
                     f_ax = where[ax] if (where is not None and ax < len(where) and where[ax] < sz) else None
                     for s, e in _split_ranges(sz, f_ax)[:2]:
-                        _emit(_apply_slices(case, sub, s, e, f"+ax{ax}->{e - s}"))
+                        _emit_pair(sub, s, e, f"+ax{ax}->{e - s}")
             for pair in group:
                 n, ax = pair
                 f_ax = where[ax] if (where is not None and ax < len(where) and where[ax] < sz) else None
                 for s, e in _split_ranges(sz, f_ax)[:2]:
-                    _emit(_apply_slices(case, [pair], s, e, f"+{n}[{ax}]->{e - s}"))
+                    _emit_pair([pair], s, e, f"+{n}[{ax}]->{e - s}")
 
     return out
 
@@ -242,29 +416,12 @@ def _meta_complexity(mc) -> tuple[int, int, int]:
 
 def _slice_variant_preserving_view(case: Case, targets: list[tuple[str, int]], start: int, stop: int,
                                    tag: str) -> Optional[Case]:
-    """Slice `(name, axis)` on a variant, preserving simple `transpose` views on the storage array
-    when possible so layout relations stay non-contiguous."""
-    if not any(case.views.get(n) for n, _ in targets):
-        return _apply_slices(case, targets, start, stop, tag)
-    ins = dict(case.inputs)
-    views = dict(case.views)
-    new_len = stop - start
-    for n, ax in targets:
-        vops = case.views.get(n) or []
-        if len(vops) == 1 and vops[0][0] == "transpose":
-            perm = list(vops[0][1])
-            if ax >= len(perm):
-                return None
-            base_ax = perm[ax]
-            base = ins[n]
-            if stop > base.shape[base_ax] or new_len >= base.shape[base_ax]:
-                return None
-            ins[n] = _slice_axis(base, base_ax, start, stop)
-        else:
-            # Fall back to slicing the logical array
-            return _apply_slices(case, targets, start, stop, tag)
-    ins = _clamp_indices(ins, case, new_len)
-    return replace(case, inputs=ins, views=views, tag=case.tag + tag)
+    """Slice `(name, axis)` on a variant, preserving non-contiguous views (`transpose`, `flip`,
+    `slice`, `broadcast`, `expand_dims`, `offset`, and chains) so layout relations stay intact."""
+    c = _apply_slices(case, targets, start, stop, tag, preserve_views=True)
+    if c is not None:
+        return c
+    return _apply_slices(case, targets, start, stop, tag, preserve_views=False)
 
 
 def _meta_candidates(mc, m: Optional[Mismatch]) -> list:
