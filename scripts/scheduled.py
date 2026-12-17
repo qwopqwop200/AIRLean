@@ -161,6 +161,7 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
             Chunk("lean adversarial soak", _script("lean_soak.py", "--iterations", "200",
                                                    "--seed", str(today.toordinal())),
                   timeout=1800, show=5),
+            Chunk("lean mutants", _script("lean_mutants.py"), timeout=3600, show=5),
             Chunk("leandiff collect + compare", _script("scheduled.py", "leandiff"), timeout=3600, show=3),
             Chunk("airsmith", _script("airsmith_run.py", "fuzz", "--minutes", "10", "--seed", str(today.toordinal() * 1000),
                                       "--max-load", L, "--out", str(smith / today.isoformat())),

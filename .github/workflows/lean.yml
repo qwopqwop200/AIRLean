@@ -3,9 +3,11 @@ name: Lean
 on:
   push:
     branches: [main]
-    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", ".github/workflows/lean.yml"]
+    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", "scripts/lean_mutants.py", ".github/workflows/lean.yml"]
   pull_request:
-    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", ".github/workflows/lean.yml"]
+    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", "scripts/lean_mutants.py", ".github/workflows/lean.yml"]
+  schedule:
+    - cron: "0 4 * * 0"
   workflow_dispatch:
 
 permissions:
@@ -39,3 +41,9 @@ jobs:
         run: lake env leanchecker AIRLean
       - name: Compiled vs interpreted decider golden cross-check
         run: python3 scripts/lean_interp_crosscheck.py
+      - name: Proof-killed Lean mutant subset (8 deciders)
+        run: >-
+          python3 scripts/lean_mutants.py --proof-only --only
+          observed-failing-drop diffexec-format-sig-close8 hazard-backs-drop-diff
+          api-uaf-ignore-unretained fuzz-judge-num-drop-far overflow-definite-ignore-taint
+          nan-origin-ignore-inexact-bind decidercert-observed-always-verified

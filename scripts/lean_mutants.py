@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -229,6 +230,69 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/test_seal.py",),
         why="allows any decider seal record to authorize an unrelated finding source",
     ),
+    # ---- lean/AIRLean/Verdict/Observed.lean ----
+    Mutant(
+        name="observed-failing-drop",
+        group="verdict",
+        rel_path="lean/AIRLean/Verdict/Observed.lean",
+        target_exe="verdictcheck",
+        old="def failing (cs : List (String × Bool)) : List String :=\n  cs.filterMap fun p => if p.2 then none else some p.1",
+        new="def failing (cs : List (String × Bool)) : List String :=\n  cs.filterMap fun _ => none",
+        tests=("tests/test_lean_verdict.py",),
+        why="accepts observed CONFIRMED findings even when required conditions fail",
+    ),
+    Mutant(
+        name="observed-rejection-bypass",
+        group="verdict",
+        rel_path="lean/AIRLean/Verdict/Observed.lean",
+        target_exe="verdictcheck",
+        old="  if signal.isNone && rejectionTypes.contains et then (REJECTION, et)",
+        new="  if false then (REJECTION, et)",
+        tests=("tests/test_lean_observed.py",),
+        why="misclassifies clean ValueError/RuntimeError rejection as internal GPU crash",
+    ),
+    # ---- lean/AIRLean/Verdict/FuzzGate.lean ----
+    Mutant(
+        name="fuzzgate-lean-element-bypass",
+        group="verdict",
+        rel_path="lean/AIRLean/Verdict/FuzzGate.lean",
+        target_exe="verdictcheck",
+        old='    | .arr #[g, c] => pyEq g (.str "confirmed") && pyEq c (.str "within")',
+        new='    | .arr #[g, _] => pyEq g (.str "confirmed")',
+        tests=("tests/test_lean_observed.py::test_fuzz_gate_requires_reps3_and_cpu_within",),
+        why="promotes fuzz finding even when CPU reference is not within the Lean bound",
+    ),
+    Mutant(
+        name="fuzzgate-reps3-bypass",
+        group="verdict",
+        rel_path="lean/AIRLean/Verdict/FuzzGate.lean",
+        target_exe="verdictcheck",
+        old="  | some r => r == 3",
+        new="  | some _ => true",
+        tests=("tests/test_lean_observed.py::test_fuzz_gate_requires_reps3_and_cpu_within",),
+        why="promotes fuzz finding with fewer than 3 reproducible GPU runs",
+    ),
+    # ---- lean/AIRLean/Verdict/StageD.lean & Diffexec.lean ----
+    Mutant(
+        name="staged-detmask-ignore-nondet",
+        group="verdict",
+        rel_path="lean/AIRLean/Verdict/StageD.lean",
+        target_exe="verdictcheck",
+        old="      if o.get! i != base.get! i then det := det.set! i 0",
+        new="      if false then det := det.set! i 0",
+        tests=("tests/test_diffexec.py",),
+        why="treats nondeterministic GPU bytes as deterministic in Stage D diffexec",
+    ),
+    Mutant(
+        name="diffexec-format-sig-close8",
+        group="verdict",
+        rel_path="lean/AIRLean/Verdict/Diffexec.lean",
+        target_exe="verdictcheck",
+        old="      if w == 0 || close8 (scaled k g) w then none",
+        new="      if false then none",
+        tests=("tests/test_diffexec.py",),
+        why="flags close/zero float values as bfloat-vs-half format mismatch",
+    ),
     # ---- lean/AIRLean/Sem/Shadow.lean (taint shadow) ----
     Mutant(
         name="shadow-lvl-join-drop-gen",
@@ -311,6 +375,316 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/test_sem_control.py", "tests/test_lean_monitor.py"),
         why="promotes unreachable on a tainted path to DEFINITE",
     ),
+    # ---- Stage 7/8 leaneval semantics (PackedFloat, Texture, Finder) ----
+    Mutant(
+        name="packedfloat-e4m3-nan-drop",
+        group="shadow",
+        rel_path="lean/AIRLean/Sem/PackedFloat.lean",
+        target_exe="leaneval",
+        old="  if exp == 0xF && mant == 0x7 then",
+        new="  if false then",
+        tests=("tests/test_tensor_fp8_mx.py", "tests/test_sem_ir.py"),
+        why="decodes FP8 E4M3 NaN (0x7F/0xFF) as a finite normal instead of NaN",
+    ),
+    Mutant(
+        name="texture-race-same-thread",
+        group="shadow",
+        rel_path="lean/AIRLean/Sem/Texture.lean",
+        target_exe="leaneval",
+        old="  if read then\n    if inb then\n      if let some (wTid, wLine, wTg, wLid) := dyn.writes.get? key then\n        if wTid != tid then",
+        new="  if read then\n    if inb then\n      if let some (wTid, wLine, wTg, wLid) := dyn.writes.get? key then\n        if true then",
+        tests=("tests/test_texture_race_simd_barrier.py",),
+        why="reports a false texture data race when a thread reads its own write",
+    ),
+    Mutant(
+        name="finder-simdbar-drop-check",
+        group="shadow",
+        rel_path="lean/AIRLean/Sem/Finder.lean",
+        target_exe="leaneval",
+        old="  if syncs.isEmpty then pure r",
+        new="  if true then pure r",
+        tests=("tests/test_texture_race_simd_barrier.py",),
+        why="skips intra-SIMD-group barrier divergence checking",
+    ),
+    # ---- lean/AIRLean/Coverage/Rules.lean (coveragecheck) ----
+    Mutant(
+        name="coverage-sampled-as-full",
+        group="deciders",
+        rel_path="lean/AIRLean/Coverage/Rules.lean",
+        target_exe="coveragecheck",
+        old="  else if r.run < r.total then (if r.timeLimited then .timeLimited else .sampled)",
+        new="  else if false then (if r.timeLimited then .timeLimited else .sampled)",
+        tests=("tests/test_lean_coverage.py::test_categories_of_the_coverage_tests",),
+        why="counts sampled/time-limited launches as full 100% coverage",
+    ),
+    Mutant(
+        name="coverage-inexact-as-full",
+        group="deciders",
+        rel_path="lean/AIRLean/Coverage/Rules.lean",
+        target_exe="coveragecheck",
+        old="  else if !r.exact || skipped then .generated",
+        new="  else if false then .generated",
+        tests=("tests/test_lean_coverage.py::test_categories_of_the_coverage_tests",),
+        why="counts generated/inexact-input launches as full exact coverage",
+    ),
+    Mutant(
+        name="coverage-represented-as-own",
+        group="deciders",
+        rel_path="lean/AIRLean/Coverage/Rules.lean",
+        target_exe="coveragecheck",
+        old="  if !r.own then .represented",
+        new="  if false then .represented",
+        tests=("tests/test_lean_coverage.py::test_random_fact_sets",),
+        why="counts represented deduplicated launches as directly analysed",
+    ),
+    # ---- lean/AIRLean/HazardRules.lean (hazardcheck) ----
+    Mutant(
+        name="hazard-backs-drop-diff",
+        group="deciders",
+        rel_path="lean/AIRLean/HazardRules.lean",
+        target_exe="hazardcheck",
+        old="  if x.hit && x.writes && x.known && x.seen x.dir true != x.seen x.dir false then some x.dir else none",
+        new="  if x.hit && x.writes && x.known then some x.dir else none",
+        tests=("tests/test_lean_hazard.py",),
+        why="marks benign identical-value inter-dispatch overlap as DEFINITE race",
+    ),
+    Mutant(
+        name="hazard-known-ignore-aiV",
+        group="deciders",
+        rel_path="lean/AIRLean/HazardRules.lean",
+        target_exe="hazardcheck",
+        old="    (!(x.aw != 0 && x.bw == 0) || x.aiV == 1) && (!(x.bw != 0 && x.aw == 0) || x.biV == 1)",
+        new="    true",
+        tests=("tests/test_lean_hazard.py",),
+        why="promotes RAW/WAR inter-dispatch race without knowing the byte before the writer",
+    ),
+    Mutant(
+        name="hazard-measured-all-true",
+        group="deciders",
+        rel_path="lean/AIRLean/HazardRules.lean",
+        target_exe="hazardcheck",
+        old="  | .crossQueue, _ => true\n  | _, _ => false",
+        new="  | .crossQueue, _ => true\n  | _, _ => true",
+        tests=("tests/test_lean_hazard.py",),
+        why="treats unmeasured partialBarrier/crossEncoder relations as GPU-confirmed",
+    ),
+    Mutant(
+        name="hazard-rel-ignore-barrier",
+        group="deciders",
+        rel_path="lean/AIRLean/HazardRules.lean",
+        target_exe="hazardcheck",
+        old="    else if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier",
+        new="    else if false then .partialBarrier",
+        tests=("tests/test_lean_hazard.py",),
+        why="ignores partial barrier between concurrent dispatches",
+    ),
+    # ---- lean/AIRLean/ApiRules.lean (apicheck) ----
+    Mutant(
+        name="api-uaf-ignore-unretained",
+        group="deciders",
+        rel_path="lean/AIRLean/ApiRules.lean",
+        target_exe="apicheck",
+        old="  else if !ci.unretained then (.none, f)",
+        new="  else if false then (.none, f)",
+        tests=("tests/test_apicheck.py",),
+        why="reports false UAF on retained command buffers (which retain their buffers)",
+    ),
+    Mutant(
+        name="api-uaf-ignore-how-free",
+        group="deciders",
+        rel_path="lean/AIRLean/ApiRules.lean",
+        target_exe="apicheck",
+        old="  else if r.how != .free then (.suspect, f)",
+        new="  else if false then (.suspect, f)",
+        tests=("tests/test_apicheck.py",),
+        why="promotes volatile/empty purgeable release to DEFINITE UAF",
+    ),
+    Mutant(
+        name="api-uaf-ignore-seen-sig",
+        group="deciders",
+        rel_path="lean/AIRLean/ApiRules.lean",
+        target_exe="apicheck",
+        old="  else if p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)",
+        new="  else if p.access then (.definite, f)",
+        tests=("tests/test_apicheck.py",),
+        why="promotes UAF to DEFINITE even when completion or a signal already happened",
+    ),
+    # ---- lean/AIRLean/Fuzz/Check.lean & More.lean (fuzzcheck) ----
+    Mutant(
+        name="fuzz-judge-num-drop-far",
+        group="deciders",
+        rel_path="lean/AIRLean/Fuzz/Check.lean",
+        target_exe="fuzzcheck",
+        old="    else if m.encl.all (far m.bound v) then",
+        new="    else if true then",
+        tests=("tests/test_lean_fuzz.py",),
+        why="confirms every numeric GPU output even when within the exact error bound",
+    ),
+    Mutant(
+        name="fuzz-judge-nan-drop-finite",
+        group="deciders",
+        rel_path="lean/AIRLean/Fuzz/Check.lean",
+        target_exe="fuzzcheck",
+        old='    if m.finite then { o with verdict := .confirmed, why := "NaN where every evaluation in the model is finite" }',
+        new='    if true then { o with verdict := .confirmed, why := "NaN where every evaluation in the model is finite" }',
+        tests=("tests/test_lean_fuzz.py",),
+        why="confirms NaN output even when the model permits non-finite results",
+    ),
+    Mutant(
+        name="fuzz-judge-inf-drop-omax",
+        group="deciders",
+        rel_path="lean/AIRLean/Fuzz/Check.lean",
+        target_exe="fuzzcheck",
+        old="    if m.finite ∧ m.encl.all (fun I => I.mag + m.bound < m.omax) then",
+        new="    if m.finite then",
+        tests=("tests/test_lean_fuzz.py",),
+        why="confirms Inf output even when rounding can legally overflow to Inf",
+    ),
+    Mutant(
+        name="fuzz-exact-drop-evEq",
+        group="deciders",
+        rel_path="lean/AIRLean/Fuzz/More.lean",
+        target_exe="fuzzcheck",
+        old='  return if es.any (evEq f g) then o else { o with verdict := .confirmed, why := s!"the GPU value is not {what}" }',
+        new='  return { o with verdict := .confirmed, why := s!"the GPU value is not {what}" }',
+        tests=("tests/test_lean_fuzz.py",),
+        why="confirms exact-op fuzz cases even when GPU matches the expected value",
+    ),
+    # ---- lean/AIRLean/Overflow/RunNI.lean (overflowcheck) ----
+    Mutant(
+        name="overflow-definite-ignore-taint",
+        group="deciders",
+        rel_path="lean/AIRLean/Overflow/RunNI.lean",
+        target_exe="overflowcheck",
+        old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
+        new="  decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
+        tests=("tests/test_overflow.py",),
+        why="promotes tainted data-dependent 32-bit wrap to DEFINITE overflow",
+    ),
+    Mutant(
+        name="overflow-definite-ignore-cap",
+        group="deciders",
+        rel_path="lean/AIRLean/Overflow/RunNI.lean",
+        target_exe="overflowcheck",
+        old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
+        new="  !f.tainted && decide (0 ≤ f.ex) && flags.isEmpty",
+        tests=("tests/test_overflow.py",),
+        why="promotes 32-bit wrap outside the buffer cap to DEFINITE overflow",
+    ),
+    Mutant(
+        name="overflow-definite-ignore-flags",
+        group="deciders",
+        rel_path="lean/AIRLean/Overflow/RunNI.lean",
+        target_exe="overflowcheck",
+        old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
+        new="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap)",
+        tests=("tests/test_overflow.py",),
+        why="promotes nsw/nuw-poisoned 32-bit wrap to DEFINITE overflow",
+    ),
+    # ---- lean/AIRLean/Nan/Origin.lean & Precision.lean (nancheck) ----
+    Mutant(
+        name="nan-origin-ignore-inexact-bind",
+        group="deciders",
+        rel_path="lean/AIRLean/Nan/Origin.lean",
+        target_exe="nancheck",
+        old='  else if !b.exact then [s!"binding {b.index} is not exact"] else []',
+        new="  else if false then [] else []",
+        tests=("tests/test_lean_nan.py", "tests/test_nan_origin.py"),
+        why="judges NaN origin as clean-input birth even when an input snapshot is inexact",
+    ),
+    Mutant(
+        name="nan-origin-witness-drop-changed",
+        group="deciders",
+        rel_path="lean/AIRLean/Nan/Origin.lean",
+        target_exe="nancheck",
+        old="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w) && o.old != some w",
+        new="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w)",
+        tests=("tests/test_lean_nan.py", "tests/test_nan_origin.py"),
+        why="accepts unchanged pre-existing NaN as newly created NaN origin",
+    ),
+    Mutant(
+        name="nan-precision-loses-ignore-noloss",
+        group="deciders",
+        rel_path="lean/AIRLean/Nan/Precision.lean",
+        target_exe="nancheck",
+        old="    b == 0 || (!noLoss k x s && decide (b ≤ k.p) && decide (pow2 (ulpExp k s - k.p + b) ≤ ab (x - s)))",
+        new="    b == 0 || (decide (b ≤ k.p) && decide (pow2 (ulpExp k s - k.p + b) ≤ ab (x - s)))",
+        tests=("tests/test_lean_nan.py", "tests/test_precision.py"),
+        why="reports precision loss on subnormal underflow or equal values",
+    ),
+    # ---- lean/AIRLean/Rec/DeciderCert.lean & AirCheck.lean (airlean-check) ----
+    Mutant(
+        name="decidercert-fuzz-always-verified",
+        group="deciders",
+        rel_path="lean/AIRLean/Rec/DeciderCert.lean",
+        target_exe="airlean-check",
+        old='  | _ :: "confirmed" :: _ => .verified',
+        new='  | _ :: "within" :: _ => .verified\n  | _ :: "confirmed" :: _ => .verified',
+        tests=("tests/test_decider_certs.py", "tests/test_lean_soak.py"),
+        why="verifies a fuzzcheck certificate whose GPU value is within the bound",
+    ),
+    Mutant(
+        name="decidercert-observed-always-verified",
+        group="deciders",
+        rel_path="lean/AIRLean/Rec/DeciderCert.lean",
+        target_exe="airlean-check",
+        old="def observedVerdict (miss : List String) : Status :=\n  if miss.isEmpty then .verified else .refuted",
+        new="def observedVerdict (_miss : List String) : Status :=\n  .verified",
+        tests=("tests/test_decider_certs.py", "tests/test_lean_soak.py"),
+        why="verifies observed certificates even when required evidence conditions fail",
+    ),
+    Mutant(
+        name="aircheck-seal-trust-json-tier",
+        group="deciders",
+        rel_path="lean/AirCheck.lean",
+        target_exe="airlean-check",
+        old="      let tier := AIRLean.Verdict.Seal.DEFINITE",
+        new='      let tier := (f.getObjValAs? String "tier").toOption.getD AIRLean.Verdict.Seal.DEFINITE',
+        tests=("tests/test_seal.py",),
+        why="allows untrusted certificate JSON tier='confirmed' to forge a CONFIRMED seal",
+    ),
+    # ---- lean/AIRLean/Symb/Solve.lean & SymbCheck.lean (symbcheck) ----
+    Mutant(
+        name="symb-solve-skip-lrat-check",
+        group="deciders",
+        rel_path="lean/AIRLean/Symb/Solve.lean",
+        target_exe="symbcheck",
+        old='      return if ok then .valid times n else .unknown s!"proof rejected {times}" n',
+        new="      return .valid times n",
+        tests=("tests/test_symb.py",),
+        why="accepts UNSAT from CaDiCaL without verifying its LRAT proof in Lean",
+    ),
+    Mutant(
+        name="symb-check-ignore-goal-width",
+        group="deciders",
+        rel_path="lean/SymbCheck.lean",
+        target_exe="symbcheck",
+        old='          if (q.width? g).getD 1 != 1 then pure "error goal of width other than 1"',
+        new='          if false then pure "error goal of width other than 1"',
+        tests=("tests/test_symb.py", "tests/test_lean_soak.py"),
+        why="accepts non-boolean goal width in symbcheck formula queries",
+    ),
+    # ---- lean/ProveCheck.lean (proveCheck) ----
+    Mutant(
+        name="prove-sample-cex-as-proved",
+        group="deciders",
+        rel_path="lean/ProveCheck.lean",
+        target_exe="proveCheck",
+        old='  if let some j := cex then\n    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])',
+        new='  if let some j := cex then\n    return result "proved" (base ++ [("counterexample", j), ("times", times [])])',
+        tests=("tests/test_lean_soak.py::test_lean_adversarial_soak_clean",),
+        why="reports proved when a concrete sample counterexample refuted the kernel",
+    ),
+    Mutant(
+        name="prove-check-cert-ignore-lrat",
+        group="deciders",
+        rel_path="lean/ProveCheck.lean",
+        target_exe="proveCheck",
+        old='    if ok then\n      return result "proved" (base ++ [("certificate", Json.str dir),',
+        new='    if true then\n      return result "proved" (base ++ [("certificate", Json.str dir),',
+        tests=("tests/test_prove.py::test_certificate",),
+        why="accepts a damaged or forged LRAT certificate in proveCheck --check-cert",
+    ),
 )
 
 
@@ -334,7 +708,7 @@ def validate_mutants(mutants: tuple[Mutant, ...] = MUTANTS) -> list[str]:
         if m.old == m.new:
             problems.append(f"{m.name}: old == new")
         for t in m.tests:
-            if not (REPO / t).is_file():
+            if not (REPO / t.split("::", 1)[0]).is_file():
                 problems.append(f"{m.name}: missing test file {t}")
     return problems
 
@@ -358,13 +732,15 @@ class MutantResult:
 
 
 def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 180.0,
-               test_timeout: float = 120.0) -> MutantResult:
+               test_timeout: float = 120.0, proof_only: bool = False) -> MutantResult:
     """Apply `m`, rebuild its Lean target, run its tests, and ALWAYS restore the source file."""
     p = REPO / m.rel_path
+    st = p.stat()
     orig = p.read_text()
     if orig.count(m.old) != 1:
         raise ValueError(f"{m.name}: snippet no longer unique in {m.rel_path}")
     t0 = time.monotonic()
+    built_mutated = False
     try:
         p.write_text(orig.replace(m.old, m.new, 1))
         b = subprocess.run(
@@ -378,10 +754,20 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
             )
             return MutantResult(m.name, m.group, "killed-proof", time.monotonic() - t0, err_line[:200])
 
-        t = subprocess.run(
-            [py, "-m", "pytest", "-q", "-x", "--tb=short", *m.tests],
-            cwd=REPO, capture_output=True, text=True, timeout=test_timeout,
-        )
+        built_mutated = True
+        if proof_only:
+            return MutantResult(m.name, m.group, "survived", time.monotonic() - t0,
+                                f"built {m.target_exe} cleanly (proof-only mode)")
+
+        env = {**os.environ, "AIRLEAN_MUTANT_TARGET": m.target_exe, "AIRLEAN_NO_GPU": "1"}
+        try:
+            t = subprocess.run(
+                [py, "-m", "pytest", "-q", "-x", "--tb=short", "-m", "not gpu and not corpus and not slow", *m.tests],
+                cwd=REPO, capture_output=True, text=True, timeout=test_timeout, env=env,
+            )
+        except subprocess.TimeoutExpired:
+            return MutantResult(m.name, m.group, "killed-test", time.monotonic() - t0,
+                                f"pytest timed out after {test_timeout}s")
         if t.returncode != 0:
             fail_line = next(
                 (ln.strip() for ln in (t.stdout + "\n" + t.stderr).splitlines() if ln.startswith("FAILED ")),
@@ -393,16 +779,26 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
                             f"passed {m.target_exe} + {' '.join(m.tests)}")
     finally:
         p.write_text(orig)
+        if built_mutated:
+            subprocess.run(["lake", "build", m.target_exe], cwd=LEAN, check=False,
+                           capture_output=True, text=True, timeout=build_timeout)
+        else:
+            os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
 
 
-def run_mutants(selected: list[Mutant], *, py: str = sys.executable) -> list[MutantResult]:
+def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
+                proof_only: bool = False, progress: bool = False) -> list[MutantResult]:
     """Run all `selected` mutants and restore clean Lean executables afterwards."""
     results: list[MutantResult] = []
     touched_exes: set[str] = set()
     try:
         for m in selected:
             touched_exes.add(m.target_exe)
-            results.append(run_mutant(m, py=py))
+            r = run_mutant(m, py=py, proof_only=proof_only)
+            results.append(r)
+            if progress:
+                print(f"  [{len(results):2d}/{len(selected)}] {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s)",
+                      file=sys.stderr, flush=True)
     finally:
         if touched_exes:
             subprocess.run(["lake", "build", *sorted(touched_exes)], cwd=LEAN, check=False,
@@ -430,8 +826,9 @@ def summarize(results: list[MutantResult]) -> dict[str, Any]:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Lean verdict & taint-shadow mutant testing (E3).")
     ap.add_argument("--list", action="store_true", help="list mutants and exit")
-    ap.add_argument("--group", choices=("verdict", "shadow", "all"), default="all")
+    ap.add_argument("--group", choices=("verdict", "shadow", "deciders", "all"), default="all")
     ap.add_argument("--only", nargs="*", help="run only named mutants")
+    ap.add_argument("--proof-only", action="store_true", help="only check Lean compile-time proof kills (skip pytest)")
     ap.add_argument("--json", action="store_true", help="emit JSON report")
     args = ap.parse_args(argv)
 
@@ -455,7 +852,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{m.name:34s} [{m.group:7s}] {m.target_exe:13s} {m.rel_path}  -- {m.why}")
         return 0
 
-    results = run_mutants(selected)
+    results = run_mutants(selected, proof_only=args.proof_only, progress=not args.json)
     rep = summarize(results)
     if args.json:
         print(json.dumps(rep, indent=2))
