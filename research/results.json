@@ -7,7 +7,7 @@
   "macos_build": "26B123",
   "chip": "Apple M4 Pro"
  },
- "_date": "2026-12-17 18:48:33",
+ "_date": "2026-12-17 18:51:33",
  "execution.partial_threadgroups": {
   "1d": {
    "grid": [
@@ -6686,5 +6686,75 @@
    "scale_255_other_cols_finite": true
   },
   "_elapsed_s": 0.3
+ },
+ "intrinsics": {
+  "dot_fma_chain": {
+   "f32_safe_matches_forward_fma_chain": true,
+   "f32_fast_matches_forward_fma_chain": true,
+   "f32_reverse_chain_differs": true,
+   "f32_step_ftz_exact_2m126": true,
+   "f16_matches_forward_fma_chain": true
+  },
+  "nextafter_bits": {
+   "f32_all_exact": true,
+   "f16_all_exact": true,
+   "f32_cases": {
+    "pos0_to_1": true,
+    "neg0_to_pos0": true,
+    "pos0_to_neg0": true,
+    "min_denorm_to_0": true,
+    "nan_y_kept": true,
+    "nan_x_kept": true,
+    "both_nan_y_wins": true
+   },
+   "f16_cases": {
+    "pos0_to_1": true,
+    "neg0_to_pos0": true,
+    "pos0_to_neg0": true,
+    "nan_y_kept": true,
+    "nan_x_kept": true,
+    "both_nan_y_wins": true
+   }
+  },
+  "madsat_zero": {
+   "uint_literal_0_returns": 0,
+   "uint_folded_0_returns": 0,
+   "uint_runtime_0_returns": 5,
+   "int_literal_0_returns": 0,
+   "ushort_literal_0_returns": 0,
+   "ushort_runtime_0_returns": 5,
+   "ulong_literal_0_returns": 5,
+   "reproduced": true
+  },
+  "int_div_zero": {
+   "status": "ok",
+   "sdiv_pos_0_neg_min": [
+    -1,
+    0,
+    1,
+    1
+   ],
+   "srem_equals_dividend": true,
+   "udiv_pos_0_1_max": [
+    "0xffffffff",
+    "0x0",
+    "0xffffffff",
+    "0xffffffff"
+   ],
+   "urem_equals_dividend": true,
+   "matches_documented": true
+  },
+  "simdgroup_matrix": {
+   "mac_f32_matches_forward_fma_chain": true,
+   "mac_f32_reverse_differs": true,
+   "negative_origin_signed_exact": true
+  },
+  "simdgroup_barrier": {
+   "status": "ok",
+   "mem_threadgroup_visible": true,
+   "mem_device_visible": true,
+   "exited_lanes_do_not_block": true
+  },
+  "_elapsed_s": 0.2
  }
 }
