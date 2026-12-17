@@ -83,7 +83,52 @@
         },
         "extent_src": {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
         "logical_length": {"oneOf": [{"$ref": "#/$defs/byte_size"}, {"type": "null"}]},
-        "snap": {"const": "gpu"}
+        "snap": {"const": "gpu"},
+        "resident": {"$ref": "#/$defs/short_str"}
+      }
+    },
+    "texture_binding": {
+      "type": "object",
+      "required": ["index"],
+      "properties": {
+        "index": {"$ref": "#/$defs/u32"},
+        "type": {"$ref": "#/$defs/u32"},
+        "pixel_format": {"$ref": "#/$defs/u32"},
+        "width": {"$ref": "#/$defs/u64"},
+        "height": {"$ref": "#/$defs/u64"},
+        "depth": {"$ref": "#/$defs/u64"},
+        "mipmap_levels": {"$ref": "#/$defs/u32"},
+        "array_length": {"$ref": "#/$defs/u32"},
+        "sample_count": {"$ref": "#/$defs/u32"},
+        "usage": {"$ref": "#/$defs/u64"},
+        "storage_mode": {"$ref": "#/$defs/u32"},
+        "sparse": {"type": "boolean"},
+        "buffer": {"$ref": "#/$defs/short_str"},
+        "buffer_offset": {"$ref": "#/$defs/byte_size"},
+        "bytes_per_row": {"$ref": "#/$defs/byte_size"},
+        "uid": {"$ref": "#/$defs/u64"},
+        "resident": {"$ref": "#/$defs/short_str"},
+        "data": {"oneOf": [{"$ref": "#/$defs/base64"}, {"type": "null"}]},
+        "blob": {"$ref": "#/$defs/blob_ref"}
+      }
+    },
+    "sampler_binding": {
+      "type": "object",
+      "required": ["index"],
+      "properties": {
+        "index": {"$ref": "#/$defs/u32"}
+      }
+    },
+    "function_table": {
+      "type": "object",
+      "required": ["index", "size", "entries"],
+      "properties": {
+        "index": {"$ref": "#/$defs/u32"},
+        "size": {"$ref": "#/$defs/u64"},
+        "entries": {
+          "type": "array",
+          "items": {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]}
+        }
       }
     },
     "bytes_arg": {
@@ -170,7 +215,48 @@
         "pointer_fixups": {
           "type": "array",
           "items": {"$ref": "#/$defs/pointer_fixup"}
-        }
+        },
+        "textures": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/texture_binding"}
+        },
+        "samplers": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/sampler_binding"}
+        },
+        "function_tables": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/function_table"}
+        },
+        "preloaded_libraries": {
+          "type": "array",
+          "items": {"type": "object"}
+        },
+        "binary_archives": {
+          "type": "array",
+          "items": {"type": "object"}
+        },
+        "nil_buffers": {
+          "type": "array",
+          "items": {"$ref": "#/$defs/u32"}
+        },
+        "indirect_args": {
+          "type": "object",
+          "required": ["buffer", "offset"],
+          "properties": {
+            "buffer": {"$ref": "#/$defs/short_str"},
+            "offset": {"$ref": "#/$defs/byte_size"}
+          }
+        },
+        "icb_range_pending": {
+          "type": "object",
+          "required": ["call", "cmd"],
+          "properties": {
+            "call": {"$ref": "#/$defs/u64"},
+            "cmd": {"$ref": "#/$defs/u64"}
+          }
+        },
+        "skipped": {"$ref": "#/$defs/short_str"}
       },
       "not": {
         "allOf": [
@@ -331,12 +417,30 @@
     },
     "event_line": {
       "type": "object",
+      "description": "Ordering and lifecycle event line in REC.events.jsonl, including Metal 3/4 queue, command buffer, encoder, barrier, fence, event, opaque_pass, ml_dispatch, buffer, release, buffer_free, and allocator_reset events.",
       "required": ["ev", "n"],
       "properties": {
         "ev": {"$ref": "#/$defs/short_str"},
         "n": {"$ref": "#/$defs/u64"},
         "pid": {"$ref": "#/$defs/u64"},
-        "epoch": {"$ref": "#/$defs/u64"}
+        "epoch": {"$ref": "#/$defs/u64"},
+        "cb": {"$ref": "#/$defs/u64"},
+        "q": {"$ref": "#/$defs/u64"},
+        "enc": {"$ref": "#/$defs/u64"},
+        "kind": {"$ref": "#/$defs/short_str"},
+        "uid": {"$ref": "#/$defs/u64"},
+        "buf": {"$ref": "#/$defs/short_str"},
+        "len": {"$ref": "#/$defs/byte_size"},
+        "how": {"$ref": "#/$defs/short_str"},
+        "pending": {"type": "array", "items": {"$ref": "#/$defs/u64"}},
+        "op": {"$ref": "#/$defs/short_str"},
+        "event": {"$ref": "#/$defs/u64"},
+        "value": {"$ref": "#/$defs/u64"},
+        "status": {"$ref": "#/$defs/u64"},
+        "mtl4": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "concurrent": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "unretained": {"oneOf": [{"type": "boolean"}, {"type": "integer"}]},
+        "via": {"$ref": "#/$defs/short_str"}
       }
     },
     "gpu_line": {

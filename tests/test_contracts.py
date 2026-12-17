@@ -360,6 +360,91 @@ def test_snapshot_check_sees_a_broken_snapshot():
     assert len(snapshot_errors(bad)) == 3
 
 
+# --------------------------------------------------------------------------- M2 JSON output schemas
+
+def test_m2_all_machine_json_schemas_validate_live_outputs(tmp_path):
+    """Every machine-consumed JSON output (`diff`, `stream`, `osv`, `diagnostics`, `findings`,
+    and PR #123/#127/#134 `recording-v2` lines) validates against its Draft 2020-12 JSON Schema."""
+    import jsonschema
+    from airlean import diagnostics, diff, osv, stream
+    from airlean.dispatch import DEFINITE, SUSPECT, Finding
+
+    schemas = REPO / "docs" / "schema"
+
+    def _validate(schema_name: str, instance: dict) -> None:
+        schema = json.loads((schemas / schema_name).read_text())
+        jsonschema.Draft202012Validator.check_schema(schema)
+        jsonschema.Draft202012Validator(schema).validate(instance)
+
+    # 1. stream-v1 & findings-v1
+    summary = stream.StreamSummary(
+        segments_analysed=1,
+        segments_dropped=1,
+        dropped_reasons=[("seg2.jsonl", "rotated away")],
+        findings=[Finding(kind="oob-read", tier=SUSPECT, kernel="k", message="oob", line=12,
+                          details={"rule": "out-of-bounds", "source": "sem", "texture_race": False})],
+        elapsed_s=0.42,
+    )
+    stream_doc = summary.to_dict()
+    _validate("findings-v1.json", stream_doc)
+    _validate("stream-v1.json", stream_doc)
+
+    # 2. diff-v1
+    old_doc = json.loads(json.dumps(stream_doc))
+    new_doc = json.loads(json.dumps(stream_doc))
+    new_doc["findings"][0]["tier"] = DEFINITE
+    new_doc["findings"].append({**new_doc["findings"][0], "kernel": "k2", "kind": "race", "tier": SUSPECT})
+    diff_doc = diff.diff_documents(old_doc, new_doc)
+    _validate("diff-v1.json", diff_doc)
+
+    # 3. osv-v1 (bundle, individual record, and offline check report)
+    recs = osv.to_osv_records()
+    assert recs, "expected at least one public OSV advisory"
+    bundle_path = tmp_path / "osv_bundle.json"
+    osv.export_feed(bundle_path, records=recs)
+    _validate("osv-v1.json", json.loads(bundle_path.read_text()))
+    _validate("osv-v1.json", recs[0])
+    check_doc = osv.check_versions({"mlx": "0.32.4", "torch": "2.9.1"}, records=recs)
+    _validate("osv-v1.json", check_doc)
+
+    # 4. diagnostics-v1
+    diag_doc = {
+        "tiered": False,
+        "diagnostics": [
+            diagnostics.Diagnostic("gpu-timeout", "CB 1 timed out", {"cb": 1}).to_dict(),
+            diagnostics.Diagnostic("resource-growth", "buffers grew", {"pid": 7}).to_dict(),
+            diagnostics.Diagnostic("kernel-selection-nondeterminism", "order changed", {}).to_dict(),
+        ],
+    }
+    _validate("diagnostics-v1.json", diag_doc)
+
+    # 5. recording-v2 (PR #123/#127/#134 dispatch & event lines)
+    rec_dispatch = {
+        "fmt": 2,
+        "kernel": "tex_kernel",
+        "dispatch_kind": "threads",
+        "grid": [8, 1, 1],
+        "threads_per_threadgroup": [8, 1, 1],
+        "buffers": [{"index": 0, "length": 64, "alloc_length": 64, "buffer_id": "b0", "resident": "use"}],
+        "textures": [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1, "depth": 1,
+                      "sparse": False, "buffer": "b0", "buffer_offset": 0, "bytes_per_row": 32}],
+        "samplers": [{"index": 0}],
+        "function_tables": [{"index": 1, "size": 2, "entries": ["fn_a", None]}],
+        "preloaded_libraries": [{"install_name": "libfoo.metallib"}],
+        "nil_buffers": [3],
+        "indirect_args": {"buffer": "b0", "offset": 0},
+        "icb_range_pending": {"call": 1, "cmd": 0},
+    }
+    _validate("recording-v2.json", rec_dispatch)
+    for ev in (
+        {"ev": "opaque_pass", "n": 1, "cb": 1, "kind": "render"},
+        {"ev": "ml_dispatch", "n": 2, "cb": 1, "enc": 2},
+        {"ev": "buffer_free", "n": 3, "uid": 99},
+        {"ev": "allocator_reset", "n": 4, "uid": 10, "pending": [1]},
+    ):
+        _validate("recording-v2.json", ev)
+
+
 if __name__ == "__main__":       # the current surface, to extend tests/contracts/api-v1.json at a release
     sys.path.insert(0, str(REPO))
     import airlean

@@ -185,6 +185,8 @@ def _binding(b, what: str, out: list, blob_len=None) -> Optional[tuple]:
         out.append(f"{what}: logical_length {b['logical_length']!r} is not a byte count")
     if b.get("snap", "gpu") != "gpu":
         out.append(f"{what}: snap {b['snap']!r} is not gpu")
+    if b.get("resident") is not None and not _str(b["resident"]):
+        out.append(f"{what}: resident {b['resident']!r} is not a string")
     return (idx, ln, nd, valid, off, alloc, "snap" in b) if len(out) == n else None
 
 
@@ -264,6 +266,50 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
         if not (isinstance(f, dict) and _size(f.get("offset")) and _size(f.get("target_offset"))
                 and _str(f.get("target")) and size is not None and f["offset"] + 8 <= size):
             out.append(f"pointer_fixups[{i}] {f!r} does not patch 8 bytes of a recorded binding")
+    if "textures" in o:
+        ts = o["textures"]
+        if not isinstance(ts, list):
+            out.append("textures is not a list")
+        else:
+            for i, t in enumerate(ts):
+                if not (isinstance(t, dict) and type(t.get("index")) is int and 0 <= t["index"] < 1 << 32):
+                    out.append(f"textures[{i}] is not an object with a valid texture index")
+                    continue
+                for dim in ("width", "height", "depth"):
+                    if dim in t and not _count(t[dim]):
+                        out.append(f"textures[{i}]: {dim} {t[dim]!r} is not a non-negative integer")
+    if "samplers" in o:
+        ss = o["samplers"]
+        if not isinstance(ss, list):
+            out.append("samplers is not a list")
+        else:
+            for i, s in enumerate(ss):
+                if not (isinstance(s, dict) and type(s.get("index")) is int and 0 <= s["index"] < 1 << 32):
+                    out.append(f"samplers[{i}] is not an object with a valid sampler index")
+    if "function_tables" in o:
+        ft = o["function_tables"]
+        if not isinstance(ft, list):
+            out.append("function_tables is not a list")
+        else:
+            for i, tbl in enumerate(ft):
+                if not (isinstance(tbl, dict) and type(tbl.get("index")) is int and 0 <= tbl["index"] < 1 << 32
+                        and _count(tbl.get("size")) and isinstance(tbl.get("entries"), list)
+                        and all(e is None or _str(e) for e in tbl["entries"])):
+                    out.append(f"function_tables[{i}] is not {{index, size, entries}}")
+    if "preloaded_libraries" in o and not (
+        isinstance(o["preloaded_libraries"], list)
+        and all(isinstance(x, dict) for x in o["preloaded_libraries"])
+    ):
+        out.append("preloaded_libraries is not a list of objects")
+    if "nil_buffers" in o and not (
+        isinstance(o["nil_buffers"], list)
+        and all(type(x) is int and 0 <= x < 1 << 32 for x in o["nil_buffers"])
+    ):
+        out.append("nil_buffers is not a list of buffer indices")
+    if "indirect_args" in o:
+        ia = o["indirect_args"]
+        if not (isinstance(ia, dict) and _str(ia.get("buffer")) and _size(ia.get("offset"))):
+            out.append(f"indirect_args {ia!r} is not {{buffer, offset}}")
     return out, bindings
 
 

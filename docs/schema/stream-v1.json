@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIRLean streaming analysis document, schema version 1",
+  "description": "What `airlean stream DIR --json FILE` writes: a schema-v1 `airlean-findings` document extended with streaming segment counters and dropped-segment reasons.",
+  "type": "object",
+  "required": [
+    "schema", "schema_version", "airlean_version", "environment", "cwd", "exit_code", "notes",
+    "stats", "coverage", "findings", "not_analysed",
+    "segments_analysed", "segments_dropped", "dropped_reasons", "elapsed_s"
+  ],
+  "properties": {
+    "schema": {"const": "airlean-findings"},
+    "schema_version": {"const": 1},
+    "airlean_version": {"type": "string"},
+    "environment": {"type": "object"},
+    "cwd": {"type": "string"},
+    "exit_code": {"type": "integer"},
+    "notes": {"type": "array", "items": {"type": "string"}},
+    "stats": {"type": "object", "additionalProperties": {"type": "integer"}},
+    "coverage": {"type": "object"},
+    "findings": {"type": "array", "items": {"type": "object"}},
+    "not_analysed": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["kernel", "reason"],
+        "properties": {"kernel": {"type": "string"}, "reason": {"type": "string"}}
+      }
+    },
+    "segments_analysed": {"type": "integer", "minimum": 0},
+    "segments_dropped": {"type": "integer", "minimum": 0},
+    "dropped_reasons": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["segment", "reason"],
+        "properties": {
+          "segment": {"type": "string"},
+          "reason": {"type": "string"}
+        }
+      }
+    },
+    "elapsed_s": {"type": "number", "minimum": 0}
+  }
+}
