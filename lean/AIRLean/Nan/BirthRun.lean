@@ -59,6 +59,9 @@ structure G where
   /-- Per execution of a collective by a simdgroup (`collKey`): whether a lane's operand was
   not exact. -/
   coll : Std.HashMap (Array Nat) Bool := {}
+  /-- Per execution of a collective by a simdgroup (`collKey`): whether any lane had a
+  non-finite operand (so a non-finite MMA result is propagation, not a birth). -/
+  collNonfin : Std.HashMap (Array Nat) Bool := {}
 
 /-- A register that is not exact: `t`, or the result of a collective, which is not exact when
 the operand of one of the simdgroup's lanes is not (`G.coll`, known once the collective ran). -/
@@ -176,12 +179,31 @@ def obs : Obs T G where
       | .ret (some x) => fs.opnd? x
       | _ => none
     let fs := fs.track s (ops.map fs.opnd?) ret
-    -- a birth: a NaN/Inf lane made from operands that have none
+    -- a birth: a NaN/Inf lane made from operands that have none (including FP8/FP4 pack)
     let g := match birthOp s.ins.op with
       | some (inst, callee, kind) =>
-        if s.ins.dst == 0 || s.ev || s.res matches .undef .label || !nonfinite s.res
-            || s.vals.any nonfinite then g
-        else g.birth s inst callee kind !anyT
+        if s.ins.dst == 0 || s.ev || s.res matches .undef .label then g
+        else match PackedFloat.packedOpInfo? callee with
+        | some (true, _, fmt) =>
+          -- FP8/FP4 pack: decode packed result bytes to detect overflow to Inf/NaN from finite inputs
+          if s.vals.any nonfinite then g
+          else match PackedFloat.decodePackedVal? fmt s.res with
+          | some dec =>
+            let rv := Val.vec dec
+            if nonfinite rv then
+              g.birth { s with res := rv } inst callee (some .float) !anyT
+            else g
+          | none => g
+        | some (false, _, fmt) =>
+          -- FP8/FP4 unpack: input is packed bytes; only a birth if decoded input was finite
+          let inNonfin := match s.vals[0]? >>= PackedFloat.decodePackedVal? fmt with
+            | some dec => dec.any nonfinite
+            | none => false
+          if !nonfinite s.res || inNonfin then g
+          else g.birth s inst callee kind !anyT
+        | none =>
+          if !nonfinite s.res || s.vals.any nonfinite then g
+          else g.birth s inst callee kind !anyT
       | none => g
     let v (i : Nat) : Val := s.vals.getD i default
     let plain := s.approx || s.undef || anyT || s.vals.any hasUndef
@@ -203,11 +225,33 @@ def obs : Obs T G where
         let n := th.runs.getD s.ins.line 0
         let k := #[s.ctx.tg.x, s.ctx.tg.y, s.ctx.tg.z, s.ctx.tidx / max s.ctx.simdWidth 1,
           s.ins.line, n]
-        ({ g with coll := g.coll.insert k (g.coll.getD k false || plain) },
+        ({ g with coll := g.coll.insert k (g.coll.getD k false || plain),
+                  collNonfin := g.collNonfin.insert k (g.collNonfin.getD k false || s.vals.any nonfinite) },
           { th with runs := th.runs.insert s.ins.line (n + 1) }, some (.coll k))
       | _ => (g, th, tag plain)
     let fs := if s.ins.dst == 0 || s.ins.op matches .call .. then fs else fs.set s.ins.dst t
     (g, { th with fs })
+  collResult g th s res :=
+    match s.ins.op with
+    | .sync (.simd op _) rty _ _ =>
+      if op.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then
+        let n := (th.runs.getD s.ins.line 1) - 1
+        let k := #[s.ctx.tg.x, s.ctx.tg.y, s.ctx.tg.z, s.ctx.tidx / max s.ctx.simdWidth 1,
+          s.ins.line, n]
+        let fk := match laneOf rty with | .float fk => some fk | _ => none
+        if nonfinite res && !g.collNonfin.getD k false then
+          let g := g.birth { s with res } "call" op fk (!g.coll.getD k false)
+          (g, th)
+        else (g, th)
+      else (g, th)
+    | _ => (g, th)
+  tensorResult g th s name reads pairs dstFk :=
+    if reads.any nonfinite then (g, th)
+    else match pairs.find? fun (v, _) => nonfinite v with
+      | some (badV, _) =>
+        let g := g.birth { s with vals := reads.extract 0 4, res := badV } "call" name dstFk true
+        (g, th)
+      | none => (g, th)
 
 /-! ## Output -/
 

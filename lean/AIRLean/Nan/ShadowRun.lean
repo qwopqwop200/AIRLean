@@ -219,6 +219,14 @@ structure G where
   /-- `k` per format: `bits`, else `p / 2`. -/
   bits : Option Nat
   sites : Std.HashMap Nat Site := {}
+  /-- Per-collective 32-lane inputs `(A, B, C)` for exact rational 8×8 `simdgroup_matrix` MMA. -/
+  mma : Std.HashMap (Array Nat) (Array (Option (Array (Array Sh)))) := {}
+
+/-- Per-thread shadow state: register shadow frames and collective invocation counters. -/
+structure ST where
+  fs : Frames PV := [{}]
+  runs : Std.HashMap Nat Nat := {}
+  deriving Inhabited
 
 def G.k (g : G) (kd : Nan.PKind) : Nat := g.bits.getD (kd.p / 2)
 
@@ -237,6 +245,28 @@ def lostF (kd : Nan.PKind) (x s : Option Rat) : Float :=
     if v < kd.p.toFloat then v else kd.p.toFloat
   | _, _ => 0
 
+/-- Record a single float lane `x` against its computed shadow `s` at `line`. -/
+def recordLane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind) (x : Val)
+    (vals : Array Val) (nums : Array Sh) (s : Sh) : G × Option PV :=
+  let sFin := match s with
+    | .ap f => f.isFinite
+    | _ => true
+  if !sFin || (lanRat x).isNone then (g, some (.num s)) else
+  let k := g.k kd
+  let site := (g.sites.get? line).getD { name, kind := kd }
+  let site := { site with n := site.n + 1 }
+  let done (site : Site) : G × Option PV := ({ g with sites := g.sites.insert line site }, some (.num s))
+  if !Nan.loses kd k (lanRat x) s.rat then done site else
+  let site := { site with bad := site.bad + 1 }
+  if (vals.zip nums).any (fun (v, t) => Nan.loses kd k (lanRat v) t.rat) then done site else
+  let site := { site with cross := site.cross + 1 }
+  let bits := lostF kd (lanRat x) s.rat
+  let better := match site.worst with
+    | none => true
+    | some w => bits > w.bits
+  if !better then done site else
+  done { site with worst := some { bits, vals, shs := nums, x, s, tg := ctx.tg, lid := ctx.lid } }
+
 /-- One lane of a modelled arithmetic operation at `line` (`nan_search_reference.Shadow._lane`): the
 result's shadow, and the site counted. -/
 def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind) (x : Val)
@@ -247,25 +277,7 @@ def lane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.PKind)
     if nums.length != shs.size then (g, none) else
     match shadowOf name nums with
     | none => (g, none)
-    | some s =>
-      let sFin := match s with
-        | .ap f => f.isFinite
-        | _ => true
-      if !sFin || (lanRat x).isNone then (g, some (.num s)) else
-      let k := g.k kd
-      let site := (g.sites.get? line).getD { name, kind := kd }
-      let site := { site with n := site.n + 1 }
-      let done (site : Site) : G × Option PV := ({ g with sites := g.sites.insert line site }, some (.num s))
-      if !Nan.loses kd k (lanRat x) s.rat then done site else
-      let site := { site with bad := site.bad + 1 }
-      if (vals.zip nums.toArray).any (fun (v, t) => Nan.loses kd k (lanRat v) t.rat) then done site else
-      let site := { site with cross := site.cross + 1 }
-      let bits := lostF kd (lanRat x) s.rat
-      let better := match site.worst with
-        | none => true
-        | some w => bits > w.bits
-      if !better then done site else
-      done { site with worst := some { bits, vals, shs := nums.toArray, x, s, tg := ctx.tg, lid := ctx.lid } }
+    | some s => recordLane g ctx line name kd x vals nums.toArray s
   | _ => (g, none)
 
 /-- `fma` of `llvm.fma.f32` or `air.fast_fma.f32`; `none` for a call of anything else
@@ -342,19 +354,147 @@ def modelled (g : G) (fs : Frames PV) (s : Step) (name : String) (kd : Nan.PKind
       (lanes.1, lanes.2.map .tup)
     | _ => lane g s.ctx s.ins.line name kd x s.vals shs
 
-/-- The observer: register shadows per frame, sites for the run. -/
-def obs : Obs (Frames PV) G where
-  init := [{}]
-  step g fs s :=
+/-- Coerce a shadow to a binary64 estimate (`Sh.ap`) for non-`opQ` site witnesses (`unpack`,
+`mma`, `matmul2d`, `convolution2d`) so `Nan.Precision.site` accepts the crossing cleanly. -/
+def toAp : Sh → Option Sh
+  | .q r => (ratToF64? r).map .ap
+  | .ap f => some (.ap f)
+  | .nf _ => none
+/-- Extract 2 element shadows from a `simdgroup_matrix` operand (`A`, `B`, or `C`). -/
+def mmaPair (pv : PV) : Option (Array Sh) :=
+  match pv with
+  | .tup es =>
+    match (es[0]? : Option PV), (es[1]? : Option PV) with
+    | some (.num s0), some (.num s1) => some #[s0, s1]
+    | _, _ => none
+  | _ => none
+
+/-- Compute exact rational (or f64 estimate) `D[r, c] = C[r, c] + ∑_k A[r, k] * B[k, c]` for one
+element `(r, c)` of an 8×8 `simdgroup_matrix` MMA from the 32 lanes' recorded shadows. -/
+def mmaElemShadow (lanes : Array (Option (Array (Array Sh)))) (r c : Nat) : Option Sh := Id.run do
+  let mut matA := Array.replicate 64 (Sh.q 0)
+  let mut matB := Array.replicate 64 (Sh.q 0)
+  let mut matC := Array.replicate 64 (Sh.q 0)
+  for l in [0:Group.SIMD] do
+    let some abc := lanes.getD l none | return none
+    let p0 := Group.fragAt l
+    for e in [0:2] do
+      matA := matA.set! (p0 + e) (abc[0]![e]!)
+      matB := matB.set! (p0 + e) (abc[1]![e]!)
+      matC := matC.set! (p0 + e) (abc[2]![e]!)
+  let mut acc : Sh := matC[r * 8 + c]!
+  for k in [0:8] do
+    let some prod := shadowOf "fmul" [matA[r * 8 + k]!, matB[k * 8 + c]!] | return none
+    let some nxt := shadowOf "fadd" [acc, prod] | return none
+    acc := nxt
+  return some acc
+
+/-- The observer: register shadows per frame, sites for the run (including FP8/FP4 pack/unpack,
+`simdgroup_matrix` MMA, and Metal 4 `matmul2d`/`convolution2d`). -/
+def obs : Obs ST G where
+  init := {}
+  step g st s :=
+    let fs := st.fs
+    let ops := opnds s.ins.op
     let fs := fs.track s (s.vals.map fun _ => none) none
-    if s.ins.dst == 0 || s.ins.op matches .call .. then (g, fs) else
-    match model s.ins.op with
-    | some (name, kd) =>
-      if s.ev || s.res matches .undef .label then (g, fs.set s.ins.dst none) else
-      let (g, sh) := modelled g fs s name kd
-      let sh := sh.bind fun p => if p.same s.res then none else some p
-      (g, fs.set s.ins.dst sh)
-    | none => (g, fs.set s.ins.dst none)
+    -- Record per-lane input shadows for `simdgroup_matrix_8x8_multiply_accumulate` collectives.
+    let (g, runs) := match s.ins.op with
+      | .sync (.simd op _) _ _ _ =>
+        if op.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then
+          let n := st.runs.getD s.ins.line 0
+          let k := #[s.ctx.tg.x, s.ctx.tg.y, s.ctx.tg.z, s.ctx.tidx / max s.ctx.simdWidth 1,
+            s.ins.line, n]
+          let laneIdx := s.ctx.tidx % max s.ctx.simdWidth 1
+          let shs := (ops.zip s.vals).map fun (o, v) => shOf st.fs o v
+          let entry : Option (Array (Array Sh)) := do
+            let a ← mmaPair (shs.getD 0 .bad)
+            let b ← mmaPair (shs.getD 1 .bad)
+            let c ← mmaPair (shs.getD 2 .bad)
+            pure #[a, b, c]
+          let arr := (g.mma.getD k (Array.replicate Group.SIMD none)).set! laneIdx entry
+          ({ g with mma := g.mma.insert k arr }, st.runs.insert s.ins.line (n + 1))
+        else (g, st.runs)
+      | _ => (g, st.runs)
+    if s.ins.dst == 0 || s.ins.op matches .call .. then (g, { fs, runs }) else
+    -- Handle FP8/FP4 packed numeric `pack`/`unpack` quantization precision tracking.
+    match s.ins.op with
+    | .ext name rty _ =>
+      match PackedFloat.packedOpInfo? name with
+      | some (true, _, _) =>
+        -- `pack`: preserve pre-quantization float shadows on the packed integer register
+        let sh := if !s.ev && !(s.res matches .undef .label) then
+            (ops[0]?.bind fun o => s.vals[0]?.map (shOf st.fs o ·))
+          else none
+        (g, { fs := fs.set s.ins.dst sh, runs })
+      | some (false, _, _) =>
+        -- `unpack`: compare quantized float result against pre-pack shadow (if carried)
+        match tyKind rty, s.res, ops[0]?.bind st.fs.opnd? with
+        | some kd, .vec xs, some (.tup ss) =>
+          if s.ev || ss.size != xs.size then (g, { fs := fs.set s.ins.dst none, runs }) else
+          let (g', out) := (List.range xs.size).foldl (fun (acc : G × Option (Array PV)) i =>
+            let (g, out) := acc
+            match (ss[i]! : PV) with
+            | .num sh =>
+              let sWit := (toAp sh).getD sh
+              let (g, _) := recordLane g s.ctx s.ins.line "unpack" kd xs[i]! #[] #[] sWit
+              (g, out.map (·.push (PV.num sh)))
+            | _ => (g, none)) (g, some #[])
+          let sh := (out.map PV.tup).bind fun (p : PV) => if p.same s.res then none else some p
+          (g', { fs := fs.set s.ins.dst sh, runs })
+        | _, _, _ => (g, { fs := fs.set s.ins.dst none, runs })
+      | none =>
+        match model s.ins.op with
+        | some (mname, kd) =>
+          if s.ev || s.res matches .undef .label then (g, { fs := fs.set s.ins.dst none, runs }) else
+          let (g, sh) := modelled g st.fs s mname kd
+          let sh := sh.bind fun p => if p.same s.res then none else some p
+          (g, { fs := fs.set s.ins.dst sh, runs })
+        | none => (g, { fs := fs.set s.ins.dst none, runs })
+    | _ =>
+      match model s.ins.op with
+      | some (name, kd) =>
+        if s.ev || s.res matches .undef .label then (g, { fs := fs.set s.ins.dst none, runs }) else
+        let (g, sh) := modelled g st.fs s name kd
+        let sh := sh.bind fun p => if p.same s.res then none else some p
+        (g, { fs := fs.set s.ins.dst sh, runs })
+      | none => (g, { fs := fs.set s.ins.dst none, runs })
+  collResult g st s res :=
+    match s.ins.op with
+    | .sync (.simd op _) rty _ _ =>
+      if op.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then
+        match tyKind rty, res with
+        | some kd, .vec xs =>
+          let n := (st.runs.getD s.ins.line 1) - 1
+          let k := #[s.ctx.tg.x, s.ctx.tg.y, s.ctx.tg.z, s.ctx.tidx / max s.ctx.simdWidth 1,
+            s.ins.line, n]
+          match g.mma.get? k with
+          | some lanes =>
+            let p0 := Group.fragAt (s.ctx.tidx % max s.ctx.simdWidth 1)
+            let (g', shs) := (List.range (min 2 xs.size)).foldl (fun (acc : G × Array PV) e =>
+              let (g, out) := acc
+              let pos := p0 + e
+              match mmaElemShadow lanes (pos / 8) (pos % 8) with
+              | some sh =>
+                let sWit := (toAp sh).getD sh
+                let (g, _) := recordLane g s.ctx s.ins.line "mma" kd xs[e]! #[] #[] sWit
+                (g, out.push (PV.num sh))
+              | none => (g, out.push (raw xs[e]!))) (g, #[])
+            let tail := (List.range (xs.size - min 2 xs.size)).foldl
+              (fun acc i => acc.push (raw xs[i + 2]!)) shs
+            let sh := (some (PV.tup tail)).bind fun (p : PV) => if p.same res then none else some p
+            (g', { st with fs := if s.ins.dst != 0 then st.fs.set s.ins.dst sh else st.fs })
+          | none => (g, st)
+        | _, _ => (g, st)
+      else (g, st)
+    | _ => (g, st)
+  tensorResult g st s name _reads pairs dstFk :=
+    match dstFk >>= pkind with
+    | some kd =>
+      let opName := if name.startsWith Tensor.CONV then "convolution2d" else "matmul2d"
+      let g' := pairs.foldl (fun g (v, refF) =>
+        (recordLane g s.ctx s.ins.line opName kd v #[] #[] (.ap refF)).1) g
+      (g', st)
+    | none => (g, st)
 
 /-! ## Output -/
 

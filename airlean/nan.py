@@ -46,7 +46,7 @@ from typing import Callable, Optional
 
 from .dispatch import Dispatch
 
-FLOATS = ("float", "half", "bfloat")     # the float element kinds (nancheck's formats)
+FLOATS = ("float", "half", "bfloat", "fp8_e4m3", "fp8_e5m2", "fp8_ue8m0", "fp4_e2m1")     # float & OCP packed-float formats
 INT, PARAM = "int", "param"
 
 

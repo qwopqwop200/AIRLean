@@ -93,6 +93,15 @@ def fp8UE8M0ToF32 (b : UInt8) : UInt64 :=
   else if v == 0 then 0x00400000 -- 2^-127 (binary32 subnormal)
   else UInt64.ofNat v <<< 23
 
+/-- Encode an IEEE 754 binary32 bit pattern into OCP FP8 UE8M0 scale (`0xFF` = NaN, else exponent). -/
+def f32ToFp8UE8M0 (bits : UInt64) : UInt8 :=
+  let u := bits.toNat &&& 0xFFFFFFFF
+  let exp := (u >>> 23) &&& 0xFF
+  let mant := u &&& 0x7FFFFF
+  if exp == 0xFF && mant != 0 then 0xFF
+  else if exp == 0xFF then 0xFE
+  else UInt8.ofNat exp
+
 /-- Round-to-nearest-even (`rm == 0`) or round-toward-zero (`rm == 1`) helper for a
 non-negative binary32 magnitude split into quotient `q` and remainder bits `rem` of width `rshift`. -/
 @[inline] def roundInc (rm : Nat) (q rem half : Nat) : Nat :=
@@ -229,7 +238,7 @@ def isPackedNumeric (name : String) : Bool :=
   name.startsWith "air.pack.f.pn" || name.startsWith "air.unpack.f.pn"
 
 inductive PackedFmt where
-  | e4m3 | e5m2 | e2m1
+  | e4m3 | e5m2 | ue8m0 | e2m1
   deriving BEq, Repr
 
 /-- Parse `pn<N><fmt>` token from `air.unpack.f.pn4e4m3.f.v4f32` or `air.pack.f.pn8e2m1.f.v8f32`. -/
@@ -242,10 +251,40 @@ def parsePackedToken (tok : String) : Option (Nat × PackedFmt) := do
   else if rest.endsWith "e5m2" then
     let n ← ((rest.dropEnd 4).toString).toNat?
     some (n, .e5m2)
+  else if rest.endsWith "ue8m0" then
+    let n ← ((rest.dropEnd 5).toString).toNat?
+    some (n, .ue8m0)
   else if rest.endsWith "e2m1" then
     let n ← ((rest.dropEnd 4).toString).toNat?
     some (n, .e2m1)
   else none
+
+/-- Parse `(isPack, n, fmt)` from an `air.pack.f.pn*` or `air.unpack.f.pn*` intrinsic name. -/
+def packedOpInfo? (name : String) : Option (Bool × Nat × PackedFmt) :=
+  match name.splitOn "." with
+  | ["air", op, "f", ptok, "f", _] =>
+    if op == "pack" || op == "unpack" then
+      (parsePackedToken ptok).map fun (n, fmt) => (op == "pack", n, fmt)
+    else none
+  | _ => none
+
+/-- Decode packed FP8/FP4 bytes (as `<K x i8>`) into binary32 `Val.flt .float` lanes. -/
+def decodePackedVal? (fmt : PackedFmt) (v : Val) : Option (Array Val) := do
+  let bs ← match v with
+    | .vec xs =>
+      xs.foldlM (fun acc x => match x with
+        | .int 8 b => some (acc.push (UInt8.ofNat (b.toNat &&& 0xFF)))
+        | _ => none) #[]
+    | .int 8 b => some #[UInt8.ofNat (b.toNat &&& 0xFF)]
+    | _ => none
+  match fmt with
+  | .e4m3 => some (bs.map fun b => .flt .float (fp8E4M3ToF32 b))
+  | .e5m2 => some (bs.map fun b => .flt .float (fp8E5M2ToF32 b))
+  | .ue8m0 => some (bs.map fun b => .flt .float (fp8UE8M0ToF32 b))
+  | .e2m1 =>
+    some (bs.foldl (fun acc b =>
+      acc.push (.flt .float (fp4E2M1ToF32 (b &&& 0xF)))
+        |>.push (.flt .float (fp4E2M1ToF32 (b >>> 4)))) #[])
 
 /-- Parse destination/source float kind from suffix like `v4f32`, `v8f16`, `v4bf16`. -/
 def parseFKindSuffix (tok : String) : Option FKind :=
@@ -293,6 +332,9 @@ def evalPackUnpack (name : String) (args : Array Val) (shs : Array Sh) : Option 
       | .e5m2 =>
         if bs.size != n then none
         else some (bs.map fun b => fromF32 fk (fp8E5M2ToF32 b))
+      | .ue8m0 =>
+        if bs.size != n then none
+        else some (bs.map fun b => fromF32 fk (fp8UE8M0ToF32 b))
       | .e2m1 =>
         if bs.size * 2 != n then none
         else
@@ -318,6 +360,7 @@ def evalPackUnpack (name : String) (args : Array Val) (shs : Array Sh) : Option 
     let outBytes : Array Val := match fmt with
       | .e4m3 => f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8E4M3 u rm sm).toNat)
       | .e5m2 => f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8E5M2 u rm sm).toNat)
+      | .ue8m0 => f32s.map fun u => .int 8 (UInt64.ofNat (f32ToFp8UE8M0 u).toNat)
       | .e2m1 =>
         Id.run do
           let mut out : Array Val := #[]

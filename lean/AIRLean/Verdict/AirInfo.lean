@@ -54,11 +54,24 @@ def cached (ll key : String) (f : ByteArray → Json) : IO Json := do
   cache.modify fun c => (if c.size ≥ 256 then {} else c).insert k a
   return a
 
+/-- Recognize Metal 4.1 OCP packed float buffer element types (`fp8_e4m3`, `fp8_e5m2`,
+`fp8_ue8m0`, `fp4_e2m1`) from an AIR `arg_type_name` string. -/
+def packedElem? (raw : String) : Option String :=
+  let s := raw.toLower
+  let has (sub : String) : Bool := (s.splitOn sub).length > 1
+  if has "e4m3" then some "fp8_e4m3"
+  else if has "e5m2" then some "fp8_e5m2"
+  else if has "ue8m0" then some "fp8_ue8m0"
+  else if has "e2m1" || has "fp4" then some "fp4_e2m1"
+  else none
+
 def argJson (a : KernelArg) : Json :=
   let t := elemType a.typeName
   let elem := match Fk.ofString? t with
     | some k => jstr k.name
-    | none => if (intSizes.lookup t).isSome then jstr "int" else .null
+    | none => match packedElem? a.typeName with
+      | some pk => jstr pk
+      | none => if (intSizes.lookup t).isSome then jstr "int" else .null
   Json.mkObj [("index", jnat a.index), ("kind", jstr (Dump.argKind a.kind)), ("name", jstr a.name),
     ("type_name", jstr a.typeName), ("address_space", jopt jnat a.addressSpace),
     ("location_index", jopt jnat a.location), ("access", jopt jstr a.access),

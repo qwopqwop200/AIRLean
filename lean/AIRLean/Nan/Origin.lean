@@ -1,4 +1,5 @@
 import AIRLean.Sem.FloatProof
+import AIRLean.Nan.Count
 
 /-!
 # The NaN/Inf origin of a process image
@@ -27,7 +28,7 @@ open AIRLean.IR (FKind)
 /-- A binding's element type (`nan.binding_kinds`): a float format, integers, host parameters
 (a constant-space struct, not checked), or unknown. -/
 inductive Elem where
-  | float (k : FKind) | int | param | unknown
+  | float (k : FKind) | packed (pk : PFKind) | int | param | unknown
   deriving DecidableEq, Repr
 
 /-- The binding's declared access: write-only, read-write, or anything else (read). -/
@@ -67,6 +68,7 @@ structure Launch where
 
 def Elem.name : Elem → String
   | .float .half => "half" | .float .bfloat => "bfloat" | .float _ => "float"
+  | .packed pk => pk.name
   | .int => "int" | .param => "param" | .unknown => "unknown"
 
 /-- The judgement of one launch: the outputs holding NaN or Inf (index, type, NaN count, Inf count, where seen),
@@ -86,7 +88,7 @@ def badOf (b : Bind) : List String :=
 
 def nanInOf (b : Bind) : List Nat :=
   match b.elem with
-  | .float _ => if b.reads && b.exact && b.inNan + b.inInf > 0 then [b.index] else []
+  | .float _ | .packed _ => if b.reads && b.exact && b.inNan + b.inInf > 0 then [b.index] else []
   | _ => []
 
 open AIRLean.Sem.Float in
@@ -96,12 +98,22 @@ def witnessOk (k : FKind) (o : Out) : Bool :=
   | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w) && o.old != some w
   | none => false
 
+/-- The first changed NaN/Inf element is one in packed format `pk` (`w < 256`), and changed. -/
+def witnessOkPacked (pk : PFKind) (o : Out) : Bool :=
+  match o.new with
+  | some w => w.toNat < 256 && (pk.isNaN w || pk.isInf w) && o.old != some w
+  | none => false
+
 /-- The output a binding adds; an error when its first changed NaN/Inf element is not one. -/
 def outsOf (b : Bind) : Except String (List (Nat × String × Nat × Nat × String)) :=
   match b.elem, b.out with
   | .float k, some o =>
     if b.acc == .read || o.nan + o.inf == 0 then pure []
     else if witnessOk k o then pure [(b.index, b.elem.name, o.nan, o.inf, o.via)]
+    else throw s!"binding {b.index}: the first changed NaN/Inf element is not NaN or Inf"
+  | .packed pk, some o =>
+    if b.acc == .read || o.nan + o.inf == 0 then pure []
+    else if witnessOkPacked pk o then pure [(b.index, b.elem.name, o.nan, o.inf, o.via)]
     else throw s!"binding {b.index}: the first changed NaN/Inf element is not NaN or Inf"
   | _, _ => pure []
 
@@ -214,17 +226,21 @@ theorem judge_cons {b : Bind} {bs : List Bind} {j : Judge} (h : judge (b :: bs) 
       exact ⟨o, j', rfl, rfl, h.symm⟩
 
 theorem clean_one (b : Bind) (hb : badOf b = []) (hn : nanInOf b = []) (hr : b.reads = true) :
-    b.elem ≠ .unknown ∧ b.exact = true ∧ ∀ k, b.elem = .float k → b.inNan = 0 ∧ b.inInf = 0 := by
+    b.elem ≠ .unknown ∧ b.exact = true ∧
+      (∀ k, b.elem = .float k → b.inNan = 0 ∧ b.inInf = 0) ∧
+      (∀ pk, b.elem = .packed pk → b.inNan = 0 ∧ b.inInf = 0) := by
   rcases b with ⟨i, e, a, x, n, f, o⟩
   simp only [badOf, nanInOf, Bind.reads] at hb hn hr ⊢
   cases e <;> cases x <;> simp_all <;> omega
 
 /-- **origin, inputs.** A judgement without bad or NaN/Inf inputs means every binding the kernel
 may read (all but write-only ones and host parameters) has a known element type and an exact
-snapshot, and a float one holds no NaN or Inf. -/
+snapshot, and a float or packed-float one holds no NaN or Inf. -/
 theorem judge_clean {bs : List Bind} {j : Judge} (h : judge bs = .ok j) (hb : j.bad = [])
     (hn : j.nanIn = []) : ∀ b ∈ bs, b.reads = true →
-      b.elem ≠ .unknown ∧ b.exact = true ∧ ∀ k, b.elem = .float k → b.inNan = 0 ∧ b.inInf = 0 := by
+      b.elem ≠ .unknown ∧ b.exact = true ∧
+        (∀ k, b.elem = .float k → b.inNan = 0 ∧ b.inInf = 0) ∧
+        (∀ pk, b.elem = .packed pk → b.inNan = 0 ∧ b.inInf = 0) := by
   induction bs generalizing j with
   | nil => simp
   | cons b bs ih =>
@@ -236,9 +252,13 @@ theorem judge_clean {bs : List Bind} {j : Judge} (h : judge bs = .ok j) (hb : j.
     · exact ih h2 hb.2 hn.2 b' hb'
 
 theorem outsOf_mem {b : Bind} {o : List (Nat × String × Nat × Nat × String)} (h : outsOf b = .ok o)
-    {e} (he : e ∈ o) : b.index = e.1 ∧ b.acc ≠ .read ∧ ∃ k x w, b.elem = .float k ∧
-      b.out = some x ∧ x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
-      (Sem.FloatSpec.unpack k w = .notANumber ∨ ∃ s, Sem.FloatSpec.unpack k w = .infinity s) := by
+    {e} (he : e ∈ o) : b.index = e.1 ∧ b.acc ≠ .read ∧
+      ((∃ k x w, b.elem = .float k ∧
+        b.out = some x ∧ x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
+        (Sem.FloatSpec.unpack k w = .notANumber ∨ ∃ s, Sem.FloatSpec.unpack k w = .infinity s)) ∨
+       (∃ pk x w, b.elem = .packed pk ∧
+        b.out = some x ∧ x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
+        (pk.isNaN w = true ∨ pk.isInf w = true))) := by
   unfold outsOf at h
   split at h
   · rename_i k x hel hout
@@ -255,7 +275,7 @@ theorem outsOf_mem {b : Bind} {o : List (Nat × String × Nat × Nat × String)}
           simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, bne_iff_ne, ne_eq] at hw
           obtain ⟨⟨hlt, hc'⟩, hold⟩ := hw
           simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hc
-          refine ⟨rfl, hc.1, k, x, w, hel, hout, hnew, hold, by omega, ?_⟩
+          refine ⟨rfl, hc.1, .inl ⟨k, x, w, hel, hout, hnew, hold, by omega, ?_⟩⟩
           rcases Sem.FloatProof.classify (Sem.FloatProof.fits k) w hlt with
             ⟨h, -⟩ | ⟨h, -⟩ | ⟨-, n, i, -⟩ | ⟨-, -, -, -, n, i, -⟩
           · exact .inl h
@@ -264,15 +284,36 @@ theorem outsOf_mem {b : Bind} {o : List (Nat × String × Nat × Nat × String)}
           · simp_all
         · cases hw
       · cases h
+  · rename_i pk x hel hout
+    split at h
+    · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
+    · rename_i hc
+      split at h
+      · rename_i hw
+        simp only [pure, Except.pure, Except.ok.injEq] at h; subst h
+        simp only [List.mem_singleton] at he; subst he
+        simp only [witnessOkPacked] at hw
+        split at hw
+        · rename_i w hnew
+          simp only [Bool.and_eq_true, decide_eq_true_eq, Bool.or_eq_true, bne_iff_ne, ne_eq] at hw
+          obtain ⟨⟨_, hc'⟩, hold⟩ := hw
+          simp only [Bool.or_eq_true, beq_iff_eq, not_or] at hc
+          exact ⟨rfl, hc.1, .inr ⟨pk, x, w, hel, hout, hnew, hold, by omega, hc'⟩⟩
+        · cases hw
+      · cases h
   · simp only [pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
 
 /-- **origin, outputs.** Each output of a judgement is a binding the kernel may write, of a float
-format `k`, whose first changed NaN/Inf element is NaN or infinite in `k` by `FloatSpec.unpack`
+or packed-float format, whose first changed NaN/Inf element is NaN or infinite in its format
 and differs from the element before the launch. -/
 theorem judge_output {bs : List Bind} {j : Judge} (h : judge bs = .ok j) {e} (he : e ∈ j.outputs) :
-    ∃ b ∈ bs, b.index = e.1 ∧ b.acc ≠ .read ∧ ∃ k x w, b.elem = .float k ∧ b.out = some x ∧
-      x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
-      (Sem.FloatSpec.unpack k w = .notANumber ∨ ∃ s, Sem.FloatSpec.unpack k w = .infinity s) := by
+    ∃ b ∈ bs, b.index = e.1 ∧ b.acc ≠ .read ∧
+      ((∃ k x w, b.elem = .float k ∧ b.out = some x ∧
+        x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
+        (Sem.FloatSpec.unpack k w = .notANumber ∨ ∃ s, Sem.FloatSpec.unpack k w = .infinity s)) ∨
+       (∃ pk x w, b.elem = .packed pk ∧ b.out = some x ∧
+        x.new = some w ∧ x.old ≠ some w ∧ x.nan + x.inf > 0 ∧
+        (pk.isNaN w = true ∨ pk.isInf w = true))) := by
   induction bs generalizing j with
   | nil => simp only [judge, pure, Except.pure, Except.ok.injEq] at h; subst h; simp at he
   | cons b bs ih =>

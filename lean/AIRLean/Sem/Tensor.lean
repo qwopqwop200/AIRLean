@@ -999,6 +999,25 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
         if isSet sv then shs := shs.insert (r * cols + c) sv
   return (vals, shs, !et.isPackedFloat, some desc)
 
+/-- Convert a float `Val` to binary64 `Float` for shadow-precision reference accumulation. -/
+def valToF64 : Val → _root_.Float
+  | .flt .double b => _root_.Float.ofBits b
+  | .flt k b => _root_.Float.ofBits (Float.cvtR k .double (Float.roundE .double) b)
+  | _ => 0.0
+
+/-- Binary64 reference values of `C + A @ B` for shadow-precision comparison (`ShadowRun`). -/
+def matmulF64 (A B Cm : Array Val) (m n k : Nat) : Array _root_.Float := Id.run do
+  let a := A.map valToF64
+  let b := B.map valToF64
+  let mut out : Array _root_.Float := #[]
+  for r in [0:m] do
+    for c in [0:n] do
+      let mut acc := valToF64 (Cm.getD (r * n + c) (.flt .float 0))
+      for kk in [0:k] do
+        acc := acc + a.getD (r * k + kk) 0.0 * b.getD (kk * n + c) 0.0
+      out := out.push acc
+  return out
+
 /-- `_matmul`: the destination values of `acc = C + A @ B` as the GPU computes them. -/
 def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TProg (Array Val) := do
   match dt.fk? with
@@ -1032,7 +1051,7 @@ def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TProg (Array Val
 
 /-- `_do_run` after `_uniform` (the caller checks that every thread of the scope is there). -/
 private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Nat)
-    (ls : Array Lane) : TProg Unit := do
+    (ls : Array Lane) : TProg (Array (Val × _root_.Float)) := do
   let t0 := ls[0]!
   let (lk, lt) := ops[0]!
   let (rk, rt) := ops[1]!
@@ -1119,6 +1138,7 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
             Cm := Cm.set! (r * n + c) v
             if isSet sv then csh := csh.insert (r * n + c) sv
   let out ← matmul A B Cm m n kn ltEff rtEff dt
+  let refs := matmulF64 A B Cm m n kn
   -- shadows: row r of A and column c of B reach (r, c); the descriptors' reach all
   let mut rsh := Array.replicate m ({} : Sh)
   let mut csb := Array.replicate n ({} : Sh)
@@ -1127,19 +1147,25 @@ private def runMatmulProg (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool
   let mut allsh : Sh := {}
   for d in [da, db, dc?] do
     if let some d := d then allsh := comb allsh d.sh
+  let mut pairs : Array (Val × _root_.Float) := #[]
   if dk == .ct then
     for (t, lay) in places do
       for ((r, c), i) in lay.zipIdx do
         let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
         let sv := if approx then sv.approx else sv
-        st P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty out[r * n + c]! sv
+        let ov := out[r * n + c]!
+        pairs := pairs.push (ov, refs.getD (r * n + c) 0.0)
+        st P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty ov sv
   else if let some dc := dc? then
     for r in [0:m] do
       for c in [0:n] do
         if let some a ← dc.addr (index (r, c) false) line then
           let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
           let sv := if approx then sv.approx else sv
-          P.st t0.j line (← ptrAt a dc.space) dc.sh dt.ty out[r * n + c]! sv
+          let ov := out[r * n + c]!
+          pairs := pairs.push (ov, refs.getD (r * n + c) 0.0)
+          P.st t0.j line (← ptrAt a dc.space) dc.sh dt.ty ov sv
+  return pairs
 
 end
 
@@ -1359,10 +1385,10 @@ def actAddr (act : Desc) (idx : Array Int) (line : Nat) : TProg Int := do
   return a + fin * act.dt.size
 
 /-- `_conv_sum`: the values as stored for n < nb, o < ob over W × H (index `((n·H + y)·W + x)·ob
-+ o`), and the combined shadow of every input read. -/
++ o`), the combined shadow of every input read, and binary64 reference values for `ShadowRun`. -/
 def convSum (j : Nat) (cv : Conv) (off : Array Int) (act wt : Desc) (nb ob : Nat)
     (cvals : Std.HashMap (Nat × Nat × Nat × Nat) Val) (coop : Bool) (td : DT) (line : Nat) :
-    TProg (Array Val × Sh) := do
+    TProg (Array Val × Sh × Array _root_.Float) := do
   let (W, H) := (cv.dst[1]!.toNat, cv.dst[2]!.toNat)
   if act.ext.foldl min act.ext[0]! ≤ 0 then stp s!"convolution2d with an empty tensor (line {line})"
   let (KX, KY) := (cv.k[0]!.toNat, cv.k[1]!.toNat)
@@ -1429,36 +1455,47 @@ def convSum (j : Nat) (cv : Conv) (off : Array Int) (act wt : Desc) (nb ob : Nat
         if n < nb && y < H && x < W && o < ob then
           let cv ← intOf td v
           acc := acc.modify (ix n y x o) (· + cv)
-    return (← acc.mapM (intRes td.ty), sh)
+    return (← acc.mapM (intRes td.ty), sh, Array.replicate size 0.0)
   let fl (v : Val) : TProg UInt64 := Float.flush .float <$> f32Of v
   let fA ← A.mapM fl
   let fW ← Wv.mapM fl
+  let rA := A.map valToF64
+  let rW := Wv.map valToF64
   let zero32 ← fl za
   let mut acc := Array.replicate size (0 : UInt64)
+  let mut acc64 := Array.replicate size (0.0 : _root_.Float)
   if coop then
     for ((n, y, x, o), v) in cvals.toList do
-      if n < nb && y < H && x < W && o < ob then acc := acc.set! (ix n y x o) (← fl v)
+      if n < nb && y < H && x < W && o < ob then
+        acc := acc.set! (ix n y x o) (← fl v)
+        acc64 := acc64.set! (ix n y x o) (valToF64 v)
   for ky in [0:KY] do
     for kx in [0:KX] do
       for c in [0:cb] do
         for n in [0:nb] do
           for y in [0:H] do
             for x in [0:W] do
-              let av := match yi[ky]![y]!, xi[kx]![x]! with
-                | some i, some jx => fA[((n * ys.size + i) * xs.size + jx) * cb + c]!
-                | _, _ => zero32
+              let (av, av64) := match yi[ky]![y]!, xi[kx]![x]! with
+                | some i, some jx =>
+                  let idx := ((n * ys.size + i) * xs.size + jx) * cb + c
+                  (fA[idx]!, rA[idx]!)
+                | _, _ => (zero32, 0.0)
               for o in [0:ob] do
-                acc := acc.modify (ix n y x o) (fma32 av fW[((ky * KX + kx) * cb + c) * ob + o]! ·)
+                let widx := ((ky * KX + kx) * cb + c) * ob + o
+                acc := acc.modify (ix n y x o) (fma32 av fW[widx]! ·)
+                acc64 := acc64.modify (ix n y x o) (· + av64 * rW[widx]!)
   if !coop && !cvals.isEmpty then
     let one := Float.one .float
     for n in [0:nb] do
       for y in [0:H] do
         for x in [0:W] do
           for o in [0:ob] do
-            let cm ← fl (cOf n y x o)
+            let cmv := cOf n y x o
+            let cm ← fl cmv
             acc := acc.modify (ix n y x o) (fma32 one · cm)
+            acc64 := acc64.modify (ix n y x o) (· + valToF64 cmv)
   let some fk := td.fk? | fb "convolution2d destination"
-  return (← acc.mapM (roundTo fk), sh)
+  return (← acc.mapM (roundTo fk), sh, acc64)
 
 end
 
@@ -1466,7 +1503,8 @@ section
 variable (P : PPort)
 
 /-- `_conv_impl` after `_uniform` (the caller checks that the whole threadgroup is there). -/
-private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) : TProg Unit := do
+private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) :
+    TProg (Array (Val × _root_.Float)) := do
   let exact := convExact.contains (ta, tw, td)
   let (ty, esz) := (td.ty, td.size)
   let operands (t : Lane) : TProg (Conv × Array Int × Array Desc × Sh) := do
@@ -1527,13 +1565,19 @@ private def runConvProg (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array L
         let (v, sv) ← P.ld t.j line a sp ty
         cvals := cvals.insert i v
         sh := comb sh sv
-  let (out, s) ← convSum P t0.j cv off act wt N ob cvals coop td line
+  let (out, s, refs) ← convSum P t0.j cv off act wt N ob cvals coop td line
   sh := comb sh s
   if !exact then sh := sh.approx
+  let mut pairs : Array (Val × _root_.Float) := #[]
   for (t, a, sp, idx) in places do
     match idx with
     | none => P.st t.j line a sp ty (← zero td) sh.approx
-    | some (n, y, x, o) => P.st t.j line a sp ty out[((n * H + y) * W + x) * ob + o]! sh
+    | some (n, y, x, o) =>
+      let idx1 := ((n * H + y) * W + x) * ob + o
+      let ov := out[idx1]!
+      pairs := pairs.push (ov, refs.getD idx1 0.0)
+      P.st t.j line a sp ty ov sh
+  return pairs
 
 /-- A tensor operation that is no `run` (`make`). -/
 private def anyCallProg (j : Nat) (c : Call) : TProg (Option (Val × Sh)) :=
@@ -1546,11 +1590,21 @@ end
 /-- Execute `_do_run` (`matmul2d`) on `P : Port σ`. -/
 def runMatmul {σ : Type} (P : Port σ) (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool)
     (line : Nat) (ls : Array Lane) : TM σ Unit :=
+  ((runMatmulProg progPort ops slots v2 line ls).bind fun _ => pure ()).exec P
+
+/-- Execute `matmul2d` and return `(gpuOutputVal, f64Reference)` pairs for `Nan.ShadowRun`. -/
+def runMatmulWithRef {σ : Type} (P : Port σ) (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool)
+    (line : Nat) (ls : Array Lane) : TM σ (Array (Val × _root_.Float)) :=
   (runMatmulProg progPort ops slots v2 line ls).exec P
 
 /-- Execute `_conv_impl` (`convolution2d`) on `P : Port σ`. -/
 def runConv {σ : Type} (P : Port σ) (ta tw td : DT) (coop : Bool) (line : Nat)
     (ls : Array Lane) : TM σ Unit :=
+  ((runConvProg progPort ta tw td coop line ls).bind fun _ => pure ()).exec P
+
+/-- Execute `convolution2d` and return `(gpuOutputVal, f64Reference)` pairs for `Nan.ShadowRun`. -/
+def runConvWithRef {σ : Type} (P : Port σ) (ta tw td : DT) (coop : Bool) (line : Nat)
+    (ls : Array Lane) : TM σ (Array (Val × _root_.Float)) :=
   (runConvProg progPort ta tw td coop line ls).exec P
 
 /-- Execute a non-`run` tensor operation (`make`) on `P : Port σ`. -/
@@ -1578,7 +1632,8 @@ theorem runMatmul_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Pro
     (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Nat) (ls : Array Lane)
     (s : σ) (hs : I s) :
     ResPres I R s ((runMatmul P ops slots v2 line ls).run s) :=
-  TProg.exec_preserves I R hrefl htrans P hld hst hedge (runMatmulProg progPort ops slots v2 line ls) s hs
+  TProg.exec_preserves I R hrefl htrans P hld hst hedge
+    ((runMatmulProg progPort ops slots v2 line ls).bind fun _ => pure ()) s hs
 
 /-- `runConv` preserves any invariant `I` and reflexive-transitive relation `R` preserved by `P`. -/
 theorem runConv_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
@@ -1589,6 +1644,7 @@ theorem runConv_preserves {σ : Type} (I : σ → Prop) (R : σ → σ → Prop)
     (hedge : ∀ j l w s, I s → ResPres I R s ((P.edge j l w).run s))
     (ta tw td : DT) (coop : Bool) (line : Nat) (ls : Array Lane) (s : σ) (hs : I s) :
     ResPres I R s ((runConv P ta tw td coop line ls).run s) :=
-  TProg.exec_preserves I R hrefl htrans P hld hst hedge (runConvProg progPort ta tw td coop line ls) s hs
+  TProg.exec_preserves I R hrefl htrans P hld hst hedge
+    ((runConvProg progPort ta tw td coop line ls).bind fun _ => pure ()) s hs
 
 end AIRLean.Sem.Tensor

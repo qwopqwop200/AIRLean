@@ -1,5 +1,6 @@
 import AIRLean.Sem.Concrete
 import AIRLean.Sem.GroupEval
+import AIRLean.Sem.Tensor
 
 /-!
 # A launch run with an observer on every step
@@ -83,11 +84,19 @@ structure Step where
   approx : Bool
   /-- The step replaced an undef operand by zero (or froze one): `noteUndef` of the step. -/
   undef : Bool
+  deriving Inhabited
 
 /-- An observer: per-thread state `τ` (starting at `init`), the run's state `γ`. -/
 structure Obs (τ γ : Type) where
   init : τ
   step : γ → τ → Step → γ × τ
+  /-- Called when a collective (e.g. `simdgroup_matrix_8x8_multiply_accumulate`) completes for a
+  thread with its result `res`. -/
+  collResult : γ → τ → Step → Val → γ × τ := fun g th _ _ => (g, th)
+  /-- Called when a Metal 4 `matmul2d` or `convolution2d` `run` finishes with the float values
+  read, `(gpuVal, f64Ref)` output pairs, and destination float kind. -/
+  tensorResult : γ → τ → Step → String → Array Val → Array (Val × _root_.Float) →
+    Option FKind → γ × τ := fun g th _ _ _ _ _ => (g, th)
   /-- Enough seen: the run stops. -/
   full : γ → Bool := fun _ => false
   /-- A threadgroup starts (its threadgroup memory and its threads' private memory are new). -/
@@ -118,6 +127,9 @@ structure OT (τ : Type) where
   g : Th
   o : τ
   lazy : Bool := true
+  pending : Option Step := none
+  gotColl : Option Val := none
+  tens : Bool := false
 
 instance {τ : Type} [Inhabited τ] : Inhabited (OT τ) := ⟨{ g := default, o := default }⟩
 
@@ -127,14 +139,15 @@ section
 variable {τ γ : Type} [Inhabited τ] (c : Cfg) (o : Obs τ γ)
 
 /-- A request of the evaluator's thread as one of `ot`: it waits to be picked once answered. -/
-def lift (ot : OT τ) : Yield Th Mem → Yield (OT τ) Mem
+def lift (ot : OT τ) (stp? : Option Step := none) : Yield Th Mem → Yield (OT τ) Mem
   | .load l n line s k => .load l n line { ot with g := s } fun ot bs => { ot with g := k ot.g bs, lazy := true }
   | .store l b line s => .store l b line { ot with g := s }
   | .atomic l n u od sc line s k =>
     .atomic l n u od sc line { ot with g := s } fun ot bs => { ot with g := k ot.g bs, lazy := true }
   | .fence fl od sc s => .fence fl od sc { ot with g := s }
   | .coll site prio co args s k =>
-    .coll site prio co args { ot with g := s } fun ot out => { ot with g := k ot.g out, lazy := true }
+    .coll site prio co args { ot with g := s, pending := stp? } fun ot out =>
+      { ot with g := k ot.g out, gotColl := some out.val, lazy := true }
   | .barrier site prio fl s => .barrier site prio fl { ot with g := s, lazy := true }
   | .spin l v line s => .spin l v line { ot with g := s, lazy := true }
   | .done s => .done { ot with g := s }
@@ -150,13 +163,19 @@ def fullMark : String := "observer: enough seen"
 
 /-- Run thread `ot` one observed step at a time to its next request. -/
 partial def orun (ot : OT τ) (g : γ) : Yield (OT τ) Mem × γ :=
+  let (ot, g, stopNow) := match ot.pending, ot.gotColl with
+    | some stp, some res =>
+      let (g', oo) := o.collResult g ot.o stp res
+      ({ ot with o := oo, pending := none, gotColl := none }, g', o.full g')
+    | _, _ => (ot, g, false)
+  if stopNow then (.fault (.unsupported fullMark) 0 ot, g) else
   let th := ot.g
-  if th.spinning then (lift ot (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g) else
+  if th.spinning then (lift ot none (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g) else
   match th.stage with
   | .run => go ot g
   | .mload ety n _ [] got =>
     go { ot with g := GroupEval.resumed th (some (.vec (got ++ Array.replicate (n - got.size) (.undef ety)))) } g
-  | _ => (lift ot (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g)
+  | _ => (lift ot none (GroupEval.next (M := Mem) c.ops c.prog c.cd c.cap th), g)
 where
   go (ot : OT τ) (g : γ) : Yield (OT τ) Mem × γ :=
     let lim := match ot.g.stepCap with
@@ -174,6 +193,21 @@ where
     let ins := fn.code.getD t.pc default
     let vals := (opnds ins.op).map (fetch t.regs)
     let (ctx, rdst, depth, fn0) := (t.ctx, t.dst, t.depth, t.fn)
+    -- Metal 4 tensor operations (`matmul2d`, `convolution2d`, strided private tensors) run via
+    -- `Sem.Tensor` so `--births` and `--precision` observe them instead of failing as unsupported.
+    if (match ins.op with
+      | .ext name _ _ => Tensor.isTensor name && !PackedFloat.isPackedNumeric name
+      | _ => false) then
+      let name := match ins.op with | .ext n _ _ => n | _ => ""
+      let stp : Step := { ctx, ins, vals, rdst, depth, depth' := depth, pc' := t.pc + 1,
+                          ev := true, res := unset, approx := false, undef := false }
+      let t := { t with notes := notes0 ||| t.notes, steps := t.steps + 1 }
+      let ot' : OT τ := { ot with g := { ot.g with t, pm }, pending := some stp, tens := true }
+      if name.startsWith (Tensor.MM ++ "run") || name.startsWith (Tensor.CONV ++ "run_") then
+        (.coll ins.line 0 { kind := .any } #[] ot' (fun x _ => x), g)
+      else
+        (.fence 0 .monotonic 0 ot', g)
+    else
     -- a collective, an atomic, a barrier: the scheduler computes the result, which the
     -- interpreter does not take as approximate
     let approx := !(ins.op matches .sync ..) &&
@@ -190,12 +224,13 @@ where
       let ot := { ot with g := { ot.g with t := t', pm := pm' }, o := oo }
       if o.full g then (.fault (.unsupported fullMark) 0 ot, g) else go ot g
     | .stop e t' pm' _ =>
-      let (g, oo) := o.step g ot.o (after t' true)
+      let stp := after t' true
+      let (g, oo) := o.step g ot.o stp
       let t' := { t' with notes := notes0 ||| t'.notes }
       let ot := { ot with g := { ot.g with t := t', pm := pm' }, o := oo }
       if o.full g then (.fault (.unsupported fullMark) 0 ot, g) else
       match GroupEval.request (M := Mem) c.ops c.cd ot.g e with
-      | .inl y => (lift ot y, g)
+      | .inl y => (lift ot (some stp) y, g)
       | .inr th => go { ot with g := th } g
 
 /-- A fault in words. -/
@@ -212,6 +247,131 @@ def faultText : Fault → String
   | .unsupported w => w
   | .budget => "the step budget"
 
+/-- State for running Metal 4 tensor operations (`Sem.Tensor`) inside `Nan.Run`. -/
+structure NanTS (τ : Type) where
+  ots : Std.HashMap Nat (OT τ)
+  mem : Mem
+  reads : Array Val := #[]
+  dstFk : Option FKind := none
+
+def nanTPort : Tensor.Port (NanTS τ) where
+  ld j line p _ ty := do
+    let s ← get
+    let some ot := s.ots.get? j | Tensor.fb "a tensor operation's thread"
+    let .ptr sp q := p | Tensor.fb s!"a tensor address at line {line}"
+    let isPriv := ot.g.pm.base ≤ q.alloc && q.alloc < ot.g.pm.base + Concrete.privMax
+    let v ← if isPriv then
+        match c.ops.load ot.g.pm ty (.ptr 0 q) none with
+        | .ok v => pure v
+        | .error f => Tensor.fb s!"a tensor access of thread memory at line {line}: {faultText f}"
+      else
+        if q.off < 0 then Tensor.fb s!"negative tensor offset at line {line}"
+        let l : Loc := { alloc := q.alloc, off := q.off.toNat, space := if sp == 0 then 1 else sp }
+        match Concrete.bytes.load s.mem l (c.cd.size ty) with
+        | .error f => Tensor.fb s!"{faultText f} at line {line}"
+        | .ok bs => match c.cd.dec ty bs with
+          | .ok v => pure v
+          | .error f => Tensor.fb s!"{faultText f} at line {line}"
+    if v matches .flt .. || v matches .vec .. then
+      set { s with reads := s.reads.push v }
+    pure (v, {})
+  st j line p _ ty v _ := do
+    let s ← get
+    let some ot := s.ots.get? j | Tensor.fb "a tensor operation's thread"
+    let .ptr sp q := p | Tensor.fb s!"a tensor address at line {line}"
+    let fk? := match v with | .flt fk _ => some fk | _ => none
+    let isPriv := ot.g.pm.base ≤ q.alloc && q.alloc < ot.g.pm.base + Concrete.privMax
+    if isPriv then
+      match c.ops.store ot.g.pm ty v (.ptr 0 q) none with
+      | .ok pm =>
+        set { s with ots := s.ots.insert j { ot with g := { ot.g with pm } },
+                     dstFk := s.dstFk <|> fk? }
+      | .error f => Tensor.fb s!"a tensor access of thread memory at line {line}: {faultText f}"
+    else
+      if q.off < 0 then Tensor.fb s!"negative tensor offset at line {line}"
+      match c.cd.enc ty v with
+      | .error f => Tensor.fb s!"{faultText f} at line {line}"
+      | .ok bs =>
+        let l : Loc := { alloc := q.alloc, off := q.off.toNat, space := if sp == 0 then 1 else sp }
+        match Concrete.bytes.store s.mem l bs with
+        | .ok m => set { s with mem := m, dstFk := s.dstFk <|> fk? }
+        | .error f => Tensor.fb s!"{faultText f} at line {line}"
+  edge _ _ _ := pure ()
+
+def advanceTensor (ot : OT τ) (v? : Option Val) : OT τ :=
+  let t := ot.g.t
+  let fn := c.prog.fns.getD t.fn default
+  let ins := fn.code.getD t.pc default
+  let regs := match v? with
+    | some v => if ins.dst != 0 then t.regs.set! ins.dst v else t.regs
+    | none => t.regs
+  { ot with g := { ot.g with t := { t with pc := t.pc + 1, regs } },
+            tens := false, pending := none }
+
+def nanTensorStep (st : St τ) (g : γ) (j : Nat) (s : OT τ) : Except String (OT τ × St τ × γ) := do
+  let some stp := s.pending | throw "missing pending tensor step"
+  let .ext name rty _ := stp.ins.op | throw "non-ext tensor step"
+  let ctx := s.g.t.ctx
+  let call : Tensor.Call := {
+    name, args := stp.vals, shs := stp.vals.map fun _ => {}, rty,
+    lane := ctx.tidx % Tensor.SIMD, tidx := ctx.tidx, line := stp.ins.line }
+  let ts0 : NanTS τ := { ots := ({} : Std.HashMap Nat (OT τ)).insert j s, mem := st.mem }
+  match (Tensor.anyCall (nanTPort c) j call).run ts0 with
+  | .ok v? ts =>
+    let ot1 := advanceTensor c (ts.ots.getD j s) (v?.map (·.1))
+    let stp' := { stp with ev := false, res := (v?.map (·.1)).getD unset }
+    let (g', oo) := o.step g ot1.o stp'
+    pure ({ ot1 with o := oo }, { st with mem := ts.mem }, g')
+  | .error (.fallback w) _ | .error (.stop w) _ => throw w
+
+def nanTensorRun (st : St τ) (g : γ) : Except String (Option (St τ × γ)) := do
+  let mut first? : Option (Nat × Nat × String × Bool) := none
+  for h : j in [0:st.ths.size] do
+    if let .coll site _ _ _ s _ := st.ths[j] then
+      if s.tens then
+        if let some stp := s.pending then
+          let name := match stp.ins.op with | .ext n _ _ => n | _ => ""
+          let whole := name.startsWith (Tensor.CONV ++ "run_") ||
+            !(stp.vals.back? matches some (.int _ 32))
+          first? := some (j, site, name, whole)
+          break
+  let some (j0, site, name, whole) := first? | return none
+  let mut js : List Nat := []
+  for h : j in [0:st.ths.size] do
+    if let .coll s0 _ _ _ ot _ := st.ths[j] then
+      if ot.tens && s0 == site && (whole || j / Tensor.SIMD == j0 / Tensor.SIMD) then
+        js := js ++ [j]
+  if js.isEmpty then return none
+  let mut ots : Std.HashMap Nat (OT τ) := {}
+  let mut ls : Array Tensor.Lane := #[]
+  let mut leadStep : Step := default
+  for j in js do
+    if let .coll _ _ _ _ ot _ := st.ths[j]! then
+      ots := ots.insert j ot
+      if j == j0 then
+        if let some stp := ot.pending then leadStep := stp
+      let args := (ot.pending.map (·.vals)).getD #[]
+      ls := ls.push { j, lane := ot.g.t.ctx.tidx % Tensor.SIMD, tidx := ot.g.t.ctx.tidx,
+                      args, shs := args.map fun _ => {} }
+  let nargs := (ls[0]?.map (·.args.size)).getD 0
+  let run : Tensor.TM (NanTS τ) (Array (Val × _root_.Float)) ←
+    match Tensor.convRun? name nargs, Tensor.runSlots name nargs with
+    | some (ta, tw, td, coop), _ => pure (Tensor.runConvWithRef (nanTPort c) ta tw td coop site ls)
+    | none, some (ops, slots, v2) => pure (Tensor.runMatmulWithRef (nanTPort c) ops slots v2 site ls)
+    | none, none => throw s!"tensor run {name}"
+  match run.run { ots, mem := st.mem } with
+  | .error (.fallback w) _ | .error (.stop w) _ => throw w
+  | .ok pairs ts =>
+    let lead := ts.ots.getD j0 default
+    let (g', oo) := o.tensorResult g lead.o leadStep name ts.reads pairs ts.dstFk
+    let mut ths := st.ths
+    for j in js do
+      let ot := ts.ots.getD j default
+      let ot := if j == j0 then { ot with o := oo } else ot
+      let ot' := { advanceTensor c ot none with lazy := true }
+      ths := ths.set! j (lazyNext ot')
+    return some ({ st with ths, mem := ts.mem, cur := 0 }, g')
+
 /-- Thread `j` makes its request: the scheduler answers it, then the thread runs to its next
 one. -/
 def act (st : St τ) (g : γ) (j : Nat) : Except String (St τ × γ) :=
@@ -222,7 +382,13 @@ def act (st : St τ) (g : γ) (j : Nat) : Except String (St τ × γ) :=
   let st := { st with ths := st.ths.set! j default, cur := j }
   let mem := Concrete.bytes
   match y with
-  | .fence _ _ _ s => run s st g
+  | .fence _ _ _ s =>
+    if s.tens then
+      match nanTensorStep c o st g j s with
+      | .ok (s', st', g') =>
+        if o.full g' then .error fullMark else run s' st' g'
+      | .error w => .error w
+    else run s st g
   | .load l n line s k => match mem.load st.mem l n with
     | .ok bs => run (k s bs) st g
     | .error f => .error s!"{faultText f} at line {line}"
@@ -250,10 +416,15 @@ partial def runTg (st : St τ) (g : γ) : St τ × γ × Option String :=
   | none =>
     if let some st := Group.wake lazyNext Concrete.bytes st then runTg st g else
     if st.ths.any (·.isColl) then
-      match Group.fireRound lazyNext st with
-      | .ok st => runTg st g
-      | .error (.fault _ _ _ f, st) => (st, g, some s!"collective: {faultText f}")
-      | .error (_, st) => (st, g, some "collective: bad choice")
+      match nanTensorRun c o st g with
+      | .ok (some (st', g')) =>
+        if o.full g' then (st', g', some fullMark) else runTg st' g'
+      | .error w => (st, g, some s!"tensor: {w}")
+      | .ok none =>
+        match Group.fireRound lazyNext st with
+        | .ok st => runTg st g
+        | .error (.fault _ _ _ f, st) => (st, g, some s!"collective: {faultText f}")
+        | .error (_, st) => (st, g, some "collective: bad choice")
     else if st.ths.any (·.isSpin) then (st, g, some "a spin-wait on another threadgroup")
     else if st.ths.all (·.isDone) then (st, g, none)
     else match Group.fireBarrier lazyNext st with
