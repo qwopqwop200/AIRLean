@@ -207,6 +207,8 @@ def _lean_run(ll, d, tg_sample, max_steps, seed, opt, fill, wanted=None):
         raise ToolError(f"leaneval: {r.get('reason', 'error')}")
     if r.get("status") != "ok":
         raise _NotTaken(r.get("reason", "no answer"))
+    if r.get("used_par") and r.get("findings") and not r.get("seq_rechecked"):
+        raise ToolError("leaneval: parallel-tg finding missing sequential recheck")
     res = SemResult()
     L = Launch(d, r["setup"], res, max_steps)
     res.notes = list(r["setup"]["notes"])

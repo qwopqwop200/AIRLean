@@ -1650,7 +1650,7 @@ def addBatchRange (bw : BatchWrites) (alloc lo hi : Nat) : BatchWrites :=
 /-- True when `o` can commit onto `g` with exact sequential parity (no conflicts with `batchW`
 or `g.r.rd.dev`, no fallback-requiring events). -/
 def canCommit (g : FGrid) (baseNanSize : Nat) (batchW : BatchWrites) (o : ParOut) : Bool := Id.run do
-  if o.stopped.isSome || o.done || o.mwLvl != 0 || o.oobw || !o.racyEmpty || !o.emu64Empty ||
+  if o.stopped.isSome || o.done || o.mwLvl != 0 || o.mw != 0 || o.oobw || !o.racyEmpty || !o.emu64Empty ||
       o.nanSize != baseNanSize || o.devOv.spun then
     return false
   if o.order.any fun k => k.1 == "race" || (o.found.get? k).any (·.afterReturn) then
@@ -2477,51 +2477,86 @@ def hasDefinite (j : Json) : Bool :=
   ((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).any fun f =>
     (f.getObjValAs? String "tier").toOption == some "definite"
 
+/-- True when `j` reports any finding (of any kind or tier: OOB, race, barrier, simdgroup barrier,
+texture, tensor-op, misaligned, overflow, poison, uninit, infinite-loop, non-resident), any
+unwritten-read use, or a stopped / nonterminating launch. Every such parallel-TG run must be
+re-verified sequentially (`tg_threads = 1`). -/
+def needsSeqRecheck (j : Json) : Bool :=
+  !((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).isEmpty ||
+  !((j.getObjValAs? (Array Json) "unwritten").toOption.getD #[]).isEmpty ||
+  j.getObjValD "stopped" != .null ||
+  j.getObjValD "stopped_nonterminating" == .bool true
+
+theorem hasDefinite_implies_needsSeqRecheck (j : Json) (h : hasDefinite j = true) :
+    needsSeqRecheck j = true := by
+  unfold hasDefinite at h
+  unfold needsSeqRecheck
+  obtain ⟨i, hi, _⟩ := Array.any_eq_true.mp h
+  have hne : ((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).isEmpty = false := by
+    cases he : ((j.getObjValAs? (Array Json) "findings").toOption.getD #[]).isEmpty with
+    | false => rfl
+    | true =>
+      have := Array.isEmpty_iff.mp he
+      rw [this] at hi
+      simp at hi
+  simp [hne]
+
 def parSeqAgree (j jSeq : Json) : Bool :=
   j.getObjValD "findings" == jSeq.getObjValD "findings" &&
   j.getObjValD "threadgroups" == jSeq.getObjValD "threadgroups" &&
   j.getObjValD "steps" == jSeq.getObjValD "steps" &&
+  j.getObjValD "steps_per_threadgroup" == jSeq.getObjValD "steps_per_threadgroup" &&
   j.getObjValD "read_tainted" == jSeq.getObjValD "read_tainted" &&
   j.getObjValD "generated" == jSeq.getObjValD "generated" &&
   j.getObjValD "stopped" == jSeq.getObjValD "stopped" &&
   j.getObjValD "stopped_nonterminating" == jSeq.getObjValD "stopped_nonterminating" &&
   j.getObjValD "cut" == jSeq.getObjValD "cut" &&
   j.getObjValD "inexact" == jSeq.getObjValD "inexact" &&
-  j.getObjValD "memory" == jSeq.getObjValD "memory"
+  j.getObjValD "memory" == jSeq.getObjValD "memory" &&
+  j.getObjValD "reproduced" == jSeq.getObjValD "reproduced" &&
+  j.getObjValD "access" == jSeq.getObjValD "access" &&
+  j.getObjValD "unwritten" == jSeq.getObjValD "unwritten" &&
+  j.getObjValD "mw_saturated" == jSeq.getObjValD "mw_saturated" &&
+  j.getObjValD "simd" == jSeq.getObjValD "simd" &&
+  j.getObjValD "simd_dropped" == jSeq.getObjValD "simd_dropped"
 
-/-- Pure decision step of `recheckPar`: when `usedPar` is true and `j` has any DEFINITE finding,
-accept the result only if the sequential recheck (`tg_threads = 1`) succeeded and agreed on all
-checked fields (`parSeqAgree`), tagging it with `seq_rechecked = true`. Otherwise reject with a
-tool-error JSON payload. -/
+/-- Pure decision step of `recheckPar`: when `usedPar` is true and `needsSeqRecheck j` holds
+(any finding of any kind/tier, any unwritten-read use, or a stopped/nonterminating run), accept
+the result only if the sequential recheck (`tg_threads = 1`) succeeded and agreed on all checked
+fields (`parSeqAgree`), tagging it with `used_par = true` and `seq_rechecked = true`. Otherwise
+reject with a tool-error JSON payload. -/
 def recheckParVerdict (usedPar : Bool) (j : Json) (seq : Option (Except String Json)) :
     Except String Json :=
-  if !usedPar || !hasDefinite j then .ok j
-  else match seq with
-    | some (.ok jSeq) =>
-      if parSeqAgree j jSeq then
-        .ok (j.setObjVal! "seq_rechecked" (Json.bool true))
-      else
+  if !usedPar then .ok j
+  else
+    let jPar := j.setObjVal! "used_par" (Json.bool true)
+    if !needsSeqRecheck j then .ok jPar
+    else match seq with
+      | some (.ok jSeq) =>
+        if parSeqAgree j jSeq then
+          .ok (jPar.setObjVal! "seq_rechecked" (Json.bool true))
+        else
+          .error (Json.mkObj [("status", "error"),
+            ("reason", "parallel-tg finding disagreed with sequential recheck")]).compress
+      | some (.error why) =>
         .error (Json.mkObj [("status", "error"),
-          ("reason", "parallel-tg definite finding disagreed with sequential recheck")]).compress
-    | some (.error why) =>
-      .error (Json.mkObj [("status", "error"),
-        ("reason", s!"parallel-tg definite finding failed sequential recheck: {why}")]).compress
-    | none =>
-      .error (Json.mkObj [("status", "error"),
-        ("reason", "parallel-tg definite finding missing sequential recheck")]).compress
+          ("reason", s!"parallel-tg finding failed sequential recheck: {why}")]).compress
+      | none =>
+        .error (Json.mkObj [("status", "error"),
+          ("reason", "parallel-tg finding missing sequential recheck")]).compress
 
 theorem parSeqAgree_findings_eq (j jSeq : Json) (h : parSeqAgree j jSeq = true) :
     (j.getObjValD "findings" == jSeq.getObjValD "findings") = true := by
   unfold parSeqAgree at h
   simp only [Bool.and_eq_true] at h
-  exact h.1.1.1.1.1.1.1.1.1
+  exact h.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1.1
 
-theorem recheckParVerdict_definite_agreed (j out : Json) (seq : Option (Except String Json))
-    (hdef : hasDefinite j = true) (hok : recheckParVerdict true j seq = .ok out) :
+theorem recheckParVerdict_needs_agreed (j out : Json) (seq : Option (Except String Json))
+    (hneed : needsSeqRecheck j = true) (hok : recheckParVerdict true j seq = .ok out) :
     ∃ jSeq, seq = some (.ok jSeq) ∧ parSeqAgree j jSeq = true ∧
       (j.getObjValD "findings" == jSeq.getObjValD "findings") = true := by
   unfold recheckParVerdict at hok
-  simp [hdef] at hok
+  simp [hneed] at hok
   cases seq with
   | none => simp at hok
   | some r =>
@@ -2534,11 +2569,39 @@ theorem recheckParVerdict_definite_agreed (j out : Json) (seq : Option (Except S
         exact ⟨jSeq, rfl, hagree, parSeqAgree_findings_eq j jSeq hagree⟩
       · simp at hok
 
-/-- Re-run a parallel-TG launch that produced any DEFINITE finding sequentially (`tg_threads = 1`)
-on the same threadgroups; disagreeing is a tool error (exit 4). -/
+theorem recheckParVerdict_definite_agreed (j out : Json) (seq : Option (Except String Json))
+    (hdef : hasDefinite j = true) (hok : recheckParVerdict true j seq = .ok out) :
+    ∃ jSeq, seq = some (.ok jSeq) ∧ parSeqAgree j jSeq = true ∧
+      (j.getObjValD "findings" == jSeq.getObjValD "findings") = true :=
+  recheckParVerdict_needs_agreed j out seq (hasDefinite_implies_needsSeqRecheck j hdef) hok
+
+/-- An un-rechecked parallel-TG run (`seq = none`) that `recheckParVerdict` accepts cannot carry
+any finding (in particular, no DEFINITE finding), unwritten-read use, or stopped state. -/
+theorem recheckParVerdict_unrechecked_no_definite (j out : Json)
+    (hok : recheckParVerdict true j none = .ok out) :
+    hasDefinite j = false ∧ needsSeqRecheck j = false := by
+  have hneed : needsSeqRecheck j = false := by
+    cases hn : needsSeqRecheck j with
+    | false => rfl
+    | true =>
+      obtain ⟨_, hsome, _, _⟩ := recheckParVerdict_needs_agreed j out none hn hok
+      cases hsome
+  have hdef : hasDefinite j = false := by
+    cases hd : hasDefinite j with
+    | false => rfl
+    | true =>
+      have := hasDefinite_implies_needsSeqRecheck j hd
+      rw [hneed] at this; cases this
+  exact ⟨hdef, hneed⟩
+
+/-- Re-run any parallel-TG launch with findings, unwritten uses, or a stopped run sequentially
+(`tg_threads = 1`) on the same threadgroups; disagreeing is a tool error (exit 4). -/
 def recheckPar (dir : System.FilePath) (rcp? : Option ByteArray) (math? : Option MathTab.Tab)
     (j : Json) (usedPar : Bool) (ranTgs : Array Json) : E Json := do
-  if !usedPar || !hasDefinite j then return j
+  if !usedPar || !needsSeqRecheck j then
+    match recheckParVerdict usedPar j none with
+    | .ok out => return out
+    | .error err => throw err
   let cSeq ← load dir rcp? math?
   let m0 := cSeq.s.mem
   let cSeq := { cSeq with s := { cSeq.s with mem := {} } }
