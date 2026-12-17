@@ -197,7 +197,11 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
 | `airlean export` | Package a single launch into a self-contained repro bundle |
 | `airlean verify` | Re-check exported witness certificates in Lean 4 |
-| `airlean report` | Convert findings into SARIF, JUnit XML, or GitHub annotations |
+| `airlean report` | Convert findings into SARIF, JUnit XML, Markdown, HTML, or GitHub annotations |
+| `airlean diff` | Compare two saved findings JSON documents (added, resolved, tier/coverage deltas) |
+| `airlean merge` / `stream` | Merge `--shard K/N` reports or incrementally analyse rotated recording segments |
+| `airlean osv` | Export public known bugs in OSV 1.6.0 format or check installed library versions offline |
+| `airlean diagnose` | Run non-tiered operational diagnostics (GPU timeouts, buffer growth, selection drift) |
 | `airlean selftest` | Run AIRLean's own known-bug and control cases on this machine |
 | `airlean clean` | List and remove recordings, caches, and reports under `out/` |
 
