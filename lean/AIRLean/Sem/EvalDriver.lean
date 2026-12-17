@@ -631,7 +631,7 @@ def findingJson (names : Std.HashMap Nat String) (info : Std.HashMap Nat Finder.
   let fact : List (String × Json) :=
     if f.rule.isEmpty then [] else
     if f.race.isSome then [("rule", f.rule)] else
-    if f.rule == "gep-roundtrip" || f.rule == "barrier-divergence" || f.rule == "simdgroup-barrier-divergence" then [("rule", f.rule)] else
+    if f.rule == "gep-roundtrip" || f.rule == "barrier-divergence" || f.rule == "simdgroup-barrier-divergence" || f.rule == "race-texture" then [("rule", f.rule)] else
     if f.rule == "misaligned" then
       [("offset", f.offset + (((f.alloc.map abase).getD 0 : Nat) : Int)), ("rule", f.rule)] else
     match f.alloc with

@@ -15,6 +15,7 @@ and why ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 - Added new golden snapshots `tests/golden/gpu/B-torch201745.json` (`sentinel_variant`, `CONFIRMED` numeric `pytorch#201745`) and `tests/golden/kernels_stage8.json` (locking `SpecUlp`, `depth2d` OOB, texture race, `simdgroup_barrier`, relaxed-flag race, `infinite-loop`, `non-resident`, `tensor-op-scope`, and `tensor-op-uniform` verdicts); no existing committed verdicts changed.
 - `kernels_stage8` (`tests/golden/kernels_stage8.json`): `simd_bar_bug` (`barrier-divergence`, line 138) moved from `suspect` to `definite` (`rule: "simdgroup-barrier-divergence"`) after promoting untainted per-SIMD-group `simdgroup_barrier` divergence with independent `airlean-check` witness replay (`judgeSimdBarrier_confirmed`, `simdBarCheck_defOK`).
+- `kernels_stage8` (`tests/golden/kernels_stage8.json`): `tex_race_bug` (`race`, lines 90 and 95) moved from `suspect` to `definite` (`rule: "race-texture"`) after promoting untainted intra-threadgroup exact-texel texture data races with independent `airlean-check` witness replay (`judgeTexRace_confirmed`, `texFnd_race_definite`).
 
 ## 0.1.0b1
 

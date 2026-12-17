@@ -52,12 +52,14 @@ FACT_KEYS = ("alloc", "size", "offset", "bytes", "rule", "use", "threadgroups_ex
 # what Lean's replay reads besides: where a poison-use faults, the other access of a race, the
 # lines of a barrier divergence, the align of a misaligned access
 CERT_FACT_KEYS = (*FACT_KEYS, "use_line", "other_line", "word_offset", "lines", "align",
+                  "texture", "coord", "lod", "slice",
                   "scope_simdgroups", "launch_simdgroups", "scope_threads", "entered", "exited")
 # the rules of the stage-B findings Lean replays (lean/AIRLean/Check/Replay.lean, claimOf): faults,
 # races, barrier divergence, misaligned accesses, uses of inactive-lane and never-written values,
 # values read past a bound tensor's storage, and Metal 4 tensor-op scope / uniform-entry rules
 REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "constant-write", "div-by-zero", "sdiv-overflow",
                   "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
+                  "race-texture",
                   "barrier-divergence", "simdgroup-barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
                   "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",
                   "non-resident", "infinite-loop")

@@ -387,6 +387,7 @@ end AxiomAudit
   AIRLean.Check.Race.judge_confirmed
   AIRLean.Check.Replay.judgeBarrier_confirmed
   AIRLean.Check.Replay.judgeSimdBarrier_confirmed
+  AIRLean.Check.Replay.judgeTexRace_confirmed
   AIRLean.Check.Replay.judgeMisaligned_confirmed
   AIRLean.Check.Replay.judgeTensorScope_confirmed
   AIRLean.Check.Replay.judgeTensorUniform_confirmed
@@ -441,6 +442,7 @@ end AxiomAudit
   AIRLean.Sem.FinderSound.rawAcc_suspect
   AIRLean.Sem.FinderSound.misFnd_definite
   AIRLean.Sem.FinderSound.texFnd_oob_suspect
+  AIRLean.Sem.FinderSound.texFnd_race_definite
   AIRLean.Sem.FinderSound.conv_definite
   AIRLean.Sem.FinderSound.add1_defOK
   AIRLean.Sem.FinderSound.add_defOK

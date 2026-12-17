@@ -137,6 +137,8 @@ def compatible (k : Chan) (s : Shader) : Bool :=
 structure Tex where
   /-- The allocation of the handle the kernel gets (no bytes). -/
   alloc : Nat
+  /-- The texture binding index (`[[texture(idx)]]`). -/
+  idx : Nat := 0
   name : String
   sampler : Bool := false
   /-- The recording has an entry for its index (a texture is bound). -/
@@ -176,17 +178,17 @@ def make (line : Json) (args : Array (KernelArg × Nat))
     | _ => #[]
   args.mapM fun (ka, alloc) => do
     let idx := ka.location.getD 0
-    if ka.kind == .sampler then return { alloc, name := s!"sampler({idx})", sampler := true }
+    if ka.kind == .sampler then return { alloc, idx, name := s!"sampler({idx})", sampler := true }
     let name := s!"texture({idx}) '{ka.name}'"
     let some e := entries.find? fun e => (get? e "index").bind natOf == some idx
-      | return { alloc, name }
-    let some type := (get? e "type").bind natOf | return { alloc, name, bound := true }
+      | return { alloc, idx, name }
+    let some type := (get? e "type").bind natOf | return { alloc, idx, name, bound := true }
     let n (k : String) (d : Nat) : Nat := ((get? e k).bind natOf).getD d
-    let t : Tex := { alloc, name, bound := true, described := true, type, fmt := n "pixel_format" 0,
-                     size := #[n "width" 0, n "height" 0, n "depth" 0], mips := n "mipmap_levels" 1,
-                     slices := n "array_length" 1, samples := n "sample_count" 1 }
-    let some (.str bid) := get? e "buffer" | return t
     let isWritable := ka.access == some "write" || ka.access == some "read_write"
+    let t : Tex := { alloc, idx, name, bound := true, described := true, type, fmt := n "pixel_format" 0,
+                     size := #[n "width" 0, n "height" 0, n "depth" 0], mips := n "mipmap_levels" 1,
+                     slices := n "array_length" 1, samples := n "sample_count" 1, writable := isWritable }
+    let some (.str bid) := get? e "buffer" | return t
     let w := t.size[0]!
     let h := t.size[1]!
     let backed : Option Tex :=
@@ -538,6 +540,163 @@ def answer (e : ThreadEvent) : Option Answer :=
   | _ => none
 
 end
+
+/-- A modelled in-bounds texture access recorded by the witness replay (`Check/Replay.lean`)
+for `race-texture` verification. -/
+structure TexEvent where
+  texIdx : Nat
+  coord : Array Nat
+  lod : Nat
+  slice : Nat
+  write : Bool
+  thread : Nat
+  line : Nat
+  epoch : Nat
+  val : Option ByteArray := none
+  deriving BEq
+
+/-- `round(m * 2^e)`, ties to even (matching `Sem.Texture.rne`). -/
+private def rneTex (m : Nat) (e : Int) : Nat :=
+  if e ≥ 0 then m * 2 ^ e.toNat else
+  let d := 2 ^ (-e).toNat
+  let q := m / d
+  let r := m % d
+  if 2 * r > d || (2 * r == d && q % 2 == 1) then q + 1 else q
+
+private def f16rtzTex (a : UInt64) : UInt64 :=
+  if Sem.Float.isNaN .float a then 0x7E00
+  else
+    let b := Sem.Float.cvtR .float .half (Sem.Float.roundE .half) a
+    if Sem.Float.cvtR .half .float (Sem.Float.roundE .float) b &&& 0x7FFFFFFF > a &&& 0x7FFFFFFF then b - 1
+    else b
+
+/-- Encode a single channel value for any modelled pixel format (matching `Sem.Texture.store`). -/
+def encodeChannelFull (f : Format) (s : Shader) (v : Val) : Option Nat :=
+  let mask := 2 ^ f.bits - 1
+  match f.kind with
+  | .unorm | .snorm =>
+    match v with
+    | .flt k b =>
+      let top : Nat := if f.kind == Chan.unorm then mask else 2 ^ (f.bits - 1) - 1
+      let ng := Sem.Float.neg k b && !Sem.Float.isZero k b
+      if Sem.Float.isNaN k b then some 0
+      else if ng && f.kind == Chan.unorm then some 0
+      else if b &&& Sem.Float.absMask k ≥ Sem.Float.one k then
+        some (if ng then 2 ^ f.bits - top else top)
+      else
+        let c := rneTex ((Sem.Float.mant k b).toNat * top) (Sem.Float.expo k b)
+        some (if ng && c != 0 then 2 ^ f.bits - c else c)
+    | _ => none
+  | .float =>
+    match v with
+    | .flt k b =>
+      if f.bits == 16 then
+        if s == .half then (if k == .half && !Sem.Float.isNaN k b then some b.toNat else none)
+        else if k == .float then some (f16rtzTex b).toNat else none
+      else if s == .half then
+        if k != .half then none
+        else if Sem.Float.isNaN k b then some 0x7FC00000
+        else some (Sem.Float.cvtR .half .float (Sem.Float.roundE .float) b).toNat
+      else if k == .float && !Sem.Float.isNaN k b then some b.toNat else none
+    | _ => none
+  | .uint =>
+    match v with
+    | .int 32 x => some (min x.toNat mask)
+    | _ => none
+  | .sint =>
+    match v with
+    | .int 32 x =>
+      if f.bits == 32 then some x.toNat else
+      let sv : Int := if x ≥ 0x80000000 then (x.toNat : Int) - 2 ^ 32 else x.toNat
+      let h : Int := 2 ^ (f.bits - 1)
+      let clamped : Int := max (-h) (min (h - 1) sv)
+      some (Int.toNat (clamped % (2 ^ f.bits : Int)))
+    | _ => none
+
+/-- Encode `<4 x T>` texel lanes into `f.bpp` little-endian bytes for any modelled pixel format. -/
+def encodeLanesFull (f : Format) (s : Shader) : Val → Option ByteArray
+  | .vec vals => do
+    let w := f.bits / 8
+    if vals.size < f.n then none
+    let ordered := if f.bgra && f.kind == .unorm && vals.size ≥ 4 then
+      #[vals[2]!, vals[1]!, vals[0]!, vals[3]!]
+    else vals.extract 0 f.n
+    let cs ← ordered.mapM (encodeChannelFull f s)
+    pure ⟨cs.foldl (fun bs c => bs ++ (Array.range w).map fun i => (c >>> (8 * i)).toUInt8) #[]⟩
+  | _ => none
+
+/-- Extract the concrete in-bounds texture access metadata from event `e` for `race-texture`
+replay: `none` when `e` is not a texture read/write/sample/atomic (or is provably out of range);
+`some none` when a texture access has an unknown coordinate/lod/slice/offset or is a sample/gather
+(preventing false refutation); `some (some (texIdx, coord, lod, slice, write, encodedVal?))` for a
+concrete in-bounds read, write, or atomic write. -/
+def event? (texs : Array Tex) (e : ThreadEvent) :
+    Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray)) :=
+  match e with
+  | .call name _ args _ =>
+    if !args.any (fun a => (handle? texs a).isSome) then none else
+    let parts := name.splitOn "."
+    let head := parts.getD 1 ""
+    let quals := parts.drop 2
+    let (op, tname, isDepth) := splitTexName head
+    if parts.head? != some "air" then some none else
+    match args[0]?.bind (handle? texs) with
+    | none => some none
+    | some t =>
+      if t.sampler || !t.described then some none
+      else if (op == "fence" || op == "is_null" || op.startsWith "get_") && (type? tname).isSome then none
+      else if (op == "sample" || op == "gather" || op == "sample_compare" || op == "gather_compare") &&
+          (type? tname).isSome then some none
+      else if op == "read" || op == "write" then
+        let isRead := op == "read"
+        match modelled t isRead tname quals args isDepth with
+        | .error _ => some none
+        | .ok (f, s, pos) =>
+          let arg (k : String) : Option Val := (pos.lookup k).bind (args[·]?)
+          let off? : Option (Option (Array Int)) := match arg "offset" with
+            | none => some none
+            | some ov => (signedLanesOf ov).map some
+          let sl? : Option Nat := match arg "slice" with
+            | none => some 0
+            | some v => intVal v
+          let lod? : Option Nat := match arg "lod" with
+            | none => some 0
+            | some v => intVal v
+          match (arg "coord").bind lanesOf, off?, sl?, lod? with
+          | some rawCoord, some off, some sl, some lod =>
+            match applyOffset rawCoord off with
+            | none => none
+            | some coord =>
+              let inb := lod < t.mips && sl < t.slices &&
+                (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent lod i
+              if !inb then none
+              else
+                let wVal := if isRead then none else (arg "value").bind (encodeLanesFull f s)
+                some (some (t.idx, coord, lod, sl, !isRead, wVal))
+          | _, _, _, _ => some none
+      else if let some aop := texAtomicOp? op then
+        if aop == "load" then none
+        else match modelledAtomic t aop tname quals args with
+        | .error _ => some none
+        | .ok (_, _, pos) =>
+          let arg (k : String) : Option Val := (pos.lookup k).bind (args[·]?)
+          let off? : Option (Option (Array Int)) := match arg "offset" with
+            | none => some none
+            | some ov => (signedLanesOf ov).map some
+          let sl? : Option Nat := match arg "slice" with
+            | none => some 0
+            | some v => intVal v
+          match (arg "coord").bind lanesOf, off?, sl? with
+          | some rawCoord, some off, some sl =>
+            match applyOffset rawCoord off with
+            | none => none
+            | some coord =>
+              let inb := sl < t.slices &&
+                (coord.toList.zip (List.range 3)).all fun (c, i) => c < t.extent 0 i
+              if !inb then none else some (some (t.idx, coord, 0, sl, true, none))
+          | _, _, _ => some none
+      else some none
+  | _ => none
 
 /-- `air.get_read_sampler()` gives a null constant pointer (the interpreter's 0); every other call
 is `o`'s. -/

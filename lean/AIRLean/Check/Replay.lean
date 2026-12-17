@@ -100,6 +100,8 @@ inductive Expect where
   /-- A race of the witness's access at the line, in allocation `alloc` (its binding name),
   with the access the finding names (threadgroup, thread, line), if it names one. -/
   | race (alloc : String) (other : Option (Array Nat × Array Nat × Nat))
+  /-- An intra-threadgroup texture data race at `(texIdx, coord, lod, slice)` (`race-texture`). -/
+  | texRace (texIdx : Nat) (coord : Array Nat) (lod slice : Nat)
   /-- Threads of the witness threadgroup wait at different barriers, one of them at the line. -/
   | barrier
   /-- Lanes of one SIMD group diverge at a `simdgroup_barrier` (`simdgroup-barrier-divergence`). -/
@@ -184,6 +186,11 @@ def claimOf (f : Json) : Except String Claim := do
         | _, _ => throw "the other thread is malformed"
       | _, _ => pure none
     mk (.race alloc other)
+  | "race-texture" =>
+    if kind != "race" then throw s!"{kind} with rule {rule}"
+    match fn "texture", (get? fact "coord").bind ints, fn "lod", fn "slice" with
+    | some idx, some cs, some lod, some sl => mk (.texRace idx (cs.map Int.toNat) lod sl)
+    | _, _, _, _ => throw "the race-texture fact is incomplete"
   | "barrier-divergence" =>
     if kind == "barrier-divergence" then mk .barrier else throw s!"{kind} with rule {rule}"
   | "simdgroup-barrier-divergence" =>
@@ -1221,6 +1228,14 @@ structure RTh (P : Type) where
   /-- `simdgroup_barrier` divergence sites seen while this lane waited at a `simdgroup_barrier`
   in a diverged SIMD group. -/
   sgbar : Array Nat := #[]
+  /-- True if this thread participated in a non-tensor `simdgroup_barrier`. -/
+  sgSync : Bool := false
+  /-- Current `mem_texture` barrier epoch for this thread. -/
+  texEpoch : Nat := 0
+  /-- Concrete in-bounds texture accesses made by this thread (`Check.Texture.event?`). -/
+  texEvs : Array Texture.TexEvent := #[]
+  /-- True if this thread made a texture access with unknown coordinates/lod/slice or sample/gather. -/
+  texUnknown : Bool := false
 
 instance {P : Type} [Inhabited P] : Inhabited (RTh P) := ⟨{ th := default, idx := 0 }⟩
 
@@ -1524,6 +1539,8 @@ structure Hooks where
   loadAt : Nat → Nat → Group.Loc → Nat → ByteArray → ByteArray := fun _ _ _ _ bs => bs
   /-- The answer to a call on a texture or sampler handle (`Texture.answer`). -/
   tex : ThreadEvent → Option Texture.Answer := fun _ => none
+  /-- Concrete texture access metadata for `race-texture` replay (`Texture.event?`). -/
+  texEv : ThreadEvent → Option (Option (Nat × Array Nat × Nat × Nat × Bool × Option ByteArray)) := fun _ => none
   /-- After `load`: bytes never written are poison, and a thread that read one `chose`
   (`uninitPoison`; the fault replay). -/
   uninitUnknown : Bool := false
@@ -2014,16 +2031,23 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
         | .stop => .fault f line rt
       | none =>
         match hk.tex e with
-        | some (.now v u) => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || u }
-        | some (.load l n u f) =>
-          -- memory a dropped store may have written gives no known texel
-          if unknownMem l.alloc then rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := true } else
-          .load l n line rt fun r bs => match f bs with
-            | some v => { r with th := GroupEval.resumed r.th (some v) }
-            | none => { r with th := GroupEval.resumed r.th (some u), chose := true }
-        | some (.store l bs) =>
-          .store l bs line { rt with th := GroupEval.resumed rt.th none }
-        | some (.fail w) => .fault (.unsupported w) line rt
+        | some ans =>
+          let rt := match hk.texEv e with
+            | some (some (tidx, coord, lod, sl, write, val)) =>
+              { rt with texEvs := rt.texEvs.push ⟨tidx, coord, lod, sl, write, rt.idx, line, rt.texEpoch, val⟩ }
+            | some none => { rt with texUnknown := true }
+            | none => rt
+          match ans with
+          | .now v u => rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th v, chose := rt.chose || u }
+          | .load l n u f =>
+            -- memory a dropped store may have written gives no known texel
+            if unknownMem l.alloc then rgo q hasSpecUlp k { rt with th := GroupEval.resumed rt.th (some u), chose := true } else
+            .load l n line rt fun r bs => match f bs with
+              | some v => { r with th := GroupEval.resumed r.th (some v) }
+              | none => { r with th := GroupEval.resumed r.th (some u), chose := true }
+          | .store l bs =>
+            .store l bs line { rt with th := GroupEval.resumed rt.th none }
+          | .fail w => .fault (.unsupported w) line rt
         | none =>
         if let some r := (unknownMemAt unknownMem poisonOf e).orElse fun _ => slotAt cd poisonOf slots e then
           match r with
@@ -2105,6 +2129,7 @@ def expectText : Expect → String
   | .unreachable => "unreachable executed"
   | .poison u => s!"poison or undef used as {if u == "branch" then "a branch condition" else u}"
   | .race a _ => s!"race on {a}"
+  | .texRace idx coord lod sl => s!"texture race on texture({idx}) at coord {coord.toList}, mip {lod}, slice {sl}"
   | .barrier => "barrier divergence"
   | .simdBarrier => "SIMD-group barrier divergence"
   | .misaligned a => s!"access misaligned for align {a}"
@@ -2275,6 +2300,78 @@ theorem judgeSimdBarrier_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Arr
     · exact ⟨hv, r, hr, by assumption⟩
     · split at h
       · cases h
+      · split at h <;> cases h
+
+/-- Two texture events conflict when they access the same texel `(texIdx, coord, lod, slice)`
+in the same `mem_texture` barrier epoch from different threads, at least one writes, and if both
+write they store different exact bytes. -/
+def texConflict (a b : Texture.TexEvent) : Bool :=
+  a.texIdx == b.texIdx && a.coord == b.coord && a.lod == b.lod && a.slice == b.slice &&
+  a.epoch == b.epoch && a.thread != b.thread &&
+  (a.write || b.write) &&
+  if a.write && b.write then
+    match a.val, b.val with
+    | some x, some y => x.data != y.data
+    | _, _ => false
+  else true
+
+/-- Intra-threadgroup texture data race (`race-texture`): confirmed when `knownValues ths = none`,
+no fences/atomics/spins/`simdgroup_barrier` ran in the witness threadgroup, and two recorded
+in-bounds texture accesses conflict on the claimed texel in the same `mem_texture` barrier epoch
+with one being the witness thread's access at `c.line`. -/
+def judgeTexRace {P : Type} (c : Claim) (wit texIdx : Nat) (coord : Array Nat) (lod slice : Nat)
+    (ths : Array (RTh P)) (syncs : Nat) (finished : Bool) : Outcome :=
+  match knownValues ths with
+  | some why => .unsupported s!"{why} in the witness threadgroup"
+  | none =>
+    if syncs != 0 || ths.any (fun r => r.orders != 0 || r.sgSync) then
+      .unsupported "the witness threadgroup has atomics, fences, spin-waits or simdgroup_barrier"
+    else
+      let evs := ths.foldl (fun acc r => acc ++ r.texEvs) #[]
+      let hasWit (e : Texture.TexEvent) : Bool :=
+        e.thread == wit && e.line == c.line && e.texIdx == texIdx &&
+        e.coord == coord && e.lod == lod && e.slice == slice
+      if evs.any (fun a => hasWit a && evs.any (texConflict a)) then
+        .confirmed s!"thread {c.lid.toList} of threadgroup {c.tg.toList} races on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line} without threadgroup_barrier(mem_texture)"
+      else if finished && !ths.any (·.texUnknown) then
+        .refuted s!"no unsynchronized texture race on texture({texIdx}) at coord {coord.toList}, mip {lod}, slice {slice} at line {c.line}"
+      else .unsupported s!"no texture race at line {c.line} in the part of the run replayed"
+
+theorem judgeTexRace_confirmed {P : Type} {c : Claim} {wit texIdx : Nat} {coord : Array Nat}
+    {lod slice : Nat} {ths : Array (RTh P)} {syncs : Nat} {finished : Bool} {w : String}
+    (h : judgeTexRace c wit texIdx coord lod slice ths syncs finished = .confirmed w) :
+    knownValues ths = none ∧ syncs = 0 ∧
+    (∀ r ∈ ths, r.orders = 0 ∧ r.sgSync = false) ∧
+    ∃ a ∈ ths.foldl (fun acc r => acc ++ r.texEvs) #[],
+      ∃ b ∈ ths.foldl (fun acc r => acc ++ r.texEvs) #[],
+        a.thread = wit ∧ a.line = c.line ∧ a.texIdx = texIdx ∧
+        a.coord = coord ∧ a.lod = lod ∧ a.slice = slice ∧
+        texConflict a b = true := by
+  unfold judgeTexRace at h
+  split at h
+  · cases h
+  · rename_i hv
+    split at h
+    · cases h
+    · rename_i hns
+      simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not,
+        Array.any_eq_true, not_exists] at hns
+      have hsync0 : syncs = 0 := hns.1
+      have hord : ∀ r ∈ ths, r.orders = 0 ∧ r.sgSync = false := by
+        intro r hr
+        obtain ⟨i, hi, rfl⟩ := Array.getElem_of_mem hr
+        have := hns.2 i hi
+        simp only [Bool.not_eq_true] at this
+        exact this
+      dsimp only at h
+      split at h
+      · rename_i ha
+        obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ha
+        simp only [Bool.and_eq_true, beq_iff_eq] at hp
+        obtain ⟨⟨⟨⟨⟨⟨ht, hl⟩, hti⟩, hco⟩, hlo⟩, hsl⟩, hb⟩ := hp
+        obtain ⟨j, hj, hcb⟩ := Array.any_eq_true.mp hb
+        exact ⟨hv, hsync0, hord, _, Array.getElem_mem hi, _, Array.getElem_mem hj,
+          ht, hl, hti, hco, hlo, hsl, hcb⟩
       · split at h <;> cases h
 
 /-- Misalignment: the replay counts (`RTh.hits`) the witness's accesses of shared memory at the
@@ -3176,6 +3273,8 @@ def checkSimdBar {P M : Type} [Inhabited P] (ths : Array (Group.Yield (RTh P) M)
       | .coll _ _ c _ s _ => (c.kind matches .sync) && s.tens.isNone
       | _ => false
     if syncs.isEmpty then continue
+    for j in syncs do
+      ths := ths.modify j fun y => Yield.withState { y.state with sgSync := true } y
     let collSites := lanes.foldl (fun (acc : List Nat) j => match ths[j]! with
       | .coll s _ _ _ _ _ => if acc.contains s then acc else acc ++ [s]
       | _ => acc) []
@@ -3190,6 +3289,21 @@ def checkSimdBar {P M : Type} [Inhabited P] (ths : Array (Group.Yield (RTh P) M)
             Yield.withState { s with sgbar } y
           | _ => y
   return ths
+
+/-- Advance `RTh.texEpoch` on waiting threads when `Group.fireBarrier` is about to fire with
+`mem_flags::mem_texture` (bit 4) set on every waiting thread. -/
+def stepTexBar {P M : Type} (ths : Array (Group.Yield (RTh P) M)) :
+    Array (Group.Yield (RTh P) M) :=
+  if ths.any (·.isColl) || ths.any (·.isSpin) || ths.all (·.isDone) then ths
+  else
+    let waiting := ths.filter (·.isBar)
+    let allTex := !waiting.isEmpty && waiting.all fun y => match y with
+      | .barrier _ _ fl _ => fl &&& 4 != 0
+      | _ => false
+    if !allTex then ths
+    else ths.map fun y => match y with
+      | .barrier s p fl rt => .barrier s p fl { rt with texEpoch := rt.texEpoch + 1 }
+      | _ => y
 
 def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.Yield (RTh P) M)
     (bytes : Group.Mem M) (port : Tensor.Port (TensorSt P M)) (poisonOf : Ty → Option Val) :
@@ -3336,13 +3450,15 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           | .error e => .error e
           | .ok (some st') => replayLoop next bytes port poisonOf fuel st'
           | .ok none =>
-            let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths } else st
+            let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
+              else { st with ths := stepTexBar st.ths }
             match Group.move next bytes st [] with
             | .error e => .error e
             | .ok (.stop st' b) => .ok (st', b)
             | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
       else
-        let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths } else st
+        let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths }
+          else { st with ths := stepTexBar st.ths }
         match Group.move next bytes st [] with
         | .error e => .error e
         | .ok (.stop st' b) => .ok (st', b)
@@ -3406,7 +3522,8 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
   let go (ops : Ops P) (prb : Ptr → Nat → Bool → Option Fault) (want : Nat → Nat → Fault → Bool)
       (unk : Nat → Bool) (hk : Hooks) (rt : RTh P) : Group.Yield (RTh P) M :=
     rgo (M := M) ops prog cd lim.stepCap poisonOf prb want unk la.slots la.ga
-      { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf, tprios }
+      { hk with unknownAt := mma.contains, tex := Texture.answer texs poisonOf,
+                texEv := Texture.event? texs, tprios }
       q hasSpecUlp (lim.stepCap + 1) rt
   -- static initialisers: one thread each, to their end (Machine.run_static_inits)
   let mut mem := la.mem
@@ -3570,6 +3687,14 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       | some st => everyText st !la.alias.isEmpty
       | none => some "the race is claimed between two threadgroups"
     return (judgeRace items orders rc exact complete every, la.gen)
+  | .texRace texIdx coord lod slice =>
+    match runTg mach.lax never known { uninitUnknown := true } 0 c.tg mem with
+    | .error w => return un w
+    | .ok (.ok (st, fin)) =>
+      if !fin then return un parkedText
+      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.syncs true, la.gen)
+    | .ok (.error (_, st)) =>
+      return (judgeTexRace c wit texIdx coord lod slice (st.ths.map (·.state)) st.syncs false, la.gen)
   | .barrier =>
     match runTg mach.bytes never known {} 0 c.tg mem with
     | .error w => return un w

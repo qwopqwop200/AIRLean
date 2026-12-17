@@ -22,6 +22,7 @@ def ruleIds : List (String × String) := [
   ("race-threadgroup", "MSL memory model: conflicting non-atomic accesses of one threadgroup with no barrier in between (race-free epochs are schedule independent: lean/AIRLean/Epoch.lean)"),
   ("race-device", "MSL memory model: conflicting non-atomic accesses of different threadgroups with no happens-before order (release/acquire atomics or fences)"),
   ("race-relaxed-flag", "MSL memory model: relaxed atomics do not order plain accesses; weak message passing MEASURED on M4 (docs/apple-gpu.md 2)"),
+  ("race-texture", "MSL memory model: conflicting texture accesses of one threadgroup at the same texel with no mem_texture barrier in between (MSL 6.10.1)"),
   ("barrier-divergence", "MSL threadgroup_barrier: every thread of the threadgroup must execute the same barrier (lean/AIRLean/Barriers.lean)"),
   ("simdgroup-barrier-divergence", "MSL simdgroup_barrier: every lane of a SIMD-group must execute the same simdgroup_barrier (MSL 6.10.1)"),
   ("poison-use", "LangRef poison (nsw/nuw/exact, shift >= width, fptoi out of range, undef): UB as an address, a branch condition or a divisor"),

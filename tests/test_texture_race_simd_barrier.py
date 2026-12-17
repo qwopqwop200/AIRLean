@@ -142,11 +142,75 @@ kernel void tex_race_fixed(
     out[tid] = v.x;
 }
 """
+    import json
+    from airlean import verify
+    from airlean.findings import DEFINITE, SUSPECT
+
     tex_meta = [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1, "depth": 1, "mipmap_levels": 1, "array_length": 1}]
     ll_bug = _compile(tmp_path, "tex_race_buggy", buggy_src)
-    r_bug = run_dispatch(ll_bug, _tex_dispatch("tex_race_buggy", tex_meta, grid=(8, 1, 1), tptg=(8, 1, 1), out_bytes=32))
+    d_bug = _tex_dispatch("tex_race_buggy", tex_meta, grid=(8, 1, 1), tptg=(8, 1, 1), out_bytes=32)
+    r_bug = run_dispatch(ll_bug, d_bug)
     assert not r_bug.unsupported, r_bug.unsupported
-    assert any(f.kind == "race" and f.details.get("texture_race") for f in r_bug.findings), r_bug.findings
+    f_races = [f for f in r_bug.findings if f.kind == "race" and f.details.get("texture_race")]
+    assert f_races and all(f.tier == DEFINITE and f.details.get("rule") == "race-texture" for f in f_races), r_bug.findings
+
+    # Independent airlean-check witness replay confirms every DEFINITE texture race
+    rec_bug = tmp_path / "tex_race_buggy.jsonl"
+    rec_bug.write_text(d_bug.to_json() + "\n")
+    line_bug = verify.dispatch_lines(str(rec_bug), {(d_bug.pid, d_bug.epoch, d_bug.seq)})[(d_bug.pid, d_bug.epoch, d_bug.seq)]
+    for i, f in enumerate(f_races):
+        cert = verify.certificate(f, d_bug, d_bug, str(ll_bug), rec_bug, line=line_bug)
+        cp = tmp_path / f"tex_race_{i}.cert.json"
+        cp.write_text(json.dumps(cert))
+        v, msg = verify.lean_check(cp)
+        assert v == verify.VERIFIED, msg
+
+    # Tampered line is refuted by airlean-check
+    cert_bad = verify.certificate(f_races[0], d_bug, d_bug, str(ll_bug), rec_bug, line=line_bug)
+    cert_bad["finding"] = dict(cert_bad["finding"], line=f_races[0].line + 9999)
+    cp_bad = tmp_path / "tex_race_bad.cert.json"
+    cp_bad.write_text(json.dumps(cert_bad))
+    v_bad, msg_bad = verify.lean_check(cp_bad)
+    assert v_bad == verify.REFUTED, msg_bad
+
+    # Write/write of identical values stays SUSPECT (benign), while different values are DEFINITE
+    ww_same_src = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void tex_ww_same(texture2d<float, access::read_write> tex [[texture(0)]],
+                        device float *out [[buffer(0)]], uint tid [[thread_position_in_threadgroup]]) {
+    tex.write(float4(1.0f, 0, 0, 1), uint2(0, 0));
+    out[tid] = float(tid);
+}
+"""
+    ww_diff_src = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void tex_ww_diff(texture2d<float, access::read_write> tex [[texture(0)]],
+                        device float *out [[buffer(0)]], uint tid [[thread_position_in_threadgroup]]) {
+    tex.write(float4(float(tid), 0, 0, 1), uint2(0, 0));
+    out[tid] = float(tid);
+}
+"""
+    r_same = run_dispatch(_compile(tmp_path, "tex_ww_same", ww_same_src),
+                          _tex_dispatch("tex_ww_same", tex_meta, grid=(8, 1, 1), tptg=(8, 1, 1), out_bytes=32))
+    assert not r_same.unsupported, r_same.unsupported
+    assert r_same.findings and all(f.tier == SUSPECT for f in r_same.findings), r_same.findings
+
+    ll_diff = _compile(tmp_path, "tex_ww_diff", ww_diff_src)
+    d_diff = _tex_dispatch("tex_ww_diff", tex_meta, grid=(8, 1, 1), tptg=(8, 1, 1), out_bytes=32)
+    r_diff = run_dispatch(ll_diff, d_diff)
+    assert not r_diff.unsupported, r_diff.unsupported
+    f_diffs = [f for f in r_diff.findings if f.kind == "race" and f.details.get("texture_race")]
+    assert f_diffs and f_diffs[0].tier == DEFINITE and f_diffs[0].details.get("rule") == "race-texture", r_diff.findings
+    rec_diff = tmp_path / "tex_ww_diff.jsonl"
+    rec_diff.write_text(d_diff.to_json() + "\n")
+    line_diff = verify.dispatch_lines(str(rec_diff), {(d_diff.pid, d_diff.epoch, d_diff.seq)})[(d_diff.pid, d_diff.epoch, d_diff.seq)]
+    cert_diff = verify.certificate(f_diffs[0], d_diff, d_diff, str(ll_diff), rec_diff, line=line_diff)
+    cp_diff = tmp_path / "tex_ww_diff.cert.json"
+    cp_diff.write_text(json.dumps(cert_diff))
+    v_diff, msg_diff = verify.lean_check(cp_diff)
+    assert v_diff == verify.VERIFIED, msg_diff
 
     ll_fix = _compile(tmp_path, "tex_race_fixed", fixed_src)
     r_fix = run_dispatch(ll_fix, _tex_dispatch("tex_race_fixed", tex_meta, grid=(8, 1, 1), tptg=(8, 1, 1), out_bytes=32))
@@ -297,7 +361,7 @@ def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
     """L5: texture race (F9) and simdgroup_barrier divergence (F10) pass full run_pipeline
     guard_tiers and seal verification without errors (and fixed kernels produce 0 findings)."""
     from airlean import analyze
-    from airlean.findings import DEFINITE, SUSPECT
+    from airlean.findings import DEFINITE
 
     tex_bug = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -333,7 +397,13 @@ def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
     rec.write_text(d_tex.to_json() + "\n" + d_sg.to_json() + "\n")
     res = analyze.run_pipeline([d_tex, d_sg], rec=rec, opts=analyze.Options(gpu=False, sem=True, hazard=False))
     assert not res.status.tool_failures
-    assert any(f.kind == "race" and f.details.get("texture_race") and f.tier == SUSPECT for f in res.findings), res.findings
+    assert any(
+        f.kind == "race"
+        and f.details.get("texture_race")
+        and f.details.get("rule") == "race-texture"
+        and f.tier == DEFINITE
+        for f in res.findings
+    ), res.findings
     assert any(
         f.kind == "barrier-divergence"
         and f.details.get("simdgroup_barrier")
