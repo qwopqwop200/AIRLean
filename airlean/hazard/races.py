@@ -9,8 +9,8 @@ from typing import Optional
 
 from ..dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from ..findings import keep_strongest
-from .access import (Access, Verdict, _blit_access, _fmt_ranges, _input_bytes, _lru, access_sets,
-                     decide, refine_for_pair)
+from .access import (Access, Verdict, _blit_access, _fmt_ranges, _input_bytes, _input_bytes_slice, _lru,
+                     access_sets, decide, refine_for_pair, slice_access)
 from . import lean
 from .order import Pair
 from .trace import Op, Trace, _opname
@@ -44,10 +44,11 @@ def _binding_of(d: Optional[Dispatch], bid: str) -> str:
     return f"buffer({','.join(idx)})" if idx else "a resource"
 
 
-def _shape(p: Pair, da: Optional[Dispatch], db: Optional[Dispatch], bid: str) -> tuple:
+def _shape(p: Pair, da: Optional[Dispatch], db: Optional[Dispatch], bid: str, bid2: Optional[str] = None) -> tuple:
     """(kernel, kernel, relation, binding, binding) of a pair: findings are kept per shape."""
-    return (_opname(p.a, da).split(" (")[0], _opname(p.b, db).split(" (")[0], p.relation,
-            _binding_of(da, bid), _binding_of(db, bid))
+    base = (_opname(p.a, da).split(" (")[0], _opname(p.b, db).split(" (")[0], p.relation,
+            _binding_of(da, bid), _binding_of(db, bid2 or bid))
+    return (*base, "alias") if p.uid2 is not None else base
 
 
 def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 60.0,
@@ -72,12 +73,21 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
     cands = lean.pairs(t, dmap, [] if notes is None else notes)
     shapes: dict = defaultdict(int)
     for p in cands:
-        bid = p.b.bufs.get(p.uid) or p.a.bufs.get(p.uid)
-        da, db = dsp(p.a), dsp(p.b)
-        k = _shape(p, da, db, bid)
-        if shapes[k] < per_key:         # only the first per_key of a shape are evaluated
-            shapes[k] += 1
-            pairs.append((p, da, db, bid, k))
+        if p.uid2 is not None:
+            bid1 = p.a.bufs.get(p.uid) or ""
+            bid2 = p.b.bufs.get(p.uid2) or ""
+            da, db = dsp(p.a), dsp(p.b)
+            k = _shape(p, da, db, bid1, bid2)
+            if shapes[k] < per_key:
+                shapes[k] += 1
+                pairs.append((p, da, db, (bid1, bid2), k))
+        else:
+            bid = p.b.bufs.get(p.uid) or p.a.bufs.get(p.uid)
+            da, db = dsp(p.a), dsp(p.b)
+            k = _shape(p, da, db, bid)
+            if shapes[k] < per_key:         # only the first per_key of a shape are evaluated
+                shapes[k] += 1
+                pairs.append((p, da, db, bid, k))
     shown: set = set()          # shapes with a pair whose bytes may make it DEFINITE
     out = []
     races: list = []            # the races of the access-set runs (K1): the strongest per (kernel, line) kept
@@ -110,6 +120,29 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
             if key0 in shown:
                 continue
             evaluated += 1
+            if p.uid2 is not None:
+                bid1, bid2 = bid
+                if p.exact_alias:
+                    aa, ab = acc_of(p.a, bid1, p.uid), acc_of(p.b, bid2, p.uid2)
+                    sa = slice_access(aa, bid1, p.off_a, p.span, "__alias__")
+                    sb = slice_access(ab, bid2, p.off_b, p.span, "__alias__")
+                    v = decide(
+                        sa, sb, "__alias__",
+                        lambda n, _da=da, _db=db, _b1=bid1, _b2=bid2, _oa=p.off_a, _ob=p.off_b, _sp=p.span: (
+                            _input_bytes_slice(full(_da), _b1, _oa, min(n, _sp)) if _da else None,
+                            _input_bytes_slice(full(_db), _b2, _ob, min(n, _sp)) if _db else None,
+                        ),
+                    )
+                else:
+                    v = Verdict(SUSPECT, what="alias", reason="aliasing heap offsets are unknown")
+                if progress:
+                    progress(i, len(pairs), p, v)
+                if v.tier is None:
+                    continue
+                out.append(_alias_finding(t, p, v, da, db, bid1, bid2, key0))
+                if v.tier == DEFINITE:
+                    shown.add(key0)
+                continue
             aa, ab = acc_of(p.a, bid, p.uid), acc_of(p.b, bid, p.uid)
             v = decide(aa, ab, bid, lambda n: (_input_bytes(full(da), bid, n) if da else None,
                                                _input_bytes(full(db), bid, n) if db else None))
@@ -160,6 +193,33 @@ def _finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional
                                 code=f"hazard:{key0[0]}->{key0[1]}:{p.relation}:{key0[3]}:{key0[4]}",
                                 rule="dispatch-race" if "RAW" in v.directions else "dispatch-race-war-waw"),
                    obs=dict(race=[p.a.n, p.b.n, p.uid, v.witness], shape=key0))
+
+
+def _alias_finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional[Dispatch],
+                   bid1: str, bid2: str, key0: tuple) -> Finding:
+    """Candidate of an aliased heap-buffer pair (two distinct MTLBuffer uids sharing memory)."""
+    kern = db.kernel if db else (da.kernel if da else "<blit>")
+    msg = (f"{_opname(p.a, da)} and {_opname(p.b, db)} access aliased MTLBuffers {bid1} and {bid2} "
+           f"on heap #{p.heap_uid} ({_binding_of(da, bid1) or 'blit'} / {_binding_of(db, bid2) or 'blit'}) "
+           f"and are not ordered: {p.why}")
+    bytes_a = [(lo + p.off_a, hi + p.off_a) for lo, hi in v.bytes_] if p.exact_alias else []
+    if bytes_a:
+        msg += f"; {v.what} conflict on bytes {_fmt_ranges(bytes_a)} of {bid1}"
+    if v.reason:
+        msg += f" [{v.reason}]"
+    return Finding(kind="dispatch-race", tier=SUSPECT, kernel=kern, message=msg,
+                   dispatch_origin=(db or da).origin if (db or da) else "",
+                   address=f"{bid1}/{bid2} {_fmt_ranges(bytes_a)}" if bytes_a else f"{bid1}/{bid2}",
+                   details=dict(source="hazard", relation=p.relation, seq_a=p.a.seq, seq_b=p.b.seq,
+                                kernel_a=da.kernel if da else p.a.kind, kernel_b=kern,
+                                op_a=p.a.kind, op_b=p.b.kind, buffer=bid1, alias_buffer=bid2,
+                                heap_uid=p.heap_uid, alias_exact=p.exact_alias,
+                                pid=t.pid, epoch=t.epoch,
+                                conflict=v.what, directions=v.directions, bytes=bytes_a[:16],
+                                code=f"hazard:{key0[0]}->{key0[1]}:{p.relation}:{key0[3]}:{key0[4]}:alias",
+                                rule="dispatch-race" if "RAW" in v.directions else "dispatch-race-war-waw"),
+                   obs=dict(alias_race=[p.a.n, p.b.n, p.uid, p.uid2, p.off_a, p.off_b,
+                                        bool(p.exact_alias), v.witness], shape=key0))
 
 
 def _access_job(args) -> Access:

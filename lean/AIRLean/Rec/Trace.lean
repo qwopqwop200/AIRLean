@@ -104,6 +104,8 @@ structure TraceAcc where
   blits : Array Nat := #[]
   /-- uid → its last `buffer` line says untracked -/
   untracked : HashMap Nat Bool := {}
+  /-- uid → physical range `[uid, heap_uid, heap_type, gpu_addr, heap_offset, len, aliasable, untracked]` -/
+  bufRanges : HashMap Nat (Nat × Nat × Nat × Nat × Nat × Bool × Bool) := {}
   barriers : Array Json := #[]
   qBarriers : Array Json := #[]
   fenceUpdates : Array Json := #[]
@@ -167,7 +169,29 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
       else { t with cbIds := t.cbIds.push cb, cbs := t.cbs.insert cb { q := 0, mtl4 := m4 } }
     return { t with encIds := t.encIds.push enc, encs := t.encs.insert enc r }
   | some (.str "buffer") =>
-    return { t with untracked := t.untracked.insert (← req "uid") (get? e "hazard" == some (.str "untracked")) }
+    let uid ← req "uid"
+    let untr := get? e "hazard" == some (.str "untracked")
+    let huid ← optNatD "heap_uid"
+    let htype ← optNatD "heap_type"
+    let addr ← optNatD "gpu_addr"
+    let hoff ← optNatD "heap_offset"
+    let blen ← optNatD "len"
+    let prevAlias := (t.bufRanges.get? uid).map (·.2.2.2.2.2.1) |>.getD false
+    let alias := prevAlias || truthy (field e "aliasable")
+    let ranges := if huid != 0 then
+        t.bufRanges.insert uid (huid, htype, addr, hoff, blen, alias, untr)
+      else t.bufRanges
+    return { t with untracked := t.untracked.insert uid untr, bufRanges := ranges }
+  | some (.str "aliasable") =>
+    let uid ← req "uid"
+    let huid ← optNatD "heap_uid"
+    let ranges := match t.bufRanges.get? uid with
+      | some (hu, ht, ad, ho, ln, _, un) =>
+        t.bufRanges.insert uid (if hu != 0 then hu else huid, ht, ad, ho, ln, true, un)
+      | none =>
+        if huid != 0 then t.bufRanges.insert uid (huid, 0, 0, 0, 0, true, t.untracked.getD uid false)
+        else t.bufRanges
+    return { t with bufRanges := ranges }
   | some (.str "dispatch") =>
     let mut uids := #[]
     let mut bufs := #[]
@@ -252,17 +276,17 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
   | some (.str "fence_update") =>
     let enc ← req "enc"
     let fence ← req "fence"
-    let st : Json ← match get? e "stages" with
-      | none | some .null => pure .null
-      | some v => do pure (nj (← asNat w "stages" v))
-    return { t with fenceUpdates := t.fenceUpdates.push (.arr #[nj n, nj enc, nj fence, st]) }
+    let row : Json ← match get? e "stages" with
+      | none | some .null => pure (.arr #[nj n, nj enc, nj fence])
+      | some v => do pure (.arr #[nj n, nj enc, nj fence, nj (← asNat w "stages" v)])
+    return { t with fenceUpdates := t.fenceUpdates.push row }
   | some (.str "fence_wait") =>
     let enc ← req "enc"
     let fence ← req "fence"
-    let st : Json ← match get? e "stages" with
-      | none | some .null => pure .null
-      | some v => do pure (nj (← asNat w "stages" v))
-    return { t with fenceWaits := t.fenceWaits.push (.arr #[nj n, nj enc, nj fence, st]) }
+    let row : Json ← match get? e "stages" with
+      | none | some .null => pure (.arr #[nj n, nj enc, nj fence])
+      | some v => do pure (.arr #[nj n, nj enc, nj fence, nj (← asNat w "stages" v)])
+    return { t with fenceWaits := t.fenceWaits.push row }
   | some (.str "signal") =>
     return { t with signals := t.signals.push (.arr #[nj n, nj (← req "cb"), nj (← req "event"), nj (← natD w e "value" 0)]) }
   | some (.str "wait") =>
@@ -319,8 +343,10 @@ def TraceAcc.json (t : TraceAcc) : Json :=
     | some r => .arr #[nj i, nj r.cb, nj r.n, .bool r.compute, .bool r.concurrent, .bool r.mtl4]
     | none => .null
   let untr := (t.untracked.toList.filterMap fun (u, b) => if b then some u else none).mergeSort (· ≤ ·)
+  let branges := (t.bufRanges.toList.mergeSort (fun a b => a.1 ≤ b.1)).map fun (u, hu, ht, ad, ho, ln, al, un) =>
+    Json.arr #[nj u, nj hu, nj ht, nj ad, nj ho, nj ln, .bool al, .bool un]
   Json.mkObj [("cbs", .arr (t.cbIds.map cb)), ("encs", .arr (t.encIds.map enc)), ("ops", .arr t.ops),
-    ("untracked", .arr (untr.map nj).toArray), ("barriers", .arr t.barriers),
+    ("untracked", .arr (untr.map nj).toArray), ("buf_ranges", .arr branges.toArray), ("barriers", .arr t.barriers),
     ("q_barriers", .arr t.qBarriers),
     ("fence_updates", .arr t.fenceUpdates), ("fence_waits", .arr t.fenceWaits),
     ("signals", .arr t.signals), ("waits", .arr t.waits),

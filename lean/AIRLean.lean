@@ -9,6 +9,7 @@ import AIRLean.HazardRules
 import AIRLean.CmdOrderExact
 import AIRLean.HazardPairs
 import AIRLean.HazardWhy
+import AIRLean.HeapAlias
 import AIRLean.HazardAir
 import AIRLean.HazardAirFile
 import AIRLean.HazardConflict

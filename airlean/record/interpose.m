@@ -2205,14 +2205,35 @@ static void register_buffer(id<MTLBuffer> b) {
             if (g_events_on) {
                 // hazardTrackingMode of a heap-allocated buffer is its heap's mode
                 NSInteger hz = 0, sm = 0;
-                BOOL heap = NO;
-                @try { hz = (NSInteger)b.hazardTrackingMode; sm = (NSInteger)b.storageMode; heap = b.heap != nil; }
-                @catch (NSException *e) {}
-                emit(@{@"ev": @"buffer", @"buf": buf_id(b), @"uid": @(t->uid), @"len": @(b.length),
-                       @"storage": @(sm), @"heap": @(heap), @"hazard_raw": @(hz),
-                       // Default (0) means tracked for a buffer and untracked for a heap's resources
-                       @"hazard": (hz == MTLHazardTrackingModeUntracked ||
-                                   (hz == MTLHazardTrackingModeDefault && heap)) ? @"untracked" : @"tracked"});
+                id<MTLHeap> h = nil;
+                NSUInteger hoff = 0;
+                BOOL alias = NO;
+                NSInteger htype = 0;
+                @try {
+                    hz = (NSInteger)b.hazardTrackingMode;
+                    sm = (NSInteger)b.storageMode;
+                    h = b.heap;
+                    if (h) {
+                        hoff = b.heapOffset;
+                        alias = b.isAliasable;
+                        htype = (NSInteger)h.type;
+                    }
+                } @catch (NSException *e) {}
+                BOOL heap = (h != nil);
+                NSMutableDictionary *ev = [@{
+                    @"ev": @"buffer", @"buf": buf_id(b), @"uid": @(t->uid), @"len": @(b.length),
+                    @"gpu_addr": @(t->addr), @"storage": @(sm), @"heap": @(heap), @"hazard_raw": @(hz),
+                    // Default (0) means tracked for a buffer and untracked for a heap's resources
+                    @"hazard": (hz == MTLHazardTrackingModeUntracked ||
+                                (hz == MTLHazardTrackingModeDefault && heap)) ? @"untracked" : @"tracked"
+                } mutableCopy];
+                if (h) {
+                    ev[@"heap_uid"] = @(obj_uid(h));
+                    ev[@"heap_type"] = @(htype);
+                    ev[@"heap_offset"] = @(hoff);
+                    ev[@"aliasable"] = @(alias);
+                }
+                emit(ev);
             }
             return;
         }
@@ -3413,6 +3434,20 @@ static void hook_buffer_class(Class c) {
         NSUInteger r = ((NSUInteger (*)(id, SEL, NSUInteger))_o)(self, _s, st);
         LEAVE;
         return r;
+    });
+    HOOK(c, "makeAliasable", ^void(id self) {
+        ENTER(_n);
+        ((void (*)(id, SEL))_o)(self, _s);
+        if (outer && g_events_on) {
+            register_buffer(self);
+            RecBufTag *t = objc_getAssociatedObject(self, kTag);
+            if (t) {
+                id<MTLHeap> h = nil;
+                @try { h = [(id<MTLBuffer>)self heap]; } @catch (NSException *ex) {}
+                emit(@{@"ev": @"aliasable", @"uid": @(t->uid), @"heap_uid": @(h ? obj_uid(h) : 0)});
+            }
+        }
+        LEAVE;
     });
 }
 

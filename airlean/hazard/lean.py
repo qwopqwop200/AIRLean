@@ -27,7 +27,7 @@ from .order import Pair
 from .trace import Trace
 
 TIERS = {"none": None, "suspect": SUSPECT, "definite": DEFINITE, "confirmed": CONFIRMED}
-QUESTIONS = ("race", "host", "launch", "gpu_error", "unwritten")    # the keys of Finding.obs
+QUESTIONS = ("race", "alias_race", "host", "launch", "gpu_error", "unwritten")    # the keys of Finding.obs
 PAIR_CAP = 100_000          # pairs hazardcheck returns (it counts the rest)
 # pairs it runs the full verdict on (four searches of the graph; the cheap checks settle the
 # ordered ones): about 13 ms each on a trace of 20,000 dispatches
@@ -47,14 +47,21 @@ def lean_trace(t: Trace) -> dict:
         "ops": [[op.n, op.enc, op.cb, list(op.bufs), op.kind == "dispatch", op.seq,
                  [[u, b] for u, b in op.bufs.items()], next(iter(op.writes), None)] for op in t.ops],
         "untracked": [u for u in t.buffers if t.untracked(u)],
+        "buf_ranges": [
+            [int(u), int(b.get("heap_uid") or 0), int(b.get("heap_type") or 0),
+             int(b.get("gpu_addr") or 0), int(b.get("heap_offset") or 0),
+             int(b.get("len") or 0), bool(b.get("aliasable")), t.untracked(u)]
+            for u, b in sorted(t.buffers.items()) if b.get("heap_uid")
+        ],
         "barriers": [([e, n, False, [], True, scope[1], scope[2], scope[3]]
                       if isinstance(scope, tuple) and scope and scope[0] == "mtl4"
                       else [e, n, res is None and bool((scope or 0) & 1), sorted(res or ())])
                      for e, i in t.encs.items() for n, scope, res in i["barriers"]],
         "q_barriers": [list(x) for x in t.q_barriers],
-        "fence_updates": [[u[0], u[1], f, u[2] if len(u) > 2 else None]
+        "fence_updates": [([u[0], u[1], f, u[2]] if len(u) > 2 and u[2] is not None else [u[0], u[1], f])
                           for f, ups in t.fence_updates.items() for u in ups],
-        "fence_waits": [[w[0], w[1], w[2], w[3] if len(w) > 3 else None] for w in t.fence_waits],
+        "fence_waits": [([w[0], w[1], w[2], w[3]] if len(w) > 3 and w[3] is not None else [w[0], w[1], w[2]])
+                        for w in t.fence_waits],
         "signals": [list(x) for x in t.signals], "waits": [list(x) for x in t.waits],
         "q_signals": [list(x) for x in t.q_signals], "q_waits": [list(x) for x in t.q_waits],
         "host_events": [list(x) for x in t.host_events],
@@ -136,6 +143,10 @@ def pairs(t: Trace, dmap: dict, notes: list) -> list:
     out = []
     for a, b, u, v, rel, why in ans["pairs"]:       # why: HazardWhy.pairWhy
         out.append(Pair(op[a], op[b], u, rel + "-serialized" * (v == "s"), why))
+    for a, b, u1, u2, huid, exact, off_a, off_b, span, v, rel, why in ans.get("alias_pairs") or ():
+        out.append(Pair(op[a], op[b], u1, rel + "-serialized" * (v == "s"), why,
+                        uid2=u2, heap_uid=huid, exact_alias=bool(exact),
+                        off_a=off_a, off_b=off_b, span=span))
     return out
 
 
@@ -252,7 +263,7 @@ def decide(t: Trace, dmap: dict, fs: list, notes: list) -> list:
     for f in todo:
         k = _question(f)
         q.setdefault(k, []).append(f.obs[k])
-    ans = _run(_with_trace(t, dmap, q) if t.rec is not None or {"race", "host", "gpu_error"} & q.keys()
+    ans = _run(_with_trace(t, dmap, q) if t.rec is not None or {"race", "alias_race", "host", "gpu_error"} & q.keys()
                else q)
     if "lost" in ans:       # the gaps in the events Lean read (check_recording caps across them)
         t.lost = [tuple(x) for x in ans["lost"]]
@@ -264,8 +275,8 @@ def decide(t: Trace, dmap: dict, fs: list, notes: list) -> list:
         a = ans[k][i]
         why = ans.get(k + "_why", ())[i:i + 1]
         if why and why[0]:          # why an observed conflict is only SUSPECT (HazardCheck)
-            f.message += f" ({why[0]})" if k == "race" else f" [{why[0]}]"
-        if k == "race" and isinstance(a, list):
+            f.message += f" ({why[0]})" if k in ("race", "alias_race") else f" [{why[0]}]"
+        if k in ("race", "alias_race") and isinstance(a, list):
             _v, f.details["relation"], a = a
         elif k == "launch" and isinstance(a, list):
             a = a[f.obs["part"]]
