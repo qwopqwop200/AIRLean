@@ -23,7 +23,6 @@ from __future__ import annotations
 import functools
 import json
 import os
-import subprocess
 import tempfile
 import zlib
 from pathlib import Path
@@ -75,19 +74,18 @@ def rcp_file() -> Optional[Path]:
 
 def run(cases: list, timeout: float = 1800) -> list:
     """monitorcheck's answer (a dict per case: status, findings) for each case directory."""
+    if not cases:
+        return []
     exe = leanexe.require("monitorcheck", "stage B's DEFINITE findings (the taint monitor)")
     rcp = rcp_file()
     # the math tables, if measured (stage B's finder measures them when a launch needs them)
     from .gpu import mathtab
     math = mathtab.table_file(measure_missing=False)
-    args = [str(exe)] + (["--math", str(math)] if math else []) + (["--rcp", str(rcp)] if rcp else [])
+    args = (["--math", str(math)] if math else []) + (["--rcp", str(rcp)] if rcp else [])
     try:
-        p = subprocess.run(args, input="".join(f"{c}\n" for c in cases), capture_output=True,
-                           text=True, timeout=timeout)
-        if p.returncode:
-            raise ValueError(f"exit {p.returncode}: {p.stderr.strip()[-300:]}")
-        out = [json.loads(x) for x in p.stdout.splitlines()]
-    except (OSError, subprocess.TimeoutExpired, ValueError) as e:
+        lines = leanexe.run(exe, [str(c) for c in cases], args=args, timeout=timeout)
+        out = [json.loads(x) for x in lines]
+    except (leanexe.LeanError, OSError, ValueError) as e:
         raise ToolError(f"monitorcheck failed ({type(e).__name__}: {e})") from None
     if len(out) != len(cases) or not all(isinstance(x, dict) for x in out):
         raise ToolError(f"monitorcheck failed: {len(out)} answers to {len(cases)} cases")

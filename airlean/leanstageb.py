@@ -72,7 +72,11 @@ class _Lean:
                 exe = leanexe.require("leaneval", WHAT)
                 # the GPU's fast fp32 division (gpu/fastdiv.py), when its table is cached
                 rcp = monitorlean.rcp_file()
-                self.math = None if math is ... else math
+                if math is ...:
+                    from .gpu import mathtab
+                    self.math = mathtab.table_file(measure_missing=False)
+                else:
+                    self.math = math
                 # a panic (an index out of range) ends the process: the launch is not analysed
                 # instead of running on with a default value
                 self.p = subprocess.Popen([str(exe)] + (["--rcp", str(rcp)] if rcp else [])
@@ -117,9 +121,13 @@ def _tabled(path: str, _size: int, _mtime: int) -> bool:
 
 def _math_file(ll):
     """The GPU's math tables file (`airlean.gpu.mathtab.table_file`, measured on first use) for
-    `leaneval --math` when the AIR file `ll` calls a tabled function; None without them; ...
-    when it calls none. (Any kernel of `ll`: the tables change only the tabled calls.)"""
+    `leaneval --math`: returns the cached table file upfront when available so persistent workers
+    do not restart or fork across tabled and non-tabled kernels; measures on first use when `ll`
+    calls a tabled function; None without tables; ... when unmeasured and `ll` calls none."""
     from .gpu import mathtab
+    cached = mathtab.table_file(measure_missing=False)
+    if cached is not None:
+        return cached
     st = os.stat(ll)
     if not _tabled(str(ll), st.st_size, st.st_mtime_ns):
         return ...
