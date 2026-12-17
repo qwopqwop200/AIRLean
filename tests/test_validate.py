@@ -55,6 +55,14 @@ def binding(**kw):
                         pointer_fixups=[{"in": "bytes", "index": 0, "offset": 0, "target": "X",
                                          "target_offset": 0}]),
      "pointer_fixups[0]"),
+    (binding(resident=123), "buffers[0]: resident 123 is not a string"),
+    (lambda d: d.update(textures=[{"index": -1}]), "textures[0] is not an object with a valid texture index"),
+    (lambda d: d.update(textures=[{"index": 0, "width": -4}]), "textures[0]: width -4 is not a non-negative integer"),
+    (lambda d: d.update(samplers="bad"), "samplers is not a list"),
+    (lambda d: d.update(function_tables=[{"index": 0, "size": 1, "entries": [123]}]), "function_tables[0]"),
+    (lambda d: d.update(preloaded_libraries=["bad"]), "preloaded_libraries is not a list of objects"),
+    (lambda d: d.update(nil_buffers=[-1]), "nil_buffers is not a list of buffer indices"),
+    (lambda d: d.update(indirect_args={"buffer": "b0", "offset": -1}), "indirect_args"),
 ])
 def test_dispatch_line_problems(tmp_path, fn, problem):
     r = validate(write(tmp_path / "r.jsonl", edit(recording(), "", 1, fn)))
