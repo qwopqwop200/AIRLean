@@ -1359,7 +1359,6 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_SYMB_DUMP` | A folder: the symbolic engine writes every solver query there as a `symbcheck` input file (`.q`) with the search's answer and time in its first line ([symbolic.md](symbolic.md#queries-for-lean)). For AIRLean's own testing | used |
 | `AIRLEAN_VERDICT_DUMP` | A file to which every verdict-rule request (tier guards, preview gate, known-bug labels, stage A and D tiers, the lint, GPU observations) is appended as one JSON line ([lean.md](lean.md)). For AIRLean's own testing | used |
 | `AIRLEAN_SEAL_LOG` | Set internally by `analyze.run_pipeline` to a per-run temporary JSONL file where Lean deciders append verdict seal records verified by `verdictcheck` (`verify_seals`) before the report is returned. Do not set it yourself | overwritten |
-| `AIRLEAN_OVF_SHARE` | `1`: experimental; the overflow checker's model also builds narrower-than-64-bit ring operations as the low bits of their exact value, sharing one multiplier between the two. Default off | used |
 | `AIRLEAN_VENVS` | Folder of the extra interpreters (default `out/venvs` of the checkout; in a git worktree, of the main checkout) | not used |
 | `AIRLEAN_HUNT_GB` | Disk budget of `airlean hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
 | `AIRLEAN_GPU_LOCK` | Lock file of `airlean hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |

@@ -934,6 +934,27 @@ def constLoad (root : Nat) (off : Int) (ty : Ty) : M (Option Val) := do
     return some (.vec lanes)
   | _ => return none
 
+/-- A dynamic-offset read from constant buffer `root` (e.g. `shape[dim]` / `strides[dim]`).
+Uses `kind := "const"` and the parameter's name/signedness so realism (`E ≥ 0`) applies. -/
+def dynConstLoad (root : Nat) (ty : Ty) : M (Option Val) := do
+  let c ← read
+  let ka := c.k.args[root]?
+  let nm := match ka with
+    | some a => if a.name.isEmpty then s!"buffer{root}" else a.name
+    | none => s!"buffer{root}"
+  let signed := !unsignedType ((ka.map (·.typeName)).getD "")
+  match ty with
+  | .int bits =>
+    if bits == 1 then return some (← freshBool false)
+    let v ← freshLeaf s!"c:{nm}[dim]" bits (signed := signed) (data := false) (kind := "const")
+      (desc := some s!"{nm}[dim]")
+    return some (.int v)
+  | .vec n (.int bits) =>
+    let mut lanes := #[]
+    for _ in [0:n] do lanes := lanes.push (← dynConstLoad root (.int bits))
+    return some (.vec lanes)
+  | _ => return none
+
 def minmax? (name : String) : Option (Bool × Bool) :=
   let pre := [("llvm.smin.", true, true), ("llvm.smax.", true, false), ("llvm.umin.", false, true),
               ("llvm.umax.", false, false), ("air.min.s.", true, true), ("air.max.s.", true, false),
@@ -1490,8 +1511,11 @@ partial def load (_ins : Instr) (ty : Ty) (p0 : Value) (env : EnvL) : M (Option 
             for sv in stored do vals := vals.push (← v sv env)
             return ← choice vals
     if let some (.param root) := pv.root then
-      if pv.space == 2 && (← isConstIV pv.off) then
-        return ← constLoad root (← constVal pv.off) ty
+      if pv.space == 2 then
+        if ← isConstIV pv.off then
+          return ← constLoad root (← constVal pv.off) ty
+        else
+          return ← dynConstLoad root ty
     if let some (.glob g) := pv.root then
       let gv := c.m.globals.find? (·.name == g)
       if let some gv := gv then

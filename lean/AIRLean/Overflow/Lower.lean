@@ -831,6 +831,21 @@ def invalidateSlot (s : String) : LM Unit := modify fun st =>
   let m := st.slotMem.fold (fun acc k v => if k.1 == s then acc else acc.insert k v) {}
   { st with slotMem := m }
 
+/-- A scalar read from a constant buffer at a dynamic offset (e.g. `shape[dim]` or
+`strides[dim]`). Free-size analysis emits a non-data havoc in the parameter's realism range so
+downstream `sext`/`zext` arithmetic is tracked faithfully; recorded launches mark it data so
+`Run` never fabricates a spurious `DEFINITE` wrap from an unmodelled dynamic index. -/
+def dynConstLoad (e : Env) (idx w : Nat) : LM Opnd := do
+  let ka := e.k.args[idx]?
+  let signed := !(["u", "unsigned", "size_t", "bool"].any
+    (fun q => ((ka.map (·.typeName)).getD "").startsWith q))
+  let (lo, hi) := srcRange w signed true
+  let r ← newReg
+  emit (.havoc r lo hi)
+  if e.ctx.recorded then
+    modify fun s => { s with data := s.data.push r }
+  return .r r
+
 def loadVal (e : Env) (t : Ty) (p : Value) : LM RV := do
   let pv ← value e p
   match pv with
@@ -852,6 +867,8 @@ def loadVal (e : Env) (t : Ty) (p : Value) : LM RV := do
     match pv with
     | .ptr (some idx) (.k off) =>
       if space == 2 && 0 ≤ off then return .int w (← constLoad e idx off.toNat w)
+    | .ptr (some idx) (.r _) =>
+      if space == 2 then return .int w (← dynConstLoad e idx w)
     | .gptr g =>
       match e.ctx.fc.get? g with
       | some v =>
@@ -873,6 +890,8 @@ def loadVal (e : Env) (t : Ty) (p : Value) : LM RV := do
         let o ← match pv with
           | .ptr (some idx) (.k off) =>
             if space == 2 && 0 ≤ off then constLoad e idx (off.toNat + i * esz) w else dataVal w
+          | .ptr (some idx) (.r _) =>
+            if space == 2 then dynConstLoad e idx w else dataVal w
           | _ => dataVal w
         lanes := lanes.push (RV.int w o)
       return .vec lanes

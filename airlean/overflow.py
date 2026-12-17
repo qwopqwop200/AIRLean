@@ -247,6 +247,12 @@ def _fc_values(d, info):
     return out
 
 
+def _code_group_key(d) -> tuple:
+    import hashlib
+    src_h = hashlib.sha256((d.source or "").encode()).hexdigest() if d.source else ""
+    return (d.kernel, d.library_path, src_h, json.dumps(d.function_constants, sort_keys=True))
+
+
 def iter_distinct_dispatches(jsonl, kernel_re=None):
     """The first dispatch of each distinct (kernel, code, function constants) of a recording,
     read by airlean.recording (a source in the blob store is read in; snapshots are read only
@@ -256,49 +262,116 @@ def iter_distinct_dispatches(jsonl, kernel_re=None):
     for d in iter_dispatches(jsonl):
         if kernel_re is not None and not kernel_re.search(d.kernel):
             continue
-        key = (d.kernel, d.library_path, hash(d.source or ""),
-               json.dumps(d.function_constants, sort_keys=True))
+        key = _code_group_key(d)
         if key in seen:
             continue
         seen.add(key)
         yield d
 
 
-def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, **kw) -> list:
-    """Analyse each distinct kernel of a recording; argument values of the (first) recorded
-    dispatch are shown next to the trigger values, function constants are specialised."""
+def _grouped_dispatches(jsonl, kernel_re=None) -> list[list]:
+    """Group all matching dispatches of a recording by distinct (kernel, code, function constants),
+    preserving first-appearance order."""
+    from .recording import iter_dispatches
+    groups: dict[tuple, list] = {}
+    order: list[tuple] = []
+    for d in iter_dispatches(jsonl):
+        if kernel_re is not None and not kernel_re.search(d.kernel):
+            continue
+        key = _code_group_key(d)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(d)
+    return [groups[k] for k in order]
+
+
+def _grid_volume(d) -> int:
+    tpg = d.threads_per_grid()
+    return int(tpg[0]) * int(tpg[1]) * int(tpg[2])
+
+
+def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
+                      max_launches: int = 32, **kw) -> list:
+    """Analyse each distinct kernel of a recording; free-size SAT search runs once per distinct
+    (kernel, code, function constants), and recorded-launch DEFINITE checks run across all
+    distinct `(grid, tptg, recorded constant values)` launches (up to `max_launches` per kernel,
+    prioritizing largest grids) so overflows triggered on 2nd+ dispatches are caught too."""
     from . import airinfo
     from .errors import Unsupported
     from .pipeline import AirIndex, linked_ll_for_dispatch
     index = AirIndex([Path(p) for p in index_dirs]) if index_dirs else None
     out = []
-    ds = list(iter_distinct_dispatches(str(jsonl), kernel_re))
-    if sample and len(ds) > sample:
-        step = len(ds) / sample
-        ds = [ds[int(i * step)] for i in range(sample)]
-    for d in ds:
+    groups = _grouped_dispatches(str(jsonl), kernel_re)
+    if sample and len(groups) > sample:
+        step = len(groups) / sample
+        groups = [groups[int(i * step)] for i in range(sample)]
+    cap = kw.get("cap", DEFAULT_CAP)
+    for grp in groups:
+        d0 = grp[0]
         try:
-            ll, how = linked_ll_for_dispatch(d, index)
+            ll, how = linked_ll_for_dispatch(d0, index)
         except Unsupported as e:
-            out.append(KernelResult(d.kernel, "", error=f"linked functions: {e}"))
+            out.append(KernelResult(d0.kernel, "", error=f"linked functions: {e}"))
             continue
         if ll is None:
-            out.append(KernelResult(d.kernel, "", error=f"no AIR: {how}"))
+            out.append(KernelResult(d0.kernel, "", error=f"no AIR: {how}"))
             continue
         try:
-            info = airinfo.kernel(ll, d.kernel)
+            info = airinfo.kernel(ll, d0.kernel)
         except Unsupported as e:
-            out.append(KernelResult(d.kernel, str(ll), error=f"parse: {e}"))
+            out.append(KernelResult(d0.kernel, str(ll), error=f"parse: {e}"))
             continue
-        rec = _recorded_values(d, info)
-        launch = {"rec": rec, "tptg": d.threads_per_threadgroup, "tgpg": d.threadgroups_per_grid(),
-                  "tpg": d.threads_per_grid()}
-        kr = analyze_kernel(ll, d.kernel, info, recorded=rec, fc_values=_fc_values(d, info),
-                            launch=launch, **kw)
+        fcv = _fc_values(d0, info)
+        # Deduplicate distinct launches by (grid, tptg, recorded constant values); keep first
+        # dispatch and prioritize largest grids within `max_launches`.
+        distinct: list[tuple] = []
+        seen_launch: set = set()
+        for d in grp:
+            rec = _recorded_values(d, info)
+            lkey = (tuple(d.grid), tuple(d.threads_per_threadgroup), tuple(sorted(rec.items())))
+            if lkey in seen_launch:
+                continue
+            seen_launch.add(lkey)
+            distinct.append((d, rec))
+        if len(distinct) > max_launches:
+            head = distinct[0]
+            tail = sorted(distinct[1:], key=lambda x: -_grid_volume(x[0]))[:max(0, max_launches - 1)]
+            distinct = [head, *tail]
+        d_primary, rec_primary = distinct[0]
+        launch0 = {"rec": rec_primary, "tptg": d_primary.threads_per_threadgroup,
+                   "tgpg": d_primary.threadgroups_per_grid(), "tpg": d_primary.threads_per_grid()}
+        kr = analyze_kernel(ll, d_primary.kernel, info, recorded=rec_primary, fc_values=fcv,
+                            launch=launch0, **kw)
+        for item in kr.lean_definite:
+            item.setdefault("dispatch_seq", d_primary.seq)
+            item.setdefault("origin", d_primary.origin)
+            item.setdefault("recorded_grid", list(d_primary.grid))
+            item.setdefault("recorded_tptg", list(d_primary.threads_per_threadgroup))
+        # Check remaining distinct recorded launches via fast recorded-mode overflowcheck calls.
+        if len(distinct) > 1 and not kr.error:
+            extra_reqs = []
+            extra_ds = []
+            for d_i, rec_i in distinct[1:]:
+                launch_i = {"rec": rec_i, "tptg": d_i.threads_per_threadgroup,
+                            "tgpg": d_i.threadgroups_per_grid(), "tpg": d_i.threads_per_grid()}
+                extra_reqs.append(lean_request(ll, d_i.kernel, info, cap=cap, fc_values=fcv, launch=launch_i))
+                extra_ds.append(d_i)
+            seen_def = {(x.get("line"), x.get("kind")) for x in kr.lean_definite}
+            for d_i, ans in zip(extra_ds, lean_run(extra_reqs)):
+                for item in lean_definite(ans):
+                    dk = (item.get("line"), item.get("kind"))
+                    if dk in seen_def:
+                        continue
+                    seen_def.add(dk)
+                    item = dict(item, dispatch_seq=d_i.seq, origin=d_i.origin,
+                                recorded_grid=list(d_i.grid),
+                                recorded_tptg=list(d_i.threads_per_threadgroup))
+                    kr.lean_definite.append(item)
         for r in kr.reports:
-            r["origin"] = d.origin
-            r["recorded_grid"] = list(d.grid)
-            r["recorded_tptg"] = list(d.threads_per_threadgroup)
+            r["origin"] = d_primary.origin
+            r["recorded_grid"] = list(d_primary.grid)
+            r["recorded_tptg"] = list(d_primary.threads_per_threadgroup)
         out.append(kr)
     return out
 
