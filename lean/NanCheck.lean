@@ -56,7 +56,11 @@ def floatKind : String → Option FKind
 def elemOf : Json → Elem
   | .str "int" => .int
   | .str "param" => .param
-  | .str s => match floatKind s with | some k => .float k | none => .unknown
+  | .str s => match floatKind s with
+    | some k => .float k
+    | none => match PFKind.ofString? s with
+      | some pk => .packed pk
+      | none => .unknown
   | _ => .unknown
 
 def accOf : Json → Acc
@@ -172,13 +176,15 @@ def answer (j : Json) : Except String Json := do
 
 /-- The answer to a `nonfinite` request (it reads files). -/
 def nonfiniteAnswer (j : Json) : IO Json := do
-  let some k := floatKind (← IO.ofExcept (strOf (field j "kind")))
-    | throw (IO.userError "kind is not a float format")
+  let ks ← IO.ofExcept (strOf (field j "kind"))
   let raw ← IO.FS.readBinFile (← IO.ofExcept (strOf (field j "data")))
   let before ← match field j "before" with
     | .null => pure none
     | b => some <$> IO.FS.readBinFile (← IO.ofExcept (strOf b))
-  let (nan, inf, new, old) := count k raw before
+  let (nan, inf, new, old) ← match floatKind ks, PFKind.ofString? ks with
+    | some k, _ => pure (count k raw before)
+    | _, some pk => pure (countPacked pk raw before)
+    | none, none => throw (IO.userError "kind is not a float format")
   let bits : Option UInt64 → Json := fun | some b => .num b.toNat | none => .null
   return Json.mkObj [("nan", .num nan), ("inf", .num inf), ("new", bits new), ("old", bits old)]
 
