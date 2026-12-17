@@ -17,10 +17,12 @@ finding, so that a capped copy never stands in for an uncapped one.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import functools
 import json
 import os
 import re
+import sys
 import tempfile
 import time
 from collections import Counter
@@ -29,7 +31,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
 
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order, load_jsonl
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
 from . import covcheck, leanstageb, seal
 from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
 from .errors import Interrupted, RunStatus, ToolError, check_names
@@ -266,6 +268,7 @@ def _dep_hash(d: Dispatch, slots: tuple[int, ...]) -> tuple | None:
 _SPILL_MIN_BYTES = 64 * 1024
 _WORKER_BASE_BYTES = 256 * 1024 * 1024
 _DEFAULT_MEM_CAP_BYTES = 8 * 1024 * 1024 * 1024
+_MIN_DYNAMIC_FLOOR_BYTES = 2 * 1024 * 1024 * 1024
 
 
 def _launch_bytes(d: Dispatch) -> int:
@@ -275,8 +278,74 @@ def _launch_bytes(d: Dispatch) -> int:
             + sum(max(r.alloc_length or 0, r.offset + r.length, len(stored(r) or b"")) for r in d.resources))
 
 
-def _mem_budget_bytes() -> int:
-    """Memory budget for concurrent Stage B workers (AIRLEAN_MEM_BUDGET_MB overrides)."""
+def _launch_mem_bytes(d: Dispatch) -> int:
+    """Estimated peak RAM needed by one Stage B worker processing launch `d`."""
+    return max(_WORKER_BASE_BYTES, 4 * _launch_bytes(d))
+
+
+def _available_ram_bytes() -> Optional[int]:
+    """Query host available RAM without spawning subprocesses (None if unavailable)."""
+    if sys.platform == "darwin":
+        try:
+            class _VMStat64(ctypes.Structure):
+                _fields_ = [
+                    ("free_count", ctypes.c_uint32),
+                    ("active_count", ctypes.c_uint32),
+                    ("inactive_count", ctypes.c_uint32),
+                    ("wire_count", ctypes.c_uint32),
+                    ("zero_fill_count", ctypes.c_uint64),
+                    ("reactivations", ctypes.c_uint64),
+                    ("pageins", ctypes.c_uint64),
+                    ("pageouts", ctypes.c_uint64),
+                    ("faults", ctypes.c_uint64),
+                    ("cow_faults", ctypes.c_uint64),
+                    ("lookups", ctypes.c_uint64),
+                    ("hits", ctypes.c_uint64),
+                    ("purges", ctypes.c_uint64),
+                    ("purgeable_count", ctypes.c_uint32),
+                    ("speculative_count", ctypes.c_uint32),
+                    ("decompressions", ctypes.c_uint64),
+                    ("compressions", ctypes.c_uint64),
+                    ("swapins", ctypes.c_uint64),
+                    ("swapouts", ctypes.c_uint64),
+                    ("compressor_page_count", ctypes.c_uint32),
+                    ("throttled_count", ctypes.c_uint32),
+                    ("external_page_count", ctypes.c_uint32),
+                    ("internal_page_count", ctypes.c_uint32),
+                    ("total_uncompressed_pages_in_compressor", ctypes.c_uint64),
+                ]
+
+            lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+            lib.mach_host_self.restype = ctypes.c_uint32
+            lib.host_statistics64.argtypes = [
+                ctypes.c_uint32, ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32),
+            ]
+            lib.host_statistics64.restype = ctypes.c_int
+            stat = _VMStat64()
+            count = ctypes.c_uint32(ctypes.sizeof(stat) // 4)
+            if lib.host_statistics64(lib.mach_host_self(), 4, ctypes.byref(stat), ctypes.byref(count)) == 0:
+                ps = os.sysconf("SC_PAGE_SIZE")
+                avail_pages = (stat.free_count + stat.inactive_count
+                               + stat.purgeable_count + stat.speculative_count)
+                if ps > 0 and avail_pages > 0:
+                    return int(avail_pages * ps)
+        except Exception:  # noqa: BLE001 - fall back to total physical RAM
+            return None
+    elif sys.platform.startswith("linux"):
+        try:
+            with open("/proc/meminfo") as fh:
+                for line in fh:
+                    if line.startswith("MemAvailable:"):
+                        return int(line.split()[1]) * 1024
+        except OSError:
+            return None
+    return None
+
+
+def _mem_budget_bytes(*, total_bytes: Optional[int] = None, avail_bytes: Optional[int] = None) -> int:
+    """Dynamic memory budget for concurrent Stage B workers (AIRLEAN_MEM_BUDGET_MB overrides).
+    Scales with host RAM (up to 50% of physical RAM, bounded by 75% of live available RAM)
+    instead of clamping high-memory Apple Silicon machines at a static 8 GiB ceiling."""
     raw = os.environ.get("AIRLEAN_MEM_BUDGET_MB", "").strip()
     if raw:
         try:
@@ -285,22 +354,29 @@ def _mem_budget_bytes() -> int:
                 return int(mb * 1024 * 1024)
         except ValueError:
             pass
-    try:
-        total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
-        if total > 0:
-            return min(total // 4, _DEFAULT_MEM_CAP_BYTES)
-    except (AttributeError, OSError, ValueError):
-        pass
+    total = total_bytes
+    if total is None:
+        try:
+            total = os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PHYS_PAGES")
+        except (AttributeError, OSError, ValueError):
+            total = 0
+    if total and total > 0:
+        half = total // 2
+        avail = _available_ram_bytes() if avail_bytes is None else avail_bytes
+        if avail is not None and avail > 0:
+            floor = min(total // 4, _MIN_DYNAMIC_FLOOR_BYTES)
+            return max(floor, min(half, int(avail * 0.75)))
+        return half
     return _DEFAULT_MEM_CAP_BYTES
 
 
 def _memory_workers(todo: list, workers: int, budget_bytes: Optional[int] = None) -> int:
-    """Cap concurrent Stage B workers so the largest concurrent launch footprints fit within
-    the host memory budget. Always returns at least 1."""
+    """Upper bound on concurrent Stage B workers that can coexist under the host memory budget
+    when paired with dynamic per-submission RAM gating in `_sem_pool`. Always returns at least 1."""
     if workers <= 1 or len(todo) <= 1:
         return max(1, min(workers, len(todo) or 1))
     budget = _mem_budget_bytes() if budget_bytes is None else budget_bytes
-    est = sorted((max(_WORKER_BASE_BYTES, 4 * _launch_bytes(d)) for d in todo), reverse=True)
+    est = sorted(_launch_mem_bytes(d) for d in todo)
     acc, cap = 0, 0
     for need in est[:workers]:
         if cap > 0 and acc + need > budget:
@@ -308,6 +384,25 @@ def _memory_workers(todo: list, workers: int, budget_bytes: Optional[int] = None
         acc += need
         cap += 1
     return max(1, cap)
+
+
+def _pick_next_mem(pending, in_flight_mems: list[int], mem_budget: int) -> Optional[int]:
+    """Index in `pending` of the next launch allowed under `mem_budget`, or None to wait.
+    Allows small launches to backfill idle workers while a large launch is already blocking
+    `pending[0]`, without starving `pending[0]` once no single in-flight launch blocks it."""
+    if not pending:
+        return None
+    used_mem = sum(in_flight_mems)
+    head_need = _launch_mem_bytes(pending[0])
+    if not in_flight_mems or used_mem + head_need <= mem_budget:
+        return 0
+    max_in_flight = max(in_flight_mems)
+    if max_in_flight + head_need <= mem_budget:
+        return None
+    for idx in range(1, len(pending)):
+        if used_mem + _launch_mem_bytes(pending[idx]) <= mem_budget:
+            return idx
+    return None
 
 
 def _spill_dispatch(d: Dispatch, store) -> Dispatch:
@@ -408,12 +503,13 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
                 symb_done += 1
                 stage_cb("symbolic", symb_done, n, "launches")
         return out
-    eff_workers = _memory_workers(todo, workers)
+    mem_budget = _mem_budget_bytes()
+    eff_workers = _memory_workers(todo, workers, budget_bytes=mem_budget)
     # a dead worker (killed, out of memory, a crash in native code) breaks the whole pool and
     # every launch still queued in it: retry those once in a new pool
     for _attempt in range(2):
         todo = _sem_pool(todo, (time_limit, symb_budget, threadgroups), eff_workers, out, n, progress,
-                         deadline=deadline, on_done=on_done)
+                         deadline=deadline, on_done=on_done, mem_budget=mem_budget)
         if not todo:
             return out
     for d in todo:
@@ -475,39 +571,45 @@ def _crashed(d, why: str, how: str = "worker crashed"):
     return r
 
 
-def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=None) -> list:
+def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=None,
+              mem_budget: Optional[int] = None) -> list:
     """Run `todo` in a pool of `workers` processes (_sem_one with `args` and a dynamically
     allocated `tg_threads` per launch), appending reports to `out`; return the launches lost
     because the pool broke."""
     import concurrent.futures as cf
     import multiprocessing as mp
-    from collections import deque
     from concurrent.futures.process import BrokenProcessPool
     time_limit, symb_budget, threadgroups = args
     cpus = max(1, os.cpu_count() or 1)
-    pending = deque(todo)
+    budget = _mem_budget_bytes() if mem_budget is None else mem_budget
+    pending = list(todo)
     broken = []
     wait = True
     stage_cb = getattr(progress, "stage", None) if progress is not None else None
     symb_done = 0
     ex = cf.ProcessPoolExecutor(workers, mp_context=mp.get_context("spawn"))
     try:
-        futs: dict = {}        # Future -> (Dispatch, allocated_cores, clamped)
+        futs: dict = {}        # Future -> (Dispatch, allocated_cores, clamped, mem_need)
         used_cores = 0
 
         def _fill():
             nonlocal used_cores
             while pending and len(futs) < workers:
                 if deadline is not None and time.monotonic() >= deadline:
-                    while pending:
-                        out.append(_budget_cut(pending.popleft()))
+                    for rem_d in pending:
+                        out.append(_budget_cut(rem_d))
+                    pending.clear()
                     return
-                d = pending.popleft()
+                idx = _pick_next_mem(pending, [m for _, _, _, m in futs.values()], budget)
+                if idx is None:
+                    return
+                d = pending.pop(idx)
+                need = _launch_mem_bytes(d)
                 remaining = len(futs) + 1 + len(pending)
                 cores = _alloc_tg_threads(d, in_flight=len(futs), remaining=remaining,
                                           workers=workers, cpus=cpus, used_cores=used_cores)
                 eff_tl, clamped = _clamped_limit(time_limit, deadline)
-                futs[ex.submit(_sem_one, (d, eff_tl, symb_budget, threadgroups, cores))] = (d, cores, clamped)
+                futs[ex.submit(_sem_one, (d, eff_tl, symb_budget, threadgroups, cores))] = (d, cores, clamped, need)
                 used_cores += cores
 
         _fill()
@@ -515,7 +617,7 @@ def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=N
             done, _ = cf.wait(futs, return_when=cf.FIRST_COMPLETED)
             pool_broken = False
             for f in done:
-                d, cores, clamped = futs.pop(f)
+                d, cores, clamped, _need = futs.pop(f)
                 used_cores -= cores
                 try:
                     r = f.result()
@@ -1110,8 +1212,8 @@ def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
         res.status.untrusted.append(f"stopped at --budget{label}; analysis incomplete")
     whole = not res.status.interrupted and not budget_hit     # else: report the findings so far, at once
     if o.diffexec and gpu and whole:
-        # analyze_dispatches frees snapshot data as it goes: stage D reads the recording again
-        run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, only, deadline=deadline)
+        # ds retains its (lazy) snapshots throughout analyze_dispatches; avoid re-parsing the JSONL
+        run_diffexec(ds, o, res, rec, only, deadline=deadline)
     elif not o.diffexec and o.sem and o.diffexec_sample > 0 and gpu and whole:
         _run_diffexec_sample(ds, o, res, rec, only, deadline=deadline)
     if o.precision and whole:
@@ -1362,7 +1464,7 @@ def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: Optional
     if deadline is not None:
         stage_deadline = min(stage_deadline, deadline)
     tl = min(o.diffexec_time_limit, o.diffexec_budget)
-    run_diffexec(load_jsonl(rec) if rec else ds, o, res, rec, cand_keys,
+    run_diffexec(ds, o, res, rec, cand_keys,
                  max_n=o.diffexec_sample, time_limit=tl, deadline=stage_deadline,
                  priority=scores, tag="diffexec (risk sample)")
 
@@ -1415,7 +1517,7 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] =
     from .recording import read_dispatches
     from .leanexe import Mismatch
     t0, n, new, seen = time.time(), 0, [], set()
-    for d in (read_dispatches(rec) if rec else ds):
+    for d in (ds if ds else (read_dispatches(rec) if rec else ())):
         if n >= precision.MAX_LAUNCHES:
             break
         key = (d.kernel, code_id(d))
