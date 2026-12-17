@@ -95,7 +95,7 @@ def scalarOf (ty : Ty) : Option (Nat × (Arg → DM SV)) :=
   | .float k =>
     if k == .double then none else
     let n := k.bits / 8
-    some (n, fun x => do pure (.flt k (← dm (·.zext (8 * n) 64 x))))
+    some (n, fun x => pure (.flt k x))
   | _ => none
 
 def pathFault (p : Path) (why : String) : Path × PEnd := (p, .fault why)
@@ -244,7 +244,7 @@ def explore (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
       if o + n > S then return #[pathFault p "store out of bounds"]
       let bs ← match ty, v with
         | .int w, .int w' x => if w == w' then bytesOf w n x else throw "store width"
-        | .float k, .flt k' x => if k == k' then bytesOf 64 n x else throw "store format"
+        | .float k, .flt k' x => if k == k' then bytesOf k.bits n x else throw "store format"
         | _, _ => throw "store of a value of another type"
       let p := p.grow fun (ob, r, w, wo) =>
         let (w, wo) := (List.range n).foldl (fun (w, wo) i =>
@@ -294,7 +294,7 @@ def mergeSV (cs : Array Arg) (vs : Array SV) : DM SV := do
     if xs.size == vs.size then return .int w (← chain w cs xs) else return .unset
   | .flt k _ =>
     let xs := vs.filterMap (fltOf k)
-    if xs.size == vs.size then return .flt k (← chain 64 cs xs) else return .unset
+    if xs.size == vs.size then return .flt k (← chain k.bits cs xs) else return .unset
   | .ptr as al _ =>
     let xs := vs.filterMap (ptrOf as al)
     if xs.size == vs.size then return .ptr as al (← chain 64 cs xs) else return .unset

@@ -161,8 +161,13 @@ spec): private memory (`alloca`), calls of defined functions,
 atomics, SIMD-group functions, vectors and aggregates in registers, stores at computed offsets,
 loads at computed offsets of elements whose size is not a power of two,
 pointer comparisons and pointer-integer casts, approximate float functions, `double`, loops whose
-trip count depends on the inputs, more than 512 paths per thread and interval. Proved integer
-intrinsics include `fshl`/`fshr`, min/max, `minmax3`, `clamp`, `air.abs`, `abs_diff`, `expect`,
-and `fma` (`Prove/IntObl.lean`). A float value
-stored and loaded again is a new term (the formula does not know a float's upper 32 bits are
-zero), so float kernels that keep values in memory between steps are usually not proved.
+trip count depends on the inputs, more than 512 paths per thread and interval. Proved scalar
+operations include exact-width (`k.bits`) float values that round-trip across store/load and
+`bitcast`, `llvm.lifetime.{start,end}` on shared or null private pointers, `fptosi`/`fptoui`,
+`air.convert[.sat].*` (`f→f`, `i→f`, `f→i`, and `i→i` saturating and non-saturating), exact
+scalar float intrinsics (`fabs`, `fmin`/`fmax`/`minnum`/`maxnum`, `floor`/`ceil`/`trunc`/`rint`/
+`round`/`nearbyint`/`roundeven`, `saturate`, `sqrt`, `fdim`, `fmod`, `step`, `divide`,
+`fmax3`/`fmin3`/`fmedian3`, `clamp`, `fma`), and integer intrinsics (`fshl`/`fshr`, min/max,
+`minmax3`, `clamp`, `median3`, `rotate`, `air.abs`, `llvm.abs`, `abs_diff`, `add_sat`/`sub_sat`/
+`llvm.{s,u}{add,sub}.sat`, `hadd`/`rhadd`, `mul_hi`/`mad_hi`, `expect`, and
+`normalize_function_constant_predicate`, all proved in `Prove/IntObl.lean` and `Prove/FloatBounds.lean`).

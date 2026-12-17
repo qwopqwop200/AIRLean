@@ -1,4 +1,5 @@
 import AIRLean.Prove.DagSem
+import AIRLean.Prove.FloatBounds
 import AIRLean.Prove.ExecSemAux
 import AIRLean.Symb.SymEvalProof
 import AIRLean.Prove.GroupLink
@@ -26,7 +27,7 @@ open AIRLean.Sem.Group (Loc)
 /-- A symbolic value and a concrete one under `V`. -/
 def SVOK (V : Nat → PBV) : SV → Val → Prop
   | .int w a, x => x = .int w (u64 (a.val V w))
-  | .flt k a, x => x = .flt k (u64 (a.val V 64))
+  | .flt k a, x => x = .flt k (u64 (a.val V k.bits))
   | .ptr as al off, x => x = .ptr as ⟨al, (off.val V 64).toInt⟩
   | .unset, _ => True
 
@@ -44,7 +45,9 @@ structure ThOK (V : Nat → PBV) (kfi : Nat) (s : STh) (t : Thread) : Prop where
 /-- The symbolic step's outcome and the concrete step's, under `V`. -/
 def StepSim (V : Nat → PBV) (kfi : Nat) (pm : Concrete.Priv) :
     SOut → Out Concrete.Priv Unit → Prop
-  | .next s', out => ∃ t', out = .next t' pm () ∧ ThOK V kfi s' t'
+  | .next s', out => (∃ t', out = .next t' pm () ∧ ThOK V kfi s' t') ∨
+      (∃ t' name rty vs line, out = .stop (.call name rty vs line) t' pm () ∧
+        name.startsWith "llvm.lifetime" = true ∧ ThOK V kfi s' t')
   | .branch x st sf, out => ∃ t', out = .next t' pm () ∧
       ThOK V kfi (bif (x.val V 1).getLsbD 0 then st else sf) t'
   | .load ty p dst s', out => ∃ t' ptr al line,
@@ -115,9 +118,13 @@ theorem ofVal_ok {v : Val} {sv : SV} (h : SV.ofVal v = some sv) : SVOK V sv v :=
       rw [Arg.val, Int.u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hw.2.2]; simp
     · cases h
   | flt k b =>
-    simp only [SV.ofVal] at h; cases h
-    show _ = _
-    rw [Arg.val, Int.u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt b.toNat_lt]; simp
+    simp only [SV.ofVal] at h
+    split at h
+    · cases h
+      rename_i hb
+      show _ = _
+      rw [Arg.val, Int.u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb]; simp
+    · cases h
   | ptr as q =>
     obtain ⟨al, off⟩ := q
     simp only [SV.ofVal, offImm] at h
@@ -297,7 +304,7 @@ end Fetch
 theorem svok_int {V : Nat → PBV} (w : Nat) (a : Arg) : SVOK V (.int w a) (.int w (u64 (a.val V w))) :=
   rfl
 theorem svok_flt {V : Nat → PBV} (k : FKind) (a : Arg) :
-    SVOK V (.flt k a) (.flt k (u64 (a.val V 64))) := rfl
+    SVOK V (.flt k a) (.flt k (u64 (a.val V k.bits))) := rfl
 theorem svok_ptr {V : Nat → PBV} (as al : Nat) (a : Arg) :
     SVOK V (.ptr as al a) (.ptr as ⟨al, (a.val V 64).toInt⟩) := rfl
 
@@ -346,7 +353,7 @@ theorem svs_noShared {V : Nat → PBV} (q : Eval.Prog) : ∀ {svs : List SV} {vs
 /-- The value a defined symbolic value gives under `V`. -/
 def SV.toVal (V : Nat → PBV) : SV → Val
   | .int w a => .int w (u64 (a.val V w))
-  | .flt k a => .flt k (u64 (a.val V 64))
+  | .flt k a => .flt k (u64 (a.val V k.bits))
   | .ptr as al off => .ptr as ⟨al, (off.val V 64).toInt⟩
   | .unset => .int 0 0
 
@@ -426,7 +433,7 @@ theorem sim_put {V : Nat → PBV} {kfi : Nat} {pm : Concrete.Priv} {s : STh} {re
     StepSim V kfi pm (.next ⟨s.pc + 1, s.regs.setIfInBounds d sv, s.steps + 1⟩)
       (.next ⟨ctx, kfi, s.pc + 1, regs.setIfInBounds d v, allocs, rdst, [], depth, steps + 1, n,
         pend⟩ pm u) :=
-  ⟨_, rfl, ⟨rfl, rfl, rfl, hr.set hv d, by simp only; omega⟩⟩
+  Or.inl ⟨_, rfl, ⟨rfl, rfl, rfl, hr.set hv d, by simp only; omega⟩⟩
 
 theorem c_ibin {L : Layout} {ftz : Bool} {op : BinOp} {fl : Flags} {lane : Ty} {w : Nat}
     (h0 : 0 < w) (hw : w ≤ 64) (a b : UInt64) :
@@ -708,6 +715,8 @@ theorem sim_of {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {ins : PI}
   subst hpc hfn hst
   exact H _ _ _ _ _ _ _ _ hr hsteps (by rw [show (yprog p).fns = p.fns from rfl, ← hc, hins])
 
+theorem fkind_bits_le (k : FKind) : k.bits ≤ 64 := by cases k <;> decide
+
 theorem u64_opq {r : BitVec 64} {E : UInt64} (h : r.toNat = E.toNat % 2 ^ 64) : u64 r = E := by
   apply UInt64.toNat_inj.mp
   simp only [Int.u64, UInt64.toNat_ofNat', h, Nat.mod_eq_of_lt E.toNat_lt]
@@ -790,12 +799,15 @@ theorem sim_fbin {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {op : BinOp} {fl
         have ha : fetch regs a = _ := ha
         have hb : fetch regs b = _ := hb
         have hfb : (Concrete.ops c.L c.ftz).fbin op fl k (fetch regs a) (fetch regs b) =
-            .ok (.flt k (u64 (r.val e.V 64))) := by
+            .ok (.flt k (u64 (r.val e.V k.bits))) := by
           rw [ha, hb]
           change Concrete.fbin c.ftz op k _ _ = _
           simp only [Concrete.fbin, hf, hk, ite_true]
-          have hu : u64 (r.val e.V 64) = Opq.evalA (.fbin f k c.ftz) e.V x y (.imm 0) :=
-            u64_opq (v1 g)
+          have hk' := Bool.and_eq_true _ _ |>.mp hk
+          cases fkind_beq hk'.1
+          cases fkind_beq hk'.2
+          have hu : u64 (r.val e.V k.bits) = Opq.evalA (.fbin f k c.ftz) e.V x y (.imm 0) :=
+            u64_opq_eq (o := .fbin f k c.ftz) (fkind_bits_le k) (fkind_bits_le k) (fkind_bits_le k) (fkind_bits_le k) (v1 g)
           rw [hu]; rfl
         simp only [hci, ha, hb] at hfb ⊢
         simp only [hfb]
@@ -816,13 +828,15 @@ theorem sim_fneg {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {fl : Flags}
   refine wp_bind (wp_fetch e hr a fun sa hua ha => ?_)
   split
   · rename_i k1 x
+    refine wp_if_unsup fun hk => ?_
+    cases fkind_beq hk
     refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure fun g => ?_)
     unfold Eval.step
     have ha : fetch regs a = _ := ha
-    have hv : (Concrete.ops c.L c.ftz).fneg fl k (.flt k1 (u64 (x.val e.V 64))) =
-        .ok (.flt k (u64 (r.val e.V 64))) := by
-      have hu : u64 (r.val e.V 64) = Opq.evalA (.fneg k) e.V x (.imm 0) (.imm 0) :=
-        u64_opq (v1 g)
+    have hv : (Concrete.ops c.L c.ftz).fneg fl k (.flt k (u64 (x.val e.V k.bits))) =
+        .ok (.flt k (u64 (r.val e.V k.bits))) := by
+      have hu : u64 (r.val e.V k.bits) = Opq.evalA (.fneg k) e.V x (.imm 0) (.imm 0) :=
+        u64_opq_eq (o := .fneg k) (fkind_bits_le k) (fkind_bits_le k) (fkind_bits_le k) (fkind_bits_le k) (v1 g)
       rw [hu]; rfl
     simp only [hci, ha, isUnset, lift1, choose, Bool.false_eq_true, ite_false, hv]
     exact sim_put hr hsteps (svok_flt _ _) _ _ _ _ _ _ _ _
@@ -841,14 +855,18 @@ theorem sim_fcmp {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {pr : FCmp} {fl 
   refine wp_bind (wp_fetch e hr b fun sb hub hb => ?_)
   split
   · rename_i k1 x k2 y
+    refine wp_if_unsup fun hk => ?_
+    simp only [Bool.and_eq_true] at hk
+    cases fkind_beq hk.1
+    cases fkind_beq hk.2
     refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure fun g => ?_)
     unfold Eval.step
     have ha : fetch regs a = _ := ha
     have hb : fetch regs b = _ := hb
-    have hv : (Concrete.ops c.L c.ftz).fcmp pr fl k (.flt k1 (u64 (x.val e.V 64)))
-        (.flt k2 (u64 (y.val e.V 64))) = .ok (.int 1 (u64 (r.val e.V 1))) := by
-      have hu : u64 (r.val e.V 1) = if Float.fcmp pr k c.ftz (u64 (x.val e.V 64))
-          (u64 (y.val e.V 64)) then 1 else 0 := u64_bool (v1 g)
+    have hv : (Concrete.ops c.L c.ftz).fcmp pr fl k (.flt k (u64 (x.val e.V k.bits)))
+        (.flt k (u64 (y.val e.V k.bits))) = .ok (.int 1 (u64 (r.val e.V 1))) := by
+      have hu : u64 (r.val e.V 1) = if Float.fcmp pr k c.ftz (u64 (x.val e.V k.bits))
+          (u64 (y.val e.V k.bits)) then 1 else 0 := u64_bool (v1 g)
       rw [hu]; rfl
     simp only [hci, ha, hb, isUnset, Bool.false_eq_true, ite_false, Bool.or_false, lift2,
       fcmpLane, choose, hv]
@@ -970,8 +988,7 @@ theorem wp_castS {cd : Code} {op : CastOp} {src dst : Ty} {x : SV} {v : Val} (hx
     · rename_i hp
       split
       · rename_i k' y k0 w
-        refine wp_if_unsup fun hw => wp_bind (wp_extract e fun r s1 h1 v1 => wp_pure
-          (k _ s1 h1 fun g => ?_))
+        refine wp_if_unsup fun hw => wp_pure (k _ s (SLe.refl s) fun g => ?_)
         simp only [Bool.and_eq_true, beq_iff_eq] at hw
         obtain ⟨hk, rfl⟩ := hw
         have hk : k0 = k' := by revert hk; cases k0 <;> cases k' <;> decide
@@ -980,30 +997,29 @@ theorem wp_castS {cd : Code} {op : CastOp} {src dst : Ty} {x : SV} {v : Val} (hx
         subst hx
         refine ⟨_, ?_, svok_int _ _⟩
         simp only [castVal, hp, Bool.false_eq_true, ite_false, choose]
-        rw [v1 g]
         change Concrete.bitcast _ _ _ _ = _
         rw [bitcast_fi]
         congr 2
         apply UInt64.toNat_inj.mp
-        simp [Int.u64]
+        have hk64 : k0.bits ≤ 64 := by cases k0 <;> decide
+        have hlt : (y.val e.V k0.bits).toNat < 2 ^ k0.bits := BitVec.isLt _
+        have hlt64 : 2 ^ k0.bits ≤ 2 ^ 64 := Nat.pow_le_pow_right (by omega) hk64
+        simp only [Int.u64, UInt64.toNat_ofNat']
+        rw [Nat.mod_eq_of_lt (by omega : (y.val e.V k0.bits).toNat < 2 ^ 64), Nat.mod_eq_of_lt hlt,
+          Nat.mod_eq_of_lt (by omega : (y.val e.V k0.bits).toNat < 2 ^ 64)]
       · rename_i w y w0 k'
-        refine wp_if_unsup fun hw => wp_bind (wp_zext e fun r s1 h1 v1 => wp_pure
-          (k _ s1 h1 fun g => ?_))
+        refine wp_if_unsup fun hw => wp_pure (k _ s (SLe.refl s) fun g => ?_)
         simp only [Bool.and_eq_true, beq_iff_eq] at hw
         obtain ⟨rfl, rfl⟩ := hw
         have hx : v = _ := hx
         subst hx
         refine ⟨_, ?_, svok_flt _ _⟩
         simp only [castVal, hp, Bool.false_eq_true, ite_false, choose]
-        rw [v1 g]
         change Concrete.bitcast _ _ _ _ = _
         have hb : (u64 (y.val e.V k'.bits)).toNat < 2 ^ k'.bits := by
           simp only [Int.u64, UInt64.toNat_ofNat']
           exact Nat.lt_of_le_of_lt (Nat.mod_le _ _) (BitVec.isLt _)
         rw [bitcast_if _ _ _ hb]
-        congr 2
-        apply UInt64.toNat_inj.mp
-        simp [Int.u64]
       · exact wp_unsup
   case zext =>
     split
@@ -1075,12 +1091,14 @@ theorem wp_castS {cd : Code} {op : CastOp} {src dst : Ty} {x : SV} {v : Val} (hx
     split
     case h_2 => exact wp_unsup
     rename_i ko
+    refine wp_if_unsup fun hk => ?_
+    cases fkind_beq hk
     simp only [show (CastOp.fpext == CastOp.fpext) = true from rfl, ite_true]
     refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ⟨_, ?_, svok_flt _ _⟩))
     have hx : v = _ := hx
     subst hx
-    have hu : u64 (r.val e.V 64) = Opq.evalA (.fpext kk ko cd.ftz) e.V y (.imm 0) (.imm 0) :=
-      u64_opq (v1 g)
+    have hu : u64 (r.val e.V ko.bits) = Opq.evalA (.fpext k1 ko cd.ftz) e.V y (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .fpext k1 ko cd.ftz) (fkind_bits_le ko) (fkind_bits_le k1) (fkind_bits_le k1) (fkind_bits_le k1) (v1 g)
     simp only [castVal, laneOf, lift1, choose]
     rw [hu]; rfl
   case fptrunc =>
@@ -1093,12 +1111,14 @@ theorem wp_castS {cd : Code} {op : CastOp} {src dst : Ty} {x : SV} {v : Val} (hx
     split
     case h_2 => exact wp_unsup
     rename_i ko
+    refine wp_if_unsup fun hk => ?_
+    cases fkind_beq hk
     simp only [show (CastOp.fptrunc == CastOp.fpext) = false from rfl, Bool.false_eq_true, ite_false]
     refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ⟨_, ?_, svok_flt _ _⟩))
     have hx : v = _ := hx
     subst hx
-    have hu : u64 (r.val e.V 64) = Opq.evalA (.fptrunc kk ko cd.ftz) e.V y (.imm 0) (.imm 0) :=
-      u64_opq (v1 g)
+    have hu : u64 (r.val e.V ko.bits) = Opq.evalA (.fptrunc k1 ko cd.ftz) e.V y (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .fptrunc k1 ko cd.ftz) (fkind_bits_le ko) (fkind_bits_le k1) (fkind_bits_le k1) (fkind_bits_le k1) (v1 g)
     simp only [castVal, laneOf, lift1, choose]
     rw [hu]; rfl
   case sitofp =>
@@ -1117,8 +1137,9 @@ theorem wp_castS {cd : Code} {op : CastOp} {src dst : Ty} {x : SV} {v : Val} (hx
     refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ⟨_, ?_, svok_flt _ _⟩))
     have hx : v = _ := hx
     subst hx
-    have hu : u64 (r.val e.V 64) = Opq.evalA (.itof (CastOp.sitofp == CastOp.sitofp) w0 ko) e.V y
-        (.imm 0) (.imm 0) := u64_opq (v1 g)
+    have hu : u64 (r.val e.V ko.bits) = Opq.evalA (.itof (CastOp.sitofp == CastOp.sitofp) w0 ko) e.V y
+        (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .itof (CastOp.sitofp == CastOp.sitofp) w0 ko) (fkind_bits_le ko) hw hw hw (v1 g)
     simp only [castVal, laneOf, lift1, choose]
     rw [hu]
     simp only [Concrete.ops, AIRLean.Sem.Concrete.fcast, Concrete.okW, h0, hw, decide_true,
@@ -1140,13 +1161,106 @@ theorem wp_castS {cd : Code} {op : CastOp} {src dst : Ty} {x : SV} {v : Val} (hx
     refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ⟨_, ?_, svok_flt _ _⟩))
     have hx : v = _ := hx
     subst hx
-    have hu : u64 (r.val e.V 64) = Opq.evalA (.itof (CastOp.uitofp == CastOp.sitofp) w0 ko) e.V y
-        (.imm 0) (.imm 0) := u64_opq (v1 g)
+    have hu : u64 (r.val e.V ko.bits) = Opq.evalA (.itof (CastOp.uitofp == CastOp.sitofp) w0 ko) e.V y
+        (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .itof (CastOp.uitofp == CastOp.sitofp) w0 ko) (fkind_bits_le ko) hw hw hw (v1 g)
     simp only [castVal, laneOf, lift1, choose]
     rw [hu]
     simp only [Concrete.ops, AIRLean.Sem.Concrete.fcast, Concrete.okW, h0, hw, decide_true,
       Bool.and_self, ite_true]
     rfl
+  case fptosi =>
+    split
+    case h_2 => exact wp_unsup
+    rename_i k1 y
+    split
+    case h_2 => exact wp_unsup
+    rename_i kk
+    split
+    case h_2 => exact wp_unsup
+    rename_i w
+    refine wp_if_unsup fun hw => ?_
+    simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hw
+    obtain ⟨hk, h0, hw⟩ := hw
+    cases fkind_beq hk
+    refine wp_bind (wp_opq e fun ok s1 h1 v1 =>
+      wp_bind (wp_oblige e fun s2 h2 v2 =>
+        wp_bind (wp_opq e fun r s3 h3 v3 =>
+          wp_pure (k _ s3 (h1.trans (h2.trans h3)) fun g => ⟨_, ?_, svok_int _ _⟩))))
+    have hx : v = _ := hx
+    subst hx
+    have hok1 := v1 (g.mono (h2.trans h3))
+    have hok2 : (ok.val e.V 1).getLsbD 0 = true := v2 (g.mono h3)
+    have hok_nat : (ok.val e.V 1).toNat = 1 := by
+      have hlt := (ok.val e.V 1).isLt
+      cases hn : (ok.val e.V 1).toNat with
+      | zero => simp [BitVec.getLsbD, hn] at hok2
+      | succ m => omega
+    simp only [Opq.width, show (CastOp.fptosi == CastOp.fptosi) = true from rfl] at hok1
+    rw [hok_nat] at hok1
+    have hisSome : (Float.fptoi true w k1 (u64 (y.val e.V k1.bits))).isSome = true := by
+      cases hs : (Float.fptoi true w k1 (u64 (y.val e.V k1.bits))).isSome
+      · simp only [Int.u64] at hs
+        simp [Opq.evalA, Opq.eval, Opq.argWidth, hs] at hok1
+      · rfl
+    obtain ⟨res, hres⟩ : ∃ res, Float.fptoi true w k1 (u64 (y.val e.V k1.bits)) = some res :=
+      Option.isSome_iff_exists.mp hisSome
+    have hv3 := v3 g
+    simp only [show (CastOp.fptosi == CastOp.fptosi) = true from rfl] at hv3
+    have hu : u64 (r.val e.V w) = Opq.evalA (.ftoi true w k1) e.V y (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .ftoi true w k1) hw (fkind_bits_le k1) (fkind_bits_le k1) (fkind_bits_le k1) hv3
+    simp only [castVal, laneOf, lift1, choose, Concrete.ops, Concrete.fcast, Concrete.okW,
+      h0, hw, decide_true, Bool.and_self, ite_true, hres, Option.elim]
+    rw [hu]
+    simp only [Opq.evalA, Opq.eval, Opq.argWidth]
+    change pure (Val.int w res) = Except.ok (Val.int w ((Float.fptoi true w k1 (u64 (y.val e.V k1.bits))).getD 0))
+    rw [hres]; rfl
+  case fptoui =>
+    split
+    case h_2 => exact wp_unsup
+    rename_i k1 y
+    split
+    case h_2 => exact wp_unsup
+    rename_i kk
+    split
+    case h_2 => exact wp_unsup
+    rename_i w
+    refine wp_if_unsup fun hw => ?_
+    simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hw
+    obtain ⟨hk, h0, hw⟩ := hw
+    cases fkind_beq hk
+    refine wp_bind (wp_opq e fun ok s1 h1 v1 =>
+      wp_bind (wp_oblige e fun s2 h2 v2 =>
+        wp_bind (wp_opq e fun r s3 h3 v3 =>
+          wp_pure (k _ s3 (h1.trans (h2.trans h3)) fun g => ⟨_, ?_, svok_int _ _⟩))))
+    have hx : v = _ := hx
+    subst hx
+    have hok1 := v1 (g.mono (h2.trans h3))
+    have hok2 : (ok.val e.V 1).getLsbD 0 = true := v2 (g.mono h3)
+    have hok_nat : (ok.val e.V 1).toNat = 1 := by
+      have hlt := (ok.val e.V 1).isLt
+      cases hn : (ok.val e.V 1).toNat with
+      | zero => simp [BitVec.getLsbD, hn] at hok2
+      | succ m => omega
+    simp only [Opq.width, show (CastOp.fptoui == CastOp.fptosi) = false from rfl] at hok1
+    rw [hok_nat] at hok1
+    have hisSome : (Float.fptoi false w k1 (u64 (y.val e.V k1.bits))).isSome = true := by
+      cases hs : (Float.fptoi false w k1 (u64 (y.val e.V k1.bits))).isSome
+      · simp only [Int.u64] at hs
+        simp [Opq.evalA, Opq.eval, Opq.argWidth, hs] at hok1
+      · rfl
+    obtain ⟨res, hres⟩ : ∃ res, Float.fptoi false w k1 (u64 (y.val e.V k1.bits)) = some res :=
+      Option.isSome_iff_exists.mp hisSome
+    have hv3 := v3 g
+    simp only [show (CastOp.fptoui == CastOp.fptosi) = false from rfl] at hv3
+    have hu : u64 (r.val e.V w) = Opq.evalA (.ftoi false w k1) e.V y (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .ftoi false w k1) hw (fkind_bits_le k1) (fkind_bits_le k1) (fkind_bits_le k1) hv3
+    simp only [castVal, laneOf, lift1, choose, Concrete.ops, Concrete.fcast, Concrete.okW,
+      h0, hw, decide_true, Bool.and_self, ite_true, hres, Option.elim]
+    rw [hu]
+    simp only [Opq.evalA, Opq.eval, Opq.argWidth]
+    change pure (Val.int w res) = Except.ok (Val.int w ((Float.fptoi false w k1 (u64 (y.val e.V k1.bits))).getD 0))
+    rw [hres]; rfl
   case addrspacecast =>
     split
     case h_2 => exact wp_unsup
@@ -1285,6 +1399,808 @@ theorem sim_store {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {ty : Ty} {v a 
       exact ⟨_, _, _, _, _, rfl, hv, rfl, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩⟩
   · exact wp_unsup
 
+theorem wp_clampToWidth (e : SEnv) {vw w2 : Nat} (hw2 : 0 < w2) (hlt : w2 < vw) (ds : Bool)
+    (v : Arg) {s : SS} {Q : Arg → SS → Prop}
+    (k : ∀ r s', SLe s s' → (Good e s' →
+      r.val e.V w2 = BitVec.ofInt w2 (max (if ds then -(2 ^ (w2 - 1) : Int) else 0)
+        (min (if ds then 2 ^ (w2 - 1) - 1 else 2 ^ w2 - 1) (v.val e.V vw).toInt))) → Q r s') :
+    Wp (clampToWidth vw w2 ds v) s Q := by
+  unfold clampToWidth
+  refine wp_bind (wp_cmp e (by decide) fun ltLo s1 h1 v1 =>
+    wp_bind (wp_ite e fun c1 s2 h2 v2 =>
+      wp_bind (wp_cmp e (by decide) fun gtHi s3 h3 v3 =>
+        wp_bind (wp_ite e fun c2 s4 h4 v4 =>
+          wp_extract e fun r s5 h5 v5 => k r s5 (h1.trans (h2.trans (h3.trans (h4.trans h5)))) fun g => ?_))))
+  have g4 := g.mono h5
+  have g3 := g4.mono h4
+  have g2 := g3.mono h3
+  have g1 := g2.mono h2
+  have e5 := v5 g
+  have e4 := v4 g4
+  have e3 := v3 g3
+  have e2 := v2 g2
+  have e1 := v1 g1
+  simp only [Node.sem, setWidth1] at e1 e3
+  rw [e5, ← BitVec.setWidth_eq_extractLsb' (Nat.le_of_lt hlt), e4, e3, e2, e1,
+    BitVec.getLsbD_ofBool, BitVec.getLsbD_ofBool]
+  simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]
+  exact IntObl.clampBits_eq hw2 hlt ds (v.val e.V vw)
+
+theorem isLifetime_split {name : String} (h : isLifetime name = true) :
+    name.startsWith "llvm.lifetime" = true ∧ ∃ dir rest, name.splitOn "." = "llvm" :: "lifetime" :: dir :: rest := by
+  unfold isLifetime at h
+  simp only [Bool.and_eq_true] at h
+  refine ⟨h.1, ?_⟩
+  have h2 := h.2
+  split at h2
+  · rename_i dir rest heq; exact ⟨dir, rest, heq⟩
+  · cases h2
+
+theorem c_lifetime_priv {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {pm : Concrete.Priv} {w as : Nat} {sz : UInt64} {off : Int}
+    (h : isLifetime name = true) (has : as = 0 ∨ as = 4) :
+    (Concrete.ops L ftz).call ctx name rty #[.int w sz, .ptr as ⟨0, off⟩] pm = .ok (none, pm) := by
+  obtain ⟨_, dir, rest, hsp⟩ := isLifetime_split h
+  have hval : (#[Val.int w sz, Val.ptr as ⟨0, off⟩]).mapM pm.val =
+      .ok #[.int w sz, Val.ptr 0 ⟨0, off⟩] := by
+    have hp : pm.val (.ptr as ⟨0, off⟩) = .ok (.ptr 0 ⟨0, off⟩) := by
+      rcases has with rfl | rfl <;> (simp [Concrete.Priv.val, Concrete.Priv.loc, firstId]; rfl)
+    have h1 : pm.val (.int w sz) = .ok (.int w sz) := rfl
+    rw [Array.mapM_eq_mapM_toList]
+    change (List.mapM pm.val [.int w sz, .ptr as ⟨0, off⟩]).map List.toArray = _
+    simp only [List.mapM_cons, List.mapM_nil, h1, hp]; rfl
+  simp only [Concrete.ops, hval, bind, Except.bind]
+  have hcall : Concrete.call L ftz ctx name rty #[.int w sz, .ptr 0 ⟨0, off⟩] pm.mem =
+      .ok (none, pm.mem) := by
+    unfold Concrete.call
+    simp only [hsp]
+    have hlife : Concrete.lifetime pm.mem (dir == "start") sz ⟨0, off⟩ = .ok pm.mem := by
+      unfold Concrete.lifetime; simp only [Mem.get?, firstId]; rfl
+    change (do let x ← Concrete.lifetime pm.mem (dir == "start") sz ⟨0, off⟩; pure (none, x)) = _
+    rw [hlife]; rfl
+  rw [hcall]; rfl
+
+private theorem ext_res {sv : SV} {v' : Val} {c : Code} {ctx : ThreadCtx} {name : String}
+    {rty : Ty} {svs : List SV} {pm : Concrete.Priv} {V : Nat → PBV}
+    (hn : svs.all notPtr = true)
+    (hc : (Concrete.ops c.L c.ftz).call ctx name rty (svs.map (SV.toVal V)).toArray pm = .ok (some v', pm))
+    (hv : SVOK V sv v') :
+    svs.all notPtr = true ∧ ∃ v',
+      (Concrete.ops c.L c.ftz).call ctx name rty (svs.map (SV.toVal V)).toArray pm = .ok (some v', pm) ∧
+      SVOK V sv v' :=
+  ⟨hn, v', hc, hv⟩
+
+private theorem fltIntr1_widths {name : String} {k : FKind} {ftz : Bool} {o : Opq}
+    (h : fltIntr1 name k ftz = some o) : o.width = k.bits ∧ ∀ i, o.argWidth i = k.bits := by
+  unfold fltIntr1 at h
+  split at h
+  · split at h
+    · cases h; exact ⟨rfl, fun _ => rfl⟩
+    · split at h
+      · cases h; exact ⟨rfl, fun _ => rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, fun _ => rfl⟩
+        · cases h
+  · dsimp only at h
+    split at h
+    · cases h; exact ⟨rfl, fun _ => rfl⟩
+    · split at h
+      · cases h; exact ⟨rfl, fun _ => rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, fun _ => rfl⟩
+        · split at h
+          · cases h; exact ⟨rfl, fun _ => rfl⟩
+          · split at h
+            · cases h; exact ⟨rfl, fun _ => rfl⟩
+            · cases h
+  · cases h
+
+private theorem fltIntr2_widths {name : String} {k : FKind} {ftz : Bool} {o : Opq}
+    (h : fltIntr2 name k ftz = some o) : o.width = k.bits ∧ ∀ i, o.argWidth i = k.bits := by
+  unfold fltIntr2 at h
+  split at h
+  · split at h
+    · cases h; exact ⟨rfl, fun _ => rfl⟩
+    · split at h
+      · cases h; exact ⟨rfl, fun _ => rfl⟩
+      · cases h
+  · dsimp only at h
+    split at h
+    · cases h; exact ⟨rfl, fun _ => rfl⟩
+    · split at h
+      · cases h; exact ⟨rfl, fun _ => rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, fun _ => rfl⟩
+        · split at h
+          · cases h; exact ⟨rfl, fun _ => rfl⟩
+          · split at h
+            · cases h; exact ⟨rfl, fun _ => rfl⟩
+            · split at h
+              · cases h; exact ⟨rfl, fun _ => rfl⟩
+              · cases h
+  · cases h
+
+private theorem fltIntr3_widths {name : String} {k : FKind} {ftz : Bool} {o : Opq}
+    (h : fltIntr3 name k ftz = some o) : o.width = k.bits ∧ ∀ i, o.argWidth i = k.bits := by
+  unfold fltIntr3 at h
+  split at h
+  · dsimp only at h
+    split at h
+    · cases h; exact ⟨rfl, fun _ => rfl⟩
+    · split at h
+      · cases h; exact ⟨rfl, fun _ => rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, fun _ => rfl⟩
+        · split at h
+          · cases h; exact ⟨rfl, fun _ => rfl⟩
+          · cases h
+  · cases h
+
+theorem wp_extConvert {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {sat : Bool} {dk dt sk : String} {svs : List SV} {put : SV → SOut} {s : SS}
+    {Q : SOut → SS → Prop} (hconv : convertOf name = some (sat, dk, dt, sk))
+    (k : ∀ sv s', SLe s s' → (Good e s' →
+      svs.all notPtr = true ∧ ∃ v',
+        (Concrete.ops c.L c.ftz).call ctx name rty (svs.map (SV.toVal e.V)).toArray pm = .ok (some v', pm) ∧
+        SVOK e.V sv v') → Q (put sv) s') :
+    Wp (extConvert c rty name sat dk dt sk svs put) s Q := by
+  unfold extConvert
+  split
+  · -- float -> float
+    rename_i kf y
+    split
+    · rename_i ko hko
+      refine wp_if_unsup fun _ => ?_
+      refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+      have hu : u64 (r.val e.V ko.bits) =
+          Opq.evalA (.fconvert kf ko c.ftz) e.V y (.imm 0) (.imm 0) :=
+        u64_opq_eq (o := .fconvert kf ko c.ftz) (fkind_bits_le ko) (fkind_bits_le kf) (fkind_bits_le kf) (fkind_bits_le kf) (v1 g)
+      exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_ff hconv hko _,
+        by show Val.flt ko _ = Val.flt ko (u64 (r.val e.V ko.bits)); rw [hu]; rfl⟩
+    · exact wp_unsup
+  · -- int -> float
+    rename_i sg w y
+    split
+    · rename_i ko hko
+      refine wp_if_unsup fun hk => ?_
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+      obtain ⟨⟨hsk, h0, hw⟩, _⟩ := hk
+      refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+      have hu : u64 (r.val e.V ko.bits) =
+          Opq.evalA (.airItof (sk == "s") w ko c.ftz) e.V y (.imm 0) (.imm 0) :=
+        u64_opq_eq (o := .airItof (sk == "s") w ko c.ftz) (fkind_bits_le ko) hw hw hw (v1 g)
+      exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_if hconv hko hsk h0 hw _,
+        by show Val.flt ko _ = Val.flt ko (u64 (r.val e.V ko.bits)); rw [hu]; rfl⟩
+    · exact wp_unsup
+  · -- float -> int
+    rename_i kf y _
+    refine wp_if_unsup fun hk => ?_
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+    obtain ⟨⟨hdk, h0, hw⟩, _⟩ := hk
+    refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+    have hu : u64 (r.val e.V (convWidth dt)) =
+        Opq.evalA (.fsatI (dk == "s") (convWidth dt) kf c.ftz) e.V y (.imm 0) (.imm 0) :=
+      u64_opq_eq (o := .fsatI (dk == "s") (convWidth dt) kf c.ftz) hw (fkind_bits_le kf) (fkind_bits_le kf) (fkind_bits_le kf) (v1 g)
+    exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_fi hconv hdk h0 hw _,
+      by show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt))); rw [hu]; rfl⟩
+  · -- int -> int
+    rename_i w1 y _
+    refine wp_if_unsup fun hk => ?_
+    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+    obtain ⟨⟨⟨⟨hdk, hsk⟩, h01, hw1⟩, h02, hw2⟩, _⟩ := hk
+    have hcall := IntObl.call_convert_ii (L := c.L) (ftz := c.ftz) (ctx := ctx)
+      (rty := rty) (pm := pm) hconv hdk hsk h01 hw1 h02 hw2 (y.val e.V w1)
+    cases sat
+    · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+      split
+      · rename_i heq
+        simp only [beq_iff_eq] at heq
+        refine wp_pure (k _ s (SLe.refl s) fun _ => ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact hcall, by
+          show Val.int (convWidth dt) _ = Val.int (convWidth dt) (u64 (y.val e.V (convWidth dt)))
+          subst heq
+          congr 2
+          cases sk == "s"
+          · simp [IntSpec.ival, BitVec.ofInt_natCast]
+          · simp [IntSpec.ival]⟩)
+      · split
+        · rename_i _ hlt
+          cases hs : (sk == "s")
+          · simp only [Bool.false_eq_true, ↓reduceIte]
+            refine wp_bind (wp_zext e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+            apply ext_res rfl
+            · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+            · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+              rw [v1 g, hs]; simp [IntSpec.ival, BitVec.ofInt_natCast]
+          · simp only [↓reduceIte]
+            refine wp_bind (wp_sext e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+            apply ext_res rfl
+            · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+            · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+              rw [v1 g, hs]; simp only [IntSpec.ival, ↓reduceIte]
+              congr 2
+              -- signExtend is ofInt of toInt when w1 ≤ convWidth dt
+              try (apply BitVec.eq_of_toInt_eq
+                   rw [BitVec.toInt_signExtend_of_le (by omega), BitVec.toInt_ofInt]
+                   have h1 := @BitVec.le_two_mul_toInt w1 (y.val e.V w1)
+                   have h2 := @BitVec.two_mul_toInt_lt w1 (y.val e.V w1)
+                   have hp : (2 : Int) ^ w1 ≤ (2 : Int) ^ (convWidth dt) :=
+                     Int.pow_le_pow_right (by omega) (by omega)
+                   have heven : (2 : Int) ^ (convWidth dt) = 2 * (2 : Int) ^ (convWidth dt - 1) := by
+                     rw [← Int.pow_succ', show convWidth dt - 1 + 1 = convWidth dt by omega]
+                   have heven1 : (2 : Int) ^ w1 = 2 * (2 : Int) ^ (w1 - 1) := by
+                     rw [← Int.pow_succ', show w1 - 1 + 1 = w1 by omega]
+                   have hcast : ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt := by simp
+                   rw [Int.bmod_eq_of_le (by rw [hcast]; omega) (by rw [hcast]; omega)])
+        · rename_i hne hlt
+          simp only [beq_iff_eq] at hne
+          have hge : convWidth dt ≤ w1 := by omega
+          refine wp_bind (wp_extract e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+          apply ext_res rfl
+          · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+          · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+            rw [v1 g, ← BitVec.setWidth_eq_extractLsb' hge]
+            congr 2
+            cases sk == "s"
+            · simp [IntSpec.ival, BitVec.ofInt_natCast]
+            · simp only [IntSpec.ival, ↓reduceIte]
+              apply BitVec.eq_of_toNat_eq
+              rw [BitVec.toNat_ofInt, BitVec.toNat_setWidth, BitVec.toInt_eq_toNat_cond]
+              split
+              · rw [← Int.natCast_emod, Int.toNat_natCast]
+              · have hpow : (2 : Int) ^ convWidth dt ∣ (2 : Int) ^ w1 := by
+                  refine ⟨(2 : Int) ^ (w1 - convWidth dt), ?_⟩
+                  rw [← Int.pow_add, show convWidth dt + (w1 - convWidth dt) = w1 by omega]
+                have hmod : (((y.val e.V w1).toNat : Int) - (2 ^ w1 : Nat)) % (2 ^ convWidth dt : Int) =
+                    ((y.val e.V w1).toNat : Int) % (2 ^ convWidth dt : Int) := by
+                  rw [Int.sub_emod, show ((2 ^ w1 : Nat) : Int) = (2 : Int) ^ w1 by simp,
+                    Int.emod_eq_zero_of_dvd hpow, Int.sub_zero, Int.emod_emod]
+                rw [show ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt by simp,
+                  hmod, ← show ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt by simp,
+                  ← Int.natCast_emod, Int.toNat_natCast]
+    · simp only [↓reduceIte] at hcall ⊢
+      have hlt_vw : convWidth dt < max w1 (convWidth dt) + 1 := by omega
+      cases hs : (sk == "s")
+      · simp only [Bool.false_eq_true, ↓reduceIte]
+        refine wp_bind (wp_zext e fun yv s1 h1 v1 =>
+          wp_bind (wp_clampToWidth e h02 hlt_vw (dk == "s") yv fun r s2 h2 v2 =>
+            wp_pure (k _ s2 (h1.trans h2) fun g => ?_)))
+        apply ext_res rfl
+        · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+        · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+          rw [v2 g, v1 (g.mono h2), hs]
+          have htoInt : ((y.val e.V w1).setWidth (max w1 (convWidth dt) + 1)).toInt =
+              ((y.val e.V w1).toNat : Int) := by
+            rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_setWidth_of_le (by omega)]
+            have hylt := (y.val e.V w1).isLt
+            have hp : 2 * 2 ^ w1 ≤ 2 ^ (max w1 (convWidth dt) + 1) := by
+              rw [Nat.pow_succ, Nat.mul_comm 2]
+              exact Nat.mul_le_mul_right 2 (Nat.pow_le_pow_right (by omega : 0 < 2) (Nat.le_max_left ..))
+            simp [show 2 * (y.val e.V w1).toNat < 2 ^ (max w1 (convWidth dt) + 1) by omega]
+          rw [htoInt]; rfl
+      · simp only [↓reduceIte]
+        refine wp_bind (wp_sext e fun yv s1 h1 v1 =>
+          wp_bind (wp_clampToWidth e h02 hlt_vw (dk == "s") yv fun r s2 h2 v2 =>
+            wp_pure (k _ s2 (h1.trans h2) fun g => ?_)))
+        apply ext_res rfl
+        · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+        · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+          rw [v2 g, v1 (g.mono h2), hs, BitVec.toInt_signExtend_of_le (by omega)]
+          rfl
+  · exact wp_unsup
+
+theorem wp_extTail {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {svs : List SV} {put : SV → SOut} {s : SS} {Q : SOut → SS → Prop}
+    (k : ∀ sv s', SLe s s' → (Good e s' →
+      svs.all notPtr = true ∧ ∃ v',
+        (Concrete.ops c.L c.ftz).call ctx name rty (svs.map (SV.toVal e.V)).toArray pm = .ok (some v', pm) ∧
+        SVOK e.V sv v') → Q (put sv) s') :
+    Wp (extTail c rty name svs put) s Q := by
+  unfold extTail
+  split
+  · rename_i sg mx w x w' y hmm
+    refine wp_if_unsup fun hk => ?_
+    simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+    obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+    have hcall := IntObl.call_minmax (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw hmm
+      (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
+    rw [IntObl.minmax_ite] at hcall
+    cases sg <;> cases mx
+    all_goals
+      simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
+      refine wp_bind (wp_cmp e (by decide) fun lt s1 h1 v1 => wp_bind (wp_ite e
+        fun r s2 h2 v2 => wp_pure (k _ s2 (h1.trans h2) fun g =>
+          ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact hcall, by
+            have e1 := v1 (g.mono h2)
+            have e2 := v2 g
+            simp only [Node.sem, setWidth1] at e1
+            show Val.int w _ = Val.int w (u64 (r.val e.V w))
+            rw [e2, e1, BitVec.getLsbD_ofBool]
+            simp only [decide_true, Bool.true_and]⟩)))
+  · -- 1-op scalar float intrinsic
+    rename_i _ kf x
+    split
+    · rename_i o ho
+      refine wp_if_unsup fun hres => ?_
+      obtain ⟨hw, haw⟩ := fltIntr1_widths ho
+      have hw64 : o.width ≤ 64 := by rw [hw]; exact fkind_bits_le kf
+      have haw64 : ∀ i, o.argWidth i ≤ 64 := fun i => by rw [haw i]; exact fkind_bits_le kf
+      refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+      apply ext_res rfl
+      · simp only [List.map, SV.toVal, List.toArray]
+        exact IntObl.call_fltIntr1 ho (isFloatTy_eq hres) _
+      · have hu : u64 (r.val e.V kf.bits) = o.evalA e.V x (.imm 0) (.imm 0) := by
+          rw [← hw]; exact u64_opq_eq hw64 (haw64 0) (haw64 1) (haw64 2) (v1 g)
+        show Val.flt kf _ = Val.flt kf (u64 (r.val e.V kf.bits))
+        rw [hu, Opq.evalA, haw 0, haw 1, haw 2]; simp [Int.u64, Arg.val]
+    · exact wp_unsup
+  · -- 2-op scalar float intrinsic
+    rename_i _ kf x k' y
+    split
+    · rename_i o ho
+      refine wp_if_unsup fun hk => ?_
+      simp only [Bool.and_eq_true] at hk
+      obtain ⟨hk1, hres⟩ := hk
+      cases fkind_beq hk1
+      obtain ⟨hw, haw⟩ := fltIntr2_widths ho
+      have hw64 : o.width ≤ 64 := by rw [hw]; exact fkind_bits_le kf
+      have haw64 : ∀ i, o.argWidth i ≤ 64 := fun i => by rw [haw i]; exact fkind_bits_le kf
+      refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+      apply ext_res rfl
+      · simp only [List.map, SV.toVal, List.toArray]
+        exact IntObl.call_fltIntr2 ho (isFloatTy_eq hres) _ _
+      · have hu : u64 (r.val e.V kf.bits) = o.evalA e.V x y (.imm 0) := by
+          rw [← hw]; exact u64_opq_eq hw64 (haw64 0) (haw64 1) (haw64 2) (v1 g)
+        show Val.flt kf _ = Val.flt kf (u64 (r.val e.V kf.bits))
+        rw [hu, Opq.evalA, haw 0, haw 1, haw 2]; simp [Int.u64, Arg.val]
+    · exact wp_unsup
+  · -- 3-op scalar float intrinsic
+    rename_i _ kf x k1 y k2 z
+    split
+    · rename_i o ho
+      refine wp_if_unsup fun hk => ?_
+      simp only [Bool.and_eq_true] at hk
+      obtain ⟨⟨hk1, hk2⟩, hres⟩ := hk
+      cases fkind_beq hk1
+      cases fkind_beq hk2
+      obtain ⟨hw, haw⟩ := fltIntr3_widths ho
+      have hw64 : o.width ≤ 64 := by rw [hw]; exact fkind_bits_le kf
+      have haw64 : ∀ i, o.argWidth i ≤ 64 := fun i => by rw [haw i]; exact fkind_bits_le kf
+      refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+      apply ext_res rfl
+      · simp only [List.map, SV.toVal, List.toArray]
+        exact IntObl.call_fltIntr3 ho (isFloatTy_eq hres) _ _ _
+      · have hu : u64 (r.val e.V kf.bits) = o.evalA e.V x y z := by
+          rw [← hw]; exact u64_opq_eq hw64 (haw64 0) (haw64 1) (haw64 2) (v1 g)
+        show Val.flt kf _ = Val.flt kf (u64 (r.val e.V kf.bits))
+        rw [hu, Opq.evalA, haw 0, haw 1, haw 2]; simp [Int.u64, Arg.val]
+    · exact wp_unsup
+  · exact wp_unsup
+
+theorem wp_extMore {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
+    {svs : List SV} {put : SV → SOut} {s : SS} {Q : SOut → SS → Prop}
+    (k : ∀ sv s', SLe s s' → (Good e s' →
+      svs.all notPtr = true ∧ ∃ v',
+        (Concrete.ops c.L c.ftz).call ctx name rty (svs.map (SV.toVal e.V)).toArray pm = .ok (some v', pm) ∧
+        SVOK e.V sv v') → Q (put sv) s') :
+    Wp (extMore c rty name svs put) s Q := by
+  unfold extMore
+  split
+  · -- air.median3
+    rename_i sg hm3
+    split
+    · rename_i w x w1 y w2 z
+      refine wp_if_unsup fun hk => ?_
+      simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+      obtain ⟨⟨⟨rfl, rfl⟩, h0, hw⟩, hres⟩ := hk
+      have hcall := IntObl.call_median3 (ftz := c.ftz) (ctx := ctx) (pm := pm)
+        h0 hw hm3 (isIntTy_eq hres) (x.val e.V w) (y.val e.V w) (z.val e.V w)
+      have hmed : IntSpec.median3 sg (x.val e.V w) (y.val e.V w) (z.val e.V w) =
+          IntObl.minmax sg true (IntObl.minmax sg false (x.val e.V w) (y.val e.V w))
+            (IntObl.minmax sg false (IntObl.minmax sg true (x.val e.V w) (y.val e.V w))
+              (z.val e.V w)) := rfl
+      rw [hmed, IntObl.minmax_ite, IntObl.minmax_ite, IntObl.minmax_ite, IntObl.minmax_ite] at hcall
+      cases sg
+      all_goals
+        simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
+        refine wp_bind (wp_cmp e (by decide) fun c1 s1 h1 v1 =>
+          wp_bind (wp_ite e fun mn s2 h2 v2 =>
+            wp_bind (wp_ite e fun mx s3 h3 v3 =>
+              wp_bind (wp_cmp e (by decide) fun c2 s4 h4 v4 =>
+                wp_bind (wp_ite e fun m2 s5 h5 v5 =>
+                  wp_bind (wp_cmp e (by decide) fun c3 s6 h6 v6 =>
+                    wp_bind (wp_ite e fun r s7 h7 v7 =>
+                      wp_pure (k _ s7 (h1.trans (h2.trans (h3.trans (h4.trans (h5.trans (h6.trans h7))))))
+                        fun g => ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact hcall, by
+                          have e7 := v7 g
+                          have e6 := v6 (g.mono h7)
+                          have e5 := v5 ((g.mono h7).mono h6)
+                          have e4 := v4 (((g.mono h7).mono h6).mono h5)
+                          have e3 := v3 ((((g.mono h7).mono h6).mono h5).mono h4)
+                          have e2 := v2 (((((g.mono h7).mono h6).mono h5).mono h4).mono h3)
+                          have e1 := v1 ((((((g.mono h7).mono h6).mono h5).mono h4).mono h3).mono h2)
+                          simp only [Node.sem, setWidth1] at e1 e4 e6
+                          show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                          rw [e7, e6, e5, e4, e3, e2, e1, BitVec.getLsbD_ofBool,
+                            BitVec.getLsbD_ofBool, BitVec.getLsbD_ofBool]
+                          simp only [decide_true, Bool.true_and]⟩))))))))
+    · exact wp_unsup
+  · split
+    · -- air.rotate
+      rename_i hrot
+      split
+      · rename_i w x w' y
+        refine wp_if_unsup fun hk => ?_
+        simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+        obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+        refine wp_bind (wp_bin e (by decide) fun sm s1 h1 v1 =>
+          wp_bind (wp_bin e (by decide) fun tt s2 h2 v2 =>
+            wp_bind (wp_bin e (by decide) fun hi s3 h3 v3 =>
+              wp_bind (wp_bin e (by decide) fun lo s4 h4 v4 =>
+                wp_bind (wp_bin e (by decide) fun r s5 h5 v5 =>
+                  wp_pure (k _ s5 (h1.trans (h2.trans (h3.trans (h4.trans h5))))
+                    fun g => ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_rotate h0 hw hrot (isIntTy_eq hres) _ _, by
+                      have G4 := g.mono h5
+                      have G3 := G4.mono h4
+                      have G2 := G3.mono h3
+                      have G1 := G2.mono h2
+                      have e1 : sm.val e.V w = (y.val e.V w).umod (BitVec.ofNat w w) := v1 G1
+                      have e2 : tt.val e.V w = BitVec.ofNat w w - sm.val e.V w := v2 G2
+                      have e3 : hi.val e.V w = x.val e.V w <<< sm.val e.V w := v3 G3
+                      have e4 : lo.val e.V w = x.val e.V w >>> tt.val e.V w := v4 G4
+                      have e5 : r.val e.V w = hi.val e.V w ||| lo.val e.V w := v5 g
+                      have hrv : r.val e.V w = IntSpec.fshl (x.val e.V w) (x.val e.V w) (y.val e.V w) := by
+                        rw [e5, e3, e4, e2, e1]; exact IntObl.fshl_nodes h0 _ _ _
+                      show Val.int w _ = Val.int w (u64 (r.val e.V w)); rw [hrv]⟩))))))
+      · exact wp_unsup
+    · split
+      · -- llvm.abs
+        rename_i habs
+        split
+        · rename_i w x pv
+          refine wp_if_unsup fun hk => ?_
+          simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hk
+          obtain ⟨⟨h0, hw⟩, hres⟩ := hk
+          have hpv : u64 ((Arg.imm pv).val e.V 1) = if (pv % 2 == 1) then 1 else 0 := by
+            apply UInt64.toNat_inj.mp
+            simp only [Arg.val, Int.u64, BitVec.toNat_ofNat]
+            have hlt : pv % 2 < 2 := Nat.mod_lt pv (by omega)
+            cases h : pv % 2 with
+            | zero => simp
+            | succ m =>
+              have hm : m = 0 := by omega
+              subst hm; simp
+          by_cases hp : pv % 2 = 1
+          · simp only [hp, beq_self_eq_true, ↓reduceIte]
+            refine wp_bind (wp_eqN e fun eq0 s1 h1 v1 =>
+              wp_bind (wp_not1 e fun neq s2 h2 v2 =>
+                wp_bind (wp_oblige e fun s3 h3 v3 =>
+                  wp_bind (wp_cmp e (by decide) fun neg s4 h4 v4 =>
+                    wp_bind (wp_bin e (by decide) fun nx s5 h5 v5 =>
+                      wp_bind (wp_ite e fun r s6 h6 v6 =>
+                        wp_pure (k _ s6 (h1.trans (h2.trans (h3.trans (h4.trans (h5.trans h6)))))
+                          fun g => ⟨rfl, _, by
+                            have G3 := ((g.mono h6).mono h5).mono h4
+                            have G2 := G3.mono h3
+                            have G1 := G2.mono h2
+                            have hne : x.val e.V w ≠ BitVec.intMin w := by
+                              intro hmin
+                              apply (v2 G2).mp (v3 G3)
+                              rw [v1 G1]
+                              show x.val e.V w = BitVec.ofNat w (2 ^ (w - 1))
+                              rw [hmin, IntObl.intMin_eq_ofNat]
+                            simp only [List.map, SV.toVal, List.toArray, hpv, hp, beq_self_eq_true, ↓reduceIte]
+                            exact IntObl.call_llvm_abs h0 hw habs (isIntTy_eq hres) (x.val e.V w) true (fun _ => hne), by
+                            have e6 := v6 g
+                            have e5 := v5 (g.mono h6)
+                            have e4 := v4 ((g.mono h6).mono h5)
+                            simp only [Node.sem, setWidth1] at e4 e5
+                            have hz : Arg.val e.V w (.imm 0) = 0 := rfl
+                            rw [hz] at e4 e5
+                            show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                            rw [e6, e5, e4, BitVec.getLsbD_ofBool]
+                            simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]⟩)))))))
+          · have hpb : (pv % 2 == 1) = false := by simp [hp]
+            simp only [hpb, Bool.false_eq_true, ↓reduceIte]
+            refine wp_bind (wp_cmp e (by decide) fun neg s1 h1 v1 =>
+              wp_bind (wp_bin e (by decide) fun nx s2 h2 v2 =>
+                wp_bind (wp_ite e fun r s3 h3 v3 =>
+                  wp_pure (k _ s3 (h1.trans (h2.trans h3)) fun g => ?_))))
+            apply ext_res rfl
+            · simp only [List.map, SV.toVal, List.toArray, hpv, hpb, Bool.false_eq_true, ↓reduceIte]
+              exact IntObl.call_llvm_abs h0 hw habs (isIntTy_eq hres) (x.val e.V w) false (by simp)
+            · have e3 := v3 g
+              have e2 := v2 (g.mono h3)
+              have e1 := v1 ((g.mono h3).mono h2)
+              simp only [Node.sem, setWidth1] at e1 e2
+              have hz : Arg.val e.V w (.imm 0) = 0 := rfl
+              rw [hz] at e1 e2
+              show Val.int w _ = Val.int w (u64 (r.val e.V w))
+              rw [e3, e2, e1, BitVec.getLsbD_ofBool]
+              simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]
+        · exact wp_unsup
+      · split
+        · -- saturating add/sub
+          rename_i sg isAdd hsat
+          split
+          · rename_i w x w' y
+            refine wp_if_unsup fun hk => ?_
+            simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+            obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+            have hcall := IntObl.call_sat_arith (ftz := c.ftz) (ctx := ctx) (pm := pm)
+              h0 hw hsat (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
+            cases sg
+            · cases isAdd
+              · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_cmp e (by decide) fun uf s1 h1 v1 =>
+                  wp_bind (wp_bin e (by decide) fun rv s2 h2 v2 =>
+                    wp_bind (wp_ite e fun r s3 h3 v3 =>
+                      wp_pure (k _ s3 (h1.trans (h2.trans h3)) fun g => ?_))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e3 := v3 g
+                  have e2 := v2 (g.mono h3)
+                  have e1 := v1 ((g.mono h3).mono h2)
+                  simp only [Node.sem, setWidth1] at e1 e2
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [IntObl.usubSat_ite h0, e3, e2, e1, BitVec.getLsbD_ofBool]
+                  simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]; rfl
+              · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_bin e (by decide) fun rv s1 h1 v1 =>
+                  wp_bind (wp_cmp e (by decide) fun ov s2 h2 v2 =>
+                    wp_bind (wp_ite e fun r s3 h3 v3 =>
+                      wp_pure (k _ s3 (h1.trans (h2.trans h3)) fun g => ?_))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e3 := v3 g
+                  have e2 := v2 (g.mono h3)
+                  have e1 := v1 ((g.mono h3).mono h2)
+                  simp only [Node.sem, setWidth1] at e1 e2
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [IntObl.uaddSat_ite h0, e3, e2, e1, BitVec.getLsbD_ofBool]
+                  simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]; rfl
+            · cases isAdd
+              · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_sext e fun xv s1 h1 v1 =>
+                  wp_bind (wp_sext e fun yv s2 h2 v2 =>
+                    wp_bind (wp_bin e (by decide) fun rv s3 h3 v3 =>
+                      wp_bind (wp_clampToWidth e h0 (by omega) true rv fun r s4 h4 v4 =>
+                        wp_pure (k _ s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e4 := v4 g
+                  have e3 := v3 (g.mono h4)
+                  have e2 := v2 ((g.mono h4).mono h3)
+                  have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                  simp only [Node.sem] at e3
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e4, e3, e1, e2, IntObl.ssubSat_toInt h0]; rfl
+              · simp only [↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_sext e fun xv s1 h1 v1 =>
+                  wp_bind (wp_sext e fun yv s2 h2 v2 =>
+                    wp_bind (wp_bin e (by decide) fun rv s3 h3 v3 =>
+                      wp_bind (wp_clampToWidth e h0 (by omega) true rv fun r s4 h4 v4 =>
+                        wp_pure (k _ s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e4 := v4 g
+                  have e3 := v3 (g.mono h4)
+                  have e2 := v2 ((g.mono h4).mono h3)
+                  have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                  simp only [Node.sem] at e3
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e4, e3, e1, e2, IntObl.saddSat_toInt h0]; rfl
+          · exact wp_unsup
+        · split
+          · -- air.hadd / air.rhadd
+            rename_i sg rnd hhadd
+            split
+            · rename_i w x w' y
+              refine wp_if_unsup fun hk => ?_
+              simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+              obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+              have hcall := IntObl.call_hadd (ftz := c.ftz) (ctx := ctx) (pm := pm)
+                h0 hw hhadd (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
+              have hshift1 : (BitVec.ofNat (w + 1) 1).toNat = 1 := by
+                rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt (by
+                  have := Nat.two_pow_pos w; rw [Nat.pow_succ]; omega)]
+              cases sg <;> cases rnd
+              · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_zext e fun xv s1 h1 v1 =>
+                  wp_bind (wp_zext e fun yv s2 h2 v2 =>
+                    wp_bind (wp_bin e (by decide) fun ss1 s3 h3 v3 =>
+                      wp_bind (wp_pure (wp_bind (wp_bin e (by decide) fun sh s4 h4 v4 =>
+                        wp_bind (wp_extract e fun r s5 h5 v5 =>
+                          wp_pure (k _ s5 (h1.trans (h2.trans (h3.trans (h4.trans h5))))
+                            fun g => ?_))))))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e5 := v5 g; have e4 := v4 (g.mono h5); have e3 := v3 ((g.mono h5).mono h4)
+                  have e2 := v2 (((g.mono h5).mono h4).mono h3); have e1 := v1 ((((g.mono h5).mono h4).mono h3).mono h2)
+                  simp only [Node.sem] at e3 e4
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e5, ← BitVec.setWidth_eq_extractLsb' (by omega), e4, e3, e1, e2]
+                  have := IntObl.hadd_nodes h0 false false (x.val e.V w) (y.val e.V w)
+                  simp only [Bool.false_eq_true, ↓reduceIte] at this
+                  rw [← this]; congr 3; apply BitVec.eq_of_toNat_eq; simp [Arg.val, hshift1]
+              · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_zext e fun xv s1 h1 v1 =>
+                  wp_bind (wp_zext e fun yv s2 h2 v2 =>
+                    wp_bind (wp_bin e (by decide) fun ss1 s3 h3 v3 =>
+                      wp_bind (wp_bin e (by decide) fun ss2 s4 h4 v4 =>
+                        wp_bind (wp_bin e (by decide) fun sh s5 h5 v5 =>
+                          wp_bind (wp_extract e fun r s6 h6 v6 =>
+                            wp_pure (k _ s6 (h1.trans (h2.trans (h3.trans (h4.trans (h5.trans h6)))))
+                              fun g => ?_)))))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e6 := v6 g; have e5 := v5 (g.mono h6); have e4 := v4 ((g.mono h6).mono h5)
+                  have e3 := v3 (((g.mono h6).mono h5).mono h4); have e2 := v2 ((((g.mono h6).mono h5).mono h4).mono h3)
+                  have e1 := v1 (((((g.mono h6).mono h5).mono h4).mono h3).mono h2)
+                  simp only [Node.sem] at e3 e4 e5
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e6, ← BitVec.setWidth_eq_extractLsb' (by omega), e5, e4, e3, e1, e2]
+                  have := IntObl.hadd_nodes h0 false true (x.val e.V w) (y.val e.V w)
+                  simp only [Bool.false_eq_true, ↓reduceIte] at this
+                  rw [← this]; congr 3; apply BitVec.eq_of_toNat_eq; simp [Arg.val, hshift1]
+              · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_sext e fun xv s1 h1 v1 =>
+                  wp_bind (wp_sext e fun yv s2 h2 v2 =>
+                    wp_bind (wp_bin e (by decide) fun ss1 s3 h3 v3 =>
+                      wp_bind (wp_pure (wp_bind (wp_bin e (by decide) fun sh s4 h4 v4 =>
+                        wp_bind (wp_extract e fun r s5 h5 v5 =>
+                          wp_pure (k _ s5 (h1.trans (h2.trans (h3.trans (h4.trans h5))))
+                            fun g => ?_))))))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e5 := v5 g; have e4 := v4 (g.mono h5); have e3 := v3 ((g.mono h5).mono h4)
+                  have e2 := v2 (((g.mono h5).mono h4).mono h3); have e1 := v1 ((((g.mono h5).mono h4).mono h3).mono h2)
+                  simp only [Node.sem] at e3 e4
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e5, ← BitVec.setWidth_eq_extractLsb' (by omega), e4, e3, e1, e2]
+                  have := IntObl.hadd_nodes h0 true false (x.val e.V w) (y.val e.V w)
+                  simp only [Bool.false_eq_true, ↓reduceIte] at this
+                  rw [← this]; congr 3
+                  change _ = BitVec.sshiftRight _ (Arg.val e.V (w + 1) (Arg.imm 1)).toNat
+                  rw [show (Arg.val e.V (w + 1) (Arg.imm 1)).toNat = 1 from hshift1]
+              · simp only [↓reduceIte] at hcall ⊢
+                refine wp_bind (wp_sext e fun xv s1 h1 v1 =>
+                  wp_bind (wp_sext e fun yv s2 h2 v2 =>
+                    wp_bind (wp_bin e (by decide) fun ss1 s3 h3 v3 =>
+                      wp_bind (wp_bin e (by decide) fun ss2 s4 h4 v4 =>
+                        wp_bind (wp_bin e (by decide) fun sh s5 h5 v5 =>
+                          wp_bind (wp_extract e fun r s6 h6 v6 =>
+                            wp_pure (k _ s6 (h1.trans (h2.trans (h3.trans (h4.trans (h5.trans h6)))))
+                              fun g => ?_)))))))
+                apply ext_res rfl
+                · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                · have e6 := v6 g; have e5 := v5 (g.mono h6); have e4 := v4 ((g.mono h6).mono h5)
+                  have e3 := v3 (((g.mono h6).mono h5).mono h4); have e2 := v2 ((((g.mono h6).mono h5).mono h4).mono h3)
+                  have e1 := v1 (((((g.mono h6).mono h5).mono h4).mono h3).mono h2)
+                  simp only [Node.sem] at e3 e4 e5
+                  show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                  rw [e6, ← BitVec.setWidth_eq_extractLsb' (by omega), e5, e4, e3, e1, e2]
+                  have := IntObl.hadd_nodes h0 true true (x.val e.V w) (y.val e.V w)
+                  simp only [↓reduceIte] at this
+                  rw [← this]; congr 3
+                  change _ = BitVec.sshiftRight _ (Arg.val e.V (w + 1) (Arg.imm 1)).toNat
+                  rw [show (Arg.val e.V (w + 1) (Arg.imm 1)).toNat = 1 from hshift1]; rfl
+            · exact wp_unsup
+          · split
+            · -- air.mul_hi / air.mad_hi
+              rename_i sg isMad hmh
+              split
+              · rename_i w x w' y
+                refine wp_if_unsup fun hk => ?_
+                simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+                obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
+                have hcall := IntObl.call_mul_hi (ftz := c.ftz) (ctx := ctx) (pm := pm)
+                  h0 hw hmh (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
+                cases sg
+                · simp only [Bool.false_eq_true, ↓reduceIte]
+                  refine wp_bind (wp_zext e fun xv s1 h1 v1 =>
+                    wp_bind (wp_zext e fun yv s2 h2 v2 =>
+                      wp_bind (wp_bin e (by decide) fun pr s3 h3 v3 =>
+                        wp_bind (wp_extract e fun r s4 h4 v4 =>
+                          wp_pure (k _ s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))))
+                  apply ext_res rfl
+                  · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                  · have e4 := v4 g; have e3 := v3 (g.mono h4)
+                    have e2 := v2 ((g.mono h4).mono h3); have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                    simp only [Node.sem] at e3
+                    show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                    have hm := IntObl.mulHi_nodes h0 false (x.val e.V w) (y.val e.V w)
+                    simp only [Bool.false_eq_true, ↓reduceIte] at hm
+                    rw [e4, e3, e1, e2, hm]
+                · simp only [↓reduceIte]
+                  refine wp_bind (wp_sext e fun xv s1 h1 v1 =>
+                    wp_bind (wp_sext e fun yv s2 h2 v2 =>
+                      wp_bind (wp_bin e (by decide) fun pr s3 h3 v3 =>
+                        wp_bind (wp_extract e fun r s4 h4 v4 =>
+                          wp_pure (k _ s4 (h1.trans (h2.trans (h3.trans h4))) fun g => ?_)))))
+                  apply ext_res rfl
+                  · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                  · have e4 := v4 g; have e3 := v3 (g.mono h4)
+                    have e2 := v2 ((g.mono h4).mono h3); have e1 := v1 (((g.mono h4).mono h3).mono h2)
+                    simp only [Node.sem] at e3
+                    show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                    have hm := IntObl.mulHi_nodes h0 true (x.val e.V w) (y.val e.V w)
+                    simp only [↓reduceIte] at hm
+                    rw [e4, e3, e1, e2, hm]
+              · rename_i w x w1 y w2 z
+                refine wp_if_unsup fun hk => ?_
+                simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+                obtain ⟨⟨⟨rfl, rfl⟩, h0, hw⟩, hres⟩ := hk
+                have hcall := IntObl.call_mad_hi (ftz := c.ftz) (ctx := ctx) (pm := pm)
+                  h0 hw hmh (isIntTy_eq hres) (x.val e.V w) (y.val e.V w) (z.val e.V w)
+                cases sg
+                · simp only [Bool.false_eq_true, ↓reduceIte]
+                  refine wp_bind (wp_zext e fun xv s1 h1 v1 =>
+                    wp_bind (wp_zext e fun yv s2 h2 v2 =>
+                      wp_bind (wp_bin e (by decide) fun pr s3 h3 v3 =>
+                        wp_bind (wp_extract e fun hi s4 h4 v4 =>
+                          wp_bind (wp_bin e (by decide) fun r s5 h5 v5 =>
+                            wp_pure (k _ s5 (h1.trans (h2.trans (h3.trans (h4.trans h5))))
+                              fun g => ?_))))))
+                  apply ext_res rfl
+                  · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                  · have e5 := v5 g; have e4 := v4 (g.mono h5); have e3 := v3 ((g.mono h5).mono h4)
+                    have e2 := v2 (((g.mono h5).mono h4).mono h3); have e1 := v1 ((((g.mono h5).mono h4).mono h3).mono h2)
+                    simp only [Node.sem] at e3 e5
+                    show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                    have hm := IntObl.mulHi_nodes h0 false (x.val e.V w) (y.val e.V w)
+                    simp only [Bool.false_eq_true, ↓reduceIte] at hm
+                    rw [e5, e4, e3, e1, e2, hm]; rfl
+                · simp only [↓reduceIte]
+                  refine wp_bind (wp_sext e fun xv s1 h1 v1 =>
+                    wp_bind (wp_sext e fun yv s2 h2 v2 =>
+                      wp_bind (wp_bin e (by decide) fun pr s3 h3 v3 =>
+                        wp_bind (wp_extract e fun hi s4 h4 v4 =>
+                          wp_bind (wp_bin e (by decide) fun r s5 h5 v5 =>
+                            wp_pure (k _ s5 (h1.trans (h2.trans (h3.trans (h4.trans h5))))
+                              fun g => ?_))))))
+                  apply ext_res rfl
+                  · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+                  · have e5 := v5 g; have e4 := v4 (g.mono h5); have e3 := v3 ((g.mono h5).mono h4)
+                    have e2 := v2 (((g.mono h5).mono h4).mono h3); have e1 := v1 ((((g.mono h5).mono h4).mono h3).mono h2)
+                    simp only [Node.sem] at e3 e5
+                    show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                    have hm := IntObl.mulHi_nodes h0 true (x.val e.V w) (y.val e.V w)
+                    simp only [↓reduceIte] at hm
+                    rw [e5, e4, e3, e1, e2, hm]; rfl
+              · exact wp_unsup
+            · split
+              · -- air.normalize_function_constant_predicate
+                rename_i hnfc
+                split
+                · rename_i w x
+                  refine wp_if_unsup fun hk => ?_
+                  simp only [Bool.and_eq_true, okW, decide_eq_true_eq] at hk
+                  obtain ⟨⟨h0, hw⟩, hres⟩ := hk
+                  refine wp_bind (wp_eqN e fun eq0 s1 h1 v1 =>
+                    wp_bind (wp_not1 e fun nz s2 h2 v2 =>
+                      wp_bind (wp_ite e fun r s3 h3 v3 =>
+                        wp_pure (k _ s3 (h1.trans (h2.trans h3)) fun g => ?_))))
+                  apply ext_res rfl
+                  · simp only [List.map, SV.toVal, List.toArray]
+                    exact IntObl.call_norm_fc h0 hw hnfc (isIntTy_eq hres) _
+                  · have e3 := v3 g; have e2 := v2 (g.mono h3); have e1 := v1 ((g.mono h3).mono h2)
+                    show Val.int w _ = Val.int w (u64 (r.val e.V w))
+                    rw [e3]
+                    have hnz : (nz.val e.V 1).getLsbD 0 = true ↔ x.val e.V w ≠ 0 := by
+                      show holds e.V nz ↔ _; rw [e2, e1]; rfl
+                    by_cases hx0 : x.val e.V w = 0
+                    · have h1 : (nz.val e.V 1).getLsbD 0 = false := by
+                        cases hb : (nz.val e.V 1).getLsbD 0
+                        · rfl
+                        · exact absurd hx0 (hnz.mp hb)
+                      simp only [ne_eq, hx0, not_true_eq_false, ↓reduceIte, h1, Bool.cond_false]
+                      rfl
+                    · have h1 : (nz.val e.V 1).getLsbD 0 = true := hnz.mpr hx0
+                      simp only [ne_eq, hx0, not_false_eq_true, ↓reduceIte, h1, Bool.cond_true]
+                      rfl
+                · exact wp_unsup
+              · exact wp_extTail e pm k
+
 theorem pm_mem (pm : Concrete.Priv) : { pm with mem := pm.mem } = pm := rfl
 
 include hc in
@@ -1334,23 +2250,67 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {name : String} {
       cases fkind_beq hk1
       cases fkind_beq hk2
       refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure fun g => ?_)
-      have hu : u64 (r.val e.V 64) = Opq.evalA (.fma k c.ftz) e.V x y z := u64_opq (v1 g)
+      have hu : u64 (r.val e.V k.bits) = Opq.evalA (.fma k c.ftz) e.V x y z :=
+        u64_opq_eq (o := .fma k c.ftz) (fkind_bits_le k) (fkind_bits_le k) (fkind_bits_le k) (fkind_bits_le k) (v1 g)
       rw [hconc rfl, hA]
       simp only [List.map, SV.toVal, List.toArray]
       rw [IntObl.call_fma hfma (isFloatTy_eq hres)]
-      exact sim_put hr hsteps (by show Val.flt k _ = Val.flt k (u64 (r.val e.V 64)); rw [hu]; rfl)
+      exact sim_put hr hsteps (by show Val.flt k _ = Val.flt k (u64 (r.val e.V k.bits)); rw [hu]; rfl)
         _ _ _ _ _ _ _ _
     · exact wp_unsup
   · split
-    · -- a no-op call
-      rename_i hfma hnop
-      refine wp_if_unsup fun hn => ?_
-      have hn' : svs.all notPtr = true := hn
-      refine wp_pure fun g => ?_
-      rw [hconc hn', hA, c_nop hnop (by
-        rw [Array.mapM_eq_mapM_toList, mapM_val_self pm e.V hn']; rfl)]
-      exact ⟨_, rfl, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩⟩
-    · split
+    · -- llvm.lifetime.start / end
+      rename_i hfma hlife
+      split
+      · rename_i w sz as al off
+        refine wp_if_unsup fun hok => ?_
+        refine wp_pure fun _ => ?_
+        obtain ⟨hsw, _⟩ := isLifetime_split hlife
+        by_cases e2 : (args.map (fetch regs)).any (yprog p).shared = true
+        · -- shared pointer (or `sharedAlloc`): Eval.step yields `.call`, which GroupEval handles as a no-op
+          show StepSim e.V kfi pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
+          unfold Eval.step
+          simp only [hci]
+          simp only [e1, e2, Bool.false_eq_true, ite_false]
+          have hys : (yprog p).yieldShared = true := rfl
+          simp only [hys, Bool.true_and, ite_true]
+          exact Or.inr ⟨_, _, _, _, _, rfl, hsw, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩⟩
+        · -- private null pointer: `as == 0 || as == 4` and `al == 0`
+          have e2f : (args.map (fetch regs)).any (yprog p).shared = false := Bool.eq_false_iff.mpr e2
+          have hsh : (as != 0 && as != 4) = false := by
+            cases hc : (as != 0 && as != 4)
+            · rfl
+            · exfalso; apply e2
+              rw [hA, ← Array.any_toList]; simp [SV.toVal, Prog.shared, yprog, hc]
+          simp only [hsh, Bool.false_or, beq_iff_eq] at hok
+          subst hok
+          have has : as = 0 ∨ as = 4 := by
+            by_cases h0 : as = 0
+            · exact Or.inl h0
+            · by_cases h4 : as = 4
+              · exact Or.inr h4
+              · exfalso; simp [h0, h4] at hsh
+          show StepSim e.V kfi pm _ (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook _ pm ())
+          unfold Eval.step
+          simp only [hci]
+          simp only [e1, e2f, e3, Bool.and_false, Bool.false_eq_true, ite_false]
+          rw [hA]
+          simp only [List.map, SV.toVal, List.toArray]
+          rw [c_lifetime_priv hlife has]
+          exact Or.inl ⟨_, rfl, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩⟩
+      · exact wp_unsup
+    · by_cases hnop : isNop name = true
+      · -- a no-op call
+        simp only [hnop, ite_true]
+        refine wp_if_unsup fun hn => ?_
+        have hn' : svs.all notPtr = true := hn
+        refine wp_pure fun g => ?_
+        rw [hconc hn', hA, c_nop hnop (by
+          rw [Array.mapM_eq_mapM_toList, mapM_val_self pm e.V hn']; rfl)]
+        exact Or.inl ⟨_, rfl, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩⟩
+      have hnf : isNop name = false := Bool.eq_false_iff.mpr hnop
+      simp only [hnf, Bool.false_eq_true, ite_false]
+      split
       · -- a funnel shift
         rename_i left hleft
         split
@@ -1545,31 +2505,17 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {name : String} {
                       rw [e4, e3, e2, e1, BitVec.getLsbD_ofBool]
                       simp only [decide_true, Bool.true_and, Bool.cond_eq_ite]
                   · exact wp_unsup
-                · -- min/max
+                · -- air.convert[.sat].* or extMore (median3 / rotate / llvm.abs / satArith / hadd / mulHi / normFC / minmax / fltIntr)
                   split
-                  · rename_i sg mx w x w' y hmm
-                    refine wp_if_unsup fun hk => ?_
-                    simp only [Bool.and_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
-                    obtain ⟨⟨rfl, h0, hw⟩, hres⟩ := hk
-                    have hcall := IntObl.call_minmax (ftz := c.ftz) (ctx := ctx) (pm := pm) h0 hw hmm
-                      (isIntTy_eq hres) (x.val e.V w) (y.val e.V w)
-                    rw [IntObl.minmax_ite] at hcall
-                    cases sg <;> cases mx
-                    all_goals
-                      simp only [ite_true, Bool.false_eq_true, ite_false] at hcall ⊢
-                      refine wp_bind (wp_cmp e (by decide) fun lt s1 h1 v1 => wp_bind (wp_ite e
-                        fun r s2 h2 v2 => wp_pure fun g => ?_))
-                      have e1 := v1 (g.mono h2)
-                      have e2 := v2 g
-                      simp only [Node.sem, setWidth1] at e1
-                      rw [hconc rfl, hA]
-                      simp only [List.map, SV.toVal, List.toArray]
-                      rw [hcall]
-                      refine sim_put hr hsteps ?_ _ _ _ _ _ _ _ _
-                      show Val.int w _ = Val.int w (u64 (r.val e.V w))
-                      rw [e2, e1, BitVec.getLsbD_ofBool]
-                      simp only [decide_true, Bool.true_and]
-                  · exact wp_unsup
+                  · rename_i sat dk dt sk hconv
+                    refine wp_extConvert (ctx := ctx) e pm hconv fun sv s1 h1 v1 g => ?_
+                    obtain ⟨hn, v', hcall, hsv⟩ := v1 g
+                    rw [hconc hn, hA, hcall]
+                    exact sim_put hr hsteps hsv _ _ _ _ _ _ _ _
+                  · refine wp_extMore (ctx := ctx) e pm fun sv s1 h1 v1 g => ?_
+                    obtain ⟨hn, v', hcall, hsv⟩ := v1 g
+                    rw [hconc hn, hA, hcall]
+                    exact sim_put hr hsteps hsv _ _ _ _ _ _ _ _
 
 theorem tho_jump {V : Nat → PBV} {kfi : Nat} {s : STh} {ss' : Array SV} {regs : Array Val}
     {steps : Nat} (hsteps : steps ≤ s.steps) (pc : Nat) (h : RegsOK V ss' regs) (ctx : ThreadCtx)
@@ -1588,7 +2534,7 @@ theorem sim_br {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {ed : Edge} {dst l
   refine wp_bind (wp_bind (wp_movesS e hr ed.moves fun ss' h' => wp_pure (wp_pure fun g => ?_)))
   unfold Eval.step
   simp only [hci]
-  exact ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
+  exact Or.inl ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
 
 theorem imm_bit {V : Nat → PBV} (b : Nat) : (u64 ((Arg.imm b).val V 1) &&& 1 != 0) = decide (b % 2 = 1) := by
   rw [Symb.SymEval.u64_bit, lsb_imm]
@@ -1612,9 +2558,9 @@ theorem sim_condbr {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {cnd : Opnd} {
     simp only [hci, hcb, imm_bit]
     by_cases hb : b % 2 = 1
     · simp only [hb, decide_true, ite_true] at h' ⊢
-      exact ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
+      exact Or.inl ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
     · simp only [hb, decide_false, ite_false] at h' ⊢
-      exact ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
+      exact Or.inl ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
   · rename_i x _
     have hcb := hcv' _ rfl
     refine wp_bind (wp_bind (wp_movesS e hr _ fun st ht' => wp_pure (wp_bind (wp_bind
@@ -1657,7 +2603,7 @@ theorem sim_switch {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {cnd : Opnd} {
           show (x.1.toNat == b) = false by simp [h']]
     unfold Eval.step
     simp only [hci, hcb, hf]
-    exact ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
+    exact Or.inl ⟨_, rfl, tho_jump hsteps _ h' _ _ _ _ _ _⟩
   · exact wp_unsup
 
 include hc in

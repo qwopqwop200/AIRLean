@@ -64,9 +64,12 @@ theorem gofVal_ok {v : Val} {sv : SV} (h : SV.ofVal v = some sv) (V : Nat → PB
   | wide _ _ _ => simp only [SV.ofVal] at h; cases h
   | flt k b =>
     simp only [SV.ofVal] at h
-    cases h
-    simp only [SVOK, Arg.val, Sem.Int.u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt b.toNat_lt,
+    split at h
+    · cases h
+      rename_i hb
+      simp only [SVOK, Arg.val, Sem.Int.u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hb,
         UInt64.ofNat_toNat]
+    · cases h
   | ptr as p =>
     obtain ⟨al, o⟩ := p
     simp only [SV.ofVal, offImm] at h

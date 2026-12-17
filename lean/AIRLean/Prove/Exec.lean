@@ -24,9 +24,9 @@ gives `unsupported` (the prove run answers UNKNOWN), never a guess:
 namespace AIRLean.Prove
 open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 
-/-- A symbolic value: an integer (a `w`-bit node), a float (a 64-bit node: the `UInt64` pattern
-of `Val.flt`), a pointer (address space, allocation, a 64-bit offset node read signed), or a
-register not yet written. -/
+/-- A symbolic value: an integer (a `w`-bit node), a float (a `k.bits`-bit node holding the
+exact low-bit pattern of `Val.flt k`), a pointer (address space, allocation, a 64-bit offset node
+read signed), or a register not yet written. -/
 inductive SV where
   | int (w : Nat) (a : Arg)
   | flt (k : FKind) (a : Arg)
@@ -41,7 +41,7 @@ def offImm (o : Int) : Option Nat :=
 /-- A constant operand of the prepared program. -/
 def SV.ofVal : Val → Option SV
   | .int w b => if 0 < w ∧ w ≤ 64 ∧ b.toNat < 2 ^ w then some (.int w (.imm b.toNat)) else none
-  | .flt k b => some (.flt k (.imm b.toNat))
+  | .flt k b => if b.toNat < 2 ^ k.bits then some (.flt k (.imm b.toNat)) else none
   | .ptr as p => (offImm p.off).map (.ptr as p.alloc <| .imm ·)
   | v => if isUnset v then some .unset else none
 
@@ -307,11 +307,148 @@ def funnelOf (name : String) : Option Bool :=
   | ["llvm", "fshr", _] => some false
   | _ => none
 
+/-- `air.median3.{s,u}.*`: `some signed`. -/
+def median3Of (name : String) : Option Bool :=
+  match name.splitOn "." with
+  | ["air", "median3", s, _] => some (s == "s")
+  | _ => none
+
+/-- `air.rotate.*`: left rotation (`fshl x x y`). -/
+def isRotate (name : String) : Bool :=
+  match name.splitOn "." with
+  | ["air", "rotate", _] => true
+  | _ => false
+
+/-- `llvm.abs.*`: integer absolute value with optional `INT_MIN` poison flag. -/
+def isLlvmAbs (name : String) : Bool :=
+  match name.splitOn "." with
+  | ["llvm", "abs", _] => true
+  | _ => false
+
+/-- Saturating integer add/sub: `some (signed, isAdd)`. -/
+def satArithOf (name : String) : Option (Bool × Bool) :=
+  match name.splitOn "." with
+  | ["llvm", "sadd", "sat", _] => some (true, true)
+  | ["llvm", "uadd", "sat", _] => some (false, true)
+  | ["llvm", "ssub", "sat", _] => some (true, false)
+  | ["llvm", "usub", "sat", _] => some (false, false)
+  | ["air", "add_sat", s, _] => some (s == "s", true)
+  | ["air", "sub_sat", s, _] => some (s == "s", false)
+  | _ => none
+
+/-- `air.hadd.{s,u}.*` and `air.rhadd.{s,u}.*`: `some (signed, roundUp)`. -/
+def haddOf (name : String) : Option (Bool × Bool) :=
+  match name.splitOn "." with
+  | ["air", "hadd", s, _] => some (s == "s", false)
+  | ["air", "rhadd", s, _] => some (s == "s", true)
+  | _ => none
+
+/-- `air.mul_hi.{s,u}.*` and `air.mad_hi.{s,u}.*`: `some (signed, isMad)`. -/
+def mulHiOf (name : String) : Option (Bool × Bool) :=
+  match name.splitOn "." with
+  | ["air", "mul_hi", s, _] => some (s == "s", false)
+  | ["air", "mad_hi", s, _] => some (s == "s", true)
+  | _ => none
+
+/-- `air.normalize_function_constant_predicate.*`. -/
+def isNormFC (name : String) : Bool :=
+  match name.splitOn "." with
+  | "air" :: "normalize_function_constant_predicate" :: _ => true
+  | _ => false
+
+/-- `air.convert[.sat].<dk>.<dt>.<sk>.<st>`: `some (sat, dk, dt, sk)`. -/
+def convertOf (name : String) : Option (Bool × String × String × String) :=
+  match name.splitOn "." with
+  | "air" :: "convert" :: rest =>
+    let (sat, p) := match rest with
+      | "sat" :: r => (true, r)
+      | r => (false, r)
+    match p with
+    | [dk, dt, sk, _] => some (sat, dk, dt, sk)
+    | _ => none
+  | _ => none
+
+def convFKind (t : String) : Option FKind :=
+  match (t.dropWhile fun c => c == 'v' || c.isDigit).toString with
+  | "f32" => some .float | "f16" => some .half | "bf16" => some .bfloat | "f64" => some .double
+  | _ => none
+
+def convWidth (t : String) : Nat :=
+  (((t.dropWhile fun c => c == 'v' || c.isDigit).toString).drop 1).toString.toNat!
+
+/-- Exact 1-operand scalar float intrinsics (`llvm.*` and `air.*`, `exactOnly` already gated). -/
+def fltIntr1 (name : String) (k : FKind) (ftz : Bool) : Option Opq :=
+  match name.splitOn "." with
+  | ["llvm", b, _] =>
+    if b == "fabs" then some (.fabs k)
+    else if b == "floor" || b == "ceil" || b == "trunc" || b == "rint" || b == "round" then
+      some (.fround (Float.rmodeOf b) false k ftz)
+    else if b == "nearbyint" || b == "roundeven" then some (.fround .rint false k ftz)
+    else none
+  | ["air", fam, _] =>
+    let nm := Float.stripPrec fam
+    if nm == "fabs" then some (.fabs k)
+    else if nm == "round" then some (.fround .away true k ftz)
+    else if nm == "floor" || nm == "ceil" || nm == "trunc" || nm == "rint" then
+      some (.fround (Float.rmodeOf nm) false k ftz)
+    else if nm == "saturate" then some (.fsat k ftz)
+    else if nm == "sqrt" then some (.fsqrt k ftz)
+    else none
+  | _ => none
+
+/-- Exact 2-operand scalar float intrinsics (`llvm.*` and `air.*`). -/
+def fltIntr2 (name : String) (k : FKind) (ftz : Bool) : Option Opq :=
+  match name.splitOn "." with
+  | ["llvm", b, _] =>
+    if b == "minnum" then some (.fminmax false k ftz)
+    else if b == "maxnum" then some (.fminmax true k ftz)
+    else none
+  | ["air", fam, _] =>
+    let nm := Float.stripPrec fam
+    if nm == "fmin" then some (.fminmax false k ftz)
+    else if nm == "fmax" then some (.fminmax true k ftz)
+    else if nm == "fdim" then some (.fdim k ftz)
+    else if nm == "fmod" then some (.fmod k ftz)
+    else if nm == "step" then some (.fstep k ftz)
+    else if nm == "divide" then some (.fdivide k ftz)
+    else none
+  | _ => none
+
+/-- Exact 3-operand scalar float intrinsics (`air.*`). -/
+def fltIntr3 (name : String) (k : FKind) (ftz : Bool) : Option Opq :=
+  match name.splitOn "." with
+  | ["air", fam, _] =>
+    let nm := Float.stripPrec fam
+    if nm == "fmax3" then some (.fmax3 true k ftz)
+    else if nm == "fmin3" then some (.fmax3 false k ftz)
+    else if nm == "fmedian3" then some (.fmedian3 k ftz)
+    else if nm == "clamp" then some (.fclamp k ftz)
+    else none
+  | _ => none
+
+/-- `llvm.lifetime.start.*` / `llvm.lifetime.end.*`. -/
+def isLifetime (name : String) : Bool :=
+  name.startsWith "llvm.lifetime" &&
+  match name.splitOn "." with
+  | "llvm" :: "lifetime" :: _ :: _ => true
+  | _ => false
+
 /-- Calls the concrete semantics treats as doing nothing (`llvm.dbg.*`, `llvm.assume`). -/
 def isNop (name : String) : Bool :=
   match name.splitOn "." with
   | "llvm" :: b :: _ => b == "dbg" || b == "assume"
   | _ => false
+
+/-- Clamp a signed `vw`-bit value `v` to `[loVal, hiVal]` (represented in `vw`-bit two's
+complement) and extract the low `w2` bits (`vw > w2`). -/
+def clampToWidth (vw w2 : Nat) (dSigned : Bool) (v : Arg) : SM Arg := do
+  let loVal : Nat := if dSigned then 2 ^ vw - 2 ^ (w2 - 1) else 0
+  let hiVal : Nat := if dSigned then 2 ^ (w2 - 1) - 1 else 2 ^ w2 - 1
+  let ltLo ← cmp .slt vw v (.imm loVal)
+  let c1 ← ite vw ltLo (.imm loVal) v
+  let gtHi ← cmp .slt vw (.imm hiVal) c1
+  let c2 ← ite vw gtHi (.imm hiVal) c1
+  extract vw 0 w2 c2
 
 /-- A cast (`Eval.castVal` with `Concrete.ops`). -/
 def castS (c : Code) (op : CastOp) (src dst : Ty) (x : SV) (put : SV → SOut) : SM SOut := do
@@ -321,10 +458,10 @@ def castS (c : Code) (op : CastOp) (src dst : Ty) (x : SV) (put : SV → SOut) :
     match x, src, dst with
     | .flt k y, .float k0, .int w =>
       unless k0 == k && w == k.bits do unsup "bitcast sizes"
-      return put (.int w (← extract 64 0 w y))
+      return put (.int w y)
     | .int w y, .int w0, .float k =>
       unless w0 == w && w == k.bits do unsup "bitcast sizes"
-      return put (.flt k (← zext w 64 y))
+      return put (.flt k y)
     | _, _, _ => unsup "bitcast of these types"
   | .zext | .sext | .trunc =>
     let .int w y := x | unsup "integer cast operand"
@@ -342,9 +479,10 @@ def castS (c : Code) (op : CastOp) (src dst : Ty) (x : SV) (put : SV → SOut) :
       unless v < w do unsup "trunc widths"
       return put (.int v (← extract w 0 v y))
   | .fpext | .fptrunc =>
-    let .flt _ y := x | unsup "float cast operand"
+    let .flt k1 y := x | unsup "float cast operand"
     let .float k := src | unsup "float cast types"
     let .float ko := dst | unsup "float cast types"
+    unless k1 == k do unsup "float cast format"
     let o := if op == .fpext then Opq.fpext k ko c.ftz else .fptrunc k ko c.ftz
     return put (.flt ko (← opq o y))
   | .sitofp | .uitofp =>
@@ -353,11 +491,165 @@ def castS (c : Code) (op : CastOp) (src dst : Ty) (x : SV) (put : SV → SOut) :
     let .float ko := dst | unsup "int to float type"
     unless w0 == w && okW w do unsup "int to float width"
     return put (.flt ko (← opq (.itof (op == .sitofp) w ko) y))
+  | .fptosi | .fptoui =>
+    let .flt k1 y := x | unsup "float to int operand"
+    let .float k := src | unsup "float to int type"
+    let .int w := dst | unsup "float to int type"
+    unless k1 == k && okW w do unsup "float to int width"
+    let s := op == .fptosi
+    oblige (← opq (.ftoiOk s w k) y) "float-to-int out of range or NaN"
+    return put (.int w (← opq (.ftoi s w k) y))
   | .addrspacecast =>
     let .ptr as0 al o := x | unsup "addrspacecast operand"
     let .ptr _ as := dst | unsup "addrspacecast type"
     return put (.ptr (if al == 0 then as else as0) al o)
   | _ => unsup s!"cast {reprStr op}"
+
+/-- `air.convert[.sat].<dk>.<dt>.<sk>.<st>` on scalar int/float values. -/
+def extConvert (c : Code) (rty : Ty) (name : String) (sat : Bool) (dk dt sk : String)
+    (vs : List SV) (put : SV → SOut) : SM SOut := do
+  match dk, sk, vs with
+  | "f", "f", [.flt k y] =>
+    let some ko := convFKind dt | unsup s!"{name} type"
+    unless isFloatTy (c.L.resolve rty) ko do unsup s!"{name} return type"
+    pure (put (.flt ko (← opq (.fconvert k ko c.ftz) y)))
+  | "f", s, [.int w y] =>
+    let some ko := convFKind dt | unsup s!"{name} type"
+    unless (s == "s" || s == "u") && okW w && isFloatTy (c.L.resolve rty) ko do
+      unsup s!"{name} types"
+    pure (put (.flt ko (← opq (.airItof (s == "s") w ko c.ftz) y)))
+  | d, "f", [.flt k y] =>
+    let w := convWidth dt
+    unless (d == "s" || d == "u") && okW w && isIntTy (c.L.resolve rty) w do
+      unsup s!"{name} types"
+    pure (put (.int w (← opq (.fsatI (d == "s") w k c.ftz) y)))
+  | d, s, [.int w1 y] =>
+    let w2 := convWidth dt
+    unless (d == "s" || d == "u") && (s == "s" || s == "u") && okW w1 && okW w2 &&
+        isIntTy (c.L.resolve rty) w2 do unsup s!"{name} types"
+    if sat then
+      let vw := max w1 w2 + 1
+      let yv ← if s == "s" then sext w1 vw y else zext w1 vw y
+      pure (put (.int w2 (← clampToWidth vw w2 (d == "s") yv)))
+    else if w1 == w2 then pure (put (.int w2 y))
+    else if w1 < w2 then
+      pure (put (.int w2 (← if s == "s" then sext w1 w2 y else zext w1 w2 y)))
+    else pure (put (.int w2 (← extract w1 0 w2 y)))
+  | _, _, _ => unsup s!"{name} operands"
+
+/-- Min/max integer intrinsics and exact scalar float intrinsics. -/
+def extTail (c : Code) (rty : Ty) (name : String) (vs : List SV) (put : SV → SOut) : SM SOut := do
+  match minmaxOf name, vs with
+  | some (s, mx), [.int w x, .int w' y] =>
+    unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+    let lt ← cmp (if s then .slt else .ult) w x y
+    pure (put (.int w (← if mx then ite w lt y x else ite w lt x y)))
+  | _, [.flt k x] =>
+    let some o := fltIntr1 name k c.ftz | unsup s!"call of {name}"
+    unless isFloatTy (c.L.resolve rty) k do unsup s!"{name} return type"
+    pure (put (.flt k (← opq o x)))
+  | _, [.flt k x, .flt k' y] =>
+    let some o := fltIntr2 name k c.ftz | unsup s!"call of {name}"
+    unless k == k' && isFloatTy (c.L.resolve rty) k do unsup s!"{name} formats"
+    pure (put (.flt k (← opq o x y)))
+  | _, [.flt k x, .flt k1 y, .flt k2 z] =>
+    let some o := fltIntr3 name k c.ftz | unsup s!"call of {name}"
+    unless k == k1 && k == k2 && isFloatTy (c.L.resolve rty) k do unsup s!"{name} formats"
+    pure (put (.flt k (← opq o x y z)))
+  | _, _ => unsup s!"call of {name}"
+
+/-- Additional exact integer intrinsics (`median3`, `rotate`, `llvm.abs`, saturating add/sub,
+`hadd`/`rhadd`, `mul_hi`/`mad_hi`, `normalize_function_constant_predicate`) plus `extTail`. -/
+def extMore (c : Code) (rty : Ty) (name : String) (vs : List SV) (put : SV → SOut) : SM SOut := do
+  if let some s := median3Of name then
+    match vs with
+    | [.int w x, .int w1 y, .int w2 z] =>
+      unless w == w1 && w == w2 && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      let c1 ← cmp (if s then .slt else .ult) w x y
+      let mn ← ite w c1 x y
+      let mx ← ite w c1 y x
+      let c2 ← cmp (if s then .slt else .ult) w mx z
+      let m2 ← ite w c2 mx z
+      let c3 ← cmp (if s then .slt else .ult) w mn m2
+      pure (put (.int w (← ite w c3 m2 mn)))
+    | _ => unsup s!"{name} operands"
+  else if isRotate name then
+    match vs with
+    | [.int w x, .int w' y] =>
+      unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      let s ← bin .urem w y (.imm w)
+      let t ← bin .sub w (.imm w) s
+      let hi ← bin .shl w x s
+      let lo ← bin .lshr w x t
+      pure (put (.int w (← bin .or w hi lo)))
+    | _ => unsup s!"{name} operands"
+  else if isLlvmAbs name then
+    match vs with
+    | [.int w x, .int 1 (.imm p)] =>
+      unless okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      if p % 2 == 1 then
+        oblige (← not1 (← eqN w x (.imm (2 ^ (w - 1))))) "llvm.abs of INT_MIN"
+      let neg ← cmp .slt w x (.imm 0)
+      let nx ← bin .sub w (.imm 0) x
+      pure (put (.int w (← ite w neg nx x)))
+    | _ => unsup s!"{name} operands"
+  else if let some (s, isAdd) := satArithOf name then
+    match vs with
+    | [.int w x, .int w' y] =>
+      unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      if s then
+        let vw := w + 1
+        let xv ← sext w vw x
+        let yv ← sext w vw y
+        let r ← bin (if isAdd then .add else .sub) vw xv yv
+        pure (put (.int w (← clampToWidth vw w true r)))
+      else if isAdd then
+        let r ← bin .add w x y
+        let ov ← cmp .ult w r x
+        pure (put (.int w (← ite w ov (.imm (2 ^ w - 1)) r)))
+      else
+        let uf ← cmp .ult w x y
+        let r ← bin .sub w x y
+        pure (put (.int w (← ite w uf (.imm 0) r)))
+    | _ => unsup s!"{name} operands"
+  else if let some (s, rnd) := haddOf name then
+    match vs with
+    | [.int w x, .int w' y] =>
+      unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      let vw := w + 1
+      let xv ← if s then sext w vw x else zext w vw x
+      let yv ← if s then sext w vw y else zext w vw y
+      let s1 ← bin .add vw xv yv
+      let s2 ← if rnd then bin .add vw s1 (.imm 1) else pure s1
+      let sh ← bin (if s then .ashr else .lshr) vw s2 (.imm 1)
+      pure (put (.int w (← extract vw 0 w sh)))
+    | _ => unsup s!"{name} operands"
+  else if let some (s, isMad) := mulHiOf name then
+    match isMad, vs with
+    | false, [.int w x, .int w' y] =>
+      unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      let vw := 2 * w
+      let xv ← if s then sext w vw x else zext w vw x
+      let yv ← if s then sext w vw y else zext w vw y
+      let pr ← bin .mul vw xv yv
+      pure (put (.int w (← extract vw w w pr)))
+    | true, [.int w x, .int w1 y, .int w2 z] =>
+      unless w == w1 && w == w2 && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
+      let vw := 2 * w
+      let xv ← if s then sext w vw x else zext w vw x
+      let yv ← if s then sext w vw y else zext w vw y
+      let pr ← bin .mul vw xv yv
+      let hi ← extract vw w w pr
+      pure (put (.int w (← bin .add w hi z)))
+    | _, _ => unsup s!"{name} operands"
+  else if isNormFC name then
+    match vs with
+    | [.int w x] =>
+      unless okW w && isIntTy rty w do unsup s!"{name} widths"
+      let nz ← not1 (← eqN w x (.imm 0))
+      pure (put (.int w (← ite w nz (.imm 1) (.imm 0))))
+    | _ => unsup s!"{name} operands"
+  else extTail c rty name vs put
 
 /-- Execute the instruction at the thread's pc (`Eval.step` on symbolic values). -/
 def step (c : Code) (th : STh) : SM SOut := do
@@ -392,12 +684,16 @@ def step (c : Code) (th : STh) : SM SOut := do
   | .fneg _ k a =>
     exactOnly
     match ← fetch a with
-    | .flt _ x => pure (put (.flt k (← opq (.fneg k) x)))
+    | .flt k1 x =>
+      unless k1 == k do unsup "fneg format"
+      pure (put (.flt k (← opq (.fneg k) x)))
     | _ => unsup "fneg operand"
   | .fcmp p _ k a b =>
     exactOnly
     match ← fetch a, ← fetch b with
-    | .flt _ x, .flt _ y => pure (put (.int 1 (← opq (.fcmp p k c.ftz) x y)))
+    | .flt k1 x, .flt k2 y =>
+      unless k1 == k && k2 == k do unsup "fcmp formats"
+      pure (put (.int 1 (← opq (.fcmp p k c.ftz) x y)))
     | _, _ => unsup "fcmp operands"
   | .freeze a => pure (put (← fetch a))
   | .select cnd a b _ =>
@@ -410,7 +706,7 @@ def step (c : Code) (th : STh) : SM SOut := do
       pure (put (.int w (← ite w x y z)))
     | .flt k y, .flt k' z =>
       unless k == k' do unsup "select of different formats"
-      pure (put (.flt k (← ite 64 x y z)))
+      pure (put (.flt k (← ite k.bits x y z)))
     | .ptr as al y, .ptr as' al' z =>
       if as == as' && al == al' then
         pure (put (.ptr as al (← ite 64 x y z)))
@@ -455,6 +751,12 @@ def step (c : Code) (th : STh) : SM SOut := do
       | [.flt k x, .flt k' y, .flt k'' z] =>
         unless k == k' && k == k'' && isFloatTy (c.L.resolve rty) k do unsup "fma formats"
         pure (put (.flt k (← opq (.fma k c.ftz) x y z)))
+      | _ => unsup s!"{name} operands"
+    else if isLifetime name then
+      match vs with
+      | [.int _ _, .ptr as al _] =>
+        unless (as != 0 && as != 4) || al == 0 do unsup s!"{name} on a private pointer"
+        pure (.next ⟨th.pc + 1, regs, steps⟩)
       | _ => unsup s!"{name} operands"
     else if isNop name then
       -- a pointer operand would be a scheduler event or a private-memory check
@@ -517,12 +819,9 @@ def step (c : Code) (th : STh) : SM SOut := do
         let d2 ← bin .sub w x y
         pure (put (.int w (← ite w lt d1 d2)))
       | _ => unsup s!"{name} operands"
-    else match minmaxOf name, vs with
-      | some (s, mx), [.int w x, .int w' y] =>
-        unless w == w' && okW w && isIntTy (c.L.resolve rty) w do unsup s!"{name} widths"
-        let lt ← cmp (if s then .slt else .ult) w x y
-        pure (put (.int w (← if mx then ite w lt y x else ite w lt x y)))
-      | _, _ => unsup s!"call of {name}"
+    else if let some (sat, dk, dt, sk) := convertOf name then
+      extConvert c rty name sat dk dt sk vs put
+    else extMore c rty name vs put
   | .sync (.barrier false) _ args prio =>
     discard (args.toList.mapM fetch)
     pure (.barrier prio ins.line ⟨th.pc + 1, regs, steps⟩)

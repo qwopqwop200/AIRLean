@@ -373,14 +373,14 @@ def floatLit (k : FKind) (s : String) : Option Nat := do
 
 def STy.width : STy → Nat
   | .int w _ => w
-  | .flt _ => 64
+  | .flt k => k.bits
   | .bool => 1
 
 /-- The value of an element from its bytes (`8 * ty.size` bits). -/
 def ofRaw (ty : STy) (x : Arg) : DM TV := do
   match ty with
   | .int _ _ => pure ⟨ty, x⟩
-  | .flt k => pure ⟨ty, ← dm (·.zext k.bits 64 x)⟩
+  | .flt _ => pure ⟨ty, x⟩
   | .bool =>
     let z ← dm (·.eq 8 x (.imm 0))
     pure ⟨ty, ← dm (·.not1 z)⟩
@@ -436,6 +436,7 @@ def castTo (E : Env) (to : STy) (x : TV) : DM TV := do
     else pure ⟨to, ← dm (·.extract w 0 v x.a)⟩
   | .bool, .int v _ => pure ⟨to, ← dm (·.zext 1 v x.a)⟩
   | .int w s, .flt k => pure ⟨to, ← dm (·.opaque (.itof s w k) x.a)⟩
+  | .flt k, .int w s => pure ⟨to, ← dm (·.opaque (.ftoi s w k) x.a)⟩
   | .flt k, .flt ko =>
     if k == ko then pure x
     else if k.bits < ko.bits then pure ⟨to, ← dm (·.opaque (.fpext k ko E.ftz) x.a)⟩
@@ -495,12 +496,7 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
       unless a.ty == .bool && b.ty == .bool do fail s!"{op} on non-truth values"
       pure ⟨.bool, ← dm (if op == "&&" then (·.and1 a.a b.a) else (·.or1 a.a b.a))⟩
     | "==" | "!=" =>
-      let eq ← match a.ty with
-        | .flt k => do
-          let xa ← dm (·.extract 64 0 k.bits a.a)
-          let xb ← dm (·.extract 64 0 k.bits b.a)
-          dm (·.eq k.bits xa xb)
-        | ty => dm (·.eq ty.width a.a b.a)
+      let eq ← dm (·.eq a.ty.width a.a b.a)
       if op == "==" then pure ⟨.bool, eq⟩ else pure ⟨.bool, ← dm (·.not1 eq)⟩
     | "<" | "<=" | ">" | ">=" =>
       match a.ty with
@@ -555,10 +551,30 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
       let lt ← dm (·.cmp (if s then .slt else .ult) w a.a b.a)
       pure ⟨a.ty, ← dm (if f == "min" then (·.ite w lt a.a b.a) else (·.ite w lt b.a a.a))⟩
     | "select", [c, x, y] => elabE E (.cond c x y)
+    | "fabs", [x] =>
+      let a ← elabE E x
+      let .flt k := a.ty | fail "fabs of a non-float"
+      pure ⟨a.ty, ← dm (·.opaque (.fabs k) a.a)⟩
+    | "fmin", [x, y] | "fmax", [x, y] =>
+      let (a, b) ← pair E x y
+      let .flt k := a.ty | fail s!"{f} of non-floats"
+      pure ⟨a.ty, ← dm (·.opaque (.fminmax (f == "fmax") k E.ftz) a.a b.a)⟩
+    | "floor", [x] | "ceil", [x] | "trunc", [x] | "rint", [x] | "round", [x] =>
+      let a ← elabE E x
+      let .flt k := a.ty | fail s!"{f} of a non-float"
+      pure ⟨a.ty, ← dm (·.opaque (.fround (Float.rmodeOf f) false k E.ftz) a.a)⟩
+    | "saturate", [x] =>
+      let a ← elabE E x
+      let .flt k := a.ty | fail "saturate of a non-float"
+      pure ⟨a.ty, ← dm (·.opaque (.fsat k E.ftz) a.a)⟩
+    | "sqrt", [x] =>
+      let a ← elabE E x
+      let .flt k := a.ty | fail "sqrt of a non-float"
+      pure ⟨a.ty, ← dm (·.opaque (.fsqrt k E.ftz) a.a)⟩
     | "bits", [x] =>
       let a ← elabE E x
       let .flt k := a.ty | fail "bits of a non-float"
-      pure ⟨.int k.bits false, ← dm (·.extract 64 0 k.bits a.a)⟩
+      pure ⟨.int k.bits false, a.a⟩
     | t, [x] =>
       match STy.parse t with
       | some to =>

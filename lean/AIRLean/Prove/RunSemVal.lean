@@ -756,7 +756,7 @@ theorem byte_mod {N n i : Nat} (hi : i < n) :
 theorem store_enc (L : Layout) (ftz : Bool) {ty : Ty} {v : SV} {x : Arg} {aw n : Nat}
     {bs : Array Arg} {V : Nat → PBV} {xv : Val}
     (hty : (∃ w, ty = .int w ∧ v = .int w x ∧ aw = w ∧ 0 < w ∧ w ≤ 64 ∧ n = (w + 7) / 8) ∨
-      (∃ k, ty = .float k ∧ v = .flt k x ∧ aw = 64 ∧ k ≠ .double ∧ n = k.bits / 8))
+      (∃ k, ty = .float k ∧ v = .flt k x ∧ aw = k.bits ∧ k ≠ .double ∧ n = k.bits / 8))
     (hbsz : bs.size = n)
     (vbs : ∀ i (hi : i < bs.size), (bs[i].val V 8).toNat = (x.val V aw).toNat >>> (8 * i) % 2 ^ 8)
     (hxv : SVOK V v xv) :
@@ -774,11 +774,12 @@ theorem store_enc (L : Layout) (ftz : Bool) {ty : Ty} {v : SV} {x : Arg} {aw n :
       getElem!_pos bs i (by omega), vbs i (by omega)]
   · rw [haw] at vbs
     simp only [SVOK] at hxv; subst hxv
-    obtain ⟨bsC, he, hs, hl⟩ := enc_flt' L ftz (k := k) (Int.u64 (x.val V 64))
+    obtain ⟨bsC, he, hs, hl⟩ := enc_flt' L ftz (k := k) (Int.u64 (x.val V k.bits))
     have hsz : Concrete.size L (.float k) = k.bits / 8 := size_float L k
+    have hk64 : k.bits ≤ 64 := by cases k <;> decide
     refine ⟨by cases k <;> simp_all [FKind.bits], bsC, he, by rw [hs, hsz],
       by rw [hs]; exact Nat.le_refl _, fun i hi => ?_⟩
-    rw [byte_of_leNat (by rw [hs, hsz]; exact hi), hl, u64_toNat (Nat.le_refl _), byte_mod hi,
+    rw [byte_of_leNat (by rw [hs, hsz]; exact hi), hl, u64_toNat hk64, byte_mod hi,
       getElem!_pos bs i (by omega), vbs i (by omega)]
 
 /-- A load's value: the codec decodes the bytes whose little-endian number is the node `x`
@@ -810,14 +811,13 @@ theorem load_dec (L : Layout) (ftz : Bool) {ty : Ty} {n : Nat} {mk : Arg → DM 
     rename_i hkd
     simp only [Option.some.injEq, Prod.mk.injEq] at hsc
     obtain ⟨rfl, rfl⟩ := hsc
-    obtain ⟨r, d1, h1, h2⟩ := DM.bind_ok h
-    obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
-    obtain ⟨s, v⟩ := zext_val (DM.dm_ok h1)
-    have hk8 : 8 * (k.bits / 8) ≤ 64 := by cases k <;> decide
-    refine ⟨by cases k <;> simp_all [FKind.bits], (size_float L k).symm, s,
+    obtain ⟨rfl, rfl⟩ := DM.pure_ok h
+    have hk8 : 8 * (k.bits / 8) = k.bits := by cases k <;> rfl
+    refine ⟨by cases k <;> simp_all [FKind.bits], (size_float L k).symm, Dag.Sub.refl _,
       fun V m0 mf hc bsC hs hl => ?_⟩
     refine ⟨_, dec_flt L ftz (by rw [hs, size_float]), ?_⟩
-    simp only [SVOK, Int.u64, v V m0 mf hc, BitVec.toNat_setWidth_of_le hk8, hl]
+    rw [hk8] at hl
+    simp only [SVOK, Int.u64, hl]
   · cases hsc
 
 end Bytes

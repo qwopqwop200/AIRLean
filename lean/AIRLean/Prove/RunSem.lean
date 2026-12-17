@@ -94,6 +94,9 @@ def Follow (M : Type) [Inhabited M] (c : Code) (p : Eval.Prog) (kfi : Nat) (L : 
     (pa : Path) (q : Path × PEnd) : Prop :=
   ∀ (th : CTh) (Mm : Loc → UInt8), GThOK V kfi pa.th th → MemOK V m0 tg (PView pa shared) Mm →
     WInv pa →
+    (∀ f, L.cap - th.t.steps < f →
+      GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
+        L.cap (yprog p) f th = nxOf M c p L.cap th) ∧
     ∃ k x' M' W R,
       GroupLink.Steps (Phases.proj (kstep (nxOf M c p L.cap)))
         (⟨nxOf M c p L.cap th, 0, #[]⟩, Mm) k (x', M') W R ∧
@@ -155,6 +158,8 @@ theorem step_ext {pa : Path} {d d' : Dag} {o : SOut} {obls' : Array (Arg × Stri
     d.Sub d' ∧ (∀ x ∈ pa.obls, x ∈ obls') ∧ SOut.regsN pa.th.regs.size o :=
   step_grows _ _ _ hstep
 
+theorem resume_none (t : Thread) : resume t none = { t with pending := 0 } := by cases t; rfl
+
 /-- `explore` after a step to the next instruction. -/
 theorem ex_next (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
     {pa : Path} {d d' d1 : Dag} {ps : Array (Path × PEnd)} {th1 : STh} {obls' : Array (Arg × String)}
@@ -170,14 +175,47 @@ theorem ex_next (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
   refine ⟨hsub.trans s1, fun q hq => ⟨e0.trans (hext q hq).1, (hext q hq).2⟩, fun V mf hV => ?_⟩
   obtain ⟨cov, pw, fol⟩ := hall V mf hV
   refine ⟨cov, pw, fun q hq hpc hob hnf th Mm hth hmem hw => ?_⟩
-  obtain ⟨⟨t', he, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps s1 hV
+  obtain ⟨hs, hlt⟩ := step_follow hc hcap hstep hsteps s1 hV
     (fun x hx => hob x ((hext q hq).1.obls x hx)) hth
-  have hn := GroupLink.next_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
-    hth.stage hth.spin hth.cap hlt he
-  have := fol q hq hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmem hw
-  unfold nxOf at this ⊢
-  rw [hn]
-  exact this
+  rcases hs with ⟨t', he, hok⟩ | ⟨t', name, rty, vs, line, he, hl, hok⟩
+  · have hst := GroupLink.steps_of_next he
+    have hn := GroupLink.next_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
+      hth.stage hth.spin hth.cap hlt he
+    obtain ⟨hgo', hres⟩ := fol q hq hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmem hw
+    refine ⟨fun f hf => ?_, ?_⟩
+    · cases f with
+      | zero => omega
+      | succ f' =>
+        dsimp only [yprog] at hgo' ⊢
+        rw [GroupLink.go_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
+          hth.stage hth.spin hth.cap hlt he f', hgo' (f' + 1) (by omega)]
+        unfold nxOf; rw [← hn]
+    · unfold nxOf at hres ⊢
+      rw [hn]
+      exact hres
+  · have hst := GroupLink.steps_of_stop he
+    let th' := GroupEval.resumed { th with t := t' } none
+    have hg' : GThOK V kfi th1 th' := by
+      refine ⟨?_, rfl, hth.spin, hth.cap⟩
+      simp only [th', GroupEval.resumed, resume_none]
+      exact ⟨hok.pc, hok.fn, hok.stack, hok.regs, hok.steps⟩
+    have hts' : th'.t.steps = th.t.steps + 1 := by
+      simp only [th', GroupEval.resumed, resume_none]; exact hst
+    obtain ⟨hgo', hres⟩ := fol q hq hpc hob hnf th' Mm hg' hmem hw
+    have hn : nxOf M c p L.cap th = nxOf M c p L.cap th' := by
+      unfold nxOf GroupEval.next
+      rw [GroupLink.go_lifetime (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
+        hth.stage hth.spin hth.cap hlt he hl L.cap]
+      exact hgo' L.cap (by omega)
+    refine ⟨fun f hf => ?_, ?_⟩
+    · cases f with
+      | zero => omega
+      | succ f' =>
+        dsimp only [yprog] at hgo' ⊢
+        rw [GroupLink.go_lifetime (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
+          hth.stage hth.spin hth.cap hlt he hl f', hgo' f' (by omega), ← hn]
+    · rw [hn]
+      exact hres
 
 /-- `explore` after a step that forks. -/
 theorem ex_branch (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
@@ -237,19 +275,32 @@ theorem ex_branch (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.ca
       · exact hob y ((hextb q hq').1.obls y hy)
     obtain ⟨⟨t', he, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps
       (sa.trans (sn.trans sb)) hV hobq hth
+    have hst := GroupLink.steps_of_next he
     have hn := GroupLink.next_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
       L.cap hth.stage hth.spin hth.cap hlt he
-    unfold nxOf; rw [hn]
+    have hfol_step : (∀ f, L.cap - ({ th with t := t' } : CTh).t.steps < f →
+          GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
+            L.cap (yprog p) f { th with t := t' } = nxOf M c p L.cap { th with t := t' }) →
+        ∀ f, L.cap - th.t.steps < f →
+          GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
+            L.cap (yprog p) f th = nxOf M c p L.cap th := fun hgo' f hf => by
+      cases f with
+      | zero => omega
+      | succ f' =>
+        dsimp only [yprog] at hgo' ⊢
+        rw [GroupLink.go_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
+          hth.stage hth.spin hth.cap hlt he f', hgo' (f' + 1) (by omega)]
+        unfold nxOf; rw [← hn]
     rcases Array.mem_append.mp hq with hq' | hq'
     · have hx : (x.val V 1).getLsbD 0 = true := pct q hq' hpc
       simp only [hx, Bool.cond_true] at hok
-      exact fola q hq' hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmem hw
+      obtain ⟨hgo', hres⟩ := fola q hq' hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmem hw
+      exact ⟨hfol_step hgo', by unfold nxOf at hres ⊢; rw [hn]; exact hres⟩
     · have hx : (x.val V 1).getLsbD 0 = false := by
         have := pcf q hq' hpc; simpa [holds] using this
       simp only [hx, Bool.cond_false] at hok
-      exact folb q hq' hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmem hw
-
-theorem resume_none (t : Thread) : resume t none = { t with pending := 0 } := by cases t; rfl
+      obtain ⟨hgo', hres⟩ := folb q hq' hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmem hw
+      exact ⟨hfol_step hgo', by unfold nxOf at hres ⊢; rw [hn]; exact hres⟩
 
 /-- A path that ends at the step (`done`, a fault or a barrier). -/
 theorem ex_end (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
@@ -261,6 +312,9 @@ theorem ex_end (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
     (hend : ∀ V mf, d'.Cons V m0 mf → (∀ x ∈ obls', holds V x.1) → (∀ why, e ≠ .fault why) →
       ∀ th : CTh, GThOK V kfi pa.th th → th.t.steps < L.cap →
       StepSim V kfi th.pm o (Eval.step (Concrete.ops c.L c.ftz) (yprog p) GroupEval.noHook th.t th.pm ()) →
+      (∀ f, L.cap - th.t.steps < f →
+        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
+          L.cap (yprog p) f th = nxOf M c p L.cap th) ∧
       EndOK V kfi { pa with th := th1, obls := obls' } e (⟨nxOf M c p L.cap th, 0, #[]⟩ : MTh CTh M)) :
     ExOK M c p kfi L shared tg m0 pa d d' #[({ pa with th := th1, obls := obls' }, e)] := by
   obtain ⟨hsub, hobl, _⟩ := step_ext hstep
@@ -271,9 +325,9 @@ theorem ex_end (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
   · rw [Array.mem_singleton.mp hq]; exact ⟨e0, hpc⟩
   · rw [Array.mem_singleton.mp hq] at hob hnf ⊢
     obtain ⟨hs, hlt⟩ := step_follow hc hcap hstep hsteps (Dag.Sub.refl _) hV hob hth
-    exact ⟨0, _, Mm, fun _ => False, fun _ => False, GroupLink.Steps.refl _ _ _ _,
-      fun _ h => h.elim, fun _ h => h.elim, fun _ h => by simp at h, hmem, fun _ _ => rfl,
-      hend V mf hV hob hnf th hth hlt hs⟩
+    obtain ⟨hgo, heok⟩ := hend V mf hV hob hnf th hth hlt hs
+    exact ⟨hgo, 0, _, Mm, fun _ => False, fun _ => False, GroupLink.Steps.refl _ _ _ _,
+      fun _ h => h.elim, fun _ h => h.elim, fun _ h => by simp at h, hmem, fun _ _ => rfl, heok⟩
 
 /-- The path after a store of bytes `bs` at offset `o` of allocation `(as, al)`. -/
 def Path.stored (pa : Path) (th : STh) (obls : Array (Arg × String)) (bs : Array Arg)
@@ -299,7 +353,7 @@ theorem ex_store (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap
       .ok (.store ty v (.ptr as al (.imm o)) th1, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
     (hty : (∃ w, ty = .int w ∧ v = .int w x ∧ aw = w ∧ 0 < w ∧ w ≤ 64 ∧ n = (w + 7) / 8) ∨
-      (∃ k, ty = .float k ∧ v = .flt k x ∧ aw = 64 ∧ k ≠ .double ∧ n = k.bits / 8))
+      (∃ k, ty = .float k ∧ v = .flt k x ∧ aw = k.bits ∧ k ≠ .double ∧ n = k.bits / 8))
     (has : 0 < as) (has3 : as ≤ 3) (hSz : L.sizes.get? (as, al) = some S)
     (ho : o < 2 ^ 63) (hon : o + n ≤ S)
     (hbs : (bytesOf aw n x).run d' = .ok (bs, d2))
@@ -351,13 +405,19 @@ theorem ex_store (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap
         simp only [PView, Path.stored]; rw [F2 a hne]
       rw [this, GroupLink.writeN_off _ _ _ fun i hi e => hne i (by omega) (e.trans (loc_add_sloc ..))]
       exact hmem a
-  obtain ⟨k, x', M', W, R, hst, hW, hR, hB, hM, hun, hend⟩ :=
+  obtain ⟨_, k, x', M', W, R, hst, hW, hR, hB, hM, hun, hend⟩ :=
     fol q hq hpc hob hnf _ _ hg2 hmem2 hw2
   have hwo : ∀ i < n, sloc as al o i ∈ q.1.worder := fun i hi =>
     (hext q hq).1.worder _ ((F5 hw).1 i hi)
-  refine ⟨bsC.size + k, x', M',
+  refine ⟨fun f hf => ?_, bsC.size + k, x', M',
     fun a => (∃ i < bsC.size, a = (⟨as, al, ((o : Int)).toNat⟩ : Loc).add i) ∨ W a,
     fun a => False ∨ R a, ?_, ?_, ?_, ?_, hM, ?_, hend⟩
+  · cases f with
+    | zero => omega
+    | succ f' =>
+      dsimp only [yprog]
+      exact GroupLink.go_store (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
+        L.cap hth.stage hth.spin hth.cap hlt he has has3 (by omega) henc hsz f'
   · unfold nxOf at hst ⊢; rw [hns]; exact GroupLink.Steps.trans _ hsr hst
   · rintro a (⟨i, hi, rfl⟩ | h)
     · rw [loc_add_sloc]; exact hwo i (by omega)
@@ -580,11 +640,17 @@ theorem ex_load (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.cap)
     simp only [GroupEval.resumed, resume_some, hth]
     exact ⟨hok.pc, hok.fn, hok.stack, by rw [hpend]; exact regsOK_set hok.regs dst hsv, hok.steps⟩
   have hw2 : WInv pl := by unfold WInv; rw [hwo, hwr]; exact hw
-  obtain ⟨k, x', M', W, R, hst, hW, hR, hB, hM, hun, hend⟩ :=
+  obtain ⟨_, k, x', M', W, R, hst, hW, hR, hB, hM, hun, hend⟩ :=
     fol q hq hpc hob hnf _ Mm hg2 (hview ▸ hmem) hw2
-  refine ⟨n + k, x', M', fun a => False ∨ W a,
+  refine ⟨fun f hf => ?_, n + k, x', M', fun a => False ∨ W a,
     fun a => (∃ i < n, a = (⟨as, al, ((o0 : Int)).toNat⟩ : Loc).add i) ∨ R a,
     ?_, ?_, ?_, ?_, hM, hun, hend⟩
+  · cases f with
+    | zero => omega
+    | succ f' =>
+      dsimp only [yprog]
+      exact GroupLink.go_load (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
+        L.cap hth'.stage hth'.spin hth'.cap hlt he has has3 (by omega) f'
   · unfold nxOf at hst ⊢; rw [hnl]; exact GroupLink.Steps.trans _ hlr hst
   · rintro a (h | h)
     · exact h.elim
@@ -894,7 +960,13 @@ theorem explore_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.
       obtain ⟨t', rv, pm', he⟩ := hs
       have := GroupLink.next_done (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
         L.cap hth.stage hth.spin hth.cap hlt he
-      exact ⟨_, by unfold nxOf; rw [this]⟩
+      refine ⟨fun f hf => ?_, _, by unfold nxOf; rw [this]⟩
+      cases f with
+      | zero => omega
+      | succ f' =>
+        dsimp only [yprog]
+        exact GroupLink.go_done (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
+          L.cap hth.stage hth.spin hth.cap hlt he f'
     · obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
       exact ex_end (th1 := pa.th) hc hcap hstep hsteps rfl (by simp)
         fun V mf hV hob hnf => (hnf _ rfl).elim
@@ -906,10 +978,16 @@ theorem explore_sim (hc : c.code = (p.fns.getD kfi default).code) (hcap : 0 < L.
       obtain ⟨t', args, he, hok⟩ := hs
       have := GroupLink.next_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
         L.cap hth.stage hth.spin hth.cap hlt he
-      refine ⟨GroupEval.resumed { th with t := t', pm := th.pm } none, _,
+      refine ⟨fun f hf => ?_, GroupEval.resumed { th with t := t', pm := th.pm } none, _,
         by unfold nxOf; rw [this], ?_, rfl, hth.spin, hth.cap⟩
-      simp only [GroupEval.resumed, resume_none]
-      exact ⟨hok.pc, hok.fn, hok.stack, hok.regs, hok.steps⟩
+      · cases f with
+        | zero => omega
+        | succ f' =>
+          dsimp only [yprog]
+          exact GroupLink.go_barrier (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
+            L.cap hth.stage hth.spin hth.cap hlt he f'
+      · simp only [GroupEval.resumed, resume_none]
+        exact ⟨hok.pc, hok.fn, hok.stack, hok.regs, hok.steps⟩
     · rename_i ty ptr dst th1
       split at hx
       rotate_left; · exact (DM.throw_ok hx).elim
@@ -1610,7 +1688,7 @@ theorem thread_sim {M : Type} [Inhabited M] {c : Code} {p : Eval.Prog} {kfi : Na
       exact List.pairwise_iff_getElem.mp hpw i i0 (by omega) hi0 hi ⟨hpi, by rw [hyq]; exact hpc⟩
   have hfol := (hall V mf (hc3.mono sf)).2.2 q hq hpc hqo hnf th Mm hth
     (by rw [pempty_view]; exact hmem) (pempty_winv s)
-  obtain ⟨k, x', M', W, R, hstp, hW, hR, hB, hM, hun, hend⟩ := hfol
+  obtain ⟨_, k, x', M', W, R, hstp, hW, hR, hB, hM, hun, hend⟩ := hfol
   have hwq : WInv q.1 := (hext q hq).1.winv (pempty_winv s)
   -- a byte the path writes is a key of the merged writes
   have hkey : ∀ l, l ∈ q.1.worder → writes.toArray.any (·.1 == l) = true := by
