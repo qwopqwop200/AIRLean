@@ -593,8 +593,11 @@ def setup (mod : IR.Module) (kname : String) (d : Rec.Dispatch) (o : Json) (seed
     let bpp := ((Check.Texture.format? (nat "pixel_format" 0)).map (·.bpp)).getD 0
     let (w, h, bpr) := (nat "width" 0, nat "height" 0, nat "bytes_per_row" 0)
     let toff := (Rec.get? e "buffer_offset").bind intOf?
+    let hasSwizzle := (Rec.get? e "swizzle").isSome
+    let nonZeroBase := nat "base_level" 0 != 0 || nat "base_slice" 0 != 0
     let back : Option (Nat × Nat × Nat) :=
-      if nat "type" 0 == 2 && nat "mipmap_levels" 1 == 1 && bpp > 0 && bpr > 0 && h > 0 && toff.isSome then
+      if nat "type" 0 == 2 && nat "mipmap_levels" 1 == 1 && bpp > 0 && bpr > 0 && h > 0 && toff.isSome
+         && !hasSwizzle && !nonZeroBase then
         s.views.findSome? fun v =>
           if v.b.bufferId != bid then none else
           let a := s.allocs[v.alloc]!

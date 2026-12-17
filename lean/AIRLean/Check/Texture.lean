@@ -191,12 +191,14 @@ def make (line : Json) (args : Array (KernelArg × Nat))
     let some (.str bid) := get? e "buffer" | return t
     let w := t.size[0]!
     let h := t.size[1]!
+    let hasSwizzle := (get? e "swizzle").isSome
+    let nonZeroBase := n "base_level" 0 != 0 || n "base_slice" 0 != 0
     let backed : Option Tex :=
       match format? t.fmt, (get? e "bytes_per_row").bind natOf, (get? e "buffer_offset").bind natOf with
       | some f, some bpr, some off =>
         let plainFmt := !isWritable || f.kind == .uint || f.kind == .sint ||
           (f.kind == .float && (f.bits == 16 || f.bits == 32))
-        if type != 2 || t.mips != 1 || h == 0 || bpr == 0 || fixed bid || !plainFmt then none
+        if type != 2 || t.mips != 1 || h == 0 || bpr == 0 || fixed bid || !plainFmt || hasSwizzle || nonZeroBase then none
         else
           let span := (h - 1) * bpr + w * f.bpp
           let fit := views.find? fun (b, _, _, base, size) =>

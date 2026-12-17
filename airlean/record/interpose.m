@@ -4537,27 +4537,78 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
 // is followed by a "blit" event without a destination, as is every blit that writes a texture
 // or copies one into a buffer (what the encoder wrote is not named, so the GPU stage chains no
 // output across it).
-static id texture_buffer(id<MTLTexture> t) {
+static id<MTLTexture> texture_buffer_owner(id<MTLTexture> t) {
     @try {
         for (id<MTLTexture> r = t; r; r = r.parentTexture)
-            if (r.buffer) return r.buffer;
+            if (r.buffer) return r;
     } @catch (NSException *ex) {}
     return nil;
+}
+static id texture_buffer(id<MTLTexture> t) {
+    id<MTLTexture> owner = texture_buffer_owner(t);
+    return owner ? owner.buffer : nil;
 }
 static NSDictionary *texture_dict(id<MTLTexture> t, NSUInteger idx) {
     NSMutableDictionary *d = [NSMutableDictionary dictionaryWithObject:@(idx) forKey:@"index"];
     @try {
-        [d addEntriesFromDictionary:@{@"type": @(t.textureType), @"pixel_format": @(t.pixelFormat),
-            @"width": @(t.width), @"height": @(t.height), @"depth": @(t.depth),
-            @"mipmap_levels": @(t.mipmapLevelCount), @"array_length": @(t.arrayLength),
-            @"storage": @(t.storageMode), @"usage": @(t.usage)}];
+        [d addEntriesFromDictionary:@{@"uid": @(obj_uid(t)), @"type": @(t.textureType),
+            @"pixel_format": @(t.pixelFormat), @"width": @(t.width), @"height": @(t.height),
+            @"depth": @(t.depth), @"mipmap_levels": @(t.mipmapLevelCount),
+            @"array_length": @(t.arrayLength), @"storage": @(t.storageMode), @"usage": @(t.usage)}];
         if (t.sampleCount > 1) d[@"sample_count"] = @(t.sampleCount);
-        if ([t respondsToSelector:@selector(isSparse)] && t.isSparse) d[@"sparse"] = @YES;
-        id<MTLBuffer> b = texture_buffer(t);
-        if (b) {
-            d[@"buffer"] = buf_id(b);
-            if (t.buffer) { d[@"buffer_offset"] = @(t.bufferOffset); d[@"bytes_per_row"] = @(t.bufferBytesPerRow); }
+        if ([t respondsToSelector:@selector(isSparse)] && t.isSparse) {
+            d[@"sparse"] = @YES;
+            if ([t respondsToSelector:@selector(firstMipmapInTail)])
+                d[@"first_mipmap_in_tail"] = @(t.firstMipmapInTail);
+            if ([t respondsToSelector:@selector(tailSizeInBytes)])
+                d[@"tail_size"] = @(t.tailSizeInBytes);
         }
+        if ([t respondsToSelector:@selector(swizzle)]) {
+            MTLTextureSwizzleChannels sw = t.swizzle;
+            if (sw.red != MTLTextureSwizzleRed || sw.green != MTLTextureSwizzleGreen ||
+                sw.blue != MTLTextureSwizzleBlue || sw.alpha != MTLTextureSwizzleAlpha) {
+                d[@"swizzle"] = @[@(sw.red), @(sw.green), @(sw.blue), @(sw.alpha)];
+            }
+        }
+        id<MTLTexture> parent = t.parentTexture;
+        if (parent) {
+            d[@"is_view"] = @YES;
+            d[@"parent_uid"] = @(obj_uid(parent));
+            d[@"parent_relative_level"] = @(t.parentRelativeLevel);
+            d[@"parent_relative_slice"] = @(t.parentRelativeSlice);
+            NSUInteger baseLevel = 0, baseSlice = 0;
+            id<MTLTexture> root = t;
+            for (int depth = 0; depth < 32 && root.parentTexture; depth++) {
+                baseLevel += root.parentRelativeLevel;
+                baseSlice += root.parentRelativeSlice;
+                root = root.parentTexture;
+            }
+            d[@"root_uid"] = @(obj_uid(root));
+            d[@"base_level"] = @(baseLevel);
+            d[@"base_slice"] = @(baseSlice);
+            if (root.pixelFormat != t.pixelFormat) d[@"root_pixel_format"] = @(root.pixelFormat);
+            if (root.textureType != t.textureType) d[@"root_type"] = @(root.textureType);
+        }
+        id<MTLTexture> btex = texture_buffer_owner(t);
+        if (btex && btex.buffer) {
+            id<MTLBuffer> b = btex.buffer;
+            register_buffer(b);
+            RecBufTag *bt = objc_getAssociatedObject(b, kTag);
+            d[@"buffer"] = buf_id(b);
+            d[@"buffer_uid"] = @(bt ? bt->uid : 0);
+            d[@"buffer_offset"] = @(btex.bufferOffset);
+            d[@"bytes_per_row"] = @(btex.bufferBytesPerRow);
+            d[@"buffer_length"] = @(b.length);
+        }
+        id<MTLHeap> h = t.heap;
+        if (h) {
+            d[@"heap"] = @(obj_uid(h));
+            d[@"heap_offset"] = @(t.heapOffset);
+            d[@"aliasable"] = @(t.isAliasable);
+        }
+        NSInteger hz = (NSInteger)t.hazardTrackingMode;
+        d[@"hazard"] = (hz == MTLHazardTrackingModeUntracked ||
+                        (hz == MTLHazardTrackingModeDefault && h != nil)) ? @"untracked" : @"tracked";
     } @catch (NSException *ex) {}
     return d;
 }
