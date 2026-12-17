@@ -146,6 +146,7 @@ static unsigned long long g_snap_max = 64ull << 20;
 static BOOL g_snap_window = YES;      // over the cap, snapshot [offset, offset + cap) (MTLREC_SNAPSHOT_WINDOW=0: nothing)
 static unsigned long long g_max_bytes; // MTLREC_MAX_BYTES: snapshot budget, bytes of the JSONL and blob store (0: none)
 static _Atomic unsigned long long g_out_bytes;  // bytes written to g_out and g_blobs so far
+static _Atomic unsigned long long g_budget_reserved; // estimated bytes reserved by in-flight dispatches
 static long g_dedupe_n;               // MTLREC_DEDUPE_N: snapshot a launch signature at most N times
 static NSCountedSet *g_sigs;          // launch signature -> times seen
 static NSMutableSet *g_keepsigs;      // signatures never skipped (dedupe_signature)
@@ -881,6 +882,16 @@ static void lost_line(FILE **fp, NSDictionary *obj, const char *why) {
     write_line(&g_meta, m);
 }
 
+static void lost_blob(const char *why, size_t bytes) {
+    static atomic_bool warned;
+    const char *msg = why ?: "I/O error";
+    if (!atomic_exchange(&warned, true))
+        fprintf(stderr, "[mtlrec] could not write a record of the blobs file (%s); the recording is incomplete\n",
+                msg);
+    write_line(&g_meta, @{@"phase": @"note", @"what": @"write-failed", @"file": @"blobs",
+                          @"bytes": @(bytes), @"error": @(msg)});
+}
+
 // Every line names its process image: "pid" and "epoch". NO when it was lost (lost_line).
 // Takes the global FILE** slot so concurrent mtlrec_rotate never causes a closed FILE* UAF
 // or writes a stale epoch into the rotated file.
@@ -1171,17 +1182,24 @@ static BOOL flush_batch(const BlobBatch *b) {
     if (!b->len) return YES;
     pthread_mutex_lock(&g_blob_lock);
     BOOL ok = NO;
+    int err = 0;
+    BOOL missing = NO;
     if (g_blobs) {
         int fd = fileno(g_blobs);
         flock(fd, LOCK_EX);
-        ok = append_locked(g_blobs, b->buf, b->len, NO) == 0;
+        err = append_locked(g_blobs, b->buf, b->len, NO);
+        ok = (err == 0);
         flock(fd, LOCK_UN);
         if (ok) {
             for (size_t i = 0; i < b->n_ids; i++) blobset_add(&g_blob_set, b->ids[i]);
             g_out_bytes += b->len;
         }
+    } else {
+        missing = g_blobs_on;
     }
     pthread_mutex_unlock(&g_blob_lock);
+    if (err) lost_blob(strerror(err), b->len);
+    else if (missing) lost_blob("blob store closed", b->len);
     return ok;
 }
 
@@ -1193,26 +1211,39 @@ static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB
     BOOL has_file = g_blobs != NULL;
     pthread_mutex_unlock(&g_blob_lock);
     if (have) return YES;
-    if (!has_file) return NO;
+    if (!has_file) {
+        if (g_blobs_on) lost_blob("blob store closed", n);
+        return NO;
+    }
 
     size_t rlen = 0;
     uint8_t *rec = pack_record(kind, p, n, id, &rlen);
-    if (!rec) return NO;
+    if (!rec) {
+        lost_blob("out of memory", n);
+        return NO;
+    }
 
     pthread_mutex_lock(&g_blob_lock);
     BOOL ok = blobset_has(&g_blob_set, id);
+    int err = 0;
+    BOOL missing = NO;
     if (!ok && g_blobs) {
         int fd = fileno(g_blobs);
         flock(fd, LOCK_EX);
-        ok = append_locked(g_blobs, rec, rlen, NO) == 0;
+        err = append_locked(g_blobs, rec, rlen, NO);
+        ok = (err == 0);
         flock(fd, LOCK_UN);
         if (ok) {
             blobset_add(&g_blob_set, id);
             g_out_bytes += rlen;
         }
+    } else if (!ok) {
+        missing = g_blobs_on;
     }
     pthread_mutex_unlock(&g_blob_lock);
     free(rec);
+    if (err) lost_blob(strerror(err), rlen);
+    else if (missing) lost_blob("blob store closed", rlen);
     return ok;
 }
 
@@ -1245,7 +1276,7 @@ static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
     size_t rest = n - first;
     size_t k = 1 + (rest + BLOB_CHUNK - 1) / BLOB_CHUNK;
     uint8_t *ids = malloc(k * BLOB_ID);
-    if (!ids) return nil;
+    if (!ids) { lost_blob("out of memory", n); return nil; }
 
     // 1) Hash all chunks outside g_blob_lock
     const uint8_t *base = (const uint8_t *)p;
@@ -1260,7 +1291,7 @@ static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
 
     // 2) Single lock check to find which chunks + manifest are missing
     uint8_t *need = calloc(k + 1, 1);
-    if (!need) { free(ids); return nil; }
+    if (!need) { free(ids); lost_blob("out of memory", n); return nil; }
     pthread_mutex_lock(&g_blob_lock);
     BOOL has_file = g_blobs != NULL;
     BOOL manifest_known = blobset_has(&g_blob_set, id);
@@ -1279,6 +1310,7 @@ static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
     if (!has_file) {
         free(need);
         free(ids);
+        if (g_blobs_on) lost_blob("blob store closed", n);
         return nil;
     }
 
@@ -1306,6 +1338,7 @@ static NSString *store_blob_aligned(const void *p, size_t n, size_t buf_start) {
 
     // 4) Single g_blob_lock + flock + fwrite/fflush for the whole buffer
     if (ok) ok = flush_batch(&batch);
+    else lost_blob("out of memory", n);
     batch_free(&batch);
     free(need);
     free(ids);
@@ -1772,6 +1805,20 @@ static BOOL kernel_is_kept(NSString *k) {
     return NO;
 }
 
+static NSString *json_sha256(id obj) {
+    if (!obj) return nil;
+    NSData *j = nil;
+    @try {
+        j = [NSJSONSerialization dataWithJSONObject:obj
+                                            options:(NSJSONWritingSortedKeys | NSJSONWritingWithoutEscapingSlashes)
+                                              error:nil];
+    } @catch (NSException *ex) { return nil; }
+    if (!j) return nil;
+    unsigned char h[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(j.bytes, (CC_LONG)j.length, h);
+    return hex(h, sizeof h);
+}
+
 static NSString *code_key(NSDictionary *p) {
     NSMutableString *k = [NSMutableString string];
     NSString *src = p[@"source"], *lib = p[@"library_path"];
@@ -1784,6 +1831,18 @@ static NSString *code_key(NSDictionary *p) {
         [k appendFormat:@"lib:%@", lib];
     } else {
         return nil;
+    }
+    NSDictionary *opts = p[@"compile_options"];
+    if ([opts isKindOfClass:[NSDictionary class]] && opts.count) {
+        NSString *oh = json_sha256(opts);
+        if (!oh) return nil;
+        [k appendFormat:@"|opts:%@", oh];
+    }
+    NSArray *pre = p[@"preloaded_libraries"];
+    if ([pre isKindOfClass:[NSArray class]] && pre.count) {
+        NSString *ph = json_sha256(pre);
+        if (!ph) return nil;
+        [k appendFormat:@"|pre:%@", ph];
     }
     NSDictionary *fc = p[@"function_constants"];
     for (NSString *i in [fc.allKeys sortedArrayUsingSelector:@selector(compare:)])
@@ -1973,7 +2032,14 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
     if (!linked && !archives && !preloaded.count) return;
     NSMutableDictionary *p = [get_prov(pso) mutableCopy];
     if (archives) p[@"binary_archives"] = @(archives);
-    if (preloaded.count) p[@"preloaded_libraries"] = dylib_list(preloaded);
+    if (preloaded.count) {
+        p[@"preloaded_libraries"] = dylib_list(preloaded);
+        if (p[@"code_key"]) {
+            NSString *ph = json_sha256(p[@"preloaded_libraries"]);
+            p[@"code_key"] = ph && [p[@"code_key"] isKindOfClass:[NSString class]]
+                ? [p[@"code_key"] stringByAppendingFormat:@"|pre:%@", ph] : [NSNull null];
+        }
+    }
     if (linked) {
         hook_pso_class(object_getClass(pso));   // its visible function tables
         BOOL complete = lf.binaryFunctions.count == 0;     // compiled elsewhere: nothing to rebuild
@@ -2000,9 +2066,11 @@ static void pso_desc_created(id pso, MTLComputePipelineDescriptor *desc, NSStrin
         if (bid) p[@"linked_blob"] = bid;
         else [p addEntriesFromDictionary:spec];
         // the same function linked with other functions is other code (airlean.pipeline.code_id)
-        if (p[@"code_key"])
-            p[@"code_key"] = bid && [p[@"code_key"] isKindOfClass:[NSString class]]
-                ? [p[@"code_key"] stringByAppendingFormat:@"|linked:%@", bid] : [NSNull null];
+        if (p[@"code_key"]) {
+            NSString *lh = bid ?: json_sha256(spec);
+            p[@"code_key"] = lh && [p[@"code_key"] isKindOfClass:[NSString class]]
+                ? [p[@"code_key"] stringByAppendingFormat:@"|linked:%@", lh] : [NSNull null];
+        }
         p[@"linked_libraries"] = libs.array;
         p[@"note"] = complete ? @"linked-functions" : @"linked-functions(unsupported)";
         if (!complete) note_unsupported(@"compute pipeline with linkedFunctions that cannot be rebuilt");
@@ -3066,7 +3134,7 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
 #define TEX_SIG_KEYS (@[@"type", @"pixel_format", @"width", @"height", @"depth", @"mipmap_levels", \
     @"array_length", @"buffer_offset", @"bytes_per_row"])
 static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind, MTLSize grid, MTLSize tpt,
-                                  NSString *origin) {
+                                  NSString *origin, NSArray *ftables) {
     NSString *code = prov[@"code_key"];
     if (![code isKindOfClass:[NSString class]]) return nil;
     NSMutableString *sig = [NSMutableString stringWithFormat:@"%@|%@|%@|%lu,%lu,%lu|%lu,%lu,%lu",
@@ -3079,6 +3147,11 @@ static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind,
         NSDictionary *t = e->texs[k];
         [sig appendFormat:@"|x%@", k];
         for (NSString *f in TEX_SIG_KEYS) [sig appendFormat:@",%@", t[f] ?: @""];
+    }
+    if (ftables.count) {
+        NSString *fh = json_sha256(ftables);
+        if (!fh) return nil;
+        [sig appendFormat:@"|ft:%@", fh];
     }
     for (int i = 0; i < MAXB; i++) {
         if (e->bytes[i]) {
@@ -3312,7 +3385,23 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     t_waitpend = g_snapshot && (waits_pending() || enqueued_ahead(e->cb));
     NSString *skipped = nil, *sig = nil;
     if ((g_dedupe_n > 0 || g_max_bytes > 0) && !t_ind && !t_ind4 && !t_icb_pend)
-        sig = dedupe_signature(e, prov, kind, grid, tpt, origin);
+        sig = dedupe_signature(e, prov, kind, grid, tpt, origin, d[@"function_tables"]);
+    unsigned long long estBytes = 0;
+    if (g_max_bytes > 0 && g_snapshot) {
+        estBytes = 512;
+        for (int i = 0; i < MAXB; i++) {
+            id<MTLBuffer> b = e->bufs[i];
+            if (!b) continue;
+            NSUInteger alloc = b.length, off = e->offs[i];
+            NSUInteger len = alloc > off ? alloc - off : 0;
+            if (len > g_snap_max) {
+                if (g_snap_window) len = g_snap_max;
+                else continue;
+            }
+            estBytes += (unsigned long long)len;
+        }
+    }
+    unsigned long long reserved = 0;
     LOCK;
     NSUInteger seen = sig ? [g_sigs countForObject:sig] : 0;
     BOOL keep = (sig && [g_keepsigs containsObject:sig]) || kernel_is_kept(d[@"kernel"]);
@@ -3321,12 +3410,19 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         unsigned long long cap = (sig && seen > 0 && !keep)
             ? (g_max_bytes >> (seen < 30 ? seen : 30))
             : g_max_bytes;
-        if (g_out_bytes >= cap) skipped = @"budget";
+        unsigned long long used = atomic_load_explicit(&g_out_bytes, memory_order_relaxed)
+                                + atomic_load_explicit(&g_budget_reserved, memory_order_relaxed);
+        if (used >= cap) skipped = @"budget";
     }
     if (!skipped && g_dedupe_n > 0 && sig && seen >= (NSUInteger)g_dedupe_n && !keep)
         skipped = @"dedupe";
-    if (!skipped && sig)
-        [g_sigs addObject:sig];
+    if (!skipped) {
+        if (sig) [g_sigs addObject:sig];
+        if (estBytes > 0) {
+            atomic_fetch_add_explicit(&g_budget_reserved, estBytes, memory_order_relaxed);
+            reserved = estBytes;
+        }
+    }
     UNLOCK;
     t_nosnap = skipped != nil;
     NSMutableArray *bufs = [NSMutableArray array], *byts = [NSMutableArray array], *nils = [NSMutableArray array];
@@ -3533,6 +3629,7 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
     }
     if (t_copies) encode_gpu_snapshots(t_enc, enc_state(t_enc), @(seq), nil);   // e: an ICB command's state
     write_line(&g_out, d);
+    if (reserved > 0) atomic_fetch_sub_explicit(&g_budget_reserved, reserved, memory_order_relaxed);
     if (g_events_on) {
         NSMutableArray *refs = [NSMutableArray array];
         for (NSArray *a in bound) [refs addObject:bref(a[1])];
@@ -7798,6 +7895,7 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
         atomic_store_explicit(&g_seq, 0, memory_order_release);
         atomic_store_explicit(&g_evn, 0, memory_order_release);
         atomic_store_explicit(&g_out_bytes, 0, memory_order_relaxed);
+        atomic_store_explicit(&g_budget_reserved, 0, memory_order_relaxed);
         atomic_fetch_add_explicit(&g_gen, 1, memory_order_acq_rel);
         [g_sigs removeAllObjects];
         [g_counts removeAllObjects];

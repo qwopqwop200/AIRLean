@@ -1454,7 +1454,7 @@ def write_failures(rec: str | Path, notes: Optional[list] = None) -> list[str]:
             c[0] += 1
             if len(c[1]) < 5 and ("seq" in m or "n" in m):     # a meta line has neither
                 c[1].append(str(m.get("seq", m.get("n"))))
-    return [f"the recorder could not write {n} line(s) of the {f} file"
+    return [f"the recorder could not write {n} {'record(s)' if f == 'blobs' else 'line(s)'} of the {f} file"
             + (f" ({'n' if f == 'events' else 'seq'} {', '.join(ids)}{', ...' if n > len(ids) else ''})"
                if ids else "") + "; the recording is incomplete" for f, (n, ids) in sorted(lost.items())]
 
