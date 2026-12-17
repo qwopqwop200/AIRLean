@@ -119,6 +119,7 @@ import AIRLean.Fuzz.Flush
 import AIRLean.Fuzz.Check
 import AIRLean.Fuzz.Series
 import AIRLean.Fuzz.Special
+import AIRLean.Fuzz.OpsExt
 import AIRLean.Fuzz.More
 import AIRLean.Sem.Combine
 import AIRLean.Sem.Group

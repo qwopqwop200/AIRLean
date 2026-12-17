@@ -1,5 +1,6 @@
 import AIRLean.Fuzz.Special
 import AIRLean.Fuzz.SpecialVal
+import AIRLean.Fuzz.OpsExt
 import AIRLean.Bounds.Fuzz
 
 /-!
@@ -808,8 +809,8 @@ def checkAll (r : Req) : M Outcome := do
     | "nanmedian_dim" => kOrder r "nanmedian_dim"
     | "mode" => kOrder r "mode"
     | "minmax" => if (← r.str "part") == "0" then kExt r false else kExt r true
-    | _ => check r
-  | _ => check r
+    | _ => checkExt r
+  | _ => checkExt r
 
 def answerAll (line : String) : String := answerWith checkAll line
 
