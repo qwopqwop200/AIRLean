@@ -254,6 +254,8 @@ def blits_before(events: Optional[dict]) -> dict:
         lost, i = t.lost, 0
         prev, prev_n, blits = None, -1, []
         for op in t.ops:
+            if op.kind in ("indirect_args", "icb_range", "icb_exec"):
+                continue
             if op.kind != "dispatch":
                 blits.append(op)
                 continue
@@ -330,6 +332,43 @@ def _apply_blit(state: dict, img: tuple, op, buffers: dict) -> None:
         st = state[key] = Chained(hi)          # the blit wrote the whole buffer
     if st is None or data is None or not st.write(lo, data):
         state.pop(key, None)
+
+
+def resolve_indirect_from_chain(state: dict, d: Dispatch) -> Dispatch:
+    """Resolve an unresolved indirect dispatch (`dispatch_kind == "indirect"`, `extra["indirect_args"]`)
+    from chained Stage A buffer state when an earlier dispatch or blit in the same command buffer
+    wrote its 12-byte (threadgroups) or 24-byte (Metal 4 threads + tpt) indirect arguments."""
+    if d.dispatch_kind != "indirect":
+        return d
+    ia = (d.extra or {}).get("indirect_args")
+    if not isinstance(ia, dict):
+        return d
+    bid, off = ia.get("buffer"), ia.get("offset")
+    n = ia.get("len", 12)
+    if not isinstance(bid, str) or not bid or not isinstance(off, int) or off < 0 or n not in (12, 24):
+        return d
+    raw = None
+    st = state.get((d.pid, d.epoch, d.command_buffer, bid))
+    if st is not None and st.has(off, off + n):
+        raw = bytes(st.read(off, off + n))
+    else:
+        for b in (*d.buffers, *(getattr(d, "resources", None) or ())):
+            if b.buffer_id == bid and b.exact() and b.offset <= off and off + n <= b.offset + b.length:
+                raw = bytes(b.data[off - b.offset:off - b.offset + n])
+                break
+    if raw is None or len(raw) != n:
+        return d
+    import dataclasses
+    import struct
+    words = struct.unpack(f"<{n // 4}I", raw)
+    origin = (d.origin or "").replace("indirect(unresolved)", "indirect(resolved-by-chain)")
+    return dataclasses.replace(
+        d,
+        grid=words[:3],
+        threads_per_threadgroup=words[3:] if n == 24 else d.threads_per_threadgroup,
+        dispatch_kind="threads" if n == 24 else "threadgroups",
+        origin=origin,
+    )
 
 
 def chained_inputs(state: dict, d: Dispatch) -> tuple:
@@ -862,6 +901,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 break
             chain_to(wstate, d, wprev, before, events)
             wprev = d.key()
+            d = resolve_indirect_from_chain(wstate, d)
             inputs, exact = chained_inputs(wstate, d)
 
             def wforget(bs):
@@ -1000,6 +1040,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                     break
                 chain_to(state, d, prev, before, events)
                 prev = d.key()
+                d = resolve_indirect_from_chain(state, d)
                 inputs, exact = chained_inputs(state, d)
 
                 def forget(bs):
@@ -1216,9 +1257,18 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
     the inputs as SharedBytes: reading them gives bytes, holding them copies nothing."""
     import copy
     from .dispatch import LazyBytes, SharedBytes
-    if not chk.inputs_exact or not chk.inputs:
+    resolved_indirect = (d.dispatch_kind == "indirect"
+                         and chk.dispatch.dispatch_kind in ("threads", "threadgroups"))
+    if not resolved_indirect and (not chk.inputs_exact or not chk.inputs):
         return d
     d2 = copy.copy(d)
+    if resolved_indirect:
+        d2.dispatch_kind = chk.dispatch.dispatch_kind
+        d2.grid = chk.dispatch.grid
+        d2.threads_per_threadgroup = chk.dispatch.threads_per_threadgroup
+        d2.origin = chk.dispatch.origin
+    if not chk.inputs_exact or not chk.inputs:
+        return d2
     bufs = []
     for b in d.buffers:
         b2 = copy.copy(b)
