@@ -43,7 +43,8 @@ def _binding_of(d: Optional[Dispatch], bid: str) -> str:
     idx = [str(b.index) for b in d.buffers if b.buffer_id == bid]
     if idx:
         return f"buffer({','.join(idx)})"
-    tidx = [str(t["index"]) for t in (d.extra or {}).get("textures") or () if t.get("buffer") == bid]
+    tidx = [str(t["index"]) for t in (d.extra or {}).get("textures") or ()
+            if t.get("buffer") == bid or t.get("tex_id") == bid]
     return f"texture({','.join(tidx)})" if tidx else "a resource"
 
 
@@ -146,6 +147,12 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
                 if v.tier == DEFINITE:
                     shown.add(key0)
                 continue
+            if bool((t.buffers.get(p.uid) or {}).get("tex")):
+                v = Verdict(SUSPECT, what="texture access", reason="texture contents not snapshotted")
+                if progress:
+                    progress(i, len(pairs), p, v)
+                out.append(_finding(t, p, v, da, db, bid, key0))
+                continue
             aa, ab = acc_of(p.a, bid, p.uid), acc_of(p.b, bid, p.uid)
             v = decide(aa, ab, bid, lambda n: (_input_bytes(full(da), bid, n) if da else None,
                                                _input_bytes(full(db), bid, n) if db else None))
@@ -191,7 +198,9 @@ def _finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional
     """The candidate of pair p with conflict v; its tier is Lean's (obs "race": the
     conflicting bytes, v.witness)."""
     kern = db.kernel if db else (da.kernel if da else "<blit>")
-    msg = (f"{_opname(p.a, da)} and {_opname(p.b, db)} both access MTLBuffer {bid} "
+    is_tex = bool((t.buffers.get(p.uid) or {}).get("tex"))
+    res_kind = "MTLTexture" if is_tex else "MTLBuffer"
+    msg = (f"{_opname(p.a, da)} and {_opname(p.b, db)} both access {res_kind} {bid} "
            f"({_op_binding(p.a, da, bid)} / {_op_binding(p.b, db, bid)}) and are not "
            f"ordered: {p.why}")
     if v.bytes_:

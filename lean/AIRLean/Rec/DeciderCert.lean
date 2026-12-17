@@ -408,6 +408,9 @@ private def parseHzTrace (j : Json) :
     | .ok (.num _) => (r.getArrVal? 4).bind Json.getNat?
     | .ok (.bool b) => pure (if b then AIRLean.CmdOrder.stageDispatch else AIRLean.CmdOrder.stageBlit)
     | _ => pure AIRLean.CmdOrder.stageDispatch
+  let texs : Std.HashSet Nat := match j.getObjValD "textures" with
+    | .arr a => Std.HashSet.ofList (a.toList.filterMap (·.getNat?.toOption))
+    | _ => {}
   let t : AIRLean.CmdOrder.Trace := {
     cbs := ← hzRows j "cbs" fun r => do
       pure (← natAt r 0, ⟨← natAt r 1, ← optAt r 2, ← optAt r 3, ← optAt r 4, ← optAt r 5, ← boolD r 6⟩)
@@ -416,8 +419,9 @@ private def parseHzTrace (j : Json) :
     ops := ← hzRows j "ops" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← hzNatsAt r 3, ← opStage r⟩
     barriers := ← hzRows j "barriers" fun r => do
       pure ⟨← natAt r 0, ← natAt r 1, ← boolAt r 2, ← hzNatsAt r 3,
-        ← boolD r 4, ← natD0 r 5, ← natD0 r 6, ← natD0 r 7⟩
+        ← boolD r 4, ← natD0 r 5, ← natD0 r 6, ← natD0 r 7, ← boolD r 8⟩
     untracked := fun u => untr.contains u
+    isTex := fun u => texs.contains u
     fenceUpd := ← hzRows j "fence_updates" fev
     fenceWait := ← hzRows j "fence_waits" fev
     signals := ← hzRows j "signals" evc

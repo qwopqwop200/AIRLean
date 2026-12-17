@@ -594,9 +594,13 @@ structure Use where
   lb : Array Nat          -- its encoder's labels
   cs : List (Nat × Nat)   -- its encoder's indirect command buffer calls (`IcbCall`: lo, hi)
 
-/-- Metal 3 buffers-scope barriers by encoder, resource barriers by (encoder, buffer). -/
+/-- Metal 3 buffers-scope barriers by encoder, textures-scope barriers by encoder, resource
+barriers by (encoder, resource). -/
 def bufBars : HashMap Nat (List Nat) :=
   group ((t.barriers.filter fun br => !br.m4 && br.buffers).map fun br => (br.enc, br.n))
+
+def texBars : HashMap Nat (List Nat) :=
+  group ((t.barriers.filter fun br => !br.m4 && br.textures).map fun br => (br.enc, br.n))
 
 /-- The indirect command buffer calls by encoder. -/
 def callsBy : HashMap Nat (List (Nat × Nat)) :=
@@ -605,10 +609,12 @@ def callsBy : HashMap Nat (List (Nat × Nat)) :=
 def resBars : HashMap (Nat × Nat) (List Nat) :=
   group ((t.barriers.filter (!·.m4)).flatMap fun br => br.res.map fun u => ((br.enc, u), br.n))
 
-def mkUse (x : Obs) (bb : HashMap Nat (List Nat)) (cl : HashMap Nat (List (Nat × Nat))) (o : Op) (u : Nat) : Use :=
+def mkUse (t : Trace) (ix : Index) (O : Oracle) (x : Obs) (bb tb : HashMap Nat (List Nat))
+    (cl : HashMap Nat (List (Nat × Nat))) (o : Op) (u : Nat) : Use :=
   let ei := ix.enc[o.enc]?
+  let sb := if t.isTex u then tb else bb
   { o := o, w := x.w o u, r := x.r o u, fw := x.fword[o.n]? == some u, cb := ix.cb[o.cb]?, ei := ei,
-    nb := minOf ((bb.getD o.enc []).filter (o.n < ·)),
+    nb := minOf ((sb.getD o.enc []).filter (o.n < ·)),
     hh := O.hop[(Node.enc o.enc)]?, ls := O.last[(Node.enc o.enc)]?,
     hb := (List.range O.hubs.size).filter fun i => (O.hubs[i]?.map (·.2.contains (.enc o.enc))).getD false,
     hf := (List.range O.hubs.size).filter fun i => (O.hubs[i]?.map (·.1.contains (.enc o.enc))).getD false,
@@ -671,6 +677,16 @@ theorem mem_bufBars {e n : Nat} (h : n ∈ (bufBars t).getD e []) :
   simp only [Bool.and_eq_true, Bool.not_eq_true'] at hbr2
   exact ⟨br, hbr1, hbe, hbr2.1, hbr2.2, hbn⟩
 
+theorem mem_texBars {e n : Nat} (h : n ∈ (texBars t).getD e []) :
+    ∃ br ∈ t.barriers, br.enc = e ∧ br.m4 = false ∧ br.textures = true ∧ br.n = n := by
+  have h' := mem_group.mp h
+  obtain ⟨br, hbr, he⟩ := List.mem_map.mp h'
+  simp only [Prod.mk.injEq] at he
+  obtain ⟨hbe, hbn⟩ := he
+  obtain ⟨hbr1, hbr2⟩ := List.mem_filter.mp hbr
+  simp only [Bool.and_eq_true, Bool.not_eq_true'] at hbr2
+  exact ⟨br, hbr1, hbe, hbr2.1, hbr2.2, hbn⟩
+
 theorem mem_resBars {e u n : Nat} (h : n ∈ (resBars t).getD (e, u) []) :
     ∃ br ∈ t.barriers, br.enc = e ∧ br.m4 = false ∧ u ∈ br.res ∧ br.n = n := by
   have h' := mem_group.mp h
@@ -695,7 +711,8 @@ theorem pred_E {g : Graph} (hg : g = graph t mw (index t) true) :
 /-- **Each cheap condition is a real ordering**: `quick` says "ordered" only when `verdict` does. -/
 theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) {O : Oracle}
     (hO : O.Ok (graph t mw (index t) true) (index t)) {a b : Op} {u : Nat}
-    (h : quick t O (resBars t) (mkUse (index t) O x (bufBars t) (callsBy t) a u) (mkUse (index t) O x (bufBars t) (callsBy t) b u) u = true) :
+    (h : quick t O (resBars t) (mkUse t (index t) O x (bufBars t) (texBars t) (callsBy t) a u)
+      (mkUse t (index t) O x (bufBars t) (texBars t) (callsBy t) b u) u = true) :
     verdict t mw a b u = .ordered := by
   suffices hc : FwdOrd t mw (Star (GE t mw true)) a b u by
     unfold verdict verdictR
@@ -722,8 +739,15 @@ theorem quick_ordered (hwf : wfB t = true) (hok : trackedOk t (index t) = true) 
       simp only [Bool.and_eq_true, decide_eq_true_eq] at this
       exact this ⟨hlo, hhi⟩
     · obtain ⟨hn1, hn2⟩ := minAbove_spec hn
-      obtain ⟨br, hbr, hbe, hm4, hbb, rfl⟩ := mem_bufBars t hn1
-      exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, hn2, hlt, hm4, Or.inl hbb⟩))
+      cases ht : t.isTex u with
+      | true =>
+        simp only [ht, ↓reduceIte] at hn1
+        obtain ⟨br, hbr, hbe, hm4, hbt, rfl⟩ := mem_texBars t hn1
+        exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, hn2, hlt, hm4, Or.inl (by simp [Barrier.coversScope, ht, hbt])⟩))
+      | false =>
+        simp only [ht, Bool.false_eq_true, ↓reduceIte] at hn1
+        obtain ⟨br, hbr, hbe, hm4, hbb, rfl⟩ := mem_bufBars t hn1
+        exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, hn2, hlt, hm4, Or.inl (by simp [Barrier.coversScope, ht, hbb])⟩))
     · obtain ⟨br, hbr, hbe, hm4, hbu, rfl⟩ := mem_resBars t hn
       exact Or.inr (Or.inr (Or.inl ⟨br, hbr, hbe, hlt.1, hlt.2, hm4, Or.inr hbu⟩))
   · rename_i hne
@@ -869,11 +893,12 @@ buffers never committed left out). -/
 def uses (t : Trace) (x : Obs) (O : Oracle) : List (Nat × Use) :=
   let ix := index t
   let bb := bufBars t
+  let tb := texBars t
   let cl := callsBy t
   t.ops.flatMap fun o =>
     if (match ix.cb[o.cb]? with | some c => c.commit.isNone | none => false) then []
     else o.bufs.filterMap fun u =>
-      if !x.acc o u then none else some (u, mkUse ix O x bb cl o u)
+      if !x.acc o u then none else some (u, mkUse t ix O x bb tb cl o u)
 
 /-- The encoders in creation order. -/
 def encOrder (t : Trace) : List Nat :=
@@ -1009,8 +1034,8 @@ theorem ctx_ok : (oracle (graph t mw (index t) true) (index t) (encOrder t)).Ok
 theorem check_sees {a b : Op} {u : Nat} (hc : Cand t x a b u) (hv : verdict t mw a b u ≠ .ordered)
     (st : St) :
     Sees (ctx t mw cap budget) a.n b.n u (check (ctx t mw cap budget)
-      (mkUse (index t) (ctx t mw cap budget).O x (bufBars t) (callsBy t) a u)
-      (mkUse (index t) (ctx t mw cap budget).O x (bufBars t) (callsBy t) b u) u st) := by
+      (mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) a u)
+      (mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) b u) u st) := by
   obtain ⟨_, _, hab, _, _, _, _, _, _, hw, hr, hfw⟩ := hc
   unfold check
   rw [ite_eq_left]
@@ -1047,7 +1072,7 @@ theorem pairs_complete {a b : Op} {u : Nat} (hc : Cand t x a b u) (hv : verdict 
     (∃ r, r ≠ .ok .ordered ∧ (a.n, b.n, u, r) ∈ (pairs t mw x cap budget).out) ∨
       cap ≤ (pairs t mw x cap budget).n := by
   have huse : ∀ o, o ∈ t.ops → ¬ Dead t o → u ∈ o.bufs → x.acc o u = true →
-      (u, mkUse (index t) (ctx t mw cap budget).O x (bufBars t) (callsBy t) o u) ∈ uses t x (ctx t mw cap budget).O := by
+      (u, mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) o u) ∈ uses t x (ctx t mw cap budget).O := by
     intro o ho hd hu hm
     unfold uses
     refine List.mem_flatMap.mpr ⟨o, ho, ?_⟩
@@ -1072,8 +1097,8 @@ theorem pairs_complete {a b : Op} {u : Nat} (hc : Cand t x a b u) (hv : verdict 
     | some l => rfl
   have hP : ∀ st, Sees (ctx t mw cap budget) a.n b.n u
       (pairsGo (ctx t mw cap budget) u ((group L).getD u []) st) := fun st =>
-    pairsGo_sees _ u (a := mkUse (index t) (ctx t mw cap budget).O x (bufBars t) (callsBy t) a u)
-      (b := mkUse (index t) (ctx t mw cap budget).O x (bufBars t) (callsBy t) b u) hab
+    pairsGo_sees _ u (a := mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) a u)
+      (b := mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) b u) hab
       (fun st => check_sees t mw x cap budget hc hv st) _ st hA hB
   exact fold_sees _ hP _ _ (HashMap.mem_toList_iff_getElem?_eq_some.mpr hsome)
 

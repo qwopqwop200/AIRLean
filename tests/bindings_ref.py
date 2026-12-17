@@ -68,7 +68,8 @@ def _tex_idx(d, bid: str) -> list[int]:
         return []
     texs = (getattr(d, "extra", None) or {}).get("textures") or []
     return [t["index"] for t in texs
-            if isinstance(t, dict) and isinstance(t.get("index"), int) and t.get("buffer") == bid]
+            if isinstance(t, dict) and isinstance(t.get("index"), int)
+            and (t.get("buffer") == bid or t.get("tex_id") == bid)]
 
 
 def only_reads(d, bid: str, modes) -> bool:

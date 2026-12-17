@@ -39,7 +39,7 @@ def lean_trace(t: Trace) -> dict:
     """Trace t as `CmdOrder.Trace` for hazardcheck, for a trace built in memory (tests): its
     `ops` rows also give what Lean reads the binding facts from (HazardBindRead.opsOfRows: the
     kind, `seq`, the bindings and a blit's destination); Lean adds `may_write` and `mlx`."""
-    return {
+    out = {
         "cbs": [[cb, c.get("q") or 0, c.get("commit"), c.get("host"), c.get("complete"),
                  c.get("enqueue"), bool(c.get("mtl4"))] for cb, c in t.cbs.items()],
         "encs": [[e, i["cb"], i["n"], i["kind"] == "compute", i["concurrent"],
@@ -55,7 +55,9 @@ def lean_trace(t: Trace) -> dict:
         ],
         "barriers": [([e, n, False, [], True, scope[1], scope[2], scope[3]]
                       if isinstance(scope, tuple) and scope and scope[0] == "mtl4"
-                      else [e, n, res is None and bool((scope or 0) & 1), sorted(res or ())])
+                      else ([e, n, bool((scope or 0) & 1), [], False, 0, 0, 0, True]
+                            if res is None and bool((scope or 0) & 2)
+                            else [e, n, res is None and bool((scope or 0) & 1), sorted(res or ())]))
                      for e, i in t.encs.items() for n, scope, res in i["barriers"]],
         "q_barriers": [list(x) for x in t.q_barriers],
         "fence_updates": [([u[0], u[1], f, u[2]] if len(u) > 2 and u[2] is not None else [u[0], u[1], f])
@@ -68,6 +70,10 @@ def lean_trace(t: Trace) -> dict:
         "host_signals": [list(x) for x in t.host_signals],
         "icb_calls": icb_calls(t),
     }
+    texs = sorted(int(u) for u, b in t.buffers.items() if b.get("tex"))
+    if texs:
+        out["textures"] = texs
+    return out
 
 
 def icb_calls(t: Trace) -> list:

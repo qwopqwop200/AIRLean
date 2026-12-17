@@ -116,6 +116,9 @@ def rows {β : Type} (j : Json) (k : String) (f : Json → Except String β) : E
 
 def parseTrace (j : Json) : Except String (Trace × (Op → Nat → Bool)) := do
   let untr : Std.HashSet Nat := Std.HashSet.ofList ((← arr j "untracked").toList.filterMap (·.getNat?.toOption))
+  let texs : Std.HashSet Nat := match j.getObjValD "textures" with
+    | .arr a => Std.HashSet.ofList (a.toList.filterMap (·.getNat?.toOption))
+    | _ => {}
   let mwl : Std.HashSet (Nat × Nat) := Std.HashSet.ofList (← rows j "may_write" fun r => do pure (← natAt r 0, ← natAt r 1))
   let evc (r : Json) : Except String EvCmd := do
     pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natAt r 3⟩
@@ -144,8 +147,9 @@ def parseTrace (j : Json) : Except String (Trace × (Op → Nat → Bool)) := do
     ops := ← rows j "ops" fun r => do pure ⟨← natAt r 0, ← natAt r 1, ← natAt r 2, ← natsAt r 3, ← opStage r⟩
     barriers := ← rows j "barriers" fun r => do
       pure ⟨← natAt r 0, ← natAt r 1, ← boolAt r 2, ← natsAt r 3,
-        ← boolD r 4, ← natD0 r 5, ← natD0 r 6, ← natD0 r 7⟩
+        ← boolD r 4, ← natD0 r 5, ← natD0 r 6, ← natD0 r 7, ← boolD r 8⟩
     untracked := fun u => untr.contains u
+    isTex := fun u => texs.contains u
     fenceUpd := ← rows j "fence_updates" fev
     fenceWait := ← rows j "fence_waits" fev
     signals := ← rows j "signals" evc
