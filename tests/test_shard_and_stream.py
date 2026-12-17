@@ -190,3 +190,112 @@ def test_h8_streaming_corrupt_segment_counted_not_analysed(tmp_path: Path) -> No
     assert batch[0].analysed is False
     assert sa.summary.segments_dropped == 1
     assert sa.summary.coverage.not_analysed[DROPPED_CATEGORY] >= 1
+
+
+def test_a6_merge_schema_v1_filtered_notes_and_lean_guard(tmp_path: Path) -> None:
+    """A6: merged reports validate against findings-v1.json, normalize Lean's 'filtered' key,
+    preserve notes/exit_code/lean_no_checker, work with `airlean report` & `airlean diff`, and
+    demote forged DEFINITE findings via Lean verdictcheck."""
+    import jsonschema
+    from airlean import cli
+    from airlean.paths import REPO
+
+    schema = json.loads((REPO / "docs" / "schema" / "findings-v1.json").read_text())
+
+    # 1. Two complete shards using Lean's "filtered" category (2 total launches, 1 per shard)
+    s1 = {
+        "schema": "airlean-findings", "schema_version": 1, "airlean_version": "0.1.0",
+        "exit_code": 0, "notes": [], "stats": {"sem:analyzed": 1}, "not_analysed": [],
+        "coverage": {
+            "launches": 2, "full": 1, "sampled": [], "time_limited": [], "generated_inputs": 0,
+            "represented": 0, "from_cache": 0, "apple_replayed": 0,
+            "not_analysed": {"filtered": 1}, "apple_not_replayed": {}, "replay_failed": {},
+            "lean_cannot_check": {}, "lean_no_checker": {"custom": 1},
+            "inter_dispatch": "checked", "gpu_validation": "not run (--no-gpu)",
+            "recording": [], "recorder": [], "recorder_counts": {},
+        },
+        "findings": [],
+        "shard": {"index": 1, "total": 2, "selected": 1, "total_launches": 2},
+    }
+    s2 = {
+        **s1,
+        "coverage": {**s1["coverage"], "lean_no_checker": {}},
+        "shard": {"index": 2, "total": 2, "selected": 1, "total_launches": 2},
+    }
+    merged = merge_json_reports([s1, s2])
+    jsonschema.validate(merged, schema)
+    assert merged["exit_code"] == 0
+    assert merged["coverage"]["launches"] == 2
+    assert merged["coverage"]["full"] == 2
+    assert "filtered" not in merged["coverage"]["not_analysed"]
+    assert merged["coverage"]["lean_no_checker"] == {"custom": 1}
+
+    # Compatible with `airlean report` and `airlean diff`
+    mp = tmp_path / "merged.json"
+    mp.write_text(json.dumps(merged))
+    r_rep = subprocess.run([sys.executable, "-m", "airlean", "report", str(mp), "--format", "markdown"],
+                           capture_output=True, text=True)
+    assert r_rep.returncode == 0, r_rep.stderr
+    r_diff = subprocess.run([sys.executable, "-m", "airlean", "diff", str(mp), str(mp)],
+                            capture_output=True, text=True)
+    assert r_diff.returncode == 0, r_diff.stderr
+
+    # 2. Tool failure (exit 4) and notes propagate through merge
+    s_err = {**s2, "exit_code": 4, "notes": ["verdictcheck crashed"]}
+    m_err = merge_json_reports([s1, s_err])
+    jsonschema.validate(m_err, schema)
+    assert m_err["exit_code"] == 4
+    assert "verdictcheck crashed" in m_err["notes"]
+
+    # 3. Forged DEFINITE finding with in-bounds OOB is demoted to SUSPECT by Lean verdictcheck
+    forged = {
+        "kind": "oob-read", "tier": DEFINITE, "kernel": "k", "message": "forged", "line": 1,
+        "details": {"source": "sem", "alloc": "buffer(0)", "offset": 4, "bytes": 4, "size": 16},
+    }
+    m_forged = merge_json_reports([{**s1, "findings": [forged]}, s2])
+    jsonschema.validate(m_forged, schema)
+    assert m_forged["findings"][0]["tier"] == "suspect"
+    assert m_forged["exit_code"] == 0
+
+    # Verify CLI `airlean stream` accepts --poll-interval and --no-gpu
+    p = cli.build_parser()
+    ns = p.parse_args(["stream", str(tmp_path), "--once", "--no-gpu", "--poll-interval", "0.05"])
+    assert ns.poll_interval == 0.05 and ns.no_gpu is True
+
+
+def test_a6_stream_propagates_status_tolerates_partial_meta_and_schema_v1(tmp_path: Path) -> None:
+    """A6: stream tolerates half-written meta JSON, propagates Analysis.status tool failures (exit 4)
+    and untrusted notes (exit 3), and emits findings-v1.json-compliant output."""
+    import jsonschema
+    from airlean.errors import RunStatus
+    from airlean.paths import REPO
+    from airlean.stream import _segment_closed
+
+    schema = json.loads((REPO / "docs" / "schema" / "findings-v1.json").read_text())
+
+    # Half-written meta line must not crash _segment_closed
+    partial_dir = tmp_path / "partial_meta"
+    partial_dir.mkdir()
+    pseg = partial_dir / "seg-00.jsonl"
+    _write_fake_segment(pseg, 1, closed=False)
+    Path(str(pseg) + ".meta.jsonl").write_text('{"phase": "start"\n{"phase": "exit", "pid": 1}\n')
+    assert _segment_closed(pseg, [pseg], 10.0, 0.0) is True
+
+    # Segment with tool_failures in Analysis.status must exit 4 and preserve notes
+    run_dir = tmp_path / "fail_run"
+    run_dir.mkdir()
+    seg = run_dir / "seg-00.jsonl"
+    _write_fake_segment(seg, 1, closed=True)
+
+    def _fail_runner(ds, _path, _opts):
+        return Analysis(
+            coverage=Coverage(launches=len(ds), full=0),
+            status=RunStatus(tool_failures=["stage-b executable failed"]),
+        )
+
+    summary = analyze_stream(run_dir, once=True, runner=_fail_runner)
+    assert summary.exit_code() == 4
+    doc = summary.to_dict()
+    jsonschema.validate(doc, schema)
+    assert doc["exit_code"] == 4
+    assert any("stage-b executable failed" in n for n in doc["notes"])

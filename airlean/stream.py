@@ -1,25 +1,31 @@
-"""Streaming incremental analysis over rotated recording segments (H8).
+"""Streaming incremental analysis over rotated recording segments (H8 / A6).
 
 Watches a directory for rotated recording segments (produced by `mtlrec_rotate`),
 analyses each closed segment incrementally, and explicitly counts any dropped,
-unreadable, or rotated-away segment under `coverage.not_analysed` so a streaming
-run never reports a false clean when segments were missed.
+unreadable, or rotated-away segment under `coverage.not_analysed` and `status.untrusted`
+so a streaming run never reports a false clean when segments were missed or failed.
 """
 
 from __future__ import annotations
 
 import json
+import os
+import platform
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
+from . import errors
 from .analyze import Analysis, Coverage, Options, run_pipeline
-from .dispatch import load_jsonl
-from .findings import merge_findings
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
+from .errors import RunStatus
+from .findings import group_findings, merge_findings
 
 SIDE_SUFFIXES = (".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs")
 DROPPED_CATEGORY = "streaming segment dropped"
+_MAX_STREAM_LINE_BYTES = 128 << 20
 
 
 @dataclass
@@ -39,26 +45,66 @@ class StreamSummary:
     dropped_reasons: list[tuple[str, str]] = field(default_factory=list)
     findings: list = field(default_factory=list)
     coverage: Coverage = field(default_factory=Coverage)
+    status: RunStatus = field(default_factory=RunStatus)
+    stats: Counter = field(default_factory=Counter)
+    not_analysed: list = field(default_factory=list)
     results: list[SegmentResult] = field(default_factory=list)
     elapsed_s: float = 0.0
 
-    def to_dict(self) -> dict:
+    def exit_code(self, fail_on: str | frozenset = DEFINITE) -> int:
+        if isinstance(fail_on, str):
+            tiers = (
+                frozenset({CONFIRMED}) if fail_on == CONFIRMED else
+                frozenset({CONFIRMED, DEFINITE, SUSPECT}) if fail_on == SUSPECT else
+                errors.FAIL_ON
+            )
+        else:
+            tiers = fail_on
+        return errors.exit_code(self.findings, self.status, tiers)
+
+    def to_dict(self, fail_on: str = DEFINITE) -> dict:
+        try:
+            from importlib.metadata import version as _pkg_ver
+            ver = _pkg_ver("airlean")
+        except Exception:  # noqa: BLE001
+            ver = "0.0.0"
+        group = {id(f): i for i, g in enumerate(group_findings(self.findings), 1) for f in g}
+        findings_out = []
+        for f in self.findings:
+            fd = f.to_dict() if hasattr(f, "to_dict") else {
+                "kind": f.kind, "tier": f.tier, "kernel": f.kernel, "message": f.message,
+                "line": f.line, "src": getattr(f, "src", ""), "thread": getattr(f, "thread", None),
+                "other_thread": getattr(f, "other_thread", None), "address": getattr(f, "address", ""),
+                "dispatch_origin": getattr(f, "dispatch_origin", ""), "details": dict(f.details or {}),
+            }
+            fd["group"] = group.get(id(f), 1)
+            findings_out.append(fd)
         return {
+            "schema": "airlean-findings",
+            "schema_version": 1,
+            "airlean_version": ver,
+            "environment": {
+                "python": platform.python_version(),
+                "macos": platform.mac_ver()[0] or None,
+                "macos_build": None,
+                "machine": platform.machine(),
+                "gpu": None,
+                "metal_compiler": None,
+                "xcode": None,
+                "airlean_commit": None,
+                "libraries": [],
+                "recorded": [],
+            },
+            "cwd": os.getcwd(),
+            "exit_code": self.exit_code(fail_on),
+            "notes": self.status.notes(),
+            "stats": dict(sorted(self.stats.items())),
+            "coverage": self.coverage.to_dict(),
+            "findings": findings_out,
+            "not_analysed": [{"kernel": k, "reason": r} for k, r in sorted(set(self.not_analysed))],
             "segments_analysed": self.segments_analysed,
             "segments_dropped": self.segments_dropped,
             "dropped_reasons": [{"segment": s, "reason": r} for s, r in self.dropped_reasons],
-            "findings": [
-                {
-                    "kind": f.kind,
-                    "tier": f.tier,
-                    "kernel": f.kernel,
-                    "line": f.line,
-                    "message": f.message,
-                    "details": dict(f.details or {}),
-                }
-                for f in self.findings
-            ],
-            "coverage": self.coverage.to_dict(),
             "elapsed_s": round(self.elapsed_s, 3),
         }
 
@@ -72,16 +118,25 @@ def is_segment_file(p: Path) -> bool:
 
 def _segment_closed(p: Path, all_segments: list[Path], settle_s: float, now: float) -> bool:
     """Return True if segment `p` is ready to analyse (has an exit/crashed meta line,
-    a newer segment already exists, or mtime is older than `settle_s`)."""
+    a newer segment already exists, or mtime is older than `settle_s`). Streams line-by-line
+    and ignores truncated/half-written meta JSON lines."""
     meta = Path(str(p) + ".meta.jsonl")
     if meta.exists():
         try:
-            for line in meta.read_text(errors="ignore").splitlines():
-                if not line.strip():
-                    continue
-                obj = json.loads(line)
-                if obj.get("phase") in ("exit", "crashed"):
-                    return True
+            with open(meta, "r", encoding="utf-8", errors="ignore") as fh:
+                while True:
+                    line = fh.readline(_MAX_STREAM_LINE_BYTES)
+                    if not line:
+                        break
+                    s = line.strip()
+                    if not s:
+                        continue
+                    try:
+                        obj = json.loads(s)
+                    except (json.JSONDecodeError, ValueError):
+                        continue
+                    if isinstance(obj, dict) and obj.get("phase") in ("exit", "crashed"):
+                        return True
         except OSError:
             pass
     if all_segments and p != all_segments[-1]:
@@ -92,11 +147,20 @@ def _segment_closed(p: Path, all_segments: list[Path], settle_s: float, now: flo
         return False
 
 
+def _count_nonempty_lines(p: Path) -> int:
+    """Count non-empty lines by streaming rather than loading the full segment into RAM."""
+    n = 0
+    with open(p, "r", encoding="utf-8", errors="ignore") as fh:
+        for line in fh:
+            if line.strip():
+                n += 1
+    return n
+
+
 def _count_segment_launches(p: Path) -> int:
     """Best-effort dispatch count for a dropped segment (at least 1 so dropped work is never hidden)."""
     try:
-        n = sum(1 for line in p.read_text(errors="ignore").splitlines() if line.strip())
-        return max(1, n)
+        return max(1, _count_nonempty_lines(p))
     except OSError:
         return 1
 
@@ -122,6 +186,18 @@ def _merge_coverage(dst: Coverage, src: Coverage) -> None:
     for note in src.recorder:
         if note not in dst.recorder:
             dst.recorder.append(note)
+
+
+def _merge_status(dst: RunStatus, src: RunStatus, seg_name: str) -> None:
+    dst.interrupted = dst.interrupted or src.interrupted
+    for tf in src.tool_failures:
+        msg = f"{seg_name}: {tf}"
+        if msg not in dst.tool_failures:
+            dst.tool_failures.append(msg)
+    for u in src.untrusted:
+        msg = f"{seg_name}: {u}"
+        if msg not in dst.untrusted:
+            dst.untrusted.append(msg)
 
 
 class StreamAnalyzer:
@@ -159,7 +235,10 @@ class StreamAnalyzer:
         self.summary.dropped_reasons.append((seg.name, reason))
         self.summary.coverage.launches += n
         self.summary.coverage.not_analysed[DROPPED_CATEGORY] += n
-        self.summary.coverage.recording.append(f"{seg.name}: {reason}")
+        note = f"{seg.name}: {reason}"
+        self.summary.coverage.recording.append(note)
+        if note not in self.summary.status.untrusted:
+            self.summary.status.untrusted.append(note)
         sr = SegmentResult(path=seg, analysed=False, launches=n, dropped_reason=reason)
         self.summary.results.append(sr)
         return sr
@@ -187,7 +266,7 @@ class StreamAnalyzer:
                 batch.append(self._record_drop(seg, "segment removed before analysis", count=1))
                 continue
             try:
-                raw_lines = sum(1 for ln in seg.read_text(errors="ignore").splitlines() if ln.strip())
+                raw_lines = _count_nonempty_lines(seg)
                 ds = load_jsonl(seg)
                 if raw_lines > 0 and len(ds) == 0:
                     raise ValueError(f"all {raw_lines} line(s) unreadable or corrupt")
@@ -199,10 +278,16 @@ class StreamAnalyzer:
             self.summary.segments_analysed += 1
             self.summary.findings = merge_findings(self.summary.findings + res.findings)
             _merge_coverage(self.summary.coverage, res.coverage)
+            _merge_status(self.summary.status, res.status, seg.name)
+            self.summary.stats.update(res.stats)
+            self.summary.not_analysed.extend(res.not_analysed)
             if raw_lines > len(ds):
                 dropped_lines = raw_lines - len(ds)
                 self.summary.coverage.launches += dropped_lines
                 self.summary.coverage.not_analysed[DROPPED_CATEGORY] += dropped_lines
+                msg = f"{seg.name}: {dropped_lines} unreadable line(s) skipped"
+                if msg not in self.summary.status.untrusted:
+                    self.summary.status.untrusted.append(msg)
             sr = SegmentResult(
                 path=seg,
                 analysed=True,
@@ -253,3 +338,16 @@ def analyze_stream(
             time.sleep(poll_interval_s)
     sa.summary.elapsed_s = time.monotonic() - t0
     return sa.summary
+
+
+__all__ = [
+    "CONFIRMED",
+    "DEFINITE",
+    "DROPPED_CATEGORY",
+    "SIDE_SUFFIXES",
+    "SegmentResult",
+    "StreamAnalyzer",
+    "StreamSummary",
+    "analyze_stream",
+    "is_segment_file",
+]

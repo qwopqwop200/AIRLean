@@ -928,8 +928,6 @@ def cmd_analyze(a) -> int:
             shard_ds = partition_dispatches(all_ds, idx, total)
             a._shard_only = {d.key() for d in shard_ds}
             a._shard_meta = {"index": idx, "total": total, "selected": len(shard_ds), "total_launches": len(all_ds)}
-            if idx > 1:
-                a.no_hazard = True
         res = _analyze_and_print(all_ds, a, rec, path=rec)
         if a.perf:
             perf_channel(rec, gpu=not a.no_gpu and (not a.untrusted or a.allow_gpu))
@@ -948,29 +946,37 @@ def cmd_merge(a) -> int:
         print(json.dumps(merged, indent=2))
     else:
         print(f"merged {len(a.inputs)} shard report(s) into {a.output}")
-    st = merged.get("status") or {}
-    if st.get("untrusted") or st.get("interrupted"):
-        return UNTRUSTED
-    summary = merged.get("summary") or {}
-    if summary.get(CONFIRMED, 0) or summary.get(DEFINITE, 0):
-        return 1
-    return 0
+    return int(merged["exit_code"])
 
 
 def cmd_stream(a) -> int:
     from .analyze import Options
     from .stream import analyze_stream
-    opts = pipeline_options(a) if hasattr(a, "no_gpu") else Options()
+    opts = Options(
+        gpu=not getattr(a, "no_gpu", False),
+        sem=not getattr(a, "no_sem", False),
+        hazard=not getattr(a, "no_hazard", False),
+        symb=bool(getattr(a, "symbolic", False)),
+        triage=bool(getattr(a, "triage", False)),
+        repeats=int(getattr(a, "repeats", 3)),
+        workers=int(getattr(a, "workers", 8)),
+        sem_time_limit=getattr(a, "sem_time_limit", None) or (10 if getattr(a, "quick", False) else 60),
+        max_per_kernel=(2 if getattr(a, "quick", False) else 0)
+        if getattr(a, "max_per_kernel", None) is None else a.max_per_kernel,
+        threadgroups=getattr(a, "threadgroups", None),
+    )
     res = analyze_stream(
         a.directory,
         pattern=a.pattern,
         options=opts,
         max_pending=a.max_pending,
         settle_s=a.settle,
+        poll_interval_s=a.poll_interval,
         duration_s=a.duration,
         once=a.once,
     )
-    doc = res.to_dict()
+    fail_on = getattr(a, "fail_on", DEFINITE)
+    doc = res.to_dict(fail_on=fail_on)
     if a.json == "-":
         print(json.dumps(doc, indent=2))
     elif a.json:
@@ -981,11 +987,7 @@ def cmd_stream(a) -> int:
             f"stream: {res.segments_analysed} segment(s) analysed, "
             f"{res.segments_dropped} dropped, {len(res.findings)} finding(s)"
         )
-    if res.segments_dropped > 0:
-        return UNTRUSTED
-    if any(f.tier in (CONFIRMED, DEFINITE) for f in res.findings):
-        return 1
-    return 0
+    return _finish(res.findings, res.status, fail_on)
 
 
 def perf_channel(rec, gpu: bool) -> None:
@@ -2088,9 +2090,16 @@ def build_parser() -> argparse.ArgumentParser:
                     help="max queued closed segments before dropping oldest as not analysed (default: 8)")
     st.add_argument("--settle", type=float, default=0.25,
                     help="seconds a segment without an exit meta line must be idle before analysis")
+    st.add_argument("--poll-interval", type=float, default=0.1,
+                    help="seconds between directory polls when streaming continuously (default: 0.1)")
     st.add_argument("--duration", type=float, default=None, help="stop polling after N seconds")
     st.add_argument("--once", action="store_true", help="analyse currently present segments and exit")
     st.add_argument("--json", metavar="FILE", default=None, help="write JSON summary to FILE (or '-')")
+    st.add_argument("--fail-on", choices=("confirmed", "definite", "suspect"), default="definite",
+                    help="minimum finding tier that exits 1 (default: definite)")
+    _common(st)
+    _stage_opts(st)
+    _time_opts(st)
     st.set_defaults(fn=cmd_stream)
 
     vf = sub.add_parser("verify", description="re-check witness certificates written by --witness: "
