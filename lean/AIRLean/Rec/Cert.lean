@@ -136,11 +136,57 @@ def shaJson (r : Recording) (s : Option Src) (n : Option Nat) : IO (Option Strin
   let b ← r.bytes s
   return some (Sha256.hex (Sha256.hash (b.extract 0 (n.getD b.size))))
 
+/-- Pure binding-identity check for one certificate input entry against recorded binding `b`:
+requires matching `index` and explicit `buffer_id`, and in v2 also requires matching `length`.
+Missing fields fail closed (`false`). -/
+def inputBindingOk (v2 : Bool) (x : Json) (b : Binding) : Bool :=
+  match (get? x "index").bind intOf, get? x "buffer_id" with
+  | some idx, some (.str bid) =>
+    idx == b.index && bid == b.bufferId &&
+    (!v2 || (get? x "length").bind natOf == some b.length)
+  | _, _ => false
+
+theorem inputBindingOk_sound {v2 : Bool} {x : Json} {b : Binding}
+    (h : inputBindingOk v2 x b = true) :
+    (get? x "index").bind intOf = some b.index ∧
+    get? x "buffer_id" = some (.str b.bufferId) ∧
+    (v2 = true → (get? x "length").bind natOf = some b.length) := by
+  unfold inputBindingOk at h
+  split at h
+  · rename_i idx bid hidx hbid
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.or_eq_true, Bool.not_eq_true'] at h
+    obtain ⟨⟨rfl, rfl⟩, hlen⟩ := h
+    refine ⟨hidx, hbid, fun hv2 => ?_⟩
+    cases hlen with
+    | inl hfalse => rw [hv2] at hfalse; cases hfalse
+    | inr hok => exact hok
+  · cases h
+
+/-- Pure tier-field check on `finding`: v2 requires explicit `"definite"` or `"confirmed"`;
+v1 allows an absent `tier` field for backwards compatibility. -/
+def tierFieldOk (v2 : Bool) (f : Json) : Bool :=
+  match get? f "tier" with
+  | some (.str t) => t == DEFINITE || t == CONFIRMED
+  | none => !v2
+  | some _ => false
+
+theorem tierFieldOk_v2_sound {f : Json} (h : tierFieldOk true f = true) :
+    get? f "tier" = some (.str DEFINITE) ∨ get? f "tier" = some (.str CONFIRMED) := by
+  unfold tierFieldOk at h
+  split at h
+  · rename_i t ht
+    simp only [Bool.or_eq_true, beq_iff_eq] at h
+    rcases h with rfl | rfl
+    · exact .inl ht
+    · exact .inr ht
+  · cases h
+  · cases h
+
 /-- Check one input entry against binding `b` of the recording. -/
 def checkInput (r : Recording) (v2 : Bool) (x : Json) (b : Binding) : CheckM Unit := do
   let w := s!"input buffer({b.index}) {b.bufferId}"
-  let index ← need ((get? x "index").getD .null |>.getInt?)
-  if index != b.index || ((get? x "buffer_id").map (· != .str b.bufferId)).getD false then
+  let _ ← need ((get? x "index").getD .null |>.getInt?)
+  if !inputBindingOk v2 x b then
     unchecked "the inputs differ from the recorded bindings"
   let sha := match get? x "sha256" with | some (.str s) => some s | _ => none
   let beforeSha := match get? x "before_sha256" with | some (.str s) => some s | _ => none
@@ -164,26 +210,46 @@ def checkInput (r : Recording) (v2 : Bool) (x : Json) (b : Binding) : CheckM Uni
       unchecked s!"{w}: the recording holds {data.size} of its bytes, not the {n} the certificate names"
     if (← shaJson r (some data) (some n)) != sha then
       unchecked s!"{w}: the bytes differ from the certificate's"
-    if let some bs := beforeSha then
-      let some before := b.before | unchecked s!"{w}: the recording holds no bytes before its offset"
+    match beforeSha, b.before with
+    | some bs, some before =>
       if v2 && nat? "before_bytes" != some before.size then
         unchecked s!"{w}: the bytes before its offset differ from the certificate's"
       if (← shaJson r (some before) none) != some bs then
         unchecked s!"{w}: the bytes before its offset differ from the certificate's"
+    | some _, none =>
+      unchecked s!"{w}: the recording holds no bytes before its offset"
+    | none, some _ =>
+      if v2 then unchecked s!"{w}: the certificate omits before_sha256 for recorded pre-offset bytes"
+    | none, none => pure ()
   | _ => unchecked "the certificate is malformed"
 
-/-- Why the tensor extents the certificate gives its inputs (`extent`, `extent_src`; an input
-without them is not compared) are not the ones Lean reads from the recording, if they are not. -/
-def extentsDiffer (d : Dispatch) (inputs : Array Json) : Option String := Id.run do
-  for (x, b) in inputs.zip (bindings d) do
-    let some e := get? x "extent" | continue
+/-- Single-binding tensor extent check (`extentsDiffer`): in v2, omitting `"extent"` when the
+recording records one fails closed. -/
+def extentEntryDiffer (v2 : Bool) (x : Json) (b : Binding) : Option String :=
+  match get? x "extent" with
+  | none =>
+    if v2 && b.extent.isSome then
+      some s!"input buffer({b.index}): the certificate omits the recorded tensor extent"
+    else none
+  | some e =>
     let lean : Json := match b.extent with
       | some (lo, hi) => .arr #[.num lo, .num hi]
       | none => .null
     let src : Json := match b.extentSrc with | some s => .str s | none => .null
     if e != lean || (get? x "extent_src").getD .null != src then
-      return some s!"input buffer({b.index}): the tensor extent differs from the certificate's"
-  return none
+      some s!"input buffer({b.index}): the tensor extent differs from the certificate's"
+    else none
+
+theorem extentEntryDiffer_v2_missing {x : Json} {b : Binding}
+    (hb : b.extent.isSome = true) (hx : get? x "extent" = none) :
+    (extentEntryDiffer true x b).isSome = true := by
+  unfold extentEntryDiffer
+  simp [hx, hb]
+
+/-- Why the tensor extents the certificate gives its inputs (`extent`, `extent_src`) are not the
+ones Lean reads from the recording, if they are not. -/
+def extentsDiffer (v2 : Bool) (d : Dispatch) (inputs : Array Json) : Option String :=
+  (inputs.zip (bindings d)).findSome? fun (x, b) => extentEntryDiffer v2 x b
 
 /-- The last step for a certificate whose recording line, launch, witness, inputs and AIR all
 match: (certificate, recording, launch, its raw line, AIR path). -/
@@ -211,9 +277,8 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
   let key ← need (do
     let n k := (c.getObjValD k).getNat?
     return (← n "pid", ← n "epoch", ← n "seq"))
-  if let some t := get? f "tier" then
-    if t != .str DEFINITE && t != .str CONFIRMED then
-      unchecked "only DEFINITE and CONFIRMED findings are certified"
+  if !tierFieldOk v2 f then
+    unchecked "only DEFINITE and CONFIRMED findings are certified"
   let rec_ ← match recArg, get? cert "recording" with
     | some p, _ => pure p
     | none, some (.str p) => pure p
@@ -267,7 +332,7 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
   if inputs.size != bs.size then unchecked "the inputs differ from the recorded bindings"
   for (x, b) in inputs.zip bs do
     checkInput r v2 x b
-  if let some why := extentsDiffer d inputs then unchecked why
+  if let some why := extentsDiffer v2 d inputs then unchecked why
   -- the AIR
   let some (.str path) := get? cert "air_path" | unchecked "the certificate names no AIR file"
   unless ← System.FilePath.pathExists path do unchecked s!"the AIR file is gone: {path}"
@@ -288,12 +353,15 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
           if wantBc.isSome then unchecked s!"metallib bitcode check failed: {e}"
         | .ok bc =>
           let gotBc := Sha256.hex (Sha256.hash bc)
-          if let some w := wantBc then
+          match wantBc with
+          | some w =>
             if gotBc != w then
               unchecked "the recorded metallib's bitcode hash differs from the certificate's"
+          | none =>
+            if v2 then unchecked "metallib certificate omits bitcode_sha256"
           match ← (Metallib.disassembleBitcode bc : IO _) with
           | .error e =>
-            if wantBc.isSome then unchecked s!"cannot disassemble recorded metallib bitcode: {e}"
+            unchecked s!"cannot disassemble recorded metallib bitcode: {e}"
           | .ok disasm =>
             let hDisasm := Sha256.hex (Sha256.hash (Metallib.stripModuleId disasm))
             let hAir := Sha256.hex (Sha256.hash (Metallib.stripModuleId airBytes))

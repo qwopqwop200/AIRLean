@@ -307,3 +307,76 @@ def test_verify_overflowcheck_certificate(tmp_path: Path):
     assert _check(tmp_path, "ovf_good", good)[1][0] == VERIFIED
     assert _check(tmp_path, "ovf_clean", clean)[1][0] == REFUTED
     assert _check(tmp_path, "ovf_tampered", tampered)[1][0] == UNCHECKED
+
+
+def test_c5_decider_cert_tampered_and_missing_provenance_rejected(tmp_path: Path):
+    """C5: stripped tier, air_sha256, kernel mismatch, and source/op mismatches fail closed."""
+    bug_ll = tmp_path / "ovf_bug.ll"
+    bug_ll.write_text(OVF_BUG_LL)
+
+    # 1. Missing finding.tier fails closed on all decider certificates
+    fuzz_no_tier = decider_certificate(
+        "fuzzcheck",
+        {"kind": "numeric", "tier": CONFIRMED, "source": "fuzz", "kernel": "right_shift"},
+        {"request": "id=0 op=torch.right_shift dt=int32 odt=int32 gpu=-12 ref=-1 x=-12 y=32"},
+    )
+    del fuzz_no_tier["finding"]["tier"]
+    assert _check(tmp_path, "fuzz_no_tier", fuzz_no_tier)[1][0] == UNCHECKED
+
+    # 2. Missing air_sha256 in overflowcheck certificate fails closed
+    ovf_no_sha = decider_certificate(
+        "overflowcheck",
+        {"kind": "index-overflow", "tier": DEFINITE, "source": "overflow", "kernel": "ovf_k"},
+        {
+            "kernel": "ovf_k",
+            "recorded": True,
+            "tptg": [1, 1, 1],
+            "tgpg": [4097, 1, 1],
+            "tpg": [4097, 1, 1],
+            "cap": 1 << 36,
+        },
+        air_path=bug_ll,
+    )
+    del ovf_no_sha["air_sha256"]
+    v_ns, why_ns = _check(tmp_path, "ovf_no_sha", ovf_no_sha)[1]
+    assert v_ns == UNCHECKED and "air_sha256" in why_ns
+
+    # 3. Mismatched finding.kernel vs payload.kernel in overflowcheck fails closed
+    ovf_bad_k = decider_certificate(
+        "overflowcheck",
+        {"kind": "index-overflow", "tier": DEFINITE, "source": "overflow", "kernel": "other_k"},
+        {
+            "kernel": "ovf_k",
+            "recorded": True,
+            "tptg": [1, 1, 1],
+            "tgpg": [4097, 1, 1],
+            "tpg": [4097, 1, 1],
+            "cap": 1 << 36,
+        },
+        air_path=bug_ll,
+    )
+    v_bk, why_bk = _check(tmp_path, "ovf_bad_k", ovf_bad_k)[1]
+    assert v_bk == UNCHECKED and "differs from payload.kernel" in why_bk
+
+    # 4. Mismatched finding.source vs payload.kind in hazardcheck fails closed
+    hz_mismatch = decider_certificate(
+        "hazardcheck",
+        {"kind": "launch-limit", "tier": DEFINITE, "source": "hazard-host", "kernel": "k"},
+        {"kind": "launch", "row": [[2048, 1, 1], 1024, True, 0, 0]},
+    )
+    assert _check(tmp_path, "hz_mismatch", hz_mismatch)[1][0] == UNCHECKED
+
+    # 5. Mismatched finding.source vs op in observed build-fail / kernel-identity fails closed
+    bf_mismatch = decider_certificate(
+        "observed",
+        {"kind": "kernel-build-failed", "tier": DEFINITE, "source": "observed", "kernel": "missing_k"},
+        {"op": "build-fail", "request": {
+            "library_path": "/opt/lib/custom.metallib",
+            "caller_image": "/opt/lib/libfoo.dylib",
+            "name": "missing_k",
+            "error": "Failed to find function missing_k in library",
+            "stderr_tail": "RuntimeError: Failed to find function missing_k in library",
+            "exit_code": 1,
+        }},
+    )
+    assert _check(tmp_path, "bf_mismatch", bf_mismatch)[1][0] == UNCHECKED

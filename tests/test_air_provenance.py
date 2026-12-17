@@ -121,3 +121,12 @@ def test_certificate_binds_air_to_recorded_metallib_bitcode(tmp_path: Path):
     v3, why3 = verify.lean_check(c3)
     assert v3 == verify.UNCHECKED, (v3, why3)
     assert "bitcode hash differs" in why3
+
+    # 4. Stripping bitcode_sha256 on a v2 metallib certificate must fail closed (C5).
+    no_bc = json.loads(json.dumps(cert))
+    del no_bc["bitcode_sha256"]
+    c4 = tmp_path / "cert4.json"
+    c4.write_text(json.dumps(no_bc))
+    v4, why4 = verify.lean_check(c4)
+    assert v4 == verify.UNCHECKED, (v4, why4)
+    assert "omits bitcode_sha256" in why4
