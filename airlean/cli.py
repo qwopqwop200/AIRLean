@@ -502,6 +502,7 @@ def _record(cmd, out, a, snapshot=True):
            else True)
     ds = record(cmd, out, snapshot=snapshot, check=False, tee=tee, timeout=a.timeout,
                 partial=True, dedupe_n=getattr(a, "dedupe_n", None),
+                keep_kernels=getattr(a, "keep_kernels", None),
                 env={"MTLREC_TORCH_MODE": "0"} if a.no_torch_mode else None,
                 resign_copy=resign)
     return ds, record.last_status
@@ -1080,6 +1081,12 @@ def recording_size(out, own_folder: bool) -> int:
 
 
 DEDUPE_N = 2    # check snapshots each launch signature at most this often (MTLREC_DEDUPE_N)
+# Common data-dependent kernel patterns kept past MTLREC_DEDUPE_N so distinct index buffers are not
+# collapsed during recording (overridden when the user sets MTLREC_KEEP_KERNELS explicitly).
+DEFAULT_KEEP_KERNELS = (
+    "*gather*", "*scatter*", "*index*", "*embed*", "*topk*",
+    "*sort*", "*nonzero*", "*sparse*", "*take*", "*put*",
+)
 
 
 def cmd_check(a) -> int:
@@ -1101,6 +1108,8 @@ def cmd_check(a) -> int:
     save = results("check", (out.stem if own else f"{out.stem}-{time.strftime('%Y%m%d-%H%M%S')}-"
                                                    f"{os.getpid()}") + ".json")
     a.dedupe_n = int(os.environ.get("MTLREC_DEDUPE_N") or DEDUPE_N) or None
+    if a.dedupe_n and "MTLREC_KEEP_KERNELS" not in os.environ:
+        a.keep_kernels = list(DEFAULT_KEEP_KERNELS)
     KEPT[:] = [f"; nothing was analysed; the recording is kept: {out} (`airlean analyze {out}` "
                f"analyses it)"]
     try:
