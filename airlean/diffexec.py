@@ -115,6 +115,8 @@ _RISK_EMU64 = re.compile(
     r"|\b(?:fptosi|fptoui)\b[^\n]*\bto\s+(?:<\d+\s*x\s*)?i64\b"
     r"|\bdouble\b"
 )
+_RISK_TENSOR = re.compile(r"@air\.(?:matmul2d|convolution2d|tensor_)")
+_RISK_RELAXED_MATH = re.compile(r'!"air\.math_mode",\s*i32\s+1\b|"air\.relaxed_math"')
 
 
 def risk_score_text(text: str) -> tuple[int, list[str]]:
@@ -131,6 +133,12 @@ def risk_score_text(text: str) -> tuple[int, list[str]]:
     if _RISK_SIMD.search(text):
         score += 2
         tags.append("simd-group")
+    if _RISK_TENSOR.search(text):
+        score += 2
+        tags.append("tensor-op")
+    if _RISK_RELAXED_MATH.search(text):
+        score += 2
+        tags.append("relaxed-math")
     if _RISK_EMU64.search(text):
         score += 1
         tags.append("emulated-i64")
@@ -144,6 +152,36 @@ def risk_score(ll_path: str | Path) -> tuple[int, list[str]]:
     except OSError:
         return 0, []
     return risk_score_text(text)
+
+
+def dispatch_risk_bonus(d: Optional[Dispatch], existing_tags: list[str] | tuple[str, ...] = ()) -> tuple[int, list[str]]:
+    """Dispatch-level Stage D risk bonus (linked pipelines, pre-offset buffers_before,
+    Metal 4.1 relaxed-math compile options), deduplicated against `existing_tags`."""
+    if d is None:
+        return 0, []
+    score = 0
+    tags: list[str] = []
+    seen = set(existing_tags)
+    copts = d.compile_options or {}
+    if (copts.get("mathMode") == 1 or copts.get("mathFloatingPointFunctions") == 0) and "relaxed-math" not in seen:
+        score += 2
+        tags.append("relaxed-math")
+    ex = d.extra or {}
+    if (ex.get("linked_functions") or ex.get("preloaded_libraries")) and "linked-pipeline" not in seen:
+        score += 2
+        tags.append("linked-pipeline")
+    if any(b.offset > 0 and getattr(b, "data_before", None) for b in d.buffers) and "buffers-before" not in seen:
+        score += 1
+        tags.append("buffers-before")
+    return score, tags
+
+
+def dispatch_risk_score(ll_path: str | Path | None, d: Optional[Dispatch] = None) -> tuple[int, list[str]]:
+    """Combined AIR + dispatch-level Stage D risk score. Adds weight for linked pipelines,
+    pre-offset buffer regions (`buffers_before`), and Metal 4.1 relaxed-math compile options."""
+    score, tags = risk_score(ll_path) if ll_path else (0, [])
+    b_sc, b_tags = dispatch_risk_bonus(d, tags)
+    return score + b_sc, tags + b_tags
 
 
 @dataclass
