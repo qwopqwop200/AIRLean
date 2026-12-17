@@ -121,6 +121,7 @@ def gep1 (L : Layout) (a8 : Nat) (src : Ty) (b : Val) (idx : Array Val) : R Val 
   let .ptr as p := b | Concrete.unsup "getelementptr base"
   let is ← idx.toList.mapM fun
     | .int w x => if Concrete.okW w then pure (w, x) else Concrete.unsup s!"GEP index i{w}"
+    | .wide w lo _ => if okWide w then pure (64, lo) else Concrete.unsup s!"GEP index i{w}"
     | _ => Concrete.unsup "vector or non-integer GEP index"
   let d ← gepOffset L a8 src is
   pure (.ptr as ⟨p.alloc, p.off + wrap d⟩)

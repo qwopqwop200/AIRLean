@@ -428,6 +428,7 @@ def ptrOfInt (nAllocs : Nat) (p : Nat) : SV :=
 partial def fromVal (L : Layout) (nAllocs : Nat) (v : Val) : SV :=
   match v with
   | .int _ b => .i b.toNat
+  | .wide w lo hi => .i (wideToNat w lo hi)
   | .flt k b => .f k b
   | .ptr _ p =>
     if p.alloc == 0 then ptrOfInt nAllocs (toU p.off 64)

@@ -1074,6 +1074,7 @@ def memWrites (ft : FT) (ins : PI) (args : Array Val) (ms : MemShs) (apply : Boo
 /-- Equal registers (`loops._state`: floats by their bits, pointers by address). -/
 def valEq : Val → Val → Bool
   | .int _ a, .int _ b => a == b
+  | .wide _ l1 h1, .wide _ l2 h2 => l1 == l2 && h1 == h2
   | .flt _ a, .flt _ b => a == b
   | .ptr _ p, .ptr _ q => p == q
   | .poison _, .poison _ | .undef _, .undef _ => true
@@ -1602,7 +1603,7 @@ private def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
   | .divByZero, .ibin _ _ (.int w) a b | .divOverflow, .ibin _ _ (.int w) a b =>
     -- the interpreter taints the finding by the dividend too (`report_div`); a vector goes on
     -- lane by lane there
-    if !(fetch ft.g.t.regs a matches .int ..) then fail s!"vector division by zero at line {line}" ms fs else
+    if !(fetch ft.g.t.regs a matches .int .. || fetch ft.g.t.regs a matches .wide ..) then fail s!"vector division by zero at line {line}" ms fs else
     let j := (shOf ft.sh.regs a).summary.join (shOf ft.sh.regs b).summary
     let exact := j.isExact && !((j.bad.map (·.taint)).getD false)
     match convAll c.annotated ft line divs with
@@ -1611,7 +1612,7 @@ private def fnextFaulted (go : FT → MemShs → Acc → Res) (ft : FT) (ins : P
       let fs := { fs with fs := fs.fs ++ xs.map fun x => { x with definite := x.definite && exact } }
       let r := match f, ins.op, fetch ft.g.t.regs a with
         | .divOverflow, .ibin .sdiv .., x => x
-        | _, _, _ => .int w 0
+        | _, _, _ => if okWide w then .wide w 0 0 else .int w 0
       go (skip ft ins (some r) taintedSh) ms fs
   | .dead id w, .load ty a _ | .dead id w, .store ty _ a _ =>
     -- an access of an `alloca` after its `llvm.lifetime.end` (`check_access`, rule
@@ -1658,7 +1659,7 @@ private def fnextLoad (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins 
     | _ => { lvl := .both }
   let n := c.cd.size ty
   match ptr with
-  | .int .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "load address" ms fs
+  | .int .. | .wide .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "load address" ms fs
   | .ptr as q =>
   let (q, raw) := match rawAcc c ft.g.t.ctx false line pa a q n with
     | some (.inr q') => (q', none)
@@ -1738,7 +1739,7 @@ private def fnextStore (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins
   let fs := if exactSh (.one a) || fs.lvl == 0 then fs else { fs with mw := fs.mw + 1 }
   let n := c.cd.size ty
   match ptr with
-  | .int .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "store address" ms fs
+  | .int .. | .wide .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "store address" ms fs
   | .ptr as q =>
   let (q, raw) := match rawAcc c ft.g.t.ctx true line pa a q n with
     | some (.inr q') => (q', none)
@@ -1896,7 +1897,7 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
   let n := w / 8
   let leaf : LTree := (cohTy.bind fun ct => ltree c.env.layout 64 ct 0).getD (.leaf 0 n fk.isNone)
   match ptr with
-  | .int .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "atomic address" ms fs
+  | .int .. | .wide .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "atomic address" ms fs
   | .ptr _ q =>
   let ret : Option Ty := match ins.op with
     | .atomicrmw _ _ ty _ _ => some ty

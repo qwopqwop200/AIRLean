@@ -234,11 +234,11 @@ def _encode(L, t, v) -> str:
 
 
 def _wide(L, t) -> bool:
-    """An integer wider than 64 bits inside `t`: Python codes it, the Lean values (`Val.int`)
-    stop at 64 bits, so Lean answers `err` (a documented model choice: cannot check)."""
+    """An integer wider than 128 bits inside `t`: Python codes it, the Lean values (`Val.int` /
+    `Val.wide`) stop at 128 bits, so Lean answers `err` (a documented model choice: cannot check)."""
     t = L.resolve(t)
     if isinstance(t, IntType):
-        return t.bits > 64
+        return t.bits > 128
     if isinstance(t, StructType):
         return any(_wide(L, f) for f in t.fields)
     return isinstance(t, (VecType, ArrType)) and t.n > 0 and _wide(L, t.elem)

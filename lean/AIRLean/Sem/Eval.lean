@@ -212,40 +212,78 @@ def isUnset : Val → Bool
 
 /-- The value used for an undef of scalar type `t`. -/
 def zeroLeaf : Ty → Option Val
-  | .int w => some (.int w 0)
+  | .int w => if w ≤ 64 then some (.int w 0) else if w ≤ 128 then some (.wide w 0 0) else none
   | .float k => some (.flt k 0)
   | .ptr _ as => some (.ptr as Ptr.null)
   | _ => none
 
-/-- Replace undef (in a scalar or in the lanes of a vector) by zero. -/
+private def chooseRec : Val → Val
+  | .undef t => (zeroLeaf t).getD (.undef t)
+  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => chooseRec e)
+  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => chooseRec e)
+  | v => v
+
+/-- Replace undef (in a scalar, vector, or aggregate) by zero. -/
 def choose : Val → Val
   | .undef t => (zeroLeaf t).getD (.undef t)
   | .vec es => .vec (es.map fun | .undef t => (zeroLeaf t).getD (.undef t) | e => e)
+  | .agg es => chooseRec (.agg es)
   | v => v
+
+theorem choose_agg (es : Array Val) : ∃ es', choose (.agg es) = .agg es' :=
+  ⟨_, by unfold choose chooseRec; rfl⟩
+
+private def hasUndefRec : Val → Bool
+  | .undef _ => true
+  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasUndefRec e
+  | _ => false
 
 def hasUndef : Val → Bool
   | .undef _ => true
   | .vec es => es.any fun | .undef _ => true | _ => false
+  | .agg es => hasUndefRec (.agg es)
+  | _ => false
+
+private def hasPoisonOrUndefRec : Val → Bool
+  | .undef _ | .poison _ => true
+  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasPoisonOrUndefRec e
   | _ => false
 
 def hasPoisonOrUndef : Val → Bool
   | .undef _ | .poison _ => true
   | .vec es => es.any fun | .undef _ | .poison _ => true | _ => false
+  | .agg es => hasPoisonOrUndefRec (.agg es)
+  | _ => false
+
+private def hasPoisonRec : Val → Bool
+  | .poison _ => true
+  | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasPoisonRec e
   | _ => false
 
 def hasPoison : Val → Bool
   | .poison _ => true
   | .vec es => es.any fun | .poison _ => true | _ => false
+  | .agg es => hasPoisonRec (.agg es)
   | _ => false
+
+private def undefOfRec : Val → Val
+  | .poison t => .undef t
+  | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => undefOfRec e)
+  | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => undefOfRec e)
+  | v => v
 
 /-- The undef value of the same shape as a poison value. -/
 def undefOf : Val → Val
   | .poison t => .undef t
   | .vec es => .vec (es.map undefOf.lane)
+  | .agg es => undefOfRec (.agg es)
   | v => v
 where lane : Val → Val
   | .poison t => .undef t
   | v => v
+
+theorem undefOf_agg (es : Array Val) : ∃ es', undefOf (.agg es) = .agg es' :=
+  ⟨_, by unfold undefOf undefOfRec; rfl⟩
 
 @[inline] def undefNote (b : Bool) : UInt8 := if b then noteUndef else 0
 
@@ -323,6 +361,14 @@ def castVal {σ} (ops : Ops σ) (op : CastOp) (fl : Flags) (src dst : Ty) (pz x 
       | .poison _ => pure (.poison d)
       | _ => f (choose v)) x
 
+private def freezeValRec : Val → R Val
+  | .poison t | .undef t => match zeroLeaf t with
+    | some z => pure z
+    | none => throw (.unsupported "freeze of a non-scalar poison")
+  | .vec es => .vec <$> es.attach.mapM fun ⟨e, _⟩ => freezeValRec e
+  | .agg es => .agg <$> es.attach.mapM fun ⟨e, _⟩ => freezeValRec e
+  | v => pure v
+
 def freezeVal : Val → R Val
   | .poison t | .undef t => match zeroLeaf t with
     | some z => pure z
@@ -332,7 +378,7 @@ def freezeVal : Val → R Val
       | some z => pure z
       | none => throw (.unsupported "freeze of a non-scalar poison")
     | e => pure e
-  | .agg _ => throw (.unsupported "freeze of an aggregate")
+  | .agg es => freezeValRec (.agg es)
   | v => pure v
 
 def selectVal (c t f pz : Val) : R Val :=
@@ -597,6 +643,7 @@ update `t`, its frame and its registers in place.) -/
   | .switch c dflt cases =>
     match fetch regs c with
     | .int _ b => jump ((cases.find? (·.1 == b)).elim dflt (·.2))
+    | .wide _ lo hi => jump (if hi == 0 then (cases.find? (·.1 == lo)).elim dflt (·.2) else dflt)
     | x => if isUnset x then fault (.unsupported "use of a local before its definition")
       else fault (.poisonUse "switch condition")
   | .ret v =>
@@ -750,7 +797,9 @@ def constVal : Nat → Value → R Val
   | 0, _ => throw (.unsupported "constant nesting too deep")
   | n + 1, v => match v with
     | .int ty x => match mod.resolve ty with
-      | .int w => if 1 ≤ w ∧ w ≤ 64 then pure (.int w (intBits w x))
+      | .int w =>
+        if 1 ≤ w ∧ w ≤ 64 then pure (.int w (intBits w x))
+        else if 64 < w ∧ w ≤ 128 then pure (wideOfInt w x)
         else throw (.unsupported s!"i{w} constant")
       | _ => throw (.unsupported "integer constant type")
     | .float ty bits => match mod.resolve ty with
@@ -887,8 +936,15 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
     | .condbr c t e => pure (.condbr (← opnd c) (← edge lbl t) (← edge lbl e))
     | .switch c d cases =>
       let w := match lane c with | .int w => w | _ => 64
-      pure (.switch (← opnd c) (← edge lbl d)
-        (← cases.mapM fun kl => do pure (intBits w kl.1, ← edge lbl kl.2)).toArray)
+      if w > 64 then
+        if cases.any (fun kl => kl.1 < 0 || kl.1 ≥ 2 ^ 64) then
+          throw (.unsupported s!"switch on i{w} case outside 64 bits")
+        else
+          pure (.switch (← opnd c) (← edge lbl d)
+            (← cases.mapM fun kl => do pure (UInt64.ofNat kl.1.toNat, ← edge lbl kl.2)).toArray)
+      else
+        pure (.switch (← opnd c) (← edge lbl d)
+          (← cases.mapM fun kl => do pure (intBits w kl.1, ← edge lbl kl.2)).toArray)
     | .ret v => pure (.ret (← v.mapM opnd))
     | .unreachable => pure (.fault .unreachable)
     | .extractelement v i => pure (.extractelement (← opnd v) (← opnd i) (← poisonOf mod rty))

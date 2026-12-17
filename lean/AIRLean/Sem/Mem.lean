@@ -299,6 +299,18 @@ def leafBits (t : Ty) (v : Val) : R UInt64 :=
     | none => .error (.unsupported "store: pointer outside its allocation's address window")
   | _, _ => .error (.unsupported "store: value does not match its type")
 
+/-- Pack up to 8 lanes of `<N x i1>` starting at lane `b * 8` into one `(byte, state)` pair. -/
+def packVecI1Byte (es : Array Val) (b : Nat) : R (UInt8 × UInt8) :=
+  (8 : Nat).foldM (init := ((0 : UInt8), stInit)) fun k _ acc =>
+    let i := b * 8 + k
+    if h : i < es.size then
+      match es[i] with
+      | .int 1 v => pure (acc.1 ||| (((v &&& 1).toUInt8) <<< k.toUInt8), acc.2)
+      | .poison _ => pure (0, stPoison)
+      | .undef _ => pure (0, if acc.2 == stPoison then stPoison else stUndef)
+      | _ => .error (.unsupported "store: value does not match <N x i1>")
+    else pure acc
+
 /-- Write value `v` of type `t` into the chunk `(d, s)` (data, states) at offset `o`. -/
 def Layout.writeF (L : Layout) : Nat → Ty → Val → ByteArray → ByteArray → Nat →
     R (ByteArray × ByteArray)
@@ -309,10 +321,19 @@ def Layout.writeF (L : Layout) : Nat → Ty → Val → ByteArray → ByteArray 
     | .poison _ => do let n := (← L.info t).size; pure (fill d o 0 n, fill s o stPoison n)
     | _ =>
       match L.resolve t with
-      | .int w => do
-        let x ← leafBits (.int w) v
-        let n := (w + 7) / 8
-        pure (putLE d o x n, fill s o stInit n)
+      | .int w =>
+        match v with
+        | .wide w' lo hi =>
+          if w = w' ∧ 64 < w ∧ w ≤ 128 then
+            let n := (w + 7) / 8
+            let d1 := putLE d o lo 8
+            let d2 := putLE d1 (o + 8) (hi &&& mask (w - 64)) (n - 8)
+            pure (d2, fill s o stInit n)
+          else .error (.unsupported "store: wide integer value of another width")
+        | _ => do
+          let x ← leafBits (.int w) v
+          let n := (w + 7) / 8
+          pure (putLE d o x n, fill s o stInit n)
       | .float k => do
         let x ← leafBits (.float k) v
         let n := k.bits / 8
@@ -322,7 +343,12 @@ def Layout.writeF (L : Layout) : Nat → Ty → Val → ByteArray → ByteArray 
         pure (putLE d o x 8, fill s o stInit 8)
       | .vec n e =>
         match L.resolve e, v with
-        | .int 1, _ => .error (.unsupported "load/store of <N x i1> vectors")
+        | .int 1, .vec es => do
+          if es.size ≠ n then .error (.unsupported "store: vector length")
+          ((n + 7) / 8).foldM (init := (d, s)) fun b _ ds => do
+            let (byte, st) ← packVecI1Byte es b
+            let bv := if st == stInit then byte else 0
+            pure (ds.1.set! (o + b) bv, ds.2.set! (o + b) st)
         | _, .vec es => do
           if es.size ≠ n then .error (.unsupported "store: vector length")
           let st := (← L.info e).size
@@ -355,7 +381,12 @@ def readLeaf (t : Ty) (d : ByteArray) (o : Nat) : R Val :=
   match t with
   | .int w =>
     if w ≤ 64 then pure (.int w (getLE d o ((w + 7) / 8) &&& mask w))
-    else .error (.unsupported "load: integer wider than 64 bits")
+    else if w ≤ 128 then
+      let n := (w + 7) / 8
+      let lo := getLE d o 8
+      let hi := getLE d (o + 8) (n - 8) &&& mask (w - 64)
+      pure (.wide w lo hi)
+    else .error (.unsupported "load: integer wider than 128 bits")
   | .float k => pure (.flt k (getLE d o (k.bits / 8)))
   | .ptr _ sp => pure (.ptr sp (Ptr.ofAddr (getLE d o 8)))
   | _ => .error (.unsupported "load: not a scalar")
@@ -373,7 +404,14 @@ def Layout.readF (L : Layout) : Nat → Ty → ByteArray → ByteArray → Nat �
     match L.resolve t with
     | .vec n e =>
       match L.resolve e with
-      | .int 1 => .error (.unsupported "load/store of <N x i1> vectors")
+      | .int 1 =>
+        let es := (Array.range n).map fun i =>
+          let bi := o + i / 8
+          let st := s.get! bi
+          if st == stPoison then .poison (.int 1)
+          else if st == stUndef then .undef (.int 1)
+          else .int 1 (UInt64.ofNat (((d.get! bi).toNat >>> (i % 8)) &&& 1))
+        pure (.vec es)
       | _ => do
         let st := (← L.info e).size
         let es ← (Array.range n).mapM fun i => L.readF fuel e d s (o + i * st)

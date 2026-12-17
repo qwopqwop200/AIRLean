@@ -134,6 +134,7 @@ theorem SameShape.refl : ∀ v : Val, SameShape v v
         simp only [Val.agg.sizeOf_spec]; omega
       SameShape.refl vs[i]
   | .int .. => .scalar rfl rfl
+  | .wide .. => .scalar rfl rfl
   | .flt .. => .scalar rfl rfl
   | .ptr .. => .scalar rfl rfl
   | .poison .. => .scalar rfl rfl
@@ -976,7 +977,7 @@ theorem selectSh_agree {c t f : Shd} {c1 c2 t1 t2 f1 f2 pz r1 r2 : Val}
                                 have hts2 : ts2[i]! = ts2[i]'(by omega) := by simp [getElem!_pos, show i < ts2.size by omega]
                                 have hfs2 : fs2[i]! = fs2[i]'(by omega) := by simp [getElem!_pos, show i < fs2.size by omega]
                                 rw [hts2, hfs2] at hg2; exact hg2.symm
-                          | flt _ _ | ptr _ _ | poison _ | undef _ | vec _ | agg _ =>
+                          | wide _ _ _ | flt _ _ | ptr _ _ | poison _ | undef _ | vec _ | agg _ =>
                             exact .one fun hbe => by simp [Sh.raise, Sh.bitsExact] at hbe
                         cases hc with
                         | one hsc =>
@@ -1059,7 +1060,7 @@ theorem selectSh_agree {c t f : Shd} {c1 c2 t1 t2 f1 f2 pz r1 r2 : Val}
                             (by rw [hg1]; exact hrs_ss i (by omega)) (shd_join_inexact_left hsc_inex _)
                         · exact .one fun hbe => by rw [hsc_inex] at hbe; cases hbe
                     exact hres
-                  | flt _ _ | ptr _ _ | poison _ | undef _ | vec _ | agg _ =>
+                  | wide _ _ _ | flt _ _ | ptr _ _ | poison _ | undef _ | vec _ | agg _ =>
                     exact .one fun hbe => by simp [Sh.raise, Sh.bitsExact] at hbe
         · simp at h1
       | _ => simp at h1
@@ -1095,7 +1096,7 @@ theorem selectSh_agree {c t f : Shd} {c1 c2 t1 t2 f1 f2 pz r1 r2 : Val}
     · have hcs' : c.summary.bitsExact = false := by cases h : c.summary.bitsExact <;> simp_all
       exact shdAgree_of_allInexact (shd_join_shape (shd_join_shape hsh_t_f1 hsh_f_f1) (.one c.summary f1))
         hsh_r (shd_join_inexact_right hcs' (t.join f))
-  | flt _ _ | ptr _ _ | agg _ => simp [selectVal] at h1
+  | wide _ _ _ | flt _ _ | ptr _ _ | agg _ => simp [selectVal] at h1
 
 /-- `Eval.step`'s `.extractelement` value rule on a vector `es`. -/
 def extractElemVal (es : Array Val) (iv pz : Val) : Option Val :=
@@ -1167,7 +1168,7 @@ theorem extractElementSh_agree {line : Nat} {v i : Shd} {es1 es2 : Array Val} {i
     rw [hi2] at h2
     simp only [extractElemVal, hk1, Option.map_some, Option.some.injEq] at h2
     exact h2
-  | flt _ _ | ptr _ _ | vec _ | agg _ =>
+  | wide _ _ _ | flt _ _ | ptr _ _ | vec _ | agg _ =>
     simp [extractElemVal, indexOf] at h1
 
 /-- Relational soundness of `insertElementSh` matching `Eval.step`'s `.insertelement`. -/
@@ -1278,7 +1279,7 @@ theorem insertElementSh_agree {line : Nat} {v e i : Shd} {es1 es2 : Array Val}
     · have hlt2 : ¬ k1 < es2.size := by omega
       simp only [hlt, hlt2, ite_false] at h2 ⊢
       exact h2
-  | flt _ _ | ptr _ _ | vec _ | agg _ =>
+  | wide _ _ _ | flt _ _ | ptr _ _ | vec _ | agg _ =>
     simp [insertElemVal, indexOf] at h1
 
 /-! ## `shuffleSh` soundness -/
@@ -2139,7 +2140,7 @@ theorem opndCode_lt4 {regs : Array Shd} {x : Opnd} (h : opndCode regs x < 4) :
           exact ⟨s, rfl, Option.isNone_iff_eq_none.1 hb, by simp [hb]⟩
         · exact absurd h (by decide)
       | many _ => simp only [hc] at h; exact absurd h (by decide)
-    | int _ _ | flt _ _ | ptr _ _ =>
+    | int _ _ | wide _ _ _ | flt _ _ | ptr _ _ =>
       exact ⟨{}, (by unfold constSh; rfl), rfl, rfl⟩
 
 private theorem foldl_opndCode_lt4 (sh : Array Shd) (xs : List Opnd) (init : Lvl)

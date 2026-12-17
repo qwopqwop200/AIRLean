@@ -1259,6 +1259,11 @@ class FnCompiler:
         sc, dc = self.M.codec(sty), self.M.codec(dty)
         if sc.size != dc.size:
             raise Unsupported(f"bitcast {sty} -> {dty} with different sizes")
+        for a_t, b_t in ((sty, dty), (dty, sty)):
+            if isinstance(a_t, VecType) and isinstance(b_t, IntType):
+                ae = self.L.resolve(a_t.elem)
+                if isinstance(ae, IntType) and ae.bits == 1 and a_t.n != b_t.bits:
+                    raise Unsupported(f"bitcast {sty} -> {dty} with different bit sizes")
         n = sc.size
         dvec = isinstance(dty, VecType)
         dn = dty.n if dvec else 1

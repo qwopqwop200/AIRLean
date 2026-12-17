@@ -160,12 +160,18 @@ def ibin (op : BinOp) (fl : Flags) (x y : Val) : R Val :=
   | .int w a, .int w' b =>
     if w == w' && okW w then Int.V.binS op (intFlags fl) w a b
     else unsup "integer operands of different widths"
+  | .wide w lo1 hi1, .wide w' lo2 hi2 =>
+    if w == w' && okWide w then Int.Wide.binS op (intFlags fl) w lo1 hi1 lo2 hi2
+    else unsup "integer operands of different widths"
   | _, _ => unsup "integer operation on non-integers"
 
 def icmp (p : ICmp) (x y : Val) : R Val :=
   match x, y with
   | .int w a, .int w' b =>
     if w == w' && okW w then pure (Int.V.ofBool (Int.icmp p w a b))
+    else unsup "icmp of different widths"
+  | .wide w lo1 hi1, .wide w' lo2 hi2 =>
+    if w == w' && okWide w then pure (Int.V.ofBool (Int.Wide.icmp p w lo1 hi1 lo2 hi2))
     else unsup "icmp of different widths"
   | _, _ => unsup "icmp operands"
 
@@ -184,12 +190,17 @@ def fcmp (ftz : Bool) (p : FCmp) (k : FKind) (x y : Val) : R Val :=
 def icast (op : CastOp) (src dst : Ty) (x : Val) : R Val :=
   match src, dst, x with
   | .int w, .int v, .int w' a =>
-    if !(w == w' && okW w && okW v) then unsup "integer cast widths" else
-    match op with
-    | .zext => if w < v then pure (.int v a) else unsup "zext widths"
-    | .sext => if w < v then pure (.int v (Int.sext w v a)) else unsup "sext widths"
-    | .trunc => if v < w then pure (.int v (Int.trunc v a)) else unsup "trunc widths"
-    | _ => unsup "integer cast"
+    if w == w' && okW w && okW v then
+      match op with
+      | .zext => if w < v then pure (.int v a) else unsup "zext widths"
+      | .sext => if w < v then pure (.int v (Int.sext w v a)) else unsup "sext widths"
+      | .trunc => if v < w then pure (.int v (Int.trunc v a)) else unsup "trunc widths"
+      | _ => unsup "integer cast"
+    else if w == w' && okW w && okWide v then Int.Wide.cast1 op w v x
+    else unsup "integer cast widths"
+  | .int w, .int v, .wide w' _ _ =>
+    if w == w' && okWide w then Int.Wide.cast1 op w v x
+    else unsup "integer cast widths"
   | _, _, _ => unsup "integer cast operands"
 
 def fcast (ftz : Bool) (op : CastOp) (src dst : Ty) (x : Val) : R Val :=
@@ -198,22 +209,30 @@ def fcast (ftz : Bool) (op : CastOp) (src dst : Ty) (x : Val) : R Val :=
   | .fptrunc, .float k, .float ko, .flt _ a => pure (.flt ko (Float.fptrunc k ko ftz a))
   | .fptosi, .float k, .int w, .flt _ a =>
     if okW w then pure ((Float.fptoi true w k a).elim (.poison (.int w)) (.int w))
+    else if okWide w then pure ((Float.fptoiWide true w k a).getD (.poison (.int w)))
     else unsup s!"fptosi to i{w}"
   | .fptoui, .float k, .int w, .flt _ a =>
     if okW w then pure ((Float.fptoi false w k a).elim (.poison (.int w)) (.int w))
+    else if okWide w then pure ((Float.fptoiWide false w k a).getD (.poison (.int w)))
     else unsup s!"fptoui to i{w}"
   | .sitofp, .int w, .float ko, .int _ a =>
     if okW w then pure (.flt ko (Float.itof true w ko a).bits) else unsup s!"sitofp of i{w}"
   | .uitofp, .int w, .float ko, .int _ a =>
     if okW w then pure (.flt ko (Float.itof false w ko a).bits) else unsup s!"uitofp of i{w}"
+  | .sitofp, .int w, .float ko, .wide _ lo hi =>
+    if okWide w then pure (.flt ko (Float.itofWide true w ko lo hi).bits) else unsup s!"sitofp of i{w}"
+  | .uitofp, .int w, .float ko, .wide _ lo hi =>
+    if okWide w then pure (.flt ko (Float.itofWide false w ko lo hi).bits) else unsup s!"uitofp of i{w}"
   | _, _, _, _ => unsup "float cast operands"
 
 def pcast (op : CastOp) (dst : Ty) (x : Val) : R Val :=
   match op, dst, x with
   | .ptrtoint, .int w, .ptr _ p => do
-    if !okW w then unsup s!"ptrtoint to i{w}"
-    pure (.int w ((← addrOf p) &&& mask w))
+    if okW w then pure (.int w ((← addrOf p) &&& mask w))
+    else if okWide w then pure (wideOfNat w (← addrOf p).toNat)
+    else unsup s!"ptrtoint to i{w}"
   | .inttoptr, .ptr _ as, .int _ a => pure (.ptr as (Ptr.ofAddr a))
+  | .inttoptr, .ptr _ as, .wide _ lo _ => pure (.ptr as (Ptr.ofAddr lo))
   | .addrspacecast, .ptr _ as, .ptr as0 p => pure (.ptr (if p.alloc == 0 then as else as0) p)
   | _, _, _ => unsup "pointer cast operands"
 
@@ -224,10 +243,20 @@ def pcmp (p : ICmp) (x y : Val) : R Val :=
     pure (Int.V.ofBool (Int.icmp p 64 (← addrOf a) (← addrOf b)))
   | _, _ => unsup "pointer compare operands"
 
+/-- Check whether `bitcast` between `src` and `dst` disagrees on bit width for `<N x i1>`. -/
+def bitcastOk (L : Layout) (src dst : Ty) : Bool :=
+  match L.resolve src, L.resolve dst with
+  | .vec n e, .int w | .int w, .vec n e =>
+    match L.resolve e with
+    | .int 1 => n == w
+    | _ => true
+  | _, _ => true
+
 /-- `bitcast` through the memory encoding of both types. -/
 def bitcast (L : Layout) (src dst : Ty) (x : Val) : R Val := do
   let n := (← L.info src).size
-  unless n == (← L.info dst).size do unsup "bitcast between types of different sizes"
+  unless n == (← L.info dst).size && bitcastOk L src dst do
+    unsup "bitcast between types of different sizes"
   let (d, s) ← L.encode src x n
   L.decode dst d s 0
 
@@ -236,6 +265,7 @@ def gep1 (L : Layout) (src : Ty) (b : Val) (idx : Array Val) : R Val := do
   let .ptr as p := b | unsup "getelementptr base"
   let is ← idx.toList.mapM fun
     | .int w x => if okW w then pure (w, x) else unsup s!"GEP index i{w}"
+    | .wide w lo _ => if okWide w then pure (64, lo) else unsup s!"GEP index i{w}"
     | _ => unsup "vector or non-integer GEP index"
   let d ← L.gepOffset src is
   pure (.ptr as ⟨p.alloc, p.off + wrap64 d⟩)
@@ -576,7 +606,10 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
     match laneTy (L.resolve rty) with
     | .float k =>
       ret (← perLane (floatLane k (Float.llvmFloat b k ftz) name) args)
-    | _ => ret (← Int.V.intrinsic name args)
+    | _ =>
+      match Int.V.intrinsic name args with
+      | .ok v => ret v
+      | .error e => if Int.Wide.hasWide args then ret (← Int.Wide.intrinsic name args) else .error e
   | "air" :: fam :: rest =>
     match fam with
     | "convert" => ret (← perLane (fun xs => convert ftz rest xs[0]!) (args.extract 0 1))

@@ -1527,6 +1527,7 @@ format, a pointer's address (`Ptr.toAddr?`, the interpreter's; a raw or wild one
 undef and poison as 0 (the interpreter's register holds 0 there), lanes and elements as lists. -/
 partial def traceVal : Val → Json
   | .int _ b => (b.toNat : Json)
+  | .wide w lo hi => (wideToNat w lo hi : Json)
   | .flt k b => Json.mkObj [("f", (b.toNat : Json)), ("k", match k with
       | .half => "half" | .bfloat => "bfloat" | .float => "float" | .double => "double")]
   | .ptr _ p => match p.toAddr? with

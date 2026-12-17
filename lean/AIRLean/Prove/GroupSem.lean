@@ -61,6 +61,7 @@ theorem gofVal_ok {v : Val} {sv : SV} (h : SV.ofVal v = some sv) (V : Nat → PB
       simp only [SVOK, Arg.val, Sem.Int.u64, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hc.2.2,
         UInt64.ofNat_toNat]
     · cases h
+  | wide _ _ _ => simp only [SV.ofVal] at h; cases h
   | flt k b =>
     simp only [SV.ofVal] at h
     cases h

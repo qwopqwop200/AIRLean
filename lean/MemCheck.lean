@@ -79,7 +79,7 @@ partial def ty : P Ty := do
 
 partial def val : P Val := do
   match ← tok with
-  | "i" => do let w ← num; return .int w (← num).toUInt64
+  | "i" => do let w ← num; let x ← num; return if okWide w then wideOfNat w x else .int w x.toUInt64
   | "f" => do let k ← fkind (← tok); return .flt k (← num).toUInt64
   | "p" => do let sp ← num; let a ← num; return .ptr sp ⟨a, ← int⟩
   | "v" => do
@@ -99,6 +99,7 @@ def fkName : FKind → String
 
 partial def showVal : Val → String
   | .int w b => s!"i {w} {b.toNat}"
+  | .wide w lo hi => s!"i {w} {wideToNat w lo hi}"
   | .flt k b => s!"f {fkName k} {b.toNat}"
   | .ptr sp p => s!"p {sp} {p.alloc} {p.off}"
   | .poison _ => "poison"

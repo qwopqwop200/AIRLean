@@ -1493,4 +1493,359 @@ def intrinsic (name : String) (args : Array Val) : R Val :=
 
 end V
 
+/-! ## Wide integers (`64 < w ≤ 128`, e.g. `i128`)
+
+Exact two's-complement arithmetic, comparisons, casts, and core LLVM intrinsics for `Val.wide`.
+Kept separate from `Int.V` so the hot 1..64-bit `UInt64` path and its `BitVec` proofs stay untouched. -/
+
+namespace Wide
+open AIRLean.IR AIRLean.Sem
+
+def isWide : Val → Bool
+  | .wide .. => true
+  | .poison (.int w) | .undef (.int w) => okWide w
+  | .vec es => es.attach.any fun ⟨e, _⟩ => isWide e
+  | _ => false
+
+def hasWide (args : Array Val) : Bool := args.any isWide
+
+private def sminVal (w : Nat) : Int := -(2 ^ (w - 1) : Int)
+private def smaxVal (w : Nat) : Int := (2 ^ (w - 1) : Int) - 1
+private def umaxVal (w : Nat) : Nat := 2 ^ w - 1
+
+/-- Scalar binary operation on two `w`-bit wide integers (`64 < w ≤ 128`). -/
+def binS (op : BinOp) (f : IntFlags) (w : Nat) (lo1 hi1 lo2 hi2 : UInt64) : R Val :=
+  let ua := wideToNat w lo1 hi1
+  let ub := wideToNat w lo2 hi2
+  let sa := wideToInt w lo1 hi1
+  let sb := wideToInt w lo2 hi2
+  let hiMask := mask (w - 64)
+  let pois := pure (.poison (.int w))
+  let checkSigned (s : Int) : R Val :=
+    if f.nsw && (s < sminVal w || s > smaxVal w) then pois else pure (wideOfInt w s)
+  match op with
+  | .add =>
+    let u := ua + ub
+    let s := sa + sb
+    if (f.nuw && u ≥ 2 ^ w) || (f.nsw && (s < sminVal w || s > smaxVal w)) then pois
+    else pure (wideOfNat w u)
+  | .sub =>
+    let s := sa - sb
+    if (f.nuw && ua < ub) || (f.nsw && (s < sminVal w || s > smaxVal w)) then pois
+    else pure (wideOfInt w s)
+  | .mul =>
+    let u := ua * ub
+    let s := sa * sb
+    if (f.nuw && u ≥ 2 ^ w) || (f.nsw && (s < sminVal w || s > smaxVal w)) then pois
+    else pure (wideOfNat w u)
+  | .and => pure (.wide w (lo1 &&& lo2) ((hi1 &&& hi2) &&& hiMask))
+  | .or  => pure (.wide w (lo1 ||| lo2) ((hi1 ||| hi2) &&& hiMask))
+  | .xor => pure (.wide w (lo1 ^^^ lo2) ((hi1 ^^^ hi2) &&& hiMask))
+  | .shl =>
+    if ub ≥ w then pois
+    else
+      let u := ua <<< ub
+      let s := sa * (2 ^ ub : Int)
+      if (f.nuw && u ≥ 2 ^ w) || (f.nsw && (s < sminVal w || s > smaxVal w)) then pois
+      else pure (wideOfNat w u)
+  | .lshr =>
+    if ub ≥ w then pois
+    else if f.exact && ua % (2 ^ ub) ≠ 0 then pois
+    else pure (wideOfNat w (ua >>> ub))
+  | .ashr =>
+    if ub ≥ w then pois
+    else if f.exact && ua % (2 ^ ub) ≠ 0 then pois
+    else pure (wideOfInt w (Int.ediv sa (2 ^ ub : Int)))
+  | .udiv =>
+    if ub == 0 then .error .divByZero
+    else if f.exact && ua % ub ≠ 0 then pois
+    else pure (wideOfNat w (ua / ub))
+  | .urem =>
+    if ub == 0 then .error .divByZero
+    else pure (wideOfNat w (ua % ub))
+  | .sdiv =>
+    if sb == 0 then .error .divByZero
+    else if sa == sminVal w && sb == -1 then .error .divOverflow
+    else if f.exact && sa.tmod sb ≠ 0 then pois
+    else checkSigned (sa.tdiv sb)
+  | .srem =>
+    if sb == 0 then .error .divByZero
+    else if sa == sminVal w && sb == -1 then .error .divOverflow
+    else pure (wideOfInt w (sa.tmod sb))
+  | _ => .error (.unsupported "float operation on wide integers")
+
+/-- Comparison of two `w`-bit wide integers. -/
+def icmp (p : ICmp) (w : Nat) (lo1 hi1 lo2 hi2 : UInt64) : Bool :=
+  let ua := wideToNat w lo1 hi1
+  let ub := wideToNat w lo2 hi2
+  let sa := wideToInt w lo1 hi1
+  let sb := wideToInt w lo2 hi2
+  match p with
+  | .eq  => ua == ub
+  | .ne  => ua != ub
+  | .ugt => ua > ub
+  | .uge => ua ≥ ub
+  | .ult => ua < ub
+  | .ule => ua ≤ ub
+  | .sgt => sa > sb
+  | .sge => sa ≥ sb
+  | .slt => sa < sb
+  | .sle => sa ≤ sb
+
+/-- Scalar integer binary op handling `.wide` and poison operands (for `MonitorDriver`). -/
+def binop (op : BinOp) (f : IntFlags) (a b : Val) : R Val :=
+  V.lift (fun args =>
+    match args[0]!, args[1]! with
+    | .wide w lo1 hi1, .wide w' lo2 hi2 =>
+      if w == w' && okWide w then binS op f w lo1 hi1 lo2 hi2
+      else .error (.unsupported "wide integer operands of different widths")
+    | .wide w _ _, .poison (.int w') =>
+      if w != w' then .error (.unsupported "wide integer operands of different widths")
+      else if V.isDiv op then .error (.poisonUse "divisor") else pure (.poison (.int w))
+    | .poison (.int w), .wide w' lo2 hi2 =>
+      if w != w' then .error (.unsupported "wide integer operands of different widths")
+      else if V.isDiv op && wideToNat w lo2 hi2 == 0 then .error .divByZero
+      else pure (.poison (.int w))
+    | .poison (.int w), .poison (.int w') =>
+      if w != w' then .error (.unsupported "wide integer operands of different widths")
+      else if V.isDiv op then .error (.poisonUse "divisor") else pure (.poison (.int w))
+    | _, _ => .error (.unsupported "wide integer binary operands")) #[a, b]
+
+/-- Comparison handling `.wide` and poison operands (for `MonitorDriver`). -/
+def icmpV (p : ICmp) (a b : Val) : R Val :=
+  V.lift (fun args =>
+    match args[0]!, args[1]! with
+    | .wide w lo1 hi1, .wide w' lo2 hi2 =>
+      if w == w' && okWide w then pure (V.ofBool (icmp p w lo1 hi1 lo2 hi2))
+      else .error (.unsupported "wide icmp of different widths")
+    | .wide w _ _, .poison (.int w') | .poison (.int w), .wide w' _ _
+    | .poison (.int w), .poison (.int w') =>
+      if w == w' then pure (.poison (.int 1))
+      else .error (.unsupported "wide icmp of different widths")
+    | _, _ => .error (.unsupported "wide icmp operands")) #[a, b]
+
+/-- Scalar cast (`zext`/`sext`/`trunc`) where source or destination is wide (`64 < w ≤ 128`). -/
+def cast1 (op : CastOp) (srcW dstW : Nat) (x : Val) : R Val :=
+  let okS := 0 < srcW && srcW ≤ 128
+  let okD := 0 < dstW && dstW ≤ 128
+  if !(okS && okD) then .error (.unsupported s!"i{srcW} to i{dstW}")
+  else match op, x with
+  | .zext, .int w a =>
+    if w == srcW && w < dstW && okWide dstW then pure (.wide dstW (a &&& mask w) 0)
+    else .error (.unsupported "zext widths")
+  | .sext, .int w a =>
+    if w == srcW && w < dstW && okWide dstW then
+      let u := (a &&& mask w).toNat
+      let sv : Int := if u ≥ 2 ^ (w - 1) then (u : Int) - (2 ^ w : Int) else u
+      pure (wideOfInt dstW sv)
+    else .error (.unsupported "sext widths")
+  | .trunc, .wide w lo hi =>
+    if w == srcW && dstW < w && dstW ≤ 64 then pure (.int dstW (lo &&& mask dstW))
+    else if w == srcW && dstW < w && okWide dstW then
+      pure (wideOfNat dstW (wideToNat w lo hi))
+    else .error (.unsupported "trunc widths")
+  | .zext, .wide w lo hi =>
+    if w == srcW && w < dstW && okWide dstW then pure (wideOfNat dstW (wideToNat w lo hi))
+    else .error (.unsupported "zext widths")
+  | .sext, .wide w lo hi =>
+    if w == srcW && w < dstW && okWide dstW then pure (wideOfInt dstW (wideToInt w lo hi))
+    else .error (.unsupported "sext widths")
+  | _, .poison (.int w) =>
+    let valid := match op with | .trunc => dstW < w | .zext | .sext => w < dstW | _ => false
+    if w == srcW && valid then pure (.poison (.int dstW))
+    else .error (.unsupported "cast widths")
+  | _, _ => .error (.unsupported "wide integer cast operands")
+
+/-- Vector/scalar cast handling wide integers (for `MonitorDriver`). -/
+def cast (op : CastOp) (dstW : Nat) (a : Val) : R Val :=
+  V.lift (fun args =>
+    match args[0]! with
+    | .wide w lo hi => cast1 op w dstW (.wide w lo hi)
+    | .int w b => cast1 op w dstW (.int w b)
+    | .poison (.int w) => cast1 op w dstW (.poison (.int w))
+    | _ => .error (.unsupported "wide integer cast operands")) #[a]
+
+private def ctpopNat (w x : Nat) : Nat :=
+  (List.range w).foldl (fun acc i => if (x >>> i) &&& 1 == 1 then acc + 1 else acc) 0
+
+private def ctlzNat (w x : Nat) : Nat :=
+  let rec go : Nat → Nat → Nat
+    | 0, acc => acc
+    | k + 1, acc => if (x >>> k) &&& 1 == 1 then acc else go k (acc + 1)
+  go w 0
+
+private def cttzNat (w x : Nat) : Nat :=
+  let rec go (i : Nat) : Nat → Nat
+    | 0 => w
+    | k + 1 => if (x >>> i) &&& 1 == 1 then i else go (i + 1) k
+  go 0 w
+
+private def bitrevNat (w x : Nat) : Nat :=
+  (List.range w).foldl (fun acc i => if (x >>> i) &&& 1 == 1 then acc ||| (1 <<< (w - 1 - i)) else acc) 0
+
+private def bswapNat (w x : Nat) : Nat :=
+  let nb := w / 8
+  (List.range nb).foldl (fun acc i =>
+    let b := (x >>> (8 * i)) &&& 0xFF
+    acc ||| (b <<< (8 * (nb - 1 - i)))) 0
+
+private def widePair (v : Val) : Option (Nat × Nat × Int) :=
+  match v with
+  | .wide w lo hi => if okWide w then some (w, wideToNat w lo hi, wideToInt w lo hi) else none
+  | _ => none
+
+private def wideWidth (v : Val) : Option Nat :=
+  match v with
+  | .wide w _ _ | .poison (.int w) => if okWide w then some w else none
+  | _ => none
+
+/-- Core LLVM integer intrinsics on wide integers (`64 < w ≤ 128`). -/
+def llvmIntr1 (base : String) (rest : List String) (args : Array Val) : R Val := do
+  match base, rest with
+  | "expect", _ =>
+    match args[0]? with
+    | some v => pure v
+    | none => .error (.unsupported "llvm.expect")
+  | "smax", _ | "smin", _ | "umax", _ | "umin", _ =>
+    match args[0]?, args[1]? with
+    | some a, some b =>
+      match widePair a, widePair b with
+      | some (w, ua, sa), some (w', ub, sb) =>
+        if w != w' then .error (.unsupported s!"llvm.{base}")
+        else pure (match base with
+          | "smax" => wideOfInt w (if sa ≥ sb then sa else sb)
+          | "smin" => wideOfInt w (if sa ≤ sb then sa else sb)
+          | "umax" => wideOfNat w (if ua ≥ ub then ua else ub)
+          | _      => wideOfNat w (if ua ≤ ub then ua else ub))
+      | _, _ => match wideWidth a with
+        | some w => pure (.poison (.int w))
+        | none => .error (.unsupported s!"llvm.{base}")
+    | _, _ => .error (.unsupported s!"llvm.{base}")
+  | "abs", _ =>
+    let p ← V.flag args[1]?
+    match args[0]? with
+    | some a => match widePair a with
+      | some (w, _, sa) =>
+        if p && sa == sminVal w then pure (.poison (.int w))
+        else pure (wideOfNat w sa.natAbs)
+      | none => match wideWidth a with
+        | some w => pure (.poison (.int w))
+        | none => .error (.unsupported "llvm.abs")
+    | none => .error (.unsupported "llvm.abs")
+  | "ctpop", _ | "bitreverse", _ | "bswap", _ =>
+    match args[0]? with
+    | some a => match widePair a with
+      | some (w, ua, _) =>
+        match base with
+        | "ctpop" => pure (wideOfNat w (ctpopNat w ua))
+        | "bitreverse" => pure (wideOfNat w (bitrevNat w ua))
+        | _ => if w % 16 == 0 then pure (wideOfNat w (bswapNat w ua))
+               else .error (.unsupported "bswap width")
+      | none => match wideWidth a with
+        | some w => pure (.poison (.int w))
+        | none => .error (.unsupported s!"llvm.{base}")
+    | none => .error (.unsupported s!"llvm.{base}")
+  | "ctlz", _ | "cttz", _ =>
+    let p ← V.flag args[1]?
+    match args[0]? with
+    | some a => match widePair a with
+      | some (w, ua, _) =>
+        if p && ua == 0 then pure (.poison (.int w))
+        else pure (wideOfNat w (if base == "ctlz" then ctlzNat w ua else cttzNat w ua))
+      | none => match wideWidth a with
+        | some w => pure (.poison (.int w))
+        | none => .error (.unsupported s!"llvm.{base}")
+    | none => .error (.unsupported s!"llvm.{base}")
+  | "fshl", _ | "fshr", _ =>
+    match args[0]?, args[1]?, args[2]? with
+    | some a, some b, some c =>
+      match widePair a, widePair b, widePair c with
+      | some (w, ua, _), some (w2, ub, _), some (w3, uc, _) =>
+        if w != w2 || w != w3 then .error (.unsupported s!"llvm.{base}")
+        else
+          let sh := uc % w
+          let cat := (ua <<< w) ||| ub
+          let r := if base == "fshl" then (cat <<< sh) >>> w else cat >>> sh
+          pure (wideOfNat w r)
+      | _, _, _ => match wideWidth a with
+        | some w => pure (.poison (.int w))
+        | none => .error (.unsupported s!"llvm.{base}")
+    | _, _, _ => .error (.unsupported s!"llvm.{base}")
+  | b, "with" :: "overflow" :: _ =>
+    match args[0]?, args[1]? with
+    | some x, some y =>
+      match widePair x, widePair y with
+      | some (w, ua, sa), some (w', ub, sb) =>
+        if w != w' then .error (.unsupported s!"llvm.{b}.with.overflow")
+        else
+          let (res, ovf) : Val × Bool := match b with
+            | "uadd" => (wideOfNat w (ua + ub), decide (ua + ub ≥ 2 ^ w))
+            | "sadd" => (wideOfInt w (sa + sb), decide (sa + sb < sminVal w || sa + sb > smaxVal w))
+            | "usub" => (wideOfInt w ((ua : Int) - ub), decide (ua < ub))
+            | "ssub" => (wideOfInt w (sa - sb), decide (sa - sb < sminVal w || sa - sb > smaxVal w))
+            | "umul" => (wideOfNat w (ua * ub), decide (ua * ub ≥ 2 ^ w))
+            | "smul" => (wideOfInt w (sa * sb), decide (sa * sb < sminVal w || sa * sb > smaxVal w))
+            | _ => (.poison (.int w), true)
+          if ["uadd", "sadd", "usub", "ssub", "umul", "smul"].contains b then
+            pure (.agg #[res, V.ofBool ovf])
+          else .error (.unsupported s!"llvm.{b}.with.overflow")
+      | _, _ => match wideWidth x with
+        | some w => pure (.agg #[.poison (.int w), .poison (.int 1)])
+        | none => .error (.unsupported s!"llvm.{b}.with.overflow")
+    | _, _ => .error (.unsupported s!"llvm.{b}.with.overflow")
+  | b, "sat" :: _ =>
+    match args[0]?, args[1]? with
+    | some x, some y =>
+      match widePair x, widePair y with
+      | some (w, ua, sa), some (w', ub, sb) =>
+        if w != w' then .error (.unsupported s!"llvm.{b}.sat")
+        else match b with
+          | "uadd" => pure (wideOfNat w (if ua + ub ≤ umaxVal w then ua + ub else umaxVal w))
+          | "usub" => pure (wideOfNat w (if ua < ub then 0 else ua - ub))
+          | "sadd" =>
+            let s := sa + sb
+            pure (wideOfInt w (if s < sminVal w then sminVal w else if s > smaxVal w then smaxVal w else s))
+          | "ssub" =>
+            let s := sa - sb
+            pure (wideOfInt w (if s < sminVal w then sminVal w else if s > smaxVal w then smaxVal w else s))
+          | _ => .error (.unsupported s!"llvm.{b}.sat")
+      | _, _ => match wideWidth x with
+        | some w => pure (.poison (.int w))
+        | none => .error (.unsupported s!"llvm.{b}.sat")
+    | _, _ => .error (.unsupported s!"llvm.{b}.sat")
+  | b, _ => .error (.unsupported s!"llvm.{b}")
+
+def intrinsic (name : String) (args : Array Val) : R Val :=
+  match name.splitOn "." with
+  | "llvm" :: base :: rest =>
+    match rest with
+    | "with" :: "overflow" :: _ =>
+      match V.vecLen (args.extract 0 2) with
+      | some n =>
+        match (args.extract 0 2).mapM (V.lanes n) with
+        | none => .error (.unsupported "vector operands of different lengths")
+        | some ls => do
+          let mut vals := #[]
+          let mut ovfs := #[]
+          for i in [0:n] do
+            match ← llvmIntr1 base rest (ls.map fun l => l[i]!) with
+            | .agg xs =>
+              if xs.size == 2 then vals := vals.push xs[0]!; ovfs := ovfs.push xs[1]!
+              else .error (.unsupported name)
+            | _ => .error (.unsupported name)
+          return .agg #[.vec vals, .vec ovfs]
+      | none => llvmIntr1 base rest args
+    | _ =>
+      if base == "abs" || base == "ctlz" || base == "cttz" then
+        match V.vecLen #[args[0]!] with
+        | some n =>
+          match V.lanes n args[0]! with
+          | some ls => .vec <$> ls.mapM fun x => llvmIntr1 base rest #[x, args.getD 1 (.int 1 0)]
+          | none => .error (.unsupported name)
+        | none => llvmIntr1 base rest args
+      else V.lift (llvmIntr1 base rest) args
+  | _ => .error (.unsupported name)
+
+end Wide
+
 end AIRLean.Sem.Int
