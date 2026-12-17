@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import ctypes
 import functools
+import hashlib
 import json
 import os
 import sys
@@ -46,6 +47,8 @@ import threading
 PREFIX = b"airlean:"
 _tracing = threading.local()
 _installed = False
+_MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
+_PREFIX_BYTES = 4096
 
 _FACTORY_ARGS = ("name", "input_names", "output_names", "source", "header", "ensure_row_contiguous")
 _CALL_ARGS = ("inputs", "output_shapes", "output_dtypes", "grid", "threadgroup")
@@ -69,8 +72,17 @@ def made(mark, source) -> None:
     """Write the `airlean:kernel` mark of a kernel made from `source` by the caller's caller."""
     try:
         f = sys._getframe(2).f_code.co_filename
-        if isinstance(source, str) and len(source) <= 1 << 14 and os.path.isfile(f):
-            _write(mark, "kernel", {"source": source, "file": os.path.abspath(f)})
+        if isinstance(source, str) and source and os.path.isfile(f):
+            if len(source) <= _MAX_SOURCE_BYTES:
+                _write(mark, "kernel", {"source": source, "file": os.path.abspath(f)})
+            else:
+                _write(mark, "kernel", {
+                    "source_sha256": hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest(),
+                    "source_prefix": source[:_PREFIX_BYTES],
+                    "source_len": len(source),
+                    "truncated": True,
+                    "file": os.path.abspath(f),
+                })
     except Exception:  # noqa: BLE001
         pass
 
@@ -167,9 +179,22 @@ def _wrap_evals(mx, mark, site) -> None:
                     site.write(mark, s0, s1, via=via)
         setattr(owner, attr, functools.wraps(orig)(evaluated))
 
-    for owner, attr, via in ((mx, "eval", "mx.eval"), (mx, "async_eval", "mx.async_eval"),
-                             (mx.array, "item", "item"), (mx.array, "tolist", "tolist")):
-        wrap(owner, attr, via)
+    for owner, attr, via in (
+        (mx, "eval", "mx.eval"),
+        (mx, "async_eval", "mx.async_eval"),
+        (mx, "synchronize", "mx.synchronize"),
+        (mx, "save", "mx.save"),
+        (mx, "savez", "mx.savez"),
+        (mx, "save_safetensors", "mx.save_safetensors"),
+        (mx.array, "item", "item"),
+        (mx.array, "tolist", "tolist"),
+        (mx.array, "__array__", "np.array"),
+        (mx.array, "__dlpack__", "dlpack"),
+    ):
+        try:
+            wrap(owner, attr, via)
+        except (TypeError, AttributeError):
+            pass
 
 
 def install() -> bool:
@@ -185,10 +210,14 @@ def install() -> bool:
         try:
             a = _bound(_FACTORY_ARGS, args, kwargs)
             src = a.get("source")
+            src_trunc = isinstance(src, str) and len(src) > _MAX_SOURCE_BYTES
             info = {"name": str(a["name"]), "inputs": [str(x) for x in a["input_names"]],
                     "outputs": [str(x) for x in a["output_names"]],
                     "contiguous": bool(a.get("ensure_row_contiguous", True)),
-                    "source": src if isinstance(src, str) and len(src) <= 1 << 15 else None}
+                    "source": (src[:_PREFIX_BYTES] if src_trunc else src) if isinstance(src, str) and src else None,
+                    "source_sha256": hashlib.sha256(src.encode("utf-8", errors="replace")).hexdigest() if src_trunc else None,
+                    "source_len": len(src) if isinstance(src, str) else 0,
+                    "truncated": src_trunc}
         except Exception:  # noqa: BLE001 - unknown kernel: its calls stop every extent
             info = None
         else:
@@ -201,13 +230,18 @@ def install() -> bool:
                 rec = {"name": info and info["name"], "grid": None, "args": None}
             _write(mark, "args", rec)
             if info is not None and info.get("source"):
-                _write(mark, "kcall", {
+                kcall = {
                     "api": "metal_kernel",
                     "name": info["name"],
                     "source": info["source"],
                     "lazy": True,
                     "traced": bool(getattr(_tracing, "depth", 0)),
-                })
+                }
+                if info.get("truncated"):
+                    kcall["truncated"] = True
+                    kcall["source_sha256"] = info["source_sha256"]
+                    kcall["source_len"] = info["source_len"]
+                _write(mark, "kcall", kcall)
             return kernel(*args, **kwargs)
         return call
 

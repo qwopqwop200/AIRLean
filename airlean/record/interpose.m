@@ -121,7 +121,9 @@
 #include <sys/mman.h>
 #include <sys/ucontext.h>
 #include <mach-o/dyld.h>
+#include <mach-o/fat.h>
 #include <mach-o/getsect.h>
+#include <arpa/inet.h>
 
 #define MAXB 32
 
@@ -7883,6 +7885,99 @@ static BOOL protected_launcher(const char *path) {
     for (size_t i = 0; prot && i < sizeof names / sizeof *names; i++) if (!strcmp(base, names[i])) return YES;
     return NO;
 }
+// Async-signal-safe / fork-safe check for whether `path` is a Mach-O signed with the hardened
+// runtime (CS_RUNTIME) or CS_RESTRICT without the allow-dyld-environment-variables entitlement
+// (dyld strips DYLD_INSERT_LIBRARIES for such children).
+static BOOL hardened_binary(const char *path) {
+    if (!path || !*path) return NO;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NO;
+    uint32_t magic = 0;
+    if (pread(fd, &magic, sizeof magic, 0) != (ssize_t)sizeof magic) { close(fd); return NO; }
+    off_t slice_off = 0;
+    if (magic == FAT_CIGAM || magic == FAT_MAGIC) {
+        struct fat_header fh;
+        if (pread(fd, &fh, sizeof fh, 0) != (ssize_t)sizeof fh) { close(fd); return NO; }
+        uint32_t nfat = (magic == FAT_CIGAM) ? ntohl(fh.nfat_arch) : fh.nfat_arch;
+        if (nfat > 32) nfat = 32;
+        BOOL found = NO;
+        for (uint32_t i = 0; i < nfat; i++) {
+            struct fat_arch fa;
+            if (pread(fd, &fa, sizeof fa, (off_t)(sizeof fh + i * sizeof fa)) != (ssize_t)sizeof fa) break;
+            cpu_type_t ct = (magic == FAT_CIGAM) ? (cpu_type_t)ntohl((uint32_t)fa.cputype) : fa.cputype;
+            if (ct == CPU_TYPE_ARM64) {
+                slice_off = (off_t)((magic == FAT_CIGAM) ? ntohl(fa.offset) : fa.offset);
+                found = YES;
+                break;
+            }
+        }
+        if (!found) { close(fd); return NO; }
+        if (pread(fd, &magic, sizeof magic, slice_off) != (ssize_t)sizeof magic) { close(fd); return NO; }
+    }
+    if (magic != MH_MAGIC_64) { close(fd); return NO; }
+    struct mach_header_64 mh;
+    if (pread(fd, &mh, sizeof mh, slice_off) != (ssize_t)sizeof mh) { close(fd); return NO; }
+    uint32_t sig_off = 0, sig_sz = 0;
+    off_t lcoff = slice_off + (off_t)sizeof mh;
+    uint32_t ncmds = mh.ncmds < 4096 ? mh.ncmds : 4096;
+    for (uint32_t i = 0; i < ncmds; i++) {
+        struct load_command lc;
+        if (pread(fd, &lc, sizeof lc, lcoff) != (ssize_t)sizeof lc || lc.cmdsize < sizeof lc) break;
+        if (lc.cmd == LC_CODE_SIGNATURE && lc.cmdsize >= sizeof(struct linkedit_data_command)) {
+            struct linkedit_data_command ldc;
+            if (pread(fd, &ldc, sizeof ldc, lcoff) == (ssize_t)sizeof ldc) {
+                sig_off = ldc.dataoff;
+                sig_sz = ldc.datasize;
+            }
+            break;
+        }
+        lcoff += lc.cmdsize;
+    }
+    if (!sig_off || sig_sz < 12) { close(fd); return NO; }
+    uint32_t sb[3];   // magic, length, count (big-endian)
+    if (pread(fd, sb, sizeof sb, slice_off + (off_t)sig_off) != (ssize_t)sizeof sb ||
+        ntohl(sb[0]) != 0xfade0cc0u) {
+        close(fd);
+        return NO;
+    }
+    uint32_t count = ntohl(sb[2]);
+    if (count > 32) count = 32;
+    BOOL restricted = NO, allows_dyld = NO;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t idx[2];   // type, offset (big-endian)
+        if (pread(fd, idx, sizeof idx, slice_off + (off_t)sig_off + 12 + (off_t)(i * 8)) != (ssize_t)sizeof idx) break;
+        uint32_t btype = ntohl(idx[0]), boff = ntohl(idx[1]);
+        if (btype == 0 && boff + 16 <= sig_sz) {   // CSSLOT_CODEDIRECTORY
+            uint32_t cd[4];   // magic, length, version, flags
+            if (pread(fd, cd, sizeof cd, slice_off + (off_t)sig_off + (off_t)boff) == (ssize_t)sizeof cd &&
+                ntohl(cd[0]) == 0xfade0c02u) {
+                uint32_t flags = ntohl(cd[3]);
+                if (flags & (0x00010000u | 0x00000800u)) restricted = YES;   // CS_RUNTIME | CS_RESTRICT
+            }
+        } else if (btype == 5 && boff + 8 <= sig_sz) {   // CSSLOT_ENTITLEMENTS
+            uint32_t eh[2];   // magic, length
+            if (pread(fd, eh, sizeof eh, slice_off + (off_t)sig_off + (off_t)boff) == (ssize_t)sizeof eh &&
+                ntohl(eh[0]) == 0xfade7171u) {
+                uint32_t elen = ntohl(eh[1]);
+                if (elen > 8 && elen <= 16384 && boff + elen <= sig_sz) {
+                    char ent[16385];
+                    size_t nread = elen - 8;
+                    if (pread(fd, ent, nread, slice_off + (off_t)sig_off + (off_t)boff + 8) == (ssize_t)nread) {
+                        ent[nread] = '\0';
+                        const char *k = strstr(ent, "com.apple.security.cs.allow-dyld-environment-variables");
+                        if (k) {
+                            const char *t = strstr(k, "<true");
+                            const char *f = strstr(k, "<false");
+                            if (t && (!f || t < f)) allows_dyld = YES;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    close(fd);
+    return restricted && !allows_dyld;
+}
 // Does a child with this environment load the recorder and write to this recording?
 static BOOL env_records(char *const envp[]) {
     BOOL dyld = NO, out = NO;
@@ -7915,7 +8010,7 @@ static BOOL child_note(const char *path, char *const argv[], char *const envp[],
         raw_meta(body, YES);
     }
     const char *why = protected_launcher(path) ? "protected" : excluded ? "excluded" :
-                      !env_records(envp) ? "environment" : NULL;
+                      !env_records(envp) ? "environment" : hardened_binary(path) ? "hardened" : NULL;
     if (why) {
         Txt t = {body, 0, 2 * PATH_MAX + 96, NO};     // the path is cut to leave room for the rest
         t_str(&t, "\"phase\":\"note\",\"what\":\"unrecorded-child\",\"path\":");
