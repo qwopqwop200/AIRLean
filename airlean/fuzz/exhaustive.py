@@ -26,6 +26,11 @@ from .triage import Triage, candidate, soft
 HALF_DTYPES = ("float16", "bfloat16")
 UNARY_FAMILIES = ("unary", "unary_exact")
 BINARY_FAMILIES = ("binary",)
+SPECIAL_FAMILIES = ("special",)
+PROMOTE_FAMILIES = ("promote",)
+
+_LDEXP_EXPS = np.array([-30, -16, -15, -2, -1, 0, 1, 2, 14, 15, 16, 30, 128], dtype=np.int32)
+_INT32_SPECIALS = np.array([-2**31, -1000, -7, -1, 0, 1, 7, 1000, 2**31 - 1], dtype=np.int32)
 
 
 def all_fp16(dtype: str) -> np.ndarray:
@@ -84,8 +89,93 @@ def _case_seed(lib: str, op: str, dtype: str, kind: str) -> int:
     return zlib.crc32(f"{lib}:{op}:{dtype}:{kind}".encode()) & 0x7FFFFFFF
 
 
+def _special_cases(spec, avail: list[str]) -> list[tuple]:
+    """Exhaustive 16-bit cases for `special` family ops (unary 65,536 sweep, binary special grid,
+    mixed-type `ldexp`, and integer `true_divide_int`)."""
+    from . import gen as G
+
+    sample = spec.gen(G.Ctx(np.random.default_rng(0), spec.lib))
+    keys = tuple(sorted(sample.inputs.keys()))
+    params = dict(sample.params or {})
+    out = []
+    if keys == ("x",):
+        for d in avail:
+            x = all_fp16(d)
+            out.append((spec, Case(
+                spec.name, spec.lib, d, {"x": x}, params=params,
+                tag=f"exhaustive-special-unary-{d}",
+                seed=_case_seed(spec.lib, spec.name, d, "special-unary"),
+            )))
+    elif keys == ("x", "y"):
+        dx, dy = sample.dt("x"), sample.dt("y")
+        if dx not in D.FLOATS and dy not in D.FLOATS:
+            k = len(_INT32_SPECIALS)
+            gx = np.broadcast_to(_INT32_SPECIALS[:, None], (k, k)).copy()
+            gy = np.broadcast_to(_INT32_SPECIALS[None, :], (k, k)).copy()
+            out.append((spec, Case(
+                spec.name, spec.lib, dx, {"x": gx, "y": gy},
+                dtypes={"x": dx, "y": dy}, params=params,
+                tag="exhaustive-special-int",
+                seed=_case_seed(spec.lib, spec.name, dx, "special-int"),
+            )))
+        elif dy not in D.FLOATS:
+            for d in avail:
+                bits = _special_axis_bits(d)
+                vals = bits.view(np.float16) if d == "float16" else (bits.astype(np.uint32) << np.uint32(16)).view(np.float32)
+                gx = np.broadcast_to(vals[:, None], (len(vals), len(_LDEXP_EXPS))).copy()
+                gy = np.broadcast_to(_LDEXP_EXPS[None, :], (len(vals), len(_LDEXP_EXPS))).astype(D.storage_np(dy)).copy()
+                out.append((spec, Case(
+                    spec.name, spec.lib, d, {"x": gx, "y": gy},
+                    dtypes={"y": dy}, params=params,
+                    tag=f"exhaustive-special-mixed-{d}",
+                    seed=_case_seed(spec.lib, spec.name, d, "special-mixed"),
+                )))
+        else:
+            for d in avail:
+                x, y = special_grid_fp16(d)
+                out.append((spec, Case(
+                    spec.name, spec.lib, d, {"x": x, "y": y}, params=params,
+                    tag=f"exhaustive-special-binary-{d}",
+                    seed=_case_seed(spec.lib, spec.name, d, "special-binary"),
+                )))
+    return out
+
+
+def _promote_cases(spec, avail: list[str]) -> list[tuple]:
+    """Exhaustive 16-bit mixed-dtype promotion cases (`promote_*` ops)."""
+    from . import gen as G
+
+    sample = spec.gen(G.Ctx(np.random.default_rng(0), spec.lib))
+    keys = tuple(sorted(sample.inputs.keys()))
+    out = []
+    for d in avail:
+        x, y_raw = special_grid_fp16(d)
+        with np.errstate(invalid="ignore"):
+            y32 = y_raw.astype(np.float32)
+        if keys == ("cond", "x", "y"):
+            cond = ((np.arange(x.shape[0])[:, None] + np.arange(x.shape[1])[None, :]) % 2 == 0)
+            out.append((spec, Case(
+                spec.name, spec.lib, "float32", {"cond": cond, "x": x, "y": y32},
+                dtypes={"cond": "bool", "x": d, "y": "float32"},
+                tag=f"exhaustive-promote-{d}",
+                seed=_case_seed(spec.lib, spec.name, d, "promote"),
+            )))
+        elif keys == ("x", "y"):
+            params = dict(sample.params or {})
+            if "mode" in params:
+                params["mode"] = "tensor"
+            out.append((spec, Case(
+                spec.name, spec.lib, "float32", {"x": x, "y": y32},
+                dtypes={"x": d, "y": "float32"}, params=params,
+                tag=f"exhaustive-promote-{d}",
+                seed=_case_seed(spec.lib, spec.name, d, "promote"),
+            )))
+    return out
+
+
 def cases_for(specs, dtypes=HALF_DTYPES) -> list[tuple]:
-    """Build exhaustive 16-bit float `(OpSpec, Case)` pairs for all unary and binary specs."""
+    """Build exhaustive 16-bit float `(OpSpec, Case)` pairs for all unary, binary, special, and
+    promote specs."""
     out = []
     for spec in specs:
         avail = [d for d in dtypes if d in spec.dtypes and d in D.FLOATS]
@@ -109,6 +199,10 @@ def cases_for(specs, dtypes=HALF_DTYPES) -> list[tuple]:
                     seed=_case_seed(spec.lib, spec.name, d, "binary"),
                 )
                 out.append((spec, c))
+        elif spec.family in SPECIAL_FAMILIES:
+            out.extend(_special_cases(spec, avail))
+        elif spec.family in PROMOTE_FAMILIES:
+            out.extend(_promote_cases(spec, avail))
     return out
 
 

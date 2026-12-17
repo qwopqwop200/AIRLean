@@ -173,6 +173,18 @@ _TORCH_CODE = {
         " getattr(torch, p['op'])(x[:-1].clone(), x[1:].clone()) if p['mode'] == 'read_shift' else "
         " getattr(torch, p['op'])(x.clone(), x.transpose(-2, -1).clone())))"
     ),
+    # unaligned storage-offset in-place / out= / overlapping shift copy vs out-of-place clones
+    "unaligned_offset_alias": (
+        "(lambda b, ref: ("
+        "(getattr(torch, p['op'])(b[1:1+p['n']], out=b[1:1+p['n']]) if p['mode'] == 'out_unary' else "
+        " getattr(torch, p['op'])(b[1:1+p['n']], b[2:2+p['n']], out=b[1:1+p['n']]) if p['mode'] == 'out_shift' else "
+        " (b[1:1+p['n']].copy_(b[2:2+p['n']]), b[1:1+p['n']])[1]), "
+        "ref))"
+        "(x.clone(), "
+        "(getattr(torch, p['op'])(x[1:1+p['n']].clone()) if p['mode'] == 'out_unary' else "
+        " getattr(torch, p['op'])(x[1:1+p['n']].clone(), x[2:2+p['n']].clone()) if p['mode'] == 'out_shift' else "
+        " x[2:2+p['n']].clone()))"
+    ),
 }
 
 
@@ -241,6 +253,23 @@ def _torch_gen(name: str):
                     arr, views = G.make_input(ctx, shape, d)
             return Case(f"alias_{name}", "torch", d, {"x": arr}, {}, {"x": views}, {"op": op, "mode": mode})
 
+        if name == "unaligned_offset_alias":
+            mode = ctx.choice(("out_unary", "out_shift", "copy_shift"))
+            d = ctx.choice(_FLOAT_DTYPES + _SIGNED_INT_DTYPES)
+            n = int(ctx.choice([7, 15, 31, 63]))
+            shape = (n + 4,)
+            arr, _ = G.make_input(ctx, shape, d, layout=False)
+            if mode == "out_unary":
+                op = ctx.choice(TORCH_UNARY_EXACT if d in D.FLOATS else ("abs", "neg"))
+                if d in _SIGNED_INT_DTYPES:
+                    lo = np.iinfo(np.dtype(d)).min
+                    arr = np.where(arr == lo, lo + 1, arr).astype(arr.dtype)
+            elif mode == "out_shift":
+                op = ctx.choice(TORCH_OUT_MOVE + TORCH_BINARY_BOTH)
+            else:
+                op = "copy"
+            return Case(f"alias_{name}", "torch", d, {"x": arr}, {}, {}, {"op": op, "mode": mode, "n": n})
+
         # overlap_views
         mode = ctx.choice(("copy_interleaved", "copy_half", "flip_copy", "read_shift", "read_transpose"))
         d = ctx.choice(_FLOAT_DTYPES + _INT_DTYPES)
@@ -291,6 +320,14 @@ def _torch_ref(name: str):
                 out = _ref_binary(arr, arr, op, d)
             else:
                 out = _ref_binary(arr[..., ::2], arr[..., 1::2], op, d)
+        elif name == "unaligned_offset_alias":
+            mode, n = p["mode"], p["n"]
+            if mode == "out_unary":
+                out = _ref_unary(arr[1:1 + n], op, d)
+            elif mode == "out_shift":
+                out = _ref_binary(arr[1:1 + n], arr[2:2 + n], op, d)
+            else:
+                out = arr[2:2 + n]
         else:
             mode = p["mode"]
             if mode == "copy_interleaved":
@@ -332,6 +369,14 @@ _MLX_CODE = {
         "if p['mode'] == 'shift_l' else "
         "(getattr(x.at[:], p['op'])(mx.swapaxes(x, -2, -1)), getattr(mx, p['ref_op'])(mx.array(x), mx.array(mx.swapaxes(x, -2, -1))))"
     ),
+    # unaligned storage-offset slice donation and overlapping slice update in MLX
+    "unaligned_offset_alias": (
+        "(mx.compile(lambda a: getattr(mx, p['op'])(a[1:1+p['n']]))(x), "
+        " getattr(mx, p['op'])(mx.array(x[1:1+p['n']]))) "
+        "if p['mode'] == 'donate_unary' else "
+        "(getattr(x.at[1:1+p['n']], p['op'])(x[2:2+p['n']])[1:1+p['n']], "
+        " getattr(mx, p['ref_op'])(mx.array(x[1:1+p['n']]), mx.array(x[2:2+p['n']])))"
+    ),
 }
 
 
@@ -365,6 +410,20 @@ def _mlx_gen(name: str):
                 arr, _ = G.make_input(ctx, shape, d, layout=False)
             return Case(f"alias_{name}", "mlx", d, {"x": arr}, {}, {}, {"op": op, "mode": mode})
 
+        if name == "unaligned_offset_alias":
+            mode = ctx.choice(("donate_unary", "at_shift"))
+            d = ctx.choice(_FLOAT_DTYPES + _SIGNED_INT_DTYPES)
+            n = int(ctx.choice([7, 15, 31, 63]))
+            arr, _ = G.make_input(ctx, (n + 4,), d, layout=False)
+            if mode == "donate_unary":
+                op = ctx.choice(MLX_UNARY_EXACT if d in D.FLOATS else ("abs", "negative"))
+                if d in _SIGNED_INT_DTYPES:
+                    lo = np.iinfo(np.dtype(d)).min
+                    arr = np.where(arr == lo, lo + 1, arr).astype(arr.dtype)
+                return Case(f"alias_{name}", "mlx", d, {"x": arr}, {}, {}, {"op": op, "mode": mode, "n": n})
+            op = ctx.choice(("add", "maximum", "minimum"))
+            return Case(f"alias_{name}", "mlx", d, {"x": arr}, {}, {}, {"op": op, "ref_op": op, "mode": mode, "n": n})
+
         # overlap_slice
         mode = ctx.choice(("shift_r", "shift_l", "transpose"))
         d = ctx.choice(_FLOAT_DTYPES + _INT_DTYPES + ("uint32",))
@@ -394,6 +453,12 @@ def _mlx_ref(name: str):
                 out = _ref_binary(arr[..., ::2], arr[..., 1::2], op, d)
             else:
                 out = _ref_binary(arr, np.swapaxes(arr, -2, -1), op, d)
+        elif name == "unaligned_offset_alias":
+            n = p["n"]
+            if mode == "donate_unary":
+                out = _ref_unary(arr[1:1 + n], op, d)
+            else:
+                out = _ref_binary(arr[1:1 + n], arr[2:2 + n], op, d)
         else:
             if mode == "shift_r":
                 out = _ref_binary(arr[1:], arr[:-1], op, d)

@@ -229,8 +229,7 @@ def boundaryRows (j : Json) : List (String × Bool) :=
   [("wrong or internal", if raised then fcls == INTERNAL else truthy (get f "wrong")),
    ("again", same),
    ("control exact", truthy (get (get j "control") "ok")),
-   ("cpu exact", truthy (get (get j "cpu") "ok")),
-   ("preview", isTrue (get j "preview"))]
+   ("cpu exact", truthy (get (get j "cpu") "ok"))]
 
 /-- The run's largest row offset is past (`true`) or at most (`false`) its limit. -/
 def pastLimit (r : Json) (past : Bool) : Bool :=

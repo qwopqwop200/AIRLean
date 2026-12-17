@@ -491,7 +491,7 @@ version that added them (copied for the tests in `tests/verdict_tables_ref.py`).
 entered under the `0.1.0` public series and is scheduled for graduation review at `0.2.0` once it
 has shipped one minor release with zero false positives on controls and a library suite. -/
 def previewTable : List (String × String) :=
-  [("tensor-op", "0.1.0"), ("boundary-rows", "0.1.0"), ("hazard-sem", "0.1.0"),
+  [("tensor-op", "0.1.0"), ("hazard-sem", "0.1.0"),
    ("dispatch-race-war-waw", "0.1.0"), ("neighbour-fill", "0.1.0"), ("host-race", "0.1.0"),
    ("hazard-unwritten", "0.1.0"), ("oob-annotated", "0.1.0"), ("api-lifetime", "0.1.0"),
    ("api-concurrent", "0.1.0"), ("api-validation", "0.1.0"),

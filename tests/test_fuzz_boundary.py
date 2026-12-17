@@ -106,7 +106,7 @@ WRONG = {"ok": False, "wrong": [{"row": 9, "mismatch": {"kind": "value"}}], "n_d
 
 @pytest.mark.parametrize("control,cpu,again,preview,tier", [
     (OK, OK, WRONG, True, "confirmed"),
-    (OK, OK, WRONG, False, "suspect"),                 # preview gate
+    (OK, OK, WRONG, False, "confirmed"),               # graduated from preview
     (dict(WRONG), OK, WRONG, True, "suspect"),         # control below the limit also wrong
     (OK, dict(WRONG), WRONG, True, "suspect"),         # the CPU backend agrees with the GPU
     (OK, OK, OK, True, "suspect"),                     # not wrong again in a fresh process
@@ -119,7 +119,7 @@ def test_rows_tiers(monkeypatch, control, cpu, again, preview, tier):
     monkeypatch.setattr(B, "child", child)
     r = B.check_rows("py", "mlx", "add", 1, max_gb=1, preview=preview)
     assert r["tier"] == tier and r["R"] == 200 and r["control_R"] == 100
-    assert (r.get("preview_tier") == "confirmed") == (tier == "suspect" and not preview)
+    assert r.get("preview_tier") is None
     f = B.finding(r, "py")
     assert f["kind"] == B.PREVIEW_KIND and "--R 200" in f["repro"]
 
@@ -161,8 +161,8 @@ def test_row_labels_need_version_and_size():
     assert B.label(dict(soft, tier="pass")) == ""
 
 
-def test_rows_oracle_is_in_preview():
-    assert B.PREVIEW_KIND in PREVIEW
+def test_rows_oracle_graduated_from_preview():
+    assert B.PREVIEW_KIND not in PREVIEW
 
 
 def test_runner_replays_boundary_cases():

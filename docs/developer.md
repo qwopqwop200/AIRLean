@@ -263,13 +263,13 @@ memory). Half of the budget goes to each source:
 - **size**: one size draw of the generator is pinned to a power of two or a neighbour
   (2^4 ... 2^22), the others stay small. The cases go through the differential oracle and its
   triage unchanged.
-- **rows** (preview, kind `boundary-rows`): a small case whose GPU output passes the float64
+- **rows** (kind `boundary-rows`): a small case whose GPU output passes the float64
   reference is replicated R times along a new leading axis by stride-0 broadcasting, so the
   logical size crosses a limit while the inputs stay a few KiB. R runs through 2^16+1, 2^20+1,
   2^24+1, 2^27+1 and the smallest counts whose last row starts past 2^31 - 1 or 2^32 - 1
   elements or bytes. At each R the output rows are compared with the small case's output.
 
-A rows finding is CONFIRMED (with `--preview`; SUSPECT otherwise) only if rows at R are wrong
+A rows finding is CONFIRMED only if rows at R are wrong
 against the reference (or the GPU raises a library-internal error), the largest smaller R that
 ran is right, the CPU backend at R is right, and a second fresh process gives the same first
 wrong row. A documented size check, an out-of-memory error or an `OverflowError` at R is
