@@ -174,13 +174,25 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
     return out + keep_strongest(races, key=lambda f: (f.kernel, f.line), order=None)
 
 
+def _op_binding(op: Op, d: Optional[Dispatch], bid: str) -> str:
+    if d is not None:
+        return _binding_of(d, bid)
+    if op.kind == "indirect_args":
+        return "indirect-args"
+    if op.kind == "icb_range":
+        return "icb-range"
+    if op.kind == "icb_exec":
+        return "icb-exec"
+    return "blit"
+
+
 def _finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional[Dispatch],
              bid: str, key0: tuple) -> Finding:
     """The candidate of pair p with conflict v; its tier is Lean's (obs "race": the
     conflicting bytes, v.witness)."""
     kern = db.kernel if db else (da.kernel if da else "<blit>")
     msg = (f"{_opname(p.a, da)} and {_opname(p.b, db)} both access MTLBuffer {bid} "
-           f"({_binding_of(da, bid) or 'blit'} / {_binding_of(db, bid) or 'blit'}) and are not "
+           f"({_op_binding(p.a, da, bid)} / {_op_binding(p.b, db, bid)}) and are not "
            f"ordered: {p.why}")
     if v.bytes_:
         msg += f"; {v.what} conflict on bytes {_fmt_ranges(v.bytes_)}"

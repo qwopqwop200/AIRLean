@@ -1302,7 +1302,8 @@ def test_gpu_written_icb_range_keeps_the_commands_that_ran(tmp_path, capsys, dis
         ("set_range", []), ("shift_oob", ["icb(gpu-range", "cmd=1", "call=1)"])]
     assert gaps(p, ds) == []
     (t,) = load_traces(events_path(p)).values()
-    assert [op.seq for op in t.ops] == [0, 2]
+    assert [op.seq for op in t.ops if op.kind == "dispatch"] == [0, 2]
+    assert any(op.kind == "icb_range" for op in t.ops)
     assert cli.main(["analyze", str(p), "--no-gpu"]) == FINDINGS
     out = capsys.readouterr().out
     assert "[DEFINITE] oob-read in shift_oob" in out and "2 launches recorded" in out
@@ -1317,7 +1318,8 @@ def test_gpu_written_icb_range_unordered_is_not_analysed(tmp_path):
     (why,) = gaps(p, ds)
     assert "executeCommandsInBuffer call 1" in why and "unordered" in why
     (t,) = load_traces(events_path(p)).values()
-    assert [op.seq for op in t.ops] == [0]
+    assert [op.seq for op in t.ops if op.kind == "dispatch"] == [0]
+    assert any(op.kind == "icb_range" for op in t.ops)
 
 
 # Metal 4 dispatch...WithIndirectBuffer: whose arguments a kernel writes (threadgroups (2, 1, 1)

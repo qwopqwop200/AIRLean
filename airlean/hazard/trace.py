@@ -18,6 +18,7 @@ BARRIER_SCOPE_BUFFERS = 1          # MTLBarrierScopeBuffers
 STAGE_COMPUTE = (1 << 27) | (1 << 28)   # MTLStageDispatch | MTLStageBlit
 STAGE_ML = 1 << 30                      # MTLStageMachineLearning
 STATUS_ERROR = 5                    # MTLCommandBufferStatusError
+INDIRECT_READ_KINDS = ("indirect_args", "icb_range", "icb_exec")
 
 
 def _nat(v) -> int:
@@ -166,6 +167,13 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
                 op.reads[int(src[1])] = [(e.get("src_off", 0), e.get("src_off", 0) + e.get("size", 0))]
             op.value = e.get("value")
             t.ops.append(op)
+        elif ev == "indirect_read":
+            op = Op(n, pid, e.get("enc", 0), e.get("cb", 0), e.get("op", "indirect_args"))
+            src = e.get("src")
+            if src and src[1]:
+                op.bufs[int(src[1])] = src[0]
+                op.reads[int(src[1])] = [(e.get("src_off", 0), e.get("src_off", 0) + e.get("size", 0))]
+            t.ops.append(op)
         elif ev == "barrier":
             enc = t.encs.get(e.get("enc"))
             if enc is not None:
@@ -274,4 +282,10 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
 def _opname(op: Op, d: Optional[Dispatch]) -> str:
     if op.kind == "dispatch":
         return f"{d.kernel if d else '?'} (seq {op.seq})"
+    if op.kind == "indirect_args":
+        return "indirect dispatch args"
+    if op.kind == "icb_range":
+        return "ICB indirect range"
+    if op.kind == "icb_exec":
+        return "ICB execute"
     return f"blit {op.kind}"
