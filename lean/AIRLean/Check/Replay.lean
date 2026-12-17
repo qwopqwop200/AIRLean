@@ -102,6 +102,8 @@ inductive Expect where
   | race (alloc : String) (other : Option (Array Nat × Array Nat × Nat))
   /-- Threads of the witness threadgroup wait at different barriers, one of them at the line. -/
   | barrier
+  /-- Lanes of one SIMD group diverge at a `simdgroup_barrier` (`simdgroup-barrier-divergence`). -/
+  | simdBarrier
   /-- The witness's access at the line is not a multiple of its `align`. -/
   | misaligned (align : Nat)
   /-- A value a collective at the line read from an inactive lane is used. -/
@@ -184,6 +186,8 @@ def claimOf (f : Json) : Except String Claim := do
     mk (.race alloc other)
   | "barrier-divergence" =>
     if kind == "barrier-divergence" then mk .barrier else throw s!"{kind} with rule {rule}"
+  | "simdgroup-barrier-divergence" =>
+    if kind == "barrier-divergence" then mk .simdBarrier else throw s!"{kind} with rule {rule}"
   | "misaligned" =>
     if kind != "misaligned" then throw s!"{kind} with rule {rule}"
     match fn "align" with
@@ -1214,6 +1218,9 @@ structure RTh (P : Type) where
   tscope : Option (Nat × Nat × Nat) := none
   /-- Non-uniform tensor-op entry seen by this thread: (line, another live thread waits elsewhere). -/
   tuniform : Option (Nat × Bool) := none
+  /-- `simdgroup_barrier` divergence sites seen while this lane waited at a `simdgroup_barrier`
+  in a diverged SIMD group. -/
+  sgbar : Array Nat := #[]
 
 instance {P : Type} [Inhabited P] : Inhabited (RTh P) := ⟨{ th := default, idx := 0 }⟩
 
@@ -2099,6 +2106,7 @@ def expectText : Expect → String
   | .poison u => s!"poison or undef used as {if u == "branch" then "a branch condition" else u}"
   | .race a _ => s!"race on {a}"
   | .barrier => "barrier divergence"
+  | .simdBarrier => "SIMD-group barrier divergence"
   | .misaligned a => s!"access misaligned for align {a}"
   | .inactive => "use of a value read from an inactive lane"
   | .uninit => "use of threadgroup bytes never written"
@@ -2235,6 +2243,39 @@ theorem judgeBarrier_confirmed {P : Type} {c : Claim} {ths : Array (RTh P)}
       obtain ⟨i, hi, hp⟩ := Array.any_eq_true.mp ha
       exact ⟨hv, _, Array.getElem_mem hi, hp⟩
     · split at h <;> cases h
+
+/-- SIMD-group barrier divergence (`simdgroup-barrier-divergence`): confirmed when the witness
+lane waited at a `simdgroup_barrier` at `c.line` while another lane of its SIMD group was at a
+different collective site, a threadgroup barrier, or already returned, in a run that made no
+choice; refuted when the threadgroup ran to its end with no unknown choices and no divergence at
+`c.line` for the witness lane. -/
+def judgeSimdBarrier {P : Type} (c : Claim) (wit : Nat) (ths : Array (RTh P))
+    (finished : Bool) : Outcome :=
+  match knownValues ths, ths[wit]? with
+  | some why, _ => .unsupported s!"{why} in the witness threadgroup"
+  | none, none => .unsupported "the witness thread is not in its threadgroup"
+  | none, some r =>
+    if r.sgbar.contains c.line then
+      .confirmed s!"lanes of thread {c.lid.toList}'s SIMD group in threadgroup {c.tg.toList} diverge at simdgroup_barrier at line {c.line}"
+    else if finished && !ths.any (·.chose) && !ths.any (!·.sgbar.isEmpty) then
+      .refuted "every SIMD group in the witness threadgroup reaches every simdgroup_barrier uniformly"
+    else if finished && !ths.any (·.chose) then
+      .refuted s!"no SIMD-group barrier divergence at line {c.line} for thread {c.lid.toList} of threadgroup {c.tg.toList}"
+    else .unsupported s!"no SIMD-group barrier divergence at line {c.line} in the part of the run replayed"
+
+theorem judgeSimdBarrier_confirmed {P : Type} {c : Claim} {wit : Nat} {ths : Array (RTh P)}
+    {finished : Bool} {w : String} (h : judgeSimdBarrier c wit ths finished = .confirmed w) :
+    knownValues ths = none ∧ ∃ r, ths[wit]? = some r ∧ r.sgbar.contains c.line = true := by
+  unfold judgeSimdBarrier at h
+  split at h
+  · cases h
+  · cases h
+  · rename_i _ _ r hv hr
+    split at h
+    · exact ⟨hv, r, hr, by assumption⟩
+    · split at h
+      · cases h
+      · split at h <;> cases h
 
 /-- Misalignment: the replay counts (`RTh.hits`) the witness's accesses of shared memory at the
 claimed line whose address (its offset plus its allocation's place in its `MTLBuffer`,
@@ -3123,6 +3164,33 @@ def replayPort {P M : Type} (ops : Ops P) (cd : GroupEval.Codec) (bytes : Group.
             set { s with st, rts := s.rts.insert j rt }
   edge _ _ _ := pure ()
 
+/-- Record per-SIMD-group `simdgroup_barrier` divergence on lanes waiting at `air.simdgroup.barrier`
+(non-tensor `.sync` collectives) right before `Group.fireRound` fires. -/
+def checkSimdBar {P M : Type} [Inhabited P] (ths : Array (Group.Yield (RTh P) M)) :
+    Array (Group.Yield (RTh P) M) := Id.run do
+  let mut ths := ths
+  let n := ths.size
+  for g in [0:(n + Tensor.SIMD - 1) / Tensor.SIMD] do
+    let lanes := Group.sgLanes n g
+    let syncs := lanes.filter fun j => match ths[j]! with
+      | .coll _ _ c _ s _ => (c.kind matches .sync) && s.tens.isNone
+      | _ => false
+    if syncs.isEmpty then continue
+    let collSites := lanes.foldl (fun (acc : List Nat) j => match ths[j]! with
+      | .coll s _ _ _ _ _ => if acc.contains s then acc else acc ++ [s]
+      | _ => acc) []
+    let hasOther := lanes.any fun j => match ths[j]! with
+      | .done _ | .barrier .. => true
+      | _ => false
+    if collSites.length > 1 || hasOther then
+      for j in syncs do
+        ths := ths.modify j fun y => match y with
+          | .coll site _ _ _ s _ =>
+            let sgbar := if s.sgbar.contains site then s.sgbar else s.sgbar.push site
+            Yield.withState { s with sgbar } y
+          | _ => y
+  return ths
+
 def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.Yield (RTh P) M)
     (bytes : Group.Mem M) (port : Tensor.Port (TensorSt P M)) (poisonOf : Ty → Option Val) :
     Nat → Group.St (RTh P) M → Except (Group.Stopped (RTh P) M) (Group.St (RTh P) M × Bool)
@@ -3268,11 +3336,13 @@ def replayLoop {P M : Type} [Inhabited P] [Inhabited M] (next : RTh P → Group.
           | .error e => .error e
           | .ok (some st') => replayLoop next bytes port poisonOf fuel st'
           | .ok none =>
+            let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths } else st
             match Group.move next bytes st [] with
             | .error e => .error e
             | .ok (.stop st' b) => .ok (st', b)
             | .ok (.step st' _) => replayLoop next bytes port poisonOf fuel st'
       else
+        let st := if st.ths.any (·.isColl) then { st with ths := checkSimdBar st.ths } else st
         match Group.move next bytes st [] with
         | .error e => .error e
         | .ok (.stop st' b) => .ok (st', b)
@@ -3507,6 +3577,13 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       if !fin then return un parkedText
       return (judgeBarrier c (st.ths.map (·.state)) st.notes true, la.gen)
     | .ok (.error (_, st)) => return (judgeBarrier c (st.ths.map (·.state)) st.notes false, la.gen)
+  | .simdBarrier =>
+    match runTg mach.bytes never known {} 0 c.tg mem with
+    | .error w => return un w
+    | .ok (.ok (st, fin)) =>
+      if !fin then return un parkedText
+      return (judgeSimdBarrier c wit (st.ths.map (·.state)) true, la.gen)
+    | .ok (.error (_, st)) => return (judgeSimdBarrier c wit (st.ths.map (·.state)) false, la.gen)
   | .misaligned align =>
     let watch (j : Nat) (e : ThreadEvent) : Nat :=
       if j != wit || evLine e != c.line then 0 else

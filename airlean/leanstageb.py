@@ -532,24 +532,22 @@ def _finding(L, f) -> Finding:
         det = {"apple_mpp": "convolution2d writes outside its destination"}
     elif rule is None and kind == "undef-use":
         msg = "llvm.assume(false): an assumption the compiler relies on is violated"
-    elif rule is None:          # exit before barrier, or SIMD-group barrier divergence
-        sizes = x.get("sizes") or []
-        if len(sizes) == 3:
-            arrived, total, mode = sizes
-            if mode == 1:
-                msg = (f"threads of one SIMD group in threadgroup {th[0]} wait at different "
-                       f"simdgroup_barrier sites ({arrived}/{total} lanes at line {line})")
-                det = {"lines": x.get("lines") or [], "simdgroup_barrier": True}
-            else:
-                msg = (f"only {arrived} of {total} lanes in a SIMD group of threadgroup {th[0]} "
-                       f"reached simdgroup_barrier at line {line}")
-                det = {"arrived": arrived, "lanes": total, "simdgroup_barrier": True}
+    elif rule == "simdgroup-barrier-divergence":
+        arrived, total, mode = x["sizes"]
+        if mode == 1:
+            msg = (f"threads of one SIMD group in threadgroup {th[0]} wait at different "
+                   f"simdgroup_barrier sites ({arrived}/{total} lanes at line {line})")
+            det = {"lines": x.get("lines") or [], "simdgroup_barrier": True}
         else:
-            gone, waiting = sizes
-            msg = (f"{gone} thread(s) of threadgroup {th[0]} returned before the threadgroup barrier "
-                   f"at line {line} that {waiting} other thread(s) execute: UB per the Metal spec; "
-                   f"completes on Apple GPUs (exited threads do not block a barrier there)")
-            det = {"exited": gone, "waiting": waiting, "exit_before_barrier": True}
+            msg = (f"only {arrived} of {total} lanes in a SIMD group of threadgroup {th[0]} "
+                   f"reached simdgroup_barrier at line {line}")
+            det = {"arrived": arrived, "lanes": total, "simdgroup_barrier": True}
+    elif rule is None:          # exit before barrier
+        gone, waiting = x["sizes"]
+        msg = (f"{gone} thread(s) of threadgroup {th[0]} returned before the threadgroup barrier "
+               f"at line {line} that {waiting} other thread(s) execute: UB per the Metal spec; "
+               f"completes on Apple GPUs (exited threads do not block a barrier there)")
+        det = {"exited": gone, "waiting": waiting, "exit_before_barrier": True}
     elif rule in ("div-by-zero", "sdiv-overflow"):
         ins = L.instr(line)
         op = ins.op if ins is not None else "division"

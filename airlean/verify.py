@@ -58,7 +58,7 @@ CERT_FACT_KEYS = (*FACT_KEYS, "use_line", "other_line", "word_offset", "lines", 
 # values read past a bound tensor's storage, and Metal 4 tensor-op scope / uniform-entry rules
 REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "constant-write", "div-by-zero", "sdiv-overflow",
                   "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
-                  "barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
+                  "barrier-divergence", "simdgroup-barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
                   "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",
                   "non-resident", "infinite-loop")
 VERIFIED, REFUTED, UNCHECKED = "verified", "refuted", "cannot check"

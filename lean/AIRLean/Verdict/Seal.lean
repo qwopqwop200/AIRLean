@@ -40,7 +40,7 @@ def isStrong (t : String) : Bool := t == CONFIRMED || t == DEFINITE
 def replayedRules : List String :=
   ["out-of-bounds", "null-access", "dead-object", "constant-write", "div-by-zero", "sdiv-overflow",
    "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
-   "barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
+   "barrier-divergence", "simdgroup-barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
    "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",
    "non-resident", "infinite-loop"]
 

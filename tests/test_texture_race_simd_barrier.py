@@ -208,22 +208,84 @@ kernel void sgbar_inter_sg(
     }
 }
 """
-    def _d(name: str, n: int) -> Dispatch:
+    def _d(name: str, n: int, *, data_valid: bool = True, data: bytes | None = None) -> Dispatch:
         return Dispatch(
             kernel=name,
             dispatch_kind="threads",
             grid=(n, 1, 1),
             threads_per_threadgroup=(n, 1, 1),
-            buffers=[BufferBinding(index=0, buffer_id="b0", length=n * 4, data=bytes(n * 4))],
+            buffers=[BufferBinding(index=0, buffer_id="b0", length=n * 4,
+                                   data=bytes(n * 4) if data is None else data,
+                                   data_valid=data_valid)],
         )
 
-    r_part = run_dispatch(_compile(tmp_path, "sgbar_partial", buggy_partial), _d("sgbar_partial", 32))
-    assert not r_part.unsupported, r_part.unsupported
-    assert any(f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier") for f in r_part.findings), r_part.findings
+    import json
+    from airlean import verify
+    from airlean.findings import DEFINITE, SUSPECT
 
-    r_split = run_dispatch(_compile(tmp_path, "sgbar_split", buggy_split), _d("sgbar_split", 32))
+    ll_part = _compile(tmp_path, "sgbar_partial", buggy_partial)
+    d_part = _d("sgbar_partial", 32)
+    r_part = run_dispatch(ll_part, d_part)
+    assert not r_part.unsupported, r_part.unsupported
+    f_parts = [f for f in r_part.findings if f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier")]
+    assert f_parts and f_parts[0].tier == DEFINITE and f_parts[0].details.get("rule") == "simdgroup-barrier-divergence", r_part.findings
+
+    # Independent airlean-check witness replay confirms the partial-arrival divergence
+    rec_part = tmp_path / "sgbar_partial.jsonl"
+    rec_part.write_text(d_part.to_json() + "\n")
+    line_part = verify.dispatch_lines(str(rec_part), {(d_part.pid, d_part.epoch, d_part.seq)})[(d_part.pid, d_part.epoch, d_part.seq)]
+    cert_part = verify.certificate(f_parts[0], d_part, d_part, str(ll_part), rec_part, line=line_part)
+    cert_part_p = tmp_path / "sgbar_partial.cert.json"
+    cert_part_p.write_text(json.dumps(cert_part))
+    v_part, msg_part = verify.lean_check(cert_part_p)
+    assert v_part == verify.VERIFIED, msg_part
+
+    # Tampering the claimed line causes airlean-check to refute it
+    cert_bad = dict(cert_part)
+    cert_bad["finding"] = dict(cert_part["finding"], line=f_parts[0].line + 9999)
+    cert_bad_p = tmp_path / "sgbar_bad.cert.json"
+    cert_bad_p.write_text(json.dumps(cert_bad))
+    v_bad, msg_bad = verify.lean_check(cert_bad_p)
+    assert v_bad == verify.REFUTED, msg_bad
+
+    ll_split = _compile(tmp_path, "sgbar_split", buggy_split)
+    d_split = _d("sgbar_split", 32)
+    r_split = run_dispatch(ll_split, d_split)
     assert not r_split.unsupported, r_split.unsupported
-    assert any(f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier") for f in r_split.findings), r_split.findings
+    f_splits = [f for f in r_split.findings if f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier")]
+    assert f_splits and f_splits[0].tier == DEFINITE and f_splits[0].details.get("rule") == "simdgroup-barrier-divergence", r_split.findings
+
+    rec_split = tmp_path / "sgbar_split.jsonl"
+    rec_split.write_text(d_split.to_json() + "\n")
+    line_split = verify.dispatch_lines(str(rec_split), {(d_split.pid, d_split.epoch, d_split.seq)})[(d_split.pid, d_split.epoch, d_split.seq)]
+    cert_split = verify.certificate(f_splits[0], d_split, d_split, str(ll_split), rec_split, line=line_split)
+    cert_split_p = tmp_path / "sgbar_split.cert.json"
+    cert_split_p.write_text(json.dumps(cert_split))
+    v_split, msg_split = verify.lean_check(cert_split_p)
+    assert v_split == verify.VERIFIED, msg_split
+
+    # Tainted control flow around simdgroup_barrier stays SUSPECT (never DEFINITE)
+    tainted_src = """
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void sgbar_tainted(
+    device uint *in_out [[buffer(0)]],
+    uint tid [[thread_position_in_threadgroup]])
+{
+    if (in_out[tid] != 0) {
+        simdgroup_barrier(mem_flags::mem_threadgroup);
+    }
+    in_out[tid] = tid;
+}
+"""
+    import struct
+    ll_taint = _compile(tmp_path, "sgbar_tainted", tainted_src)
+    vals = struct.pack("<32I", *([1] * 16 + [0] * 16))
+    r_taint = run_dispatch(ll_taint, _d("sgbar_tainted", 32, data_valid=False, data=vals))
+    assert not r_taint.unsupported, r_taint.unsupported
+    f_taint = [f for f in r_taint.findings if f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier")]
+    assert f_taint and all(f.tier == SUSPECT for f in f_taint), r_taint.findings
 
     # 64 threads = 2 SIMD groups; SG 0 hits simdgroup_barrier uniformly, SG 1 skips it -> 100% valid!
     r_ok = run_dispatch(_compile(tmp_path, "sgbar_inter_sg", fixed_inter_sg), _d("sgbar_inter_sg", 64))
@@ -235,7 +297,7 @@ def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
     """L5: texture race (F9) and simdgroup_barrier divergence (F10) pass full run_pipeline
     guard_tiers and seal verification without errors (and fixed kernels produce 0 findings)."""
     from airlean import analyze
-    from airlean.findings import SUSPECT
+    from airlean.findings import DEFINITE, SUSPECT
 
     tex_bug = (
         "#include <metal_stdlib>\nusing namespace metal;\n"
@@ -272,4 +334,10 @@ def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
     res = analyze.run_pipeline([d_tex, d_sg], rec=rec, opts=analyze.Options(gpu=False, sem=True, hazard=False))
     assert not res.status.tool_failures
     assert any(f.kind == "race" and f.details.get("texture_race") and f.tier == SUSPECT for f in res.findings), res.findings
-    assert any(f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier") and f.tier == SUSPECT for f in res.findings), res.findings
+    assert any(
+        f.kind == "barrier-divergence"
+        and f.details.get("simdgroup_barrier")
+        and f.details.get("rule") == "simdgroup-barrier-divergence"
+        and f.tier == DEFINITE
+        for f in res.findings
+    ), res.findings

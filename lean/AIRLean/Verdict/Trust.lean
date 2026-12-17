@@ -56,7 +56,11 @@ def forFinding (source kind rule : String) : TrustRecord :=
         assumptions := a }
     | "barrier-divergence" =>
       { decider := "airlean-check",
-        theorems := ["AIRLean.Check.Replay.judgeBarrier_confirmed", "AIRLean.Barriers.barrier_deadlock"],
+        theorems := if rule == "simdgroup-barrier-divergence" then
+          ["AIRLean.Check.Replay.judgeSimdBarrier_confirmed",
+           "AIRLean.Sem.FinderSound.simdBarCheck_defOK"]
+        else
+          ["AIRLean.Check.Replay.judgeBarrier_confirmed", "AIRLean.Barriers.barrier_deadlock"],
         assumptions := a }
     | "misaligned" =>
       { decider := "airlean-check",
@@ -203,6 +207,6 @@ theorem forFinding_decider_nonempty (source kind rule : String) :
 theorem forFinding_theorems_nonempty (source kind rule : String) :
     (forFinding source kind rule).theorems ≠ [] := by
   unfold forFinding
-  split <;> first | (split <;> simp) | simp
+  split <;> first | (split <;> first | (split <;> simp) | simp) | simp
 
 end AIRLean.Verdict.Trust

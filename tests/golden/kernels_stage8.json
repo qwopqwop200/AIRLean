@@ -100,7 +100,7 @@
    "findings": [
     {
      "kind": "barrier-divergence",
-     "tier": "suspect",
+     "tier": "definite",
      "kernel": "simd_bar_bug",
      "line": 138
     }
