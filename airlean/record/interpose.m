@@ -1320,7 +1320,7 @@ static void hook_ioqueue_class(Class c);
 static void hook_event_class(Class c);
 static const void *kIOQueueSerial = &kIOQueueSerial;
 static void hook_buffer_class(Class c);
-static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n);
+static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n, NSUInteger opt);
 
 // --------------------------------------------------------------------------- provenance
 static NSArray *dylib_list(NSArray *ls);
@@ -3270,7 +3270,7 @@ static void hook_device_class(Class c) {
     HOOK(c, "newIndirectCommandBufferWithDescriptor:maxCommandCount:options:", ^void *(id self, id desc, NSUInteger n, NSUInteger opt) {
         ENTER(_n);
         void *r = ((void *(*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, desc, n, opt);
-        if (outer && r) icb_created((__bridge id)r, desc, n);
+        if (outer && r) icb_created((__bridge id)r, desc, n, opt);
         LEAVE; return r;
     });
     HOOK(c, "newHeapWithDescriptor:", ^void *(id self, id desc) {
@@ -4254,6 +4254,8 @@ static void hook_ioqueue_class(Class c) {
     NSMutableDictionary *cmds;   // NSNumber(index) -> RecICmd
     NSMutableIndexSet *gpuChanged;   // commands a blit reset, copied over or optimized
     BOOL inheritPSO, inheritBuffers;
+    BOOL untracked;
+    long regGen;
     NSUInteger maxCount;
 }
 @end
@@ -4265,18 +4267,68 @@ static void hook_icb_class(Class c);
 static void hook_icmd_class(Class c);
 
 static RecICB *icb_state(id icb) { return icb ? objc_getAssociatedObject(icb, kState) : nil; }
-static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n) {
+static void icb_created(id icb, MTLIndirectCommandBufferDescriptor *desc, NSUInteger n, NSUInteger opt) {
     if (!icb) return;
     RecICB *s = [RecICB new];
     s->cmds = [NSMutableDictionary dictionary];
     s->gpuChanged = [NSMutableIndexSet indexSet];
+    s->regGen = -1;
     @try {
         s->inheritPSO = desc.inheritPipelineState;
         s->inheritBuffers = desc.inheritBuffers;
+        NSInteger hz = [icb respondsToSelector:@selector(hazardTrackingMode)]
+            ? (NSInteger)[(id<MTLResource>)icb hazardTrackingMode] : -1;
+        s->untracked = (hz == MTLHazardTrackingModeUntracked) ||
+            ((opt & MTLResourceHazardTrackingModeUntracked) == MTLResourceHazardTrackingModeUntracked);
     } @catch (NSException *ex) {}
     s->maxCount = n;
     objc_setAssociatedObject(icb, kState, s, OBJC_ASSOCIATION_RETAIN);
     hook_icb_class(object_getClass(icb));
+}
+static NSArray *icb_ref(id icb) {
+    if (!icb) return @[[NSNull null], @0];
+    uint64_t uid = obj_uid(icb);
+    NSString *bid = buf_id(icb);
+    if (g_events_on) {
+        RecICB *s = icb_state(icb);
+        long gen = atomic_load_explicit(&g_gen, memory_order_acquire);
+        BOOL need = NO;
+        NSUInteger maxCount = 0;
+        BOOL untracked = NO;
+        if (s) {
+            LOCK;
+            if (s->regGen != gen) {
+                s->regGen = gen;
+                need = YES;
+            }
+            maxCount = s->maxCount;
+            untracked = s->untracked;
+            UNLOCK;
+        }
+        if (need) {
+            emit(@{@"ev": @"buffer", @"uid": @(uid), @"buf": bid, @"len": @(maxCount),
+                   @"storage": @0, @"hazard": untracked ? @"untracked" : @"tracked",
+                   @"heap": @NO, @"icb": @YES});
+        }
+    }
+    return @[bid, @(uid)];
+}
+static void emit_indirect_read(id enc, NSString *op, id<MTLBuffer> ib, NSUInteger off, NSUInteger sz) {
+    if (!g_events_on || !ib || !sz) return;
+    RecEnc *e = enc_state(enc);
+    if (!e) return;
+    register_buffer(ib);
+    emit(@{@"ev": @"indirect_read", @"op": op, @"enc": @(e->eid),
+           @"cb": @(e->cb ? e->cb->cbid : 0),
+           @"src": bref(ib), @"src_off": @(off), @"size": @(sz)});
+}
+static void emit_icb_exec_read(id enc, id icb, NSUInteger loc, NSUInteger len) {
+    if (!g_events_on || !icb || !len) return;
+    RecEnc *e = enc_state(enc);
+    if (!e) return;
+    emit(@{@"ev": @"indirect_read", @"op": @"icb_exec", @"enc": @(e->eid),
+           @"cb": @(e->cb ? e->cb->cbid : 0),
+           @"src": icb_ref(icb), @"src_off": @(loc), @"size": @(len)});
 }
 static RecICmd *icmd_for(RecICB *s, NSUInteger idx) {
     LOCK;
@@ -4474,6 +4526,7 @@ static void execute_icb(id enc, id icb, NSRange rg, NSString *how) {
     RecICB *s = icb_state(icb);
     if (!e) { note_unsupported(@"executeCommandsInBuffer on an encoder created outside the hooked command buffers"); return; }
     if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return; }
+    emit_icb_exec_read(enc, icb, rg.location, rg.length);
     LOCK;
     long call = ++g_icb_calls;
     NSMutableArray *group = e->concurrent ? e->group : [NSMutableArray array];
@@ -4519,6 +4572,7 @@ static void execute_icb_pending(id enc, id icb, id<MTLBuffer> ib, NSUInteger off
     RecICB *s = icb_state(icb);
     if (!e) { note_unsupported(@"executeCommandsInBuffer on an encoder created outside the hooked command buffers"); return; }
     if (!s) { note_unsupported(@"indirect command buffer created outside the hooked device"); return; }
+    emit_icb_exec_read(enc, icb, 0, s->maxCount);
     NSMutableArray *rc = [NSMutableArray array];
     t_enc = enc;
     t_copies = rc;
@@ -4891,19 +4945,48 @@ static void hook_encoder_order(Class c) {
 static void hook_icb_blits(Class c) {
     HOOK(c, "resetCommandsInBuffer:withRange:", ^void(id self, id icb, NSRange rg) {
         ENC_ENTER(_n);
-        if (outer) { icb_gpu_changed(icb, rg); mtl4_blit_op(enc_state(self)); }
+        if (outer) {
+            RecEnc *e = enc_state(self);
+            icb_gpu_changed(icb, rg);
+            mtl4_blit_op(e);
+            if (g_events_on && e && icb && rg.length) {
+                emit(@{@"ev": @"blit", @"op": @"icb_reset", @"enc": @(e->eid),
+                       @"cb": @(e->cb ? e->cb->cbid : 0),
+                       @"dst": icb_ref(icb), @"dst_off": @(rg.location), @"size": @(rg.length)});
+            }
+        }
         ((void (*)(id, SEL, id, NSRange))_o)(self, _s, icb, rg);
         ENC_LEAVE;
     });
     HOOK(c, "copyIndirectCommandBuffer:sourceRange:destination:destinationIndex:", ^void(id self, id src, NSRange rg, id dst, NSUInteger di) {
         ENC_ENTER(_n);
-        if (outer) { icb_gpu_changed(dst, NSMakeRange(di, rg.length)); mtl4_blit_op(enc_state(self)); }
+        if (outer) {
+            RecEnc *e = enc_state(self);
+            icb_gpu_changed(dst, NSMakeRange(di, rg.length));
+            mtl4_blit_op(e);
+            if (g_events_on && e && rg.length && (src || dst)) {
+                NSMutableDictionary *ev = [@{@"ev": @"blit", @"op": @"icb_copy", @"enc": @(e->eid),
+                                             @"cb": @(e->cb ? e->cb->cbid : 0), @"size": @(rg.length)} mutableCopy];
+                if (src) { ev[@"src"] = icb_ref(src); ev[@"src_off"] = @(rg.location); }
+                if (dst) { ev[@"dst"] = icb_ref(dst); ev[@"dst_off"] = @(di); }
+                emit(ev);
+            }
+        }
         ((void (*)(id, SEL, id, NSRange, id, NSUInteger))_o)(self, _s, src, rg, dst, di);
         ENC_LEAVE;
     });
     HOOK(c, "optimizeIndirectCommandBuffer:withRange:", ^void(id self, id icb, NSRange rg) {
         ENC_ENTER(_n);
-        if (outer) { icb_gpu_changed(icb, rg); mtl4_blit_op(enc_state(self)); }
+        if (outer) {
+            RecEnc *e = enc_state(self);
+            icb_gpu_changed(icb, rg);
+            mtl4_blit_op(e);
+            if (g_events_on && e && icb && rg.length) {
+                emit(@{@"ev": @"blit", @"op": @"icb_optimize", @"enc": @(e->eid),
+                       @"cb": @(e->cb ? e->cb->cbid : 0),
+                       @"dst": icb_ref(icb), @"dst_off": @(rg.location), @"size": @(rg.length)});
+            }
+        }
         ((void (*)(id, SEL, id, NSRange))_o)(self, _s, icb, rg);
         ENC_LEAVE;
     });
@@ -5037,6 +5120,7 @@ static void hook_compute_encoder_class(Class c) {
     HOOK(c, "dispatchThreadgroupsWithIndirectBuffer:indirectBufferOffset:threadsPerThreadgroup:", ^void(id self, id<MTLBuffer> ib, NSUInteger off, MTLSize t) {
         ENC_ENTER(_n);
         if (outer) {
+            emit_indirect_read(self, @"indirect_args", ib, off, 12);
             // Resolve the grid from the indirect buffer when its contents are already final.
             RecEnc *e = enc_state(self);
             BOOL dirty = is_dirty(ib) || waits_pending() || enqueued_ahead(e ? e->cb : nil);
@@ -5069,6 +5153,7 @@ static void hook_compute_encoder_class(Class c) {
     HOOK(c, "executeCommandsInBuffer:indirectBuffer:indirectBufferOffset:", ^void(id self, id icb, id<MTLBuffer> ib, NSUInteger off) {
         ENC_ENTER(_n);
         if (outer) {
+            if (ib) emit_indirect_read(self, @"icb_range", ib, off, 8);
             // the range (location, length as uint32) comes from a GPU buffer: usable when final
             RecEnc *e = enc_state(self);
             if (ib && !is_dirty(ib) && !waits_pending() && !enqueued_ahead(e ? e->cb : nil)
@@ -5580,6 +5665,9 @@ static void mtl4_indirect(id enc, uint64_t addr, MTLSize tpt, BOOL threads) {
     id<MTLBuffer> ib = nil;
     NSUInteger ioff = 0;
     NSUInteger n = threads ? 6 : 3;
+    uint64_t base = 0;
+    id<MTLBuffer> ab = lookup_gpu_address(addr, &base);
+    if (ab) emit_indirect_read(enc, @"indirect_args", ab, (NSUInteger)(addr - base), 4 * n);
     const uint32_t *g = mtl4_args_info(enc, addr, n, &ib, &ioff);
     if (!g) {
         t_ind4 = addr;            // copied on the GPU (record_dispatch_state, mtl4_copy)
@@ -6099,6 +6187,9 @@ static void hook_mtl4_encoder_class(Class c) {
     HOOK(c, "executeCommandsInBuffer:indirectBuffer:", ^void(id self, id icb, uint64_t a) {
         ENC_ENTER(_n);
         if (outer) {
+            uint64_t base = 0;
+            id<MTLBuffer> ab = lookup_gpu_address(a, &base);
+            if (ab) emit_indirect_read(self, @"icb_range", ab, (NSUInteger)(a - base), 8);
             id<MTLBuffer> ib = nil;
             NSUInteger ioff = 0;
             const uint32_t *r = mtl4_args_info(self, a, 2, &ib, &ioff);     // location, length

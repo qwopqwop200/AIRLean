@@ -240,6 +240,22 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
     let moved := match get? e "size" with | some (.num x) => if x.mantissa > 0 then uids else #[] | _ => #[]
     return { t with ops := t.ops.push row, blits := if disp then t.blits else t.blits.push n,
                     opRows := t.opRows.push { n, cb, dispatch := disp, seq := none, bufs, moved, dst := wr } }
+  | some (.str "indirect_read") =>
+    let mut uids := #[]
+    let mut bufs := #[]
+    let s := field e "src"
+    if truthy s then
+      let (bid, u) ← pair w "src" s
+      if truthy u then
+        let u ← asNat w "src" u
+        uids := addUid uids u
+        bufs := setBuf bufs u bid
+    let cb ← natD w e "cb" 0
+    let enc ← natD w e "enc" 0
+    let row := Json.arr #[nj n, nj enc, nj cb, .arr (uids.map nj), nj (1 <<< 27)]
+    let moved := match get? e "size" with | some (.num x) => if x.mantissa > 0 then uids else #[] | _ => #[]
+    return { t with ops := t.ops.push row,
+                    opRows := t.opRows.push { n, cb, dispatch := false, seq := none, bufs, moved, dst := none } }
   | some (.str "barrier") =>
     let some enc := opt "enc" | return t
     unless t.encs.contains enc do return t

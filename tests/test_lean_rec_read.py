@@ -44,7 +44,7 @@ from airlean.hazard import lean
 from airlean.hazard.access import _input_bytes
 from airlean.hazard.gpu_error import check_gpu_errors
 from airlean.hazard.launch import launch_row
-from airlean.hazard.trace import events_path, load_traces
+from airlean.hazard.trace import INDIRECT_READ_KINDS, events_path, load_traces
 from airlean.recording import meta_images, read_without_snapshots
 from airlean.paths import OUT
 from airlean.pipeline import apple_origin, launch_signature
@@ -71,11 +71,14 @@ def py_traces(rec) -> dict:
         out = {}
         for k, t in load_traces(events_path(rec), imgs=meta_images(rec)).items():
             r = lean.lean_trace(t)
-            r["ops"] = [o[:4] + [(1 << 27) if o[4] else (1 << 28)] for o in r["ops"]]  # stage matches Rec/Trace.lean
+            r["ops"] = [o[:4] + [(1 << 27) if (o[4] or op.kind in INDIRECT_READ_KINDS) else (1 << 28)]
+                        for o, op in zip(r["ops"], t.ops)]  # stage matches Rec/Trace.lean
             if any(_null(c[:2]) for c in r["cbs"]) or any(_null(v) for x, v in r.items() if x != "cbs"):
                 return {"error": "a null where hazardcheck reads a number"}
-            out[k] = dict(r, blits=[op.n for op in t.ops if op.kind != "dispatch"], mtl4=t.mtl4,
-                          efault=bool(t.guard_efaults), opaque=bool(t.opaque_passes or t.ml_dispatches),
+            out[k] = dict(r, blits=[op.n for op in t.ops
+                                    if op.kind != "dispatch" and op.kind not in INDIRECT_READ_KINDS],
+                          mtl4=t.mtl4, efault=bool(t.guard_efaults),
+                          opaque=bool(t.opaque_passes or t.ml_dispatches),
                           lost=[list(x) for x in t.lost])
         return out
     except Exception as e:      # noqa: BLE001 - the messages are not compared

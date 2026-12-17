@@ -24,7 +24,7 @@ from ..dispatch import CONFIRMED, DEFINITE, SUSPECT, tier_rank
 from ..errors import ToolError
 from .bindings import kernel_air, line
 from .order import Pair
-from .trace import Trace
+from .trace import INDIRECT_READ_KINDS, Trace
 
 TIERS = {"none": None, "suspect": SUSPECT, "definite": DEFINITE, "confirmed": CONFIRMED}
 QUESTIONS = ("race", "alias_race", "host", "launch", "gpu_error", "unwritten")    # the keys of Finding.obs
@@ -94,8 +94,10 @@ def _trace_query(t: Trace, dmap: dict, ctx: dict) -> dict:
         return {"events": [t.rec, t.pid, t.epoch], **ka}
     return {"trace": lean_trace(t), "image": [t.pid, t.epoch], **ka,
             "lines": [[*k, line(d)] for k, d in ds.items() if d is not None],
-            "ctx": dict(ctx, blits=[op.n for op in t.ops if op.kind != "dispatch"], mtl4=t.mtl4,
-                        efault=bool(t.guard_efaults), opaque=bool(t.opaque_passes or t.ml_dispatches))}
+            "ctx": dict(ctx, blits=[op.n for op in t.ops
+                                    if op.kind != "dispatch" and op.kind not in INDIRECT_READ_KINDS],
+                        mtl4=t.mtl4, efault=bool(t.guard_efaults),
+                        opaque=bool(t.opaque_passes or t.ml_dispatches))}
 
 
 def _run(q: dict) -> dict:
