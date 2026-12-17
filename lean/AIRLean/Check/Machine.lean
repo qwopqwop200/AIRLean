@@ -109,7 +109,7 @@ def concrete (mod : IR.Module) : Machine Priv Mem :=
       m.alloc kind as size init
     isPrivate := (privBase ≤ ·)
     probe := fun m p n w => match m.access p n w with
-      | .ok _ => none
+      | .ok _ => if w && (m.get? p.alloc).any (·.as == 2) then some (.constWrite p.alloc p.off n) else none
       | .error f => some f
     allocSize := fun m a => (m.get? a).map (·.size) }
 

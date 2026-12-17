@@ -81,6 +81,7 @@ def dim3Of (j : Json) : E Dim3 := do
 /-- A fault as the interpreter's finding kind. -/
 def faultKind : Fault → Option String
   | .oob _ _ _ _ w | .nullDeref w | .dead _ w => some (if w then "oob-write" else "oob-read")
+  | .constWrite .. => some "oob-write"
   | .divByZero | .divOverflow => some "div-by-zero"
   | .unreachable | .poisonUse _ => some "poison-use"
   | .uninit .. => some "uninit-read"
@@ -1089,20 +1090,29 @@ def load (dir : System.FilePath) (rcp? : Option ByteArray := none)
       pure p
   -- a global declared in address space 0 is shared memory all the same (`Machine.setup`);
   -- store only the id set and sizes so the closures do not retain `s.mem`
-  let genericSet : Std.HashSet Nat := Id.run do
+  let (genericSet, sharedSet, spaceMap) : Std.HashSet Nat × Std.HashSet Nat × Std.HashMap Nat AddrSpace := Id.run do
     let mut g : Std.HashSet Nat := {}
+    let mut sh : Std.HashSet Nat := {}
+    let mut sp : Std.HashMap Nat AddrSpace := {}
     for h : i in [0:s.mem.allocs.size] do
-      if s.mem.allocs[i].as == 0 then g := g.insert (firstId + i)
-    return g
+      let id := firstId + i
+      let as := s.mem.allocs[i].as
+      if as == 0 then g := g.insert id
+      sh := sh.insert id
+      sp := sp.insert id as
+    for (id, _) in s.sparse.toList do
+      sh := sh.insert id
+      sp := sp.insert id 1
+    return (g, sh, sp)
   let generic (a : Nat) : Bool := genericSet.contains a
-  let prog := { prep.prog with sharedAlloc := generic }
+  let prog := { prep.prog with sharedAlloc := sharedSet.contains }
   let cap ← nat case "max_steps_per_thread"
   -- an access at a negative offset of a shared allocation is out of bounds (`GroupEval.locAt`)
   let allocSizes : Array Nat := s.mem.allocs.map (·.data.size)
   let sparseSizes : Std.HashMap Nat Nat := s.sparse.fold (fun m id sp => m.insert id sp.size) {}
   let size (a : Nat) : Option Nat :=
     sparseSizes.get? a <|> (if a < firstId then none else allocSizes[a - firstId]?)
-  let cd := { Concrete.codec L ftz with allocSize := size, generic }
+  let cd := { Concrete.codec L ftz with allocSize := size, generic, allocSpace := spaceMap.get? }
   pure { case, info, mod, kernel, L, ops, s, args, gv, prog, rules := prep.rules, ftz,
          needRcp := prep.needRcp, cap, cd, ptrConst := prep.ptrConst, prep, rcp?, math? }
 
@@ -1839,12 +1849,12 @@ def buildWorkerCfg (mod : Module) (kernel : String) (ftz : Bool) (rcp? : Option 
   let (prog0, rules) := ApproxRules.withRules prog0 (ftz && rcp?.isSome)
   let prog0 := if math?.isSome then MathTab.markProg ftz prog0 else prog0
   let generic (a : Nat) : Bool := genericSet.contains a
-  let q := { prog0 with sharedAlloc := generic, yieldShared := true }
-  let size (a : Nat) : Option Nat :=
-    if a < firstId then none else allocSizes[a - firstId]?
-  let cd := { Concrete.codec L ftz with allocSize := size, generic }
   let infoL : Std.HashMap Nat Finder.AInfo :=
     info.fold (fun m k v => m.insert k { size := v.size, space := v.space, abase := v.abase }) {}
+  let q := { prog0 with sharedAlloc := fun a => generic a || infoL.contains a, yieldShared := true }
+  let size (a : Nat) : Option Nat :=
+    if a < firstId then none else allocSizes[a - firstId]?
+  let cd := { Concrete.codec L ftz with allocSize := size, generic, allocSpace := fun a => (infoL.get? a).map (·.space) }
   let extL : Std.HashMap Nat (Nat × Nat) := extents.fold (fun m k v => m.insert k v) {}
   let stL : Std.HashMap Nat (String × Option Nat) := stores.fold (fun m k v => m.insert k v) {}
   let annL : Std.HashSet Nat := annotated.fold (fun s k => s.insert k) {}
@@ -2145,7 +2155,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
   for th in ← inits c do
     -- an output entry for the initialiser's steps, dropped: they count in `total` only
     g := { g with r := { g.r with epoch := 0, init := true }.startTg 1, perTg := #[0] }
-    match FGrid.run cfg s.tgAllocs g 0 0 (start #[th] 0 g.m) with
+    match FGrid.run { cfg with inInit := true } s.tgAllocs g 0 0 (start #[th] 0 g.m) with
     | .error why => return .error why
     | .ok g' =>
       if !g'.parked.isEmpty then return .error "a static initialiser spin-waits"

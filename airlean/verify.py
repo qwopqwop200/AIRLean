@@ -56,7 +56,7 @@ CERT_FACT_KEYS = (*FACT_KEYS, "use_line", "other_line", "word_offset", "lines", 
 # the rules of the stage-B findings Lean replays (lean/AIRLean/Check/Replay.lean, claimOf): faults,
 # races, barrier divergence, misaligned accesses, uses of inactive-lane and never-written values,
 # values read past a bound tensor's storage, and Metal 4 tensor-op scope / uniform-entry rules
-REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "div-by-zero", "sdiv-overflow",
+REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "constant-write", "div-by-zero", "sdiv-overflow",
                   "unreachable", "poison-use", "race-threadgroup", "race-device", "race-relaxed-flag",
                   "barrier-divergence", "misaligned", "inactive-lane-use", "uninit-use",
                   "stale-tensor-use", "tensor-op-scope", "tensor-op-uniform",

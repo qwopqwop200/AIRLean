@@ -55,6 +55,8 @@ inductive Fault where
   | nullDeref (write : Bool)
   /-- An access to an allocation that is no longer live (a returned alloca). -/
   | dead (alloc : Nat) (write : Bool)
+  /-- A write to read-only `constant` (`addrspace(2)`) memory. -/
+  | constWrite (alloc : Nat) (off : Int) (bytes : Nat)
   | divByZero
   /-- `sdiv`/`srem` of the minimum value by -1. -/
   | divOverflow

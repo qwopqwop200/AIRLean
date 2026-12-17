@@ -948,7 +948,8 @@ def faultFinding (pa : Path) (sh : Array Shd) (op : POp) (f : Fault) (line : Nat
   | .store _ _ a _, .poisonUse _ => use a .address
   | .load _ a _, .oob .. | .load _ a _, .nullDeref _ | .load _ a _, .dead .. =>
     access "oob-read" a
-  | .store _ _ a _, .oob .. | .store _ _ a _, .nullDeref _ | .store _ _ a _, .dead .. =>
+  | .store _ _ a _, .oob .. | .store _ _ a _, .nullDeref _ | .store _ _ a _, .dead ..
+  | .store _ _ a _, .constWrite .. =>
     access "oob-write" a
   | .ibin _ _ _ _ b, .poisonUse _ => use b .divisor
   | .ibin _ _ _ _ b, .divByZero =>

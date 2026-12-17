@@ -1249,12 +1249,11 @@ theorem sim_load {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {ty : Ty} {a : O
       refine wp_pure fun g => ?_
       unfold Eval.step
       have ha : fetch regs a = _ := ha
-      simp only [beq_iff_eq] at has
+      simp only [Bool.or_eq_true, beq_iff_eq, not_or] at has
       simp only [hci]
-      simp only [ha, address, Prog.shared, yprog,
-        Bool.true_and]
-      have hs : (as != 0) = true := by simp [has]
-      simp only [pure, Except.pure, hs, ite_true]
+      have hs : ((as != 0) && (as != 4)) = true := by simp [has.1, has.2]
+      simp only [ha, address, Prog.shared, yprog, hs, ite_self, Bool.true_and, pure, Except.pure,
+        ite_true]
       exact ⟨_, _, _, _, rfl, rfl, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩, rfl⟩
   · exact wp_unsup
 
@@ -1277,12 +1276,11 @@ theorem sim_store {s : STh} {t : Thread} (ht : ThOK e.V kfi s t) {ty : Ty} {v a 
       unfold Eval.step
       have ha : fetch regs a = _ := ha
       obtain ⟨hu, -⟩ := svok_clean hv huv
-      simp only [beq_iff_eq] at has
+      simp only [Bool.or_eq_true, beq_iff_eq, not_or] at has
       simp only [hci]
-      simp only [ha, hu, address, Prog.shared, yprog,
-        Bool.true_and, Bool.false_eq_true, ite_false]
-      have hs : (as != 0) = true := by simp [has]
-      simp only [pure, Except.pure, hs, ite_true]
+      have hs : ((as != 0) && (as != 4)) = true := by simp [has.1, has.2]
+      simp only [ha, hu, address, Prog.shared, yprog, hs, ite_self, Bool.true_and,
+        Bool.false_eq_true, ite_false, pure, Except.pure, ite_true]
       exact ⟨_, _, _, _, _, rfl, hv, rfl, ⟨rfl, rfl, rfl, hr, by simp only; omega⟩⟩
   · exact wp_unsup
 

@@ -1854,3 +1854,166 @@ def test_llvm_minimum_maximum_nearbyint_roundeven_powi_buggy_and_fixed(tmp_path)
     assert r_pf.unsupported is None and r_pf.findings == []
     if r_pf.buffers_out:
         assert int(out(r_pf)[0]) == -8
+
+
+def test_f3_constant_write_and_generic_addrspacecast(tmp_path):
+    """F3: cross-space/generic `addrspacecast` (`addrspace(0)`/`addrspace(4)`) preserves buffer
+    provenance across device, threadgroup, constant, and private memory, and writes to read-only
+    `constant` (`addrspace(2)`) memory are enforced as DEFINITE `constant-write` + `airlean-check`
+    `verified` (even after casting `addrspace(2)` -> `addrspace(1)` or generic)."""
+    import json
+
+    from airlean import leanstageb, verify
+
+    def _cert_run(body, extra="", n=4):
+        m = mod(body, extra)
+        ll = str(air_file(m))
+        d = Dispatch(
+            kernel="k", dispatch_kind="threads", grid=(n, 1, 1), threads_per_threadgroup=(n, 1, 1),
+            pid=1, seq=0,
+            buffers=[
+                BufferBinding(0, n * 4, buffer_id="0x1", alloc_length=n * 4, data=bytes(n * 4), data_valid=True),
+                BufferBinding(1, n * 4, buffer_id="0x2", alloc_length=n * 4, data=bytes(n * 4), data_valid=True),
+            ],
+        )
+        return m, ll, d
+
+    def _verify(tag, f, d, ll):
+        rec = tmp_path / f"{tag}.jsonl"
+        rec.write_text(d.to_json() + "\n")
+        lines = verify.dispatch_lines(rec, {d.key()})
+        cert = verify.certificate(f, d, d, ll, rec, lines[d.key()])
+        cp = tmp_path / f"{tag}.cert.json"
+        cp.write_text(json.dumps(cert))
+        verdict, why = verify.lean_check(cp)
+        assert verdict == verify.VERIFIED, why
+
+    c_glob = "@cg = internal addrspace(2) constant [4 x i32] [i32 10, i32 20, i32 30, i32 40], align 4\n"
+
+    # 1. Direct write to constant (addrspace(2)) -> DEFINITE constant-write + VERIFIED; read -> clean
+    body_cw_direct = (
+        "  %p = getelementptr inbounds [4 x i32], [4 x i32] addrspace(2)* @cg, i32 0, i32 %gid\n"
+        "  store i32 99, i32 addrspace(2)* %p, align 4\n"
+        "  ret void"
+    )
+    body_cw_read = (
+        "  %p = getelementptr inbounds [4 x i32], [4 x i32] addrspace(2)* @cg, i32 0, i32 %gid\n"
+        "  %v = load i32, i32 addrspace(2)* %p, align 4\n"
+        "  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
+        "  store i32 %v, i32 addrspace(1)* %q, align 4\n"
+        "  ret void"
+    )
+    r_cw_bug = run(body_cw_direct, extra=c_glob)
+    assert r_cw_bug.unsupported is None
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE and f.details.get("rule") == "constant-write"
+               for f in r_cw_bug.findings), r_cw_bug.findings
+    r_cw_ok = run(body_cw_read, extra=c_glob)
+    assert r_cw_ok.unsupported is None and r_cw_ok.findings == []
+
+    m_cw, ll_cw, d_cw = _cert_run(body_cw_direct, c_glob, n=1)
+    rl_cw = leanstageb.run_dispatch(ll_cw, d_cw)
+    f_cw = next(f for f in rl_cw.findings if f.details.get("rule") == "constant-write" and f.tier == DEFINITE)
+    _verify("f3_cw_direct", f_cw, d_cw, ll_cw)
+
+    # 2. Cross-space addrspacecast from constant (2) -> device (1) and generic (4) still enforces constant-write
+    for dst_as in (1, 4):
+        body_cast_cw = (
+            "  %p = getelementptr inbounds [4 x i32], [4 x i32] addrspace(2)* @cg, i32 0, i32 %gid\n"
+            f"  %q = addrspacecast i32 addrspace(2)* %p to i32 addrspace({dst_as})*\n"
+            f"  store i32 7, i32 addrspace({dst_as})* %q, align 4\n"
+            "  ret void"
+        )
+        r_ccw = run(body_cast_cw, extra=c_glob, n=1)
+        assert r_ccw.unsupported is None
+        assert any(f.kind == "oob-write" and f.tier == DEFINITE and f.details.get("rule") == "constant-write"
+                   for f in r_ccw.findings), r_ccw.findings
+        _, ll_ccw, d_ccw = _cert_run(body_cast_cw, c_glob, n=1)
+        rl_ccw = leanstageb.run_dispatch(ll_ccw, d_ccw)
+        f_ccw = next(f for f in rl_ccw.findings if f.details.get("rule") == "constant-write" and f.tier == DEFINITE)
+        _verify(f"f3_cw_as{dst_as}", f_ccw, d_ccw, ll_ccw)
+
+    # 3. Generic addrspacecast from device (1) -> generic (0) and (4): preserves bounds + VERIFIED
+    for gen_ty in ("i32*", "i32 addrspace(4)*"):
+        body_gen_oob = (
+            f"  %gp = addrspacecast i32 addrspace(1)* %out to {gen_ty}\n"
+            "  %i = add i32 %gid, 4\n"
+            f"  %q = getelementptr inbounds i32, {gen_ty} %gp, i32 %i\n"
+            f"  store i32 1, {gen_ty} %q, align 4\n"
+            "  ret void"
+        )
+        body_gen_ok = (
+            f"  %gp = addrspacecast i32 addrspace(1)* %out to {gen_ty}\n"
+            f"  %q = getelementptr inbounds i32, {gen_ty} %gp, i32 %gid\n"
+            f"  store i32 5, {gen_ty} %q, align 4\n"
+            "  ret void"
+        )
+        r_gb = run(body_gen_oob)
+        assert r_gb.unsupported is None and kinds(r_gb) == ["oob-write"], r_gb.findings
+        r_gf = run(body_gen_ok)
+        assert r_gf.unsupported is None and r_gf.findings == [], r_gf.findings
+        _, ll_gb, d_gb = _cert_run(body_gen_oob)
+        rl_gb = leanstageb.run_dispatch(ll_gb, d_gb)
+        f_gb = next(f for f in rl_gb.findings if f.kind == "oob-write" and f.tier == DEFINITE)
+        _verify(f"f3_dev_gen_{'4' if '4' in gen_ty else '0'}", f_gb, d_gb, ll_gb)
+
+    # 4. Generic addrspacecast from threadgroup (3) -> addrspace(4) & private alloca (0) -> addrspace(4)
+    tg_decl = "@tg4 = internal addrspace(3) global [4 x i32] undef, align 4\n"
+    body_tg_oob = (
+        "  %p0 = getelementptr inbounds [4 x i32], [4 x i32] addrspace(3)* @tg4, i32 0, i32 0\n"
+        "  %gp = addrspacecast i32 addrspace(3)* %p0 to i32 addrspace(4)*\n"
+        "  %i = add i32 %gid, 4\n"
+        "  %q = getelementptr inbounds i32, i32 addrspace(4)* %gp, i32 %i\n"
+        "  store i32 3, i32 addrspace(4)* %q, align 4\n"
+        "  ret void"
+    )
+    body_tg_ok = (
+        "  %p0 = getelementptr inbounds [4 x i32], [4 x i32] addrspace(3)* @tg4, i32 0, i32 0\n"
+        "  %gp = addrspacecast i32 addrspace(3)* %p0 to i32 addrspace(4)*\n"
+        "  %q = getelementptr inbounds i32, i32 addrspace(4)* %gp, i32 %gid\n"
+        "  store i32 3, i32 addrspace(4)* %q, align 4\n"
+        "  ret void"
+    )
+    assert kinds(run(body_tg_oob, extra=tg_decl)) == ["oob-write"]
+    assert run(body_tg_ok, extra=tg_decl).findings == []
+
+    body_priv_ok = (
+        "  %a = alloca [2 x i32], align 4\n"
+        "  %p0 = getelementptr inbounds [2 x i32], [2 x i32]* %a, i32 0, i32 0\n"
+        "  %gp = addrspacecast i32* %p0 to i32 addrspace(4)*\n"
+        "  store i32 11, i32 addrspace(4)* %gp, align 4\n"
+        "  %v = load i32, i32 addrspace(4)* %gp, align 4\n"
+        "  %o = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
+        "  store i32 %v, i32 addrspace(1)* %o, align 4\n"
+        "  ret void"
+    )
+    body_priv_oob = (
+        "  %a = alloca [2 x i32], align 4\n"
+        "  %p0 = getelementptr inbounds [2 x i32], [2 x i32]* %a, i32 0, i32 0\n"
+        "  %gp = addrspacecast i32* %p0 to i32 addrspace(4)*\n"
+        "  %q = getelementptr inbounds i32, i32 addrspace(4)* %gp, i32 5\n"
+        "  store i32 11, i32 addrspace(4)* %q, align 4\n"
+        "  ret void"
+    )
+    r_po = run(body_priv_ok, n=1)
+    assert r_po.unsupported is None and r_po.findings == []
+    if r_po.buffers_out:
+        assert int(out(r_po)[0]) == 11
+    r_pb = run(body_priv_oob, n=1)
+    assert r_pb.unsupported is None and kinds(r_pb) == ["oob-write"]
+
+    # 5. Storing a device pointer into private memory and reloading it as generic i32 addrspace(4)*
+    body_reload_oob = (
+        "  %slot = alloca i32 addrspace(4)*, align 8\n"
+        "  %gp = addrspacecast i32 addrspace(1)* %out to i32 addrspace(4)*\n"
+        "  store i32 addrspace(4)* %gp, i32 addrspace(4)** %slot, align 8\n"
+        "  %lp = load i32 addrspace(4)*, i32 addrspace(4)** %slot, align 8\n"
+        "  %q = getelementptr inbounds i32, i32 addrspace(4)* %lp, i32 4\n"
+        "  store i32 1, i32 addrspace(4)* %q, align 4\n"
+        "  ret void"
+    )
+    r_rl = run(body_reload_oob, n=1)
+    assert r_rl.unsupported is None and kinds(r_rl) == ["oob-write"], r_rl.findings
+    _, ll_rl, d_rl = _cert_run(body_reload_oob, n=1)
+    rl_rl = leanstageb.run_dispatch(ll_rl, d_rl)
+    f_rl = next(f for f in rl_rl.findings if f.kind == "oob-write" and f.tier == DEFINITE)
+    _verify("f3_reload_gen4", f_rl, d_rl, ll_rl)

@@ -81,6 +81,7 @@ structure Target where
 
 def kindOf : Fault → Option Kind
   | .oob _ _ _ _ w | .nullDeref w | .dead _ w => some (if w then .write else .read)
+  | .constWrite .. => some .write
   | .divByZero | .divOverflow => some .div
   | _ => none
 

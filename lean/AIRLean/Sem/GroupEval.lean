@@ -70,6 +70,9 @@ structure Codec where
   allocSize : Nat → Option Nat := fun _ => none
   /-- Shared allocations a pointer of address space 0 reaches (`Prog.sharedAlloc`). -/
   generic : Nat → Bool := fun _ => false
+  /-- The true runtime address space of shared allocation `a` (preserving provenance across
+  generic `addrspace(0)`/`addrspace(4)` pointers). -/
+  allocSpace : Nat → Option AddrSpace := fun _ => none
 
 /-- Where a thread stands between scheduler moves. -/
 inductive Stage where
@@ -440,10 +443,36 @@ def withOut (th : Th P) (line : Nat) (o : Out) : Th P :=
 /-- `n` bytes as a value of type `[n x i8]` (private memory's side of a copy). -/
 def bytesTy (n : Nat) : Ty := .arr n (.int 8)
 
+/-- A pointer into shared memory: of address space 1 to 3, or of address space 0/4 into a shared
+allocation (a global declared in address space 0, or a shared pointer loaded through a generic
+pointer type). -/
+def sharedPtr (v : Val) : Bool :=
+  match v with
+  | .ptr as q =>
+    if cd.generic q.alloc || (cd.allocSpace q.alloc).isSome then true else as != 0 && as != 4
+  | _ => false
+
+/-- `locOf` for an `n`-byte access (`w`: a write) through `p`: resolves generic (`0`/`4`) pointers
+to their allocation's true runtime space via `cd.allocSpace`, and at a negative offset of an
+allocation of known size raises the out-of-bounds fault `Mem.access` gives. Only within the
+interpreter's window of an allocation (`runopts.PTR_CENTER`: an offset of `-2^39` or below makes a
+wild pointer there, reported as a null access). -/
+def locAt (p : Val) (n : Nat) (w : Bool) : R Loc :=
+  match p with
+  | .ptr as ⟨a, off⟩ =>
+    let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
+    if off < 0 && -(2 ^ 39 : Int) < off && (0 < sp || sharedPtr cd p) && sp ≤ 3 && a ≠ 0 then
+      match cd.allocSize a with
+      | some s => throw (.oob a off n s w)
+      | none => locOf (.ptr sp ⟨a, off⟩)
+    else if sp == 0 && sharedPtr cd p && 0 ≤ off then pure ⟨0, a, off.toNat⟩
+    else locOf (.ptr sp ⟨a, off⟩)
+  | _ => locOf p
+
 /-- A failed compare-exchange writes the value it found to the expected value's place. -/
 def writeBack (th : Th P) (expAt : Val) (old : ByteArray) (w : Nat) (line : Nat) : Th P :=
-  if isShared expAt then
-    match locOf expAt with
+  if sharedPtr cd expAt then
+    match locAt cd expAt (w / 8) true with
     | .ok l => { th with stage := .back l old w line }
     | .error f => failed th f line
   else
@@ -458,12 +487,12 @@ def casY (th : Th P) (l : Loc) (w : Nat) (exp new : ByteArray) (expAt : Val) (or
   let same (old : ByteArray) := (dataOf (w / 8) old).data == (dataOf (w / 8) exp).data
   .atomic l (w / 8) (fun old => if same old then some new else none) ord sc line th
     fun th old => if same old then resumed th (some (.int w (word (w / 8) old)))
-      else writeBack ops th expAt (dataOf (w / 8) old) w line
+      else writeBack ops cd th expAt (dataOf (w / 8) old) w line
 
 /-- A failed float compare-exchange writes the value it found to the expected value's place. -/
 def writeBackF (th : Th P) (expAt : Val) (old : ByteArray) (k : FKind) (line : Nat) : Th P :=
-  if isShared expAt then
-    match locOf expAt with
+  if sharedPtr cd expAt then
+    match locAt cd expAt (k.bits / 8) true with
     | .ok l => { th with stage := .backF l old k line }
     | .error f => failed th f line
   else
@@ -484,7 +513,7 @@ def casFY (th : Th P) (k : FKind) (l : Loc) (e nv : UInt64) (expAt : Val) (ord :
     fun th old =>
       let o := word n old
       if o == e then resumed th (some (.flt k o))
-      else writeBackF ops th expAt (dataOf n old) k line
+      else writeBackF ops cd th expAt (dataOf n old) k line
 
 /-- Count a poll of `l` at `line` that read `old` (`machine.note_poll`): an atomic that is not a
 plain store and left the bytes as they were. -/
@@ -507,28 +536,6 @@ def pollY : Yield (Th P) M → Yield (Th P) M
         | some nw => nw.data == old.data
       k (if same then polled th l old line else th) old
   | y => y
-
-/-- A pointer into shared memory: of address space 1 to 3, or of address space 0 into a shared
-allocation (a global declared in address space 0, `Prog.sharedAlloc`). -/
-def sharedPtr (v : Val) : Bool :=
-  match v with
-  | .ptr 0 q => cd.generic q.alloc
-  | _ => isShared v
-
-/-- `locOf` for an `n`-byte access (`w`: a write) through `p`: at a negative offset of an
-allocation of known size, the out-of-bounds fault `Mem.access` gives. Only within the
-interpreter's window of an allocation (`runopts.PTR_CENTER`: an offset of `-2^39` or below makes a
-wild pointer there, reported as a null access). -/
-def locAt (p : Val) (n : Nat) (w : Bool) : R Loc :=
-  match p with
-  | .ptr as ⟨a, off⟩ =>
-    if off < 0 && -(2 ^ 39 : Int) < off && (0 < as || sharedPtr cd p) && as ≤ 3 && a ≠ 0 then
-      match cd.allocSize a with
-      | some s => throw (.oob a off n s w)
-      | none => locOf p
-    else if as == 0 && sharedPtr cd p && 0 ≤ off then pure ⟨0, a, off.toNat⟩
-    else locOf p
-  | _ => locOf p
 
 /-- The request for atomic event `(op, ty, ptr, vals)`. -/
 def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val) (line : Nat) :
@@ -603,12 +610,12 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
       | "cmpxchg" =>
         let expAt := vals[0]?.getD default
         let nv ← fbits k (vals[1]?.getD default)
-        if isShared expAt then
-          return (.load (← locOf expAt) n line th fun th exp =>
+        if sharedPtr cd expAt then
+          return (.load (← locAt cd expAt n false) n line th fun th exp =>
             { th with stage := .casF l k exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line })
         else
           let e ← fbits k (← ops.load th.pm (.float k) expAt none)
-          return casFY ops th k l e nv expAt (ordAt 2) (scopeAt 4) line
+          return casFY ops cd th k l e nv expAt (ordAt 2) (scopeAt 4) line
       | _ =>
         let some o := airRmwF op | throw (.unsupported s!"{name}")
         let v ← fbits k (vals[0]?.getD default)
@@ -667,13 +674,13 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
     | "cmpxchg" =>
       let expAt := vals[0]?.getD default
       let nv ← bits w (vals[1]?.getD default)
-      if isShared expAt then
-        pure (.load (← locOf expAt) n line th fun th exp =>
+      if sharedPtr cd expAt then
+        pure (.load (← locAt cd expAt n false) n line th fun th exp =>
           { th with stage := .cas l w exp (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line })
       else
         -- a private expected value is read now: the scheduler sees only the atomic
         let e ← bits w (← ops.load th.pm (.int w) expAt none)
-        pure (casY ops th l w (leBytes n e) (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line)
+        pure (casY ops cd th l w (leBytes n e) (leBytes n nv) expAt (ordAt 2) (scopeAt 4) line)
     | _ =>
       let some o := airRmw op signed | throw (.unsupported s!"{name}")
       let v ← bits w (vals[0]?.getD default)
@@ -763,7 +770,10 @@ def callY (th : Th P) (name : String) (ty : Ty) (args : Array Val) (line : Nat) 
   let src := args[1]?.getD default
   -- a copy at a negative offset is not modelled (`locOf`)
   let loc (v : Val) : R Loc := match v with
-    | .ptr 0 ⟨a, off⟩ => if cd.generic a && 0 ≤ off then pure ⟨0, a, off.toNat⟩ else locOf v
+    | .ptr as ⟨a, off⟩ =>
+      let sp := if as == 0 || 3 < as then (cd.allocSpace a).getD as else as
+      if sp == 0 && cd.generic a && 0 ≤ off then pure ⟨0, a, off.toNat⟩
+      else locOf (.ptr sp ⟨a, off⟩)
     | _ => locOf v
   if pre "llvm.memset" then
     let .int 8 c := src | throw (.unsupported s!"{name}: fill byte")
@@ -850,9 +860,9 @@ where
         match request ops cd ⟨t, pm, st, ina, apx, un, pl, sp, off, sc, aw⟩ e with
         | .inl y => y
         | .inr th' => go q k th'
-      | .cas l w exp new expAt ord sc line => pollY (casY ops th l w exp new expAt ord sc line)
+      | .cas l w exp new expAt ord sc line => pollY (casY ops cd th l w exp new expAt ord sc line)
       | .back expAt old w line => .store expAt old line (resumed th (some (.int w (leWord old))))
-      | .casF l k exp new expAt ord sc line => pollY (casFY ops th k l (leWord (dataOf (k.bits / 8) exp)) (leWord new) expAt ord sc line)
+      | .casF l k exp new expAt ord sc line => pollY (casFY ops cd th k l (leWord (dataOf (k.bits / 8) exp)) (leWord new) expAt ord sc line)
       | .backF expAt old k line => .store expAt old line (resumed th (some (.flt k (leWord old))))
       | .stores ss line => match storesY th line ss with
         | .inl y => y

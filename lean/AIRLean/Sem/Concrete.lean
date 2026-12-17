@@ -214,7 +214,7 @@ def pcast (op : CastOp) (dst : Ty) (x : Val) : R Val :=
     if !okW w then unsup s!"ptrtoint to i{w}"
     pure (.int w ((← addrOf p) &&& mask w))
   | .inttoptr, .ptr _ as, .int _ a => pure (.ptr as (Ptr.ofAddr a))
-  | .addrspacecast, .ptr _ as, .ptr _ p => pure (.ptr as p)
+  | .addrspacecast, .ptr _ as, .ptr as0 p => pure (.ptr (if p.alloc == 0 then as else as0) p)
   | _, _, _ => unsup "pointer cast operands"
 
 def pcmp (p : ICmp) (x y : Val) : R Val :=
@@ -730,11 +730,12 @@ def Priv.loc (pm : Priv) (p : Ptr) : R Ptr :=
 def Priv.fault (pm : Priv) : Fault → Fault
   | .oob a o n s w => .oob (a - firstId + pm.base) o n s w
   | .dead a w => .dead (a - firstId + pm.base) w
+  | .constWrite a o n => .constWrite (a - firstId + pm.base) o n
   | .uninit a o n => .uninit (a - firstId + pm.base) o n
   | f => f
 
 def Priv.val (pm : Priv) : Val → R Val
-  | .ptr 0 p => (.ptr 0 ·) <$> pm.loc p
+  | .ptr 0 p | .ptr 4 p => (.ptr 0 ·) <$> pm.loc p
   | v => pure v
 
 def ops (L : Layout) (ftz : Bool) : Ops Priv where

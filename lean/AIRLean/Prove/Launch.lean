@@ -331,6 +331,7 @@ def faultText : Fault → String
     s!"{if w then "write" else "read"} of {n} bytes at offset {off} of a {size}-byte allocation"
   | .nullDeref w => s!"{if w then "write" else "read"} through null"
   | .dead _ w => s!"{if w then "write" else "read"} of a dead allocation"
+  | .constWrite _ off n => s!"write of {n} bytes to read-only constant memory at offset {off}"
   | .divByZero => "division by zero"
   | .divOverflow => "division overflow"
   | .unreachable => "unreachable"

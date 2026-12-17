@@ -292,7 +292,7 @@ def ops (L : Layout) (ftz : Bool) (rcp? : Option ByteArray := none) (peers : Pee
       | some a => pure (.int w (a &&& mask w))
       | none => unsup "ptrtoint"
     | .inttoptr, .ptr _ as, .int _ a => pure (.ptr as (Ptr.ofAddr a))
-    | .addrspacecast, .ptr _ as, .ptr _ p => pure (.ptr as p)
+    | .addrspacecast, .ptr _ as, .ptr as0 p => pure (.ptr (if p.alloc == 0 then as else as0) p)
     | _, _, _ => unsup "pcast"
   bitcast s d x := match s, d, x with
     | .int w, .float k, .int _ b => if w == k.bits then pure (.flt k b) else unsup "bitcast"
@@ -749,7 +749,7 @@ def matRun (env : Env Mem) (mf : MFn) (peers : Peers) (t : Thread) (m : Mem) (sh
             | none => (fs, s)
           pure (m, ms.modify q.alloc fun (cell, sp) => (storeSh s q.off.toNat cell lt, sp), fs)
         | none => pure (m, taintEverything ms, fs)
-      | .error (.oob ..) | .error (.nullDeref _) | .error (.dead ..) => pure (m, ms, fs ++ oob)
+      | .error (.oob ..) | .error (.nullDeref _) | .error (.dead ..) | .error (.constWrite ..) => pure (m, ms, fs ++ oob)
       | .error _ => none
     let st ← one (m, ms, #[]) 0 p0
     let (m, ms, fs) ← one st 1 p1
