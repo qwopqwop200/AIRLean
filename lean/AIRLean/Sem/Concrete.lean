@@ -479,6 +479,76 @@ def laneTy : Ty → Ty
   | .vec _ e => e
   | t => t
 
+/-- `llvm.powi`: float (scalar or vector) raised to a signed integer power. -/
+def llvmPowi (L : Layout) (ftz : Bool) (name : String) (rty : Ty) (args : Array Val) : R Val := do
+  let rt := L.resolve rty
+  let some a0 := args[0]? | unsup s!"{name}: operands"
+  let some e0 := args[1]? | unsup s!"{name}: operands"
+  if anyPoisonVal #[a0, e0] then
+    match rt with
+    | .float k => return .poison (.float k)
+    | .vec n (.float k) => return .vec (Array.replicate n (.poison (.float k)))
+    | _ => unsup s!"{name}: type"
+  let .int ew eb := e0 | unsup s!"{name}: exponent"
+  let exp := Int.ival true ew eb
+  let one (k : FKind) (x : UInt64) : Val :=
+    .flt k (Float.ofF64 k ftz (Float.fpowi (Float.toF64 k (Float.fz32 k ftz x)) exp))
+  match rt, a0 with
+  | .float k, .flt k' x =>
+    if k == k' then pure (one k x) else unsup s!"{name}: operand"
+  | .vec n (.float k), .vec xs =>
+    if xs.size != n then unsup s!"{name}: operands" else do
+    let ys ← xs.mapM fun
+      | .flt k' x => if k == k' then pure (one k x) else unsup s!"{name}: operand"
+      | _ => unsup s!"{name}: operand"
+    pure (.vec ys)
+  | _, _ => unsup s!"{name}: operands"
+
+/-- `llvm.vector.reduce.<op>` on integer and float vectors. -/
+def vectorReduce (L : Layout) (ftz : Bool) (name op : String) (rty : Ty) (args : Array Val) : R Val := do
+  let rt := L.resolve rty
+  let intFold (w : Nat) (f : UInt64 → UInt64 → UInt64) (v : Val) : R Val := do
+    let .vec xs := v | unsup s!"{name}: operand"
+    if xs.isEmpty then unsup s!"{name}: empty vector"
+    if xs.any (fun | .poison _ => true | _ => false) then return .poison (.int w)
+    let m := AIRLean.Sem.mask w
+    let bs ← xs.mapM fun
+      | .int w' x => if w' == w then pure (x &&& m) else unsup s!"{name}: lane"
+      | _ => unsup s!"{name}: lane"
+    let acc := bs.extract 1 bs.size |>.foldl f bs[0]!
+    pure (.int w (acc &&& m))
+  let fltFold (k : FKind) (start : Option Val) (f : UInt64 → UInt64 → UInt64) (v : Val) : R Val := do
+    let .vec xs := v | unsup s!"{name}: operand"
+    if xs.isEmpty then unsup s!"{name}: empty vector"
+    let sPoison := match start with | some (.poison _) => true | _ => false
+    if sPoison || xs.any (fun | .poison _ => true | _ => false) then return .poison (.float k)
+    let bs ← xs.mapM fun
+      | .flt k' x => if k' == k then pure x else unsup s!"{name}: lane"
+      | _ => unsup s!"{name}: lane"
+    let acc ← match start with
+      | some (.flt k' s0) =>
+        if k' == k then pure (bs.foldl f s0) else unsup s!"{name}: start"
+      | some _ => unsup s!"{name}: start"
+      | none => pure (bs.extract 1 bs.size |>.foldl f bs[0]!)
+    pure (.flt k acc)
+  match rt, op with
+  | .int w, "add" => intFold w (Int.addE w) (args.getD 0 default)
+  | .int w, "mul" => intFold w (Int.mulE w) (args.getD 0 default)
+  | .int w, "and" => intFold w (· &&& ·) (args.getD 0 default)
+  | .int w, "or" => intFold w (· ||| ·) (args.getD 0 default)
+  | .int w, "xor" => intFold w (· ^^^ ·) (args.getD 0 default)
+  | .int w, "smin" => intFold w (fun a b => if Int.ival true w a ≤ Int.ival true w b then a else b) (args.getD 0 default)
+  | .int w, "smax" => intFold w (fun a b => if Int.ival true w a ≥ Int.ival true w b then a else b) (args.getD 0 default)
+  | .int w, "umin" => intFold w (fun a b => if a ≤ b then a else b) (args.getD 0 default)
+  | .int w, "umax" => intFold w (fun a b => if a ≥ b then a else b) (args.getD 0 default)
+  | .float k, "fadd" => fltFold k (some (args.getD 0 default)) (fun a b => (Float.binop .add k ftz a b).bits) (args.getD 1 default)
+  | .float k, "fmul" => fltFold k (some (args.getD 0 default)) (fun a b => (Float.binop .mul k ftz a b).bits) (args.getD 1 default)
+  | .float k, "fmin" => fltFold k none (Float.minmax false false k ftz) (args.getD 0 default)
+  | .float k, "fmax" => fltFold k none (Float.minmax true false k ftz) (args.getD 0 default)
+  | .float k, "fminimum" => fltFold k none (Float.minmaxNaN false k ftz) (args.getD 0 default)
+  | .float k, "fmaximum" => fltFold k none (Float.minmaxNaN true k ftz) (args.getD 0 default)
+  | _, _ => unsup name
+
 /-- Calls of declared functions (`Ops.call`). -/
 def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
     (args : Array Val) (m : Mem) : R (Option Val × Mem) := do
@@ -493,12 +563,16 @@ def call (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (name : String) (rty : Ty)
   match parts with
   | "llvm" :: "lifetime" :: dir :: _ =>
     return (none, ← lifetime m (dir == "start") (← natArg 0) (← ptrArg 1))
-  | "llvm" :: b :: _ =>
+  | "llvm" :: b :: rest =>
     if b == "memcpy" || b == "memmove" then
       return (none, ← memcpy m (← ptrArg 0) (← ptrArg 1) (← natArg 2).toNat)
     if b == "memset" then
       return (none, ← memset m (← ptrArg 0) (← natArg 1).toUInt8 (← natArg 2).toNat)
     if b == "assume" || b == "dbg" then return (none, m)
+    if b == "powi" then
+      return ← ret (← llvmPowi L ftz name rty args)
+    if b == "vector" && rest.head? == some "reduce" then
+      return ← ret (← vectorReduce L ftz name (rest[1]?.getD "") rty args)
     match laneTy (L.resolve rty) with
     | .float k =>
       ret (← perLane (floatLane k (Float.llvmFloat b k ftz) name) args)

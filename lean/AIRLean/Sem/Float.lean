@@ -653,11 +653,48 @@ def exactAir (fam : String) (k : FKind) : Bool :=
   exactAirNames.contains nm &&
     !(fam.startsWith "fast_" && ["sqrt", "rsqrt", "divide", "fmod", "fract"].contains nm && k != .half)
 
-/-- exact_llvm_float: `llvm.<base>` among the float intrinsics the interpreter models
+/-- IEEE 754-2019 `llvm.minimum` / `llvm.maximum`: propagates NaN (returns canonical qNaN if
+either operand is NaN) and orders `-0.0 < +0.0`. -/
+def minmaxNaN (mx : Bool) (k : FKind) (ftz : Bool) (a b : UInt64) : UInt64 :=
+  let a := fz32 k ftz a
+  let b := fz32 k ftz b
+  if isNaN k a || isNaN k b then qnan k
+  else if isZero k a && isZero k b then
+    if mx then (if neg k a && neg k b then zeroOf k true else zeroOf k false)
+    else (if neg k a || neg k b then zeroOf k true else zeroOf k false)
+  else if (if mx then fcmp .ogt k false a b else fcmp .olt k false a b) then a else b
+
+/-- `x^n` for signed integer exponent `n` (`llvm.powi`), using binary exponentiation. -/
+def fpowi (x : _root_.Float) (n : Int) : _root_.Float :=
+  if n == 0 then 1.0
+  else
+    let negExp := n < 0
+    let k : Nat := n.natAbs
+    let res : _root_.Float :=
+      if k > 100000 then
+        if x == 1.0 then 1.0
+        else if x == -1.0 then if k % 2 == 0 then 1.0 else -1.0
+        else x ^ (_root_.Float.ofNat k)
+      else Id.run do
+        let mut base := x
+        let mut acc : _root_.Float := 1.0
+        let mut e := k
+        while e > 0 do
+          if e % 2 == 1 then acc := acc * base
+          e := e / 2
+          if e > 0 then base := base * base
+        return acc
+    if negExp then 1.0 / res else res
+
+/-- `exact_llvm_float`: `llvm.<base>` among the float intrinsics the interpreter models
 (`llvm.sqrt` is not: the back end may not round it correctly). `llvm.fma` and `llvm.fmuladd` are
 exact and handled before this classification in the interpreter. -/
 def exactLlvm (base : String) : Bool :=
-  let nm := if base == "minnum" then "fmin" else if base == "maxnum" then "fmax" else base
+  let nm := match base with
+    | "minnum" => "fmin"
+    | "maxnum" => "fmax"
+    | "nearbyint" | "roundeven" => "rint"
+    | _ => base
   (exact12.contains nm && nm != "sqrt") || base == "fma" || base == "fmuladd"
 
 /-- compile.rcp_division: an fp32 or bfloat `fdiv`/`frem` with `fast`, `arcp` or `afn` is
@@ -797,8 +834,8 @@ def airFloat (fam : String) (k : FKind) (ftz : Bool) (args : Array UInt64) : Opt
     else none
   r.map fun r => { r with approx := r.approx || !exactAir fam k }
 
-/-- `llvm.<base>` float intrinsics (intrinsics._llvm): minnum/maxnum, fabs, copysign, fma,
-fmuladd, and the libm functions; `none` when not modelled (`llvm.minimum`, ...). -/
+/-- `llvm.<base>` float intrinsics (intrinsics._llvm): minnum/maxnum, minimum/maximum, fabs,
+copysign, fma, fmuladd, rounding (floor/ceil/trunc/rint/round/nearbyint/roundeven), and libm. -/
 def llvmFloat (base : String) (k : FKind) (ftz : Bool) (args : Array UInt64) : Option FRes :=
   let a := args.getD 0 0
   let b := args.getD 1 0
@@ -806,11 +843,15 @@ def llvmFloat (base : String) (k : FKind) (ftz : Bool) (args : Array UInt64) : O
     if base == "fma" || base == "fmuladd" then some (fma k ftz a b (args.getD 2 0))
     else if base == "minnum" || base == "maxnum" then
       some ⟨minmax (base == "maxnum") false k ftz a b, false⟩
+    else if (base == "minimum" || base == "maximum") && args.size == 2 then
+      some ⟨minmaxNaN (base == "maximum") k ftz a b, true⟩
     else if base == "fabs" then some ⟨fabs k a, false⟩
     else if base == "copysign" then some (copysignR k a b)
     else if base == "sqrt" then some (sqrt k ftz a)
     else if ["floor", "ceil", "trunc", "rint", "round"].contains base then
       some (roundOp (rmodeOf base) false k ftz a)
+    else if base == "nearbyint" || base == "roundeven" then
+      some (roundOp .rint false k ftz a)
     else if ["exp", "exp2", "log", "log2", "log10", "sin", "cos"].contains base then
       (math1 base (toF64 k (fz32 k ftz a))).map fun r => ⟨ofF64 k ftz r, true⟩
     else if base == "pow" then

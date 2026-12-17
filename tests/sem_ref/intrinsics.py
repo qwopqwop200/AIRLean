@@ -649,11 +649,34 @@ def _llvm(C, ins, name, parts, d):
         return make_pure(C, ins, d, _hw_signbit_op(base, rel.kind), 1)
     if base == "copysign":
         return _copysign(C, ins, d, rel.kind)
-    if base in ("minnum", "maxnum", "minimum", "maximum", "copysign", "fabs", "sqrt",
-                "floor", "ceil", "trunc", "rint", "round", "pow", "exp", "exp2", "log",
-                "log2", "log10", "sin", "cos"):
+    if base == "vector" and len(parts) >= 4 and parts[2] == "reduce":
+        return _llvm_vector_reduce(C, ins, parts[3], d)
+    if base == "powi" and len(ins.args) == 2 and isinstance(rel, FloatType):
+        return _llvm_powi(C, ins, d, rel.kind)
+    if base in ("minimum", "maximum") and len(ins.args) == 2 and isinstance(rel, FloatType):
         kind = rel.kind
-        nm = {"minnum": "fmin", "maxnum": "fmax", "fabs": "fabs"}.get(base, base)
+        mx = base == "maximum"
+        fz = C.M.ftz and kind == "float"
+
+        def _mm_nan(a, b):
+            if fz:
+                a, b = fp.ftz32(a), fp.ftz32(b)
+            if a != a or b != b:
+                return float("nan")
+            if a == 0.0 and b == 0.0:
+                sa, sb = math.copysign(1.0, a) < 0, math.copysign(1.0, b) < 0
+                if mx:
+                    return -0.0 if (sa and sb) else 0.0
+                return -0.0 if (sa or sb) else 0.0
+            return a if (a > b if mx else a < b) else b
+
+        return approx(make_pure(C, ins, d, _mm_nan, 2), d)
+    if base in ("minnum", "maxnum", "minimum", "maximum", "copysign", "fabs", "sqrt",
+                "floor", "ceil", "trunc", "rint", "round", "nearbyint", "roundeven",
+                "pow", "exp", "exp2", "log", "log2", "log10", "sin", "cos"):
+        kind = rel.kind
+        nm = {"minnum": "fmin", "maxnum": "fmax", "fabs": "fabs",
+              "nearbyint": "rint", "roundeven": "rint"}.get(base, base)
         ex = exact_llvm_float(base)
         if nm in fp.MATH1:
             f = make_pure(C, ins, d, _float_wrap(C, kind, fp.MATH1[nm], 1), 1)
@@ -662,6 +685,138 @@ def _llvm(C, ins, name, parts, d):
             f = make_pure(C, ins, d, _float_wrap(C, kind, fp.MATH2[nm], 2), 2)
             return f if ex else approx(f, d)
         return None
+    return None
+
+
+def _llvm_powi(C, ins, d, kind):
+    """llvm.powi(x, int n) on scalar or vector float: approximate x**n."""
+    rt = _ty(C, ins.ty)
+    is_vec = isinstance(rt, VecType)
+    ew = _ty(C, ins.args[1].ty).bits
+    a_r, e_r = C.reg(ins.args[0]), C.reg(ins.args[1])
+    rnd = fp.ROUND[kind]
+    fz = C.M.ftz and kind == "float"
+
+    def _one(x, e):
+        if fz:
+            x = fp.ftz32(x)
+        if e == 0:
+            r = 1.0
+        else:
+            neg = e < 0
+            k = abs(e)
+            if k > 100000:
+                if x == 1.0:
+                    r = 1.0
+                elif x == -1.0:
+                    r = 1.0 if k % 2 == 0 else -1.0
+                else:
+                    try:
+                        r = x ** k
+                    except OverflowError:
+                        r = math.copysign(math.inf, x) if (k % 2 == 1 and x < 0) else math.inf
+            else:
+                base, acc = x, 1.0
+                while k > 0:
+                    if k & 1:
+                        acc = acc * base
+                    k >>= 1
+                    if k > 0:
+                        base = base * base
+                r = acc
+            if neg:
+                r = math.copysign(math.inf, r) if r == 0.0 else 1.0 / r
+        r = rnd(r)
+        return fp.ftz32(r) if fz else r
+
+    def f(fr):
+        R, S = fr.R, fr.S
+        e = sext(R[e_r], ew)
+        av = R[a_r]
+        R[d] = tuple(_one(el, e) for el in av) if is_vec else _one(av, e)
+        S[d] = approx_shadow(_comb_all([S[a_r], S[e_r]]))
+    return f
+
+
+def _llvm_vector_reduce(C, ins, op, d):
+    """llvm.vector.reduce.<op> for integer (exact) and float (approximate) vectors."""
+    rt = _ty(C, ins.ty)
+    if isinstance(rt, IntType):
+        w = rt.bits
+        m = (1 << w) - 1
+        vr = C.reg(ins.args[0])
+        ops = {
+            "add": lambda a, b: (a + b) & m,
+            "mul": lambda a, b: (a * b) & m,
+            "and": lambda a, b: (a & b) & m,
+            "or": lambda a, b: (a | b) & m,
+            "xor": lambda a, b: (a ^ b) & m,
+            "smin": lambda a, b: a if sext(a, w) <= sext(b, w) else b,
+            "smax": lambda a, b: a if sext(a, w) >= sext(b, w) else b,
+            "umin": lambda a, b: a if (a & m) <= (b & m) else b,
+            "umax": lambda a, b: a if (a & m) >= (b & m) else b,
+        }
+        fn = ops.get(op)
+        if fn is None:
+            return None
+
+        def f_int(fr):
+            xs = fr.R[vr]
+            acc = xs[0] & m
+            for el in xs[1:]:
+                acc = fn(acc, el & m)
+            fr.R[d] = acc
+            fr.S[d] = _comb_all([fr.S[vr]])
+        return f_int
+
+    if isinstance(rt, FloatType):
+        kind = rt.kind
+        fz = C.M.ftz and kind == "float"
+        rnd = fp.ROUND[kind]
+        if op in ("fadd", "fmul"):
+            sr, vr = C.reg(ins.args[0]), C.reg(ins.args[1])
+            binop = (lambda a, b: a + b) if op == "fadd" else (lambda a, b: a * b)
+
+            def f_flt2(fr):
+                acc = fr.R[sr]
+                for el in fr.R[vr]:
+                    a0, b0 = (fp.ftz32(acc), fp.ftz32(el)) if fz else (acc, el)
+                    acc = rnd(binop(a0, b0))
+                    if fz:
+                        acc = fp.ftz32(acc)
+                fr.R[d] = acc
+                fr.S[d] = approx_shadow(_comb_all([fr.S[sr], fr.S[vr]]))
+            return f_flt2
+
+        if op in ("fmin", "fmax", "fminimum", "fmaximum"):
+            vr = C.reg(ins.args[0])
+            mx = op in ("fmax", "fmaximum")
+            prop_nan = op in ("fminimum", "fmaximum")
+
+            def _step(a, b):
+                if fz:
+                    a, b = fp.ftz32(a), fp.ftz32(b)
+                if prop_nan:
+                    if a != a or b != b:
+                        return float("nan")
+                    if a == 0.0 and b == 0.0:
+                        sa, sb = math.copysign(1.0, a) < 0, math.copysign(1.0, b) < 0
+                        return (-0.0 if (sa and sb) else 0.0) if mx else (-0.0 if (sa or sb) else 0.0)
+                    return a if (a > b if mx else a < b) else b
+                if a != a:
+                    return b
+                if b != b:
+                    return a
+                return a if (a > b if mx else a < b) else b
+
+            def f_flt1(fr):
+                xs = fr.R[vr]
+                acc = xs[0]
+                for el in xs[1:]:
+                    acc = _step(acc, el)
+                fr.R[d] = acc
+                fr.S[d] = approx_shadow(_comb_all([fr.S[vr]]))
+            return f_flt1
     return None
 
 
@@ -840,7 +995,7 @@ def exact_air_float(fam, kind) -> bool:
 
 def exact_llvm_float(base) -> bool:
     """Like exact_air_float, for the float intrinsic `llvm.<base>`."""
-    nm = {"minnum": "fmin", "maxnum": "fmax"}.get(base, base)
+    nm = {"minnum": "fmin", "maxnum": "fmax", "nearbyint": "rint", "roundeven": "rint"}.get(base, base)
     return nm in fp.EXACT1 and nm != "sqrt" or nm in fp.EXACT2
 
 
