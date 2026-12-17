@@ -152,11 +152,16 @@ def section(notes: list, skipped: list) -> list:
 
 # --------------------------------------------------------------------------- timing
 
-def _job(d: Dispatch) -> dict:
-    """A runner request for `d`: its code, its recorded inputs, no validation, no outputs."""
+def _job(d: Dispatch, blob_dir: Optional[Path] = None, subdir: Optional[str] = None) -> dict:
+    """A runner request for `d`: its code, its recorded inputs, no validation, no outputs.
+    When `blob_dir` is given, snapshots are passed as zero-copy binary files instead of base64."""
     from .gpu.runner import _request, resolve_code
     kind, payload = resolve_code(d)
-    return _request(d, kind, payload, {}, TIME_TIMEOUT, False, False)
+    target = (blob_dir / subdir) if (blob_dir is not None and subdir) else blob_dir
+    req = _request(d, kind, payload, {}, TIME_TIMEOUT, False, False, blob_dir=target)
+    if blob_dir is not None and subdir:
+        req["_blob_subdir"] = subdir
+    return req
 
 
 def timing(ds: list, full, log=print) -> tuple:
@@ -199,14 +204,18 @@ def timing(ds: list, full, log=print) -> tuple:
 def _time_batch(ds: list) -> list:
     """Per launch: its TIME_RUNS GPU times in seconds, or why there are none."""
     from .gpu.runner import run_worker, worker_env
-    jobs = []
-    for d in ds:
-        try:
-            jobs.append(_job(d))
-        except Exception as e:  # noqa: BLE001 - no code for one launch: say so, time the rest
-            jobs.append(f"code: {e}")
-    req = {"mode": "time", "runs": TIME_RUNS, "jobs": [j for j in jobs if isinstance(j, dict)]}
-    p, resp = run_worker("airlean.perf", req, TIME_TIMEOUT * (TIME_RUNS + 1) * len(jobs) + 30,
+    jobs: list = []
+
+    def _build_req(blob_dir: Path) -> dict:
+        jobs.clear()
+        for idx, d in enumerate(ds):
+            try:
+                jobs.append(_job(d, blob_dir=blob_dir, subdir=f"j{idx}"))
+            except Exception as e:  # noqa: BLE001 - no code for one launch: say so, time the rest
+                jobs.append(f"code: {e}")
+        return {"mode": "time", "runs": TIME_RUNS, "jobs": [j for j in jobs if isinstance(j, dict)]}
+
+    p, resp = run_worker("airlean.perf", _build_req, TIME_TIMEOUT * (TIME_RUNS + 1) * max(1, len(ds)) + 30,
                          worker_env())
     got = iter(resp["times"] if resp else ())
     why = "the timing worker failed" + (f": {str(getattr(p, 'stderr', '') or '')[-300:]}"
@@ -239,8 +248,12 @@ def gputrace(rec, seq: int, out=None, *, pid: Optional[int] = None, log=print) -
     if out.exists():
         raise UsageError(f"{out} exists")
     out.parent.mkdir(parents=True, exist_ok=True)
-    p, resp = run_worker("airlean.perf", {"mode": "capture", "job": _job(d), "path": str(out)},
-                         TIME_TIMEOUT + 60, worker_env(MTL_CAPTURE_ENABLED="1"))
+    p, resp = run_worker(
+        "airlean.perf",
+        lambda bd: {"mode": "capture", "job": _job(d, blob_dir=bd, subdir="j0"), "path": str(out)},
+        TIME_TIMEOUT + 60,
+        worker_env(MTL_CAPTURE_ENABLED="1"),
+    )
     if not resp or resp.get("error") or not out.exists():
         err = (resp or {}).get("error") or str(getattr(p, "stderr", "") or "")[-500:]
         raise ToolError(f"the GPU capture of launch {seq} failed: {err}")
@@ -478,7 +491,14 @@ def _access_notes(lines: dict, kernels: dict) -> list:
 
 # --------------------------------------------------------------------------- worker process
 
-def _capture(job: dict, path: str) -> dict:
+def _job_blob_dir(job: dict, base_dir: Optional[Path]) -> Optional[Path]:
+    if base_dir is None:
+        return None
+    sub = job.get("_blob_subdir")
+    return (base_dir / sub) if sub else base_dir
+
+
+def _capture(job: dict, path: str, blob_dir: Optional[Path] = None) -> dict:
     """Run `job` (a runner request) inside a GPU capture written to `path`."""
     from Foundation import NSURL
     from .gpu.runner import _execute_request, _metal
@@ -495,7 +515,7 @@ def _capture(job: dict, path: str) -> dict:
     if not ok:
         return {"error": f"capture did not start: {err}"}
     try:
-        r = _execute_request(job)
+        r = _execute_request(job, blob_dir=_job_blob_dir(job, blob_dir))
     finally:
         mgr.stopCapture()
     return {"status": r.status, "error": r.error if r.status != "ok" else ""}
@@ -503,15 +523,17 @@ def _capture(job: dict, path: str) -> dict:
 
 def _worker(req_path: str, resp_path: str) -> int:
     from .gpu.runner import _execute_request
+    base_dir = Path(req_path).parent
     req = json.loads(Path(req_path).read_text())
     if req["mode"] == "capture":
-        resp = _capture(req["job"], req["path"])
+        resp = _capture(req["job"], req["path"], blob_dir=base_dir)
     else:
         times = []
         for job in req["jobs"]:
+            jdir = _job_blob_dir(job, base_dir)
             ts, why = [], ""
             for k in range(req["runs"] + 1):
-                r = _execute_request(job)
+                r = _execute_request(job, blob_dir=jdir)
                 if r.status != "ok":
                     why = f"{r.status}: {r.error}"[:300]
                     break

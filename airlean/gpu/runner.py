@@ -167,6 +167,58 @@ _STATE_LOCK = threading.RLock()
 _EXEC_LOCK = threading.Lock()
 _THREAD_LOCAL = threading.local()
 
+_POOL_MAX_BUF_BYTES = 16 * 1024 * 1024
+_POOL_MAX_TOTAL_BYTES = 128 * 1024 * 1024
+_POOL_MAX_PER_SIZE = 8
+
+
+class _BufferPool:
+    """Exact-size MTLBuffer pool per device (exact length preserved for shader validation;
+    zero-filled on every reuse to prevent cross-dispatch contamination; never pools timed-out
+    buffers whose GPU work may still be in flight)."""
+
+    def __init__(self) -> None:
+        self._buckets: dict[int, list] = {}
+        self._total = 0
+        self.hits = 0
+        self.misses = 0
+
+    def acquire(self, dev, Metal, size: int):
+        bucket = self._buckets.get(size)
+        if bucket:
+            buf = bucket.pop()
+            self._total -= size
+            self.hits += 1
+            return buf, True
+        self.misses += 1
+        return dev.newBufferWithLength_options_(size, Metal.MTLResourceStorageModeShared), False
+
+    def release(self, size: int, buf, mv=None) -> None:
+        if buf is None or size > _POOL_MAX_BUF_BYTES:
+            return
+        bucket = self._buckets.setdefault(size, [])
+        if len(bucket) >= _POOL_MAX_PER_SIZE or self._total + size > _POOL_MAX_TOTAL_BYTES:
+            return
+        # Zero on release so idle pooled buffers never leave stale bytes in adjacent GPU pages
+        # (and are already clean when re-acquired).
+        _zero_buffer(mv if mv is not None else buf.contents().as_buffer(size), size)
+        bucket.append(buf)
+        self._total += size
+
+    def clear(self) -> None:
+        self._buckets.clear()
+        self._total = 0
+
+
+def _zero_buffer(mv, size: int) -> None:
+    """Zero `size` bytes of a shared MTLBuffer view without allocating a Python bytes object."""
+    if size <= 0:
+        return
+    try:
+        ctypes.memset(ctypes.addressof(ctypes.c_char.from_buffer(mv)), 0, size)
+    except (TypeError, ValueError):
+        mv[0:size] = bytes(size)
+
 
 def _autorelease_pool():
     try:
@@ -185,7 +237,8 @@ def _metal():
             dev = Metal.MTLCreateSystemDefaultDevice()
             if dev is None:
                 raise RuntimeError("no Metal device")
-            _STATE.update(Metal=Metal, dev=dev, queue=dev.newCommandQueue(), libs={}, psos={}, linked={})
+            _STATE.update(Metal=Metal, dev=dev, queue=dev.newCommandQueue(),
+                          libs={}, psos={}, linked={}, bufpool=_BufferPool())
         return _STATE
 
 
@@ -501,8 +554,15 @@ def _wait_completed(cb, Metal, timeout_s: float) -> bool:
     return True
 
 
+def _normalize_outputs(outputs) -> set[int] | None:
+    """None = read back all bindings; set[int] = read back only these binding indices."""
+    if isinstance(outputs, bool):
+        return None if outputs else set()
+    return {int(i) for i in outputs}
+
+
 def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: float,
-             outputs: bool = True) -> GpuResult:
+             outputs: bool | set[int] | list[int] | tuple[int, ...] = True) -> GpuResult:
     st = _metal()
     with _autorelease_pool():
         try:
@@ -532,140 +592,155 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
                         src = inputs.get(b.buffer_id)
                 preloaded[id(b)] = (pre, b.data, src)
     with _EXEC_LOCK, _autorelease_pool():
-        return _execute_in_pool(st, d, pso, groups, preloaded, timeout_s, outputs)
+        return _execute_in_pool(st, d, pso, groups, preloaded, timeout_s, _normalize_outputs(outputs))
 
 
 def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeout_s: float,
-                     outputs: bool = True) -> GpuResult:
+                     want_out: set[int] | None = None) -> GpuResult:
     Metal, dev = st["Metal"], st["dev"]
+    pool = st.setdefault("bufpool", _BufferPool())
 
     # ---- buffers: one MTLBuffer per buffer_id (aliasing preserved)
     mtlbufs = {}
-    for key, bs in groups.items():
-        size = max(max(b.offset + b.length, b.alloc_length or 0) for b in bs)
-        size = max(size, 16)
-        buf = dev.newBufferWithLength_options_(size, Metal.MTLResourceStorageModeShared)
-        if buf is None:
-            return GpuResult(status="error", error=f"cannot allocate {size} bytes")
-        mv = buf.contents().as_buffer(size)
-        # bytes before each binding offset (read by negative-stride kernels) first, so that
-        # visible bytes and chained inputs of any binding of this buffer take precedence
-        for b in bs:
-            pre = preloaded[id(b)][0]
-            if pre:
-                n = min(len(pre), b.offset, size)
-                mv[0:n] = bytes(pre[:n])
-        # recorded snapshots first, then the caller's inputs on top: when one MTLBuffer is
-        # bound at several indices, an override given for one binding must not be undone by
-        # another binding's recorded snapshot
-        for b in bs:
-            bdata = preloaded[id(b)][1]
-            if bdata:
-                n = min(len(bdata), size - b.offset)
-                mv[b.offset:b.offset + n] = memoryview(bdata)[:n]
-        for b in bs:
-            src = preloaded[id(b)][2]
-            if src:
-                n = min(len(src), size - b.offset)
-                mv[b.offset:b.offset + n] = memoryview(src)[:n]
-        mtlbufs[key] = (buf, mv)
+    allocated: list[tuple[int, object, object]] = []
+    completed = False
+    try:
+        for key, bs in groups.items():
+            size = max(max(b.offset + b.length, b.alloc_length or 0) for b in bs)
+            size = max(size, 16)
+            buf, _from_pool = pool.acquire(dev, Metal, size)
+            if buf is None:
+                return GpuResult(status="error", error=f"cannot allocate {size} bytes")
+            mv = buf.contents().as_buffer(size)
+            allocated.append((size, buf, mv))
+            # bytes before each binding offset (read by negative-stride kernels) first, so that
+            # visible bytes and chained inputs of any binding of this buffer take precedence
+            for b in bs:
+                pre = preloaded[id(b)][0]
+                if pre:
+                    n = min(len(pre), b.offset, size)
+                    mv[0:n] = bytes(pre[:n])
+            # recorded snapshots first, then the caller's inputs on top: when one MTLBuffer is
+            # bound at several indices, an override given for one binding must not be undone by
+            # another binding's recorded snapshot
+            for b in bs:
+                bdata = preloaded[id(b)][1]
+                if bdata:
+                    n = min(len(bdata), size - b.offset)
+                    mv[b.offset:b.offset + n] = memoryview(bdata)[:n]
+            for b in bs:
+                src = preloaded[id(b)][2]
+                if src:
+                    n = min(len(src), size - b.offset)
+                    mv[b.offset:b.offset + n] = memoryview(src)[:n]
+            mtlbufs[key] = (buf, mv)
 
-    # ---- GPU pointers passed by value: rewrite them to the replay buffers' addresses
-    bytes_args = {ba.index: bytearray(ba.data) for ba in d.bytes_args}
-    fixups = list(getattr(d, "pointer_fixups", []) or [])
-    if fixups:
-        key_of = {b.index: (b.buffer_id or f"__idx{b.index}") for b in d.buffers}
-        off_of = {b.index: b.offset for b in d.buffers}
-        for f in fixups:
-            tgt = mtlbufs.get(f["target"])
-            if tgt is None:
-                return GpuResult(status="error", error=f"pointer fixup target {f['target']} not recorded")
-            addr = struct.pack("<Q", int(tgt[0].gpuAddress()) + int(f["target_offset"]))
-            o = int(f["offset"])
-            if f["in"] == "bytes":
-                bytes_args[int(f["index"])][o:o + 8] = addr
-            elif f["in"] == "resource":
-                holder = mtlbufs.get(f["buffer"])
-                if holder is None:
-                    return GpuResult(status="error", error=f"pointer fixup holder {f['buffer']} not recorded")
-                holder[1][o:o + 8] = addr
-            else:
-                mv = mtlbufs[key_of[int(f["index"])]][1]
-                base = off_of[int(f["index"])] + o
-                mv[base:base + 8] = addr
+        # ---- GPU pointers passed by value: rewrite them to the replay buffers' addresses
+        bytes_args = {ba.index: bytearray(ba.data) for ba in d.bytes_args}
+        fixups = list(getattr(d, "pointer_fixups", []) or [])
+        if fixups:
+            key_of = {b.index: (b.buffer_id or f"__idx{b.index}") for b in d.buffers}
+            off_of = {b.index: b.offset for b in d.buffers}
+            for f in fixups:
+                tgt = mtlbufs.get(f["target"])
+                if tgt is None:
+                    return GpuResult(status="error", error=f"pointer fixup target {f['target']} not recorded")
+                addr = struct.pack("<Q", int(tgt[0].gpuAddress()) + int(f["target_offset"]))
+                o = int(f["offset"])
+                if f["in"] == "bytes":
+                    bytes_args[int(f["index"])][o:o + 8] = addr
+                elif f["in"] == "resource":
+                    holder = mtlbufs.get(f["buffer"])
+                    if holder is None:
+                        return GpuResult(status="error", error=f"pointer fixup holder {f['buffer']} not recorded")
+                    holder[1][o:o + 8] = addr
+                else:
+                    mv = mtlbufs[key_of[int(f["index"])]][1]
+                    base = off_of[int(f["index"])] + o
+                    mv[base:base + 8] = addr
 
-    desc = Metal.MTLCommandBufferDescriptor.new()
-    desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
-    cb = _queue(st).commandBufferWithDescriptor_(desc)
-    enc = cb.computeCommandEncoder()
-    enc.setComputePipelineState_(pso)
-    for key, bs in groups.items():
-        for b in bs:
-            if b.index >= 0:
-                enc.setBuffer_offset_atIndex_(mtlbufs[key][0], b.offset, b.index)
-    for idx, data in bytes_args.items():
-        enc.setBytes_length_atIndex_(bytes(data), len(data), idx)
-    bound_keys = {b.buffer_id or f"__idx{b.index}" for b in d.buffers}
-    for key, (buf, _mv) in mtlbufs.items():
-        if key not in bound_keys:   # reachable only through pointers
-            enc.useResource_usage_(buf, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
-    for idx, ln in (d.threadgroup_memory or {}).items():
-        enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
-    with _STATE_LOCK:
-        linked_map = st["linked"].get(id(pso), {})
-    terr = _bind_textures(Metal, dev, enc, d, mtlbufs) or \
-        _bind_tables(Metal, enc, pso, linked_map, d)
-    if terr:
+        desc = Metal.MTLCommandBufferDescriptor.new()
+        desc.setErrorOptions_(Metal.MTLCommandBufferErrorOptionEncoderExecutionStatus)
+        cb = _queue(st).commandBufferWithDescriptor_(desc)
+        enc = cb.computeCommandEncoder()
+        enc.setComputePipelineState_(pso)
+        for key, bs in groups.items():
+            for b in bs:
+                if b.index >= 0:
+                    enc.setBuffer_offset_atIndex_(mtlbufs[key][0], b.offset, b.index)
+        for idx, data in bytes_args.items():
+            enc.setBytes_length_atIndex_(bytes(data), len(data), idx)
+        bound_keys = {b.buffer_id or f"__idx{b.index}" for b in d.buffers}
+        for key, (buf, _mv) in mtlbufs.items():
+            if key not in bound_keys:   # reachable only through pointers
+                enc.useResource_usage_(buf, Metal.MTLResourceUsageRead | Metal.MTLResourceUsageWrite)
+        for idx, ln in (d.threadgroup_memory or {}).items():
+            enc.setThreadgroupMemoryLength_atIndex_(int(ln), int(idx))
+        with _STATE_LOCK:
+            linked_map = st["linked"].get(id(pso), {})
+        terr = _bind_textures(Metal, dev, enc, d, mtlbufs) or \
+            _bind_tables(Metal, enc, pso, linked_map, d)
+        if terr:
+            enc.endEncoding()
+            completed = True
+            return GpuResult(status="error", error=terr)
+        g = Metal.MTLSizeMake(*[int(x) for x in d.grid])
+        t = Metal.MTLSizeMake(*[int(x) for x in d.threads_per_threadgroup])
+        if d.dispatch_kind == "threads":
+            enc.dispatchThreads_threadsPerThreadgroup_(g, t)
+        elif d.dispatch_kind == "threadgroups":
+            enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
+        else:
+            enc.endEncoding()
+            completed = True
+            return GpuResult(status="error", error=f"unsupported dispatch_kind {d.dispatch_kind!r}")
         enc.endEncoding()
-        return GpuResult(status="error", error=terr)
-    g = Metal.MTLSizeMake(*[int(x) for x in d.grid])
-    t = Metal.MTLSizeMake(*[int(x) for x in d.threads_per_threadgroup])
-    if d.dispatch_kind == "threads":
-        enc.dispatchThreads_threadsPerThreadgroup_(g, t)
-    elif d.dispatch_kind == "threadgroups":
-        enc.dispatchThreadgroups_threadsPerThreadgroup_(g, t)
-    else:
-        enc.endEncoding()
-        return GpuResult(status="error", error=f"unsupported dispatch_kind {d.dispatch_kind!r}")
-    enc.endEncoding()
-    if not _wait_completed(cb, Metal, timeout_s):
-        return GpuResult(status="timeout", error=f"command buffer not complete after {timeout_s}s")
+        if not _wait_completed(cb, Metal, timeout_s):
+            return GpuResult(status="timeout", error=f"command buffer not complete after {timeout_s}s")
+        completed = True
 
-    msgs = []
-    logs = cb.logs()
-    if logs is not None:
-        for lg in logs:
-            msgs.append(str(lg))
-    err = cb.error()
-    errtxt = ""
-    if err is not None:
-        errtxt = str(err.localizedDescription())
-        ui = err.userInfo() or {}
-        for info in ui.get(Metal.MTLCommandBufferEncoderInfoErrorKey, None) or []:
-            errtxt += f" [encoder {info.label()} state={info.errorState()}]"
-    out = {}
-    out_before = {}
-    for key, bs in groups.items() if outputs else ():
-        mv = mtlbufs[key][1]
-        for b in bs:
-            if b.index >= 0:
-                out[b.index] = bytes(mv[b.offset:b.offset + b.length])
-                if b.offset > 0:
-                    out_before[b.index] = bytes(mv[0:b.offset])
-    gpu_t = max(0.0, float(cb.GPUEndTime() - cb.GPUStartTime()))
-    if msgs:
-        status = "validation"
-    elif cb.status() == Metal.MTLCommandBufferStatusError or err is not None:
-        status = "error"
-        low = errtxt.lower()
-        if "timeout" in low or "timed out" in low:
-            status = "timeout"
-        elif "validation" in low or "invalid" in low:
+        msgs = []
+        logs = cb.logs()
+        if logs is not None:
+            for lg in logs:
+                msgs.append(str(lg))
+        err = cb.error()
+        errtxt = ""
+        if err is not None:
+            errtxt = str(err.localizedDescription())
+            ui = err.userInfo() or {}
+            for info in ui.get(Metal.MTLCommandBufferEncoderInfoErrorKey, None) or []:
+                errtxt += f" [encoder {info.label()} state={info.errorState()}]"
+        out = {}
+        out_before = {}
+        if want_out is None or want_out:
+            for key, bs in groups.items():
+                mv = mtlbufs[key][1]
+                for b in bs:
+                    if b.index >= 0 and (want_out is None or b.index in want_out):
+                        out[b.index] = bytes(mv[b.offset:b.offset + b.length])
+                        if b.offset > 0:
+                            out_before[b.index] = bytes(mv[0:b.offset])
+        gpu_t = max(0.0, float(cb.GPUEndTime() - cb.GPUStartTime()))
+        if msgs:
             status = "validation"
-    else:
-        status = "ok"
-    return GpuResult(buffers_out=out, buffers_before=out_before, status=status, error=errtxt,
-                     validation_messages=msgs, gpu_time_s=gpu_t)
+        elif cb.status() == Metal.MTLCommandBufferStatusError or err is not None:
+            status = "error"
+            low = errtxt.lower()
+            if "timeout" in low or "timed out" in low:
+                status = "timeout"
+            elif "validation" in low or "invalid" in low:
+                status = "validation"
+        else:
+            status = "ok"
+        return GpuResult(buffers_out=out, buffers_before=out_before, status=status, error=errtxt,
+                         validation_messages=msgs, gpu_time_s=gpu_t)
+    finally:
+        # Release in reverse acquisition order onto the LIFO pool so consecutive replays of the
+        # same dispatch re-acquire identical MTLBuffers in identical order.
+        if completed:
+            for size, buf, mv in reversed(allocated):
+                pool.release(size, buf, mv)
 
 
 # --------------------------------------------------------------------------- stderr parsing
@@ -707,15 +782,30 @@ def _add_stderr(r: GpuResult, text: str, validation: bool = True) -> GpuResult:
     return r
 
 
+def _load_blob_outputs(resp: dict | None, blob_dir: Path) -> GpuResult | None:
+    if resp is None:
+        return None
+    out_files = resp.pop("buffers_out_files", None)
+    before_files = resp.pop("buffers_before_files", None)
+    r = GpuResult.from_dict(resp)
+    if out_files:
+        for k, name in out_files.items():
+            r.buffers_out[int(k)] = (blob_dir / name).read_bytes()
+    if before_files:
+        for k, name in before_files.items():
+            r.buffers_before[int(k)] = (blob_dir / name).read_bytes()
+    return r
+
+
 # --------------------------------------------------------------------------- public API
 def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool = False, timeout_s: float = 30, inputs: dict | None = None,
-               isolate: bool = True, outputs: bool = True) -> GpuResult:
+               isolate: bool = True, outputs: bool | set[int] | list[int] | tuple[int, ...] = True) -> GpuResult:
     """Execute one dispatch on the real GPU.  See module docstring.
 
     inputs: {binding index (int) | buffer_id (str): bytes} overriding the recorded snapshots.
     isolate: run in a worker subprocess (needed for timeouts and validation).
-    outputs: False leaves buffers_out empty. Copying them reads every page of every binding:
-    for a launch over a 4 GiB buffer that is 4 GiB of copies and 4 GiB of pages made resident."""
+    outputs: False leaves buffers_out empty; a collection of binding indices reads back only
+    those bindings (selective GPU readback); True reads back every binding."""
     try:
         kind, payload = resolve_code(d, code)
     except Exception as e:
@@ -727,16 +817,22 @@ def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool 
         return _execute(d, kind, payload, inputs, timeout_s, outputs)
 
     env = worker_env(**(VALIDATION_ENV if validation else {}))
-    req = _request(d, kind, payload, inputs, timeout_s, validation, outputs)
-    p, resp = run_worker("airlean.gpu.runner", req, timeout_s + 15, env)
+    p, res_obj = run_worker(
+        "airlean.gpu.runner",
+        lambda bd: _request(d, kind, payload, inputs, timeout_s, validation, outputs,
+                            blob_dir=bd, blob_outputs=True),
+        timeout_s + 15,
+        env,
+        on_resp=_load_blob_outputs,
+    )
     if isinstance(p, subprocess.TimeoutExpired):
         se = p.stderr.decode(errors="replace") if isinstance(p.stderr, bytes) else (p.stderr or "")
         return GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s",
                          validation_messages=_parse_stderr(se))
-    if resp is None:
+    if res_obj is None:
         # a crash (e.g. a debug layer assertion abort): a validation run if the layer reported
-        resp = dict(status="error", error=f"worker exit {p.returncode}: {p.stderr[-4000:]}")
-    return _add_stderr(GpuResult.from_dict(resp), p.stderr, validation)
+        res_obj = GpuResult(status="error", error=f"worker exit {p.returncode}: {p.stderr[-4000:]}")
+    return _add_stderr(res_obj, p.stderr, validation)
 
 
 # --------------------------------------------------------------------------- worker processes
@@ -760,15 +856,18 @@ def worker_env(**extra) -> dict:
     return env
 
 
-def run_worker(module: str, req: dict, timeout_s: float, env: dict | None = None) -> tuple:
+def run_worker(module: str, req, timeout_s: float, env: dict | None = None, *, on_resp=None) -> tuple:
     """Run `python -m module REQ RESP` in a fresh process.
+    `req` may be a dict or a callable `req(blob_dir: Path) -> dict` for zero-copy binary IPC.
     Returns (the CompletedProcess, or the TimeoutExpired when it was killed after timeout_s; the
-    worker's answer, None if it wrote none)."""
+    worker's answer, optionally transformed by `on_resp(resp, blob_dir)`, or None)."""
     GPU_TMP.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=GPU_TMP) as td:
-        req_p, resp_p = Path(td) / "req.json", Path(td) / "resp.json"
+        td_path = Path(td)
+        req_p, resp_p = td_path / "req.json", td_path / "resp.json"
+        req_dict = req(td_path) if callable(req) else req
         with open(req_p, "w") as fh:   # in pieces, not one string as large as the request
-            json.dump(req, fh)
+            json.dump(req_dict, fh)
         try:
             p = subprocess.run([sys.executable, "-m", module, str(req_p), str(resp_p)],
                                env=env if env is not None else worker_env(), cwd=str(REPO),
@@ -777,9 +876,10 @@ def run_worker(module: str, req: dict, timeout_s: float, env: dict | None = None
         except subprocess.TimeoutExpired as e:
             return e, None
         try:
-            return p, json.loads(resp_p.read_text())
+            resp = json.loads(resp_p.read_text())
         except (OSError, ValueError):       # no answer, or one cut short by a crash
             return p, None
+        return p, (on_resp(resp, td_path) if on_resp is not None else resp)
 
 
 def _without_replaced(d: Dispatch, inputs: dict) -> Dispatch:
@@ -807,17 +907,20 @@ def _without_replaced(d: Dispatch, inputs: dict) -> Dispatch:
 
 
 def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, validation: bool,
-             outputs: bool, blob_dir: Path | None = None) -> dict:
+             outputs: bool | set[int] | list[int] | tuple[int, ...], blob_dir: Path | None = None,
+             blob_outputs: bool = False) -> dict:
     """A run_on_gpu job as JSON (the dispatch, its code, input overrides), without the snapshots
     its inputs replace. When `blob_dir` is given, snapshots and inputs are written as raw binary
     files beside req.json (hardlinking DiskBytes) instead of base64-encoded inside JSON."""
+    out_spec = outputs if isinstance(outputs, bool) else sorted(int(i) for i in outputs)
     d_clean = _without_replaced(d, inputs)
     if blob_dir is None:
         return {"dispatch": d_clean.to_dict(), "kind": kind, "payload": payload,
                 "inputs": [[k, base64.b64encode(v).decode()] for k, v in inputs.items()],
-                "timeout_s": timeout_s, "validation": validation, "outputs": outputs}
+                "timeout_s": timeout_s, "validation": validation, "outputs": out_spec}
     import shutil
     from ..dispatch import DiskBytes, LazyBytes, active_content_store
+    blob_dir.mkdir(parents=True, exist_ok=True)
     d_bare = copy.copy(d_clean)
     snaps = []
     for attr_kind in ("buffers", "resources"):
@@ -859,9 +962,12 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
             with open(dst, "wb") as fh:
                 fh.write(v.get() if isinstance(v, LazyBytes) else v)
         in_files.append([k, name])
-    return {"dispatch": d_bare.to_dict(), "kind": kind, "payload": payload,
-            "inputs": [], "input_files": in_files, "snapshot_files": snaps,
-            "timeout_s": timeout_s, "validation": validation, "outputs": outputs}
+    req = {"dispatch": d_bare.to_dict(), "kind": kind, "payload": payload,
+           "inputs": [], "input_files": in_files, "snapshot_files": snaps,
+           "timeout_s": timeout_s, "validation": validation, "outputs": out_spec}
+    if blob_outputs:
+        req["blob_outputs"] = True
+    return req
 
 
 def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
@@ -879,10 +985,33 @@ def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
                     float(req["timeout_s"]), req.get("outputs", True))
 
 
+def _write_result(r: GpuResult, resp_path: Path, *, blob_outputs: bool = False) -> None:
+    if not blob_outputs or (not r.buffers_out and not r.buffers_before):
+        resp_path.write_text(json.dumps(r.to_dict()))
+        return
+    blob_dir = resp_path.parent
+    out_files = {}
+    for k, v in r.buffers_out.items():
+        name = f"out_{k}.bin"
+        (blob_dir / name).write_bytes(v)
+        out_files[str(k)] = name
+    before_files = {}
+    for k, v in r.buffers_before.items():
+        name = f"out_before_{k}.bin"
+        (blob_dir / name).write_bytes(v)
+        before_files[str(k)] = name
+    d = asdict(r)
+    d["buffers_out"] = {}
+    d["buffers_before"] = {}
+    d["buffers_out_files"] = out_files
+    d["buffers_before_files"] = before_files
+    resp_path.write_text(json.dumps(d))
+
+
 def _worker(req_path: str, resp_path: str) -> int:
     req = json.loads(Path(req_path).read_text())
     r = _execute_request(req, blob_dir=Path(req_path).parent)
-    Path(resp_path).write_text(json.dumps(r.to_dict()))
+    _write_result(r, Path(resp_path), blob_outputs=bool(req.get("blob_outputs")))
     if r.status == "timeout":
         sys.stdout.flush()
         os._exit(3)  # do not wait for the hung GPU work

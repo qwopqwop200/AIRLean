@@ -25,12 +25,13 @@ when the launch has stored pointers, which each run rewrites with its own replay
 from __future__ import annotations
 
 import re
+import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
 from . import verdict
-from .dispatch import SUSPECT, Dispatch, Finding
+from .dispatch import LazyBytes, SUSPECT, Dispatch, Finding, stored
 
 _VAL_RE = re.compile(
     r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
@@ -171,28 +172,73 @@ def _atomics(ll: Optional[str]) -> Optional[bool]:
 # left in that buffer. Shared by check_dispatches and airlean.record.replay.
 
 class Chained:
-    """One buffer as the chained replay knows it: `data` spans the allocation from byte 0, of
-    which only [lo, len(data)) is known (a snapshot covers its binding's offset to the end of
-    the allocation, so the known bytes are always a suffix)."""
-    __slots__ = ("data", "lo")
+    """One buffer as the chained replay knows it: spans the allocation from byte 0, of which
+    only [lo, size) is known (a snapshot covers its binding's offset to the end of the
+    allocation, so the known bytes are always a suffix).
+
+    Read-only buffers (weights that a kernel does not write) can be stored copy-on-write via
+    `from_readonly`, keeping a reference to the recorded snapshot without allocating or copying
+    a mutable `bytearray` until a later dispatch or blit actually writes to the buffer."""
+    __slots__ = ("data", "lo", "_size", "_ro", "_ro_off")
 
     def __init__(self, size: int):
-        self.data, self.lo = bytearray(size), size
+        self.data: Optional[bytearray] = bytearray(size)
+        self.lo = size
+        self._size = size
+        self._ro = None
+        self._ro_off = 0
+
+    @classmethod
+    def from_readonly(cls, size: int, offset: int, ref) -> "Chained":
+        st = cls.__new__(cls)
+        st.data = None
+        st.lo = offset
+        st._size = size
+        st._ro = ref
+        st._ro_off = offset
+        return st
+
+    @property
+    def size(self) -> int:
+        return self._size
+
+    def _materialize(self) -> bytearray:
+        if self.data is None:
+            buf = bytearray(self._size)
+            if self._ro is not None:
+                raw = self._ro.get() if isinstance(self._ro, LazyBytes) else self._ro
+                n = min(len(raw), self._size - self._ro_off)
+                if n > 0:
+                    buf[self._ro_off:self._ro_off + n] = memoryview(raw)[:n]
+            self.data = buf
+            self._ro = None
+        return self.data
 
     def has(self, a: int, b: int) -> bool:
         """Bytes [a, b) are all known."""
-        return self.lo <= a and b <= len(self.data)
+        return self.lo <= a and b <= self._size
 
     def read(self, a: int, b: int) -> Optional[bytes]:
         """Bytes [a, b), or None if any of them is unknown."""
-        return bytes(memoryview(self.data)[a:b]) if self.has(a, b) else None
+        if not self.has(a, b):
+            return None
+        if self.data is not None:
+            return bytes(memoryview(self.data)[a:b])
+        if self._ro is None:
+            return b"" if a == b else None
+        raw = self._ro.get() if isinstance(self._ro, LazyBytes) else self._ro
+        rel_a, rel_b = a - self._ro_off, b - self._ro_off
+        if rel_a < 0 or rel_b > len(raw):
+            return None
+        return bytes(memoryview(raw)[rel_a:rel_b])
 
     def write(self, a: int, data: bytes) -> bool:
         """Store known bytes at a; False (nothing stored) if they do not fit the allocation."""
         b = a + len(data)
-        if b > len(self.data):
+        if b > self._size:
             return False
-        self.data[a:b] = data
+        buf = self._materialize()
+        buf[a:b] = data
         if b >= self.lo:      # joins the known suffix (bytes below a gap stay unknown)
             self.lo = min(self.lo, a)
         return True
@@ -368,12 +414,78 @@ def default_workers() -> int:
     return max(1, min(8, (os.cpu_count() or 2) // 2))
 
 
+_MODES_LOCK = threading.Lock()
+
+
 def _may_form_pointers(d: Dispatch) -> bool:
     """Whether d's kernel may access memory through a pointer it obtained from data (a GPU
     address stored in a buffer or setBytes blob; hazard.bindings._forms_pointers). Unknown: yes."""
     from .hazard.bindings import _binding_modes
-    m = _binding_modes(d)
+    with _MODES_LOCK:
+        m = _binding_modes(d)
     return m is None or bool(m[3])
+
+
+def _writable_indices(d: Dispatch, code=None) -> Optional[set[int]]:
+    """Binding indices of `d` that the kernel may modify (or alias a writable buffer), from
+    Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
+    if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions"):
+        return None
+    from .hazard.bindings import _binding_modes
+    try:
+        with _MODES_LOCK:
+            m = _binding_modes(d)
+    except Exception:  # noqa: BLE001 - conservative fallback
+        return None
+    if m is None:
+        return None
+    ro, declared, unused, forms_pointers, _declared_ro, _types = m
+    if forms_pointers:
+        return None
+    ro_set = ro | unused
+    written_bids = {
+        b.buffer_id for b in d.buffers
+        if b.buffer_id and b.index in declared and b.index not in ro_set
+    }
+    return {
+        b.index for b in d.buffers
+        if (b.index in declared and b.index not in ro_set)
+        or (b.buffer_id and b.buffer_id in written_bids)
+    }
+
+
+def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: Optional[set[int]]) -> None:
+    """Update `state` after a successful exact plain replay. Provably read-only bindings that
+    skipped GPU readback keep their existing chained entry or store a copy-on-write snapshot ref."""
+    out_before = getattr(plain, "buffers_before", None) or {}
+    for b in d.buffers:
+        key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
+        size = max(b.alloc_length or 0, b.offset + b.length)
+        if writable is not None and b.index not in writable and b.index not in plain.buffers_out:
+            st = state.get(key)
+            if st is None and b.exact():
+                ref = stored(b)
+                if ref is not None and b.offset + len(ref) == size:
+                    state[key] = Chained.from_readonly(size, b.offset, ref)
+            continue
+        if b.index not in plain.buffers_out:
+            state.pop(key, None)
+            continue
+        st = state.get(key)
+        had_before = st is not None and b.offset > 0 and st.has(0, b.offset)
+        if st is None or st.size < size:
+            st = state[key] = Chained(size)
+            if b.exact():
+                st.write(b.offset, b.data)
+        if not st.write(b.offset, plain.buffers_out[b.index]):
+            del state[key]
+            continue
+        if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
+            pre = out_before.get(b.index)
+            if pre is None and b.data_before and len(b.data_before) == b.offset:
+                pre = bytes(b.data_before)
+            if pre is not None and len(pre) == b.offset:
+                st.write(0, pre)
 
 
 _APPLIED: dict = {}      # (kernel, AIR text hash, fixup indices) -> how each is applied
@@ -636,7 +748,6 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         put(chk, k)
 
     import concurrent.futures as cf
-    import threading
     import time
     from .errors import ToolError
     from .gpu.runner import GpuResult
@@ -647,34 +758,68 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     local = threading.local()
     pool_workers = []
     ex = cf.ThreadPoolExecutor(workers) if workers > 1 else None
-    pending: dict = {}      # future -> job
+    pending: dict = {}      # future -> list[job]
+    val_queue: list = []    # jobs buffered for batched QUIET drain
+    # Keep total in-flight + queued validation jobs bounded to 2 * workers (reconstructed input
+    # memory cap), while batching clean launches up to min(VAL_BATCH, workers).
+    patched_run = ValidationWorker.run is not _ORIG_VALIDATION_RUN
+    val_batch_sz = (1 if (ex is None or patched_run)
+                    else min(VAL_BATCH, workers, max(1, (total_a + workers - 1) // workers)))
 
-    def run_job(job):
+    def run_batch_job(batch):
         w = getattr(local, "w", None)
         if w is None:
             w = local.w = ValidationWorker()
             pool_workers.append(w)
-        return w.run(job[1], code=job[2], inputs=job[3], timeout_s=timeout_s)
+        if len(batch) == 1:
+            j = batch[0]
+            return [w.run(j[1], code=j[2], inputs=j[3], timeout_s=timeout_s)]
+        return w.run_batch([(j[1], j[2], j[3], timeout_s) for j in batch])
 
-    def collect(limit: int) -> None:
-        while len(pending) > limit:
+    def collect(limit_jobs: int) -> None:
+        while pending and sum(len(b) for b in pending.values()) + len(val_queue) > limit_jobs:
             done, _ = cf.wait(pending, return_when=cf.FIRST_COMPLETED)
             for f in done:
+                batch = pending.pop(f)
                 try:
-                    val = f.result()
+                    vals = f.result()
                 except ToolError:       # a corrupt or changed recording stops the run, as serially
                     raise
                 except Exception as e:  # noqa: BLE001  one launch's failure, not the stage's
-                    val = GpuResult(status="error", error=f"{type(e).__name__}: {e}")
-                finish(pending.pop(f), val)
+                    vals = [GpuResult(status="error", error=f"{type(e).__name__}: {e}")] * len(batch)
+                for job, val in zip(batch, vals):
+                    finish(job, val)
+
+    def flush_val(force: bool = False) -> None:
+        if ex is None or not val_queue:
+            return
+        if not force and len(val_queue) < val_batch_sz:
+            return
+        while val_queue and (force or len(val_queue) >= val_batch_sz):
+            take = min(val_batch_sz, len(val_queue))
+            batch = val_queue[:take]
+            del val_queue[:take]
+            pending[ex.submit(run_batch_job, batch)] = batch
+            collect(2 * workers)
 
     def validate_later(job) -> None:
         if ex is None:
             finish(job, run_on_gpu(job[1], code=job[2], inputs=job[3], timeout_s=timeout_s,
                                    validation=True, isolate=True, outputs=False))
             return
-        pending[ex.submit(run_job, job)] = job
+        val_queue.append(job)
+        flush_val(force=False)
         collect(2 * workers)
+
+    def _plain_outputs(d: Dispatch, code, exact: bool):
+        if keep_outputs:
+            return True, None
+        if not exact:
+            return False, None
+        writable = _writable_indices(d, code)
+        if writable is None:
+            return True, None
+        return writable, writable
 
     def run_wave_plain(wave: list, prev_key: Optional[tuple]) -> list:
         """Run phase-1 plain chaining for one independent command-buffer wave."""
@@ -695,37 +840,20 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             why = not_replayable(d)
             if why:
                 wforget([*d.buffers, *d.pointer_targets()])
-                out.append((d, None, None, inputs, exact, None, why))
+                out.append((d, None, None, inputs, exact, None, why, None))
                 continue
 
             code = code_for(d) if code_for else None
             rd = replay_view(d)[0]
+            out_spec, writable = _plain_outputs(d, code, exact)
             plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
-                               isolate=plain_isolate, outputs=exact or keep_outputs)
+                               isolate=plain_isolate, outputs=out_spec)
             if plain.status == "ok" and exact:
-                out_before = getattr(plain, "buffers_before", None) or {}
-                for b in d.buffers:
-                    key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
-                    size = max(b.alloc_length or 0, b.offset + b.length)
-                    st = wstate.get(key)
-                    had_before = st is not None and b.offset > 0 and st.has(0, b.offset)
-                    if st is None or len(st.data) < size:
-                        st = wstate[key] = Chained(size)
-                        if b.exact():
-                            st.write(b.offset, b.data)
-                    if not st.write(b.offset, plain.buffers_out[b.index]):
-                        del wstate[key]
-                        continue
-                    if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
-                        pre = out_before.get(b.index)
-                        if pre is None and b.data_before and len(b.data_before) == b.offset:
-                            pre = bytes(b.data_before)
-                        if pre is not None and len(pre) == b.offset:
-                            st.write(0, pre)
+                _update_chained_after_plain(wstate, d, plain, writable)
             else:
                 wforget(d.buffers)
             wforget(d.pointer_targets())
-            out.append((d, rd, code, inputs, exact, plain, None))
+            out.append((d, rd, code, inputs, exact, plain, None, out_spec))
         return out
 
     waves = _cb_waves(ordered, events)
@@ -733,7 +861,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     p1_ex = cf.ThreadPoolExecutor(p1_workers) if p1_workers > 1 else None
     p1_futs: dict[int, cf.Future] = {}
 
-    def _finish_phase1_item(d, rd, code, inputs, exact, plain, why, drain_p1) -> None:
+    def _finish_phase1_item(d, rd, code, inputs, exact, plain, why, out_spec, drain_p1) -> None:
         nonlocal done_a
         done_a += 1
         if stage_cb is not None:
@@ -771,14 +899,16 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 # Timing-sensitive: drain any concurrent phase-1 plain waves before repeats.
                 drain_p1()
                 patched = _patched_bytes(rd)
+                checked_bufs = [b for b in d.buffers if b.index in plain.buffers_out]
                 first = {b.index: _masked(plain.buffers_out.get(b.index), patched.get(b.index))
-                         for b in d.buffers}
+                         for b in checked_bufs}
                 for _ in range(repeats - 1):
                     again = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
-                                       isolate=plain_isolate)
+                                       isolate=plain_isolate,
+                                       outputs=True if out_spec is None else out_spec)
                     if again.status != "ok":
                         break
-                    diff = [b.index for b in d.buffers
+                    diff = [b.index for b in checked_bufs
                             if _masked(again.buffers_out.get(b.index), patched.get(b.index))
                             != first[b.index]]
                     if diff:
@@ -848,7 +978,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 why = not_replayable(d)
                 if why:
                     forget([*d.buffers, *d.pointer_targets()])
-                    _finish_phase1_item(d, None, None, inputs, exact, None, why, lambda: None)
+                    _finish_phase1_item(d, None, None, inputs, exact, None, why, None, lambda: None)
                     continue
 
                 sig = launch_signature(d) if dedupe else None
@@ -863,33 +993,17 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
                 code = code_for(d) if code_for else None
                 rd = replay_view(d)[0]
+                out_spec, writable = _plain_outputs(d, code, exact)
                 plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=timeout_s,
-                                   isolate=plain_isolate, outputs=exact or keep_outputs)
+                                   isolate=plain_isolate, outputs=out_spec)
                 if plain.status == "ok" and exact:
-                    out_before = getattr(plain, "buffers_before", None) or {}
-                    for b in d.buffers:
-                        key = (d.pid, d.epoch, d.command_buffer, b.buffer_id)
-                        size = max(b.alloc_length or 0, b.offset + b.length)
-                        st = state.get(key)
-                        had_before = st is not None and b.offset > 0 and st.has(0, b.offset)
-                        if st is None or len(st.data) < size:
-                            st = state[key] = Chained(size)
-                            if b.exact():
-                                st.write(b.offset, b.data)
-                        if not st.write(b.offset, plain.buffers_out[b.index]):
-                            del state[key]
-                            continue
-                        if b.offset > 0 and (had_before or (b.exact() and b.data_before and len(b.data_before) == b.offset)):
-                            pre = out_before.get(b.index)
-                            if pre is None and b.data_before and len(b.data_before) == b.offset:
-                                pre = bytes(b.data_before)
-                            if pre is not None and len(pre) == b.offset:
-                                st.write(0, pre)
+                    _update_chained_after_plain(state, d, plain, writable)
                 else:
                     forget(d.buffers)
                 forget(d.pointer_targets())
-                _finish_phase1_item(d, rd, code, inputs, exact, plain, None, lambda: None)
+                _finish_phase1_item(d, rd, code, inputs, exact, plain, None, out_spec, lambda: None)
 
+        flush_val(force=True)
         collect(0)
     finally:
         if p1_ex is not None:
@@ -1113,6 +1227,7 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
 
 QUIET = 0.25
 MAX_DRAIN = 3.0
+VAL_BATCH = 8
 
 
 
@@ -1216,6 +1331,158 @@ class ValidationWorker:
                 r.late = True
             return r
 
+    def run_batch(self, jobs: list) -> list:
+        """Run a batch of `(d, code, inputs, timeout_s)` validation jobs in one warm worker with
+        a single QUIET drain at the end of the batch (paying QUIET once per clean batch instead
+        of once per clean launch). Any late or cross-attributed validation report is re-verified
+        in a fresh process so attribution stays exact."""
+        if len(jobs) <= 1:
+            return [self.run(*jobs[0])] if jobs else []
+        import json
+        import select
+        import tempfile
+        import time
+        from .gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
+
+        results: list = [None] * len(jobs)
+        prepared: list = []     # (orig_idx, d, code, norm_inputs, timeout_s, req_path, resp_path)
+        GPU_TMP.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=GPU_TMP) as td:
+            td_path = Path(td)
+            for idx, (d, code, inputs, timeout_s) in enumerate(jobs):
+                try:
+                    kind, payload = resolve_code(d, code)
+                except Exception as e:  # noqa: BLE001
+                    results[idx] = GpuResult(status="error", error=f"code: {e}")
+                    continue
+                norm_in = {(int(k) if isinstance(k, int) or str(k).isdigit() else str(k)): memoryview(v)
+                           for k, v in (inputs or {}).items()}
+                sub = td_path / f"j{idx}"
+                sub.mkdir(parents=True, exist_ok=True)
+                req_p, resp_p = sub / "req.json", sub / "resp.json"
+                with open(req_p, "w") as fh:
+                    json.dump(_request(d, kind, payload, norm_in, timeout_s, True, False, blob_dir=sub), fh)
+                prepared.append((idx, d, code, norm_in, timeout_s, req_p, resp_p))
+
+            if not prepared:
+                return results
+
+            def fresh_of(d, code, norm_in, timeout_s):
+                return run_on_gpu(d, code=code, inputs=norm_in, timeout_s=timeout_s,
+                                  validation=True, isolate=True, outputs=False)
+
+            earlier_before = set(self.ran)
+            payload_line = json.dumps({"batch": [[str(p[5]), str(p[6])] for p in prepared]}) + "\n"
+            for _attempt in (0, 1):
+                if self.p is None or self.p.poll() is not None:
+                    self._start()
+                    earlier_before = set(self.ran)
+                try:
+                    self.p.stdin.write(payload_line)
+                    self.p.stdin.flush()
+                    break
+                except (BrokenPipeError, OSError):
+                    self.close()
+            else:
+                for idx, d, code, norm_in, timeout_s, _rp, _sp in prepared:
+                    results[idx] = fresh_of(d, code, norm_in, timeout_s)
+                return results
+
+            for _idx, d, *_ in prepared:
+                self.ran.add(d.kernel)
+
+            total_timeout = sum(p[4] for p in prepared) + 15 + MAX_DRAIN * len(prepared)
+            deadline = time.time() + total_timeout
+            done_msg = None
+            while time.time() < deadline:
+                r_, _, _ = select.select([self.p.stdout], [], [], max(0.0, deadline - time.time()))
+                if not r_:
+                    continue
+                line = self.p.stdout.readline()
+                if line.strip():
+                    try:
+                        done_msg = json.loads(line)
+                    except ValueError:
+                        done_msg = {"done": line.strip() == "done", "tail_stderr": ""}
+                break
+
+            if not (isinstance(done_msg, dict) and done_msg.get("done")):
+                timed_out = time.time() >= deadline
+                self.close()
+                for idx, d, code, norm_in, timeout_s, _rp, resp_p in prepared:
+                    if resp_p.exists():
+                        raw = json.loads(resp_p.read_text())
+                        raw.pop("_stderr", "")
+                        r = GpuResult.from_dict(raw)
+                        if r.status == "timeout":
+                            results[idx] = r
+                            continue
+                    if timed_out and not resp_p.exists():
+                        results[idx] = GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s")
+                    else:
+                        results[idx] = fresh_of(d, code, norm_in, timeout_s)
+                return results
+
+            tail_stderr = done_msg.get("tail_stderr", "")
+            batch_res: list = []
+            any_stderr = bool(tail_stderr)
+            all_extra_msgs: list = list(_add_stderr(GpuResult(), tail_stderr).validation_messages)
+            for idx, d, code, norm_in, timeout_s, _rp, resp_p in prepared:
+                if not resp_p.exists():
+                    batch_res.append((idx, d, code, norm_in, timeout_s, fresh_of(d, code, norm_in, timeout_s), False))
+                    continue
+                raw = json.loads(resp_p.read_text())
+                text = raw.pop("_stderr", "")
+                if text:
+                    any_stderr = True
+                r = GpuResult.from_dict(raw)
+                _add_stderr(r, text)
+                if r.validation_messages:
+                    any_stderr = True
+                    all_extra_msgs.extend(r.validation_messages)
+                batch_res.append((idx, d, code, norm_in, timeout_s, r, True))
+
+            if not any_stderr:
+                for idx, _d, _c, _in, _tl, r, _from_w in batch_res:
+                    results[idx] = r
+                return results
+
+            # At least one validation message appeared in this batch or its tail drain: re-verify
+            # every potentially matching launch in a fresh process for exact attribution.
+            parsed_all = _parse_validation(all_extra_msgs)
+            seen_kernels = set(earlier_before)
+            for idx, d, code, norm_in, timeout_s, r, from_w in batch_res:
+                if not from_w:
+                    results[idx] = r
+                    seen_kernels.add(d.kernel)
+                    continue
+                own_parsed = _parse_validation(r.validation_messages)
+                # Re-verify if:
+                # 1. this launch has reports that could be late/cross-attributed, OR
+                # 2. another report in this batch / tail_stderr matches this launch's kernel (or None).
+                needs_fresh = (
+                    (r.status == "validation" and bool(seen_kernels) and any(
+                        about(v, d) and (v["function"] is None or d.kernel in seen_kernels)
+                        for v in own_parsed
+                    ))
+                    or any(not about(v, d) for v in own_parsed)
+                    or (r.status != "validation" and any(about(v, d) for v in parsed_all))
+                )
+                if needs_fresh:
+                    f = fresh_of(d, code, norm_in, timeout_s)
+                    if f.status == "validation" or r.status != "validation":
+                        results[idx] = f
+                    else:
+                        r.late = True
+                        results[idx] = r
+                else:
+                    results[idx] = r
+                seen_kernels.add(d.kernel)
+            return results
+
+
+_ORIG_VALIDATION_RUN = ValidationWorker.run
+
 
 def _val_worker_main() -> int:
     import json
@@ -1239,15 +1506,8 @@ def _val_worker_main() -> int:
                 cap["buf"].append(b)
                 cap["t"] = time.time()
     threading.Thread(target=reader, daemon=True).start()
-    out = sys.stdout
-    for line in sys.stdin:
-        if not line.strip():
-            continue
-        req_path, resp_path = json.loads(line)
-        r = _execute_request(json.loads(Path(req_path).read_text()), blob_dir=Path(req_path).parent)
-        if r.status == "timeout":
-            Path(resp_path).write_text(json.dumps(r.to_dict()))
-            os._exit(3)
+
+    def _flush_cb():
         try:                       # let the layer flush: one more (empty) command buffer
             st = _metal()
             cb = st["queue"].commandBuffer()
@@ -1255,6 +1515,8 @@ def _val_worker_main() -> int:
             cb.waitUntilCompleted()
         except Exception:  # noqa: BLE001
             pass
+
+    def _drain_quiet() -> str:
         t_end = time.time()
         while True:
             time.sleep(0.02)
@@ -1265,6 +1527,44 @@ def _val_worker_main() -> int:
         with lock:
             text = b"".join(cap["buf"]).decode(errors="replace")
             cap["buf"] = []
+        return text
+
+    out = sys.stdout
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        msg = json.loads(line)
+        if isinstance(msg, dict) and "batch" in msg:
+            batch = msg["batch"]
+            drained_last = False
+            for j_idx, (req_path, resp_path) in enumerate(batch):
+                r = _execute_request(json.loads(Path(req_path).read_text()), blob_dir=Path(req_path).parent)
+                if r.status == "timeout":
+                    Path(resp_path).write_text(json.dumps(r.to_dict()))
+                    os._exit(3)
+                _flush_cb()
+                with lock:
+                    has_err = bool(cap["buf"])
+                if has_err or r.validation_messages:
+                    text = _drain_quiet()
+                    drained_last = (j_idx == len(batch) - 1)
+                else:
+                    text = ""
+                    drained_last = False
+                dd = r.to_dict()
+                dd["_stderr"] = text
+                Path(resp_path).write_text(json.dumps(dd))
+            tail_text = "" if drained_last else _drain_quiet()
+            out.write(json.dumps({"done": True, "tail_stderr": tail_text}) + "\n")
+            out.flush()
+            continue
+        req_path, resp_path = msg
+        r = _execute_request(json.loads(Path(req_path).read_text()), blob_dir=Path(req_path).parent)
+        if r.status == "timeout":
+            Path(resp_path).write_text(json.dumps(r.to_dict()))
+            os._exit(3)
+        _flush_cb()
+        text = _drain_quiet()
         dd = r.to_dict()
         dd["_stderr"] = text
         Path(resp_path).write_text(json.dumps(dd))
