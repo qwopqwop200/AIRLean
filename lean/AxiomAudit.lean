@@ -250,6 +250,8 @@ end AxiomAudit
   AIRLean.Symb.Search.toWq_eq
   AIRLean.Symb.SymEval.formula_sound
   AIRLean.Symb.SymEval.concrete_sound_of_check
+  AIRLean.Symb.SymEval.gepOK_concrete
+  AIRLean.Symb.SymEval.privOK_concrete
   AIRLean.Verdict.violation_rule
   AIRLean.Verdict.gate_rank
   AIRLean.Verdict.measuredRules_subset

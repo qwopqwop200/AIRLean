@@ -233,7 +233,7 @@ def choose : Val → Val
 theorem choose_agg (es : Array Val) : ∃ es', choose (.agg es) = .agg es' :=
   ⟨_, by unfold choose chooseRec; rfl⟩
 
-private def hasUndefRec : Val → Bool
+def hasUndefRec : Val → Bool
   | .undef _ => true
   | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasUndefRec e
   | _ => false
@@ -244,7 +244,7 @@ def hasUndef : Val → Bool
   | .agg es => hasUndefRec (.agg es)
   | _ => false
 
-private def hasPoisonOrUndefRec : Val → Bool
+def hasPoisonOrUndefRec : Val → Bool
   | .undef _ | .poison _ => true
   | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasPoisonOrUndefRec e
   | _ => false
@@ -361,7 +361,7 @@ def castVal {σ} (ops : Ops σ) (op : CastOp) (fl : Flags) (src dst : Ty) (pz x 
       | .poison _ => pure (.poison d)
       | _ => f (choose v)) x
 
-private def freezeValRec : Val → R Val
+def freezeValRec : Val → R Val
   | .poison t | .undef t => match zeroLeaf t with
     | some z => pure z
     | none => throw (.unsupported "freeze of a non-scalar poison")

@@ -53,7 +53,7 @@ the formula is built from the AIR by the symbolic evaluator (`AIRLean.Symb.SymEv
                                the builtin's name
     dispatch, grid, threadgroup_size, threadgroups_per_grid, tg, lid
                                the launch (as in docs/leandiff.md) and the witness thread
-    kind, line, fuel           the fault (oob-read, oob-write or div-by-zero), its line, steps
+    kind, line, fuel           the fault (oob-read, oob-write, div-by-zero or int-overflow), its line, steps
 
 The answer is that of the formula (`valid` means: for every value of the unknown data the thread
 reaches the fault, `AIRLean.Symb.SymEval.concrete_sound_of_check`), or `unsupported REASON`
@@ -231,12 +231,14 @@ def env (L : Layout) (ftz : Bool) (allocs : Std.HashMap Nat Alloc) : Env where
     if !(a.isKnown lo (lo + n)) || a.data.size < lo + n then none
     ((Concrete.codec L ftz).dec t (a.data.extract lo (lo + n))).toOption
   fixed a := ((allocs.get? a).map (!·.known.isEmpty)).getD false
+  layout := L
 
 def kindOf (s : String) : E Kind :=
   match s with
   | "oob-read" => pure .read
   | "oob-write" => pure .write
   | "div-by-zero" => pure .div
+  | "int-overflow" => pure .ovf
   | k => throw s!"unsupported finding kind {k}"
 
 /-- The claim's formula and the input node of each oracle answer. -/

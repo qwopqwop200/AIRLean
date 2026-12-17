@@ -73,6 +73,7 @@ import AIRLean.Symb.Simp
 import AIRLean.Symb.Narrow
 import AIRLean.Symb.DivFact
 import AIRLean.Symb.SymEval
+import AIRLean.Symb.SymEvalAux
 import AIRLean.Symb.SymEvalProof
 import AIRLean.Symb.Solve
 import AIRLean.Symb.Enum
