@@ -147,6 +147,8 @@ inductive SymDesc where
   | bytes (idx off bits : Nat)
   /-- `BufferBinding.length` of `buffer(idx)` in bytes -/
   | bufLen (idx : Nat)
+  /-- `threadgroup_memory[idx]` length in bytes -/
+  | tgmem (idx : Nat)
   | grid (axis : Nat)
   | tptg (axis : Nat)
   deriving BEq, Inhabited, Repr
@@ -362,6 +364,7 @@ def Spec.constraints (sp : Spec) : TM (Array Tm) := do
       cs := cs.push (← ugeT v (Tm.c 1 64))
       cs := cs.push (← ultT v (Tm.c (2 ^ 32) 64))
     | .bufLen _ => cs := cs.push (← uleT v (Tm.c (2 ^ 40) 64))
+    | .tgmem _ => cs := cs.push (← uleT v (Tm.c (2 ^ 20) 64))
   if let some p := sp.pre then cs := cs.push p
   for (n, val) in sp.fixed do
     if let some i := sp.names.findIdx? (· == n) then cs := cs.push (← eqT sp.V[i]! (Tm.c val 64))

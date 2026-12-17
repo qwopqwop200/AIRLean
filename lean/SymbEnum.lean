@@ -69,20 +69,23 @@ structure St where
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
   let checkTables := args.contains "--check-tables"
-  let cadical := match args.filter (· != "--check-tables") with
+  let ext := args.contains "--ext"
+  let cadical := match args.filter (fun a => a != "--check-tables" && a != "--ext") with
     | ["--cadical", p] => p
     | _ => (sysroot.map (· ++ "/bin/cadical")).getD "cadical"
   let opts : Opts := { cadical, timeout := 60 }
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout
-  let mut st : St := { solver := { opts, checkTables } }
+  let mkSolver (conflicts : Nat := CONFLICTS) : Solver :=
+    { opts, conflicts, checkTables, extBounds := ext, useSatCache := ext }
+  let mut st : St := { solver := mkSolver CONFLICTS }
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
     if line.startsWith "=" || line.startsWith "#" then continue
     match (line.trimAscii.toString.splitOn " ").filter (· ≠ "") with
     | [] => pure ()
-    | ["conflicts", n] => st := { solver := { opts, conflicts := n.toNat!, checkTables } }
+    | ["conflicts", n] => st := { solver := mkSolver n.toNat! }
     | ["push", x] => st := { st with solver := st.solver.push st.terms[x.toNat!]! }
     | ["pop", k] => st := { st with solver := st.solver.pop k.toNat! }
     | ["check", x] =>
@@ -93,9 +96,10 @@ def main (args : List String) : IO UInt32 := do
       let r := match r with | .sat => "sat" | .unsat => "unsat" | .unknown => "unknown"
       let vals := (m.toArray.filter (·.2 != 0)).map (fun (v, x) => (st.line.getD v 0, x))
       let vals := (vals.qsort (·.1 < ·.1)).toList.map fun (k, x) => s!"{k}={x}"
+      let extra := if ext then [s!"cachehits={s'.satCacheHits - s.satCacheHits}"] else []
       stdout.putStrLn (" ".intercalate ([r, s!"work={s'.work - s.work}",
         s!"symbwork={s'.symbWork - s.symbWork}", s!"enum={s'.enumerated - s.enumerated}",
-        s!"symb={s'.symbcheck - s.symbcheck}", s!"ns={t1 - t0}"] ++ vals))
+        s!"symb={s'.symbcheck - s.symbcheck}", s!"ns={t1 - t0}"] ++ extra ++ vals))
       stdout.flush
       st := { st with solver := s' }
     | k :: w :: rest =>

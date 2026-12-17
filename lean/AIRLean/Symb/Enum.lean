@@ -866,58 +866,175 @@ inductive Kind where
   | eq | hi | hiLt | lo | loLt
   deriving BEq, Inhabited
 
-/-- `(kind, e)` when conjunct `k` bounds input node `v` (or its zero extension) by a term `e`
-that does not read `v`: `v == e`, `v <= e` (`hi`), `v < e`, `e <= v` (`lo`) or `e < v`
-(`solver._bound`). -/
-def Tab.bound (t : Tab) (k : Tm) (v : Nat) : Option (Kind × Tm) := do
+/-- A bound on input `v`: `scale * v + shift ⋈ e` (unsigned, or signed at width `aw` when
+`signed = true`), exact for every `v ∈ [0, varHi v]` (no wraparound in `scale * v + shift`, and
+non-negative when `signed = true`). -/
+structure Bound where
+  kind : Kind
+  e : Tm
+  scale : Nat := 1
+  shift : Nat := 0
+  signed : Bool := false
+  aw : Nat := 64
+  deriving Inhabited
+
+/-- Recognise an affine expression `scale * v + shift` (`scale > 0`) of input `v` at width `z.w`
+that cannot wrap for any `v ∈ [0, hi0]`. -/
+def Tab.matchAffine (t : Tab) (z : Tm) (v hi0 : Nat) : Nat → Option (Nat × Nat)
+  | 0 =>
+    if z.w == 0 || z.w > 64 then none
+    else if z.a == .node v && hi0 ≤ mask z.w then some (1, 0)
+    else none
+  | fuel + 1 =>
+    if z.w == 0 || z.w > 64 then none
+    else if z.a == .node v then
+      if hi0 ≤ mask z.w then some (1, 0) else none
+    else match z.node? with
+      | none => none
+      | some j =>
+        let n := t.nodes[j]!
+        let lim := mask z.w
+        match n.op with
+        | .zext =>
+          if n.aw ≤ z.w then do
+            let (s, sh) ← t.matchAffine ⟨n.aw, n.a⟩ v hi0 fuel
+            if s * hi0 + sh ≤ lim then some (s, sh) else none
+          else none
+        | .sext =>
+          if n.aw > 0 && n.aw ≤ z.w then do
+            let (s, sh) ← t.matchAffine ⟨n.aw, n.a⟩ v hi0 fuel
+            if s * hi0 + sh < 2 ^ (n.aw - 1) && s * hi0 + sh ≤ lim then some (s, sh) else none
+          else none
+        | .add =>
+          let trySide (x y : Arg) : Option (Nat × Nat) := do
+            let c ← (Tm.mk z.w y).cv?
+            let c' := c % 2 ^ z.w
+            let (s, sh) ← t.matchAffine ⟨z.w, x⟩ v hi0 fuel
+            if s * hi0 + (sh + c') ≤ lim then some (s, sh + c') else none
+          (trySide n.a n.b).orElse fun _ => trySide n.b n.a
+        | .sub => do
+          let c ← (Tm.mk z.w n.b).cv?
+          let c' := c % 2 ^ z.w
+          let (s, sh) ← t.matchAffine ⟨z.w, n.a⟩ v hi0 fuel
+          if c' ≤ sh && s * hi0 + (sh - c') ≤ lim then some (s, sh - c') else none
+        | .mul =>
+          let trySide (x y : Arg) : Option (Nat × Nat) := do
+            let c ← (Tm.mk z.w y).cv?
+            let c' := c % 2 ^ z.w
+            if c' == 0 then none
+            else
+              let (s, sh) ← t.matchAffine ⟨z.w, x⟩ v hi0 fuel
+              if (s * c') * hi0 + (sh * c') ≤ lim then some (s * c', sh * c') else none
+          (trySide n.a n.b).orElse fun _ => trySide n.b n.a
+        | .shl => do
+          let c ← (Tm.mk z.w n.b).cv?
+          let k := c % 2 ^ z.w
+          if k < z.w then
+            let (s, sh) ← t.matchAffine ⟨z.w, n.a⟩ v hi0 fuel
+            let f := 2 ^ k
+            if (s * f) * hi0 + (sh * f) ≤ lim then some (s * f, sh * f) else none
+          else none
+        | _ => none
+
+/-- A `Bound` when conjunct `k` bounds input node `v` (or its zero extension, or when `ext` is
+true, a signed comparison or non-wrapping affine expression `scale * v + shift`) by a term `e`
+that does not read `v` (`solver._bound`). -/
+def Tab.bound (t : Tab) (k : Tm) (v : Nat) (ext : Bool := false) : Option Bound := do
   let i ← k.node?
   let n := t.nodes[i]!
   let (neg, n) ← if n.op == .not then do
       let j ← (Tm.node? ⟨1, n.a⟩)
       pure (true, t.nodes[j]!)
     else pure (false, n)
-  unless n.op == .eq || n.op == .ult || n.op == .ule do none
+  let isSigned := n.op == .slt || n.op == .sle
+  if ext then
+    unless n.op == .eq || n.op == .ult || n.op == .ule || isSigned do none
+  else
+    unless n.op == .eq || n.op == .ult || n.op == .ule do none
   if neg && n.op == .eq then none
+  if isSigned && (n.aw == 0 || n.aw > 64) then none
   let x : Tm := ⟨n.aw, n.a⟩
   let y : Tm := ⟨n.aw, n.b⟩
-  let isV (z : Tm) : Bool := z.a == .node v ||
-    (match z.node? with
-     | some j => t.nodes[j]!.op == .zext && t.nodes[j]!.a == .node v
-     | none => false)
-  let (hiSide, e) ← if isV x && !(t.freeVars y).contains v then some (true, y)
-    else if isV y && !(t.freeVars x).contains v then some (false, x)
-    else none
-  if n.op == .eq then return (.eq, e)
-  let strict := n.op == .ult
-  -- not (v < e) is e <= v, not (v <= e) is e < v
+  let hi0 := t.varHi v
+  let matchV (z : Tm) : Option (Nat × Nat) :=
+    if ext then
+      match t.matchAffine z v hi0 8 with
+      | some (s, sh) =>
+        if isSigned && !(s * hi0 + sh < 2 ^ (n.aw - 1)) then none
+        else some (s, sh)
+      | none => none
+    else
+      let isV := z.a == .node v ||
+        (match z.node? with
+         | some j => t.nodes[j]!.op == .zext && t.nodes[j]!.a == .node v
+         | none => false)
+      if isV then some (1, 0) else none
+  let (hiSide, e, scale, shift) ←
+    match matchV x with
+    | some (s, sh) => if !(t.freeVars y).contains v then some (true, y, s, sh) else none
+    | none =>
+      match matchV y with
+      | some (s, sh) => if !(t.freeVars x).contains v then some (false, x, s, sh) else none
+      | none => none
+  if n.op == .eq then return { kind := .eq, e, scale, shift, signed := false, aw := n.aw }
+  let strict := n.op == .ult || n.op == .slt
+  -- not (v < e) is e <= v, not (v <= e) is e < v (same for signed <s, <=s)
   let (hiSide, strict) := if neg then (!hiSide, !strict) else (hiSide, strict)
-  return (if hiSide then (if strict then .hiLt else .hi) else (if strict then .loLt else .lo), e)
+  let kind := if hiSide then (if strict then .hiLt else .hi) else (if strict then .loLt else .lo)
+  return { kind, e, scale, shift, signed := isSigned, aw := n.aw }
 
 def subset (xs : Array Nat) (s : Std.HashSet Nat) : Bool := xs.all s.contains
 
 /-- Per row from `i` to `n` (from bound `j` on), appended to `los`, `cnts`: the low end and the
 number of values of the range of an input within `0 .. hi0` by the bounds `kinds` (their values:
-`es`; `masks`: their masks); whether some row has values, and the largest span. One loop, so
-the 64-bit state stays unboxed. -/
-def boundRows (es : Array Vals) (kinds : Array Kind) (masks : Array UInt64) (hi0 : UInt64)
+`es`; `masks`: their masks; `scales`, `shifts`, `signeds`, `signBits`: affine/signed metadata);
+whether some row has values, and the largest span. One loop, so the 64-bit state stays unboxed. -/
+def boundRows (es : Array Vals) (kinds : Array Kind) (masks scales shifts signBits : Array UInt64)
+    (signeds : Array Bool) (hi0 : UInt64)
     (n i j : Nat) (lo hi : UInt64) (ok : Bool) (los cnts : Array Nat)
     (anyOk : Bool) (maxSpan : UInt64) : Array Nat × Array Nat × Bool × UInt64 :=
   if i < n then
     if h : j < kinds.size then
       let e := es[j]!.word i
-      let go := boundRows es kinds masks hi0 n i (j + 1)
+      let s := scales[j]!
+      let sh := shifts[j]!
+      let isNeg := signeds[j]! && e ≥ signBits[j]!
+      let go := boundRows es kinds masks scales shifts signBits signeds hi0 n i (j + 1)
       match kinds[j] with
-      | .eq => go (max lo e) (min hi e) ok los cnts anyOk maxSpan
-      | .hi => go lo (min hi e) ok los cnts anyOk maxSpan
-      | .lo => go (max lo e) hi ok los cnts anyOk maxSpan
-      | .hiLt => if e == 0 then go lo hi false los cnts anyOk maxSpan
-        else go lo (min hi (e - 1)) ok los cnts anyOk maxSpan
-      | .loLt => if e == masks[j]! then go lo hi false los cnts anyOk maxSpan
-        else go (max lo (e + 1)) hi ok los cnts anyOk maxSpan
+      | .eq =>
+        if e < sh then go lo hi false los cnts anyOk maxSpan
+        else
+          let d := e - sh
+          if s == 1 then go (max lo d) (min hi d) ok los cnts anyOk maxSpan
+          else if d % s != 0 then go lo hi false los cnts anyOk maxSpan
+          else let q := d / s; go (max lo q) (min hi q) ok los cnts anyOk maxSpan
+      | .hi =>
+        if isNeg || e < sh then go lo hi false los cnts anyOk maxSpan
+        else
+          let q := if s == 1 then e - sh else (e - sh) / s
+          go lo (min hi q) ok los cnts anyOk maxSpan
+      | .lo =>
+        if isNeg || e ≤ sh then go lo hi ok los cnts anyOk maxSpan
+        else
+          let d := e - sh
+          let q := if s == 1 then d else (d - 1) / s + 1
+          go (max lo q) hi ok los cnts anyOk maxSpan
+      | .hiLt =>
+        if isNeg || e ≤ sh then go lo hi false los cnts anyOk maxSpan
+        else
+          let q := if s == 1 then e - sh - 1 else (e - sh - 1) / s
+          go lo (min hi q) ok los cnts anyOk maxSpan
+      | .loLt =>
+        if isNeg || e < sh then go lo hi ok los cnts anyOk maxSpan
+        else if s == 1 && sh == 0 && e == masks[j]! then go lo hi false los cnts anyOk maxSpan
+        else
+          let q := if s == 1 then e - sh else (e - sh) / s
+          if q == UInt64.ofNat 0xFFFFFFFFFFFFFFFF then go lo hi false los cnts anyOk maxSpan
+          else go (max lo (q + 1)) hi ok los cnts anyOk maxSpan
     else
       let ok := ok && lo ≤ hi
-      boundRows es kinds masks hi0 n (i + 1) 0 0 hi0 true (los.push lo.toNat)
-        (cnts.push (if ok then (hi - lo).toNat + 1 else 0)) (anyOk || ok)
+      boundRows es kinds masks scales shifts signBits signeds hi0 n (i + 1) 0 0 hi0 true
+        (los.push lo.toNat) (cnts.push (if ok then (hi - lo).toNat + 1 else 0)) (anyOk || ok)
         (if ok then max maxSpan (hi - lo) else maxSpan)
   else (los, cnts, anyOk, maxSpan)
 termination_by (n - i, kinds.size - j)
@@ -934,15 +1051,23 @@ structure Range where
   work : Nat
 
 def Tab.bounds (t : Tab) (v : Nat) (ks : Array Tm) (r : Rows) (keys : Std.HashSet Nat)
-    (check := false) (id := 0) : StateM Tables (Option Range) := do
+    (check := false) (id := 0) (ext := false) : StateM Tables (Option Range) := do
   let hi0 := t.varHi v
   let mut used := #[]
   let mut es := #[]
   let mut kinds := #[]
+  let mut scales : Array UInt64 := #[]
+  let mut shifts : Array UInt64 := #[]
+  let mut signeds : Array Bool := #[]
+  let mut signBits : Array UInt64 := #[]
   for k in ks do
-    if let some (kind, e) := t.bound k v then
-      if subset (t.freeVars e) keys then
-        used := used.push k; kinds := kinds.push kind; es := es.push e
+    if let some b := t.bound k v ext then
+      if subset (t.freeVars b.e) keys then
+        used := used.push k; kinds := kinds.push b.kind; es := es.push b.e
+        scales := scales.push b.scale.toUInt64
+        shifts := shifts.push b.shift.toUInt64
+        signeds := signeds.push b.signed
+        signBits := signBits.push (if b.signed then (1 : UInt64) <<< (b.aw - 1).toUInt64 else 0)
   -- numpy keeps the bounds in 64 bits
   if (t.nodes[v]!).w > 64 then return none
   if es.isEmpty then
@@ -958,8 +1083,8 @@ def Tab.bounds (t : Tab) (v : Nat) (ks : Array Tm) (r : Rows) (keys : Std.HashSe
       let len := min CHUNK (r.n - k * CHUNK)
       let (los, cnts, anyOk, maxSpan) := acc
       vals := ev.chunk r.cols (k * CHUNK) len vals
-      acc := boundRows (ev.roots.map (ev.rootVals vals (k * CHUNK) len)) kinds masks hi0.toUInt64 len 0 0 0
-        hi0.toUInt64 true los cnts anyOk maxSpan
+      acc := boundRows (ev.roots.map (ev.rootVals vals (k * CHUNK) len)) kinds masks scales shifts
+        signBits signeds hi0.toUInt64 len 0 0 0 hi0.toUInt64 true los cnts anyOk maxSpan
     return acc
   let acc := ranges (← Ev.compile t r es (if check then 1 else TABLE_RATIO) id)
   let acc := if check && acc != ranges (Ev.build t r.colOf es) then
@@ -999,8 +1124,8 @@ def Tab.filter (t : Tab) (r : Rows) (ks : Array Tm) (budget : Nat) (check := fal
 (`solver.extend`). The input with the fewest values is joined first (ties: by name), but one
 that lets a conjunct be applied goes before, and one that an equation will define once the
 inputs of its other side are joined waits for them. -/
-def Tab.extend (t : Tab) (rows : Rows) (todo : Array Tm) (check := false) (id := 0) :
-    StateM Tables Ext := do
+def Tab.extend (t : Tab) (rows : Rows) (todo : Array Tm) (check := false) (id := 0)
+    (ext := false) : StateM Tables Ext := do
   let mut r := rows
   let mut id := id      -- the number of `r` (`Ev.compile`), 0 once it changed
   let mut todo := todo
@@ -1011,9 +1136,9 @@ def Tab.extend (t : Tab) (rows : Rows) (todo : Array Tm) (check := false) (id :=
   let mut new := (fvs.toArray.filter (!keys.contains ·)).qsort fun a b =>
     t.varName a < t.varName b || (t.varName a == t.varName b && a < b)
   for v in new do
-    if t.varHi v + 1 ≥ ENUM_LIMIT && !todo.any (fun k => match t.bound k v with
-        | some (.eq, _) | some (.hi, _) | some (.hiLt, _) => true
-        | _ => false) then
+    if t.varHi v + 1 ≥ ENUM_LIMIT && !todo.any (fun k => match t.bound k v ext with
+        | some b => b.kind == .eq || b.kind == .hi || b.kind == .hiLt
+        | none => false) then
       return .unbounded
   let budget := ROW_WORK * ENUM_LIMIT
   let mut work := 0
@@ -1028,7 +1153,7 @@ def Tab.extend (t : Tab) (rows : Rows) (todo : Array Tm) (check := false) (id :=
     if new.isEmpty then return .rows r work
     let mut best : Option ((Bool × Bool × Nat) × Nat × Range) := none
     for v in new do
-      let some b ← t.bounds v todo r keys check id | return .fail work
+      let some b ← t.bounds v todo r keys check id ext | return .fail work
       work := work + b.work
       if work > budget then return .fail work
       if b.anyOk && b.maxSpan ≥ ENUM_LIMIT then continue
@@ -1036,9 +1161,9 @@ def Tab.extend (t : Tab) (rows : Rows) (todo : Array Tm) (check := false) (id :=
       -- an input an equation will define (v == e, e not joined yet) waits; one that lets a
       -- conjunct be applied goes first
       let rest := todo.filter (!b.used.contains ·)
-      let later := b.maxSpan > 0 && rest.any (fun k => match t.bound k v with
-        | some (.eq, _) => true
-        | _ => false)
+      let later := b.maxSpan > 0 && rest.any (fun k => match t.bound k v ext with
+        | some bd => bd.kind == .eq
+        | none => false)
       let known := keys.insert v
       let key := (later, !rest.any fun k => subset (t.freeVars k) known, total)
       let better := match best with
@@ -1089,6 +1214,21 @@ inductive Level where
 /-- Bytes of rows, and answers, `Solver.memo` keeps. -/
 def MEMO_CAP : Nat := ROWS_CAP
 def MEMO_ENTRIES : Nat := 1 <<< 14
+/-- Maximum cached SAT/UNSAT query results in `Solver.satCache`. -/
+def SAT_CACHE_CAP : Nat := 4096
+
+/-- A model: a value per input node (a missing one is 0). -/
+abbrev Model := Std.HashMap Nat Nat
+
+/-- Canonical, order-independent key for a conjunction of Boolean terms. -/
+def Tab.canonKey (t : Tab) (cs : Array Tm) : Array Tm :=
+  (t.conjSet cs).qsort fun a b =>
+    if a.w != b.w then a.w < b.w
+    else match a.a, b.a with
+      | .imm x, .imm y => x < y
+      | .imm _, .node _ => true
+      | .node _, .imm _ => false
+      | .node x, .node y => x < y
 
 /-- A stack of Boolean constraints and satisfiability queries on it. -/
 structure Solver where
@@ -1112,15 +1252,18 @@ structure Solver where
   /-- evaluate every join on tables and on rows, and panic where they differ (`symbenum
   --check-tables`) -/
   checkTables : Bool := false
+  /-- recognize signed (`slt`/`sle`) and non-wrapping affine (`a * v + b`) enumeration bounds -/
+  extBounds : Bool := true
+  /-- cache canonical SAT/UNSAT symbcheck answers across identical queries -/
+  useSatCache : Bool := true
+  satCache : Std.HashMap (Array Tm) (Result × Model) := {}
+  satCacheHits : Nat := 0
   kept : Nat := 0
   work : Nat := 0
   enumerated : Nat := 0
   symbcheck : Nat := 0
   /-- the part of `work` symbcheck queries took -/
   symbWork : Nat := 0
-
-/-- A model: a value per input node (a missing one is 0). -/
-abbrev Model := Std.HashMap Nat Nat
 
 def Solver.push (s : Solver) (c : Tm) : Solver :=
   let r := s.tried.get? c
@@ -1146,7 +1289,7 @@ def Solver.extend (s : Solver) (t : Tab) (r : Rows) (id : Nat) (todo : Array Tm)
   match s.memo.get? (id, todo) with
   | some (e, i) => (e, i, s)
   | none =>
-    let (e, tables) := (t.extend r todo s.checkTables id).run s.tables
+    let (e, tables) := (t.extend r todo s.checkTables id s.extBounds).run s.tables
     let s := { s with tables }
     let size := match e with
       | .rows r _ => r.size
@@ -1184,18 +1327,28 @@ def Solver.levelRows (s : Solver) (t : Tab) (i : Nat) : Option (Rows × Nat) × 
 /-- symbcheck's answer to the conjunction of `cs`; a model that does not satisfy it, or an
 `error` answer, is a tool bug (an IO error). -/
 def Solver.solve (s : Solver) (t : Tab) (cs : Array Tm) : IO (Result × Model × Solver) := do
+  let cacheKey? := if s.useSatCache then some (t.canonKey cs) else none
+  if let some key := cacheKey? then
+    if let some (res, m) := s.satCache.get? key then
+      return (res, m, { s with satCacheHits := s.satCacheHits + 1 })
   let (p, ins) := t.query cs
   let ans ← AIRLean.Symb.solve { s.opts with conflicts := some s.conflicts } p
   let w := QUERY_WORK + CLAUSE_WORK * ans.clauses
   let s := { s with symbcheck := s.symbcheck + 1, work := s.work + w, symbWork := s.symbWork + w }
+  let store (s : Solver) (res : Result) (m : Model) : Solver :=
+    match cacheKey? with
+    | some key =>
+      let cache := if s.satCache.size ≥ SAT_CACHE_CAP then {} else s.satCache
+      { s with satCache := cache.insert key (res, m) }
+    | none => s
   match ans with
-  | .valid .. => return (.unsat, {}, s)
+  | .valid .. => return (.unsat, {}, store s .unsat {})
   | .invalid model _ =>
     let node : Std.HashMap Nat Nat := Std.HashMap.ofList ins.toList
     let m : Model := model.foldl (fun m (k, v) => m.insert (node.getD k 0) v) {}
     unless cs.all (t.value (m.getD · 0) · == 1) do
       throw (IO.userError s!"tool bug, please report: symbcheck's model does not satisfy the query")
-    return (.sat, m, s)
+    return (.sat, m, store s .sat m)
   | .unknown .. =>
     let w := CONFLICT_WORK * s.conflicts
     return (.unknown, {}, { s with work := s.work + w, symbWork := s.symbWork + w })

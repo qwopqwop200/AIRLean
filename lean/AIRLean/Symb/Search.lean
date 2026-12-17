@@ -384,6 +384,7 @@ def concretize (d : Json) (sp : Spec) (vals : Array (String × Nat)) : Json × A
   let mut grid := ((d.getObjValAs? (Array Nat) "grid").toOption.getD #[1, 1, 1])
   let mut tptg := ((d.getObjValAs? (Array Nat) "threads_per_threadgroup").toOption.getD #[1, 1, 1])
   let mut resized : Array (Nat × Nat) := #[]
+  let mut touchedBufIdx : Array Nat := #[]
   for (n, desc) in sp.names.zip sp.descs do
     let v := ((vals.find? (·.1 == n)).map (·.2)).getD 0
     match desc with
@@ -401,7 +402,13 @@ def concretize (d : Json) (sp : Spec) (vals : Array (String × Nat)) : Json × A
       d := d.setObjVal! "bytes_args" (Json.arr bas)
     | .grid a => grid := grid.set! a v
     | .tptg a => tptg := tptg.set! a v
+    | .tgmem idx =>
+      let tm := match d.getObjVal? "threadgroup_memory" with
+        | .ok (.obj m) => Json.obj m
+        | _ => Json.mkObj []
+      d := d.setObjVal! "threadgroup_memory" (tm.setObjVal! (toString idx) (v : Json))
     | .bufLen idx =>
+      touchedBufIdx := touchedBufIdx.push idx
       let bs := (d.getObjValAs? (Array Json) "buffers").toOption.getD #[]
       let mut out := #[]
       for (b, i) in bs.zipIdx do
@@ -411,6 +418,42 @@ def concretize (d : Json) (sp : Spec) (vals : Array (String × Nat)) : Json × A
             "data_valid" (Json.bool true)).setObjVal! "logical_length" Json.null)
           resized := (resized.filter (·.1 != i)).push (i, v)
         else out := out.push b
+      d := d.setObjVal! "buffers" (Json.arr out)
+  -- Synchronize aliased buffer bindings that share a non-empty `buffer_id`.
+  if !touchedBufIdx.isEmpty then
+    let bs := (d.getObjValAs? (Array Json) "buffers").toOption.getD #[]
+    let bid (b : Json) : String := (b.getObjValAs? String "buffer_id").toOption.getD ""
+    let mut groupMax : Std.HashMap String Nat := {}
+    for b in bs do
+      let id := bid b
+      if id == "" then continue
+      let idx := (jnat b "index").getD 0
+      if touchedBufIdx.contains idx then
+        let ext := (jnat b "offset").getD 0 + (jnat b "length").getD 0
+        groupMax := groupMax.insert id (max (groupMax.getD id 0) ext)
+    if !groupMax.isEmpty then
+      for b in bs do
+        let id := bid b
+        if !groupMax.contains id then continue
+        let idx := (jnat b "index").getD 0
+        let off := (jnat b "offset").getD 0
+        if !touchedBufIdx.contains idx && off > 0 then
+          let ext := off + (jnat b "length").getD 0
+          groupMax := groupMax.insert id (max (groupMax.getD id 0) ext)
+      let mut out := #[]
+      for (b, i) in bs.zipIdx do
+        let id := bid b
+        match groupMax.get? id with
+        | none => out := out.push b
+        | some maxAlloc =>
+          let idx := (jnat b "index").getD 0
+          let off := (jnat b "offset").getD 0
+          if !touchedBufIdx.contains idx && off == 0 then
+            out := out.push ((((b.setObjVal! "length" (maxAlloc : Json)).setObjVal! "alloc_length" (maxAlloc : Json)).setObjVal!
+              "data_valid" (Json.bool true)).setObjVal! "logical_length" Json.null)
+            resized := (resized.filter (·.1 != i)).push (i, maxAlloc)
+          else
+            out := out.push (b.setObjVal! "alloc_length" (maxAlloc : Json))
       d := d.setObjVal! "buffers" (Json.arr out)
   d := (d.setObjVal! "grid" (Json.arr (grid.map fun (n : Nat) => (n : Json)))).setObjVal!
     "threads_per_threadgroup" (Json.arr (tptg.map fun (n : Nat) => (n : Json)))
@@ -547,13 +590,16 @@ def confirm (attempts : Nat) (confRef : IO.Ref Confirmer) (reload : Option Reloa
         ("witness_tg", natArr tg), ("witness_lid", natArr lid),
         ("region", match cand.region with | some r => Json.str r | none => Json.null),
         ("symbcheck", text), ("symbcheck_path", path)]
-      if spec.isSome then
+      if let some sp := spec then
         let bufs := (dc.getObjValAs? (Array Json) "buffers").toOption.getD #[]
-        fields := fields ++ [("symbolic_values", symJson sv),
-          ("dispatch", Json.mkObj [("grid", (dc.getObjValD "grid")),
+        let mut dfields : List (String × Json) := [("grid", (dc.getObjValD "grid")),
             ("threads_per_threadgroup", dc.getObjValD "threads_per_threadgroup"),
             ("buffer_lengths", Json.mkObj (bufs.toList.map fun b =>
-              (toString ((jnat b "index").getD 0), b.getObjValD "length")))])]
+              (toString ((jnat b "index").getD 0), b.getObjValD "length")))]
+        if sp.descs.any (· matches .tgmem _) then
+          if let .ok tm := dc.getObjVal? "threadgroup_memory" then
+            dfields := dfields ++ [("threadgroup_memory", tm)]
+        fields := fields ++ [("symbolic_values", symJson sv), ("dispatch", Json.mkObj dfields)]
       out := out.push (Json.mkObj fields)
     | none =>
       let c0 := cl[0]!
@@ -601,6 +647,8 @@ def checkAllThreads (inp : Input) (o : SOpts) (debugCands : Bool := false) : IO 
       "violation-confirmed"
     else if e.incomplete.isEmpty && e.cands.isEmpty then "safe-for-this-launch" else "incomplete"
   let mut stats := e.stats.toList.map fun (k, v) => (k, (v : Json))
+  if e.solver.satCacheHits > 0 then
+    stats := stats ++ [("sat-cache-hits", (e.solver.satCacheHits : Json))]
   stats := stats ++ [("incomplete_reasons", countsJson e.incomplete),
     ("candidates", Json.mkObj (e.cands.toList.map fun ((k, l), cs) => (s!"{k}@{l}", (cs.size : Json)))),
     ("explore_s", roundMs (tExplore - t0)), ("elapsed_s", roundMs (t1 - t0))]

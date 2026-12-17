@@ -32,6 +32,7 @@ def descOfJson (j : Json) : Except String SymDesc := do
   match k with
   | "bytes" => return .bytes (← n 1) (← n 2) (← n 3)
   | "buffer_length" => return .bufLen (← n 1)
+  | "tgmem" | "threadgroup_memory" => return .tgmem (← n 1)
   | "grid" => return .grid (← n 1)
   | "tptg" => return .tptg (← n 1)
   | _ => throw s!"unknown symbolic parameter kind {k}"
@@ -232,7 +233,12 @@ def launchShapes (sp : Spec) (maxSplits conflicts : Nat) (r : SizeRun) :
 
 /-! ## The check -/
 
-/-- `SymSpec.bind`: the symbolic size of each buffer whose length is a parameter. -/
+/-- Unsigned maximum of two 64-bit terms. -/
+def umaxT (a b : Tm) : TM Tm := do
+  iteT (← ultT a b) b a
+
+/-- `SymSpec.bind`: the symbolic size of each buffer (including aliased buffers sharing a
+`buffer_id`) and dynamic threadgroup memory allocation whose length is a parameter. -/
 def bindSizes : EM Unit := do
   let some sp := (← get).sym | return
   let inp := (← read).inp
@@ -245,17 +251,56 @@ def bindSizes : EM Unit := do
   let bufs := (inp.dispatch.getObjValAs? (Array Json) "buffers").toOption.getD #[]
   let binding (idx : Nat) : Option Json := bufs.find? (jnat · "index" == some idx)
   let bid (b : Json) : String := (b.getObjValAs? String "buffer_id").toOption.getD ""
+  -- Collect symbolic extents per alias group (keyed by non-empty `buffer_id`, else `uid`).
+  let mut groupTerms : Array (String × Array Nat × Array Tm) := #[]
+  let mut explicitIdxs : Array Nat := #[]
   for (d, v) in sp.descs.zip sp.V do
-    let .bufLen idx := d | continue
-    let some (_, uid) := views.find? (·.1 == idx) |
-      throw (.abort s!"buffer({idx}) is not a device buffer of this dispatch")
-    let b := (binding idx).getD Json.null
-    let id := bid b
-    if id != "" && (views.filter fun (i, _) => ((binding i).map bid) == some id).size > 1 then
-      throw (.abort s!"buffer({idx}) aliases another binding: not supported")
-    let off := (jnat b "offset").getD 0
-    let size ← if off != 0 then tm (bin .add v (Tm.c off 64)) else pure v
-    modify fun e => { e with symSize := e.symSize.insert uid size }
+    match d with
+    | .bufLen idx =>
+      let some (_, uid) := views.find? (·.1 == idx) |
+        throw (.abort s!"buffer({idx}) is not a device buffer of this dispatch")
+      explicitIdxs := explicitIdxs.push idx
+      let b := (binding idx).getD Json.null
+      let id := bid b
+      let off := (jnat b "offset").getD 0
+      let size ← if off != 0 then tm (bin .add v (Tm.c off 64)) else pure v
+      let key := if id != "" then s!"bid:{id}" else s!"uid:{uid}"
+      let uids : Array Nat := if id != "" then
+          views.filterMap fun (i, u) => if ((binding i).map bid) == some id then some u else none
+        else #[uid]
+      match groupTerms.findIdx? (·.1 == key) with
+      | some gi =>
+        groupTerms := groupTerms.modify gi fun (k, us, ts) => (k, us, ts.push size)
+      | none =>
+        -- Include constant extent floors from non-symbolic nonzero-offset aliases in the same buffer_id group.
+        let mut ts := #[size]
+        if id != "" then
+          for (i, _) in views do
+            if i == idx then continue
+            let some bi := binding i | continue
+            if bid bi != id then continue
+            if sp.descs.any (· == .bufLen i) then continue
+            let offi := (jnat bi "offset").getD 0
+            if offi > 0 then
+              let leni := (jnat bi "length").getD 0
+              ts := ts.push (Tm.c (offi + leni) 64)
+        groupTerms := groupTerms.push (key, uids, ts)
+    | .tgmem idx =>
+      let target := s!"threadgroup({idx})"
+      let found := inp.mem.allocs.zipIdx.find? fun (a, _) =>
+        a.kind == .threadgroup && a.name == target
+      let some (_, i) := found |
+        throw (.abort s!"threadgroup({idx}) is not a threadgroup memory allocation of this dispatch")
+      let uid := firstId + i
+      modify fun e => { e with symSize := e.symSize.insert uid v }
+    | _ => continue
+  for (_, uids, ts) in groupTerms do
+    if ts.isEmpty then continue
+    let mut size := ts[0]!
+    for t in ts.extract 1 ts.size do
+      size ← tm (umaxT size t)
+    for uid in uids do
+      modify fun e => { e with symSize := e.symSize.insert uid size }
 
 def addCounts (acc xs : Array (String × Nat)) : Array (String × Nat) :=
   xs.foldl (fun acc (k, n) => bump acc k n) acc
@@ -340,6 +385,8 @@ def checkSymbolicSizes (inp : Input) (o : SOpts) (so : SizeOpts) (reload : Reloa
     workLeft := workLeft - w
     explored := explored + 1
     stats := addCounts stats est
+    if e.solver.satCacheHits > 0 then
+      stats := bump stats "sat-cache-hits" e.solver.satCacheHits
     inc := addCounts inc e.incomplete
     ncand := ncand + nc
     for f in fs do
