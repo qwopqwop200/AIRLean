@@ -1836,17 +1836,21 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
   if sv.bad.isSome || sc.bad.isSome then fail s!"atomic on a poison-like value at line {line}" ms fs else
   let width (v : Option Val) : Nat := match v with
     | some (.int w _) => w
+    | some (.flt k _) => k.bits
     | _ => 0
   let cohTy : Option Ty := match op with
     | .air name =>
       if GroupEval.isCoherentLoad name then some ty
       else if GroupEval.isCoherentStore name then GroupEval.valTyOf (vals[0]?.getD default)
-      else none
+      else match GroupEval.vecAtomicTy? ((name.splitOn ".").getLastD "") with
+        | some (vn, ety) => some (.vec vn ety)
+        | none => none
     | _ => none
   let fk : Option FKind := match cohTy, op, ty with
     | some (.float k), _, _ => some k
     | some _, _, _ => none
     | none, .rmw .., .float k => some k
+    | none, .cmpxchg .., _ => match (vals[0]? : Option Val) with | some (.flt k _) => some k | _ => none
     | none, .air name, _ => GroupEval.fkindOf ((name.splitOn ".").getLastD "")
     | _, _, _ => none
   let w := match cohTy, op with
@@ -1866,6 +1870,7 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
   | .ptr _ q =>
   let ret : Option Ty := match ins.op with
     | .atomicrmw _ _ ty _ _ => some ty
+    | .cmpxchg _ _ _ ty _ _ _ => some ty
     | .sync _ ret _ _ => some ret
     | _ => none
   if (c.view q.alloc).isSome then fail s!"atomic on a view of an MTLBuffer at line {line}" ms fs else
@@ -1887,7 +1892,7 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
       else match c.zero rt with
         | .ok z => go (answer (setDst ft taintedSh) (some z)) ms fs
         | .error _ => fail "zero value" ms fs
-    | some rt@(.int _), some _, .ok x =>
+    | some rt@(.int _), some _, .ok x | some rt@(.float _), some _, .ok x =>
       -- an `air.atomic` compare-exchange: the old value (zero, tainted) differs from an
       -- expected value in thread memory unless that is zero; then it is written back there
       -- (`intrinsics` cmpxchg, `store_slow`)
@@ -1899,7 +1904,7 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
             fail s!"compare-exchange's expected value at line {line}" ms fs else
           let fs := { fs with fs := fs.fs.push x }
           let fs := if fs.rt then fs else { fs with rt := readsTainted ms e.alloc e.off n }
-          if (match ev with | .int _ v => v == 0 | _ => false) then go (answer (setDst ft taintedSh) (some z)) ms fs else
+          if (match ev with | .int _ v => v == 0 | .flt _ v => v == 0 | _ => false) then go (answer (setDst ft taintedSh) (some z)) ms fs else
           match c.ops.store ft.g.pm rt z (.ptr 0 e) none with
           | .ok pm =>
             let ms := ms.insert e.alloc (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
@@ -3003,7 +3008,7 @@ def Run.access (r : Run) (j : Nat) (s : FT) (l : Loc) (n : Nat) (write atomic : 
   let (rd, outs) ← RaceDet.access r.rc rd0 a l.space l.alloc l.off n snapOf
   -- the expected value of an `air.atomic` compare-exchange in threadgroup memory, read before
   -- and written back after it (`load_slow`, `store_slow` with its own taint): not mirrored
-  if !atomic && !outs.isEmpty && (s.pendAt.isSome || s.g.stage matches .back ..) then
+  if !atomic && !outs.isEmpty && (s.pendAt.isSome || s.g.stage matches .back .. || s.g.stage matches .backF ..) then
     throw s!"a race on a compare-exchange's expected value at line {line}"
   if s.tens && !outs.isEmpty then throw s!"a race on a tensor operation's access at line {line}"
   let mut r := { r with rd }

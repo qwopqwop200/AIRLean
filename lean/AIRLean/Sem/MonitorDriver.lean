@@ -509,13 +509,18 @@ def atomicAccess (L : Layout) (regs : Array Val) : POp → Option (Opnd × Nat �
   | .atomicrmw _ _ ty a _ => (L.info ty).toOption.map fun i => (a, i.size, true, none)
   | .cmpxchg _ _ _ _ a c _ => match fetch regs c with
     | .int w _ => some (a, w / 8, true, none)
+    | .flt k _ => some (a, k.bits / 8, true, none)
     | _ => none
   | .sync (.atomic name) _ as _ => do
     let a ← as[0]?
     let last ← (name.splitOn ".").getLast?
-    let bits ← (last.drop 1).toString.toNat?
+    let bytes ← match GroupEval.fkindOf last, GroupEval.vecAtomicTy? last with
+      | some k, _ => some (k.bits / 8)
+      | _, some (vn, .float k) => some (vn * (k.bits / 8))
+      | _, some (vn, .int w) => some (vn * (w / 8))
+      | _, _ => ((last.drop 1).toString.toNat?).map (· / 8)
     let cas := hasSub name ".cmpxchg"
-    some (a, bits / 8, !hasSub name ".load", if cas then as[1]? else none)
+    some (a, bytes, !hasSub name ".load", if cas then as[1]? else none)
   | _ => none
 
 /-- The type of the value atomic `op` (`Eval`'s `.atomic` stop, `vals` its operands) accesses:
@@ -525,18 +530,21 @@ def atomicTy (op : AtomicOp) (ty : Ty) (vals : Array Val) : Option Ty :=
   | .rmw .. => some ty
   | .cmpxchg .. => match (vals[0]? : Option Val) with
     | some (.int w _) => some (.int w)
+    | some (.flt k _) => some (.float k)
     | _ => none
   | .air name =>
     let s := (name.splitOn ".").getLastD ""
-    match GroupEval.fkindOf s with
-    | some k => some (.float k)
-    | none => if s.startsWith "i" then (s.drop 1).toString.toNat?.map .int else none
+    match GroupEval.fkindOf s, GroupEval.vecAtomicTy? s with
+    | some k, _ => some (.float k)
+    | _, some (vn, ety) => some (.vec vn ety)
+    | none, none => if s.startsWith "i" then (s.drop 1).toString.toNat?.map .int else none
 
 /-- Is `x` a result of atomic `op` of type `ty`? -/
 def fits (op : AtomicOp) (ty : Ty) (x : Val) : Bool :=
   match ty, x, op with
   | .int w, .int w' _, _ => w == w'
   | .float k, .flt k' _, _ => k == k'
+  | .vec n _, .vec es, _ => es.size == n
   | _, .agg _, .cmpxchg .. => true
   | _, _, _ => false
 
@@ -559,6 +567,10 @@ def atomicDo (op : AtomicOp) (vals : Array Val) (old : Val) (exp : Option Val) :
     let .int _ c ← vals[0]? | none
     let .int _ nv ← vals[1]? | none
     some (if x == c then some (.int w nv) else none, some (.agg #[old, .int 1 (if x == c then 1 else 0)]))
+  | .cmpxchg .., .flt k x => do
+    let .flt _ c ← vals[0]? | none
+    let .flt _ nv ← vals[1]? | none
+    some (if x == c then some (.flt k nv) else none, some (.agg #[old, .int 1 (if x == c then 1 else 0)]))
   | .air name, _ =>
     let parts := name.splitOn "."
     let signed := (parts.drop 4).dropLast.contains "s"
@@ -569,6 +581,10 @@ def atomicDo (op : AtomicOp) (vals : Array Val) (old : Val) (exp : Option Val) :
       let .int _ e ← exp | none
       let .int _ nv ← vals[1]? | none
       some (if x == e then some (.int w nv) else none, some old)
+    | "cmpxchg", .flt k x => do
+      let .flt _ e ← exp | none
+      let .flt _ nv ← vals[1]? | none
+      some (if x == e then some (.flt k nv) else none, some old)
     | op, .int w x => do
       let o ← GroupEval.airRmw op signed
       let .int _ v ← vals[0]? | none
