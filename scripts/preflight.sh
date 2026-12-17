@@ -56,8 +56,13 @@ for py in 3.11 3.13; do
   if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
        run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE \
        --durations=25 -p no:cacheprovider -m "$markers"; then
-    awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print "preflight: WARN over 30 s, mark it slow: " $0 }' \
-      "$LOGS/tests-$py.log"
+    slow_lines="$(awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print $0 }' "$LOGS/tests-$py.log")"
+    if [ -n "$slow_lines" ]; then
+      printf '%s\n' "$slow_lines" | sed 's/^/preflight: WARN over 30 s, mark it slow: /'
+      if [ "${AIRLEAN_STRICT_SLOW:-0}" = "1" ]; then
+        fail "tests on Python $py: fast-suite test exceeded 30 s"
+      fi
+    fi
     result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
     if "$venv/bin/python" scripts/check_skips.py tests/skip_baseline.json "$py" "$skip_log"; then
       pass "tests on Python $py: $result"

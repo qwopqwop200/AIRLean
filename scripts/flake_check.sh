@@ -35,7 +35,8 @@ fail=0
 i=1
 while [ "$i" -le "$runs" ]; do
     t0=$(date +%s)
-    if "$py" -m pytest -q -p no:cacheprovider tests/test_overflow.py tests/test_symb.py "$@" \
+    if "$py" -m pytest -q -p no:cacheprovider tests/test_overflow.py tests/test_overflow_interproc.py \
+            tests/test_symb.py tests/test_prove.py tests/test_symb_and_prove_expansion.py "$@" \
             >"$log" 2>&1; then
         echo "run $i/$runs: pass ($(($(date +%s) - t0)) s)"
     else
