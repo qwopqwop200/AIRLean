@@ -81,12 +81,19 @@ def DT.code : DT → Nat
 def ofMpp : Nat → Option DT
   | 0x10000020 => some .f32 | 0x10000010 => some .f16 | 0x90000010 => some .bf16
   | 0x20000008 => some .i8 | 8 => some .u8 | 0x20000010 => some .i16 | 16 => some .u16
-  | 0x20000020 => some .i32 | 32 => some .u32 | _ => none
+  | 0x20000020 => some .i32 | 32 => some .u32
+  | 0x50000008 => some .ue8m0 | _ => none
 
 /-- `NAME_DTYPE`: type tokens of the function names. -/
 def ofName : String → Option DT
   | "f32" => some .f32 | "f16" => some .f16 | "b16" | "bf" => some .bf16 | "i8" => some .i8
-  | "ui8" => some .u8 | "i32" => some .i32 | _ => none
+  | "ui8" => some .u8 | "i32" => some .i32
+  | "fp8e4m3" => some .fp8e4m3 | "fp8e5m2" => some .fp8e5m2 | "fp4e2m1" => some .fp4e2m1
+  | _ => none
+
+def DT.isPackedFloat : DT → Bool
+  | .fp8e4m3 | .fp8e5m2 | .fp4e2m1 => true
+  | _ => false
 
 /-- `EXACT_TYPES`: (left, right, destination) of `matmul2d` compared bit for bit with the GPU
 (M4 Pro Apple9, both `relaxed_precision = false` and `true`). -/
@@ -432,7 +439,9 @@ def MM : String := "__tensorops_impl_matmul2d_op_"
 def prefixes : List String :=
   [MM, "__tensorops_impl_convolution2d_op_", "__tensorops_impl_conv2d_cooperative_destination_",
    "air.get_descriptor_size_tensor", "air.init_strided_private_tensor",
-   "air.get_extent_private_tensor", "air.slice_private_tensor_private_tensor",
+   "air.get_extent_private_tensor", "air.get_stride_private_tensor",
+   "air.get_stride_bytes_private_tensor", "air.is_null_private_tensor",
+   "air.slice_private_tensor_private_tensor",
    "air.get_data_pointer_private_tensor", "air.load_private_tensor",
    "air.store_private_tensor", "air.pack.f.pn", "air.unpack.f.pn"]
 
@@ -542,6 +551,30 @@ def call (j : Nat) (c : Call) : TM σ (Option (Val × Sh)) := do
       return some (← intRes c.rty extVal, comb (comb desc.sh S[2]!) S[3]!)
     else
       stp s!"get_extent of plane {plane} (line {line})"
+  if (name.startsWith "air.get_stride_private_tensor." ||
+      name.startsWith "air.get_stride_bytes_private_tensor.") && (n == 3 || n == 4) then
+    let isBytes := name.startsWith "air.get_stride_bytes_private_tensor."
+    let plane ← if n == 4 then natOf a[3]! else pure 0
+    let dim ← natOf a[2]!
+    if dim ≥ (← natOf a[1]!) then stp s!"get_stride of dimension {dim} (line {line})"
+    let desc ← readDesc P j line a[0]! S[0]!
+    let sh := comb (comb desc.sh S[2]!) (if n == 4 then S[3]! else {})
+    if plane == 0 then
+      let st := desc.strides.getD dim 0
+      let outVal := if isBytes then st * (desc.dt.size : Int) else st
+      return some (← intRes c.rty outVal, sh)
+    else if plane == 1 then
+      if !desc.isMultiplane then stp s!"get_stride of scale plane on single-plane tensor (line {line})"
+      let st := if dim == 0 then (1 : Int) else desc.strides.getD dim 0 / (desc.blockSize : Int)
+      let ssz : Int := (desc.scaleDt.map (·.size)).getD 1
+      let outVal := if isBytes then st * ssz else st
+      return some (← intRes c.rty outVal, sh)
+    else
+      stp s!"get_stride of plane {plane} (line {line})"
+  if name == "air.is_null_private_tensor" && n == 1 then
+    let (b, sb) ← ld P j line a[0]! 0 S[0]! (.int 64)
+    let isNull : Int := if (← bitsOf b) == 0 then 1 else 0
+    return some (← intRes c.rty isNull, comb sb S[0]!)
   if name == "air.slice_private_tensor_private_tensor.s.i32" && n == 5 then
     let d ← readDesc P j line a[1]! S[1]!
     let mut sh := comb d.sh S[2]!
@@ -709,10 +742,15 @@ inductive K where
   | dv | tg | ct
   deriving BEq, Inhabited
 
-/-- `_parse_run`: (kind, element type) of left, right, destination, and the `_v2` form. -/
+/-- `_parse_run`: (kind, element type) of left, right, destination, and the `_v2` form.
+Supports both cooperative destination (`run_cooperative_...`) and non-cooperative `dv`/`tg`
+destination (`run_<lk>_<lt>_<rk>_<rt>_<dk>_<dt>[_v2]`). -/
 def parseRun (name : String) : Option (Array (K × DT) × Bool) := do
-  let pre := MM ++ "run_cooperative_"
-  if !name.startsWith pre then none
+  let (coop, pre) :=
+    if name.startsWith (MM ++ "run_cooperative_") then (true, MM ++ "run_cooperative_")
+    else if name.startsWith (MM ++ "run_") then (false, MM ++ "run_")
+    else (false, "")
+  if pre.isEmpty then none
   let body := (name.drop pre.length).toString
   let v2 := body.length > 3 && body.endsWith "_v2"
   let body := if v2 then (body.dropEnd 3).toString else body
@@ -721,12 +759,16 @@ def parseRun (name : String) : Option (Array (K × DT) × Bool) := do
   let mut ops : Array (K × DT) := #[]
   for _ in [0:3] do
     let some t := toks.head? | break
-    let kind : K := if (t == "dv" || t == "tg") && ops.size < 2 then (if t == "dv" then .dv else .tg) else .ct
+    let allowSpace := ops.size < 2 || !coop
+    let kind : K :=
+      if allowSpace && (t == "dv" || t == "tg") then (if t == "dv" then .dv else .tg) else .ct
     if kind != K.ct then toks := toks.drop 1
     let some d := toks.head?.bind ofName | none
     toks := toks.drop 1
     ops := ops.push (kind, d)
-  if !toks.isEmpty || ops.size != 3 || ops[2]!.1 != .ct then none
+  if !toks.isEmpty || ops.size != 3 then none
+  if coop && ops[2]!.1 != .ct then none
+  if !coop && ops[2]!.1 == .ct then none
   pure (ops, v2)
 
 /-- `_run`: the operands and the argument index of each operand's pointer; none when the
@@ -734,9 +776,14 @@ interpreter has no model (`impl` None: it stops at the call). -/
 def runSlots (name : String) (nargs : Nat) : Option (Array (K × DT) × Array Nat × Bool) := do
   let (ops, v2) ← parseRun name
   let mut (slots, i) := (#[], 1)
-  for (k, _) in ops do
+  for h : idx in [0:ops.size] do
+    let (k, _) := ops[idx]
     slots := slots.push i
-    i := i + 1 + (if k == .ct then 0 else if v2 then 6 else 1)
+    let extra :=
+      if k == .ct then 0
+      else if v2 then (if idx < 2 then 6 else 3)
+      else 1
+    i := i + 1 + extra
   if i + 1 != nargs then none
   pure (ops, slots, v2)
 
@@ -771,11 +818,20 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
     return (vals, shs, exact, none)
   let t0 := ls[0]!
   let kd ← natOf t0.args[slot + 1]!
-  let mut extra : List Int := []
+  let mut scaleCode : Int := 0
+  let mut scaleBs0 : Int := 0
+  let mut scaleBs1 : Int := 0
+  let mut statExt0 : Int := -1
+  let mut statExt1 : Int := -1
   if v2 then
-    for k in [slot + 2:slot + 7] do extra := extra ++ [← i32Of t0.args[k]!]
-  if kd != 2 || (v2 && extra != [0, 0, 0, -1, -1]) then
-    stp s!"run with a tensor operand of descriptor kind {kd} or with scales or static extents (line {line})"
+    scaleCode ← i32Of t0.args[slot + 2]!
+    scaleBs0 ← i32Of t0.args[slot + 3]!
+    scaleBs1 ← i32Of t0.args[slot + 4]!
+    statExt0 ← i32Of t0.args[slot + 5]!
+    statExt1 ← i32Of t0.args[slot + 6]!
+  let scaled := v2 && (scaleCode != 0 || scaleBs0 != 0 || scaleBs1 != 0)
+  if kd != 2 || (v2 && ((statExt0 != -1 && statExt0 ≤ 0) || (statExt1 != -1 && statExt1 ≤ 0))) then
+    stp s!"run with a tensor operand of descriptor kind {kd} or invalid static extents (line {line})"
   let mut keys : Array (Int × Nat × Nat × List Int × List Int) := #[]
   for t in ls do
     let d ← readDesc P t.j line t.args[slot]! t.shs[slot]!
@@ -783,13 +839,48 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
   let desc ← readDesc P t0.j line t0.args[slot]! t0.shs[slot]!
   if keys.size != 1 || desc.rank != 2 || !(desc.dt == et) then
     stp s!"run with tensor operands that differ across the scope, or of rank {desc.rank} / type {desc.dt.name} (line {line})"
+  if scaled then
+    if !desc.isMultiplane || scaleBs0 != (desc.blockSize : Int) || scaleBs1 != 1 then
+      stp s!"run with unsupported blockwise scale parameters ({scaleCode}, {scaleBs0}, {scaleBs1}) (line {line})"
+    let mut fvals := Array.replicate (rows * cols) (Val.flt .float 0)
+    for r in [0:rows] do
+      for c in [0:cols] do
+        let idx := index (r, c) trans
+        let x0 := idx[0]!
+        let x1 := idx[1]!
+        if 0 ≤ x0 && x0 < desc.ext.getD 0 0 && 0 ≤ x1 && x1 < desc.ext.getD 1 0 then
+          let off := x0 * desc.strides.getD 0 0 + x1 * desc.strides.getD 1 0
+          let totalBits := off * desc.dt.bits
+          let byteOff := totalBits / 8
+          let bitShift := (totalBits % 8).toNat
+          if !(-(2 ^ 31) ≤ byteOff && byteOff < 2 ^ 31) then
+            stp s!"tensor element offset beyond 2^31 bytes (line {line})"
+          let (dv, dsv) ← P.ld t0.j line (← ptrAt (desc.base + byteOff) desc.space) desc.sh (.int 8)
+          let rawByte := UInt8.ofNat ((← bitsOf dv).toNat &&& 0xFF)
+          let elemBits : UInt64 := match et with
+            | .fp8e4m3 => PackedFloat.fp8E4M3ToF32 rawByte
+            | .fp8e5m2 => PackedFloat.fp8E5M2ToF32 rawByte
+            | .fp4e2m1 => PackedFloat.fp4E2M1ToF32 (UInt8.ofNat ((rawByte.toNat >>> bitShift) &&& 0xF))
+            | _ => 0
+          let mut scaledBits := elemBits
+          let mut sv := dsv
+          let sIdx : Array Int := #[x0 / (desc.blockSize : Int), x1]
+          if let some sa ← desc.scaleAddr sIdx line then
+            let (scv, scsv) ← P.ld t0.j line (← ptrAt sa desc.space) desc.sh (.int 8)
+            sv := comb sv scsv
+            let scByte := UInt8.ofNat ((← bitsOf scv).toNat &&& 0xFF)
+            let scBits := PackedFloat.fp8UE8M0ToF32 scByte
+            scaledBits := (Float.binop .mul .float true elemBits scBits).bits
+          fvals := fvals.set! (r * cols + c) (.flt .float scaledBits)
+          if isSet sv then shs := shs.insert (r * cols + c) sv
+    return (fvals, shs, false, some desc)
   for r in [0:rows] do
     for c in [0:cols] do
       if let some a ← desc.addr (index (r, c) trans) line then
-        let (v, sv) ← P.ld t0.j line (← ptrAt a) desc.sh et.ty
+        let (v, sv) ← P.ld t0.j line (← ptrAt a desc.space) desc.sh et.ty
         vals := vals.set! (r * cols + c) v
         if isSet sv then shs := shs.insert (r * cols + c) sv
-  return (vals, shs, true, some desc)
+  return (vals, shs, !et.isPackedFloat, some desc)
 
 /-- `_matmul`: the destination values of `acc = C + A @ B` as the GPU computes them. -/
 def matmul (A B Cm : Array Val) (m n k : Nat) (lt rt dt : DT) : TM σ (Array Val) := do
@@ -828,7 +919,7 @@ def runMatmul (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Na
   let t0 := ls[0]!
   let (lk, lt) := ops[0]!
   let (rk, rt) := ops[1]!
-  let dt := ops[2]!.2
+  let (dk, dt) := ops[2]!
   let nArg (t : Lane) : TM σ Nat := natOf t.args.back!
   let nsg := (← nArg t0) / SIMD
   let mut same := true
@@ -869,33 +960,69 @@ def runMatmul (ops : Array (K × DT)) (slots : Array Nat) (v2 : Bool) (line : Na
   let (A, ash, ea, da) ← mmOperand P ls slots[0]! lk lt m kn tl v2 line
   let (B, bsh, eb, db) ← mmOperand P ls slots[1]! rk rt kn n tr v2 line
   approx := approx || !(ea && eb)
-  -- the destination: each thread's elements
+  let ltEff := if lt.isPackedFloat then DT.f32 else lt
+  let rtEff := if rt.isPackedFloat then DT.f32 else rt
+  -- the destination: cooperative tensor (per-thread elements) or non-cooperative `dv`/`tg` tensor
   let mut Cm := Array.replicate (m * n) (← zero dt)
   let mut csh : Std.HashMap Nat Sh := {}
   let mut places : Array (Lane × Array (Nat × Nat)) := #[]
-  for t in ls do
-    let (lay, ex) ← layoutOf m n nsg (scopeIndex t.lane t.tidx nsg) line
-    approx := approx || !ex
-    places := places.push (t, lay)
+  let mut dc? : Option Desc := none
+  if dk == .ct then
+    for t in ls do
+      let (lay, ex) ← layoutOf m n nsg (scopeIndex t.lane t.tidx nsg) line
+      approx := approx || !ex
+      places := places.push (t, lay)
+      if mode == 1 then
+        for ((r, c), i) in lay.zipIdx do
+          let (v, sv) ← ld P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty
+          Cm := Cm.set! (r * n + c) v
+          if isSet sv then csh := csh.insert (r * n + c) sv
+  else
+    let slot := slots[2]!
+    let kd ← natOf t0.args[slot + 1]!
+    let se0 ← if v2 then i32Of t0.args[slot + 2]! else pure (-1)
+    let se1 ← if v2 then i32Of t0.args[slot + 3]! else pure (-1)
+    if kd != 2 || (v2 && ((se0 != -1 && se0 ≤ 0) || (se1 != -1 && se1 ≤ 0))) then
+      stp s!"run with a destination tensor operand of descriptor kind {kd} (line {line})"
+    let mut keys : Array (Int × Nat × Nat × List Int × List Int) := #[]
+    for t in ls do
+      let d ← readDesc P t.j line t.args[slot]! t.shs[slot]!
+      if !keys.contains d.key then keys := keys.push d.key
+    let dc ← readDesc P t0.j line t0.args[slot]! t0.shs[slot]!
+    if keys.size != 1 || dc.rank != 2 || !(dc.dt == dt) then
+      stp s!"run with destination tensor operands that differ across the scope, or of rank {dc.rank} / type {dc.dt.name} (line {line})"
+    dc? := some dc
+    -- Conservative: non-cooperative `dv`/`tg` destination values stay approximate unless measured
+    approx := true
     if mode == 1 then
-      for ((r, c), i) in lay.zipIdx do
-        let (v, sv) ← ld P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty
-        Cm := Cm.set! (r * n + c) v
-        if isSet sv then csh := csh.insert (r * n + c) sv
-  let out ← matmul A B Cm m n kn lt rt dt
+      for r in [0:m] do
+        for c in [0:n] do
+          if let some a ← dc.addr (index (r, c) false) line then
+            let (v, sv) ← P.ld t0.j line (← ptrAt a dc.space) dc.sh dt.ty
+            Cm := Cm.set! (r * n + c) v
+            if isSet sv then csh := csh.insert (r * n + c) sv
+  let out ← matmul A B Cm m n kn ltEff rtEff dt
   -- shadows: row r of A and column c of B reach (r, c); the descriptors' reach all
   let mut rsh := Array.replicate m ({} : Sh)
   let mut csb := Array.replicate n ({} : Sh)
   for (x, sv) in ash.toList do rsh := rsh.modify (x / kn) (comb · sv)
   for (x, sv) in bsh.toList do csb := csb.modify (x % n) (comb · sv)
   let mut allsh : Sh := {}
-  for d in [da, db] do
+  for d in [da, db, dc?] do
     if let some d := d then allsh := comb allsh d.sh
-  for (t, lay) in places do
-    for ((r, c), i) in lay.zipIdx do
-      let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
-      let sv := if approx then sv.approx else sv
-      st P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty out[r * n + c]! sv
+  if dk == .ct then
+    for (t, lay) in places do
+      for ((r, c), i) in lay.zipIdx do
+        let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
+        let sv := if approx then sv.approx else sv
+        st P t.j line t.args[slots[2]!]! (i * dt.size) t.shs[slots[2]!]! dt.ty out[r * n + c]! sv
+  else if let some dc := dc? then
+    for r in [0:m] do
+      for c in [0:n] do
+        if let some a ← dc.addr (index (r, c) false) line then
+          let sv := comb (comb (comb rsh[r]! csb[c]!) (csh.getD (r * n + c) {})) allsh
+          let sv := if approx then sv.approx else sv
+          P.st t0.j line (← ptrAt a dc.space) dc.sh dt.ty out[r * n + c]! sv
 
 end
 
