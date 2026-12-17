@@ -48,6 +48,8 @@ inductive RV where
   | ptr (root : Option Nat) (off : Opnd)
   | gptr (name : String)
   | vec (lanes : Array RV)
+  | agg (elems : Array RV)
+  | slot (name : String) (off : Opnd)
   | none
   deriving Inhabited, Repr
 
@@ -77,6 +79,7 @@ structure LS where
   data : Array Nat := #[]
   accs : Array AccInfo := #[]
   builtins : Std.HashMap String Opnd := {}
+  slotMem : Std.HashMap (String × Int) RV := {}
 
 abbrev LM := StateT LS (Except String)
 
@@ -91,6 +94,12 @@ structure Env where
   L : AIRLean.Sem.Layout
   /-- Loop counters (`ivPhis`): phi name to whether its range is signed. -/
   ivs : Std.HashMap String Bool := {}
+  /-- Non-escaping stack `alloca` byte offsets with at most one constant-offset store. -/
+  singleStoreSlots : Std.HashSet (String × Int) := {}
+  /-- Stack `alloca`s whose address escapes (passed to calls or stored as a value). -/
+  escapingSlots : Std.HashSet String := {}
+  /-- Stack `alloca`s that receive any store or escape (so unforwarded loads are not clean). -/
+  writtenSlots : Std.HashSet String := {}
 
 /-! ### Layout (`Sem.Layout`, as `tests/sem_ref/layout.py`) -/
 
@@ -146,6 +155,20 @@ def dataVal (w : Nat) : LM Opnd := do
   emit (.havoc r lo hi)
   modify fun s => { s with data := s.data.push r }
   return .r r
+
+/-- A value whose computation could not be tracked (an uninlined helper call or an unforwarded
+load from a written stack alloca). Emits a `.havoc` wider than `w` bits followed by `.sext d w`
+so `cleanSet` never proves it clean (avoiding false-clean), while `picker` picks `0` and the
+havoc register is marked `data` so `Run` never reports a spurious `DEFINITE` wrap. -/
+def unprovenVal (w : Nat) : LM Opnd := do
+  let r ← newReg
+  let bw := max 1 (min w 64)
+  let bound : Int := 2 ^ bw
+  emit (.havoc r (-bound) bound)
+  modify fun s => { s with data := s.data.push r }
+  let d ← newReg
+  emit (.sext d bw (.r r))
+  return .r d
 
 def ring (op : ROp) (a b : Opnd) : LM Opnd := do
   match a, b with
@@ -289,18 +312,61 @@ def paramVal (e : Env) (idx : Nat) (p : Param) : LM RV := do
     | none => return .none
 
 /-- Allocate registers for an SSA value of type `t` (phis, values used before defined). -/
-def alloc (e : Env) (name : String) (t : Ty) : LM RV := do
-  match e.m.resolve t with
-  | .int w => return .int w (.r (← newReg))
-  | .ptr _ _ => return .ptr ((e.roots.get? name).join) (.r (← newReg))
-  | .vec n et =>
-    match e.m.resolve et with
-    | .int w => do
-      let mut lanes := #[]
-      for _ in [0:n] do lanes := lanes.push (RV.int w (.r (← newReg)))
-      return .vec lanes
+def allocF (e : Env) (name : String) : Nat → Ty → LM RV
+  | 0, _ => return .none
+  | fuel + 1, t =>
+    match e.m.resolve t with
+    | .int w => return .int w (.r (← newReg))
+    | .ptr _ _ => return .ptr ((e.roots.get? name).join) (.r (← newReg))
+    | .vec n et =>
+      match e.m.resolve et with
+      | .int w => do
+        let mut lanes := #[]
+        for _ in [0:n] do lanes := lanes.push (RV.int w (.r (← newReg)))
+        return .vec lanes
+      | _ => return .none
+    | .struct fs _ => do
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← allocF e name fuel ft)
+      return .agg elems
+    | .arr n et => do
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← allocF e name fuel et)
+        return .agg elems
+      else return .none
     | _ => return .none
-  | _ => return .none
+
+def alloc (e : Env) (name : String) (t : Ty) : LM RV := allocF e name 6 t
+
+def aggGet : RV → List Nat → Option RV
+  | v, [] => some v
+  | .agg elems, idx :: rest => elems[idx]?.bind fun sub => aggGet sub rest
+  | _, _ => none
+
+def aggSet : RV → List Nat → RV → Option RV
+  | _, [], val => some val
+  | .agg elems, idx :: rest, val =>
+    if h : idx < elems.size then
+      (aggSet elems[idx] rest val).map fun sub => .agg (elems.set idx sub h)
+    else none
+  | _, _, _ => none
+
+def aggInitF (e : Env) (fill : Ty → LM RV) : Nat → Ty → LM RV
+  | 0, _ => return .none
+  | fuel + 1, t =>
+    match e.m.resolve t with
+    | .struct fs _ => do
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← aggInitF e fill fuel ft)
+      return .agg elems
+    | .arr n et => do
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← aggInitF e fill fuel et)
+        return .agg elems
+      else return .none
+    | _ => fill t
 
 def lookup (e : Env) (name : String) (t : Ty) : LM RV := do
   match (← get).vals.get? name with
@@ -369,6 +435,34 @@ def gepWith (e : Env) (val : Value → LM RV) (src : Ty) (base : Value) (idx : L
   | .gptr g => return .gptr g
   | _ => return .ptr none (.k 0)
 
+def gepRV (e : Env) (val : Value → LM RV) (src : Ty) (base : Value) (idx : List Value) :
+    LM RV := do
+  match ← val base with
+  | .slot s off =>
+    match idx with
+    | [] => return .slot s off
+    | iv :: rest =>
+      let size := (← lift (info e src)).2.2
+      match ← gepScale val iv size off with
+      | some off =>
+        match ← gepIdx e val src rest off with
+        | some off => return .slot s off
+        | none => return .slot s (.r 0)
+      | none => return .slot s (.r 0)
+  | .ptr root off =>
+    match idx with
+    | [] => return .ptr root off
+    | iv :: rest =>
+      let size := (← lift (info e src)).2.2
+      match ← gepScale val iv size off with
+      | some off =>
+        match ← gepIdx e val src rest off with
+        | some off => return .ptr root off
+        | none => return .ptr none (.k 0)
+      | none => return .ptr none (.k 0)
+  | .gptr g => return .gptr g
+  | _ => return .ptr none (.k 0)
+
 /-- Constant expressions nest at most `valueFuel` deep (deeper ones are unknown values). -/
 def valueFuel : Nat := 32
 
@@ -380,7 +474,7 @@ def valueF (e : Env) : Nat → Value → LM RV
     | none => pure .none
   | _ + 1, .null _ => pure (.ptr none (.k 0))
   | _ + 1, .global n _ => pure (.gptr n)
-  | _ + 1, .undef t | _ + 1, .poison t => do
+  | k + 1, .undef t | k + 1, .poison t => do
     match e.m.resolve t with
     | .int w => return .int w (← dataVal w)
     | .vec n et => match bitsOf e.m et with
@@ -389,26 +483,48 @@ def valueF (e : Env) : Nat → Value → LM RV
         for _ in [0:n] do lanes := lanes.push (RV.int w (← dataVal w))
         return .vec lanes
       | none => return .none
+    | .struct fs _ => do
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← valueF e k (.undef ft))
+      return .agg elems
+    | .arr n et => do
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← valueF e k (.undef et))
+        return .agg elems
+      else return .none
     | _ => return .none
-  | _ + 1, .zero t => do
+  | k + 1, .zero t => do
     match e.m.resolve t with
     | .vec n et => match bitsOf e.m et with
       | some w => return .vec (Array.replicate n (RV.int w (.k 0)))
       | none => return .none
     | .int w => return .int w (.k 0)
+    | .struct fs _ => do
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← valueF e k (.zero ft))
+      return .agg elems
+    | .arr n et => do
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← valueF e k (.zero et))
+        return .agg elems
+      else return .none
     | _ => return .none
   | k + 1, .agg t es => do
     match e.m.resolve t with
     | .vec _ _ => return .vec (← es.toArray.mapM (valueF e k))
+    | .struct _ _ | .arr _ _ => return .agg (← es.toArray.mapM (valueF e k))
     | _ => return .none
   | k + 1, .cexpr _ (.cast op v) => do
     if op == "bitcast" || op == "addrspacecast" then
       match ← valueF e k v with
       | .ptr r o => return .ptr r o
+      | .slot s o => return .slot s o
       | .gptr g => return .gptr g
       | x => return x
     else return .none
-  | k + 1, .cexpr _ (.gep src _ base idx) => gepWith e (valueF e k) src base idx
+  | k + 1, .cexpr _ (.gep src _ base idx) => gepRV e (valueF e k) src base idx
   | _ + 1, _ => pure .none
 
 def value (e : Env) : Value → LM RV := valueF e valueFuel
@@ -466,12 +582,16 @@ def copyLane : RV → RV → LM Unit
   | .int w (.r d), _ => do emit (.copy d (← dataVal w))
   | _, _ => pure ()
 
-/-- Copy a value into the registers of another, lane by lane for vectors (whose lanes are
-scalars). -/
-def copyInto : RV → RV → LM Unit
-  | .vec a, .vec b => do
-    for (x, y) in a.toList.zip b.toList do copyLane x y
-  | x, y => copyLane x y
+/-- Copy a value into the registers of another, recursively for vectors and aggregates. -/
+def copyIntoF : Nat → RV → RV → LM Unit
+  | 0, x, y => copyLane x y
+  | fuel + 1, .vec a, .vec b => do
+    for (x, y) in a.toList.zip b.toList do copyIntoF fuel x y
+  | fuel + 1, .agg a, .agg b => do
+    for (x, y) in a.toList.zip b.toList do copyIntoF fuel x y
+  | _, x, y => copyLane x y
+
+def copyInto (x y : RV) : LM Unit := copyIntoF 6 x y
 
 /-- Bind an SSA name to its value; a name already given registers (used before its
 definition) gets a copy. -/
@@ -602,12 +722,23 @@ def rematDef (e : Env) (again : Value → LM RV) (v : Value) (n : String) (t : T
         | .bitcast | .addrspacecast =>
           match ← again a with
           | .ptr r o => return .ptr ((e.roots.get? n).join |>.orElse fun _ => r) o
+          | .slot s o => return .slot s o
           | _ => value e v
         | _ => value e v
       | .gep src base idx =>
-        match ← gepWith e again src base idx with
+        match ← gepRV e again src base idx with
         | .ptr _ o => return .ptr ((e.roots.get? n).join) o
         | x => return x
+      | .extractvalue agg idxs =>
+        match aggGet (← again agg) idxs with
+        | some r => return r
+        | none => value e v
+      | .insertvalue agg elt idxs =>
+        let a ← again agg
+        let ev ← again elt
+        match aggSet a idxs ev with
+        | some r => return r
+        | none => value e v
       | .freeze a => again a
       | .select c a b =>
         match e.m.resolve t with
@@ -670,8 +801,49 @@ def constLoad (e : Env) (idx off w : Nat) : LM Opnd := do
     let (lo, hi) := srcRange w signed true
     return .r (← source key lo hi e.ctx.recorded)
 
+def unprovenOfF (e : Env) : Nat → Ty → LM RV
+  | 0, _ => return .none
+  | fuel + 1, t =>
+    match e.m.resolve t with
+    | .int w => return .int w (← unprovenVal w)
+    | .vec n et => match bitsOf e.m et with
+      | some w => do
+        let mut lanes := #[]
+        for _ in [0:n] do lanes := lanes.push (RV.int w (← unprovenVal w))
+        return .vec lanes
+      | none => return .none
+    | .struct fs _ => do
+      let mut elems := #[]
+      for ft in fs do elems := elems.push (← unprovenOfF e fuel ft)
+      return .agg elems
+    | .arr n et => do
+      if n ≤ 32 then
+        let mut elems := #[]
+        for _ in [0:n] do elems := elems.push (← unprovenOfF e fuel et)
+        return .agg elems
+      else return .none
+    | .ptr _ _ => return .ptr none (.k 0)
+    | _ => return .none
+
+def unprovenOf (e : Env) (t : Ty) : LM RV := unprovenOfF e 6 t
+
+def invalidateSlot (s : String) : LM Unit := modify fun st =>
+  let m := st.slotMem.fold (fun acc k v => if k.1 == s then acc else acc.insert k v) {}
+  { st with slotMem := m }
+
 def loadVal (e : Env) (t : Ty) (p : Value) : LM RV := do
   let pv ← value e p
+  match pv with
+  | .slot s (.k off) =>
+    if !e.escapingSlots.contains s then
+      if let some sv := (← get).slotMem.get? (s, off) then
+        return sv
+    if e.writtenSlots.contains s then
+      return ← unprovenOf e t
+  | .slot s _ =>
+    if e.writtenSlots.contains s then
+      return ← unprovenOf e t
+  | _ => pure ()
   let space := match p.ty with
     | .ptr _ a => a
     | _ => 0
@@ -819,6 +991,8 @@ def instr (e : Env) (i : Instr) : LM Unit := do
     match ← value e v with
     | .ptr r o => if op == .bitcast || op == .addrspacecast then defn (.ptr r o)
                   else defn (← dataOf e dst)
+    | .slot s o => if op == .bitcast || op == .addrspacecast then defn (.slot s o)
+                   else defn (← dataOf e dst)
     | .gptr g => if op == .bitcast || op == .addrspacecast then defn (.gptr g)
                  else defn (← dataOf e dst)
     | .vec xs =>
@@ -838,11 +1012,19 @@ def instr (e : Env) (i : Instr) : LM Unit := do
       let (lo, hi) : Int × Int := if signed then (-2 ^ (w - 1), 2 ^ (w - 1) - 1) else (0, 2 ^ w - 1)
       emit (.assume (.rng (.r d) lo hi))
     | _, _ => pure ()
-  | .gep src base idx => defn (← gepWith e (value e) src base idx)
+  | .gep src base idx => defn (← gepRV e (value e) src base idx)
   | .load t p _ => do
     access e "load" p t
     defn (← loadVal e t p)
-  | .store v p _ => access e "store" p v.ty
+  | .store v p _ => do
+    access e "store" p v.ty
+    match ← value e p with
+    | .slot s (.k off) =>
+      if !e.escapingSlots.contains s then
+        let sv ← value e v
+        modify fun st => { st with slotMem := st.slotMem.insert (s, off) sv }
+    | .slot s _ => invalidateSlot s
+    | _ => pure ()
   | .atomicrmw _ p v _ => do
     access e "atomicrmw" p v.ty
     defn (← dataOf e i.ty)
@@ -860,10 +1042,30 @@ def instr (e : Env) (i : Instr) : LM Unit := do
         (fun q => callee.startsWith q)
       if !skip then
         for a in args do
+          match ← value e a with
+          | .slot s _ => invalidateSlot s
+          | _ => pure ()
           match a.ty with
           | .ptr pt as => if as == 1 || as == 2 then access e s!"call {callee}" a pt else pure ()
           | _ => pure ()
-      if i.res.isSome then defn (← dataOf e i.ty)
+      if i.res.isSome then
+        let uninlined := !skip && ((e.m.function? callee).isSome ||
+          !(callee.startsWith "air." || callee.startsWith "llvm."))
+        if uninlined then defn (← unprovenOf e i.ty)
+        else defn (← dataOf e i.ty)
+  | .extractvalue agg idxs =>
+    match aggGet (← value e agg) idxs with
+    | some r => defn r
+    | none => defn (← unprovenOf e i.ty)
+  | .insertvalue agg elt idxs =>
+    let a0 ← value e agg
+    let a ← match a0 with
+      | .agg _ => pure a0
+      | _ => aggInitF e (dataOf e) 6 i.ty
+    let ev ← value e elt
+    match aggSet a idxs ev with
+    | some r => defn r
+    | none => defn (← unprovenOf e i.ty)
   | .extractelement v idx =>
     match ← value e v, ← value e idx with
     | .vec xs, .int _ (.k k) =>
@@ -891,7 +1093,7 @@ def instr (e : Env) (i : Instr) : LM Unit := do
         | none => out := out.push (← dataOf e et)
       defn (.vec out)
     | _, _ => defn (← dataOf e i.ty)
-  | .alloca _ _ _ => defn (.ptr none (.k 0))
+  | .alloca _ _ _ => defn (.slot res (.k 0))
   | .fcmp _ _ _ => defn (← dataOf e i.ty)
   | _ => if i.res.isSome then defn (← dataOf e i.ty) else pure ()
 
@@ -902,9 +1104,13 @@ def laneMoves : RV → RV → List (Nat × Opnd)
   | .ptr _ (.r d), .ptr _ o => [(d, o)]
   | _, _ => []
 
-def phiMoves : RV → RV → List (Nat × Opnd)
-  | .vec a, .vec b => (a.toList.zip b.toList).flatMap fun (x, y) => laneMoves x y
-  | x, y => laneMoves x y
+def phiMovesF : Nat → RV → RV → List (Nat × Opnd)
+  | 0, x, y => laneMoves x y
+  | fuel + 1, .vec a, .vec b => (a.toList.zip b.toList).flatMap fun (x, y) => phiMovesF fuel x y
+  | fuel + 1, .agg a, .agg b => (a.toList.zip b.toList).flatMap fun (x, y) => phiMovesF fuel x y
+  | _, x, y => laneMoves x y
+
+def phiMoves (x y : RV) : List (Nat × Opnd) := phiMovesF 6 x y
 
 def edge (e : Env) (from_ to : String) : LM Edge := do
   let tgt ← match e.labels.get? to with
@@ -1174,6 +1380,117 @@ def freeAssumes : LM Unit := do
       if let (some tid, some lid) := (g "tid", g "lid") then
         emitPost (.assume (.cmp .eq 64 tid (← ringPost .add prod lid)))
 
+/-- Pre-scan `alloca` slots in `f`: classify escaping slots (passed to calls or stored as
+pointer values), written slots, and `(slot, byteOffset)` pairs with a single constant-offset
+store across the entire function (whose forwarded values stay sound across block boundaries). -/
+def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout) :
+    Std.HashSet (String × Int) × Std.HashSet String × Std.HashSet String := Id.run do
+  let mut slotOf : Std.HashMap String (String × Option Int) := {}
+  for b in f.blocks do
+    for i in b.instrs do
+      if let some r := i.res then
+        match i.op with
+        | .alloca _ _ _ => slotOf := slotOf.insert r (r, some 0)
+        | _ => pure ()
+  let gepConstOff (src : Ty) (idx : List Value) : Option Int := Id.run do
+    match idx with
+    | [] => return some 0
+    | iv :: rest =>
+      let .int _ k0 := iv | return none
+      let .ok i0 := L.info src | return none
+      let mut off : Int := k0 * i0.alloc
+      let mut curTy := src
+      for iv' in rest do
+        match m.resolve curTy with
+        | .struct fs packed =>
+          let .int _ k := iv' | return none
+          let .ok offs := L.fieldOffsets fs packed | return none
+          let some fo := offs[k.toNat]? | return none
+          let some ft := fs[k.toNat]? | return none
+          off := off + fo
+          curTy := ft
+        | .arr _ et =>
+          let .int _ k := iv' | return none
+          let .ok ei := L.info et | return none
+          off := off + k * ei.alloc
+          curTy := et
+        | .vec _ et =>
+          let .int _ k := iv' | return none
+          let .ok ei := L.info et | return none
+          off := off + k * ei.size
+          curTy := et
+        | _ => return none
+      return some off
+  -- Propagate slot provenance through GEP / bitcast / addrspacecast
+  for _ in [0:4] do
+    let mut changed := false
+    for b in f.blocks do
+      for i in b.instrs do
+        if let some r := i.res then
+          let derived : Option (String × Option Int) := match i.op with
+            | .gep src (.local bn _) idx =>
+              (slotOf.get? bn).map fun (s, bo) =>
+                match bo, gepConstOff src idx with
+                | some b0, some d0 => (s, some (b0 + d0))
+                | _, _ => (s, none)
+            | .cast .bitcast (.local bn _) _ | .cast .addrspacecast (.local bn _) _ =>
+              slotOf.get? bn
+            | _ => none
+          if let some x := derived then
+            if slotOf.get? r != some x then
+              slotOf := slotOf.insert r x
+              changed := true
+    if !changed then break
+  let mut escaping : Std.HashSet String := {}
+  let mut written : Std.HashSet String := {}
+  let mut dynWritten : Std.HashSet String := {}
+  let mut counts : Std.HashMap (String × Int) Nat := {}
+  let mut storeBlk : Std.HashMap (String × Int) Nat := {}
+  let mut inLoopBlk : Array Bool := Array.replicate f.blocks.size false
+  -- Any block with a back-edge (target index ≤ source index in RPO/IR order) could execute multiple times
+  let mut lblIdx : Std.HashMap String Nat := {}
+  for h : bi in [0:f.blocks.size] do lblIdx := lblIdx.insert f.blocks[bi].label bi
+  for h : bi in [0:f.blocks.size] do
+    for t in (f.blocks[bi].instrs.back?.map succs).getD [] do
+      if let some ti := lblIdx.get? t then
+        if ti ≤ bi then
+          for j in [ti:bi + 1] do
+            inLoopBlk := inLoopBlk.setIfInBounds j true
+  for h : bi in [0:f.blocks.size] do
+    let b := f.blocks[bi]
+    for i in b.instrs do
+      match i.op with
+      | .store v p _ =>
+        if let .local vn _ := v then
+          if let some (s, _) := slotOf.get? vn then
+            escaping := escaping.insert s
+            written := written.insert s
+        if let .local pn _ := p then
+          if let some (s, off?) := slotOf.get? pn then
+            written := written.insert s
+            match off? with
+            | some off =>
+              let k := (s, off)
+              counts := counts.insert k (counts.getD k 0 + 1)
+              storeBlk := storeBlk.insert k bi
+            | none => dynWritten := dynWritten.insert s
+      | .call callee _ args _ =>
+        let skip := ["llvm.lifetime", "llvm.dbg", "llvm.assume", "air.is_uniform"].any
+          (fun q => callee.startsWith q)
+        if !skip then
+          for a in args do
+            if let .local an _ := a then
+              if let some (s, _) := slotOf.get? an then
+                escaping := escaping.insert s
+                written := written.insert s
+      | _ => pure ()
+  let mut single : Std.HashSet (String × Int) := {}
+  for (k, c) in counts.toList do
+    if c == 1 && !escaping.contains k.1 && !dynWritten.contains k.1 &&
+       !inLoopBlk.getD (storeBlk.getD k 0) true then
+      single := single.insert k
+  return (single, escaping, written)
+
 def lowerKernel (m : Module) (kname : String) (ctx : Ctx) : Except String Lowered := do
   let f ← match m.function? kname with
     | some f => pure f
@@ -1189,15 +1506,21 @@ def lowerKernel (m : Module) (kname : String) (ctx : Ctx) : Except String Lowere
     labels := labels.insert b.label bi
     for i in b.instrs do
       if let some r := i.res then defs := defs.insert r i
+  let L := AIRLean.Sem.Layout.ofModule m
+  let (singleStoreSlots, escapingSlots, writtenSlots) := analyzeAllocas m f L
   let e : Env := { m, f, k, ctx, defs, labels, roots := computeRoots m f k,
-                   L := AIRLean.Sem.Layout.ofModule m, ivs := ivPhis f defs labels }
+                   L, ivs := ivPhis f defs labels,
+                   singleStoreSlots, escapingSlots, writtenSlots }
   let n := f.blocks.size
   let go : LM (Array (List (Cond × Edge))) := do
     if ctx.recorded then recordedPrelude ctx
     let mut terms := #[]
     for h : bi in [0:n] do
       let b := f.blocks[bi]
-      modify fun s => { s with cur := bi }
+      modify fun s =>
+        let kept := if bi == 0 then s.slotMem else
+          s.slotMem.fold (fun acc k v => if e.singleStoreSlots.contains k then acc.insert k v else acc) {}
+        { s with cur := bi, slotMem := kept }
       let body := b.instrs.pop
       for i in body do instr e i
       match b.instrs.back? with

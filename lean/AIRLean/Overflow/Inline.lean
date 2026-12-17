@@ -136,7 +136,7 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
         let mut newBlocks : Array Block := #[]
         let mut termMap : Std.HashMap String String := {}
         let mut callsDone : Nat := 0
-        let mut totalBlocks : Nat := f.blocks.size
+        let mut addedBlocks : Nat := 0
         let mut anyInlined : Bool := false
 
         for origBlk in f.blocks do
@@ -153,7 +153,7 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
                      (i.res.isNone || rawCallee.ret == i.ty) &&
                      returnsCompatible rawCallee i.res.isSome then
                     let gInl := inlineFn fns maxCalls maxBlocks depth (callee :: active) rawCallee
-                    if totalBlocks + gInl.blocks.size + 1 ≤ maxBlocks &&
+                    if addedBlocks + gInl.blocks.size + 1 ≤ maxBlocks &&
                        returnsCompatible gInl i.res.isSome then
                       let pfx := s!"__inl_{depth + 1}_{callsDone}_"
                       let contLbl := s!"{pfx}cont"
@@ -170,7 +170,7 @@ def inlineFn (fns : Std.HashMap String Function) (maxCalls maxBlocks : Nat) :
                           #[{ res := some dst, ty := i.ty, op := .phi rets, line := i.line }]
                         | none => #[]
                       callsDone := callsDone + 1
-                      totalBlocks := totalBlocks + gInl.blocks.size + 1
+                      addedBlocks := addedBlocks + gInl.blocks.size + 1
                       anyInlined := true
                       inlinedHere := true
             if !inlinedHere then
