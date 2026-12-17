@@ -1522,6 +1522,8 @@ structure Hooks where
   uninitUnknown : Bool := false
   /-- Scheduling keys (`Eval.prioOf`) for tensor `run` call lines (`tensorPrios`). -/
   tprios : Std.HashMap Nat Nat := {}
+  /-- Private (`addrspace(0)` `alloca`) misaligned-access watcher: `(witnessThreadIdx, line, align)`. -/
+  privMisaligned : Option (Nat × Nat × Nat) := none
 
 /-- Is `e` a plain atomic store (`air.atomic.*.store`), whose result and new value do not rest
 on the bytes it replaces? -/
@@ -1880,6 +1882,46 @@ def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel 
       return (e, t', pm', u', clearIvs ivs)
   return (.fault .budget 0, t, pm, u, ivs)
 
+/-- Single-thread run loop watching private (`addrspace(0)` `alloca`) loads/stores at `watchLine`
+for alignment `align`, recording `(seenDelta, hitsDelta)` on in-bounds accesses (matching
+`Finder.lean`'s private-memory alignment check). -/
+def runEventPrivMis {P : Type} (ops : Ops P) (q : Eval.Prog) (cd : GroupEval.Codec)
+    (watchLine align : Nat) (fuel : Nat) (t0 : Eval.Thread) (pm0 : P) :
+    ThreadEvent × Eval.Thread × P × Bool × Nat × Nat := Id.run do
+  let mut t := t0
+  let mut pm := pm0
+  let mut u := false
+  let mut seen := 0
+  let mut hits := 0
+  let mut k := fuel
+  while k > 0 do
+    k := k - 1
+    let ins := (q.fns.getD t.fn default).code.getD t.pc default
+    let privAccess : Option (Ty × Int × Nat) :=
+      if ins.line != watchLine || 16 < align then none
+      else match ins.op with
+        | .load ty a (some al) | .store ty _ a (some al) =>
+          if al != align then none
+          else match Eval.fetch t.regs a with
+            | .ptr 0 ptr => some (ty, ptr.off, al)
+            | _ => none
+        | _ => none
+    match Eval.step ops q unknownHook t pm u with
+    | .next t' pm' u' =>
+      if let some (ty, off, al) := privAccess then
+        let elem : Int := match ty with
+          | .vec _ e => cd.size e
+          | _ => 0
+        seen := seen + 1
+        if off % al != 0 && !(0 < elem && elem < al && off % elem == 0) then
+          hits := hits + 1
+      t := t'
+      pm := pm'
+      u := u'
+    | .stop e t' pm' u' =>
+      return (e, t', pm', u', seen, hits)
+  return (.fault .budget 0, t, pm, u, seen, hits)
+
 /-- Thread `rt` up to its next scheduler request (`GroupEval.next`), going past the faults the
 interpreter goes past unless `want` (thread index, line, fault) says to stop there. `k` bounds
 the evaluator runs. -/
@@ -1892,14 +1934,28 @@ def rgo (q : Eval.Prog) (hasSpecUlp : Bool := false) : Nat → RTh P → Group.Y
       let lim := match rt.th.stepCap with
         | some c => min c cap
         | none => cap
-      let (e, t, pm, u, ivs') :=
-        if hasSpecUlp then
-          runEventSpecUlp ops q cd.ftz (lim - rt.th.t.steps) rt.th.t rt.th.pm rt.ivs
-        else
-          let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
-          (e, t, pm, u, rt.ivs)
+      let (e, t, pm, u, ivs', pSeen, pHits) :=
+        match hk.privMisaligned with
+        | some (witIdx, wLine, wAlign) =>
+          if rt.idx == witIdx && !hasSpecUlp then
+            let (e, t, pm, u, ps, ph) := runEventPrivMis ops q cd wLine wAlign (lim - rt.th.t.steps) rt.th.t rt.th.pm
+            (e, t, pm, u, rt.ivs, ps, ph)
+          else if hasSpecUlp then
+            let (e, t, pm, u, ivs') := runEventSpecUlp ops q cd.ftz (lim - rt.th.t.steps) rt.th.t rt.th.pm rt.ivs
+            (e, t, pm, u, ivs', 0, 0)
+          else
+            let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
+            (e, t, pm, u, rt.ivs, 0, 0)
+        | none =>
+          if hasSpecUlp then
+            let (e, t, pm, u, ivs') := runEventSpecUlp ops q cd.ftz (lim - rt.th.t.steps) rt.th.t rt.th.pm rt.ivs
+            (e, t, pm, u, ivs', 0, 0)
+          else
+            let (e, t, pm, u) := Eval.runEvent ops q unknownHook (lim - rt.th.t.steps) rt.th.t rt.th.pm false
+            (e, t, pm, u, rt.ivs, 0, 0)
       let e := gaEvent ga e
-      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u, ivs := ivs' }
+      let rt := { rt with th := { rt.th with t, pm }, chose := rt.chose || u, ivs := ivs',
+                          seen := rt.seen + pSeen, hits := rt.hits + pHits }
       let rt := watchRTh hk rt e
       let line := evLine e
       if let some (name, rty, args, tline, th) := tensorCallOf p ga rt.th e then
@@ -2573,10 +2629,34 @@ def fillValList (ones : Bool) : List Val → Option (List Val)
     pure (v' :: vs')
 end
 
-/-- Whether shared access `e` misses alignment `align` (`none`: not an access of that align):
-its address is its offset plus its allocation's offset in its `MTLBuffer` (`abase`), whose base
-is assumed aligned to 16 bytes, as `Machine.check_access` assumes; a vector access whose
-elements are all naturally aligned is not counted (the interpreter's SUSPECT). -/
+/-- Access byte width and type of an atomic `ThreadEvent` (matching `Finder.fnextAtomic`). -/
+def atomicAlignInfo (cd : GroupEval.Codec) (op : AtomicOp) (ty : Ty) (vals : Array Val) : Nat × Ty :=
+  match op with
+  | .rmw .. => (cd.size ty, ty)
+  | .cmpxchg .. =>
+    let w := match (vals[0]? : Option Val) with
+      | some (.int w _) => w
+      | some (.flt k _) => k.bits
+      | _ => 0
+    (w / 8, .void)
+  | .air name =>
+    let cohTy : Option Ty :=
+      if GroupEval.isCoherentLoad name then some ty
+      else if GroupEval.isCoherentStore name then GroupEval.valTyOf (vals.getD 0 default)
+      else (GroupEval.vecAtomicTy? ((name.splitOn ".").getLastD "")).map fun (vn, ety) => .vec vn ety
+    match cohTy with
+    | some ct => (cd.size ct, ct)
+    | none =>
+      let last := (name.splitOn ".").getLastD ""
+      let w := match GroupEval.fkindOf last with
+        | some k => k.bits
+        | none => ((last.drop 1).toString.toNat?).getD 0
+      (w / 8, .void)
+
+/-- Whether shared access `e` (load, store, or atomic) misses alignment `align` (`none`: not an
+access of that align): its address is its offset plus its allocation's offset in its `MTLBuffer`
+(`abase`), whose base is assumed aligned to 16 bytes, as `Machine.check_access` assumes; a vector
+access whose elements are all naturally aligned is not counted (the interpreter's SUSPECT). -/
 def misalignedAt (cd : GroupEval.Codec) (abase : Array (Nat × Nat)) (align : Nat) :
     ThreadEvent → Option Bool
   | .load ty (.ptr _ q) (some a) _ | .store ty _ (.ptr _ q) (some a) _ =>
@@ -2587,6 +2667,15 @@ def misalignedAt (cd : GroupEval.Codec) (abase : Array (Nat × Nat)) (align : Na
       | .vec _ e => cd.size e
       | _ => 0
     some (addr % a != 0 && !(0 < elem && elem < a && addr % elem == 0))
+  | .atomic op ty (.ptr _ q) vals _ =>
+    let (n, misTy) := atomicAlignInfo cd op ty vals
+    if n != align || n ≤ 1 || 16 < n then none else
+    let base : Int := ((abase.find? (·.1 == q.alloc)).map (·.2)).getD 0
+    let addr := base + q.off
+    let elem : Int := match misTy with
+      | .vec _ e => cd.size e
+      | _ => 0
+    some (addr % n != 0 && !(0 < elem && elem < n && addr % elem == 0))
   | _ => none
 
 /-! ## Non-resident GPU address accesses and proven infinite loops -/
@@ -3425,7 +3514,7 @@ def replay (fill : String) (d : Dispatch) (line : Json) (bytesOf : Binding → B
       | some true => 2
       | some false => 1
       | none => 0
-    match runTg mach.bytes never known { watch } 0 c.tg mem with
+    match runTg mach.bytes never known { watch, privMisaligned := some (wit, c.line, align) } 0 c.tg mem with
     | .error w => return un w
     | .ok (.ok (st, fin)) => return (judgeMisaligned c wit (st.ths.map (·.state)) fin, la.gen)
     | .ok (.error (_, st)) => return (judgeMisaligned c wit (st.ths.map (·.state)) false, la.gen)
