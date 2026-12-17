@@ -475,7 +475,7 @@ def _make(C, ins, name, d):
     # ---------------------------------------------------------------- memory
     if fam == "atomic":
         return _air_atomic(C, ins, name, parts, d)
-    if fam in ("load", "store") and "system_coherent" in parts:
+    if fam in ("load", "store") and ("system_coherent" in parts or "device_coherent" in parts):
         return _coherent(C, ins, fam, d)
     # ---------------------------------------------------------------- conversions
     if fam == "convert":

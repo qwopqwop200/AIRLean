@@ -1797,18 +1797,27 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
   let regs := ft.sh.regs
   let pa := ft.sh.path
   let airOp := match op with
-    | .air name => (name.splitOn ".")[3]?.getD ""
+    | .air name =>
+      if GroupEval.isCoherentLoad name then "load"
+      else if GroupEval.isCoherentStore name then "store"
+      else (name.splitOn ".")[3]?.getD ""
     | _ => ""
+  let isCoh := match op with
+    | .air name => GroupEval.isCoherentLoad name || GroupEval.isCoherentStore name
+    | _ => false
   -- the address, the value stored (the new one of a compare-exchange), the value compared,
   -- the address of the expected value (`air.atomic` compare-exchange)
   let none' : Option Opnd := none
   let (pO, vO, cO, eO) := match ins.op with
     | .atomicrmw _ _ _ p v => (p, some v, none', none')
     | .cmpxchg _ _ _ _ p a b => (p, some b, some a, none')
-    | .sync _ _ as _ => match airOp with
-      | "load" => (as.getD 0 (.const unset), none', none', none')
-      | "cmpxchg" => (as.getD 0 (.const unset), as[2]?, none', as[1]?)
-      | _ => (as.getD 0 (.const unset), as[1]?, none', none')
+    | .sync k _ as _ =>
+      let cohSt := match k with | .atomic name => GroupEval.isCoherentStore name | _ => false
+      if cohSt then (as.getD 1 (.const unset), as[0]?, none', none')
+      else match airOp with
+        | "load" => (as.getD 0 (.const unset), none', none', none')
+        | "cmpxchg" => (as.getD 0 (.const unset), as[2]?, none', as[1]?)
+        | _ => (as.getD 0 (.const unset), as[1]?, none', none')
     | _ => (.const unset, none', none', none')
   let sh (o : Option Opnd) : Sh := (o.map fun o => (shOf regs o).summary).getD {}
   -- a non-exact address taints the access and what it may write (`check_access`,
@@ -1834,21 +1843,30 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
   let width (v : Option Val) : Nat := match v with
     | some (.int w _) => w
     | _ => 0
-  let fk : Option FKind := match op, ty with
-    | .rmw .., .float k => some k
-    | .air name, _ => GroupEval.fkindOf ((name.splitOn ".").getLastD "")
-    | _, _ => none
-  let w := match op with
-    | .rmw .. => match ty with
+  let cohTy : Option Ty := match op with
+    | .air name =>
+      if GroupEval.isCoherentLoad name then some ty
+      else if GroupEval.isCoherentStore name then GroupEval.valTyOf (vals[0]?.getD default)
+      else none
+    | _ => none
+  let fk : Option FKind := match cohTy, op, ty with
+    | some (.float k), _, _ => some k
+    | some _, _, _ => none
+    | none, .rmw .., .float k => some k
+    | none, .air name, _ => GroupEval.fkindOf ((name.splitOn ".").getLastD "")
+    | _, _, _ => none
+  let w := match cohTy, op with
+    | some ct, _ => c.cd.size ct * 8
+    | none, .rmw .. => match ty with
       | .int w => w
       | .float k => k.bits
       | _ => 0
-    | .cmpxchg .. => width vals[0]?
-    | .air name => match fk with
+    | none, .cmpxchg .. => width vals[0]?
+    | none, .air name => match fk with
       | some k => k.bits
       | none => (((name.splitOn ".").getLastD "").drop 1).toString.toNat?.getD 0
   let n := w / 8
-  let leaf : LTree := .leaf 0 n fk.isNone
+  let leaf : LTree := (cohTy.bind fun ct => ltree c.env.layout 64 ct 0).getD (.leaf 0 n fk.isNone)
   match ptr with
   | .int .. | .flt .. | .poison _ | .undef _ | .vec _ | .agg _ => fail "atomic address" ms fs
   | .ptr _ q =>
@@ -1950,8 +1968,9 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
     | .ok gfs =>
     let fs := { fs with fs := fs.fs ++ gfs }
     -- a misaligned atomic (`check_access` with the access size as alignment)
+    let misTy := cohTy.getD (.int w)
     let fs := if n > 1 && (q.off.toNat + i.abase) % n != 0 then
-        { fs with fs := fs.fs.push (misFnd c.env.layout ft.g.t.ctx line pa a (.int w) q.alloc q.off n i.abase n) }
+        { fs with fs := fs.fs.push (misFnd c.env.layout ft.g.t.ctx line pa a misTy q.alloc q.off n i.abase n) }
       else fs
     let osh := (loadSh cell q.alloc q.off.toNat line leaf).summary
     let ft := noteOrigin ft line (.one osh) false
@@ -1979,10 +1998,12 @@ private def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (in
     let sem : RaceDet.Sem := match ins.op with
       | .atomicrmw _ o .. => (llvmOrd o, 3, 3, true)
       | .cmpxchg o .. => (llvmOrd o, 3, 3, true)
-      | .sync _ _ as _ => match airOp with
-        | "load" => airSem as 1 2 3
-        | "cmpxchg" => airSem as 3 5 6
-        | _ => airSem as 2 3 4
+      | .sync _ _ as _ =>
+        if isCoh then (0, 1, 0, false)
+        else match airOp with
+          | "load" => airSem as 1 2 3
+          | "cmpxchg" => airSem as 3 5 6
+          | _ => airSem as 2 3 4
       | _ => (4, 1, 0, true)
     let p : PendAt := { alloc := q.alloc, off := q.off.toNat, n, space := i.space, osh, ns,
                         fnds := fnds.map fun (f : Fnd) => { f with note }, storeOnly,

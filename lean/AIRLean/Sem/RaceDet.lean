@@ -580,15 +580,16 @@ def maySync (i : Instr) : Bool :=
   match i.op with
   | .fence _ | .atomicrmw .. | .cmpxchg .. => true
   | .call n .. => !(n.startsWith "air." || n.startsWith "llvm.") ||
-      ["air.wg.barrier", "air.atomic.", "air.load.system_coherent", "air.store.system_coherent"].any
-        (n.startsWith ·)
+      ["air.wg.barrier", "air.atomic.", "air.load.system_coherent", "air.store.system_coherent",
+       "air.load.device_coherent", "air.store.device_coherent"].any (n.startsWith ·)
   | _ => false
 
 /-- `machine._uses_atomics`. -/
 def usesAtomics (m : Module) : Bool :=
   m.functions.any fun f =>
     if f.isDecl then
-      ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent"].any (f.name.startsWith ·)
+      ["air.atomic.", "air.load.system_coherent", "air.store.system_coherent",
+       "air.load.device_coherent", "air.store.device_coherent"].any (f.name.startsWith ·)
     else f.blocks.any fun b => b.instrs.any fun i => i.op matches .atomicrmw .. | .cmpxchg .. | .fence _
 
 /-- The local names an instruction reads (Python `Instr.args`, and with `phi` a phi's incoming
@@ -612,7 +613,7 @@ where
 
 /-- An atomic load (`compile._ATOMIC_LOAD`, matched at the start of the name). -/
 def atomicLoad (n : String) : Bool :=
-  n.startsWith "air.load.system_coherent" ||
+  n.startsWith "air.load.system_coherent" || n.startsWith "air.load.device_coherent" ||
     (n.startsWith "air.atomic." && match ((n.drop 11).toString.splitOn ".") with
       | w :: l :: _ => !w.isEmpty && w.all (fun ch => ch.isAlphanum || ch == '_') && l.startsWith "load"
       | _ => false)

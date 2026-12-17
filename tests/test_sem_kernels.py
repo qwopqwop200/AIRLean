@@ -588,3 +588,58 @@ def test_compiled_geom_and_packing_kernel_not_unsupported(k, tmp_path):
         assert_only(r, "oob-write")
     else:
         assert_clean(r)
+
+
+_COHERENT_SRC = """
+#include <metal_stdlib>
+using namespace metal;
+
+kernel void coh_bug(
+    coherent(device) volatile device int* src [[buffer(0)]],
+    coherent(device) volatile device int* dst [[buffer(1)]],
+    uint tid [[thread_position_in_grid]])
+{
+    int v = src[tid];
+    dst[tid + 4] = v + 1;
+}
+
+kernel void coh_ok(
+    coherent(device) volatile device int* src [[buffer(0)]],
+    coherent(device) volatile device int* dst [[buffer(1)]],
+    uint tid [[thread_position_in_grid]])
+{
+    int v = src[tid];
+    dst[tid] = v + 1;
+}
+"""
+
+
+@pytest.mark.toolchain
+@pytest.mark.parametrize("k", ["coh_bug", "coh_ok"])
+def test_coherent_device_msl32_buggy_and_fixed(tmp_path, k):
+    """F1: MSL 3.2 coherent(device) kernels execute without unsupported stops, catch OOB writes,
+    and verify through `airlean-check` witness replay."""
+    import json
+    from airlean import verify
+
+    src = tmp_path / "coh.metal"
+    src.write_text(_COHERENT_SRC)
+    ll = str(compile_metal(src, std="metal3.2"))
+    d = dispatch(k, (4,), (4,), buffers=[
+        buf(0, np.arange(4, dtype=np.int32)),
+        buf(1, np.zeros(4, dtype=np.int32)),
+    ])
+    r = leanstageb.run_dispatch(ll, d)
+    assert r.unsupported is None, r.unsupported
+    if k == "coh_bug":
+        assert_only(r, "oob-write")
+        rec = tmp_path / "coh.jsonl"
+        rec.write_text(d.to_json() + "\n")
+        lines = verify.dispatch_lines(rec, {d.key()})
+        cert = verify.certificate(r.findings[0], d, d, ll, rec, lines[d.key()])
+        cp = tmp_path / "coh.cert.json"
+        cp.write_text(json.dumps(cert))
+        verdict, why = verify.lean_check(cp)
+        assert verdict == verify.VERIFIED, why
+    else:
+        assert_clean(r)

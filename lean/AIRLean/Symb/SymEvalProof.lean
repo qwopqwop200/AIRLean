@@ -141,9 +141,13 @@ def syncOut (s : SThread) (regs : Array Val) (ins : PI) (m : σ) (k : Sync) (rty
   | .simd name consts => .stop (.simd name rty vs consts prio ins.line) (yth s regs ins) m ()
   | .fence => .stop (.fence none vs ins.line) (yth s regs ins) m ()
   | .atomic name =>
-    match address (vs.getD 0 unset) with
+    let (ptrVal, argVals) :=
+      if name.startsWith "air.store.system_coherent." || name.startsWith "air.store.device_coherent." then
+        (vs.getD 1 unset, #[vs.getD 0 unset])
+      else (vs.getD 0 unset, vs.extract 1 vs.size)
+    match address ptrVal with
     | .ok ptr =>
-      .stop (.atomic (.air name) rty ptr (vs.extract 1 vs.size) ins.line) (yth s regs ins) m ()
+      .stop (.atomic (.air name) rty ptr argVals ins.line) (yth s regs ins) m ()
     | .error f => cfault s regs ins m f
 
 theorem step_sync (s : SThread) (regs : Array Val) (m : σ) {k : Sync} {rty : Ty}

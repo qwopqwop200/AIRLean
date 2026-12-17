@@ -718,6 +718,10 @@ def writeTargets (m : Module) (i : Instr) : List (Option Value × Option Nat) :=
             | .void => (args[1]?.map valTy).getD .void
             | t => t
           (some p, size t) :: ps.map fun p => (some p, none)
+        else if callee.startsWith "air.store.system_coherent." ||
+            callee.startsWith "air.store.device_coherent." then
+          let t := (args[0]?.map valTy).getD .void
+          (some p, size t) :: ps.map fun p => (some p, none)
         else ptrs.map fun p => (some p, none)
       | [] => []
   | _ => []

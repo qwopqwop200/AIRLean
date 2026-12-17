@@ -572,8 +572,12 @@ update `t`, its frame and its registers in place.) -/
     | .simd name consts => yield (.simd name rty vs consts prio ins.line)
     | .fence => yield (.fence none vs ins.line)
     | .atomic name =>
-      match address (vs.getD 0 unset) with
-      | .ok ptr => yield (.atomic (.air name) rty ptr (vs.extract 1 vs.size) ins.line)
+      let (ptrVal, argVals) :=
+        if name.startsWith "air.store.system_coherent." || name.startsWith "air.store.device_coherent." then
+          (vs.getD 1 unset, #[vs.getD 0 unset])
+        else (vs.getD 0 unset, vs.extract 1 vs.size)
+      match address ptrVal with
+      | .ok ptr => yield (.atomic (.air name) rty ptr argVals ins.line)
       | .error f => fault f
   | .atomicrmw op ord ty a v =>
     match address (fetch regs a) with
@@ -677,7 +681,11 @@ def syncOf (callee : String) (args : Array Opnd) : Option Sync :=
       callee.startsWith "air.simdgroup_matrix_8x8_multiply_accumulate" then
     some (.simd callee (args.map fun | .const _ => true | .reg _ => false))
   else if callee.startsWith "air.atomic.fence" then some .fence
-  else if callee.startsWith "air.atomic." then some (.atomic callee)
+  else if callee.startsWith "air.atomic." ||
+      callee.startsWith "air.load.system_coherent." ||
+      callee.startsWith "air.store.system_coherent." ||
+      callee.startsWith "air.load.device_coherent." ||
+      callee.startsWith "air.store.device_coherent." then some (.atomic callee)
   else none
 
 /-- The scheduling key of a call site in a block with reverse-post-order index `rpo` at `line`:

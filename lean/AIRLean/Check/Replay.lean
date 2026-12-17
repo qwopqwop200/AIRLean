@@ -1516,7 +1516,8 @@ structure Hooks where
 on the bytes it replaces? -/
 def atomicStore (e : ThreadEvent) : Bool :=
   match e with
-  | .atomic (.air name) .. => (name.splitOn ".")[3]? == some "store"
+  | .atomic (.air name) .. =>
+    GroupEval.isCoherentStore name || (name.splitOn ".")[3]? == some "store"
   | _ => false
 
 /-- Atomic request `y` (any other request unchanged) noting, when the bytes it reads are not all

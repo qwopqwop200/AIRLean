@@ -425,7 +425,8 @@ class FnCompiler:
             name = ins.extra.get("callee", "") or ""
             return not name.startswith(("air.", "llvm.")) or name.startswith(
                 ("air.wg.barrier", "air.atomic.", "air.load.system_coherent",
-                 "air.store.system_coherent"))
+                 "air.store.system_coherent", "air.load.device_coherent",
+                 "air.store.device_coherent"))
         return False
 
     def _is_poll(self, b) -> bool:
@@ -1887,7 +1888,7 @@ def _flag_reads(fn):
     return out
 
 
-_ATOMIC_LOAD = re.compile(r"air\.(atomic\.\w+\.load|load\.system_coherent)")
+_ATOMIC_LOAD = re.compile(r"air\.(atomic\.\w+\.load|load\.(?:system|device)_coherent)")
 _READ_ONLY = re.compile(r"(^|[._])load([._]|$)")    # intrinsics whose pointer arguments are read
 _TEX_READ = re.compile(r"air\.(read|sample|gather|get_\w+|is_null|fence)_texture")  # no texture write
 # instructions without side effects whose closures may run on a copy of a frame (address

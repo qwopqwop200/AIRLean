@@ -7,11 +7,8 @@
    "version": "MLX 0.32.5",
    "source": "mlx.metallib",
    "shipped_kernels": 19723,
-   "blocked_kernels": 3,
-   "by_construct": {
-    "intrinsic air.load.system_coherent.volatile.i32.p1i32": 2,
-    "intrinsic air.store.system_coherent.volatile.i32.p1i32": 2
-   }
+   "blocked_kernels": 0,
+   "by_construct": {}
   },
   "torch": {
    "version": "PyTorch 2.15.0 MPS",

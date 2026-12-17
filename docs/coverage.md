@@ -200,7 +200,7 @@ Metal toolchain `32023.922`); `tests/test_coverage.py` checks that the tables ma
 
 | Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
 |---|---:|---:|---:|---|
-| MLX 0.32.5 | 19,723 | 3 | 99.98% | `air.load.system_coherent.volatile.i32.p1i32` (2), `air.store.system_coherent.volatile.i32.p1i32` (2) |
+| MLX 0.32.5 | 19,723 | 0 | 100.00% | — |
 | PyTorch 2.15.0 MPS | 19,455 | 0 | 100.00% | — |
 | llama.cpp b13115 | 1,643 | 12 | 99.27% | `__tensorops_impl_matmul2d_op_run_tg_b16_dv_b16_tg_f32_v2` (6), `__tensorops_impl_matmul2d_op_run_tg_f16_dv_f16_tg_f32_v2` (6) |
 
