@@ -131,6 +131,8 @@ def versions(lib):
     if lib == "mlx":
         import mlx.core as mx
         return {"mlx": mx.__version__}
+    if lib == "candle":
+        return {"candle": "bridge"}
     import torch
     return {"torch": torch.__version__}
 

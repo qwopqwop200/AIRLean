@@ -1,0 +1,13 @@
+[package]
+name = "airlean-candle-bridge"
+version = "0.1.0"
+edition = "2021"
+description = "Persistent JSON-over-stdio Metal/CPU op bridge for AIRLean CandleBackend differential fuzzing"
+
+[dependencies]
+base64 = "0.22"
+candle-core = { version = "0.8", features = ["metal"] }
+candle-nn = { version = "0.8", features = ["metal"] }
+half = "2.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

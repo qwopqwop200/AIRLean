@@ -2580,7 +2580,7 @@ def build_parser() -> argparse.ArgumentParser:
     rg.set_defaults(fn=cmd_regress)
 
     fz = sub.add_parser("fuzz", description="API-level differential fuzzer (GPU vs float64 reference)")
-    fz.add_argument("--lib", required=False, default=None, choices=["mlx", "torch"])
+    fz.add_argument("--lib", required=False, default=None, choices=["mlx", "torch", "candle"])
     fz.add_argument("--ops", default="", help="comma-separated op names or families")
     fz.add_argument("--budget-minutes", type=float, default=10)
     fz.add_argument("--seed", type=int, default=0)
