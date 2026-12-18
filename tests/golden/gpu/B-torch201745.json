@@ -7,7 +7,7 @@
    "time_limited": false
   },
   {
-   "launch": "torch.sdpa",
+   "launch": "sdpa",
    "tier": "confirmed",
    "kind": "numeric",
    "known": "pytorch#201745"

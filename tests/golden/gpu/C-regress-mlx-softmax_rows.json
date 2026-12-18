@@ -248,6 +248,38 @@
    "not_analysed": null,
    "time_limited": false,
    "findings": []
+  },
+  {
+   "launch": "block_logsumexp_float32#3",
+   "kernel": "block_logsumexp_float32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "block_softmax_float32#3",
+   "kernel": "block_softmax_float32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "looped_logsumexp_float32#2",
+   "kernel": "looped_logsumexp_float32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "looped_softmax_float32#2",
+   "kernel": "looped_softmax_float32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }

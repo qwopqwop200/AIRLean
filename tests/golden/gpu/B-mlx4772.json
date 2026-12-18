@@ -308,6 +308,22 @@
      "line": 120
     }
    ]
+  },
+  {
+   "launch": "layer_normfloat16#4",
+   "kernel": "layer_normfloat16",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#6",
+   "kernel": "rbitsc",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }

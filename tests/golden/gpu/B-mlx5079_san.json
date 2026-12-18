@@ -44,6 +44,14 @@
      "line": 386
     }
    ]
+  },
+  {
+   "launch": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_s#2",
+   "kernel": "implicit_gemm_conv_2d_float32_bm32_bn8_bk16_wm4_wn1_channel_l_filter_s",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }

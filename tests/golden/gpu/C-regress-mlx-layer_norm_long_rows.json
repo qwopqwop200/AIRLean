@@ -96,6 +96,22 @@
    "not_analysed": null,
    "time_limited": false,
    "findings": []
+  },
+  {
+   "launch": "layer_normfloat32#2",
+   "kernel": "layer_normfloat32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#3",
+   "kernel": "rbitsc",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }
