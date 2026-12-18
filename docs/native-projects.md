@@ -75,10 +75,11 @@ Variables** (with **Disable Library Validation** or ad-hoc signing enabled), the
 
 See [examples/native/cargo_metal/](../examples/native/cargo_metal/) and `airlean.targets.candle`.
 
-Build test executables without running them, then record each compiled binary directly:
+Build test executables without running them, then record each compiled binary directly (add
+`--features metal` for crates such as `candle` that gate Metal behind a Cargo feature):
 
 ```bash
-BINS=$(cargo test --features metal --no-run --message-format=json \
+BINS=$(cargo test --no-run --message-format=json \
   | python3 -c 'import json,sys; print("\n".join(m["executable"] for l in sys.stdin if l.startswith("{") for m in [json.loads(l)] if m.get("reason")=="compiler-artifact" and m.get("executable")))')
 
 for bin in $BINS; do
