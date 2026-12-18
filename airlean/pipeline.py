@@ -119,10 +119,15 @@ def compile_flags_for_options(opts: dict) -> tuple[Optional[str], bool, list]:
         fast = mode == 2
         extra.append(f"-fmetal-math-mode={_MATH_MODES[mode]}")
     else:
-        fast = bool(opts.get("fastMathEnabled", False))
+        # Metal's default MTLCompileOptions (and options:nil) enables fast math.
+        fast = bool(opts.get("fastMathEnabled", True))
     fp = opts.get("mathFloatingPointFunctions")
     if isinstance(fp, int) and fp in _FP32_FUNCS:
         extra.append(f"-fmetal-math-fp32-functions={_FP32_FUNCS[fp]}")
+    if opts.get("preserveInvariance"):
+        extra.append("-fpreserve-invariance")
+    if opts.get("optimizationLevel") == 1:
+        extra.append("-Os")
     return std, fast, extra
 
 

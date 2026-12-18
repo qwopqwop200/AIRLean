@@ -77,6 +77,12 @@ def test_language_versions_before_metal_3_name_the_platform():
     """MTLCompileOptions.new() records languageVersion 2.3; `-std=metal2.3` is not a standard."""
     assert compile_flags_for_options({"languageVersion": (2 << 16) | 3})[0] == "macos-metal2.3"
     assert compile_flags_for_options({"languageVersionStr": "3.1"})[0] == "metal3.1"
+    # Metal options:nil ({}) defaults to fast math; explicit safe/false disables it.
+    assert compile_flags_for_options({})[1] is True
+    assert compile_flags_for_options({"fastMathEnabled": False})[1] is False
+    assert compile_flags_for_options({"mathMode": 0})[1] is False
+    _, _, extra = compile_flags_for_options({"preserveInvariance": True, "optimizationLevel": 1})
+    assert "-fpreserve-invariance" in extra and "-Os" in extra
 
 
 @pytest.mark.toolchain

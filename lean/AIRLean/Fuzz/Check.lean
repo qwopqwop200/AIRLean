@@ -352,13 +352,15 @@ def ivMul (I J : Iv) : Iv :=
   let ps := [I.lo * J.lo, I.lo * J.hi, I.hi * J.lo, I.hi * J.hi]
   ⟨ps.foldl min (I.lo * J.lo), ps.foldl max (I.lo * J.lo)⟩
 
-/-- Ulps of the result the fuzzer allows per elementwise op (`ops_elem`; library functions
-16, Metal's precise functions are within 4-5). -/
+/-- Ulps of the result the fuzzer allows per elementwise op (`ops_elem`; `exp` allows 128 ULP to
+cover M4-measured fast `exp` at 63.3 ULP without relying on Python margin; Metal's precise
+functions are within 4-5). -/
 def elemUlps : String → Option Rat
   | "add" | "subtract" | "multiply" | "square" => some 1
   | "divide" | "reciprocal" | "sqrt" => some 4
   | "rsqrt" => some 8
-  | "exp" | "log" => some 16
+  | "exp" => some 128
+  | "log" => some 16
   | "maximum" | "minimum" | "abs" | "negative" => some 0
   | "remainder" => some 2
   | _ => none

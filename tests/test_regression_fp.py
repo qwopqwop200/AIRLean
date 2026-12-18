@@ -575,3 +575,48 @@ def test_gpu_validation_on_unchained_inputs_is_suspect(monkeypatch):
 
     assert tiers(a_valid=False) == [("oob-read", SUSPECT)]
     assert tiers(a_valid=True) == [("oob-read", CONFIRMED)]
+
+
+def test_fast_tanh_and_fast_exp_ulp_bounds_avoid_false_definite(engine):
+    """M4 measured fast_tanh deviates by up to 19,270 ULP and fast_exp by up to 63.3 ULP.
+    An fptosi/fcmp derived from fast_tanh or from fast_exp within the 128-ULP error band
+    must never produce a DEFINITE finding; a clearly out-of-bounds fast_exp still stays DEFINITE."""
+    # fast_tanh(0.55) ~ 0.50052 -> * 8.0 ~ 4.004: must NOT be DEFINITE (fast_tanh error is unbounded)
+    m_tanh = kernel(
+        """  %p = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %fb = bitcast i32 addrspace(1)* %p to float addrspace(1)*
+  %x = load float, float addrspace(1)* %fb, align 4
+  %t = call float @air.fast_tanh.f32(float %x)
+  %s = fmul float %t, 8.000000e+00
+  %idx = fptosi float %s to i32
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 %gid, i32 addrspace(1)* %q, align 4
+  ret void""",
+        decls="declare float @air.fast_tanh.f32(float)\n",
+    )
+    inp_tanh = np.array([0.55, 0.0, 0.0, 0.0], dtype=np.float32).view(np.int32)
+    r_tanh = run(m_tanh, dispatch(4, inp=inp_tanh))
+    assert bugs(r_tanh) == [], r_tanh.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_tanh.findings), r_tanh.findings
+
+    # fast_exp(x) near 4.0 (within 128 ULP of 4.0): must NOT be DEFINITE, while exp(5.0) (~148) is DEFINITE
+    m_exp = kernel(
+        """  %p = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %fb = bitcast i32 addrspace(1)* %p to float addrspace(1)*
+  %x = load float, float addrspace(1)* %fb, align 4
+  %e = call float @air.fast_exp.f32(float %x)
+  %idx = fptosi float %e to i32
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 %gid, i32 addrspace(1)* %q, align 4
+  ret void""",
+        decls="declare float @air.fast_exp.f32(float)\n",
+    )
+    # ln(4) + 1e-6 -> exp ~ 4.000004 (within 128 ULP of 4.0, where 1 ULP at 4.0 is 4.77e-7 -> 128 ULP = 6.1e-5)
+    inp_edge = np.array([1.386296, 0.0, 0.0, 0.0], dtype=np.float32).view(np.int32)
+    r_edge = run(m_exp, dispatch(4, inp=inp_edge))
+    assert bugs(r_edge) == [], r_edge.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_edge.findings), r_edge.findings
+
+    inp_far = np.array([5.0, 0.0, 0.0, 0.0], dtype=np.float32).view(np.int32)
+    r_far = run(m_exp, dispatch(4, inp=inp_far))
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_far.findings), r_far.findings
