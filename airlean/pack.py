@@ -422,6 +422,9 @@ def _redact_meta_obj(
         for k in ("path", "child", "executable"):
             if isinstance(out.get(k), str):
                 out[k] = _redact_path_str(out[k])
+        if isinstance(out.get("cmd"), str):
+            out["cmd"] = "<redacted>"
+            out.pop("cmd_len", None)
     return _redact_tree(out)
 
 
@@ -575,17 +578,24 @@ def unpack_recording(
     dst.mkdir(parents=True, exist_ok=True)
 
     with tarfile.open(arc, "r:*") as tf:
-        members = tf.getmembers()
-        if len(members) > max_members:
-            raise ToolError(f"{archive_path}: archive has {len(members)} members, above cap of {max_members}")
+        member_count = 0
         declared_total = 0
-        for m in members:
+        total_written = 0
+        while True:
+            m = tf.next()
+            if m is None:
+                break
+            member_count += 1
+            if member_count > max_members:
+                raise ToolError(f"{archive_path}: archive has >{max_members} members, above cap of {max_members}")
             if m.issym() or m.islnk() or m.isdev() or m.isfifo():
                 raise ToolError(f"{archive_path}: refusing special archive member {m.name!r}")
             target = (dst / m.name).resolve()
             if target != dst and not target.is_relative_to(dst):
                 raise ToolError(f"{archive_path}: refusing path traversal member {m.name!r}")
-            if m.isfile():
+            if m.isdir():
+                target.mkdir(parents=True, exist_ok=True)
+            elif m.isfile():
                 if m.size < 0 or m.size > max_member_bytes:
                     raise ToolError(
                         f"{archive_path}: member {m.name!r} size {m.size} exceeds cap of {max_member_bytes}"
@@ -595,12 +605,6 @@ def unpack_recording(
                     raise ToolError(
                         f"{archive_path}: total extracted size {declared_total} exceeds cap of {max_total_bytes}"
                     )
-        total_written = 0
-        for m in members:
-            target = (dst / m.name).resolve()
-            if m.isdir():
-                target.mkdir(parents=True, exist_ok=True)
-            elif m.isfile():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 src_fh = tf.extractfile(m)
                 if src_fh is None:

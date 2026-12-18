@@ -112,7 +112,15 @@ def library(path) -> Path:
         raise ValueError(f"{path}: the recording's libs/ folder is a symbolic link (refused with --untrusted)")
     if not p.is_relative_to(libs.resolve()):
         raise ValueError(f"{path} lies outside the recording's libs/ folder (refused with --untrusted)")
-    st = p.stat()
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(p, flags)
+    except OSError as exc:
+        raise ValueError(f"{path} cannot be opened safely (refused with --untrusted): {exc}") from exc
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
     if not stat.S_ISREG(st.st_mode):
         raise ValueError(f"{path} is not a regular file (refused with --untrusted)")
     if st.st_size > MAX_LIBRARY:

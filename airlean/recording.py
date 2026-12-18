@@ -1610,13 +1610,18 @@ def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
             im["validation"].append(m["message"])
         elif what == "late-residency" and isinstance(m.get("seqs"), list):
             im["late_residency"].update(x for x in m["seqs"] if type(x) is int)
+        elif what == "rotated" and isinstance(m.get("path"), str):
+            if m["path"] not in im["rotated"]:
+                im["rotated"].append(m["path"])
         elif label.startswith(LIB_MARK):
             try:
                 im["torch_mode"] = json.loads(label[len(LIB_MARK):]).get("mode") is True
             except (ValueError, AttributeError, RecursionError):
                 pass
         elif label:
-            im["rotated"].append(label[len(ROTATED_MARK):])
+            rp = label[len(ROTATED_MARK):]
+            if rp not in im["rotated"]:
+                im["rotated"].append(rp)
     for im in res.values():
         if im["starts"] > 1:
             im["start"] = im["exit"] = None

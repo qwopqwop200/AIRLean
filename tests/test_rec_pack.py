@@ -353,3 +353,40 @@ def test_rec_pack_redacts_nested_paths_and_rejects_malformed_unpack(tmp_path: Pa
     fake_dylib.chmod(0o700)
     recorder._check_cached_dylib(fake_dylib)
 
+
+def test_pack_redacts_shell_note_cmd_and_unpack_streams_member_cap(tmp_path: Path):
+    """S2/S4: pack redacts `cmd` in `unrecorded-child` notes; unpack stops at max_members."""
+    from airlean.errors import ToolError
+
+    rec = tmp_path / "shell.jsonl"
+    rec.write_text("", encoding="utf-8")
+    meta = Path(f"{rec}.meta.jsonl")
+    meta.write_text(
+        json.dumps({"pid": 1, "epoch": 0, "phase": "start", "format": "airlean-recording",
+                    "format_version": "2.5", "dispatches": 0, "command_buffers": 0}) + "\n"
+        + json.dumps({"pid": 1, "epoch": 0, "phase": "note", "what": "unrecorded-child",
+                      "path": "/bin/sh", "why": "protected",
+                      "cmd": "curl -H 'Authorization: Bearer SUPER_SECRET_TOKEN_999' https://example.com",
+                      "cmd_len": 78}) + "\n"
+        + json.dumps({"pid": 1, "epoch": 0, "phase": "exit", "dispatches": 0, "command_buffers": 0}) + "\n",
+        encoding="utf-8",
+    )
+    arc = tmp_path / "shell.tar.gz"
+    pack_recording(rec, arc)
+    unpacked = unpack_recording(arc, tmp_path / "unpacked")
+    meta_text = Path(f"{unpacked}.meta.jsonl").read_text(encoding="utf-8")
+    assert "SUPER_SECRET_TOKEN_999" not in meta_text
+    assert '"cmd":"<redacted>"' in meta_text
+    assert '"cmd_len"' not in meta_text
+
+    # S4: archive with more members than max_members is rejected via streaming tf.next()
+    bomb = tmp_path / "many.tar.gz"
+    f = tmp_path / "x.txt"
+    f.write_text("hi", encoding="utf-8")
+    with tarfile.open(bomb, "w:gz") as tf:
+        for i in range(6):
+            tf.add(f, arcname=f"m{i}.txt")
+    with pytest.raises(ToolError, match="members, above cap"):
+        unpack_recording(bomb, tmp_path / "many_out", max_members=3)
+
+
