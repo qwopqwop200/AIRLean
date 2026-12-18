@@ -218,6 +218,88 @@ print(out.shape, round(float(mx.mean(out.astype(mx.float32)).item()), 4))
 """
 
 
+_MLX_VLM_SWEEP = """\
+import mlx.core as mx
+import mlx.nn as nn
+
+mx.random.seed({seed})
+dtype = getattr(mx, {dtype!r})
+B, H_IMG, W_IMG, P = {batch}, {img_h}, {img_w}, {patch}
+VD, LD, V = {vis_dim}, {lm_dim}, {vocab}
+SEQ = {seq_len}
+
+class TinySweepVLM(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.patch = nn.Conv2d(3, VD, kernel_size=P, stride=P)
+        self.vnorm = nn.LayerNorm(VD)
+        self.proj = nn.Linear(VD, LD, bias=False)
+        self.emb = nn.Embedding(V, LD)
+        self.lnorm = nn.RMSNorm(LD)
+        self.q = nn.Linear(LD, 64, bias=False)
+        self.k = nn.Linear(LD, 32, bias=False)
+        self.v = nn.Linear(LD, 32, bias=False)
+        self.o = nn.Linear(64, LD, bias=False)
+        self.head = nn.Linear(LD, V, bias=False)
+
+    def __call__(self, img, ids):
+        vis = self.patch(img)
+        b, h, w, c = vis.shape
+        vis = self.proj(self.vnorm(vis.reshape(b, h * w, c)))
+        x = mx.concatenate([vis, self.emb(ids)], axis=1)
+        xn = self.lnorm(x)
+        t = xn.shape[1]
+        q = self.q(xn).reshape(b, t, 2, 32).transpose(0, 2, 1, 3)
+        k = self.k(xn).reshape(b, t, 1, 32).transpose(0, 2, 1, 3)
+        v = self.v(xn).reshape(b, t, 1, 32).transpose(0, 2, 1, 3)
+        a = mx.fast.scaled_dot_product_attention(q, k, v, scale=32 ** -0.5, mask="causal")
+        x = x + self.o(a.transpose(0, 2, 1, 3).reshape(b, t, 64))
+        return self.head(x)
+
+model = TinySweepVLM()
+model.set_dtype(dtype)
+img = mx.random.normal((B, H_IMG, W_IMG, 3)).astype(dtype)
+ids = mx.random.randint(0, V, (B, SEQ))
+out = model(img, ids)
+mx.eval(out)
+print(out.shape, round(float(mx.mean(out.astype(mx.float32)).item()), 4))
+"""
+
+_MLX_AUDIO_SWEEP = """\
+import mlx.core as mx
+import mlx.nn as nn
+
+mx.random.seed({seed})
+dtype = getattr(mx, {dtype!r})
+B, FRAMES, C_IN, C_MID, N_FFT = {batch}, {frames}, {c_in}, {c_mid}, {n_fft}
+
+class TinySweepAudio(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.enc = nn.Conv1d(C_IN, C_MID, kernel_size=5, padding=2)
+        self.norm = nn.LayerNorm(C_MID)
+        self.up = nn.ConvTranspose1d(C_MID, C_IN, kernel_size=4, stride=2, padding=1)
+        self.proj = nn.Linear(C_IN, N_FFT + 2)
+
+    def __call__(self, mel):
+        h = self.norm(nn.silu(self.enc(mel)))
+        h = nn.silu(self.up(h))
+        sp = self.proj(h).astype(mx.float32)
+        nb = N_FFT // 2 + 1
+        mag = mx.exp(mx.clip(sp[:, :, :nb], -4.0, 4.0))
+        phase = sp[:, :, nb:2 * nb]
+        cplx = mag * (mx.cos(phase) + 1j * mx.sin(phase))
+        return mx.fft.irfft(cplx, axis=-1)
+
+model = TinySweepAudio()
+model.set_dtype(dtype)
+mel = mx.random.normal((B, FRAMES, C_IN)).astype(dtype)
+wav = model(mel)
+mx.eval(wav)
+print(wav.shape, round(float(mx.mean(wav).item()), 4))
+"""
+
+
 @dataclass(frozen=True)
 class SweepSpec:
     """One generated random-weight model configuration for tile-remainder sweeps."""
@@ -352,26 +434,63 @@ def make_mlx_conv_mlp(name: str, rng: random.Random, *, dtype: str | None = None
     return SweepSpec(name=name, runtime="mlx", family="conv_mlp", dims=dims, dtype=dt, program=prog)
 
 
+def make_mlx_vlm(name: str, rng: random.Random, *, dtype: str | None = None) -> SweepSpec:
+    dt = dtype or rng.choice(("float16", "bfloat16"))
+    patch = rng.choice((3, 4))
+    dims = {
+        "batch": rng.choice(BATCH_CHOICES),
+        "img_h": patch * rng.choice((5, 7, 9)),
+        "img_w": patch * rng.choice((5, 7, 9)),
+        "patch": patch,
+        "vis_dim": rng.choice(MOD32_REMAINDERS[:4]),
+        "lm_dim": rng.choice(MOD32_REMAINDERS[:4] + MOD4_REMAINDERS[4:]),
+        "seq_len": rng.choice(MOD4_REMAINDERS[:6]),
+        "vocab": rng.choice((65, 97, 131, 193)),
+    }
+    prog = _MLX_VLM_SWEEP.format(seed=rng.randint(0, 10_000), dtype=dt, **dims)
+    return SweepSpec(name=name, runtime="mlx", family="vlm", dims=dims, dtype=dt, program=prog)
+
+
+def make_mlx_audio(name: str, rng: random.Random, *, dtype: str | None = None) -> SweepSpec:
+    dt = dtype or rng.choice(("float16", "bfloat16"))
+    dims = {
+        "batch": rng.choice(BATCH_CHOICES),
+        "frames": rng.choice(MOD32_REMAINDERS[:4] + MOD4_REMAINDERS[3:]),
+        "c_in": rng.choice(MOD4_REMAINDERS[3:8]),
+        "c_mid": rng.choice(MOD32_REMAINDERS[:4]),
+        "n_fft": rng.choice((32, 64)),
+    }
+    prog = _MLX_AUDIO_SWEEP.format(seed=rng.randint(0, 10_000), dtype=dt, **dims)
+    return SweepSpec(name=name, runtime="mlx", family="audio", dims=dims, dtype=dt, program=prog)
+
+
 def generate_sweep(
     count: int = 8,
     *,
     seed: int = 0,
     runtimes: Iterable[str] = ("torch", "mlx"),
+    dtypes: Iterable[str] | None = None,
+    include_multimodal: bool = False,
 ) -> list[SweepSpec]:
     """Generate ``count`` deterministic random-weight models covering tile remainders.
 
     Cycles across the available model families so even small sweeps (e.g. ``count=4``)
     hit ``mod 32``, ``mod 4``, and quantization block boundaries on both runtimes.
+    Pass ``dtypes=("float16", "bfloat16")`` for half-precision sweeps and
+    ``include_multimodal=True`` to include MLX VLM and Kokoro-style audio models.
     """
     rts = tuple(runtimes)
     bad = [r for r in rts if r not in ("torch", "mlx")]
     if bad:
         raise ValueError(f"unsupported sweep runtime(s): {bad}")
+    dt_pool = tuple(dtypes) if dtypes is not None else None
     makers = []
     if "torch" in rts:
         makers.extend([make_torch_transformer, make_torch_conv])
     if "mlx" in rts:
         makers.extend([make_mlx_quant_transformer, make_mlx_conv_mlp])
+        if include_multimodal:
+            makers.extend([make_mlx_vlm, make_mlx_audio])
     if not makers or count <= 0:
         return []
 
@@ -379,8 +498,26 @@ def generate_sweep(
     specs: list[SweepSpec] = []
     for i in range(count):
         maker = makers[i % len(makers)]
-        specs.append(maker(f"sweep_{seed}_{i:02d}_{maker.__name__.removeprefix('make_')}", rng))
+        dt = dt_pool[i % len(dt_pool)] if dt_pool else None
+        specs.append(maker(f"sweep_{seed}_{i:02d}_{maker.__name__.removeprefix('make_')}", rng, dtype=dt))
     return specs
+
+
+def generate_half_precision_sweep(
+    count: int = 8,
+    *,
+    seed: int = 0,
+    runtimes: Iterable[str] = ("torch", "mlx"),
+    include_multimodal: bool = True,
+) -> list[SweepSpec]:
+    """Convenience helper generating strictly `float16` and `bfloat16` random-weight sweep targets."""
+    return generate_sweep(
+        count,
+        seed=seed,
+        runtimes=runtimes,
+        dtypes=("float16", "bfloat16"),
+        include_multimodal=include_multimodal,
+    )
 
 
 def recorded_shapes(recording: Path) -> set[tuple[str, tuple[int, ...], tuple[int, ...]]]:
