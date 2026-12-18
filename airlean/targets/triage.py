@@ -94,9 +94,14 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
                      else None)
         fresh = "REPRODUCED" if _same_error(orig_err, fresh_err) else "NOT_REPRODUCED"
         obs = {"errors": errors, "kb_internal": "", "cpu_error": cpu_error, "fresh": fresh}
-        ok, text = observed.decide("gpu-error", obs)
-        out["tier"] = CONFIRMED if ok else SUSPECT
-        out["triage"] = {"path": "gpu-error", "lean": text, "obs": obs}
+        from .. import findings as FD, seal
+        with seal.ensure_session() as (seal_log, _owned):
+            ok, text = observed.decide("gpu-error", obs)
+            out["tier"] = CONFIRMED if ok else SUSPECT
+            out["triage"] = {"path": "gpu-error", "lean": text, "obs": obs}
+            FD.cap_untested_dict(out, source="gpu-error")
+            seal.verify_dict_records([out], seal_log, source="gpu-error",
+                                     kind_fn=lambda _r: "gpu-error")
         return out
 
     if status == "mismatch":
@@ -118,9 +123,14 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
             "cpu_ok": cpu_ok,
             "fresh": fresh,
         }
-        ok, text = observed.decide("harness", obs)
-        out["tier"] = CONFIRMED if ok else SUSPECT
-        out["triage"] = {"path": "harness", "lean": text, "obs": obs}
+        from .. import findings as FD, seal
+        with seal.ensure_session() as (seal_log, _owned):
+            ok, text = observed.decide("harness", obs)
+            out["tier"] = CONFIRMED if ok else SUSPECT
+            out["triage"] = {"path": "harness", "lean": text, "obs": obs}
+            FD.cap_untested_dict(out, source="harness")
+            seal.verify_dict_records([out], seal_log, source="harness",
+                                     kind_fn=lambda _r: "harness")
         return out
 
     return out

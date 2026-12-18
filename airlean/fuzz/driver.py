@@ -455,6 +455,7 @@ def run_random_ops(
     """Run invariant checks for GPU random-number ops (`airlean.fuzz.random_ops`)."""
     from pathlib import Path
 
+    from airlean import findings as FD, seal
     from airlean.dispatch import CONFIRMED, SUSPECT, Finding
     from airlean.fuzz import random_ops
 
@@ -463,7 +464,12 @@ def run_random_ops(
     out_dir.mkdir(parents=True, exist_ok=True)
     tag = tag if tag is not None else f"_{lib}_random_ops"
     checks = random_ops.checks_for(lib)
-    rows = random_ops.run_suite(lib, seed=seed, fresh=fresh)
+    with seal.ensure_session() as (seal_log, _owned):
+        rows = random_ops.run_suite(lib, seed=seed, fresh=fresh)
+        for r in rows:
+            FD.cap_untested_dict(r, source="random-invariant")
+        seal.verify_dict_records(rows, seal_log, source="random-invariant",
+                                 kind_fn=lambda _r: "random-invariant")
     findings: list[Finding] = []
     for r in rows:
         tier = CONFIRMED if r.get("tier") == CONFIRMED else SUSPECT
@@ -495,6 +501,7 @@ def run_layout_mismatch(
 
     import numpy as np
 
+    from airlean import findings as FD, seal
     from airlean.noninterference import RecordedOp, RecordedTensor, check_recorded_op
 
     status = RunStatus()
@@ -518,59 +525,64 @@ def run_layout_mismatch(
     findings: list = []
     checked = []
 
-    if lib == "mlx":
-        import mlx.core as mx
+    with seal.ensure_session() as (seal_log, _owned):
+        if lib == "mlx":
+            import mlx.core as mx
 
-        def _to_mlx_view(t: RecordedTensor):
-            arr = mx.array(np.frombuffer(t.storage, dtype=np.dtype(t.dtype)))
-            elem_strides = tuple(s // t.itemsize for s in t.strides_bytes)
-            return mx.as_strided(arr, shape=t.shape, strides=elem_strides, offset=t.offset_bytes // t.itemsize)
+            def _to_mlx_view(t: RecordedTensor):
+                arr = mx.array(np.frombuffer(t.storage, dtype=np.dtype(t.dtype)))
+                elem_strides = tuple(s // t.itemsize for s in t.strides_bytes)
+                return mx.as_strided(arr, shape=t.shape, strides=elem_strides, offset=t.offset_bytes // t.itemsize)
 
-        op_fns = {
-            "neg": (lambda x: -x, True),
-            "abs": (lambda x: mx.abs(x), True),
-            "relu": (lambda x: mx.maximum(x, 0), True),
-        }
-        for name, (fn, exact) in op_fns.items():
-            if name not in want:
-                continue
+            op_fns = {
+                "neg": (lambda x: -x, True),
+                "abs": (lambda x: mx.abs(x), True),
+                "relu": (lambda x: mx.maximum(x, 0), True),
+            }
+            for name, (fn, exact) in op_fns.items():
+                if name not in want:
+                    continue
 
-            def _run(ts, fn=fn):
-                y = fn(_to_mlx_view(ts[0]))
-                mx.eval(y)
-                return [np.array(y)]
+                def _run(ts, fn=fn):
+                    y = fn(_to_mlx_view(ts[0]))
+                    mx.eval(y)
+                    return [np.array(y)]
 
-            fs = check_recorded_op(RecordedOp(lib="mlx", op=name, inputs=[rt], run=_run, exact=exact))
-            findings.extend(fs)
-            checked.append({"op": name, "findings": len(fs)})
-    else:
-        import torch
+                fs = check_recorded_op(RecordedOp(lib="mlx", op=name, inputs=[rt], run=_run, exact=exact))
+                findings.extend(fs)
+                checked.append({"op": name, "findings": len(fs)})
+        else:
+            import torch
 
-        dev = "mps" if torch.backends.mps.is_available() else "cpu"
+            dev = "mps" if torch.backends.mps.is_available() else "cpu"
 
-        def _to_torch_view(t: RecordedTensor):
-            arr = torch.from_numpy(np.frombuffer(t.storage, dtype=np.dtype(t.dtype)).copy()).to(dev)
-            elem_strides = tuple(s // t.itemsize for s in t.strides_bytes)
-            return torch.as_strided(arr, size=t.shape, stride=elem_strides, storage_offset=t.offset_bytes // t.itemsize)
+            def _to_torch_view(t: RecordedTensor):
+                arr = torch.from_numpy(np.frombuffer(t.storage, dtype=np.dtype(t.dtype)).copy()).to(dev)
+                elem_strides = tuple(s // t.itemsize for s in t.strides_bytes)
+                return torch.as_strided(arr, size=t.shape, stride=elem_strides,
+                                        storage_offset=t.offset_bytes // t.itemsize)
 
-        op_fns = {
-            "neg": (lambda x: -x, True),
-            "abs": (lambda x: torch.abs(x), True),
-            "relu": (lambda x: torch.relu(x), True),
-        }
-        for name, (fn, exact) in op_fns.items():
-            if name not in want:
-                continue
+            op_fns = {
+                "neg": (lambda x: -x, True),
+                "abs": (lambda x: torch.abs(x), True),
+                "relu": (lambda x: torch.relu(x), True),
+            }
+            for name, (fn, exact) in op_fns.items():
+                if name not in want:
+                    continue
 
-            def _run(ts, fn=fn):
-                y = fn(_to_torch_view(ts[0]))
-                if dev == "mps":
-                    torch.mps.synchronize()
-                return [y.detach().cpu().numpy()]
+                def _run(ts, fn=fn):
+                    y = fn(_to_torch_view(ts[0]))
+                    if dev == "mps":
+                        torch.mps.synchronize()
+                    return [y.detach().cpu().numpy()]
 
-            fs = check_recorded_op(RecordedOp(lib="torch", op=name, inputs=[rt], run=_run, exact=exact))
-            findings.extend(fs)
-            checked.append({"op": name, "findings": len(fs)})
+                fs = check_recorded_op(RecordedOp(lib="torch", op=name, inputs=[rt], run=_run, exact=exact))
+                findings.extend(fs)
+                checked.append({"op": name, "findings": len(fs)})
+        FD.cap_untested(findings)
+        findings = FD.guard_tiers(findings)
+        seal.verify_seals(findings, seal_log)
 
     summary = out_dir / f"layout_mismatch{tag}.json"
     summary.write_text(json.dumps({

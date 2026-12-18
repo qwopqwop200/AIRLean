@@ -698,7 +698,8 @@ def nondet_tier(det: dict, ll: Optional[str], kernel: str = "") -> str:
     atomics (read by verdictcheck from the file, AirFacts.atomicsOf) and the replay rewrote no
     stored pointers and validation reported no out-of-bounds access in the launch, decided by
     verdictcheck (Verdict.nondetTier)."""
-    req = {"op": "nondet", "exact": det.get("inputs_exact") is True, "plain_ok": True, "ll": ll,
+    req = {"op": "nondet", "exact": det.get("inputs_exact") is True,
+           "plain_ok": bool(det.get("plain_ok", True)), "ll": ll,
            "differs": bool(det.get("buffers")), "fixups": bool(det.get("pointer_fixups")),
            "oob": bool(det.get("oob")), "kernel": kernel}
     return verdict.decide("stage A's nondeterminism tier", req)["tier"] or SUSPECT
@@ -1128,7 +1129,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                                      + ("; the replay rewrites GPU addresses stored in its "
                                         "inputs, which may differ between runs" if fixed else "")),
                             dispatch_origin=d.origin,
-                            details=dict(source="gpu-nondeterminism", inputs_exact=exact, buffers=diff,
+                            details=dict(source="gpu-nondeterminism", inputs_exact=exact,
+                                         plain_ok=(plain.status == "ok"), buffers=diff,
                                          pointer_fixups=fixed)))
                         break
         if exact and plain.status == "ok" and apple_origin(d) and not _expired():

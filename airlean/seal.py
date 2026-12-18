@@ -45,6 +45,18 @@ def session():
             leanexe.close_seal(str(log_path))
 
 
+@contextlib.contextmanager
+def ensure_session():
+    """Reuse the active `AIRLEAN_SEAL_LOG` if already inside a `session()`, or open a fresh one.
+    Yields `(log_path, owned)` so standalone non-pipeline entry points always verify seals."""
+    cur = active()
+    if cur:
+        yield Path(cur), False
+        return
+    with session() as log_path:
+        yield log_path, True
+
+
 def _claim(f) -> dict:
     det = dict(getattr(f, "details", None) or {})
     return {
@@ -55,6 +67,47 @@ def _claim(f) -> dict:
         "thread": getattr(f, "thread", None),
         "details": det,
     }
+
+
+def verify_dict_records(records: list[dict], seal_log: Path | str, *, source: str,
+                        kind_fn=None) -> None:
+    """Verify in Lean (`verdictcheck` `verify_seals`) that every CONFIRMED/DEFINITE dict record
+    from a non-pipeline entry point (`large-stride`, `targets.triage`, `ggml_audit`, `random-ops`)
+    has a matching seal record in `seal_log`."""
+    claims = []
+    for r in records:
+        t = str(r.get("tier") or "").lower()
+        if t not in (CONFIRMED, DEFINITE):
+            continue
+        det = dict(r.get("details") or {})
+        det.setdefault("source", source)
+        kind = kind_fn(r) if kind_fn is not None else str(r.get("kind") or source)
+        claims.append({
+            "kind": kind,
+            "tier": t,
+            "kernel": str(r.get("kernel") or ""),
+            "line": r.get("line"),
+            "thread": r.get("thread"),
+            "details": det,
+        })
+    if not claims:
+        return
+    ans = verdict.decide("the verdict seal log", {
+        "op": "verify_seals",
+        "seal_log": str(seal_log),
+        "findings": claims,
+    })
+    if not ans.get("ok"):
+        bad = ans.get("unsealed") or []
+        desc = ", ".join(
+            f"{b.get('tier', '').upper()} {b.get('kind', '')} ({b.get('source', '')})"
+            for b in bad[:5]
+        )
+        more = f" (+{len(bad) - 5} more)" if len(bad) > 5 else ""
+        raise ToolError(
+            f"unsealed CONFIRMED/DEFINITE finding(s) have no matching Lean decision record: "
+            f"{desc}{more}"
+        )
 
 
 def verify_seals(findings: list, seal_log: Path | str) -> None:

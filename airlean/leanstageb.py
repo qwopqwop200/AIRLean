@@ -60,7 +60,9 @@ class _Lean:
     def __init__(self):
         self.p = None
         self.math = None
+        self.rcp = None
         self._untrusted = False
+        self._no_tables = False
         self.lock = threading.Lock()
 
     def ask(self, case: Path, timeout, math=...) -> dict:
@@ -68,22 +70,27 @@ class _Lean:
         call (any process will do)."""
         from . import sandbox
         is_untrusted = sandbox.untrusted()
+        no_tables = bool(os.environ.get("AIRLEAN_NO_HOST_TABLES"))
         if is_untrusted:
             cap = float(sandbox.UNTRUSTED_CPU_LIMIT)
             timeout = cap if timeout is None else min(float(timeout), cap)
         with self.lock:
-            if self.p is not None and ((math is not ... and math != self.math) or is_untrusted != self._untrusted):
+            if self.p is not None and ((math is not ... and math != self.math)
+                                       or is_untrusted != self._untrusted
+                                       or no_tables != self._no_tables):
                 self.close()
             if self.p is None or self.p.poll() is not None:
                 exe = leanexe.require("leaneval", WHAT)
                 # the GPU's fast fp32 division (gpu/fastdiv.py), when its table is cached
                 rcp = monitorlean.rcp_file()
+                self.rcp = rcp
                 if math is ...:
                     from .gpu import mathtab
                     self.math = mathtab.table_file(measure_missing=False)
                 else:
-                    self.math = math
+                    self.math = None if no_tables else math
                 self._untrusted = is_untrusted
+                self._no_tables = no_tables
                 preexec = (
                     sandbox.rlimit_preexec(
                         cpu_seconds=sandbox.UNTRUSTED_CPU_LIMIT,
@@ -134,6 +141,7 @@ _lean = _Lean()
 atexit.register(_lean.close)
 
 _TABLED = re.compile(r"@air\.([\w.]+?)\.(?:v\d+)?f(?:16|32)\(")
+_FAST_FDIV = re.compile(r"\bfdiv\b[^\n]*\b(?:fast|arcp)\b")
 
 
 @functools.lru_cache(maxsize=64)
@@ -143,6 +151,11 @@ def _tabled(path: str, _size: int, _mtime: int) -> bool:
     names = {f.removeprefix("fast_").removeprefix("precise_") for f in _TABLED.findall(text)}
     names |= set(_TABLED.findall(text))
     return bool(names & (set(mathtab.HALF_FNS) | set(mathtab.F32_FNS)))
+
+
+@functools.lru_cache(maxsize=64)
+def _uses_fast_fdiv(path: str, _size: int, _mtime: int) -> bool:
+    return bool(_FAST_FDIV.search(Path(path).read_text()))
 
 
 def _math_file(ll):
@@ -173,6 +186,8 @@ def measure_rcp(reason: str) -> bool:
     """After leaneval refused a launch for `reason`: when that is a fast fp32 division without
     the GPU's reciprocal table, measure the table (gpu/fastdiv.py, on first use) and restart
     leaneval with it. Whether asking again can help."""
+    if os.environ.get("AIRLEAN_NO_HOST_TABLES"):
+        return False
     if "(--rcp)" not in reason and "reciprocal table" not in reason:
         return False
     from .gpu import fastdiv
@@ -266,6 +281,16 @@ def _lean_run(ll, d, tg_sample, max_steps, seed, opt, fill, wanted=None):
     if r.get("timed_out"):
         res.notes.append("time limit reached; remaining threadgroups skipped")
     res.findings = [_finding(L, f) for f in r["findings"]]
+    if res.findings:
+        try:
+            st = os.stat(ll)
+            used_tables = ((_lean.math is not None and _tabled(str(ll), st.st_size, st.st_mtime_ns))
+                           or (_lean.rcp is not None and _uses_fast_fdiv(str(ll), st.st_size, st.st_mtime_ns)))
+        except OSError:
+            used_tables = False
+        if used_tables:
+            for f in res.findings:
+                f.details = dict(f.details or {}, math_tables=True)
     if r.get("stopped_nonterminating"):
         res.cut_threadgroup = tuple(r["cut"]) if r.get("cut") else None
         res.notes.append("dispatch stopped after a nonterminating thread")

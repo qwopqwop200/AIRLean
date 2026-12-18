@@ -1104,6 +1104,38 @@ def _run_builds(rec, gpu: bool) -> list[tuple[str, str, str, str]]:
     return list(dict.fromkeys(builds))
 
 
+def _foreign_recording_build(rec) -> bool:
+    """True when `rec` recorded hardware/OS build metadata that differs from this host's GPU/OS,
+    so host-measured math/reciprocal tables must not be used during Stage B/C/D."""
+    if not rec:
+        return False
+    from . import doctor
+    from .recording import iter_meta
+    cur_fam, cur_mac, cur_bld, cur_chip = doctor.current_build()
+
+    def _norm_mac(s: str) -> str:
+        parts = s.split(".")
+        return f"{parts[0]}.{parts[1]}" if len(parts) >= 2 else s
+
+    for m in iter_meta(rec, []):
+        e = m.get("env") if m.get("phase") == "start" else None
+        if not isinstance(e, dict):
+            continue
+        fam = str(e.get("gpu_family") or "").strip().lower()
+        mac = _norm_mac(str(e.get("macos") or "").strip())
+        bld = str(e.get("macos_build") or "").strip().upper()
+        chip = str(e.get("gpu") or "").strip()
+        if fam and cur_fam and fam != cur_fam.lower():
+            return True
+        if chip and cur_chip and chip != cur_chip:
+            return True
+        if bld and cur_bld and bld != cur_bld.upper():
+            return True
+        if mac and cur_mac and mac != _norm_mac(cur_mac):
+            return True
+    return False
+
+
 def _cap_untested_builds(findings, builds: list[tuple[str, str, str, str]]) -> None:
     for build in builds:
         cap_untested(findings, build=build)
@@ -1113,8 +1145,19 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
     """Every analysis of the recorded dispatches `ds` of recording `rec` (None: dispatches
     without a recording, so nothing is chained and the inter-dispatch checks do not run). The
     one pipeline of every entry point; it prints nothing but opts.log lines."""
-    with seal.session() as seal_log:
-        return _run_pipeline(ds, rec, opts, seal_log)
+    prev_no_tables = os.environ.get("AIRLEAN_NO_HOST_TABLES")
+    foreign = _foreign_recording_build(rec)
+    if foreign:
+        os.environ["AIRLEAN_NO_HOST_TABLES"] = "1"
+    try:
+        with seal.session() as seal_log:
+            return _run_pipeline(ds, rec, opts, seal_log)
+    finally:
+        if foreign:
+            if prev_no_tables is None:
+                os.environ.pop("AIRLEAN_NO_HOST_TABLES", None)
+            else:
+                os.environ["AIRLEAN_NO_HOST_TABLES"] = prev_no_tables
 
 
 def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:

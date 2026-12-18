@@ -158,6 +158,46 @@ def _binding_outside_spec(b, data_len: int, views_map: dict) -> Optional[tuple[n
     return None
 
 
+def _sibling_live_mask(b, data_len: int, d: Dispatch, eff_inputs: dict[int, bytes], views_map: dict) -> np.ndarray:
+    """Boolean mask of length `data_len` (relative to `b.offset`) marking bytes that belong to any
+    sibling binding sharing `b.buffer_id`. If a sibling has no known view/extent mask, all of its
+    bound bytes are conservatively treated as live so refilling `b` never corrupts another view
+    (e.g. `x.chunk(2)` sharing one MTLBuffer)."""
+    live = np.zeros(data_len, dtype=np.bool_)
+    if not b.buffer_id or data_len <= 0:
+        return live
+    b_lo = int(b.offset)
+    b_hi = b_lo + data_len
+    for other in d.buffers:
+        if other.index == b.index or other.buffer_id != b.buffer_id:
+            continue
+        o_lo = int(other.offset)
+        o_len = len(eff_inputs[other.index]) if other.index in eff_inputs else int(other.length)
+        if o_len <= 0:
+            continue
+        o_hi = o_lo + o_len
+        ov_lo = max(b_lo, o_lo)
+        ov_hi = min(b_hi, o_hi)
+        if ov_lo >= ov_hi:
+            continue
+        ovlist = views_map.get(other.index)
+        if ovlist is None:
+            ovlist = views_map.get(str(other.index))
+        omask = view_byte_mask(o_len, ovlist, binding_offset=o_lo) if ovlist else None
+        if (omask is None and other.extent is not None and len(other.extent) == 2
+                and other.extent_src in ("torch-input", "mlx-input", "extent")):
+            ext_lo, ext_hi = int(other.extent[0]), int(other.extent[1])
+            if 0 <= ext_lo <= ext_hi:
+                omask = np.zeros(o_len, dtype=np.bool_)
+                lo = max(0, ext_lo - o_lo)
+                hi = min(o_len, ext_hi - o_lo)
+                omask[lo:hi] = True
+        if omask is None:
+            omask = np.ones(o_len, dtype=np.bool_)
+        live[ov_lo - b_lo : ov_hi - b_lo] |= omask[ov_lo - o_lo : ov_hi - o_lo]
+    return live
+
+
 def _hash_outputs(bufs_out: dict[int, bytes], watch: list[int]) -> bytes:
     h = hashlib.sha256()
     for i in watch:
@@ -217,8 +257,15 @@ def check_dispatch_noninterference(
         if raw is None or len(raw) == 0:
             continue
         spec = _binding_outside_spec(b, len(raw), views_map)
-        if spec is not None:
-            candidates.append((b, raw, spec))
+        if spec is None:
+            continue
+        inside_mask, dtype, itemsize = spec
+        sib_live = _sibling_live_mask(b, len(raw), d, eff_inputs, views_map)
+        if sib_live.any():
+            inside_mask = inside_mask | sib_live
+            if bool(inside_mask.all()):
+                continue
+        candidates.append((b, raw, (inside_mask, dtype, itemsize)))
     if not candidates:
         return []
 
@@ -240,8 +287,26 @@ def check_dispatch_noninterference(
         if raw_a == raw_b:
             continue
 
+        siblings = (
+            [o for o in d.buffers if o.index != b.index and o.buffer_id == b.buffer_id and o.index in eff_inputs]
+            if b.buffer_id else []
+        )
+
         def _exec(payload: bytes, isolate: bool = False) -> Optional[bytes]:
-            r = run_fn(rd, inputs={**eff_inputs, b.index: payload}, timeout_s=timeout_s, isolate=isolate)
+            run_inputs = {**eff_inputs, b.index: payload}
+            if siblings:
+                b_lo = int(b.offset)
+                b_hi = b_lo + len(payload)
+                for o in siblings:
+                    o_raw = run_inputs[o.index]
+                    o_lo = int(o.offset)
+                    o_hi = o_lo + len(o_raw)
+                    ov_lo, ov_hi = max(b_lo, o_lo), min(b_hi, o_hi)
+                    if ov_lo < ov_hi:
+                        merged = bytearray(o_raw)
+                        merged[ov_lo - o_lo : ov_hi - o_lo] = payload[ov_lo - b_lo : ov_hi - b_lo]
+                        run_inputs[o.index] = bytes(merged)
+            r = run_fn(rd, inputs=run_inputs, timeout_s=timeout_s, isolate=isolate)
             if r.status != "ok":
                 return None
             return _hash_outputs(r.buffers_out, watch)

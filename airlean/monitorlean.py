@@ -49,10 +49,8 @@ OPTION_KEYS = ("ftz", "races", "strict_memflags", "report_suspect", "exit_before
 
 
 @functools.cache
-def rcp_file() -> Optional[Path]:
-    """The reciprocal table of this GPU (airlean/gpu/fastdiv.py) as the raw bytes monitorcheck
-    reads, written next to the cached compressed one; None when there is none (the monitor never
-    measures it: the finder's callers do when a launch needs it)."""
+def _rcp_file_cached() -> Optional[Path]:
+    """Cached lookup of this host GPU's reciprocal table."""
     from .gpu import fastdiv
     key = fastdiv._key()
     if key is None:
@@ -70,6 +68,18 @@ def rcp_file() -> Optional[Path]:
         tmp.write_bytes(t)
         os.replace(tmp, p)
     return p
+
+
+def rcp_file() -> Optional[Path]:
+    """The reciprocal table of this GPU (airlean/gpu/fastdiv.py) as the raw bytes monitorcheck
+    reads, written next to the cached compressed one; None when there is none or when
+    `AIRLEAN_NO_HOST_TABLES` is set (foreign-hardware recording)."""
+    if os.environ.get("AIRLEAN_NO_HOST_TABLES"):
+        return None
+    return _rcp_file_cached()
+
+
+rcp_file.cache_clear = _rcp_file_cached.cache_clear  # type: ignore[attr-defined]
 
 
 def run(cases: list, timeout: float = 1800) -> list:

@@ -45,6 +45,7 @@ SITES = {
     "airlean/diffexec.py:prog": (1, READ),
     "airlean/dispatch.py:None": (6, READ),
     "airlean/errors.py:None": (2, READ),
+    "airlean/findings.py:cap_untested_dict": (1, READ),
     "airlean/fuzz/boundary.py:check_rows": (1, FUZZ),
     "airlean/fuzz/call_order.py:check_pair": (1, FUZZ),
     "airlean/fuzz/cross_framework.py:adjudicate_3way": (1, LEAN),
@@ -66,7 +67,7 @@ SITES = {
     "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
     "airlean/noninterference.py:check_dispatch_noninterference": (1, LEAN),
     "airlean/noninterference.py:check_recorded_op": (2, LEAN),
-    "airlean/opcheck.py:findings": (2, LEAN),
+    "airlean/opcheck.py:findings": (1, LEAN),
     "airlean/output.py:None": (2, READ),
     "airlean/output.py:summary": (2, READ),
     "airlean/overflow.py:lean_definite": (1, LEAN),        # overflowcheck's `definite` (definite_sound)

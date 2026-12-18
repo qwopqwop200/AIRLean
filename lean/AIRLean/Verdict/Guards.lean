@@ -426,6 +426,7 @@ def opCpuCheckRule (f : Finding) : Option String :=
   if f.tier != CONFIRMED || f.kind != "numeric" then
     some s!"op-cpu-check gives no {f.tier} {f.kind}"
   else if truthy (f.d "apple_code") then some "Apple code is capped at SUSPECT"
+  else if !pyEq (f.d "dispatches_in_call") (.num 1) then some "op did not bracket a single dispatch"
   else if !pyEq (f.d "reps") (.num 3) then some "not reproduced 3/3 on GPU"
   else if !truthy (f.d "cpu_within") then some "CPU value not within Lean bound"
   else if !truthy (f.d "lean_confirmed") then some "GPU value not confirmed by fuzzcheck"
