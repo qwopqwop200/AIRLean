@@ -724,22 +724,19 @@ on:
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   airlean:
-    runs-on: macos-latest       # or a self-hosted Apple-silicon runner, see below
+    runs-on: macos-latest       # free GitHub hosted macOS runner (runs --no-gpu; see below)
     steps:
       - uses: actions/checkout@<commit-sha>  # v7
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-      - run: uv venv --python 3.12 .venv && uv pip install --python .venv/bin/python mlx
       - id: airlean
         uses: qwopqwop200/AIRLean@v1
         with:
-          command: .venv/bin/python tests/gpu_smoke.py
-          args: --quick
+          mode: kernel
+          kernel-spec: examples/shader_project/launch_fixed.json
           baseline: auto
-          upload-sarif: "true"
+          upload-sarif: "false"  # set "true" + security-events: write on public repos (GHAS on private)
 ```
 
 | Input | Default | Meaning |
@@ -772,8 +769,10 @@ has not been measured. The action runs `airlean doctor` first; when it fails and
 `"false"`, `check`/`kernel` run with `--no-gpu` (`pytest` runs with `--airlean-no-gpu`) and the
 step summary says so with doctor's output (set `require-gpu: "true"` to exit `3` instead). The
 coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
-can appear and no clean GPU stage is claimed. For the GPU stage use a self-hosted Apple-silicon
-runner ([self-hosted-runner.md](self-hosted-runner.md)).
+can appear and no clean GPU stage is claimed. Run `airlean check` / `scripts/gpu_gate.sh` locally
+on an Apple Silicon Mac for full stage A GPU validation and replay (if a downstream repository
+ever runs `action.yml` on its own Mac runner, never attach it to untrusted `pull_request` or
+`pull_request_target` events).
 
 ## Other commands
 

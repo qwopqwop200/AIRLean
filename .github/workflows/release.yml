@@ -29,6 +29,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
       - name: Metal toolchain
         run: |
           xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
@@ -40,6 +42,8 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lean executables
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        env:
+          LEAN_NUM_THREADS: "2"
         with:
           lake-package-directory: lean
           auto-config: false
@@ -56,7 +60,7 @@ jobs:
 
   build:
     name: Build sdist and macOS arm64 wheel
-    runs-on: macos-14           # arm64: the wheel is tagged macosx_14_0_arm64
+    runs-on: macos-15           # free hosted arm64 runner: wheel is tagged macosx_15_0_arm64
     timeout-minutes: 180        # the Lean build from scratch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -64,10 +68,14 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
+          enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
+        with:
           enable-cache: false     # no cache that another workflow could have written
       - name: Lean executables
         # elan with lean/lean-toolchain, then `lake build` from scratch (no cache, as above)
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        env:
+          LEAN_NUM_THREADS: "2"
         with:
           lake-package-directory: lean
           auto-config: false
@@ -84,7 +92,7 @@ jobs:
         run: uv run --no-project --python 3.12 python scripts/build_wheel.py --verify-reproducible dist
       - name: The tag names the package version
         if: github.event_name == 'push'
-        run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_14_0_arm64.whl"
+        run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_15_0_arm64.whl"
       - name: The wheel is under PyPI's 100 MB file limit
         run: for f in dist/*; do test "$(stat -f %z "$f")" -lt 100000000 || { echo "$f is too big"; exit 1; }; done
       - name: The installed wheel runs its Lean executables and bundled CaDiCaL
@@ -115,11 +123,13 @@ jobs:
         with:
           name: dist
           path: dist/
+          retention-days: 7
           if-no-files-found: error
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: release-meta
           path: release-meta/
+          retention-days: 7
           if-no-files-found: error
 
   pypi:

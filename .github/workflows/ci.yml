@@ -27,6 +27,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
       - name: Metal toolchain
         # Xcode 26+ ships the Metal compiler separately; pre-flight fails without it.
         run: |
@@ -41,6 +43,8 @@ jobs:
         # Lean decides every verdict, so every check needs them: elan with lean/lean-toolchain,
         # lean/.lake cached, `lake build` (the proofs and every executable of airlean.leanexe.EXES)
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        env:
+          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
         with:
           lake-package-directory: lean
           auto-config: false

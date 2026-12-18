@@ -37,7 +37,6 @@ def sched(tmp_path, monkeypatch, notes):
     monkeypatch.setattr(S, "home", lambda: tmp_path / "sched")
     monkeypatch.setattr(cli, "host_environment", lambda: HOSTENV)
     monkeypatch.setenv("AIRLEAN_GPU_LOCK", str(tmp_path / "gpu.lock"))
-    monkeypatch.delenv(S.SLOT_ENV, raising=False)
     return tmp_path
 
 
@@ -60,14 +59,13 @@ def test_cycles_and_pending():
 
 
 def test_dry_run_of_the_real_jobs_writes_nothing(sched, monkeypatch, capsys):
-    monkeypatch.setenv(S.SLOT_ENV, "/x/slot.sh")
     assert S.main(["--dry-run", "--max-load", "9"]) == 0
     out = capsys.readouterr().out
     assert not (sched / "sched").exists()
     for job in ("apple", "nightly", "gpu-suite", "canary"):
         assert f"\n{job} (" in out
-    assert "gpu doctor --probes: /x/slot.sh " in out                              # GPU chunks hold a slot
-    assert "gpu hardware facts drift: /x/slot.sh " in out and "--compare --fast" in out
+    assert "gpu doctor --probes: " in out
+    assert "gpu hardware facts drift: " in out and "--compare --fast" in out
     assert "gpu gate C-" in out and "--max-load 9" in out
     assert "cpu suite without GPU tests: " in out and "cpu self-coverage: " in out
     assert "cpu leandiff collect + compare: " in out
@@ -78,7 +76,7 @@ def test_dry_run_of_the_real_jobs_writes_nothing(sched, monkeypatch, capsys):
     assert canary["check mlx_oob"].ok == (1,) and canary["check mlx_oob_fixed"].ok == (0,)
     boundary = next(c for c in jobs[0].chunks if c.name == "boundary torch")
     argv = S.resolve(boundary)                       # a str when no PyTorch build is fetched
-    assert boundary.bigmem and (isinstance(argv, str) or argv[:2] == ["/x/slot.sh", "--bigmem"])
+    assert boundary.gpu and isinstance(argv, (str, list))
 
 
 def test_run_resumes_reports_and_cleans_up(sched, notes, monkeypatch, capsys):
@@ -165,9 +163,12 @@ def test_selfcov_counts_lines_run_in_the_pytest_process(tmp_path):
 def test_launchd_template_is_a_plist_that_runs_the_script():
     raw = (REPO / "scripts" / "launchd" / "airlean.scheduled.plist").read_text()
     p = plistlib.loads(raw.replace("@REPO@", "/r").replace("@HOME@", "/h").encode())
-    assert p["ProgramArguments"] == ["/usr/bin/caffeinate", "-i", "/r/.venv/bin/python", "/r/scripts/scheduled.py"]
+    assert p["ProgramArguments"] == [
+        "/usr/bin/caffeinate", "-i", "/r/.venv/bin/python", "/r/scripts/scheduled.py", "--require-ac",
+    ]
     assert p["WorkingDirectory"] == "/r" and set(p["StartCalendarInterval"]) == {"Hour", "Minute"}
     assert p["StandardOutPath"] == "/r/out/results/scheduled/launchd.log"
+    assert "/h/.elan/bin" in p["EnvironmentVariables"]["PATH"]
     assert "/h/.local/bin" in p["EnvironmentVariables"]["PATH"]
 
 

@@ -76,6 +76,9 @@ for py in 3.11 3.13; do
   else
     fail "tests on Python $py"
   fi
+  if [ "${CI:-}" = "true" ]; then
+    rm -rf "$venv"
+  fi
 done
 
 if run sanitize scripts/sanitize_recorder.sh; then
