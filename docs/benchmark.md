@@ -69,8 +69,9 @@ compared.
   models in MLX and PyTorch MPS, a small CNN in PyTorch, llama.cpp on stories15M q4_0), each
   recorded into a temporary directory and analysed as `airlean check` does. Only the summary is
   kept, in `tests/golden/ledger.json`: CONFIRMED/DEFINITE findings and counts per kind, the
-  analysed and exact-input shares of the launches, time-limited launches, throughput,
-  `lean_cannot_check`, `lean_no_checker` and `disagreements`. It prints the diff
+  analysed and exact-input shares of the launches, and time-limited launches (with `scripts/ledger.py`
+  also tracking throughput, `lean_cannot_check`, `lean_no_checker` and `disagreements` on fresh
+  updates). It prints the diff
   from the committed ledger; exit 1 on a difference, 4 when a run failed.
 
 ### Snapshot format
@@ -97,8 +98,10 @@ committed snapshot against format 1.
 
 ### Cases
 
-Every row of BUGS.md section A has at least one case; section B rows have one when a
-reproducible detection path exists. A case names one detection path of the tool:
+Every row of BUGS.md section A has at least one case (8 of 8), and 34 of the 41 rows in section B
+have cases (42 of 49 BUGS.md rows total; the remaining 7 without cases are `B-mlx5060`,
+`B-mlxlm2010`, `B-mlxlm2172`, `B-torch200736`, `B-torch200789`, `B-ggml32621`, and
+`B-tinygrad-assign`). A case names one detection path of the tool:
 
 | path | what runs | what counts as a detection |
 |---|---|---|
@@ -224,8 +227,11 @@ cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b3
 are the output of
 
 ```bash
-python -m airlean.bench --summary docs/bench/results.jsonl --markdown
+AIRLEAN_PRIVATE_BUGS= python -m airlean.bench --summary docs/bench/results.jsonl --markdown
 ```
+
+(`AIRLEAN_PRIVATE_BUGS=` ensures a checkout with a private bug root does not merge private results
+into the public summary.)
 
 A bug with several cases counts once, with its best status.
 
@@ -261,15 +267,15 @@ show that such a run is not reported clean; they are not evidence of zero false 
 left out of the bound. The held-out benchmark below gives a second false-positive measurement,
 on real upstream code.
 
-**The race checker has no true positive from an independent source.** The 5 race bugs were all
-found by AIRLean: 1 self-found (section A, N11), 4 already reported upstream (section B:
+**The race checker has no true positive from an independent source.** The 5 benchmarked race bugs
+were all found by AIRLean: 1 self-found (section A, N11), 4 already reported upstream (section B:
 mlx#4807, torch#207900, torch#208128, torch#203356), so upstream confirms they are real, but they
 entered the list because AIRLean found them. Stage B's `race` finding re-detects mlx#4807,
 torch#207900 and torch#208128 (DEFINITE; stage A also CONFIRMED mlx#4807 and torch#208128). N11
 is re-detected by the fuzzer and the AIR lint. torch#203356 stays SUSPECT. The held-out benchmark
 has 2 race cases (1 detected).
 
-**Stage A versus stage B.** Of the 13 bugs re-detected through the sanitizer paths (`san`,
+**Stage A versus stage B.** Of the 14 bugs re-detected through the sanitizer paths (`san`,
 `fixture`, `target`), 6 have no stage-A finding in any of their cases: N11 (lint), K1,
 B-mlx4772, B-mlx4717, B-torch207900, B-torch207536. Metal's shader and API validation on the
 replayed launches does not see these; stage B, the lint or the launch checks do. Stage A's replay
@@ -303,8 +309,8 @@ No case errored and none was `missed`.
   they are fixed twins of detected bugs; 2 more analysed nothing.
 - **Targeted inputs.** 10 of the 30 re-detections need a short hand-written program aimed at the
   bug; in a real program the same launch is one of thousands and may be sampled or capped.
-- **Coverage gaps.** 8 bugs have no detection path; they are counted in the denominator, not
-  dropped.
+- **Coverage gaps.** 8 bugs had no detection path in that run (3 today); they are counted in the
+  denominator, not dropped.
 - **Version drift.** The torch nightly and MLX main controls are pinned builds; a later nightly
   or main commit is a different control.
 
@@ -358,7 +364,8 @@ and where it is fixed (Defects4J style).
 python -m airlean.bench_hist --list                         # the frozen cases
 python -m airlean.bench_hist --oracle-only --cases 'H-ggml*' # the triggers alone, no AIRLean
 python -m airlean.bench_hist --out r.jsonl                  # oracle + airlean check, both sides
-python -m airlean.bench_hist --summary r.jsonl [--markdown] # recall, false positives, tables
+python -m airlean.bench_hist --summary r.jsonl              # recall and false-positive summary
+python -m airlean.bench_hist --summary r.jsonl --markdown   # per-case Markdown table (replaces summary)
 python -m airlean.bench_hist --clean                        # delete the builds and venvs
 ```
 
@@ -399,12 +406,14 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 
 ### Results
 
-One run of all 55 run cases (M4 Pro, macOS 27.2, Python 3.12.7). The result lines, each with
-its manifest, are [bench/hist-results.jsonl](bench/hist-results.jsonl);
-the summary below (`--summary`) and the per-case table (`--summary --markdown`, with the reason
-for every miss, exclusion and not-run row) are the output of
+All 55 run cases on M4 Pro, macOS 27.2, Python 3.12.7 (collected across four commits on
+2026-12-13: `ad1015fb3932`, `a1a72505aff2`, `2cbdb483bf5e`, and `477944bbda10+dirty`). The result
+lines, each with its manifest, are [bench/hist-results.jsonl](bench/hist-results.jsonl);
+`--summary` prints the summary below and `--summary --markdown` prints the per-case table (with
+the reason for every miss, exclusion and not-run row):
 
 ```bash
+python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl
 python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl --markdown
 ```
 
@@ -428,8 +437,8 @@ kernel, a mask read past its end, two threads writing one element).
 
 **False positives: 1 of 52 controls (0.02, Wilson 95% 0.00-0.10).** Of the 55 fix sides, 52 were
 analysed: 43 without a CONFIRMED/DEFINITE finding, 8 with real findings that are not the case's
-bug (each checked by hand; the MLX and PyTorch ones confirmed by Metal shader validation), and 1
-false positive:
+bug (each checked by hand; the MLX ones and two of the three PyTorch ones confirmed by Metal
+shader validation, while `H-torch184328` is a data race), and 1 false positive:
 
 - **H-mlx4650.** MLX 0.32.4, `mx.zeros(4).at[idx[::-1]].add(upd)`: stage B reported a DEFINITE
   out-of-bounds write in the JIT scatter kernel. The index is a reversed view: its binding starts

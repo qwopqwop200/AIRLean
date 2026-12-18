@@ -39,7 +39,7 @@ airlean check --kernel 'custom_kernel_*' -- .venv/bin/python model.py
 in stage B. To sweep fused elementwise and JIT indexing kernels against a float64 reference:
 
 ```bash
-python -m airlean.targets.driver mlx_jit --python .venv/bin/python --chunks 4
+.venv/bin/python -m airlean.targets.driver mlx_jit --python .venv/bin/python --chunks 4
 ```
 
 ## 4. Run the upstream MLX test suite with baseline diffing

@@ -122,7 +122,8 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `--matrix-verify`, and `--matrix-lean-parse`), `--list-kernels`, a compiled `.metallib` file directly instead of
   `.metal`, `--spec LAUNCH.json` for a reusable JSON launch specification (see
   [examples/shader_project/launch_bug.json](../examples/shader_project/launch_bug.json)), or
-  `--batch DIR_OR_GLOB` to run multiple spec files.
+  `--batch SPECS.jsonl` to run multiple launch specs from a JSONL file (one spec object per line,
+  emitting an `airlean-kernel-batch` JSON document).
 - Pass `--watch` (with optional `--watch-interval`) to re-check automatically whenever the
   `.metal` file, any local `#include` header, or the `--spec` file is saved; after the initial
   run, only findings that were added or resolved (`+` / `-`) are printed.

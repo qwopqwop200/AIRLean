@@ -11,7 +11,7 @@ Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built fro
 ([lean.md](lean.md)). Two checks keep the proofs free of shortcuts; CI and the fast suite run both.
 
 ```bash
-python3 scripts/lean_forbidden.py lean                  # prints nothing, exit 0
+python3 scripts/lean_forbidden.py lean                  # prints "clean: N Lean files", exit 0
 cd lean && lake build && lake env lean AxiomAudit.lean  # no axiom beyond propext, Classical.choice, Quot.sound
 ```
 
@@ -39,9 +39,9 @@ To reproduce, run the three sets with every verdict request logged (`AIRLEAN_VER
 
 ```bash
 export AIRLEAN_VERDICT_DUMP=verdicts.jsonl
-python scripts/golden_update.py        # golden cases: every snapshot unchanged
-scripts/gpu_gate.sh                    # GPU gate (about 26 min)
-python -m airlean.bench --out r.jsonl  # benchmark cases with an automated path
+pytest tests/test_golden.py tests/test_report_groups.py   # golden cases: every snapshot unchanged (do not use golden_update.py, which overwrites snapshots)
+scripts/gpu_gate.sh                                       # GPU gate (about 26 min)
+python -m airlean.bench --out r.jsonl                     # benchmark cases with an automated path
 ```
 
 ## Snapshots of verdicts
@@ -58,9 +58,9 @@ of these, and an intended change is listed under "Changes to findings" in
 
 ## Test suite
 
-6,297 tests in 342 files: 5,507 in the fast suite (no GPU, no corpus, not slow),
-648 that need a Metal device, 137 slow and 54 that need the downloaded corpus. Count them with
-`pytest --collect-only -q [-m MARKERS]`.
+6,309 tests in 342 files: 5,515 in the fast suite (no GPU, no corpus, not slow),
+652 that need a Metal device, 137 slow and 62 that need the downloaded corpus. Count them with
+`AIRLEAN_PRIVATE_BUGS= pytest --collect-only -q [-m MARKERS]`.
 
 ```bash
 pytest -q -m "not gpu and not corpus and not slow"   # the fast suite

@@ -22,8 +22,8 @@ airlean kernel --spec examples/shader_project/launch_bug.json
 
 ## 2. Live edit-save-check loop (`--watch`)
 
-Re-run automatically whenever the `.metal` file, any `#include` header, or `--spec` changes,
-printing only added (`+`) or resolved (`-`) findings:
+Re-run automatically whenever the `.metal` file, any local `#include "..."` header, or `--spec`
+changes, printing only added (`+`) or resolved (`-`) findings:
 
 ```bash
 airlean kernel --spec examples/shader_project/launch_bug.json --watch

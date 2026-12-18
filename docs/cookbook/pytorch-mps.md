@@ -36,7 +36,7 @@ Inductor generates Metal kernels at run time (`generated_kernel_0`, `generated_k
 Use the Inductor driver to sweep shapes across reductions, pointwise chains, and FlexAttention:
 
 ```bash
-python -m airlean.targets.driver inductor --python .venv/bin/python --chunks 8
+.venv/bin/python -m airlean.targets.driver inductor --python .venv/bin/python --chunks 8
 ```
 
 ## 4. Run upstream PyTorch `test_mps.py` with baseline diffing

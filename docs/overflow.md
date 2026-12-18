@@ -134,8 +134,9 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
    into a buffer, CaDiCaL is asked for a model where all of these hold:
    - `0 <= E_off` and `E_off + size <= cap` (64 GiB by default);
    - `sext(W_off) != E_off`;
-   - `E_off + size > 2^31` (2^15 when only 16-bit arithmetic is involved); this removes models
-     where huge intermediates cancel out, such as a wrapped product minus a large offset;
+   - `E_off + size > 2^(w - 1)` where `w = min(widest narrow op, 32)` (e.g. `2^31` for 32-bit,
+     `2^15` when only 16-bit arithmetic is involved, `2^7` for 8-bit); this removes models where
+     huge intermediates cancel out, such as a wrapped product minus a large offset;
    - the path and loop conditions above.
 
    Queries are decided as `lake exe symbcheck` decides them: an unsatisfiable answer counts
@@ -180,9 +181,11 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
      smaller limit; those still undecided are counted, never reported.
    - Hidden unless `--all`: reports whose wrapping operations are all narrower than 32 bits
      (they need far more threads along one dimension than hosts launch), and kernels with a
-     64-bit sibling in the same library (an `int`/`int32` token replaced by `long`/`int64`, or a
-     `large` variant such as MLX `..._large` and `g1large_...`); `--no-sibling-filter` shows the
-     latter only.
+     64-bit sibling in the same library (an `int`/`int32`/`uint`/`uint32`/`i32` token replaced by
+     `long`/`int64`/`ulong`/`uint64`/`i64`, or a `large` variant such as MLX `..._large`,
+     `large_...`, and `g1large_...`); `--no-sibling-filter` shows the latter only. (Recordings
+     `.jsonl` carry no full library kernel listing, so the 64-bit sibling filter does not apply to
+     `.jsonl` inputs.)
 
 `tests/kernels/overflow_cases.metal` and `tests/test_overflow.py` pin the behaviour: flagged
 32-bit products, unflagged 64-bit and bounded products, accumulators, the negative-constant
@@ -199,7 +202,7 @@ CONFIRMED findings by running them on the GPU. Per op:
    example 31 for the last row of a 32-row tile). The trigger L is the smallest multiple of the
    alignment with `mult * L > INT32_MAX` (or `UINT32_MAX`); the control L is the largest with
    `mult * L + width - 1 <= limit` (`stride_pair`).
-2. **View, not copy.** A view (`mx.as_strided`) of a zero buffer of 2-4.4 GiB, filled by lazy
+2. **View, not copy.** A view (`mx.as_strided`) of a zero buffer of about 1.5–4.4 GiB, filled by lazy
    slice updates so the peak is one buffer. Only the rows the view touches hold data.
 3. **Exact reference.** Small integers or 0/1 data and analytic results, so the check is exact.
 4. **Tiering.** CONFIRMED needs a wrong trigger, an exact control, an exact CPU stream or small
