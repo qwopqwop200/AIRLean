@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIRLean explain document, schema version 1",
+  "description": "What `airlean explain REC.jsonl --seq N|--fingerprint ID --json [FILE]` writes.",
+  "type": "object",
+  "required": [
+    "schema",
+    "schema_version",
+    "airlean_version",
+    "recording",
+    "seq",
+    "kernel",
+    "finding",
+    "hit",
+    "steps",
+    "fault",
+    "partner",
+    "notes",
+    "advisory_patch",
+    "air_path"
+  ],
+  "properties": {
+    "schema": {"const": "airlean-explain"},
+    "schema_version": {"const": 1},
+    "airlean_version": {"type": "string"},
+    "recording": {"type": "string"},
+    "seq": {"type": "integer"},
+    "kernel": {"type": "string"},
+    "finding": {
+      "type": ["object", "null"],
+      "required": ["fingerprint", "kind", "tier", "line", "src", "message", "thread", "other_thread"],
+      "properties": {
+        "fingerprint": {"type": "string"},
+        "kind": {"type": "string"},
+        "tier": {"enum": ["confirmed", "definite", "suspect"]},
+        "line": {"type": "integer"},
+        "src": {"type": "string"},
+        "message": {"type": "string"},
+        "thread": {"type": ["array", "null"]},
+        "other_thread": {"type": ["array", "null"]}
+      }
+    },
+    "hit": {"type": "boolean"},
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["line", "instruction", "value", "src"],
+        "properties": {
+          "line": {"type": "integer"},
+          "instruction": {"type": "string"},
+          "value": {"type": ["string", "null"]},
+          "src": {"type": ["string", "null"]}
+        }
+      }
+    },
+    "fault": {
+      "type": ["object", "null"],
+      "required": ["line", "instruction", "kind", "src"],
+      "properties": {
+        "line": {"type": "integer"},
+        "instruction": {"type": "string"},
+        "kind": {"type": "string"},
+        "src": {"type": ["string", "null"]}
+      }
+    },
+    "partner": {
+      "type": ["object", "null"],
+      "required": ["thread", "line", "instruction"],
+      "properties": {
+        "thread": {"type": "array"},
+        "line": {"type": "integer"},
+        "instruction": {"type": "string"}
+      }
+    },
+    "notes": {"type": "array", "items": {"type": "string"}},
+    "advisory_patch": {
+      "type": ["object", "null"],
+      "required": ["summary", "src", "diff", "verified_by_stage_b"],
+      "properties": {
+        "summary": {"type": "string"},
+        "src": {"type": ["string", "null"]},
+        "diff": {"type": "array", "items": {"type": "string"}},
+        "verified_by_stage_b": {"type": "boolean"}
+      }
+    },
+    "air_path": {"type": "string"},
+    "source_context": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["line", "text", "fault"],
+        "properties": {
+          "line": {"type": "integer"},
+          "text": {"type": "string"},
+          "fault": {"type": "boolean"}
+        }
+      }
+    },
+    "kind_details": {"type": ["object", "null"]}
+  }
+}

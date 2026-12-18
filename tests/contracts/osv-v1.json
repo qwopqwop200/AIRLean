@@ -1,0 +1,122 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIRLean OSV export and offline version check schemas, v1",
+  "description": "JSON Schema (Draft 2020-12) for `airlean osv export` bundle/advisory records (OSV 1.6.0) and `airlean osv check --json` reports.",
+  "oneOf": [
+    {"$ref": "#/$defs/osv_bundle"},
+    {"$ref": "#/$defs/osv_record"},
+    {"$ref": "#/$defs/osv_check_report"}
+  ],
+  "$defs": {
+    "osv_event": {
+      "type": "object",
+      "oneOf": [
+        {"required": ["introduced"], "properties": {"introduced": {"type": "string"}}},
+        {"required": ["fixed"], "properties": {"fixed": {"type": "string"}}},
+        {"required": ["last_affected"], "properties": {"last_affected": {"type": "string"}}}
+      ]
+    },
+    "osv_record": {
+      "type": "object",
+      "required": ["schema_version", "id", "summary", "details", "affected", "references"],
+      "properties": {
+        "schema_version": {"const": "1.6.0"},
+        "id": {"type": "string", "pattern": "^AIRLEAN-[A-Z0-9-]+$"},
+        "summary": {"type": "string"},
+        "details": {"type": "string"},
+        "affected": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["package", "ranges", "database_specific"],
+            "properties": {
+              "package": {
+                "type": "object",
+                "required": ["ecosystem", "name"],
+                "properties": {
+                  "ecosystem": {"type": "string"},
+                  "name": {"type": "string"},
+                  "purl": {"type": "string"}
+                }
+              },
+              "ranges": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["type", "events"],
+                  "properties": {
+                    "type": {"const": "ECOSYSTEM"},
+                    "events": {"type": "array", "items": {"$ref": "#/$defs/osv_event"}}
+                  }
+                }
+              },
+              "database_specific": {
+                "type": "object",
+                "required": ["airlean_id", "lib", "kernels", "kinds", "fixed", "last_affected", "macos", "upstream"],
+                "properties": {
+                  "airlean_id": {"type": "string"},
+                  "lib": {"type": "string"},
+                  "kernels": {"type": "array", "items": {"type": "string"}},
+                  "kinds": {"type": "array", "items": {"type": "string"}},
+                  "fixed": {"type": "array", "items": {"type": "string"}},
+                  "last_affected": {"type": ["string", "null"]},
+                  "macos": {"type": "array", "items": {"type": ["string", "null"]}},
+                  "upstream": {"type": "string"}
+                }
+              }
+            }
+          }
+        },
+        "references": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type", "url"],
+            "properties": {
+              "type": {"enum": ["ADVISORY", "REPORT", "FIX", "WEB"]},
+              "url": {"type": "string"}
+            }
+          }
+        }
+      }
+    },
+    "osv_bundle": {
+      "type": "object",
+      "required": ["schema_version", "vulnerabilities"],
+      "properties": {
+        "schema_version": {"const": "1.6.0"},
+        "vulnerabilities": {"type": "array", "items": {"$ref": "#/$defs/osv_record"}}
+      }
+    },
+    "osv_check_match": {
+      "type": "object",
+      "required": ["id", "airlean_id", "lib", "installed", "status", "summary", "upstream",
+                   "fixed", "last_affected", "kernels", "kinds"],
+      "properties": {
+        "id": {"type": "string"},
+        "airlean_id": {"type": "string"},
+        "lib": {"type": "string"},
+        "installed": {"type": "string"},
+        "status": {"enum": ["affected", "possibly_affected"]},
+        "summary": {"type": "string"},
+        "upstream": {"type": "string"},
+        "fixed": {"type": "array", "items": {"type": "string"}},
+        "last_affected": {"type": ["string", "null"]},
+        "kernels": {"type": "array", "items": {"type": "string"}},
+        "kinds": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "osv_check_report": {
+      "type": "object",
+      "required": ["schema_version", "installed", "checked_advisories", "matches", "unaffected_count"],
+      "properties": {
+        "schema_version": {"const": "1.6.0"},
+        "installed": {"type": "object", "additionalProperties": {"type": "string"}},
+        "checked_advisories": {"type": "integer", "minimum": 0},
+        "matches": {"type": "array", "items": {"$ref": "#/$defs/osv_check_match"}},
+        "unaffected_count": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AIRLean diff document, schema version 1",
+  "description": "What `airlean diff A.json B.json --json` writes: added, resolved, tier-changed, and unchanged findings plus coverage deltas between two schema-v1 findings documents.",
+  "type": "object",
+  "required": ["schema", "schema_version", "summary", "added", "resolved", "tier_changes", "unchanged", "coverage"],
+  "properties": {
+    "schema": {"const": "airlean-diff"},
+    "schema_version": {"const": 1},
+    "summary": {
+      "type": "object",
+      "required": ["added", "resolved", "tier_changed", "tier_upgraded", "tier_downgraded", "unchanged"],
+      "properties": {
+        "added": {"type": "integer", "minimum": 0},
+        "resolved": {"type": "integer", "minimum": 0},
+        "tier_changed": {"type": "integer", "minimum": 0},
+        "tier_upgraded": {"type": "integer", "minimum": 0},
+        "tier_downgraded": {"type": "integer", "minimum": 0},
+        "unchanged": {"type": "integer", "minimum": 0}
+      }
+    },
+    "added": {"type": "array", "items": {"$ref": "#/$defs/finding_summary"}},
+    "resolved": {"type": "array", "items": {"$ref": "#/$defs/finding_summary"}},
+    "tier_changes": {"type": "array", "items": {"$ref": "#/$defs/tier_change"}},
+    "unchanged": {"type": "array", "items": {"$ref": "#/$defs/finding_summary"}},
+    "coverage": {
+      "type": "object",
+      "required": ["changed", "dropped", "counters", "full_ratio", "not_analysed", "recording_gaps",
+                   "crashed", "gpu_validation", "inter_dispatch", "exit_code"],
+      "properties": {
+        "changed": {"type": "boolean"},
+        "dropped": {"type": "boolean"},
+        "counters": {"type": "object", "additionalProperties": {"$ref": "#/$defs/int_delta"}},
+        "full_ratio": {
+          "type": "object",
+          "required": ["old", "new", "delta"],
+          "properties": {
+            "old": {"type": ["number", "null"]},
+            "new": {"type": ["number", "null"]},
+            "delta": {"type": ["number", "null"]}
+          }
+        },
+        "not_analysed": {"type": "object", "additionalProperties": {"$ref": "#/$defs/int_delta"}},
+        "recording_gaps": {
+          "type": "object",
+          "required": ["old", "new", "added", "resolved"],
+          "properties": {
+            "old": {"type": "array", "items": {"type": "string"}},
+            "new": {"type": "array", "items": {"type": "string"}},
+            "added": {"type": "array", "items": {"type": "string"}},
+            "resolved": {"type": "array", "items": {"type": "string"}}
+          }
+        },
+        "crashed": {
+          "type": "object",
+          "required": ["old", "new"],
+          "properties": {"old": {"type": "boolean"}, "new": {"type": "boolean"}}
+        },
+        "gpu_validation": {
+          "type": "object",
+          "required": ["old", "new"],
+          "properties": {"old": {"type": "string"}, "new": {"type": "string"}}
+        },
+        "inter_dispatch": {
+          "type": "object",
+          "required": ["old", "new"],
+          "properties": {"old": {"type": "string"}, "new": {"type": "string"}}
+        },
+        "exit_code": {
+          "type": "object",
+          "required": ["old", "new"],
+          "properties": {"old": {"type": "integer"}, "new": {"type": "integer"}}
+        }
+      }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {"type": "string"}
+    },
+    "exit_code": {
+      "type": "integer",
+      "enum": [0, 1, 3],
+      "description": "CLI exit status for `airlean diff` (0 clean, 1 new or upgraded findings, 3 coverage dropped with --fail-on-coverage-drop)"
+    }
+  },
+  "$defs": {
+    "tier": {"enum": ["confirmed", "definite", "suspect"]},
+    "int_delta": {
+      "type": "object",
+      "required": ["old", "new", "delta"],
+      "properties": {
+        "old": {"type": "integer"},
+        "new": {"type": "integer"},
+        "delta": {"type": "integer"}
+      }
+    },
+    "finding_summary": {
+      "type": "object",
+      "required": ["fingerprint", "tier", "kind", "kernel", "src", "line", "message", "suppressed"],
+      "properties": {
+        "fingerprint": {"type": "string"},
+        "tier": {"$ref": "#/$defs/tier"},
+        "kind": {"type": "string"},
+        "kernel": {"type": "string"},
+        "src": {"type": "string"},
+        "line": {"type": "integer"},
+        "message": {"type": "string"},
+        "suppressed": {"type": ["string", "boolean", "null"]}
+      }
+    },
+    "tier_change": {
+      "type": "object",
+      "required": ["fingerprint", "kind", "kernel", "src", "line", "message", "old_tier", "new_tier", "direction"],
+      "properties": {
+        "fingerprint": {"type": "string"},
+        "kind": {"type": "string"},
+        "kernel": {"type": "string"},
+        "src": {"type": "string"},
+        "line": {"type": "integer"},
+        "message": {"type": "string"},
+        "old_tier": {"$ref": "#/$defs/tier"},
+        "new_tier": {"$ref": "#/$defs/tier"},
+        "direction": {"enum": ["upgraded", "downgraded"]}
+      }
+    }
+  }
+}

@@ -340,7 +340,8 @@ def provenance(data_len: Optional[int], length: int, valid: bool, why: Optional[
 
 # meta phase -> field -> (check, required); fields of other phases and other fields are not checked
 _META = {
-    "start": {"dispatches": (_count, False), "command_buffers": (_count, False)},
+    "start": {"dispatches": (_count, False), "command_buffers": (_count, False),
+              "commit_recheck": (lambda v: isinstance(v, bool), False)},
     "exit": {"dispatches": (_count, False), "command_buffers": (_count, False)},
     "crashed": {"signal": (_str, True), "dispatches": (_count, False),
                 "command_buffers": (_count, False), "active_cbs": (_count, False)},
@@ -349,6 +350,7 @@ _META = {
                 "sha256": (lambda v: isinstance(v, str) and len(v) == 64
                            and all(c in "0123456789abcdef" for c in v), True)},
     "invalid": {"seq": (_count, True), "buffer": (_str, True), "why": (_str, False)},
+    "cb-checked": {"cb": (_count, True)},
     "table-changed": {"seq": (_count, True), "table": (_count, True)},
     "mark": {"label": (lambda v: isinstance(v, str) and len(v) <= MAX_MARK_STR, True),
              "seq": (_count, True)},

@@ -237,3 +237,26 @@ def test_blob_references_are_checked(tmp_path):
                                     f"bytes, not 17", f"{p}:1: buffers[0]: blob ends at 17, beyond alloc_length 16"]
     Path(str(p) + ".blobs").write_bytes(b"")
     assert "is not in the blob store" in validate(p).problems[0]
+
+
+def test_validate_commit_recheck_and_cb_checked(tmp_path):
+    """Format 2.5 `start.commit_recheck` and `cb-checked` meta lines validate cleanly and catch bad types."""
+    rec = tmp_path / "r.jsonl"
+    rec.write_text("")
+    meta = Path(str(rec) + ".meta.jsonl")
+    meta.write_text(
+        json.dumps({"phase": "start", "pid": 1, "epoch": 1, "format": "airlean-recording",
+                    "format_version": "2.5", "commit_recheck": True, "dispatches": 0, "command_buffers": 1}) + "\n"
+        + json.dumps({"phase": "cb-checked", "pid": 1, "epoch": 1, "cb": 42}) + "\n"
+        + json.dumps({"phase": "exit", "pid": 1, "epoch": 1, "dispatches": 0, "command_buffers": 1}) + "\n"
+    )
+    r = validate(rec)
+    assert r.problems == []
+
+    meta.write_text(
+        json.dumps({"phase": "start", "pid": 1, "epoch": 1, "commit_recheck": "yes"}) + "\n"
+        + json.dumps({"phase": "cb-checked", "pid": 1, "epoch": 1, "cb": "bad"}) + "\n"
+    )
+    r2 = validate(rec)
+    assert any("commit_recheck" in x for x in r2.problems)
+    assert any("cb-checked line: cb" in x for x in r2.problems)
