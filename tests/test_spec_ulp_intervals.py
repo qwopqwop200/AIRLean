@@ -32,6 +32,7 @@ def _run(tmp_path, name: str, src: str, a_vals: list[float], b_vals: list[float]
         kernel=name,
         library_kind="source",
         source=src,
+        compile_options={"fastMathEnabled": False},
         dispatch_kind="threads",
         grid=(n, 1, 1),
         threads_per_threadgroup=(n, 1, 1),

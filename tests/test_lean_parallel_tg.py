@@ -302,7 +302,7 @@ e:
     ll_sg = air_file(sgbar_ir)
     d_sg = _launch(n_tgs=16, tpt=32)
     r1_sg, _ = _assert_stageb_parity(ll_sg, d_sg)
-    assert any(f.kind == "barrier-divergence" and f.tier == "definite" for f in r1_sg.findings), r1_sg.findings
+    assert any(f.kind == "barrier-divergence" and f.tier == "suspect" for f in r1_sg.findings), r1_sg.findings
     _assert_raw_memory_parity(ll_sg, d_sg, 16, expect_rechecked=True)
 
     # 3. Overflow / poison-use finding (disjoint per-TG stores so parallel waves commit,

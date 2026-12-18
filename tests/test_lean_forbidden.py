@@ -100,3 +100,15 @@ def test_raw_strings_all_interpolators_guillemets_and_lakefile_args(tmp_path):
     bad_lake = lf.scan(root)
     assert any("`trustCompiler`" in b for b in bad_lake), bad_lake
     assert any("`byAsSorry`" in b for b in bad_lake), bad_lake
+
+    # A plain string containing "{" must NOT flip interpolation state and hide following code
+    plain_brace = (
+        'def f (s : String) : Bool := s.startsWith "{"\n'
+        "unsafe def hidden1 : Nat := 0\n"
+        "@[implemented_by hidden1] def hidden2 : Nat := 0\n"
+        "theorem hidden3 : False := by sorry\n"
+        "set_option debug.skipKernelTC true\n"
+    )
+    bad_brace = _scan(tmp_path / "plain_brace", plain_brace)
+    for tok in ("unsafe", "implemented_by", "sorry", "skipKernelTC"):
+        assert any(f"`{tok}`" in b for b in bad_brace), (tok, bad_brace)

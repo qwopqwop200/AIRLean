@@ -120,11 +120,38 @@ def _bundled_cadical() -> str:
     return str(exe)
 
 
+def _toolchain_cadical() -> str:
+    """Resolve `cadical` directly from `~/.elan/toolchains/<toolchain>/bin/cadical` using
+    `lean/lean-toolchain` (zero subprocesses, immune to concurrent `elan which` contention)."""
+    tc_file = LEAN / "lean-toolchain"
+    if not tc_file.is_file():
+        return ""
+    try:
+        spec = tc_file.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+    if not spec:
+        return ""
+    # elan toolchain directory naming: `/` -> `--`, `:` -> `---`
+    dirname = spec.replace("/", "--").replace(":", "---")
+    elan_home = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan")
+    cand = elan_home / "toolchains" / dirname / "bin" / "cadical"
+    if cand.is_file() and os.access(cand, os.X_OK):
+        return str(cand)
+    return ""
+
+
 def cadical_info() -> tuple[str, str, str]:
     """Return `(path, source, sha256)` for CaDiCaL: checks bundled wheel binary first, then
-    `elan which cadical` (source checkout), then `cadical` on PATH."""
+    `AIRLEAN_CADICAL`, direct elan toolchain lookup, `elan which cadical`, then `cadical` on PATH."""
     if bundled := _bundled_cadical():
         return bundled, "bundled", file_sha256(Path(bundled))
+    if env_p := os.environ.get("AIRLEAN_CADICAL"):
+        ep = Path(env_p)
+        if ep.is_file() and os.access(ep, os.X_OK):
+            return str(ep), "env", file_sha256(ep)
+    if tc_p := _toolchain_cadical():
+        return tc_p, "elan", file_sha256(Path(tc_p))
     if LEAN.is_dir():
         try:
             p = subprocess.run(["elan", "which", "cadical"], cwd=LEAN, capture_output=True,

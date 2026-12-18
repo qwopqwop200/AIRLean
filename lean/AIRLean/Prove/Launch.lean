@@ -188,19 +188,36 @@ def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog) (
 /-- Mark instructions covered by `ApproxRules` (fast-math `fcmp`/NaN violations, `fdiv`, FMA
 contraction, hardware `udiv` constant-dividend anomaly, etc.) as approximate in `prog` so
 `Prove.Exec.step` and `ProveCheck` refuse to prove them exact rather than silently assuming
-IEEE/LLVM semantics. -/
-private def markProveApprox (prog : Eval.Prog) (rules : Array (Array ApproxRules.ARule)) :
-    Eval.Prog := Id.run do
+IEEE/LLVM semantics. Rules with an empty condition list (`ARule.when #[] _`) are exact. For
+`udiv`/`urem`, the Apple GPU anomaly (docs/apple-gpu.md 4.10) only affects constant/foldable
+dividends in `[2^32 - 128, 2^32)`. -/
+private def markProveApprox (prog : Eval.Prog) : Eval.Prog := Id.run do
   let mut fns : Array Eval.PFn := #[]
   for fnIdx in [0:prog.fns.size] do
     let f : Eval.PFn := prog.fns[fnIdx]!
-    let fr := rules.getD fnIdx #[]
+    let (fr, folds) := ApproxRules.analyze f
     let mut code : Array PI := #[]
     for pc in [0:f.code.size] do
       let ins : PI := f.code[pc]!
       match fr.getD pc .none with
       | .none => code := code.push ins
-      | _ => code := code.push { ins with note := ins.note ||| Eval.noteApprox }
+      | .when cs _ =>
+        -- Empty conditions are exact; `.ties` on `fmin`/`fmax`/`clamp` is already modelled
+        -- identically on kernel and spec via `opq (.fminmax ...)`.
+        let hasReal := cs.any fun | .ties _ => false | _ => true
+        if !hasReal then code := code.push ins
+        else
+          let isApprox : Bool := match ins.op with
+            | .ibin .udiv _ (.int w) a _ | .ibin .urem _ (.int w) a _ =>
+              (w == 32 || w == 64) &&
+                match a with
+                | .const (.int _ v) => ApproxRules.udivWrongFrom ≤ v && v < ApproxRules.two32
+                | _ => folds a
+            | _ => true
+          if isApprox then code := code.push { ins with note := ins.note ||| Eval.noteApprox }
+          else code := code.push ins
+      | .always =>
+        code := code.push { ins with note := ins.note ||| Eval.noteApprox }
     fns := fns.push { f with code }
   return { prog with fns }
 
@@ -227,8 +244,8 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
   let prog0 := Eval.prepare ops mod gv
-  let (prog1, approxRules) := ApproxRules.withRules prog0 false
-  let prog := markProveApprox prog1 approxRules
+  let (prog1, _approxRules) := ApproxRules.withRules prog0 false
+  let prog := markProveApprox prog1
   let memInit ← runStaticInits mod L ftz prog cap s.mem
   let s := { s with mem := memInit }
   let some kfi := prog.find? sp.kernel | throw "kernel not compiled"

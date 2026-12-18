@@ -534,6 +534,7 @@ def planted(tmp: Path, body: str, a: list, edit=None, grid: int = 64, tpt: int =
     rec.write_text(Dispatch(
         kernel="k", library_kind="source", source=src, dispatch_kind="threads", grid=(grid, 1, 1),
         threads_per_threadgroup=(tpt, 1, 1), pid=1, seq=0,
+        compile_options={"fastMathEnabled": False},
         buffers=[BufferBinding(0, 256, buffer_id="0xa", alloc_length=256, data=bytes(256), data_valid=True),
                  BufferBinding(1, 256, buffer_id="0xb", alloc_length=256, data=struct.pack("<64i", *a),
                                data_valid=True)]).to_json() + "\n")
@@ -1189,8 +1190,30 @@ def test_races_with_relaxed_atomics(bins, tmp_path, monkeypatch):
     (mp,) = races("mp")
     verdict, why = check(bins, _set(mp, ("finding", "tier"), DEFINITE), tmp_path)
     assert verdict == "verified" and "thread 32 of threadgroup 0 reads" in why, why
-    (mpf,) = races("mpfence")
-    got = check(bins, _set(mpf, ("finding", "tier"), DEFINITE), tmp_path)
+    # With threadgroup-scope fences around the flag, Stage B orders the pair (no false race),
+    # and the independent replay checker also refuses to confirm races on fenced kernels.
+    assert races("mpfence") == []
+    mpf_dir = tmp_path / "mpfence_check"
+    mpf_dir.mkdir(exist_ok=True)
+    mpf_res = analyse(mpf_dir, "mpfence", tpt=64)
+    mpf_ll = Path(next(iter(mpf_res.air.values())))
+    mpf_text = mpf_ll.read_text()
+    mpf_rec = mpf_dir / "mpfence.jsonl"
+    (d_mpf,) = load_jsonl(str(mpf_rec))
+    mpf_line = verify.dispatch_lines(mpf_rec, {d_mpf.key()})[d_mpf.key()]
+    st_line = next(i for i, ln in enumerate(mpf_text.splitlines(), 1)
+                   if "store i32" in ln and "addrspace(3)" in ln)
+    ld_line = next(i for i, ln in enumerate(mpf_text.splitlines(), 1)
+                   if "= load i32" in ln and "addrspace(3)" in ln)
+    from airlean.dispatch import Finding
+    f_mpf = Finding(
+        kind="race", tier=DEFINITE, kernel=d_mpf.kernel, line=ld_line,
+        thread=((0, 0, 0), (32, 0, 0)), other_thread=((0, 0, 0), (0, 0, 0)),
+        address="threadgroup 't' (size 256) +4", message="fenced race claim",
+        details={"other_line": st_line, "word_offset": 4, "rule": "race-threadgroup"},
+    )
+    mpf = verify.certificate(f_mpf, d_mpf, d_mpf, str(mpf_ll), mpf_rec, mpf_line)
+    got = check(bins, mpf, tmp_path)
     assert got[0] == "cannot check" and "fences or atomics that are not relaxed" in got[1], got
 
 

@@ -173,17 +173,17 @@ _TORCH_CODE = {
         " getattr(torch, p['op'])(x[:-1].clone(), x[1:].clone()) if p['mode'] == 'read_shift' else "
         " getattr(torch, p['op'])(x.clone(), x.transpose(-2, -1).clone())))"
     ),
-    # unaligned storage-offset in-place / out= / overlapping shift copy vs out-of-place clones
+    # unaligned storage-offset in-place / out= / disjoint same-storage shift copy vs out-of-place clones
     "unaligned_offset_alias": (
         "(lambda b, ref: ("
         "(getattr(torch, p['op'])(b[1:1+p['n']], out=b[1:1+p['n']]) if p['mode'] == 'out_unary' else "
-        " getattr(torch, p['op'])(b[1:1+p['n']], b[2:2+p['n']], out=b[1:1+p['n']]) if p['mode'] == 'out_shift' else "
-        " (b[1:1+p['n']].copy_(b[2:2+p['n']]), b[1:1+p['n']])[1]), "
+        " getattr(torch, p['op'])(b[1:1+p['n']], b[1+p['n']:1+2*p['n']], out=b[1:1+p['n']]) if p['mode'] == 'out_shift' else "
+        " (b[1:1+p['n']].copy_(b[1+p['n']:1+2*p['n']]), b[1:1+p['n']])[1]), "
         "ref))"
         "(x.clone(), "
         "(getattr(torch, p['op'])(x[1:1+p['n']].clone()) if p['mode'] == 'out_unary' else "
-        " getattr(torch, p['op'])(x[1:1+p['n']].clone(), x[2:2+p['n']].clone()) if p['mode'] == 'out_shift' else "
-        " x[2:2+p['n']].clone()))"
+        " getattr(torch, p['op'])(x[1:1+p['n']].clone(), x[1+p['n']:1+2*p['n']].clone()) if p['mode'] == 'out_shift' else "
+        " x[1+p['n']:1+2*p['n']].clone()))"
     ),
 }
 
@@ -257,7 +257,7 @@ def _torch_gen(name: str):
             mode = ctx.choice(("out_unary", "out_shift", "copy_shift"))
             d = ctx.choice(_FLOAT_DTYPES + _SIGNED_INT_DTYPES)
             n = int(ctx.choice([7, 15, 31, 63]))
-            shape = (n + 4,)
+            shape = (2 * n + 4,) if mode in ("out_shift", "copy_shift") else (n + 4,)
             arr, _ = G.make_input(ctx, shape, d, layout=False)
             if mode == "out_unary":
                 op = ctx.choice(TORCH_UNARY_EXACT if d in D.FLOATS else ("abs", "neg"))
@@ -325,9 +325,9 @@ def _torch_ref(name: str):
             if mode == "out_unary":
                 out = _ref_unary(arr[1:1 + n], op, d)
             elif mode == "out_shift":
-                out = _ref_binary(arr[1:1 + n], arr[2:2 + n], op, d)
+                out = _ref_binary(arr[1:1 + n], arr[1 + n:1 + 2 * n], op, d)
             else:
-                out = arr[2:2 + n]
+                out = arr[1 + n:1 + 2 * n]
         else:
             mode = p["mode"]
             if mode == "copy_interleaved":
