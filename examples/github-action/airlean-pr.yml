@@ -14,13 +14,14 @@ jobs:
   airlean:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
 
       - name: Set up Python workload environment
         run: |
-          python3 -m venv .venv
-          .venv/bin/pip install --upgrade pip
-          .venv/bin/pip install mlx
+          uv venv --python 3.12 .venv
+          uv pip install --python .venv/bin/python mlx
 
       - id: airlean
         uses: qwopqwop200/AIRLean@v1

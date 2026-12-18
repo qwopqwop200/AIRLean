@@ -16,7 +16,8 @@ Each buggy program has a fixed twin (`*_fixed.py`) and an `.expected` file listi
 | [torch_oob.py](torch_oob.py) ([.expected](torch_oob.expected)) | [torch_oob_fixed.py](torch_oob_fixed.py) ([.expected](torch_oob_fixed.expected)) | Out-of-bounds read in a custom `torch.mps.compile_shader` kernel |
 
 Run the guided demo (runs [mlx_oob.py](mlx_oob.py), or [torch_oob.py](torch_oob.py) when PyTorch
-is installed without MLX):
+is installed without MLX, or the bundled PyObjC Metal fallback `airlean/examples/metal_oob.py`
+when neither is installed):
 
 ```bash
 airlean demo

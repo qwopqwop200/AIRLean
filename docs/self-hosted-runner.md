@@ -52,16 +52,26 @@ Before registering an Apple Silicon Mac as a GitHub Actions runner:
 
 ## Setup
 
-1. Install Xcode, the Metal toolchain (`xcrun -sdk macosx metal --version`), and `uv` on the
-   runner account.
+1. Install Xcode, the Metal toolchain (`xcrun -sdk macosx metal --version`), `uv`, and
+   [elan](https://github.com/leanprover/elan) (`brew install elan-init`) on the runner account.
 2. Register the GitHub Actions runner with labels:
    ```
    self-hosted, macOS, ARM64, apple-gpu
    ```
-3. Verify the machine locally before enabling CI:
+3. Bootstrap a local test checkout and verify the machine before enabling CI:
    ```bash
+   uv venv --python 3.12 .venv
+   uv pip install --python .venv/bin/python -e ".[test]" mlx torch
+   .venv/bin/airlean setup --lean
    .venv/bin/airlean doctor --probes
    .venv/bin/python -m pytest -m gpu
+   ```
+   To run the full `scripts/gpu_gate.sh` (all non-optional cases in `airlean/bench.py`), also
+   provision the benchmark venvs listed in `scripts/venvs/*.txt` under `out/venvs/` (or
+   `$AIRLEAN_VENVS`); without them, pass a case subset (e.g. `scripts/gpu_gate.sh B-mlx4772`, or
+   set `inputs.cases` when dispatching the workflow), since `gpu_gate.py` treats missing
+   interpreters as exit `4`:
+   ```bash
    scripts/gpu_gate.sh
    ```
 4. In GitHub repository settings (**Settings → Secrets and variables → Actions → Variables**),

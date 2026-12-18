@@ -1,7 +1,7 @@
 {
   "schema": "airlean-findings",
   "schema_version": 1,
-  "airlean_version": "0.1.0",
+  "airlean_version": "1.0.0",
   "environment": {
     "python": "3.12",
     "macos": null,

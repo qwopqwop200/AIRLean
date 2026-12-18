@@ -37,12 +37,13 @@ what is tested but not proved. Planned:
 
 - **End-to-end monitor and finder induction.** Extend `Sem/ShadowSound.lean`,
   `Sem/MemShadowSound.lean`, `Sem/FinderSound.lean`, and `Sem/FinderSoundSh.lean` to full `mstep`
-  induction across calls, frames, parallel-TG access-set logs, and `Tensor` parametricity.
+  induction across calls, frames, `MemSh` overlay mode, root/may-write tables, parallel-TG
+  access-set logs, and `RaceDet`.
 - **Evaluator-as-model beyond one function.** Extend `Sem/EvalModel.lean` from single-function
   private-memory simulation to calls, allocas, and shared memory.
 - **Stage C, `prove`, and fuzz bounds.** Prove remaining numerically-checked fuzz bounds
-  (attention, RoPE, quantized/masked products) and connect the Lean scheduler to `Atomics.lean`,
-  `SimdPhases.lean`, and `Grid.lean`.
+  (attention, RoPE, `addmm`/masked/quantized underflow terms, Winograd tile term) and connect the
+  Lean scheduler to `Atomics.lean`, `SimdPhases.lean`, and `Grid.lean`.
 - **Retire `tests/sem_ref`** once `leandiff` and standalone Lean semantics tests replace its
   remaining differential-oracle role.
 
@@ -51,8 +52,9 @@ what is tested but not proved. Planned:
 - **Multi-chip `doctor.TESTED` expansion.** Validate MEASURED hardware rules and bit-exact
   evaluator agreement on additional Apple Silicon generations (M1–M3, M5/Apple10) and future macOS
   major releases as hardware becomes available.
-- **Automated self-hosted Apple Silicon GPU runner.** Move the hardware GPU gate and ledger from
-  manual/local runs onto an automated self-hosted Apple Silicon runner.
+- **Automated self-hosted Apple Silicon GPU runner.** `.github/workflows/gpu-gate-selfhosted.yml`
+  already automates `doctor --probes`, `pytest -m gpu`, and `scripts/gpu_gate.sh`; remaining work
+  is provisioning an always-on runner and adding `scripts/ledger.py`.
 - **Continuous upstream bug hunting.** Keep expanding kernel/dtype/model coverage across MLX,
   PyTorch MPS, llama.cpp, WebGPU, and custom Metal ecosystems while maintaining a zero
   false-positive rate.

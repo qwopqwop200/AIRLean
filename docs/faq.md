@@ -2,7 +2,7 @@
 
 ## Does exit code 0 mean my kernels have no bugs?
 
-No. Exit 0 means no unsuppressed finding reached `--fail-on` (default `confirmed,definite`)
+No. Exit 0 means no unsuppressed finding matched `--fail-on` (default `confirmed,definite`)
 in the analysed launches. Always read the **coverage block**: it tells you how many recorded
 launches had every threadgroup analysed with exact inputs versus sampled, time-limited,
 generated-input, or unsupported launches. See [exit-codes.md](exit-codes.md) and
@@ -12,8 +12,10 @@ generated-input, or unsupported launches. See [exit-codes.md](exit-codes.md) and
 
 - **CONFIRMED**: directly observed on the Apple GPU (e.g., Metal shader validation, sentinel
   guard overrun, or triaged GPU-vs-CPU mismatch) and accepted by Lean's verdict rules.
-- **DEFINITE**: proved by stage B's AIR evaluator and independently replayed and checked by
-  Lean's `airlean-check` witness verifier on exact (or taint-proved input-independent) inputs.
+- **DEFINITE**: proved by a Lean decider — stage B's AIR evaluator independently replayed and
+  checked by Lean's `airlean-check` witness verifier on exact (or taint-proved input-independent)
+  inputs, or exact ordering/limit/symbolic/API checks in `hazardcheck`, `leaneval --symb`, or
+  `apicheck`.
 - **SUSPECT**: a lead whose preconditions for zero false positives were not met (e.g.
   inexact inputs reaching a branch/address, approximate math taint, untested GPU/macOS build
   for MEASURED hardware rules, or a preview checker without `--preview`).

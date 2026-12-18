@@ -8,7 +8,7 @@ and why ([CONTRIBUTING.md](CONTRIBUTING.md)).
 ## 1.0.0
 
 First stable release. Every stability contract in [docs/compat.md](docs/compat.md#stability) (CLI,
-exit codes, findings schema v1, recording format 2.4, Python API, recorder C exports, and gate
+exit codes, findings schema v1, recording format 2.5, Python API, recorder C exports, and gate
 snapshots) now applies in full; the 15 `--preview` checkers (including Metal 4 `tensor-op`) stay
 gated at `SUSPECT` by default until graduated in a `1.x` minor release.
 

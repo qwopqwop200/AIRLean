@@ -10,6 +10,8 @@ Update the version in all three places (checked by `tests/test_packaging.py::tes
 - [CITATION.cff](CITATION.cff) (`version`)
 - [CHANGELOG.md](CHANGELOG.md) (top `## <version>` heading, including `### Changes to findings`)
 
+Then run `uv lock` to keep `uv.lock` (read by `scripts/generate_sbom.py`) synced with `pyproject.toml`.
+
 ## 2. Local hardware gates (Apple silicon Mac)
 
 Run on a real Apple silicon Mac before tagging:
@@ -39,6 +41,18 @@ git tag -a vX.Y.Z -m "AIRLean vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-`.github/workflows/release.yml` runs `build` and `preflight` (including `lean_forbidden.py`,
-`AxiomAudit.lean`, and `scripts/preflight.sh`). Only after both succeed do `pypi` and
-`github-release` publish the sdist and macOS arm64 wheel.
+`.github/workflows/release.yml` runs `build` (with pinned `SOURCE_DATE_EPOCH`,
+`scripts/build_wheel.py --verify-reproducible dist`, clean-venv checks of all 12 bundled Lean
+executables and bundled `cadical`, plus CycloneDX 1.5 SBOM and `SHA256SUMS.txt` via
+`scripts/generate_sbom.py`) and `preflight` (including `lean_forbidden.py`, `AxiomAudit.lean`, and
+`scripts/preflight.sh`). Only after both succeed do `pypi` (with PEP 740 attestations) and
+`github-release` (attaching `dist/*`, SBOM, `SHA256SUMS.txt`, and GitHub build provenance / SBOM
+attestations) publish the release.
+
+For stable `v1.Y.Z` releases (not prereleases), also move the floating `@v1` GitHub Action major
+tag referenced by `docs/usage.md` and `examples/github-action/airlean-pr.yml`:
+
+```bash
+git tag -fa v1 -m "AIRLean v1 (v1.Y.Z)" v1.Y.Z
+git push --force origin v1
+```
