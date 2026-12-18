@@ -72,6 +72,10 @@
           "properties": {"old": {"type": "integer"}, "new": {"type": "integer"}}
         }
       }
+    },
+    "warnings": {
+      "type": "array",
+      "items": {"type": "string"}
     }
   },
   "$defs": {

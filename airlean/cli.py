@@ -1240,7 +1240,13 @@ def cmd_diff(a) -> int:
     from . import diff as diffmod
     old_doc = diffmod.load_findings_doc(a.old)
     new_doc = diffmod.load_findings_doc(a.new)
-    res = diffmod.diff_documents(old_doc, new_doc, include_suppressed=a.include_suppressed)
+    res = diffmod.diff_documents(
+        old_doc,
+        new_doc,
+        include_suppressed=a.include_suppressed,
+        old_path=a.old,
+        max_age_days=getattr(a, "max_baseline_age", 30),
+    )
     code = diffmod.diff_exit_code(res, fail_on=a.fail_on, fail_on_coverage_drop=a.fail_on_coverage_drop)
     res["exit_code"] = code
     if a.json:
@@ -1252,8 +1258,18 @@ def cmd_diff(a) -> int:
             p = Path(a.json)
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(payload, encoding="utf-8")
+    md_out = getattr(a, "markdown", None)
+    if md_out:
+        md_text = diffmod.format_diff_markdown(res, old_label=a.old, new_label=a.new)
+        p = Path(md_out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(md_text, encoding="utf-8")
     if a.json != "-":
-        sys.stdout.write(diffmod.format_diff(res, old_label=a.old, new_label=a.new))
+        fmt = getattr(a, "diff_format", "text")
+        if fmt == "markdown":
+            sys.stdout.write(diffmod.format_diff_markdown(res, old_label=a.old, new_label=a.new))
+        else:
+            sys.stdout.write(diffmod.format_diff(res, old_label=a.old, new_label=a.new))
     return code
 
 
@@ -1472,7 +1488,8 @@ def _example_file(name: str) -> Path:
 def cmd_report_fp(a) -> int:
     from .tools import report_fp
     report_fp.run(existing_recording(a.input), a.seq, fingerprint=a.fingerprint, pid=a.pid,
-                  out=a.out, air=a.air, minimise=not a.no_minimise)
+                  out=a.out, air=a.air, minimise=not a.no_minimise,
+                  archive=getattr(a, "archive", None))
     return 0
 
 
@@ -2460,6 +2477,12 @@ def build_parser() -> argparse.ArgumentParser:
                          "B crashed while A did not")
     df.add_argument("--include-suppressed", action="store_true",
                     help="include suppressed findings in the comparison")
+    df.add_argument("--format", dest="diff_format", choices=("text", "markdown"), default="text",
+                    help="stdout format: plain text (default) or PR-comment Markdown")
+    df.add_argument("--markdown", metavar="FILE",
+                    help="also write a PR-comment Markdown summary to FILE")
+    df.add_argument("--max-baseline-age", type=int, default=30, metavar="DAYS",
+                    help="warn when A.json is older than DAYS days (default 30; 0 disables)")
     df.add_argument("--json", metavar="FILE",
                     help="write the diff as JSON (- for stdout, with any other output on stderr)")
     df.set_defaults(fn=cmd_diff)
@@ -2497,6 +2520,9 @@ def build_parser() -> argparse.ArgumentParser:
     rfp.add_argument("--air", metavar="FILE.ll",
                      help="the kernel's AIR, instead of the code the recording names")
     rfp.add_argument("--no-minimise", action="store_true", help="keep the recorded grid")
+    rfp.add_argument("--archive", nargs="?", const=True, default=None, metavar="FILE",
+                     help="pack the bundle, ISSUE.md, environment.txt, and suppress.toml into one "
+                          "attachable .tar.gz (default: <out>.tar.gz) or .zip archive")
     rfp.set_defaults(fn=cmd_report_fp)
 
     no = sub.add_parser("nan-origin", description="the first launch that made NaN or Inf from exact, "

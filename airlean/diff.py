@@ -6,6 +6,7 @@ and coverage deltas between a baseline document A and a newer document B.
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 from typing import Any
 
@@ -154,11 +155,50 @@ def _diff_coverage(old_doc: dict[str, Any], new_doc: dict[str, Any]) -> dict[str
     }
 
 
+def baseline_warnings(
+    old_doc: dict[str, Any],
+    new_doc: dict[str, Any],
+    *,
+    old_path: str | Path | None = None,
+    max_age_days: int = 30,
+) -> list[str]:
+    """Return stale/mismatched baseline warnings for comparing `old_doc` against `new_doc`."""
+    warnings: list[str] = []
+    old_ver = old_doc.get("airlean_version")
+    new_ver = new_doc.get("airlean_version")
+    if old_ver and new_ver and old_ver != new_ver:
+        warnings.append(f"baseline was produced by AIRLean {old_ver}, current run is {new_ver}")
+    old_env = old_doc.get("environment") if isinstance(old_doc.get("environment"), dict) else {}
+    new_env = new_doc.get("environment") if isinstance(new_doc.get("environment"), dict) else {}
+    if old_env.get("gpu") and new_env.get("gpu") and old_env["gpu"] != new_env["gpu"]:
+        warnings.append(f"baseline GPU ({old_env['gpu']}) differs from current GPU ({new_env['gpu']})")
+    if old_env.get("macos") and new_env.get("macos") and old_env["macos"] != new_env["macos"]:
+        warnings.append(f"baseline macOS ({old_env['macos']}) differs from current macOS ({new_env['macos']})")
+    old_launches = int((old_doc.get("coverage") or {}).get("launches", 0) or 0)
+    new_launches = int((new_doc.get("coverage") or {}).get("launches", 0) or 0)
+    if old_launches == 0 and new_launches > 0:
+        warnings.append(f"baseline recorded 0 launches while current run recorded {new_launches}")
+    if old_path is not None and max_age_days > 0:
+        p = Path(old_path)
+        try:
+            age_days = (time.time() - p.stat().st_mtime) / 86400.0
+        except OSError:
+            age_days = 0.0
+        if age_days > max_age_days:
+            warnings.append(
+                f"baseline file {p.name} is {int(age_days)} days old (threshold: {max_age_days} days); "
+                "consider refreshing the baseline"
+            )
+    return warnings
+
+
 def diff_documents(
     old_doc: dict[str, Any],
     new_doc: dict[str, Any],
     *,
     include_suppressed: bool = False,
+    old_path: str | Path | None = None,
+    max_age_days: int = 30,
 ) -> dict[str, Any]:
     """Diff two `airlean-findings` schema-v1 documents."""
     old_map = _index_findings(old_doc, include_suppressed=include_suppressed)
@@ -217,6 +257,7 @@ def diff_documents(
         "tier_changes": tier_changes,
         "unchanged": unchanged,
         "coverage": _diff_coverage(old_doc, new_doc),
+        "warnings": baseline_warnings(old_doc, new_doc, old_path=old_path, max_age_days=max_age_days),
     }
 
 
@@ -324,4 +365,113 @@ def format_diff(result: dict[str, Any], old_label: str = "A", new_label: str = "
         if cov["exit_code"]["old"] != cov["exit_code"]["new"]:
             lines.append(f"  exit_code: {cov['exit_code']['old']} -> {cov['exit_code']['new']}")
 
+    if result.get("warnings"):
+        lines.append("")
+        lines.append("baseline warnings:")
+        for w in result["warnings"]:
+            lines.append(f"  ! {w}")
+
     return "\n".join(lines) + "\n"
+
+
+def _md_esc(text: Any) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def format_diff_markdown(result: dict[str, Any], old_label: str = "baseline", new_label: str = "current") -> str:
+    """Format a GitHub PR-ready Markdown summary of `diff_documents()`."""
+    s = result["summary"]
+    cov = result["coverage"]
+    warnings = result.get("warnings") or []
+    lines = [
+        "<!-- airlean-diff -->",
+        f"## AIRLean Diff (`{_md_esc(old_label)}` → `{_md_esc(new_label)}`)",
+        "",
+        "| Added | Resolved | Tier Upgraded | Tier Downgraded | Unchanged | Coverage |",
+        "|---:|---:|---:|---:|---:|---|",
+        (
+            f"| **{s['added']}** | {s['resolved']} | {s['tier_upgraded']} | "
+            f"{s['tier_downgraded']} | {s['unchanged']} | "
+            f"{'REGRESSED' if cov['dropped'] else ('changed' if cov['changed'] else 'unchanged')} |"
+        ),
+    ]
+
+    if warnings:
+        lines += ["", "> [!WARNING]"]
+        for w in warnings:
+            lines.append(f"> - Stale/mismatched baseline: {w}")
+
+    if cov["dropped"]:
+        fr = cov["full_ratio"]
+        old_s = "n/a" if fr["old"] is None else f"{fr['old'] * 100:.1f}%"
+        new_s = "n/a" if fr["new"] is None else f"{fr['new'] * 100:.1f}%"
+        lines += [
+            "",
+            "> [!CAUTION]",
+            f"> Coverage regressed (`full_ratio`: {old_s} → {new_s}"
+            + (f"; new recording gaps: {', '.join(cov['recording_gaps']['added'])}"
+               if cov["recording_gaps"]["added"] else "")
+            + ("; current run crashed" if cov["crashed"]["new"] and not cov["crashed"]["old"] else "")
+            + ").",
+        ]
+
+    if result["added"]:
+        lines += [
+            "",
+            "### Added findings",
+            "",
+            "| Tier | Kind | Kernel | Where | Fingerprint | Message |",
+            "|---|---|---|---|---|---|",
+        ]
+        for f in result["added"]:
+            loc = f.get("src") or (f"AIR line {f['line']}" if f.get("line") else "")
+            lines.append(
+                f"| `{f['tier'].upper()}` | `{_md_esc(f['kind'])}` | `{_md_esc(f['kernel'])}` | "
+                f"`{_md_esc(loc)}` | `{f['fingerprint']}` | {_md_esc(f['message'])} |"
+            )
+
+    if result["tier_changes"]:
+        lines += [
+            "",
+            "### Tier changes",
+            "",
+            "| Move | Kind | Kernel | Fingerprint | Message |",
+            "|---|---|---|---|---|",
+        ]
+        for t in result["tier_changes"]:
+            move = f"`{t['old_tier'].upper()}` → `{t['new_tier'].upper()}` ({t['direction']})"
+            lines.append(
+                f"| {move} | `{_md_esc(t['kind'])}` | `{_md_esc(t['kernel'])}` | "
+                f"`{t['fingerprint']}` | {_md_esc(t['message'])} |"
+            )
+
+    if result["resolved"]:
+        lines += [
+            "",
+            "<details>",
+            f"<summary>Resolved findings ({len(result['resolved'])})</summary>",
+            "",
+            "| Tier | Kind | Kernel | Fingerprint |",
+            "|---|---|---|---|",
+        ]
+        for f in result["resolved"]:
+            lines.append(
+                f"| `{f['tier'].upper()}` | `{_md_esc(f['kind'])}` | `{_md_esc(f['kernel'])}` | `{f['fingerprint']}` |"
+            )
+        lines += ["", "</details>"]
+
+    if cov["changed"]:
+        lines += ["", "### Coverage changes", "", "| Metric | Baseline | Current | Delta |", "|---|---:|---:|---:|"]
+        for name, entry in cov["counters"].items():
+            if entry["delta"] != 0:
+                lines.append(f"| `{name}` | {entry['old']} | {entry['new']} | {_signed(entry['delta'])} |")
+        fr = cov["full_ratio"]
+        if fr["old"] != fr["new"]:
+            old_s = "n/a" if fr["old"] is None else f"{fr['old'] * 100:.1f}%"
+            new_s = "n/a" if fr["new"] is None else f"{fr['new'] * 100:.1f}%"
+            delta_s = "n/a" if fr["delta"] is None else f"{fr['delta'] * 100:+.1f}%"
+            lines.append(f"| `full_ratio` | {old_s} | {new_s} | {delta_s} |")
+        for reason, entry in cov["not_analysed"].items():
+            lines.append(f"| `not_analysed[{_md_esc(reason)}]` | {entry['old']} | {entry['new']} | {_signed(entry['delta'])} |")
+
+    return "\n".join(lines).rstrip() + "\n"
