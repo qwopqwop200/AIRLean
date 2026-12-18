@@ -17,11 +17,16 @@ The checkout is not changed. Exit 0, or 1 with what failed.
 """
 from __future__ import annotations
 
+import base64
+import datetime
+import hashlib
+import os
 import platform
 import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -118,6 +123,62 @@ def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
         return hashes
 
 
+def resolve_source_date_epoch(repo: Path = REPO) -> int:
+    """Resolve `SOURCE_DATE_EPOCH` from env or the HEAD git commit timestamp (deterministic)."""
+    raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
+    if raw.isdigit():
+        return int(raw)
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(repo), "log", "-1", "--format=%ct"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        if out.isdigit():
+            return int(out)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return 1735689600  # 2025-01-01T00:00:00Z fallback
+
+
+def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
+    """Rewrite `wheel_path` with sorted entries, deterministic DOS timestamp from
+    `SOURCE_DATE_EPOCH`, normalized UNIX permissions, and fresh RECORD digests so repeated
+    builds from the same commit are byte-identical."""
+    dt = datetime.datetime.fromtimestamp(max(source_date_epoch, 315532800), tz=datetime.timezone.utc)
+    dos_time = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second - (dt.second % 2))
+    tmp_out = wheel_path.with_suffix(".whl.repro.tmp")
+    with zipfile.ZipFile(wheel_path, "r") as zin:
+        record_name = next((n for n in zin.namelist() if n.endswith(".dist-info/RECORD")), None)
+        entries = []
+        for info in sorted(zin.infolist(), key=lambda i: i.filename):
+            if info.filename == record_name or info.is_dir():
+                continue
+            data = zin.read(info.filename)
+            mode = (info.external_attr >> 16) & 0o777
+            is_exec = bool(mode & 0o111) or "/_lean/bin/" in info.filename or info.filename.endswith(".sh")
+            entries.append((info.filename, data, 0o100755 if is_exec else 0o100644))
+    record_rows = []
+    with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:
+        for fname, data, attr in entries:
+            zi = zipfile.ZipInfo(fname, date_time=dos_time)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.create_system = 3  # UNIX
+            zi.external_attr = attr << 16
+            zout.writestr(zi, data)
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode("ascii")
+            record_rows.append(f"{fname},sha256={digest},{len(data)}")
+        if record_name:
+            record_rows.append(f"{record_name},,")
+            rec_data = ("\n".join(record_rows) + "\n").encode("utf-8")
+            zi = zipfile.ZipInfo(record_name, date_time=dos_time)
+            zi.compress_type = zipfile.ZIP_DEFLATED
+            zi.create_system = 3
+            zi.external_attr = 0o100644 << 16
+            zout.writestr(zi, rec_data)
+    os.replace(tmp_out, wheel_path)
+    return wheel_path
+
+
 def main(argv: list) -> int:
     verify = "--verify-reproducible" in argv
     pos = [a for a in argv if a != "--verify-reproducible"]
@@ -138,22 +199,34 @@ def main(argv: list) -> int:
         print(f"build_wheel: reproducible ({len(hashes)} files verified)")
         if not pos:
             return 0
+    epoch = resolve_source_date_epoch(REPO)
     files = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True,
                            check=True).stdout.splitlines()
+    out.mkdir(parents=True, exist_ok=True)
+    before = set(out.glob("*.whl"))
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "src"
         for f in files:
             if (REPO / f).is_file():
                 (src / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / f, src / f)
+                os.utime(src / f, (epoch, epoch))
         try:
             bundle(src / "airlean" / "_lean")
         except ToolError as e:
             print(f"build_wheel: {e}", file=sys.stderr)
             return 1
+        for p in (src / "airlean" / "_lean").rglob("*"):
+            if p.is_file():
+                os.utime(p, (epoch, epoch))
+        env = {**os.environ, "SOURCE_DATE_EPOCH": str(epoch)}
         r = subprocess.run(["uv", "build", "--wheel", "-o", str(out),
-                            f"-C--build-option=--plat-name={PLATFORM}", str(src)])
-    return 1 if r.returncode else 0
+                            f"-C--build-option=--plat-name={PLATFORM}", str(src)], env=env)
+    if r.returncode:
+        return 1
+    for whl in sorted(set(out.glob("*.whl")) - before or set(out.glob("*.whl"))):
+        canonicalize_wheel(whl, epoch)
+    return 0
 
 
 if __name__ == "__main__":
