@@ -352,6 +352,13 @@ ADVICE = {
                     "useResource (or useHeap for its heap) on the encoder, or a residency set",
     "infinite-loop": "the loop cannot exit for these inputs: check its exit condition and the "
                      "step of its counter (a stride or size of zero)",
+    "outside-view-read": "check the kernel's view bounds, strides and offset: it reads bytes outside "
+                         "the input tensor's logical view",
+    "layout-mismatch": "check non-contiguous stride/offset handling in the kernel: contiguous and "
+                       "strided views produce different exact outputs",
+    "kernel-build-failed": "fix the Metal shader compilation or pipeline build error reported by the runtime",
+    "kernel-identity-mismatch": "check kernel caching or compilation dispatch: the executed pipeline "
+                                "source does not match the requested custom/JIT kernel",
     INVARIANT: "a bug in AIRLean, not in the program: please report it with the --json document",
 }
 # a SUSPECT oob-read/oob-write whose access is in bounds of a pointer that left its object

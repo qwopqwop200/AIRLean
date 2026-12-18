@@ -255,6 +255,16 @@ def test_guard_says_lean_decided():
     assert f.tier == DEFINITE and f.details["verdict"] == "lean"
 
 
+def test_api_lifetime_guard_allows_signals_when_committed_after_free():
+    """Matches ApiRules.uafTier: a command buffer committed after free is DEFINITE even with signals."""
+    base = dict(how="free", unretained=True, committed=True, status=2, accessed=True,
+                signals=True, seen_later=True)
+    (ok,) = guard_tiers([F("use-after-free", DEFINITE, "api-lifetime", committed_after_free=True, **base)])
+    assert ok.tier == DEFINITE
+    with pytest.raises(TierInvariantError):
+        guard_tiers([F("use-after-free", DEFINITE, "api-lifetime", committed_after_free=False, **base)])
+
+
 def test_guard_stops_when_lean_cannot_decide(monkeypatch):
     """A request verdictcheck rejects is a tool failure (exit 4), never a Python decision."""
     from airlean.errors import ToolError

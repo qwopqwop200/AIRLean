@@ -83,6 +83,8 @@ def test_recorded_op_noninterference_and_layout_buggy_fixed_pair():
     buggy_fs = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _buggy_run, exact=True))
     kinds = {f.kind: f.tier for f in buggy_fs}
     assert kinds == {"outside-view-read": CONFIRMED, "layout-mismatch": CONFIRMED}
+    guarded = findings.guard_tiers(buggy_fs)
+    assert {f.kind: f.tier for f in guarded} == {"outside-view-read": CONFIRMED, "layout-mismatch": CONFIRMED}
 
     fixed_fs = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _fixed_run, exact=True))
     assert fixed_fs == []

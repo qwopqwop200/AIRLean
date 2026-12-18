@@ -284,8 +284,10 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
             out.append("samplers is not a list")
         else:
             for i, s in enumerate(ss):
-                if not (isinstance(s, dict) and type(s.get("index")) is int and 0 <= s["index"] < 1 << 32):
-                    out.append(f"samplers[{i}] is not an object with a valid sampler index")
+                is_idx = type(s) is int and 0 <= s < 1 << 32
+                is_obj = isinstance(s, dict) and type(s.get("index")) is int and 0 <= s["index"] < 1 << 32
+                if not (is_idx or is_obj):
+                    out.append(f"samplers[{i}] is not a sampler index or {{index}} object")
     if "function_tables" in o:
         ft = o["function_tables"]
         if not isinstance(ft, list):
@@ -354,6 +356,9 @@ _META = {
                      "library_path": (_str, False), "caller_image": (_str, False),
                      "error": (_str, False), "domain": (_str, False), "seq": (_count, False)},
     "program-exit": {"returncode": (lambda v: type(v) is int, True), "stderr_tail": (_str, False)},
+    "ml_dispatch": {"cb": (_count, False), "enc": (_count, False), "pipeline": (_count, False),
+                    "label": (_str, False), "arg_table": (_count, False), "heap": (_count, False)},
+    "exec-failed": {},
     "note": {"what": (_str, True), "file": (_str, False), "path": (_str, False), "why": (_str, False),
              "seq": (_count, False), "n": (_count, False), "message": (_str, False),
              "command_buffers": (lambda v: isinstance(v, list) and all(type(x) is int for x in v), False)},

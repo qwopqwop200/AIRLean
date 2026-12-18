@@ -414,6 +414,9 @@ def test_m2_all_machine_json_schemas_validate_live_outputs(tmp_path):
             diagnostics.Diagnostic("gpu-timeout", "CB 1 timed out", {"cb": 1}).to_dict(),
             diagnostics.Diagnostic("resource-growth", "buffers grew", {"pid": 7}).to_dict(),
             diagnostics.Diagnostic("kernel-selection-nondeterminism", "order changed", {}).to_dict(),
+            diagnostics.Diagnostic("zero-work-dispatch", "empty grid", {"seq": 1}).to_dict(),
+            diagnostics.Diagnostic("threadgroup-underutilization", "1 thread per tg", {"seq": 2}).to_dict(),
+            diagnostics.Diagnostic("command-buffer-fragmentation", "1 dispatch per cb", {"cbs": 10}).to_dict(),
         ],
     }
     _validate("diagnostics-v1.json", diag_doc)

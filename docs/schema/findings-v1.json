@@ -108,7 +108,18 @@
         "properties": {"segment": {"type": "string"}, "reason": {"type": "string"}}
       }
     },
-    "elapsed_s": {"type": "number", "description": "stream only: wall-clock seconds spent streaming"}
+    "elapsed_s": {"type": "number", "description": "stream only: wall-clock seconds spent streaming"},
+    "shard": {
+      "type": "object",
+      "description": "--shard I/N only: shard metadata for merging via `airlean merge`",
+      "properties": {
+        "index": {"type": "integer", "minimum": 1},
+        "total": {"type": "integer", "minimum": 1}
+      }
+    },
+    "shards": {"type": "integer", "minimum": 1, "description": "merge only: number of merged shards"},
+    "summary": {"type": "object", "description": "optional run summary counts"},
+    "status": {"type": "string", "description": "optional run status label"}
   },
   "$defs": {
     "recorded_environment": {
@@ -166,7 +177,25 @@
             "primitive": {"type": "string", "description": "exploitability primitive classification, when available"},
             "input_controllable": {"type": "boolean", "description": "whether the faulting offset or index depends on input data"},
             "texture_race": {"type": "boolean", "description": "true when a race finding involves texture memory"},
-            "known_bug": {"type": "string", "description": "matched public known-bug identifier, when any"},
+            "known_bug": {"type": "string", "description": "legacy single matched public known-bug identifier (prefer known_bugs)"},
+            "known_bugs": {
+              "type": "array",
+              "description": "matched known-bug or documented-behaviour entries (docs/findings.md, Known-bug labels)",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string"},
+                  "title": {"type": "string"},
+                  "upstream": {"type": "string"},
+                  "version": {"type": ["string", "null"]},
+                  "documented": {"type": "boolean"}
+                }
+              }
+            },
+            "trust": {"type": "object", "description": "Lean decider, proved theorems, and assumptions backing a CONFIRMED/DEFINITE finding (Verdict/Trust.lean)"},
+            "verdict": {"type": "string", "description": "set to 'lean' once verdictcheck tier guards pass"},
+            "preview": {"type": "boolean", "description": "true when the finding comes from a preview checker"},
+            "untested_hardware": {"type": "boolean", "description": "true when capped at SUSPECT on an untested GPU/macOS build"},
             "python": {
               "type": "object",
               "description": "the Python line that launched the dispatch, when the recorded program was Python (docs/usage.md, Python call sites)",
