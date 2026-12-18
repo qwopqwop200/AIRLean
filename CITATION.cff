@@ -8,7 +8,7 @@ abstract: >-
   built to report no false positives.
 authors:
   - name: qwopqwop200
-version: 0.1.0b1
+version: 1.0.0
 license: Apache-2.0
 repository-code: "https://github.com/qwopqwop200/AIRLean"
 keywords:

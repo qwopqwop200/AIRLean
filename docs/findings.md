@@ -244,9 +244,9 @@ stage D and the Python producers can emit is in it (the ids the finder and stage
 | `launch-threads` | MEASURED on M4: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6) |
 | `launch-tg-memory` | MEASURED on M4: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6) |
 | `dispatch-race` | Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 (docs/apple-gpu.md 6) |
-| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by research/probes/hazards.py ordering_war / ordering_waw; preview; review target 0.2.0) |
-| `host-race` | Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 0.2.0) |
-| `unwritten-read` | MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 0.2.0) |
+| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0) |
+| `host-race` | Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 1.1.0) |
+| `unwritten-read` | MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 1.1.0) |
 | `gpu-error` | Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers |
 | `gpu-interp-mismatch` | the GPU's result, the same in every run, differs from the Lean evaluator on the same AIR with exact inputs |
 | `format-signature` | MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8) |
@@ -277,24 +277,25 @@ newly appear above SUSPECT. Tests: `tests/test_findings.py::test_preview_gate`.
 
 In preview now (`special-values` graduated after its rules moved into `fuzzcheck`, and
 `boundary-rows` graduated after its rules were verified in `verdictcheck`; the
-remaining 15 entries stay gated until `0.1.0` completes a minor release cycle with zero false
-positives on controls and a library suite under `--preview`):
+remaining 15 entries stay gated at `SUSPECT` by default in `1.0.0` until they complete a
+`1.x` minor release cycle with zero false positives on controls and a library suite under
+`--preview`):
 
 | Entry | Since | Review target | What |
 |---|---|---|---|
-| `tensor-op` | 0.1.0 | 0.2.0 | every finding of a launch that runs Metal 4 tensor operations (`matmul2d`, `convolution2d`), with their execution-scope and uniform-entry checks |
-| `hazard-sem` | 0.1.0 | 0.2.0 | `race` findings of the inter-dispatch all-threadgroup access-set runs |
-| `dispatch-race-war-waw` | 0.1.0 | 0.2.0 | the rule above |
-| `neighbour-fill` | 0.1.0 | 0.2.0 | [Neighbour-fill confirmation](#neighbour-fill-confirmation-analyzeconfirm_by_fill) |
-| `host-race` | 0.1.0 | 0.2.0 | [Inter-dispatch findings](#inter-dispatch-findings-airleanhazard) |
-| `hazard-unwritten` | 0.1.0 | 0.2.0 | the `unwritten-read` check |
-| `oob-annotated` | 0.1.0 | 0.2.0 | reads past a byte range the program declared |
-| `api-lifetime`, `api-concurrent`, `api-validation` | 0.1.0 | 0.2.0 | [Metal API findings](#metal-api-findings-airleanapicheckpy-preview) |
-| `non-resident` | 0.1.0 | 0.2.0 | the residency check |
-| `infinite-loop` | 0.1.0 | 0.2.0 | proven non-termination |
-| `precision` | 0.1.0 | 0.2.0 | the shadow-precision mode (SUSPECT only in any case) |
-| `linked-pipeline` | 0.1.0 | 0.2.0 | a path (`details["via"]`): findings of rebuilt or joined pipelines with linked functions |
-| `live-validation` | 0.1.0 | 0.2.0 | [Live validation](#live-validation) |
+| `tensor-op` | 0.1.0 | 1.1.0 | every finding of a launch that runs Metal 4 tensor operations (`matmul2d`, `convolution2d`), with their execution-scope and uniform-entry checks |
+| `hazard-sem` | 0.1.0 | 1.1.0 | `race` findings of the inter-dispatch all-threadgroup access-set runs |
+| `dispatch-race-war-waw` | 0.1.0 | 1.1.0 | the rule above |
+| `neighbour-fill` | 0.1.0 | 1.1.0 | [Neighbour-fill confirmation](#neighbour-fill-confirmation-analyzeconfirm_by_fill) |
+| `host-race` | 0.1.0 | 1.1.0 | [Inter-dispatch findings](#inter-dispatch-findings-airleanhazard) |
+| `hazard-unwritten` | 0.1.0 | 1.1.0 | the `unwritten-read` check |
+| `oob-annotated` | 0.1.0 | 1.1.0 | reads past a byte range the program declared |
+| `api-lifetime`, `api-concurrent`, `api-validation` | 0.1.0 | 1.1.0 | [Metal API findings](#metal-api-findings-airleanapicheckpy-preview) |
+| `non-resident` | 0.1.0 | 1.1.0 | the residency check |
+| `infinite-loop` | 0.1.0 | 1.1.0 | proven non-termination |
+| `precision` | 0.1.0 | 1.1.0 | the shadow-precision mode (SUSPECT only in any case) |
+| `linked-pipeline` | 0.1.0 | 1.1.0 | a path (`details["via"]`): findings of rebuilt or joined pipelines with linked functions |
+| `live-validation` | 0.1.0 | 1.1.0 | [Live validation](#live-validation) |
 
 ## Rules that prevent false positives
 
