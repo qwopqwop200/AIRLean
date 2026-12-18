@@ -506,6 +506,10 @@ KINDS = {
                                            # (shadow-precision mode, airlean/precision.py; SUSPECT only)
     "infinite-loop",                       # a thread's state repeats in a loop: it never terminates
     "non-resident",                        # a buffer reached through a GPU address was not made resident
+    "outside-view-read",                   # refilling bytes outside a tensor's view changed the output
+    "layout-mismatch",                     # non-contiguous and contiguous inputs disagree on an exact op
+    "kernel-build-failed",                 # Metal library/pipeline compilation failed and exited the program
+    "kernel-identity-mismatch",            # dispatched pipeline source does not match custom/JIT kernel call
     "unsupported",                         # construct outside the modelled subset (not a bug)
 }
 

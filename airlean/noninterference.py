@@ -464,7 +464,8 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
                 message=(f"non-interference ({rec_op.lib}.{rec_op.op}): refilling bytes outside "
                          f"the input view changed the output ({reps}/3, A/B/A/B stable={abab_stable}, fresh={fresh})"),
                 details={"source": "non-interference", "op": rec_op.op, "lib": rec_op.lib,
-                         "reps": reps, "abab_stable": abab_stable, "fresh": fresh, "lean": text},
+                         "inputs_exact": True, "reps": reps, "abab_stable": abab_stable, "fresh": fresh,
+                         "lean": text},
             ))
 
     # (b) Contiguous-copy layout relation (exact ops only; float rounding ops are never confirmed here)

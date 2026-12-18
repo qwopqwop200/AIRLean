@@ -367,7 +367,7 @@ def apiLifetimeRule (f : Finding) : Option String :=
         some "the command buffer was not committed and pending"
       else if !isTrue (f.d "accessed") then
         some "no command of the command buffer is known to read or write the buffer"
-      else if truthy (f.d "signals") || truthy (f.d "seen_later") then
+      else if !isTrue (f.d "committed_after_free") && (truthy (f.d "signals") || truthy (f.d "seen_later")) then
         some "the program may have learnt of the completion another way"
       else none
 

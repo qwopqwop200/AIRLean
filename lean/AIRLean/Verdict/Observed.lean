@@ -25,9 +25,9 @@ conditions: a finding is CONFIRMED exactly when every condition holds (`confirme
 * `metamorphic` (`fuzz/metamorphic.py`): an exact-class relation (not a shape difference)
   violated 3/3 on the GPU with finite inputs; the CPU backend satisfies it, or cannot run it while
   the float64 reference judges a GPU variant wrong; reproduced in a fresh process.
-* `boundary-rows` (`fuzz/boundary.py` `check_rows`, preview): replicated rows wrong (or a
+* `boundary-rows` (`fuzz/boundary.py` `check_rows`): replicated rows wrong (or a
   library-internal error) at R rows, again in a fresh process at the same first row (the same
-  error), the control at fewer rows and the CPU backend at R exact, and `--preview`.
+  error), with the control at fewer rows and the CPU backend at R exact.
 * `large-stride` (`fuzz/large_stride.py` `check_probe`): the trigger layout's largest row offset
   is past the 32-bit limit and its output is wrong; the control layout's stays at or below the
   limit and its output is exact; the CPU stream or a contiguous copy is exact; a second fresh

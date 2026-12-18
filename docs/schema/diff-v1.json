@@ -76,6 +76,11 @@
     "warnings": {
       "type": "array",
       "items": {"type": "string"}
+    },
+    "exit_code": {
+      "type": "integer",
+      "enum": [0, 1, 3],
+      "description": "CLI exit status for `airlean diff` (0 clean, 1 new or upgraded findings, 3 coverage dropped with --fail-on-coverage-drop)"
     }
   },
   "$defs": {
