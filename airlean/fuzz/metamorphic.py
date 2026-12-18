@@ -1533,51 +1533,55 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print):
     t_end = time.time() + budget_s
     n = 0
     last_prog = 0
-    while time.time() < t_end:
-        spec = specs[int(rng.choice(len(specs), p=w))]
-        cseed = int(rng.integers(1 << 62))
-        try:
-            mc = make_meta_case(spec, cseed, lib)
-        except Exception as e:  # noqa: BLE001
-            stats.add(spec.name, "gen_error")
-            log(f"meta gen error {spec.name}: {type(e).__name__}: {e} {traceback.format_exc()[-300:]}")
-            continue
-        if mc is None:
-            stats.add(spec.name, "no_relation")
-            continue
-        if sum(v.case.nbytes() for v in mc.variants) > (1 << 30):
-            stats.add(spec.name, "too_big")
-            continue
-        # evaluate_meta also triages (fresh-process repro included): the supervisor's longer limit
-        _set_current(cur_path, {"lib": lib, "op": spec.name, "seed": cseed, "oracle": "metamorphic",
-                                "desc": mc.describe()[:500]}, "triage")
-        n += 1
-        stats.add(spec.name, "cases")
-        stats.add(spec.name, f"rel_{mc.relation}_{mc.cls}")
-        try:
-            rec = evaluate_meta(mc, mt, stats, log)
-        except ToolError:
-            raise
-        except Exception:  # noqa: BLE001
-            stats.add(spec.name, "eval_exception")
-            log(f"meta exception {spec.name}: {traceback.format_exc()[-800:]}")
-            rec = None
-        if rec is not None and rec.get("tier") == "agree":
-            with open(os.path.join(outdir, f"agree{tag}.jsonl"), "a") as f:
-                f.write(json.dumps(rec, default=str) + "\n")
-            stats.add(spec.name, "agree")
-            rec = None
-        if rec is not None:
-            with open(fpath, "a") as f:
-                f.write(json.dumps(rec, default=str) + "\n")
-            stats.add(spec.name, rec["tier"])
-            kn = f" known: {rec['known']}" if rec.get("known") else ""
-            log(f"[{rec['tier'].upper()}{kn}] {rec['id']}: {rec['message'][:250]} ({rec.get('reason', '')[:150]})")
-        if n % 50 == 0:
-            gc.collect()
-        if time.time() - last_prog > 20:
-            last_prog = time.time()
-            _write_progress(prog_path, lib, n, stats, t_end, mt.tri)
+    from airlean import seal
+    from .runner import finalize_fuzz_record
+    with seal.ensure_session() as (seal_log, _owned):
+        while time.time() < t_end:
+            spec = specs[int(rng.choice(len(specs), p=w))]
+            cseed = int(rng.integers(1 << 62))
+            try:
+                mc = make_meta_case(spec, cseed, lib)
+            except Exception as e:  # noqa: BLE001
+                stats.add(spec.name, "gen_error")
+                log(f"meta gen error {spec.name}: {type(e).__name__}: {e} {traceback.format_exc()[-300:]}")
+                continue
+            if mc is None:
+                stats.add(spec.name, "no_relation")
+                continue
+            if sum(v.case.nbytes() for v in mc.variants) > (1 << 30):
+                stats.add(spec.name, "too_big")
+                continue
+            # evaluate_meta also triages (fresh-process repro included): the supervisor's longer limit
+            _set_current(cur_path, {"lib": lib, "op": spec.name, "seed": cseed, "oracle": "metamorphic",
+                                    "desc": mc.describe()[:500]}, "triage")
+            n += 1
+            stats.add(spec.name, "cases")
+            stats.add(spec.name, f"rel_{mc.relation}_{mc.cls}")
+            try:
+                rec = evaluate_meta(mc, mt, stats, log)
+            except ToolError:
+                raise
+            except Exception:  # noqa: BLE001
+                stats.add(spec.name, "eval_exception")
+                log(f"meta exception {spec.name}: {traceback.format_exc()[-800:]}")
+                rec = None
+            if rec is not None and rec.get("tier") == "agree":
+                with open(os.path.join(outdir, f"agree{tag}.jsonl"), "a") as f:
+                    f.write(json.dumps(rec, default=str) + "\n")
+                stats.add(spec.name, "agree")
+                rec = None
+            if rec is not None:
+                finalize_fuzz_record(rec, seal_log, source="metamorphic")
+                with open(fpath, "a") as f:
+                    f.write(json.dumps(rec, default=str) + "\n")
+                stats.add(spec.name, rec["tier"])
+                kn = f" known: {rec['known']}" if rec.get("known") else ""
+                log(f"[{rec['tier'].upper()}{kn}] {rec['id']}: {rec['message'][:250]} ({rec.get('reason', '')[:150]})")
+            if n % 50 == 0:
+                gc.collect()
+            if time.time() - last_prog > 20:
+                last_prog = time.time()
+                _write_progress(prog_path, lib, n, stats, t_end, mt.tri)
     _write_progress(prog_path, lib, n, stats, t_end, mt.tri)
     return stats, mt
 

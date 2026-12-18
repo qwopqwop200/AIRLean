@@ -628,7 +628,11 @@ def check_rows(python: str, lib: str, op: str, seed: int, *, max_gb: float | Non
     rec.update(R=R, control_R=Rc, runs=[t2, c, cpu], what=what,
                reason="; ".join(why) or f"control R = {Rc} exact, CPU backend exact, reproduced in a fresh process")
     rec["tier"] = tier
-    observed.check(rec, "boundary-rows", {"fail": f, "again": t2r, "control": cr, "cpu": cpur, "preview": preview})
+    from airlean import seal
+    from .runner import finalize_fuzz_record
+    with seal.ensure_session() as (seal_log, _owned):
+        observed.check(rec, "boundary-rows", {"fail": f, "again": t2r, "control": cr, "cpu": cpur, "preview": preview})
+        finalize_fuzz_record(rec, seal_log, source="boundary-rows")
     rec["known"] = label(rec)
     return rec
 

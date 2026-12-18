@@ -87,7 +87,8 @@ def test_raw_strings_all_interpolators_guillemets_and_lakefile_args(tmp_path):
     # French-quoted «debug».byAsSorry and extra forbidden identifiers
     bad_guil = _scan(tmp_path / "guil", "set_option «debug».byAsSorry true\n")
     assert any("`debug`" in b for b in bad_guil) and any("`byAsSorry`" in b for b in bad_guil), bad_guil
-    for sym in ("sorryAx", "mkSorry", "admitGoal", "axiomDecl", "addDecl", "ofReduceCustom"):
+    for sym in ("sorryAx", "mkSorry", "admitGoal", "axiomDecl", "addDecl", "ofReduceCustom",
+                "csimp", "addAndCompile"):
         bad_sym = _scan(tmp_path / f"sym_{sym}", f"def x := {sym}\n")
         assert any(f"`{sym}`" in b for b in bad_sym), (sym, bad_sym)
 

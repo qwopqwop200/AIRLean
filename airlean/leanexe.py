@@ -393,7 +393,10 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
     if not requests:
         return []
     from . import sandbox
-    exe = path(exe) if isinstance(exe, str) else exe
+    if isinstance(exe, str):
+        exe = require(exe, f"`{exe}`") if exe in EXES else path(exe)
+    elif isinstance(exe, Path) and exe.name in EXES and exe == path(exe.name):
+        require(exe.name, f"`{exe.name}`")
     argv = (str(exe), *map(str, args))
     untrusted = sandbox.untrusted()
     if untrusted:

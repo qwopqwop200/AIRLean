@@ -281,3 +281,75 @@ def test_wheel_bundle_reproducible_across_two_builds():
     assert any(k.startswith("licenses/") for k in hashes)
     assert set(hashes) == expected_keys
     assert all(len(h) == 64 for h in hashes.values())
+
+
+def test_run_rejects_stale_managed_executable(tree, monkeypatch):
+    """Direct leanexe.run() calls reject stale managed EXES instead of running old binaries."""
+    monkeypatch.setattr(leanexe, "EXES", {"x": "this"})
+    monkeypatch.setattr(leanexe, "stale", lambda name: f"{name} is stale")
+    with pytest.raises(ToolError, match="x is stale"):
+        leanexe.run(leanexe.path("x"), ["ping"])
+    with pytest.raises(ToolError, match="x is stale"):
+        leanexe.run("x", ["ping"])
+
+
+def test_all_lean_spawn_sites_set_abort_on_panic():
+    """Every Lean subprocess spawn site sets LEAN_ABORT_ON_PANIC=1 so panics never exit 0."""
+    for rel in ("airlean/leanexe.py", "airlean/leanstageb.py", "airlean/verify.py", "airlean/prove.py"):
+        src = (REPO / rel).read_text()
+        assert "LEAN_ABORT_ON_PANIC" in src, f"{rel} must set LEAN_ABORT_ON_PANIC=1"
+
+
+def test_every_required_lean_exe_is_in_exes():
+    """Every executable requested via leanexe.require/path in airlean/ is registered in EXES."""
+    import re
+    pat = re.compile(r'leanexe\.(?:require|path)\(\s*"([a-zA-Z0-9_-]+)"')
+    found = set()
+    for py in (REPO / "airlean").rglob("*.py"):
+        found.update(pat.findall(py.read_text()))
+    assert found <= set(leanexe.EXES), f"unregistered Lean executables: {found - set(leanexe.EXES)}"
+
+
+def test_tool_error_and_mismatch_propagate_in_opcheck(tmp_path, monkeypatch):
+    """ToolError and Mismatch from Lean are never downgraded to SUSPECT in opcheck."""
+    import json
+    import zipfile
+    import numpy as np
+    from airlean import opcheck
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    bundle = tmp_path / "b.zip"
+    with zipfile.ZipFile(bundle, "w") as zf:
+        arr = np.array([1.0], dtype=np.float32)
+        zf.writestr("a0.bin", arr.tobytes())
+        zf.writestr("gpu_out.bin", arr.tobytes())
+        zf.writestr("cpu_out.bin", arr.tobytes())
+        tmeta = {"__tensor__": "a0", "dtype": "float32", "shape": [1], "strides": [1], "offset": 0}
+        zf.writestr("meta.json", json.dumps({
+            "op": "aten.sum.dim_IntList", "args": [tmeta, [-1], False], "kwargs": {},
+            "out_idx": 0, "kind": "value", "where": [0],
+            "gpu_out": {**tmeta, "__tensor__": "gpu_out"},
+            "cpu_out": {**tmeta, "__tensor__": "cpu_out"},
+            "reps": 3, "python": sys.executable,
+        }))
+    rec = tmp_path / "rec.jsonl"
+    rec.write_text("")
+    (tmp_path / "rec.jsonl.meta.jsonl").write_text(json.dumps({
+        "phase": "mark",
+        "label": "airlean:opdiff " + json.dumps({
+            "op": "aten.sum.dim_IntList", "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+            "dtype": "float32", "out_dtype": "float32", "where": [0], "gpu_val": 2.0,
+            "cpu_val": 1.0, "n_bad": 1, "n_total": 1, "reps": 3, "bundle": str(bundle),
+        }),
+    }) + "\n")
+    ds = [Dispatch(kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
+                   buffers=[BufferBinding(index=0, length=4, data=b"\x00" * 4, data_valid=True)], seq=0)]
+
+    monkeypatch.setattr(opcheck.leanfuzz, "run", lambda *_a, **_kw: (_ for _ in ()).throw(ToolError("stale fuzzcheck")))
+    with pytest.raises(ToolError, match="stale fuzzcheck"):
+        opcheck.findings(rec, ds, fresh_replay=False)
+
+    monkeypatch.setattr(opcheck.leanfuzz, "run", lambda *_a, **_kw: (_ for _ in ()).throw(leanexe.Mismatch("disagree")))
+    with pytest.raises(leanexe.Mismatch, match="disagree"):
+        opcheck.findings(rec, ds, fresh_replay=False)
+

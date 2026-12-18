@@ -488,8 +488,11 @@ def diff_dispatch(d: Dispatch, opts: Optional[DiffOptions] = None, *, ll=None) -
     dg = gpu_view_of_dispatch(d, ll)
 
     # ---- (a) the reference run (Lean), strict classification
+    from .leanexe import Mismatch
     try:
         A = lean_run(ll, d, "strict", time_limit=opts.time_limit, opts=opts)
+    except (ToolError, Mismatch):
+        raise
     except Exception as e:  # noqa: BLE001 - one dispatch must not stop the batch
         return done("error", f"reference run: {type(e).__name__}: {e}")
     if A.unsupported:

@@ -204,7 +204,7 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
             capture_output=True,
             text=True,
             timeout=wall,
-            env=sandbox.scrub_env(allow_airlean=True),
+            env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True),
             preexec_fn=sandbox.rlimit_preexec(cpu_seconds=wall * n_jobs, fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT),
         )
     except subprocess.TimeoutExpired:

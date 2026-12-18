@@ -216,14 +216,18 @@ def run(lib: str, specs: list, *, outdir: str, tag: str = "", log=print,
     recs = []
     pairs = cases_for(specs, dtypes=dtypes)
     log(f"exhaustive 16-bit sweep ({lib}): {len(pairs)} case(s) across {', '.join(dtypes)}")
-    for spec, case in pairs:
-        if time.time() >= t_end:
-            break
-        res = evaluate(spec, case, dev=dev, sentinel=(dev == "gpu"))
-        if res.error or candidate(res.mismatches) or soft(res.mismatches):
-            rec = tri.run(spec, case, res)
-            if rec is not None:
-                recs.append(rec)
-                with open(fpath, "a") as fh:
-                    fh.write(json.dumps(rec, default=str) + "\n")
+    from airlean import seal
+    from .runner import finalize_fuzz_record
+    with seal.ensure_session() as (seal_log, _owned):
+        for spec, case in pairs:
+            if time.time() >= t_end:
+                break
+            res = evaluate(spec, case, dev=dev, sentinel=(dev == "gpu"))
+            if res.error or candidate(res.mismatches) or soft(res.mismatches):
+                rec = tri.run(spec, case, res)
+                if rec is not None:
+                    finalize_fuzz_record(rec, seal_log, source="fuzz")
+                    recs.append(rec)
+                    with open(fpath, "a") as fh:
+                        fh.write(json.dumps(rec, default=str) + "\n")
     return recs

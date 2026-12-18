@@ -245,28 +245,33 @@ def check_pair(spec: OpSpec, case_a: Case, case_b: Case, *, outdir: str,
         "cpu_ok": bool(cpu_ok),
         "fresh": fresh,
     }
-    ok, text = observed.decide("call-order", obs)
-    diff = _first_diff(seq1, solo1)
-    return {
-        "id": fid,
-        "tier": CONFIRMED if ok else SUSPECT,
-        "kind": "call-order",
-        "lib": spec.lib,
-        "op": spec.name,
-        "dtype": case_b.dtype,
-        "seed": case_b.seed,
-        "seed_a": case_a.seed,
-        "case": case_b.describe()[:400],
-        "case_a": case_a.describe()[:400],
-        "mismatch": {"kind": "call-order", **diff},
-        "repro": repro_path,
-        "fresh_process": fresh,
-        "details": {"source": "call-order", "lean": text, "obs": obs},
-        "reason": (f"call-order state dependence: op(pA) then op(pB) differs from fresh op(pB) "
-                   f"({reps}/3, cpu_ok={cpu_ok}, fresh={fresh})"),
-        "hits": 1,
-        "time": time.strftime("%Y-%m-%d %H:%M:%S"),
-    }
+    from airlean import seal
+    from .runner import finalize_fuzz_record
+    with seal.ensure_session() as (seal_log, _owned):
+        ok, text = observed.decide("call-order", obs)
+        diff = _first_diff(seq1, solo1)
+        rec = {
+            "id": fid,
+            "tier": CONFIRMED if ok else SUSPECT,
+            "kind": "call-order",
+            "lib": spec.lib,
+            "op": spec.name,
+            "dtype": case_b.dtype,
+            "seed": case_b.seed,
+            "seed_a": case_a.seed,
+            "case": case_b.describe()[:400],
+            "case_a": case_a.describe()[:400],
+            "mismatch": {"kind": "call-order", **diff},
+            "repro": repro_path,
+            "fresh_process": fresh,
+            "details": {"source": "call-order", "lean": text, "obs": obs},
+            "reason": (f"call-order state dependence: op(pA) then op(pB) differs from fresh op(pB) "
+                       f"({reps}/3, cpu_ok={cpu_ok}, fresh={fresh})"),
+            "hits": 1,
+            "time": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        finalize_fuzz_record(rec, seal_log, source="call-order")
+    return rec
 
 
 def run(lib: str, specs: list, *, outdir: str, seed: int = 0, budget_s: float = 600.0,
