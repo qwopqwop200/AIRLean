@@ -4,14 +4,14 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "airlean"
-version = "0.1.0b1"
+version = "1.0.0"
 description = "AIRLean: a bug finder for Apple Metal GPU compute kernels (MLX, PyTorch MPS, ...) that replays real launches on the GPU and in a Lean 4 evaluator of the compiled AIR"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 classifiers = [
-    "Development Status :: 4 - Beta",
+    "Development Status :: 5 - Production/Stable",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: MacOS",

@@ -718,7 +718,7 @@ jobs:
 | `command` | `""` | The program to check, with its interpreter. Split like a shell command line, with `eval`: never put untrusted text such as a pull request's title in it. Required unless `kernel-spec` is given |
 | `kernel-spec` | `""` | Run `airlean kernel --spec PATH` instead of `airlean check -- COMMAND` |
 | `args` | `""` | Further options of `check` or `kernel` (split the same way) |
-| `airlean` | `airlean` | Wheel install by default (`airlean`, or a pinned pip requirement / wheel URL such as `airlean==0.1.0`, which carries the Lean executables). Pass `source` to install the action's own checkout and build Lean via elan (`lean/.lake` is cached by sources hash) |
+| `airlean` | `airlean` | Wheel install by default (`airlean`, or a pinned pip requirement / wheel URL such as `airlean==1.0.0`, which carries the Lean executables). Pass `source` to install the action's own checkout and build Lean via elan (`lean/.lake` is cached by sources hash) |
 | `baseline` | `auto` | PR-mode baseline handling: `auto` (save on `push`, restore + `--new-since` + `airlean diff` on `pull_request`), `save`, `compare`, or `off` |
 | `baseline-key` | `airlean-baseline` | Cache key prefix for saving and restoring the branch baseline JSON |
 | `changed-since` | `"false"` | When a baseline is restored for `check`, also pass `--changed-since` to skip unchanged kernels |

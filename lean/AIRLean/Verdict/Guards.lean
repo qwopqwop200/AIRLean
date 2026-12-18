@@ -488,7 +488,7 @@ def decideTier (f : Finding) : String :=
 
 /-- The preview table: finding kinds, producers, rules and paths in preview, with the AIRLean
 version that added them (copied for the tests in `tests/verdict_tables_ref.py`). Every entry
-entered under the `0.1.0` public series and is scheduled for graduation review at `0.2.0` once it
+entered under the `0.1.0` public series and is scheduled for graduation review at `1.1.0` once it
 has shipped one minor release with zero false positives on controls and a library suite. -/
 def previewTable : List (String × String) :=
   [("tensor-op", "0.1.0"), ("hazard-sem", "0.1.0"),

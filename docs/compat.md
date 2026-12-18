@@ -70,6 +70,11 @@ there.
 | MNN (Metal) | — | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) via `airlean.targets.mnn` |
 | Core AI custom Metal kernels | — | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses via `airlean.targets.core_ai` (Apple framework dispatches remain capped at SUSPECT) |
 | Mojo / MAX (Metal, AIR-only) | — | Local-only AIR capture via `airlean.targets.mojo_max` when a user-licensed local `mojo` binary is installed (not bundled; skipped when absent) |
+| WebGPU (`wgpu`/Naga, Dawn/Tint) | — | Rust/C++ WebGPU compute shaders lowered to Metal via `airlean.targets.webgpu` |
+| `mlx-swift` | — | Swift Package Manager test binaries via `airlean.targets.mlx_swift` |
+| Slang (`slangc -target metal`) | — | Slang shaders compiled to Metal via `airlean.targets.slang` |
+| MoltenVK / SPIRV-Cross | — | Vulkan compute pipelines lowered to Metal via `airlean.targets.moltenvk` |
+| `mlx-vlm` / `mlx-audio` | — | Multimodal and audio model workloads via `airlean.targets.mlx_multimodal` |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured
@@ -84,7 +89,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
 | macOS | Current major release and the previous major release on Apple Silicon | Only builds listed in `airlean.doctor.TESTED` are validated for MEASURED rules; other supported macOS builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
-| AIRLean releases | Latest release / `main` | Security fixes and false-positive demotions ship on the latest minor release line; no backports to older 0.x releases. |
+| AIRLean releases | Latest `1.x` release / `main` | Security fixes and false-positive demotions ship on the latest `1.x` release line. |
 
 ## Offline operation and telemetry
 
@@ -179,9 +184,14 @@ it refuses a newer major version or an unknown `requires` feature with exit 4.
 - Developer commands (`airlean --help` lists them apart), modules and names not listed above,
   environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
 
-### Before 1.0
+### 1.0 stability and preview checkers
 
-AIRLean is at 0.x. Until 1.0.0, the command line, the exit codes, schema version 1 of the
-findings document and the readability of every released recording format are kept as above;
-the Python API is provisional. The rules above apply in full from the 1.0.0 tag on; the tests
-already enforce them on the main branch.
+From `1.0.0` on, all contracts in the stability table above — the command line, exit codes,
+findings schema v1, recording format readability, Python API, recorder C exports, and gate
+snapshots — apply in full and are enforced on every commit by `tests/test_contracts.py`.
+
+The 15 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) (including
+Metal 4 `tensor-op`) remain explicitly in preview for `1.0.0`: without `--preview`, their
+CONFIRMED and DEFINITE verdicts stay capped at SUSPECT so they cannot affect the default
+zero-false-positive guarantee until they are graduated in a `1.x` minor release (review target
+`1.1.0`).

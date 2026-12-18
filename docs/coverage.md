@@ -170,11 +170,13 @@ kernels. `airlean.targets.openmm` is the first non-ML target, recording OpenMM M
 force reductions). `airlean.targets.cubecl` records Rust CubeCL/Burn Metal test binaries,
 `airlean.targets.mnn` records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries,
 `airlean.targets.core_ai` records Core AI / custom Metal kernel harnesses while isolating Apple
-framework dispatches, and `airlean.targets.mojo_max` provides local-only AIR capture for
-user-installed Mojo/MAX workloads (skipped if `mojo` is not installed).
+framework dispatches, `airlean.targets.mojo_max` provides local-only AIR capture for
+user-installed Mojo/MAX workloads (skipped if `mojo` is not installed), and
+`airlean.targets.{webgpu,mlx_swift,slang,moltenvk,mlx_multimodal}` cover WebGPU (`wgpu`/Dawn),
+`mlx-swift`, Slang, MoltenVK / SPIRV-Cross compute, and `mlx-vlm`/`mlx-audio` workloads.
 
-Not covered by a target: mlx-swift and Core ML (Core ML's GPU path is MPSGraph and Apple
-kernels, whose findings stay SUSPECT).
+Not covered by a target: Core ML (Core ML's GPU path is MPSGraph and Apple kernels, whose
+findings stay SUSPECT).
 
 ## Stage B support (`--support`)
 
