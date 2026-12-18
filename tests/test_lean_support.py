@@ -21,8 +21,8 @@ CASES = {
                     "declare float @air.frobnicate.f32(float)\n"),
     "unknown_air_int": ("  %a = call i32 @air.frobnicate.i32(i32 1)\n",
                         "declare i32 @air.frobnicate.i32(i32)\n"),
-    "unknown_llvm": ("  %a = call float @llvm.minimum.f32(float 1.0, float 2.0)\n",
-                     "declare float @llvm.minimum.f32(float, float)\n"),
+    "unknown_llvm": ("  %a = call float @llvm.frobnicate.f32(float 1.0, float 2.0)\n",
+                     "declare float @llvm.frobnicate.f32(float, float)\n"),
     "external": ("  %a = call i32 @foo(i32 1)\n", "declare i32 @foo(i32)\n"),
     "modelled": ("  %a = call float @air.fmax.f32(float 1.0, float 2.0)\n"
                  "  %b = call i32 @air.max.s.i32(i32 1, i32 2)\n"
@@ -59,14 +59,14 @@ def test_handwritten_kernels(tmp_path):
     got = dict(zip(CASES, C.lean_support(files)))
     assert got["unknown_air"]["k"] == ["intrinsic air.frobnicate.f32"]
     assert got["unknown_air_int"]["k"] == ["intrinsic air.frobnicate.i32"]
-    assert got["unknown_llvm"]["k"] == ["intrinsic llvm.minimum.f32"]
+    assert got["unknown_llvm"]["k"] == ["intrinsic llvm.frobnicate.f32"]
     assert got["external"]["k"] == [
         "external function foo, defined outside the kernel's AIR "
         "(a dynamic library or a linked function the recorder did not record)"
     ]
     assert got["sincos"]["k"] == []       # modelled by the Lean finder too (6c47b0d3)
     assert got["collective"]["k"] == ["collective air.simd_frob.f32"]
-    assert got["coherent"]["k"] == ["intrinsic air.load.system_coherent.volatile.i32.p1i32"]
+    assert got["coherent"]["k"] == []    # modelled by F1 (system_coherent)
     assert got["modelled"]["k"] == got["unreached"]["k"] == got["device_copy"]["k"] == []
     assert got["indirect"]["k"] == ["indirect call (a function pointer the recording does not resolve)"]
     assert got["callee"]["k"] == [got["external"]["k"][0].replace("foo", "bar")]

@@ -246,16 +246,16 @@ def test_e1_recread_and_trace_agree_on_opaque_and_ml_fences(tmp_path: Path) -> N
     ]
     ev.write_text("\n".join(json.dumps(x) for x in lines) + "\n")
     tr = load_traces(ev)[(1, 0)]
-    assert tr.fence_waits == [(4, 20, 77)]
-    assert tr.fence_updates[88] == [(6, 20)]
+    assert tr.fence_waits == [(4, 20, 77, 1073741824)]
+    assert tr.fence_updates[88] == [(6, 20, 1073741824)]
 
     recread = lean_bin("recread") / "recread"
     out = subprocess.run([str(recread), "trace", str(rec)], capture_output=True, text=True, check=True)
     rows = [json.loads(line) for line in out.stdout.splitlines() if line.strip()]
     trace_row = next(r["trace"] for r in rows if "trace" in r)
     assert trace_row["opaque"] is True
-    assert trace_row["fence_waits"] == [[4, 20, 77]]
-    assert trace_row["fence_updates"] == [[6, 20, 88]]
+    assert trace_row["fence_waits"] == [[4, 20, 77, 1073741824]]
+    assert trace_row["fence_updates"] == [[6, 20, 88, 1073741824]]
 
 
 def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp_path: Path) -> None:

@@ -115,7 +115,7 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                 "version": version,
                 "hashes": [{"alg": "SHA-256", "content": _sha256(art)}],
             })
-            if art.suffix == ".whl":
+            if art.suffix == ".whl" and zipfile.is_zipfile(art):
                 with zipfile.ZipFile(art, "r") as zf:
                     for member in sorted(zf.namelist()):
                         if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):

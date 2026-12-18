@@ -562,7 +562,7 @@ def _case(module, d, obs, res, seed, max_steps, stored=False, aliasing=False, un
         extra = {}
     if aliasing and d.pointer_fixups:
         extra.update(slots=_slots(M, d, obs.allocs), pointer_fixups=_jsonable(d.pointer_fixups))
-    if (d.extra or {}).get("textures"):
+    if not stored and (d.extra or {}).get("textures"):
         extra["textures"] = _jsonable(d.extra["textures"])
     return {**extra, "format": FORMAT, "source": _source(), "air": "kernel.ll", "kernel": d.kernel,
             "dispatch": d.dispatch_kind, "grid": list(d.grid),
@@ -576,7 +576,7 @@ def _case(module, d, obs, res, seed, max_steps, stored=False, aliasing=False, un
             "threadgroup_memory": {str(k): v for k, v in (d.threadgroup_memory or {}).items()},
             "allocs": allocs, "bindings": sorted(binds, key=lambda b: b["index"]),
             # the finder's textures as the setup made them (`LeanEval.setupTextures`)
-            **({"texture_args": _textures(M, obs)} if M.textures else {})}
+            **({"texture_args": _textures(M, obs)} if stored and M.textures else {})}
 
 
 def setup_facts(M, obs, made=True) -> dict:

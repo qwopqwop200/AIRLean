@@ -110,7 +110,7 @@ def test_hazard_sem_buggy_and_fixed(tmp_path):
     buggy_src = H + """
 kernel void tg_race_bug(device int* x [[buffer(0)]], uint gid [[thread_position_in_grid]]) {
     uint tg = gid / 4u;
-    if (tg == 21u || tg == 22u) x[gid % 4u] = int(gid);
+    if (tg == 41u || tg == 42u) x[gid % 4u] = int(gid);
 }
 """
     fixed_src = H + """
@@ -122,13 +122,13 @@ kernel void tg_race_fix(device int* x [[buffer(0)]], uint gid [[thread_position_
         d_dir = tmp_path / name
         d_dir.mkdir(parents=True, exist_ok=True)
         tb = TraceBuilder(d_dir)
-        tb.buffer("X", length=4096)
+        tb.buffer("X", length=16384)
         tb.e(ev="cb", cb=1, q=100, unretained=1)
         tb.e(ev="enc", enc=10, cb=1, kind="compute", concurrent=True)
         for _ in range(2):
             d = tb.dispatch(10, 1, name, ["X"])
-            d.grid, d.threads_per_threadgroup = (128, 1, 1), (4, 1, 1)
-            d.buffers[0].data, d.buffers[0].data_valid = bytes(4096), True
+            d.grid, d.threads_per_threadgroup = (512, 1, 1), (4, 1, 1)
+            d.buffers[0].data, d.buffers[0].data_valid = bytes(16384), True
             d.source = src
         tb.e(ev="end", enc=10, cb=1)
         tb.e(ev="commit", cb=1)

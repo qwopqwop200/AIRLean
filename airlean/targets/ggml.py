@@ -168,7 +168,7 @@ def run(binary: Path, models: Path, name: str, root: Path, snapshot_max: int,
     argv = _cmd(binary, models, name, custom_model=custom_model)
     exe = Path(argv[0])
     if not exe.exists():
-        raise FileNotFoundError(f"ggml binary not found: {exe}")
+        raise FileNotFoundError(f"ggml executable not found: {exe}")
     out = root / "rec" / f"{name}.jsonl"
     t0 = time.time()
     if (name in ALL_LLAMA_RUNS or custom_model is not None) and not Path(argv[2]).exists():
