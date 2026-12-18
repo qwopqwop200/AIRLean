@@ -1393,9 +1393,9 @@ static const DTInfo *dtinfo(NSUInteger dt) {
     for (size_t i = 0; i < sizeof(kDT) / sizeof(kDT[0]); i++) if ((NSUInteger)kDT[i].dt == dt) return &kDT[i];
     return NULL;
 }
-static size_t dt_size(const DTInfo *t) {  // 3-vectors of 2/4/8-byte types are padded to 4
+static size_t dt_size(const DTInfo *t) {  // 3-vectors are padded to 4 elements in Metal (including char3/uchar3/bool3)
     if (!t) return 0;
-    int n = (t->n == 3 && t->esize > 1) ? 4 : t->n;
+    int n = (t->n == 3) ? 4 : t->n;
     return (size_t)t->esize * n;
 }
 static id float_value(float v) {   // JSON has no inf or NaN: strings, decoded by the reader
@@ -1777,12 +1777,20 @@ static void fn_created(id fn, id lib, NSString *name, NSDictionary *constsByKey)
     if (lp) [p addEntriesFromDictionary:lp];
     p[@"kernel"] = name ?: ([fn name] ?: @"");
     if (constsByKey.count) {
-        // resolve names to indices with the function's own reflection
+        // resolve names to indices with the function's own reflection, applying entries in
+        // set-order so the last write wins when a constant is set by both index and name
         NSDictionary<NSString *, MTLFunctionConstant *> *fcd = nil;
         @try { fcd = [(id<MTLFunction>)fn functionConstantsDictionary]; } @catch (NSException *e) {}
+        NSArray<NSString *> *keys = [constsByKey.allKeys sortedArrayUsingComparator:^NSComparisonResult(NSString *a, NSString *b) {
+            uint64_t oa = [constsByKey[a][@"_ord"] unsignedLongLongValue];
+            uint64_t ob = [constsByKey[b][@"_ord"] unsignedLongLongValue];
+            if (oa != ob) return oa < ob ? NSOrderedAscending : NSOrderedDescending;
+            return [a compare:b];
+        }];
         NSMutableDictionary *out = [NSMutableDictionary dictionary];
-        for (NSString *k in constsByKey) {
-            NSDictionary *e = constsByKey[k];
+        for (NSString *k in keys) {
+            NSMutableDictionary *e = [constsByKey[k] mutableCopy];
+            [e removeObjectForKey:@"_ord"];
             if ([k hasPrefix:@"name:"]) {
                 NSString *nm = [k substringFromIndex:5];
                 MTLFunctionConstant *c = fcd[nm];
@@ -2571,6 +2579,7 @@ static size_t g_bufreg_n = 0, g_bufreg_cap = 0, g_bufreg_dead = 0;
 static BOOL g_bufreg_dirty = NO;
 static _Atomic uint64_t g_va_lo = 0, g_va_hi = 0;  // bounds of registered buffer GPU addresses
 static NSMutableDictionary *g_extents;  // NSNumber(MTLBuffer ptr) -> @[refcount, nbytes] (tensor extents)
+static NSMutableDictionary *g_ranges;   // NSNumber(MTLBuffer ptr) -> NSMutableArray of @[lo, hi]
 static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMutableDictionary *bb);
 @interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; BOOL nocopy; RecBufRef *ref; } @end
 static void buffer_released(long uid, const void *ptr, NSString *how);
@@ -3190,10 +3199,25 @@ static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind,
             id<MTLBuffer> b = e->bufs[i];
             if (!b) continue;                 // freed since the check
             [sig appendFormat:@"|m%d:%lu+%lu", i, (unsigned long)b.length, (unsigned long)e->offs[i]];
+            BOOL has_ext = NO;
             if (g_extents) {
                 LOCK;
                 NSArray *ex = g_extents[@((uintptr_t)(__bridge void *)b)];
-                if (ex) [sig appendFormat:@"e%@", ex[1]];
+                if (ex && [ex[1] unsignedLongLongValue] <= b.length) {
+                    [sig appendFormat:@"e%@", ex[1]];
+                    has_ext = YES;
+                }
+                UNLOCK;
+            }
+            if (!has_ext && g_ranges) {
+                LOCK;
+                for (NSArray *r in [g_ranges[@((uintptr_t)(__bridge void *)b)] reverseObjectEnumerator]) {
+                    unsigned long long lo = [r[0] unsignedLongLongValue], hi = [r[1] unsignedLongLongValue];
+                    if (lo <= e->offs[i] && e->offs[i] < hi && hi <= b.length) {
+                        [sig appendFormat:@"a%llu:%llu", lo, hi];
+                        break;
+                    }
+                }
                 UNLOCK;
             }
         }
@@ -4099,11 +4123,15 @@ static void hook_library_class(Class c) {
 }
 
 // --------------------------------------------------------------------------- function constants
+static _Atomic uint64_t g_fcv_ord = 0;
 static void fcv_put(id cv, NSString *key, NSDictionary *entry) {
+    uint64_t ord = atomic_fetch_add_explicit(&g_fcv_ord, 1, memory_order_relaxed) + 1;
+    NSMutableDictionary *tagged = [entry mutableCopy];
+    tagged[@"_ord"] = @(ord);
     LOCK;
     NSMutableDictionary *d = objc_getAssociatedObject(cv, kConst);
     if (!d) { d = [NSMutableDictionary dictionary]; objc_setAssociatedObject(cv, kConst, d, OBJC_ASSOCIATION_RETAIN); }
-    d[key] = entry;
+    d[key] = tagged;
     UNLOCK;
 }
 static void hook_fcv_class(Class c) {
@@ -4116,6 +4144,17 @@ static void hook_fcv_class(Class c) {
         if (r && d) objc_setAssociatedObject((__bridge id)r, kConst, [d mutableCopy], OBJC_ASSOCIATION_RETAIN);
         UNLOCK;
         return r;
+    });
+    HOOK(c, "reset", ^void(id self) {
+        ENTER(_n);
+        if (outer) {
+            LOCK;
+            NSMutableDictionary *d = objc_getAssociatedObject(self, kConst);
+            [d removeAllObjects];
+            UNLOCK;
+        }
+        ((void (*)(id, SEL))_o)(self, _s);
+        LEAVE;
     });
     HOOK(c, "setConstantValue:type:atIndex:", ^void(id self, const void *v, NSUInteger dt, NSUInteger idx) {
         ENTER(_n);
@@ -7941,6 +7980,8 @@ static void wait_committed(void) {
     if (left.count) write_line(&g_meta, @{@"phase": @"note", @"what": @"unwaited", @"command_buffers": left});
 }
 static void at_exit(void) {
+    if (!atomic_load_explicit(&g_started, memory_order_acquire) ||
+        getpid() != atomic_load_explicit(&g_pid, memory_order_relaxed)) return;
     if (atomic_exchange_explicit(&g_ended, true, memory_order_acq_rel)) return;
     if (g_sigusr1_src) dispatch_source_cancel(g_sigusr1_src);
     @autoreleasepool { wait_committed(); guard_unprotect_all(); write_meta(@"exit"); }
@@ -8447,6 +8488,7 @@ static void fork_child(void) {
         signal(SIGUSR1, SIG_DFL);   // libdispatch sources do not survive fork(); restore default SIGUSR1
         g_sigusr1_installed = NO;
     }
+    g_sigusr1_src = NULL;
     const char *out_path = atomic_load_explicit(&g_out_path, memory_order_acquire);
     FILE **files[] = {&g_out, &g_meta, &g_events, &g_after, &g_gpu};
     const char *suffix[] = {"", ".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl"};
@@ -8478,7 +8520,6 @@ __attribute__((visibility("default"))) void mtlrec_resume(void) { if (t_depth > 
 // the program says the kernel may address only those bytes through it (ggml tensors share one
 // MTLBuffer). The newest range holding the offset wins. A read outside it is reported as
 // "oob-annotated", per the program's annotation, never CONFIRMED (lean/AIRLean/Sem/Finder.lean).
-static NSMutableDictionary *g_ranges;   // NSNumber(MTLBuffer ptr) -> NSMutableArray of @[lo, hi]
 __attribute__((visibility("default"))) void mtlrec_extent_range(unsigned long long buf, unsigned long long offset,
                                                                 unsigned long long nbytes) {
     if (!atomic_load_explicit(&g_recording, memory_order_acquire) || !buf || offset + nbytes < offset) return;
