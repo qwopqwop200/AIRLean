@@ -106,6 +106,8 @@ structure Info where
   syncNote : Bool := false
   /-- Writes of the same bytes after an atomic returned a value (`_SAME_AREAD`: not benign). -/
   aread : Bool := false
+  /-- Word record table was full (`maxRecs`): same-value check cannot prove all writers agreed. -/
+  full : Bool := false
   /-- One of the threadgroups read through relaxed atomics only (`relaxed_only`). -/
   relaxed : Bool := false
   alloc : Nat
@@ -118,8 +120,9 @@ def Info.device (i : Info) : Bool :=
   i.tmpl == .dev || i.tmpl == .devSame || i.tmpl == .devFlag || i.tmpl == .devHb
 
 def Info.benign (i : Info) : Bool :=
-  ((i.tmpl == .tgSame || i.tmpl == .devSame) && !i.aread) || i.tmpl == .tgFlag ||
-    i.tmpl == .devFlag || i.suffix matches .wwBenign
+  !i.full &&
+    (((i.tmpl == .tgSame || i.tmpl == .devSame) && !i.aread) || i.tmpl == .tgFlag ||
+      i.tmpl == .devFlag || i.suffix matches .wwBenign)
 
 /-- The rule a race finding rests on (none for a benign write/write pair, as `flush_ww`). -/
 def Info.rule (i : Info) : String :=
@@ -197,6 +200,18 @@ structure HB where
   pacq1 : VC := {}
   fvc0 : VC := {}
   fvc1 : VC := {}
+  /-- Intra-threadgroup clocks (`scope ∈ {1, 2, 3}`): `tg3` covers `mem_threadgroup` (`flags & 2`),
+  `tg1` covers `mem_device` (`flags & 1`), `tgW` covers weak intra-threadgroup orderings. Never
+  consulted across different threadgroups. -/
+  tg3 : VC := {}
+  tg1 : VC := {}
+  tgW : VC := {}
+  tgP3 : VC := {}
+  tgP1 : VC := {}
+  tgPW : VC := {}
+  tgF3 : VC := {}
+  tgF1 : VC := {}
+  tgFW : VC := {}
   deriving Inhabited
 
 /-- `(memory order, scope, mem_flags, from LLVM IR)` of an atomic or a fence. -/
@@ -250,6 +265,9 @@ structure St where
   /-- The clocks published at each location (`Machine.sync`): by threadgroup (`tg + 1`; 0 for
   device memory), allocation and offset; the last writer's threadgroup. -/
   sync : Std.HashMap (Nat × Nat × Nat) (VC × VC × Option Nat) := {}
+  /-- Intra-threadgroup clocks published at each location (keyed by `(tg, alloc, off)` so they
+  never cross threadgroups): `(tg3, tg1, tgW)`. -/
+  syncTg : Std.HashMap (Nat × Nat × Nat) (VC × VC × VC) := {}
   /-- The threads that read a value another threadgroup wrote through relaxed atomics
   (`Thread.rf_relaxed`): threadgroup and thread. -/
   rf : Std.HashSet (Nat × Nat) := {}
@@ -268,7 +286,7 @@ def St.start (S : St) (tg n : Nat) : St :=
   let nsg := (n + 31) / 32 + 1
   { S with tgm := {}, tg, epoch := 0, phase := Array.replicate nsg 0,
            fired := Array.replicate nsg #[], raced := {}, ww := #[], wwAt := {},
-           syncTaintTg := false, hb := Array.replicate n {}, mep1 := 0, mep3 := 0 }
+           syncTaintTg := false, hb := Array.replicate n {}, syncTg := {}, mep1 := 0, mep3 := 0 }
 
 /-- A collective of lanes `lanes` (a bit per lane) of SIMD group `sg` fired
 (`TGState.next_phase`): one entry per run of equal lane sets, the oldest dropped past 1024. -/
@@ -299,22 +317,29 @@ def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : N
     else { S with hb := ths.foldl (fun hb j =>
       hb.modify j fun h => if lv == 0 then { h with vc0 := J } else { h with vc1 := J }) S.hb }) S
 
-/-- `Machine._own_clock`: thread `th`'s accesses so far at level `lv`. -/
+/-- `Machine._own_clock`: thread `th`'s accesses so far at level `lv`
+(`0`: `mep1`, `1`: `epoch`, `3`: `mep3`). -/
 def St.own (S : St) (th lv : Nat) : VC :=
   let h := S.hb.getD th {}
-  ({} : VC).insert S.tg { epoch := if lv == 0 then S.mep1 else S.epoch, clks := ({} : Std.HashMap Nat Nat).insert th h.clk }
+  let ep := if lv == 0 then S.mep1 else if lv == 3 then S.mep3 else S.epoch
+  ({} : VC).insert S.tg { epoch := ep, clks := ({} : Std.HashMap Nat Nat).insert th h.clk }
 
 /-- `Machine.sync_atomic` of thread `th`'s atomic of kind `k` with `sem` at location `key`. -/
 def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem : Sem) : St := Id.run do
   let (order, scope, flags, llvm) := sem
   let strong := (scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm
+  let tgScope := scope == 1 || scope == 2 || scope == 3
+  let tgStrong3 := tgScope && flags &&& 2 != 0 && !llvm
+  let tgStrong1 := tgScope && flags &&& 1 != 0 && !llvm
+  let tgKey := (S.tg, key.2.1, key.2.2)
   let mut h := S.hb.getD th {}
   let mut S := S
   let ent? := S.sync.get? key
+  let tgEnt? := S.syncTg.get? tgKey
+  let acq := isAcq order
   if k != .store then
     S := { S with aread := true }
     if let some (l0, l1, last) := ent? then
-      let acq := isAcq order
       if !acq && last.any (· != S.tg) then S := { S with rf := S.rf.insert (S.tg, th) }
       if !l0.isEmpty then
         if acq && strong then h := { h with vc0 := vcJoin h.vc0 l0 }
@@ -322,40 +347,89 @@ def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem
       if !l1.isEmpty then
         if acq then h := { h with vc1 := vcJoin h.vc1 l1 }
         else h := { h with pacq1 := vcJoin h.pacq1 l1 }
+    if let some (lt3, lt1, ltw) := tgEnt? then
+      if !lt3.isEmpty then
+        if acq && tgStrong3 then h := { h with tg3 := vcJoin h.tg3 lt3 }
+        else h := { h with tgP3 := vcJoin h.tgP3 lt3 }
+      if !lt1.isEmpty then
+        if acq && tgStrong1 then h := { h with tg1 := vcJoin h.tg1 lt1 }
+        else h := { h with tgP1 := vcJoin h.tgP1 lt1 }
+      if !ltw.isEmpty then
+        if acq && (tgScope || llvm) then h := { h with tgW := vcJoin h.tgW ltw }
+        else h := { h with tgPW := vcJoin h.tgPW ltw }
   if k == .load then return { S with hb := S.hb.setIfInBounds th h }
   let (e0, e1, _) := ent?.getD ({}, {}, none)
+  let (et3, et1, etw) := tgEnt?.getD ({}, {}, {})
   let rel := isRel order
   let S' := { S with hb := S.hb.setIfInBounds th h }
   let r0 := if rel && strong then vcJoin h.vc0 (S'.own th 0) else h.fvc0
   let r1 := if rel then vcJoin h.vc1 (S'.own th 1) else h.fvc1
+  let rt3 := if rel && tgStrong3 then vcJoin h.tg3 (S'.own th 3) else h.tgF3
+  let rt1 := if rel && tgStrong1 then vcJoin h.tg1 (S'.own th 0) else h.tgF1
+  let rtw := if rel && (tgScope || llvm) then vcJoin h.tgW (S'.own th 1) else h.tgFW
   let (e0, e1) := if k == .store then (r0, r1)
     else (if r0.isEmpty then e0 else vcJoin e0 r0, if r1.isEmpty then e1 else vcJoin e1 r1)
+  let (et3, et1, etw) := if k == .store then (rt3, rt1, rtw)
+    else (if rt3.isEmpty then et3 else vcJoin et3 rt3,
+          if rt1.isEmpty then et1 else vcJoin et1 rt1,
+          if rtw.isEmpty then etw else vcJoin etw rtw)
   if rel then h := { h with clk := h.clk + 1 }
-  return { S with sync := S.sync.insert key (e0, e1, some S.tg), hb := S.hb.setIfInBounds th h }
+  return { S with sync := S.sync.insert key (e0, e1, some S.tg),
+                  syncTg := S.syncTg.insert tgKey (et3, et1, etw),
+                  hb := S.hb.setIfInBounds th h }
 
 /-- `Machine.sync_fence` of thread `th`. -/
 def St.syncFence (S : St) (th : Nat) (sem : Sem) : St :=
   let (order, scope, flags, llvm) := sem
-  if scope == 1 && !llvm then S else
   let strong := (scope == 2 || scope == 3) && flags &&& 1 != 0 && !llvm
+  let tgScope := scope == 1 || scope == 2 || scope == 3
+  let tgStrong3 := tgScope && flags &&& 2 != 0 && !llvm
+  let tgStrong1 := tgScope && flags &&& 1 != 0 && !llvm
+  let acq := isAcq order
   let rel := isRel order
   let h := S.hb.getD th {}
-  let h := if strong then
-      let h := if isAcq order && !h.pacq0.isEmpty then { h with vc0 := vcJoin h.vc0 h.pacq0 } else h
-      if rel then { h with fvc0 := vcJoin h.vc0 (S.own th 0) } else h
+  -- Intra-threadgroup clocks are updated for threadgroup, device, and system scope fences.
+  let h := if tgStrong3 then
+      let h := if acq && !h.tgP3.isEmpty then { h with tg3 := vcJoin h.tg3 h.tgP3 } else h
+      if rel then { h with tgF3 := vcJoin h.tg3 (S.own th 3) } else h
     else h
-  let h := if isAcq order && !h.pacq1.isEmpty then { h with vc1 := vcJoin h.vc1 h.pacq1 } else h
-  let h := if rel then { h with fvc1 := vcJoin h.vc1 (S.own th 1) } else h
-  let h := if rel then { h with clk := h.clk + 1 } else h
+  let h := if tgStrong1 then
+      let h := if acq && !h.tgP1.isEmpty then { h with tg1 := vcJoin h.tg1 h.tgP1 } else h
+      if rel then { h with tgF1 := vcJoin h.tg1 (S.own th 0) } else h
+    else h
+  let h := if tgScope || llvm then
+      let h := if acq && !h.tgPW.isEmpty then { h with tgW := vcJoin h.tgW h.tgPW } else h
+      if rel then { h with tgFW := vcJoin h.tgW (S.own th 1) } else h
+    else h
+  -- Cross-threadgroup clocks (`vc0`/`vc1`) are never updated by threadgroup-scope fences (`scope == 1`).
+  let h := if scope == 1 && !llvm then h else
+    let h := if strong then
+        let h := if acq && !h.pacq0.isEmpty then { h with vc0 := vcJoin h.vc0 h.pacq0 } else h
+        if rel then { h with fvc0 := vcJoin h.vc0 (S.own th 0) } else h
+      else h
+    let h := if acq && !h.pacq1.isEmpty then { h with vc1 := vcJoin h.vc1 h.pacq1 } else h
+    if rel then { h with fvc1 := vcJoin h.vc1 (S.own th 1) } else h
+  let h := if rel && (tgScope || llvm) then { h with clk := h.clk + 1 } else h
   { S with hb := S.hb.setIfInBounds th h }
 
 /-- `Machine.hb_level`: 0 when the recorded access `r` happens before thread `th`'s access at
 level S, 1 when only at level M, none when unordered. -/
-def St.hbLevel (S : St) (r : Rec) (th : Nat) : Option Nat :=
+def St.hbLevel (S : St) (space : Nat) (r : Rec) (th : Nat) : Option Nat :=
   let h := S.hb.getD th {}
-  if vcCovers h.vc0 r.tg r.mep r.th r.clk then some 0
-  else if vcCovers h.vc1 r.tg r.epoch r.th r.clk then some 1
-  else none
+  if r.tg == S.tg then
+    if space == 3 then
+      if vcCovers h.tg3 r.tg r.mep r.th r.clk then some 0
+      else if vcCovers h.tgW r.tg r.epoch r.th r.clk || vcCovers h.vc1 r.tg r.epoch r.th r.clk then some 1
+      else none
+    else if space == 1 then
+      if vcCovers h.vc0 r.tg r.mep r.th r.clk || vcCovers h.tg1 r.tg r.mep r.th r.clk then some 0
+      else if vcCovers h.vc1 r.tg r.epoch r.th r.clk || vcCovers h.tgW r.tg r.epoch r.th r.clk then some 1
+      else none
+    else none
+  else
+    if vcCovers h.vc0 r.tg r.mep r.th r.clk then some 0
+    else if vcCovers h.vc1 r.tg r.epoch r.th r.clk then some 1
+    else none
 
 /-- `TGState.sg_ordered`: did a collective after phase `p`, up to phase `q`, of the SIMD group
 include lanes `a` and `b`? -/
@@ -422,7 +496,7 @@ def St.deferWW (S : St) (k : UInt64) (info : Info) (definite : Bool) : St :=
 /-- `Machine._conflict` of access `a` (bytes `mask` of word `w` of allocation `alloc` in address
 space `space`; `snap`: the word after a write) with the recorded access `r` of another thread. -/
 def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (mask : UInt8)
-    (snap : UInt32) : Except String (St × Option Out) := do
+    (snap : UInt32) (full : Bool := false) : Except String (St × Option Out) := do
   let tierT := a.taint || r.taint
   let k := key alloc w
   let info (t : Tmpl) : Info :=
@@ -431,7 +505,7 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
       alloc := (a.view.map (·.1)).getD alloc, wordOff := w * 4 - (a.view.map (·.2)).getD 0 }
   -- a pair ordered by atomics or fences (`hb_level`): nothing at level S, SUSPECT at level M
   -- (`_hb_maybe`)
-  let hb := if C.usesAtomics && (r.tg != S.tg || space == 1) then S.hbLevel r a.th else none
+  let hb := if C.usesAtomics then S.hbLevel space r a.th else none
   if r.tg == S.tg then
     let S := if space == 3 && r.epoch == S.epoch then { S with raced := S.raced.insert k } else S
     if r.epoch != S.epoch then
@@ -448,7 +522,7 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
       return (S, some { info := info .tgHb, definite := false })
     | none => pure ()
     if sameValue r mask a snap then
-      return (S, some { info := { info .tgSame with aread := S.aread }, definite := false })
+      return (S, some { info := { info .tgSame with aread := S.aread, full }, definite := false })
     if r.th / 32 == a.th / 32 then
       let ph := S.phase.getD (a.th / 32) 0
       if r.phase != ph &&
@@ -470,7 +544,7 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
     | some _ => return (S, some { info := info .devHb, definite := false })
     | none => pure ()
     if sameValue r mask a snap then
-      return (S, some { info := { info .devSame with aread := S.aread }, definite := false })
+      return (S, some { info := { info .devSame with aread := S.aread, full }, definite := false })
     match flagSet C r a with
     | none => throw s!"a test-and-set at line {a.line} this module cannot compare"
     | some true => return (S, some { info := info .devFlag, definite := false })
@@ -494,7 +568,7 @@ def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : Array Rec) (mask : U
       if r.write == a.write && r.atomic == a.atomic then mine := some i
       continue
     if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then continue
-    let (S', o) ← conflict C S space alloc w r a mask snap
+    let (S', o) ← conflict C S space alloc w r a mask snap (ent.size ≥ C.maxRecs)
     S := S'
     if let some o := o then outs := outs.push o
   let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
@@ -575,6 +649,29 @@ def St.flushWW (C : Cfg) (S : St) : Except String (St × Array Out) := do
 
 /-! ## What the interpreter knows of the program -/
 
+/-- Does `i` establish or depend on non-relaxed ordering (a fence, a non-relaxed atomic, or an
+unknown non-AIR/non-LLVM call)? When no instruction in the module does, relaxed atomics cannot
+create any happens-before edge, so a branch controlling only relaxed atomics does not taint
+synchronisation (`ctlSync`). -/
+def hasOrdering (i : Instr) : Bool :=
+  match i.op with
+  | .fence _ => true
+  | .atomicrmw _ _ _ o => o != .monotonic && o != .unordered
+  | .cmpxchg _ _ _ s f _ =>
+    (s != .monotonic && s != .unordered) || (f != .monotonic && f != .unordered)
+  | .call n _ args _ =>
+    if !(n.startsWith "air." || n.startsWith "llvm.") then true
+    else if n.startsWith "air.atomic.fence" then true
+    else if n.startsWith "air.atomic." then
+      let idx := match (n.drop 11).toString.splitOn "." with
+        | _ :: k :: _ => if k.startsWith "load" then 1 else if k.startsWith "cmpxchg" then 3 else 2
+        | _ => 2
+      match args[idx]? with
+      | some (.int _ 0) => false
+      | _ => true
+    else false
+  | _ => false
+
 /-- Can the instruction order memory accesses of other threads (`FnCompiler._may_sync`)? -/
 def maySync (i : Instr) : Bool :=
   match i.op with
@@ -582,6 +679,11 @@ def maySync (i : Instr) : Bool :=
   | .call n .. => !(n.startsWith "air." || n.startsWith "llvm.") ||
       ["air.wg.barrier", "air.atomic.", "air.load.system_coherent", "air.store.system_coherent",
        "air.load.device_coherent", "air.store.device_coherent"].any (n.startsWith ·)
+  | _ => false
+
+def maySyncBarOnly (i : Instr) : Bool :=
+  match i.op with
+  | .call n .. => n.startsWith "air.wg.barrier"
   | _ => false
 
 /-- `machine._uses_atomics`. -/
@@ -646,10 +748,12 @@ def isPoll (b : Block) : Bool :=
 atomic, unless it is a spin-wait's own loop (`CBlock.ctl_sync`). -/
 def ctlSync (m : Module) (mp : Monitor.MProg) : Array (Array Bool) :=
   let fs := (m.functions.filter (!·.isDecl)).toArray
+  let ordered := fs.any fun f => f.blocks.any fun b => b.instrs.any hasOrdering
+  let syncInstr := if ordered then maySync else maySyncBarOnly
   (fs.zip mp.fns).map fun (f, mf?) => match mf? with
     | none => #[]
     | some mf =>
-      let sync := f.blocks.map fun b => b.instrs.any maySync
+      let sync := f.blocks.map fun b => b.instrs.any syncInstr
       (List.range f.blocks.size).toArray.map fun bi =>
         (mf.info.graph[bi]?.getD #[]).size ≥ 2 &&
           let inR := ((mf.info.regions[bi]?).map (·.1)).getD #[]

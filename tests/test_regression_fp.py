@@ -620,3 +620,108 @@ def test_fast_tanh_and_fast_exp_ulp_bounds_avoid_false_definite(engine):
     inp_far = np.array([5.0, 0.0, 0.0, 0.0], dtype=np.float32).view(np.int32)
     r_far = run(m_exp, dispatch(4, inp=inp_far))
     assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_far.findings), r_far.findings
+
+
+def test_suspect_race_load_taints_downstream_value(engine):
+    """A plain load that hits a SUSPECT race (e.g. an intra-SIMD-group race) must taint its
+    loaded register so a downstream fault derived from that racy read stays SUSPECT, never DEFINITE."""
+    # Lane 0 writes out[0] = 100, Lane 1 reads out[0] (same SIMD group -> SUSPECT tg_sg race)
+    # and indexes out[v]. On Apple GPUs warp-synchronous scheduling may observe a different value
+    # than the sequential interpreter, so the downstream OOB must not be DEFINITE.
+    m = kernel("""  %p0 = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 0
+  %is0 = icmp eq i32 %gid, 0
+  br i1 %is0, label %w, label %r
+w:
+  store i32 100, i32 addrspace(1)* %p0, align 4
+  ret void
+r:
+  %v = load i32, i32 addrspace(1)* %p0, align 4
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %v
+  store i32 1, i32 addrspace(1)* %q, align 4
+  ret void""")
+    r = run(m, dispatch(4, out=np.zeros(4, np.int32)))
+    assert bugs(r) == [], r.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r.findings), r.findings
+
+
+@pytest.mark.toolchain
+def test_threadgroup_scope_fence_orders_intra_tg_memory(tmp_path):
+    """Intra-threadgroup message passing ordered by thread_scope_threadgroup fence + atomics
+    must not report a DEFINITE race; the relaxed-only buggy twin still reports a DEFINITE race."""
+    from airlean.air.compile import compile_metal
+
+    src = tmp_path / "tg_fence_mp.metal"
+    src.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void tg_mp_fixed(device int *out [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {\n"
+        "  threadgroup int data[1];\n"
+        "  threadgroup atomic_int flag;\n"
+        "  if (lid == 0u) atomic_store_explicit(&flag, 0, memory_order_relaxed);\n"
+        "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "  if (lid == 0u) {\n"
+        "    data[0] = 42;\n"
+        "    atomic_thread_fence(mem_flags::mem_threadgroup, memory_order_release, thread_scope_threadgroup);\n"
+        "    atomic_store_explicit(&flag, 1, memory_order_relaxed);\n"
+        "  } else if (lid == 32u) {\n"
+        "    while (atomic_load_explicit(&flag, memory_order_relaxed) == 0) {}\n"
+        "    atomic_thread_fence(mem_flags::mem_threadgroup, memory_order_acquire, thread_scope_threadgroup);\n"
+        "    out[0] = data[0];\n"
+        "  }\n"
+        "}\n"
+        "kernel void tg_mp_buggy(device int *out [[buffer(0)]], uint lid [[thread_position_in_threadgroup]]) {\n"
+        "  threadgroup int data[1];\n"
+        "  threadgroup atomic_int flag;\n"
+        "  if (lid == 0u) atomic_store_explicit(&flag, 0, memory_order_relaxed);\n"
+        "  threadgroup_barrier(mem_flags::mem_threadgroup);\n"
+        "  if (lid == 0u) {\n"
+        "    data[0] = 42;\n"
+        "    atomic_store_explicit(&flag, 1, memory_order_relaxed);\n"
+        "  } else if (lid == 32u) {\n"
+        "    while (atomic_load_explicit(&flag, memory_order_relaxed) == 0) {}\n"
+        "    out[0] = data[0];\n"
+        "  }\n"
+        "}\n"
+    )
+    ll = compile_metal(src)
+
+    def _d(name):
+        return Dispatch(
+            kernel=name,
+            dispatch_kind="threads",
+            grid=(64, 1, 1),
+            threads_per_threadgroup=(64, 1, 1),
+            buffers=[BufferBinding(0, 16, data=bytes(16), data_valid=True, buffer_id="out")],
+        )
+
+    r_fix = leanstageb.run_dispatch(ll, _d("tg_mp_fixed"))
+    assert r_fix.unsupported is None, r_fix.unsupported
+    assert bugs(r_fix) == [], r_fix.findings
+
+    r_bug = leanstageb.run_dispatch(ll, _d("tg_mp_buggy"))
+    assert r_bug.unsupported is None, r_bug.unsupported
+    assert any(f.kind == "race" and f.tier == DEFINITE for f in r_bug.findings), r_bug.findings
+
+
+def test_buffer_named_benign_does_not_dismiss_real_race():
+    """dismiss_benign_races must rely on Lean's details['benign'] flag, never on substring
+    matching 'benign' in the finding message (which can contain a buffer name)."""
+    from types import SimpleNamespace
+    from airlean.analyze import Analysis, dismiss_benign_races
+    from airlean.dispatch import Finding
+
+    d = dispatch(4)
+    real_race = Finding(
+        kind="race", tier=SUSPECT, kernel="k", line=10,
+        message="data race on benign[0]: write at line 10 vs read at line 12",
+        details={"source": "sem"},
+    )
+    benign_race = Finding(
+        kind="race", tier=SUSPECT, kernel="k", line=20,
+        message="write at line 20 vs write at line 20 on out[0]",
+        details={"source": "sem", "benign": True},
+    )
+    out = Analysis(findings=[real_race, benign_race])
+    rep = SimpleNamespace(dispatch=d, findings=[real_race, benign_race], details={}, unsupported=None, error=None)
+    dismiss_benign_races(out, [d], [rep])
+    assert out.findings == [real_race]
+    assert out.dismissed == [benign_race]

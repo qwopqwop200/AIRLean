@@ -2255,7 +2255,8 @@ private theorem access_fnd_defOK {P : Fnd → Prop} (hR : RuleOK P) {r r' : Run}
           cases rcy with
           | none =>
             simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
-            obtain ⟨rfl, rfl⟩ := h; exact ⟨hd3, hp3, rfl⟩
+            obtain ⟨rfl, hs'⟩ := h
+            exact ⟨hd3, hp3, by subst hs'; unfold taintSuspect; split <;> rfl⟩
           | some idx =>
             cases hstg : s.g.stage with
             | mload _ _ _ _ got =>

@@ -241,3 +241,29 @@ def test_missing_input_is_a_usage_error(tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         overflow.main([str(tmp_path / "no.jsonl")])
     assert e.value.code == 2 and "no.jsonl" in capsys.readouterr().err
+
+
+def test_unsigned_mask_wraparound_not_flagged(tmp_path):
+    """Intentional unsigned ring-buffer wraparound `buf[(lid - 1u) & 7u]` must not be
+    reported as a DEFINITE overflow."""
+    from airlean.dispatch import BufferBinding, Dispatch
+
+    src = (
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void ring_mask(device uint* buf [[buffer(0)]], uint lid [[thread_position_in_grid]]) {\n"
+        "  uint idx = (lid - 1u) & 7u;\n"
+        "  buf[idx] = lid;\n"
+        "}\n"
+    )
+    d = Dispatch(
+        kernel="ring_mask", library_kind="source", source=src,
+        dispatch_kind="threads", grid=(8, 1, 1),
+        threads_per_threadgroup=(8, 1, 1),
+        buffers=[BufferBinding(0, 32, data=bytes(32), data_valid=True, buffer_id="buf")],
+    )
+    rec = tmp_path / "ring.jsonl"
+    rec.write_text(d.to_json() + "\n")
+    (res,) = overflow.analyze_recording(rec)
+    assert res.error is None, res.error
+    definite = [r for r in res.reports if r.get("tier") == "definite"]
+    assert definite == [], res.reports

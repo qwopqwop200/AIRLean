@@ -680,6 +680,7 @@ def findingJson (names : Std.HashMap Nat String) (info : Std.HashMap Nat Finder.
         | some i => Json.mkObj [("tmpl", i.tmpl.name), ("write", i.write), ("atomic", i.atomic),
             ("rwrite", i.rwrite), ("ratomic", i.ratomic), ("other_line", i.rline),
             ("sync_note", i.syncNote), ("aread", i.aread), ("relaxed", i.relaxed),
+            ("benign", i.benign),
             ("alloc", name i.alloc), ("size", ((info.get? i.alloc).map (·.size)).getD 0),
             ("word_offset", i.wordOff), ("suffix", i.suffix.name),
             ("use", match i.suffix with

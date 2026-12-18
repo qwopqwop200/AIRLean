@@ -90,3 +90,35 @@ def test_multi_fill_decision():
         leanstageb.multi_fill(None, None, res, 1, 0, SemOptions(), run_once=lambda *a: (next(it), False))
         got = [[list(f.details["multi_fill"].values()), f.tier] for f in res.findings]
         assert got == want
+
+
+def test_multi_fill_requires_two_distinct_fills():
+    """verdictcheck multi_fill must require at least two distinct non-empty fills for DEFINITE."""
+    from airlean import verdict
+
+    one = verdict.decide("multi_fill single", {
+        "op": "multi_fill",
+        "findings": [["oob-read", 5]],
+        "runs": [{"fill": "zero", "tiers": [["oob-read", 5, DEFINITE]]}],
+    })
+    assert one["tiers"] == [SUSPECT]
+
+    dup = verdict.decide("multi_fill duplicate", {
+        "op": "multi_fill",
+        "findings": [["oob-read", 5]],
+        "runs": [
+            {"fill": "zero", "tiers": [["oob-read", 5, DEFINITE]]},
+            {"fill": "zero", "tiers": [["oob-read", 5, DEFINITE]]},
+        ],
+    })
+    assert dup["tiers"] == [SUSPECT]
+
+    two = verdict.decide("multi_fill distinct", {
+        "op": "multi_fill",
+        "findings": [["oob-read", 5]],
+        "runs": [
+            {"fill": "zero", "tiers": [["oob-read", 5, DEFINITE]]},
+            {"fill": "ones", "tiers": [["oob-read", 5, DEFINITE]]},
+        ],
+    })
+    assert two["tiers"] == [DEFINITE]

@@ -3050,6 +3050,17 @@ def Run.hzRec (r : Run) (l : Loc) (n : Nat) (write atomic taint : Bool) : Run :=
                            { space := l.space, alloc := l.alloc, off := l.off, n, taint := s.rtaint }) }
   | none => r
 
+/-- Taint the loaded value of a plain load that encountered a SUSPECT race (e.g. an intra-SIMD-group
+or weakly-ordered race): its bits may differ on the GPU under warp-synchronous or hardware
+scheduling, so downstream faults derived from it must not stay DEFINITE. -/
+def taintSuspect (s : FT) (elem : Option Nat) (d : Nat) (whole sh : Shd) (flag : Bool) : FT :=
+  if !flag then s else
+  let sh' := sh.approx
+  let sh' := match elem, whole with
+    | some k, .many xs => .many (xs.setIfInBounds k sh')
+    | _, _ => sh'
+  { s with sh := { s.sh with regs := s.sh.regs.setIfInBounds d sh' } }
+
 /-- `Machine.rec` of thread `j`'s access of `n` bytes at `l` (`s`: the thread; `m`: the memory
 after the access): the races it makes are reported (`Machine._race`); a plain load's value takes
 the shadow of its first DEFINITE race when it holds no poison-like value, and the race is
@@ -3125,7 +3136,9 @@ def Run.access (r : Run) (j : Nat) (s : FT) (l : Loc) (n : Nat) (write atomic : 
       | some _, _ => throw s!"a simdgroup_matrix load at line {line} without its elements"
       | none, _ => pure sh'
     return (r, { s with sh := { s.sh with regs := s.sh.regs.setIfInBounds d sh' } })
-  | none => return (r, s)
+  | none =>
+    let suspectRace := !write && !atomic && outs.any fun o => !o.definite
+    return (r, taintSuspect s elem d whole sh suspectRace)
 
 abbrev GSt := Group.St FT Mem
 
@@ -3670,11 +3683,14 @@ def simdBarCheckOne (ths : Array (Group.Yield FT Mem)) (r : Run) (g : Nat) : Exc
                        note := "simdgroup_barrier divergence within SIMD group" }
       r.addAll #[f] (drop := false)
     else if let some oj := other then
+      let otherBar := lanes.any fun j => match ths[j]! with
+        | .barrier .. => true
+        | _ => false
       let t1 := ths[firstSync]!.state.g.t.ctx
       let t0 := ths[oj]!.state.g.t.ctx
       let f : Fnd := { kind := "barrier-divergence", line := syncSite, tg := t1.tg, lid := t1.lid,
                        other := some (t0.tg, t0.lid), rule := "simdgroup-barrier-divergence",
-                       definite := !tainted,
+                       definite := otherBar && !tainted,
                        sizes := [syncs.length, lanes.length, 2],
                        note := "partial SIMD-group arrival at simdgroup_barrier" }
       r.addAll #[f] (drop := false)

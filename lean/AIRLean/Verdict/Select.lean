@@ -304,9 +304,18 @@ def Outcome.str : Outcome → String
 it stopped before the end of the threadgroups (why), the tier of each (kind, line) it found
 (the last of a key counts, as Python's dict of them). -/
 structure Run where
+  fill : String := ""
   skipped : Option String
   stopped : Option String
   tiers : List (String × Json × String)
+
+def distinctFills (runs : List Run) : Nat :=
+  let rec go : List Run → List String → Nat
+    | [], acc => acc.length
+    | r :: rs, acc =>
+      if r.fill.isEmpty || acc.contains r.fill then go rs acc
+      else go rs (r.fill :: acc)
+  go runs []
 
 /-- The tier re-run `r` gives the finding (kind, line). -/
 def Run.tierOf (r : Run) (kind : String) (line : Json) : Option String :=
@@ -319,11 +328,11 @@ def outcome (kind : String) (line : Json) (r : Run) : Outcome :=
   | none, false, some why => .notReached why
   | none, false, none => if r.tierOf kind line == some SUSPECT then .suspect else .absent
 
-/-- The outcome of every re-run, and the finding's tier: DEFINITE only when every re-run saw it
-DEFINITE. -/
+/-- The outcome of every re-run, and the finding's tier: DEFINITE only when at least two
+distinct non-empty fills were run and every re-run saw it DEFINITE. -/
 def multiFill (kind : String) (line : Json) (runs : List Run) : List Outcome × String :=
   let os := runs.map (outcome kind line)
-  (os, if !os.isEmpty && os.all (· == .same) then DEFINITE else SUSPECT)
+  (os, if decide (2 ≤ distinctFills runs) && os.all (· == .same) then DEFINITE else SUSPECT)
 
 theorem outcome_same {kind : String} {line : Json} {r : Run} (h : outcome kind line r = .same) :
     r.skipped = none ∧ r.tierOf kind line = some DEFINITE := by
@@ -334,17 +343,18 @@ theorem outcome_same {kind : String} {line : Json} {r : Run} (h : outcome kind l
   · cases h
   · split at h <;> cases h
 
-/-- A DEFINITE survives the re-runs only when there was one and each ran and gave it DEFINITE. -/
+/-- A DEFINITE survives the re-runs only when at least two distinct fills ran and each gave it DEFINITE. -/
 theorem multiFill_definite {kind : String} {line : Json} {runs : List Run}
     (h : (multiFill kind line runs).2 = DEFINITE) :
-    runs ≠ [] ∧ ∀ r ∈ runs, r.skipped = none ∧ r.tierOf kind line = some DEFINITE := by
+    2 ≤ distinctFills runs ∧ runs ≠ [] ∧ ∀ r ∈ runs, r.skipped = none ∧ r.tierOf kind line = some DEFINITE := by
   unfold multiFill at h
   simp only at h
   split at h
   · rename_i hc
-    simp only [Bool.and_eq_true, Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true,
+    simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
       List.mem_map, beq_iff_eq] at hc
-    refine ⟨fun hr => by simp [hr] at hc, fun r hr => outcome_same (hc.2 _ ⟨r, hr, rfl⟩)⟩
+    refine ⟨hc.1, fun hr => by simp [hr, distinctFills, distinctFills.go] at hc,
+            fun r hr => outcome_same (hc.2 _ ⟨r, hr, rfl⟩)⟩
   · exact absurd h (by decide)
 
 /-! ## `verdictcheck` -/
@@ -370,7 +380,8 @@ def run? (j : Json) : Except String Run := do
   let tiers ← (← arr j "tiers").mapM fun
     | .arr #[.str k, l, .str t] => pure (k, l, t)
     | v => throw s!"tier is not [kind, line, tier]: {v.compress}"
-  pure { skipped := str? (get j "skipped"), stopped := str? (get j "stopped"), tiers }
+  pure { fill := (str? (get j "fill")).getD "", skipped := str? (get j "skipped"),
+         stopped := str? (get j "stopped"), tiers }
 
 /-- The answer to the requests of this file (`none`: another op). -/
 def answer? (op : String) (j : Json) : Option (Except String Json) :=
