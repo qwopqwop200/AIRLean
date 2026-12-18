@@ -34,19 +34,22 @@ def test_special_grid_covers_cartesian_special_pairs(dt):
 
 
 def test_exhaustive_cases_for_unary_and_binary_cpu_roundtrip():
-    for lib in ("torch", "mlx"):
+    import importlib.util
+    for lib, mod in (("torch", "torch"), ("mlx", "mlx")):
         specs = runner.select(lib, ["abs", "negative", "add", "maximum"])
         pairs = exhaustive.cases_for(specs)
         # 4 ops * 2 dtypes = 8 exhaustive cases
         assert len(pairs) == 8
+        have_lib = importlib.util.find_spec(mod) is not None
         for spec, case in pairs:
             if spec.family in exhaustive.UNARY_FAMILIES:
                 assert case.inputs["x"].shape == (65536,)
             else:
                 assert case.inputs["x"].ndim == 2 and case.inputs["x"].shape == case.inputs["y"].shape
-            r = core.evaluate(spec, case, dev="cpu", sentinel=False)
-            assert r.error is None, f"{lib}.{spec.name} ({case.dtype}): {r.error}"
-            assert not r.mismatches, f"{lib}.{spec.name} ({case.dtype}): {r.mismatches}"
+            if have_lib:
+                r = core.evaluate(spec, case, dev="cpu", sentinel=False)
+                assert r.error is None, f"{lib}.{spec.name} ({case.dtype}): {r.error}"
+                assert not r.mismatches, f"{lib}.{spec.name} ({case.dtype}): {r.mismatches}"
 
 
 def test_cli_accepts_exhaustive_oracle():

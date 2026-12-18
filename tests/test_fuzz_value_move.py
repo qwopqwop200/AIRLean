@@ -143,6 +143,8 @@ def test_lean_reference_op_count_increased():
 )
 def test_value_move_op_within_and_confirmed(lib, name):
     """Every representative op must return `within` on exact output and `confirmed` on a wrong output."""
+    if lib == "torch":
+        pytest.importorskip("torch")
     s = ops.get(lib, name)
     assert name in MOVE_EXTRACT
     verified = False

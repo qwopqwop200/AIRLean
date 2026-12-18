@@ -129,12 +129,18 @@ def classify_gpu_error(err: str, kb=None, signal: Optional[int] = None) -> tuple
 
 def versions(lib):
     if lib == "mlx":
-        import mlx.core as mx
-        return {"mlx": mx.__version__}
+        try:
+            import mlx.core as mx
+            return {"mlx": mx.__version__}
+        except ImportError:
+            return {"mlx": "unavailable"}
     if lib == "candle":
         return {"candle": "bridge"}
-    import torch
-    return {"torch": torch.__version__}
+    try:
+        import torch
+        return {"torch": torch.__version__}
+    except ImportError:
+        return {"torch": "unavailable"}
 
 
 # ----------------------------------------------------------------------------- known bugs

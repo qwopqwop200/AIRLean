@@ -94,6 +94,7 @@ def test_intify_mean_and_avg_pool_require_power_of_two_and_bound_sum():
     assert M.intify(spec_m, c_non, rng)[1] is False
 
     # avg_pool2d: power-of-2 window with pad=0 -> exact; non-pow2 or ceil or pad+cip=False -> False
+    pytest.importorskip("torch")
     spec_ap = reg[("torch", "avg_pool2d")]
     base_x = {"x": np.zeros((1, 2, 8, 8), dtype=np.float16)}
     c_ap_ok = Case("avg_pool2d", "torch", "float16", base_x,

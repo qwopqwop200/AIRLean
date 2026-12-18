@@ -102,23 +102,33 @@ def test_unaligned_offset_view_generator_and_backends():
 
 
 def test_boundary_engine_unskips_all_37_previously_skipped_ops():
+    import importlib.util
+    have_mlx = importlib.util.find_spec("mlx") is not None
+    have_torch = importlib.util.find_spec("torch") is not None
     reg = ops.registry()
+    # Quantized MLX generators call `mlx.core.quantize` directly during gen().
+    mlx_runtime_gen = {"gather_qmm", "quantized_matmul", "fp_quantize", "qqmm"}
     skipped = [
         (lib, name) for (lib, name), spec in sorted(reg.items())
-        if lib in ("mlx", "torch") and boundary.knobs(spec).sizes == 0
+        if lib in ("mlx", "torch")
+        and (have_mlx or not (lib == "mlx" and (name in mlx_runtime_gen or "quant" in name)))
+        and (have_torch or lib != "torch")
+        and boundary.knobs(spec).sizes == 0
     ]
     assert skipped == [], f"ops still skipped by boundary.knobs: {skipped}"
 
     # Verify representative ops from the 37 previously skipped ones generate clean boundary cases
-    for lib, name in (
+    reps = [
         ("mlx", "hadamard_transform"),
-        ("mlx", "fp_quantize"),
         ("mlx", "conv_general3d"),
         ("torch", "mse_loss"),
         ("torch", "cdist"),
         ("torch", "grad_conv2d"),
         ("torch", "mha"),
-    ):
+    ]
+    if have_mlx:
+        reps.append(("mlx", "fp_quantize"))
+    for lib, name in reps:
         spec = reg[(lib, name)]
         c = boundary.size_case(spec, 0)
         assert c.op == name and c.inputs
