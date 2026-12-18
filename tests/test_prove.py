@@ -183,3 +183,43 @@ def test_cli_exit_status(tmp_path):
 def test_gpu_confirms_refutation():
     r = prove.prove(EX / "reduce.metal", EX / "reduce_short.spec")
     assert prove.gpu_replay(EX / "reduce.metal", EX / "reduce_short.spec", r) == "confirmed"
+
+
+def test_prove_refuses_fast_fcmp_and_udiv_const_anomaly(tmp_path):
+    """Kernels subject to fast-math fcmp NaN deviation or udiv constant-dividend anomaly
+    must never be PROVED by airlean prove."""
+    fcmp_var_src = tmp_path / "fast_cmp_var.metal"
+    fcmp_var_src.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void fast_cmp_var(device const float* a [[buffer(0)]], device uint* out [[buffer(1)]],\n"
+        "                         uint i [[thread_position_in_grid]]) {\n"
+        "  out[i] = (a[i] < 1.0f) ? 1u : 0u;\n"
+        "}\n"
+    )
+    fcmp_var_spec = _spec(
+        tmp_path,
+        "kernel fast_cmp_var\ngrid 4\nthreadgroup 4\n"
+        "buffer 0 a f32[4]\nbuffer 1 out u32[4]\n"
+        "ensure out[0] <= 1\n",
+    )
+    r_fcmp_var = prove.prove(fcmp_var_src, fcmp_var_spec)
+    assert r_fcmp_var["status"] == "unknown", r_fcmp_var
+
+    udiv_src = tmp_path / "udiv_anom.metal"
+    udiv_src.write_text(
+        "#include <metal_stdlib>\nusing namespace metal;\n"
+        "kernel void udiv_anom(device const uint* d [[buffer(0)]], device uint* out [[buffer(1)]],\n"
+        "                      uint i [[thread_position_in_grid]]) {\n"
+        "  uint k = d[i];\n"
+        "  out[i] = (k > 0u) ? (0xFFFFFFF0u / k) : 0u;\n"
+        "}\n"
+    )
+    udiv_spec = _spec(
+        tmp_path,
+        "kernel udiv_anom\ngrid 4\nthreadgroup 4\n"
+        "buffer 0 d u32[4]\nbuffer 1 out u32[4]\n"
+        "assume d[0] == 3\n"
+        "ensure out[0] == 1431655760\n",
+    )
+    r_udiv = prove.prove(udiv_src, udiv_spec)
+    assert r_udiv["status"] != "proved", r_udiv

@@ -1,4 +1,5 @@
 import AIRLean.Prove.Spec
+import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.GroupEval
 
 /-!
@@ -184,6 +185,29 @@ def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog) (
     | .error _ => throw s!"static initialiser {name} failed"
   pure cur
 
+/-- Mark instructions covered by `ApproxRules` (fast-math `fcmp`/NaN violations, `fdiv`, FMA
+contraction, hardware `udiv` constant-dividend anomaly, etc.) as approximate in `prog` so
+`Prove.Exec.step` refuses to prove them exact rather than silently assuming IEEE/LLVM semantics. -/
+private def markProveApprox (prog : Eval.Prog) (rules : Array (Array ApproxRules.ARule)) :
+    Except String Eval.Prog := do
+  let mut fns : Array Eval.PFn := #[]
+  for fnIdx in [0:prog.fns.size] do
+    let f : Eval.PFn := prog.fns[fnIdx]!
+    let fr := rules.getD fnIdx #[]
+    let mut code : Array PI := #[]
+    for pc in [0:f.code.size] do
+      let ins : PI := f.code[pc]!
+      match fr.getD pc .none with
+      | .none => code := code.push ins
+      | _ =>
+        match ins.op with
+        | .ibin .udiv .. | .ibin .urem .. =>
+          throw "unsupported: integer division subject to hardware constant-dividend anomaly"
+        | _ =>
+          code := code.push { ins with note := ins.note ||| Eval.noteApprox }
+    fns := fns.push { f with code }
+  pure { prog with fns }
+
 def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
     (fcs : Std.HashMap Nat ByteArray := {}) : Except String Ctx := do
   let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
@@ -196,7 +220,9 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
   let (s, args) ← setupArgs sp E mod L kfn ki s
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
-  let prog := Eval.prepare ops mod gv
+  let prog0 := Eval.prepare ops mod gv
+  let (prog1, approxRules) := ApproxRules.withRules prog0 false
+  let prog ← markProveApprox prog1 approxRules
   let memInit ← runStaticInits mod L ftz prog cap s.mem
   let s := { s with mem := memInit }
   let some kfi := prog.find? sp.kernel | throw "kernel not compiled"

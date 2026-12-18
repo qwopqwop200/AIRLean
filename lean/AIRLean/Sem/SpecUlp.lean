@@ -129,8 +129,10 @@ def parseMathName (name : String) : Option (String × Bool) :=
     else some (body, false)
   | _ => none
 
-/-- Conservative MSL §7.4 ULP bound for math intrinsic `name` in format `k` (with extra margin for
-`fast_` variants across their normal finite domain; `none` for unsupported functions/formats). -/
+/-- Conservative MSL §7.4 / M4-measured ULP bound for math intrinsic `name` in format `k`.
+Every `fast_` bound is strictly above the maximum error measured on M4 (`research/results.json`
+`fp.math_ulp`); fast hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 19,270 ULP,
+`fast_cosh` 63 ULP) return `none` so they stay approximate rather than producing tight intervals. -/
 def specUlp (name : String) (k : FKind) : Option Nat :=
   match k, parseMathName name with
   | .float, some (fn, fast) =>
@@ -138,17 +140,19 @@ def specUlp (name : String) (k : FKind) : Option Nat :=
     | "log", false | "log2", false | "log10", false => some 3
     | "log", true  | "log2", true  | "log10", true  => some 16
     | "exp", false | "exp2", false | "exp10", false => some 3
-    | "exp", true  | "exp2", true  | "exp10", true  => some 6
-    | "sin", false | "cos", false  | "tan", false   => some 5
+    | "exp2", true => some 6
+    | "exp", true  | "exp10", true => some 128      -- M4 measured: fast exp 63.3 ULP, fast exp10 74.8 ULP
+    | "sin", false | "cos", false  => some 5
+    | "tan", false => some 6
     | "sin", true  | "cos", true   | "tan", true    => some 16
     | "asin", false | "acos", false | "atan", false => some 5
     | "asin", true  | "acos", true  | "atan", true  => some 16
     | "atan2", false => some 6
     | "atan2", true  => some 16
     | "sinh", false | "cosh", false | "tanh", false => some 5
-    | "sinh", true  | "cosh", true  | "tanh", true  => some 16
+    | "sinh", true  | "cosh", true  | "tanh", true  => none
     | "pow", false  | "powr", false => some 16
-    | "pow", true   | "powr", true  => some 32
+    | "pow", true   | "powr", true  => some 64      -- M4 measured: fast pow 31.8 ULP
     | "sqrt", false | "rsqrt", false => some 2
     | "sqrt", true  | "rsqrt", true  => some 4
     | _, _ => none
