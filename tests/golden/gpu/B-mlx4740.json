@@ -113,36 +113,6 @@
      "tier": "definite",
      "kernel": "rader_fft_mem_256_float2_float2",
      "line": 9108
-    },
-    {
-     "kind": "race",
-     "tier": "suspect",
-     "kernel": "rader_fft_mem_256_float2_float2",
-     "line": 3182
-    },
-    {
-     "kind": "race",
-     "tier": "suspect",
-     "kernel": "rader_fft_mem_256_float2_float2",
-     "line": 3207
-    },
-    {
-     "kind": "race",
-     "tier": "suspect",
-     "kernel": "rader_fft_mem_256_float2_float2",
-     "line": 6139
-    },
-    {
-     "kind": "race",
-     "tier": "suspect",
-     "kernel": "rader_fft_mem_256_float2_float2",
-     "line": 6192
-    },
-    {
-     "kind": "race",
-     "tier": "suspect",
-     "kernel": "rader_fft_mem_256_float2_float2",
-     "line": 9153
     }
    ],
    "nondeterministic": [],

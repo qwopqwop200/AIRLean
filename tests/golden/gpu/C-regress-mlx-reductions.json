@@ -136,6 +136,38 @@
    "not_analysed": null,
    "time_limited": false,
    "findings": []
+  },
+  {
+   "launch": "all_reduce_sumfloat32#3",
+   "kernel": "all_reduce_sumfloat32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "argmax_float32#2",
+   "kernel": "argmax_float32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "row_reduce_small_1_reduce_maxfloat32#2",
+   "kernel": "row_reduce_small_1_reduce_maxfloat32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "col_reduce_looped_1_32_32_reduce_sumfloat32#3",
+   "kernel": "col_reduce_looped_1_32_32_reduce_sumfloat32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }

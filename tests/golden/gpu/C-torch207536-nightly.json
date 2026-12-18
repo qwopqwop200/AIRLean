@@ -16,6 +16,14 @@
    "not_analysed": null,
    "time_limited": false,
    "findings": []
+  },
+  {
+   "launch": "generated_kernel_0#2",
+   "kernel": "generated_kernel_0",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }

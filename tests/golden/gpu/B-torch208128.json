@@ -4,8 +4,14 @@
   {
    "launch": "case",
    "status": "detected",
-   "time_limited": false,
+   "time_limited": true,
    "findings": [
+    {
+     "kind": "gpu-interp-mismatch",
+     "tier": "suspect",
+     "kernel": "generated_kernel_0",
+     "line": 0
+    },
     {
      "kind": "race",
      "tier": "definite",
@@ -86,6 +92,27 @@
    "not_analysed": null,
    "time_limited": false,
    "findings": []
+  },
+  {
+   "launch": "generated_kernel_0#3",
+   "kernel": "generated_kernel_0",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": true,
+   "findings": [
+    {
+     "kind": "gpu-interp-mismatch",
+     "tier": "suspect",
+     "kernel": "generated_kernel_0",
+     "line": 0
+    },
+    {
+     "kind": "gpu-interp-mismatch",
+     "tier": "suspect",
+     "kernel": "generated_kernel_0",
+     "line": 0
+    }
+   ]
   }
  ]
 }

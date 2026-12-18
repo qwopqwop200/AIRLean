@@ -11,18 +11,6 @@
      "tier": "confirmed",
      "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
      "line": 0
-    },
-    {
-     "kind": "oob-read",
-     "tier": "suspect",
-     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
-     "line": 567
-    },
-    {
-     "kind": "oob-read",
-     "tier": "definite",
-     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
-     "line": 614
     }
    ],
    "nondeterministic": [],
@@ -168,22 +156,9 @@
    "launch": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
    "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
    "inputs_exact": true,
-   "not_analysed": null,
+   "not_analysed": "the Lean finder does not take it: no answer in 180 s",
    "time_limited": true,
-   "findings": [
-    {
-     "kind": "oob-read",
-     "tier": "suspect",
-     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
-     "line": 567
-    },
-    {
-     "kind": "oob-read",
-     "tier": "definite",
-     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
-     "line": 614
-    }
-   ]
+   "findings": []
   },
   {
    "launch": "rbitsc#5",
@@ -245,22 +220,17 @@
    "launch": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s#2",
    "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
    "inputs_exact": true,
+   "not_analysed": "the Lean finder does not take it: no answer in 180 s",
+   "time_limited": true,
+   "findings": []
+  },
+  {
+   "launch": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s#3",
+   "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
+   "status": "compared",
    "not_analysed": null,
    "time_limited": true,
-   "findings": [
-    {
-     "kind": "oob-read",
-     "tier": "suspect",
-     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
-     "line": 567
-    },
-    {
-     "kind": "oob-read",
-     "tier": "definite",
-     "kernel": "implicit_gemm_conv_2d_float32_bm64_bn64_bk16_wm2_wn2_channel_l_filter_s",
-     "line": 614
-    }
-   ]
+   "findings": []
   }
  ]
 }

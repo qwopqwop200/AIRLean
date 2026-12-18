@@ -121,6 +121,14 @@
      "line": 204
     }
    ]
+  },
+  {
+   "launch": "strided_scan_inclusive_sum_float32_float32#3",
+   "kernel": "strided_scan_inclusive_sum_float32_float32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }

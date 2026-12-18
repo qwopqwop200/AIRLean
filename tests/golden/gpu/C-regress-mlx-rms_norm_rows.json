@@ -248,6 +248,30 @@
    "not_analysed": null,
    "time_limited": false,
    "findings": []
+  },
+  {
+   "launch": "rmsfloat32#3",
+   "kernel": "rmsfloat32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rms_loopedfloat32#2",
+   "kernel": "rms_loopedfloat32",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
+  },
+  {
+   "launch": "rbitsc#6",
+   "kernel": "rbitsc",
+   "status": "compared",
+   "not_analysed": null,
+   "time_limited": false,
+   "findings": []
   }
  ]
 }
