@@ -2,9 +2,8 @@
 limits, the rows tiers and preview gate, and the bench's boundary-class cases. GPU-free."""
 import numpy as np
 import pytest
-from verdict_tables_ref import PREVIEW
 
-from airlean import bench
+from airlean import bench, verdict
 from airlean.fuzz import boundary as B
 from airlean.fuzz import gen as G
 from airlean.fuzz.core import Case
@@ -162,7 +161,7 @@ def test_row_labels_need_version_and_size():
 
 
 def test_rows_oracle_graduated_from_preview():
-    assert B.PREVIEW_KIND not in PREVIEW
+    assert B.PREVIEW_KIND not in verdict.decide("verdict tables", {"op": "tables"})["preview"]
 
 
 def test_runner_replays_boundary_cases():

@@ -198,6 +198,11 @@ for idxs in ([0, 1, 2, 3], [0, 1, 2, 4], [0, 1, 2, 5], [0, 1, 2, 99]):
     cb.commit()
     cb.waitUntilCompleted()
 """
+    ctrl = tmp_path / "ctrl.jsonl"
+    ds_ctrl = record(prog, ctrl, dedupe_n=2, keep_kernels=None)
+    assert len(ds_ctrl) == 4
+    assert all(d.extra.get("skipped") == "dedupe" or not all(b.exact() for b in d.buffers) for d in ds_ctrl[2:])
+
     rec = tmp_path / "wild.jsonl"
     ds = record(prog, rec, dedupe_n=2, keep_kernels=["*gather*"])
     assert len(ds) == 4

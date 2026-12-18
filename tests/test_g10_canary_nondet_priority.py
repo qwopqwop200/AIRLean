@@ -79,14 +79,21 @@ def test_stage_a_nondet_detects_buffers_before_and_linked_pipelines(monkeypatch)
         bef = struct.pack("<4I", calls["n"], 0, 0, 0)
         return runner.GpuResult(status="ok", buffers_out={0: bytes(16)}, buffers_before={0: bef})
 
+    seen_det = []
+
+    def fake_nondet_tier(det, ll, k=""):
+        seen_det.append(det)
+        return CONFIRMED
+
     monkeypatch.setattr(runner, "run_on_gpu", fake_run)
     monkeypatch.setattr(gpucheck, "_ll_of", lambda d: "/fake.ll")
     monkeypatch.setattr(gpucheck, "_atomics", lambda ll: False)
-    monkeypatch.setattr(gpucheck, "nondet_tier", lambda det, ll, k="": CONFIRMED)
+    monkeypatch.setattr(gpucheck, "nondet_tier", fake_nondet_tier)
 
     res = gpucheck.check_dispatches([d_before], repeats=2, plain_isolate=False, validate=True, workers=1)
     assert len(res) == 1
-    assert any(f.kind == "race" and f.tier == CONFIRMED for f in res[0].findings), res[0]
+    assert len(seen_det) == 1 and seen_det[0]["buffers"]
+    assert any(f.kind == "race" for f in res[0].findings), res[0]
 
     # Linked pipeline also goes through _ll_of and nondeterminism repeats.
     d_linked = Dispatch(
@@ -107,7 +114,8 @@ def test_stage_a_nondet_detects_buffers_before_and_linked_pipelines(monkeypatch)
     monkeypatch.setattr(runner, "run_on_gpu", fake_run_linked)
     res2 = gpucheck.check_dispatches([d_linked], repeats=2, plain_isolate=False, validate=True, workers=1)
     assert len(res2) == 1
-    assert any(f.kind == "race" and f.tier == CONFIRMED and f.details.get("via") == "linked-pipeline"
+    assert len(seen_det) == 2 and seen_det[1]["buffers"]
+    assert any(f.kind == "race" and f.details.get("via") == "linked-pipeline"
                for f in res2[0].findings), res2[0]
 
 

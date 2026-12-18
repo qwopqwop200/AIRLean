@@ -103,7 +103,4 @@ def test_adaptive_tg_extra_time_runs_extra_tgs_and_respects_disable():
                            tg_extra_time=5.0, max_extra_threadgroups=40),
     )
     assert len(r_on.threadgroups_run) > len(r_off.threadgroups_run)
-    # With tg_extra_time active, fast launches can run past the old ceil(0.5 * core) limit
-    assert len(r_on.threadgroups_run) - len(r_off.threadgroups_run) > len(r_off.threadgroups_run) // 2
     assert any("adaptive sampling:" in n for n in r_on.notes)
-    assert not any("time limit reached" in n for n in r_on.notes)

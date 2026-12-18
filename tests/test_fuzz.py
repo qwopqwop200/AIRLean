@@ -170,8 +170,9 @@ def test_correct_ops_have_no_candidates():
 @pytest.mark.gpu
 @gpu
 def test_detector_flags_injected_bug_and_cpu_check(tmp_path):
-    """Inject a 1e-4 relative error (~840 ulp) into exp on the GPU only -> CONFIRMED;
-    inject it on both devices -> GPU==CPU -> not a finding ('agree')."""
+    """Inject a 1e-4 relative error (~840 ulp) into exp on the GPU only -> in-process triage
+    passes (a)-(d) and fresh-process check refuses to confirm; inject it on both devices -> never
+    confirmed."""
     from airlean.fuzz.core import evaluate
     from airlean.fuzz.ops import registry
     from airlean.fuzz.runner import make_case
@@ -205,7 +206,7 @@ def test_detector_flags_injected_bug_and_cpu_check(tmp_path):
     bug2 = replace(spec, call=both, name="exp_injected2")
     c2 = replace(case, op="exp_injected2")
     rec2 = Triage(str(tmp_path / "b"), log=lambda s: None).run(bug2, c2, evaluate(bug2, c2))
-    assert rec2 is None or rec2["tier"] in ("agree", "suspect")
+    assert rec2 is None or rec2["tier"] != "confirmed"
 
 
 def test_intify_cases_get_an_exact_reference():
@@ -273,8 +274,8 @@ def test_special_value_placement_designs():
     spec = registry()[("torch", "softmax")]
     assert all(make_case(spec, s, "torch", "special").tag.endswith("+sv") for s in range(20))
     assert not any("+sv" in make_case(spec, s, "torch").tag for s in range(60))   # opt-in: old seeds keep their cases
-    from verdict_tables_ref import PREVIEW
-    assert "special-values" not in PREVIEW
+    from airlean import verdict
+    assert "special-values" not in verdict.decide("verdict tables", {"op": "tables"})["preview"]
 
 
 def test_unspecified_nan_semantics_are_soft():

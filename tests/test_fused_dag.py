@@ -63,7 +63,7 @@ def test_live_fused_dags_reach_stage_a_and_b_for_mlx_and_inductor(tmp_path):
             analyze.Options(gpu=True, sem=True, workers=1, gpu_workers=1, only=only, sem_time_limit=60),
         )
         assert res.stats.get("sem:analyzed", 0) > 0, f"{lib}: generated kernels did not reach Stage B: {res.stats}"
-        assert (res.stats.get("gpu:ok", 0) + res.stats.get("gpu:ran", 0)) > 0, (
+        assert (res.stats.get("gpu:ok", 0) + res.stats.get("gpu:validation", 0)) > 0, (
             f"{lib}: generated kernels did not reach Stage A: {res.stats}"
         )
         bugs = [f for f in res.findings if f.tier in (CONFIRMED, DEFINITE)]

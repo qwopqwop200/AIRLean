@@ -152,7 +152,6 @@ def test_triage_state_dependent_promotes_via_call_order(tmp_path: Path, monkeypa
         return [arr * np.float32(eff)], None
 
     monkeypatch.setattr(core, "run_device", _run_device)
-    monkeypatch.setattr(triage, "run_device", _run_device, raising=False)
 
     # Prime the buggy in-process cache with case_a
     _run_device(spec, case_a, "gpu")

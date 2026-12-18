@@ -10,7 +10,7 @@ import zlib
 from pathlib import Path
 
 from airlean import analyze, cache, recording
-from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.gpucheck import GpuCheck
 from airlean.pipeline import DispatchReport
 from forged import fault
@@ -203,4 +203,5 @@ def test_chained_stage_b_is_cached_and_cached_stage_a_preserves_cross_oracle(tmp
                                     cache_ctx_a="a2", cache_ctx_b="b2")
     assert r2.coverage.from_cache == 1
     assert len(r2.disagreements) == 1
-    assert r2.findings[0].tier in (CONFIRMED, DEFINITE, SUSPECT)
+    assert r2.findings[0].kind == "oob-read"
+    assert r2.findings[0].tier == r1.findings[0].tier
