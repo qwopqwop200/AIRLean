@@ -222,7 +222,8 @@ static void note_unsupported(NSString *what) {
     long pos;                  // its place in queue order: enq, else its commit's (0: neither yet)
     NSMutableSet *touched;     // NSNumber(buffer ptr) bound/written earlier in this CB
     NSMutableArray *afters;    // @[seq, index, buffer, offset, staging buffer | NSNull]
-    NSMutableArray *checks;    // @[seq, buffer, start, length, hash] of valid CPU snapshots
+    NSMutableArray *checks;    // @[seq, buffer, start, length, hash] of valid CPU/private snapshots
+    NSMutableArray *icbChecks; // @[icb, @(gen), @[seq, ...]] of recorded ICB dispatches
     NSMutableArray *guardBufs; // @[buffer, @(uid)] CPU-visible buffers protected on commit (MTLREC_GUARD=1)
     NSMutableArray *gsnaps;    // @[seq | NSNull, buffer id, start, staging, length, group | NSNull, line fields
                                // | NSNull, objects kept alive | NSNull]: GPU copies (write_gpu_snaps)
@@ -2343,6 +2344,7 @@ static RecCB *new_cb_state(id cb) {
     s->touched = [NSMutableSet set];
     s->afters = [NSMutableArray array];
     s->checks = [NSMutableArray array];
+    s->icbChecks = [NSMutableArray array];
     s->guardBufs = [NSMutableArray array];
     s->gsnaps = [NSMutableArray array];
     s->rsets = [NSHashTable weakObjectsHashTable];
@@ -3134,7 +3136,7 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
             if (id) blob = @{@"id": id, @"start": @(start), @"len": @(wlen)};
             else valid = NO;
             if (valid && cb) {
-                NSObject *hval = cpu_visible(b) ? @(snap_hash(whole.bytes, wlen)) : [NSNull null];
+                NSObject *hval = @(snap_hash(whole.bytes, wlen));
                 NSArray *c = @[@(seq), b, @(start), @(wlen), hval];
                 LOCK; [cb->checks addObject:c]; UNLOCK;
             }
@@ -3343,6 +3345,7 @@ static void residency_late(RecEnc *e) {
     write_line(&g_meta, @{@"phase": @"note", @"what": @"late-residency", @"seqs": seqs});
 }
 
+static void record_dispatch_state_post_touch(RecCB *cb, RecEnc *e, NSArray *bound, long seq);
 static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSize tpt, NSString *note);
 static BOOL put_textures(NSMutableDictionary *d, RecEnc *e);
 static BOOL mtl4_copy(id enc, RecEnc *e, uint64_t addr, NSUInteger words, id seq, NSDictionary *extra);
@@ -3695,16 +3698,66 @@ static void record_dispatch_state(RecEnc *e, NSString *kind, MTLSize grid, MTLSi
         emit(ev);
     }
     if (cb) {
-        for (NSArray *a in bound) {
-            touch(cb, a[1]);
-            if (g_after_on && [a[0] integerValue] >= 0) {
-                LOCK; [cb->afters addObject:@[@(seq), a[0], a[1], a[2], [NSNull null]]]; UNLOCK;
-            }
-        }
+        record_dispatch_state_post_touch(cb, e, bound, seq);
     }
 }
 
 // --------------------------------------------------------------------------- device hooks
+
+static void touch_heap_buffers(RecCB *cb, NSArray *heaps) {
+    if (!cb || !heaps.count) return;
+    NSMutableArray *hits = [NSMutableArray array];
+    LOCK;
+    for (size_t i = 0; i < g_bufreg_n; i++) {
+        RecBufRef *r = (__bridge RecBufRef *)g_bufreg[i].ref;
+        if (!r || r->dead) continue;
+        id<MTLBuffer> b = r->buf;
+        if (b) [hits addObject:b];
+    }
+    UNLOCK;
+    for (id<MTLBuffer> b in hits) {
+        id<MTLHeap> h = nil;
+        @try { h = b.heap; } @catch (NSException *ex) {}
+        if (h && [heaps containsObject:h]) touch(cb, b);
+    }
+}
+
+static void touch_indirect_writes(RecCB *cb, RecEnc *e) {
+    if (!cb || !e) return;
+    NSMutableArray *heaps = [NSMutableArray array];
+    if (e->used.count) {
+        for (id r in e->used) {
+            if ([r conformsToProtocol:@protocol(MTLBuffer)]) touch(cb, r);
+        }
+    }
+    if (e->usedHeaps.count) [heaps addObjectsFromArray:e->usedHeaps];
+    NSMutableArray *rsetObjs = nil;
+    LOCK;
+    if (cb->rsets.count) rsetObjs = [cb->rsets.allObjects mutableCopy];
+    UNLOCK;
+    for (RecRSet *rs in rsetObjs) {
+        NSArray *allocs = nil;
+        LOCK;
+        if (rs->committed.count) allocs = [rs->committed.allObjects copy];
+        UNLOCK;
+        for (id a in allocs) {
+            if ([a conformsToProtocol:@protocol(MTLBuffer)]) touch(cb, a);
+            else if ([a conformsToProtocol:@protocol(MTLHeap)]) [heaps addObject:a];
+        }
+    }
+    if (heaps.count) touch_heap_buffers(cb, heaps);
+}
+
+static void record_dispatch_state_post_touch(RecCB *cb, RecEnc *e, NSArray *bound, long seq) {
+    if (!cb) return;
+    for (NSArray *a in bound) {
+        touch(cb, a[1]);
+        if (g_after_on && [a[0] integerValue] >= 0) {
+            LOCK; [cb->afters addObject:@[@(seq), a[0], a[1], a[2], [NSNull null]]]; UNLOCK;
+        }
+    }
+    touch_indirect_writes(cb, e);
+}
 typedef void *(*IMP_o)(id, SEL);
 typedef void *(*IMP_oo)(id, SEL, id);
 typedef void *(*IMP_oe)(id, SEL, id, void *);
@@ -4429,6 +4482,7 @@ static BOOL pending_in(NSData *ps, id<MTLBuffer> b) {
         if (e[i].key == key || overlaps(e[i].r, r) || overlaps(e[i].r + 2, r + 2)) return YES;
     return NO;
 }
+static uint64_t icb_current_gen(id icb);
 static void recheck_snapshots(RecCB *s) {
     NSMutableArray *first = [NSMutableArray array];   // command buffers that may run before s
     NSMutableData *ahead = [NSMutableData data];      // the Pending entries they touched
@@ -4436,6 +4490,8 @@ static void recheck_snapshots(RecCB *s) {
     if (!s->pos) s->pos = ++g_enqn;
     NSArray *cs = [s->checks copy];
     [s->checks removeAllObjects];
+    NSArray *ics = [s->icbChecks copy];
+    [s->icbChecks removeAllObjects];
     BOOL all = g_pend_lost;
     for (RecCB *o in cs.count ? g_live_cbs.allObjects : @[])
         if (o != s && !o->released && o->pos && (o->qid != s->qid || !o->qid || o->pos < s->pos)) {
@@ -4453,17 +4509,36 @@ static void recheck_snapshots(RecCB *s) {
         id<MTLBuffer> b = c[1];
         NSUInteger start = [c[2] unsignedLongValue], len = [c[3] unsignedLongValue];
         NSString *why = nil;
-        if (c[4] != (id)[NSNull null]) {
-            t_guard_suppress++;
-            const uint8_t *p = b.contents;
-            BOOL mismatch = (!p || b.length < start + len || snap_hash(p + start, len) != [c[4] unsignedLongLongValue]);
-            t_guard_suppress--;
-            if (mismatch) why = @"changed before commit";
+        if (all || pending_in(ahead, b)) {
+            why = @"GPU work committed before";
+        } else if (c[4] != (id)[NSNull null]) {
+            uint64_t want = [c[4] unsignedLongLongValue];
+            if (cpu_visible(b)) {
+                t_guard_suppress++;
+                const uint8_t *p = b.contents;
+                BOOL mismatch = (!p || b.length < start + len || snap_hash(p + start, len) != want);
+                t_guard_suppress--;
+                if (mismatch) why = @"changed before commit";
+            } else if (b.storageMode == MTLStorageModePrivate && g_snap_private) {
+                NSData *now = (b.length >= start + len) ? private_snapshot(b, start, len) : nil;
+                if (!now || now.length != len || snap_hash(now.bytes, len) != want)
+                    why = @"changed before commit";
+            }
         }
-        if (!why && (all || pending_in(ahead, b))) why = @"GPU work committed before";
         NSString *bname = c.count >= 6 ? c[5] : buf_id(b);
         if (why) write_line(&g_meta, @{@"phase": @"invalid", @"seq": c[0], @"buffer": bname, @"why": why});
     }
+    for (NSArray *ic in ics) @autoreleasepool {
+        id icb = ic[0];
+        uint64_t wantGen = [ic[1] unsignedLongLongValue];
+        NSArray *seqs = ic[2];
+        if (icb_current_gen(icb) != wantGen) {
+            for (NSNumber *sq in seqs)
+                write_line(&g_meta, @{@"phase": @"invalid", @"seq": sq, @"buffer": @"*icb*",
+                                      @"why": @"ICB mutated before commit"});
+        }
+    }
+    write_line(&g_meta, @{@"phase": @"cb-checked", @"cb": @(s->cbid)});
 }
 
 // An encoder whose work the recorder does not follow (render, acceleration structures, resource
@@ -4609,14 +4684,13 @@ static void hook_cb_class(Class c) {
         ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
+    static pthread_mutex_t g_commit_lock = PTHREAD_MUTEX_INITIALIZER;
     HOOK(c, "commit", ^void(id self) {
         ENTER(_n);
+        RecCB *cs = nil;
         if (outer) {
-            RecCB *cs = cb_state(self);
+            cs = cb_state(self);
             if (cs && !cs->committed) cb_active(cs);
-            emit(@{@"ev": @"commit", @"cb": @(cs ? cs->cbid : 0)});
-        }
-        if (outer) {
             RecCB *s = objc_getAssociatedObject(self, kState);
             if (s) {
                 recheck_snapshots(s);
@@ -4652,7 +4726,16 @@ static void hook_cb_class(Class c) {
             }
         }
         t_guard_suppress++;
-        ((void (*)(id, SEL))_o)(self, _s);
+        if (outer) {
+            // Serialize recorded commit event with the real [cb commit] so concurrent threads
+            // cannot invert trace order relative to Metal's queue commit order.
+            pthread_mutex_lock(&g_commit_lock);
+            emit(@{@"ev": @"commit", @"cb": @(cs ? cs->cbid : 0)});
+            ((void (*)(id, SEL))_o)(self, _s);
+            pthread_mutex_unlock(&g_commit_lock);
+        } else {
+            ((void (*)(id, SEL))_o)(self, _s);
+        }
         t_guard_suppress--;
         LEAVE;
     });
@@ -4941,6 +5024,7 @@ static void hook_ioqueue_class(Class c) {
 // executing a command we never saw is reported as unsupported.
 @interface RecICmd : NSObject {
 @public
+    __weak id owner;
     id pso;
     __strong id bufs[MAXB];
     NSUInteger offs[MAXB];
@@ -4961,6 +5045,7 @@ static void hook_ioqueue_class(Class c) {
     BOOL untracked;
     long regGen;
     NSUInteger maxCount;
+    uint64_t gen;             // incremented on every CPU/GPU mutation to detect post-encode edits
 }
 @end
 @implementation RecICB
@@ -5034,10 +5119,21 @@ static void emit_icb_exec_read(id enc, id icb, NSUInteger loc, NSUInteger len) {
            @"cb": @(e->cb ? e->cb->cbid : 0),
            @"src": icb_ref(icb), @"src_off": @(loc), @"size": @(len)});
 }
+static uint64_t icb_current_gen(id icb) {
+    RecICB *s = icb_state(icb);
+    if (!s) return 0;
+    LOCK; uint64_t g = s->gen; UNLOCK;
+    return g;
+}
+static void icmd_bump_locked(RecICmd *c) {
+    if (!c) return;
+    RecICB *s = (RecICB *)c->owner;
+    if (s) s->gen++;
+}
 static RecICmd *icmd_for(RecICB *s, NSUInteger idx) {
     LOCK;
     RecICmd *c = s->cmds[@(idx)];
-    if (!c) { c = [RecICmd new]; s->cmds[@(idx)] = c; }
+    if (!c) { c = [RecICmd new]; c->owner = s; s->cmds[@(idx)] = c; }
     UNLOCK;
     return c;
 }
@@ -5047,7 +5143,7 @@ static RecICmd *icmd_state(id cmd) { return cmd ? objc_getAssociatedObject(cmd, 
 static void icb_gpu_changed(id icb, NSRange rg) {
     RecICB *s = icb_state(icb);
     if (!s || !rg.length) return;
-    LOCK; [s->gpuChanged addIndexesInRange:rg]; UNLOCK;
+    LOCK; [s->gpuChanged addIndexesInRange:rg]; s->gen++; UNLOCK;
 }
 static void icmd_reset(RecICmd *c) {
     if (!c) return;
@@ -5055,6 +5151,7 @@ static void icmd_reset(RecICmd *c) {
     c->pso = nil;
     for (int i = 0; i < MAXB; i++) { c->bufs[i] = nil; c->offs[i] = 0; c->tgmem[i] = 0; c->tgset[i] = NO; }
     c->kind = 0; c->barrier = NO;
+    icmd_bump_locked(c);
     UNLOCK;
 }
 
@@ -5077,9 +5174,12 @@ static void hook_icb_class(Class c) {
         ENTER(_n);
         if (outer) {
             RecICB *s = icb_state(self);
-            if (s) for (NSUInteger i = rg.location; i < rg.location + rg.length; i++) {
-                LOCK; RecICmd *cm = s->cmds[@(i)]; UNLOCK;
-                icmd_reset(cm);
+            if (s) {
+                LOCK; s->gen++; UNLOCK;
+                for (NSUInteger i = rg.location; i < rg.location + rg.length; i++) {
+                    LOCK; RecICmd *cm = s->cmds[@(i)]; UNLOCK;
+                    icmd_reset(cm);
+                }
             }
         }
         ((void (*)(id, SEL, NSRange))_o)(self, _s, rg);
@@ -5091,7 +5191,7 @@ static void hook_icmd_class(Class c) {
     if (!claim(@"icb_command", c)) return;
     HOOK(c, "setComputePipelineState:", ^void(id self, id pso) {
         ENTER(_n);
-        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->pso = pso; UNLOCK; } }
+        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->pso = pso; icmd_bump_locked(cm); UNLOCK; } }
         ((void (*)(id, SEL, id))_o)(self, _s, pso);
         LEAVE;
     });
@@ -5099,7 +5199,7 @@ static void hook_icmd_class(Class c) {
         ENTER(_n);
         if (outer && idx < MAXB) {
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; UNLOCK; }
+            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; icmd_bump_locked(cm); UNLOCK; }
             if (b) register_buffer(b);
         }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger))_o)(self, _s, b, off, idx);
@@ -5109,7 +5209,7 @@ static void hook_icmd_class(Class c) {
         ENTER(_n);
         if (outer && idx < MAXB) {
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; UNLOCK; }
+            if (cm) { LOCK; cm->bufs[idx] = b; cm->offs[idx] = off; icmd_bump_locked(cm); UNLOCK; }
             if (b) register_buffer(b);
         }
         ((void (*)(id, SEL, id, NSUInteger, NSUInteger, NSUInteger))_o)(self, _s, b, off, st, idx);
@@ -5119,32 +5219,32 @@ static void hook_icmd_class(Class c) {
         ENTER(_n);
         if (outer && idx < MAXB) {
             RecICmd *cm = icmd_state(self);
-            if (cm) { LOCK; cm->tgmem[idx] = len; cm->tgset[idx] = YES; UNLOCK; }
+            if (cm) { LOCK; cm->tgmem[idx] = len; cm->tgset[idx] = YES; icmd_bump_locked(cm); UNLOCK; }
         }
         ((void (*)(id, SEL, NSUInteger, NSUInteger))_o)(self, _s, len, idx);
         LEAVE;
     });
     HOOK(c, "concurrentDispatchThreadgroups:threadsPerThreadgroup:", ^void(id self, MTLSize g, MTLSize t) {
         ENTER(_n);
-        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->kind = 1; cm->grid = g; cm->tpt = t; UNLOCK; } }
+        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->kind = 1; cm->grid = g; cm->tpt = t; icmd_bump_locked(cm); UNLOCK; } }
         ((void (*)(id, SEL, MTLSize, MTLSize))_o)(self, _s, g, t);
         LEAVE;
     });
     HOOK(c, "concurrentDispatchThreads:threadsPerThreadgroup:", ^void(id self, MTLSize g, MTLSize t) {
         ENTER(_n);
-        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->kind = 2; cm->grid = g; cm->tpt = t; UNLOCK; } }
+        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->kind = 2; cm->grid = g; cm->tpt = t; icmd_bump_locked(cm); UNLOCK; } }
         ((void (*)(id, SEL, MTLSize, MTLSize))_o)(self, _s, g, t);
         LEAVE;
     });
     HOOK(c, "setBarrier", ^void(id self) {
         ENTER(_n);
-        if (outer) { RecICmd *cm = icmd_state(self); if (cm) cm->barrier = YES; }
+        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->barrier = YES; icmd_bump_locked(cm); UNLOCK; } }
         ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
     HOOK(c, "clearBarrier", ^void(id self) {
         ENTER(_n);
-        if (outer) { RecICmd *cm = icmd_state(self); if (cm) cm->barrier = NO; }
+        if (outer) { RecICmd *cm = icmd_state(self); if (cm) { LOCK; cm->barrier = NO; icmd_bump_locked(cm); UNLOCK; } }
         ((void (*)(id, SEL))_o)(self, _s);
         LEAVE;
     });
@@ -5233,8 +5333,10 @@ static void execute_icb(id enc, id icb, NSRange rg, NSString *how) {
     emit_icb_exec_read(enc, icb, rg.location, rg.length);
     LOCK;
     long call = ++g_icb_calls;
+    uint64_t snapGen = s->gen;
     NSMutableArray *group = e->concurrent ? e->group : [NSMutableArray array];
     UNLOCK;
+    NSMutableArray *icbSeqs = [NSMutableArray array];
     BOOL unseen = NO, fenced = NO;   // fenced: no dispatch since the last barrier event
     for (NSUInteger i = rg.location; i < rg.location + rg.length; i++) {
         LOCK;
@@ -5250,7 +5352,11 @@ static void execute_icb(id enc, id icb, NSRange rg, NSString *how) {
             continue;
         }
         fenced = NO;
-        icb_record(enc, e, s, cm, i, call, group, how, NO);
+        long rseq = icb_record(enc, e, s, cm, i, call, group, how, NO);
+        if (rseq >= 0) [icbSeqs addObject:@(rseq)];
+    }
+    if (e->cb && icbSeqs.count) {
+        LOCK; [e->cb->icbChecks addObject:@[icb, @(snapGen), icbSeqs]]; UNLOCK;
     }
     if (unseen) note_unsupported(@"indirect command buffer commands not encoded through MTLIndirectComputeCommand (GPU-encoded, changed by a blit, or unseen): not recorded");
 }
@@ -7720,6 +7826,7 @@ static void write_meta(NSString *phase) {
     UNLOCK;
     if ([phase isEqualToString:@"start"])
         [m addEntriesFromDictionary:@{@"format": @MTLREC_FORMAT, @"format_version": @MTLREC_FORMAT_VERSION,
+                                      @"commit_recheck": @YES,
                                       @"requires": @[@"snapshot-validity", @"blob-store", @"icb-range", @"mtl4-order", @"aligned-chunks"]}];
     if ([phase isEqualToString:@"start"] && g_env) m[@"env"] = g_env;
     if ([phase isEqualToString:@"start"] && g_shared_blobs_path) m[@"blobs_path"] = g_shared_blobs_path;

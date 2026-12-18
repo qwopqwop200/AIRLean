@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import verdict
-from .dispatch import LazyBytes, SUSPECT, Dispatch, Finding, stored
+from .dispatch import CONFIRMED, LazyBytes, SUSPECT, Dispatch, Finding, stored
 
 _VAL_RE = re.compile(
     r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
@@ -553,6 +553,20 @@ def _writable_indices(d: Dispatch, code=None) -> Optional[set[int]]:
     }
 
 
+def _producer_uses_atomics(d: Dispatch, code=None) -> bool:
+    """Whether producer dispatch `d` may use atomics (making its replayed output schedule-dependent
+    and therefore unsafe to chain as exact inputs to downstream dispatches)."""
+    if code is not None and str(code).endswith(".ll"):
+        return _atomics(str(code)) is True
+    src = d.source or ""
+    if src:
+        return "atomic_" in src or "air.atomic." in src or "atomicrmw" in src or "cmpxchg" in src
+    if d.library_path:
+        ll = _ll_of(d)
+        return bool(ll and _atomics(ll) is True)
+    return False
+
+
 def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: Optional[set[int]]) -> None:
     """Update `state` after a successful exact plain replay. Provably read-only bindings that
     skipped GPU readback keep their existing chained entry or store a copy-on-write snapshot ref."""
@@ -802,6 +816,10 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     seen_inexact: set = set()
     slots = []         # GpuCheck per dispatch in recording order (None: its validation pending)
     best: dict = {}    # group -> (rank, index into slots) of the GpuCheck keeping its inputs
+    # Track which dispatches consumed chained inputs and which command buffers had a validation fault
+    # so downstream consumers of a faulting producer cannot keep CONFIRMED findings.
+    consumed_chain: set[tuple] = set()
+    cb_fault_seq: dict[tuple, int] = {}
 
     def put(chk: GpuCheck, k: Optional[int] = None) -> None:
         if k is None:
@@ -828,6 +846,13 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         chk = GpuCheck(d, val.status, exact, messages=[] if val.late else list(val.validation_messages),
                        error=val.error, inputs=inputs)
         chk.findings = validation_findings(d, val, exact, plain_status)
+        if val.status == "validation" and d.command_buffer and any(
+            f.kind == "oob-write" for f in chk.findings
+        ):
+            cb_key = (d.pid, d.epoch, d.command_buffer)
+            prev_s = cb_fault_seq.get(cb_key)
+            if prev_s is None or d.seq < prev_s:
+                cb_fault_seq[cb_key] = d.seq
         oob = {f.kind for f in chk.findings} & {"oob-read", "oob-write"}
         for f in nondet:
             if f.details["source"] in (GUARD_SOURCE, "non-interference"):
@@ -958,6 +983,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             wprev = d.key()
             d = resolve_indirect_from_chain(wstate, d)
             inputs, exact = chained_inputs(wstate, d)
+            if inputs:
+                consumed_chain.add(d.key())
 
             def wforget(bs):
                 for b in bs:
@@ -974,7 +1001,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             out_spec, writable = _plain_outputs(d, code, exact)
             plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                isolate=plain_isolate, outputs=out_spec)
-            if plain.status == "ok" and exact:
+            if plain.status == "ok" and exact and not _producer_uses_atomics(d, code):
                 _update_chained_after_plain(wstate, d, plain, writable)
             else:
                 wforget(d.buffers)
@@ -1122,6 +1149,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 prev = d.key()
                 d = resolve_indirect_from_chain(state, d)
                 inputs, exact = chained_inputs(state, d)
+                if inputs:
+                    consumed_chain.add(d.key())
 
                 def forget(bs):
                     for b in bs:
@@ -1148,7 +1177,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                 out_spec, writable = _plain_outputs(d, code, exact)
                 plain = run_on_gpu(rd, code=code, inputs=inputs, timeout_s=_rem_timeout(),
                                    isolate=plain_isolate, outputs=out_spec)
-                if plain.status == "ok" and exact:
+                if plain.status == "ok" and exact and not _producer_uses_atomics(d, code):
                     _update_chained_after_plain(state, d, plain, writable)
                 else:
                     forget(d.buffers)
@@ -1171,7 +1200,21 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             ex.shutdown(wait=wait_shutdown, cancel_futures=True)
         for w in pool_workers:
             w.close()
-    return [s for s in slots if s is not None]
+    results = [s for s in slots if s is not None]
+    if cb_fault_seq:
+        for chk in results:
+            d = chk.dispatch
+            if not d.command_buffer or d.key() not in consumed_chain:
+                continue
+            fault_s = cb_fault_seq.get((d.pid, d.epoch, d.command_buffer))
+            if fault_s is not None and d.seq > fault_s:
+                chk.inputs_exact = False
+                for f in chk.findings:
+                    if f.tier == CONFIRMED:
+                        f.tier = SUSPECT
+                        f.details = dict(f.details or {}, inputs_exact=False,
+                                         upstream_validation_fault=fault_s)
+    return results
 
 
 # --------------------------------------------------------------------------- neighbour fill
