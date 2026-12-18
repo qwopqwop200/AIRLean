@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import argparse
-import time
 
 import pytest
 
@@ -37,11 +36,13 @@ def test_parse_duration_rejects_invalid(bad):
 def test_budget_exhaustion_marks_unreached_launches_and_exits_honestly(monkeypatch):
     ds = [_launch(i, f"k{i}") for i in range(3)]
     ran = []
+    now = [100.0]
+    monkeypatch.setattr(analyze.time, "monotonic", lambda: now[0])
 
     def fake_sem_one(args):
         d = args[0]
         ran.append(d.kernel)
-        time.sleep(0.20)
+        now[0] += 0.20
         return DispatchReport(dispatch=d, ll="k.ll", how="ok", tgs=(1, 1))
 
     monkeypatch.setattr(analyze, "_sem_one", fake_sem_one)
@@ -58,10 +59,12 @@ def test_budget_exhaustion_still_exits_1_when_definite_finding_found(tmp_path, m
     ll = tmp_path / "k.ll"
     ll.write_text("; air\n")
     ds = [_launch(i, f"k{i}") for i in range(3)]
+    now = [100.0]
+    monkeypatch.setattr(analyze.time, "monotonic", lambda: now[0])
 
     def fake_sem_one(args):
         d = args[0]
-        time.sleep(0.20)
+        now[0] += 0.20
         fs = [fault("oob-read", DEFINITE, d.kernel, "oob", witness=d.key())] if d.seq == 0 else []
         return DispatchReport(dispatch=d, ll=str(ll), how="ok", findings=fs, tgs=(1, 1))
 

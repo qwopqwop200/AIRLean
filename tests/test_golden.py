@@ -87,8 +87,13 @@ def test_time_limited_outcomes_are_not_compared():
     base = {"launch": "l", "kernel": "k", "inputs_exact": True, "not_analysed": None,
             "time_limited": False, "findings": [f]}
     cut = dict(base, time_limited=True, findings=[], not_analysed="x")
-    assert G.diff({"launches": [base]}, {"launches": [cut]}) == []
-    assert G.diff({"launches": [base]}, {"launches": [dict(cut, inputs_exact=False)]}) == [
+    # B12: a non-time-limited snapshot MUST NOT silently pass when a new run times out
+    assert G.diff({"launches": [base]}, {"launches": [cut]}) == [
+        "launch l: time_limited False -> True (run timed out before matching snapshot)"
+    ]
+    # A snapshot that was itself recorded as time-limited still ignores time-dependent fields
+    assert G.diff({"launches": [cut]}, {"launches": [base]}) == []
+    assert G.diff({"launches": [cut]}, {"launches": [dict(base, inputs_exact=False)]}) == [
         "launch l: inputs_exact True -> False"]
     assert G.diff({"launches": [base]}, {"launches": [dict(base, findings=[])]}) == [
         "launch l: - oob-read definite k:3"]

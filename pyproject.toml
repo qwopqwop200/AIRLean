@@ -5,16 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "airlean"
 version = "1.0.0"
-description = "AIRLean: a bug finder for Apple Metal GPU compute kernels (MLX, PyTorch MPS, ...) that replays real launches on the GPU and in a Lean 4 evaluator of the compiled AIR"
+description = "AIRLean: a bug finder for Apple Metal GPU compute kernels on macOS 15+ Apple silicon (MLX, PyTorch MPS, ...) that replays real launches on the GPU and in a Lean 4 evaluator of the compiled AIR"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE", "LICENSES/*"]
 classifiers = [
     "Development Status :: 5 - Production/Stable",
+    "Environment :: GPU",
     "Intended Audience :: Developers",
     "Intended Audience :: Science/Research",
     "Operating System :: MacOS",
+    "Operating System :: MacOS :: MacOS X",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
@@ -32,7 +34,7 @@ keywords = [
     "formal-verification",
     "sanitizer",
 ]
-dependencies = ["numpy", "pyobjc-framework-Metal; sys_platform == 'darwin'"]
+dependencies = ["numpy>=2", "pyobjc-framework-Metal>=11; sys_platform == 'darwin'"]
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist>=3.5", "hypothesis", "mpmath", "pyyaml", "jsonschema", "ruff",

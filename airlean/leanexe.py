@@ -219,6 +219,12 @@ def file_sha256(p: Path) -> str:
 def stale(name: str) -> str:
     """"" when `name` is built from the current Lean sources, else why not (once per process
     and build of the executable)."""
+    if BUNDLED and not BIN.is_dir():
+        return (
+            f"no {name} (installed without bundled Lean executables — sdist or unsupported platform; "
+            f"prebuilt wheels require macOS 15+ Apple silicon macosx_15_0_arm64, or clone the source "
+            f"checkout and run `airlean setup --lean`)"
+        )
     exe = path(name)
     try:
         st = exe.stat()

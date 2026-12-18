@@ -236,7 +236,16 @@ def build_mlx_air(version: str, *, checkout: Path | None = None, jobs: int = 8,
 
 def build_lean(cl: Checklist) -> bool:
     from airlean import leanexe
-    if not CHECKOUT:            # the macOS arm64 wheel carries them; nothing to build
+    if not CHECKOUT:            # the macOS arm64 wheel carries them; sdist/unsupported platforms do not
+        if not leanexe.BIN.is_dir():
+            cl.add(
+                False,
+                "Lean executables",
+                "installed without bundled Lean executables (sdist or unsupported platform); "
+                "install the macOS 15+ Apple silicon wheel (macosx_15_0_arm64) or clone the "
+                "source checkout and run `airlean setup --lean`",
+            )
+            return False
         bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
         cl.add(not bad, "Lean executables", "; ".join(bad) or f"{len(leanexe.EXES)} in the installed wheel, current")
         return not bad

@@ -83,14 +83,21 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         components.append(comp)
 
     toolchain_path = repo / "lean" / "lean-toolchain"
+    lean_ver = version
     if toolchain_path.is_file():
         tc = toolchain_path.read_text(encoding="utf-8").strip()
+        lean_ver = tc.rsplit(":", 1)[-1].lstrip("v") or tc
         components.append({
             "type": "application",
             "bom-ref": f"lean-toolchain:{tc}",
             "name": "lean4",
             "version": tc,
             "scope": "required",
+            "licenses": [
+                {"license": {"id": "Apache-2.0"}},
+                {"license": {"id": "LGPL-3.0-or-later"}},
+                {"license": {"id": "MIT"}},
+            ],
             "description": "Lean 4 toolchain used to build bundled verdict and evaluator executables",
         })
 
@@ -125,10 +132,10 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                                 "type": "application",
                                 "bom-ref": f"bundled-bin:{bname}",
                                 "name": bname,
-                                "version": version,
+                                "version": f"lean-{lean_ver}" if bname == "cadical" else version,
                                 "scope": "required",
                                 "description": (
-                                    "Bundled CaDiCaL SAT solver (proofs verified by Lean LRAT checker)"
+                                    "Bundled CaDiCaL SAT solver from Lean toolchain (proofs verified by Lean LRAT checker)"
                                     if bname == "cadical"
                                     else f"Bundled Lean 4 executable ({bname})"
                                 ),
@@ -143,9 +150,17 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                                 "type": "library",
                                 "bom-ref": "bundled-lib:libleanshared.dylib",
                                 "name": "libleanshared.dylib",
-                                "version": version,
+                                "version": lean_ver,
                                 "scope": "required",
-                                "description": "Bundled Lean 4 shared runtime library",
+                                "licenses": [
+                                    {"license": {"id": "Apache-2.0"}},
+                                    {"license": {"id": "LGPL-3.0-or-later"}},
+                                    {"license": {"id": "MIT"}},
+                                ],
+                                "description": (
+                                    "Bundled Lean 4 shared runtime library "
+                                    "(Lean Apache-2.0, GMP LGPL-3.0-or-later, libuv MIT)"
+                                ),
                                 "hashes": [{"alg": "SHA-256", "content": digest}],
                             })
 

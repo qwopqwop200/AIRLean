@@ -57,3 +57,42 @@ jobs:
       - name: Pre-flight
         # ruff, the fast suite on Python 3.11 and 3.13, recorder sanitizers and analyzer
         run: scripts/preflight.sh
+
+  fuzz-fp-guards:
+    name: Fuzzer FP guards (mlx + torch, CPU)
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      AIRLEAN_NO_GPU: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false
+      - name: Lean fuzzcheck and verdictcheck
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        env:
+          LEAN_NUM_THREADS: "2"
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: true
+          build-args: fuzzcheck verdictcheck
+          test: false
+          lint: false
+          use-mathlib-cache: false
+      - name: Run fuzzer FP guard tests with mlx and torch (0 skips)
+        run: |
+          uv venv -q --python 3.12 .venv-fuzz
+          uv pip install -q --python .venv-fuzz/bin/python -e ".[test]" mlx torch
+          skip_log="$(mktemp)"
+          AIRLEAN_SKIP_LOG="$skip_log" .venv-fuzz/bin/python -m pytest -q -m "not gpu" \
+            tests/test_lean_fuzz.py tests/test_i1_fuzzcheck_op_coverage.py
+          .venv-fuzz/bin/python -c '
+          import json, sys
+          skips = json.load(open(sys.argv[1]))
+          assert not skips, f"unexpected skips in fuzz FP guards: {skips}"
+          ' "$skip_log"
+          rm -f "$skip_log"

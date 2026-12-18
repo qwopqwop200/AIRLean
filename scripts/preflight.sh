@@ -37,6 +37,17 @@ if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
 fi
 
 if run ruff uvx ruff check; then pass "ruff"; else fail "ruff"; fi
+if run uv-lock uv lock --check; then pass "uv.lock"; else fail "uv.lock"; fi
+if run lean-forbidden python3 scripts/lean_forbidden.py lean; then
+  pass "lean forbidden constructs"
+else
+  fail "lean forbidden constructs"
+fi
+if run axiom-audit bash -c 'cd lean && lake env lean AxiomAudit.lean'; then
+  pass "Lean AxiomAudit"
+else
+  fail "Lean AxiomAudit"
+fi
 if run prepublish-audit python3 scripts/prepublish_audit.py; then
   pass "prepublish audit"
 else
