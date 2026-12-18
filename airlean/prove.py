@@ -139,10 +139,10 @@ def _write_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
 
 def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
                           defines: dict[str, str], parsed_fcs: dict[str, dict]) -> Optional[str]:
-    """Return an error string if `cert_dir/manifest.json` exists and fails verification, else None."""
+    """Return an error string if `cert_dir/manifest.json` is missing or fails provenance checks, else None."""
     mpath = cert_dir / "manifest.json"
     if not mpath.is_file():
-        return None
+        return "certificate manifest rejected: missing manifest.json"
     try:
         saved = json.loads(mpath.read_text())
     except (OSError, json.JSONDecodeError) as e:
@@ -151,6 +151,9 @@ def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
         return "certificate manifest rejected: unknown or malformed manifest schema"
     mode = str(saved.get("mode", "single"))
     want = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode)
+    want_kernel, _, _, _ = spec_launch(spec)
+    if saved.get("kernel") != want_kernel:
+        return "certificate manifest rejected: kernel does not match the current spec"
     for field in ("spec_sha256", "air_sha256", "source_sha256", "defines", "function_constants",
                   "compile_options"):
         if saved.get(field) != want[field]:
