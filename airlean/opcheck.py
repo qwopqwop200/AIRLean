@@ -24,8 +24,10 @@ import numpy as np
 
 from . import observed
 from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
+from .errors import ToolError
 from .fuzz import dtypes as D
 from .fuzz import leanfuzz
+from .leanexe import Mismatch
 from .recording import iter_meta
 
 _NP_DTYPES = {
@@ -443,6 +445,8 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
                         lean_verdict = ans[0]["verdict"]
                         cpu_verdict = ans[0].get("cpu", "unchecked")
                         lean_why = ans[0].get("why", "")
+            except (ToolError, Mismatch):
+                raise
             except Exception as e:  # noqa: BLE001 - fall back to SUSPECT on bundle read errors
                 lean_why = f"bundle check failed: {type(e).__name__}: {e}"
 

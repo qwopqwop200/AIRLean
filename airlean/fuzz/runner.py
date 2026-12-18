@@ -115,6 +115,24 @@ class Stats:
         self.d[op][key] += n
 
 
+def finalize_fuzz_record(rec: dict, seal_log, *, source: str = "fuzz") -> None:
+    """Apply Lean's hardware build gate (`verdictcheck` `hw_gate`) and verdict seal verification
+    (`verdictcheck` `verify_seals`) to a fuzzer finding record before emitting it."""
+    from airlean import findings as FD, seal
+    if rec.get("call_order") or source == "call-order":
+        seal_src = "call-order"
+    elif rec.get("kind_detail") == "crash" or source == "gpu-error":
+        seal_src = "gpu-error"
+    elif rec.get("oracle") == "metamorphic" or source == "metamorphic":
+        seal_src = "metamorphic"
+    elif source == "boundary-rows":
+        seal_src = "boundary-rows"
+    else:
+        seal_src = "fuzz"
+    FD.cap_untested_dict(rec, source=seal_src, kind=seal_src)
+    seal.verify_dict_records([rec], seal_log, source=seal_src, kind_fn=lambda _r: seal_src)
+
+
 def _set_current(path, cur, phase):
     """The case being run and its phase, for the supervisor (driver: crash attribution, hang
     limits per phase)."""
@@ -166,77 +184,80 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
     t_end = time.time() + budget_s
     n = 0
     last_prog = 0
-    while time.time() < t_end:
-        if plan is not None:
-            spec, cseed = next(plan)
-        else:
-            spec = specs[int(rng.choice(len(specs), p=w))]
-            cseed = int(rng.integers(1 << 62))
-        case_oracle = "views" if (oracle == "diff" and rng.random() < 0.15) else oracle
-        try:
-            case = make_case(spec, cseed, lib, case_oracle)
-        except Exception as e:
-            stats.add(spec.name, "gen_error")
-            log(f"gen error {spec.name}: {e}")
-            continue
-        if case.nbytes() > CASE_BYTES_CAP or (budget is not None and boundary.case_bytes(case) > budget):
-            stats.add(spec.name, "too_big")
-            continue
-        cur = {"lib": lib, "op": spec.name, "seed": cseed, "desc": case.describe()[:500], "oracle": case_oracle}
-        _set_current(cur_path, cur, "eval")
-        if oracle == "determinism":
-            stats.add(spec.name, "cases")
-            n += 1
-            rec = _determinism_case(spec, case, tri, stats, log)
-            if rec is not None:
-                with open(fpath, "a") as f:
-                    f.write(json.dumps(rec, default=str) + "\n")
-            continue
-        try:
-            res = evaluate(spec, case)
-        except Exception:
-            stats.add(spec.name, "eval_exception")
-            log(f"eval exception {spec.name}: {traceback.format_exc()[-500:]}")
-            continue
-        n += 1
-        stats.add(spec.name, "cases")
-        if res.ref_error:
-            stats.add(spec.name, "ref_error")
-            if "check failed" in res.ref_error:
-                log(f"CHECK BUG {spec.name}: {res.ref_error}")
-            continue
-        if res.error:
-            stats.add(spec.name, "gpu_error")
-        if res.mismatches:
-            stats.add(spec.name, "mismatch")
-        c = candidate(res.mismatches) if not res.error else None
-        if res.error or c is not None or any(m.kind in ("tie", "semantics") for m in res.mismatches):
-            stats.add(spec.name, "candidates")
-            _set_current(cur_path, cur, "triage")
+    from airlean import seal
+    with seal.ensure_session() as (seal_log, _owned):
+        while time.time() < t_end:
+            if plan is not None:
+                spec, cseed = next(plan)
+            else:
+                spec = specs[int(rng.choice(len(specs), p=w))]
+                cseed = int(rng.integers(1 << 62))
+            case_oracle = "views" if (oracle == "diff" and rng.random() < 0.15) else oracle
             try:
-                rec = tri.run(spec, case, res)
-            except ToolError:
-                raise
+                case = make_case(spec, cseed, lib, case_oracle)
+            except Exception as e:
+                stats.add(spec.name, "gen_error")
+                log(f"gen error {spec.name}: {e}")
+                continue
+            if case.nbytes() > CASE_BYTES_CAP or (budget is not None and boundary.case_bytes(case) > budget):
+                stats.add(spec.name, "too_big")
+                continue
+            cur = {"lib": lib, "op": spec.name, "seed": cseed, "desc": case.describe()[:500], "oracle": case_oracle}
+            _set_current(cur_path, cur, "eval")
+            if oracle == "determinism":
+                stats.add(spec.name, "cases")
+                n += 1
+                rec = _determinism_case(spec, case, tri, stats, log)
+                if rec is not None:
+                    with open(fpath, "a") as f:
+                        f.write(json.dumps(rec, default=str) + "\n")
+                continue
+            try:
+                res = evaluate(spec, case)
             except Exception:
-                log(f"triage exception {spec.name}: {traceback.format_exc()[-800:]}")
-                rec = None
-            if rec is not None and rec["tier"] == "agree":
-                with open(os.path.join(outdir, f"agree{tag}.jsonl"), "a") as f:
-                    f.write(json.dumps(rec, default=str) + "\n")
-                stats.add(spec.name, "agree")
-                rec = None
-            if rec is not None:
-                with open(fpath, "a") as f:
-                    f.write(json.dumps(rec, default=str) + "\n")
-                stats.add(spec.name, rec["tier"])
-                kn = f" known: {rec['known']}" if rec.get("known") else ""
-                log(f"[{rec['tier'].upper()}{kn}] {rec['id']}: {rec['message'][:250]} ({rec['reason'][:150]})")
-        tri.record_case(spec, case)
-        if n % 50 == 0:
-            gc.collect()
-        if time.time() - last_prog > 20:
-            last_prog = time.time()
-            _write_progress(prog_path, lib, n, stats, t_end, tri)
+                stats.add(spec.name, "eval_exception")
+                log(f"eval exception {spec.name}: {traceback.format_exc()[-500:]}")
+                continue
+            n += 1
+            stats.add(spec.name, "cases")
+            if res.ref_error:
+                stats.add(spec.name, "ref_error")
+                if "check failed" in res.ref_error:
+                    log(f"CHECK BUG {spec.name}: {res.ref_error}")
+                continue
+            if res.error:
+                stats.add(spec.name, "gpu_error")
+            if res.mismatches:
+                stats.add(spec.name, "mismatch")
+            c = candidate(res.mismatches) if not res.error else None
+            if res.error or c is not None or any(m.kind in ("tie", "semantics") for m in res.mismatches):
+                stats.add(spec.name, "candidates")
+                _set_current(cur_path, cur, "triage")
+                try:
+                    rec = tri.run(spec, case, res)
+                except ToolError:
+                    raise
+                except Exception:
+                    log(f"triage exception {spec.name}: {traceback.format_exc()[-800:]}")
+                    rec = None
+                if rec is not None and rec["tier"] == "agree":
+                    with open(os.path.join(outdir, f"agree{tag}.jsonl"), "a") as f:
+                        f.write(json.dumps(rec, default=str) + "\n")
+                    stats.add(spec.name, "agree")
+                    rec = None
+                if rec is not None:
+                    finalize_fuzz_record(rec, seal_log, source="fuzz")
+                    with open(fpath, "a") as f:
+                        f.write(json.dumps(rec, default=str) + "\n")
+                    stats.add(spec.name, rec["tier"])
+                    kn = f" known: {rec['known']}" if rec.get("known") else ""
+                    log(f"[{rec['tier'].upper()}{kn}] {rec['id']}: {rec['message'][:250]} ({rec['reason'][:150]})")
+            tri.record_case(spec, case)
+            if n % 50 == 0:
+                gc.collect()
+            if time.time() - last_prog > 20:
+                last_prog = time.time()
+                _write_progress(prog_path, lib, n, stats, t_end, tri)
     _write_progress(prog_path, lib, n, stats, t_end, tri)
     return stats, tri
 

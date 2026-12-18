@@ -298,14 +298,15 @@ def lean_check(cert_path, rec=None, *, limits: Optional[dict] = None) -> tuple:
     """(verdict, reason) of `airlean-check` (lean/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
     is stale (leanexe.require), is a tool failure (ToolError)."""
-    from . import leanexe
+    from . import leanexe, sandbox
     from .errors import ToolError
     from .gpu import mathtab
     exe = leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
     r = subprocess.run([str(exe), str(cert_path), *(["--recording", str(rec)] if rec else []),
                         *(["--math", str(math)] if math else []), *_limit_args(limits)],
-                       capture_output=True, text=True, timeout=3600)
+                       capture_output=True, text=True, timeout=3600,
+                       env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True))
     verdict, _, why = r.stdout.strip().partition(": ")
     if verdict not in _LEAN_VERDICTS or r.returncode != {"verified": 0, "refuted": 1}.get(verdict, 3):
         raise ToolError(f"airlean-check failed (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-300:]}")

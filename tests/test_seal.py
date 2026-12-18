@@ -350,3 +350,37 @@ def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
     assert mathtab.table_file(measure_missing=False) is None
     assert monitorlean.rcp_file() is None
 
+
+def test_fuzz_finalize_record_seals_and_gates_hardware(tmp_path, monkeypatch):
+    """Fuzz runner/exhaustive/call_order/metamorphic/boundary findings go through hwGate + Lean seal."""
+    from airlean import doctor, observed
+    from airlean.fuzz import runner
+
+    # 1. On a tested build, a verdictcheck-confirmed fuzz record passes finalize_fuzz_record
+    monkeypatch.setattr(doctor, "current_build", lambda: next(iter(doctor.TESTED)))
+    with seal.session() as seal_log:
+        ok, _ = observed.decide("fuzz", {
+            "kind": "value", "dtype": "float32", "tie_documented": False,
+            "reps": 3, "cpu": "pass", "cpu32": None, "exact_ref": False,
+            "half_acc": False, "fresh": "REPRODUCED", "lean": [["confirmed", "within"]],
+        })
+        assert ok is True
+        rec = {"tier": "confirmed", "op": "sum"}
+        runner.finalize_fuzz_record(rec, seal_log, source="fuzz")
+        assert rec["tier"] == "confirmed"
+
+    # 2. On an untested build, finalize_fuzz_record caps `fuzz` to SUSPECT before seal check
+    monkeypatch.setattr(doctor, "current_build", lambda: ("Apple7", "15.0", "24A335", "Apple M1"))
+    with seal.session() as seal_log:
+        rec = {"tier": "confirmed", "op": "sum"}
+        runner.finalize_fuzz_record(rec, seal_log, source="fuzz")
+        assert rec["tier"] == "suspect"
+        assert rec["details"]["untested_hardware"] is True
+
+    # 3. A forged CONFIRMED fuzz record with no verdictcheck seal fails with ToolError (exit 4)
+    monkeypatch.setattr(doctor, "current_build", lambda: next(iter(doctor.TESTED)))
+    with seal.session() as seal_log:
+        with pytest.raises(ToolError, match="unsealed"):
+            runner.finalize_fuzz_record({"tier": "confirmed", "op": "sum"}, seal_log, source="fuzz")
+
+

@@ -251,6 +251,8 @@ def sealAnswer (req ans : Json) : IO Unit := do
         emit "layout-replay" "layout-mismatch" Seal.CONFIRMED k
       else if p == "fuzz" && k != "" then
         emit "op-cpu-check" "numeric" Seal.CONFIRMED k
+      else if p == "fuzz" then
+        emit "observed" "fuzz" Seal.CONFIRMED k
       else
         emit "observed" kind Seal.CONFIRMED k
   | .str "build-fail" =>

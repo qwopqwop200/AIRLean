@@ -144,8 +144,11 @@ def _sem_one(args):
         # stage C (airlean.symb): all threads of the launch, symbolically, when the interpreter
         # did not run every threadgroup (sampled, or cut by the time limit)
         try:
+            from .leanexe import Mismatch
             from .symb import symbolic_stage
             r.symb_findings = symbolic_stage([d], None, budget_s=symb_budget)
+        except (ToolError, Mismatch):
+            raise
         except Exception as e:  # noqa: BLE001 - optional stage must not stop the batch
             r.symb_error = f"{type(e).__name__}: {e}"
     r.dispatch = without_snapshots(r.dispatch)     # do not ship snapshots back to the parent
