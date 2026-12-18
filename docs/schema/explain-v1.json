@@ -36,7 +36,7 @@
         "line": {"type": "integer"},
         "src": {"type": "string"},
         "message": {"type": "string"},
-        "thread": {"type": "array"},
+        "thread": {"type": ["array", "null"]},
         "other_thread": {"type": ["array", "null"]}
       }
     },
@@ -84,6 +84,19 @@
         "verified_by_stage_b": {"type": "boolean"}
       }
     },
-    "air_path": {"type": "string"}
+    "air_path": {"type": "string"},
+    "source_context": {
+      "type": ["array", "null"],
+      "items": {
+        "type": "object",
+        "required": ["line", "text", "fault"],
+        "properties": {
+          "line": {"type": "integer"},
+          "text": {"type": "string"},
+          "fault": {"type": "boolean"}
+        }
+      }
+    },
+    "kind_details": {"type": ["object", "null"]}
   }
 }

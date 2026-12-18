@@ -69,10 +69,10 @@ def test_no_patch_when_the_barrier_would_diverge(tmp_path):
 
 
 def test_no_patch_for_other_kinds_or_a_finding_not_reported(tmp_path):
-    pl = airsmith.plant(airsmith.generate(3, statements=3), "uninit-read")
+    pl = airsmith.plant(airsmith.generate(3, statements=3), "div-by-zero")
     d = airsmith.dispatch(pl.bug)
     ll, fs = _definite(pl.bug.src, d, tmp_path)
-    assert fs[0].kind == "uninit-read" and suggest(ll, d, fs[0]) is None
+    assert fs[0].kind == "div-by-zero" and suggest(ll, d, fs[0]) is None
     pl = airsmith.plant(airsmith.generate(3, statements=3), "oob-read")
     d = airsmith.dispatch(pl.bug)
     ll, fs = _definite(pl.bug.src, d, tmp_path)

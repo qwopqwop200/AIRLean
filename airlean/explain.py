@@ -97,9 +97,132 @@ def load_air(d: Dispatch):
     return ll
 
 
+def source_context(src: Optional[str], *, source_text: Optional[str] = None,
+                   context: int = 3) -> Optional[list[dict]]:
+    """Return `[{"line": int, "text": str, "fault": bool}, ...]` around `src` (`path:line` or
+    `<source>:line` when `source_text` is provided), or None if unavailable."""
+    import re
+    if not src:
+        return None
+    m = re.fullmatch(r"(?P<path>[^:\n]+):(?P<line>\d+)", src.strip())
+    if not m:
+        return None
+    lineno = int(m["line"])
+    lines: Optional[list[str]] = None
+    p = Path(m["path"]).expanduser()
+    if p.is_file():
+        try:
+            lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            lines = None
+    if lines is None and source_text:
+        lines = source_text.splitlines()
+    if not lines or not 1 <= lineno <= len(lines):
+        return None
+    lo = max(1, lineno - context)
+    hi = min(len(lines), lineno + context)
+    return [{"line": i, "text": lines[i - 1], "fault": i == lineno} for i in range(lo, hi + 1)]
+
+
+def _fmt_source_context(ctx: Optional[list[dict]], src: Optional[str]) -> list[str]:
+    if not ctx:
+        return []
+    out = [f"source context ({src}):" if src else "source context:"]
+    for row in ctx:
+        mark = ">" if row["fault"] else " "
+        out.append(f"  {mark} {row['line']:4d} | {row['text']}")
+    return out
+
+
+def explain_non_thread(f, *, rec=None, ll=None, d: Optional[Dispatch] = None) -> tuple[list[str], dict]:
+    """Structured explanation (text lines, JSON details) for findings without a witness thread:
+    inter-dispatch hazards, Metal API findings, fuzz/numeric findings, and static lint."""
+    from .cli import format_finding
+    from .findings import ADVICE
+    det = f.details or {}
+    out = [format_finding(f)]
+    kind_details: dict = {"category": "other", "facts": []}
+
+    def add(label: str, val: str) -> None:
+        out.append(f"  {label}: {val}")
+        kind_details["facts"].append({"label": label, "value": val})
+
+    if f.kind == "dispatch-race":
+        kind_details["category"] = "hazard"
+        add("operation A", f"{det.get('op_a', 'dispatch')} {det.get('kernel_a', '?')} (seq {det.get('seq_a')})")
+        add("operation B", f"{det.get('op_b', 'dispatch')} {det.get('kernel_b', f.kernel)} (seq {det.get('seq_b')})")
+        if det.get("relation"):
+            add("ordering", f"unordered ({det['relation']})")
+        if det.get("buffer") or f.address:
+            add("buffer", str(f.address or det.get("buffer")))
+        if det.get("conflict") or det.get("directions"):
+            add("conflict", str(det.get("conflict") or "/".join(det.get("directions") or ())))
+    elif f.kind == "host-race":
+        kind_details["category"] = "hazard"
+        add("GPU operation", f"{det.get('gpu', 'access')} in {f.kernel} (cb {det.get('cb')}, seq {det.get('seq')})")
+        add("host access", f"{det.get('cpu', 'access')} on thread {det.get('tid')} while cb status={det.get('status')}")
+        if det.get("buffer") or f.address:
+            add("buffer", str(f.address or det.get("buffer")))
+    elif f.kind in ("unwritten-read", "launch-limit", "gpu-error"):
+        kind_details["category"] = "hazard"
+        for key in ("buffer", "cb", "seq", "what", "static", "dynamic", "rule"):
+            if det.get(key) is not None:
+                add(key, str(det[key]))
+    elif f.kind in ("use-after-free", "api-concurrent-use", "api-validation") or str(det.get("source", "")).startswith("api"):
+        kind_details["category"] = "api"
+        if f.kind == "use-after-free":
+            add("buffer", f"{det.get('buffer')} ({det.get('how', 'released')})")
+            add("command buffer", f"cb {det.get('cb')} (status={det.get('status')}, unretained={det.get('unretained')})")
+        elif f.kind == "api-concurrent-use":
+            tids = det.get("tids") or ["?", "?"]
+            add("encoder", f"{det.get('enc')} (cb {det.get('cb')})")
+            add("thread A", f"tid {tids[0]} inside {det.get('sel')}")
+            add("thread B", f"tid {tids[1]} inside {det.get('other_sel')}")
+        elif det.get("validation"):
+            add("validation", str(det["validation"]))
+    elif f.kind in ("wrong-result", "fuzz-mismatch", "nan-origin", "precision-loss") or str(det.get("source", "")).startswith(("fuzz", "nan")):
+        kind_details["category"] = "fuzz" if "fuzz" in str(det.get("source", "")) or f.kind in ("wrong-result", "fuzz-mismatch") else "numeric"
+        for key in ("op", "dtype", "shape", "gpu_value", "cpu_value", "ulp", "bound", "origin_kernel", "origin_seq", "birth_line"):
+            if det.get(key) is not None:
+                add(key, str(det[key]))
+        lineage = det.get("lineage") or det.get("births")
+        if isinstance(lineage, list) and lineage:
+            for i, step in enumerate(lineage[:10], 1):
+                add(f"lineage[{i}]", str(step))
+    else:
+        for key in ("rule", "cas_line", "buffer", "cb", "seq"):
+            if det.get(key) is not None:
+                add(key, str(det[key]))
+
+    src_text = d.source if d is not None and isinstance(d.source, str) else None
+    src_ctx = source_context(f.src, source_text=src_text)
+    if src_ctx:
+        out += _fmt_source_context(src_ctx, f.src)
+        kind_details["source_context"] = src_ctx
+    if ll is not None and f.line:
+        out.append(f"  AIR line {f.line}: {ll_text(ll, f.line)}  <- {f.kind}")
+    if adv := ADVICE.get(f.kind):
+        out.append(f"what to do: {adv}")
+        kind_details["advice"] = adv
+    if ll is not None:
+        out.append(f"AIR: {ll}")
+    return out, kind_details
+
+
 def resolve_fingerprint(rec, fp: str, *, pid: Optional[int] = None, need_thread: bool = False,
                         allow_gpu: bool = False) -> tuple[int, Optional[int]]:
     """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(seq, pid)`."""
+    f, seq, f_pid = resolve_fingerprint_finding(
+        rec, fp, pid=pid, need_thread=need_thread, allow_gpu=allow_gpu
+    )
+    if seq is None:
+        raise UsageError(f"finding {fp} ({f.kind}) has no dispatch sequence number")
+    return seq, f_pid
+
+
+def resolve_fingerprint_finding(rec, fp: str, *, pid: Optional[int] = None, need_thread: bool = False,
+                                allow_gpu: bool = False) -> tuple:
+    """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(Finding, seq_or_None, pid)`."""
     import re
     from . import analyze
     from .output import finding_fingerprint
@@ -121,19 +244,22 @@ def resolve_fingerprint(rec, fp: str, *, pid: Optional[int] = None, need_thread:
             f_fp = finding_fingerprint(f)
             if not f_fp.startswith(want):
                 continue
+            det = f.details or {}
             if f.witness is not None:
                 f_pid, _, f_seq = f.witness
-            elif (f.details or {}).get("seq") is not None:
-                f_pid, f_seq = (f.details or {}).get("pid"), f.details["seq"]
+            elif det.get("seq") is not None:
+                f_pid, f_seq = det.get("pid"), det["seq"]
+            elif det.get("seq_b") is not None:
+                f_pid, f_seq = det.get("pid"), det["seq_b"]
             else:
+                f_pid, f_seq = det.get("pid"), None
+            if pid is not None and f_pid is not None and f_pid != pid:
                 continue
-            if pid is not None and f_pid != pid:
-                continue
-            out.setdefault(f_fp, (f_seq, f_pid))
+            out.setdefault(f_fp, (f, f_seq, f_pid))
         return out
 
     workers = 1 if len(ds) <= 4 else 4
-    res = analyze.run_pipeline(ds, str(rec), analyze.Options(gpu=False, sem=True, hazard=False,
+    res = analyze.run_pipeline(ds, str(rec), analyze.Options(gpu=False, sem=True, hazard=not need_thread,
                                                              cache=True, workers=workers, canaries=False))
     hits = _matches(res.findings)
     if not hits and allow_gpu:
@@ -168,6 +294,10 @@ def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last:
         raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
     fs = [f for f in rep.findings if f.thread]
     if not fs:
+        if rep.findings:
+            non_th = rep.findings[finding - 1] if 1 <= finding <= len(rep.findings) else rep.findings[0]
+            lines_nt, _ = explain_non_thread(non_th, rec=rec, ll=Path(rep.ll), d=d)
+            return lines_nt
         return [f"seq {seq} ({d.kernel}): no stage B finding with a witness thread"]
     anchor(fs, lambda _: rep.ll)
     if fingerprint:
@@ -196,6 +326,10 @@ def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last:
     if hit:
         src = place(f.line)
         out.append(f"  AIR line {f.line}: {ll_text(ll, f.line)}  <- {f.kind}" + (f"  [{src}]" if src else ""))
+    fsrc = place(f.line) or f.src
+    src_ctx = source_context(fsrc, source_text=d.source if isinstance(d.source, str) else None)
+    if src_ctx:
+        out += _fmt_source_context(src_ctx, fsrc)
     det = f.details or {}
     if det.get("other_line") and f.other_thread:
         out.append(f"partner: thread {tuple(f.other_thread[1])} of threadgroup "
@@ -218,7 +352,8 @@ def patch_lines(ll, d: Dispatch, f, place) -> list:
     p = suggest(ll, d, f)
     if p is None:
         return ["advisory patch: none (tried: a barrier for a race inside one threadgroup, a bounds "
-                "guard for an out-of-bounds access to a buffer argument)"]
+                "guard for an out-of-bounds access to a buffer argument, relaxed alignment for a "
+                "misaligned access, and zero-initialisation for an uninitialised read)"]
     src = place(f.line)
     return ["advisory patch (advice only: the finding and the exit status stay as they are):",
             f"  {p.summary}" + (f"  [{src}]" if src else ""),
@@ -246,6 +381,37 @@ def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
         raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
     fs = [f for f in rep.findings if f.thread]
     if not fs:
+        if rep.findings:
+            non_th = rep.findings[finding - 1] if 1 <= finding <= len(rep.findings) else rep.findings[0]
+            anchor([non_th], lambda _: rep.ll)
+            _, kd = explain_non_thread(non_th, rec=rec, ll=Path(rep.ll), d=d)
+            return {
+                "schema": "airlean-explain",
+                "schema_version": 1,
+                "airlean_version": __version__,
+                "recording": tidy(str(rec)),
+                "seq": int(seq),
+                "kernel": d.kernel,
+                "finding": {
+                    "fingerprint": finding_fingerprint(non_th),
+                    "kind": non_th.kind,
+                    "tier": non_th.tier,
+                    "line": int(non_th.line),
+                    "src": tidy(non_th.src) if non_th.src else "",
+                    "message": tidy(non_th.message),
+                    "thread": None,
+                    "other_thread": None,
+                },
+                "hit": False,
+                "steps": [],
+                "fault": None,
+                "partner": None,
+                "notes": [],
+                "advisory_patch": None,
+                "air_path": tidy(str(rep.ll)),
+                "source_context": kd.get("source_context"),
+                "kind_details": kd,
+            }
         return {
             "schema": "airlean-explain",
             "schema_version": 1,
@@ -325,6 +491,7 @@ def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
                 "diff": list(p.diff),
                 "verified_by_stage_b": True,
             }
+    src_ctx = source_context(place(f.line) or f.src, source_text=d.source if isinstance(d.source, str) else None)
     return {
         "schema": "airlean-explain",
         "schema_version": 1,
@@ -349,6 +516,42 @@ def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
         "notes": all_notes,
         "advisory_patch": adv_patch,
         "air_path": tidy(str(ll)),
+        "source_context": src_ctx,
+    }
+
+
+def explain_non_thread_data(rec, f, *, seq: Optional[int] = None) -> dict:
+    """Schema-v1 explain JSON document for a non-thread finding (hazard, API, fuzz, etc.)."""
+    from . import __version__
+    from .cli import tidy
+    from .output import finding_fingerprint
+    _, kd = explain_non_thread(f, rec=rec)
+    return {
+        "schema": "airlean-explain",
+        "schema_version": 1,
+        "airlean_version": __version__,
+        "recording": tidy(str(rec)),
+        "seq": int(seq) if seq is not None else -1,
+        "kernel": f.kernel,
+        "finding": {
+            "fingerprint": finding_fingerprint(f),
+            "kind": f.kind,
+            "tier": f.tier,
+            "line": int(f.line),
+            "src": tidy(f.src) if f.src else "",
+            "message": tidy(f.message),
+            "thread": None,
+            "other_thread": None,
+        },
+        "hit": False,
+        "steps": [],
+        "fault": None,
+        "partner": None,
+        "notes": [],
+        "advisory_patch": None,
+        "air_path": "",
+        "source_context": kd.get("source_context"),
+        "kind_details": kd,
     }
 
 
@@ -362,11 +565,29 @@ def cmd_explain(a) -> int:
     if a.last < 1:
         raise UsageError("--last must be at least 1")
     seq, pid = a.seq, a.pid
+    resolved_f = None
     if a.fingerprint:
         if seq is None:
-            seq, pid = resolve_fingerprint(rec, a.fingerprint, pid=pid, need_thread=True)
+            resolved_f, seq, pid = resolve_fingerprint_finding(rec, a.fingerprint, pid=pid, need_thread=False)
     elif seq is None:
         raise UsageError("give --seq N or --fingerprint ID")
+    if resolved_f is not None and not resolved_f.thread:
+        if getattr(a, "json", None):
+            doc = explain_non_thread_data(rec, resolved_f, seq=seq)
+            payload = json.dumps(doc, indent=1) + "\n"
+            if a.json == "-":
+                out = getattr(a, "json_to", sys.stdout)
+                out.write(payload)
+            else:
+                p = Path(a.json)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(payload, encoding="utf-8")
+            return 0
+        from .cli import tidy
+        lines_nt, _ = explain_non_thread(resolved_f, rec=rec)
+        for line in lines_nt:
+            print(tidy(line))
+        return 0
     if getattr(a, "json", None):
         doc = explain_data(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
                            fingerprint=a.fingerprint)

@@ -4,11 +4,14 @@ For one stage B finding, try a minimal change to the kernel's AIR and check the 
 again on stage B's engine (the Lean finder, `leanstageb.run_dispatch`), with the same launch
 and options:
 
-- a race between two threads of one threadgroup: a threadgroup barrier before the later
-  access (or after the earlier one);
+- a race between two threads of one threadgroup: a threadgroup barrier (or simdgroup barrier,
+  or widening a barrier's `mem_flags`) between the two accesses;
 - an out-of-bounds read or write through a buffer argument, `buf[i]`: a guard that skips the
   access when `i` is not below the buffer's element count in this launch (a skipped read gives
-  0).
+  0);
+- a misaligned load or store: relaxing `, align N` to `, align 1` (packed/unaligned access);
+- an uninitialised read from a local `alloca` or threadgroup slot: zero-initialising the slot
+  before it is read.
 
 A patch is returned only when the original run still reports the finding, and the patched run
 is complete, reports neither the finding nor its partner, and reports nothing the original did
@@ -65,7 +68,13 @@ def _barrier_call(lines: list, flags: int) -> tuple:
 def _barriers(lines: list, f) -> list:
     """Candidate (summary, lines, line map, diff) for a race inside one threadgroup."""
     det = f.details or {}
-    if f.kind != "race" or det.get("rule") != "race-threadgroup" or not det.get("other_line"):
+    if f.kind != "race" or not det.get("other_line"):
+        return []
+    same_tg = (
+        det.get("rule") in ("race-threadgroup", "race-same-simdgroup", "race-memflags")
+        or (f.thread and f.other_thread and tuple(f.thread[0]) == tuple(f.other_thread[0]))
+    )
+    if not same_tg:
         return []
     tg = (f.address or "").startswith("threadgroup")
     flags, msl = (2, "mem_threadgroup") if tg else (1, "mem_device")
@@ -74,10 +83,113 @@ def _barriers(lines: list, f) -> list:
     # a declaration goes before the attribute groups and metadata at the end
     end = next((i for i, x in enumerate(lines) if x.startswith(("attributes #", "!"))), len(lines))
     out = []
+    # 1. If an existing barrier between a and b has insufficient mem_flags, try widening it first.
+    bar_re = re.compile(r"(call void @air\.wg\.barrier\(i32 )(\d+)((?:, i32 \d+)*\))")
+    for idx in range(max(0, a), min(len(lines), b - 1)):
+        m = bar_re.search(lines[idx])
+        if m:
+            cur_flags = int(m.group(2))
+            new_flags = cur_flags | flags
+            if new_flags != cur_flags:
+                updated = bar_re.sub(rf"\g<1>{new_flags}\g<3>", lines[idx], count=1)
+                new, orig = _edit(lines, [(idx, 1, [updated])])
+                diff = [f"- {lines[idx].strip()}", f"+ {updated.strip()}"]
+                out.append((f"widen threadgroup_barrier mem_flags at AIR line {idx + 1} to include {msl}",
+                            new, orig, diff))
+    # 2. Insert a threadgroup barrier before the later access or after the earlier access.
     for at, where in dict(((b - 1, f"before AIR line {b}"), (a, f"after AIR line {a}"))).items():
+        if not 0 < at < len(lines):
+            continue
         new, orig = _edit(lines, [(at, 0, [call])] + ([(end, 0, [decl, ""])] if decl else []))
         diff = [f"  {lines[at - 1].strip()}", f"+ {call.strip()}", f"  {lines[at].strip()}"]
         out.append((f"insert threadgroup_barrier(mem_flags::{msl}) {where}", new, orig, diff))
+    # 3. For same-simdgroup races, also try a simdgroup barrier.
+    if det.get("rule") == "race-same-simdgroup" or "same SIMD group" in (f.message or ""):
+        sg_call = f"  tail call void @air.simdgroup.barrier(i32 {flags}, i32 1)"
+        has_sg = any("@air.simdgroup.barrier" in x for x in lines)
+        sg_decl = None if has_sg else "declare void @air.simdgroup.barrier(i32, i32)"
+        for at, where in dict(((b - 1, f"before AIR line {b}"), (a, f"after AIR line {a}"))).items():
+            if not 0 < at < len(lines):
+                continue
+            new, orig = _edit(lines, [(at, 0, [sg_call])] + ([(end, 0, [sg_decl, ""])] if sg_decl else []))
+            diff = [f"  {lines[at - 1].strip()}", f"+ {sg_call.strip()}", f"  {lines[at].strip()}"]
+            out.append((f"insert simdgroup_barrier(mem_flags::{msl}) {where}", new, orig, diff))
+    return out
+
+
+_ALIGN_RE = re.compile(r"(,\s*align\s+)(\d+)")
+
+
+def _alignment(lines: list, f) -> list:
+    """Candidate for a misaligned load/store: relax `, align N` (N > 1) to `, align 1`."""
+    if f.kind != "misaligned" or not 0 < f.line <= len(lines):
+        return []
+    text = lines[f.line - 1]
+    if "load " not in text and "store " not in text:
+        return []
+    m = _ALIGN_RE.search(text)
+    if not m or int(m.group(2)) <= 1:
+        return []
+    old_align = int(m.group(2))
+    updated = _ALIGN_RE.sub(r"\g<1>1", text, count=1)
+    new, orig = _edit(lines, [(f.line - 1, 1, [updated])])
+    diff = [f"- {text.strip()}", f"+ {updated.strip()}"]
+    summary = (f"relax alignment at AIR line {f.line} from align {old_align} to align 1 "
+               "(use packed/unaligned access in MSL)")
+    return [(summary, new, orig, diff)]
+
+
+_ALLOCA_RE = re.compile(r"^\s*(%(?:\"[^\"]+\"|[-A-Za-z$._0-9]+))\s*=\s*alloca\s+([^,]+?)(?:,\s*align\s+(\d+))?\s*(?:;.*)?$")
+_LOAD_RE = re.compile(
+    r"^\s*(?:%(?:\"[^\"]+\"|[-A-Za-z$._0-9]+)\s*=\s*)?load\s+(?:volatile\s+)?([^,]+?),\s*"
+    r"([^,]+?\*)\s+(%(?:\"[^\"]+\"|[-A-Za-z$._0-9]+)|@(?:\"[^\"]+\"|[-A-Za-z$._0-9]+))"
+    r"(?:,\s*align\s+(\d+))?"
+)
+
+
+def _zero_literal(ty: str) -> str:
+    t = ty.strip()
+    if re.fullmatch(r"i\d+", t):
+        return "0"
+    if t in ("half", "bfloat", "float", "double"):
+        return "0.0"
+    return "zeroinitializer"
+
+
+def _init(lines: list, f) -> list:
+    """Candidates for `uninit-read`: zero-initialise a local `alloca` slot or the read slot."""
+    if f.kind != "uninit-read" or not 0 < f.line <= len(lines):
+        return []
+    fn_start = next((i for i in range(f.line - 1, -1, -1) if lines[i].startswith("define ")), 0)
+    out = []
+    # 1. Zero-initialise local `alloca` slots in the enclosing function before `f.line`.
+    allocas = []
+    for idx in range(fn_start, f.line - 1):
+        m = _ALLOCA_RE.match(lines[idx])
+        if m:
+            allocas.append((idx, m.group(1), m.group(2).strip(), m.group(3)))
+    fault_text = lines[f.line - 1]
+    # Prefer allocas referenced directly on the fault line.
+    allocas.sort(key=lambda item: (0 if item[1] in fault_text else 1, -item[0]))
+    for idx, ptr, ty, align in allocas:
+        zero = _zero_literal(ty)
+        al = f", align {align}" if align else ""
+        stmt = f"  store {ty} {zero}, {ty}* {ptr}{al}"
+        new, orig = _edit(lines, [(idx + 1, 0, [stmt])])
+        diff = [f"  {lines[idx].strip()}", f"+ {stmt.strip()}"]
+        out.append((f"zero-initialise local allocation {ptr} ({ty}) after AIR line {idx + 1}", new, orig, diff))
+    # 2. If the fault line is a direct load from a pointer, try zero-initialising the slot before it
+    #    (only accepted by PatchAccept.lean if it eliminates the finding with zero new findings/races).
+    lm = _LOAD_RE.match(fault_text)
+    if lm:
+        ty, ptr_ty, ptr, align = lm.group(1).strip(), lm.group(2).strip(), lm.group(3), lm.group(4)
+        if "addrspace(1)" not in ptr_ty and "addrspace(2)" not in ptr_ty:
+            zero = _zero_literal(ty)
+            al = f", align {align}" if align else ""
+            stmt = f"  store {ty} {zero}, {ptr_ty} {ptr}{al}"
+            new, orig = _edit(lines, [(f.line - 1, 0, [stmt])])
+            diff = [f"+ {stmt.strip()}", f"  {fault_text.strip()}"]
+            out.append((f"zero-initialise {ptr} ({ty}) before AIR line {f.line}", new, orig, diff))
     return out
 
 
@@ -170,7 +282,12 @@ def suggest(ll, d: Dispatch, f, **sem_kw) -> Optional[Patch]:
         return None
     lines = Path(ll).read_text().split("\n")
     gone = [(f.kind, f.line), (f.kind, (f.details or {}).get("other_line"))]
-    cands = [("barrier", c) for c in _barriers(lines, f)] + [("guard", c) for c in _guard(lines, d, f, ll)]
+    cands = (
+        [("barrier", c) for c in _barriers(lines, f)]
+        + [("guard", c) for c in _guard(lines, d, f, ll)]
+        + [("alignment", c) for c in _alignment(lines, f)]
+        + [("init", c) for c in _init(lines, f)]
+    )
     with tempfile.TemporaryDirectory(prefix="airlean-patch-") as tmp:
         for i, (kind, (summary, new, orig, diff)) in enumerate(cands):
             p = Path(tmp, f"{i}.ll")
