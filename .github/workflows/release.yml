@@ -76,6 +76,8 @@ jobs:
           lint: false
           use-mathlib-cache: false
           use-github-cache: false
+      - name: Set reproducible SOURCE_DATE_EPOCH
+        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - name: sdist
         run: uv build --sdist -o dist
       - name: macOS arm64 wheel with the Lean executables
@@ -166,6 +168,12 @@ jobs:
             dist/*
             release-meta/*.cdx.json
             release-meta/SHA256SUMS.txt
+      - name: Attest CycloneDX SBOM
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
+        with:
+          subject-path: |
+            dist/*
+          sbom-path: release-meta/*.cdx.json
       - name: Publish GitHub Release with wheel, sdist, SBOM, and checksums
         env:
           GH_TOKEN: ${{ github.token }}

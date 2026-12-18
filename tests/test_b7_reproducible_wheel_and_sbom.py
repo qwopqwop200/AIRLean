@@ -1,0 +1,71 @@
+"""B7: Free GitHub Actions supply-chain attestations (`attest-sbom`, `attest-build-provenance`),
+bundled native/Lean SBOM components, and `SOURCE_DATE_EPOCH` byte-identical reproducible wheels."""
+from __future__ import annotations
+
+import hashlib
+import importlib.util
+import zipfile
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def _load(name: str, rel: str):
+    spec = importlib.util.spec_from_file_location(name, REPO / rel)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_release_workflow_has_pinned_sbom_and_provenance_attestations_and_source_date_epoch():
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load((REPO / ".github" / "workflows" / "release.yml").read_text(encoding="utf-8"))
+    build_steps = doc["jobs"]["build"]["steps"]
+    assert any("SOURCE_DATE_EPOCH" in str(s.get("run", "")) for s in build_steps)
+
+    rel_job = doc["jobs"]["github-release"]
+    assert rel_job["permissions"]["attestations"] == "write"
+    assert rel_job["permissions"]["id-token"] == "write"
+    uses = [s.get("uses", "") for s in rel_job["steps"] if "uses" in s]
+    assert any(u.startswith("actions/attest-build-provenance@") and len(u.split("@")[1]) == 40 for u in uses)
+    assert any(u.startswith("actions/attest-sbom@") and len(u.split("@")[1]) == 40 for u in uses)
+
+
+def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_bundled_binaries(tmp_path: Path):
+    bw = _load("build_wheel", "scripts/build_wheel.py")
+    sbom_mod = _load("generate_sbom", "scripts/generate_sbom.py")
+
+    def _make_dummy_wheel(path: Path, mtime: tuple[int, int, int, int, int, int]) -> None:
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for fname, data in (
+                ("airlean/__init__.py", b"__version__ = '0.1.0b1'\n"),
+                ("airlean/_lean/bin/verdictcheck", b"\xcf\xfa\xed\xfeVERDICT"),
+                ("airlean/_lean/bin/cadical", b"\xcf\xfa\xed\xfeCADICAL"),
+                ("airlean/_lean/lib/libleanshared.dylib", b"\xcf\xfa\xed\xfeLEANLIB"),
+                ("airlean-0.1.0b1.dist-info/METADATA", b"Name: airlean\nVersion: 0.1.0b1\n"),
+                ("airlean-0.1.0b1.dist-info/RECORD", b"placeholder\n"),
+            ):
+                zi = zipfile.ZipInfo(fname, date_time=mtime)
+                zf.writestr(zi, data)
+
+    w1 = tmp_path / "airlean-0.1.0b1-py3-none-macosx_14_0_arm64.whl"
+    w2 = tmp_path / "b" / "airlean-0.1.0b1-py3-none-macosx_14_0_arm64.whl"
+    w2.parent.mkdir()
+    _make_dummy_wheel(w1, (2026, 1, 1, 10, 0, 0))
+    _make_dummy_wheel(w2, (2026, 12, 18, 22, 30, 44))  # different build timestamps
+
+    epoch = 1766016000
+    bw.canonicalize_wheel(w1, epoch)
+    bw.canonicalize_wheel(w2, epoch)
+    assert hashlib.sha256(w1.read_bytes()).hexdigest() == hashlib.sha256(w2.read_bytes()).hexdigest()
+
+    # SBOM accurately records libmtlrec.dylib, bundled Lean executables, cadical (MIT), and libleanshared.dylib
+    sbom = sbom_mod.build_sbom(REPO, artifacts=[w1])
+    by_ref = {c["bom-ref"]: c for c in sbom["components"]}
+    assert "native:libmtlrec.dylib" in by_ref
+    assert "bundled-bin:verdictcheck" in by_ref
+    assert "bundled-bin:cadical" in by_ref
+    assert by_ref["bundled-bin:cadical"]["licenses"] == [{"license": {"id": "MIT"}}]
+    assert "bundled-lib:libleanshared.dylib" in by_ref

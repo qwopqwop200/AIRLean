@@ -10,6 +10,7 @@ import hashlib
 import json
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 from typing import Iterable
 
@@ -93,6 +94,18 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
             "description": "Lean 4 toolchain used to build bundled verdict and evaluator executables",
         })
 
+    recorder_src = repo / "airlean" / "record" / "interpose.m"
+    if recorder_src.is_file():
+        components.append({
+            "type": "library",
+            "bom-ref": "native:libmtlrec.dylib",
+            "name": "libmtlrec.dylib",
+            "version": version,
+            "scope": "required",
+            "description": "AIRLean Metal compute recorder interposer (built from airlean/record/interpose.m)",
+            "hashes": [{"alg": "SHA-256", "content": _sha256(recorder_src)}],
+        })
+
     for art in sorted((Path(a) for a in artifacts), key=lambda p: p.name):
         if art.is_file():
             components.append({
@@ -102,6 +115,39 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                 "version": version,
                 "hashes": [{"alg": "SHA-256", "content": _sha256(art)}],
             })
+            if art.suffix == ".whl":
+                with zipfile.ZipFile(art, "r") as zf:
+                    for member in sorted(zf.namelist()):
+                        if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):
+                            bname = Path(member).name
+                            digest = hashlib.sha256(zf.read(member)).hexdigest()
+                            entry: dict = {
+                                "type": "application",
+                                "bom-ref": f"bundled-bin:{bname}",
+                                "name": bname,
+                                "version": version,
+                                "scope": "required",
+                                "description": (
+                                    "Bundled CaDiCaL SAT solver (proofs verified by Lean LRAT checker)"
+                                    if bname == "cadical"
+                                    else f"Bundled Lean 4 executable ({bname})"
+                                ),
+                                "hashes": [{"alg": "SHA-256", "content": digest}],
+                            }
+                            if bname == "cadical":
+                                entry["licenses"] = [{"license": {"id": "MIT"}}]
+                            components.append(entry)
+                        elif member == "airlean/_lean/lib/libleanshared.dylib":
+                            digest = hashlib.sha256(zf.read(member)).hexdigest()
+                            components.append({
+                                "type": "library",
+                                "bom-ref": "bundled-lib:libleanshared.dylib",
+                                "name": "libleanshared.dylib",
+                                "version": version,
+                                "scope": "required",
+                                "description": "Bundled Lean 4 shared runtime library",
+                                "hashes": [{"alg": "SHA-256", "content": digest}],
+                            })
 
     main_component: dict = {
         "type": "application",
