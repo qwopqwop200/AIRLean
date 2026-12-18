@@ -63,6 +63,17 @@ def check_sarif(log: dict) -> None:
             assert all(isinstance(v, str) for v in x["partialFingerprints"].values())
             for s in x.get("suppressions", []):
                 assert s["kind"] in ("inSource", "external") and isinstance(s["justification"], str)
+                assert s.get("status") in (None, "accepted", "underReview")
+            for rl in x.get("relatedLocations", []):
+                assert isinstance(rl["id"], int) and rl["id"] >= 1
+                assert isinstance(rl["message"]["text"], str)
+            for cf in x.get("codeFlows", []):
+                assert isinstance(cf["threadFlows"], list) and len(cf["threadFlows"]) >= 1
+                for tf in cf["threadFlows"]:
+                    assert isinstance(tf["locations"], list) and len(tf["locations"]) >= 1
+                    for tfl in tf["locations"]:
+                        assert isinstance(tfl["location"], dict)
+                        assert isinstance(tfl.get("nestingLevel", 0), int)
 
 
 def test_formats_from_one_document(run, tmp_path, monkeypatch):
@@ -148,7 +159,8 @@ def test_suppressed_findings_are_listed_and_do_not_count(run, tmp_path, capsys):
     assert doc["findings"][0]["details"]["suppressed"] == "fixed upstream in 0.33"
     assert "[DEFINITE] oob-read in softmax: fixed upstream in 0.33" in out and "read past the end" not in out
     res = json.loads((tmp_path / "a.sarif").read_text())["runs"][0]["results"][0]
-    assert res["suppressions"] == [{"kind": "external", "justification": "fixed upstream in 0.33"}]
+    assert res["suppressions"] == [{"kind": "external", "status": "accepted",
+                                    "justification": "fixed upstream in 0.33"}]
     # outside the version range the finding is back
     (tmp_path / ".airlean-suppress.toml").write_text(RULE.format(versions=">=0.33"))
     assert run([oob(tmp_path)])[0] == FINDINGS
