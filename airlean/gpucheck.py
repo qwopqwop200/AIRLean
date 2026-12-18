@@ -1191,7 +1191,8 @@ def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool
     b = d.buffer(index)
     if b is None:
         return None
-    return {"op": "fill", "write": write, "offset": offset, "nbytes": nbytes, "length": b.length,
+    return {"op": "fill", "kind": "oob-write" if write else "oob-read", "kernel": d.kernel,
+            "write": write, "offset": offset, "nbytes": nbytes, "length": b.length,
             "binding_offset": b.offset, "alloc_length": b.alloc_length or 0, "exact": b.exact(),
             "sentinels": [FILL_A, FILL_B], "runs": []}
 

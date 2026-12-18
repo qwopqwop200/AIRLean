@@ -244,3 +244,71 @@ def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(
     recs = [json.loads(x) for x in seal_log.read_text().splitlines() if x.strip()]
     assert recs and all(rec_item["tier"] == DEFINITE for rec_item in recs), recs
 
+
+def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
+    """Seal hardening (#17, #18):
+    1. A single seal record cannot cover two strong findings (1-to-1 consumption).
+    2. Empty kernel on a kernel-bound source (`sem`) does not act as a wildcard.
+    3. `--triage` (`observed='gpu-validation'`) and `neighbour-fill` (`observed='neighbour-fill'`)
+       CONFIRMED promotions pass seal verification instead of aborting with exit 4.
+    4. Inside `seal.session()`, `verify_seals` reads `AIRLEAN_SEAL_LOG` from the environment
+       even if the JSON request tries to point `seal_log` at a forged file.
+    """
+    log = tmp_path / "seals.jsonl"
+
+    def check(findings, log_path=log):
+        return verdict.decide("seal hardening", {
+            "op": "verify_seals",
+            "seal_log": str(log_path),
+            "findings": [seal._claim(f) for f in findings],
+        })
+
+    f1 = fault("oob-read", DEFINITE, "k", "oob", line=5)
+    f2 = fault("oob-read", DEFINITE, "k", "oob 2", line=5)
+
+    # 1. One seal record covers one finding, NOT two
+    log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": 5,
+    }) + "\n")
+    assert check([f1])["ok"] is True
+    assert check([f1, f2])["ok"] is False
+
+    # 2. Empty kernel or missing line does not wildcard-match a kernel-bound `airlean-check` claim
+    log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "", "line": 5,
+    }) + "\n")
+    assert check([f1])["ok"] is False
+    log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": None,
+    }) + "\n")
+    assert check([f1])["ok"] is False
+
+    # 3. Triage and neighbour-fill CONFIRMED promotions on replayed rules (out-of-bounds) pass sealing
+    log.write_text(
+        json.dumps({"decider": "verdictcheck", "source": "triage", "kind": "oob-read",
+                    "tier": CONFIRMED, "kernel": "k", "line": None}) + "\n"
+        + json.dumps({"decider": "verdictcheck", "source": "triage", "kind": "oob-write",
+                      "tier": CONFIRMED, "kernel": "k", "line": None}) + "\n"
+    )
+    triaged = Finding(
+        "oob-read", CONFIRMED, "k", "triaged", line=5, thread=((0, 0, 0), (0, 0, 0)),
+        details={"source": "sem", "rule": "out-of-bounds", "observed": "gpu-validation"},
+    )
+    filled = Finding(
+        "oob-write", CONFIRMED, "k", "filled", line=8, thread=((0, 0, 0), (0, 0, 0)),
+        details={"source": "sem", "rule": "out-of-bounds", "observed": "neighbour-fill"},
+    )
+    assert check([triaged, filled])["ok"] is True
+
+    # 4. Inside seal.session(), AIRLEAN_SEAL_LOG overrides a forged request `seal_log`
+    forged_log = tmp_path / "forged.jsonl"
+    forged_log.write_text(json.dumps({
+        "decider": "airlean-check", "source": "sem", "kind": "oob-read",
+        "tier": DEFINITE, "kernel": "k", "line": 5,
+    }) + "\n")
+    with seal.session():
+        assert check([f1], log_path=forged_log)["ok"] is False
+

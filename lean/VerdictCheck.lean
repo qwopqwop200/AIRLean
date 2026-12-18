@@ -238,7 +238,7 @@ def sealAnswer (req ans : Json) : IO Unit := do
       for r in grp.getArr?.toOption.getD #[] do
         emit "live-validation" (str r "kind") (str r "tier") (str r "function")
   | .str "launch" =>
-    if !((ans.getObjValD "losses").getArr?.toOption.getD #[]).isEmpty then
+    for _ in (ans.getObjValD "losses").getArr?.toOption.getD #[] do
       emit "launch" "launch-limit" Seal.DEFINITE (str req "kernel")
   | .str "observed" =>
     if ans.getObjValD "confirmed" == .bool true then
