@@ -78,8 +78,8 @@ when the output on this GPU is right: an uninitialised threadgroup read (M4 read
 message says so), or threads of one threadgroup waiting at different barriers. A GPU
 observation makes a finding CONFIRMED whether or not the output changes: a read past a buffer
 that the validation layer reports is CONFIRMED even when the output is correct. Another chip,
-OS build or compiler version may turn such a bug into wrong results. BUGS.md marks these
-**silent**; say so when reporting them.
+OS build or compiler version may turn such a bug into wrong results; note that the bug is
+**silent** when reporting it.
 
 One kind of silent undefined behaviour stays SUSPECT: threads that return before a barrier the
 rest of their threadgroup executes (`barrier-divergence`). Exited threads do not block a barrier
@@ -95,7 +95,7 @@ would rest on something AIRLean cannot check. These are not gaps to close. [lean
 | Class | Why it stays SUSPECT |
 |---|---|
 | Apple code (MPS, MPSGraph) | No source and no root cause; the AIR model is not checked against Apple's compiler; a replay cannot tell a fault from a contract of Apple's code. Capped by `pipeline.cap_apple` ([Apple code](#apple-code)) |
-| A value from an approximate operation in an address, branch or divisor | The GPU's result is not known bit for bit: fast-math operations, `air.dot`, half division, and every math function without a measured table (precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh`, `pow`: no table model fits them). The measured tables and the reciprocal table make some of them exact ("Approximate values are taint" under [Rules that prevent false positives](#rules-that-prevent-false-positives)) |
+| A value from an approximate operation in an address, branch or divisor | The GPU's result is not known bit for bit: fast-math operations, `air.dot`, half division, and every math function without a measured table (precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh`, `pow`: no table model fits them). The measured tables, the reciprocal table, and `Sem/SpecUlp.lean`'s sound ULP intervals for ordered comparisons and integer conversions make some of them exact ("Approximate values are taint" under [Rules that prevent false positives](#rules-that-prevent-false-positives)) |
 | A fault whose address or condition rests on memory read after an out-of-bounds store | The hardware may turn the store into a write to a neighbouring buffer, or to the bytes read later ([apple-gpu.md](apple-gpu.md) 3.1). The witness replay drops the store and makes every later load unknown: a fault reached before the store, or one that rests on no loaded value, is still confirmed |
 | A spin-wait released only by a later threadgroup | Metal gives no forward-progress guarantee across threadgroups; with room for one resident threadgroup the flag is never set, and the recording does not say how many fit. Reported as `occupancy-hang`; a finding past such a spin is "cannot check" in the replay. A release by an earlier threadgroup is replayed (up to 1,024 of them) |
 | Schedule-dependent values | The value a contended atomic returns, a write/write of identical bytes, conflicts inside one SIMD group, threads returning before a barrier: other schedules give other outcomes, or the GPU completes what the specification calls undefined ([rules below](#rules-that-prevent-false-positives)) |
@@ -128,11 +128,13 @@ rule is a bug in AIRLean: it becomes SUSPECT `internal-invariant` (the original 
 `details`, counted in the stats as `internal-invariant`); under pytest it raises
 `TierInvariantError`. A producer without a rule cannot report above SUSPECT. Without a built,
 current `verdictcheck` (`airlean setup --lean`), or when it fails, the run stops with exit 4.
-A finding that passes says `details.verdict = "lean"`, carries a signed decider certificate
-verified by `seal.verify_seals` (`details.trust`), and on chips without measured hardware facts
-for M4-measured rules (`hwGate` / `measuredRules`) is capped at SUSPECT by `cap_untested`
-(`details.untested_hardware`, `details.untested_tier`). The preview gate, the known-bug labels
-and the tiers of stages A and D are decided by `verdictcheck` too.
+A finding that passes says `details.verdict = "lean"`, carries a trust record from `verdictcheck`
+(`details.trust`), is verified against the per-run Lean seal log (`AIRLEAN_SEAL_LOG`) by
+`seal.verify_seals` (exiting 4 if any CONFIRMED or DEFINITE finding lacks a matching seal record),
+and on chips without measured hardware facts for M4-measured rules (`hwGate` / `measuredRules`) is
+capped at SUSPECT by `cap_untested` (`details.untested_hardware`, `details.untested_tier`). The
+preview gate, the known-bug labels and the tiers of stages A and D are decided by `verdictcheck`
+too.
 
 One rule applies before the producer's: a CONFIRMED or DEFINITE finding about Apple code
 (`details.apple_code`, or code from a library under `/System/`) breaks the guard. Apple code is
@@ -191,14 +193,15 @@ when a Lean checker decided it (`findings.LEAN`):
 - a finding CONFIRMED from a GPU observation (`gpu-validation`, `gpu-nondeterminism`, `diffexec`,
   `live-validation`, `non-interference`, `layout-replay`, `op-cpu-check`, plus validation and
   neighbour-fill promotions): `verdictcheck` decided its rule. The 14 observation-based CONFIRMED
-  paths in `Observed.lean` (including the fuzzer's value, GPU-only errors, worker crashes,
-  metamorphic relations, boundary rows, large-stride probes, sentinel variants, target harnesses,
-  the ggml audit's `confirmed`, non-interference, layout replay, op-cpu-check, and large-tensor
-  cases) are decided by `verdictcheck` from those observations (`airlean/observed.py`).
+  paths in `Observed.lean` (`gpu-error`, `worker-crash`, `metamorphic`, `boundary-rows`,
+  `large-stride`, `large-tensor`, `ggml`, `fuzz`, `harness`, `call-order`, `non-interference`,
+  `layout-replay`, `random-invariant`, and `ggml-exact`) are decided by `verdictcheck` from those
+  observations (`airlean/observed.py`).
 
 Finding kinds (`airlean/dispatch.py` `KINDS`) also include `inactive-lane-read`, `int-overflow`,
-`nan-introduced`, `output-not-written`, `stack-overflow`, `undef-use`, and `gpu-validation`
-alongside the kinds listed in the tables above.
+`nan-introduced`, `output-not-written`, `stack-overflow`, `undef-use`, `uninit-read`,
+`gpu-validation`, and `unsupported` (used for unsupported-construct records rather than bug
+findings) alongside the kinds listed in the tables above.
 
 Every other CONFIRMED or DEFINITE finding becomes SUSPECT with `details.lean` =
 `no checker: <why>` and its old tier in `details.lean_tier` (counted as `lean:no checker`).
@@ -208,7 +211,7 @@ observation-only producer such as stage A, stage D or live validation). `tests/t
 lists every place in the code that names a CONFIRMED or DEFINITE tier, so a new one fails until
 it is classified.
 
-On the known bugs, the full Lean re-check confirmed 162 of the 164 CONFIRMED or DEFINITE
+On the known bugs, the full Lean re-check confirmed 68 of the 70 CONFIRMED or DEFINITE
 findings again, refuted none, and left the controls clean; the other two are SUSPECT by design
 ([validation.md](validation.md#lean-re-check-of-the-known-findings)).
 
@@ -332,7 +335,7 @@ tests.
 | A racing read matters only where its value is used | PyTorch `torch.fft.fftn` runs in place, and surplus threads read rows their owners write, with their own stores gated off. A plain load that races with an earlier write of another thread is SUSPECT until its value reaches an observable use (a device store, an address, a branch, a divisor), then DEFINITE; a finding that depends on that value is SUSPECT. A read that comes first in the evaluator's order stays DEFINITE. |
 | Cross-threadgroup accesses ordered by release/acquire atomics or fences are not races | Device-wide synchronisation (decoupled look-back scans, "last block" reductions, split-K semaphores) would otherwise be DEFINITE races, because threadgroups run one after another in the evaluator. Happens-before is tracked with vector clocks: release/acq_rel/seq_cst atomics and fences of device or system scope with `mem_device` in their `mem_flags` order the plain accesses around them; orderings Metal does not guarantee (threadgroup scope, missing `mem_device`, `threadgroup_barrier(mem_device)` used as a fence, LLVM IR fences) give SUSPECT; plain data published by a *relaxed* flag with no fence is a race (rule `race-relaxed-flag`; weak outcomes measured on M4, [apple-gpu.md](apple-gpu.md) 2). |
 | A threadgroup waiting for a later threadgroup is SUSPECT `occupancy-hang`, not a race or a hang | Threadgroups run in index order in the evaluator. A thread that keeps reading the same value of an atomic, coherent or volatile location yields; when nothing in its threadgroup can change the location the threadgroup is parked and the next ones run. If a later threadgroup releases it, the kernel depends on co-residency ([apple-gpu.md](apple-gpu.md) 1.3). A spin on a location nothing in the dispatch writes (MLX `fence_wait`, written by the host) is SUSPECT `nonterminating` after a short budget. |
-| Approximate values are taint | Fast-math division (`fdiv` with `fast`/`arcp`, computed as `a * rcp(b)` on the GPU, up to 1.74 ulp), `air.fast_*`, every transcendental (precise variants too: they are not correctly rounded on the GPU) and `air.dot`; also two Apple back-end deviations measured on M4 ([apple-gpu.md](apple-gpu.md) 4.1): fp32 precise sqrt, rsqrt and 1/x of a half converted to float, and the half conversion of a min / max / clamp upper bound / select with a float constant half cannot represent. A finding whose address, branch or divisor depends on such a value is SUSPECT; data-only dependence is unaffected. Exact: + - * (fp32, half, bfloat), fma, sqrt/rsqrt/divide in precise form, min/max, abs, copysign, rounding functions, conversions. Two measured exceptions make an approximate operation exact on a GPU whose tables were measured ([apple-gpu.md](apple-gpu.md) 4.6): the math functions of the measured tables (`airlean setup`, [usage.md](usage.md#airlean-setup)) wherever the compiler cannot rewrite the code around the call; and a fast fp32 division computed as `x * rcp(y)` with the measured reciprocal table, in the evaluator and the taint monitor. In addition, `Sem/SpecUlp.lean` encloses single-precision transcendents in sound ULP intervals so ordered comparisons whose interval lies strictly on one side of the threshold remain DEFINITE while straddling comparisons stay SUSPECT. Packed FP8/FP4 and MX scale ops (`Sem/PackedFloat.lean`) and M4-verified bit-exact tensor-op types (`Sem/Tensor.lean`) are exact; unmeasured tensor layouts stay SUSPECT (`simdgroup_barrier` divergence and intra-threadgroup texture races are DEFINITE when inputs are exact and witness-replayed). The witness replay does not take the reciprocal table, so a fault that rests on such a division stays SUSPECT. |
+| Approximate values are taint | Fast-math division (`fdiv` with `fast`/`arcp`, computed as `a * rcp(b)` on the GPU, up to 1.74 ulp), `air.fast_*`, every transcendental (precise variants too: they are not correctly rounded on the GPU) and `air.dot`; also two Apple back-end deviations measured on M4 ([apple-gpu.md](apple-gpu.md) 4.1): fp32 precise sqrt, rsqrt and 1/x of a half converted to float, and the half conversion of a min / max / clamp upper bound / select with a float constant half cannot represent. A finding whose address, branch or divisor depends on such a value is SUSPECT; data-only dependence is unaffected. Exact: + - * (fp32, half, bfloat), fma, sqrt/rsqrt/divide in precise form, min/max, abs, copysign, rounding functions, conversions. Two measured exceptions make an approximate operation exact on a GPU whose tables were measured ([apple-gpu.md](apple-gpu.md) 4.6): the math functions of the measured tables (`airlean setup`, [usage.md](usage.md#airlean-setup)) wherever the compiler cannot rewrite the code around the call; and a fast fp32 division computed as `x * rcp(y)` with the measured reciprocal table, in the evaluator and the taint monitor. In addition, `Sem/SpecUlp.lean` encloses float and half transcendentals in sound ULP intervals so ordered comparisons and integer conversions (`fptosi`/`fptoui`) whose interval lies strictly on one side of the threshold (or converts to one unique integer) remain DEFINITE while straddling comparisons or conversions stay SUSPECT. Packed FP8/FP4 and MX scale ops (`Sem/PackedFloat.lean`) and M4-verified bit-exact tensor-op types (`Sem/Tensor.lean`) are exact; unmeasured tensor layouts stay SUSPECT (`simdgroup_barrier` divergence and intra-threadgroup texture races are DEFINITE when inputs are exact and witness-replayed). The witness replay does not take the reciprocal table, so a fault that rests on such a division stays SUSPECT. |
 | An fp32 product, quotient or fma below 2^-126 is a zero of its sign | Measured on M4 Pro ([apple-gpu.md](apple-gpu.md) 4.3): with fp32 denormals off, the GPU flushes a product, quotient or fma on its exact value, before rounding. The evaluator does the same (`Float.tinyFix`), so no value-based claim rests on a `2^-126` the GPU does not produce. |
 | Same-SIMD-group conflicts are SUSPECT, and say whether they are convergent | Convergent store-then-load inside one SIMD group was never stale on M4; accesses in different arms of a divergent branch run in a back-end-chosen order that can differ from the evaluator's. A collective orders two lanes' accesses only if both took part in it. |
 | Two-word int64 atomic adds are SUSPECT `atomic64-emulation` | PyTorch `c10::metal::AtomicType<long>::atomic_add` adds the low and the high word separately: the final sum is right, but the 64-bit update is not atomic. Reported when two threads do it on the same 8-byte slot. |
@@ -434,7 +437,7 @@ With `record(..., api_validation=True)` (or `MTL_DEBUG_LAYER=1` in the environme
 runs under Metal's API validation layer, errors logged instead of aborting. The messages of a
 curated list (`apicheck.VALIDATION`) become findings of their kind, source `api-validation`,
 DEFINITE: today the layer's "destroyed while still required to be alive by the command
-buffer" (`use-after-free`) and "missing Buffer binding at index" (`oob-read`). Style warnings (unused bindings, empty encoders) are not findings.
+buffer" (`use-after-free`) and "missing Buffer binding at index" (`gpu-validation`). Style warnings (unused bindings, empty encoders) are not findings.
 Only what the program's stderr still holds is read (its last 64 KiB).
 
 The recorder keeps only weak references to the buffers bound to an encoder, so it does not keep
@@ -666,8 +669,8 @@ that applies to them:
 | Buffer | `dispatch-race` on the same MTLBuffer of one process | one missing ordering around that buffer |
 | Other access | `race` in one kernel and code whose other access is on the same line, a different line from its own | one missing barrier before that access |
 | Witness threads | the same pair of witness threads in the same launch, in one kernel and code (barrier divergence at every barrier after one early return, same-value writes) | one divergence or one access pattern |
-| Place | one kernel and code at the same source location or AIR line | the same code across launches |
-| Family | SUSPECT findings of the same kind and kernel family | collapses noisy per-specialisation SUSPECT leads into one family |
+| Family | SUSPECT findings (without a witness thread pair) of the same kind and kernel family | collapses noisy per-specialisation SUSPECT leads into one family |
+| Place | CONFIRMED/DEFINITE findings in one kernel and code at the same source location or AIR line | the same code across launches |
 
 Each entry ends with one line of what to do about its kind (`findings.ADVICE`). For SUSPECT
 that line first says how to check that the finding is real: `--triage` for stage B's races and
@@ -690,9 +693,8 @@ version 2). It holds:
 - the witness thread(s) and threadgroups, the fills of the bytes the recording does not give,
   and the schedule choices (null until the Lean evaluator fills them);
 - the finding: kind, tier, AIR line, the fact checked (`alloc`, `offset`, `bytes`, `size`,
-  `rule`, `use`, `use_line`), and `bitcode_sha256` / `finding.trust` (decider certificates written
-  by `verify.decider_certificate` and checked by `seal.verify_seals` for non-stage-B CONFIRMED /
-  DEFINITE findings).
+  `rule`, `use`, `use_line`), and `bitcode_sha256` / `finding.trust` (a copy of the finding's
+  `details.trust` record; `--witness` writes certificates for stage B and launch findings only).
 
 Version 1 certificates (without the line, the AIR path, the byte counts, the witness
 threadgroups and the schedule) are still read.
@@ -799,7 +801,7 @@ reproduced gets the `needs-repro` label.
 
 1. **User-level repro:** check that the public API shows a symptom (wrong values, a neighbouring
    array overwritten, nondeterminism, a large slowdown) in a fresh process (`airlean/repro/`).
-   Undefined behaviour that is certain but has no symptom is recorded as "silent".
+   Undefined behaviour that is certain but has no symptom should be noted as "silent".
 2. **Latest release:** install the latest release into a separate venv and run the same repro.
 3. **Fixed-kernel comparison:** replay the same recording with the fixed kernel (HEAD, or the
    upstream patch applied to the sources) and check that the finding disappears
@@ -809,5 +811,6 @@ reproduced gets the `needs-repro` label.
 4. **Upstream search:** search issues and pull requests to see whether it is already known.
 5. **Root cause:** match the recorded arguments (e.g. `bias_stride = 0`) against the kernel
    source and write down the root cause.
-6. Add it to [BUGS.md](../BUGS.md); if a sanitizer stage found it, add a fixture to
-   `tests/test_regression_known.py`.
+6. Once the bug is public upstream (`CONTRIBUTING.md`, "Publishing a bug"; until then keep it in
+   `AIRLEAN_PRIVATE_BUGS`), add it to [BUGS.md](../BUGS.md); if a sanitizer stage found it, add a
+   fixture to `tests/test_regression_known.py`.

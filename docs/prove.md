@@ -4,7 +4,7 @@
 what every element of its output buffers must hold after a launch, for **every** content of its
 input buffers and **every** schedule of its threads, in the semantics of AIR that AIRLean's Lean
 model defines (`lean/AIRLean/Sem`, [lean.md](lean.md)). The kernel is the AIR Apple's compiler
-makes from your source, compiled as `airlean kernel` compiles it.
+makes from your source, compiled as `airlean kernel` compiles it (fast math, `mathMode` 2).
 
 ```
 $ airlean prove examples/prove/reduce.metal examples/prove/reduce.spec
@@ -17,7 +17,7 @@ The answer is one of:
 
 | Answer | Exit | Meaning |
 |---|---|---|
-| `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. `--cert DIR` saves `DIR/manifest.json` plus the CNF and LRAT proof (`DIR/formula.cnf`, `DIR/proof.lrat`, or `DIR/slices/<i>.{cnf,lrat}` with `--slice`); `--check-cert DIR` checks a saved proof instead of solving |
+| `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: either it simplified directly to the constant true (`mode: "trivial"`, no solver needed; without `--cert`, prints `certificate: none: the goal is the constant true`), or CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. `--cert DIR` saves `DIR/manifest.json` plus, for non-trivial proofs, the CNF and LRAT proof (`DIR/formula.cnf`, `DIR/proof.lrat`, or `DIR/slices/<i>.{cnf,lrat}` with `--slice`); `--check-cert DIR` checks a saved proof instead of solving |
 | `REFUTED` | 1 | Inputs that satisfy every `require` on which the Lean semantics faults (an out-of-bounds read, a division by zero, ...) or ends with memory that breaks an `ensure`. The inputs are printed (`--json FILE` has the outputs too). A kernel prove mode cannot evaluate symbolically (see Limits) is still run on the random inputs, so it can be refuted too (`symbolic` in the JSON says why it cannot be proved). With `--gpu` a wrong-result counterexample is replayed on the GPU: `gpu: confirmed` when the GPU returns the same buffers as the Lean semantics |
 | `UNKNOWN` | 3 | Not decided: an unsupported construct, a possible race, threads that wait at different barriers, the solver's time limit, or a solver model the concrete semantics does not confirm. Never a guess |
 
@@ -37,7 +37,7 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | `--fc INDEX=TYPE:VALUE` | Function constant value for `[[function_constant(INDEX)]]` (repeatable, same syntax as `airlean kernel --fc`, e.g. `--fc 0=bool:true --fc 1=uint32:4`) |
 | `--jobs N` | Parallel CaDiCaL workers when slicing multi-goal proofs (default 4) |
 | `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert`/`--check-cert` is used without `--slice`) |
-| `--cert DIR` | Save the CNF(s), checked LRAT proof(s), and a SHA-256-bound `manifest.json` (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`) |
+| `--cert DIR` | Save `manifest.json` (SHA-256-bound) plus, for non-trivial proofs, the CNF(s) and checked LRAT proof(s) (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`; trivial goals write `manifest.json` with `mode: "trivial"` and no CNF/LRAT files) |
 | `--check-cert DIR` | Verify `manifest.json` against the current source, compiled AIR, spec, `-D` defines, `--fc` constants, and compile options, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker: `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
 | `--json FILE` | Also write the result as JSON |
@@ -74,11 +74,14 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   (it must fit), and loop variables and constants take any integer type; otherwise convert with
   `u32(x)`, `i64(x)`, `f32(x)`, ... (integers are truncated or extended by their own sign; int
   to float and float to float convert as AIR does).
-* Floats are bit-exact IEEE values of the Lean float model (`Sem/Float`): `+ - * /` round once
-  (to nearest even, subnormals flushed when the module is compiled with denormals off),
+* Floats are bit-exact IEEE values of the Lean float model (`Sem/Float`): non-approximate `+ - * /`
+  round once (to nearest even, subnormals flushed when the module is compiled with denormals off),
   `fma(a, b, c)` rounds once, `< <= > >=` are IEEE ordered comparisons, and `==` / `!=` compare
   **bit patterns** (so a NaN equals the same NaN, and `-0 != 0`). `bits(x)` is the pattern as an
-  unsigned integer.
+  unsigned integer. Instructions flagged as approximate by `Sem/ApproxRules.lean` (including
+  fast/relaxed `fcmp`, fast-math float contractions, and `udiv`/`urem` under the constant-dividend
+  hardware anomaly) are not treated as exact: prove mode returns `UNKNOWN` rather than proving or
+  refuting through them.
 * `sum(k, lo, hi, e)` adds `e` for `k = lo .. hi-1`; `min`, `max`, `select(c, a, b)`; float
   built-ins `fabs`, `fmin`, `fmax`, `floor`, `ceil`, `trunc`, `rint`, `round`, `saturate`, and
   `sqrt`.
@@ -166,7 +169,8 @@ disjointness, and term builder are proved against `Sem.Eval.step` ([lean.md](lea
 
 Still trusted:
 
-* The Lean model of AIR (`Sem`), its parser, and Apple's compiler producing the AIR that runs.
+* The Lean model of AIR (`Sem`), its approximation gate (`Sem/ApproxRules.lean`, `withRules`/`analyze`),
+  its parser, and Apple's compiler producing the AIR that runs.
 * The spec's meaning: the elaborator (`Prove/Spec.lean`) turns the spec into conditions over the
   bytes before and after the launch (`specPart`); the theorem is about those conditions.
 * Executions in which some thread faults or waits forever are outside the theorem (it covers
@@ -176,8 +180,8 @@ Still trusted:
   random concrete runs remain as a second check of the evaluator.
 * Certificate integrity (`--cert` / `--check-cert`): `manifest.json` binds the saved proof
   artifacts to the SHA-256 digests of the spec, compiled AIR, `.metal` source (when compiled),
-  `-D` defines, `--fc` function constants, compile options, and slice/monolithic mode; any mismatch
-  is rejected before checking.
+  `-D` defines, `--fc` function constants, compile options, and the saved proof artifact checksums;
+  any mismatch is rejected before checking.
 
 ## Limits
 
@@ -185,7 +189,9 @@ Not evaluated symbolically (the answer is `UNKNOWN`, or `REFUTED` when a random 
 spec): atomics, `simdgroup_matrix` multiply-accumulate,
 loads or stores at computed offsets of elements whose size is not a power of two,
 pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
-approximate float functions, `double`, loops whose
+approximate float functions and instructions flagged by `Sem/ApproxRules.lean` (such as
+fast/relaxed `fcmp`, fast-math float contractions, and `udiv`/`urem` subject to the
+constant-dividend hardware anomaly), `double`, loops whose
 trip count depends on the inputs, more than 512 paths per thread and interval. Proved constructs
 include vector and aggregate values in registers and memory (`float4`, `half4`, `uint4`, packed
 `<N x i1>`, structs, arrays, `extractelement`/`insertelement` with constant or dynamic indices,

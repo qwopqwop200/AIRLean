@@ -88,24 +88,28 @@ Both go through `analyze.run_pipeline`.
       +--> optional stage C (--symbolic): symb/ asks leaneval --symb for all threads of a
              launch stage B did not run whole; leaneval checks the CaDiCaL LRAT proof in-process
       |
-      +--> optional --triage (analyze.triage_suspects); with the GPU, out-of-bounds
-      |    accesses past a buffer confirmed by a neighbour fill (analyze.confirm_by_fill, preview)
+      +--> optional --triage (analyze.triage_suspects)
+      +--> with the GPU (always): out-of-bounds accesses past a buffer confirmed by a neighbour
+      |    fill (analyze.confirm_by_fill, preview)
       +--> airlean-check (verify.lean_replay) replays the witness threadgroup of every stage B
       |    fault, race and other replayable finding; one it cannot confirm becomes SUSPECT
-      +--> benign race dismissal (controllability.py) and kernel/build/op checks
-      |    (buildfail.py, kernelid.py, opcheck.py)
+      +--> benign race dismissal (analyze.dismiss_benign_races, BenignRaces.lean) and DEFINITE
+      |    OOB controllability labels (controllability.py)
       v
  inter-dispatch checks (hazard/, on the events file): dispatch races, host races, launch
       limits, GPU errors, unwritten reads; access sets from leaneval runs of every
       threadgroup; pairs and tiers decided by hazardcheck; GPU pair replays to confirm.
-      Metal API rules (apicheck.py): use after free, concurrent use, decided by apicheck
+      Metal API rules (apicheck.py): use after free, concurrent use, non-resident promotion
+      (apicheck.promote_residency), decided by apicheck
       v
- caps and gates (pipeline.cap_apple, cap_untested, findings.gate_preview)
+ caps and gates (pipeline.cap_apple, findings.cap_untested, findings.gate_preview)
       +--> stage D (diffexec.py): budgeted default sample (4 launches, 15 s) or full with
       |    --diffexec: GPU output vs leaneval's reference run
       +--> optional --precision (precision.py, nanlean.py)
       +--> optional --live-validation (live.py): the program again under shader and API
       |    validation, for launches stage A cannot replay
+      +--> whole-run checks: build failures (buildfail.py), custom/JIT kernel identity
+      |    (kernelid.py), and CPU-vs-GPU op checks (opcheck.py)
       v
  findings.guard_tiers, seal.verify_seals, label_known (verdictcheck); covcheck.py ->
  coveragecheck counts the coverage block and --require-coverage; output.py (and htmlreport.py)
@@ -128,7 +132,7 @@ Recording:
 | `airlean/record/replay.py` | Recorder self-test: replays a recording and compares with what the library produced. |
 | `airlean/recording.py` | The one reader of a recording's files. Unknown keys are kept, a torn last line is dropped with a warning, gaps are named; any other bad line or a newer major `format_version` stops the run (exit 4). |
 | `airlean/dispatch.py` | `Dispatch`, `BufferBinding` and `Finding`, the tiers. |
-| `airlean/validate.py`, `airlean/sandbox.py` | `airlean rec` (info, validate); `analyze --untrusted`. |
+| `airlean/validate.py`, `airlean/sandbox.py` | `airlean rec` (`info`, `validate`, `rotate`, `pack`, `unpack`); `analyze --untrusted`. |
 
 Analysis:
 
@@ -148,16 +152,16 @@ Analysis:
 | `airlean/apicheck.py`, `airlean/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/ApiCheck.lean`); the live validation run. |
 | `airlean/air/compile.py`, `airlean/air/lint.py`, `airlean/air/matrix.py` | `xcrun metal` wrapper (MSL to `.ll`, one function's AIR out of a metallib, `.ll` back to a metallib); the float-CAS lint and barrier-uniformity leads, both decided by `verdictcheck`; AIR opcode/intrinsic coverage matrix. |
 | `airlean/airinfo.py` | What a kernel's AIR declares, asked of `verdictcheck`. Python parses no AIR. |
-| `airlean/verdict.py`, `airlean/observed.py`, `airlean/seal.py` | Requests to `verdictcheck`: tier guards, preview gate, known-bug labels, stage A and D tiers, selections, CONFIRMED verdicts from GPU observations, and decider certificate sealing (`verify_seals`). |
+| `airlean/verdict.py`, `airlean/observed.py`, `airlean/seal.py` | Requests to `verdictcheck`: tier guards, preview gate, known-bug labels, stage A and D tiers, selections, CONFIRMED verdicts from GPU observations, and per-run seal log management (`AIRLEAN_SEAL_LOG`) + verification via `verdictcheck` (`verify_seals`, raising `ToolError`/exit 4 on unsealed findings). |
 | `airlean/buildfail.py`, `airlean/kernelid.py`, `airlean/opcheck.py` | Kernel build-failure checks, custom/JIT kernel identity verification, and CPU-vs-GPU op checking. |
-| `airlean/controllability.py`, `airlean/noninterference.py`, `airlean/rerecord.py` | Benign race dismissal, outside-view noninterference checks, and live re-recording helpers. |
+| `airlean/controllability.py`, `airlean/noninterference.py`, `airlean/rerecord.py` | Primitive and input-controllability labels for DEFINITE OOB findings, outside-view noninterference checks, and live re-recording helpers. |
 | `airlean/findings.py`, `airlean/bugdb.py` | Tier guards, preview gate, grouping, advice, known-bug database loader and matcher. |
 | `airlean/covcheck.py` | The per-launch facts of the coverage block, counted by `coveragecheck`. |
 | `airlean/nan.py`, `airlean/precision.py`, `airlean/nanlean.py` | `airlean nan-origin` and `analyze --precision`; their searches run in `leaneval --births` / `--precision` and `nancheck` decides. |
 | `airlean/overflow.py` | `python -m airlean.overflow`: the 32-bit index overflow analysis, run by `overflowcheck` ([overflow.md](overflow.md)). |
 | `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([prove.md](prove.md)). |
 | `airlean/leanexe.py` | Finds each Lean executable and checks it is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, executables and `libleanshared.dylib`); keeps one process per executable per run. |
-| `airlean/cache.py`, `airlean/journal.py`, `airlean/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean pack`). |
+| `airlean/cache.py`, `airlean/journal.py`, `airlean/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
 | `airlean/canary.py`, `airlean/assumptions.py`, `airlean/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
 
 Commands, integrations and evaluation:
@@ -240,10 +244,10 @@ The Lean finder and the reference interpreter implement the same semantics.
   threadgroups run. An earlier threadgroup waiting for a later one is a SUSPECT
   `occupancy-hang`.
 - **Threadgroup sampling** (`sampling.tg_list`, options in `runopts.SemOptions`): grids of up to
-  64 threadgroups run whole. Larger grids run the corners (partial edge groups), penultimate and
-  2D/3D midpoint shape groups, the groups
-  whose thread positions cross 2^15, 2^16, 2^24, 2^31 and 2^32, the groups at power-of-two
-  boundaries of the threadgroup grid (at most 24 of these two kinds), and 4 seeded random groups.
+  64 threadgroups run whole. Larger grids run the corners (partial edge groups), then up to 24
+  shape groups in priority order (groups whose thread positions cross 2^31, 2^32, 2^16, 2^15, and
+  2^24; penultimate and 2D/3D midpoint shape groups; and groups at power-of-two boundaries of the
+  threadgroup grid), and 4 seeded random groups.
   After the base sample, further random groups run within a time budget of `tg_extra_factor` (0.5)
   times the base elapsed time (capped at `tg_extra_time = 5.0` s and at most 64 extra groups). A
   run takes at most `leanstageb.MAX_THREADGROUPS` (4,096) threadgroups. Races between threadgroups
@@ -318,8 +322,9 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
   the GPU's result; planted defects with clean twins measure each stage ([developer.md](developer.md#tests)).
 - **Tier guards** ([findings.md](findings.md#tier-guards-airleanfindingspy)): every CONFIRMED
   or DEFINITE finding must carry its producer's evidence.
-- **Per-run canaries** (`airlean/canary.py`): with the GPU on, a planted out-of-bounds kernel must
-  be reported, or the run says its self-check failed.
+- **Per-run canaries** (`airlean/canary.py`): with the GPU on, planted out-of-bounds and ordering
+  kernels (each paired with a clean twin) must be reported accurately, or the run says its
+  self-check failed.
 - **User-level reproduction** (`airlean repro`): every bug shows a symptom through the public
   API in a fresh process.
 - **Lean differential tests** ([leandiff.md](leandiff.md), `tests/test_leandiff.py`,
