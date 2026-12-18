@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "AIRLean findings document, schema version 1",
-  "description": "What `airlean check|analyze --json FILE` writes: one JSON document per run, also for runs without findings. Readers must ignore keys they do not know; a new key does not change the schema version, a removed or changed key does.",
+  "description": "What `airlean check|analyze|kernel|stream|merge --json FILE` and `pytest --airlean-json FILE` write: one JSON document per run, also for runs without findings. Readers must ignore keys they do not know; a new key does not change the schema version, a removed or changed key does.",
   "type": "object",
   "required": ["schema", "schema_version", "airlean_version", "environment", "cwd", "exit_code", "notes",
                "stats", "coverage", "findings", "not_analysed"],
@@ -62,8 +62,6 @@
         "replay_failed": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "launches whose stage A replay failed or timed out, by reason"},
         "lean_cannot_check": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "stage B findings Lean witness replay could not check, by reason"},
         "lean_no_checker": {"type": "object", "additionalProperties": {"type": "integer"}, "description": "findings demoted because no Lean checker decided them, by reason"},
-        "filtered": {"type": "integer", "description": "launches excluded by a user filter (--kernel / --changed-since)"},
-        "lean_verified": {"type": "integer", "description": "stage B findings verified by Lean witness replay"},
         "inter_dispatch": {"type": "string"},
         "gpu_validation": {"type": "string"},
         "recording": {"type": "array", "items": {"type": "string"},
@@ -114,19 +112,23 @@
       "description": "--shard I/N only: shard metadata for merging via `airlean merge`",
       "properties": {
         "index": {"type": "integer", "minimum": 1},
-        "total": {"type": "integer", "minimum": 1}
+        "total": {"type": "integer", "minimum": 1},
+        "selected": {"type": "integer", "minimum": 0},
+        "total_launches": {"type": "integer", "minimum": 0}
       }
     },
     "shards": {
       "type": "object",
-      "description": "merge only: shard indices and totals merged by `airlean merge`",
+      "description": "merge only: shard indices and totals merged by `airlean merge` (or `{\"count\": N}` when merged inputs had no `shard` header)",
       "properties": {
         "indices": {"type": "array", "items": {"type": "integer"}},
-        "totals": {"type": "array", "items": {"type": "integer"}}
+        "totals": {"type": "array", "items": {"type": "integer"}},
+        "count": {"type": "integer", "minimum": 0}
       }
     },
-    "summary": {"type": "object", "description": "optional run summary counts"},
-    "status": {"type": ["object", "string"], "description": "optional run status details or label"}
+    "summary": {"type": "object", "description": "merge only: merged run summary counts"},
+    "status": {"type": ["object", "string"], "description": "merge only: merged run status details or label"},
+    "pytest_tests": {"type": "array", "description": "pytest --airlean-json only: per-test summary entries"}
   },
   "$defs": {
     "recorded_environment": {

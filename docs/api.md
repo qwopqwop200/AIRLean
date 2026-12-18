@@ -212,8 +212,9 @@ Then:
   not fully analysed, and says why a test's check is incomplete (for example "nothing was
   recorded" for a test without GPU work). These do not fail the test.
 
-GPU work outside checked tests goes to an idle recording that is replaced before every test, so
-it does not grow; the session folder (`<out>/recordings/pytest/`) is deleted at the end.
+When the plugin restarted pytest itself under the recorder, GPU work outside checked tests goes to
+an idle recording that is replaced before every test, so it does not grow; the session folder
+(`<out>/recordings/pytest/`) is deleted at the end.
 
 ### Overhead
 
