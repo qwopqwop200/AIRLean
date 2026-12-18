@@ -169,6 +169,56 @@ def cap_untested(findings, build: Optional[tuple] = None) -> None:
         f.tier = g["tier"]
 
 
+def cap_untested_dict(rec: dict, *, source: str, kind: str = "", measured: bool = False,
+                      build: Optional[tuple] = None) -> None:
+    """Apply Lean's hardware build gate (`verdictcheck` `hw_gate`) to a dict-based finding record
+    (fuzz, large-stride, target triage, ggml audit). On builds outside `testedBuilds`, any strong
+    record resting on measured hardware evidence is capped at SUSPECT (preserving tier case)."""
+    raw_tier = str(rec.get("tier") or "")
+    tl = raw_tier.lower()
+    if tl not in (CONFIRMED, DEFINITE):
+        return
+    from . import doctor
+    raw = build if build is not None else doctor.current_build()
+    fam = raw[0] if len(raw) > 0 else ""
+    mac = raw[1] if len(raw) > 1 else ""
+    bld = raw[2] if len(raw) > 2 else ""
+    chip = raw[3] if len(raw) > 3 else ""
+    det = dict(rec.get("details") or {})
+    det.setdefault("source", source)
+    if measured:
+        det["measured"] = True
+    claim = {
+        "kind": kind or str(rec.get("kind") or source),
+        "tier": tl,
+        "kernel": str(rec.get("kernel") or ""),
+        "message": str(rec.get("message") or rec.get("reason") or ""),
+        "dispatch_origin": "",
+        "address": None,
+        "thread": None,
+        "other_thread": None,
+        "details": det,
+    }
+    got = verdict.decide("the hardware build gate", {
+        "op": "hw_gate", "finding": claim,
+        "family": fam or "", "macos": mac or "", "macos_build": bld or "", "chip": chip or "",
+    })
+    if not got.get("capped"):
+        return
+    where = doctor._fmt_build(fam, mac or "", bld or "", chip or "")
+    det["untested_hardware"] = True
+    det["untested_tier"] = raw_tier
+    rec["details"] = det
+    rec["tier"] = SUSPECT.upper() if raw_tier.isupper() else SUSPECT
+    if "confirmed" in rec:
+        rec["confirmed"] = False
+    note = f"SUSPECT: untested hardware ({where}); was {raw_tier.upper()}"
+    if "reason" in rec:
+        rec["reason"] = (f"{rec['reason']}; {note}" if rec["reason"] else note)
+    elif "message" in rec:
+        rec["message"] = f"{rec['message']} [{note}]"
+
+
 def violations(findings) -> list:
     """Why each finding may not carry its tier (None when it may; SUSPECT findings always may):
     verdictcheck's tier guard (Verdict.violation) of the CONFIRMED/DEFINITE ones."""

@@ -312,3 +312,41 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
     with seal.session():
         assert check([f1], log_path=forged_log)["ok"] is False
 
+
+def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
+    """Non-pipeline dict helpers enforce both Lean verdict sealing and hardware build gating."""
+    from airlean import findings as FD, monitorlean
+    from airlean.gpu import mathtab
+
+    # 1. Unsealed CONFIRMED dict record raises ToolError
+    log = tmp_path / "empty.jsonl"
+    log.write_text("")
+    with pytest.raises(ToolError, match="unsealed"):
+        seal.verify_dict_records(
+            [{"tier": "CONFIRMED", "kind": "large-stride"}],
+            log,
+            source="large-stride",
+            kind_fn=lambda _r: "large-stride",
+        )
+
+    # 2. cap_untested_dict caps measured dict records on untested hardware and leaves tested builds untouched
+    rec = {"tier": "CONFIRMED", "confirmed": True, "reason": "measured"}
+    FD.cap_untested_dict(rec, source="ggml", measured=True, build=("Apple9", "27.2", "26B123", "Apple M4 Pro"))
+    assert rec["tier"] == "CONFIRMED" and rec["confirmed"] is True
+
+    FD.cap_untested_dict(rec, source="ggml", measured=True, build=("Apple7", "15.0", "24A335", "Apple M1"))
+    assert rec["tier"] == "SUSPECT" and rec["confirmed"] is False
+    assert rec["details"]["untested_hardware"] is True
+
+    # 3. Foreign recording build disables host-measured math/rcp tables
+    rec_path = tmp_path / "foreign.jsonl"
+    rec_path.write_text("")
+    (tmp_path / "foreign.jsonl.meta.jsonl").write_text(
+        json.dumps({"phase": "start", "env": {"gpu": "Apple M1", "gpu_family": "Apple7",
+                                              "macos": "15.0", "macos_build": "24A335"}}) + "\n"
+    )
+    assert analyze._foreign_recording_build(rec_path) is True
+    monkeypatch.setenv("AIRLEAN_NO_HOST_TABLES", "1")
+    assert mathtab.table_file(measure_missing=False) is None
+    assert monitorlean.rcp_file() is None
+

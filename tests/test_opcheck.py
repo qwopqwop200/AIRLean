@@ -229,3 +229,42 @@ def test_opcheck_matches_pid_and_rejects_mismatched_bundle_op(tmp_path: Path):
     assert fs[0].kernel == "right_proc_k"
     assert fs[0].tier == "suspect"
     assert "does not match mark op" in fs[0].details["lean"]
+
+
+def test_opcheck_multi_dispatch_or_apple_bracket_stays_suspect(tmp_path: Path, monkeypatch):
+    """Op brackets spanning multiple dispatches or any Apple-origin dispatch must stay SUSPECT."""
+    x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+    cpu_out = np.array([10.0], dtype=np.float32)
+    gpu_out = np.array([99.0], dtype=np.float32)
+    bundle = _write_bundle(tmp_path / "b.zip", "aten.sum.dim_IntList", {"a0": x}, gpu_out, cpu_out,
+                           extra_args=[[-1], False], where=(0,), reps=3)
+    opdiff = {
+        "op": "aten.sum.dim_IntList", "lo": 0, "hi": 2, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0], "gpu_val": 99.0, "cpu_val": 10.0,
+        "n_bad": 1, "n_total": 1, "reps": 3, "bundle": str(bundle),
+    }
+    rec = tmp_path / "rec.jsonl"
+    rec.write_text("")
+    (tmp_path / "rec.jsonl.meta.jsonl").write_text(
+        json.dumps({"phase": "mark", "label": "airlean:opdiff " + json.dumps(opdiff)}) + "\n"
+    )
+    monkeypatch.setattr(opcheck, "_fresh_replay", lambda _b, _p: "REPRODUCED")
+
+    # 1. Two non-Apple dispatches in [0, 2) -> dispatches_in_call=2 -> SUSPECT
+    d0 = Dispatch(kernel="prep_k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1), seq=0)
+    d1 = Dispatch(kernel="sum_k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1), seq=1)
+    fs_multi = opcheck.findings(rec, [d0, d1], fresh_replay=True)
+    assert len(fs_multi) == 1
+    assert fs_multi[0].tier == "suspect"
+    assert fs_multi[0].details["dispatches_in_call"] == 2
+
+    # 2. Single Apple MPS framework dispatch in [0, 2) -> apple_code=True -> SUSPECT
+    d_apple = Dispatch(
+        kernel="mps_sum_k",
+        library_path="/System/Library/Frameworks/MetalPerformanceShaders.framework/MPS.metallib",
+        grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1), seq=0,
+    )
+    fs_apple = opcheck.findings(rec, [d_apple], fresh_replay=True)
+    assert len(fs_apple) == 1
+    assert fs_apple[0].tier == "suspect"
+    assert fs_apple[0].details.get("apple_code") is True

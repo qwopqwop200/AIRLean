@@ -725,3 +725,39 @@ def test_buffer_named_benign_does_not_dismiss_real_race():
     dismiss_benign_races(out, [d], [rep])
     assert out.findings == [real_race]
     assert out.dismissed == [benign_race]
+
+
+def test_noninterference_shared_mtlbuffer_sibling_views_no_fp():
+    """Two read-only views sharing one MTLBuffer (`x.chunk(2)`) must not produce a false
+    CONFIRMED outside-view-read when the kernel reads both views."""
+    import numpy as np
+    from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.gpu.runner import GpuResult
+    from airlean.noninterference import check_dispatch_noninterference
+
+    buf = np.arange(8, dtype=np.int32).tobytes()
+    out = np.zeros(4, dtype=np.int32).tobytes()
+    d = Dispatch(
+        kernel="chunk2_sum_k",
+        buffers=[
+            BufferBinding(index=0, buffer_id="0xbuf", offset=0, length=32, data=buf, data_valid=True),
+            BufferBinding(index=1, buffer_id="0xbuf", offset=16, length=16, data=buf[16:], data_valid=True),
+            BufferBinding(index=2, buffer_id="0xout", offset=0, length=16, data=out, data_valid=True),
+        ],
+        extra={
+            "views": {
+                0: [{"offset": 0, "shape": [4], "strides": [4], "itemsize": 4, "dtype": "int32"}],
+                1: [{"offset": 16, "shape": [4], "strides": [4], "itemsize": 4, "dtype": "int32"}],
+            }
+        },
+    )
+    arr = np.frombuffer(buf, dtype=np.int32)
+    inputs = {0: buf, 1: buf[16:], 2: out}
+    plain_out = {0: buf, 1: buf[16:], 2: (arr[:4] + arr[4:8]).tobytes()}
+
+    def _run(_rd, ins, **_kw):
+        a = np.frombuffer(ins[0], dtype=np.int32)[:4]
+        b = np.frombuffer(ins[1], dtype=np.int32)[:4]
+        return GpuResult(status="ok", buffers_out={0: ins[0], 1: ins[1], 2: (a + b).tobytes()})
+
+    assert check_dispatch_noninterference(d, inputs, plain_out, inputs_exact=True, run_fn=_run) == []

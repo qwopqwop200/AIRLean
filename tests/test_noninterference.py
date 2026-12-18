@@ -173,3 +173,45 @@ def test_verdictcheck_non_interference_and_layout_replay_negative_cases():
     for field, bad in [("exact_op", False), ("specials", True), ("differs", False),
                        ("reps", 2), ("abab_stable", False), ("fresh", "CLEAN")]:
         assert observed.decide("layout-replay", {**base_lr, field: bad})[0] is False
+
+
+def test_fp_regression_shared_buffer_id_two_views_chunk2_has_zero_findings():
+    """Two read-only views sharing one MTLBuffer (`x.chunk(2)`) must union their live byte masks
+    so refilling one view never overwrites bytes belonging to the sibling view."""
+    buf = np.arange(8, dtype=np.int32).tobytes()  # 32 bytes: [0..16) chunk 0, [16..32) chunk 1
+    out = np.zeros(4, dtype=np.int32).tobytes()
+    d = Dispatch(
+        kernel="add_chunks_k",
+        buffers=[
+            BufferBinding(index=0, buffer_id="0xshared", offset=0, length=32, data=buf, data_valid=True),
+            BufferBinding(index=1, buffer_id="0xshared", offset=0, length=32, data=buf, data_valid=True),
+            BufferBinding(index=2, buffer_id="0xout", offset=0, length=16, data=out, data_valid=True),
+        ],
+        extra={
+            "views": {
+                0: [{"offset": 0, "shape": [4], "strides": [4], "itemsize": 4, "dtype": "int32"}],
+                1: [{"offset": 16, "shape": [4], "strides": [4], "itemsize": 4, "dtype": "int32"}],
+            }
+        },
+    )
+    arr = np.frombuffer(buf, dtype=np.int32)
+    expected = (arr[:4] + arr[4:8]).tobytes()
+    inputs = {0: buf, 1: buf, 2: out}
+    plain_out = {0: buf, 1: buf, 2: expected}
+
+    def _run_add(_rd, ins, **_kw):
+        # Simulate one shared MTLBuffer (as runner.py builds per buffer_id): last write wins.
+        a = np.frombuffer(ins[0], dtype=np.int32)[:4]
+        b = np.frombuffer(ins[1], dtype=np.int32)[4:8]
+        return GpuResult(status="ok", buffers_out={0: ins[0], 1: ins[1], 2: (a + b).tobytes()})
+
+    assert check_dispatch_noninterference(d, inputs, plain_out, inputs_exact=True, run_fn=_run_add) == []
+
+    # Even if binding 1 has NO view metadata at all, its bytes on the shared MTLBuffer must be
+    # conservatively treated as live -> 0 findings.
+    d_unannotated = Dispatch(
+        kernel="add_chunks_unannotated_k",
+        buffers=d.buffers,
+        extra={"views": {0: [{"offset": 0, "shape": [4], "strides": [4], "itemsize": 4, "dtype": "int32"}]}},
+    )
+    assert check_dispatch_noninterference(d_unannotated, inputs, plain_out, inputs_exact=True, run_fn=_run_add) == []

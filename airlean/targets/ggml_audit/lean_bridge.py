@@ -119,43 +119,51 @@ def confirm_ggml_finding(
 ) -> dict[str, Any]:
     """Attach Lean confirmation (`verdictcheck` `ggml` / `ggml-exact` + optional `fuzzcheck`
     element verification) to a `ggml_audit` finding record and assign a standard AIRLean tier."""
+    from ... import findings as FD, seal
     rec = dict(finding)
     details = dict(rec.get("details") or {})
     lean_notes: list[str] = []
     confirmed = False
+    ok_obs = False
+    ok_ex = False
 
-    if obs is not None:
-        ok, note = observed.decide("ggml", obs)
-        lean_notes.append(note)
-        details["verdictcheck_ggml"] = {"confirmed": ok, "note": note}
-        confirmed = ok
+    with seal.ensure_session() as (seal_log, _owned):
+        if obs is not None:
+            ok_obs, note = observed.decide("ggml", obs)
+            lean_notes.append(note)
+            details["verdictcheck_ggml"] = {"confirmed": ok_obs, "note": note}
+            confirmed = ok_obs
 
-    if exact_obs is not None:
-        ok_ex, note_ex = observed.decide("ggml-exact", exact_obs)
-        lean_notes.append(note_ex)
-        details["verdictcheck_ggml_exact"] = {"confirmed": ok_ex, "note": note_ex}
-        confirmed = confirmed or ok_ex
+        if exact_obs is not None:
+            ok_ex, note_ex = observed.decide("ggml-exact", exact_obs)
+            lean_notes.append(note_ex)
+            details["verdictcheck_ggml_exact"] = {"confirmed": ok_ex, "note": note_ex}
+            confirmed = confirmed or ok_ex
 
-    if element_sample is not None:
-        fc = judge_element_with_fuzzcheck(
-            element_sample["op"],
-            element_sample["dtype"],
-            element_sample["gpu"],
-            inputs=element_sample["inputs"],
-            ref_val=element_sample.get("ref"),
-            cpu_val=element_sample.get("cpu"),
-        )
-        details["fuzzcheck"] = fc
-        if fc["verdict"] == "within":
-            # Lean proved the element is within the op's error bound -> refute CONFIRMED.
-            confirmed = False
-            lean_notes.append(f"refuted by fuzzcheck: {fc['why']}")
-        elif fc["verdict"] == "confirmed":
-            lean_notes.append(f"fuzzcheck confirmed: {fc['why']}")
+        if element_sample is not None:
+            fc = judge_element_with_fuzzcheck(
+                element_sample["op"],
+                element_sample["dtype"],
+                element_sample["gpu"],
+                inputs=element_sample["inputs"],
+                ref_val=element_sample.get("ref"),
+                cpu_val=element_sample.get("cpu"),
+            )
+            details["fuzzcheck"] = fc
+            if fc["verdict"] == "within":
+                # Lean proved the element is within the op's error bound -> refute CONFIRMED.
+                confirmed = False
+                lean_notes.append(f"refuted by fuzzcheck: {fc['why']}")
+            elif fc["verdict"] == "confirmed":
+                lean_notes.append(f"fuzzcheck confirmed: {fc['why']}")
 
-    rec["tier"] = "CONFIRMED" if confirmed else "SUSPECT"
-    rec["confirmed"] = confirmed
-    rec["lean"] = "; ".join(lean_notes) if lean_notes else "unchecked"
-    details["lean"] = rec["lean"]
-    rec["details"] = details
+        rec["tier"] = "CONFIRMED" if confirmed else "SUSPECT"
+        rec["confirmed"] = confirmed
+        rec["lean"] = "; ".join(lean_notes) if lean_notes else "unchecked"
+        details["lean"] = rec["lean"]
+        rec["details"] = details
+        seal_src = "ggml-exact" if ok_ex else "ggml"
+        FD.cap_untested_dict(rec, source=seal_src, measured=bool(ok_obs and not ok_ex))
+        seal.verify_dict_records([rec], seal_log, source=seal_src,
+                                 kind_fn=lambda _r: seal_src)
     return rec

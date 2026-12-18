@@ -957,8 +957,13 @@ def check_probe(p: Probe, python: str, *, max_gb: float = 4.5, timeout: float = 
         + (", landing flip/same proof" if s is not None else ""))
     out.update(tier=tier, reason=reason, known=label(p, out["version"], lib) if tier == "CONFIRMED" else "",
                wrong=t1.get("wrong"), where=t1.get("where"))
-    observed.check(out, "large-stride", {"trigger": t1, "control": c, "again": t2, "same": s,
-                                         "landing": bool(gt.landing)})
+    from airlean import findings as FD, seal
+    with seal.ensure_session() as (seal_log, _owned):
+        observed.check(out, "large-stride", {"trigger": t1, "control": c, "again": t2, "same": s,
+                                             "landing": bool(gt.landing)})
+        FD.cap_untested_dict(out, source="large-stride")
+        seal.verify_dict_records([out], seal_log, source="large-stride",
+                                 kind_fn=lambda _r: "large-stride")
     return out
 
 

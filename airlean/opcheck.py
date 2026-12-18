@@ -362,21 +362,24 @@ def _fresh_replay(bundle_path: str, python_exe: str, timeout: float = 30.0) -> s
 
 
 def _kernel_for_range(ds: list[Dispatch], lo: int, hi: int, fallback: str,
-                      pid: Optional[int] = None, epoch: Optional[int] = None) -> tuple[str, Optional[Dispatch]]:
-    """Prefer the last non-Apple dispatch in `[lo, hi)` (matching `(pid, epoch)` when given)
-    so multi-process or multi-epoch recordings do not alias sequence numbers across processes."""
+                      pid: Optional[int] = None, epoch: Optional[int] = None
+                      ) -> tuple[str, Optional[Dispatch], int, bool]:
+    """Find dispatches in `[lo, hi)` matching `(pid, epoch)` when given, returning
+    `(kernel, picked_dispatch, dispatches_in_call, has_apple)`. Multi-dispatch or Apple-code
+    brackets are recorded so confirmation is capped at SUSPECT."""
     from .pipeline import apple_origin
-    last_non_apple: Optional[Dispatch] = None
-    last_any: Optional[Dispatch] = None
+    in_range: list[Dispatch] = []
     for d in ds:
         if pid is not None and (d.pid != pid or (epoch is not None and d.epoch != epoch)):
             continue
         if lo <= d.seq < hi:
-            last_any = d
-            if not apple_origin(d):
-                last_non_apple = d
-    pick = last_non_apple or last_any
-    return (pick.kernel, pick) if pick is not None else (fallback, None)
+            in_range.append(d)
+    if not in_range:
+        return (fallback, None, 0, False)
+    non_apple = [d for d in in_range if not apple_origin(d)]
+    pick = non_apple[-1] if non_apple else in_range[-1]
+    has_apple = any(apple_origin(d) for d in in_range)
+    return (pick.kernel, pick, len(in_range), has_apple)
 
 
 def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Finding]:
@@ -409,7 +412,7 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
         mark_epoch = m.get("epoch", 0)
         pid_i = int(mark_pid) if isinstance(mark_pid, int) and not isinstance(mark_pid, bool) else None
         ep_i = int(mark_epoch) if isinstance(mark_epoch, int) and not isinstance(mark_epoch, bool) else 0
-        kernel, disp = _kernel_for_range(ds, lo, hi, op, pid=pid_i, epoch=ep_i)
+        kernel, disp, dispatches_in_call, has_apple = _kernel_for_range(ds, lo, hi, op, pid=pid_i, epoch=ep_i)
         dedup_k = (op, kernel, out_idx, rec_obj.get("dtype"))
         prev_idx = by_key.get(dedup_k)
         if prev_idx is not None and out[prev_idx].tier == CONFIRMED:
@@ -455,26 +458,31 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
         lean_confirmed = lean_verdict == "confirmed"
         cpu_within = cpu_verdict == "within"
         if lean_confirmed and cpu_within and reps == 3:
-            fresh = _fresh_replay(bundle, python_exe) if fresh_replay else "SKIPPED"
-            if fresh == "REPRODUCED":
-                ok, gtext = observed.decide("fuzz", {
-                    "kernel": kernel,
-                    "kind": kind,
-                    "dtype": dtype,
-                    "tie_documented": False,
-                    "reps": reps,
-                    "cpu": "pass",
-                    "cpu32": None,
-                    "exact_ref": False,
-                    "half_acc": False,
-                    "fresh": fresh,
-                    "lean": [["confirmed", "within"]],
-                })
-                gate_text = gtext
-                if ok:
-                    tier = CONFIRMED
+            if has_apple:
+                gate_text = "unchecked: Apple code in op bracket is capped at SUSPECT"
+            elif dispatches_in_call != 1:
+                gate_text = f"unchecked: op bracketed {dispatches_in_call} dispatches (single dispatch required)"
             else:
-                gate_text = f"unchecked: fresh-process replay returned {fresh}"
+                fresh = _fresh_replay(bundle, python_exe) if fresh_replay else "SKIPPED"
+                if fresh == "REPRODUCED":
+                    ok, gtext = observed.decide("fuzz", {
+                        "kernel": kernel,
+                        "kind": kind,
+                        "dtype": dtype,
+                        "tie_documented": False,
+                        "reps": reps,
+                        "cpu": "pass" if cpu_within else cpu_verdict,
+                        "cpu32": None,
+                        "exact_ref": False,
+                        "half_acc": False,
+                        "fresh": fresh,
+                        "lean": [[lean_verdict, cpu_verdict]],
+                    })
+                    gate_text = gtext
+                    if ok:
+                        tier = CONFIRMED
+                else:
+                    gate_text = f"unchecked: fresh-process replay returned {fresh}"
 
         where = rec_obj.get("where")
         msg = (
@@ -491,6 +499,7 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
             "op": op,
             "lo": lo,
             "hi": hi,
+            "dispatches_in_call": dispatches_in_call,
             "out_idx": out_idx,
             "mismatch_kind": kind,
             "dtype": dtype,
@@ -506,6 +515,8 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
             "lean": gate_text,
             "rule": "fuzz" if tier == CONFIRMED else None,
         }
+        if has_apple:
+            det["apple_code"] = True
         if disp is not None:
             det["seq"] = disp.seq
             det["pid"] = disp.pid

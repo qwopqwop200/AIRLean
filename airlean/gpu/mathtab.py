@@ -144,7 +144,10 @@ def _valid(path: Path, want: str) -> bool:
 
 def table_file(measure_missing: bool = True) -> Path | None:
     """The cached table file of the running GPU (measured on first use unless not
-    `measure_missing`), when the GPU is in `KNOWN` and the tables have its hash; else None."""
+    `measure_missing`), when the GPU is in `KNOWN` and the tables have its hash; else None.
+    Disabled when `AIRLEAN_NO_HOST_TABLES` is set (e.g. analysing a foreign-hardware recording)."""
+    if os.environ.get("AIRLEAN_NO_HOST_TABLES"):
+        return None
     if not measure_missing:
         w = _want()
         return w[0] if w is not None and _valid(*w) else None
