@@ -248,11 +248,6 @@ def trust_records(findings) -> list:
     return [g["trust"] for g in verdict.answers("trust records", reqs)]
 
 
-def trust_record(f) -> dict:
-    """Trust record of one finding."""
-    return trust_records([f])[0]
-
-
 def guard_tiers(findings, stats=None, *, strict: Optional[bool] = None) -> list:
     """findings with every CONFIRMED/DEFINITE finding that breaks its rule made SUSPECT
     `internal-invariant` (counted in stats["internal-invariant"]), and every one no Lean checker

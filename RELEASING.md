@@ -47,12 +47,19 @@ git push origin vX.Y.Z
 ```
 
 `.github/workflows/release.yml` runs `build` (with pinned `SOURCE_DATE_EPOCH`,
-`scripts/build_wheel.py --verify-reproducible dist`, clean-venv checks of all 12 bundled Lean
-executables and bundled `cadical`, plus CycloneDX 1.5 SBOM and `SHA256SUMS.txt` via
-`scripts/generate_sbom.py`) and `preflight` (including `lean_forbidden.py`, `AxiomAudit.lean`, and
-`scripts/preflight.sh`). Only after both succeed do `pypi` (with PEP 740 attestations) and
+`scripts/build_wheel.py --verify-reproducible dist`, `twine check --strict`, clean-venv checks of
+all 12 bundled Lean executables and bundled `cadical`, plus CycloneDX 1.5 SBOM and `SHA256SUMS.txt`
+via `scripts/generate_sbom.py`) and `preflight` (including `leanchecker`,
+`lean_interp_crosscheck.py`, and `scripts/preflight.sh` which runs `lean_forbidden.py` and
+`AxiomAudit.lean`). Only after both succeed do `pypi` (with PEP 740 attestations) and
 `github-release` (attaching `dist/*`, SBOM, `SHA256SUMS.txt`, and GitHub build provenance / SBOM
 attestations) publish the release.
+
+PyPI and TestPyPI receive **only** the `py3-none-macosx_15_0_arm64` wheel (no sdist is uploaded to
+PyPI): an sdist does not bundle the Lean executables, so wheel-only publishing lets `pip` reject
+unsupported platforms at resolution time instead of installing a package that fails every analysis
+with exit 4. Source builds use a git checkout (`airlean setup --lean`) or the GitHub Release source
+archive.
 
 For stable `v1.Y.Z` releases (not prereleases), also move the floating `@v1` GitHub Action major
 tag referenced by `docs/usage.md` and `examples/github-action/airlean-pr.yml`:

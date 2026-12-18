@@ -128,3 +128,51 @@ def test_b5_action_has_no_eval_and_blocks_shell_injection(tmp_path: Path):
     subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
     assert not marker.exists(), "command substitution in ARGS must not execute"
 
+
+def test_action_doctor_non_gpu_failure_exits_nonzero(tmp_path: Path):
+    """P0: when `airlean doctor` fails a non-GPU check (exit 4), the action check step MUST exit 4,
+    never silently succeed with exit 0."""
+    yaml = pytest.importorskip("yaml")
+    doc = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
+    check_step = next(s for s in doc["runs"]["steps"] if s.get("id") == "check")
+    script = check_step["run"]
+
+    fake_bin = tmp_path / "bin"
+    fake_bin.mkdir()
+    fake_airlean = fake_bin / "airlean"
+    fake_airlean.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "if len(sys.argv) >= 4 and sys.argv[1] == 'doctor' and sys.argv[2] == '--json':\n"
+        "    open(sys.argv[3], 'w').write(json.dumps({\n"
+        "        'checks': [{'status': 'fail', 'what': 'Lean decider verdictcheck', 'detail': 'stale', 'fix': ''}]\n"
+        "    }))\n"
+        "    sys.exit(4)\n"
+        "sys.exit(0)\n",
+        encoding="utf-8",
+    )
+    fake_airlean.chmod(0o755)
+
+    runner_temp = tmp_path / "temp"
+    runner_temp.mkdir()
+    env = {
+        **os.environ,
+        "PATH": f"{fake_bin}:{os.environ.get('PATH', '')}",
+        "RUNNER_TEMP": str(runner_temp),
+        "AIRLEAN_OUT": str(runner_temp / "airlean"),
+        "GITHUB_STEP_SUMMARY": str(tmp_path / "summary.md"),
+        "GITHUB_OUTPUT": str(tmp_path / "gh_output.txt"),
+        "COMMAND": "python3 -c pass",
+        "KERNEL_SPEC": "",
+        "ARGS": "",
+        "REQUIRE_GPU": "false",
+        "COMPARE_BASELINE": "false",
+        "SAVE_BASELINE": "false",
+        "CHANGED_SINCE": "false",
+        "HTML_REPORT": "false",
+        "FAIL_ON_COVERAGE_DROP": "false",
+    }
+    r = subprocess.run(["bash", "-euo", "pipefail", "-c", script], env=env, capture_output=True, text=True)
+    assert r.returncode == 4, (r.returncode, r.stdout, r.stderr)
+
+

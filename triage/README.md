@@ -1,16 +1,17 @@
-# triage/
+# Triage repros and archived investigations
 
-Per-bug notes and standalone repros. [BUGS.md](../BUGS.md) is the index for public bugs: its
-rows link their folders here. A few additional folders archive triaged findings that turned out
-not to be Metal bugs (false positives, conventions, non-reproduced runs, or CPU-only defects).
+This directory holds standalone reproduction scripts and notes for:
 
-A folder holds:
-- `NOTES.md`: the classification, the versions checked, the root cause, the upstream links and
-  how AIRLean found it (the procedure is in [docs/findings.md](../docs/findings.md)).
-- `repro.py`, when the bug has a public-API repro: run in a fresh process, it exits 1 when it
-  reproduced, 0 when it did not and 2 when it cannot run (`airlean/repro/contract.py`,
-  `tests/test_repro_contract.py`). `airlean versions ID` runs it under several venvs.
-- The captured outputs (`output_<lib><version>.txt` or similar).
+1. **Public upstream bugs** listed in [BUGS.md](../BUGS.md) (never unreleased or private bugs;
+   see [CONTRIBUTING.md](../CONTRIBUTING.md)).
+2. **Archived non-bug / convention / false-positive investigations** kept as regression evidence
+   for why AIRLean does not report those cases as bugs:
 
-The tool and its tests never read files here (`tests/test_release_hygiene.py`); inputs they need
-live under `tests/fixtures/`.
+| Folder | Classification | Summary |
+|---|---|---|
+| `ggml-tbo-get-set-rows-recorded-failures/` | Not reproduced | Transient GPU command-buffer error; did not reproduce on rerun. |
+| `mlx-logsumexp-nan-with-inf/` | Convention | Backend-independent MLX NaN/±inf algorithm choice (shared by CPU). |
+| `mlx-nvfp4-cpu-quantize-odd-word-count/` | CPU-stream limit | MLX CPU `quantize` requires `rows * K % 32 == 0` (documented in `ops_mlx_extra.py`). |
+| `torch-argmax-subnormal-ftz/` | Fuzzer FP (MPS FTZ) | Subnormal flush-to-zero (`pytorch/pytorch#125051`), not tie-breaking. |
+| `torch-conv2d-extremal-winograd-overflow/` | Convention | Extremal near-overflow inputs in Winograd conv2d. |
+| `torch-layer_norm-constant-row-eps0/` | Fuzzer FP | Constant rows with `eps=0` (`0/0` ill-posed reference). |
