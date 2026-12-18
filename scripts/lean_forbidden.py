@@ -46,6 +46,10 @@ FORBIDDEN = {
     "debug": "a debug option can skip checks",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
+_INTERP_PREFIX = re.compile(
+    r"(?:(?:^|[^A-Za-z0-9_'])([smf]!|throwError|logInfo|logWarning|logError|dbg_trace)"
+    r"|trace\s*\[[^\]]*\])\s*$"
+)
 
 
 def _forbidden_reason(w: str) -> str | None:
@@ -109,8 +113,18 @@ def strip(text: str) -> str:
             out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
             i = j
         elif c == '"':
-            # Blank literal text while preserving any `{...}` interpolation blocks so every
-            # interpolator (`s!`, `m!`, `f!`, `throwError`, `logInfo`, `trace[...]`, ...) is scanned.
+            # Only treat `{...}` as interpolation in interpolated strings (`s!`, `m!`, `f!`,
+            # `throwError`, `logInfo`, `trace[...]`, ...); a plain `"{"` literal must never flip
+            # scanner state and hide subsequent code.
+            interp = bool(_INTERP_PREFIX.search(text[max(0, i - 64):i]))
+            if not interp:
+                j = i + 1
+                while j < n and text[j] != '"':
+                    j += 2 if text[j] == "\\" else 1
+                j = min(j + 1, n)
+                out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
+                i = j
+                continue
             out.append(" ")
             j = i + 1
             brace = 0

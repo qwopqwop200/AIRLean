@@ -89,7 +89,12 @@ def missing_data(paths: tuple) -> str | None:
 
 def pytest_configure(config):
     """A run over the default test paths also collects the bug folders' own tests
-    (airlean.bugdb, `<root>/<ID>/tests/`; their file names are unique across folders)."""
+    (airlean.bugdb, `<root>/<ID>/tests/`; their file names are unique across folders), and resolves
+    CaDiCaL once in the controller so xdist workers inherit AIRLEAN_CADICAL without racing."""
+    if not os.environ.get("AIRLEAN_CADICAL"):
+        from airlean import leanexe
+        if c := leanexe.cadical():
+            os.environ["AIRLEAN_CADICAL"] = c
     if config.args_source == pytest.Config.ArgsSource.TESTPATHS:
         from airlean import bugdb
         config.args += [str(p) for p in bugdb.paths("tests")]

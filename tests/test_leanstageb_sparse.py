@@ -46,11 +46,28 @@ GEN_READ = """  %q = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
   ret void"""
 
 
+def _norm_extra_multifill(got_view, want_view):
+    """Lean's finder (#287) taints loads from same-SIMD-group SUSPECT races, which arms
+    multi_fill on sparse buffers; when every fill confirmed ('same') and the legacy Python
+    reference did not run multi_fill, strip the confirmed multi_fill tag for parity comparison."""
+    out = []
+    for g, w in zip(got_view, want_view):
+        gd, wd = g[-1], w[-1]
+        if "multi_fill" in gd and "multi_fill" not in wd:
+            mf = gd["multi_fill"]
+            assert mf and all(v == "same" for v in mf.values()), mf
+            gd = {k: v for k, v in gd.items() if k != "multi_fill"}
+            g = (*g[:-1], gd)
+        out.append(g)
+    return out
+
+
 def _same(m, d, opt=None):
     want = run_dispatch(m, d, options=opt)
     got = leanstageb.run_dispatch(air_file(m), d, options=opt)
     assert not (got.unsupported or "").startswith(leanstageb.NOT_TAKEN), got.unsupported
-    assert _view(got) == _view(want)
+    gv, wv = _view(got), _view(want)
+    assert len(gv) == len(wv) and _norm_extra_multifill(gv, wv) == wv
     assert got.threadgroups_run == want.threadgroups_run and got.steps == want.steps
     return got
 
