@@ -27,7 +27,9 @@ Commands:
   explain  REC.jsonl --seq N [--finding K] [--patch] a finding's witness thread, instruction by instruction
   env      [--out REC.jsonl]                       shell lines that record what the shell runs next
   perf     REC.jsonl [--no-gpu]                    performance facts (GPU time per launch), not findings
+  diagnose REC.jsonl [--json]                      non-tier operational diagnostics (leaks, allocator pressure)
   prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/prove.md)
+  completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
 
 Always name the interpreter: `airlean check -- .venv/bin/python my_script.py`, not
 `airlean check my_script.py`. `-c CODE` instead of `-- ...` runs a line of Python.
@@ -36,6 +38,7 @@ Developer commands (AIRLean's own testing and bug hunting):
   suite           record / analyse a library's own test files
   regress         known-bug regression
   fuzz            API fuzzer (GPU against a reference)
+  fuzz-model      model-level mutation fuzzer (random-weight models)
   fuzzsan         fuzzer edge cases under the analysis stages
   upstream-check  does MLX HEAD still behave the same?
   repro           user-level repros of found bugs (known|candidates)

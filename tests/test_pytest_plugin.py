@@ -13,6 +13,14 @@ from airlean.dispatch import DEFINITE, SUSPECT, Finding
 pytest_plugins = ["pytester"]
 
 
+@pytest.fixture(autouse=True)
+def _clear_outer_xdist_env(monkeypatch):
+    """When the outer test suite runs under pytest-xdist (-n), strip xdist worker env vars
+    so nested pytester / subprocess pytest runs act as independent top-level sessions."""
+    for k in ("PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID"):
+        monkeypatch.delenv(k, raising=False)
+
+
 def _plugin() -> list:
     """-p for the plugin, unless the installed package registers it already (entry point)."""
     eps = importlib.metadata.entry_points(group="pytest11")
@@ -324,7 +332,9 @@ def test_w4():
 """
     )
     import os
-    env = {**os.environ, "MTLREC_OUT": str(sess / "idle.jsonl"), pytest_plugin.XDIST_DIR: str(sess)}
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID")}
+    env.update({"MTLREC_OUT": str(sess / "idle.jsonl"), pytest_plugin.XDIST_DIR: str(sess)})
     import subprocess
     import sys
     r = subprocess.run(

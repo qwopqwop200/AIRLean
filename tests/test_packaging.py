@@ -122,9 +122,10 @@ def test_version_synced_across_metadata():
     import tomllib
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
     cit_m = re.search(r"^version:\s*(\S+)\s*$", (REPO / "CITATION.cff").read_text(), re.M)
-    chg_m = re.search(r"^##\s+(\S+)\s*$", (REPO / "CHANGELOG.md").read_text(), re.M)
-    assert cit_m and chg_m
-    assert pyproject == cit_m.group(1) == chg_m.group(1)
+    chg_versions = [v for v in re.findall(r"^##\s+(\S+)\s*$", (REPO / "CHANGELOG.md").read_text(), re.M)
+                    if v.lower() != "unreleased"]
+    assert cit_m and chg_versions
+    assert pyproject == cit_m.group(1) == chg_versions[0]
 
 
 def test_bundled_demo_examples_match_repo():

@@ -95,14 +95,16 @@ def test_no_python_fallback(tree, monkeypatch):
 def test_doctor_names_who_decides(tree, monkeypatch):
     monkeypatch.setattr(leanexe, "EXES", {"x": "this", "y": "that"})
     head, y = doctor.lean()
-    assert head.lines() == ["ok    Lean deciders: 1 of 2 built and current (x)"]
+    assert head.lines() == [
+        f"ok    Lean deciders: 1 of 2 built and current (sources sha256:{leanexe.sources_hash()[:12]}) (x)"
+    ]
     assert y.status == doctor.FAIL and y.lines() == [
         "fail  Lean decider y: no y: runs that need it (that) stop with exit 4",
         "      fix: run `airlean setup --lean`"]
 
 
-ECHO = """import os, sys
-open(os.environ["STARTS"], "a").write("start\\n")
+ECHO = """import sys
+open({starts!r}, "a").write("start\\n")
 for line in sys.stdin:
     line = line.rstrip("\\n")
     if line == "die":
@@ -121,10 +123,9 @@ def echo(tmp_path, monkeypatch):
     """An executable that answers each line (a line starting with + continues a request) with
     `ok LINE`; STARTS gets one line per process start."""
     exe = tmp_path / "echo"
-    (tmp_path / "echo.py").write_text(ECHO)
+    (tmp_path / "echo.py").write_text(ECHO.format(starts=str(tmp_path / "starts")))
     exe.write_text(f"#!/bin/sh\nexec {sys.executable} {tmp_path / 'echo.py'}\n")
     exe.chmod(0o755)
-    monkeypatch.setenv("STARTS", str(tmp_path / "starts"))
     yield exe
     leanexe.stop_all()
 
@@ -218,9 +219,14 @@ def test_a_wheel_runs_the_executables_built_from_its_sources(tree, tmp_path, mon
     monkeypatch.setattr(build_wheel, "relink", lambda name, out: shutil.copy(leanexe.path(name), out))
     dest = tmp_path / "_lean"
     build_wheel.bundle(dest)
-    assert sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file()) == [
+    got_files = sorted(str(p.relative_to(dest)) for p in dest.rglob("*") if p.is_file())
+    expected_files = [
         "bin/x", "bin/x.airlean", f"lib/{leanexe.SHARED}", "src/A/B.lean", "src/X.lean",
-        "src/lakefile.toml"]
+        "src/lakefile.toml",
+    ]
+    if "bin/cadical" in got_files:
+        expected_files = sorted([*expected_files, "bin/cadical", "bin/cadical.airlean"])
+    assert got_files == expected_files
 
     monkeypatch.setattr(leanexe, "BUNDLED", True)
     monkeypatch.setattr(leanexe, "LEAN", dest / "src")
@@ -266,5 +272,8 @@ def test_wheel_bundle_reproducible_across_two_builds():
     bw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bw)
     hashes = bw.verify_reproducible(("verdictcheck",))
-    assert set(hashes) == {f"lib/{leanexe.SHARED}", "bin/verdictcheck", "bin/verdictcheck.airlean"}
+    expected_keys = {f"lib/{leanexe.SHARED}", "bin/verdictcheck", "bin/verdictcheck.airlean"}
+    if "bin/cadical" in hashes:
+        expected_keys |= {"bin/cadical", "bin/cadical.airlean"}
+    assert set(hashes) == expected_keys
     assert all(len(h) == 64 for h in hashes.values())

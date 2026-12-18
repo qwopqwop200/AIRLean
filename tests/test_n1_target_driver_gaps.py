@@ -161,4 +161,4 @@ def test_ggml_extended_quant_tbo_and_cli_flags(monkeypatch, tmp_path: Path, caps
     rc = ggml.main(["--tag", "missing_bin", "--bin", str(tmp_path / "nobin"), "--runs", "s15m_q4_k", "--no-analyze"])
     assert rc == 4
     log_txt = (tmp_path / "targets" / "llamacpp" / "missing_bin" / "driver.log").read_text(encoding="utf-8")
-    assert "ggml binary not found" in log_txt
+    assert "ggml executable not found" in log_txt

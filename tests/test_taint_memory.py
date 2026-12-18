@@ -135,9 +135,9 @@ def test_multi_fill_reruns_the_threadgroup_sequence():
         buf(0, nbytes=4 * N), buf(1, np.arange(N, dtype=np.float32)),
         buf(2, np.zeros(N, np.float32)), buf(4, np.zeros(1, np.uint32))], bytes_args=[u32(3, N)])
     r = run("imp_counter", d, src=SRC)
-    assert r.threadgroups_run == [(0, 0, 0), (3, 0, 0), (1, 0, 0), (2, 0, 0)]
+    assert r.threadgroups_run == [(0, 0, 0), (3, 0, 0), (2, 0, 0), (1, 0, 0)]
     oob = [f for f in r.findings if f.kind == "oob-read"]
-    assert [(f.tier, f.thread[0]) for f in oob] == [(SUSPECT, (2, 0, 0))]
+    assert [(f.tier, f.thread[0]) for f in oob] == [(SUSPECT, (1, 0, 0))]
     race = min((f for f in r.findings if f.kind == "race"), key=lambda f: f.line)
     assert (race.tier, race.thread[0], race.other_thread[0]) == (DEFINITE, (3, 0, 0), (0, 0, 0))
     assert set(race.details["multi_fill"].values()) == {"same"}

@@ -209,7 +209,7 @@ def test_gpu_gate_flip_rate_report(tmp_path, monkeypatch, capsys):
     seq = iter([snap_a, snap_b, snap_a])
     import types
     fake_case = types.SimpleNamespace(id="C-a", path="san", venv="mlx", control=True)
-    monkeypatch.setattr(gpu_gate, "gate_cases", lambda: [fake_case])
+    monkeypatch.setattr(gpu_gate, "gate_cases", lambda **_kw: [fake_case])
     monkeypatch.setattr(gpu_gate, "snapshot_dir", lambda name: tmp_path)
     (tmp_path / "C-a.json").write_text(json.dumps(snap_a))
     monkeypatch.setattr(bench, "precheck", lambda *a, **kw: None)

@@ -60,7 +60,9 @@ include = ["airlean*"]
 # Lean executables and their sources (_lean/, only in the macOS arm64 wheel: scripts/build_wheel.py)
 "airlean" = ["canary.metal", "examples/*.py", "_lean/**/*"]
 "airlean.record" = ["interpose.m", "build.sh", "pyhook/*.py"]
+"airlean.targets" = ["ggml_bisect_probe.cpp"]
 "airlean.targets.ggml_audit" = ["harness.cpp"]
+"airlean.fuzz" = ["candle_bridge/Cargo.toml", "candle_bridge/src/*.rs"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

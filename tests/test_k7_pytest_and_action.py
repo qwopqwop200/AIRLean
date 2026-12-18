@@ -100,6 +100,8 @@ def test_pytest_plugin_cli_xdist_e2e_exports(tmp_path: Path):
     j_out = tmp_path / "out.json"
     s_out = tmp_path / "out.sarif"
     h_out = tmp_path / "out.html"
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT", "PYTEST_XDIST_TESTRUNUID")}
     proc = subprocess.run(
         [
             sys.executable, "-m", "pytest", "-n", "2",
@@ -111,6 +113,7 @@ def test_pytest_plugin_cli_xdist_e2e_exports(tmp_path: Path):
         ],
         capture_output=True,
         text=True,
+        env=env,
         check=False,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr

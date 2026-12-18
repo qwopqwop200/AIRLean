@@ -6,6 +6,8 @@ import hashlib
 import importlib.util
 from pathlib import Path
 
+import pytest
+
 from airlean import doctor, leanexe
 
 REPO = Path(__file__).resolve().parents[1]
@@ -57,6 +59,7 @@ def test_doctor_checks_cadical_lean_hash_sdist_guidance_and_sandbox(tmp_path: Pa
     assert "elan" in sdist_checks[0].fix and "airlean setup --lean" in sdist_checks[0].fix
 
     # 3. CaDiCaL check reports path, source, and hash (and warns when missing)
+    monkeypatch.setattr(leanexe, "cadical_info", lambda: ("/fake/bin/cadical", "bundled", "a" * 64))
     cad_ok = doctor.cadical_check()
     assert cad_ok.status == doctor.OK and "sha256:" in cad_ok.detail
     monkeypatch.setattr(leanexe, "cadical_info", lambda: ("", "missing", ""))
@@ -71,6 +74,8 @@ def test_doctor_checks_cadical_lean_hash_sdist_guidance_and_sandbox(tmp_path: Pa
 def test_build_wheel_bundles_cadical_reproducibly(tmp_path: Path):
     """`build_wheel.bundle` copies `cadical` + `cadical.airlean` alongside a single target
     and `verify_reproducible` confirms byte-identical hashes across two bundles."""
+    if not leanexe.cadical():
+        pytest.skip("cadical not installed on PATH")
     bw = _load_build_wheel()
     hashes = bw.verify_reproducible(names=("verdictcheck",))
     assert "bin/cadical" in hashes and len(hashes["bin/cadical"]) == 64

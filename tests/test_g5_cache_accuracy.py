@@ -123,6 +123,7 @@ def test_blob_launch_key_avoids_decompression(tmp_path: Path, monkeypatch):
 
 
 def test_split_ctx_a_ctx_b_preserves_independent_hits(tmp_path: Path, monkeypatch):
+    monkeypatch.delenv("AIRLEAN_NO_GPU", raising=False)
     monkeypatch.setattr(cache, "ROOT", tmp_path / "cache")
     ran_a, ran_b = [], []
 
