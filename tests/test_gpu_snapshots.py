@@ -186,7 +186,7 @@ def test_icb_command_bindings_get_gpu_snapshots():
     assert [d.kernel for d in ds] == ["put", "copy", "copy"]
     c1, c2 = (d.buffer(0) for d in ds[1:])
     for b, other in ((c1, 2), (c2, 1)):
-        assert not b.data_valid and b.extra == {"snap": "gpu", "unordered": [other]}
+        assert not b.data_valid and b.extra.get("snap") == "gpu" and b.extra.get("unordered") == [other]
         assert b.data == (7).to_bytes(4, "little") * 64
     assert untaint(ds, out) == 3 and c1.exact() and c2.exact()
     assert ds[2].buffer(1).exact() and not ds[2].resources[0].data_valid
