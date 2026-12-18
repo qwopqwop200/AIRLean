@@ -66,6 +66,13 @@ class _State:
     keep: bool
     worker_id: Optional[str] = None
     session_dir: Optional[Path] = None   # shared xdist session root (cleaned by controller only)
+    json_out: Optional[str] = None
+    sarif_out: Optional[str] = None
+    html_out: Optional[str] = None
+    no_gpu: bool = False
+    no_hazard: bool = False
+    quick: bool = False
+    suppress_file: Optional[str] = None
     n: int = 0
     results: list = field(default_factory=list)     # (nodeid, Analysis or None, error text)
     timings: list = field(default_factory=list)     # (nodeid, test_s, analyse_s)
@@ -83,6 +90,20 @@ def pytest_addoption(parser):
                 help="finding tiers that fail a test, comma-separated (default: confirmed,definite)")
     g.addoption("--airlean-keep", action="store_true",
                 help="keep the per-test recordings (deleted after their analysis by default)")
+    g.addoption("--airlean-json", default=None, metavar="FILE",
+                help="write aggregated schema-v1 findings JSON with per-test nodeid attribution")
+    g.addoption("--airlean-sarif", default=None, metavar="FILE",
+                help="write aggregated SARIF 2.1.0 report across checked tests")
+    g.addoption("--airlean-html", default=None, metavar="FILE",
+                help="write aggregated standalone offline HTML report across checked tests")
+    g.addoption("--airlean-no-gpu", action="store_true",
+                help="disable Stage A GPU replay during per-test analysis")
+    g.addoption("--airlean-no-hazard", action="store_true",
+                help="disable inter-dispatch hazard analysis during per-test analysis")
+    g.addoption("--airlean-quick", action="store_true",
+                help="use quick/sampled mode for per-test analysis")
+    g.addoption("--airlean-suppress", default=None, metavar="FILE",
+                help="suppression TOML file applied to findings during per-test analysis")
 
 
 def pytest_configure(config):
@@ -144,9 +165,22 @@ def _restart(config) -> None:
     os.execve(sys.executable, [sys.executable, "-m", "pytest", *config.invocation_params.args], env)
 
 
+def _state_opts(config) -> dict:
+    return dict(
+        json_out=config.getoption("airlean_json"),
+        sarif_out=config.getoption("airlean_sarif"),
+        html_out=config.getoption("airlean_html"),
+        no_gpu=bool(config.getoption("airlean_no_gpu")),
+        no_hazard=bool(config.getoption("airlean_no_hazard")),
+        quick=bool(config.getoption("airlean_quick")),
+        suppress_file=config.getoption("airlean_suppress"),
+    )
+
+
 def _start(config, tiers) -> None:
     wid = _worker_id(config)
     xdir = os.environ.get(XDIST_DIR)
+    opts = _state_opts(config)
     if wid is not None:
         # xdist worker: isolate all recordings and idle/scratch files in a worker subfolder.
         from . import api
@@ -158,7 +192,7 @@ def _start(config, tiers) -> None:
         config.stash[STATE] = _State(
             wfolder, wmain, owned=True, fail_on=tiers,
             keep=config.getoption("airlean_keep"),
-            worker_id=wid, session_dir=sess,
+            worker_id=wid, session_dir=sess, **opts,
         )
         return
     folder = os.environ.pop(REEXEC, None)      # not for pytest runs the tests start
@@ -175,6 +209,7 @@ def _start(config, tiers) -> None:
         config.getoption("airlean_keep"),
         worker_id=None,
         session_dir=sess if _is_xdist_controller(config) else None,
+        **opts,
     )
 
 
@@ -208,8 +243,31 @@ def pytest_runtest_call(item):
     return result
 
 
+def _serialize_finding(f, nodeid: str, group_id: int) -> dict:
+    from .output import KIND_CWE, finding_fingerprint
+    det = {**(f.details or {}), "test_nodeid": nodeid}
+    item = {
+        "group": group_id,
+        "fingerprint": finding_fingerprint(f),
+        "kind": f.kind,
+        "tier": f.tier,
+        "kernel": f.kernel,
+        "message": f.message,
+        "line": int(f.line or 0),
+        "src": f.src or "",
+        "thread": ([list(f.thread[0]), list(f.thread[1])] if f.thread else None),
+        "other_thread": ([list(f.other_thread[0]), list(f.other_thread[1])] if f.other_thread else None),
+        "address": f.address,
+        "dispatch_origin": f.dispatch_origin or nodeid,
+        "details": det,
+    }
+    if info := KIND_CWE.get(f.kind):
+        item["cwe"], item["security_severity"] = info
+    return item
+
+
 def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float, analyse_s: float) -> None:
-    """Append a compact per-test summary row to this xdist worker's summary file."""
+    """Append a compact per-test summary row (including serialized findings) to this xdist worker's file."""
     if not st.worker_id or st.session_dir is None:
         return
     row = {
@@ -218,6 +276,7 @@ def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float
         "error": err,
         "test_s": round(test_s, 6),
         "analyse_s": round(analyse_s, 6),
+        "findings": [],
     }
     if res is not None:
         row.update(
@@ -226,11 +285,133 @@ def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float
             suspect=sum(f.tier == "suspect" for f in res.findings),
             launches=int(res.coverage.launches),
             full=int(res.coverage.full),
+            not_analysed=dict(res.coverage.not_analysed),
             notes=list(res.status.notes()),
+            findings=[_serialize_finding(f, nodeid, i + 1) for i, f in enumerate(res.findings)],
         )
     summary_file = st.session_dir / f"summary-{st.worker_id}.jsonl"
     with summary_file.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
+def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
+    """Build a schema-v1 `airlean-findings` document aggregating all checked tests (serial or xdist)."""
+    from . import __version__
+    from .output import _suppressed
+    all_findings: list[dict] = []
+    notes: list[str] = []
+    launches = 0
+    full = 0
+    not_analysed_counts: dict[str, int] = {}
+    tests_meta: list[dict] = []
+    gid = 1
+
+    if worker_rows:
+        for row in worker_rows:
+            nodeid = str(row.get("nodeid", "<test>"))
+            if row.get("error"):
+                notes.append(f"{nodeid}: {row['error']}")
+            launches += int(row.get("launches", 0) or 0)
+            full += int(row.get("full", 0) or 0)
+            for k, v in (row.get("not_analysed") or {}).items():
+                not_analysed_counts[k] = not_analysed_counts.get(k, 0) + int(v)
+            for n in row.get("notes") or ():
+                notes.append(f"{nodeid}: {n}")
+            f_list = list(row.get("findings") or ())
+            for item in f_list:
+                item = dict(item)
+                item["group"] = gid
+                gid += 1
+                all_findings.append(item)
+            tests_meta.append({
+                "nodeid": nodeid,
+                "worker": row.get("worker"),
+                "launches": int(row.get("launches", 0) or 0),
+                "full": int(row.get("full", 0) or 0),
+                "findings": len(f_list),
+                "test_s": float(row.get("test_s", 0.0)),
+                "analyse_s": float(row.get("analyse_s", 0.0)),
+            })
+    else:
+        timings_by_node = {nid: (ts, ans) for nid, ts, ans in st.timings}
+        for nodeid, res, err in st.results:
+            ts, ans = timings_by_node.get(nodeid, (0.0, 0.0))
+            if res is None:
+                notes.append(f"{nodeid}: {err}")
+                tests_meta.append({"nodeid": nodeid, "launches": 0, "full": 0, "findings": 0,
+                                   "test_s": round(ts, 6), "analyse_s": round(ans, 6)})
+                continue
+            launches += int(res.coverage.launches)
+            full += int(res.coverage.full)
+            for k, v in (res.coverage.not_analysed or {}).items():
+                not_analysed_counts[k] = not_analysed_counts.get(k, 0) + int(v)
+            for n in res.status.notes():
+                notes.append(f"{nodeid}: {n}")
+            for f in res.findings:
+                all_findings.append(_serialize_finding(f, nodeid, gid))
+                gid += 1
+            tests_meta.append({
+                "nodeid": nodeid,
+                "launches": int(res.coverage.launches),
+                "full": int(res.coverage.full),
+                "findings": len(res.findings),
+                "test_s": round(ts, 6),
+                "analyse_s": round(ans, 6),
+            })
+
+    has_fail = any(f["tier"] in st.fail_on and not _suppressed(f) for f in all_findings)
+    exit_code = 1 if has_fail else (3 if notes else 0)
+    return {
+        "schema": "airlean-findings",
+        "schema_version": 1,
+        "airlean_version": __version__,
+        "environment": {},
+        "cwd": str(Path.cwd()),
+        "exit_code": exit_code,
+        "notes": notes,
+        "stats": {"tests": tests_meta, "test_count": len(tests_meta)},
+        "coverage": {
+            "launches": launches,
+            "full": full,
+            "sampled": [],
+            "time_limited": [],
+            "generated_inputs": 0,
+            "represented": 0,
+            "not_analysed": not_analysed_counts,
+            "inter_dispatch": "off" if st.no_hazard else "checked",
+            "gpu_validation": "off" if st.no_gpu else "on",
+            "recording": [],
+            "recorder": [],
+            "recorder_counts": {},
+        },
+        "findings": all_findings,
+        "not_analysed": [],
+    }
+
+
+def _write_exports(st: _State, worker_rows: list[dict]) -> list[str]:
+    """Write requested `--airlean-json`, `--airlean-sarif`, and `--airlean-html` files."""
+    if not (st.json_out or st.sarif_out or st.html_out):
+        return []
+    from . import htmlreport, output
+    doc = _build_session_doc(st, worker_rows)
+    written: list[str] = []
+    if st.json_out:
+        p = Path(st.json_out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(doc, indent=1) + "\n", encoding="utf-8")
+        written.append(f"json: {p}")
+    if st.sarif_out:
+        p = Path(st.sarif_out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(output.sarif(doc), indent=1) + "\n", encoding="utf-8")
+        written.append(f"sarif: {p}")
+    if st.html_out:
+        p = Path(st.html_out)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(htmlreport.html_report(doc), encoding="utf-8")
+        written.append(f"html: {p}")
+    return written
 
 
 def _load_worker_summaries(session_dir: Optional[Path]) -> list[dict]:
@@ -250,14 +431,27 @@ def _load_worker_summaries(session_dir: Optional[Path]) -> list[dict]:
 
 def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, begin_s: float = 0.0) -> None:
     """Analyse the test's recording; fail the test on findings at the fail-on tiers."""
-    from . import api
+    from . import api, config as cfgmod
+    from .analyze import Options
     from .errors import ToolError
+    from .output import _suppressed
     t_an0 = time.perf_counter()
     scratch = st.folder / "scratch.jsonl"
     res, err = None, ""
     try:
         api.end(scratch)
-        res = api.analyse(rec)
+        opts = Options(
+            workers=1,
+            gpu=not st.no_gpu,
+            hazard=not st.no_hazard,
+            threadgroups="sample" if st.quick else "auto",
+        )
+        res = api.analyse(rec, options=opts)
+        if res is not None:
+            for f in res.findings:
+                f.details = {**(f.details or {}), "test_nodeid": item.nodeid}
+            if st.suppress_file:
+                cfgmod.suppress(res.findings, st.suppress_file)
     except Exception as e:  # noqa: BLE001 - a crash of AIRLean is its failure (exit 4), not the test's error
         why = e if isinstance(e, ToolError) else f"{type(e).__name__}: {e}"
         err = f"AIRLean could not analyse this test's GPU work: {why}"
@@ -273,9 +467,8 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
     st.timings.append((item.nodeid, test_s, analyse_s))
     _record_worker_summary(st, item.nodeid, res, err, test_s, analyse_s)
     text = _text(res, err)
-    # a finding at the fail-on tiers, or an analysis AIRLean could not finish (exit 4 on the
-    # command line), fails the test
-    bad = err or [f for f in res.findings if f.tier in st.fail_on] or res.status.tool_failures
+    # a finding at the fail-on tiers (unless suppressed), or an analysis AIRLean could not finish, fails the test
+    bad = err or [f for f in res.findings if f.tier in st.fail_on and not _suppressed({"details": f.details})] or res.status.tool_failures
     if bad and not failed:
         pytest.fail(text, pytrace=False)
     if text:
@@ -329,6 +522,8 @@ def pytest_terminal_summary(terminalreporter, config):
         tr.write_line(f"{len(worker_rows)} test(s) checked across {len(workers)} xdist worker(s); recordings "
                       + (f"kept in {loc}" if st.keep else "deleted"))
         tr.write_line(f"overhead: {total_test:.2f}s test, {total_an:.2f}s analysis")
+        for exp in _write_exports(st, worker_rows):
+            tr.write_line(f"report written ({exp})")
         return
 
     for nodeid, res, err in st.results:
@@ -346,6 +541,8 @@ def pytest_terminal_summary(terminalreporter, config):
     tr.write_line(f"{len(st.results)} test(s) checked; recordings "
                   + (f"kept in {st.folder}" if st.keep else "deleted"))
     tr.write_line(f"overhead: {total_test:.2f}s test, {total_an:.2f}s analysis")
+    for exp in _write_exports(st, []):
+        tr.write_line(f"report written ({exp})")
 
 
 def pytest_unconfigure(config):
