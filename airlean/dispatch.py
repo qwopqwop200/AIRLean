@@ -467,7 +467,7 @@ def load_jsonl(path: str, notes: Optional[list] = None) -> list:
 # --------------------------------------------------------------------------- findings
 
 # Finding kinds (stable identifiers):
-KINDS = {
+KINDS = frozenset({
     "oob-read", "oob-write",              # access outside the bound buffer / alloca / tg memory
     "oob-tensor",                          # value read outside the bound tensor's storage but inside
                                            # its (larger) MTLBuffer reaches an observable use
@@ -517,7 +517,7 @@ KINDS = {
     "kernel-build-failed",                 # Metal library/pipeline compilation failed and exited the program
     "kernel-identity-mismatch",            # dispatched pipeline source does not match custom/JIT kernel call
     "unsupported",                         # construct outside the modelled subset (not a bug)
-}
+})
 
 # Confidence tiers. Only CONFIRMED and DEFINITE are reported as bugs by default.
 CONFIRMED = "confirmed"   # observed on the real GPU (wrong output, validation fault, hang)

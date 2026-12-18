@@ -295,10 +295,18 @@ runs:
           exit 2
         fi
 
-        # capability probe: when doctor fails (no Apple GPU, e.g. a hosted runner's paravirtual
-        # device), fail immediately if require-gpu=true, else degrade to --no-gpu
+        # capability probe: check `airlean doctor --json` so non-GPU tool failures (e.g. missing
+        # Lean deciders) exit 4 instead of being mistaken for a missing Apple GPU.
         degraded=()
-        if ! airlean doctor > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1; then
+        doctor_json="$RUNNER_TEMP/airlean-doctor.json"
+        if ! airlean doctor --json "$doctor_json" > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1; then
+          doc_rc=$?
+          doctor_kind="$(python3 -c 'import json, sys; doc = json.load(open(sys.argv[1], encoding="utf-8")); cs = doc.get("checks") or []; print("no-gpu" if any(c.get("status") == "fail" and c.get("what") == "GPU" for c in cs) and not any(c.get("status") == "fail" and c.get("what") != "GPU" for c in cs) else "tool-fail")' "$doctor_json" 2>/dev/null || echo tool-fail)"
+          if [ "$doctor_kind" != "no-gpu" ]; then
+            echo "::error title=AIRLean::airlean doctor failed a non-GPU readiness check (exit $doc_rc)"
+            cat "$RUNNER_TEMP/airlean-doctor.txt" >&2
+            exit "$doc_rc"
+          fi
           if [ "${REQUIRE_GPU:-false}" = "true" ]; then
             echo "::error title=AIRLean::require-gpu is true but airlean doctor reported no usable Apple GPU"
             cat "$RUNNER_TEMP/airlean-doctor.txt" >&2
@@ -317,7 +325,7 @@ runs:
           else
             degraded=(--no-gpu)
           fi
-          { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` failed)"; echo '```'
+          { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` reported no Apple GPU)"; echo '```'
             cat "$RUNNER_TEMP/airlean-doctor.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
         fi
 

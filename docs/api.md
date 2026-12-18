@@ -139,9 +139,10 @@ recorder knows (PyTorch) wins over an annotation on the same binding.
 
 `airlean.client` calls these C functions of the recorder dylib (`airlean/record/interpose.m`).
 A C or C++ program can call them through `dlsym(RTLD_DEFAULT, "mtlrec_mark")`, which needs no
-link dependency and finds nothing when the program is not recorded. There is no header: the
-signatures below are the C interface, frozen like the Python API. The recorder's other exported
-functions are internal (the Python hook calls them).
+link dependency and finds nothing when the program is not recorded. There is no header: the signatures below are the C interface, frozen like the Python API.
+The recorder's other exported functions (`mtlrec_extent_push`, `mtlrec_extent_pop`, and
+`mtlrec_extent_out`, used by `airlean/record/pyhook/_airlean_torch_extents.py`) are internal and
+not part of the frozen C API.
 
 | Function | What |
 |---|---|

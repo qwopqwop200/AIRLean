@@ -53,7 +53,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/gpu/`, `gpucheck.py` | stage A, GPU replay |
 | `airlean/leanstageb.py`, `leanexe.py` | the calls into the Lean executables |
 | `airlean/hazard/`, `symb/`, `fuzz/` | inter-dispatch hazards, stage C search, the fuzzer |
-| `airlean/bugdb.py`, `bugdb/` | one folder per public known bug (see below) |
+| `airlean/bugdb.py`, `bugdb/` | public known-bug registry (currently inline in `airlean/bugdb.py`; optional per-bug folders live under `bugdb/`, see `bugdb/README.md`) |
 | `lean/AIRLean/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`) and proofs |
 | `tests/` | unit, golden and GPU tests; `tests/*_ref*` and `tests/*_reference.py` are the old Python engines, kept only as test references |
 | `docs/` | user and contributor docs; [docs/README.md](docs/README.md) is the index |
@@ -76,8 +76,9 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - No `sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`,
   `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or `debug.*`
   options; `scripts/lean_forbidden.py lean` must exit 0 (`clean`).
-- Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add each new theorem
-  listed in [docs/lean.md](docs/lean.md) to `lean/AxiomAudit.lean`.
+- Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add new headline
+  theorems to `lean/AxiomAudit.lean` (which also audits every constant in the compiled `AIRLean`
+  library) and document them in [docs/lean.md](docs/lean.md).
 
 **Bugs in other projects**
 - Do not name or describe a library bug that is not yet public upstream in any committed file,

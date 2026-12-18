@@ -44,9 +44,28 @@ cd lean && lake build NAME   # one test-only executable or the generator
 ```
 
 `lean/` is a Lake project on Lean 4.34.1 with no dependency beyond Lean core (no Mathlib).
-[lean/README.md](../lean/README.md) lists its executables: the production ones of
-`airlean.leanexe.EXES` (the lakefile's `defaultTargets`, built by `airlean setup --lean` and a
-plain `lake build`), the test-only ones and the generator `boundsgen`. `airlean/leanexe.py`
+[lean/README.md](../lean/README.md) lists all 23 `lean_exe` targets:
+
+- **12 runtime deciders** (`airlean.leanexe.EXES`, the lakefile's `defaultTargets`, built by
+  `airlean setup --lean` and `lake build`):
+  - **8 verdict-sealing executables** (write `AIRLEAN_SEAL_LOG` records verified by
+    `verdictcheck`): `verdictcheck`, `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`,
+    `symbcheck`, `fuzzcheck`, and `airlean-check`;
+  - **4 evaluator / prover / checker deciders** (re-checked via `airlean-check` / `verdictcheck`
+    or standalone prove/overflow CLI): `leaneval`, `monitorcheck`, `overflowcheck`, and
+    `proveCheck`.
+- **11 test-only / code-generation executables** (outside `EXES` and `defaultTargets`, not
+  shipped in wheels): `accesscheck`, `evaltest`, `memcheck`, `recread`, `intcheck`, `boundsgen`,
+  `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, and `symbenum`.
+
+To reproduce the axiom audit counts directly on any checkout, run
+`cd lean && lake env lean AxiomAudit.lean` (audits both the representative listed theorems and
+every constant in the compiled `AIRLean` library). Note that guard-level lemmas in
+`Verdict/Guards.lean` (such as `violation_rule`, `diffexec_pass`, and `gpu_validation_pass`) are
+rule-restatement theorems proving properties of the Lean guard predicates themselves rather than
+end-to-end hardware soundness.
+
+`airlean/leanexe.py`
 locates each executable and checks that it is current (`leanexe.require`); most callers run it
 through `leanexe.run`, while `verify.py`, `leanstageb.py` and `prove.py` start
 their own process. An executable is current when `lake build --no-build` says so (lake's content

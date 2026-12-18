@@ -14,8 +14,8 @@ Commands:
            [--older-than DAYS] [--yes]
   rec      info|validate|rotate|pack|unpack ...    describe, check, rotate, or pack a recording
   verify   CERT.json ...                           re-check witness certificates (analyze --witness)
-  report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit or
-                                                   GitHub annotations
+  report   FINDINGS.json --format FMT[:FILE]       convert a findings document to SARIF, JUnit,
+                                                   GitHub annotations, Markdown, HTML or suppress TOML
   diff     A.json B.json [--json [FILE]]           compare two findings documents: added, resolved,
                                                    tier moves, and coverage changes
   merge    SHARD.json ... [-o OUT.json]            merge sharded `analyze --shard I/N` JSON reports

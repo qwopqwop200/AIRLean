@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/doctor-v1.json",
   "title": "AIRLean doctor document, schema version 1",
   "description": "What `airlean doctor --json [FILE]` writes: environment and readiness checks.",
   "type": "object",

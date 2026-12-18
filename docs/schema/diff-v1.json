@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/diff-v1.json",
   "title": "AIRLean diff document, schema version 1",
   "description": "What `airlean diff A.json B.json --json` writes: added, resolved, tier-changed, and unchanged findings plus coverage deltas between two schema-v1 findings documents.",
   "type": "object",

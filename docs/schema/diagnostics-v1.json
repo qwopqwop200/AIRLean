@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/diagnostics-v1.json",
   "title": "AIRLean non-tiered diagnostics document, schema version 1",
   "description": "What `airlean diagnose REC --json` writes: non-tiered operational diagnostics (B10 GPU timeouts, B11 resource growth, B14 kernel-selection nondeterminism, zero-work dispatches, threadgroup underutilization, command buffer fragmentation). Never carries bug tiers or changes analysis exit status.",
   "type": "object",
@@ -15,14 +16,9 @@
         "required": ["channel", "tiered", "summary", "details"],
         "properties": {
           "channel": {
-            "enum": [
-              "gpu-timeout",
-              "resource-growth",
-              "kernel-selection-nondeterminism",
-              "zero-work-dispatch",
-              "threadgroup-underutilization",
-              "command-buffer-fragmentation"
-            ]
+            "type": "string",
+            "minLength": 1,
+            "description": "Diagnostic channel identifier (known in 1.0: gpu-timeout, resource-growth, kernel-selection-nondeterminism, zero-work-dispatch, threadgroup-underutilization, command-buffer-fragmentation; new channels may be added compatibly in 1.x)."
           },
           "tiered": {"const": false},
           "summary": {"type": "string"},

@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/recording-v2.json",
   "title": "AIRLean recording line schemas, format 2.x",
   "description": "JSON Schema (Draft 2020-12) for every JSONL line type of an AIRLean format 2.x recording (docs/recording-format.md): dispatch lines (REC), meta lines (REC.meta.jsonl), ordering event lines (REC.events.jsonl), GPU snapshot / ICB range lines (REC.gpu.jsonl), and after-completion lines (REC.after.jsonl). Minor 2.x releases may add optional fields; readers ignore unknown keys.",
   "oneOf": [
