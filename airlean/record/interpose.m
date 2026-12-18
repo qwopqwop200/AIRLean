@@ -5608,11 +5608,13 @@ static id<MTLBuffer> tensor_plane_backing_buf(id obj, NSInteger plane, NSUIntege
             id raw = ((id (*)(id, SEL))objc_msgSend)(obj, @selector(auxiliaryPlanes));
             if ([raw isKindOfClass:[NSArray class]]) {
                 for (id ap in (NSArray *)raw) {
-                    if ([ap respondsToSelector:@selector(planeType)] && (NSInteger)[ap planeType] == plane) {
-                        id b = [ap respondsToSelector:@selector(buffer)] ? [ap buffer] : nil;
+                    if ([ap respondsToSelector:@selector(planeType)] &&
+                        ((NSInteger (*)(id, SEL))objc_msgSend)(ap, @selector(planeType)) == plane) {
+                        id b = [ap respondsToSelector:@selector(buffer)]
+                            ? ((id (*)(id, SEL))objc_msgSend)(ap, @selector(buffer)) : nil;
                         if (b && [b conformsToProtocol:@protocol(MTLBuffer)]) {
                             if (outOff && [ap respondsToSelector:@selector(bufferOffset)])
-                                *outOff = (NSUInteger)[ap bufferOffset];
+                                *outOff = ((NSUInteger (*)(id, SEL))objc_msgSend)(ap, @selector(bufferOffset));
                             return (id<MTLBuffer>)b;
                         }
                     }

@@ -2455,9 +2455,12 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
       let use := ((findingJson names info prep.allocas r.ovf f).getObjValD "fact").getObjValD "use"
       Json.arr #[f.useLine, use, f.originLine, !f.definite || !f.note.isEmpty, k, o.off, o.bytes]
     let simd : List (String × Json) := match r.pf with
-      | some pf => [("simd", Json.arr (pf.lines.toArray.map fun ((sp, line, w), c) =>
+      | some pf =>
+        let rows := pf.lines.toArray.qsort fun ((s1, l1, w1), _) ((s2, l2, w2), _) =>
+          if s1 != s2 then s1 < s2 else if l1 != l2 then l1 < l2 else (!w1 && w2)
+        [("simd", Json.arr (rows.map fun ((sp, line, w), c) =>
           Json.arr (#[(sp : Json), line, w] ++ c.map (fun (x : Nat) => (x : Json))))),
-          ("simd_dropped", pf.dropped)]
+         ("simd_dropped", pf.dropped)]
       | none => []
     pure ([("access", ← hzOut dir s hzTrack r m), ("unwritten", Json.arr uses),
           ("mw_saturated", decide (r.mw > Finder.mwBudget)), ("timed_out", timedOut)] ++ simd)

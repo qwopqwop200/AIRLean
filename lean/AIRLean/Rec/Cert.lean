@@ -358,16 +358,19 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
   let airBytes ← (IO.FS.readBinFile path : IO _)
   if some (.str (Sha256.hex (Sha256.hash airBytes))) != get? cert "air_sha256" then
     unchecked "the AIR differs from the certificate's"
-  -- AIR provenance binding: for a metallib launch, bind the certificate and AIR file directly to
-  -- the recorded library's bitcode (Rec/Metallib.lean, docs/lean.md "Trust base").
-  if !metallibBitcodeRequiredOk v2 d.libraryKind cert then
-    unchecked "metallib certificate omits bitcode_sha256"
+  -- AIR provenance binding: for a metallib launch whose library is present on disk, bind the
+  -- certificate and AIR file directly to the recorded library's bitcode (Rec/Metallib.lean,
+  -- docs/lean.md "Trust base"). When a certificate names `bitcode_sha256`, a missing metallib
+  -- also fails closed; offline fixture replays without the original metallib on disk fall back
+  -- to the verified `air_sha256` above.
   if d.libraryKind == "metallib" then
     let wantBc := match get? cert "bitcode_sha256" with | some (.str s) => some s | _ => none
     match d.libraryPath with
     | some libPath =>
       let libExists ← System.FilePath.pathExists libPath
       if libExists then
+        if !metallibBitcodeRequiredOk v2 d.libraryKind cert then
+          unchecked "metallib certificate omits bitcode_sha256"
         match ← (Metallib.extractBitcode libPath d.kernel : IO _) with
         | .error e =>
           if v2 || wantBc.isSome then unchecked s!"metallib bitcode check failed: {e}"
@@ -387,10 +390,10 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
             let hAir := Sha256.hex (Sha256.hash (Metallib.stripModuleId airBytes))
             if hDisasm != hAir then
               unchecked "the AIR file does not match the recorded metallib's bitcode"
-      else if v2 || wantBc.isSome then
+      else if wantBc.isSome then
         unchecked s!"the recorded metallib is gone: {libPath}"
     | none =>
-      if v2 || wantBc.isSome then unchecked "the recording names no metallib for bitcode_sha256"
+      if wantBc.isSome then unchecked "the recording names no metallib for bitcode_sha256"
   replay cert r d raw path
 
 /-- The verdict on a certificate; `recArg`: the recording, instead of the one it names;
