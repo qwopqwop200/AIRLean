@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import posixpath
 import re
 
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT
@@ -112,17 +113,245 @@ def _where(f: dict) -> str:
 
 # --------------------------------------------------------------------------- SARIF
 
+_ABS_FILE_LINE = re.compile(r"(?P<path>/[^:\s]+):(?P<line>\d+)")
+
+
+def _sarif_uri(path: str) -> str | None:
+    """Normalize a source file path to a clean repo-relative POSIX URI for SARIF 2.1.0.
+
+    Absolute paths under the current working directory are relativized; absolute paths
+    outside cwd or `~`-prefixed paths return None so host-local paths never leak.
+    """
+    if not path or path.startswith("~"):
+        return None
+    p = path.replace("\\", "/")
+    if os.path.isabs(p):
+        try:
+            rel = os.path.relpath(os.path.realpath(p), os.path.realpath(os.getcwd())).replace("\\", "/")
+        except ValueError:
+            return None
+        if rel == ".." or rel.startswith("../") or os.path.isabs(rel):
+            return None
+        p = rel
+    norm = posixpath.normpath(p)
+    while norm.startswith("./"):
+        norm = norm[2:]
+    if not norm or norm in (".", "..") or norm.startswith("../") or norm.startswith("/"):
+        return None
+    return norm
+
+
+def _sarif_phys(src: str) -> dict | None:
+    """Return a SARIF `physicalLocation` for `src` (`path:line`) if normalizable, else None."""
+    if not src:
+        return None
+    m = _FILE_LINE.fullmatch(src) or _ABS_FILE_LINE.fullmatch(src)
+    if not m:
+        return None
+    uri = _sarif_uri(m["path"])
+    if not uri:
+        return None
+    line = int(m["line"])
+    if line < 1:
+        return None
+    return {"artifactLocation": {"uri": uri}, "region": {"startLine": line}}
+
+
+def _sarif_loc(kernel: str, src: str = "", message: str = "") -> dict:
+    loc: dict = {}
+    phys = _sarif_phys(src)
+    if phys is not None:
+        loc["physicalLocation"] = phys
+    if kernel:
+        loc["logicalLocations"] = [{"name": kernel, "kind": "function"}]
+    if message:
+        loc["message"] = {"text": message}
+    return loc
+
+
+def _sarif_flow_step(kernel: str, text: str, src: str = "", nesting: int = 0) -> dict:
+    return {"location": _sarif_loc(kernel, src=src, message=text), "nestingLevel": nesting}
+
+
+def _sarif_related_and_flows(f: dict) -> tuple[list[dict], list[dict]]:
+    """Build SARIF 2.1.0 `relatedLocations` and `codeFlows` for multi-site / multi-step findings."""
+    det = f.get("details") or {}
+    kind = f.get("kind", "")
+    kern = f.get("kernel", "")
+    src = f.get("src") or ""
+    line = f.get("line") or 0
+    addr = f.get("address") or ""
+    related: list[dict] = []
+    flows: list[dict] = []
+
+    def add_rel(kernel: str, text: str, rsrc: str = "") -> int:
+        rid = len(related) + 1
+        entry = _sarif_loc(kernel, src=rsrc, message=text)
+        entry["id"] = rid
+        related.append(entry)
+        return rid
+
+    # 1. Intra-kernel race pairs (`race`, `texture-race`)
+    if kind in ("race", "texture-race") and (det.get("other_line") or det.get("other_src")):
+        other_line = det.get("other_line")
+        other_src = det.get("other_src") or ""
+        other_where = other_src or f"AIR line {other_line}"
+        here_where = _where(f) or (f"AIR line {line}" if line else kern)
+        off_note = f" at {addr}" if addr else (
+            f" (word offset {det['word_offset']})" if det.get("word_offset") is not None else ""
+        )
+        add_rel(kern, f"conflicting access at {other_where}{off_note}", rsrc=other_src)
+        flows.append({
+            "message": {"text": f"Conflicting accesses in {kern}{off_note}"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step(kern, f"First access at {here_where}{off_note}", src=src),
+                _sarif_flow_step(kern, f"Conflicting access at {other_where}{off_note}", src=other_src),
+            ]}],
+        })
+
+    # 2. Inter-dispatch hazards (`dispatch-race`)
+    elif kind == "dispatch-race" and ("kernel_a" in det or "seq_a" in det):
+        ka = str(det.get("kernel_a") or det.get("op_a") or kern)
+        kb = str(det.get("kernel_b") or det.get("op_b") or kern)
+        sa, sb = det.get("seq_a"), det.get("seq_b")
+        buf = det.get("buffer") or addr or "buffer"
+        rel_kind = det.get("relation") or "unordered"
+        dirs = "/".join(det.get("directions") or ())
+        conflict = det.get("conflict") or dirs or "conflict"
+        t1 = f"First operation {det.get('op_a', 'dispatch')} {ka} (seq {sa}) accesses {buf}"
+        t2 = f"Unordered operation {det.get('op_b', 'dispatch')} {kb} (seq {sb}) conflicts ({conflict}, {rel_kind}) on {buf}"
+        add_rel(ka, t1, rsrc=det.get("src_a") or "")
+        add_rel(kb, t2, rsrc=det.get("src_b") or "")
+        flows.append({
+            "message": {"text": f"Inter-dispatch {conflict} hazard on {buf} ({rel_kind})"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step(ka, t1, src=det.get("src_a") or ""),
+                _sarif_flow_step(kb, t2, src=det.get("src_b") or ""),
+            ]}],
+        })
+
+    # 3. Host/GPU race (`host-race`)
+    elif kind == "host-race" and ("cpu" in det or "gpu" in det):
+        buf = det.get("buffer") or addr or "buffer"
+        off = det.get("offset")
+        off_s = f"+{off}" if off is not None else ""
+        t_gpu = f"GPU {det.get('gpu', 'access')} in {kern} (cb {det.get('cb')}, seq {det.get('seq')}) on {buf}{off_s}"
+        t_cpu = (f"Concurrent host {det.get('cpu', 'access')} on thread {det.get('tid')} "
+                 f"while cb status={det.get('status')} on {buf}{off_s}")
+        add_rel("<host>", t_cpu)
+        flows.append({
+            "message": {"text": f"Host/GPU race on {buf}{off_s}"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step(kern, t_gpu, src=src),
+                _sarif_flow_step("<host>", t_cpu),
+            ]}],
+        })
+
+    # 4. Use-after-free (`use-after-free`)
+    elif kind == "use-after-free" and "buffer" in det and "cb" in det:
+        buf = det["buffer"]
+        cb = det["cb"]
+        how = det.get("how") or "released"
+        t_rel = f"Buffer {buf} {how} while command buffer {cb} had status {det.get('status')}"
+        t_use = f"Command buffer {cb} accesses {buf} in {kern}"
+        add_rel(kern, t_rel)
+        flows.append({
+            "message": {"text": f"Use-after-free of buffer {buf} in command buffer {cb}"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step("<api>", t_rel),
+                _sarif_flow_step(kern, t_use, src=src),
+            ]}],
+        })
+
+    # 5. Concurrent encoder use (`api-concurrent-use`)
+    elif kind == "api-concurrent-use" and det.get("other_sel"):
+        tids = det.get("tids") or ["?", "?"]
+        t1 = f"Thread {tids[0]} inside {det.get('sel')} on encoder {det.get('enc')}"
+        t2 = f"Thread {tids[1]} concurrently inside {det.get('other_sel')} on encoder {det.get('enc')}"
+        add_rel(kern, t2)
+        flows.append({
+            "message": {"text": f"Concurrent encoder use on encoder {det.get('enc')}"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step(kern, t1),
+                _sarif_flow_step(kern, t2),
+            ]}],
+        })
+
+    # 6. Float-CAS compare (`float-cas-compare`)
+    elif kind == "float-cas-compare" and det.get("cas_line"):
+        cas_src = det.get("cas_src") or ""
+        cas_where = cas_src or f"AIR line {det['cas_line']}"
+        add_rel(kern, f"Float CAS at {cas_where}", rsrc=cas_src)
+        flows.append({
+            "message": {"text": f"Float CAS result compared for equality in {kern}"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step(kern, f"Float CAS at {cas_where}", src=cas_src),
+                _sarif_flow_step(kern, f"Equality check at {_where(f) or f'AIR line {line}'}", src=src),
+            ]}],
+        })
+
+    # 7. NaN / precision lineage (explicit `lineage` / `births` list, or `origin_kernel` / `origin_seq`)
+    lineage = det.get("lineage") or det.get("births")
+    if isinstance(lineage, list) and lineage:
+        steps = []
+        for idx, item in enumerate(lineage):
+            if isinstance(item, dict):
+                sk = str(item.get("kernel") or kern)
+                ssrc = str(item.get("src") or "")
+                sline = item.get("line")
+                msg = str(item.get("message") or item.get("op") or item.get("role") or f"step {idx + 1}")
+                if sline and not ssrc:
+                    msg = f"{msg} (AIR line {sline})"
+                add_rel(sk, msg, rsrc=ssrc)
+                steps.append(_sarif_flow_step(sk, msg, src=ssrc, nesting=0))
+            elif isinstance(item, str):
+                add_rel(kern, item)
+                steps.append(_sarif_flow_step(kern, item))
+        if steps:
+            flows.append({
+                "message": {"text": f"NaN/numeric lineage for {kind} in {kern}"},
+                "threadFlows": [{"locations": steps}],
+            })
+    elif not flows and (det.get("origin_kernel") or det.get("origin_seq") is not None):
+        ok = str(det.get("origin_kernel") or kern)
+        osrc = str(det.get("origin_src") or "")
+        t_orig = f"NaN/Inf origin in {ok}" + (f" (seq {det['origin_seq']})" if det.get("origin_seq") is not None else "")
+        t_here = f"Observed in {kern}" + (f" at {_where(f)}" if _where(f) else "")
+        add_rel(ok, t_orig, rsrc=osrc)
+        flows.append({
+            "message": {"text": f"NaN/Inf propagation from {ok} to {kern}"},
+            "threadFlows": [{"locations": [
+                _sarif_flow_step(ok, t_orig, src=osrc),
+                _sarif_flow_step(kern, t_here, src=src),
+            ]}],
+        })
+
+    return related, flows
+
+
+def _sarif_coverage_summary(cov: dict) -> str:
+    launches = cov.get("launches", 0)
+    full = cov.get("full", 0)
+    parts = [f"Coverage: every threadgroup analysed with exact inputs in {full} of {launches} launches"]
+    if cov.get("gpu_validation"):
+        parts.append(f"GPU validation: {cov['gpu_validation']}")
+    gaps = cov.get("gaps") or {}
+    if isinstance(gaps, dict) and gaps:
+        gap_s = ", ".join(f"{k}: {v}" for k, v in sorted(gaps.items()))
+        parts.append(f"gaps ({gap_s})")
+    return "; ".join(parts)
+
+
 def sarif(doc: dict) -> dict:
     """SARIF 2.1.0: one result per finding. CONFIRMED and DEFINITE are errors, SUSPECT notes;
-    a suppressed finding carries its reason as an external suppression. A finding whose source
-    is a file under the current folder has a physical location, any other a logical one (the
-    kernel)."""
+    a suppressed finding carries its reason as an accepted external suppression. Paths under the
+    working directory are normalized to relative POSIX URIs; multi-site and multi-step findings
+    emit `relatedLocations` and `codeFlows`; coverage is attached to the run."""
     kinds = sorted({f["kind"] for f in doc["findings"]})
     results = []
     for f in doc["findings"]:
-        m = _FILE_LINE.fullmatch(f.get("src") or "")
-        loc = ({"physicalLocation": {"artifactLocation": {"uri": m["path"]},
-                                     "region": {"startLine": int(m["line"])}}} if m else {})
+        phys = _sarif_phys(f.get("src") or "")
+        loc = {"physicalLocation": phys} if phys is not None else {}
         loc["logicalLocations"] = [{"name": f["kernel"], "kind": "function"}]
         det = f.get("details") or {}
         props = {"tier": f["tier"], "kernel": f["kernel"], "group": f.get("group"),
@@ -141,8 +370,13 @@ def sarif(doc: dict) -> dict:
              "locations": [loc],
              "partialFingerprints": {"airlean/v2": _fp(f)},
              "properties": props}
+        related, flows = _sarif_related_and_flows(f)
+        if related:
+            r["relatedLocations"] = related
+        if flows:
+            r["codeFlows"] = flows
         if _suppressed(f):
-            r["suppressions"] = [{"kind": "external", "justification": _suppressed(f)}]
+            r["suppressions"] = [{"kind": "external", "status": "accepted", "justification": _suppressed(f)}]
         results.append(r)
     rules = []
     for k in kinds:
@@ -156,14 +390,28 @@ def sarif(doc: dict) -> dict:
                                   "tags": ["security", f"external/cwe/{cwe.lower()}"]}
         rules.append(rule)
     code = doc["exit_code"]
+    notifications = [{"level": "error", "message": {"text": n}} for n in doc["notes"]]
+    cov = doc.get("coverage")
+    run_props: dict = {}
+    if isinstance(cov, dict):
+        run_props["coverage"] = cov
+        notifications.append({
+            "descriptor": {"id": "airlean/coverage"},
+            "level": "note",
+            "message": {"text": _sarif_coverage_summary(cov)},
+        })
+    run_obj: dict = {
+        "tool": {"driver": {
+            "name": "AIRLean", "version": doc["airlean_version"], "informationUri": REPO_URL,
+            "rules": rules}},
+        "invocations": [{"executionSuccessful": code in (0, 1), "exitCode": code,
+                         "toolExecutionNotifications": notifications}],
+        "results": results,
+    }
+    if run_props:
+        run_obj["properties"] = run_props
     return {"$schema": "https://json.schemastore.org/sarif-2.1.0.json", "version": "2.1.0",
-            "runs": [{"tool": {"driver": {
-                "name": "AIRLean", "version": doc["airlean_version"], "informationUri": REPO_URL,
-                "rules": rules}},
-                "invocations": [{"executionSuccessful": code in (0, 1), "exitCode": code,
-                                 "toolExecutionNotifications": [{"level": "error", "message": {"text": n}}
-                                                                for n in doc["notes"]]}],
-                "results": results}]}
+            "runs": [run_obj]}
 
 
 # --------------------------------------------------------------------------- JUnit
