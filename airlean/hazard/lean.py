@@ -164,14 +164,17 @@ def _budget(t: Trace) -> int:
 
 
 def host_open(t: Trace, dmap: dict, traps: list) -> list:
-    """For each (trap n, op, cb, status, uid, offset): False when Lean finds no host race there
-    whatever the access sets show (the trace orders the two, the command buffer had completed,
-    or uid is the fence word of an MLX fence kernel: HazardPairs.hostTierW on observations that
-    conflict, a tainted access, which needs no recorded byte)."""
+    """For each (trap n, op, cb, status, uid, offset[, write]): False when Lean finds no host
+    race there whatever the access sets show (the trace orders the two, the command buffer had
+    completed, or uid is the fence word of an MLX fence kernel: HazardPairs.hostTierW on
+    observations that conflict, a tainted access, which needs no recorded byte)."""
     if not traps:
         return []
-    rows = [[n, op.n, cb, st, False, True, 2, True, True, 1, 1, 0, 1, False, uid, off]
-            for n, op, cb, st, uid, off in traps]
+    rows = []
+    for item in traps:
+        n, op, cb, st, uid, off = item[:6]
+        write = bool(item[6]) if len(item) > 6 else False
+        rows.append([n, op.n, cb, st, write, True, 2, True, True, 1, 1, 0, 1, False, uid, off])
     return [a != "none" for a in _run(_with_trace(t, dmap, {"host": rows}))["host"]]
 
 

@@ -32,12 +32,16 @@ class SymbResult:
 
 # --------------------------------------------------------------------------- helpers
 
-def _data_sig(d):
+def _data_sig(d) -> str | None:
+    """Content digest for the stage C result cache, or None when an exact buffer exceeds
+    `LIGHT_LIMIT` (skipping the cache instead of colliding on unhashed bytes)."""
     h = hashlib.blake2b(digest_size=12)
     for b in sorted(d.buffers, key=lambda b: b.index):
         h.update(repr((b.index, b.length, b.offset, b.alloc_length, b.buffer_id, b.data_valid,
                        b.logical_length)).encode())
-        if b.data is not None and b.data_valid and len(b.data) <= LIGHT_LIMIT:
+        if b.data is not None and b.data_valid:
+            if len(b.data) > LIGHT_LIMIT:
+                return None
             h.update(b.data)
     return h.hexdigest()
 
@@ -245,11 +249,15 @@ def check_all_threads(ll, d, *, budget_s=30, unroll=64, query_conflicts=QUERY_CO
     reproduced them on the witness threadgroup and Lean proved them."""
     from airlean.pipeline import launch_signature
     st = os.stat(ll)
-    key = (str(ll), st.st_size, st.st_mtime_ns, d.kernel, launch_signature(d),
-           _data_sig(d), budget_s, unroll, query_conflicts, confirm, confirm_budget_s, attempts)
-    hit = _CACHE.get(key) if use_cache else None
+    dsig = _data_sig(d) if use_cache else None
+    key = (
+        (str(ll), st.st_size, st.st_mtime_ns, d.kernel, launch_signature(d),
+         dsig, budget_s, unroll, query_conflicts, confirm, confirm_budget_s, attempts)
+        if dsig is not None else None
+    )
+    hit = _CACHE.get(key) if (use_cache and key is not None) else None
     if hit is not None:
-        return hit
+        return copy.deepcopy(hit)
     symb = {"budget_s": budget_s, "unroll": unroll, "conflicts": query_conflicts,
             "confirm": confirm, "attempts": attempts, "wall_cap": WALL_CAP,
             **({"confirm_budget_s": confirm_budget_s} if confirm_budget_s is not None else {})}
@@ -264,8 +272,8 @@ def check_all_threads(ll, d, *, budget_s=30, unroll=64, query_conflicts=QUERY_CO
     except Exception:  # noqa: BLE001
         sample = None
     res = _result(d, r, "all-threads", sample)
-    if use_cache:
-        _cache_put(key, res)
+    if use_cache and key is not None:
+        _cache_put(key, copy.deepcopy(res))
     return res
 
 

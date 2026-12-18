@@ -953,6 +953,7 @@ class Triage:
                 self.seen[k2]["hits"] += 1
                 return None
             rec = {"id": self._fid(spec, case, m0), "tier": "agree", "lib": spec.lib, "op": spec.name, "dtype": case.dtype,
+                   "layout_bucket": self._layout_bucket(case), "size_bucket": self._size_bucket(case),
                    "case": case.describe()[:400], "mismatch": m0.to_dict(), "hits": 1, "seed": case.seed,
                    "reason": "GPU output equals CPU output on the mismatching elements (reference semantics differ)"}
             self._label_known(rec, kb)
@@ -1003,6 +1004,7 @@ class Triage:
         rec = f.to_dict()
         rec.update({
             "id": fid, "lib": spec.lib, "op": spec.name, "dtype": mcase.dtype, "category": category,
+            "layout_bucket": self._layout_bucket(case), "size_bucket": self._size_bucket(case),
             "versions": versions(spec.lib), "reason": "; ".join(reason), "reproductions": f"{reps}/3",
             "mismatch": mm.to_dict(), "original_mismatch": m0.to_dict(), "original_case": case.describe(),
             "original_seed": case.seed, "minimised_case": mcase.describe(), "minimise_evals": nev,
@@ -1039,6 +1041,10 @@ class Triage:
                         co = call_order.check_pair(spec, prior, case, outdir=self.outdir)
                     if co is not None and co.get("tier") == DP.CONFIRMED:
                         rec["tier"] = DP.CONFIRMED
+                        if co.get("kind"):
+                            rec["kind"] = co["kind"]
+                        if co.get("message"):
+                            rec["message"] = co["message"]
                         rec["repro"] = co["repro"]
                         rec["fresh_process"] = co["fresh_process"]
                         rec["call_order"] = co["details"]

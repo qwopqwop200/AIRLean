@@ -354,11 +354,19 @@ def _fresh_reproduce(lib: str, check_name: str, seed: int) -> str:
         "v = c.run('gpu', int(sys.argv[3])); "
         "print('FRESH ' + json.dumps({'violated': v is not None, 'why': v}))"
     )
-    r = subprocess.run([sys.executable, "-c", code, lib, check_name, str(seed)],
-                       capture_output=True, text=True, timeout=60)
+    try:
+        r = subprocess.run([sys.executable, "-c", code, lib, check_name, str(seed)],
+                           capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        return "TIMEOUT"
+    except OSError as e:
+        return f"ERROR({type(e).__name__})"
     for ln in r.stdout.splitlines():
         if ln.startswith("FRESH "):
-            d = json.loads(ln[6:])
+            try:
+                d = json.loads(ln[6:])
+            except ValueError:
+                return "ERROR(bad-json)"
             return "REPRODUCED" if d.get("violated") else "CLEAN"
     return f"ERROR(rc={r.returncode})"
 
@@ -380,28 +388,41 @@ def run_suite(lib: str, *, seed: int = 0, fresh: bool = True) -> list[dict]:
     """Run all exact random-op invariant checks for `lib`; return finding records for any violations."""
     findings: list[dict] = []
     for chk in checks_for(lib):
-        why = chk.run("gpu", seed)
-        if why is None:
-            continue
-        reps = 1
-        for _ in range(2):
-            if chk.run("gpu", seed) is not None:
-                reps += 1
-        cpu_why = chk.run("cpu", seed)
-        cpu_ok = cpu_why is None
-        fr = _fresh_reproduce(lib, chk.name, seed) if fresh else "SKIPPED"
-        tier, note = judge_violation(chk.invariant, True, reps, cpu_ok, fr)
-        findings.append({
-            "lib": lib,
-            "check": chk.name,
-            "invariant": chk.invariant,
-            "tier": tier,
-            "reps": reps,
-            "cpu_ok": cpu_ok,
-            "fresh": fr,
-            "message": why,
-            "lean": note,
-        })
+        try:
+            why = chk.run("gpu", seed)
+            if why is None:
+                continue
+            reps = 1
+            for _ in range(2):
+                if chk.run("gpu", seed) is not None:
+                    reps += 1
+            cpu_why = chk.run("cpu", seed)
+            cpu_ok = cpu_why is None
+            fr = _fresh_reproduce(lib, chk.name, seed) if fresh else "SKIPPED"
+            tier, note = judge_violation(chk.invariant, True, reps, cpu_ok, fr)
+            findings.append({
+                "lib": lib,
+                "check": chk.name,
+                "invariant": chk.invariant,
+                "tier": tier,
+                "reps": reps,
+                "cpu_ok": cpu_ok,
+                "fresh": fr,
+                "message": why,
+                "lean": note,
+            })
+        except Exception as exc:  # noqa: BLE001 - one failing check must not abort the suite
+            findings.append({
+                "lib": lib,
+                "check": chk.name,
+                "invariant": chk.invariant,
+                "tier": "suspect",
+                "reps": 0,
+                "cpu_ok": False,
+                "fresh": f"ERROR({type(exc).__name__})",
+                "message": f"check error: {type(exc).__name__}: {exc}",
+                "lean": "unchecked: check raised an exception",
+            })
     return findings
 
 

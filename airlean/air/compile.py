@@ -261,7 +261,13 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
         return out
     cached = cache / f"{stem}.ll"
     if cached.exists() and cached.stat().st_size > 0 and cached != out:
-        shutil.copyfile(cached, out)
+        tmp_c = out.with_suffix(f".tmp{os.getpid()}.ll")
+        try:
+            shutil.copyfile(cached, tmp_c)
+            os.replace(tmp_c, out)
+        finally:
+            if tmp_c.exists():
+                tmp_c.unlink()
         return out
     if sandbox.untrusted():
         _compile_untrusted(flags, text, include_dirs, stem, out, sdk=sdk)

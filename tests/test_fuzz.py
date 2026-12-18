@@ -348,6 +348,8 @@ def test_resume_keys_match_the_triage_keys(tmp_path):
          "relation": "batch", "relation_class": "round"},
         {"id": "v", "lib": "torch", "op": "conv2d", "dtype": "float32", "mismatch": {"kind": "value"}, "hits": 1,
          "kind_detail": "value", "relation": "layout", "relation_class": "round"},
+        {"id": "v6", "lib": "torch", "op": "add", "dtype": "float32", "mismatch": {"kind": "value"}, "hits": 1,
+         "layout_bucket": "contig", "size_bucket": "small"},
         {"id": "b", "lib": "torch", "op": "x", "tier": "suspect", "mismatch": {}, "hits": 1, "dtype": ""},
     ]
     (tmp_path / "findings.jsonl").write_text("".join(json.dumps(r) + "\n" for r in recs))
@@ -356,12 +358,19 @@ def test_resume_keys_match_the_triage_keys(tmp_path):
     (tmp_path / "agree.jsonl").write_text(json.dumps(agree) + "\n")
     want = {("torch", "sort", "*", "tie"), ("torch", "sum", "meta", "layout", "int8", "exact"),
             ("torch", "mean", "meta", "batch", "float32", "round", "round"),
-            ("torch", "conv2d", "float32", "value"), ("agree", "torch", "exp", "known", "K1")}
+            ("torch", "conv2d", "float32", "value"),
+            ("torch", "add", "float32", "value", "contig", "small"),
+            ("agree", "torch", "exp", "known", "K1")}
     _, tri = R.run("torch", ["sort"], budget_s=0, outdir=str(tmp_path), log=lambda s: None)
     _, mt = M.run("torch", ["sort"], budget_s=0, outdir=str(tmp_path), log=lambda s: None)
     for seen in (tri.seen, mt.seen):
         assert want <= set(seen)
         assert ("torch", "sum", "int8", "exact") not in seen
+
+    # _split_ranges can isolate the upper half and final index
+    from airlean.fuzz.minimise import _split_ranges
+    assert (1, 2) in _split_ranges(2, 1)
+    assert (0, 2) not in _split_ranges(2, 1)
 def test_each_op_is_registered_once():
     """A second registration under the same (lib, name) would silently replace the first op's
     generator and oracle: register() refuses it, so building the catalog proves uniqueness."""

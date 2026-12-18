@@ -162,7 +162,11 @@ def verdict(r: dict) -> str:
 def classify(old: dict, new: dict) -> str | None:
     """The kind of change from `old` to `new`, or None (same verdict, or nothing to compare)."""
     vo, vn = verdict(old), verdict(new)
-    if vo == vn or {vo, vn} & {"no case", "no reference"}:
+    if vo == vn:
+        return None
+    if new.get("cls") == "died" and old.get("cls") != "died":
+        return CHANGED
+    if {vo, vn} & {"no case", "no reference"}:
         return None
     if new.get("cls") == "internal" and (vo == "ok" or vo.startswith("mismatch")):
         return LOAD_FAILURE
@@ -294,7 +298,7 @@ def _run_target_side(target: str, build_path: Path, out_dir: Path, *, only: str 
                 else:
                     recs[cid] = {"key": cid, "kind": "", "cls": "internal",
                                  "error": str(row.get("detail") or row.get("error") or st)[:300]}
-        elif not r.get("program_ok", True):
+        if not r.get("program_ok", True):
             recs[f"chunk{i}"] = {"key": f"chunk{i}", "kind": "", "cls": "died",
                                  "error": f"died (exit {r.get('rc')})"}
     return recs

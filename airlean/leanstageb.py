@@ -69,7 +69,7 @@ class _Lean:
         from . import sandbox
         is_untrusted = sandbox.untrusted()
         if is_untrusted:
-            cap = float(sandbox.UNTRUSTED_SUBPROC_TIMEOUT)
+            cap = float(sandbox.UNTRUSTED_CPU_LIMIT)
             timeout = cap if timeout is None else min(float(timeout), cap)
         with self.lock:
             if self.p is not None and ((math is not ... and math != self.math) or is_untrusted != self._untrusted):
@@ -108,7 +108,8 @@ class _Lean:
                 sel.register(self.p.stdout, selectors.EVENT_READ)
                 ready = bool(sel.select(timeout))
             finally:
-                sel.close()
+                if hasattr(sel, "close"):
+                    sel.close()
             if not ready:
                 self.close()
                 return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}

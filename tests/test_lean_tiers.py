@@ -37,8 +37,6 @@ SITES = {
     "airlean/bench.py:run_target": (2, READ),
     "airlean/buildfail.py:findings": (1, LEAN),
     "airlean/cli.py:_tiers": (2, READ),
-    "airlean/cli.py:build_parser": (3, READ),
-    "airlean/cli.py:cmd_stream": (1, READ),
     "airlean/cli.py:write_report": (2, READ),
     "airlean/diffexec.py:_misaligned_finding": (1, GUARD),
     "airlean/diffexec.py:_compare": (2, LEAN),                 # verdictcheck's stage_d answer
@@ -78,7 +76,7 @@ SITES = {
     "airlean/pytest_plugin.py:None": (2, READ),
     "airlean/pytest_plugin.py:pytest_terminal_summary": (4, READ),
     "airlean/shard.py:None": (2, READ),
-    "airlean/shard.py:merge_json_reports": (6, READ),
+    "airlean/shard.py:merge_json_reports": (4, READ),
     "airlean/stream.py:None": (2, READ),
     "airlean/stream.py:exit_code": (4, READ),
     "airlean/stream.py:to_dict": (1, READ),
