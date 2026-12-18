@@ -107,15 +107,42 @@ def lake() -> str | None:
     return p if os.path.exists(p) else None
 
 
+def _bundled_cadical() -> str:
+    """Path to the wheel-bundled `cadical` binary if present, executable, and intact."""
+    exe = BUNDLE / "bin" / "cadical"
+    if not (exe.is_file() and os.access(exe, os.X_OK)):
+        return ""
+    stamp = BUNDLE / "bin" / "cadical.airlean"
+    if stamp.is_file():
+        want = stamp.read_text().strip()
+        if want and file_sha256(exe) != want:
+            return ""
+    return str(exe)
+
+
+def cadical_info() -> tuple[str, str, str]:
+    """Return `(path, source, sha256)` for CaDiCaL: checks bundled wheel binary first, then
+    `elan which cadical` (source checkout), then `cadical` on PATH."""
+    if bundled := _bundled_cadical():
+        return bundled, "bundled", file_sha256(Path(bundled))
+    if LEAN.is_dir():
+        try:
+            p = subprocess.run(["elan", "which", "cadical"], cwd=LEAN, capture_output=True,
+                               text=True, check=True, timeout=60).stdout.strip()
+            if p and Path(p).is_file():
+                return p, "elan", file_sha256(Path(p))
+        except (OSError, subprocess.SubprocessError):
+            pass
+    if on_path := shutil.which("cadical"):
+        return on_path, "PATH", file_sha256(Path(on_path))
+    return "", "missing", ""
+
+
 @functools.cache
 def cadical() -> str:
-    """The CaDiCaL shipped with the project's Lean toolchain ("" when elan cannot say); symbcheck
-    and proveCheck check its proofs."""
-    try:
-        return subprocess.run(["elan", "which", "cadical"], cwd=LEAN, capture_output=True,
-                              text=True, check=True, timeout=60).stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        return ""
+    """CaDiCaL executable (wheel-bundled, Lean toolchain via elan, or PATH; "" if unavailable).
+    `symbcheck` and `proveCheck` always verify its LRAT proofs inside Lean."""
+    return cadical_info()[0]
 
 
 # --------------------------------------------------------------------------- freshness

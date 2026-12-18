@@ -166,17 +166,54 @@ def lean() -> list:
     from . import leanexe
     what = "Lean deciders"
     if not leanexe.LEAN.is_dir():
-        return [Check(FAIL, what, f"no {leanexe.LEAN}: an installed package without the Lean executables "
-                                  f"(only the macOS arm64 wheel carries them)",
-                      "install that wheel, or use a source checkout and `airlean setup --lean`")]
+        return [Check(FAIL, what, f"no {leanexe.LEAN}: this installation was built from sdist without "
+                                  "the bundled Lean executables (only the macOS arm64 wheel carries them)",
+                      "install the macOS arm64 wheel (`pip install --only-binary airlean airlean`), "
+                      "or clone the repo, install elan (https://elan.lean-lang.org), and run "
+                      "`airlean setup --lean`")]
     whys = {name: leanexe.stale(name) for name in leanexe.EXES}
     ok = [n for n, why in whys.items() if not why]
-    out = [Check(OK, what, f"{len(ok)} of {len(whys)} built and current" + (f" ({', '.join(ok)})" if ok else ""))]
+    src_hash = leanexe.sources_hash()[:12]
+    out = [Check(OK, what, f"{len(ok)} of {len(whys)} built and current (sources sha256:{src_hash})"
+                 + (f" ({', '.join(ok)})" if ok else ""))]
     for name, why in whys.items():
         if why:
             out.append(Check(FAIL, f"Lean decider {name}", f"{why}: runs that need it ({leanexe.EXES[name]}) "
                                                            f"stop with exit 4", f"run `{leanexe.FIX}`"))
     return out
+
+
+def cadical_check() -> Check:
+    """CaDiCaL SAT solver used by `airlean prove` and `--symbolic` (proofs checked in Lean)."""
+    from . import leanexe
+    path, src, sha = leanexe.cadical_info()
+    if not path:
+        return Check(
+            WARN, "CaDiCaL (SAT solver)",
+            "not found (bundled wheel binary, `elan which cadical`, or PATH)",
+            "install the macOS arm64 wheel or elan so `airlean prove` and `--symbolic` can run",
+        )
+    return Check(OK, "CaDiCaL (SAT solver)", f"{src}: {path} (sha256:{sha[:12]})")
+
+
+def sandbox_check() -> Check:
+    """macOS Seatbelt sandbox availability for `--untrusted` isolation."""
+    import shutil
+    from pathlib import Path
+    sb = shutil.which("sandbox-exec") or "/usr/bin/sandbox-exec"
+    if not Path(sb).exists():
+        return Check(WARN, "untrusted sandbox", "sandbox-exec not found",
+                     "`--untrusted` requires macOS `/usr/bin/sandbox-exec`")
+    try:
+        r = subprocess.run([sb, "-p", "(version 1)(allow default)", "/usr/bin/true"],
+                           capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError) as e:
+        return Check(WARN, "untrusted sandbox", f"sandbox-exec probe failed: {e}",
+                     "check macOS permissions if using `--untrusted`")
+    if r.returncode != 0:
+        return Check(WARN, "untrusted sandbox", f"sandbox-exec returned {r.returncode}: {_last_line(r.stderr)}",
+                     "check macOS permissions if using `--untrusted`")
+    return Check(OK, "untrusted sandbox", f"{sb} (Seatbelt profile OK)")
 
 
 def _packed_numeric_probe() -> list[str]:
@@ -226,7 +263,8 @@ def probes() -> list:
 def collect(with_probes: bool = False) -> tuple[list[Check], int]:
     """Run all checks and return `(checks, exit_code)` without printing."""
     checks: list[Check] = []
-    for check in (toolchain, gpu, tested_build, recorder, lean, *([probes] if with_probes else [])):
+    for check in (toolchain, gpu, tested_build, recorder, lean, cadical_check, sandbox_check,
+                  *([probes] if with_probes else [])):
         got = check()
         checks.extend(got if isinstance(got, list) else [got])
     n_fail = sum(c.status == FAIL for c in checks)
@@ -263,7 +301,8 @@ def to_document(checks: list[Check], code: int) -> dict:
 def run(with_probes: bool = False) -> int:
     """Run the checks, printing each as it ends; exit 0, or 4 when a check failed."""
     checks = []
-    for check in (toolchain, gpu, tested_build, recorder, lean, *([probes] if with_probes else [])):
+    for check in (toolchain, gpu, tested_build, recorder, lean, cadical_check, sandbox_check,
+                  *([probes] if with_probes else [])):
         got = check()
         for c in got if isinstance(got, list) else [got]:
             print("\n".join(c.lines()), flush=True)

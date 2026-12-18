@@ -87,7 +87,7 @@ def test_probes(monkeypatch):
     def crash():
         raise ValueError("no z")
     monkeypatch.setattr(canary, "ordering_checks", crash)
-    val, order = doctor.probes()
+    val, order, *_ = doctor.probes()
     assert val.lines() == [
         "fail  probe: GPU validation: the GPU validation canary was not CONFIRMED",
         "      fix: do not set MTL_SHADER_VALIDATION* or MTL_DEBUG_LAYER* yourself; if it still "
@@ -98,7 +98,7 @@ def test_probes(monkeypatch):
 
 @pytest.mark.parametrize("status, code", [(doctor.OK, OK), (doctor.WARN, OK), (doctor.FAIL, TOOL)])
 def test_exit_status(monkeypatch, capsys, status, code):
-    for name in ("toolchain", "gpu", "tested_build", "recorder", "lean"):
+    for name in ("toolchain", "gpu", "tested_build", "recorder", "lean", "cadical_check", "sandbox_check"):
         monkeypatch.setattr(doctor, name, lambda name=name: doctor.Check(doctor.OK, name))
     monkeypatch.setattr(doctor, "probes", lambda: [doctor.Check(status, "probe", "x", "y")])
     assert cli.main(["doctor", "--probes"]) == code

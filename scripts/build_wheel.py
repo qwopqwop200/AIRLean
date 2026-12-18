@@ -53,8 +53,20 @@ def relink(name: str, out: Path) -> None:
         raise ToolError(f"linking {name} against {leanexe.SHARED} failed: {r.stderr[-1000:]}")
 
 
+def _cadical_source(toolchain: Path) -> Path:
+    """Locate the arm64 `cadical` binary from Lean's toolchain (or `leanexe.cadical()`)."""
+    cand = toolchain / "bin" / "cadical"
+    if cand.is_file():
+        return cand
+    found = leanexe.cadical()
+    if found and Path(found).is_file():
+        return Path(found)
+    raise ToolError("cadical binary not found in Lean toolchain or PATH; cannot build platform wheel")
+
+
 def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
-    """dest/bin: every executable of `names` (default EXES), relinked, with its NAME.airlean;
+    """dest/bin: every executable of `names` (default EXES), relinked, with its NAME.airlean,
+    plus the bundled MIT-licensed `cadical` binary and its SHA-256 stamp (`cadical.airlean`);
     dest/lib: the library they are linked against; dest/src: the Lean sources. ToolError unless
     each executable is built from the current sources."""
     targets = tuple(names) if names is not None else tuple(leanexe.EXES)
@@ -73,18 +85,27 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
         exe = dest / "bin" / name
         relink(name, exe)
         (dest / "bin" / f"{name}.airlean").write_text(leanexe.bundle_stamp(exe))
+    cad_src = _cadical_source(toolchain)
+    cad_dst = dest / "bin" / "cadical"
+    shutil.copyfile(cad_src, cad_dst)
+    cad_dst.chmod(0o755)
+    (dest / "bin" / "cadical.airlean").write_text(leanexe.file_sha256(cad_dst) + "\n")
 
 
 def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
     """Bundle `names` (default EXES) twice in separate directories and verify that every
-    executable, libleanshared.dylib and .airlean stamp has identical SHA-256 across both builds."""
+    executable, bundled cadical, libleanshared.dylib and .airlean stamp has identical SHA-256."""
     targets = tuple(names) if names is not None else tuple(leanexe.EXES)
     with tempfile.TemporaryDirectory() as tmp:
         d1, d2 = Path(tmp) / "build1", Path(tmp) / "build2"
         bundle(d1, targets)
         bundle(d2, targets)
         hashes: dict[str, str] = {}
-        rels = [f"lib/{leanexe.SHARED}"] + [f"bin/{n}" for n in targets] + [f"bin/{n}.airlean" for n in targets]
+        rels = (
+            [f"lib/{leanexe.SHARED}", "bin/cadical", "bin/cadical.airlean"]
+            + [f"bin/{n}" for n in targets]
+            + [f"bin/{n}.airlean" for n in targets]
+        )
         diffs = []
         for rel in rels:
             h1 = leanexe.file_sha256(d1 / rel)
