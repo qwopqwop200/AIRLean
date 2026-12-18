@@ -58,6 +58,7 @@ AUX_SCHEMAS = (
     "stream-v1.json",
     "osv-v1.json",
     "diagnostics-v1.json",
+    "recording-v2.json",
 )
 
 
@@ -65,12 +66,14 @@ AUX_SCHEMAS = (
 def test_auxiliary_schemas_extend_frozen_v1(name: str):
     old = json.loads((FROZEN / name).read_text())
     new = json.loads((REPO / "docs/schema" / name).read_text())
+    assert isinstance(new.get("$id"), str) and new["$id"].endswith(f"/{name}")
     assert schema_breaks(old, new) == []
 
 
 def test_findings_schema_extends_the_frozen_v1():
     old = json.loads((FROZEN / "findings-v1.json").read_text())
     new = json.loads((REPO / "docs/schema/findings-v1.json").read_text())
+    assert isinstance(new.get("$id"), str) and new["$id"].endswith("/findings-v1.json")
     assert new["properties"]["schema_version"] == {"const": 1}
     assert schema_breaks(old, new) == []
 

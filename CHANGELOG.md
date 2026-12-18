@@ -7,19 +7,55 @@ and why ([CONTRIBUTING.md](CONTRIBUTING.md)).
 
 ## 1.0.0
 
-Released 2026-12-18. First stable release (re-run any pre-release `0.1.0b1` results under `1.0.0`,
-as verdict seals, hardware-measurement gating, and recorder commit-recheck rules were hardened
-before tagging). Every stability contract in [docs/compat.md](docs/compat.md#stability) (CLI,
-exit codes, findings schema v1, auxiliary v1 JSON schemas, recording format 2.5, Python API,
-recorder C exports, and gate snapshots) now applies in full; the 15 `--preview` checkers (including
-Metal 4 `tensor-op`) stay gated at `SUSPECT` by default until graduated in a `1.x` minor release.
+Released 2026-12-18. First stable release. Every stability contract in
+[docs/compat.md](docs/compat.md#stability) (CLI, exit codes, findings schema v1, auxiliary v1 JSON
+schemas, recording format 2.5, Python API, recorder C exports, and gate snapshots) now applies in
+full.
 
-- **Hardened Lean trust base & self-verification:** sealed verdict verification across all 8 verdict-sealing Lean executables (of 12 runtime deciders; `AIRLEAN_SEAL_LOG`, atomic single-write sealing, 1-to-1 claim matching, concrete validation kernel binding, covering `run_pipeline`, `bench.run_fixture`, `export.interpreter`, and non-pipeline confirmation paths `random-ops`, `layout-mismatch`, `large-stride`, `targets.triage`, and `ggml_audit`), `code_id` and `launch_signature` coverage of `compile_options`, `function_tables`, and `preloaded_libraries`, expanded `hwGate` (`usesMeasuredEvidence`) capping all hardware-measured rules/sources/math-tables at `SUSPECT` on untested builds and disabling host-measured tables on foreign-hardware recordings, fail-closed propagation of `ToolError`/`Mismatch` across Stage B and auxiliary AIR loaders, tightened `scripts/lean_forbidden.py` interpolation scanning, `scripts/lean_soak.py` (12/12 executables with unmutated self-checks), `scripts/lean_interp_crosscheck.py` (10 deciders), `scripts/lean_mutants.py` (60 mutants across all 12 executables, 100% kill rate), expanded monitor/finder/shadow/evaluator-as-model proofs (`694` unique listed theorems and `55,349` library constants audited with zero `sorry` and only the three standard axioms), and restored `AIRLEAN_LEANDIFF` capture with Stage 7/8 cases.
-- **Zero-FP semantic, fast-math, and non-interference hardening:** fixed `options:nil` fast-math recompilation, widened `SpecUlp` and `Fuzz/Check` bounds to match M4 hardware measurements, reflected measured approximations in `airlean prove`, tainted values read from `SUSPECT` races, modelled threadgroup-scope fence/atomic ordering, aligned exited-lane `simdgroup_barrier` handling with Apple GPU semantics, fixed two's-complement wraparound in 32-bit overflow analysis, unioned live byte masks across shared-`MTLBuffer` sibling views in non-interference checks (`x.chunk(2)`), enforced single-dispatch/non-Apple brackets in `opcheck` (`opCpuCheckRule`), and hardened `rec pack` nested-path redaction and recorder crash-safe line/blob tail truncation and `SIGUSR1` exec/spawn cleanup.
-- **0 statically blocked Stage B kernels across MLX, PyTorch MPS, and llama.cpp:** modelled `coherent(device)` system-coherent loads and stores, non-cooperative `dv`/`tg` `matmul2d::run`, Metal 4.1 packed numeric & MX multi-plane tensor ops (`fp8e4m3`, `fp8e5m2`, `fp4e2m1`, `ue8m0`), bit-exact `matmul2d`/`convolution2d` integer & mixed-float paths, `simdgroup_matrix` private-memory/transpose tracking, `llvm.minimum`/`maximum`, `llvm.vector.reduce.*`, `nearbyint`/`roundeven`/`powi`, 64-bit/float/ordered atomics, read-only constant address-space write checks, 128-bit integers, boolean vector bitcasts, aggregate `freeze`, and extended texture ops — reaching **0 statically blocked kernels** across MLX 0.32.5 (19,723), PyTorch 2.15.0 MPS (19,455), and llama.cpp b13115 (1,643) (distinct from per-launch runtime coverage, which still depends on exact inputs and time limits).
-- **Metal 4 ordering, recorder, and pipeline:** `MTL4CommandBuffer` / `MTL4CommandAllocator` UAF fixes, commit-time re-check of private/indirect/ICB ranges, `opaque_pass` and `ml_dispatch` wired into `Rec/Trace.lean` and `HazardRules.lean`, stage-exact & visibility-aware Metal 4 barriers/fences in `CmdOrder`, `MTLHeap` / `makeAliasable` / buffer-backed texture / ICB-range aliasing hazards, opt-in `MTLREC_GUARD=1` host-GPU race tracking, Metal 4 `EventSync` and `q_signal` API rules, depth-2/3 `"in": "resource"` pointer fixups, Stage A texture/indirect chaining, adaptive & 2D/3D/penultimate TG sampling, `--untrusted` Seatbelt sandbox & `.blobs`/JSONL DoS guards, and schema-v1 alignment for `airlean merge` and `airlean stream`.
-- **Fuzzer, diagnostics, CLI UX, and new targets:** coverage-guided kernel/FC harvesting, broader view/rank/dtype/graph/ggml fuzzing, automatic recording replay for nondeterministic SUSPECT fuzz cases, cross-framework precision-loss triage, `.airlean.toml` monorepo config discovery, `airlean completion`, `airlean diagnose`, pytest plugin SARIF/JSON/HTML exports, expanded `action.yml` gates, reproducible macOS arm64 wheel + bundled CaDiCaL + CycloneDX SBOM, and new free Apple Silicon target drivers (`webgpu`/wgpu/Dawn, `mlx-swift`, `slang`, `moltenvk`, `mlx-vlm`/`mlx-audio`, `tinygrad`, `llama.cpp`, and MLX commit bisect).
-- **Schemas, golden snapshots, and docs:** added Draft 2020-12 JSON Schemas for `diff`, `stream`, `osv`, and `diagnostics`; added `B-torch201745` GPU gate snapshot and `kernels_stage8` CPU golden snapshot; made the test harness and `scripts/preflight.sh` `pytest-xdist`-safe; synced `docs/lean.md` with all `AxiomAudit.lean` theorems and Lean modules.
+### Highlights
+
+- **Action required for pre-release runs:** re-run any untagged pre-1.0 (`0.1.0b1`) results under
+  `1.0.0`, as verdict seals, hardware-measurement gating, and recorder commit-recheck rules were
+  hardened before the `1.0.0` release.
+- **New commands & integrations:** added `airlean completion` (bash/zsh/fish), `airlean diagnose`
+  (non-tiered operational diagnostics), pytest plugin SARIF/JSON/HTML exports, `.airlean.toml`
+  monorepo config discovery, expanded GitHub Action gates, and reproducible `macosx_15_0_arm64`
+  wheels with bundled CaDiCaL and a CycloneDX 1.5 SBOM.
+- **0 statically blocked Stage B kernels** across MLX 0.32.5 (19,723), PyTorch 2.15.0 MPS (19,455),
+  and llama.cpp b13115 (1,643) via Metal 4.1 tensor ops, `coherent(device)`, 64-bit/float/ordered
+  atomics, and extended texture support (distinct from per-launch runtime coverage, which still
+  depends on exact inputs and time limits).
+- **Preview checkers:** the 15 `--preview` checkers (including Metal 4 `tensor-op`) stay gated at
+  `SUSPECT` by default until they complete a `1.x` minor release cycle with zero false positives.
+
+### Details
+
+- **Lean trust base & verdict sealing:** enforced Lean verdict seals (`AIRLEAN_SEAL_LOG`, 1-to-1
+  claim matching) across all 8 verdict-sealing Lean executables and every pipeline, benchmark,
+  export, and fuzzer confirmation path; expanded `hwGate` (`usesMeasuredEvidence`) to cap all
+  hardware-measured rules/sources at `SUSPECT` on untested builds and disable host-measured tables
+  on foreign-hardware recordings; propagated `ToolError`/`Mismatch` fail-closed across Stage B/C/D
+  and `opcheck`; enforced `LEAN_ABORT_ON_PANIC=1` across all Lean spawns; hardened
+  `scripts/lean_forbidden.py`; added soak, interpreter crosscheck, and 60-mutant verification
+  scripts (`cd lean && lake env lean AxiomAudit.lean`).
+- **Zero-FP semantic, fast-math, and non-interference hardening:** fixed `options:nil` fast-math
+  recompilation; widened `SpecUlp` and `Fuzz/Check` bounds to match M4 measurements; reflected
+  measured approximations in `airlean prove`; tainted values read from `SUSPECT` races; modelled
+  threadgroup-scope fence/atomic ordering; aligned exited-lane `simdgroup_barrier` handling with
+  Apple GPU semantics; fixed two's-complement wraparound in 32-bit overflow analysis; unioned live
+  byte masks across shared-`MTLBuffer` sibling views; enforced single-dispatch/non-Apple brackets
+  in `opcheck` and skipped `opcheck` under `--untrusted`.
+- **Metal 4 ordering, recorder, and security:** `MTL4CommandBuffer` / `MTL4CommandAllocator` UAF
+  fixes; commit-time re-check of private/indirect/ICB ranges; cleared tensor/range extents on
+  `MTLBuffer` deallocation; left `SIGINT`/`SIGHUP` untouched so Python `KeyboardInterrupt` and
+  `finally` blocks run unchanged; drained active command buffers in `mtlrec_rotate`; added
+  `MTLREC_GUARD=1`, Seatbelt sandboxing for `analyze --untrusted`, streaming tar unpacking, and
+  `rec pack` nested-path and shell-command redaction.
+- **Schemas, golden snapshots, and targets:** added Draft 2020-12 JSON Schemas with `$id` URLs
+  for `diff`, `stream`, `osv`, `diagnostics`, and `recording-v2`; added `B-torch201745` GPU gate
+  and `kernels_stage8` CPU golden snapshots; added free Apple silicon target drivers (`webgpu`,
+  `mlx-swift`, `slang`, `moltenvk`, `mlx-vlm`/`mlx-audio`, `tinygrad`, `llama.cpp`, and MLX
+  bisect); made the test suite and `scripts/preflight.sh` `pytest-xdist`-safe.
 
 ### Changes to findings
 
@@ -28,11 +64,11 @@ Metal 4 `tensor-op`) stay gated at `SUSPECT` by default until graduated in a `1.
 - `kernels_stage8` (`tests/golden/kernels_stage8.json`): `tex_race_bug` (`race`, lines 90 and 95) moved from `suspect` to `definite` (`rule: "race-texture"`) after promoting untainted intra-threadgroup exact-texel texture data races with independent `airlean-check` witness replay (`judgeTexRace_confirmed`, `texFnd_race_definite`).
 - Metal 4 `dispatch-race`: pure Metal 4 compute-dispatch pairs in measured overlapping relations (`concurrent-encoder`, `cross-encoder-mtl4`, `cross-command-buffer`, `cross-queue`) without partial/`vis = 0` barriers now lift from `suspect` to `definite` based on M4 Pro 50-run measurements (`hazards.ordering_mtl4`, `MTL4_ORDERING`); mixed Metal 3/4 pairs, Metal 4 blits/ICBs, `vis = 0` barriers, and Metal 3 pairs alongside a Metal 4 queue remain `suspect`. No existing committed golden snapshots changed.
 - `boundary-rows` (`Verdict/Guards.lean`, `Verdict/Observed.lean`, `airlean/fuzz/boundary.py`): graduated the row-replication boundary oracle out of preview; verified `boundary-rows` findings (control exact, CPU exact, reproduced in a fresh process) now report `CONFIRMED` without `--preview` (`C-boundary-rows-mlx0325` control remains clean).
-- GPU gate snapshots (`tests/golden/gpu/`, `bugdb/*/gate/`): refreshed 16 snapshots on M4 Pro — `B-mlx4740` drops 5 benign `SUSPECT` race findings in `rader_fft_mem_256_float2_float2` (no `CONFIRMED`/`DEFINITE` verdicts changed), `B-torch201745` renames its launch key from `torch.sdpa` to `sdpa`, and 14 `B-*`/`C-*` snapshots record additional distinct data-dependent launches analysed under Stage B deduplication with unchanged verdicts.
+- GPU gate snapshots (`tests/golden/gpu/`): refreshed 16 snapshots on M4 Pro — `B-mlx4740` drops 5 benign `SUSPECT` race findings in `rader_fft_mem_256_float2_float2` (no `CONFIRMED`/`DEFINITE` verdicts changed), `B-torch201745` renames its launch key from `torch.sdpa` to `sdpa`, and 14 `B-*`/`C-*` snapshots record additional distinct data-dependent launches analysed under Stage B deduplication with unchanged verdicts.
 
 ## 0.1.0b1
 
-Pre-1.0 public beta snapshot (prior to the tagged `1.0.0` release). It contains:
+Untagged pre-1.0 development snapshot on `main` prior to the `1.0.0` release. It contains:
 
 - `airlean check` / `record` / `analyze`: runs a program unchanged, records every Metal compute
   dispatch with its data, and replays each launch on the GPU under the shader validation layer

@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/findings-v1.json",
   "title": "AIRLean findings document, schema version 1",
   "description": "What `airlean check|analyze|kernel|stream|merge --json FILE` and `pytest --airlean-json FILE` write: one JSON document per run, also for runs without findings. Readers must ignore keys they do not know; a new key does not change the schema version, a removed or changed key does.",
   "type": "object",
@@ -38,7 +39,7 @@
                      "description": "the distinct environments of the recorded process images (meta start lines, docs/recording-format.md); empty without a recording or for recorders before this field"}
       }
     },
-    "exit_code": {"type": "integer", "description": "the exit status of the run (docs/exit-codes.md)"},
+    "exit_code": {"type": "integer", "enum": [0, 1, 3, 4], "description": "the exit status of the run (docs/exit-codes.md)"},
     "notes": {"type": "array", "items": {"type": "string"},
               "description": "why the run failed or is not trustworthy (exit 4 or 3)"},
     "stats": {"type": "object", "additionalProperties": {"type": "integer"}},

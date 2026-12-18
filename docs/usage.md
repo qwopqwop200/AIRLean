@@ -261,9 +261,9 @@ Every analysis prints what it covered, after the findings:
 coverage: 10 launches recorded
   every threadgroup analysed with exact inputs: 4
   part of the threadgroups: 1 (conv 4 of 151); --symbolic checks the other threadgroups
-  cut by the time or step limit: 1 (mm 6 of 8); --time-limit N gives each launch more time
+  cut by the time or step limit: 1 (mm 6 of 8); --sem-time-limit S gives each launch more time
   every threadgroup, generated inputs: 1; inputs changed before commit or were not snapshotted
-  same kernel, shape and arguments as an analysed launch, its data not checked: 2; --no-dedupe analyses every launch
+  same kernel, shape and arguments as an analysed launch, its data not checked: 2; MTLREC_DEDUPE_N=0 records every launch
   not analysed: Apple code 1; --apple-air analyses Apple kernels (capped at SUSPECT)
   not analysed: unsupported construct 1; --json lists the construct per kernel
   inter-dispatch: checked

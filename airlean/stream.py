@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import json
 import os
-import platform
 import time
 from collections import Counter
 from dataclasses import dataclass, field
@@ -79,19 +78,13 @@ class StreamSummary:
             }
             fd["group"] = group.get(id(f), 1)
             findings_out.append(fd)
+        from .cli import host_environment
         return {
             "schema": "airlean-findings",
             "schema_version": 1,
             "airlean_version": ver,
             "environment": {
-                "python": platform.python_version(),
-                "macos": platform.mac_ver()[0] or None,
-                "macos_build": None,
-                "machine": platform.machine(),
-                "gpu": None,
-                "metal_compiler": None,
-                "xcode": None,
-                "airlean_commit": None,
+                **host_environment(),
                 "libraries": [],
                 "recorded": [],
             },

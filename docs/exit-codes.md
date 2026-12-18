@@ -42,3 +42,15 @@ does not support, and code 3 on every such run would teach users to ignore it.
 The codes and their precedence are frozen: a new code or a new order would need a new major
 version ([compat.md](compat.md#stability)). New causes of an existing code may be added. The
 code is computed in one place, `airlean/errors.py`.
+
+## Other commands
+
+| Command | Codes | Meaning |
+|---|---|---|
+| `airlean doctor` | `0`, `4` | `0` when all required checks pass (`warn` stays `0`); `4` when any required check fails |
+| `airlean verify` | `0`, `2`, `4` | `0` when every certificate replays and passes; `2` on missing/invalid arguments; `4` on verification failure or tool error |
+| `airlean osv check` | `0`, `1`, `2`, `4` | `1` when `--fail-on-match` is set and an installed library matches a known bug; `0` otherwise; `2`/`4` on usage/tool error |
+| `airlean stream` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the analysed rotated segments |
+| `airlean merge` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the merged shard documents (`3` when no launches were analysed) |
+| `airlean selftest` | `0`, `1`, `2`, `4` | `0` when all self-test cases match; `1` when a verdict differs; `2`/`4` on usage/tool error |
+| `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |

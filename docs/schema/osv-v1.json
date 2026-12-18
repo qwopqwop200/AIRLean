@@ -1,5 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/qwopqwop200/AIRLean/blob/main/docs/schema/osv-v1.json",
   "title": "AIRLean OSV export and offline version check schemas, v1",
   "description": "JSON Schema (Draft 2020-12) for `airlean osv export` bundle/advisory records (OSV 1.6.0) and `airlean osv check --json` reports.",
   "oneOf": [

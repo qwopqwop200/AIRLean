@@ -89,6 +89,6 @@ Out of scope for now (would require strong new evidence to revisit):
 - **Packaging and infrastructure**: Homebrew, conda-forge, Docker, an LSP or editor extension,
   a standalone docs site, GPU jobs on hosted or self-hosted CI, dedicated/always-on test servers,
   and automated upstream issue filing.
-- **Security extras**: sandboxing the recorded program or VM replay of untrusted recordings.
+- **Security extras**: sandboxing the recorded program or VM replay of untrusted recordings (`airlean analyze --untrusted` already sandboxes the Apple Metal toolchain with Seatbelt when analysing untrusted recordings).
 - **Formats**: a new binary container, writing legacy recording formats, or upgrading recordings
   in place.
