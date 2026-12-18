@@ -1,9 +1,8 @@
 # triage/
 
-Per-bug notes and standalone repros. [BUGS.md](../BUGS.md) is the index: each of its rows links
-its folder here. A few folders record a fuzzer finding that turned out not to be a Metal bug
-(a false positive, a convention, or a CPU-only defect); BUGS.md section C or the test that keeps
-the false positive removed links them.
+Per-bug notes and standalone repros. [BUGS.md](../BUGS.md) is the index for public bugs: its
+rows link their folders here. A few additional folders archive triaged findings that turned out
+not to be Metal bugs (false positives, conventions, non-reproduced runs, or CPU-only defects).
 
 A folder holds:
 - `NOTES.md`: the classification, the versions checked, the root cause, the upstream links and

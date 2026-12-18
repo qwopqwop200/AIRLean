@@ -10,13 +10,13 @@ Use `airlean kernel` with explicit flags or a reusable JSON launch-spec (`--spec
 ```bash
 airlean kernel examples/shader_project/stencil.metal \
   -I examples/shader_project/include \
-  -D HALO=1 \
+  -D STENCIL_RADIUS=2 \
   --kernel stencil_1d \
   --grid 64 --threadgroup 32 \
-  --buf a=64:float32:arange --buf out=64:float32:0 \
-  --fc 0=bool:true --tgmem 0=256
+  --buf inp=64:float32:arange --buf out=64:float32:0 --buf n=1:uint32:64 \
+  --fc 0=bool:false --tgmem 0=128
 
-# Or via launch spec:
+# Or via launch spec (launch_fixed.json uses --fc 0=bool:true):
 airlean kernel --spec examples/shader_project/launch_bug.json
 ```
 

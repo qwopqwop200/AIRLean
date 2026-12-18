@@ -101,8 +101,9 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
 [DEFINITE] oob-read in diff [your kernel] (tests/kernels/kernel_cmd.metal:8, AIR line 11) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
 ```
 
-- `--grid` counts threads (the launch is `dispatchThreads`, as MLX and PyTorch launch), up to
-  three numbers: `4096`, `64,64` or `64x64`. `--threadgroup` is the threads per threadgroup.
+- `--grid` counts threads by default (`dispatchThreads`, as MLX and PyTorch launch; pass
+  `--dispatch-kind threadgroups` to count threadgroups instead), up to three numbers: `4096`,
+  `64,64` or `64x64`. `--threadgroup` is the threads per threadgroup.
 - `--buf NAME=SHAPE:DTYPE[:FILL]` binds one buffer argument, by its name in the source or its
   `[[buffer(i)]]` number. DTYPE is `float32`, `float16`, `bfloat16`, `int8` to `int64`,
   `uint8` to `uint64` or `bool`; FILL is a number for every element (default 0), `arange` or
@@ -114,13 +115,16 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   function constants with `--fc INDEX=TYPE:VALUE` (e.g. `--fc 0=bool:false`). The buffer is
   exactly as long as its data, so the first byte past the end counts as out of bounds.
 - Multi-file shader projects and prebuilt libraries are supported: pass `-I DIR` for local
-  `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--std`, `--math-mode`
-  (`safe`/`relaxed`/`fast`), `--fp32-math` (`fast`/`precise`), or `--compile-flag` for compiler
-  options, a compiled `.metallib` file directly instead of `.metal`, or `--spec LAUNCH.json` for
-  a reusable JSON launch specification (see [examples/shader_project/](../examples/shader_project/stencil.metal)).
-- Pass `--watch` to re-check automatically whenever the `.metal` file, any local `#include`
-  header, or the `--spec` file is saved; after the initial run, only findings that were added or
-  resolved (`+` / `-`) are printed.
+  `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--compile-commands FILE`
+  or `--xcconfig FILE` to import build flags, `--std`, `--math-mode` (`safe`/`relaxed`/`fast`),
+  `--fp32-math` (`fast`/`precise`), `--compile-flag`, `--msl-matrix` (compile across MSL
+  versions/math modes), `--list-kernels`, a compiled `.metallib` file directly instead of
+  `.metal`, `--spec LAUNCH.json` for a reusable JSON launch specification (see
+  [examples/shader_project/launch_bug.json](../examples/shader_project/launch_bug.json)), or
+  `--batch DIR_OR_GLOB` to run multiple spec files.
+- Pass `--watch` (with optional `--watch-interval`) to re-check automatically whenever the
+  `.metal` file, any local `#include` header, or the `--spec` file is saved; after the initial
+  run, only findings that were added or resolved (`+` / `-`) are printed.
 
 The exit status and the output options (`--json`, `--report`, `--fail-on`, `--no-gpu`, the time
 limits) are those of `check`. The fixed twin (`--kernel diff_fixed ... --buf n=1:uint32:4096`)

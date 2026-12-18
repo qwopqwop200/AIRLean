@@ -100,10 +100,11 @@ collection at the library's markers.
 .venv/bin/airlean hunt report                    # out/results/hunt/index.html
 ```
 
-- `hunt fetch LIB VERSION` installs one venv per build under
-  `out/venvs/hunt/<lib>-<version>[-<commit>]` (`latest` asks PyPI; `nightly` and
-  `2.17.0.dev20261209` use the PyTorch nightly index; a git commit builds MLX from source). A
-  build is installed into a temporary folder and renamed into place with `manifest.json`:
+- `hunt fetch LIB VERSION` installs one venv or build under
+  `out/venvs/hunt/<lib>-<version>[-<commit>]` for `mlx`, `torch`, `tinygrad`, or `ggml` (`latest`
+  asks PyPI / GitHub releases; `nightly` and `2.17.0.dev20261209` use the PyTorch nightly index;
+  a git commit builds MLX / tinygrad / ggml from source, and `ggml` also accepts a local build
+  dir). A build is installed into a temporary folder and renamed into place with `manifest.json`:
   version, git commit when known, the sha256 of every installed distribution's RECORD and of
   every `.metallib`, the macOS build, the Metal compiler and the AIRLean commit. Nothing is ever
   installed into an existing build: fetching it again returns it, and a build whose RECORD files
@@ -117,19 +118,22 @@ collection at the library's markers.
   only that run counts. A row is marked "fixed?" when the two newest builds did not reproduce it
   and an older one did: a suggestion, since a repro does not check that the bug's code path
   still runs.
-- `hunt bisect REPRO OLD NEW` searches the PyTorch nightlies from OLD to NEW for the two adjacent
-  builds between which the repro's exit status changes; `--repeat K` counts a build as
-  reproduced when any of K runs reproduced. The output is a range of builds with their commits,
-  never a culprit. MLX has no nightly wheels, so it cannot be bisected here.
-- `hunt diff OLD NEW` (hunt build ids, bench venv names such as `mlx0325`, or venv folders)
-  replays every fuzz op with seeds 0..N-1 (`--seeds`, default 2; `--ops` narrows it;
-  `--findings FILE` adds the cases of fuzz findings files) on both builds and reports load
-  failures, value regressions, improvements and other verdict changes. A change that involves a
-  process death, a hang, an unknown error or a machine-caused GPU error is replayed on an idle
-  machine and reported as flaky if the replay disagrees. `--bench PATTERN` also runs the
-  matching bench cases on both builds. Every change is a lead for triage, not a finding. Report:
+- `hunt bisect REPRO OLD NEW [--lib {torch,mlx,tinygrad,ggml}] [--repo DIR]` searches PyTorch
+  nightlies (for `torch`) or git commits (for `mlx`, `tinygrad`, and `ggml` with `--repo DIR`)
+  from OLD to NEW for the two adjacent builds between which the repro's exit status changes;
+  `--repeat K` counts a build as reproduced when any of K runs reproduced. The output is a range
+  of builds with their commits, never a culprit.
+- `hunt diff OLD NEW` (hunt build ids, bench venv names such as `mlx0325`, or venv folders;
+  optional `--lib`) replays every fuzz op with seeds 0..N-1 (`--seeds`, default 2; `--ops`
+  narrows it; `--findings FILE` adds the cases of fuzz findings files) on both builds and reports
+  load failures, value regressions, improvements and other verdict changes. A change that
+  involves a process death, a hang, an unknown error or a machine-caused GPU error is replayed on
+  an idle machine and reported as flaky if the replay disagrees. `--bench PATTERN` also runs the
+  matching bench cases on both builds, and `--target {inductor,mlx_jit,tinygrad,ggml}` (with
+  `--only`, `--chunks`) diffs target suites (`out/results/hunt/target-diff-<target>-<old>-<new>.json`).
+  Every change is a lead for triage, not a finding. Report:
   `out/results/hunt/diff-<old>-<new>.json`.
-- `hunt run` is one time-boxed pass for launchd or cron (under `caffeinate -i`): fetch the newest
+- `hunt run [--dry-run]` is one time-boxed pass for launchd or cron (under `caffeinate -i`): fetch the newest
   release (and with `--nightly` the newest PyTorch nightly); for a build no verify run has seen,
   verify it with the build before it, diff the two, and write the report. Steps that would start
   after `--hours` are listed as skipped; the next pass picks them up.
@@ -150,7 +154,11 @@ collection at the library's markers.
 
 Results accumulate in `out/results/fuzz/findings_<lib>.jsonl` and `summary_<lib>.md`; every
 finding gets a minimal script in `out/results/fuzz/repros/` that reproduces it in a fresh
-process. `--python` fuzzes another interpreter, `--ops` restricts to ops or families. The
+process. `--lib` accepts `mlx`, `torch`, or `candle`; `--python` fuzzes another interpreter,
+`--ops` restricts to ops or families, and `--directed-shapes REC.jsonl` / `--directed-cmd ARG ...`
+extract and mutate shapes from a recording (making `--lib` optional). Additional `--oracle`
+values include `views`, `exhaustive`, `call-order`, `fused-optim`, `random-ops`,
+`layout-mismatch`, and `cross-framework`. The
 CONFIRMED conditions are in [findings.md](findings.md#fuzzer-confirmed-conditions).
 
 The cases run in a worker process. A worker that dies is restarted and its case replayed in
@@ -159,11 +167,12 @@ taken as a hang: the worker is killed, the case is replayed with the same limit 
 stopping at the first hang), and the result is a SUSPECT finding of category `hang`. A death or
 hang gets a known-bug label when a signature in `airlean/fuzz/triage.py` covers it.
 
-A quarter of the `sum`, `cumsum`, `matmul` and `addmm` cases use small-integer data whose sums
+A quarter of the ops in the `intify` class (such as `sum`, `cumsum`, `mean`, `matmul`, `addmm`,
+convolutions, and scatter-add ops) use small-integer data whose sums
 are exact in any order; their float outputs must equal the float64 reference bit for bit
 (`Case.exact_ref`; tag `+int<R>` in the case description).
 
-`--oracle special` (preview: CONFIRMED only with `--preview`) fuzzes reductions, scans, sorts,
+`--oracle special` (graduated from preview; uses `Fuzz/SpecialVal.lean`) fuzzes reductions, scans, sorts,
 softmax / attention, pooling, norms and losses with one NaN, +-inf, -0 or subnormal at a
 structural position of the op's axis (first, last, SIMD and tile boundaries, middle; tag
 `+sv`), judged like `diff`. An op whose `OpSpec.nan_semantics` is `unspecified` reports
@@ -230,12 +239,12 @@ a view of a 2-4.4 GiB zero buffer whose row, sequence, head or batch stride L is
 kernel's tile shape: the largest in-tile or per-step offset `mult * L` passes INT32_MAX or
 UINT32_MAX by a few elements, while the paired control stride is the largest one whose offsets
 all stay below. The data are small integers or 0/1 with analytic results, so every check is
-exact; there is no float tolerance. MLX ops: `matmul`, `addmm`, `block_masked_mm`, `sdpa`,
+exact; there is no float tolerance. MLX ops: `matmul`, `addmm`, `bmm` (`block_masked_mm`), `sdpa`,
 `compile`, `sort`, `qmm` and `gather_qmm`; PyTorch ops: `sdpa`, `intmm`, `generic` and `qmm`,
 the hand-written Metal kernels that take raw strides.
 
 Each run is a fresh `nice -n 20` process, one at a time, after waiting while the 1-minute load
-is above `--max-load` (`$AIRLEAN_MAX_LOAD`). A finding is CONFIRMED only when the trigger
+is above `$AIRLEAN_MAX_LOAD` (or `--max-load` when invoking `python -m airlean.fuzz.large_stride[_torch]` directly). A finding is CONFIRMED only when the trigger
 stride gives a wrong result, the control stride is exact, the CPU stream or a small contiguous
 copy of the same data is exact, a second fresh process gives the same wrong output positions,
 and, for a layout whose wrapped address falls inside the buffer, a run that writes the right
@@ -286,23 +295,35 @@ Results go to `findings_<lib>_boundary.jsonl` and `summary_<lib>_boundary.md`.
 non-contiguous views, special values) under the recorder and analyses the launches with both
 stages: it finds undefined behaviour that does not change the output.
 
+## `airlean fuzz-model`
+
+```bash
+.venv/bin/airlean fuzz-model --format both --timeout 30 -- .venv/bin/python load_model.py
+```
+
+`fuzz-model` mutates safetensors and GGUF model files (`--format {safetensors,gguf,both}`,
+`--out`, `--timeout`, `--json`) and runs the supplied loader command against each mutated file
+to detect crashes, hangs, or out-of-bounds memory accesses in model loaders.
+
 ## Exit status of the tool commands
 
 A name that selects nothing exits 2 before anything runs, and the message lists the valid
-names: `regress --only` (workloads), `fuzz --ops` (ops and families of the oracle; for
-`--oracle large-stride` probe names, globs over them, and ops), `fuzzsan --ops` (ops),
+names: `regress --only` (workloads), `fuzz --ops` (for the supervised oracles such as `diff`,
+`metamorphic`, `large-stride`, `boundary`, `special`, `determinism`), `fuzzsan --ops` (ops),
 `suite record` (test files in the test folder), and a `regress --fixed-air` version that is
 not built. A runner that crashes exits 4, never 0: a test file or workload or fuzzsan op that
 could not be recorded, a fuzz worker that dies before its first case or with a Python error
 or more than 50 times, a crash triage that fails, a large-stride probe that could not run, or
-a library that `--python` cannot import. `suite analyze` and `fuzzsan` exit 1 on a
-CONFIRMED/DEFINITE finding; `fuzz` reports its findings in the summary and exits 0.
+a library that `--python` cannot import. `suite analyze`, `fuzzsan`, `fuzz-model`, and `fuzz`
+with `--directed-shapes` or direct-finding oracles (`random-ops`, `layout-mismatch`,
+`cross-framework`) exit 1 on a CONFIRMED/DEFINITE finding; the other `fuzz` oracles report
+findings in the summary and exit 0.
 
 Developer tools that remain scripts: `scripts/fuzz_recheck.py` (re-triage a findings file with
 the current checks), `scripts/fuzz_versions.py` (re-run repros under several interpreters),
 `scripts/fuzz_large.py` (2^31-element tests), `scripts/make_regression_fixtures.py`,
-`scripts/parse_crosscheck.py` (the reference AIR parser of the tests against llvmlite on a
-folder of `.ll` files), `scripts/flake_check.sh` (the solver-backed tests, repeated under busy
+`scripts/parse_crosscheck.py` (the Lean AIR parser `airparse --json` by default, or `--parser ref`,
+against llvmlite on a folder of `.ll` files), `scripts/flake_check.sh` (the solver-backed tests, repeated under busy
 loops: their results must not depend on load) and `scripts/prepublish_audit.py` (local paths,
 private names, secrets and e-mail addresses in a tree before it is published).
 
