@@ -94,18 +94,25 @@ def test_the_profile_keeps_usr_local_out(tmp_path):
     Macs keeps configuration and databases: a crafted `#include` of a file there would print
     its lines in the compiler's error, and so in the report."""
     import subprocess
-    local = next((p for p in Path("/usr/local").rglob("*")
-                  if p.is_file() and not p.is_symlink() and os.access(p, os.R_OK)), None)
-    if local is None or not Path(sandbox.SANDBOX_EXEC).exists():
-        pytest.skip("no readable file under /usr/local, or no sandbox-exec")
-    prof = sandbox.profile(Path("/bin"), [], [tmp_path])
+    allowed = tmp_path / "allowed"
+    allowed.mkdir()
+    denied = tmp_path / "denied.txt"
+    denied.write_text("secret\n")
+    prof = sandbox.profile(Path("/bin"), [], [allowed])
+    assert '(deny file-read* (subpath "/usr/local"))' in prof
+    if not Path(sandbox.SANDBOX_EXEC).exists():
+        pytest.skip("no sandbox-exec")
 
     def cat(p):
         return subprocess.run([sandbox.SANDBOX_EXEC, "-p", prof, "/bin/cat", str(p)], capture_output=True,
-                              env={}, cwd=tmp_path).returncode
+                              env={}, cwd=allowed).returncode
 
     assert cat("/System/Library/CoreServices/SystemVersion.plist") == 0     # the control
-    assert cat(local) != 0
+    assert cat(denied) != 0
+    local = next((p for p in Path("/usr/local").rglob("*")
+                  if p.is_file() and not p.is_symlink() and os.access(p, os.R_OK)), None)
+    if local is not None:
+        assert cat(local) != 0
 
 
 def test_corrupt_recording_is_refused_and_the_mode_is_scoped(tmp_path):

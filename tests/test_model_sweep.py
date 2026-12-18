@@ -62,6 +62,8 @@ def test_generate_sweep_runtime_filter_and_validation():
 
 @pytest.mark.gpu
 def test_sweep_models_record_novel_shapes_and_analyse_cleanly(tmp_path: Path):
+    pytest.importorskip("torch")
+    pytest.importorskip("mlx")
     specs = generate_sweep(4, seed=7)
     assert len(specs) == 4
 

@@ -40,6 +40,7 @@ def test_action_yml_v1_contract():
     assert action_step["with"]["upload-sarif"] == "false"
 
 
+@pytest.mark.toolchain
 def test_action_pr_mode_flow_end_to_end(tmp_path: Path):
     """Simulate push (save baseline) -> PR (restore baseline + diff + SARIF) using the action's check step."""
     yaml = pytest.importorskip("yaml")
@@ -97,6 +98,7 @@ def test_action_pr_mode_flow_end_to_end(tmp_path: Path):
     assert "### AIRLean baseline diff" in summary.read_text(encoding="utf-8")
 
 
+@pytest.mark.toolchain
 def test_b5_action_has_no_eval_and_blocks_shell_injection(tmp_path: Path):
     """B5: action.yml never uses bash eval and does not execute $(...) in ARGS/COMMAND."""
     yaml = pytest.importorskip("yaml")

@@ -116,6 +116,8 @@ def test_intify_mean_and_avg_pool_require_power_of_two_and_bound_sum():
 @pytest.mark.gpu
 def test_live_gpu_intify_exact_designs_bitwise_match():
     """Live GPU check on M4 Pro: intify exact designs match reference bitwise in float16/bfloat16."""
+    pytest.importorskip("torch")
+    pytest.importorskip("mlx")
     reg = ops.registry()
     rng = np.random.default_rng(19)
     cases = [

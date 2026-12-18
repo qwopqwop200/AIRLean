@@ -163,6 +163,9 @@ def test_tensor_op_uniform_verified_and_returned_lane_not_certified(check_bin, t
 
 
 def _conv_pipeline_run(tmp_path: Path, name: str, lengths, *, preview: bool):
+    from airlean.air.compile import std_supported
+    if not std_supported("metal4.0"):
+        pytest.skip("Metal 4.0 toolchain required")
     nt, arrays = conv_case("f32_acc_b2", "dv", edge=False)
     d = conv_dispatch("f32_acc_b2_dv", arrays, nt, lengths)
     d.library_kind = "source"

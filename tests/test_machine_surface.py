@@ -32,6 +32,7 @@ def test_doctor_json_matches_schema(tmp_path: Path, capsys):
     jsonschema.validate(doc2, schema)
 
 
+@pytest.mark.toolchain
 def test_explain_json_matches_schema(tmp_path: Path, capsys):
     jsonschema = pytest.importorskip("jsonschema")
     schema = json.loads((REPO / "docs" / "schema" / "explain-v1.json").read_text(encoding="utf-8"))
@@ -79,6 +80,7 @@ def test_explain_json_matches_schema(tmp_path: Path, capsys):
     jsonschema.validate(doc2, schema)
 
 
+@pytest.mark.toolchain
 def test_kernel_batch_api_and_cli(tmp_path: Path, capsys):
     buggy_src = (
         "#include <metal_stdlib>\nusing namespace metal;\n"

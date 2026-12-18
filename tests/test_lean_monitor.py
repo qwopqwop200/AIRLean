@@ -545,6 +545,7 @@ def test_error_answer_is_a_tool_failure(monitorcheck, monkeypatch, tmp_path):
         monitorlean.check(air_file(m), d, r)
 
 
+@pytest.mark.gpu
 def test_fast_division_matches_interpreter(monitorcheck):
     """FastDiv.fdiv against tests/sem_ref/fastdiv.py, bit for bit, on edge cases (zeros, denormals,
     infinities, NaN, the largest and smallest exponents) and random bit patterns."""

@@ -869,6 +869,8 @@ def test_simdgroup_matrix_non_mma_exact_without_math(bins, tmp_path, monkeypatch
     assert got == "verified", why
 
 
+@pytest.mark.gpu
+@pytest.mark.toolchain
 @pytest.mark.parametrize("body,a,claim", [
     # exp2 near an integer boundary (log2(3) ~= 1.5849625: SpecUlp interval straddles 3.0, so the
     # GPU table is required to pin int(exp2(...))), and half exp: the tables decide them

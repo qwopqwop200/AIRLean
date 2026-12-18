@@ -162,6 +162,8 @@ def test_lazy_eval_reordering_deferred_and_unrelated_fp_regression(tmp_path):
 def test_live_compile_shader_and_mlx_metal_kernel_clean(tmp_path):
     """Live GPU recording of valid torch.mps.compile_shader and lazy mx.fast.metal_kernel calls
     emits `airlean:kcall` marks and produces 0 kernel-identity-mismatch findings."""
+    pytest.importorskip("torch")
+    pytest.importorskip("mlx")
     import sys
     from airlean import recording
     from airlean.record.recorder import record

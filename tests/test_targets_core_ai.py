@@ -1,12 +1,11 @@
-"""Tests for Core AI custom Metal kernels and Mojo/MAX AIR-only target drivers (8-21 / K, L8)."""
+"""Tests for Core AI custom Metal kernels target driver."""
 from __future__ import annotations
 
-import stat
 import sys
 
 import pytest
 
-from airlean.targets import core_ai, mojo_max
+from airlean.targets import core_ai
 
 
 def test_core_ai_cases_and_classification():
@@ -20,35 +19,9 @@ def test_core_ai_cases_and_classification():
     assert core_ai.classify_core_ai_kernel("misc_helper") == "other"
 
 
-def test_mojo_max_discovery_license_and_missing_skip(tmp_path):
-    assert "closed-source" in mojo_max.MODULAR_LICENSE_NOTICE
-    assert mojo_max.classify_mojo_kernel("matmul_tile_f16") == "matmul"
-    assert mojo_max.classify_mojo_kernel("flash_mha_fwd") == "attention"
-    assert mojo_max.classify_mojo_kernel("softmax_reduce") == "reduce"
-    assert mojo_max.classify_mojo_kernel("q4_dequant") == "quant"
-    assert mojo_max.classify_mojo_kernel("unknown_fn") == "other"
-
-    empty_dir = tmp_path / "empty_bin"
-    empty_dir.mkdir()
-    tc_none = mojo_max.discover_mojo_toolchain(search_path=str(empty_dir))
-    assert not tc_none.available
-    with pytest.raises(FileNotFoundError, match="Modular"):
-        mojo_max.build_mojo_argv(tmp_path / "k.mojo", toolchain=tc_none)
-
-    fake_bin = tmp_path / "fake_bin"
-    fake_bin.mkdir()
-    fake_mojo = fake_bin / "mojo"
-    fake_mojo.write_text("#!/bin/sh\nexit 0\n")
-    fake_mojo.chmod(fake_mojo.stat().st_mode | stat.S_IXUSR)
-    tc_ok = mojo_max.discover_mojo_toolchain(search_path=str(fake_bin))
-    assert tc_ok.available and tc_ok.mojo == fake_mojo
-    argv = mojo_max.build_mojo_argv(tmp_path / "k.mojo", toolchain=tc_ok, extra_args=["--arg"])
-    assert argv == [str(fake_mojo), "run", str(tmp_path / "k.mojo"), "--arg"]
-
-
 @pytest.mark.gpu
-def test_core_ai_and_mojo_analyze_live_metal_harness(tmp_path):
-    """Record a custom Metal kernel harness with a buggy/fixed pair and analyse via both drivers."""
+def test_core_ai_analyze_live_metal_harness(tmp_path):
+    """Record a custom Metal kernel harness with a buggy/fixed pair and analyse via core_ai."""
     from airlean.record.recorder import record
 
     prog = r"""
@@ -99,14 +72,9 @@ for kname in ("custom_rmsnorm_ok", "custom_rope_oob"):
     assert any(f["kind"] == "oob-read" and f["kernel"] == "custom_rope_oob" for f in ca["findings"])
     assert not any(f["kernel"] == "custom_rmsnorm_ok" for f in ca["findings"])
 
-    mj = mojo_max.analyze_air_recording(rec, gpu=False, sem=True, workers=1)
-    assert mj["dispatches"] == 2
-    assert mj["air_backed_dispatches"] == 2
-    assert any(f["kind"] == "oob-read" and f["kernel"] == "custom_rope_oob" for f in mj["findings"])
-
 
 @pytest.mark.toolchain
-def test_core_ai_and_mojo_clean_buggy_and_cli_main(tmp_path):
+def test_core_ai_clean_buggy_and_cli_main(tmp_path):
     """GPU-free regression for A3: 0-bug/1-bug exit codes, run_pipeline guards, and CLI log_row."""
     import json
     from airlean.dispatch import BufferBinding, Dispatch
@@ -139,9 +107,3 @@ def test_core_ai_and_mojo_clean_buggy_and_cli_main(tmp_path):
     assert core_ai.main(["--analyze", str(rec_bug), "--out", str(out_ca), "--no-gpu"]) == 1
     ca_rows = [json.loads(line) for line in (out_ca / "summary.jsonl").read_text().splitlines()]
     assert len(ca_rows) == 2 and all("core_ai" in r for r in ca_rows)
-
-    out_mj = tmp_path / "mj_out"
-    assert mojo_max.main(["--analyze", str(rec_ok), "--out", str(out_mj), "--no-gpu"]) == 0
-    assert mojo_max.main(["--analyze", str(rec_bug), "--out", str(out_mj), "--no-gpu"]) == 1
-    mj_rows = [json.loads(line) for line in (out_mj / "summary.jsonl").read_text().splitlines()]
-    assert len(mj_rows) == 2 and all("mojo_max" in r for r in mj_rows)

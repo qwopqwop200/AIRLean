@@ -281,6 +281,10 @@ def _run_mode(tmp_path: Path, mode: str):
 )
 def test_e6_indirect_dispatch_and_icb_hazards(tmp_path: Path, mode: str, expected_tier: str | None):
     """Verify indirect-dispatch args, indirect ICB range, and ICB blit ordering hazards with zero FPs."""
+    if mode.startswith("mtl4_"):
+        import Metal
+        if not hasattr(Metal.MTLCreateSystemDefaultDevice(), "newMTL4CommandQueue"):
+            pytest.skip("Metal 4 device required")
     races = _run_mode(tmp_path, mode)
     if expected_tier is None:
         assert races == [], [(r.tier, r.message) for r in races]
