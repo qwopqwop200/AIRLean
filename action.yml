@@ -1,17 +1,26 @@
 name: AIRLean check
 description: >-
   Record a program's Metal compute launches and check them for GPU kernel bugs
-  (`airlean check`), with PR-mode baseline save/restore, `airlean diff`, and optional
-  SARIF upload. macOS only. See docs/usage.md#github-action for what a hosted runner can run.
+  (`airlean check`, `airlean kernel`, `pytest --airlean`, or `airlean osv check`),
+  with PR-mode baseline save/restore, `airlean diff`, standalone HTML report, and
+  optional SARIF upload. macOS only. See docs/usage.md#github-action for what a hosted
+  runner can run.
 branding:
   icon: cpu
   color: gray-dark
 
 inputs:
+  mode:
+    description: >-
+      Execution mode: `check` (default, runs `airlean check -- COMMAND`), `kernel`
+      (auto-selected when `kernel-spec` is set), `pytest` (runs `pytest --airlean`),
+      or `osv` (runs `airlean osv check --fail-on-match`).
+    required: false
+    default: "check"
   command:
     description: >-
       The program to check, with its interpreter, e.g. `.venv/bin/python tests/gpu_smoke.py`
-      (split like a shell command line). Required unless `kernel-spec` is given.
+      (or pytest arguments when `mode: pytest`). Required for `check` mode unless `kernel-spec` is given.
     required: false
     default: ""
   kernel-spec:
@@ -20,7 +29,7 @@ inputs:
     required: false
     default: ""
   args:
-    description: Further options of `airlean check` or `airlean kernel`, e.g. `--quick --fail-on confirmed`.
+    description: Further options of `airlean check`, `airlean kernel`, `pytest`, or `airlean osv check`.
     required: false
     default: ""
   airlean:
@@ -30,6 +39,12 @@ inputs:
       `source` to install this action's checkout and build the Lean executables (cached).
     required: false
     default: "airlean"
+  require-gpu:
+    description: >-
+      Fail with exit code 3 when `airlean doctor` cannot access an Apple Metal GPU instead
+      of degrading to `--no-gpu`.
+    required: false
+    default: "false"
   baseline:
     description: >-
       PR-mode baseline handling: `auto` (save on push, restore+diff on pull_request),
@@ -45,6 +60,31 @@ inputs:
       When a baseline is restored, also pass `--changed-since` to skip unchanged kernels.
     required: false
     default: "false"
+  fail-on-coverage-drop:
+    description: >-
+      When comparing against a baseline with `airlean diff`, fail (exit 3) if exact coverage
+      drops or new recording gaps appear.
+    required: false
+    default: "false"
+  html-report:
+    description: >-
+      Generate a standalone offline HTML report (`airlean.html`) from the findings JSON.
+    required: false
+    default: "true"
+  upload-html-artifact:
+    description: >-
+      Upload the generated HTML report as a workflow artifact (`actions/upload-artifact`).
+    required: false
+    default: "false"
+  html-artifact-name:
+    description: Artifact name used when `upload-html-artifact` is true.
+    required: false
+    default: "airlean-report"
+  cache-results:
+    description: >-
+      Cache AIRLean's compiled AIR and analysis result cache (`out/cache`) across CI runs.
+    required: false
+    default: "false"
   upload-sarif:
     description: >-
       Upload the generated SARIF 2.1.0 file to GitHub Code Scanning via
@@ -58,7 +98,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: The exit status of `airlean check` or `airlean kernel` (docs/exit-codes.md).
+    description: The exit status of the selected AIRLean mode (docs/exit-codes.md).
     value: ${{ steps.check.outputs.exit-code }}
   sarif:
     description: Path of the SARIF 2.1.0 file.
@@ -66,9 +106,15 @@ outputs:
   json:
     description: Path of the findings document (docs/schema/findings-v1.json).
     value: ${{ steps.check.outputs.json }}
+  html:
+    description: Path of the standalone offline HTML report (empty when disabled).
+    value: ${{ steps.check.outputs.html }}
   diff-json:
     description: Path of the `airlean diff` JSON when a baseline was compared (empty otherwise).
     value: ${{ steps.check.outputs.diff-json }}
+  osv-json:
+    description: "Path of the `airlean osv check` JSON when `mode: osv` ran (empty otherwise)."
+    value: ${{ steps.check.outputs.osv-json }}
   baseline-restored:
     description: "`true` when a baseline findings document was restored from cache."
     value: ${{ steps.baseline-restore.outputs.cache-hit || 'false' }}
@@ -77,7 +123,7 @@ runs:
   using: composite
   steps:
     - name: Refuse other systems
-      if: runner.os != 'macOS'
+      if: runner.os != 'macOS' && inputs.mode != 'osv'
       shell: bash
       run: echo "::error title=AIRLean::AIRLean needs macOS with Metal (runs-on a macOS runner)"; exit 2
 
@@ -127,6 +173,7 @@ runs:
       shell: bash
       env:
         SPEC: ${{ inputs.airlean }}
+        MODE: ${{ inputs.mode }}
       run: |
         # Default installs the macOS arm64 wheel carrying the Lean executables.
         # Pass `airlean: source` to install this action checkout and build Lean via elan.
@@ -141,10 +188,12 @@ runs:
           echo "targets=$("$(uv tool dir)/airlean/bin/python" -c 'from airlean import leanexe; print(*leanexe.EXES)')" >> "$GITHUB_OUTPUT"
         fi
         uv tool dir --bin >> "$GITHUB_PATH"
-        xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+        if [ "$MODE" != "osv" ]; then
+          xcrun -sdk macosx metal --version >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
+        fi
 
     - name: Cache the Lean build
-      if: inputs.airlean == 'source'
+      if: inputs.airlean == 'source' && inputs.mode != 'osv'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ github.action_path }}/lean/.lake
@@ -153,7 +202,7 @@ runs:
     - name: Lean executables
       # elan with lean/lean-toolchain, then `lake build` of every executable AIRLean runs
       # (airlean.leanexe.EXES); a cold build takes long, a cached one nothing
-      if: inputs.airlean == 'source'
+      if: inputs.airlean == 'source' && inputs.mode != 'osv'
       uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
       with:
         lake-package-directory: ${{ github.action_path }}/lean
@@ -165,9 +214,18 @@ runs:
         use-mathlib-cache: false
         use-github-cache: false
 
+    - name: Cache analysis results
+      if: inputs.cache-results == 'true' && inputs.mode != 'osv'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+      with:
+        path: ${{ runner.temp }}/airlean/cache
+        key: airlean-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        restore-keys: |
+          airlean-cache-${{ runner.os }}-${{ runner.arch }}-
+
     - name: Restore baseline
       id: baseline-restore
-      if: steps.mode.outputs.compare == 'true'
+      if: steps.mode.outputs.compare == 'true' && inputs.mode != 'osv'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ runner.temp }}/airlean/baseline
@@ -180,25 +238,29 @@ runs:
       shell: bash
       env:
         AIRLEAN_OUT: ${{ runner.temp }}/airlean
+        MODE: ${{ inputs.mode }}
         COMMAND: ${{ inputs.command }}
         KERNEL_SPEC: ${{ inputs.kernel-spec }}
         ARGS: ${{ inputs.args }}
+        REQUIRE_GPU: ${{ inputs.require-gpu }}
         COMPARE_BASELINE: ${{ steps.mode.outputs.compare }}
         SAVE_BASELINE: ${{ steps.mode.outputs.save }}
         CHANGED_SINCE: ${{ inputs.changed-since }}
+        FAIL_ON_COVERAGE_DROP: ${{ inputs.fail-on-coverage-drop }}
+        HTML_REPORT: ${{ inputs.html-report }}
       run: |
-        if [ -z "$COMMAND" ] && [ -z "$KERNEL_SPEC" ]; then
-          echo "::error title=AIRLean::set either 'command' or 'kernel-spec'"
-          exit 2
+        eff_mode="${MODE:-check}"
+        if [ -n "$KERNEL_SPEC" ] && [ "$eff_mode" = "check" ]; then
+          eff_mode="kernel"
         fi
-        # capability probe: when doctor fails (no Apple GPU, e.g. a hosted runner's paravirtual
-        # device), stage A does not run and the summary says so; the coverage block says the same
-        degraded=()
-        if ! airlean doctor > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1; then
-          degraded=(--no-gpu)
-          { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` failed)"; echo '```'
-            cat "$RUNNER_TEMP/airlean-doctor.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-        fi
+        case "$eff_mode" in
+          check|kernel|pytest|osv) ;;
+          *)
+            echo "::error title=AIRLean::invalid mode '$eff_mode' (expected check, kernel, pytest, or osv)"
+            exit 2
+            ;;
+        esac
+
         extra=()
         if [ -n "$ARGS" ]; then
           while IFS= read -r -d '' tok; do extra+=("$tok"); done < <(
@@ -207,25 +269,98 @@ runs:
         fi
         out="$AIRLEAN_OUT/results"
         mkdir -p "$out" "$RUNNER_TEMP/airlean/baseline"
+
+        if [ "$eff_mode" = "osv" ]; then
+          code=0
+          airlean osv check --fail-on-match --json "$out/airlean-osv.json" ${extra[@]+"${extra[@]}"} || code=$?
+          {
+            echo "exit-code=$code"
+            echo "sarif="
+            echo "json="
+            echo "html="
+            echo "diff-json="
+            echo "osv-json=$out/airlean-osv.json"
+          } >> "$GITHUB_OUTPUT"
+          exit 0
+        fi
+
+        if [ "$eff_mode" = "check" ] && [ -z "$COMMAND" ]; then
+          echo "::error title=AIRLean::set either 'command' or 'kernel-spec'"
+          exit 2
+        fi
+        if [ "$eff_mode" = "kernel" ] && [ -z "$KERNEL_SPEC" ]; then
+          echo "::error title=AIRLean::mode 'kernel' requires 'kernel-spec'"
+          exit 2
+        fi
+
+        # capability probe: when doctor fails (no Apple GPU, e.g. a hosted runner's paravirtual
+        # device), fail immediately if require-gpu=true, else degrade to --no-gpu
+        degraded=()
+        if ! airlean doctor > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1; then
+          if [ "${REQUIRE_GPU:-false}" = "true" ]; then
+            echo "::error title=AIRLean::require-gpu is true but airlean doctor reported no usable Apple GPU"
+            cat "$RUNNER_TEMP/airlean-doctor.txt" >&2
+            {
+              echo "exit-code=3"
+              echo "sarif="
+              echo "json="
+              echo "html="
+              echo "diff-json="
+              echo "osv-json="
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$eff_mode" = "pytest" ]; then
+            degraded=(--airlean-no-gpu)
+          else
+            degraded=(--no-gpu)
+          fi
+          { echo "### AIRLean: degraded mode, GPU stage off (\`airlean doctor\` failed)"; echo '```'
+            cat "$RUNNER_TEMP/airlean-doctor.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+        fi
+
         baseline_file="$RUNNER_TEMP/airlean/baseline/baseline.json"
         pr_args=()
-        if [ "$COMPARE_BASELINE" = "true" ] && [ -f "$baseline_file" ] && [ -z "$KERNEL_SPEC" ]; then
+        if [ "$COMPARE_BASELINE" = "true" ] && [ -f "$baseline_file" ] && [ "$eff_mode" = "check" ]; then
           pr_args+=(--new-since "$baseline_file")
           if [ "$CHANGED_SINCE" = "true" ]; then
             pr_args+=(--changed-since "$baseline_file")
           fi
         fi
 
+        html_out=""
+        html_flag=()
+        if [ "${HTML_REPORT:-true}" = "true" ]; then
+          html_out="$out/airlean.html"
+          html_flag=(--format "html:$html_out")
+        fi
+
         code=0
-        if [ -n "$KERNEL_SPEC" ]; then
+        if [ "$eff_mode" = "kernel" ]; then
           airlean kernel --spec "$KERNEL_SPEC" --format github --format "sarif:$out/airlean.sarif" \
+            ${html_flag[@]+"${html_flag[@]}"} \
             --json "$out/airlean.json" ${degraded[@]+"${degraded[@]}"} ${extra[@]+"${extra[@]}"} || code=$?
+        elif [ "$eff_mode" = "pytest" ]; then
+          py_args=()
+          if [ -n "$COMMAND" ]; then
+            while IFS= read -r -d '' tok; do py_args+=("$tok"); done < <(
+              python3 -c 'import os, shlex, sys; sys.stdout.buffer.write(b"".join(t.encode() + b"\0" for t in shlex.split(os.environ["COMMAND"])))'
+            )
+          fi
+          py_html=()
+          if [ -n "$html_out" ]; then
+            py_html=(--airlean-html "$html_out")
+          fi
+          pytest --airlean --airlean-json "$out/airlean.json" --airlean-sarif "$out/airlean.sarif" \
+            ${py_html[@]+"${py_html[@]}"} ${degraded[@]+"${degraded[@]}"} \
+            ${extra[@]+"${extra[@]}"} ${py_args[@]+"${py_args[@]}"} || code=$?
         else
           cmd=()
           while IFS= read -r -d '' tok; do cmd+=("$tok"); done < <(
             python3 -c 'import os, shlex, sys; sys.stdout.buffer.write(b"".join(t.encode() + b"\0" for t in shlex.split(os.environ["COMMAND"])))'
           )
-          airlean check --format github --format "sarif:$out/airlean.sarif" --json "$out/airlean.json" \
+          airlean check --format github --format "sarif:$out/airlean.sarif" \
+            ${html_flag[@]+"${html_flag[@]}"} --json "$out/airlean.json" \
             ${degraded[@]+"${degraded[@]}"} ${pr_args[@]+"${pr_args[@]}"} ${extra[@]+"${extra[@]}"} \
             -- "${cmd[@]}" || code=$?
         fi
@@ -233,16 +368,18 @@ runs:
         diff_json=""
         if [ "$COMPARE_BASELINE" = "true" ] && [ -f "$baseline_file" ] && [ -f "$out/airlean.json" ]; then
           diff_json="$out/airlean-diff.json"
-          diff_txt="$out/airlean-diff.txt"
+          diff_md="$out/airlean-diff.md"
+          diff_args=(--json "$diff_json" --format markdown --markdown "$diff_md")
+          if [ "${FAIL_ON_COVERAGE_DROP:-false}" = "true" ]; then
+            diff_args+=(--fail-on-coverage-drop)
+          fi
           diff_code=0
-          airlean diff "$baseline_file" "$out/airlean.json" --json "$diff_json" > "$diff_txt" || diff_code=$?
+          airlean diff "$baseline_file" "$out/airlean.json" "${diff_args[@]}" > /dev/null || diff_code=$?
           {
             echo "### AIRLean baseline diff"
-            echo '```'
-            cat "$diff_txt"
-            echo '```'
+            cat "$diff_md"
           } >> "$GITHUB_STEP_SUMMARY"
-          if [ -n "$KERNEL_SPEC" ]; then
+          if [ "$eff_mode" = "kernel" ] || [ "$diff_code" -eq 3 ]; then
             code="$diff_code"
           fi
         fi
@@ -255,15 +392,25 @@ runs:
           echo "exit-code=$code"
           echo "sarif=$out/airlean.sarif"
           echo "json=$out/airlean.json"
+          echo "html=$html_out"
           echo "diff-json=$diff_json"
+          echo "osv-json="
         } >> "$GITHUB_OUTPUT"
 
     - name: Save baseline
-      if: steps.mode.outputs.save == 'true' && hashFiles(format('{0}/airlean/baseline/baseline.json', runner.temp)) != ''
+      if: steps.mode.outputs.save == 'true' && inputs.mode != 'osv' && hashFiles(format('{0}/airlean/baseline/baseline.json', runner.temp)) != ''
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ runner.temp }}/airlean/baseline
         key: ${{ steps.mode.outputs.save-key }}
+
+    - name: Upload HTML report
+      if: always() && inputs.upload-html-artifact == 'true' && inputs.html-report == 'true' && hashFiles(steps.check.outputs.html) != ''
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
+      with:
+        name: ${{ inputs.html-artifact-name }}
+        path: ${{ steps.check.outputs.html }}
+        if-no-files-found: ignore
 
     - name: Upload SARIF
       if: always() && inputs.upload-sarif == 'true' && hashFiles(steps.check.outputs.sarif) != ''
