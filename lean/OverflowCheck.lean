@@ -175,6 +175,17 @@ def handle (j : Json) (m : Module) : Except String Json := do
   let kname ← (← j.getObjVal? "kernel").getStr?
   handleCore j (inlineCalls m kname)
 
+private def defaultCadical : IO String := do
+  if let some p ← IO.getEnv "AIRLEAN_CADICAL" then
+    if !p.isEmpty then return p
+  if let some dir := (← IO.appPath).parent then
+    let sib := dir / "cadical"
+    if ← sib.pathExists then return sib.toString
+  if let some sr ← IO.getEnv "LEAN_SYSROOT" then
+    let p : System.FilePath := sr / "bin" / "cadical"
+    if ← p.pathExists then return p.toString
+  return "cadical"
+
 /-- The whole analysis of one kernel (`search` requests). -/
 def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let t0 ← IO.monoMsNow
@@ -229,6 +240,7 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
   let trace ← match (sj.getObjVal? "trace").toOption.bind (·.getStr?.toOption) with
     | some p => some <$> IO.FS.Handle.mk p .append
     | none => pure none
+  let defaultCad ← defaultCadical
   let cfg : AIRLean.OvfSearch.Cfg' := {
     cap := ((getI j "cap").map Int.toNat).getD (2 ^ 36)
     conflicts := num "conflicts" 50000
@@ -236,7 +248,7 @@ def searchKernel (j : Json) (m : Module) (sj : Json) : IO Json := do
     minWork := num "min_work" 20000000000
     budgetMs := num "budget_ms" 600000
     retries := num "retries" 2
-    cadical := ((sj.getObjVal? "cadical").toOption.bind (·.getStr?.toOption)).getD "cadical"
+    cadical := ((sj.getObjVal? "cadical").toOption.bind (·.getStr?.toOption)).getD defaultCad
     trace := trace
     recorded := recv
     fcValues := fcv }

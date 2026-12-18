@@ -118,7 +118,8 @@ def _set_current(path, cur, phase):
         json.dump(dict(cur, phase=phase, t=time.time()), f)
 
 
-def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, oracle="diff", preview=False):
+def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, oracle="diff", preview=False,
+        max_gb=None):
     """The fuzz loop. oracle 'diff': ops drawn by weight, cases by their generators; 'boundary':
     every op in turn with one size draw pinned to a boundary value (boundary.size_plan), cases
     over the memory budget skipped; 'special': the ops of gen.PLACE_FAMILIES with one special
@@ -157,7 +158,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
     plan = budget = None
     if oracle == "boundary":
         from . import boundary
-        plan, budget = boundary.size_plan(specs, seed), boundary.budget_bytes()
+        plan, budget = boundary.size_plan(specs, seed), boundary.budget_bytes(max_gb)
     t_end = time.time() + budget_s
     n = 0
     last_prog = 0
@@ -352,6 +353,7 @@ def main(argv=None):
     ap.add_argument("--known", choices=["crash", "hang"],
                     help="with --replay: print the known bug that explains a worker death of this kind on the case")
     ap.add_argument("--preview", action="store_true", help="allow preview oracles (e.g. boundary-rows) above SUSPECT")
+    ap.add_argument("--max-gb", type=float, default=None, help="boundary oracle memory budget in GiB")
     ap.add_argument("--oracle", default="diff",
                     choices=["diff", "metamorphic", "boundary", "special", "determinism",
                              "views", "exhaustive", "call-order"],
@@ -388,7 +390,7 @@ def main(argv=None):
             from .metamorphic import run as mrun
             mrun(a.lib, ops, a.budget_seconds, a.seed, a.out, a.tag, log)
         else:
-            run(a.lib, ops, a.budget_seconds, a.seed, a.out, a.tag, log, a.oracle, a.preview)
+            run(a.lib, ops, a.budget_seconds, a.seed, a.out, a.tag, log, a.oracle, a.preview, a.max_gb)
     except ToolError as e:
         log(f"TOOL FAILURE: {e}")
         raise SystemExit(TOOL) from None

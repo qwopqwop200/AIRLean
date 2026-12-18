@@ -27,9 +27,13 @@ kernel void rcp(device const float* x [[buffer(0)]], device float* o [[buffer(1)
 
 def _key() -> str | None:
     """GPU name and OS build: the table belongs to both."""
+    if os.environ.get("AIRLEAN_NO_GPU"):
+        return None
     try:
         from airlean.doctor import device
-        name = device()[0]
+        name, family = device()
+        if family is None:
+            return None
         build = subprocess.run(["sysctl", "-n", "kern.osversion"], capture_output=True,
                                text=True, timeout=10).stdout.strip()
     except Exception:  # noqa: BLE001 - no GPU, no PyObjC

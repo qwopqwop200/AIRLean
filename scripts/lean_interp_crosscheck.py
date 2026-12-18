@@ -111,8 +111,9 @@ ensure for i in 0..4: out[i] == in[i]
 
 def _find_cadical() -> str | None:
     """Locate Lean's bundled cadical (or system cadical) without importing airlean."""
+    elan = shutil.which("elan") or str(Path.home() / ".elan" / "bin" / "elan")
     try:
-        r = subprocess.run(["elan", "which", "cadical"], cwd=LEAN_DIR, capture_output=True, text=True, timeout=10)
+        r = subprocess.run([elan, "which", "cadical"], cwd=LEAN_DIR, capture_output=True, text=True, timeout=10)
         if r.returncode == 0 and r.stdout.strip():
             return r.stdout.strip()
     except OSError:

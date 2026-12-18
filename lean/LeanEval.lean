@@ -27,7 +27,14 @@ def main (args : List String) : IO UInt32 := do
   let stdin ← IO.getStdin
   let out ← IO.getStdout
   let mut failed := false
-  let cad ← if args.contains "--symb" || args.contains "--symb-debug" then LeanEval.cadicalPath else pure ""
+  let cadArg? := match args.dropWhile (· != "--cadical") with
+    | _ :: p :: _ => if p.isEmpty then none else some p
+    | _ => none
+  let cad ← if args.contains "--symb" || args.contains "--symb-debug" then
+      match cadArg? with
+      | some p => pure p
+      | none => LeanEval.cadicalPath
+    else pure ""
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break

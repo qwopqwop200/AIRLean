@@ -414,10 +414,11 @@ def scan_file(path: Path, chunk: int = _CHUNK) -> Counter:
     Streams the file in chunks (never a whole line in memory), bypassing the page cache."""
     out: Counter = Counter()
     with open(path, "rb") as f:
-        try:
-            fcntl.fcntl(f.fileno(), getattr(fcntl, "F_NOCACHE", 48), 1)
-        except OSError:
-            pass
+        if hasattr(fcntl, "F_NOCACHE"):
+            try:
+                fcntl.fcntl(f.fileno(), fcntl.F_NOCACHE, 1)
+            except OSError:
+                pass
         carry, start = b"", 0
         while True:
             data = f.read(chunk)

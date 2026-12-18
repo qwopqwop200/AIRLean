@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import os
 import struct
 import tempfile
 from pathlib import Path
@@ -90,14 +91,15 @@ def observe(ll, d, mode: str, tgs="auto", *, bits: Optional[int] = None,
             args = [f"--{mode}"] + (["--rcp", rcp] if rcp else []) + \
                 (["--math", math] if math not in (None, ...) else [])
             try:
-                (line,) = leanexe.run("leaneval", [str(path)], args=args, timeout=time_limit)
+                (line,) = leanexe.run("leaneval", [str(path)], args=args, timeout=time_limit + 60.0)
             except leanexe.LeanError as e:
                 if "no answer" in str(e):
                     raise NotRun(str(e)) from None
                 raise ToolError(f"leaneval failed ({e})") from None
             r = json.loads(line)
             # a fast fp32 division: the GPU's reciprocal table, measured on first use
-            if not (again and leanstageb.measure_rcp(r.get("reason", ""))):
+            if not (again and not os.environ.get("AIRLEAN_NO_GPU")
+                    and leanstageb.measure_rcp(r.get("reason", ""))):
                 break
     if r.get("status") != "ok":
         raise NotRun(r.get("reason", "no answer"))

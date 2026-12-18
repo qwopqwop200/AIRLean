@@ -61,11 +61,13 @@ import gc
 import itertools
 import json
 import math
+import os
 import re
 import subprocess
 import sys
 import time
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -104,7 +106,14 @@ MODULE = "airlean.fuzz.boundary"
 # ----------------------------------------------------------------------------- memory budget
 
 def available_bytes() -> int:
-    """Free + inactive + speculative pages (vm_stat): what the system hands out without swapping."""
+    """Free + inactive + speculative pages (macOS vm_stat) or MemAvailable (/proc/meminfo)."""
+    if sys.platform.startswith("linux"):
+        try:
+            for line in Path("/proc/meminfo").read_text().splitlines():
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+        except (OSError, ValueError, IndexError):
+            pass
     try:
         out = subprocess.run(["vm_stat"], capture_output=True, text=True, timeout=10).stdout
         page = int(re.search(r"page size of (\d+)", out).group(1))
@@ -116,8 +125,18 @@ def available_bytes() -> int:
 
 
 def budget_bytes(max_gb: float | None = None) -> int:
-    """`max_gb`, else half of available_bytes()."""
-    return int(max_gb * 2 ** 30) if max_gb else available_bytes() // 2
+    """`max_gb`, else AIRLEAN_MEM_BUDGET_MB, else half of available_bytes() capped at 8 GiB."""
+    if max_gb:
+        return int(max_gb * 2 ** 30)
+    env_mb = os.environ.get("AIRLEAN_MEM_BUDGET_MB")
+    if env_mb:
+        try:
+            mb = int(env_mb)
+            if mb > 0:
+                return mb << 20
+        except ValueError:
+            pass
+    return min(available_bytes() // 2, 8 << 30)
 
 
 # ----------------------------------------------------------------------------- size source

@@ -729,8 +729,13 @@ _flushing = False               # the findings so far are being reported; a seco
 
 def descendants(pid: int) -> list:
     """The processes below `pid` (macOS libproc), parents first."""
+    if sys.platform != "darwin":
+        return []
     import ctypes
-    lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    try:
+        lib = ctypes.CDLL("/usr/lib/libproc.dylib")
+    except OSError:
+        return []
     buf = (ctypes.c_int * 4096)()
     out, todo = [], [pid]
     while todo:

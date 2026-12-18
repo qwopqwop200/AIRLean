@@ -35,8 +35,12 @@ def run(queries, timeout=60, exe=EXE, cadical=None, args=()) -> list[str]:
     CaDiCaL's seconds per query). `cadical` defaults to the one shipped with the project's Lean
     toolchain. ToolError when symbcheck fails (a crash, or a wrong number of answer lines)."""
     cadical = cadical or leanexe.cadical()
+    if not cadical:
+        raise ToolError("symbcheck needs CaDiCaL (`leanexe.cadical()` returned empty)")
+    qs = list(queries)
+    wall = max(int(timeout) * max(1, len(qs)) * 2 + 60, 120) if timeout else None
     try:
-        return leanexe.run(exe, list(queries), timeout=None,
+        return leanexe.run(exe, qs, timeout=wall,
                            args=("--cadical", cadical, "--timeout", timeout, *args))
     except leanexe.LeanError as e:
         raise ToolError(f"symbcheck failed: {e}") from None

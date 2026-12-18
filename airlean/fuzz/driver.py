@@ -217,7 +217,7 @@ def run_boundary(lib: str, *, ops: str = "", budget_minutes: float = 10, seed: i
     tag = tag if tag is not None else f"_{lib}_boundary"
     py = python or sys.executable
     path, status = run(lib, ops=ops, budget_minutes=budget_minutes / 2, seed=seed, out=out, tag=tag,
-                       python=py, oracle="boundary")
+                       python=py, oracle="boundary", max_gb=max_gb)
     res = boundary.run_rows_sweep(py, lib, [o for o in ops.split(",") if o] or None,
                                   budget_s=budget_minutes * 30, seed=seed, max_gb=max_gb, preview=preview,
                                   log=lambda m: print(m, flush=True))
@@ -260,7 +260,7 @@ def _run_worker(cmd: list, cur_path: str, deadline: float) -> tuple[int, float]:
 
 def run(lib: str, *, ops: str = "", budget_minutes: float = 10, seed: int = 0,
         out: str | None = None, tag: str | None = None, python: str | None = None,
-        oracle: str = "diff", preview: bool = False) -> tuple[str, RunStatus]:
+        oracle: str = "diff", preview: bool = False, max_gb: float | None = None) -> tuple[str, RunStatus]:
     """Fuzz `lib` for `budget_minutes`; returns the summary path and the status. oracle: 'diff'
     (GPU vs float64 reference and CPU backend), 'metamorphic' (GPU vs GPU relations,
     airlean/fuzz/metamorphic.py), 'boundary' (diff on the boundary engine's size cases),
@@ -285,6 +285,8 @@ def run(lib: str, *, ops: str = "", budget_minutes: float = 10, seed: int = 0,
             cmd += ["--ops", ops]
         if preview:
             cmd.append("--preview")
+        if max_gb is not None:
+            cmd += ["--max-gb", str(max_gb)]
         # the last case may start at the end of the budget and then use both phase limits
         rc, hung = _run_worker(cmd, cur_path, t_end + sum(CASE_LIMIT_S.values()))
         if rc == 0:

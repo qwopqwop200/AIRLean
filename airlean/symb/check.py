@@ -102,6 +102,8 @@ def concretize(d: Dispatch, spec: SymSpec, vals: dict) -> Dispatch:
         elif desc[0] in ("tgmem", "threadgroup_memory"):
             d2.threadgroup_memory[str(desc[1])] = v
         elif desc[0] == "buffer_length":
+            if v > 256 << 20:
+                raise ToolError(f"symbolic concretize: buffer_length {v} exceeds 256 MiB cap")
             touched_buf_idx.add(desc[1])
             for b in d2.buffers:
                 if b.index == desc[1]:
@@ -129,6 +131,8 @@ def concretize(d: Dispatch, spec: SymSpec, vals: dict) -> Dispatch:
             if b.buffer_id not in group_max:
                 continue
             max_alloc = group_max[b.buffer_id]
+            if max_alloc > 256 << 20:
+                raise ToolError(f"symbolic concretize: buffer allocation {max_alloc} exceeds 256 MiB cap")
             if b.index not in touched_buf_idx and b.offset == 0:
                 src = b.data or b""
                 data = (src * (max_alloc // len(src) + 1))[:max_alloc] if src else bytes(max_alloc)
@@ -172,6 +176,9 @@ def _lean_answer(ll, d, symb: dict, timeout: float) -> dict:
         monitorlean.write_launch(Path(tmp), str(ll), d, tgs, 2_000_000, 0,
                                  opt, case={"symb": symb})
         args = ["--symb"]
+        cad = leanexe.cadical()
+        if cad:
+            args += ["--cadical", str(cad)]
         rcp = monitorlean.rcp_file()
         if rcp:
             args += ["--rcp", str(rcp)]
