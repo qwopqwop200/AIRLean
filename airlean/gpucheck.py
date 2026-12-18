@@ -152,12 +152,15 @@ def validation_kinds(msgs: list) -> list:
 def _ll_of(d: Dispatch) -> Optional[str]:
     """The `.ll` file of the code d runs (including statically linked functions when present),
     None when there is none (verdictcheck then takes its atomics as not known)."""
+    from .errors import ToolError
     from .pipeline import linked_ll_for_dispatch, ll_for_dispatch
     try:
         if (d.extra or {}).get("linked_functions"):
             p, _ = linked_ll_for_dispatch(d, None)
         else:
             p, _ = ll_for_dispatch(d, None)
+    except ToolError:
+        raise
     except Exception:  # noqa: BLE001
         return None
     return None if p is None else str(p)

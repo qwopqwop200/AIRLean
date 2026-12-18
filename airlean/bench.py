@@ -1054,7 +1054,7 @@ def run_fixture(case: Case, timeout: float) -> Result:
     import gzip
     from collections import Counter
 
-    from airlean import monitorlean, verify
+    from airlean import monitorlean, seal, verify
     from airlean.dispatch import Dispatch
     from airlean.findings import guard_tiers
     from airlean.pipeline import check_launch
@@ -1067,39 +1067,44 @@ def run_fixture(case: Case, timeout: float) -> Result:
     def load(name):
         with gzip.open(fx / name, "rt") as f:
             return [Dispatch.from_json(x) for x in f if x.strip()]
-    if "launch-limit" in c["expect"]:
-        name = c["dispatch"] if which == "buggy" else c["dispatch"].replace(".dispatch.", ".fixed.dispatch.")
-        fs = [f.to_dict() for f in guard_tiers([f for d in load(name) for f in check_launch(d)])]
-        analysed = True
-    else:
-        key = "buggy_ll" if which == "buggy" else "fixed_ll"
-        if key not in c:
-            r.status, r.detail = SKIP_UNAVAIL, f"fixture has no {key}"
-            return r
-        from airlean import leanstageb
-        from airlean.runopts import SemOptions
-        (d,) = load(c["dispatch"])
-        tmp = Path(tempfile.mkdtemp(dir=_workdir(case.id)))
-        ll = tmp / c[key][:-3]
-        ll.write_bytes(gzip.decompress((fx / c[key]).read_bytes()))
-        tg = c.get("tg_sample", "auto")
-        if tg != "auto":
-            tg = [tuple(x) for x in tg]
-        opt = SemOptions(time_limit=min(600, timeout))
-        res = leanstageb.run_dispatch(str(ll), d, tg_sample=tg, options=opt)
-        if leanstageb.monitor_covers(res, d):           # as pipeline.analyze_dispatch
-            leanstageb.monitor_said(res)
+    with seal.session() as seal_log:
+        if "launch-limit" in c["expect"]:
+            name = c["dispatch"] if which == "buggy" else c["dispatch"].replace(".dispatch.", ".fixed.dispatch.")
+            guarded = guard_tiers([f for d in load(name) for f in check_launch(d)])
+            seal.verify_seals(guarded, seal_log)
+            fs = [f.to_dict() for f in guarded]
+            analysed = True
         else:
-            monitorlean.check(str(ll), d, res, options=opt)
-        reps = [f for f in res.findings if verify.replayed(f)]
-        if reps:
-            rec = tmp / "fixture.jsonl"
-            rec.write_bytes(gzip.decompress((fx / c["dispatch"]).read_bytes()))
-            line = verify.dispatch_lines(rec, {d.key()}).get(d.key())
-            verify.lean_replay(reps, [(f, verify.certificate(f, d, d, ll, rec, line)) for f in reps
-                                      if verify.certifiable(f)], Counter())
-        fs = [f.to_dict() for f in guard_tiers(res.findings)]
-        analysed = not res.unsupported
+            key = "buggy_ll" if which == "buggy" else "fixed_ll"
+            if key not in c:
+                r.status, r.detail = SKIP_UNAVAIL, f"fixture has no {key}"
+                return r
+            from airlean import leanstageb
+            from airlean.runopts import SemOptions
+            (d,) = load(c["dispatch"])
+            tmp = Path(tempfile.mkdtemp(dir=_workdir(case.id)))
+            ll = tmp / c[key][:-3]
+            ll.write_bytes(gzip.decompress((fx / c[key]).read_bytes()))
+            tg = c.get("tg_sample", "auto")
+            if tg != "auto":
+                tg = [tuple(x) for x in tg]
+            opt = SemOptions(time_limit=min(600, timeout))
+            res = leanstageb.run_dispatch(str(ll), d, tg_sample=tg, options=opt)
+            if leanstageb.monitor_covers(res, d):           # as pipeline.analyze_dispatch
+                leanstageb.monitor_said(res)
+            else:
+                monitorlean.check(str(ll), d, res, options=opt)
+            reps = [f for f in res.findings if verify.replayed(f)]
+            if reps:
+                rec = tmp / "fixture.jsonl"
+                rec.write_bytes(gzip.decompress((fx / c["dispatch"]).read_bytes()))
+                line = verify.dispatch_lines(rec, {d.key()}).get(d.key())
+                verify.lean_replay(reps, [(f, verify.certificate(f, d, d, ll, rec, line)) for f in reps
+                                          if verify.certifiable(f)], Counter())
+            guarded = guard_tiers(res.findings)
+            seal.verify_seals(guarded, seal_log)
+            fs = [f.to_dict() for f in guarded]
+            analysed = not res.unsupported
     if not case.control:
         case.params.setdefault("kinds", c["expect"])
     st, stage, tier, hit = judge_findings(case, fs, analysed=analysed)
