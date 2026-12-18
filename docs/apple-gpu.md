@@ -156,7 +156,7 @@ Device-wide synchronisation patterns (`memory.sync_patterns`, kernels in
 |---|---|---|
 | decoupled look-back scan, 512 threadgroups | 0 wrong runs | **every run wrong** |
 | split-K semaphore, 256 threadgroups | 0 wrong runs | **every run wrong**, also with threadgroup-scope fences |
-| "last block" reduction, 1,024 threadgroups | 0 wrong runs (fence or acq_rel counter) | **almost every run wrong** |
+| "last block" reduction, 1,024 threadgroups | 0 wrong runs (fence or acq_rel counter) | **every run wrong** |
 
 So a writer-side release is not enough on its own: the reader needs the matching acquire.
 Threadgroup-scope fences and `threadgroup_barrier(mem_device)` do not order device memory between
@@ -191,7 +191,9 @@ shared L1, not a guarantee.
    relaxed store, does not synchronise. Orderings the Metal model does not guarantee and that
    were not seen to fail (`mem_flags` without `mem_device`, LLVM IR fences) give SUSPECT.
 3. `threadgroup_barrier(mem_none)` used for device-memory communication inside one threadgroup
-   works on M4; it stays SUSPECT ("mem_flags only").
+   works on M4; by default (`strict_memflags` off) the barrier is treated as ordering those
+   accesses and is not reported, and with `strict_memflags` on it reports SUSPECT ("separated by a
+   barrier whose mem_flags do not cover ...").
 
 ---
 
@@ -1164,7 +1166,7 @@ approximate/tainted).
 | APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_diffexec.py` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_airsmith.py` |
 | Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/test_sem_fastdiv_hw.py`, `tests/test_mathtab_hw.py` |
-| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/test_packed_float_hw.py` |
+| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/test_g11_packed_probes.py` |
 | Grid-axis wrap, launch limits | 6 | `pipeline.check_launch`, `airlean/hazard/launch.py` | - |
 | Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Progress.lean` | - |
 | Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | - |

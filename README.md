@@ -161,7 +161,7 @@ airlean analyze run.jsonl --report report.md
 - **CI / GitHub Action:** [`action.yml`](action.yml) supports `check`, `kernel`, `pytest`, and
   `osv` modes ([docs/usage.md](docs/usage.md#github-action); free hosted macOS runners automatically
   degrade to `--no-gpu`, while full GPU replay runs locally on an Apple Silicon Mac).
-- **Exit codes & output:** `0` clean (check coverage), `1` finding, `2` usage error, `3` untrusted
+- **Exit codes & output:** `0` no finding at the `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted
   run, `4` tool/Lean error ([docs/exit-codes.md](docs/exit-codes.md)). Outputs go under `out/` in
   the checkout ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
 

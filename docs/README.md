@@ -49,7 +49,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 - [BUGS.md](../BUGS.md): public bug ledger and false-positive regression registry
 - [reproduce.md](reproduce.md): how to verify the claims, in three levels
-- [benchmark.md](benchmark.md): the re-detection, held-out, and false-positive benchmarks
+- [benchmark.md](benchmark.md): the re-detection (with false-positive controls), planted-defect, and held-out benchmarks
 - [validation.md](validation.md): how AIRLean's own results are checked: proof hygiene, the Lean
   re-check of known findings, verdict snapshots, the test suite, and the false-positive policy
 - [bench/](bench/): historical and regression benchmark case tables and committed results

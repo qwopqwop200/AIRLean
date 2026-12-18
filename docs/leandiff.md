@@ -19,16 +19,17 @@ python tests/leandiff.py refresh tests/data/leandiff  # record the interpreter's
 `compare` prints, per case, the first difference, then counts of agreeing, diverging, inexact,
 unsupported and failed cases; it exits 1 when a case diverges or fails. `leaneval` takes
 `--rcp FILE`, the GPU's reciprocal table (`monitorlean.rcp_file()`), for fast fp32 divisions,
-and `--math FILE` for measured transcendent math tables.
+and `--math FILE` for measured transcendental math tables.
 
 ## Tests
 
 - `tests/test_leandiff.py::test_lean_evaluator_on_the_committed_cases` (marker `lean`) runs
-  `leaneval` on `tests/data/leandiff/`: no case may diverge or fail, at least 92 must agree
-  (91 if `idx_fast_exp` is skipped separately) and at most 1 may be unsupported, and findings
-  must be compared on at least 92 cases (91 if `idx_fast_exp` is skipped) with 0 undecided; a
-  separate test checks `idx_fast_exp-7d2223629c` under `SpecUlp` interval soundness. Run it with
-  `pytest -m lean tests/test_leandiff.py`.
+  `leaneval` on `tests/data/leandiff/` (always skipping `idx_fast_exp-7d2223629c`, which is
+  checked separately via `leaneval --finder` for its line-70 DEFINITE `oob-write` under `SpecUlp`
+  interval soundness): no case may diverge or fail, and findings must be compared with 0 undecided;
+  when the GPU's reciprocal table (`monitorlean.rcp_file()`) is present at least 92 cases must
+  agree (0 unsupported), and without it at least 91 must agree (at most 1 unsupported). Run it
+  with `pytest -m lean tests/test_leandiff.py`.
 - `test_committed_cases_replay_in_the_interpreter` checks that the interpreter still gives each
   committed case's recorded results. A change to the interpreter that changes a value, a finding
   or the trace fails there; when the change is intended, run `refresh` in the same commit. Step
@@ -49,7 +50,8 @@ and `--math FILE` for measured transcendent math tables.
 changes). `collect` uses it on:
 
 - **tests**: the pytest files in `leandiff.TEST_FILES` (the `test_sem_*` files, taint, overflow,
-  golden and regression tests), with each test's own launch, inputs and options;
+  `test_texture_race_simd_barrier.py`, golden and regression tests), with each test's own launch,
+  inputs and options;
 - **airsmith** (`--airsmith N`): the random MSL programs of `tests/airsmith.py`, seeds `0..N-1`,
   each generator mode (plain, `ext`, `wide`, `more`), as its stage B oracle runs them (needs the
   Metal toolchain, no GPU).
@@ -68,9 +70,9 @@ instructions; or an interpreter stop (unsupported construct). At most `MAX_THREA
 threadgroups of the launch's sample are kept. The `aliasing` export (below) lifts the first
 three limits.
 
-`tests/data/leandiff/` holds a small committed subset (under 1 MB; `subset` picks the smallest
-case of each kernel, at most 24 KB each and 700 KB in all, in turn from each test file and
-airsmith mode).
+`tests/data/leandiff/` holds a small committed subset (under 1 MiB across 93 cases; `subset`
+picks the smallest case of each kernel, at most 24 KB each and 700 KB in all, in turn from each
+test file and airsmith mode, plus hand-added cases).
 
 ## Case format (version 1)
 
