@@ -1,6 +1,6 @@
 import AIRLean.Prove.Launch
 import AIRLean.Prove.Prune
-import AIRLean.Symb.Simp
+import AIRLean.Symb.DivFact
 
 /-!
 # The goal of a prove run
@@ -111,6 +111,8 @@ structure Sym where
   reqs : Array Arg
   ens : Array Arg
   goal : Arg
+  /-- Per-obligation and per-ensure goals (`requires → g_k`), for parallel per-goal slicing. -/
+  sliceGoals : Array Arg
   /-- The DAG after the spec, and its size after the `require`s. -/
   specDag : Dag
   nReq : Nat
@@ -118,14 +120,19 @@ structure Sym where
 def symGoalM (c : Ctx) : DM Sym := do
   let (reqs, nReq, ens) ← specPart c
   let specDag ← get
+  unless specDag.outputs.toList.all (fun (_, l) => !c.isTg l) do
+    throw "spec: output reads threadgroup memory"
   let res ← symLaunch c
   let map ← copySpec specDag (finalByte c res)
   let pre ← dm (·.all reqs.toList)
-  let obl ← dm (·.all (res.obls.toList.map (·.1)))
-  let post ← dm (·.all (ens.toList.map (mapArg map)))
+  let oblList := res.obls.toList.map (·.1)
+  let ensList := ens.toList.map (mapArg map)
+  let obl ← dm (·.all oblList)
+  let post ← dm (·.all ensList)
   let concl ← dm (·.and1 obl post)
   let goal ← dm (·.imp pre concl)
-  pure { dag := default, res, reqs, ens, goal, specDag, nReq }
+  let sliceGoals ← (oblList ++ ensList).mapM (fun g => dm (·.imp pre g))
+  pure { dag := default, res, reqs, ens, goal, sliceGoals := sliceGoals.toArray, specDag, nReq }
 
 /-- The symbolic evaluation of the launch and the goal. -/
 def symGoal (c : Ctx) : Except String Sym :=
@@ -137,17 +144,35 @@ def symGoal (c : Ctx) : Except String Sym :=
 least 1 (or a constant): what makes the copies of its nodes (`copySpec`) have their values. -/
 def specTyped (s : Sym) : Bool := s.specDag.typedB && s.ens.all (fun e => s.specDag.rdOK e 1)
 
-/-- The DAG's checks, no output node among the `require`s' nodes, and the pruned formula valid (a constant true goal, or an LRAT proof the
-verified checker accepts for its CNF). -/
+/-- Check one pruned goal argument `g` using `Prog.withDivFacts` and Lean's verified LRAT checker
+(or constant true). -/
+def checkGoalArg (nodes : Array Node) (g : Arg)
+    (proof : Array Std.Tactic.BVDecide.LRAT.IntAction) : Bool :=
+  let (p, _) := prune nodes g
+  p.wf && match p.goal with
+    | .imm v => v % 2 == 1
+    | .node _ => Std.Tactic.BVDecide.LRAT.check proof p.withDivFacts.cnfS
+
+/-- The DAG's checks, no output node among the `require`s' nodes, and the pruned formula valid (a
+constant true goal, or an LRAT proof the verified checker accepts for its `withDivFacts` CNF). -/
 def proveOKCore (s : Sym) (proof : Array Std.Tactic.BVDecide.LRAT.IntAction) : Bool :=
-  let (p, _) := prune s.dag.nodes s.goal
-  s.dag.wfB && s.dag.outputs.toList.all (fun (k, _) => s.nReq ≤ k) && p.wf &&
-    (match p.goal with
-     | .imm v => v % 2 == 1
-     | .node _ => Std.Tactic.BVDecide.LRAT.check proof p.cnfS)
+  s.dag.wfB && s.dag.outputs.toList.all (fun (k, _) => s.nReq ≤ k) &&
+    checkGoalArg s.dag.nodes s.goal proof
 
 /-- The check behind `proved`, on the result of `symGoal` (the hypothesis of `prove_sound`). -/
 def proveOKSym (s : Sym) (proof : Array Std.Tactic.BVDecide.LRAT.IntAction) : Bool :=
   proveOKCore s proof && specTyped s
+
+/-- Per-goal sliced check: each obligation and each `ensure` is independently checked under
+`requires` via `checkGoalArg`. -/
+def proveOKSlicedCore (s : Sym) (proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)) : Bool :=
+  s.dag.wfB && s.dag.outputs.toList.all (fun (k, _) => s.nReq ≤ k) &&
+    proofs.size == s.sliceGoals.size &&
+    (List.range s.sliceGoals.size).all fun k =>
+      checkGoalArg s.dag.nodes s.sliceGoals[k]! proofs[k]!
+
+/-- The sliced check behind `proved` when solving per-goal slices in parallel. -/
+def proveOKSliced (s : Sym) (proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)) : Bool :=
+  proveOKSlicedCore s proofs && specTyped s
 
 end AIRLean.Prove

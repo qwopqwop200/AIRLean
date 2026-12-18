@@ -217,16 +217,22 @@ def privScatterStore (bytes : Std.HashMap Nat Arg) (bs : Array Arg) (n cnt : Nat
       let nv ← dm (·.ite 8 hj bs[i]! old)
       pure (m.insert (j * n + i) nv)) m) bytes
 
-/-- Explore an ordered list of symbolic `switch` arms followed by the default target. -/
+/-- Explore an ordered list of symbolic `switch` arms followed by the default target, pruning
+arms whose condition or its negation is already implied by `p.conds`. -/
 def exploreSwitch (maxPaths : Nat) (run : Path → DM (Array (Path × PEnd)))
     (dflt : STh) : List (Arg × STh) → Path → DM (Array (Path × PEnd))
   | [], p => run { p with th := dflt }
   | (x, th) :: rest, p => do
-    let a ← run { p with th, conds := p.conds.push x }
     let nx ← dm (·.not1 x)
-    let b ← exploreSwitch maxPaths run dflt rest { p with conds := p.conds.push nx }
-    if a.size + b.size > maxPaths then throw "too many paths"
-    pure (a ++ b)
+    if p.conds.contains x then
+      run { p with th }
+    else if p.conds.contains nx then
+      exploreSwitch maxPaths run dflt rest p
+    else
+      let a ← run { p with th, conds := p.conds.push x }
+      let b ← exploreSwitch maxPaths run dflt rest { p with conds := p.conds.push nx }
+      if a.size + b.size > maxPaths then throw "too many paths"
+      pure (a ++ b)
 
 /-- `p` with `f` applied to its obligations, reads and writes: the fields are taken out of `p`
 first, so that they are not shared (and copied) while they grow. -/
@@ -272,11 +278,16 @@ def explore (c : Code) (L : Launch) (shared : Std.HashMap Loc Arg)
     match o with
     | .next th => explore c L shared init fuel { p with th }
     | .branch x t f =>
-      let a ← explore c L shared init fuel { p with th := t, conds := p.conds.push x }
       let nx ← dm (·.not1 x)
-      let b ← explore c L shared init fuel { p with th := f, conds := p.conds.push nx }
-      if a.size + b.size > L.maxPaths then throw "too many paths"
-      pure (a ++ b)
+      if p.conds.contains x then
+        explore c L shared init fuel { p with th := t }
+      else if p.conds.contains nx then
+        explore c L shared init fuel { p with th := f }
+      else
+        let a ← explore c L shared init fuel { p with th := t, conds := p.conds.push x }
+        let b ← explore c L shared init fuel { p with th := f, conds := p.conds.push nx }
+        if a.size + b.size > L.maxPaths then throw "too many paths"
+        pure (a ++ b)
     | .switch cases dflt =>
       exploreSwitch L.maxPaths (explore c L shared init fuel) dflt cases.toList p
     | .done => pure #[(p, .done)]

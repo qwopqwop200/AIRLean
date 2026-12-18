@@ -39,10 +39,10 @@ def okR {α : Type} (r : R α) : Except String α :=
   | .ok x => .ok x
   | .error f => .error s!"{reprStr f}"
 
-/-- Globals (`Machine.setup`): ids in source order, then the initialisers. -/
-def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) : Except String Setup := do
-  unless mod.functionConstants.isEmpty do throw "function constants"
-  unless mod.staticInits.isEmpty do throw "static initialisers"
+/-- Globals (`Machine.setup`): ids in source order, then the initialisers. Function constants
+listed in `mod.functionConstants` are initialised from `fcs` (index -> little-endian raw bytes). -/
+def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv)
+    (fcs : Std.HashMap Nat ByteArray := {}) : Except String Setup := do
   let gs := mod.globals.toArray.qsort fun a b =>
     a.line < b.line || (a.line == b.line && a.name < b.name)
   let mut s : Setup := {}
@@ -62,8 +62,18 @@ def setupGlobals (mod : Module) (L : Layout) (ops : Ops Concrete.Priv) : Except 
   for g in gs do
     let some (.ptr _ p) := s.globals.get? g.name | continue
     if g.as == 3 then continue
-    if g.externallyInitialized then throw s!"externally initialised global {g.name}"
-    if let some init := g.init then
+    let fc := mod.functionConstants.find? (·.global == some g.name)
+    if let some fci := fc then
+      let some idx := fci.index | throw s!"function constant {g.name} has no index"
+      let some raw := fcs.get? idx
+        | throw s!"function constant {idx} ({g.name}) is not given (pass --fc {idx}=TYPE:VALUE)"
+      let n := (← okR (L.info g.ty)).size
+      let b : ByteArray := ⟨((raw.toList ++ List.replicate n 0).take n).toArray⟩
+      let v ← okR (L.decode g.ty b ⟨Array.replicate n stInit⟩ 0)
+      s := { s with mem := ← okR (Mem.store L s.mem g.ty v p) }
+    else if g.externallyInitialized then
+      throw s!"externally initialised global {g.name}"
+    else if let some init := g.init then
       let v ← okR (Eval.constVal ops mod gv 64 init)
       s := { s with mem := ← okR (Mem.store L s.mem g.ty v p) }
   pure s
@@ -137,18 +147,58 @@ def baseEnv (sp : Spec) (ftz : Bool) : Except String Env := do
     | .error err => throw s!"const {x}: {err}"
   pure E
 
-def mkCtx (sp : Spec) (mod : Module) (cap : Nat) : Except String Ctx := do
+abbrev Th := GroupEval.Th Concrete.Priv
+abbrev GSt := Group.St Th Mem
+
+def mkThread (t : Thread) (j : Nat) : Th := { t, pm := { base := 2 ^ 23 + Concrete.privMax * j } }
+
+/-- `Group.loop` under the default schedule (as `lake exe leaneval` runs it): the final state,
+and whether every thread returned (`false`: parked on a spin-wait). -/
+partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) :
+    Except (Group.Stopped Th Mem) (GSt × Bool) :=
+  match Group.move nx Concrete.bytes { st with log := #[] } [] with
+  | .ok (.step st _) => runTg nx st
+  | .ok (.stop st b) => .ok (st, b)
+  | .error e => .error e
+
+/-- Run `mod.staticInits` (one thread each, deterministic, before the kernel starts — as Metal
+initialises `[[function_constant]]` globals via `air.static_init`) on the setup memory `m`. -/
+def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog) (cap : Nat)
+    (m : Mem) : Except String Mem := do
+  if mod.staticInits.isEmpty then return m
+  let ops := Concrete.ops L ftz
+  let cd := Concrete.codec L ftz
+  let nx := GroupEval.next ops prog cd cap
+  let one : Dim3 := ⟨1, 1, 1⟩
+  let ctx : ThreadCtx :=
+    { tg := ⟨0, 0, 0⟩, lid := ⟨0, 0, 0⟩, tsz := one, dispatchTsz := one, tgs := one, grid := one, tidx := 0 }
+  let mut cur := m
+  for name in mod.staticInits do
+    let some fi := prog.find? name | continue
+    let th ← okR (Eval.start prog ctx fi #[])
+    let st0 := Group.start nx (fun _ => mkThread th 0) 1 0 cur
+    match runTg nx st0 with
+    | .ok (st, true) => cur := st.mem
+    | .ok (_, false) => throw s!"static initialiser {name} spin-waits"
+    | .error (.fault _ _ _ f, _) => throw s!"static initialiser {name} faulted: {reprStr f}"
+    | .error _ => throw s!"static initialiser {name} failed"
+  pure cur
+
+def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
+    (fcs : Std.HashMap Nat ByteArray := {}) : Except String Ctx := do
   let ftz := mod.compileOptions.contains "air.compile.denorms_disable"
   let L := Layout.ofModule mod
   let ops := Concrete.ops L ftz
   let some kfn := mod.function? sp.kernel | throw s!"kernel {sp.kernel} not defined"
   let some ki := mod.kernels.find? (·.name == sp.kernel) | throw s!"kernel {sp.kernel} not in !air.kernel"
-  let s ← setupGlobals mod L ops
+  let s ← setupGlobals mod L ops fcs
   let E ← baseEnv sp ftz
   let (s, args) ← setupArgs sp E mod L kfn ki s
   let gv (n : String) : Option Val :=
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
   let prog := Eval.prepare ops mod gv
+  let memInit ← runStaticInits mod L ftz prog cap s.mem
+  let s := { s with mem := memInit }
   let some kfi := prog.find? sp.kernel | throw "kernel not compiled"
   let G := sp.grid
   let T := sp.tg
@@ -260,32 +310,48 @@ def Ctx.groupsFrom (c : Ctx) (L : Launch) : Nat → Nat → GRes → Array Fp �
       { r' with intervals := r.intervals + r'.intervals, stuck := r.stuck || r'.stuck,
                 usedColl := r.usedColl || r'.usedColl } (fps.push r'.fp)
 
+/-- Record the device writes of each threadgroup into `(writer, inAlloc)`, failing on a
+write-write conflict between two distinct threadgroups. -/
+def Ctx.crossRaceWrites (c : Ctx) (fps : Array Fp) :
+    Except (Loc × Nat × Nat) (Std.HashMap Loc Nat × Std.HashMap (Nat × Nat) (Array Nat)) :=
+  (List.range fps.size).foldlM (fun st g =>
+    fps[g]!.writes.toList.foldlM (fun (writer, inAlloc) l =>
+      if c.isTg l then pure (writer, inAlloc)
+      else match writer.get? l with
+        | some h => if h != g then throw (l, h, g) else pure (writer, inAlloc)
+        | none =>
+          let gs := inAlloc.getD (l.space, l.alloc) #[]
+          let inAlloc :=
+            if gs.size < 2 && !gs.contains g then inAlloc.insert (l.space, l.alloc) (gs.push g)
+            else inAlloc
+          pure (writer.insert l g, inAlloc)) st) ({}, {})
+
+/-- Check device reads and dynamic-read regions of each threadgroup against recorded writers. -/
+def Ctx.crossRaceReads (c : Ctx) (fps : Array Fp)
+    (writer : Std.HashMap Loc Nat) (inAlloc : Std.HashMap (Nat × Nat) (Array Nat)) :
+    Except (Loc × Nat × Nat) Unit :=
+  (List.range fps.size).foldlM (fun () g => do
+    fps[g]!.reads.toList.foldlM (fun () l =>
+      if c.isTg l then pure ()
+      else match writer.get? l with
+        | some h => if h != g then throw (l, h, g) else pure ()
+        | none => pure ()) ()
+    fps[g]!.regions.toList.foldlM (fun () (as, al) =>
+      if c.setup.tgAllocs.contains al then pure ()
+      else match (inAlloc.getD (as, al) #[]).find? (· != g) with
+        | some h => throw ({ space := as, alloc := al, off := 0 }, h, g)
+        | none => pure ()) ()) ()
+
 /-- A byte of device memory one threadgroup writes and another reads or writes (`fps`: the
 threadgroups' footprints), as the race check of an interval (`raceFree`) finds one between
 threads: `none` when the threadgroups touch disjoint device bytes apart from common reads. -/
-def Ctx.crossRace (c : Ctx) (fps : Array Fp) : Option (Loc × Nat × Nat) := Id.run do
-  let mut writer : Std.HashMap Loc Nat := {}
-  -- the threadgroups writing into each allocation (two at most: one other than any reader)
-  let mut inAlloc : Std.HashMap (Nat × Nat) (Array Nat) := {}
-  for g in [0:fps.size] do
-    for l in fps[g]!.writes do
-      if c.isTg l then continue
-      match writer.get? l with
-      | some h => if h != g then return some (l, h, g)
-      | none =>
-        writer := writer.insert l g
-        let gs := inAlloc.getD (l.space, l.alloc) #[]
-        if gs.size < 2 && !gs.contains g then inAlloc := inAlloc.insert (l.space, l.alloc) (gs.push g)
-  for g in [0:fps.size] do
-    for l in fps[g]!.reads do
-      if c.isTg l then continue
-      if let some h := writer.get? l then
-        if h != g then return some (l, h, g)
-    for (as, al) in fps[g]!.regions do
-      if c.setup.tgAllocs.contains al then continue
-      if let some h := (inAlloc.getD (as, al) #[]).find? (· != g) then
-        return some ({ space := as, alloc := al, off := 0 }, h, g)
-  return none
+def Ctx.crossRace (c : Ctx) (fps : Array Fp) : Option (Loc × Nat × Nat) :=
+  match c.crossRaceWrites fps with
+  | .error e => some e
+  | .ok (writer, inAlloc) =>
+    match c.crossRaceReads fps writer inAlloc with
+    | .error e => some e
+    | .ok () => none
 
 /-- Evaluate the launch symbolically. Without barriers and threadgroup memory the threads of all
 threadgroups run as one group (they share only device memory, and the race check covers all of
@@ -311,20 +377,6 @@ def symLaunch (c : Ctx) : DM GRes := do
     pure res
 
 /-! ## Concrete launch -/
-
-abbrev Th := GroupEval.Th Concrete.Priv
-abbrev GSt := Group.St Th Mem
-
-def mkThread (t : Thread) (j : Nat) : Th := { t, pm := { base := 2 ^ 23 + Concrete.privMax * j } }
-
-/-- `Group.loop` under the default schedule (as `lake exe leaneval` runs it): the final state,
-and whether every thread returned (`false`: parked on a spin-wait). -/
-partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) :
-    Except (Group.Stopped Th Mem) (GSt × Bool) :=
-  match Group.move nx Concrete.bytes { st with log := #[] } [] with
-  | .ok (.step st _) => runTg nx st
-  | .ok (.stop st b) => .ok (st, b)
-  | .error e => .error e
 
 /-- Fresh threadgroup memory: zero bytes, uninitialised. -/
 def freshTg (s : Setup) (m : Mem) : R Mem :=

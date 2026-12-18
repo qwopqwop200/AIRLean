@@ -9,16 +9,57 @@ GPU's output buffers are compared with the Lean semantics' (`gpu` in the result)
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Sequence
 
 from . import leanexe
 from .errors import ToolError, UsageError
 
 # exit status of `airlean prove`
 EXIT = {"proved": 0, "refuted": 1, "unknown": 3}
+CERT_MANIFEST_SCHEMA = "airlean.prove.cert/v1"
+
+
+def _sha256_file(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _parse_defines(defines: Optional[Sequence[str]]) -> dict[str, str]:
+    if not defines:
+        return {}
+    from .kernel import parse_define
+    out: dict[str, str] = {}
+    for spec in defines:
+        name, val = parse_define(spec)
+        out[name] = "1" if val is None else val
+    return out
+
+
+def _parse_fcs(fcs: Optional[Sequence[str]]) -> tuple[dict[str, dict], list[str]]:
+    """Return (parsed_fcs_by_index, cli_args_for_proveCheck)."""
+    if not fcs:
+        return {}, []
+    from .kernel import parse_fc
+    parsed: dict[str, dict] = {}
+    cli: list[str] = []
+    for spec in fcs:
+        idx, entry = parse_fc(spec)
+        parsed[idx] = entry
+        raw_hex = base64.b64decode(entry["raw"]).hex()
+        cli += ["--fc", f"{idx}={raw_hex}"]
+    return parsed, cli
+
+
+def _compile_options(defines: dict[str, str]) -> dict:
+    from .kernel import COMPILE_OPTIONS
+    opts = dict(COMPILE_OPTIONS)
+    if defines:
+        opts["preprocessorMacros"] = dict(sorted(defines.items()))
+    return opts
 
 
 def require() -> str:
@@ -30,27 +71,122 @@ def require() -> str:
     return str(exe)
 
 
-def air_of(source: Path) -> Path:
+def air_of(source: Path, *, defines: Optional[dict[str, str]] = None) -> Path:
     """The AIR text of a .metal file (compiled as `airlean kernel` does), or a .ll as it is."""
     if source.suffix == ".ll":
+        if defines:
+            raise UsageError("-D/--define applies only to .metal sources, not precompiled .ll")
         return source
     from .air.compile import CompileError, compile_metal
-    from .kernel import COMPILE_OPTIONS
     from .pipeline import compile_flags_for_options
-    std, fast, extra = compile_flags_for_options(COMPILE_OPTIONS)
+    opts = _compile_options(defines or {})
+    std, fast, extra = compile_flags_for_options(opts)
     try:
-        return compile_metal(source, std=std, fast_math=fast, extra_flags=extra)
+        return compile_metal(source, std=std, fast_math=fast, defines=defines or None, extra_flags=extra)
     except CompileError as e:
         raise UsageError(f"{source} does not compile:\n{getattr(e, 'stderr', '') or e}") from None
 
 
+def _cert_provenance(source: Path, spec: Path, ll: Path, defines: dict[str, str],
+                     parsed_fcs: dict[str, dict], mode: str) -> dict:
+    fcs_norm = {
+        idx: {
+            "type": entry["type"],
+            "value": entry["value"],
+            "raw_hex": base64.b64decode(entry["raw"]).hex(),
+        }
+        for idx, entry in sorted(parsed_fcs.items(), key=lambda kv: int(kv[0]))
+    }
+    return {
+        "schema": CERT_MANIFEST_SCHEMA,
+        "mode": mode,
+        "source_kind": "ll" if source.suffix == ".ll" else "metal",
+        "source_sha256": _sha256_file(source),
+        "spec_sha256": _sha256_file(spec),
+        "air_sha256": _sha256_file(ll),
+        "defines": dict(sorted(defines.items())),
+        "function_constants": fcs_norm,
+        "compile_options": _compile_options(defines) if source.suffix != ".ll" else {},
+    }
+
+
+def _collect_cert_artifacts(cert_dir: Path) -> dict[str, str]:
+    artifacts: dict[str, str] = {}
+    for name in ("formula.cnf", "proof.lrat"):
+        p = cert_dir / name
+        if p.is_file():
+            artifacts[name] = _sha256_file(p)
+    slices_dir = cert_dir / "slices"
+    if slices_dir.is_dir():
+        for p in sorted(slices_dir.iterdir()):
+            if p.is_file():
+                artifacts[f"slices/{p.name}"] = _sha256_file(p)
+    return artifacts
+
+
+def _write_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
+                         defines: dict[str, str], parsed_fcs: dict[str, dict], result: dict) -> Path:
+    mode = result.get("mode") or ("sliced" if (cert_dir / "slices").is_dir() else "single")
+    manifest = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode)
+    manifest["kernel"] = result.get("kernel", "")
+    if "slices" in result:
+        manifest["slices"] = result["slices"]
+    manifest["artifacts"] = _collect_cert_artifacts(cert_dir)
+    path = cert_dir / "manifest.json"
+    path.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
+    return path
+
+
+def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
+                          defines: dict[str, str], parsed_fcs: dict[str, dict]) -> Optional[str]:
+    """Return an error string if `cert_dir/manifest.json` exists and fails verification, else None."""
+    mpath = cert_dir / "manifest.json"
+    if not mpath.is_file():
+        return None
+    try:
+        saved = json.loads(mpath.read_text())
+    except (OSError, json.JSONDecodeError) as e:
+        return f"certificate manifest rejected: cannot read manifest.json ({e})"
+    if not isinstance(saved, dict) or saved.get("schema") != CERT_MANIFEST_SCHEMA:
+        return "certificate manifest rejected: unknown or malformed manifest schema"
+    mode = str(saved.get("mode", "single"))
+    want = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode)
+    for field in ("spec_sha256", "air_sha256", "source_sha256", "defines", "function_constants",
+                  "compile_options"):
+        if saved.get(field) != want[field]:
+            return f"certificate manifest rejected: {field} does not match the current inputs"
+    saved_arts = saved.get("artifacts")
+    if not isinstance(saved_arts, dict):
+        return "certificate manifest rejected: missing artifacts table"
+    cur_arts = _collect_cert_artifacts(cert_dir)
+    if saved_arts != cur_arts:
+        return "certificate manifest rejected: certificate artifact checksum mismatch"
+    return None
+
+
 def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
-          cert: Optional[str] = None, check_cert: Optional[str] = None) -> dict:
+          cert: Optional[str] = None, check_cert: Optional[str] = None,
+          defines: Optional[Sequence[str]] = None, fcs: Optional[Sequence[str]] = None,
+          jobs: int = 4, slice_goals: Optional[bool] = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file."""
     exe = require()
-    ll = air_of(Path(source))
-    args = [exe, str(spec), str(ll), "--cadical", leanexe.cadical(), "--timeout", str(timeout),
-            "--samples", str(samples), "--seed", str(seed)]
+    src_path = Path(source)
+    spec_path = Path(spec)
+    defs = _parse_defines(defines)
+    parsed_fcs, fc_args = _parse_fcs(fcs)
+    ll = air_of(src_path, defines=defs)
+    if check_cert:
+        err = _verify_cert_manifest(Path(check_cert), src_path, spec_path, ll, defs, parsed_fcs)
+        if err:
+            kname, _, _, _ = spec_launch(spec_path)
+            return {"status": "unknown", "kernel": kname, "reason": err}
+    args = [exe, str(spec_path), str(ll), "--cadical", leanexe.cadical(), "--timeout", str(timeout),
+            "--samples", str(samples), "--seed", str(seed), "--jobs", str(max(1, int(jobs)))]
+    if slice_goals is True:
+        args.append("--slice")
+    elif slice_goals is False:
+        args.append("--no-slice")
+    args += fc_args
     if cert:
         args += ["--cert", str(cert)]
     if check_cert:
@@ -69,9 +205,15 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
     except subprocess.TimeoutExpired:
         raise ToolError(f"proveCheck timed out after {wall}s") from None
     try:
-        return json.loads(r.stdout)
+        doc = json.loads(r.stdout)
     except json.JSONDecodeError:
         raise ToolError(f"proveCheck: {r.stdout[-500:]} {r.stderr[-500:]}") from None
+    if cert and doc.get("status") == "proved":
+        cert_dir = Path(cert)
+        if cert_dir.is_dir():
+            mpath = _write_cert_manifest(cert_dir, src_path, spec_path, ll, defs, parsed_fcs, doc)
+            doc["manifest"] = str(mpath)
+    return doc
 
 
 def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
@@ -91,7 +233,8 @@ def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
     return kernel, grid, tg, tgmem
 
 
-def gpu_replay(source, spec, result: dict) -> str:
+def gpu_replay(source, spec, result: dict, *, defines: Optional[Sequence[str]] = None,
+               fcs: Optional[Sequence[str]] = None) -> str:
     """Run a `wrong result` counterexample on the GPU: `confirmed` when every buffer the GPU
     returns equals the Lean semantics' output, else which differ."""
     cex = result.get("counterexample") or {}
@@ -101,13 +244,15 @@ def gpu_replay(source, spec, result: dict) -> str:
         return "not applicable: no Metal source"
     from .dispatch import BufferBinding, Dispatch
     from .gpu.runner import run_on_gpu
-    from .kernel import COMPILE_OPTIONS
+    defs = _parse_defines(defines)
+    parsed_fcs, _ = _parse_fcs(fcs)
     kernel, grid, tg, tgmem = spec_launch(spec)
     ins = {b["slot"]: bytes.fromhex(b["hex"]) for b in cex["inputs"].values()}
     outs = {b["slot"]: bytes.fromhex(b["hex"]) for b in cex["outputs"].values()}
     # the launch `airlean kernel` builds, with the spec's threadgroup memory
     d = Dispatch(kernel=kernel, library_kind="source", source=Path(source).read_text(),
-                 compile_options=dict(COMPILE_OPTIONS), dispatch_kind="threads", grid=grid,
+                 compile_options=_compile_options(defs), function_constants=parsed_fcs,
+                 dispatch_kind="threads", grid=grid,
                  threads_per_threadgroup=tg, threadgroup_memory=tgmem, origin="airlean prove",
                  buffers=[BufferBinding(index=i, length=len(b), buffer_id=f"buf{i}",
                                         alloc_length=len(b), data=b, data_valid=True)
@@ -155,12 +300,15 @@ def render(source, spec, r: dict) -> str:
 
 def cmd_prove(a) -> int:
     """`airlean prove SOURCE SPEC`: exit 0 proved, 1 refuted, 3 unknown (2 usage, 4 tool)."""
+    slice_goals = True if getattr(a, "slice", False) else (False if getattr(a, "no_slice", False) else None)
     r = prove(a.source, a.spec, timeout=a.timeout, samples=a.samples, seed=a.seed, cert=a.cert,
-              check_cert=a.check_cert)
+              check_cert=a.check_cert, defines=getattr(a, "defines", None),
+              fcs=getattr(a, "fcs", None), jobs=getattr(a, "jobs", 4), slice_goals=slice_goals)
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":
-        r["gpu"] = gpu_replay(a.source, a.spec, r)
+        r["gpu"] = gpu_replay(a.source, a.spec, r, defines=getattr(a, "defines", None),
+                              fcs=getattr(a, "fcs", None))
     if a.json:
         Path(a.json).write_text(json.dumps(r, indent=1) + "\n")
     print(render(a.source, a.spec, r))
