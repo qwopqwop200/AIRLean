@@ -75,18 +75,32 @@ def dylib_path() -> Path:
     return RECORDER_DIR / f"libmtlrec-{h[:12]}.dylib"
 
 
+def _check_cached_dylib(dylib: Path) -> None:
+    """Refuse to inject a cached dylib that is a symlink, owned by another user, or writable by
+    group/other (prevents cache-poisoning via `DYLD_INSERT_LIBRARIES`)."""
+    st = os.lstat(dylib)
+    if not os.path.isfile(dylib) or dylib.is_symlink():
+        raise RecorderError(f"refusing untrusted recorder dylib (not a regular file): {dylib}")
+    if hasattr(os, "getuid") and st.st_uid != os.getuid():
+        raise RecorderError(f"refusing recorder dylib owned by uid {st.st_uid} (expected {os.getuid()}): {dylib}")
+    if st.st_mode & 0o022:
+        raise RecorderError(f"refusing group/world-writable recorder dylib (mode {oct(st.st_mode & 0o777)}): {dylib}")
+
+
 def ensure_built(force: bool = False) -> Path:
     """Return the recorder dylib for the current sources, building it if missing (or if
     `force`). The build goes to a temporary file that is renamed into place, so parallel
     callers on an empty cache all succeed and never load a half-written dylib."""
     global _built
     if _built is not None and not force and _built.exists():
+        _check_cached_dylib(_built)
         return _built
     dylib = dylib_path()
     if force or not dylib.exists():
         _build(dylib)
         _remove_stale(dylib)
     else:
+        _check_cached_dylib(dylib)
         try:
             os.utime(dylib)     # mtime = last use, read by _remove_stale in other worktrees
         except OSError:
@@ -96,7 +110,13 @@ def ensure_built(force: bool = False) -> Path:
 
 
 def _build(dylib: Path) -> None:
-    dylib.parent.mkdir(parents=True, exist_ok=True)
+    dylib.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        st_dir = os.lstat(dylib.parent)
+        if not hasattr(os, "getuid") or st_dir.st_uid == os.getuid():
+            os.chmod(dylib.parent, 0o700)
+    except OSError:
+        pass
     tmp = dylib.with_name(f"{dylib.name}.{os.getpid()}-{threading.get_ident()}.tmp")
     dsym = Path(str(tmp) + ".dSYM")         # clang -g also runs dsymutil
     r = subprocess.run(["sh", str(BUILD_SH), str(tmp)], capture_output=True, text=True)
@@ -104,6 +124,7 @@ def _build(dylib: Path) -> None:
         tmp.unlink(missing_ok=True)
         shutil.rmtree(dsym, ignore_errors=True)
         raise RecorderError(f"building {dylib} failed:\n{r.stderr}")
+    os.chmod(tmp, 0o700)
     os.replace(tmp, dylib)
     if dsym.exists():
         try:

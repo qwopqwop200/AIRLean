@@ -1,5 +1,5 @@
 name = "AIRLean"
-version = "0.1.0"
+version = "1.0.0"
 # the proofs and every executable AIRLean runs (airlean.leanexe.EXES; tests/test_leanexe.py)
 defaultTargets = ["AIRLean", "verdictcheck", "coveragecheck", "hazardcheck", "nancheck", "apicheck",
                   "symbcheck", "fuzzcheck", "overflowcheck", "airlean-check", "monitorcheck",

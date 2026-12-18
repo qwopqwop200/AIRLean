@@ -67,7 +67,7 @@ class StreamSummary:
             from importlib.metadata import version as _pkg_ver
             ver = _pkg_ver("airlean")
         except Exception:  # noqa: BLE001
-            ver = "0.0.0"
+            from . import __version__ as ver
         group = {id(f): i for i, g in enumerate(group_findings(self.findings), 1) for f in g}
         findings_out = []
         for f in self.findings:

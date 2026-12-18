@@ -54,7 +54,8 @@ Exit status (docs/exit-codes.md):
   2  usage error; nothing ran
   3  the run cannot be trusted as a whole, e.g. the program failed or recorded nothing
   4  AIRLean could not do its job, e.g. a tool is missing
-A finding still gives 1 when 3 or 4 also apply: a GPU bug can be what crashed the program.
+A finding still gives 1 when 3 or 4 also apply (a GPU bug can be what crashed the program).
+Precedence: 1 (finding) > 4 (tool failure) > 3 (untrusted) > 0 (clean).
 
 Results (findings, reports) and recordings go to out/ in the AIRLean checkout
 (~/.cache/airlean for an installed package; $AIRLEAN_OUT); `airlean clean` lists what can be
@@ -1044,7 +1045,12 @@ def cmd_diagnose(a) -> int:
     cmp = existing_recording(a.compare) if a.compare else None
     diags = diagnostics.diagnose_recording(rec, compare_to=cmp)
     if a.json:
-        print(json.dumps({"tiered": False, "diagnostics": [d.to_dict() for d in diags]}, indent=2))
+        print(json.dumps({
+            "schema": "airlean-diagnostics",
+            "schema_version": 1,
+            "tiered": False,
+            "diagnostics": [d.to_dict() for d in diags],
+        }, indent=2))
     else:
         print(diagnostics.format_diagnostics(diags))
     return 0
@@ -1572,8 +1578,11 @@ def cmd_demo(a) -> int:
     code = cmd_check(ck)
     if code == FINDINGS:
         # the commands as typed here: this interpreter and entry point, never a bare `python`
+        from .findings import _docs_ref
         docs = REPO / "docs"
-        doc_ref = (lambda f: shown_path(docs / f)) if docs.is_dir() else (lambda f: f"{REPO_URL}/blob/main/docs/{f}")
+        doc_ref = (lambda f: shown_path(docs / f)) if docs.is_dir() else (
+            lambda f: f"{REPO_URL}/blob/{_docs_ref()}/docs/{f}"
+        )
         print(DEMO_TEXT.format(check=f"{airlean_command()} check", python=shown_path(sys.executable),
                                prog=shown_path(prog), fixed=shown_path(fixed),
                                exit_codes=doc_ref("exit-codes.md"),
@@ -2962,8 +2971,20 @@ def _typos(p, argv: list) -> argparse.Namespace:
 def _deprecated_keep(argv: list) -> list:
     """`check --keep REC.jsonl` (the output path, before `--out`) is `check --out REC.jsonl
     --keep`, with a warning. Only options before the program's command are looked at."""
-    words = [w for w in argv if not w.startswith("-")]
-    if not words or words[0] != "check":
+    cmd = None
+    skip_next = False
+    for w in argv:
+        if skip_next:
+            skip_next = False
+            continue
+        if w in ("--config",):
+            skip_next = True
+            continue
+        if w.startswith("-"):
+            continue
+        cmd = w
+        break
+    if cmd != "check":
         return argv
     out = list(argv)
     for i, w in enumerate(out):

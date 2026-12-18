@@ -162,7 +162,8 @@ def _airlean_version(reports: list[dict]) -> str:
         from importlib.metadata import version as _pkg_ver
         return _pkg_ver("airlean")
     except Exception:  # noqa: BLE001
-        return "0.0.0"
+        from . import __version__
+        return __version__
 
 
 def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.FAIL_ON) -> dict:

@@ -273,3 +273,83 @@ def test_b3_redact_weights_prunes_blobs_and_unpack_enforces_bomb_limits(tmp_path
     with pytest.raises(ToolError, match="exceeds cap"):
         unpack_recording(arc, tmp_path / "u3", max_member_bytes=32)
 
+
+def test_rec_pack_redacts_nested_paths_and_rejects_malformed_unpack(tmp_path: Path):
+    """B6: loader_image, preloaded_libraries, linked_libraries, linked_functions, compile_options,
+    and source #line paths are redacted; unpack rejects non-dict JSON lines cleanly."""
+    from airlean.errors import ToolError
+    from airlean.record import recorder
+
+    fake_u = "/" + "Users" + "/alice/work/secret_repo"
+    fake_h = "/" + "home" + "/bob/ci/private_build"
+    fake_t = "/" + "private" + "/tmp/scratch_dir"
+    rec = tmp_path / "nested.jsonl"
+    d = {
+        "fmt": "2.4",
+        "pid": 1,
+        "epoch": 0,
+        "seq": 0,
+        "kernel": "k_link",
+        "library_kind": "source",
+        "source": f'#line 1 "{fake_u}/kernels/my_k.metal"\nkernel void k_link() {{}}\n',
+        "origin": f"{fake_h}/src/call.py:12",
+        "caller_image": [f"{fake_u}/lib/libfoo.dylib", "/System/Library/Frameworks/Metal.framework/Metal"],
+        "loader_image": f"{fake_t}/bin/python3",
+        "linked_libraries": [f"{fake_u}/missing_linked.metallib"],
+        "linked_functions": [
+            {"name": "helper", "library_path": f"{fake_h}/helper.metallib",
+             "caller_image": f"{fake_u}/caller.dylib", "loader_image": f"{fake_t}/loader.dylib"},
+        ],
+        "compile_options": {"libraries": [f"{fake_u}/opt_lib.metallib"], "include": f"{fake_h}/inc"},
+        "dispatch_kind": "threads",
+        "grid": [1, 1, 1],
+        "threads_per_threadgroup": [1, 1, 1],
+        "buffers": [],
+        "bytes_args": [],
+        "resources": [],
+    }
+    rec.write_text(json.dumps(d) + "\n", encoding="utf-8")
+    meta = Path(f"{rec}.meta.jsonl")
+    meta.write_text(json.dumps({
+        "pid": 1,
+        "epoch": 0,
+        "phase": "start",
+        "format": "airlean-recording",
+        "format_version": "2.4",
+        "loader_image": f"{fake_u}/bin/driver",
+        "preloaded_libraries": [
+            {"path": f"{fake_h}/pre.metallib", "caller_image": f"{fake_u}/a.dylib",
+             "loader_image": f"{fake_t}/b.dylib"},
+        ],
+        "dispatches": 0,
+        "command_buffers": 0,
+    }) + "\n", encoding="utf-8")
+
+    arc = tmp_path / "nested.tar.gz"
+    pack_recording(rec, arc)
+    out_dir = tmp_path / "out"
+    unpacked = unpack_recording(arc, out_dir)
+    combined = unpacked.read_text(encoding="utf-8") + Path(f"{unpacked}.meta.jsonl").read_text(encoding="utf-8")
+    for leak in ("alice", "bob", "secret_repo", "private_build", "scratch_dir",
+                 "/" + "Users/", "/" + "home/", "/" + "private/tmp/"):
+        assert leak not in combined, f"leaked {leak!r} in packed recording"
+    assert "/System/Library/Frameworks/Metal.framework/Metal" in combined
+
+    # Non-dict JSON line inside archive raises ToolError cleanly (not AttributeError)
+    bad_arc = tmp_path / "bad.tar.gz"
+    bad_rec = tmp_path / "bad_rec.jsonl"
+    bad_rec.write_text("[1, 2, 3]\n", encoding="utf-8")
+    with tarfile.open(bad_arc, "w:gz") as tf:
+        tf.add(bad_rec, arcname="recording.jsonl")
+    with pytest.raises(ToolError, match="must be a JSON object"):
+        unpack_recording(bad_arc, tmp_path / "bad_out")
+
+    # Cached recorder dylib permission check rejects group/world-writable files
+    fake_dylib = tmp_path / "libmtlrec-test.dylib"
+    fake_dylib.write_bytes(b"stub")
+    fake_dylib.chmod(0o777)
+    with pytest.raises(recorder.RecorderError, match="group/world-writable"):
+        recorder._check_cached_dylib(fake_dylib)
+    fake_dylib.chmod(0o700)
+    recorder._check_cached_dylib(fake_dylib)
+

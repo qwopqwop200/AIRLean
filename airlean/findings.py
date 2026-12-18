@@ -32,12 +32,17 @@ INVARIANT = "internal-invariant"
 REPO_URL = "https://github.com/qwopqwop200/AIRLean"
 
 
+def _docs_ref() -> str:
+    from . import __version__
+    return f"v{__version__}" if __version__ and __version__ != "unknown" else "main"
+
+
 def _docs() -> str:
     """docs/findings.md of this checkout, by its absolute path so that it opens from any folder
     (reports tidy it to ~/...); the repository's copy for an install without docs/."""
     from .paths import REPO
     p = REPO / "docs" / "findings.md"
-    return str(p) if p.is_file() else f"{REPO_URL}/blob/main/docs/findings.md"
+    return str(p) if p.is_file() else f"{REPO_URL}/blob/{_docs_ref()}/docs/findings.md"
 
 
 DOCS = _docs()      # the tiers and what to do with a finding; linked from every report

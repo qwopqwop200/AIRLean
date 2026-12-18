@@ -3,8 +3,10 @@
   "title": "AIRLean non-tiered diagnostics document, schema version 1",
   "description": "What `airlean diagnose REC --json` writes: non-tiered operational diagnostics (B10 GPU timeouts, B11 resource growth, B14 kernel-selection nondeterminism, zero-work dispatches, threadgroup underutilization, command buffer fragmentation). Never carries bug tiers or changes analysis exit status.",
   "type": "object",
-  "required": ["tiered", "diagnostics"],
+  "required": ["schema", "schema_version", "tiered", "diagnostics"],
   "properties": {
+    "schema": {"const": "airlean-diagnostics"},
+    "schema_version": {"const": 1},
     "tiered": {"const": false},
     "diagnostics": {
       "type": "array",

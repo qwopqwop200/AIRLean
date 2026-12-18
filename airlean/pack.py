@@ -26,7 +26,9 @@ PACK_SCHEMA_VERSION = 1
 MAX_UNPACK_MEMBERS = 10_000
 MAX_UNPACK_MEMBER_BYTES = 2 << 30       # 2 GiB per archive member
 MAX_UNPACK_TOTAL_BYTES = 4 << 30        # 4 GiB total extracted bytes
+MAX_UNPACK_LINE_BYTES = 128 << 20       # 128 MiB per JSONL line
 _BLOB_REF_KEYS = ("blob", "blob_before", "source_blob", "dag_blob", "linked_blob")
+_OPAQUE_DATA_KEYS = frozenset({"data", "data_before", "data_b64"})
 
 
 def _extract_blob_id(val: Any) -> bytes | None:
@@ -160,12 +162,45 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
         return kept
 
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9._-]+")
-_HOME_OR_ABS = re.compile(r"(?:/Users/[^/\s\"']+|/private/var/[^/\s\"']+|/var/folders/[^/\s\"']+|/Volumes/[^/\s\"']+)")
+_HOME_OR_ABS = re.compile(
+    r"(?:/Users|/home|/private/var|/private/tmp|/var/folders|/Volumes)(?:/[^\s\"':,;)}\]\\]+)+"
+    r"|(?:/Users|/home|/private/var|/private/tmp|/var/folders|/Volumes)(?=/|\b)"
+)
 
 
 def _safe_basename(path: str) -> str:
     base = os.path.basename(path) or "file"
     return _SAFE_NAME.sub("_", base)
+
+
+def _redact_embedded_paths(val: str) -> str:
+    """Replace any machine-local path prefix inside free-form strings (`origin`, `source`,
+    compiler notes, etc.) with `<redacted>/<basename>` while keeping filenames and line numbers."""
+    if not val or val.startswith("libs/") or val.startswith("/System/"):
+        return val
+
+    def _sub(m: re.Match) -> str:
+        raw = m.group(0)
+        parts = [p for p in raw.split("/") if p]
+        if len(parts) <= 2:
+            return "<redacted>"
+        return f"<redacted>/{_safe_basename(raw)}"
+
+    return _HOME_OR_ABS.sub(_sub, val)
+
+
+def _redact_tree(obj: Any, *, _key: str = "") -> Any:
+    """Recursively redact machine-local path strings anywhere in a packed JSON object."""
+    if isinstance(obj, dict):
+        return {
+            k: (v if k in _OPAQUE_DATA_KEYS else _redact_tree(v, _key=k))
+            for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_redact_tree(item, _key=_key) for item in obj]
+    if isinstance(obj, str):
+        return _redact_embedded_paths(obj)
+    return obj
 
 
 def _redact_path_str(val: str) -> str:
@@ -176,6 +211,14 @@ def _redact_path_str(val: str) -> str:
     if val.startswith("/System/"):
         return val
     return f"<redacted>/{_safe_basename(val)}"
+
+
+def _redact_path_or_list(val: Any) -> Any:
+    if isinstance(val, str):
+        return _redact_path_str(val)
+    if isinstance(val, list):
+        return [_redact_path_str(x) if isinstance(x, str) else x for x in val]
+    return val
 
 
 def _redact_at_location(at: str) -> str:
@@ -254,9 +297,39 @@ def _redact_dispatch_obj(
     if isinstance(out.get("library_path"), str) and out["library_path"]:
         out["library_path"] = _bundle_library(out["library_path"], rec_parent, libs_dir, bundled)
     if isinstance(out.get("origin"), str) and out["origin"]:
-        out["origin"] = _HOME_OR_ABS.sub("<redacted>", out["origin"])
-    if isinstance(out.get("caller_image"), str) and out["caller_image"]:
-        out["caller_image"] = _redact_path_str(out["caller_image"])
+        out["origin"] = _redact_embedded_paths(out["origin"])
+    for img_key in ("caller_image", "loader_image"):
+        if out.get(img_key):
+            out[img_key] = _redact_path_or_list(out[img_key])
+    if isinstance(out.get("linked_libraries"), list):
+        out["linked_libraries"] = [
+            _bundle_library(x, rec_parent, libs_dir, bundled) if isinstance(x, str) else x
+            for x in out["linked_libraries"]
+        ]
+    if isinstance(out.get("linked_functions"), list):
+        new_lf = []
+        for fn in out["linked_functions"]:
+            if not isinstance(fn, dict):
+                new_lf.append(fn)
+                continue
+            nfn = dict(fn)
+            if isinstance(nfn.get("library_path"), str) and nfn["library_path"]:
+                nfn["library_path"] = _bundle_library(nfn["library_path"], rec_parent, libs_dir, bundled)
+            for img_key in ("caller_image", "loader_image"):
+                if nfn.get(img_key):
+                    nfn[img_key] = _redact_path_or_list(nfn[img_key])
+            new_lf.append(nfn)
+        out["linked_functions"] = new_lf
+    if isinstance(out.get("compile_options"), dict):
+        co = dict(out["compile_options"])
+        if isinstance(co.get("libraries"), list):
+            co["libraries"] = [
+                _bundle_library(x, rec_parent, libs_dir, bundled) if isinstance(x, str) else x
+                for x in co["libraries"]
+            ]
+        out["compile_options"] = _redact_tree(co)
+    if isinstance(out.get("source"), str) and out["source"]:
+        out["source"] = _redact_embedded_paths(out["source"])
 
     if redact_weights:
         for list_key in ("buffers", "resources"):
@@ -278,7 +351,7 @@ def _redact_dispatch_obj(
                     nb["data_valid"] = False
                 new_items.append(nb)
             out[list_key] = new_items
-    return out
+    return _redact_tree(out)
 
 
 def _redact_meta_obj(
@@ -289,6 +362,9 @@ def _redact_meta_obj(
 ) -> dict[str, Any]:
     out = dict(obj)
     phase = out.get("phase")
+    for img_key in ("caller_image", "loader_image"):
+        if out.get(img_key):
+            out[img_key] = _redact_path_or_list(out[img_key])
     if phase == "library" and isinstance(out.get("path"), str):
         rel = _bundle_library(out["path"], rec_parent, libs_dir, bundled)
         out["path"] = rel
@@ -308,6 +384,23 @@ def _redact_meta_obj(
             out["command"] = "<redacted>" if isinstance(out["command"], str) else ["<redacted>"]
         if isinstance(out.get("cwd"), str):
             out["cwd"] = "<redacted>"
+        if isinstance(out.get("preloaded_libraries"), list):
+            new_pre = []
+            for item in out["preloaded_libraries"]:
+                if isinstance(item, str):
+                    new_pre.append(_bundle_library(item, rec_parent, libs_dir, bundled))
+                elif isinstance(item, dict):
+                    ni = dict(item)
+                    for pk in ("path", "library_path"):
+                        if isinstance(ni.get(pk), str) and ni[pk]:
+                            ni[pk] = _bundle_library(ni[pk], rec_parent, libs_dir, bundled)
+                    for img_key in ("caller_image", "loader_image"):
+                        if ni.get(img_key):
+                            ni[img_key] = _redact_path_or_list(ni[img_key])
+                    new_pre.append(ni)
+                else:
+                    new_pre.append(item)
+            out["preloaded_libraries"] = new_pre
         env = out.get("env")
         if isinstance(env, dict):
             nenv = dict(env)
@@ -323,13 +416,13 @@ def _redact_meta_obj(
     elif phase == "build-failed":
         if isinstance(out.get("library_path"), str):
             out["library_path"] = _bundle_library(out["library_path"], rec_parent, libs_dir, bundled)
-        if isinstance(out.get("caller_image"), str):
-            out["caller_image"] = _redact_path_str(out["caller_image"])
+        if isinstance(out.get("source"), str):
+            out["source"] = _redact_embedded_paths(out["source"])
     elif phase == "note":
         for k in ("path", "child", "executable"):
             if isinstance(out.get(k), str):
                 out[k] = _redact_path_str(out[k])
-    return out
+    return _redact_tree(out)
 
 
 def pack_recording(
@@ -541,29 +634,65 @@ def unpack_recording(
                 return str(cand)
         return path_val
 
+    def _read_json_dicts(path: Path) -> list[dict[str, Any]]:
+        objs: list[dict[str, Any]] = []
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            for lineno, line in enumerate(fh, 1):
+                if len(line.encode("utf-8", errors="replace")) > MAX_UNPACK_LINE_BYTES:
+                    raise ToolError(
+                        f"{archive_path}: {path.name}:{lineno} exceeds line cap of {MAX_UNPACK_LINE_BYTES} bytes"
+                    )
+                s = line.strip()
+                if not s:
+                    continue
+                try:
+                    obj = json.loads(s)
+                except ValueError as exc:
+                    raise ToolError(f"{archive_path}: {path.name}:{lineno} is not valid JSON: {exc}") from exc
+                if not isinstance(obj, dict):
+                    raise ToolError(
+                        f"{archive_path}: {path.name}:{lineno} must be a JSON object, got {type(obj).__name__}"
+                    )
+                objs.append(obj)
+        return objs
+
     rec_lines = []
-    for line in rec.read_text(encoding="utf-8", errors="replace").splitlines():
-        s = line.strip()
-        if not s:
-            continue
-        obj = json.loads(s)
+    for obj in _read_json_dicts(rec):
         if isinstance(obj.get("library_path"), str):
             obj["library_path"] = _materialize(obj["library_path"])
+        if isinstance(obj.get("linked_libraries"), list):
+            obj["linked_libraries"] = [
+                _materialize(x) if isinstance(x, str) else x for x in obj["linked_libraries"]
+            ]
+        if isinstance(obj.get("linked_functions"), list):
+            for fn in obj["linked_functions"]:
+                if isinstance(fn, dict) and isinstance(fn.get("library_path"), str):
+                    fn["library_path"] = _materialize(fn["library_path"])
         rec_lines.append(json.dumps(obj, separators=(",", ":")))
     rec.write_text("\n".join(rec_lines) + ("\n" if rec_lines else ""), encoding="utf-8")
 
     meta = dst / "recording.jsonl.meta.jsonl"
     if meta.is_file():
         meta_lines = []
-        for line in meta.read_text(encoding="utf-8", errors="replace").splitlines():
-            s = line.strip()
-            if not s:
-                continue
-            obj = json.loads(s)
+        for obj in _read_json_dicts(meta):
             if obj.get("phase") == "library" and isinstance(obj.get("path"), str):
                 obj["path"] = _materialize(obj["path"])
             elif obj.get("phase") == "build-failed" and isinstance(obj.get("library_path"), str):
                 obj["library_path"] = _materialize(obj["library_path"])
+            elif obj.get("phase") == "start" and isinstance(obj.get("preloaded_libraries"), list):
+                new_pre = []
+                for item in obj["preloaded_libraries"]:
+                    if isinstance(item, str):
+                        new_pre.append(_materialize(item))
+                    elif isinstance(item, dict):
+                        ni = dict(item)
+                        for pk in ("path", "library_path"):
+                            if isinstance(ni.get(pk), str):
+                                ni[pk] = _materialize(ni[pk])
+                        new_pre.append(ni)
+                    else:
+                        new_pre.append(item)
+                obj["preloaded_libraries"] = new_pre
             meta_lines.append(json.dumps(obj, separators=(",", ":")))
         meta.write_text("\n".join(meta_lines) + ("\n" if meta_lines else ""), encoding="utf-8")
 

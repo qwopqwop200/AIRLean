@@ -34,11 +34,11 @@ inputs:
     default: ""
   airlean:
     description: >-
-      What to install: by default `airlean` (the published macOS arm64 wheel carrying the
+      What to install: by default `airlean>=1,<2` (the published macOS arm64 wheel carrying the
       Lean executables). Pass a pip requirement or wheel URL (e.g. `airlean==1.0.0`), or
       `source` to install this action's checkout and build the Lean executables (cached).
     required: false
-    default: "airlean"
+    default: "airlean>=1,<2"
   require-gpu:
     description: >-
       Fail with exit code 3 when `airlean doctor` cannot access an Apple Metal GPU instead

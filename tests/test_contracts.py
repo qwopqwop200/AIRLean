@@ -409,6 +409,8 @@ def test_m2_all_machine_json_schemas_validate_live_outputs(tmp_path):
 
     # 4. diagnostics-v1
     diag_doc = {
+        "schema": "airlean-diagnostics",
+        "schema_version": 1,
         "tiered": False,
         "diagnostics": [
             diagnostics.Diagnostic("gpu-timeout", "CB 1 timed out", {"cb": 1}).to_dict(),
