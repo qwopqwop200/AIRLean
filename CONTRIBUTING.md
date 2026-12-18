@@ -36,10 +36,11 @@ automatically; without `lake` they fail, since every check needs the Lean execut
 markers are listed in [docs/developer.md](docs/developer.md#tests).
 
 Before a change merges, `scripts/preflight.sh` must pass; CI runs the same script after
-building the Lean executables. It stops at once without `lake`, then runs ruff and the fast
-suite on Python 3.11 and 3.13 (venvs under `out/preflight/`), fails if the Metal toolchain is
-missing or more tests are skipped than `tests/skip_baseline.json` allows, and checks the
-recorder with ASan, UBSan and `clang --analyze` (`scripts/sanitize_recorder.sh`).
+building the Lean executables. It stops at once without `lake`, then runs `ruff`,
+`scripts/prepublish_audit.py`, and the fast suite on Python 3.11 and 3.13 (venvs under
+`out/preflight/`), fails if the Metal toolchain is missing or any unexpected test is skipped
+outside `tests/skip_baseline.json`, and checks the recorder with ASan, UBSan, TSan
+(`scripts/tsan_stress.m`), and `clang --analyze` (`scripts/sanitize_recorder.sh`).
 
 ## Pull requests
 
@@ -79,11 +80,13 @@ Before opening a pull request, verify:
 - Keep `airlean regress` green: bug workloads must be found, controls must stay clean.
 - **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
   `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `admit`,
-  `native_decide`, an `axiom` declaration, `bv_decide`, `implemented_by`, `extern`, `unsafe` or
-  a debug option (and exits 1), and `cd lean && lake build && lake env lean AxiomAudit.lean`
-  fails unless every theorem it lists exists and every library constant uses no axiom beyond
-  `propext`, `Classical.choice` and `Quot.sound`. CI (`.github/workflows/lean.yml`) and the fast
-  suite (`tests/test_lean_forbidden.py`, `tests/test_lean.py::test_axiom_audit`) run both. Add
+  `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an `axiom`
+  declaration, `bv_decide`, `implemented_by`, `extern`, `unsafe` or a debug option (and exits 1),
+  and `cd lean && lake build && lake env lean AxiomAudit.lean` fails unless every theorem it lists
+  exists and every library constant uses no axiom beyond `propext`, `Classical.choice` and
+  `Quot.sound`. CI (`.github/workflows/lean.yml`) runs both along with `lake env leanchecker AIRLean`,
+  `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only`; the fast suite
+  runs `tests/test_lean_forbidden.py` and `tests/test_lean.py::test_axiom_audit`. Add
   each new theorem of [docs/lean.md](docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
 
 ## Bugs found in other projects
@@ -123,7 +126,7 @@ Do not commit anything under `out/` (recordings, caches, results) or `corpus/`. 
 
 ## Style
 
-Python 3.11+, standard library + numpy in the core. Scripts must keep their work under
+Python 3.11+, standard library + numpy + `pyobjc-framework-Metal` in the core. Scripts must keep their work under
 `if __name__ == "__main__":` (the analyser uses spawn-based process pools). Documentation is in
 English.
 

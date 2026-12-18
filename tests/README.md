@@ -45,15 +45,19 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
   `scripts/make_regression_fixtures.py`); `formats/` one recording per recording-format version;
   `golden-v0.1/` recordings an early recorder made (format 1.2); `hazard/` recordings of the
   inter-dispatch cases; `lean_fuzz/known.txt` request lines of fuzz-found bugs; `lean_answers/`,
-  `lean_*_expected.json.gz` and `nan_expected.json` answers frozen from earlier runs (of the
-  former Python rules or of Lean) that the Lean checkers must still give.
-- **Golden snapshots**: `golden/*.json` are the expected verdicts of the GPU-free cases
-  (`test_golden.py`; refresh with `scripts/golden_update.py`), `golden/report/` expected report
+  `lean_*_expected.json.gz`, `nan_expected.json`, `llvm14_answers.json.gz`,
+  `sem_sync_metal41.ll.gz`, `air/`, `inputs/`, `symb_*`, and `validation_messages.json` hold
+  frozen reference answers and precompiled inputs.
+- **Golden snapshots**: `golden/*.json` (except `golden/ledger.json`) are the expected verdicts of
+  the GPU-free cases (`test_golden.py`; refresh with `scripts/golden_update.py`), `golden/ledger.json`
+  is the real-recording inference ledger (`scripts/ledger.py`), `golden/report/` expected report
   texts, and `golden/gpu/` the expected verdicts of the GPU gate (`scripts/gpu_gate.py`). A
   change to a snapshot is listed in CHANGELOG.md under "Changes to findings".
 - `contracts/`: frozen copies of the stable contracts (`test_contracts.py`,
   [docs/compat.md](../docs/compat.md#stability)).
-- `skip_baseline.json`: the most skipped tests `scripts/preflight.sh` allows per Python version.
+- `skip_baseline.json`: allowlist of expected skipped test nodeids/globs enforced by
+  `scripts/check_skips.py` for `scripts/preflight.sh` (`"3.11"`, `"3.13"`) and
+  `scripts/scheduled.py gpu-suite` (`"gpu"`).
 
 ## Bug-folder tests
 

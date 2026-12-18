@@ -7,15 +7,22 @@ being checked and every file it reads.
 
 - **The recorder runs inside your program.** `airlean check` and `airlean record` start your
   program with the recorder library injected (`DYLD_INSERT_LIBRARIES`). It runs in your
-  process, with your user's rights, and writes recordings under `out/recordings/`.
+  process, with your user's rights, and writes recordings under `out/recordings/` (or
+  `~/.cache/airlean/recordings/` for an installed wheel, or `$AIRLEAN_OUT/recordings/`).
+- **Offline, zero-telemetry by design.** Core recording and analysis commands make zero network
+  connections and collect no telemetry ([docs/compat.md](docs/compat.md#offline-operation-and-telemetry)).
 - **Recordings contain your data.** A recording holds the kernels your program launched, their
   launch parameters and the contents of their buffers: model weights, inputs, intermediate
   results. Treat a recording like the data your program processed.
 - **A recording is a program.** Analysing a recording compiles the Metal source it contains,
   loads the Metal libraries it names, and replays its kernels on the GPU. A crafted recording
   can therefore read local files or run code. Analyse a recording from someone else only with
-  `airlean analyze --untrusted` (below). The analysis cache under `out/cache/` uses Python
-  `pickle`: do not share your `out/` directory or use someone else's.
+  `airlean analyze --untrusted` (below). Do not share your `out/` directory or use someone else's:
+  it holds raw recordings, compiled AIR/dylibs, and cached JSON results.
+- **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in `run_pipeline` is sealed into a
+  per-run `AIRLEAN_SEAL_LOG` by its authorized Lean decider and verified by `verdictcheck`
+  (`airlean/seal.py`, `lean/AIRLean/Verdict/Seal.lean`), failing closed (exit 4) on any unsealed
+  strong finding.
 - **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
   either a small public-API repro script or a redacted bundle made with
   `airlean report-fp REC.jsonl --fingerprint ID` (which zeroes every buffer not needed to
@@ -29,18 +36,26 @@ being checked and every file it reads.
 - The recording must pass `airlean rec validate` first; a corrupt one is refused (exit 4).
 - `metal`, `metal-opt`, `metallib` and `metal-as` run under `sandbox-exec` with a deny-default
   profile. Each call may read only the toolchain, the SDK, the system's own files (`/System`,
-  `/usr` without `/usr/local`) and its own new input folder, and write only its own new output folder. It has no
-  network, no IPC, an empty environment and a 120 s limit. clang's module cache is a new
-  folder for each run. A Metal `#include` of a local file fails with "Operation not permitted".
-  The llvmlite fallback, which would parse bitcode inside AIRLean's own process, is off.
+  `/usr` without `/usr/local`, `/dev/null`, `/dev/urandom`, `/dev/random`) and its own input
+  folder, and write only its own output folder (plus the per-run clang module cache for `metal`,
+  and a fresh temp folder for `metal-opt`). It has no network, no IPC, a minimal allowlisted
+  environment (`SDKROOT`, `TMPDIR`, `PATH=/usr/bin:/bin`), POSIX rlimits (`RLIMIT_CPU=120 s`,
+  `RLIMIT_FSIZE=512 MiB`), and a 120 s wall-clock limit. A Metal `#include` of a local file fails
+  with "Operation not permitted". The llvmlite fallback, which would parse bitcode inside
+  AIRLean's own process, is off.
 - A metallib is read only from the recording's own `libs/` folder (symbolic links followed;
-  a `libs/` that is itself a link is refused).
-  A `library_path` anywhere else is refused, so a recording cannot point AIRLean at a local file.
-- A source above 4 MiB or a metallib above 256 MiB is refused.
-- The Lean executables that decide the verdicts (`airlean-check`, `monitorcheck`, `leaneval`,
-  ...) run outside the sandbox. They read data derived from the recording, and `airlean-check`
-  reads the recording's files itself with its own reader (`lean/AIRLean/Rec/`), which refuses
-  a value of the wrong type (fail closed).
+  a `libs/` that is itself a link is refused), and dynamic libraries are refused. A `library_path`
+  or `blobs_path` outside the recording's directory is refused, so a recording cannot point
+  AIRLean at local files.
+- Hard DoS caps are enforced: source above 4 MiB, metallib above 256 MiB, single JSONL line above
+  128 MiB (`AIRLEAN_MAX_LINE_BYTES`), single decompressed `.blobs` record above 64 MiB
+  (`AIRLEAN_MAX_BLOB_RECORD_BYTES`), and manifest nesting/node caps (depth 16, 65,536 nodes).
+- The Lean executables (`airlean-check`, `monitorcheck`, `leaneval`, ...) run with scrubbed
+  environments (`sandbox.scrub_env`, stripping host secrets/tokens) and, under `--untrusted`,
+  POSIX rlimits (`CPU 600 s`, `FSIZE 512 MiB`, `AS 16 GiB`) and a 120 s per-request timeout.
+  `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),
+  which also enforces `libs/` confinement and the 256 MiB metallib cap and runs `metal-opt -S`
+  under its own deny-default `sandbox-exec` profile (`env -i PATH=/usr/bin:/bin`, 120 s limit).
 - Stage A (GPU replay, its canaries, the GPU checks of `--triage` and stage D) does not run
   unless `--allow-gpu`. It would run the recorded kernels with the recorded launch sizes on
   your GPU, where a crafted kernel can hang or fault the GPU of the whole machine, not just

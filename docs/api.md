@@ -20,12 +20,12 @@ holds the frozen signatures, which `tests/test_contracts.py` checks.
 | `capture(options=None, keep=False)` | Context manager: record the block's GPU work; `cap.analysis` and `cap.findings` after it |
 | `Capture`, `NotRecordedError` | What `capture` yields; what both raise in a process that is not recorded |
 | `run_pipeline(ds, rec=None, opts=None)`, `Options`, `Analysis` | The analysis of recorded dispatches, its options and result (`airlean/analyze.py`) |
-| `load_jsonl(rec)`, `Dispatch`, `BufferBinding`, `Finding` | A recording's dispatches, and the finding type ([recording-format.md](recording-format.md)) |
+| `load_jsonl(path, notes=None)`, `Dispatch`, `BufferBinding`, `Finding` | A recording's dispatches, and the finding type ([recording-format.md](recording-format.md)) |
 | `KINDS`, `CONFIRMED`, `DEFINITE`, `SUSPECT` | Finding kinds and tiers ([findings.md](findings.md)) |
 | `airlean.analyze.Coverage`, `airlean.errors.RunStatus` | `Analysis.coverage` and `Analysis.status` |
 | `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL` | The command line's exit status of a result ([exit-codes.md](exit-codes.md)) |
 | `airlean.client`: `running`, `seq`, `mark`, `region`, `paused`, `extent`, `rotate` | Marks, regions, pauses and range extents from inside a recorded program |
-| `airlean.record.recorder.record(cmd, out_path)` | Run a command under the recorder |
+| `airlean.record.recorder.record(cmd, out_path, ...)` | Run a command under the recorder (with keyword-only options) |
 
 `Analysis.findings` is sorted most severe first; `Analysis.bugs()` are the CONFIRMED and DEFINITE
 ones; `Analysis.coverage` is the coverage block; `Analysis.status.untrusted` lists why the result
@@ -111,9 +111,9 @@ checker would not know its queue.
 
 ## `airlean.client`
 
-`airlean.client` talks to the recorder from inside a recorded program. Each function does
-nothing (or returns `False` / `None`) when the process is not recorded, so a program can call
-them unconditionally.
+`airlean.client` talks to the recorder from inside a recorded program. Every function except
+`rotate` does nothing (or returns `False` / `None`) when the process is not recorded, so a
+program can call them unconditionally.
 
 | Function | What |
 |---|---|
@@ -123,7 +123,7 @@ them unconditionally.
 | `region(label)` | Context manager: marks `LABEL` and `LABEL:end` around the block |
 | `paused()` | Context manager: this thread's Metal calls in the block are not recorded, and the recording has no note of them. Use it only around work that is not to be checked |
 | `extent(buffer, offset, nbytes)` | Context manager: for launches encoded in the block, a binding of MTLBuffer `buffer` whose offset lies in `[offset, offset + nbytes)` may address only those bytes (below) |
-| `rotate(path)` | Move the recorder to another recording, as `check` does; for tools built on AIRLean |
+| `rotate(path)` | Move the recorder to another recording, as `check` does; raises `RuntimeError` when not recorded or when rotation fails |
 
 `buffer` is the MTLBuffer's address as an `int` (PyTorch MPS: `t.untyped_storage().data_ptr()`)
 or a PyObjC `MTLBuffer`. Range extents are for programs whose tensors share one MTLBuffer, such
@@ -185,7 +185,22 @@ aggregates worker summaries and wall-clock overhead in the terminal report.
 
 For each checked test, the GPU work of its call phase (not its fixtures' setup and teardown) is
 recorded into a recording of its own, analysed when the test ends, and the recording is deleted
-(`--airlean-keep` keeps them). Then:
+(`--airlean-keep` keeps them). Available plugin options:
+
+| Option | What |
+|---|---|
+| `--airlean` | Check every test (otherwise only tests marked `@pytest.mark.airlean` are checked) |
+| `--airlean-keep` | Keep per-test recordings after analysis |
+| `--airlean-fail-on TIERS` | Comma-separated tiers that fail a test (default `confirmed,definite`) |
+| `--airlean-json FILE` | Write aggregated schema-v1 findings JSON with per-test `nodeid` attribution |
+| `--airlean-sarif FILE` | Write aggregated SARIF 2.1.0 report across checked tests |
+| `--airlean-html FILE` | Write aggregated standalone offline HTML report across checked tests |
+| `--airlean-no-gpu` | Disable stage A GPU replay during per-test analysis |
+| `--airlean-no-hazard` | Disable inter-dispatch hazard analysis during per-test analysis |
+| `--airlean-quick` | Use quick/sampled mode (`threadgroups="sample"`) for per-test analysis |
+| `--airlean-suppress FILE` | Apply a suppression TOML file (suppressed findings do not fail tests) |
+
+Then:
 
 * a finding at one of the `--airlean-fail-on` tiers (default `confirmed,definite`) fails the
   test, with the findings as the failure message; a test that failed by itself keeps its own

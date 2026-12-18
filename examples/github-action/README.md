@@ -12,7 +12,9 @@
    nonzero only on new or upgraded findings.
 
 For standalone `.metal` shaders without a Python driver, replace `command:` with
-`kernel-spec: examples/shader_project/launch_fixed.json`.
+`kernel-spec: examples/shader_project/launch_fixed.json`. The action also generates a standalone
+HTML report (`airlean.html`) by default and supports `mode: pytest` / `mode: osv`,
+`require-gpu`, and `fail-on-coverage-drop` (see [docs/usage.md](../../docs/usage.md#github-action)).
 
 To pin by commit SHA instead of `@v1`, replace `qwopqwop200/AIRLean@v1` with
 `qwopqwop200/AIRLean@<40-char-commit-sha>  # v1`.

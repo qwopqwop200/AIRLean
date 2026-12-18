@@ -63,18 +63,19 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
-  kernel name. Add a test to `tests/test_regression_fp.py` (which runs interpreter regressions on
-  both `sem_ref` and the production Lean finder `airlean.leanstageb`).
+  kernel name. Add a test to `tests/test_regression_fp.py` (which runs on the production Lean
+  finder `airlean.leanstageb`).
 - A new bug class or evaluator feature needs a buggy/fixed pair of kernels: one that must
-  produce the finding, one that must not (`tests/test_sem_kernels.py`, `tests/test_sem_ir.py`;
-  both run on `sem_ref` and `airlean.leanstageb`).
+  produce the finding, one that must not (`tests/test_sem_kernels.py`, `tests/test_sem_ir.py`,
+  running on `airlean.leanstageb`).
 - A change that moves a verdict fails `tests/test_golden.py`. Refresh a snapshot only when the
   move is intended (`python scripts/golden_update.py CASE`; GPU gate: `scripts/gpu_gate.sh CASE
   --update`) and add a line to "Changes to findings" in [CHANGELOG.md](CHANGELOG.md).
 
 **Lean**
-- No `sorry`, `admit`, `native_decide`, new `axiom`, `bv_decide`, `implemented_by`, `extern` or
-  `unsafe`; `scripts/lean_forbidden.py` must print nothing.
+- No `sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`,
+  `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or `debug.*`
+  options; `scripts/lean_forbidden.py lean` must exit 0 (`clean`).
 - Theorems may use only `propext`, `Classical.choice` and `Quot.sound`. Add each new theorem
   listed in [docs/lean.md](docs/lean.md) to `lean/AxiomAudit.lean`.
 
@@ -90,7 +91,8 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - Never commit anything under `out/` (recordings, caches, venvs) or `corpus/`, and never commit
   machine-local paths; `scripts/prepublish_audit.py` fails on them.
 - Committed text is in English.
-- Python 3.11+, standard library and numpy in the core, ruff line length 120. Scripts keep
+- Python 3.11+, standard library, numpy, and `pyobjc-framework-Metal` in the core, ruff line
+  length 120. Scripts keep
   their work under `if __name__ == "__main__":` because the analyser uses spawn-based process
   pools.
 - Changes to `airlean/record/interpose.m` must pass `scripts/sanitize_recorder.sh`.

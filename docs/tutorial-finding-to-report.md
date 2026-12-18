@@ -17,8 +17,10 @@ airlean check \
   -- .venv/bin/python examples/mlx_oob.py
 ```
 
-`check` exits `1` and prints a `CONFIRMED` / `DEFINITE` `oob-read` finding with a 16-hex
-fingerprint (for example `id <FP>`) and a suggested `next:` command.
+`check` exits `1` and prints two `oob-read` findings, each with its own 16-hex fingerprint
+(`id <FP>`) and a suggested `next:` command: a `[CONFIRMED]` stage A GPU validation finding and a
+`[DEFINITE]` stage B Lean evaluator finding. Copy `<FP>` from the **`[DEFINITE]`** finding (whose
+`next:` line suggests `airlean explain`) — `airlean explain` steps through stage B witness threads.
 
 ## 2. Inspect the witness thread and advisory patch
 
@@ -35,7 +37,7 @@ Check that:
 ## 3. Independently verify the Lean witness certificate
 
 Re-check the saved certificate with `airlean verify` (uses Lean's `airlean-check` without
-re-running Python's stage B finder):
+re-running the stage B finder `leaneval`):
 
 ```bash
 airlean verify out/results/tutorial-certs/*.json
@@ -51,7 +53,7 @@ AIRLean required):
 
 ```bash
 airlean export out/recordings/tutorial.jsonl --fingerprint <FP> --out out/results/tutorial-bundle
-python3 out/results/tutorial-bundle/run.py
+.venv/bin/python out/results/tutorial-bundle/run.py
 ```
 
 `export` automatically zeroes buffers not needed for the symptom, shrinks the grid, and

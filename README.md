@@ -63,9 +63,9 @@ already fixed upstream**, including **8 discovered before any upstream report ex
 
 <sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside iconic kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/reproduce.md](docs/reproduce.md).</sub>
 
-Every entry in [BUGS.md](BUGS.md) was confirmed both by re-running with the fixed kernel (the
-finding disappears) and by reproducing a real symptom through the library's public API in a fresh
-process.
+Fixed/patched entries in [BUGS.md](BUGS.md) were re-run with the fix (confirming the finding
+disappears), and entries with user-visible symptoms (or shader-validation repros where UB is
+silent) were reproduced through the library's public API in a fresh process.
 
 ## Quick start
 
@@ -105,8 +105,9 @@ the 12 Lean 4 verdict executables, so **no elan or Lean install is needed**.
    airlean doctor --probes
    ```
 
-   Every check prints `ok` and ends with `all checks passed`
-   ([troubleshooting](docs/usage.md#troubleshooting)).
+   Every check passes with no `fail` lines, ending with `all checks passed` on a tested build (or
+   `0 failed, 1 warning(s)` with a `tested build` note on other Apple Silicon chips or macOS
+   builds; see [troubleshooting](docs/usage.md#troubleshooting)).
 
 4. **Run the demo** (runs [examples/mlx_oob.py](examples/mlx_oob.py) if MLX is installed, else
    PyTorch or the bundled Metal kernel, whose last thread reads one element past `inp`):
@@ -116,12 +117,14 @@ the 12 Lean 4 verdict executables, so **no elan or Lean install is needed**.
    ```
 
    ```text
-   [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9): GPU shader validation: invalid load at device/constant offset 16384
+   [CONFIRMED] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9): GPU shader validation: invalid load at device/constant offset 16384 [seq 1, id ...]
      python: evaluated at examples/mlx_oob.py:16 (mx.eval)
      what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
-   [DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview]
+     next: airlean export <recording> --fingerprint ...
+   [DEFINITE] oob-read in custom_kernel_diff_float_float [your kernel (mx.fast.metal_kernel)] (examples/mlx_oob.py:9, AIR line 12) thread (255, 0, 0) of threadgroup (15, 0, 0): read of 4 bytes at offset 16384 of buffer(0) 'inp', size 16384 (neighbour fill: the GPU read those bytes past the buffer) [DEFINITE: preview checker; CONFIRMED with --preview] [seq 1, id ...]
      python: evaluated at examples/mlx_oob.py:16 (mx.eval)
      what to do: bound the index by the buffer's length: check the grid against the data size and guard the threads of partial threadgroups
+     next: airlean explain <recording> --fingerprint ...
    coverage: 2 launches recorded
      every threadgroup analysed with exact inputs: 2
      inter-dispatch: checked
@@ -151,9 +154,9 @@ airlean analyze run.jsonl --report report.md
   `.metal` files ([docs/custom-kernels.md](docs/custom-kernels.md)).
 - **Python API & pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or
   `pytest --airlean` ([docs/api.md](docs/api.md)).
-- **CI / GitHub Action:** [`action.yml`](action.yml) runs `airlean check` on self-hosted Apple
-  Silicon runners ([docs/usage.md](docs/usage.md#github-action); hosted macOS runners expose only
-  a paravirtual Metal device).
+- **CI / GitHub Action:** [`action.yml`](action.yml) supports `check`, `kernel`, `pytest`, and
+  `osv` modes ([docs/usage.md](docs/usage.md#github-action); hosted macOS runners automatically
+  degrade to `--no-gpu`, while full GPU replay runs on self-hosted Apple Silicon runners).
 - **Exit codes & output:** `0` clean (check coverage), `1` finding, `2` usage error, `3` untrusted
   run, `4` tool/Lean error ([docs/exit-codes.md](docs/exit-codes.md)). Outputs go under `out/` in
   the checkout ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
@@ -169,13 +172,13 @@ airlean check -c "import mlx.core as mx; x = mx.random.normal((4, 16)); mx.eval(
 ```
 
 ```text
-[DEFINITE] oob-write in layer_normfloat32 [library mlx 0.32.4] (AIR line 118) thread (3, 0, 0) of threadgroup (0, 0, 0): write of 4 bytes at offset -32 of alloca %13 ([8 x float]) in layer_normfloat32, size 32
+[DEFINITE] oob-write in layer_normfloat32 [library mlx 0.32.4] (AIR line 118) thread (3, 0, 0) of threadgroup (0, 0, 0): write of 4 bytes at offset -32 of alloca %13 ([8 x float]) in layer_normfloat32, size 32 [seq ..., id ...]
   known bug: mlx#4772 (layer_norm fill loop writes past a thread-local array; ml-explore/mlx#4772)
   python: evaluated at <string>:1 (mx.eval)
   what to do: a bug in mlx 0.32.4, not in your code: upgrade it, or report it upstream (docs/findings.md#what-to-do-with-a-finding)
 coverage: 13 launches recorded
   every threadgroup analysed with exact inputs: 11
-  same kernel, shape and arguments as an analysed launch, its data not checked: 2
+  same kernel, shape and arguments as an analysed launch, its data not checked: 2; MTLREC_DEDUPE_N=0 snapshots every launch
   inter-dispatch: checked
   GPU validation: ran; self-check passed
 ```
@@ -195,15 +198,18 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/prove.md](docs/prove.md)) |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
-| `airlean export` | Package a single launch into a self-contained repro bundle |
+| `airlean export` / `report-fp` | Package a single launch into a self-contained repro or redacted false-positive bundle |
 | `airlean verify` | Re-check exported witness certificates in Lean 4 |
-| `airlean report` | Convert findings into SARIF, JUnit XML, Markdown, HTML, or GitHub annotations |
+| `airlean report` | Convert findings into SARIF, JUnit XML, Markdown, HTML, GitHub annotations, or suppression TOML |
 | `airlean diff` | Compare two saved findings JSON documents (added, resolved, tier/coverage deltas) |
 | `airlean merge` / `stream` | Merge `--shard K/N` reports or incrementally analyse rotated recording segments |
+| `airlean rec` | Inspect, validate, rotate, pack (with weight redaction), or unpack recordings |
+| `airlean perf` | Report non-tiered kernel performance diagnostics (divergence, dead writes, `perf diff`) |
 | `airlean osv` | Export public known bugs in OSV 1.6.0 format or check installed library versions offline |
-| `airlean diagnose` | Run non-tiered operational diagnostics (GPU timeouts, buffer growth, selection drift) |
+| `airlean diagnose` | Run non-tiered operational diagnostics (GPU timeouts, buffer growth, selection drift, utilization) |
+| `airlean setup` / `doctor` / `demo` / `env` | Build Lean executables, check host/probes, run the guided demo, or print environment info |
 | `airlean selftest` | Run AIRLean's own known-bug and control cases on this machine |
-| `airlean clean` | List and remove recordings, caches, and reports under `out/` |
+| `airlean clean` / `completion` | List/remove artifacts under `out/` or emit bash/zsh/fish shell completions |
 
 </details>
 
@@ -240,7 +246,8 @@ The llama.cpp run hit the default 1 GiB snapshot budget (`AIRLEAN_RECORD_MAX_BYT
   (the differential fuzzer explores unseen shapes).
 - **Apple system kernels, Metal 4 tensors & textures:** MPS/MPSGraph kernels get GPU replay only
   and stay `SUSPECT` (`--live-validation` and `--apple-air` expand coverage); Metal 4 tensors have
-  preview models; only 2D textures made from a recorded buffer replay on the GPU. Unsupported
+  preview models; buffer-backed 2D textures replay with exact inputs while standalone textures
+  (`1D`/`2D`/`3D`/`Cube`/`Array`/`Depth`) replay zero-initialized as inexact inputs. Unsupported
   launches are always counted in coverage.
 - **PyTorch `TorchDispatchMode`:** enabled during recording for tensor extents and Python call
   sites; a few composite ops behave differently under it (`--no-torch-mode` disables it;
@@ -248,7 +255,8 @@ The llama.cpp run hit the default 1 GiB snapshot budget (`AIRLEAN_RECORD_MAX_BYT
 - **Numerical accuracy:** non-UB accuracy bugs are handled by the fuzzer against float64 error
   bounds, which loosen on larger float16/bfloat16 inputs
   ([docs/findings.md](docs/findings.md#tolerances-of-the-numeric-oracles)).
-- **Driver compiler (AIR → GPU ISA):** checked only by differential testing (`--diffexec`).
+- **Driver compiler (AIR → GPU ISA):** a 4-launch budgeted differential sample runs by default
+  (`--no-diffexec` disables it; `--diffexec` expands it up to 50 launches).
 
 ## Related work
 

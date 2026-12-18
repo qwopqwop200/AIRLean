@@ -31,6 +31,11 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
   document
 - [schema/doctor-v1.json](schema/doctor-v1.json): JSON schema for `airlean doctor --json`
 - [schema/explain-v1.json](schema/explain-v1.json): JSON schema for `airlean explain --json`
+- [schema/diagnostics-v1.json](schema/diagnostics-v1.json): JSON schema for `airlean diagnose --json`
+- [schema/diff-v1.json](schema/diff-v1.json): JSON schema for `airlean diff --json`
+- [schema/osv-v1.json](schema/osv-v1.json): JSON schema for `airlean osv export` / `osv check --json`
+- [schema/stream-v1.json](schema/stream-v1.json): JSON schema for `airlean stream --json`
+- [schema/recording-v2.json](schema/recording-v2.json): JSON schema for format 2.x recording lines
 
 ## Architecture & formal verification
 
