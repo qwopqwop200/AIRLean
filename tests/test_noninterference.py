@@ -80,13 +80,19 @@ def test_recorded_op_noninterference_and_layout_buggy_fixed_pair():
     def _fixed_run(ins: list[RecordedTensor]) -> list[np.ndarray]:
         return [ins[0].logical_array().copy()]
 
-    buggy_fs = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _buggy_run, exact=True))
+    buggy_fs = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _buggy_run, exact=True,
+                                            fresh_run=_buggy_run))
     kinds = {f.kind: f.tier for f in buggy_fs}
     assert kinds == {"outside-view-read": CONFIRMED, "layout-mismatch": CONFIRMED}
     guarded = findings.guard_tiers(buggy_fs)
     assert {f.kind: f.tier for f in guarded} == {"outside-view-read": CONFIRMED, "layout-mismatch": CONFIRMED}
 
-    fixed_fs = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _fixed_run, exact=True))
+    # Without an independent fresh_run, check_recorded_op must not self-confirm as REPRODUCED.
+    no_fresh = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _buggy_run, exact=True))
+    assert no_fresh and all(f.tier == SUSPECT and f.details["fresh"] == "SKIPPED" for f in no_fresh)
+
+    fixed_fs = check_recorded_op(RecordedOp("demo", "gather_strided", [strided], _fixed_run, exact=True,
+                                            fresh_run=_fixed_run))
     assert fixed_fs == []
 
 
@@ -120,6 +126,21 @@ def test_fp_regression_nondeterministic_and_written_buffers_never_confirm():
     # Output/in-place buffer (modified in plain_out) is never refilled as an input
     plain_written = {0: np.full(8, 9, dtype=np.int32).tobytes(), 1: plain_out[1]}
     assert check_dispatch_noninterference(d, inputs, plain_written, inputs_exact=True, run_fn=_run_nondet) == []
+
+    # When plain_out wrote nothing, aliasing bindings must not trigger a false finding
+    src = inputs[0]
+    alias_d = Dispatch(
+        kernel="noop_alias",
+        buffers=[
+            BufferBinding(index=0, buffer_id="0x1000", offset=0, length=len(src), data=src, data_valid=True),
+            BufferBinding(index=1, buffer_id="0x1000", offset=0, length=len(src), data=src, data_valid=True),
+        ],
+        extra={"views": views},
+    )
+    assert check_dispatch_noninterference(
+        alias_d, {0: src, 1: src}, {0: src, 1: src}, inputs_exact=True,
+        run_fn=lambda _rd, ins, **_kw: GpuResult(status="ok", buffers_out={0: ins[0], 1: ins[0]}),
+    ) == []
 
 
 def test_fp_regression_float_round_op_layout_stays_suspect():

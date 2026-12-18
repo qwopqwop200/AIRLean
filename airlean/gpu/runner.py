@@ -629,8 +629,12 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
             if tex is None:
                 return f"texture {t.get('index')}: cannot allocate descriptor (type={ttype}, pf={pf})"
         enc.setTexture_atIndex_(tex, int(t["index"]))
-    for i in (d.extra or {}).get("samplers") or ():
-        enc.setSamplerState_atIndex_(dev.newSamplerStateWithDescriptor_(Metal.MTLSamplerDescriptor.new()), int(i))
+    for s in (d.extra or {}).get("samplers") or ():
+        try:
+            idx = int(s["index"]) if isinstance(s, dict) else int(s)
+        except (KeyError, TypeError, ValueError):
+            return f"sampler {s!r}: invalid index"
+        enc.setSamplerState_atIndex_(dev.newSamplerStateWithDescriptor_(Metal.MTLSamplerDescriptor.new()), idx)
     return None
 
 
@@ -660,7 +664,7 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     if d.bytes_args or ex.get("textures") or ex.get("function_tables") or ex.get("samplers"):
         return None
     q = _mtl4_queue(st)
-    if q is None:
+    if q is None or not (hasattr(Metal, "MTL4CommitOptions") and hasattr(q, "commit_count_options_")):
         return None
     max_idx = max((b.index for bs in groups.values() for b in bs if b.index >= 0), default=-1)
     has_strides = any((b.extra or {}).get("attribute_stride") is not None
@@ -710,12 +714,33 @@ def _execute_mtl4(st, pso, d: Dispatch, groups: dict, mtlbufs: dict, timeout_s: 
     enc.endEncoding()
     cb.endCommandBuffer()
     ev = dev.newSharedEvent()
-    q.commit_count_([cb], 1)
+    opts = Metal.MTL4CommitOptions.new()
+    fb_done = threading.Event()
+    fb_err: list = []
+
+    def _on_feedback(fb):
+        fb_err.append(fb.error())
+        fb_done.set()
+
+    opts.addFeedbackHandler_(_on_feedback)
+    q.commit_count_options_([cb], 1, opts)
     q.signalEvent_value_(ev, 1)
     ms = max(1, int(float(timeout_s) * 1000))
     if not ev.waitUntilSignaledValue_timeoutMS_(1, ms):
         _reset_mtl4_queue(st)
         return GpuResult(status="timeout", error=f"Metal 4 command buffer not complete after {timeout_s}s")
+    if not fb_done.wait(min(1.0, max(0.05, float(timeout_s)))):
+        return GpuResult(status="error", error="Metal 4 commit feedback did not report command buffer status")
+    err = fb_err[0] if fb_err else None
+    if err is not None:
+        errtxt = str(err.localizedDescription())
+        low = errtxt.lower()
+        if "timeout" in low or "timed out" in low:
+            _reset_mtl4_queue(st)
+            return GpuResult(status="timeout", error=errtxt)
+        if "validation" in low or "invalid" in low:
+            return GpuResult(status="validation", error=errtxt)
+        return GpuResult(status="error", error=errtxt)
     return GpuResult(status="ok")
 
 
@@ -761,11 +786,13 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         preloaded: dict[int, tuple] = {}
         for bs in groups.values():
             for b in bs:
-                pre = getattr(b, "data_before", None)
-                if inputs and not pre:
+                pre = None
+                if inputs:
                     pre = inputs.get(("before", b.index)) if b.index >= 0 else None
                     if pre is None and b.buffer_id:
                         pre = inputs.get(("before", b.buffer_id))
+                if pre is None and b.data_valid:
+                    pre = getattr(b, "data_before", None)
                 src = None
                 if inputs:
                     src = inputs.get(b.index) if b.index >= 0 else None
@@ -1011,12 +1038,26 @@ def _load_blob_outputs(resp: dict | None, blob_dir: Path) -> GpuResult | None:
     return r
 
 
+def _norm_input_key(k):
+    """Normalize an input override key: int binding index, str buffer_id, or ('before', idx|id)."""
+    if isinstance(k, (tuple, list)) and len(k) == 2 and k[0] == "before":
+        v = k[1]
+        return ("before", int(v) if isinstance(v, int) or (isinstance(v, str) and v.isdigit()) else str(v))
+    if isinstance(k, int) or (isinstance(k, str) and k.isdigit()):
+        return int(k)
+    return str(k)
+
+
+def _wire_input_key(k):
+    return list(k) if isinstance(k, tuple) else k
+
+
 # --------------------------------------------------------------------------- public API
 def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool = False, timeout_s: float = 30, inputs: dict | None = None,
                isolate: bool = True, outputs: bool | set[int] | list[int] | tuple[int, ...] = True) -> GpuResult:
     """Execute one dispatch on the real GPU.  See module docstring.
 
-    inputs: {binding index (int) | buffer_id (str): bytes} overriding the recorded snapshots.
+    inputs: {binding index (int) | buffer_id (str) | ('before', idx|id): bytes} overriding the recorded snapshots.
     isolate: run in a worker subprocess (needed for timeouts and validation).
     outputs: False leaves buffers_out empty; a collection of binding indices reads back only
     those bindings (selective GPU readback); True reads back every binding."""
@@ -1024,9 +1065,8 @@ def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool 
         kind, payload = resolve_code(d, code)
     except Exception as e:
         return GpuResult(status="error", error=f"code: {e}")
-    # int keys = binding index; str keys = buffer_id (e.g. for pointer-only `resources`)
-    inputs = {(int(k) if isinstance(k, int) or str(k).isdigit() else str(k)): memoryview(v)
-              for k, v in (inputs or {}).items()}
+    # int keys = binding index; str keys = buffer_id; ('before', ...) = pre-offset bytes [0, offset)
+    inputs = {_norm_input_key(k): memoryview(v) for k, v in (inputs or {}).items()}
     if not isolate and not validation:
         return _execute(d, kind, payload, inputs, timeout_s, outputs)
 
@@ -1132,7 +1172,7 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
     d_clean = _without_replaced(d, inputs)
     if blob_dir is None:
         return {"dispatch": d_clean.to_dict(), "kind": kind, "payload": payload,
-                "inputs": [[k, base64.b64encode(v).decode()] for k, v in inputs.items()],
+                "inputs": [[_wire_input_key(k), base64.b64encode(v).decode()] for k, v in inputs.items()],
                 "timeout_s": timeout_s, "validation": validation, "outputs": out_spec}
     import shutil
     from ..dispatch import DiskBytes, LazyBytes, active_content_store
@@ -1177,7 +1217,7 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
         else:
             with open(dst, "wb") as fh:
                 fh.write(v.get() if isinstance(v, LazyBytes) else v)
-        in_files.append([k, name])
+        in_files.append([_wire_input_key(k), name])
     req = {"dispatch": d_bare.to_dict(), "kind": kind, "payload": payload,
            "inputs": [], "input_files": in_files, "snapshot_files": snaps,
            "timeout_s": timeout_s, "validation": validation, "outputs": out_spec}
@@ -1188,10 +1228,10 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
 
 def _execute_request(req: dict, blob_dir: Path | None = None) -> GpuResult:
     from ..dispatch import DiskBytes
-    inputs = {k: base64.b64decode(v) for k, v in req.get("inputs", [])}
+    inputs = {_norm_input_key(k): base64.b64decode(v) for k, v in req.get("inputs", [])}
     if blob_dir is not None:
         for k, name in req.get("input_files", ()):
-            inputs[k] = (blob_dir / name).read_bytes()
+            inputs[_norm_input_key(k)] = (blob_dir / name).read_bytes()
     d = Dispatch.from_json(req["dispatch"])
     if blob_dir is not None:
         for attr_kind, i, attr, name in req.get("snapshot_files", ()):

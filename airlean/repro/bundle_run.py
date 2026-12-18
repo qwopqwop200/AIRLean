@@ -159,9 +159,46 @@ def _alloc_buffers(Metal, dev, buf_specs, pad=0, fill=0):
     return bufs
 
 
+def _patched_spans(L):
+    """Buffer name -> [(start, end)] overwritten by pointer_fixups (per-run GPU addresses)."""
+    spans = {}
+    specs = L["pair"] if "pair" in L else [L]
+    for spec in specs:
+        bind_by_idx = {int(x["index"]): x for x in spec.get("bindings", [])}
+        for fx in spec.get("pointer_fixups") or []:
+            where = fx.get("in")
+            if where == "resource":
+                bname = fx.get("buffer")
+                base = int(fx["offset"])
+            elif where == "buffer":
+                b = bind_by_idx.get(int(fx["index"]))
+                if not b:
+                    continue
+                bname = b["buffer"]
+                base = int(b["offset"]) + int(fx["offset"])
+            else:
+                continue
+            if bname:
+                spans.setdefault(bname, []).append((base, base + 8))
+    return spans
+
+
+def _masked_bytes(mv, n, spans):
+    raw = bytes(mv[:n])
+    if not spans:
+        return raw
+    buf = bytearray(raw)
+    for a, b in spans:
+        a, b = max(a, 0), min(b, n)
+        if a < b:
+            buf[a:b] = bytes(b - a)
+    return bytes(buf)
+
+
 def _run(Metal, dev, queue, pso, L, grid, pad=0, fill=0):
     """One launch (or a 2-launch inter-dispatch pair); returns status, error, logs, hashes, pad_changed."""
     bufs = _alloc_buffers(Metal, dev, L["buffers"], pad=pad, fill=fill)
+    spans = _patched_spans(L)
     if "pair" in L:
         spec_a, spec_b = L["pair"]
         pso_a, pso_b = pso
@@ -205,7 +242,8 @@ def _run(Metal, dev, queue, pso, L, grid, pad=0, fill=0):
         logs = [str(x) for x in (cb.logs() or [])]
     return {"error": int(err.code()) if err is not None else None,
             "logs": logs,
-            "hashes": {k: hashlib.sha256(bytes(mv[:n])).hexdigest() for k, (_, mv, n) in bufs.items()},
+            "hashes": {k: hashlib.sha256(_masked_bytes(mv, n, spans.get(k))).hexdigest()
+                       for k, (_, mv, n) in bufs.items()},
             "pad_changed": sorted(k for k, (_, mv, n) in bufs.items()
                                   if pad and bytes(mv[n:n + pad]) != bytes([fill]) * pad)}
 

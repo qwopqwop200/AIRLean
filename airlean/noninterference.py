@@ -143,14 +143,18 @@ def _binding_outside_spec(b, data_len: int, views_map: dict) -> Optional[tuple[n
         if mask is not None and not bool(mask.all()):
             v0 = vlist[0]
             return mask, str(v0.get("dtype", "")), int(v0.get("itemsize", 1))
-    # Fallback: library-agnostic storage extent slack `[extent_hi, data_len)`
+    # Fallback: library-agnostic storage extent slack `[extent_lo, extent_hi)` in MTLBuffer coordinates
     if (b.extent is not None and len(b.extent) == 2
             and b.extent_src in ("torch-input", "mlx-input", "extent")):
-        lo, hi = int(b.extent[0]), int(b.extent[1])
-        if 0 <= lo <= hi < data_len:
-            mask = np.zeros(data_len, dtype=np.bool_)
-            mask[lo:hi] = True
-            return mask, "", 1
+        ext_lo, ext_hi = int(b.extent[0]), int(b.extent[1])
+        off = int(b.offset)
+        if 0 <= ext_lo <= ext_hi and (ext_hi >= off or ext_lo == ext_hi):
+            lo = max(0, ext_lo - off)
+            hi = min(data_len, ext_hi - off)
+            if lo > 0 or hi < data_len:
+                mask = np.zeros(data_len, dtype=np.bool_)
+                mask[lo:hi] = True
+                return mask, "", 1
     return None
 
 
@@ -202,6 +206,9 @@ def check_dispatch_noninterference(
             if b.buffer_id:
                 written_bids.add(b.buffer_id)
 
+    if not written_idx:
+        return []
+
     candidates = []
     for b in d.buffers:
         if b.index in written_idx or (b.buffer_id and b.buffer_id in written_bids):
@@ -224,7 +231,7 @@ def check_dispatch_noninterference(
     findings: list[Finding] = []
 
     for b, raw, (inside_mask, dtype, itemsize) in candidates:
-        watch = sorted(written_idx) if written_idx else sorted(i for i in eff_inputs if i != b.index)
+        watch = sorted(i for i in written_idx if i != b.index)
         if not watch:
             continue
         pat_a, pat_b = sentinel_patterns(dtype, itemsize)
@@ -416,7 +423,6 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
     library-agnostic `RecordedOp`. Confirmation is decided by Lean `verdictcheck`."""
     findings: list[Finding] = []
     kern = rec_op.kernel or f"{rec_op.lib}.{rec_op.op}"
-    fresh_fn = rec_op.fresh_run or rec_op.run
 
     # (a) Outside-view non-interference (holds for EVERY deterministic op, exact or round)
     ins_a, ins_b = [], []
@@ -444,10 +450,13 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
             a3, b3 = rec_op.run(ins_a), rec_op.run(ins_b)
             if not _arrays_equal(a3, b3) and _arrays_equal(a3, a1) and _arrays_equal(b3, b1):
                 reps += 1
-            fa, fb = fresh_fn(ins_a), fresh_fn(ins_b)
-            fresh = ("REPRODUCED"
-                     if (not _arrays_equal(fa, fb) and _arrays_equal(fa, a1) and _arrays_equal(fb, b1))
-                     else "CLEAN")
+            if rec_op.fresh_run is None:
+                fresh = "SKIPPED"
+            else:
+                fa, fb = rec_op.fresh_run(ins_a), rec_op.fresh_run(ins_b)
+                fresh = ("REPRODUCED"
+                         if (not _arrays_equal(fa, fb) and _arrays_equal(fa, a1) and _arrays_equal(fb, b1))
+                         else "CLEAN")
             obs = {
                 "inputs_exact": True,
                 "differs": True,
@@ -482,10 +491,13 @@ def check_recorded_op(rec_op: RecordedOp) -> list[Finding]:
             o3, c3 = rec_op.run(rec_op.inputs), rec_op.run(contig)
             if not _arrays_equal(o3, c3) and _arrays_equal(o3, o1) and _arrays_equal(c3, c1):
                 reps += 1
-            fo, fc = fresh_fn(rec_op.inputs), fresh_fn(contig)
-            fresh = ("REPRODUCED"
-                     if (not _arrays_equal(fo, fc) and _arrays_equal(fo, o1) and _arrays_equal(fc, c1))
-                     else "CLEAN")
+            if rec_op.fresh_run is None:
+                fresh = "SKIPPED"
+            else:
+                fo, fc = rec_op.fresh_run(rec_op.inputs), rec_op.fresh_run(contig)
+                fresh = ("REPRODUCED"
+                         if (not _arrays_equal(fo, fc) and _arrays_equal(fo, o1) and _arrays_equal(fc, c1))
+                         else "CLEAN")
             obs = {
                 "exact_op": bool(rec_op.exact),
                 "specials": bool(specials),
