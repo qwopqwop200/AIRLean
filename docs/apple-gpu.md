@@ -14,6 +14,7 @@ This page records what AIRLean assumes about Apple GPUs beyond the Metal Shading
 - [9. What the interpreter models, and the tests that check it](#9-what-the-interpreter-models-and-the-tests-that-check-it)
 - [10. Open questions](#10-open-questions)
 - [11. Memory access cost (performance channel)](#11-memory-access-cost-performance-channel)
+- [12. Driver and compiler bug ledger (Mesa KosmicKrisp)](#12-driver-and-compiler-bug-ledger-mesa-kosmickrisp)
 
 AIRLean's kernel semantics are the Lean evaluator (`lean/AIRLean/Sem/`) and the reference
 interpreter it is tested against (`tests/sem_ref`, compared by `tests/leandiff.py`). Both follow
@@ -94,7 +95,7 @@ uses these facts to:
 |---|---|---|
 | A spin-wait inside one SIMD-group (lane 0 sets a flag, the other lanes spin in the other arm) did not deadlock in either source order: the compiler scheduled the store side first. This is not guaranteed. | MEASURED | `execution.forward_progress` (`fp_lane*`) |
 | A SIMD-group waiting for another SIMD-group of the same threadgroup completes: all SIMD-groups of a threadgroup are co-resident. | MEASURED | `fp_sg` |
-| Across threadgroups there is **no** progress guarantee beyond co-residency: with every threadgroup spinning on a flag set only by the last one, many early threadgroups gave up (they were not co-resident with the last). | MEASURED | `fp_all`, `inter_threadgroup` |
+| Across threadgroups there is **no** progress guarantee beyond co-residency: with every threadgroup spinning on a flag set only by the last one, many early threadgroups gave up (they were not co-resident with the last). | MEASURED | `all_wait_for_last` (`fp_all`), `inter_threadgroup` |
 | Progress litmus tests after Sorensen et al. (OOPSLA 2021), 32,768 threadgroups of 32 or 1024 threads, spins bounded at 2^21: a threadgroup waiting for an **earlier** one never gave up (393,216 waits; LOBE holds), nor one waiting for the adjacent later threadgroup (589,824 waits); the control, waiting for a threadgroup 16,384 positions later, gave up in 90-100%. A global spin lock taken by every threadgroup (2 to 8,192 threadgroups) never starved the holder. | MEASURED | `execution.progress_litmus` |
 | The Feature Set Tables list "compute shader forward progress guarantees" only from Apple11. | DOCUMENTED | Metal-Feature-Set-Tables.pdf |
 
@@ -111,7 +112,7 @@ measured.
 | Threads or whole SIMD-groups that have returned do not block `threadgroup_barrier`. | DOCUMENTED (MSL §6.10.1, "On Apple silicon..."), MEASURED | `execution.barriers` (`exit_whole_simdgroup_then_barrier`, `exit_odd_lanes_then_barrier`) |
 | Barriers are matched by **arrival count per SIMD-group, not by instruction**: two different `threadgroup_barrier` call sites in SIMD-group-uniform `if`/`else` arms synchronise with each other. | MEASURED | `two_barrier_sites_simdgroup_uniform` |
 | Barrier divergence does **not** hang on M4 (a barrier reached by one SIMD-group only, by 16 of 32 lanes, or in a loop with per-SIMD-group trip counts 2 and 3): the mismatched barrier pairs with whatever barrier or exit the other SIMD-groups reach next, deterministically. | MEASURED | `bar_skip_sg`, `bar_lane_div`, `bar_loop` |
-| Mesa emits nothing for SIMD-group-scope barriers; a threadgroup barrier is one instruction preceded by waits on outstanding loads. | REVERSE-ENGINEERED | Mesa `agx_compile.c`, `agx_insert_waits.c` |
+| Mesa emits nothing for SIMD-group-scope barriers; a threadgroup barrier is one instruction preceded by waits on outstanding loads. `simdgroup_barrier` divergence is measured separately in `intrinsics.simdgroup_barrier`. | MEASURED, REVERSE-ENGINEERED | `intrinsics.simdgroup_barrier`, Mesa `agx_compile.c`, `agx_insert_waits.c` |
 
 **AIRLean:** barrier divergence is UB by MSL §6.10.1 and is reported as `barrier-divergence`. On
 Apple GPUs its practical effect is mis-paired synchronisation, which becomes a race, not a hang.
@@ -759,8 +760,9 @@ of a 16- or 32-bit `mad_sat` whose multiplicand is 0 and is not a load or an arg
 
 ### 4.16 Integer division by zero
 
-MEASURED (one-off; runtime operands from a buffer). Integer division and remainder by zero do
-not trap and return fixed values:
+MEASURED (`intrinsics.int_div_zero`, runtime operands from a buffer; see also `fp.fract_mix_sign`
+and `intrinsics.*` for additional math/bit-manipulation edge cases). Integer division and remainder
+by zero do not trap and return fixed values:
 
 | Operation | Result |
 |---|---|
@@ -828,16 +830,18 @@ Measured on Apple M4 Pro with Metal 4.1 (`research/probes/packed.py`, `packed.nu
   for scale bytes `e` in `1..254`, `matmul2d` applies `2^(e - 127)` bit-exactly; `e = 0`
   (`2^-127`, subnormal in fp32) flushes to `0.0` under FTZ; `e = 255` (`0xff`) behaves as `+Inf`
   (`0x7f800000`) on a nonzero block dot product and `qNaN` (`0x7fc00000`) on a zero block dot
-  product (`0 * Inf`). Multi-block (`K = 64`) MX `matmul2d` is deterministic across runs; FP4
-  `e2m1 x e2m1 -> float` is bit-exact (`0` ULP vs exact `float64`), while FP8
-  (`e4m3 x e4m3`, `e5m2 x e5m2`, `half x e4m3`) differs from sequential FMA by up to `21..2144`
-  ULP and must be treated as approximate in the evaluator.
+  product (`0 * Inf`; Lean conservatively yields `qNaN` and marks `e = 255` approximate).
+  Multi-block (`K = 64`) MX `matmul2d` is deterministic across runs; FP4 `e2m1 x e2m1 -> float` is
+  bit-exact (`0` ULP vs exact `float64` rounded to `float32`), while FP8 (`e4m3 x e4m3`,
+  `e5m2 x e5m2`, `half x e4m3`) differs from exact `float64` rounded to `float32` by up to
+  `21..2144` ULP and is treated as approximate in the evaluator.
 
 ## 5. Atomics
 
 | Fact | Tag | Evidence |
 |---|---|---|
 | Device `atomic_float` fetch_add: each add is an fp32 RNE add with FTZ (sequential adds bit-equal; a denormal addend is flushed). The order across threads is nondeterministic: repeated runs give different sums. | MEASURED | `atomics` (`float_add`) |
+| Device `atomic_float` compare-exchange compares raw IEEE bit patterns (`+0.0` ≠ `-0.0`, NaN payloads compared bitwise). | MEASURED | `atomics.float_cmpxchg` |
 | Single device float atomic adds and subs are the fp32 add / sub with FTZ in fast and in safe math. | MEASURED (one-off) | |
 | `threadgroup atomic_float` does not compile; MSL makes atomic_float device-only. | MEASURED, DOCUMENTED | |
 | `atomic_ulong`: `atomic_max_explicit` / `atomic_min_explicit` compile and are correct on M4 (Apple9); `fetch_add` on `atomic_ulong` does not compile. | MEASURED | `atomics` (`atomics64`) |
@@ -960,10 +964,11 @@ M4 Pro (0/50) even though the spec does not guarantee memory visibility.
 only for the relations observed to overlap here (a concurrent encoder without a barrier; two
 Metal 4 compute encoders of one command buffer without a queue barrier or fence, relation
 `cross-encoder-mtl4`; untracked buffers or Metal 4 dispatches across command buffers or queues),
-in all three directions. Lean decides the tier (`hazardcheck`; the measured relation is a named
-hypothesis in `lean/AIRLean/HazardRules.lean`). Metal 4 pairs with a `vis = 0`/partial barrier,
-Metal 4 blits or ICBs, mixed Metal 3/4 pairs, and Metal 3 cross-CB/queue pairs in a process with
-a Metal 4 queue stay SUSPECT.
+in all three directions (write-after-read and write-after-write-only pairs carry rule
+`dispatch-race-war-waw`, preview). Lean decides the tier (`hazardcheck`; the measured relation is
+a named hypothesis in `lean/AIRLean/HazardRules.lean`). Metal 4 pairs with a `vis = 0`/partial
+barrier or partial Metal 4 fence (`partialMtl4Fence`), Metal 4 blits or ICBs, mixed Metal 3/4
+pairs, and Metal 3 cross-CB/queue pairs in a process with a Metal 4 queue stay SUSPECT.
 
 - A blit pair is DEFINITE only where blits overlapped: not when the blit's command buffer is ahead
   of the dispatch's in one queue, and never for two blits.
@@ -1006,12 +1011,14 @@ MEASURED (probe `tensor`; `tests/test_sem_tensor_hw.py`, `tests/test_sem_conv.py
   strides[], element type)` fills it (three more arguments, null / 0 / -1, on the current
   toolchain); `air.get_extent_private_tensor.i32`, `air.slice_private_tensor_private_tensor.s.i32`
   and `air.get_data_pointer_private_tensor` read it. Extents and strides are innermost first, in
-  elements; element types 0 f32, 1 f16, 2 bf16, 3 i8, 4 u8, 5 i16, 6 u16, 7 i32, 8 u32.
+  elements; element types 0 f32, 1 f16, 2 bf16, 3 i8, 4 u8, 5 i16, 6 u16, 7 i32, 8 u32 (plus
+  packed FP8/FP4/MX codes in Metal 4.1 `_v2` descriptors).
 - Cooperative tensor helpers `__tensorops_impl_matmul2d_op_cooperative_tensor_{init,
   num_elements, data_size, is_valid_element, get_coordinate, get_element_pointer, load_dv_<T>,
   store_dv_<T>}` take the operand index (0 left, 1 right, 2 destination), m, n, k, the three flags
   and mode first, then the storage, and the element types of all three operands as MPP data type
-  codes (float bits | 0x10000000, signed integer bits | 0x20000000, bfloat 0x90000010).
+  codes (float bits | 0x10000000, signed integer bits | 0x20000000, unsigned integer bits |
+  0x40000000, bfloat 0x90000010, and Metal 4.1 FP8/FP4/UE8M0 codes).
 
 **Fragment layout (cooperative tensors)**, measured on every operand (left M×K, right K×N,
 destination M×N), 1-8 SIMD-groups, f32 / f16 / bf16 / i8 / i32:
@@ -1097,16 +1104,17 @@ macOS 26.2+ and Metal 4.
 the same way). Descriptors live in their thread-memory handle as ordinary data, and tensor reads
 and writes go through the ordinary load and store checks, so a descriptor whose extents run past
 its buffer gives an OOB finding. A run is a collective of its scope (a SIMD-group for N = 1, the
-threadgroup otherwise) that applies the numerics and layouts above. Values are exact for the type
-combinations listed above (and u8 × i8 → i32 for `convolution2d`); shapes whose SIMD-group grid
-was not measured, other type combinations, and K that differs between A and B give APPROX values.
-Every finding of a launch that uses tensor operations has source `tensor-op` and is a preview
-finding (`findings.gate_preview`; SUSPECT without `--preview`; `airlean-check` replays `matmul2d`,
-`convolution2d`, `tensor-op-scope` and `tensor-op-uniform`), and stage D does not confirm its
-mismatches. Not modelled (the launch stops as unsupported): `matmul2d` into a non-cooperative
-destination, cooperative inputs over more than one SIMD-group, older
-`cooperative_destination_tensor_*` helper forms, the `_v2` scale arguments (fp8 / int4 formats),
-and tensors of rank other than 2 in a run.
+threadgroup otherwise) that applies the numerics and layouts above. Values are exact for the
+M4-verified type combinations (`exactTypes` / `convExact` in `Sem/Tensor.lean`: the float/half/
+bfloat/i8/u8 combinations listed above, including `u8 × u8 → i32` and `u8 × i8 → i32`); non-
+cooperative `matmul2d` destinations, `_v2` FP8/FP4/UE8M0 scale arguments, shapes whose SIMD-group
+grid was not measured, other type combinations, and K that differs between A and B are modelled
+with `APPROX` values. Every finding of a launch that uses tensor operations has source `tensor-op`
+and is a preview finding (`findings.gate_preview`; SUSPECT without `--preview`; `airlean-check`
+replays `matmul2d`, `convolution2d`, `tensor-op-scope` and `tensor-op-uniform`), and stage D does
+not confirm its mismatches. Not modelled (the launch stops as unsupported): cooperative inputs
+over more than one SIMD-group, older `cooperative_destination_tensor_*` helper forms, and tensors
+of rank other than 2 in a `matmul2d` run.
 
 ## 8. Textures
 
@@ -1119,12 +1127,12 @@ and tensors of rank other than 2 in a run.
 | `read` / `write` conversions for the 36 formats R, RG, RGBA × 8/16-bit unorm, snorm, uint, sint, 16-bit float, 32-bit uint, sint, float, with every shader type the format allows, safe and fast math: unorm / snorm read c / (2^n - 1) or max(c / (2^(n-1) - 1), -1) rounded once to the shader type; writes map NaN to 0, clamp to [0, 1] / [-1, 1] and round(x · max) of the exact product, ties to even; 8- and 16-bit integer writes saturate; float32 to R16Float rounds **toward zero**, finite overflow gives 65504, inf stays inf, NaN gives 0x7e00; half read as float32 and float32 written from half drop NaN payloads (0x7fc00000), float32 read as half gives 0x7e00 for NaN and rounds to nearest even otherwise; same-width floats keep their bits. Channels a format lacks read as 0, alpha as 1. | MEASURED | `tests/test_sem_texture_hw.py` (all 8- and 16-bit texel values, all halves, float32 edge and rounding-boundary values) |
 
 **AIRLean** (`tests/sem_ref/texture.py`; Lean `Sem/Texture.lean` for the finder and
-`Check/Texture.lean` for the replay). Modelled: `read`, `write`, the size queries,
-`is_null_texture` and `fence` of 1D, 1D array, 2D, 2D array, 3D and buffer textures in the formats
-above (only 2D textures can be made from a buffer, so only they were checked on the GPU). Other
-formats (sRGB, BGRA, packed, compressed, depth), `short` / `ushort` shader types, cube and
-multisample textures, texture atomics and Metal 4 argument-table textures stop the launch as
-unsupported.
+`Check/Texture.lean` for the replay). Modelled: `read`, `write`, texture atomics, the size
+queries, `is_null_texture` and `fence` of 1D, 1D array, 2D, 2D array, 3D, buffer, cube, cube
+array, and multisample textures in the formats above plus sRGB, BGRA, packed, and depth formats
+(only 2D textures can be made from a buffer, so only they were checked on the GPU for buffer
+aliasing; unmodelled compressed formats or Metal 4 argument-table textures stop or stay
+approximate/tainted).
 
 - Contents are known only for a 2D texture made from a buffer the launch also binds as a buffer
   argument: its texels are those bytes, row-linear. The recorder copies no other texture, so reads
@@ -1133,9 +1141,10 @@ unsupported.
 - An out-of-range coordinate, mip level or slice is a SUSPECT `oob-read` / `oob-write` (defined
   behaviour, not UB); the read value is tainted. `sample` and `gather` are APPROX: filtering and
   sampler state are not modelled.
-- Texture accesses take no part in race detection. The stage B finder, the taint monitor and the
-  witness replay take launches with textures bound ([lean.md](lean.md), "Textures, tensor
-  operations and MPS kernels").
+- Intra-threadgroup texture accesses participate in race detection (`race-texture`, `Sem/Texture.lean`
+  and `Check/Replay.lean`, DEFINITE when inputs are exact and witness-replayed). The stage B
+  finder, the taint monitor and the witness replay take launches with textures bound
+  ([lean.md](lean.md), "Textures, tensor operations and MPS kernels").
 
 ---
 
@@ -1152,15 +1161,16 @@ unsupported.
 | Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/test_sem_sync.py` |
 | SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/test_sem_sync.py` |
 | Uninitialised-read and threadgroup-OOB messages for M4 | 3.2, 3.3 | `airlean/leanstageb.py` | - |
-| APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant | 4.1, 4.6 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_diffexec.py` |
+| APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_diffexec.py` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_airsmith.py` |
-| Exact fast division on index paths; measured math tables | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean` | `tests/test_sem_fastdiv_hw.py`, `tests/test_mathtab_hw.py` |
+| Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/test_sem_fastdiv_hw.py`, `tests/test_mathtab_hw.py` |
+| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/test_packed_float_hw.py` |
 | Grid-axis wrap, launch limits | 6 | `pipeline.check_launch`, `airlean/hazard/launch.py` | - |
 | Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Progress.lean` | - |
 | Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | - |
 | `simdgroup_matrix` addresses and arithmetic | 4.17 | `intrinsics._simdgroup_matrix`, `tensorops.mma8` | `tests/test_sem_gpu.py`, `tests/test_sem_intrinsics_hw.py` |
-| Tensor operations (preview) | 7 | `tests/sem_ref/tensorops.py` | `tests/test_sem_tensor_hw.py`, `tests/test_sem_conv.py` |
-| Textures | 8 | `tests/sem_ref/texture.py` | `tests/test_sem_texture_hw.py` |
+| Tensor operations (preview) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/test_sem_tensor_hw.py`, `tests/test_sem_conv.py` |
+| Textures and intra-threadgroup texture races | 8 | `tests/sem_ref/texture.py`, `Sem/Texture.lean` | `tests/test_sem_texture_hw.py` |
 
 Not modelled:
 

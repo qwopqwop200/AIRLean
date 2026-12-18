@@ -10,23 +10,23 @@ makes from your source, compiled as `airlean kernel` compiles it.
 $ airlean prove examples/prove/reduce.metal examples/prove/reduce.spec
 PROVED: reduce_sum (examples/prove/reduce.metal, examples/prove/reduce.spec)
   certificate: checked, not saved (--cert DIR)
-  times (ms): blast 82, check 740, samples 20, sat 2309, symbolic 5
+  times (ms): check 740, samples 20, sat 2309, symbolic 5
 ```
 
 The answer is one of:
 
 | Answer | Exit | Meaning |
 |---|---|---|
-| `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. `--cert DIR` saves the CNF and the proof (`DIR/formula.cnf`, `DIR/proof.lrat`); `--check-cert DIR` checks a saved proof instead of solving |
+| `PROVED` | 0 | The goal *requires imply obligations and ensures* holds for every input: CaDiCaL showed its negation unsatisfiable and Lean's verified LRAT checker accepted the proof. `--cert DIR` saves `DIR/manifest.json` plus the CNF and LRAT proof (`DIR/formula.cnf`, `DIR/proof.lrat`, or `DIR/slices/<i>.{cnf,lrat}` with `--slice`); `--check-cert DIR` checks a saved proof instead of solving |
 | `REFUTED` | 1 | Inputs that satisfy every `require` on which the Lean semantics faults (an out-of-bounds read, a division by zero, ...) or ends with memory that breaks an `ensure`. The inputs are printed (`--json FILE` has the outputs too). A kernel prove mode cannot evaluate symbolically (see Limits) is still run on the random inputs, so it can be refuted too (`symbolic` in the JSON says why it cannot be proved). With `--gpu` a wrong-result counterexample is replayed on the GPU: `gpu: confirmed` when the GPU returns the same buffers as the Lean semantics |
 | `UNKNOWN` | 3 | Not decided: an unsupported construct, a possible race, threads that wait at different barriers, the solver's time limit, or a solver model the concrete semantics does not confirm. Never a guess |
 
 Exit 2 is a usage error (a spec that does not parse or type-check, a `.metal` file that does not
 compile). Exit 4 is a tool failure: `proveCheck` (`lean/ProveCheck.lean`) is not built or is
-stale (`airlean setup --lean` builds it; `airlean doctor` lists it), `elan which cadical` run in
-`lean/` finds no CaDiCaL (it ships with the project's Lean toolchain), or `proveCheck` gave an
-answer AIRLean cannot read. Compiling a `.metal` file needs the Metal toolchain; an AIR `.ll`
-file is read as it is.
+stale (`airlean setup --lean` builds it; `airlean doctor` lists it), no CaDiCaL binary is found
+(wheel-bundled binary, `elan which cadical` in `lean/`, or `cadical` on `PATH`), or `proveCheck`
+gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal toolchain; an AIR
+`.ll` file is read as it is.
 
 | Option | Meaning |
 |---|---|
@@ -79,15 +79,17 @@ ensure for i in 0..N: out[i] == (i < n ? a[i] + b[i] : old(out[i]))
   `fma(a, b, c)` rounds once, `< <= > >=` are IEEE ordered comparisons, and `==` / `!=` compare
   **bit patterns** (so a NaN equals the same NaN, and `-0 != 0`). `bits(x)` is the pattern as an
   unsigned integer.
-* `sum(k, lo, hi, e)` adds `e` for `k = lo .. hi-1`; `min`, `max`, `select(c, a, b)`.
+* `sum(k, lo, hi, e)` adds `e` for `k = lo .. hi-1`; `min`, `max`, `select(c, a, b)`; float
+  built-ins `fabs`, `fmin`, `fmax`, `floor`, `ceil`, `trunc`, `rint`, `round`, `saturate`, and
+  `sqrt`.
 
 The [examples](../examples/prove/) are complete specs: a bounds-checked add (`add`), a gather
 from an index buffer (`gather`) and the same without the check (`gather_unchecked`, REFUTED: an
 index past the end reads outside `src`), a threadgroup tree reduction with barriers (`reduce`), the same over four threadgroups
 (`reduce_groups`) and the loop stopping one step early (`reduce_short`, REFUTED), a prefix scan (`scan`), a hash of shifts,
 rotates and multiplies (`bits`), a float `fma` (`axpy`), and a scatter to computed indexes
-(`scatter`, REFUTED by a random index past the end of `out`: stores at computed offsets are not
-evaluated symbolically, but the concrete runs still find the fault). `index.metal` gathers
+(`scatter`, REFUTED: `idx` is unconstrained, so an index past the end of `out` writes out of
+bounds, caught immediately by concrete samples and modelled symbolically by `scatterStore`). `index.metal` gathers
 through 32- and 16-bit indexes: a signed index shifted by a constant into a pointer offset into
 the buffer (`index_shift`; `index_shift_wide`, REFUTED, declares the buffer too short for it) and
 a zero-extended `ushort` (`index_u16`).

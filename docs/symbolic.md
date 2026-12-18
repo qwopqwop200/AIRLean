@@ -23,10 +23,10 @@ engine, the reference the Lean one is tested against (`tests/test_symb_reference
 below such as `Engine.query` or `WALL_CAP` are those of both.
 
 **Requirements.** No z3: the terms, the enumeration and the search are AIRLean's own. Stage C
-needs a current `leaneval` and the CaDiCaL of Lean's toolchain (`airlean setup --lean`);
-`--symbolic` checks for them before any work and stops with exit 4 without them, and the API
-raises `ToolError`. The Python terms (`airlean/symb/bv.py`) are used to write size-mode
-contracts.
+needs a current `leaneval` and a CaDiCaL binary (bundled in the macOS arm64 wheel, `elan which
+cadical` in `lean/`, or `cadical` on `PATH`); `--symbolic` checks for them before any work and
+stops with exit 4 without them, and the API raises `ToolError`. The Python terms
+(`airlean/symb/bv.py`) are used to write size-mode contracts.
 
 - [Use](#use) and [Verdicts](#verdicts)
 - [What is checked](#what-is-checked) and [Model](#model)
@@ -42,17 +42,17 @@ threadgroups stage B did not all run: a sampled grid, or one cut by the time lim
 ```python
 from airlean.symb import check_all_threads, check_symbolic_sizes, symbolic_stage
 
-r = check_all_threads(module, dispatch, budget_s=30, unroll=64)
+r = check_all_threads(ll_path, dispatch, budget_s=30, unroll=64)
 r.verdict    # 'violation-confirmed' | 'safe-for-this-launch' | 'incomplete'
 r.findings   # DEFINITE (reproduced by the finder, proved by Lean) and SUSPECT
              # (with details['reason'])
 r.stats      # paths, solver queries, incomplete_reasons, candidates, elapsed_s ...
 
-r = check_symbolic_sizes(module, dispatch,
+r = check_symbolic_sizes(ll_path, dispatch,
         sym={"n": ("bytes", 5, 0, 32),          # setBytes(5), byte offset 0, uint32
              "T": ("tptg", 0),                  # threads_per_threadgroup.x
              "G": ("grid", 0),                  # Dispatch.grid.x
-             "lx": ("buffer_length", 0)},       # BufferBinding(0).length in bytes
+             "lx": ("buffer_length", 0)},       # BufferBinding(0).length in bytes (also ("tgmem", i))
         pre=lambda V: bv.And(bv.ULE(V["n"], 6656), V["lx"] == 2 * V["n"], ...))
 
 findings = symbolic_stage(dispatches, index=None, budget_s=30)   # pipeline stage
@@ -79,8 +79,9 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   load/store. Device buffers are modelled as in stage B, as the whole MTLBuffer. setBytes,
   globals, threadgroup memory and thread allocas are checked too.
 * **int-overflow**: poison from `nsw`/`nuw`/`exact` (also on `i1`), from a shift by at least the
-  bit width, from `fptosi`/`fptoui` out of range, or from `llvm.abs(INT_MIN)` (also in a vector
-  lane), when it reaches a memory address, a branch or switch condition, or a divisor. It is
+  bit width, from `fptosi`/`fptoui` out of range, from `llvm.abs(INT_MIN)` (also in a vector
+  lane), or from `llvm.ctlz`/`cttz(0, true)`, when it reaches a memory address, a branch or
+  switch condition, a divisor, or a `memset`/`memcpy`/`memmove` length. It is
   reported at the line that produced the poison. Poison that is only stored as data is not
   reported (stage B treats it as SUSPECT).
 * **div-by-zero**, including `INT_MIN / -1`.
@@ -109,22 +110,27 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   a fresh value marked *data-dependent*. Threadgroup memory always reads fresh, because other
   threads write it. Thread allocas are precise per path.
 * **Control flow.** Execution is path-sensitive and depth-first over the CFG, with phi nodes and
-  inlined calls. A branch is split only when both sides are satisfiable. **Branches on unknown
-  data** are not forked when their region allows it: the region up to the immediate
-  post-dominator is explored for both sides and merged into one state (phis and alloca cells
-  become `ite` over the sub-path guards), which avoids exponential path growth in argmax,
-  sorting networks and similar code. A region with a loop, a call to a defined function, a
-  memory intrinsic, an atomic, a barrier, a new alloca or a select between two allocations is
-  forked instead.
-* **Loops.** Loops are unrolled while the exit condition is concrete. A loop whose exit depends
-  on symbolic values is unrolled up to `unroll` symbolic iterations; after that only the exit is
-  followed and the verdict becomes `incomplete`.
-* **Intrinsics.** Modelled symbolically: integer min/max/clamp/abs/mul_hi, saturating and
-  halving arithmetic (`add_sat`, `sub_sat`, `hadd`, `rhadd`), bit rotates (`rotate`), 24-bit
+  inlined calls. A branch is split only when both sides are satisfiable. **Non-loop-exit symbolic
+  branches** (including branches on unknown data) are not forked when their region allows it: the
+  region up to the immediate post-dominator is explored for both sides and merged into one state
+  (phis and alloca cells become `ite` over the sub-path guards), which avoids exponential path
+  growth in argmax, sorting networks and similar code. A region with a loop, a call to a defined
+  function, a memory intrinsic, an atomic, a barrier, a new alloca or a select between two
+  allocations is forked instead.
+* **Loops.** Loops are unrolled while the exit condition is concrete. Once a loop exceeds `unroll`
+  iterations (with `unroll >= 64`), `trySummarizeAffineLoop` attempts sound affine loop
+  summarization on canonical counted loops (single-block rotated or two-block header-tested),
+  checking all remaining iterations symbolically in one pass and advancing to the exit without
+  marking `incomplete`. Loops that cannot be summarized follow only the exit and mark the verdict
+  `incomplete` (`"loop unroll bound reached"`).
+* **Intrinsics.** Modelled symbolically (`Symb/Intr.lean`): integer min/max/clamp/abs/mul_hi,
+  `max3`/`min3`/`median3`/`abs_diff`/`any`/`all`, saturating and halving arithmetic (`add_sat`,
+  `sub_sat`, `hadd`, `rhadd`, `llvm.{s,u}{add,sub}.sat`, `llvm.{s,u}{add,sub,mul}.with.overflow`),
+  bit-manipulation ops (`rotate`, `air.popcount`/`clz`/`ctz`/`reverse_bits`/`extract_bits`/
+  `insert_bits`, `llvm.ctpop`/`ctlz`/`cttz`/`bitreverse`/`bswap`/`fshl`/`fshr`), 24-bit
   multiply-add (`mul24`, `mad24`), conversions (including saturating ones), `llvm.smax`/`umin`/`abs`,
-  and the memory intrinsics (`Symb/Intr.lean`). Other bit operations (`ctpop`, `fshl`,
-  `air.popcount`, ...) and float math are computed when their inputs are concrete (float math only
-  when exact), unknown otherwise. Barriers are no-ops.
+  and the memory intrinsics. `air.mad_sat` and exact float math are computed when their inputs are
+  concrete, unknown otherwise. Barriers are no-ops.
   SIMD/quad collectives and `simdgroup_matrix` multiplies return fresh data-dependent values;
   `simdgroup_matrix` load/store check the two elements each lane touches. `air.sincos` and
   `air.frexp` are checked writes of an unknown value through their pointer. An unknown intrinsic
@@ -185,7 +191,8 @@ becomes a `k`-bit input, zero-extended (`narrowed`). A bound that is not proved 
 ## Evaluation
 
 `python -m airlean.symb.evaluate known|fp|sizes` reruns the evaluation (`airlean/symb/evaluate.py`;
-it needs the MLX recordings it names, and `known` also MLX HEAD's AIR in `out/air/mlx-head/ll`).
+it needs the MLX recordings it names, and `known`/`sizes` also MLX HEAD's AIR in
+`out/cache/air/mlx-head/ll`, falling back to legacy `out/air/mlx-head/ll`).
 Run times depend on the machine and its load and are not quoted here.
 
 **Known bugs, all-threads mode, recorded launches** (`known`). "Buggy" is the AIR of the shipped
@@ -218,7 +225,8 @@ finish are `incomplete`.
 ## Integration into the pipeline
 
 `symbolic_stage(dispatches, index, budget_s=30)` checks each distinct launch
-(`pipeline.launch_signature`). With `--symbolic` it runs in the stage B worker, after stage B's
+(`pipeline.launch_signature`, resolving AIR via `linked_ll_for_dispatch` so linked/visible
+functions and dynamic libraries are included). With `--symbolic` it runs in the stage B worker, after stage B's
 run, on every launch whose threadgroups stage B did not all run; it receives the inputs stage A
 reconstructed, so more snapshots are valid and more addresses resolve to recorded data. Its
 findings carry `details["source"] == "symb"` and `details["symb_verdict"]` (the launch's verdict);
@@ -228,9 +236,10 @@ stage, or a missing or stale `leaneval`, is a tool failure (exit 4).
 
 ## Queries for Lean
 
-Stage C asks one query per reproduced candidate (`faultQuery`, `checkFault` in
-`Symb/Search.lean`): the launch's constraints with the witness thread (and size values) fixed,
-and not the candidate's path and fault condition.
+Stage C checks each reproduced candidate via `checkAir` (one solver query) or the `checkFault`
+fallback (`faultQuery` in `Symb/Search.lean`: two queries — validity of the implication plus
+satisfiability of the witness hypotheses): the launch's constraints with the witness thread (and
+size values) fixed, and not the candidate's path and fault condition.
 - `valid` (unsatisfiable, with a proof Lean's LRAT checker accepts) makes the finding DEFINITE.
 - `invalid` keeps it SUSPECT: the fault depends on data the search does not know, and the
   finder's reproduction used one value of it (a misaligned load, for one).
@@ -242,10 +251,11 @@ does): it runs the witness thread with its own evaluator on symbolic integers fo
 bytes, and `AIRLean.Symb.SymEval.concrete_sound_of_check` says a valid formula means the thread
 faults for every value of them. Lean refuting a claim whose query the search proved is a tool
 bug; the reverse is not, since Lean's evaluator reads bytes the search treats as unknown.
-`details.symbcheck_path` is `air`, or `to_query` when the evaluator does not support the kernel
-or the finding kind (`int-overflow`): then the formula is translated from the search's terms
-(`Tab.query`), and that translation is not proved. [lean.md](lean.md) ("Bit-vector validity
-with a checked proof") has the theorems.
+`details.symbcheck_path` is `air` (supporting `oob-read`, `oob-write`, `div-by-zero`, and
+`int-overflow`), or `to_query` when the evaluator does not support the kernel or the finding
+kind (`undef-use`): then the formula is translated from the search's terms (`Tab.query`), and
+that translation is not proved. [lean.md](lean.md) ("Bit-vector validity with a checked proof")
+has the theorems.
 
 `AIRLEAN_SYMB_DUMP=DIR` writes every query of `Engine.query` to `DIR` as a symbcheck input file
 (`.q`) whose first line is the search's answer and time; `lake exe symbcheck` decides such files.

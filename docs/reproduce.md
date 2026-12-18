@@ -30,9 +30,10 @@ exit 0, in about two minutes.
 
 ## Level 2: one bug at a time (`triage/*/repro.py`)
 
-Every folder under [triage/](../triage/) holds a `repro.py` that uses the library's public API
-in a fresh process and checks the symptom against an independent reference (float64 NumPy, the
-CPU backend, or the fixed kernel). Run it with an interpreter that has the library version
+Most folders under [triage/](../triage/) hold a `repro.py` (ggml C repros use `run.sh`) that uses
+the library's public API in a fresh process and checks the symptom against an independent
+reference (float64 NumPy, the CPU backend, or the fixed kernel). Run it with an interpreter that
+has the library version
 [BUGS.md](../BUGS.md) names; it needs no AIRLean install. For ml-explore/mlx#4966 (exclusive
 scans on non-contiguous inputs):
 
@@ -72,6 +73,7 @@ The benchmark finds them at fixed paths (`airlean.bench.VENVS`). Their package v
 | `mlxmain` | `out/venvs/mlxmain` | MLX main b38ebf4, built from source | `scripts/venvs/mlxmain.txt` |
 | `mlxmain_irfftfix` | `out/venvs/mlxmain_irfftfix` | the same with one fix patch | `scripts/venvs/mlxmain_irfftfix.txt` |
 | `ggml` | `out/build/llama.cpp-b13115`, driven from `.venv` | llama.cpp b13115 | build commands in `airlean/targets/ggml.py` |
+| `candle` | `$AIRLEAN_CANDLE_BIN` or `out/build/candle/target/release/candle-airlean`, driven from `.venv` | candle 0.11.1 (optional) | Rust build (`airlean/targets/candle_bridge/`) |
 
 The interpreters other than `.venv` need no AIRLean install: the benchmark puts the repository
 on `PYTHONPATH`.
@@ -127,22 +129,22 @@ before the full run, a subset of about two minutes:
 .venv/bin/python -m airlean.bench --cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'
 ```
 
-Expected: every `B-` case `detected` (ids are matched as prefixes, so the `/fixture` twins run
-too), the three controls `clean`, `0 CONFIRMED/DEFINITE findings` on the controls, exit 0. It
-uses `.venv`, `mlx0325`, `mlxmain` and `torchnightly`.
+Expected: every `B-` case `detected` (patterns match bug ids as well as case ids/globs, so the
+`/fixture` twins run too), the three controls `clean`, `0 CONFIRMED/DEFINITE findings` on the
+controls, exit 0. It uses `.venv`, `mlx0325`, `mlxmain` and `torchnightly`.
 
 ## Claims and how to check them
 
 | claim | command | expected output | depends on the chip |
 |---|---|---|---|
-| No CONFIRMED or DEFINITE finding on the controls (README: "built to report no false positives") | `.venv/bin/python -m airlean.bench --cases 'C-*'` | `0 CONFIRMED/DEFINITE findings` on the controls, exit 0; a few controls are `not-analysed` (Apple kernels on PyTorch 2.9.1) | partly: some controls rely on M4 lock-step and flush behaviour |
+| No CONFIRMED or DEFINITE finding on the controls (README: "zero-false-positive bug finder" / "zero false positives across the benchmark") | `.venv/bin/python -m airlean.bench --cases 'C-*'` | `0 CONFIRMED/DEFINITE findings` on the controls, exit 0; a few controls are `not-analysed` (Apple kernels on PyTorch 2.9.1) | partly: some controls rely on M4 lock-step and flush behaviour |
 | The benchmark's re-detection rate ([benchmark.md](benchmark.md)) | `.venv/bin/python -m airlean.bench` (level 3) | the summary of [benchmark.md](benchmark.md); [validation.md](validation.md#lean-re-check-of-the-known-findings) gives which earlier verdicts Lean confirms | yes for a few cases (races, lock-step) |
 | Known upstream bugs found unaided (README, BUGS.md section B) | `.venv/bin/airlean repro known` (MLX 0.32.4, PyTorch 2.9.1 in `.venv`) | `REPRODUCED` per check; `NOT-OBSERVED` means the undefined behaviour was silent in that run, as BUGS.md notes for some entries | yes: whether silent undefined behaviour shows depends on the chip |
-| Bugs listed for the latest releases (BUGS.md) | `<interpreter> triage/<folder>/repro.py` | exit 1, last line `REPRODUCED` on the versions BUGS.md lists; exit 0 on fixed versions | some: BUGS.md says which |
+| Bugs listed for the latest releases (BUGS.md) | `<interpreter> triage/<folder>/repro.py` (or `sh triage/<folder>/run.sh` for ggml C repros) | exit 1, last line `REPRODUCED` on the versions BUGS.md lists; exit 0 on fixed versions | some: BUGS.md says which |
 | Every false-positive pattern is kept as a regression test (README) | `.venv/bin/python -m pytest -q tests/test_regression_fp.py` | all passed (GPU tests skipped without a GPU) | no |
 | The demo finds one CONFIRMED and one DEFINITE out-of-bounds read (README quick start) | `.venv/bin/airlean demo` | `[CONFIRMED] oob-read` and `[DEFINITE] oob-read` lines, exit 1 | no |
 | `layer_norm` on MLX 0.32.4 gives a DEFINITE out-of-bounds write (README) | the `airlean check -c ...` line of the README | `[DEFINITE] oob-write in layer_normfloat32`, exit 1; on MLX 0.32.5 `no findings in 11 of 13 launches`, exit 0 | no |
-| Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built from the proofs, with no `sorry` and no axiom beyond Lean's standard three (README) | `.venv/bin/airlean setup --lean && python3 scripts/lean_forbidden.py lean && (cd lean && lake env lean AxiomAudit.lean)`, then `.venv/bin/airlean doctor` | the build succeeds; the scan prints nothing; the audit passes (no axiom beyond `propext`, `Classical.choice`, `Quot.sound`); `doctor` prints `Lean deciders: 12 of 12 built and current` ([lean.md](lean.md), [lean/README.md](../lean/README.md)) | no |
-| 403 of 622 fuzz ops are judged only against float64 (README limitations, [findings.md](findings.md#tolerances-of-the-numeric-oracles)) | `.venv/bin/python -c "from airlean.fuzz import ops, metamorphic as M, dtypes as D; r = M.annotate(ops.registry()).values(); two = lambda s: any(x.cls in ('exact', 'intify') or (x.cls == 'int' and any(d in D.INTS or d == 'bool' for d in s.dtypes)) for x in s.metamorphic); print(len(r), sum(not two(s) for s in r))"` | `622 403` | no |
+| Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built from the proofs, with no `sorry` and no axiom beyond Lean's standard three (README) | `.venv/bin/airlean setup --lean && python3 scripts/lean_forbidden.py lean && (cd lean && lake env lean AxiomAudit.lean)`, then `.venv/bin/airlean doctor` | the build succeeds; the scan prints `clean: ...` and exits 0; the audit passes (no axiom beyond `propext`, `Classical.choice`, `Quot.sound`); `doctor` prints `Lean deciders: 12 of 12 built and current` ([lean.md](lean.md), [lean/README.md](../lean/README.md)) | no |
+| 442 of 684 fuzz ops are judged only against float64 (README limitations, [findings.md](findings.md#tolerances-of-the-numeric-oracles)) | `.venv/bin/python -c "from airlean.fuzz import ops, metamorphic as M, dtypes as D; r = M.annotate(ops.registry()).values(); two = lambda s: any(x.cls in ('exact', 'intify') or (x.cls == 'int' and any(d in D.INTS or d == 'bool' for d in s.dtypes)) for x in s.metamorphic); print(len(r), sum(not two(s) for s in r))"` | `684 442` | no |
 | Overhead of `record` and `check` (README, "Overhead") | `airlean check --keep -- <program>` on the programs of `scripts/ledger.py` | within run-to-run noise of the README table on an idle M4 Pro | yes: times scale with the chip |
 | Verdicts on real recordings are unchanged (golden ledger) | `.venv/bin/python scripts/ledger.py` | `no difference from the committed ledger`, exit 0 | yes: stage A results come from this GPU |

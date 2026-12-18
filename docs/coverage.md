@@ -53,8 +53,8 @@ directory measures your local coverage.
   - ggml: every `[[host_name("...")]]` instantiation and every non-template `kernel void` in
     `ggml/src/ggml-metal/kernels/*.metal` of the llama.cpp checkout (ggml compiles its embedded
     source at run time).
-- **Recorded**: every `"kernel"` field of every JSONL file under `out/` (`.meta.jsonl` and
-  `.after.jsonl` side files are skipped). Files are streamed in chunks; the per-file result is
+- **Recorded**: every `"kernel"` field of every JSONL file under `out/` (`.meta.jsonl`,
+  `.after.jsonl`, and `.gpu.jsonl` side files are skipped). Files are streamed in chunks; the per-file result is
   cached by size and mtime in `out/cache/coverage/scan.json`, so a repeated run is fast.
 - **Fuzz-catalog pass**: plain fuzzer runs are not recorded, so `--record-fuzz-catalog` adds one
   recorded pass over the whole fuzz catalog (10 generated cases per op, no value checks, no buffer
@@ -104,28 +104,27 @@ From the generated tables of the same scan (rerun the command above for the figu
 Fuzz families written to close these holes are in `airlean/fuzz/ops_cov_torch.py` and
 `airlean/fuzz/ops_cov_mlx.py` (list in [developer.md](developer.md#metamorphic-oracle)): PyTorch
 comparisons, logical ops and `cat` on every dtype and layout, sort internals, activation backward
-kernels, `gcd`/`lcm`, `addcmul`/`addcdiv`; MLX comparisons, `where`, scatter and scatter_axis
-dtype and layout corners, `gated_delta_update`. `mx.gather_qmm` in affine and fp modes is a fuzz
-op. Holes with no fuzz family yet, with the input kinds that matter most (missing
-instantiations, dtype corners, sizes past 2^31 elements, non-contiguous layouts):
+kernels, `gcd`/`lcm`, `addcmul`/`addcdiv`, unsigned dtypes (uint16/32/64), `grad_layer_norm`,
+`grad_interpolate`, `fused_optim`, and exact-invariant `random_ops`; MLX comparisons, `where`,
+scatter and scatter_axis dtype and layout corners, `gated_delta_update`, `quantized_matmul` /
+`fp_quantized_matmul` / `gather_qmm`, and SDPA VJP and layout variants. Remaining holes with
+partial or no fuzz family yet (missing instantiations, dtype corners, sizes past 2^31 elements,
+non-contiguous layouts):
 
-1. PyTorch unsigned dtypes (uint16/32/64) across the op catalog, against the same values in
-   int64 on the CPU.
-2. MLX `quantized_matmul` over bits, group sizes, shapes, batched weights and `transpose=False`
-   (qvm split-K).
-3. Sizes past 2^31 elements on the remaining `*_large` kernels (`airlean/fuzz/large.py`).
-4. Attention variants: MLX `steel_attention_split`/`dsplit`, `sdpa_split_reduce`, the SDPA vjp
-   kernels; PyTorch `prefill_attention` and `sdpa_vector_2pass` over head dims and masks.
-5. ggml flash-attention vector kernels and tensor-API kernels (`GGML_METAL_TENSOR_ENABLE=1`).
-6. PyTorch `F.conv3d`, normalisation and upsample backward, fused optimizers against the
-   non-fused step, and the random distributions (distribution checks, not exact values).
+1. Sizes past 2^31 elements on the remaining `*_large` kernels (`airlean/fuzz/large.py`).
+2. Additional attention variants (`steel_attention_split`/`dsplit`, `sdpa_split_reduce`,
+   PyTorch `prefill_attention` and `sdpa_vector_2pass` across remaining head dims and masks).
+3. ggml flash-attention vector kernels and tensor-API kernels (`GGML_METAL_TENSOR_ENABLE=1`).
+4. PyTorch `F.conv3d` (`conv3d_mpp`) and statistical distribution checks on random generators
+   beyond exact invariants.
 
 ## Model-level targets
 
 Small models run end to end under `airlean check`. `airlean/targets/models.py` defines them and
 
 ```bash
-python scripts/model_targets.py [NAME ...] [--workers N] [--sem-time-limit S]
+python scripts/model_targets.py [NAME ...] [--workers N] [--sem-time-limit S] \
+    [--models DIR] [--sweep N] [--sweep-seed SEED] [--sweep-only]
 ```
 
 runs them, one `check` per target, and prints one row per target: launches recorded, the share
@@ -146,15 +145,23 @@ temporary folder (`--models DIR` keeps them).
 | whisper_tiny_en_fa | whisper.cpp ggml-tiny.en, flash attention |
 | whisper_tiny_en_nofa | the same with soft_max attention |
 | mlx_lm_dense_q4 | mlx-lm Llama, 4-bit: `affine_qmm_t`, `affine_qmv`, `sdpa_vector_2pass` |
+| mlx_lm_dense_fp16 | mlx-lm Llama, float16: half-precision dense matmul, norms and attention |
+| mlx_lm_dense_bf16 | mlx-lm Llama, bfloat16: bfloat16 dense matmul, norms and attention |
 | mlx_lm_moe_q4 | mlx-lm Mixtral, 4-bit: `affine_gather_qmm_rhs`, `affine_gather_qmv` |
+| mlx_vlm_vit_fp16 | mlx-vlm vision transformer, float16: patch conv, ViT attention and norms |
+| mlx_vlm_vit_bf16 | mlx-vlm vision transformer, bfloat16: patch conv, ViT attention and norms |
+| mlx_audio_kokoro_fp16 | mlx-audio Kokoro-style speech blocks, float16 |
+| mlx_audio_mel_bf16 | mlx-audio mel-spectrogram / audio frontend, bfloat16 |
 | hf_llama_train | transformers Llama, float32: forward, backward, fused AdamW |
+| hf_llama_train_fp16 | transformers Llama, float16: forward, backward, fused AdamW |
+| hf_llama_train_bf16 | transformers Llama, bfloat16: forward, backward, fused AdamW |
 | hf_mixtral_train | transformers Mixtral, bfloat16: forward, backward, fused AdamW |
 
 The share analysed on exact inputs is low for decoding models: decoding repeats launch
 signatures, and `check` snapshots each signature at most twice (`MTLREC_DEDUPE_N`). The PyTorch
 targets' unanalysed launches are Apple MPS code (stage B skips it unless `--apple-air`) and
-launches with tensor operations. The MLX targets run in float32; float16 or bfloat16 checkpoints
-would reach the half-precision instantiations.
+launches with tensor operations. The `*_fp16` and `*_bf16` targets cover the half-precision
+instantiations directly.
 
 `airlean.targets.sdcpp` reuses the ggml Metal target for `stable-diffusion.cpp` diffusion
 kernels (`conv2d`/`im2col`, `GROUP_NORM`, `UPSCALE`/`PAD`, attention/activations), either via
@@ -197,7 +204,7 @@ launches.
 
 ### Committed support ledger
 
-The figures below come from [stageb-support.json](stageb-support.json) (commit `d6f09b22`,
+The figures below come from [stageb-support.json](stageb-support.json) (commit `6900fa6d`,
 Metal toolchain `32023.922`); `tests/test_coverage.py` checks that the tables match the file.
 
 | Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
@@ -207,7 +214,7 @@ Metal toolchain `32023.922`); `tests/test_coverage.py` checks that the tables ma
 | llama.cpp b13115 | 1,643 | 0 | 100.00% | — |
 
 Runtime value-dependent stop histogram on the four ledger workloads (`scripts/ledger.py`,
-`fixed_sampling`):
+`fixed_sampling`) plus `torch_conv_mpp`:
 
 | Workload | Library | Launches | Analysed | Apple code skipped | Value-dependent stops |
 |---|---|---:|---:|---:|---|

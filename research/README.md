@@ -12,13 +12,16 @@ measured it; this folder holds the probes and the committed result of the last f
 |---|---|---|
 | `execution.py` | `execution.*` | SIMD width, lock-step execution, forward progress of spin-waits, partial threadgroups, exited threads at barriers, barrier divergence |
 | `memory.py`, `sync.py` | `memory.*` | memory-model litmus tests on device memory (message passing, store buffering, read-read coherence, threadgroup barriers and device writes); device-wide synchronisation patterns of `tests/kernels/sem_sync.metal` with and without the needed ordering |
-| `oob.py` | `oob.no_validation`, `oob.shader_validation` | what out-of-bounds accesses do, with and without the shader validation layer, and the initial contents of threadgroup and thread-private memory |
-| `fp.py`, `hwmodels.py` | `fp.*` | rounding of arithmetic in fp32 / fp16 / bf16, FMA contraction, denormal flushing, NaN propagation, math-function accuracy in ulps, conversions; bit-exact models of ties, SIMD-group sums and the hardware half and fp32 math functions |
-| `atomics.py` | `atomics`, `atomics.misaligned_validation` | float atomic add, 64-bit atomics, misaligned atomic and plain accesses |
+| `oob.py` | `oob.no_validation`, `oob.shader_validation`, `oob.unbound_buffer` | what out-of-bounds accesses and unbound buffers do, with and without the shader validation layer, and the initial contents of threadgroup and thread-private memory |
+| `fp.py`, `hwmodels.py` | `fp.*`, `fp.fract_mix_sign` | rounding of arithmetic in fp32 / fp16 / bf16, FMA contraction, denormal flushing, NaN propagation, `fract`/`mix` sign edge cases, math-function accuracy in ulps, conversions; bit-exact models of ties, SIMD-group sums and the hardware half and fp32 math functions |
+| `packed.py` | `packed.*` | macOS 27 packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scale bit-exact conversion and arithmetic behaviour |
+| `intrinsics.py` | `intrinsics.*` | Metal AIR intrinsics including `simdgroup_barrier`, bit-manipulation, saturating and overflow intrinsics |
+| `atomics.py` | `atomics`, `atomics.misaligned_validation`, `atomics.float_cmpxchg` | float atomic add, float compare-exchange bit semantics, 64-bit atomics, misaligned atomic and plain accesses |
 | `limits.py` | `limits` | device and pipeline limits, threadgroup memory size, grids of more than 2^32 threads |
-| `tensor.py` | `tensor` | Metal 4 `matmul2d` fragment layout and numerics |
+| `tensor.py` | `tensor` | Metal 4 `matmul2d` and `convolution2d` fragment layout and numerics |
 | `anomalies.py` | `anomalies` | back-end compilations whose GPU result differs from what the AIR says (for example a uniform float -> bfloat conversion compiled as float -> half) |
-| `hazards.py` | `hazards.*` | which host-side constructs order two dispatches (encoders, command buffers, queues, blits, indirect command buffers), launch limits, what a wild device store reports |
+| `driver_bugs.py` | `driver_bugs.*` | Metal compiler and driver regression probes |
+| `hazards.py` | `hazards.*`, `hazards.ordering_mtl4` | which host-side constructs order two dispatches (encoders, command buffers, queues, blits, indirect command buffers, Metal 4 barriers/fences), launch limits, what a wild device store reports |
 | `perf.py` | `perf.*` | GPU time against the lane stride of device and threadgroup loads (the performance channel's calibration) |
 | `misaligned_merged_loads.py` | (none; prints its result) | misaligned vector loads, single against merged by the compiler; run it directly |
 
@@ -34,20 +37,26 @@ They need a Metal device and the repository's virtual environment (numpy and PyO
 ```bash
 .venv/bin/python research/run_probes.py                     # every probe, about 5-10 minutes
 .venv/bin/python research/run_probes.py fp execution.lockstep   # a module or a result key
+.venv/bin/python research/run_probes.py --compare --fast    # drift check against committed baseline
+.venv/bin/python research/run_probes.py --compare --baseline FILE
 ```
 
 `PROBES` in `run_probes.py` lists every result key with its module, function, arguments,
 whether it runs under validation, and its timeout. A full run writes a new `results.json`; a
-run of selected probes updates their keys in the existing file and keeps the others. Every
+run of selected probes updates their keys in the existing file and keeps the others. `--compare`
+compares a fresh run against the committed baseline (`--baseline FILE` overrides; `--fast`
+selects the quick drift subset used by `scripts/scheduled.py`). Every
 entry records its run time (`_elapsed_s`), and the file records the machine and the date.
 On another chip or macOS version, a full run compared with the committed file shows which
 measured facts still hold there ([docs/compat.md](../docs/compat.md) lists the tested builds).
 
 ## Who reads `results.json`
 
-No code of the tool reads it at run time: the values the code relies on are constants in
-`airlean/assumptions.py`, each with the `results.json` key it came from and the section of
-docs/apple-gpu.md that explains it. The file is evidence, and it is checked:
+The analysis pipeline does not read `results.json` at run time (`airlean doctor --probes` and
+`research/run_probes.py --compare` read it to check hardware-fact drift): the values the code
+relies on are constants in `airlean/assumptions.py`, each with the `results.json` key it came
+from and the section of docs/apple-gpu.md that explains it. The file is evidence, and it is
+checked:
 
 - `tests/test_assumptions.py` (fast suite) fails when an entry of `airlean/assumptions.py`
   names a `results.json` key that does not exist, or a docs/apple-gpu.md section that does not

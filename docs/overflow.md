@@ -23,9 +23,13 @@ Inputs:
   `file:line` for both the access and the wrapping operation.
 - **metallibs**, one function at a time; `--jobs N` analyses N kernels at once in worker
   processes, with the same results in the same order.
-- **recordings**: each distinct (kernel, code, function constants) is analysed once, with its
-  function constants specialised and the recorded `setBytes` values shown next to the trigger
-  values. `--index` names AIR directories for recordings of ahead-of-time compiled kernels (MLX).
+- **recordings**: AIR is resolved via `linked_ll_for_dispatch` (linking visible/linked functions
+  and dynamic libraries when present). Each distinct `(kernel, code, function constants)` runs the
+  free-size SAT search once (with its function constants specialised and recorded `setBytes` values
+  shown next to trigger values), and runs recorded-launch DEFINITE checks across all distinct
+  `(grid, tptg, recorded constant values)` launches (up to 32 per kernel, keeping the first
+  dispatch and prioritizing largest grids). `--index` names AIR directories for recordings of
+  ahead-of-time compiled kernels (MLX).
 
 One line is printed per report, sorted by the smallest triggering buffer. Its form (one line in
 the output, wrapped here; brackets mark the parts that appear only when they apply):
@@ -54,16 +58,19 @@ A DEFINITE report names the kernel, the access, its argument and AIR line, the w
 exact 64-bit offset, and the thread of the recorded launch where it happens.
 
 A summary line on stderr counts kernels, accesses, reports, hidden reports, undecided accesses,
-kernels with errors and accesses Lean proved clean. `--json` writes every report as JSON lines.
+kernels with errors and accesses Lean proved clean. `--json` writes one JSON object per analysed
+kernel (summary fields plus its `reports` array of SUSPECT reports).
 A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit 4
 ([exit-codes.md](exit-codes.md)).
 
 ## Lean decides
 
-Everything runs in Lean: `lake exe overflowcheck` (built by `airlean setup --lean`;
+Everything runs in Lean: `lake exe overflowcheck` (built by `airlean setup --lean`, using CaDiCaL
+from the wheel bundle, `elan which cadical` in `lean/`, or `PATH`;
 [lean.md](lean.md#32-bit-index-overflow-overflowlean-overflowchecklean) has the model and the
-theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of same-module
-`noinline` helper functions so address arithmetic inside helper routines is analyzed inline.
+theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of defined
+same-module helper functions (`maxDepth = 4`, `maxCalls = 32`, `maxBlocks = 256`) so address
+arithmetic inside helper routines is analyzed inline.
 `airlean/overflow.py` sends each kernel's `.ll`, recorded launch and function
 constants, and prints the answers. For each access:
 
@@ -91,10 +98,12 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
    - `W`: the IR value, a bit-vector of the IR width that wraps like the hardware;
    - `E`: the exact value, a 128-bit bit-vector that does not wrap.
 
-   Both are built from the same sources: kernel scalar arguments; scalars loaded from
-   `constant` buffers at a constant offset (such as `out_strides[1]`); function constants;
-   thread-position builtins; loop counters; device-memory loads, which are unconstrained and
-   tag the report `data-dependent`.
+   Both are built from the same sources: kernel scalar arguments; scalars loaded from `constant`
+   buffers at constant or dynamic offsets (dynamic `constant` loads use realism ranges in free-size
+   mode and count as data in recorded launches); function constants; thread-position builtins;
+   loop counters; non-escaping private stack `alloca`s with constant-offset store-to-load
+   forwarding (unforwarded written allocas stay unproven in interval analysis); and device-memory
+   loads, which are unconstrained and tag the report `data-dependent`.
 
    Operations:
    - `sext`/`zext` extend `W` and keep `E`; `trunc` keeps `E`, so a narrowing cast is itself a
@@ -225,9 +234,10 @@ CONFIRMED only when its control is exact (`runner.audit`).
   threads along one grid dimension, or wraps of a loop counter itself; accumulators other than
   `acc += c ? a : b` are followed for one iteration (undecided when nothing wraps there, never
   clean).
-- **Bounded inter-procedural precision.** Same-module `noinline` helper functions are inlined up to
-  a bounded call depth and block cap (`Overflow/Inline.lean`). External calls or recursive/deep
-  helpers past the inlining cap still fall back to offset 0 for passed pointers and unconstrained
-  return values.
+- **Bounded inter-procedural precision.** Defined same-module helper functions (including linked
+  visible helpers) are inlined up to bounded caps (`maxDepth = 4`, `maxCalls = 32`,
+  `maxBlocks = 256`; `Overflow/Inline.lean`). External calls or recursive/deep helpers past the
+  inlining caps fall back conservatively to unproven in interval analysis (preventing false cleans)
+  and offset 0 / unconstrained return values in the SAT search.
 - **Data-dependent addresses** (an index loaded from device memory) are reported but tagged; the
   loaded value is unconstrained.

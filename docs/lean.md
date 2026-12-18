@@ -27,11 +27,11 @@ Contents:
 - The Lean evaluator: [Single-thread evaluator](#single-thread-evaluator-semevallean-semopslean-semeventslean), [Integers](#integers-semintspeclean-semintlean-intchecklean), [Floats](#floats-semfloatspeclean-semfloatlean-semfloatprooflean-floatchecklean), [Layout and memory](#layout-and-memory-semlayoutlean-semmemlean-memchecklean), [AIR parser](#air-parser-irlexlean-irparselean-irdumplean-irprintlean), [Threadgroup scheduler](#threadgroup-scheduler-semgrouplean-semcombinelean-semgroupspeclean-semgroupevallean), [Access-set check](#executable-access-set-check-accesssetslean-accesschecklean), [Differential tests](#differential-tests-of-the-lean-evaluator), [Concrete evaluator](#concrete-evaluator-semconcretelean-leanevallean)
 - Taint and the stage B finder: [Taint noninterference](#taint-noninterference-taintnilean), [Taint monitor on the full instruction set](#taint-monitor-on-the-full-instruction-set-taintnifulllean-ircfglean-semshadowlean-semruleslean), [Taint monitor in the evaluator](#taint-monitor-in-the-evaluator-semmonitorlean-monitorchecklean), [Soundness of the monitor's DEFINITE](#soundness-of-the-monitors-definite-semmonitorsoundlean), [The evaluator as a stage B finder](#the-evaluator-as-a-stage-b-finder-semfinderlean-leanevallean), [Soundness of the finder](#soundness-of-the-finder-semfindersoundlean-semfindersoundfnextlean-semfindersoundshlean), [Stage D's reference run](#stage-ds-reference-run-semdiffexeclean-leanevallean), [The witness trace](#the-witness-trace-of-airlean-explain-semwittracelean-leanevallean)
 - Witness certificates and replay: [Recording reader and witness certificates](#recording-reader-and-witness-certificates-rec), [Witness replay](#witness-replay-checklean)
-- Verdict rules: [Verdict rules](#verdict-rules-verdictlean-verdictchecklean), [Float-CAS lint](#float-cas-lint-verdictlintlean-verdictcheck-lint), [Barrier-uniformity lint](#barrier-uniformity-lint-verdictbarrierlintlean-verdictcheck-barrier-leads), [Identity-sentinel lint](#identity-sentinel-lint-verdictsentinellintlean-verdictcheck-sentinel-leads), [CONFIRMED from GPU observations](#confirmed-from-gpu-observations-verdictobservedlean-verdictcheck-observed), [Grid-axis wrap](#grid-axis-wrap-verdictguardslean-launchrule), [Candidates and selection](#candidates-and-selection-verdictselectlean-verdictcheck)
+- Verdict rules: [Verdict rules](#verdict-rules-verdictlean-verdictchecklean), [Float-CAS lint](#float-cas-lint-verdictlintlean-verdictcheck-lint), [Barrier-uniformity lint](#barrier-uniformity-lint-verdictbarrierlintlean-verdictcheck-barrier-leads), [Identity-sentinel lint](#identity-sentinel-lint-verdictsentinellintlean-verdictcheck-sentinel-leads), [Custom / JIT kernel identity](#custom--jit-kernel-identity-verdictkernelidentitylean-verdictcheck-kernel-identity), [CONFIRMED from GPU observations](#confirmed-from-gpu-observations-verdictobservedlean-verdictcheck-observed), [Grid-axis wrap](#grid-axis-wrap-verdictguardslean-launchrule), [Candidates and selection](#candidates-and-selection-verdictselectlean-verdictcheck)
 - Inter-dispatch ordering and the Metal API: [Inter-dispatch ordering](#inter-dispatch-ordering-cmdorderlean), [Inter-dispatch rules](#inter-dispatch-rules-cmdorderfastlean-hazardruleslean), [Candidate pairs](#candidate-pairs-enumerated-in-lean-cmdorderexactlean-hazardpairslean), [Metal API rules](#metal-api-rules-apiruleslean-apiruleschecklean)
 - Numerics: [Error bounds](#error-bounds-errorboundslean-formatboundslean-kernelboundslean), [Generated fuzz bounds](#generated-fuzz-bounds-boundsfuzzlean-boundsfuzzsoundlean), [Fuzz CONFIRMED](#fuzz-confirmed-decided-by-lean-fuzzlean-fuzzchecklean), [NaN origin and precision rules](#nan-origin-and-precision-rules-nanlean-nanchecklean), [32-bit index overflow](#32-bit-index-overflow-overflowlean-overflowchecklean)
 - Symbolic checks: [Bit-vector validity with a checked proof](#bit-vector-validity-with-a-checked-proof-symb-symbchecklean), [Prove mode](#prove-mode-provelean-provechecklean)
-- Accounting: [Coverage claims](#coverage-claims-coverageruleslean-coverageproofslean-coveragechecklean)
+- Accounting and lifecycle: [Coverage claims](#coverage-claims-coverageruleslean-coverageproofslean-coveragechecklean), [Retiring Python reference engines](#retiring-python-reference-engines)
 
 ## Building
 
@@ -46,18 +46,20 @@ cd lean && lake build NAME   # one test-only executable or the generator
 `airlean.leanexe.EXES` (the lakefile's `defaultTargets`, built by `airlean setup --lean` and a
 plain `lake build`), the test-only ones and the generator `boundsgen`. `airlean/leanexe.py`
 locates each executable and checks that it is current (`leanexe.require`); most callers run it
-through `leanexe.run`, while `verify.py`, `monitorlean.py`, `leanstageb.py` and `prove.py` start
+through `leanexe.run`, while `verify.py`, `leanstageb.py` and `prove.py` start
 their own process. An executable is current when `lake build --no-build` says so (lake's content
 hashes of every module it imports). Each executable runs as one process per run and answers
 request after request.
 
 An installed AIRLean (no checkout) runs the executables its macOS arm64 wheel carries
-(`scripts/build_wheel.py`), and only when the hash of the Lean sources shipped next to them and
-the sizes of each executable and of `libleanshared.dylib` match what was recorded at the build;
+(`scripts/build_wheel.py`), and only when the SHA-256 hashes of the Lean sources shipped next to
+them, of each executable, and of `libleanshared.dylib` match what was recorded at the build;
 it never runs lake.
 
-`.github/workflows/lean.yml` scans the sources for forbidden constructs, builds the project and
-runs the axiom audit ("Axioms") when `lean/` changes. The test suite builds the production
+`.github/workflows/lean.yml` scans the sources for forbidden constructs, builds the project,
+checks exported proofs with `leanchecker`, runs `scripts/lean_interp_crosscheck.py`, and
+runs the axiom audit ("Axioms") when `lean/` changes (with `scripts/lean_mutants.py` also run in
+scheduled nightly checks). The test suite builds the production
 executables once per session (`tests/conftest.py`); each has its tests in
 `tests/test_lean_*.py`.
 
@@ -137,7 +139,7 @@ Not by design, SUSPECT until the work is done ("Not done"):
 | A fault that rests on a fast fp32 division | The replay has no reciprocal table (`airlean-check` takes `--math`, not `--rcp`; `leaneval` and `monitorcheck` take both), so it keeps the quotient unknown |
 | A race in a kernel with fences or ordered atomics | The replay judges races beside relaxed atomics only (`Check/Relaxed.lean`) |
 | A value-dependent `simdgroup_matrix` claim without the GPU's measured tables | Without `--math` the replay and the monitor take a product as unknown (`mmaUnknown`, `unknownSh`) |
-| A replay past its limits | Configurable via `AIRLEAN_REPLAY_MAX_STEPS` (default 2,000,000), `AIRLEAN_REPLAY_MAX_DEPTH` (default 256), and `AIRLEAN_REPLAY_MAX_SPIN_TGS` (default 1,024): "cannot check (limit: ...)" |
+| A replay past its limits | Configurable via `AIRLEAN_REPLAY_MAX_BYTES` (`--max-bytes`), `AIRLEAN_REPLAY_MAX_STEPS` (`--max-steps`, default 2,000,000), `AIRLEAN_REPLAY_MAX_MOVES` (`--max-moves`), `AIRLEAN_REPLAY_MAX_TRACE` (`--max-trace`), and `AIRLEAN_REPLAY_MAX_RELEASES` (`--max-releases`, default 1,024; call depth capped at 256): "cannot check (limit: ...)" |
 
 ### Tool failures (exit 4)
 
@@ -349,6 +351,8 @@ sections give the definitions and the remaining theorems.
 | `Verdict/Observed.lean` | `failing_nil`, `confirmed_all`, `gpu_error_confirmed`, `large_stride_confirmed`, `large_tensor_confirmed`, `ggml_confirmed`, `harness_confirmed`, `call_order_confirmed`, `non_interference_confirmed`, `layout_replay_confirmed`, `random_invariant_confirmed`, `ggml_exact_confirmed` | A CONFIRMED from GPU observations alone holds every condition of its producer's rule: a GPU-only error is library-internal 3/3, absent on the CPU and reproduced in a fresh process; a large-stride trigger is wrong past the 32-bit limit, its control exact below it, wrong again in a fresh process; a large-tensor test fails 3/3 on the GPU and passes on the CPU; a ggml outcome is a reported kind, the same on a re-run at the same location (Lean's, from the records), with an `ok` control for a case Lean reads as large-offset from its spec; a target-harness mismatch is an exact comparison on finite inputs reproduced 3/3 on the GPU and in a fresh process while CPU passes; a call-order mismatch (`op(pA); op(pB)` vs solo `op(pB)`) is non-atomic on finite inputs, 3/3 consistent, solo consistent, CPU sequence clean, and reproduced by a two-call repro in a fresh process; recorded-op outside-view non-interference and contiguous-copy layout mismatches are 3/3 consistent with A/B/A/B stability and fresh-process reproduction (and exact-op, finite inputs for layout replay); random-op invariant violations use only the four exact non-statistical invariants (`range`, `permutation`, `zero-support`, `same-seed`) with 3/3 GPU failure, CPU pass, and fresh-process reproduction; ggml exact-design and strided-vs-contiguous mismatches require an order-independent exact op, bounded integer fill, exact CPU consistency, non-zero exact diff, 3/3 reproduction, and fresh-process reproduction. |
 | `Verdict/FuzzGate.lean` | `rule_confirmed` | A fuzz value finding the gate confirms has a hard (or documented-tie) mismatch reproduced 3/3, a CPU backend that passes (or, under half-precision arbitration, a float32 CPU path that passes an exact design), a fresh-process repro, and an element `fuzzcheck` confirms wrong on the GPU and within the bound on the CPU. |
 | `Verdict/Lint.lean` | `findings_sound`, `findings_eq_pred` | The float-CAS lint's DEFINITE: each finding is an equality `fcmp` at its line, on the result of a `float` compare-exchange call at its CAS line, tested by a conditional branch of the same function. |
+| `Verdict/SentinelLint.lean` | `ofFunction_sound` | Every identity-sentinel lead emitted by `ofFunction` corresponds to a max/min reduction call in the function whose reported `(dir, fkind, bits)` satisfies `isFiniteSentinelBits`. |
+| `Verdict/KernelIdentity.lean` | `match_is_clean`, `lazy_never_definite`, `ambiguous_never_definite`, `definite_sound` | A matching pipeline source is always `clean`; lazy evaluation (`mx.fast.metal_kernel`) and ambiguous brackets are never `DEFINITE`; a `DEFINITE` `kernel-identity-mismatch` requires non-empty non-matching sources, non-Apple code, eager execution, an unambiguous bracket, and exactly one dispatch in the call. |
 | `Verdict/Select.lean` | `gridLossAxes_pass`, `merge_strongest`, `mergeNew_won`, `capStrong_rank`, `multiFill_definite` | The candidates and selections Lean makes: every grid-loss candidate is a loss the tier guard recomputes (fewer threadgroups run than launched); a merge keeps, for every finding, one of its key at least as strong; a stage-D finding replaces only weaker ones of its key; a cap never raises a tier and leaves no CONFIRMED or DEFINITE where it applies; a DEFINITE survives the multi-fill re-runs only when each ran and saw it DEFINITE. |
 | `Verdict/Seal.lean` | `verifySeals_ok`, `verifySeals_empty_rejects`, `verifySeals_confirmed_needs_confirmed` | The verdict seal log (`AIRLEAN_SEAL_LOG`, `verdictcheck` `verify_seals`): when verification succeeds, every CONFIRMED/DEFINITE finding in the report has a matching seal record written by an authorized Lean decider of its producer, of the same kind, at least as strong a tier, and matching kernel and AIR line when recorded; an empty seal log rejects any strong finding, and a CONFIRMED finding requires a CONFIRMED seal record. |
 | `Verdict/Trust.lean` | `forFinding_decider_nonempty`, `forFinding_theorems_nonempty` | Every finding's `details.trust` record names a non-empty Lean decider and at least one proved theorem (`verdictcheck` `op = "trust"`). |
@@ -567,10 +571,9 @@ table).
 
 - **Remaining monitor and finder pieces:** vector, aggregate, `mfast`, flat `MemSh`, `loadSh`/`storeSh`/`callWrites`, `CollSh`, `partOp`/`partVal` for `ashr`, direct-mode access sets (`Run.hzRec`/`Run.access`), `flush`/`finalize`/`barrierCheck`, `fnext` (`Sem/FinderSoundFnext.lean`), `Tensor` free-monad parametricity (`Sem/Tensor.lean`: `anyCall_preserves`, `runMatmul_preserves`, `runConv_preserves`), `tport_hz_mono`/`tport_defOK`, `tensorStep`/`tensorRun`, and `runTgStep`/`runTg` with zero external `fnext`/`Tensor` hypotheses are now proved (`Sem/ShadowSound.lean`, `Sem/MemShadowSound.lean`, `Sem/FinderSoundFnext.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`), and `Sem/EvalModel.lean` builds a `TaintNIFull.Sem` instance from `Eval` + `Concrete.ops` with single-function simulation and `bitsMon` noninterference. Still tested only (not proved): executable root/may-write tables (`taintDescs`, `taintRoots`, `FnInfo.regionWrites`), calls and frames, `MemSh` overlay mode (`ov = some _`), parallel-TG access-set log mode (`log = some _`), the race detector (`RaceDet`), and end-to-end induction over `mstep`.
 - **Results of searches no decider checks:** the stage B report of a launch, which the coverage
-  block counts; the evaluator's values the NaN and precision searches report (`Nan/Run.lean`);
-  `simdgroup_barrier` divergence and intra-threadgroup texture races (still SUSPECT in `Sem/Finder.lean`).
-  By contrast, `race-relaxed-flag`, `hazard-sem`, `non-resident`, and `infinite-loop` are now
-  replayed by `airlean-check` (`Check/Replay.lean`).
+  block counts, and the evaluator's values the NaN and precision searches report (`Nan/Run.lean`).
+  By contrast, `race-relaxed-flag`, `race-texture`, `simdgroup-barrier-divergence`, `hazard-sem`,
+  `non-resident`, and `infinite-loop` are all replayed by `airlean-check` (`Check/Replay.lean`).
 - **Support and helper modules:** the library also splits shared representations and I/O helpers
   into `Sem/Value.lean`, `IR/DataDep.lean`, `IR/ParseJson.lean`, `HazardBindRead.lean`,
   `Rec/Codec.lean`, `Rec/Metallib.lean`, `Rec/Views.lean`, `Verdict/Requests.lean`, and prove-mode
@@ -585,8 +588,9 @@ table).
   cooperative layouts or non-exact type combinations stay "cannot check" ("Textures, tensor
   operations and MPS kernels").
 - **Fences and ordered atomics** in the race judge: "cannot check".
-- **Stage C:** for `int-overflow` claims and unknown values in private memory or vectors the
-  decision is on a translated formula (`Tab.query`) whose translation is not proved.
+- **Stage C:** for `undef-use` claims and unknown values in private memory or vectors the
+  decision is on a translated formula (`Tab.query`) whose translation is not proved (`int-overflow`
+  claims are handled by `checkAir`).
 - **Indirect command buffers and visible functions** where the recording lacks the data: a
   `[[visible]]` function chosen at run time (a select of function pointers), a table the
   recorder could not describe or that changed after the launch was encoded, a table entry not
@@ -620,17 +624,17 @@ cd lean && lake build && lake env lean AxiomAudit.lean
 ```
 
 `scripts/lean_forbidden.py` scans every Lean file (comments and strings removed) for `sorry`,
-`admit`, `native_decide`, `ofReduceBool`, `trustCompiler`, an `axiom` declaration, `bv_decide`,
-`implemented_by`, `extern`, `unsafe` and `debug` options (`skipKernelTC`);
+`admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, an `axiom` declaration,
+`bv_decide`, `implemented_by`, `extern`, `unsafe` and `debug` options (`skipKernelTC`);
 `tests/test_lean_forbidden.py` runs the same scan in the fast suite.
 
 `lean/AxiomAudit.lean` checks the theorems themselves. It fails unless every theorem it lists
 exists and every constant of the library (the modules `AIRLean` and `AIRLean.*`) depends on no
 axiom beyond `propext`, `Classical.choice` and `Quot.sound`; on success it prints a line
-starting with `axiom audit:`. CI runs it after the build (`.github/workflows/lean.yml`, which
-also runs lean-action's own `axiom-audit`), and so does
-`tests/test_lean.py::test_axiom_audit`. Add each new theorem of the tables above to the list at
-the end of `lean/AxiomAudit.lean`.
+starting with `axiom audit:`. CI runs it after the build alongside `leanchecker` and
+`scripts/lean_interp_crosscheck.py` (`.github/workflows/lean.yml`, which also runs lean-action's
+own `axiom-audit`), and so does `tests/test_lean.py::test_axiom_audit`. Add each new theorem of
+the tables above to the list at the end of `lean/AxiomAudit.lean`.
 
 ## Barrier intervals and collectives (`Epoch.lean`, `EpochSeq.lean`, `Phases.lean`)
 
@@ -1045,9 +1049,9 @@ which no module defines (the run stops there). `monitorcheck` binds a kernel arg
 **Who parses.** No production path parses AIR in Python; the Python parser is only the test
 reference `tests/air_ref/` (`tests/test_imports.py` keeps it out of `airlean/`). Every Lean
 executable that takes a program parses the `.ll` itself: `airlean-check`, `leaneval`,
-`monitorcheck`, `symbcheck --air`, `proveCheck`, `verdictcheck` (the lint) and
-`overflowcheck`. Python sends the `.ll` path. A module the Lean parser rejects is "cannot
-check" (an `error` answer), not a crash.
+`monitorcheck`, `hazardcheck`, `coveragecheck`, `symbcheck --air`, `proveCheck`, `verdictcheck`
+(the lints and AIR facts) and `overflowcheck`. Python sends the `.ll` path. A module the Lean
+parser rejects is "cannot check" (an `error` answer), not a crash.
 
 Stage B takes its program from the launch directory: launch.json names the `.ll` file (`air`,
 an absolute path) and the kernel, and `leaneval`, `monitorcheck` and `hazardcheck`
@@ -1058,10 +1062,10 @@ types, globals and metadata. A kernel it cannot parse is not analysed (`parse er
 ...`); a construct the parser rejects in a function the kernel does not reach does not stop
 it. The finder's answer carries what Python needs of the kernel (`setup.air`: the function
 names, the texture arguments, the opcode, flags and callee of each finding's line), and
-`Kernel.ptrtointConst` answers whether a constant `ptrtoint` occurs. `leaneval` keeps the last
-four parses (by path, size, modification time and kernel); `overflowcheck` parses the whole
-file and keeps its last parse. `parseKernel_roots` and `parseKernel_closed` state what the
-evaluation needs of the result: every function the kernel can reach that the file defines is
+`Kernel.ptrtointConst` answers whether a constant `ptrtoint` occurs. `leaneval` keeps an LRU
+cache of up to 256 parses (by path, size, modification time and kernel); `overflowcheck` parses
+the whole file and keeps its last parse. `parseKernel_roots` and `parseKernel_closed` state what
+the evaluation needs of the result: every function the kernel can reach that the file defines is
 there with its body.
 
 **Tests** (nothing about the parser is proved; the links to the Python are differential
@@ -1209,8 +1213,9 @@ multiply-accumulates against `_collective_impl` and `tensorops.mma8`, bit for bi
   thread (`Th.uninit`). `Concrete.bytes` is `Lawful` only while every byte is initialised, so
   the `GroupSpec` theorems do not cover runs that read uninitialised or poison bytes. A
   zero-length `memcpy`/`memset` and `llvm.lifetime.*` on shared memory do nothing.
-- Atomics on private memory, float compare-exchange and `atomicrmw fmax`/`fmin` are
-  `Fault.unsupported`; float `atomicrmw xchg fadd fsub` and AIR float atomics are computed
+- Atomics on private memory, LLVM float `cmpxchg`, and `atomicrmw fmax`/`fmin` are
+  `Fault.unsupported`; float `atomicrmw xchg fadd fsub`, AIR float atomics (including AIR float
+  compare-exchange), and `coherent(device)`/`coherent(system)` loads and stores are computed
   (`GroupEval.rmwF`).
 - The cross-threadgroup step (`Grid.lean`) and occupancy (`Progress.lean`) are linked by name
   only; spin-waits are scheduled as the interpreter does (above), outside the model.
@@ -1271,7 +1276,7 @@ with its generated bytes marked, the threadgroups to run, and the interpreter's 
 findings, step counts and one thread's instruction trace. `python tests/leandiff.py compare
 --exe CMD CASES` runs an evaluator on them and prints the first divergence per case. The case
 format, the evaluator's command-line contract and the corpus commands are in
-[leandiff.md](leandiff.md); `tests/data/leandiff/` is the committed subset (89 cases) and
+[leandiff.md](leandiff.md); `tests/data/leandiff/` is the committed subset (93 cases) and
 `tests/test_leandiff.py` its test.
 
 ## Concrete evaluator (`Sem/Concrete.lean`, `LeanEval.lean`)
@@ -1300,7 +1305,9 @@ Model choices, each failing closed where it cannot decide:
   constants, fast division on index paths) are added by the finder (`Sem/ApproxRules.lean`,
   `leaneval --rcp`).
 
-Nothing here is proved. `lake exe leaneval` runs leandiff cases and `python tests/leandiff.py
+Nothing in `Concrete.lean` is proved (packed FP8/FP4/UE8M0 format conversions in
+`Sem/PackedFloat.lean` have 13 audited theorems, and sound ULP enclosures in `Sem/SpecUlp.lean`
+have 10 audited theorems). `lake exe leaneval` runs leandiff cases and `python tests/leandiff.py
 compare` checks it against the interpreter.
 
 ## Taint noninterference (`TaintNI.lean`)
@@ -1391,10 +1398,10 @@ follows `Machine.check_access`, `report_div`, `report_bad`, `branch_shadow`, `do
 `taint_line_writes`; the module docstring lists the model choices.
 
 **Proved.** A DEFINITE finding holds its basis: the path was untainted and the deciding shadow
-exact (`finding_definite_holds`). For scalar integer and float operations the monitor's shadow is
-exact only when `joinMon`'s level is (`scalarSh_refines_join`), so `ni_join` applies to them.
-**Tested only:** vector, aggregate and memory shadows, regions and calls. Per instruction class:
-"Soundness of the monitor's DEFINITE".
+exact (`finding_definite_holds`). Scalar, vector, aggregate, `mfast`, flat `MemSh`,
+`loadSh`/`storeSh`/`callWrites`, and `CollSh` shadow rules are proved in `Sem/ShadowSound.lean`,
+`Sem/MemShadowSound.lean`, and `Sem/MonitorDriver.lean` ("Soundness of the monitor's DEFINITE").
+**Tested only:** executable root/may-write tables, calls/frames, and `MemSh` overlay mode.
 
 **`monitorcheck`.** `lake exe monitorcheck [--math FILE] [--rcp FILE]` reads launch directories
 ("Verdict input" below) or `tests/leandiff.py` case directories on stdin, runs their
@@ -1571,8 +1578,9 @@ root/may-write tables remains tested by the differential tests (`tests/test_lean
    `CFG.closedB` checks every region, but the executable root and may-write tables are not linked
    to them.
 4. Calls, returns and frames (`Path.ret`), and full end-to-end induction over `mstep`.
-5. The threadgroup's remaining runtime pieces: `RaceDet`, `partial def fnext`, uninitialised
-   threadgroup reads decided at the end (`Races`), and `Tensor` parametricity (`anyCall`/`runConv`/`runMatmul`).
+5. The threadgroup's remaining runtime pieces: `RaceDet` and uninitialised
+   threadgroup reads decided at the end (`Races`) (`fnext` and `Tensor` parametricity are proved
+   in `Sem/FinderSoundFnext.lean` and `Sem/Tensor.lean`).
 6. Poison-like uses over a run: `TaintNIFull` has no "use of a poison-like value" fault, so
    `badUse_tag` is per use, not a theorem over runs.
 
@@ -1676,20 +1684,21 @@ sparse through both engines. A launch with a sparse buffer the case cannot page 
 of it, sharing its bytes, stored pointers) is not taken.
 
 **Tensor operations.** `Sem/Tensor.lean` is the interpreter's model of Metal 4 tensor
-descriptors and MetalPerformancePrimitives `matmul2d` and `convolution2d`
-(`tests/sem_ref/tensorops.py`): what each call reads and writes (a load out of bounds is zero and
-generated), the values `run` computes (fp32 fused multiply-adds flushed on their exact value as
-`tensorops.fma32z`, one rounding to the destination; integer sums modulo 2^32), the cooperative
-destination layouts, the shadows, and the interpreter's stops, among them `convolution2d` forms
-that write outside their destination (a SUSPECT `oob-write`, then the stop). A call runs whole
-when its thread is picked (`Finder.tensorStep`); a `run` waits at its site as a collective and
-runs when its SIMD group fires, or, for a threadgroup scope, when only such runs wait
-(`Finder.tensorFire`), after the check that its whole scope entered (`tensor-op-uniform`,
-`tensor-op-scope`). Not modelled (the launch is not taken): a tensor operation on a tainted path
-or with poison-like operands, thread memory reached through an inexact address, a race on a
-tensor access, NaN elements, a threadgroup run while SIMD-group collectives wait, or a
-`convolution2d` of more than 2^20 multiply-adds or of integer and float elements together. Slices
-(`air.slice_private_tensor_private_tensor`) and element pointers
+descriptors and MetalPerformancePrimitives `matmul2d` (cooperative and non-cooperative
+destinations, plus Metal 4.1 `_v2` FP8/FP4/UE8M0 scale forms modelled as approximate) and
+`convolution2d` (`tests/sem_ref/tensorops.py`): what each call reads and writes (a load out of
+bounds is zero and generated), the values `run` computes (fp32 fused multiply-adds flushed on
+their exact value as `tensorops.fma32z`, one rounding to the destination; integer sums modulo
+2^32), the cooperative destination layouts, the shadows, and the interpreter's stops, among them
+`convolution2d` forms that write outside their destination (a SUSPECT `oob-write`, then the
+stop). A call runs whole when its thread is picked (`Finder.tensorStep`); a `run` waits at its
+site as a collective and runs when its SIMD group fires, or, for a threadgroup scope, when only
+such runs wait (`Finder.tensorFire`), after the check that its whole scope entered
+(`tensor-op-uniform`, `tensor-op-scope`). Not modelled (the launch is not taken): a tensor
+operation on a tainted path or with poison-like operands, thread memory reached through an
+inexact address, a race on a tensor access, NaN elements, a threadgroup run while SIMD-group
+collectives wait, or a `convolution2d` of more than 2^20 multiply-adds or of integer and float
+elements together. Slices (`air.slice_private_tensor_private_tensor`) and element pointers
 (`air.get_data_pointer_private_tensor`) are modelled in `Sem/Tensor.lean`. The witness replay
 (`airlean-check`) decides `tensor-op` findings ("Textures, tensor operations and MPS kernels"),
 gated behind `--preview`.
@@ -1699,15 +1708,17 @@ a texture argument is a handle, an allocation of no bytes, so each texture call 
 the finder answers (`Finder.texCall`). The case gives what the interpreter's setup makes of the
 recorded entries (`FinderCase.textureArgs`, `LeanEval.setupTextures`): type, format, size, mip
 levels, slices, and the allocation span a 2D texture is made from. Queries, `is_null`, `fence`,
-`sample` and `gather` (zero, approximate) and reads and writes give the interpreter's values,
-shadows and findings: a poison-like coordinate (SUSPECT), an access out of range (SUSPECT
-`oob-read` / `oob-write`, message `texture.oob_message`), a poison-like stored value. The
+`sample` and `gather` (zero, approximate), texture atomics, and reads and writes give the
+interpreter's values, shadows and findings: a poison-like coordinate (SUSPECT), an access out of
+range (SUSPECT `oob-read` / `oob-write`, message `texture.oob_message`), a poison-like stored
+value, and intra-threadgroup texture races (`race-texture`, DEFINITE when exact and
+witness-replayed; `simdgroup_barrier` divergence is checked by `simdBarCheck`). The
 conversions are `texture.decode` and `texture.encode` bit for bit. A backed texel is exact when no
 texture write and no tainted region may have written it, its bytes are exact and still the
 span's bytes at the start (`texel_exact`). A tainted region whose may-write set holds a texture
 write taints that texture (`Texture.atBranch`, as `Machine.taint_writes`). Not taken: a texture
-the finder cannot identify, an unmodelled format, type or shader type, a texel offset, a poison
-operand, a NaN read or written where the interpreter's host floats drop its payload.
+the finder cannot identify, an unmodelled compressed format or shader type, a texel offset, a
+poison operand, a NaN read or written where the interpreter's host floats drop its payload.
 `tests/test_lean_texture_finder.py` runs every launch of `tests/test_sem_texture.py` and the
 format conversions through both engines.
 
@@ -1746,8 +1757,9 @@ same offset (`flatGeps`), whose arithmetic needs no big numbers (`FastGep`); a s
 mask is prepared once (`Sem.Shuf`); the fp32 `simdgroup_matrix` multiply-accumulate uses binary64
 hardware arithmetic rounded to odd (exact for finite operands, as `tensorops.fma32`).
 
-**Tests.** Beyond the monitor's theorems and the finder's own rules ("Soundness of the finder"),
-nothing here is proved: `python tests/leandiff.py compare` checks the findings (kind, tier,
+**Tests.** Beyond the monitor's theorems, `Sem/EvalDriver.lean`'s parallel-TG recheck
+theorems, and the finder's own rules ("Soundness of the finder"),
+the end-to-end differential link is tested: `python tests/leandiff.py compare` checks the findings (kind, tier,
 line, witnesses and the facts of `verify.FACT_KEYS`) against the interpreter's
 ([leandiff.md](leandiff.md)), and `tests/test_leanstageb*.py` run the interpreter's tests through
 both engines.
@@ -1906,7 +1918,8 @@ rules") from Lean's expected bytes. No threadgroup starts after stage D's time l
 (`stop_after_ms`), so a long launch is compared on the threadgroups run, as a sampled one. A
 launch the finder does not take is skipped ("lean: <reason>"), never compared by another engine.
 
-**Tests.** Not proved. `tests/test_diffexec_lean.py` runs Lean and the interpreter with stage D's
+**Tests.** Beyond `DiffExec.untie` (`untie_lane`, `untie_spec`), stage D's classification hooks
+are tested rather than proved: `tests/test_diffexec_lean.py` runs Lean and the interpreter with stage D's
 hooks (`tests/diffexec_ref.py`, kept as this reference) on stage D's test kernels (precise and
 fast math, with Monte-Carlo runs), the merged-load kernels, the IR of the classification tests,
 airsmith programs and the committed leandiff cases: the same written bytes; Lean exact only
@@ -1942,8 +1955,12 @@ buffer argument: `leaneval --layout` answers it from `Layout.info` (`layoutFacts
 ## Recording reader and witness certificates (`Rec/`)
 
 Lean reads the recording itself, so a checker takes its bytes from the recording and not from
-Python's copy. Nothing in `Rec/` is proved; the link to `airlean/recording.py` is a set of
-executable differential tests.
+Python's copy. The recording reader itself (`Rec/Recording.lean`, `Rec/Trace.lean`, `Rec/Case.lean`,
+`Rec/FinderCase.lean`) is linked to `airlean/recording.py` by differential tests, while
+cryptographic hashing (`Rec/Sha256Proof.lean`, 13 theorems), the 4-byte blob codec
+(`Rec/Blobs.lean`, `unshuffle4_shuffle4`), witness-certificate provenance (`Rec/Cert.lean`, 4
+theorems), and decider-certificate verification (`Rec/DeciderCert.lean`, 8 theorems) are proved
+in Lean and audited in `AxiomAudit.lean`.
 
 - **`Rec/Recording.lean`** reads a recording of every format version
   ([recording-format.md](recording-format.md)) as `recording.iter_dispatches` does: dispatch
@@ -2002,13 +2019,16 @@ executable differential tests.
   branch. `tests/test_lean_finder_case.py` compares `leaneval --case` with
   `leandiff._case(stored=True)` and `leandiff.setup_facts` on the same launches, paged sparse
   buffers and an access-set run's gaps.
-- **`Rec/Sha256.lean`, `Rec/Inflate.lean`** are pure Lean (no FFI). Inflate applies zlib's code
-  checks (`inflate_table`) and also refuses a distance past the window the header declares.
+- **`Rec/Sha256.lean`, `Rec/Inflate.lean`** are pure Lean (no FFI). `Rec/Sha256Proof.lean` proves
+  13 audited theorems for SHA-256 (FIPS 180-4 `Ch`/`Maj`/`rotr` round identities, big-endian word
+  packing, 32-byte digest length and hex invariants, and kernel-checked NIST test vectors).
+  Inflate applies zlib's code checks (`inflate_table`) and also refuses a distance past the window
+  the header declares (tested, not proved).
   `tests/test_lean_rec.py` checks SHA-256 on the NIST examples, block-boundary lengths and
   random inputs up to 3 MiB (whole and in pieces), and inflate against `zlib` on random, skewed,
   text and mixed content at every level and strategy, on streams with flipped or cut bytes (same
   content or both refuse) and on hand-made dynamic blocks with incomplete, over-subscribed and
-  one-bit codes. Nothing is proved about either.
+  one-bit codes.
 - **`lake exe recread dump REC...`** prints a canonical summary of every dispatch (key, kernel,
   grid, threadgroup size, library, source hash, per binding its sizes, validity and the sha256 of
   its bytes) and of every event. `tests/test_lean_rec.py` compares it with the same summary from
@@ -2016,31 +2036,34 @@ executable differential tests.
   each reader rule (GPU copies and windows, validity, blob manifests, compressed, torn and changed
   records, torn and corrupt lines, newer formats, changed libraries, indirect grids, pointer
   targets); a recording one reader refuses the other must refuse.
-- **`Rec/Cert.lean`** and `lake exe airlean-check CERT [--recording REC] [--math FILE]` check a
-  witness certificate (`airlean/verify.py`, schema version 2; version 1 is still read): the
-  recording line at the certificate's byte offset and its sha256, the launch fields, that every
+- **`Rec/Cert.lean`, `Rec/DeciderCert.lean`** and `lake exe airlean-check CERT [--recording REC] [--math FILE]` check a
+  witness or decider certificate (`airlean/verify.py`, schema version 2; version 1 is still read):
+  the recording line at the certificate's byte offset and its sha256, the launch fields, that every
   witness thread and threadgroup lies in the launch, the fact's arithmetic (an out-of-bounds
   access outside a size the recording gives that binding; a launch-limit grid over 2^32-1
-  threads along an axis), the sha256 of every input byte range with its provenance, and of the
-  AIR file. Inexact input bytes are accepted: the replay varies them. A launch-limit fact is then
-  verified (exit 0) or refuted (exit 1); a stage B finding of a rule Lean replays
-  (`verify.REPLAYED_RULES`: faults, races, barrier divergence, misaligned accesses, inactive-lane,
-  never-written and stale-tensor values) is replayed ("Witness replay"); anything else is "cannot
-  check" (exit 3). `airlean verify` takes this verdict; without a current `airlean-check` it stops
-  (exit 4). A kernel the target driver renamed in memory is certified under its recorded name and
-  source, with `renamed_to` its name in the AIR.
+  threads along an axis), the sha256 of every input byte range with its provenance, `bitcode_sha256`
+  for metallib certificates, and of the AIR file (`Rec/Cert.lean` proves `inputBindingOk_sound`,
+  `tierFieldOk_v2_sound`, `metallibBitcodeRequiredOk_v2_sound`, `extentEntryDiffer_v2_missing`;
+  `Rec/DeciderCert.lean` proves 8 soundness theorems for `fuzzcheck`, `observed`, `apicheck`,
+  `hazardcheck`, and `overflowcheck` certificates). Inexact input bytes are accepted: the replay
+  varies them. A launch-limit fact is then verified (exit 0) or refuted (exit 1); a stage B finding
+  of any of the 22 rules Lean replays (`verify.REPLAYED_RULES`) is replayed ("Witness replay");
+  anything else is "cannot check" (exit 3). `airlean verify` takes this verdict; without a current
+  `airlean-check` it stops (exit 4). A kernel the target driver renamed in memory is certified
+  under its recorded name and source, with `renamed_to` its name in the AIR.
 
 ## Witness replay (`Check/*.lean`)
 
 `airlean-check` re-runs the witness threadgroup of a stage B finding with the Lean evaluator and
 answers confirmed (`verified`), refuted or "cannot check". This section covers faults (out of
 bounds, null and dead accesses, division by zero, `sdiv` overflow, `unreachable`, poison used as
-an address, divisor or branch condition), races (including `race-relaxed-flag` and `hazard-sem`),
-`non-resident`, `infinite-loop`, `tensor-op-scope`, `tensor-op-uniform`, aliased buffer-backed
-texture writes, and the other non-fault findings ("Races and the other non-fault findings").
-Replay limits are configurable via `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_DEPTH`, and
-`AIRLEAN_REPLAY_MAX_SPIN_TGS` (`airlean/verify.py`). `Check/Replay.lean`'s module comment has the
-full rules.
+an address, divisor or branch condition), races (including `race-relaxed-flag`, `race-texture`,
+and `hazard-sem`), `simdgroup-barrier-divergence`, `non-resident`, `infinite-loop`,
+`tensor-op-scope`, `tensor-op-uniform`, aliased buffer-backed texture writes, and the other
+non-fault findings ("Races and the other non-fault findings").
+Replay limits are configurable via `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_STEPS`,
+`AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_TRACE`, and `AIRLEAN_REPLAY_MAX_RELEASES`
+(`airlean/verify.py`). `Check/Replay.lean`'s module comment has the full rules.
 
 An analysis keeps a finding of these rules DEFINITE or CONFIRMED only when Lean confirms it
 (`airlean/verify.py`); otherwise it becomes SUSPECT with `details.lean` saying why. A
@@ -2105,16 +2128,19 @@ the interpreter marks APPROX is unknown in the replay. A fast fp32 `fdiv` stays 
 replay takes no reciprocal table (`airlean-check` takes `--math`, not `--rcp`), so a fault that
 rests on one is SUSPECT ("SUSPECT by design").
 
-**Measured math tables** (`Sem/MathTab.lean`). With `--math FILE` (the table file of
-`airlean/gpu/mathtab.py`, which `airlean verify` passes when it was measured) the replay
-computes half `exp`, `log`, `sin` and the other tabled half functions, and fp32 `fast_rsqrt`,
-`fast_sqrt`, `exp2`, `fast_exp` and `fast_exp10` (with `air.compile.denorms_disable` only), from
-the GPU's tables. `approxNotes` keeps a tabled call's value exact only in contexts the back end
-does not rewrite ([apple-gpu.md](apple-gpu.md) 4.6): its operand is computed, not another math
-call, for exp / exp10 not a product or a phi, and no use is a division, a fast or reassociable
-product, a math call, a phi, a call of a defined function or a private store. The interpreter's
-`intrinsics._tab_exact` is the same rule. Theorems `ops_untabled`, `ops_tabled`;
-`test_measured_math_tables`.
+**Measured math tables and sound ULP intervals** (`Sem/MathTab.lean`, `Sem/SpecUlp.lean`). With
+`--math FILE` (the table file of `airlean/gpu/mathtab.py`, which `airlean verify` passes when it
+was measured) the replay computes half `exp`, `log`, `sin` and the other tabled half functions,
+and fp32 `fast_rsqrt`, `fast_sqrt`, `exp2`, `fast_exp` and `fast_exp10` (with
+`air.compile.denorms_disable` only), from the GPU's tables. `approxNotes` keeps a tabled call's
+value exact only in contexts the back end does not rewrite ([apple-gpu.md](apple-gpu.md) 4.6):
+its operand is computed, not another math call, for exp / exp10 not a product or a phi, and no
+use is a division, a fast or reassociable product, a math call, a phi, a call of a defined
+function or a private store. The interpreter's `intrinsics._tab_exact` is the same rule. Theorems
+`ops_untabled`, `ops_tabled`; `test_measured_math_tables`. For untabled single-precision
+transcendents, `Sem/SpecUlp.lean` (10 audited theorems) encloses results in sound ULP intervals so
+ordered comparisons strictly outside the uncertainty band stay exact while straddling branches
+stay unknown.
 
 **Bytes never written.** A load of threadgroup bytes no thread wrote gives poison in those bytes
 (`uninitPoison`), and the thread has made a choice, so no poison use is confirmed on it and no
@@ -2245,10 +2271,11 @@ texture made from a buffer the launch binds, in bounds, of an integer format rea
 `int` or a float format read as the shader type of its width: then it is one scheduler load of
 the texel, known when its bytes are all initialised and unchanged since the launch's start
 (`texel_known`), and its channels are little-endian (`exactLanes_uint`). `sample` and `gather` are
-unknown. Writes change nothing the replay reads (`access_write`). Not modelled ("cannot check"): a
-writable texture made from a buffer the launch reaches, and what the interpreter stops on
-(unbound or argument-table textures, other types, formats, shader types, texel offsets, depth and
-cube textures). Soundness: an out-of-range texture access is defined (MSL 2.2), so no texture
+unknown. Writes to non-aliased textures change nothing the replay reads (`access_write`), while
+writes to aliased buffer-backed textures are tracked via `Answer.store` so subsequent plain buffer
+reads observe the modified bytes or taint. Not modelled ("cannot check"): what the interpreter
+stops on (unbound or argument-table textures, unmodelled compressed formats or shader types, texel
+offsets). Soundness: an out-of-range texture access is defined (MSL 2.2), so no texture
 fault is ever claimed; every value not derived from the recorded bytes is unknown. Assumed: a
 texture shares memory only with the buffer it was made from (the recorder does not see textures
 placed in a heap over a buffer). The taint monitor answers texture calls by the same rules
@@ -2275,9 +2302,11 @@ kernels could therefore make no verdict stronger, and none is planned.
 
 ### Races and the other non-fault findings (`Check/Race.lean`)
 
-The replay also decides the stage B finder's races (`race-threadgroup`, `race-device`), barrier
-divergence, misaligned accesses and uses of an inactive lane's or a never-written value
-(`inactive-lane-use`, `uninit-use`), and stale-tensor reads. The certificate carries the
+The replay also decides the stage B finder's races (`race-threadgroup`, `race-device`,
+`race-relaxed-flag`, `race-texture`), barrier and `simdgroup_barrier` divergence, misaligned
+accesses, uses of an inactive lane's or a never-written value (`inactive-lane-use`, `uninit-use`),
+stale-tensor reads, `non-resident`, `infinite-loop`, and Metal 4 tensor-op scope/uniform rules
+(`tensor-op-scope`, `tensor-op-uniform`). The certificate carries the
 finding's allocation (`address`), `other_thread` and `fact.other_line` (the race's other access)
 and `fact.align`.
 
@@ -2332,8 +2361,11 @@ and `fact.align`.
   differential judges take no unknown value at all (`valueChoices`): they compare bytes.
 
 Theorems: `Check/Race.lean` `hb_char`, `racy_unordered`, `judge_confirmed`; `Check/Replay.lean`
-`judgeRace_confirmed`, `judgeBarrier_confirmed`, `judgeMisaligned_confirmed`,
-`judgeDiff_confirmed`, `judgeStale_confirmed`, `judgeRace_refuted`.
+`judgeRace_confirmed`, `judgeBarrier_confirmed`, `judgeSimdBarrier_confirmed`,
+`judgeTexRace_confirmed`, `judgeMisaligned_confirmed`, `judgeTensorScope_confirmed`,
+`judgeTensorUniform_confirmed`, `judgeDiff_confirmed`, `judgeStale_confirmed`,
+`judgeNonResident_confirmed`, `judgeNonResident_refuted`, `proveCycleLoop_confirmed`,
+`proveCycleReplay_confirmed`, `judgeRace_refuted`.
 
 #### No race under any schedule (`Sem/GroupAll.lean`)
 
@@ -2413,8 +2445,10 @@ The rules that turn observations into a verdict, without any semantics of the ke
 `fnmatchcase`), because the rules read `details` dictionaries of any values.
 
 `lake exe verdictcheck` reads one JSON request per line and answers each on one line. The verdict
-requests are `guard`, `preview`, `known`, `mismatch`, `misaligned`, `validation`, `nondet`,
-`observed`, `lint`, `barrier-leads`, `patch-accept` and the selection requests below; `tables` returns Lean's tables.
+requests are `guard`, `preview`, `hw-gate`, `known`, `mismatch`, `misaligned`, `validation`,
+`nondet`, `observed`, `lint`, `barrier-leads`, `sentinel-leads`, `build-fail`, `kernel-identity`,
+`trust`, `verify_seals`, `patch-accept`, `devirtualize`, `air-info`, and the selection requests
+below; `tables` returns Lean's tables.
 `airlean/verdict.py` sends every batch and its answer is the verdict: there is no Python form of
 these rules. A missing or stale executable, a crash, an answer that is not JSON, or a request it
 rejects (`{"error": ...}`) is exit 4. Every CONFIRMED or DEFINITE finding that passes carries
@@ -2430,7 +2464,12 @@ expected value away (beyond any rounding difference of normal values), and read 
 half. The decision does not prove that the expected value is correct: that rests on the
 evaluator's model of the operation.
 
-**Tests.** Not proved. Seeded requests (guards, preview decisions, known-bug candidates, the two
+**Proved and tested.** The verdict rules themselves are proved in `Verdict/Guards.lean`,
+`Verdict/Diffexec.lean`, `Verdict/StageA.lean`, `Verdict/StageD.lean`, `Verdict/AirFacts.lean`,
+`Verdict/Replays.lean`, `Verdict/BuildFail.lean`, `Verdict/Observed.lean`, `Verdict/FuzzGate.lean`,
+`Verdict/Lint.lean`, `Verdict/SentinelLint.lean`, `Verdict/KernelIdentity.lean`,
+`Verdict/Select.lean`, `Verdict/Seal.lean`, and `Verdict/Trust.lean` (see the "Verdict rules"
+theorem table above); JSON wiring and table parity are checked by tests. Seeded requests (guards, preview decisions, known-bug candidates, the two
 full 16-bit pattern sets, stage D, validation and nondeterminism requests, lint modules) and
 Lean's answers are expected values in `tests/fixtures/lean_verdict_expected.json.gz`
 (`tests/test_lean_verdict.py`; "How the deciders are tested"). The test also checks that Lean's
@@ -2522,11 +2561,15 @@ Proved (in `AxiomAudit.lean`): `AIRLean.Verdict.KernelIdentity.match_is_clean`,
 
 ## CONFIRMED from GPU observations (`Verdict/Observed.lean`, `verdictcheck` `observed`)
 
-Seven producers make a finding CONFIRMED from what the GPU did, with no model of the kernel: the
+Thirteen non-fuzz observation paths (plus `fuzz` via `FuzzGate.lean`, 14 total) make a finding
+CONFIRMED from what the GPU did, with no model of the kernel: the
 fuzzer's GPU-only library errors (`gpu-error`) and dead workers (`worker-crash`), violated
 metamorphic relations (`metamorphic`), the boundary engine's replicated rows (`boundary-rows`),
-large-stride probes (`large-stride`), the bench's large-tensor tests (`large-tensor`) and the
-ggml audit (`ggml`). The observations (error texts, which run was exact, the harness's comparison
+large-stride probes (`large-stride`), the bench's large-tensor tests (`large-tensor`), the ggml
+audit (`ggml`) and ggml exact-design checks (`ggml-exact`), target-harness exact mismatches
+(`harness`), call-order mismatches (`call-order`), recorded-op outside-view non-interference
+(`non-interference`), contiguous-copy layout replay (`layout-replay`), and exact random-op
+invariants (`random-invariant`). The observations (error texts, which run was exact, the harness's comparison
 numbers) are trusted; the reasoning from them is a Lean rule per path, a list of named conditions
 (the module header lists them; the error classes are `triage.classify_gpu_error`'s lists, the
 ggml outcome kinds `classify.classify`'s). Each producer sends the observations of a CONFIRMED
@@ -2544,12 +2587,10 @@ replay is judged in Lean from its output (`cpuReplayClean`: exit code 0 and a la
 reports no error).
 
 Proved: a CONFIRMED answer holds every condition of its path (`confirmed_all`, `failing_nil`); in
-particular a GPU-only error is library-internal, seen in three runs, absent on the CPU and
-reproduced in a fresh process (`gpu_error_confirmed`); a large-stride trigger is wrong past the
-limit while its control is exact at or below it and the trigger is wrong again
-(`large_stride_confirmed`); a large-tensor test failed three times on the GPU and passed on the
-CPU (`large_tensor_confirmed`); a ggml outcome is a reported kind, the same in the re-run, and a
-large-offset case's control is `ok` (`ggml_confirmed`). The ggml rule reads the locations and the
+particular `gpu_error_confirmed`, `large_stride_confirmed`, `large_tensor_confirmed`,
+`ggml_confirmed`, `harness_confirmed`, `call_order_confirmed`, `non_interference_confirmed`,
+`layout_replay_confirmed`, `random_invariant_confirmed`, and `ggml_exact_confirmed` (see the
+"Verdict rules" theorem table above). The ggml rule reads the locations and the
 large-offset flag from the harness records and the case spec itself (`Verdict/Ggml.lean`, as
 `classify.abort_location`, `classify.kernel_from_logs` and `cases.is_large_offset_trigger`); a
 text with a non-ASCII character gives a location equal only to the same text, and a spec Lean
@@ -2612,10 +2653,15 @@ finder computes (a bad value's use, a race) and stage D's are in it.
 
 `CmdOrder.lean` says whether two GPU operations on one buffer are ordered, checking both
 directions (is the later-encoded operation ordered before the earlier one, in the order without
-value chaining). Its `verdict` is "ordered", "-serialized" or "unordered". `lake exe hazardcheck`
+value chaining), including Metal 4 stage-/position-/visibility-exact barriers and fences
+(`m4BarrierBetween_single`, `m4BarrierBetween_trans`, `m4Direct_ordered`) and texture-scoped
+barriers (`texBarrier_scope_ordered`, `texBarrier_bufferScope_insufficient`). Physical-memory
+aliasing across distinct `MTLBuffer` objects on a shared `MTLHeap` is decided and proved in
+`HeapAlias.lean` (`aliasOverlap_exact_sound`, `aliasOverlap_disjoint_none`, `aliasRaceTier_sound`).
+Its `verdict` is "ordered", "-serialized" or "unordered". `lake exe hazardcheck`
 decides with the executable form `verdictFast` ("Inter-dispatch rules" below). The definitions
 keep the names of the former reference checker `Order`; the dead-write notes of
-`airlean/perf.py` ask `hazardcheck` too.
+`airlean/perf.py` (`PerfWrites.lean`) ask `hazardcheck` too.
 
 A false "unordered" is a false positive, so the theorems go in that direction: **every ordering
 the program can rely on is found** (`checker_complete`, `ordered_complete`), so a pair whose
@@ -3054,11 +3100,12 @@ zero, whose sign the check does not keep), sort/argsort values and indices (stab
 order; -0 == +0), any/all (exact: some / every value nonzero; for a flushing format a subnormal
 may read as zero), elementwise add, subtract, multiply, divide, square, reciprocal, sqrt, rsqrt,
 exp, log, maximum, minimum, abs, negative, remainder, and logsumexp, softmax, log_softmax (the
-`opbase.rescaled_sum` bounds, rows up to `Check.maxRow` values), and the ops of `Fuzz/More.lean`
-(below).
+`opbase.rescaled_sum` bounds, rows up to `Check.maxRow` values), and the ops of `Fuzz/More.lean`,
+`Fuzz/OpsExt.lean` (`var`/`std`, `prod`, etc.), `Fuzz/SpecialVal.lean` (special-value NaN/Inf
+conventions), and `Fuzz/ValueMove.lean` (value-movement invariants).
 
 **Fail closed (`unchecked`).** Ops or outputs without a model (PyTorch's layer and RMS norms, batch
-and instance norms, var/std, prod, scans other than cumsum, FFT other than irfft, linear algebra,
+and instance norms, scans other than cumsum, FFT other than irfft, linear algebra,
 attention other than `sdpa`, crashes), NaN inputs except as below, infinite inputs except PyTorch's
 `remainder` divisor (below), a possible overflow, subnormal inputs of max/min on a flushing format,
 elements with more than `leanfuzz.MAX_VALUES` (2^18) input values, and any element whose float64
@@ -3124,8 +3171,9 @@ and `b ≤ 8`. Below a step of `2^-22` the kernel's scale floor (`1e-7`) may act
 **NaN inputs.** For an elementwise op whose rule is documented, a finite GPU value is `confirmed`
 and NaN `within`: IEEE 754 section 6.2 (an operation on a quiet NaN returns NaN) for add,
 subtract, multiply, divide, square, reciprocal, sqrt, rsqrt, exp, expm1 (IEEE 754 section 9.2),
-log, abs, negative and remainder, and the `torch.maximum` / `torch.minimum` documentation (a NaN operand is returned).
-`mx.maximum` / `mx.minimum`, `logaddexp` and `any` / `all` document no rule: unchecked. Sorting (`kSort`): MLX documents that
+log, abs, negative and remainder, `logaddexp`, and the `torch.maximum` / `torch.minimum`
+documentation (a NaN operand is returned; documented special-value rules are decided in
+`Fuzz/SpecialVal.lean`). `mx.maximum` / `mx.minimum` and `any` / `all` document no rule: unchecked. Sorting (`kSort`): MLX documents that
 NaN values go at the end and NumPy, the reference, sorts them to the end; PyTorch's `sort` /
 `argsort` documentation states no rule, so for `torch.*` NaN first is accepted too. Rows with
 subnormals on a flushing format accept both the flushed and the IEEE order
@@ -3296,18 +3344,16 @@ facts (`Prog.withDivFacts`), CaDiCaL under a conflict limit, `unsat` only when L
 checker accepts the proof (`Prog.holds_of_check_divFacts`), `sat` only when the formula,
 evaluated in Lean, holds on the model. A kernel's answer waits for every proof check; a
 rejected proof is a tool error, never a result. Nothing in the search is proved: its reports
-are SUSPECT, and no DEFINITE comes from it. The Python search it replaced is the test
-frozen Lean answers (`tests/fixtures/lean_answers/overflow.json`); `tests/test_overflow.py::test_search_matches_frozen_lean_answers`
-checks that both make the same queries and reports.
+are SUSPECT, and no DEFINITE comes from it. `tests/test_overflow.py::test_search_matches_frozen_lean_answers`
+pins the queries and reports against frozen Lean answers (`tests/fixtures/lean_answers/overflow.json`).
 
 ### Proofs of the lowering
 
 **Integer binary instructions** (`Overflow/LowerProof.lean`). `binInt_spec`: if the IR
 instruction (`Sem.IntSpec`, any flags) has a defined value, the instructions `binInt` emits turn
 registers representing the operands mod `2^w` into one representing it; `ring_nsw`/`ring_nuw`:
-the exact value stays the IR's across `nsw`/`nuw` `add`, `sub`, `mul`. It assumes what the
-`partial def`s it reads return (`trailingZeros` for `or x, C` lowered as an `add`;
-`value`/`remat` for `(x << c) >> c`).
+the exact value stays the IR's across `nsw`/`nuw` `add`, `sub`, `mul`. (`Lower.lean` is total;
+callee inlining in `Overflow/Inline.lean` is proved in `Overflow/InlineProof.lean`.)
 
 **The other constructs** (`Overflow/LowerSpec.lean`). `Lower`'s functions are total (operands,
 conditions and `remat` take fuel, `gepWith` recurses on its indices, loops are bounded `for`s).
@@ -3490,9 +3536,10 @@ same for the interpreter's primitives (`Concrete.ops`, through `intOK_concrete` 
 them (the AIR trimmed to the kernel, allocation sizes, known byte ranges, global addresses,
 argument values, the launch geometry and witness ids) from `leaneval`'s case after setup.
 
-Not built from the AIR, so checked through the unproved `to_query` translation: `int-overflow`
+Not built from the AIR, so checked through the unproved `to_query` translation: `undef-use`
 claims, unknown values in private memory, vectors of unknown values, more than 64 MiB of known
-bytes, and launches whose allocations differ from the engine's.
+bytes, and launches whose allocations differ from the engine's (`int-overflow` claims are built
+from the AIR via `checkAir`).
 
 ## Prove mode (`Prove/*.lean`, `ProveCheck.lean`)
 
@@ -3624,8 +3671,8 @@ dispatch the finder runs, not by a second list: a collective by `GroupEval.collO
 call by asking `leaneval`'s operations (`FastGep.ops` with `samplerOps`) for it with zero
 operands, where a stop naming the function (`call of @f`, the intrinsic or its family) means
 not modelled. Python only finds the files (a recording's AIR, a metallib's kernels) and prints
-the table. `tests/test_lean_support.py` compares it with the former Python scan
-frozen Lean answers (`tests/fixtures/lean_answers/support.json`) on every `.ll` file the tests ship and on handwritten kernels. It is a
+the table. `tests/test_lean_support.py` pins it against frozen Lean answers
+(`tests/fixtures/lean_answers/support.json`) on every `.ll` file the tests ship and on handwritten kernels. It is a
 planning report, not a claim about a run.
 
 **Limits.** The claims are about the facts, not about the analysis that produced them: that a
@@ -3649,7 +3696,7 @@ and cross-checked against hardware or LLVM 14, those reference modules are retir
   reason in `CHANGELOG.md` if any verdict moved.
 - **Frozen Lean answers (`tests/fixtures/lean_answers/`)**: deterministic Lean outputs are saved
   as committed JSON fixtures (`overflow.json`, `select.json`, `support.json`, `air_info.json`,
-  `air_lint.json`, `hazard_air.json`) so tests pin Lean directly without maintaining duplicate
+  `air_lint.json`, `hazard_air.json`, `apicheck.json.gz`, `hazardcheck.json.gz`) so tests pin Lean directly without maintaining duplicate
   Python re-implementations.
 - **Retired in wave 1 (E11)**: deleted 10 Python reference files under `tests/`
   (`overflow_reference.py`, `order_ref.py`, `taint_mutants.py`, `test_taint_mutants.py`,

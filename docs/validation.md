@@ -18,7 +18,7 @@ cd lean && lake build && lake env lean AxiomAudit.lean  # no axiom beyond propex
 ## Lean re-check of the known findings
 
 Every CONFIRMED or DEFINITE finding of the known bugs, re-checked with Lean as the only decider.
-Latest full re-detection run: 2026-12-16 on public `main` commit `797523e03dfc`, with Lean deciding every CONFIRMED and DEFINITE tier (`docs/bench/results.jsonl`).
+Latest full re-detection run: 2026-12-16 on public `main` commit `797523e03dfc`, with Lean deciding every CONFIRMED and DEFINITE tier (`docs/bench/results.jsonl`; subsequent golden additions such as `kernels_stage8` and `B-torch201745` are tracked in the snapshot table below).
 
 | source | findings | confirmed | SUSPECT by design | refuted | lost |
 |---|---|---|---|---|---|
@@ -52,14 +52,14 @@ of these, and an intended change is listed under "Changes to findings" in
 
 | snapshot | what | command | output when nothing moved |
 |---|---|---|---|
-| golden (`tests/golden/`) | 12 cases (regression fixtures, hazard traces, `tests/kernels`) and 3 report texts, no GPU | `pytest tests/test_golden.py tests/test_report_groups.py` | all passed (part of the fast suite) |
-| GPU gate (`tests/golden/gpu/`) | 54 cases: 24 bug cases and 30 controls of the benchmark, run through the analysis stages | `scripts/gpu_gate.sh` | `54 case(s): 0 could not run ; 0 differ from the committed snapshots` |
+| golden (`tests/golden/`) | 13 cases (regression fixtures, hazard traces, `tests/kernels`, `kernels_stage8`) and 3 report texts, no GPU | `pytest tests/test_golden.py tests/test_report_groups.py` | all passed (part of the fast suite) |
+| GPU gate (`tests/golden/gpu/`) | 55 cases: 25 bug cases and 30 controls of the benchmark, run through the analysis stages (4 optional-venv cases run with `--include-optional`) | `scripts/gpu_gate.sh` | `55 case(s): 0 could not run ; 0 differ from the committed snapshots` |
 | ledger (`tests/golden/ledger.json`) | 4 small inference runs (MLX, PyTorch MPS, llama.cpp) | `python scripts/ledger.py` | `no difference from the committed ledger` |
 
 ## Test suite
 
-5320 tests in 187 files (2026-12-16, commit `797523e03dfc`): 4729 in the fast suite (no GPU, no corpus, not slow),
-449 that need a Metal device, 134 slow and 54 that need the downloaded corpus. Count them with
+6,297 tests in 342 files: 5,507 in the fast suite (no GPU, no corpus, not slow),
+648 that need a Metal device, 137 slow and 54 that need the downloaded corpus. Count them with
 `pytest --collect-only -q [-m MARKERS]`.
 
 ```bash

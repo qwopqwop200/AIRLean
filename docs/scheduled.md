@@ -11,15 +11,17 @@ Each start runs the jobs that are due, in this order:
 
 | Job | Due | Chunks |
 |---|---|---|
-| `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; airsmith for 30 minutes from seed 0; the GPU gate's diffexec cases; the boundary engine through PyTorch MPS on the newest PyTorch hunt build (`fuzz --oracle boundary`, 30 minutes) |
-| `nightly` | once a day | the suite without the GPU tests (`-m "not gpu"`: slow, corpus and Lean tests included); airsmith for 10 minutes on seeds new each day; the GPU gate, one case per chunk |
-| `gpu-suite` | once per ISO week | each test file with GPU tests (`-m gpu`) under the self-coverage tracer, then the self-coverage report |
+| `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; hardware facts drift (`research/run_probes.py --compare --fast`); airsmith for 30 minutes from seed 0; the GPU gate's diffexec cases; the boundary engine through PyTorch MPS on the newest PyTorch hunt build (`fuzz --oracle boundary`, 30 minutes) |
+| `nightly` | once a day | the suite without the GPU tests (`-m "not gpu"`: slow, corpus and Lean tests included); `airparse` vs `llvmlite` check; Lean adversarial soak; Lean mutant checks (`scripts/lean_mutants.py`); `leandiff` collect + compare; airsmith for 10 minutes on seeds new each day; the GPU gate, one case per chunk |
+| `gpu-suite` | once per ISO week | each test file with GPU tests (`-m gpu`) under the self-coverage tracer (failing on unexpected skips outside `tests/skip_baseline.json["gpu"]`), then the self-coverage report |
 | `canary` | once per ISO week | `airlean hunt run` for the newest MLX release and for the newest PyTorch nightly (fetch, fix verification, version differential, hunt report); then `airlean check` of `examples/mlx_oob.py`, `torch_oob.py` and their fixed twins with the newest hunt build of each library: the bug must be found (exit 1) and the twin must be clean (exit 0) |
 
 The `apple` job watches Apple's code across macOS and Metal compiler updates: the probes of
-`doctor`, the gate's diffexec cases, airsmith, and the boundary engine over PyTorch's MPS ops. Its airsmith results of each toolchain are kept in
-`out/results/scheduled/airsmith/toolchain-<build>/`, so the seeds of an update can be compared
-with those of the build before. There is no harness over MPS and MPSGraph themselves yet.
+`doctor`, hardware facts drift (`research/run_probes.py --compare --fast`), the gate's diffexec
+cases, airsmith, and the boundary engine over PyTorch's MPS ops. Its airsmith results of each
+toolchain are kept in `out/results/scheduled/airsmith/toolchain-<build>/`, so the seeds of an
+update can be compared with those of the build before. There is no harness over MPS and MPSGraph
+themselves yet.
 
 ## Rules every run follows
 
@@ -33,8 +35,9 @@ with those of the build before. There is no harness over MPS and MPSGraph themse
   its parent holds. Long work is split so that no chunk holds a slot for long: the gate runs one
   case per chunk and the GPU suite one test file per chunk. A `hunt run` chunk may take longer
   the first time it meets a new build (it runs every repro of the library on it).
-- **Time.** No chunk starts after `--hours` (default 7). Each chunk has a time limit (it includes
-  the wait for a slot) and is killed with its process group when it passes it.
+- **Time.** No chunk starts after `--hours` (default 7). Each chunk has a time limit (which
+  includes any wait inside `$AIRLEAN_GPU_SLOT`, though not the fallback hunt GPU lock wait) and is
+  killed with its process group when it passes it.
 - **Disk.** No chunk starts with less than `--min-free-gb` free (default 30). Each chunk runs with
   its own `TMPDIR`, deleted when it ends; recordings go there (`check --out`, the gate's and the
   bench's working folders, pytest's `tmp_path`), so a killed chunk leaves nothing behind. The
@@ -63,7 +66,8 @@ the "Libraries" table of [compat.md](compat.md).
 Self-coverage uses the standard library's `sys.monitoring`: the lines of `airlean/` that
 ran in the pytest process, over the executable lines of each module. Work done in child processes
 (GPU workers, recorded programs) is not counted, so it is a lower bound. It is a report, not a
-gate.
+gate (separately, `gpu-suite` fails if a GPU test is unexpectedly skipped outside
+`tests/skip_baseline.json["gpu"]`).
 
 ## Try it
 

@@ -252,16 +252,16 @@ distinguishes buffers that reuse an address.
 
 | `ev` | Fields | API |
 |---|---|---|
-| `buffer` | `buf`, `uid`, `len`, `storage`, `heap`, `hazard_raw`, `hazard` (`tracked` / `untracked`) | first time a buffer is bound |
-| `cb` | `cb`, `q`, `unretained`, optional `mtl4` (format 2.4: `1` for an `MTL4CommandBuffer`, whose `q` is `0` until `commit`) | a command buffer is created (or begun with `beginCommandBufferWithAllocator:`) |
-| `enc` | `enc`, `cb`, `kind` (`compute` / `blit`), `concurrent`, optional `mtl4` (format 2.4: `1` for an `MTL4ComputeCommandEncoder`) | an encoder is created |
+| `buffer` | `buf`, `uid`, `len`, `storage`, `heap`, `hazard_raw`, `hazard` (`tracked` / `untracked`), `gpu_addr`, optional `heap_uid`, `heap_type`, `heap_offset`, `aliasable` (or `tex: true` / `icb: true` for textures/ICBs) | first time a buffer, texture, or ICB is bound |
+| `cb` | `cb`, `q`, `unretained`, optional `mtl4` (format 2.4: `1` for an `MTL4CommandBuffer`, whose `q` is `0` until `commit`), optional `allocator` (Metal 4), optional `io` (`1` for `MTLIOCommandBuffer`) | a command buffer is created (or begun with `beginCommandBufferWithAllocator:`) |
+| `enc` | `enc`, `cb`, `kind` (`compute` / `blit` / `ml`), `concurrent`, optional `mtl4` (format 2.4: `1` for an `MTL4ComputeCommandEncoder`) | an encoder is created |
 | `dispatch` | `seq`, `enc`, `cb`, `bufs`, `pso` (`max_threads`, `exec_width`, `static_tg`); `icb_call` (format 2.2) for a command of an indirect command buffer: the number `K` of its `executeCommandsInBuffer` call, as in its origin; `icb_pending` `[i, i + 1]` (format 2.3) for a candidate command (`icb_range_pending`): dropped unless it ran | a dispatch (its dispatch line has the same `seq`). Commands of one call run concurrently, also in a serial encoder, unless a `setBarrier` (a `barrier` event) orders them (MEASURED, docs/apple-gpu.md 6); without `icb_call` (older recordings) the hazard checker takes them as ordered in a serial encoder |
 | `barrier` | `enc`, `scope` (`MTLBarrierScope` bits) or `resources`; `after`, `before`, `vis` (format 2.4: `MTLStages` and `MTL4VisibilityOptions` of `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`); `icb` (command index) for an indirect command; `icb_call` and `icb_pending` `[lo, hi)` (format 2.3) for a barrier of a call whose range the GPU wrote: a command with `setBarrier`, or a run of commands the recorder did not see (`unseen`); dropped when the copied range misses it | `memoryBarrier*`, `barrierAfterEncoderStages:...`, `setBarrier` of an indirect compute command |
 | `q_barrier` | `enc`, `cb`, `kind` (`consumer` / `producer`), `after`, `before`, `vis` (format 2.4) | `barrierAfterQueueStages:beforeStages:visibilityOptions:` (`consumer`) and `barrierAfterStages:beforeQueueStages:visibilityOptions:` (`producer`) |
 | `fence_update`, `fence_wait` | `enc`, `fence`, optional `stages` (format 2.4: `MTLStages`) | `updateFence:`, `waitForFence:`, `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` |
 | `signal`, `wait` | `cb`, `event`, `value` | `encodeSignalEvent:value:`, `encodeWaitForEvent:value:` |
 | `q_signal`, `q_wait` | `q`, `event`, `value` (format 2.4) | `MTL4CommandQueue` `signalEvent:value:`, `waitForEvent:value:` |
-| `blit` | `enc`, `cb`, `op` (`copy` / `fill`), `src`, `src_off`, `dst`, `dst_off`, `size`, `value` | `copyFromBuffer:...`, `fillBuffer:range:value:`; without `dst` for a texture copy or `generateMipmapsForTexture:` that writes a buffer (a buffer-backed texture or a `...toBuffer:` copy), and after a dispatch that binds a buffer-backed texture: the image's buffers are then not followed across it |
+| `blit` | `enc`, `cb`, `op` (`copy` / `fill` / `icb_reset` / `icb_copy` / `icb_optimize`), `src`, `src_off`, `dst`, `dst_off`, `size`, `value`, optional `io` (`true` for `MTLIOCommandBuffer` loads) | `copyFromBuffer:...`, `fillBuffer:range:value:`, ICB blit ops, texture/tensor copies (`tex_ref`/`bref`), or `generateMipmapsForTexture:` |
 | `mtl4` | `q` | a Metal 4 command queue was created. In format 2.4 Metal 4 work writes ordering events (`cb`, `enc`, `commit`, `dispatch`, `blit`, `barrier`, `q_barrier`, `q_signal`, `q_wait`, `fence_update`, `fence_wait`, `complete`, `host_wait`); pure Metal 4 compute-dispatch pairs in measured relations (`concurrent-encoder`, `cross-encoder-mtl4`, `cross-command-buffer`, `cross-queue`) without partial/`vis = 0` barriers can reach DEFINITE (docs/apple-gpu.md 6), while mixed Metal 3/4 pairs, Metal 4 blits/ICBs, `vis = 0` barriers, and Metal 3 cross-CB/queue pairs alongside a Metal 4 queue remain capped at SUSPECT |
 | `end` | `enc` | `endEncoding` |
 | `enqueue` | `cb` | an explicit `enqueue` |
@@ -272,12 +272,12 @@ distinguishes buffers that reuse an address.
 | `host_signal` | `event`, `value` | `setSignaledValue:` on a shared event |
 | `release` | `uid`, `how` (`free` / `empty` / `volatile`), `pending` (`[[cb, status, committed]]`) | a buffer was freed (its dealloc) or made purgeable (`setPurgeableState:`) while command buffers that use it had not completed; `status` is each one's status at that moment (-1: unknown). Not written when none is pending |
 | `buffer_free` | `uid` | a buffer was freed (`dealloc`) with no pending command buffers using it (used for heap-offset reuse ordering) |
-| `aliasable` | `uid` | `makeAliasable` was called on a heap-allocated resource |
-| `allocator_reset` | `alloc`, `pending` | `MTL4CommandAllocator` `reset` was called while command buffers backed by it were still in flight |
-| `indirect_read` | `enc`, `cb`, `role` (`indirect_args` / `icb_range` / `icb_exec`), `buf`, `off`, `size` | an indirect compute dispatch or `executeCommandsInBuffer:` read an indirect argument or ICB range buffer |
-| `sparse_map` | `q`, `kind` (`buffer` / `buffer_copy` / `texture` / `texture_copy`), `buf` or `tex` (or `src`, `dst`), optional `heap_uid`, `count` | `MTL4CommandQueue` sparse tile mapping update or copy (`updateBufferMappings:...`, `copyBufferMappingsFromBuffer:...`, `updateTextureMappings:...`, `copyTextureMappingsFromTexture:...`) |
+| `aliasable` | `uid`, optional `heap_uid` | `makeAliasable` was called on a heap-allocated resource |
+| `allocator_reset` | `uid`, `pending` (`[[cb, status, committed]]`) | `MTL4CommandAllocator` `reset` was called while command buffers backed by it were still in flight |
+| `indirect_read` | `enc`, `cb`, `op` (`indirect_args` / `icb_range` / `icb_exec`), `src` (`[id, uid]`), `src_off`, `size` | an indirect compute dispatch or `executeCommandsInBuffer:` read an indirect argument or ICB range buffer |
+| `sparse_map` | `q`, `kind` (`buffer` / `buffer_copy` / `texture` / `texture_copy`), `buf` or `tex` (or `src`, `dst`), optional `heap_uid`, `count` | `MTLCommandQueue` / `MTL4CommandQueue` sparse tile mapping update or copy (`updateBufferMappings:...`, `copyBufferMappingsFromBuffer:...`, `updateTextureMappings:...`, `copyTextureMappingsFromTexture:...`) |
 | `concurrent` | `enc`, `cb`, `sel`, `other_sel`, `tid`, `other_tid` | a thread called a hooked method of an encoder while another thread was inside one (once per encoder) |
-| `opaque_pass` | `cb`, `kind` (`render` / `parallel_render` / `accel` / `resource_state` / `ml`) | an unrecorded non-compute encoder was created on command buffer `cb` |
+| `opaque_pass` | `cb`, `kind` (`render` / `parallel_render` / `accel` / `resource_state` / `ml` / `io_texture`) | an unrecorded non-compute encoder or IO texture load was created on command buffer `cb` |
 | `ml_dispatch` | `cb`, `enc`, `pipeline`, `label`, `arg_table`, `heap` | an `MTL4MachineLearningCommandEncoder` dispatched a network |
 
 ### Guard mode events
@@ -291,7 +291,7 @@ once per flight, restores `PROT_READ | PROT_WRITE`, and records a `host_access` 
 | `ev` | Fields | Meaning |
 |---|---|---|
 | `host_access` | `uid`, `off`, `write`, `tid`, `cbs` | a trapped CPU access: the buffer (`uid` of its `buffer` event), the byte offset of the faulting address in it, read or write (ESR WnR), the thread, and `[[cb, status], ...]`: the command buffers whose buffers cover the page, with their `MTLCommandBufferStatus` read in the signal handler (null if unknown). One event per buffer that contains the address |
-| `guard_efault` | `call` | a system call failed with EFAULT on a protected page: the run may have behaved differently (exit 3) |
+| `guard_efault` | `call` | reserved/reader-supported event for a syscall failing with EFAULT on a protected page (exit 3; not currently emitted by `interpose.m`) |
 
 ## GPU lines
 
@@ -357,8 +357,9 @@ range lies within `count` and holds the command; a candidate that did not run is
 of the `unordered` of other copies. Otherwise none of the call's commands is analysed and
 `gaps` says why (exit 3); a call with no line at all (its command buffer never completed)
 shows as missing dispatch lines (exit 3). A call whose range the recorder cannot copy (GPU
-copies off, the staging cap) is not recorded, and a Metal 4 one neither: there the copy and the
-call's commands are not ordered.
+copies off, the staging cap) is not recorded; Metal 4 GPU-written ICB ranges are copied with
+the Metal 4 copy path (`mtl4_copy`) and carry `unordered` whenever encoder barriers do not order
+the copy with surrounding work.
 
 Metal 4 indirect arguments (format 2.3): `dispatchThreadgroupsWithIndirectBuffer:` and
 `dispatchThreadsWithIndirectBuffer:` of an `MTL4ComputeCommandEncoder` whose arguments are not
@@ -375,8 +376,9 @@ The bindings of the commands of an indirect command buffer (format 2.2) are copi
 into the program's encoder right before its `executeCommandsInBuffer` call: the commands of the
 call run after the copies and unordered with each other, so each copy lists the call's other
 commands as `unordered` (a command not recorded as -1), and in a concurrent encoder the encoder's
-group as for a dispatch. Not copied: textures and Metal 4 dispatches (also an indirect command
-buffer run by a Metal 4 encoder).
+group as for a dispatch. Metal 4 compute dispatch bindings are also GPU-snapshotted
+(`encode_mtl4_gpu_snapshots` / `mtlrec_copy4_bytes`, carrying `unordered` when unbarriered).
+Not copied: textures and the individual command bindings inside a Metal 4 indirect command buffer.
 
 ## Blob store
 
