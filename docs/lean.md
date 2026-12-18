@@ -427,16 +427,18 @@ sections give the definitions and the remaining theorems.
 | `Prove/Rewrite.lean` | `add_nsw_of`, `sub_nsw_of`, `add_nuw_of`, `sub_nuw_of`, `add_value`, `sub_value` | Prove mode's `nsw`/`nuw` obligation for `add` and `sub` (the operation one bit wider on extended operands gives the extended result) excludes the overflow, so the `IntSpec` result is the wrapped value, not poison. |
 | `Prove/FloatBounds.lean` | `Opq.eval_lt`, `Opq.evalA_lt`, `u64_opq_eq` | Every opaque float/conversion operation (`Opq`) produces bit patterns strictly below `2 ^ o.width` (exact format width `k.bits` for floats, exact target width for `ftoi`/`fsatI`, `2` for comparisons/checks), so `SV.flt k` stores exact `k.bits`-wide terms that round-trip losslessly across memory store/load and `bitcast`. |
 | `Prove/IntObl.lean` | `mul_value`, `shl_value`, `lshr_value`, `ashr_value`, `udiv_value`, `urem_value`, `sdiv_value`, `srem_value`, `fshl_nodes`, `fshr_nodes`, `minmax_ite`, `clampBits_eq`, `call_fshl`, `call_fshr`, `call_minmax`, `call_fma`, `call_expect`, `call_clamp`, `call_minmax3`, `call_air_abs`, `call_abs_diff`, `call_fltIntr1`, `call_fltIntr2`, `call_fltIntr3`, `call_convert_ff`, `call_convert_if`, `call_convert_fi`, `call_convert_ii`, `call_median3`, `call_rotate`, `call_llvm_abs`, `call_sat_arith`, `call_hadd`, `call_mul_hi`, `call_mad_hi`, `call_norm_fc` | Prove mode's other integer obligations (no overflow of the wider product, shift amount below the width, exact shifts and divisions, nonzero divisor, no `INT_MIN / -1`) make the `IntSpec` result the value of the node it builds; the interpreter's `fshl`/`fshr`/min-max/`fma`/`expect`/`clamp`/`minmax3`/`air.abs`/`abs_diff`/`median3`/`rotate`/`llvm.abs`/saturating add-sub/`hadd`/`rhadd`/`mul_hi`/`mad_hi`/`normalize_function_constant_predicate`, `air.convert[.sat].*`, and exact scalar float intrinsics are the nodes it builds. |
-| `Prove/GroupLink.lean` | `Steps.trans`, `footprint_of_halt`, `load_run`, `store_run`, `next_step`, `next_load`, `next_store`, `next_barrier`, `next_done`, `go_lifetime`, `go_mem_zero`, `go_memset`, `go_memcpy_ss`, `go_memcpy_ps`, `go_memcpy_sp`, `answer_ok`, `dec_int`, `enc_int`, `dec_flt`, `enc_flt` | The interpreter's threads in the threadgroup model: solo runs with footprints, a load or store as its byte steps, `GroupEval.next` one evaluator step at a time (including `llvm.lifetime.*` on shared pointers via `go_lifetime`, zero-length `memset`/`memcpy`/`memmove` via `go_mem_zero`, and shared/mixed `memset`/`memcpy`/`memmove`), the codec on scalars as little-endian numbers. |
+| `Prove/GroupLink.lean` | `Steps.trans`, `footprint_of_halt`, `load_run`, `store_run`, `next_step`, `next_load`, `next_store`, `next_barrier`, `next_done`, `go_lifetime`, `go_mem_zero`, `go_memset`, `go_memcpy_ss`, `go_memcpy_ps`, `go_memcpy_sp`, `go_coll_barrier`, `go_coll_simd`, `answer_ok`, `dec_int`, `enc_int`, `dec_flt`, `enc_flt` | The interpreter's threads in the threadgroup model: solo runs with footprints, a load or store as its byte steps, `GroupEval.next` one evaluator step at a time (including `llvm.lifetime.*` on shared pointers via `go_lifetime`, zero-length `memset`/`memcpy`/`memmove` via `go_mem_zero`, shared/mixed `memset`/`memcpy`/`memmove`, and `simdgroup_barrier` / SIMD-group collectives via `go_coll_barrier` and `go_coll_simd`), the codec on scalars as little-endian numbers. |
 | `Prove/PrivSem.lean` | `priv_alloc_ok`, `priv_free_fold_ok`, `priv_lifetime_ok`, `ptrAddr_ok`, `pcmp_of_toAddr`, `priv_load_int`, `priv_load_flt`, `priv_store_int`, `priv_store_flt`, `priv_memset_ok`, `priv_memcpy_ok`, `priv_loadBytes_ok`, `priv_storeBytes_ok` | Thread-private `alloca` memory (`SPriv` vs `Concrete.Priv`): allocation, frame cleanup on return, private `llvm.lifetime.{start,end}`, pointer address comparison (`ptrAddr`/`Concrete.pcmp`), scalar private loads/stores, private `memset`/`memcpy`, and byte-array encoding/decoding across private and shared memory. |
+| `Prove/CodecSem.lean` | `codecSize_ok`, `decodeBytes_ok_codec`, `encodeBytes_ok_codec` | Composite vector (`<N x T>`, including packed `<N x i1>`) and aggregate (struct/array) byte encoding and decoding in `Prove/Codec.lean` match `Sem.Layout.decode` and `Sem.Layout.encode` (`Concrete.codec`). |
+| `Prove/SimdSem.lean` | `symCombine_ok`, `symCombine_sync` | Symbolic SIMD-group and quad-group collectives (`Prove/Simd.lean`: `simdgroup_barrier`, integer/float/vector reductions and prefix scans, votes/ballot/active-threads mask, `is_first`, broadcasts, shuffles, rotates, and fill ops) match `Sem.Group.collAll` (`Sem/Combine.lean`) on every active lane with `inactive = false` and `approx = false`. |
 | `Prove/Prune.lean` | `prune_sound`, `prune_wf` | The formula prove mode checks (the goal's cone of the DAG, `var` nodes plain unknowns) is well formed, and its validity gives the goal under every consistent valuation of the DAG. |
 | `Prove/DagSem.lean` | `evalV_cons`, `evalV_sub`, `node_val`, `bin_val`, `extract_val`, `concat_val`, `ite_val`, `all_val`, `eq_val`, `eqImm_val`, `addImm_val`, `opaque_val`, `inputByte_val`, `outByte_val` | Every term-builder step of prove mode extends the DAG and gives the value of its operation (rewrites, constant folding, hash-consing and an equality with a constant taken at a narrower width included), under the node values `Dag.evalV` gives for the bytes before and after the launch. |
-| `Prove/ExecSem.lean` | `step_sim` | **One symbolic step is `Sem.Eval.step`**: when prove mode's step succeeds and its obligations hold, the interpreter's step on a thread its symbolic thread stands for goes to the same place with registers, call stack and private memory that agree (including `alloca`, helper calls/returns, pointer `icmp`, symbolic `switch`, `memset`/`memcpy`/`memmove`, and shared-memory requests, barriers or returns). |
-| `Prove/RunSem.lean` | `thread_sim`, `gatherSel_ok`, `selOf_ok`, `scatterStore_ok`, `ex_scatter`, `wcond_fold_ok`, `exploreSwitch_sim`, `privScatterStore_ok`, `mergePriv_ok`, `mergeStack_ok` | One thread's barrier interval: the path of `explore` whose condition holds is the model thread's solo run (loads, gathers, constant stores, symbolic-offset scatter stores, private loads/stores, `memset`/`memcpy`/`memmove`, and symbolic `switch` forks), and the merged registers, call stack, private memory, bytes, write guards (`wcond`) and footprints are that path's; a gather's or scatter's per-element tests (`y = j - k` at the index's width, with wrap guard `j - k < 2 ^ aw`) hold uniquely for the element its offset accesses. |
-| `Prove/RunSemVal.lean` | `indexOf_val`, `scaledOf_val` | A computed offset `indexOf` reads as `(k + ext(y)) * n` has that value. |
-| `Prove/GroupSem.lean` | `runGroup_sim`, `runGroup_blocks`, `raceCheck_ok`, `symStart_ok` | The symbolic threadgroup run is the interpreter's sequential run `Phases.SeqRun` (linear-size symbolic write-write and write-read race check `raceCheck` passed, every access in bounds), ending with every thread returned and the memory the symbolic final bytes describe; without barriers it splits into the threadgroups. |
-| `Prove/Groups.lean` | `groupsFrom_runs`, `groupThreads_ok`, `memOK_dropTg` | Several threadgroups with barriers or threadgroup memory, run one after another (each from the device bytes the earlier ones left, its threadgroup memory unwritten), are each the interpreter's sequential run from the memory the one before left, every thread returning, the last leaving the memory the symbolic final bytes describe. |
-| `Prove/Sound.lean` | `prove_sound`, `symGoal_spec` | **Prove mode is sound**: when `proveCheck` answers PROVED, on every input with the launch's fixed bytes that meets the `require`s, every complete execution of every threadgroup (any schedule) has every thread return, ends where the sequential run ends, and leaves memory that meets the `ensure`s. |
+| `Prove/ExecSem.lean` | `step_sim` | **One symbolic step is `Sem.Eval.step`**: when prove mode's step succeeds and its obligations hold, the interpreter's step on a thread its symbolic thread stands for goes to the same place with registers, call stack and private memory that agree (including vectors/aggregates, `extractelement`/`insertelement`/`shufflevector`/`extractvalue`/`insertvalue`, `alloca`, helper calls/returns, pointer `icmp`, symbolic `switch`, `memset`/`memcpy`/`memmove`, and shared-memory requests, SIMD-group collectives, barriers or returns). |
+| `Prove/RunSem.lean` | `thread_sim`, `gatherSel_ok`, `selOf_ok`, `scatterStore_ok`, `ex_scatter`, `wcond_fold_ok`, `exploreSwitch_sim`, `privScatterStore_ok`, `mergePriv_ok`, `mergeStack_ok` | One thread's sub-round between synchronisation points: the path of `explore` whose condition holds is the model thread's solo run (scalar and vector/aggregate loads, gathers, constant stores, symbolic-offset scatter stores, private loads/stores, `memset`/`memcpy`/`memmove`, and symbolic `switch` forks), and the merged registers (including `.vec`/`.agg`), call stack, private memory, collective operands, bytes, write guards (`wcond`) and footprints are that path's; a gather's or scatter's per-element tests (`y = j - k` at the index's width, with wrap guard `j - k < 2 ^ aw`) hold uniquely for the element its offset accesses. |
+| `Prove/RunSemVal.lean` | `indexOf_val`, `scaledOf_val`, `gatherBytes_ok` | A computed offset `indexOf` reads as `(k + ext(y)) * n` has that value; multi-byte `gatherBytes` selects the matching candidate's byte array. |
+| `Prove/GroupSem.lean` | `runGroup_sim`, `runGroup_blocks`, `raceCheck_ok`, `symStart_ok`, `steps_to_xstar`, `combineTSum_ok`, `groupCollSpec_ok`, `fireCollGroup_ok`, `fireCollGroups_ok`, `runSubRound_sim`, `runEpochLoop_sim` | The symbolic threadgroup run is an instrumented phased run `Phases.Run` (resolving SIMD-group collective rounds per SIMD group inside each barrier interval, accumulating per-thread footprints across sub-rounds so `raceCheck` enforces `Phases.RaceFree` over the full barrier interval, every access in bounds), ending with every thread returned and the memory the symbolic final bytes describe; without barriers or collectives it splits into the threadgroups. |
+| `Prove/Groups.lean` | `groupsFrom_runs`, `groupThreads_ok`, `memOK_dropTg` | Several threadgroups with barriers, collectives or threadgroup memory, run one after another (each from the device bytes the earlier ones left, its threadgroup memory unwritten), are each a phased run `Phases.Run` from the memory the one before left, every thread returning, the last leaving the memory the symbolic final bytes describe. |
+| `Prove/Sound.lean` | `prove_sound`, `symGoal_spec` | **Prove mode is sound**: when `proveCheck` answers PROVED, on every input with the launch's fixed bytes that meets the `require`s, every complete execution of every threadgroup (any schedule, via `Phases.phased_det`) has every thread return, ends where the phased run ends, and leaves memory that meets the `ensure`s. |
 
 ### Coverage
 
@@ -3496,19 +3498,22 @@ bytes, and launches whose allocations differ from the engine's.
 kernel meets a user's spec for every input and every schedule: PROVED, REFUTED with inputs, or
 UNKNOWN. `lake exe proveCheck` does the work:
 
-* `Prove/Exec.lean`, `Prove/Run.lean`: the kernel's prepared code (`Sem.Eval.prepare` with
-  `Concrete.ops`, the code the concrete evaluator runs) on symbolic values, `Symb.Formula` nodes
-  over the input bytes (`Prove/Dag.lean`: hash-consed, constants folded, float operations as
-  unknowns named by operation and operands). Threads run one after another between barriers
-  (`Phases.SeqRun`'s order), forking at symbolic branches and merging the paths at the barrier;
-  poison and faults of the concrete step become obligations; the byte footprints of each
-  interval must not conflict (`SeqDRF`). A load at a computed offset `(k + ext(y)) * n`
-  (`indexOf`, any width of `y`, `zext` or `sext`) tests `y = j - k` at `y`'s width per element
-  `j` (`gatherSel`), and `Dag.eq` compares `x + c` or `zext x` with a constant at `x`'s width.
-  Without barriers and threadgroup memory the threads of all threadgroups run as one group;
-  otherwise the threadgroups run one after another (`Ctx.groupsFrom`), each on the device bytes
-  the earlier ones left, and no device byte one threadgroup writes may be read or written by
-  another (`Ctx.crossRace`).
+* `Prove/Exec.lean`, `Prove/Codec.lean`, `Prove/Simd.lean`, `Prove/Run.lean`: the kernel's
+  prepared code (`Sem.Eval.prepare` with `Concrete.ops`, the code the concrete evaluator runs) on
+  symbolic values (scalars, pointers, vectors, and aggregates), `Symb.Formula` nodes over the input
+  bytes (`Prove/Dag.lean`: hash-consed, constants folded, float operations as unknowns named by
+  operation and operands). Inside each barrier interval, threads run until they exit, reach a
+  barrier, or wait at a SIMD-group collective (`runEpochLoop`), forking at symbolic branches and
+  merging paths at synchronisation points; waiting SIMD groups fire deterministically via
+  `Prove/Simd.lean` (`symCombine`) and resume with per-thread footprints accumulated across the
+  entire barrier interval (`combineTSum`), so the interval's `raceCheck` enforces `Phases.RaceFree`.
+  Poison and faults of the concrete step become obligations. A load or store at a computed offset
+  `(k + ext(y)) * n` (`indexOf`, any width of `y`, `zext` or `sext`) tests `y = j - k` at `y`'s
+  width per element `j` (`gatherSel`), and `Dag.eq` compares `x + c` or `zext x` with a constant at
+  `x`'s width. Without barriers, collectives and threadgroup memory the threads of all threadgroups
+  run as one group; otherwise the threadgroups run one after another (`Ctx.groupsFrom`), each on the
+  device bytes the earlier ones left, and no device byte one threadgroup writes may be read or
+  written by another (`Ctx.crossRace`).
 * `Prove/Spec.lean`: the spec language and its meaning as nodes over the bytes before and after
   the launch. `Prove/Launch.lean`: memory set up as `lake exe leaneval` does, the symbolic
   launch, the concrete launch (`Sem.GroupEval` under `Sem.Group`'s default schedule), and
@@ -3520,14 +3525,17 @@ UNKNOWN. `lake exe proveCheck` does the work:
 **Proved** (`prove_sound`): a PROVED answer means that on every input that has the launch's
 fixed bytes and meets the `require`s, every complete execution of each threadgroup, under any
 schedule of the model (`Group.kernel` with the interpreter's threads `GroupEval.next`), ends with
-every thread returned at the end of the sequential run (whose accesses are all in bounds), and
+every thread returned at the end of the phased run (whose accesses are all in bounds), and
 the memory after the last threadgroup meets the `ensure`s. The chain: `step_sim` (one symbolic
-step is `Sem.Eval.step` with `Concrete.ops`), `thread_sim` (paths, loads, gathers, stores,
-merging), `runGroup_sim`/`runGroup_blocks`/`groupsFrom_runs` (the race check gives `SeqDRF`, so
-the run is `Phases.SeqRun`), `phased_seq_det` (every schedule ends there), `prune_sound` and
-`holds_of_check_simp` (the checked LRAT proof makes the goal true under the DAG's values,
-`evalV_cons`), and `copySpec_val` (the copied `ensure`s have the spec's values on the final
-bytes). `proveCheck` answers PROVED only after the check `proveOKSym` (`Prove/Goal.lean`) passes.
+step is `Sem.Eval.step` with `Concrete.ops`), `decodeBytes_ok_codec`/`encodeBytes_ok_codec`
+(vector/aggregate byte codec), `symCombine_ok` (SIMD-group and quad-group collectives match
+`Sem.Group.collAll`), `thread_sim` (paths, loads, gathers, stores, scatters, merging),
+`runGroup_sim`/`runGroup_blocks`/`groupsFrom_runs` (collective rounds via `runEpochLoop_sim` and
+the race check give `Phases.RaceFree`, so the run is `Phases.Run`), `phased_det` (every schedule
+ends there), `prune_sound` and `holds_of_check_simp` (the checked LRAT proof makes the goal true
+under the DAG's values, `evalV_cons`), and `copySpec_val` (the copied `ensure`s have the spec's
+values on the final bytes). `proveCheck` answers PROVED only after the check `proveOKSym`
+(`Prove/Goal.lean`) passes.
 
 **Trusted:** the spec's meaning is its elaboration (`Prove/Spec.lean`, `specPart`: the spec's
 DAG, on which `Requires` and `Ensures` are evaluated); the model of AIR (`Sem`) and its parser;

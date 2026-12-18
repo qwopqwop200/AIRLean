@@ -748,3 +748,18 @@ end AxiomAudit
   AIRLean.Prove.privScatterStore_ok
   AIRLean.Prove.mergePriv_ok
   AIRLean.Prove.mergeStack_ok
+  AIRLean.Prove.codecSize_ok
+  AIRLean.Prove.decodeBytes_ok_codec
+  AIRLean.Prove.encodeBytes_ok_codec
+  AIRLean.Prove.symCombine_ok
+  AIRLean.Prove.symCombine_sync
+  AIRLean.Prove.GroupLink.go_coll_barrier
+  AIRLean.Prove.GroupLink.go_coll_simd
+  AIRLean.Prove.gatherBytes_ok
+  AIRLean.Prove.steps_to_xstar
+  AIRLean.Prove.combineTSum_ok
+  AIRLean.Prove.groupCollSpec_ok
+  AIRLean.Prove.fireCollGroup_ok
+  AIRLean.Prove.fireCollGroups_ok
+  AIRLean.Prove.runSubRound_sim
+  AIRLean.Prove.runEpochLoop_sim

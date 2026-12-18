@@ -278,6 +278,101 @@ theorem gather_val {w cnt : Nat} {hitOf word : Nat → DM Arg}
       exact hp.2 V mf ((hc1.mono s1)) j0 hj0 (by omega) hh0 fun j hj hle' => hlt j hj (by omega)
   · exact ⟨fun j hj hle => by simp at hle; omega, fun V mf _ j0 hj0 hle => by simp at hle; omega⟩
 
+/-- Byte-wise gather (`gatherBytes`): for every byte `i < n`, produces the `i`-th byte of the
+first element `j0 < cnt` whose condition `Hit V j0` holds. -/
+theorem gatherBytes_ok {α : Type} {n cnt : Nat} {getByte : Nat → DM Arg} {hitOf : Nat → DM Arg}
+    {m0 : Group.Loc → UInt8} (Hit : (Nat → PBV) → Nat → Prop)
+    (Env : α → (Nat → PBV) → Prop) (B : α → (Nat → PBV) → Nat → Nat)
+    (hh : ∀ j d a d', (hitOf j).run d = .ok (a, d') → d.Sub d' ∧
+      ∀ V mf, d'.Cons V m0 mf → (holds V a ↔ Hit V j))
+    (hget : ∀ off d a d', (getByte off).run d = .ok (a, d') → d.Sub d' ∧
+      ∀ V mf, d'.Cons V m0 mf → ∀ x, Env x V → (a.val V 8).toNat = B x V off)
+    {d d' : Dag} {bs : Array Arg}
+    (h : (gatherBytes getByte n cnt hitOf).run d = .ok (bs, d')) :
+    bs.size = n ∧ d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → ∀ x, Env x V →
+      ∀ j0 < cnt, Hit V j0 → (∀ j < j0, ¬ Hit V j) →
+      ∀ i < n, (bs[i]!.val V 8).toNat = B x V (j0 * n + i) := by
+  unfold gatherBytes at h
+  obtain ⟨hits, d1, hhits, h1⟩ := DM.bind_ok h
+  obtain ⟨bsL, d2, hbsL, h2⟩ := DM.bind_ok h1
+  obtain ⟨rfl, rfl⟩ := DM.pure_ok h2
+  obtain ⟨s1, hlen1, vhits⟩ := DM.mapM_ok
+    (fun j a dd => ∀ V mf, dd.Cons V m0 mf → (holds V a ↔ Hit V j))
+    (fun j d a d' e => hh j d a d' e)
+    (fun _ _ _ _ hp hs V mf hc => hp V mf (hc.mono hs))
+    (List.range cnt) d hits d1 hhits
+  have hhitsA : ∀ j (hj : j < cnt), ∀ V mf, d1.Cons V m0 mf →
+      (holds V hits.toArray[j]! ↔ Hit V j) := by
+    intro j hj V mf hc
+    have h1' : j < hits.length := by rw [hlen1, List.length_range]; exact hj
+    rw [getElem!_pos hits.toArray j (by simpa using h1'), List.getElem_toArray]
+    have := vhits j h1' (by simpa using hj) V mf hc
+    simpa using this
+  have hmap : ∀ (is : List Nat) (dd : Dag) (bsL : List Arg) (dd' : Dag),
+      d1.Sub dd →
+      (is.mapM fun i =>
+        (List.range cnt).foldlM (fun acc jj => do
+          let j := cnt - 1 - jj
+          dm (·.ite 8 hits.toArray[j]! (← getByte (j * n + i)) acc)) (Arg.imm 0)).run dd = .ok (bsL, dd') →
+      dd.Sub dd' ∧ bsL.length = is.length ∧
+      ∀ k (h1 : k < bsL.length) (h2 : k < is.length),
+        ∀ V mf, dd'.Cons V m0 mf → ∀ x, Env x V →
+          ∀ j0 < cnt, Hit V j0 → (∀ j < j0, ¬ Hit V j) → (bsL[k].val V 8).toNat = B x V (j0 * n + is[k]) := by
+    intro is
+    induction is with
+    | nil =>
+      intro dd bsL dd' _ hnil
+      simp only [List.mapM_nil] at hnil
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hnil
+      exact ⟨Dag.Sub.refl _, rfl, fun _ h1 => absurd h1 (Nat.not_lt_zero _)⟩
+    | cons i is ih =>
+      intro dd bsL dd' hsub1 hcons
+      simp only [List.mapM_cons] at hcons
+      obtain ⟨b, db, hb, hrest⟩ := DM.bind_ok hcons
+      obtain ⟨bs1, dd2, hbs1, hpure⟩ := DM.bind_ok hrest
+      obtain ⟨rfl, rfl⟩ := DM.pure_ok hpure
+      have hfold := DM.foldlM_ok (List.range cnt)
+        (fun xs acc da => d1.Sub da ∧ ∀ V mf, da.Cons V m0 mf → ∀ x, Env x V →
+          ∀ j0 < cnt, cnt - xs.length ≤ j0 → Hit V j0 →
+          (∀ j < j0, cnt - xs.length ≤ j → ¬ Hit V j) → (acc.val V 8).toNat = B x V (j0 * n + i))
+        (fun xs jj rest acc da acc' da' hxs hp est => by
+          have hjj := range_elem hxs
+          have hlen : xs.length < cnt := by have := congrArg List.length hxs; simp at this; omega
+          obtain ⟨gb, db', e1, e2⟩ := DM.bind_ok est
+          obtain ⟨sb, vb⟩ := hget _ _ _ _ e1
+          obtain ⟨si, vi⟩ := ite_val (DM.dm_ok e2)
+          refine ⟨sb.trans si, hp.1.trans (sb.trans si), fun V mf hc x hx j0 hj0 hle hh0 hlt => ?_⟩
+          have hc1 := hc.mono si
+          have hhc := hhitsA (cnt - 1 - jj) (by omega) V mf (hc.mono (hp.1.trans (sb.trans si)))
+          rw [vi V m0 mf hc]
+          simp only [List.length_append, List.length_cons, List.length_nil] at hle hlt
+          subst hjj
+          by_cases hj : j0 = cnt - 1 - xs.length
+          · subst hj
+            have ht : holds V hits.toArray[cnt - 1 - xs.length]! := hhc.mpr hh0
+            simp only [holds] at ht
+            rw [ht, Bool.cond_true]
+            exact vb V mf hc1 x hx
+          · have hf : ¬ holds V hits.toArray[cnt - 1 - xs.length]! :=
+              fun ha => hlt _ (by omega) (by omega) (hhc.mp ha)
+            simp only [holds, Bool.not_eq_true] at hf
+            rw [hf, Bool.cond_false]
+            exact hp.2 V mf (hc1.mono sb) x hx j0 hj0 (by omega) hh0 fun j hj hle' => hlt j hj (by omega))
+        (List.range cnt) [] (Arg.imm 0) dd b db rfl
+        ⟨hsub1, fun _ _ _ _ _ _ _ hle => by simp at hle; omega⟩
+        hb
+      obtain ⟨srest, hlenr, vrest⟩ := ih db bs1 dd' hfold.2.1 hbs1
+      refine ⟨hfold.1.trans srest, by simp [hlenr], fun k h1 h2 V mf hc x hx j0 hj0 hh0 hlt => ?_⟩
+      cases k with
+      | zero => exact hfold.2.2 V mf (hc.mono srest) x hx j0 hj0 (by simp) hh0 fun j hj _ => hlt j hj
+      | succ k => exact vrest k (Nat.lt_of_succ_lt_succ h1) (Nat.lt_of_succ_lt_succ h2) V mf hc x hx j0 hj0 hh0 hlt
+  obtain ⟨s2, hlen2, vbs⟩ := hmap (List.range n) d1 bsL d' (Dag.Sub.refl _) hbsL
+  refine ⟨by simp [hlen2], s1.trans s2, fun V mf hc x hx j0 hj0 hh0 hlt i hi => ?_⟩
+  have hi' : i < bsL.length := by rw [hlen2, List.length_range]; exact hi
+  rw [getElem!_pos bsL.toArray i (by simpa using hi'), List.getElem_toArray]
+  have := vbs i hi' (by simpa using hi) V mf hc x hx j0 hj0 hh0 hlt
+  simpa using this
+
 /-- `chain` gives the value of the first path whose condition holds (the last one's condition
 is not read). -/
 theorem chain_val {w : Nat} {cs vs : Array Arg} (hn : 0 < vs.size) {d d' : Dag} {r : Arg}
@@ -336,13 +431,59 @@ theorem runSM_ok {α : Type} {m : SM α} {obls obls' : Array (Arg × String)} {a
     exact hm
   · exact (DM.throw_ok h2).elim
 
-theorem SV.eq_of_beq {a b : SV} (h : (a == b) = true) : a = b := by
-  cases a <;> cases b <;> simp_all [BEq.beq, instBEqSV.beq]
-  rename_i k1 _ k2 _
-  cases k1 <;> cases k2 <;> simp_all [instBEqFKind.beq] <;> exact absurd h.1 (by decide)
+mutual
+theorem SV.eq_of_beq : ∀ {a b : SV}, (a == b) = true → a = b
+  | .int w1 a1, .int w2 a2, h => by
+    change SV.beq (.int w1 a1) (.int w2 a2) = true at h
+    simp only [SV.beq, Bool.and_eq_true, beq_iff_eq] at h
+    rw [h.1, h.2]
+  | .flt k1 a1, .flt k2 a2, h => by
+    change SV.beq (.flt k1 a1) (.flt k2 a2) = true at h
+    simp only [SV.beq, Bool.and_eq_true] at h
+    have hk : k1 = k2 := by
+      cases k1 <;> cases k2 <;> first | rfl | exact absurd h.1 (by decide)
+    have ha : a1 = a2 := by
+      have h2 := h.2
+      simp only [beq_iff_eq] at h2
+      exact h2
+    rw [hk, ha]
+  | .ptr s1 l1 o1, .ptr s2 l2 o2, h => by
+    change SV.beq (.ptr s1 l1 o1) (.ptr s2 l2 o2) = true at h
+    simp only [SV.beq, Bool.and_eq_true, beq_iff_eq] at h
+    rw [h.1.1, h.1.2, h.2]
+  | .vec xs, .vec ys, h => by
+    simp only [BEq.beq, SV.beq] at h
+    exact congrArg SV.vec (SV.beqList_eq h)
+  | .agg xs, .agg ys, h => by
+    simp only [BEq.beq, SV.beq] at h
+    exact congrArg SV.agg (SV.beqList_eq h)
+  | .unset, .unset, _ => rfl
+  | .int _ _, .flt _ _, h | .int _ _, .ptr _ _ _, h | .int _ _, .vec _, h | .int _ _, .agg _, h | .int _ _, .unset, h
+  | .flt _ _, .int _ _, h | .flt _ _, .ptr _ _ _, h | .flt _ _, .vec _, h | .flt _ _, .agg _, h | .flt _ _, .unset, h
+  | .ptr _ _ _, .int _ _, h | .ptr _ _ _, .flt _ _, h | .ptr _ _ _, .vec _, h | .ptr _ _ _, .agg _, h | .ptr _ _ _, .unset, h
+  | .vec _, .int _ _, h | .vec _, .flt _ _, h | .vec _, .ptr _ _ _, h | .vec _, .agg _, h | .vec _, .unset, h
+  | .agg _, .int _ _, h | .agg _, .flt _ _, h | .agg _, .ptr _ _ _, h | .agg _, .vec _, h | .agg _, .unset, h
+  | .unset, .int _ _, h | .unset, .flt _ _, h | .unset, .ptr _ _ _, h | .unset, .vec _, h | .unset, .agg _, h => by
+    simp [BEq.beq, SV.beq] at h
 
-theorem PEnd.eq_of_beq {a b : PEnd} (h : (a == b) = true) : a = b := by
-  cases a <;> cases b <;> simp_all [BEq.beq, instBEqPEnd.beq]
+theorem SV.beqList_eq : ∀ {xs ys : List SV}, SV.beq.beqList xs ys = true → xs = ys
+  | [], [], _ => rfl
+  | x :: xs, y :: ys, h => by
+    simp only [SV.beq.beqList, Bool.and_eq_true] at h
+    rw [SV.eq_of_beq h.1, SV.beqList_eq h.2]
+  | [], _ :: _, h | _ :: _, [], h => by simp [SV.beq.beqList] at h
+end
+
+theorem PEnd.sameStop_spec {a b : PEnd} (h : a.sameStop b = true) :
+    (∃ p l pc, a = .barrier p l pc ∧ b = .barrier p l pc) ∨
+    (∃ s p c a1 a2 d pc, a = .coll s p c a1 d pc ∧ b = .coll s p c a2 d pc ∧ a1.size = a2.size) ∨
+    (a = .done ∧ b = .done) := by
+  cases a <;> cases b <;> simp [PEnd.sameStop] at h
+  · obtain ⟨⟨rfl, rfl⟩, rfl⟩ := h
+    exact .inl ⟨_, _, _, rfl, rfl⟩
+  · obtain ⟨⟨⟨⟨⟨rfl, rfl⟩, rfl⟩, hsz⟩, rfl⟩, rfl⟩ := h
+    exact .inr (.inl ⟨_, _, _, _, _, _, _, rfl, rfl, hsz⟩)
+  · exact .inr (.inr ⟨rfl, rfl⟩)
 
 /-! ## Nodes of the DAG -/
 

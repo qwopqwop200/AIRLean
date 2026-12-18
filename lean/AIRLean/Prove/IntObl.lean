@@ -655,7 +655,7 @@ private theorem dropPrefix_append_eq (p r : String) :
       exact String.toList_inj.mp this
     simp [String.dropPrefix?, String.Slice.dropPrefix?, h, ht.copy_sliceFrom_eq, h3]
 
-private theorem stripPrec_not_special {fam : String}
+theorem stripPrec_not_special {fam : String}
     (h : Float.stripPrec fam ∈ ["fabs", "round", "floor", "ceil", "trunc", "rint", "saturate",
       "sqrt", "fmin", "fmax", "fdim", "fmod", "step", "divide", "fmax3", "fmin3", "fmedian3",
       "clamp"]) :
@@ -860,7 +860,7 @@ theorem call_fltIntr3 {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String
           · cases h
   · cases h
 
-private theorem convertOf_split {name : String} {sat : Bool} {dk dt sk : String}
+theorem convertOf_split {name : String} {sat : Bool} {dk dt sk : String}
     (h : Prove.convertOf name = some (sat, dk, dt, sk)) :
     ∃ rest st, name.splitOn "." = "air" :: "convert" :: rest ∧
       ((sat = true ∧ rest = ["sat", dk, dt, sk, st]) ∨

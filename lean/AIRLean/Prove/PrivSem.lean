@@ -22,7 +22,7 @@ private theorem sm_bind_ok {α β : Type} {x : SM α} {f : α → SM β} {s s'' 
   | error e => rw [hx] at h; cases h
   | ok p => rw [hx] at h; exact ⟨p.1, p.2, rfl, h⟩
 
-private theorem nat_foldM_ok {α : Type} (n : Nat) (f : (i : Nat) → i < n → α → R α)
+theorem nat_foldM_ok {α : Type} (n : Nat) (f : (i : Nat) → i < n → α → R α)
     (P : Nat → α → Prop)
     (hstep : ∀ i (hi : i < n) a, P i a → ∃ a', f i hi a = .ok a' ∧ P (i + 1) a')
     (a0 : α) (h0 : P 0 a0) : ∃ a', n.foldM f a0 = .ok a' ∧ P n a' := by

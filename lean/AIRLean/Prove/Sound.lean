@@ -22,9 +22,10 @@ keep a node's value at its own width).
 The proof: under the node values `V` of the final DAG for the bytes before the launch (and any
 after it), the goal holds (`goal_holds`), the `require`s hold (they are the spec DAG's values),
 so the obligations and the copies of the `ensure`s hold. The obligations give the threadgroups'
-sequential runs (`launch_runs`: `runGroup_sim` for one threadgroup, `runGroup_blocks` for
-several without barriers, `groupsFrom_runs` for several with barriers), `phased_seq_det` makes every complete execution end where they end, and the final
-bytes they describe make each copy of a spec node have its value (`copySpec_val`).
+phased runs (`launch_runs`: `runGroup_sim` for one threadgroup, `runGroup_blocks` for
+several without barriers or collectives, `groupsFrom_runs` for several with barriers), `phased_det`
+makes every complete execution end where they end, and the final bytes they describe make each copy
+of a spec node have its value (`copySpec_val`).
 -/
 
 namespace AIRLean.Prove
@@ -47,13 +48,13 @@ def Ensures (s : Sym) (m0 mf : Loc → UInt8) : Prop :=
 theorem symGoal_spec {c : Ctx} {s : Sym} (hs : symGoal c = .ok s) :
     (specPart c).run default = .ok ((s.reqs, s.nReq, s.ens), s.specDag) := (symGoal_parts hs).1
 
-/-- The threadgroups' sequential runs, from the symbolic launch. -/
+/-- The threadgroups' phased runs, from the symbolic launch. -/
 theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
     (h : (symLaunch c).run d = .ok (res, d')) {m0 : Loc → UInt8} (hfix : c.Fixed m0) :
     d.Sub d' ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
       ∃ ms' : Nat → Loc → UInt8, ms' 0 = m0 ∧ MemOK V m0 c.isTg res.mem.get? (ms' c.groups.size) ∧
         ∀ g < c.groups.size, ∃ fin, fin.2 = ms' (g + 1) ∧
-          SeqRunIn (InB { sizes := c.sizes, cap := c.cap }) (c.kernelOf M g) (c.start M g) (ms' g)
+          RunIn (InB { sizes := c.sizes, cap := c.cap }) (c.kernelOf M g) (c.start M g) (ms' g)
             fin ∧ ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩ := by
   obtain ⟨hcap, hS, hcase⟩ := symLaunch_parts h
   have hinit := initByte_ok hfix
@@ -78,7 +79,7 @@ theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
       rw [hsz, sum_one groupSize (by simpa using hG), getElem!_pos c.groups 0 (by omega)]
       rfl
     rw [hn] at hr hdone
-    obtain ⟨fin', hr', h2, h1⟩ := seqRunIn_congr hr (c.start M 0) (fun i hi => by
+    obtain ⟨fin', hr', h2, h1⟩ := runIn_congr hr (c.start M 0) (fun i hi => by
       have hi : i < groupSize c.groups[0]! := by simpa [kernel] using hi
       have := thAt_eq c (g := 0) (j := i) (by omega)
         (by rwa [getElem!_pos c.groups 0 (by omega)] at hi)
@@ -91,7 +92,7 @@ theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
     rw [h1 j (by simpa [kernel] using hj)]
     exact hdone j hj
   · obtain ⟨hsub, hsim⟩ := runGroup_blocks (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit hrg
-      (hint hG)
+      (hint hG).1 (hint hG).2
     refine ⟨hsub, fun V mf hV hobl => ?_⟩
     obtain ⟨ms', h0, hmem, hblk⟩ := hsim V mf hV hobl c.thAt m0 (fun j hj => hthok V j hj)
       (memOK_init V m0 c.isTg) (c.groups.toList.map groupSize) hsz.symm
@@ -101,7 +102,7 @@ theorem launch_runs {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited M]
     have hn : (c.groups.toList.map groupSize)[g]'(by simpa using hg) = groupSize c.groups[g]! := by
       simp [getElem!_pos c.groups g hg]
     rw [hn] at hr hdone
-    obtain ⟨fin', hr', h2', h1⟩ := seqRunIn_congr hr (c.start M g) (fun i hi => by
+    obtain ⟨fin', hr', h2', h1⟩ := runIn_congr hr (c.start M g) (fun i hi => by
       have hi : i < groupSize c.groups[g]! := by simpa [kernel] using hi
       have := thAt_eq c (g := g) (j := i) hg (by rwa [getElem!_pos c.groups g hg] at hi)
       rw [this]; rfl)
@@ -117,7 +118,7 @@ theorem prove_sound {c : Ctx} {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.
     (hrun : ∀ g < c.groups.size, ∃ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d ∧
       (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) ∧ d.2 = ms (g + 1)) :
     (∀ g < c.groups.size,
-      (∃ fin, SeqRunIn (InB { sizes := c.sizes, cap := c.cap }) (c.kernelOf M g) (c.start M g)
+      (∃ fin, RunIn (InB { sizes := c.sizes, cap := c.cap }) (c.kernelOf M g) (c.start M g)
         (ms g) fin) ∧
       ∀ d, Star (PStep (c.kernelOf M g)) (c.start M g, ms g) d →
         (∀ j ∈ (c.kernelOf M g).ids, (c.kernelOf M g).step (d.1 j) = .halt) →

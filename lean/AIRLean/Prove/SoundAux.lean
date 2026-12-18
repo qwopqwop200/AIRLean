@@ -9,8 +9,8 @@ import AIRLean.Prove.Goal
   node values), with `prune_goal_before` (a well-formed pruned formula has its goal in the DAG);
 * node values: `evalArr_size`, `evalV_past`, `evalV_var` (a `var` node that is neither an
   output nor opaque does not depend on the bytes after the launch), `wfB_sub`;
-* sequential runs depend only on the threads' starts (`seqRunIn_congr`), a threadgroup of no
-  thread changes nothing (`seqRunIn_nil`, `star_nil`), and `group_end` (`phased_seq_det`);
+* phased runs depend only on the threads' starts (`runIn_congr`), a threadgroup of no
+  thread changes nothing (`runIn_nil`, `star_nil`), and `group_end` (`phased_det`);
 * the launch's threads (`symThreads_ok`: each symbolic start stands for its scheduler thread
   `Ctx.thAt`, the flattened (threadgroup, thread) list `Ctx.pairs`) and bytes (`initByte_ok`);
 * the copy of the spec's DAG (`copySpec_val`): when the spec's DAG reads each node at most at its
@@ -95,7 +95,7 @@ theorem symLaunch_parts {c : Ctx} {d d' : Dag} {res : GRes} (h : (symLaunch c).r
     0 < c.cap ∧ (∀ k S, c.sizes.get? k = some S → S ≤ 2 ^ 63) ∧
     ((∃ th0, c.symThreads = .ok th0 ∧
       (runGroup c.code { sizes := c.sizes, cap := c.cap } c.initByte th0).run d = .ok (res, d') ∧
-      (c.groups.size ≠ 1 → res.intervals = 1)) ∨
+      (c.groups.size ≠ 1 → res.intervals = 1 ∧ res.usedColl = false)) ∨
      ∃ fps, (c.groupsFrom { sizes := c.sizes, cap := c.cap } c.groups.size 0
        { mem := {}, obls := #[], intervals := 0 } #[]).run d = .ok ((res, fps), d')) := by
   unfold symLaunch at h
@@ -132,7 +132,8 @@ theorem symLaunch_parts {c : Ctx} {d d' : Dag} {res : GRes} (h : (symLaunch c).r
       rename_i hint
       obtain ⟨rfl, rfl⟩ := pure_ok k4
       refine ⟨ths, hths, h4, fun hne => ?_⟩
-      simp only [bne_iff_ne, ne_eq, Bool.and_eq_true, not_and, Decidable.not_not] at hint
+      simp only [bne_iff_ne, ne_eq, Bool.and_eq_true, Bool.or_eq_true, not_and, not_or,
+        Decidable.not_not, Bool.not_eq_true] at hint
       exact hint hne
     · obtain ⟨_, _, h0, -⟩ := dm_bind_ok h; exact (throw_ok h0).elim
 
@@ -310,7 +311,7 @@ theorem goal_holds {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
     exact prune_sound s.dag.nodes s.goal V (wfB_before hwf) (prune_goal_before hpwf)
       (fun k hk => (hV k hk).1) (fun k hk hv => (hV k hk).2.1 hv) hall
 
-/-! ## Sequential runs depend only on the threads' starts -/
+/-! ## Phased runs depend only on the threads' starts -/
 
 section
 variable {σ T C R : Type}
@@ -318,22 +319,18 @@ variable {σ T C R : Type}
 /-- `S` on `ids`, `S0` elsewhere. -/
 def mixS (ids : List Nat) (S S0 : Nat → σ) (j : Nat) : σ := if j ∈ ids then S j else S0 j
 
-theorem seq_congr {step : σ → Act σ Loc UInt8} {S0 S0' : Nat → σ} {l : List Nat}
-    {m M : Loc → UInt8} {starts : List (Nat × (Loc → UInt8))} (h : Seq step S0 l m starts M)
-    (he : ∀ i ∈ l, S0' i = S0 i) : Seq step S0' l m starts M := by
-  induction h with
-  | nil => exact .nil _
-  | @cons i rest M0 M1 M2 k s starts h1 h2 _ ih =>
-    refine .cons (k := k) (by rw [he i (by simp)]; exact h1) h2
-      (ih fun j hj => he j (by simp [hj]))
+theorem part_mixS {K : Kernel σ Loc UInt8 Nat T C R Nat} {S S0' : Nat → σ} {g : Nat} :
+    part K (mixS K.ids S S0') g = part K S g := by
+  funext j; unfold part mixS
+  by_cases hj : j ∈ K.ids <;> simp [hj]
 
-theorem reach_congr {step : σ → Act σ Loc UInt8} {ids : List Nat} {c d : Config σ Loc UInt8 Nat}
-    (h : Reach step ids c d) : ∀ S0' : Nat → σ, (∀ i ∈ ids, S0' i = c.1 i) →
-      Reach step ids (S0', c.2) (mixS ids d.1 S0', d.2) := by
+theorem xstar_congr {K : Kernel σ Loc UInt8 Nat T C R Nat} {c d : XCfg σ Loc UInt8 T C Nat}
+    (h : XStar K c d) : ∀ S0' : Nat → σ, (∀ i ∈ K.ids, S0' i = c.S i) →
+      XStar K ⟨S0', c.m, c.H⟩ ⟨mixS K.ids d.S S0', d.m, d.H⟩ := by
   induction h with
   | refl =>
     intro S0' he
-    have : mixS ids c.1 S0' = S0' := by
+    have : mixS K.ids c.S S0' = S0' := by
       funext j; unfold mixS; split
       · rename_i hj; exact (he j hj).symm
       · rfl
@@ -342,65 +339,93 @@ theorem reach_congr {step : σ → Act σ Loc UInt8} {ids : List Nat} {c d : Con
     intro S0' he
     have ih := ih S0' he
     cases hs with
-    | @rd S m i a k hi hk =>
-      have : mixS ids (upd S i (k (m a))) S0' = upd (mixS ids S S0') i (k (m a)) := by
+    | @rd S m H i a k hi hk =>
+      have : mixS K.ids (upd S i (k (m a))) S0' = upd (mixS K.ids S S0') i (k (m a)) := by
         funext j; unfold mixS upd; by_cases hj : j = i
         · subst hj; simp [hi]
         · simp [hj]
       rw [this]
       exact .tail ih (.rd hi (by simp only [mixS, hi, ite_true]; exact hk))
-    | @wr S m i a v n hi hk =>
-      have : mixS ids (upd S i n) S0' = upd (mixS ids S S0') i n := by
+    | @wr S m H i a v n hi hk =>
+      have : mixS K.ids (upd S i n) S0' = upd (mixS K.ids S S0') i n := by
         funext j; unfold mixS upd; by_cases hj : j = i
         · subst hj; simp [hi]
         · simp [hj]
       rw [this]
       exact .tail ih (.wr hi (by simp only [mixS, hi, ite_true]; exact hk))
+    | @coll S m H g t hex hall =>
+      have hfire : mixS K.ids (fire K S g t) S0' = fire K (mixS K.ids S S0') g t := by
+        funext j; unfold fire; rw [part_mixS]
+        by_cases hj : j ∈ K.ids
+        · simp only [mixS, hj, ite_true]
+        · have hp : part K S g j = none := part_none_of_not K (fun h => hj h.1)
+          simp only [hp, mixS, hj, ite_false]
+      have hfireH : fireH K (mixS K.ids S S0') H g t = fireH K S H g t := by
+        funext j; unfold fireH; rw [part_mixS]
+      rw [hfire, ← hfireH]
+      refine .tail ih (.coll ?_ ?_)
+      · obtain ⟨j, hj, hg, c', k', hst⟩ := hex
+        exact ⟨j, hj, hg, c', k', by simp only [mixS, hj, ite_true]; exact hst⟩
+      · intro j hj hg
+        simp only [mixS, hj, ite_true]
+        exact hall j hj hg
 
-theorem seqRunIn_congr {B : Loc → Prop} {K : Kernel σ Loc UInt8 Nat T C R Nat} {S0 : Nat → σ}
-    {m : Loc → UInt8} {fin : Config σ Loc UInt8 Nat} (h : SeqRunIn B K S0 m fin) :
+theorem runIn_congr {B : Loc → Prop} {K : Kernel σ Loc UInt8 Nat T C R Nat} {S0 : Nat → σ}
+    {m : Loc → UInt8} {fin : Config σ Loc UInt8 Nat} (h : RunIn B K S0 m fin) :
     ∀ S0' : Nat → σ, (∀ i ∈ K.ids, S0' i = S0 i) →
-      ∃ fin', SeqRunIn B K S0' m fin' ∧ fin'.2 = fin.2 ∧ ∀ i ∈ K.ids, fin'.1 i = fin.1 i := by
+      ∃ fin', RunIn B K S0' m fin' ∧ fin'.2 = fin.2 ∧ ∀ i ∈ K.ids, fin'.1 i = fin.1 i := by
   induction h with
-  | @last S0 m0 M starts S' hseq hdrf hin hR hh =>
+  | @last S0 m0 c hx hh hrf hin =>
     intro S0' he
-    have hids := seq_ids _ _ hseq
-    have hst : ∀ q ∈ starts, S0' q.1 = S0 q.1 := fun q hq =>
-      he q.1 (by rw [← hids]; exact List.mem_map_of_mem hq)
-    refine ⟨(mixS K.ids S' S0', M), .last (seq_congr hseq he) ?_ ?_
-      (reach_congr hR S0' he) ?_, rfl, fun i hi => by simp [mixS, hi]⟩
-    · intro p hp q hq hpq a hw
-      rw [hst p hp] at hw; rw [hst q hq]
-      exact hdrf p hp q hq hpq a hw
-    · intro q hq a ha
-      rw [hst q hq] at ha
-      exact hin q hq a ha
+    have hx' : XStar K (XCfg.start S0' m0) ⟨mixS K.ids c.S S0', c.m, c.H⟩ :=
+      xstar_congr hx S0' he
+    have hhw : ∀ i ∈ K.ids, ∀ a, HWrites K S0' m0 i (c.H i) a ↔ HWrites K S0 m0 i (c.H i) a :=
+      fun i hi a => by simp only [HWrites, he i hi]
+    have hhr : ∀ i ∈ K.ids, ∀ a, HReads K S0' m0 i (c.H i) a ↔ HReads K S0 m0 i (c.H i) a :=
+      fun i hi a => by simp only [HReads, he i hi]
+    refine ⟨(mixS K.ids c.S S0', c.m), .last ⟨mixS K.ids c.S S0', c.m, c.H⟩ hx' ?_ ?_ ?_,
+      rfl, fun i hi => by simp [mixS, hi]⟩
     · intro i hi; simp only [mixS, hi, ite_true]; exact hh i hi
-  | @next S0 m0 M starts S' t fin hseq hdrf hin hR hb _ ih =>
+    · intro i hi j hj hij a hw
+      have ⟨h1, h2⟩ := hrf i hi j hj hij a ((hhw i hi a).mp hw)
+      exact ⟨fun hr => h1 ((hhr j hj a).mp hr), fun hw' => h2 ((hhw j hj a).mp hw')⟩
+    · intro i hi a ha
+      exact hin i hi a (ha.imp (hhw i hi a).mp (hhr i hi a).mp)
+  | @next S0 m0 fin c t hx hb hrf hin _ ih =>
     intro S0' he
-    have hids := seq_ids _ _ hseq
-    have hst : ∀ q ∈ starts, S0' q.1 = S0 q.1 := fun q hq =>
-      he q.1 (by rw [← hids]; exact List.mem_map_of_mem hq)
-    have hbf : ∀ i ∈ K.ids, barFire K (mixS K.ids S' S0') i = barFire K S' i := by
+    have hx' : XStar K (XCfg.start S0' m0) ⟨mixS K.ids c.S S0', c.m, c.H⟩ :=
+      xstar_congr hx S0' he
+    have hhw : ∀ i ∈ K.ids, ∀ a, HWrites K S0' m0 i (c.H i) a ↔ HWrites K S0 m0 i (c.H i) a :=
+      fun i hi a => by simp only [HWrites, he i hi]
+    have hhr : ∀ i ∈ K.ids, ∀ a, HReads K S0' m0 i (c.H i) a ↔ HReads K S0 m0 i (c.H i) a :=
+      fun i hi a => by simp only [HReads, he i hi]
+    have hbf : ∀ i ∈ K.ids, barFire K (mixS K.ids c.S S0') i = barFire K c.S i := by
       intro i hi; simp [barFire, mixS, hi]
     obtain ⟨fin', h1, h2, h3⟩ := ih _ hbf
-    refine ⟨fin', .next (t := t) (seq_congr hseq he) ?_ ?_ (reach_congr hR S0' he) ?_ h1, h2, h3⟩
-    · intro p hp q hq hpq a hw
-      rw [hst p hp] at hw; rw [hst q hq]
-      exact hdrf p hp q hq hpq a hw
-    · intro q hq a ha
-      rw [hst q hq] at ha
-      exact hin q hq a ha
+    refine ⟨fin', .next ⟨mixS K.ids c.S S0', c.m, c.H⟩ t hx' ?_ ?_ ?_ h1, h2, h3⟩
     · intro i hi; simp only [mixS, hi, ite_true]; exact hb i hi
+    · intro i hi j hj hij a hw
+      have ⟨h1, h2⟩ := hrf i hi j hj hij a ((hhw i hi a).mp hw)
+      exact ⟨fun hr => h1 ((hhr j hj a).mp hr), fun hw' => h2 ((hhw j hj a).mp hw')⟩
+    · intro i hi a ha
+      exact hin i hi a (ha.imp (hhw i hi a).mp (hhr i hi a).mp)
 
-theorem seqRunIn_nil {B : Loc → Prop} {K : Kernel σ Loc UInt8 Nat T C R Nat} (hK : K.ids = [])
-    {S0 : Nat → σ} {m : Loc → UInt8} {fin : Config σ Loc UInt8 Nat} (h : SeqRunIn B K S0 m fin) :
+theorem xstar_nil {K : Kernel σ Loc UInt8 Nat T C R Nat} (hK : K.ids = [])
+    {c d : XCfg σ Loc UInt8 T C Nat} (h : XStar K c d) : d.m = c.m := by
+  induction h with
+  | refl => rfl
+  | tail _ hs ih =>
+    cases hs with
+    | rd hi => rw [hK] at hi; cases hi
+    | wr hi => rw [hK] at hi; cases hi
+    | coll hx => obtain ⟨j, hj, -⟩ := hx; rw [hK] at hj; cases hj
+
+theorem runIn_nil {B : Loc → Prop} {K : Kernel σ Loc UInt8 Nat T C R Nat} (hK : K.ids = [])
+    {S0 : Nat → σ} {m : Loc → UInt8} {fin : Config σ Loc UInt8 Nat} (h : RunIn B K S0 m fin) :
     fin.2 = m := by
   induction h with
-  | last hseq =>
-    rw [hK] at hseq; cases hseq; rfl
-  | next hseq _ _ _ _ _ ih =>
-    rw [hK] at hseq; cases hseq; exact ih
+  | last c hx => exact xstar_nil hK hx
+  | next c _ hx _ _ _ _ ih => exact ih.trans (xstar_nil hK hx)
 
 theorem star_nil {K : Kernel σ Loc UInt8 Nat T C R Nat} (hK : K.ids = [])
     {c d : Config σ Loc UInt8 Nat} (h : Star (PStep K) c d) : d.2 = c.2 := by
@@ -417,10 +442,10 @@ theorem star_nil {K : Kernel σ Loc UInt8 Nat T C R Nat} (hK : K.ids = [])
 
 end
 
-/-- A threadgroup's complete executions end where its sequential run ends. -/
+/-- A threadgroup's complete executions end where its phased run ends. -/
 theorem group_end {M : Type} [Inhabited M] {nx : CTh → Group.Yield CTh M} {n : Nat}
     {B : Loc → Prop} {S0 : Nat → MTh CTh M} {m : Loc → UInt8}
-    {fin : Config (MTh CTh M) Loc UInt8 Nat} (hr : SeqRunIn B (kernel nx n) S0 m fin)
+    {fin : Config (MTh CTh M) Loc UInt8 Nat} (hr : RunIn B (kernel nx n) S0 m fin)
     (hdone : ∀ j < n, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) {d : Config (MTh CTh M) Loc UInt8 Nat}
     (hd : Star (PStep (kernel nx n)) (S0, m) d)
     (hh : ∀ j ∈ (kernel nx n).ids, (kernel nx n).step (d.1 j) = .halt) :
@@ -428,10 +453,9 @@ theorem group_end {M : Type} [Inhabited M] {nx : CTh → Group.Yield CTh M} {n :
   cases n with
   | zero =>
     refine ⟨fun j hj => absurd hj (Nat.not_lt_zero _), ?_⟩
-    rw [star_nil rfl hd, seqRunIn_nil rfl hr]
+    rw [star_nil rfl hd, runIn_nil rfl hr]
   | succ n =>
-    have := phased_seq_det (kernel nx (n + 1)) (by simp [kernel]) (List.nodup_range)
-      hr.seqRun d hd hh
+    have := phased_det (kernel nx (n + 1)) (by simp [kernel]) hr.run d hd hh
     subst this
     exact ⟨hdone, rfl⟩
 

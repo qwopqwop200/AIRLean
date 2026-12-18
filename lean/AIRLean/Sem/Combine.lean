@@ -437,7 +437,8 @@ def collAll (c : Coll) (act : Array (Option (Array Val))) : R (Array Out) := do
     | .ballot w | .activeMask w =>
       let mut bits : UInt64 := 0
       for l in lanes do
-        if c.kind == .activeMask w || (← truthy (← arg l 0)) then
+        let onBit ← if c.kind == .activeMask w then pure true else truthy (← arg l 0)
+        if onBit then
           bits := bits ||| ((1 : UInt64) <<< (l - g).toUInt64)
       for l in lanes do outs := outs.set! l { val := .int w (bits &&& mask w) }
     | .isFirst =>

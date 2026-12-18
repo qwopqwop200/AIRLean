@@ -94,15 +94,18 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
 
 ## How it works
 
-1. **Symbolic evaluation** (`lean/AIRLean/Prove/{Exec,Run}.lean`). The kernel's code, as
+1. **Symbolic evaluation** (`lean/AIRLean/Prove/{Exec,Codec,Simd,Run}.lean`). The kernel's code, as
    `Sem.Eval.prepare` lays it out for the concrete evaluator, runs one instruction at a time on
-   symbolic values: bit-vector terms over the input bytes (`Symb.Formula` nodes, shared by
-   construction). Float operations are unknowns of the formula named by their operation and
-   operands, so equal float expressions are equal terms. A branch on a symbolic condition forks
-   the thread; the paths are merged at the next barrier. Threads run one after another between
-   barriers, the order `Phases.SeqRun` uses. What the concrete step would turn into poison or a
-   fault (a signed overflow under `nsw`, a shift by the width, a division by zero, an access out
-   of bounds) becomes an **obligation** that must hold. A load or store at a computed offset
+   symbolic values (scalars, pointers, vectors, and aggregates): bit-vector terms over the input
+   bytes (`Symb.Formula` nodes, shared by construction). Float operations are unknowns of the
+   formula named by their operation and operands, so equal float expressions are equal terms. A
+   branch on a symbolic condition forks the thread; the paths are merged at the next barrier or
+   SIMD-group collective. Inside each barrier interval, threads run until they exit, reach a
+   barrier, or arrive at a SIMD-group collective (`runEpochLoop`), and waiting SIMD groups fire
+   deterministically via `Prove/Simd.lean` (`symCombine`) without ending the race-check epoch. What
+   the concrete step would turn into poison or a fault (a signed overflow under `nsw`, a shift by
+   the width, a division by zero, an access out of bounds, or reading an inactive lane in a SIMD
+   shuffle) becomes an **obligation** that must hold. A load or store at a computed offset
    `(k + ext(y)) * size` (element `size` a power of two), with `y` an index of any width extended
    by `zext` or `sext`, accesses element `j` when `y = j - k` at `y`'s own width (with `j - k < 2 ^ width`
    so narrow indices never wrap into a second element), and a term compared with a constant is
@@ -110,16 +113,16 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
    index and the spec's index for it give the same small comparisons. A symbolic-offset store
    (scatter) emits an in-bounds obligation, updates each candidate byte conditionally with `ite`,
    and records its per-byte write guard (`wcond`).
-2. **Race check.** In each barrier interval no byte one thread writes may be read or written by
-   another (`Phases.SeqDRF` on the byte footprints, a load at a computed index counting as a read
-   of the whole buffer). Unconditional conflicting writes fail immediately; symbolic scatter
-   writes emit linear-size (`O(T)`) non-overlap obligations (`¬(prev ∧ guard)` for write-write
-   and `¬guard` against reads or gathered regions of other threads), proved sound in
-   `Prove.raceCheck_ok`. Then `Phases.phased_seq_det` says every schedule of the launch ends with
-   the memory of this one sequential run. A launch of several threadgroups runs them one after
-   another (the threads of all of them as one group when the kernel has no barrier and no
-   threadgroup memory), and no device byte one threadgroup writes may be read or written by
-   another, so their order does not matter.
+2. **Race check.** In each barrier interval (accumulated across all SIMD-group collective rounds in
+   that interval) no byte one thread writes may be read or written by another (`Phases.RaceFree` on
+   the byte footprints, a load at a computed index counting as a read of the whole buffer).
+   Unconditional conflicting writes fail immediately; symbolic scatter writes emit linear-size
+   (`O(T)`) non-overlap obligations (`¬(prev ∧ guard)` for write-write and `¬guard` against reads
+   or gathered regions of other threads), proved sound in `Prove.raceCheck_ok`. Then
+   `Phases.phased_det` says every schedule of the launch ends with the memory of this phased run. A
+   launch of several threadgroups runs them one after another (the threads of all of them as one
+   group when the kernel has no barrier, collective, or threadgroup memory), and no device byte one
+   threadgroup writes may be read or written by another, so their order does not matter.
 3. **The goal** `requires → obligations ∧ ensures` (the spec elaborated on its own DAG first,
    its after-bytes then replaced by the symbolic final bytes) is decided by CaDiCaL after Lean's word-level
    simplifier and bit-blaster (`Symb.Prog.cnfS`), and the proof is checked by Lean's verified LRAT
@@ -163,12 +166,19 @@ Still trusted:
 ## Limits
 
 Not evaluated symbolically (the answer is `UNKNOWN`, or `REFUTED` when a random input breaks the
-spec): atomics, SIMD-group functions, vectors and aggregates in registers,
+spec): atomics, `simdgroup_matrix` multiply-accumulate,
 loads or stores at computed offsets of elements whose size is not a power of two,
 pointer-integer casts (`ptrtoint`/`inttoptr`), `memcpy`/`memset` with non-constant lengths or offsets,
 approximate float functions, `double`, loops whose
 trip count depends on the inputs, more than 512 paths per thread and interval. Proved constructs
-include thread-private `alloca` (constant and symbolic offsets, `llvm.lifetime.{start,end}`, and
+include vector and aggregate values in registers and memory (`float4`, `half4`, `uint4`, packed
+`<N x i1>`, structs, arrays, `extractelement`/`insertelement` with constant or dynamic indices,
+`shufflevector`, `extractvalue`/`insertvalue`, and `bitcast`, proved in `Prove/CodecSem.lean`),
+deterministic SIMD-group and quad-group collectives (`simd_sum`/`product`/`min`/`max`/`and`/`or`/
+`xor`, `simd_prefix_{in,ex}clusive_*`, `simd_any`/`all`/`ballot`/`active_threads_mask`/`is_first`,
+`simd_broadcast_first`, `simd_shuffle*`, `simd_rotate*`, `quad_*`, and `simdgroup_barrier`, proved
+in `Prove/SimdSem.lean` and `Prove/GroupSem.lean`),
+thread-private `alloca` (constant and symbolic offsets, `llvm.lifetime.{start,end}`, and
 merging across threadgroup barriers), non-inlined calls of defined helper functions (with call stack
 and `alloca` cleanup on return), pointer comparisons (`icmp` on pointers), constant-length
 `llvm.memcpy`/`llvm.memmove`/`llvm.memset` across private and shared memory, symbolic `switch`

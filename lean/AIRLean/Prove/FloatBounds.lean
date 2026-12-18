@@ -392,6 +392,10 @@ theorem Opq.eval_lt (o : Opq) (hw : o.width ≤ 64) {x y z : UInt64}
     simp only [Opq.eval, Opq.width]; split
     · exact binop_lt .div k ftz hx hy
     · exact wrapBin_lt .div k ftz hx hy
+  | fpick mx fz k =>
+    simp only [Opq.eval, Opq.width, Group.fpick]
+    repeat (first | dsimp only | split | exact qnan_lt k | exact hx | exact hy)
+  | fflush k => exact flush_lt k hx
 
 private theorem u64_arg_lt (V : Nat → PBV) (a : Arg) {w : Nat} (hw : w ≤ 64) :
     (UInt64.ofNat (a.val V w).toNat).toNat < 2 ^ w := by
