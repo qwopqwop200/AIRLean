@@ -242,6 +242,62 @@ theorem ex_next (hc : ProgOK c p) (hcap : 0 < L.cap)
     · rw [hn]
       exact hres
 
+/-- `explore` after a step that forks, with path-feasibility pruning when `x` or `nx` is already
+in `pa.conds`. -/
+theorem ex_branch_pruned (hc : ProgOK c p) (hcap : 0 < L.cap)
+    {pa : Path} {d d' d2 d1 : Dag} {a : Array (Path × PEnd)} {x nx : Arg} {t f : STh}
+    {obls' : Array (Arg × String)} (takeT : Bool)
+    (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
+      .ok (.branch x t f, { dag := d', obls := obls' }))
+    (hsteps : ¬ 2 * pa.th.steps > L.cap)
+    (hnx : d'.not1 x = (d2, nx))
+    (hmem : if takeT then x ∈ pa.conds else nx ∈ pa.conds)
+    (IHa : ExOK M c p L shared tg m0 { pa with th := if takeT then t else f, obls := obls' }
+      d2 d1 a) :
+    ExOK M c p L shared tg m0 pa d d1 a := by
+  obtain ⟨hsub, hobl⟩ := step_ext hstep
+  obtain ⟨sn, vn⟩ := not1_val hnx
+  obtain ⟨sa, hexta, halla⟩ := IHa
+  have et : Ext pa { pa with th := if takeT then t else f, obls := obls' } :=
+    ⟨⟨#[], by simp⟩, hobl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
+  refine ⟨hsub.trans (sn.trans sa), fun q hq => ⟨et.trans (hexta q hq).1, (hexta q hq).2⟩,
+    fun V mf hV => ?_⟩
+  have hnot := vn V m0 mf (hV.mono sa)
+  obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hV
+  refine ⟨cova, pwa, hwma, fun q hq hpc hob hnf th Mm hth hmemM hw => ?_⟩
+  have hobq : ∀ y ∈ obls', holds V y.1 := fun y hy => hob y ((hexta q hq).1.obls y hy)
+  obtain ⟨⟨t', he, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps (sn.trans sa) hV hobq hth
+  have hst := GroupLink.steps_of_next he
+  have hn := GroupLink.next_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
+    L.cap hth.stage hth.spin hth.cap hlt he
+  have hfol_step : (∀ f, L.cap - ({ th with t := t' } : CTh).t.steps < f →
+        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
+          L.cap (yprog p) f { th with t := t' } = nxOf M c p L.cap { th with t := t' }) →
+      ∀ f, L.cap - th.t.steps < f →
+        GroupEval.next.go (M := M) (Concrete.ops c.L c.ftz) (Concrete.codec c.L c.ftz)
+          L.cap (yprog p) f th = nxOf M c p L.cap th := fun hgo' f hf => by
+    cases f with
+    | zero => omega
+    | succ f' =>
+      dsimp only [yprog] at hgo' ⊢
+      rw [GroupLink.go_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz) L.cap
+        hth.stage hth.spin hth.cap hlt he f', hgo' (f' + 1) (by omega)]
+      unfold nxOf; rw [← hn]
+  cases takeT with
+  | true =>
+    simp only [↓reduceIte] at hmem fola
+    have hx : (x.val V 1).getLsbD 0 = true := PC.of_ext (et.trans (hexta q hq).1) hpc x hmem
+    simp only [hx, Bool.cond_true] at hok
+    obtain ⟨hgo', hres⟩ := fola q hq hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmemM hw
+    exact ⟨hfol_step hgo', by unfold nxOf at hres ⊢; rw [hn]; exact hres⟩
+  | false =>
+    simp only [Bool.false_eq_true, ↓reduceIte] at hmem fola
+    have hx : (x.val V 1).getLsbD 0 = false := by
+      have := hnot.mp (PC.of_ext (et.trans (hexta q hq).1) hpc nx hmem); simpa [holds] using this
+    simp only [hx, Bool.cond_false] at hok
+    obtain ⟨hgo', hres⟩ := fola q hq hpc hob hnf { th with t := t' } Mm ⟨hok, hth.stage, hth.spin, hth.cap⟩ hmemM hw
+    exact ⟨hfol_step hgo', by unfold nxOf at hres ⊢; rw [hn]; exact hres⟩
+
 /-- `explore` after a step that forks. -/
 theorem ex_branch (hc : ProgOK c p) (hcap : 0 < L.cap)
     {pa : Path} {d d' d2 d3 d1 : Dag} {a b : Array (Path × PEnd)} {x nx : Arg} {t f : STh}
@@ -249,9 +305,9 @@ theorem ex_branch (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hstep : (step c pa.th).run { dag := d, obls := pa.obls } =
       .ok (.branch x t f, { dag := d', obls := obls' }))
     (hsteps : ¬ 2 * pa.th.steps > L.cap)
+    (hnx : d'.not1 x = (d2, nx))
     (IHa : ExOK M c p L shared tg m0 { pa with th := t, conds := pa.conds.push x, obls := obls' }
-      d' d2 a)
-    (hnx : d2.not1 x = (d3, nx))
+      d2 d3 a)
     (IHb : ExOK M c p L shared tg m0 { pa with th := f, conds := pa.conds.push nx, obls := obls' }
       d3 d1 b) :
     ExOK M c p L shared tg m0 pa d d1 (a ++ b) := by
@@ -260,17 +316,17 @@ theorem ex_branch (hc : ProgOK c p) (hcap : 0 < L.cap)
     ⟨⟨#[x], by simp⟩, hobl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
   have ef : Ext pa { pa with th := f, conds := pa.conds.push nx, obls := obls' } :=
     ⟨⟨#[nx], by simp⟩, hobl, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
+  obtain ⟨sn, vn⟩ := not1_val hnx
   obtain ⟨sa, hexta, halla⟩ := IHa
   obtain ⟨sb, hextb, hallb⟩ := IHb
-  obtain ⟨sn, vn⟩ := not1_val hnx
-  refine ⟨hsub.trans (sa.trans (sn.trans sb)), fun q hq => ?_, fun V mf hV => ?_⟩
+  refine ⟨hsub.trans (sn.trans (sa.trans sb)), fun q hq => ?_, fun V mf hV => ?_⟩
   · rcases Array.mem_append.mp hq with hq | hq
     · exact ⟨et.trans (hexta q hq).1, (hexta q hq).2⟩
     · exact ⟨ef.trans (hextb q hq).1, (hextb q hq).2⟩
   have hV3 := hV.mono sb
-  have hV2 := hV3.mono sn
-  have hnot := vn V m0 mf hV3
-  obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hV2
+  have hV2 := hV3.mono sa
+  have hnot := vn V m0 mf hV2
+  obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hV3
   obtain ⟨covb, pwb, hwmb, folb⟩ := hallb V mf hV
   have pct : ∀ q ∈ a, PC V q.1 → holds V x := fun q hq h =>
     PC.of_ext (hexta q hq).1 h x (by simp)
@@ -301,7 +357,7 @@ theorem ex_branch (hc : ProgOK c p) (hcap : 0 < L.cap)
       · exact hob y ((hexta q hq').1.obls y hy)
       · exact hob y ((hextb q hq').1.obls y hy)
     obtain ⟨⟨t', he, hok⟩, hlt⟩ := step_follow hc hcap hstep hsteps
-      (sa.trans (sn.trans sb)) hV hobq hth
+      (sn.trans (sa.trans sb)) hV hobq hth
     have hst := GroupLink.steps_of_next he
     have hn := GroupLink.next_step (M := M) (Concrete.ops c.L c.ftz) p (Concrete.codec c.L c.ftz)
       L.cap hth.stage hth.spin hth.cap hlt he
@@ -350,27 +406,51 @@ theorem exploreSwitch_sim {run : Path → DM (Array (Path × PEnd))}
     refine ⟨s1, fun q hq => ⟨e0.trans (hext q hq).1, (hext q hq).2⟩, hall⟩
   | (x, th) :: rest, pa, d, d1, ps, hx => by
     unfold exploreSwitch at hx
-    obtain ⟨a, d2, ha, hx⟩ := DM.bind_ok hx
-    obtain ⟨nx, d3, hnx, hx⟩ := DM.bind_ok hx
+    obtain ⟨nx, d2, hnx, hx⟩ := DM.bind_ok hx
+    obtain ⟨sn, vn⟩ := not1_val (DM.dm_ok hnx)
+    split at hx
+    · rename_i hcx
+      have hxin : x ∈ pa.conds := Array.contains_iff_mem.mp hcx
+      obtain ⟨sa, hexta, halla⟩ := hrun { pa with th } d2 d1 ps hx
+      have e0 : Ext pa { pa with th } :=
+        ⟨⟨#[], by simp⟩, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
+      refine ⟨sn.trans sa, fun q hq => ⟨e0.trans (hexta q hq).1, (hexta q hq).2⟩,
+        fun V mf hV => ?_⟩
+      obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hV
+      refine ⟨cova, pwa, hwma, fun q hq hpc hob hnf => ?_⟩
+      have hxT : (x.val V 1).getLsbD 0 = true := PC.of_ext (e0.trans (hexta q hq).1) hpc x hxin
+      simpa [switchTarget, hxT] using fola q hq hpc hob hnf
+    split at hx
+    · rename_i hcnx
+      have hnxin : nx ∈ pa.conds := Array.contains_iff_mem.mp hcnx
+      obtain ⟨sb, hextb, hallb⟩ := exploreSwitch_sim hrun rest pa d2 d1 ps hx
+      refine ⟨sn.trans sb, hextb, fun V mf hV => ?_⟩
+      have hnot := vn V m0 mf (hV.mono sb)
+      obtain ⟨covb, pwb, hwmb, folb⟩ := hallb V mf hV
+      refine ⟨covb, pwb, hwmb, fun q hq hpc hob hnf => ?_⟩
+      have hxF : (x.val V 1).getLsbD 0 = false := by
+        have := hnot.mp (PC.of_ext (hextb q hq).1 hpc nx hnxin); simpa [holds] using this
+      simp only [switchTarget, hxF, Bool.false_eq_true, ↓reduceIte]
+      exact folb q hq hpc hob hnf
+    obtain ⟨a, d3, ha, hx⟩ := DM.bind_ok hx
     obtain ⟨b, d4, hb, hx⟩ := DM.bind_ok hx
     split at hx
     · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
     obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-    obtain ⟨sa, hexta, halla⟩ := hrun { pa with th, conds := pa.conds.push x } d d2 a ha
-    obtain ⟨sn, vn⟩ := not1_val (DM.dm_ok hnx)
+    obtain ⟨sa, hexta, halla⟩ := hrun { pa with th, conds := pa.conds.push x } d2 d3 a ha
     obtain ⟨sb, hextb, hallb⟩ := exploreSwitch_sim hrun rest { pa with conds := pa.conds.push nx } d3 d1 b hb
     have ea : Ext pa { pa with th, conds := pa.conds.push x } :=
       ⟨⟨#[x], by simp⟩, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
     have eb : Ext pa { pa with conds := pa.conds.push nx } :=
       ⟨⟨#[nx], by simp⟩, fun _ h => h, fun _ h => h, fun _ h => h, fun _ h => h, id⟩
-    refine ⟨sa.trans (sn.trans sb), fun q hq => ?_, fun V mf hV => ?_⟩
+    refine ⟨sn.trans (sa.trans sb), fun q hq => ?_, fun V mf hV => ?_⟩
     · rcases Array.mem_append.mp hq with hq | hq
       · exact ⟨ea.trans (hexta q hq).1, (hexta q hq).2⟩
       · exact ⟨eb.trans (hextb q hq).1, (hextb q hq).2⟩
     have hV3 := hV.mono sb
-    have hV2 := hV3.mono sn
-    have hnot := vn V m0 mf hV3
-    obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hV2
+    have hV2 := hV3.mono sa
+    have hnot := vn V m0 mf hV2
+    obtain ⟨cova, pwa, hwma, fola⟩ := halla V mf hV3
     obtain ⟨covb, pwb, hwmb, folb⟩ := hallb V mf hV
     have pct : ∀ q ∈ a, PC V q.1 → holds V x := fun q hq h =>
       PC.of_ext (hexta q hq).1 h x (by simp)
@@ -3137,13 +3217,21 @@ theorem explore_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       exact ex_next hc hcap hstep hsteps (IH _ _ _ _ hx)
     | branch x t f =>
       rw [ho] at hstep hx
-      obtain ⟨a, d2, ha, hx⟩ := DM.bind_ok hx
-      obtain ⟨nx, d3, hn, hx⟩ := DM.bind_ok hx
+      obtain ⟨nx, d2, hn, hx⟩ := DM.bind_ok hx
+      split at hx
+      · rename_i hcx
+        exact ex_branch_pruned hc hcap true hstep hsteps (DM.dm_ok hn)
+          (Array.contains_iff_mem.mp hcx) (IH _ _ _ _ hx)
+      split at hx
+      · rename_i hcnx
+        exact ex_branch_pruned hc hcap false hstep hsteps (DM.dm_ok hn)
+          (Array.contains_iff_mem.mp hcnx) (IH _ _ _ _ hx)
+      obtain ⟨a, d3, ha, hx⟩ := DM.bind_ok hx
       obtain ⟨b, d4, hb, hx⟩ := DM.bind_ok hx
       split at hx
       · exact (DM.throw_ok (DM.bind_ok hx).choose_spec.choose_spec.1).elim
       obtain ⟨rfl, rfl⟩ := DM.pure_ok hx
-      exact ex_branch hc hcap hstep hsteps (IH _ _ _ _ ha) (DM.dm_ok hn) (IH _ _ _ _ hb)
+      exact ex_branch hc hcap hstep hsteps (DM.dm_ok hn) (IH _ _ _ _ ha) (IH _ _ _ _ hb)
     | switch cs dflt =>
       rw [ho] at hstep hx
       exact ex_switch hc hcap hstep hsteps IH hx

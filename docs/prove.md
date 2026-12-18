@@ -33,8 +33,12 @@ file is read as it is.
 | `--timeout S` | CaDiCaL's time limit in seconds (default 60); reaching it gives `UNKNOWN` |
 | `--samples N` | Random inputs run through the concrete evaluator before solving (default 16; step 4 of "How it works") |
 | `--seed SEED` | Seed of those random inputs (default 1) |
-| `--cert DIR` | Save the CNF of a `PROVED` answer's negated goal as `DIR/formula.cnf` (DIMACS) and CaDiCaL's checked proof of its unsatisfiability as `DIR/proof.lrat` (binary LRAT), so an external LRAT checker can check it too |
-| `--check-cert DIR` | Instead of solving, derive the formula again and check `DIR/proof.lrat` on it with Lean's LRAT checker (`DIR/formula.cnf` is not read): `PROVED` when it accepts the proof, else `UNKNOWN` |
+| `-D`, `--define NAME[=VAL]` | Preprocessor macro passed when compiling a `.metal` file (repeatable) |
+| `--fc INDEX=TYPE:VALUE` | Function constant value for `[[function_constant(INDEX)]]` (repeatable, same syntax as `airlean kernel --fc`, e.g. `--fc 0=bool:true --fc 1=uint32:4`) |
+| `--jobs N` | Parallel CaDiCaL workers when slicing multi-goal proofs (default 4) |
+| `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert`/`--check-cert` is used without `--slice`) |
+| `--cert DIR` | Save the CNF(s), checked LRAT proof(s), and a SHA-256-bound `manifest.json` (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`) |
+| `--check-cert DIR` | Verify `manifest.json` against the current source, compiled AIR, spec, `-D` defines, `--fc` constants, and compile options, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker: `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
 | `--json FILE` | Also write the result as JSON |
 | `--debug` | Print the traceback of an AIRLean error |
@@ -124,9 +128,14 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
    group when the kernel has no barrier, collective, or threadgroup memory), and no device byte one
    threadgroup writes may be read or written by another, so their order does not matter.
 3. **The goal** `requires → obligations ∧ ensures` (the spec elaborated on its own DAG first,
-   its after-bytes then replaced by the symbolic final bytes) is decided by CaDiCaL after Lean's word-level
-   simplifier and bit-blaster (`Symb.Prog.cnfS`), and the proof is checked by Lean's verified LRAT
-   checker (`Symb.holds_of_check_simp`).
+   its after-bytes then replaced by the symbolic final bytes) is augmented with sound
+   division-bound facts (`Symb.Prog.withDivFacts`), simplified and bit-blasted (`Symb.Prog.cnfS`),
+   and decided by CaDiCaL — either as a single formula (`proveOKSym`) or split into per-obligation
+   and per-`ensure` slices solved in parallel across `--jobs` workers (`proveOKSliced`) — and each
+   proof is checked by Lean's verified LRAT checker (`Symb.Prog.holds_of_check_divFacts`).
+   Symbolic path exploration also prunes infeasible branch and `switch` arms whose guard
+   contradicts the active path condition (`RunSem.ex_branch_pruned`), avoiding exponential path
+   blowup on repeated guards.
 4. **Concrete runs.** Before solving, `--samples` random inputs (default 16) run through the
    concrete Lean evaluator (`Sem.GroupEval` threads under `Sem.Group`'s scheduler, as
    `lake exe leaneval`); each run checks that the symbolic evaluation predicts every byte of
@@ -139,29 +148,34 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
 
 ## What is trusted
 
-A PROVED answer rests on a theorem, `Prove.prove_sound` (`lean/AIRLean/Prove/Sound.lean`, no
-axioms beyond Lean's standard three): `proveCheck` answers PROVED only when `Prove.proveOKSym`
-accepts the run (the DAG's well-formedness checks, the pruned formula, Lean's LRAT check of the
-solver's proof), and then, on every input that has the launch's fixed bytes and meets the
-`require`s, every complete execution of each threadgroup under any schedule of the model
-(`Group.kernel`, the evaluator's threads `GroupEval.next`) has every thread return, ends where
-the evaluator's sequential run ends (all of whose accesses are in bounds), and leaves memory
-that meets the `ensure`s. The symbolic evaluator, the merging of paths, the race check and the
-term builder are proved against `Sem.Eval.step` ([lean.md](lean.md), "Prove mode").
+A PROVED answer rests on `Prove.prove_sound`, `Prove.prove_sound_sliced`,
+`Prove.prove_sound_order_indep`, and `Prove.prove_sound_grid` (`lean/AIRLean/Prove/Sound.lean` and
+`lean/AIRLean/Prove/CrossRace.lean`, no axioms beyond Lean's standard three): `proveCheck` answers
+PROVED only when `Prove.proveOKSym` or `Prove.proveOKSliced` accepts the run (the DAG's
+well-formedness checks, the pruned formula(s) with `withDivFacts`, Lean's LRAT check of the
+solver's proof(s), and pairwise disjoint inter-threadgroup device footprints `Ctx.crossRace`), and
+then, on every input that has the launch's fixed bytes and meets the `require`s, every complete
+execution of every threadgroup under any threadgroup schedule (`Phases.phased_det`), any
+permutation of threadgroups (`order_exec_det`), and any concurrent grid-level interleaving of all
+threadgroups (`grid_det_of_runFp`, via `Grid.grid_seq_det` and `Grid.tg_det`) has every thread
+return, ends with the same final device memory (all accesses in bounds), and meets the `ensure`s.
+The symbolic evaluator, path pruning, path merging, race checks, cross-threadgroup footprint
+disjointness, and term builder are proved against `Sem.Eval.step` ([lean.md](lean.md), "Prove mode").
 
 Still trusted:
 
 * The Lean model of AIR (`Sem`), its parser, and Apple's compiler producing the AIR that runs.
 * The spec's meaning: the elaborator (`Prove/Spec.lean`) turns the spec into conditions over the
   bytes before and after the launch (`specPart`); the theorem is about those conditions.
-* The theorem runs the threadgroups one after another. When several threadgroups touch the
-  same device bytes this order matters, so that is excluded: no device byte one threadgroup
-  writes may be read or written by another (checked, not proved).
 * Executions in which some thread faults or waits forever are outside the theorem (it covers
   executions in which every thread halts; the scheduler's clean runs are such executions,
   `Group.loop_star`).
 * Not trusted: CaDiCaL (its proof is checked), the trimming of the proof before the check. The
   random concrete runs remain as a second check of the evaluator.
+* Certificate integrity (`--cert` / `--check-cert`): `manifest.json` binds the saved proof
+  artifacts to the SHA-256 digests of the spec, compiled AIR, `.metal` source (when compiled),
+  `-D` defines, `--fc` function constants, compile options, and slice/monolithic mode; any mismatch
+  is rejected before checking.
 
 ## Limits
 

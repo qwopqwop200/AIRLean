@@ -763,3 +763,13 @@ end AxiomAudit
   AIRLean.Prove.fireCollGroups_ok
   AIRLean.Prove.runSubRound_sim
   AIRLean.Prove.runEpochLoop_sim
+  AIRLean.Prove.crossRace_disjoint
+  AIRLean.Prove.runFp_frame
+  AIRLean.Prove.runFp_access_bound
+  AIRLean.Prove.order_exec_det
+  AIRLean.Prove.grid_det_of_runFp
+  AIRLean.Prove.checkGoalArg_holds
+  AIRLean.Prove.sliced_goals_hold
+  AIRLean.Prove.prove_sound_sliced
+  AIRLean.Prove.prove_sound_order_indep
+  AIRLean.Prove.prove_sound_grid

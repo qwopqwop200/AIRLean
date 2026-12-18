@@ -2518,8 +2518,18 @@ def build_parser() -> argparse.ArgumentParser:
                         "exit 0 proved, 1 refuted, 3 unknown")
     pv.add_argument("source", metavar="FILE.metal", help="the kernel's Metal source (or AIR .ll)")
     pv.add_argument("spec", metavar="SPEC", help="the specification file")
+    pv.add_argument("-D", "--define", action="append", dest="defines", default=[], metavar="NAME[=VAL]",
+                    help="preprocessor macro for compiling .metal (repeatable)")
+    pv.add_argument("--fc", action="append", dest="fcs", default=[], metavar="INDEX=TYPE:VAL",
+                    help="Metal function constant value, e.g. 0=bool:true or 1=uint32:16 (repeatable)")
+    pv.add_argument("--jobs", type=int, default=4, metavar="N",
+                    help="parallel CaDiCaL workers for sliced goals (default 4)")
+    pv.add_argument("--slice", action="store_true",
+                    help="force per-goal sliced solving (and sliced certificate layout with --cert)")
+    pv.add_argument("--no-slice", action="store_true",
+                    help="disable per-goal slicing and solve as one monolithic SAT formula")
     pv.add_argument("--cert", metavar="DIR",
-                    help="save the checked certificate (DIR/formula.cnf and DIR/proof.lrat)")
+                    help="save the checked certificate (DIR/formula.cnf, proof.lrat, manifest.json)")
     pv.add_argument("--check-cert", metavar="DIR", help="check a saved certificate instead of solving")
     pv.add_argument("--gpu", action="store_true", help="replay a counterexample on the GPU")
     pv.add_argument("--timeout", type=int, default=60, metavar="S", help="SAT time limit (default 60)")

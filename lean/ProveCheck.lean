@@ -1,6 +1,6 @@
 import AIRLean.Prove.Goal
 import AIRLean.Prove.Prune
-import AIRLean.Symb.Simp
+import AIRLean.Symb.DivFact
 import AIRLean.IR.Parse
 import Std.Tactic.BVDecide.LRAT.Parser
 import Std.Sat.CNF.Dimacs
@@ -46,6 +46,38 @@ structure Opts where
   cert : Option String := none
   checkCert : Option String := none
   maxSteps : Nat := 100000
+  jobs : Nat := 4
+  slice : Option Bool := none
+  fcs : List String := []
+
+def hexNibble (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+def parseHexBytes (s : String) : Option ByteArray := do
+  let cs := s.toList
+  if cs.length % 2 != 0 then none
+  let rec go : List Char → ByteArray → Option ByteArray
+    | [], acc => some acc
+    | h :: l :: rest, acc => do
+      let hi ← hexNibble h
+      let lo ← hexNibble l
+      go rest (acc.push (UInt8.ofNat (hi * 16 + lo)))
+    | _, _ => none
+  go cs .empty
+
+def parseFcs (specs : List String) : Except String (Std.HashMap Nat ByteArray) := do
+  let mut out : Std.HashMap Nat ByteArray := {}
+  for sp in specs do
+    match sp.splitOn "=" with
+    | [idxS, hexS] =>
+      let some idx := idxS.toNat? | throw s!"bad --fc {sp}: expected INDEX=HEX"
+      let some bs := parseHexBytes hexS | throw s!"bad --fc {sp}: invalid hex bytes"
+      out := out.insert idx bs
+    | _ => throw s!"bad --fc {sp}: expected INDEX=HEX"
+  pure out
 
 abbrev M := ExceptT Json IO
 
@@ -196,6 +228,12 @@ def certified (s : Sym) (proof : ByteArray) : Bool :=
   | some steps => proveOKSym s steps
   | none => false
 
+/-- Check one slice proof (`checkGoalArg`, used inside `Prove.proveOKSliced`). -/
+def certifiedSlice (nodes : Array Node) (g : Arg) (proof : ByteArray) : Option (Array LRAT.IntAction) :=
+  match proofSteps proof with
+  | some steps => if checkGoalArg nodes g steps then some steps else none
+  | none => none
+
 inductive Sat where
   | valid (cnf : String) (proof : ByteArray) (times : List (String × Json))
   | model (env : Nat → Nat)
@@ -203,7 +241,8 @@ inductive Sat where
 
 def solve (o : Opts) (p : Prog) (check : ByteArray → Bool) : IO Sat := do
   let t0 ← IO.monoMsNow
-  let cnf := p.cnfS
+  let pf := p.withDivFacts
+  let cnf := pf.cnfS
   let text := cnf.dimacs
   let (h, cnfPath) ← IO.FS.createTempFile
   h.putStr text
@@ -224,24 +263,85 @@ def solve (o : Opts) (p : Prog) (check : ByteArray → Bool) : IO Sat := do
       return .valid text proof [("blast_ms", ((t1 - t0 : Nat) : Json)),
         ("sat_ms", ((t2 - t1 : Nat) : Json)), ("check_ms", ((t3 - t2 : Nat) : Json)),
         ("clauses", (cnf.clauses.size : Json)), ("proof_bytes", (proof.size : Json))]
-    | 10 => return .model (modelVars p.nodes (p.encodeS p.simp).bitblast (parseModel out.stdout))
+    | 10 => return .model (modelVars pf.nodes (pf.encodeS pf.simp).bitblast (parseModel out.stdout))
     | 0 => return .unknown "solver time limit"
     | c => return .unknown s!"cadical exit {c}: {out.stderr.take 200}"
   finally
     IO.FS.removeFile cnfPath
     IO.FS.removeFile lratPath
 
+inductive SliceOut where
+  | constTrue
+  | valid (cnf : String) (proof : ByteArray) (steps : Array LRAT.IntAction)
+      (clauses : Nat) (proofBytes : Nat)
+  | model (old : Array Nat) (env : Nat → Nat)
+  | unknown (why : String)
+
+/-- Solve one pruned slice goal (with `withDivFacts`), returning a checked LRAT step array or a
+counterexample model. -/
+def solveOneSlice (o : Opts) (nodes : Array Node) (g : Arg) : IO SliceOut := do
+  let (pk, oldk) := prune nodes g
+  unless pk.wf do return .unknown "internal: a sliced formula is not well formed"
+  if let .imm v := pk.goal then
+    if v % 2 == 1 then return .constTrue
+    else return .model oldk (fun _ => 0)
+  match ← solve o pk (fun proof => (certifiedSlice nodes g proof).isSome) with
+  | .valid cnf proof _ =>
+    match certifiedSlice nodes g proof with
+    | some steps => return .valid cnf proof steps pk.withDivFacts.cnfS.clauses.size proof.size
+    | none => return .unknown "the slice LRAT proof was rejected"
+  | .model env => return .model oldk env
+  | .unknown why => return .unknown why
+
+/-- Solve all `s.sliceGoals` in parallel batches of `max 1 o.jobs` using `IO.asTask`. -/
+def solveAllSlices (o : Opts) (s : Sym) : IO (Array SliceOut) := do
+  let n := s.sliceGoals.size
+  let batch := max 1 o.jobs
+  let mut outs : Array SliceOut := Array.mkEmpty n
+  let mut i := 0
+  while i < n do
+    let hi := min n (i + batch)
+    let mut tasks : Array (Task (Except IO.Error SliceOut)) := Array.mkEmpty (hi - i)
+    for k in [i:hi] do
+      let g := s.sliceGoals[k]!
+      tasks := tasks.push (← IO.asTask (solveOneSlice o s.dag.nodes g))
+    let mut stop := false
+    for t in tasks do
+      let r ← match t.get with
+        | .ok v => pure v
+        | .error e => pure (.unknown (toString e))
+      outs := outs.push r
+      match r with
+      | .model .. | .unknown .. => stop := true
+      | _ => pure ()
+    if stop then break
+    i := hi
+  pure outs
+
+def modelCheck (c : Ctx) (s : Sym) (old : Array Nat) (env : Nat → Nat)
+    (base : List (String × Json)) (times : List (String × Json) → Json) : M Json := do
+  let envOld : Std.HashMap Nat Nat := (List.range old.size).foldl
+    (fun m k => m.insert old[k]! (env k)) {}
+  match runOn c s (modelInputs c s.dag (envOld.getD · 0)) "solver" with
+  | .ok (.cex j) => return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
+  | .ok (.disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
+  | .ok _ => unknown "the solver's counterexample is not confirmed by the concrete semantics (float operations are unknowns of the formula)" base
+  | .error e => unknown e base
+
 /-! ## Main -/
 
 def run (o : Opts) : M Json := do
   let t0 ← IO.monoMsNow
+  let fcs ← match parseFcs o.fcs with
+    | .ok m => pure m
+    | .error e => throw (result "error" [("reason", Json.str e)])
   let sp ← match parseSpec (← IO.FS.readFile o.spec) with
     | .ok s => pure s
     | .error e => throw (result "error" [("reason", Json.str s!"spec: {e}")])
   let mod ← match Parse.parseModule (← IO.FS.readBinFile o.air) with
     | .ok m => pure m
     | .error e => unknown s!"parse error at line {e.line}: {e.msg}"
-  let c ← match mkCtx sp mod o.maxSteps with
+  let c ← match mkCtx sp mod o.maxSteps fcs with
     | .ok c => pure c
     | .error e => throw (result "error" [("reason", Json.str e)])
   let s ← match symGoal c with
@@ -276,17 +376,85 @@ def run (o : Opts) : M Json := do
   let base := base ++ [("formula_nodes", (p.nodes.size : Json))]
   if let .imm v := p.goal then
     if v % 2 == 1 && proveOKSym s #[] then
-      return result "proved" (base ++ [("certificate", Json.str "none: the goal is the constant true"),
+      let cert ← match o.cert with
+        | some dir =>
+          IO.FS.createDirAll dir
+          pure (Json.str dir)
+        | none =>
+          match o.checkCert with
+          | some dir => pure (Json.str dir)
+          | none => pure (Json.str "none: the goal is the constant true")
+      return result "proved" (base ++ [("mode", Json.str "trivial"), ("certificate", cert),
         ("times", times [])])
-  -- a saved certificate: a proof the checker accepts for the CNF derived again
+  -- a saved certificate: single or sliced
   if let some dir := o.checkCert then
-    let proof ← IO.FS.readBinFile (dir ++ "/proof.lrat")
-    let ok ← (IO.lazyPure fun _ => certified s proof : IO Bool)
-    let t3 ← IO.monoMsNow
-    if ok then
-      return result "proved" (base ++ [("certificate", Json.str dir),
-        ("times", times [("check_ms", ((t3 - t2 : Nat) : Json))])])
-    unknown "the certificate's proof was rejected" base
+    let slicesDir : System.FilePath := dir ++ "/slices"
+    if ← slicesDir.pathExists then
+      let mut stepsArr : Array (Array LRAT.IntAction) := Array.mkEmpty s.sliceGoals.size
+      for k in [0:s.sliceGoals.size] do
+        let lp : System.FilePath := s!"{dir}/slices/{k}.lrat"
+        if ← lp.pathExists then
+          let raw ← IO.FS.readBinFile lp
+          match proofSteps raw with
+          | some st => stepsArr := stepsArr.push st
+          | none => unknown s!"the certificate's slice {k} proof could not be parsed (rejected)" base
+        else
+          stepsArr := stepsArr.push #[]
+      let ok ← (IO.lazyPure fun _ => proveOKSliced s stepsArr : IO Bool)
+      let t3 ← IO.monoMsNow
+      if ok then
+        return result "proved" (base ++ [("mode", Json.str "sliced"),
+          ("slices", (s.sliceGoals.size : Json)), ("certificate", Json.str dir),
+          ("times", times [("check_ms", ((t3 - t2 : Nat) : Json))])])
+      unknown "the sliced certificate's proof was rejected" base
+    else
+      let proof ← IO.FS.readBinFile (dir ++ "/proof.lrat")
+      let ok ← (IO.lazyPure fun _ => certified s proof : IO Bool)
+      let t3 ← IO.monoMsNow
+      if ok then
+        return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", Json.str dir),
+          ("times", times [("check_ms", ((t3 - t2 : Nat) : Json))])])
+      unknown "the certificate's proof was rejected" base
+  -- Decide whether to use per-goal parallel slicing:
+  -- explicit --slice / --no-slice overrides; default uses slicing when no --cert and >1 goal.
+  let useSlice := match o.slice with
+    | some b => b && s.sliceGoals.size > 0
+    | none => o.cert.isNone && s.sliceGoals.size > 1
+  if useSlice then
+    let tS0 ← IO.monoMsNow
+    let outs ← solveAllSlices o s
+    let tS1 ← IO.monoMsNow
+    for out in outs do
+      match out with
+      | .model oldk env => return ← modelCheck c s oldk env base times
+      | .unknown why => unknown why base
+      | _ => pure ()
+    let stepsArr : Array (Array LRAT.IntAction) := outs.map fun
+      | .valid _ _ st _ _ => st
+      | _ => #[]
+    let ok ← (IO.lazyPure fun _ => proveOKSliced s stepsArr : IO Bool)
+    let tS2 ← IO.monoMsNow
+    if !ok then unknown "the sliced LRAT proofs were rejected" base
+    let cert ← match o.cert with
+      | some dir =>
+        IO.FS.createDirAll (dir ++ "/slices")
+        let mut k := 0
+        for out in outs do
+          match out with
+          | .valid cnf proof _ _ _ =>
+            IO.FS.writeFile s!"{dir}/slices/{k}.cnf" cnf
+            IO.FS.writeBinFile s!"{dir}/slices/{k}.lrat" proof
+          | _ => pure ()
+          k := k + 1
+        pure (Json.str dir)
+      | none => pure Json.null
+    let totalClauses : Nat := outs.foldl (fun (acc : Nat) x => match x with | .valid _ _ _ cl _ => acc + cl | _ => acc) 0
+    let totalBytes : Nat := outs.foldl (fun (acc : Nat) x => match x with | .valid _ _ _ _ pb => acc + pb | _ => acc) 0
+    return result "proved" (base ++ [("mode", Json.str "sliced"),
+      ("slices", (s.sliceGoals.size : Json)), ("certificate", cert),
+      ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
+        ("check_ms", ((tS2 - tS1 : Nat) : Json)),
+        ("clauses", (totalClauses : Json)), ("proof_bytes", (totalBytes : Json))])])
   match ← solve o p (certified s) with
   | .valid cnf proof tm =>
     let cert ← match o.cert with
@@ -296,17 +464,10 @@ def run (o : Opts) : M Json := do
         IO.FS.writeBinFile (dir ++ "/proof.lrat") proof
         pure (Json.str dir)
       | none => pure Json.null
-    return result "proved" (base ++ [("certificate", cert), ("times", times tm)])
+    return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", cert),
+      ("times", times tm)])
   | .unknown why => unknown why base
-  | .model env =>
-    -- the model's input bytes, by their nodes before renumbering
-    let envOld : Std.HashMap Nat Nat := (List.range old.size).foldl
-      (fun m k => m.insert old[k]! (env k)) {}
-    match runOn c s (modelInputs c s.dag (envOld.getD · 0)) "solver" with
-    | .ok (.cex j) => return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
-    | .ok (.disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
-    | .ok _ => unknown "the solver's counterexample is not confirmed by the concrete semantics (float operations are unknowns of the formula)" base
-    | .error e => unknown e base
+  | .model env => modelCheck c s old env base times
 
 end ProveCheck
 
@@ -318,6 +479,10 @@ def main (args : List String) : IO UInt32 := do
     | "--samples" :: t :: r, o => opts r { o with samples := t.toNat?.getD o.samples }
     | "--seed" :: t :: r, o => opts r { o with seed := t.toNat?.getD o.seed }
     | "--max-steps" :: t :: r, o => opts r { o with maxSteps := t.toNat?.getD o.maxSteps }
+    | "--jobs" :: t :: r, o => opts r { o with jobs := t.toNat?.getD o.jobs }
+    | "--slice" :: r, o => opts r { o with slice := some true }
+    | "--no-slice" :: r, o => opts r { o with slice := some false }
+    | "--fc" :: fc :: r, o => opts r { o with fcs := o.fcs ++ [fc] }
     | "--cert" :: d :: r, o => opts r { o with cert := some d }
     | "--check-cert" :: d :: r, o => opts r { o with checkCert := some d }
     | a :: r, o => if o.spec.isEmpty then opts r { o with spec := a }
@@ -325,7 +490,7 @@ def main (args : List String) : IO UInt32 := do
     | [], o => o
   let o := opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" }
   if o.spec.isEmpty || o.air.isEmpty then
-    IO.eprintln "usage: proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N] [--cert DIR] [--check-cert DIR] [--max-steps N]"
+    IO.eprintln "usage: proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--max-steps N]"
     return 2
   let r ← try (ProveCheck.run o).run catch e =>
     pure (.error (ProveCheck.result "error" [("reason", Json.str (toString e))]))

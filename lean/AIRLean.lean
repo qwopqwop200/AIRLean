@@ -228,6 +228,7 @@ import AIRLean.Prove.CodecSem
 import AIRLean.Prove.SimdSem
 import AIRLean.Prove.RunSem
 import AIRLean.Prove.GroupSem
+import AIRLean.Prove.CrossRace
 import AIRLean.Prove.Sound
 import AIRLean.Sem.PyRandom
 import AIRLean.Sem.Paged

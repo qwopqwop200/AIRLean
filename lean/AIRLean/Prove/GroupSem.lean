@@ -46,6 +46,66 @@ theorem RunIn.run {σ T C R : Type} {B : Loc → Prop} {K : Kernel σ Loc UInt8 
   | last c hx hh hrf _ => exact .last c hx hh hrf
   | next c t hx hb hrf _ _ ih => exact .next c t hx hb hrf ih
 
+/-- Locations covered by the read footprint `fp` (exact reads or dynamic-read regions). -/
+def FpR (fp : Fp) (a : Loc) : Prop :=
+  a ∈ fp.reads ∨ (a.space, a.alloc) ∈ fp.regions
+
+/-- Locations covered by the write footprint `fp`. -/
+def FpW (fp : Fp) (a : Loc) : Prop :=
+  a ∈ fp.writes
+
+/-- Footprint inclusion: `fp1 ⊆ fp2`. -/
+def FpSub (fp1 fp2 : Fp) : Prop :=
+  (∀ a, FpR fp1 a → FpR fp2 a) ∧ (∀ a, FpW fp1 a → FpW fp2 a)
+
+theorem FpSub.refl (fp : Fp) : FpSub fp fp := ⟨fun _ h => h, fun _ h => h⟩
+
+theorem FpSub.trans {fp1 fp2 fp3 : Fp} (h12 : FpSub fp1 fp2) (h23 : FpSub fp2 fp3) :
+    FpSub fp1 fp3 :=
+  ⟨fun a h => h23.1 a (h12.1 a h), fun a h => h23.2 a (h12.2 a h)⟩
+
+/-- `Phases.Run` whose recorded histories stay in `B`, read only bytes in `R`, and write only
+bytes in `W`. -/
+inductive RunFp {σ T C R' : Type} (B R W : Loc → Prop) (K : Kernel σ Loc UInt8 Nat T C R' Nat) :
+    (Nat → σ) → (Loc → UInt8) → Config σ Loc UInt8 Nat → Prop
+  | last {S0 : Nat → σ} {m0 : Loc → UInt8} (c : XCfg σ Loc UInt8 T C Nat) :
+      XStar K (XCfg.start S0 m0) c → (∀ i ∈ K.ids, K.step (c.S i) = .halt) →
+      RaceFree K S0 m0 c.H → HistIn B K S0 m0 c.H →
+      (∀ i ∈ K.ids, ∀ a, HReads K S0 m0 i (c.H i) a → R a) →
+      (∀ i ∈ K.ids, ∀ a, HWrites K S0 m0 i (c.H i) a → W a) →
+      RunFp B R W K S0 m0 (c.S, c.m)
+  | next {S0 : Nat → σ} {m0 : Loc → UInt8} {fin : Config σ Loc UInt8 Nat}
+      (c : XCfg σ Loc UInt8 T C Nat) (t : T) :
+      XStar K (XCfg.start S0 m0) c → (∀ i ∈ K.ids, ∃ n, K.step (c.S i) = .bar t n) →
+      RaceFree K S0 m0 c.H → HistIn B K S0 m0 c.H →
+      (∀ i ∈ K.ids, ∀ a, HReads K S0 m0 i (c.H i) a → R a) →
+      (∀ i ∈ K.ids, ∀ a, HWrites K S0 m0 i (c.H i) a → W a) →
+      RunFp B R W K (barFire K c.S) c.m fin → RunFp B R W K S0 m0 fin
+
+theorem RunFp.toRunIn {σ T C R' : Type} {B R W : Loc → Prop} {K : Kernel σ Loc UInt8 Nat T C R' Nat}
+    {S0 : Nat → σ} {m0 : Loc → UInt8} {fin : Config σ Loc UInt8 Nat}
+    (h : RunFp B R W K S0 m0 fin) : RunIn B K S0 m0 fin := by
+  induction h with
+  | last c hx hh hrf hin _ _ => exact .last c hx hh hrf hin
+  | next c t hx hb hrf hin _ _ _ ih => exact .next c t hx hb hrf hin ih
+
+theorem RunFp.run {σ T C R' : Type} {B R W : Loc → Prop} {K : Kernel σ Loc UInt8 Nat T C R' Nat}
+    {S0 : Nat → σ} {m0 : Loc → UInt8} {fin : Config σ Loc UInt8 Nat}
+    (h : RunFp B R W K S0 m0 fin) : Run K S0 m0 fin :=
+  h.toRunIn.run
+
+theorem RunFp.mono {σ T C R' : Type} {B R1 W1 R2 W2 : Loc → Prop}
+    {K : Kernel σ Loc UInt8 Nat T C R' Nat} {S0 : Nat → σ} {m0 : Loc → UInt8}
+    {fin : Config σ Loc UInt8 Nat} (hR : ∀ a, R1 a → R2 a) (hW : ∀ a, W1 a → W2 a)
+    (h : RunFp B R1 W1 K S0 m0 fin) : RunFp B R2 W2 K S0 m0 fin := by
+  induction h with
+  | last c hx hh hrf hin hr hw =>
+    exact .last c hx hh hrf hin (fun i hi a ha => hR a (hr i hi a ha))
+      (fun i hi a ha => hW a (hw i hi a ha))
+  | next c t hx hb hrf hin hr hw _ ih =>
+    exact .next c t hx hb hrf hin (fun i hi a ha => hR a (hr i hi a ha))
+      (fun i hi a ha => hW a (hw i hi a ha)) ih
+
 /-! ## Thread starts -/
 
 mutual
@@ -861,6 +921,61 @@ private theorem hset_fold_mem (s1 s2 : Std.HashSet Loc) (l : Loc) :
   intro h
   rw [Std.HashSet.fold_eq_foldl_toList]
   exact hset_foldl_insert s1 l s2.toList s1 (h.imp id Std.HashSet.mem_toList.mpr)
+
+theorem fp_add_ok (fp : Fp) (sums : Array TSum) :
+    FpSub fp (fp.add sums) ∧
+    (∀ i < sums.size, ∀ a,
+      (a ∈ sums[i]!.reads ∨ (a.space, a.alloc) ∈ sums[i]!.regions) → FpR (fp.add sums) a) ∧
+    (∀ i < sums.size, ∀ a, a ∈ sums[i]!.wset → FpW (fp.add sums) a) := by
+  unfold Fp.add
+  rw [← Array.foldl_toList]
+  have hstep : ∀ (fp0 : Fp) (s : TSum),
+      let fp1 : Fp :=
+        { reads := s.reads.fold (fun r l => r.insert l) fp0.reads
+          writes := s.wset.fold (fun w l => w.insert l) fp0.writes
+          regions := fp0.regions ++ s.regions }
+      FpSub fp0 fp1 ∧
+      (∀ a, (a ∈ s.reads ∨ (a.space, a.alloc) ∈ s.regions) → FpR fp1 a) ∧
+      (∀ a, a ∈ s.wset → FpW fp1 a) := by
+    intro fp0 s
+    refine ⟨⟨fun a ha => ?_, fun a ha => ?_⟩, fun a ha => ?_, fun a ha => ?_⟩
+    · rcases ha with hr | hg
+      · exact .inl (hset_fold_mem fp0.reads s.reads a (.inl hr))
+      · exact .inr (Array.mem_append.mpr (.inl hg))
+    · exact hset_fold_mem fp0.writes s.wset a (.inl ha)
+    · rcases ha with hr | hg
+      · exact .inl (hset_fold_mem fp0.reads s.reads a (.inr hr))
+      · exact .inr (Array.mem_append.mpr (.inr hg))
+    · exact hset_fold_mem fp0.writes s.wset a (.inr ha)
+  have hlist : ∀ (l : List TSum) (fp0 : Fp),
+      let fp1 := l.foldl (fun fp s =>
+        { reads := s.reads.fold (fun r l => r.insert l) fp.reads
+          writes := s.wset.fold (fun w l => w.insert l) fp.writes
+          regions := fp.regions ++ s.regions }) fp0
+      FpSub fp0 fp1 ∧
+      (∀ s ∈ l, ∀ a, (a ∈ s.reads ∨ (a.space, a.alloc) ∈ s.regions) → FpR fp1 a) ∧
+      (∀ s ∈ l, ∀ a, a ∈ s.wset → FpW fp1 a) := by
+    intro l
+    induction l with
+    | nil => intro fp0; exact ⟨FpSub.refl _, fun _ h => by simp at h, fun _ h => by simp at h⟩
+    | cons s l ih =>
+      intro fp0
+      simp only [List.foldl_cons]
+      obtain ⟨hsub1, hr1, hw1⟩ := hstep fp0 s
+      obtain ⟨hsub2, hr2, hw2⟩ := ih _
+      refine ⟨hsub1.trans hsub2, fun s' hs' a ha => ?_, fun s' hs' a ha => ?_⟩
+      · rcases List.mem_cons.mp hs' with rfl | hs'
+        · exact hsub2.1 a (hr1 a ha)
+        · exact hr2 s' hs' a ha
+      · rcases List.mem_cons.mp hs' with rfl | hs'
+        · exact hsub2.2 a (hw1 a ha)
+        · exact hw2 s' hs' a ha
+  obtain ⟨hsub, hrl, hwl⟩ := hlist sums.toList fp
+  refine ⟨hsub, fun i hi a ha => ?_, fun i hi a ha => ?_⟩
+  · rw [getElem!_pos sums i hi] at ha
+    exact hrl sums[i] (Array.getElem_mem_toList hi) a ha
+  · rw [getElem!_pos sums i hi] at ha
+    exact hwl sums[i] (Array.getElem_mem_toList hi) a ha
 
 private theorem combineWCond_fold {cur : TSum} :
     ∀ (ls : List Loc) (wc0 wc : Std.HashMap Loc Arg) (d d' : Dag),
@@ -1951,10 +2066,11 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     ∀ (fuel iv : Nat) (ths : Array STh) (shared : Std.HashMap Loc Arg)
       (obls : Array (Arg × String)) (fp : Fp) (usedColl : Bool) (d : Dag) (res : GRes) (d' : Dag),
     (runFrom c L init fuel iv ths shared obls fp usedColl).run d = .ok (res, d') →
-    d.Sub d' ∧ (∀ o ∈ obls, o ∈ res.obls) ∧ ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
+    d.Sub d' ∧ (∀ o ∈ obls, o ∈ res.obls) ∧ FpSub fp res.fp ∧
+    ∀ V mf, d'.Cons V m0 mf → (∀ o ∈ res.obls, holds V o.1) →
     ∀ (cths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < ths.size), GThOK V ths[j] (cths j)) →
       MemOK V m0 tg shared.get? Mm →
-      ∃ fin, RunIn (InB L) (kernel (nxOf M c p L.cap) ths.size)
+      ∃ fin, RunFp (InB L) (FpR res.fp) (FpW res.fp) (kernel (nxOf M c p L.cap) ths.size)
           (fun j => ⟨nxOf M c p L.cap (cths j), 0, #[]⟩) Mm fin ∧
         (∀ j < ths.size, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) ∧
         MemOK V m0 tg res.mem.get? fin.2
@@ -1969,11 +2085,13 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     obtain ⟨hsubL, hobL, hszL, -, -, -, hsemL⟩ :=
       runEpochLoop_sim (M := M) hc hcap hS hinit _ _ _ _ _ _ _ _ _ _ _ hloop
     have hsz : sums.size = ths.size := hszL.trans hsz0
+    obtain ⟨hfpSub, hfpR, hfpW⟩ := fp_add_ok fp sums
     dsimp only at h2
     split at h2
     · rename_i hany
       cases h2
-      refine ⟨hsub1.trans hsubL, fun o ho => hobL o (hob1 o ho), fun V mf hcons hobl cths Mm hth hmem => ?_⟩
+      refine ⟨hsub1.trans hsubL, fun o ho => hobL o (hob1 o ho), hfpSub,
+        fun V mf hcons hobl cths Mm hth hmem => ?_⟩
       exfalso
       obtain ⟨cfg0, hst0, -, hmem0, hH0, hend0⟩ :=
         hsem1 V mf (hcons.mono hsubL) (fun o ho => hobl o (hobL o ho)) cths Mm hth hmem
@@ -1990,7 +2108,7 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
     · rename_i hall
       cases h2
       refine ⟨hsub1.trans (hsubL.trans hsubRc),
-        fun o ho => Array.mem_append.mpr (.inl (hobL o (hob1 o ho))),
+        fun o ho => Array.mem_append.mpr (.inl (hobL o (hob1 o ho))), hfpSub,
         fun V mf hcons hobl cths Mm hth hmem => ?_⟩
       obtain ⟨cfg0, hst0, -, hmem0, hH0, hend0⟩ :=
         hsem1 V mf ((hcons.mono hsubRc).mono hsubL)
@@ -2009,16 +2127,23 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
       have hrfH := raceFree_of_histOK (K := kernel (nxOf M c p L.cap) ths.size) (L := L)
         rfl (hrf V mf hcons (fun o ho => hobl o (Array.mem_append.mpr (.inr ho))))
         (n := ths.size) (base := 0) (by omega) (by simpa using hH')
-      refine ⟨(cfg.S, cfg.m), .last cfg (hst0.trans hstL) ?_ hrfH.1 hrfH.2, hd, hmem'⟩
-      intro i hi
-      obtain ⟨th', he⟩ := hd i (List.mem_range.mp hi)
-      rw [he]; rfl
+      refine ⟨(cfg.S, cfg.m), .last cfg (hst0.trans hstL) ?_ hrfH.1 hrfH.2 ?_ ?_, hd, hmem'⟩
+      · intro i hi
+        obtain ⟨th', he⟩ := hd i (List.mem_range.mp hi)
+        rw [he]; rfl
+      · intro i hi a hr
+        have hi' : i < ths.size := List.mem_range.mp hi
+        exact hfpR i (by omega) a (by simpa using (hH' i hi' a).2.1 hr)
+      · intro i hi a hw
+        have hi' : i < ths.size := List.mem_range.mp hi
+        exact hfpW i (by omega) a (by simpa using ((hH' i hi' a).1 hw).1)
     split at h2
     · split at h2
       · rename_i prio line pc _ hall
-        obtain ⟨hsub2, hob2, hsem2⟩ := runFrom_sim hc hcap hS hinit fuel _ _ _ _ _ _ _ _ _ h2
+        obtain ⟨hsub2, hob2, hfp2, hsem2⟩ := runFrom_sim hc hcap hS hinit fuel _ _ _ _ _ _ _ _ _ h2
         refine ⟨hsub1.trans (hsubL.trans (hsubRc.trans hsub2)),
-          fun o ho => hob2 o (Array.mem_append.mpr (.inl (hobL o (hob1 o ho)))), ?_⟩
+          fun o ho => hob2 o (Array.mem_append.mpr (.inl (hobL o (hob1 o ho)))),
+          hfpSub.trans hfp2, ?_⟩
         intro V mf hcons hobl cths Mm hth hmem
         have hcons2 := hcons.mono hsub2
         have hobl_ob1 : ∀ o ∈ ob1, holds V o.1 :=
@@ -2057,10 +2182,16 @@ theorem runFrom_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
         have hrfH := raceFree_of_histOK (K := kernel (nxOf M c p L.cap) ths.size) (L := L)
           rfl (hrf V mf hcons2 hobl_rc)
           (n := ths.size) (base := 0) (by omega) (by simpa using hH')
-        refine ⟨fin, .next cfg line (hst0.trans hstL) ?_ hrfH.1 hrfH.2 ?_, hdone, hmemf⟩
+        refine ⟨fin, .next cfg line (hst0.trans hstL) ?_ hrfH.1 hrfH.2 ?_ ?_ ?_, hdone, hmemf⟩
         · intro i hi
           obtain ⟨f, he, -⟩ := hc' i (List.mem_range.mp hi)
           rw [he]; exact ⟨_, rfl⟩
+        · intro i hi a hr
+          have hi' : i < ths.size := List.mem_range.mp hi
+          exact hfp2.1 a (hfpR i (by omega) a (by simpa using (hH' i hi' a).2.1 hr))
+        · intro i hi a hw
+          have hi' : i < ths.size := List.mem_range.mp hi
+          exact hfp2.2 a (hfpW i (by omega) a (by simpa using ((hH' i hi' a).1 hw).1))
         · have : barFire (kernel (nxOf M c p L.cap) ths.size) cfg.S =
               fun j => ⟨nxOf M c p L.cap (cths' j), 0, #[]⟩ := by
             funext j
@@ -2221,15 +2352,15 @@ theorem runGroup_sim (hc : ProgOK c p) (hcap : 0 < L.cap)
         (∀ j < th0.size, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) ∧
         MemOK V m0 tg res.mem.get? fin.2 := by
   unfold runGroup at h
-  obtain ⟨hsub, -, hsem⟩ := runFrom_sim (M := M) hc hcap hS hinit _ _ _ _ _ _ _ _ _ _ h
-  refine ⟨hsub, fun V mf hcons hobl ths Mm hth hmem => hsem V mf hcons hobl ths Mm hth ?_⟩
-  intro l
-  have := hmem l
-  simpa [Std.HashMap.get?_eq_getElem?] using this
+  obtain ⟨hsub, -, -, hsem⟩ := runFrom_sim (M := M) hc hcap hS hinit _ _ _ _ _ _ _ _ _ _ h
+  refine ⟨hsub, fun V mf hcons hobl ths Mm hth hmem => ?_⟩
+  obtain ⟨fin, hfin, hdone, hmemf⟩ := hsem V mf hcons hobl ths Mm hth (by
+    intro l; have := hmem l; simpa [Std.HashMap.get?_eq_getElem?] using this)
+  exact ⟨fin, hfin.toRunIn, hdone, hmemf⟩
 
 /-- **Threadgroups without barriers or collectives**: a run of one interval with `usedColl = false`,
 split into consecutive blocks of `sizes` threads; block `g` starts at thread `(sizes.take g).sum`,
-on memory `ms g`. -/
+on memory `ms g`, with pairwise disjoint read/write footprints `(Rg g, Wg g)`. -/
 theorem runGroup_blocks (hc : ProgOK c p) (hcap : 0 < L.cap)
     (hS : ∀ k S, L.sizes.get? k = some S → S ≤ 2 ^ 63) (hinit : InitOK init tg m0)
     {th0 : Array STh} {d d' : Dag} {res : GRes}
@@ -2239,9 +2370,12 @@ theorem runGroup_blocks (hc : ProgOK c p) (hcap : 0 < L.cap)
     ∀ (ths : Nat → CTh) (Mm : Loc → UInt8), (∀ j (hj : j < th0.size), GThOK V th0[j] (ths j)) →
       MemOK V m0 tg (fun _ => none) Mm →
       ∀ sizes : List Nat, sizes.sum = th0.size →
-      ∃ ms : Nat → Loc → UInt8, ms 0 = Mm ∧ MemOK V m0 tg res.mem.get? (ms sizes.length) ∧
+      ∃ (ms : Nat → Loc → UInt8) (Rg Wg : Nat → Loc → Prop),
+        ms 0 = Mm ∧ MemOK V m0 tg res.mem.get? (ms sizes.length) ∧
+        (∀ g h, g < sizes.length → h < sizes.length → g ≠ h → ∀ a,
+          Wg g a → ¬ Rg h a ∧ ¬ Wg h a) ∧
         ∀ g (hg : g < sizes.length), ∃ fin, fin.2 = ms (g + 1) ∧
-          RunIn (InB L) (kernel (nxOf M c p L.cap) sizes[g])
+          RunFp (InB L) (Rg g) (Wg g) (kernel (nxOf M c p L.cap) sizes[g])
             (fun j => ⟨nxOf M c p L.cap (ths ((sizes.take g).sum + j)), 0, #[]⟩) (ms g) fin ∧
           (∀ j < sizes[g], ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) := by
   unfold runGroup at h
@@ -2285,25 +2419,78 @@ theorem runGroup_blocks (hc : ProgOK c p) (hcap : 0 < L.cap)
       (by simp [hsum]) hfold V mf (hcons.mono hsubRc)
       (fun o ho => hobl o (Array.mem_append.mpr (.inl ho))) ths Mm
       (fun i hi => by simpa using hth i (by simpa using hi)) (hemp hmem)
-    refine ⟨ms, hms0, hmsl, fun g hg => ?_⟩
-    obtain ⟨cfg, hcm, hstar, hH, hend⟩ := hblk g hg
-    simp only [List.size_toArray, List.length_nil, Nat.zero_add] at hstar hH hend
-    have hbound : (sizes.take g).sum + sizes[g] ≤ sums.size := by
-      rw [← take_sum_succ sizes g hg, hsz0, ← hsum]; exact take_sum_le _ _
-    have hd : ∀ i < sizes[g], ∃ th', cfg.S i = ⟨.done th', 0, #[]⟩ := by
-      intro i hi
-      have := hend i hi
-      have he : sums[(sizes.take g).sum + i]!.endAt = .done := by
-        rw [getElem!_pos sums _ (by omega)]
-        exact pend_eq_done (Array.all_eq_true.mp hall _ (by omega))
-      rw [he] at this; exact this
-    have hrfH := raceFree_of_histOK (K := kernel (nxOf M c p L.cap) sizes[g]) (L := L)
-      rfl (hrf V mf hcons (fun o ho => hobl o (Array.mem_append.mpr (.inr ho))))
-      hbound hH
-    refine ⟨(cfg.S, cfg.m), hcm, .last cfg hstar ?_ hrfH.1 hrfH.2, hd⟩
-    intro i hi
-    obtain ⟨th', he⟩ := hd i (List.mem_range.mp hi)
-    rw [he]; rfl
+    have hrfV : ∀ {i j : Nat} (_ : i < sums.size) (_ : j < sums.size), i ≠ j →
+        ∀ a, a ∈ sums[i].wset → holds V (sums[i].wcond.getD a (.imm 0)) →
+          (¬ (a ∈ sums[j].wset ∧ holds V (sums[j].wcond.getD a (.imm 0)))) ∧
+          a ∉ sums[j].reads ∧ (a.space, a.alloc) ∉ sums[j].regions :=
+      hrf V mf hcons (fun o ho => hobl o (Array.mem_append.mpr (.inr ho)))
+    let Rg : Nat → Loc → Prop := fun g a =>
+      ∃ i < sizes.getD g 0,
+        a ∈ sums[(sizes.take g).sum + i]!.reads ∨ (a.space, a.alloc) ∈ sums[(sizes.take g).sum + i]!.regions
+    let Wg : Nat → Loc → Prop := fun g a =>
+      ∃ i < sizes.getD g 0,
+        a ∈ sums[(sizes.take g).sum + i]!.wset ∧ holds V (sums[(sizes.take g).sum + i]!.wcond.getD a (.imm 0))
+    have htake_mono : ∀ (g1 g2 : Nat), g1 ≤ g2 → (sizes.take g1).sum ≤ (sizes.take g2).sum := by
+      intro g1 g2 hle
+      have hsplit : sizes.take g2 = sizes.take g1 ++ (sizes.drop g1).take (g2 - g1) := by
+        rw [← List.take_append_drop g1 (sizes.take g2), List.take_take, Nat.min_eq_left hle,
+          List.drop_take]
+      rw [hsplit, List.sum_append]; omega
+    have hdisj_idx : ∀ g h (hg : g < sizes.length) (hh : h < sizes.length), g ≠ h →
+        ∀ i < sizes[g], ∀ j < sizes[h], (sizes.take g).sum + i ≠ (sizes.take h).sum + j := by
+      intro g h hg hh hne i hi j hj
+      by_cases hlt : g < h
+      · have h1 := take_sum_succ sizes g hg
+        have h2 := htake_mono (g + 1) h (by omega)
+        omega
+      · have h1 := take_sum_succ sizes h hh
+        have h2 := htake_mono (h + 1) g (by omega)
+        omega
+    refine ⟨ms, Rg, Wg, hms0, hmsl, fun g h hg hh hne a ⟨i, hi, hwa, hwca⟩ => ?_, fun g hg => ?_⟩
+    · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hg, Option.getD_some] at hi
+      have hgb : (sizes.take g).sum + sizes[g] ≤ sums.size := by
+        rw [← take_sum_succ sizes g hg, hsz0, ← hsum]; exact take_sum_le _ _
+      have hhb : (sizes.take h).sum + sizes[h] ≤ sums.size := by
+        rw [← take_sum_succ sizes h hh, hsz0, ← hsum]; exact take_sum_le _ _
+      rw [getElem!_pos sums _ (by omega)] at hwa hwca
+      refine ⟨fun ⟨j, hj, hrj⟩ => ?_, fun ⟨j, hj, hwj, hwcj⟩ => ?_⟩
+      · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hh, Option.getD_some] at hj
+        have hne' := hdisj_idx g h hg hh hne i hi j hj
+        obtain ⟨-, n2, n3⟩ := hrfV (by omega) (by omega) hne' a hwa hwca
+        rw [getElem!_pos sums _ (by omega)] at hrj
+        rcases hrj with h1 | h2
+        · exact n2 h1
+        · exact n3 h2
+      · simp only [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hh, Option.getD_some] at hj
+        have hne' := hdisj_idx g h hg hh hne i hi j hj
+        obtain ⟨n1, -, -⟩ := hrfV (by omega) (by omega) hne' a hwa hwca
+        rw [getElem!_pos sums _ (by omega)] at hwj hwcj
+        exact n1 ⟨hwj, hwcj⟩
+    · obtain ⟨cfg, hcm, hstar, hH, hend⟩ := hblk g hg
+      simp only [List.size_toArray, List.length_nil, Nat.zero_add] at hstar hH hend
+      have hbound : (sizes.take g).sum + sizes[g] ≤ sums.size := by
+        rw [← take_sum_succ sizes g hg, hsz0, ← hsum]; exact take_sum_le _ _
+      have hd : ∀ i < sizes[g], ∃ th', cfg.S i = ⟨.done th', 0, #[]⟩ := by
+        intro i hi
+        have := hend i hi
+        have he : sums[(sizes.take g).sum + i]!.endAt = .done := by
+          rw [getElem!_pos sums _ (by omega)]
+          exact pend_eq_done (Array.all_eq_true.mp hall _ (by omega))
+        rw [he] at this; exact this
+      have hrfH := raceFree_of_histOK (K := kernel (nxOf M c p L.cap) sizes[g]) (L := L)
+        rfl hrfV hbound hH
+      refine ⟨(cfg.S, cfg.m), hcm, .last cfg hstar ?_ hrfH.1 hrfH.2 ?_ ?_, hd⟩
+      · intro i hi
+        obtain ⟨th', he⟩ := hd i (List.mem_range.mp hi)
+        rw [he]; rfl
+      · intro i hi a hr
+        have hi' : i < sizes[g] := List.mem_range.mp hi
+        exact ⟨i, by simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hg] using hi',
+          (hH i hi' a).2.1 hr⟩
+      · intro i hi a hw
+        have hi' : i < sizes[g] := List.mem_range.mp hi
+        exact ⟨i, by simpa [List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hg] using hi',
+          (hH i hi' a).1 hw⟩
   split at h2
   · split at h2
     · have := (runFrom_iv_coll _ _ _ _ _ _ _ _ _ _ h2).1; omega

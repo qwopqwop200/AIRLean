@@ -94,7 +94,7 @@ by proof.
 | 32-bit index overflow DEFINITE (`python -m airlean.overflow` with a recording) | `overflowcheck`: the interval check, then a search (`Overflow/Search.lean`, CaDiCaL with checked LRAT) of the rest for SUSPECT reports | `overflowcheck` | `inv_sound`, `clean_sound`, `run_sound`, `definite_sound`, the lowering's constructs | none | the composition of the lowering; the interval analysis (checked, not verified) |
 | NaN origin, precision sites (leads and SUSPECT only) | `nan.py` (snapshots); the instruction searches in Lean (`leaneval --births`, `--precision`) | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | none | the snapshot counts; the Lean evaluator's values (`Nan/Run.lean`, not proved) |
 | The coverage block, `--require-coverage` | `analyze.coverage` | `coveragecheck` | `full_iff`, `accounted`, `below_complete`, `appleReplayed_replayed` | none | the stage B report of a launch |
-| `airlean prove`: PROVED | `proveCheck` | `proveCheck` | `prove_sound` | none | the spec's elaboration; `Ctx.crossRace` (checked) |
+| `airlean prove`: PROVED | `proveCheck` | `proveCheck` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid` | none | the spec's elaboration |
 
 No analysis uses an SMT solver: every SAT answer (stage C, the overflow search, prove mode) comes
 from CaDiCaL with an LRAT proof that Lean's verified checker accepts, or is a model Lean evaluates.
@@ -438,7 +438,9 @@ sections give the definitions and the remaining theorems.
 | `Prove/RunSemVal.lean` | `indexOf_val`, `scaledOf_val`, `gatherBytes_ok` | A computed offset `indexOf` reads as `(k + ext(y)) * n` has that value; multi-byte `gatherBytes` selects the matching candidate's byte array. |
 | `Prove/GroupSem.lean` | `runGroup_sim`, `runGroup_blocks`, `raceCheck_ok`, `symStart_ok`, `steps_to_xstar`, `combineTSum_ok`, `groupCollSpec_ok`, `fireCollGroup_ok`, `fireCollGroups_ok`, `runSubRound_sim`, `runEpochLoop_sim` | The symbolic threadgroup run is an instrumented phased run `Phases.Run` (resolving SIMD-group collective rounds per SIMD group inside each barrier interval, accumulating per-thread footprints across sub-rounds so `raceCheck` enforces `Phases.RaceFree` over the full barrier interval, every access in bounds), ending with every thread returned and the memory the symbolic final bytes describe; without barriers or collectives it splits into the threadgroups. |
 | `Prove/Groups.lean` | `groupsFrom_runs`, `groupThreads_ok`, `memOK_dropTg` | Several threadgroups with barriers, collectives or threadgroup memory, run one after another (each from the device bytes the earlier ones left, its threadgroup memory unwritten), are each a phased run `Phases.Run` from the memory the one before left, every thread returning, the last leaving the memory the symbolic final bytes describe. |
-| `Prove/Sound.lean` | `prove_sound`, `symGoal_spec` | **Prove mode is sound**: when `proveCheck` answers PROVED, on every input with the launch's fixed bytes that meets the `require`s, every complete execution of every threadgroup (any schedule, via `Phases.phased_det`) has every thread return, ends where the phased run ends, and leaves memory that meets the `ensure`s. |
+| `Prove/CrossRace.lean` | `crossRace_disjoint`, `runFp_frame`, `runFp_access_bound`, `order_exec_det`, `grid_det_of_runFp` | `Ctx.crossRace` implies pairwise disjoint device footprints across threadgroups (`crossRace_disjoint`); `RunFp` satisfies a device-memory frame theorem (`runFp_frame`) and access bound (`runFp_access_bound`), so any permutation of threadgroups (`order_exec_det`) and any concurrent grid interleaving (`grid_det_of_runFp`, via `Grid.grid_seq_det` and `Grid.tg_det`) reach the same final device memory. |
+| `Prove/SoundAux.lean` | `checkGoalArg_holds`, `sliced_goals_hold` | Each single or sliced goal checked with `Prog.withDivFacts` + `Prog.cnfS` + LRAT (`checkGoalArg`, `proveOKSlicedCore`) holds under every consistent valuation of the DAG (`Symb.Prog.holds_of_check_divFacts`). |
+| `Prove/Sound.lean` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid`, `symGoal_spec` | **Prove mode is sound**: when `proveCheck` answers PROVED (monolithic `proveOKSym` or parallel per-goal sliced `proveOKSliced`), on every input with the launch's fixed bytes that meets the `require`s, every complete execution of every threadgroup under any threadgroup permutation (`prove_sound_order_indep`) and any concurrent grid interleaving (`prove_sound_grid`, via `Grid.grid_seq_det`) has every thread return, ends with the symbolic final device memory, and meets the `ensure`s. |
 
 ### Coverage
 
@@ -3515,34 +3517,36 @@ UNKNOWN. `lake exe proveCheck` does the work:
   device bytes the earlier ones left, and no device byte one threadgroup writes may be read or
   written by another (`Ctx.crossRace`).
 * `Prove/Spec.lean`: the spec language and its meaning as nodes over the bytes before and after
-  the launch. `Prove/Launch.lean`: memory set up as `lake exe leaneval` does, the symbolic
-  launch, the concrete launch (`Sem.GroupEval` under `Sem.Group`'s default schedule), and
-  `Dag.evalC` (every node's value on concrete memory).
-* The goal `requires → obligations ∧ ensures` is checked as `Symb.solve` checks a formula:
-  `Prog.cnfS`, CaDiCaL, Lean's `LRAT.check`, so `holds_of_check_simp` gives it for every value of
-  the inputs and of the float unknowns, hence for their true values.
+  the launch. `Prove/Launch.lean`: memory set up as `lake exe leaneval` does (including explicit
+  Metal function constants via `--fc`), the symbolic launch, the concrete launch (`Sem.GroupEval`
+  under `Sem.Group`'s default schedule), and `Dag.evalC` (every node's value on concrete memory).
+* The goal `requires → obligations ∧ ensures` (either monolithic via `proveOKSym`, or split into
+  per-obligation / per-`ensure` slices solved in parallel via `proveOKSliced` with `--jobs N`) is
+  checked by `Symb.Prog.withDivFacts`, `Prog.cnfS`, CaDiCaL, and Lean's `LRAT.check`, so
+  `Symb.Prog.holds_of_check_divFacts` gives it for every value of the inputs and of the float
+  unknowns, hence for their true values.
 
-**Proved** (`prove_sound`): a PROVED answer means that on every input that has the launch's
-fixed bytes and meets the `require`s, every complete execution of each threadgroup, under any
-schedule of the model (`Group.kernel` with the interpreter's threads `GroupEval.next`), ends with
-every thread returned at the end of the phased run (whose accesses are all in bounds), and
-the memory after the last threadgroup meets the `ensure`s. The chain: `step_sim` (one symbolic
-step is `Sem.Eval.step` with `Concrete.ops`), `decodeBytes_ok_codec`/`encodeBytes_ok_codec`
-(vector/aggregate byte codec), `symCombine_ok` (SIMD-group and quad-group collectives match
-`Sem.Group.collAll`), `thread_sim` (paths, loads, gathers, stores, scatters, merging),
-`runGroup_sim`/`runGroup_blocks`/`groupsFrom_runs` (collective rounds via `runEpochLoop_sim` and
-the race check give `Phases.RaceFree`, so the run is `Phases.Run`), `phased_det` (every schedule
-ends there), `prune_sound` and `holds_of_check_simp` (the checked LRAT proof makes the goal true
-under the DAG's values, `evalV_cons`), and `copySpec_val` (the copied `ensure`s have the spec's
-values on the final bytes). `proveCheck` answers PROVED only after the check `proveOKSym`
-(`Prove/Goal.lean`) passes.
+**Proved** (`prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid`): a
+PROVED answer means that on every input that has the launch's fixed bytes and meets the `require`s,
+every complete execution of every threadgroup under any threadgroup schedule (`Phases.phased_det`),
+any permutation of threadgroups (`order_exec_det`), and any concurrent grid-level interleaving of
+all threadgroups (`grid_det_of_runFp`, via `Grid.grid_seq_det` and `Grid.tg_det`) has every thread
+return, ends with the same final device memory (all accesses in bounds), and meets the `ensure`s.
+The chain: `step_sim` (one symbolic step is `Sem.Eval.step` with `Concrete.ops`),
+`decodeBytes_ok_codec`/`encodeBytes_ok_codec` (vector/aggregate byte codec), `symCombine_ok`
+(SIMD-group and quad-group collectives match `Sem.Group.collAll`), `thread_sim` (paths with
+feasibility pruning, loads, gathers, stores, scatters, merging), `runGroup_sim`/`runGroup_blocks`/
+`groupsFrom_runs_fp` (collective rounds via `runEpochLoop_sim`, footprints via `RunFp`, and
+`raceCheck` give `Phases.RaceFree`), `crossRace_disjoint`/`runFp_frame`/`grid_det_of_runFp`
+(disjoint device footprints give order- and grid-interleaving independence), `prune_sound` and
+`checkGoalArg_holds`/`sliced_goals_hold` (the checked LRAT proofs with `withDivFacts` make every
+obligation and `ensure` true under `evalV_cons`), and `copySpec_val` (the copied `ensure`s have the
+spec's values on the final bytes). `proveCheck` answers PROVED only after `proveOKSym` or
+`proveOKSliced` (`Prove/Goal.lean`) passes.
 
 **Trusted:** the spec's meaning is its elaboration (`Prove/Spec.lean`, `specPart`: the spec's
-DAG, on which `Requires` and `Ensures` are evaluated); the model of AIR (`Sem`) and its parser;
-that threadgroups run one after another: the theorem is about that order, and for several
-threadgroups with barriers `Ctx.crossRace` (no device byte one threadgroup writes is touched by
-another, so any order or overlap of the threadgroups gives the same bytes) is checked, not
-proved. A scheduler run that faults or deadlocks is outside the theorem (it is about executions
+DAG, on which `Requires` and `Ensures` are evaluated); the model of AIR (`Sem`) and its parser.
+A scheduler run that faults or deadlocks is outside the theorem (it is about executions
 in which every thread halts; `loop_star` makes every clean `Group.loop` run one).
 
 **REFUTED** needs no proof: its inputs are run by the concrete evaluator, and with `--gpu` on the
