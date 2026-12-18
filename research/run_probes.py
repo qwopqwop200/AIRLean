@@ -140,30 +140,48 @@ PROBE_RULES: dict[str, tuple[str, ...]] = {
     "hazards.gpu_error": ("gpu-error",),
 }
 
-# Keys ignored during deterministic drift comparison (timing, per-host RAM size).
-_VOLATILE_KEYS = frozenset({"_elapsed_s", "elapsed_s", "maxBufferLength", "recommendedMaxWorkingSetSize"})
+# Keys ignored during deterministic drift comparison (timing, per-host RAM size, raw pointers).
+_VOLATILE_KEYS = frozenset({
+    "_elapsed_s", "elapsed_s", "gpu_s", "ms", "ns_per_simd_access", "vs_stride_1",
+    "address_deltas_bytes_first8", "maxBufferLength", "recommendedMaxWorkingSetSize",
+})
 
 # Litmus probes whose exact hit counts vary across runs; check qualitative presence instead.
 _QUALITATIVE_PATHS = frozenset({
     "memory.message_passing/plain_data+relaxed_atomic_flag",
+    "memory.store_buffering",
+    "memory.corr",
+    "memory.sync_patterns",
     "execution.forward_progress/all_wait_for_last",
+    "execution.lockstep",
+    "execution.lockstep_shapes",
+    "execution.progress_litmus",
+    "hazards.ordering",
+    "hazards.ordering_war",
+    "hazards.ordering_waw",
+    "hazards.ordering_blits",
+    "hazards.ordering_icb",
     "hazards.ordering_mtl4",
+    "hazards.tracked_pass_edge",
 })
 
 
 def machine():
     info = {"python": sys.version.split()[0], "platform": platform.platform()}
-    try:
-        info["metal_compiler"] = subprocess.run(["xcrun", "metal", "--version"], capture_output=True,
-                                                text=True).stdout.splitlines()[0]
-        info["macos"] = subprocess.run(["sw_vers", "-productVersion"], capture_output=True,
-                                       text=True).stdout.strip()
-        info["macos_build"] = subprocess.run(["sw_vers", "-buildVersion"], capture_output=True,
-                                             text=True).stdout.strip()
-        info["chip"] = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
-                                      text=True).stdout.strip()
-    except Exception as e:  # pragma: no cover
-        info["error"] = str(e)
+    cmds = (
+        ("metal_compiler", ["xcrun", "-sdk", "macosx", "metal", "--version"], True),
+        ("macos", ["sw_vers", "-productVersion"], False),
+        ("macos_build", ["sw_vers", "-buildVersion"], False),
+        ("chip", ["sysctl", "-n", "machdep.cpu.brand_string"], False),
+    )
+    for key, argv, first_line in cmds:
+        try:
+            r = subprocess.run(argv, capture_output=True, text=True, timeout=30)
+            out = (r.stdout or "").strip()
+            if r.returncode == 0 and out:
+                info[key] = out.splitlines()[0] if first_line else out
+        except Exception as e:  # pragma: no cover
+            info.setdefault("errors", {})[key] = str(e)
     return info
 
 

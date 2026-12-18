@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import math
-from pathlib import Path
-
 import numpy as np
 import pytest
 
+from airlean import bench
 from airlean.air.lint import sentinel_leads
 from airlean.dispatch import SUSPECT, Finding
 from airlean.fuzz import leanfuzz
@@ -206,11 +205,9 @@ def test_lean_fuzzcheck_sdpa_exact_uniform_mask():
 
 
 @pytest.mark.gpu
+@pytest.mark.corpus(bench.VENVS["torch215"])
 def test_live_b_torch201745_detection():
     """End-to-end live check: B-torch201745 detects pytorch#201745 at CONFIRMED on torch215."""
-    from airlean import bench
-    if not Path(bench.VENVS["torch215"]).exists():
-        pytest.skip("out/venvs/torch215 not installed")
     case = next(c for c in bench.registry() if c.id == "B-torch201745")
     res = bench.execute(case, timeout=120, workers=1)
     assert res.status == bench.DETECTED

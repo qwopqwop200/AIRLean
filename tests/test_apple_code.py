@@ -302,6 +302,7 @@ def test_stage_a_replays_an_mps_launch(tmp_path):
     """A recorded PyTorch MPS matmul: stage A replays the Apple launches (validation and guards)
     without a finding; with its buffers cut short the guards see the write past the output, and
     validation's CONFIRMED report is capped at SUSPECT."""
+    pytest.importorskip("torch")
     import dataclasses
     from airlean.record.recorder import record
     ds = record("import torch\na = torch.ones(64, 64, device='mps')\nb = a @ a; torch.mps.synchronize()\n",

@@ -11,6 +11,7 @@ from airlean import cli, kernel
 from airlean.errors import FINDINGS, OK
 
 
+@pytest.mark.toolchain
 def test_discover_compile_commands_and_check_cmake_project(tmp_path: Path, capsys):
     """CMake-style multi-file project with headers + macros in `build/compile_commands.json`."""
     inc = tmp_path / "include"

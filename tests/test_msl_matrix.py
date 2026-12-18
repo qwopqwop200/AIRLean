@@ -33,14 +33,14 @@ kernel void oob_pair(device const float* src [[buffer(0)]],
 }
 """
 
-_MSL4_ONLY_MSL = """
+_MSL32_ONLY_MSL = """
 #include <metal_stdlib>
 using namespace metal;
-#if __METAL_VERSION__ < 400
-#error "requires Metal 4.0+"
+#if __METAL_VERSION__ < 320
+#error "requires Metal 3.2+"
 #endif
-kernel void msl4_only(device float* dst [[buffer(0)]],
-                      uint i [[thread_position_in_grid]]) {
+kernel void msl32_only(device float* dst [[buffer(0)]],
+                       uint i [[thread_position_in_grid]]) {
     dst[i] = float(i);
 }
 """
@@ -114,21 +114,21 @@ def test_compile_matrix_all_supported_msl_versions_parse_and_evaluate(tmp_path):
 
 def test_compile_matrix_detects_version_divergence_and_routes_to_lean(tmp_path):
     stds = supported_stds(sdk="macosx")
-    if "metal3.0" not in stds or "metal4.0" not in stds:
-        pytest.skip("requires both metal3.0 and metal4.0 in local toolchain")
+    if "metal3.0" not in stds or "metal3.2" not in stds:
+        pytest.skip("requires both metal3.0 and metal3.2 in local toolchain")
     res = compile_matrix(
-        text=_MSL4_ONLY_MSL,
-        stds=("metal3.0", "metal4.0"),
+        text=_MSL32_ONLY_MSL,
+        stds=("metal3.0", "metal3.2"),
         sdks=("macosx",),
         out_dir=tmp_path,
     )
     assert res.divergent is True
     assert [c.target.std for c in res.failed] == ["metal3.0"]
-    assert [c.target.std for c in res.passed] == ["metal4.0"]
-    assert "requires Metal 4.0+" in res.failed[0].first_error
+    assert [c.target.std for c in res.passed] == ["metal3.2"]
+    assert "requires Metal 3.2+" in res.failed[0].first_error
     assert "1/2 passed" in res.summary()
 
-    fs = res.to_findings("msl4_only.metal")
+    fs = res.to_findings("msl32_only.metal")
     assert len(fs) == 1
     assert fs[0].kind == "kernel-build-failed"
     assert fs[0].tier == SUSPECT

@@ -298,6 +298,7 @@ def test_watch_finding_key_invariant_to_air_line_shifts():
     assert added == [] and resolved == []
 
 
+@pytest.mark.toolchain
 def test_cli_kernel_watch_does_not_duplicate_stdout(tmp_path, monkeypatch, capsys):
     """Regression for A4: `airlean kernel --watch` should print findings once via watch_loop."""
     from airlean import cli, kernel

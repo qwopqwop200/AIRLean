@@ -70,7 +70,6 @@ there.
 | CubeCL / Burn (Metal) | — | Rust test binaries via `airlean.targets.cubecl` (`cargo test --features metal`) |
 | MNN (Metal) | — | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) via `airlean.targets.mnn` |
 | Core AI custom Metal kernels | — | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses via `airlean.targets.core_ai` (Apple framework dispatches remain capped at SUSPECT) |
-| Mojo / MAX (Metal, AIR-only) | — | Local-only AIR capture via `airlean.targets.mojo_max` when a user-licensed local `mojo` binary is installed (not bundled; skipped when absent) |
 | WebGPU (`wgpu`/Naga, Dawn/Tint) | — | Rust/C++ WebGPU compute shaders lowered to Metal via `airlean.targets.webgpu` |
 | `mlx-swift` | — | Swift Package Manager test binaries via `airlean.targets.mlx_swift` |
 | Slang (`slangc -target metal`) | — | Slang shaders compiled to Metal via `airlean.targets.slang` |

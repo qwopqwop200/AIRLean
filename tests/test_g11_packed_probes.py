@@ -41,7 +41,11 @@ def test_packed_probes_registered_and_present_in_results():
 
 
 @pytest.mark.gpu
+@pytest.mark.toolchain
 def test_packed_probes_live_no_drift():
+    from airlean.air.compile import std_supported
+    if not std_supported("metal4.1"):
+        pytest.skip("Metal 4.1 toolchain required")
     from research.probes import packed
 
     num = packed.numerics()

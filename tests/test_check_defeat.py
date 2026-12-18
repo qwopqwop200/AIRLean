@@ -22,6 +22,10 @@ UNTRUSTED_NOTE = "run not trustworthy: "
 
 def check(tmp_path, *args, code, env=None):
     """`airlean check --json - [ARGS] -c CODE`: (exit code, findings document, stderr)."""
+    if "import mlx" in code:
+        pytest.importorskip("mlx")
+    if "import torch" in code:
+        pytest.importorskip("torch")
     rc, doc, err = run_cli(["check", "--out", str(tmp_path / "rec.jsonl"), "--json", "-", *args,
                             "-c", code], env=env and {**os.environ, **env})
     assert doc is not None and doc["exit_code"] == rc, err[-2000:]
@@ -89,6 +93,7 @@ def test_child_without_the_recorder(tmp_path):
 def test_late_loaded_recorder(tmp_path):
     """The program used Metal before it dlopen'd the recorder (not inserted at launch): what it
     recorded is analysed, and the run is not trustworthy."""
+    pytest.importorskip("mlx")
     from airlean.record.recorder import ensure_built
     rec = tmp_path / "late.jsonl"
     code = GPU + "import ctypes; ctypes.CDLL(sys.argv[1])\n" + GPU
@@ -119,6 +124,9 @@ def test_apple_code_only(tmp_path):
 def test_metal4_ml_encoder_is_not_recorded(tmp_path):
     """Metal 4 compute is recorded (a queue alone notes nothing); a Metal 4 machine-learning
     encoder is not, and makes the run untrusted."""
+    import Metal
+    if not hasattr(Metal.MTLCreateSystemDefaultDevice(), "newMTL4CommandQueue"):
+        pytest.skip("Metal 4 device required")
     rc, doc, err = check(tmp_path, code=GPU + "import Metal\n"
                                               "Metal.MTLCreateSystemDefaultDevice().newMTL4CommandQueue()\n")
     assert rc == OK and doc["coverage"]["full"] >= 1, err[-2000:]
@@ -134,6 +142,7 @@ def test_metal4_ml_encoder_is_not_recorded(tmp_path):
 @pytest.fixture(scope="module")
 def recording(tmp_path_factory):
     """A recording of two separate MLX launches, made by `airlean record`."""
+    pytest.importorskip("mlx")
     rec = tmp_path_factory.mktemp("rec") / "r.jsonl"
     r = subprocess.run([sys.executable, "-m", "airlean.cli", "record", str(rec), "-c", GPU + GPU],
                        capture_output=True, text=True)

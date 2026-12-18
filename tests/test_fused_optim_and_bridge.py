@@ -42,6 +42,7 @@ def test_fused_optimizer_round_buggy_vs_fixed_pair():
 @pytest.mark.gpu
 def test_live_fused_vs_nonfused_adam_adamw_sgd_on_mps():
     """Live PyTorch MPS fused=True vs fused=False for Adam, AdamW, and SGD stays within `round`."""
+    pytest.importorskip("torch")
     for kind in ("adam", "adamw", "sgd"):
         for dt in ("float32", "float16", "bfloat16"):
             res = FO.run_torch_optimizer(kind, dtype=dt, steps=3, seed=5)
@@ -52,6 +53,8 @@ def test_live_fused_vs_nonfused_adam_adamw_sgd_on_mps():
 def test_live_airsmith_through_compile_shader_and_mlx_metal_kernel(tmp_path):
     """`airsmith` programs compile, run, and agree across `torch.mps.compile_shader` and
     `mx.fast.metal_kernel`, and record cleanly for Stage B analysis."""
+    pytest.importorskip("torch")
+    pytest.importorskip("mlx")
     tests_dir = str(Path(__file__).resolve().parent)
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)

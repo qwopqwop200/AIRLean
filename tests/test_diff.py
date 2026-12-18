@@ -216,6 +216,7 @@ def test_diff_suppressed_handling():
     assert diff_documents(old, new, include_suppressed=True)["summary"]["resolved"] == 1
 
 
+@pytest.mark.toolchain
 def test_diff_end_to_end_two_kernel_versions(tmp_path: Path):
     """Run `airlean kernel --json` on buggy and fixed shader versions, then `airlean diff`."""
     ex = Path(__file__).resolve().parents[1] / "examples" / "shader_project"

@@ -505,7 +505,13 @@ np.save(sys.argv[1], (a * 2 + 1).cumsum(1).cpu().numpy().ravel())
 
 
 @pytest.mark.gpu
-@pytest.mark.parametrize("python", [TORCH215, TORCHNIGHTLY], ids=["2.15", "nightly"])
+@pytest.mark.parametrize(
+    "python",
+    [
+        pytest.param(TORCH215, marks=pytest.mark.corpus(TORCH215), id="2.15"),
+        pytest.param(TORCHNIGHTLY, marks=pytest.mark.corpus(TORCHNIGHTLY), id="nightly"),
+    ],
+)
 def test_no_torch_mode_records_without_the_mode(tmp_path, python):
     """`--no-torch-mode` records without the recorder's TorchDispatchMode (any such mode changes
     a few PyTorch results, docs/usage.md). The meta file says which way each process ran (the
@@ -514,8 +520,6 @@ def test_no_torch_mode_records_without_the_mode(tmp_path, python):
     import numpy as np
     from airlean import cli
     from airlean.recording import meta_images
-    if not python.exists():
-        pytest.skip(f"no {python}")
     prog = tmp_path / "prog.py"
     prog.write_text(MODE_PROG)
     subprocess.run([str(python), str(prog), str(tmp_path / "plain.npy")], check=True, capture_output=True)
@@ -557,6 +561,7 @@ def _custom(tmp_path, code, python, kernel):
 
 
 @pytest.mark.gpu
+@pytest.mark.corpus(MLX0325)
 @pytest.mark.parametrize("body, found", [
     ("out[t] = inp[t + 1];", [("oob-tensor", DEFINITE)]),       # one past the array
     ("out[t] = t + 1 < inp_shape[0] ? inp[t + 1] : 0.0f;", []),
@@ -570,6 +575,7 @@ def test_mlx_custom_kernel_read_past_its_input(tmp_path, body, found):
 
 
 @pytest.mark.gpu
+@pytest.mark.corpus(MLX0325)
 @pytest.mark.parametrize("body, contiguous", [
     ("out[t] = inp[t];", True),                  # MLX copies the inputs that are not row-contiguous
     ("out[t] = inp[elem_to_loc(t, inp_shape, inp_strides, inp_ndim)];", False),

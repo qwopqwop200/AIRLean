@@ -176,6 +176,7 @@ def test_opcheck_sdpa_promoted_through_lean_kSdpa(tmp_path: Path, monkeypatch):
 @pytest.mark.gpu
 def test_opcheck_clean_torch_program_has_zero_findings(tmp_path: Path):
     """Recording and analysing a clean PyTorch MPS program produces 0 op-cpu-check findings."""
+    pytest.importorskip("torch")
     from airlean.record.recorder import record
     prog = (
         "import torch, torch.nn.functional as F\n"

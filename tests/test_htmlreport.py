@@ -4,10 +4,13 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 from airlean import cli
 from airlean.htmlreport import html_report, markdown_report
 
 
+@pytest.mark.toolchain
 def test_html_and_markdown_from_real_kernel_json(tmp_path: Path):
     """Generate a real findings JSON via `airlean kernel --json`, then render HTML & Markdown."""
     ex = Path(__file__).resolve().parents[1] / "examples" / "shader_project"

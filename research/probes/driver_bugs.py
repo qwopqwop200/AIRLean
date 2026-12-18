@@ -388,16 +388,20 @@ def diffexec_audit() -> dict:
          "from research.probes.driver_bugs import SRC_KK14_SAFE, _run_with_math_mode; "
          "g = gpu(); inp = np.array([np.nan, -np.nan, np.inf, -np.inf, 1.0, 0.0], np.float32); "
          "_run_with_math_mode(g, SRC_KK14_SAFE, 'kk14_nan_zero', inp, g.M.MTLMathModeSafe)"),
-        ("kk14_nan_zero_relaxed",
-         "import numpy as np; from research.harness import gpu; "
-         "from research.probes.driver_bugs import SRC_KK14_SAFE, _run_with_math_mode; "
-         "g = gpu(); inp = np.array([np.nan, -np.nan, np.inf, -np.inf, 1.0, 0.0], np.float32); "
-         "_run_with_math_mode(g, SRC_KK14_SAFE, 'kk14_nan_zero', inp, g.M.MTLMathModeRelaxed)"),
         ("kk9_loop_break_reorder",
          "from research.probes.driver_bugs import kk9_loop_break_reorder; kk9_loop_break_reorder()"),
         ("kk19_indirect_tg_spill",
          "from research.probes.driver_bugs import kk19_indirect_tg_spill; kk19_indirect_tg_spill(64, 32)"),
     ]
+    if hasattr(gpu().M, "MTLMathModeRelaxed"):
+        cases.insert(
+            2,
+            ("kk14_nan_zero_relaxed",
+             "import numpy as np; from research.harness import gpu; "
+             "from research.probes.driver_bugs import SRC_KK14_SAFE, _run_with_math_mode; "
+             "g = gpu(); inp = np.array([np.nan, -np.nan, np.inf, -np.inf, 1.0, 0.0], np.float32); "
+             "_run_with_math_mode(g, SRC_KK14_SAFE, 'kk14_nan_zero', inp, g.M.MTLMathModeRelaxed)"),
+        )
     summary = {}
     with tempfile.TemporaryDirectory(prefix="airlean-kk-") as td:
         tmp = Path(td)

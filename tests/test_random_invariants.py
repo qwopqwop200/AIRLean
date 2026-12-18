@@ -59,5 +59,7 @@ def test_lean_observed_random_invariant_rejects_statistical_tests():
 
 @pytest.mark.gpu
 def test_live_gpu_random_invariants_clean_on_torch_and_mlx():
+    pytest.importorskip("torch")
+    pytest.importorskip("mlx")
     assert R.run_suite("torch", seed=42, fresh=False) == []
     assert R.run_suite("mlx", seed=42, fresh=False) == []

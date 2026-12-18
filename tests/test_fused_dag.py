@@ -43,6 +43,8 @@ def test_mlx_jit_and_inductor_register_dag_cases():
 def test_live_fused_dags_reach_stage_a_and_b_for_mlx_and_inductor(tmp_path):
     """Generated fused Metal kernels from both `mx.compile` and Inductor-Metal reach Stage A
     (GPU replay) and Stage B (Lean AIR semantics) with 0 false-positive findings."""
+    pytest.importorskip("mlx")
+    pytest.importorskip("torch")
     from airlean.record.recorder import record
     from airlean.targets.driver import uniquify_kernel_names
 

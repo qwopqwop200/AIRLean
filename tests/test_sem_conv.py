@@ -141,7 +141,9 @@ def ll():
     from conftest import metal_toolchain
     if not metal_toolchain():
         pytest.skip("Metal compiler not available")
-    from airlean.air.compile import compile_metal
+    from airlean.air.compile import compile_metal, std_supported
+    if not std_supported("metal4.0"):
+        pytest.skip("Metal 4.0 toolchain required")
     return str(compile_metal(text=SRC, std="metal4.0"))
 
 

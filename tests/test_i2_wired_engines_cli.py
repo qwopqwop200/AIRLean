@@ -73,6 +73,7 @@ def test_4_selftest_conformance_cli(capsys):
     assert "conformance:" in out and "passed" in out
 
 
+@pytest.mark.gpu
 def test_5_layout_mismatch_cli(tmp_path):
     pytest.importorskip("mlx")
     out_dir = tmp_path / "layout"
@@ -83,6 +84,7 @@ def test_5_layout_mismatch_cli(tmp_path):
     assert {c["op"] for c in summary["checked"]} == {"neg", "abs"}
 
 
+@pytest.mark.gpu
 def test_6_fused_optim_cli(tmp_path):
     pytest.importorskip("torch")
     out_dir = tmp_path / "optim"
@@ -93,6 +95,7 @@ def test_6_fused_optim_cli(tmp_path):
     assert len(summary["results"]) >= 1 and all(r["ok"] for r in summary["results"])
 
 
+@pytest.mark.gpu
 def test_7_random_ops_cli(tmp_path):
     pytest.importorskip("mlx")
     out_dir = tmp_path / "rand"

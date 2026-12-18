@@ -453,6 +453,7 @@ def test_synthetic_recordings(bins, tmp_path):
 def test_a_fresh_recording(bins, tmp_path):
     """The recorder of this checkout: large snapshots (blob manifests, compressed chunks), a
     custom kernel's source in the store, GPU copies of stale bindings, events."""
+    pytest.importorskip("mlx")
     from airlean.record.recorder import record
     rec = tmp_path / "r.jsonl"
     record('''import mlx.core as mx

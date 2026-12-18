@@ -143,6 +143,7 @@ def test_fp_regression_unrelated_exit_and_apple_library_stay_suspect(tmp_path: P
 
 @pytest.mark.gpu
 def test_live_recorder_captures_build_failure_and_feature_probe(tmp_path: Path):
+    pytest.importorskip("torch")
     # 1. Fatal kernel build failure (program exits 1 with the compiler error) -> DEFINITE
     rec_fail = tmp_path / "fail.jsonl"
     code_fail = (

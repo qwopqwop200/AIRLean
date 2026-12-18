@@ -34,10 +34,9 @@ def test_upstream_suite_dry_run_commands(suite: str, capsys):
 
 
 @pytest.mark.gpu
+@pytest.mark.corpus(ggml_src() / "build" / "bin" / "test-backend-ops")
 def test_upstream_suite_llama_tbo_live_with_baseline(tmp_path: Path):
     bdir = ggml_src() / "build" / "bin"
-    if not (bdir / "test-backend-ops").is_file():
-        pytest.skip("local llama.cpp test-backend-ops not built")
     out_json = tmp_path / "tbo.json"
     diff_json = tmp_path / "tbo-diff.json"
     rc = upstream_suite.main([
