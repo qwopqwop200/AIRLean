@@ -841,11 +841,35 @@ static NSData *private_snapshot(id<MTLBuffer> b, NSUInteger off, NSUInteger len)
 // serialised or written is dropped and a meta "note" line names it (seq of a dispatch or an
 // after-snapshot, n of an event); the analysis then reports the run as not trustworthy.
 
-// Append bytes to `f` while the caller holds flock(fileno(f), LOCK_EX). A failed write is cut
-// off again so the file stays well-formed. Returns 0 or the errno of the failure.
+// Append bytes to `f` while the caller holds flock(fileno(f), LOCK_EX). When `line` is YES and a
+// crashed prior writer left a torn non-newline-terminated line at EOF, truncate back to the last
+// complete '\n' so this line is never fused onto it. A failed write is cut off again so the file
+// stays well-formed. Returns 0 or the errno of the failure.
 static int append_locked(FILE *f, const void *p, size_t n, BOOL line) {
     int fd = fileno(f);
     off_t end = lseek(fd, 0, SEEK_END);
+    if (line && end > 0) {
+        char last = '\0';
+        if (pread(fd, &last, 1, end - 1) == 1 && last != '\n') {
+            off_t cut = 0;
+            off_t pos = end;
+            char buf[4096];
+            while (pos > 0) {
+                size_t chunk = (size_t)(pos > (off_t)sizeof(buf) ? (off_t)sizeof(buf) : pos);
+                pos -= (off_t)chunk;
+                ssize_t r = pread(fd, buf, chunk, pos);
+                if (r <= 0) break;
+                for (ssize_t i = r - 1; i >= 0; i--) {
+                    if (buf[i] == '\n') {
+                        cut = pos + i + 1;
+                        pos = 0;
+                        break;
+                    }
+                }
+            }
+            if (ftruncate(fd, cut) == 0) end = lseek(fd, 0, SEEK_END);
+        }
+    }
     int err = 0;
     if (fwrite(p, 1, n, f) != n || (line && fputc('\n', f) == EOF) || fflush(f) != 0) {
         err = errno ? errno : EIO;
@@ -937,10 +961,10 @@ static BOOL write_line(FILE **fp, NSDictionary *obj) {
 
 // --------------------------------------------------------------------------- blob store
 // Snapshots and long sources go to $MTLREC_OUT.blobs (format 2), content-addressed: a record
-// per distinct piece of content, appended once per process image. Bytes over BLOB_CHUNK are
-// cut into chunks of BLOB_CHUNK (counted from the start of the stored range, so successive
-// snapshots of one buffer share the chunks that did not change) and stored as a manifest
-// record listing the chunks' ids. A record: id (16 bytes: the start of SHA-256 over the kind
+// per distinct piece of content, appended once per process image. Bytes over BLOB_CHUNK (64 KiB)
+// are aligned to 64 KiB buffer boundaries (format 2.5, aligned-chunks) so successive snapshots
+// and offset windows share every unchanged interior chunk, and stored as a manifest record
+// listing the chunks' ids. A record: id (16 bytes: the start of SHA-256 over the kind
 // byte and the content), content length and stored length (uint32 LE), kind (0 bytes,
 // 1 manifest), codec (0 none, 1 zlib, 2 4-byte shuffle + zlib, 3 LZ4 raw), 2 zero bytes; then
 // the stored content. A line names a record by its id in hex. The budget (MTLREC_MAX_BYTES)
@@ -962,6 +986,31 @@ static NSString *g_shared_blobs_path; // non-nil when MTLREC_BLOB_FILE shares on
 static char *g_shared_blobs_cpath;    // C copy of MTLREC_BLOB_FILE for async-safe fork_child reopen
 static int g_blob_codec;              // 0 auto (min of raw, zlib, shuffle4+zlib), 1 zlib, 2 shuffle4+zlib, 3 lz4
 static int g_blob_level = 1;          // zlib compression level 1..9
+static off_t g_blob_known_end = -1;   // last validated EOF of g_blobs under g_blob_lock
+
+// Under g_blob_lock and LOCK_EX on `fd`: if another process wrote to `fd` (or we have not
+// validated its tail yet), advance across complete 28-byte-header records and truncate any
+// torn trailing record left by a crashed writer before appending new records.
+static void repair_blob_tail_locked(int fd) {
+    off_t sz = lseek(fd, 0, SEEK_END);
+    if (sz < 0) return;
+    if (sz == g_blob_known_end) return;
+    off_t pos = (g_blob_known_end >= 0 && g_blob_known_end < sz) ? g_blob_known_end : 0;
+    uint8_t hd[28];
+    while (pos + 28 <= sz) {
+        if (pread(fd, hd, 28, pos) != 28) break;
+        uint32_t sn = 0;
+        memcpy(&sn, hd + 20, 4);
+        uint8_t kind = hd[24], codec = hd[25];
+        if (kind > 1 || codec > 3 || (off_t)sn > sz - pos - 28) break;
+        pos += 28 + (off_t)sn;
+    }
+    if (pos < sz) {
+        if (ftruncate(fd, pos) == 0) sz = pos;
+    }
+    (void)lseek(fd, sz, SEEK_SET);
+    g_blob_known_end = sz;
+}
 
 static BOOL blobset_grow(BlobIdSet *s, size_t new_cap) {
     uint8_t *nk = calloc(new_cap, BLOB_ID);
@@ -1190,8 +1239,10 @@ static BOOL flush_batch(const BlobBatch *b) {
     if (g_blobs) {
         int fd = fileno(g_blobs);
         flock(fd, LOCK_EX);
+        repair_blob_tail_locked(fd);
         err = append_locked(g_blobs, b->buf, b->len, NO);
         ok = (err == 0);
+        if (ok && g_blob_known_end >= 0) g_blob_known_end += (off_t)b->len;
         flock(fd, LOCK_UN);
         if (ok) {
             for (size_t i = 0; i < b->n_ids; i++) blobset_add(&g_blob_set, b->ids[i]);
@@ -1233,8 +1284,10 @@ static BOOL put_record(uint8_t kind, const uint8_t *p, size_t n, uint8_t id[BLOB
     if (!ok && g_blobs) {
         int fd = fileno(g_blobs);
         flock(fd, LOCK_EX);
+        repair_blob_tail_locked(fd);
         err = append_locked(g_blobs, rec, rlen, NO);
         ok = (err == 0);
+        if (ok && g_blob_known_end >= 0) g_blob_known_end += (off_t)rlen;
         flock(fd, LOCK_UN);
         if (ok) {
             blobset_add(&g_blob_set, id);
@@ -8357,8 +8410,11 @@ static int mtlrec_execve(const char *path, char *const argv[], char *const envp[
     BOOL excluded = NO;
     if (in_child()) envp = child_env(path, envp, env, dyld, &excluded);
     BOOL ended = child_note(path, argv, envp, YES, excluded);
+    BOOL restore_usr1 = g_sigusr1_installed;
+    if (restore_usr1) signal(SIGUSR1, SIG_DFL);
     int r = execve(path, argv, envp);
     int err = errno;
+    if (restore_usr1) signal(SIGUSR1, SIG_IGN);
     exec_failed(ended);
     errno = err;
     return r;
@@ -8374,7 +8430,26 @@ static int mtlrec_posix_spawn(pid_t *pid, const char *path, const posix_spawn_fi
     envp = envp ?: *_NSGetEnviron();
     if (!exec || in_child()) envp = child_env(path, envp, env, dyld, &excluded);
     BOOL ended = exec && child_note(path, argv, envp, YES, excluded);
-    int r = posix_spawn(pid, path, fa, attr, argv, envp);
+    BOOL restore_usr1 = exec && g_sigusr1_installed;
+    if (restore_usr1) signal(SIGUSR1, SIG_DFL);
+    posix_spawnattr_t local_attr;
+    BOOL has_local_attr = NO;
+    const posix_spawnattr_t *use_attr = attr;
+    if (!exec && g_sigusr1_installed && attr == NULL && posix_spawnattr_init(&local_attr) == 0) {
+        sigset_t sd;
+        sigemptyset(&sd);
+        sigaddset(&sd, SIGUSR1);
+        if (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
+            posix_spawnattr_setflags(&local_attr, POSIX_SPAWN_SETSIGDEF) == 0) {
+            use_attr = &local_attr;
+            has_local_attr = YES;
+        } else {
+            posix_spawnattr_destroy(&local_attr);
+        }
+    }
+    int r = posix_spawn(pid, path, fa, use_attr, argv, envp);
+    if (has_local_attr) posix_spawnattr_destroy(&local_attr);
+    if (restore_usr1) signal(SIGUSR1, SIG_IGN);
     if (exec) exec_failed(ended);
     else if (r == 0) child_note(path, argv, envp, NO, excluded);
     return r;
@@ -8401,7 +8476,26 @@ static int mtlrec_posix_spawnp(pid_t *pid, const char *file, const posix_spawn_f
     envp = envp ?: *_NSGetEnviron();
     if (!exec || in_child()) envp = child_env(path, envp, env, dyld, &excluded);
     BOOL ended = exec && child_note(path, argv, envp, YES, excluded);
-    int r = posix_spawnp(pid, file, fa, attr, argv, envp);
+    BOOL restore_usr1 = exec && g_sigusr1_installed;
+    if (restore_usr1) signal(SIGUSR1, SIG_DFL);
+    posix_spawnattr_t local_attr;
+    BOOL has_local_attr = NO;
+    const posix_spawnattr_t *use_attr = attr;
+    if (!exec && g_sigusr1_installed && attr == NULL && posix_spawnattr_init(&local_attr) == 0) {
+        sigset_t sd;
+        sigemptyset(&sd);
+        sigaddset(&sd, SIGUSR1);
+        if (posix_spawnattr_setsigdefault(&local_attr, &sd) == 0 &&
+            posix_spawnattr_setflags(&local_attr, POSIX_SPAWN_SETSIGDEF) == 0) {
+            use_attr = &local_attr;
+            has_local_attr = YES;
+        } else {
+            posix_spawnattr_destroy(&local_attr);
+        }
+    }
+    int r = posix_spawnp(pid, file, fa, use_attr, argv, envp);
+    if (has_local_attr) posix_spawnattr_destroy(&local_attr);
+    if (restore_usr1) signal(SIGUSR1, SIG_IGN);
     if (exec) exec_failed(ended);
     else if (r == 0) child_note(path, argv, envp, NO, excluded);
     return r;
@@ -8435,9 +8529,11 @@ static BOOL inserted_at_launch(void) {
 }
 
 // Recording files are created 0600 and folders 0700: snapshots hold the program's data.
+// O_RDWR ("a+") allows pread() under LOCK_EX to detect and truncate a torn trailing line or
+// incomplete blob record left by a crashed prior writer before appending.
 static FILE *open_private(const char *p) {
-    int fd = open(p, O_WRONLY | O_APPEND | O_CREAT, 0600);
-    FILE *f = fd < 0 ? NULL : fdopen(fd, "a");
+    int fd = open(p, O_RDWR | O_APPEND | O_CREAT, 0600);
+    FILE *f = fd < 0 ? NULL : fdopen(fd, "a+");
     if (fd >= 0 && !f) close(fd);
     return f;
 }
@@ -8501,6 +8597,7 @@ static void fork_child(void) {
         fclose(g_blobs);
         g_blobs = g_shared_blobs_cpath ? open_shared_blobs(g_shared_blobs_cpath)
                                        : (out_path ? open_side(out_path, ".blobs") : NULL);
+        g_blob_known_end = -1;
     }
 }
 
@@ -8617,7 +8714,11 @@ static void rotate_from_signal(void) {
         getpid() != atomic_load_explicit(&g_pid, memory_order_relaxed)) return;
     char *next_path = next_segment_path();
     if (!next_path) return;
-    (void)mtlrec_rotate(next_path);
+    int rc = mtlrec_rotate(next_path);
+    if (rc != 0) {
+        write_line(&g_meta, @{@"phase": @"note", @"what": @"rotate-failed",
+                              @"path": path_string(next_path), @"why": [NSString stringWithFormat:@"rc=%d", rc]});
+    }
     free(next_path);
 }
 
@@ -8669,6 +8770,7 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
             pthread_mutex_unlock(&g_blob_lock);
             return -3;
         }
+        write_line(&g_meta, @{@"phase": @"note", @"what": @"rotated", @"path": path_string(path)});
         write_meta(@"exit");
         atomic_store(&g_meta_lost, false);
         for (int i = 0; i < g_census_used; i++) atomic_store(&g_census_n[i], 0);   // the new image counts its own
@@ -8682,6 +8784,7 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
         if (!g_shared_blobs_path) {
             // the new store holds none of the old one's blobs: store everything again
             blobset_clear(&g_blob_set);
+            g_blob_known_end = -1;
             [g_src_blobs removeAllObjects];
         }
         atomic_store_explicit(&g_out_path, new_out_path, memory_order_release);

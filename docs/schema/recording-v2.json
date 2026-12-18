@@ -338,6 +338,7 @@
               "format": {"const": "airlean-recording"},
               "format_version": {"type": "string"},
               "requires": {"type": "array", "items": {"type": "string"}},
+              "commit_recheck": {"type": "boolean"},
               "dispatches": {"$ref": "#/$defs/u64"},
               "command_buffers": {"$ref": "#/$defs/u64"}
             }
@@ -393,6 +394,15 @@
               "seq": {"$ref": "#/$defs/u64"},
               "buffer": {"$ref": "#/$defs/short_str"},
               "why": {"$ref": "#/$defs/short_str"}
+            }
+          }
+        },
+        {
+          "if": {"properties": {"phase": {"const": "cb-checked"}}},
+          "then": {
+            "required": ["cb"],
+            "properties": {
+              "cb": {"$ref": "#/$defs/u64"}
             }
           }
         },

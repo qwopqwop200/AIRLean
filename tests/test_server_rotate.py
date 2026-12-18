@@ -124,3 +124,26 @@ def test_server_interval_recording_rotate_live(tmp_path: Path):
         if proc.poll() is None:
             proc.kill()
             proc.wait(timeout=5)
+
+
+@pytest.mark.gpu
+def test_recorder_truncates_torn_trailing_line_before_appending(tmp_path: Path):
+    """H11: if a prior writer crashed mid-line leaving no trailing newline, the next recorder
+    append truncates back to the last complete line instead of fusing JSON objects together."""
+    import json
+
+    dylib = ensure_built()
+    rec = tmp_path / "torn_tail.jsonl"
+    meta = Path(f"{rec}.meta.jsonl")
+    # Seed a valid line followed by a torn non-newline-terminated fragment
+    meta.write_text('{"phase":"note","what":"seed","pid":1,"epoch":1}\n{"phase":"torn_partial', encoding="utf-8")
+    env = recorder_env(rec, os.environ.copy(), dylib=dylib, snapshot=True)
+    prog = "import mlx.core as mx\nx = mx.arange(8, dtype=mx.float32)\nmx.eval(x + 1.0)\nmx.synchronize()\n"
+    r = subprocess.run([sys.executable, "-c", prog], env=env, capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    lines = [ln for ln in meta.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    # Every single line in meta.jsonl must parse cleanly as a JSON object (no fused torn line!)
+    parsed = [json.loads(ln) for ln in lines]
+    assert parsed[0]["what"] == "seed"
+    assert any(p.get("phase") == "start" for p in parsed)
+    assert any(p.get("phase") == "exit" for p in parsed)

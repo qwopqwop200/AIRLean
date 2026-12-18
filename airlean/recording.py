@@ -116,7 +116,7 @@ FORMAT_VERSION = "2.5"          # major.minor written by this version and the ne
                                 # the recorder's MTLREC_FORMAT_VERSION (record/interpose.m) is the same
 FEATURES: frozenset = frozenset({"snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"})  # `requires` names this reader implements
 MAX_LINE_BYTES = 128 << 20      # 128 MiB per JSONL line (prevents OOM on crafted single-line files)
-MAX_BLOB_RECORD_BYTES = 64 << 20  # 64 MiB max uncompressed single blob record (chunks are 4 MiB)
+MAX_BLOB_RECORD_BYTES = 64 << 20  # 64 MiB max uncompressed single blob record (chunks are 64 KiB)
 MAX_MANIFEST_DEPTH = 16
 MAX_MANIFEST_NODES = 65536
 

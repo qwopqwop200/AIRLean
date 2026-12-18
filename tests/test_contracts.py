@@ -51,6 +51,23 @@ def schema_breaks(old: dict, new: dict, where: str = "$") -> list[str]:
     return out
 
 
+AUX_SCHEMAS = (
+    "doctor-v1.json",
+    "explain-v1.json",
+    "diff-v1.json",
+    "stream-v1.json",
+    "osv-v1.json",
+    "diagnostics-v1.json",
+)
+
+
+@pytest.mark.parametrize("name", AUX_SCHEMAS)
+def test_auxiliary_schemas_extend_frozen_v1(name: str):
+    old = json.loads((FROZEN / name).read_text())
+    new = json.loads((REPO / "docs/schema" / name).read_text())
+    assert schema_breaks(old, new) == []
+
+
 def test_findings_schema_extends_the_frozen_v1():
     old = json.loads((FROZEN / "findings-v1.json").read_text())
     new = json.loads((REPO / "docs/schema/findings-v1.json").read_text())
@@ -291,7 +308,11 @@ def test_exit_codes_are_frozen():
 
 # --------------------------------------------------------------------------- recording format
 
-FROZEN_RECORDING = {"format": "airlean-recording", "major": 2, "requires": {"snapshot-validity", "blob-store"}}
+FROZEN_RECORDING = {
+    "format": "airlean-recording",
+    "major": 2,
+    "requires": {"snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"},
+}
 
 
 def test_recording_format_is_frozen():
@@ -448,12 +469,23 @@ def test_m2_all_machine_json_schemas_validate_live_outputs(tmp_path):
         {"ev": "allocator_reset", "n": 4, "uid": 10, "pending": [1]},
     ):
         _validate("recording-v2.json", ev)
+    for meta in (
+        {"phase": "start", "format": "airlean-recording", "format_version": "2.5",
+         "requires": ["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"],
+         "commit_recheck": True, "dispatches": 0, "command_buffers": 0},
+        {"phase": "cb-checked", "cb": 1},
+    ):
+        _validate("recording-v2.json", meta)
 
 
 if __name__ == "__main__":       # the current surface, to extend tests/contracts/api-v1.json at a release
     sys.path.insert(0, str(REPO))
     import airlean
-    names = set(API["python"]) | {f"airlean.{n}" for n in airlean.__all__}
+    names = (
+        set(API["python"])
+        | {f"airlean.{n}" for n in airlean.__all__}
+        | {"airlean.errors.ToolError", "airlean.errors.FAIL_ON"}
+    )
     user = {"airlean", *(f"airlean {c}" for c in user_commands())}
     cli = {c: f for c, f in cli_flags().items() if " ".join(c.split()[:2]) in user}
     text = json.dumps({"python": surface(names), "c": API["c"], "cli": cli}, indent=1)
