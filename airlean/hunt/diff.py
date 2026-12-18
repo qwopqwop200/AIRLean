@@ -180,7 +180,8 @@ def _shaky(r: dict) -> bool:
 
 
 def resolve(arg: str) -> tuple:
-    """(name, venv folder, library or None) of a hunt build id, a bench venv key or a venv folder."""
+    """(name, venv/build folder, library or None) of a hunt build id, a bench venv key,
+    a Python venv folder, or a native ggml build directory."""
     b = B.find(arg)
     if b:
         if not B.intact(b):
@@ -192,7 +193,11 @@ def resolve(arg: str) -> tuple:
     p = Path(arg)
     if (p / "bin" / "python").exists():
         return p.name, p, None
-    raise UsageError(f"{arg}: not a hunt build (`airlean hunt list`), a bench venv name or a venv folder")
+    if (p / "bin" / "test-backend-ops").exists() or (p / "bin" / "llama-completion").exists():
+        return p.name, p, "ggml"
+    if (p / "test-backend-ops").exists() or (p / "llama-completion").exists():
+        return p.name, p, "ggml"
+    raise UsageError(f"{arg}: not a hunt build (`airlean hunt list`), a bench venv name, a venv folder, or a ggml build")
 
 
 def _bench_fp(lib: str, f: dict) -> str:
@@ -223,8 +228,136 @@ def _bench(lib: str, pattern: str, venvs: dict, timeout: float) -> dict:
     return out
 
 
+TARGET_HARNESSES = ("inductor", "mlx_jit", "tinygrad", "ggml")
+
+
+def _run_target_side(target: str, build_path: Path, out_dir: Path, *, only: str = "",
+                     chunks: int = 1, timeout: float = 300.0) -> dict[str, dict]:
+    """Run a target harness on one build and return {case_id: record}."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    if target == "ggml":
+        from airlean.targets import ggml as ggml_t
+        bin_dir = build_path / "bin" if (build_path / "bin").is_dir() else build_path
+        tbo = bin_dir / "test-backend-ops"
+        if not tbo.is_file():
+            raise ToolError(f"ggml target diff needs test-backend-ops in {bin_dir}")
+        runs = [n.strip() for n in only.split(",") if n.strip()] if only else ["tbo_mul_mat", "tbo_norm"]
+        recs: dict[str, dict] = {}
+        for rname in runs:
+            if rname not in ggml_t.TBO_RUNS:
+                raise UsageError(f"unknown ggml test-backend-ops run {rname!r}")
+            ops, params = ggml_t.TBO_RUNS[rname]
+            argv = [str(tbo), "test", "-b", "MTL0", "-o", ops] + (["-p", params] if params else [])
+            p = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+            fails = ggml_t.tbo_failures(p.stdout)
+            if p.returncode == 0 and not fails:
+                recs[rname] = {"key": rname, "kind": "", "cls": "", "error": None}
+            elif fails:
+                recs[rname] = {"key": rname, "kind": "value", "cls": "", "error": None,
+                               "detail": "; ".join(fails[:3])[:300]}
+            else:
+                recs[rname] = {"key": rname, "kind": "", "cls": "internal",
+                               "error": (p.stderr or p.stdout or f"exit {p.returncode}")[-300:]}
+        return recs
+
+    from airlean.targets import driver as target_driver
+    if target not in target_driver.MODULES:
+        raise UsageError(f"unknown target harness {target!r} (expected one of {', '.join(TARGET_HARNESSES)})")
+    py = str(build_path / "bin" / "python")
+    recs = {}
+    for i in range(max(1, chunks)):
+        r = target_driver.record_chunk(
+            target_driver.MODULES[target],
+            py,
+            out_dir,
+            i,
+            max(1, chunks),
+            only,
+            4 << 20,
+            timeout,
+            functional_only=True,
+        )
+        func_path = target_driver.chunk_paths(out_dir, i)["func"]
+        if func_path.is_file():
+            for line in func_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                row = json.loads(line)
+                cid = row.get("id") or row.get("case") or f"chunk{i}:{len(recs)}"
+                st = row.get("status", "")
+                if st == "ok":
+                    recs[cid] = {"key": cid, "kind": "", "cls": "", "error": None}
+                elif st == "skip":
+                    recs[cid] = {"key": cid, "kind": "", "cls": "tool", "error": "skip"}
+                elif st == "mismatch":
+                    recs[cid] = {"key": cid, "kind": "value", "cls": "", "error": None}
+                else:
+                    recs[cid] = {"key": cid, "kind": "", "cls": "internal",
+                                 "error": str(row.get("detail") or row.get("error") or st)[:300]}
+        elif not r.get("program_ok", True):
+            recs[f"chunk{i}"] = {"key": f"chunk{i}", "kind": "", "cls": "died",
+                                 "error": f"died (exit {r.get('rc')})"}
+    return recs
+
+
+def diff_target(target: str, old_arg: str, new_arg: str, *, only: str = "", chunks: int = 1,
+                case_timeout: float = 300.0, db=None, runner=None) -> int:
+    """Compare two builds using a target harness (`inductor`, `mlx_jit`, `tinygrad`, `ggml`)."""
+    if target not in TARGET_HARNESSES:
+        raise UsageError(f"unknown target harness {target!r} (expected one of {', '.join(TARGET_HARNESSES)})")
+    (on, ov, ol), (nn, nv, nl) = resolve(old_arg), resolve(new_arg)
+    lib = ol or nl or ("ggml" if target == "ggml" else "mlx" if target == "mlx_jit"
+                       else "torch" if target == "inductor" else "tinygrad")
+    work = results("hunt", f"target-diff-{target}-{on}-{nn}")
+    shutil.rmtree(work, ignore_errors=True)
+    work.mkdir(parents=True)
+    run_side = runner or _run_target_side
+    with gpu_lock():
+        old = run_side(target, ov, work / "old", only=only, chunks=chunks, timeout=case_timeout)
+        new = run_side(target, nv, work / "new", only=only, chunks=chunks, timeout=case_timeout)
+    keys = sorted(set(old) | set(new))
+    changes = {}
+    for k in keys:
+        ro = old.get(k, {"cls": "tool", "error": "missing"})
+        rn = new.get(k, {"cls": "tool", "error": "missing"})
+        kind = classify(ro, rn)
+        if kind:
+            changes[k] = {
+                "kind": kind,
+                "old": verdict(ro),
+                "new": verdict(rn),
+                "errors": [(ro.get("error") or "")[:300], (rn.get("error") or "")[:300]],
+            }
+    con = store.connect(db)
+    for b in (B.find(old_arg), B.find(new_arg)):
+        if b:
+            store.add_build(con, b)
+    run = store.start_run(con, "target-diff", {"target": target, "old": on, "new": nn, "lib": lib,
+                                               "cases": len(keys), "only": only})
+    for k, ch in changes.items():
+        store.observe(con, run, nn, f"{target}:{k}", ch["kind"], f"{on}: {ch['old']} -> {nn}: {ch['new']}", "")
+    rep_path = work.parent / f"target-diff-{target}-{on}-{nn}.json"
+    rep_path.write_text(json.dumps({
+        "target": target, "old": on, "new": nn, "lib": lib, "cases": len(keys), "changes": changes,
+    }, indent=1))
+    shutil.rmtree(work, ignore_errors=True)
+    counts: dict[str, int] = {}
+    for ch in changes.values():
+        counts[ch["kind"]] = counts.get(ch["kind"], 0) + 1
+    print(f"target {target}: {len(keys)} cases: "
+          + (", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no changes"))
+    for k, ch in sorted(changes.items(), key=lambda x: (x[1]["kind"], x[0])):
+        print(f"  {ch['kind']:16s} {k:40s} {ch['old']} -> {ch['new']}")
+    print(f"report: {rep_path}; every change is a lead for triage, not a finding")
+    return 0
+
+
 def diff(old_arg: str, new_arg: str, lib: str | None = None, ops=None, seeds: int = 2, findings=(),
-         bench_pattern: str = "", case_timeout: float = 300.0, idle_timeout: float = 3600.0, db=None) -> int:
+         bench_pattern: str = "", case_timeout: float = 300.0, idle_timeout: float = 3600.0, db=None,
+         *, target: str = "", only: str = "", chunks: int = 1) -> int:
+    if target:
+        return diff_target(target, old_arg, new_arg, only=only, chunks=chunks,
+                           case_timeout=case_timeout, db=db)
     (on, ov, ol), (nn, nv, nl) = resolve(old_arg), resolve(new_arg)
     libs = {x for x in (lib, ol, nl) if x}
     if len(libs) != 1:

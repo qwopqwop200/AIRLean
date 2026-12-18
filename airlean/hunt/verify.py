@@ -29,7 +29,7 @@ from airlean.tools import versions
 # OutOfMemory, InnocentVictim, ImpactingInteractivity and their messages)
 ENV_MARKERS = ("errortimeout", "erroroutofmemory", "innocentvictim", "impactinginteractivity",
                "insufficient memory", "gpu timeout", "out of memory")
-LIB_LABEL = {"mlx": "MLX", "torch": "PyTorch"}
+LIB_LABEL = {"mlx": "MLX", "torch": "PyTorch", "tinygrad": "tinygrad", "ggml": "llama.cpp"}
 REPRODUCED, NOT_REPRODUCED = "reproduced", "not reproduced"
 
 
@@ -149,9 +149,69 @@ def _result(repro, b: dict, repeat: int, timeout: float, idle_timeout: float) ->
     return None, rs
 
 
+def bisect_git(arg: str, lib: str, good: str, bad: str, *, repo=None, builder=None, repeat: int = 1,
+               timeout: float = 1800.0, idle_timeout: float = 3600.0, db=None) -> int:
+    """Binary search over git commits from `good` to `bad` in a local checkout (`mlx`, `tinygrad`, `ggml`).
+
+    `builder`, when provided, maps a commit SHA to a build manifest dict (defaults to `B.fetch(lib, commit)`).
+    """
+    from pathlib import Path
+    if repo is None:
+        raise UsageError(f"git-commit bisection for {lib} requires --repo PATH (local git checkout)")
+    repro = versions.find_repro(arg)
+    commits = B.git_commits(Path(repo), good, bad)
+    if len(commits) < 2:
+        raise UsageError(f"git bisect needs at least 2 commits between {good} and {bad} (got {len(commits)})")
+    con = store.connect(db)
+    run = store.start_run(con, "bisect", {"repro": str(repro), "lib": lib, "good": commits[0],
+                                          "bad": commits[-1], "mode": "git", "repo": str(repo)})
+    res, fetched = {}, {}
+
+    def probe(i: int):
+        sha = commits[i]
+        if builder is not None:
+            b = builder(sha)
+        else:
+            b, _ = B.fetch(lib, sha, keep={x["id"] for x in fetched.values()})
+        fetched[i] = b
+        store.add_build(con, b)
+        res[i], rs = _result(repro, b, repeat, timeout, idle_timeout)
+        for r in rs:
+            store.observe(con, run, b["id"], arg, r["result"], r["reason"], load=r["load"])
+        label = ["not reproduced", "reproduced"][res[i]] if res[i] is not None else "cannot tell"
+        print(f"  {sha[:12]:14s} {label}", flush=True)
+        return res[i]
+
+    lo, hi = 0, len(commits) - 1
+    if probe(lo) is None or probe(hi) is None or res[lo] == res[hi]:
+        print(f"no bisection: the endpoints give {res.get(lo)} and {res.get(hi)} (1 reproduced, 0 not, "
+              "None cannot tell); they must differ")
+        return TOOL
+    while hi - lo > 1:
+        mid = (lo + hi) // 2
+        todo = sorted((i for i in range(lo + 1, hi) if i not in res), key=lambda i: abs(i - mid))
+        if not todo:
+            break
+        r = probe(todo[0])
+        if r == res[lo]:
+            lo = todo[0]
+        elif r == res[hi]:
+            hi = todo[0]
+    skipped = [commits[i][:12] for i in range(lo + 1, hi)]
+    print(f"last commit like {commits[0][:12]}: {commits[lo][:12]} ({fetched[lo]['id']})")
+    print(f"first commit like {commits[-1][:12]}: {commits[hi][:12]} ({fetched[hi]['id']})")
+    if skipped:
+        print(f"between them, commits where the repro cannot tell: {', '.join(skipped)}")
+    print("the change is in that range; no single commit is claimed")
+    return 0
+
+
 def bisect(arg: str, lib: str, good: str, bad: str, repeat: int = 1, timeout: float = 1800.0,
-           idle_timeout: float = 3600.0, db=None) -> int:
-    """Binary search over the nightlies from `good` to `bad` (either order of results)."""
+           idle_timeout: float = 3600.0, db=None, *, repo=None, builder=None) -> int:
+    """Binary search over PyTorch nightlies or git commits (`mlx`/`tinygrad`/`ggml` with `--repo`)."""
+    if repo is not None or lib in ("mlx", "tinygrad", "ggml"):
+        return bisect_git(arg, lib, good, bad, repo=repo, builder=builder, repeat=repeat,
+                          timeout=timeout, idle_timeout=idle_timeout, db=db)
     repro = versions.find_repro(arg)
     vs = B.nightly_versions(lib)
     lo_k, hi_k = B.version_key(good), B.version_key(bad)

@@ -37,20 +37,25 @@ BUDGET_ENV = "AIRLEAN_HUNT_GB"
 BUDGET_GB = 10.0
 FREE_FLOOR = 5 * 2 ** 30        # bytes of free disk a fetch needs before it starts
 RECENT = 900                    # seconds: a build used this recently is not evicted
-MODULES = {"mlx": "mlx.core", "torch": "torch"}
+MODULES = {"mlx": "mlx.core", "torch": "torch", "tinygrad": "tinygrad"}
+NATIVE_LIBS = {"ggml": "https://github.com/ggml-org/llama.cpp"}
 PYPI = "https://pypi.org/pypi/{}/json"
 TORCH_NIGHTLY = "https://download.pytorch.org/whl/nightly/cpu"
 TORCH_NIGHTLY_FILES = "https://download.pytorch.org/whl/nightly/torch/"
 MLX_GIT = "https://github.com/ml-explore/mlx"
+TINYGRAD_GIT = "https://github.com/tinygrad/tinygrad"
+GGML_GIT = "https://github.com/ggml-org/llama.cpp"
+GIT_REPOS = {"mlx": MLX_GIT, "tinygrad": TINYGRAD_GIT, "ggml": GGML_GIT}
 _HEX = re.compile(r"[0-9a-f]{7,40}")
 _LOCAL_COMMIT = re.compile(r"\+g?([0-9a-f]{7,40})\b")
+_GGML_TAG = re.compile(r"b\d+")
 
 # run in the new venv: the library's version, its git commit when the build knows it, the
 # sha256 of every .metallib in its package
 PROBE = r"""
 import hashlib, importlib, importlib.metadata as md, json, pathlib, sys
 lib = sys.argv[1]
-mod = importlib.import_module({"mlx": "mlx.core", "torch": "torch"}[lib])
+mod = importlib.import_module({"mlx": "mlx.core", "torch": "torch", "tinygrad": "tinygrad"}[lib])
 pkg = pathlib.Path(list(importlib.import_module(lib).__path__)[0])   # mlx is a namespace package
 def sha(p):
     h = hashlib.sha256()
@@ -101,9 +106,22 @@ def nightly_versions(lib: str, python: str = "") -> list:
 
 
 def resolve(lib: str, spec: str) -> tuple:
-    """(channel, value): ('release', '0.32.5'), ('nightly', '2.17.0.dev20261209') or ('commit', sha)."""
-    if lib not in MODULES:
-        raise UsageError(f"hunt: unknown library {lib!r} (known: {', '.join(MODULES)})")
+    """(channel, value): ('release', '0.32.5'), ('nightly', '2.17.0.dev20261209'), ('commit', sha),
+    or ('local', path) for prebuilt local native directories (ggml)."""
+    known = (*MODULES, *NATIVE_LIBS)
+    if lib not in known:
+        raise UsageError(f"hunt: unknown library {lib!r} (known: {', '.join(known)})")
+    if lib in NATIVE_LIBS:
+        if spec == "latest":
+            return "release", "latest"
+        p = Path(spec)
+        if p.exists():
+            return "local", str(p.resolve())
+        if _GGML_TAG.fullmatch(spec):
+            return "release", spec
+        if _HEX.fullmatch(spec) and not spec.isdigit():
+            return "commit", spec
+        raise UsageError(f"hunt fetch {lib}: {spec!r} is not a tag (e.g. b13115), 'latest', a git commit, or a local path")
     if spec == "latest":
         return "release", latest_release(lib)
     if spec == "nightly":
@@ -127,9 +145,58 @@ def requirements(lib: str, channel: str, value: str) -> list:
     if channel == "nightly":
         return ["--pre", "--index-url", TORCH_NIGHTLY, "--extra-index-url", "https://pypi.org/simple",
                 "--index-strategy", "unsafe-best-match", f"torch=={value}", "numpy"]
-    if lib != "mlx":
+    if lib not in ("mlx", "tinygrad"):
         raise ToolError(f"{lib}: no source builds (a PyTorch build takes hours)")
-    return [f"mlx @ git+{MLX_GIT}@{value}", "numpy"]
+    return [f"{lib} @ git+{GIT_REPOS[lib]}@{value}", "numpy"]
+
+
+def git_commits(repo: Path, good: str, bad: str) -> list[str]:
+    """Ordered list of commits (oldest first, inclusive) along first-parent history from `good` to `bad`."""
+    r = Path(repo)
+    if not r.exists():
+        raise UsageError(f"git repo not found: {r}")
+
+    def rev(ref: str) -> str:
+        p = subprocess.run(["git", "-C", str(r), "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                           capture_output=True, text=True)
+        if p.returncode != 0:
+            raise UsageError(f"git ref {ref!r} not found in {r}")
+        return p.stdout.strip()
+
+    g_sha, b_sha = rev(good), rev(bad)
+    if g_sha == b_sha:
+        return [g_sha]
+    p = subprocess.run(["git", "-C", str(r), "rev-list", "--reverse", "--first-parent", f"{g_sha}..{b_sha}"],
+                       capture_output=True, text=True)
+    if p.returncode != 0:
+        raise ToolError(f"git rev-list failed in {r}: {p.stderr.strip()}")
+    rest = [ln.strip() for ln in p.stdout.splitlines() if ln.strip()]
+    if not rest:
+        raise UsageError(f"{good} ({g_sha[:12]}) is not an ancestor of {bad} ({b_sha[:12]}) in {r}")
+    return [g_sha, *rest]
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def native_records(build_dir: Path) -> dict[str, str]:
+    """{filename: sha256} for executables/metallibs under a native build's `bin/` directory."""
+    bdir = build_dir / "bin"
+    out: dict[str, str] = {}
+    if not bdir.is_dir():
+        return out
+    for p in sorted(bdir.iterdir()):
+        if p.is_file():
+            try:
+                out[p.name] = _sha256_file(p)
+            except OSError:
+                out[p.name] = ""
+    return out
 
 
 # --------------------------------------------------------------------------- the builds on disk
@@ -173,7 +240,9 @@ def venv(b: dict) -> Path:
 
 
 def intact(b: dict) -> bool:
-    """The build's installed distributions are still the ones of its manifest."""
+    """The build's installed distributions (or native binaries) are still the ones of its manifest."""
+    if b.get("kind") == "native":
+        return native_records(venv(b)) == b["records"]
     return records(venv(b)) == b["records"]
 
 
@@ -253,9 +322,112 @@ def _run(argv: list, env: dict, what: str, timeout: float = 3600) -> str:
     return p.stdout
 
 
+def fetch_ggml(spec: str, keep=()) -> tuple:
+    """Register a local llama.cpp build directory or build a git tag/commit into an immutable
+    native hunt build under ROOT/ggml-<version>[-<commit>]."""
+    channel, value = resolve("ggml", spec)
+    old = _existing("ggml", channel, value) if channel != "local" else None
+    if old:
+        touch(old)
+        return old, False
+    ROOT.mkdir(parents=True, exist_ok=True)
+    _clean_partials()
+    if shutil.disk_usage(ROOT).free < FREE_FLOOR:
+        raise ToolError(f"less than {FREE_FLOOR / 2 ** 30:.0f} GiB free on the disk of {ROOT}")
+
+    tmp = ROOT / f".partial-{os.getpid()}"
+    shutil.rmtree(tmp, ignore_errors=True)
+    (tmp / "bin").mkdir(parents=True)
+    commit = ""
+    version = value
+    try:
+        if channel == "local":
+            src_dir = Path(value)
+            bin_src = src_dir / "build" / "bin" if (src_dir / "build" / "bin").is_dir() else src_dir
+            copied = 0
+            for name in ("llama-completion", "test-backend-ops", "default.metallib", "ggml-metal.metal"):
+                cand = bin_src / name
+                if cand.is_file():
+                    shutil.copy2(cand, tmp / "bin" / name)
+                    copied += 1
+            for libp in sorted(bin_src.glob("lib*.dylib")):
+                shutil.copy2(libp, tmp / "bin" / libp.name)
+            if copied == 0:
+                raise ToolError(f"ggml local build {bin_src} contains neither llama-completion nor test-backend-ops")
+            if (src_dir / ".git").exists():
+                p = subprocess.run(["git", "-C", str(src_dir), "rev-parse", "HEAD"], capture_output=True, text=True)
+                if p.returncode == 0:
+                    commit = p.stdout.strip()
+            version = src_dir.name
+        else:
+            git = shutil.which("git")
+            cmake = shutil.which("cmake")
+            if not git or not cmake:
+                raise ToolError("hunt fetch ggml needs git and cmake")
+            src = tmp / "_src"
+            bld = tmp / "_build"
+            clone_args = [git, "clone", "--depth", "1"]
+            if value != "latest" and channel == "release":
+                clone_args += ["--branch", value]
+            clone_args += [GGML_GIT, str(src)]
+            env = os.environ.copy()
+            _run(clone_args, env, f"cloning llama.cpp {value}")
+            if channel == "commit":
+                _run([git, "-C", str(src), "fetch", "--depth", "1", "origin", value], env, f"fetching {value}")
+                _run([git, "-C", str(src), "checkout", value], env, f"checking out {value}")
+            commit = _run([git, "-C", str(src), "rev-parse", "HEAD"], env, "reading ggml commit").strip()
+            gen = ["-G", "Ninja"] if shutil.which("ninja") else []
+            _run([cmake, "-S", str(src), "-B", str(bld), *gen, "-DCMAKE_BUILD_TYPE=Release",
+                  "-DGGML_METAL=ON", "-DLLAMA_BUILD_TESTS=ON", "-DLLAMA_OPENSSL=OFF",
+                  "-DLLAMA_BUILD_SERVER=OFF"], env, "configuring llama.cpp")
+            _run([cmake, "--build", str(bld), "--target", "test-backend-ops", "llama-completion", "-j"],
+                 env, "building llama.cpp")
+            bin_out = bld / "bin"
+            for p in sorted(bin_out.iterdir()):
+                if p.is_file():
+                    shutil.copy2(p, tmp / "bin" / p.name)
+            shutil.rmtree(src, ignore_errors=True)
+            shutil.rmtree(bld, ignore_errors=True)
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+
+    clean_ver = re.sub(r"[^A-Za-z0-9._-]+", "_", version)
+    bid = f"ggml-{clean_ver}" + (f"-{commit[:12]}" if commit and commit[:12] not in clean_ver else "")
+    from airlean.cli import host_environment
+    hostenv = host_environment()
+    recs = native_records(tmp)
+    metallibs = {k: v for k, v in recs.items() if k.endswith(".metallib")}
+    manifest = {"id": bid, "lib": "ggml", "kind": "native", "version": clean_ver, "commit": commit,
+                "channel": channel, "requested": spec, "python": "", "metallibs": metallibs,
+                "records": recs, "macos_build": hostenv.get("macos_build"),
+                "metal_compiler": hostenv.get("metal_compiler"), "airlean_commit": hostenv.get("airlean_commit"),
+                "created": time.strftime("%Y-%m-%dT%H:%M:%S")}
+    (tmp / "manifest.json").write_text(json.dumps(manifest, indent=1))
+    final = ROOT / bid
+    try:
+        tmp.rename(final)
+    except OSError:
+        shutil.rmtree(tmp, ignore_errors=True)
+        b = find(bid)
+        if b is None or not intact(b):
+            raise ToolError(f"{final} exists but is not the intact build of its manifest; delete it")
+        touch(b)
+        return b, False
+    touch(manifest)
+    try:
+        enforce_budget(keep={bid, *keep})
+    except ToolError:
+        shutil.rmtree(final, ignore_errors=True)
+        raise
+    return manifest, True
+
+
 def fetch(lib: str, spec: str, python: str | None = None, keep=()) -> tuple:
-    """(manifest, new): the build of `lib` named by `spec` (a version, 'latest', 'nightly' or a
-    git commit), installed unless it exists already. The budget never evicts the ids in `keep`."""
+    """(manifest, new): the build of `lib` named by `spec` (a version, 'latest', 'nightly', a
+    git commit, or a local build path for ggml), installed unless it exists already."""
+    if lib == "ggml":
+        return fetch_ggml(spec, keep=keep)
     channel, value = resolve(lib, spec)
     old = _existing(lib, channel, value)
     if old:

@@ -1905,16 +1905,17 @@ def cmd_hunt(a) -> int:
         return 0
     with gpu_lock():                # one GPU job at a time, for the whole command
         if a.hunt_cmd == "run":
-            return schedule.run(a.libs, nightly=a.nightly, hours=a.hours, timeout=a.timeout, seeds=a.seeds)
+            return schedule.run(a.libs, nightly=a.nightly, hours=a.hours, timeout=a.timeout, seeds=a.seeds,
+                                dry_run=a.dry_run)
         if a.hunt_cmd == "verify":
             from .hunt.verify import verify
             return verify(a.lib, a.builds, a.ids, timeout=a.timeout)
         if a.hunt_cmd == "bisect":
             from .hunt.verify import bisect
-            return bisect(a.repro, a.lib, a.good, a.bad, repeat=a.repeat, timeout=a.timeout)
+            return bisect(a.repro, a.lib, a.good, a.bad, repeat=a.repeat, timeout=a.timeout, repo=a.repo)
         from .hunt.diff import diff
         return diff(a.old, a.new, lib=a.lib, ops=a.ops, seeds=a.seeds, findings=a.findings or (),
-                    bench_pattern=a.bench)
+                    bench_pattern=a.bench, target=a.target, only=a.only, chunks=a.chunks)
 
 
 def cmd_repro(a) -> int:
@@ -2860,37 +2861,44 @@ def build_parser() -> argparse.ArgumentParser:
     hu = sub.add_parser("hunt", description="AIRLean on new library releases (docs/usage.md, hunting): "
                                             "immutable builds, fix verification, bisection, version differential")
     hsub = hu.add_subparsers(dest="hunt_cmd", required=True)
-    h = hsub.add_parser("fetch", description="install one immutable venv per (library, version, commit) "
-                                             "under out/venvs/hunt/, within $AIRLEAN_HUNT_GB (default 10)")
-    h.add_argument("lib", choices=["mlx", "torch"])
-    h.add_argument("version", help="a release such as 0.32.5, 'latest', 'nightly' (PyTorch) or a git commit (MLX)")
+    h = hsub.add_parser("fetch", description="install one immutable venv (or native ggml build) per "
+                                             "(library, version, commit) under out/venvs/hunt/, within $AIRLEAN_HUNT_GB")
+    h.add_argument("lib", choices=["mlx", "torch", "tinygrad", "ggml"])
+    h.add_argument("version", help="a release (e.g. 0.32.5, b13115), 'latest', 'nightly' (PyTorch), "
+                                   "a git commit (MLX/tinygrad/ggml), or a local ggml build directory")
     h.add_argument("--python", default=None, help="base interpreter of the venv (default: this one)")
     hsub.add_parser("list", description="the fetched builds, their size and whether they are intact")
     h = hsub.add_parser("verify", description="run the repro of every BUGS.md section A row of LIB on each build")
-    h.add_argument("lib", choices=["mlx", "torch"])
+    h.add_argument("lib", choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("--builds", nargs="+", metavar="ID", help="build ids (default: every build of LIB)")
     h.add_argument("--ids", nargs="+", metavar="ID", help="BUGS.md ids (default: every section A row of LIB)")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
-    h = hsub.add_parser("bisect", description="find the adjacent nightlies between which a repro's result "
-                                              "changes (PyTorch nightlies)")
+    h = hsub.add_parser("bisect", description="find the adjacent nightlies (PyTorch) or git commits "
+                                              "(MLX/tinygrad/ggml with --repo) between which a repro changes")
     h.add_argument("repro", help="a triage/*/repro.py, its folder, or a BUGS.md id")
-    h.add_argument("good", help="older nightly version, e.g. 2.16.0.dev20261012")
-    h.add_argument("bad", help="newer nightly version")
-    h.add_argument("--lib", default="torch", choices=["torch"])
+    h.add_argument("good", help="older nightly version or git ref")
+    h.add_argument("bad", help="newer nightly version or git ref")
+    h.add_argument("--lib", default="torch", choices=["torch", "mlx", "tinygrad", "ggml"])
+    h.add_argument("--repo", default=None, metavar="DIR", help="local git checkout for git-commit bisection")
     h.add_argument("--repeat", type=int, default=1, help="runs per build (any reproduced counts)")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
-    h = hsub.add_parser("diff", description="replay the fuzz corpus on two builds; report load failures, "
-                                            "verdict changes and value regressions (leads, not findings)")
-    h.add_argument("old", help="a hunt build id, a bench venv name (mlx0325) or a venv folder")
+    h = hsub.add_parser("diff", description="replay the fuzz corpus (or a target harness via --target) on two builds; "
+                                            "report load failures, verdict changes and value regressions")
+    h.add_argument("old", help="a hunt build id, a bench venv name (mlx0325), a venv folder, or a ggml build dir")
     h.add_argument("new")
-    h.add_argument("--lib", choices=["mlx", "torch"], default=None)
+    h.add_argument("--lib", choices=["mlx", "torch", "tinygrad", "ggml"], default=None)
+    h.add_argument("--target", default="", choices=["", "inductor", "mlx_jit", "tinygrad", "ggml"],
+                   help="diff via a target harness instead of the fuzz corpus")
+    h.add_argument("--only", default="", help="case filter (or comma-separated ggml tbo runs) for --target")
+    h.add_argument("--chunks", type=int, default=1, help="chunk count for --target")
     h.add_argument("--ops", nargs="+", default=None, help="fuzz ops or families (default: all)")
     h.add_argument("--seeds", type=int, default=2, help="seeds 0..N-1 per op (default 2)")
     h.add_argument("--findings", nargs="+", metavar="JSONL", help="also replay the cases of these findings files")
     h.add_argument("--bench", default="", metavar="PATTERN", help="also run the bench cases matching PATTERN")
     h = hsub.add_parser("run", description="one time-boxed pass: fetch the newest builds, verify, diff, report")
-    h.add_argument("--libs", nargs="+", default=["mlx"], choices=["mlx", "torch"])
+    h.add_argument("--libs", nargs="+", default=["mlx"], choices=["mlx", "torch", "tinygrad", "ggml"])
     h.add_argument("--nightly", action="store_true", help="also the newest PyTorch nightly")
+    h.add_argument("--dry-run", action="store_true", help="print planned hunt actions without fetching or running GPU jobs")
     h.add_argument("--hours", type=float, default=8.0, help="start no step after this many hours")
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS", help="per repro run")
     h.add_argument("--seeds", type=int, default=2)

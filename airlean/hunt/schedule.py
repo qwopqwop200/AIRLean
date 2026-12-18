@@ -15,7 +15,7 @@ import time
 
 from airlean.hunt import builds as B
 from airlean.hunt import report, store
-from airlean.hunt.diff import diff
+from airlean.hunt.diff import diff, diff_target
 from airlean.hunt.verify import verify
 
 
@@ -26,12 +26,18 @@ def _seen(con, kind: str, build: str) -> bool:
 
 
 def run(libs=("mlx",), nightly: bool = False, hours: float = 8.0, timeout: float = 1800.0, seeds: int = 2,
-        db=None) -> int:
+        db=None, *, dry_run: bool = False) -> int:
     end = time.time() + hours * 3600
     con = store.connect(db)
     rc, skipped = 0, []
     for lib in libs:
         for spec in ["latest"] + (["nightly"] if nightly and lib == "torch" else []):
+            if dry_run:
+                existing = B.builds(lib)
+                prev = existing[-1]["id"] if existing else None
+                diff_mode = "target-diff" if lib in ("tinygrad", "ggml") else "diff"
+                print(f"[dry-run] {lib} {spec}: fetch -> verify -> {diff_mode} (prev={prev or 'none'})", flush=True)
+                continue
             b, new = B.fetch(lib, spec)
             print(f"{lib} {spec}: {b['id']} ({'fetched' if new else 'already here'})", flush=True)
             older = [x for x in B.builds(lib) if B.version_key(x["version"]) < B.version_key(b["version"])]
@@ -41,12 +47,17 @@ def run(libs=("mlx",), nightly: bool = False, hours: float = 8.0, timeout: float
                     skipped.append(f"verify {b['id']}")
                 else:
                     rc = max(rc, verify(lib, [x for x in (prev, b["id"]) if x], timeout=timeout, db=db))
-            if prev and not _seen(con, "diff", b["id"]):
+            diff_kind = "target-diff" if lib in ("tinygrad", "ggml") else "diff"
+            if prev and not _seen(con, diff_kind, b["id"]):
                 if time.time() > end:
                     skipped.append(f"diff {prev} {b['id']}")
                 else:
-                    rc = max(rc, diff(prev, b["id"], seeds=seeds, db=db))
-    print(f"report: {report.write(db)}")
+                    if lib in ("tinygrad", "ggml"):
+                        rc = max(rc, diff_target(lib, prev, b["id"], case_timeout=timeout, db=db))
+                    else:
+                        rc = max(rc, diff(prev, b["id"], seeds=seeds, db=db))
+    if not dry_run:
+        print(f"report: {report.write(db)}")
     if skipped:
         print(f"skipped (past --hours): {', '.join(skipped)}")
     return rc
