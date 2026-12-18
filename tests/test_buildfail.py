@@ -140,6 +140,29 @@ def test_fp_regression_unrelated_exit_and_apple_library_stay_suspect(tmp_path: P
     ])
     assert buildfail.findings(rec2)[0].tier == SUSPECT
 
+    # 3. Unrelated traceback mentioning function name on one line and "library" on another -> SUSPECT
+    (tmp_path / "m").mkdir(exist_ok=True)
+    rec3 = _write_meta(tmp_path / "m", [
+        {"phase": "start", "pid": 1, "epoch": 1},
+        {
+            "phase": "build-failed",
+            "kind": "function",
+            "api": "newFunctionWithName:",
+            "name": "fast_norm",
+            "library_path": "/opt/lib/custom.metallib",
+            "caller_image": "/opt/lib/libcustom.dylib",
+        },
+        {
+            "phase": "program-exit",
+            "returncode": 1,
+            "stderr_tail": (
+                '  File "/Library/Frameworks/Python.framework/lib/python3.12/runpy.py", line 1\n'
+                "ValueError: fast_norm got negative batch size\n"
+            ),
+        },
+    ])
+    assert buildfail.findings(rec3)[0].tier == SUSPECT
+
 
 @pytest.mark.gpu
 def test_live_recorder_captures_build_failure_and_feature_probe(tmp_path: Path):

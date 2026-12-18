@@ -235,7 +235,7 @@ def verdicts (l : Lowered) : Result := Id.run do
       else some ((l.lines.getD s.blk #[]).getD s.pc 0)
     let flags := ss.foldl (fun acc s =>
       match (p.insOf s.blk)[s.pc]? with
-      | some (.ring _ _ _ _) => acc ++ ((l.flags.getD s.blk #[]).getD s.pc [])
+      | some (.ring _ _ _ _) | some (.anch .shl _ _ _ _) => acc ++ ((l.flags.getD s.blk #[]).getD s.pc [])
       | _ => acc) []
     out := out.push ⟨a, clean, clean && fitsS 64 off, off, points.eraseDups, flags.eraseDups⟩
   return ⟨checked, f.iters, out⟩

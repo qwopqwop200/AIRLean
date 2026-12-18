@@ -111,7 +111,7 @@ def _replay_launch(q: dict) -> dict:
 def confirm_launch_limits(findings: list, dmap: dict) -> None:
     for f in findings:
         det = f.details or {}
-        if f.kind != "launch-limit" or det.get("what") != "threads-per-threadgroup":
+        if f.kind != "launch-limit" or f.tier != DEFINITE or det.get("what") != "threads-per-threadgroup":
             continue
         d = dmap.get((det.get("pid"), det.get("epoch", 0), det.get("seq")))
         if d is None or not (d.source or d.library_path) or d.pointer_fixups:
@@ -236,6 +236,8 @@ def confirm_races(findings: list, dmap: dict, *, runs: int = 64, budget: int = 8
             continue
         if det.get("op_a") != "dispatch" or det.get("op_b") != "dispatch":
             continue
+        if det.get("alias_buffer") or det.get("heap_uid") is not None:
+            continue
         da = dmap.get((det.get("pid"), det.get("epoch", 0), det.get("seq_a")))
         db = dmap.get((det.get("pid"), det.get("epoch", 0), det.get("seq_b")))
         if da is None or db is None or not (da.source or da.library_path) or not (db.source or db.library_path):
@@ -243,8 +245,11 @@ def confirm_races(findings: list, dmap: dict, *, runs: int = 64, budget: int = 8
         n += 1
         r = replay_pair(full(da), full(db), runs=runs)
         det["replay"] = r
+        target_buf = det.get("buffer")
+        diff_bufs = r.get("buffers") or []
+        differs = int(r.get("differs") or 0) if (not target_buf or target_buf in diff_bufs) else 0
         tier = lean.confirm(["race", f.tier, r.get("status") == "ok", bool(r.get("ref_stable")),
-                             int(r.get("differs") or 0)])
+                             differs])
         if tier != f.tier:
             f.tier = tier
             f.message += (f"; CONFIRMED: replaying the pair without a barrier gave a different result "

@@ -76,16 +76,28 @@ def main (args : List String) : IO UInt32 := do
     if let some cert := cert? then
       let f := cert.getObjValD "finding"
       let d := cert.getObjValD "dispatch"
-      let rawSource := (f.getObjValAs? String "source").toOption.getD "sem"
-      let source := if ["sem", "tensor-op", "hazard-sem", "api-residency"].contains rawSource then rawSource else "sem"
-      let kind := (f.getObjValAs? String "kind").toOption.getD ""
-      -- airlean-check replays witness certificates without GPU execution: never copy an
-      -- untrusted `tier` (e.g. "confirmed") from input JSON.
-      let tier := AIRLean.Verdict.Seal.DEFINITE
-      let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
-        ((d.getObjValAs? String "kernel").toOption.getD "")
-      let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
-      AIRLean.Verdict.Seal.appendRecord
-        { decider := "airlean-check", source, kind, tier, kernel, line }
+      let dec := (cert.getObjValAs? String "decider").toOption.getD ""
+      if !dec.isEmpty then
+        let source := (f.getObjValAs? String "source").toOption.getD ""
+        let kind := (f.getObjValAs? String "kind").toOption.getD ""
+        let tier := (f.getObjValAs? String "tier").toOption.getD ""
+        let kernel := (f.getObjValAs? String "kernel").toOption.getD
+          ((d.getObjValAs? String "kernel").toOption.getD "")
+        let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
+        if !source.isEmpty && (tier == AIRLean.Verdict.Seal.DEFINITE || tier == AIRLean.Verdict.Seal.CONFIRMED) then
+          AIRLean.Verdict.Seal.appendRecord
+            { decider := dec, source, kind, tier, kernel, line }
+      else
+        let rawSource := (f.getObjValAs? String "source").toOption.getD "sem"
+        let source := if ["sem", "tensor-op", "hazard-sem", "api-residency"].contains rawSource then rawSource else "sem"
+        let kind := (f.getObjValAs? String "kind").toOption.getD ""
+        -- airlean-check replays witness certificates without GPU execution: never copy an
+        -- untrusted `tier` (e.g. "confirmed") from input JSON.
+        let tier := AIRLean.Verdict.Seal.DEFINITE
+        let kernel := (d.getObjValAs? String "renamed_to").toOption.getD
+          ((d.getObjValAs? String "kernel").toOption.getD "")
+        let line := AIRLean.Verdict.Seal.optNat (f.getObjValD "line")
+        AIRLean.Verdict.Seal.appendRecord
+          { decider := "airlean-check", source, kind, tier, kernel, line }
   IO.println s!"{v.text}: {why}"
   return v.exit

@@ -140,6 +140,10 @@ structure Meta where
   starts : HashMap Image Nat := {}
   /-- Images whose start line requires snapshot validity. -/
   checked : HashSet Image := {}
+  /-- Images whose start line sets `commit_recheck: true` (format 2.5+). -/
+  commitRecheck : HashSet Image := {}
+  /-- (pid, epoch, cb) pairs confirmed checked at commit by a `cb-checked` meta line. -/
+  cbChecked : HashSet (Nat × Nat × Nat) := {}
   /-- (pid, epoch, seq, buffer_id) of the `invalid` lines. -/
   invalid : HashSet (Nat × Nat × Nat × String) := {}
   /-- (pid, epoch, seq, table index) of the `table-changed` lines (format 2.1). -/
@@ -264,12 +268,21 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
       checkFormat m w
       let req := match get? m "requires" with | some (.arr rs) => rs | _ => #[]
       let checked := req.any (· == .str "snapshot-validity")
+      let cr := get? m "commit_recheck" == some (.bool true)
       let bp := match get? m "blobs_path" with
         | some (.str s) => if s.isEmpty then md.blobsPath else some s
         | _ => md.blobsPath
       return ({ md with starts := md.starts.alter image (some <| ·.getD 0 + 1),
                           checked := if checked then md.checked.insert image else md.checked,
+                          commitRecheck := if cr then md.commitRecheck.insert image else md.commitRecheck,
                           blobsPath := bp }, libs)
+    | some (.str "cb-checked") =>
+      match get? m "cb" with
+      | some (.num cb) =>
+        if cb.exponent == 0 && cb.mantissa > 0 then
+          return ({ md with cbChecked := md.cbChecked.insert (image.1, image.2, cb.mantissa.toNat) }, libs)
+        else return (md, libs)
+      | _ => return (md, libs)
     | some (.str "invalid") =>
       match get? m "seq", get? m "buffer" with
       | some (.num s), some (.str b) =>
@@ -519,6 +532,7 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
     let indirect := match get? o "indirect_args" with
       | some a@(.obj _) => match get? a "buffer", get? a "offset", get? a "len" with
         | some (.str b), some (.num n), none => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 12) else none
+        | some (.str b), some (.num n), some (.num 12) => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 12) else none
         | some (.str b), some (.num n), some (.num 24) => if n.exponent == 0 && n.mantissa ≥ 0 then some (b, n.mantissa.toNat, 24) else none
         | _, _, _ => none
       | _ => none
@@ -545,13 +559,22 @@ def parseDispatch (w : String) (store : Option Store) (o : Json) : IO Dispatch :
 /-- Snapshot validity (`recording.apply_validity`); `fmt`: the line was written by the recorder. -/
 def applyValidity (m : Meta) (fmt : Bool) (d : Dispatch) : Dispatch :=
   let image := (d.pid, d.epoch)
+  let uncommitted :=
+    m.commitRecheck.contains image && d.commandBuffer != 0 &&
+    !m.cbChecked.contains (d.pid, d.epoch, d.commandBuffer)
+  let icbChanged := m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*icb*")
   let d := if m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*indirect*") then
     { d with dispatchKind := "indirect", grid := #[0, 0, 0],
              origin := if d.origin.isEmpty then "indirect(changed-before-commit)"
                        else d.origin ++ " indirect(changed-before-commit)" }
   else d
+  let d := if icbChanged then
+    { d with origin := if d.origin.isEmpty then "icb(changed-before-commit)"
+                       else d.origin ++ " icb(changed-before-commit)" }
+  else d
   let inexact (b : Binding) : Bool :=
-    if m.checked.contains image then m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
+    if uncommitted || icbChanged then true
+    else if m.checked.contains image then m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
     else m.starts.contains image || fmt
   let f (b : Binding) := if inexact b then { b with valid := false } else b
   { d with buffers := d.buffers.map f, resources := d.resources.map f }
@@ -582,7 +605,11 @@ def overlay (b : Binding) (c : Copy) : Option Binding :=
 gives the bytes of a copy (for an indirect grid). -/
 def applyGpu (m : Meta) (read : Src → IO ByteArray) (copies : Array Copy) (d : Dispatch) : IO Dispatch := do
   let image := (d.pid, d.epoch)
-  let marked (b : Binding) := m.checked.contains image && b.snapGpu &&
+  let uncommitted :=
+    m.commitRecheck.contains image && d.commandBuffer != 0 &&
+    !m.cbChecked.contains (d.pid, d.epoch, d.commandBuffer)
+  let icbChanged := m.checked.contains image && m.invalid.contains (d.pid, d.epoch, d.seq, "*icb*")
+  let marked (b : Binding) := m.checked.contains image && !uncommitted && !icbChanged && b.snapGpu &&
     !m.invalid.contains (d.pid, d.epoch, d.seq, b.bufferId)
   let mut d := d
   if d.dispatchKind == "indirect" && m.checked.contains image then

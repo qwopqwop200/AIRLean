@@ -285,7 +285,8 @@ def test_caps_and_confirmations(exe):
     assert got["cap"] == [capped(*r) for r in cap]
     assert got["confirm"] == (
         ["confirmed" if t == "definite" and ok and st and d else t for _k, t, ok, st, d in race]
-        + [["confirmed" if skipped(ok, u, c) else t, skipped(ok, u, c)] for _k, t, ok, u, c in launch])
+        + [["confirmed" if t == "definite" and skipped(ok, u, c) else t, skipped(ok, u, c)]
+           for _k, t, ok, u, c in launch])
 
 
 _M4_DISP = 1 << 27
