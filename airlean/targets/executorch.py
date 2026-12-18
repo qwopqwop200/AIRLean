@@ -30,6 +30,7 @@ from ..paths import OUT
 from .driver import exit_status, log_row, uniquify_kernel_names
 
 DEFAULT_TAG = "executorch"
+DEFAULT_INDUCTOR_ONLY = "op=add"
 
 SCRIPT_CANDIDATES = (
     Path("tests/run_metal_test.sh"),
@@ -160,6 +161,7 @@ def analyze_recording(
     sem_time_limit: float = 60.0,
     max_per_kernel: int = 4,
     all_kernels: bool = False,
+    gpu: bool = True,
 ) -> dict:
     """Analyse a recorded ExecuTorch Metal session."""
     from ..analyze import Options, run_pipeline
@@ -168,8 +170,21 @@ def analyze_recording(
 
     rec_path = root / "rec" / f"{name}.jsonl"
     if not rec_path.is_file():
-        return {"run": name, "error": "no recording"}
+        return {"run": name, "error": "no recording", "bugs": 0}
     ds = load_jsonl(str(rec_path))
+    if not ds:
+        return {
+            "run": name,
+            "dispatches": 0,
+            "analysed": 0,
+            "kernels": 0,
+            "bugs": 0,
+            "stats": {},
+            "tiers": {},
+            "not_analysed": [],
+            "coverage": {},
+            "secs": 0.0,
+        }
     for d in ds:
         d.origin = f"{name} {d.kernel} #{d.seq}"
     uniquify_kernel_names(ds)
@@ -180,6 +195,7 @@ def analyze_recording(
         ds,
         rec_path,
         Options(
+            gpu=gpu,
             workers=workers,
             sem_time_limit=sem_time_limit,
             only=None if len(sel) == len(ds) else {d.key() for d in sel},
@@ -190,26 +206,95 @@ def analyze_recording(
     with out_path.open("w", encoding="utf-8") as fh:
         for f in res.findings:
             fh.write(json.dumps(f.to_dict(), default=str) + "\n")
-    return {
+    summary = {
         "run": name,
         "dispatches": len(ds),
         "analysed": len(sel),
         "kernels": len({d.kernel for d in ds}),
         "bugs": sum(f.tier in (CONFIRMED, DEFINITE) for f in res.findings),
         "stats": dict(res.stats),
-        "tiers": Counter(f.tier for f in res.findings),
+        "tiers": dict(Counter(f.tier for f in res.findings)),
         "not_analysed": Counter(r for _, r in res.not_analysed).most_common(6),
+        "coverage": res.coverage.to_dict(),
         "secs": time.time() - t0,
     }
+    (root / "findings" / f"{name}.summary.json").write_text(
+        json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8"
+    )
+    return summary
+
+
+def run_inductor_ops(
+    root: Path,
+    *,
+    python: str | None = None,
+    only: str = "",
+    chunks: int = 4,
+    parallel: int = 2,
+    functional_only: bool = False,
+    all_kernels: bool = False,
+    workers: int = 4,
+    repeats: int = 3,
+    sem_time_limit: float = 60.0,
+    snapshot_max: int = 4 << 20,
+    timeout: float = 600.0,
+    no_record: bool = False,
+    no_analyze: bool = False,
+) -> tuple[list[dict], dict]:
+    """Mode 2: reuse `airlean.targets.inductor` via `airlean.targets.driver` to exercise
+    the shared AOTInductor/Inductor Metal codegen kernels when no ExecuTorch checkout is present."""
+    from concurrent.futures import ThreadPoolExecutor
+    from . import driver
+
+    py = python or sys.executable
+    sel_only = only or DEFAULT_INDUCTOR_ONLY
+    root.mkdir(parents=True, exist_ok=True)
+    rows: list[dict] = []
+    idx = list(range(max(1, chunks)))
+    if not no_record:
+        with ThreadPoolExecutor(max(1, parallel)) as ex:
+            for r in ex.map(
+                lambda i: driver.record_chunk(
+                    driver.MODULES["inductor"],
+                    py,
+                    root,
+                    i,
+                    len(idx),
+                    sel_only,
+                    snapshot_max,
+                    timeout,
+                    functional_only,
+                ),
+                idx,
+            ):
+                rows.append(r)
+    if not no_analyze and not functional_only:
+        for i in idx:
+            try:
+                r = driver.analyze_chunk(root, i, all_kernels, workers, repeats, sem_time_limit)
+            except Exception as exc:  # noqa: BLE001
+                r = {"chunk": i, "error": f"analysis: {type(exc).__name__}: {exc}"[:2000]}
+            rows.append(r)
+    summary = driver.summarize(root, len(idx))
+    return rows, summary
 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Record and analyse ExecuTorch Metal backend tests.")
     ap.add_argument("--src", default="", help="ExecuTorch checkout directory (locates run_metal_test.sh)")
     ap.add_argument("--script", default="", help="explicit path to run_metal_test.sh")
+    ap.add_argument("--inductor-ops", action="store_true",
+                    help="Mode 2: run the shared AOTInductor/Inductor Metal op subset via airlean.targets.driver")
+    ap.add_argument("--python", default=None, help="Python interpreter for --inductor-ops (default: current Python)")
+    ap.add_argument("--only", default="", help="Case filter for --inductor-ops (e.g. 'op=add')")
+    ap.add_argument("--chunks", type=int, default=4, help="Chunk count for --inductor-ops")
+    ap.add_argument("--parallel", type=int, default=2, help="Parallel recording workers for --inductor-ops")
+    ap.add_argument("--functional-only", action="store_true",
+                    help="Run --inductor-ops cases without the Metal recorder")
     ap.add_argument("--tag", default=DEFAULT_TAG)
     ap.add_argument("--no-record", action="store_true")
     ap.add_argument("--no-analyze", action="store_true")
+    ap.add_argument("--no-gpu", action="store_true", help="skip Stage A GPU replay during analysis")
     ap.add_argument("--all-kernels", action="store_true",
                     help="also analyse precompiled library kernels alongside runtime-compiled Metal kernels")
     ap.add_argument("--workers", type=int, default=4)
@@ -229,10 +314,33 @@ def main(argv: list[str] | None = None) -> int:
     log_path = root / "driver.log"
     rows: list[dict] = []
 
+    if args.inductor_ops:
+        ind_rows, summary = run_inductor_ops(
+            root,
+            python=args.python,
+            only=args.only,
+            chunks=args.chunks,
+            parallel=args.parallel,
+            functional_only=args.functional_only,
+            all_kernels=args.all_kernels,
+            workers=args.workers,
+            sem_time_limit=args.sem_time_limit,
+            snapshot_max=args.snapshot_max,
+            timeout=args.timeout,
+            no_record=args.no_record,
+            no_analyze=args.no_analyze,
+        )
+        for r in ind_rows:
+            log_row(log_path, "inductor_ops", r, 100000)
+        return exit_status(ind_rows, len(summary.get("bugs", [])))
+
     if not args.no_record:
         target = args.script or args.src
         if not target:
-            print("error: pass --src EXECUTORCH_DIR or --script PATH/run_metal_test.sh", file=sys.stderr)
+            print(
+                "error: pass --src EXECUTORCH_DIR, --script PATH/run_metal_test.sh, or --inductor-ops",
+                file=sys.stderr,
+            )
             return 2
         try:
             script = find_metal_test_script(target)
@@ -258,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
                 sem_time_limit=args.sem_time_limit,
                 max_per_kernel=args.max_per_kernel,
                 all_kernels=args.all_kernels,
+                gpu=not args.no_gpu,
             )
         except Exception as exc:
             a = {"run": "run_metal_test", "error": f"analyze: {type(exc).__name__}: {exc}"[:2000]}

@@ -97,6 +97,24 @@ ctx.setPositions([mm.Vec3((i % 4) * 0.55, ((i // 4) % 4) * 0.55, (i // 16) * 0.5
 integ.step(2)
 print("openmm:nonbonded_cutoff ok")
 """.strip(),
+    "langevin_steps": """
+import openmm as mm
+from openmm import unit
+sys_obj = mm.System()
+bf = mm.HarmonicBondForce()
+for i in range(32):
+    sys_obj.addParticle(12.0 * unit.amu)
+for i in range(0, 32, 2):
+    bf.addBond(i, i + 1, 0.15 * unit.nanometer, 800.0 * unit.kilojoules_per_mole / unit.nanometer**2)
+    sys_obj.addConstraint(i, i + 1, 0.15 * unit.nanometer)
+sys_obj.addForce(bf)
+integ = mm.LangevinMiddleIntegrator(300 * unit.kelvin, 1.0 / unit.picosecond, 0.002 * unit.picosecond)
+plat = mm.Platform.getPlatformByName("Metal")
+ctx = mm.Context(sys_obj, integ, plat)
+ctx.setPositions([mm.Vec3(i * 0.15, (i % 2) * 0.05, 0.0) for i in range(32)])
+integ.step(4)
+print("openmm:langevin_steps ok")
+""".strip(),
 }
 
 _CATEGORY_TOKENS = (
@@ -237,12 +255,15 @@ def analyze_recording(
     sem_time_limit: float = 60.0,
     max_per_kernel: int = 4,
     atomics_only: bool = False,
+    gpu: bool = True,
 ) -> dict:
     """Analyse recorded OpenMM Metal launches through stages A and B (`run_pipeline`)."""
     from ..analyze import Options, run_pipeline
     from ..dispatch import CONFIRMED, DEFINITE, load_jsonl
 
     rec_path = root / "rec" / f"{name}.jsonl"
+    if not rec_path.is_file():
+        return {"run": name, "error": "no recording", "bugs": 0}
     ds = load_jsonl(rec_path)
     if atomics_only:
         sel = [d for d in ds if has_atomics_source(d)]
@@ -256,6 +277,8 @@ def analyze_recording(
             "bugs": 0,
             "tiers": {},
             "findings": [],
+            "coverage": {},
+            "not_analysed": [],
             "secs": 0.0,
         }
     uniquify_kernel_names(sel)
@@ -264,7 +287,7 @@ def analyze_recording(
         sel,
         rec_path,
         Options(
-            gpu=True,
+            gpu=gpu,
             sem=True,
             hazard=True,
             workers=workers,
@@ -274,6 +297,8 @@ def analyze_recording(
     )
     bugs = [f for f in res.findings if f.tier in (CONFIRMED, DEFINITE)]
     tiers = dict(Counter(f.tier for f in res.findings))
+    cov = res.coverage.to_dict()
+    not_an = Counter(r for _, r in res.not_analysed).most_common(6)
     out_json = root / f"{name}.findings.json"
     out_json.write_text(
         json.dumps(
@@ -283,7 +308,8 @@ def analyze_recording(
                 "selected": len(sel),
                 "tiers": tiers,
                 "findings": [f.to_dict() for f in res.findings],
-                "coverage": res.coverage.to_dict(),
+                "coverage": cov,
+                "not_analysed": not_an,
             },
             indent=2,
         )
@@ -297,6 +323,8 @@ def analyze_recording(
         "bugs": len(bugs),
         "tiers": tiers,
         "findings": [f.to_dict() for f in res.findings],
+        "coverage": cov,
+        "not_analysed": not_an,
         "secs": time.time() - t0,
     }
 
@@ -313,6 +341,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--resign-copy", action="store_true",
                     help="Use --resign-copy when recording hardened-runtime binaries")
     ap.add_argument("--tag", default=DEFAULT_TAG, help=f"Output subfolder under out/targets/ (default: {DEFAULT_TAG})")
+    ap.add_argument("--list", action="store_true", help="List built-in OpenMM Python workloads and exit")
+    ap.add_argument("--no-record", action="store_true", help="Reuse existing recordings under out/targets/<tag>/rec/")
+    ap.add_argument("--no-analyze", action="store_true", help="Skip Stage A/B analysis after recording")
+    ap.add_argument("--no-gpu", action="store_true", help="Skip Stage A GPU replay during analysis")
+    ap.add_argument("--runs", default="", help="Comma-separated recording names to analyse with --no-record")
     ap.add_argument("--atomics-only", action="store_true",
                     help="Restrict stage B analysis to dispatches whose source uses atomics/barriers")
     ap.add_argument("--workers", type=int, default=4)
@@ -322,6 +355,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("extra", nargs=argparse.REMAINDER, help="Extra arguments for --bin (after --)")
     args = ap.parse_args(argv)
 
+    if args.list:
+        for name in sorted(WORKLOADS):
+            print(name)
+        return 0
+
     extra = list(args.extra)
     if extra and extra[0] == "--":
         extra = extra[1:]
@@ -330,38 +368,68 @@ def main(argv: list[str] | None = None) -> int:
     root.mkdir(parents=True, exist_ok=True)
     log = root / "openmm.log"
 
+    rows: list[dict] = []
     run_names: list[str] = []
-    if args.bin is not None:
-        r = record_binary(args.bin, root, extra=extra, resign_copy=args.resign_copy, timeout=args.timeout)
-        log_row(log, "record", r, 24)
-        run_names.append(r["run"])
-    elif args.build_dir is not None:
-        bins = discover_test_binaries(args.build_dir, pattern=args.filter)
-        if not bins:
-            print(f"error: no TestMetal* binaries found under {args.build_dir}", file=sys.stderr)
-            return 2
-        for b in bins:
-            r = record_binary(b, root, resign_copy=args.resign_copy, timeout=args.timeout)
-            log_row(log, "record", r, 24)
-            run_names.append(r["run"])
+    if not args.no_record:
+        if args.bin is not None:
+            try:
+                r = record_binary(args.bin, root, extra=extra, resign_copy=args.resign_copy, timeout=args.timeout)
+                run_names.append(r["run"])
+            except Exception as exc:  # noqa: BLE001
+                r = {"run": args.bin.name, "error": f"record: {type(exc).__name__}: {exc}"[:2000]}
+            rows.append(r)
+            log_row(log, "record", r, 240)
+        elif args.build_dir is not None:
+            bins = discover_test_binaries(args.build_dir, pattern=args.filter)
+            if not bins:
+                print(f"error: no TestMetal* binaries found under {args.build_dir}", file=sys.stderr)
+                return 2
+            for b in bins:
+                try:
+                    r = record_binary(b, root, resign_copy=args.resign_copy, timeout=args.timeout)
+                    run_names.append(r["run"])
+                except Exception as exc:  # noqa: BLE001
+                    r = {"run": b.name, "error": f"record: {type(exc).__name__}: {exc}"[:2000]}
+                rows.append(r)
+                log_row(log, "record", r, 240)
+        else:
+            chosen = args.workloads or ["lennard_jones", "harmonic_bonded"]
+            for w in chosen:
+                try:
+                    r = record_workload(w, root, python=args.python, timeout=args.timeout)
+                    run_names.append(r["run"])
+                except Exception as exc:  # noqa: BLE001
+                    r = {"run": w, "error": f"record: {type(exc).__name__}: {exc}"[:2000]}
+                rows.append(r)
+                log_row(log, "record", r, 240)
     else:
-        chosen = args.workloads or ["lennard_jones", "harmonic_bonded"]
-        for w in chosen:
-            r = record_workload(w, root, python=args.python, timeout=args.timeout)
-            log_row(log, "record", r, 24)
-            run_names.append(r["run"])
+        if args.runs:
+            run_names = [n.strip() for n in args.runs.split(",") if n.strip()]
+        elif args.workloads:
+            run_names = list(args.workloads)
+        else:
+            rec_dir = root / "rec"
+            if rec_dir.is_dir():
+                run_names = sorted(
+                    p.stem for p in rec_dir.glob("*.jsonl") if not p.name.endswith(".meta.jsonl")
+                )
+        if not run_names:
+            rows.append({"run": args.tag, "error": "no recordings found for --no-record"})
 
-    rows = []
     n_bugs = 0
-    for nm in run_names:
-        a = analyze_recording(
-            root, name=nm, workers=args.workers,
-            sem_time_limit=args.sem_time_limit, max_per_kernel=args.max_per_kernel,
-            atomics_only=args.atomics_only,
-        )
-        log_row(log, "analyze", a, 24)
-        rows.append(a)
-        n_bugs += a["bugs"]
+    if not args.no_analyze:
+        for nm in run_names:
+            try:
+                a = analyze_recording(
+                    root, name=nm, workers=args.workers,
+                    sem_time_limit=args.sem_time_limit, max_per_kernel=args.max_per_kernel,
+                    atomics_only=args.atomics_only, gpu=not args.no_gpu,
+                )
+            except Exception as exc:  # noqa: BLE001
+                a = {"run": nm, "error": f"analyze: {type(exc).__name__}: {exc}"[:2000], "bugs": 0}
+            log_row(log, "analyze", a, 240)
+            rows.append(a)
+            n_bugs += a.get("bugs", 0)
     return exit_status(rows, n_bugs)
 
 
