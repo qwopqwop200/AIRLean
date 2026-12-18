@@ -1329,6 +1329,48 @@ def cmd_kernel(a) -> int:
         else:
             sys.stdout.write(payload)
         return 1 if any(r["exit_code"] == 1 for r in res) else (4 if any(r["exit_code"] == 4 for r in res) else 0)
+    if getattr(a, "list_kernels", False):
+        sp = kernel.load_spec(a.spec) if a.spec else {}
+        fp = a.file or sp.get("file")
+        if not fp:
+            raise UsageError("give FILE.metal / FILE.metallib for --list-kernels")
+        proj = kernel.discover_project_flags(
+            fp,
+            compile_commands=getattr(a, "compile_commands", None),
+            xcconfigs=getattr(a, "xcconfigs", None) or (),
+        )
+        includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
+        defines = dict(proj["defines"])
+        spec_defs = sp.get("define") or ()
+        if isinstance(spec_defs, dict):
+            for k, v in spec_defs.items():
+                defines[str(k)] = None if v is None else str(v)
+        else:
+            for item in spec_defs:
+                k, v = kernel.parse_define(str(item))
+                defines[k] = v
+        for item in a.defines or ():
+            k, v = kernel.parse_define(item)
+            defines[k] = v
+        compile_flags = list(proj["compile_flags"]) + list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
+        std = a.std if a.std is not None else (sp.get("std") or proj["std"])
+        math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
+        fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
+        items = kernel.list_kernels(
+            fp, include_dirs=includes, defines=defines, std=std,
+            math_mode=math_mode, fp32_math=fp32_math, compile_flags=compile_flags,
+        )
+        if a.json:
+            payload = json.dumps({"file": str(fp), "kernels": items}, indent=2) + "\n"
+            if a.json == "-":
+                getattr(a, "json_to", sys.stdout).write(payload)
+            else:
+                p = Path(a.json)
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(payload, encoding="utf-8")
+        else:
+            sys.stdout.write(kernel.format_kernel_list(items))
+        return 0
     def _build_and_opts():
         sp = kernel.load_spec(a.spec) if a.spec else {}
         fp = a.file or sp.get("file")
@@ -1352,10 +1394,15 @@ def cmd_kernel(a) -> int:
                 return t
             return kernel.dims(str(v))
 
+        proj = kernel.discover_project_flags(
+            fp,
+            compile_commands=getattr(a, "compile_commands", None),
+            xcconfigs=getattr(a, "xcconfigs", None) or (),
+        )
         buf_specs = list(sp.get("buffers") or ()) + list(a.bufs or ())
-        includes = list(sp.get("include") or ()) + list(a.includes or ())
+        includes = list(proj["include_dirs"]) + list(sp.get("include") or ()) + list(a.includes or ())
 
-        defines = {}
+        defines = dict(proj["defines"])
         spec_defs = sp.get("define") or ()
         if isinstance(spec_defs, dict):
             for k, v in spec_defs.items():
@@ -1407,10 +1454,10 @@ def cmd_kernel(a) -> int:
             t = kernel.parse_tex(item)
             tex_by_idx[int(t["index"])] = t
 
-        compile_flags = list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
-        std = a.std if a.std is not None else sp.get("std")
-        math_mode = a.math_mode if a.math_mode is not None else sp.get("math_mode")
-        fp32_math = a.fp32_math if a.fp32_math is not None else sp.get("fp32_math")
+        compile_flags = list(proj["compile_flags"]) + list(sp.get("compile_flags") or ()) + list(a.compile_flags or ())
+        std = a.std if a.std is not None else (sp.get("std") or proj["std"])
+        math_mode = a.math_mode if a.math_mode is not None else (sp.get("math_mode") or proj["math_mode"])
+        fp32_math = a.fp32_math if a.fp32_math is not None else (sp.get("fp32_math") or proj["fp32_math"])
         dispatch_kind = a.dispatch_kind or sp.get("dispatch_kind") or "threads"
 
         d = kernel.build_dispatch(
@@ -2349,6 +2396,12 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Metal fp32 math function precision")
     kn.add_argument("--compile-flag", action="append", dest="compile_flags", metavar="FLAG",
                     help="extra flag passed to the Metal compiler (repeatable)")
+    kn.add_argument("--compile-commands", metavar="FILE|DIR", default=None,
+                    help="path to compile_commands.json (or build dir); auto-discovered upward by default")
+    kn.add_argument("--xcconfig", action="append", dest="xcconfigs", metavar="FILE.xcconfig",
+                    help="Xcode .xcconfig file to extract Metal -I/-D/std/math flags from (repeatable)")
+    kn.add_argument("--list-kernels", action="store_true",
+                    help="list compute kernels and argument slots in FILE.metal or FILE.metallib and exit")
     kn.add_argument("--fc", action="append", dest="fcs", metavar="INDEX=TYPE:VALUE",
                     help="function constant binding, e.g. 0=bool:true or 1=uint32:16 (repeatable)")
     kn.add_argument("--tgmem", action="append", dest="tgmems", metavar="INDEX=BYTES",

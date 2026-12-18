@@ -24,6 +24,7 @@ import json
 import math
 import os
 import re
+import shlex
 import struct
 import subprocess
 import sys
@@ -942,6 +943,387 @@ def check_batch(
                     "not_analysed": [],
                 })
     return results
+
+
+# --------------------------------------------------------------------------- project flag discovery & --list-kernels (K5)
+
+def _parse_metal_argv(argv: list[str], base_dir: Path) -> dict:
+    """Extract `-I`/`-isystem`, `-D`, `-std=...`, `-fmetal-math-mode=...`, `-fno-fast-math`,
+    `-ffast-math`, and `-fmetal-math-fp32-functions=...` from a compiler argv list."""
+    includes: list[str] = []
+    defines: dict[str, str | None] = {}
+    std: str | None = None
+    math_mode: str | None = None
+    fp32_math: str | None = None
+    extra_flags: list[str] = []
+
+    def _resolve_dir(raw: str) -> str:
+        p = Path(raw)
+        return str((p if p.is_absolute() else (base_dir / p)).resolve())
+
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok in ("-I", "-isystem", "-iquote") and i + 1 < n:
+            includes.append(_resolve_dir(argv[i + 1]))
+            i += 2
+            continue
+        if tok.startswith("-I") and len(tok) > 2:
+            includes.append(_resolve_dir(tok[2:]))
+        elif tok == "-D" and i + 1 < n:
+            k, v = parse_define(argv[i + 1])
+            defines[k] = v
+            i += 2
+            continue
+        elif tok.startswith("-D") and len(tok) > 2:
+            k, v = parse_define(tok[2:])
+            defines[k] = v
+        elif tok.startswith("-std="):
+            val = tok.split("=", 1)[1].strip()
+            if "metal" in val:
+                std = val
+        elif tok.startswith("-fmetal-math-mode="):
+            val = tok.split("=", 1)[1].strip().lower()
+            if val in _MATH_MODE_INT:
+                math_mode = val
+        elif tok == "-fno-fast-math":
+            math_mode = "safe"
+        elif tok == "-ffast-math":
+            math_mode = "fast"
+        elif tok.startswith("-fmetal-math-fp32-functions="):
+            val = tok.split("=", 1)[1].strip().lower()
+            if val in _FP32_MATH_INT:
+                fp32_math = val
+        elif tok.startswith(("-fmetal-", "-W", "-O")):
+            extra_flags.append(tok)
+        i += 1
+    return {
+        "include_dirs": includes,
+        "defines": defines,
+        "std": std,
+        "math_mode": math_mode,
+        "fp32_math": fp32_math,
+        "compile_flags": extra_flags,
+    }
+
+
+def _find_compile_commands(shader_path: Path, explicit: str | Path | None = None) -> Path | None:
+    if explicit is not None:
+        p = Path(explicit)
+        if p.is_dir():
+            p = p / "compile_commands.json"
+        if not p.is_file():
+            raise UsageError(f"compile_commands.json not found: {explicit}")
+        return p.resolve()
+    cur = shader_path.resolve().parent
+    for d in (cur, *cur.parents):
+        for cand in (d / "compile_commands.json", d / "build" / "compile_commands.json"):
+            if cand.is_file():
+                return cand.resolve()
+    return None
+
+
+def discover_compile_commands(shader_path: str | Path,
+                              compile_commands_path: str | Path | None = None) -> dict:
+    """Discover compiler flags (`-I`, `-D`, `--std`, math mode) for `shader_path` from
+    `compile_commands.json` (explicit path or upward search)."""
+    empty = {"include_dirs": [], "defines": {}, "std": None, "math_mode": None,
+             "fp32_math": None, "compile_flags": [], "source": None}
+    src = Path(shader_path).resolve()
+    cc = _find_compile_commands(src, compile_commands_path)
+    if cc is None:
+        return empty
+    try:
+        entries = json.loads(cc.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise UsageError(f"cannot read {cc}: {exc}") from None
+    if not isinstance(entries, list):
+        raise UsageError(f"{cc}: expected a JSON array")
+
+    exact = None
+    by_name = []
+    for entry in entries:
+        if not isinstance(entry, dict) or not entry.get("file"):
+            continue
+        base = Path(entry.get("directory") or cc.parent)
+        ep = Path(entry["file"])
+        ep_res = (ep if ep.is_absolute() else (base / ep)).resolve()
+        if ep_res == src:
+            exact = (entry, base)
+            break
+        if ep_res.name == src.name:
+            by_name.append((entry, base))
+    hit = exact or (by_name[0] if len(by_name) == 1 else None)
+    if hit is None:
+        return empty
+    entry, base = hit
+    if isinstance(entry.get("arguments"), list):
+        argv = [str(x) for x in entry["arguments"]]
+    elif isinstance(entry.get("command"), str):
+        argv = shlex.split(entry["command"])
+    else:
+        return empty
+    parsed = _parse_metal_argv(argv, base)
+    parsed["source"] = str(cc)
+    return parsed
+
+
+def _normalize_mtl_std(raw: str) -> str | None:
+    s = raw.strip().strip('"').strip("'")
+    if not s:
+        return None
+    m = re.fullmatch(r"(?:macos-)?metal(\d+\.\d+)", s, re.I)
+    if m:
+        return f"metal{m.group(1)}"
+    m = re.fullmatch(r"Metal(\d)(\d)", s, re.I)
+    if m:
+        return f"metal{m.group(1)}.{m.group(2)}"
+    if re.fullmatch(r"\d+\.\d+", s):
+        return f"metal{s}"
+    return None
+
+
+def parse_xcconfig(path: str | Path, *, _seen: set[Path] | None = None) -> dict:
+    """Parse an Xcode `.xcconfig` file (following `#include "..."`) for Metal shader flags:
+    `MTL_HEADER_SEARCH_PATHS` / `HEADER_SEARCH_PATHS`, `MTL_PREPROCESSOR_DEFINITIONS` /
+    `GCC_PREPROCESSOR_DEFINITIONS`, `MTL_LANGUAGE_REVISION`, `MTL_FAST_MATH` / `MTL_MATH_MODE`,
+    `MTL_MATH_FLOATING_POINT_FUNCTIONS`, and `OTHER_METAL_FLAGS` / `MTL_COMPILER_FLAGS`."""
+    p = Path(path).resolve()
+    if not p.is_file():
+        raise UsageError(f"xcconfig file not found: {path}")
+    seen = set() if _seen is None else _seen
+    if p in seen:
+        return {"include_dirs": [], "defines": {}, "std": None, "math_mode": None,
+                "fp32_math": None, "compile_flags": []}
+    seen.add(p)
+
+    includes: list[str] = []
+    defines: dict[str, str | None] = {}
+    std: str | None = None
+    math_mode: str | None = None
+    fp32_math: str | None = None
+    extra_flags: list[str] = []
+    base = p.parent
+
+    def _expand(val: str) -> str:
+        val = val.replace("$(SRCROOT)", str(base)).replace("${SRCROOT}", str(base))
+        val = val.replace("$(PROJECT_DIR)", str(base)).replace("${PROJECT_DIR}", str(base))
+        return val
+
+    for raw_line in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = re.sub(r"//.*$", "", raw_line).strip()
+        if not line:
+            continue
+        inc_m = re.match(r'^#include\??\s+"([^"]+)"', line)
+        if inc_m:
+            sub = (base / inc_m.group(1)).resolve()
+            if sub.is_file():
+                child = parse_xcconfig(sub, _seen=seen)
+                includes.extend(child["include_dirs"])
+                defines.update(child["defines"])
+                std = child["std"] or std
+                math_mode = child["math_mode"] or math_mode
+                fp32_math = child["fp32_math"] or fp32_math
+                extra_flags.extend(child["compile_flags"])
+            continue
+        if "=" not in line:
+            continue
+        lhs, rhs = line.split("=", 1)
+        key = lhs.split("[", 1)[0].strip()
+        val = _expand(rhs.strip())
+        tokens = [t for t in shlex.split(val) if t != "$(inherited)" and t != "${inherited}"]
+        if key in ("MTL_HEADER_SEARCH_PATHS", "HEADER_SEARCH_PATHS"):
+            for t in tokens:
+                tp = Path(t)
+                includes.append(str((tp if tp.is_absolute() else (base / tp)).resolve()))
+        elif key in ("MTL_PREPROCESSOR_DEFINITIONS", "GCC_PREPROCESSOR_DEFINITIONS"):
+            for t in tokens:
+                k, v = parse_define(t)
+                defines[k] = v
+        elif key == "MTL_LANGUAGE_REVISION":
+            std = _normalize_mtl_std(val) or std
+        elif key == "MTL_FAST_MATH":
+            low = val.strip().upper()
+            if low in ("NO", "FALSE", "0"):
+                math_mode = "safe"
+            elif low in ("YES", "TRUE", "1"):
+                math_mode = "fast"
+        elif key == "MTL_MATH_MODE":
+            low = val.strip().lower()
+            if low in _MATH_MODE_INT:
+                math_mode = low
+        elif key == "MTL_MATH_FLOATING_POINT_FUNCTIONS":
+            low = val.strip().lower()
+            if low in _FP32_MATH_INT:
+                fp32_math = low
+        elif key in ("OTHER_METAL_FLAGS", "MTL_COMPILER_FLAGS"):
+            parsed = _parse_metal_argv(tokens, base)
+            includes.extend(parsed["include_dirs"])
+            defines.update(parsed["defines"])
+            std = parsed["std"] or std
+            math_mode = parsed["math_mode"] or math_mode
+            fp32_math = parsed["fp32_math"] or fp32_math
+            extra_flags.extend(parsed["compile_flags"])
+
+    return {
+        "include_dirs": list(dict.fromkeys(includes)),
+        "defines": defines,
+        "std": std,
+        "math_mode": math_mode,
+        "fp32_math": fp32_math,
+        "compile_flags": extra_flags,
+    }
+
+
+def discover_project_flags(
+    shader_path: str | Path,
+    *,
+    compile_commands: str | Path | None = None,
+    xcconfigs: list[str | Path] | tuple[str | Path, ...] = (),
+) -> dict:
+    """Merge discovered build flags from `.xcconfig` files and `compile_commands.json`
+    (compile_commands overrides xcconfig; CLI flags override both)."""
+    includes: list[str] = []
+    defines: dict[str, str | None] = {}
+    std: str | None = None
+    math_mode: str | None = None
+    fp32_math: str | None = None
+    extra_flags: list[str] = []
+
+    for xc in xcconfigs:
+        d = parse_xcconfig(xc)
+        includes.extend(d["include_dirs"])
+        defines.update(d["defines"])
+        std = d["std"] or std
+        math_mode = d["math_mode"] or math_mode
+        fp32_math = d["fp32_math"] or fp32_math
+        extra_flags.extend(d["compile_flags"])
+
+    if Path(shader_path).suffix != ".metallib":
+        cc = discover_compile_commands(shader_path, compile_commands)
+        includes.extend(cc["include_dirs"])
+        defines.update(cc["defines"])
+        std = cc["std"] or std
+        math_mode = cc["math_mode"] or math_mode
+        fp32_math = cc["fp32_math"] or fp32_math
+        extra_flags.extend(cc["compile_flags"])
+
+    return {
+        "include_dirs": list(dict.fromkeys(includes)),
+        "defines": defines,
+        "std": std,
+        "math_mode": math_mode,
+        "fp32_math": fp32_math,
+        "compile_flags": extra_flags,
+    }
+
+
+def list_kernels(
+    path: str | Path,
+    *,
+    include_dirs: list | tuple = (),
+    defines: dict[str, str | None] | list[str] | tuple[str, ...] = (),
+    std: str | None = None,
+    math_mode: str | None = None,
+    fp32_math: str | None = None,
+    compile_flags: list[str] | tuple[str, ...] = (),
+) -> list[dict]:
+    """List every compute kernel in `path` (`.metal` or `.metallib`) with its argument slots."""
+    from . import airinfo
+    from .air.compile import CompileError, compile_metal, list_metallib_functions, ll_from_metallib
+    from .pipeline import compile_flags_for_options, missing_tool
+
+    p = Path(path)
+    if not p.is_file():
+        raise UsageError(f"cannot read {path}: file not found")
+
+    if p.suffix == ".metallib":
+        fn_map = list_metallib_functions(p)
+        out = []
+        for name in sorted(fn_map):
+            entry: dict = {"name": name, "buffers": [], "threadgroup_memory": [], "textures": [], "samplers": []}
+            try:
+                ll = ll_from_metallib(p, name)
+                bufs, tgs, texs, samps = kernel_slots(ll, name)
+                entry["buffers"] = [{"name": n, "slot": i} for n, i in sorted(bufs.items(), key=lambda kv: kv[1])]
+                entry["threadgroup_memory"] = [{"name": n, "slot": i} for n, i in sorted(tgs.items(), key=lambda kv: kv[1])]
+                entry["textures"] = [{"name": n, "slot": i} for n, i in sorted(texs.items(), key=lambda kv: kv[1])]
+                entry["samplers"] = samps
+            except Exception:  # noqa: BLE001 - non-compute functions (vertex/fragment) may not be in !air.kernel
+                pass
+            out.append(entry)
+        return out
+
+    def_map: dict[str, str | None] = {}
+    if isinstance(defines, dict):
+        def_map = dict(defines)
+    else:
+        for item in defines:
+            k, v = parse_define(item)
+            def_map[k] = v
+    opts = dict(COMPILE_OPTIONS)
+    if std:
+        opts["languageVersionStr"] = std.removeprefix("metal").removeprefix("macos-metal")
+    if math_mode is not None:
+        m = math_mode.lower()
+        if m not in _MATH_MODE_INT:
+            raise UsageError(f"bad --math-mode {math_mode!r}: expected safe, relaxed, or fast")
+        opts["mathMode"] = _MATH_MODE_INT[m]
+    if fp32_math is not None:
+        fp = fp32_math.lower()
+        if fp not in _FP32_MATH_INT:
+            raise UsageError(f"bad --fp32-math {fp32_math!r}: expected fast or precise")
+        opts["mathFloatingPointFunctions"] = _FP32_MATH_INT[fp]
+    std_flag, fast, extra = compile_flags_for_options(opts)
+    extra = [*extra, *compile_flags]
+    inc_paths = tuple(Path(d) for d in include_dirs)
+    text = p.read_text(encoding="utf-8", errors="replace")
+    needs_metallib = bool(inc_paths or compile_flags or _LOCAL_INCLUDE_RE.search(text))
+    try:
+        if needs_metallib:
+            built_lib = compile_to_metallib(
+                p, include_dirs=inc_paths, defines=def_map, std=std_flag,
+                fast_math=fast, extra_flags=extra,
+            )
+            return list_kernels(built_lib)
+        ll = compile_metal(text=text, std=std_flag, fast_math=fast, defines=def_map or None, extra_flags=extra)
+    except CompileError as e:
+        tool = missing_tool(e)
+        if tool:
+            raise ToolError(f"the Metal toolchain is missing: `{tool}` cannot be run") from e
+        raise UsageError(f"{path} does not compile:\n{getattr(e, 'stderr', '') or e}") from None
+
+    out = []
+    for kname in sorted(airinfo.kernels(ll)):
+        bufs, tgs, texs, samps = kernel_slots(ll, kname)
+        out.append({
+            "name": kname,
+            "buffers": [{"name": n, "slot": i} for n, i in sorted(bufs.items(), key=lambda kv: kv[1])],
+            "threadgroup_memory": [{"name": n, "slot": i} for n, i in sorted(tgs.items(), key=lambda kv: kv[1])],
+            "textures": [{"name": n, "slot": i} for n, i in sorted(texs.items(), key=lambda kv: kv[1])],
+            "samplers": samps,
+        })
+    return out
+
+
+def format_kernel_list(kernels: list[dict]) -> str:
+    if not kernels:
+        return "no compute kernels found\n"
+    lines = []
+    for k in kernels:
+        parts = []
+        if k["buffers"]:
+            parts.append("buffers: " + ", ".join(f"{b['name']}[{b['slot']}]" for b in k["buffers"]))
+        if k["threadgroup_memory"]:
+            parts.append("tgmem: " + ", ".join(f"{t['name']}[{t['slot']}]" for t in k["threadgroup_memory"]))
+        if k["textures"]:
+            parts.append("textures: " + ", ".join(f"{t['name']}[{t['slot']}]" for t in k["textures"]))
+        if k["samplers"]:
+            parts.append("samplers: " + ", ".join(str(s) for s in k["samplers"]))
+        suffix = f"  ({'; '.join(parts)})" if parts else ""
+        lines.append(f"{k['name']}{suffix}")
+    return "\n".join(lines) + "\n"
 
 
 def metal_kernel(**make) -> MetalKernel:
