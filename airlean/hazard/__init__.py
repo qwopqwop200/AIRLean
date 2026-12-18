@@ -330,8 +330,14 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not a.recording:
         ap.error("recording required")
-    print("trace:", summary(a.recording))
-    fs = check_recording(a.recording, sem=not a.no_sem, gpu=not a.no_gpu)
+    import sys
+    from ..errors import TOOL, ToolError
+    try:
+        print("trace:", summary(a.recording))
+        fs = check_recording(a.recording, sem=not a.no_sem, gpu=not a.no_gpu)
+    except ToolError as e:
+        print(f"airlean.hazard: tool failure: {e}", file=sys.stderr)
+        return TOOL
     for f in fs:
         if f.tier in (CONFIRMED, DEFINITE) or a.all:
             print(f"[{f.tier.upper()}] {f.kind} in {f.kernel}: {f.message}")

@@ -277,8 +277,7 @@ def lean_run(ll, d: Dispatch, mode: str = "strict", *, tg_sample="auto",
     def stop(why):
         run.unsupported, run.elapsed = f"lean: {why}", time.time() - t0
         return run
-    if not leanstageb.BINARY.exists():
-        return stop("leaneval is not built")
+    leanstageb.ready()
     empty = 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid()
     tgs, state = ([], None) if empty else sampling.tg_list(d, so, 0, tg_sample)
     tgs = list(itertools.islice(tgs, MAX_THREADGROUPS + 1))
@@ -826,20 +825,25 @@ def main(argv=None) -> int:
     opts = DiffOptions(gpu_runs=a.gpu_runs, time_limit=a.time_limit, full_time=a.full_time,
                        mc_runs=a.mc_runs, isolate=a.isolate)
     totals = dict(compared=0, skipped=0, error=0, confirmed=0, suspect=0)
-    with open(a.out, "a") if a.out else contextlib.nullcontext() as fo:
-        for rec in a.recording:
-            print(f"== {rec}", flush=True)
+    from .errors import TOOL, ToolError
+    try:
+        with open(a.out, "a") if a.out else contextlib.nullcontext() as fo:
+            for rec in a.recording:
+                print(f"== {rec}", flush=True)
 
-            def prog(r, rec=rec):
-                _print_result(r)
-                totals[r.status] = totals.get(r.status, 0) + 1
-                for f in r.findings:
-                    totals["confirmed" if f.tier == CONFIRMED else "suspect"] += 1
-                if fo:
-                    fo.write(json.dumps(dict(r.to_dict(), recording=str(rec))) + "\n")
-                    fo.flush()
-            diff_recording(rec, only=a.only, max_n=a.max, per_kernel=a.per_kernel, opts=opts,
-                           exact_only=not a.allow_inexact, chain=a.chain, progress=prog)
+                def prog(r, rec=rec):
+                    _print_result(r)
+                    totals[r.status] = totals.get(r.status, 0) + 1
+                    for f in r.findings:
+                        totals["confirmed" if f.tier == CONFIRMED else "suspect"] += 1
+                    if fo:
+                        fo.write(json.dumps(dict(r.to_dict(), recording=str(rec))) + "\n")
+                        fo.flush()
+                diff_recording(rec, only=a.only, max_n=a.max, per_kernel=a.per_kernel, opts=opts,
+                               exact_only=not a.allow_inexact, chain=a.chain, progress=prog)
+    except ToolError as e:
+        print(f"airlean.diffexec: tool failure: {e}", file=sys.stderr)
+        return TOOL
     print("summary: " + ", ".join(f"{k} {v}" for k, v in totals.items()))
     return 1 if totals["confirmed"] else 0
 

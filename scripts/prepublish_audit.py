@@ -62,8 +62,52 @@ CI_HOMES = ("/Users/runner/",)      # paths of hosted CI runners quoted from lib
 
 def local_path_re() -> re.Pattern:
     home = re.escape(str(Path.home()))
-    others = r"/Users/(?!Shared/)[\w.-]+/|/home/[\w.-]+/|/private/tmp/|/private/var/folders/"
+    others = (
+        r"/Users/(?!Shared(?:/|$|\s)|runner(?:/|$|\s))[\w.-]+(?:/|\b)"
+        r"|/home/[\w.-]+/|/private/tmp/|/private/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
+    )
     return re.compile(rf"{home}(?![\w.-])|{others}")
+
+
+def local_path_bytes_re() -> re.Pattern[bytes]:
+    home = re.escape(str(Path.home()).encode("utf-8"))
+    others = (
+        rb"/Users/(?!Shared(?:/|$|\s)|runner(?:/|$|\s))[\w.-]+(?:/|\b)"
+        rb"|/home/[\w.-]+/|/private/tmp/|/private/var/folders/|/var/folders/[A-Za-z0-9_.-]+/"
+    )
+    return re.compile(rb"%b(?![\w.-])|%b" % (home, others))
+
+
+SECRET_BYTES = re.compile(SECRET.pattern.encode("ascii"))
+PRIVATE_BYTES = re.compile("|".join(PRIVATE_REPOS).encode("ascii"))
+CI_HOMES_BYTES = tuple(h.encode("ascii") for h in CI_HOMES)
+
+
+def read_raw(p: Path) -> bytes | None:
+    """Read raw file bytes (.gz decompressed), up to MAX_BYTES."""
+    try:
+        if p.suffix == ".gz":
+            with gzip.open(p, "rb") as f:
+                return f.read(MAX_BYTES)
+        with open(p, "rb") as f:
+            return f.read(MAX_BYTES)
+    except (OSError, EOFError, gzip.BadGzipFile):
+        return None
+
+
+def scan_bytes(rel: str, data: bytes) -> list:
+    """Scan binary payload bytes for machine-local paths, private repo names, and secrets."""
+    local = local_path_bytes_re()
+    out = []
+    for m in local.finditer(data):
+        hit = m.group(0)
+        if not any(hit.startswith(h) for h in CI_HOMES_BYTES):
+            out.append(("local-path", f"{rel} (binary): {hit.decode('utf-8', 'replace')}"))
+    for m in PRIVATE_BYTES.finditer(data):
+        out.append(("private", f"{rel} (binary): {m.group(0).decode('utf-8', 'replace')}"))
+    for m in SECRET_BYTES.finditer(data):
+        out.append(("secret", f"{rel} (binary): {m.group(0)[:12].decode('utf-8', 'replace')}..."))
+    return out
 
 
 def tree_files(root: Path | None) -> list:
@@ -160,9 +204,9 @@ def leads(files: list) -> list:
     return out
 
 
-def read_archive_texts(p: Path) -> list[tuple[str, str]]:
-    """Return `[(member_name, text), ...]` for text members inside `.tar.gz`/`.tgz`/`.zip`."""
-    out: list[tuple[str, str]] = []
+def read_archive_entries(p: Path) -> list[tuple[str, bytes]]:
+    """Return `[(member_name, raw_bytes), ...]` for members inside `.tar.gz`/`.tgz`/`.zip`/`.npz`."""
+    out: list[tuple[str, bytes]] = []
     budget = MAX_BYTES
     low = p.name.lower()
     try:
@@ -176,9 +220,8 @@ def read_archive_texts(p: Path) -> list[tuple[str, str]]:
                         continue
                     data = f.read(min(budget, 4 << 20))
                     budget -= len(data)
-                    if b"\0" not in data[:8192]:
-                        out.append((m.name, data.decode("utf-8", errors="replace")))
-        elif low.endswith(".zip"):
+                    out.append((m.name, data))
+        elif low.endswith((".zip", ".npz")):
             with zipfile.ZipFile(p, "r") as zf:
                 for info in zf.infolist():
                     if info.is_dir() or budget <= 0:
@@ -186,11 +229,84 @@ def read_archive_texts(p: Path) -> list[tuple[str, str]]:
                     with zf.open(info, "r") as f:
                         data = f.read(min(budget, 4 << 20))
                     budget -= len(data)
-                    if b"\0" not in data[:8192]:
-                        out.append((info.filename, data.decode("utf-8", errors="replace")))
+                    out.append((info.filename, data))
     except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError):
         return []
     return out
+
+
+def read_archive_texts(p: Path) -> list[tuple[str, str]]:
+    """Return `[(member_name, text), ...]` for text members inside `.tar.gz`/`.tgz`/`.zip`/`.npz`."""
+    return [
+        (name, data.decode("utf-8", errors="replace"))
+        for name, data in read_archive_entries(p)
+        if b"\0" not in data[:8192]
+    ]
+
+
+def _scan_payload(rel: str, data: bytes) -> list:
+    if b"\0" in data[:8192]:
+        return scan_bytes(rel, data)
+    return scan_text(rel, data.decode("utf-8", errors="replace"))
+
+
+def audit_git_ref(ref: str) -> tuple[int, list, list]:
+    """Audit committed tree contents of git revision `ref` directly from git object storage."""
+    import io
+    top = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"],
+                              capture_output=True, text=True, check=True).stdout.strip())
+    names_raw = subprocess.run(["git", "-C", str(top), "ls-tree", "-r", "-z", "--name-only", ref],
+                               capture_output=True, check=True).stdout
+    rels = [n for n in names_raw.decode("utf-8", errors="replace").split("\0") if n]
+    me_rel = os.path.relpath(Path(__file__).resolve(), top)
+    fails: list = []
+    lead_out: list = []
+    for rel in rels:
+        top_dir = rel.split("/", 1)[0]
+        if top_dir in FORBIDDEN_TOP_DIRS:
+            fails.append((top_dir, rel))
+        if rel == me_rel:
+            continue
+        blob = subprocess.run(["git", "-C", str(top), "show", f"{ref}:{rel}"],
+                              capture_output=True, check=True).stdout[:MAX_BYTES]
+        low = rel.lower()
+        if low.endswith(".gz") and not low.endswith(".tar.gz"):
+            try:
+                blob = gzip.decompress(blob)[:MAX_BYTES]
+            except (OSError, EOFError, gzip.BadGzipFile):
+                continue
+        if low.endswith((".zip", ".npz")):
+            try:
+                with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
+                    for info in zf.infolist():
+                        if info.is_dir():
+                            continue
+                        fails += _scan_payload(f"{rel}!{info.filename}", zf.read(info)[:4 << 20])
+            except (OSError, zipfile.BadZipFile, EOFError):
+                pass
+            continue
+        if low.endswith((".tar.gz", ".tgz")):
+            try:
+                with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
+                    for m in tf.getmembers():
+                        if not m.isfile():
+                            continue
+                        f = tf.extractfile(m)
+                        if f is not None:
+                            fails += _scan_payload(f"{rel}!{m.name}", f.read(4 << 20))
+            except (OSError, tarfile.TarError, EOFError):
+                pass
+            continue
+        fails += _scan_payload(rel, blob)
+        if b"\0" not in blob[:8192]:
+            text = blob.decode("utf-8", errors="replace")
+            if rel == "BUGS.md":
+                ids = unreported_bugs(text)
+                if ids:
+                    lead_out.append(f"BUGS.md section A: {len(ids)} rows with no filed report: {', '.join(ids)}")
+            elif rel.endswith(".md"):
+                lead_out += [f"{rel}: untriaged lead: {x[:100]}" for x in untriaged_leads(text)]
+    return len(rels), fails, lead_out
 
 
 def audit(files: list) -> list:
@@ -204,13 +320,13 @@ def audit(files: list) -> list:
         if p.resolve() == me:
             continue
         low = p.name.lower()
-        if low.endswith((".tar.gz", ".tgz", ".zip")):
-            for member, text in read_archive_texts(p):
-                out += scan_text(f"{rel}!{member}", text)
+        if low.endswith((".tar.gz", ".tgz", ".zip", ".npz")):
+            for member, data in read_archive_entries(p):
+                out += _scan_payload(f"{rel}!{member}", data)
             continue
-        text = read_text(p)
-        if text is not None:
-            out += scan_text(rel, text)
+        data = read_raw(p)
+        if data is not None:
+            out += _scan_payload(rel, data)
     return out
 
 
@@ -219,19 +335,26 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter,
                                  epilog=__doc__.split("\n\n", 2)[2])
     ap.add_argument("tree", nargs="?", type=Path, help="the directory to audit (default: git ls-files)")
+    ap.add_argument("--git-ref", default=None,
+                    help="audit committed blob contents of a git ref (e.g. HEAD) instead of the working tree")
     ap.add_argument("--fail-on-leads", action="store_true",
                     help="also fail on unreported bugs and untriaged leads")
     a = ap.parse_args(argv)
-    if a.tree is not None and not a.tree.is_dir():
-        ap.error(f"{a.tree}: not a directory")
-    files = tree_files(a.tree)
-    fails, report = audit(files), leads(files)
+    if a.git_ref is not None:
+        if a.tree is not None:
+            ap.error("--git-ref cannot be combined with a TREE directory")
+        nfiles, fails, report = audit_git_ref(a.git_ref)
+    else:
+        if a.tree is not None and not a.tree.is_dir():
+            ap.error(f"{a.tree}: not a directory")
+        files = tree_files(a.tree)
+        nfiles, fails, report = len(files), audit(files), leads(files)
     for check, what in fails:
         print(f"FAIL {check}: {what}")
     for what in report:
         print(f"{'FAIL' if a.fail_on_leads else 'note'} lead: {what}")
     bad = len(fails) + (len(report) if a.fail_on_leads else 0)
-    print(f"{len(files)} files: {len(fails)} failures, {len(report)} lead reports"
+    print(f"{nfiles} files: {len(fails)} failures, {len(report)} lead reports"
           + ("" if a.fail_on_leads else " (not failing; --fail-on-leads)"))
     return 1 if bad else 0
 

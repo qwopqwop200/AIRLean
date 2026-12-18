@@ -948,7 +948,7 @@ def cmd_analyze(a) -> int:
 def cmd_merge(a) -> int:
     from .shard import merge_json_files
     try:
-        merged = merge_json_files(a.inputs, out_path=a.output)
+        merged = merge_json_files(a.inputs, out_path=a.output, fail_on=getattr(a, "fail_on", FAIL_ON))
     except (OSError, ValueError, json.JSONDecodeError) as e:
         raise UsageError(f"merge: {e}") from e
     if a.output is None:
@@ -984,10 +984,10 @@ def cmd_stream(a) -> int:
         duration_s=a.duration,
         once=a.once,
     )
-    fail_on = getattr(a, "fail_on", DEFINITE)
+    fail_on = getattr(a, "fail_on", FAIL_ON)
     doc = res.to_dict(fail_on=fail_on)
     if a.json == "-":
-        print(json.dumps(doc, indent=2))
+        getattr(a, "json_to", sys.stdout).write(json.dumps(doc, indent=2) + "\n")
     elif a.json:
         Path(a.json).parent.mkdir(parents=True, exist_ok=True)
         Path(a.json).write_text(json.dumps(doc, indent=2) + "\n")
@@ -1339,7 +1339,11 @@ def cmd_kernel(a) -> int:
             Path(a.json).write_text(payload, encoding="utf-8")
         else:
             sys.stdout.write(payload)
-        return 1 if any(r["exit_code"] == 1 for r in res) else (4 if any(r["exit_code"] == 4 for r in res) else 0)
+        codes = {r["exit_code"] for r in res}
+        for code in (FINDINGS, TOOL, USAGE, UNTRUSTED):
+            if code in codes:
+                return code
+        return OK
     if getattr(a, "list_kernels", False):
         sp = kernel.load_spec(a.spec) if a.spec else {}
         fp = a.file or sp.get("file")
@@ -2399,6 +2403,9 @@ def build_parser() -> argparse.ArgumentParser:
     mg.add_argument("inputs", nargs="+", metavar="SHARD.json")
     mg.add_argument("-o", "--output", metavar="MERGED.json", default=None,
                     help="write merged JSON report to file (default: stdout)")
+    mg.add_argument("--fail-on", type=_tiers, default=FAIL_ON, metavar="TIERS",
+                    help="exit 1 when a non-suppressed finding has one of these comma-separated tiers "
+                         "(default: confirmed,definite)")
     mg.set_defaults(fn=cmd_merge)
 
     st = sub.add_parser("stream", description="incrementally analyse rotated recording segments in a directory")
@@ -2414,8 +2421,9 @@ def build_parser() -> argparse.ArgumentParser:
     st.add_argument("--duration", type=float, default=None, help="stop polling after N seconds")
     st.add_argument("--once", action="store_true", help="analyse currently present segments and exit")
     st.add_argument("--json", metavar="FILE", default=None, help="write JSON summary to FILE (or '-')")
-    st.add_argument("--fail-on", choices=("confirmed", "definite", "suspect"), default="definite",
-                    help="minimum finding tier that exits 1 (default: definite)")
+    st.add_argument("--fail-on", type=_tiers, default=FAIL_ON, metavar="TIERS",
+                    help="exit 1 when a finding has one of these comma-separated tiers "
+                         "(default: confirmed,definite)")
     _common(st)
     _stage_opts(st)
     _time_opts(st)

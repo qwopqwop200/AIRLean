@@ -276,10 +276,34 @@ def test_a6_merge_schema_v1_filtered_notes_and_lean_guard(tmp_path: Path) -> Non
     assert m_forged["findings"][0]["tier"] == "suspect"
     assert m_forged["exit_code"] == 0
 
-    # Verify CLI `airlean stream` accepts --poll-interval and --no-gpu
+    # Verify CLI `airlean stream` accepts --poll-interval, --no-gpu, and multi-tier --fail-on
     p = cli.build_parser()
-    ns = p.parse_args(["stream", str(tmp_path), "--once", "--no-gpu", "--poll-interval", "0.05"])
+    ns = p.parse_args(["stream", str(tmp_path), "--once", "--no-gpu", "--poll-interval", "0.05",
+                       "--fail-on", "confirmed,definite"])
     assert ns.poll_interval == 0.05 and ns.no_gpu is True
+    assert ns.fail_on == frozenset({"confirmed", "definite"})
+
+    # Merge: suppressed findings do not trigger exit 1, --fail-on is honoured, duplicate shards flagged
+    s_sup = {
+        **s1,
+        "findings": [{
+            "kind": "oob-read", "tier": "confirmed", "kernel": "k", "message": "suppressed",
+            "line": 1, "suppressed": True, "details": {"source": "gpu-validation"},
+        }],
+    }
+    m_sup = merge_json_reports([s_sup, s2])
+    assert m_sup["exit_code"] == 0, m_sup
+    m_dup = merge_json_reports([s1, s1])
+    assert m_dup["exit_code"] == 3 and any("duplicate shard" in n for n in m_dup["notes"]), m_dup
+    s_sus = {
+        **s1,
+        "findings": [{
+            "kind": "oob-read", "tier": "suspect", "kernel": "k", "message": "sus",
+            "line": 1, "details": {"source": "sem"},
+        }],
+    }
+    assert merge_json_reports([s_sus, s2], fail_on=frozenset({"confirmed", "definite"}))["exit_code"] == 0
+    assert merge_json_reports([s_sus, s2], fail_on=frozenset({"suspect"}))["exit_code"] == 1
 
 
 def test_a6_stream_propagates_status_tolerates_partial_meta_and_schema_v1(tmp_path: Path) -> None:

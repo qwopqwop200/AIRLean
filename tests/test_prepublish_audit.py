@@ -120,3 +120,21 @@ def test_b6_out_corpus_archives_and_real_repo_enforced(tmp_path, capsys):
     # Enforced in preflight.sh and ci.yml
     assert "prepublish_audit.py" in (REPO / "scripts" / "preflight.sh").read_text()
     assert "prepublish_audit.py" in (REPO / ".github" / "workflows" / "ci.yml").read_text()
+
+
+def test_binary_npz_and_local_path_variants(tmp_path, capsys):
+    """prepublish_audit catches /Users/<name> without trailing slash, /var/folders/,
+    binary files containing secrets/paths, and .npz archives."""
+    import zipfile
+
+    write(tmp_path, "note.txt", "home=/Us" + "ers/alice\ntmp=/var" + "/folders/ab/cdef/T/x\n")
+    (tmp_path / "blob.bin").write_bytes(b"\x00\x01\x02path=/Us" + b"ers/bob/file\x00")
+    with zipfile.ZipFile(tmp_path / "arr.npz", "w") as zf:
+        zf.writestr("a.npy", b"\x93NUMPY\x01\x00\x00/Us" + b"ers/carol/data\x00")
+
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "FAIL local-path: note.txt:1: /Us" + "ers/alice" in out
+    assert "FAIL local-path: note.txt:2: /var" + "/folders/ab/" in out
+    assert "FAIL local-path: blob.bin (binary):" in out
+    assert "FAIL local-path: arr.npz!a.npy (binary):" in out
