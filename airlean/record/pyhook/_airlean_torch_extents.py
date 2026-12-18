@@ -79,6 +79,34 @@ _installed = None
 _mode_cls = None
 _thread_hook_installed = False
 _tls = threading.local()
+_op_lock = threading.Lock()
+_op_active = 0
+_op_overlap_gen = 0
+
+
+def _op_enter() -> tuple[int, bool]:
+    """Track concurrent PyTorch/Metal calls across threads so process-wide seq brackets
+    cannot attribute another thread's dispatches to this call."""
+    global _op_active, _op_overlap_gen
+    depth = getattr(_tls, "op_depth", 0)
+    _tls.op_depth = depth + 1
+    with _op_lock:
+        if depth == 0:
+            _op_active += 1
+            if _op_active > 1:
+                _op_overlap_gen += 1
+        return _op_overlap_gen, _op_active > 1
+
+
+def _op_exit(gen0: int, was_concurrent: bool) -> bool:
+    global _op_active
+    depth = getattr(_tls, "op_depth", 1) - 1
+    _tls.op_depth = max(0, depth)
+    with _op_lock:
+        overlapped = was_concurrent or (_op_overlap_gen != gen0) or (_op_active > 1)
+        if depth == 0 and _op_active > 0:
+            _op_active -= 1
+        return overlapped
 _MAX_SOURCE_BYTES = 1 << 18      # 256 KiB inline; larger sources emit hash + prefix metadata
 _PREFIX_BYTES = 4096
 
@@ -296,6 +324,7 @@ def install() -> bool:
             read_views: dict = {}
             writes: set = set()
             s0 = -1
+            gen0, was_conc = _op_enter()
             try:
                 schema = func._schema
                 reads = []
@@ -316,10 +345,9 @@ def install() -> bool:
                         else:
                             reads.append(s)
                             vd = _view_desc(t, s[1])
-                            if vd is not None:
-                                read_views.setdefault(s[0], []).append(vd)
-                            elif s[0] in read_views:
-                                read_views[s[0]].append(None)
+                            # Always record None for full-storage reads regardless of arg order
+                            # so a full-storage arg before a partial view cancels view emission.
+                            read_views.setdefault(s[0], []).append(vd)
                 seen = set()
                 for p, n in reads:
                     if p in writes or p in seen:
@@ -346,7 +374,8 @@ def install() -> bool:
                         pop(p)
                 except Exception:  # noqa: BLE001
                     pass
-            if s0 >= 0:
+                overlapped = _op_exit(gen0, was_conc)
+            if s0 >= 0 and not overlapped:
                 try:
                     s1 = seq()
                     if mark is not None and s1 > s0:
@@ -478,6 +507,7 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
         arg_views: dict = {}
         dup_ptrs: set = set()
         s0 = -1
+        gen0, was_conc = _op_enter()
         try:
             s0 = seq()
             for v in args:
@@ -489,29 +519,29 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                             dup_ptrs.add(s[0])
                         pushed.append(s[0])
                         vd = _view_desc(t, s[1])
-                        if vd is not None:
-                            arg_views.setdefault(s[0], []).append(vd)
-                        elif s[0] in arg_views:
-                            arg_views[s[0]].append(None)
+                        arg_views.setdefault(s[0], []).append(vd)
         except Exception:  # noqa: BLE001 - no extents for this call; what was pushed is popped
             pass
         try:
             return call(self, *args, **kwargs)
         finally:
+            overlapped = _op_exit(gen0, was_conc)
             try:
                 for p in pushed:
                     pop(p)
                 s1 = seq() if mark is not None and s0 >= 0 else s0
                 if s1 > s0:
-                    if site is not None:
-                        site.write(mark, s0, s1, op="compile_shader")
-                    _emit_views(mark, s0, s1, arg_views, dup_ptrs)
+                    if not overlapped:
+                        if site is not None:
+                            site.write(mark, s0, s1, op="compile_shader")
+                        _emit_views(mark, s0, s1, arg_views, dup_ptrs)
                     kinfo = _shader_kern_info.get(self)
                     if kinfo is not None and mark is not None:
                         kname, ksrc = kinfo
                         krec = json.dumps(
                             {"api": "compile_shader", "name": kname, "source": ksrc,
-                             "s0": int(s0), "s1": int(s1), "lazy": False},
+                             "s0": int(s0), "s1": int(s1), "lazy": False,
+                             **({"concurrent": True} if overlapped else {})},
                             separators=(",", ":"))
                         mark(b"airlean:kcall " + krec.encode())
             except Exception:  # noqa: BLE001
@@ -546,6 +576,7 @@ class _CpuCrossCheck:
         "aten.empty", "aten.new_empty", "aten.zeros", "aten.ones", "aten.full", "aten.arange",
         "aten.rand", "aten.randn", "aten.randint", "aten.normal", "aten.uniform", "aten.bernoulli",
         "aten.multinomial", "aten.dropout", "aten._fused_dropout", "aten.native_dropout",
+        "aten.poisson", "aten._standard_gamma", "aten.binomial", "aten._sample_dirichlet",
         "aten._to_copy", "aten.copy", "aten.clone", "aten.detach", "aten.alias", "aten.view",
         "aten._unsafe_view", "aten.reshape", "aten.permute", "aten.transpose", "aten.t.",
         "aten.slice", "aten.select", "aten.expand", "aten.squeeze", "aten.unsqueeze",
@@ -563,6 +594,7 @@ class _CpuCrossCheck:
         self.spent = 0.0
         out = os.environ.get("MTLREC_OUT", "")
         self.bundle_dir = os.path.join(os.path.dirname(os.path.abspath(out)), "opcheck") if out else None
+        self.run_id = f"{os.getpid()}-{time.time_ns()}"
 
     def _skip_op(self, name: str) -> bool:
         if any(name.startswith(p) for p in self.SKIP_PREFIXES):
@@ -709,7 +741,7 @@ class _CpuCrossCheck:
         try:
             os.makedirs(self.bundle_dir, exist_ok=True)
             self.diff_n += 1
-            path = os.path.join(self.bundle_dir, f"op-{os.getpid()}-{self.diff_n}.zip")
+            path = os.path.join(self.bundle_dir, f"op-{self.run_id}-{self.diff_n}.zip")
             tensors: dict = {}
 
             def pack_tensor(key: str, t):
@@ -776,6 +808,11 @@ class _CpuCrossCheck:
         name = str(func)
         if self._skip_op(name):
             return
+        try:
+            if any("Generator" in str(a.type) for a in func._schema.arguments):
+                return
+        except Exception:  # noqa: BLE001
+            pass
         torch = self.torch
         # Build signature from op name and tensor shapes/dtypes
         sig_parts = [name]

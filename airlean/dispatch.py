@@ -380,7 +380,7 @@ class Dispatch:
             raise TypeError(f"a dispatch is a JSON object, not {type(d).__name__}")
         d = dict(d)
         for k, ty in _FIELD_TYPES.items():
-            if k in d and not isinstance(d[k], ty):
+            if k in d and (not isinstance(d[k], ty) or (ty is int and isinstance(d[k], bool))):
                 raise TypeError(f"{k} is {type(d[k]).__name__}")
         def _bb(lst):
             out = []
@@ -390,7 +390,7 @@ class Dispatch:
                     if b.get(k) is not None and not isinstance(b[k], LazyBytes):
                         b[k] = base64.b64decode(b[k])
                 for k, ty in _BINDING_TYPES.items():
-                    if k in b and not isinstance(b[k], ty):
+                    if k in b and (not isinstance(b[k], ty) or (isinstance(b[k], bool) and (ty is int or int in (ty if isinstance(ty, tuple) else ())))):
                         raise TypeError(f"binding {k} is {type(b[k]).__name__}")
                 if not b.keys() <= _BINDING_KEYS:
                     b["extra"] = {k: b.pop(k) for k in b.keys() - _BINDING_KEYS}
@@ -404,8 +404,11 @@ class Dispatch:
         d["resources"] = _bb(d.get("resources", []))
         if d.get("function_constants"):
             d["function_constants"] = {k: _finite_or_not(e) for k, e in d["function_constants"].items()}
-        d["grid"] = tuple(d.get("grid", (1, 1, 1)))
-        d["threads_per_threadgroup"] = tuple(d.get("threads_per_threadgroup", (1, 1, 1)))
+        for gk in ("grid", "threads_per_threadgroup"):
+            val = tuple(d.get(gk, (1, 1, 1)))
+            if len(val) != 3 or any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in val):
+                raise ValueError(f"{gk} must be 3 non-negative ints, got {val!r}")
+            d[gk] = val
         if "pid" not in d:
             d["pid"] = pid_of_origin(d.get("origin", ""))
         if not d.keys() <= _DISPATCH_KEYS:

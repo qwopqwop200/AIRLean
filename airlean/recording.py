@@ -174,6 +174,9 @@ def read_lines(path: str | Path, notes: Optional[list] = None,
                 continue
             if bad:
                 raise ToolError(f"corrupt recording: {path}:{bad[0]}: {bad[1]}")
+            if not offsets and any(0xD800 <= ord(ch) <= 0xDFFF for ch in raw):
+                bad = (no, "not UTF-8")
+                continue
             try:
                 obj = json.loads(raw)
             except (ValueError, RecursionError) as e:   # UnicodeDecodeError too; too deep
@@ -515,6 +518,8 @@ class Store:
                 cn = self.size(c)       # a chunk not in the store is corruption, even before lo
                 if pos + cn > lo and pos < lo + n:
                     k, chunk = self._record(c)
+                    if k != 0:
+                        raise ToolError(f"corrupt recording: nested manifest chunk {c.hex()} in {self.file[0]}")
                     parts.append(chunk[max(0, lo - pos):lo + n - pos])
                 pos += cn
                 if pos >= lo + n:
@@ -664,9 +669,9 @@ def check_format(m: dict, where: str) -> None:
         if major > _major(FORMAT_VERSION):
             raise ToolError(f"{cannot}: format version {v} is newer than this AIRLean reads "
                             f"({_major(FORMAT_VERSION)}.x); update AIRLean")
-    if not isinstance(req, list):
-        raise ToolError(f"{cannot}: `requires` is not a list: {req!r}")
-    unknown = [str(r) for r in req if r not in FEATURES]
+    if not isinstance(req, list) or not all(isinstance(r, str) for r in req):
+        raise ToolError(f"{cannot}: `requires` is not a list of strings: {req!r}")
+    unknown = [r for r in req if r not in FEATURES]
     if unknown:
         raise ToolError(f"{cannot}: it requires {', '.join(unknown)}, which this AIRLean does not "
                         f"implement; update AIRLean")
@@ -1270,10 +1275,15 @@ def _gpu_copies(rec, blobs: Optional[Store], notes: Optional[list] = None) -> It
         yield key, _gpu_copy(g, ("gpu", file, at), blobs)
 
 
-def _gpu_marked(d: Dispatch, checked, invalid) -> list:
+def _gpu_marked(d: Dispatch, checked, invalid, commit_recheck=None, cb_checked=None) -> list:
     """The bindings of `d` whose snapshot is a GPU copy the reader may apply."""
     image = (d.pid, d.epoch)
     if image not in checked:
+        return []
+    if (commit_recheck is not None and image in commit_recheck and d.command_buffer
+            and (*image, d.command_buffer) not in (cb_checked or ())):
+        return []
+    if (*image, d.seq, "*icb*") in invalid:
         return []
     return [b for b in d.buffers + d.resources
             if b.extra.get("snap") == "gpu" and (*image, d.seq, b.buffer_id) not in invalid]
@@ -1296,7 +1306,8 @@ def _overlay(b, start: int, data, unordered: tuple) -> bool:
     return True
 
 
-def apply_gpu_snapshots(ds: list, copies, checked, invalid) -> None:
+def apply_gpu_snapshots(ds: list, copies, checked, invalid,
+                        commit_recheck=None, cb_checked=None) -> None:
     """Apply GPU snapshots, (Dispatch.key(), _gpu_copy()) pairs, to the marked bindings of
     dispatches `ds`. A binding takes the copy whose start is closest below its offset (a window
     starts there). An indirect dispatch whose arguments were not final at encode time
@@ -1306,7 +1317,7 @@ def apply_gpu_snapshots(ds: list, copies, checked, invalid) -> None:
     marked: dict = {}
     indirect: dict = {}
     for d in ds:
-        bs = _gpu_marked(d, checked, invalid)
+        bs = _gpu_marked(d, checked, invalid, commit_recheck, cb_checked)
         if bs:
             marked[d.key()] = bs
         if d.dispatch_kind == "indirect" and isinstance(d.extra.get("indirect_args"), dict) \
@@ -1420,7 +1431,7 @@ def _complete(rec, batch: list, copies: dict, ext: list, meta: tuple, notes: Opt
     about them (iter_dispatches). ext: [] until the extents of custom-kernel arrays are read."""
     ds = [d for _at, d in batch]
     apply_gpu_snapshots(ds, ((d.key(), c) for d in ds for c in copies.get(d.key(), ())),
-                        meta[2], meta[3])
+                        meta[2], meta[3], meta[8], meta[9])
     if meta[4] and any(d.kernel.startswith("custom_kernel_") and d.source for d in ds):
         if not ext:
             from .hazard.bindings import kernel_extents
@@ -1816,9 +1827,13 @@ def completed_command_buffers(rec: str | Path) -> set[tuple[int, int, int]]:
     if not p.is_file():
         return set()
     done: set[tuple[int, int, int]] = set()
-    for _no, e in read_lines(p):
-        if e.get("ev") == "complete" and isinstance(e.get("cb"), int):
-            done.add((int(e.get("pid", 0)), int(e.get("epoch", 0)), int(e["cb"])))
+    for no, e in read_lines(p):
+        if e.get("ev") == "complete" and isinstance(e.get("cb"), int) and not isinstance(e.get("cb"), bool):
+            pid, ep = e.get("pid", 0), e.get("epoch", 0)
+            if (not isinstance(pid, int) or isinstance(pid, bool)
+                    or not isinstance(ep, int) or isinstance(ep, bool)):
+                raise ToolError(f"corrupt recording: {p}:{no}: pid or epoch is not an integer")
+            done.add((pid, ep, e["cb"]))
     return done
 
 

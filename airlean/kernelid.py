@@ -123,7 +123,7 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
             bracket = [d for seq, d in pid_ds if s0 <= seq < s1]
             if not bracket:
                 continue
-            ambiguous = overlapped or len(bracket) != 1
+            ambiguous = overlapped or bool(c.get("concurrent")) or len(bracket) != 1
             for d in bracket:
                 psrc = _pipeline_source(d)
                 if not psrc:
