@@ -130,8 +130,8 @@ def parseMathName (name : String) : Option (String × Bool) :=
   | _ => none
 
 /-- Conservative MSL §7.4 / M4-measured ULP bound for math intrinsic `name` in format `k`.
-Every `fast_` bound is strictly above the maximum error measured on M4 (`research/results.json`
-`fp.math_ulp`); fast hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 19,270 ULP,
+Every `fast_` bound is strictly above the maximum error measured on M4 (`research/results.json`,
+section `math_ulp`); fast hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 19,270 ULP,
 `fast_cosh` 63 ULP) return `none` so they stay approximate rather than producing tight intervals. -/
 def specUlp (name : String) (k : FKind) : Option Nat :=
   match k, parseMathName name with

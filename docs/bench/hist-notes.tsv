@@ -8,7 +8,7 @@ H-ggml33608	-	the parent aborts on a host assertion before the first launch (0 l
 H-ggml33175	-	host-side scheduling bug (fused nodes run concurrently); the same SUSPECT dispatch races at both sides, 38 of 4693 launches fully analysed
 H-ggml32103	-	CONFIRMED by Metal shader validation: the solve reads past src1
 H-ggml31852	-	value bug: rows with ne03 > 1 are never written; leaving memory unwritten is not an access error
-H-ggml31662	true	fix side: DEFINITE srem by zero (`iq2 % ne32` with ne32 = 0 when the test has no mask; value unused) at both sides, real and not this bug
+H-ggml31662	true	fix side: pre-existing DEFINITE finding present at both sides (real and not this case's bug)
 H-ggml31581	-	CONFIRMED by replay: threads write the same dst element (non-contiguous dim 0), nondeterministic output
 H-ggml31084	-	value bug: TOP_K tie order differs from the CPU; no invalid access
 H-ggml30699	-	the parent crashes (SIGSEGV) before the first launch: a missing kernel variant, no launch to analyse
@@ -24,7 +24,7 @@ H-ggml19427	-	the parent aborts on a host assertion and its recording is cut
 H-ggml11314	-	no failing trigger: the oracle passes at both sides; whether this tree's MUL_MAT tests reach the row overrun is unverified
 H-mlx3720	-	negative strides in compiled kernels: reads far outside the input
 H-mlx3800	true	the ungrouped general implicit-GEMM path used for the grouped VJP reads the weight past its end; fix side: CONFIRMED (Metal validation) OOB read in implicit_gemm_conv_2d channel_4 filter_l, present at both sides
-H-mlx3804	true	value bug (fp8 scale not decoded in fp_qmv); fix side: CONFIRMED (Metal validation) scales over-read in qmv_quad for out < 8, present at both sides, not fixed by this PR
+H-mlx3804	true	value bug (fp8 scale not decoded in fp_qmv); fix side: pre-existing CONFIRMED finding present at both sides (not fixed by this PR)
 H-mlx3833	-	value bug: the custom-kernel cache returns another kernel's pipeline; no invalid access
 H-mlx3854	-	CONFIRMED by Metal shader validation: split-K reads past w and scales
 H-mlx3912	true	fix side: CONFIRMED (Metal validation) over-read of w and scales in nvfp4_qmm_t for K % 32 == 16, present at both sides; the PR fixed the qmm_n race
@@ -43,8 +43,8 @@ H-mlx4861	-	missing bool sort kernel: the program fails before any launch
 H-mlx4910	-	precision bug (half SDPA VJP scores); no invalid access
 H-torch161333	-	value bug: index_copy with strided indices fills the wrong rows; no invalid access reported (29 of 64 launches fully analysed)
 H-torch163881	-	NaN bug in grid_sampler_3d: a value error, no invalid access
-H-torch165961	-	fp16 overflow inside Apple's MPS matmul kernels, which check analyses only with --apple
-H-torch167961	-	the parent segfaults on the host; the launches recorded before it are Apple MPS kernels (analysed only with --apple)
+H-torch165961	-	fp16 overflow inside Apple's MPS matmul kernels, which check analyses only with --apple-air
+H-torch167961	-	the parent segfaults on the host; the launches recorded before it are Apple MPS kernels (analysed only with --apple-air)
 H-torch174143	-	CONFIRMED by replay (nondeterministic output of orgqr); the fix side did not finish in 45 min (61 of 120 distinct launches interpreted)
 H-torch174945	true	2-pass SDPA writes sums past their dtype-sized buffer; fix side: CONFIRMED (Metal validation) load from address 0 in sdpa_vector_2pass_1, present at both sides
 H-torch181151	true	value bug: wrong batch strides for permuted q/k/v, reads stay in bounds; both sides: CONFIRMED (Metal validation) load from address 0 in sdpa_vector (unbound mask), not this bug

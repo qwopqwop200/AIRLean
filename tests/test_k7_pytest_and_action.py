@@ -79,7 +79,12 @@ def test_pytest_plugin_exports_serial_and_xdist_nodeid_attribution(tmp_path: Pat
                      keep=False, session_dir=sess, json_out=str(j_xd), sarif_out=str(s_xd), html_out=str(h_xd))
     pp._write_exports(ctrl, rows)
     xd_doc = json.loads(j_xd.read_text())
+    import jsonschema
+    from airlean.paths import REPO
+    schema = json.loads((REPO / "docs" / "schema" / "findings-v1.json").read_text())
+    jsonschema.validate(xd_doc, schema)
     assert xd_doc["stats"]["test_count"] == 2
+    assert len(xd_doc["pytest_tests"]) == 2
     assert {f["details"]["test_nodeid"] for f in xd_doc["findings"]} == {
         "tests/test_a.py::test_one",
         "tests/test_b.py::test_two",

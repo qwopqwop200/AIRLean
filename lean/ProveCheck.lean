@@ -344,7 +344,14 @@ def run (o : Opts) : M Json := do
   let c ← match mkCtx sp mod o.maxSteps fcs with
     | .ok c => pure c
     | .error e => throw (result "error" [("reason", Json.str e)])
-  let s ← match symGoal c with
+  let s ← if hasApproxUdiv c.prog then
+      let e := "integer division subject to hardware constant-dividend anomaly"
+      let fields := [("kernel", Json.str sp.kernel), ("symbolic", Json.str e)]
+      match witness o c with
+      | .ok (some j) => return result "refuted" (fields ++ [("counterexample", j)])
+      | .ok none => unknown e fields
+      | .error e' => unknown s!"{e}; {e'}" fields
+    else match symGoal c with
     | .ok s => pure s
     | .error e =>
       if e.startsWith "spec: " then throw (result "error" [("reason", Json.str e)])

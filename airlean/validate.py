@@ -41,7 +41,8 @@ from .recording import (COMPLETED, RecordingWarning, _icb_line, _read_meta, chec
 
 U64 = 1 << 64               # NSUInteger
 MAX_BYTES = 1 << 40         # 1 TiB: no Mac has that much memory, so no buffer is that large
-MAX_STR = 1 << 16           # kernel names, paths, buffer ids, origins, labels
+MAX_STR = 1 << 16           # kernel names, paths, buffer ids, origins
+MAX_MARK_STR = 1 << 19      # mark labels (airlean:kernel may inline up to 256 KiB of Metal source)
 MAX_SOURCE = 1 << 28        # runtime-compiled Metal source
 MAX_PROBLEMS = 100          # problems kept (all are counted)
 TOP_KERNELS = 10            # kernels listed by info()
@@ -349,7 +350,8 @@ _META = {
                            and all(c in "0123456789abcdef" for c in v), True)},
     "invalid": {"seq": (_count, True), "buffer": (_str, True), "why": (_str, False)},
     "table-changed": {"seq": (_count, True), "table": (_count, True)},
-    "mark": {"label": (_str, True), "seq": (_count, True)},
+    "mark": {"label": (lambda v: isinstance(v, str) and len(v) <= MAX_MARK_STR, True),
+             "seq": (_count, True)},
     "extent": {"buffer": (_str, True), "nbytes": (_size, True), "seq_lo": (_count, True),
                "seq_hi": (_count, True)},
     "build-failed": {"kind": (_str, True), "api": (_str, True), "name": (_str, False),

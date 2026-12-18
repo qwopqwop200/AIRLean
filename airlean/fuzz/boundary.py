@@ -24,7 +24,7 @@ Two sources of cases, one run (`airlean fuzz --oracle boundary`, driver.run_boun
          variants it reaches: MLX `n` element-wise kernels (>= 2^16 elements), PyTorch ILP
          kernels (>= 2^18), reduction / scan / sort paths per length, launches of 1024
          threads.
-  rows   row replication, a new oracle (preview: "boundary-rows" in findings.gate_preview): a small
+  rows   row replication, an oracle ("boundary-rows", graduated out of preview): a small
          case whose GPU output passes the float64 reference is replicated R times along a new
          leading axis by stride-0 broadcasting (`replicate`), so the logical size crosses a
          limit while the storage stays a few KiB. The op itself must pass the reference at
@@ -39,8 +39,7 @@ time, after the load check):
   CONFIRMED  rows of the output at R are wrong against the float64 reference, or the GPU raises
              a library-internal error (triage.classify_gpu_error); the largest R below it that
              was run (or R / 2) is right; the CPU backend at R is right; the GPU at R is wrong
-             again in another fresh process at the same first row (the same error). Without
-             `--preview` it is reported as SUSPECT (details: preview_tier).
+             again in another fresh process at the same first row (the same error).
   SUSPECT    the trigger is wrong but one of the other conditions fails.
   rejected-at-limit  the GPU raises a documented argument check or runs out of memory at R:
              the library refused the size, which is not a bug.

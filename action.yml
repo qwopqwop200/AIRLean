@@ -119,7 +119,7 @@ outputs:
     value: ${{ steps.check.outputs.osv-json }}
   baseline-restored:
     description: "`true` when a baseline findings document was restored from cache."
-    value: ${{ steps.baseline-restore.outputs.cache-hit || 'false' }}
+    value: ${{ steps.baseline-restore.outputs.cache-matched-key != '' }}
 
 runs:
   using: composite

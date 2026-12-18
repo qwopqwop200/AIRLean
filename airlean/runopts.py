@@ -31,10 +31,9 @@ class SemOptions:
     Threadgroup sampling (tg_sample="auto"): grids with at most `max_auto_threadgroups`
     threadgroups run completely. Larger grids run
       1. the "shape" threadgroups (`shape_threadgroups`): every corner of the grid (partial
-         edge groups in each dimension), the groups whose thread positions cross 2^15, 2^16,
-         2^24, 2^31 and 2^32 (per dimension and as a row-major linear index), and the groups
-         at power-of-two boundaries of the threadgroup grid (2^j - 1 and 2^j); at most
-         `max_shape_threadgroups` of the latter two kinds, in that priority order;
+         edge groups in each dimension), then up to `max_shape_threadgroups` additional groups in
+         priority order: those crossing 2^31/2^32/2^16/2^15/2^24, the penultimate and 2D/3D
+         midpoint groups, and the power-of-two boundaries (2^j - 1 and 2^j);
       2. `random_threadgroups` seeded random groups;
       3. then more seeded random groups while the extra time stays below
          min(`tg_extra_time`, `tg_extra_factor` x the time spent so far), at most
