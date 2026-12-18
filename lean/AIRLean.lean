@@ -78,6 +78,7 @@ import AIRLean.Symb.SymEvalProof
 import AIRLean.Symb.Solve
 import AIRLean.Symb.Enum
 import AIRLean.Symb.SVal
+import AIRLean.Symb.Term
 import AIRLean.Symb.Engine
 import AIRLean.Symb.Intr
 import AIRLean.Symb.Exec

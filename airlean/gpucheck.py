@@ -566,10 +566,13 @@ def _writable_indices(d: Dispatch, code=None) -> Optional[set[int]]:
     Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
     if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions"):
         return None
+    from .errors import ToolError
     from .hazard.bindings import _binding_modes
     try:
         with _MODES_LOCK:
             m = _binding_modes(d)
+    except ToolError:
+        raise
     except Exception:  # noqa: BLE001 - conservative fallback
         return None
     if m is None:

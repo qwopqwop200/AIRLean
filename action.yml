@@ -299,8 +299,9 @@ runs:
         # Lean deciders) exit 4 instead of being mistaken for a missing Apple GPU.
         degraded=()
         doctor_json="$RUNNER_TEMP/airlean-doctor.json"
-        if ! airlean doctor --json "$doctor_json" > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1; then
-          doc_rc=$?
+        doc_rc=0
+        airlean doctor --json "$doctor_json" > "$RUNNER_TEMP/airlean-doctor.txt" 2>&1 || doc_rc=$?
+        if [ "$doc_rc" -ne 0 ]; then
           doctor_kind="$(python3 -c 'import json, sys; doc = json.load(open(sys.argv[1], encoding="utf-8")); cs = doc.get("checks") or []; print("no-gpu" if any(c.get("status") == "fail" and c.get("what") == "GPU" for c in cs) and not any(c.get("status") == "fail" and c.get("what") != "GPU" for c in cs) else "tool-fail")' "$doctor_json" 2>/dev/null || echo tool-fail)"
           if [ "$doctor_kind" != "no-gpu" ]; then
             echo "::error title=AIRLean::airlean doctor failed a non-GPU readiness check (exit $doc_rc)"
