@@ -18,8 +18,6 @@ reproduced when all K did not. It prints a range of builds and their commits, ne
 """
 from __future__ import annotations
 
-import os
-
 from airlean.errors import TOOL, ToolError, UsageError
 from airlean.hunt import builds as B
 from airlean.hunt import gpu_lock, store, wait_idle
@@ -43,7 +41,8 @@ def environmental(r: dict) -> bool:
 def counted_run(repro, venv, timeout: float, idle_timeout: float) -> dict:
     """versions.run, repeated on an idle machine when the first run was environmental; with the
     1-minute load when the counted run started."""
-    load = os.getloadavg()[0]
+    from airlean import loadwait
+    load = loadwait.load1()
     with gpu_lock():
         r = versions.run(repro, venv, timeout)
     r["load"] = load

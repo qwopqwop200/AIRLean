@@ -17,7 +17,7 @@ import tempfile
 from pathlib import Path
 
 from airlean.errors import TOOL, ToolError, UsageError
-from airlean.paths import MAIN, REPO, VENVS, results
+from airlean.paths import MAIN, REPO, VENVS, require_checkout, results
 
 RESULT = {1: "reproduced", 0: "not reproduced", 2: "cannot run"}
 LIBS = ("mlx", "torch", "tinygrad", "pyobjc-framework-Metal")
@@ -32,6 +32,8 @@ def bug_rows(path: Path = REPO / "BUGS.md") -> dict:
     row of BUGS.md whose first cell is an id (N11, K1, O1 ...). The section is the first row's;
     the fields are the first row's plus the new columns of later rows (the re-check table);
     the triage folders come from every row that links one."""
+    if path == REPO / "BUGS.md":
+        require_checkout("airlean versions/facts/hunt")
     rows, section, header = {}, "", []
     for line in path.read_text().splitlines():
         if line.startswith("## "):

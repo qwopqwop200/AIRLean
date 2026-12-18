@@ -1,5 +1,5 @@
 """`lake exe symbcheck` (lean/SymbCheck.lean) for the Python reference searches
-(tests/symb_ref/, tests/overflow_reference.py); stage C itself runs in `leaneval --symb`.
+(tests/symb_ref/); stage C itself runs in `leaneval --symb`.
 
     run(queries, timeout=60) -> list[str]
         one answer line to each query (bv.to_query), from the symbcheck process of the run

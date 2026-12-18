@@ -96,8 +96,7 @@ def test_reports_are_those_of_the_z3_search(kernel):
     assert [(r["access"], r["culprit"]["op"]) for r in _reports(kernel)] == REPORTS[kernel]
 
 
-# Frozen Lean overflowcheck answers (tests/fixtures/lean_answers/overflow.json, E11 retired
-# tests/overflow_reference.py).
+# Frozen Lean overflowcheck answers (tests/fixtures/lean_answers/overflow.json).
 FAST = ["ovf_i32_mul", "ovf_row", "ovf_i64_mul", "ovf_guarded", "ovf_two_paths", "ovf_vec_or",
         "ovf_rest", "ovf_acc_select", "ovf_acc_data", "ovf_swizzle"]
 FROZEN_OVERFLOW = __import__("json").loads(
