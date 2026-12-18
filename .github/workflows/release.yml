@@ -85,18 +85,21 @@ jobs:
         run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_14_0_arm64.whl"
       - name: The wheel is under PyPI's 100 MB file limit
         run: for f in dist/*; do test "$(stat -f %z "$f")" -lt 100000000 || { echo "$f is too big"; exit 1; }; done
-      - name: The installed wheel runs its Lean executables
-        # outside the checkout, so that the installed package is imported; no lake is asked
+      - name: The installed wheel runs its Lean executables and bundled CaDiCaL
+        # outside the checkout, so that the installed package is imported; no lake or elan is asked
         working-directory: ${{ runner.temp }}
         run: |
           uv venv -q --python 3.12 wheel-venv
           uv pip install -q --python wheel-venv/bin/python "$GITHUB_WORKSPACE"/dist/*.whl
-          wheel-venv/bin/python -c '
+          PATH="/usr/bin:/bin" wheel-venv/bin/python -c '
           from airlean import leanexe, verdict
           assert leanexe.BUNDLED, leanexe.BIN
           bad = [why for name in leanexe.EXES if (why := leanexe.stale(name))]
           assert not bad, bad
-          print(len(leanexe.EXES), "Lean executables current;", verdict.ask([{"op": "tables"}])[0].keys())
+          cad_path, cad_src, cad_sha = leanexe.cadical_info()
+          assert cad_src == "bundled" and cad_path and cad_sha, (cad_path, cad_src, cad_sha)
+          print(len(leanexe.EXES), "Lean executables current; bundled cadical:", cad_sha[:12],
+                verdict.ask([{"op": "tables"}])[0].keys())
           '
       - name: Generate SBOM and SHA-256 checksums
         run: |
