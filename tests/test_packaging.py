@@ -218,3 +218,22 @@ def test_sbom_uses_lean_toolchain_version_and_licenses_for_libleanshared(tmp_pat
     assert cad["version"] == f"lean-{want_ver}"
     assert {x["license"]["id"] for x in cad["licenses"]} == {"MIT"}
 
+
+def test_build_wheel_rewrites_all_readme_relative_links_for_pypi():
+    """PyPI wheel README has zero relative Markdown/HTML links or image srcs."""
+    import importlib.util
+    import re
+
+    spec = importlib.util.spec_from_file_location("build_wheel_readme", REPO / "scripts" / "build_wheel.py")
+    bw = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(bw)
+
+    rewritten = bw.rewrite_readme_for_pypi((REPO / "README.md").read_text(encoding="utf-8"), "v1.0.0")
+    assert "raw.githubusercontent.com/qwopqwop200/AIRLean/v1.0.0/docs/assets/airlean-banner.svg" in rewritten
+    assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/docs/lean.md" in rewritten
+    for url in re.findall(r'\]\(([^)\s]+)\)', rewritten):
+        assert url.startswith(("http://", "https://", "mailto:", "#")), f"relative markdown link left: {url}"
+    for url in re.findall(r'(?:src|href)="([^"]+)"', rewritten):
+        assert url.startswith(("http://", "https://", "mailto:", "#")), f"relative HTML link left: {url}"
+
+

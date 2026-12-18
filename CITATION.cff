@@ -7,7 +7,7 @@ abstract: >-
   replays recorded kernel launches on the GPU and in a Lean 4 evaluator of the compiled AIR,
   built to report no false positives.
 authors:
-  - name: qwopqwop200
+  - name: "The AIRLean authors (qwopqwop200)"
 version: 1.0.0
 date-released: "2026-12-18"
 license: Apache-2.0

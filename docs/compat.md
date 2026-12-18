@@ -63,25 +63,25 @@ re-raising), and `SIGUSR1` (handled via libdispatch for live `airlean rec rotate
 Tested means the benchmark (`airlean/bench.py` `LIBVER`, [benchmark.md](benchmark.md)) runs
 there.
 
-| Library | Tested | Expected |
+| Library | Tested | Expected / status |
 |---|---|---|
 | MLX | 0.32.4, 0.32.5, main at `b38ebf4` | other releases (the AIR is read from the shipped metallib) |
 | PyTorch (MPS) | 2.9.1, 2.15.0, nightly 2.17.0.dev20261209 | other releases |
-| ExecuTorch (Metal) | — | recorded via `airlean.targets.executorch` (`tests/run_metal_test.sh`, runtime-compiled AOTInductor/Metal shaders) |
 | llama.cpp / ggml | tag `b13115` | other tags (`airlean.targets.ggml --tag`) |
 | candle (Metal) | 0.11.1 (`airlean.targets.candle`, `B-candle3863`/`3852`/`4033`) | Rust test binaries via `airlean.targets.candle` and fuzzer adapter `airlean.fuzz.candle_backend` |
 | tinygrad | 0.14.0 (`airlean.targets.tinygrad`, `B-tinygrad18701`) | other releases (recorded as run-time compiled source) |
-| stable-diffusion.cpp | — | `sd-cli` or ggml diffusion `ops` workloads via `airlean.targets.sdcpp` |
-| Ollama (`mlxrunner`) | — | source-built `mlxrunner` / Go test binary via `airlean.targets.ollama_mlx` (with `--resign-copy` for hardened-runtime builds) |
-| OpenMM (`openmm-metal`) | — | Python MD workloads or `TestMetal*` C++ binaries via `airlean.targets.openmm` (atomics-focused non-ML target) |
-| CubeCL / Burn (Metal) | — | Rust test binaries via `airlean.targets.cubecl` (`cargo test --features metal`) |
-| MNN (Metal) | — | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) via `airlean.targets.mnn` |
-| Core AI custom Metal kernels | — | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses via `airlean.targets.core_ai` (Apple framework dispatches remain capped at SUSPECT) |
-| WebGPU (`wgpu`/Naga, Dawn/Tint) | — | Rust/C++ WebGPU compute shaders lowered to Metal via `airlean.targets.webgpu` |
-| `mlx-swift` | — | Swift Package Manager test binaries via `airlean.targets.mlx_swift` |
-| Slang (`slangc -target metal`) | — | Slang shaders compiled to Metal via `airlean.targets.slang` |
-| MoltenVK / SPIRV-Cross | — | Vulkan compute pipelines lowered to Metal via `airlean.targets.moltenvk` |
-| `mlx-vlm` / `mlx-audio` | — | Multimodal and audio model workloads via `airlean.targets.mlx_multimodal` |
+| ExecuTorch (Metal) | — (experimental) | recorded via `airlean.targets.executorch` (`tests/run_metal_test.sh`, runtime-compiled AOTInductor/Metal shaders) |
+| stable-diffusion.cpp | — (experimental) | `sd-cli` or ggml diffusion `ops` workloads via `airlean.targets.sdcpp` |
+| Ollama (`mlxrunner`) | — (experimental) | source-built `mlxrunner` / Go test binary via `airlean.targets.ollama_mlx` (with `--resign-copy` for hardened-runtime builds) |
+| OpenMM (`openmm-metal`) | — (experimental) | Python MD workloads or `TestMetal*` C++ binaries via `airlean.targets.openmm` (atomics-focused non-ML target) |
+| CubeCL / Burn (Metal) | — (experimental) | Rust test binaries via `airlean.targets.cubecl` (`cargo test --features metal`) |
+| MNN (Metal) | — (experimental) | C++ `run_test.out` / `benchmark.out` binaries (`-DMNN_METAL=ON`) via `airlean.targets.mnn` |
+| Core AI custom Metal kernels | — (experimental) | Custom `.metal`/`.metallib`/Core ML custom-layer harnesses via `airlean.targets.core_ai` (Apple framework dispatches remain capped at SUSPECT) |
+| WebGPU (`wgpu`/Naga, Dawn/Tint) | — (experimental) | Rust/C++ WebGPU compute shaders lowered to Metal via `airlean.targets.webgpu` |
+| `mlx-swift` | — (experimental) | Swift Package Manager test binaries via `airlean.targets.mlx_swift` |
+| Slang (`slangc -target metal`) | — (experimental) | Slang shaders compiled to Metal via `airlean.targets.slang` |
+| MoltenVK / SPIRV-Cross | — (experimental) | Vulkan compute pipelines lowered to Metal via `airlean.targets.moltenvk` |
+| `mlx-vlm` / `mlx-audio` | — (experimental) | Multimodal and audio model workloads via `airlean.targets.mlx_multimodal` |
 
 Any other program that dispatches Metal compute work through the Metal API is recorded too;
 its kernels are interpreted when their AIR can be located: the shipped metallib, the captured
@@ -94,7 +94,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Current major release and the previous major release on Apple Silicon | Only builds listed in `airlean.doctor.TESTED` are validated for MEASURED rules; other supported macOS builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel loads on macOS 15+ (`macosx_15_0_arm64`); supported on the current and previous major releases on Apple Silicon | Only builds listed in `airlean.doctor.TESTED` (currently M4 Pro / macOS 27.2) are validated for MEASURED rules; other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
 | AIRLean releases | Latest `1.x` release / `main` | Security fixes and false-positive demotions ship on the latest `1.x` release line. |
 
@@ -116,11 +116,14 @@ AIRLean runs **completely offline** and collects **no telemetry**:
 
 AIRLean's version is MAJOR.MINOR.PATCH. From 1.0.0 on, the contracts below change only
 compatibly within a major version: a minor release may add to them, and only a new major
-version may break them. A patch release fixes bugs and adds nothing to them.
+version may break them (with the narrow soundness exception noted under *Breaking changes* below).
+A patch release fixes bugs (including false-positive demotions, which are not part of the frozen
+contract) and adds no new contract surface.
 
 | Contract | Version | Specification | Frozen copy and test |
 |---|---|---|---|
 | Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
+| pytest plugin options (`--airlean*`) | the package version | [api.md](api.md#pytest-plugin) | the `pytest` part of `tests/contracts/api-v1.json` |
 | [Exit codes](exit-codes.md) 0-4 and their precedence | the package version | [exit-codes.md](exit-codes.md) | `tests/test_contracts.py`, `tests/test_cli_exit.py` |
 | Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
 | Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/test_contracts.py` (Draft 2020-12 + backward-extension check) |
@@ -186,17 +189,26 @@ prints one line on stderr, such as
 raises `DeprecationWarning`; a deprecated key of the findings document says "deprecated" in its
 schema description and is still written. Removal comes with the next major version.
 
-Recordings are users' data: every released recording format stays readable, also in later
-major versions. AIRLean never writes an old format and never upgrades a recording in place;
-it refuses a newer major version or an unknown `requires` feature with exit 4.
+Recordings are users' data: format `2.5` (and every earlier `2.x` and `1.x` recording) stays
+readable across `1.x` and future major versions. Unversioned legacy `v0` recordings remain readable
+in `1.x` (deprecated; never written). AIRLean never writes an old format and never upgrades a
+recording in place; it refuses a newer major version or an unknown `requires` feature with exit 4.
 
 ### Not part of the contract
 
 - Verdicts. A patch release may report new bugs, or demote a finding kind to SUSPECT after a
   false positive ([findings.md](findings.md#false-positive-reports)).
 - The printed report text; scripts should read the `--json` document instead.
+- The internal stdin/stdout JSON protocols of the 12 Lean executables (`leanexe.EXES`) and the
+  per-run resume journal (`airlean/journal.py`, schema version 1).
 - Developer commands (`airlean --help` lists them apart), modules and names not listed above,
   environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
+
+### Upgrading from `0.1.0b1`
+
+Recordings created under the pre-1.0 `0.1.0b1` development line (format `≤ 2.5`) stay readable
+under `1.0.0`. Re-run analysis on any saved `0.1.0b1` findings under `1.0.0` so results reflect
+the hardened Lean verdict seals, `hwGate` build checks, and recorder commit-recheck rules.
 
 ### 1.0 stability and preview checkers
 

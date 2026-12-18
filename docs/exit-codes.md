@@ -47,10 +47,20 @@ code is computed in one place, `airlean/errors.py`.
 
 | Command | Codes | Meaning |
 |---|---|---|
+| `airlean kernel` | `0`, `1`, `2`, `3`, `4` | Same precedence as `check`/`analyze` for single-kernel or `--batch` runs |
 | `airlean doctor` | `0`, `4` | `0` when all required checks pass (`warn` stays `0`); `4` when any required check fails |
-| `airlean verify` | `0`, `2`, `4` | `0` when every certificate replays and passes; `2` on missing/invalid arguments; `4` on verification failure or tool error |
+| `airlean verify` | `0`, `1`, `2`, `3`, `4` | `0` when every certificate replays and passes; `1` if refuted; `3` if unchecked; `2`/`4` on usage/tool error |
 | `airlean osv check` | `0`, `1`, `2`, `4` | `1` when `--fail-on-match` is set and an installed library matches a known bug; `0` otherwise; `2`/`4` on usage/tool error |
 | `airlean stream` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the analysed rotated segments |
 | `airlean merge` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the merged shard documents (`3` when no launches were analysed) |
 | `airlean selftest` | `0`, `1`, `2`, `4` | `0` when all self-test cases match; `1` when a verdict differs; `2`/`4` on usage/tool error |
 | `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |
+| `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
+| `airlean nan-origin` | `0`, `1`, `2`, `3`, `4` | `1` when a NaN/Inf origin launch is found; `0` when none; `2`/`3`/`4` on usage/untrusted/tool error |
+| `airlean report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+
+Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
+(mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
+at the baseline's level; `action.yml` with `require-gpu: "true"` outputs `exit-code=3` when only
+the GPU check fails (a runner without an Apple GPU cannot provide Stage A GPU coverage), while any
+non-GPU `airlean doctor` failure exits with `doctor`'s own code `4`.

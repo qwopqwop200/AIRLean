@@ -1,0 +1,43 @@
+name: Hardware validation report
+description: Share `airlean selftest --share` and `airlean doctor --probes` results from another Apple Silicon chip or macOS build
+labels: ["hardware-report"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Hardware-measured rules in AIRLean are validated on builds listed in `airlean.doctor.TESTED`
+        (currently Apple M4 Pro / macOS 27.2). Reports from other Apple Silicon chips (M1–M3, M5) or
+        macOS versions help expand the tested matrix.
+
+        Run these two commands on your Mac and paste their output below (neither sends telemetry or
+        touches private code):
+        ```bash
+        airlean doctor --probes
+        airlean selftest --share
+        ```
+  - type: input
+    id: chip_os
+    attributes:
+      label: Chip and macOS build
+      placeholder: e.g. Apple M3 Max, macOS 26.2 (25C56)
+    validations:
+      required: true
+  - type: textarea
+    id: selftest_output
+    attributes:
+      label: Output of `airlean selftest --share`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: doctor_output
+    attributes:
+      label: Output of `airlean doctor --probes`
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Notes (optional)
+      description: Any warnings, probe failures, or differences observed.
