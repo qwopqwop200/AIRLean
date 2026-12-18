@@ -68,8 +68,6 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
         with:
-          enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
-        with:
           enable-cache: false     # no cache that another workflow could have written
       - name: Lean executables
         # elan with lean/lean-toolchain, then `lake build` from scratch (no cache, as above)
