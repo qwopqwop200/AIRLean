@@ -197,7 +197,7 @@ def main(argv: list[str] | None = None) -> int:
         if not args.artifacts_dir.is_dir():
             print(f"error: artifacts directory not found: {args.artifacts_dir}", file=sys.stderr)
             return 2
-        arts = sorted(p for p in args.artifacts_dir.iterdir() if p.is_file())
+        arts = sorted(p for p in args.artifacts_dir.iterdir() if p.is_file() and not p.name.startswith("."))
 
     sbom = build_sbom(REPO, artifacts=arts)
     args.output.parent.mkdir(parents=True, exist_ok=True)
