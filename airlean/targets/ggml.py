@@ -100,13 +100,28 @@ RUNS = {
                                                      "-ctk", "bf16", "-ctv", "bf16"]),
 }
 
+# Extended quantization and precision inference presets (selectable via `--runs quant` or by name).
+QUANT_RUNS = {
+    "s15m_q4_k": ("stories15M-q4_K_M.gguf", ["-p", PROMPT_SHORT, "-n", "8"]),
+    "s15m_q5_k": ("stories15M-q5_K_M.gguf", ["-p", PROMPT_SHORT, "-n", "8"]),
+    "s15m_q6_k": ("stories15M-q6_K.gguf", ["-p", PROMPT_SHORT, "-n", "8"]),
+    "s15m_f16": ("stories15M-f16.gguf", ["-p", PROMPT_SHORT, "-n", "8"]),
+    "s15m_bf16": ("stories15M-bf16.gguf", ["-p", PROMPT_SHORT, "-n", "8"]),
+}
+
+ALL_LLAMA_RUNS = {**RUNS, **QUANT_RUNS}
+
 # name -> test-backend-ops `-o` argument (comma-separated exact op names), optional `-p` filter.
 TBO_RUNS = {
     "tbo_mul_mat": ("MUL_MAT", ""),
+    "tbo_mul_mat_kquant": ("MUL_MAT", "type_a=q4_K"),
+    "tbo_mul_mat_iq": ("MUL_MAT", "type_a=iq4_xs"),
     "tbo_mul_mat_id": ("MUL_MAT_ID", ""),
     "tbo_get_set_rows": ("GET_ROWS,GET_ROWS_BACK,SET_ROWS", ""),
     "tbo_flash_attn": ("FLASH_ATTN_EXT", ""),
+    "tbo_flash_attn_quant": ("FLASH_ATTN_EXT", "type_k=q8_0"),
     "tbo_soft_max": ("SOFT_MAX,SOFT_MAX_BACK", ""),
+    "tbo_diag_mask": ("DIAG_MASK_INF,CONT,CPY", ""),
     "tbo_rope": ("ROPE,ROPE_BACK", ""),
     "tbo_conv_pool": ("IM2COL,IM2COL_3D,CONV_2D,CONV_3D,CONV_2D_DW,CONV_TRANSPOSE_1D,"
                       "CONV_TRANSPOSE_2D,POOL_1D,POOL_2D,COL2IM_1D", ""),
@@ -125,12 +140,16 @@ TBO_RUNS = {
 }
 
 
-def _cmd(binary: Path, models: Path, name: str) -> list:
+def _cmd(binary: Path, models: Path, name: str, *, custom_model: Path | None = None) -> list:
     if name in TBO_RUNS:
         ops, params = TBO_RUNS[name]
         argv = [str(binary / "test-backend-ops"), "test", "-b", "MTL0", "-o", ops]
         return argv + (["-p", params] if params else [])
-    model, extra = RUNS[name]
+    if custom_model is not None:
+        return [str(binary / "llama-completion"), "-m", str(custom_model), "-ngl", "99",
+                "-no-cnv", "--no-warmup", "-t", "1", "--seed", "1", "--temp", "0",
+                "-p", PROMPT_SHORT, "-n", "8"]
+    model, extra = ALL_LLAMA_RUNS[name]
     return [str(binary / "llama-completion"), "-m", str(models / model), "-ngl", "99",
             "-no-cnv", "--no-warmup", "-t", "1", "--seed", "1", "--temp", "0"] + extra
 
@@ -144,12 +163,15 @@ def tbo_failures(text: str) -> list:
 
 
 def run(binary: Path, models: Path, name: str, root: Path, snapshot_max: int,
-        timeout: float) -> dict:
+        timeout: float, *, custom_model: Path | None = None) -> dict:
     from ..record.recorder import record
-    argv = _cmd(binary, models, name)
+    argv = _cmd(binary, models, name, custom_model=custom_model)
+    exe = Path(argv[0])
+    if not exe.exists():
+        raise FileNotFoundError(f"ggml binary not found: {exe}")
     out = root / "rec" / f"{name}.jsonl"
     t0 = time.time()
-    if name in RUNS and not Path(argv[2]).exists():
+    if (name in ALL_LLAMA_RUNS or custom_model is not None) and not Path(argv[2]).exists():
         raise FileNotFoundError(f"model not found: {argv[2]}")
     ds = record(argv, out, snapshot=True, dedupe_n=2, snapshot_max=snapshot_max, check=False,
                 timeout=timeout)
@@ -207,32 +229,40 @@ def select_per_kernel(ds: list, n: int) -> list:
 
 
 def analyze(root: Path, name: str, workers: int, sem_time_limit: float,
-            max_per_kernel: int) -> dict:
+            max_per_kernel: int, *, gpu: bool = True) -> dict:
     from ..analyze import Options, run_pipeline
     from ..dispatch import CONFIRMED, DEFINITE, load_jsonl
     from .driver import uniquify_kernel_names
     p = root / "rec" / f"{name}.jsonl"
     if not p.exists():
-        return {"run": name, "error": "no recording"}
+        return {"run": name, "error": "no recording", "bugs": 0}
     ds = load_jsonl(str(p))
+    if not ds:
+        return {"run": name, "dispatches": 0, "analysed": 0, "kernels": 0, "bugs": 0,
+                "stats": {}, "tiers": {}, "not_analysed": [], "coverage": {}, "secs": 0.0}
     for d in ds:
         d.origin = f"{name} {d.kernel} #{d.seq}"
     uniquify_kernel_names(ds)
     sel = select_per_kernel(ds, max_per_kernel)
     t0 = time.time()
-    a = run_pipeline(ds, p, Options(workers=workers, sem_time_limit=sem_time_limit,
+    a = run_pipeline(ds, p, Options(gpu=gpu, workers=workers, sem_time_limit=sem_time_limit,
                                     only=None if sel is ds else {d.key() for d in sel}))
     f = root / "findings" / f"{name}.jsonl"
     f.parent.mkdir(parents=True, exist_ok=True)
-    with open(f, "w") as fh:
+    with open(f, "w", encoding="utf-8") as fh:
         for x in a.findings:
             fh.write(json.dumps(x.to_dict(), default=str) + "\n")
-    return {"run": name, "dispatches": len(ds), "analysed": len(sel),
-            "kernels": len({d.kernel for d in ds}),
-            "bugs": sum(x.tier in (CONFIRMED, DEFINITE) for x in a.findings),
-            "stats": dict(a.stats), "tiers": Counter(x.tier for x in a.findings),
-            "not_analysed": Counter(r for _, r in a.not_analysed).most_common(6),
-            "secs": time.time() - t0}
+    summary = {"run": name, "dispatches": len(ds), "analysed": len(sel),
+               "kernels": len({d.kernel for d in ds}),
+               "bugs": sum(x.tier in (CONFIRMED, DEFINITE) for x in a.findings),
+               "stats": dict(a.stats), "tiers": dict(Counter(x.tier for x in a.findings)),
+               "not_analysed": Counter(r for _, r in a.not_analysed).most_common(6),
+               "coverage": a.coverage.to_dict(),
+               "secs": time.time() - t0}
+    (root / "findings" / f"{name}.summary.json").write_text(
+        json.dumps(summary, indent=2, default=str) + "\n", encoding="utf-8"
+    )
+    return summary
 
 
 def main(argv=None) -> int:
@@ -248,11 +278,14 @@ def main(argv=None) -> int:
     ap.add_argument("--bin", default="", help="directory with llama-completion / test-backend-ops "
                     "(default <$AIRLEAN_GGML_SRC>/build/bin)")
     ap.add_argument("--models", default=str(OUT / "targets" / "llamacpp" / "models"))
+    ap.add_argument("--model", default="", help="ad-hoc GGUF model path to record with llama-completion")
     ap.add_argument("--runs", default=",".join(list(RUNS) + list(TBO_RUNS)),
-                    help="comma-separated run names; 'llama' = all llama-completion runs, "
-                         "'tbo' = all test-backend-ops runs")
+                    help="comma-separated run names; 'llama' = default llama-completion runs, "
+                         "'quant' = extended K-quant/f16/bf16 runs, 'tbo' = all test-backend-ops runs")
+    ap.add_argument("--list", action="store_true", help="list all available ggml run presets and exit")
     ap.add_argument("--no-record", action="store_true")
     ap.add_argument("--no-analyze", action="store_true")
+    ap.add_argument("--no-gpu", action="store_true", help="skip Stage A GPU replay during analysis")
     ap.add_argument("--workers", type=int, default=8)
     ap.add_argument("--sem-time-limit", type=float, default=120)
     ap.add_argument("--snapshot-max", type=int, default=8 << 20)
@@ -260,27 +293,41 @@ def main(argv=None) -> int:
                     help="analyse at most N launches per kernel variant (0 = all)")
     ap.add_argument("--timeout", type=float, default=3600)
     a = ap.parse_args(argv)
+    if a.list:
+        for name in list(RUNS) + list(QUANT_RUNS) + list(TBO_RUNS):
+            print(name)
+        return 0
     root = OUT / "targets" / "llamacpp" / a.tag
     root.mkdir(parents=True, exist_ok=True)
     binary = Path(a.bin) if a.bin else ggml_src() / "build" / "bin"
+    custom_model = Path(a.model) if a.model else None
     names = []
-    for n in a.runs.split(","):
-        if n == "llama":
-            names += list(RUNS)
-        elif n == "tbo":
-            names += list(TBO_RUNS)
-        elif n:
-            if n not in RUNS and n not in TBO_RUNS:
-                ap.error(f"unknown run {n!r}")
-            names.append(n)
+    if custom_model is not None:
+        names = [f"custom_{custom_model.stem}"]
+    else:
+        for n in a.runs.split(","):
+            if n == "llama":
+                names += list(RUNS)
+            elif n == "quant":
+                names += list(QUANT_RUNS)
+            elif n == "tbo":
+                names += list(TBO_RUNS)
+            elif n == "all":
+                names += list(ALL_LLAMA_RUNS) + list(TBO_RUNS)
+            elif n:
+                if n not in ALL_LLAMA_RUNS and n not in TBO_RUNS:
+                    ap.error(f"unknown run {n!r}")
+                names.append(n)
     log = root / "driver.log"
     rows = []
     steps = [k for k, skip in (("record", a.no_record), ("analyze", a.no_analyze)) if not skip]
     for n in names:
         for kind in steps:
             try:
-                r = (run(binary, Path(a.models), n, root, a.snapshot_max, a.timeout) if kind == "record"
-                     else analyze(root, n, a.workers, a.sem_time_limit, a.max_per_kernel))
+                r = (run(binary, Path(a.models), n, root, a.snapshot_max, a.timeout,
+                         custom_model=custom_model) if kind == "record"
+                     else analyze(root, n, a.workers, a.sem_time_limit, a.max_per_kernel,
+                                  gpu=not a.no_gpu))
             except Exception as e:  # noqa: BLE001 - reported; the other runs go on
                 r = {"run": n, "error": f"{kind}: {type(e).__name__}: {e}"[:2000]}
             rows.append(r)
