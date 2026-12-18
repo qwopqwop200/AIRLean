@@ -69,3 +69,15 @@ def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_b
     assert "bundled-bin:cadical" in by_ref
     assert by_ref["bundled-bin:cadical"]["licenses"] == [{"license": {"id": "MIT"}}]
     assert "bundled-lib:libleanshared.dylib" in by_ref
+
+    # Hidden files (such as `dist/.gitignore` created by `uv build`) must never enter SBOM or SHA256SUMS.
+    dist_dir = tmp_path / "dist_dots"
+    dist_dir.mkdir()
+    (dist_dir / ".gitignore").write_text("*\n", encoding="utf-8")
+    (dist_dir / w1.name).write_bytes(w1.read_bytes())
+    out_sbom = tmp_path / "out.cdx.json"
+    out_sums = tmp_path / "SHA256SUMS.txt"
+    assert sbom_mod.main(["--artifacts-dir", str(dist_dir), "-o", str(out_sbom), "--checksums", str(out_sums)]) == 0
+    assert ".gitignore" not in out_sbom.read_text(encoding="utf-8")
+    assert ".gitignore" not in out_sums.read_text(encoding="utf-8")
+    assert w1.name in out_sums.read_text(encoding="utf-8")
