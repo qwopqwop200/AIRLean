@@ -555,11 +555,27 @@ def usesMeasuredRule (f : Finding) : Bool :=
   | .str r => measuredRules.contains r
   | _ => false
 
-/-- On a build outside `testedBuilds`, CONFIRMED/DEFINITE findings resting on a rule in
-`measuredRules` are capped at SUSPECT. Returns `(capped, tier)`. -/
+/-- Producers whose verdicts depend on M4-measured floating-point, rounding, flush, math-table, or
+ULP bounds (`diffexec`, `fuzz`, `op-cpu-check`), or findings explicitly tagged with hardware
+measurements (`details.measured` or `details.math_tables`). -/
+def measuredSources : List String := ["diffexec", "fuzz", "op-cpu-check"]
+
+def usesMeasuredSource (f : Finding) : Bool :=
+  (match f.d "source" with
+   | .str s => measuredSources.contains s
+   | _ => false) ||
+  truthy (f.d "measured") ||
+  truthy (f.d "math_tables")
+
+/-- True when a finding rests on either a MEASURED rule or a measured-hardware assumption/source. -/
+def usesMeasuredEvidence (f : Finding) : Bool :=
+  usesMeasuredRule f || usesMeasuredSource f
+
+/-- On a build outside `testedBuilds`, CONFIRMED/DEFINITE findings resting on a MEASURED rule or
+hardware-measured source/assumption are capped at SUSPECT. Returns `(capped, tier)`. -/
 def hwGate (f : Finding) (family macos osBuild chip : String) : Bool × String :=
   if buildTested family macos osBuild chip then (false, f.tier)
-  else if usesMeasuredRule f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
+  else if usesMeasuredEvidence f && (f.tier == CONFIRMED || f.tier == DEFINITE) then (true, SUSPECT)
   else (false, f.tier)
 
 /-! ## Known-bug labels (`findings.label_known`)
@@ -1078,11 +1094,21 @@ theorem hwGate_untested_measured (f : Finding) (fam mac bld chip : String)
     hwGate f fam mac bld chip = (true, SUSPECT) := by
   have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
     rcases ht with h | h <;> simp [h]
+  simp [hwGate, usesMeasuredEvidence, hu, hm, htier]
+
+/-- On an untested build every CONFIRMED/DEFINITE finding resting on measured hardware evidence
+(rule, source, or measurement tag) becomes SUSPECT. -/
+theorem hwGate_untested_measured_evidence (f : Finding) (fam mac bld chip : String)
+    (hu : buildTested fam mac bld chip = false) (hm : usesMeasuredEvidence f = true)
+    (ht : f.tier = CONFIRMED ∨ f.tier = DEFINITE) :
+    hwGate f fam mac bld chip = (true, SUSPECT) := by
+  have htier : (f.tier == CONFIRMED || f.tier == DEFINITE) = true := by
+    rcases ht with h | h <;> simp [h]
   simp [hwGate, hu, hm, htier]
 
-/-- Findings that do not rest on a MEASURED rule are untouched by the hardware build gate. -/
+/-- Findings that do not rest on measured hardware evidence are untouched by the hardware build gate. -/
 theorem hwGate_unmeasured (f : Finding) (fam mac bld chip : String)
-    (hm : usesMeasuredRule f = false) :
+    (hm : usesMeasuredEvidence f = false) :
     hwGate f fam mac bld chip = (false, f.tier) := by
   unfold hwGate
   split

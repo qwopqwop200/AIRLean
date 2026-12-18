@@ -360,6 +360,12 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
         F("gpu-interp-mismatch", CONFIRMED, "diffexec", rule="format-signature", inputs_exact=True,
           signatures=["half-bits-in-bfloat"]),
         F("race", DEFINITE, "sem", thread=T1, other=T2, rule="race-relaxed-flag", lean="verified: replay"),
+        F("gpu-interp-mismatch", CONFIRMED, "diffexec", rule="gpu-interp-mismatch", path="exact", caps=[]),
+        F("gpu-interp-mismatch", CONFIRMED, "diffexec", rule="misaligned-merged-load", path="approx", caps=[]),
+        F("numeric", CONFIRMED, "fuzz", lean="fuzzcheck"),
+        F("numeric", CONFIRMED, "op-cpu-check", reps=3, cpu_within=True, lean_confirmed=True, fresh="REPRODUCED"),
+        F("oob-read", DEFINITE, "sem", thread=T1, rule="out-of-bounds", offset=16, size=16, bytes=4,
+          math_tables=True, lean="verified: replay"),
     ]
     spec = [
         F("oob-read", DEFINITE, "sem", thread=T1, rule="out-of-bounds", offset=16, size=16, bytes=4,
@@ -368,10 +374,11 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
           lean="hazardcheck"),
     ]
     cap_untested(measured + spec, build=("Apple9", "27.2", "26B123", "Apple M4 Pro"))
-    assert [f.tier for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
+    want_tiers = [DEFINITE, DEFINITE, CONFIRMED, DEFINITE, CONFIRMED, CONFIRMED, CONFIRMED, CONFIRMED, DEFINITE]
+    assert [f.tier for f in measured] == want_tiers
     assert all("untested_hardware" not in f.details for f in measured + spec)
     cap_untested(measured + spec, build=("apple9", "27.2.1", "26b123", "Apple M4 Pro"))
-    assert [f.tier for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
+    assert [f.tier for f in measured] == want_tiers
 
     # Different OS build or chip on the same family/macOS minor caps MEASURED rules.
     diff_build = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
@@ -383,7 +390,7 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
 
     cap_untested(measured + spec, build=("Apple8", "26.1", "25A100", "Apple M2"))
     assert [f.tier for f in measured] == [SUSPECT] * len(measured)
-    assert [f.details["untested_tier"] for f in measured] == [DEFINITE, DEFINITE, CONFIRMED, DEFINITE]
+    assert [f.details["untested_tier"] for f in measured] == want_tiers
     assert all(f.details["untested_hardware"] is True for f in measured)
     assert [f.tier for f in spec] == [DEFINITE, CONFIRMED]
     assert all("untested_hardware" not in f.details for f in spec)

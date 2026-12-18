@@ -35,6 +35,7 @@ def ruleAssumptions (source rule : String) : List String :=
     | "grid-axis-wrap" => ["A-GRID-WRAP"]
     | "inactive-lane-use" => ["A-SIMD", "A-INACTIVE-LANE"]
     | "float-cas-loop" => ["A-FLOAT-CAS"]
+    | "gpu-interp-mismatch" => ["A-APPLE-FLOAT", "A-MEASURED"]
     | "misaligned-merged-load" => ["A-MERGED-LOAD"]
     | _ => ["A-MEASURED"]
   else if source == "sem" || source == "tensor-op" then
