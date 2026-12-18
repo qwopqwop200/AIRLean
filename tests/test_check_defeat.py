@@ -48,8 +48,11 @@ def test_program_that_fails_after_gpu_work(tmp_path, ending, note):
     rc, doc, err = check(tmp_path, code=GPU + ending)
     assert rc == UNTRUSTED and doc["coverage"]["launches"] >= 1
     _noted(doc, err, UNTRUSTED_NOTE + note)
-    if "signal" in note:        # the recorder wrote no exit line either
+    if "SIGKILL" in note:       # uncatchable: the recorder wrote no exit/crash line either
         _noted(doc, err, "has no exit line (it crashed, was killed or its recording was cut)")
+    elif "signal" in note:      # catchable crash signal: recorder writes a structured crash event
+        sig = note.split("(")[-1].rstrip(")")
+        _noted(doc, err, f"crashed ({sig}): partial recording")
 
 
 def test_a_finding_wins_over_a_crash(tmp_path):

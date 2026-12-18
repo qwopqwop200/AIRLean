@@ -1161,6 +1161,9 @@ def cmd_check(a) -> int:
         print(f"airlean: the recording is kept: {out}", file=sys.stderr)
         raise
     has_findings = bool(res.findings)
+    if getattr(a, "live", None) and not a.keep:
+        for p in recording_files(a.live.rec):
+            p.unlink(missing_ok=True)
     if a.keep or res.status.interrupted or has_findings:
         why = ("" if a.keep else
                f" (`airlean analyze {out}` analyses all of it)" if res.status.interrupted else
@@ -1169,7 +1172,7 @@ def cmd_check(a) -> int:
     else:       # no findings; the findings are saved, the raw recording goes
         if own:
             shutil.rmtree(out.parent, ignore_errors=True)
-        for p in recording_files(out) + (recording_files(a.live.rec) if getattr(a, "live", None) else []):
+        for p in recording_files(out):
             p.unlink(missing_ok=True)
         print("recording deleted (--keep keeps it)")
     return _finish(res.findings, res.status, a.fail_on, program_failed=bool(untrusted))

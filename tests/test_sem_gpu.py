@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 from conftest import require_gpu_result
 
-from test_sem_kernels import buf, dispatch, ll_path, run, u32
+from air_ref.parse import load_kernel
+from sem_ref import run_dispatch
+from test_sem_kernels import buf, dispatch, ll_path, u32
 
 runner = pytest.importorskip("airlean.gpu.runner")
 
@@ -33,7 +35,9 @@ def gpu():
 
 
 def both(gpu, k, d, code=None, module_src="sem_cases.metal"):
-    r = run(k, d) if code is None else None
+    r = run_dispatch(load_kernel(ll_path(module_src), k), d, tg_sample="all") if code is None else None
+    if r is not None:
+        assert r.unsupported is None, r.unsupported
     g = gpu(d, code)
     assert g.status == "ok", g.error
     return r, g

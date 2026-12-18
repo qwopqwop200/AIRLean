@@ -104,7 +104,14 @@ def _both(ll, kernel, fmt, h, raw, io):
     return g, r
 
 
-@pytest.mark.parametrize("fmt", sorted(FORMATS))
+# sRGB formats apply hardware sRGB-to-linear transfer and forbid shader write; depth formats
+# require MTLStorageModePrivate (cannot be buffer-backed).
+_LINEAR_COLOR_FORMATS = [
+    f for f in sorted(FORMATS) if f not in (11, 31, 71, 81, 250, 252)
+]
+
+
+@pytest.mark.parametrize("fmt", _LINEAR_COLOR_FORMATS)
 def test_read_write_bit_exact(ll, fmt):
     nch, k, bits = FORMATS[fmt]
     bpp = nch * bits // 8

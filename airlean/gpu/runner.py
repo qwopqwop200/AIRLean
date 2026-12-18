@@ -595,7 +595,7 @@ def _bind_textures(Metal, dev, enc, d: Dispatch, mtlbufs: dict):
         usage = _tex_usage(Metal, pf, t)
         sw = t.get("swizzle")
         buf = mtlbufs.get(t.get("buffer"))
-        if buf is not None and ttype == 2 and t.get("bytes_per_row") is not None \
+        if buf is not None and ttype == 2 and pf not in _DEPTH_FORMATS and t.get("bytes_per_row") is not None \
                 and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0:
             desc = Metal.MTLTextureDescriptor.texture2DDescriptorWithPixelFormat_width_height_mipmapped_(
                 pf, w, h, False)
