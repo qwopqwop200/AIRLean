@@ -117,9 +117,16 @@
         "total": {"type": "integer", "minimum": 1}
       }
     },
-    "shards": {"type": "integer", "minimum": 1, "description": "merge only: number of merged shards"},
+    "shards": {
+      "type": "object",
+      "description": "merge only: shard indices and totals merged by `airlean merge`",
+      "properties": {
+        "indices": {"type": "array", "items": {"type": "integer"}},
+        "totals": {"type": "array", "items": {"type": "integer"}}
+      }
+    },
     "summary": {"type": "object", "description": "optional run summary counts"},
-    "status": {"type": "string", "description": "optional run status label"}
+    "status": {"type": ["object", "string"], "description": "optional run status details or label"}
   },
   "$defs": {
     "recorded_environment": {

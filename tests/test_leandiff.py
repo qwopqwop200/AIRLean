@@ -42,10 +42,14 @@ def test_committed_cases_replay_in_the_interpreter():
     compared (--no-steps): they change with the interpreter's accounting, and only the Lean
     evaluator's comparison needs them."""
     out = io.StringIO()
+    rcp = monitorlean.rcp_file()
+    # `idx_div-d670b59f5f` requires the measured GPU reciprocal table (`fastdiv`); skip it when
+    # running GPU-free (matching `test_lean_evaluator_on_the_committed_cases` below).
+    cases = CASES if rcp else [c for c in CASES if c.name != "idx_div-d670b59f5f"]
     exe = (f"{PY} -c 'import sys; sys.path.insert(0, \"{LEANDIFF.parent}\"); {NO_TABLES}; "
            f"from leandiff import main; main()' eval --no-steps")
-    assert leandiff.compare(exe, [DATA], out=out) == 0, out.getvalue()
-    assert f"{len(CASES)} agree" in out.getvalue() and len(CASES) >= 40
+    assert leandiff.compare(exe, cases, out=out) == 0, out.getvalue()
+    assert f"{len(cases)} agree" in out.getvalue() and len(cases) >= 40
     assert "steps" not in out.getvalue().split("compared fields:")[1]
 
 
