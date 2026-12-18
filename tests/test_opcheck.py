@@ -191,3 +191,41 @@ def test_opcheck_clean_torch_program_has_zero_findings(tmp_path: Path):
     res = analyze.run_pipeline(ds, rec, analyze.Options(workers=1, gpu_workers=1, diffexec_sample=0))
     assert not res.bugs()
     assert not [f for f in res.findings if (f.details or {}).get("source") == "op-cpu-check"]
+
+
+def test_opcheck_matches_pid_and_rejects_mismatched_bundle_op(tmp_path: Path):
+    """Multi-process marks match dispatches by (pid, epoch, seq), and a bundle whose meta['op']
+    disagrees with the mark's op cannot confirm."""
+    import zipfile
+
+    bpath = tmp_path / "wrong_op.zip"
+    with zipfile.ZipFile(bpath, "w") as zf:
+        zf.writestr("meta.json", json.dumps({"op": "aten.other.default"}))
+
+    rec = tmp_path / "rec.jsonl"
+    meta = tmp_path / "rec.jsonl.meta.jsonl"
+    rec.write_text("")
+    mark = {
+        "phase": "mark",
+        "pid": 200,
+        "epoch": 0,
+        "label": "airlean:opdiff " + json.dumps({
+            "op": "aten.sum.default",
+            "lo": 0,
+            "hi": 2,
+            "out_idx": 0,
+            "dtype": "float32",
+            "reps": 3,
+            "bundle": str(bpath),
+        }),
+    }
+    meta.write_text(json.dumps(mark) + "\n")
+    ds = [
+        Dispatch(kernel="wrong_proc_k", pid=100, epoch=0, seq=0),
+        Dispatch(kernel="right_proc_k", pid=200, epoch=0, seq=1),
+    ]
+    fs = opcheck.findings(rec, ds, fresh_replay=False)
+    assert len(fs) == 1
+    assert fs[0].kernel == "right_proc_k"
+    assert fs[0].tier == "suspect"
+    assert "does not match mark op" in fs[0].details["lean"]

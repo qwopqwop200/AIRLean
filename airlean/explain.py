@@ -274,6 +274,33 @@ def resolve_fingerprint_finding(rec, fp: str, *, pid: Optional[int] = None, need
     return next(iter(hits.values()))
 
 
+def _finalize_explain(rep, d: Dispatch, rec) -> None:
+    """Apply Lean witness replay and tier caps (Apple code, untested hardware, preview, guards)
+    so `explain` matches `analyze` and never reports a SUSPECT finding as DEFINITE."""
+    if not rep.findings:
+        return
+    from collections import Counter
+    from .analyze import _cap_untested_builds, _run_builds, certificates, launches_file
+    from .findings import gate_preview, guard_tiers
+    from .pipeline import apple_origin, cap_apple
+    from .verify import lean_replay, replayed
+
+    for f in rep.findings:
+        if f.witness is None:
+            f.witness = d.key()
+    if fs := [f for f in rep.findings if replayed(f)]:
+        stats: Counter = Counter()
+        tool_failures: list[str] = []
+        with launches_file(rec, [d], {d.key()}) as path:
+            lean_replay(fs, certificates(fs, [d], [d], [rep], path, keep=replayed), stats, tool_failures)
+    why = apple_origin(d)
+    if why:
+        cap_apple(rep.findings, {d.key(): why})
+    _cap_untested_builds(rep.findings, _run_builds(rec, gpu=False))
+    gate_preview(rep.findings, preview=False)
+    rep.findings = guard_tiers(rep.findings)
+
+
 def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last: int = TRACE,
             patch: bool = False, fingerprint: Optional[str] = None) -> list:
     """The text of `airlean explain`: finding number `finding` (1-based, among the dispatch's
@@ -292,6 +319,7 @@ def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last:
     rep = analyze_dispatch(d, None)
     if rep.ll is None or rep.unsupported or rep.error:
         raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
+    _finalize_explain(rep, d, rec)
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:
@@ -379,6 +407,7 @@ def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
     rep = analyze_dispatch(d, None)
     if rep.ll is None or rep.unsupported or rep.error:
         raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
+    _finalize_explain(rep, d, rec)
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:

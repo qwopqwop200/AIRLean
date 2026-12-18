@@ -396,15 +396,49 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
             want_ids.add(r.buffer_id)
     known = [(k, b) for k, b in want
              if (st := chained(b.buffer_id)) is not None and st.has(b.offset, b.offset + b.length)]
+    # Pre-offset bytes `[0, b.offset)` for bindings with `b.offset > 0`:
+    # exact if the binding's own exact snapshot carries `data_before`, or another exact binding /
+    # resource on the same `buffer_id` covers `[0, b.offset)`, or chained state covers `[0, b.offset)`.
+    exact_prefix: dict[str, int] = {}
+    for b in (*d.buffers, *(getattr(d, "resources", None) or ())):
+        if not b.buffer_id or not b.exact():
+            continue
+        cov = 0
+        if b.offset == 0:
+            cov = b.length
+        elif b.data_before is not None and len(b.data_before) >= b.offset:
+            cov = b.offset + b.length
+        if cov > exact_prefix.get(b.buffer_id, 0):
+            exact_prefix[b.buffer_id] = cov
+    want_before = []
+    before_exact = True
+    for b in d.buffers:
+        if b.offset <= 0:
+            continue
+        if b.exact() and b.data_before is not None and len(b.data_before) >= b.offset:
+            continue
+        if b.buffer_id and exact_prefix.get(b.buffer_id, 0) >= b.offset:
+            continue
+        st = chained(b.buffer_id)
+        if st is not None and st.has(0, b.offset):
+            want_before.append(b)
+        else:
+            before_exact = False
     span: dict = {}         # buffer_id -> (lo, hi): the bytes its known bindings span
     for _, b in known:
         lo, hi = span.get(b.buffer_id, (b.offset, b.offset + b.length))
         span[b.buffer_id] = min(lo, b.offset), max(hi, b.offset + b.length)
+    for b in want_before:
+        lo, hi = span.get(b.buffer_id, (0, b.offset))
+        span[b.buffer_id] = min(lo, 0), max(hi, b.offset)
     views = {bid: (lo, memoryview(chained(bid).read(lo, hi))) for bid, (lo, hi) in span.items()}
     inputs = {}
     for k, b in known:
         lo, v = views[b.buffer_id]
         inputs[k] = v[b.offset - lo:b.offset - lo + b.length]
+    for b in want_before:
+        lo, v = views[b.buffer_id]
+        inputs[("before", b.index)] = v[0 - lo:b.offset - lo]
     exact_bids = ({b.buffer_id for b in d.buffers if b.exact() or b.index in inputs}
                   | {r.buffer_id for r in (getattr(d, "resources", None) or ())
                      if r.exact() or r.buffer_id in inputs})
@@ -415,7 +449,9 @@ def chained_inputs(state: dict, d: Dispatch) -> tuple:
         and t.get("base_level", 0) == 0 and t.get("base_slice", 0) == 0
         for t in texs
     )
-    return inputs, len(known) == len(want) and tex_exact
+    # Sampler descriptors are not captured in full (only indices); default sampler replay is inexact.
+    samplers_exact = not bool((d.extra or {}).get("samplers"))
+    return inputs, len(known) == len(want) and before_exact and tex_exact and samplers_exact
 
 
 def _patched_bytes(d: Dispatch) -> dict:
@@ -556,14 +592,17 @@ def _writable_indices(d: Dispatch, code=None) -> Optional[set[int]]:
 def _producer_uses_atomics(d: Dispatch, code=None) -> bool:
     """Whether producer dispatch `d` may use atomics (making its replayed output schedule-dependent
     and therefore unsafe to chain as exact inputs to downstream dispatches)."""
-    if code is not None and str(code).endswith(".ll"):
-        return _atomics(str(code)) is True
+    ex = d.extra or {}
+    if ex.get("dynamic_libraries"):
+        return True
+    ll = str(code) if code is not None and str(code).endswith(".ll") else None if code is not None else _ll_of(d)
+    if ll:
+        return _atomics(ll) is not False
+    if ex.get("linked_functions") or d.library_path:
+        return True
     src = d.source or ""
     if src:
         return "atomic_" in src or "air.atomic." in src or "atomicrmw" in src or "cmpxchg" in src
-    if d.library_path:
-        ll = _ll_of(d)
-        return bool(ll and _atomics(ll) is True)
     return False
 
 
@@ -847,7 +886,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
                        error=val.error, inputs=inputs)
         chk.findings = validation_findings(d, val, exact, plain_status)
         if val.status == "validation" and d.command_buffer and any(
-            f.kind == "oob-write" for f in chk.findings
+            f.kind in ("oob-write", "oob-read") for f in chk.findings
         ):
             cb_key = (d.pid, d.epoch, d.command_buffer)
             prev_s = cb_fault_seq.get(cb_key)
@@ -1033,6 +1072,11 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             return
         if dedupe:
             if sig in seen_exact:
+                if d.command_buffer and exact:
+                    cb_key = (d.pid, d.epoch, d.command_buffer)
+                    prev_s = cb_fault_seq.get(cb_key)
+                    if prev_s is None or d.seq < prev_s:
+                        cb_fault_seq[cb_key] = d.seq
                 put(GpuCheck(d, "duplicate" if exact else "duplicate-exact", exact, inputs=inputs))
                 return
             if not exact and sig in seen_inexact:
@@ -1407,6 +1451,9 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
             v = chk.inputs[b.index]
             b2.data = v if isinstance(v, LazyBytes) else SharedBytes(memoryview(v))
             b2.data_valid = True
+        if ("before", b.index) in chk.inputs and b.offset > 0:
+            vb = chk.inputs[("before", b.index)]
+            b2.data_before = vb if isinstance(vb, LazyBytes) else SharedBytes(memoryview(vb))
         bufs.append(b2)
     d2.buffers = bufs
     res = []

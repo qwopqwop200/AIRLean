@@ -260,3 +260,56 @@ def test_lean_applies_the_fixups_the_interpreter_applies(kernel):
     want = [(f["index"], how) for f, how in applied_fixups(fixups, types)]
     got = [(f["index"], how) for f, how in gpucheck.applied_fixups(fixups, Path(ll).read_text(), kernel)]
     assert got == want
+
+
+def test_pre_offset_exactness_and_samplers_and_before_key():
+    """Positive-offset bindings without exact pre-offset bytes, and dispatches with samplers,
+    must not be treated as exact; chained pre-offset bytes use ('before', idx) keys that survive
+    runner key normalization and IPC serialization."""
+    from airlean.gpucheck import Chained
+
+    # Missing data_before on offset > 0 with no chained prefix -> inexact
+    d_no_pre = _disp(buffers=[
+        BufferBinding(index=0, offset=16, length=16, data=bytes(16), data_valid=True, buffer_id="b0")])
+    ins, exact = gpucheck.chained_inputs({}, d_no_pre)
+    assert exact is False
+
+    # Chained state covering [0, 32) supplies ('before', 0) and makes offset > 0 exact
+    st = Chained(32)
+    assert st.write(0, bytes(range(32)))
+    state = {(0, 0, 0, "b0"): st}
+    d_chained = _disp(buffers=[
+        BufferBinding(index=0, offset=16, length=16, data=bytes(16), data_valid=False, buffer_id="b0")])
+    ins, exact = gpucheck.chained_inputs(state, d_chained)
+    assert exact is True
+    assert bytes(ins[0]) == bytes(range(16, 32))
+    assert bytes(ins[("before", 0)]) == bytes(range(16))
+
+    # Runner key normalization preserves ('before', idx) across wire serialization
+    assert runner._norm_input_key(("before", 0)) == ("before", 0)
+    assert runner._norm_input_key(runner._wire_input_key(("before", 0))) == ("before", 0)
+
+    # Dispatches with samplers are inexact (sampler descriptors are not captured)
+    d_samp = _disp(buffers=[
+        BufferBinding(index=0, offset=0, length=16, data=bytes(16), data_valid=True, buffer_id="b0")])
+    d_samp.extra = {"samplers": [{"index": 0}]}
+    _ins, exact = gpucheck.chained_inputs({}, d_samp)
+    assert exact is False
+
+
+def test_bundle_run_masks_pointer_fixup_bytes():
+    """Repro bundle hashing masks pointer_fixups bytes so per-run GPU addresses do not look racy."""
+    from airlean.repro import bundle_run
+
+    L = {
+        "bindings": [{"index": 0, "buffer": "b0", "offset": 8, "length": 16}],
+        "pointer_fixups": [{"in": "buffer", "index": 0, "offset": 4, "target": "b1", "target_offset": 0}],
+    }
+    spans = bundle_run._patched_spans(L)
+    assert spans == {"b0": [(12, 20)]}
+    a = bytearray(24)
+    b = bytearray(24)
+    a[12:20] = b"\x11" * 8
+    b[12:20] = b"\x22" * 8
+    assert bundle_run._masked_bytes(memoryview(a), 24, spans["b0"]) == bundle_run._masked_bytes(
+        memoryview(b), 24, spans["b0"])

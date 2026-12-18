@@ -361,13 +361,16 @@ def _fresh_replay(bundle_path: str, python_exe: str, timeout: float = 30.0) -> s
         return "ERROR"
 
 
-def _kernel_for_range(ds: list[Dispatch], lo: int, hi: int, fallback: str) -> tuple[str, Optional[Dispatch]]:
-    """Prefer the last non-Apple dispatch in `[lo, hi)` (the op's main compute kernel rather
-    than any leading input-copy/gather helper), falling back to the last Apple dispatch."""
+def _kernel_for_range(ds: list[Dispatch], lo: int, hi: int, fallback: str,
+                      pid: Optional[int] = None, epoch: Optional[int] = None) -> tuple[str, Optional[Dispatch]]:
+    """Prefer the last non-Apple dispatch in `[lo, hi)` (matching `(pid, epoch)` when given)
+    so multi-process or multi-epoch recordings do not alias sequence numbers across processes."""
     from .pipeline import apple_origin
     last_non_apple: Optional[Dispatch] = None
     last_any: Optional[Dispatch] = None
     for d in ds:
+        if pid is not None and (d.pid != pid or (epoch is not None and d.epoch != epoch)):
+            continue
         if lo <= d.seq < hi:
             last_any = d
             if not apple_origin(d):
@@ -387,7 +390,7 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
     if not rec:
         return []
     out: list[Finding] = []
-    seen: set = set()
+    by_key: dict[tuple, int] = {}
     for m in iter_meta(rec, []):
         if m.get("phase") != "mark":
             continue
@@ -402,11 +405,15 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
         lo = int(rec_obj.get("lo", -1))
         hi = int(rec_obj.get("hi", -1))
         out_idx = int(rec_obj.get("out_idx", 0))
-        kernel, disp = _kernel_for_range(ds, lo, hi, op)
+        mark_pid = m.get("pid")
+        mark_epoch = m.get("epoch", 0)
+        pid_i = int(mark_pid) if isinstance(mark_pid, int) and not isinstance(mark_pid, bool) else None
+        ep_i = int(mark_epoch) if isinstance(mark_epoch, int) and not isinstance(mark_epoch, bool) else 0
+        kernel, disp = _kernel_for_range(ds, lo, hi, op, pid=pid_i, epoch=ep_i)
         dedup_k = (op, kernel, out_idx, rec_obj.get("dtype"))
-        if dedup_k in seen:
+        prev_idx = by_key.get(dedup_k)
+        if prev_idx is not None and out[prev_idx].tier == CONFIRMED:
             continue
-        seen.add(dedup_k)
 
         kind = str(rec_obj.get("kind") or "value")
         dtype = str(rec_obj.get("dtype") or "")
@@ -421,8 +428,12 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
             try:
                 with zipfile.ZipFile(bundle, "r") as zf:
                     bmeta = json.loads(zf.read("meta.json"))
-                    python_exe = str(bmeta.get("python") or "")
-                    line = _build_fuzzcheck_line(bmeta, zf)
+                    if str(bmeta.get("op") or "") != op:
+                        lean_why = f"bundle op {bmeta.get('op')!r} does not match mark op {op!r}"
+                        line = None
+                    else:
+                        python_exe = str(bmeta.get("python") or "")
+                        line = _build_fuzzcheck_line(bmeta, zf)
                 if line is not None:
                     ans = leanfuzz.run([line])
                     if ans:
@@ -434,6 +445,8 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
 
         # Benign rounding within Lean's proved bound -> dismiss completely (0 FP!)
         if lean_verdict == "within":
+            continue
+        if prev_idx is not None and lean_verdict != "confirmed":
             continue
 
         tier = SUSPECT
@@ -496,7 +509,7 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
         if disp is not None:
             det["seq"] = disp.seq
             det["pid"] = disp.pid
-        out.append(Finding(
+        f_new = Finding(
             kind="numeric",
             tier=tier,
             kernel=kernel,
@@ -504,5 +517,11 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
             witness=disp.key() if disp is not None else None,
             dispatch_origin=disp.origin if disp is not None else "",
             details=det,
-        ))
+        )
+        if prev_idx is not None:
+            if tier == CONFIRMED:
+                out[prev_idx] = f_new
+        else:
+            by_key[dedup_k] = len(out)
+            out.append(f_new)
     return out
