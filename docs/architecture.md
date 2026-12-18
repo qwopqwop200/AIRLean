@@ -32,10 +32,14 @@ it: stage D and the random kernels of [apple-gpu.md](apple-gpu.md) 4.11).
 ## Python searches, Lean decides
 
 Python records the program, finds candidate findings, runs the GPU and gathers observations.
-Every CONFIRMED or DEFINITE finding is decided by one of the 12 Lean 4 executables in `lean/`
-(located and checked by `airlean/leanexe.py`). There is no Python form of those rules and no
-switch: a finding no executable decides is SUSPECT, and a missing or stale executable stops the
-run with exit 4 ([exit-codes.md](exit-codes.md)). Every run also verifies verdict seal records
+`lean/lakefile.toml` defines 23 Lean executables (12 runtime targets built by default and bundled
+in the macOS arm64 wheel, located and checked by `airlean/leanexe.py`; 8 of those write verdict
+seal records to `AIRLEAN_SEAL_LOG`, plus 11 auxiliary test/diagnostic executables). Every CONFIRMED
+or DEFINITE finding is decided by one of the 12 runtime Lean 4 executables. There is no Python form
+of those rules and no switch: a finding no executable decides is SUSPECT, and a missing or stale
+executable stops the run with exit 4 ([exit-codes.md](exit-codes.md)). Every `run_pipeline` run and
+every non-pipeline confirmation path (`large-stride`, `targets.triage`, `ggml_audit`, `random-ops`,
+`layout-mismatch`, `bench.run_fixture`, `export.interpreter`) verifies verdict seal records
 (`AIRLEAN_SEAL_LOG`, `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are
 rejected before returning. Stage B's search itself also runs in Lean (`leaneval`). The deciders,
 what each rests on and what is proved are in [lean.md](lean.md#what-lean-decides); the table of

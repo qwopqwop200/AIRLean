@@ -2222,8 +2222,8 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     pure (FGrid.run cfg s.tgAllocs g1 idx lin st >>= fun g =>
       if g.parked.isEmpty || g.r.done || g.stopped then pure g else FGrid.resume cfg s.tgAllocs g)
   let parBase := tgThreads > 1 && !rc.usesAtomics && s.sparse.isEmpty && s.tex.isEmpty && dx.isNone
-  let extraStart : Option Nat := (case.getObjValAs? Nat "extra_start").toOption
-  let extraTimeMs : Option Nat := (case.getObjValAs? Nat "extra_time_ms").toOption
+  let extraStart : Option Nat := if onlyTgs.isSome then none else (case.getObjValAs? Nat "extra_start").toOption
+  let extraTimeMs : Option Nat := if onlyTgs.isSome then none else (case.getObjValAs? Nat "extra_time_ms").toOption
   let extraFactorMilli : Nat := (case.getObjValAs? Nat "extra_factor_milli").toOption.getD 500
   let maxPerWorker := if deadline.isSome || stopAfterMs.isSome || extraTimeMs.isSome then 8 else 64
   let mut perWorker := 4

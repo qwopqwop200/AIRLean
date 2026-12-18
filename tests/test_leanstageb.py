@@ -32,7 +32,7 @@ def _launch(n=4, inp=None):
 
 def _view(r):
     return [(f.kind, f.tier, f.line, f.thread, f.other_thread, f.address, f.message,
-             {k: v for k, v in f.details.items() if k != "count"}) for f in r.findings]
+             {k: v for k, v in f.details.items() if k not in ("count", "math_tables")}) for f in r.findings]
 
 
 OOB = """  %i = add i32 %gid, 4
@@ -869,6 +869,7 @@ def test_lean_engine_computes_tabled_calls_from_the_math_tables(monkeypatch, tmp
     assert want.findings and got.findings
     if tables and want.findings[0].tier == "definite":
         assert _view(got) == _view(want)
+        assert got.findings[0].details.get("math_tables") is True
     else:
         # Lean's SpecUlp interval math (PR #121) soundly proves finite `fcmp ord` definite
         # even without GPU math tables; verify kind, line, thread, alloc, offset match.
