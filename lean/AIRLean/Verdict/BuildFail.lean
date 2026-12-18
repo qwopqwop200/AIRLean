@@ -40,9 +40,10 @@ def missingCues : List String :=
 def errorMatchesExit (errText fnName stderrTail : String) : Bool :=
   let tail := pyLower stderrTail
   let fl := pyLower (firstNonEmptyLine errText)
+  let fnLo := pyLower fnName
   if fl.length ≥ 8 && contains tail fl then true
-  else if fnName.length ≥ 4 && contains tail (pyLower fnName) &&
-      missingCues.any (contains tail ·) then true
+  else if fnLo.length ≥ 4 && (tail.splitOn "\n").any (fun ln =>
+      contains ln fnLo && missingCues.any (contains ln ·)) then true
   else false
 
 def decide (libPath callerImg errText fnName stderrTail : String) (exitCode : Int) :

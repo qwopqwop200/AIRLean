@@ -784,18 +784,30 @@ def access (e : Env) (kind : String) (ptr : Value) (t : Ty) : LM Unit := do
     modify fun s => { s with accs := s.accs.push ⟨id, s.line, kind, idx, size, off⟩ }
   | _ => pure ()
 
+/-- Whether a constant-buffer argument's declared `typeName` directly identifies a scalar integer
+type (rather than a struct or opaque pointer whose field signedness is unknown). -/
+private def isKnownScalarIntType (tn : String) : Bool :=
+  ["char", "short", "int", "long", "int8", "int16", "int32", "int64",
+   "uchar", "ushort", "uint", "ulong", "uint8", "uint16", "uint32", "uint64",
+   "unsigned", "size_t", "ptrdiff_t", "bool"].any (tn.startsWith ·)
+
 /-- A scalar read from a constant buffer at a constant offset (`overflow.py`'s `c:` leaves). -/
 def constLoad (e : Env) (idx off w : Nat) : LM Opnd := do
   let ka := e.k.args[idx]?
   let nm := match ka with
     | some a => if a.name.isEmpty then s!"buffer{idx}" else a.name
     | none => s!"buffer{idx}"
-  let signed := !(["u", "unsigned", "size_t", "bool"].any
-    (fun q => ((ka.map (·.typeName)).getD "").startsWith q))
+  let tn := (ka.map (·.typeName)).getD ""
+  let signed := !(["u", "unsigned", "size_t", "bool"].any (tn.startsWith ·))
+  let knownSign := off == 0 && isKnownScalarIntType tn
   let key := s!"c:{nm}+{off}:{w}"
   match e.ctx.recv.get? (idx, off, w) with
   | some v =>
-    let v := if signed && w > 1 then canonS w v else canonU w v
+    let vs := if w > 1 then canonS w v else canonU w v
+    let vu := canonU w v
+    if !knownSign && vs != vu then
+      return .r (← source key vs vu true)
+    let v := if signed && w > 1 then vs else vu
     return .r (← source key v v)
   | none =>
     let (lo, hi) := srcRange w signed true
@@ -1359,18 +1371,24 @@ def anchPost (op : AOp) (a b : Opnd) : LM Opnd := do
 builtin is computed from them and the recorded sizes. -/
 def recordedPrelude (ctx : Ctx) : LM Unit := do
   let mut lids : Array Opnd := #[]
+  let mut anyUneven := false
   for ax in [0:3] do
     let a := axes[ax]!
     let tptg := ctx.tptg.getD ax 1
     let tgpg := ctx.tgpg.getD ax 1
     let tpg := ctx.tpg.getD ax 1
+    let uneven := tptg > 1 && tpg % tptg != 0
+    if uneven then anyUneven := true
     let tgid := Opnd.r (← source s!"tgid.{a}" 0 (tgpg - 1 : Int))
     let lid := Opnd.r (← source s!"lid.{a}" 0 (tptg - 1 : Int))
     let tid ← ringPost .add (← ringPost .mul tgid (.k tptg)) lid
     emitPost (.assume (.cmp .ult 64 tid (.k tpg)))
     lids := lids.push lid
-    for (k, v) in [("tgid", tgid), ("lid", lid), ("tid", tid), ("tptg", .k tptg),
-                   ("tgpg", .k tgpg), ("tpg", .k tpg), ("dtptg", .k tptg), ("dtgpg", .k tgpg),
+    let tptgVal : Opnd ← if uneven then
+        pure (Opnd.r (← source s!"tptg.{a}" 1 (tptg : Int) true))
+      else pure (.k tptg)
+    for (k, v) in [("tgid", tgid), ("lid", lid), ("tid", tid), ("tptg", tptgVal),
+                   ("tgpg", .k tgpg), ("tpg", .k tpg), ("dtptg", tptgVal), ("dtgpg", .k tgpg),
                    ("gsize", .k tpg)] do
       modify fun s => { s with builtins := s.builtins.insert s!"{k}.{a}" v }
   let t0 := ctx.tptg.getD 0 1
@@ -1378,11 +1396,17 @@ def recordedPrelude (ctx : Ctx) : LM Unit := do
   let total := t0 * t1 * ctx.tptg.getD 2 1
   let lindex ← ringPost .add lids[0]!
     (← ringPost .mul (.k t0) (← ringPost .add lids[1]! (← ringPost .mul (.k t1) lids[2]!)))
+  let sgptgVal : Opnd ← if anyUneven then
+      pure (Opnd.r (← source "sgptg.x" 1 ((total + 31) / 32 : Int) true))
+    else pure (.k ((total + 31) / 32))
+  let qgptgVal : Opnd ← if anyUneven then
+      pure (Opnd.r (← source "qgptg.x" 1 ((total + 3) / 4 : Int) true))
+    else pure (.k ((total + 3) / 4))
   for (k, v) in [("lindex", lindex), ("lane", ← anchPost .urem lindex (.k 32)),
                  ("sgid", ← anchPost .udiv lindex (.k 32)), ("qlane", ← anchPost .urem lindex (.k 4)),
                  ("qgid", ← anchPost .udiv lindex (.k 4)), ("tpsg", .k 32), ("tew", .k 32),
-                 ("sgptg", .k ((total + 31) / 32)), ("qgptg", .k ((total + 3) / 4)),
-                 ("dsgptg", .k ((total + 31) / 32)), ("dqgptg", .k ((total + 3) / 4))] do
+                 ("sgptg", sgptgVal), ("qgptg", qgptgVal),
+                 ("dsgptg", sgptgVal), ("dqgptg", qgptgVal)] do
     modify fun s => { s with builtins := s.builtins.insert s!"{k}.x" v }
 
 /-- `overflow.py`'s facts about thread positions (free sizes), for the builtins in use. -/

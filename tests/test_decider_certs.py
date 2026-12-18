@@ -380,3 +380,27 @@ def test_c5_decider_cert_tampered_and_missing_provenance_rejected(tmp_path: Path
         }},
     )
     assert _check(tmp_path, "bf_mismatch", bf_mismatch)[1][0] == UNCHECKED
+
+
+def test_decider_cert_seals_under_own_decider_not_airlean_check_sem(tmp_path, monkeypatch):
+    """Verifying a decider certificate must append a seal under that decider's name/source,
+    never forging an `airlean-check` / `sem` seal."""
+    from airlean import seal
+
+    cert = decider_certificate(
+        "observed",
+        {"kind": "kernel-build-failed", "tier": DEFINITE, "source": "build-fail", "kernel": "missing_k"},
+        {"op": "build-fail", "request": {
+            "library_path": "/opt/lib/custom.metallib",
+            "caller_image": "/opt/lib/libfoo.dylib",
+            "name": "missing_k",
+            "error": "Failed to find function missing_k in library",
+            "stderr_tail": "RuntimeError: Failed to find function missing_k in library",
+            "exit_code": 1,
+        }},
+    )
+    with seal.session() as log:
+        v, _ = _check(tmp_path, "seal_dec", cert)[1]
+        assert v == VERIFIED
+        recs = [json.loads(ln) for ln in Path(log).read_text().splitlines() if ln.strip()]
+        assert recs and all(r["decider"] == "observed" and r["source"] == "build-fail" for r in recs)

@@ -84,7 +84,7 @@ def Reader.line (r : Reader) : IO ByteArray := do
   return line
 
 def isBlank (b : ByteArray) : Bool :=
-  b.foldl (init := true) fun ok c => ok && c == 32 || c == 9 || c == 10 || c == 13 || c == 11 || c == 12
+  b.foldl (init := true) fun ok c => ok && (c == 32 || (9 ≤ c && c ≤ 13))
 
 /-- The JSON object of a line, or why it is not one. -/
 def parseLine (b : ByteArray) : Except String Json := do

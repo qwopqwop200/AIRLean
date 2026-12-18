@@ -285,17 +285,36 @@ def check_symbolic_sizes(ll, d, sym: dict, pre, *, budget_s=120, unroll=64,
     with bv.fresh_context():
         V = {n: bv.BitVec(n, 64) for n in sym}
         p = pre(V) if pre is not None else None
-        text = bv.to_query([p]) if p is not None else None
+        qnames: dict[str, bv.Term] = {}
+        text = bv.to_query([p], names=qnames) if p is not None else None
+        id_to_qname = {t.id: qn for qn, t in qnames.items()}
+        used = set(qnames)
+        wire_names: dict[str, str] = {}
+        for n, term in V.items():
+            if term.id in id_to_qname:
+                wire_names[n] = id_to_qname[term.id]
+            else:
+                wn = "".join(c if c.isalnum() or c in "_." else "_" for c in str(n)) or "v"
+                while wn in used:
+                    wn += "_"
+                used.add(wn)
+                wire_names[n] = wn
+    rev_names = {wn: n for n, wn in wire_names.items()}
     symb = {"budget_s": budget_s, "unroll": unroll, "conflicts": query_conflicts,
             "confirm": confirm, "attempts": attempts, "wall_cap": WALL_CAP,
             **({"confirm_budget_s": confirm_budget_s} if confirm_budget_s is not None else {}),
-            "sizes": {"sym": [[n, list(desc)] for n, desc in sym.items()], "pre": text,
+            "sizes": {"sym": [[wire_names[n], list(desc)] for n, desc in sym.items()], "pre": text,
                       "split": split, "max_splits": max_splits}}
     if _dump_dir():
         symb["dump"] = os.path.abspath(_dump_dir())
     cb = confirm_budget_s if confirm_budget_s is not None else budget_s
     r = _lean_answer(ll, d, symb, timeout=min(WALL_CAP * budget_s + 4 * cb + 120, 86400))
-    return _result(d, r, "symbolic-sizes")
+    res = _result(d, r, "symbolic-sizes")
+    for f in res.findings:
+        sv = (f.details or {}).get("symbolic_values")
+        if isinstance(sv, dict):
+            f.details["symbolic_values"] = {rev_names.get(k, k): v for k, v in sv.items()}
+    return res
 
 
 def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=None,

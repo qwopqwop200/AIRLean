@@ -56,11 +56,11 @@ def skipped (ok unchanged controlChanged : Bool) : Option Bool :=
 
 /-- `replay.confirm_launch_limits`. -/
 def launchConfirm (t : Tier) (ok unchanged controlChanged : Bool) : Tier :=
-  if skipped ok unchanged controlChanged == some true then .confirmed else t
+  if t == .definite && skipped ok unchanged controlChanged == some true then .confirmed else t
 
 theorem launchConfirm_confirmed {t : Tier} {ok u c : Bool}
     (h : launchConfirm t ok u c = .confirmed) :
-    t = .confirmed ∨ (ok = true ∧ u = true ∧ c = true) := by
-  cases ok <;> cases u <;> cases c <;> simp_all [launchConfirm, skipped]
+    t = .confirmed ∨ (t = .definite ∧ ok = true ∧ u = true ∧ c = true) := by
+  cases t <;> cases ok <;> cases u <;> cases c <;> simp_all [launchConfirm, skipped]
 
 end AIRLean.HazardCaps
