@@ -46,6 +46,15 @@ REPO = Path(__file__).resolve().parent.parent
 CHECKOUT = (REPO / "pyproject.toml").exists() and (REPO / "airlean").is_dir()
 
 
+def require_checkout(command: str) -> None:
+    """Fail with a clear UsageError when a developer-only command runs outside a source checkout."""
+    if not CHECKOUT:
+        from .errors import UsageError
+        raise UsageError(
+            f"`{command}` requires an AIRLean git source checkout (not an installed wheel)"
+        )
+
+
 def _default_out() -> Path:
     env = os.environ.get("AIRLEAN_OUT")
     if env:

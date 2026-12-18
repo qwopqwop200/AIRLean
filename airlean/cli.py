@@ -55,7 +55,6 @@ Exit status (docs/exit-codes.md):
   3  the run cannot be trusted as a whole, e.g. the program failed or recorded nothing
   4  AIRLean could not do its job, e.g. a tool is missing
 A finding still gives 1 when 3 or 4 also apply (a GPU bug can be what crashed the program).
-Precedence: 1 (finding) > 4 (tool failure) > 3 (untrusted) > 0 (clean).
 
 Results (findings, reports) and recordings go to out/ in the AIRLean checkout
 (~/.cache/airlean for an installed package; $AIRLEAN_OUT); `airlean clean` lists what can be
@@ -1016,8 +1015,11 @@ def cmd_perf(a) -> int:
         if len(a.rest) != 2:
             raise UsageError("usage: airlean perf diff OLD.perf.jsonl NEW.perf.jsonl [--json]")
         res = perf.diff(a.rest[0], a.rest[1])
-        if a.json:
-            print(json.dumps(res, indent=2))
+        if a.json == "-":
+            getattr(a, "json_to", sys.stdout).write(json.dumps(res, indent=2) + "\n")
+        elif a.json:
+            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.json).write_text(json.dumps(res, indent=2) + "\n")
         else:
             for ln in perf.format_diff(res, a.rest[0], a.rest[1]):
                 print(ln)
@@ -1045,12 +1047,17 @@ def cmd_diagnose(a) -> int:
     cmp = existing_recording(a.compare) if a.compare else None
     diags = diagnostics.diagnose_recording(rec, compare_to=cmp)
     if a.json:
-        print(json.dumps({
+        payload = json.dumps({
             "schema": "airlean-diagnostics",
             "schema_version": 1,
             "tiered": False,
             "diagnostics": [d.to_dict() for d in diags],
-        }, indent=2))
+        }, indent=2) + "\n"
+        if a.json == "-":
+            getattr(a, "json_to", sys.stdout).write(payload)
+        else:
+            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
+            Path(a.json).write_text(payload)
     else:
         print(diagnostics.format_diagnostics(diags))
     return 0
@@ -2123,9 +2130,9 @@ def _report_opts(p):
                    help="exit 1 when a finding has one of these comma-separated tiers "
                         "(default: confirmed,definite)")
     p.add_argument("--report", metavar="FILE.md", help="write a Markdown report")
-    p.add_argument("--json", metavar="FILE",
-                   help="write the findings document (JSON, docs/schema/findings-v1.json); - for "
-                        "stdout, with every other line on stderr")
+    p.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                   help="write the findings document (JSON, docs/schema/findings-v1.json) to FILE, "
+                        "or stdout when omitted or '-' (other lines go to stderr)")
     p.add_argument("--all", action="store_true", help="also print SUSPECT findings")
     p.add_argument("--witness", metavar="DIR",
                    help="write a witness certificate for each DEFINITE finding into DIR "
@@ -2373,8 +2380,8 @@ def build_parser() -> argparse.ArgumentParser:
     _time_opts(an)
     _diffexec_opts(an)
     an.add_argument("--precision", action="store_true",
-                    help="also run the shadow-precision mode on launches with exact inputs: SUSPECT "
-                         "precision-loss findings (docs/findings.md)")
+                    help="[preview] also run the shadow-precision mode on launches with exact inputs: "
+                         "SUSPECT precision-loss findings (docs/findings.md)")
     an.add_argument("--resume", nargs="?", const=True, default=None, metavar="JOURNAL.jsonl",
                     help="write completed launch results incrementally to a per-run journal and "
                          "resume from it after an interruption (default path under out/cache/journals/)")
@@ -2397,7 +2404,8 @@ def build_parser() -> argparse.ArgumentParser:
     dg.add_argument("input", metavar="REC.jsonl")
     dg.add_argument("--compare", metavar="REC2.jsonl", default=None,
                     help="second recording to compare kernel selection against")
-    dg.add_argument("--json", action="store_true", help="emit JSON output")
+    dg.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="emit JSON output to FILE (or stdout when omitted or '-')")
     dg.set_defaults(fn=cmd_diagnose)
 
     pf = sub.add_parser("perf", description="performance facts of a recording, or `perf diff OLD NEW`, "
@@ -2405,12 +2413,13 @@ def build_parser() -> argparse.ArgumentParser:
     pf.add_argument("input", metavar="REC.jsonl | diff")
     pf.add_argument("rest", nargs="*", metavar="ARG")
     pf.add_argument("--no-gpu", action="store_true", help="no timing replay on the GPU")
-    pf.add_argument("--json", action="store_true", help="emit JSON output (for `perf diff`)")
+    pf.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="emit JSON output for `perf diff` to FILE (or stdout when omitted or '-')")
     pf.set_defaults(fn=cmd_perf)
 
     mg = sub.add_parser("merge", description="merge JSON reports from `airlean analyze --shard I/N --json`")
     mg.add_argument("inputs", nargs="+", metavar="SHARD.json")
-    mg.add_argument("-o", "--output", metavar="MERGED.json", default=None,
+    mg.add_argument("-o", "--out", "--output", dest="output", metavar="MERGED.json", default=None,
                     help="write merged JSON report to file (default: stdout)")
     mg.add_argument("--fail-on", type=_tiers, default=FAIL_ON, metavar="TIERS",
                     help="exit 1 when a non-suppressed finding has one of these comma-separated tiers "
@@ -2429,7 +2438,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="seconds between directory polls when streaming continuously (default: 0.1)")
     st.add_argument("--duration", type=float, default=None, help="stop polling after N seconds")
     st.add_argument("--once", action="store_true", help="analyse currently present segments and exit")
-    st.add_argument("--json", metavar="FILE", default=None, help="write JSON summary to FILE (or '-')")
+    st.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write JSON summary to FILE (or stdout when omitted or '-')")
     st.add_argument("--fail-on", type=_tiers, default=FAIL_ON, metavar="TIERS",
                     help="exit 1 when a finding has one of these comma-separated tiers "
                          "(default: confirmed,definite)")
@@ -2481,9 +2491,9 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(ck)
     _report_opts(ck)
     ck.add_argument("--live-validation", action="store_true",
-                    help="run the program a second time under Metal's shader and API validation, "
+                    help="[preview] run the program a second time under Metal's shader and API validation, "
                          "which also checks launches stage A cannot replay (MPS, MPSGraph, Core ML); "
-                         "slower, and its findings are preview (docs/findings.md)")
+                         "slower, and its findings stay gated under --preview (docs/findings.md)")
     ck.add_argument("cmd", nargs=argparse.REMAINDER, metavar="-- COMMAND ...",
                     help="the program to run, after --: `-- .venv/bin/python script.py ARGS`")
     ck.set_defaults(fn=cmd_check)
@@ -2748,7 +2758,8 @@ def build_parser() -> argparse.ArgumentParser:
     pv.add_argument("--samples", type=int, default=16, metavar="N",
                     help="random inputs run before solving (default 16)")
     pv.add_argument("--seed", type=int, default=1, help="seed of the random inputs")
-    pv.add_argument("--json", metavar="FILE", help="also write the result as JSON")
+    pv.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="also write the result as JSON to FILE (or stdout when omitted or '-')")
     pv.set_defaults(fn=_prove)
 
     ex = sub.add_parser("explain", description="the instructions a finding's witness thread ran "

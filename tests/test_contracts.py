@@ -299,6 +299,30 @@ def test_every_user_command_is_frozen():
     assert [c for c in user_commands() if f"airlean {c}" not in API["cli"]] == []
 
 
+def pytest_flags() -> list[str]:
+    """The `--airlean*` command-line options registered by the pytest plugin."""
+    from airlean import pytest_plugin
+
+    opts: list[str] = []
+
+    class _FakeGroup:
+        def addoption(self, *names, **_kw):
+            opts.extend(n for n in names if n.startswith("-"))
+
+    class _FakeParser:
+        def getgroup(self, *_a, **_kw):
+            return _FakeGroup()
+
+    pytest_plugin.pytest_addoption(_FakeParser())
+    return sorted(opts)
+
+
+def test_pytest_plugin_options_are_frozen():
+    now = pytest_flags()
+    assert sorted(set(API["pytest"]) - set(now)) == []
+    assert sorted(set(now) - set(API["pytest"])) == []
+
+
 # --------------------------------------------------------------------------- exit codes
 
 def test_exit_codes_are_frozen():
@@ -491,5 +515,5 @@ if __name__ == "__main__":       # the current surface, to extend tests/contract
     )
     user = {"airlean", *(f"airlean {c}" for c in user_commands())}
     cli = {c: f for c, f in cli_flags().items() if " ".join(c.split()[:2]) in user}
-    text = json.dumps({"python": surface(names), "c": API["c"], "cli": cli}, indent=1)
+    text = json.dumps({"python": surface(names), "c": API["c"], "cli": cli, "pytest": pytest_flags()}, indent=1)
     print(re.sub(r"\[[^\[\]{}]*\]", lambda m: json.dumps(json.loads(m.group())), text))   # lists of scalars on one line

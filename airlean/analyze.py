@@ -1048,7 +1048,7 @@ def _silent(_line: str) -> None:
     pass
 
 
-@dataclass
+@dataclass(kw_only=True)
 class Options:
     """What run_pipeline runs; the command-line options of the same names (docs/usage.md)."""
     gpu: bool = True                  # stage A (also off when AIRLEAN_NO_GPU is set)
