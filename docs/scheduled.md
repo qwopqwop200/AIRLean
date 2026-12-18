@@ -27,17 +27,15 @@ themselves yet.
 
 - **Load.** A chunk starts only while the 1-minute load average is at or below `--max-load`
   (default: the core count). It waits; the gate and airsmith get the same limit.
-- **GPU slots.** A GPU chunk runs inside `$AIRLEAN_GPU_SLOT` when it is set, called as
-  `SLOT [--bigmem] COMMAND...` (`--bigmem` for the boundary engine, which may use more than 4 GB).
-  Without it the chunk holds the hunt GPU lock (`$AIRLEAN_GPU_LOCK`, default
+- **GPU lock.** A GPU chunk holds the local hunt GPU lock (`$AIRLEAN_GPU_LOCK`, default
   `out/venvs/hunt/gpu.lock`), so it never runs next to `airlean hunt` or another GPU chunk.
   `airlean hunt` inside such a chunk sees `AIRLEAN_GPU_LOCK_HELD` and does not wait for the lock
-  its parent holds. Long work is split so that no chunk holds a slot for long: the gate runs one
+  its parent holds. Long work is split so that no chunk holds the lock for long: the gate runs one
   case per chunk and the GPU suite one test file per chunk. A `hunt run` chunk may take longer
   the first time it meets a new build (it runs every repro of the library on it).
-- **Time.** No chunk starts after `--hours` (default 7). Each chunk has a time limit (which
-  includes any wait inside `$AIRLEAN_GPU_SLOT`, though not the fallback hunt GPU lock wait) and is
-  killed with its process group when it passes it.
+- **Time and power.** No chunk starts after `--hours` (default 7), or on battery power when
+  `--require-ac` is passed (enabled in the `launchd` plist). Each chunk has a time limit once the
+  local GPU lock is acquired and is killed with its process group when it passes it.
 - **Disk.** No chunk starts with less than `--min-free-gb` free (default 30). Each chunk runs with
   its own `TMPDIR`, deleted when it ends; recordings go there (`check --out`, the gate's and the
   bench's working folders, pytest's `tmp_path`), so a killed chunk leaves nothing behind. The
@@ -89,8 +87,8 @@ sed -e "s|@REPO@|$PWD|g" -e "s|@HOME@|$HOME|g" scripts/launchd/airlean.scheduled
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.airlean.scheduled.plist
 ```
 
-The job starts at 01:30 under `caffeinate -i` (no idle sleep while it runs) with `Nice` 20 and
-low-priority I/O. If the Mac was asleep at 01:30, launchd starts it on wake. To share the GPU
-slots of other work on the machine, add `AIRLEAN_GPU_SLOT` (the slot command) or
-`AIRLEAN_GPU_LOCK` (a shared lock file) to `EnvironmentVariables`. Remove it with
+The job starts at 01:30 under `caffeinate -i` (no idle sleep while it runs) with `--require-ac`
+(skips chunks if running on battery), `Nice` 20, and low-priority I/O. If the Mac was asleep at
+01:30, launchd starts it on wake (skipping if unplugged). To share the GPU lock with other local
+work, set `AIRLEAN_GPU_LOCK` in `EnvironmentVariables`. Remove it with
 `launchctl bootout gui/$(id -u)/local.airlean.scheduled` and delete the file.

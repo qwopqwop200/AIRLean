@@ -47,14 +47,11 @@ what is tested but not proved. Planned:
 - **Retire `tests/sem_ref`** once `leandiff` and standalone Lean semantics tests replace its
   remaining differential-oracle role.
 
-### Hardware matrix and CI
+### Hardware compatibility and upstream coverage
 
 - **Multi-chip `doctor.TESTED` expansion.** Validate MEASURED hardware rules and bit-exact
   evaluator agreement on additional Apple Silicon generations (M1–M3, M5/Apple10) and future macOS
-  major releases as hardware becomes available.
-- **Automated self-hosted Apple Silicon GPU runner.** `.github/workflows/gpu-gate-selfhosted.yml`
-  already automates `doctor --probes`, `pytest -m gpu`, and `scripts/gpu_gate.sh`; remaining work
-  is provisioning an always-on runner and adding `scripts/ledger.py`.
+  major releases via community `airlean selftest --share` reports as hardware becomes available.
 - **Continuous upstream bug hunting.** Keep expanding kernel/dtype/model coverage across MLX,
   PyTorch MPS, llama.cpp, WebGPU, and custom Metal ecosystems while maintaining a zero
   false-positive rate.
@@ -82,7 +79,8 @@ Out of scope for now (would require strong new evidence to revisit):
 - **Performance verdicts**: bank conflicts, occupancy, and a performance tier in the exit code.
   Performance diagnostics stay separate from correctness findings.
 - **Packaging and infrastructure**: Homebrew, conda-forge, Docker, an LSP or editor extension,
-  a standalone docs site, GPU jobs on hosted CI, and automated upstream issue filing.
+  a standalone docs site, GPU jobs on hosted or self-hosted CI, dedicated/always-on test servers,
+  and automated upstream issue filing.
 - **Security extras**: sandboxing the recorded program or VM replay of untrusted recordings.
 - **Formats**: a new binary container, writing legacy recording formats, or upgrading recordings
   in place.

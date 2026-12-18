@@ -42,7 +42,8 @@ inputs:
   require-gpu:
     description: >-
       Fail with exit code 3 when `airlean doctor` cannot access an Apple Metal GPU instead
-      of degrading to `--no-gpu`.
+      of degrading to `--no-gpu` (note: free GitHub-hosted macOS runners expose only a
+      paravirtual Metal device and will always fail with `require-gpu: "true"`).
     required: false
     default: "false"
   baseline:
@@ -88,7 +89,8 @@ inputs:
   upload-sarif:
     description: >-
       Upload the generated SARIF 2.1.0 file to GitHub Code Scanning via
-      `github/codeql-action/upload-sarif` (requires `security-events: write`).
+      `github/codeql-action/upload-sarif` (requires `security-events: write`; free on public
+      repositories, requires GitHub Code Security / GHAS on private repositories).
     required: false
     default: "false"
   sarif-category:

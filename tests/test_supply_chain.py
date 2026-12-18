@@ -29,9 +29,9 @@ def test_dependabot_covers_actions_and_uv():
 def test_generate_sbom_and_checksums_deterministic(tmp_path):
     art_dir = tmp_path / "dist"
     art_dir.mkdir()
-    whl = art_dir / "airlean-0.1.0b1-py3-none-macosx_14_0_arm64.whl"
+    whl = art_dir / "airlean-1.0.0-py3-none-macosx_15_0_arm64.whl"
     whl.write_bytes(b"fake-wheel-bytes")
-    sdist = art_dir / "airlean-0.1.0b1.tar.gz"
+    sdist = art_dir / "airlean-1.0.0.tar.gz"
     sdist.write_bytes(b"fake-sdist-bytes")
 
     out1 = tmp_path / "sbom1.cdx.json"

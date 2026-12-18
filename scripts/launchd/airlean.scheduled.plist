@@ -15,6 +15,7 @@
     <string>-i</string>
     <string>@REPO@/.venv/bin/python</string>
     <string>@REPO@/scripts/scheduled.py</string>
+    <string>--require-ac</string>
   </array>
   <key>WorkingDirectory</key>
   <string>@REPO@</string>
@@ -28,7 +29,7 @@
   <key>EnvironmentVariables</key>
   <dict>
     <key>PATH</key>
-    <string>@HOME@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    <string>@HOME@/.elan/bin:@HOME@/.local/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
   </dict>
   <key>Nice</key>
   <integer>20</integer>

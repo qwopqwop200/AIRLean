@@ -13,8 +13,8 @@ on its twin; prints the table. diff: each program (generate(more=True); fast: ex
 seeds with ext) built every way of airsmith.MODES[mode] must give the base's GPU output; each
 difference is judged (airsmith.judge), and a miscompile or a GPU-compiler crash is reduced and
 written as a triage draft (repro.py with the airlean/repro/contract.py exit codes, NOTES.md,
-the two sources) to DIR/cand/<mode>-<seed>-<variant>/. All run the GPU for minutes: hold a GPU
-slot, and keep one diff run under an hour (--minutes; it prints the next seed). Compiled code
+the two sources) to DIR/cand/<mode>-<seed>-<variant>/. All run the GPU for minutes: keep one
+diff run bounded (--minutes; it prints the next seed). Compiled code
 goes to a temporary output root, so nothing accumulates under out/.
 """
 from __future__ import annotations
@@ -187,7 +187,7 @@ def diff(a, tmp) -> int:
 
 def _watchdog(fh, a, seed: int, n: int, seconds: float):
     """Exit when one program (with its judging and reduction) takes far too long: building a
-    pipeline cannot be interrupted, and a GPU compiler that hangs would hold the GPU slot."""
+    pipeline cannot be interrupted, and a GPU compiler that hangs would hold the local GPU lock."""
     import threading
 
     def fire():
@@ -437,7 +437,7 @@ def main(argv=None) -> int:
     d.add_argument("--mode", choices=["opt", "fast", "emi"], required=True)
     d.add_argument("--seed", type=int, default=0)
     d.add_argument("--count", type=int, default=1000)
-    d.add_argument("--minutes", type=float, default=50, help="start no program after this (keep a GPU slot < 1 h)")
+    d.add_argument("--minutes", type=float, default=50, help="start no program after this (default 50 min)")
     d.add_argument("--reduce-minutes", type=float, default=8, help="time limit of one reduction")
     d.add_argument("--max-drafts", type=int, default=3, help="drafts per verdict and variant (the rest: results only)")
     d.add_argument("--out", required=True)

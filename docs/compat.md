@@ -40,8 +40,8 @@ command line tools. `airlean doctor` checks both.
 
 Lean decides every verdict. In a source checkout that needs elan with the toolchain in
 `lean/lean-toolchain` (Lean 4.34.1, no Mathlib): `airlean setup --lean` builds the executables
-and `airlean doctor` checks them. The macOS arm64 wheel (`py3-none-macosx_14_0_arm64`, built on
-macOS 14 by `.github/workflows/release.yml`) carries them prebuilt and needs no elan; other
+and `airlean doctor` checks them. The macOS arm64 wheel (`py3-none-macosx_15_0_arm64`, built on
+macOS 15 by `.github/workflows/release.yml`) carries them prebuilt and needs no elan; other
 wheels and the sdist have none, and every analysis there stops with exit 4.
 
 ## Python

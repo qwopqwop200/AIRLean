@@ -50,8 +50,8 @@ def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_b
                 zi = zipfile.ZipInfo(fname, date_time=mtime)
                 zf.writestr(zi, data)
 
-    w1 = tmp_path / "airlean-0.1.0b1-py3-none-macosx_14_0_arm64.whl"
-    w2 = tmp_path / "b" / "airlean-0.1.0b1-py3-none-macosx_14_0_arm64.whl"
+    w1 = tmp_path / "airlean-1.0.0-py3-none-macosx_15_0_arm64.whl"
+    w2 = tmp_path / "b" / "airlean-1.0.0-py3-none-macosx_15_0_arm64.whl"
     w2.parent.mkdir()
     _make_dummy_wheel(w1, (2026, 1, 1, 10, 0, 0))
     _make_dummy_wheel(w2, (2026, 12, 18, 22, 30, 44))  # different build timestamps

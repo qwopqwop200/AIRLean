@@ -9,9 +9,9 @@
    linked again from lake's objects (NAME.rsp) against the toolchain's libleanshared.dylib in
    lib/ instead of Lean's static libraries, and the Lean sources they were built from in src/.
    Statically linked, each executable holds Lean's runtime and library (about 100 MB); linked
-   once, the wheel is about 50 MB. bin/NAME.airlean holds the SHA-256 of the sources, the
+   once, the wheel is under 100 MB (~70 MB). bin/NAME.airlean holds the SHA-256 of the sources, the
    executable and libleanshared.dylib, which an installed AIRLean checks (leanexe.stale);
-3. `uv build --wheel` of that copy, tagged py3-none-macosx_14_0_arm64.
+3. `uv build --wheel` of that copy, tagged py3-none-macosx_15_0_arm64.
 
 The checkout is not changed. Exit 0, or 1 with what failed.
 """
@@ -35,7 +35,7 @@ sys.path.insert(0, str(REPO))
 from airlean import leanexe  # noqa: E402
 from airlean.errors import ToolError  # noqa: E402
 
-PLATFORM = "macosx_14_0_arm64"
+PLATFORM = "macosx_15_0_arm64"
 # Lean's static libraries in lake's link (`lean --print-ldflags`), all in libleanshared.dylib
 STATIC = {"-lleancpp", "-lInit", "-lStd", "-lLean", "-lleanrt", "-lLake", "-lgmp", "-luv", "-lssl",
           "-lcrypto"}

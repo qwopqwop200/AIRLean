@@ -52,7 +52,7 @@ SHARED = "libleanshared.dylib"                          # BUNDLE/lib: Lean's run
 BUNDLED = not CHECKOUT
 if BUNDLED:
     LEAN, BIN = BUNDLE / "src", BUNDLE / "bin"
-    FIX = "pip install --force-reinstall airlean-*-macosx_14_0_arm64.whl"   # the wheel that carries them
+    FIX = "pip install --force-reinstall airlean-*-macosx_15_0_arm64.whl"   # the wheel that carries them
 LAKE_FILES = ("lakefile.toml", "lean-toolchain", "lake-manifest.json")
 
 # executable -> what it decides (airlean doctor; airlean setup --lean builds them all)

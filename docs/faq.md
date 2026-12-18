@@ -37,10 +37,11 @@ runtime, records it, and deletes the temporary copy afterwards. The original fil
 
 ## Why did GitHub Actions run in degraded mode (`--no-gpu`)?
 
-GitHub's hosted `macos-latest` runners expose a paravirtual Metal device rather than an Apple
+GitHub's free hosted `macos-latest` runners expose a paravirtual Metal device rather than an Apple
 GPU, so `airlean doctor` fails the Apple GPU check and `action.yml` automatically falls back
-to stage B (`--no-gpu`). For stage A GPU validation and the GPU gate, use a self-hosted Apple
-Silicon runner following [self-hosted-runner.md](self-hosted-runner.md).
+to stage B (`--no-gpu`). AIRLean's own CI runs GPU-free on free hosted runners (`ci.yml`,
+`lean.yml`, `release.yml`), while stage A GPU validation, `pytest -m gpu`, and
+`scripts/gpu_gate.sh` run locally on an Apple Silicon Mac.
 
 ## Can I share a recording without leaking paths or model weights?
 

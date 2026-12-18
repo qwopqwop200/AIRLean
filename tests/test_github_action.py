@@ -37,7 +37,7 @@ def test_action_yml_v1_contract():
     action_step = next(s for s in job_steps if str(s.get("uses", "")).startswith("qwopqwop200/AIRLean@"))
     assert action_step["uses"] == "qwopqwop200/AIRLean@v1"
     assert action_step["with"]["baseline"] == "auto"
-    assert action_step["with"]["upload-sarif"] == "true"
+    assert action_step["with"]["upload-sarif"] == "false"
 
 
 def test_action_pr_mode_flow_end_to_end(tmp_path: Path):

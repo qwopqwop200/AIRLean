@@ -14,7 +14,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [prepublish_audit.py](prepublish_audit.py) | Audits a directory or git-tracked tree for `upstream/` paths, machine-local paths, private repo names, secrets, personal emails, and unreported leads (`--fail-on-leads`) |
 | [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` and fails on forbidden constructs (`sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or debug options) |
 | [sanitize_recorder.sh](sanitize_recorder.sh), [tsan_stress.m](tsan_stress.m) | Builds `airlean/record/interpose.m` with ASan/UBSan and ThreadSanitizer (`tsan_stress.m`) and runs `clang --analyze` |
-| [build_wheel.py](build_wheel.py) | Builds the `macosx_14_0_arm64` wheel bundling the 12 compiled Lean executables and MIT-licensed `cadical` (with `--verify-reproducible`, used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
+| [build_wheel.py](build_wheel.py) | Builds the `macosx_15_0_arm64` wheel bundling the 12 compiled Lean executables and MIT-licensed `cadical` (with `--verify-reproducible`, used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
 | [generate_sbom.py](generate_sbom.py) | Generates a deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` from `pyproject.toml`, `uv.lock`, `lean/lean-toolchain`, and built release artifacts |
 
 ## Verification, snapshots & benchmarks

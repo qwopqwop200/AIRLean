@@ -6,7 +6,7 @@
 #   scripts/flake_check.sh [RUNS] [extra pytest args]      (RUNS defaults to 20)
 #   PYTHON=/path/to/python scripts/flake_check.sh           (default: .venv/bin/python)
 #
-# On a shared machine, run it under `nice -n 20`; the busy loops inherit the priority.
+# Run under `nice -n 20` on a personal laptop so the busy loops stay low-priority.
 set -u
 cd "$(dirname "$0")/.." || exit 2
 runs=${1:-20}
@@ -25,7 +25,7 @@ trap 'exit 130' INT TERM
 
 i=0
 while [ "$i" -lt $((2 * ncpu)) ]; do
-    sh -c 'while :; do :; done' &
+    nice -n 20 sh -c 'while :; do :; done' &
     pids="$pids $!"
     i=$((i + 1))
 done

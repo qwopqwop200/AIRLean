@@ -8,7 +8,8 @@ on:
 
 permissions:
   contents: read
-  security-events: write
+  # Add `security-events: write` when setting `upload-sarif: "true"` (free on public repos;
+  # private repos require GitHub Code Security / GHAS).
 
 jobs:
   airlean:
@@ -16,17 +17,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-
-      - name: Set up Python workload environment
-        run: |
-          uv venv --python 3.12 .venv
-          uv pip install --python .venv/bin/python mlx
-
       - id: airlean
         uses: qwopqwop200/AIRLean@v1
         with:
-          command: .venv/bin/python tests/gpu_smoke.py
-          args: --quick
+          mode: kernel
+          kernel-spec: examples/shader_project/launch_fixed.json
           baseline: auto
-          upload-sarif: "true"
+          upload-sarif: "false"

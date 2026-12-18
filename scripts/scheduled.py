@@ -20,9 +20,8 @@ start runs the jobs that are due, in this order:
 A job is a list of chunks, each one command. A chunk starts only while the 1-minute load is at or
 below --max-load (it waits), within the --hours window, and with --min-free-gb free; otherwise it
 is skipped and stays due, and the next start resumes the job where it stopped. A GPU chunk holds
-a GPU slot: the command in $AIRLEAN_GPU_SLOT (called as `SLOT [--bigmem] CMD...`), or else the
-hunt GPU lock (airlean.hunt.gpu_lock, $AIRLEAN_GPU_LOCK). Every chunk runs with its own TMPDIR,
-deleted when it ends, and recordings go there, so nothing accumulates under out/recordings.
+the local hunt GPU lock (airlean.hunt.gpu_lock, $AIRLEAN_GPU_LOCK). Every chunk runs with its own
+TMPDIR, deleted when it ends, and recordings go there, so nothing accumulates under out/recordings.
 
 Nothing leaves the machine: the result is a Markdown report under out/results/scheduled/reports/
 (the last 60 are kept) and a macOS notification when a chunk failed. --dry-run prints what would
@@ -51,7 +50,6 @@ from pathlib import Path
 from typing import Callable
 
 REPO = Path(__file__).resolve().parents[1]
-SLOT_ENV = "AIRLEAN_GPU_SLOT"
 KEEP = 60                       # reports and airsmith result folders kept
 PY = sys.executable
 AIRLEAN = str(Path(PY).with_name("airlean"))
@@ -68,9 +66,7 @@ class Chunk:
     argv: list | Callable[[], list | str]   # a callable is resolved when the chunk starts;
                                             # a str result says why the chunk cannot run
     gpu: bool = False
-    bigmem: bool = False                    # over 4 GB of memory: `SLOT --bigmem`
-    timeout: float = 3600.0                 # a wait for a $AIRLEAN_GPU_SLOT slot counts, one for
-                                            # the hunt GPU lock does not
+    timeout: float = 3600.0                 # wall timeout once the local GPU lock is acquired
     ok: tuple = (0,)                        # exit statuses that mean success
     show: int = 0                           # output lines kept in the report on success
 
@@ -111,7 +107,7 @@ def _airlean(*a: str) -> list:
 
 
 def gate_chunks(max_load: str, paths=None) -> list:
-    """One chunk per GPU gate case (scripts/gpu_gate.py), so no chunk holds a slot for long."""
+    """One chunk per GPU gate case (scripts/gpu_gate.py), so no chunk holds the GPU lock for long."""
     if str(REPO / "scripts") not in sys.path:
         sys.path.insert(0, str(REPO / "scripts"))
     import gpu_gate
@@ -150,7 +146,7 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
             *gate_chunks(L, ("diffexec",)),
             Chunk("boundary torch", on_newest("torch", AIRLEAN, "fuzz", "--lib", "torch", "--oracle", "boundary",
                                               "--budget-minutes", "30", "--python", "{python}"),
-                  gpu=True, bigmem=True, show=3),
+                  gpu=True, show=3),
         ]),
         Job("nightly", "daily", "every day: the generator and the gates", [
             Chunk("suite without GPU tests", [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not gpu"],
@@ -190,10 +186,7 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
 # --------------------------------------------------------------------------- running a chunk
 
 def resolve(c: Chunk) -> list | str:
-    argv = c.argv() if callable(c.argv) else list(c.argv)
-    if isinstance(argv, list) and c.gpu and os.environ.get(SLOT_ENV):
-        argv = [os.environ[SLOT_ENV], *(["--bigmem"] if c.bigmem else []), *argv]
-    return argv
+    return c.argv() if callable(c.argv) else list(c.argv)
 
 
 def run_chunk(c: Chunk, scratch: Path) -> dict:
@@ -207,7 +200,7 @@ def run_chunk(c: Chunk, scratch: Path) -> dict:
     env = {**os.environ, "PYTHONPATH": str(REPO), "TMPDIR": str(tmp)}
     log = tmp / "output.log"
     lock = contextlib.nullcontext()
-    if c.gpu and not os.environ.get(SLOT_ENV):
+    if c.gpu:
         from airlean.hunt import HELD_ENV, gpu_lock
         lock, env[HELD_ENV] = gpu_lock(), "1"      # `airlean hunt` in the chunk must not wait for it
     try:
@@ -233,12 +226,26 @@ def run_chunk(c: Chunk, scratch: Path) -> dict:
     return {"status": status, "seconds": round(time.time() - t0), "argv": argv, "tail": tail}
 
 
-def blocked(max_load: float, min_free_gb: float, deadline: float, poll: float = 30.0) -> str | None:
+def on_ac_power() -> bool:
+    """True unless macOS explicitly reports running on battery power."""
+    if sys.platform != "darwin":
+        return True
+    try:
+        out = subprocess.run(["pmset", "-g", "batt"], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):
+        return True
+    return "Battery Power" not in out
+
+
+def blocked(max_load: float, min_free_gb: float, deadline: float, poll: float = 30.0,
+            require_ac: bool = False) -> str | None:
     """Wait while the 1-minute load is above `max_load`; why the chunk cannot start, or None."""
     from airlean.paths import OUT
     while True:
         if time.time() >= deadline:
             return "past the time window"
+        if require_ac and not on_ac_power():
+            return "on battery power"
         if shutil.disk_usage(OUT if OUT.exists() else REPO).free < min_free_gb * 2 ** 30:
             return f"less than {min_free_gb:g} GB free"
         if os.getloadavg()[0] <= max_load:
@@ -416,6 +423,7 @@ def main(argv=None) -> int:
     ap.add_argument("--max-load", type=float, default=float(os.cpu_count() or 8),
                     help="wait while the 1-minute load is above this (default: the core count)")
     ap.add_argument("--min-free-gb", type=float, default=30.0, help="start no chunk with less free disk (default 30)")
+    ap.add_argument("--require-ac", action="store_true", help="skip chunks when the Mac is running on battery power")
     a = ap.parse_args(args)
     from airlean.cli import host_environment
     env = host_environment()
@@ -433,8 +441,8 @@ def main(argv=None) -> int:
         else:
             done.append((j, key))
     head = (f"macOS build and Metal compiler {toolchain}; AIRLean {env.get('airlean_commit')}; "
-            f"load {os.getloadavg()[0]:.1f} (max {a.max_load:g}); window {a.hours:g} h; GPU slot: "
-            + (os.environ.get(SLOT_ENV) or "the hunt GPU lock"))
+            f"load {os.getloadavg()[0]:.1f} (max {a.max_load:g}); window {a.hours:g} h; GPU lock: "
+            "the hunt GPU lock")
     if a.dry_run:
         print("\n".join(["dry run: nothing is started and nothing is written", head, *plan_text(plan, done)]))
         return 0
@@ -465,7 +473,7 @@ def run(a, plan: list, done: list, state: dict, head: str, now: datetime.datetim
             lines += [f"## {j.name}: {j.about} (cycle {key})", "", "| chunk | result | seconds |", "|---|---|---|"]
             details = []
             for c in todo:
-                why = blocked(a.max_load, a.min_free_gb, deadline)
+                why = blocked(a.max_load, a.min_free_gb, deadline, require_ac=getattr(a, "require_ac", False))
                 if why:
                     lines.append(f"| {c.name} | skipped: {why} | |")
                     continue
