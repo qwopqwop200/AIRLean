@@ -11,11 +11,28 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .covcheck import TENSOR_OPS
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT
 from .findings import ADVICE
 from .output import _fp, _suppressed, _where, groups
+from .pipeline import APPLE_CODE
 
 _SRC_LINE = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)$")
+
+#: One-line remediation hints per `not_analysed` category (matches `cli.COVERAGE_HINTS`).
+COVERAGE_HINTS: dict[str, str] = {
+    APPLE_CODE: "check --live-validation checks it in a second run, --apple-air evaluates it (findings stay SUSPECT)",
+    TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean fuzz covers them",
+    "buffer too large": "exceeds the evaluator's buffer size cap; GPU validation still checks the replay",
+    "unsupported construct": "see not_analysed in --json for the construct per kernel",
+    "no AIR": "install Xcode and run xcodebuild -downloadComponent MetalToolchain, or run airlean doctor",
+    "interpreter error": "see not_analysed in --json for the error per kernel (--debug prints the traceback)",
+    "interpreter off (--no-sem)": "drop --no-sem to run the Lean evaluator",
+    "interrupted": "run airlean analyze on the kept recording to finish",
+    "budget": "increase or remove --budget to analyse the remaining launches",
+    "filtered": "drop --kernel, --skip-kernel, --max-per-kernel or marks to analyse all launches",
+    "code unchanged since the baseline": "drop --changed-since to analyse unchanged kernels too",
+}
 
 
 def _source_excerpt(src: str, cwd: str, context: int = 3) -> list[tuple[int, str, bool]] | None:
@@ -67,6 +84,84 @@ def _fmt_thread(t: Any) -> str:
     return str(t)
 
 
+def _fmt_sampled(xs: Any) -> str:
+    if not isinstance(xs, list) or not xs:
+        return "0"
+    ex = []
+    for item in xs[:3]:
+        if isinstance(item, (list, tuple)) and len(item) >= 5:
+            ex.append(f"{str(item[0])[:40]} {item[3]} of {item[4]}")
+        elif isinstance(item, dict):
+            ex.append(f"{str(item.get('kernel', '?'))[:40]} {item.get('run', '?')} of {item.get('total', '?')}")
+        else:
+            ex.append(str(item)[:40])
+    more = ", ..." if len(xs) > 3 else ""
+    return f"{len(xs)} ({', '.join(ex)}{more})" if ex else str(len(xs))
+
+
+def _anchor_ids(gs: list[list[dict[str, Any]]]) -> list[str]:
+    """Stable unique DOM/Markdown anchor ids (`finding-<fp>`) for each finding group."""
+    seen: dict[str, int] = {}
+    ids: list[str] = []
+    for g in gs:
+        base = f"finding-{_fp(g[0])}"
+        n = seen.get(base, 0) + 1
+        seen[base] = n
+        ids.append(base if n == 1 else f"{base}-{n}")
+    return ids
+
+
+def _coverage_rows(c: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """Return `(metric, value, hint)` rows covering every recorded coverage category."""
+    rows: list[tuple[str, str, str]] = [
+        ("Launches recorded", str(c.get("launches", 0)), ""),
+        ("Every threadgroup analysed with exact inputs", str(c.get("full", 0)), ""),
+    ]
+    if c.get("sampled"):
+        rows.append(("Part of the threadgroups", _fmt_sampled(c["sampled"]), "--symbolic checks all threads"))
+    if c.get("time_limited"):
+        rows.append(("Cut by time or step limit", _fmt_sampled(c["time_limited"]),
+                     "--sem-time-limit S raises the limit; --symbolic checks all threads"))
+    gen = int(c.get("generated_inputs", 0) or 0)
+    rows.append(("Generated inputs", str(gen),
+                 "raise AIRLEAN_RECORD_MAX_BYTES or drop --no-snapshot for exact inputs" if gen else ""))
+    rep = int(c.get("represented", 0) or 0)
+    rows.append(("Represented", str(rep), "MTLREC_DEDUPE_N=0 snapshots every launch" if rep else ""))
+    if c.get("from_cache"):
+        rows.append(("Served from result cache", str(c["from_cache"]), "--no-cache analyses again"))
+    if c.get("apple_replayed"):
+        rows.append(("Apple code, GPU replay only", str(c["apple_replayed"]),
+                     "validation and sentinel guards"))
+    if c.get("inter_dispatch"):
+        rows.append(("Inter-dispatch", str(c["inter_dispatch"]), ""))
+    if c.get("gpu_validation"):
+        rows.append(("GPU validation", str(c["gpu_validation"]), ""))
+    if c.get("replay_failed"):
+        rf = c["replay_failed"]
+        val = ", ".join(f"{k}: {v}" for k, v in sorted(rf.items())) if isinstance(rf, dict) else str(rf)
+        rows.append(("GPU replay failed", val, ""))
+    return rows
+
+
+def _not_analysed_rows(c: dict[str, Any]) -> list[tuple[str, int, str]]:
+    """Return `(reason, count, hint)` rows for `coverage.not_analysed`."""
+    na = c.get("not_analysed") or {}
+    if not isinstance(na, dict):
+        return []
+    apple_nr = c.get("apple_not_replayed") or {}
+    apple_why = (
+        ", ".join(f"{k} {n}" for k, v in sorted(apple_nr.items()) for n in (v,))
+        if isinstance(apple_nr, dict) and apple_nr else ""
+    )
+    out: list[tuple[str, int, str]] = []
+    for reason, count in sorted(na.items()):
+        hint = COVERAGE_HINTS.get(reason, "")
+        if reason == APPLE_CODE and apple_why:
+            hint = f"not replayed: {apple_why}" + (f"; {hint}" if hint else "")
+        out.append((str(reason), int(count), hint))
+    return out
+
+
 def _non_tiered(doc: dict[str, Any], diagnostics: list[dict[str, Any]] | None,
                 perf: dict[str, Any] | None) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
     nt = doc.get("non_tiered") if isinstance(doc.get("non_tiered"), dict) else {}
@@ -83,6 +178,7 @@ def markdown_report(
 ) -> str:
     """Render a standalone Markdown report from a schema-v1 `airlean-findings` document."""
     gs = groups(doc)
+    anchors = _anchor_ids(gs)
     cnt, sup = _counts(gs)
     c = doc.get("coverage") or {}
     env = doc.get("environment") or {}
@@ -103,10 +199,20 @@ def markdown_report(
     if doc.get("notes"):
         lines += ["", "## Notes", ""] + [f"- {n}" for n in doc["notes"]]
 
+    if gs:
+        lines += ["", "## Summary", "", "| Tier | Finding | Location | Fingerprint | Count |", "|---|---|---|---|---:|"]
+        for g, anchor in zip(gs, anchors):
+            f = g[0]
+            tier = f["tier"].upper() + (" (suppressed)" if _suppressed(f) else "")
+            where = _where(f)
+            fp = _fp(f)
+            link = f"[`{f['kind']}` in `{f['kernel']}`](#{anchor})"
+            lines.append(f"| {tier} | {link} | {where} | `{fp}` | {len(g)} |")
+
     lines += ["", "## Findings", ""]
     if not gs:
         lines.append("No findings.")
-    for g in gs:
+    for g, anchor in zip(gs, anchors):
         f = g[0]
         tier = f["tier"].upper()
         sup_reason = _suppressed(f)
@@ -114,6 +220,7 @@ def markdown_report(
         where = _where(f)
         fp = _fp(f)
         cwe = f.get("cwe")
+        lines.append(f'<a id="{anchor}"></a>')
         lines.append(f"### [{badge}] `{f['kind']}` in `{f['kernel']}`")
         lines.append("")
         meta = [f"fingerprint `{fp}`"]
@@ -149,29 +256,51 @@ def markdown_report(
         adv = ADVICE.get(f["kind"])
         if adv:
             lines += ["", f"**What to do:** {adv}"]
+        if len(g) > 1:
+            siblings = g[1:]
+            lines += [
+                "",
+                "<details>",
+                f"<summary>{len(siblings)} other grouped finding{'s' if len(siblings) != 1 else ''}</summary>",
+                "",
+            ]
+            for s in siblings:
+                sw = _where(s)
+                sfp = _fp(s)
+                loc_s = f" at `{sw}`" if sw else ""
+                lines.append(f"- `{s['kernel']}`{loc_s} (`{sfp}`): {s.get('message', '')}")
+            lines += ["", "</details>"]
         lines.append("")
 
     lines += [
         "## Coverage",
         "",
-        "| Metric | Value |",
-        "|---|---|",
-        f"| Launches recorded | {c.get('launches', 0)} |",
-        f"| Every threadgroup, exact inputs | {c.get('full', 0)} |",
-        f"| Generated inputs | {c.get('generated_inputs', 0)} |",
-        f"| Represented | {c.get('represented', 0)} |",
-        f"| Inter-dispatch | {c.get('inter_dispatch', '')} |",
-        f"| GPU validation | {c.get('gpu_validation', '')} |",
+        "| Metric | Value | Hint |",
+        "|---|---|---|",
     ]
-    na = c.get("not_analysed") or {}
-    if na:
-        lines += ["", "### Not analysed", ""]
-        for reason, count in sorted(na.items()):
-            lines.append(f"- `{reason}`: {count}")
+    for label, val, hint in _coverage_rows(c):
+        lines.append(f"| {label} | {val} | {hint} |")
+    na_rows = _not_analysed_rows(c)
+    if na_rows:
+        lines += ["", "### Not analysed", "", "| Reason | Launches | What to do |", "|---|---:|---|"]
+        for reason, count, hint in na_rows:
+            lines.append(f"| `{reason}` | {count} | {hint} |")
     if c.get("recording"):
         lines += ["", "### Recording gaps", ""]
         for gap in c["recording"]:
             lines.append(f"- {gap}")
+    if c.get("recorder"):
+        lines += ["", "### Recorder notes", ""]
+        for note in c["recorder"]:
+            lines.append(f"- {note}")
+    per_kernel_na = doc.get("not_analysed") or []
+    if isinstance(per_kernel_na, list) and per_kernel_na:
+        lines += ["", "### Unanalysed launches", ""]
+        for item in per_kernel_na[:30]:
+            if isinstance(item, dict):
+                lines.append(f"- `{item.get('kernel', '?')}`: {item.get('reason') or item.get('how') or item}")
+            else:
+                lines.append(f"- {item}")
 
     diags, pf = _non_tiered(doc, diagnostics, perf)
     if diags or pf:
@@ -237,22 +366,83 @@ h2 { margin: 28px 0 12px; font-size: 1.2rem; border-bottom: 1px solid var(--bord
 .card { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
 .card .label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); }
 .card .value { font-size: 1.5rem; font-weight: 700; margin-top: 2px; }
+.toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; background: var(--card);
+           border: 1px solid var(--border); border-radius: 8px; padding: 10px 12px; margin: 12px 0; font-size: 0.88rem; }
+.toolbar label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.toolbar input[type="search"], .toolbar select {
+  background: var(--bg); color: var(--fg); border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 8px; font-size: 0.88rem; }
+.toolbar input[type="search"] { flex: 1 1 200px; min-width: 160px; }
+.toolbar .count { color: var(--muted); margin-left: auto; font-size: 0.84rem; }
 .badge { display: inline-block; font-size: 0.75rem; font-weight: 700; padding: 2px 8px; border-radius: 999px; color: #fff; vertical-align: middle; }
 .badge-confirmed { background: var(--confirmed); }
 .badge-definite { background: var(--definite); }
 .badge-suspect { background: var(--suspect); }
 .badge-cwe { background: var(--muted); font-weight: 600; margin-left: 6px; }
+a.anchor { color: var(--muted); text-decoration: none; margin-left: 8px; font-weight: 400; font-size: 0.82rem; }
+a.anchor:hover { text-decoration: underline; }
 details.finding { border: 1px solid var(--border); border-radius: 8px; margin: 12px 0; background: var(--card); overflow: hidden; }
+details.finding:target { border-color: var(--suspect); box-shadow: 0 0 0 2px var(--suspect); }
 details.finding summary { cursor: pointer; padding: 12px 14px; font-weight: 600; list-style: none; }
 details.finding .body { padding: 0 14px 14px; border-top: 1px solid var(--border); background: var(--bg); }
+details.siblings { border: 1px solid var(--border); border-radius: 6px; margin: 10px 0; background: var(--card); }
+details.siblings summary { cursor: pointer; padding: 8px 10px; font-size: 0.86rem; font-weight: 600; }
+details.siblings ul { margin: 0; padding: 6px 14px 10px 28px; font-size: 0.85rem; }
+details.siblings li { margin: 4px 0; }
 .msg { margin: 10px 0; }
 .kv { font-size: 0.88rem; color: var(--muted); margin: 4px 0; }
+.hint { font-size: 0.84rem; color: var(--muted); }
 pre.code { background: var(--code-bg); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; overflow-x: auto; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.84rem; margin: 10px 0; }
 .fault-line { display: block; background: var(--fault-bg); border-left: 3px solid var(--fault-border); padding-left: 6px; margin-left: -9px; }
 table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.9rem; }
 th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
 th { background: var(--card); }
 .note { border-left: 4px solid var(--definite); background: var(--card); padding: 8px 12px; margin: 8px 0; border-radius: 4px; }
+""".strip()
+
+# Pure static offline filter/anchor script: reads only DOM data-* attributes, never calls eval or innerHTML.
+_FILTER_JS = """
+(function () {
+  var items = Array.prototype.slice.call(document.querySelectorAll('details.finding'));
+  var search = document.getElementById('filter-search');
+  var kindSel = document.getElementById('filter-kind');
+  var supBox = document.getElementById('filter-suppressed');
+  var tierBoxes = Array.prototype.slice.call(document.querySelectorAll('input[name="filter-tier"]'));
+  var countEl = document.getElementById('filter-count');
+  function apply() {
+    var q = (search ? search.value : '').trim().toLowerCase();
+    var kind = kindSel ? kindSel.value : '';
+    var showSup = !supBox || supBox.checked;
+    var tiers = {};
+    tierBoxes.forEach(function (b) { if (b.checked) tiers[b.value] = true; });
+    var shown = 0;
+    items.forEach(function (el) {
+      var t = el.getAttribute('data-tier') || '';
+      var k = el.getAttribute('data-kind') || '';
+      var sup = el.getAttribute('data-suppressed') === '1';
+      var hay = el.getAttribute('data-search') || '';
+      var ok = !!tiers[t] && (!kind || k === kind) && (showSup || !sup) && (!q || hay.indexOf(q) !== -1);
+      el.hidden = !ok;
+      if (ok) shown += 1;
+    });
+    if (countEl) countEl.textContent = 'Showing ' + shown + ' of ' + items.length + ' groups';
+  }
+  function openHash() {
+    if (!location.hash || location.hash.length < 2) return;
+    var target = document.getElementById(location.hash.slice(1));
+    if (target && target.tagName === 'DETAILS') {
+      target.hidden = false;
+      target.open = true;
+    }
+  }
+  if (search) search.addEventListener('input', apply);
+  if (kindSel) kindSel.addEventListener('change', apply);
+  if (supBox) supBox.addEventListener('change', apply);
+  tierBoxes.forEach(function (b) { b.addEventListener('change', apply); });
+  window.addEventListener('hashchange', openHash);
+  apply();
+  openHash();
+})();
 """.strip()
 
 
@@ -268,12 +458,14 @@ def html_report(
 ) -> str:
     """Render a self-contained single-file HTML5 report (zero external resources)."""
     gs = groups(doc)
+    anchors = _anchor_ids(gs)
     cnt, sup = _counts(gs)
     c = doc.get("coverage") or {}
     env = doc.get("environment") or {}
     cwd = doc.get("cwd", ".")
     ver = _e(doc.get("airlean_version", "?"))
     code = int(doc.get("exit_code", 0))
+    kinds = sorted({str(g[0]["kind"]) for g in gs})
 
     parts = [
         "<!DOCTYPE html>",
@@ -307,30 +499,56 @@ def html_report(
             parts.append(f'<div class="note">{_e(n)}</div>')
 
     parts.append("<h2>Findings</h2>")
-    if not gs:
+    if gs:
+        kind_opts = "".join(f'<option value="{_e(k)}">{_e(k)}</option>' for k in kinds)
+        parts.append(
+            '<div class="toolbar" role="region" aria-label="Filter findings">'
+            '<label><input type="checkbox" name="filter-tier" value="confirmed" checked> Confirmed</label>'
+            '<label><input type="checkbox" name="filter-tier" value="definite" checked> Definite</label>'
+            '<label><input type="checkbox" name="filter-tier" value="suspect" checked> Suspect</label>'
+            '<label><input type="checkbox" id="filter-suppressed" checked> Suppressed</label>'
+            f'<select id="filter-kind" aria-label="Filter by rule"><option value="">All rules</option>{kind_opts}</select>'
+            '<input type="search" id="filter-search" placeholder="Search kernel, rule, message, fingerprint..." aria-label="Search findings">'
+            f'<span class="count" id="filter-count">Showing {len(gs)} of {len(gs)} groups</span>'
+            "</div>"
+        )
+    else:
         parts.append("<p>No findings reported.</p>")
-    for g in gs:
+
+    for g, anchor in zip(gs, anchors):
         f = g[0]
         tier = str(f["tier"]).lower()
         sup_reason = _suppressed(f)
         fp = _fp(f)
         where = _where(f)
+        det = f.get("details") or {}
+        search_blob = " ".join(
+            str(x) for x in (
+                f["kind"], f["kernel"], f.get("message", ""), fp, where, det.get("owner", ""),
+                *(s.get("kernel", "") for s in g[1:]),
+            ) if x
+        ).lower()
         cwe_html = f'<span class="badge badge-cwe">{_e(f["cwe"])}</span>' if f.get("cwe") else ""
         sup_html = f' <span class="kv">(suppressed: {_e(sup_reason)})</span>' if sup_reason else ""
         open_attr = " open" if tier in (CONFIRMED, DEFINITE) and not sup_reason else ""
-        parts.append(f'<details class="finding"{open_attr}>')
+        parts.append(
+            f'<details class="finding" id="{_e(anchor)}" data-tier="{_e(tier)}" '
+            f'data-kind="{_e(f["kind"])}" data-fingerprint="{_e(fp)}" '
+            f'data-suppressed="{"1" if sup_reason else "0"}" '
+            f'data-search="{_e(search_blob)}"{open_attr}>'
+        )
         parts.append(
             f'<summary><span class="badge badge-{_e(tier)}">{_e(tier.upper())}</span> '
-            f'<code>{_e(f["kind"])}</code> in <code>{_e(f["kernel"])}</code>{cwe_html}{sup_html}</summary>'
+            f'<code>{_e(f["kind"])}</code> in <code>{_e(f["kernel"])}</code>{cwe_html}{sup_html}'
+            f'<a class="anchor" href="#{_e(anchor)}" title="Permalink to fingerprint {_e(fp)}">#{_e(fp[:8])}</a></summary>'
         )
         parts.append('<div class="body">')
         parts.append(f'<p class="msg">{_e(f.get("message", ""))}</p>')
-        kv_bits = [f"fingerprint <code>{_e(fp)}</code>"]
+        kv_bits = [f'fingerprint <a href="#{_e(anchor)}"><code>{_e(fp)}</code></a>']
         if where:
             kv_bits.append(f"location <code>{_e(where)}</code>")
         if len(g) > 1:
             kv_bits.append(f"{len(g)} grouped findings")
-        det = f.get("details") or {}
         if det.get("owner"):
             kv_bits.append(f"owner <code>{_e(det['owner'])}</code>")
         parts.append('<div class="kv">' + " &middot; ".join(kv_bits) + "</div>")
@@ -363,25 +581,53 @@ def html_report(
         adv = ADVICE.get(f["kind"])
         if adv:
             parts.append(f'<p class="kv"><strong>What to do:</strong> {_e(adv)}</p>')
+
+        if len(g) > 1:
+            siblings = g[1:]
+            parts.append(
+                f'<details class="siblings"><summary>{len(siblings)} other grouped finding'
+                f'{"s" if len(siblings) != 1 else ""}</summary><ul>'
+            )
+            for s in siblings:
+                sfp = _fp(s)
+                sw = _where(s)
+                loc_html = f" at <code>{_e(sw)}</code>" if sw else ""
+                parts.append(
+                    f'<li><code>{_e(s["kernel"])}</code>{loc_html} '
+                    f'(<code>{_e(sfp)}</code>): {_e(s.get("message", ""))}</li>'
+                )
+            parts.append("</ul></details>")
         parts.append("</div></details>")
 
     parts.append("<h2>Coverage</h2>")
-    parts.append("<table><tbody>")
-    cov_rows = [
-        ("Launches recorded", c.get("launches", 0)),
-        ("Every threadgroup analysed with exact inputs", c.get("full", 0)),
-        ("Generated inputs", c.get("generated_inputs", 0)),
-        ("Represented", c.get("represented", 0)),
-        ("Inter-dispatch", c.get("inter_dispatch", "")),
-        ("GPU validation", c.get("gpu_validation", "")),
-    ]
-    for label, val in cov_rows:
-        parts.append(f"<tr><th>{_e(label)}</th><td>{_e(val)}</td></tr>")
-    for reason, count in sorted((c.get("not_analysed") or {}).items()):
-        parts.append(f"<tr><th>Not analysed: <code>{_e(reason)}</code></th><td>{_e(count)}</td></tr>")
+    parts.append("<table><thead><tr><th>Metric</th><th>Value</th><th>What to do</th></tr></thead><tbody>")
+    for label, val, hint in _coverage_rows(c):
+        parts.append(f'<tr><th>{_e(label)}</th><td>{_e(val)}</td><td class="hint">{_e(hint)}</td></tr>')
+    for reason, count, hint in _not_analysed_rows(c):
+        parts.append(
+            f'<tr><th>Not analysed: <code>{_e(reason)}</code></th><td>{count}</td>'
+            f'<td class="hint">{_e(hint)}</td></tr>'
+        )
     for gap in (c.get("recording") or []):
-        parts.append(f"<tr><th>Recording gap</th><td>{_e(gap)}</td></tr>")
+        parts.append(f'<tr><th>Recording gap</th><td colspan="2">{_e(gap)}</td></tr>')
+    for note in (c.get("recorder") or []):
+        parts.append(f'<tr><th>Recorder note</th><td colspan="2">{_e(note)}</td></tr>')
     parts.append("</tbody></table>")
+
+    per_kernel_na = doc.get("not_analysed") or []
+    if isinstance(per_kernel_na, list) and per_kernel_na:
+        parts.append(
+            f'<details class="siblings"><summary>Unanalysed launches ({len(per_kernel_na)})</summary><ul>'
+        )
+        for item in per_kernel_na[:30]:
+            if isinstance(item, dict):
+                parts.append(
+                    f'<li><code>{_e(item.get("kernel", "?"))}</code>: '
+                    f'{_e(item.get("reason") or item.get("how") or item)}</li>'
+                )
+            else:
+                parts.append(f"<li>{_e(item)}</li>")
+        parts.append("</ul></details>")
 
     diags, pf = _non_tiered(doc, diagnostics, perf)
     if diags or pf:
@@ -426,5 +672,7 @@ def html_report(
                     )
                 parts.append("</tbody></table>")
 
+    if gs:
+        parts.append(f"<script>\n{_FILTER_JS}\n</script>")
     parts += ["</body>", "</html>", ""]
     return "\n".join(parts)
