@@ -262,6 +262,7 @@ end AxiomAudit
   AIRLean.Verdict.hwGate_rank
   AIRLean.Verdict.hwGate_tested
   AIRLean.Verdict.hwGate_untested_measured
+  AIRLean.Verdict.hwGate_untested_measured_evidence
   AIRLean.Verdict.hwGate_unmeasured
   AIRLean.Verdict.known_mem
   AIRLean.Verdict.diffexec_pass
@@ -514,10 +515,6 @@ end AxiomAudit
   AIRLean.Sem.Sparse.load_eq
   AIRLean.Sem.Sparse.allInit_eq
   AIRLean.Sem.Sparse.get_touch
-  AIRLean.Sem.Texture.readSh_false
-  AIRLean.Sem.Texture.texel_exact
-  AIRLean.Sem.Texture.decode_uint
-  AIRLean.Sem.Texture.store_uint
   AIRLean.Fuzz.treeU
   AIRLean.Fuzz.totalU
   AIRLean.Fuzz.gUp_ge

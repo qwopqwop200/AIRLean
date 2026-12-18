@@ -44,9 +44,9 @@ def ruleIds : List (String × String) := [
   ("host-race", "Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 1.1.0)"),
   ("unwritten-read", "MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 1.1.0)"),
   ("gpu-error", "Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers"),
-  ("gpu-interp-mismatch", "the GPU's result, the same in every run, differs from the Lean evaluator on the same AIR with exact inputs"),
+  ("gpu-interp-mismatch", "MEASURED on M4: the GPU's result, the same in every run, differs from the Lean evaluator (which models M4 float rounding, flush and math tables) on the same AIR with exact inputs"),
   ("format-signature", "MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8)"),
-  ("misaligned-merged-load", "OBSERVED: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)")]
+  ("misaligned-merged-load", "MEASURED on M4: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)")]
 
 /-- The ids of `ruleIds`. -/
 def ruleIdList : List String := ruleIds.map (·.1)
@@ -60,7 +60,9 @@ def measuredRules : List String := [
   "launch-tg-memory",
   "dispatch-race",
   "dispatch-race-war-waw",
-  "format-signature"
+  "gpu-interp-mismatch",
+  "format-signature",
+  "misaligned-merged-load"
 ]
 
 theorem measuredRules_subset : ∀ r ∈ measuredRules, r ∈ ruleIdList := by decide
