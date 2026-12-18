@@ -1,5 +1,12 @@
 # Security
 
+## Supported versions
+
+| Version | Supported |
+|---|---|
+| `1.x` (latest release / `main`) | Yes |
+| `< 1.0` | No |
+
 ## Threat model
 
 AIRLean is a local developer tool. It assumes that the person running it trusts the program

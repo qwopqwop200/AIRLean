@@ -18,9 +18,13 @@ compute work.
 
 It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
 each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**. Every
-`CONFIRMED` and `DEFINITE` verdict is decided by one of 12 Lean 4 executables built from proofs
-with zero `sorry` and only standard axioms ([docs/lean.md](docs/lean.md)) — so **every
-`CONFIRMED` or `DEFINITE` finding is a real bug**, and no launch is ever skipped silently.
+`CONFIRMED` and `DEFINITE` verdict is decided and sealed by one of 12 Lean 4 executables whose
+verdict rules and witness/evaluator checks are proved with zero `sorry` and only standard axioms
+([docs/lean.md](docs/lean.md)) — while the recorder, Metal compiler, AIR parser, and hardware
+measurements remain part of the empirical trust base. Hardware facts and bit-exact GPU agreement
+are currently validated on **Apple M4 Pro / macOS 27.2** only; on untested Apple Silicon chips or
+macOS builds, `hwGate` caps findings resting on hardware-measured rules or models at `SUSPECT`,
+and no launch is ever skipped silently.
 
 ## How it works
 

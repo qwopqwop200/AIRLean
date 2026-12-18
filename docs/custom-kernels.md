@@ -118,7 +118,8 @@ threadgroup. [tests/kernels/kernel_cmd.metal](../tests/kernels/kernel_cmd.metal)
   `#include` search paths, `-D NAME[=VALUE]` for preprocessor macros, `--compile-commands FILE`
   or `--xcconfig FILE` to import build flags, `--std`, `--math-mode` (`safe`/`relaxed`/`fast`),
   `--fp32-math` (`fast`/`precise`), `--compile-flag`, `--msl-matrix` (compile across MSL
-  versions/math modes), `--list-kernels`, a compiled `.metallib` file directly instead of
+  versions/math modes, optionally narrowed or checked with `--matrix-stds`, `--matrix-fast-math`,
+  `--matrix-verify`, and `--matrix-lean-parse`), `--list-kernels`, a compiled `.metallib` file directly instead of
   `.metal`, `--spec LAUNCH.json` for a reusable JSON launch specification (see
   [examples/shader_project/launch_bug.json](../examples/shader_project/launch_bug.json)), or
   `--batch DIR_OR_GLOB` to run multiple spec files.
