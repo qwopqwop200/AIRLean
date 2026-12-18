@@ -217,13 +217,13 @@ runs:
         use-github-cache: false
 
     - name: Cache analysis results
-      if: inputs.cache-results == 'true' && inputs.mode != 'osv'
+      if: inputs.cache-results == 'true' && inputs.mode != 'osv' && github.event_name != 'pull_request_target'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ${{ runner.temp }}/airlean/cache
-        key: airlean-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+        key: airlean-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.event_name }}-${{ github.sha }}
         restore-keys: |
-          airlean-cache-${{ runner.os }}-${{ runner.arch }}-
+          airlean-cache-${{ runner.os }}-${{ runner.arch }}-${{ github.event_name }}-
 
     - name: Restore baseline
       id: baseline-restore

@@ -51,6 +51,13 @@ wheels and the sdist have none, and every analysis there stops with exit 4.
 | AIRLean's own Python | 3.12; 3.11 and 3.13 run the GPU-free suite (`scripts/preflight.sh`) | later versions (`requires-python = ">=3.11"`) | 3.10 and earlier |
 | The recorded program's Python | 3.12 (the benchmark venvs) | any CPython the recorder can be injected into; the hook files in `airlean/record/pyhook/` parse on 3.9 (not imported there) | `/usr/bin/python3` and other binaries protected by System Integrity Protection: the dynamic loader ignores `DYLD_INSERT_LIBRARIES` for them; use a Python from Homebrew, uv or conda |
 
+The recorder leaves `SIGINT` and `SIGHUP` untouched so interactive Ctrl-C (`KeyboardInterrupt` and
+`finally` blocks in Python) behaves identically under recording. When the recorded program leaves
+them at `SIG_DFL` on entry, the recorder installs handlers on `SIGABRT`, `SIGSEGV`, `SIGBUS` (to
+flush a `"crashed"` line before re-raising), `SIGTERM` (to flush an `"exit"` line when idle before
+re-raising), and `SIGUSR1` (handled via libdispatch for live `airlean rec rotate`; disable with
+`MTLREC_ROTATE_SIGNAL=0` if the target program uses `SIGUSR1`).
+
 ## Libraries
 
 Tested means the benchmark (`airlean/bench.py` `LIBVER`, [benchmark.md](benchmark.md)) runs

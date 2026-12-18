@@ -268,3 +268,83 @@ def test_opcheck_multi_dispatch_or_apple_bracket_stays_suspect(tmp_path: Path, m
     assert len(fs_apple) == 1
     assert fs_apple[0].tier == "suspect"
     assert fs_apple[0].details.get("apple_code") is True
+
+
+def test_opcheck_untrusted_skips_and_fresh_replay_ignores_recorded_python(tmp_path: Path, monkeypatch):
+    """B5/S7: --untrusted skips opcheck completely; _fresh_replay ignores recording python_exe."""
+    import sys
+    from airlean import sandbox
+
+    x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
+    cpu_out = np.array([10.0], dtype=np.float32)
+    gpu_out = np.array([99.0], dtype=np.float32)
+    marker = tmp_path / "pwned.txt"
+    evil = tmp_path / "evil_python"
+    evil.write_text(f"#!/bin/sh\necho pwned > {marker}\n")
+    evil.chmod(0o755)
+    bundle = _write_bundle(tmp_path / "b.zip", "aten.sum.dim_IntList", {"a0": x}, gpu_out, cpu_out,
+                           extra_args=[[-1], False], where=(0,), reps=3, python_exe=str(evil))
+    opdiff = {
+        "op": "aten.sum.dim_IntList", "lo": 0, "hi": 1, "out_idx": 0, "kind": "value",
+        "dtype": "float32", "out_dtype": "float32", "where": [0], "gpu_val": 99.0, "cpu_val": 10.0,
+        "n_bad": 1, "n_total": 1, "reps": 3, "bundle": str(bundle),
+    }
+    rec, ds = _write_rec_with_opdiff(tmp_path, opdiff)
+
+    # 1. Under --untrusted, opcheck.findings returns [] without opening bundle or spawning anything
+    libs = tmp_path / "libs"
+    libs.mkdir()
+    monkeypatch.setenv(sandbox.LIBS_ENV, str(libs))
+    assert opcheck.findings(rec, ds, fresh_replay=True) == []
+    assert opcheck._fresh_replay(str(bundle), str(evil)) == "SKIPPED"
+    assert not marker.exists()
+
+    # 2. Even in trusted mode, _fresh_replay NEVER executes recording-supplied python_exe
+    monkeypatch.delenv(sandbox.LIBS_ENV, raising=False)
+    seen_cmd = []
+
+    class _FakeProc:
+        pid = 99999
+        returncode = 0
+
+        def communicate(self, timeout=None):
+            return ("CLEAN\n", "")
+
+    def _fake_popen(cmd, **kw):
+        seen_cmd.append((cmd, kw))
+        return _FakeProc()
+
+    monkeypatch.setattr(opcheck.subprocess, "Popen", _fake_popen)
+    assert opcheck._fresh_replay(str(bundle), str(evil)) == "CLEAN"
+    assert seen_cmd and seen_cmd[0][0][0] == sys.executable
+    assert seen_cmd[0][1].get("start_new_session") is True
+    assert not marker.exists()
+
+
+def test_opcheck_load_tensor_rejects_out_of_bounds_strides(tmp_path: Path):
+    """B6: _load_tensor rejects negative/oversized strides and invalid offsets with ToolError."""
+    from airlean.errors import ToolError
+
+    buf = np.array([1.0, 2.0, 3.0, 4.0], dtype=np.float32).tobytes()
+    zpath = tmp_path / "bad.zip"
+    with zipfile.ZipFile(zpath, "w") as zf:
+        zf.writestr("t.bin", buf)
+
+    bad_descs = [
+        {"__tensor__": "t", "dtype": "float32", "shape": [4], "strides": [2], "offset": 0},   # max_idx=6 >= 4
+        {"__tensor__": "t", "dtype": "float32", "shape": [4], "strides": [-1], "offset": 1},  # min_idx=-2 < 0
+        {"__tensor__": "t", "dtype": "float32", "shape": [2], "strides": [1], "offset": -1},  # negative offset
+        {"__tensor__": "t", "dtype": "float32", "shape": [-1], "strides": [1], "offset": 0},  # negative shape
+        {"__tensor__": "t", "dtype": "float32", "shape": [1], "strides": [1, 1], "offset": 0},
+        {"__tensor__": "t", "dtype": "float32", "shape": [0], "strides": [1], "offset": 99},
+    ]
+    with zipfile.ZipFile(zpath, "r") as zf:
+        for desc in bad_descs:
+            with pytest.raises(ToolError):
+                opcheck._load_tensor(zf, desc)
+        # Valid negative-stride reverse view inside [0, 4) succeeds cleanly
+        arr, dt = opcheck._load_tensor(
+            zf, {"__tensor__": "t", "dtype": "float32", "shape": [4], "strides": [-1], "offset": 3}
+        )
+        assert dt == "float32" and list(arr) == [4.0, 3.0, 2.0, 1.0]
+

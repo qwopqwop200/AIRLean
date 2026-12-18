@@ -147,3 +147,52 @@ def test_recorder_truncates_torn_trailing_line_before_appending(tmp_path: Path):
     assert parsed[0]["what"] == "seed"
     assert any(p.get("phase") == "start" for p in parsed)
     assert any(p.get("phase") == "exit" for p in parsed)
+
+
+def test_rotated_note_is_recorded_in_meta_images_and_coverage_notes(tmp_path: Path):
+    """R2: a `{"phase":"note","what":"rotated","path":...}` line is treated like `airlean:rotated`."""
+    import json
+    from airlean import recording
+
+    rec = tmp_path / "seg0.jsonl"
+    rec.write_text("", encoding="utf-8")
+    Path(f"{rec}.meta.jsonl").write_text(
+        json.dumps({"pid": 42, "epoch": 1, "phase": "start", "format": "airlean-recording",
+                    "format_version": "2.5", "dispatches": 0, "command_buffers": 0}) + "\n"
+        + json.dumps({"pid": 42, "epoch": 1, "phase": "note", "what": "rotated",
+                      "path": str(tmp_path / "seg1.jsonl")}) + "\n"
+        + json.dumps({"pid": 42, "epoch": 1, "phase": "exit", "dispatches": 0, "command_buffers": 0}) + "\n",
+        encoding="utf-8",
+    )
+    imgs = recording.meta_images(str(rec), [])
+    assert imgs[(42, 1)]["rotated"] == [str(tmp_path / "seg1.jsonl")]
+    notes = recording.recorder_notes(imgs, recording.recorder_counts([], imgs))
+    assert any("seg1.jsonl" in n for n in notes)
+
+
+@pytest.mark.gpu
+def test_recorder_preserves_python_sigint_handler_and_keyboard_interrupt(tmp_path: Path):
+    """B7: recording leaves SIGINT untouched so Python installs default_int_handler and Ctrl-C
+    runs KeyboardInterrupt / finally blocks instead of reporting a crash."""
+    dylib = ensure_built()
+    rec = tmp_path / "sigint.jsonl"
+    env = recorder_env(rec, os.environ.copy(), dylib=dylib, snapshot=True)
+    prog = (
+        "import os, signal\n"
+        "assert signal.getsignal(signal.SIGINT) is signal.default_int_handler, signal.getsignal(signal.SIGINT)\n"
+        "fin = False\n"
+        "try:\n"
+        "    os.kill(os.getpid(), signal.SIGINT)\n"
+        "except KeyboardInterrupt:\n"
+        "    print('CAUGHT_KI', flush=True)\n"
+        "finally:\n"
+        "    fin = True\n"
+        "    print('FINALLY_OK', flush=True)\n"
+        "assert fin\n"
+    )
+    r = subprocess.run([sys.executable, "-c", prog], env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "CAUGHT_KI" in r.stdout and "FINALLY_OK" in r.stdout
+    meta_text = Path(f"{rec}.meta.jsonl").read_text(encoding="utf-8")
+    assert '"phase":"crashed"' not in meta_text
+

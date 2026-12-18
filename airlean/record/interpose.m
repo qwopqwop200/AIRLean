@@ -2631,8 +2631,8 @@ static BufRegEntry *g_bufreg = NULL;
 static size_t g_bufreg_n = 0, g_bufreg_cap = 0, g_bufreg_dead = 0;
 static BOOL g_bufreg_dirty = NO;
 static _Atomic uint64_t g_va_lo = 0, g_va_hi = 0;  // bounds of registered buffer GPU addresses
-static NSMutableDictionary *g_extents;  // NSNumber(MTLBuffer ptr) -> @[refcount, nbytes] (tensor extents)
-static NSMutableDictionary *g_ranges;   // NSNumber(MTLBuffer ptr) -> NSMutableArray of @[lo, hi]
+static NSMutableDictionary *g_extents;  // NSNumber(MTLBuffer ptr) -> @[refcount, nbytes, uid, addr, len]
+static NSMutableDictionary *g_ranges;   // NSNumber(MTLBuffer ptr) -> NSMutableArray of @[lo, hi, uid, addr, len]
 static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMutableDictionary *bb);
 @interface RecBufTag : NSObject { @public uint64_t addr; const void *ptr; long uid; _Atomic long gen; BOOL nocopy; RecBufRef *ref; } @end
 static void buffer_released(long uid, const void *ptr, NSString *how);
@@ -2640,6 +2640,11 @@ static void buffer_released(long uid, const void *ptr, NSString *how);
 - (void)dealloc {
     buffer_released(uid, ptr, @"free");   // inside the buffer's dealloc: the exact moment
     LOCK;
+    if (ptr) {
+        NSNumber *k = @((uintptr_t)ptr);
+        if (g_extents) [g_extents removeObjectForKey:k];
+        if (g_ranges) [g_ranges removeObjectForKey:k];
+    }
     if (ref && !ref->dead) {
         ref->dead = YES;
         g_bufreg_dead++;
@@ -2648,6 +2653,35 @@ static void buffer_released(long uid, const void *ptr, NSString *how);
     UNLOCK;
 }
 @end
+// Called under LOCK: look up the live buffer metadata for a raw MTLBuffer pointer without
+// dereferencing it, so stale extent/range entries cannot survive buffer address reuse.
+static long bufreg_live_meta_locked(unsigned long long buf, uint64_t *outAddr, NSUInteger *outLen) {
+    const void *p = (const void *)(uintptr_t)buf;
+    for (size_t i = g_bufreg_n; i > 0; i--) {
+        BufRegEntry *e = &g_bufreg[i - 1];
+        if (e->ptr != p) continue;
+        RecBufRef *r = (__bridge RecBufRef *)e->ref;
+        if (r && !r->dead) {
+            if (outAddr) *outAddr = e->addr;
+            if (outLen) *outLen = r->len;
+            return e->uid;
+        }
+    }
+    if (outAddr) *outAddr = 0;
+    if (outLen) *outLen = 0;
+    return 0;
+}
+static const void *kTag = &kTag;
+static BOOL extent_matches_buf_locked(id<MTLBuffer> b, NSArray *entry, NSUInteger uidIdx) {
+    if (!entry || entry.count < uidIdx + 3) return YES;
+    long uid = [entry[uidIdx] longValue];
+    if (!uid) return YES;
+    RecBufTag *t = objc_getAssociatedObject(b, kTag);
+    if (!t || t->uid != uid) return NO;
+    uint64_t addr = [entry[uidIdx + 1] unsignedLongLongValue];
+    NSUInteger len = (NSUInteger)[entry[uidIdx + 2] unsignedLongLongValue];
+    return (!addr || t->addr == addr) && (!len || b.length == len);
+}
 static int bufreg_cmp(const void *a, const void *b) {
     const BufRegEntry *x = (const BufRegEntry *)a, *y = (const BufRegEntry *)b;
     if (x->addr != y->addr) return x->addr < y->addr ? -1 : 1;
@@ -2736,7 +2770,6 @@ static void bufreg_query_rec(size_t lo, size_t hi, uint64_t v,
         bufreg_query_rec(m + 1, hi, v, outBufs, outBases, outUids, outCount, maxOut);
     }
 }
-static const void *kTag = &kTag;
 static BOOL guard_buf_info(id buf, uint64_t *outUid) {
     RecBufTag *tag = objc_getAssociatedObject(buf, kTag);
     if (!tag) return NO;
@@ -3140,7 +3173,7 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
     if (g_extents) {
         LOCK;
         NSArray *ex = g_extents[@((uintptr_t)(__bridge void *)b)];
-        if (ex && [ex[1] unsignedLongLongValue] <= alloc) {
+        if (ex && extent_matches_buf_locked(b, ex, 2) && [ex[1] unsignedLongLongValue] <= alloc) {
             bb[@"extent"] = @[@0, ex[1]];
             bb[@"extent_src"] = @"torch-input";
         }
@@ -3256,7 +3289,7 @@ static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind,
             if (g_extents) {
                 LOCK;
                 NSArray *ex = g_extents[@((uintptr_t)(__bridge void *)b)];
-                if (ex && [ex[1] unsignedLongLongValue] <= b.length) {
+                if (ex && extent_matches_buf_locked(b, ex, 2) && [ex[1] unsignedLongLongValue] <= b.length) {
                     [sig appendFormat:@"e%@", ex[1]];
                     has_ext = YES;
                 }
@@ -3265,6 +3298,7 @@ static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind,
             if (!has_ext && g_ranges) {
                 LOCK;
                 for (NSArray *r in [g_ranges[@((uintptr_t)(__bridge void *)b)] reverseObjectEnumerator]) {
+                    if (!extent_matches_buf_locked(b, r, 2)) continue;
                     unsigned long long lo = [r[0] unsignedLongLongValue], hi = [r[1] unsignedLongLongValue];
                     if (lo <= e->offs[i] && e->offs[i] < hi && hi <= b.length) {
                         [sig appendFormat:@"a%llu:%llu", lo, hi];
@@ -7963,10 +7997,14 @@ __attribute__((visibility("default"))) void mtlrec_extent_push(unsigned long lon
     @autoreleasepool {
         LOCK;
         if (!g_extents) g_extents = [NSMutableDictionary new];
+        uint64_t baddr = 0;
+        NSUInteger blen = 0;
+        long buid = bufreg_live_meta_locked(buf, &baddr, &blen);
         NSArray *e = g_extents[@(buf)];
-        long n = e ? [e[0] longValue] : 0;
-        unsigned long long nb = e ? MAX([e[1] unsignedLongLongValue], nbytes) : nbytes;
-        g_extents[@(buf)] = @[@(n + 1), @(nb)];
+        BOOL same = e && (e.count < 3 || [e[2] longValue] == buid);
+        long n = same ? [e[0] longValue] : 0;
+        unsigned long long nb = same ? MAX([e[1] unsignedLongLongValue], nbytes) : nbytes;
+        g_extents[@(buf)] = @[@(n + 1), @(nb), @(buid), @(baddr), @(blen)];
         UNLOCK;
     }
 }
@@ -7979,7 +8017,7 @@ __attribute__((visibility("default"))) void mtlrec_extent_pop(unsigned long long
         if (e) {
             long n = [e[0] longValue] - 1;
             if (n <= 0) [g_extents removeObjectForKey:@(buf)];
-            else g_extents[@(buf)] = @[@(n), e[1]];
+            else g_extents[@(buf)] = @[@(n), e[1], e.count > 2 ? e[2] : @0, e.count > 3 ? e[3] : @0, e.count > 4 ? e[4] : @0];
         }
         UNLOCK;
     }
@@ -8623,9 +8661,12 @@ __attribute__((visibility("default"))) void mtlrec_extent_range(unsigned long lo
     @autoreleasepool {
         LOCK;
         if (!g_ranges) g_ranges = [NSMutableDictionary new];
+        uint64_t baddr = 0;
+        NSUInteger blen = 0;
+        long buid = bufreg_live_meta_locked(buf, &baddr, &blen);
         NSMutableArray *a = g_ranges[@(buf)];
         if (!a) g_ranges[@(buf)] = a = [NSMutableArray array];
-        [a addObject:@[@(offset), @(offset + nbytes)]];
+        [a addObject:@[@(offset), @(offset + nbytes), @(buid), @(baddr), @(blen)]];
         UNLOCK;
     }
 }
@@ -8644,9 +8685,10 @@ static void range_extent(id<MTLBuffer> b, NSUInteger off, NSUInteger alloc, NSMu
     if (!g_ranges) return;
     LOCK;
     for (NSArray *r in [g_ranges[@((uintptr_t)(__bridge void *)b)] reverseObjectEnumerator]) {
+        if (!extent_matches_buf_locked(b, r, 2)) continue;
         unsigned long long lo = [r[0] unsignedLongLongValue], hi = [r[1] unsignedLongLongValue];
         if (lo <= off && off < hi && hi <= alloc) {
-            bb[@"extent"] = r;
+            bb[@"extent"] = @[r[0], r[1]];
             bb[@"extent_src"] = @"annotation";
             break;
         }
@@ -8738,7 +8780,8 @@ __attribute__((visibility("default"))) int mtlrec_rotate(const char *path) {
                 pthread_mutex_unlock(&g_blob_lock);
                 return -1;
             }
-            if (g_npend == 0 && !g_pend_lost && atomic_load(&g_handlers) == 0) break;   // keeps the locks
+            if (g_npend == 0 && !g_pend_lost && atomic_load(&g_handlers) == 0 &&
+                atomic_load(&g_active_cbs) == 0 && g_opaque == 0) break;   // keeps the locks
             UNLOCK;
             pthread_mutex_unlock(&g_blob_lock);
             if (i >= 500) return -2;
@@ -8997,7 +9040,7 @@ __attribute__((constructor)) static void mtlrec_init(void) {
             term = (struct sigaction){.sa_handler = on_sigterm};
             sigaction(SIGTERM, &term, NULL);
         }
-        static const int crash_sigs[] = {SIGABRT, SIGSEGV, SIGBUS, SIGINT, SIGHUP};
+        static const int crash_sigs[] = {SIGABRT, SIGSEGV, SIGBUS};
         for (size_t i = 0; i < sizeof(crash_sigs) / sizeof(crash_sigs[0]); i++) {
             struct sigaction cur;
             if (!sigaction(crash_sigs[i], NULL, &cur) && cur.sa_handler == SIG_DFL) {

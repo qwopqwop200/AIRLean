@@ -15,14 +15,17 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import signal
 import subprocess
+import sys
 import zipfile
 from pathlib import Path
 from typing import Optional
 
 import numpy as np
 
-from . import observed
+from . import observed, sandbox
 from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 from .errors import ToolError
 from .fuzz import dtypes as D
@@ -48,14 +51,35 @@ _NP_DTYPES = {
 
 def _load_tensor(zf: zipfile.ZipFile, desc: dict) -> tuple[np.ndarray, str]:
     """Reconstruct a logical NumPy array with exact strides/offset from a `.zip` bundle entry."""
-    raw = zf.read(f"{desc['__tensor__']}.bin")
+    tname = str(desc["__tensor__"])
+    raw = zf.read(f"{tname}.bin")
     dt = desc["dtype"]
+    if dt != "bfloat16" and dt not in _NP_DTYPES:
+        raise ToolError(f"opcheck bundle tensor {tname!r}: unsupported dtype {dt!r}")
     shape = tuple(int(s) for s in desc["shape"])
     strides = tuple(int(s) for s in desc["strides"])
     offset = int(desc["offset"])
+    itemsize = 2 if dt == "bfloat16" else np.dtype(_NP_DTYPES[dt]).itemsize
+    if len(shape) != len(strides) or offset < 0 or any(s < 0 for s in shape):
+        raise ToolError(
+            f"opcheck bundle tensor {tname!r}: invalid shape/strides/offset "
+            f"({shape!r}, {strides!r}, {offset!r})"
+        )
+    n_elems = len(raw) // itemsize
+    if 0 not in shape:
+        min_idx = offset + sum((d - 1) * st for d, st in zip(shape, strides) if st < 0)
+        max_idx = offset + sum((d - 1) * st for d, st in zip(shape, strides) if st > 0)
+        if min_idx < 0 or max_idx >= n_elems:
+            raise ToolError(
+                f"opcheck bundle tensor {tname!r}: element range [{min_idx}, {max_idx}] "
+                f"out of bounds for buffer of {n_elems} elements"
+            )
+    elif offset > n_elems:
+        raise ToolError(
+            f"opcheck bundle tensor {tname!r}: offset {offset} out of bounds for {n_elems} elements"
+        )
     if dt == "bfloat16":
         u16 = np.frombuffer(raw, dtype=np.uint16)
-        itemsize = 2
         view_u16 = np.lib.stride_tricks.as_strided(
             u16[offset:], shape=shape, strides=tuple(s * itemsize for s in strides), writeable=False
         )
@@ -63,7 +87,6 @@ def _load_tensor(zf: zipfile.ZipFile, desc: dict) -> tuple[np.ndarray, str]:
         return np.array(f32, dtype=np.float64), "bfloat16"
     np_dt = _NP_DTYPES[dt]
     flat = np.frombuffer(raw, dtype=np_dt)
-    itemsize = np.dtype(np_dt).itemsize
     view = np.lib.stride_tricks.as_strided(
         flat[offset:], shape=shape, strides=tuple(s * itemsize for s in strides), writeable=False
     )
@@ -350,17 +373,40 @@ with zipfile.ZipFile(path, "r") as zf:
 """
 
 
-def _fresh_replay(bundle_path: str, python_exe: str, timeout: float = 30.0) -> str:
-    """Replay the recorded op mismatch in a clean fresh subprocess (no recorder dylib)."""
-    if not bundle_path or not python_exe or not Path(bundle_path).is_file() or not Path(python_exe).is_file():
+def _fresh_replay(bundle_path: str, python_exe: str = "", timeout: float = 30.0) -> str:
+    """Replay the recorded op mismatch in a clean fresh subprocess (no recorder dylib).
+
+    Never executes a recording-supplied `python_exe`: always runs under the current interpreter
+    with a scrubbed environment in its own process group so timeouts reap child processes.
+    """
+    _ = python_exe
+    if sandbox.untrusted() or not bundle_path or not Path(bundle_path).is_file():
         return "SKIPPED"
     try:
-        p = subprocess.run([python_exe, "-c", _FRESH_SCRIPT, bundle_path],
-                           capture_output=True, text=True, timeout=timeout)
-        out = (p.stdout or "").strip().splitlines()
-        return out[-1].strip() if p.returncode == 0 and out else "ERROR"
-    except (OSError, subprocess.TimeoutExpired):
+        proc = subprocess.Popen(
+            [sys.executable, "-c", _FRESH_SCRIPT, bundle_path],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=sandbox.scrub_env(allow_airlean=True),
+            start_new_session=True,
+        )
+    except OSError:
         return "ERROR"
+    try:
+        stdout, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        return "ERROR"
+    out = (stdout or "").strip().splitlines()
+    return out[-1].strip() if proc.returncode == 0 and out else "ERROR"
 
 
 def _kernel_for_range(ds: list[Dispatch], lo: int, hi: int, fallback: str,
@@ -392,7 +438,7 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
     `verdictcheck` `observed` `"fuzz"` confirms the gate. Benign rounding differences (`within`)
     are dismissed; unmodelled or `unchecked` CPU differences remain `SUSPECT`.
     """
-    if not rec:
+    if not rec or sandbox.untrusted():
         return []
     out: list[Finding] = []
     by_key: dict[tuple, int] = {}

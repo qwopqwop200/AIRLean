@@ -24,6 +24,7 @@ import json
 import os
 import platform
 import subprocess
+import threading
 from pathlib import Path
 from typing import Optional
 
@@ -308,7 +309,7 @@ def put(key: Optional[str], part: str, value: dict) -> None:
     e = get(key)
     e[part] = value
     p.parent.mkdir(parents=True, exist_ok=True)
-    tmp = p.with_name(f"{p.name}.{os.getpid()}.tmp")
+    tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
     tmp.write_text(json.dumps(e))
     os.replace(tmp, p)
 
