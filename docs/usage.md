@@ -27,37 +27,23 @@ GPU operations across launches.
 
 ## Install
 
-The [README's quick start](../README.md#quick-start) installs the macOS arm64 wheel (which
-bundles the 12 prebuilt Lean executables, so elan is not needed):
-
-```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python airlean
-.venv/bin/airlean doctor --probes
-.venv/bin/airlean demo
-```
-
-From a source checkout (needs elan):
-
-```bash
-uv venv --python 3.12 .venv
-uv pip install --python .venv/bin/python -e . "mlx==0.32.4"
-.venv/bin/airlean setup --lean          # the Lean executables (needs elan)
-.venv/bin/airlean doctor --probes
-```
+Follow the [README quick start](../README.md#quick-start) to install the prebuilt macOS arm64
+wheel (which bundles the 12 Lean executables and CaDiCaL, so elan is not needed) or build from a
+source checkout with `airlean setup --lean`.
 
 Install the libraries you want to analyse (`mlx`, `torch`) into the same venv, and use
-`-e ".[test]"` instead of `-e .` to run AIRLean's own tests. The recorder is injected with
-`DYLD_INSERT_LIBRARIES`, which macOS ignores for the SIP-protected system Python
+`-e ".[test]"` instead of `-e .` in a checkout to run AIRLean's own tests. The recorder is
+injected with `DYLD_INSERT_LIBRARIES`, which macOS ignores for the SIP-protected system Python
 (`/usr/bin/python3`) and for binaries signed with the hardened runtime; use a Python from
 Homebrew, uv or conda. `check` and `record` refuse such an interpreter with a usage error
 (exit 2) that says so.
 
 **Lean executables.** Lean decides every verdict, so every analysis needs the Lean
-executables. In a source checkout, `airlean setup --lean` builds them with elan: the proofs and
-the 12 executables `airlean doctor` lists, the same targets as `lake build` in `lean/`. Run it
-once, and again after `lean/` changes; a run whose executable is missing or stale stops with
-exit 4 and names that command. `lean/lakefile.toml` defines 11 more executables, which are test
+executables. In a source checkout, `airlean setup --lean` builds them with elan (~168k lines of
+Lean, ~2.6 GB in `lean/.lake`): the proofs and the 12 executables `airlean doctor` lists, the
+same targets as `lake build` in `lean/`. Run it once, and again after `lean/` changes; a run whose
+executable is missing or stale stops with exit 4 and names that command. `lean/lakefile.toml`
+defines 11 more executables, which are test
 drivers: the tests that need one build it (`cd lean && lake build NAME` builds one by hand).
 
 **Wheels.** The macOS arm64 wheel (`scripts/build_wheel.py`, built by

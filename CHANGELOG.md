@@ -88,8 +88,7 @@ Untagged pre-1.0 development snapshot on `main` prior to the `1.0.0` release. It
   ([docs/lean.md](docs/lean.md)); a finding no Lean checker confirms is SUSPECT. How AIRLean's
   own results are checked is in [docs/validation.md](docs/validation.md).
 
-Before 1.0.0 the contracts of [docs/compat.md](docs/compat.md#stability) may still change; each
-change will be listed here.
+Prior to `1.0.0`, stability contracts were not yet frozen.
 
 ### Changes to findings
 

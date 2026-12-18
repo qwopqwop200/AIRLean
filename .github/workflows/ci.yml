@@ -52,10 +52,8 @@ jobs:
           test: false
           lint: false
           use-mathlib-cache: false
-      - name: Pre-publish hygiene audit
-        run: python3 scripts/prepublish_audit.py
       - name: Pre-flight
-        # ruff, the fast suite on Python 3.11 and 3.13, recorder sanitizers and analyzer
+        # ruff, uv.lock, lean_forbidden, AxiomAudit, prepublish_audit, fast suite (3.11/3.13), recorder sanitizers
         run: scripts/preflight.sh
 
   fuzz-fp-guards:

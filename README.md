@@ -38,6 +38,8 @@ flowchart LR
     V --> O["CONFIRMED / DEFINITE + Coverage"]
 ```
 
+<sub>Additional stages feed into the same Lean verdict deciders: Stage C (`--symbolic` all-threads SAT check), Stage D (`--diffexec` GPU-vs-interpreter differential execution), inter-dispatch hazard/API ordering checks, and the API-level differential fuzzer.</sub>
+
 1. **Real GPU replay (Stage A):** runs under Metal's shader validation layer (catching OOB memory
    accesses) and repeats launches with identical inputs (catching nondeterministic races).
 2. **Lean 4 AIR evaluator (Stage B):** interprets Apple's compiled LLVM IR from the shipped library
@@ -73,10 +75,11 @@ silent) were reproduced through the library's public API in a fresh process.
 
 ## Quick start
 
-**Requirements:** Apple Silicon Mac running **macOS 15+** (`macosx_15_0_arm64` wheel) with Xcode,
-and Python 3.11+ from Homebrew, uv, or conda (the system `/usr/bin/python3` is SIP-protected and
-cannot be recorded). The macOS arm64 wheel bundles the 12 Lean 4 runtime executables and CaDiCaL,
-so **no elan or Lean install is needed**.
+**Requirements:** Apple Silicon Mac with Xcode and Python 3.11+ from Homebrew, uv, or conda (the
+system `/usr/bin/python3` is SIP-protected and cannot be recorded). The prebuilt wheel
+(`macosx_15_0_arm64`) loads on **macOS 15+**, supports the current and previous major macOS
+releases, and is hardware-validated on **Apple M4 Pro / macOS 27.2** ([docs/compat.md](docs/compat.md)).
+It bundles the 12 Lean 4 runtime executables and CaDiCaL, so **no elan or Lean install is needed**.
 
 1. **Install the Metal toolchain** (Xcode 26+ downloads it separately; skip if
    `xcrun metal --version` already works):
@@ -95,7 +98,8 @@ so **no elan or Lean install is needed**.
    Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install airlean`.
 
    To install from a source checkout instead (needs [elan](https://github.com/leanprover/elan),
-   `brew install elan-init`):
+   `brew install elan-init`; first `airlean setup --lean` builds ~168k lines of Lean and uses
+   ~2.6 GB in `lean/.lake`):
 
    ```bash
    git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
@@ -245,8 +249,20 @@ The llama.cpp run hit the default 1 GiB snapshot budget (`AIRLEAN_RECORD_MAX_BYT
 426 of 438 launches were recorded and analysed without buffer snapshots; raise
 `AIRLEAN_RECORD_MAX_BYTES` for full snapshots on larger models.
 
-## Limitations
+## Stability & limitations
 
+**1.x stability:** CLI commands and flags, exit codes (`0`–`4`), `findings-v1` and auxiliary JSON
+schemas, recording format `2.x` readability, the Python API, the `pytest --airlean*` plugin
+options, and the public `mtlrec_*` C exports stay backward-compatible across `1.x`
+([docs/compat.md](docs/compat.md#stability)). Verdicts themselves are not frozen (bug fixes and
+false-positive demotions ship in patch releases), and the 15 `--preview` checkers stay capped at
+`SUSPECT` by default until graduated in a `1.x` minor release.
+
+- **Single validated hardware build:** hardware-measured rules and bit-exact GPU agreement have
+  only been validated on **Apple M4 Pro / macOS 27.2**. On other Apple Silicon chips (M1–M3, M5)
+  or macOS builds, `hwGate` caps findings resting on measured rules at `SUSPECT` while
+  specification-only rules stay `DEFINITE`/`CONFIRMED`. To help expand the tested matrix, run
+  `airlean selftest --share` and open a hardware validation report.
 - **Recorded executions only:** findings apply to the shapes and launch configs that actually ran
   (the differential fuzzer explores unseen shapes).
 - **Apple system kernels, Metal 4 tensors & textures:** MPS/MPSGraph kernels get GPU replay only

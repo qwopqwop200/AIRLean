@@ -43,7 +43,9 @@ airlean doctor         # whether each of them is built and current
 cd lean && lake build NAME   # one test-only executable or the generator
 ```
 
-`lean/` is a Lake project on Lean 4.34.1 with no dependency beyond Lean core (no Mathlib).
+`lean/` is a Lake project on Lean 4.34.1 (~168k lines across ~240 files; a cold `lake build`
+takes several minutes on Apple Silicon and uses ~2.6 GB in `lean/.lake`) with no dependency beyond
+Lean core (no Mathlib).
 [lean/README.md](../lean/README.md) lists all 23 `lean_exe` targets:
 
 - **12 runtime deciders** (`airlean.leanexe.EXES`, the lakefile's `defaultTargets`, built by
@@ -267,7 +269,7 @@ sections give the definitions and the remaining theorems.
 | `Sem/GroupSpec.lean` | `eval_loop_run`, `eval_sched_indep` | The same for the evaluator's threads (`Sem/GroupEval.lean`: the evaluator with thread-private memory, every shared access a scheduler request): a clean run with an exclusive table is `Phases.Run` of the model whose thread step is the evaluator's, and every clean run under any schedule ends with the same thread states (registers, private memory, collective marks) and memory. |
 | `Sem/GroupSpec.lean` | `raceFree_of_table`, `tableExcl_iff`, `load_steps`, `store_steps`, `act_sim`, `fireSg_sim`, `fireBarrier_sim` | The steps: footprints recorded in the scheduler's table give `Phases.RaceFree`; a load or store of `n` bytes is `n` byte steps of the model; each scheduler move (request, collective firing, barrier) is a run of model steps. |
 | `Progress.lean` | `obe_terminates`, `obe_hang`, `obe_hang_needs_all` | Threadgroups launched in index order, at most `C` resident: if every spin-wait is released by an earlier threadgroup (or earlier inside its own), every execution finishes for every `C ≥ 1`; if `C` consecutive threadgroups each wait for a later one beyond them, none does; one threadgroup waiting for a later one is not enough for a hang. |
-| `BenignRaces.lean` | `final_unique_of_agree`, `flush_sound`, `pairwise_sound`, `recNew_last` | Plain writes to one word in one interval: if every writer's last value of each byte agrees, every interleaving of the same per-thread writes ends with the same word; `flush_ww`'s and `_same_value`'s checks on records that keep each thread's own last value per byte imply that. |
+| `BenignRaces.lean` | `final_unique_of_agree`, `flush_sound`, `pairwise_sound`, `recNew_last` | Plain writes to one word in one interval: if every writer's last value of each byte agrees, every interleaving of the same per-thread writes ends with the same word; `flush_ww`'s and `_same_value`'s checks on records that keep each thread's own last value per byte imply that. *(Note: the runtime `benign` label emitted by `Sem/RaceDet.lean` and consumed by `analyze.dismiss_benign_races` is tested against this model rather than proved end-to-end.)* |
 | `BenignRaces.lean` | `word_snap_unsound`, `word_snap_fixed` | With the whole word as a thread's snapshot, `flush_ww` calls a two-thread byte race benign whose two interleavings end differently; the per-byte snapshot rejects it. |
 | `BenignRaces.lean` | `tas_final`, `tas_old_value_differs` | Any number of plain `if (p(flag)) flag = K;` instances, the loaded value used for nothing else: every complete interleaving ends with the flag `if p x0 then K else x0`. An instance that kept the loaded value ends differently in two schedules. |
 | `Sem/GroupAll.lean` | `star_istart`, `raceFree_suffix`, `run_istart`, `exec_raceFree`, `loop_raceFree_all`, `tableExclB_iff` | If one execution passes `RaceFree` in every barrier interval (`Phases.Run`), every execution of every interval from every interval start of every execution passes it: no schedule has a race. For the scheduler: after one clean run whose table passes `TableExcl` (`tableExclB`), no execution of the threadgroup under any schedule has a race. |
@@ -606,7 +608,15 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
 A finding that depends on one of these items is SUSPECT for now ("SUSPECT by design", second
 table).
 
-- **Remaining monitor and finder pieces:** vector, aggregate, `mfast`, flat `MemSh`, `loadSh`/`storeSh`/`callWrites`, `CollSh`, `partOp`/`partVal` for `ashr`, direct-mode access sets (`Run.hzRec`/`Run.access`), `flush`/`finalize`/`barrierCheck`, `fnext` (`Sem/FinderSoundFnext.lean`), `Tensor` free-monad parametricity (`Sem/Tensor.lean`: `anyCall_preserves`, `runMatmul_preserves`, `runConv_preserves`), `tport_hz_mono`/`tport_defOK`, `tensorStep`/`tensorRun`, and `runTgStep`/`runTg` with zero external `fnext`/`Tensor` hypotheses are now proved (`Sem/ShadowSound.lean`, `Sem/MemShadowSound.lean`, `Sem/FinderSoundFnext.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`), and `Sem/EvalModel.lean` builds a `TaintNIFull.Sem` instance from `Eval` + `Concrete.ops` with single-function simulation and `bitsMon` noninterference. Still tested only (not proved): executable root/may-write tables (`taintDescs`, `taintRoots`, `FnInfo.regionWrites`), calls and frames, `MemSh` overlay mode (`ov = some _`), parallel-TG access-set log mode (`log = some _`), the race detector (`RaceDet`), and end-to-end induction over `mstep`.
+- **Monitor and finder pieces still tested only (not proved):** executable root/may-write tables
+  (`taintDescs`, `taintRoots`, `FnInfo.regionWrites`), calls and frames, `MemSh` overlay mode
+  (`ov = some _`), parallel-TG access-set log mode (`log = some _`), the race detector
+  (`Sem/RaceDet.lean`, including its runtime `benign` race labels), and end-to-end induction over
+  `mstep`. *(Already proved in `Sem/ShadowSound.lean`, `Sem/MemShadowSound.lean`,
+  `Sem/FinderSoundFnext.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`, `Sem/Tensor.lean`,
+  and `Sem/EvalModel.lean`: vector, aggregate, `mfast`, flat `MemSh`, `loadSh`/`storeSh`/`callWrites`,
+  `CollSh`, `partOp`/`partVal` for `ashr`, direct-mode access sets, `flush`/`finalize`/`barrierCheck`,
+  `fnext`, `Tensor` parametricity, `runTgStep`/`runTg`, and single-function `Eval` simulation.)*
 - **Results of searches no decider checks:** the stage B report of a launch, which the coverage
   block counts, and the evaluator's values the NaN and precision searches report (`Nan/Run.lean`).
   By contrast, `race-relaxed-flag`, `race-texture`, `simdgroup-barrier-divergence`, `hazard-sem`,

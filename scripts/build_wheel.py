@@ -22,10 +22,12 @@ import datetime
 import hashlib
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
 
@@ -156,6 +158,34 @@ def resolve_source_date_epoch(repo: Path = REPO) -> int:
     return 1735689600  # 2025-01-01T00:00:00Z fallback
 
 
+REPO_URL = "https://github.com/qwopqwop200/AIRLean"
+RAW_URL = "https://raw.githubusercontent.com/qwopqwop200/AIRLean"
+
+
+def rewrite_readme_for_pypi(text: str, ref: str) -> str:
+    """Rewrite relative Markdown/HTML links and image srcs in README.md to absolute GitHub URLs
+    so PyPI's project page renders every link and image without breaking local repo links."""
+    def _is_rel(url: str) -> bool:
+        return bool(url) and not url.startswith(("http://", "https://", "mailto:", "#"))
+
+    def _abs_link(url: str) -> str:
+        return f"{REPO_URL}/blob/{ref}/{url.lstrip('./')}" if _is_rel(url) else url
+
+    def _abs_raw(url: str) -> str:
+        return f"{RAW_URL}/{ref}/{url.lstrip('./')}" if _is_rel(url) else url
+
+    # Markdown links/images: ![alt](url) or [text](url)
+    def _md_sub(m: re.Match) -> str:
+        bang, label, url = m.group(1), m.group(2), m.group(3)
+        fn = _abs_raw if bang else _abs_link
+        return f"{bang}[{label}]({fn(url)})"
+
+    out = re.sub(r"(!?)\[([^\]]*)\]\(([^)\s]+)\)", _md_sub, text)
+    out = re.sub(r'src="([^"]+)"', lambda m: f'src="{_abs_raw(m.group(1))}"', out)
+    out = re.sub(r'href="([^"]+)"', lambda m: f'href="{_abs_link(m.group(1))}"', out)
+    return out
+
+
 def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
     """Rewrite `wheel_path` with sorted entries, deterministic DOS timestamp from
     `SOURCE_DATE_EPOCH`, normalized UNIX permissions, and fresh RECORD digests so repeated
@@ -227,6 +257,11 @@ def main(argv: list) -> int:
                 (src / f).parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(REPO / f, src / f)
                 os.utime(src / f, (epoch, epoch))
+        if (src / "README.md").is_file() and (src / "pyproject.toml").is_file():
+            ver = tomllib.loads((src / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+            rewritten = rewrite_readme_for_pypi((src / "README.md").read_text(encoding="utf-8"), f"v{ver}")
+            (src / "README.md").write_text(rewritten, encoding="utf-8")
+            os.utime(src / "README.md", (epoch, epoch))
         try:
             bundle(src / "airlean" / "_lean")
         except ToolError as e:
