@@ -182,6 +182,25 @@ theorem tierFieldOk_v2_sound {f : Json} (h : tierFieldOk true f = true) :
   · cases h
   · cases h
 
+/-- Pure provenance check: every v2 certificate for a `metallib` launch must explicitly bind a
+non-empty `bitcode_sha256` digest so AIR/bitcode substitution or stripped provenance fails closed. -/
+def metallibBitcodeRequiredOk (v2 : Bool) (libKind : String) (cert : Json) : Bool :=
+  if v2 && libKind == "metallib" then
+    match get? cert "bitcode_sha256" with
+    | some (.str s) => !s.isEmpty
+    | _ => false
+  else true
+
+theorem metallibBitcodeRequiredOk_v2_sound {cert : Json}
+    (h : metallibBitcodeRequiredOk true "metallib" cert = true) :
+    ∃ s, get? cert "bitcode_sha256" = some (.str s) ∧ s.isEmpty = false := by
+  unfold metallibBitcodeRequiredOk at h
+  simp only [Bool.true_and, beq_self_eq_true, ↓reduceIte] at h
+  split at h
+  · rename_i s hs
+    exact ⟨s, hs, by simpa using h⟩
+  · cases h
+
 /-- Check one input entry against binding `b` of the recording. -/
 def checkInput (r : Recording) (v2 : Bool) (x : Json) (b : Binding) : CheckM Unit := do
   let w := s!"input buffer({b.index}) {b.bufferId}"
@@ -341,6 +360,8 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
     unchecked "the AIR differs from the certificate's"
   -- AIR provenance binding: for a metallib launch, bind the certificate and AIR file directly to
   -- the recorded library's bitcode (Rec/Metallib.lean, docs/lean.md "Trust base").
+  if !metallibBitcodeRequiredOk v2 d.libraryKind cert then
+    unchecked "metallib certificate omits bitcode_sha256"
   if d.libraryKind == "metallib" then
     let wantBc := match get? cert "bitcode_sha256" with | some (.str s) => some s | _ => none
     match d.libraryPath with
@@ -349,8 +370,7 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
       if libExists then
         match ← (Metallib.extractBitcode libPath d.kernel : IO _) with
         | .error e =>
-          -- Only enforce on real MTLB files or when the certificate pins bitcode_sha256.
-          if wantBc.isSome then unchecked s!"metallib bitcode check failed: {e}"
+          if v2 || wantBc.isSome then unchecked s!"metallib bitcode check failed: {e}"
         | .ok bc =>
           let gotBc := Sha256.hex (Sha256.hash bc)
           match wantBc with
@@ -367,10 +387,10 @@ def check (cert : Json) (recArg : Option String) (replay : Hook) : CheckM Unit :
             let hAir := Sha256.hex (Sha256.hash (Metallib.stripModuleId airBytes))
             if hDisasm != hAir then
               unchecked "the AIR file does not match the recorded metallib's bitcode"
-      else if wantBc.isSome then
+      else if v2 || wantBc.isSome then
         unchecked s!"the recorded metallib is gone: {libPath}"
     | none =>
-      if wantBc.isSome then unchecked "the recording names no metallib for bitcode_sha256"
+      if v2 || wantBc.isSome then unchecked "the recording names no metallib for bitcode_sha256"
   replay cert r d raw path
 
 /-- The verdict on a certificate; `recArg`: the recording, instead of the one it names;

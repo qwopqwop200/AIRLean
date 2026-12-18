@@ -635,6 +635,7 @@ end AxiomAudit
   AIRLean.Rec.DeciderCert.checkOverflowPure_verified
   AIRLean.Rec.Cert.inputBindingOk_sound
   AIRLean.Rec.Cert.tierFieldOk_v2_sound
+  AIRLean.Rec.Cert.metallibBitcodeRequiredOk_v2_sound
   AIRLean.Rec.Cert.extentEntryDiffer_v2_missing
   AIRLean.Rec.Sha256Proof.ch_eq
   AIRLean.Rec.Sha256Proof.maj_eq
