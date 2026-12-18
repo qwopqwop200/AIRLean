@@ -12,6 +12,7 @@ require a source checkout and are not part of the stable command line
   [large-stride oracle](#large-stride-oracle-32-bit-index-overflow),
   [boundary engine](#boundary-engine)
 - [`airlean fuzzsan`](#airlean-fuzzsan)
+- [`airlean fuzz-model`](#airlean-fuzz-model)
 - [Exit status of the tool commands](#exit-status-of-the-tool-commands)
 - [Tests](#tests)
 
@@ -167,7 +168,7 @@ taken as a hang: the worker is killed, the case is replayed with the same limit 
 stopping at the first hang), and the result is a SUSPECT finding of category `hang`. A death or
 hang gets a known-bug label when a signature in `airlean/fuzz/triage.py` covers it.
 
-A quarter of the ops in the `intify` class (such as `sum`, `cumsum`, `mean`, `matmul`, `addmm`,
+A quarter of each op's cases in the `intify` class (such as `sum`, `cumsum`, `mean`, `matmul`, `addmm`,
 convolutions, and scatter-add ops) use small-integer data whose sums
 are exact in any order; their float outputs must equal the float64 reference bit for bit
 (`Case.exact_ref`; tag `+int<R>` in the case description).
@@ -335,7 +336,7 @@ private names, secrets and e-mail addresses in a tree before it is published).
 ```
 
 Markers: `gpu` (Metal device), `corpus` (local data that is not committed: the paths given to
-the marker, `@pytest.mark.corpus(path, ...)`, by default `out/cache/air/mlx-head`), `slow`
+the marker, `@pytest.mark.corpus(path, ...)`, by default `out/cache/air/mlx-head/ll`), `slow`
 (more than ~30 s), `toolchain` (`xcrun metal`), `lean` (`lake`), `golden` (verdict snapshots,
 part of the fast suite). Tests whose requirement is missing are skipped automatically
 (`tests/conftest.py`); a test does not skip itself for missing data, so `-m "not corpus"` leaves

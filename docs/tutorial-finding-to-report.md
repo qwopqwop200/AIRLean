@@ -81,7 +81,7 @@ airlean check --json out/results/tutorial-fixed.json -- .venv/bin/python example
 airlean diff out/results/tutorial.json out/results/tutorial-fixed.json
 ```
 
-`airlean diff` exits `0` and lists the finding under `resolved findings`.
+`airlean diff` exits `0` and lists both `oob-read` findings under `resolved findings`.
 
 ## 6. Upstream report checklist
 

@@ -48,7 +48,7 @@ XCTEST="$(xcrun --find xctest)"
 airlean check --resign-copy -- "$XCTEST" /path/to/pkg/.build/debug/MyPkgPackageTests.xctest
 ```
 
-## 3. Xcode (`xcodebuild test`)
+## 3. Xcode (`xcodebuild build-for-testing`)
 
 Build for testing with ad-hoc signing and hardened runtime disabled (or use `--resign-copy` on
 the built app/test runner):
@@ -66,9 +66,10 @@ airlean check --resign-copy -- out/build/xcode/Build/Products/Debug/MyMetalApp.a
 ```
 
 To run inside Xcode's own Test action without leaving the IDE, print the recorder variables with
-`airlean env --out /tmp/xcode-metal.jsonl` and add `DYLD_INSERT_LIBRARIES`, `MTLREC_OUT`,
-`MTLREC_SNAPSHOT=1`, and `MTLREC_EVENTS=1` to your Scheme's **Test → Arguments → Environment
-Variables** (with **Disable Library Validation** or ad-hoc signing enabled), then run
+`airlean env --out /tmp/xcode-metal.jsonl` and add every `export`ed variable it prints
+(`DYLD_INSERT_LIBRARIES`, `MTLREC_OUT`, `MTLREC_SNAPSHOT`, `MTLREC_EVENTS`, `MTLREC_MAX_BYTES`,
+`MTLREC_AFTER`, `MTLREC_LIBDIR`) to your Scheme's **Test → Arguments → Environment Variables**
+(with **Disable Library Validation** or ad-hoc signing enabled), then run
 `airlean analyze /tmp/xcode-metal.jsonl`.
 
 ## 4. Rust (`cargo test`)

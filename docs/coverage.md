@@ -53,9 +53,10 @@ directory measures your local coverage.
   - ggml: every `[[host_name("...")]]` instantiation and every non-template `kernel void` in
     `ggml/src/ggml-metal/kernels/*.metal` of the llama.cpp checkout (ggml compiles its embedded
     source at run time).
-- **Recorded**: every `"kernel"` field of every JSONL file under `out/` (`.meta.jsonl`,
-  `.after.jsonl`, and `.gpu.jsonl` side files are skipped). Files are streamed in chunks; the per-file result is
-  cached by size and mtime in `out/cache/coverage/scan.json`, so a repeated run is fast.
+- **Recorded**: every `"kernel"` field of every JSONL file under `out/` (skipping `out/venvs`,
+  `out/cache`, and `out/air`, as well as `.meta.jsonl`, `.after.jsonl`, and `.gpu.jsonl` side
+  files). Files are streamed in chunks; the per-file result is cached by size and mtime in
+  `out/cache/coverage/scan.json`, so a repeated run is fast.
 - **Fuzz-catalog pass**: plain fuzzer runs are not recorded, so `--record-fuzz-catalog` adds one
   recorded pass over the whole fuzz catalog (10 generated cases per op, no value checks, no buffer
   snapshots).
@@ -67,8 +68,9 @@ directory measures your local coverage.
   and PyTorch's sources (best effort). The "fuzz catalog ops" column is a name match against
   `airlean/fuzz` op names, a hint and not proof of reachability.
 
-Run it (the library paths default to the venvs under `out/venvs/`; `--mlx-metallib`,
-`--torch-dylib` and `--ggml-src` point elsewhere):
+Run it (MLX and PyTorch default to the venvs under `out/venvs/`, while ggml defaults to
+`out/build/llama.cpp-b13115/...`; `--mlx-metallib`, `--torch-dylib` and `--ggml-src` point
+elsewhere):
 
 ```bash
 python -m airlean.coverage --md out/results/coverage.md --json out/results/coverage.json \
@@ -81,7 +83,8 @@ kernels, the families never exercised at all, and the recorded kernels outside t
 (Inductor and `mx.compile` kernels, other library versions, Apple MPS kernels). `--json` lists,
 per family, every never-exercised instantiation name. `--md FILE` replaces the block between the
 `BEGIN GENERATED` and `END GENERATED` markers of FILE; a FILE without the markers is overwritten
-with the generated block alone, so point it at a file under `out/`.
+with a `# Kernel coverage` heading and the generated block alone, so point it at a file under
+`out/` (this page has no markers).
 
 ## Where the holes are
 
@@ -101,13 +104,14 @@ From the generated tables of the same scan (rerun the command above for the figu
   synchronisation). ggml's tensor-API kernels run only where ggml enables the tensor API (M5 and
   later by default; `GGML_METAL_TENSOR_ENABLE=1` forces it).
 
-Fuzz families written to close these holes are in `airlean/fuzz/ops_cov_torch.py` and
-`airlean/fuzz/ops_cov_mlx.py` (list in [developer.md](developer.md#metamorphic-oracle)): PyTorch
-comparisons, logical ops and `cat` on every dtype and layout, sort internals, activation backward
-kernels, `gcd`/`lcm`, `addcmul`/`addcdiv`, unsigned dtypes (uint16/32/64), `grad_layer_norm`,
-`grad_interpolate`, `fused_optim`, and exact-invariant `random_ops`; MLX comparisons, `where`,
-scatter and scatter_axis dtype and layout corners, `gated_delta_update`, `quantized_matmul` /
-`fp_quantized_matmul` / `gather_qmm`, and SDPA VJP and layout variants. Remaining holes with
+Fuzz families written to close these holes are spread across the fuzzer op modules:
+`airlean/fuzz/ops_cov_torch.py` (`grad_act2`, `grad_misc`, `unpool`, `sort`, `cmp` including
+`gcd`/`lcm`/`cat`, and `ternary` `addcmul`/`addcdiv`), `airlean/fuzz/ops_cov_mlx.py` (`cmp`,
+`select`/`where`, `index_dt` scatter/scatter_axis corners, and `gated_delta`), plus
+`ops_torch_grad.py` (`grad_layer_norm`, `grad_interpolate`), `fused_optim.py` (`fused_optim`),
+`random_ops.py` (exact-invariant `random_ops`), `ops_torch_big.py` (unsigned dtypes),
+`ops_mlx_extra.py` (`fp_quantized_matmul`, `fp_gather_qmm`), and `ops_mlx_extra2.py`
+(`sdpa_vjp`, `sdpa_ext`). Remaining holes with
 partial or no fuzz family yet (missing instantiations, dtype corners, sizes past 2^31 elements,
 non-contiguous layouts):
 
@@ -212,8 +216,13 @@ Metal toolchain `32023.922`); `tests/test_coverage.py` checks that the tables ma
 | PyTorch 2.15.0 MPS | 19,455 | 0 | 100.00% | — |
 | llama.cpp b13115 | 1,643 | 0 | 100.00% | — |
 
-Runtime value-dependent stop histogram on the four ledger workloads (`scripts/ledger.py`,
-`fixed_sampling`) plus `torch_conv_mpp`:
+(The Headline table above counts 1,504 ggml kernels parsed from 41 `.metal` source files by
+`coverage.ggml_kernels`; `stageb-support.json` counts 1,643 compiled AIR kernels across 39
+compiled ggml shader files.)
+
+Runtime value-dependent stop histogram from a dedicated run of the four ledger workloads
+(`scripts/ledger.py`, `fixed_sampling`; launch counts differ slightly from the separate committed
+`tests/golden/ledger.json` snapshot) plus `torch_conv_mpp`:
 
 | Workload | Library | Launches | Analysed | Apple code skipped | Value-dependent stops |
 |---|---|---:|---:|---:|---|

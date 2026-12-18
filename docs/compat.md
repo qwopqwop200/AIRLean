@@ -196,6 +196,7 @@ snapshots — apply in full and are enforced on every commit by `tests/test_cont
 
 The 15 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) (including
 Metal 4 `tensor-op`) remain explicitly in preview for `1.0.0`: without `--preview`, their
-CONFIRMED and DEFINITE verdicts stay capped at SUSPECT so they cannot affect the default
-zero-false-positive guarantee until they are graduated in a `1.x` minor release (review target
-`1.1.0`).
+CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
+that only promote an already-confirmed/definite finding (`previewCap` in `Verdict/Guards.lean`) —
+so they cannot affect the default zero-false-positive guarantee until they are graduated in a
+`1.x` minor release (review target `1.1.0`).

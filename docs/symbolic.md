@@ -18,9 +18,10 @@ Everything else stays SUSPECT.
 (`lean/AIRLean/Symb/`: `Term.lean` the terms, `Enum.lean` the solver, `SVal.lean`,
 `Engine.lean`, `Intr.lean`, `Exec.lean` the executor, `Search.lean` the check, its confirmation
 and proofs, `Sizes.lean` size mode). `airlean/symb/check.py` writes the launch directory, as for
-stage B, and turns the answer into findings. `tests/symb_ref/` is a Python form of the same
-engine, the reference the Lean one is tested against (`tests/test_symb_reference.py`); names
-below such as `Engine.query` or `WALL_CAP` are those of both.
+stage B, and turns the answer into findings. `tests/symb_ref/` is a Python reference engine that
+the Lean engine is tested against (`tests/test_symb_reference.py`; affine loop summarization is
+Lean-only, while the Python reference stops at the loop unroll bound); names below such as
+`Engine.query` or `WALL_CAP` are those of both.
 
 **Requirements.** No z3: the terms, the enumeration and the search are AIRLean's own. Stage C
 needs a current `leaneval` and a CaDiCaL binary (bundled in the macOS arm64 wheel, `elan which
@@ -111,18 +112,19 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   threads write it. Thread allocas are precise per path.
 * **Control flow.** Execution is path-sensitive and depth-first over the CFG, with phi nodes and
   inlined calls. A branch is split only when both sides are satisfiable. **Non-loop-exit symbolic
-  branches** (including branches on unknown data) are not forked when their region allows it: the
-  region up to the immediate post-dominator is explored for both sides and merged into one state
-  (phis and alloca cells become `ite` over the sub-path guards), which avoids exponential path
-  growth in argmax, sorting networks and similar code. A region with a loop, a call to a defined
-  function, a memory intrinsic, an atomic, a barrier, a new alloca or a select between two
-  allocations is forked instead.
-* **Loops.** Loops are unrolled while the exit condition is concrete. Once a loop exceeds `unroll`
-  iterations (with `unroll >= 64`), `trySummarizeAffineLoop` attempts sound affine loop
-  summarization on canonical counted loops (single-block rotated or two-block header-tested),
-  checking all remaining iterations symbolically in one pass and advancing to the exit without
-  marking `incomplete`. Loops that cannot be summarized follow only the exit and mark the verdict
-  `incomplete` (`"loop unroll bound reached"`).
+  branches** (and data-dependent branches even at loop exits) are not forked when their region
+  allows it: the region up to the immediate post-dominator is explored for both sides and merged
+  into one state (phis and alloca cells become `ite` over the sub-path guards), which avoids
+  exponential path growth in argmax, sorting networks and similar code. A region with a loop, a
+  call to a defined function, a memory intrinsic, an atomic, a barrier, a new alloca or a select
+  between two allocations is forked instead.
+* **Loops.** Loops are unrolled while the exit condition is concrete. In Lean (`Symb/Exec.lean`),
+  once a loop exceeds `unroll` iterations (with `unroll >= 64`), `trySummarizeAffineLoop`
+  attempts sound affine loop summarization on canonical counted loops (single-block rotated or
+  two-block header-tested), checking all remaining iterations symbolically in one pass and
+  advancing to the exit without marking `incomplete`. Loops that cannot be summarized (and any
+  loop hitting `unroll` in the Python reference `tests/symb_ref/`) follow only the exit and mark
+  the verdict `incomplete` (`"loop unroll bound reached"`).
 * **Intrinsics.** Modelled symbolically (`Symb/Intr.lean`): integer min/max/clamp/abs/mul_hi,
   `max3`/`min3`/`median3`/`abs_diff`/`any`/`all`, saturating and halving arithmetic (`add_sat`,
   `sub_sat`, `hadd`, `rhadd`, `llvm.{s,u}{add,sub}.sat`, `llvm.{s,u}{add,sub,mul}.with.overflow`),
@@ -150,8 +152,11 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   (`Term.lean`) computes an operation on zero-extended values at the width its result needs and
   turns division by a power of two into a shift (`Symb/Narrow.lean` proves each rewrite).
   symbcheck adds, for each quotient `x * y / m` of a product no wider than it, the proved fact
-  that `x < m` and `0 < y` give `x * y / m < y` (`Symb/DivFact.lean`); it bounds indexes such as
-  `gid * n / m`, which CaDiCaL does not find through multiplier and divider circuits.
+  that `x < m` and `0 < y` give `x * y / m < y`, together with ceil-division bounds
+  `(x * y + m - 1) / m <= y` and `tg * m < a` when `tg < (a + m - 1) / m`
+  (`Symb/DivFact.lean`: `addFact_sound`, `addCeilFact_sound`, `addCeilMulFact_sound`); it bounds
+  indexes such as `gid * n / m`, which CaDiCaL does not find through multiplier and divider
+  circuits.
 * **Budget.** Work is counted in estimated nanoseconds of CPU (enumerated rows times nodes; per
   solver query a fixed cost plus a cost per clause of its CNF, and the conflicts of an `unknown`
   one), not seconds, so answers do not depend on machine load. The budget (`budget_s`) counts
@@ -183,10 +188,10 @@ and marked valid. Small sizes are preferred (1 MiB, 64 MiB, 1 GiB caps). A witne
 depends on buffer contents is never DEFINITE in size mode, because the data was synthesised.
 Size mode splits on the feasible threadgroup sizes (at most 256 of them, otherwise it does not
 split), which keeps `tg * T + lid` linear. Before that it narrows the 64-bit host values: upper
-bounds are read off `pre` (`n <= 6656`, `lx == 2*rows*n`, ...; `contract_bounds` in
-`Symb/Sizes.lean`), each is proved under `pre` with a checked proof, and a value below `2^k`
-becomes a `k`-bit input, zero-extended (`narrowed`). A bound that is not proved leaves the value
-64-bit.
+bounds are read off `pre` (`n <= 6656`, `lx == 2*rows*n`, ...; `contractBounds` in
+`Symb/Sizes.lean`, `contract_bounds` in `tests/symb_ref/check.py`), all bounds are proved together
+under `pre` with one checked proof, and each value below `2^k` becomes a `k`-bit input,
+zero-extended (`narrowed`). If that proof fails, every value stays 64-bit.
 
 ## Evaluation
 

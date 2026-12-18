@@ -39,11 +39,11 @@ H-ggml22260	llama.cpp	22260	930e0210d1ba38ff8f6e49f6c4be19833014b1e7	8635e221c8e
 H-ggml20493	llama.cpp	20493	983df142a99b764f5cbe9acb6b9ec862f861d353	73c9eb8ceda397b651dbb6661b2935f0283a2b1d	LOGIC	682	tbo:self:L2_NORM	kernel_l2_norm*	run
 H-ggml19427	llama.cpp	19427	c7db95f10638550392deaa85e65d6df7e886e7ab	6e473fb384c21126ba3f1d5b5ce81ccbb17d465a	LAYOUT	682	tbo:self:ACC	kernel_add*,kernel_acc*	run
 H-ggml19402	llama.cpp	19402	b83111815e9a79949257e9d4b087206b320a3063	34ba7b5a2f5cd88f99629a3bd68d003fbd5bc2cf	HOSTSYNC	362	-	kernel_*	not-run: needs an async copy between two Metal backends (pipeline parallelism); no small trigger
-H-ggml17731	llama.cpp	17731	7feb0a1005307cb6733278ea8ec8ce41a3dd739b	3d94e967a10ac901392c6abc8747aed204a09bdb	HOSTTHREAD	-	-	-	excluded: host C++ thread race in the pipeline cache (TSan territory, roadmap 14 G8)
+H-ggml17731	llama.cpp	17731	7feb0a1005307cb6733278ea8ec8ce41a3dd739b	3d94e967a10ac901392c6abc8747aed204a09bdb	HOSTTHREAD	-	-	-	excluded: host C++ thread race in the pipeline cache (TSan territory)
 H-ggml16494	llama.cpp	16494	4a8fbe0a5eb75f339782ebcf29c17848122184d3	a3cb04744fb5c591985f53b749fef5407d07a145	LAYOUT	682	tbo:self:MUL_MAT:per=\[0,2,1,3\]	kernel_mul_mv*	not-run: no failing trigger: the 254 permuted MUL_MAT tests of the parent pass, and the audit harness does not build against this tree
 H-ggml16412	llama.cpp	16412	946f71ed9ade07e319859b5ce656144140e066fb	606a73f53175077429484b23dcf799f69a31d0bd	HOSTSYNC	362	tbo:self:SSM_SCAN	kernel_ssm_scan*	not-run: needs a multi-node graph whose ops run concurrently (a Mamba model); a single SSM_SCAN op has no barrier to miss
 H-ggml14849	llama.cpp	14849	4ec6291a2407404de52239c1f9ca66c07e7fb28b	065908cb09adff8b2a5f1173f80050d5d9a6790b	HOSTSYNC	362	-	kernel_*	not-run: needs a multi-encoder graph with fusable nodes split across encoders (a model run); no small trigger
-H-ggml14300	llama.cpp	14300	692e3cdd0a069ab56411b64506a67537d767683e	67ae5312e255ae97852a4a216e2245580bfafd72	HOSTTHREAD	-	-	-	excluded: host thread safety of device init (TSan territory, roadmap 14 G8)
+H-ggml14300	llama.cpp	14300	692e3cdd0a069ab56411b64506a67537d767683e	67ae5312e255ae97852a4a216e2245580bfafd72	HOSTTHREAD	-	-	-	excluded: host thread safety of device init (TSan territory)
 H-ggml13090	llama.cpp	13090	b3b6d862cfdf190e1b9ad961639a25f5ebc0c7e3	7604a7d6b80e78eef8f275fc700d0f64820d672f	NAN	682	-	kernel_flash_attn_ext*	not-run: needs attention scores beyond the f16 range; no test or small trigger at this commit
 H-ggml11314	llama.cpp	11314	80d0d6b4b7abca342fc990399e78af8d213eabaf	2139667ec419cdd953987f4df2ace9da87bbda28	OOB	787	tbo:self:MUL_MAT	kernel_mul_mv*	run
 H-ggml10232	llama.cpp	10232	f018acba22095b8995bf6c5ef815b16a3ce4cf1b	bb38cdd8baf37de1fadab3e867c6ba4ae452eff6	PREC	682	-	kernel_flash_attn_ext_vec*	not-run: F16 accumulation in fast-math FA (precision); no failing test at this commit
@@ -68,32 +68,32 @@ H-mlx4650	mlx	4650	mlx==0.32.3	mlx==0.32.4	INTOVF	125	py:H-mlx4650.py	scatter*,m
 H-mlx4652	mlx	4652	mlx==0.32.3	mlx==0.32.4	LAYOUT	682	py:H-mlx4652.py	gemv_t_outmask_*	run
 H-mlx4861	mlx	4861	mlx==0.32.4	mlx==0.32.5	MISSING	617	py:H-mlx4861.py	*_block_sort_bool_*,*_mbsort_bool_*	run
 H-mlx4910	mlx	4910	mlx==0.32.4	mlx==0.32.5	PREC	682	py:H-mlx4910.py	sdpa_vjp_*,steel_gemm_*,steel_attention_*	run
-H-mlx3662	mlx	3662	-	-	LIFETIME	-	-	-	excluded: host C++ use-after-free of a custom kernel pipeline (ASan territory, roadmap 14 G8)
-H-mlx3810	mlx	3810	-	-	DTYPE	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx3662	mlx	3662	-	-	LIFETIME	-	-	-	excluded: host C++ use-after-free of a custom kernel pipeline (ASan territory)
+H-mlx3810	mlx	3810	-	-	DTYPE	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4
 H-mlx3845	mlx	3845	-	-	LAUNCH	-	-	-	not-run: conv_transpose unfold buffer above maxBufferLength; needs a multi-GB input
-H-mlx3922	mlx	3922	-	-	INTOVF	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx3922	mlx	3922	-	-	INTOVF	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4
 H-mlx3963	mlx	3963	-	-	COMPILER	-	-	-	excluded: Metal 4.1 toolchain change (compile failure on a newer SDK), not a kernel bug
-H-mlx4009	mlx	4009	-	-	LOGIC	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx4009	mlx	4009	-	-	LOGIC	-	-	-	excluded: M5 NAX kernels; another GPU family than this M4
 H-mlx4013	mlx	4013	-	-	LAUNCH	-	-	-	not-run: no trigger written yet (FFT above 2^20 points)
-H-mlx4043	mlx	4043	-	-	HOSTTHREAD	-	-	-	excluded: host C++ thread race in the kernel cache (TSan territory, roadmap 14 G8)
+H-mlx4043	mlx	4043	-	-	HOSTTHREAD	-	-	-	excluded: host C++ thread race in the kernel cache (TSan territory)
 H-mlx4258	mlx	4258	-	-	INTOVF	-	-	-	not-run: int32 shape overflow; needs arrays above 2^31 elements
 H-mlx4303	mlx	4303	-	-	INTOVF	-	-	-	not-run: int32 shape overflow; needs arrays above 2^31 elements
 H-mlx4430	mlx	4430	-	-	OOB	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
 H-mlx4437	mlx	4437	-	-	LAUNCH	-	-	-	not-run: reduction grid above 2^32 threads; needs a multi-GB input
 H-mlx4549	mlx	4549	-	-	INTOVF	-	-	-	not-run: int32 overflow; needs arrays above 2^31 elements
 H-mlx4556	mlx	4556	-	-	HOSTSYNC	-	-	-	excluded: host deadlock in eval cleanup, not a GPU result or access
-H-mlx4643	mlx	4643	-	-	LAUNCH	-	-	-	excluded: SDPA thread count on M1/M2; another GPU family than this M4 (roadmap 14 G8)
+H-mlx4643	mlx	4643	-	-	LAUNCH	-	-	-	excluded: SDPA thread count on M1/M2; another GPU family than this M4
 H-mlx4794	mlx	4794	-	-	INTOVF	-	-	-	not-run: 64-bit index selection; needs arrays above 2^31 elements
 H-mlx4807	mlx	4807	-	-	INTOVF	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
 H-mlx4888	mlx	4888	-	-	INTOVF	-	-	-	not-run: merged-axes overflow; needs arrays above 2^31 elements
-H-mlx4903	mlx	4903	-	-	COMPILER	-	-	-	excluded: M5 NAX JIT kernels; another GPU family than this M4 (roadmap 14 G8)
+H-mlx4903	mlx	4903	-	-	COMPILER	-	-	-	excluded: M5 NAX JIT kernels; another GPU family than this M4
 H-mlx4966	mlx	4966	-	-	RACE	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
 H-mlx5006	mlx	5006	-	-	PREC	-	-	-	not-run: fixed only on main after 0.32.5; no wheel with the fix
 H-mlx5009	mlx	5009	-	-	HOSTERR	-	-	-	excluded: host encoder state on allocation failure (error path), not a GPU result or access
 H-mlx5012	mlx	5012	-	-	PREC	-	-	-	not-run: fixed only on main after 0.32.5; no wheel with the fix
 H-mlx5060	mlx	5060	-	-	LAYOUT	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
 H-mlx5079	mlx	5079	-	-	OOB	-	-	-	excluded: found by AIRLean (BUGS.md), not held out
-H-mlx5084	mlx	5084	-	-	LIFETIME	-	-	-	excluded: host event use-after-free on allocation failure (ASan territory, roadmap 14 G8)
+H-mlx5084	mlx	5084	-	-	LIFETIME	-	-	-	excluded: host event use-after-free on allocation failure (ASan territory)
 H-mlx5112	mlx	5112	-	-	CACHEKEY	-	-	-	not-run: fixed only on main after 0.32.5; no wheel with the fix
 H-torch161333	torch	161333	torch==2.8.0	torch==2.9.0	LAYOUT	682	py:H-torch161333.py	index_copy*	run
 H-torch163881	torch	163881	torch==2.9.1	torch==2.10.0	NAN	682	py:H-torch163881.py	grid_sampler*	run

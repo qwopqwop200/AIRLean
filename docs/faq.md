@@ -25,9 +25,9 @@ See [findings.md](findings.md).
 ## Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?
 
 macOS System Integrity Protection (SIP) strips `DYLD_INSERT_LIBRARIES` from platform binaries
-under `/usr/bin`, `/bin`, and `/System`, so the recorder cannot attach. Use a non-SIP Python
-(uv, Homebrew, or conda), or for native builds compile first and record the compiled test
-binary ([native-projects.md](native-projects.md)).
+under `/usr/bin`, `/bin`, `/sbin`, `/usr/sbin`, `/usr/libexec`, and `/System`, so the recorder
+cannot attach. Use a non-SIP Python (uv, Homebrew, or conda), or for native builds compile first
+and record the compiled test binary ([native-projects.md](native-projects.md)).
 
 ## How do I record a signed `.app` bundle or hardened-runtime binary?
 

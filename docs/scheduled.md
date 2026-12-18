@@ -19,9 +19,9 @@ Each start runs the jobs that are due, in this order:
 The `apple` job watches Apple's code across macOS and Metal compiler updates: the probes of
 `doctor`, hardware facts drift (`research/run_probes.py --compare --fast`), the gate's diffexec
 cases, airsmith, and the boundary engine over PyTorch's MPS ops. Its airsmith results of each
-toolchain are kept in `out/results/scheduled/airsmith/toolchain-<build>/`, so the seeds of an
-update can be compared with those of the build before. There is no harness over MPS and MPSGraph
-themselves yet.
+toolchain are kept in `out/results/scheduled/airsmith/toolchain-<macOS_build>_<Metal_compiler>/`,
+so the seeds of an update can be compared with those of the build before. There is no harness
+over MPS and MPSGraph themselves yet.
 
 ## Rules every run follows
 
@@ -40,16 +40,18 @@ themselves yet.
   its own `TMPDIR`, deleted when it ends; recordings go there (`check --out`, the gate's and the
   bench's working folders, pytest's `tmp_path`), so a killed chunk leaves nothing behind. The
   report gives the size of `out/recordings` before and after. Reports and airsmith result folders
-  are pruned to the newest 60; `launchd.log` is cut to its last MiB.
+  are pruned to the last 60 by name; `launchd.log` is cut to its last MiB.
 - **Nothing leaves the machine.** The run writes `out/results/scheduled/reports/<date>-<time>.md`
   and shows a macOS notification when a chunk failed. It posts, mails and pushes nothing. The
   `canary` downloads the new library builds (PyPI and the PyTorch nightly index), as
   `airlean hunt fetch` does.
 
-A chunk that did not start (load, time window, disk) stays due: the next start resumes the job
-where it stopped, with the chunks that have not run in the current cycle. A chunk that ran counts
-as run whether it passed or not; its failure is in the report. `out/results/scheduled/state.json`
-holds, per job, the cycle and the chunks run in it.
+A chunk that did not start (time window, battery under `--require-ac`, or disk; high load waits
+until load drops or the time window expires) stays due: the next start resumes the job where it
+stopped, with the chunks that have not run in the current cycle. A chunk that ran — including one
+marked `not run` because a required hunt build is missing — counts as run whether it passed or
+not, with any failure recorded in the report. `out/results/scheduled/state.json` holds, per job,
+the cycle and the chunks run in it.
 
 ## The report
 
