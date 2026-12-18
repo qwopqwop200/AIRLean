@@ -65,7 +65,8 @@ out-of-process XPC service or `launchd`-managed helper daemon is not intercepted
 `unrecorded-child` note.
 
 Metal's own `MTLCompilerService` XPC service compiles shaders on the CPU and does not submit
-compute work (any protected `MTLCompilerService` child note is allow-listed as `gpu-free`).
+compute work (an `unrecorded-child` note with `why` `protected` or `hardened` whose executable is
+`MTLCompilerService` under `/System/Library/` is allow-listed as `gpu-free`).
 None of AIRLean's current targets (MLX, PyTorch MPS, llama.cpp/ggml) delegate Metal compute
 dispatches to XPC or `launchd` helpers; if a future target does, its out-of-process launches will
 not appear in the recording.
@@ -73,8 +74,8 @@ not appear in the recording.
 ## Dispatch lines
 
 One line per `dispatchThreads*` / `dispatchThreadgroups*` call, also for commands of
-indirect command buffers. The fields are those of `Dispatch` in `airlean/dispatch.py`, plus
-`fmt`:
+indirect command buffers. Core fields map to `Dispatch` attributes in `airlean/dispatch.py`
+(with `fmt` dropped on read), and additional fields live in `Dispatch.extra`:
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -86,21 +87,21 @@ indirect command buffers. The fields are those of `Dispatch` in `airlean/dispatc
 | `source_blob` | blob id, optional | the source (UTF-8) when it is 1 KiB or longer |
 | `compile_options` | object | `MTLCompileOptions` of `source` (`languageVersion`, `mathMode`, ...); `libraries`: the [dynamic libraries](#dynamic-libraries) it links |
 | `function_constants` | object | index (string) -> `{type, value, raw}`; `raw` is base64; non-finite float values are the strings `"inf"`, `"-inf"`, `"nan"` |
-| `dispatch_kind` | `threads` / `threadgroups` / `indirect` | the API used; `indirect`: the arguments were not final at encode time and have no GPU copy, so the grid is not known (the launch is not analysed) |
+| `dispatch_kind` | `threads` / `threadgroups` / `indirect` | the API used; `indirect` is written for every indirect dispatch whose arguments were not final at encode time (the reader rewrites `dispatch_kind` when `indirect_args` resolves on the GPU; if there is no GPU copy or it is `unordered`, the grid is unknown and the launch is not analysed) |
 | `grid` | 3 ints | threads per grid (`threads`) or threadgroups per grid (`threadgroups`) |
 | `indirect_args` | `{buffer, offset[, len]}`, optional | an indirect dispatch whose arguments were not final at encode time: the 12 bytes there (`len` 24: a Metal 4 `dispatchThreadsWithIndirectBuffer:`, threads per grid then threads per threadgroup, format 2.3) were copied on the GPU right before it ([GPU lines](#gpu-lines)), and the reader takes the grid from that copy (`threadgroups`, or `threads` and `threads_per_threadgroup` for `len` 24; origin word `indirect(resolved-on-gpu)`) unless it is `unordered` |
 | `icb_range_pending` | `{call, cmd}`, optional (format 2.3) | command `cmd` of an indirect command buffer run by `executeCommandsInBuffer:indirectBuffer:` call `call`, whose range the GPU wrote: a candidate, read only when the [range copy](#gpu-lines) of that call holds it (the readers drop the others; origin word `icb(gpu-range cmd=N call=K)`) |
 | `threads_per_threadgroup` | 3 ints | as passed |
 | `threadgroup_memory` | object | index (string) -> bytes set with `setThreadgroupMemoryLength:atIndex:` |
 | `buffers` | list of [bindings](#bindings) | `setBuffer`-bound buffers |
-| `bytes_args` | list of `{index, data}` | `setBytes` arguments |
+| `bytes_args` | list of `{index, data[, attribute_stride]}` | `setBytes` arguments (optional `attribute_stride` when set via `setBytes:length:attributeStride:atIndex:`) |
 | `resources` | list of bindings, `index` -1 | buffers reachable only through a GPU address stored in memory (`useResource`) |
 | `pointer_fixups` | list | `{in: bytes / buffer / resource, index / buffer, offset, target, target_offset[, aliases]}`: an 8-byte GPU address inside `bytes_args[index]`, bound buffer `index`, or resource `buffer` (discovered via bounded depth-3 BFS over the interval-tree buffer registry) that points `target_offset` bytes into buffer `target`; optional `aliases` lists `{target, target_offset}` for additional live buffers overlapping the same GPU address (e.g. placement-heap or `makeAliasable` aliases) |
 | `private_unscanned_buffers` | list of int, optional | binding indices of bound `MTLStorageModePrivate` buffers (>= 8 bytes) whose contents could not be CPU-scanned for embedded GPU pointers at encode time (omitted when empty) |
 | `private_unscanned_resources` | list of string, optional | `buffer_id`s of `MTLStorageModePrivate` resources (>= 8 bytes) whose contents could not be CPU-scanned for embedded GPU pointers at encode time (omitted when empty) |
 | `nil_buffers` | list of ints, optional | indices bound with `setBuffer:nil` (the kernel sees a null pointer there); an index in neither `buffers`, `bytes_args` nor this list was never bound |
-| `origin` | string | `rec:pid=N`, then words: `mtl4` (a Metal 4 dispatch), `indirect(...)` (how the grid of an indirect dispatch was found), `icb(HOW cmd=N call=K)` (command `N` of an indirect command buffer, run by the process image's `K`-th `executeCommandsInBuffer` call; `HOW` `range` or `indirect-range`; `call` from format 2.2), `linked-functions` (linked functions with complete provenance), and a word ending in `(unsupported)` for each construct the recorder could not capture (`textures-bound`, `function-table`, `linked-functions` when one cannot be rebuilt, `unknown-gpu-address` and `argument-table-resource` for an argument-table address or `MTLResourceID` no recorded buffer has, ...): such a launch is not analysed (`textures-bound` only by stages other than the interpreter) |
-| `textures` | list, optional | the textures bound (`setTexture*`, an argument table): `{index, type, pixel_format, width, height, depth, mipmap_levels, array_length, storage, usage}`, plus `buffer`, `buffer_offset`, `bytes_per_row` for a texture made from a buffer (its writes make that buffer pending). The launch's origin has `textures-bound(unsupported)`: stage B analyses it ([apple-gpu.md](apple-gpu.md#8-textures)), every other stage skips it. Two launches whose textures differ in any field but `storage` and `usage` have different dedupe signatures |
+| `origin` | string | `rec:pid=N`, then words: `mtl4` (a Metal 4 dispatch), `indirect(...)` (how the grid of an indirect dispatch was found), `icb(HOW cmd=N call=K)` (command `N` of an indirect command buffer, run by the process image's `K`-th `executeCommandsInBuffer` call; `HOW` is `range`, `indirect-range`, or `gpu-range`; `call` from format 2.2), `linked-functions` (linked functions with complete provenance), and a word ending in `(unsupported)` for each construct the recorder could not capture (`textures-bound`, `function-table`, `linked-functions` when one cannot be rebuilt, `unknown-gpu-address` and `argument-table-resource` for an argument-table address or `MTLResourceID` no recorded buffer has, ...): such a launch is not analysed (`textures-bound` only by stages other than the interpreter) |
+| `textures` | list, optional | the textures bound (`setTexture*`, an argument table): `{index, type, pixel_format, width, height, depth, mipmap_levels, array_length, storage, usage}`, plus optional fields such as `uid`, `tex_id`, `sample_count`, `sparse`, `swizzle` (4-int array), view fields, `heap`, `hazard`, and `buffer`, `buffer_uid`, `buffer_offset`, `buffer_length`, `bytes_per_row` for a texture made from a buffer (its writes make that buffer pending). The launch's origin has `textures-bound(unsupported)`: stage B analyses it ([apple-gpu.md](apple-gpu.md#8-textures)), every other stage skips it. Dedupe signatures compare only `index` and the texture layout keys (`TEX_SIG_KEYS`: `type`, `pixel_format`, `width`, `height`, `depth`, `mipmap_levels`, `array_length`, `bytes_per_row`, `buffer_offset`, `sample_count`, `swizzle`, and view fields) |
 | `samplers` | list of ints, optional | the sampler indices bound |
 | `seq` | int | dispatch counter of the image |
 | `command_buffer` | int | command buffer id in the image |
@@ -114,6 +115,7 @@ indirect command buffers. The fields are those of `Dispatch` in `airlean/dispatc
 | `preloaded_libraries` | list, optional | the pipeline's `preloadedLibraries`: [dynamic libraries](#dynamic-libraries) |
 | `linked_libraries` | list, optional | the libraries of the linked functions: path, or the `/System/` image that created them |
 | `binary_archives` | int, optional | binary archives in the pipeline's descriptor (shader validation may not instrument a pipeline taken from one) |
+| `pipeline_options` | int, optional | `MTLPipelineOption` flags passed when creating the compute pipeline state (omitted when 0) |
 | `skipped` | `dedupe` / `budget`, optional | the snapshots of this launch were not taken: its launch signature was already snapshotted `MTLREC_DEDUPE_N` times, or the recording reached its byte budget (`MTLREC_MAX_BYTES`). Every binding then has `data` null |
 
 ### Dynamic libraries
@@ -143,6 +145,7 @@ library: a fat binary whose slices are a metallib and the GPU's code); else `unk
 | `snap` | `gpu`, optional | the recorder copied this binding on the GPU instead (see [GPU lines](#gpu-lines)): no `blob`, and `data_valid` false in the line; the reader takes the bytes from `REC.gpu.jsonl` |
 | `resident` | string, resources only | `use` (`useResource` on the encoder), `bound` (bound at an index for an earlier dispatch of the encoder), `heap` (its heap given to `useHeap`), `set` (it or its heap committed in an active `MTLResidencySet`), `texture` (backing buffer of a bound buffer-backed texture), `alias` (overlaps the GPU address of a resident primary target), or `none`: how the buffer was made resident for the launch; absent in older recordings |
 | `extent`, `extent_src` | `[start, end)` or null, string or null | bytes of the buffer that hold the PyTorch tensor bound here (`torch-input`: an aten op's read-only input, or any tensor passed to a `torch.mps.compile_shader` kernel; `annotation`: a range the program declared with `airlean.client.extent`, [api.md](api.md)); the reader adds `torch-output` extents from meta `extent` lines and `kernel-arg` extents from `airlean:args` marks |
+| `attribute_stride` | int, optional | non-zero `attributeStride` passed to `setBuffer:offset:attributeStride:atIndex:` |
 
 ### Snapshot validity
 
@@ -220,9 +223,11 @@ writes all three null, and a mark that cannot be read counts as one of these: no
 of that kernel (any kernel, without a name) gets extents.
 
 Making a kernel with `mx.fast.metal_kernel` or `torch.mps.compile_shader` writes a mark
-`airlean:kernel ` followed by JSON `{"source", "file"}`: the source text (up to 16 KiB) and the
-Python file that made the kernel. The reader sets `source_origin` on a dispatch whose source
-holds that text once when the file holds it once, so findings name the line in that file.
+`airlean:kernel ` followed by JSON `{"source", "file"}` for source text up to 256 KiB
+(`_MAX_SOURCE_BYTES = 1 << 18`), or `{"source_sha256", "source_prefix", "source_len", "truncated",
+"file"}` when the source is larger, together with the Python file that made the kernel. The reader
+sets `source_origin` on a dispatch whose source holds that text once when the file holds it once,
+so findings name the line in that file.
 
 After a Python call that encoded dispatches (an aten op, a `compile_shader` kernel call,
 `mx.eval`, `mx.async_eval`, `array.item`, `array.tolist`) the hook writes a mark `airlean:at `
@@ -291,7 +296,7 @@ once per flight, restores `PROT_READ | PROT_WRITE`, and records a `host_access` 
 
 | `ev` | Fields | Meaning |
 |---|---|---|
-| `host_access` | `uid`, `off`, `write`, `tid`, `cbs` | a trapped CPU access: the buffer (`uid` of its `buffer` event), the byte offset of the faulting address in it, read or write (ESR WnR), the thread, and `[[cb, status], ...]`: the command buffers whose buffers cover the page, with their `MTLCommandBufferStatus` read in the signal handler (null if unknown). One event per buffer that contains the address |
+| `host_access` | `uid`, `off`, `write`, `tid`, `cbs` | a trapped CPU access: the buffer (`uid` of its `buffer` event), the byte offset of the faulting address in it, read or write (ESR WnR), the thread, and `[[cb, status], ...]`: the command buffers whose buffers cover the page, with each command buffer's recorder-tracked `MTLCommandBufferStatus` copied at the trap (an integer, never null). One event per buffer that contains the address |
 | `guard_efault` | `call` | reserved/reader-supported event for a syscall failing with EFAULT on a protected page (exit 3; not currently emitted by `interpose.m`) |
 
 ## GPU lines
@@ -413,8 +418,9 @@ copies the blobs into `recording.jsonl.blobs` and strips `blobs_path`).
 
 ## After lines
 
-`{seq, index, blob | data, status, pid, epoch}`: the bytes `[offset, length)` of buffer `index` of
-dispatch `seq` when its command buffer completed (`status`, an `MTLCommandBufferStatus`).
+`{seq, index, blob | data, status, pid, epoch}`: the bytes `[offset, alloc_length)` (i.e. from the
+binding's `offset` to `MTLBuffer.length`) of buffer `index` of dispatch `seq` when its command
+buffer completed (`status`, an `MTLCommandBufferStatus`).
 When a blob store is open, the bytes are stored in `REC.blobs` and referenced by `blob` (32-char
 hex id); older recordings or runs without a blob store use inline base64 `data`.
 `blob`/`data` is null for a buffer the recorder could not read (a private buffer of a failed command
@@ -476,7 +482,8 @@ The same for every file:
   `write-failed` notes; a hole in an image's `seq` (from 0 in an image with a start line, up to
   the exit or exec line's `dispatches`) or `n`; an image with a start line or dispatches but no
   exit or exec line; a meta file without a start line; a dispatch without its events line or
-  the reverse; `unrecorded-child` notes (except `excluded`, and a shell whose complete `cmd`
+  the reverse; `unrecorded-child` notes (except `excluded`, `protected`/`hardened`
+  `/System/Library/.../MTLCompilerService`, and a shell whose complete `cmd`
   runs only compilers, `sysctl` or `uname`: recording.NO_GPU_PROGRAMS) and `late-load` notes;
   operations of never-committed command buffers in an image without an exit line. No ordering
   verdict is drawn across a gap in an image's events. The meta and after files have no counter: a line deleted from their middle
