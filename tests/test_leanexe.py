@@ -226,6 +226,8 @@ def test_a_wheel_runs_the_executables_built_from_its_sources(tree, tmp_path, mon
     ]
     if "bin/cadical" in got_files:
         expected_files = sorted([*expected_files, "bin/cadical", "bin/cadical.airlean"])
+    if (REPO / "LICENSES" / "CaDiCaL-MIT.txt").is_file():
+        expected_files = sorted([*expected_files, "licenses/CaDiCaL-MIT.txt"])
     assert got_files == expected_files
 
     monkeypatch.setattr(leanexe, "BUNDLED", True)
@@ -275,5 +277,7 @@ def test_wheel_bundle_reproducible_across_two_builds():
     expected_keys = {f"lib/{leanexe.SHARED}", "bin/verdictcheck", "bin/verdictcheck.airlean"}
     if "bin/cadical" in hashes:
         expected_keys |= {"bin/cadical", "bin/cadical.airlean"}
+    expected_keys |= {k for k in hashes if k.startswith("licenses/")}
+    assert any(k.startswith("licenses/") for k in hashes)
     assert set(hashes) == expected_keys
     assert all(len(h) == 64 for h in hashes.values())

@@ -18,13 +18,13 @@ compute work.
 
 It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
 each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**. Every
-`CONFIRMED` and `DEFINITE` verdict is decided and sealed by one of 12 Lean 4 executables whose
-verdict rules and witness/evaluator checks are proved with zero `sorry` and only standard axioms
-([docs/lean.md](docs/lean.md)) — while the recorder, Metal compiler, AIR parser, and hardware
-measurements remain part of the empirical trust base. Hardware facts and bit-exact GPU agreement
-are currently validated on **Apple M4 Pro / macOS 27.2** only; on untested Apple Silicon chips or
-macOS builds, `hwGate` caps findings resting on hardware-measured rules or models at `SUSPECT`,
-and no launch is ever skipped silently.
+`CONFIRMED` and `DEFINITE` verdict is decided and sealed by AIRLean's Lean 4 executables (12
+runtime deciders, 8 of which write verdict seals) whose verdict rules and witness/evaluator checks
+are proved with zero `sorry` and only standard axioms ([docs/lean.md](docs/lean.md)) — while the
+recorder, Metal compiler, AIR parser, and hardware measurements remain part of the empirical trust
+base. Hardware facts and bit-exact GPU agreement are currently validated on **Apple M4 Pro /
+macOS 27.2** only; on untested Apple Silicon chips or macOS builds, `hwGate` caps findings resting
+on hardware-measured rules or models at `SUSPECT`, and no launch is ever skipped silently.
 
 ## How it works
 
@@ -53,7 +53,7 @@ the coverage block.
 
 Without being told about them, AIRLean has found **49 public bugs** across **6 libraries** — **35
 already fixed upstream**, including **8 discovered before any upstream report existed** — with
-**zero false positives** across the benchmark and 60+ regression-tested false-positive rules
+**zero false positives** across the benchmark and 60 documented false-positive rules
 ([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
 
 | Library | Representative bug | Found by (tier) | Upstream |
@@ -73,9 +73,10 @@ silent) were reproduced through the library's public API in a fresh process.
 
 ## Quick start
 
-**Requirements:** Apple Silicon Mac with Xcode, and Python 3.11+ from Homebrew, uv, or conda (the
-system `/usr/bin/python3` is SIP-protected and cannot be recorded). The macOS arm64 wheel bundles
-the 12 Lean 4 verdict executables, so **no elan or Lean install is needed**.
+**Requirements:** Apple Silicon Mac running **macOS 15+** (`macosx_15_0_arm64` wheel) with Xcode,
+and Python 3.11+ from Homebrew, uv, or conda (the system `/usr/bin/python3` is SIP-protected and
+cannot be recorded). The macOS arm64 wheel bundles the 12 Lean 4 runtime executables and CaDiCaL,
+so **no elan or Lean install is needed**.
 
 1. **Install the Metal toolchain** (Xcode 26+ downloads it separately; skip if
    `xcrun metal --version` already works):

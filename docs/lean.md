@@ -16,10 +16,12 @@ The sections after "Axioms" are reference material, one per Lean component.
 **The theorems are about Lean models, not about the whole tool.** They hold for the definitions in
 `lean/AIRLean/`: models of AIR's integer, float and memory semantics, of a threadgroup's
 interleavings and barriers, of Metal's command ordering, and so on. Some links from a model to the
-code that runs are proved (the Lean scheduler for clean runs, `GroupSpec.loop_run`; the monitor's
-step, `MonitorSound.mstep_o`). The others, listed under "Trust base", are tested or measured, not
-proved: reading the recording, parsing the AIR, what the hardware does. A bug in one of them can make a
-verdict wrong while every theorem stays true.
+code that runs are proved (the Lean replay scheduler for clean runs, `GroupSpec.loop_run`; the
+monitor's step, `MonitorSound.mstep_o`; and Stage B's threadgroup loop invariants `runTg_defOK` /
+`runTg_hz_mono` in `FinderSound.lean`, while Stage B's `EvalDriver.runTg` concrete execution is
+differential/parity-tested against the scheduler and the GPU). The others, listed under "Trust
+base", are tested or measured, not proved: reading the recording, parsing the AIR, what the
+hardware does. A bug in one of them can make a verdict wrong while every theorem stays true.
 
 Contents:
 - Overview: [Building](#building), [What Lean decides](#what-lean-decides), [Trust base](#trust-base), [Theorems](#theorems), [Conditions the stage B run must meet](#conditions-the-stage-b-run-must-meet), [Assumptions and gaps](#assumptions-and-gaps), [Not done](#not-done), [Axioms](#axioms)

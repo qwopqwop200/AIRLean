@@ -1425,6 +1425,9 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) read in `airlean/verify.py` | used |
 | `AIRLEAN_MAX_LINE_BYTES`, `AIRLEAN_MAX_BLOB_RECORD_BYTES` | Hard DoS caps on a single recording JSONL line (default 128 MiB) and a single decompressed `.blobs` record (default 64 MiB) in `airlean/recording.py` | used |
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
+| `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically by `analyze.run_pipeline` when analysing a recording captured on a different chip or OS build | used |
+| `AIRLEAN_CADICAL` | Optional path to the `cadical` SAT solver executable used by Stage C (`--symbolic`) and `airlean prove` (overrides bundled/toolchain lookup) | used |
+| `ELAN_HOME` | Standard `elan` root directory (default `~/.elan`), consulted by `airlean/leanexe.py` when locating `cadical` in the pinned Lean toolchain | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: dynamic up to 50% of physical RAM, bounded by 75% of live available RAM, floor `min(25% physical, 2 GiB)`, fallback 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |
 | `GITHUB_STEP_SUMMARY` | Set by GitHub Actions: `--format github` appends a Markdown summary to this file ([Output formats](#output-formats)) | used |

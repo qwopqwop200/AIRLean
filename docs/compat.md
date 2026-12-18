@@ -116,7 +116,7 @@ version may break them. A patch release fixes bugs and adds nothing to them.
 | Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
 | [Exit codes](exit-codes.md) 0-4 and their precedence | the package version | [exit-codes.md](exit-codes.md) | `tests/test_contracts.py`, `tests/test_cli_exit.py` |
 | Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
-| Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`) | `schema_version` 1 (additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/test_contracts.py` (Draft 2020-12 validation) |
+| Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/test_contracts.py` (Draft 2020-12 + backward-extension check) |
 | [Recording format](recording-format.md) | `format_version` 2.5 (2.x reads every older version) | [recording-format.md](recording-format.md) | the corpus `tests/fixtures/formats/`, one recording per version |
 | Python API: `airlean.__all__` and the names [api.md](api.md) lists | the package version | [api.md](api.md) | the `python` part of `tests/contracts/api-v1.json` |
 | The recorder's exported C functions (`mtlrec_*`, found with `dlsym`) | the package version | [api.md](api.md#the-recorders-exported-functions) | the `c` part of `tests/contracts/api-v1.json` |

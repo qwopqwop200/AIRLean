@@ -23,9 +23,16 @@ being checked and every file it reads.
   results. Treat a recording like the data your program processed.
 - **A recording is a program.** Analysing a recording compiles the Metal source it contains,
   loads the Metal libraries it names, and replays its kernels on the GPU. A crafted recording
-  can therefore read local files or run code. Analyse a recording from someone else only with
-  `airlean analyze --untrusted` (below). Do not share your `out/` directory or use someone else's:
-  it holds raw recordings, compiled AIR/dylibs, and cached JSON results.
+  can therefore read local files or run code. Only `airlean analyze --untrusted` (below) is
+  sandboxed for untrusted recordings; other recording-reading commands such as `airlean export`
+  and `airlean report-fp` compile and replay kernels on the GPU and must be run only on trusted
+  recordings. Do not share your `out/` directory or use someone else's: it holds raw recordings,
+  compiled AIR/dylibs, and cached JSON results.
+- **Hardened-runtime binaries (`--resign-copy`).** macOS strips `DYLD_INSERT_LIBRARIES` from
+  binaries signed with the hardened runtime unless `com.apple.security.cs.allow-dyld-environment-variables`
+  is present. Opt-in `--resign-copy` copies the target binary to a private temporary file and
+  ad-hoc re-signs the copy with `codesign -s -` so the recorder can attach; the original binary
+  on disk is never modified. Use `--resign-copy` only on binaries you own and trust.
 - **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in `run_pipeline` is sealed into a
   per-run `AIRLEAN_SEAL_LOG` by its authorized Lean decider and verified by `verdictcheck`
   (`airlean/seal.py`, `lean/AIRLean/Verdict/Seal.lean`), failing closed (exit 4) on any unsealed

@@ -16,7 +16,7 @@ def test_action_yml_v1_contract():
     yaml = pytest.importorskip("yaml")
     doc = yaml.safe_load((REPO / "action.yml").read_text(encoding="utf-8"))
     inputs = doc["inputs"]
-    assert inputs["airlean"]["default"] == "airlean"
+    assert inputs["airlean"]["default"] == "airlean>=1,<2"
     assert inputs["baseline"]["default"] == "auto"
     assert inputs["upload-sarif"]["default"] == "false"
     assert "kernel-spec" in inputs

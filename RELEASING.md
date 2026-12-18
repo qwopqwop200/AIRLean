@@ -4,11 +4,12 @@ Checklist before pushing a `vX.Y.Z` tag.
 
 ## 1. Version and changelog
 
-Update the version in all three places (checked by `tests/test_packaging.py::test_version_synced_across_metadata`):
+Update the version in all four places (checked by `tests/test_packaging.py::test_version_synced_across_metadata`):
 
 - [pyproject.toml](pyproject.toml) (`project.version`)
-- [CITATION.cff](CITATION.cff) (`version`)
-- [CHANGELOG.md](CHANGELOG.md) (top `## <version>` heading, including `### Changes to findings`)
+- [lean/lakefile.toml](lean/lakefile.toml) (`version`)
+- [CITATION.cff](CITATION.cff) (`version` and `date-released`)
+- [CHANGELOG.md](CHANGELOG.md) (top `## <version>` heading, release date, and `### Changes to findings`)
 
 Then run `uv lock` to keep `uv.lock` (read by `scripts/generate_sbom.py`) synced with `pyproject.toml`.
 
@@ -28,11 +29,15 @@ scripts/gpu_gate.sh
 
 Confirm zero failures and zero unexpected verdict moves (`CHANGELOG.md` lists any intended move).
 
-## 3. Dry run on TestPyPI
+## 3. Configure Trusted Publishers & dry run on TestPyPI
+
+Before the first release, configure PyPI and TestPyPI **Trusted Publishing (OIDC)** for
+`qwopqwop200/AIRLean` / `.github/workflows/release.yml` (matching the GitHub Actions environments
+`testpypi` and `pypi` in `release.yml`, with no long-lived API tokens).
 
 Trigger `.github/workflows/release.yml` manually (`workflow_dispatch`). Both `build` and
 `preflight` must pass before `testpypi` publishes. Install the resulting wheel in a fresh venv
-outside the checkout and verify `airlean doctor`.
+outside the checkout and verify `airlean doctor --probes` and `airlean selftest`.
 
 ## 4. Tag and publish
 
@@ -55,4 +60,14 @@ tag referenced by `docs/usage.md` and `examples/github-action/airlean-pr.yml`:
 ```bash
 git tag -fa v1 -m "AIRLean v1 (v1.Y.Z)" v1.Y.Z
 git push --force origin v1
+```
+
+## 5. Verifying a published release
+
+Consumers can verify wheel checksums, CycloneDX SBOM, and GitHub build provenance attestations
+from the GitHub Release assets:
+
+```bash
+shasum -a 256 -c SHA256SUMS.txt
+gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean
 ```
