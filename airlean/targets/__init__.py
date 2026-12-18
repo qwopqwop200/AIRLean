@@ -21,6 +21,7 @@ stages and writes the results to `out/targets/<target>/`:
 `webgpu` compiles/records WebGPU compute shaders (`wgpu`/Naga, Dawn/Tint, ONNX Runtime WebGPU EP) on Metal;
 `mlx_swift` builds and records native `mlx-swift` SwiftPM/Xcode Metal compute targets;
 `slang` compiles and analyses Slang (`slangc -target metal`) compute kernels on Metal;
+`moltenvk` translates SPIR-V/GLSL via `spirv-cross --msl` and records MoltenVK compute executables on Metal;
 `mnn` discovers and records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries;
 `core_ai` records and analyses Core AI / custom Apple Silicon Metal kernel harnesses, separating custom kernels from Apple framework dispatches;
 `mojo_max` provides local-only AIR capture for user-installed Mojo/MAX Metal workloads (no proprietary compiler artifacts are bundled);
