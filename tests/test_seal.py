@@ -117,7 +117,7 @@ def test_verify_seals_rejects_tampering(tmp_path):
 def test_real_launch_limit_passes_sealing(monkeypatch):
     """A real grid-axis-wrap DEFINITE decided by verdictcheck is sealed and passes run_pipeline."""
     from airlean import doctor
-    monkeypatch.setattr(doctor, "tested_build", lambda: doctor.Check(doctor.OK, "Platform", "tested"))
+    monkeypatch.setattr(doctor, "current_build", lambda: next(iter(doctor.TESTED)))
     d = Dispatch(
         kernel="huge_grid",
         library_kind="source",

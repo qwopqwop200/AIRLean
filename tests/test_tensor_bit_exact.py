@@ -150,8 +150,114 @@ kernel void cv_exact(device {ta}* a [[buffer(0)]], device {tw}* w [[buffer(1)]],
     assert acc.final["b2"][0].tobytes() == r_gpu.bufs[2].tobytes()
 
 
-def test_exact_matmul2d_u8_u8_i32_downstream_oob_is_definite_and_fixed_is_clean():
+def _u8_matmul2d_air(guarded: bool) -> str:
+    """Toolchain-independent AIR for cooperative u8 x u8 -> i32 matmul2d + downstream store."""
+    from tests.test_sem_ir import mod
+    U8, I32 = 8, 0x20000020
+    PRE = "i32 2, i32 16, i32 16, i32 16, i8 0, i8 0, i8 0, i32 0"
+
+    def desc(name: str, base: str, code: int) -> str:
+        return f"""
+  %{name} = alloca [32 x i8], align 8
+  %{name}e = alloca [2 x i32], align 4
+  %{name}s = alloca [2 x i32], align 4
+  %{name}e0 = getelementptr [2 x i32], [2 x i32]* %{name}e, i64 0, i64 0
+  store i32 16, i32* %{name}e0, align 4
+  %{name}e1 = getelementptr [2 x i32], [2 x i32]* %{name}e, i64 0, i64 1
+  store i32 16, i32* %{name}e1, align 4
+  %{name}s0 = getelementptr [2 x i32], [2 x i32]* %{name}s, i64 0, i64 0
+  store i32 1, i32* %{name}s0, align 4
+  %{name}s1 = getelementptr [2 x i32], [2 x i32]* %{name}s, i64 0, i64 1
+  store i32 16, i32* %{name}s1, align 4
+  %{name}p = bitcast [32 x i8]* %{name} to i8*
+  %{name}ep = bitcast [2 x i32]* %{name}e to i8*
+  %{name}sp = bitcast [2 x i32]* %{name}s to i8*
+  call void @air.init_strided_private_tensor.i32.global(i8* %{name}p, i16 2, i8 addrspace(1)* {base}, i8* %{name}ep, i8* %{name}sp, i8 {code})"""
+
+    guard_ir = """
+  %ok = icmp slt i32 %v0, 4
+  br i1 %ok, label %wr, label %done""" if guarded else """
+  br label %wr"""
+
+    body = """
+  %pa = bitcast i32 addrspace(1)* %in to i8 addrspace(1)*
+  %pb = getelementptr i8, i8 addrspace(1)* %pa, i64 256
+  %pc = getelementptr i8, i8 addrspace(1)* %pa, i64 512""" + \
+        desc("a", "%pa", 4) + desc("b", "%pb", 4) + desc("c", "%pc", 7) + f"""
+  %md = alloca [5 x i32], align 4
+  %md0 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 0
+  store i32 16, i32* %md0, align 4
+  %md1 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 1
+  store i32 16, i32* %md1, align 4
+  %md2 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 2
+  store i32 16, i32* %md2, align 4
+  %md3 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 3
+  store i32 0, i32* %md3, align 4
+  %md4 = getelementptr [5 x i32], [5 x i32]* %md, i64 0, i64 4
+  store i32 0, i32* %md4, align 4
+  %mdp = bitcast [5 x i32]* %md to i8*
+  %ct = alloca [8 x i32], align 4
+  %ctp = bitcast [8 x i32]* %ct to i8*
+  call void @__tensorops_impl_matmul2d_op_run_cooperative_dv_ui8_dv_ui8_i32(i8* %mdp, i8* %ap, i32 2, i8* %bp, i32 2, i8* %ctp, i32 32)
+  call void @__tensorops_impl_matmul2d_op_cooperative_tensor_store_dv_i32({PRE}, i8* %ctp, i8* %cp, i32 2, i32 {U8}, i32 {U8}, i32 {I32}, i32 32)
+  call void @air.wg.barrier(i32 1, i32 1)
+  %is0 = icmp eq i32 %gid, 0
+  br i1 %is0, label %use, label %done
+use:
+  %c0p = bitcast i8 addrspace(1)* %pc to i32 addrspace(1)*
+  %v0 = load i32, i32 addrspace(1)* %c0p, align 4{guard_ir}
+wr:
+  %idx = sext i32 %v0 to i64
+  %op = getelementptr i32, i32 addrspace(1)* %out, i64 %idx
+  store i32 1, i32 addrspace(1)* %op, align 4
+  br label %done
+done:
+  ret void"""
+    extra = """
+declare void @air.init_strided_private_tensor.i32.global(i8*, i16, i8 addrspace(1)*, i8*, i8*, i8)
+declare void @__tensorops_impl_matmul2d_op_run_cooperative_dv_ui8_dv_ui8_i32(i8*, i8*, i32, i8*, i32, i8*, i32)
+declare void @__tensorops_impl_matmul2d_op_cooperative_tensor_store_dv_i32(i32, i32, i32, i32, i8, i8, i8, i32, i8*, i8*, i32, i32, i32, i32, i32)
+declare void @air.wg.barrier(i32, i32)
+"""
+    return mod(body, extra)
+
+
+def test_exact_matmul2d_u8_u8_i32_downstream_oob_is_definite_and_fixed_is_clean(tmp_path):
     """Verify exact (non-APPROX) taint on newly exact `u8 x u8 -> i32` produces DEFINITE OOB on bug and 0 on fix."""
+    from airlean.air.compile import std_supported
+
+    A = np.ones((16, 16), dtype=np.uint8)
+    B = np.ones((16, 16), dtype=np.uint8)
+    C = np.zeros((16, 16), dtype=np.int32)
+    out = np.zeros(4, dtype=np.uint32)
+
+    # Toolchain-independent AIR test (runs on both Metal 4.0 and Metal 4.1 toolchains).
+    in_buf = A.tobytes() + B.tobytes() + C.tobytes()
+    d_ir = Dispatch(
+        kernel="k",
+        dispatch_kind="threads",
+        grid=(32, 1, 1),
+        threads_per_threadgroup=(32, 1, 1),
+        buffers=[
+            BufferBinding(0, out.nbytes, data=out.tobytes(), data_valid=True, buffer_id="b0"),
+            BufferBinding(1, len(in_buf), data=in_buf, data_valid=True, buffer_id="b1"),
+        ],
+    )
+    bug_ll = tmp_path / "mm_bug.ll"
+    bug_ll.write_text(_u8_matmul2d_air(guarded=False).text)
+    r_ir_bug = run_dispatch(bug_ll, d_ir)
+    assert not r_ir_bug.unsupported, r_ir_bug.unsupported
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ir_bug.findings), r_ir_bug.findings
+
+    ok_ll = tmp_path / "mm_ok.ll"
+    ok_ll.write_text(_u8_matmul2d_air(guarded=True).text)
+    r_ir_ok = run_dispatch(ok_ll, d_ir)
+    assert not r_ir_ok.unsupported, r_ir_ok.unsupported
+    assert r_ir_ok.findings == [], r_ir_ok.findings
+
+    if not std_supported("metal4.1"):
+        return
+
     src = """
 #include <metal_stdlib>
 #include <metal_tensor>
@@ -196,10 +302,6 @@ kernel void mm_idx_ok(device uint8_t* a [[buffer(0)]], device uint8_t* b [[buffe
 }
 """
     ll = compile_metal(text=src, std="metal4.0")
-    A = np.ones((16, 16), dtype=np.uint8)
-    B = np.ones((16, 16), dtype=np.uint8)
-    C = np.zeros((16, 16), dtype=np.int32)
-    out = np.zeros(4, dtype=np.uint32)
 
     def _d(name: str) -> Dispatch:
         return Dispatch(

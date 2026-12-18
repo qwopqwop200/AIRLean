@@ -61,7 +61,10 @@ def test_share_summary(gate, capfd):
 
 def test_without_the_repository_runs_wheel_selftest(monkeypatch, tmp_path, capfd):
     monkeypatch.setattr(selftest, "GATE", tmp_path / "gpu_gate.py")
-    monkeypatch.setattr(bench, "manifest", lambda: dict(MANIFEST))
+    monkeypatch.setattr(cli, "host_environment", lambda: {
+        "airlean_commit": "abc123", "gpu": "Apple M4 Pro",
+        "macos": "27.2", "macos_build": "26B123",
+    })
     monkeypatch.setattr(doctor, "run", lambda with_probes=False: OK)
     monkeypatch.setattr(doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
     monkeypatch.setattr(doctor, "toolchain", lambda: doctor.Check(doctor.OK, "Metal toolchain", "Apple metal version 1"))
