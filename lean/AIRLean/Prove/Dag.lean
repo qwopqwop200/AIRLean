@@ -77,6 +77,10 @@ inductive Opq where
   | fstep (k : FKind) (ftz : Bool)
   /-- `air.divide` (`Float.binop .div` on `.float`, else `Float.wrapBin .div`). -/
   | fdivide (k : FKind) (ftz : Bool)
+  /-- `Group.fpick`: SIMD float min/max pair step. -/
+  | fpick (isMax fz : Bool) (k : FKind)
+  /-- `Float.flush`: subnormal flush (SIMD exclusive float prefix scan). -/
+  | fflush (k : FKind)
   deriving BEq, Repr, Inhabited
 
 def FBin.code : Float.FBin → Nat
@@ -111,6 +115,8 @@ instance : Hashable Opq where
     | .fmod k ftz => mixHash 22 (mixHash (hash k) (hash ftz))
     | .fstep k ftz => mixHash 23 (mixHash (hash k) (hash ftz))
     | .fdivide k ftz => mixHash 24 (mixHash (hash k) (hash ftz))
+    | .fpick mx fz k => mixHash 25 (mixHash (hash mx) (mixHash (hash fz) (hash k)))
+    | .fflush k => mixHash 26 (hash k)
 
 /-- Result width of an opaque operation: exact format width `k.bits` for floats, 1 for
 comparisons/predicates, `w` for float-to-int conversions. -/
@@ -119,7 +125,7 @@ def Opq.width : Opq → Nat
   | .ftoi _ w _ | .fsatI _ w _ _ => w
   | .fbin _ k _ | .fneg k | .fma k _ | .fabs k | .fminmax _ k _ | .fround _ _ k _
   | .fsat k _ | .fclamp k _ | .fmax3 _ k _ | .fmedian3 k _ | .fsqrt k _
-  | .fdim k _ | .fmod k _ | .fstep k _ | .fdivide k _ => k.bits
+  | .fdim k _ | .fmod k _ | .fstep k _ | .fdivide k _ | .fpick _ _ k | .fflush k => k.bits
   | .fpext _ ko _ | .fptrunc _ ko _ | .fconvert _ ko _ | .itof _ _ ko | .airItof _ _ ko _ => ko.bits
 
 /-- Width at which operand `i` is read: `k.bits` for float operands, `w` for integer operands. -/
@@ -129,7 +135,8 @@ def Opq.argWidth : Opq → Nat → Nat
   | .fptrunc k _ _, _ | .ftoiOk _ _ k, _ | .ftoi _ _ k, _ | .fconvert k _ _, _
   | .fsatI _ _ k _, _ | .fabs k, _ | .fminmax _ k _, _ | .fround _ _ k _, _
   | .fsat k _, _ | .fclamp k _, _ | .fmax3 _ k _, _ | .fmedian3 k _, _
-  | .fsqrt k _, _ | .fdim k _, _ | .fmod k _, _ | .fstep k _, _ | .fdivide k _, _ => k.bits
+  | .fsqrt k _, _ | .fdim k _, _ | .fmod k _, _ | .fstep k _, _ | .fdivide k _, _
+  | .fpick _ _ k, _ | .fflush k, _ => k.bits
 
 /-- The meaning of an opaque operation on its operands' values (as `Sem.Concrete` computes it on
 `Val.flt` / `Val.int` bit patterns). -/
@@ -159,6 +166,8 @@ def Opq.eval (o : Opq) (x y z : UInt64) : UInt64 :=
   | .fmod k ftz => (Float.fmod k ftz x y).bits
   | .fstep k ftz => Float.step k ftz x y
   | .fdivide k ftz => (if k == .float then Float.binop .div k ftz x y else Float.wrapBin .div k ftz x y).bits
+  | .fpick mx fz k => Group.fpick mx fz k x y
+  | .fflush k => Float.flush k x
 
 /-- The DAG of a prove run: the nodes of a `Symb.Prog` and what its `var` nodes stand for. -/
 structure Dag where

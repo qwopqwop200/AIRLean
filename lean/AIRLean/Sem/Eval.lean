@@ -217,7 +217,7 @@ def zeroLeaf : Ty → Option Val
   | .ptr _ as => some (.ptr as Ptr.null)
   | _ => none
 
-private def chooseRec : Val → Val
+def chooseRec : Val → Val
   | .undef t => (zeroLeaf t).getD (.undef t)
   | .vec es => .vec (es.attach.map fun ⟨e, _⟩ => chooseRec e)
   | .agg es => .agg (es.attach.map fun ⟨e, _⟩ => chooseRec e)
@@ -255,7 +255,7 @@ def hasPoisonOrUndef : Val → Bool
   | .agg es => hasPoisonOrUndefRec (.agg es)
   | _ => false
 
-private def hasPoisonRec : Val → Bool
+def hasPoisonRec : Val → Bool
   | .poison _ => true
   | .vec es | .agg es => es.attach.any fun ⟨e, _⟩ => hasPoisonRec e
   | _ => false

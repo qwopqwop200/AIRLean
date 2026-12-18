@@ -178,9 +178,10 @@ def Ctx.code (c : Ctx) : Code :=
   { fns := c.prog.fns, maxDepth := c.prog.maxDepth, sharedAlloc := c.prog.sharedAlloc,
     L := c.L, ftz := c.ftz }
 
-/-- Does the kernel (or any defined helper function) wait at barriers? -/
+/-- Does the kernel (or any defined helper function) wait at barriers or SIMD collectives? -/
 def Ctx.hasBarrier (c : Ctx) : Bool :=
-  c.prog.fns.any fun fn => fn.code.any fun i => i.op matches .sync (.barrier _) ..
+  c.prog.fns.any fun fn => fn.code.any fun i =>
+    i.op matches .sync (.barrier _) .. || i.op matches .sync (.simd ..) ..
 
 /-- Sizes of the allocations by (address space, id). -/
 def Ctx.sizes (c : Ctx) : Std.HashMap (Nat × Nat) Nat := Id.run do
@@ -254,9 +255,10 @@ def Ctx.groupsFrom (c : Ctx) (L : Launch) : Nat → Nat → GRes → Array Fp �
     let ths ← match c.groupThreads g with
       | .ok ths => pure ths
       | .error e => throw e
-    let r' ← runFrom c.code L c.initByte L.maxIntervals 0 ths (dropTg c.isTg r.mem) r.obls {}
+    let r' ← runFrom c.code L c.initByte L.maxIntervals 0 ths (dropTg c.isTg r.mem) r.obls {} false
     c.groupsFrom L n (g + 1)
-      { r' with intervals := r.intervals + r'.intervals, stuck := r.stuck || r'.stuck } (fps.push r'.fp)
+      { r' with intervals := r.intervals + r'.intervals, stuck := r.stuck || r'.stuck,
+                usedColl := r.usedColl || r'.usedColl } (fps.push r'.fp)
 
 /-- A byte of device memory one threadgroup writes and another reads or writes (`fps`: the
 threadgroups' footprints), as the race check of an interval (`raceFree`) finds one between
@@ -303,8 +305,9 @@ def symLaunch (c : Ctx) : DM GRes := do
       | .ok ths => pure ths
       | .error e => throw e
     let res ← runGroup c.code L c.initByte init
-    -- threadgroups run one after another: one interval (no barrier) splits into them
-    if c.groups.size != 1 && res.intervals != 1 then throw "threadgroups that wait at barriers"
+    -- threadgroups run one after another: one interval (no barrier or collective) splits into them
+    if c.groups.size != 1 && (res.intervals != 1 || res.usedColl) then
+      throw "threadgroups that wait at barriers or collectives"
     pure res
 
 /-! ## Concrete launch -/

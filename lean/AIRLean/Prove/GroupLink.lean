@@ -199,6 +199,10 @@ theorem writeN_off (m : Loc → UInt8) (l : Loc) (bs : ByteArray) {a : Loc}
 theorem halt_barrier (site prio flags : Nat) (s : σ) (i : Nat) (acc : Array UInt8) :
     proj (kstep nx) ⟨.barrier site prio flags s, i, acc⟩ = .halt := rfl
 
+theorem halt_coll (site prio : Nat) (c : Coll) (args : Array AIRLean.Sem.Val) (s : σ)
+    (k : σ → Out → σ) (i : Nat) (acc : Array UInt8) :
+    proj (kstep nx) ⟨.coll site prio c args s k, i, acc⟩ = .halt := rfl
+
 theorem halt_done (s : σ) (i : Nat) (acc : Array UInt8) :
     proj (kstep nx) ⟨.done s, i, acc⟩ = .halt := rfl
 
@@ -314,6 +318,40 @@ theorem next_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fa
   simp only [GroupEval.next, GroupEval.next.go]
   rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
   rfl
+
+/-- An evaluator stop at a SIMD-group barrier is the scheduler's `.sync` collective. -/
+theorem next_coll_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {args : Array Val} {prio line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.barrier true args prio line) t' pm' ()) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .coll line prio { kind := .sync } #[] { th with t := t', pm := pm' }
+        (fun th _ => resumed th none) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  rfl
+
+/-- An evaluator stop at a SIMD collective is the scheduler's `.coll` request. -/
+theorem next_coll_simd {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {op : String} {ty : Ty} {args : Array Val} {consts : Array Bool} {prio line : Nat}
+    {c : Coll}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.simd op ty args consts prio line) t' pm' ())
+    (hc : collOf op ty consts cd.ftz = .ok c) :
+    GroupEval.next (M := M) ops p cd cap th =
+      .coll line prio c args { th with t := t', pm := pm' }
+        (fun th o => withOut (resumed th (if ty == .void then none else some o.val)) line o) := by
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next, GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  simp [request, hc, bind, Except.bind, pure, Except.pure]
 
 /-- An evaluator stop at its return is the scheduler's `done`. -/
 theorem next_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
@@ -755,6 +793,38 @@ theorem go_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = fals
   simp only [GroupEval.next.go]
   rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
   rfl
+
+theorem go_coll_barrier {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {args : Array Val} {prio line : Nat}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.barrier true args prio line) t' pm' ()) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_coll_barrier ops p cd cap hst hsp hsc hcap h]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  rfl
+
+theorem go_coll_simd {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
+    (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}
+    {op : String} {ty : Ty} {args : Array Val} {consts : Array Bool} {prio line : Nat}
+    {c : Coll}
+    (h : Eval.step ops { p with yieldShared := true } noHook th.t th.pm () =
+      .stop (.simd op ty args consts prio line) t' pm' ())
+    (hc : collOf op ty consts cd.ftz = .ok c) (k : Nat) :
+    GroupEval.next.go (M := M) ops cd cap { p with yieldShared := true } (k + 1) th =
+      GroupEval.next (M := M) ops p cd cap th := by
+  rw [next_coll_simd ops p cd cap hst hsp hsc hcap h hc]
+  obtain ⟨t, pm, st, ina, apx, un, pl, sp, so, sc, aw⟩ := th
+  simp only at hst hsp hsc hcap h ⊢
+  subst hst hsp hsc
+  simp only [GroupEval.next.go]
+  rw [show cap - t.steps = (cap - t.steps - 1) + 1 by omega, runEvent_stop h]
+  simp [request, hc, bind, Except.bind, pure, Except.pure]
 
 theorem go_done {th : Th P} (hst : th.stage = .run) (hsp : th.spinning = false)
     (hsc : th.stepCap = none) (hcap : th.t.steps < cap) {t' : Thread} {pm' : P}

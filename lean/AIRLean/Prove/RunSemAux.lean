@@ -82,6 +82,13 @@ theorem mapM' {α β : Type} {f : α → SM β} (hf : ∀ a, SPres (f a) (fun _ 
     simp only [List.mapM_cons]
     exact bindT (hf a) fun _ => bindT (mapM' hf l) fun _ => pure' trivial
 
+theorem foldlM' {α β : Type} {f : β → α → SM β} (hf : ∀ b a, SPres (f b a) (fun _ => True)) :
+    ∀ (l : List α) (b : β), SPres (l.foldlM f b) (fun _ => True)
+  | [], _ => pure' trivial
+  | a :: l, b => by
+    simp only [List.foldlM_cons]
+    exact bindT (hf b a) fun b' => foldlM' hf l b'
+
 theorem node' {n : Node} (h : n.op ≠ .var) : SPres (node n) (fun _ => True) :=
   liftD' fun _ _ _ e => (node_val h e).1
 theorem bin' {op : Symb.Op} {w : Nat} {a b : Arg} (h : op ≠ .var) :
@@ -187,6 +194,8 @@ theorem gepRest_pres {L : Layout} : ∀ {t : Ty} {is : List SV},
     repeat' first | exact gepRest_pres | spres
   | t, .flt _ _ :: rest => by unfold gepRest; spres
   | t, .ptr _ _ _ :: rest => by unfold gepRest; spres
+  | t, .vec _ :: rest => by unfold gepRest; spres
+  | t, .agg _ :: rest => by unfold gepRest; spres
   | t, .unset :: rest => by unfold gepRest; spres
 
 theorem gepOff_pres {L : Layout} {t : Ty} {is : List SV} : SPres (gepOff L t is) (fun _ => True) := by
@@ -197,41 +206,182 @@ theorem clampToWidth_pres {vw w2 : Nat} {ds : Bool} {v : Arg} :
     SPres (clampToWidth vw w2 ds v) (fun _ => True) := by
   unfold clampToWidth; repeat' spres
 
-theorem extConvert_pres {c : Code} {rty : Ty} {name : String} {sat : Bool} {dk dt sk : String}
-    {vs : List SV} {put : SV → SOut} {Q : SOut → Prop} (hq : ∀ v, Q (put v)) :
-    SPres (extConvert c rty name sat dk dt sk vs put) Q := by
-  unfold extConvert; dsimp only
+mutual
+theorem iteSV_pres {c : Arg} : ∀ (x y : SV), SPres (iteSV c x y) (fun _ => True)
+  | .int w x, .int w' y => by unfold iteSV; repeat' spres
+  | .flt k x, .flt k' y => by unfold iteSV; repeat' spres
+  | .ptr as al x, .ptr as' al' y => by unfold iteSV; repeat' spres
+  | .vec xs, .vec ys => by
+    unfold iteSV; dsimp only
+    repeat' first | exact iteSVList_pres xs ys | spres
+  | .agg xs, .agg ys => by
+    unfold iteSV; dsimp only
+    repeat' first | exact iteSVList_pres xs ys | spres
+  | .int _ _, .flt _ _ | .int _ _, .ptr _ _ _ | .int _ _, .vec _ | .int _ _, .agg _ | .int _ _, .unset
+  | .flt _ _, .int _ _ | .flt _ _, .ptr _ _ _ | .flt _ _, .vec _ | .flt _ _, .agg _ | .flt _ _, .unset
+  | .ptr _ _ _, .int _ _ | .ptr _ _ _, .flt _ _ | .ptr _ _ _, .vec _ | .ptr _ _ _, .agg _ | .ptr _ _ _, .unset
+  | .vec _, .int _ _ | .vec _, .flt _ _ | .vec _, .ptr _ _ _ | .vec _, .agg _ | .vec _, .unset
+  | .agg _, .int _ _ | .agg _, .flt _ _ | .agg _, .ptr _ _ _ | .agg _, .vec _ | .agg _, .unset
+  | .unset, _ => by unfold iteSV; spres
+
+theorem iteSVList_pres {c : Arg} : ∀ (xs ys : List SV), SPres (iteSV.iteSVList c xs ys) (fun _ => True)
+  | [], [] => by unfold iteSV.iteSVList; exact SPres.pure' trivial
+  | x :: xs, y :: ys => by
+    unfold iteSV.iteSVList
+    exact SPres.bindT (iteSV_pres x y) fun _ => SPres.bindT (iteSVList_pres xs ys) fun _ => SPres.pure' trivial
+  | [], _ :: _ | _ :: _, [] => by unfold iteSV.iteSVList; exact SPres.unsup'
+end
+
+theorem zipWithM2_pres {α β γ : Type} {f : α → β → SM γ}
+    (hf : ∀ a b, SPres (f a b) (fun _ => True)) :
+    ∀ xs ys, SPres (zipWithM2 f xs ys) (fun _ => True)
+  | [], [] => SPres.pure' trivial
+  | x :: xs, y :: ys => by
+    unfold zipWithM2
+    exact SPres.bindT (hf x y) fun _ => SPres.bindT (zipWithM2_pres hf xs ys) fun _ => SPres.pure' trivial
+  | [], _ :: _ | _ :: _, [] => SPres.unsup'
+
+theorem zipWithM3_pres {α β γ δ : Type} {f : α → β → γ → SM δ}
+    (hf : ∀ a b c, SPres (f a b c) (fun _ => True)) :
+    ∀ xs ys zs, SPres (zipWithM3 f xs ys zs) (fun _ => True)
+  | [], [], [] => SPres.pure' trivial
+  | x :: xs, y :: ys, z :: zs => by
+    unfold zipWithM3
+    exact SPres.bindT (hf x y z) fun _ => SPres.bindT (zipWithM3_pres hf xs ys zs) fun _ => SPres.pure' trivial
+  | [], [], _ :: _ | [], _ :: _, [] | [], _ :: _, _ :: _
+  | _ :: _, [], [] | _ :: _, [], _ :: _ | _ :: _, _ :: _, [] => SPres.unsup'
+
+theorem extractSV_pres : ∀ (v : SV) (idx : List Nat), SPres (extractSV v idx) (fun _ => True)
+  | _, [] => SPres.pure' trivial
+  | .agg fs, i :: is => by
+    unfold extractSV
+    cases fs[i]? with
+    | none => exact SPres.unsup'
+    | some f => exact extractSV_pres f is
+  | .int _ _, _ :: _ | .flt _ _, _ :: _ | .ptr _ _ _, _ :: _ | .vec _, _ :: _ | .unset, _ :: _ =>
+    SPres.unsup'
+
+theorem insertSV_pres : ∀ (v : SV) (idx : List Nat) (e : SV), SPres (insertSV v idx e) (fun _ => True)
+  | _, [], _ => SPres.pure' trivial
+  | .agg fs, i :: is, e => by
+    unfold insertSV
+    split
+    · exact SPres.bindT (insertSV_pres _ is e) fun _ => SPres.pure' trivial
+    · exact SPres.unsup'
+  | .int _ _, _ :: _, _ | .flt _ _, _ :: _, _ | .ptr _ _ _, _ :: _, _
+  | .vec _, _ :: _, _ | .unset, _ :: _, _ => SPres.unsup'
+
+theorem shuffleSV_pres {as bs : List SV} {sh : Shuf} : SPres (shuffleSV as bs sh) (fun _ => True) := by
+  unfold shuffleSV
   repeat' first
-    | with_reducible exact SPres.pure' (hq _)
-    | with_reducible exact clampToWidth_pres
+    | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
     | spres
 
-theorem extTail_pres {c : Code} {rty : Ty} {name : String} {vs : List SV}
-    {put : SV → SOut} {Q : SOut → Prop} (hq : ∀ v, Q (put v)) :
-    SPres (extTail c rty name vs put) Q := by
-  unfold extTail; dsimp only
+theorem bytesOfSM_pres {aw n : Nat} {x : Arg} : SPres (bytesOfSM aw n x) (fun _ => True) := by
+  unfold bytesOfSM
+  refine SPres.mapM' (fun _ => ?_) _
+  repeat' spres
+
+theorem concatBytesSM_pres : ∀ (bs : List Arg), SPres (concatBytesSM bs) (fun _ => True)
+  | [] => SPres.pure' trivial
+  | [_] => SPres.pure' trivial
+  | _ :: b :: rest => by
+    unfold concatBytesSM
+    exact SPres.bindT (concatBytesSM_pres (b :: rest)) fun _ =>
+      SPres.liftD' fun _ _ _ e => (concat_val e).1
+
+theorem encodeFlatSM_pres {L : Layout} {ty : Ty} {x : SV} : SPres (encodeFlatSM L ty x) (fun _ => True) := by
+  unfold encodeFlatSM
   repeat' first
-    | with_reducible exact SPres.pure' (hq _)
-    | with_reducible exact clampToWidth_pres
+    | with_reducible exact bytesOfSM_pres
+    | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
     | spres
 
-theorem extMore_pres {c : Code} {rty : Ty} {name : String} {vs : List SV}
-    {put : SV → SOut} {Q : SOut → Prop} (hq : ∀ v, Q (put v)) :
-    SPres (extMore c rty name vs put) Q := by
-  unfold extMore; dsimp only
+theorem decodeFlatSM_pres {L : Layout} {ty : Ty} {bs : List Arg} :
+    SPres (decodeFlatSM L ty bs) (fun _ => True) := by
+  unfold decodeFlatSM
   repeat' first
-    | with_reducible exact SPres.pure' (hq _)
-    | (with_reducible exact extTail_pres hq)
-    | with_reducible exact clampToWidth_pres
+    | with_reducible exact concatBytesSM_pres _
+    | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
     | spres
+
+theorem castScalar_pres {c : Code} {op : CastOp} {src dst : Ty} {x : SV} :
+    SPres (castScalar c op src dst x) (fun _ => True) := by
+  unfold castScalar
+  repeat' spres
 
 theorem castS_pres {c : Code} {op : CastOp} {src dst : Ty} {x : SV} {put : SV → SOut}
     {Q : SOut → Prop} (hq : ∀ v, Q (put v)) : SPres (castS c op src dst x put) Q := by
   unfold castS
-  repeat' first | exact SPres.pure' (hq _) | spres
+  repeat' first
+    | with_reducible exact SPres.pure' (hq _)
+    | with_reducible exact encodeFlatSM_pres
+    | with_reducible exact decodeFlatSM_pres
+    | with_reducible exact castScalar_pres
+    | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
+    | spres
+
+theorem extConvertVal_pres {c : Code} {rty : Ty} {name : String} {sat : Bool} {dk dt sk : String}
+    {vs : List SV} : SPres (extConvertVal c rty name sat dk dt sk vs) (fun _ => True) := by
+  unfold extConvertVal; dsimp only
+  repeat' first
+    | with_reducible exact clampToWidth_pres
+    | spres
+
+theorem extTailVal_pres {c : Code} {rty : Ty} {name : String} {vs : List SV} :
+    SPres (extTailVal c rty name vs) (fun _ => True) := by
+  unfold extTailVal; dsimp only
+  repeat' first
+    | with_reducible exact clampToWidth_pres
+    | spres
+
+theorem extMoreVal_pres {c : Code} {rty : Ty} {name : String} {vs : List SV} :
+    SPres (extMoreVal c rty name vs) (fun _ => True) := by
+  unfold extMoreVal; dsimp only
+  repeat' first
+    | with_reducible exact extTailVal_pres
+    | with_reducible exact clampToWidth_pres
+    | spres
+
+theorem extPureScalar_pres {c : Code} {rty : Ty} {name : String} {vs : List SV} :
+    SPres (extPureScalar c rty name vs) (fun _ => True) := by
+  unfold extPureScalar; dsimp only
+  repeat' first
+    | with_reducible exact extConvertVal_pres
+    | with_reducible exact extMoreVal_pres
+    | with_reducible exact clampToWidth_pres
+    | spres
+
+theorem extPure_pres {c : Code} {rty : Ty} {name : String} {vs : List SV} :
+    SPres (extPure c rty name vs) (fun _ => True) := by
+  unfold extPure; dsimp only
+  repeat' first
+    | with_reducible exact extPureScalar_pres
+    | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
+    | spres
 
 theorem ptrAddr_pres {al : Nat} {off : Arg} : SPres (ptrAddr al off) (fun _ => True) := by
   unfold ptrAddr; repeat' spres
+
+theorem ibinScalar_pres {op : BinOp} {fl : Flags} {x y : SV} :
+    SPres (ibinScalar op fl x y) (fun _ => True) := by
+  unfold ibinScalar; repeat' first | exact intBin_pres | spres
+
+theorem icmpScalar_pres {p : ICmp} {x y : SV} :
+    SPres (icmpScalar p x y) (fun _ => True) := by
+  unfold icmpScalar; repeat' first | exact icmpN_pres | exact ptrAddr_pres | spres
+
+theorem fbinScalar_pres {c : Code} {f : Float.FBin} {k : FKind} {x y : SV} :
+    SPres (fbinScalar c f k x y) (fun _ => True) := by
+  unfold fbinScalar; repeat' spres
+
+theorem fnegScalar_pres {k : FKind} {x : SV} :
+    SPres (fnegScalar k x) (fun _ => True) := by
+  unfold fnegScalar; repeat' spres
+
+theorem fcmpScalar_pres {c : Code} {p : FCmp} {k : FKind} {x y : SV} :
+    SPres (fcmpScalar c p k x y) (fun _ => True) := by
+  unfold fcmpScalar; repeat' spres
 
 theorem option_mapM_pres {α β : Type} {f : α → SM β} (hf : ∀ a, SPres (f a) (fun _ => True)) :
     ∀ o : Option α, SPres (o.mapM f) (fun _ => True)
@@ -252,8 +402,19 @@ theorem step_grows {c : Code} {th : STh} : SPres (step c th) (fun _ => True) := 
   repeat' first
     | (with_reducible refine bind_jump fun _ _ => ?_)
     | (with_reducible refine castS_pres fun _ => ?_)
-    | (with_reducible refine extConvert_pres fun _ => ?_)
-    | (with_reducible refine extMore_pres fun _ => ?_)
+    | with_reducible exact extPure_pres
+    | with_reducible exact ibinScalar_pres
+    | with_reducible exact icmpScalar_pres
+    | with_reducible exact fbinScalar_pres
+    | with_reducible exact fnegScalar_pres
+    | with_reducible exact fcmpScalar_pres
+    | with_reducible exact iteSV_pres _ _
+    | with_reducible exact shuffleSV_pres
+    | with_reducible exact extractSV_pres _ _
+    | with_reducible exact insertSV_pres _ _ _
+    | (with_reducible refine zipWithM2_pres (fun _ _ => ?_) _ _)
+    | (with_reducible refine zipWithM3_pres (fun _ _ _ => ?_) _ _ _)
+    | (with_reducible refine SPres.foldlM' (fun _ _ => ?_) _ _)
     | with_reducible exact intBin_pres
     | with_reducible exact icmpN_pres
     | with_reducible exact ptrAddr_pres

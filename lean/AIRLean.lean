@@ -204,12 +204,16 @@ import AIRLean.Check.PoisonBranch
 import AIRLean.Check.Replay
 import AIRLean.Check.Texture
 import AIRLean.Prove.Dag
+import AIRLean.Prove.FloatBounds
 import AIRLean.Prove.Exec
+import AIRLean.Prove.Codec
+import AIRLean.Prove.Simd
 import AIRLean.Prove.Run
 import AIRLean.Prove.Spec
 import AIRLean.Prove.Launch
 import AIRLean.Prove.Rewrite
 import AIRLean.Prove.IntObl
+import AIRLean.Prove.PrivSem
 import AIRLean.Prove.GroupLink
 import AIRLean.Prove.Prune
 import AIRLean.Prove.Goal
@@ -220,6 +224,8 @@ import AIRLean.Prove.SoundAux
 import AIRLean.Prove.Groups
 import AIRLean.Prove.DagSem
 import AIRLean.Prove.ExecSem
+import AIRLean.Prove.CodecSem
+import AIRLean.Prove.SimdSem
 import AIRLean.Prove.RunSem
 import AIRLean.Prove.GroupSem
 import AIRLean.Prove.Sound
