@@ -1,8 +1,9 @@
 """Dtype promotion table and mixed-dtype fuzz generator tests (C6). GPU-free (CPU backend)."""
 from __future__ import annotations
 
-import mlx.core as mx
-import torch
+import importlib.util
+
+import pytest
 
 from airlean.fuzz import core, dtypes as D, runner
 
@@ -17,6 +18,7 @@ def _mname(dt) -> str:
 
 
 def test_torch_tensor_promotion_table_matches_result_type():
+    torch = pytest.importorskip("torch")
     for a in D.TORCH_DTYPES:
         ta = torch.zeros(1, dtype=getattr(torch, a))
         for b in D.TORCH_DTYPES:
@@ -26,6 +28,7 @@ def test_torch_tensor_promotion_table_matches_result_type():
 
 
 def test_torch_weak_scalar_promotion_table_matches_result_type():
+    torch = pytest.importorskip("torch")
     for a in D.TORCH_DTYPES:
         ta = torch.zeros(1, dtype=getattr(torch, a))
         for s in (True, 1, 1.5):
@@ -34,6 +37,7 @@ def test_torch_weak_scalar_promotion_table_matches_result_type():
 
 
 def test_mlx_tensor_promotion_table_matches_result_type():
+    mx = pytest.importorskip("mlx.core")
     for a in D.MLX_DTYPES:
         ma = mx.zeros((1,), dtype=getattr(mx, "bool_" if a == "bool" else a))
         for b in D.MLX_DTYPES:
@@ -43,6 +47,7 @@ def test_mlx_tensor_promotion_table_matches_result_type():
 
 
 def test_mlx_weak_scalar_promotion_table_matches_add():
+    mx = pytest.importorskip("mlx.core")
     for a in D.MLX_DTYPES:
         ma = mx.zeros((1,), dtype=getattr(mx, "bool_" if a == "bool" else a))
         for s in (True, 1, 1.5):
@@ -52,10 +57,11 @@ def test_mlx_weak_scalar_promotion_table_matches_add():
 
 
 def test_promote_ops_cpu_roundtrip():
-    for lib in ("torch", "mlx"):
+    for lib, mod in (("torch", "torch"), ("mlx", "mlx")):
         specs = runner.select(lib, ["promote_add", "promote_sub", "promote_mul",
                                     "promote_maximum", "promote_minimum", "promote_where"])
         assert len(specs) == 6
+        have_lib = importlib.util.find_spec(mod) is not None
         saw_scalar = saw_mixed = False
         for spec in specs:
             for seed in range(15):
@@ -64,7 +70,8 @@ def test_promote_ops_cpu_roundtrip():
                     saw_scalar = True
                 if len(set(c.dtypes.values())) >= 2:
                     saw_mixed = True
-                r = core.evaluate(spec, c, dev="cpu", sentinel=False)
-                assert r.error is None, f"{lib}.{spec.name} seed={seed}: {r.error} ({c.describe()})"
-                assert not r.mismatches, f"{lib}.{spec.name} seed={seed}: {r.mismatches} ({c.describe()})"
+                if have_lib:
+                    r = core.evaluate(spec, c, dev="cpu", sentinel=False)
+                    assert r.error is None, f"{lib}.{spec.name} seed={seed}: {r.error} ({c.describe()})"
+                    assert not r.mismatches, f"{lib}.{spec.name} seed={seed}: {r.mismatches} ({c.describe()})"
         assert saw_scalar and saw_mixed

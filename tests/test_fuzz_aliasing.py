@@ -130,12 +130,15 @@ def test_aliasing_float_round_class_never_confirms_from_relation_alone(tmp_path:
 
 
 def test_alias_specs_cpu_roundtrip_torch_and_mlx(tmp_path: Path):
-    for lib, expected_names in [
-        ("torch", {"alias_inplace_unary", "alias_inplace_binary", "alias_out_param", "alias_overlap_views"}),
-        ("mlx", {"alias_compile_donate", "alias_overlap_slice"}),
+    import importlib.util
+    for lib, mod, expected_names in [
+        ("torch", "torch", {"alias_inplace_unary", "alias_inplace_binary", "alias_out_param",
+                            "alias_overlap_views", "alias_unaligned_offset_alias"}),
+        ("mlx", "mlx", {"alias_compile_donate", "alias_overlap_slice", "alias_unaligned_offset_alias"}),
     ]:
         specs = M.select(lib, ["alias"])
         assert {s.name for s in specs} == expected_names
+        have_lib = importlib.util.find_spec(mod) is not None
         seen_exact = seen_round = False
         for spec in specs:
             for seed in range(12):
@@ -143,11 +146,12 @@ def test_alias_specs_cpu_roundtrip_torch_and_mlx(tmp_path: Path):
                 assert mc is not None
                 seen_exact |= (mc.cls == "exact")
                 seen_round |= (mc.cls == "round")
-                outs, errs = M.run_variants(mc, "cpu")
-                assert all(e is None for e in errs), f"{lib}.{spec.name} seed={seed}: {errs}"
-                m = M.compare_outputs(mc, outs)
-                if mc.cls == "exact":
-                    assert m is None, f"{lib}.{spec.name} seed={seed} exact violation on CPU: {m}"
+                if have_lib:
+                    outs, errs = M.run_variants(mc, "cpu")
+                    assert all(e is None for e in errs), f"{lib}.{spec.name} seed={seed}: {errs}"
+                    m = M.compare_outputs(mc, outs)
+                    if mc.cls == "exact":
+                        assert m is None, f"{lib}.{spec.name} seed={seed} exact violation on CPU: {m}"
                 if seed == 0:
                     repro = write_meta_repro(
                         str(tmp_path / f"{lib}_{spec.name}.py"),

@@ -22,13 +22,15 @@ def test_exhaustive_covers_all_74_torch_special_and_promote_ops():
     assert len(special_ops) == 68
     assert len(promote_ops) == 6
 
+    import importlib.util
+    have_torch = importlib.util.find_spec("torch") is not None
     for spec in target_ops:
         pairs = exhaustive.cases_for([spec])
         assert pairs, f"exhaustive.cases_for returned empty for {spec.name} ({spec.family})"
         s0, c0 = pairs[0]
         assert s0 is spec
         assert c0.inputs and all(isinstance(v, np.ndarray) for v in c0.inputs.values())
-        if spec.ref is not None:
+        if have_torch and spec.ref is not None:
             small_inputs = {k: (v[:4, :4] if v.ndim == 2 else v[:8]) for k, v in c0.inputs.items()}
             with np.errstate(all="ignore"):
                 ref_out = spec.ref(small_inputs, c0.params, c0)

@@ -82,6 +82,7 @@ def test_views_oracle_generates_valid_cases_and_composed_views():
 
 
 def test_torch_cpu_backend_executes_composed_high_rank_and_zero_size():
+    pytest.importorskip("torch")
     B = backends.get("torch")
     rng = np.random.default_rng(123)
     ctx = G.Ctx(rng, "torch", extended=True)
