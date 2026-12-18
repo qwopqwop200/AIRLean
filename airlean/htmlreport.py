@@ -36,19 +36,25 @@ COVERAGE_HINTS: dict[str, str] = {
 
 
 def _source_excerpt(src: str, cwd: str, context: int = 3) -> list[tuple[int, str, bool]] | None:
-    """Return `[(lineno, text, is_fault_line), ...]` around `src` (`path:line`) if readable."""
+    """Return `[(lineno, text, is_fault_line), ...]` around `src` (`path:line`) if readable
+    and contained within `cwd` (refuses arbitrary paths outside the working directory)."""
     m = _SRC_LINE.fullmatch((src or "").strip())
     if not m:
         return None
     raw_path = os.path.expanduser(m["path"])
+    base = Path(os.path.expanduser(cwd or ".")).resolve()
     p = Path(raw_path)
     if not p.is_absolute():
-        base = Path(os.path.expanduser(cwd or "."))
         p = base / p
-    if not p.is_file():
+    try:
+        rp = p.resolve()
+        rp.relative_to(base)
+    except (OSError, ValueError):
+        return None
+    if not rp.is_file():
         return None
     try:
-        lines = p.read_text(encoding="utf-8", errors="replace").splitlines()
+        lines = rp.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return None
     lineno = int(m["line"])
@@ -255,7 +261,8 @@ def markdown_report(
             lines += ["", "```llvm", air_ex, "```"]
         adv = ADVICE.get(f["kind"])
         if adv:
-            lines += ["", f"**What to do:** {adv}"]
+            prefix = "Suspect (not confirmed — verify before changing code): " if f.get("tier") == "suspect" else ""
+            lines += ["", f"**What to do:** {prefix}{adv}"]
         if len(g) > 1:
             siblings = g[1:]
             lines += [
@@ -580,7 +587,8 @@ def html_report(
 
         adv = ADVICE.get(f["kind"])
         if adv:
-            parts.append(f'<p class="kv"><strong>What to do:</strong> {_e(adv)}</p>')
+            prefix = "Suspect (not confirmed — verify before changing code): " if f.get("tier") == "suspect" else ""
+            parts.append(f'<p class="kv"><strong>What to do:</strong> {_e(prefix + adv)}</p>')
 
         if len(g) > 1:
             siblings = g[1:]

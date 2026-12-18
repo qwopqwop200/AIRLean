@@ -83,7 +83,11 @@ def resume_key(r: dict) -> tuple:
         k = (lib, op, "meta", r["relation"], r["dtype"], r.get("relation_class"))
         return k if r.get("kind_detail") else k + ("round",)
     kind = (r.get("mismatch") or {}).get("kind")
-    return (lib, op, "*" if kind in ("tie", "semantics") else r["dtype"], kind)
+    if kind in ("tie", "semantics"):
+        return (lib, op, "*", kind)
+    if "layout_bucket" in r and "size_bucket" in r:
+        return (lib, op, r["dtype"], kind, r["layout_bucket"], r["size_bucket"])
+    return (lib, op, r["dtype"], kind)
 
 
 def load_seen(seen: dict, outdir: str, tag: str) -> None:
@@ -178,7 +182,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
         if case.nbytes() > CASE_BYTES_CAP or (budget is not None and boundary.case_bytes(case) > budget):
             stats.add(spec.name, "too_big")
             continue
-        cur = {"lib": lib, "op": spec.name, "seed": cseed, "desc": case.describe()[:500], "oracle": oracle}
+        cur = {"lib": lib, "op": spec.name, "seed": cseed, "desc": case.describe()[:500], "oracle": case_oracle}
         _set_current(cur_path, cur, "eval")
         if oracle == "determinism":
             stats.add(spec.name, "cases")
@@ -251,6 +255,8 @@ def nondeterminism(spec, case, k=DET_RUNS):
             b = np.ascontiguousarray(r[i])
             if a.shape != b.shape:
                 return i, int(a.size), 0
+            if a.size == 0:
+                continue
             if a.dtype.kind in "fc":
                 av, bv = a.view(np.uint8).reshape(a.size, -1), b.view(np.uint8).reshape(b.size, -1)
                 diff = (av != bv).any(axis=1) & ~(np.isnan(a) & np.isnan(b)).reshape(-1)

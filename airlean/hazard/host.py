@@ -64,7 +64,7 @@ def check_host_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: floa
         ops_by_cb[op.cb].append(op)
     traps = [(h, cb, status, op) for h in t.host_accesses for cb, status in h.get("cbs") or ()
              for op in ops_by_cb.get(cb, ()) if int(h["uid"]) in op.bufs]
-    open_ = lean.host_open(t, dmap, [(h["n"], op, cb, status, int(h["uid"]), int(h["off"]))
+    open_ = lean.host_open(t, dmap, [(h["n"], op, cb, status, int(h["uid"]), int(h["off"]), bool(h.get("write")))
                                      for h, cb, status, op in traps])
     out = []
     for (h, cb, status, op), ok in zip(traps, open_):

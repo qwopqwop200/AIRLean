@@ -275,7 +275,7 @@ def _split_ranges(n: int, focus: Optional[int] = None) -> list[tuple[int, int]]:
     seen: set[tuple[int, int]] = set()
     out: list[tuple[int, int]] = []
     for r in ranges:
-        if r not in seen and 0 <= r[0] < r[1] < n:
+        if r not in seen and 0 <= r[0] < r[1] <= n and r != (0, n):
             seen.add(r)
             out.append(r)
     return out

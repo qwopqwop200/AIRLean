@@ -35,6 +35,7 @@ from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
 from . import covcheck, leanstageb, seal
 from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
 from .errors import Interrupted, RunStatus, ToolError, check_names
+from .leanexe import Mismatch
 from .findings import cap_strong, cap_untested, gate_preview, guard_tiers, label_known, merge_findings, merge_new
 from .seal import verify_seals
 from .pipeline import (APPLE_CODE, apple_origin, cap_apple, code_id, label_owners, launch_signature,
@@ -624,7 +625,7 @@ def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=N
                     broken.append(d)
                     pool_broken = True
                     continue
-                except ToolError:
+                except (ToolError, Mismatch):
                     raise
                 except Exception as e:  # noqa: BLE001 - one launch must not stop the batch
                     r = _crashed(d, f"{type(e).__name__}: {e}")
@@ -722,12 +723,13 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if e := stored_a.get(d.key(), {}).get("a"):
                     if sealed and any(x.get("tier") in (CONFIRMED, DEFINITE) for x in e.get("findings") or ()):
                         continue
+                    ie = bool(e.get("inputs_exact", True))
                     served_a.add(d.key())
                     out.stats["gpu:" + e["status"]] += 1
-                    replays.append([*d.key(), e["status"], True, e.get("why", "")])
+                    replays.append([*d.key(), e["status"], ie, e.get("why", "")])
                     cached_f = tag_code([cache.finding(x, d) for x in e["findings"]], d)
                     found += cached_f
-                    gres[d.key()] = GpuCheck(dispatch=d, status=e["status"], inputs_exact=True,
+                    gres[d.key()] = GpuCheck(dispatch=d, status=e["status"], inputs_exact=ie,
                                              findings=cached_f, error=e.get("why") or None)
             todo = only if not served_a else {d.key() for d in sel} - served_a
             pos = {id(d): i for i, d in enumerate(ds)}
@@ -770,8 +772,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 found += tag_code(r.findings, r.dispatch)
                 replays.append([*r.dispatch.key(), r.status, bool(r.inputs_exact), str(r.error or "")])
                 if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
-                    a_entry = {"status": r.status, "findings": [
-                        f.to_dict() for f in r.findings], "why": r.error if r.status == "not-replayable" else ""}
+                    a_entry = {"status": r.status, "inputs_exact": bool(r.inputs_exact),
+                               "findings": [f.to_dict() for f in r.findings],
+                               "why": r.error if r.status == "not-replayable" else ""}
                     cache.put(keys_a.get(r.dispatch.key()), "a", a_entry)
                     if journal is not None:
                         journal.record("a", r.dispatch.key(), a_entry)
@@ -1554,7 +1557,8 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] =
         new += tag_code(fs, d)
         res.air.setdefault(key, str(ll))
     res.stats["precision_runs"] = n
-    res.findings = merge_findings(list(res.findings) + new)
+    kept, won = merge_new(list(res.findings), new)
+    res.findings = sorted(kept + won, key=finding_order)
     o.log(f"precision: {n} launches in {time.time() - t0:.1f}s, {len(new)} precision-loss finding(s)")
 
 

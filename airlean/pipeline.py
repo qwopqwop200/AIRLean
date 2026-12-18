@@ -47,8 +47,8 @@ class AirIndex:
             self.built_for[d] = lib
             cache = d / "index.json"
             files = sorted(d.glob("*.ll"))
-            sig = hashlib.sha1("".join(f"{f.name}:{f.stat().st_size}:{f.stat().st_mtime_ns}"
-                                       for f in files).encode()).hexdigest()
+            sig = hashlib.sha1((f"{d}\0" + "".join(f"{f.name}:{f.stat().st_size}:{f.stat().st_mtime_ns}"
+                                                   for f in files)).encode()).hexdigest()
             if cache.exists():
                 c = json.loads(cache.read_text())
                 if c.get("sig") == sig:
@@ -360,6 +360,9 @@ def code_id(d: Dispatch) -> str:
     if ex.get("preloaded_libraries"):
         pre = json.dumps(ex["preloaded_libraries"], sort_keys=True, default=str)
         cid += "+pre:" + hashlib.sha1(pre.encode()).hexdigest()[:16]
+    if ex.get("function_tables"):
+        ft = json.dumps(ex["function_tables"], sort_keys=True, default=str)
+        cid += "+ft:" + hashlib.sha1(ft.encode()).hexdigest()[:16]
     return cid
 
 
@@ -384,10 +387,19 @@ def launch_signature(d: Dispatch) -> tuple:
     analysed once."""
     # The code identity is part of the key: JIT compilers reuse kernel names for different
     # sources (torch.compile emits `generated_kernel_0` for every graph).
+    sorted_bufs = sorted(d.buffers, key=lambda b: b.index)
+    alias_map: dict[str, int] = {}
+
+    def _alias_id(bid: Optional[str]) -> Optional[int]:
+        if not bid:
+            return None
+        return alias_map.setdefault(bid, len(alias_map))
+
     return (d.kernel, code_id(d), d.dispatch_kind, tuple(d.grid), tuple(d.threads_per_threadgroup),
             tuple(sorted((k, v) for k, v in d.threadgroup_memory.items())),
             tuple((b.index, b.data) for b in sorted(d.bytes_args, key=lambda b: b.index)),
-            tuple((b.index, b.length, b.offset) for b in sorted(d.buffers, key=lambda b: b.index)),
+            tuple((b.index, b.length, b.offset, b.alloc_length, b.logical_length, _alias_id(b.buffer_id))
+                  for b in sorted_bufs),
             tuple(sorted(d.nil_buffers)),
             # buffers reached through pointers stored in memory, and where those pointers point
             tuple(sorted({(r.length, r.offset) for r in (getattr(d, "resources", None) or ())})),
@@ -397,7 +409,7 @@ def launch_signature(d: Dispatch) -> tuple:
             # tensor extents (PyTorch storages): the same launch over a smaller tensor in the
             # same-size MTLBuffer has more slack after it
             tuple((b.index, tuple(b.extent), b.extent_src)
-                  for b in sorted(d.buffers, key=lambda b: b.index) if b.extent),
+                  for b in sorted_bufs if b.extent),
             tuple(sorted((k, json.dumps(v, sort_keys=True)) for k, v in d.function_constants.items())),
             # the bound textures (the recorder's TEX_SIG_KEYS)
             tuple(tuple(t.get(k) for k in ("index", *TEX_SIG_KEYS)) for t in (d.extra or {}).get("textures") or ()),
@@ -1182,13 +1194,6 @@ def analyze_dispatch(d: Dispatch, index: Optional[AirIndex], prefer_index: bool 
     if ll is None:
         rep.error = how
         return rep
-    try:
-        from .air.lint import float_cas_compare
-        for f in float_cas_compare(Path(ll).read_text(), d.kernel):
-            f.dispatch_origin = d.origin
-            rep.findings.append(f)
-    except OSError:
-        pass
     if needs_link(d):
         try:
             ll = link_visible(d, Path(ll))
@@ -1197,6 +1202,13 @@ def analyze_dispatch(d: Dispatch, index: Optional[AirIndex], prefer_index: bool 
             return rep
         if str(ll) != rep.ll or (d.extra or {}).get("linked_functions") or (d.extra or {}).get("function_tables"):
             rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
+    try:
+        from .air.lint import float_cas_compare
+        for f in float_cas_compare(Path(ll).read_text(), d.kernel):
+            f.dispatch_origin = d.origin
+            rep.findings.append(f)
+    except OSError:
+        pass
     from .leanexe import Mismatch
     try:
         # Lean parses what the kernel uses of the AIR (lean/AIRLean/IR/Kernel.lean): a kernel it

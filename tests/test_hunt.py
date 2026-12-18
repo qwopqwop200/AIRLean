@@ -219,6 +219,7 @@ def test_classify_changes():
     assert D.classify(ok, bad) == D.VALUE_REGRESSION
     assert D.classify(bad, ok) == D.IMPROVED
     assert D.classify(ok, {"error": "died (exit -11)", "cls": "died"}) == D.CHANGED
+    assert D.classify({"cls": "tool", "error": "missing"}, {"error": "died (exit -11)", "cls": "died"}) == D.CHANGED
     assert D.classify(ok, ok) is None
     assert D.classify(ok, {"cls": "tool", "error": "KeyError"}) is None       # no case: nothing to compare
 

@@ -224,18 +224,19 @@ def _bundle_library(
 
 
 def _redact_mark_label(label: str) -> str:
-    """Redact host paths embedded inside structured recorder marks (`airlean:at:`, etc.)."""
-    for prefix in ("airlean:at:", "airlean:kernel:"):
+    """Redact host paths embedded inside structured recorder marks (`airlean:at `, etc.)."""
+    for prefix in ("airlean:at ", "airlean:at:", "airlean:kernel:", "airlean:kcall ", "airlean:opdiff "):
         if label.startswith(prefix):
             try:
                 obj = json.loads(label[len(prefix):])
             except ValueError:
-                return label
+                return _HOME_OR_ABS.sub("<redacted>", label)
             if isinstance(obj, dict):
                 if isinstance(obj.get("at"), str):
                     obj["at"] = _redact_at_location(obj["at"])
-                if isinstance(obj.get("file"), str):
-                    obj["file"] = _safe_basename(obj["file"])
+                for k in ("file", "bundle", "python"):
+                    if isinstance(obj.get(k), str):
+                        obj[k] = _safe_basename(obj[k])
                 return prefix + json.dumps(obj, separators=(",", ":"))
     return _HOME_OR_ABS.sub("<redacted>", label)
 
@@ -410,7 +411,8 @@ def pack_recording(
                             continue
                         obj = json.loads(s)
                         if isinstance(obj, dict):
-                            length = int(obj.get("length", 0) or 0)
+                            blob_len = obj["blob"].get("len", 0) if isinstance(obj.get("blob"), dict) else 0
+                            length = int(obj.get("length") or obj.get("len") or blob_len or 0)
                             if length >= weight_min_bytes and any(
                                 k in obj for k in ("data", "data_before", "data_b64", "blob", "blob_before")
                             ):

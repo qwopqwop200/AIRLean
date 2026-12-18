@@ -3534,7 +3534,7 @@ def run_dispatch(module, d, *, tg_sample="auto", max_steps_per_thread=2_000_000,
                  options=None):
     opt = options or SemOptions()
     res, generated = _run_once(module, d, tg_sample, max_steps_per_thread, seed, opt)
-    if opt.fills and generated and res.unsupported is None and res.definite():
+    if opt.fills and generated and res.definite():
         _multi_fill(module, d, res, max_steps_per_thread, seed, opt)
     return res
 

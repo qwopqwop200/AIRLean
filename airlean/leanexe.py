@@ -199,11 +199,24 @@ def stale(name: str) -> str:
         return f"no {name}"
     memo = (exe, st.st_size, st.st_mtime_ns)
     if BUNDLED:
-        if memo not in _said:
-            expected = bundle_stamp(exe)
-            _said[memo] = "" if (expected and _read(exe.with_name(name + ".airlean")) == expected) else \
-                f"{name} is stale: not built from the installed Lean sources"
-        return _said[memo]
+        stamp = exe.with_name(name + ".airlean")
+        shared = exe.parent.parent / "lib" / SHARED
+        try:
+            st_stamp = stamp.stat()
+            st_sh = shared.stat()
+            bmemo = (exe, st.st_size, st.st_mtime_ns,
+                     st_stamp.st_size, st_stamp.st_mtime_ns,
+                     st_sh.st_size, st_sh.st_mtime_ns, sources_hash())
+        except OSError:
+            bmemo = None
+        if bmemo is not None and bmemo in _said:
+            return _said[bmemo]
+        expected = bundle_stamp(exe)
+        ans = "" if (expected and _read(stamp) == expected) else \
+            f"{name} is stale: not built from the installed Lean sources"
+        if bmemo is not None:
+            _said[bmemo] = ans
+        return ans
     if memo not in _said:
         _said[memo] = _stale(name, exe, f"{sources_hash()} {st.st_size} {st.st_mtime_ns}\n")
     return _said[memo]

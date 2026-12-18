@@ -92,7 +92,7 @@ def _ref_binary(op: str, x: np.ndarray, y: np.ndarray) -> np.ndarray:
     if op == "div":
         return x64 / y64
     if op == "mod":
-        return np.fmod(x64, y64)
+        return np.remainder(x64, y64)
     if op == "floordiv":
         return np.floor(x64 / y64)
     raise ValueError(op)

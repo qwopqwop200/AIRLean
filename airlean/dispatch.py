@@ -405,9 +405,12 @@ class Dispatch:
         if d.get("function_constants"):
             d["function_constants"] = {k: _finite_or_not(e) for k, e in d["function_constants"].items()}
         for gk in ("grid", "threads_per_threadgroup"):
-            val = tuple(d.get(gk, (1, 1, 1)))
-            if len(val) != 3 or any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in val):
-                raise ValueError(f"{gk} must be 3 non-negative ints, got {val!r}")
+            raw = d.get(gk, (1, 1, 1))
+            if not isinstance(raw, (list, tuple)):
+                raise ValueError(f"{gk} must be a sequence of non-negative ints, got {raw!r}")
+            val = tuple(raw)
+            if len(val) > 3 or any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in val):
+                raise ValueError(f"{gk} must be up to 3 non-negative ints, got {val!r}")
             d[gk] = val
         if "pid" not in d:
             d["pid"] = pid_of_origin(d.get("origin", ""))

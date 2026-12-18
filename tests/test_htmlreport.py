@@ -210,3 +210,39 @@ def test_k2_offline_filters_anchors_siblings_and_full_coverage():
     assert "--apple-air evaluates it" in m
     assert "Unanalysed launches" in m and "big_gemm" in m
 
+
+def test_source_excerpt_containment_and_pack_redaction(tmp_path):
+    """_source_excerpt refuses paths outside cwd; pack --redact-weights redacts sidecars with `len`
+    and `airlean:at ` marks."""
+    from airlean import htmlreport, pack
+
+    secret = tmp_path / "secret.txt"
+    secret.write_text("TOP_SECRET_LINE\n")
+    work = tmp_path / "work"
+    work.mkdir()
+    ok_src = work / "k.metal"
+    ok_src.write_text("kernel void k() {}\n")
+
+    assert htmlreport._source_excerpt(f"{secret}:1", str(work)) is None
+    assert htmlreport._source_excerpt("../secret.txt:1", str(work)) is None
+    assert htmlreport._source_excerpt("k.metal:1", str(work)) == [(1, "kernel void k() {}", True)]
+
+    # pack._redact_mark_label handles space-delimited `airlean:at ` marks
+    fake_home = "/Us" + "ers/alice"
+    lbl = 'airlean:at {"at":"' + fake_home + '/proj/train.py:42","op":"sum"}'
+    red = pack._redact_mark_label(lbl)
+    assert fake_home not in red and "train.py:42" in red
+
+    # pack_recording --redact-weights redacts sidecar entries using `len`
+    rec = tmp_path / "r.jsonl"
+    rec.write_text('{"seq":0,"kernel":"k","buffers":[]}\n')
+    (tmp_path / "r.jsonl.gpu.jsonl").write_text(
+        '{"seq":0,"len":131072,"data_b64":"AAAA","data_valid":true}\n'
+    )
+    out_tgz = tmp_path / "r.pack.tar.gz"
+    pack.pack_recording(rec, out_tgz, redact_weights=True, weight_min_bytes=65536)
+    import tarfile
+    with tarfile.open(out_tgz, "r:gz") as tf:
+        gpu_txt = tf.extractfile("recording.jsonl.gpu.jsonl").read().decode()
+    assert "data_b64" not in gpu_txt and '"data_valid":false' in gpu_txt
+
