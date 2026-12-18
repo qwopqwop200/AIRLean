@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import json
+import os
 import subprocess
 from pathlib import Path
 from typing import Optional, Sequence
@@ -170,7 +171,7 @@ def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
 def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           cert: Optional[str] = None, check_cert: Optional[str] = None,
           defines: Optional[Sequence[str]] = None, fcs: Optional[Sequence[str]] = None,
-          jobs: int = 4, slice_goals: Optional[bool] = None) -> dict:
+          jobs: Optional[int] = None, slice_goals: Optional[bool] = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file."""
     exe = require()
     src_path = Path(source)
@@ -183,8 +184,9 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         if err:
             kname, _, _, _ = spec_launch(spec_path)
             return {"status": "unknown", "kernel": kname, "reason": err}
+    n_jobs = max(1, int(jobs)) if jobs is not None else min(4, os.cpu_count() or 1)
     args = [exe, str(spec_path), str(ll), "--cadical", leanexe.cadical(), "--timeout", str(timeout),
-            "--samples", str(samples), "--seed", str(seed), "--jobs", str(max(1, int(jobs)))]
+            "--samples", str(samples), "--seed", str(seed), "--jobs", str(n_jobs)]
     if slice_goals is True:
         args.append("--slice")
     elif slice_goals is False:
@@ -203,7 +205,7 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
             text=True,
             timeout=wall,
             env=sandbox.scrub_env(allow_airlean=True),
-            preexec_fn=sandbox.rlimit_preexec(cpu_seconds=wall, fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT),
+            preexec_fn=sandbox.rlimit_preexec(cpu_seconds=wall * n_jobs, fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT),
         )
     except subprocess.TimeoutExpired:
         raise ToolError(f"proveCheck timed out after {wall}s") from None
@@ -240,6 +242,8 @@ def gpu_replay(source, spec, result: dict, *, defines: Optional[Sequence[str]] =
                fcs: Optional[Sequence[str]] = None) -> str:
     """Run a `wrong result` counterexample on the GPU: `confirmed` when every buffer the GPU
     returns equals the Lean semantics' output, else which differ."""
+    if os.environ.get("AIRLEAN_NO_GPU"):
+        return "not run: AIRLEAN_NO_GPU is set"
     cex = result.get("counterexample") or {}
     if cex.get("kind") != "wrong result":
         return "not applicable: the counterexample is a fault"

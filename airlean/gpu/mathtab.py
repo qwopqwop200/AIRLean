@@ -112,6 +112,8 @@ def _key() -> str | None:
 @functools.cache
 def _want() -> tuple[Path, str] | None:
     """The cache path and the recorded hash of the running GPU's tables, if it has any."""
+    if os.environ.get("AIRLEAN_NO_GPU"):
+        return None
     from airlean.doctor import device
     from airlean.paths import CACHE
     key = _key()

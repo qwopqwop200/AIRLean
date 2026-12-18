@@ -2835,13 +2835,31 @@ def symb (dir : System.FilePath) (cadical : String) (debug : Bool) (rcp? : Optio
     pure (withSetup c j)
   | .error _ => pure (withSetup c (← AIRLean.Symb.Search.checkAllThreads inp o debug))
 
-/-- The CaDiCaL of the project's toolchain (`leanexe.cadical`): `AIRLEAN_CADICAL`, else
-`elan which cadical` in `lean/`. -/
+/-- The CaDiCaL of the project's toolchain (`leanexe.cadical`): `AIRLEAN_CADICAL`, sibling
+`cadical` next to this executable (wheel install), `$LEAN_SYSROOT/bin/cadical`, else `elan which
+cadical` (catching errors if `elan` is absent), else `"cadical"`. -/
 def cadicalPath : IO String := do
-  if let some p ← IO.getEnv "AIRLEAN_CADICAL" then return p
+  if let some p ← IO.getEnv "AIRLEAN_CADICAL" then
+    if !p.isEmpty then return p
+  if let some dir := (← IO.appPath).parent then
+    let sib := dir / "cadical"
+    if ← sib.pathExists then return sib.toString
+  if let some sr ← IO.getEnv "LEAN_SYSROOT" then
+    let p : System.FilePath := sr / "bin" / "cadical"
+    if ← p.pathExists then return p.toString
   let lean := ((← IO.appPath).parent.bind (·.parent) |>.bind (·.parent) |>.bind (·.parent)).getD "."
-  let out ← IO.Process.output { cmd := "elan", args := #["which", "cadical"], cwd := lean }
-  return if out.exitCode == 0 then out.stdout.trimAscii.toString else "cadical"
+  let elan ← do
+    if let some home ← IO.getEnv "HOME" then
+      let p : System.FilePath := home / ".elan" / "bin" / "elan"
+      if ← p.pathExists then pure p.toString else pure "elan"
+    else pure "elan"
+  try
+    let out ← IO.Process.output { cmd := elan, args := #["which", "cadical"], cwd := lean }
+    if out.exitCode == 0 then
+      let s := out.stdout.trimAscii.toString
+      if !s.isEmpty then return s
+  catch _ => pure ()
+  return "cadical"
 
 
 

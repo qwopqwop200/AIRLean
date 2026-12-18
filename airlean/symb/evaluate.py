@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import os
 import statistics
 import sys
 import time
@@ -109,9 +110,11 @@ def _fp_one(line):
     return rec
 
 
-def fp(path, n, big, per_kernel=2, workers=8):
+def fp(path, n, big, per_kernel=2, workers=None):
     import concurrent.futures as cf
     import multiprocessing as mp
+    import os
+    workers = min(8, os.cpu_count() or 1) if workers is None else max(1, int(workers))
     per = collections.Counter()
     lines = []
     for d, line in stream(path):
@@ -161,6 +164,9 @@ def _crosscheck(rec):
         c = run_dispatch(str(ll), d, tg_sample=[tuple(f["tg"])])
         conc = any(g.tier == "definite" and g.kind == f["kind"] and g.line == f["line"]
                    for g in c.findings)
+        if os.environ.get("AIRLEAN_NO_GPU"):
+            print(f"  {d.kernel} {f['kind']}@{f['line']} tg={f['tg']}: concrete={conc} gpu=skipped (AIRLEAN_NO_GPU)")
+            continue
         g = run_on_gpu(d, validation=True)
         print(f"  {d.kernel} {f['kind']}@{f['line']} tg={f['tg']}: concrete={conc} "
               f"gpu={g.status} {g.validation_messages[:1]}")

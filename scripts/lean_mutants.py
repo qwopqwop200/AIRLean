@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -739,12 +740,13 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     orig = p.read_text()
     if orig.count(m.old) != 1:
         raise ValueError(f"{m.name}: snippet no longer unique in {m.rel_path}")
+    lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
     t0 = time.monotonic()
     built_mutated = False
     try:
         p.write_text(orig.replace(m.old, m.new, 1))
         b = subprocess.run(
-            ["lake", "build", m.target_exe],
+            [lake, "build", m.target_exe],
             cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
         )
         if b.returncode != 0:
@@ -780,7 +782,7 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     finally:
         p.write_text(orig)
         if built_mutated:
-            subprocess.run(["lake", "build", m.target_exe], cwd=LEAN, check=False,
+            subprocess.run([lake, "build", m.target_exe], cwd=LEAN, check=False,
                            capture_output=True, text=True, timeout=build_timeout)
         else:
             os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -791,17 +793,19 @@ def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
     """Run all `selected` mutants and restore clean Lean executables afterwards."""
     results: list[MutantResult] = []
     touched_exes: set[str] = set()
+    lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
     try:
         for m in selected:
-            touched_exes.add(m.target_exe)
             r = run_mutant(m, py=py, proof_only=proof_only)
+            if r.status != "killed-proof":
+                touched_exes.add(m.target_exe)
             results.append(r)
             if progress:
                 print(f"  [{len(results):2d}/{len(selected)}] {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s)",
                       file=sys.stderr, flush=True)
     finally:
         if touched_exes:
-            subprocess.run(["lake", "build", *sorted(touched_exes)], cwd=LEAN, check=False,
+            subprocess.run([lake, "build", *sorted(touched_exes)], cwd=LEAN, check=False,
                            capture_output=True, text=True, timeout=300)
     return results
 

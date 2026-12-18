@@ -61,7 +61,7 @@ elab "#audit_axioms " ids:ident* : command => do
     if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
   let lib := fun (mod : Name) => mod == `AIRLean || (`AIRLean).isPrefixOf mod
   let mut checked := 0
-  for ((n, ci) : Name × ConstantInfo) in env.constants.map₁.toList do
+  for (n, ci) in env.constants.map₁ do
     let some idx := env.getModuleIdxFor? n | continue
     unless lib env.header.moduleNames[idx.toNat]! do continue
     if ci.isUnsafe then continue

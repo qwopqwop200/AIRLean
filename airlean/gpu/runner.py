@@ -229,6 +229,8 @@ def _autorelease_pool():
 
 
 def _metal():
+    if os.environ.get("AIRLEAN_NO_GPU"):
+        raise RuntimeError("AIRLEAN_NO_GPU is set")
     if "dev" in _STATE:
         return _STATE
     with _STATE_LOCK:

@@ -28,9 +28,10 @@ def mlx_rows_past_2_27(dev, op="softmax"):
     """softmax/logsumexp/rms_norm/layer_norm over 2^27+5 rows of length 2 (MLX #4717)."""
     mx = _mx()
     R = (1 << 27) + 5
-    r = np.arange(R, dtype=np.int64)
+    r = np.arange(R, dtype=np.int32)
     a = ((r % 7) * 0.25).astype(np.float16)
     b = (-(r % 5) * 0.5).astype(np.float16)
+    del r
     with mx.stream(mx.gpu if dev == "gpu" else mx.cpu):
         x = mx.stack([mx.array(a), mx.array(b)], axis=1)
         del a, b
@@ -156,9 +157,11 @@ def mlx_strided_unary_2_31(dev):
     mx = _mx()
     A, B = (1 << 16) + 1, (1 << 15) + 1
     with mx.stream(mx.gpu if dev == "gpu" else mx.cpu):
-        i = mx.arange(A, dtype=mx.int32).reshape(A, 1)
-        j = mx.arange(B, dtype=mx.int32).reshape(1, B)
-        x = ((i * 3 + j * 5) % 101).astype(mx.int8)       # (A, B)
+        i = ((mx.arange(A, dtype=mx.int32) * 3) % 101).astype(mx.uint8).reshape(A, 1)
+        j = ((mx.arange(B, dtype=mx.int32) * 5) % 101).astype(mx.uint8).reshape(1, B)
+        s = i + j
+        x = mx.where(s >= 101, s - 101, s).astype(mx.int8)  # (A, B), avoids 16 GiB int32 broadcast
+        del s
         mx.eval(x)
         y = mx.negative(mx.transpose(x))                    # (B, A) strided read
         mx.eval(y)
@@ -212,9 +215,11 @@ def torch_strided_unary_2_31(dev):
     import torch
     A, B = (1 << 16) + 1, (1 << 15) + 1
     d = "mps" if dev == "gpu" else "cpu"
-    i = torch.arange(A, dtype=torch.int32, device=d).reshape(A, 1)
-    j = torch.arange(B, dtype=torch.int32, device=d).reshape(1, B)
-    x = ((i * 3 + j * 5) % 101).to(torch.int8)
+    i = ((torch.arange(A, dtype=torch.int32, device=d) * 3) % 101).to(torch.uint8).reshape(A, 1)
+    j = ((torch.arange(B, dtype=torch.int32, device=d) * 5) % 101).to(torch.uint8).reshape(1, B)
+    s = i + j
+    x = torch.where(s >= 101, s - 101, s).to(torch.int8)    # avoids 16 GiB int32 broadcast
+    del s
     y = torch.neg(x.t())
     lastrow = y[-1, :].cpu().numpy().astype(np.int64)
     lastcol = y[:, -1].cpu().numpy().astype(np.int64)
@@ -230,8 +235,18 @@ def torch_index_select_2_31(dev):
     import torch
     d = "mps" if dev == "gpu" else "cpu"
     n = TWO31 + 1000
-    x = (torch.arange(n, dtype=torch.int64, device=d) % 251).to(torch.uint8) if dev == "cpu" else \
-        torch.from_numpy((np.arange(n, dtype=np.int64) % 251).astype(np.uint8)).to(d)
+    # Tile a 251-byte pattern in 64 MiB chunks to avoid a 32 GiB int64 temporary allocation.
+    pat = np.arange(251, dtype=np.uint8)
+    buf = np.empty(n, dtype=np.uint8)
+    chunk = 64 << 20
+    for off in range(0, n, chunk):
+        end = min(n, off + chunk)
+        m = end - off
+        start = off % 251
+        reps = (start + m + 250) // 251
+        buf[off:end] = np.tile(pat, reps)[start:start + m]
+    x = torch.from_numpy(buf).to(d)
+    del buf
     idx = torch.tensor([0, 5, TWO31 - 1, TWO31, TWO31 + 1, TWO31 + 999, 1 << 30], dtype=torch.int64, device=d)
     y = torch.index_select(x, 0, idx).cpu().numpy()
     del x
@@ -257,10 +272,11 @@ def torch_softmax_rows(dev):
     import torch
     d = "mps" if dev == "gpu" else "cpu"
     R = (1 << 27) + 5
-    r = torch.arange(R, device=d)
+    r = torch.arange(R, dtype=torch.int32, device=d)
     x = torch.stack([((r % 7) * 0.25).to(torch.float16), (-(r % 5) * 0.5).to(torch.float16)], dim=1)
+    del r
     y = torch.softmax(x, dim=-1).float().cpu().numpy()
-    del x, r
+    del x
     return _check_rows(y, R, "softmax")
 
 
