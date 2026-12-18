@@ -10,6 +10,23 @@ from airlean.paths import REPO
 ALLOWED_FREE_RUNNERS = {"ubuntu-latest", "macos-latest", "macos-15", "macos-26"}
 
 
+def _load_yaml_strict(yaml_mod, raw: str, name: str):
+    class _StrictLoader(yaml_mod.SafeLoader):
+        pass
+
+    def _construct_mapping(loader, node, deep=False):
+        mapping = {}
+        for key_node, value_node in node.value:
+            key = loader.construct_object(key_node, deep=deep)
+            if key in mapping:
+                raise ValueError(f"{name}: duplicate YAML mapping key {key!r} at line {key_node.start_mark.line + 1}")
+            mapping[key] = loader.construct_object(value_node, deep=deep)
+        return mapping
+
+    _StrictLoader.add_constructor(yaml_mod.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping)
+    return yaml_mod.load(raw, Loader=_StrictLoader)
+
+
 def test_all_workflows_use_only_free_hosted_runners():
     yaml = pytest.importorskip("yaml")
     wf_dir = REPO / ".github" / "workflows"
@@ -22,7 +39,7 @@ def test_all_workflows_use_only_free_hosted_runners():
         assert "macos-14" not in raw, f"{wf_path.name} must not use retired macos-14 runner"
         assert not re.search(r"\bsecrets\.", raw), f"{wf_path.name} must not require paid/external secrets"
 
-        wf = yaml.safe_load(raw)
+        wf = _load_yaml_strict(yaml, raw, wf_path.name)
         jobs = wf.get("jobs", {})
         assert jobs, f"{wf_path.name} has no jobs"
         for job_id, job in jobs.items():
