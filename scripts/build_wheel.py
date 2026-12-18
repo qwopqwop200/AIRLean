@@ -95,6 +95,17 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
     shutil.copyfile(cad_src, cad_dst)
     cad_dst.chmod(0o755)
     (dest / "bin" / "cadical.airlean").write_text(leanexe.file_sha256(cad_dst) + "\n")
+    # Bundle third-party license notices for the shipped Lean runtime (Apache-2.0 / LGPL-3.0 GMP /
+    # MIT libuv) and CaDiCaL (MIT) inside the macOS arm64 platform wheel.
+    lic_dst = dest / "licenses"
+    lic_dst.mkdir(parents=True, exist_ok=True)
+    for src_name, dst_name in (("LICENSE", "Lean-LICENSE"), ("LICENSES", "Lean-LICENSES")):
+        cand = toolchain / src_name
+        if cand.is_file():
+            shutil.copyfile(cand, lic_dst / dst_name)
+    cad_lic = REPO / "LICENSES" / "CaDiCaL-MIT.txt"
+    if cad_lic.is_file():
+        shutil.copyfile(cad_lic, lic_dst / "CaDiCaL-MIT.txt")
 
 
 def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
@@ -110,6 +121,7 @@ def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
             [f"lib/{leanexe.SHARED}", "bin/cadical", "bin/cadical.airlean"]
             + [f"bin/{n}" for n in targets]
             + [f"bin/{n}.airlean" for n in targets]
+            + [str(p.relative_to(d1)) for p in sorted((d1 / "licenses").glob("*"))]
         )
         diffs = []
         for rel in rels:
