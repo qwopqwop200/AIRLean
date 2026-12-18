@@ -19,6 +19,7 @@ stages and writes the results to `out/targets/<target>/`:
 `openmm` records and analyses OpenMM Metal (`openmm-metal`) Python MD workloads and `TestMetal*` binaries (atomics-focused);
 `cubecl` discovers and records Rust CubeCL/Burn Metal test binaries (`cargo test --features metal`);
 `webgpu` compiles/records WebGPU compute shaders (`wgpu`/Naga, Dawn/Tint, ONNX Runtime WebGPU EP) on Metal;
+`mlx_swift` builds and records native `mlx-swift` SwiftPM/Xcode Metal compute targets;
 `mnn` discovers and records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries;
 `core_ai` records and analyses Core AI / custom Apple Silicon Metal kernel harnesses, separating custom kernels from Apple framework dispatches;
 `mojo_max` provides local-only AIR capture for user-installed Mojo/MAX Metal workloads (no proprietary compiler artifacts are bundled);
