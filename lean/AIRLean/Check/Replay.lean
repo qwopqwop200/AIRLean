@@ -3468,7 +3468,7 @@ def checkSimdBar {P M : Type} [Inhabited P] (ths : Array (Group.Yield (RTh P) M)
       | .coll s _ _ _ _ _ => if acc.contains s then acc else acc ++ [s]
       | _ => acc) []
     let hasOther := lanes.any fun j => match ths[j]! with
-      | .done _ | .barrier .. => true
+      | .barrier .. => true
       | _ => false
     if collSites.length > 1 || hasOther then
       for j in syncs do

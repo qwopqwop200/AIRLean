@@ -289,14 +289,14 @@ def multi_fill(ll, d, res, max_steps, seed, opt, run_once=None):
     for k, fill in enumerate(opt.fills):
         o.time_limit = own if pool is None else min(own, pool / (len(opt.fills) - k))
         if not o.time_limit > 0:          # the shared budget is used up (0 would mean no limit)
-            runs.append({"skipped": "time limit"})
+            runs.append({"fill": fill, "skipped": "time limit"})
             continue
         t = time.time()
         r, _ = run_once(ll, d, prefix, max_steps, seed, o, fill,
                         {(f.kind, f.line) for f in defs})
         if pool is not None:
             pool = max(0.0, pool - (time.time() - t))
-        runs.append({"stopped": _stopped(r, prefix) or None,
+        runs.append({"fill": fill, "stopped": _stopped(r, prefix) or None,
                      "tiers": [[g.kind, g.line, g.tier] for g in r.findings]})
     got = verdict.decide("the multi-fill re-runs", {
         "op": "multi_fill", "findings": [[f.kind, f.line] for f in defs], "runs": runs})
@@ -745,8 +745,7 @@ def _race(L, line, r):
         det["hb"] = "weak"
     if r["relaxed"]:
         det["relaxed_only"] = True
-    if (t in ("tg_flag", "dev_flag") or t in ("tg_same", "dev_same") and not r["aread"]
-            or suffix == "ww_benign"):
+    if r.get("benign"):
         det["benign"] = True
     if suffix == "unused":
         msg += UNUSED_READ_NOTE

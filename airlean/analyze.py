@@ -1643,7 +1643,7 @@ def _inputs_exact(d: Dispatch) -> bool:
 
 def _is_benign(f) -> bool:
     det = f.details or {}
-    return f.kind == "race" and (det.get("benign") or "benign" in f.message)
+    return f.kind == "race" and bool(det.get("benign"))
 
 
 def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:

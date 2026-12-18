@@ -718,7 +718,8 @@ theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w 
          exact canonU_eq (Int.ediv_nonneg rx.1 (Int.pow_nonneg (by decide)))
            (Int.lt_of_le_of_lt (Int.ediv_le_self _ rx.1) rx.2)
        · simp only [hlt, and_false, ite_false])
-    | (apply canonU_eq (Int.natCast_nonneg _)
+    | (simp only [rx.1, ry.1, and_self, ite_true]
+       apply canonU_eq (Int.natCast_nonneg _)
        first
        | exact Int.lt_of_le_of_lt (Int.ofNat_le.mpr Nat.and_le_left)
            (by rw [Int.toNat_of_nonneg rx.1]; exact rx.2)

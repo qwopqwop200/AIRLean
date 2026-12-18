@@ -176,9 +176,17 @@ def AOp.fx (op : AOp) (w : Nat) (x y h : Int) : Int :=
   | .lshr => if 0 ≤ y ∧ y < w then x / 2 ^ y.toNat else canonU w h
   | .ashr => if 0 ≤ y ∧ y < w then x / 2 ^ y.toNat else canonS w h
   | .shl => if 0 ≤ y ∧ y < w then x * 2 ^ y.toNat else canonU w h
-  | .and => Int.ofNat (x.toNat &&& y.toNat)
-  | .or => Int.ofNat (x.toNat ||| y.toNat)
-  | .xor => Int.ofNat (x.toNat ^^^ y.toNat)
+  | .and =>
+    if 0 ≤ x ∧ 0 ≤ y then Int.ofNat (x.toNat &&& y.toNat)
+    else if 0 ≤ y then Int.ofNat ((canonU w x).toNat &&& y.toNat)
+    else if 0 ≤ x then Int.ofNat (x.toNat &&& (canonU w y).toNat)
+    else canonS w (Int.ofNat ((canonU w x).toNat &&& (canonU w y).toNat))
+  | .or =>
+    if 0 ≤ x ∧ 0 ≤ y then Int.ofNat (x.toNat ||| y.toNat)
+    else canonS w (Int.ofNat ((canonU w x).toNat ||| (canonU w y).toNat))
+  | .xor =>
+    if 0 ≤ x ∧ 0 ≤ y then Int.ofNat (x.toNat ^^^ y.toNat)
+    else canonS w (Int.ofNat ((canonU w x).toNat ^^^ (canonU w y).toNat))
   | .umin | .smin => min x y
   | .umax | .smax => max x y
 

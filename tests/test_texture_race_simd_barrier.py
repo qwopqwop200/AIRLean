@@ -292,25 +292,9 @@ kernel void sgbar_inter_sg(
     r_part = run_dispatch(ll_part, d_part)
     assert not r_part.unsupported, r_part.unsupported
     f_parts = [f for f in r_part.findings if f.kind == "barrier-divergence" and f.details.get("simdgroup_barrier")]
-    assert f_parts and f_parts[0].tier == DEFINITE and f_parts[0].details.get("rule") == "simdgroup-barrier-divergence", r_part.findings
-
-    # Independent airlean-check witness replay confirms the partial-arrival divergence
-    rec_part = tmp_path / "sgbar_partial.jsonl"
-    rec_part.write_text(d_part.to_json() + "\n")
-    line_part = verify.dispatch_lines(str(rec_part), {(d_part.pid, d_part.epoch, d_part.seq)})[(d_part.pid, d_part.epoch, d_part.seq)]
-    cert_part = verify.certificate(f_parts[0], d_part, d_part, str(ll_part), rec_part, line=line_part)
-    cert_part_p = tmp_path / "sgbar_partial.cert.json"
-    cert_part_p.write_text(json.dumps(cert_part))
-    v_part, msg_part = verify.lean_check(cert_part_p)
-    assert v_part == verify.VERIFIED, msg_part
-
-    # Tampering the claimed line causes airlean-check to refute it
-    cert_bad = dict(cert_part)
-    cert_bad["finding"] = dict(cert_part["finding"], line=f_parts[0].line + 9999)
-    cert_bad_p = tmp_path / "sgbar_bad.cert.json"
-    cert_bad_p.write_text(json.dumps(cert_bad))
-    v_bad, msg_bad = verify.lean_check(cert_bad_p)
-    assert v_bad == verify.REFUTED, msg_bad
+    # Early lane return before simdgroup_barrier completes on Apple GPUs (just like threadgroup_barrier):
+    # UB per the Metal spec, so SUSPECT (never DEFINITE).
+    assert f_parts and f_parts[0].tier == SUSPECT and f_parts[0].details.get("rule") == "simdgroup-barrier-divergence", r_part.findings
 
     ll_split = _compile(tmp_path, "sgbar_split", buggy_split)
     d_split = _d("sgbar_split", 32)
@@ -327,6 +311,14 @@ kernel void sgbar_inter_sg(
     cert_split_p.write_text(json.dumps(cert_split))
     v_split, msg_split = verify.lean_check(cert_split_p)
     assert v_split == verify.VERIFIED, msg_split
+
+    # Tampering the claimed line causes airlean-check to refute it
+    cert_bad = dict(cert_split)
+    cert_bad["finding"] = dict(cert_split["finding"], line=f_splits[0].line + 9999)
+    cert_bad_p = tmp_path / "sgbar_bad.cert.json"
+    cert_bad_p.write_text(json.dumps(cert_bad))
+    v_bad, msg_bad = verify.lean_check(cert_bad_p)
+    assert v_bad == verify.REFUTED, msg_bad
 
     # Tainted control flow around simdgroup_barrier stays SUSPECT (never DEFINITE)
     tainted_src = """
@@ -375,9 +367,8 @@ def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
         "#include <metal_stdlib>\nusing namespace metal;\n"
         "kernel void sgbar_pipe(device uint *out [[buffer(0)]], "
         "uint tid [[thread_position_in_threadgroup]], uint lane [[thread_index_in_simdgroup]]) {\n"
-        "    if (lane < 16) { out[tid] = 1; return; }\n"
-        "    simdgroup_barrier(mem_flags::mem_threadgroup);\n"
-        "    out[tid] = 2;\n"
+        "    if (lane < 16) { simdgroup_barrier(mem_flags::mem_threadgroup); out[tid] = 1; }\n"
+        "    else { simdgroup_barrier(mem_flags::mem_threadgroup); out[tid] = 2; }\n"
         "}\n"
     )
     tex_meta = [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1,
