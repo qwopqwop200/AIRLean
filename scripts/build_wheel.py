@@ -99,13 +99,17 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
     # MIT libuv) and CaDiCaL (MIT) inside the macOS arm64 platform wheel.
     lic_dst = dest / "licenses"
     lic_dst.mkdir(parents=True, exist_ok=True)
+    real_toolchain = (toolchain / "bin" / "lean").is_file()
     for src_name, dst_name in (("LICENSE", "Lean-LICENSE"), ("LICENSES", "Lean-LICENSES")):
         cand = toolchain / src_name
         if cand.is_file():
             shutil.copyfile(cand, lic_dst / dst_name)
+        elif real_toolchain:
+            raise ToolError(f"missing Lean toolchain license file: {cand}")
     cad_lic = REPO / "LICENSES" / "CaDiCaL-MIT.txt"
-    if cad_lic.is_file():
-        shutil.copyfile(cad_lic, lic_dst / "CaDiCaL-MIT.txt")
+    if not cad_lic.is_file():
+        raise ToolError(f"missing CaDiCaL license file: {cad_lic}")
+    shutil.copyfile(cad_lic, lic_dst / "CaDiCaL-MIT.txt")
 
 
 def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:

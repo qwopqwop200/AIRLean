@@ -492,7 +492,10 @@ def diff(want: dict, got: dict) -> list[str]:
     out += [f"launch {n}: new" for n in g if n not in w]
     for n in (n for n in w if n in g):
         a, b = w[n], g[n]
-        timed = a.get("time_limited") or b.get("time_limited")
+        if b.get("time_limited") and not a.get("time_limited"):
+            out.append(f"launch {n}: time_limited False -> True (run timed out before matching snapshot)")
+            continue
+        timed = bool(a.get("time_limited"))
         for k in sorted(set(a) | set(b)):
             if k in NOT_COMPARED or (timed and k in TIME_DEPENDENT) or a.get(k) == b.get(k):
                 continue

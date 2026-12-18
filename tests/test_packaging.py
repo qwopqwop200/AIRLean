@@ -179,3 +179,42 @@ def test_release_workflow_gates_publish_on_preflight():
         assert m, f"missing job {job}"
         needs = re.search(r"^\s+needs:\s*(.+)$", m.group(1), re.M)
         assert needs and "build" in needs.group(1) and "preflight" in needs.group(1), (job, needs and needs.group(1))
+
+
+def test_sdist_install_without_bundled_lean_gives_actionable_error(tmp_path, monkeypatch):
+    """B10: an install outside a git checkout with no _lean/ dir explains macOS 15+ arm64 wheel / checkout."""
+    from airlean import leanexe
+
+    monkeypatch.setattr(leanexe, "BUNDLED", True)
+    monkeypatch.setattr(leanexe, "BIN", tmp_path / "missing_lean" / "bin")
+    why = leanexe.stale("verdictcheck")
+    assert "sdist or unsupported platform" in why
+    assert "macosx_15_0_arm64" in why
+
+
+def test_sbom_uses_lean_toolchain_version_and_licenses_for_libleanshared(tmp_path):
+    """P3: SBOM records the actual Lean version and licenses for bundled libleanshared.dylib."""
+    import importlib.util
+    import zipfile
+
+    spec = importlib.util.spec_from_file_location("generate_sbom", REPO / "scripts" / "generate_sbom.py")
+    gs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gs)
+
+    whl = tmp_path / "airlean-1.0.0-py3-none-macosx_15_0_arm64.whl"
+    with zipfile.ZipFile(whl, "w") as zf:
+        zf.writestr("airlean/_lean/lib/libleanshared.dylib", b"fake-dylib")
+        zf.writestr("airlean/_lean/bin/cadical", b"fake-cadical")
+
+    sbom = gs.build_sbom(REPO, artifacts=[whl])
+    comps = {c["bom-ref"]: c for c in sbom["components"]}
+    lib = comps["bundled-lib:libleanshared.dylib"]
+    tc = (REPO / "lean" / "lean-toolchain").read_text().strip()
+    want_ver = tc.rsplit(":", 1)[-1].lstrip("v")
+    assert lib["version"] == want_ver
+    lic_ids = {x["license"]["id"] for x in lib["licenses"]}
+    assert {"Apache-2.0", "LGPL-3.0-or-later", "MIT"} <= lic_ids
+    cad = comps["bundled-bin:cadical"]
+    assert cad["version"] == f"lean-{want_ver}"
+    assert {x["license"]["id"] for x in cad["licenses"]} == {"MIT"}
+

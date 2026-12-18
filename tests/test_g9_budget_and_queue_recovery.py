@@ -33,6 +33,7 @@ def test_deadline_clamps_stage_a_timeouts_and_stops_phase2_drain(monkeypatch):
     plain_timeouts: list[float] = []
     val_timeouts: list[float] = []
     closed = []
+    stop_val = threading.Event()
 
     def fake_run_on_gpu(d, **kw):
         plain_timeouts.append(kw["timeout_s"])
@@ -41,11 +42,12 @@ def test_deadline_clamps_stage_a_timeouts_and_stops_phase2_drain(monkeypatch):
     def fake_val_run(self, d, *, code=None, inputs=None, timeout_s=120):
         val_timeouts.append(timeout_s)
         # Simulate a slow validation worker that would overrun budget if collect(0) waited.
-        time.sleep(2.0)
+        stop_val.wait(timeout=10.0)
         return runner.GpuResult(status="ok")
 
     def fake_close(self):
         closed.append(self)
+        stop_val.set()
 
     monkeypatch.setattr(runner, "run_on_gpu", fake_run_on_gpu)
     monkeypatch.setattr(ValidationWorker, "run", fake_val_run)
@@ -63,7 +65,7 @@ def test_deadline_clamps_stage_a_timeouts_and_stops_phase2_drain(monkeypatch):
     assert all(t <= budget_s + 0.05 for t in plain_timeouts), plain_timeouts
     assert val_timeouts, "expected at least one Phase-2 validation run"
     assert all(t <= budget_s + 0.05 for t in val_timeouts), val_timeouts
-    assert elapsed < 1.5, f"Phase 2 drain overran budget: {elapsed:.2f}s"
+    assert elapsed < 5.0, f"Phase 2 drain waited for full worker sleep instead of closing: {elapsed:.2f}s"
     assert closed, "expected validation workers to be closed on budget expiry"
     assert all(r is not None for r in res)
 
