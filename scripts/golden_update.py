@@ -13,8 +13,12 @@ positive).
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
+
+# Public golden snapshots under tests/golden/ must never pick up unreleased private bug IDs.
+os.environ.pop("AIRLEAN_PRIVATE_BUGS", None)
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]

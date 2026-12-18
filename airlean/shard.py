@@ -299,6 +299,11 @@ def merge_json_reports(reports: list[dict]) -> dict:
             # Each shard ran over the full recording with other shards' launches marked filtered
             # (Lean `covcheck.FILTERED == "filtered"`, plus legacy `"filtered out"`).
             if all("total_launches" in s for s in shards_seen):
+                total_launches_set = {int(s["total_launches"]) for s in shards_seen}
+                if len(total_launches_set) != 1:
+                    untrusted_msgs.append(
+                        f"merged shards have mismatched total_launches: {sorted(total_launches_set)}"
+                    )
                 rec_launches = int(shards_seen[0]["total_launches"])
                 k = len(shards_seen)
                 launches = rec_launches
@@ -310,11 +315,18 @@ def merge_json_reports(reports: list[dict]) -> dict:
                                 not_analysed.pop(filt_key, None)
                             else:
                                 not_analysed[filt_key] = adj
-                if not missing:
+                analysed_count = full + len(sampled) + represented + from_cache + apple_replayed
+                if not missing and len(total_launches_set) == 1 and (analysed_count > 0 or launches == 0):
                     untrusted_msgs = [
                         u for u in untrusted_msgs
                         if "filtered" not in u and "none of the" not in u
                     ]
+
+    analysed_total = full + len(sampled) + represented + from_cache + apple_replayed
+    if launches > 0 and analysed_total == 0:
+        msg_none = f"none of the {launches} launches in the merged shards were analysed"
+        if not any("none of the" in u for u in untrusted_msgs):
+            untrusted_msgs.append(msg_none)
 
     merged_findings = _merge_findings_dicts(findings_in, lean_no_checker)
     tier_counts = Counter(f.get("tier", SUSPECT) for f in merged_findings)
@@ -324,12 +336,13 @@ def merge_json_reports(reports: list[dict]) -> dict:
         if m not in all_notes:
             all_notes.append(m)
 
-    if tool_failure_msgs:
+    # Exit-code precedence (docs/exit-codes.md): FINDINGS (1) > TOOL (4) > UNTRUSTED (3) > OK (0)
+    if tier_counts.get(CONFIRMED, 0) or tier_counts.get(DEFINITE, 0):
+        exit_code = errors.FINDINGS
+    elif tool_failure_msgs:
         exit_code = errors.TOOL
     elif interrupted or untrusted_msgs:
         exit_code = errors.UNTRUSTED
-    elif tier_counts.get(CONFIRMED, 0) or tier_counts.get(DEFINITE, 0):
-        exit_code = errors.FINDINGS
     else:
         exit_code = errors.OK
 

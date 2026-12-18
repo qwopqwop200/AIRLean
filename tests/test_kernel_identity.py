@@ -63,6 +63,13 @@ def test_eager_buggy_vs_fixed_and_seal(tmp_path):
     fixed_ds = [_mk_dispatch("k_a", 4, _SRC_A)]
     assert kernelid.findings(rec, fixed_ds) == []
 
+    # Real recording origin ("rec.jsonl:1") carries pid/seq on Dispatch fields, not in origin text
+    real_origin_d = Dispatch(kernel="k_b", source=_SRC_B, origin="rec.jsonl:1", pid=100, seq=4, grid=(1, 1, 1))
+    with seal.session() as seal_log:
+        fs_real = kernelid.findings(rec, [real_origin_d])
+        assert len(fs_real) == 1 and fs_real[0].tier == DEFINITE
+        seal.verify_seals(fs_real, seal_log)
+
 
 def test_eager_ambiguous_or_multi_dispatch_is_suspect_only(tmp_path):
     """Overlapping mark brackets or multi-dispatch calls are capped at SUSPECT (never DEFINITE)."""

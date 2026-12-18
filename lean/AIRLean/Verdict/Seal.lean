@@ -71,13 +71,15 @@ produce a `CONFIRMED`/`DEFINITE` finding for `c` (fail closed). -/
 def allowed (c : Claim) : List (String × String) :=
   match c.source with
   | "sem" | "tensor-op" | "hazard-sem" | "api-residency" =>
-    if c.hasThread && replayedRules.contains c.rule then
-      [("airlean-check", c.source)]
-    else if c.tier == CONFIRMED && (c.observed == "gpu-validation" || c.observed == "fill") then
+    if c.tier == CONFIRMED &&
+        (c.observed == "gpu-validation" || c.observed == "neighbour-fill" || c.observed == "fill") then
       [("verdictcheck", "triage")]
+    else if c.hasThread && replayedRules.contains c.rule then
+      [("airlean-check", c.source)]
     else []
   | "symb" =>
-    if c.tier == CONFIRMED && c.observed == "gpu-validation" then
+    if c.tier == CONFIRMED &&
+        (c.observed == "gpu-validation" || c.observed == "neighbour-fill" || c.observed == "fill") then
       [("verdictcheck", "triage")]
     else if c.tier == DEFINITE then
       [("leaneval", "symb"), ("symbcheck", "symb")]
@@ -108,19 +110,41 @@ def allowed (c : Claim) : List (String × String) :=
   | "random-invariant" | "ggml-exact" => [("verdictcheck", "observed")]
   | _ => []
 
+/-- Trace-level or non-kernel sources whose decider may legitimately omit a single kernel name. -/
+def kernelOptional (source : String) : Bool :=
+  ["api-lifetime", "api-concurrent", "hazard", "hazard-launch", "hazard-gpu-error",
+   "hazard-host", "hazard-unwritten", "fuzz", "observed", "gpu-error", "worker-crash",
+   "metamorphic", "boundary-rows", "large-stride", "large-tensor", "ggml", "harness",
+   "call-order", "random-invariant", "ggml-exact"].contains source
+
 /-- Does seal record `r` witness claim `c`? -/
 def Record.matches (r : Record) (c : Claim) : Bool :=
   (allowed c).contains (r.decider, r.source) &&
   r.kind == c.kind &&
   isStrong r.tier &&
   decide (tierRank r.tier ≤ tierRank c.tier) &&
-  (r.kernel.isEmpty || r.kernel == c.kernel) &&
-  (r.line.isNone || r.line == c.line)
+  (r.kernel == c.kernel || (r.kernel.isEmpty && kernelOptional c.source)) &&
+  (r.line == c.line || (r.line.isNone && r.decider != "airlean-check" && r.decider != "overflowcheck"))
 
-/-- Claims of `claims` that are `CONFIRMED` or `DEFINITE` and have no matching seal record in
-`records`. -/
+/-- Consume the first record in `recs` satisfying `p`, returning the remaining records. -/
+def consumeFirst (p : Record → Bool) : List Record → Option (List Record)
+  | [] => none
+  | r :: rs => if p r then some rs else (consumeFirst p rs).map (r :: ·)
+
+/-- Match each strong claim in `claims` 1-to-1 against `records`, returning unsealed claims. -/
+def verifySealsAux : List Record → List Claim → List Claim
+  | _, [] => []
+  | recs, c :: cs =>
+    if isStrong c.tier then
+      match consumeFirst (·.matches c) recs with
+      | some rest => verifySealsAux rest cs
+      | none => c :: verifySealsAux recs cs
+    else verifySealsAux recs cs
+
+/-- Claims of `claims` that are `CONFIRMED` or `DEFINITE` and have no matching unconsumed seal
+record in `records`. Each record can witness at most one strong claim. -/
 def verifySeals (records : List Record) (claims : List Claim) : List Claim :=
-  claims.filter fun c => isStrong c.tier && !(records.any (·.matches c))
+  verifySealsAux records claims
 
 /-! ## Soundness proofs -/
 
@@ -134,7 +158,60 @@ theorem record_matches_spec {r : Record} {c : Claim} (h : r.matches c = true) :
   unfold Record.matches at h
   simp only [Bool.and_eq_true, List.contains_eq_mem, decide_eq_true_eq, Bool.or_eq_true,
     beq_iff_eq, String.isEmpty_iff, Option.isNone_iff_eq_none] at h
-  exact ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, h.1.2, h.2⟩
+  refine ⟨h.1.1.1.1.1, h.1.1.1.1.2, h.1.1.1.2, h.1.1.2, ?_, ?_⟩
+  · cases h.1.2 with
+    | inl hk => exact .inr hk
+    | inr hk => exact .inl hk.1
+  · cases h.2 with
+    | inl hl => exact .inr hl
+    | inr hl => exact .inl hl.1.1
+
+theorem consumeFirst_spec {p : Record → Bool} :
+    ∀ {recs rest : List Record}, consumeFirst p recs = some rest →
+      (∃ r ∈ recs, p r = true) ∧ (∀ x ∈ rest, x ∈ recs) ∧ rest.length + 1 = recs.length
+  | [], _, h => by cases h
+  | r :: rs, rest, h => by
+    unfold consumeFirst at h
+    split at h
+    · next hp =>
+      cases h
+      exact ⟨⟨r, .head _, hp⟩, fun x hx => .tail _ hx, rfl⟩
+    · cases hc : consumeFirst p rs with
+      | none => rw [hc] at h; cases h
+      | some rs' =>
+        rw [hc] at h
+        cases h
+        obtain ⟨⟨w, hw, hpw⟩, hsub, hlen⟩ := consumeFirst_spec hc
+        refine ⟨⟨w, .tail _ hw, hpw⟩, fun x hx => ?_, by simp [hlen]⟩
+        cases hx with
+        | head => exact .head _
+        | tail _ hxt => exact .tail _ (hsub x hxt)
+
+theorem verifySealsAux_ok :
+    ∀ {recs : List Record} {claims : List Claim},
+      verifySealsAux recs claims = [] →
+      ∀ c ∈ claims, isStrong c.tier = true → ∃ r ∈ recs, r.matches c = true
+  | _, [], _, _, hc, _ => by cases hc
+  | recs, c :: cs, h, c', hc', hs' => by
+    unfold verifySealsAux at h
+    cases hst : isStrong c.tier with
+    | false =>
+      simp only [hst, Bool.false_eq_true, ↓reduceIte] at h
+      cases hc' with
+      | head => simp [hst] at hs'
+      | tail _ hmem => exact verifySealsAux_ok h c' hmem hs'
+    | true =>
+      simp only [hst, ↓reduceIte] at h
+      cases hcf : consumeFirst (·.matches c) recs with
+      | none => rw [hcf] at h; cases h
+      | some rest =>
+        rw [hcf] at h
+        obtain ⟨⟨w, hw, hmw⟩, hsub, _⟩ := consumeFirst_spec hcf
+        cases hc' with
+        | head => exact ⟨w, hw, hmw⟩
+        | tail _ hmem =>
+          obtain ⟨r, hr, hmr⟩ := verifySealsAux_ok h c' hmem hs'
+          exact ⟨r, hsub r hr, hmr⟩
 
 /-- When `verifySeals` returns no unsealed claims, every strong (`CONFIRMED`/`DEFINITE`) claim
 in `claims` is witnessed by a matching record in `records` from an authorized Lean decider. -/
@@ -145,15 +222,7 @@ theorem verifySeals_ok {records : List Record} {claims : List Claim}
         isStrong r.tier = true ∧ tierRank r.tier ≤ tierRank c.tier ∧
         (r.kernel = "" ∨ r.kernel = c.kernel) ∧ (r.line = none ∨ r.line = c.line) := by
   intro c hc hs
-  have hmem : c ∉ verifySeals records claims := by simp [h]
-  unfold verifySeals at hmem
-  rw [List.mem_filter] at hmem
-  have hany : records.any (·.matches c) = true := by
-    cases hb : records.any (·.matches c)
-    · exfalso; exact hmem ⟨hc, by simp [hs, hb]⟩
-    · rfl
-  rw [List.any_eq_true] at hany
-  obtain ⟨r, hr, hm⟩ := hany
+  obtain ⟨r, hr, hm⟩ := verifySealsAux_ok h c hc hs
   exact ⟨r, hr, record_matches_spec hm⟩
 
 /-- An empty seal log never accepts a report that contains a `CONFIRMED` or `DEFINITE` claim. -/
@@ -256,10 +325,14 @@ def readLog (path : String) : IO (List Record) := do
           out := r :: out
   return out.reverse
 
-/-- `verdictcheck` op `verify_seals`: `{"op": "verify_seals", "seal_log": PATH, "findings": [...]}`
--> `{"ok": Bool, "records": Nat, "unsealed": [...]}`. -/
+/-- `verdictcheck` op `verify_seals`: prefers the process's `AIRLEAN_SEAL_LOG` environment
+variable when set (so an active seal session cannot be redirected by the JSON request), falling
+back to `"seal_log"` for standalone checks. -/
 def answer (j : Json) : IO Json := do
-  let path := (j.getObjValAs? String "seal_log").toOption.getD ""
+  let reqPath := (j.getObjValAs? String "seal_log").toOption.getD ""
+  let path := match (← IO.getEnv "AIRLEAN_SEAL_LOG") with
+    | some p => if p.isEmpty then reqPath else p
+    | none => reqPath
   let records ← readLog path
   let fs := match j.getObjValD "findings" with
     | .arr a => a.toList

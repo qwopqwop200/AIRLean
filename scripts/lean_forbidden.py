@@ -31,6 +31,7 @@ FORBIDDEN = {
     "extern": "runs foreign code in place of the definition",
     "unsafe": "unchecked code",
     "skipKernelTC": "skips the kernel's type check",
+    "addDeclWithoutChecking": "adds a declaration bypassing the kernel type checker",
     "debug": "a debug option can skip checks",
 }
 WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
@@ -64,12 +65,65 @@ def strip(text: str) -> str:
             out.append(" " * (j - i))
             i = j
         elif c == '"':
+            # For interpolated strings (`s!"... {expr} ..."`), blank literal text while keeping
+            # interpolated `{...}` expressions intact so forbidden tokens inside them are scanned.
+            interp = i >= 2 and text[i - 2:i] == 's!'
             j = i + 1
-            while j < n and text[j] != '"':
-                j += 2 if text[j] == "\\" else 1
-            j = min(j + 1, n)
-            out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
-            i = j
+            if not interp:
+                while j < n and text[j] != '"':
+                    j += 2 if text[j] == "\\" else 1
+                j = min(j + 1, n)
+                out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
+                i = j
+            else:
+                out.append(" ")
+                brace = 0
+                in_inner_str = False
+                while j < n:
+                    ch = text[j]
+                    if brace == 0:
+                        if ch == "\\":
+                            out.append("  " if j + 1 < n and text[j + 1] != "\n" else " \n")
+                            j += 2
+                        elif ch == '"':
+                            out.append(" ")
+                            j += 1
+                            break
+                        elif ch == "{":
+                            brace = 1
+                            out.append("{")
+                            j += 1
+                        else:
+                            out.append("\n" if ch == "\n" else " ")
+                            j += 1
+                    else:
+                        if in_inner_str:
+                            if ch == "\\":
+                                out.append("  " if j + 1 < n and text[j + 1] != "\n" else " \n")
+                                j += 2
+                            elif ch == '"':
+                                in_inner_str = False
+                                out.append(" ")
+                                j += 1
+                            else:
+                                out.append("\n" if ch == "\n" else " ")
+                                j += 1
+                        elif ch == '"':
+                            in_inner_str = True
+                            out.append(" ")
+                            j += 1
+                        elif ch == "{":
+                            brace += 1
+                            out.append("{")
+                            j += 1
+                        elif ch == "}":
+                            brace -= 1
+                            out.append("}")
+                            j += 1
+                        else:
+                            out.append(ch)
+                            j += 1
+                i = j
         elif c == "'" and i + 2 < n and (text[i + 2] == "'" or text[i + 1] == "\\"):
             j = text.find("'", i + 2 if text[i + 1] != "\\" else i + 3)
             j = n if j < 0 else j + 1
@@ -95,6 +149,17 @@ def scan(root: Path) -> list[str]:
                     continue
                 if w in FORBIDDEN:
                     rel = path.relative_to(root.parent)
+                    bad.append(f"{rel}:{lineno}: `{w}`: {FORBIDDEN[w]}")
+    lakefile = root / "lakefile.toml"
+    if lakefile.is_file():
+        for lineno, raw in enumerate(lakefile.read_text(encoding="utf-8").splitlines(), 1):
+            line = raw.split("#", 1)[0]
+            for m in WORD.finditer(line):
+                w = m.group(0)
+                if w == "debug" and not line[m.end():].startswith("."):
+                    continue
+                if w in FORBIDDEN:
+                    rel = lakefile.relative_to(root.parent)
                     bad.append(f"{rel}:{lineno}: `{w}`: {FORBIDDEN[w]}")
     return bad
 

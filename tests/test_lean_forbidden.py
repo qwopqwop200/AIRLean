@@ -19,7 +19,7 @@ def test_the_lean_sources_are_clean():
 
 def _scan(tmp_path, text):
     root = tmp_path / "lean"
-    root.mkdir()
+    root.mkdir(parents=True, exist_ok=True)
     (root / "A.lean").write_text(text)
     return lf.scan(root)
 
@@ -57,3 +57,17 @@ def admits (x : Nat) : Nat := x  -- `admits` is not `admit`
 def test_a_word_after_a_closed_comment_is_found(tmp_path):
     bad = _scan(tmp_path, "/- comment -/ theorem t : False := by sorry\n")
     assert bad and "`sorry`" in bad[0]
+
+
+def test_interpolated_string_dotted_name_and_lakefile_options_are_scanned(tmp_path):
+    bad_interp = _scan(tmp_path / "interp", 'def f : String := s!"val={by sorry}"\n')
+    assert any("`sorry`" in b for b in bad_interp), bad_interp
+
+    bad_decl = _scan(tmp_path / "decl", "def g := Lean.Environment.addDeclWithoutChecking\n")
+    assert any("`addDeclWithoutChecking`" in b for b in bad_decl), bad_decl
+
+    root = tmp_path / "lake_bad"
+    root.mkdir()
+    (root / "lakefile.toml").write_text('[leanOptions]\n"debug.skipKernelTC" = true\n')
+    bad_lake = lf.scan(root)
+    assert any("lakefile.toml" in b and "`skipKernelTC`" in b for b in bad_lake), bad_lake

@@ -240,12 +240,31 @@ def test_a6_merge_schema_v1_filtered_notes_and_lean_guard(tmp_path: Path) -> Non
                             capture_output=True, text=True)
     assert r_diff.returncode == 0, r_diff.stderr
 
-    # 2. Tool failure (exit 4) and notes propagate through merge
+    # 2. Tool failure (exit 4) and notes propagate through merge; FINDINGS (1) takes precedence over TOOL (4)
     s_err = {**s2, "exit_code": 4, "notes": ["verdictcheck crashed"]}
     m_err = merge_json_reports([s1, s_err])
     jsonschema.validate(m_err, schema)
     assert m_err["exit_code"] == 4
     assert "verdictcheck crashed" in m_err["notes"]
+
+    # 2b. Zero analysed launches across complete shards must exit 3 (UNTRUSTED), never 0
+    s_empty_1 = {
+        **s1,
+        "exit_code": 3,
+        "notes": ["none of the 2 launches were analysed"],
+        "coverage": {**s1["coverage"], "full": 0, "not_analysed": {"filtered": 1, "no AIR": 1}},
+    }
+    s_empty_2 = {
+        **s_empty_1,
+        "shard": {"index": 2, "total": 2, "selected": 1, "total_launches": 2},
+    }
+    m_empty = merge_json_reports([s_empty_1, s_empty_2])
+    assert m_empty["exit_code"] == 3, m_empty
+
+    # 2c. Shards with mismatched total_launches must exit 3 (UNTRUSTED)
+    s_mis = {**s2, "shard": {"index": 2, "total": 2, "selected": 1, "total_launches": 99}}
+    m_mis = merge_json_reports([s1, s_mis])
+    assert m_mis["exit_code"] == 3 and any("total_launches" in n for n in m_mis["notes"]), m_mis
 
     # 3. Forged DEFINITE finding with in-bounds OOB is demoted to SUSPECT by Lean verdictcheck
     forged = {

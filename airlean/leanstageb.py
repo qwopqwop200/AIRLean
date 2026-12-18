@@ -77,11 +77,12 @@ class _Lean:
                     self.math = mathtab.table_file(measure_missing=False)
                 else:
                     self.math = math
+                from . import sandbox
                 # a panic (an index out of range) ends the process: the launch is not analysed
                 # instead of running on with a default value
                 self.p = subprocess.Popen([str(exe)] + (["--rcp", str(rcp)] if rcp else [])
                                           + (["--math", str(self.math)] if self.math else []),
-                                          env={**os.environ, "LEAN_ABORT_ON_PANIC": "1"},
+                                          env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}),
                                           stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, text=True, bufsize=1)
             self.p.stdin.write(f"{case}\n")
@@ -95,7 +96,11 @@ class _Lean:
             if not line:
                 self.close()
                 return {"status": "error", "reason": "leaneval exited"}
-            return json.loads(line)
+            try:
+                return json.loads(line)
+            except ValueError as exc:
+                self.close()
+                raise ToolError(f"leaneval returned invalid JSON: {line[:120]!r}") from exc
 
     def close(self):
         if self.p is not None:

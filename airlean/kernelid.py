@@ -31,9 +31,13 @@ _ORIGIN_RE = re.compile(r"pid=(\d+)\s+seq=(\d+)")
 
 def _pid_seq(d) -> tuple[int, int] | None:
     m = _ORIGIN_RE.search(getattr(d, "origin", "") or "")
-    if not m:
-        return None
-    return int(m.group(1)), int(m.group(2))
+    if m:
+        return int(m.group(1)), int(m.group(2))
+    pid = getattr(d, "pid", None)
+    seq = getattr(d, "seq", None)
+    if pid is not None and seq is not None:
+        return int(pid), int(seq)
+    return None
 
 
 def _matches_lazy_kernel(kernel: str, name: str) -> bool:
