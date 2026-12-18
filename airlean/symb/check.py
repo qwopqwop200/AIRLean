@@ -325,9 +325,7 @@ def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=N
             continue
         try:
             r = check_all_threads(ll, d, budget_s=budget_s, unroll=unroll)
-        except ToolError:
-            raise
-        except Exception:  # noqa: BLE001 - one kernel must not stop the stage
+        except Unsupported:
             continue
         for f in r.findings:
             if f.tier == DEFINITE or include_suspect:

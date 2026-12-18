@@ -119,3 +119,69 @@ def test_symbolic_stage_error_is_a_tool_failure(monkeypatch):
     a = analyze.analyze_dispatches([d], gpu=False, symb=True)
     assert a.status.tool_failures == ["the symbolic stage failed on 1 launch signatures "
                                       "(ImportError: no symb)"]
+
+
+@pytest.mark.parametrize("exc_cls, msg", [
+    (ToolError, "leaneval crashed"),
+    ("Mismatch", "monitor refuted finding"),
+])
+def test_stage_b_tool_error_and_mismatch_propagate_not_silent_clean(monkeypatch, tmp_path, exc_cls, msg):
+    """ToolError / Mismatch from leanstageb.run_dispatch must never be swallowed into rep.error."""
+    from airlean import leanexe, leanstageb, pipeline
+    cls = leanexe.Mismatch if exc_cls == "Mismatch" else exc_cls
+    ll = tmp_path / "k.ll"
+    ll.write_text("define void @k() { ret void }\n")
+    d = Dispatch(kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1))
+    monkeypatch.setattr(pipeline, "ll_for_dispatch", lambda *a, **kw: (ll, "test"))
+    monkeypatch.setattr(leanstageb, "run_dispatch", lambda *a, **kw: (_ for _ in ()).throw(cls(msg)))
+    with pytest.raises(cls, match=msg):
+        pipeline.analyze_dispatch(d, None)
+
+
+def test_tool_error_not_swallowed_by_auxiliary_air_helpers(monkeypatch):
+    """Missing Metal toolchain / broken Lean binary ToolError must propagate from helper loaders."""
+    from airlean import gpucheck, nan, pipeline
+    d = Dispatch(kernel="k", grid=(1, 1, 1), source="kernel void k() {}")
+    boom = lambda *a, **kw: (_ for _ in ()).throw(ToolError("missing xcrun metal"))  # noqa: E731
+    monkeypatch.setattr(pipeline, "ll_for_dispatch", boom)
+    monkeypatch.setattr(pipeline, "linked_ll_for_dispatch", boom)
+    with pytest.raises(ToolError, match="missing xcrun metal"):
+        gpucheck._ll_of(d)
+    with pytest.raises(ToolError, match="missing xcrun metal"):
+        nan._types(d, {})
+    with pytest.raises(ToolError, match="missing xcrun metal"):
+        analyze._data_dep_for_repeated({"sig": [d, d]})
+
+
+def test_symbolic_stage_unexpected_error_is_not_silently_dropped(monkeypatch, tmp_path):
+    """Unexpected exceptions in check_all_threads propagate so analyze._sem_one records symb_error."""
+    from airlean import pipeline
+    from airlean.symb import check as symb_check
+    ll = tmp_path / "k.ll"
+    ll.write_text("define void @k() { ret void }\n")
+    d = Dispatch(kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1))
+    monkeypatch.setattr(pipeline, "linked_ll_for_dispatch", lambda *a, **kw: (ll, "test"))
+    monkeypatch.setattr(symb_check, "check_all_threads",
+                        lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unexpected symb crash")))
+    with pytest.raises(RuntimeError, match="unexpected symb crash"):
+        symb_check.symbolic_stage([d])
+
+
+def test_export_interpreter_verifies_seals(monkeypatch, tmp_path):
+    """export.interpreter must verify verdict seals so unsealed DEFINITE findings fail closed."""
+    from types import SimpleNamespace
+    from airlean import export, pipeline
+    from airlean.dispatch import DEFINITE, Finding
+    ll = tmp_path / "k.ll"
+    ll.write_text("define void @k() { ret void }\n")
+    d = Dispatch(kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1))
+    forged = Finding(kind="oob-read", tier=DEFINITE, kernel="k", line=1, message="forged",
+                     details={"source": "sem", "rule": "out-of-bounds", "offset": 4, "bytes": 4, "size": 4,
+                              "lean": "verified"})
+    rep = DispatchReport(dispatch=d, ll=str(ll), how="test", findings=[forged])
+    monkeypatch.setattr(export, "standalone", lambda _b: d)
+    monkeypatch.setattr(pipeline, "analyze_dispatch", lambda *a, **kw: rep)
+    monkeypatch.setattr("airlean.verify.lean_replay", lambda *a, **kw: None)
+    monkeypatch.setattr("airlean.findings.guard_tiers", lambda fs: fs)
+    with pytest.raises(ToolError, match="seal"):
+        export.interpreter(SimpleNamespace(ll=ll))

@@ -1192,6 +1192,7 @@ def analyze_dispatch(d: Dispatch, index: Optional[AirIndex], prefer_index: bool 
             return rep
         if str(ll) != rep.ll or (d.extra or {}).get("linked_functions") or (d.extra or {}).get("function_tables"):
             rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
+    from .leanexe import Mismatch
     try:
         # Lean parses what the kernel uses of the AIR (lean/AIRLean/IR/Kernel.lean): a kernel it
         # cannot parse is not analysed, with its reason
@@ -1199,6 +1200,8 @@ def analyze_dispatch(d: Dispatch, index: Optional[AirIndex], prefer_index: bool 
     except Unsupported as e:
         rep.unsupported = f"sem: {e}"
         return rep
+    except (ToolError, Mismatch):
+        raise
     except Exception as e:  # noqa: BLE001 - analysis must not crash the batch
         rep.error = f"{type(e).__name__}: {e}"
         return rep

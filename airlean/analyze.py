@@ -238,6 +238,8 @@ def _data_dep_for_repeated(groups: dict) -> dict:
                 ll, _ = linked_ll_for_dispatch(d0, None)
             except Unsupported:
                 ll, _ = ll_for_dispatch(d0, None)
+            except ToolError:
+                raise
             except Exception:  # noqa: BLE001 - stage B reports compile errors per launch
                 ll = None
             ll_cache[ck] = str(ll) if ll is not None else None
@@ -245,10 +247,7 @@ def _data_dep_for_repeated(groups: dict) -> dict:
             cand[sig] = (ll_cache[ck], d0.kernel)
     if not cand:
         return {}
-    try:
-        deps = covcheck.data_dep_buffers(list(cand.values()))
-    except ToolError:
-        return {}
+    deps = covcheck.data_dep_buffers(list(cand.values()))
     return {sig: deps.get(pair, ()) for sig, pair in cand.items() if deps.get(pair)}
 
 
@@ -1016,6 +1015,8 @@ def _replay_late_findings(res: Analysis, ds: list, rec, *, witness: bool = False
                     from .pipeline import linked_ll_for_dispatch
                     p_ll, _ = linked_ll_for_dispatch(d, None)
                     ll = str(p_ll) if p_ll else None
+                except ToolError:
+                    raise
                 except Exception:  # noqa: BLE001
                     ll = None
             if ll:
@@ -1749,6 +1750,8 @@ def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: Optional[f
     becomes CONFIRMED when the GPU, replayed with sentinels in the bytes after the buffer, reads
     (the outputs follow the sentinel) or writes the claimed bytes. A preview producer
     (findings.gate_preview): without --preview the finding stays DEFINITE (details.promoted_from)."""
+    if os.environ.get("AIRLEAN_NO_GPU"):
+        return
     from . import verdict
     from .gpucheck import fill_applies, neighbour_fill
     by_key = {d.key(): d for d in ds}

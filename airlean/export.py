@@ -355,18 +355,22 @@ def interpreter(b: Bundle) -> list:
     airlean-check replays its witness, as in analyze_dispatches."""
     if b.ll is None:
         return []
+    from . import seal
     from .analyze import certificates, launches_file
     from .findings import guard_tiers
     from .pipeline import analyze_dispatch, tag_code
     from .runopts import SemOptions
     from .verify import lean_replay, replayed
     d = standalone(b)
-    rep = analyze_dispatch(d, _OneLL(b.ll), prefer_index=True, tg_sample="auto",
-                           options=SemOptions(time_limit=SEM_TIME_LIMIT, tg_extra_time=0))
-    if fs := [f for f in tag_code(rep.findings, d) if replayed(f)]:
-        with launches_file(None, [d], {d.key()}) as path:
-            lean_replay(fs, certificates(fs, [d], [d], [rep], path, keep=replayed), Counter())
-    return [f for f in guard_tiers(rep.findings) if f.tier in (CONFIRMED, DEFINITE)]
+    with seal.session() as seal_log:
+        rep = analyze_dispatch(d, _OneLL(b.ll), prefer_index=True, tg_sample="auto",
+                               options=SemOptions(time_limit=SEM_TIME_LIMIT, tg_extra_time=0))
+        if fs := [f for f in tag_code(rep.findings, d) if replayed(f)]:
+            with launches_file(None, [d], {d.key()}) as path:
+                lean_replay(fs, certificates(fs, [d], [d], [rep], path, keep=replayed), Counter())
+        guarded = guard_tiers(rep.findings)
+        seal.verify_seals(guarded, seal_log)
+    return [f for f in guarded if f.tier in (CONFIRMED, DEFINITE)]
 
 
 def observe(b: Bundle, out: Path) -> tuple:
