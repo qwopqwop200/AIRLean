@@ -18,6 +18,7 @@ stages and writes the results to `out/targets/<target>/`:
 `ollama_mlx` records and analyses Ollama's `mlxrunner` binary / Go tests, focusing stage B on its custom Metal kernels;
 `openmm` records and analyses OpenMM Metal (`openmm-metal`) Python MD workloads and `TestMetal*` binaries (atomics-focused);
 `cubecl` discovers and records Rust CubeCL/Burn Metal test binaries (`cargo test --features metal`);
+`webgpu` compiles/records WebGPU compute shaders (`wgpu`/Naga, Dawn/Tint, ONNX Runtime WebGPU EP) on Metal;
 `mnn` discovers and records Alibaba MNN Metal (`-DMNN_METAL=ON`) test and benchmark binaries;
 `core_ai` records and analyses Core AI / custom Apple Silicon Metal kernel harnesses, separating custom kernels from Apple framework dispatches;
 `mojo_max` provides local-only AIR capture for user-installed Mojo/MAX Metal workloads (no proprietary compiler artifacts are bundled);
