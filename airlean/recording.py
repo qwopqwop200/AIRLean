@@ -765,12 +765,17 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
     marks, made, sites, views, torch_version = [], {}, {}, {}, {}
     starts: Counter = Counter()
     checked, invalid, libs = set(), set(), set()
+    commit_recheck, cb_checked = set(), set()
     for m in iter_meta(rec, notes):
         image = (m.get("pid", 0), m.get("epoch", 0))
         if m.get("phase") == "start":
             starts[image] += 1
             if "snapshot-validity" in (m.get("requires") or ()):
                 checked.add(image)
+            if m.get("commit_recheck") is True:
+                commit_recheck.add(image)
+        elif m.get("phase") == "cb-checked" and _nat(m.get("cb")):
+            cb_checked.add((*image, int(m["cb"])))
         elif m.get("phase") == "invalid":
             invalid.add((*image, m.get("seq"), m.get("buffer")))
         elif m.get("phase") == "table-changed" and _nat(m.get("seq")) and _nat(m.get("table")):
@@ -832,7 +837,7 @@ def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
                 r["lib"] = f"torch {v}"
     calls = {m[0] for m in marks if starts[m[0]] <= 1}
     return ({k: v for k, v in res.items() if starts[k[:2]] <= 1}, starts, checked, invalid, calls, made,
-            sites, {k: v for k, v in views.items() if starts[k[:2]] <= 1})
+            sites, {k: v for k, v in views.items() if starts[k[:2]] <= 1}, commit_recheck, cb_checked)
 
 
 ROTATED_MARK = "airlean:rotated "  # PATH: GPU work from here on went to recording PATH (airlean/api.py)
@@ -926,17 +931,32 @@ def validity_reasons(image: tuple, seq: int, buffer_ids: list, recorder_line: bo
     return [why] * len(buffer_ids)
 
 
-def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid) -> None:
+def apply_validity(d: Dispatch, recorder_line: bool, starts, checked, invalid,
+                   commit_recheck=None, cb_checked=None) -> None:
     """Snapshot validity of one dispatch read from a recording (validity_reasons);
     recorder_line: the line carried `fmt`."""
-    if (d.pid, d.epoch) in checked and not invalid:
+    image = (d.pid, d.epoch)
+    uncommitted = (
+        commit_recheck is not None
+        and image in commit_recheck
+        and d.command_buffer
+        and (*image, d.command_buffer) not in (cb_checked or ())
+    )
+    icb_changed = image in checked and (*image, d.seq, "*icb*") in invalid
+    if image in checked and not invalid and not uncommitted:
         return
-    if (d.pid, d.epoch) in checked and (d.pid, d.epoch, d.seq, "*indirect*") in invalid:
+    if image in checked and (*image, d.seq, "*indirect*") in invalid:
         d.dispatch_kind = "indirect"
         d.grid = (0, 0, 0)
         d.origin = f"{d.origin} indirect(changed-before-commit)".strip()
+    if icb_changed:
+        d.origin = f"{d.origin} icb(changed-before-commit)".strip()
     bs = d.buffers + d.resources
-    for b, why in zip(bs, validity_reasons((d.pid, d.epoch), d.seq, [b.buffer_id for b in bs],
+    if uncommitted or icb_changed:
+        for b in bs:
+            b.data_valid = False
+        return
+    for b, why in zip(bs, validity_reasons(image, d.seq, [b.buffer_id for b in bs],
                                            recorder_line, starts, checked, invalid)):
         if why:
             b.data_valid = False
@@ -1041,7 +1061,7 @@ def _dispatch(file: tuple, blobs: Optional[Store], no: int, obj: dict, at: int, 
         _intern, (d.kernel, d.origin, d.library_kind, d.dispatch_kind, d.library_path))
     for b in d.buffers + d.resources:
         b.buffer_id = _intern(b.buffer_id)
-    apply_validity(d, fmt, *meta[1:4])
+    apply_validity(d, fmt, *meta[1:4], meta[8], meta[9])
     apply_function_tables(d, *meta[2:4])
     return d
 

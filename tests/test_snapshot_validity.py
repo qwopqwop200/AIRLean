@@ -240,3 +240,83 @@ run(("copy", x, y))
     assert [d.kernel for d in ds] == ["copy", "copy"]
     _inexact_or_gpu(ds[0].buffer(0), gpu, 4)
     assert ds[1].buffer(0).exact() and ds[1].buffer(0).data[:4] == (4).to_bytes(4, "little")
+
+
+def test_uncommitted_command_buffer_snapshot_is_inexact():
+    """#1: A dispatch encoded into a command buffer that is never committed has no `cb-checked`
+    meta line, so the reader marks its bindings inexact rather than trusting encode-time bytes."""
+    ds, _out = _rec("uncommitted", '''
+x, x2, y = buf(5), buf(6), buf(0)
+cb = q.commandBuffer()
+launch(cb, "copy", x, y)
+# deliberately never commit cb; run a separate committed CB on a fresh buffer
+run(("copy", x2, y))
+''')
+    assert [d.kernel for d in ds] == ["copy", "copy"]
+    assert not ds[0].buffer(0).data_valid
+    assert ds[1].buffer(0).exact()
+
+
+def test_private_buffer_changed_before_commit_is_invalidated():
+    """#2: When MTLREC_SNAPSHOT_PRIVATE=1 snapshots a clean private buffer at encode time and
+    another command buffer completes and modifies that private buffer before commit, the
+    commit-time private hash re-check invalidates the stale snapshot."""
+    out = OUT / "validity_private_recheck.jsonl"
+    ds = record(PRE + '''
+def run_put(target, val):
+    c = q.commandBuffer()
+    launch(c, "put", target, v=val)
+    c.commit()
+    c.waitUntilCompleted()
+x = dev.newBufferWithLength_options_(4 * N, Metal.MTLResourceStorageModePrivate)
+y = buf(0)
+run_put(x, 1)
+cb = q.commandBuffer()
+launch(cb, "copy", x, y)
+# Modify private buffer x in another CB that runs and COMPLETES before cb commits
+run_put(x, 9)
+cb.commit()
+cb.waitUntilCompleted()
+assert words(y)[0] == 9, words(y)[:4]
+''', out, env={"MTLREC_GPU_SNAPSHOT": "0", "MTLREC_SNAPSHOT_PRIVATE": "1"})
+    copies = [d for d in ds if d.kernel == "copy"]
+    assert len(copies) == 1
+    assert not copies[0].buffer(0).data_valid
+
+
+def test_icb_mutated_before_commit_is_invalidated():
+    """#4: Mutating an ICB on the CPU after executeCommandsInBuffer and before commit invalidates
+    the encode-time ICB snapshot so the reader never treats stale commands/bindings as exact."""
+    ds, _ = _rec("icb_mutated", '''
+x, y, z = buf(1), buf(2), buf(0)
+pdesc = Metal.MTLComputePipelineDescriptor.new()
+pdesc.setComputeFunction_(lib.newFunctionWithName_("copy"))
+pdesc.setSupportIndirectCommandBuffers_(True)
+p_icb, _ = dev.newComputePipelineStateWithDescriptor_options_reflection_error_(pdesc, 0, None, None)
+desc = Metal.MTLIndirectCommandBufferDescriptor.new()
+desc.setCommandTypes_(Metal.MTLIndirectCommandTypeConcurrentDispatchThreads)
+desc.setInheritBuffers_(False)
+desc.setInheritPipelineState_(False)
+desc.setMaxKernelBufferBindCount_(4)
+icb = dev.newIndirectCommandBufferWithDescriptor_maxCommandCount_options_(desc, 1, 0)
+cmd = icb.indirectComputeCommandAtIndex_(0)
+cmd.setComputePipelineState_(p_icb)
+cmd.setKernelBuffer_offset_atIndex_(x, 0, 0)
+cmd.setKernelBuffer_offset_atIndex_(z, 0, 1)
+cmd.concurrentDispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(N, 1, 1), Metal.MTLSizeMake(32, 1, 1))
+cb = q.commandBuffer()
+enc = cb.computeCommandEncoder()
+enc.useResource_usage_(x, Metal.MTLResourceUsageRead)
+enc.useResource_usage_(y, Metal.MTLResourceUsageRead)
+enc.useResource_usage_(z, Metal.MTLResourceUsageWrite)
+enc.executeCommandsInBuffer_withRange_(icb, (0, 1))
+enc.endEncoding()
+# Mutate ICB on CPU AFTER executeCommandsInBuffer and BEFORE commit!
+cmd2 = icb.indirectComputeCommandAtIndex_(0)
+cmd2.setKernelBuffer_offset_atIndex_(y, 0, 0)
+cb.commit()
+cb.waitUntilCompleted()
+''')
+    assert len(ds) == 1
+    assert not ds[0].buffer(0).data_valid
+    assert "icb(changed-before-commit)" in ds[0].origin

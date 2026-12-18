@@ -352,3 +352,41 @@ def test_repeated_keys_chain_nothing(tmp_path, fake_gpu):
     res = gpucheck.check_dispatches(ds, validate=False, workers=1, events=ev)
     assert [(r.dispatch.kernel, r.inputs_exact) for r in res if r.dispatch.kernel == "b"] \
         == [("b", False), ("b", False)]
+
+
+def test_chained_replay_does_not_trust_atomic_or_faulting_producer(tmp_path, monkeypatch):
+    """#5: A producer dispatch using atomics or incurring a validation OOB-write must not
+    provide exact chained inputs to downstream dispatches in the same command buffer."""
+    from airlean.dispatch import SUSPECT
+    from airlean.gpu.runner import GpuResult
+
+    ev = _trace(tmp_path, [("d", 0, 1, "X"), ("d", 1, 1, "X")])
+    msg_w = ("Invalid Metal usage: Invalid store in 'device' or 'constant' address space at offset "
+             '1024, executing compute function: "prod_oob"')
+    msg_r = ("Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset "
+             '2048, executing compute function: "cons"')
+
+    def fake_run(d, *, validation=False, **_kw):
+        if validation and d.kernel == "prod_oob":
+            return GpuResult(status="validation", validation_messages=[msg_w])
+        if validation and d.kernel == "cons":
+            return GpuResult(status="validation", validation_messages=[msg_r])
+        return GpuResult(buffers_out={b.index: bytes(b.length) for b in d.buffers})
+
+    monkeypatch.setattr("airlean.gpu.runner.run_on_gpu", fake_run)
+
+    # Case 1: producer uses atomics -> output is not chained as exact -> consumer OOB stays SUSPECT
+    p_atom = _disp("prod_atom", 0, [(0, "X", True, 0)])
+    p_atom.source = "kernel void prod_atom(device atomic_uint* x [[buffer(0)]]) { atomic_fetch_add_explicit(x, 1u, memory_order_relaxed); }"
+    c1 = _disp("cons", 1, [(0, "X", False, 0)])
+    _, r_c1 = gpucheck.check_dispatches([p_atom, c1], workers=1, repeats=0, events=ev)
+    assert r_c1.inputs_exact is False
+    assert [(f.kind, f.tier) for f in r_c1.findings] == [("oob-read", SUSPECT)]
+
+    # Case 2: producer incurs a validation oob-write -> downstream consumer OOB demoted to SUSPECT
+    p_oob = _disp("prod_oob", 0, [(0, "X", True, 0)])
+    c2 = _disp("cons", 1, [(0, "X", False, 0)])
+    r_p2, r_c2 = gpucheck.check_dispatches([p_oob, c2], workers=1, repeats=0, events=ev)
+    assert [(f.kind, f.tier) for f in r_p2.findings] == [("oob-write", CONFIRMED)]
+    assert r_c2.inputs_exact is False
+    assert [(f.kind, f.tier) for f in r_c2.findings] == [("oob-read", SUSPECT)]
