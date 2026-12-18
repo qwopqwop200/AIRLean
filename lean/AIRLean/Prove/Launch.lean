@@ -187,9 +187,10 @@ def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog) (
 
 /-- Mark instructions covered by `ApproxRules` (fast-math `fcmp`/NaN violations, `fdiv`, FMA
 contraction, hardware `udiv` constant-dividend anomaly, etc.) as approximate in `prog` so
-`Prove.Exec.step` refuses to prove them exact rather than silently assuming IEEE/LLVM semantics. -/
+`Prove.Exec.step` and `ProveCheck` refuse to prove them exact rather than silently assuming
+IEEE/LLVM semantics. -/
 private def markProveApprox (prog : Eval.Prog) (rules : Array (Array ApproxRules.ARule)) :
-    Except String Eval.Prog := do
+    Eval.Prog := Id.run do
   let mut fns : Array Eval.PFn := #[]
   for fnIdx in [0:prog.fns.size] do
     let f : Eval.PFn := prog.fns[fnIdx]!
@@ -199,14 +200,19 @@ private def markProveApprox (prog : Eval.Prog) (rules : Array (Array ApproxRules
       let ins : PI := f.code[pc]!
       match fr.getD pc .none with
       | .none => code := code.push ins
-      | _ =>
-        match ins.op with
-        | .ibin .udiv .. | .ibin .urem .. =>
-          throw "unsupported: integer division subject to hardware constant-dividend anomaly"
-        | _ =>
-          code := code.push { ins with note := ins.note ||| Eval.noteApprox }
+      | _ => code := code.push { ins with note := ins.note ||| Eval.noteApprox }
     fns := fns.push { f with code }
-  pure { prog with fns }
+  return { prog with fns }
+
+/-- True when `prog` contains a `udiv`/`urem` flagged by `ApproxRules` as subject to Apple GPU's
+hardware constant-dividend anomaly. -/
+def hasApproxUdiv (prog : Eval.Prog) : Bool :=
+  prog.fns.any fun f =>
+    f.code.any fun ins =>
+      ins.note &&& Eval.noteApprox != 0 &&
+        match ins.op with
+        | .ibin .udiv .. | .ibin .urem .. => true
+        | _ => false
 
 def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
     (fcs : Std.HashMap Nat ByteArray := {}) : Except String Ctx := do
@@ -222,7 +228,7 @@ def mkCtx (sp : Spec) (mod : Module) (cap : Nat)
     s.globals.get? n <|> (if (mod.function? n).isSome then some (.ptr 0 Ptr.null) else none)
   let prog0 := Eval.prepare ops mod gv
   let (prog1, approxRules) := ApproxRules.withRules prog0 false
-  let prog ← markProveApprox prog1 approxRules
+  let prog := markProveApprox prog1 approxRules
   let memInit ← runStaticInits mod L ftz prog cap s.mem
   let s := { s with mem := memInit }
   let some kfi := prog.find? sp.kernel | throw "kernel not compiled"

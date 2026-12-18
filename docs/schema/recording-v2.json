@@ -86,7 +86,7 @@
         "snap": {"const": "gpu"},
         "resident": {"$ref": "#/$defs/short_str"},
         "len": {"$ref": "#/$defs/byte_size"},
-        "aliases": {"type": "array", "items": {"$ref": "#/$defs/short_str"}}
+        "attribute_stride": {"$ref": "#/$defs/byte_size"}
       }
     },
     "texture_binding": {
@@ -113,7 +113,17 @@
         "parent": {"$ref": "#/$defs/u64"},
         "parent_slice": {"$ref": "#/$defs/u32"},
         "parent_level": {"$ref": "#/$defs/u32"},
-        "swizzle": {"$ref": "#/$defs/short_str"},
+        "swizzle": {
+          "oneOf": [
+            {"$ref": "#/$defs/short_str"},
+            {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {"$ref": "#/$defs/u32"}
+            }
+          ]
+        },
         "allow_gpu_optimized_contents": {"type": "boolean"},
         "iosurface": {"type": "boolean"},
         "uid": {"$ref": "#/$defs/u64"},
@@ -146,7 +156,16 @@
       "required": ["index", "data"],
       "properties": {
         "index": {"$ref": "#/$defs/u32"},
-        "data": {"$ref": "#/$defs/base64"}
+        "data": {"$ref": "#/$defs/base64"},
+        "attribute_stride": {"$ref": "#/$defs/byte_size"}
+      }
+    },
+    "pointer_alias": {
+      "type": "object",
+      "required": ["target", "target_offset"],
+      "properties": {
+        "target": {"$ref": "#/$defs/short_str"},
+        "target_offset": {"$ref": "#/$defs/byte_size"}
       }
     },
     "pointer_fixup": {
@@ -159,7 +178,8 @@
             "index": {"type": "integer", "minimum": -1, "maximum": 4294967295},
             "offset": {"$ref": "#/$defs/byte_size"},
             "target": {"$ref": "#/$defs/short_str"},
-            "target_offset": {"$ref": "#/$defs/byte_size"}
+            "target_offset": {"$ref": "#/$defs/byte_size"},
+            "aliases": {"type": "array", "items": {"$ref": "#/$defs/pointer_alias"}}
           }
         },
         {
@@ -170,7 +190,8 @@
             "buffer": {"$ref": "#/$defs/short_str"},
             "offset": {"$ref": "#/$defs/byte_size"},
             "target": {"$ref": "#/$defs/short_str"},
-            "target_offset": {"$ref": "#/$defs/byte_size"}
+            "target_offset": {"$ref": "#/$defs/byte_size"},
+            "aliases": {"type": "array", "items": {"$ref": "#/$defs/pointer_alias"}}
           }
         }
       ]
@@ -248,25 +269,30 @@
           "items": {"type": "object"}
         },
         "binary_archives": {
-          "type": "array",
-          "items": {
-            "oneOf": [
-              {"$ref": "#/$defs/u64"},
-              {"type": "object"}
-            ]
-          }
+          "oneOf": [
+            {"$ref": "#/$defs/u64"},
+            {
+              "type": "array",
+              "items": {
+                "oneOf": [
+                  {"$ref": "#/$defs/u64"},
+                  {"type": "object"}
+                ]
+              }
+            }
+          ]
         },
         "pipeline_options": {"type": "object"},
-        "attribute_stride": {
-          "type": "object",
-          "additionalProperties": {"$ref": "#/$defs/byte_size"}
-        },
         "icb_call": {"$ref": "#/$defs/u64"},
         "icb_cmd": {"$ref": "#/$defs/u64"},
         "caller_image": {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
+        "loader_image": {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
+        "linked_blob": {"$ref": "#/$defs/blob_id"},
         "linked_functions": {"type": "array", "items": {"type": "object"}},
         "linked_groups": {"type": "object"},
         "linked_libraries": {"type": "array", "items": {"$ref": "#/$defs/short_str"}},
+        "private_unscanned_buffers": {"type": "array", "items": {"$ref": "#/$defs/u32"}},
+        "private_unscanned_resources": {"type": "array", "items": {"$ref": "#/$defs/short_str"}},
         "nil_buffers": {
           "type": "array",
           "items": {"$ref": "#/$defs/u32"}
@@ -514,22 +540,45 @@
           }
         },
         "op": {"$ref": "#/$defs/short_str"},
-        "src": {"$ref": "#/$defs/short_str"},
+        "src": {
+          "oneOf": [
+            {"$ref": "#/$defs/short_str"},
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
+                {"$ref": "#/$defs/u64"}
+              ]
+            }
+          ]
+        },
         "src_off": {"$ref": "#/$defs/byte_size"},
-        "dst": {"$ref": "#/$defs/short_str"},
+        "dst": {
+          "oneOf": [
+            {"$ref": "#/$defs/short_str"},
+            {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "prefixItems": [
+                {"oneOf": [{"$ref": "#/$defs/short_str"}, {"type": "null"}]},
+                {"$ref": "#/$defs/u64"}
+              ]
+            }
+          ]
+        },
         "dst_off": {"$ref": "#/$defs/byte_size"},
-        "bytes": {"$ref": "#/$defs/byte_size"},
-        "barrier": {"$ref": "#/$defs/short_str"},
         "scope": {"$ref": "#/$defs/u64"},
-        "after_stages": {"$ref": "#/$defs/u64"},
-        "before_stages": {"$ref": "#/$defs/u64"},
-        "visibility": {"$ref": "#/$defs/u64"},
+        "after": {"$ref": "#/$defs/u64"},
+        "before": {"$ref": "#/$defs/u64"},
+        "vis": {"$ref": "#/$defs/u64"},
         "fence": {"$ref": "#/$defs/u64"},
         "heap": {"oneOf": [{"$ref": "#/$defs/u64"}, {"type": "boolean"}]},
-        "offset": {"$ref": "#/$defs/byte_size"},
+        "off": {"$ref": "#/$defs/byte_size"},
         "size": {"$ref": "#/$defs/byte_size"},
         "tid": {"$ref": "#/$defs/u64"},
-        "addr": {"$ref": "#/$defs/u64"},
         "write": {"type": "boolean"},
         "event": {"$ref": "#/$defs/u64"},
         "value": {"$ref": "#/$defs/u64"},
@@ -553,11 +602,12 @@
             "pid": {"$ref": "#/$defs/u64"},
             "epoch": {"$ref": "#/$defs/u64"},
             "status": {"$ref": "#/$defs/u64"},
-            "cb": {"$ref": "#/$defs/u64"},
-            "enc": {"$ref": "#/$defs/u64"},
-            "icb": {"$ref": "#/$defs/u64"},
-            "indirect": {"$ref": "#/$defs/short_str"},
-            "indirect_offset": {"$ref": "#/$defs/byte_size"}
+            "count": {"$ref": "#/$defs/u64"},
+            "cmds": {"type": "array", "items": {"$ref": "#/$defs/u64"}},
+            "unseen": {"type": "array", "items": {"$ref": "#/$defs/u64"}},
+            "unordered": {"type": "boolean"},
+            "buffer": {"$ref": "#/$defs/short_str"},
+            "start": {"$ref": "#/$defs/byte_size"}
           }
         },
         {

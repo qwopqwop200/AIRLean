@@ -359,17 +359,19 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
                 "analyse_s": round(ans, 6),
             })
 
+    from .shard import _default_env
     has_fail = any(f["tier"] in st.fail_on and not _suppressed(f) for f in all_findings)
     exit_code = 1 if has_fail else (3 if notes else 0)
     return {
         "schema": "airlean-findings",
         "schema_version": 1,
         "airlean_version": __version__,
-        "environment": {},
+        "environment": _default_env(),
         "cwd": str(Path.cwd()),
         "exit_code": exit_code,
         "notes": notes,
-        "stats": {"tests": tests_meta, "test_count": len(tests_meta)},
+        "stats": {"test_count": len(tests_meta)},
+        "pytest_tests": tests_meta,
         "coverage": {
             "launches": launches,
             "full": full,

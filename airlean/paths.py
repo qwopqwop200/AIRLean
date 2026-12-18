@@ -153,7 +153,8 @@ CACHE_MAX_ENV = "AIRLEAN_CACHE_MAX_GB"
 CACHE_MAX_GB = 5.0
 #: the caches trim_cache may empty, each rebuilt on demand; not air/ (`airlean setup
 #: --mlx-air` builds it), record/ (the recorder) or coverage/
-EVICTABLE = ("compile", "jit", "metallib_ll", "air_index", "gpu", "results")
+EVICTABLE = ("compile", "jit", "metallib_ll", "air_index", "gpu", "results",
+             "linked", "dylib", "kernel_metallib")
 TRIM_EVERY = 86400      # seconds between two trims (stamp file out/cache/.trimmed)
 MIN_AGE = 3600          # a file used more recently than this stays: another run may need it
 

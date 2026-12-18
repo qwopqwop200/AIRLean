@@ -1559,7 +1559,7 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] =
 
 
 def _require_symbcheck() -> None:
-    """--symbolic needs a current `lake exe symbcheck` (its search and its DEFINITE): stop
+    """--symbolic needs a current `leaneval` and CaDiCaL (its search and its DEFINITE): stop
     before any work rather than after it (ToolError, exit 4)."""
     from .symb import lean
     lean.require()

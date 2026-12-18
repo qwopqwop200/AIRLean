@@ -218,8 +218,8 @@ def test_prove_refuses_fast_fcmp_and_udiv_const_anomaly(tmp_path):
         tmp_path,
         "kernel udiv_anom\ngrid 4\nthreadgroup 4\n"
         "buffer 0 d u32[4]\nbuffer 1 out u32[4]\n"
-        "assume d[0] == 3\n"
+        "require d[0] == 3\n"
         "ensure out[0] == 1431655760\n",
     )
     r_udiv = prove.prove(udiv_src, udiv_spec)
-    assert r_udiv["status"] != "proved", r_udiv
+    assert r_udiv["status"] == "unknown", r_udiv

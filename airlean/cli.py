@@ -1965,7 +1965,7 @@ def _incremental(p):
 def _stage_opts(p):
     p.add_argument("--symbolic", action="store_true",
                    help="also run the symbolic all-threads stage (airlean.symb) on launches "
-                        "stage B did not run whole; needs `lake exe symbcheck` (airlean setup "
+                        "stage B did not run whole; needs `leaneval` and CaDiCaL (airlean setup "
                         "--lean)")
     p.add_argument("--no-hazard", action="store_true",
                    help="skip the inter-dispatch checks (airlean.hazard: dispatch-race, launch "
@@ -2807,9 +2807,9 @@ def build_parser() -> argparse.ArgumentParser:
                          "large-stride: MLX / PyTorch MPS 32-bit index-overflow probes (views of 2-4 GiB buffers; --ops "
                          "selects families / probes; runs every probe once, ignores the budget), tag "
                          "_<lib>_largestride; boundary: the boundary engine (sizes pinned to powers of two "
-                         "+-1 under the diff oracle, then the preview row-replication oracle up to 2^31 / 2^32 "
+                         "+-1 under the diff oracle, then the row-replication oracle up to 2^31 / 2^32 "
                          "elements), tag _<lib>_boundary; special: diff with one NaN / inf / -0 / subnormal at "
-                         "a structural position (reductions, scans, sorts, softmax, pooling, norms; preview); "
+                         "a structural position (reductions, scans, sorts, softmax, pooling, norms); "
                          "determinism: 3 GPU runs per case compared bit for bit (SUSPECT only)")
     fz.add_argument("--max-gb", type=float, default=None,
                     help="large-stride: skip probes needing more device memory than this (default 4.5); "

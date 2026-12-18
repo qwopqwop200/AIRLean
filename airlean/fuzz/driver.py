@@ -264,7 +264,7 @@ def run(lib: str, *, ops: str = "", budget_minutes: float = 10, seed: int = 0,
     """Fuzz `lib` for `budget_minutes`; returns the summary path and the status. oracle: 'diff'
     (GPU vs float64 reference and CPU backend), 'metamorphic' (GPU vs GPU relations,
     airlean/fuzz/metamorphic.py), 'boundary' (diff on the boundary engine's size cases),
-    'special' (diff with a special value placed; preview) or 'determinism' (SUSPECT only)."""
+    'special' (diff with a special value placed) or 'determinism' (SUSPECT only)."""
     from airlean.fuzz.summary import write_summary
     check_ops(lib, ops, oracle)
     status = RunStatus()

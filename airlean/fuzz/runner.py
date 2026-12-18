@@ -123,7 +123,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print, o
     """The fuzz loop. oracle 'diff': ops drawn by weight, cases by their generators; 'boundary':
     every op in turn with one size draw pinned to a boundary value (boundary.size_plan), cases
     over the memory budget skipped; 'special': the ops of gen.PLACE_FAMILIES with one special
-    value placed (preview); 'determinism': 3 GPU runs compared bit for bit (SUSPECT). The first
+    value placed); 'determinism': 3 GPU runs compared bit for bit (SUSPECT). The first
     three are judged by evaluate + Triage."""
     if outdir is None:
         from airlean.paths import results

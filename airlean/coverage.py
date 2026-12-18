@@ -1024,7 +1024,7 @@ def render(covs: dict, other: Counter, fuzz: dict, top: int = 25, max_zero: int 
     return "\n".join(L)
 
 
-BEGIN = "<!-- BEGIN GENERATED: python -m airlean.coverage --md docs/coverage.md -->"
+BEGIN = "<!-- BEGIN GENERATED: python -m airlean.coverage --md REPORT.md -->"
 END = "<!-- END GENERATED -->"
 
 
