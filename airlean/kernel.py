@@ -923,11 +923,19 @@ def check_batch(
                     for f in ana.findings
                 ]
                 has_bug = any(f["tier"] in (CONFIRMED, DEFINITE) for f in fs)
+                if has_bug:
+                    ec = 1
+                elif ana.status.tool_failures:
+                    ec = 4
+                elif ana.not_analysed or ana.status.interrupted or ana.status.untrusted:
+                    ec = 3
+                else:
+                    ec = 0
                 results.append({
                     "index": i,
                     "kernel": kname,
-                    "exit_code": 1 if has_bug else 0,
-                    "ok": not has_bug and not ana.not_analysed,
+                    "exit_code": ec,
+                    "ok": ec == 0,
                     "compile_error": None,
                     "findings": fs,
                     "not_analysed": [{"kernel": k, "reason": r} for k, r in ana.not_analysed],

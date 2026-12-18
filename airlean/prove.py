@@ -316,7 +316,10 @@ def cmd_prove(a) -> int:
     if a.gpu and r.get("status") == "refuted":
         r["gpu"] = gpu_replay(a.source, a.spec, r, defines=getattr(a, "defines", None),
                               fcs=getattr(a, "fcs", None))
-    if a.json:
+    if a.json == "-":
+        import sys
+        getattr(a, "json_to", sys.stdout).write(json.dumps(r, indent=1) + "\n")
+    elif a.json:
         Path(a.json).write_text(json.dumps(r, indent=1) + "\n")
     print(render(a.source, a.spec, r))
     return EXIT.get(r.get("status"), 3)

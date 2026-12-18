@@ -348,8 +348,9 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
             item.setdefault("origin", d_primary.origin)
             item.setdefault("recorded_grid", list(d_primary.grid))
             item.setdefault("recorded_tptg", list(d_primary.threads_per_threadgroup))
-        # Check remaining distinct recorded launches via fast recorded-mode overflowcheck calls.
-        if len(distinct) > 1 and not kr.error:
+        # Check remaining distinct recorded launches via fast recorded-mode overflowcheck calls
+        # even when the primary symbolic SAT search timed out or hit budget.
+        if len(distinct) > 1 and not kr.lean_error:
             extra_reqs = []
             extra_ds = []
             for d_i, rec_i in distinct[1:]:
@@ -558,7 +559,7 @@ def _main(a, rx) -> int:
                                      "seconds": round(kr.seconds, 3),
                                      "reports": [dict(r, sibling64=sibling64(kr.kernel, names))
                                                  for r in kr.reports]}) + "\n")
-    return 0
+    return 1 if any(kr.lean_definite for kr in results) else 0
 
 
 if __name__ == "__main__":

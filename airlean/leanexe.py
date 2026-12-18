@@ -197,11 +197,13 @@ def stale(name: str) -> str:
         st = exe.stat()
     except OSError:
         return f"no {name}"
-    if BUNDLED:
-        expected = bundle_stamp(exe)
-        return "" if (expected and _read(exe.with_name(name + ".airlean")) == expected) else \
-            f"{name} is stale: not built from the installed Lean sources"
     memo = (exe, st.st_size, st.st_mtime_ns)
+    if BUNDLED:
+        if memo not in _said:
+            expected = bundle_stamp(exe)
+            _said[memo] = "" if (expected and _read(exe.with_name(name + ".airlean")) == expected) else \
+                f"{name} is stale: not built from the installed Lean sources"
+        return _said[memo]
     if memo not in _said:
         _said[memo] = _stale(name, exe, f"{sources_hash()} {st.st_size} {st.st_mtime_ns}\n")
     return _said[memo]
@@ -233,7 +235,10 @@ def _stale(name: str, exe: Path, key: str) -> str:
     lk = lake()
     if lk is None:
         return f"{name} not checked against its sources (no `lake`)"
-    r = subprocess.run([lk, "build", "--no-build", name], cwd=LEAN, capture_output=True, timeout=600)
+    try:
+        r = subprocess.run([lk, "build", "--no-build", name], cwd=LEAN, capture_output=True, timeout=600)
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ToolError(f"{name}: `lake build --no-build` failed: {exc}") from exc
     if r.returncode:
         return f"{name} is stale"
     try:
@@ -271,7 +276,7 @@ class _Proc:
     def __init__(self, argv: tuple, *, untrusted: bool = False):
         from . import sandbox
         self.err = tempfile.TemporaryFile()
-        env = sandbox.scrub_env(allow_airlean=True)
+        env = sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True)
         preexec = (
             sandbox.rlimit_preexec(
                 cpu_seconds=sandbox.UNTRUSTED_CPU_LIMIT,

@@ -165,7 +165,7 @@ def _airlean_version(reports: list[dict]) -> str:
         return "0.0.0"
 
 
-def merge_json_reports(reports: list[dict]) -> dict:
+def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.FAIL_ON) -> dict:
     """Merge JSON reports emitted by sharded `airlean analyze --shard I/N --json` runs into
     a `findings-v1.json`-compliant document."""
     if not reports:
@@ -254,6 +254,8 @@ def merge_json_reports(reports: list[dict]) -> dict:
         # Read both findings-v1 `exit_code`/`notes` and legacy `status` dict
         ec = rep.get("exit_code")
         notes = [str(n) for n in (rep.get("notes") or [])]
+        st = rep.get("status") or {}
+        st_tool = set(st.get("tool_failures") or ()) if isinstance(st, dict) else set()
         if ec == errors.TOOL:
             if notes:
                 for n in notes:
@@ -265,14 +267,19 @@ def merge_json_reports(reports: list[dict]) -> dict:
             for n in notes:
                 if "interrupted" in n.lower():
                     interrupted = True
-                if n not in untrusted_msgs:
+                if n in st_tool or "tool failure" in n.lower():
+                    if n not in tool_failure_msgs:
+                        tool_failure_msgs.append(n)
+                elif n not in untrusted_msgs:
                     untrusted_msgs.append(n)
         else:
             for n in notes:
-                if n not in untrusted_msgs:
+                if n in st_tool or "tool failure" in n.lower():
+                    if n not in tool_failure_msgs:
+                        tool_failure_msgs.append(n)
+                elif n not in untrusted_msgs:
                     untrusted_msgs.append(n)
 
-        st = rep.get("status") or {}
         if isinstance(st, dict):
             interrupted = interrupted or bool(st.get("interrupted"))
             for u in st.get("untrusted") or []:
@@ -286,8 +293,12 @@ def merge_json_reports(reports: list[dict]) -> dict:
     shard_meta: dict = {"count": len(reports)}
     if shards_seen:
         totals = {int(s["total"]) for s in shards_seen if "total" in s}
-        indices = sorted({int(s["index"]) for s in shards_seen if "index" in s})
+        raw_indices = [int(s["index"]) for s in shards_seen if "index" in s]
+        indices = sorted(set(raw_indices))
+        dups = sorted({i for i in raw_indices if raw_indices.count(i) > 1})
         shard_meta = {"indices": indices, "totals": sorted(totals)}
+        if dups:
+            untrusted_msgs.append(f"duplicate shard index(es): {dups}")
         if len(totals) != 1:
             untrusted_msgs.append(f"merged shards have mismatched totals: {sorted(totals)}")
         else:
@@ -330,6 +341,10 @@ def merge_json_reports(reports: list[dict]) -> dict:
 
     merged_findings = _merge_findings_dicts(findings_in, lean_no_checker)
     tier_counts = Counter(f.get("tier", SUSPECT) for f in merged_findings)
+    active_tiers = Counter(
+        f.get("tier", SUSPECT) for f in merged_findings
+        if not f.get("suppressed") and not (f.get("details") or {}).get("suppressed")
+    )
 
     all_notes: list[str] = []
     for m in tool_failure_msgs + untrusted_msgs:
@@ -337,7 +352,7 @@ def merge_json_reports(reports: list[dict]) -> dict:
             all_notes.append(m)
 
     # Exit-code precedence (docs/exit-codes.md): FINDINGS (1) > TOOL (4) > UNTRUSTED (3) > OK (0)
-    if tier_counts.get(CONFIRMED, 0) or tier_counts.get(DEFINITE, 0):
+    if any(active_tiers.get(t, 0) for t in fail_on):
         exit_code = errors.FINDINGS
     elif tool_failure_msgs:
         exit_code = errors.TOOL
@@ -405,10 +420,11 @@ def merge_json_reports(reports: list[dict]) -> dict:
     return out
 
 
-def merge_json_files(paths: Iterable[str | Path], out_path: str | Path | None = None) -> dict:
+def merge_json_files(paths: Iterable[str | Path], out_path: str | Path | None = None, *,
+                     fail_on: frozenset[str] = errors.FAIL_ON) -> dict:
     """Load shard JSON files, merge them, and optionally write the merged report."""
     reports = [json.loads(Path(p).read_text()) for p in paths]
-    merged = merge_json_reports(reports)
+    merged = merge_json_reports(reports, fail_on=fail_on)
     if out_path is not None:
         Path(out_path).write_text(json.dumps(merged, indent=2) + "\n")
     return merged

@@ -60,13 +60,19 @@ class _Lean:
     def __init__(self):
         self.p = None
         self.math = None
+        self._untrusted = False
         self.lock = threading.Lock()
 
     def ask(self, case: Path, timeout, math=...) -> dict:
         """math: the math table file the launch needs (`_math_file`); ... when it has no tabled
         call (any process will do)."""
+        from . import sandbox
+        is_untrusted = sandbox.untrusted()
+        if is_untrusted:
+            cap = float(sandbox.UNTRUSTED_SUBPROC_TIMEOUT)
+            timeout = cap if timeout is None else min(float(timeout), cap)
         with self.lock:
-            if self.p is not None and math is not ... and math != self.math:
+            if self.p is not None and ((math is not ... and math != self.math) or is_untrusted != self._untrusted):
                 self.close()
             if self.p is None or self.p.poll() is not None:
                 exe = leanexe.require("leaneval", WHAT)
@@ -77,19 +83,33 @@ class _Lean:
                     self.math = mathtab.table_file(measure_missing=False)
                 else:
                     self.math = math
-                from . import sandbox
+                self._untrusted = is_untrusted
+                preexec = (
+                    sandbox.rlimit_preexec(
+                        cpu_seconds=sandbox.UNTRUSTED_CPU_LIMIT,
+                        fsize_bytes=sandbox.UNTRUSTED_FSIZE_LIMIT,
+                        as_bytes=sandbox.UNTRUSTED_AS_LIMIT,
+                    )
+                    if is_untrusted
+                    else None
+                )
                 # a panic (an index out of range) ends the process: the launch is not analysed
                 # instead of running on with a default value
                 self.p = subprocess.Popen([str(exe)] + (["--rcp", str(rcp)] if rcp else [])
                                           + (["--math", str(self.math)] if self.math else []),
                                           env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}),
+                                          preexec_fn=preexec,
                                           stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, text=True, bufsize=1)
             self.p.stdin.write(f"{case}\n")
             self.p.stdin.flush()
             sel = selectors.DefaultSelector()
-            sel.register(self.p.stdout, selectors.EVENT_READ)
-            if not sel.select(timeout):
+            try:
+                sel.register(self.p.stdout, selectors.EVENT_READ)
+                ready = bool(sel.select(timeout))
+            finally:
+                sel.close()
+            if not ready:
                 self.close()
                 return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}
             line = self.p.stdout.readline()
@@ -171,7 +191,7 @@ def run_dispatch(ll, d, *, tg_sample="auto", max_steps_per_thread=2_000_000, see
     from .runopts import SemOptions
     opt = options or SemOptions()
     res, generated = _run_once(ll, d, tg_sample, max_steps_per_thread, seed, opt)
-    if opt.fills and generated and res.unsupported is None and res.definite():
+    if opt.fills and generated and res.definite():
         multi_fill(ll, d, res, max_steps_per_thread, seed, opt)
     return res
 
@@ -214,7 +234,7 @@ def _lean_run(ll, d, tg_sample, max_steps, seed, opt, fill, wanted=None):
             # Lean stops between threadgroups at the time limit (`Machine.run`); it may take
             # ASK_SLACK longer inside one, past which the launch is not analysed
             "time_limit_ms": int(opt.time_limit * 1000) if opt.time_limit else None}
-    timeout = opt.time_limit + ASK_SLACK if opt.time_limit else None
+    timeout = (opt.time_limit * max(1, tg_threads) + ASK_SLACK) if opt.time_limit else None
     for again in (True, False):
         r = ask(ll, d, tgs + extra, seed, max_steps, opt, timeout, keys)
         if r.get("status") == "ok" or not (again and measure_rcp(r.get("reason", ""))):

@@ -71,3 +71,32 @@ def test_interpolated_string_dotted_name_and_lakefile_options_are_scanned(tmp_pa
     (root / "lakefile.toml").write_text('[leanOptions]\n"debug.skipKernelTC" = true\n')
     bad_lake = lf.scan(root)
     assert any("lakefile.toml" in b and "`skipKernelTC`" in b for b in bad_lake), bad_lake
+
+
+def test_raw_strings_all_interpolators_guillemets_and_lakefile_args(tmp_path):
+    """Audit bypasses: raw strings r"\\", non-s! interpolators, «debug».byAsSorry,
+    extra forbidden identifiers, and TOML values containing '#' or '-Ddebug.*'."""
+    # Raw string ending in backslash must not swallow following code
+    bad_raw = _scan(tmp_path / "raw", 'def s := r"\\"\ntheorem t : False := by sorry\n')
+    assert any("`sorry`" in b for b in bad_raw), bad_raw
+
+    # Non-s! interpolators (`m!`, `f!`, `throwError`) keep `{...}` scanned
+    bad_m = _scan(tmp_path / "m_interp", 'def e := m!"oops {by sorry}"\n')
+    assert any("`sorry`" in b for b in bad_m), bad_m
+
+    # French-quoted «debug».byAsSorry and extra forbidden identifiers
+    bad_guil = _scan(tmp_path / "guil", "set_option «debug».byAsSorry true\n")
+    assert any("`debug`" in b for b in bad_guil) and any("`byAsSorry`" in b for b in bad_guil), bad_guil
+    for sym in ("sorryAx", "mkSorry", "admitGoal", "axiomDecl", "addDecl", "ofReduceCustom"):
+        bad_sym = _scan(tmp_path / f"sym_{sym}", f"def x := {sym}\n")
+        assert any(f"`{sym}`" in b for b in bad_sym), (sym, bad_sym)
+
+    # lakefile.toml: '#' inside string array must not comment out -DtrustCompiler / -Ddebug.*
+    root = tmp_path / "lake_args"
+    root.mkdir()
+    (root / "lakefile.toml").write_text(
+        'name = "demo"\nmoreLeanArgs = ["#", "-DtrustCompiler=1", "-Ddebug.byAsSorry=true"]\n'
+    )
+    bad_lake = lf.scan(root)
+    assert any("`trustCompiler`" in b for b in bad_lake), bad_lake
+    assert any("`byAsSorry`" in b for b in bad_lake), bad_lake
