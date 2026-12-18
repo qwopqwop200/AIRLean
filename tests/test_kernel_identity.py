@@ -26,6 +26,8 @@ def _mk_dispatch(kernel: str, seq: int, source: str, *, pid: int = 100) -> Dispa
         kernel=kernel,
         source=source,
         origin=f"rec:pid={pid} seq={seq} cb=1",
+        pid=pid,
+        seq=seq,
         grid=(1, 1, 1),
     )
 
@@ -223,3 +225,58 @@ mx.eval(y2, y1)
     assert kernelid.findings(rec_m, ds_m) == []
     res_m = analyze.run_pipeline(ds_m, str(rec_m), analyze.Options(gpu=False, workers=1))
     assert not [f for f in res_m.findings if f.kind == "kernel-identity-mismatch"]
+
+
+def test_compile_shader_expanded_include_and_uniquify_are_clean_while_body_mismatch_is_definite(tmp_path):
+    """Framework-expanded #include directives (e.g. PyTorch Inductor `#include <c10/metal/utils.h>`)
+    and `uniquify_kernel_names` renames do not false-positive; a mismatched body stays DEFINITE."""
+    from airlean.targets.driver import uniquify_kernel_names
+
+    expected_a = (
+        "\n    #include <c10/metal/utils.h>\n"
+        "    kernel void generated_kernel(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "        a[i] = a[i] + 1.0f;\n"
+        "    }\n"
+    )
+    expected_b = (
+        "\n    #include <c10/metal/utils.h>\n"
+        "    kernel void generated_kernel(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) {\n"
+        "        a[i] = a[i] * 3.0f;\n"
+        "    }\n"
+    )
+    header = "// expanded c10/metal/utils.h\n#define C10_METAL_CONSTEXPR constant constexpr\n"
+    pipe_a = header + expected_a.split("#include <c10/metal/utils.h>\n", 1)[1]
+    pipe_b = header + expected_b.split("#include <c10/metal/utils.h>\n", 1)[1]
+
+    rec = tmp_path / "inductor.jsonl"
+    _write_meta(rec, [
+        {
+            "phase": "mark", "pid": 300, "seq": 1,
+            "label": "airlean:kcall " + json.dumps({
+                "api": "compile_shader", "name": "generated_kernel",
+                "source": expected_a, "lazy": False, "s0": 0, "s1": 1,
+            }),
+        },
+        {
+            "phase": "mark", "pid": 300, "seq": 2,
+            "label": "airlean:kcall " + json.dumps({
+                "api": "compile_shader", "name": "generated_kernel",
+                "source": expected_b, "lazy": False, "s0": 1, "s1": 2,
+            }),
+        },
+    ])
+    ds = [
+        _mk_dispatch("generated_kernel", 0, pipe_a, pid=300),
+        _mk_dispatch("generated_kernel", 1, pipe_b, pid=300),
+    ]
+    assert uniquify_kernel_names(ds) == 2
+    assert kernelid.findings(rec, ds) == []
+
+    # Swapped pipeline bodies still trigger DEFINITE mismatch despite the #include directive.
+    ds_bad = [
+        _mk_dispatch("generated_kernel", 0, pipe_b, pid=300),
+        _mk_dispatch("generated_kernel", 1, pipe_a, pid=300),
+    ]
+    fs = kernelid.findings(rec, ds_bad)
+    assert len(fs) == 2
+    assert all(f.kind == "kernel-identity-mismatch" and f.tier == DEFINITE for f in fs)

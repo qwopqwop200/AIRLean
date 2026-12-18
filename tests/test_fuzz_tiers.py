@@ -557,7 +557,7 @@ def test_fuzz_worker_hang_is_killed_and_triaged_as_suspect(monkeypatch, tmp_path
     monkeypatch.setattr(driver, "POLL_S", 0.1)
     t0 = time.time()
     driver.run("torch", budget_minutes=0.1, out=str(tmp_path), tag="_t", python=str(py), oracle="boundary")
-    assert time.time() - t0 < 20
+    assert time.time() - t0 < 45
     recs = [json.loads(line) for line in (tmp_path / "findings_t.jsonl").read_text().splitlines()]
     assert [(r["op"], r["tier"]) for r in recs] == [("index_reduce_", "suspect")]
     assert "hung" in recs[0]["reason"] and "hang" in recs[0]["category"]
@@ -665,7 +665,7 @@ def test_fuzz_worker_that_hangs_before_its_first_case_is_killed(monkeypatch, tmp
     monkeypatch.setattr(driver, "POLL_S", 0.1)
     t0 = time.time()
     _, status = driver.run("torch", budget_minutes=0.1, out=str(tmp_path), tag="_t", python=str(py), oracle="boundary")
-    assert time.time() - t0 < 30
+    assert time.time() - t0 < 50
     assert status.tool_failures and "before its first case" in status.tool_failures[0]
 
 

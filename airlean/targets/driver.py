@@ -103,6 +103,8 @@ def uniquify_kernel_names(ds: list) -> int:
             new = f"{d.kernel}__{h}"
             pat = re.compile(r"\b" + re.escape(d.kernel) + r"\b")
             if pat.search(d.source):
+                d.extra.setdefault("original_source", d.source)
+                d.extra.setdefault("original_kernel", d.kernel)
                 d.source = pat.sub(new, d.source)
                 d.kernel = new
                 n += 1

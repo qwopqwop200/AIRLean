@@ -34,18 +34,57 @@ def Outcome.name : Outcome → String
 def containsSubstr (hay needle : String) : Bool :=
   !needle.isEmpty && (hay.splitOn needle).length > 1
 
+/-- True when `line` is a preprocessor `#include` directive (ignoring surrounding whitespace). -/
+def isIncludeLine (line : String) : Bool :=
+  line.trimAscii.toString.startsWith "#include"
+
+/-- Split `expected` around `#include` lines into trimmed, non-empty contiguous code chunks,
+returning `(hasInclude, chunks)`. -/
+def nonIncludeChunks (expected : String) : Bool × List String :=
+  let lines := expected.splitOn "\n"
+  let rec go : List String → List String → List String → Bool → Bool × List String
+    | [], cur, acc, seenInc =>
+      let chunk := ("\n".intercalate cur.reverse).trimAscii.toString
+      let acc' := if chunk.isEmpty then acc else chunk :: acc
+      (seenInc, acc'.reverse)
+    | ln :: lns, cur, acc, seenInc =>
+      if isIncludeLine ln then
+        let chunk := ("\n".intercalate cur.reverse).trimAscii.toString
+        let acc' := if chunk.isEmpty then acc else chunk :: acc
+        go lns [] acc' true
+      else
+        go lns (ln :: cur) acc seenInc
+  go lines [] [] false
+
+/-- True when every non-empty chunk in `chunks` occurs in `hay` in order. -/
+def containsOrdered : String → List String → Bool
+  | _, [] => true
+  | hay, c :: cs =>
+    match hay.splitOn c with
+    | [] | [_] => false
+    | _ :: rest => containsOrdered (c.intercalate rest) cs
+
+/-- True when `pipeline` contains `expected` verbatim, or (when `expected` has `#include`
+directives that a framework such as PyTorch `compile_shader` expands before Metal compilation)
+contains every non-`#include` chunk of `expected` in order. -/
+def matchesSource (pipeline expected : String) : Bool :=
+  if containsSubstr pipeline expected then true
+  else
+    let p := nonIncludeChunks expected
+    p.1 && containsOrdered pipeline p.2
+
 /-- Verdict rule for custom / JIT kernel identity. -/
 def decide (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :
     Outcome :=
   if expected.isEmpty || pipeline.isEmpty then .clean
-  else if containsSubstr pipeline expected then .clean
+  else if matchesSource pipeline expected then .clean
   else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect
   else .definite
 
 def why (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesInCall : Nat) :
     String :=
   if expected.isEmpty || pipeline.isEmpty then "source unavailable"
-  else if containsSubstr pipeline expected then "pipeline source contains call source"
+  else if matchesSource pipeline expected then "pipeline source contains call source"
   else if apple then "Apple pipeline is capped at SUSPECT"
   else if lazy then "lazy evaluation (pipeline order may not match Python call)"
   else if ambiguous || dispatchesInCall != 1 then
@@ -54,13 +93,19 @@ def why (expected pipeline : String) (lazy ambiguous apple : Bool) (dispatchesIn
 
 /-! ## Soundness theorems -/
 
+theorem matchesSource_of_containsSubstr {pipeline expected : String}
+    (h : containsSubstr pipeline expected = true) :
+    matchesSource pipeline expected = true := by
+  unfold matchesSource
+  simp [h]
+
 theorem match_is_clean {expected pipeline : String} {lazy ambiguous apple : Bool} {n : Nat}
     (h : containsSubstr pipeline expected = true) :
     decide expected pipeline lazy ambiguous apple n = .clean := by
   unfold decide
   split
   · rfl
-  · simp [h]
+  · simp [matchesSource_of_containsSubstr h]
 
 theorem lazy_never_definite {expected pipeline : String} {ambiguous apple : Bool} {n : Nat} :
     decide expected pipeline true ambiguous apple n ≠ .definite := by
@@ -98,7 +143,11 @@ theorem definite_sound {expected pipeline : String} {lazy ambiguous apple : Bool
       · cases h
       · rename_i h1 h2 h3
         simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not, Bool.not_eq_true] at h1 h2 h3
-        exact ⟨h1.1, h1.2, h2, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
+        have hsub : containsSubstr pipeline expected = false := by
+          cases hc : containsSubstr pipeline expected
+          · rfl
+          · exact absurd (matchesSource_of_containsSubstr hc) (by simp [h2])
+        exact ⟨h1.1, h1.2, hsub, h3.1.1.1, h3.1.1.2, h3.1.2, h3.2⟩
 
 /-! ## JSON interface (`verdictcheck` `kernel-identity`) -/
 

@@ -1,8 +1,8 @@
 """`--json` writes one findings document that validates against docs/schema/findings-v1.json.
-GPU-free: recording and analysis are stubbed. The validator below covers
-the JSON Schema keywords the schema uses; jsonschema is not a dependency."""
+GPU-free: recording and analysis are stubbed."""
 import json
 
+import jsonschema
 import pytest
 
 import airlean
@@ -14,33 +14,13 @@ from airlean.record.recorder import ProgramStatus
 from forged import allow_forged, fault
 
 SCHEMA = json.loads((REPO / "docs/schema/findings-v1.json").read_text())
-TYPES = {"object": dict, "array": list, "string": str, "integer": int, "boolean": bool, "null": type(None)}
+VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)
 
 
-def errors(x, s, where="$") -> list:
-    """Where `x` breaks schema `s` (type, const, enum, required, properties,
-    additionalProperties, items, $ref to #/$defs)."""
-    if "$ref" in s:
-        s = SCHEMA["$defs"][s["$ref"].split("/")[-1]]
-    out = []
-    types = s.get("type")
-    if types and not any(isinstance(x, TYPES[t]) and not (t == "integer" and isinstance(x, bool))
-                         for t in ([types] if isinstance(types, str) else types)):
-        return [f"{where}: not {types}"]
-    if "const" in s and x != s["const"]:
-        out.append(f"{where}: not {s['const']!r}")
-    if "enum" in s and x not in s["enum"]:
-        out.append(f"{where}: not one of {s['enum']}")
-    if isinstance(x, dict):
-        out += [f"{where}: no {k}" for k in s.get("required", []) if k not in x]
-        for k, v in x.items():
-            sub = s.get("properties", {}).get(k, s.get("additionalProperties"))
-            if isinstance(sub, dict):
-                out += errors(v, sub, f"{where}.{k}")
-    if isinstance(x, list) and "items" in s:
-        for i, v in enumerate(x):
-            out += errors(v, s["items"], f"{where}[{i}]")
-    return out
+def errors(x, s=SCHEMA) -> list:
+    """Validation errors for `x` against schema `s` via jsonschema Draft 2020-12."""
+    v = VALIDATOR if s is SCHEMA else jsonschema.Draft202012Validator(s)
+    return [f"{list(e.path)}: {e.message}" for e in v.iter_errors(x)]
 
 
 def _check(monkeypatch, tmp_path, ds, findings, st=ProgramStatus(0), js=None):
@@ -86,6 +66,7 @@ def test_a_clean_run_writes_the_document(monkeypatch, tmp_path):
     lambda d: d["findings"].append({**d["findings"][0], "tier": "bogus"}),
     lambda d: d["coverage"]["sampled"].append({"kernel": "k"}),
     lambda d: d.update(schema_version=2),
+    lambda d: d.update(shard={"index": 0, "total": 1}),
 ])
 def test_the_validator_sees_a_broken_document(monkeypatch, tmp_path, change):
     d = Dispatch(kernel="k")

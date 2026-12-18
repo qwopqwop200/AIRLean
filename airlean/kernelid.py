@@ -40,6 +40,16 @@ def _pid_seq(d) -> tuple[int, int] | None:
     return None
 
 
+def _pipeline_source(d) -> str:
+    extra = getattr(d, "extra", None) or {}
+    return str(extra.get("original_source") or getattr(d, "source", None) or "")
+
+
+def _pipeline_kernel(d) -> str:
+    extra = getattr(d, "extra", None) or {}
+    return str(extra.get("original_kernel") or getattr(d, "kernel", None) or "")
+
+
 def _matches_lazy_kernel(kernel: str, name: str) -> bool:
     if not name:
         return False
@@ -115,7 +125,7 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
                 continue
             ambiguous = overlapped or len(bracket) != 1
             for d in bracket:
-                psrc = getattr(d, "source", None) or ""
+                psrc = _pipeline_source(d)
                 if not psrc:
                     continue
                 dedup = ("eager", d.key(), c.get("name") or "", c["source"][:120])
@@ -169,10 +179,10 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
             if not names:
                 continue
             for seq, d in pid_ds:
-                psrc = getattr(d, "source", None) or ""
+                psrc = _pipeline_source(d)
                 if not psrc:
                     continue
-                matched_names = [nm for nm in names if _matches_lazy_kernel(d.kernel, nm)]
+                matched_names = [nm for nm in names if _matches_lazy_kernel(_pipeline_kernel(d), nm)]
                 if not matched_names:
                     continue
                 pending = [
