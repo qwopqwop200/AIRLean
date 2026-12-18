@@ -18,13 +18,16 @@ python tests/leandiff.py refresh tests/data/leandiff  # record the interpreter's
 
 `compare` prints, per case, the first difference, then counts of agreeing, diverging, inexact,
 unsupported and failed cases; it exits 1 when a case diverges or fails. `leaneval` takes
-`--rcp FILE`, the GPU's reciprocal table (`monitorlean.rcp_file()`), for fast fp32 divisions.
+`--rcp FILE`, the GPU's reciprocal table (`monitorlean.rcp_file()`), for fast fp32 divisions,
+and `--math FILE` for measured transcendent math tables.
 
 ## Tests
 
 - `tests/test_leandiff.py::test_lean_evaluator_on_the_committed_cases` (marker `lean`) runs
-  `leaneval` on `tests/data/leandiff/`: no case may diverge or fail, at least 80 must agree and
-  at most 8 may be unsupported, and findings must be compared on at least 62 cases. Run it with
+  `leaneval` on `tests/data/leandiff/`: no case may diverge or fail, at least 92 must agree
+  (91 if `idx_fast_exp` is skipped separately) and at most 1 may be unsupported, and findings
+  must be compared on at least 92 cases (91 if `idx_fast_exp` is skipped) with 0 undecided; a
+  separate test checks `idx_fast_exp-7d2223629c` under `SpecUlp` interval soundness. Run it with
   `pytest -m lean tests/test_leandiff.py`.
 - `test_committed_cases_replay_in_the_interpreter` checks that the interpreter still gives each
   committed case's recorded results. A change to the interpreter that changes a value, a finding
@@ -40,9 +43,10 @@ unsupported and failed cases; it exits 1 when a case diverges or fails. `leaneva
 
 ## Where cases come from
 
-`AIRLEAN_LEANDIFF=DIR` makes every interpreter `run_dispatch` call of a pytest run export its
-launch into `DIR` (`tests/conftest.py` wraps `run_dispatch` with `leandiff.capture_all`; without
-the variable nothing changes). `collect` uses it on:
+`AIRLEAN_LEANDIFF=DIR` makes every `run_dispatch` call of a pytest run (both
+`tests/sem_ref.run_dispatch` and `airlean.leanstageb.run_dispatch`) export its launch into `DIR`
+(`tests/conftest.py` wraps both with `leandiff.capture_all`; without the variable nothing
+changes). `collect` uses it on:
 
 - **tests**: the pytest files in `leandiff.TEST_FILES` (the `test_sem_*` files, taint, overflow,
   golden and regression tests), with each test's own launch, inputs and options;
@@ -121,9 +125,11 @@ then share its bytes: `sbase` is the offset of the allocation's first byte in th
 bytes, its file holds its part of them, and a write to one is seen in the others where they
 overlap. `slots` lists the pointers the setup stored in memory (argument buffers, from the
 recording's `pointer_fixups`, which the case keeps): `[holder, offset, target, target offset]`
+(with an optional 5th `host` address element for `FinderCase.lean`)
 per pointer; an MTLBuffer only a stored pointer reaches is an allocation named `resource <id>`
 with no binding. An evaluator stores its own encoding of each pointer there (the holder's file
-has the interpreter's). `textures` holds the recording's texture entries. In production
+has the interpreter's). `textures` holds the recording's texture entries (and `texture_args` /
+`uninit` map kernel texture arguments and uninitialised byte ranges). In production
 `monitorcheck` builds the same case from the launch itself (`lean/AIRLean/Rec/Case.lean`;
 `tests/test_lean_case.py` pins it to `_case(aliasing=True)`).
 
@@ -177,7 +183,7 @@ serves the whole batch. Fields:
 | `findings` | list of `{kind, tier, line, thread, other_thread, fact}`: `tier` is `definite` or `suspect`; `thread` and `other_thread` are `[[tg], [thread]]` or null; `fact` holds the keys of `verify.FACT_KEYS` the finding has. Deduplicated as the interpreter does (one per kind and line, the first witness, a DEFINITE one replacing a SUSPECT one) |
 | `findings_unsupported` | with `ok` and no `findings`: why the evaluator could not decide the findings (memory and steps are still compared) |
 | `trace` | the trace of `trace_thread` (below) |
-| `fault` | with `unsupported`: `{kind, line}`, the fault the evaluator stopped at, as a finding kind (`oob-read`, `oob-write`, `div-by-zero`, `uninit-read`, `poison-use`). The run after it is not compared, but the interpreter must report it: `oob-*` and `div-by-zero` with a finding of that kind at that line, `uninit-read` with that kind anywhere, `poison-use` with `undef-use`, `int-overflow`, `uninit-read`, `inactive-lane-read` or `oob-tensor` anywhere; else the case diverges |
+| `fault` | with `unsupported`: `{kind, line}`, the fault the evaluator stopped at, as a finding kind (`oob-read`, `oob-write`, `div-by-zero`, `uninit-read`, `poison-use`, `nonterminating`). The run after it is not compared, but the interpreter must report it: `oob-*`, `div-by-zero` and `nonterminating` with a finding of that kind at that line, `uninit-read` with that kind anywhere, `poison-use` with `undef-use`, `int-overflow`, `uninit-read`, `inactive-lane-read` or `oob-tensor` anywhere; else the case diverges |
 | `inexact` | reasons the run is one of several the semantics allows (`undef`: an undef or frozen poison was given a value; `approx`: an approximate float operation ran; `inactive-lane`, `collective`: a collective read an inactive lane or was not computed; `uninit`: a threadgroup load read a byte never written). A divergence of such a run is counted as `inexact`, not as a failure, except a difference in `findings` |
 
 Every key but `case` and `status` is optional: `compare` compares the keys the evaluator gives
@@ -213,10 +219,10 @@ results (to test the driver).
 ## The Lean evaluator
 
 `leaneval` (`cd lean && lake build leaneval`, `lean/LeanEval.lean`) parses the case's AIR with
-the Lean parser and runs it with `Sem.Eval`, `Sem.GroupEval` and the concrete primitives
-`Sem.Concrete` ([lean.md](lean.md), "Concrete evaluator"), under the stage B finder `Sem.Finder`
-([lean.md](lean.md), "The evaluator as a stage B finder"). It gives `threadgroups`, `steps`,
-`steps_per_threadgroup`, `memory`, `findings`, `inexact` and `fault`; not `trace`.
+the Lean parser and runs it with `Sem.Eval`, `Sem.GroupEval`, `Sem.EvalDriver` and the concrete
+primitives `Sem.Concrete` ([lean.md](lean.md), "Concrete evaluator"), under the stage B finder
+`Sem.Finder` ([lean.md](lean.md), "The evaluator as a stage B finder"). It gives `threadgroups`,
+`steps`, `steps_per_threadgroup`, `memory`, `findings`, `inexact` and `fault`; not `trace`.
 
 - A run that stops at a fault is `unsupported` with `fault`, since what the interpreter does
   after a finding is not modelled.
