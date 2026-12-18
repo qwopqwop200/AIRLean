@@ -24,9 +24,11 @@ from .dispatch import KINDS
 from .errors import UsageError
 from .output import finding_fingerprint
 
-COMMANDS = ("check", "analyze", "analyse")
-NOT_SET_HERE = {"code", "out", "json", "report", "help", "debug"}  # per run, never from a file
+COMMANDS = ("check", "analyze", "analyse", "kernel", "stream")
+SECTIONS = ("check", "analyze", "kernel", "stream")
+NOT_SET_HERE = {"code", "out", "json", "report", "help", "debug", "config", "no-config"}  # per run
 SUPPRESS_FILE = ".airlean-suppress.toml"
+CONFIG_NAMES = (".airlean.toml", "airlean.toml")
 
 
 def _toml(path: Path) -> dict:
@@ -36,19 +38,39 @@ def _toml(path: Path) -> dict:
         raise UsageError(f"{path}: {e}")
 
 
+def load_file(path: Path) -> tuple[Path, dict]:
+    """Load an explicit config file (`.airlean.toml`, `airlean.toml`, or `pyproject.toml`)."""
+    p = path.expanduser()
+    if not p.is_file():
+        raise UsageError(f"--config {path}: no such file")
+    data = _toml(p)
+    if p.name == "pyproject.toml":
+        tool = data.get("tool", {})
+        t = tool.get("airlean") if isinstance(tool, dict) else None
+        if not isinstance(t, dict):
+            raise UsageError(f"{p}: no [tool.airlean] table")
+        return p, t
+    return p, data
+
+
 def find(start: Path | None = None):
-    """(path, table) of the configuration, or None: the first folder from `start` (the current
-    folder) upwards with an airlean.toml or a pyproject.toml decides."""
+    """(path, table) of the configuration, or None: walk upward from `start` (cwd by default)
+    checking `.airlean.toml`, `airlean.toml`, and `[tool.airlean]` of `pyproject.toml` so
+    monorepo subpackages with a plain `pyproject.toml` still inherit the root config."""
     start = Path.cwd() if start is None else start
     for d in (start, *start.parents):
-        if (d / "airlean.toml").is_file():
-            return d / "airlean.toml", _toml(d / "airlean.toml")
-        if (d / "pyproject.toml").is_file():
-            tool = _toml(d / "pyproject.toml").get("tool", {})
+        for name in CONFIG_NAMES:
+            cand = d / name
+            if cand.is_file():
+                return cand, _toml(cand)
+        py = d / "pyproject.toml"
+        if py.is_file():
+            tool = _toml(py).get("tool", {})
             t = tool.get("airlean") if isinstance(tool, dict) else None
-            if t is not None and not isinstance(t, dict):
-                raise UsageError(f"{d / 'pyproject.toml'}: tool.airlean is not a table")
-            return (d / "pyproject.toml", t) if t is not None else None
+            if t is not None:
+                if not isinstance(t, dict):
+                    raise UsageError(f"{py}: tool.airlean is not a table")
+                return py, t
     return None
 
 
@@ -106,29 +128,104 @@ def _show(v) -> str:
     return str(v).lower() if isinstance(v, bool) else str(v)
 
 
+def _extract_config_flags(argv: list) -> tuple[str | None, bool, str | None]:
+    """Scan `argv` for `--config FILE`, `--no-config`, and the subcommand word."""
+    cfg_path: str | None = None
+    no_cfg = False
+    word: str | None = None
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = argv[i]
+        if tok == "--":
+            break
+        if tok == "--no-config":
+            no_cfg = True
+            i += 1
+            continue
+        if tok == "--config":
+            if i + 1 >= n:
+                raise UsageError("--config requires a file path")
+            cfg_path = argv[i + 1]
+            i += 2
+            continue
+        if tok.startswith("--config="):
+            cfg_path = tok.split("=", 1)[1]
+            i += 1
+            continue
+        if word is None and not tok.startswith("-"):
+            word = tok
+        i += 1
+    return cfg_path, no_cfg, word
+
+
 def apply(parser: argparse.ArgumentParser, argv: list):
-    """Set the configuration as the defaults of the command `argv` runs (check or analyze):
-    the Config, or None without one or for another command. UsageError for a bad file."""
-    word = next((w for w in argv if not w.startswith("-")), None)
-    if word not in COMMANDS:
+    """Set the configuration as the defaults of the command `argv` runs (`check`, `analyze`,
+    `kernel`, or `stream`): the Config, or None without one or for another command. Supports
+    `--config FILE`, `--no-config`, monorepo upward `.airlean.toml` discovery, and `[kernel]` /
+    `[stream]` / `[check]` / `[analyze]` sections. UsageError for a bad file."""
+    cfg_path, no_cfg, word = _extract_config_flags(argv)
+    if no_cfg:
         return None
-    found = find()
+    if word not in COMMANDS:
+        if cfg_path:
+            load_file(Path(cfg_path))  # validate explicit path even if subcommand ignores config
+        return None
+    found = load_file(Path(cfg_path)) if cfg_path else find()
     if found is None:
         return None
     path, table = found
     cmds = next(x for x in parser._actions if isinstance(x, argparse._SubParsersAction)).choices
+    canon = "analyze" if word == "analyse" else word
     values = {}
+
+    def _apply_entries(entries: dict, *, section: str | None) -> None:
+        for key, v in entries.items():
+            if section is None and key in SECTIONS and isinstance(v, dict):
+                continue
+            own = _action(cmds[word], key)
+            if section is None:
+                # Top-level keys may target check/analyze (shared defaults) or the active command.
+                other = _action(cmds["check" if canon != "check" else "analyze"], key)
+                if key in NOT_SET_HERE or (own or other) is None:
+                    raise UsageError(f"{path}: unknown key {key!r}: the keys are the long options of check and "
+                                     f"analyze without the dashes (or [{canon}] section keys), except "
+                                     f"{', '.join(sorted(NOT_SET_HERE))}")
+                if own is None:
+                    continue
+            else:
+                if key in NOT_SET_HERE or own is None:
+                    raise UsageError(f"{path}: [{section}] unknown key {key!r}")
+            try:
+                values[own.dest] = (key, _value(own, v))
+            except (ValueError, TypeError, argparse.ArgumentTypeError) as e:
+                pfx = f"[{section}] " if section else ""
+                raise UsageError(f"{path}: {pfx}{key}: {e}")
+
+    # Validate unknown sub-tables early
     for key, v in table.items():
-        own, other = _action(cmds[word], key), _action(cmds["check" if word != "check" else "analyze"], key)
-        if key in NOT_SET_HERE or (own or other) is None:
-            raise UsageError(f"{path}: unknown key {key!r}: the keys are the long options of check and "
-                             f"analyze without the dashes, except {', '.join(sorted(NOT_SET_HERE))}")
-        if own is None:
-            continue        # an option of the other command (e.g. timeout for analyze)
-        try:
-            values[own.dest] = (key, _value(own, v))
-        except (ValueError, TypeError, argparse.ArgumentTypeError) as e:
-            raise UsageError(f"{path}: {key}: {e}")
+        if isinstance(v, dict) and key not in SECTIONS:
+            raise UsageError(f"{path}: unknown section [{key}] (expected one of {', '.join(SECTIONS)})")
+
+    if canon in ("check", "analyze"):
+        _apply_entries(table, section=None)
+    else:
+        # For `kernel` / `stream`: inherit compatible top-level keys (excluding `kernel = [...]` filter)
+        for key, v in table.items():
+            if isinstance(v, dict):
+                continue
+            if key == "kernel":
+                continue
+            own = _action(cmds[word], key)
+            if own is not None and key not in NOT_SET_HERE:
+                try:
+                    values[own.dest] = (key, _value(own, v))
+                except (ValueError, TypeError, argparse.ArgumentTypeError) as e:
+                    raise UsageError(f"{path}: {key}: {e}")
+    sec_tbl = table.get(canon)
+    if isinstance(sec_tbl, dict):
+        _apply_entries(sec_tbl, section=canon)
+
     cmds[word].set_defaults(**{d: x for d, (_, x) in values.items()})
     return Config(path, values)
 
