@@ -5,7 +5,7 @@
 AIRLean records the Metal compute launches of an unchanged program (MLX, PyTorch MPS,
 llama.cpp/ggml, ExecuTorch, OpenMM, tinygrad, candle, CubeCL, MNN, WebGPU/wgpu/Dawn, mlx-swift,
 Slang, MoltenVK, or any other Metal user) and checks them with GPU shader-validation replay, a
-Lean 4 evaluator of the compiled AIR (100% static Stage B support across MLX, PyTorch MPS, and
+Lean 4 evaluator of the compiled AIR (0 statically blocked kernels across MLX, PyTorch MPS, and
 llama.cpp), Metal 4 ordering/barrier/aliasing/guard-mode hazard checks, static 32-bit overflow and
 symbolic analyses, and a differential fuzzer against float64 references. Every CONFIRMED and
 DEFINITE verdict is decided by one of 12 Lean 4 executables built from proofs with zero `sorry`
@@ -44,14 +44,22 @@ what is tested but not proved. Planned:
 - **Stage C, `prove`, and fuzz bounds.** Prove remaining numerically-checked fuzz bounds
   (attention, RoPE, `addmm`/masked/quantized underflow terms, Winograd tile term) and connect the
   Lean scheduler to `Atomics.lean`, `SimdPhases.lean`, and `Grid.lean`.
+- **AIR parser and recording reader verification.** Formulate and prove parser/reader soundness
+  invariants for `lean/AIRLean/IR/Kernel.lean` and `lean/AIRLean/Rec/` (currently tested via
+  differential fixtures rather than proved, forming one of the largest unverified surfaces in the
+  Lean codebase).
 - **Retire `tests/sem_ref`** once `leandiff` and standalone Lean semantics tests replace its
   remaining differential-oracle role.
 
-### Hardware compatibility and upstream coverage
+### Hardware compatibility, telemetry-free metrics, and upstream coverage
 
-- **Multi-chip `doctor.TESTED` expansion.** Validate MEASURED hardware rules and bit-exact
-  evaluator agreement on additional Apple Silicon generations (M1–M3, M5/Apple10) and future macOS
-  major releases via community `airlean selftest --share` reports as hardware becomes available.
+- **Multi-chip `doctor.TESTED` expansion & onboarding template.** Validate MEASURED hardware rules
+  and bit-exact evaluator agreement on additional Apple Silicon generations (M1–M3, M5/Apple10) and
+  future macOS major releases, adding a structured hardware-report issue template and documented
+  procedure for promoting community `airlean selftest --share` reports into `doctor.TESTED`.
+- **Lean-blocked false-positive accounting.** Surface concrete counts of candidate findings
+  demoted or refuted by Lean deciders (`verdictcheck`, `airlean-check`, `monitorcheck`, `fuzzcheck`)
+  in benchmark reports to make the trust base's practical impact observable.
 - **Continuous upstream bug hunting.** Keep expanding kernel/dtype/model coverage across MLX,
   PyTorch MPS, llama.cpp, WebGPU, and custom Metal ecosystems while maintaining a zero
   false-positive rate.

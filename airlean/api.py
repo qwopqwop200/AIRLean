@@ -33,6 +33,8 @@ from typing import Optional
 
 from . import client
 
+__all__ = ["check", "capture", "Capture", "NotRecordedError"]
+
 NOT_RECORDED = (
     "this process is not recorded: AIRLean's recorder must be loaded when the program starts. "
     "Start it under the recorder: `eval \"$(airlean env)\"` in a shell, then run the program "

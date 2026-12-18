@@ -51,10 +51,11 @@ jobs:
           test: false
           lint: false
           use-mathlib-cache: false
-      - name: Lean forbidden check and AxiomAudit
+      - name: Lean forbidden check, AxiomAudit, and interpreter crosscheck
         run: |
           python3 scripts/lean_forbidden.py lean
           (cd lean && lake env lean AxiomAudit.lean)
+          uv run --no-project --python 3.12 python scripts/lean_interp_crosscheck.py
       - name: Pre-flight
         run: scripts/preflight.sh
 
@@ -153,7 +154,7 @@ jobs:
   github-release:
     name: Create GitHub Release
     if: github.event_name == 'push'
-    needs: [build, preflight]
+    needs: [build, preflight, pypi]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
