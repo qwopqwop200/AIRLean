@@ -172,7 +172,7 @@ Commands, integrations and evaluation:
 
 | Path | Role |
 |---|---|
-| `airlean/cli.py`, `airlean/tools/` | The `airlean` command and its sub-commands (setup, clean, suite, regress, upstream-check, ...). |
+| `airlean/cli/`, `airlean/tools/` | The `airlean` command (`parser.py`, `formatting.py`, `dev.py`) and its sub-commands (setup, clean, suite, regress, upstream-check, ...). |
 | `airlean/errors.py`, `airlean/output.py`, `airlean/htmlreport.py`, `airlean/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, standalone HTML and GitHub output; `airlean.toml` and the suppression file. |
 | `airlean/diff.py`, `airlean/shard.py`, `airlean/stream.py`, `airlean/osv.py`, `airlean/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
 | `airlean/kernel.py`, `export.py`, `explain.py`, `patch.py`, `perf.py` | The commands `kernel`, `export`, `explain` (`--patch`) and `perf`. |

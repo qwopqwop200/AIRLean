@@ -36,8 +36,8 @@ SITES = {
     "airlean/bench.py:run_sentinel_variant": (1, READ),
     "airlean/bench.py:run_target": (2, READ),
     "airlean/buildfail.py:findings": (1, LEAN),
-    "airlean/cli.py:_tiers": (2, READ),
-    "airlean/cli.py:write_report": (2, READ),
+    "airlean/cli/parser.py:_tiers": (2, READ),
+    "airlean/cli/formatting.py:write_report": (2, READ),
     "airlean/diffexec.py:_misaligned_finding": (1, GUARD),
     "airlean/diffexec.py:_compare": (2, LEAN),                 # verdictcheck's stage_d answer
     "airlean/diffexec.py:diff_dispatch": (3, GUARD),           # tiers from verdictcheck: stage D
