@@ -12,9 +12,27 @@
 #   - the recorder built with ASan and UBSan, with TSan (scripts/tsan_stress.m), and the clang
 #     static analyzer (scripts/sanitize_recorder.sh).
 # Prints one line per check and exits non-zero if any check failed. Needs uv.
+# Optional flags (used by CI to run sections in parallel; defaults run everything):
+#   --only LIST   comma-separated subset of checks,tests,recorder (default: checks,tests,recorder)
+#   --py LIST     comma-separated Python versions for tests (default: 3.11,3.13)
+#   --paths STR   space-separated pytest paths for sharded CI runs (default: all configured tests)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
+
+ONLY="checks,tests,recorder"
+PYS="3.11,3.13"
+TEST_PATHS=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --only) ONLY="$2"; shift 2 ;;
+    --py) PYS="$2"; shift 2 ;;
+    --paths) TEST_PATHS="$2"; shift 2 ;;
+    *) echo "preflight: unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+want() { [[ ",$ONLY," == *",$1,"* ]]; }
+
 LOGS="$(mktemp -d)"
 trap 'rm -rf "$LOGS"' EXIT
 failed=0
@@ -32,71 +50,87 @@ run() {
 pass() { echo "preflight: PASS $*"; }
 fail() { echo "preflight: FAIL $*"; failed=1; }
 
-if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
-  echo "preflight: FAIL no lake: install elan (https://github.com/leanprover/elan), then \`airlean setup --lean\`"
-  exit 1
+if want checks || want tests; then
+  if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
+    echo "preflight: FAIL no lake: install elan (https://github.com/leanprover/elan), then \`airlean setup --lean\`"
+    exit 1
+  fi
 fi
 
-if run ruff uv run --frozen --extra test ruff check; then pass "ruff"; else fail "ruff"; fi
-if run uv-lock uv lock --check; then pass "uv.lock"; else fail "uv.lock"; fi
-if run lean-forbidden python3 scripts/lean_forbidden.py lean; then
-  pass "lean forbidden constructs"
-else
-  fail "lean forbidden constructs"
-fi
-if run axiom-audit bash -c 'cd lean && lake env lean AxiomAudit.lean'; then
-  pass "Lean AxiomAudit"
-else
-  fail "Lean AxiomAudit"
-fi
-if run prepublish-audit python3 scripts/prepublish_audit.py; then
-  pass "prepublish audit"
-else
-  fail "prepublish audit"
+if want checks; then
+  if run ruff uv run --frozen --extra test ruff check; then pass "ruff"; else fail "ruff"; fi
+  if run uv-lock uv lock --check; then pass "uv.lock"; else fail "uv.lock"; fi
+  if run lean-forbidden python3 scripts/lean_forbidden.py lean; then
+    pass "lean forbidden constructs"
+  else
+    fail "lean forbidden constructs"
+  fi
+  if run axiom-audit bash -c 'cd lean && lake env lean AxiomAudit.lean'; then
+    pass "Lean AxiomAudit"
+  else
+    fail "Lean AxiomAudit"
+  fi
+  if run prepublish-audit python3 scripts/prepublish_audit.py; then
+    pass "prepublish audit"
+  else
+    fail "prepublish audit"
+  fi
 fi
 
 markers="not gpu and not corpus and not slow"
 
-for py in 3.11 3.13; do
-  venv="$ROOT/out/preflight/py$py"
-  [ -x "$venv/bin/python" ] || uv venv -q --python "$py" "$venv"
-  if ! run "install-$py" uv pip install -q --python "$venv/bin/python" -e ".[test]"; then
-    fail "tests on Python $py: install failed"
-    continue
+if want tests; then
+  IFS=',' read -r -a py_list <<< "$PYS"
+  path_args=()
+  if [ -n "$TEST_PATHS" ]; then
+    read -r -a path_args <<< "$TEST_PATHS"
   fi
-  skip_log="$LOGS/skips-$py.json"
-  xdist_args=()
-  if "$venv/bin/python" -c "import xdist" >/dev/null 2>&1; then
-    xdist_args=(-n auto --dist loadscope)
-  fi
-  if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
-       run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE "${xdist_args[@]}" \
-       --durations=25 -p no:cacheprovider -m "$markers"; then
-    slow_lines="$(awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print $0 }' "$LOGS/tests-$py.log")"
-    if [ -n "$slow_lines" ]; then
-      printf '%s\n' "$slow_lines" | sed 's/^/preflight: WARN over 30 s, mark it slow: /'
-      if [ "${AIRLEAN_STRICT_SLOW:-0}" = "1" ]; then
-        fail "tests on Python $py: fast-suite test exceeded 30 s"
+  for py in "${py_list[@]}"; do
+    venv="$ROOT/out/preflight/py$py"
+    [ -x "$venv/bin/python" ] || uv venv -q --python "$py" "$venv"
+    if ! run "install-$py" uv pip install -q --python "$venv/bin/python" -e ".[test]"; then
+      fail "tests on Python $py: install failed"
+      continue
+    fi
+    skip_log="$LOGS/skips-$py.json"
+    xdist_args=()
+    if "$venv/bin/python" -c "import xdist" >/dev/null 2>&1; then
+      xdist_args=(-n auto --dist loadscope)
+    fi
+    # AxiomAudit.lean already runs directly in `checks` (and in .github/workflows/lean.yml);
+    # deselecting the duplicate pytest wrapper avoids re-running it per Python version.
+    if AIRLEAN_REQUIRE_TOOLCHAIN=1 AIRLEAN_SKIP_LOG="$skip_log" \
+         run "tests-$py" "$venv/bin/python" -m pytest -q -rsfE ${xdist_args[@]+"${xdist_args[@]}"} \
+         -k "not test_axiom_audit or test_axiom_audit_theorems_and_modules_are_in_docs" \
+         --durations=25 -p no:cacheprovider -m "$markers" ${path_args[@]+"${path_args[@]}"}; then
+      slow_lines="$(awk '$1 ~ /^[0-9.]+s$/ && $1 + 0 >= 30 { print $0 }' "$LOGS/tests-$py.log")"
+      if [ -n "$slow_lines" ]; then
+        printf '%s\n' "$slow_lines" | sed 's/^/preflight: WARN over 30 s, mark it slow: /'
+        if [ "${AIRLEAN_STRICT_SLOW:-0}" = "1" ]; then
+          fail "tests on Python $py: fast-suite test exceeded 30 s"
+        fi
       fi
-    fi
-    result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
-    if "$venv/bin/python" scripts/check_skips.py tests/skip_baseline.json "$py" "$skip_log"; then
-      pass "tests on Python $py: $result"
+      result="$(tail -n 1 "$LOGS/tests-$py.log" | sed 's/^=* *//; s/ *=*$//')"
+      if "$venv/bin/python" scripts/check_skips.py tests/skip_baseline.json "$py" "$skip_log"; then
+        pass "tests on Python $py: $result"
+      else
+        fail "tests on Python $py: unexpected skipped tests (tests/skip_baseline.json)"
+      fi
     else
-      fail "tests on Python $py: unexpected skipped tests (tests/skip_baseline.json)"
+      fail "tests on Python $py"
     fi
-  else
-    fail "tests on Python $py"
-  fi
-  if [ "${CI:-}" = "true" ]; then
-    rm -rf "$venv"
-  fi
-done
+    if [ "${CI:-}" = "true" ]; then
+      rm -rf "$venv"
+    fi
+  done
+fi
 
-if run sanitize scripts/sanitize_recorder.sh; then
-  pass "recorder: ASan/UBSan/TSan builds and clang --analyze"
-else
-  fail "recorder: ASan/UBSan/TSan builds and clang --analyze"
+if want recorder; then
+  if run sanitize scripts/sanitize_recorder.sh; then
+    pass "recorder: ASan/UBSan/TSan builds and clang --analyze"
+  else
+    fail "recorder: ASan/UBSan/TSan builds and clang --analyze"
+  fi
 fi
 
 exit "$failed"

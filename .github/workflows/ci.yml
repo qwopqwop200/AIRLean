@@ -13,13 +13,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+# Hosted macOS runners expose a paravirtual Metal device, not an Apple GPU: GPU-marked tests
+# stay off CI (AIRLEAN_NO_GPU=1) and run on a real Mac. Public repositories allow 5 concurrent
+# macOS jobs, so static checks/recorder/fuzzer and the 2x2 Python/shard test matrix run in
+# parallel (~6-8 min wall-clock instead of ~33 min serial).
 jobs:
-  preflight:
-    name: Pre-flight (no GPU, no local corpus)
-    # Hosted macOS runners expose a paravirtual Metal device, not an Apple GPU: GPU-marked tests
-    # stay off CI (AIRLEAN_NO_GPU=1) and run on a real Mac.
+  checks:
+    name: Checks, recorder & fuzzer (no GPU)
     runs-on: macos-latest
-    timeout-minutes: 120          # a cold Lean build is long; the lean/.lake cache makes later ones incremental
+    timeout-minutes: 90
     env:
       AIRLEAN_NO_GPU: "1"
     steps:
@@ -30,7 +32,6 @@ jobs:
         with:
           enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
       - name: Metal toolchain
-        # Xcode 26+ ships the Metal compiler separately; pre-flight fails without it.
         run: |
           xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
           {
@@ -40,8 +41,6 @@ jobs:
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lean executables
-        # Lean decides every verdict, so every check needs them: elan with lean/lean-toolchain,
-        # lean/.lake cached, `lake build` (the proofs and the airlean-bin multicall binary)
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         env:
           LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
@@ -52,9 +51,9 @@ jobs:
           test: false
           lint: false
           use-mathlib-cache: false
-      - name: Pre-flight
-        # ruff, uv.lock, lean_forbidden, AxiomAudit, prepublish_audit, fast suite (3.11/3.13), recorder sanitizers
-        run: scripts/preflight.sh
+      - name: Pre-flight checks & recorder sanitizers
+        # ruff, uv.lock, lean_forbidden, AxiomAudit, prepublish_audit, ASan/UBSan/TSan + clang --analyze
+        run: scripts/preflight.sh --only checks,recorder
       - name: Fuzzer FP guards (mlx + torch, CPU, 0 skips)
         # Reuses the Lean executables built above on the same macOS runner.
         run: |
@@ -70,3 +69,42 @@ jobs:
           assert not skips, f"unexpected skips in fuzz FP guards: {skips}"
           ' "$skip_log"
           rm -rf "$skip_log" .venv-fuzz
+
+  tests:
+    name: Tests (py${{ matrix.python }}, ${{ matrix.shard.name }})
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      AIRLEAN_NO_GPU: "1"
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.11", "3.13"]
+        shard:
+          - name: core
+            paths: "tests/cli tests/core tests/fuzz tests/hazard tests/recorder tests/targets"
+          - name: lean-sem
+            paths: "tests/lean tests/sem tests/symb"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
+        with:
+          enable-cache: false     # preserve the 10 GB free repo cache budget for lean/.lake
+      - name: Metal toolchain
+        # Xcode 26+ ships the Metal compiler separately; pre-flight fails without it.
+        run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
+      - name: Lean executables
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        env:
+          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: true
+          test: false
+          lint: false
+          use-mathlib-cache: false
+      - name: Pre-flight fast suite
+        run: scripts/preflight.sh --only tests --py "${{ matrix.python }}" --paths "${{ matrix.shard.paths }}"

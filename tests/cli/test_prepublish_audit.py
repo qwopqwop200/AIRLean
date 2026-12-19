@@ -122,6 +122,19 @@ def test_b6_out_corpus_archives_and_real_repo_enforced(tmp_path, capsys):
     assert "preflight.sh" in (REPO / ".github" / "workflows" / "ci.yml").read_text()
 
 
+def test_ci_test_shards_cover_every_test_directory():
+    """The sharded test matrix in .github/workflows/ci.yml covers every directory under tests/
+    that contains test_*.py files, with no overlap or omission."""
+    import yaml
+
+    doc = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
+    shards = doc["jobs"]["tests"]["strategy"]["matrix"]["shard"]
+    listed = [p for s in shards for p in s["paths"].split()]
+    assert len(listed) == len(set(listed)), f"overlapping CI test shards: {listed}"
+    actual = sorted({str(p.parent.relative_to(REPO)) for p in (REPO / "tests").rglob("test_*.py")})
+    assert sorted(listed) == actual, f"CI shards {sorted(listed)} != actual test dirs {actual}"
+
+
 def test_binary_npz_and_local_path_variants(tmp_path, capsys):
     """prepublish_audit catches /Users/<name> without trailing slash, /var/folders/,
     binary files containing secrets/paths, and .npz archives."""

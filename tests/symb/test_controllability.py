@@ -158,3 +158,51 @@ def test_sarif_surfaces_primitive_and_input_controllable():
     assert r1["properties"]["primitive"] == "device-oob-write"
     assert r1["properties"]["input-controllable"] is False
     assert "tags" not in r1["properties"]
+
+
+def test_candidate_probes_order_low_bytes_first_and_label_oob_caches_probes(monkeypatch):
+    """Low bytes of every setBytes binding precede high bytes of 64-bit scalars, and label_oob
+    reuses identical probe runs across multiple DEFINITE OOB findings on the same (dispatch, tg)."""
+    from types import SimpleNamespace
+
+    from airlean.dispatch import Finding
+    from airlean.runopts import SemResult
+
+    d = Dispatch(
+        kernel="k",
+        grid=(1, 1, 1),
+        threads_per_threadgroup=(256, 1, 1),
+        bytes_args=[
+            BytesBinding(index=2, data=struct.pack("<Q", 1)),
+            BytesBinding(index=3, data=struct.pack("<Q", 512)),
+        ],
+    )
+    f1 = Finding("oob-read", DEFINITE, "k", "oob", line=10, witness=d.key(),
+                 thread=((0, 0, 0), (0, 0, 0)), address="buffer(0) +100 [4 bytes]")
+    f2 = Finding("oob-write", DEFINITE, "k", "oob", line=20, witness=d.key(),
+                 thread=((0, 0, 0), (1, 0, 0)), address="buffer(1) +200 [4 bytes]")
+
+    probes = controllability._candidate_probes(d, f1, 10)
+    assert probes[:4] == [("bytes", 2, 0), ("bytes", 3, 0), ("bytes", 2, 4), ("bytes", 3, 4)]
+    assert controllability._probe_step_limit(d) == 8_192
+
+    calls = []
+
+    def fake_run(ll, d2, *, tg_sample, max_steps_per_thread, options):
+        calls.append((tuple((b.index, b.data) for b in d2.bytes_args), max_steps_per_thread, options.fills))
+        res = SemResult()
+        if d2.bytes_args[1].data != d.bytes_args[1].data:
+            res.findings = [
+                Finding("oob-read", DEFINITE, "k", "oob", line=10, address="buffer(0) +104 [4 bytes]"),
+                Finding("oob-write", DEFINITE, "k", "oob", line=20, address="buffer(1) +204 [4 bytes]"),
+            ]
+        return res
+
+    monkeypatch.setattr(leanstageb, "run_dispatch", fake_run)
+    rep = SimpleNamespace(dispatch=d, ll="fake.ll")
+    controllability.label_oob([f1, f2], [d], [rep])
+
+    assert f1.details["input_controllable"] is True
+    assert f2.details["input_controllable"] is True
+    assert len(calls) == 2  # f2 reused both cached probe runs from f1
+    assert all(steps == 8_192 and fills == () for _, steps, fills in calls)

@@ -71,14 +71,14 @@ def _candidate_probes(d: Dispatch, f: Finding, max_probes: int) -> list[tuple[st
             seen.add((kind, idx, off))
             probes.append((kind, idx, off))
 
-    # 1. setBytes arguments (scalars / strides / offsets often live here)
-    for ba in d.bytes_args or ():
-        data = ba.data
-        if not data:
-            continue
-        n = len(data)
-        for off in range(0, min(n, 64), 4):
-            add("bytes", ba.index, off, n)
+    # 1. setBytes arguments (round-robin by offset so low bytes of every scalar are probed before
+    #    high bytes of 64-bit sizes/strides, which can turn a small loop count into >= 2^32)
+    ba_list = [ba for ba in (d.bytes_args or ()) if ba.data]
+    max_ba = max((min(len(ba.data), 64) for ba in ba_list), default=0)
+    for off in range(0, max_ba, 4):
+        for ba in ba_list:
+            if off < len(ba.data):
+                add("bytes", ba.index, off, len(ba.data))
 
     # 2. Input buffers with snapshot data (prioritize non-faulting buffers first, e.g. index arrays)
     fault_idx = _fault_buffer_index(f)
@@ -135,8 +135,18 @@ def _clone_with_flipped_byte(d: Dispatch, kind: str, idx: int, off: int) -> tupl
     return d2, old_b, new_b
 
 
+def _probe_step_limit(d: Dispatch) -> int:
+    """Per-thread step cap for single-threadgroup controllability probes so a flipped loop-bound
+    byte cannot stall a probe for the full ASK_SLACK timeout."""
+    tpt = 1
+    for dim in d.threads_per_threadgroup or (1, 1, 1):
+        tpt *= max(1, int(dim))
+    return max(8_192, min(100_000, 1_500_000 // tpt))
+
+
 def check_finding(f: Finding, d: Dispatch, ll: str, *, max_probes: int = 20,
-                  probe_timeout: float = 2.0) -> dict:
+                  probe_timeout: float = 2.0,
+                  _probe_cache: dict | None = None) -> dict:
     """Test whether perturbing a single input byte moves the fault address of `f` on its witness
     threadgroup. Returns a dict of additive `details` fields (`primitive`, `input_controllable`,
     and optionally `input_controllable_witness`). Never alters `f.tier`."""
@@ -149,13 +159,26 @@ def check_finding(f: Finding, d: Dispatch, ll: str, *, max_probes: int = 20,
     except (TypeError, ValueError, IndexError):
         return out
     orig_addr = f.address
-    opt = SemOptions(time_limit=probe_timeout)
+    opt = SemOptions(time_limit=probe_timeout, fills=(), tg_extra_time=0.0, tg_threads=1)
+    max_steps = _probe_step_limit(d)
     for kind, idx, off in _candidate_probes(d, f, max_probes):
-        d2, old_b, new_b = _clone_with_flipped_byte(d, kind, idx, off)
-        try:
-            res = leanstageb.run_dispatch(str(ll), d2, tg_sample=[tg], options=opt)
-        except Exception:  # noqa: BLE001 - best-effort advisory label only
-            continue
+        cache_key = (d.key(), str(ll), tg, kind, idx, off) if _probe_cache is not None else None
+        if cache_key is not None and cache_key in _probe_cache:
+            cached = _probe_cache[cache_key]
+            if cached is None:
+                continue
+            res, old_b, new_b = cached
+        else:
+            d2, old_b, new_b = _clone_with_flipped_byte(d, kind, idx, off)
+            try:
+                res = leanstageb.run_dispatch(str(ll), d2, tg_sample=[tg],
+                                              max_steps_per_thread=max_steps, options=opt)
+            except Exception:  # noqa: BLE001 - best-effort advisory label only
+                if cache_key is not None:
+                    _probe_cache[cache_key] = None
+                continue
+            if cache_key is not None:
+                _probe_cache[cache_key] = (res, old_b, new_b)
         for f2 in res.findings:
             if (f2.kind == f.kind and f2.line == f.line
                     and f2.address is not None and f2.address != orig_addr):
@@ -178,6 +201,7 @@ def label_oob(findings: list[Finding], dispatches: list[Dispatch], reports: list
     `findings` (without changing any finding's tier)."""
     by_key = {d.key(): d for d in dispatches}
     ll_by_key = {r.dispatch.key(): r.ll for r in reports if getattr(r, "ll", None)}
+    probe_cache: dict = {}
     checked = 0
     for f in findings:
         if f.tier != DEFINITE or f.kind not in OOB_KINDS:
@@ -188,7 +212,7 @@ def label_oob(findings: list[Finding], dispatches: list[Dispatch], reports: list
             d = by_key.get(f.witness)
             ll = ll_by_key.get(f.witness)
             if d is not None and ll:
-                det.update(check_finding(f, d, ll, max_probes=max_probes))
+                det.update(check_finding(f, d, ll, max_probes=max_probes, _probe_cache=probe_cache))
                 checked += 1
             else:
                 det.setdefault("input_controllable", False)
