@@ -2,7 +2,7 @@
 docs/usage.md, "Repro bundles".
 
 The bundle:
-  run.py       replays the launch with PyObjC alone (a copy of airlean/bundle_run.py) and
+  run.py       replays the launch with PyObjC alone (a copy of airlean/report/bundle_run.py) and
                follows the repro exit contract: 1 reproduced, 0 not reproduced, 2 cannot run
   launch.json  the kernel, its code, the launch geometry, the bytes arguments, the buffers and
                their bindings, the checks run.py runs, and what the export saw
@@ -34,8 +34,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
-from .errors import ToolError, UsageError
+from airlean.dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
+from airlean.errors import ToolError, UsageError
 
 RUN = Path(__file__).parent / "bundle_run.py"
 MAX_STEPS = 16              # run.py runs the minimiser may spend
@@ -91,10 +91,10 @@ def exact_inputs(ds: list, full, d: Dispatch, rec) -> Dispatch:
     """`d` with every input exact: its snapshots, or the bytes stage A's chained replay gives
     them (GPU); ToolError when some input stays unknown. ds: the recording's dispatches without
     snapshots, full(x): x with them (recording.read_without_snapshots)."""
-    from .analyze import _inputs_exact, chain_sources, recording_events
+    from airlean.analyze import _inputs_exact, chain_sources, recording_events
     if _inputs_exact(d):
         return d
-    from .gpucheck import check_dispatches, with_reconstructed_inputs
+    from airlean.gpucheck import check_dispatches, with_reconstructed_inputs
     chain = [d if x.key() == d.key() else full(x) for x in chain_sources(ds, {d.key()})]
     res = check_dispatches(chain, validate=False, workers=1, events=recording_events(rec),
                            only={d.key()})
@@ -138,7 +138,7 @@ def compile_options(opts: dict) -> dict:
 def code_of(d: Dispatch, air) -> tuple:
     """(launch.json "code", the file to copy, the AIR for the interpreter) of launch `d`; `air`:
     an .ll to use instead of the code the recording names."""
-    from .pipeline import apple_origin, ll_for_dispatch
+    from airlean.pipeline import apple_origin, ll_for_dispatch
     why = apple_origin(d)
     if why:
         lib = d.library_path or ""
@@ -147,7 +147,7 @@ def code_of(d: Dispatch, air) -> tuple:
                             f"/System/: a bundle cannot load it")
         return {"kind": "system", "path": lib}, None, None
     if d.source and not air:
-        from .air.compile import without_line_markers
+        from airlean.air.compile import without_line_markers
         ll, how = ll_for_dispatch(d, None)
         return ({"kind": "source", "file": "kernel.metal",
                  "compile_options": compile_options(d.compile_options or {})},
@@ -158,7 +158,7 @@ def code_of(d: Dispatch, air) -> tuple:
         ll, how = ll_for_dispatch(d, None)
         if ll is None:
             raise ToolError(f"no AIR for {d.kernel}: {how}")
-    from .gpu.runner import assemble_ll
+    from airlean.gpu.runner import assemble_ll
     return {"kind": "metallib", "file": "kernel.metallib"}, assemble_ll(ll), Path(ll)
 
 
@@ -246,7 +246,7 @@ def allocations_full(d: Dispatch) -> tuple:
 
 
 def function_constants(d: Dispatch) -> list:
-    from .gpu.runner import constant_bytes
+    from airlean.gpu.runner import constant_bytes
     out = []
     for k, spec in (d.function_constants or {}).items():
         dt, raw = constant_bytes(spec)
@@ -257,9 +257,9 @@ def function_constants(d: Dispatch) -> list:
 
 def environment(d: Dispatch, rec, apple: bool) -> dict:
     """Where the launch was recorded and exported: versions, no paths."""
-    from . import __version__
-    from .cli import host_environment, recorded_environment
-    from .pipeline import library_version
+    from airlean import __version__
+    from airlean.cli import host_environment, recorded_environment
+    from airlean.pipeline import library_version
     host = host_environment()
     env = {"airlean": __version__,
            "exported_on": {k: host.get(k) for k in ("macos", "macos_build", "gpu", "metal_compiler", "xcode")},
@@ -344,7 +344,7 @@ def write(b: Bundle, out: Path, expect=(), found=()) -> None:
 
 
 def _tidy(text: str) -> str:
-    from .cli import tidy
+    from airlean.cli import tidy
     return tidy(text)
 
 
@@ -354,12 +354,12 @@ def interpreter(b: Bundle) -> list:
     airlean-check replays its witness, as in analyze_dispatches."""
     if b.ll is None:
         return []
-    from . import seal
-    from .analyze import certificates, launches_file
-    from .findings import guard_tiers
-    from .pipeline import analyze_dispatch, tag_code
-    from .runopts import SemOptions
-    from .verify import lean_replay, replayed
+    from airlean import seal
+    from airlean.analyze import certificates, launches_file
+    from airlean.findings import guard_tiers
+    from airlean.pipeline import analyze_dispatch, tag_code
+    from airlean.runopts import SemOptions
+    from airlean.verify import lean_replay, replayed
     d = standalone(b)
     with seal.session() as seal_log:
         rep = analyze_dispatch(d, _OneLL(b.ll), prefer_index=True, tg_sample="auto",
@@ -416,14 +416,14 @@ def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimis
            log=print) -> Path:
     """Write the bundle of launch `seq` of recording `rec` to folder `out` (default
     out/results/bundles/<kernel>-<seq>); returns the folder."""
-    from .pipeline import apple_origin
+    from airlean.pipeline import apple_origin
     if air is not None and not Path(air).is_file():
         raise UsageError(f"no AIR file at {air}")
-    from .recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     if out is None:
-        from .paths import results
+        from airlean.paths import results
         out = results("bundles", f"{d.kernel[:60]}-{d.seq}")
     out = Path(out).absolute()
     if out.exists() and any(out.iterdir()):
@@ -467,8 +467,8 @@ def export_pair(
 ) -> Path:
     """Write a 2-launch inter-dispatch repro bundle (`format_version: 2`, `pair: [A, B]`)
     sharing common buffers by `buffer_id`."""
-    from .pipeline import apple_origin
-    from .recording import read_without_snapshots
+    from airlean.pipeline import apple_origin
+    from airlean.record.reader import read_without_snapshots
 
     if relation not in ("concurrent-encoder", "same-encoder", "cross-cb"):
         raise UsageError(f"unknown inter-dispatch relation {relation!r}")
@@ -478,7 +478,7 @@ def export_pair(
     del ds
 
     if out is None:
-        from .paths import results
+        from airlean.paths import results
         out = results("bundles", f"{da.kernel[:30]}-{da.seq}-{db.kernel[:30]}-{db.seq}")
     out = Path(out).absolute()
     if out.exists() and any(out.iterdir()):
@@ -659,7 +659,7 @@ def _said(keys) -> str:
 
 
 def manifest(b: Bundle, out: Path, seen: list, found: list) -> list:
-    from .cli import shown_path, size_text
+    from airlean.cli import shown_path, size_text
     files = sorted(p for p in out.rglob("*") if p.is_file())
     lines = [f"bundle: {shown_path(out)}/ ({size_text(sum(p.stat().st_size for p in files))})"]
     lines += [f"  {p.relative_to(out)}: {size_text(p.stat().st_size)}" for p in files]

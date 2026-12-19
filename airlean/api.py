@@ -107,7 +107,7 @@ def begin(rec: Path) -> str:
     main = os.environ.get("MTLREC_OUT")
     if not main:
         raise RuntimeError("MTLREC_OUT is not set in os.environ: the recording to return to is unknown")
-    from .recording import ROTATED_MARK
+    from airlean.record.reader import ROTATED_MARK
     client.mark(ROTATED_MARK + str(rec))
     move(rec)
     return main

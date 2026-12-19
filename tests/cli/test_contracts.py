@@ -348,7 +348,7 @@ def test_recording_format_is_frozen():
     recording in the corpus tests/fixtures/formats/, which test_recording.py reads."""
     from test_recording import FORMATS, VERSIONS
 
-    from airlean import recording
+    from airlean.record import reader as recording
     assert recording.FORMAT == FROZEN_RECORDING["format"]
     assert int(recording.FORMAT_VERSION.split(".")[0]) >= FROZEN_RECORDING["major"]
     assert recording.FEATURES >= FROZEN_RECORDING["requires"]
@@ -416,8 +416,9 @@ def test_m2_all_machine_json_schemas_validate_live_outputs(tmp_path):
     and PR #123/#127/#134 `recording-v2` lines) validates against its Draft 2020-12 JSON Schema."""
     import jsonschema
 
-    from airlean import diagnostics, diff, osv, stream
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
+    from airlean.record import stream
+    from airlean.report import diagnostics, diff, osv
 
     schemas = REPO / "docs" / "schema"
 

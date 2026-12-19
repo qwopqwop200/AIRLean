@@ -10,8 +10,9 @@ import textwrap
 import pytest
 
 import airlean
-from airlean import api, client, paths, recording
+from airlean import api, client, paths
 from airlean.dispatch import CONFIRMED, DEFINITE
+from airlean.record import reader as recording
 
 
 def test_public_names_resolve():

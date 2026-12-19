@@ -9,9 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from airlean import gpucheck, perf
+from airlean import gpucheck
 from airlean.dispatch import BufferBinding, DiskBytes, Dispatch, LazyBytes
 from airlean.gpu import runner
+from airlean.report import perf
 
 SCALE_SRC = """
 #include <metal_stdlib>

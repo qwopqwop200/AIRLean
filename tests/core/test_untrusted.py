@@ -16,7 +16,7 @@ from airlean.air.compile import CompileError, compile_metal, list_metallib_funct
 from airlean.dispatch import Dispatch
 from airlean.errors import FINDINGS, TOOL, UNTRUSTED, ToolError
 from airlean.gpu.runner import resolve_code
-from airlean.recording import RecordingWarning
+from airlean.record.reader import RecordingWarning
 
 SECRET = "airlean-secret-marker-5f1c"
 
@@ -192,7 +192,8 @@ def test_b1_untrusted_blocks_meta_library_host_read_and_dev_zero(tmp_path, monke
 
     from conftest import lean_bin
 
-    from airlean import cache, recording
+    from airlean import cache
+    from airlean.record import reader as recording
 
     rec = unpack(tmp_path, "mlx_oob")
     meta = Path(str(rec) + ".meta.jsonl")
@@ -257,7 +258,7 @@ def test_b4_jsonl_line_cap_zlib_bomb_and_manifest_dag(tmp_path):
     import hashlib
     import zlib
 
-    from airlean import recording
+    from airlean.record import reader as recording
 
     # 1. Oversized single JSONL line is rejected without reading unbounded memory
     big_jsonl = tmp_path / "big.jsonl"

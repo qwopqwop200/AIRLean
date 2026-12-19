@@ -23,10 +23,10 @@ SITES = {
     "airlean/air/matrix.py:to_findings": (1, LEAN),         # verdictcheck build-fail's tier answer
     "airlean/analyze.py:confirm_by_fill": (2, GUARD),          # replayed: verify.lean_replay
     "airlean/analyze.py:triage_suspects": (1, GUARD),
-    "airlean/apicheck.py:_concurrency": (1, LEAN),
-    "airlean/apicheck.py:_lifetime": (1, LEAN),
-    "airlean/apicheck.py:_validation": (1, LEAN),
-    "airlean/apicheck.py:promote_residency": (1, GUARD),
+    "airlean/hazard/apicheck.py:_concurrency": (1, LEAN),
+    "airlean/hazard/apicheck.py:_lifetime": (1, LEAN),
+    "airlean/hazard/apicheck.py:_validation": (1, LEAN),
+    "airlean/hazard/apicheck.py:promote_residency": (1, GUARD),
     "airlean/dev/bench.py:judge_findings": (2, READ),
     "airlean/dev/bench.py:run_boundary": (1, READ),
     "airlean/dev/bench.py:run_fuzz": (1, READ),
@@ -59,17 +59,17 @@ SITES = {
     "airlean/fuzz/triage.py:run": (2, LEAN),               # verdictcheck's fuzz gate + call-order observed gate
     "airlean/hazard/access.py:decide": (2, LEAN),
     "airlean/hazard/lean.py:None": (4, LEAN),
-    "airlean/htmlreport.py:_counts": (2, READ),
-    "airlean/htmlreport.py:html_report": (2, READ),
-    "airlean/htmlreport.py:markdown_report": (2, READ),
+    "airlean/report/html.py:_counts": (2, READ),
+    "airlean/report/html.py:html_report": (2, READ),
+    "airlean/report/html.py:markdown_report": (2, READ),
     "airlean/kernelid.py:findings": (1, LEAN),
     "airlean/leanstageb.py:_finding": (1, GUARD),
     "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
     "airlean/noninterference.py:check_dispatch_noninterference": (1, LEAN),
     "airlean/noninterference.py:check_recorded_op": (2, LEAN),
     "airlean/opcheck.py:findings": (1, LEAN),
-    "airlean/output.py:None": (2, READ),
-    "airlean/output.py:summary": (2, READ),
+    "airlean/report/output.py:None": (2, READ),
+    "airlean/report/output.py:summary": (2, READ),
     "airlean/overflow.py:lean_definite": (1, LEAN),        # overflowcheck's `definite` (definite_sound)
     "airlean/prove.py:gpu_replay": (1, READ),    # prove mode's GPU replay of a counterexample, not a finding tier
     # regress --fixed-air: a DEFINITE on the fixed build fails the run; never reported as a bug
@@ -78,9 +78,9 @@ SITES = {
     "airlean/pytest_plugin.py:pytest_terminal_summary": (4, READ),
     "airlean/shard.py:None": (2, READ),
     "airlean/shard.py:merge_json_reports": (4, READ),
-    "airlean/stream.py:None": (2, READ),
-    "airlean/stream.py:exit_code": (4, READ),
-    "airlean/stream.py:to_dict": (1, READ),
+    "airlean/record/stream.py:None": (2, READ),
+    "airlean/record/stream.py:exit_code": (4, READ),
+    "airlean/record/stream.py:to_dict": (1, READ),
     "airlean/targets/ggml_audit/lean_bridge.py:confirm_ggml_finding": (4, LEAN),
     "airlean/targets/ggml_audit/runner.py:audit": (4, "ggml audit: observed.decide (ggml); 'confirmed' is None "
                                                       "when Lean does not confirm"),

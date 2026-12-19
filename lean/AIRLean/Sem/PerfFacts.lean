@@ -11,7 +11,7 @@ lanes all use different words of one bank (the word mod 32). Both effects are me
 case key `access.simd` hands every plain (non-atomic) access of device or threadgroup memory
 here: per threadgroup, SIMD group, barrier epoch, IR line and direction, each lane's accesses
 in order. Execution is not lock-step, so when every lane of such a group made the same number
-of accesses, the k-th access of each lane is taken as one SIMD access (`airlean/perf.py`'s former
+of accesses, the k-th access of each lane is taken as one SIMD access (`airlean/report/perf.py`'s former
 interpreter machine, `tests/perf_ref.py`). A finished threadgroup is folded into eight counters
 per (address space, line, direction) (`Tg.fold`):
 

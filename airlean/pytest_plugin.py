@@ -243,7 +243,7 @@ def pytest_runtest_call(item):
 
 
 def _serialize_finding(f, nodeid: str, group_id: int) -> dict:
-    from .output import KIND_CWE, finding_fingerprint
+    from airlean.report.output import KIND_CWE, finding_fingerprint
     det = {**(f.details or {}), "test_nodeid": nodeid}
     item = {
         "group": group_id,
@@ -295,8 +295,9 @@ def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float
 
 def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
     """Build a schema-v1 `airlean-findings` document aggregating all checked tests (serial or xdist)."""
+    from airlean.report.output import _suppressed
+
     from . import __version__
-    from .output import _suppressed
     all_findings: list[dict] = []
     notes: list[str] = []
     launches = 0
@@ -394,7 +395,8 @@ def _write_exports(st: _State, worker_rows: list[dict]) -> list[str]:
     """Write requested `--airlean-json`, `--airlean-sarif`, and `--airlean-html` files."""
     if not (st.json_out or st.sarif_out or st.html_out):
         return []
-    from . import htmlreport, output
+    from airlean.report import html as htmlreport
+    from airlean.report import output
     doc = _build_session_doc(st, worker_rows)
     written: list[str] = []
     if st.json_out:
@@ -432,11 +434,12 @@ def _load_worker_summaries(session_dir: Path | None) -> list[dict]:
 
 def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, begin_s: float = 0.0) -> None:
     """Analyse the test's recording; fail the test on findings at the fail-on tiers."""
+    from airlean.report.output import _suppressed
+
     from . import api
     from . import config as cfgmod
     from .analyze import Options
     from .errors import ToolError
-    from .output import _suppressed
     t_an0 = time.perf_counter()
     scratch = st.folder / "scratch.jsonl"
     res, err = None, ""

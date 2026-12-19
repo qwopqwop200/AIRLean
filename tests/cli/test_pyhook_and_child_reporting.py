@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from airlean.dispatch import load_jsonl
+from airlean.record.reader import gaps
 from airlean.record.recorder import ensure_built, record, recorder_env
-from airlean.recording import gaps
 
 
 @pytest.mark.gpu

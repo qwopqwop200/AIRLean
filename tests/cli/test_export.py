@@ -14,9 +14,9 @@ from pathlib import Path
 
 import pytest
 
-from airlean import export
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.errors import ToolError, UsageError
+from airlean.report import export
 
 FX = Path(__file__).parents[1] / "fixtures" / "regress"
 TPT = (256, 1, 1)
@@ -96,7 +96,7 @@ def test_a_failed_export_leaves_no_folder(tmp_path, monkeypatch):
 def test_export_accepts_fingerprint(tmp_path, monkeypatch):
     from airlean import cli
     from airlean.dispatch import DEFINITE, Finding
-    from airlean.output import finding_fingerprint
+    from airlean.report.output import finding_fingerprint
 
     rec = tmp_path / "r.jsonl"
     d = _bundle().d
@@ -246,7 +246,7 @@ def test_run_py_infers_a_read_past_the_end_only_for_a_deterministic_kernel(monke
     A kernel whose result varies on its own (atomics: no repeat check; or a race the repeat
     check saw) can match that pattern by chance, so it gives no oob-read; a write past the end
     (the bytes there changed) is a fact for any kernel."""
-    from airlean import bundle_run as R
+    from airlean.report import bundle_run as R
 
     def runs(*hashes, pad=()):
         return [{"error": None, "logs": [], "hashes": {"b0": h}, "pad_changed": list(pad)} for h in hashes]

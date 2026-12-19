@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import json
 
-from airlean import cli, osv
+from airlean import cli
+from airlean.report import osv
 
 
 def test_osv_records_valid_schema_and_exclude_documented():

@@ -132,7 +132,7 @@ class _After:
     byte offset: they can be as large as the recording."""
 
     def __init__(self, rec):
-        from .recording import open_store, read_lines
+        from airlean.record.reader import open_store, read_lines
         self.rec = rec
         self.path = Path(str(rec) + ".after.jsonl")
         self.at: dict = {}
@@ -223,7 +223,7 @@ def _overlaps(lo1: int, hi1: int, lo2: int, hi2: int) -> bool:
 
 def _read_timeline_events(rec) -> dict:
     """Read dispatch and blit events from `<rec>.events.jsonl`, grouped by `(pid, epoch)`."""
-    from .recording import read_lines
+    from airlean.record.reader import read_lines
     path = Path(str(rec) + ".events.jsonl")
     if not path.exists():
         return {}
@@ -544,8 +544,9 @@ def dispatch_origin(rec, notes: list | None = None) -> list:
       * lineage: multi-hop compute + blit propagation chain forward from the origin (or first
         output/input when no origin is named).
     Lean decides the rule (airlean.nanlean)."""
+    from airlean.record.reader import read_without_snapshots
+
     from .pipeline import apple_air, apple_origin
-    from .recording import read_without_snapshots
     ds, full = read_without_snapshots(rec, notes)
     after = _After(rec)
     raw_events = _read_timeline_events(rec)
@@ -660,8 +661,9 @@ def birth_causes(births: list, failures: list) -> None:
 # =========================================================================== report
 
 def _owner_and_site(d: Dispatch) -> str:
+    from airlean.record.reader import python_site
+
     from .pipeline import owner
-    from .recording import python_site
     site = python_site((d.extra or {}).get("python"))
     return f" [{owner(d)}]" + (f"\n  python: {site}" if site else "")
 
@@ -726,7 +728,8 @@ def report_lines(res: list, instr: bool = False, failures: list | None = None) -
 
 def _instr_lines(d: Dispatch, failures: list | None = None) -> list:
     """The lines of nan_births for dispatch d (with its snapshots)."""
-    from .explain import fmt_value, ll_text, load_air
+    from airlean.report.explain import fmt_value, ll_text, load_air
+
     from .pipeline import source_place
     try:
         ll = load_air(d)

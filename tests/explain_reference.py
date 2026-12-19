@@ -1,4 +1,4 @@
-"""The interpreter's hooked run (tests/sem_ref), formerly `airlean.explain.run_hooked`: the reference
+"""The interpreter's hooked run (tests/sem_ref), formerly `airlean.report.explain.run_hooked`: the reference
 of the Lean witness trace (tests/lean/test_explain_lean.py, lean/AIRLean/Sem/WitTrace.lean) and of the
 NaN and precision searches (tests/nan_search_reference.py). AIRLean does not use it."""
 from __future__ import annotations

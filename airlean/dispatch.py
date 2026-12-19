@@ -22,7 +22,7 @@ from pathlib import Path
 
 
 class LazyBytes:
-    """Snapshot bytes a recording reader loads when they are first used (airlean.recording.Blob):
+    """Snapshot bytes a recording reader loads when they are first used (airlean.record.reader.Blob):
     len() without loading, get() -> bytes."""
     __slots__ = ()
 
@@ -458,8 +458,8 @@ _DISPATCH_KEYS = frozenset(f.name for f in fields(Dispatch)) - {"extra"}
 
 
 def load_jsonl(path: str, notes: list | None = None) -> list:
-    """The dispatches of a recording (airlean.recording.read_dispatches)."""
-    from .recording import read_dispatches
+    """The dispatches of a recording (airlean.record.reader.read_dispatches)."""
+    from airlean.record.reader import read_dispatches
     return read_dispatches(path, notes)
 
 
@@ -505,7 +505,7 @@ KINDS = frozenset({
     "unwritten-read",                      # a dispatch uses bytes of an MLX custom kernel's output
                                            # that the kernel never wrote (airlean/hazard/unwritten.py)
     "use-after-free",                      # a buffer freed while a pending command buffer uses it
-                                           # (airlean/apicheck.py)
+                                           # (airlean/hazard/apicheck.py)
     "api-concurrent-use",                  # two threads inside one encoder's methods at once
     "precision-loss",                      # an operation loses significand bits on the recorded inputs
                                            # (shadow-precision mode, airlean/precision.py; SUSPECT only)

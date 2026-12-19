@@ -81,7 +81,8 @@ def analyze_recording(
     custom_only: bool = True,
 ) -> dict:
     """Analyse a Core AI recording, splitting custom kernels from Apple framework dispatches."""
-    from .. import analyze, pipeline, recording
+    from airlean import analyze, pipeline
+    from airlean.record import reader as recording
 
     ds = list(recording.iter_dispatches(rec_path))
     uniquify_kernel_names(ds)

@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from airlean import nan, pack, recording, validate
+from airlean import nan
+from airlean.record import pack, validate
+from airlean.record import reader as recording
 from airlean.record.recorder import record
 
 

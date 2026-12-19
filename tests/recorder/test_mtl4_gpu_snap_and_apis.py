@@ -12,9 +12,9 @@ from pathlib import Path
 import pytest
 
 from airlean.dispatch import load_jsonl
+from airlean.record.reader import icb_ranges
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.recording import icb_ranges
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _M4_GPU_SNAP_SCRIPT = """
 import struct, sys, time

@@ -7,4 +7,4 @@ This directory holds AIRLean's reproducible evaluation harness and empirical App
   [docs/benchmark.md](../docs/benchmark.md) for how to run and reproduce the benchmark.
 - [`eval/research/`](research/README.md): standalone Metal GPU hardware probes (`probes/*.py`,
   `run_probes.py`, `results.json`) backing the empirical hardware facts in
-  [docs/apple-gpu.md](../docs/apple-gpu.md) and `airlean/assumptions.py`.
+  [docs/apple-gpu.md](../docs/apple-gpu.md) and `airlean/hazard/assumptions.py`.

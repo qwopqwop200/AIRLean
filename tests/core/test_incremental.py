@@ -7,12 +7,13 @@ import pytest
 from forged import allow_forged, fault
 from test_findings_json import SCHEMA, errors
 
-from airlean import analyze, cache, cli, output
+from airlean import analyze, cache, cli
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.errors import FINDINGS, OK, UNTRUSTED, USAGE
 from airlean.gpucheck import GpuCheck
 from airlean.pipeline import DispatchReport
 from airlean.record.recorder import ProgramStatus
+from airlean.report import output
 
 SRC = "kernel void k(device float *a [[buffer(0)]]) {}"
 

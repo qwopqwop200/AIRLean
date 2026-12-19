@@ -7,14 +7,14 @@ from pathlib import Path
 
 import pytest
 
-from airlean.diagnostics import (
+from airlean.dispatch import Dispatch
+from airlean.report.diagnostics import (
     MTL_COMMAND_BUFFER_ERROR_TIMEOUT,
     diagnose_recording,
     gpu_timeout_diagnostics,
     kernel_selection_nondeterminism,
     resource_growth_diagnostics,
 )
-from airlean.dispatch import Dispatch
 
 
 def _d(kernel: str, grid=(1, 1, 1), tptg=(32, 1, 1)) -> Dispatch:

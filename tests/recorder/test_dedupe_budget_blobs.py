@@ -12,9 +12,9 @@ import pytest
 
 from airlean.dispatch import load_jsonl
 from airlean.pipeline import launch_signature
+from airlean.record.reader import gaps, write_failures
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.recording import gaps, write_failures
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _COMPILE_OPTS_SCRIPT = """
 import struct

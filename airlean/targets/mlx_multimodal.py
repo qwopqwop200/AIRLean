@@ -133,7 +133,9 @@ def analyze_recording(
     max_per_kernel: int = 2,
 ) -> dict:
     """Analyse recorded MLX multimodal/audio dispatches through `airlean.analyze.run_pipeline`."""
-    from .. import analyze, recording
+    from airlean import analyze
+    from airlean.record import reader as recording
+
     from .ggml import select_per_kernel
 
     ds = list(recording.iter_dispatches(rec_path))

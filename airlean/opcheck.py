@@ -24,12 +24,13 @@ from pathlib import Path
 
 import numpy as np
 
+from airlean.record.reader import iter_meta
+
 from . import fuzzwire as leanfuzz
 from . import observed, sandbox
 from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 from .errors import ToolError
 from .leanexe import Mismatch
-from .recording import iter_meta
 
 _NP_DTYPES = {
     "bool": np.bool_,

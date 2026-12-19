@@ -108,7 +108,7 @@ def _untaint(launches: list, ds: list, rec) -> list:
 
 def _load(cert: dict, rec) -> tuple:
     """(the certified launch with its snapshots, the recording's dispatches without them, full)."""
-    from airlean.recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     ds, full = read_without_snapshots(rec)
     c = cert["dispatch"]
     key = (c["pid"], c["epoch"], c["seq"])

@@ -31,6 +31,9 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
+from airlean.record.reader import gaps as recording_gaps
+from airlean.record.reader import meta_images, recorder_counts, recorder_notes, write_failures
+
 from . import covcheck, leanstageb, seal
 from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
@@ -47,8 +50,6 @@ from .pipeline import (
     of_finding,
     summarize,
 )
-from .recording import gaps as recording_gaps
-from .recording import meta_images, recorder_counts, recorder_notes, write_failures
 from .sandbox import untrusted
 from .seal import verify_seals
 from .verify import lean_replay, replayed
@@ -1100,9 +1101,8 @@ class Options:
 
 def _run_builds(rec, gpu: bool) -> list[tuple[str, str, str, str]]:
     """Hardware builds `(gpu_family, macos, macos_build, chip)` that executed this recording/analysis."""
+    from airlean.record.reader import iter_meta
     from airlean.tools import doctor
-
-    from .recording import iter_meta
     rec_builds = []
     if rec:
         for m in iter_meta(rec, []):
@@ -1123,9 +1123,8 @@ def _foreign_recording_build(rec) -> bool:
     so host-measured math/reciprocal tables must not be used during Stage B/C/D."""
     if not rec:
         return False
+    from airlean.record.reader import iter_meta
     from airlean.tools import doctor
-
-    from .recording import iter_meta
     cur_fam, cur_mac, cur_bld, cur_chip = doctor.current_build()
 
     def _norm_mac(s: str) -> str:
@@ -1237,7 +1236,7 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         pre_imgs = meta_images(rec)
         crashed_imgs = {k for k, im in pre_imgs.items() if im.get("crashed")}
         if crashed_imgs:
-            from .recording import completed_command_buffers
+            from airlean.record.reader import completed_command_buffers
             done_cbs = completed_command_buffers(rec)
             for d in ds:
                 if (d.pid, d.epoch) in crashed_imgs and (d.pid, d.epoch, d.command_buffer) not in done_cbs:
@@ -1285,7 +1284,7 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         _run_diffexec_sample(ds, o, res, rec, only, deadline=deadline)
     if o.precision and whole:
         run_precision(ds, o, res, rec, only)
-    from .apicheck import promote_residency
+    from airlean.hazard.apicheck import promote_residency
     promote_residency(res.findings, {d.key(): d for d in ds}, meta_images(rec) if rec else {},
                       rec if rec and Path(rec).is_file() else None)
     if o.sem:
@@ -1583,11 +1582,12 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: set | None = No
     """The shadow-precision mode (airlean.precision) on the launches with exact inputs (of `only`,
     when given): one per kernel and code, at most precision.MAX_LAUNCHES; its SUSPECT
     precision-loss findings are merged into `res`."""
+    from airlean.record.reader import read_dispatches
+
     from . import precision
     from .errors import Unsupported
     from .leanexe import Mismatch
     from .pipeline import linked_ll_for_dispatch, place_in_source, tag_code
-    from .recording import read_dispatches
     t0, n, new, seen = time.time(), 0, [], set()
     for d in (ds if ds else (read_dispatches(rec) if rec else ())):
         if n >= precision.MAX_LAUNCHES:
@@ -1668,7 +1668,7 @@ def coverage(ds: list, reps: list | None, only: set | None = None, replays: list
 def anchor(findings, ll_of: Callable) -> None:
     """Set details["air_anchor"] (output.air_anchor, part of the fingerprint) of the findings
     with an AIR line and no source line, from the .ll file ll_of(finding) names (None: none)."""
-    from .output import air_anchor
+    from airlean.report.output import air_anchor
     texts: dict = {}
     for f in findings:
         det = f.details or {}

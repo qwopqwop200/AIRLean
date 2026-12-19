@@ -546,7 +546,7 @@ def _files_stamp(paths: list[Path]) -> dict[str, tuple[int, int]]:
 
 def finding_key(f) -> tuple:
     """Stable identity of a finding across watch re-checks (uses fingerprint when available)."""
-    from .output import finding_fingerprint
+    from airlean.report.output import finding_fingerprint
     return (f.tier, finding_fingerprint(f))
 
 
@@ -797,9 +797,10 @@ def check_batch(
     Returns one result dict per spec:
       `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "coverage"}`.
     """
+    from airlean.report.output import finding_fingerprint
+
     from .analyze import Options, run_pipeline
     from .dispatch import CONFIRMED, DEFINITE
-    from .output import finding_fingerprint
 
     results: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="airlean-batch-") as tmp:

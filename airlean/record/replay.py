@@ -8,7 +8,7 @@ is invalid because an earlier *recorded* dispatch of the same command buffer bou
 bytes our own replay of that earlier dispatch produced ('match-chained'), with the blit copies
 and fills recorded between them applied (or the buffer forgotten when they cannot be). CPU
 writes between encodes are not modelled. Chaining needs the events file and never crosses a
-missing `seq` or event line (a gap in the recording, airlean.recording.gaps).
+missing `seq` or event line (a gap in the recording, airlean.record.reader.gaps).
 
 Relation to airlean.gpucheck (stage A), which has its own chained replay: this module is the
 recorder's self-test -- it answers "does replaying a recording reproduce the bytes the library

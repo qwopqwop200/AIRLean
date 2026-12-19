@@ -2,11 +2,12 @@
 Their tiers are Lean's (hazard.lean.decide, HazardRules.Launch)."""
 from __future__ import annotations
 
-# MEASURED / DOCUMENTED (airlean/assumptions.py, docs/apple-gpu.md 6): threads per threadgroup,
+# MEASURED / DOCUMENTED (airlean/hazard/assumptions.py, docs/apple-gpu.md 6): threads per threadgroup,
 # the API's threadgroup memory limit, and the threadgroup memory that still works on M4
-from ..assumptions import MAX_THREADS_PER_THREADGROUP as DEVICE_MAX_THREADS
-from ..assumptions import TG_MEMORY_API_LIMIT as DEVICE_MAX_TG_MEMORY
-from ..assumptions import TG_MEMORY_WORKS as M4_TG_MEMORY_WORKS
+from airlean.hazard.assumptions import MAX_THREADS_PER_THREADGROUP as DEVICE_MAX_THREADS
+from airlean.hazard.assumptions import TG_MEMORY_API_LIMIT as DEVICE_MAX_TG_MEMORY
+from airlean.hazard.assumptions import TG_MEMORY_WORKS as M4_TG_MEMORY_WORKS
+
 from ..dispatch import SUSPECT, Dispatch, Finding
 from .bindings import declared_tg
 from .trace import Trace

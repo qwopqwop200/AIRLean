@@ -13,13 +13,14 @@ import sys
 import time
 from pathlib import Path
 
-from .. import output
+from airlean.record.reader import python_site
+from airlean.report import output
+from airlean.report.html import COVERAGE_HINTS
+from airlean.report.output import finding_fingerprint
+
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT
 from ..findings import DOCS, advice, group_findings, kernel_family, known_line, root_cause
-from ..htmlreport import COVERAGE_HINTS
-from ..output import finding_fingerprint
 from ..pipeline import APPLE_CODE, library_version
-from ..recording import python_site
 
 
 def size_text(n: float) -> str:
@@ -382,7 +383,7 @@ ENV_KEYS = ("executable", "python", "macos", "macos_build", "gpu", "gpu_family",
 def recorded_environment(rec) -> list:
     """The distinct environments of the recording's process images, from their meta start
     lines (`env`, docs/recording-format.md): executable, Python, macOS, GPU and family, Metal."""
-    from ..recording import iter_meta
+    from airlean.record.reader import iter_meta
     out = []
     for m in iter_meta(rec, []) if rec else ():
         e = m.get("env") if m.get("phase") == "start" else None

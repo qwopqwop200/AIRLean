@@ -19,7 +19,7 @@ asks here, of what the kernel uses of the `.ll` file (`IR.Kernel.parseKernel`).
 * `kernels` `{ll}` -> `{kernels}` (or `{reason}`): the names `!air.kernel` lists, in order;
 * `guard_site` `{ll, kernel, line}` -> `{site}`: the load or store of the kernel at an AIR line
   whose address is `getelementptr` of a kernel parameter and one local index (the advisory
-  patch's guard, `airlean/patch.py`), or null;
+  patch's guard, `airlean/report/patch.py`), or null;
 * `devirtualize` `{text, kernel, tables}` -> `{text, changed, called}` or `{unsupported}`
   (`IR.Devirt.devirtualize`; `tables` the dispatch's `function_tables`);
   `devirt_check` `{text, called}` -> `{unsupported}` (`IR.Devirt.checkCalled`, null when fine).

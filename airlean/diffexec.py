@@ -715,9 +715,9 @@ def _finding(d, tier, idx, name, kind, items, n_bad, path, det_note, why, opts, 
 # =========================================================================== recordings
 
 def iter_recording(path, only: set | None = None):
-    """The dispatches of a recording as a stream (airlean.recording.iter_dispatches: snapshots are
+    """The dispatches of a recording as a stream (airlean.record.reader.iter_dispatches: snapshots are
     read when used), only those of the kernels in `only` when given."""
-    from .recording import iter_dispatches
+    from airlean.record.reader import iter_dispatches
     return (d for d in iter_dispatches(path) if not only or d.kernel in only)
 
 

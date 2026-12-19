@@ -4,7 +4,7 @@ A recording is a program. Its Metal source and metallibs go through Apple's tool
 LLVM-based tools are not hardened against crafted input ("a maliciously crafted ... bitcode
 input file can cause arbitrary code to execute", https://llvm.org/docs/Security.html), and
 stage A runs them on this Mac's GPU. With --untrusted (untrusted()):
-  * the recording must pass the validator (airlean.validate) before anything else reads it;
+  * the recording must pass the validator (airlean.record.validate) before anything else reads it;
   * every toolchain call of airlean.air.compile runs under `sandbox-exec` with a deny-default
     profile (profile()): it may run and read only the toolchain, the SDK, the system's own
     files and its input folder, write only its output folder, has no network and no IPC, and
@@ -169,7 +169,7 @@ def untrusted_run(rec: str):
     """Analyse recording `rec` in untrusted mode inside this block: refuse a recording the
     validator finds corrupt (ToolError, exit 4), then switch the mode on for this process and
     the workers it spawns, with a scratch folder that is deleted at the end."""
-    from .validate import validate
+    from airlean.record.validate import validate
     if not Path(SANDBOX_EXEC).exists():
         raise ToolError(f"--untrusted needs {SANDBOX_EXEC}, which is missing")
     tmp = tempfile.mkdtemp(prefix="airlean-untrusted-")

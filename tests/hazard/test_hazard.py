@@ -13,7 +13,7 @@ from test_hazard_bind import kernels  # noqa: F401
 
 from airlean import hazard
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
-from airlean.recording import read_dispatches
+from airlean.record.reader import read_dispatches
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")

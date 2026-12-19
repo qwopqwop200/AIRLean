@@ -12,9 +12,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from airlean.record.reader import iter_meta
+
 from . import verdict
 from .dispatch import DEFINITE, SUSPECT, Finding
-from .recording import iter_meta
 
 
 def findings(rec: str | Path, *, exit_code: int | None = None,

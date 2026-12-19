@@ -1,7 +1,7 @@
 import AIRLean.Hazard.HazardConflict
 
 /-!
-# Dead and no-op writes (`airlean/perf.py`)
+# Dead and no-op writes (`airlean/report/perf.py`)
 
 Facts about speed for `airlean perf`, never findings: no tier or exit status rests on them.
 Python runs the launches in the Lean finder (access sets, `hazard.access.run_access`) and sends

@@ -8,7 +8,7 @@ mark
 
 where FILE:LINE is the innermost frame of the caller's stack outside the frameworks, the
 standard library and this folder: the program's own line, or a library's that called the
-framework (transformers, mlx-lm). The reader (airlean/recording.py) gives the dispatches in
+framework (transformers, mlx-lm). The reader (airlean/record/reader.py) gives the dispatches in
 [lo, hi) this place as `extra["python"]`; nothing here changes a verdict.
 
 sitecustomize.py loads this file as module `_airlean_site` before the hooks. It uses only the

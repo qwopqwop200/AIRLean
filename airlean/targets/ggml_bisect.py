@@ -132,7 +132,9 @@ def handoff_node_to_stage_d(probe: Path, model: Path, ngl: int, node_name: str, 
                             max_dispatches: int = 4) -> dict:
     """Record the Metal run with `--mark-name <node_name> --mark-op <node_op>`, extract the
     bracketed Metal dispatch(es) for that op, and evaluate them in Stage D (`airlean.diffexec`)."""
-    from .. import diffexec, recording
+    from airlean import diffexec
+    from airlean.record import reader as recording
+
     from ..record.recorder import record
 
     safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", node_name)[:40]

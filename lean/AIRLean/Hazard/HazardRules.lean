@@ -266,7 +266,7 @@ end Race
 
 /-! ## launch-limit -/
 
-/-- MEASURED and DOCUMENTED (`airlean/assumptions.py`, docs/apple-gpu.md 6): 1024 threads per
+/-- MEASURED and DOCUMENTED (`airlean/hazard/assumptions.py`, docs/apple-gpu.md 6): 1024 threads per
 threadgroup; 32 KiB of threadgroup memory (the API's limit); 64 KiB usable on M4. -/
 def maxThreads : Nat := 1024
 def tgApi : Nat := 32768

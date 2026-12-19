@@ -31,7 +31,8 @@ import pytest
 import verdict_tables_ref as tables
 from conftest import lean_bin
 
-from airlean import diffexec, findings, recording
+from airlean import diffexec, findings
+from airlean.record import reader as recording
 
 pytestmark = pytest.mark.lean
 EXPECTED = Path(__file__).resolve().parents[1] / "fixtures" / "lean_verdict_expected.json.gz"
@@ -99,8 +100,8 @@ def test_tables_are_pythons(verdictcheck):
     Python's data (a new known bug or preview entry is made in lean/AIRLean/Verdict/Guards.lean and
     the copy, or in a bug folder; a new producer or a changed constant in Guards.lean too). The
     bug folders' known bugs (airlean.bugdb) come in with the request, in their `order`."""
-    from airlean import apicheck, bugdb
-    from airlean.hazard import DEVICE_MAX_THREADS, M4_TG_MEMORY_WORKS, OBSERVED_UNORDERED
+    from airlean import bugdb
+    from airlean.hazard import DEVICE_MAX_THREADS, M4_TG_MEMORY_WORKS, OBSERVED_UNORDERED, apicheck
     from airlean.hazard.gpu_error import _PROGRAM_ERROR_CODES
     from airlean.hazard.host import IN_FLIGHT
     (t, alone) = lean(verdictcheck, [{"op": "tables", "known_bugs": bugdb.json_items("known_bugs.json")},
@@ -128,7 +129,7 @@ FLAGS = [True, False, None, 0, 1, "x"]
 CAPS = ["atomics: final values may depend on the order", "pointer fixups: memory", "sampled",
         "interpreter findings: race/definite", "tensor operations: preview", "it's tainted"]
 SIGS = ["half-bits-in-bfloat", "bfloat-bits-in-half", None]
-API_MSG, API_KIND = next(iter(__import__("airlean.apicheck", fromlist=["VALIDATION"]).VALIDATION.items()))
+API_MSG, API_KIND = next(iter(__import__("airlean.hazard.apicheck", fromlist=["VALIDATION"]).VALIDATION.items()))
 POOL = {
     "inputs_exact": FLAGS, "dead": FLAGS, "replay_skipped": FLAGS, "exact_address": FLAGS,
     "residency_complete": FLAGS, "unretained": FLAGS, "committed": FLAGS, "signals": FLAGS,
@@ -191,7 +192,7 @@ SOURCE_KINDS = {
     "hazard-unwritten": ["unwritten-read", "race"], "gpu-validation": ["oob-read", "oob-write", "race"],
     "gpu-nondeterminism": ["race", "oob-read"], "diffexec": ["gpu-interp-mismatch", "misaligned", "race"],
     "api-lifetime": ["use-after-free", "race"], "api-concurrent": ["api-concurrent-use", "race"],
-    "api-validation": sorted(set(__import__("airlean.apicheck", fromlist=["VALIDATION"]).VALIDATION.values())) + ["race"],
+    "api-validation": sorted(set(__import__("airlean.hazard.apicheck", fromlist=["VALIDATION"]).VALIDATION.values())) + ["race"],
     "api-residency": ["non-resident", "race"], "precision": ["precision-loss"], "live-validation": ["oob-read", "race"],
 }
 

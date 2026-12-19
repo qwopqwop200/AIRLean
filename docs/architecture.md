@@ -136,9 +136,9 @@ Recording:
 | `airlean/record/recorder.py` | Builds the dylib (`out/cache/record/`), injects it, runs the program. |
 | `airlean/record/pyhook/` | A `sitecustomize` for recorded Python processes: reports the storage of each MPS tensor an aten op reads or writes (binding extents). Self-contained; never imports `airlean`. |
 | `airlean/record/replay.py` | Recorder self-test: replays a recording and compares with what the library produced. |
-| `airlean/recording.py` | The one reader of a recording's files. Unknown keys are kept, a torn last line is dropped with a warning, gaps are named; any other bad line or a newer major `format_version` stops the run (exit 4). |
+| `airlean/record/reader.py` | The one reader of a recording's files. Unknown keys are kept, a torn last line is dropped with a warning, gaps are named; any other bad line or a newer major `format_version` stops the run (exit 4). |
 | `airlean/dispatch.py` | `Dispatch`, `BufferBinding` and `Finding`, the tiers. |
-| `airlean/validate.py`, `airlean/sandbox.py` | `airlean rec` (`info`, `validate`, `rotate`, `pack`, `unpack`); `analyze --untrusted`. |
+| `airlean/record/validate.py`, `airlean/sandbox.py` | `airlean rec` (`info`, `validate`, `rotate`, `pack`, `unpack`); `analyze --untrusted`. |
 
 Analysis:
 
@@ -155,28 +155,28 @@ Analysis:
 | `airlean/symb/` | Stage C's drivers: Lean searches and proves (`leaneval --symb`); Python writes the launch and turns the answer into findings. `bv.py` holds the terms size-mode contracts are written in ([analyses.md#symbolic-mode](analyses.md#symbolic-execution-stage-c-airleansymb)). |
 | `airlean/diffexec.py` | Stage D: the GPU's output against Lean's reference run on the same AIR (`gpu-interp-mismatch`). |
 | `airlean/hazard/` | Inter-dispatch checks on the events file. `trace` (the events model), `lean` (asks `hazardcheck`, which builds the ordering, enumerates the unordered pairs and decides every tier), `access` (access sets from `leaneval`, conflicts), `bindings` (binding modes from the AIR), `races`, `host`, `launch`, `gpu_error`, `unwritten`, `order` (`Pair` dataclass shared by the ordering and performance notes), `replay` (GPU confirmation in a worker process). |
-| `airlean/apicheck.py`, `airlean/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/Cmd/ApiCheck.lean`); the live validation run. |
+| `airlean/hazard/apicheck.py`, `airlean/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/Cmd/ApiCheck.lean`); the live validation run. |
 | `airlean/air/compile.py`, `airlean/air/link.py`, `airlean/air/lint.py`, `airlean/air/matrix.py` | `xcrun metal` wrapper (MSL to `.ll`, one function's AIR out of a metallib, `.ll` back to a metallib); visible/linked function and dynamic-library AIR stitching (`linked_ll_for_dispatch`); the float-CAS lint and barrier-uniformity leads, both decided by `verdictcheck`; AIR opcode/intrinsic coverage matrix. |
 | `airlean/airinfo.py` | What a kernel's AIR declares, asked of `verdictcheck`. Python parses no AIR. |
 | `airlean/verdict.py`, `airlean/observed.py`, `airlean/seal.py` | Requests to `verdictcheck`: tier guards, preview gate, known-bug labels, stage A and D tiers, selections, CONFIRMED verdicts from GPU observations, and per-run seal log management (`AIRLEAN_SEAL_LOG`) + verification via `verdictcheck` (`verify_seals`, raising `ToolError`/exit 4 on unsealed findings). |
 | `airlean/buildfail.py`, `airlean/kernelid.py`, `airlean/opcheck.py` | Kernel build-failure checks, custom/JIT kernel identity verification, and CPU-vs-GPU op checking. |
-| `airlean/controllability.py`, `airlean/noninterference.py`, `airlean/rerecord.py` | Primitive and input-controllability labels for DEFINITE OOB findings, outside-view noninterference checks, and live re-recording helpers. |
+| `airlean/controllability.py`, `airlean/noninterference.py`, `airlean/record/rerecord.py` | Primitive and input-controllability labels for DEFINITE OOB findings, outside-view noninterference checks, and live re-recording helpers. |
 | `airlean/findings.py`, `airlean/bugdb.py` | Tier guards, preview gate, grouping, advice, known-bug database loader and matcher. |
 | `airlean/covcheck.py` | The per-launch facts of the coverage block, counted by `coveragecheck`. |
 | `airlean/nan.py`, `airlean/precision.py`, `airlean/nanlean.py` | `airlean nan-origin` and `analyze --precision`; their searches run in `leaneval --births` / `--precision` and `nancheck` decides. |
 | `airlean/overflow.py` | `python -m airlean.overflow`: the 32-bit index overflow analysis, run by `overflowcheck` ([analyses.md#overflow](analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow)). |
 | `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)). |
 | `airlean/leanexe.py` | Finds each Lean subcommand and checks its host multicall binary (`airlean-bin` / `airlean-test`) is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, `airlean-bin`, and `libleanshared.dylib`); keeps one process per subcommand per run. |
-| `airlean/cache.py`, `airlean/journal.py`, `airlean/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
-| `airlean/canary.py`, `airlean/assumptions.py`, `airlean/tools/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
+| `airlean/cache.py`, `airlean/journal.py`, `airlean/record/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
+| `airlean/canary.py`, `airlean/hazard/assumptions.py`, `airlean/tools/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
 
 Commands, integrations and evaluation:
 
 | Path | Role |
 |---|---|
 | `airlean/cli/`, `airlean/tools/` | The `airlean` command (`parser.py`, `formatting.py`, `dev.py`) and its helper modules (`setup.py`, `clean.py`, `suite.py`, `regress.py`, `upstream.py`, `facts.py`, `report_fp.py`, `selftest.py`, `versions.py`). |
-| `airlean/errors.py`, `airlean/output.py`, `airlean/htmlreport.py`, `airlean/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, standalone HTML and GitHub output; `airlean.toml` and the suppression file. |
-| `airlean/diff.py`, `airlean/shard.py`, `airlean/stream.py`, `airlean/osv.py`, `airlean/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
+| `airlean/errors.py`, `airlean/report/output.py`, `airlean/report/html.py`, `airlean/config.py` | Exit codes; text, JSON, SARIF, JUnit, Markdown, standalone HTML and GitHub output; `airlean.toml` and the suppression file. |
+| `airlean/report/diff.py`, `airlean/shard.py`, `airlean/record/stream.py`, `airlean/report/osv.py`, `airlean/report/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
 | `airlean/kernel.py`, `export.py`, `explain.py`, `patch.py`, `perf.py` | The commands `kernel`, `export`, `explain` (`--patch`) and `perf`. |
 | `airlean/api.py`, `airlean/client.py`, `airlean/pytest_plugin.py` | The Python API and the pytest plugin ([api.md](api.md)). |
 | `airlean/fuzz/` | API-level differential fuzzer (float64 reference, boundary sizes, special values, non-contiguous views, minimisation, fresh-process repro); `driver.py` (`airlean dev fuzz`), `sanitize.py` (`airlean dev fuzzsan`). Its value verdicts are `fuzzcheck`'s. |

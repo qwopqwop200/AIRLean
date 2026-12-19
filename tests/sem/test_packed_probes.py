@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean.assumptions import REGISTRY
+from airlean.hazard.assumptions import REGISTRY
 
 ROOT = Path(__file__).resolve().parents[2]
 

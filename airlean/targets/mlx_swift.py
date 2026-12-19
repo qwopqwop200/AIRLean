@@ -258,7 +258,8 @@ def analyze_recording(
     workers: int = 2,
 ) -> dict:
     """Analyse recorded `mlx-swift` dispatches through `airlean.analyze.run_pipeline`."""
-    from .. import analyze, recording
+    from airlean import analyze
+    from airlean.record import reader as recording
 
     ds = list(recording.iter_dispatches(rec_path))
     uniquify_kernel_names(ds)

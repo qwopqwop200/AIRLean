@@ -12,8 +12,8 @@ import pytest
 from airlean.analyze import Analysis, Coverage
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch, Finding
 from airlean.record.recorder import record
+from airlean.record.stream import DROPPED_CATEGORY, StreamAnalyzer, analyze_stream
 from airlean.shard import merge_json_reports, parse_shard, partition_dispatches
-from airlean.stream import DROPPED_CATEGORY, StreamAnalyzer, analyze_stream
 
 _MULTI_KERNEL_PROG = r"""
 import struct, Metal
@@ -313,7 +313,7 @@ def test_a6_stream_propagates_status_tolerates_partial_meta_and_schema_v1(tmp_pa
 
     from airlean.errors import RunStatus
     from airlean.paths import REPO
-    from airlean.stream import _segment_closed
+    from airlean.record.stream import _segment_closed
 
     schema = json.loads((REPO / "docs" / "schema" / "findings-v1.json").read_text())
 

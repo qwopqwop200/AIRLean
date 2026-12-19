@@ -355,8 +355,8 @@ def test_kernel_extents_are_the_pythons(tmp_path, monkeypatch, cases=300):
     whose grid is not all numbers."""
     import recording_ref
 
-    from airlean import recording
-    from airlean.recording import read_dispatches
+    from airlean.record import reader as recording
+    from airlean.record.reader import read_dispatches
     rng = random.Random(3)
     seen = {"some": 0, "subset": 0}
     for case in range(cases):

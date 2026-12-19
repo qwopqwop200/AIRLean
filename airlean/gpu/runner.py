@@ -1095,7 +1095,7 @@ def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool 
 # --------------------------------------------------------------------------- worker processes
 # Every GPU helper process of AIRLean starts the same way: `python -m <module> REQ RESP` with
 # worker_env(), the request as JSON in the file REQ, the answer as JSON in the file RESP
-# (run_worker; users: run_on_gpu here, airlean.hazard.replay, airlean.perf). The warm
+# (run_worker; users: run_on_gpu here, airlean.hazard.replay, airlean.report.perf). The warm
 # validation worker of airlean.gpucheck takes the same requests (_request, _execute_request) but
 # many per process, one line per job on stdin, so it keeps its own loop.
 

@@ -9,9 +9,10 @@ from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
 
+from airlean.record.reader import icb_event_kept, icb_ranges, missing, read_lines
+
 from ..dispatch import Dispatch
 from ..errors import ToolError
-from ..recording import icb_event_kept, icb_ranges, missing, read_lines
 
 BARRIER_SCOPE_BUFFERS = 1          # MTLBarrierScopeBuffers
 STAGE_COMPUTE = (1 << 27) | (1 << 28)   # MTLStageDispatch | MTLStageBlit
@@ -86,7 +87,7 @@ class Trace:
 
 
 def load_traces(path: str | Path, notes: list | None = None, imgs: dict | None = None) -> dict:
-    """(pid, epoch) -> Trace from an events file (missing file: {}); read by airlean.recording,
+    """(pid, epoch) -> Trace from an events file (missing file: {}); read by airlean.record.reader,
     which refuses a corrupt line instead of skipping it (a skipped barrier would order nothing).
     An event without the fields its kind needs is refused the same way (ToolError).
     Trace.lost: the gaps in `n`, counted from 0 in an image with a meta start line (`imgs`:

@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from airlean import cli, hazard
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, load_jsonl
 from airlean.errors import FINDINGS, TOOL, UNTRUSTED
-from airlean.recording import gaps, missing, runs
+from airlean.record.reader import gaps, missing, runs
 
 PID, EPOCH = 7, 5
 

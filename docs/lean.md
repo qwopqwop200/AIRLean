@@ -222,7 +222,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    makes a theorem true and a verdict wrong. The models' hardware hypotheses are listed under
    "Assumptions and gaps"; most are measured ([apple-gpu.md](apple-gpu.md)).
 5. **The links that are tested, not proved:**
-   - the recording reader (`Rec/`), against the Python reader (`airlean/recording.py`) and the
+   - the recording reader (`Rec/`), against the Python reader (`airlean/record/reader.py`) and the
      format specification ([recording-format.md](recording-format.md));
    - the AIR parser (`IR/Parse.lean`), against the reference parser in `tests/air_ref` and by
      printing and parsing again (`tests/lean/test_lean_parse.py`);
@@ -559,7 +559,7 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
   Metal reports a completion only once the status is Completed, in queue order; a retained
   command buffer keeps its buffers alive, and purging may wait for the GPU; every residency call
   has a selector with one of the residency words of `Api/ApiRules.lean`; a kernel reads or writes an
-  argument its AIR declares and does not mark unused (`Api/ApiRules.lean`, [findings.md](findings.md#metal-api-findings-airleanapicheckpy-preview)).
+  argument its AIR declares and does not mark unused (`Api/ApiRules.lean`, [findings.md](findings.md#metal-api-findings-airleanhazardapicheckpy-preview)).
 - **A-OBE** (`Progress.Step`): threadgroups are launched in index order, a resident threadgroup
   stays resident and keeps being scheduled while others spin, and at most `C` are resident.
   Measured on M4 Pro (apple-gpu.md 1.3): no give-up in waits for an earlier threadgroup, for the

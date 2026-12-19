@@ -266,7 +266,7 @@ _library_version = functools.lru_cache(maxsize=None)(library_version)
 def label_owners(findings, dispatches: dict) -> None:
     """Add details["owner"] (owner()) to each finding whose dispatch is in `dispatches`, a map
     of Dispatch.key() to Dispatch (of_finding), and details["python"], the Python line that
-    launched it (d.extra["python"], airlean/recording.py), when the recording has one."""
+    launched it (d.extra["python"], airlean/record/reader.py), when the recording has one."""
     for f in findings:
         d = of_finding(f, dispatches)
         if d is not None:
@@ -548,7 +548,7 @@ def source_place(d: Dispatch, ll):
     """place(air_line) -> the source line of an AIR line of `ll`, for code compiled from the
     recorded source `d.source`: the line of that source, from the same compile with
     `-gline-tables-only`; the line of the Python file when the source came from there unchanged
-    (d.extra["source_origin"], set by airlean/recording.py for kernels made with
+    (d.extra["source_origin"], set by airlean/record/reader.py for kernels made with
     mx.fast.metal_kernel or torch.mps.compile_shader); None for a line without one. None when
     `d` has no recorded source or the mapping cannot be made."""
     from .air.compile import compile_metal, source_lines, std_supported, without_line_markers

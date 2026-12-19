@@ -10,9 +10,9 @@ from pathlib import Path
 import pytest
 
 from airlean import cli
-from airlean.pack import pack_recording, unpack_recording
-from airlean.recording import file_sha256
-from airlean.validate import validate
+from airlean.record.pack import pack_recording, unpack_recording
+from airlean.record.reader import file_sha256
+from airlean.record.validate import validate
 
 pytestmark = pytest.mark.toolchain
 
@@ -204,7 +204,7 @@ def test_b3_redact_weights_prunes_blobs_and_unpack_enforces_bomb_limits(tmp_path
     import hashlib
 
     from airlean.errors import ToolError
-    from airlean.recording import _RECORD, iter_dispatches
+    from airlean.record.reader import _RECORD, iter_dispatches
 
     rec = tmp_path / "src_rec" / "r.jsonl"
     rec.parent.mkdir(parents=True)

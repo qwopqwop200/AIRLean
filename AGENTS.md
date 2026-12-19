@@ -49,7 +49,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | Path | What it is |
 |---|---|
 | `airlean/record/` | the recorder: `interpose.m`, injected with `DYLD_INSERT_LIBRARIES` |
-| `airlean/recording.py`, `dispatch.py` | the one reader of recordings, and the dispatch model |
+| `airlean/record/reader.py`, `dispatch.py` | the one reader of recordings, and the dispatch model |
 | `airlean/analyze.py`, `pipeline.py` | the stages of a run (`analyze.run_pipeline`) |
 | `airlean/gpu/`, `gpucheck.py` | stage A, GPU replay |
 | `airlean/leanstageb.py`, `leanexe.py` | the calls into `airlean-bin` / `airlean-test` subcommands |

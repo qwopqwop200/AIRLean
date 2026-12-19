@@ -17,7 +17,7 @@ from air_ref.ast import FloatType, IntType, VecType, VoidType
 from sem_ref import fp
 from sem_ref.intrinsics import exact_air_float, exact_llvm_float, narrow_operand
 
-from airlean.assumptions import SIMD_WIDTH as SIMD
+from airlean.hazard.assumptions import SIMD_WIDTH as SIMD
 from airlean.symb import bv
 
 from . import values as V

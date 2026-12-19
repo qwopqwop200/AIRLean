@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from airlean import cli
-from airlean.htmlreport import html_report, markdown_report
+from airlean.report.html import html_report, markdown_report
 
 
 @pytest.mark.toolchain
@@ -214,7 +214,8 @@ def test_k2_offline_filters_anchors_siblings_and_full_coverage():
 def test_source_excerpt_containment_and_pack_redaction(tmp_path):
     """_source_excerpt refuses paths outside cwd; pack --redact-weights redacts sidecars with `len`
     and `airlean:at ` marks."""
-    from airlean import htmlreport, pack
+    from airlean.record import pack
+    from airlean.report import html as htmlreport
 
     secret = tmp_path / "secret.txt"
     secret.write_text("TOP_SECRET_LINE\n")

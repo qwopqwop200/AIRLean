@@ -8,8 +8,8 @@ import os
 import posixpath
 import re
 
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT
-from .findings import ADVICE, REPO_URL
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
+from airlean.findings import ADVICE, REPO_URL
 
 FORMATS = ("sarif", "junit", "github", "suppress", "markdown", "html")
 BUGS = (CONFIRMED, DEFINITE)
@@ -505,7 +505,7 @@ def summary(doc: dict) -> str:
 
 def suppress_rules(doc: dict) -> str:
     """Draft `[[suppress]]` TOML stanzas for every unsuppressed finding in `doc` (deduped by fingerprint)."""
-    from .config import format_rule
+    from airlean.config import format_rule
     seen: set[str] = set()
     stanzas = []
     for f in doc.get("findings", []):
@@ -526,10 +526,10 @@ def render(fmt: str, doc: dict, *, diagnostics=None, perf=None) -> str:
     if fmt == "suppress":
         return suppress_rules(doc)
     if fmt == "markdown":
-        from .htmlreport import markdown_report
+        from airlean.report.html import markdown_report
         return markdown_report(doc, diagnostics=diagnostics, perf=perf)
     if fmt == "html":
-        from .htmlreport import html_report
+        from airlean.report.html import html_report
         return html_report(doc, diagnostics=diagnostics, perf=perf)
     return junit(doc) if fmt == "junit" else github(doc)
 
@@ -562,8 +562,8 @@ def baseline(ref: str, command=None) -> tuple:
     import subprocess
     from pathlib import Path
 
-    from .errors import UsageError
-    from .paths import results
+    from airlean.errors import UsageError
+    from airlean.paths import results
 
     def read(p: Path):
         try:
@@ -600,7 +600,7 @@ def baseline(ref: str, command=None) -> tuple:
 
 def unchanged_code(doc: dict, where: str) -> frozenset:
     """The (kernel, code hash) of the launches the baseline document selected (--changed-since)."""
-    from .errors import UsageError
+    from airlean.errors import UsageError
     if "kernels" not in doc:
         raise UsageError(f"{where}: the document has no list of kernels (written by an older AIRLean)")
     return frozenset((k["kernel"], k["code"]) for k in doc["kernels"] if k.get("code"))
@@ -610,7 +610,7 @@ def mark_baseline(findings: list, doc: dict, where: str) -> list:
     """Mark the findings the baseline document holds (same fingerprint, the same or a stronger
     tier there) as suppressed: they are listed and do not count for the exit status
     (--new-since). Returns the findings marked."""
-    from .dispatch import tier_rank
+    from airlean.dispatch import tier_rank
     best: dict = {}
     for f in doc.get("findings", []):
         fp = _fp(f)

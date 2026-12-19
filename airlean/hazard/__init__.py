@@ -123,10 +123,11 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from .. import apicheck
+from airlean.hazard import apicheck
+from airlean.record.reader import fmt_runs, meta_images, read_without_snapshots, runs
+
 from ..dispatch import CONFIRMED, DEFINITE, finding_order, tier_rank
 from ..errors import ToolError
-from ..recording import fmt_runs, meta_images, read_without_snapshots, runs
 from . import lean
 from .access import Access, Verdict, access_sets, decide
 from .gpu_error import _PROGRAM_ERROR_CODES, check_gpu_errors

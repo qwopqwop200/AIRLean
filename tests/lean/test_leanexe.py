@@ -9,9 +9,10 @@ import sys
 
 import pytest
 
-from airlean import apicheck, covcheck, findings, leanexe, verdict
+from airlean import covcheck, findings, leanexe, verdict
 from airlean.dispatch import DEFINITE, Finding
 from airlean.errors import ToolError
+from airlean.hazard import apicheck
 from airlean.paths import REPO
 from airlean.tools import doctor
 

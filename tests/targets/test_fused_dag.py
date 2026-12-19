@@ -6,9 +6,10 @@ import sys
 import numpy as np
 import pytest
 
-from airlean import analyze, recording
+from airlean import analyze
 from airlean.dispatch import CONFIRMED, DEFINITE
 from airlean.fuzz import fused_dag as FD
+from airlean.record import reader as recording
 from airlean.targets import inductor, mlx_jit
 
 

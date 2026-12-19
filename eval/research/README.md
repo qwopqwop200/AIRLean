@@ -54,11 +54,11 @@ measured facts still hold there ([docs/compat.md](../../docs/compat.md) lists th
 
 The analysis pipeline does not read `results.json` at run time (`airlean doctor --probes` and
 `eval/research/run_probes.py --compare` read it to check hardware-fact drift): the values the code
-relies on are constants in `airlean/assumptions.py`, each with the `results.json` key it came
+relies on are constants in `airlean/hazard/assumptions.py`, each with the `results.json` key it came
 from and the section of docs/apple-gpu.md that explains it. The file is evidence, and it is
 checked:
 
-- `tests/lean/test_assumptions.py` (fast suite) fails when an entry of `airlean/assumptions.py`
+- `tests/lean/test_assumptions.py` (fast suite) fails when an entry of `airlean/hazard/assumptions.py`
   names a `results.json` key that does not exist, or a docs/apple-gpu.md section that does not
   exist, and when a module redefines one of the registered constants.
 - `tests/fixtures/validation_messages.json` quotes real shader-validation messages, two of them

@@ -16,8 +16,8 @@ import linecache
 import struct
 from pathlib import Path
 
-from .dispatch import Dispatch
-from .errors import ToolError, UsageError
+from airlean.dispatch import Dispatch
+from airlean.errors import ToolError, UsageError
 
 TRACE = 30          # instructions shown by default
 TIME_LIMIT = 60.0   # seconds of the Lean finder's run
@@ -56,8 +56,8 @@ def lean_trace(ll, d: Dispatch, f, last: int, time_limit: float = TIME_LIMIT) ->
     `f`'s witness thread ran in the Lean finder (`leaneval`'s `trace`, lean/AIRLean/Sem/
     WitTrace.lean) on its threadgroup and the partner's, up to the finding (hit) if it happened
     again."""
-    from . import leanstageb
-    from .runopts import SemOptions
+    from airlean import leanstageb
+    from airlean.runopts import SemOptions
     wit = [list(f.thread[0]), list(f.thread[1])]
     tgs = [tuple(f.thread[0])]
     if f.other_thread and tuple(f.other_thread[0]) != tgs[0]:
@@ -85,8 +85,8 @@ def ll_text(ll, line: int) -> str:
 def load_air(d: Dispatch):
     """The .ll path of dispatch `d` (linked when `d` uses linked functions/tables/dylibs);
     ToolError when its AIR cannot be had."""
-    from .errors import Unsupported
-    from .pipeline import linked_ll_for_dispatch
+    from airlean.errors import Unsupported
+    from airlean.pipeline import linked_ll_for_dispatch
     try:
         ll, how = linked_ll_for_dispatch(d, None)
     except Unsupported as e:
@@ -136,8 +136,8 @@ def _fmt_source_context(ctx: list[dict] | None, src: str | None) -> list[str]:
 def explain_non_thread(f, *, rec=None, ll=None, d: Dispatch | None = None) -> tuple[list[str], dict]:
     """Structured explanation (text lines, JSON details) for findings without a witness thread:
     inter-dispatch hazards, Metal API findings, fuzz/numeric findings, and static lint."""
-    from .cli import format_finding
-    from .findings import ADVICE
+    from airlean.cli import format_finding
+    from airlean.findings import ADVICE
     det = f.details or {}
     out = [format_finding(f)]
     kind_details: dict = {"category": "other", "facts": []}
@@ -224,9 +224,9 @@ def resolve_fingerprint_finding(rec, fp: str, *, pid: int | None = None, need_th
     """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(Finding, seq_or_None, pid)`."""
     import re
 
-    from . import analyze
-    from .output import finding_fingerprint
-    from .recording import read_without_snapshots
+    from airlean import analyze
+    from airlean.record.reader import read_without_snapshots
+    from airlean.report.output import finding_fingerprint
     want = (fp or "").strip().lower()
     if not want or not re.fullmatch(r"[0-9a-f]{4,16}", want):
         raise UsageError(f"--fingerprint {fp!r}: expected 4-16 hex characters")
@@ -281,10 +281,10 @@ def _finalize_explain(rep, d: Dispatch, rec) -> None:
         return
     from collections import Counter
 
-    from .analyze import _cap_untested_builds, _run_builds, certificates, launches_file
-    from .findings import gate_preview, guard_tiers
-    from .pipeline import apple_origin, cap_apple
-    from .verify import lean_replay, replayed
+    from airlean.analyze import _cap_untested_builds, _run_builds, certificates, launches_file
+    from airlean.findings import gate_preview, guard_tiers
+    from airlean.pipeline import apple_origin, cap_apple
+    from airlean.verify import lean_replay, replayed
 
     for f in rep.findings:
         if f.witness is None:
@@ -307,13 +307,13 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
     """The text of `airlean explain`: finding number `finding` (1-based, among the dispatch's
     stage B findings that name a witness thread) — or the one matching `fingerprint` — and its
     witness thread's last `last` instructions; with `patch`, an advisory AIR patch for it
-    (airlean/patch.py)."""
-    from .analyze import anchor
-    from .cli import format_finding
-    from .export import launch
-    from .output import finding_fingerprint
-    from .pipeline import analyze_dispatch, source_place
-    from .recording import read_without_snapshots
+    (airlean/report/patch.py)."""
+    from airlean.analyze import anchor
+    from airlean.cli import format_finding
+    from airlean.pipeline import analyze_dispatch, source_place
+    from airlean.record.reader import read_without_snapshots
+    from airlean.report.export import launch
+    from airlean.report.output import finding_fingerprint
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     del ds
@@ -377,7 +377,7 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
 
 def patch_lines(ll, d: Dispatch, f, place) -> list:
     """The `--patch` section: an advisory patch for finding `f`, or why there is none."""
-    from .patch import suggest
+    from airlean.report.patch import suggest
     p = suggest(ll, d, f)
     if p is None:
         return ["advisory patch: none (tried: a barrier for a race inside one threadgroup, a bounds "
@@ -394,13 +394,13 @@ def patch_lines(ll, d: Dispatch, f, place) -> list:
 def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
                  last: int = TRACE, patch: bool = False, fingerprint: str | None = None) -> dict:
     """Structured explanation document (docs/schema/explain-v1.json) for one stage B finding."""
-    from . import __version__
-    from .analyze import anchor
-    from .cli import tidy
-    from .export import launch
-    from .output import finding_fingerprint
-    from .pipeline import analyze_dispatch, source_place
-    from .recording import read_without_snapshots
+    from airlean import __version__
+    from airlean.analyze import anchor
+    from airlean.cli import tidy
+    from airlean.pipeline import analyze_dispatch, source_place
+    from airlean.record.reader import read_without_snapshots
+    from airlean.report.export import launch
+    from airlean.report.output import finding_fingerprint
 
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
@@ -511,7 +511,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
         )
     adv_patch = None
     if patch:
-        from .patch import suggest
+        from airlean.report.patch import suggest
         p = suggest(ll, d, f)
         if p is not None:
             psrc = place(f.line)
@@ -552,9 +552,9 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
 
 def explain_non_thread_data(rec, f, *, seq: int | None = None) -> dict:
     """Schema-v1 explain JSON document for a non-thread finding (hazard, API, fuzz, etc.)."""
-    from . import __version__
-    from .cli import tidy
-    from .output import finding_fingerprint
+    from airlean import __version__
+    from airlean.cli import tidy
+    from airlean.report.output import finding_fingerprint
     _, kd = explain_non_thread(f, rec=rec)
     return {
         "schema": "airlean-explain",
@@ -613,7 +613,7 @@ def cmd_explain(a) -> int:
                 p.parent.mkdir(parents=True, exist_ok=True)
                 p.write_text(payload, encoding="utf-8")
             return 0
-        from .cli import tidy
+        from airlean.cli import tidy
         lines_nt, _ = explain_non_thread(resolved_f, rec=rec)
         for line in lines_nt:
             print(tidy(line))
@@ -630,7 +630,7 @@ def cmd_explain(a) -> int:
             p.parent.mkdir(parents=True, exist_ok=True)
             p.write_text(payload, encoding="utf-8")
         return 0
-    from .cli import tidy
+    from airlean.cli import tidy
     for line in explain(rec, seq, pid=pid, finding=a.finding, last=a.last, patch=a.patch,
                         fingerprint=a.fingerprint):
         print(tidy(line))

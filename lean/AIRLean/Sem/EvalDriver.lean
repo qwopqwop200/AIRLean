@@ -1544,7 +1544,7 @@ def divergentJson (mod : Module) (j : Json) (line other : Nat) : Json :=
 
 /-! ## The trace of one thread (`airlean explain`, `Sem.WitTrace`) -/
 
-/-- A register value as `airlean/explain.py` prints it: an integer's bits, a float's bits and
+/-- A register value as `airlean/report/explain.py` prints it: an integer's bits, a float's bits and
 format, a pointer's address (`Ptr.toAddr?`, the interpreter's; a raw or wild one its offset),
 undef and poison as 0 (the interpreter's register holds 0 there), lanes and elements as lists. -/
 partial def traceVal : Val → Json
@@ -2895,7 +2895,7 @@ def dumpCases : IO UInt32 := do
   return 0
 
 /-- `leaneval --layout`: layout facts of a module for Python's messages and edits (the advisory
-patch's bounds guard, `airlean/patch.py`). Each stdin line is a JSON request `{"air": PATH,
+patch's bounds guard, `airlean/report/patch.py`). Each stdin line is a JSON request `{"air": PATH,
 "lines": [N, ...]}`; the answer is `alloc`: per line, the allocation size (`Layout.info`'s
 `alloc`) of the source element type of the `getelementptr` at that AIR line, `null` where there
 is none or its layout is unknown. -/

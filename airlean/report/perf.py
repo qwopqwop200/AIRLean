@@ -33,8 +33,8 @@ import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .dispatch import Dispatch
-from .errors import ToolError
+from airlean.dispatch import Dispatch
+from airlean.errors import ToolError
 
 TIME_RUNS = 5           # timed runs per launch signature, after one warm-up run
 TIME_BATCH = 8          # launches timed per worker process
@@ -73,7 +73,7 @@ def write(rec, notes: list, skipped: list, environment: dict) -> Path:
 
 def load(path: Path | str) -> tuple[dict, list[PerfNote]]:
     """Read a `<rec>.perf.jsonl` file: `(header, [PerfNote, ...])`."""
-    from .errors import UsageError
+    from airlean.errors import UsageError
     p = Path(path)
     if not p.exists():
         raise UsageError(f"no perf file {p}")
@@ -265,8 +265,8 @@ def format_diff(res: dict, old_label: str | None = None, new_label: str | None =
 def run(rec, *, gpu: bool = True, log=print) -> Path:
     """The whole channel on recording `rec`: compute the notes, write the perf file, print the
     section. gpu=False: no timing replay."""
-    from .cli import host_environment
-    from .recording import read_without_snapshots
+    from airlean.cli import host_environment
+    from airlean.record.reader import read_without_snapshots
     ds, full = read_without_snapshots(rec)
     notes, skipped = facts(rec, ds, full, log=log)
     if gpu:
@@ -345,7 +345,7 @@ def section(notes: list, skipped: list) -> list:
 def _job(d: Dispatch, blob_dir: Path | None = None, subdir: str | None = None) -> dict:
     """A runner request for `d`: its code, its recorded inputs, no validation, no outputs.
     When `blob_dir` is given, snapshots are passed as zero-copy binary files instead of base64."""
-    from .gpu.runner import _request, resolve_code
+    from airlean.gpu.runner import _request, resolve_code
     kind, payload = resolve_code(d)
     target = (blob_dir / subdir) if (blob_dir is not None and subdir) else blob_dir
     req = _request(d, kind, payload, {}, TIME_TIMEOUT, False, False, blob_dir=target)
@@ -357,8 +357,8 @@ def _job(d: Dispatch, blob_dir: Path | None = None, subdir: str | None = None) -
 def timing(ds: list, full, log=print) -> tuple:
     """Timing: (perf-time notes, largest total first; why some signatures were not timed). ds: the
     recording's launches without snapshots, full(d): d with them (recording.read_without_snapshots)."""
-    from .analyze import _inputs_exact
-    from .pipeline import launch_signature
+    from airlean.analyze import _inputs_exact
+    from airlean.pipeline import launch_signature
     groups: dict = {}
     for d in ds:
         groups.setdefault(launch_signature(d), []).append(d)
@@ -393,7 +393,7 @@ def timing(ds: list, full, log=print) -> tuple:
 
 def _time_batch(ds: list) -> list:
     """Per launch: its TIME_RUNS GPU times in seconds, or why there are none."""
-    from .gpu.runner import run_worker, worker_env
+    from airlean.gpu.runner import run_worker, worker_env
     jobs: list = []
 
     def _build_req(blob_dir: Path) -> dict:
@@ -405,7 +405,7 @@ def _time_batch(ds: list) -> list:
                 jobs.append(f"code: {e}")
         return {"mode": "time", "runs": TIME_RUNS, "jobs": [j for j in jobs if isinstance(j, dict)]}
 
-    p, resp = run_worker("airlean.perf", _build_req, TIME_TIMEOUT * (TIME_RUNS + 1) * max(1, len(ds)) + 30,
+    p, resp = run_worker("airlean.report.perf", _build_req, TIME_TIMEOUT * (TIME_RUNS + 1) * max(1, len(ds)) + 30,
                          worker_env())
     got = iter(resp["times"] if resp else ())
     why = "the timing worker failed" + (f": {str(getattr(p, 'stderr', '') or '')[-300:]}"
@@ -419,10 +419,10 @@ def gputrace(rec, seq: int, out=None, *, pid: int | None = None, log=print) -> P
     """Replay launch `seq` of recording `rec` (its exact inputs, validation off) inside
     MTLCaptureManager and write a `.gputrace` document for Xcode (default
     out/results/gputrace/<kernel>-<seq>.gputrace). Returns its path."""
-    from .errors import UsageError
-    from .export import exact_inputs, launch
-    from .gpu.runner import run_worker, worker_env
-    from .recording import read_without_snapshots
+    from airlean.errors import UsageError
+    from airlean.gpu.runner import run_worker, worker_env
+    from airlean.record.reader import read_without_snapshots
+    from airlean.report.export import exact_inputs, launch
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     if "(unsupported)" in (d.origin or ""):
@@ -430,7 +430,7 @@ def gputrace(rec, seq: int, out=None, *, pid: int | None = None, log=print) -> P
     d = exact_inputs(ds, full, d, rec)
     del ds
     if out is None:
-        from .paths import results
+        from airlean.paths import results
         out = results("gputrace", f"{d.kernel[:60]}-{d.seq}.gputrace")
     out = Path(out).absolute()
     if out.suffix != ".gputrace":
@@ -439,7 +439,7 @@ def gputrace(rec, seq: int, out=None, *, pid: int | None = None, log=print) -> P
         raise UsageError(f"{out} exists")
     out.parent.mkdir(parents=True, exist_ok=True)
     p, resp = run_worker(
-        "airlean.perf",
+        "airlean.report.perf",
         lambda bd: {"mode": "capture", "job": _job(d, blob_dir=bd, subdir="j0"), "path": str(out)},
         TIME_TIMEOUT + 60,
         worker_env(MTL_CAPTURE_ENABLED="1"),
@@ -466,10 +466,10 @@ def facts(rec, ds: list, full, log=print) -> tuple:
     FACT_MAX_LAUNCHES: first those of command buffers where a buffer is written twice (dead
     writes), then one launch of each launch signature not run yet (segment counts, no-op
     writes)."""
-    from .hazard import events_path, load_traces
-    from .hazard.access import run_access
-    from .hazard.lean import ordered
-    from .pipeline import code_id, launch_signature
+    from airlean.hazard import events_path, load_traces
+    from airlean.hazard.access import run_access
+    from airlean.hazard.lean import ordered
+    from airlean.pipeline import code_id, launch_signature
     traces = load_traces(events_path(rec)) if events_path(rec).exists() else {}
     dmap = {d.key(): d for d in ds}
     if len(traces) == 1 and not any(k[0] for k in dmap):      # as hazard.check_recording
@@ -543,7 +543,7 @@ def facts(rec, ds: list, full, log=print) -> tuple:
 
 def _command_buffers(t) -> list:
     """(cb, its operations in encoding order) of the command buffers of trace t that ran."""
-    from .hazard.trace import STATUS_ERROR
+    from airlean.hazard.trace import STATUS_ERROR
     by: dict = {}
     for op in sorted(t.ops, key=lambda o: o.n):
         c = t.cbs.get(op.cb) or {}
@@ -558,8 +558,8 @@ def _rewritten(t, ops: list, dmap: dict, mw: list) -> set:
     of the command buffer can reach memory other than its bindings (unknown AIR, a kernel that
     forms pointers from data, heaps, textures) or is not in the recording. mw: [] or [Lean's
     may-write bindings of t] (filled on first use)."""
-    from .hazard import lean
-    from .hazard.bindings import _binding_modes
+    from airlean.hazard import lean
+    from airlean.hazard.bindings import _binding_modes
     for op in ops:
         if op.kind != "dispatch":
             continue
@@ -585,7 +585,7 @@ def _rewritten(t, ops: list, dmap: dict, mw: list) -> set:
 def _ask(key: str, row):
     """hazardcheck's answer to one `key` row (lean/AIRLean/Access/PerfWrites.lean); ToolError when it
     cannot answer."""
-    from .hazard.lean import _one
+    from airlean.hazard.lean import _one
     return _one(key, row)
 
 
@@ -597,7 +597,7 @@ def _dead_writes(t, order: dict, cb: int, ops: list, uid: int, accs: dict, dmap:
     uid) -> Lean's answer, hazard.lean.ordered)."""
     import tempfile
 
-    from .hazard.access import _blit_access, write_side
+    from airlean.hazard.access import _blit_access, write_side
     size = int((t.buffers.get(uid) or {}).get("len") or 0)
     mine = [op for op in ops if uid in op.bufs]
     accs = {op.n: accs.get(op.n) if op.kind == "dispatch" else _blit_access(op, op.bufs[uid], uid)
@@ -631,7 +631,7 @@ def _noop(d: Dispatch, acc) -> list:
     every buffer the launch wrote or accessed atomically and the bytes it saw before it ran."""
     import tempfile
 
-    from .hazard.access import _input_bytes, write_input, write_side
+    from airlean.hazard.access import _input_bytes, write_input, write_side
     bids = sorted(set(acc.writes) | set(acc.atomics))
     if not bids:
         return []
@@ -653,7 +653,7 @@ def _noop(d: Dispatch, acc) -> list:
 
 def _access_notes(lines: dict, kernels: dict) -> list:
     """One perf-access note per kernel, IR line, address space and direction."""
-    from .pipeline import ll_for_dispatch, source_place
+    from airlean.pipeline import ll_for_dispatch, source_place
     out = []
     places = {}
     for (kernel, code, space, line, write), c in sorted(lines.items(), key=lambda x: str(x[0])):
@@ -694,7 +694,7 @@ def _capture(job: dict, path: str, blob_dir: Path | None = None) -> dict:
     """Run `job` (a runner request) inside a GPU capture written to `path`."""
     from Foundation import NSURL
 
-    from .gpu.runner import _execute_request, _metal
+    from airlean.gpu.runner import _execute_request, _metal
     st = _metal()
     Metal = st["Metal"]
     mgr = Metal.MTLCaptureManager.sharedCaptureManager()
@@ -715,7 +715,7 @@ def _capture(job: dict, path: str, blob_dir: Path | None = None) -> dict:
 
 
 def _worker(req_path: str, resp_path: str) -> int:
-    from .gpu.runner import _execute_request
+    from airlean.gpu.runner import _execute_request
     base_dir = Path(req_path).parent
     req = json.loads(Path(req_path).read_text())
     if req["mode"] == "capture":

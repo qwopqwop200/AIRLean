@@ -23,8 +23,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .dispatch import Dispatch, load_jsonl
-from .hazard.trace import events_path, load_traces
+from airlean.dispatch import Dispatch, load_jsonl
+from airlean.hazard.trace import events_path, load_traces
 
 MTL_COMMAND_BUFFER_ERROR_TIMEOUT = 2
 

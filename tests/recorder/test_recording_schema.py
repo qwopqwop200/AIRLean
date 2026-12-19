@@ -1,4 +1,4 @@
-"""Cross-check docs/schema/recording-v2.json against airlean/validate.py and format 2.x corpus."""
+"""Cross-check docs/schema/recording-v2.json against airlean/record/validate.py and format 2.x corpus."""
 from __future__ import annotations
 
 import json
@@ -7,8 +7,8 @@ from pathlib import Path
 import jsonschema
 import pytest
 
-from airlean import validate
 from airlean.paths import REPO
+from airlean.record import validate
 
 SCHEMA_PATH = REPO / "docs" / "schema" / "recording-v2.json"
 SCHEMA = json.loads(SCHEMA_PATH.read_text())

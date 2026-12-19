@@ -138,8 +138,8 @@ def pack_archive(src_dir: Path, archive_path: Path) -> Path:
 
 
 def _default_out(rec, seq: int, pid: int | None) -> Path:
-    from ..export import launch
-    from ..recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
+    from airlean.report.export import launch
     ds, _ = read_without_snapshots(rec)
     d = launch(ds, seq, pid)
     safe = re.sub(r"[^\w.-]", "_", d.kernel)[:50] or "kernel"
@@ -152,9 +152,10 @@ def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None
     """Write `<out>/bundle`, `<out>/environment.txt`, `<out>/suppress.toml`, and `<out>/ISSUE.md`;
     with `archive`, also pack them into a single attachable `.tar.gz` or `.zip` file. Return
     `<out>` (or the archive path when `archive` is given)."""
+    from airlean.report.explain import resolve_fingerprint
+    from airlean.report.export import export
+
     from ..cli.formatting import shown_path
-    from ..explain import resolve_fingerprint
-    from ..export import export
     if fingerprint:
         if seq is not None:
             raise UsageError("give either --seq or --fingerprint, not both")
