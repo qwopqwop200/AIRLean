@@ -1,5 +1,5 @@
 <p align="center">
-  <img alt="AIRLean: zero-false-positive Apple Metal bug finder" src="docs/assets/airlean-banner.svg" width="720">
+  <img alt="AIRLean: Apple Metal kernel bug finder in Lean 4" src="docs/assets/airlean-banner.svg" width="720">
 </p>
 
 <p align="center">
@@ -12,9 +12,9 @@
 
 # AIRLean
 
-**AIRLean is a zero-false-positive bug finder for Apple Metal GPU compute kernels** — MLX,
-PyTorch MPS, llama.cpp/ggml, custom Metal shaders, and any other program that dispatches Metal
-compute work.
+**AIRLean is a bug finder for Apple Metal GPU compute kernels** — MLX, PyTorch MPS,
+llama.cpp/ggml, custom Metal shaders, and any other program that dispatches Metal compute work —
+built around a strict no-false-positives bar enforced by Lean 4 verdict deciders.
 
 It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
 each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**.
@@ -56,9 +56,9 @@ the coverage block.
 
 ## What it has found
 
-Without being told about them, AIRLean has found **49 public bugs** across **6 libraries** — **35
-already fixed upstream**, including **8 discovered before any upstream report existed** — with
-**zero false positives** across the benchmark and 61 documented false-positive and regression rules
+AIRLean has found **49 public bugs** across **6 libraries** — **35 already fixed upstream**,
+including **8 discovered before any upstream report existed** — with **0 false positives** across
+the benchmark and 61 documented false-positive and regression rules
 ([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
 
 | Library | Representative bug | Found by (tier) | Upstream |
@@ -70,7 +70,7 @@ already fixed upstream**, including **8 discovered before any upstream report ex
 | **candle** | K-quant `mul_mv` (`q5_K`, `q6_K`) reads past `src0` | `gpu` (`CONFIRMED`) | [candle#3863](https://github.com/huggingface/candle/issues/3863) (reported) |
 | **tinygrad** | In-place padded shift scheduled with intra-kernel race | `sem` race (`DEFINITE`) | [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f) (fixed on main) |
 
-<sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside iconic kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/benchmark.md](docs/benchmark.md#reproducing-the-results).</sub>
+<sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/benchmark.md](docs/benchmark.md#reproducing-the-results).</sub>
 
 Fixed/patched entries in [BUGS.md](BUGS.md) were re-run with the fix (confirming the finding
 disappears), and entries with user-visible symptoms (or shader-validation repros where UB is
