@@ -35,7 +35,7 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
   (stage B), `air_ref/` the former AIR parser, `symb_ref/` the former symbolic engine (stage C);
   each other reference file names in its docstring the rule it holds and the test that reads it.
 - **Helpers**: `airsmith.py` (random UB-free kernels and planted defects), `leandiff.py` (the
-  committed differential cases of the Lean evaluator, `data/leandiff/`; docs/leandiff.md),
+  committed differential cases of the Lean evaluator, `data/leandiff.tar.gz`; docs/leandiff.md),
   `golden_cases.py` (how a golden case is computed and compared), `forged.py` (hand-made findings
   for report and exit-code tests), `hazard_programs.py` (recorded Metal programs of the
   inter-dispatch tests), `leancheck.py`, `air_dump.py`, `rule_ids.py`.

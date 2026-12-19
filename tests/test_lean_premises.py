@@ -18,7 +18,9 @@ from airlean import verdict
 from airlean.diffexec import DiffOptions, InterpRun, View
 from airlean.dispatch import BufferBinding, Dispatch, Finding, SUSPECT
 
-LEANDIFF = Path(__file__).parent / "data" / "leandiff"
+import leandiff
+
+LEANDIFF = leandiff.corpus_dir()
 CORPUS = sorted(LEANDIFF.glob("*/kernel.ll"))
 
 

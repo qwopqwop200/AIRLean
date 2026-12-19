@@ -21,7 +21,7 @@ from air_ref.parse import load_kernel
 from airlean.dispatch import BufferBinding, BytesBinding
 from sem_ref import SemOptions
 
-DATA = Path(__file__).parent / "data" / "leandiff"
+DATA = leandiff.corpus_dir()
 CASES = leandiff.case_dirs([DATA])
 PY = sys.executable
 LEANDIFF = Path(leandiff.__file__).resolve()

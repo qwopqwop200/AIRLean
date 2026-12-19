@@ -187,7 +187,8 @@ def _lean_leads(lls) -> dict:
 def test_barrier_leads_agree_with_the_python_rule():
     """Lean's barrier lint (verdictcheck `barrier-leads`) matches frozen answers in
     tests/fixtures/lean_answers/air_lint.json on every committed leandiff module."""
-    base = Path(__file__).parent / "data" / "leandiff"
+    import leandiff
+    base = leandiff.corpus_dir()
     got = {}
     for ll in sorted(base.glob("*/*.ll")):
         rel = str(ll.relative_to(base))

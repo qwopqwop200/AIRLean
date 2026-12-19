@@ -328,6 +328,15 @@ def main(argv=None) -> int:
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args(argv)
 
+    ll_path = Path(args.ll_dir)
+    if (ll_path.is_file() and ll_path.name.endswith(".tar.gz")) or (
+        not ll_path.exists() and Path(f"{ll_path}.tar.gz").is_file()
+    ):
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tests"))
+        import leandiff
+        arc = ll_path if ll_path.is_file() else Path(f"{ll_path}.tar.gz")
+        args.ll_dir = str(leandiff.unpack_archive(arc))
+
     every = _collect_ll_files(args.ll_dir)
     if not every:
         sys.exit(f"no .ll file in {args.ll_dir} (`airlean setup --mlx-air head` makes the default corpus)")

@@ -43,7 +43,15 @@ def verdictcheck() -> Path:
 
 
 def lean(binary: Path, reqs: list) -> list:
-    r = subprocess.run([str(binary)], input="".join(json.dumps(q) + "\n" for q in reqs),
+    import leandiff
+    prefix = "tests/data/leandiff/"
+    resolved = [
+        {**q, "ll": str(leandiff.corpus_dir() / q["ll"].removeprefix(prefix))}
+        if isinstance(q.get("ll"), str) and q["ll"].startswith(prefix)
+        else q
+        for q in reqs
+    ]
+    r = subprocess.run([str(binary)], input="".join(json.dumps(q) + "\n" for q in resolved),
                        capture_output=True, text=True, timeout=600, cwd=Path(__file__).resolve().parent.parent)
     assert r.returncode == 0, r.stderr
     return [json.loads(x) for x in r.stdout.splitlines()]

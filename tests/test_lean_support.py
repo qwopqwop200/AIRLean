@@ -74,6 +74,9 @@ def test_handwritten_kernels(tmp_path):
 
 def test_shipped_ll_files():
     """Every shipped .ll file matches its frozen Lean `coverage --support` answer."""
-    lls = sorted(TESTS.rglob("*.ll"))
-    got = {str(p.relative_to(TESTS)): g for p, g in zip(lls, C.lean_support([(p, None) for p in lls]))}
+    import leandiff
+    cdir = leandiff.corpus_dir()
+    items = [(str(p.relative_to(TESTS)), p) for p in sorted(TESTS.rglob("*.ll"))]
+    items += [(f"data/leandiff/{p.relative_to(cdir)}", p) for p in sorted(cdir.rglob("*.ll"))]
+    got = {k: g for (k, _), g in zip(items, C.lean_support([(p, None) for _, p in items]))}
     assert got == FROZEN

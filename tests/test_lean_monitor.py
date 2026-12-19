@@ -25,7 +25,7 @@ from air_ref import air_file
 from sem_ref import SemOptions, run_dispatch
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ROOT / "tests" / "data" / "leandiff"
+CASES = leandiff.corpus_dir()
 pytestmark = pytest.mark.lean
 
 

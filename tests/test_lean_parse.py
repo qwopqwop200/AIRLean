@@ -332,7 +332,8 @@ def test_suite_kernels_agree(airparse, tmp_path):
 @pytest.mark.lean
 def test_regress_fixtures_agree(airparse):
     """The AIR of the Lean replay's regression cases (tests/data/leandiff)."""
-    files = sorted(Path(__file__).parent.glob("data/leandiff/*/*.ll"))
+    import leandiff
+    files = sorted(leandiff.corpus_dir().glob("*/*.ll"))
     n, bad = compare(airparse, files)
     assert not bad, bad
     assert n["files"] == len(files) > 50 and n["rejected"] == 0, n

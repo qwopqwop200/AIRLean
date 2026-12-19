@@ -27,9 +27,10 @@ import diffexec_ref
 import test_diffexec as T
 from airlean import diffexec
 from air_ref.parse import load_kernel
+import leandiff
 from air_ref import air_file
 
-LEANDIFF = Path(__file__).parent / "data" / "leandiff"
+LEANDIFF = leandiff.corpus_dir()
 
 
 def _u8(b) -> np.ndarray:

@@ -32,6 +32,7 @@ import shlex
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import threading
 import traceback
@@ -1005,9 +1006,59 @@ def from_json(r: dict) -> dict:
     return {**r, "memory": {k: bytes.fromhex(v) for k, v in r["memory"].items()}} if "memory" in r else r
 
 
+ARCHIVE = Path(__file__).resolve().parent / "data" / "leandiff.tar.gz"
+_UNPACKED: dict[Path, Path] = {}
+
+
+def unpack_archive(archive: Path = ARCHIVE) -> Path:
+    """Unpack a `leandiff.tar.gz` archive once per content SHA-256 into a shared cache directory
+    (atomic across parallel pytest-xdist workers)."""
+    archive = Path(archive).resolve()
+    cached = _UNPACKED.get(archive)
+    if cached is not None and (cached / ".ready").exists():
+        return cached
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()[:16]
+    dest = Path(tempfile.gettempdir()) / f"airlean-leandiff-{digest}"
+    marker = dest / ".ready"
+    if not marker.exists():
+        tmp = Path(tempfile.gettempdir()) / f"airlean-leandiff-{digest}.tmp-{os.getpid()}-{threading.get_ident()}"
+        if tmp.exists():
+            shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True, exist_ok=True)
+        try:
+            with tarfile.open(archive, "r:gz") as tf:
+                tf.extractall(tmp, filter="data")
+            (tmp / ".ready").write_text("ok\n", encoding="utf-8")
+            try:
+                os.replace(tmp, dest)
+            except OSError:
+                # Another xdist worker finished concurrently
+                if not marker.exists():
+                    shutil.copytree(tmp, dest, dirs_exist_ok=True)
+                    marker.write_text("ok\n", encoding="utf-8")
+        finally:
+            if tmp.exists():
+                shutil.rmtree(tmp, ignore_errors=True)
+    _UNPACKED[archive] = dest
+    return dest
+
+
+def corpus_dir() -> Path:
+    """Path to the committed `leandiff` case directory (unpacked transparently from
+    `tests/data/leandiff.tar.gz`, or using `tests/data/leandiff/` directly if present)."""
+    plain = ARCHIVE.with_suffix("").with_suffix("")
+    if plain.is_dir() and any(plain.iterdir()):
+        return plain
+    return unpack_archive(ARCHIVE)
+
+
 def case_dirs(paths) -> list:
     out = []
     for p in map(Path, paths):
+        if p.is_file() and p.name.endswith(".tar.gz"):
+            p = unpack_archive(p)
+        elif not p.exists() and Path(f"{p}.tar.gz").is_file():
+            p = unpack_archive(Path(f"{p}.tar.gz"))
         out += [p] if (p / "case.json").exists() else sorted(
             c.parent for c in p.rglob("case.json") if ".tmp-" not in str(c.relative_to(p)))
     return out
