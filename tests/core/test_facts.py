@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 
 from airlean import cli
+from airlean.cli import formatting as cli_fmt
 from airlean.tools import facts, versions
 
 ENV = {"gpu": "Apple M4 Pro", "machine": "arm64", "macos": "27.2", "macos_build": "27C5",
@@ -26,6 +27,7 @@ def _ledger(tmp_path, monkeypatch):
     monkeypatch.setattr(versions, "results", lambda *p: tmp_path.joinpath("results", *p))
     monkeypatch.setattr(versions, "bug_rows", lambda path=root / "BUGS.md", f=versions.bug_rows: f(path))
     monkeypatch.setattr(cli, "host_environment", lambda: ENV)
+    monkeypatch.setattr(cli_fmt, "host_environment", lambda: ENV)
     runs = {f"/x/out/venvs/{v}": {"venv": f"/x/out/venvs/{v}", "versions": f"mlx {ver}", "exit": code,
                                   "result": res, "reason": "", "date": "2026-12-13",
                                   "output": [f"mlx {ver}", "observed: 3 of 8 rows wrong", "expected: 0 rows wrong",

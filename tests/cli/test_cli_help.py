@@ -43,7 +43,7 @@ def test_command_help_has_a_description(capsys):
 def test_repro_known_help(capfd):
     assert cli.main(["dev", "repro", "known", "--help"]) == 0
     out, err = capfd.readouterr()
-    assert "usage: airlean repro known" in out and "mlx_softmax_many_rows" in out and "Traceback" not in err
+    assert "usage: airlean dev repro known" in out and "mlx_softmax_many_rows" in out and "Traceback" not in err
     assert cli.main(["dev", "repro", "known", "no_such_check"]) == 2
     assert "unknown check no_such_check" in capfd.readouterr().err
 
