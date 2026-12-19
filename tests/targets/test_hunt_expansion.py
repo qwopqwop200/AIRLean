@@ -9,10 +9,10 @@ from pathlib import Path
 import pytest
 
 from airlean import cli
+from airlean.cli import formatting as cli_fmt
 from airlean.hunt import builds as B
 from airlean.hunt import diff as D
 from airlean.hunt import report, schedule, store
-from airlean.cli import formatting as cli_fmt
 from airlean.hunt import verify as V
 from airlean.tools import versions
 
