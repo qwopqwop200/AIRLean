@@ -36,6 +36,8 @@ def sched(tmp_path, monkeypatch, notes):
     """A private results folder and GPU lock, a fixed host, no notifications."""
     monkeypatch.setattr(S, "home", lambda: tmp_path / "sched")
     monkeypatch.setattr(cli, "host_environment", lambda: HOSTENV)
+    from airlean.cli import formatting as cli_fmt
+    monkeypatch.setattr(cli_fmt, "host_environment", lambda: HOSTENV)
     monkeypatch.setenv("AIRLEAN_GPU_LOCK", str(tmp_path / "gpu.lock"))
     return tmp_path
 

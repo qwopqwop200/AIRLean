@@ -21,7 +21,7 @@ def ruleIds : List (String × String) := [
   ("misaligned", "LangRef load/store: an address below the stated `align` is UB"),
   ("race-threadgroup", "MSL memory model: conflicting non-atomic accesses of one threadgroup with no barrier in between (race-free epochs are schedule independent: lean/AIRLean/Model/Epoch.lean)"),
   ("race-device", "MSL memory model: conflicting non-atomic accesses of different threadgroups with no happens-before order (release/acquire atomics or fences)"),
-  ("race-relaxed-flag", "MSL memory model: relaxed atomics do not order plain accesses; weak message passing MEASURED on M4 (docs/apple-gpu.md 2)"),
+  ("race-relaxed-flag", "MSL memory model: relaxed atomics do not order plain accesses; weak message passing MEASURED on M4 Pro (docs/apple-gpu.md 2)"),
   ("race-texture", "MSL memory model: conflicting texture accesses of one threadgroup at the same texel with no mem_texture barrier in between (MSL 6.10.1)"),
   ("barrier-divergence", "MSL threadgroup_barrier: every thread of the threadgroup must execute the same barrier (lean/AIRLean/Model/Barriers.lean)"),
   ("simdgroup-barrier-divergence", "MSL simdgroup_barrier: every lane of a SIMD-group must execute the same simdgroup_barrier (MSL 6.10.1)"),
@@ -36,17 +36,17 @@ def ruleIds : List (String × String) := [
   ("infinite-loop", "the thread's registers repeat at a block entry while the loop reads only memory no thread writes, so it never exits; without side effects such a loop is also UB (LangRef mustprogress)"),
   ("tensor-op-scope", "MetalPerformancePrimitives (MPPTensorOpsMatMul2d.h): UB when the SIMD-groups dispatched do not match the tensor operation's execution_simdgroups<N>"),
   ("tensor-op-uniform", "MetalPerformancePrimitives (MPPTensorOpsMatMul2d.h): every thread of a tensor operation's execution scope must enter the run"),
-  ("grid-axis-wrap", "MEASURED on M4: the thread count along a grid axis wraps modulo 2^32 and the other threadgroups never run, with no error (docs/apple-gpu.md 6)"),
-  ("launch-threads", "MEASURED on M4: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6)"),
-  ("launch-tg-memory", "MEASURED on M4: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6)"),
-  ("dispatch-race", "Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 (docs/apple-gpu.md 6)"),
-  ("dispatch-race-war-waw", "dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by eval/research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0)"),
+  ("grid-axis-wrap", "MEASURED on M4 Pro: the thread count along a grid axis wraps modulo 2^32 and the other threadgroups never run, with no error (docs/apple-gpu.md 6)"),
+  ("launch-threads", "MEASURED on M4 Pro: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6)"),
+  ("launch-tg-memory", "MEASURED on M4 Pro: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6)"),
+  ("dispatch-race", "Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 Pro (docs/apple-gpu.md 6)"),
+  ("dispatch-race-war-waw", "dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 Pro by eval/research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0)"),
   ("host-race", "Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 1.1.0)"),
   ("unwritten-read", "MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 1.1.0)"),
   ("gpu-error", "Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers"),
-  ("gpu-interp-mismatch", "MEASURED on M4: the GPU's result, the same in every run, differs from the Lean evaluator (which models M4 float rounding, flush and math tables) on the same AIR with exact inputs"),
+  ("gpu-interp-mismatch", "MEASURED on M4 Pro: the GPU's result, the same in every run, differs from the Lean evaluator (which models M4 Pro float rounding, flush and math tables) on the same AIR with exact inputs"),
   ("format-signature", "MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8)"),
-  ("misaligned-merged-load", "MEASURED on M4: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)")]
+  ("misaligned-merged-load", "MEASURED on M4 Pro: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4)")]
 
 /-- The ids of `ruleIds`. -/
 def ruleIdList : List String := ruleIds.map (·.1)

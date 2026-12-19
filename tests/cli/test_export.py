@@ -246,7 +246,7 @@ def test_run_py_infers_a_read_past_the_end_only_for_a_deterministic_kernel(monke
     A kernel whose result varies on its own (atomics: no repeat check; or a race the repeat
     check saw) can match that pattern by chance, so it gives no oob-read; a write past the end
     (the bytes there changed) is a fact for any kernel."""
-    from airlean.repro import bundle_run as R
+    from airlean import bundle_run as R
 
     def runs(*hashes, pad=()):
         return [{"error": None, "logs": [], "hashes": {"b0": h}, "pad_changed": list(pad)} for h in hashes]

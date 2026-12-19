@@ -300,7 +300,7 @@ def test_pre_offset_exactness_and_samplers_and_before_key():
 
 def test_bundle_run_masks_pointer_fixup_bytes():
     """Repro bundle hashing masks pointer_fixups bytes so per-run GPU addresses do not look racy."""
-    from airlean.repro import bundle_run
+    from airlean import bundle_run
 
     L = {
         "bindings": [{"index": 0, "buffer": "b0", "offset": 8, "length": 16}],

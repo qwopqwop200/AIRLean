@@ -12,6 +12,7 @@ from airlean import cli
 from airlean.hunt import builds as B
 from airlean.hunt import diff as D
 from airlean.hunt import report, schedule, store
+from airlean.cli import formatting as cli_fmt
 from airlean.hunt import verify as V
 from airlean.tools import versions
 
@@ -22,6 +23,7 @@ HOSTENV = {"macos_build": "27C5", "metal_compiler": "32023.922", "airlean_commit
 def hunt_env(tmp_path, monkeypatch):
     monkeypatch.setattr(B, "ROOT", tmp_path / "hunt")
     monkeypatch.setattr(cli, "host_environment", lambda: HOSTENV)
+    monkeypatch.setattr(cli_fmt, "host_environment", lambda: HOSTENV)
     monkeypatch.setattr(versions, "results", lambda *p: tmp_path.joinpath("results", *p))
     monkeypatch.setattr(store, "results", lambda *p: tmp_path.joinpath("results", *p))
     monkeypatch.setattr(D, "results", lambda *p: tmp_path.joinpath("results", *p))
