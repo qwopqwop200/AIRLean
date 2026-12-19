@@ -12,7 +12,7 @@ from pathlib import Path
 
 import numpy as np
 
-from research.harness import gpu
+from eval.research.harness import gpu
 
 SRC = (Path(__file__).resolve().parents[2] / "tests/kernels/sem_sync.metal").read_text()
 rng = np.random.default_rng(99)

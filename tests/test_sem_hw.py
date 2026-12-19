@@ -2,7 +2,7 @@
 
 Each case compiles one MSL kernel to AIR, runs that AIR on the real GPU (airlean.gpu.runner)
 and in the interpreter (sem_ref), and requires identical output bytes. The facts behind
-them are measured by research/probes (see docs/apple-gpu.md):
+them are measured by eval/research/probes (see docs/apple-gpu.md):
 
 * fmin / fmax: NaN loses, fp32 operands compared with denormals flushed, result unflushed,
   ties (+0/-0, denormal vs zero) return the second operand (a constant first operand is moved

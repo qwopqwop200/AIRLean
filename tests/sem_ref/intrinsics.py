@@ -119,7 +119,7 @@ def _float_wrap(C, kind, f64fn, nargs):
 
 def _hw_minmax(C, ins, kind, is_max):
     """fmin / fmax as Apple GPUs compute them (MEASURED on M4 Pro, docs/apple-gpu.md, probe
-    research/probes/fp.py and tests/test_sem_hw.py): a NaN operand loses; fp32 operands are
+    eval/research/probes/fp.py and tests/test_sem_hw.py): a NaN operand loses; fp32 operands are
     compared after flushing denormals (the compare honours FTZ) but the selected operand is
     returned unchanged (no flush of the result); on a tie (equal after the flush, including
     +0 / -0) the second operand is returned. The GPU back end moves a constant first operand

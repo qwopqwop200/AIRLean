@@ -1,4 +1,4 @@
-"""Exit codes (docs/exit-codes.md): one test per code and per precedence rule."""
+"""Exit codes (docs/usage.md#exit-codes): one test per code and per precedence rule."""
 import types
 
 import pytest

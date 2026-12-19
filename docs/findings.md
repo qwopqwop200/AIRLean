@@ -27,7 +27,7 @@ guards](#tier-guards-airleanfindingspy)); otherwise it is SUSPECT with `details.
 design](#suspect-by-design).
 
 Only CONFIRMED and DEFINITE findings count as bugs: they are printed by default and give exit
-status 1 ([exit-codes.md](exit-codes.md); `--fail-on` chooses the tiers). SUSPECT findings are
+status 1 ([exit-codes.md](usage.md#exit-codes); `--fail-on` chooses the tiers). SUSPECT findings are
 printed with `--all`.
 
 ## What to do with a finding
@@ -258,7 +258,7 @@ stage D and the Python producers can emit is in it (the ids the finder and stage
 | `launch-threads` | MEASURED on M4: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6) |
 | `launch-tg-memory` | MEASURED on M4: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6) |
 | `dispatch-race` | Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 (docs/apple-gpu.md 6) |
-| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0) |
+| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by eval/research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0) |
 | `host-race` | Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 1.1.0) |
 | `unwritten-read` | MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 1.1.0) |
 | `gpu-error` | Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers |

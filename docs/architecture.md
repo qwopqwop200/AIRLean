@@ -37,7 +37,7 @@ in the macOS arm64 wheel, located and checked by `airlean/leanexe.py`; 8 of thos
 seal records to `AIRLEAN_SEAL_LOG`, plus 11 auxiliary test/diagnostic executables). Every CONFIRMED
 or DEFINITE finding is decided by one of the 12 runtime Lean 4 executables. There is no Python form
 of those rules and no switch: a finding no executable decides is SUSPECT, and a missing or stale
-executable stops the run with exit 4 ([exit-codes.md](exit-codes.md)). Every `run_pipeline` run and
+executable stops the run with exit 4 ([exit-codes.md](usage.md#exit-codes)). Every `run_pipeline` run and
 every non-pipeline confirmation path (`large-stride`, `targets.triage`, `ggml_audit`, `random-ops`,
 `layout-mismatch`, `bench.run_fixture`, `export.interpreter`) verifies verdict seal records
 (`AIRLEAN_SEAL_LOG`, `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are
@@ -150,7 +150,7 @@ Analysis:
 | `airlean/sampling.py`, `airlean/runopts.py`, `airlean/findtext.py` | Stage B's threadgroup sample; the run options and result (plain data); the message texts the finder and the test reference share. |
 | `airlean/monitorlean.py` | Writes a launch as a launch directory and asks `monitorcheck` for the tiers of its DEFINITE findings. |
 | `airlean/verify.py` | Witness certificates (`--witness`, `airlean verify`) and the witness replay of stage B findings by `airlean-check`. |
-| `airlean/symb/` | Stage C's drivers: Lean searches and proves (`leaneval --symb`); Python writes the launch and turns the answer into findings. `bv.py` holds the terms size-mode contracts are written in ([symbolic.md](symbolic.md)). |
+| `airlean/symb/` | Stage C's drivers: Lean searches and proves (`leaneval --symb`); Python writes the launch and turns the answer into findings. `bv.py` holds the terms size-mode contracts are written in ([symbolic.md](analyses.md#symbolic-execution-stage-c-airleansymb)). |
 | `airlean/diffexec.py` | Stage D: the GPU's output against Lean's reference run on the same AIR (`gpu-interp-mismatch`). |
 | `airlean/hazard/` | Inter-dispatch checks on the events file. `trace` (the events model), `lean` (asks `hazardcheck`, which builds the ordering, enumerates the unordered pairs and decides every tier), `access` (access sets from `leaneval`, conflicts), `bindings` (binding modes from the AIR), `races`, `host`, `launch`, `gpu_error`, `unwritten`, `order` (`Pair` dataclass shared by the ordering and performance notes), `replay` (GPU confirmation in a worker process). |
 | `airlean/apicheck.py`, `airlean/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/ApiCheck.lean`); the live validation run. |
@@ -163,7 +163,7 @@ Analysis:
 | `airlean/covcheck.py` | The per-launch facts of the coverage block, counted by `coveragecheck`. |
 | `airlean/nan.py`, `airlean/precision.py`, `airlean/nanlean.py` | `airlean nan-origin` and `analyze --precision`; their searches run in `leaneval --births` / `--precision` and `nancheck` decides. |
 | `airlean/overflow.py` | `python -m airlean.overflow`: the 32-bit index overflow analysis, run by `overflowcheck` ([overflow.md](overflow.md)). |
-| `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([prove.md](prove.md)). |
+| `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([prove.md](analyses.md#prove-mode-airlean-prove)). |
 | `airlean/leanexe.py` | Finds each Lean executable and checks it is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, executables and `libleanshared.dylib`); keeps one process per executable per run. |
 | `airlean/cache.py`, `airlean/journal.py`, `airlean/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
 | `airlean/canary.py`, `airlean/assumptions.py`, `airlean/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |

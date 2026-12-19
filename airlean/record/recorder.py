@@ -251,7 +251,7 @@ GRACE_SECONDS = 5.0        # SIGTERM -> SIGKILL at the time limit; also the wait
 
 @dataclass
 class ProgramStatus:
-    """How the recorded program ended (docs/exit-codes.md)."""
+    """How the recorded program ended (docs/usage.md#exit-codes)."""
     returncode: int            # Popen convention: -N when killed by signal N
     timed_out: bool = False    # stopped at the time limit
     stderr_tail: str = ""      # the last TAIL_BYTES of its stderr

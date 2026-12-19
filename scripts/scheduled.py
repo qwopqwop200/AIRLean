@@ -137,7 +137,7 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
     return [
         Job("apple", "toolchain", "on each macOS or Metal compiler update: Apple sentinel, hardware facts drift, back-end differential", [
             Chunk("doctor --probes", _airlean("doctor", "--probes"), gpu=True, timeout=900),
-            Chunk("hardware facts drift", [PY, str(REPO / "research" / "run_probes.py"), "--compare", "--fast"],
+            Chunk("hardware facts drift", [PY, str(REPO / "eval" / "research" / "run_probes.py"), "--compare", "--fast"],
                   gpu=True, timeout=1800, show=10),
             Chunk("airsmith seeds from 0", _script("airsmith_run.py", "fuzz", "--minutes", "30", "--seed", "0",
                                                    "--max-load", L, "--out",

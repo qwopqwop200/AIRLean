@@ -12,13 +12,12 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
   llama.cpp), and native project recipes (`swift test`, `xcodebuild`, `cargo test`, CMake/`ctest`)
 - [api.md](api.md): the Python API (`airlean.check`, `airlean.capture`), the pytest plugin,
   and the recorder's C functions
-- [prove.md](prove.md): prove a kernel against a specification for all inputs (`airlean prove`)
 - [findings.md](findings.md): the tiers, the false-positive rules, and what to do with a finding
 - [compat.md](compat.md): tested chips, macOS, Python, and libraries; what stays stable
 
 ## Contracts & formats
 
-- [exit-codes.md](exit-codes.md): exit statuses and their precedence
+- [usage.md#exit-codes](usage.md#exit-codes): exit statuses and their precedence
 - [recording-format.md](recording-format.md): on-disk recording format specification
 - [schema/findings-v1.json](schema/findings-v1.json): JSON schema for `--json` findings
 - [schema/doctor-v1.json](schema/doctor-v1.json): JSON schema for `airlean doctor --json`
@@ -33,7 +32,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 - [architecture.md](architecture.md): design, pipeline stages, file map, and trust base
 - [lean.md](lean.md): what the Lean 4 proofs guarantee, theorem tables, trust base, and axioms
-- [symbolic.md](symbolic.md): the symbolic all-threads stage (`--symbolic`)
+- [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`) and specification proving (`airlean prove`)
 - [overflow.md](overflow.md): the static 32-bit address-overflow audit
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 
@@ -41,7 +40,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 - [BUGS.md](../BUGS.md): public bug ledger and false-positive regression registry
 - [benchmark.md](benchmark.md): re-detection, held-out, and planted-defect benchmarks, validation,
-  reproduction levels, and library kernel coverage (`bench/` holds committed benchmark data)
+  reproduction levels, and library kernel coverage (`eval/bench/` holds committed benchmark data)
 - [developer.md](developer.md): developer commands, test markers, snapshots, hunt tools, and
   releasing checklist
 - [leandiff.md](leandiff.md): differential tests of the Lean evaluator

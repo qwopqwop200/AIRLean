@@ -39,7 +39,7 @@ See [docs/custom-kernels.md](../docs/custom-kernels.md) for checking your own cu
 ## Proof examples (`prove/`)
 
 Complete `.metal` kernels and `.spec` specifications for `airlean prove`
-(see [docs/prove.md](../docs/prove.md)):
+(see [docs/prove.md](../docs/analyses.md#prove-mode-airlean-prove)):
 
 | Kernel | Spec | Expected | Description |
 |---|---|---|---|

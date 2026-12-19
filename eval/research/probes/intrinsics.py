@@ -14,7 +14,7 @@ import struct
 
 import numpy as np
 
-from research.harness import gpu
+from eval.research.harness import gpu
 
 INTR_SRC = r"""
 #include <metal_stdlib>

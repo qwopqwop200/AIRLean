@@ -1,8 +1,8 @@
 """Registry of hardware assumptions.
 
 Every measured fact about Apple GPUs that the interpreter or an oracle relies on, with where
-it came from: the probe result in research/results.json ("probe key/sub key", rerun with
-`research/run_probes.py`) and the section of docs/apple-gpu.md that explains it. Measured on
+it came from: the probe result in eval/research/results.json ("probe key/sub key", rerun with
+`eval/research/run_probes.py`) and the section of docs/apple-gpu.md that explains it. Measured on
 Apple M4 Pro, macOS 27.2, Metal toolchain 32023.922 (doctor.TESTED). Code that needs one of the
 values imports the constant from here (tests/test_assumptions.py checks the sources and that no
 module redefines a listed literal).
@@ -16,7 +16,7 @@ from dataclasses import dataclass
 class Fact:
     value: object
     what: str
-    results: tuple = ()     # research/results.json paths: "probe key/sub key/..."
+    results: tuple = ()     # eval/research/results.json paths: "probe key/sub key/..."
     docs: str = ""          # docs/apple-gpu.md section number ("4.10")
     literal: str = ""       # regex of a definition that must not appear outside this module
 

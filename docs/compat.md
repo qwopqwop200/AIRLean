@@ -124,7 +124,7 @@ contract) and adds no new contract surface.
 |---|---|---|---|
 | Command line: the user commands of `airlean --help` and their flags | the package version | [usage.md](usage.md) | the `cli` part of `tests/contracts/api-v1.json` |
 | pytest plugin options (`--airlean*`) | the package version | [api.md](api.md#pytest-plugin) | the `pytest` part of `tests/contracts/api-v1.json` |
-| [Exit codes](exit-codes.md) 0-4 and their precedence | the package version | [exit-codes.md](exit-codes.md) | `tests/test_contracts.py`, `tests/test_cli_exit.py` |
+| [Exit codes](usage.md#exit-codes) 0-4 and their precedence | the package version | [exit-codes.md](usage.md#exit-codes) | `tests/test_contracts.py`, `tests/test_cli_exit.py` |
 | Findings document (`--json`) | `schema_version` 1 | [schema/findings-v1.json](schema/findings-v1.json), [findings.md](findings.md) | `tests/contracts/findings-v1.json` |
 | Auxiliary JSON outputs (`doctor`, `explain`, `diff`, `stream`, `osv`, `diagnostics`) | `schema_version` 1 (`osv` follows the OSV standard `1.6.0`; additive-compatible in `1.x`) | `docs/schema/*-v1.json` | `tests/contracts/*-v1.json`, `tests/test_contracts.py` (Draft 2020-12 + backward-extension check) |
 | [Recording format](recording-format.md) | `format_version` 2.5 (2.x reads every older version) | [recording-format.md](recording-format.md) | `tests/contracts/recording-v2.json` and the corpus `tests/fixtures/formats/`, one recording per version |

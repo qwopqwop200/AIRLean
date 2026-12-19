@@ -95,7 +95,7 @@ is no Python form of the rules they decide and no switch to turn them off.
 [findings.md](findings.md#tier-guards-airleanfindingspy) has the rule and
 `tests/test_lean_tiers.py` the list of places that set a tier. Lean also searches in two places:
 stage B runs on the Lean evaluator ("The evaluator as a stage B finder"), and prove mode
-([prove.md](prove.md)) searches and decides in Lean. A search only proposes; the tier is the
+([prove.md](analyses.md#prove-mode-airlean-prove)) searches and decides in Lean. A search only proposes; the tier is the
 decider's.
 
 ### Deciders and what each rests on
@@ -167,7 +167,7 @@ Not by design, SUSPECT until the work is done ("Not done"):
 ### Tool failures (exit 4)
 
 A Lean decider never turns its own failure into a SUSPECT. The run stops with exit 4
-([exit-codes.md](exit-codes.md)) when:
+([exit-codes.md](usage.md#exit-codes)) when:
 - an executable the run needs is missing or not built from the current sources
   (`leanexe.require`, which names `airlean setup --lean`; in an installed wheel, its recorded
   hashes do not match);

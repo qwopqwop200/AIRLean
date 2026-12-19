@@ -61,7 +61,7 @@ A summary line on stderr counts kernels, accesses, reports, hidden reports, unde
 kernels with errors and accesses Lean proved clean. `--json` writes one JSON object per analysed
 kernel (summary fields plus its `reports` array of SUSPECT reports).
 A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit 4
-([exit-codes.md](exit-codes.md)).
+([exit-codes.md](usage.md#exit-codes)).
 
 ## Lean decides
 

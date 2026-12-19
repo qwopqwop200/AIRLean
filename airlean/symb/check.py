@@ -156,7 +156,7 @@ def concretize(d: Dispatch, spec: SymSpec, vals: dict) -> Dispatch:
 
 def _dump_dir():
     """AIRLEAN_SYMB_DUMP: the directory where leaneval writes every query of the search as a
-    symbcheck input (docs/symbolic.md), or None."""
+    symbcheck input (docs/analyses.md#symbolic-execution-stage-c-airleansymb), or None."""
     return os.environ.get("AIRLEAN_SYMB_DUMP") or None
 
 

@@ -64,7 +64,7 @@ WORK_PER_S = 1_000_000_000
 STEP_WORK = 45_000
 WALL_CAP = 4
 # AIRLEAN_SYMB_DUMP=DIR writes every solver query as a symbcheck query into DIR, with the
-# answer and time in its first line (docs/symbolic.md).
+# answer and time in its first line (docs/analyses.md#symbolic-execution-stage-c-airleansymb).
 DUMP_DIR = os.environ.get("AIRLEAN_SYMB_DUMP")
 _dumped = itertools.count()
 

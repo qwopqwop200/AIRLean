@@ -83,7 +83,7 @@ whose message gives the command to use. A program that is not found, or an inter
 recorder cannot enter (the system Python), is a usage error too.
 
 Exit status: 0 = no finding at the `--fail-on` tiers, 1 = at least one, 2 = usage error,
-3 = untrustworthy run, 4 = tool failure ([exit-codes.md](exit-codes.md)). Suppressed findings
+3 = untrustworthy run, 4 = tool failure ([exit-codes.md](#exit-codes)). Suppressed findings
 do not count.
 
 The options used most:
@@ -120,7 +120,7 @@ All options (`analyze` takes the same analysis options):
 | `--threadgroups all\|auto` | `all`: run every threadgroup until the time limit; `auto`: the grid's corners, its shape boundaries and a sample. Default: `all` for your own kernels (owner label `your kernel`), `auto` for the others |
 | `--max-per-kernel N` | Run stage B on at most N launch signatures per kernel and code: the first, the last and evenly spaced ones between (default: all, 2 with `--quick`). The others count as `not analysed: filtered` |
 | `--quick` | `--sem-time-limit 10 --max-per-kernel 2`, unless those are given, and disables the default stage D sample (like `--no-diffexec`) |
-| `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, `leaneval --symb`), on launches stage B ran only in part ([symbolic.md](symbolic.md)) |
+| `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, `leaneval --symb`), on launches stage B ran only in part ([symbolic.md](analyses.md#symbolic-execution-stage-c-airleansymb)) |
 | `--diffexec` | Run stage D (`airlean/diffexec.py`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels unless `--no-diffexec` or `--quick` is given |
 | `--no-diffexec` | Disable the default budget-limited stage D sample on risk-ordered launches |
 | `--diffexec-max N` | Launches compared by stage D with `--diffexec`, one per kernel and code (default 50) |
@@ -881,7 +881,7 @@ Proves that a kernel meets a specification for all inputs and thread schedules (
 refutes it with a counterexample (exit 1); exit 3 when neither was reached. It needs no program
 and no recording. A proof is a SAT certificate that Lean checks (`proveCheck`, with the CaDiCaL
 of the Lean toolchain). The specification language, the options and the limits are in
-[prove.md](prove.md).
+[prove.md](analyses.md#prove-mode-airlean-prove).
 
 ### `airlean rec` (`info`, `validate`, `rotate`, `pack`, `unpack`)
 
@@ -1379,7 +1379,7 @@ Run `airlean doctor --probes` first: it names most setup problems and their fix.
 | `fail  Lean deciders: ...` from `doctor`; exit 4 naming `airlean setup --lean` | The Lean executables are not built or are stale: run `airlean setup --lean` (needs elan). An installed package has them only from the macOS arm64 wheel |
 | `airlean: warning: ... is not a build AIRLean was tested on` | Your GPU family or macOS version is not in [compat.md](compat.md)'s tested list. Run `airlean doctor --probes`; if a probe fails, do not trust the results there |
 | "recorded 0 launches" and exit 3 "nothing was recorded" | The program did no GPU work, or the recorder was not injected: the system Python (`/usr/bin/python3`) and binaries with the hardened runtime ignore `DYLD_INSERT_LIBRARIES`. Use a Python from Homebrew, uv or conda. A `WARNING` line names GPU features the recorder does not capture (Metal 4 render and machine-learning encoders, GPU-encoded indirect command buffers) |
-| Exit 3 ("run not trustworthy: ...") | The program failed or was stopped, nothing was recorded or analysed, GPU work is known to be missing, the recording has gaps, or `--require-coverage` was not met. The stderr line says which ([Program status](#program-status), [exit-codes.md](exit-codes.md)). Findings still give exit 1 |
+| Exit 3 ("run not trustworthy: ...") | The program failed or was stopped, nothing was recorded or analysed, GPU work is known to be missing, the recording has gaps, or `--require-coverage` was not met. The stderr line says which ([Program status](#program-status), [exit-codes.md](#exit-codes)). Findings still give exit 1 |
 | Exit 4 ("tool failure: ...") | AIRLean could not do its job: a missing tool; a Lean executable that is not built, stale, crashed, timed out or gave an answer AIRLean cannot read; Lean refuting a DEFINITE stage B found (an AIRLean bug: report it); the worker pool died twice; a missed per-run canary (do not set `MTL_SHADER_VALIDATION*` or `MTL_DEBUG_LAYER*` yourself); a damaged recording (`airlean rec validate` says where); a metallib changed since recording. A crash of AIRLean itself is exit 4 too: `--debug` prints the traceback |
 | "not analysed: Apple code" | The kernel belongs to an Apple framework (MPS, MPSGraph). It was replayed under GPU validation only; `check --live-validation` also checks it in a second run, `--apple-air` also evaluates it; its findings are capped at SUSPECT ([Apple code](#apple-code)) |
 | "not analysed: tensor ops (OOB not checked)" | A Metal 4 tensor operation (MPP) outside the evaluator's preview `matmul2d` and `convolution2d` models ([apple-gpu.md](apple-gpu.md) section 7): MLX uses tensor ops on M5, PyTorch 2.15 and later on M4 too. GPU validation does not see their out-of-bounds accesses. The API fuzzer still covers these operations |
@@ -1422,7 +1422,7 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 
 ## FAQ
 
-- **Does exit 0 mean zero bugs?** No — it means no unsuppressed finding matched `--fail-on` (default `confirmed,definite`) in the analysed launches. Always inspect the [Coverage block](#coverage-block) and [exit-codes.md](exit-codes.md).
+- **Does exit 0 mean zero bugs?** No — it means no unsuppressed finding matched `--fail-on` (default `confirmed,definite`) in the analysed launches. Always inspect the [Coverage block](#coverage-block) and [exit-codes.md](#exit-codes).
 - **CONFIRMED vs DEFINITE vs SUSPECT?** `CONFIRMED` is directly observed on the Apple GPU and accepted by Lean; `DEFINITE` is proved by a Lean decider on exact (or taint-proved input-independent) inputs; `SUSPECT` is a lead whose zero-FP preconditions were not met ([findings.md](findings.md)).
 - **Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?** macOS SIP strips `DYLD_INSERT_LIBRARIES` from system binaries. Use uv/Homebrew/conda Python, or build native targets first and record the compiled binary ([custom-kernels.md](custom-kernels.md#native-project-recipes)).
 - **How do I record a signed `.app` bundle or hardened-runtime binary?** Pass `--resign-copy` to `airlean record` or `airlean check`: AIRLean ad-hoc re-signs a temporary copy without touching the original binary.
@@ -1430,6 +1430,73 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 - **How do I share a recording without leaking paths or weights?** Use `airlean rec pack run.jsonl --out run.pack.tar.gz --redact-weights`, and analyse untrusted packs with `airlean analyze --untrusted`.
 - **Telemetry / offline?** 100% offline with zero telemetry ([compat.md](compat.md#offline-operation-and-telemetry)).
 - **False positive at CONFIRMED or DEFINITE?** Treat it as an AIRLean bug and run `airlean report-fp REC.jsonl --fingerprint ID`.
+
+## Exit codes
+
+`airlean check` and `airlean analyze` exit with one of these codes. The first row that applies
+wins. `airlean record` exits 3 or 0 by the same rules for the program's status, an empty
+recording, or recording gaps (and 2 or 4 on usage/tool errors per the table). `airlean diff A.json B.json` exits 1 when an added finding or upward tier move lands
+in `--fail-on` (default `confirmed,definite`), 3 when `--fail-on-coverage-drop` is given and
+coverage regressed, 2 on usage or invalid JSON errors, and 0 otherwise.
+
+| Code | Meaning |
+|---|---|
+| 2 | Usage error: unknown command or flag, unknown name, bad argument, a bad configuration or suppression file or `AIRLEAN_CACHE_MAX_GB`, a recording that does not exist, or a program that cannot run under the recorder (a script named without its interpreter, as in `airlean check prog.py`; a command not found; a SIP-protected or hardened-runtime executable such as `/usr/bin/python3`). Nothing was analysed |
+| 1 | At least one finding in the `--fail-on` tiers (comma-separated set; default `confirmed,definite`; `--fail-on confirmed,definite,suspect` adds SUSPECT, `--fail-on confirmed` keeps only CONFIRMED). A finding the suppression file matches does not count ([usage.md](#suppression-file)) |
+| 4 | AIRLean could not do its job: a needed tool is missing (the Metal toolchain when a recorded kernel source must be compiled); a Lean executable that decides a verdict is not built or is stale (`airlean setup --lean` builds them in a checkout, `airlean doctor` lists them; an installed package has them only from the macOS arm64 wheel, and only when they match the Lean sources it carries), or it crashed, timed out, answered with an error or gave an answer AIRLean cannot read; a CONFIRMED or DEFINITE finding has no matching Lean seal record (`seal.verify_seals`); Lean refutes a DEFINITE stage B found (an AIRLean bug: the witness replay or the taint monitor disagrees with the evaluator); stage B's worker pool died twice (it is retried once), the symbolic stage or the inter-dispatch checker could not run, a per-run canary was missed (the GPU validation layer or the ordering checker did not report a planted bug; [usage.md](#per-run-canaries)), the recording is damaged or of a newer major format, a metallib changed since it was recorded |
+| 3 | The recorded run is not trustworthy as a whole: the program exited nonzero, was killed by a signal, or hit `--timeout`; AIRLean was interrupted (Ctrl-C or SIGTERM; in stage B the findings so far are still reported, [usage.md](#program-status)); nothing was recorded (unless `--allow-empty`); none of the recorded launches was analysed (with `--no-sem`: no GPU replay of stage A completed); GPU work is known to be missing (a process that did GPU work crashed or was killed before the recorder's exit line, a child process ran without the recorder, the recorder was loaded after the program started, or the program used GPU features the recorder sees but does not record: Metal 4 render and machine-learning encoders, indirect commands it did not see encoded); a child left out on purpose by `MTLREC_CHILDREN` is named in the coverage block instead ([usage.md](#program-status)); the recorder could not write some lines, or the recording has gaps (lines lost, [recording-format.md](recording-format.md#reader-policy)); or fewer launches were fully analysed than `--require-coverage` asks for; or `--budget` was exhausted before analysis finished |
+| 0 | None of the above |
+
+Code 1 wins over recorded in-run `tool_failures` (worker pool retries, symbolic stage,
+inter-dispatch checker, per-run canary, witness-replay disagreement) and code 3 because a GPU bug
+can be what crashed the program. Errors that raise `ToolError` and abort the run directly (a
+missing, stale, or crashed Lean decider, a failed seal check, a damaged or changed recording, or
+an unexpected AIRLean crash) stop the run at once with exit 4, whatever was found. Ctrl-C or
+SIGTERM outside stage B (or a second interrupt while reporting stage B) exits 3 immediately. The
+tool-failure and untrustworthy-run notes are still printed on stderr, one line each
+(`airlean: tool failure: ...`, `airlean: run not trustworthy: ...`), after every other line. A
+run that exits 3 ends with `airlean: exit 3, this result cannot be trusted: ...`.
+
+Every error is one line on stderr (`airlean: error: ...` for code 2, `airlean: tool failure: ...`
+for code 4). An unexpected crash of AIRLean itself exits 4, never 1. `--debug`, before or after
+the command name, also prints the traceback.
+
+Code 0 does not mean the program is free of bugs, and AIRLean never calls a run "clean". The
+summary says "no findings in N of M launches": M launches were recorded, and N counts only the
+launches whose every threadgroup stage B ran with exact inputs. With SUSPECT findings
+it says "no CONFIRMED/DEFINITE findings in N of M launches". The coverage block printed above it
+(and in the report and the `--json` file) says what happened to the other launches; see
+[usage.md](#coverage-block).
+
+`--require-coverage FRACTION` turns a run with N/M below FRACTION into code 3, for CI. Without
+it a sound partial run exits 0: PyTorch programs almost always have launches the evaluator
+does not support, and code 3 on every such run would teach users to ignore it.
+
+The codes and their precedence are frozen: a new code or a new order would need a new major
+version ([compat.md](compat.md#stability)). New causes of an existing code may be added. The
+code is computed in one place, `airlean/errors.py`.
+
+### Other commands
+
+| Command | Codes | Meaning |
+|---|---|---|
+| `airlean kernel` | `0`, `1`, `2`, `3`, `4` | Same precedence as `check`/`analyze` for single-kernel or `--batch` runs |
+| `airlean doctor` | `0`, `4` | `0` when all required checks pass (`warn` stays `0`); `4` when any required check fails |
+| `airlean verify` | `0`, `1`, `2`, `3`, `4` | `0` when every certificate replays and passes; `1` if refuted; `3` if unchecked; `2`/`4` on usage/tool error |
+| `airlean osv check` | `0`, `1`, `2`, `4` | `1` when `--fail-on-match` is set and an installed library matches a known bug; `0` otherwise; `2`/`4` on usage/tool error |
+| `airlean stream` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the analysed rotated segments |
+| `airlean merge` | `0`, `1`, `2`, `3`, `4` | Same precedence as `analyze` across the merged shard documents (`3` when no launches were analysed) |
+| `airlean selftest` | `0`, `1`, `2`, `4` | `0` when all self-test cases match; `1` when a verdict differs; `2`/`4` on usage/tool error |
+| `airlean prove` | `0`, `1`, `2`, `3`, `4` | `0` on `PROVED`; `1` on `REFUTED`; `3` on `UNKNOWN` / resource limit; `2`/`4` on usage/tool error |
+| `airlean rec validate` | `0`, `2`, `3`, `4` | `0` valid; `3` incomplete (gaps/missing exit lines); `4` corrupt; `2` usage error |
+| `airlean nan-origin` | `0`, `1`, `2`, `3`, `4` | `1` when a NaN/Inf origin launch is found; `0` when none; `2`/`3`/`4` on usage/untrusted/tool error |
+| `airlean report`, `explain`, `export`, `report-fp`, `perf`, `diagnose`, `clean`, `completion` | `0`, `2`, `4` | `0` on success (`perf`/`diagnose` are non-tiered and never exit 1); `2` usage error; `4` tool error |
+
+Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
+(mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
+at the baseline's level; `action.yml` with `require-gpu: "true"` outputs `exit-code=3` when only
+the GPU check fails (a runner without an Apple GPU cannot provide Stage A GPU coverage), while any
+non-GPU `airlean doctor` failure exits with `doctor`'s own code `4`.
 
 ## Environment variables
 
@@ -1468,7 +1535,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_GGML_SRC` | llama.cpp checkout with a Metal build in `build/` (default `<out>/build/llama.cpp-b13115`) | not used |
 | `AIRLEAN_CANARY_BREAK` | `validation`: start the GPU validation canary's worker without the validation layer, to test that a missed canary exits 4 | used |
 | `AIRLEAN_LEANDIFF` | A folder: under pytest (`tests/conftest.py`), every launch the reference interpreter of the tests runs is also exported there as a differential test case for the Lean evaluator ([leandiff.md](leandiff.md)). For AIRLean's own testing | used |
-| `AIRLEAN_SYMB_DUMP` | A folder: the symbolic engine writes every solver query there as a `symbcheck` input file (`.q`) with the search's answer and time in its first line ([symbolic.md](symbolic.md#queries-for-lean)). For AIRLean's own testing | used |
+| `AIRLEAN_SYMB_DUMP` | A folder: the symbolic engine writes every solver query there as a `symbcheck` input file (`.q`) with the search's answer and time in its first line ([symbolic.md](analyses.md#queries-for-lean)). For AIRLean's own testing | used |
 | `AIRLEAN_VERDICT_DUMP` | A file to which every verdict-rule request (tier guards, preview gate, known-bug labels, stage A and D tiers, the lint, GPU observations) is appended as one JSON line ([lean.md](lean.md)). For AIRLean's own testing | used |
 | `AIRLEAN_SEAL_LOG` | Set internally by `analyze.run_pipeline` to a per-run temporary JSONL file where Lean deciders append verdict seal records verified by `verdictcheck` (`verify_seals`) before the report is returned. Do not set it yourself | overwritten |
 | `AIRLEAN_VENVS` | Folder of the extra interpreters (default `out/venvs` of the checkout; in a git worktree, of the main checkout) | not used |

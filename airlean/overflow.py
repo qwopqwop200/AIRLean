@@ -473,7 +473,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     for inp in a.inputs:
         if not Path(inp).exists():
-            ap.error(f"{inp}: no such file")     # exit code 2 (docs/exit-codes.md)
+            ap.error(f"{inp}: no such file")     # exit code 2 (docs/usage.md#exit-codes)
     rx = re.compile(a.kernel) if a.kernel else None
     try:
         return _main(a, rx)

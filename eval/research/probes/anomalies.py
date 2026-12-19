@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from research.harness import gpu
+from eval.research.harness import gpu
 
 SRC = r"""
 #include <metal_stdlib>
@@ -124,7 +124,7 @@ def _minmax_inputs(c, n=4096):
 def _ref(vals, bf):
     v = np.asarray(vals, np.float32)
     if bf:
-        from research.probes.fp import bf16_from_f32, ftz32
+        from eval.research.probes.fp import bf16_from_f32, ftz32
         return (bf16_from_f32(ftz32(v)).view(np.uint32) >> 16).astype(np.uint16)
     return v.astype(np.float16).view(np.uint16)
 

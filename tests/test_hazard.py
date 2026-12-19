@@ -386,9 +386,9 @@ def test_observed_unordered_table():
 @pytest.mark.gpu
 @pytest.mark.parametrize("direction", ["RAW", "WAR", "WAW"])
 def test_observed_unordered_on_this_gpu(direction):
-    """The measurement behind OBSERVED_UNORDERED (research/probes/hazards.py `ordering`), 5 runs
+    """The measurement behind OBSERVED_UNORDERED (eval/research/probes/hazards.py `ordering`), 5 runs
     per ordered control (never overlap); up to 30 per relation marked True (overlaps)."""
-    from research.probes import hazards as P
+    from eval.research.probes import hazards as P
     cfgs = {"concurrent": ("concurrent-encoder", False), "two-cbs": ("cross-command-buffer", True),
             "two-queues": ("cross-queue", True), "serial": (None, True),
             "concurrent+barrier": (None, True), "two-cbs+event": (None, True)}

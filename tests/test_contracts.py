@@ -326,10 +326,10 @@ def test_pytest_plugin_options_are_frozen():
 # --------------------------------------------------------------------------- exit codes
 
 def test_exit_codes_are_frozen():
-    """Decision D1: the codes, their order of precedence and docs/exit-codes.md's table."""
+    """Decision D1: the codes, their order of precedence and docs/usage.md#exit-codes's table."""
     from airlean import errors
     assert (errors.OK, errors.FINDINGS, errors.USAGE, errors.UNTRUSTED, errors.TOOL) == (0, 1, 2, 3, 4)
-    doc = (REPO / "docs/exit-codes.md").read_text()
+    doc = (REPO / "docs/usage.md").read_text().split("\n## Exit codes\n", 1)[1].split("\n## ", 1)[0]
     assert [int(c) for c in re.findall(r"^\| (\d) \|", doc, re.M)] == [2, 1, 4, 3, 0]
 
 

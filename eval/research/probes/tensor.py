@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from research.harness import gpu
+from eval.research.harness import gpu
 
 SRC = r"""
 #include <metal_stdlib>

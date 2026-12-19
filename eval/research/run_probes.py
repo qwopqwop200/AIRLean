@@ -1,14 +1,14 @@
-"""Run hardware probes and write or compare against research/results.json.
+"""Run hardware probes and write or compare against eval/research/results.json.
 
-    .venv/bin/python research/run_probes.py                     # all probes (~5-10 min on M4 Pro)
-    .venv/bin/python research/run_probes.py fp oob              # a subset (updates results.json)
-    .venv/bin/python research/run_probes.py --compare --fast    # drift check vs results.json
+    .venv/bin/python eval/research/run_probes.py                     # all probes (~5-10 min on M4 Pro)
+    .venv/bin/python eval/research/run_probes.py fp oob              # a subset (updates results.json)
+    .venv/bin/python eval/research/run_probes.py --compare --fast    # drift check vs results.json
 
 Each probe group runs in its own process (research.harness.run_isolated) so that a GPU fault
 or hang in one cannot affect the others; OOB / misaligned groups also run under Metal shader
-validation. Results are merged into research/results.json together with machine info.
+validation. Results are merged into eval/research/results.json together with machine info.
 
-With ``--compare``, ``research/results.json`` is never modified. Each probe output is compared
+With ``--compare``, ``eval/research/results.json`` is never modified. Each probe output is compared
 against the baseline; any drift reports the dependent ``airlean.assumptions.REGISTRY`` facts,
 ``docs/apple-gpu.md`` sections, and Lean rule ids, and exits with status 1.
 """
@@ -27,7 +27,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 from airlean.assumptions import REGISTRY  # noqa: E402
-from research.harness import run_isolated  # noqa: E402
+from eval.research.harness import run_isolated  # noqa: E402
 
 # (result key, module, function, kwargs, validation, timeout s)
 PROBES = [
@@ -236,7 +236,7 @@ def compare_results(
     *,
     probe_keys: Iterable[str] | None = None,
 ) -> list[dict]:
-    """Compare measured ``current`` probe results against ``baseline`` (``research/results.json``).
+    """Compare measured ``current`` probe results against ``baseline`` (``eval/research/results.json``).
 
     Returns a list of drift records, each naming ``path``, ``probe``, ``facts``, ``rules``,
     ``docs``, ``baseline``, and ``current``. An empty list means all checked facts match.
@@ -295,11 +295,11 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("select", nargs="*", help="probe keys or module names to run")
     ap.add_argument("--compare", action="store_true",
-                    help="compare against --baseline instead of updating research/results.json")
+                    help="compare against --baseline instead of updating eval/research/results.json")
     ap.add_argument("--fast", action="store_true",
                     help="select the fast deterministic fact probes (for scheduled drift checks)")
     ap.add_argument("--baseline", type=Path, default=HERE / "results.json",
-                    help="baseline results JSON for --compare (default: research/results.json)")
+                    help="baseline results JSON for --compare (default: eval/research/results.json)")
     a = ap.parse_args(argv)
 
     sel = set(a.select)

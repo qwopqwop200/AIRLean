@@ -26,7 +26,7 @@ Every fact carries a tag:
 
 | Tag | Meaning and how to re-check |
 |---|---|
-| MEASURED | Measured on an Apple M4 Pro (Apple9 family), macOS 27.2, Metal toolchain 32023.922. The evidence column names either a probe whose result is committed in `research/results.json` (re-run with `.venv/bin/python research/run_probes.py GROUP`, e.g. `fp` or `execution.lockstep`; each group runs in its own process, the OOB and misalignment groups also under shader validation; harness `research/harness.py`), or a GPU test (re-run with `.venv/bin/python -m pytest -m gpu FILE`). |
+| MEASURED | Measured on an Apple M4 Pro (Apple9 family), macOS 27.2, Metal toolchain 32023.922. The evidence column names either a probe whose result is committed in `eval/research/results.json` (re-run with `.venv/bin/python eval/research/run_probes.py GROUP`, e.g. `fp` or `execution.lockstep`; each group runs in its own process, the OOB and misalignment groups also under shader validation; harness `eval/research/harness.py`), or a GPU test (re-run with `.venv/bin/python -m pytest -m gpu FILE`). |
 | MEASURED (one-off) | Measured once with a script that is not committed. Stated without the counts; treat it as weaker evidence. |
 | DOCUMENTED | Apple documentation: the MSL specification v4.1, the Metal Feature Set Tables, or a WWDC talk. |
 | REVERSE-ENGINEERED | Third-party work: Asahi Linux / Mesa `src/asahi`, dougallj's applegpu, Philip Turner's metal-benchmarks, or a paper. |
@@ -34,7 +34,7 @@ Every fact carries a tag:
 
 The facts code relies on (SIMD width, launch and threadgroup-memory limits, the udiv threshold,
 the grid wrap, ...) are registered in [airlean/assumptions.py](../airlean/assumptions.py), each
-with its `research/results.json` entry and its section here. Code imports the constants from
+with its `eval/research/results.json` entry and its section here. Code imports the constants from
 there; `tests/test_assumptions.py` checks that every source exists and that no module redefines
 a registered constant.
 
@@ -146,7 +146,7 @@ while the other threads stress the memory system (`memory.message_passing`,
 | store buffering with seq_cst fences | 0 |
 | device write by SIMD-group 0, read by SIMD-group 1 of the **same** threadgroup after `threadgroup_barrier` (`mem_none`, `mem_device` or `mem_threadgroup`) | 0 stale |
 
-The exact counts are in `research/results.json`. The writer-only fence row reads 0 here but does
+The exact counts are in `eval/research/results.json`. The writer-only fence row reads 0 here but does
 not synchronise by the spec; see below.
 
 Device-wide synchronisation patterns (`memory.sync_patterns`, kernels in
@@ -256,7 +256,7 @@ silent; the message says so.
 | 4-byte atomics at +1, +2 or +3 update bytes 0..3; at +6, bytes 4..7. | MEASURED | same |
 | Shader validation reports none of these. | MEASURED | `atomics.misaligned_validation` |
 | Hardware rounds addresses down to the access alignment. | REVERSE-ENGINEERED (applegpu `device_load`) | |
-| A vector load whose elements are aligned but whose vector is not is compiled differently by context: a single `half4` load at +2 bytes returns the right elements, but four consecutive `half4` loads in an unrolled loop are merged, and the merged load rounds the address down to 4 bytes (+2 reads +0, +6 reads +4). | MEASURED | `research/probes/misaligned_merged_loads.py` |
+| A vector load whose elements are aligned but whose vector is not is compiled differently by context: a single `half4` load at +2 bytes returns the right elements, but four consecutive `half4` loads in an unrolled loop are merged, and the merged load rounds the address down to 4 bytes (+2 reads +0, +6 reads +4). | MEASURED | `eval/research/probes/misaligned_merged_loads.py` |
 
 **AIRLean:** an access below its element's natural alignment is a silent wrong-address access:
 DEFINITE `misaligned`. An access whose elements are naturally aligned (a `half4` at +2, a
@@ -579,7 +579,7 @@ triggers depends on the rest of the kernel (`bfloat(cf)` wrong while `bfloat(cf*
 `bfloat(carr[1])` and a function constant were right; the same line right in another kernel).
 
 **AIRLean:** this is back-end behaviour, not hardware semantics; AIR-level analysis cannot see it
-(assumption A-BACK, [architecture.md](architecture.md)). Reproducer: `research/probes/anomalies.py`.
+(assumption A-BACK, [architecture.md](architecture.md)). Reproducer: `eval/research/probes/anomalies.py`.
 
 ### 4.9 SIMD-group reductions and prefix operations
 
@@ -811,7 +811,7 @@ the GPU's measured tables (`--math`).
 
 ### 4.18 Metal 4.1 packed numeric formats (FP8, FP4, UE8M0) and MX `matmul2d`
 
-Measured on Apple M4 Pro with Metal 4.1 (`research/probes/packed.py`, `packed.numerics` and
+Measured on Apple M4 Pro with Metal 4.1 (`eval/research/probes/packed.py`, `packed.numerics` and
 `packed.mx_matmul2d`):
 
 - **FP8 E4M3FN (`metal_fp8_e4m3_format`)**: all 256 `unpack<float>` values match OCP E4M3FN
@@ -1186,7 +1186,7 @@ Not modelled:
 
 - Behaviour on M1-M3 and M5: zero-filled threadgroup and stack memory, OOB reads returning 0, the
   MP weak rate, the bfloat conversion anomaly, the tie and reduction orders of 4.4 and 4.9, and
-  the reciprocal table. The probes are portable: run `research/run_probes.py` there.
+  the reciprocal table. The probes are portable: run `eval/research/run_probes.py` there.
 - Whether relaxed atomics alone can ever show MP reordering on Apple GPUs: 0 seen here; GPUHarbor
   reports weak MP for relaxed atomics on M1 through WebGPU.
 - The algorithms of hardware fp32 `log2`, `sin` and `cos`; no simple model fits them.
@@ -1201,7 +1201,7 @@ Not modelled:
 
 What `airlean perf` counts per AIR line (`perf-access`) and why. These are counts of what a
 recording did, never predicted slowdowns, and they never change a finding. Probes:
-`research/probes/perf.py` (`perf.device_stride`, `perf.tg_stride`); times are medians of 5 runs
+`eval/research/probes/perf.py` (`perf.device_stride`, `perf.tg_stride`); times are medians of 5 runs
 on a shared machine, so only their ratios matter.
 
 **Device memory: 64-byte segments per SIMD access.** MEASURED. One float load per thread, the 32
@@ -1230,7 +1230,7 @@ and divergence are left to Xcode (`export --gputrace`).
 
 Compute-relevant Metal runtime and MSL compiler bugs documented in Mesa's KosmicKrisp workaround
 list (`docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
-`research/probes/driver_bugs.py` (`driver_bugs` in `research/run_probes.py`) and audited with
+`eval/research/probes/driver_bugs.py` (`driver_bugs` in `eval/research/run_probes.py`) and audited with
 `--diffexec` on Apple M4 Pro / macOS 27.2 (26B123), Metal toolchain 32023.922:
 
 | Workaround | Bug class | M4 Pro / macOS 27.2 | AIRLean rule / impact |
