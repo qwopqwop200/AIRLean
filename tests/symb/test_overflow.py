@@ -1,4 +1,4 @@
-"""airlean.overflow: static 32-bit address-overflow analysis on synthetic kernels.
+"""airlean.checks.overflow: static 32-bit address-overflow analysis on synthetic kernels.
 
 Positive: an int32 row * stride product and a uint * int batch offset are reported with the
 smallest buffer that makes them wrap. Negative: the same index in 64-bit arithmetic, and an
@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import overflow
 from airlean.air.compile import compile_metal
+from airlean.checks import overflow
 
 SRC = Path(__file__).parents[1] / "kernels" / "overflow_cases.metal"
 

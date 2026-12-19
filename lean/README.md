@@ -39,8 +39,8 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/covcheck.py`, `airlean/dev/coverage.py` |
 | `nancheck` | `airlean-bin` | `NanCheck` | NaN origin and precision sites | `airlean/nanlean.py` |
 | `fuzzcheck` | `airlean-bin` | `FuzzCheck` | fuzz value CONFIRMED | `airlean/fuzz/leanfuzz.py` |
-| `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/overflow.py` |
-| `proveCheck` | `airlean-bin` | `ProveCheck` | `airlean prove` | `airlean/prove.py` |
+| `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/checks/overflow.py` |
+| `proveCheck` | `airlean-bin` | `ProveCheck` | `airlean prove` | `airlean/checks/prove.py` |
 | `leaneval` | `airlean-bin` | `LeanEval` | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/leanstageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/report/patch.py`, `airlean/nanlean.py` |
 | `accesscheck` | `airlean-test` | `AccessCheck` | access tables against `AccessSets.Safe` | `tests/leancheck.py` |
 | `evaltest` | `airlean-test` | `EvalTest` | the single-thread evaluator on hand-built programs | `tests/lean/test_lean_eval.py` |

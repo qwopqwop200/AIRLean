@@ -247,7 +247,7 @@ def test_gap_notes_make_the_run_untrusted(tmp_path, capsys):
 def test_chaining_does_not_cross_a_missing_dispatch(monkeypatch):
     """gpucheck feeds a dispatch the bytes an earlier replay of its command buffer produced; a
     missing dispatch between them may have written that buffer, so the input is not exact."""
-    from airlean import gpucheck
+    from airlean.gpu import check as gpucheck
     from airlean.gpu.runner import GpuResult
 
     def d(seq, valid):

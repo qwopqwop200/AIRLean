@@ -29,8 +29,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import verdict
-from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding, LazyBytes, stored
+from airlean import verdict
+from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding, LazyBytes, stored
 
 _VAL_RE = re.compile(
     r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
@@ -151,8 +151,8 @@ def validation_kinds(msgs: list) -> list:
 def _ll_of(d: Dispatch) -> str | None:
     """The `.ll` file of the code d runs (including statically linked functions when present),
     None when there is none (verdictcheck then takes its atomics as not known)."""
-    from .errors import ToolError
-    from .pipeline import linked_ll_for_dispatch, ll_for_dispatch
+    from airlean.errors import ToolError
+    from airlean.pipeline import linked_ll_for_dispatch, ll_for_dispatch
     try:
         if (d.extra or {}).get("linked_functions"):
             p, _ = linked_ll_for_dispatch(d, None)
@@ -516,7 +516,7 @@ def _masked(data: bytes | None, spans) -> bytes | None:
 
 
 def _textures_replayable(d: Dispatch) -> bool:
-    from .gpu.runner import REPLAY_TEX_TYPES
+    from airlean.gpu.runner import REPLAY_TEX_TYPES
     for t in (d.extra or {}).get("textures") or ():
         if not isinstance(t, dict) or t.get("pixel_format") is None or not t.get("width"):
             return False
@@ -554,7 +554,7 @@ _MODES_LOCK = threading.Lock()
 def _may_form_pointers(d: Dispatch) -> bool:
     """Whether d's kernel may access memory through a pointer it obtained from data (a GPU
     address stored in a buffer or setBytes blob; hazard.bindings._forms_pointers). Unknown: yes."""
-    from .hazard.bindings import _binding_modes
+    from airlean.hazard.bindings import _binding_modes
     with _MODES_LOCK:
         m = _binding_modes(d)
     return m is None or bool(m[3])
@@ -565,8 +565,8 @@ def _writable_indices(d: Dispatch, code=None) -> set[int] | None:
     Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
     if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions"):
         return None
-    from .errors import ToolError
-    from .hazard.bindings import _binding_modes
+    from airlean.errors import ToolError
+    from airlean.hazard.bindings import _binding_modes
     try:
         with _MODES_LOCK:
             m = _binding_modes(d)
@@ -671,7 +671,7 @@ def replay_view(d: Dispatch) -> tuple:
         return d, True
     if "(unsupported)" in (d.origin or ""):
         return d, False
-    from .pipeline import ll_for_dispatch
+    from airlean.pipeline import ll_for_dispatch
     ll, _how = ll_for_dispatch(d, None)
     kept = applied_fixups(d.pointer_fixups, Path(ll).read_text(), d.kernel) if ll else None
     if kept is None:
@@ -844,8 +844,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     not all held at once (llama.cpp: 11 GB); each worker process is reused for many replays
     (ValidationWorker). workers=1 keeps the fully serial behaviour (a fresh
     process per replay). Results do not depend on `workers` (tests/recorder/test_gpucheck_parallel.py)."""
-    from .gpu.runner import run_on_gpu
-    from .pipeline import apple_origin, launch_signature
+    from airlean.gpu.runner import run_on_gpu
+    from airlean.pipeline import apple_origin, launch_signature
     if workers is None:
         workers = default_workers()
 
@@ -916,8 +916,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     import concurrent.futures as cf
     import time
 
-    from .errors import ToolError
-    from .gpu.runner import GpuResult
+    from airlean.errors import ToolError
+    from airlean.gpu.runner import GpuResult
     stage_cb = getattr(progress, "stage", None) if progress is not None else None
     ordered = sorted(dispatches, key=lambda x: x.key())
     total_a = len(ordered)
@@ -1139,7 +1139,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         if exact and plain.status == "ok" and apple_origin(d) and not _expired():
             nondet += guard_findings(rd, inputs, _rem_timeout(), plain_isolate)
         if exact and plain.status == "ok" and (d.extra or {}).get("views") and not _expired():
-            from .noninterference import check_dispatch_noninterference
+            from airlean.gpu.noninterference import check_dispatch_noninterference
             nondet += check_dispatch_noninterference(
                 d, inputs, plain.buffers_out, inputs_exact=exact, timeout_s=_rem_timeout())
         if _expired():
@@ -1304,7 +1304,7 @@ def neighbour_fill(d: Dispatch, index: int, offset: int, nbytes: int, write: boo
     known, the extension would be too large) or a run failed. d must carry the exact inputs."""
     import dataclasses
 
-    from .gpu.runner import run_on_gpu
+    from airlean.gpu.runner import run_on_gpu
     d = replay_view(d)[0]
     req = _fill_request(d, index, offset, nbytes, write)
     b = d.buffer(index)
@@ -1372,7 +1372,7 @@ def guard_findings(d: Dispatch, inputs: dict, timeout_s: float = 60, isolate: bo
     import dataclasses
     import hashlib
 
-    from .gpu.runner import run_on_gpu
+    from airlean.gpu.runner import run_on_gpu
     if d.pointer_fixups or d.resources:
         return []
     end: dict = {}          # MTLBuffer (as the runner groups bindings) -> its length
@@ -1439,7 +1439,7 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
     the inputs as SharedBytes: reading them gives bytes, holding them copies nothing."""
     import copy
 
-    from .dispatch import LazyBytes, SharedBytes
+    from airlean.dispatch import LazyBytes, SharedBytes
     resolved_indirect = (d.dispatch_kind == "indirect"
                          and chk.dispatch.dispatch_kind in ("threads", "threadgroups"))
     if not resolved_indirect and (not chk.inputs_exact or not chk.inputs):
@@ -1503,21 +1503,21 @@ class ValidationWorker:
         self.p = None
         self.ran: set = set()   # kernels replayed in the current process
         # False: start the worker without the validation layer (the canary test of
-        # airlean.canary, AIRLEAN_CANARY_BREAK=validation)
+        # airlean.gpu.canary, AIRLEAN_CANARY_BREAK=validation)
         self.validation = validation
 
     def _start(self):
         import subprocess
         import sys
 
-        from .gpu.runner import REPO, VALIDATION_ENV, worker_env
+        from airlean.gpu.runner import REPO, VALIDATION_ENV, worker_env
         env = worker_env()
         for k in VALIDATION_ENV:
             env.pop(k, None)
         if self.validation:
             env.update(VALIDATION_ENV)
         self.ran = set()
-        self.p = subprocess.Popen([sys.executable, "-m", "airlean.gpucheck", "--val-worker"],
+        self.p = subprocess.Popen([sys.executable, "-m", "airlean.gpu.check", "--val-worker"],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.DEVNULL, env=env, cwd=str(REPO), text=True,
                                   bufsize=1)
@@ -1537,7 +1537,7 @@ class ValidationWorker:
         import tempfile
         import time
 
-        from .gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
+        from airlean.gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
         try:
             kind, payload = resolve_code(d, code)
         except Exception as e:  # noqa: BLE001
@@ -1612,7 +1612,7 @@ class ValidationWorker:
         import tempfile
         import time
 
-        from .gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
+        from airlean.gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
 
         results: list = [None] * len(jobs)
         prepared: list = []     # (orig_idx, d, code, norm_inputs, timeout_s, req_path, resp_path)
@@ -1761,7 +1761,7 @@ def _val_worker_main() -> int:
     import threading
     import time
 
-    from .gpu.runner import _execute_request, _metal
+    from airlean.gpu.runner import _execute_request, _metal
     # capture our own fd 2 (where the validation layer writes)
     rfd, wfd = os.pipe()
     os.dup2(wfd, 2)

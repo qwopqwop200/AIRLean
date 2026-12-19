@@ -3,7 +3,7 @@ import pytest
 from test_gpu_runner import SRC, f32
 
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.gpucheck import neighbour_fill
+from airlean.gpu.check import neighbour_fill
 
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
 

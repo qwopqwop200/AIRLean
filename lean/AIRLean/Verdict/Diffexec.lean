@@ -1,7 +1,7 @@
 import AIRLean.Verdict.Guards
 
 /-!
-# Stage D's decision (`airlean/diffexec.py`)
+# Stage D's decision (`airlean/gpu/diffexec.py`)
 
 Stage D compares the GPU's output bytes with the interpreter's on the same AIR. Python
 collects the observations (which bytes are exact, the GPU bytes of every run, the caps, the

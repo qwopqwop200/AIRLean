@@ -12,7 +12,7 @@ address stays inside a buffer of at most `cap` bytes, under the kernel's own pat
 conditions and the realism assumptions of docs/analyses.md; then the smallest such buffer found
 by coordinate descent, the operation that wrapped first and the other products that can wrap.
 
-This is the search `airlean/overflow.py` ran in Python until 2026-12-15, step for step (the
+This is the search `airlean/checks/overflow.py` ran in Python until 2026-12-15, step for step (the
 frozen in tests/fixtures/lean_answers/overflow.json; tests/symb/test_overflow.py checks the reports): the
 same terms in the same order (`Overflow/Term.lean`), so the same queries to CaDiCaL
 (`Overflow/Solve.lean`) and the same models. Its results are SUSPECT leads, never verdicts: a

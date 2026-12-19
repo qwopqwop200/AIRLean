@@ -43,7 +43,7 @@ from __future__ import annotations
 import math
 from fractions import Fraction
 
-from .dispatch import SUSPECT, Dispatch, Finding
+from airlean.dispatch import SUSPECT, Dispatch, Finding
 
 MAX_LAUNCHES = 50      # launches run per analysis, one per launch signature and code
 TIME_LIMIT = 60.0      # seconds of the Lean run per launch
@@ -52,7 +52,7 @@ SOURCE = "precision"   # Finding.details["source"]
 
 def _shadow(t):
     """A shadow of leaneval's answer: [num, den] (exact) or binary64 bits (an estimate)."""
-    from .nanlean import unbits
+    from airlean.nanlean import unbits
     return Fraction(t[0], t[1]) if isinstance(t, list) else unbits(t)
 
 
@@ -66,10 +66,9 @@ def _float(v) -> float:
 def _finding(d: Dispatch, site: dict, bits, cause, exact) -> Finding:
     """`exact`: nancheck checked that every shadow of the worst crossing is an exact rational
     (`site_exact`); otherwise the shadows are binary64 estimates (through sqrt, exp or log)."""
+    from airlean.nanlean import unbits
+    from airlean.pipeline import code_id
     from airlean.report.explain import fmt_value
-
-    from .nanlean import unbits
-    from .pipeline import code_id
     w = site["worst"]
     vals = [unbits(b) if b is not None else None for b in w["vals"]]
     shs = [_shadow(t) for t in w["shs"]]
@@ -93,7 +92,7 @@ def shadow_run(ll, d: Dispatch, *, bits: int | None = None, tgs="auto",
                time_limit: float = TIME_LIMIT) -> tuple:
     """(findings, notes) of one launch `d` (with snapshots) of AIR file `ll`; nanlean.NotRun
     when the Lean evaluator cannot take it."""
-    from . import nanlean
+    from airlean import nanlean
     r = nanlean.observe(ll, d, "precision", tgs, bits=bits, time_limit=time_limit)
     notes = r["notes"] + ([f"the run stopped: {r['stopped']}"] if r["stopped"] else [])
     sites = r["sites"]

@@ -509,9 +509,9 @@ and `Prove/FloatBounds.lean`).
 
 ---
 
-## Static 32-bit address-overflow analysis (`airlean.overflow`)
+## Static 32-bit address-overflow analysis (`airlean.checks.overflow`)
 
-`python -m airlean.overflow` looks for address computations (GEP indices and pointer offsets)
+`python -m airlean.checks.overflow` looks for address computations (GEP indices and pointer offsets)
 done in 32-bit (or narrower) integers that can wrap while the exact address is still inside a
 buffer. For each such access it reports the smallest buffer it found that makes the wrap
 happen, and the argument, thread-id and loop values that get there. It needs no GPU run and no
@@ -523,7 +523,7 @@ Tiers:
   Whether the host ever passes such sizes is outside the kernel.
 
 ```
-python -m airlean.overflow FILE.ll | DIR | LIB.metallib | RECORDING.jsonl  [-k REGEX]
+python -m airlean.checks.overflow FILE.ll | DIR | LIB.metallib | RECORDING.jsonl  [-k REGEX]
        [--sample N] [--cap 64G] [--conflicts 50000] [--kernel-work 150]
        [--budget 600] [--index AIR_DIR] [--json OUT.jsonl]
        [--no-sibling-filter] [--all] [--jobs N]
@@ -583,7 +583,7 @@ toolchain / `elan which cadical`, or `PATH`;
 theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of defined
 same-module helper functions (`maxDepth = 4`, `maxCalls = 32`, `maxBlocks = 256`) so address
 arithmetic inside helper routines is analyzed inline.
-`airlean/overflow.py` sends each kernel's `.ll`, recorded launch and function
+`airlean/checks/overflow.py` sends each kernel's `.ll`, recorded launch and function
 constants, and prints the answers. For each access:
 
 1. **Clean.** An interval analysis with a checked certificate. An access it proves clean (no

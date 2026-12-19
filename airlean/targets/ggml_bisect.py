@@ -6,7 +6,7 @@
    binary searches topological node index `0..N-1` to pinpoint the exact first diverging op
    (`idx`, `op`, `name`, `max_abs`, `rel_err`).
 3. Stage D handoff: re-records Metal under `airlean.record` with `--mark-node <idx>` to bracket
-   the Metal dispatch(es) of the first diverging op and runs `airlean.diffexec.diff_dispatch`.
+   the Metal dispatch(es) of the first diverging op and runs `airlean.gpu.diffexec.diff_dispatch`.
 """
 from __future__ import annotations
 
@@ -132,7 +132,7 @@ def handoff_node_to_stage_d(probe: Path, model: Path, ngl: int, node_name: str, 
                             max_dispatches: int = 4) -> dict:
     """Record the Metal run with `--mark-name <node_name> --mark-op <node_op>`, extract the
     bracketed Metal dispatch(es) for that op, and evaluate them in Stage D (`airlean.diffexec`)."""
-    from airlean import diffexec
+    from airlean.gpu import diffexec
     from airlean.record import reader as recording
 
     from ..record.recorder import record

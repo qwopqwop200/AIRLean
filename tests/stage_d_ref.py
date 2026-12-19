@@ -1,4 +1,4 @@
-"""Stage D's comparison of bytes as Python decided it before Lean did (`airlean/diffexec.py`
+"""Stage D's comparison of bytes as Python decided it before Lean did (`airlean/gpu/diffexec.py`
 at 0e5d86d3): the element types, the bytes compared, the aliasing order, the floor and
 Monte-Carlo tolerances, the caps and the merged-load model counts. Production asks verdictcheck
 (`stage_d`, lean/AIRLean/Verdict/StageD.lean), which reads the same bytes from files; this is
@@ -13,8 +13,8 @@ from __future__ import annotations
 import math
 import struct
 
-from airlean.diffexec import DiffOptions, InterpRun, View
 from airlean.dispatch import SUSPECT, Dispatch
+from airlean.gpu.diffexec import DiffOptions, InterpRun, View
 
 _SCALARS = {"float": 4, "half": 2, "bfloat": 2}      # float element type -> size in bytes
 

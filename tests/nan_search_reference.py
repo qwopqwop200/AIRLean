@@ -264,7 +264,7 @@ def nan_births(d: Dispatch, module, tgs="all", time_limit: float = 60.0) -> tupl
     from explain_reference import StopRun, run_hooked
     from sem_ref.state import is_tainted
 
-    from airlean.diffexec import _nonfinite
+    from airlean.gpu.diffexec import _nonfinite
     births: dict = {}
 
     def after(fr, ins, dst, ops, r):

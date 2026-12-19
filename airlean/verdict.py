@@ -2,7 +2,7 @@
 
 `verdictcheck` (`airlean-bin`, lean/Cmd/VerdictCheck.lean, lean/AIRLean/Verdict/) evaluates the tier
 guards, the preview gate and the known-bug labels of airlean/findings.py, stage D's decision
-(airlean/diffexec.py), stage A's rules (airlean/gpucheck.py), the float-CAS lint
+(airlean/gpu/diffexec.py), stage A's rules (airlean/gpu/check.py), the float-CAS lint
 (airlean/air/lint.py) and the CONFIRMED verdicts from GPU observations (airlean/observed.py):
 Python collects the observations, sends them as JSON lines and reads one answer per line.
 There is no Python form of these rules: an executable that is not built or is stale, a crash,

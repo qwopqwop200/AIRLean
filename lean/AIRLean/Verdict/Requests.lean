@@ -11,7 +11,7 @@ reference runs. The facts of a `.ll` file are kept per path, size and modificati
 
 * `nondet` `{exact, plain_ok, ll, differs, fixups, oob}` -> `{tier, atomics}`;
   `atomics` `{ll}` -> `{atomics}` (whether the nondeterminism check can apply);
-* `stage_d` (`airlean/diffexec.py`, `_stage_d`) -> `StageD.run`'s answer;
+* `stage_d` (`airlean/gpu/diffexec.py`, `_stage_d`) -> `StageD.run`'s answer;
 * `triage` -> `{verdict}`, `fill` -> `{observed, stable, differs}`, `live` -> `{reports}`;
 * `air_facts` `{ll, kernel}` -> the facts `AirFacts` reads (for the differential test).
 -/

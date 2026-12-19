@@ -4,8 +4,9 @@ import subprocess
 
 import pytest
 
-from airlean import analyze, canary, cli
+from airlean import analyze, cli
 from airlean.errors import OK, TOOL
+from airlean.gpu import canary
 from airlean.paths import REPO
 from airlean.record import recorder
 from airlean.record.recorder import ProgramStatus

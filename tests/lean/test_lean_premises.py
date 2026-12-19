@@ -16,8 +16,8 @@ import pytest
 import stage_d_ref as R
 
 from airlean import verdict
-from airlean.diffexec import DiffOptions, InterpRun, View
 from airlean.dispatch import SUSPECT, BufferBinding, Dispatch, Finding
+from airlean.gpu.diffexec import DiffOptions, InterpRun, View
 
 LEANDIFF = leandiff.corpus_dir()
 CORPUS = sorted(LEANDIFF.glob("*/kernel.ll"))
@@ -370,7 +370,7 @@ def test_triage_against_the_python_verdict(seed):
 
 @pytest.mark.parametrize("seed", range(200))
 def test_fill_against_the_python_conclusion(tmp_path, seed):
-    from airlean.gpucheck import _fill_request
+    from airlean.gpu.check import _fill_request
     rng = random.Random(seed)
     n = rng.choice([8, 16])
     exact = rng.random() < 0.9
@@ -405,7 +405,7 @@ def test_fill_against_the_python_conclusion(tmp_path, seed):
 
 @pytest.mark.parametrize("seed", range(100))
 def test_live_tiers_against_the_python_rule(seed):
-    from airlean.gpucheck import _parse_validation, finding_kind
+    from airlean.gpu.check import _parse_validation, finding_kind
     rng = random.Random(seed)
     reps, want = [], []
     for i in range(rng.randint(1, 3)):

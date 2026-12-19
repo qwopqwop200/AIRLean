@@ -30,7 +30,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
-from .dispatch import Finding
+from airlean.dispatch import Finding
 
 ENV = dict(MTL_SHADER_VALIDATION="1", MTL_SHADER_VALIDATION_REPORT_TO_STDERR="1")
 MAX_REPORTS = 200           # shader-validation reports kept per run
@@ -88,7 +88,7 @@ class LiveRun:
 def run(cmd: list | str, rec: Path, timeout: float | None = None) -> LiveRun:
     """Run `cmd` once more under shader and API validation, recorded into `rec` without
     snapshots. Its output goes nowhere; the validation reports are kept (Reports)."""
-    from .record.recorder import record
+    from airlean.record.recorder import record
     sink = Reports()
     record(cmd, rec, snapshot=False, env=ENV, check=False, tee=(subprocess.DEVNULL, sink),
            timeout=timeout, partial=True, extents=False, events=False, api_validation=True)
@@ -106,10 +106,10 @@ def findings(live: LiveRun, ds: list) -> tuple[list, str]:
     """The findings of a live run and its line for the coverage block. `ds`: the dispatches of
     the recorded run; a finding's witness is the first of them that ran its kernel, so it is
     labelled (owner, Apple code) like the other findings of that launch."""
-    from . import verdict
-    from .dispatch import load_jsonl
-    from .gpucheck import frame_src
-    from .pipeline import apple_origin, code_id, tag_code
+    from airlean import verdict
+    from airlean.dispatch import load_jsonl
+    from airlean.gpu.check import frame_src
+    from airlean.pipeline import apple_origin, code_id, tag_code
     live_ds = load_jsonl(str(live.rec)) if live.rec.exists() else []
     apple, archives, first, codes = {}, set(), {}, {}
     for d in [*ds, *live_ds]:

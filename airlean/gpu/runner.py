@@ -1096,7 +1096,7 @@ def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool 
 # Every GPU helper process of AIRLean starts the same way: `python -m <module> REQ RESP` with
 # worker_env(), the request as JSON in the file REQ, the answer as JSON in the file RESP
 # (run_worker; users: run_on_gpu here, airlean.hazard.replay, airlean.report.perf). The warm
-# validation worker of airlean.gpucheck takes the same requests (_request, _execute_request) but
+# validation worker of airlean.gpu.check takes the same requests (_request, _execute_request) but
 # many per process, one line per job on stdin, so it keeps its own loop.
 
 VALIDATION_ENV = dict(MTL_SHADER_VALIDATION="1", MTL_DEBUG_LAYER="1",
@@ -1275,7 +1275,7 @@ def _worker(req_path: str, resp_path: str) -> int:
         os._exit(3)  # do not wait for the hung GPU work
     if req.get("validation") and "dev" in _STATE:
         # the layer reports asynchronously (the command buffer's logs are often still empty
-        # here): one more command buffer, as the warm workers of airlean.gpucheck do, before
+        # here): one more command buffer, as the warm workers of airlean.gpu.check do, before
         # the process exits and its stderr is read
         cb = _STATE["queue"].commandBuffer()
         cb.commit()

@@ -123,7 +123,7 @@ def _inputs(cert: dict, d: Dispatch, ds: list, full, rec, gpu: bool) -> tuple:
     if not gpu:
         return None, "the certificate's inputs come from stage A's chained replay, which needs the GPU"
     from airlean.analyze import chain_sources, recording_events
-    from airlean.gpucheck import check_dispatches, with_reconstructed_inputs
+    from airlean.gpu.check import check_dispatches, with_reconstructed_inputs
     chain = _untaint([full(x) for x in chain_sources(ds, {d.key()})], ds, rec)
     chks = check_dispatches(chain, validate=False, plain_isolate=False, dedupe=False,
                             events=recording_events(rec),

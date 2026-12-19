@@ -1,4 +1,4 @@
-"""`airlean kernel` and the framework helpers of airlean.kernel
+"""`airlean kernel` and the framework helpers of airlean.checks.kernel
 (docs/custom-kernels.md): a planted out-of-bounds read gives a DEFINITE (and on the GPU a
 CONFIRMED) finding and exit 1; its fixed twin gives none and exit 0."""
 import importlib.util
@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 
 from airlean import cli
+from airlean.checks.kernel import buffer_bytes, dims
 from airlean.errors import FINDINGS, OK, USAGE, UsageError
-from airlean.kernel import buffer_bytes, dims
 from airlean.paths import REPO
 
 K = "tests/kernels/kernel_cmd.metal"
@@ -42,7 +42,7 @@ def test_helper_timeout_lets_check_stop_its_program(tmp_path):
     import subprocess
     import sys
 
-    from airlean.kernel import _run
+    from airlean.checks.kernel import _run
     mark = tmp_path / "stopped"
     stub = ("import signal, sys, time\n"
             f"signal.signal(signal.SIGTERM, lambda *a: (open({str(mark)!r}, 'w').close(), sys.exit(3)))\n"
@@ -101,7 +101,7 @@ def test_mlx_helper_checks_one_call():
         pytest.skip("mlx is not installed")
     import mlx.core as mx
 
-    from airlean.kernel import metal_kernel
+    from airlean.checks.kernel import metal_kernel
     k = metal_kernel(name="diff", input_names=["inp"], output_names=["out"], source=SOURCE)
     x = mx.arange(4096, dtype=mx.float32)
     call = dict(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1), output_dtypes=[mx.float32])
@@ -122,7 +122,7 @@ def test_torch_helper_checks_one_call():
         pytest.skip("torch is not installed")
     import torch
 
-    from airlean.kernel import compile_shader
+    from airlean.checks.kernel import compile_shader
     lib = compile_shader(open(REPO / K).read())
     x = torch.arange(4096, dtype=torch.float32, device="mps")
     y = torch.empty(4096, dtype=torch.float32, device="mps")
@@ -133,7 +133,7 @@ def test_torch_helper_checks_one_call():
 
 
 def test_real_project_parsers():
-    from airlean.kernel import parse_define, parse_fc, parse_tex, parse_tgmem
+    from airlean.checks.kernel import parse_define, parse_fc, parse_tex, parse_tgmem
     assert parse_define("FOO") == ("FOO", None)
     assert parse_define("STENCIL_RADIUS=2") == ("STENCIL_RADIUS", "2")
     idx, fc = parse_fc("0=bool:true")
@@ -172,7 +172,7 @@ def test_multifile_shader_project_example_and_cli_overrides(monkeypatch, capfd):
 @pytest.mark.toolchain
 def test_metallib_and_texture_inputs(tmp_path, monkeypatch, capfd):
     """Prebuilt .metallib input and texture-argument binding through `airlean kernel`."""
-    from airlean.kernel import compile_to_metallib
+    from airlean.checks.kernel import compile_to_metallib
     monkeypatch.chdir(REPO)
     # 1. Prebuilt .metallib from examples/shader_project/stencil.metal
     lib = compile_to_metallib(
@@ -221,7 +221,8 @@ def test_kernel_watch_prints_only_changed_findings_and_recovers_from_syntax_erro
     mid-edit compile errors."""
     import io
 
-    from airlean import analyze, kernel
+    from airlean import analyze
+    from airlean.checks import kernel
 
     shader = tmp_path / "k.metal"
     buggy = (
@@ -270,7 +271,7 @@ def test_kernel_watch_prints_only_changed_findings_and_recovers_from_syntax_erro
 
 def test_shader_library_check_method_exists_and_calls_check_call(monkeypatch):
     """Regression for A4: ShaderLibrary.check() must be defined on ShaderLibrary."""
-    from airlean import kernel
+    from airlean.checks import kernel
 
     called = {}
 
@@ -291,7 +292,7 @@ def test_shader_library_check_method_exists_and_calls_check_call(monkeypatch):
 
 def test_watch_finding_key_invariant_to_air_line_shifts():
     """Regression for A4: watch diff keys on stable fingerprint rather than raw AIR line."""
-    from airlean import kernel
+    from airlean.checks import kernel
     from airlean.dispatch import DEFINITE, Finding
 
     f1 = Finding(kind="oob-read", tier=DEFINITE, kernel="k", message="m", line=12,
@@ -305,7 +306,8 @@ def test_watch_finding_key_invariant_to_air_line_shifts():
 @pytest.mark.toolchain
 def test_cli_kernel_watch_does_not_duplicate_stdout(tmp_path, monkeypatch, capsys):
     """Regression for A4: `airlean kernel --watch` should print findings once via watch_loop."""
-    from airlean import cli, kernel
+    from airlean import cli
+    from airlean.checks import kernel
 
     shader = tmp_path / "k.metal"
     shader.write_text(

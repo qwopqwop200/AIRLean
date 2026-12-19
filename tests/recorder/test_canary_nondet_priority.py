@@ -7,9 +7,9 @@ import struct
 
 import pytest
 
-from airlean import canary, diffexec, gpucheck
 from airlean.dispatch import CONFIRMED, BufferBinding, Dispatch
-from airlean.gpu import runner
+from airlean.gpu import canary, diffexec, runner
+from airlean.gpu import check as gpucheck
 
 
 def test_debug_layer_stderr_markers():

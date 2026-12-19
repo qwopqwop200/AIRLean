@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import prove
+from airlean.checks import prove
 
 EX = Path(__file__).resolve().parents[2] / "examples" / "prove"
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]

@@ -322,7 +322,7 @@ def test_tensor_op_launch_never_counts_toward_n(monkeypatch, tensor):
     """GPU validation does not see the out-of-bounds accesses of tensor operations:
     a clean stage A neither counts such a launch toward N nor lets triage dismiss its
     SUSPECT finding. The control without tensor operations shows both would happen otherwise."""
-    from airlean import gpucheck
+    from airlean.gpu import check as gpucheck
     d = Dispatch(kernel="mm", grid=(1, 1, 1), seq=0, buffers=[
         BufferBinding(index=0, length=16, data=bytes(16), data_valid=True, buffer_id="1")])
     f = Finding("oob-write", SUSPECT, "mm", "write past the end",
@@ -343,7 +343,7 @@ def test_tensor_op_launch_never_counts_toward_n(monkeypatch, tensor):
 def test_failed_stage_a_replays_in_the_coverage_block(monkeypatch):
     """A stage A replay that failed or timed out is named in the coverage block, also with
     --no-sem, where it is the only analysis."""
-    from airlean import gpucheck
+    from airlean.gpu import check as gpucheck
     ds = [Dispatch(kernel="k", seq=i, source="//") for i in range(4)]
     st = ["error", "timeout", "error", "ok"]
     monkeypatch.setattr(gpucheck, "check_dispatches", lambda ds_, **kw: [

@@ -543,7 +543,7 @@ def check(p: Program, out_dir, gpu: bool = True) -> dict:
     out = {"seed": p.seed, "unsupported": res.unsupported,
            "sem": [(f.tier, f.kind, f.line, f.message[:200]) for f in res.findings if f.kind not in IGNORED]}
     if gpu:
-        from airlean import diffexec
+        from airlean.gpu import diffexec
         r = diffexec.diff_dispatch(d, diffexec.DiffOptions(shipped_check=False), ll=str(ll))
         out.update(diff=r.status, reason=r.reason,
                    mismatch=[(f.tier, f.message[:300]) for f in r.findings])
@@ -691,7 +691,7 @@ def stages(p: Program, out_dir, which: str = "ABCD", symb_budget: float = 30) ->
     for s in which:
         try:
             if s == "A":
-                from airlean.gpucheck import check_dispatches
+                from airlean.gpu.check import check_dispatches
                 fs = [f for r in check_dispatches([d], repeats=3, code_for=lambda _: str(ll), workers=1) for f in r.findings]
             elif s == "B":
                 from sem_ref import run_dispatch
@@ -703,7 +703,7 @@ def stages(p: Program, out_dir, which: str = "ABCD", symb_budget: float = 30) ->
                 from airlean.symb.check import check_all_threads
                 fs = check_all_threads(ll, d, budget_s=symb_budget, use_cache=False).findings
             else:
-                from airlean import diffexec
+                from airlean.gpu import diffexec
                 r = diffexec.diff_dispatch(d, diffexec.DiffOptions(shipped_check=False), ll=str(ll))
                 if r.status != "compared":
                     raise RuntimeError(f"{r.status}: {r.reason}")

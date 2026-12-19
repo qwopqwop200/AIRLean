@@ -7,8 +7,9 @@ import os
 import pickle
 from pathlib import Path
 
-from airlean import analyze, gpucheck, monitorlean
+from airlean import analyze, monitorlean
 from airlean.dispatch import BufferBinding, ContentStore, DiskBytes, Dispatch, LazyBytes, SharedBytes, stored
+from airlean.gpu import check as gpucheck
 
 
 def _dispatch_with(data, length: int | None = None, *, valid: bool = True) -> Dispatch:

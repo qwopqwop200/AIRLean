@@ -268,8 +268,9 @@ def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp
     import jsonschema
     from conftest import lean_bin
 
-    from airlean import cache, gpucheck, pipeline
+    from airlean import cache, pipeline
     from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.gpu import check as gpucheck
     from airlean.report import export
 
     schema_path = Path(__file__).resolve().parents[2] / "docs" / "schema" / "recording-v2.json"

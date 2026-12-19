@@ -11,9 +11,9 @@ from pathlib import Path
 import pytest
 
 from airlean import cli
-from airlean.diffexec import iter_recording
 from airlean.dispatch import BufferBinding, Dispatch, load_jsonl, stored
 from airlean.errors import TOOL, UNTRUSTED, ToolError
+from airlean.gpu.diffexec import iter_recording
 from airlean.hazard import _dispatch_index, load_traces, trace_notes
 from airlean.record.reader import (
     FORMAT,

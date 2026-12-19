@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import analyze, findings, kernelid, seal
+from airlean import analyze, findings, seal
+from airlean.checks import kernelid
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch
 
 _SRC_A = "kernel void k_a(device float *x [[buffer(0)]], uint i [[thread_position_in_grid]]) { x[i] += 1.0f; }"

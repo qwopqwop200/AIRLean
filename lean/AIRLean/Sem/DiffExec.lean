@@ -2,7 +2,7 @@ import AIRLean.Sem.ApproxRules
 import AIRLean.Sem.Concrete
 
 /-!
-# Stage D's reference run (`airlean/diffexec.py`)
+# Stage D's reference run (`airlean/gpu/diffexec.py`)
 
 Stage D compares the GPU's output bytes with a reference run on the same AIR. The reference is
 the finder's run (`Sem.Finder`; `lake exe airlean-bin leaneval` on a case with a `diffexec` key) with what

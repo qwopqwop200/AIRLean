@@ -241,7 +241,7 @@ def test_guard_runs_at_the_merge_points(monkeypatch, tmp_path):
     with pytest.raises(TierInvariantError):
         analyze.analyze_dispatches([], gpu=False)
     # analyze.run_diffexec
-    monkeypatch.setattr("airlean.diffexec.diff_dispatches",
+    monkeypatch.setattr("airlean.gpu.diffexec.diff_dispatches",
                         lambda *a, **k: [types.SimpleNamespace(status="compared", findings=[forged])])
     res = types.SimpleNamespace(findings=[], stats={})
     with pytest.raises(TierInvariantError):

@@ -7,10 +7,11 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airlean import gpucheck, pipeline
+from airlean import pipeline
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.findings import tier_violation
+from airlean.gpu import check as gpucheck
 from airlean.pipeline import APPLE_AIR_ENV, APPLE_CODE, apple_origin, cap_apple, ll_for_dispatch
 
 SRC = r"""

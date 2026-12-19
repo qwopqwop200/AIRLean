@@ -13,8 +13,8 @@ import sys
 
 import pytest
 
-from airlean import gpucheck
 from airlean.dispatch import CONFIRMED, BufferBinding, Dispatch
+from airlean.gpu import check as gpucheck
 from airlean.gpu.runner import GpuResult
 from airlean.hazard import events_path, load_traces
 

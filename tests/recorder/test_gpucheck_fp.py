@@ -1,4 +1,4 @@
-"""Stage A (airlean.gpucheck): paths by which a validation or nondeterminism finding could be
+"""Stage A (airlean.gpu.check): paths by which a validation or nondeterminism finding could be
 CONFIRMED for something the recorded launch never did. GPU-free: the GPU runs are stubbed."""
 from __future__ import annotations
 
@@ -9,8 +9,8 @@ from pathlib import Path
 import leandiff
 import pytest
 
-from airlean import gpucheck
 from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, Dispatch
+from airlean.gpu import check as gpucheck
 from airlean.gpu import runner
 
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
@@ -267,7 +267,7 @@ def test_pre_offset_exactness_and_samplers_and_before_key():
     """Positive-offset bindings without exact pre-offset bytes, and dispatches with samplers,
     must not be treated as exact; chained pre-offset bytes use ('before', idx) keys that survive
     runner key normalization and IPC serialization."""
-    from airlean.gpucheck import Chained
+    from airlean.gpu.check import Chained
 
     # Missing data_before on offset > 0 with no chained prefix -> inexact
     d_no_pre = _disp(buffers=[

@@ -2,8 +2,8 @@
 "Verdict rules").
 
 `lake exe airlean-bin verdictcheck` (lean/Cmd/VerdictCheck.lean) alone decides the tier guards, the preview gate
-and the known-bug labels (airlean/findings.py), stage D's decision (airlean/diffexec.py), stage
-A's rules (airlean/gpucheck.py) and the float-CAS lint (airlean/air/lint.py). The requests below
+and the known-bug labels (airlean/findings.py), stage D's decision (airlean/gpu/diffexec.py), stage
+A's rules (airlean/gpu/check.py) and the float-CAS lint (airlean/air/lint.py). The requests below
 are built here from fixed seeds: the tables, random findings and observations, every 16-bit
 pattern for the format signature, random compare-exchange loops. Lean's answers must equal the
 expected answers in tests/fixtures/lean_verdict_expected.json.gz, recorded on 2026-12-14 from
@@ -31,7 +31,8 @@ import pytest
 import verdict_tables_ref as tables
 from conftest import lean_bin
 
-from airlean import diffexec, findings
+from airlean import findings
+from airlean.gpu import diffexec
 from airlean.record import reader as recording
 
 pytestmark = pytest.mark.lean

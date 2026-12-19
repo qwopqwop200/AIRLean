@@ -1,5 +1,5 @@
 """The interpreter side of stage D before it moved to Lean: the Python
-interpreter (`sem_ref`) with stage D's hooks, as `airlean/diffexec.py` ran it. Production
+interpreter (`sem_ref`) with stage D's hooks, as `airlean/gpu/diffexec.py` ran it. Production
 runs Lean (`diffexec.lean_run`, lean/AIRLean/Sem/DiffExec.lean); this is the reference the
 differential test (tests/lean/test_diffexec_lean.py) compares Lean with, and the byte classification
 the interpreter's own APPROX tests read (`ref_run`).
@@ -15,8 +15,8 @@ import random
 import time
 from dataclasses import dataclass
 
-from airlean.diffexec import DiffOptions
 from airlean.dispatch import Dispatch
+from airlean.gpu.diffexec import DiffOptions
 
 _FMF = frozenset(("fast", "reassoc", "contract", "nsz", "nnan", "ninf", "arcp", "afn"))
 _FLOAT_BIN = frozenset(("fadd", "fsub", "fmul", "fdiv", "frem"))

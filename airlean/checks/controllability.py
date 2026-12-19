@@ -19,9 +19,9 @@ from __future__ import annotations
 import copy
 import re
 
-from . import leanstageb
-from .dispatch import DEFINITE, BytesBinding, Dispatch, Finding
-from .runopts import SemOptions
+from airlean import leanstageb
+from airlean.dispatch import DEFINITE, BytesBinding, Dispatch, Finding
+from airlean.runopts import SemOptions
 
 OOB_KINDS = ("oob-read", "oob-write", "oob-tensor", "oob-annotated")
 _BUF_RE = re.compile(r"\bbuffer\((\d+)\)")

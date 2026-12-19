@@ -1,4 +1,4 @@
-"""Stage A (airlean.gpucheck) replays a launch with the pointer fixups the interpreter applies.
+"""Stage A (airlean.gpu.check) replays a launch with the pointer fixups the interpreter applies.
 
 The recorder lists every aligned 8-byte value that falls inside a registered MTLBuffer as a
 pointer fixup, and the GPU runner rewrites each one with the address of its replay buffer, which
@@ -13,9 +13,9 @@ import itertools
 
 import pytest
 
-from airlean import gpucheck
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from airlean.findings import SUSPECT
+from airlean.gpu import check as gpucheck
 from airlean.gpu import runner
 
 SRC = """

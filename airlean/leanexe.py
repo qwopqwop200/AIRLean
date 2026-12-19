@@ -64,7 +64,7 @@ EXES = {
     "apicheck": "Metal API rules",
     "symbcheck": "stage C DEFINITE (--symbolic)",
     "fuzzcheck": "fuzz CONFIRMED",
-    "overflowcheck": "32-bit index overflow (python -m airlean.overflow)",
+    "overflowcheck": "32-bit index overflow (python -m airlean.checks.overflow)",
     "airlean-check": "airlean verify certificates",
     "monitorcheck": "stage B DEFINITE taint tiers (the taint monitor)",
     "leaneval": "stage B, stage D's reference run, the inter-dispatch access sets; the "

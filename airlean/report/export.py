@@ -94,7 +94,7 @@ def exact_inputs(ds: list, full, d: Dispatch, rec) -> Dispatch:
     from airlean.analyze import _inputs_exact, chain_sources, recording_events
     if _inputs_exact(d):
         return d
-    from airlean.gpucheck import check_dispatches, with_reconstructed_inputs
+    from airlean.gpu.check import check_dispatches, with_reconstructed_inputs
     chain = [d if x.key() == d.key() else full(x) for x in chain_sources(ds, {d.key()})]
     res = check_dispatches(chain, validate=False, workers=1, events=recording_events(rec),
                            only={d.key()})

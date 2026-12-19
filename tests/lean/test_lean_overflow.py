@@ -17,8 +17,9 @@ from air_ref import air_file
 from air_ref.parse import load_kernel
 from conftest import lean_bin
 
-from airlean import airinfo, overflow
+from airlean import airinfo
 from airlean.air.compile import compile_metal
+from airlean.checks import overflow
 from airlean.errors import ToolError
 
 

@@ -13,7 +13,7 @@ from forged import fault
 
 from airlean import analyze, cache
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
-from airlean.gpucheck import GpuCheck
+from airlean.gpu.check import GpuCheck
 from airlean.pipeline import DispatchReport
 from airlean.record import reader as recording
 
@@ -142,7 +142,7 @@ def test_split_ctx_a_ctx_b_preserves_independent_hits(tmp_path: Path, monkeypatc
         ran_b.append(d.key())
         return DispatchReport(dispatch=analyze.without_snapshots(d), ll=None, how="stub", tgs=(1, 1))
 
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", fake_check)
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", fake_check)
     monkeypatch.setattr(analyze, "_sem_one", fake_sem)
 
     # First run populates both A and B
@@ -182,7 +182,7 @@ def test_chained_stage_b_is_cached_and_cached_stage_a_preserves_cross_oracle(tmp
         r.symb_findings = []
         return r
 
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", fake_check)
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", fake_check)
     monkeypatch.setattr(analyze, "_sem_one", fake_sem)
     monkeypatch.setattr(analyze, "lean_replay", lambda *a, **k: None)
 

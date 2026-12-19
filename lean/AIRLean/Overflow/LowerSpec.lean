@@ -33,7 +33,7 @@ registers of the instruction that defined the value (SSA dominance), the CFG sim
 (branches, phi edges, loop-counter ranges), and that `lowerKernel` assembles the emitted
 instructions into the `Prog` (the prelude in block 0, one block per IR block). These compose
 the lemmas above into one theorem about a whole kernel; they stay tested
-(`tests/lean/test_lean_overflow.py`, the differential against `airlean/overflow.py`).
+(`tests/lean/test_lean_overflow.py`, the differential against `airlean/checks/overflow.py`).
 -/
 
 namespace AIRLean.Overflow

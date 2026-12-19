@@ -17,12 +17,12 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import leanexe
-from .errors import ToolError, UsageError
+from airlean import leanexe
+from airlean.errors import ToolError, UsageError
 
 # exit status of `airlean prove`
 EXIT = {"proved": 0, "refuted": 1, "unknown": 3}
-CERT_MANIFEST_SCHEMA = "airlean.prove.cert/v1"
+CERT_MANIFEST_SCHEMA = "airlean.checks.prove.cert/v1"
 
 
 def _sha256_file(path: Path) -> str:
@@ -32,7 +32,7 @@ def _sha256_file(path: Path) -> str:
 def _parse_defines(defines: Sequence[str] | None) -> dict[str, str]:
     if not defines:
         return {}
-    from .kernel import parse_define
+    from airlean.checks.kernel import parse_define
     out: dict[str, str] = {}
     for spec in defines:
         name, val = parse_define(spec)
@@ -44,7 +44,7 @@ def _parse_fcs(fcs: Sequence[str] | None) -> tuple[dict[str, dict], list[str]]:
     """Return (parsed_fcs_by_index, cli_args_for_proveCheck)."""
     if not fcs:
         return {}, []
-    from .kernel import parse_fc
+    from airlean.checks.kernel import parse_fc
     parsed: dict[str, dict] = {}
     cli: list[str] = []
     for spec in fcs:
@@ -56,7 +56,7 @@ def _parse_fcs(fcs: Sequence[str] | None) -> tuple[dict[str, dict], list[str]]:
 
 
 def _compile_options(defines: dict[str, str]) -> dict:
-    from .kernel import COMPILE_OPTIONS
+    from airlean.checks.kernel import COMPILE_OPTIONS
     opts = dict(COMPILE_OPTIONS)
     if defines:
         opts["preprocessorMacros"] = dict(sorted(defines.items()))
@@ -78,8 +78,8 @@ def air_of(source: Path, *, defines: dict[str, str] | None = None) -> Path:
         if defines:
             raise UsageError("-D/--define applies only to .metal sources, not precompiled .ll")
         return source
-    from .air.compile import CompileError, compile_metal
-    from .pipeline import compile_flags_for_options
+    from airlean.air.compile import CompileError, compile_metal
+    from airlean.pipeline import compile_flags_for_options
     opts = _compile_options(defines or {})
     std, fast, extra = compile_flags_for_options(opts)
     try:
@@ -196,7 +196,7 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--cert", str(cert)]
     if check_cert:
         args += ["--check-cert", str(check_cert)]
-    from . import sandbox
+    from airlean import sandbox
     wall = max(int(timeout) * 4 + 30, 60)
     try:
         r = subprocess.run(
@@ -249,8 +249,8 @@ def gpu_replay(source, spec, result: dict, *, defines: Sequence[str] | None = No
         return "not applicable: the counterexample is a fault"
     if Path(source).suffix != ".metal":
         return "not applicable: no Metal source"
-    from .dispatch import BufferBinding, Dispatch
-    from .gpu.runner import run_on_gpu
+    from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.gpu.runner import run_on_gpu
     defs = _parse_defines(defines)
     parsed_fcs, _ = _parse_fcs(fcs)
     kernel, grid, tg, tgmem = spec_launch(spec)

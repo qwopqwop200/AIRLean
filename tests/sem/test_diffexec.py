@@ -1,4 +1,4 @@
-"""Stage D (airlean.diffexec): interpreter-vs-GPU differential execution.
+"""Stage D (airlean.gpu.diffexec): interpreter-vs-GPU differential execution.
 
 Negative: exact integer / conversion / float-arithmetic paths and approximate paths (SIMD
 sums, transcendentals) give no finding on the real GPU. Tiering rules are tested with a fake
@@ -17,9 +17,9 @@ import pytest
 from air_ref import air_file
 from air_ref.parse import load_kernel
 
-from airlean import diffexec
 from airlean.air.compile import compile_metal
 from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, BytesBinding, Dispatch
+from airlean.gpu import diffexec
 
 KDIR = Path(__file__).parents[1] / "kernels"
 SRC = KDIR / "diffexec_cases.metal"

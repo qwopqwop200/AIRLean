@@ -140,7 +140,9 @@ def test_stage_b_tool_error_and_mismatch_propagate_not_silent_clean(monkeypatch,
 
 def test_tool_error_not_swallowed_by_auxiliary_air_helpers(monkeypatch):
     """Missing Metal toolchain / broken Lean binary ToolError must propagate from helper loaders."""
-    from airlean import gpucheck, nan, pipeline
+    from airlean import pipeline
+    from airlean.checks import nan
+    from airlean.gpu import check as gpucheck
     d = Dispatch(kernel="k", grid=(1, 1, 1), source="kernel void k() {}")
     boom = lambda *a, **kw: (_ for _ in ()).throw(ToolError("missing xcrun metal"))  # noqa: E731
     monkeypatch.setattr(pipeline, "ll_for_dispatch", boom)

@@ -8,11 +8,11 @@ grid counts threads (dispatchThreads), as in mx.fast.metal_kernel and torch.mps.
 The framework helpers check one call of a kernel made with MLX or PyTorch: they run that call
 in a new process under `airlean check` and return its findings document.
 
-    k = airlean.kernel.metal_kernel(name="diff", input_names=["inp"], ...)   # mx.fast.metal_kernel
+    k = airlean.checks.kernel.metal_kernel(name="diff", input_names=["inp"], ...)   # mx.fast.metal_kernel
     k(inputs=[x], grid=..., ...)              # runs as usual
     doc = k.check(inputs=[x], grid=..., ...)  # this call, checked: doc["exit_code"], doc["findings"]
 
-    lib = airlean.kernel.compile_shader(source)   # torch.mps.compile_shader
+    lib = airlean.checks.kernel.compile_shader(source)   # torch.mps.compile_shader
     lib.diff(y, x)
     doc = lib.check("diff", y, x)
 """
@@ -31,8 +31,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .dispatch import BufferBinding, Dispatch
-from .errors import ToolError, UsageError
+from airlean.dispatch import BufferBinding, Dispatch
+from airlean.errors import ToolError, UsageError
 
 # numpy dtype of each --buf dtype; bfloat16 is kept as the top half of a float32
 DTYPES = ("float32", "float16", "bfloat16", "int8", "uint8", "int16", "uint16", "int32", "uint32",
@@ -270,7 +270,7 @@ def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
                         extra_flags: list[str] | tuple[str, ...] = ()) -> Path:
     """Compile a Metal source file (with -I/-D/local #include/compile flags) into a cached
     `.metallib` so both Stage A (GPU replay) and Stage B (AIR extraction) see the exact binary."""
-    from .air.compile import CompileError, _repo_out, _run, _std_flag, toolchain_version
+    from airlean.air.compile import CompileError, _repo_out, _run, _std_flag, toolchain_version
     src = path.resolve()
     flags = ["-x", "metal", "-c", "-gline-tables-only"]
     flags.append("-ffast-math" if fast_math else "-fno-fast-math")
@@ -311,8 +311,8 @@ def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
 
 def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
     """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
-    from . import airinfo
-    from .errors import Unsupported
+    from airlean import airinfo
+    from airlean.errors import Unsupported
     try:
         info = airinfo.kernel(ll, kernel)
     except Unsupported as e:
@@ -387,9 +387,9 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
     """The launch `airlean kernel` checks: `kernel` of a `.metal` source file or `.metallib`
     library over `grid`, with buffers, optional `-I`/`-D`/compile options, function constants,
     threadgroup memory, and textures."""
-    from .air.compile import CompileError, compile_metal, ll_from_metallib
-    from .cli import shown_path
-    from .pipeline import compile_flags_for_options, missing_tool
+    from airlean.air.compile import CompileError, compile_metal, ll_from_metallib
+    from airlean.cli import shown_path
+    from airlean.pipeline import compile_flags_for_options, missing_tool
 
     p = Path(path)
     if not p.is_file():
@@ -705,7 +705,7 @@ def check_call(spec: dict, arrays: dict, kernels: str, timeout: float | None = N
         cmd = [sys.executable, "-m", "airlean.cli", "check", "-q", "--json", str(doc),
                "--kernel", kernels, "--", sys.executable, str(Path(d, "child.py")), d]
         code, out = _run(cmd, timeout, env={**os.environ, "PYTHONPATH": os.pathsep.join(
-            [str(Path(__file__).resolve().parents[1]), os.environ.get("PYTHONPATH", "")])})
+            [str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH", "")])})
         if not doc.exists():
             raise ToolError(f"`airlean check` of the call failed (exit {code}): {out.strip()[-2000:]}")
         return json.loads(doc.read_text())
@@ -797,10 +797,9 @@ def check_batch(
     Returns one result dict per spec:
       `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "coverage"}`.
     """
+    from airlean.analyze import Options, run_pipeline
+    from airlean.dispatch import CONFIRMED, DEFINITE
     from airlean.report.output import finding_fingerprint
-
-    from .analyze import Options, run_pipeline
-    from .dispatch import CONFIRMED, DEFINITE
 
     results: list[dict] = []
     with tempfile.TemporaryDirectory(prefix="airlean-batch-") as tmp:
@@ -1228,9 +1227,9 @@ def list_kernels(
     compile_flags: list[str] | tuple[str, ...] = (),
 ) -> list[dict]:
     """List every compute kernel in `path` (`.metal` or `.metallib`) with its argument slots."""
-    from . import airinfo
-    from .air.compile import CompileError, compile_metal, list_metallib_functions, ll_from_metallib
-    from .pipeline import compile_flags_for_options, missing_tool
+    from airlean import airinfo
+    from airlean.air.compile import CompileError, compile_metal, list_metallib_functions, ll_from_metallib
+    from airlean.pipeline import compile_flags_for_options, missing_tool
 
     p = Path(path)
     if not p.is_file():

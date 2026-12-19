@@ -496,14 +496,14 @@ def run_layout_mismatch(
     tag: str | None = None,
 ) -> tuple[str, list, RunStatus]:
     """Run outside-view non-interference and contiguous-copy layout checks via
-    `airlean.noninterference.check_recorded_op` on non-contiguous GPU views."""
+    `airlean.gpu.noninterference.check_recorded_op` on non-contiguous GPU views."""
     from pathlib import Path
 
     import numpy as np
 
     from airlean import findings as FD
     from airlean import seal
-    from airlean.noninterference import RecordedOp, RecordedTensor, check_recorded_op
+    from airlean.gpu.noninterference import RecordedOp, RecordedTensor, check_recorded_op
 
     status = RunStatus()
     out_dir = Path(out or results("fuzz"))

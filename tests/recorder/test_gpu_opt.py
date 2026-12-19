@@ -9,8 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import gpucheck
 from airlean.dispatch import BufferBinding, DiskBytes, Dispatch, LazyBytes
+from airlean.gpu import check as gpucheck
 from airlean.gpu import runner
 from airlean.report import perf
 

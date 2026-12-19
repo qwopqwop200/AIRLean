@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 
 from airlean.dispatch import BufferBinding, Dispatch, load_jsonl
+from airlean.gpu.check import check_dispatches, not_replayable
 from airlean.gpu.runner import run_on_gpu
-from airlean.gpucheck import check_dispatches, not_replayable
 from airlean.record.recorder import ensure_built, recorder_env
 
 _M4_LINKED_SCRIPT = """

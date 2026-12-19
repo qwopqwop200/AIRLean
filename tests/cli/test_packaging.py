@@ -15,7 +15,7 @@ from airlean.tools import setup
 
 
 def test_llvmlite_is_not_imported_by_check():
-    code = ("import sys, airlean.cli, airlean.analyze, airlean.pipeline, airlean.gpucheck, airlean.hazard; "
+    code = ("import sys, airlean.cli, airlean.analyze, airlean.pipeline, airlean.gpu.check, airlean.hazard; "
             "print(sorted({'llvmlite'} & set(sys.modules)))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          cwd=REPO, env={"PYTHONPATH": str(REPO), "AIRLEAN_NO_GPU": "1"}).stdout

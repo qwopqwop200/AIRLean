@@ -416,7 +416,7 @@ def test_gpu_validation_with_stale_inputs_is_suspect():
     """Merge-sort replay: a data-dependent index computed from a buffer whose snapshot is not the
     data the real run saw can go out of bounds in the replay only. Such GPU findings must stay
     SUSPECT; with exact inputs the same kernel is clean."""
-    from airlean.gpucheck import check_dispatches
+    from airlean.gpu.check import check_dispatches
     src = """#include <metal_stdlib>
 using namespace metal;
 kernel void k(device const uint* idx [[buffer(0)]], device const float* x [[buffer(1)]],
@@ -549,8 +549,8 @@ def test_gpu_validation_on_unchained_inputs_is_suspect(monkeypatch):
     reads B, written earlier in the same command buffer (its snapshot is invalid). Only when the
     first dispatch replayed on exact inputs are its outputs chained into B and a validation
     error CONFIRMED; otherwise it stays SUSPECT."""
+    from airlean.gpu.check import check_dispatches
     from airlean.gpu.runner import GpuResult
-    from airlean.gpucheck import check_dispatches
     from airlean.hazard import Op, Trace
     msg = ("Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset "
            '1048576, executing compute function: "k2"')
@@ -734,8 +734,8 @@ def test_noninterference_shared_mtlbuffer_sibling_views_no_fp():
     import numpy as np
 
     from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.gpu.noninterference import check_dispatch_noninterference
     from airlean.gpu.runner import GpuResult
-    from airlean.noninterference import check_dispatch_noninterference
 
     buf = np.arange(8, dtype=np.int32).tobytes()
     out = np.zeros(4, dtype=np.int32).tobytes()

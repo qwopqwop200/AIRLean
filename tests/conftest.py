@@ -177,10 +177,10 @@ def lean_bin(*targets: str) -> Path:
 
 @pytest.fixture(autouse=True)
 def _canary_stubs(request, monkeypatch):
-    """Every `check`/`analyze` run with the GPU on runs the per-run canaries (airlean.canary);
+    """Every `check`/`analyze` run with the GPU on runs the per-run canaries (airlean.gpu.canary);
     tests not marked gpu get passing stubs, so they neither touch the GPU nor pay for them."""
     if request.node.get_closest_marker("gpu") is None:
-        from airlean import canary
+        from airlean.gpu import canary
         monkeypatch.setattr(canary, "validation_failures", lambda **kw: [])
         monkeypatch.setattr(canary, "ordering_failures", lambda: [])
 

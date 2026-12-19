@@ -9,7 +9,7 @@ import pytest
 
 from airlean import analyze
 from airlean.dispatch import BufferBinding, Dispatch, pid_of_origin
-from airlean.gpucheck import GpuCheck
+from airlean.gpu.check import GpuCheck
 
 # two process images that number their dispatches alike: two processes, and one pid before and
 # after an exec
@@ -57,7 +57,7 @@ def test_reconstructed_inputs_stay_in_their_process(monkeypatch, a, b):
             seen[d.key()[:2]] = d.buffer(1).data
         return []
 
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", fake_check)
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", fake_check)
     monkeypatch.setattr(analyze, "_sem_parallel", fake_sem)
     analyze.analyze_dispatches([parent, child], workers=1)
     assert seen == by_image
@@ -68,7 +68,7 @@ def test_gpu_chaining_stays_in_its_process(monkeypatch, a, b):
     """Stage A feeds a dispatch the bytes an earlier replay in the same command buffer produced
     (gpucheck state); the same command buffer id and buffer id in another image is another
     buffer."""
-    from airlean import gpucheck
+    from airlean.gpu import check as gpucheck
     from airlean.gpu.runner import GpuResult
 
     writer = _gather(a[0], 64, b"\0" * 8, a[1])
@@ -137,7 +137,7 @@ def test_diffexec_merge_never_downgrades(monkeypatch):
         return Finding(kind=kind, tier=tier, kernel="k", line=7, message=tier, details=det)
 
     stage_d = [f(SUSPECT), f(CONFIRMED, "misaligned", source="diffexec", observed=True, round_to=4)]
-    monkeypatch.setattr("airlean.diffexec.diff_dispatches",
+    monkeypatch.setattr("airlean.gpu.diffexec.diff_dispatches",
                         lambda *a, **k: [types.SimpleNamespace(status="compared", findings=stage_d)])
     from forged import fault
     res = types.SimpleNamespace(findings=[fault("oob-read", DEFINITE, "k", DEFINITE, line=7), f(SUSPECT, "misaligned")],
@@ -160,7 +160,7 @@ def test_diffexec_merge_keeps_the_findings_it_had(monkeypatch):
     had = [lim(DEFINITE, "threads-per-threadgroup", tpt=[2048, 1, 1], seq=1),
            lim(DEFINITE, "threads-per-threadgroup", tpt=[4096, 1, 1], seq=2),
            lim(SUSPECT, "threadgroup-memory", seq=3)]
-    monkeypatch.setattr("airlean.diffexec.diff_dispatches", lambda *a, **k: [])
+    monkeypatch.setattr("airlean.gpu.diffexec.diff_dispatches", lambda *a, **k: [])
     res = types.SimpleNamespace(findings=list(had), stats={})
     analyze.run_diffexec([], analyze.Options(diffexec_max=1, diffexec_time_limit=1), res)
     assert sorted(f.details["seq"] for f in res.findings) == [1, 2, 3]

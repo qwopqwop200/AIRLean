@@ -221,7 +221,7 @@ def test_diffexec_ignores_words_of_a_cut_threadgroup(step_clock):
     import diffexec_ref
     from test_sem_ir import mod
 
-    from airlean import diffexec
+    from airlean.gpu import diffexec
     step_clock(5_000)
     store = ("  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
              "  store i32 1, i32 addrspace(1)* %p, align 4\n")

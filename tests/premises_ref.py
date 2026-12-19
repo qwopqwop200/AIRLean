@@ -32,7 +32,7 @@ def triage_applies(f, d: Dispatch) -> bool:
 
 def validation_verdict(f, d: Dispatch, status: str, msgs: list, sure: bool) -> str | None:
     """`analyze._validation_verdict` after the replay: 'confirmed' | 'clean' | None."""
-    from airlean.gpucheck import _parse_validation, about
+    from airlean.gpu.check import _parse_validation, about
     if not triage_applies(f, d):
         return None
     det = f.details or {}

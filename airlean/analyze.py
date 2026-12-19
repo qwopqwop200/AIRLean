@@ -1,6 +1,6 @@
 """Analyse recorded dispatches with both stages and merge the findings.
 
-Stage A (airlean.gpucheck): replay on the real GPU under Metal shader validation, chaining
+Stage A (airlean.gpu.check): replay on the real GPU under Metal shader validation, chaining
 outputs of earlier dispatches of the same command buffer into later ones; optional repeated runs
 to expose nondeterminism.
 Stage B (airlean.pipeline.analyze_dispatch on the Lean finder, airlean.leanstageb): the AIR run
@@ -731,7 +731,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     store_cm.__enter__()
     try:
         if gpu:
-            from .gpucheck import GpuCheck, check_dispatches, with_reconstructed_inputs
+            from airlean.gpu.check import GpuCheck, check_dispatches, with_reconstructed_inputs
             sealed = seal.active() is not None
             for d in sel:
                 if e := stored_a.get(d.key(), {}).get("a"):
@@ -919,7 +919,7 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
         cap_apple(out.findings, apple)      # again: triage and the fill may promote
         out.findings = guard_tiers(out.findings, out.stats)
         if sem and whole:
-            from . import controllability
+            from airlean.checks import controllability
             controllability.label_oob(out.findings, sel, reps)
         _fill_lean_reason_counts(out.coverage, out.stats)
         if gpu and sem:
@@ -1072,7 +1072,7 @@ class Options:
     diffexec_time_limit: float = 60.0
     diffexec_sample: int = 4          # default budgeted stage D on risk-ordered sample (0: off)
     diffexec_budget: float = 15.0     # wall-clock budget (s) for the default stage D sample
-    precision: bool = False           # the shadow-precision mode (airlean.precision)
+    precision: bool = False           # the shadow-precision mode (airlean.checks.precision)
     repeats: int = 3
     workers: int = 8
     gpu_workers: int | None = None
@@ -1080,7 +1080,7 @@ class Options:
     budget: float | None = None    # whole-run wall-clock budget in seconds (--budget)
     threadgroups: str | None = None  # "all" | "auto"; None: all for your own kernels (owner)
     max_per_kernel: int = 0           # analyse at most N launch signatures per kernel (0: all)
-    canaries: bool = False            # per-run canaries (airlean.canary): check and analyze only
+    canaries: bool = False            # per-run canaries (airlean.gpu.canary): check and analyze only
     # launch filters (selected()): which launches are validated and reported
     kernels: tuple = ()               # --kernel GLOB
     skip_kernels: tuple = ()          # --skip-kernel GLOB
@@ -1094,7 +1094,7 @@ class Options:
     resume: object | None = None   # True (default journal path) or path to per-run journal (--resume)
     unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
     changed_code: frozenset = frozenset()  # risk-ordering priority tier 0: (kernel, code_hash) changed since baseline
-    live: object | None = None     # --live-validation: the second run (airlean.live.LiveRun)
+    live: object | None = None     # --live-validation: the second run (airlean.gpu.live.LiveRun)
     progress: Callable | None = None   # the interpreter's progress callback
     log: Callable = _silent           # one line per stage (print, for the command line)
 
@@ -1196,7 +1196,7 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     if o.canaries and gpu:
         # they overlap the analysis; the racy pair needs the ordering checker's DEFINITE path
         # (interpreter access sets)
-        from . import canary
+        from airlean.gpu import canary
         canaries = canary.start(ordering=o.sem and o.hazard)
     if o.sem:
         leanstageb.ready()
@@ -1291,11 +1291,12 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         _replay_late_findings(res, ds, rec, witness=o.witness)
     live_note = ""
     if o.live is not None and whole:
-        from . import live
+        from airlean.gpu import live
         found, live_note = live.findings(o.live, ds)
         res.findings += found
     if rec:
-        from . import buildfail, kernelid, opcheck
+        from airlean.checks import buildfail, kernelid
+        from airlean.gpu import opcheck
         res.findings += buildfail.findings(rec)
         kid_fs = kernelid.findings(rec, ds)
         if only is not None:
@@ -1327,7 +1328,7 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     if canaries is not None and not whole:
         c.gpu_validation = f"ran; self-check not finished ({INTERRUPTED})"
     elif canaries is not None:
-        from . import canary
+        from airlean.gpu import canary
         missed = canary.failures(canaries)
         res.status.tool_failures += missed
         c.gpu_validation = ("ran; self-check FAILED (a planted bug was not reported)" if missed
@@ -1500,7 +1501,7 @@ def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: set | No
         return
     if deadline is not None and time.monotonic() >= deadline:
         return
-    from .diffexec import dispatch_risk_bonus, risk_score
+    from airlean.gpu.diffexec import dispatch_risk_bonus, risk_score
     air_info: dict = {}
     for ck, ll_path in res.air.items():
         air_info[ck] = risk_score(ll_path)
@@ -1544,16 +1545,16 @@ def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: set | None = Non
                  *, max_n: int | None = None, time_limit: float | None = None,
                  deadline: float | None = None, priority: dict | None = None,
                  tag: str = "diffexec") -> None:
-    """Stage D (airlean.diffexec): compare the GPU with the interpreter on launches whose inputs
+    """Stage D (airlean.gpu.diffexec): compare the GPU with the interpreter on launches whose inputs
     are exact (of `only`, when given); findings (kind gpu-interp-mismatch) are merged into `res`."""
-    from .diffexec import DiffOptions, diff_dispatches
+    from airlean.gpu.diffexec import DiffOptions, diff_dispatches
     t0 = time.time()
     eff_tl = o.diffexec_time_limit if time_limit is None else time_limit
     dopts, chain = DiffOptions(time_limit=eff_tl), True
     if only is not None:
         # chain here, so that stage D compares the selected launches only (and only they keep
         # their reconstructed inputs)
-        from .gpucheck import check_dispatches, with_reconstructed_inputs
+        from airlean.gpu.check import check_dispatches, with_reconstructed_inputs
         chks = check_dispatches(chain_sources(ds, only), validate=False, plain_isolate=dopts.isolate,
                                 dedupe=False, events=recording_events(rec),
                                 keep=lambda c: (id(c), 0) if c.dispatch.key() in only else None)
@@ -1579,12 +1580,12 @@ def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: set | None = Non
 
 
 def run_precision(ds, o: Options, res: Analysis, rec=None, only: set | None = None) -> None:
-    """The shadow-precision mode (airlean.precision) on the launches with exact inputs (of `only`,
+    """The shadow-precision mode (airlean.checks.precision) on the launches with exact inputs (of `only`,
     when given): one per kernel and code, at most precision.MAX_LAUNCHES; its SUSPECT
     precision-loss findings are merged into `res`."""
+    from airlean.checks import precision
     from airlean.record.reader import read_dispatches
 
-    from . import precision
     from .errors import Unsupported
     from .leanexe import Mismatch
     from .pipeline import linked_ll_for_dispatch, place_in_source, tag_code
@@ -1814,8 +1815,9 @@ def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: float | No
     (findings.gate_preview): without --preview the finding stays DEFINITE (details.promoted_from)."""
     if os.environ.get("AIRLEAN_NO_GPU"):
         return
+    from airlean.gpu.check import fill_applies, neighbour_fill
+
     from . import verdict
-    from .gpucheck import fill_applies, neighbour_fill
     by_key = {d.key(): d for d in ds}
     n = 0
     for f in out.findings:
@@ -1870,7 +1872,7 @@ def _validation_verdict(f, d: Dispatch, chk) -> str | None:
     req = _triage_request(f, d)
     if not verdict.decide("whether the validation replay triages a SUSPECT", req)["applies"]:
         return None
-    from .gpucheck import replay_view
+    from airlean.gpu.check import replay_view
     rd, sure = replay_view(d)
     if chk is None or chk.status in ("duplicate", "duplicate-exact", "not-replayable", "error", "timeout") \
             or not chk.inputs_exact:

@@ -1,4 +1,4 @@
-"""`airlean prove` (airlean/prove.py, lean/Cmd/ProveCheck.lean, docs/analyses.md#prove-mode-airlean-prove).
+"""`airlean prove` (airlean/checks/prove.py, lean/Cmd/ProveCheck.lean, docs/analyses.md#prove-mode-airlean-prove).
 
 The examples give their documented answers; kernels built to fool the prover (a race, barriers
 in divergent control flow, a counterexample only the solver finds, a wrong float spec, a spec
@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import prove
+from airlean.checks import prove
 
 EX = Path(__file__).resolve().parents[2] / "examples" / "prove"
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]

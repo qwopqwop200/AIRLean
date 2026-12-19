@@ -3,10 +3,10 @@ import AIRLean.Verdict.Diffexec
 import AIRLean.Rec.Launches
 
 /-!
-# Stage D's comparison of bytes (`airlean/diffexec.py`)
+# Stage D's comparison of bytes (`airlean/gpu/diffexec.py`)
 
 Stage D compares the GPU's output bytes with Lean's reference run on the same AIR (module
-docstring of `airlean/diffexec.py`). Python runs the GPU and the reference runs and writes their
+docstring of `airlean/gpu/diffexec.py`). Python runs the GPU and the reference runs and writes their
 bytes to files; everything a verdict rests on is decided here, from those bytes, the `.ll` file
 and the reference runs' own answers:
 

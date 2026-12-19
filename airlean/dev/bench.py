@@ -1034,7 +1034,7 @@ def run_target(case: Case, timeout: float, workers: int) -> Result:
         r.status, r.detail = ERROR, f"no analysable dispatches ({len(ds)} recorded)"
         return r
     if p["mode"] == "diffexec":
-        from airlean.diffexec import diff_dispatches
+        from airlean.gpu.diffexec import diff_dispatches
         out = diff_dispatches(sel, max_n=20, per_kernel=1)
         fs = [f.to_dict() for x in out for f in x.findings]
         analysed = bool(out) and all(x.status == "compared" for x in out)
@@ -1271,7 +1271,7 @@ def run_diffexec_probe(case: Case, timeout: float) -> Result:
     """Compare a hand-written Metal probe's GPU results with the evaluator (stage D) for the
     dispatches ``case.params["dispatches"]()`` builds (a list of airlean.dispatch.Dispatch)."""
     from airlean.air.compile import compile_metal
-    from airlean.diffexec import DiffOptions, diff_dispatch
+    from airlean.gpu.diffexec import DiffOptions, diff_dispatch
     r = _result(case)
     ll = compile_metal(REPO / case.params["probe"], std="metal3.1")
     res = [diff_dispatch(d, DiffOptions(), ll=ll) for d in case.params["dispatches"]()]

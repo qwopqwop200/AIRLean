@@ -7,8 +7,8 @@ import struct
 
 import pytest
 
+from airlean.checks.nan import dispatch_origin, report_lines
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.nan import dispatch_origin, report_lines
 
 pytestmark = pytest.mark.toolchain
 

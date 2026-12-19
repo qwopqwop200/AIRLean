@@ -1,4 +1,4 @@
-"""`airlean nan-origin` and the model-level triage aids of airlean/nan.py.
+"""`airlean nan-origin` and the model-level triage aids of airlean/checks/nan.py.
 Leads only: nothing here makes a finding."""
 import struct
 import sys
@@ -6,8 +6,8 @@ import sys
 import pytest
 
 from airlean import cli
+from airlean.checks.nan import dispatch_origin, nonfinite, slice_minimise
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.nan import dispatch_origin, nonfinite, slice_minimise
 
 SRC = """#include <metal_stdlib>
 using namespace metal;
@@ -75,7 +75,7 @@ def test_counts_are_the_numpy_rule():
     before."""
     import random
 
-    from airlean.nan import count
+    from airlean.checks.nan import count
     rng = random.Random(3)
     specials = {"float": [0x7F800000, 0xFF800000, 0x7FC00000, 0x7F800001, 0x3F800000],
                 "half": [0x7C00, 0xFC00, 0x7E00, 0x7C01, 0x3C00], "bfloat": [0x7F80, 0xFF80, 0x7FC0, 0x7F81, 0x3F80]}
@@ -189,7 +189,7 @@ def test_mlp_log_of_a_negative_in_layer_3(tmp_path, capsys):
 
 def test_compare_modules_blames_the_module_not_its_successors():
     torch = pytest.importorskip("torch")
-    from airlean.nan import compare_modules
+    from airlean.checks.nan import compare_modules
 
     class Flaky(torch.nn.Module):
         """NaN in the original, the right value in a copy (the reference)."""
@@ -211,7 +211,7 @@ def test_compare_modules_blames_the_module_not_its_successors():
 
 def test_nan_watch_names_the_tensors_and_restores_the_step():
     torch = pytest.importorskip("torch")
-    from airlean.nan import NanWatch
+    from airlean.checks.nan import NanWatch
     net = torch.nn.Linear(2, 1)
     opt = torch.optim.SGD(net.parameters(), lr=0.1)
     watch = NanWatch(net, opt, keep=True)
