@@ -9,7 +9,7 @@ import struct
 
 import numpy as np
 
-from research.harness import gpu
+from eval.research.harness import gpu
 
 PACKED_SRC = r"""
 #include <metal_stdlib>

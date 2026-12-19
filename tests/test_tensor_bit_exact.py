@@ -9,7 +9,7 @@ from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.hazard.access import access_sets
 from airlean.leanstageb import run_dispatch
-from research.harness import gpu
+from eval.research.harness import gpu
 
 pytestmark = [pytest.mark.toolchain, pytest.mark.lean]
 

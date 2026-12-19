@@ -1,4 +1,4 @@
-"""`airlean prove`: prove that a kernel meets a Lean-checked specification (docs/prove.md).
+"""`airlean prove`: prove that a kernel meets a Lean-checked specification (docs/analyses.md#prove-mode-airlean-prove).
 
 The kernel is compiled to AIR as `airlean kernel` compiles it (`kernel.COMPILE_OPTIONS`), and
 `lake exe proveCheck` decides the specification over the AIR: `proved` (with a checked LRAT

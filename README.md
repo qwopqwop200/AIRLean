@@ -167,7 +167,7 @@ airlean analyze run.jsonl --report report.md
   `osv` modes ([docs/usage.md](docs/usage.md#github-action); free hosted macOS runners automatically
   degrade to `--no-gpu`, while full GPU replay runs locally on an Apple Silicon Mac).
 - **Exit codes & output:** `0` no finding at the `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted
-  run, `4` tool/Lean error ([docs/exit-codes.md](docs/exit-codes.md)). Outputs go under `out/` in
+  run, `4` tool/Lean error ([docs/exit-codes.md](docs/usage.md#exit-codes)). Outputs go under `out/` in
   the checkout ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
 
 <details>
@@ -204,7 +204,7 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | `airlean check` | Record a program and run the full analysis pipeline in one step |
 | `airlean record` / `analyze` | Record launches to `.jsonl` and analyse them separately or repeatedly |
 | `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program |
-| `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/prove.md](docs/prove.md)) |
+| `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/prove.md](docs/analyses.md#prove-mode-airlean-prove)) |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
 | `airlean export` / `report-fp` | Package a single launch into a self-contained repro or redacted false-positive bundle |
@@ -303,8 +303,8 @@ Full index in [docs/README.md](docs/README.md). Key pages:
 | Page | Covers |
 |---|---|
 | [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | Full CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
-| [docs/findings.md](docs/findings.md) & [docs/exit-codes.md](docs/exit-codes.md) | Finding tiers, false-positive rules, and exit-status contracts |
-| [docs/api.md](docs/api.md) & [docs/prove.md](docs/prove.md) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
+| [docs/findings.md](docs/findings.md) & [docs/exit-codes.md](docs/usage.md#exit-codes) | Finding tiers, false-positive rules, and exit-status contracts |
+| [docs/api.md](docs/api.md) & [docs/prove.md](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proof guarantees |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |

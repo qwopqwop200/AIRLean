@@ -76,12 +76,12 @@ Untagged pre-1.0 development snapshot on `main` prior to the `1.0.0` release. It
   AIR (thread-local out-of-bounds accesses, missing barriers, uninitialised reads, integer
   overflow, barrier divergence) ([docs/usage.md](docs/usage.md)).
 - Launch-configuration checks, the symbolic all-threads stage (`--symbolic`,
-  [docs/symbolic.md](docs/symbolic.md)), the static 32-bit address-overflow audit
+  [docs/symbolic.md](docs/analyses.md#symbolic-execution-stage-c-airleansymb)), the static 32-bit address-overflow audit
   ([docs/overflow.md](docs/overflow.md)) and a differential fuzzer of library APIs against
   float64 references.
 - `airlean kernel` for one kernel of a `.metal` file or a custom kernel
   ([docs/custom-kernels.md](docs/custom-kernels.md)) and `airlean prove` against a
-  specification ([docs/prove.md](docs/prove.md)).
+  specification ([docs/prove.md](docs/analyses.md#prove-mode-airlean-prove)).
 - The Python API and pytest plugin ([docs/api.md](docs/api.md)), the GitHub Action, SARIF and
   JSON output, PR mode and suppression files.
 - Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable

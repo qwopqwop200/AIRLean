@@ -118,7 +118,7 @@ def test_last_block_reduction(k, definite):
 
 
 # decoupled look-back scan, split-K semaphore, last-block reduction (C1). The relaxed variants
-# are races (research/probes/sync.py measures them on the GPU; see docs/apple-gpu.md section 2)
+# are races (eval/research/probes/sync.py measures them on the GPU; see docs/apple-gpu.md section 2)
 def _scan_bufs(ntg):
     x = (np.arange(ntg * 32, dtype=np.int32) * 7) % 11
     return x, [buf(0, x), buf(1, np.zeros(ntg, np.int32)), buf(2, np.zeros(ntg * 32, np.int32)),

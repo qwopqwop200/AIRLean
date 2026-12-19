@@ -2,7 +2,7 @@
 
 Small Metal programs that measure what the Metal specification leaves open on the GPU at hand:
 the behaviour that AIRLean's evaluator and finding rules must reproduce or rely on to stay
-exact. Each MEASURED row of [docs/apple-gpu.md](../docs/apple-gpu.md) names the probe that
+exact. Each MEASURED row of [docs/apple-gpu.md](../../docs/apple-gpu.md) names the probe that
 measured it; this folder holds the probes and the committed result of the last full run,
 `results.json` (Apple M4 Pro, macOS 27.2; the machine block `_machine` says which).
 
@@ -35,10 +35,10 @@ groups run there under the shader validation layer.
 They need a Metal device and the repository's virtual environment (numpy and PyObjC):
 
 ```bash
-.venv/bin/python research/run_probes.py                     # every probe, about 5-10 minutes
-.venv/bin/python research/run_probes.py fp execution.lockstep   # a module or a result key
-.venv/bin/python research/run_probes.py --compare --fast    # drift check against committed baseline
-.venv/bin/python research/run_probes.py --compare --baseline FILE
+.venv/bin/python eval/research/run_probes.py                     # every probe, about 5-10 minutes
+.venv/bin/python eval/research/run_probes.py fp execution.lockstep   # a module or a result key
+.venv/bin/python eval/research/run_probes.py --compare --fast    # drift check against committed baseline
+.venv/bin/python eval/research/run_probes.py --compare --baseline FILE
 ```
 
 `PROBES` in `run_probes.py` lists every result key with its module, function, arguments,
@@ -48,12 +48,12 @@ compares a fresh run against the committed baseline (`--baseline FILE` overrides
 selects the quick drift subset used by `scripts/scheduled.py`). Every
 entry records its run time (`_elapsed_s`), and the file records the machine and the date.
 On another chip or macOS version, a full run compared with the committed file shows which
-measured facts still hold there ([docs/compat.md](../docs/compat.md) lists the tested builds).
+measured facts still hold there ([docs/compat.md](../../docs/compat.md) lists the tested builds).
 
 ## Who reads `results.json`
 
 The analysis pipeline does not read `results.json` at run time (`airlean doctor --probes` and
-`research/run_probes.py --compare` read it to check hardware-fact drift): the values the code
+`eval/research/run_probes.py --compare` read it to check hardware-fact drift): the values the code
 relies on are constants in `airlean/assumptions.py`, each with the `results.json` key it came
 from and the section of docs/apple-gpu.md that explains it. The file is evidence, and it is
 checked:

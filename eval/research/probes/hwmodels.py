@@ -18,7 +18,7 @@ import itertools
 
 import numpy as np
 
-from research.harness import gpu
+from eval.research.harness import gpu
 
 HDR = "#include <metal_stdlib>\nusing namespace metal;\n"
 rng = np.random.default_rng(4321)

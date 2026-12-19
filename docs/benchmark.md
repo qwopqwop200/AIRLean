@@ -221,13 +221,13 @@ segfaults), compiler (Apple GPU back end).
 
 The result lines of the last full run (2026-12-16, commit `797523e03dfc`, with Lean deciding
 every CONFIRMED and DEFINITE tier), each with its environment manifest, are committed as
-[bench/results.jsonl](../bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
+[eval/bench/results.jsonl](../eval/bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
 cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
 2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp b13115. The summary below and the per-case tables
 are the output of
 
 ```bash
-AIRLEAN_PRIVATE_BUGS= python -m airlean.bench --summary bench/results.jsonl --markdown
+AIRLEAN_PRIVATE_BUGS= python -m airlean.bench --summary eval/bench/results.jsonl --markdown
 ```
 
 (`AIRLEAN_PRIVATE_BUGS=` ensures a checkout with a private bug root does not merge private results
@@ -371,7 +371,7 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 
 ### Method
 
-- **Cases.** [bench/hist-cases.tsv](../bench/hist-cases.tsv), frozen before any `airlean check`
+- **Cases.** [eval/bench/hist-cases.tsv](../eval/bench/hist-cases.tsv), frozen before any `airlean check`
   run: fix PRs sampled by a GitHub search before AIRLean ran on any of them (every llama.cpp/ggml
   and MLX row of the sample, and 27 PyTorch rows). Each row names the commit or wheel with the
   bug (`parent`), the one with the fix (`fix`), a bug class, a CWE, the trigger and the kernels
@@ -383,7 +383,7 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 - **Triggers** come from the PR: its own regression test (`tbo:fix`, test-backend-ops built from
   the fix's test file against the parent's ggml), the upstream test it cites (`tbo:self`), or its
   report (a spec of the ggml audit harness, `test-llama-archs`, or a Python program under
-  [bench/hist/](../bench/hist/) that exits 1 when the result is wrong). Each was first run on its
+  [eval/bench/hist/](../eval/bench/hist/) that exits 1 when the result is wrong). Each was first run on its
   own (the *oracle*): it fails at the parent and passes at the fix, except where the bug is
   silent without Metal validation (stated per case).
 - **Builds.** llama.cpp: one blobless clone, each side built with CMake/Ninja, the binary's
@@ -398,7 +398,7 @@ python -m airlean.bench_hist --clean                        # delete the builds 
   kernels, no launch). Recall = detected / (detected + missed + not-analysed), with a Wilson 95%
   interval.
 - **False positives.** Every CONFIRMED/DEFINITE finding at the fix side was checked by hand
-  ([bench/hist-notes.tsv](../bench/hist-notes.tsv), column `fix`): `true` when it is real and not
+  ([eval/bench/hist-notes.tsv](../eval/bench/hist-notes.tsv), column `fix`): `true` when it is real and not
   the case's bug, else it is a false positive. The fix sides on which check finished are the
   controls of the false-positive rate.
 - **Time to detect** is the wall time of `airlean check` at the parent (recording, both stages,
@@ -408,13 +408,13 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 
 All 55 run cases on M4 Pro, macOS 27.2, Python 3.12.7 (collected across four commits on
 2026-12-13: `ad1015fb3932`, `a1a72505aff2`, `2cbdb483bf5e`, and `477944bbda10+dirty`). The result
-lines, each with its manifest, are [bench/hist-results.jsonl](../bench/hist-results.jsonl);
+lines, each with its manifest, are [eval/bench/hist-results.jsonl](../eval/bench/hist-results.jsonl);
 `--summary` prints the summary below and `--summary --markdown` prints the per-case table (with
 the reason for every miss, exclusion and not-run row):
 
 ```bash
-python -m airlean.bench_hist --summary bench/hist-results.jsonl
-python -m airlean.bench_hist --summary bench/hist-results.jsonl --markdown
+python -m airlean.bench_hist --summary eval/bench/hist-results.jsonl
+python -m airlean.bench_hist --summary eval/bench/hist-results.jsonl --markdown
 ```
 
 This held-out run predates Lean deciding every tier; see
@@ -502,7 +502,7 @@ cd lean && lake build && lake env lean AxiomAudit.lean  # only propext, Classica
 
 ### Lean re-check of the known findings
 
-Latest full re-detection run (2026-12-16, public `main` `797523e03dfc`, `bench/results.jsonl`),
+Latest full re-detection run (2026-12-16, public `main` `797523e03dfc`, `eval/bench/results.jsonl`),
 with Lean deciding every CONFIRMED and DEFINITE tier:
 
 | source | findings | confirmed | SUSPECT by design | refuted | lost |

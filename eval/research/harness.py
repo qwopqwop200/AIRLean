@@ -202,7 +202,7 @@ def run_isolated(module: str, func: str, *, validation=False, timeout=120, args=
                    MTL_DEBUG_LAYER_ERROR_MODE="nslog",
                    MTL_SHADER_VALIDATION_REPORT_TO_STDERR="1")
     env["PYTHONPATH"] = os.pathsep.join((str(REPO), str(REPO / "tests"))) + os.pathsep + env.get("PYTHONPATH", "")
-    code = (f"import json,sys; from research.probes import {module} as m; "
+    code = (f"import json,sys; from eval.research.probes import {module} as m; "
             f"r = m.{func}(**json.loads(sys.argv[1])); "
             f"print('@@RESULT@@' + json.dumps(r, default=str))")
     t0 = time.monotonic()

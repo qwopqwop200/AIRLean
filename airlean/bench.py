@@ -52,7 +52,7 @@ commit, Python, macOS build, GPU, the Python and library versions of every venv,
 commit). The summary (re-detection rate per bug class with Wilson 95% intervals, FP count and its
 bound) is printed and can be recomputed from a results file with --summary, which refuses lines
 whose manifests differ; --summary FILE --markdown also prints the per-case tables of
-docs/benchmark.md. The committed run is bench/results.jsonl plus the bench_results.jsonl of
+docs/benchmark.md. The committed run is eval/bench/results.jsonl plus the bench_results.jsonl of
 every bug folder (the lines of the same run for that folder's cases). Every bug in the ledger
 was found by AIRLean itself, so the rate measures re-detection, not recall on unseen bugs.
 
@@ -89,7 +89,7 @@ from airlean.paths import VENVS as VENV_DIR
 # per-case working files (recordings are deleted after analysis); outside the repo by default
 SCRATCH = Path(os.environ.get("AIRLEAN_BENCH_DIR",
                               str(Path(tempfile.gettempdir()) / "airlean-bench")))
-RESULTS = REPO / "bench" / "results.jsonl"     # the committed run (docs/benchmark.md)
+RESULTS = REPO / "eval" / "bench" / "results.jsonl"     # the committed run (docs/benchmark.md)
 
 # interpreters (library versions); a case whose interpreter is missing is skipped. A git worktree
 # uses the main checkout's .venv and out/venvs (paths.MAIN, paths.VENVS; $AIRLEAN_VENVS)

@@ -4,7 +4,7 @@ AIRLean can check one piece of a running Python program, a function call or a bl
 a whole program (`airlean check`), and a pytest plugin checks the GPU work of tests. Both record
 the piece's GPU work into a recording of its own and analyse it with the same pipeline as the
 command line (`airlean.run_pipeline`), so the tiers, the coverage block and the exit-status
-rules of [findings.md](findings.md) and [exit-codes.md](exit-codes.md) hold unchanged.
+rules of [findings.md](findings.md) and [exit-codes.md](usage.md#exit-codes) hold unchanged.
 
 ## The public API
 
@@ -23,7 +23,7 @@ holds the frozen signatures, which `tests/test_contracts.py` checks.
 | `load_jsonl(path, notes=None)`, `Dispatch`, `BufferBinding`, `Finding` | A recording's dispatches, and the finding type ([recording-format.md](recording-format.md)) |
 | `KINDS`, `CONFIRMED`, `DEFINITE`, `SUSPECT` | Finding kinds and tiers ([findings.md](findings.md)) |
 | `airlean.analyze.Coverage`, `airlean.errors.RunStatus` | `Analysis.coverage` and `Analysis.status` |
-| `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL` | The command line's exit status of a result ([exit-codes.md](exit-codes.md)) |
+| `airlean.errors.exit_code(findings, status=None, fail_on=FAIL_ON)`, `OK`, `FINDINGS`, `USAGE`, `UNTRUSTED`, `TOOL` | The command line's exit status of a result ([exit-codes.md](usage.md#exit-codes)) |
 | `airlean.client`: `running`, `seq`, `mark`, `region`, `paused`, `extent`, `rotate` | Marks, regions, pauses and range extents from inside a recorded program |
 | `airlean.record.recorder.record(cmd, out_path, ...)` | Run a command under the recorder (with keyword-only options) |
 
@@ -208,7 +208,7 @@ Then:
   failure, and the findings are added to its report;
 * an analysis AIRLean could not finish (a tool failure, exit 4 on the command line, such as a
   worker pool that died twice) fails the test the same way: its lack of findings says nothing;
-  a Lean executable that is missing or stale ([exit-codes.md](exit-codes.md)) fails it too;
+  a Lean executable that is missing or stale ([exit-codes.md](usage.md#exit-codes)) fails it too;
 * the "AIRLean" section of the summary lists each checked test with findings or with launches
   not fully analysed, and says why a test's check is incomplete (for example "nothing was
   recorded" for a test without GPU work). These do not fail the test.

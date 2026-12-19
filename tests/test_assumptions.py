@@ -14,12 +14,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_every_entry_names_an_existing_source():
-    results = json.loads((ROOT / "research/results.json").read_text())
+    results = json.loads((ROOT / "eval/research/results.json").read_text())
     doc = (ROOT / "docs/apple-gpu.md").read_text()
     bad = []
     for name, f in REGISTRY.items():
         if not f.results:
-            bad.append(f"{name}: missing research/results.json measurement (empty results)")
+            bad.append(f"{name}: missing eval/research/results.json measurement (empty results)")
         if not (f.results or f.docs):
             bad.append(f"{name}: no source")
         for path in f.results:
@@ -27,7 +27,7 @@ def test_every_entry_names_an_existing_source():
             for k in path.split("/"):
                 o = o.get(k) if isinstance(o, dict) else None
             if o is None:
-                bad.append(f"{name}: research/results.json has no {path}")
+                bad.append(f"{name}: eval/research/results.json has no {path}")
         if f.docs and not re.search(rf"^#{{2,3}} {re.escape(f.docs)}[. ]", doc, re.M):
             bad.append(f"{name}: docs/apple-gpu.md has no section {f.docs}")
     assert bad == []

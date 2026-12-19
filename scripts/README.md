@@ -50,7 +50,7 @@ via macOS `launchd` (`scripts/launchd/airlean.scheduled.plist`, opt-in; nothing 
 
 | Job | Due | Chunks |
 |---|---|---|
-| `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; `research/run_probes.py --compare --fast`; 30 min airsmith; GPU gate diffexec cases; 30 min boundary fuzz on newest PyTorch hunt build |
+| `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; `eval/research/run_probes.py --compare --fast`; 30 min airsmith; GPU gate diffexec cases; 30 min boundary fuzz on newest PyTorch hunt build |
 | `nightly` | once a day | `-m "not gpu"` suite; `airparse` vs `llvmlite`; Lean soak & mutants; `leandiff`; 10 min airsmith; GPU gate (one case per chunk) |
 | `gpu-suite` | once per ISO week | each GPU test file under `sys.monitoring` self-coverage (enforcing `tests/skip_baseline.json["gpu"]`) |
 | `canary` | once per ISO week | `airlean hunt run` for newest MLX release and PyTorch nightly, plus `airlean check` on `examples/{mlx,torch}_oob*.py` |

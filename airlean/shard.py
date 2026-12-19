@@ -351,7 +351,7 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
         if m not in all_notes:
             all_notes.append(m)
 
-    # Exit-code precedence (docs/exit-codes.md): FINDINGS (1) > TOOL (4) > UNTRUSTED (3) > OK (0)
+    # Exit-code precedence (docs/usage.md#exit-codes): FINDINGS (1) > TOOL (4) > UNTRUSTED (3) > OK (0)
     if any(active_tiers.get(t, 0) for t in fail_on):
         exit_code = errors.FINDINGS
     elif tool_failure_msgs:

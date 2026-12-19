@@ -109,7 +109,7 @@ def rbf16(x: float) -> float:
     """Round to bfloat (RNE) as the GPU produces bfloat values: through fp32 with denormals
     flushed. Apple GPUs compute bfloat arithmetic in fp32 and flush fp32 denormals, and the
     float->bfloat conversion flushes a denormal fp32 input, so a result whose fp32 rounding is
-    denormal becomes a signed zero (MEASURED on M4 Pro: docs/apple-gpu.md, research/probes/fp.py,
+    denormal becomes a signed zero (MEASURED on M4 Pro: docs/apple-gpu.md, eval/research/probes/fp.py,
     tests/test_sem_hw.py). bfloat->float conversions are exact and keep denormals."""
     if x != x:
         return NAN               # canonical NaN 0x7fc0 (MEASURED): payload and sign dropped

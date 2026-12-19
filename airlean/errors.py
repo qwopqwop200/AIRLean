@@ -1,4 +1,4 @@
-"""Exit codes of the airlean command line and the errors that map to them (docs/exit-codes.md).
+"""Exit codes of the airlean command line and the errors that map to them (docs/usage.md#exit-codes).
 
 The first matching code wins: 2 usage error, 1 findings at or above the fail-on tiers, 4 AIRLean
 could not do its job, 3 the recorded run is not trustworthy, else 0. A usage error stops the run

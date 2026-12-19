@@ -11,14 +11,14 @@ import pytest
 
 from airlean.paths import REPO
 
-_spec = importlib.util.spec_from_file_location("run_probes", REPO / "research" / "run_probes.py")
+_spec = importlib.util.spec_from_file_location("run_probes", REPO / "eval" / "research" / "run_probes.py")
 RP = importlib.util.module_from_spec(_spec)
 sys.modules["run_probes"] = RP
 _spec.loader.exec_module(RP)
 
 
 def _baseline() -> dict:
-    return json.loads((REPO / "research" / "results.json").read_text())
+    return json.loads((REPO / "eval" / "research" / "results.json").read_text())
 
 
 def test_compare_results_clean_on_unchanged_baseline():

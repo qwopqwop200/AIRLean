@@ -18,7 +18,7 @@ from .errors import OK as EXIT_OK, TOOL
 OK, WARN, FAIL = "ok", "warn", "fail"
 
 # The builds (GPU family, macOS major.minor, OS build, chip) AIRLean's MEASURED hardware rules
-# were measured on (docs/apple-gpu.md, research/results.json) and its test suite runs on.
+# were measured on (docs/apple-gpu.md, eval/research/results.json) and its test suite runs on.
 # docs/compat.md lists the same builds (tests/test_doctor.py checks it).
 TESTED = {("Apple9", "27.2", "26B123", "Apple M4 Pro")}
 
@@ -219,10 +219,10 @@ def sandbox_check() -> Check:
 def _packed_numeric_probe() -> tuple[list[str], str]:
     """Quick Metal 4.1 packed numeric sanity check (skipped cleanly on older toolchains)."""
     try:
-        from research.probes.packed import PACKED_SRC, _ref_e4m3_bits
-        from research.harness import gpu
+        from eval.research.probes.packed import PACKED_SRC, _ref_e4m3_bits
+        from eval.research.harness import gpu
         import numpy as np
-    except Exception:  # noqa: BLE001 - research/ not bundled in wheel installs
+    except Exception:  # noqa: BLE001 - eval/research/ not bundled in wheel installs
         return [], "skipped (source checkout only)"
     g = gpu()
     r = g.run(PACKED_SRC, "unpack_e4m3", (64,), (64,),
@@ -251,7 +251,7 @@ def probes() -> list:
             ("probe: ordering checker", canary.ordering_checks,
              "a bug in AIRLean: use --no-hazard and report it"),
             ("probe: Metal 4.1 packed FP8", _packed_numeric_probe,
-             "run `research/run_probes.py --compare packed` to inspect packed numeric drift")):
+             "run `eval/research/run_probes.py --compare packed` to inspect packed numeric drift")):
         detail = ""
         try:
             res = run()

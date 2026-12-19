@@ -28,7 +28,7 @@ Commands:
   env      [--out REC.jsonl]                       shell lines that record what the shell runs next
   perf     REC.jsonl [--no-gpu]                    performance facts (GPU time per launch), not findings
   diagnose REC.jsonl [--json]                      non-tier operational diagnostics (leaks, allocator pressure)
-  prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/prove.md)
+  prove    FILE.metal SPEC [--cert DIR] [--gpu]    prove a kernel meets a spec, or refute it (docs/analyses.md#prove-mode-airlean-prove)
   completion bash|zsh|fish                         print shell completion script for bash, zsh, or fish
 
 Always name the interpreter: `airlean check -- .venv/bin/python my_script.py`, not
@@ -39,7 +39,7 @@ Developer commands (source checkout only — `airlean dev --help`):
 
 `airlean COMMAND --help` shows a command's options.
 
-Exit status (docs/exit-codes.md):
+Exit status (docs/usage.md#exit-codes):
   0  no CONFIRMED or DEFINITE finding (not a proof that there is no bug: read the coverage block)
   1  a CONFIRMED or DEFINITE finding (--fail-on TIERS chooses the tiers that give 1)
   2  usage error; nothing ran
@@ -2677,7 +2677,7 @@ def build_parser() -> argparse.ArgumentParser:
     no.set_defaults(fn=_nan_origin)
 
     pv = sub.add_parser("prove", description="prove that a kernel meets a specification for all "
-                        "inputs and schedules, or refute it with a counterexample (docs/prove.md); "
+                        "inputs and schedules, or refute it with a counterexample (docs/analyses.md#prove-mode-airlean-prove); "
                         "exit 0 proved, 1 refuted, 3 unknown")
     pv.add_argument("source", metavar="FILE.metal", help="the kernel's Metal source (or AIR .ll)")
     pv.add_argument("spec", metavar="SPEC", help="the specification file")

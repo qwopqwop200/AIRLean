@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from airlean.paths import REPO
-from research.probes import driver_bugs
+from eval.research.probes import driver_bugs
 
 
 def test_driver_bug_ledger_documented():

@@ -3,7 +3,7 @@
 A single `half4` load at +2 bytes returns the right elements, but four consecutive `half4` loads
 in an unrolled loop are merged by the compiler and the address is rounded down to 4 bytes:
 +2 reads +0 and +6 reads +4 (M4 Pro, macOS 27.2).
-Run: .venv/bin/python research/probes/misaligned_merged_loads.py
+Run: .venv/bin/python eval/research/probes/misaligned_merged_loads.py
 """
 import struct
 import numpy as np

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_packed_probes_registered_and_present_in_results():
-    from research import run_probes
+    from eval.research import run_probes
 
     probe_keys = {p[0] for p in run_probes.PROBES}
     assert "packed.numerics" in probe_keys
@@ -23,7 +23,7 @@ def test_packed_probes_registered_and_present_in_results():
     assert "PACKED_FLOAT_FORMAT" in REGISTRY
     assert "MX_MATMUL2D_SCALE" in REGISTRY
 
-    results = json.loads((ROOT / "research/results.json").read_text())
+    results = json.loads((ROOT / "eval/research/results.json").read_text())
     num = results["packed.numerics"]
     assert num["e4m3fn"]["unpack_all_256_exact"] is True
     assert num["e4m3fn"]["pack_roundtrip_254_exact"] is True
@@ -46,7 +46,7 @@ def test_packed_probes_live_no_drift():
     from airlean.air.compile import std_supported
     if not std_supported("metal4.1"):
         pytest.skip("Metal 4.1 toolchain required")
-    from research.probes import packed
+    from eval.research.probes import packed
 
     num = packed.numerics()
     assert num["e4m3fn"]["unpack_all_256_exact"] is True

@@ -4,7 +4,7 @@
                                  [--timeout 1800] [--out results.jsonl] [--list] [--clean]
     python -m airlean.bench_hist --summary results.jsonl [--markdown]
 
-The cases are the frozen rows of bench/hist-cases.tsv: GPU-correctness bugs of llama.cpp's
+The cases are the frozen rows of eval/bench/hist-cases.tsv: GPU-correctness bugs of llama.cpp's
 Metal backend, MLX and PyTorch MPS, taken from a sample of upstream fix PRs (chosen before
 AIRLean ran on any of them). Each case names the commit or wheel where the bug is present
 (`parent`) and where it is fixed (`fix`), a trigger program taken from the PR's test or report,
@@ -48,9 +48,9 @@ from airlean import loadwait
 from airlean.bench import _run, fp_bound, manifest, wilson
 from airlean.paths import OUT, REPO
 
-CASES_FILE = REPO / "bench" / "hist-cases.tsv"
-NOTES_FILE = REPO / "bench" / "hist-notes.tsv"
-TRIGGERS = REPO / "bench" / "hist"
+CASES_FILE = REPO / "eval" / "bench" / "hist-cases.tsv"
+NOTES_FILE = REPO / "eval" / "bench" / "hist-notes.tsv"
+TRIGGERS = REPO / "eval" / "bench" / "hist"
 BUILD = OUT / "build" / "hist"
 VENVS = OUT / "venvs" / "hist"
 SRC = BUILD / "llama.cpp"
@@ -71,7 +71,7 @@ class HCase:
     cls: str         # bug class (OOB, RACE, LAYOUT, ...)
     cwe: str
     trigger: str     # tbo:<test file from: fix|self|commit>:<op>:<params regex> | exe:<target>:<args>
-                     # | harness:<spec> | py:<file under bench/hist/>
+                     # | harness:<spec> | py:<file under eval/bench/hist/>
     kernels: str     # comma-separated globs of the kernels the fix touches
     status: str      # run | excluded: <reason> | not-run: <reason>
 
