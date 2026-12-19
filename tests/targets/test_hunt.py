@@ -26,7 +26,9 @@ HOSTENV = {"macos_build": "27C5", "metal_compiler": "32023.922", "airlean_commit
 def hunt(tmp_path, monkeypatch):
     """A private hunt root, results folder, GPU lock and database; no idle waits."""
     monkeypatch.setattr(B, "ROOT", tmp_path / "hunt")
+    from airlean.cli import formatting as cli_fmt
     monkeypatch.setattr(cli, "host_environment", lambda: HOSTENV)
+    monkeypatch.setattr(cli_fmt, "host_environment", lambda: HOSTENV)
     monkeypatch.setattr(versions, "results", lambda *p: tmp_path.joinpath("results", *p))
     monkeypatch.setattr(store, "results", lambda *p: tmp_path.joinpath("results", *p))
     monkeypatch.setattr(D, "results", lambda *p: tmp_path.joinpath("results", *p))

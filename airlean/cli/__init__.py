@@ -149,6 +149,7 @@ from .formatting import (  # noqa: E402, F401
     ran_in,
     recorded_environment,
     shown_path,
+    size_text,
     summary_line,
     suppressed,
     tidy,
@@ -720,15 +721,6 @@ def recording_files(out) -> list:
     """The files of recording `out` (the dispatch file and its side files) that exist."""
     from ..recording import files
     return [p for p in files(out) if p.exists()]
-
-
-def size_text(n: float) -> str:
-    """'512 B', '1.5 KB', ... '12.3 GB' (powers of 1000)."""
-    for unit in ("B", "KB", "MB"):
-        if n < 1000:
-            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
-        n /= 1000
-    return f"{n:.1f} GB"
 
 
 def recording_size(out, own_folder: bool) -> int:

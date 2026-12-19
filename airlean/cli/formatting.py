@@ -22,6 +22,15 @@ from ..pipeline import APPLE_CODE, library_version
 from ..recording import python_site
 
 
+def size_text(n: float) -> str:
+    """'512 B', '1.5 KB', ... '12.3 GB' (powers of 1000)."""
+    for unit in ("B", "KB", "MB"):
+        if n < 1000:
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1000
+    return f"{n:.1f} GB"
+
+
 def shown_path(p) -> str:
     """Path `p` as one types it here: relative when it lies under the current folder."""
     full, cwd = os.path.abspath(p), os.getcwd()
