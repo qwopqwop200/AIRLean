@@ -13,8 +13,8 @@ Most users need only the first two sections: [Install](#install) and
   `completion`
 - [How the analysis runs](#how-the-analysis-runs): recordings, time limits, filters, the
   findings document, fingerprints, the result cache, memory, canaries, Apple code
-- [Troubleshooting](#troubleshooting), [Environment variables](#environment-variables),
-  [Output directory](#output-directory)
+- [Troubleshooting](#troubleshooting), [FAQ](#faq), [Exit codes](#exit-codes),
+  [Environment variables](#environment-variables), [Output directory](#output-directory)
 - [Developer commands](developer.md): library test suites, known-bug regression, release
   hunting, the API fuzzer, AIRLean's own tests
 
@@ -83,7 +83,7 @@ whose message gives the command to use. A program that is not found, or an inter
 recorder cannot enter (the system Python), is a usage error too.
 
 Exit status: 0 = no finding at the `--fail-on` tiers, 1 = at least one, 2 = usage error,
-3 = untrustworthy run, 4 = tool failure ([exit-codes.md](#exit-codes)). Suppressed findings
+3 = untrustworthy run, 4 = tool failure ([usage.md#exit-codes](#exit-codes)). Suppressed findings
 do not count.
 
 The options used most:
@@ -120,7 +120,7 @@ All options (`analyze` takes the same analysis options):
 | `--threadgroups all\|auto` | `all`: run every threadgroup until the time limit; `auto`: the grid's corners, its shape boundaries and a sample. Default: `all` for your own kernels (owner label `your kernel`), `auto` for the others |
 | `--max-per-kernel N` | Run stage B on at most N launch signatures per kernel and code: the first, the last and evenly spaced ones between (default: all, 2 with `--quick`). The others count as `not analysed: filtered` |
 | `--quick` | `--sem-time-limit 10 --max-per-kernel 2`, unless those are given, and disables the default stage D sample (like `--no-diffexec`) |
-| `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, `leaneval --symb`), on launches stage B ran only in part ([symbolic.md](analyses.md#symbolic-execution-stage-c-airleansymb)) |
+| `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, `leaneval --symb`), on launches stage B ran only in part ([analyses.md#symbolic-mode](analyses.md#symbolic-execution-stage-c-airleansymb)) |
 | `--diffexec` | Run stage D (`airlean/diffexec.py`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels unless `--no-diffexec` or `--quick` is given |
 | `--no-diffexec` | Disable the default budget-limited stage D sample on risk-ordered launches |
 | `--diffexec-max N` | Launches compared by stage D with `--diffexec`, one per kernel and code (default 50) |
@@ -881,7 +881,7 @@ Proves that a kernel meets a specification for all inputs and thread schedules (
 refutes it with a counterexample (exit 1); exit 3 when neither was reached. It needs no program
 and no recording. A proof is a SAT certificate that Lean checks (`proveCheck`, with the CaDiCaL
 of the Lean toolchain). The specification language, the options and the limits are in
-[prove.md](analyses.md#prove-mode-airlean-prove).
+[analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove).
 
 ### `airlean rec` (`info`, `validate`, `rotate`, `pack`, `unpack`)
 
@@ -1379,7 +1379,7 @@ Run `airlean doctor --probes` first: it names most setup problems and their fix.
 | `fail  Lean deciders: ...` from `doctor`; exit 4 naming `airlean setup --lean` | The Lean executables are not built or are stale: run `airlean setup --lean` (needs elan). An installed package has them only from the macOS arm64 wheel |
 | `airlean: warning: ... is not a build AIRLean was tested on` | Your GPU family or macOS version is not in [compat.md](compat.md)'s tested list. Run `airlean doctor --probes`; if a probe fails, do not trust the results there |
 | "recorded 0 launches" and exit 3 "nothing was recorded" | The program did no GPU work, or the recorder was not injected: the system Python (`/usr/bin/python3`) and binaries with the hardened runtime ignore `DYLD_INSERT_LIBRARIES`. Use a Python from Homebrew, uv or conda. A `WARNING` line names GPU features the recorder does not capture (Metal 4 render and machine-learning encoders, GPU-encoded indirect command buffers) |
-| Exit 3 ("run not trustworthy: ...") | The program failed or was stopped, nothing was recorded or analysed, GPU work is known to be missing, the recording has gaps, or `--require-coverage` was not met. The stderr line says which ([Program status](#program-status), [exit-codes.md](#exit-codes)). Findings still give exit 1 |
+| Exit 3 ("run not trustworthy: ...") | The program failed or was stopped, nothing was recorded or analysed, GPU work is known to be missing, the recording has gaps, or `--require-coverage` was not met. The stderr line says which ([Program status](#program-status), [usage.md#exit-codes](#exit-codes)). Findings still give exit 1 |
 | Exit 4 ("tool failure: ...") | AIRLean could not do its job: a missing tool; a Lean executable that is not built, stale, crashed, timed out or gave an answer AIRLean cannot read; Lean refuting a DEFINITE stage B found (an AIRLean bug: report it); the worker pool died twice; a missed per-run canary (do not set `MTL_SHADER_VALIDATION*` or `MTL_DEBUG_LAYER*` yourself); a damaged recording (`airlean rec validate` says where); a metallib changed since recording. A crash of AIRLean itself is exit 4 too: `--debug` prints the traceback |
 | "not analysed: Apple code" | The kernel belongs to an Apple framework (MPS, MPSGraph). It was replayed under GPU validation only; `check --live-validation` also checks it in a second run, `--apple-air` also evaluates it; its findings are capped at SUSPECT ([Apple code](#apple-code)) |
 | "not analysed: tensor ops (OOB not checked)" | A Metal 4 tensor operation (MPP) outside the evaluator's preview `matmul2d` and `convolution2d` models ([apple-gpu.md](apple-gpu.md) section 7): MLX uses tensor ops on M5, PyTorch 2.15 and later on M4 too. GPU validation does not see their out-of-bounds accesses. The API fuzzer still covers these operations |
@@ -1422,11 +1422,11 @@ End-to-end flow from initial detection to verified certificate, standalone repro
 
 ## FAQ
 
-- **Does exit 0 mean zero bugs?** No — it means no unsuppressed finding matched `--fail-on` (default `confirmed,definite`) in the analysed launches. Always inspect the [Coverage block](#coverage-block) and [exit-codes.md](#exit-codes).
+- **Does exit 0 mean zero bugs?** No — it means no unsuppressed finding matched `--fail-on` (default `confirmed,definite`) in the analysed launches. Always inspect the [Coverage block](#coverage-block) and [usage.md#exit-codes](#exit-codes).
 - **CONFIRMED vs DEFINITE vs SUSPECT?** `CONFIRMED` is directly observed on the Apple GPU and accepted by Lean; `DEFINITE` is proved by a Lean decider on exact (or taint-proved input-independent) inputs; `SUSPECT` is a lead whose zero-FP preconditions were not met ([findings.md](findings.md)).
 - **Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?** macOS SIP strips `DYLD_INSERT_LIBRARIES` from system binaries. Use uv/Homebrew/conda Python, or build native targets first and record the compiled binary ([custom-kernels.md](custom-kernels.md#native-project-recipes)).
 - **How do I record a signed `.app` bundle or hardened-runtime binary?** Pass `--resign-copy` to `airlean record` or `airlean check`: AIRLean ad-hoc re-signs a temporary copy without touching the original binary.
-- **Why did GitHub Actions run with `--no-gpu`?** Free hosted `macos-latest` runners expose a paravirtual Metal device, not an Apple GPU, so `action.yml` falls back to stage B (`--no-gpu`). Stage A GPU checks run locally on Apple silicon.
+- **Why did GitHub Actions run with `--no-gpu`?** Free hosted `macos-latest` runners expose a paravirtual Metal device, not an Apple GPU, so [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) falls back to stage B (`--no-gpu`). Stage A GPU checks run locally on Apple silicon.
 - **How do I share a recording without leaking paths or weights?** Use `airlean rec pack run.jsonl --out run.pack.tar.gz --redact-weights`, and analyse untrusted packs with `airlean analyze --untrusted`.
 - **Telemetry / offline?** 100% offline with zero telemetry ([compat.md](compat.md#offline-operation-and-telemetry)).
 - **False positive at CONFIRMED or DEFINITE?** Treat it as an AIRLean bug and run `airlean report-fp REC.jsonl --fingerprint ID`.
@@ -1494,7 +1494,7 @@ code is computed in one place, `airlean/errors.py`.
 
 Note on code `3` for coverage and Action GPU gates: `airlean diff --fail-on-coverage-drop` exits `3`
 (mirroring `--require-coverage`) because dropped exact coverage means the new run cannot be trusted
-at the baseline's level; `action.yml` with `require-gpu: "true"` outputs `exit-code=3` when only
+at the baseline's level; [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) with `require-gpu: "true"` outputs `exit-code=3` when only
 the GPU check fails (a runner without an Apple GPU cannot provide Stage A GPU coverage), while any
 non-GPU `airlean doctor` failure exits with `doctor`'s own code `4`.
 
@@ -1534,20 +1534,21 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_CORPUS` | Where `suite` and `setup --mlx-air` keep library sources (default `corpus/` of the checkout, `<out>/corpus` for an installed package) | not used |
 | `AIRLEAN_GGML_SRC` | llama.cpp checkout with a Metal build in `build/` (default `<out>/build/llama.cpp-b13115`) | not used |
 | `AIRLEAN_CANARY_BREAK` | `validation`: start the GPU validation canary's worker without the validation layer, to test that a missed canary exits 4 | used |
-| `AIRLEAN_LEANDIFF` | A folder: under pytest (`tests/conftest.py`), every launch the reference interpreter of the tests runs is also exported there as a differential test case for the Lean evaluator ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)). For AIRLean's own testing | used |
-| `AIRLEAN_SYMB_DUMP` | A folder: the symbolic engine writes every solver query there as a `symbcheck` input file (`.q`) with the search's answer and time in its first line ([symbolic.md](analyses.md#queries-for-lean)). For AIRLean's own testing | used |
+| `AIRLEAN_LEANDIFF` | A folder: under pytest (`tests/conftest.py`), every launch the reference interpreter of the tests runs is also exported there as a differential test case for the Lean evaluator ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)). For AIRLean's own testing | used |
+| `AIRLEAN_SYMB_DUMP` | A folder: the symbolic engine writes every solver query there as a `symbcheck` input file (`.q`) with the search's answer and time in its first line ([analyses.md#symbolic-mode](analyses.md#queries-for-lean)). For AIRLean's own testing | used |
 | `AIRLEAN_VERDICT_DUMP` | A file to which every verdict-rule request (tier guards, preview gate, known-bug labels, stage A and D tiers, the lint, GPU observations) is appended as one JSON line ([lean.md](lean.md)). For AIRLean's own testing | used |
 | `AIRLEAN_SEAL_LOG` | Set internally by `analyze.run_pipeline` to a per-run temporary JSONL file where Lean deciders append verdict seal records verified by `verdictcheck` (`verify_seals`) before the report is returned. Do not set it yourself | overwritten |
 | `AIRLEAN_VENVS` | Folder of the extra interpreters (default `out/venvs` of the checkout; in a git worktree, of the main checkout) | not used |
-| `AIRLEAN_HUNT_GB` | Disk budget of `airlean hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
-| `AIRLEAN_GPU_LOCK` | Lock file of `airlean hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |
-| `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean hunt` GPU lock for this one: `hunt` then does not take it again ([scripts/README.md](../scripts/README.md#scheduled-runs)) | not used |
+| `AIRLEAN_HUNT_GB` | Disk budget of `airlean dev hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
+| `AIRLEAN_GPU_LOCK` | Lock file of `airlean dev hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |
+| `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean dev hunt` GPU lock for this one: `hunt` then does not take it again ([scripts/README.md](../scripts/README.md#scheduled-runs)) | not used |
 | `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/loadwait.py`) | not used |
-| `AIRLEAN_IDLE_LOAD` | `airlean hunt` repeats a machine-caused GPU error once the 1-minute load is below this (default a quarter of the cores) | not used |
+| `AIRLEAN_IDLE_LOAD` | `airlean dev hunt` repeats a machine-caused GPU error once the 1-minute load is below this (default a quarter of the cores) | not used |
 | `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.bench` (default `airlean-bench` in the system temporary folder) | not used |
 | `AIRLEAN_BENCH_GGML_SRC` | llama.cpp checkout of the benchmark's ggml cases (default that of `AIRLEAN_GGML_SRC`) | not used |
 | `AIRLEAN_BENCH_MLXMAIN`, `AIRLEAN_BENCH_MLXIRFFTFIX` | Interpreters of the benchmark's MLX main build and its patched build ([benchmark.md](benchmark.md#interpreters); default `out/venvs/<name>/bin/python`) | not used |
-| `AIRLEAN_REPRO_DRY` | `1`: a `triage/*/repro.py` exits 2 as soon as it imports `airlean/repro/contract.py`, before any library (the dry run of `tests/targets/test_repro_contract.py`) | not used |
+| `AIRLEAN_BUGS_REPO` | Local checkout path of [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs) used by `airlean dev versions` when locating standalone `repro.py` scripts | not used |
+| `AIRLEAN_REPRO_DRY` | `1`: a standalone `repro.py` exits 2 as soon as it imports `airlean/repro/contract.py`, before any library (the dry run of `tests/targets/test_repro_contract.py`) | not used |
 | `AIRLEAN_BENCH_T0` | Start time of a benchmark run, set by the benchmark for its case processes so that the shared ggml audit runs once per run | not used |
 | `MTLREC_OUT` | Path of the recording; without it the recorder does nothing | overwritten |
 | `MTLREC_SNAPSHOT` | `1`: snapshot the bound buffers' contents | overwritten (`--no-snapshot` gives `0`) |
@@ -1588,7 +1589,7 @@ another folder), `~/.cache/airlean` for a regular install, or `$AIRLEAN_OUT`.
 | `out/recordings/` | raw recordings (`check/` kept when there are findings, `--keep`, an interrupt, or an analysis error; `env/`, `suite/<lib>/`, `regress/<lib>/`, `fuzzsan/`, `upstream/`; `api/` and `pytest/` while a piece or a test is analysed) | large (GBs), disposable: re-record at will |
 | `out/cache/` | `air/mlx-<version>/ll` (compiled MLX AIR), `record/` (recorder dylib), `gpu/` (assembled metallibs), `compile/`, `jit/`, `metallib_ll/`, `air_index/`, `linked/`, `dylib/`, `kernel_metallib/`, `results/` (result cache), `coverage/`, `journals/` (`analyze --resume` journals), `rcp/` and `mathtab/` (the GPU's fast-division and math tables) | rebuildable; capped (below) |
 | `out/results/` | findings JSONL, reports, `check/` auto-saved JSONs, fuzzer summaries and repro scripts, regression results, `hunt/` reports, `fp-reports/`, `gputrace/`, and repro bundles (`bundles/`) | small; keep |
-| `out/venvs/` | extra interpreters with other library versions; `hunt/`: `airlean hunt` builds. A git worktree uses the main checkout's (`$AIRLEAN_VENVS`) | never touched by `clean`; `hunt/` is capped by `$AIRLEAN_HUNT_GB` |
+| `out/venvs/` | extra interpreters with other library versions; `hunt/`: `airlean dev hunt` builds. A git worktree uses the main checkout's (`$AIRLEAN_VENVS`) | never touched by `clean`; `hunt/` is capped by `$AIRLEAN_HUNT_GB` |
 | `out/build/` | library builds: `mlx-main`, `llama.cpp-b13115` (`$AIRLEAN_GGML_SRC`; build commands in `airlean/targets/ggml.py`) | a few hundred MB each; never touched by `clean` |
 
 ```bash

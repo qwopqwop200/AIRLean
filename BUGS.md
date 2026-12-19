@@ -14,8 +14,8 @@ Columns:
   interpreter (stage B), `gpu` = replay under Metal shader validation or GPU nondeterminism
   (stage A), `launch` = static launch check, `lint` = static AIR lint.
 
-Reproduce: `airlean versions ID` runs the `repro.py` of a section A id (or a `triage/` folder
-path; exit 1 reproduced, 0 not reproduced, 2 cannot run); `airlean repro known` runs the 8
+Reproduce: `airlean dev versions ID` runs the `repro.py` of a section A id (or a `triage/` folder
+path; exit 1 reproduced, 0 not reproduced, 2 cannot run); `airlean dev repro known` runs the 8
 MLX 0.32.4 / PyTorch 2.9.1 section B kernel checks. The benchmark (`python -m airlean.bench`,
 [docs/benchmark.md](docs/benchmark.md)) re-finds the rows from scratch.
 

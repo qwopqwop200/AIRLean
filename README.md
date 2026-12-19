@@ -17,14 +17,17 @@ PyTorch MPS, llama.cpp/ggml, custom Metal shaders, and any other program that di
 compute work.
 
 It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
-each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**. Every
-`CONFIRMED` and `DEFINITE` verdict is decided and sealed by AIRLean's Lean 4 executables (12
-runtime deciders, 8 of which write verdict seals) whose verdict rules and witness/evaluator checks
-are proved with zero `sorry` and only standard axioms ([docs/lean.md](docs/lean.md)) — while the
-recorder, Metal compiler, AIR parser, and hardware measurements remain part of the empirical trust
-base. Hardware facts and bit-exact GPU agreement are currently validated on **Apple M4 Pro /
-macOS 27.2** only; on untested Apple Silicon chips or macOS builds, `hwGate` caps findings resting
-on hardware-measured rules or models at `SUSPECT`, and no launch is ever skipped silently.
+each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**.
+
+- **Formally checked verdicts:** Every `CONFIRMED` and `DEFINITE` verdict is decided and sealed by
+  AIRLean's Lean 4 deciders (12 runtime subcommands in `airlean-bin`, 8 writing verdict seals) whose
+  verdict rules and witness/evaluator checks are proved with zero `sorry` and only standard axioms
+  ([docs/lean.md](docs/lean.md)).
+- **Explicit trust boundary:** The recorder, Metal compiler, AIR parser, and hardware measurements
+  remain part of the empirical trust base. Hardware facts and bit-exact GPU agreement are currently
+  validated on **Apple M4 Pro / macOS 27.2** only; on untested Apple Silicon chips or macOS builds,
+  `hwGate` caps findings resting on hardware-measured rules or models at `SUSPECT`, and no launch is
+  ever skipped silently.
 
 ## How it works
 
@@ -55,7 +58,7 @@ the coverage block.
 
 Without being told about them, AIRLean has found **49 public bugs** across **6 libraries** — **35
 already fixed upstream**, including **8 discovered before any upstream report existed** — with
-**zero false positives** across the benchmark and 60 documented false-positive rules
+**zero false positives** across the benchmark and 61 documented false-positive and regression rules
 ([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
 
 | Library | Representative bug | Found by (tier) | Upstream |
@@ -167,7 +170,7 @@ airlean analyze run.jsonl --report report.md
   `osv` modes ([docs/usage.md](docs/usage.md#github-action); free hosted macOS runners automatically
   degrade to `--no-gpu`, while full GPU replay runs locally on an Apple Silicon Mac).
 - **Exit codes & output:** `0` no finding at the `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted
-  run, `4` tool/Lean error ([docs/exit-codes.md](docs/usage.md#exit-codes)). Outputs go under `out/` in
+  run, `4` tool/Lean error ([docs/usage.md#exit-codes](docs/usage.md#exit-codes)). Outputs go under `out/` in
   the checkout ([docs/usage.md](docs/usage.md#output-directory)); clean them with `airlean clean`.
 
 <details>
@@ -204,7 +207,7 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | `airlean check` | Record a program and run the full analysis pipeline in one step |
 | `airlean record` / `analyze` | Record launches to `.jsonl` and analyse them separately or repeatedly |
 | `airlean kernel` | Analyse a single kernel from a `.metal` file without a host program |
-| `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/prove.md](docs/analyses.md#prove-mode-airlean-prove)) |
+| `airlean prove` | Prove a kernel meets a specification for all inputs, or refute it ([docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove)) |
 | `airlean explain` | Step through a finding's witness thread instruction by instruction |
 | `airlean nan-origin` | Pinpoint the first launch that produced a `NaN` or `Inf` |
 | `airlean export` / `report-fp` | Package a single launch into a self-contained repro or redacted false-positive bundle |
@@ -303,8 +306,8 @@ Full index in [docs/README.md](docs/README.md). Key pages:
 | Page | Covers |
 |---|---|
 | [docs/usage.md](docs/usage.md) & [docs/custom-kernels.md](docs/custom-kernels.md) | Full CLI options, CI, `out/`, troubleshooting, and custom Metal kernels |
-| [docs/findings.md](docs/findings.md) & [docs/exit-codes.md](docs/usage.md#exit-codes) | Finding tiers, false-positive rules, and exit-status contracts |
-| [docs/api.md](docs/api.md) & [docs/prove.md](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
+| [docs/findings.md](docs/findings.md) & [docs/usage.md#exit-codes](docs/usage.md#exit-codes) | Finding tiers, false-positive rules, and exit-status contracts |
+| [docs/api.md](docs/api.md) & [docs/analyses.md#prove-mode](docs/analyses.md#prove-mode-airlean-prove) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proof guarantees |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |

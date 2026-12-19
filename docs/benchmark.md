@@ -148,7 +148,7 @@ case generation is deterministic, so a seed regenerates the same case. Replaying
 whether today's triage still confirms and labels the bug, not how long a campaign needs to hit
 it. Where a historical seed now generates a different case, the registry names other generator
 seeds, and a test checks that they still give the intended case.
-Cases with `search` also run a campaign of N cases drawn the way `airlean fuzz` draws them, from
+Cases with `search` also run a campaign of N cases drawn the way `airlean dev fuzz` draws them, from
 a fixed campaign seed.
 
 ### Fuzzer promotion rules
@@ -540,8 +540,8 @@ Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, ma
   ```
 - **Level 2 (one bug at a time, no AIRLean install required):** run any `triage/<folder>/repro.py`
   (or `run.sh` for ggml C repros) under the affected library version (`exit 1` = `REPRODUCED`,
-  `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean repro known` /
-  `airlean versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
+  `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean dev repro known` /
+  `airlean dev versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
 - **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.bench --out results.jsonl`
   (or a 2-minute smoke subset with `--cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'`).
   Missing interpreters mark their cases `skipped-unavailable`.

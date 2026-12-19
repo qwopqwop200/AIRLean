@@ -95,7 +95,7 @@ is no Python form of the rules they decide and no switch to turn them off.
 [findings.md](findings.md#tier-guards-airleanfindingspy) has the rule and
 `tests/lean/test_lean_tiers.py` the list of places that set a tier. Lean also searches in two places:
 stage B runs on the Lean evaluator ("The evaluator as a stage B finder"), and prove mode
-([prove.md](analyses.md#prove-mode-airlean-prove)) searches and decides in Lean. A search only proposes; the tier is the
+([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)) searches and decides in Lean. A search only proposes; the tier is the
 decider's.
 
 ### Deciders and what each rests on
@@ -107,7 +107,7 @@ by proof.
 
 | Verdict | Search | Lean decider | Proved | Measured or assumed | Tested only |
 |---|---|---|---|---|---|
-| Stage B faults: out of bounds, null or dead access, division by zero, `sdiv` overflow, `unreachable`, poison-like value used (DEFINITE, or CONFIRMED from it) | the Lean finder (`leaneval`, `airlean/leanstageb.py`) | the witness replay (`airlean-check`) and, for the kinds the monitor decides (`monitorlean.MONITORED`: out of bounds, division by zero, poison-like uses), the taint monitor (`monitorcheck`, or the finder's own run); each must keep the finding | `finding_definite_bits` and the scalar rules (`Sem/MonitorSound.lean`); vector, aggregate and `mfast` rules (`Sem/ShadowSound.lean`); `MemSh`, `loadSh`, `storeSh`, `callWrites` and `CollSh` (`Sem/MemShadowSound.lean`); the finder's findings, shadow rules, `fnext`, `Tensor` preservation, access sets and `runTgStep`/`runTg` (`Sem/FinderSoundFnext.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`, `Sem/Tensor.lean`); `judge_confirmed`, `judgeNonResident_confirmed`, `proveCycleReplay_confirmed`, `unknown_approx`, `approxOps_udiv` (`Check/Replay.lean`) | A-REPLAY, A-OBE (spin releases), the reciprocal and math tables, the fp32 flush on the exact value | region/may-write tables, calls, `MemSh` overlay / `Hz` log modes, and `RaceDet`; the evaluator against the reference interpreter ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)) and the GPU; the recording reader |
+| Stage B faults: out of bounds, null or dead access, division by zero, `sdiv` overflow, `unreachable`, poison-like value used (DEFINITE, or CONFIRMED from it) | the Lean finder (`leaneval`, `airlean/leanstageb.py`) | the witness replay (`airlean-check`) and, for the kinds the monitor decides (`monitorlean.MONITORED`: out of bounds, division by zero, poison-like uses), the taint monitor (`monitorcheck`, or the finder's own run); each must keep the finding | `finding_definite_bits` and the scalar rules (`Sem/MonitorSound.lean`); vector, aggregate and `mfast` rules (`Sem/ShadowSound.lean`); `MemSh`, `loadSh`, `storeSh`, `callWrites` and `CollSh` (`Sem/MemShadowSound.lean`); the finder's findings, shadow rules, `fnext`, `Tensor` preservation, access sets and `runTgStep`/`runTg` (`Sem/FinderSoundFnext.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`, `Sem/Tensor.lean`); `judge_confirmed`, `judgeNonResident_confirmed`, `proveCycleReplay_confirmed`, `unknown_approx`, `approxOps_udiv` (`Check/Replay.lean`) | A-REPLAY, A-OBE (spin releases), the reciprocal and math tables, the fp32 flush on the exact value | region/may-write tables, calls, `MemSh` overlay / `Hz` log modes, and `RaceDet`; the evaluator against the reference interpreter ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)) and the GPU; the recording reader |
 | Stage B races, barrier divergence, misaligned access, inactive-lane and never-written values, stale tensors | as above | the witness replay (`Check/Race.lean`, `Check/Replay.lean`) | `racy_unordered`, `items_loop`, `exec_raceFree`, `judge_relaxed`, `judgeRace_refuted` | A-RLX, A-SIMD (a pair inside one SIMD group is not taken), A-REPLAY | that `everyText` checks its conditions; that the trace changes no move |
 | Stage C DEFINITE (`--symbolic`) | `leaneval --symb` (`Symb/Search.lean`, `Symb/Sizes.lean`) | `Symb.solve` (in `leaneval`; `symbcheck` answers the same formulas from text) with Lean's LRAT checker | `holds_of_check_divFacts`; `concrete_sound_of_check`, `gepOK_concrete`, `privOK_concrete` for formulas built from the AIR (`oob-read`, `oob-write`, `div-by-zero`, `int-overflow`, symbolic-offset GEP and shared accesses, vectors/aggregates, scalar symbolic private `alloca` slots, helper calls) | none | the translated formula (`Tab.query`) for remaining fallbacks (`to_query`: e.g. overlapping/non-scalar symbolic private slots, atomics, symbolic-pointer stores into known bytes) |
 | Inter-dispatch: dispatch race, host race, launch limit, GPU error, unwritten read | `airlean/hazard` (access sets from the Lean finder, `leaneval`) | `hazardcheck` | `definite_sound`, `verdictFast_eq`, `pairs_complete`, `race_definite`, `conflict_definite`, `capTier_strong` | A-CMD; the M4 ordering measurement (`hM4`) | the access sets and AIR facts Python sends |
@@ -132,7 +132,7 @@ certificates").
 analysed, with its reason (`leanstageb.NOT_TAKEN`; "What the finder does not take"); a launch past
 `leanstageb.MAX_THREADGROUPS` = 4,096 threadgroups runs its first 4,096 and says so in its notes.
 The Python interpreter in `tests/sem_ref` is the differential reference of the tests only
-([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)). The finder only proposes: the tiers are the monitor's and the
+([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)). The finder only proposes: the tiers are the monitor's and the
 replay's.
 
 ### SUSPECT by design
@@ -167,7 +167,7 @@ Not by design, SUSPECT until the work is done ("Not done"):
 ### Tool failures (exit 4)
 
 A Lean decider never turns its own failure into a SUSPECT. The run stops with exit 4
-([exit-codes.md](usage.md#exit-codes)) when:
+([usage.md#exit-codes](usage.md#exit-codes)) when:
 - an executable the run needs is missing or not built from the current sources
   (`leanexe.require`, which names `airlean setup --lean`; in an installed wheel, its recorded
   hashes do not match);
@@ -228,7 +228,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    - the AIR parser (`IR/Parse.lean`), against the reference parser in `tests/air_ref` and by
      printing and parsing again (`tests/lean/test_lean_parse.py`);
    - the Lean evaluator, against the reference interpreter `tests/sem_ref` (`python
-     tests/leandiff.py compare`, [leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)) and bit-exact against the GPU
+     tests/leandiff.py compare`, [developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)) and bit-exact against the GPU
      (`tests/sem/test_sem_gpu.py`);
    - the facts and observations Python sends to a decider (access sets, AIR facts, GPU runs),
      each named in the "Tested only" column above;
@@ -485,7 +485,7 @@ The concurrency theorems are about runs of a threadgroup model. A stage B run is
 them only if it meets these conditions. The Lean finder (`Sem/Finder.lean`, its race detector
 `Sem/RaceDet.lean`) and the reference interpreter (`tests/sem_ref/machine.py`, whose function
 names are cited below) both implement them; the finder is tested against the interpreter
-([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)), and the Lean scheduler is proved to produce executions of the model
+([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)), and the Lean scheduler is proved to produce executions of the model
 for clean runs (`GroupSpec.loop_run`, "Threadgroup scheduler").
 
 1. Race-check intervals run from barrier to barrier.

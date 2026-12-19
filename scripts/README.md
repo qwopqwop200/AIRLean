@@ -14,7 +14,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [prepublish_audit.py](prepublish_audit.py) | Audits a directory or git-tracked tree for `upstream/` paths, machine-local paths, private repo names, secrets, personal emails, and unreported leads (`--fail-on-leads`) |
 | [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` and fails on forbidden constructs (`sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or debug options) |
 | [sanitize_recorder.sh](sanitize_recorder.sh), [tsan_stress.m](tsan_stress.m) | Builds `airlean/record/interpose.m` with ASan/UBSan and ThreadSanitizer (`tsan_stress.m`) and runs `clang --analyze` |
-| [build_wheel.py](build_wheel.py) | Builds the `macosx_15_0_arm64` wheel bundling the 12 compiled Lean executables and MIT-licensed `cadical` (with `--verify-reproducible`, used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
+| [build_wheel.py](build_wheel.py) | Builds the `macosx_15_0_arm64` wheel bundling the `airlean-bin` multicall Lean binary (12 runtime decider shims) and MIT-licensed `cadical` (with `--verify-reproducible`, used by [.github/workflows/release.yml](../.github/workflows/release.yml)) |
 | [generate_sbom.py](generate_sbom.py) | Generates a deterministic CycloneDX 1.5 SBOM and `SHA256SUMS.txt` from `pyproject.toml`, `uv.lock`, `lean/lean-toolchain`, and built release artifacts |
 
 ## Verification, snapshots & benchmarks
@@ -27,8 +27,8 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [fp_sweep/](fp_sweep/run.py) | False-positive sweep running `airlean check --json` across small real MLX (`mlx_lm.py`, `mlx_ops.py`, `mlx_train.py`), PyTorch MPS (`torch_compile.py`, `torch_ops.py`, `torch_train.py`), and llama.cpp workloads |
 | [parse_crosscheck.py](parse_crosscheck.py) | Cross-checks the Lean AIR parser (`airparse --json`, default) or reference parser (`--parser ref`) against `llvmlite` on `.ll` modules |
 | [lean_interp_crosscheck.py](lean_interp_crosscheck.py) | Cross-checks compiled Lean decider binaries against `lake env lean --run` across golden cases (run in [.github/workflows/lean.yml](../.github/workflows/lean.yml)) |
-| [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to all 12 compiled Lean executables |
-| [lean_mutants.py](lean_mutants.py) | Mutant testing harness across all 12 Lean deciders/checkers (`Verdict/`, `Sem/`, `Coverage/`, `HazardRules`, `ApiRules`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `AirCheck`, `Symb/`, `ProveCheck`; CI runs `--proof-only`) |
+| [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to all 12 runtime Lean deciders (`airlean-bin`) |
+| [lean_mutants.py](lean_mutants.py) | Mutant testing harness across all 12 runtime Lean deciders/checkers (`Verdict/`, `Sem/`, `Coverage/`, `HazardRules`, `ApiRules`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `AirCheck`, `Symb/`, `ProveCheck`; CI runs `--proof-only`) |
 | [model_targets.py](model_targets.py) | Runs `airlean check` on model-level targets (`airlean/targets/models.py`) and prints a summary table |
 | [upstream_suite.py](upstream_suite.py) | One-command runner to record, analyse, and baseline-diff upstream MLX, PyTorch `test_mps.py`, and llama.cpp `test-backend-ops` suites |
 | [make_regression_fixtures.py](make_regression_fixtures.py) | Rebuilds the committed minimal dispatch/AIR fixtures in `tests/fixtures/regress/` |
@@ -40,7 +40,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [scheduled.py](scheduled.py) | Orchestrates unattended local verification, regression, and fuzzing jobs (see [Scheduled runs](#scheduled-runs)) |
 | [launchd/airlean.scheduled.plist](launchd/airlean.scheduled.plist) | macOS `launchd` plist template for running `scheduled.py` daily |
 | [airsmith_run.py](airsmith_run.py) | Long-running random-kernel (`airsmith`) fuzzing, planted-defect benchmark sweeps ([docs/benchmark.md](../docs/benchmark.md)), and compiler differential runs |
-| [fuzz_versions.py](fuzz_versions.py) | Re-runs confirmed fuzz repro scripts across multiple library virtual environments via `airlean versions` |
+| [fuzz_versions.py](fuzz_versions.py) | Re-runs confirmed fuzz repro scripts across multiple library virtual environments via `airlean dev versions` |
 | [venvs/](venvs/venv.txt) | Pinned requirement files (`venv.txt`, `mlx0325.txt`, `mlxmain.txt`, `mlxmain_irfftfix.txt`, `mlxlm0325.txt`, `torch215.txt`, `torchnightly.txt`, `hf215.txt`, `tinygrad.txt`) for recreating reference test environments (see [docs/benchmark.md](../docs/benchmark.md#reproducing-the-results)) |
 
 ## Scheduled runs
@@ -53,7 +53,7 @@ via macOS `launchd` (`scripts/launchd/airlean.scheduled.plist`, opt-in; nothing 
 | `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; `eval/research/run_probes.py --compare --fast`; 30 min airsmith; GPU gate diffexec cases; 30 min boundary fuzz on newest PyTorch hunt build |
 | `nightly` | once a day | `-m "not gpu"` suite; `airparse` vs `llvmlite`; Lean soak & mutants; `leandiff`; 10 min airsmith; GPU gate (one case per chunk) |
 | `gpu-suite` | once per ISO week | each GPU test file under `sys.monitoring` self-coverage (enforcing `tests/skip_baseline.json["gpu"]`) |
-| `canary` | once per ISO week | `airlean hunt run` for newest MLX release and PyTorch nightly, plus `airlean check` on `examples/{mlx,torch}_oob*.py` |
+| `canary` | once per ISO week | `airlean dev hunt run` for newest MLX release and PyTorch nightly, plus `airlean check` on `examples/{mlx,torch}_oob*.py` |
 
 Rules: waits for 1-minute load `<= --max-load`, acquires `$AIRLEAN_GPU_LOCK`, respects `--hours`
 (default 7), `--require-ac`, and `--min-free-gb` (default 30), isolates per-chunk `TMPDIR`, and
