@@ -3,7 +3,7 @@ test data: tests/lean/test_lean_verdict.py pins Lean's `tables` answer to them a
 known-bug requests from KNOWN_BUGS (and known_bugs(), with the bug folders' entries); the fuzz
 tests check their preview kinds against PREVIEW. AIRLean does not use them: Lean's tables decide
 (verdictcheck). A new entry is made in Guards.lean and here, or in a bug folder's
-known_bugs.json (airlean/bugdb.py)."""
+known_bugs.json (airlean/engine/bugdb.py)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -119,8 +119,8 @@ def entry(e: dict) -> KnownBug:
 
 
 def known_bugs() -> tuple:
-    """KNOWN_BUGS and the bug folders' entries (airlean.bugdb), in Lean's knownTable order."""
-    from airlean import bugdb
+    """KNOWN_BUGS and the bug folders' entries (airlean.engine.bugdb), in Lean's knownTable order."""
+    from airlean.engine import bugdb
     return tuple(sorted(KNOWN_BUGS + tuple(map(entry, bugdb.json_items("known_bugs.json"))),
                         key=lambda kb: kb.order))
 

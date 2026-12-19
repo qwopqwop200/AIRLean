@@ -5,7 +5,7 @@ import json
 import pytest
 
 from airlean.dispatch import DEFINITE, SUSPECT
-from airlean.findings import gate_preview, guard_tiers
+from airlean.engine.findings import gate_preview, guard_tiers
 from airlean.hazard import apicheck, load_traces
 from airlean.record.reader import meta_images
 
@@ -165,7 +165,7 @@ def test_lean_decides(tmp_path, monkeypatch):
     """`lake exe apicheck` is the only decider: without it the run stops (ToolError, exit 4)."""
     from airlean.errors import ToolError
     t = _trace(tmp_path, _uaf())
-    monkeypatch.setattr("airlean.leanexe.BIN", tmp_path / "missing")
+    monkeypatch.setattr("airlean.lean.exe.BIN", tmp_path / "missing")
     with pytest.raises(ToolError, match="no apicheck .run `airlean setup --lean`"):
         apicheck.check(t, _dmap(t))
 

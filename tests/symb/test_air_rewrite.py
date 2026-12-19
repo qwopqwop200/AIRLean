@@ -1,4 +1,4 @@
-"""Direct unit tests for AIR text rewriting in `airlean/pipeline.py`.
+"""Direct unit tests for AIR text rewriting in `airlean/engine/pipeline.py`.
 
 Covers `_split_top_level`, `_strip_param_type`, `_parse_define_sig`, `_fc_scalar_const`,
 `_fc_llvm_const`, `_specialize_linked_ll`, and `_stitched_ll`.
@@ -11,7 +11,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import pipeline as P
+from airlean.engine import pipeline as P
 from airlean.errors import Unsupported
 
 # --------------------------------------------------------------------------- signature / parameter helpers

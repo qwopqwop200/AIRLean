@@ -15,8 +15,8 @@ from air_ref.parse import parse_module
 from hazard_ref import lean_diff  # noqa: F401
 from test_hazard import TraceBuilder, _races
 
-from airlean import leanstageb
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")
@@ -186,7 +186,7 @@ def test_last_values_of_a_full_record_list_are_not_benign(engine):
     """Control for the last-value rule: thread 40 writes 2, the others 1. With more writers
     than max_records_per_word, thread 40 was not recorded and the recorded last values all
     agreed: dismissed as benign. Now SUSPECT (an unrecorded writer may differ)."""
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     m = kernel("""  %c = icmp eq i32 %gid, 40
   %v = select i1 %c, i32 2, i32 1
   store i32 %v, i32 addrspace(1)* %out, align 4
@@ -458,7 +458,7 @@ def test_unsupported_pipeline_is_not_analysed():
     """Apple MPS pipelines built with linked visible functions (origin "(unsupported)"): the
     recorder and the interpreter do not model them, so they are reported as not analysed instead
     of being interpreted (they gave DEFINITE misaligned findings)."""
-    from airlean.pipeline import analyze_dispatch
+    from airlean.engine.pipeline import analyze_dispatch
     d = dispatch(4, source="kernel void k() {}", origin="rec:pid=7 mps (unsupported)")
     rep = analyze_dispatch(d, None)
     assert rep.ll is None and rep.unsupported.startswith("pipeline not modelled")
@@ -468,8 +468,8 @@ def test_unsupported_pipeline_is_not_analysed():
 def test_indirect_dispatch_with_unknown_grid_is_not_analysed():
     """An indirect dispatch whose arguments the GPU wrote (dispatch_kind "indirect", grid not
     recorded) was interpreted on a made-up grid; any finding of that run is unfounded."""
+    from airlean.engine.pipeline import analyze_dispatch
     from airlean.hazard.access import access_sets
-    from airlean.pipeline import analyze_dispatch
     d = dispatch(4, source="kernel void k(device float *a [[buffer(0)]], uint i [[thread_position_in_grid]]) "
                            "{ a[i] = 1; }", origin="rec:pid=7 indirect(unresolved)")
     d.dispatch_kind = "indirect"
@@ -481,7 +481,7 @@ def test_indirect_dispatch_with_unknown_grid_is_not_analysed():
 def test_unsupported_launch_is_not_represented_by_a_modelled_one():
     """A Metal 4 launch bound at an address no buffer has looked like an analysed launch of
     the same kernel and shape, and was counted as covered by it."""
-    from airlean.pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
     a, b = dispatch(4, origin="rec:pid=7 mtl4"), dispatch(4, origin="rec:pid=7 mtl4 unknown-gpu-address(unsupported)")
     assert launch_signature(a) != launch_signature(b)
     assert launch_signature(a) == launch_signature(dispatch(4, origin="rec:pid=8"))

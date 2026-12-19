@@ -73,8 +73,9 @@ def run_access(d: Dispatch, time_limit: float, gaps: dict | None = None,
 def _run_access(d: Dispatch, time_limit: float, gaps: dict | None = None,
                 ll=None, simd: bool = False, tg_threads: int | None = None,
                 tgs: list | None = None) -> Access:
-    from .. import leanexe, leanstageb
-    from ..runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean import exe as leanexe
+    from airlean.lean import stageb as leanstageb
     acc = Access()
     if not_interpreted(d.origin) or d.dispatch_kind not in ("threads", "threadgroups"):
         acc.error = "pipeline not modelled"
@@ -146,7 +147,7 @@ def _run_access(d: Dispatch, time_limit: float, gaps: dict | None = None,
 def _air(d: Dispatch, acc: Access):
     """The AIR file of launch d (Lean parses what the kernel uses of it), else None with the
     reason in acc.error."""
-    from ..pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     ll, how = ll_for_dispatch(d, None)
     if ll is None:
         acc.error = how
@@ -217,8 +218,9 @@ def _races(d: Dispatch, r: dict, acc: Access) -> list:
     (Lean's cap, hazardcheck `cap`)."""
     import dataclasses
 
-    from ..leanstageb import Launch, _finding
-    from ..runopts import SemResult
+    from airlean.engine.runopts import SemResult
+    from airlean.lean.stageb import Launch, _finding
+
     from . import lean
     res = SemResult()
     res.threadgroups_run = [tuple(c) for c in r["threadgroups"]]
@@ -245,7 +247,7 @@ def _threadgroups_plan(d: Dispatch, opt) -> tuple[list, bool]:
     boundaries, random groups), then `raster_rest=True` for grids up to ACCESS_MAX_THREADGROUPS
     so Lean streams the remaining threadgroups lazily without building a large list in JSON.
     Grids above ACCESS_MAX_THREADGROUPS stay sampled (refine_for_pair targets specific groups)."""
-    from .. import sampling
+    from airlean.engine import sampling
     if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
         return [], False            # no threads: only the static initialisers run
     tpg = (list(d.threadgroups_per_grid()) + [1, 1, 1])[:3]

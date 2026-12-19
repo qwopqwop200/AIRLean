@@ -6,8 +6,9 @@ from __future__ import annotations
 import time
 from collections import defaultdict
 
+from airlean.engine.findings import keep_strongest
+
 from ..dispatch import DEFINITE, SUSPECT, Dispatch, Finding
-from ..findings import keep_strongest
 from . import lean
 from .access import (
     Access,

@@ -34,7 +34,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from pathlib import Path
 
-from .. import bugdb
+from airlean.engine import bugdb
 
 PROMPT = ("Once upon a time, there was a little girl named Lily. She loved to play outside "
           "with her dog, Max. One day, Lily and Max went to the park. ") * 4

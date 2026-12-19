@@ -9,7 +9,7 @@ import posixpath
 import re
 
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
-from airlean.findings import ADVICE, REPO_URL
+from airlean.engine.findings import ADVICE, REPO_URL
 
 FORMATS = ("sarif", "junit", "github", "suppress", "markdown", "html")
 BUGS = (CONFIRMED, DEFINITE)
@@ -505,7 +505,7 @@ def summary(doc: dict) -> str:
 
 def suppress_rules(doc: dict) -> str:
     """Draft `[[suppress]]` TOML stanzas for every unsuppressed finding in `doc` (deduped by fingerprint)."""
-    from airlean.config import format_rule
+    from airlean.engine.config import format_rule
     seen: set[str] = set()
     stanzas = []
     for f in doc.get("findings", []):

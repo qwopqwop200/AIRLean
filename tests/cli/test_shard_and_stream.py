@@ -11,9 +11,9 @@ import pytest
 
 from airlean.analyze import Analysis, Coverage
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch, Finding
+from airlean.engine.shard import merge_json_reports, parse_shard, partition_dispatches
 from airlean.record.recorder import record
 from airlean.record.stream import DROPPED_CATEGORY, StreamAnalyzer, analyze_stream
-from airlean.shard import merge_json_reports, parse_shard, partition_dispatches
 
 _MULTI_KERNEL_PROG = r"""
 import struct, Metal

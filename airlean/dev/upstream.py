@@ -21,15 +21,15 @@ def _sig(idx, kernel):
     p = idx.find(kernel)
     if p is None:
         return None
-    from airlean import airinfo
+    from airlean.lean import airinfo
     return tuple((a["kind"], a["location_index"], a["type_name"]) for a in airinfo.kernel(p, kernel)["args"])
 
 
 def run(snippet: str, *, head_air: str | None = None, python: str | None = None) -> int:
     import mlx.core as mx
 
+    from airlean.engine.pipeline import AirIndex
     from airlean.gpu.check import check_dispatches
-    from airlean.pipeline import AirIndex
     from airlean.record.recorder import record
 
     old_dir = mlx_air_dir(mx.__version__)

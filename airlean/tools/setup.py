@@ -9,7 +9,7 @@
     mlx/backend/metal/kernels and python/tests) and compile every kernel to textual AIR in
     out/cache/air/mlx-<version>/ll, with the flags MLX's own CMake uses
   * --lean: `lake build` in lean/ (Lean core only, no Mathlib): the proofs and every executable
-    AIRLean runs (airlean.leanexe.EXES: the Lean deciders, `airlean-check` of `airlean verify`)
+    AIRLean runs (airlean.lean.exe.EXES: the Lean deciders, `airlean-check` of `airlean verify`)
 """
 from __future__ import annotations
 
@@ -235,7 +235,7 @@ def build_mlx_air(version: str, *, checkout: Path | None = None, jobs: int = 8,
 # --------------------------------------------------------------------------- Lean
 
 def build_lean(cl: Checklist) -> bool:
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     if not CHECKOUT:            # the macOS arm64 wheel carries them; sdist/unsupported platforms do not
         if not leanexe.BIN.is_dir():
             cl.add(

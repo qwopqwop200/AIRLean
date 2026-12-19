@@ -27,10 +27,10 @@ import tempfile
 import zlib
 from pathlib import Path
 
-from . import leanexe
-from .dispatch import DEFINITE, SUSPECT
-from .errors import ToolError
-from .paths import CACHE
+from airlean.dispatch import DEFINITE, SUSPECT
+from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
+from airlean.paths import CACHE
 
 # finding kinds whose tier the monitor decides (Monitor.lean: accesses, division, unreachable and
 # poison-like uses)
@@ -50,7 +50,7 @@ OPTION_KEYS = ("ftz", "races", "strict_memflags", "report_suspect", "exit_before
 @functools.cache
 def _rcp_file_cached() -> Path | None:
     """Cached lookup of this host GPU's reciprocal table."""
-    from .gpu import fastdiv
+    from airlean.gpu import fastdiv
     key = fastdiv._key()
     if key is None:
         return None
@@ -88,7 +88,7 @@ def run(cases: list, timeout: float = 1800) -> list:
     exe = leanexe.require("monitorcheck", "stage B's DEFINITE findings (the taint monitor)")
     rcp = rcp_file()
     # the math tables, if measured (stage B's finder measures them when a launch needs them)
-    from .gpu import mathtab
+    from airlean.gpu import mathtab
     math = mathtab.table_file(measure_missing=False)
     args = (["--math", str(math)] if math else []) + (["--rcp", str(rcp)] if rcp else [])
     try:
@@ -117,12 +117,12 @@ def no_case(ll, d) -> str | None:
     encoder's useResource list: every indirect command buffer launch has one) are reached only
     through pointers; those a pointer the host stored points into are the case's, but a pointer
     the kernel forms from other data could reach the rest."""
-    from .hazard.bindings import _forms_pointers
+    from airlean.hazard.bindings import _forms_pointers
     if len(d.pointer_targets()) < len(d.resources) and _forms_pointers(ll, d.kernel):
         return "stored pointers (resources, pointer fixups)"
     if 0 in d.threads_per_threadgroup or 0 in d.threads_per_grid():
         return "no threads"
-    from .dispatch import stored
+    from airlean.dispatch import stored
     inb = (sum(max(b.alloc_length or 0, b.offset + b.length, len(stored(b) or b"")) for b in d.buffers)
            + sum(len(b.data) for b in d.bytes_args))
     return f"inputs of {inb} bytes" if inb > MAX_BYTES else None
@@ -142,8 +142,8 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
     import os
     import shutil
 
-    from . import runopts
-    from .dispatch import DiskBytes, LazyBytes, active_content_store, stored
+    from airlean.dispatch import DiskBytes, LazyBytes, active_content_store, stored
+    from airlean.engine import runopts
     path.mkdir(parents=True, exist_ok=True)
     # Strip snapshots before to_dict() so LazyBytes are never loaded or base64-encoded just to be
     # discarded; hardlink DiskBytes directly from ContentStore for zero-copy handoff to Lean.
@@ -236,7 +236,7 @@ def check(ll, d, res, *, max_steps_per_thread: int = 2_000_000, seed: int = 0,
     if not todo:
         return
     leanexe.require("monitorcheck", "stage B's DEFINITE findings (the taint monitor)")
-    from .runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     tiers, why = lean_tiers(ll, d, res, todo, max_steps_per_thread, seed,
                             options or SemOptions())
     for f in todo:

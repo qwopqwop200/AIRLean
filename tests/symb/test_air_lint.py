@@ -111,7 +111,7 @@ def test_bitwise_cas_and_unrelated_compares_are_clean():
 def test_only_modules_with_a_cmpxchg_are_asked(monkeypatch):
     """No question without `cmpxchg` in the text; one per module text; a module the Lean parser
     rejects gets no finding."""
-    from airlean import verdict
+    from airlean.lean import verdict
     asked = []
     monkeypatch.setattr(lint, "_ASKED", {})
     monkeypatch.setattr(verdict, "ask", lambda reqs: asked.append(reqs) or [{"error": "e"}])

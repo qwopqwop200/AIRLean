@@ -32,8 +32,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO))
 
-from airlean import loadwait  # noqa: E402
 from airlean.dev import bench  # noqa: E402
+from airlean.engine import loadwait  # noqa: E402
 from airlean.paths import OUT, ggml_src  # noqa: E402
 from airlean.targets import ggml  # noqa: E402
 

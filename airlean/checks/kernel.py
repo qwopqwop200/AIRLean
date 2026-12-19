@@ -311,8 +311,8 @@ def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
 
 def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
     """Return `(buffers, tg_slots, tex_slots, sampler_slots)` of `kernel`'s used arguments in `ll`."""
-    from airlean import airinfo
     from airlean.errors import Unsupported
+    from airlean.lean import airinfo
     try:
         info = airinfo.kernel(ll, kernel)
     except Unsupported as e:
@@ -389,7 +389,7 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
     threadgroup memory, and textures."""
     from airlean.air.compile import CompileError, compile_metal, ll_from_metallib
     from airlean.cli import shown_path
-    from airlean.pipeline import compile_flags_for_options, missing_tool
+    from airlean.engine.pipeline import compile_flags_for_options, missing_tool
 
     p = Path(path)
     if not p.is_file():
@@ -1227,9 +1227,9 @@ def list_kernels(
     compile_flags: list[str] | tuple[str, ...] = (),
 ) -> list[dict]:
     """List every compute kernel in `path` (`.metal` or `.metallib`) with its argument slots."""
-    from airlean import airinfo
     from airlean.air.compile import CompileError, compile_metal, list_metallib_functions, ll_from_metallib
-    from airlean.pipeline import compile_flags_for_options, missing_tool
+    from airlean.engine.pipeline import compile_flags_for_options, missing_tool
+    from airlean.lean import airinfo
 
     p = Path(path)
     if not p.is_file():

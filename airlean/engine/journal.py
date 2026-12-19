@@ -4,7 +4,7 @@ Writes completed stage A and stage B launch reports incrementally as JSONL lines
 interrupted or crashed analysis can resume without re-running completed launches.
 
 A journal entry is reused only when the header matches:
-  - the full analysis context (`airlean.cache.context`: AIRLean sources, Lean sources,
+  - the full analysis context (`airlean.engine.cache.context`: AIRLean sources, Lean sources,
     host/toolchain, options, and `AIRLEAN_*` environment), and
   - the recording file's resolved path, byte size, and mtime_ns.
 
@@ -19,7 +19,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from airlean import paths
 
 JOURNAL_SCHEMA = "airlean-journal"
 JOURNAL_SCHEMA_VERSION = 1

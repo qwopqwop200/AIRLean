@@ -11,8 +11,8 @@ from air_ref import air_file
 from test_leanstageb import _view
 from test_sem_texture import R8S, R8U, R16F, R16U, R32F, RGBA8U, RGBA16SI, SRC, _buf, _tex
 
-from airlean import leanstageb
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

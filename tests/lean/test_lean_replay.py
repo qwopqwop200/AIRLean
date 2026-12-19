@@ -19,10 +19,11 @@ from pathlib import Path
 import pytest
 from conftest import lean_bin
 
-from airlean import leanexe, verify
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch, load_jsonl
+from airlean.engine import verify
 from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 
@@ -201,10 +202,10 @@ def no_monitor(monkeypatch):
     leaves these SUSPECT in an analysis: it keeps the bytes atomics wrote unknown (their value
     depends on the schedule; docs/lean.md "Taint monitor in the evaluator"). Stage B runs in
     the interpreter: the Lean finder's tiers are the monitor's."""
-    from airlean import monitorlean
+    from airlean.lean import monitor as monitorlean
     monkeypatch.setattr(monitorlean, "check", lambda *a, **k: None)
     from sem_ref import run_dispatch_ll
-    monkeypatch.setattr("airlean.leanstageb.run_dispatch", run_dispatch_ll)   # the interpreter's
+    monkeypatch.setattr("airlean.lean.stageb.run_dispatch", run_dispatch_ll)   # the interpreter's
 
 
 @pytest.mark.parametrize("const", [True, False], ids=["read-only", "written"])
@@ -528,7 +529,7 @@ def planted(tmp: Path, body: str, a: list, edit=None, grid: int = 64, tpt: int =
     from golden_cases import _OneLL
     from sem_ref import SemOptions
 
-    from airlean.pipeline import analyze_dispatch, ll_for_dispatch
+    from airlean.engine.pipeline import analyze_dispatch, ll_for_dispatch
     src = H + (f"kernel void k({ARGS}{body}" if body.startswith(",") else f"kernel void k({ARGS}) {{ {body} }}")
     rec = tmp / "p.jsonl"
     rec.write_text(Dispatch(
@@ -793,7 +794,7 @@ def test_recursion_past_the_call_depth_limit(bins, tmp_path, monkeypatch, depth,
     explicit "cannot check (limit)", not a crash. Stage B's finder stops at the same depth (the
     launch is not analysed), so the interpreter, the finder's reference, finds the write here."""
     from sem_ref import run_dispatch_ll
-    monkeypatch.setattr("airlean.leanstageb.run_dispatch", run_dispatch_ll)
+    monkeypatch.setattr("airlean.lean.stageb.run_dispatch", run_dispatch_ll)
     monkeypatch.setitem(globals(), "H", H + "__attribute__((noinline)) int f(device const int* a, "
                         "uint i) { return a[i]; }\n")
     found = planted(tmp_path, "o[f(a, i)] = 1;", 64 * [1],
@@ -1058,7 +1059,7 @@ def replay_all(bins, tmp: Path, rec: Path, ll: Path, tgs="auto", certs: bool = F
     from golden_cases import _OneLL
     from sem_ref import SemOptions
 
-    from airlean.pipeline import analyze_dispatch
+    from airlean.engine.pipeline import analyze_dispatch
     (d,) = load_jsonl(str(rec))
     rep = analyze_dispatch(d, _OneLL(ll), prefer_index=True, tg_sample=tgs, options=SemOptions(time_limit=60))
     line = verify.dispatch_lines(rec, {d.key()})[d.key()]

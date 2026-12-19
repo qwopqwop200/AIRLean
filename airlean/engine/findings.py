@@ -3,7 +3,7 @@
 Every CONFIRMED or DEFINITE finding must carry the evidence that the allow-rule of its producer
 (`details["source"]`, "sem" when absent) asks for, and must have been decided by a Lean checker
 (`LEAN`). The rules, the preview gate and the known-bug labels are Lean's (`lake exe
-verdictcheck`, airlean/verdict.py); this module sends the findings and applies the answers.
+verdictcheck`, airlean/lean/verdict.py); this module sends the findings and applies the answers.
 `guard_tiers` runs where findings merge:
 `analyze.analyze_dispatches`, `analyze.run_diffexec` and the final list of
 `analyze.run_pipeline` (which also holds the `hazard.merge_into` findings). A finding that
@@ -24,22 +24,23 @@ import os
 import platform
 import re
 
-from . import bugdb, verdict
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding, finding_order
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding, finding_order
+from airlean.engine import bugdb
+from airlean.lean import verdict
 
 INVARIANT = "internal-invariant"
 REPO_URL = "https://github.com/qwopqwop200/AIRLean"
 
 
 def _docs_ref() -> str:
-    from . import __version__
+    from airlean import __version__
     return f"v{__version__}" if __version__ and __version__ != "unknown" else "main"
 
 
 def _docs() -> str:
     """docs/findings.md of this checkout, by its absolute path so that it opens from any folder
     (reports tidy it to ~/...); the repository's copy for an install without docs/."""
-    from .paths import REPO
+    from airlean.paths import REPO
     p = REPO / "docs" / "findings.md"
     return str(p) if p.is_file() else f"{REPO_URL}/blob/{_docs_ref()}/docs/findings.md"
 
@@ -58,7 +59,7 @@ class TierInvariantError(AssertionError):
 # decided by verdictcheck, which checks the reasoning from it (the tier guard, stage A's and
 # D's decisions); every request needs verdictcheck (lean_gate).
 def _lean_sem(f, det) -> str | None:
-    from .verify import replayed
+    from airlean.engine.verify import replayed
     if replayed(f):         # stage B: airlean-check replays it (verify.lean_replay)
         if str(det.get("lean", "")).startswith("verified"):
             return None

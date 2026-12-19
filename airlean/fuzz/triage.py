@@ -37,7 +37,7 @@ observations, and its last condition is Lean's own check of the failing elements
 op's proved bound, and find the CPU backend's value of that element within the same bound. Python's comparators (airlean/fuzz/tolerance.py) and float64
 references only choose the candidates and the elements to send: a wrong one loses a finding or
 leaves it SUSPECT, never makes one CONFIRMED. The other CONFIRMED records are decided by Lean
-from their observations (airlean/observed.py). A Lean failure is a tool failure (ToolError,
+from their observations (airlean/lean/observed.py). A Lean failure is a tool failure (ToolError,
 exit 4).
 """
 from __future__ import annotations
@@ -53,8 +53,9 @@ from dataclasses import dataclass, replace
 
 import numpy as np
 
+from airlean.lean import observed, verdict
+
 from .. import dispatch as DP
-from .. import observed, verdict
 from . import dtypes as D
 from . import leanfuzz
 from .core import Case, OpSpec, compute_refs, evaluate
@@ -347,7 +348,7 @@ class KnownBug:
 
 SCANS = ("cumsum", "cumprod", "cummax", "cummin", "logcumsumexp")
 
-# Signatures of bugs kept in a bug folder (airlean/bugdb.py; fuzz_known.py: KNOWN, KERNEL and
+# Signatures of bugs kept in a bug folder (airlean/engine/bugdb.py; fuzz_known.py: KNOWN, KERNEL and
 # KERNEL_BINDINGS, each entry with its position in the full table) are merged in at the end of
 # this module.
 KNOWN_BUGS = (
@@ -394,7 +395,7 @@ def _version_ok(kb: KnownBug, version) -> bool:
     from release branches, the whole release line (2.15.x) stays affected."""
     if kb.last_affected is None or not version:
         return True
-    from airlean.findings import affected, first_fixed
+    from airlean.engine.findings import affected, first_fixed
     return affected(version, (first_fixed(kb.lib, kb.last_affected),)) is True
 
 
@@ -1190,12 +1191,12 @@ KNOWN_BUGS = KNOWN_BUGS + APPENDED_KNOWN_BUGS
 
 @functools.cache
 def _fuzz_known_modules() -> tuple:
-    from .. import bugdb
+    from airlean.engine import bugdb
     return tuple(mod for _, mod in bugdb.modules("fuzz_known"))
 
 
 def bugdb_entries(attr: str) -> list:
-    """The entries `attr` of every bug folder's fuzz_known.py (airlean/bugdb.py), in folder order."""
+    """The entries `attr` of every bug folder's fuzz_known.py (airlean/engine/bugdb.py), in folder order."""
     return [e for mod in _fuzz_known_modules() for e in getattr(mod, attr, ())]
 
 

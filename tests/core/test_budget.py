@@ -6,11 +6,12 @@ import argparse
 import pytest
 from forged import allow_forged, fault
 
-from airlean import analyze, cache, cli
-from airlean.covcheck import BUDGET
+from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
+from airlean.engine import cache
+from airlean.engine.pipeline import DispatchReport
 from airlean.errors import FINDINGS, UNTRUSTED, exit_code
-from airlean.pipeline import DispatchReport
+from airlean.lean.covcheck import BUDGET
 
 
 def _launch(seq: int, kernel: str = "k", src: str | None = None) -> Dispatch:

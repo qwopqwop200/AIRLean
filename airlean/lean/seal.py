@@ -13,9 +13,10 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import leanexe, verdict
-from .dispatch import CONFIRMED, DEFINITE
-from .errors import ToolError
+from airlean.dispatch import CONFIRMED, DEFINITE
+from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
+from airlean.lean import verdict
 
 ENV = "AIRLEAN_SEAL_LOG"
 

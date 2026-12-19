@@ -1,4 +1,4 @@
-"""airlean.leanexe: where the Lean executables are, whether they are current (by content, lake's
+"""airlean.lean.exe: where the Lean executables are, whether they are current (by content, lake's
 traces), that a missing one stops the run (no Python fallback), and the persistent batch process. GPU-free; the
 fake executables are small Python scripts, the fake `lake` a shell script."""
 import importlib.util
@@ -9,10 +9,12 @@ import sys
 
 import pytest
 
-from airlean import covcheck, findings, leanexe, verdict
 from airlean.dispatch import DEFINITE, Finding
+from airlean.engine import findings
 from airlean.errors import ToolError
 from airlean.hazard import apicheck
+from airlean.lean import covcheck, verdict
+from airlean.lean import exe as leanexe
 from airlean.paths import REPO
 from airlean.tools import doctor
 
@@ -302,7 +304,7 @@ def test_run_rejects_stale_managed_executable(tree, monkeypatch):
 
 def test_all_lean_spawn_sites_set_abort_on_panic():
     """Every Lean subprocess spawn site sets LEAN_ABORT_ON_PANIC=1 so panics never exit 0."""
-    for rel in ("airlean/leanexe.py", "airlean/leanstageb.py", "airlean/verify.py", "airlean/checks/prove.py"):
+    for rel in ("airlean/lean/exe.py", "airlean/lean/stageb.py", "airlean/engine/verify.py", "airlean/checks/prove.py"):
         src = (REPO / rel).read_text()
         assert "LEAN_ABORT_ON_PANIC" in src, f"{rel} must set LEAN_ABORT_ON_PANIC=1"
 

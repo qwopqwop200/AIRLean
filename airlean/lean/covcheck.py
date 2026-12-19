@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from fractions import Fraction
 
-from . import leanexe
-from .errors import ToolError
+from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
 
 # the not-analysed categories Python names; lean/AIRLean/Coverage/Rules.lean
 # produces these and the others

@@ -29,8 +29,8 @@ import threading
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from airlean import verdict
 from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding, LazyBytes, stored
+from airlean.lean import verdict
 
 _VAL_RE = re.compile(
     r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
@@ -151,8 +151,8 @@ def validation_kinds(msgs: list) -> list:
 def _ll_of(d: Dispatch) -> str | None:
     """The `.ll` file of the code d runs (including statically linked functions when present),
     None when there is none (verdictcheck then takes its atomics as not known)."""
+    from airlean.engine.pipeline import linked_ll_for_dispatch, ll_for_dispatch
     from airlean.errors import ToolError
-    from airlean.pipeline import linked_ll_for_dispatch, ll_for_dispatch
     try:
         if (d.extra or {}).get("linked_functions"):
             p, _ = linked_ll_for_dispatch(d, None)
@@ -671,7 +671,7 @@ def replay_view(d: Dispatch) -> tuple:
         return d, True
     if "(unsupported)" in (d.origin or ""):
         return d, False
-    from airlean.pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     ll, _how = ll_for_dispatch(d, None)
     kept = applied_fixups(d.pointer_fixups, Path(ll).read_text(), d.kernel) if ll else None
     if kept is None:
@@ -844,8 +844,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     not all held at once (llama.cpp: 11 GB); each worker process is reused for many replays
     (ValidationWorker). workers=1 keeps the fully serial behaviour (a fresh
     process per replay). Results do not depend on `workers` (tests/recorder/test_gpucheck_parallel.py)."""
+    from airlean.engine.pipeline import apple_origin, launch_signature
     from airlean.gpu.runner import run_on_gpu
-    from airlean.pipeline import apple_origin, launch_signature
     if workers is None:
         workers = default_workers()
 

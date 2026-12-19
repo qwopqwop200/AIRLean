@@ -7,7 +7,7 @@ from forged import allow_forged, fault
 
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, Dispatch
-from airlean.findings import DOCS
+from airlean.engine.findings import DOCS
 from airlean.record.recorder import ProgramStatus
 
 

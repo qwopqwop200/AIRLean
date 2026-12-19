@@ -11,10 +11,11 @@ from pathlib import Path
 
 from forged import fault
 
-from airlean import analyze, cache
+from airlean import analyze
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
+from airlean.engine import cache
+from airlean.engine.pipeline import DispatchReport
 from airlean.gpu.check import GpuCheck
-from airlean.pipeline import DispatchReport
 from airlean.record import reader as recording
 
 SRC = "kernel void k(device float *a [[buffer(0)]]) {}"

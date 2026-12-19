@@ -164,7 +164,7 @@ def calledOf (j : Json) : List (String × String × List String) :=
 def calledJson (cs : List (String × String × List String)) : Json :=
   .arr (cs.map fun (n, r, ps) => Json.arr #[jstr n, jstr r, .arr (ps.map jstr).toArray]).toArray
 
-/-- The recorded tables (`airlean/pipeline.py` sends `function_tables`), or why they cannot be
+/-- The recorded tables (`airlean/engine/pipeline.py` sends `function_tables`), or why they cannot be
 read: every table's entries are a list of its size, each null or a `[\w.$]+` name. -/
 def tablesOf (j : Json) : Except String (List Devirt.Table) := do
   let .arr ts := get j "tables" | throw "function_tables is not a list"

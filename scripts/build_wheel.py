@@ -4,7 +4,7 @@
 
     python scripts/build_wheel.py [OUT]         (default dist/)
 
-1. `lake build` of `airlean-bin` (multicall binary with 12 subcommand shims in airlean.leanexe.EXES; needs elan);
+1. `lake build` of `airlean-bin` (multicall binary with 12 subcommand shims in airlean.lean.exe.EXES; needs elan);
 2. a copy of the committed files (git ls-files) with airlean/_lean/: the executables in bin/,
    linked again from lake's objects (NAME.rsp) against the toolchain's libleanshared.dylib in
    lib/ instead of Lean's static libraries, and the Lean sources they were built from in src/.
@@ -34,8 +34,8 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
-from airlean import leanexe  # noqa: E402
 from airlean.errors import ToolError  # noqa: E402
+from airlean.lean import exe as leanexe  # noqa: E402
 
 PLATFORM = "macosx_15_0_arm64"
 # Lean's static libraries in lake's link (`lean --print-ldflags`), all in libleanshared.dylib

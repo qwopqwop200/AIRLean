@@ -39,7 +39,7 @@ from test_sem_sparse import (  # noqa: F401
     test_wrapped_offset_past_2_31_in_a_5_gib_buffer,
 )
 
-from airlean import leanstageb
+from airlean.lean import stageb as leanstageb
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

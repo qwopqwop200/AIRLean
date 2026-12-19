@@ -305,7 +305,7 @@ def shadow_sites(module, d: Dispatch, *, bits: int | None = None, tgs="auto",
 
 
 def _shadow_json(t):
-    from airlean.nanlean import bits
+    from airlean.lean.nan import bits
     if t.__class__ is Approx:
         return bits(float(t))
     q = Fraction(t)
@@ -315,7 +315,7 @@ def _shadow_json(t):
 def site_requests(sh: Shadow) -> list:
     """The sites of a run, sorted by line, as `leaneval --precision` answers them: nancheck
     `site` requests with "line" and the worst crossing's "thread"."""
-    from airlean.nanlean import bits
+    from airlean.lean.nan import bits
     out = []
     for line, st in sorted(sh.sites.items()):
         w = None

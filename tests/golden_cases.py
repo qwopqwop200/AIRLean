@@ -26,7 +26,7 @@ Report cases (REPORT_CASES, `tests/golden/report/<case>.txt`, tests/cli/test_rep
 the text `check --all --no-gpu` prints for three of these cases: the findings in groups, the
 coverage block and the summary (report_text).
 
-Every finding passes the runtime tier guards (airlean.findings) first, as in the tool; under
+Every finding passes the runtime tier guards (airlean.engine.findings) first, as in the tool; under
 pytest a guard violation fails the case. The interpreter runs with a fixed seed and without the time-adaptive extra threadgroups
 (`tg_extra_time=0`), so verdicts do not depend on machine speed. A launch that reaches
 TIME_LIMIT is marked `time_limited`; its findings and reason are stored but not compared.
@@ -139,7 +139,7 @@ def _sorted(findings) -> list:
     # through the runtime tier guards, as at the tool's merge points (raises under pytest)
     from rule_ids import rule_ids
 
-    from airlean.findings import guard_tiers
+    from airlean.engine.findings import guard_tiers
     findings = list(findings)
     for f in findings:      # every DEFINITE names its rule (tests/sem/test_finding_rules.py)
         det = f.details or {}
@@ -166,7 +166,7 @@ def _lean_replay(d, rep, rec: bytes) -> None:
     analyze.analyze_dispatches does (rec: the recording that holds the launch)."""
     from collections import Counter
 
-    from airlean import verify
+    from airlean.engine import verify
     reps = [f for f in rep.findings if verify.replayed(f)]
     if not reps:
         return
@@ -182,7 +182,7 @@ def _analyse(launch: str, d, ll, tg_sample="auto", rec=None) -> dict:
     from sem_ref import SemOptions
 
     from airlean.analyze import _inputs_exact
-    from airlean.pipeline import analyze_dispatch
+    from airlean.engine.pipeline import analyze_dispatch
     exact = _inputs_exact(d)
     if tg_sample != "auto":
         tg_sample = [tuple(x) for x in tg_sample]
@@ -210,7 +210,7 @@ def _dispatches(fname: str) -> list:
 
 def _regress_launch(c: dict, launch: str) -> dict:
     from airlean.analyze import _inputs_exact
-    from airlean.pipeline import check_launch
+    from airlean.engine.pipeline import check_launch
     if "buggy_ll" not in c:
         d = (_dispatches(c["dispatch"])[0] if launch == "launch"
              else _dispatches(c["fixed_dispatches"])[int(launch[6:-1])])
@@ -468,7 +468,7 @@ def fixed_sampling() -> None:
 
     import sem_ref as S
 
-    import airlean.runopts as R
+    import airlean.engine.runopts as R
     for M in (R, S):
         if not isinstance(M.SemOptions, functools.partial):
             M.SemOptions = functools.partial(M.SemOptions, tg_extra_time=0)
@@ -526,10 +526,11 @@ def report_text(name: str) -> str:
     buffer level on a hazard trace; the interpreter without time-adaptive threadgroups."""
     from unittest import mock
 
-    from airlean import cli, pipeline, runopts
+    from airlean import cli
     from airlean.analyze import Options, run_pipeline
     from airlean.dispatch import load_jsonl
-    from airlean.findings import group_findings
+    from airlean.engine import pipeline, runopts
+    from airlean.engine.findings import group_findings
     with tempfile.TemporaryDirectory() as tmp, contextlib.ExitStack() as stack:
         stack.enter_context(mock.patch.object(
             runopts, "SemOptions", functools.partial(runopts.SemOptions, tg_extra_time=0)))

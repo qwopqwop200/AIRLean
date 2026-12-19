@@ -8,8 +8,8 @@ import pytest
 
 from airlean import analyze, cli, paths
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
+from airlean.engine.findings import ADVICE, INVARIANT, advice
 from airlean.errors import UNTRUSTED, USAGE
-from airlean.findings import ADVICE, INVARIANT, advice
 from airlean.record.recorder import ProgramStatus
 
 # ---------------------------------------------------------------- user mistakes exit 2

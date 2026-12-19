@@ -7,9 +7,9 @@ import pytest
 from air_ref import air_file
 from air_ref.parse import parse_module
 
-from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from airlean.runopts import SemOptions
+from airlean.engine.runopts import SemOptions
+from airlean.lean import stageb as leanstageb
 
 
 def _exec(m, d, **kw):
@@ -1765,7 +1765,8 @@ def test_llvm_minimum_maximum_nearbyint_roundeven_powi_buggy_and_fixed(tmp_path)
 
     from air_ref import air_file
 
-    from airlean import leanstageb, verify
+    from airlean.engine import verify
+    from airlean.lean import stageb as leanstageb
 
     decls = (
         "declare float @llvm.nearbyint.f32(float)\n"
@@ -1864,7 +1865,8 @@ def test_f3_constant_write_and_generic_addrspacecast(tmp_path):
     `verified` (even after casting `addrspace(2)` -> `addrspace(1)` or generic)."""
     import json
 
-    from airlean import leanstageb, verify
+    from airlean.engine import verify
+    from airlean.lean import stageb as leanstageb
 
     def _cert_run(body, extra="", n=4):
         m = mod(body, extra)

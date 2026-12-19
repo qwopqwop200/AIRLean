@@ -11,7 +11,7 @@ from pathlib import Path
 
 from airlean.checks import overflow
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
-from airlean.leanexe import require as require_lean_exe
+from airlean.lean.exe import require as require_lean_exe
 
 OVERFLOWCHECK = require_lean_exe("overflowcheck", "I8 overflow tests")
 

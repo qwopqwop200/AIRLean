@@ -4,9 +4,10 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from airlean import cli, findings
+from airlean import cli
 from airlean.dispatch import CONFIRMED, DEFINITE, Finding
-from airlean.verify import REFUTED, UNCHECKED, VERIFIED, decider_certificate, lean_check
+from airlean.engine import findings
+from airlean.engine.verify import REFUTED, UNCHECKED, VERIFIED, decider_certificate, lean_check
 
 
 def _check(tmp_path: Path, name: str, cert: dict):
@@ -385,7 +386,7 @@ def test_c5_decider_cert_tampered_and_missing_provenance_rejected(tmp_path: Path
 def test_decider_cert_seals_under_own_decider_not_airlean_check_sem(tmp_path, monkeypatch):
     """Verifying a decider certificate must append a seal under that decider's name/source,
     never forging an `airlean-check` / `sem` seal."""
-    from airlean import seal
+    from airlean.lean import seal
 
     cert = decider_certificate(
         "observed",

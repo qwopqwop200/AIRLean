@@ -50,7 +50,7 @@ def run(lib: str = "all", *, only=None, controls: bool = True, reuse: bool = Fal
         sem_time_limit: float = 180, workers: int = 8, python: str | None = None) -> int:
     from airlean.analyze import Options, run_pipeline
     from airlean.dispatch import load_jsonl
-    from airlean.pipeline import AirIndex, analyze_all, summarize
+    from airlean.engine.pipeline import AirIndex, analyze_all, summarize
     from airlean.record.recorder import record
 
     rows, failed, status = [], 0, RunStatus()

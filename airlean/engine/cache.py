@@ -27,8 +27,8 @@ import subprocess
 import threading
 from pathlib import Path
 
-from . import paths
-from .dispatch import DiskBytes, Dispatch, Finding, LazyBytes, stored
+from airlean import paths
+from airlean.dispatch import DiskBytes, Dispatch, Finding, LazyBytes, stored
 
 ROOT = paths.cache("results")
 NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG", "AIRLEAN_CONTENT_STORE"}     # variables that do not change a result
@@ -38,8 +38,8 @@ NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG", "AIRLEAN
 def tool_id() -> str:
     """Hash of the content of every file of the airlean package (a changed checkout, dirty or
     not, is another tool)."""
-    from .leanexe import files_hash
-    pkg = Path(__file__).resolve().parent
+    from airlean.lean.exe import files_hash
+    pkg = Path(__file__).resolve().parents[1]
     return files_hash(pkg, [p for p in sorted(pkg.rglob("*")) if p.is_file() and "__pycache__" not in p.parts
                             and p.suffix in (".py", ".m", ".h", ".metal", ".json", ".toml")])
 
@@ -88,7 +88,7 @@ def _text_hash(text: str) -> str:
 def _regular_file_hash(lp: str) -> str | None:
     import stat as _stat
 
-    from . import sandbox as _sandbox
+    from airlean.engine import sandbox as _sandbox
     if not lp:
         return None
     try:
@@ -218,7 +218,7 @@ def context(opts: dict) -> str:
     """The part of every key that is the same for all launches of a run: AIRLean, its Lean
     sources (Lean's deciders set the tiers a stored report holds), the host, `opts` (the options
     that change a result) and the AIRLEAN_* variables."""
-    from . import leanexe
+    from airlean.lean import exe as leanexe
     env = sorted((k, v) for k, v in os.environ.items() if k.startswith("AIRLEAN_") and k not in NOT_KEYED)
     return json.dumps([tool_id(), leanexe.sources_hash(), host_id(), sorted(opts.items()), env],
                       default=str)

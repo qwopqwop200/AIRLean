@@ -4,7 +4,7 @@
                             [--out results.jsonl] [--workers 1] [--list] [--summary results.jsonl]
 
 Every row of BUGS.md section A, and every section B row with a reproducible detection path, is one
-or more *cases* below; a bug kept in a bug folder (airlean/bugdb.py) has its cases in that folder's
+or more *cases* below; a bug kept in a bug folder (airlean/engine/bugdb.py) has its cases in that folder's
 bench.py (CASES, each with the id of the case it follows, so the registry order does not depend on
 where a case is kept). A case names a detection path that exists in the tool today:
 
@@ -81,7 +81,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from airlean import loadwait
+from airlean.engine import loadwait
 from airlean.errors import FINDINGS, OK, TOOL, USAGE, ToolError
 from airlean.paths import CHECKOUT, MAIN, REPO, ggml_src
 from airlean.paths import VENVS as VENV_DIR
@@ -290,7 +290,7 @@ def _regress(lib):
 def _bugdb_cases() -> list:
     """(after, case) pairs of every bug folder's bench.py, in folder order; also adds the folders'
     ATTRS, VENVS and LIBVER entries."""
-    from airlean import bugdb
+    from airlean.engine import bugdb
     out = []
     for _, mod in bugdb.modules("bench"):
         for name, table in (("ATTRS", ATTRS), ("VENVS", VENVS), ("LIBVER", LIBVER)):
@@ -1055,10 +1055,12 @@ def run_fixture(case: Case, timeout: float) -> Result:
     import gzip
     from collections import Counter
 
-    from airlean import monitorlean, seal, verify
     from airlean.dispatch import Dispatch
-    from airlean.findings import guard_tiers
-    from airlean.pipeline import check_launch
+    from airlean.engine import verify
+    from airlean.engine.findings import guard_tiers
+    from airlean.engine.pipeline import check_launch
+    from airlean.lean import monitor as monitorlean
+    from airlean.lean import seal
     fx = REPO / "tests" / "fixtures" / "regress"
     man = {c["id"]: c for c in json.loads((fx / "manifest.json").read_text())}
     c = man[case.params["fixture"]]
@@ -1080,8 +1082,8 @@ def run_fixture(case: Case, timeout: float) -> Result:
             if key not in c:
                 r.status, r.detail = SKIP_UNAVAIL, f"fixture has no {key}"
                 return r
-            from airlean import leanstageb
-            from airlean.runopts import SemOptions
+            from airlean.engine.runopts import SemOptions
+            from airlean.lean import stageb as leanstageb
             (d,) = load(c["dispatch"])
             tmp = Path(tempfile.mkdtemp(dir=_workdir(case.id)))
             ll = tmp / c[key][:-3]
@@ -1134,7 +1136,7 @@ def run_large(case: Case, timeout: float) -> Result:
     cpu = one("cpu") if gpu[0][0] is False else (None, "not run")
     fails = sum(1 for g in gpu if g[0] is False)
     r.findings = [{"gpu": [list(g) for g in gpu], "cpu": list(cpu)}]
-    from airlean import observed
+    from airlean.lean import observed
     ok = fails == 3 and cpu[0] is True
     if ok:      # Lean decides it
         ok, r.findings[0]["lean"] = observed.decide("large-tensor", {"gpu": [g[0] for g in gpu], "cpu": cpu[0]})
@@ -1442,7 +1444,7 @@ def read_results(path, cases: list) -> list:
     bench_results.jsonl, the lines of the same run for that folder's cases."""
     files = [Path(path)]
     if Path(path).resolve() == RESULTS.resolve():
-        from airlean import bugdb
+        from airlean.engine import bugdb
         files += bugdb.paths("bench_results.jsonl")
     last: dict = {}
     for f in files:

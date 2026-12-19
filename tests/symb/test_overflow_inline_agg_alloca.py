@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 from airlean.checks import overflow
-from airlean.leanexe import require as require_lean_exe
+from airlean.lean.exe import require as require_lean_exe
 
 OVERFLOWCHECK = require_lean_exe("overflowcheck", "I7 overflow tests")
 
@@ -264,7 +264,7 @@ entry:
 
     # searchKernel must run single-pass inlining consistently (not double-inlining h5):
     # the store must be searched (not falsely proved lean_clean), and lean_definite stays empty.
-    from airlean import airinfo
+    from airlean.lean import airinfo
     info = airinfo.kernel(p, "k_deep")
     rec = {(1, 0, 32): 65536}
     launch = {"rec": rec, "tptg": (1, 1, 1), "tgpg": (65537, 1, 1), "tpg": (65537, 1, 1)}

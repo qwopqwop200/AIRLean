@@ -138,7 +138,7 @@ def compile_options(opts: dict) -> dict:
 def code_of(d: Dispatch, air) -> tuple:
     """(launch.json "code", the file to copy, the AIR for the interpreter) of launch `d`; `air`:
     an .ll to use instead of the code the recording names."""
-    from airlean.pipeline import apple_origin, ll_for_dispatch
+    from airlean.engine.pipeline import apple_origin, ll_for_dispatch
     why = apple_origin(d)
     if why:
         lib = d.library_path or ""
@@ -259,7 +259,7 @@ def environment(d: Dispatch, rec, apple: bool) -> dict:
     """Where the launch was recorded and exported: versions, no paths."""
     from airlean import __version__
     from airlean.cli import host_environment, recorded_environment
-    from airlean.pipeline import library_version
+    from airlean.engine.pipeline import library_version
     host = host_environment()
     env = {"airlean": __version__,
            "exported_on": {k: host.get(k) for k in ("macos", "macos_build", "gpu", "metal_compiler", "xcode")},
@@ -354,12 +354,12 @@ def interpreter(b: Bundle) -> list:
     airlean-check replays its witness, as in analyze_dispatches."""
     if b.ll is None:
         return []
-    from airlean import seal
     from airlean.analyze import certificates, launches_file
-    from airlean.findings import guard_tiers
-    from airlean.pipeline import analyze_dispatch, tag_code
-    from airlean.runopts import SemOptions
-    from airlean.verify import lean_replay, replayed
+    from airlean.engine.findings import guard_tiers
+    from airlean.engine.pipeline import analyze_dispatch, tag_code
+    from airlean.engine.runopts import SemOptions
+    from airlean.engine.verify import lean_replay, replayed
+    from airlean.lean import seal
     d = standalone(b)
     with seal.session() as seal_log:
         rep = analyze_dispatch(d, _OneLL(b.ll), prefer_index=True, tg_sample="auto",
@@ -416,7 +416,7 @@ def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimis
            log=print) -> Path:
     """Write the bundle of launch `seq` of recording `rec` to folder `out` (default
     out/results/bundles/<kernel>-<seq>); returns the folder."""
-    from airlean.pipeline import apple_origin
+    from airlean.engine.pipeline import apple_origin
     if air is not None and not Path(air).is_file():
         raise UsageError(f"no AIR file at {air}")
     from airlean.record.reader import read_without_snapshots
@@ -467,7 +467,7 @@ def export_pair(
 ) -> Path:
     """Write a 2-launch inter-dispatch repro bundle (`format_version: 2`, `pair: [A, B]`)
     sharing common buffers by `buffer_id`."""
-    from airlean.pipeline import apple_origin
+    from airlean.engine.pipeline import apple_origin
     from airlean.record.reader import read_without_snapshots
 
     if relation not in ("concurrent-encoder", "same-encoder", "cross-cb"):

@@ -11,8 +11,8 @@ from airlean import analyze, cli
 from airlean.analyze import Analysis, coverage
 from airlean.cli import coverage_warning
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
+from airlean.engine.pipeline import APPLE_CODE, DispatchReport
 from airlean.errors import OK, TOOL, UNTRUSTED, USAGE
-from airlean.pipeline import APPLE_CODE, DispatchReport
 
 
 def _meta(tmp_path, *exits):
@@ -399,8 +399,9 @@ def test_texture_contents_the_launch_does_not_bind_are_not_exact():
 def test_coverage_claims_need_lean(monkeypatch):
     """Lean alone computes the block: coveragecheck missing, failing or rejecting the request
     is a tool failure (exit 4)."""
-    from airlean import covcheck, leanexe
     from airlean.errors import ToolError
+    from airlean.lean import covcheck
+    from airlean.lean import exe as leanexe
     d = _d(0)
     monkeypatch.setattr(leanexe, "stale", lambda name: f"no {name}")
     with pytest.raises(ToolError, match="the coverage block needs `lake exe coveragecheck`: no coveragecheck"):
@@ -418,7 +419,7 @@ def test_coverage_claims_need_lean(monkeypatch):
     (5, 5, 1.0, False), (4, 5, 1.0, True)])
 def test_require_coverage_is_exact(full, launches, req, below):
     """--require-coverage compares N/M with FRACTION as written, exactly."""
-    from airlean.covcheck import below_claim
+    from airlean.lean.covcheck import below_claim
     assert below_claim(full, launches, req) is below
 
 

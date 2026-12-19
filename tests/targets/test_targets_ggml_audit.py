@@ -427,9 +427,9 @@ def test_known_labels(kid, o):
 
 
 def test_known_table_loads_every_bugdb_folder():
-    """The table is the inline signatures plus each bug folder's ggml_known.py (airlean/bugdb.py),
+    """The table is the inline signatures plus each bug folder's ggml_known.py (airlean/engine/bugdb.py),
     in `pos` order; a folder's signatures carry its id."""
-    from airlean import bugdb
+    from airlean.engine import bugdb
     from airlean.targets.ggml_audit.known import KNOWN
     mods = bugdb.modules("ggml_known")
     assert all(k.id == i for i, m in mods for k in m.KNOWN)

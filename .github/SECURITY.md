@@ -35,7 +35,7 @@ being checked and every file it reads.
   on disk is never modified. Use `--resign-copy` only on binaries you own and trust.
 - **Verdict sealing.** Every `CONFIRMED` and `DEFINITE` verdict in `run_pipeline` is sealed into a
   per-run `AIRLEAN_SEAL_LOG` by its authorized Lean decider and verified by `verdictcheck`
-  (`airlean/seal.py`, `lean/AIRLean/Verdict/Seal.lean`), failing closed (exit 4) on any unsealed
+  (`airlean/lean/seal.py`, `lean/AIRLean/Verdict/Seal.lean`), failing closed (exit 4) on any unsealed
   strong finding.
 - **Do not attach raw recordings to issues.** They contain buffer contents. Instead, attach
   either a small public-API repro script or a redacted bundle made with
@@ -45,7 +45,7 @@ being checked and every file it reads.
 
 ## Analysing a recording from someone else
 
-`airlean analyze --untrusted REC.jsonl` (macOS only, [airlean/sandbox.py](../airlean/sandbox.py)):
+`airlean analyze --untrusted REC.jsonl` (macOS only, [airlean/engine/sandbox.py](../airlean/engine/sandbox.py)):
 
 - The recording must pass `airlean rec validate` first; a corrupt one is refused (exit 4).
 - `metal`, `metal-opt`, `metallib` and `metal-as` run under `sandbox-exec` with a deny-default

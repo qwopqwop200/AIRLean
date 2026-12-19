@@ -1,4 +1,4 @@
-"""The texts of stage B's finding messages that the Lean finder's (airlean/leanstageb.py) and the
+"""The texts of stage B's finding messages that the Lean finder's (airlean/lean/stageb.py) and the
 tests' reference interpreter (tests/sem_ref) share, so both write the same message for the same finding. Plain
 text: no rule lives here."""
 from __future__ import annotations

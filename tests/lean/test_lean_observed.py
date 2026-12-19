@@ -1,4 +1,4 @@
-"""CONFIRMED from GPU observations alone (airlean/observed.py, lean/AIRLean/Verdict/Observed.lean).
+"""CONFIRMED from GPU observations alone (airlean/lean/observed.py, lean/AIRLean/Verdict/Observed.lean).
 
 GPU-free. Lean alone decides: each producer's CONFIRMED evidence passes its rule in
 verdictcheck, a failing condition makes the record SUSPECT, a missing verdictcheck is a tool
@@ -19,11 +19,12 @@ import pytest
 from test_fuzz_boundary import OK, WRONG, _fake_child, _sweep
 from test_fuzz_tiers import KERNEL_ERR, _run_error, fake_runs  # noqa: F401  (fixture)
 
-from airlean import leanexe, observed, verdict
 from airlean.dev import bench
 from airlean.errors import ToolError
 from airlean.fuzz import boundary as B
 from airlean.fuzz import large_stride as LS
+from airlean.lean import exe as leanexe
+from airlean.lean import observed, verdict
 from airlean.targets.ggml_audit.classify import Record
 
 pytestmark = pytest.mark.lean

@@ -1,7 +1,7 @@
 """The interpreter's race search against the Lean-proved access-set check (docs/lean.md,
 "Executable access-set check"): a test of the search, used by tests/lean/test_lean.py; AIRLean
 does not use it. The race verdicts themselves are Lean's witness replay (airlean-check,
-airlean/verify.py).
+airlean/engine/verify.py).
 
 `checked(run)` logs the accesses one interpreter run records for race detection
 (`Machine.rec`) to a table, one line per access, and `accesscheck` (lean/Cmd/AccessCheck.lean:
@@ -30,8 +30,8 @@ import threading
 import time
 from pathlib import Path
 
-from airlean import leanexe
 from airlean.dispatch import DEFINITE
+from airlean.lean import exe as leanexe
 
 BINARY = leanexe.path("accesscheck")
 MAX_BYTES = 1 << 20          # byte accesses logged per launch (accesscheck: ~250 bytes each)

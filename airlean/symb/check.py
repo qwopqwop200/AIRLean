@@ -168,8 +168,11 @@ def _lean_answer(ll, d, symb: dict, timeout: float) -> dict:
     import tempfile
     from pathlib import Path
 
-    from airlean import leanexe, leanstageb, monitorlean, sampling
-    from airlean.runopts import SemOptions
+    from airlean.engine import sampling
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean import exe as leanexe
+    from airlean.lean import monitor as monitorlean
+    from airlean.lean import stageb as leanstageb
     exe = leanexe.require("leaneval", "the symbolic stage (--symbolic)")
     opt = SemOptions()
     try:
@@ -202,8 +205,8 @@ def _lean_answer(ll, d, symb: dict, timeout: float) -> dict:
 def _result(d, r, mode, sample=None) -> SymbResult:
     """leaneval --symb's answer as a SymbResult: a DEFINITE is the finder's finding on the
     witness threadgroup (leanstageb._finding) with the search's details."""
-    from airlean import leanstageb
-    from airlean.runopts import SemResult
+    from airlean.engine.runopts import SemResult
+    from airlean.lean import stageb as leanstageb
     if r.get("status") != "ok":
         return SymbResult([], "incomplete",
                           {"incomplete_reasons": {f"setup: {r.get('reason')}": 1}})
@@ -247,7 +250,7 @@ def check_all_threads(ll, d, *, budget_s=30, unroll=64, query_conflicts=QUERY_CO
     by zero or `unreachable` is possible. Scalar arguments and sizes stay as recorded.
     Lean searches (`leaneval --symb`); findings are DEFINITE only after Lean's finder
     reproduced them on the witness threadgroup and Lean proved them."""
-    from airlean.pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
     st = os.stat(ll)
     dsig = _data_sig(d) if use_cache else None
     key = (
@@ -266,8 +269,8 @@ def check_all_threads(ll, d, *, budget_s=30, unroll=64, query_conflicts=QUERY_CO
     cb = confirm_budget_s if confirm_budget_s is not None else budget_s
     r = _lean_answer(ll, d, symb, timeout=min(WALL_CAP * budget_s + 2 * cb + 120, 86400))
     try:
-        from airlean import sampling
-        from airlean.runopts import SemOptions
+        from airlean.engine import sampling
+        from airlean.engine.runopts import SemOptions
         sample = set(sampling.tg_list(d, SemOptions(), 0, "auto")[0])
     except Exception:  # noqa: BLE001
         sample = None
@@ -332,8 +335,8 @@ def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=N
     findings (DEFINITE only unless include_suspect) with details['source'] == 'symb' and
     details['symb_verdict']. A ToolError (no current symbcheck, symbcheck failing, or Lean and
     the search disagreeing) stops the stage; any other error skips the kernel."""
+    from airlean.engine.pipeline import launch_signature, linked_ll_for_dispatch
     from airlean.errors import Unsupported
-    from airlean.pipeline import launch_signature, linked_ll_for_dispatch
     out = []
     seen = set()
     todo = []

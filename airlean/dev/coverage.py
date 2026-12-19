@@ -47,7 +47,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from airlean import leanexe, loadwait
+from airlean.engine import loadwait
+from airlean.lean import exe as leanexe
 from airlean.paths import CACHE, OUT, REPO, ggml_src
 
 # --------------------------------------------------------------------------- dtypes
@@ -1109,7 +1110,7 @@ def _support_metallib(path: Path):
 def _support_recording(path: Path, launches: Counter):
     """The distinct kernels of a recording, found as stage B finds them
     (pipeline.ll_for_dispatch); `launches` counts the dispatches per kernel."""
-    from airlean.pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     from airlean.record.reader import read_without_snapshots
     ds, _full = read_without_snapshots(path)
     seen = {}

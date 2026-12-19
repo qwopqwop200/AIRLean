@@ -11,8 +11,8 @@ from air_ref import air_file
 from sem_ref import SemOptions, run_dispatch
 from test_sem_ir import mod
 
-from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 
@@ -196,7 +196,7 @@ def test_frexp_exact_normal_vs_approx_nonnormal_and_replay(tmp_path):
     DEFINITE and `airlean-check` `verified`); infinity/subnormal stays SUSPECT and is not certified."""
     import json
 
-    from airlean import verify
+    from airlean.engine import verify
 
     body = (
         "  %a = alloca i32, align 4\n" + _LOADF +
@@ -254,8 +254,8 @@ def test_frexp_and_sincos_vector_and_shared_pointer_buggy_and_fixed(tmp_path):
     output pointers work in both `sem_ref` and Lean (including `coveragecheck` = 0 blocked)."""
     import json
 
-    from airlean import verify
     from airlean.dev.coverage import lean_support
+    from airlean.engine import verify
 
     # 1. Vector frexp (normal inputs -> exact mantissa + exponent -> DEFINITE OOB / clean)
     body_vf = (
@@ -359,7 +359,7 @@ _F4_DECL = (
 def _check_replay(tmp_path, tag, f, d, ll):
     import json
 
-    from airlean import verify
+    from airlean.engine import verify
 
     rec = tmp_path / f"{tag}.jsonl"
     rec.write_text(d.to_json() + "\n")

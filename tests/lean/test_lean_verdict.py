@@ -2,7 +2,7 @@
 "Verdict rules").
 
 `lake exe airlean-bin verdictcheck` (lean/Cmd/VerdictCheck.lean) alone decides the tier guards, the preview gate
-and the known-bug labels (airlean/findings.py), stage D's decision (airlean/gpu/diffexec.py), stage
+and the known-bug labels (airlean/engine/findings.py), stage D's decision (airlean/gpu/diffexec.py), stage
 A's rules (airlean/gpu/check.py) and the float-CAS lint (airlean/air/lint.py). The requests below
 are built here from fixed seeds: the tables, random findings and observations, every 16-bit
 pattern for the format signature, random compare-exchange loops. Lean's answers must equal the
@@ -31,7 +31,7 @@ import pytest
 import verdict_tables_ref as tables
 from conftest import lean_bin
 
-from airlean import findings
+from airlean.engine import findings
 from airlean.gpu import diffexec
 from airlean.record import reader as recording
 
@@ -100,8 +100,8 @@ def test_tables_are_pythons(verdictcheck):
     """The tables the Lean rules use equal the tests' copies (tests/verdict_tables_ref.py) and
     Python's data (a new known bug or preview entry is made in lean/AIRLean/Verdict/Guards.lean and
     the copy, or in a bug folder; a new producer or a changed constant in Guards.lean too). The
-    bug folders' known bugs (airlean.bugdb) come in with the request, in their `order`."""
-    from airlean import bugdb
+    bug folders' known bugs (airlean.engine.bugdb) come in with the request, in their `order`."""
+    from airlean.engine import bugdb
     from airlean.hazard import DEVICE_MAX_THREADS, M4_TG_MEMORY_WORKS, OBSERVED_UNORDERED, apicheck
     from airlean.hazard.gpu_error import _PROGRAM_ERROR_CODES
     from airlean.hazard.host import IN_FLIGHT
@@ -326,11 +326,11 @@ def test_known_bug_labels(verdictcheck):
 
 
 def test_known_bug_labels_with_the_bug_folders(verdictcheck):
-    """The table with the private bug folders' entries (airlean.bugdb), sent with each request,
+    """The table with the private bug folders' entries (airlean.engine.bugdb), sent with each request,
     against the answers the private root keeps (_lean/known_expected.json.gz: Lean's answers when
     those entries were in Guards.lean). Publishing a bug (moving its folder into bugdb/) leaves
     the merged table, and so these answers, unchanged."""
-    from airlean import bugdb
+    from airlean.engine import bugdb
     root = bugdb.private_root()
     f = root / "_lean" / "known_expected.json.gz" if root else None
     if f is None or not f.is_file():

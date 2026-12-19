@@ -5,7 +5,7 @@ contract, so CONFIRMED stays with the fuzzer's reference oracle. docs/findings.m
 "precision-loss".
 
 How. A launch whose inputs are all exact runs again in the Lean evaluator with a shadow per float
-register (`leaneval --precision`, lean/AIRLean/Nan/ShadowRun.lean; airlean.nanlean.observe): the
+register (`leaneval --precision`, lean/AIRLean/Nan/ShadowRun.lean; airlean.lean.nan.observe): the
 value the register would have if every earlier modelled operation had been exact. Modelled: fadd,
 fsub, fmul, fdiv, fneg, fpext, fptrunc, select, phi, and the calls fma, fmuladd, sqrt, fabs, exp,
 exp2, log, log2. Every other value (a load, an integer conversion, another call, a function
@@ -34,7 +34,7 @@ probability of about 2^-k). The cause of its worst crossing is named:
                  bfloat that absorbs its small addends) passes k bits here.
 
 The report rule (which sites, their bits and cause) is decided by Lean (`nancheck` (`airlean-bin`),
-airlean.nanlean, lean/AIRLean/Nan/Precision.lean), from each site's counts and its worst
+airlean.lean.nan, lean/AIRLean/Nan/Precision.lean), from each site's counts and its worst
 crossing, and it checks that an exact worst crossing's shadow is the operation's exact value on
 its operands' shadows (`site_exact`). Python only exports the launch and words the findings.
 """
@@ -52,7 +52,7 @@ SOURCE = "precision"   # Finding.details["source"]
 
 def _shadow(t):
     """A shadow of leaneval's answer: [num, den] (exact) or binary64 bits (an estimate)."""
-    from airlean.nanlean import unbits
+    from airlean.lean.nan import unbits
     return Fraction(t[0], t[1]) if isinstance(t, list) else unbits(t)
 
 
@@ -66,8 +66,8 @@ def _float(v) -> float:
 def _finding(d: Dispatch, site: dict, bits, cause, exact) -> Finding:
     """`exact`: nancheck checked that every shadow of the worst crossing is an exact rational
     (`site_exact`); otherwise the shadows are binary64 estimates (through sqrt, exp or log)."""
-    from airlean.nanlean import unbits
-    from airlean.pipeline import code_id
+    from airlean.engine.pipeline import code_id
+    from airlean.lean.nan import unbits
     from airlean.report.explain import fmt_value
     w = site["worst"]
     vals = [unbits(b) if b is not None else None for b in w["vals"]]
@@ -92,7 +92,7 @@ def shadow_run(ll, d: Dispatch, *, bits: int | None = None, tgs="auto",
                time_limit: float = TIME_LIMIT) -> tuple:
     """(findings, notes) of one launch `d` (with snapshots) of AIR file `ll`; nanlean.NotRun
     when the Lean evaluator cannot take it."""
-    from airlean import nanlean
+    from airlean.lean import nan as nanlean
     r = nanlean.observe(ll, d, "precision", tgs, bits=bits, time_limit=time_limit)
     notes = r["notes"] + ([f"the run stopped: {r['stopped']}"] if r["stopped"] else [])
     sites = r["sites"]

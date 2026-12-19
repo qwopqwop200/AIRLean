@@ -18,13 +18,13 @@ import AIRLean.Symb.Sizes
 /-!
 `lake exe airlean-bin leaneval`: the Lean evaluator as a `leandiff` evaluator (docs/developer.md):
 reads case directories from stdin, one per line, and prints one JSON line per case. It is
-stage B's default engine (`airlean/leanstageb.py`; `AIRLEAN_ENGINE=interpreter` selects the
+stage B's default engine (`airlean/lean/stageb.py`; `AIRLEAN_ENGINE=interpreter` selects the
 Python interpreter instead), and `tests/leandiff.py` compares it with the interpreter.
 
 A case is run from its own files: its AIR (`air`, `kernel.ll` in a committed case, the `.ll`
 file itself in a launch directory) parsed by the Lean parser (`IR.Kernel.parseKernel`), the
 allocations' bytes, the bindings, the function constants and the threadgroups to run. A launch
-directory (launch.json, `airlean/leanstageb.py`: the AIR, the dispatch line and the run's
+directory (launch.json, `airlean/lean/stageb.py`: the AIR, the dispatch line and the run's
 parameters) is run from the case `Rec.FinderCase` builds from it, as the interpreter's setup
 makes it; the answer then has `setup`, what Python's messages need of it. Memory is
 set up in the interpreter's order (`Machine.setup`: globals by line, threadgroup arguments, then
@@ -2480,7 +2480,7 @@ def finder (c : Case) (dir : System.FilePath := ".") (dx : Option DiffExec.Opts 
     (r.stopped.map fun w => [("stopped", Json.str w)]).getD [] ++ dxOut), usedPar, ran))
 
 /-- What Python's messages and its choice of monitor read of the kernel's module (`Launch` in
-`airlean/leanstageb.py`): the names of its functions, its texture arguments (`[slot, name]`) and
+`airlean/lean/stageb.py`): the names of its functions, its texture arguments (`[slot, name]`) and
 the instruction at each line the findings of `j` name (`[line, op, flags, callee]`). -/
 def airFacts (mod : Module) (kernel : String) (j : Json) : Json := Id.run do
   let mut lines : Std.HashSet Nat := {}

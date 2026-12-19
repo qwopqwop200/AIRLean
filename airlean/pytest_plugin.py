@@ -359,7 +359,7 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
                 "analyse_s": round(ans, 6),
             })
 
-    from .shard import _default_env
+    from airlean.engine.shard import _default_env
     has_fail = any(f["tier"] in st.fail_on and not _suppressed(f) for f in all_findings)
     exit_code = 1 if has_fail else (3 if notes else 0)
     return {
@@ -434,10 +434,10 @@ def _load_worker_summaries(session_dir: Path | None) -> list[dict]:
 
 def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, begin_s: float = 0.0) -> None:
     """Analyse the test's recording; fail the test on findings at the fail-on tiers."""
+    from airlean.engine import config as cfgmod
     from airlean.report.output import _suppressed
 
     from . import api
-    from . import config as cfgmod
     from .analyze import Options
     from .errors import ToolError
     t_an0 = time.perf_counter()
@@ -486,8 +486,9 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
 def _text(res, err: str) -> str:
     if res is None:
         return err
+    from airlean.engine.findings import group_findings
+
     from .cli import format_group
-    from .findings import group_findings
     c = res.coverage
     lines = [line for g in group_findings(res.findings) for line in format_group(g)]
     head = (f"AIRLean: {len(res.findings)} finding(s) in this test's GPU work; {c.full} of "

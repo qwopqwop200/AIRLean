@@ -247,7 +247,7 @@ def test_no_hazardcheck_is_exit_4(tmp_path, monkeypatch):
     tb.e(ev="end", enc=10, cb=1)
     tb.e(ev="commit", cb=1)
     rec = tb.write()
-    monkeypatch.setattr("airlean.leanexe.BIN", tmp_path / "missing")
+    monkeypatch.setattr("airlean.lean.exe.BIN", tmp_path / "missing")
     with pytest.raises(ToolError, match="no hazardcheck .run `airlean setup --lean`"):
         hazard.check_recording(rec, sem=False, gpu=False)
 

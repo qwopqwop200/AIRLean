@@ -6,8 +6,8 @@ import math
 
 import numpy as np
 
-from airlean import verdict
 from airlean.fuzz import leanfuzz
+from airlean.lean import verdict
 
 
 def _hx(v: float) -> str:

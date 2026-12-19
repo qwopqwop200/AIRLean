@@ -30,7 +30,7 @@ import math
 from air_ref.ast import FloatType, Unsupported, VecType, VoidType
 
 from airlean.dispatch import DEFINITE, SUSPECT
-from airlean.findtext import texture_oob
+from airlean.lean.findtext import texture_oob
 
 from . import fp
 from .layout import f16_bits, f16_from_bits, f32_bits, f32_from_bits, zero_value

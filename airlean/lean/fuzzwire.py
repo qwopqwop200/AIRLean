@@ -9,8 +9,8 @@ import struct
 
 import numpy as np
 
-from . import leanexe
-from .errors import ToolError
+from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
 
 MAX_VALUES = 1 << 18   # input values per element (larger elements are not checked)
 INTS = ("int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64")

@@ -20,9 +20,9 @@ import json
 import re
 from pathlib import Path
 
-from airlean import verdict
 from airlean.dispatch import DEFINITE, SUSPECT, Finding
-from airlean.pipeline import apple_origin
+from airlean.engine.pipeline import apple_origin
+from airlean.lean import verdict
 from airlean.record.reader import iter_meta
 
 _PREFIX = "airlean:kcall "

@@ -13,10 +13,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
-from airlean.runopts import SemOptions
+from airlean.engine.runopts import SemOptions
+from airlean.lean import stageb as leanstageb
 
 KDIR = Path(__file__).parents[1] / "kernels"
 
@@ -621,7 +621,7 @@ def test_coherent_device_msl32_buggy_and_fixed(tmp_path, k):
     and verify through `airlean-check` witness replay."""
     import json
 
-    from airlean import verify
+    from airlean.engine import verify
 
     src = tmp_path / "coh.metal"
     src.write_text(_COHERENT_SRC)

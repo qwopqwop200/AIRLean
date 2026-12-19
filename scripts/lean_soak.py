@@ -42,8 +42,11 @@ REPO = Path(__file__).resolve().parents[1]
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
 
-from airlean import leanexe, leanstageb, monitorlean, runopts, verify  # noqa: E402
 from airlean.dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch  # noqa: E402
+from airlean.engine import runopts, verify  # noqa: E402
+from airlean.lean import exe as leanexe  # noqa: E402
+from airlean.lean import monitor as monitorlean  # noqa: E402
+from airlean.lean import stageb as leanstageb  # noqa: E402
 
 HIGH_TIERS = {CONFIRMED, DEFINITE}
 

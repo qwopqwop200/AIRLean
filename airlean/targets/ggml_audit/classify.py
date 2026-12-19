@@ -249,7 +249,7 @@ def classify(rec: Record, case: Case | None = None, generic: dict | None = None)
 
 def classify_record(rec: Record, tol: float, rowset: bool) -> Outcome:
     """classify() with the case's NMSE tolerance and whether its rows compare as sets (the
-    form Lean's ggmlKind takes, airlean/observed.py)."""
+    form Lean's ggmlKind takes, airlean/lean/observed.py)."""
     o = Outcome(rec.index, rec.spec, "no-result", debug_layer=rec.debug_layer)
     o.cpu_consistent = _cpu_consistent(rec.cpu_check, tol, rowset)
     r = rec.result

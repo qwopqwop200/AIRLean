@@ -250,7 +250,7 @@ def test_lean_applies_the_fixups_the_interpreter_applies(kernel):
     from sem_ref.layout import Layout
     from sem_ref.machine import applied_fixups, holder_type
 
-    from airlean.pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     ll, _how = ll_for_dispatch(_disp(kernel=kernel, source=_IDX_SRC), None)
     m = load_kernel(str(ll), kernel)
     L, kfn = Layout(m), m.functions[kernel]

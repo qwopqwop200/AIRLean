@@ -56,7 +56,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from airlean import sandbox
+from airlean.engine import sandbox
 
 __all__ = ["CompileError", "compile_metal", "std_supported", "supported_stds", "available_sdks",
            "source_lines", "without_line_markers", "compile_ll_to_metallib", "verify_air",
@@ -91,7 +91,7 @@ def _toolchain_root(exe: Path) -> Path:
 
 def _run(tool: str, args: Sequence[str], *, check: bool = True, timeout: float = 600,
          reads: Sequence[Path] = (), writes: Sequence[Path] = (), sdk: str = "macosx"):
-    """Run `xcrun -sdk <sdk> tool args`. With --untrusted (airlean.sandbox) the tool runs in a
+    """Run `xcrun -sdk <sdk> tool args`. With --untrusted (airlean.engine.sandbox) the tool runs in a
     sandbox that may read only the folders `reads` and `writes` (besides the toolchain) and write
     `writes`, in the first of `writes`, with an empty environment (the user's variables, tokens
     included, must not reach the tool or its messages) and at most sandbox.TIMEOUT seconds."""

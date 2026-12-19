@@ -782,7 +782,7 @@ use, so apart from `--lean` in a checkout, `setup` is needed only for the extras
 
 | Option | Meaning |
 |---|---|
-| `--lean` | `lake build` in `lean/`: the proofs and `airlean-bin` (with shims for the 12 Lean tools `airlean doctor` lists in `airlean.leanexe.EXES`), which decide the verdicts, the coverage block and the inter-dispatch, NaN, Metal API and symbolic findings, and run `airlean verify` (`airlean-check`) and `airlean prove` (`proveCheck`). Needs elan and the source repository (no Mathlib). In an installed package it only checks the wheel's Lean binary |
+| `--lean` | `lake build` in `lean/`: the proofs and `airlean-bin` (with shims for the 12 Lean tools `airlean doctor` lists in `airlean.lean.exe.EXES`), which decide the verdicts, the coverage block and the inter-dispatch, NaN, Metal API and symbolic findings, and run `airlean verify` (`airlean-check`) and `airlean prove` (`proveCheck`). Needs elan and the source repository (no Mathlib). In an installed package it only checks the wheel's Lean binary |
 | `--mlx-air VERSION` | Fetch MLX's kernel sources at `VERSION` (`0.32.4`, ...) or `head` (blobless sparse clone in `corpus/mlx` of the checkout, or `$AIRLEAN_CORPUS`: only `mlx/backend/metal/kernels` and `python/tests`) and compile every kernel to textual AIR in `out/cache/air/mlx-<VERSION>/ll` with MLX's own compiler flags. Repeatable. Needed for `airlean dev regress --fixed-air`, `airlean dev upstream-check` and the `corpus` tests. Such an AIR index is used for a kernel only when it was built for the version of the package that installed the recorded library |
 | `--python PY` | Also check another interpreter (e.g. a venv with a different library version) |
 | `--rebuild` | Rebuild the recorder dylib |
@@ -1518,12 +1518,12 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `PYTEST_XDIST_WORKER` | Set by `pytest-xdist` (`gw0`, `gw1`, ...); when set, the AIRLean pytest plugin records per worker and merges summaries at session end | not used |
 | `AIRLEAN_CANDLE_BIN` | Path to a locally built `candle` Metal test/harness binary for `airlean.dev.bench`'s candle cases | not used |
 | `AIRLEAN_CANDLE_BRIDGE` | Path to a local `candle` bridge binary used by `airlean.fuzz.candle_backend` | not used |
-| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) read in `airlean/verify.py` | used |
+| `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) read in `airlean/engine/verify.py` | used |
 | `AIRLEAN_MAX_LINE_BYTES`, `AIRLEAN_MAX_BLOB_RECORD_BYTES` | Hard DoS caps on a single recording JSONL line (default 128 MiB) and a single decompressed `.blobs` record (default 64 MiB) in `airlean/record/reader.py` | used |
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
 | `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically by `analyze.run_pipeline` when analysing a recording captured on a different chip or OS build | used |
 | `AIRLEAN_CADICAL` | Optional path to the `cadical` SAT solver executable used by Stage C (`--symbolic`) and `airlean prove` (overrides bundled/toolchain lookup) | used |
-| `ELAN_HOME` | Standard `elan` root directory (default `~/.elan`), consulted by `airlean/leanexe.py` when locating `cadical` in the pinned Lean toolchain | used |
+| `ELAN_HOME` | Standard `elan` root directory (default `~/.elan`), consulted by `airlean/lean/exe.py` when locating `cadical` in the pinned Lean toolchain | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: dynamic up to 50% of physical RAM, bounded by 75% of live available RAM, floor `min(25% physical, 2 GiB)`, fallback 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |
 | `GITHUB_STEP_SUMMARY` | Set by GitHub Actions: `--format github` appends a Markdown summary to this file ([Output formats](#output-formats)) | used |
@@ -1541,7 +1541,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_HUNT_GB` | Disk budget of `airlean dev hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
 | `AIRLEAN_GPU_LOCK` | Lock file of `airlean dev hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |
 | `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean dev hunt` GPU lock for this one: `hunt` then does not take it again ([scripts/README.md](../scripts/README.md#scheduled-runs)) | not used |
-| `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.dev.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.dev.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/loadwait.py`) | not used |
+| `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.dev.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.dev.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/engine/loadwait.py`) | not used |
 | `AIRLEAN_IDLE_LOAD` | `airlean dev hunt` repeats a machine-caused GPU error once the 1-minute load is below this (default a quarter of the cores) | not used |
 | `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.dev.bench` (default `airlean-bench` in the system temporary folder) | not used |
 | `AIRLEAN_BENCH_GGML_SRC` | llama.cpp checkout of the benchmark's ggml cases (default that of `AIRLEAN_GGML_SRC`) | not used |
@@ -1576,7 +1576,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `DYLD_INSERT_LIBRARIES` | The recorder dylib; the recorder checks that it was loaded at launch through it | overwritten |
 | `PATH` | The recorder looks up the program a `posix_spawnp` child runs, to name it in its notes | yours |
 | `PYTHONPATH` | `record` puts the Python hook in front of it; the ordering canary and `repro` put the repository in front | extended |
-| `PYTEST_CURRENT_TEST` | Set by pytest: a tier-guard violation then raises instead of becoming SUSPECT `internal-invariant`, and a Lean refutation of a stage B finding raises `airlean.leanexe.Mismatch` instead of being a tool failure (exit 4); `AIRLEAN_LEANDIFF` names the test a case came from | not used |
+| `PYTEST_CURRENT_TEST` | Set by pytest: a tier-guard violation then raises instead of becoming SUSPECT `internal-invariant`, and a Lean refutation of a stage B finding raises `airlean.lean.exe.Mismatch` instead of being a tool failure (exit 4); `AIRLEAN_LEANDIFF` names the test a case came from | not used |
 
 ## Output directory
 

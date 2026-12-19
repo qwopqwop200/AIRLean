@@ -7,12 +7,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airlean import pipeline
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
-from airlean.findings import tier_violation
+from airlean.engine import pipeline
+from airlean.engine.findings import tier_violation
+from airlean.engine.pipeline import APPLE_AIR_ENV, APPLE_CODE, apple_origin, cap_apple, ll_for_dispatch
 from airlean.gpu import check as gpucheck
-from airlean.pipeline import APPLE_AIR_ENV, APPLE_CODE, apple_origin, cap_apple, ll_for_dispatch
 
 SRC = r"""
 #include <metal_stdlib>
@@ -109,7 +109,7 @@ def test_cap_comes_before_the_merge(monkeypatch):
     from forged import fault
 
     from airlean import analyze
-    from airlean.pipeline import DispatchReport
+    from airlean.engine.pipeline import DispatchReport
 
     def sem_one(args):
         d = args[0]
@@ -248,7 +248,7 @@ def test_stage_a_deduped_apple_launch_after_exact_is_duplicate_not_unreconstruct
     assert all(seq != 1 for seq, _ in runs)
 
     from airlean.analyze import coverage
-    from airlean.pipeline import APPLE_CODE, DispatchReport
+    from airlean.engine.pipeline import APPLE_CODE, DispatchReport
     reps = [DispatchReport(d, None, how=APPLE_CODE, unsupported="Apple code") for d in (first, unseen_inexact)]
     c = coverage([first, repeat_deduped, unseen_inexact], reps, None,
                  [[*x.dispatch.key(), x.status, x.inputs_exact, x.error] for x in chks])

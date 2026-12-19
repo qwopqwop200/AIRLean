@@ -9,7 +9,7 @@ ones for each reader rule (GPU copies, blob store, validity, torn and corrupt li
 library checks); with the GPU, on a fresh recording. SHA-256 and inflate are compared with
 hashlib and zlib on random inputs.
 
-`lake exe airlean-bin airlean-check` reads certificates (airlean/verify.py, version 2): every hash and fact it
+`lake exe airlean-bin airlean-check` reads certificates (airlean/engine/verify.py, version 2): every hash and fact it
 can check without the evaluator, then the replay of the witness (tests/lean/test_lean_replay.py), which
 these stand-in certificates do not get past.
 """
@@ -33,9 +33,9 @@ from test_recording import FORMATS, VERSIONS, _blob_rec, _gpu_rec, _put, _rec, c
 from test_sem_extent import KARG_CASES, KSRC, _call, _each, _launches
 
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine.verify import dispatch_lines, input_hashes
 from airlean.record import reader as recording
 from airlean.record.reader import FORMAT, FORMAT_VERSION, iter_dispatches, read_lines
-from airlean.verify import dispatch_lines, input_hashes
 
 pytestmark = pytest.mark.lean
 

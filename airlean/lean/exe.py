@@ -41,13 +41,13 @@ import threading
 import time
 from pathlib import Path
 
-from .errors import ToolError
-from .paths import CHECKOUT, REPO
+from airlean.errors import ToolError
+from airlean.paths import CHECKOUT, REPO
 
 LEAN = REPO / "lean"
 BIN = LEAN / ".lake" / "build" / "bin"
 FIX = "airlean setup --lean"
-BUNDLE = Path(__file__).resolve().parent / "_lean"      # in the platform wheel only
+BUNDLE = Path(__file__).resolve().parents[1] / "_lean"  # in the platform wheel only
 SHARED = "libleanshared.dylib"                          # BUNDLE/lib: Lean's runtime and library
 BUNDLED = not CHECKOUT
 if BUNDLED:
@@ -400,7 +400,7 @@ class _Proc:
     """A running executable that answers each request with one line."""
 
     def __init__(self, argv: tuple, *, untrusted: bool = False):
-        from . import sandbox
+        from airlean.engine import sandbox
         self.err = tempfile.TemporaryFile()
         env = sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True)
         preexec = (
@@ -486,7 +486,7 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
     timeout seconds (None: no limit); the process is then stopped."""
     if not requests:
         return []
-    from . import sandbox
+    from airlean.engine import sandbox
     if isinstance(exe, str):
         label = exe
         exe_p = require(exe, f"`{exe}`") if exe in EXES else path(exe)

@@ -79,7 +79,7 @@ def _unwritten(tmp_path, producer="custom_kernel_half", read=N, fill=False, cpu=
 def test_read_of_bytes_the_producer_never_wrote(tmp_path):
     """The producer writes the first half of its fresh output; the reader adds 1 to every
     element and stores it: the second half is garbage reaching the reader's output."""
-    from airlean.findings import gate_preview, tier_violation
+    from airlean.engine.findings import gate_preview, tier_violation
     (f,) = _unwritten(tmp_path)
     assert (f.tier, f.kernel) == (DEFINITE, "custom_kernel_half")
     det = f.details

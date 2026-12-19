@@ -19,8 +19,8 @@ from pathlib import Path
 from airlean import errors
 from airlean.analyze import Analysis, Coverage, Options, run_pipeline
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
+from airlean.engine.findings import group_findings, merge_findings
 from airlean.errors import RunStatus
-from airlean.findings import group_findings, merge_findings
 
 SIDE_SUFFIXES = (".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs")
 DROPPED_CATEGORY = "streaming segment dropped"

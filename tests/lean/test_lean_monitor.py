@@ -20,8 +20,8 @@ from air_ref import air_file
 from conftest import lean_bin
 from sem_ref import SemOptions, run_dispatch
 
-from airlean import monitorlean
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.lean import monitor as monitorlean
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = leandiff.corpus_dir()
@@ -332,8 +332,8 @@ def test_check_confirms_and_lowers(monitorcheck, monkeypatch, tmp_path):
     "definite"); one Lean does not support is a tool failure (a Mismatch under pytest, a
     ToolError outside it); one Lean cannot check (no case, or a partial run without it) is
     SUSPECT; without monitorcheck the run stops."""
-    from airlean import leanexe
     from airlean.errors import ToolError
+    from airlean.lean import exe as leanexe
     m, d = launch("""  %i = add i32 %gid, 4
   %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %i
   store i32 1, i32 addrspace(1)* %p, align 4

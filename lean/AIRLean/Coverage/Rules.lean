@@ -4,7 +4,7 @@
 Every analysis prints a coverage block (`docs/usage.md`): how many launches were
 recorded (M), how many had every threadgroup analysed with exact inputs (N), and for every
 other launch the first reason that applies. `lake exe airlean-bin coveragecheck` (`lean/Cmd/CoverageCheck.lean`)
-computes the block from the facts Python gathers per launch (`airlean/covcheck.py`): what the
+computes the block from the facts Python gathers per launch (`airlean/lean/covcheck.py`): what the
 filters chose, the interpreter report of the launch's signature, whether the recorder kept its
 snapshots, and why stage A did not replay it. `classify`, `claims` and `below` are the only
 form of these rules (the Python forms were removed); `analyze.coverage` gathers

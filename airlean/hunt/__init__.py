@@ -69,7 +69,7 @@ def idle_load() -> float:
 
 def wait_idle(timeout: float = 3600.0, poll: float = 30.0) -> float | None:
     """Wait until the 1-minute load is below idle_load(); the load then, or None after `timeout`."""
-    from airlean import loadwait
+    from airlean.engine import loadwait
     end = time.time() + timeout
     while True:
         load = loadwait.load1()

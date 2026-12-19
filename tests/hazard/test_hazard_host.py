@@ -8,8 +8,9 @@ import pytest
 from hazard_ref import lean_diff  # noqa: F401
 from test_hazard import TraceBuilder
 
-from airlean import findings, hazard
+from airlean import hazard
 from airlean.dispatch import DEFINITE, SUSPECT
+from airlean.engine import findings
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")

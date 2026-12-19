@@ -27,7 +27,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import observed
+from airlean.lean import observed
+
 from ..dispatch import CONFIRMED, SUSPECT
 from ..paths import REPO
 from . import dtypes as D
@@ -244,7 +245,7 @@ def check_pair(spec: OpSpec, case_a: Case, case_b: Case, *, outdir: str,
         "cpu_ok": bool(cpu_ok),
         "fresh": fresh,
     }
-    from airlean import seal
+    from airlean.lean import seal
 
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):

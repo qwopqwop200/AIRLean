@@ -5,10 +5,10 @@ import AIRLean.Api.ApiRules
 /-!
 # Tier guards, the preview gate and known-bug labels
 
-The rules of `airlean/findings.py` (docs/findings.md, "Tier guards", "Preview gate",
+The rules of `airlean/engine/findings.py` (docs/findings.md, "Tier guards", "Preview gate",
 "Known-bug labels") as Lean functions over a finding record. `lake exe airlean-bin verdictcheck` evaluates
 them for `findings.guard_tiers`, `findings.gate_preview` and `findings.label_known`
-(`airlean/verdict.py`); they are the only form of these rules (the Python forms were removed
+(`airlean/lean/verdict.py`); they are the only form of these rules (the Python forms were removed
 after the two agreed on every test request).
 
 A finding is the record `Finding.to_dict` writes: kind, tier, kernel, message, address, the
@@ -582,7 +582,7 @@ def hwGate (f : Finding) (family macos osBuild chip : String) : Bool × String :
 /-! ## Known-bug labels (`findings.label_known`)
 
 The table is `knownBugs` (written here) and the entries the request carries (`known_bugs.json`
-of the bug folders, `airlean/bugdb.py`, read by `KnownBug.ofJson`), merged by `order`. A label
+of the bug folders, `airlean/engine/bugdb.py`, read by `KnownBug.ofJson`), merged by `order`. A label
 never touches a tier: `known` returns labels only, and no guard reads the table. -/
 
 /-- The extra conditions of known-bug entries (their JSON form in `When.ofJson`). -/

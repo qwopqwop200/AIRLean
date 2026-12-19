@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from airlean import leanstageb
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.toolchain
 from airlean.air.compile import available_sdks, supported_stds

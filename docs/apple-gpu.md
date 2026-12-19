@@ -1166,7 +1166,7 @@ approximate/tainted).
 | fp32 results flushed on the exact value | 4.3 | `fp.rz32`, `tensorops.fma32z`, Lean `Float.tinyFix` | `tests/sem/test_sem_intrinsics_hw.py` |
 | Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/sem/test_sem_sync.py` |
 | SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/sem/test_sem_sync.py` |
-| Uninitialised-read and threadgroup-OOB messages for M4 Pro | 3.2, 3.3 | `airlean/leanstageb.py` | - |
+| Uninitialised-read and threadgroup-OOB messages for M4 Pro | 3.2, 3.3 | `airlean/lean/stageb.py` | - |
 | APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/sem/test_diffexec.py` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/symb/test_airsmith.py` |
 | Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/sem/test_sem_fastdiv_hw.py`, `tests/sem/test_mathtab_hw.py` |

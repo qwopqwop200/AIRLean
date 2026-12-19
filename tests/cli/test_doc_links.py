@@ -49,6 +49,6 @@ def test_relative_links_resolve():
 
 
 def test_slug():
-    assert slug("Tier guards (`airlean/findings.py`)") == "tier-guards-airleanfindingspy"
+    assert slug("Tier guards (`airlean/engine/findings.py`)") == "tier-guards-airleanenginefindingspy"
     assert slug("`airlean rec info` / `airlean rec validate`") == "airlean-rec-info--airlean-rec-validate"
     assert anchors("# A\n## A\n```\n# not a heading\n```\n") == {"a", "a-1"}

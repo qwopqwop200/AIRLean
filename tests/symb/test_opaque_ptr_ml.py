@@ -171,7 +171,7 @@ def test_g12_ml_dispatch_and_opaque_pass_trace_parsing(tmp_path: Path) -> None:
 def test_e1_opaque_pass_caps_cross_cb_race_to_suspect_but_keeps_concurrent_definite() -> None:
     """E1: an opaque_pass caps cross-CB / cross-queue races to SUSPECT (unrecorded fence chain
     may order them), while intra-encoder concurrent races remain DEFINITE."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
 
     # Witness byte: op a writes 1 (exact), op b reads (exact), initial byte was 0 (valid).
     byte = [0, 1, 0, 1, 0, 0, True, True, 1, 1, 0, 0, 0, 1, 0, 1]
@@ -268,8 +268,8 @@ def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp
     import jsonschema
     from conftest import lean_bin
 
-    from airlean import cache, pipeline
     from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.engine import cache, pipeline
     from airlean.gpu import check as gpucheck
     from airlean.report import export
 

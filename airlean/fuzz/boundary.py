@@ -70,8 +70,9 @@ from pathlib import Path
 
 import numpy as np
 
+from airlean.lean import observed
+
 from .. import dispatch as DP
-from .. import observed
 from . import dtypes as D
 from . import gen as G
 from . import triage as T
@@ -628,7 +629,7 @@ def check_rows(python: str, lib: str, op: str, seed: int, *, max_gb: float | Non
     rec.update(R=R, control_R=Rc, runs=[t2, c, cpu], what=what,
                reason="; ".join(why) or f"control R = {Rc} exact, CPU backend exact, reproduced in a fresh process")
     rec["tier"] = tier
-    from airlean import seal
+    from airlean.lean import seal
 
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):
@@ -646,7 +647,7 @@ ROW_KNOWN = (
     # (3, 8) flipped, replicated 44739244 times, wrong from replicated row 1; exact on 0.32.5)
     ("mlx", ("softmax",), "0.32.5", 0, "mlx#4717"),
 )
-# entries kept in bug folders (fuzz_known.py ROW_KNOWN: (position, entry); airlean/bugdb.py)
+# entries kept in bug folders (fuzz_known.py ROW_KNOWN: (position, entry); airlean/engine/bugdb.py)
 ROW_KNOWN = T.with_positions(ROW_KNOWN, T.bugdb_entries("ROW_KNOWN"))
 
 

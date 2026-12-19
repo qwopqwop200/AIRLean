@@ -11,7 +11,7 @@ Pass `--include-optional` to include optional-venv cases (`candle`, `tinygrad`).
 Each case runs through the bench's own runner (`airlean.dev.bench.execute`) in a child process, with
 one analysis process and stage B without the time-adaptive extra threadgroups
 (`golden_cases.fixed_sampling`), so verdicts do not depend on machine speed. The snapshot
-`<case>.json` lies in tests/golden/gpu/ or, for a case of a bug folder (airlean.bugdb), in that
+`<case>.json` lies in tests/golden/gpu/ or, for a case of a bug folder (airlean.engine.bugdb), in that
 folder's `gate/` (where it already is; a new snapshot goes to tests/golden/gpu/). It has the format of tests/golden/ (tests/golden_cases.py): a first
 entry `case` with the bench status and, for san and target-sanitize cases, the merged findings
 of all stages; then one entry per stage-B launch (kernel, inputs_exact, not-analysed reason,
@@ -44,8 +44,8 @@ sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import golden_cases as G  # noqa: E402
 
-from airlean import bugdb, loadwait  # noqa: E402
 from airlean.dispatch import CONFIRMED, DEFINITE  # noqa: E402
+from airlean.engine import bugdb, loadwait  # noqa: E402
 
 GPU = G.GOLDEN / "gpu"
 PATHS = ("san", "fixture", "target", "diffexec", "sentinel_variant")
@@ -77,7 +77,7 @@ def file_name(case_id: str) -> str:
 
 
 def snapshot_dirs() -> list[Path]:
-    """tests/golden/gpu/, then the `gate/` folder of every bug folder (airlean.bugdb)."""
+    """tests/golden/gpu/, then the `gate/` folder of every bug folder (airlean.engine.bugdb)."""
     return [GPU] + bugdb.paths("gate")
 
 
@@ -284,8 +284,8 @@ def main(argv=None) -> int:
         print(f"{len(sel)} case(s)")
         return OK
     print(f"environment: {json.dumps(bench.manifest())}", flush=True)
-    from airlean import leanexe
-    if leanexe.lake():          # the Lean deciders, current (airlean.leanexe; as `setup --lean`)
+    from airlean.lean import exe as leanexe
+    if leanexe.lake():          # the Lean deciders, current (airlean.lean.exe; as `setup --lean`)
         r = leanexe.build(tuple(leanexe.EXES), capture_output=True)
         if r.returncode != 0:
             print(f"gpu_gate: lake build failed (exit {r.returncode})", file=sys.stderr)

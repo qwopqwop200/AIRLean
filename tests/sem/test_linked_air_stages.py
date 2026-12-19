@@ -11,7 +11,7 @@ import pytest
 from airlean.analyze import analyze_dispatches
 from airlean.checks import nan, overflow
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
-from airlean.pipeline import linked_ll_for_dispatch
+from airlean.engine.pipeline import linked_ll_for_dispatch
 from airlean.report import explain
 from airlean.symb import check as symb_check
 

@@ -6,7 +6,7 @@
                                     the library's sources at the installed version
                                   - runtime-compiled kernels (Dispatch.source): compile the captured
                                     source with the captured options
-    analyze (airlean.leanstageb): run the dispatch in the Lean finder with UB checks
+    analyze (airlean.lean.stageb): run the dispatch in the Lean finder with UB checks
     confirm (airlean.gpu)     : replay findings on the real GPU (shader validation for memory
                                   errors) to promote DEFINITE -> CONFIRMED where observable
 """
@@ -23,7 +23,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .air.link import (  # noqa: F401
+from airlean.air.link import (  # noqa: F401
     _DEFINED,
     _EXTERNAL,
     _check_called,
@@ -44,10 +44,10 @@ from .air.link import (  # noqa: F401
     linked_ll_for_dispatch,
     needs_link,
 )
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding, not_interpreted
-from .errors import ToolError
-from .findings import merge_findings
-from .paths import OUT
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding, not_interpreted
+from airlean.engine.findings import merge_findings
+from airlean.errors import ToolError
+from airlean.paths import OUT
 
 _DEFINE_RE = re.compile(rb"^define [^@]*@([A-Za-z0-9_.$\-]+)\(", re.M)
 
@@ -211,7 +211,7 @@ def cap_apple(findings, apple: dict) -> None:
     (findings.cap_strong)."""
     if not apple:
         return
-    from .findings import cap_strong
+    from airlean.engine.findings import cap_strong
     findings = list(findings)
     why = [of_finding(f, apple) for f in findings]
     for f, w, tier in zip(findings, why, cap_strong(findings, why)):
@@ -278,7 +278,7 @@ def label_owners(findings, dispatches: dict) -> None:
 def missing_tool(e: Exception) -> str | None:
     """The toolchain command (`xcrun` or `xcrun metal`, ...) that could not be run, when that is
     why the toolchain wrapper (airlean.air.compile) raised `e`; None for a failed compile."""
-    from .air.compile import CompileError
+    from airlean.air.compile import CompileError
     if not isinstance(e, CompileError):
         return None
     if isinstance(e.__cause__, FileNotFoundError):
@@ -306,7 +306,7 @@ def ll_for_dispatch(d: Dispatch, index: AirIndex | None,
         if p is not None:
             return p, "aot-index"
     if d.source:
-        from .air.compile import compile_metal, std_supported
+        from airlean.air.compile import compile_metal, std_supported
         opts = d.compile_options or {}
         std, fast, extra = compile_flags_for_options(opts)
         if std and not std_supported(std):
@@ -328,7 +328,7 @@ def ll_for_dispatch(d: Dispatch, index: AirIndex | None,
     why = ""
     if d.library_path and str(d.library_path).endswith(".metallib") and Path(d.library_path).exists():
         try:
-            from .air.compile import ll_from_metallib
+            from airlean.air.compile import ll_from_metallib
             return ll_from_metallib(d.library_path, d.kernel,
                                     out_dir=OUT / "cache" / "metallib_ll"), "shipped-metallib"
         except Exception as e:  # noqa: BLE001 - fall back to the source-built index
@@ -446,7 +446,7 @@ def check_launch(d: Dispatch) -> list:
     exceeds 2^32-1 cannot be addressed and the launch is silently truncated (observed for MLX,
     upstream PR #4717). Lean finds the axes that lose threadgroups (verdictcheck `launch`,
     lean/AIRLean/Verdict/Select.lean `gridLossAxes`); Python words them."""
-    from . import verdict
+    from airlean.lean import verdict
     grid, tpt = [int(x) for x in d.grid], [int(x) for x in d.threads_per_threadgroup]
     got = verdict.decide("the launch check", {"op": "launch", "grid": grid, "tpt": tpt,
                                                "kind": d.dispatch_kind, "kernel": d.kernel})
@@ -467,8 +467,8 @@ def check_launch(d: Dispatch) -> list:
 
 def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = False,
                      **sem_kw) -> DispatchReport:
-    from . import leanstageb
-    from .errors import Unsupported
+    from airlean.errors import Unsupported
+    from airlean.lean import stageb as leanstageb
 
     apple = None if apple_air() else apple_origin(d)
     if apple:
@@ -505,13 +505,13 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
         if str(ll) != rep.ll or (d.extra or {}).get("linked_functions") or (d.extra or {}).get("function_tables"):
             rep.ll, how = str(ll), "linked"     # its lines are no longer those of the source's compile
     try:
-        from .air.lint import float_cas_compare
+        from airlean.air.lint import float_cas_compare
         for f in float_cas_compare(Path(ll).read_text(), d.kernel):
             f.dispatch_origin = d.origin
             rep.findings.append(f)
     except OSError:
         pass
-    from .leanexe import Mismatch
+    from airlean.lean.exe import Mismatch
     try:
         # Lean parses what the kernel uses of the AIR (lean/AIRLean/IR/Kernel.lean): a kernel it
         # cannot parse is not analysed, with its reason
@@ -527,7 +527,7 @@ def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = F
     if leanstageb.monitor_covers(res, d):
         leanstageb.monitor_said(res)    # the finder's run is the monitor's: no second run
     else:
-        from . import monitorlean
+        from airlean.lean import monitor as monitorlean
         monitorlean.check(str(ll), d, res, **sem_kw)   # Lean's monitor decides the DEFINITE ones
     rep.unsupported = res.unsupported
     rep.steps = res.steps
@@ -551,7 +551,7 @@ def source_place(d: Dispatch, ll):
     (d.extra["source_origin"], set by airlean/record/reader.py for kernels made with
     mx.fast.metal_kernel or torch.mps.compile_shader); None for a line without one. None when
     `d` has no recorded source or the mapping cannot be made."""
-    from .air.compile import compile_metal, source_lines, std_supported, without_line_markers
+    from airlean.air.compile import compile_metal, source_lines, std_supported, without_line_markers
     if not d.source:
         return None
     opts = d.compile_options or {}

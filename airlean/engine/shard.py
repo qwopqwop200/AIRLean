@@ -10,9 +10,10 @@ from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
 
-from . import covcheck, errors, verdict
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch
-from .pipeline import launch_signature
+from airlean import errors
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch
+from airlean.engine.pipeline import launch_signature
+from airlean.lean import covcheck, verdict
 
 _TIER_RANK = {CONFIRMED: 0, DEFINITE: 1, SUSPECT: 2}
 
@@ -161,7 +162,7 @@ def _airlean_version(reports: list[dict]) -> str:
         from importlib.metadata import version as _pkg_ver
         return _pkg_ver("airlean")
     except Exception:  # noqa: BLE001
-        from . import __version__
+        from airlean import __version__
         return __version__
 
 

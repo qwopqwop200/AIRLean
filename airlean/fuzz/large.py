@@ -3,7 +3,7 @@
 Inputs are closed-form patterns so the reference is computed cheaply and exactly; outputs are
 checked completely (chunked) or at many sampled positions including the tail.  Each test runs
 on the GPU (3x) and on the library's CPU backend.  Memory: <= ~6.5 GB peak per test (uint8 /
-float16 data), freed between tests.  Tests kept in bug folders (airlean/bugdb.py, fuzz_ops.py)
+float16 data), freed between tests.  Tests kept in bug folders (airlean/engine/bugdb.py, fuzz_ops.py)
 are merged into MLX_TESTS / TORCH_TESTS at their positions.
 """
 from __future__ import annotations
@@ -290,8 +290,9 @@ TORCH_TESTS = {
 
 def _with_bugdb(tests: dict, registry: str) -> dict:
     """`tests` with the bug folders' tests of `registry` (fuzz_ops.py OPS[registry]: (position,
-    name, function); airlean/bugdb.py) put in at their positions."""
-    from .. import bugdb
+    name, function); airlean/engine/bugdb.py) put in at their positions."""
+    from airlean.engine import bugdb
+
     from .triage import with_positions
     extra = [(pos, (name, fn)) for _, mod in bugdb.modules("fuzz_ops")
              for pos, name, fn in getattr(mod, "OPS", {}).get(registry, ())]

@@ -6,9 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from airlean import analyze, findings, seal
+from airlean import analyze
 from airlean.checks import kernelid
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch
+from airlean.engine import findings
+from airlean.lean import seal
 
 _SRC_A = "kernel void k_a(device float *x [[buffer(0)]], uint i [[thread_position_in_grid]]) { x[i] += 1.0f; }"
 _SRC_B = "kernel void k_b(device float *x [[buffer(0)]], uint i [[thread_position_in_grid]]) { x[i] *= 2.0f; }"

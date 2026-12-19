@@ -1,7 +1,7 @@
 """Hand-made findings for tests of what comes after the analysis (reports, exit codes,
 baselines). A CONFIRMED/DEFINITE finding keeps its tier only when a Lean checker decided it
-(airlean.findings.lean_gap): `fault` gives one the evidence of a stage-B fault that airlean-check
-replayed (airlean.verify.replayed, lean_replay)."""
+(airlean.engine.findings.lean_gap): `fault` gives one the evidence of a stage-B fault that airlean-check
+replayed (airlean.engine.verify.replayed, lean_replay)."""
 from airlean.dispatch import Finding
 
 THREAD = ((0, 0, 0), (1, 0, 0))

@@ -10,9 +10,10 @@ from test_sem_ir import DL, mod
 from test_sem_tensor import EXTRA as MATMUL_EXTRA
 from test_sem_tensor import _body as matmul_body
 
-from airlean import airinfo, nanlean
 from airlean.checks import nan, precision
 from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
+from airlean.lean import airinfo
+from airlean.lean import nan as nanlean
 
 pytestmark = pytest.mark.lean
 

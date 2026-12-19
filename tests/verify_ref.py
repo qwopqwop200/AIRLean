@@ -3,7 +3,7 @@ launch from the recording again, rebuilds the inputs (replaying the chain on the
 certificate says the bytes came from it), checks every hash, checks that the witness thread
 lies in the grid and that the fact is out of range of a size the recording gives that binding,
 then re-runs the witness threadgroup(s) in the interpreter (tests/sem_ref) and requires the same
-finding. `airlean verify` takes Lean's verdict alone (airlean.verify.lean_check); this is a test
+finding. `airlean verify` takes Lean's verdict alone (airlean.engine.verify.lean_check); this is a test
 of the interpreter and of the certificate's contents (tests/core/test_verify.py,
 tests/lean/test_lean_replay.py, tests/recorder/test_verify_gpu.py). AIRLean does not use it."""
 from __future__ import annotations
@@ -13,8 +13,8 @@ import re
 from pathlib import Path
 
 from airlean.dispatch import DEFINITE, Dispatch
-from airlean.verdict import jsonable
-from airlean.verify import REFUTED, SCHEMA, UNCHECKED, VERIFIED, _renamed, _sha, input_hashes
+from airlean.engine.verify import REFUTED, SCHEMA, UNCHECKED, VERIFIED, _renamed, _sha, input_hashes
+from airlean.lean.verdict import jsonable
 
 READS = (1, 2)              # versions verify reads
 
@@ -26,7 +26,7 @@ def _rename_of(d: Dispatch) -> str:
 
 
 def _launch_ok(cert: dict, d: Dispatch) -> str | None:
-    from airlean.pipeline import code_id
+    from airlean.engine.pipeline import code_id
     c = cert["dispatch"]
     have = {"kernel": d.kernel, "code": code_id(d), "kind": d.dispatch_kind, "grid": list(d.grid),
             "tpt": list(d.threads_per_threadgroup)}
@@ -171,7 +171,7 @@ def verify(cert: dict, rec=None, *, gpu: bool = True, time_limit: float = 120) -
         return UNCHECKED, "the input bytes differ from the certificate's"
     from sem_ref import SemOptions
 
-    from airlean.pipeline import analyze_dispatch, ll_for_dispatch
+    from airlean.engine.pipeline import analyze_dispatch, ll_for_dispatch
     ll, how = ll_for_dispatch(d, None)
     if ll is None:
         return UNCHECKED, f"no AIR for the kernel: {how}"

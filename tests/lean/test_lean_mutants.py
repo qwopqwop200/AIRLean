@@ -16,7 +16,7 @@ spec.loader.exec_module(LM)
 
 def test_all_lean_mutant_definitions_are_valid():
     """Every Lean mutant points to an existing file, unique snippet, and test, covering all 12 exes."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
 
     problems = LM.validate_mutants()
     assert problems == [], problems

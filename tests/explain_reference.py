@@ -27,7 +27,7 @@ def run_hooked(module, d: Dispatch, tgs, want: Callable, after: Callable, *,
     from sem_ref import compile as c
     from sem_ref import machine as m
 
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
 
     class Compiler(c.FnCompiler):
         def compile_instr(self, ins, cb):

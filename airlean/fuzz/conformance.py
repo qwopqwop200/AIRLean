@@ -21,7 +21,8 @@ from pathlib import Path
 
 import numpy as np
 
-from .. import leanstageb
+from airlean.lean import stageb as leanstageb
+
 from ..air.compile import compile_metal
 from ..dispatch import DEFINITE, BufferBinding, Dispatch
 from ..gpu.runner import run_on_gpu

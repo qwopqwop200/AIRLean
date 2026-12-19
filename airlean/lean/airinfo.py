@@ -11,8 +11,8 @@ def kernel(ll, name: str) -> dict:
     args [{index, kind, name, type_name, address_space, location_index, access, unused, elem}]
     in parameter order (elem: the float type, "int" or None of a buffer's element type);
     Unsupported with Lean's reason when it cannot read or parse the kernel."""
-    from . import verdict
-    from .errors import Unsupported
+    from airlean.errors import Unsupported
+    from airlean.lean import verdict
     a = verdict.decide("the kernel's arguments", {"op": "kernel", "ll": str(Path(ll).resolve()), "kernel": name})
     if not a["parsed"]:
         raise Unsupported(a["reason"])
@@ -21,8 +21,8 @@ def kernel(ll, name: str) -> dict:
 
 def kernels(ll) -> list:
     """The kernel names of AIR file `ll`, in order; Unsupported when Lean cannot read it."""
-    from . import verdict
-    from .errors import Unsupported
+    from airlean.errors import Unsupported
+    from airlean.lean import verdict
     a = verdict.decide("the kernels of an AIR file", {"op": "kernels", "ll": str(Path(ll).resolve())})
     if "reason" in a:
         raise Unsupported(a["reason"])

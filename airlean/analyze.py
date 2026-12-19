@@ -3,10 +3,10 @@
 Stage A (airlean.gpu.check): replay on the real GPU under Metal shader validation, chaining
 outputs of earlier dispatches of the same command buffer into later ones; optional repeated runs
 to expose nondeterminism.
-Stage B (airlean.pipeline.analyze_dispatch on the Lean finder, airlean.leanstageb): the AIR run
+Stage B (airlean.engine.pipeline.analyze_dispatch on the Lean finder, airlean.lean.stageb): the AIR run
 with the taint monitor, fed with the inputs stage A reconstructed (so findings are not
 downgraded by generated-data taint).
-Launch checks (airlean.pipeline.check_launch) run as part of stage B.
+Launch checks (airlean.engine.pipeline.check_launch) run as part of stage B.
 
 run_pipeline is what every entry point calls: these stages, then the inter-dispatch checks
 (airlean.hazard), the Apple cap and the preview gate (findings.gate_preview), optional stage D, the
@@ -31,16 +31,16 @@ from dataclasses import dataclass, field, replace
 from fnmatch import fnmatchcase
 from pathlib import Path
 
-from airlean.record.reader import gaps as recording_gaps
-from airlean.record.reader import meta_images, recorder_counts, recorder_notes, write_failures
-
-from . import covcheck, leanstageb, seal
-from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
-from .errors import Interrupted, RunStatus, ToolError, check_names
-from .findings import cap_strong, cap_untested, gate_preview, guard_tiers, label_known, merge_findings, merge_new
-from .leanexe import Mismatch
-from .pipeline import (
+from airlean.engine.findings import (
+    cap_strong,
+    cap_untested,
+    gate_preview,
+    guard_tiers,
+    label_known,
+    merge_findings,
+    merge_new,
+)
+from airlean.engine.pipeline import (
     APPLE_CODE,
     apple_origin,
     cap_apple,
@@ -50,23 +50,32 @@ from .pipeline import (
     of_finding,
     summarize,
 )
-from .sandbox import untrusted
-from .seal import verify_seals
-from .verify import lean_replay, replayed
+from airlean.engine.sandbox import untrusted
+from airlean.engine.verify import lean_replay, replayed
+from airlean.lean import covcheck, seal
+from airlean.lean import stageb as leanstageb
+from airlean.lean.covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
+from airlean.lean.exe import Mismatch
+from airlean.lean.seal import verify_seals
+from airlean.record.reader import gaps as recording_gaps
+from airlean.record.reader import meta_images, recorder_counts, recorder_notes, write_failures
+
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
+from .errors import Interrupted, RunStatus, ToolError, check_names
 
 
 @dataclass
 class Coverage:
     """What the interpreter covered, per recorded launch. N (`full`) counts only
     launches whose every threadgroup ran with exact inputs; the other launches are counted by
-    the first reason that applies. Lean computes these counts (`coverage`, airlean.covcheck)."""
+    the first reason that applies. Lean computes these counts (`coverage`, airlean.lean.covcheck)."""
     launches: int = 0          # M: launches recorded
     full: int = 0              # N: every threadgroup analysed, exact inputs
     sampled: list = field(default_factory=list)       # (kernel, pid, seq, run, total): part of the grid
     time_limited: list = field(default_factory=list)  # the same, cut by the time limit
     generated: int = 0         # every threadgroup analysed, but on generated (inexact) inputs
     represented: int = 0       # same launch signature as an analysed launch; contents not checked
-    from_cache: int = 0        # launches whose results the result cache served (airlean.cache)
+    from_cache: int = 0        # launches whose results the result cache served (airlean.engine.cache)
     apple_replayed: int = 0    # Apple code the interpreter did not analyse, replayed by stage A
                                # with exact inputs (validation and sentinel guards)
     not_analysed: Counter = field(default_factory=Counter)  # reason category -> launches
@@ -137,8 +146,8 @@ class Analysis:
 
 def _sem_one(args):
     d, tl, symb_budget, tgs, tg_threads = (tuple(args) + (None, None, None))[:5]
-    from .pipeline import analyze_dispatch, owner
-    from .runopts import SemOptions
+    from airlean.engine.pipeline import analyze_dispatch, owner
+    from airlean.engine.runopts import SemOptions
     t0 = time.time()
     # Options.threadgroups; by default every threadgroup of the user's own kernels,
     # in priority order under the time limit (Machine.tg_list)
@@ -153,7 +162,8 @@ def _sem_one(args):
         # stage C (airlean.symb): all threads of the launch, symbolically, when the interpreter
         # did not run every threadgroup (sampled, or cut by the time limit)
         try:
-            from .leanexe import Mismatch
+            from airlean.lean.exe import Mismatch
+
             from .symb import symbolic_stage
             r.symb_findings = symbolic_stage([d], None, budget_s=symb_budget)
         except (ToolError, Mismatch):
@@ -170,7 +180,7 @@ def without_snapshots(d: Dispatch) -> Dispatch:
                    resources=[replace(b, data=None, data_before=None) for b in d.resources or ()])
 
 
-from .covcheck import BUDGET, INTERRUPTED  # noqa: E402 - not-analysed categories for budget/interrupt
+from airlean.lean.covcheck import BUDGET, INTERRUPTED  # noqa: E402 - not-analysed categories for budget/interrupt
 
 interpreting = False            # the interpreter stage runs: an interrupt reports what it found
 
@@ -210,7 +220,7 @@ def _est_work(d: Dispatch, tgs) -> int:
     n_threads = tpt[0] * tpt[1] * tpt[2]
     if total == 0 or n_threads == 0:
         return 0
-    from .pipeline import owner
+    from airlean.engine.pipeline import owner
     mode = tgs or ("all" if owner(d).startswith("your kernel") else "auto")
     est_tgs = min(total, leanstageb.MAX_THREADGROUPS) if mode == "all" else min(total, 64)
     return est_tgs * n_threads
@@ -237,9 +247,10 @@ def _alloc_tg_threads(d: Dispatch, *, in_flight: int, remaining: int, workers: i
 def _data_dep_for_repeated(groups: dict) -> dict:
     """For base signatures with >= 2 launches, ask Lean (`coveragecheck` `data_dep`) which
     buffer slots feed addresses or branches. Returns `base_sig -> tuple[int, ...]`."""
-    from . import covcheck
+    from airlean.engine.pipeline import linked_ll_for_dispatch, ll_for_dispatch
+    from airlean.lean import covcheck
+
     from .errors import Unsupported
-    from .pipeline import linked_ll_for_dispatch, ll_for_dispatch
     cand: dict = {}
     ll_cache: dict = {}
     for sig, grp in groups.items():
@@ -566,8 +577,8 @@ def _served(e: dict | None, d: Dispatch):
     """The interpreter report of launch `d` from a result cache entry (_stored); None without."""
     if not e:
         return None
-    from .cache import finding
-    from .pipeline import DispatchReport
+    from airlean.engine.cache import finding
+    from airlean.engine.pipeline import DispatchReport
     r = DispatchReport(dispatch=without_snapshots(d), ll=e["ll"], how=e["how"],
                        findings=[finding(x, d) for x in e["findings"]], unsupported=e["unsupported"],
                        steps=e["steps"], tgs=tuple(e["tgs"]), time_limited=e["time_limited"])
@@ -579,7 +590,7 @@ def _served(e: dict | None, d: Dispatch):
 def _crashed(d, why: str, how: str = "worker crashed"):
     """The report of a launch a worker crash (or an interrupt) left unanalysed (not dropped
     silently)."""
-    from .pipeline import DispatchReport
+    from airlean.engine.pipeline import DispatchReport
     r = DispatchReport(dispatch=d, ll=None, how=how)
     r.error = (f"interpreter worker crashed: {why}" if how == "worker crashed" else why)[:300]
     return r
@@ -692,8 +703,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     still replays the dispatches that chain into them (chain_sources), and the others count as
     "not analysed: filtered" (those in `unchanged`: "code unchanged since the baseline").
     threadgroups: Options.threadgroups. witness: write a witness
-    certificate (airlean.verify) for each DEFINITE finding into out.certificates. cache_ctx:
-    use the result cache (airlean.cache) with this context (cache.context); None: do not."""
+    certificate (airlean.engine.verify) for each DEFINITE finding into out.certificates. cache_ctx:
+    use the result cache (airlean.engine.cache) with this context (cache.context); None: do not."""
     if symb and sem:
         _require_symbcheck()
     out = Analysis()
@@ -704,8 +715,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
         out.stats["gpu-copies-untainted"] = n
     sel = ds if only is None else [d for d in ds if d.key() in only]
     apple = {d.key(): why for d in sel if (why := apple_origin(d))}
-    from . import cache
-    from .pipeline import tag_code
+    from airlean.engine import cache
+    from airlean.engine.pipeline import tag_code
     ctx_a = cache_ctx_a if cache_ctx_a is not None else cache_ctx
     ctx_b = cache_ctx_b if cache_ctx_b is not None else cache_ctx
     keys_a = {d.key(): cache.launch_key(d, ctx_a) for d in sel} if ctx_a else {}
@@ -999,7 +1010,7 @@ def certificates(findings, sel: list, ds: list, reps: list, rec, keep=None) -> l
     """(finding, certificate) for each finding `keep` accepts (default verify.certifiable), from
     the launch as the interpreter got it (`sel`), as recorded (`ds`) and its AIR (the reports
     `reps`)."""
-    from .verify import certifiable, certificate, dispatch_lines
+    from airlean.engine.verify import certifiable, certificate, dispatch_lines
     got = {d.key(): d for d in sel}
     recorded = {d.key(): d for d in ds}
     ll = {r.dispatch.key(): r.ll for r in reps}
@@ -1012,8 +1023,8 @@ def certificates(findings, sel: list, ds: list, reps: list, rec, keep=None) -> l
 def _replay_late_findings(res: Analysis, ds: list, rec, *, witness: bool = False) -> None:
     """Replay late DEFINITE/CONFIRMED findings (hazard-sem races, promoted api-residency
     non-resident accesses) through `airlean-check` before the final tier guard."""
-    from .pipeline import code_id
-    from .verify import certificate, dispatch_lines
+    from airlean.engine.pipeline import code_id
+    from airlean.engine.verify import certificate, dispatch_lines
     by_key = {d.key(): d for d in ds}
     late = [f for f in res.findings if replayed(f)
             and (f.details or {}).get("source") in ("hazard-sem", "api-residency")
@@ -1029,7 +1040,7 @@ def _replay_late_findings(res: Analysis, ds: list, rec, *, witness: bool = False
             ll = res.air.get((d.kernel, code_id(d)))
             if not ll:
                 try:
-                    from .pipeline import linked_ll_for_dispatch
+                    from airlean.engine.pipeline import linked_ll_for_dispatch
                     p_ll, _ = linked_ll_for_dispatch(d, None)
                     ll = str(p_ll) if p_ll else None
                 except ToolError:
@@ -1088,9 +1099,9 @@ class Options:
     before_mark: str | None = None  # --before-mark LABEL
     only: set | None = None        # Dispatch.key() the caller chose (the targets)
     preview: bool = False             # preview checkers keep their tier (findings.gate_preview)
-    witness: bool = False             # witness certificates of DEFINITE findings (airlean.verify)
-    allow_gpu: bool = False           # stage A also with --untrusted (airlean.sandbox)
-    cache: bool = False               # the result cache (airlean.cache); never with witness
+    witness: bool = False             # witness certificates of DEFINITE findings (airlean.engine.verify)
+    allow_gpu: bool = False           # stage A also with --untrusted (airlean.engine.sandbox)
+    cache: bool = False               # the result cache (airlean.engine.cache); never with witness
     resume: object | None = None   # True (default journal path) or path to per-run journal (--resume)
     unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
     changed_code: frozenset = frozenset()  # risk-ordering priority tier 0: (kernel, code_hash) changed since baseline
@@ -1183,7 +1194,7 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     only = selected(ds, rec, o)
     if only is not None:
         o.log(f"filters: {len(only)} of {len(ds)} launches selected")
-    from .cache import code_hash
+    from airlean.engine.cache import code_hash
     code = {d.key(): (d.kernel, code_hash(d)) for d in ds if only is None or d.key() in only}
     skipped = Counter(c for c in code.values() if c[1] and c in o.unchanged)
     unchanged = frozenset()
@@ -1212,14 +1223,14 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     ctx_opts = {"gpu": gpu, "sem": o.sem, "repeats": o.repeats, "symb": o.symb,
                 "sem_time_limit": o.sem_time_limit, "threadgroups": o.threadgroups}
     if o.cache and not o.witness:
-        from .cache import context, context_a, context_b
+        from airlean.engine.cache import context, context_a, context_b
         ctx = context(ctx_opts)
         ctx_a = context_a(repeats=o.repeats)
         ctx_b = context_b(sem_time_limit=o.sem_time_limit, symb=o.symb, threadgroups=o.threadgroups)
     run_journal = None
     if o.resume and not o.witness:
-        from .cache import context
-        from .journal import RunJournal, default_journal_path, recording_stamp
+        from airlean.engine.cache import context
+        from airlean.engine.journal import RunJournal, default_journal_path, recording_stamp
         jctx = ctx or context(ctx_opts)
         if isinstance(o.resume, (str, Path)):
             jpath = Path(o.resume)
@@ -1584,11 +1595,11 @@ def run_precision(ds, o: Options, res: Analysis, rec=None, only: set | None = No
     when given): one per kernel and code, at most precision.MAX_LAUNCHES; its SUSPECT
     precision-loss findings are merged into `res`."""
     from airlean.checks import precision
+    from airlean.engine.pipeline import linked_ll_for_dispatch, place_in_source, tag_code
+    from airlean.lean.exe import Mismatch
     from airlean.record.reader import read_dispatches
 
     from .errors import Unsupported
-    from .leanexe import Mismatch
-    from .pipeline import linked_ll_for_dispatch, place_in_source, tag_code
     t0, n, new, seen = time.time(), 0, [], set()
     for d in (ds if ds else (read_dispatches(rec) if rec else ())):
         if n >= precision.MAX_LAUNCHES:
@@ -1640,7 +1651,7 @@ def coverage(ds: list, reps: list | None, only: set | None = None, replays: list
     filters chose (None: all); unchanged: those --changed-since left out. replays: the stage A
     results [pid, epoch, seq, status, inputs exact, why not replayable], in the order they came.
     Lean computes the block from these and the recording `ds` was read from
-    (airlean.covcheck.run_claims): the launches, their grids, signatures and Apple code are its
+    (airlean.lean.covcheck.run_claims): the launches, their grids, signatures and Apple code are its
     read of the recording. rec None or missing: `ds` written to a temporary recording."""
     keys = [d.key() for d in ds]
     n = Counter(keys)
@@ -1816,8 +1827,7 @@ def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: float | No
     if os.environ.get("AIRLEAN_NO_GPU"):
         return
     from airlean.gpu.check import fill_applies, neighbour_fill
-
-    from . import verdict
+    from airlean.lean import verdict
     by_key = {d.key(): d for d in ds}
     n = 0
     for f in out.findings:
@@ -1868,7 +1878,7 @@ def _validation_verdict(f, d: Dispatch, chk) -> str | None:
     verdictcheck (`triage`, Verdict.triage) from the validation replay's status and messages
     (stage A's, or a new one) and the launch's bindings; None without a replay when verdictcheck
     says the replay cannot triage it (Verdict.triageApplies)."""
-    from . import verdict
+    from airlean.lean import verdict
     req = _triage_request(f, d)
     if not verdict.decide("whether the validation replay triages a SUSPECT", req)["applies"]:
         return None

@@ -8,9 +8,10 @@ import sys
 
 import pytest
 
-from airlean import leanexe, leanstageb
 from airlean.dispatch import DEFINITE
 from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
+from airlean.lean import stageb as leanstageb
 from airlean.record import pack
 from airlean.record import reader as recording
 from airlean.record.recorder import record

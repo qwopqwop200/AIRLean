@@ -15,7 +15,7 @@ import pytest
 
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch
-from airlean.pipeline import compile_flags_for_options
+from airlean.engine.pipeline import compile_flags_for_options
 
 K = Path(__file__).parents[1] / "kernels"
 SRC = (K / "visible_calls.metal").read_text()
@@ -136,7 +136,7 @@ def test_a_recorded_function_table_call_is_a_direct_call(engine, monkeypatch):
     made direct in), and what the call reads depends on the entry."""
     if engine == "interpreter":
         from sem_ref import run_dispatch_ll
-        monkeypatch.setattr("airlean.leanstageb.run_dispatch", run_dispatch_ll)
+        monkeypatch.setattr("airlean.lean.stageb.run_dispatch", run_dispatch_ll)
     assert _run(_table("vis_table", FAR, ["twice", "inc"])) == ([("oob-write", DEFINITE)], [])
     assert _run(_table("vis_table", 0, ["twice", "inc"])) == ([], [])
     read = ("at", "far")
@@ -164,7 +164,7 @@ def test_only_the_compilers_pattern_is_made_direct():
     """A table pointer used otherwise than as a callee (here stored) is left as it is."""
     from tables_ref import GET
 
-    from airlean.pipeline import devirtualize
+    from airlean.engine.pipeline import devirtualize
     meta = ('!air.kernel = !{!0}\n!0 = !{void (%t addrspace(1)*, i32)* @k, !1, !2}\n!1 = !{}\n'
             '!2 = !{!3}\n!3 = !{i32 0, !"air.visible_function_table", !"air.location_index", i32 3, i32 1}\n')
     body = ("define void @k(%t addrspace(1)* %0, i32 %1) {\n"

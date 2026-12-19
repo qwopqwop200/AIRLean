@@ -4,9 +4,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airlean import analyze, covcheck
+from airlean import analyze
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
-from airlean.pipeline import ll_for_dispatch
+from airlean.engine.pipeline import ll_for_dispatch
+from airlean.lean import covcheck
 
 SRC = r"""
 #include <metal_stdlib>

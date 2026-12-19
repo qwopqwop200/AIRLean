@@ -20,10 +20,9 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from airlean.dispatch import KINDS
+from airlean.errors import UsageError
 from airlean.report.output import finding_fingerprint
-
-from .dispatch import KINDS
-from .errors import UsageError
 
 COMMANDS = ("check", "analyze", "analyse", "kernel", "stream")
 SECTIONS = ("check", "analyze", "kernel", "stream")

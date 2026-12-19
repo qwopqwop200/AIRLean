@@ -1,4 +1,4 @@
-"""`analyze --untrusted` (airlean/sandbox.py): a crafted recording cannot
+"""`analyze --untrusted` (airlean/engine/sandbox.py): a crafted recording cannot
 make AIRLean read a local file, through a library path or a Metal `#include`, nor feed the
 toolchain an oversized source; a corrupt one is refused; stage A stays off; and the golden
 v0.1 recordings give the same verdicts as without the flag."""
@@ -11,9 +11,10 @@ from pathlib import Path
 import pytest
 from test_golden_v01 import EXPECTED, unpack
 
-from airlean import cli, sandbox
+from airlean import cli
 from airlean.air.compile import CompileError, compile_metal, list_metallib_functions
 from airlean.dispatch import Dispatch
+from airlean.engine import sandbox
 from airlean.errors import FINDINGS, TOOL, UNTRUSTED, ToolError
 from airlean.gpu.runner import resolve_code
 from airlean.record.reader import RecordingWarning
@@ -192,7 +193,7 @@ def test_b1_untrusted_blocks_meta_library_host_read_and_dev_zero(tmp_path, monke
 
     from conftest import lean_bin
 
-    from airlean import cache
+    from airlean.engine import cache
     from airlean.record import reader as recording
 
     rec = unpack(tmp_path, "mlx_oob")

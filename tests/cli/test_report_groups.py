@@ -10,7 +10,7 @@ import pytest
 
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, KINDS, SUSPECT, Finding
-from airlean.findings import ADVICE, INVARIANT, advice, group_findings
+from airlean.engine.findings import ADVICE, INVARIANT, advice, group_findings
 
 
 @pytest.mark.parametrize("name", G.REPORT_CASES)

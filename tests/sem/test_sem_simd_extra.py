@@ -100,7 +100,7 @@ def test_metal_frexp_helper_matches_air_frexp(tmp_path):
     from air_ref.parse import load_kernel
     from sem_ref import run_dispatch
 
-    from airlean import leanstageb
+    from airlean.lean import stageb as leanstageb
     ll_text = """\
 target datalayout = "e-p:64:64:64-i32:32:32-f32:32:32"
 declare float @___metal_frexp_float_pthreadint32(float, i32*)

@@ -69,7 +69,7 @@ def start_run(con, kind: str, args: dict) -> int:
 
 def observe(con, run: int, build: str, subject: str, status: str, detail: str = "", fingerprint: str = "",
             load: float | None = None) -> None:
-    from airlean import loadwait
+    from airlean.engine import loadwait
     load = loadwait.load1() if load is None else load
     con.execute("INSERT INTO observations VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (run, build, subject, status, detail, fingerprint, round(load, 2), now()))

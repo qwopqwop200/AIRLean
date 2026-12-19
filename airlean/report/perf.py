@@ -358,7 +358,7 @@ def timing(ds: list, full, log=print) -> tuple:
     """Timing: (perf-time notes, largest total first; why some signatures were not timed). ds: the
     recording's launches without snapshots, full(d): d with them (recording.read_without_snapshots)."""
     from airlean.analyze import _inputs_exact
-    from airlean.pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
     groups: dict = {}
     for d in ds:
         groups.setdefault(launch_signature(d), []).append(d)
@@ -466,10 +466,10 @@ def facts(rec, ds: list, full, log=print) -> tuple:
     FACT_MAX_LAUNCHES: first those of command buffers where a buffer is written twice (dead
     writes), then one launch of each launch signature not run yet (segment counts, no-op
     writes)."""
+    from airlean.engine.pipeline import code_id, launch_signature
     from airlean.hazard import events_path, load_traces
     from airlean.hazard.access import run_access
     from airlean.hazard.lean import ordered
-    from airlean.pipeline import code_id, launch_signature
     traces = load_traces(events_path(rec)) if events_path(rec).exists() else {}
     dmap = {d.key(): d for d in ds}
     if len(traces) == 1 and not any(k[0] for k in dmap):      # as hazard.check_recording
@@ -653,7 +653,7 @@ def _noop(d: Dispatch, acc) -> list:
 
 def _access_notes(lines: dict, kernels: dict) -> list:
     """One perf-access note per kernel, IR line, address space and direction."""
-    from airlean.pipeline import ll_for_dispatch, source_place
+    from airlean.engine.pipeline import ll_for_dispatch, source_place
     out = []
     places = {}
     for (kernel, code, space, line, write), c in sorted(lines.items(), key=lambda x: str(x[0])):

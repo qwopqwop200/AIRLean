@@ -20,8 +20,11 @@ from sem_ref import SemOptions
 from test_precision import HDR, LOAD, LOOP, MD, STORE
 from test_sem_ir import DL
 
-from airlean import leanexe, leanstageb, monitorlean, nanlean
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.lean import exe as leanexe
+from airlean.lean import monitor as monitorlean
+from airlean.lean import nan as nanlean
+from airlean.lean import stageb as leanstageb
 
 CASES = leandiff.corpus_dir()
 DECLS = """

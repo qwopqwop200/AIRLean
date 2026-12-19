@@ -8,8 +8,10 @@ from unittest import mock
 
 import pytest
 
-from airlean import leanexe, leanstageb, monitorlean
 from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
+from airlean.lean import monitor as monitorlean
+from airlean.lean import stageb as leanstageb
 
 
 def test_monitorlean_run_uses_persistent_leanexe(monkeypatch, tmp_path):

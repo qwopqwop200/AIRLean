@@ -516,11 +516,11 @@ def test_without_symbcheck_is_a_tool_failure(monkeypatch):
     """No current leaneval: stage C runs in Lean, so the check stops (exit 4) naming
     `airlean setup --lean`, and the pipeline stage passes that on."""
     from airlean.symb import check as ck
-    monkeypatch.setattr("airlean.leanexe.BIN", Path("/nonexistent"))
+    monkeypatch.setattr("airlean.lean.exe.BIN", Path("/nonexistent"))
     with pytest.raises(ToolError, match="leaneval.*airlean setup --lean"):
         ir_check(OOB_STORE)
     m, d = ir_launch(OOB_STORE)
-    monkeypatch.setattr("airlean.pipeline.ll_for_dispatch", lambda d, index, *_a: (air_file(m), "test"))
+    monkeypatch.setattr("airlean.engine.pipeline.ll_for_dispatch", lambda d, index, *_a: (air_file(m), "test"))
     with pytest.raises(ToolError):
         ck.symbolic_stage([d])
 

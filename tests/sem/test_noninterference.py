@@ -5,8 +5,8 @@ import struct
 
 import numpy as np
 
-from airlean import findings, observed, seal
 from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, Dispatch
+from airlean.engine import findings
 from airlean.gpu.noninterference import (
     RecordedOp,
     RecordedTensor,
@@ -15,6 +15,7 @@ from airlean.gpu.noninterference import (
     view_byte_mask,
 )
 from airlean.gpu.runner import GpuResult
+from airlean.lean import observed, seal
 
 
 def _strided_dispatch(views: dict) -> tuple[Dispatch, dict[int, bytes], dict[int, bytes]]:

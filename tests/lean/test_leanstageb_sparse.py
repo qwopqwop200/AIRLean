@@ -1,4 +1,4 @@
-"""Sparse buffers on the Lean engine (airlean/leanstageb.py, lean/AIRLean/Sem/Sparse.lean):
+"""Sparse buffers on the Lean engine (airlean/lean/stageb.py, lean/AIRLean/Sem/Sparse.lean):
 Lean fills a sparse buffer's pages as the interpreter does and gives its findings,
 message and details included. Needs `lake` (marker lean)."""
 from __future__ import annotations
@@ -24,8 +24,9 @@ from test_leanstageb import (
 from test_sem_ir import GEP_OOB_BY_UNINIT, STORE, mod
 from test_sem_sparse import TWICE
 
-from airlean import leanstageb, runopts
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine import runopts
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 

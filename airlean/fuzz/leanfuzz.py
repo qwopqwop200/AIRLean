@@ -20,8 +20,9 @@ from __future__ import annotations
 
 import numpy as np
 
-from .. import leanexe
-from ..fuzzwire import MAX_VALUES, hx, hxs, ints, run  # noqa: F401
+from airlean.lean import exe as leanexe
+from airlean.lean.fuzzwire import MAX_VALUES, hx, hxs, ints, run  # noqa: F401
+
 from . import dtypes as D
 from .core import logical_inputs
 

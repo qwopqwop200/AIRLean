@@ -25,7 +25,7 @@ from pathlib import Path
 import pytest
 
 from airlean.dispatch import CONFIRMED, DEFINITE, Dispatch
-from airlean.pipeline import check_launch
+from airlean.engine.pipeline import check_launch
 
 FX = Path(__file__).parents[1] / "fixtures" / "regress"
 MANIFEST = json.loads((FX / "manifest.json").read_text())

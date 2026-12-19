@@ -297,7 +297,7 @@ def _run(module, d, tgs, seed, max_steps, opt, obs):
 
 def _result(res, obs) -> dict:
     """The run as an evaluator reports it (docs/developer.md#differential-tests-of-the-lean-evaluator), memory as bytes."""
-    from airlean.verify import FACT_KEYS
+    from airlean.engine.verify import FACT_KEYS
     if res.unsupported is not None:
         return {"status": "unsupported", "reason": res.unsupported}
     tgs = [list(c) for c in res.threadgroups_run]
@@ -342,7 +342,7 @@ def capturing(run_dispatch):
     def run(module, d, *, tg_sample="auto", max_steps_per_thread=2_000_000, seed=0, options=None):
         res = run_dispatch(module, d, tg_sample=tg_sample, max_steps_per_thread=max_steps_per_thread,
                            seed=seed, options=options)
-        from airlean.runopts import SemOptions
+        from airlean.engine.runopts import SemOptions
         capture(os.environ[ENV], module, d, tg_sample, max_steps_per_thread, seed,
                 options or SemOptions())
         return res
@@ -357,7 +357,7 @@ def capturing_leanstageb(run_dispatch):
                            seed=seed, options=options)
         from air_ref.parse import load_kernel
 
-        from airlean.runopts import SemOptions
+        from airlean.engine.runopts import SemOptions
         try:
             mod = load_kernel(str(ll), d.kernel)
         except Exception as e:  # noqa: BLE001
@@ -371,13 +371,13 @@ def capturing_leanstageb(run_dispatch):
 
 
 def capture_all() -> None:
-    """Make both sem_ref.run_dispatch and airlean.leanstageb.run_dispatch export every call
+    """Make both sem_ref.run_dispatch and airlean.lean.stageb.run_dispatch export every call
     into $AIRLEAN_LEANDIFF (tests/conftest.py does this when the variable is set, before the test
     modules import run_dispatch)."""
     import sem_ref
     from sem_ref import machine
 
-    from airlean import leanstageb
+    from airlean.lean import stageb as leanstageb
     if not getattr(machine.run_dispatch, "capturing", False):
         sem_ref.run_dispatch = machine.run_dispatch = capturing(machine.run_dispatch)
     if not getattr(leanstageb.run_dispatch, "capturing", False):
@@ -883,7 +883,7 @@ def evaluate(path, max_total_steps: int = MAX_STEPS) -> dict:
     """Run the Python interpreter on a case (the `eval` evaluator); memory as bytes."""
     from air_ref.parse import load_kernel, parse_module
 
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     path = Path(path)
     case = load_case(path)
     if case.get("parser") == "parse_module":
@@ -1177,7 +1177,7 @@ def _airsmith(out: Path, n: int) -> None:
     from air_ref.parse import load_kernel
 
     from airlean.air.compile import compile_metal
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(n):
             for mode in ("plain", "ext", "wide", "more"):

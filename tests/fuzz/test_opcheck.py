@@ -8,9 +8,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import analyze, seal
+from airlean import analyze
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.gpu import opcheck
+from airlean.lean import seal
 
 
 def _write_bundle(path: Path, op: str, args_tensors: dict[str, np.ndarray], gpu_out: np.ndarray,
@@ -275,7 +276,7 @@ def test_opcheck_untrusted_skips_and_fresh_replay_ignores_recorded_python(tmp_pa
     """B5/S7: --untrusted skips opcheck completely; _fresh_replay ignores recording python_exe."""
     import sys
 
-    from airlean import sandbox
+    from airlean.engine import sandbox
 
     x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)
     cpu_out = np.array([10.0], dtype=np.float32)

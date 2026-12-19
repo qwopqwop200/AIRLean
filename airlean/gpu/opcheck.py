@@ -24,11 +24,12 @@ from pathlib import Path
 
 import numpy as np
 
-from airlean import fuzzwire as leanfuzz
-from airlean import observed, sandbox
 from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
+from airlean.engine import sandbox
 from airlean.errors import ToolError
-from airlean.leanexe import Mismatch
+from airlean.lean import fuzzwire as leanfuzz
+from airlean.lean import observed
+from airlean.lean.exe import Mismatch
 from airlean.record.reader import iter_meta
 
 _NP_DTYPES = {
@@ -413,7 +414,7 @@ def _kernel_for_range(ds: list[Dispatch], lo: int, hi: int, fallback: str,
     """Find dispatches in `[lo, hi)` matching `(pid, epoch)` when given, returning
     `(kernel, picked_dispatch, dispatches_in_call, has_apple)`. Multi-dispatch or Apple-code
     brackets are recorded so confirmation is capped at SUSPECT."""
-    from airlean.pipeline import apple_origin
+    from airlean.engine.pipeline import apple_origin
     in_range: list[Dispatch] = []
     for d in ds:
         if pid is not None and (d.pid != pid or (epoch is not None and d.epoch != epoch)):

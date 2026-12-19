@@ -17,8 +17,8 @@ from air_ref.parse import load_kernel
 from conftest import lean_bin
 from sem_ref import SemOptions
 
-from airlean import monitorlean
 from airlean.dispatch import BufferBinding, BytesBinding
+from airlean.lean import monitor as monitorlean
 
 DATA = leandiff.corpus_dir()
 CASES = leandiff.case_dirs([DATA])
@@ -321,7 +321,7 @@ def test_refresh_records_the_interpreters_results(tmp_path):
 
 @pytest.mark.lean
 def test_l3_capture_all_captures_leanstageb_and_fp8_leaneval(tmp_path):
-    """L3: AIRLEAN_LEANDIFF captures airlean.leanstageb.run_dispatch calls post-E11, and
+    """L3: AIRLEAN_LEANDIFF captures airlean.lean.stageb.run_dispatch calls post-E11, and
     leaneval --finder evaluates FP8 packed-float intrinsics bit-exactly (GPU-free)."""
     src_case = next(c for c in CASES if c.name.startswith("stage8_simd_barrier-"))
     code = (
@@ -366,7 +366,7 @@ def test_l3_capture_all_captures_leanstageb_and_fp8_leaneval(tmp_path):
         '!4 = !{i32 1, !"air.thread_position_in_grid"}\n'
     )
     from airlean.dispatch import Dispatch
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     d = Dispatch(
         kernel="fp8_oob", dispatch_kind="threads", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1),
         buffers=[BufferBinding(0, 16, buffer_id="0x10", alloc_length=16, data=bytes(16), data_valid=True)],

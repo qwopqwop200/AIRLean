@@ -1,7 +1,7 @@
 """Lean decides fuzz CONFIRMED (airlean/fuzz/leanfuzz.py, lean/AIRLean/Fuzz).
 
 * Known fuzz-found bugs (tests/fixtures/lean_fuzz/known.txt and the bug folders' lean_fuzz.txt /
-  lean_fuzz.txt.gz, airlean/bugdb.py: request lines captured from GPU runs of the bugs' cases; some
+  lean_fuzz.txt.gz, airlean/engine/bugdb.py: request lines captured from GPU runs of the bugs' cases; some
   have the documented wrong value planted, see the files' headers) must be confirmed by
   `lake exe airlean-bin fuzzcheck`.
 * Near misses (the GPU value moved to within the bound, or to the exact answer) must not be.
@@ -21,13 +21,14 @@ import numpy as np
 import pytest
 from conftest import lean_bin
 
-from airlean import bugdb, leanexe
+from airlean.engine import bugdb
 from airlean.fuzz import dtypes as D
 from airlean.fuzz import leanfuzz as LF
 from airlean.fuzz.core import compute_refs, logical_inputs
 from airlean.fuzz.ops import registry
 from airlean.fuzz.runner import make_case
 from airlean.fuzz.tolerance import Mismatch
+from airlean.lean import exe as leanexe
 
 pytestmark = pytest.mark.lean
 ROOT = Path(__file__).resolve().parents[2]

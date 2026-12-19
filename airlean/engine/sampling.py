@@ -1,5 +1,5 @@
 """Stage B's threadgroup sample: which threadgroups of a launch run, in which order (the Lean
-finder's, airlean/leanstageb.py, and the interpreter's, `Machine.tg_list`)."""
+finder's, airlean/lean/stageb.py, and the interpreter's, `Machine.tg_list`)."""
 from __future__ import annotations
 
 import itertools

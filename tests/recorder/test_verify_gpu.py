@@ -4,7 +4,7 @@ import pytest
 import verify_ref
 from test_gpu_snapshots import _rec
 
-from airlean import verify
+from airlean.engine import verify
 from airlean.hazard.bindings import untaint
 
 pytestmark = pytest.mark.gpu

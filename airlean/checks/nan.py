@@ -32,7 +32,7 @@ re-run rule (airlean/fuzz/triage.py, Triage.run: 3 of 3 runs, the CPU passes, a 
   parameters, with an optional checkpoint of the step before.
 
 The origin rule, the NaN and Inf counts of the snapshots and the causes are decided by Lean
-(`nancheck` (`airlean-bin`), airlean.nanlean, lean/AIRLean/Nan/), and Lean searches the instructions;
+(`nancheck` (`airlean-bin`), airlean.lean.nan, lean/AIRLean/Nan/), and Lean searches the instructions;
 Python reads the snapshots and sends their bytes. What else is Python here is no rule:
 `binding_kinds` sorts the element types the AIR declares, as Lean reads them (`airinfo.kernel`;
 an unknown type is not judged), `compare_modules`, `slice_minimise` and `NanWatch` run PyTorch
@@ -82,7 +82,7 @@ def count(kind: str, raw: bytes, changed_from: bytes | None = None) -> tuple:
     differ from it. Lean counts (nancheck `nonfinite`, lean/AIRLean/Nan/Count.lean)."""
     import tempfile
 
-    from airlean import nanlean
+    from airlean.lean import nan as nanlean
     with tempfile.TemporaryDirectory(prefix="airlean-nan-") as tmp:
         files = []
         for name, x in (("data", raw), ("before", changed_from)):
@@ -168,9 +168,9 @@ class _After:
 
 def _types(d: Dispatch, cache: dict) -> dict | None:
     """binding_kinds of d's kernel from its AIR (cached by code); None without AIR."""
-    from airlean import airinfo
+    from airlean.engine.pipeline import code_id, linked_ll_for_dispatch
     from airlean.errors import ToolError
-    from airlean.pipeline import code_id, linked_ll_for_dispatch
+    from airlean.lean import airinfo
     k = (code_id(d), d.kernel)
     if k not in cache:
         try:
@@ -212,7 +212,7 @@ def _origin(images: list) -> list:
     launches in recording order, each (seq, why not judged or None, observations): {"judged",
     "origin", "first_output", "first_input"}, the last three None or [seq, {"outputs",
     "inputs_bad", "inputs_nan"}]."""
-    from airlean import nanlean
+    from airlean.lean import nan as nanlean
     return nanlean.ask([{"op": "origin", "launches": [{"seq": s, "skip": k, "binds": o} for s, k, o in ls]}
                         for ls in images])
 
@@ -543,8 +543,8 @@ def dispatch_origin(rec, notes: list | None = None) -> list:
         (the NaN was made by a dispatch that could not be judged);
       * lineage: multi-hop compute + blit propagation chain forward from the origin (or first
         output/input when no origin is named).
-    Lean decides the rule (airlean.nanlean)."""
-    from airlean.pipeline import apple_air, apple_origin
+    Lean decides the rule (airlean.lean.nan)."""
+    from airlean.engine.pipeline import apple_air, apple_origin
     from airlean.record.reader import read_without_snapshots
     ds, full = read_without_snapshots(rec, notes)
     after = _After(rec)
@@ -623,7 +623,7 @@ def nan_births(d: Dispatch, ll, time_limit: float = 60.0,
     result; cause: `birth_causes`). The run stops after 8 distinct lines. A birth IEEE
     arithmetic cannot make is appended to failures; a launch Lean cannot take gives no births
     and a note."""
-    from airlean import nanlean
+    from airlean.lean import nan as nanlean
     try:
         r = nanlean.observe(ll, d, "births", "all", time_limit=time_limit)
     except nanlean.NotRun as e:
@@ -644,7 +644,7 @@ def birth_causes(births: list, failures: list) -> None:
     "division by zero", "remainder by zero", "square root of a negative", "overflow", or ""
     when the IEEE facts say nothing (another intrinsic); a birth IEEE arithmetic cannot make
     (cause None) is a tool failure: the evaluator's result is wrong."""
-    from airlean import nanlean
+    from airlean.lean import nan as nanlean
     reqs = [{"op": "birth", "inst": b["inst"], "callee": b["callee"], "kind": b["kind"],
              "fast": bool(b.get("fast", False)), "ftz": True,
              "operands": [[nanlean.bits(x) for x in _lanes(v)] for v in b["operands"]],
@@ -660,7 +660,7 @@ def birth_causes(births: list, failures: list) -> None:
 # =========================================================================== report
 
 def _owner_and_site(d: Dispatch) -> str:
-    from airlean.pipeline import owner
+    from airlean.engine.pipeline import owner
     from airlean.record.reader import python_site
     site = python_site((d.extra or {}).get("python"))
     return f" [{owner(d)}]" + (f"\n  python: {site}" if site else "")
@@ -726,7 +726,7 @@ def report_lines(res: list, instr: bool = False, failures: list | None = None) -
 
 def _instr_lines(d: Dispatch, failures: list | None = None) -> list:
     """The lines of nan_births for dispatch d (with its snapshots)."""
-    from airlean.pipeline import source_place
+    from airlean.engine.pipeline import source_place
     from airlean.report.explain import fmt_value, ll_text, load_air
     try:
         ll = load_air(d)

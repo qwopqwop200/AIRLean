@@ -10,7 +10,7 @@ namespace AIRLean.Cmd.CoverageCheck
 
 /-!
 `lake exe airlean-bin coveragecheck`: the coverage claims of a run for
-`airlean/covcheck.py`. Input: one JSON object per line; output: one JSON object per line, in
+`airlean/lean/covcheck.py`. Input: one JSON object per line; output: one JSON object per line, in
 order (`{"error": ...}` for a request it cannot read).
 
 * `{"sem": b, "launches": [[sel, rep, skipped, replay]]}`, `sel` one of `"chosen"`,

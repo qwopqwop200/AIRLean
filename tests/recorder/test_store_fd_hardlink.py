@@ -11,11 +11,12 @@ from pathlib import Path
 
 import pytest
 
-from airlean import cache, monitorlean
 from airlean.dispatch import ContentStore, DiskBytes, use_content_store
+from airlean.engine import cache
+from airlean.engine.runopts import SemOptions
 from airlean.errors import ToolError
+from airlean.lean import monitor as monitorlean
 from airlean.record import reader as recording
-from airlean.runopts import SemOptions
 
 
 def _put_record(fh, data: bytes, *, kind: int = 0, compress: bool = True) -> bytes:

@@ -35,7 +35,7 @@ import os
 from pathlib import Path
 from types import ModuleType
 
-from .paths import REPO
+from airlean.paths import REPO
 
 PUBLIC = REPO / "bugdb"
 

@@ -105,8 +105,9 @@ def cases_for_lead(lead, lib: str = "torch", dtype: str | None = None) -> list[C
 
 def leads_from_dispatches(dispatches, index=None) -> list:
     """Run Lean `sentinel-leads` on every unique kernel in `dispatches`; return SUSPECT leads."""
+    from airlean.engine.pipeline import ll_for_dispatch
+
     from ..air.lint import sentinel_leads
-    from ..pipeline import ll_for_dispatch
 
     seen: set[tuple] = set()
     leads: list = []

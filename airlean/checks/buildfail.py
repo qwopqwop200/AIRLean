@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from airlean import verdict
 from airlean.dispatch import DEFINITE, SUSPECT, Finding
+from airlean.lean import verdict
 from airlean.record.reader import iter_meta
 
 

@@ -2,7 +2,7 @@
 # from GPU runs of each bug's case (MLX 0.32.4 / 0.32.5, PyTorch 2.9.1 / 2.15.0, Apple M-series)
 # with airlean.fuzz.leanfuzz.requests, first 3 elements per bug. N81 (the over-read value depends
 # on memory past the buffer) runs the case and plants the documented wrong value, NaN in the last
-# column. `bug=` is not read by Lean. Bugs kept in bug folders (airlean/bugdb.py) bring their own
+# column. `bug=` is not read by Lean. Bugs kept in bug folders (airlean/engine/bugdb.py) bring their own
 # lines (lean_fuzz.txt, lean_fuzz.txt.gz).
 # Section B bench cases (mlx#4780, torch291-expm1, torch291-logaddexp, mlx#4775, mlx#4605, mlx#4755,
 # mlx#4966-vjp) come from their bench seeds; their long rows are in known_public_large.txt.gz.

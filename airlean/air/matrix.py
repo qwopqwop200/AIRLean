@@ -16,7 +16,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import verdict
+from airlean.lean import verdict
+
 from ..dispatch import DEFINITE, SUSPECT, Finding
 from .compile import CompileError, available_sdks, compile_metal, supported_stds, toolchain_version, verify_air
 

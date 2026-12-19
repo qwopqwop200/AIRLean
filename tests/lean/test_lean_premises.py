@@ -15,9 +15,9 @@ import premises_ref as P
 import pytest
 import stage_d_ref as R
 
-from airlean import verdict
 from airlean.dispatch import SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.gpu.diffexec import DiffOptions, InterpRun, View
+from airlean.lean import verdict
 
 LEANDIFF = leandiff.corpus_dir()
 CORPUS = sorted(LEANDIFF.glob("*/kernel.ll"))

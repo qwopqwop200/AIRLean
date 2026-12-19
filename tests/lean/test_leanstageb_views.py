@@ -1,4 +1,4 @@
-"""Stage B on the Lean finder (airlean/leanstageb.py) on views of one MTLBuffer that no single
+"""Stage B on the Lean finder (airlean/lean/stageb.py) on views of one MTLBuffer that no single
 device view covers: bindings with logical lengths at different offsets (two device views,
 overlapping or disjoint; a device and a constant view). The interpreter (the test reference)
 shares the MTLBuffer's bytes, byte states and race records among the views
@@ -14,9 +14,9 @@ from sem_ref import run_dispatch
 from test_leanstageb import _view
 from test_sem_ir import DECLS, DL
 
-from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from airlean.runopts import SemOptions
+from airlean.engine.runopts import SemOptions
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 

@@ -389,7 +389,8 @@ def plan_text(plan: list, skipped: list) -> list:
 
 def leandiff_run() -> int:
     """Collect every test-suite leandiff case into a temporary folder and compare with leaneval."""
-    from airlean import leanexe, monitorlean
+    from airlean.lean import exe as leanexe
+    from airlean.lean import monitor as monitorlean
     if leanexe.stale("leaneval"):
         r = leanexe.build(("leaneval",), capture_output=True, text=True)
         if r.returncode != 0:

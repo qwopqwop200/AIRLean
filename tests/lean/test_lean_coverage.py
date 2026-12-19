@@ -19,11 +19,12 @@ import golden_cases as G
 import pytest
 import test_cli_coverage as T
 
-from airlean import analyze, covcheck
+from airlean import analyze
 from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import Dispatch, load_jsonl
+from airlean.engine.pipeline import APPLE_CODE, apple_origin, launch_signature
+from airlean.lean import covcheck
 from airlean.paths import REPO
-from airlean.pipeline import APPLE_CODE, apple_origin, launch_signature
 
 pytestmark = pytest.mark.lean
 EXPECTED = REPO / "tests" / "fixtures" / "lean_coverage_expected.json.gz"

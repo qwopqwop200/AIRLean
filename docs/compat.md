@@ -197,7 +197,7 @@ recording in place; it refuses a newer major version or an unknown `requires` fe
   false positive ([findings.md](findings.md#false-positive-reports)).
 - The printed report text; scripts should read the `--json` document instead.
 - The internal stdin/stdout JSON protocols of the 12 Lean tools (`leanexe.EXES`, dispatched by
-  `airlean-bin`) and the per-run resume journal (`airlean/journal.py`, schema version 1).
+  `airlean-bin`) and the per-run resume journal (`airlean/engine/journal.py`, schema version 1).
 - Developer commands (`airlean --help` lists them apart), modules and names not listed above,
   environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
 

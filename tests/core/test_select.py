@@ -9,11 +9,11 @@ from pathlib import Path
 
 import pytest
 
-from airlean import findings as FD
-from airlean import leanstageb
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding
-from airlean.pipeline import check_launch
-from airlean.runopts import SemOptions, SemResult
+from airlean.engine import findings as FD
+from airlean.engine.pipeline import check_launch
+from airlean.engine.runopts import SemOptions, SemResult
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 TIERS = [CONFIRMED, DEFINITE, SUSPECT]
@@ -95,7 +95,7 @@ def test_multi_fill_decision():
 
 def test_multi_fill_requires_two_distinct_fills():
     """verdictcheck multi_fill must require at least two distinct non-empty fills for DEFINITE."""
-    from airlean import verdict
+    from airlean.lean import verdict
 
     one = verdict.decide("multi_fill single", {
         "op": "multi_fill",
