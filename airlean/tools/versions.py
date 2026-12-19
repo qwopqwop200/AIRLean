@@ -23,7 +23,9 @@ RESULT = {1: "reproduced", 0: "not reproduced", 2: "cannot run"}
 LIBS = ("mlx", "torch", "tinygrad", "pyobjc-framework-Metal")
 KEEP_LINES = 200                # output lines kept per run (the end of the output)
 _ID = re.compile(r"\| ([A-Z]+\d+) \|")
-_TRIAGE = re.compile(r"\]\((?:\.\./)?triage/([\w.-]+)/?(?:repro\.py)?\)")
+_TRIAGE = re.compile(
+    r"\]\((?:(?:\.\./)?triage/|https://github\.com/qwopqwop200/AIRLean-bugs/(?:tree|blob)/main/)([\w.-]+)/?(?:repro\.py)?\)"
+)
 _CELL = re.compile(r"(?<!\\)\|")
 
 
@@ -60,7 +62,8 @@ def find_repro(arg: str, rows: dict | None = None) -> Path:
     rows = bug_rows() if rows is None else rows
     if arg not in rows:
         raise UsageError(f"{arg}: not a repro.py, a triage folder or a BUGS.md id")
-    found = [REPO / "triage" / t / "repro.py" for t in rows[arg]["triage"]]
+    triage_root = Path(os.environ["AIRLEAN_BUGS_REPO"]) if os.environ.get("AIRLEAN_BUGS_REPO") else REPO / "triage"
+    found = [triage_root / t / "repro.py" for t in rows[arg]["triage"]]
     found = [f for f in found if f.is_file()]
     if not found:
         raise UsageError(f"{arg}: BUGS.md links no triage folder with a repro.py")

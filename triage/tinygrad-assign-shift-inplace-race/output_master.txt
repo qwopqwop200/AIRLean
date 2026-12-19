@@ -1,7 +1,0 @@
---- master 840de9f (source checkout on PYTHONPATH)
-tinygrad 0.14.0 <master checkout>/tinygrad/__init__.py
-0 of 40 runs wrong
-observed: 0 of 40 runs gave wrong elements
-expected: a[i] = i - 1 for i > 0 and a[0] = 0 in every run
-NOT REPRODUCED
-exit 0

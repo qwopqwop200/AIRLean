@@ -700,13 +700,13 @@ one `check` saves under `out/results/check/`; pass `--diagnostics DIAG.json|REC.
 
 ### GitHub Action
 
-`action.yml` at the root of this repository is a composite action (`qwopqwop200/AIRLean@v1`,
+The standalone composite action lives in [qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action) (`qwopqwop200/airlean-action@v1`,
 also pinnable by commit SHA) that installs AIRLean and runs `check`, `kernel --spec`, `pytest
 --airlean`, or `osv check` (`mode: osv` also runs on non-macOS runners). It writes GitHub
 annotations, a step summary, and a standalone HTML report by default, saves/restores PR-mode
 baselines via `actions/cache`, runs `airlean diff` against the restored baseline, optionally
 uploads SARIF 2.1.0 or the HTML artifact, and fails with the check's exit status. See
-[examples/github-action/airlean-pr.yml](../examples/github-action/airlean-pr.yml) for a
+[airlean-action `examples/airlean-pr.yml`](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml) for a
 complete PR-mode workflow.
 
 ```yaml
@@ -725,7 +725,7 @@ jobs:
     steps:
       - uses: actions/checkout@<commit-sha>  # v7
       - id: airlean
-        uses: qwopqwop200/AIRLean@v1
+        uses: qwopqwop200/airlean-action@v1
         with:
           mode: kernel
           kernel-spec: examples/shader_project/launch_fixed.json
@@ -765,7 +765,7 @@ step summary says so with doctor's output (set `require-gpu: "true"` to exit `3`
 coverage block then says `GPU validation: not run`, so no CONFIRMED finding from the GPU stage
 can appear and no clean GPU stage is claimed. Run `airlean check` / `scripts/gpu_gate.sh` locally
 on an Apple Silicon Mac for full stage A GPU validation and replay (if a downstream repository
-ever runs `action.yml` on its own Mac runner, never attach it to untrusted `pull_request` or
+ever runs `airlean-action` on its own Mac runner, never attach it to untrusted `pull_request` or
 `pull_request_target` events).
 
 ## Other commands

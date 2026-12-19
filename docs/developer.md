@@ -374,7 +374,7 @@ Checklist before pushing a `vX.Y.Z` tag:
 
 1. **Version and changelog** (checked by `tests/cli/test_packaging.py::test_version_synced_across_metadata`):
    update `pyproject.toml` (`project.version`), `lean/lakefile.toml` (`version`), and
-   `CHANGELOG.md` (top `## <version>` heading, release date, and `### Changes to findings`), then
+   GitHub Release notes (version, release date, and any changes to findings), then
    run `uv lock`.
 2. **Local hardware gates (Apple silicon Mac):**
    ```bash

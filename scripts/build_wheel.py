@@ -114,10 +114,10 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
             shutil.copyfile(cand, lic_dst / dst_name)
         elif real_toolchain:
             raise ToolError(f"missing Lean toolchain license file: {cand}")
-    cad_lic = REPO / "LICENSES" / "CaDiCaL-MIT.txt"
-    if not cad_lic.is_file():
-        raise ToolError(f"missing CaDiCaL license file: {cad_lic}")
-    shutil.copyfile(cad_lic, lic_dst / "CaDiCaL-MIT.txt")
+    notice = REPO / "NOTICE"
+    if not notice.is_file():
+        raise ToolError(f"missing third-party NOTICE file: {notice}")
+    shutil.copyfile(notice, lic_dst / "NOTICE")
 
 
 def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:

@@ -53,8 +53,7 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
 - **Golden snapshots**: `golden/*.json` (except `golden/ledger.json`) are the expected verdicts of
   the GPU-free cases (`test_golden.py`; refresh with `scripts/golden_update.py`), `golden/ledger.json`
   is the real-recording inference ledger (`scripts/ledger.py`), `golden/report/` expected report
-  texts, and `golden/gpu/` the expected verdicts of the GPU gate (`scripts/gpu_gate.py`). A
-  change to a snapshot is listed in CHANGELOG.md under "Changes to findings".
+  texts, and `golden/gpu/` the expected verdicts of the GPU gate (`scripts/gpu_gate.py`). Document intentional snapshot changes in the PR and release notes.
 - `contracts/`: frozen copies of the stable contracts (`test_contracts.py`,
   [docs/compat.md](../docs/compat.md#stability)).
 - `skip_baseline.json`: allowlist of expected skipped test nodeids/globs enforced by

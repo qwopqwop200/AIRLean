@@ -1,5 +1,0 @@
-   2 Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset 17179869192, executing compute function: "layer_normfloat32" 
-   1 Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset 17179869192, executing compute function: "rmsfloat32" 
-   1 Invalid Metal usage: Invalid load in 'device' or 'constant' address space at offset 17179869192, executing compute function: "vjp_rmsfloat32_w" 
-   4 MTLBuffer: <no label>, length:16,  gpuAddress: 0x210001148100, resident:Read Write
-   1 mlx 0.32.5

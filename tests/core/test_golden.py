@@ -3,7 +3,7 @@
 Runs in the fast suite (about 20 s, launches in parallel worker processes); `pytest -m golden`
 runs it alone. A failure names the case and each changed finding, tier, reason or exact-input
 flag. If the change is intended, refresh with `python scripts/golden_update.py CASE` and
-explain it in CHANGELOG.md, "Changes to findings". The known-bug cases must also agree with their manifest
+explain it in the PR / release notes. The known-bug cases must also agree with their manifest
 (tests/fixtures/regress/manifest.json): the buggy kernel flagged, the fixed kernel clean.
 """
 from __future__ import annotations
@@ -39,7 +39,7 @@ def test_golden(name, snapshots):
         pytest.fail(f"golden case {name}: no snapshot; run python scripts/golden_update.py {name}")
     changes = G.diff(G.load(name), got)
     assert not changes, (f"golden case {name} changed:\n  " + "\n  ".join(changes)
-                         + f"\nIf intended: python scripts/golden_update.py {name}, and explain it in CHANGELOG.md (Changes to findings).")
+                         + f"\nIf intended: python scripts/golden_update.py {name}, and explain it in the PR / release notes.")
     wrong = manifest_problems(name, got) if name.startswith("regress_") else []
     assert not wrong, f"golden case {name} disagrees with tests/fixtures/regress/manifest.json: {wrong}"
 

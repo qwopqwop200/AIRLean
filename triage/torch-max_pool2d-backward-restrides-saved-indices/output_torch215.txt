@@ -1,8 +1,0 @@
-torch 2.15.0
-[1] cpu: indices unchanged by backward: True; strides (12, 1, 6, 3) -> (12, 1, 6, 3)
-[1] mps: indices unchanged by backward: False; strides (12, 1, 6, 3) -> (12, 4, 2, 1)
-    channel 0 before: [5, 2, 9, 10]  after: [5, 1, 0, 2]
-[2] max_unpool2d(y, idx) after backward: max |mps - cpu| = 1.8793
-[3] double backward d<grad_x, w>/dv: max |mps - cpu| = 2.4604 (values are O(1))
-    cpu: [-0.0625, 0.3339, 0.3339]  mps: [-0.0625, -0.0625, 0.8269]
-RESULT: BUG REPRODUCED

@@ -21,7 +21,7 @@ Third-party material included in this repository
    library (mlx.metallib of MLX 0.32.4, and MLX upstream main compiled from source), and
    tests/fixtures/regress/mlx*.dispatch.jsonl.gz are recorded launches of those kernels.
        Copyright © 2023 Apple Inc.
-   Full license text: LICENSES/MLX-MIT.txt
+   Full license text: see Appendix (MLX — MIT License) below.
 
 2. PyTorch kernel sources and IR test fixtures (BSD 3-Clause License)
    tests/fixtures/regress/src/torch_int8pack/ (Quantized.metal of PyTorch 2.9.1 and the same
@@ -39,28 +39,27 @@ Third-party material included in this repository
        Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
        Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio,
                                Johnny Mariethoz)
-       and the other copyright holders listed in LICENSES/PyTorch-BSD-3-Clause.txt
-   Full license text and the complete list of copyright holders:
-   LICENSES/PyTorch-BSD-3-Clause.txt
+       and the other copyright holders listed in the Appendix (PyTorch — BSD 3-Clause License) below
+   Full license text and copyright holders: see Appendix (PyTorch — BSD 3-Clause License) below.
 
 3. MLX source excerpts in bug reproductions (MIT License)
-   triage/mlx-*/*.patch and *.diff are fixes to MLX files; their context lines are MLX source.
-   Short excerpts of MLX source are also quoted in triage/mlx-*/NOTES.md and repro programs.
+   AIRLean-bugs (`https://github.com/qwopqwop200/AIRLean-bugs`) mlx-*/*.patch and *.diff are fixes to MLX files; their context lines are MLX source.
+   Short excerpts of MLX source are also quoted in AIRLean-bugs mlx-*/NOTES.md and repro programs.
        Copyright © 2023 Apple Inc.
-   Full license text: LICENSES/MLX-MIT.txt
+   Full license text: see Appendix (MLX — MIT License) below.
 
 4. llama.cpp / ggml source excerpts in bug reproductions (MIT License)
-   triage/ggml-*/fix.patch is a fix to ggml files of llama.cpp; its context lines are ggml
-   source. The repro programs (triage/ggml-*/*.c, common.h) are AIRLean's own code that links
+   AIRLean-bugs ggml-*/fix.patch is a fix to ggml files of llama.cpp; its context lines are ggml
+   source. The repro programs (AIRLean-bugs ggml-*/*.c, common.h) are AIRLean's own code that links
    against a separately built llama.cpp checkout.
        Copyright (c) 2023-2026 The ggml authors
-   Full license text: LICENSES/llama.cpp-MIT.txt
+   Full license text: see Appendix (llama.cpp / ggml — MIT License) below.
 
 5. PyTorch Inductor-generated kernels and PyTorch excerpts (BSD 3-Clause License)
-   triage/torch-inductor-mps-*/*.metal are Metal shaders that torch.compile (PyTorch 2.15.0
+   AIRLean-bugs torch-inductor-mps-*/*.metal are Metal shaders that torch.compile (PyTorch 2.15.0
    and nightly builds) generated from PyTorch's Inductor templates, including flex attention,
    saved with TORCH_LOGS=output_code. Short excerpts of PyTorch's c10/metal sources are also
-   quoted in triage/torch-*/NOTES.md and repro programs (for example the remainder and
+   quoted in AIRLean-bugs torch-*/NOTES.md and repro programs (for example the remainder and
    gammainc probes). Copyright holders as in item 2.
    Full license text: LICENSES/PyTorch-BSD-3-Clause.txt
 
@@ -78,7 +77,7 @@ no GPL or other copyleft code is included. The PyTorch sources in
 tests/fixtures/regress/src/ carry no per-file header upstream, and patches and generated
 kernels have none. Recording fixtures (tests/fixtures/hazard/, tests/fixtures/formats/) hold
 kernel names and launch parameters only, no library source. tests/fixtures/regress/*.ll.gz
-are covered by items 1 and 2. triage/ggml-*/common.h and airlean/targets/ggml_audit/harness.cpp
+are covered by items 1 and 2. AIRLean-bugs ggml-*/common.h and airlean/targets/ggml_audit/harness.cpp
 are AIRLean's own code.
 
 Design influences (no code copied)
@@ -110,4 +109,168 @@ committed to this repository or included in the sdist):
 
 2. CaDiCaL SAT solver (`airlean/_lean/bin/cadical`, MIT License)
    Shipped for Stage C symbolic verification (`airlean-symb`) from the Lean 4 toolchain.
-   Full license text: `LICENSES/CaDiCaL-MIT.txt` (also shipped in `airlean/_lean/licenses/`).
+   Full license text: see Appendix (CaDiCaL — MIT License) below (this NOTICE is also shipped in `airlean/_lean/licenses/NOTICE`).
+
+
+Appendix: Full Third-Party License Texts
+========================================
+
+--- CaDiCaL — MIT License ---
+
+MIT License
+
+Copyright (c) 2016-2025 Armin Biere, Johannes Kepler University Linz,
+University of Freiburg, and contributors.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- MLX — MIT License ---
+
+MIT License
+
+Copyright © 2023 Apple Inc.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- llama.cpp / ggml — MIT License ---
+
+MIT License
+
+Copyright (c) 2023-2026 The ggml authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+--- PyTorch — BSD 3-Clause License ---
+
+From PyTorch:
+
+Copyright (c) 2016-     Facebook, Inc            (Adam Paszke)
+Copyright (c) 2014-     Facebook, Inc            (Soumith Chintala)
+Copyright (c) 2011-2014 Idiap Research Institute (Ronan Collobert)
+Copyright (c) 2012-2014 Deepmind Technologies    (Koray Kavukcuoglu)
+Copyright (c) 2011-2012 NEC Laboratories America (Koray Kavukcuoglu)
+Copyright (c) 2011-2013 NYU                      (Clement Farabet)
+Copyright (c) 2006-2010 NEC Laboratories America (Ronan Collobert, Leon Bottou, Iain Melvin, Jason Weston)
+Copyright (c) 2006      Idiap Research Institute (Samy Bengio)
+Copyright (c) 2001-2004 Idiap Research Institute (Ronan Collobert, Samy Bengio, Johnny Mariethoz)
+
+From Caffe2:
+
+Copyright (c) 2016-present, Facebook Inc. All rights reserved.
+
+All contributions by Facebook:
+Copyright (c) 2016 Facebook Inc.
+
+All contributions by Google:
+Copyright (c) 2015 Google Inc.
+All rights reserved.
+
+All contributions by Yangqing Jia:
+Copyright (c) 2015 Yangqing Jia
+All rights reserved.
+
+All contributions by Kakao Brain:
+Copyright 2019-2020 Kakao Brain
+
+All contributions by Cruise LLC:
+Copyright (c) 2022 Cruise LLC.
+All rights reserved.
+
+All contributions by Tri Dao:
+Copyright (c) 2024 Tri Dao.
+All rights reserved.
+
+All contributions by Arm:
+Copyright (c) 2021, 2023-2025 Arm Limited and/or its affiliates
+
+All contributions from Caffe:
+Copyright(c) 2013, 2014, 2015, the respective contributors
+All rights reserved.
+
+All other contributions:
+Copyright(c) 2015, 2016 the respective contributors
+All rights reserved.
+
+Caffe2 uses a copyright model similar to Caffe: each contributor holds
+copyright over their contributions to Caffe2. The project versioning records
+all such contribution and copyright details. If a contributor wants to further
+mark their specific copyright on a particular contribution, they should
+indicate their copyright solely in the commit message of the change when it is
+committed.
+
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright
+   notice, this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright
+   notice, this list of conditions and the following disclaimer in the
+   documentation and/or other materials provided with the distribution.
+
+3. Neither the names of Facebook, Deepmind Technologies, NYU, NEC Laboratories America
+   and IDIAP Research Institute nor the names of its contributors may be
+   used to endorse or promote products derived from this software without
+   specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

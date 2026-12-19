@@ -1,8 +1,0 @@
-torch 2.15.0
-scatter_reduce amin  x=+0, src {-0.0, -1}: wrong in 0/30 runs 
-scatter_reduce amin  x=+0, src {-1, -0.0}: wrong in 0/30 runs 
-scatter_reduce amax  x=-0, src {+0.0, 1}: wrong in 0/30 runs 
-scatter_reduce amin  x=+0, src {0.5, -1} (control): wrong in 0/30 runs 
-index_reduce   amin  x=+0, src {-0.0, -1}: wrong in 30/30 runs (65536, [-0.0, -0.0, -0.0], [-1.0, -1.0, -1.0])
-index_reduce   amax  x=-0, src {+0.0, 1}: wrong in 30/30 runs (65536, [0.0, 0.0, 0.0], [1.0, 1.0, 1.0])
-index_reduce   prod  x=-0, src {-1, 7} (control: exact): wrong in 0/30 runs 

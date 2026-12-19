@@ -80,4 +80,4 @@ def test_build_wheel_bundles_cadical_reproducibly(tmp_path: Path):
     hashes = bw.verify_reproducible(names=("verdictcheck",))
     assert "bin/cadical" in hashes and len(hashes["bin/cadical"]) == 64
     assert "bin/cadical.airlean" in hashes
-    assert (REPO / "LICENSES" / "CaDiCaL-MIT.txt").is_file()
+    assert "CaDiCaL" in (REPO / "NOTICE").read_text(encoding="utf-8")

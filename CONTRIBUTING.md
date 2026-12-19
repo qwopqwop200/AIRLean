@@ -53,7 +53,7 @@ Before opening a pull request, verify:
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean` and
   `python3 scripts/lean_forbidden.py lean` both pass
 - [ ] Any intentional golden snapshot move is updated and noted under "Changes to findings" in
-  [CHANGELOG.md](CHANGELOG.md)
+  [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases)
 - [ ] No unreleased upstream library bug is named or described in commits, tests, or `BUGS.md`
 
 ## Changing the analyser
@@ -75,7 +75,7 @@ Before opening a pull request, verify:
   fails `tests/core/test_golden.py`, which names the case and the difference. If the change is
   intended, refresh the snapshot with `python scripts/golden_update.py CASE` (GPU gate
   snapshots: `scripts/gpu_gate.sh CASE --update`) and add a line to "Changes to findings" under
-  the next release's heading in [CHANGELOG.md](CHANGELOG.md) (add an "Unreleased" section if
+  the next release's heading in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) (add an "Unreleased" section if
   there is none): the case, what moved, and why.
 - Keep `airlean regress` green: bug workloads must be found, controls must stay clean.
 - **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
@@ -144,14 +144,14 @@ cases, fuzz signatures, Lean guard entries, snapshot cases and tests) and its tr
 Once an upstream issue, pull request or fixing commit describes the bug:
 
 1. Move `<private root>/<ID>/` to `bugdb/<ID>/` unchanged; no registry needs an edit.
-2. Move its triage folder (`NOTES.md`, the repro) into `triage/` (see
-   [triage/README.md](triage/README.md)).
+2. Move its triage folder (`NOTES.md`, the repro) into the companion
+   [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs) repository.
 3. Add its row to `BUGS.md` section A with the upstream status and link, and update the
    summary table.
 4. Run the fast suite with `AIRLEAN_PRIVATE_BUGS=` (empty), so only the public tree is loaded,
    and check that the bug's tests and snapshot cases pass there. If a public snapshot moves (a
    known-bug label that now resolves), add a line to "Changes to findings" in
-   [CHANGELOG.md](CHANGELOG.md).
+   [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases).
 
 ## Out of scope
 
