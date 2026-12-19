@@ -5,7 +5,7 @@ import AIRLean.Rec.Launches
 /-!
 # Launch signatures and Apple code
 
-For the coverage block (`CoverageCheck.lean`): which launches the interpreter runs once (their
+For the coverage block (`lean/Cmd/CoverageCheck.lean`): which launches the interpreter runs once (their
 launch signature) and which run Apple code, read from the recording itself.
 
 **Signature.** Two launches have one signature when they run the same code on the same launch

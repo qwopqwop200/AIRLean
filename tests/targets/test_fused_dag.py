@@ -1,4 +1,4 @@
-"""Tests for fused-graph elementwise DAG generator (#60 / C9, L7)."""
+"""Tests for fused-graph elementwise DAG generator."""
 from __future__ import annotations
 
 import sys

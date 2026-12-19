@@ -4,7 +4,7 @@ import AIRLean.Hazard.CmdOrderFast
 # The inter-dispatch verdict rules
 
 The tiers of `airlean/hazard/` (docs/findings.md, "Inter-dispatch findings") as Lean functions
-that `lake exe hazardcheck` evaluates; the Python computes the observations and takes the tier
+that `lake exe airlean-bin hazardcheck` evaluates; the Python computes the observations and takes the tier
 from here. Each rule comes with a theorem saying what a DEFINITE (or CONFIRMED) verdict
 concludes and from which observations. Facts measured on Apple M4 (docs/apple-gpu.md section 6)
 are hypotheses of those theorems, never axioms:

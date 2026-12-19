@@ -7,7 +7,7 @@ import AIRLean.IR.ParseJson
 namespace AIRLean.Cmd.AirParse
 
 /-!
-`lake exe airparse [--count | --roundtrip | --kernel]`: parse `.ll` files with the Lean AIR parser
+`lake exe airlean-test airparse [--count | --roundtrip | --kernel]`: parse `.ll` files with the Lean AIR parser
 (`AIRLean.IR.Parse.parseModule`), in batch. With `--kernel`, each input line is
 `PATH<TAB>KERNEL`, the module is what the kernel uses (`AIRLean.IR.Kernel.parseKernel`) and a
 last line says whether it holds a constant `ptrtoint` (`ptrtoint_const true`, `Kernel.ptrtointConst`).

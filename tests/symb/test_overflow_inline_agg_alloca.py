@@ -1,8 +1,7 @@
-"""Regression tests for I7:
-- Overflow/Inline.lean block budget counts only added helper blocks (kernels >= 256 blocks still inline)
+"""Regression tests for - Overflow/Inline.lean block budget counts only added helper blocks (kernels >= 256 blocks still inline)
 - OverflowCheck.lean searchKernel does not double-inline
 - insertvalue/extractvalue aggregates, stack allocas, and uninlined helpers do not silently
-  collapse to clean .havoc (false-clean), while clean 64-bit twins stay clean with zero FP.
+ collapse to clean.havoc (false-clean), while clean 64-bit twins stay clean with zero FP.
 """
 from __future__ import annotations
 

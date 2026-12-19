@@ -1,4 +1,4 @@
-"""Tests for the independent conformance corpus and WGSL->MSL translator (8-13 / L10)."""
+"""Tests for the independent conformance corpus and WGSL->MSL translator."""
 from __future__ import annotations
 
 import pytest

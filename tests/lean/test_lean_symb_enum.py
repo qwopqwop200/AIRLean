@@ -3,7 +3,7 @@
 The fixture holds the calls the search made to its solvers while checking test_symb kernels
 (push, pop, check, with the terms they name) and Python's answer to each check: the verdict,
 the work it counted (and the part symbcheck took), whether it enumerated or asked symbcheck,
-and the model. `lake exe symbenum` replays them on the Lean solver. A check must take the same
+and the model. `lake exe airlean-test symbenum` replays them on the Lean solver. A check must take the same
 path with the same enumeration work and, when enumerated, the same model (the first row of the
 same join); a symbcheck answer the same verdict (`unknown` only where Python's was), its model
 satisfying the query under bv's meaning. The work of a symbcheck query is not compared: its CNF

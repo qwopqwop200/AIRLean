@@ -3,7 +3,7 @@ import AIRLean.Sem.MonitorDriver
 namespace AIRLean.Cmd.MonitorCheck
 
 /-!
-Thin CLI entrypoint for `lake exe monitorcheck`.
+Thin CLI entrypoint for `lake exe airlean-bin monitorcheck`.
 All taint-monitor execution and finding-tier logic lives in `AIRLean.Sem.MonitorDriver`
 (`MonitorCheck.*`).
 -/

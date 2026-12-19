@@ -1,5 +1,5 @@
 """The Python AIR interpreter and undefined-behaviour sanitizer (formerly airlean/sem), kept
-only as the tests' differential reference of the Lean finder (`leaneval`; docs/leandiff.md).
+only as the tests' differential reference of the Lean finder (`leaneval`; docs/developer.md#differential-tests-of-the-lean-evaluator).
 Nothing in the airlean package imports it.
 
     run_dispatch(module, d, *, tg_sample="auto", max_steps_per_thread=2_000_000, seed=0,

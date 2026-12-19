@@ -2,7 +2,7 @@ import AIRLean.Sem.Float
 import AIRLean.Sem.Value
 
 /-!
-# Spec-ULP interval evaluation for approximate Metal math functions (`8-3 / L5`)
+# Spec-ULP interval evaluation for approximate Metal math functions
 
 Metal Shading Language §7.4 specifies maximum ULP error bounds for transcendental and fast-math
 intrinsics (`atan2`, `fast_pow`, `fast_log`, `log2`, `exp`, `sin`, `cos`, ...). Rather than
@@ -15,7 +15,7 @@ truncation (`fptosi` / `fptoui`).
 
 When an interval straddles a comparison threshold or integer boundary, or flows into an
 unsupported operation, collapse returns `none` and the caller keeps the value unknown/approximate
-(zero false positives).
+(never collapses an ambiguous interval).
 
 Proved:
 * `ordKey_stepDown_le`, `ordKey_le_stepUp`: stepping down/up moves monotonically in `ordKey`.
@@ -130,7 +130,7 @@ def parseMathName (name : String) : Option (String × Bool) :=
   | _ => none
 
 /-- Conservative MSL §7.4 / M4-measured ULP bound for math intrinsic `name` in format `k`.
-Every `fast_` bound is strictly above the maximum error measured on M4 (`research/results.json`,
+Every `fast_` bound is strictly above the maximum error measured on M4 (`eval/research/results.json`,
 section `math_ulp`); fast hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 19,270 ULP,
 `fast_cosh` 63 ULP) return `none` so they stay approximate rather than producing tight intervals. -/
 def specUlp (name : String) (k : FKind) : Option Nat :=

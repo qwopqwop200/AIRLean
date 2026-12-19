@@ -1,4 +1,4 @@
-"""Tests for scripts/lean_mutants.py (#81 E3)."""
+"""Tests for scripts/lean_mutants.py."""
 from __future__ import annotations
 
 import importlib.util

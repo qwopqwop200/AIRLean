@@ -1,4 +1,4 @@
-"""View & rank grammar unit tests (C8): composed views, 0-d and 5..8-d ranks, and zero-size
+"""View & rank grammar unit tests: composed views, 0-d and 5..8-d ranks, and zero-size
 dimensions across ops. GPU-free."""
 from __future__ import annotations
 

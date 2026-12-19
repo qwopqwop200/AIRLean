@@ -2,7 +2,7 @@ import Std.Data.HashMap
 import AIRLean.IR.Syntax
 
 /-!
-# Inter-procedural call inlining for the overflow audit (A20)
+# Inter-procedural call inlining for the overflow audit
 
 `Overflow.Lower` and `Overflow.Search` analyse a single kernel function: calls to non-inlined
 helper functions defined in the same module (`__attribute__((noinline))`, `-O0`, linked visible

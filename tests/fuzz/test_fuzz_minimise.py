@@ -1,4 +1,4 @@
-"""Tests for the general shape + parameter delta-debug minimiser (#45 / C10)."""
+"""Tests for the general shape + parameter delta-debug minimiser."""
 from __future__ import annotations
 
 from pathlib import Path

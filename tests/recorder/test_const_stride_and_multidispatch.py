@@ -1,5 +1,4 @@
-"""Tests for I8:
-- Dynamic constant-buffer stride/shape loads (`shape[dim]`/`strides[dim]`) in Overflow/Lower & Search
+"""Tests for - Dynamic constant-buffer stride/shape loads (`shape[dim]`/`strides[dim]`) in Overflow/Lower & Search
 - Multi-dispatch `analyze_recording` detecting DEFINITE overflows on 2nd+ dispatches
 - Removal of dead `AIRLEAN_OVF_SHARE` environment variable from docs.
 """

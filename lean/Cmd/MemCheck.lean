@@ -4,7 +4,7 @@ import AIRLean.Sem.Sparse
 namespace AIRLean.Cmd.MemCheck
 
 /-!
-`lake exe memcheck`: the Lean layout, GEP and memory encoding (`AIRLean.Sem.Layout`,
+`lake exe airlean-test memcheck`: the Lean layout, GEP and memory encoding (`AIRLean.Sem.Layout`,
 `AIRLean.Sem.Mem`) in batch, for the differential test against `tests/sem_ref/layout.py`
 (`tests/lean/test_lean_mem.py`). One command per line on stdin, one answer per line on stdout:
 

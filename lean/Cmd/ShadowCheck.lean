@@ -3,7 +3,7 @@ import AIRLean.Sem.Shadow
 namespace AIRLean.Cmd.ShadowCheck
 
 /-!
-`lake exe shadowcheck < CASES`: the taint monitor's post-dominators, regions and memory shadows
+`lake exe airlean-test shadowcheck < CASES`: the taint monitor's post-dominators, regions and memory shadows
 (`AIRLean.IR.CFG`, `AIRLean.Sem.Shadow`) on cases from `tests/lean/test_lean_shadow.py`, which compares
 them with `tests/sem_ref/compile.py` and `tests/sem_ref/machine.py`. One command per line:
 

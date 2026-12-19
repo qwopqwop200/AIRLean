@@ -1,6 +1,6 @@
-"""The inter-dispatch checker's AIR facts come from Lean (hazardcheck `air`, lean/AIRLean/
+"""The inter-dispatch checker's AIR facts come from Lean (hazardcheck `air`, lean/AIRLean/Hazard/
 HazardAir.lean; `hazard.bindings.air_facts`): pinned to frozen Lean answers in
-tests/fixtures/lean_answers/hazard_air.json (E11)."""
+tests/fixtures/lean_answers/hazard_air.json."""
 from __future__ import annotations
 
 import gzip

@@ -1,4 +1,4 @@
-"""`airlean hunt`: builds, budget, fix verification, bisection,
+"""`airlean dev hunt`: builds, budget, fix verification, bisection,
 version differential, report. GPU-free: fake venvs whose bin/python is a wrapper or a fake worker."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""GPU tests for D7: exact MTLResidencySet commit-state lifecycle, promote_residency, and MTLHeap.setPurgeableState."""
+"""GPU tests for exact MTLResidencySet commit-state lifecycle, promote_residency, and MTLHeap.setPurgeableState."""
 from __future__ import annotations
 
 import json

@@ -1,5 +1,5 @@
 """Lean stage B finder (`airlean.leanstageb`) on real compiled kernels: buggy / fixed pairs
-and clean kernels (E11 retired the dual-engine Python reference run).
+and clean kernels.
 
 Each *_bug kernel must produce exactly one DEFINITE finding of the expected kind (SUSPECT
 findings are allowed, they are not bugs by default), each *_ok twin and every clean kernel

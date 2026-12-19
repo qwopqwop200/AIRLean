@@ -1,4 +1,4 @@
-"""Tests for D9: interval-tree g_bufreg, aliased GPU pointer discovery, and private arg-buffer reporting."""
+"""Tests for interval-tree g_bufreg, aliased GPU pointer discovery, and private arg-buffer reporting."""
 from __future__ import annotations
 
 import os

@@ -3,7 +3,7 @@ import AIRLean.Sem.EvalDriver
 namespace AIRLean.Cmd.LeanEval
 
 /-!
-Thin CLI entrypoint for `lake exe leaneval`.
+Thin CLI entrypoint for `lake exe airlean-bin leaneval`.
 All evaluation, finder, Stage D reference, observation, symbolic search, and parallel-TG
 sequential-recheck logic lives in `AIRLean.Sem.EvalDriver` (`LeanEval.*`).
 -/

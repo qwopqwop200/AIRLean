@@ -1,4 +1,4 @@
-"""End-to-end tests for second-run re-recording of generated-byte SUSPECT signatures (#27 / A4)."""
+"""End-to-end tests for second-run re-recording of generated-byte SUSPECT signatures."""
 from __future__ import annotations
 
 import types

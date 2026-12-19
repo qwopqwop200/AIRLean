@@ -1,4 +1,4 @@
-"""Tests for G3 (opaque pass events), G8 (deeper GPU pointer discovery), and G12 (Metal 4 ML encoder)."""
+"""Tests for opaque pass events, deeper GPU pointer discovery, and Metal 4 ML encoder."""
 
 from __future__ import annotations
 

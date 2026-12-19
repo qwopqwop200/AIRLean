@@ -1,4 +1,4 @@
-"""GPU and unit tests for G6: Stage A/D texture replay and PR #133 texture kinds/formats."""
+"""GPU and unit tests for Stage A/D texture replay and PR #133 texture kinds/formats."""
 from __future__ import annotations
 
 import struct

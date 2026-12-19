@@ -1,4 +1,4 @@
-"""Regression tests for H2: persistent Store fd and single format-2 Blob materialization
+"""Regression tests for persistent Store fd and single format-2 Blob materialization
 with zero-copy hardlinks via ContentStore."""
 from __future__ import annotations
 

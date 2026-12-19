@@ -1,4 +1,4 @@
-"""Tests for N2: extending `airlean hunt` to tinygrad, ggml/llama.cpp, git-commit bisect, and target-harness diff."""
+"""Tests for extending `airlean dev hunt` to tinygrad, ggml/llama.cpp, git-commit bisect, and target-harness diff."""
 from __future__ import annotations
 
 import json

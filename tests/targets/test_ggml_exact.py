@@ -1,4 +1,4 @@
-"""Tests for ggml exact integer-fill designs and strided-vs-contiguous layout checks (#63 / C12)."""
+"""Tests for ggml exact integer-fill designs and strided-vs-contiguous layout checks."""
 from __future__ import annotations
 
 import pytest

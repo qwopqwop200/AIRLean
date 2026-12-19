@@ -12,7 +12,7 @@ it, a ggml test case aborts again in a fresh process. The observations (error te
 was exact, the harness's comparison numbers) are trusted inputs: hashed and quoted, not
 checked. The reasoning from them is here, one rule per producer, each a list of named
 conditions: a finding is CONFIRMED exactly when every condition holds (`confirmed_all`), and
-`lake exe verdictcheck` answers `observed` requests with the conditions that fail.
+`lake exe airlean-bin verdictcheck` answers `observed` requests with the conditions that fail.
 
 * `fuzz` (`fuzz/triage.py` `Triage.run`): a wrong output, in `Verdict/FuzzGate.lean`.
 * `gpu-error` (`fuzz/triage.py` `_error_path`): the GPU run raised a library-internal error

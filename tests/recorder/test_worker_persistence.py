@@ -1,4 +1,4 @@
-"""Regression tests for H3: persistent monitorcheck via leanexe.run(), upfront --math
+"""Regression tests for persistent monitorcheck via leanexe.run(), upfront --math
 for leaneval, and 256-entry LRU cache behavior."""
 from __future__ import annotations
 

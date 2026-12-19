@@ -1,4 +1,4 @@
-"""Unit tests for budget-limited Stage D by default on risk-ordered kernels (#50, B7)."""
+"""Unit tests for budget-limited Stage D by default on risk-ordered kernels."""
 from __future__ import annotations
 
 import time

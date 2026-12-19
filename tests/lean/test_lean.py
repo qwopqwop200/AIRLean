@@ -2,7 +2,7 @@
 
 Access sets against the Lean definitions: regression fixtures run under
 tests/leancheck.py, which logs every access Machine.rec records and
-has `lake exe accesscheck` (lean/AccessCheck.lean) check the table against `AccessSets.Safe` per
+has `lake exe airlean-test accesscheck` (lean/Cmd/AccessCheck.lean) check the table against `AccessSets.Safe` per
 barrier interval and `AccessSets.CrossOK` across threadgroups, definitions proved equal to their
 Boolean checks. Every race the interpreter reports (except the benign ones) must violate them,
 and every violation must be a pair the interpreter compared (Machine._conflict).
@@ -11,11 +11,11 @@ Error bounds (lean/AIRLean/Bounds/ErrorBounds.lean): the fuzzer's bound
 functions are evaluated on inputs whose proved worst-case error is known exactly (Fractions), for
 every reduction length and dtype the generators use; the code's bound must cover it. Their
 formulas come from lean/AIRLean/Bounds/Fuzz.lean through airlean/fuzz/bounds_gen.py:
-the committed file must be what `lake exe boundsgen` prints, and its interval evaluation
-must hold the exact value `lake exe boundsgen eval` computes.
+the committed file must be what `lake exe airlean-test boundsgen` prints, and its interval evaluation
+must hold the exact value `lake exe airlean-test boundsgen eval` computes.
 
 Orderings (lean/AIRLean/Hazard/CmdOrder.lean): the traces of the gaps the first model found go through
-`lake exe hazardcheck`'s pairing (hazard.lean.pairs), which finds each ordering (the right answer
+`lake exe airlean-bin hazardcheck`'s pairing (hazard.lean.pairs), which finds each ordering (the right answer
 is no pair).
 """
 from __future__ import annotations
@@ -599,7 +599,7 @@ def test_bounds_gen_is_generated(boundsgen):
     r = subprocess.run(boundsgen, cwd=LEAN, capture_output=True, text=True, timeout=600)
     assert r.returncode == 0, r.stderr
     assert r.stdout == (ROOT / "airlean" / "fuzz" / "bounds_gen.py").read_text(), \
-        "regenerate: cd lean && lake exe boundsgen > ../airlean/fuzz/bounds_gen.py"
+        "regenerate: cd lean && lake exe airlean-test boundsgen > ../airlean/fuzz/bounds_gen.py"
 
 
 @pytest.mark.lean

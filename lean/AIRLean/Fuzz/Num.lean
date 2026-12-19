@@ -3,7 +3,7 @@ import AIRLean.Bounds.ErrorBounds
 /-!
 # Exact numbers for the fuzz check
 
-The fuzz check (`AIRLean.Fuzz.Check`, `lake exe fuzzcheck`) recomputes the exact reference of a
+The fuzz check (`AIRLean.Fuzz.Check`, `lake exe airlean-bin fuzzcheck`) recomputes the exact reference of a
 failing output element from the input values. This file holds the numbers it computes with.
 
 * `decode` — a binary64 bit pattern as an exact `Rat` (or NaN, ±inf). The fuzzer sends every

@@ -1,4 +1,4 @@
-"""Tests for 8-20 (L3): bit-exact tensor op value model for matmul2d and convolution2d."""
+"""Tests for bit-exact tensor op value model for matmul2d and convolution2d."""
 from __future__ import annotations
 
 import numpy as np

@@ -1,4 +1,4 @@
-"""Cross-check docs/schema/recording-v2.json against airlean/validate.py and format 2.x corpus (G10 / #70)."""
+"""Cross-check docs/schema/recording-v2.json against airlean/validate.py and format 2.x corpus."""
 from __future__ import annotations
 
 import json

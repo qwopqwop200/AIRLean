@@ -1,4 +1,4 @@
-"""J3: Stage C path-condition interval narrowing, non-dd region merging, and affine loop summarization."""
+"""Stage C path-condition interval narrowing, non-dd region merging, and affine loop summarization."""
 from __future__ import annotations
 
 import numpy as np

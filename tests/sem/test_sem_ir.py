@@ -1,5 +1,5 @@
 """Lean stage B finder (`airlean.leanstageb`) on small handwritten AIR snippets
-(precise poison / taint semantics; E11 retired the dual-engine Python reference run)."""
+(precise poison and taint semantics)."""
 from __future__ import annotations
 
 import numpy as np

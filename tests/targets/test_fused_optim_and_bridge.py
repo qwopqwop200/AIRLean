@@ -1,4 +1,4 @@
-"""Tests for fused optimizer checker (`class round`) and airsmith custom-kernel bridge (#61 / C14)."""
+"""Tests for fused optimizer checker (`class round`) and airsmith custom-kernel bridge."""
 from __future__ import annotations
 
 import sys

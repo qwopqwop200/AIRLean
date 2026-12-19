@@ -1,4 +1,4 @@
-"""Inter-procedural 32-bit index overflow audit tests (8-7 / A20).
+"""Inter-procedural 32-bit index overflow audit tests.
 
 Exercises Lean's `AIRLean.Overflow.Inline.inlineCalls` pass in `overflowcheck` on
 buggy/fixed pairs across non-inlined helper boundaries (`__attribute__((noinline))`),

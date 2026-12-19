@@ -1,4 +1,4 @@
-"""GPU and unit tests for G8: Metal 4 linked pipelines, MTL4ArgumentTable replay,
+"""GPU and unit tests for Metal 4 linked pipelines, MTL4ArgumentTable replay,
 attributeStride, and full compile/pipeline options."""
 from __future__ import annotations
 

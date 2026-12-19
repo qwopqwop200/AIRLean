@@ -1,4 +1,4 @@
-"""Tests for independent Lean proof re-check & compiled-vs-interpreter cross-check (D6 / #68)."""
+"""Tests for independent Lean proof re-check & compiled-vs-interpreter cross-check."""
 from __future__ import annotations
 
 import importlib.util

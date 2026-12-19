@@ -1,4 +1,4 @@
-"""Tests for E8: live MTLREC_GUARD=1 host-GPU race detection, Metal 4 EventSync, and ApiRules q_signal."""
+"""Tests for live MTLREC_GUARD=1 host-GPU race detection, Metal 4 EventSync, and ApiRules q_signal."""
 from __future__ import annotations
 
 import json

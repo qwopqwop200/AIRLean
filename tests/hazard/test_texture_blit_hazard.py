@@ -1,4 +1,4 @@
-"""Tests for E5: buffer-backed texture and texture-blit cross-dispatch hazards."""
+"""Tests for buffer-backed texture and texture-blit cross-dispatch hazards."""
 from __future__ import annotations
 
 import os

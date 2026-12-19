@@ -1,4 +1,4 @@
-"""Dtype promotion table and mixed-dtype fuzz generator tests (C6). GPU-free (CPU backend)."""
+"""Dtype promotion table and mixed-dtype fuzz generator tests. GPU-free (CPU backend)."""
 from __future__ import annotations
 
 import importlib.util

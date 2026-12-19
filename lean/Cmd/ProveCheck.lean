@@ -9,7 +9,7 @@ import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 namespace AIRLean.Cmd.ProveCheck
 
 /-!
-`lake exe proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N]
+`lake exe airlean-bin proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N]
 [--cert DIR] [--check-cert DIR] [--max-steps N]`: prove mode (docs/analyses.md).
 
 Decides whether the kernel of `KERNEL.ll` (AIR text) meets the specification `SPEC` for every

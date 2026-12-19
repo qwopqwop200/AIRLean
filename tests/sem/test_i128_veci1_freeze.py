@@ -1,4 +1,4 @@
-"""F8: i128 integers, <N x i1> bitcast/memory encoding, and aggregate freeze across
+"""I128 integers, <N x i1> bitcast/memory encoding, and aggregate freeze across
 sem_ref, Lean Stage B, airlean-check, and coveragecheck."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Regression tests for fuzzer false positives found in triage (triage/*/NOTES.md) and for the
+"""Regression tests for fuzzer false positives found in triage (AIRLean-bugs/*/NOTES.md) and for the
 known-bug signature table (airlean/fuzz/triage.py KNOWN_BUGS). CPU only: each test feeds the
 op's own check with a reference computed by the fuzzer and a hand-made "device" output that
 reproduces what the GPU returned."""

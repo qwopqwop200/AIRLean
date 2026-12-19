@@ -1,6 +1,6 @@
 """The Lean threadgroup scheduler (lean/AIRLean/Sem/Group.lean).
 
-`lake exe grouptest` runs stub-thread scenarios (default order as Machine.run_tg, explicit
+`lake exe airlean-test grouptest` runs stub-thread scenarios (default order as Machine.run_tg, explicit
 schedules, atomics, collectives with inactive lanes, barrier divergence, faults, the grid) and
 evaluator threads (`Sem/GroupEval.lean`) on hand-built IR (shared accesses, `memcpy`/`memset`,
 collective priority by reverse post-order, constant fill operands); its access tables go through

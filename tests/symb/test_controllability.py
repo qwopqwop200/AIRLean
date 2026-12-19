@@ -1,4 +1,4 @@
-"""Tests for DEFINITE OOB primitive and input-controllability labeling (#57 / B8)."""
+"""Tests for DEFINITE OOB primitive and input-controllability labeling."""
 from __future__ import annotations
 
 import struct

@@ -1,4 +1,4 @@
-"""Tests for the call-order / cache-state fuzz oracle (#43 / C1)."""
+"""Tests for the call-order / cache-state fuzz oracle."""
 from __future__ import annotations
 
 from pathlib import Path

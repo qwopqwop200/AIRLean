@@ -1,4 +1,4 @@
-"""GPU tests for D8: full MTLTexture view, swizzle, mip-level, heap, and buffer-backed metadata."""
+"""GPU tests for full MTLTexture view, swizzle, mip-level, heap, and buffer-backed metadata."""
 from __future__ import annotations
 
 import json

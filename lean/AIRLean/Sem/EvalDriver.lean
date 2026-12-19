@@ -16,7 +16,7 @@ import AIRLean.Nan.BirthRun
 import AIRLean.Symb.Sizes
 
 /-!
-`lake exe leaneval`: the Lean evaluator as a `leandiff` evaluator (docs/developer.md):
+`lake exe airlean-bin leaneval`: the Lean evaluator as a `leandiff` evaluator (docs/developer.md):
 reads case directories from stdin, one per line, and prints one JSON line per case. It is
 stage B's default engine (`airlean/leanstageb.py`; `AIRLEAN_ENGINE=interpreter` selects the
 Python interpreter instead), and `tests/leandiff.py` compares it with the interpreter.

@@ -3,7 +3,7 @@
 
 Every tolerance formula of `airlean/fuzz/` that rests on the error models of `ErrorBounds.lean`,
 `FormatBounds.lean` and `KernelBounds.lean` is defined here once, over `Rat`.
-`lake exe boundsgen` (`lean/Cmd/BoundsGen.lean`) translates these definitions into
+`lake exe airlean-test boundsgen` (`lean/Cmd/BoundsGen.lean`) translates these definitions into
 `airlean/fuzz/bounds_gen.py`, which evaluates each one in outward-rounded float64 interval
 arithmetic and returns an upper bound of the exact rational value; the fuzzer calls only that
 module for these formulas. `Bounds/FuzzSound.lean` states the theorems in terms of these

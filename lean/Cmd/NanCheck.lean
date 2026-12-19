@@ -7,7 +7,7 @@ import AIRLean.Nan.Count
 namespace AIRLean.Cmd.NanCheck
 
 /-!
-`lake exe nancheck`: the NaN-origin and shadow-precision rules for
+`lake exe airlean-bin nancheck`: the NaN-origin and shadow-precision rules for
 `airlean/nanlean.py`. Input: one JSON object per line; output: one JSON object per line, in
 order (`{"error": ...}` for a request it cannot read or an observation that breaks a rule's
 premise). Floats travel as the integers of their binary64 bits.

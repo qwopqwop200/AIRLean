@@ -1,4 +1,4 @@
-"""The Metal API rules in Lean (lean/AIRLean/Api/ApiRules.lean, `lake exe apicheck`,
+"""The Metal API rules in Lean (lean/AIRLean/Api/ApiRules.lean, `lake exe airlean-bin apicheck`,
 docs/lean.md "Metal API rules"), by expected values: the tables of random traces and Lean's rows
 for them (tests/fixtures/lean_answers/apicheck.json.gz, frozen from the last run in which the
 Python mirror of the rules agreed with Lean on every row), and the tables of every ordering

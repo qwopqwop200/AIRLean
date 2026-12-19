@@ -5,7 +5,7 @@ import AIRLean.Verdict.Py
 
 `airlean/patch.py` builds candidate edits of a kernel's AIR (a barrier, a bounds guard) and runs
 each again on stage B's engine; whether a candidate is shown is decided here, for
-`lake exe verdictcheck`'s `patch-accept` requests. Advice only: no finding, tier or exit status
+`lake exe airlean-bin verdictcheck`'s `patch-accept` requests. Advice only: no finding, tier or exit status
 rests on it.
 
 Observations: `before` and `after`, the findings of the original and of the patched run as

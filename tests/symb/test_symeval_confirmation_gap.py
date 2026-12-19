@@ -1,4 +1,4 @@
-"""J2: proved SymEval (`symbcheck --air`) confirmation gap tests.
+"""Proved SymEval (`symbcheck --air`) confirmation gap tests.
 
 Every buggy/fixed pair below exercises a construct that previously caused
 `SymEval.formula` to stop with `unsupported` and fall back to Stage C's unproved

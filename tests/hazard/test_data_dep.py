@@ -1,4 +1,4 @@
-"""Data-dependent kernel snapshot keep-list and data-sensitive Stage B dedupe (#26 / A3)."""
+"""Data-dependent kernel snapshot keep-list and data-sensitive Stage B dedupe."""
 from __future__ import annotations
 
 import numpy as np

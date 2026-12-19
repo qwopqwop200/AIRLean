@@ -1,4 +1,4 @@
-"""The Lean decider of the inter-dispatch verdicts (airlean.hazard.lean, `lake exe hazardcheck`,
+"""The Lean decider of the inter-dispatch verdicts (airlean.hazard.lean, `lake exe airlean-bin hazardcheck`,
 docs/lean.md "Inter-dispatch rules"), by expected values: the questions and answers of random
 traces, access sets and observations (tests/fixtures/lean_answers/hazardcheck.json.gz, frozen
 from the last run in which the Python rules that Lean replaced agreed with it on every answer,

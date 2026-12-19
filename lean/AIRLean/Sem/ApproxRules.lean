@@ -6,8 +6,8 @@ import AIRLean.Sem.FastDiv
 # Approximate results that depend on operands
 
 The interpreter's measured APPROX rules that `Ops.approx` cannot decide from one instruction,
-as `Monitor.Env.approxAt`: used by `lake exe monitorcheck` (`MonitorCheck.lean`) and by the
-finder (`Sem.Finder`, `lake exe leaneval`).
+as `Monitor.Env.approxAt`: used by `lake exe airlean-bin monitorcheck` (`lean/Cmd/MonitorCheck.lean`) and by the
+finder (`Sem.Finder`, `lake exe airlean-bin leaneval`).
 -/
 
 namespace AIRLean.Sem.ApproxRules

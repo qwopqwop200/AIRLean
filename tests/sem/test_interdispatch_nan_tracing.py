@@ -1,4 +1,4 @@
-"""I10: Inter-dispatch NaN tracing through recorded blit copies, disjoint sub-allocated pool
+"""Inter-dispatch NaN tracing through recorded blit copies, disjoint sub-allocated pool
 buffer offsets, and multi-hop compute + blit propagation lineage."""
 from __future__ import annotations
 

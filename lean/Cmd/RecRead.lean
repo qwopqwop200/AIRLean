@@ -8,7 +8,7 @@ import AIRLean.Rec.Observe
 namespace AIRLean.Cmd.RecRead
 
 /-!
-`lake exe recread`: the recording reader of `AIRLean.Rec`, driven in batch by
+`lake exe airlean-test recread`: the recording reader of `AIRLean.Rec`, driven in batch by
 `tests/lean/test_lean_rec.py` to compare it with `airlean/recording.py`.
 
 - `recread dump REC...`: per recording a line `{"recording": REC}`, then one JSON line per

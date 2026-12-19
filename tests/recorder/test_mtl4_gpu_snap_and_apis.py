@@ -1,4 +1,4 @@
-"""GPU tests for D6: Metal 4 GPU-side snapshots (compute bindings & GPU-written ICB ranges)
+"""GPU tests for Metal 4 GPU-side snapshots (compute bindings & GPU-written ICB ranges)
 and Metal 4.0/4.1 compiler, sparse buffer/mapping, and tensor API hooks."""
 from __future__ import annotations
 

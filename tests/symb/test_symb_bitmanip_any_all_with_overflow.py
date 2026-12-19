@@ -1,4 +1,4 @@
-"""Tests for #98 (J1): Stage C symbolic support for bit-manipulation intrinsics
+"""Tests for Stage C symbolic support for bit-manipulation intrinsics
 (popcount, clz, ctz, reverse_bits, bswap, extract_bits, insert_bits), air.any / air.all,
 and llvm.{uadd,usub,sadd,ssub,umul,smul}.with.overflow."""
 from __future__ import annotations

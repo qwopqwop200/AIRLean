@@ -1,4 +1,4 @@
-"""Tests for H5 (sharded analysis and merge) and H8 (streaming analysis with dropped-segment accounting)."""
+"""Tests for sharded analysis/merge and streaming analysis with dropped-segment accounting."""
 
 from __future__ import annotations
 

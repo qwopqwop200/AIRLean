@@ -1,4 +1,4 @@
-"""GPU tests for D5: MTLIOCommandBuffer hooks (loadTexture, copyStatusToBuffer, wait/signalEvent, g_live_cbs)."""
+"""GPU tests for MTLIOCommandBuffer hooks (loadTexture, copyStatusToBuffer, wait/signalEvent, g_live_cbs)."""
 from __future__ import annotations
 
 import json

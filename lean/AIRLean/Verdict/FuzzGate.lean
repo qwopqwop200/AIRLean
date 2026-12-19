@@ -6,7 +6,7 @@ import AIRLean.Verdict.Guards
 A fuzz case whose GPU output differs from the reference is CONFIRMED by what the GPU and the CPU
 did on it and by Lean's check of the failing elements. Python runs the library and reports the
 observations (trusted inputs, not checked); the rule is here, as a list of named conditions that
-`lake exe verdictcheck` answers for `observed` requests with path `fuzz`
+`lake exe airlean-bin verdictcheck` answers for `observed` requests with path `fuzz`
 (`AIRLean.Verdict.Observed.rules`):
 
 * `hard kind`: the mismatch is not a soft one: a value error past the fuzzer's candidate margin

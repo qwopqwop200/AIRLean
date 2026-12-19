@@ -5,7 +5,7 @@ The theorems take their hypotheses on footprints: `Atomics.Safe` (every address 
 interval is `Excl`, `AtomicOK` or `LastSame`) inside a threadgroup, `Grid.Indep` across
 threadgroups. This file states the same conditions on an *access table*, the list of accesses
 the interpreter recorded at one address, and gives Boolean checks proved equal to them
-(`safeB_iff`, `indepB_iff`). `AccessCheck.lean` runs the checks on tables exported from the
+(`safeB_iff`, `indepB_iff`). `lean/Cmd/AccessCheck.lean` runs the checks on tables exported from the
 interpreter by `tests/leancheck.py` for `tests/lean/test_lean.py`, independently of the
 interpreter's own race check.
 
@@ -20,7 +20,7 @@ and atomic for `AtomicOK`, which accepts it beyond `Atomics.AtomicOK` (that asks
 as the interpreter does (it compares no pair of atomics).
 
 `CrossOK` is the across-threadgroup condition the interpreter checks: `Grid.Indep` (`Excl` with
-threadgroups for threads), or atomics only. Cross-threadgroup atomics are outside `Grid.lean`.
+threadgroups for threads), or atomics only. Cross-threadgroup atomics are outside `Model/Grid.lean`.
 -/
 
 namespace AIRLean.AccessSets

@@ -3,7 +3,7 @@ import AIRLean.Hazard.HazardRules
 /-!
 # Why an inter-dispatch finding is what it is
 
-The texts `lake exe hazardcheck` puts in a finding's message, built here from the data the
+The texts `lake exe airlean-bin hazardcheck` puts in a finding's message, built here from the data the
 decision read, so that no explanation is composed apart from the decision:
 
 * `raceWhy` / `hostWhy`: why a dispatch race or host race that `raceTier` / `hostTier` leaves

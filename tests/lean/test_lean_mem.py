@@ -1,6 +1,6 @@
 """Lean layout, GEP and memory encoding against the interpreter's.
 
-`lake exe memcheck` (lean/MemCheck.lean) answers, in one batch, layout, GEP and encode/decode
+`lake exe airlean-test memcheck` (lean/Cmd/MemCheck.lean) answers, in one batch, layout, GEP and encode/decode
 queries computed by lean/AIRLean/Sem/Layout.lean and Sem/Mem.lean. Each answer must equal
 tests/sem_ref/layout.py (`Layout.info`, `Layout.field_offsets`, `Codec.encode`, `Codec.decode`)
 and `Machine.gep_terms`, on every type of the regression fixtures' AIR (and of tests/kernels

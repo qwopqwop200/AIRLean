@@ -1,4 +1,4 @@
-"""Verify core Lean decision modules contain zero `partial def` (#75 D9)."""
+"""Verify core Lean decision modules contain zero `partial def`."""
 from __future__ import annotations
 
 import re

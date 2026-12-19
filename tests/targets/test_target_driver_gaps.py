@@ -1,4 +1,4 @@
-"""Tests for N1: closing target driver gaps in executorch, openmm, tinygrad, and ggml."""
+"""Tests for closing target driver gaps in executorch, openmm, tinygrad, and ggml."""
 from __future__ import annotations
 
 import json

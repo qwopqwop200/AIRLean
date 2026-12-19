@@ -1,7 +1,7 @@
 """Sparse buffer pages in Lean (lean/AIRLean/Sem/Sparse.lean, PyRandom.lean)
 against the interpreter's, byte for byte.
 
-`lake exe memcheck` answers `sha512`, `mt` (the first outputs of `random.Random(str)`) and `page`
+`lake exe airlean-test memcheck` answers `sha512`, `mt` (the first outputs of `random.Random(str)`) and `page`
 (a page of a sparse buffer, data and byte states, as `Machine._fill_page` fills it) in one batch;
 each answer must equal `hashlib`, `random.Random` and `_fill_page` on seeded random seeds, element
 types, multi-fill patterns, generated ranges, snapshot windows and extents.

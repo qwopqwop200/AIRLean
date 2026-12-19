@@ -1,4 +1,4 @@
-"""End-to-end verification tests for all-decider certificates and details.trust (#74 D4)."""
+"""End-to-end verification tests for all-decider certificates and details.trust."""
 from __future__ import annotations
 
 import json

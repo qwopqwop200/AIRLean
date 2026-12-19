@@ -9,7 +9,7 @@ import AIRLean.Verdict.Seal
 namespace AIRLean.Cmd.OverflowCheck
 
 /-!
-`lake exe overflowcheck`: the 32-bit index overflow analysis for
+`lake exe airlean-bin overflowcheck`: the 32-bit index overflow analysis for
 `airlean/overflow.py`. One JSON request per input line, one JSON answer per output line.
 
 Request: `air` (the path of a `.ll` file) or `text` (the `.ll` text), parsed by the Lean parser

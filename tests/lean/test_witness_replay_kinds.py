@@ -1,4 +1,4 @@
-"""Buggy/fixed witness replay tests for the four new DEFINITE replay kinds (8-1 / A14):
+"""Buggy/fixed witness replay tests for the four new DEFINITE replay kinds:
 - race-relaxed-flag (relaxed atomic flag message passing vs fenced/ordered)
 - hazard-sem (all-threadgroup race scan vs race-free)
 - infinite-loop (proven pure state-repeating loop vs terminating loop)

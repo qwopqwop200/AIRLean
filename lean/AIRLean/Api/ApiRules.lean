@@ -4,7 +4,7 @@
 The recorder sees Metal API calls; `apicheck` turns some of them into findings. This file states
 what each finding means, as a property of a model of the recorded events, and proves that the
 rule's DEFINITE conditions imply it. `ApiRulesCheck.lean` runs the rules on a table of the
-events (`lake exe apicheck`, `lean/Cmd/ApiCheck.lean`), and `airlean/apicheck.py` takes its tiers.
+events (`lake exe airlean-bin apicheck`, `lean/Cmd/ApiCheck.lean`), and `airlean/apicheck.py` takes its tiers.
 
 * **use-after-free** (`uafTier`, source `api-lifetime`). A buffer was freed while a command buffer
   that uses it (a binding, a blit, `useResource`) had not completed. `UseAfterFree` is the bug:

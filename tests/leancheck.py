@@ -4,7 +4,7 @@ does not use it. The race verdicts themselves are Lean's witness replay (airlean
 airlean/verify.py).
 
 `checked(run)` logs the accesses one interpreter run records for race detection
-(`Machine.rec`) to a table, one line per access, and `accesscheck` (lean/AccessCheck.lean:
+(`Machine.rec`) to a table, one line per access, and `accesscheck` (lean/Cmd/AccessCheck.lean:
 `AccessSets.safeB`, `crossB`, proved equal to `Safe` and `CrossOK`) reads it. Its summary lists
 two kinds of disagreement:
   * a race the interpreter reports (any tier, except those it calls benign) at a word whose

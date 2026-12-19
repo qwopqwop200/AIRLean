@@ -170,7 +170,7 @@ def convert (parts : List String) (args : Array SV) (rt : Ty) : EM SV := do
         truncV cv ww w2
   lift c.inp.L rt (args.extract 0 1) g
 
-/-! ## Bit-manipulation symbolic builders (#98, J1) -/
+/-! ## Bit-manipulation symbolic builders -/
 
 private def bitPopcount (x : SV) (w : Nat) : TM SV := do
   if w == 0 then return .i 0

@@ -1,4 +1,4 @@
-"""Tests for N4: native `mlx-swift` target driver (`airlean.targets.mlx_swift`)."""
+"""Tests for native `mlx-swift` target driver (`airlean.targets.mlx_swift`)."""
 from __future__ import annotations
 
 from pathlib import Path

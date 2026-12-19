@@ -1,6 +1,6 @@
 """The Lean AIR parser (lean/AIRLean/IR/Parse.lean) against air_ref.parse.
 
-`lake exe airparse` reads .ll paths on stdin and prints each module's canonical text
+`lake exe airlean-test airparse` reads .ll paths on stdin and prints each module's canonical text
 (lean/AIRLean/IR/Dump.lean); tests/air_dump.py writes the same text for parse_module's Module.
 Every module must give the same text in both, or be rejected by both. Sources: a module with
 every construct the parser covers, malformed modules, the test-suite kernels (tests/kernels),

@@ -5,7 +5,7 @@ the files byte for byte (but for the 8 bytes of a stored pointer, which monitorc
 the name of a store without a buffer id, which names the interpreter's allocation id); a launch one
 side refuses the other refuses too.
 
-Launches: those of the committed cases (tests/data/leandiff), their bytes given as snapshots, exact
+Launches: those of the committed cases (tests/data/leandiff.tar.gz), their bytes given as snapshots, exact
 or not; launches of a small kernel with windows, invalid snapshots, whole buffers with bytes before
 the offset and extents, two bindings of one buffer, views with logical lengths, setBytes, nil and
 unbound buffers, stored pointers and resources (`VARIANTS`); and every launch set up by the tests

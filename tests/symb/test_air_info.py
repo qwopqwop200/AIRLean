@@ -1,6 +1,6 @@
 """What Python asks Lean of a kernel's AIR (verdictcheck `kernel`, `kernels`, `guard_site`,
 lean/AIRLean/Verdict/AirInfo.lean), pinned to frozen Lean answers in
-tests/fixtures/lean_answers/air_info.json (E11)."""
+tests/fixtures/lean_answers/air_info.json."""
 from __future__ import annotations
 
 import gzip

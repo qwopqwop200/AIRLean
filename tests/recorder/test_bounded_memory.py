@@ -1,4 +1,4 @@
-"""Unit tests for #28 (H3): memory-bounded input storage, zero-copy launch handoff, and
+"""Unit tests for memory-bounded input storage, zero-copy launch handoff, and
 memory-aware worker capping."""
 from __future__ import annotations
 

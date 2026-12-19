@@ -1,4 +1,4 @@
-"""Tests for D10: dedupe signature alignment (compile_options / function_tables),
+"""Tests for dedupe signature alignment (compile_options / function_tables),
 concurrent snapshot budget cap, and explicit blob write-failure reporting."""
 from __future__ import annotations
 

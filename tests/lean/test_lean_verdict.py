@@ -1,7 +1,7 @@
 """The verdict rules in Lean, against expected answers (docs/lean.md
 "Verdict rules").
 
-`lake exe verdictcheck` (lean/VerdictCheck.lean) alone decides the tier guards, the preview gate
+`lake exe airlean-bin verdictcheck` (lean/Cmd/VerdictCheck.lean) alone decides the tier guards, the preview gate
 and the known-bug labels (airlean/findings.py), stage D's decision (airlean/diffexec.py), stage
 A's rules (airlean/gpucheck.py) and the float-CAS lint (airlean/air/lint.py). The requests below
 are built here from fixed seeds: the tables, random findings and observations, every 16-bit

@@ -1,4 +1,4 @@
-"""I9: FP8/FP4 NaN/Inf counting & origin, FP8 pack/unpack birth & quantization precision,
+"""FP8/FP4 NaN/Inf counting & origin, FP8 pack/unpack birth & quantization precision,
 simdgroup_matrix MMA birth & precision, and Metal 4 matmul2d birth & precision."""
 from __future__ import annotations
 

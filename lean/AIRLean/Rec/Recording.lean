@@ -211,7 +211,7 @@ def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String)) : 
   unless same do
     throw (IO.userError s!"{path} changed since it was recorded ({where_}): its kernels would be analysed in a version that did not run; record the program again")
 
-/-- A custom-kernel call mark (`pyhook/_airlean_mlx_kernels.py`). -/
+/-- A custom-kernel call mark (`airlean/record/pyhook/_airlean_mlx_kernels.py`). -/
 def ARGS_MARK : String := "airlean:args "
 
 /-- `recording_ref._agree`: the sizes two calls agree on. -/
@@ -809,10 +809,10 @@ def attachOutputExtents (m : Meta) (d : Dispatch) : Dispatch :=
 /-! ## Extents of custom-kernel arrays
 
 `recording_ref.attach_kernel_extents` (formerly Python's rule; `hazardcheck`
-`kernel_extents` now gives these to Python, `KernelExtent.lean`): a binding of an
+`kernel_extents` now gives these to Python, `Bounds/KernelExtent.lean`): a binding of an
 `mx.fast.metal_kernel` launch gets the extent
 of the array passed for its parameter ("kernel-arg"), `[offset, offset + nbytes)` of the
-MTLBuffer, from the call marks of the pyhook (`pyhook/_airlean_mlx_kernels.py`). A launch of
+MTLBuffer, from the call marks of the pyhook (`airlean/record/pyhook/_airlean_mlx_kernels.py`). A launch of
 `custom_kernel_NAME...` with grid G comes from a call of NAME with grid G made before it; MLX
 evaluates lazily, so a parameter gets an extent only when every candidate call before the launch
 gave it the same size, and only when the image recorded as many launches of NAME as calls. A

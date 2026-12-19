@@ -1,4 +1,4 @@
-"""Unit tests for H6: dynamic Stage B RAM gating (lifting the static 8 GiB cap on
+"""Unit tests for dynamic Stage B RAM gating (lifting the static 8 GiB cap on
 high-RAM hosts) and avoiding redundant JSONL re-parsing in Stage D / precision."""
 from __future__ import annotations
 

@@ -14,7 +14,7 @@ import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.RunNI
 
 /-!
-# Verification of decider certificates (`#74 D4`)
+# Verification of decider certificates
 
 Extends `airlean-check` (`AIRLean.Rec.Cert`) so every Lean decider — `fuzzcheck`, `observed`
 (`verdictcheck` observation/build-fail/kernel-identity/guard rules), `apicheck`, `hazardcheck`,

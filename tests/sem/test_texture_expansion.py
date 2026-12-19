@@ -1,4 +1,4 @@
-"""F5 texture evaluator expansion: texture atomics, get_num_samples, sample_compare/gather_compare,
+"""Texture evaluator expansion: texture atomics, get_num_samples, sample_compare/gather_compare,
 nonzero signed texel offsets, and sample-vs-write texture races across sem_ref, Lean Stage B,
 airlean-check, and coveragecheck."""
 from __future__ import annotations

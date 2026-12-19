@@ -1,4 +1,4 @@
-"""Tests for #30 (A6): targeted access-set runs for sampling-SUSPECT dispatch-race pairs."""
+"""Tests for targeted access-set runs for sampling-SUSPECT dispatch-race pairs."""
 from __future__ import annotations
 
 import struct

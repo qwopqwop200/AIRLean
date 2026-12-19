@@ -1,4 +1,4 @@
-"""Finer dedup buckets in airlean/fuzz/triage.py (C11). GPU-free."""
+"""Finer dedup buckets in airlean/fuzz/triage.py. GPU-free."""
 from __future__ import annotations
 
 import numpy as np

@@ -1,4 +1,4 @@
-"""Tests for 8-2 (A15): aliased buffer-backed texture writes in witness replay and configurable
+"""Tests for aliased buffer-backed texture writes in witness replay and configurable
 replay resource limits (`airlean-check --max-*` / `airlean verify --max-*`)."""
 from __future__ import annotations
 

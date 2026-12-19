@@ -1,4 +1,4 @@
-"""Tests for recorded-op non-interference and layout relations (#46 / B2)."""
+"""Tests for recorded-op non-interference and layout relations."""
 from __future__ import annotations
 
 import struct

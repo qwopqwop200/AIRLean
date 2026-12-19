@@ -1,4 +1,4 @@
-"""Tests for the Mesa KosmicKrisp Metal driver bug ledger (L1 / #66)."""
+"""Tests for the Mesa KosmicKrisp Metal driver bug ledger."""
 from __future__ import annotations
 
 import pytest

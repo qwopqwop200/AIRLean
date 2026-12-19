@@ -1,4 +1,4 @@
-"""Regression tests for G2: closing link_visible symbol-collision / specialisation gaps
+"""Regression tests for closing link_visible symbol-collision / specialisation gaps
 and passing linked AIR to auxiliary stages (Stage C, overflow, NaN, explain)."""
 from __future__ import annotations
 

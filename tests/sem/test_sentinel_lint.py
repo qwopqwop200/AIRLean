@@ -1,4 +1,4 @@
-"""Tests for identity-sentinel lint and variant query generation (#54 / B3 + L9)."""
+"""Tests for identity-sentinel lint and variant query generation."""
 from __future__ import annotations
 
 import math

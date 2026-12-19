@@ -1,4 +1,4 @@
-"""C8: airlean-check witness replay confirmation of misaligned atomics (LLVM atomicrmw and
+"""Airlean-check witness replay confirmation of misaligned atomics (LLVM atomicrmw and
 Metal air.atomic.*) and misaligned thread-private alloca accesses."""
 from __future__ import annotations
 

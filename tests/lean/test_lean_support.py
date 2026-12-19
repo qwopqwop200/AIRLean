@@ -1,5 +1,5 @@
 """`coverage --support` in Lean (lean/AIRLean/Coverage/Support.lean, coveragecheck's "support"
-request) pinned against frozen Lean answers in tests/fixtures/lean_answers/support.json (E11)."""
+request) pinned against frozen Lean answers in tests/fixtures/lean_answers/support.json."""
 from __future__ import annotations
 
 import json

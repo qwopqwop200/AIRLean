@@ -1,6 +1,6 @@
 """The Lean taint monitor run on the Lean evaluator (lean/AIRLean/Sem/Monitor.lean)
-against the Python interpreter, through `lake exe monitorcheck`
-(lean/MonitorCheck.lean) on tests/leandiff.py cases.
+against the Python interpreter, through `lake exe airlean-bin monitorcheck`
+(lean/Cmd/MonitorCheck.lean) on tests/leandiff.py cases.
 
 For each case Lean models, the tier of every finding both report (kind and line) must agree, up to
 the documented model choices of docs/lean.md ("Taint monitor in the evaluator"), and the shadow tag

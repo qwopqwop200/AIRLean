@@ -4,7 +4,7 @@ import AIRLean.Verdict.Seal
 namespace AIRLean.Cmd.FuzzCheck
 
 /-!
-`lake exe fuzzcheck`: decides fuzz CONFIRMED findings (`AIRLean.Fuzz.Check`, `AIRLean.Fuzz.More`). Reads one request
+`lake exe airlean-bin fuzzcheck`: decides fuzz CONFIRMED findings (`AIRLean.Fuzz.Check`, `AIRLean.Fuzz.More`). Reads one request
 per line on stdin (`key=value` tokens: `id`, `op`, `dt`, `gpu`, `ref` and the op's inputs) and
 answers each with one line, `id verdict lo=.. hi=.. bound=.. why=..`, `verdict` one of
 `confirmed`, `within`, `unchecked`. Batch: one process, many requests, output flushed per line.

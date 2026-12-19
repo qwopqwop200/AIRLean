@@ -10,7 +10,7 @@ The `BitVec` specifications and the theorems tying them to these functions live 
 operation (`Sem.Int`, `Sem.Float`).
 
 Monitors (taint, NaN origin, precision) are *not* stored in values: they are a parallel shadow
-the evaluator keeps (`Sem.Shadow`, wave 3), so that the plain semantics stays small.
+the evaluator keeps (`Sem.Shadow`), so that the plain semantics stays small.
 -/
 
 namespace AIRLean.Sem

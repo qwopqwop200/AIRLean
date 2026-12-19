@@ -6,7 +6,7 @@ import AIRLean.Verdict.Seal
 namespace AIRLean.Cmd.AirCheck
 
 /-!
-`lake exe airlean-check CERT [--recording REC] [--math FILE]`: re-check a witness certificate
+`lake exe airlean-bin airlean-check CERT [--recording REC] [--math FILE]`: re-check a witness certificate
 (`airlean verify` calls it, `AIRLean.Rec.Cert`); a fault finding of the interpreter is replayed by
 `AIRLean.Check.Replay` on `AIRLean.Check.Machine.concrete`. `--math FILE`: the running GPU's
 measured math tables (`AIRLean.Sem.MathTab`); with them the machine computes the tabled functions

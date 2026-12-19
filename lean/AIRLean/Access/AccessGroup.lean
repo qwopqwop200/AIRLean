@@ -5,7 +5,7 @@ import AIRLean.Access.AccessSets
 # The grouping `accesscheck` does, proved
 
 `AccessSets.lean` proves the per-address checks (`safeB`, `crossB`) equal to the race
-conditions. `accesscheck` (`lean/Cmd/Cmd/AccessCheck.lean`) first has to build the per-address lists from
+conditions. `accesscheck` (`lean/Cmd/AccessCheck.lean`) first has to build the per-address lists from
 the table: every line is an access of `size` bytes, and each byte goes to the list of its key in
 a hash map. This file holds that grouping and the selection of the keys to report, and proves:
 

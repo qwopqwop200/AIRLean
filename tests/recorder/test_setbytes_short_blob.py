@@ -1,4 +1,4 @@
-"""Regression tests verifying Stage B already catches short `setBytes` blobs (#56 / B12)."""
+"""Regression tests verifying Stage B already catches short `setBytes` blobs."""
 from __future__ import annotations
 
 import struct

@@ -1,7 +1,7 @@
 """airlean.symb: symbolic all-threads / symbolic-size checks.
 
 Every DEFINITE finding of airlean.symb must have been reproduced by sem_ref on the
-witness threadgroup and, when `lake exe symbcheck` is built, proved by Lean for every value of
+witness threadgroup and, when `lake exe airlean-bin symbcheck` is built, proved by Lean for every value of
 the unknown data (`lean_decided`); clean twins must come out 'safe-for-this-launch'.
 """
 from __future__ import annotations

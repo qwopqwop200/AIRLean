@@ -1,5 +1,5 @@
-"""I2: End-to-end CLI wiring tests for the 7 previously unwired engines:
-1. fuzz/shapes.py -> `airlean fuzz --directed-shapes`
+"""End-to-end CLI wiring tests for the 7 previously unwired engines:
+1. fuzz/shapes.py -> `airlean dev fuzz --directed-shapes`
 2. fuzz/model_mutate.py -> `airlean fuzz-model`
 3. air/matrix.py -> `airlean kernel --msl-matrix`
 4. fuzz/conformance.py -> `airlean selftest --conformance`

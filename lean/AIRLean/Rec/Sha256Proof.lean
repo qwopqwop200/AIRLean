@@ -1,7 +1,7 @@
 import AIRLean.Rec.Sha256
 
 /-!
-# Verification of `AIRLean.Rec.Sha256` (`#76 D11`)
+# Verification of `AIRLean.Rec.Sha256`
 
 Proves:
 - FIPS 180-4 bit-level round identities (`ch_eq`, `maj_eq`, `rotr_spec`),

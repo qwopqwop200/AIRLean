@@ -19,7 +19,7 @@ import AIRLean.Verdict.Seal
 namespace AIRLean.Cmd.HazardCheck
 
 /-!
-`lake exe hazardcheck`: the inter-dispatch decider. Reads one JSON object per
+`lake exe airlean-bin hazardcheck`: the inter-dispatch decider. Reads one JSON object per
 line on stdin (one process's trace and the questions about it) and writes one per line.
 
 Input keys (each optional but `trace` when `order` or `race` is given):
@@ -57,7 +57,7 @@ Input keys (each optional but `trace` when `order` or `race` is given):
   (repeated ids, `HazardPairs.trust`): every candidate, undecided);
 * `fence_ops`: `[[n, uid]]`, the fence word of each MLX fence kernel (`HazardBind.fenceOf`);
 * `kernel_air`: `{"files": [[path, kernel, function constants]], "of": [[pid, epoch, seq, i]]}`,
-  the AIR file of each dispatch's kernel (what the kernel uses of it, `AIRLean/HazardAirFile.lean`): with it Lean reads the binding facts itself
+  the AIR file of each dispatch's kernel (what the kernel uses of it, `AIRLean/Hazard/HazardAirFile.lean`): with it Lean reads the binding facts itself
   (`AIRLean/Hazard/HazardBindRead.lean`) from the dispatch lines of the recording (`events`) or of
   `lines` (`[[pid, epoch, seq, line]]`, with `image [pid, epoch]`, a trace built in memory),
   and fills in `trace`'s `may_write` and `mlx`, `fence_ops`, the `pairs` codes and the facts of
@@ -76,7 +76,7 @@ Input keys (each optional but `trace` when `order` or `race` is given):
   "host_sync", "modes"}` (`AIRLean/Hazard/HazardAir.lean`; `modes` the bindings' facts or `"!why"`),
   or `"!why"` when the text does not parse;
 * `air_file`: `[[path, kernel, function constants]]`: the same facts of what the kernel uses of
-  the AIR file (`AIRLean/HazardAirFile.lean`);
+  the AIR file (`AIRLean/Hazard/HazardAirFile.lean`);
 * `conflict`: `[[a, b, inputs sent]]`, two access sets of one buffer as files
   (`AIRLean/Hazard/HazardConflict.lean` `readSide`) → `{"tier", "what", "bytes", "reason",
   "directions", "witness"}` (`HazardConflict.conflict`, `conflict_definite`; the witness bytes
@@ -101,7 +101,7 @@ Tiers are `"none"`, `"suspect"`, `"definite"`, `"confirmed"`; a question that ca
 is answered `"!<why>"`; malformed input `{"error": "..."}`. `race_why` and `host_why` say, for
 each `race` and `host` question, why a conflict its observations show is only SUSPECT (`""`:
 nothing beyond them); a pair's `text` says why it is not ordered. All three are built in
-`AIRLean/HazardWhy.lean` from the data the decision read (`raceWhy_holds`, `hostWhy_holds`:
+`AIRLean/Hazard/HazardWhy.lean` from the data the decision read (`raceWhy_holds`, `hostWhy_holds`:
 the reason given is true of it).
 -/
 

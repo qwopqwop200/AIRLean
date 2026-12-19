@@ -1,5 +1,5 @@
 """The Lean taint monitor (lean/AIRLean/IR/CFG.lean, lean/AIRLean/Sem/Shadow.lean) against the
-Python one, through `lake exe shadowcheck` (lean/ShadowCheck.lean).
+Python one, through `lake exe airlean-test shadowcheck` (lean/Cmd/ShadowCheck.lean).
 
 Post-dominators and branch regions of random CFGs against compile.FnCompiler.compute_ipdom and
 region; byte shadows of random store / may-write / load sequences against

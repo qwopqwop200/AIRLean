@@ -1,4 +1,4 @@
-"""`lake exe symbcheck` (lean/SymbCheck.lean) against the engine's terms.
+"""`lake exe airlean-bin symbcheck` (lean/Cmd/SymbCheck.lean) against the engine's terms.
 
 symbcheck answers `valid` only when Lean's verified LRAT checker accepts CaDiCaL's proof for the
 CNF of the proved, simplified encoding with the proved quotient facts

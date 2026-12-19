@@ -1,7 +1,7 @@
 import AIRLean.Verdict.Py
 
 /-!
-# Custom / JIT kernel identity check (`kernel-identity`, #55 / B9)
+# Custom / JIT kernel identity check (`kernel-identity`)
 
 Checks whether a Metal pipeline dispatched for a custom or JIT kernel call (`torch.mps.compile_shader`,
 `mx.fast.metal_kernel`) actually contains the source passed to that call:

@@ -1,10 +1,10 @@
 """Analyzer metamorphic relations: changes to a recording that
 keep its meaning must not change the verdicts. Renumbering pids, epochs and seqs; splitting a
 recording into one per process or merging them; permuting lines whose order means nothing; the
-interpreter's worker count. A1 (per-dispatch state keyed by seq only) and the ggml base-address
+interpreter's worker count. Per-dispatch state keyed by seq only and the ggml base-address
 false positive were violations of such relations.
 
-The recording is two process images of tests/test_gaps.recording(), whose seqs collide, so a
+The recording is two process images of tests/core/test_gaps.recording(), whose seqs collide, so a
 key that drops the pid or the epoch mixes them up."""
 import functools
 import json

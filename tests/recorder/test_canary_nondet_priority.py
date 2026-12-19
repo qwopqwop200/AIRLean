@@ -1,4 +1,4 @@
-"""Tests for G10: expanded GPU validation canaries (oob-read, threadgroup OOB),
+"""Tests for expanded GPU validation canaries (oob-read, threadgroup OOB),
 MTL_DEBUG_LAYER parsing, Stage A nondeterminism (linked pipelines + buffers_before),
 and Stage D risk prioritization (linked pipelines, buffers_before, Metal 4.1 relaxed-math)."""
 from __future__ import annotations

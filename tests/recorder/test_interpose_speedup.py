@@ -1,6 +1,6 @@
-"""Regression tests for H7: interpose.m blob-store speedup (C hash set, out-of-lock
+"""Regression tests for interpose.m blob-store speedup (C hash set, out-of-lock
 compression, batched flock/fwrite, optional LZ4 codec 3, staging buffer pool, and
-MTLREC_AFTER stored in .blobs)."""
+MTLREC_AFTER stored in.blobs)."""
 from __future__ import annotations
 
 import json

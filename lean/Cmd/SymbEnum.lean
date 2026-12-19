@@ -3,7 +3,7 @@ import AIRLean.Symb.Enum
 namespace AIRLean.Cmd.SymbEnum
 
 /-!
-`lake exe symbenum [--cadical PATH] [--check-tables]`: replays the solver calls of Python's search
+`lake exe airlean-test symbenum [--cadical PATH] [--check-tables]`: replays the solver calls of Python's search
 (`airlean/symb/solver.py`) on `AIRLean.Symb.Search.Solver` (`Symb/Enum.lean`), for the
 differential test `tests/lean/test_lean_symb_enum.py`. Input on stdin, one item per line:
 

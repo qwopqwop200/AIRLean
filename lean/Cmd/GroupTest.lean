@@ -5,7 +5,7 @@ import AIRLean.Sem.GroupEval
 namespace AIRLean.Cmd.GroupTest
 
 /-!
-`lake exe grouptest`: tests of the threadgroup scheduler (`AIRLean.Sem.Group`) with stub threads,
+`lake exe airlean-test grouptest`: tests of the threadgroup scheduler (`AIRLean.Sem.Group`) with stub threads,
 driven by `tests/lean/test_lean_group.py`.
 
 * `grouptest check`: runs the scenarios below, one line `ok NAME` or `FAIL NAME: why` each.

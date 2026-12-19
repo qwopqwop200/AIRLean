@@ -1,4 +1,4 @@
-"""Tests for aliasing and donated-buffer metamorphic relations (#44 / C2)."""
+"""Tests for aliasing and donated-buffer metamorphic relations."""
 from __future__ import annotations
 
 import ast

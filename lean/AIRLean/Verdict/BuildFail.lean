@@ -2,7 +2,7 @@ import Lean.Data.Json
 import AIRLean.Verdict.Observed
 
 /-!
-# Kernel build-failure verdict rules (B4)
+# Kernel build-failure verdict rules
 
 Decides the tier of a recorded Metal library, function, or compute-pipeline creation failure
 (`phase = "build-failed"` in `<rec>.meta.jsonl`):

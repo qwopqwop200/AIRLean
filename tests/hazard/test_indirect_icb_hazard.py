@@ -1,4 +1,4 @@
-"""Tests for E6: indirect dispatch args, indirect ICB range buffer, and ICB blit ordering hazards."""
+"""Tests for indirect dispatch args, indirect ICB range buffer, and ICB blit ordering hazards."""
 from __future__ import annotations
 
 import os

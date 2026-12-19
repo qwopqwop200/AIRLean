@@ -12,7 +12,7 @@ SIMD/quad collective) or exits. When every live thread is blocked:
      the barrier epoch advances. Waiting at different barrier instructions is reported as
      barrier-divergence. Exited threads never block barriers (Apple silicon semantics).
 
-Tiers (zero-false-positive policy): a finding is DEFINITE only when nothing in its witness is
+Tiers: a finding is DEFINITE only when nothing in its witness is
 tainted, i.e. depends on generated/unknown data (buffers without valid data, missing
 function constants, values read out of bounds, poison that was already reported, values
 computed under a tainted branch until its immediate post-dominator, memory that a write under

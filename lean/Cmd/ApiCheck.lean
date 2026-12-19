@@ -6,7 +6,7 @@ import AIRLean.Verdict.Seal
 namespace AIRLean.Cmd.ApiCheck
 
 /-!
-`lake exe apicheck`: the Metal API rules (`AIRLean.ApiRules`) on tables of recorded events, one
+`lake exe airlean-bin apicheck`: the Metal API rules (`AIRLean.ApiRules`) on tables of recorded events, one
 JSON object per input line (written by `apicheck.table`), one JSON object per output line.
 
 Input keys, each optional (`null` = unknown):

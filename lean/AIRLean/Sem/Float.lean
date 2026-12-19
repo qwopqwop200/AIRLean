@@ -12,7 +12,7 @@ of a `UInt64` (`Val.flt k bits`). Two layers:
    operation computes the exact result, or a mantissa with enough bits and a sticky bit, and
    hands it to one rounding function (`roundE`). They cover the formats with at most 24
    significand bits (binary16, bfloat16, binary32); binary64 arithmetic uses the specification
-   (`Sem.FloatSpec`) directly, which is slower but needs no proof. `lake exe floatcheck --self`
+   (`Sem.FloatSpec`) directly, which is slower but needs no proof. `lake exe airlean-test floatcheck --self`
    compares the core with the specification (exhaustively for 16-bit inputs of unary operations,
    on random and edge operands otherwise); `Sem.FloatProof` and the files after it prove every
    core operation equal to it on every input bit pattern.
@@ -780,7 +780,7 @@ def math2 (nm : String) (x y : _root_.Float) : Option _root_.Float :=
 
 /-- `fp.fract`: `fmin(x - floor(x), the largest value below 1)` in format `k`, the difference
 rounded to `k` before the `fmin`, a zero result `+0`.
-MEASURED on M4 Pro (`research/probes/fp.py` `fract_mix_sign`): bit-exact for `air.fract.f32` on
+MEASURED on M4 Pro (`eval/research/probes/fp.py` `fract_mix_sign`): bit-exact for `air.fract.f32` on
 all inputs (with fp32 FTZ) and for `air.fract.f16` on all 63,486 finite half values; `air.fract.f16`
 on inf/NaN differs between safe and fast math (`call fast half @air.fract.f16` returns `0x3bff`)
 and `air.fast_fract.f32` omits the `0x3f7fffff` clamp, so those stay approximate. -/
@@ -799,7 +799,7 @@ def fractR (k : FKind) (ftz : Bool) (a : UInt64) : FRes :=
   let approx := k == .double || (k == .half && (isInf k a || isNaN k a))
   ⟨fract k ftz a, approx⟩
 
-/-- `mix(x, y, a)` as the GPU computes it (MEASURED on M4 Pro, `research/probes/fp.py`
+/-- `mix(x, y, a)` as the GPU computes it (MEASURED on M4 Pro, `eval/research/probes/fp.py`
 `fract_mix_sign`): two FMAs `fma(a, y, fma(-a, x, x))` for float, half and bfloat (0 mismatches
 across 20k edge+random triples in safe and fast math). `double` stays approximate. -/
 def mix (k : FKind) (ftz : Bool) (x y a : UInt64) : FRes :=

@@ -1,4 +1,4 @@
-"""`airlean prove` (airlean/prove.py, lean/ProveCheck.lean, docs/prove.md).
+"""`airlean prove` (airlean/prove.py, lean/Cmd/ProveCheck.lean, docs/analyses.md#prove-mode-airlean-prove).
 
 The examples give their documented answers; kernels built to fool the prover (a race, barriers
 in divergent control flow, a counterexample only the solver finds, a wrong float spec, a spec
