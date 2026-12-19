@@ -1,7 +1,0 @@
-mlx 0.33.0.dev20261210+b38ebf4
-(1, 16): CPU quantize raises: [reshape] Cannot reshape array of size 16 into shape (0,4,8).; CPU dequantize raises: [reshape] Cannot reshape array of size 2 into shape (0,4).
-(3, 48): CPU quantize raises: [reshape] Cannot reshape array of size 144 into shape (4,4,8).; CPU dequantize raises: [reshape] Cannot reshape array of size 18 into shape (4,4).
-(2, 48): CPU quantize equal to the GPU; CPU dequantize equal to the GPU
-observed: shapes the CPU stream rejects: [(1, 16), (3, 48)]
-expected: the CPU stream quantizes and dequantizes every shape the GPU stream accepts
-REPRODUCED

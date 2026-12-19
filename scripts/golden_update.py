@@ -7,7 +7,7 @@
     python scripts/golden_update.py --reports          # the report texts in tests/golden/report/
 
 Prints each case whose snapshot changed and how. A changed verdict must be explained: a line
-under "Changes to findings" in CHANGELOG.md (and a BUGS.md section C row for a removed false
+in the PR / GitHub Release notes (and a BUGS.md section C row for a removed false
 positive).
 """
 from __future__ import annotations
@@ -67,7 +67,7 @@ def main(argv=None) -> int:
             changed += bool(changes)
             print(f"{name}: " + ("unchanged" if not changes else "changed\n  " + "\n  ".join(changes)))
     if changed:
-        print(f"{changed} snapshot(s) changed: explain each under 'Changes to findings' in CHANGELOG.md")
+        print(f"{changed} snapshot(s) changed: explain each in the PR / GitHub Release notes")
     return 1 if failed else 0
 
 

@@ -1,4 +1,0 @@
-# python -m airlean.hazard on a recording of: repro_solve_tri 2048 2049 (llama.cpp b13115; snapshots off, launch geometry only)
-trace: {'processes': 1, 'command_buffers': 3, 'encoders': 3, 'concurrent_encoders': 2, 'dispatches': 2, 'blits': 1, 'barriers': 0, 'fence_waits': 0, 'signals': 0, 'waits': 0, 'untracked_buffers': 0, 'failed_command_buffers': 0}
-[DEFINITE] launch-limit in kernel_solve_tri_f32: threadgroup memory 0 static + 66560 dynamic = 66560 bytes exceeds maxThreadgroupMemoryLength (32768); MEASURED on Apple M4: bytes past 64 KiB are not kept (wrong results, no error)
-[SUSPECT] launch-limit in kernel_solve_tri_f32: threadgroup memory 0 static + 65536 dynamic = 65536 bytes exceeds maxThreadgroupMemoryLength (32768); MEASURED on Apple M4: up to 64 KiB still works, so this is a portability violation, not an observed failure

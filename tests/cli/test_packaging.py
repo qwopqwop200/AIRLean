@@ -119,15 +119,11 @@ def test_wheel_holds_every_package_file(tmp_path):
 
 
 def test_version_synced_across_metadata():
-    """pyproject.toml, lean/lakefile.toml, and CHANGELOG.md share one version."""
-    import re
+    """pyproject.toml and lean/lakefile.toml share one version."""
     import tomllib
     pyproject = tomllib.loads((REPO / "pyproject.toml").read_text())["project"]["version"]
     lakefile = tomllib.loads((REPO / "lean" / "lakefile.toml").read_text())["version"]
-    chg_versions = [v for v in re.findall(r"^##\s+(\S+)\s*$", (REPO / "CHANGELOG.md").read_text(), re.M)
-                    if v.lower() != "unreleased"]
-    assert chg_versions
-    assert pyproject == lakefile == chg_versions[0]
+    assert pyproject == lakefile
 
 
 def test_bundled_demo_examples_match_repo():

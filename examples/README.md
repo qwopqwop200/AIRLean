@@ -75,13 +75,12 @@ airlean kernel --spec examples/shader_project/launch_bug.json --no-gpu
 airlean kernel --spec examples/shader_project/launch_fixed.json --no-gpu
 ```
 
-## GitHub Action PR-mode example (`github-action/`)
+## GitHub Action PR-mode example
 
-[examples/github-action/airlean-pr.yml](github-action/airlean-pr.yml) shows end-to-end PR mode
-on free GitHub-hosted `macos-latest` runners using `qwopqwop200/AIRLean@v1` alone: wheel install
-by default, offline `mode: kernel` Lean verification, baseline save on `push`, and baseline
-restore + `airlean diff` on `pull_request` (with optional SARIF upload). See
-[examples/github-action/README.md](github-action/README.md).
+The GitHub Action and its drop-in PR-mode workflow live in the companion
+[qwopqwop200/airlean-action](https://github.com/qwopqwop200/airlean-action) repository
+(`uses: qwopqwop200/airlean-action@v1`; see
+[examples/airlean-pr.yml](https://github.com/qwopqwop200/airlean-action/blob/main/examples/airlean-pr.yml)).
 
 ## Native project recipes (`native/`)
 

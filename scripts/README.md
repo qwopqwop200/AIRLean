@@ -21,7 +21,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 
 | Script | Purpose |
 |---|---|
-| [golden_update.py](golden_update.py) | Refreshes GPU-free golden verdict snapshots in `tests/golden/` (and report text snapshots with `--reports`); requires an entry under "Changes to findings" in [CHANGELOG.md](../CHANGELOG.md) |
+| [golden_update.py](golden_update.py) | Refreshes GPU-free golden verdict snapshots in `tests/golden/` (and report text snapshots with `--reports`); note intentional verdict changes in the PR / [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) |
 | [gpu_gate.sh](gpu_gate.sh), [gpu_gate.py](gpu_gate.py) | Compares or updates (`--update`) GPU gate golden snapshots for bench bug cases and controls in `tests/golden/gpu/` and `bugdb/` |
 | [ledger.py](ledger.py) | Runs and compares/updates (`--update`) the real-recording inference verdict ledger (`tests/golden/ledger.json`) across MLX, PyTorch MPS, and llama.cpp |
 | [fp_sweep/](fp_sweep/run.py) | False-positive sweep running `airlean check --json` across small real MLX (`mlx_lm.py`, `mlx_ops.py`, `mlx_train.py`), PyTorch MPS (`torch_compile.py`, `torch_ops.py`, `torch_train.py`), and llama.cpp workloads |

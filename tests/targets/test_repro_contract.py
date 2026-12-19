@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -17,7 +16,6 @@ from airlean.repro.contract import DRY_ENV, DRY_LINE
 from airlean.tools import versions
 
 ROOT = Path(__file__).resolve().parents[2]
-REPROS = sorted(ROOT.glob("triage/*/repro.py"))
 CONTRACT = "airlean.repro.contract"
 
 
@@ -53,34 +51,45 @@ def _guarded_import(node) -> bool:
             and ast.unparse(h.body[-1]) == "sys.exit(2)")
 
 
-def test_every_repro_imports_the_contract_first():
-    assert len(REPROS) > 10
-    bad = {p.parent.name: b for p in REPROS if (b := _contract_first(p))}
-    assert not bad
+_SAMPLE_REPRO = """\"\"\"Sample standalone repro following airlean.repro.contract.\"\"\"
+import sys
+try:
+    from airlean.repro.contract import cannot_run, need, reproduced
+except ImportError as e:
+    print(f"CANNOT RUN: {e}")
+    sys.exit(2)
+
+reproduced(True, observed="x=1", expected="x=0")
+"""
+
+
+def test_contract_first_checker_accepts_guarded_and_rejects_unguarded(tmp_path):
+    good = tmp_path / "good.py"
+    good.write_text(_SAMPLE_REPRO)
+    assert _contract_first(good) == []
+    bad = tmp_path / "bad.py"
+    bad.write_text("import mlx.core as mx\n")
+    assert _contract_first(bad) != []
 
 
 def test_a_repro_outside_the_checkout_exits_2(tmp_path):
     """Copied elsewhere and run isolated (-I -S: no PYTHONPATH, no site-packages, so no editable
     install of AIRLean), the contract import fails: the repro says CANNOT RUN and exits 2, not 1
     from the uncaught ImportError. (The dry-run variable keeps the GPU out if it did import.)"""
-    src = ROOT / "triage" / "mlx-gather-qmm-sorted-broadcast-x" / "repro.py"
     f = tmp_path / "a" / "b" / "repro.py"
     f.parent.mkdir(parents=True)
-    f.write_text(src.read_text())
+    f.write_text(_SAMPLE_REPRO)
     r = subprocess.run([sys.executable, "-I", "-S", str(f)], capture_output=True, text=True, cwd=tmp_path,
                        env=dict(os.environ, **{DRY_ENV: "1"}), timeout=60)
     assert (r.returncode, r.stdout) == (2, "CANNOT RUN: No module named 'airlean'\n"), r.stderr
 
 
-def test_every_repro_dry_run_exits_2():
-    env = dict(os.environ, **{DRY_ENV: "1"})
-
-    def dry(p):
-        r = subprocess.run([sys.executable, str(p)], capture_output=True, text=True, env=env, timeout=60)
-        return p.parent.name, r.returncode, r.stdout.strip()
-    with ThreadPoolExecutor(8) as ex:
-        bad = [r for r in ex.map(dry, REPROS) if r[1:] != (2, DRY_LINE)]
-    assert not bad
+def test_repro_dry_run_exits_2(tmp_path):
+    f = tmp_path / "repro.py"
+    f.write_text(_SAMPLE_REPRO)
+    env = dict(os.environ, PYTHONPATH=str(ROOT), **{DRY_ENV: "1"})
+    r = subprocess.run([sys.executable, str(f)], capture_output=True, text=True, env=env, timeout=60)
+    assert (r.returncode, r.stdout.strip()) == (2, DRY_LINE)
 
 
 @pytest.mark.parametrize("body, code, line", [

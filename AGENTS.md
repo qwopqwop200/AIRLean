@@ -57,7 +57,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `lean/AIRLean/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`) and proofs |
 | `tests/` | unit, golden and GPU tests; `tests/*_ref*` and `tests/*_reference.py` are the old Python engines, kept only as test references |
 | `docs/` | user and contributor docs; [docs/README.md](docs/README.md) is the index |
-| `triage/`, `BUGS.md` | repros and the list of bugs that are public upstream |
+| `BUGS.md` | public upstream bug list (standalone repros live in `qwopqwop200/AIRLean-bugs`) |
 
 ## Rules
 
@@ -70,7 +70,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
   running on `airlean.leanstageb`).
 - A change that moves a verdict fails `tests/core/test_golden.py`. Refresh a snapshot only when the
   move is intended (`python scripts/golden_update.py CASE`; GPU gate: `scripts/gpu_gate.sh CASE
-  --update`) and add a line to "Changes to findings" in [CHANGELOG.md](CHANGELOG.md).
+  --update`) and note the change in the release notes (GitHub Releases).
 
 **Lean**
 - No `sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`,
@@ -83,7 +83,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 **Bugs in other projects**
 - Do not name or describe a library bug that is not yet public upstream in any committed file,
   commit message, test, issue or pull request. Its material belongs in the private bug root
-  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` or `triage/`; see CONTRIBUTING.md, "Publishing a
+  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` or `AIRLean-bugs`; see CONTRIBUTING.md, "Publishing a
   bug".
 - A bug enters `BUGS.md` only after the checks in [docs/findings.md](docs/findings.md)
   ("Confirming a new finding").

@@ -163,7 +163,7 @@ airlean analyze run.jsonl --report report.md
   `.metal` files ([docs/custom-kernels.md](docs/custom-kernels.md)).
 - **Python API & pytest:** use `airlean.check(fn, ...)`, `with airlean.capture():`, or
   `pytest --airlean` ([docs/api.md](docs/api.md)).
-- **CI / GitHub Action:** [`action.yml`](action.yml) supports `check`, `kernel`, `pytest`, and
+- **CI / GitHub Action:** [`qwopqwop200/airlean-action`](https://github.com/qwopqwop200/airlean-action) supports `check`, `kernel`, `pytest`, and
   `osv` modes ([docs/usage.md](docs/usage.md#github-action); free hosted macOS runners automatically
   degrade to `--no-gpu`, while full GPU replay runs locally on an Apple Silicon Mac).
 - **Exit codes & output:** `0` no finding at the `--fail-on` tiers (check the coverage block), `1` finding, `2` usage error, `3` untrusted
@@ -308,7 +308,7 @@ Full index in [docs/README.md](docs/README.md). Key pages:
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proof guarantees |
 | [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
 | [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |
-| [BUGS.md](BUGS.md), [CHANGELOG.md](CHANGELOG.md) | 49-bug ledger and release/verdict history |
+| [BUGS.md](BUGS.md), [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) | 49-bug ledger and release/verdict history |
 
 ## Contributing & license
 

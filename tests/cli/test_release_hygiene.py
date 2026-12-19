@@ -74,9 +74,8 @@ PINNED = re.compile(r"[\w.-]+/[\w./-]+@[0-9a-f]{40}")
 
 
 def test_workflow_actions_are_pinned_by_sha():
-    files = [*(REPO / ".github" / "workflows").glob("*.y*ml"), REPO / "action.yml"]
+    files = list((REPO / ".github" / "workflows").glob("*.y*ml"))
     uses = [(p.name, ref, rest) for p in files for ref, rest in USES.findall(p.read_text())]
-    assert any(name == "action.yml" for name, _, _ in uses)
     assert len(uses) >= 5
     bad = [f"{name}: {ref}" for name, ref, rest in uses
            if not ref.startswith("./") and not (PINNED.fullmatch(ref) and re.match(r"\s+#\s*v\d", rest))]
