@@ -283,7 +283,12 @@ def main(argv=None) -> int:
     print(f"environment: {json.dumps(bench.manifest())}", flush=True)
     from airlean import leanexe
     if leanexe.lake():          # the Lean deciders, current (airlean.leanexe; as `setup --lean`)
-        leanexe.build(tuple(leanexe.EXES), capture_output=True)
+        r = leanexe.build(tuple(leanexe.EXES), capture_output=True)
+        if r.returncode != 0:
+            print(f"gpu_gate: lake build failed (exit {r.returncode})", file=sys.stderr)
+            if r.stderr:
+                print(r.stderr[-2000:], file=sys.stderr)
+            return 4
     failed, differ, flip_rows = [], [], []
     for c in sel:
         name = file_name(c.id)

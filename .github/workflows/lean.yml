@@ -3,9 +3,9 @@ name: Lean
 on:
   push:
     branches: [main]
-    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", "scripts/lean_mutants.py", ".github/workflows/lean.yml"]
+    paths: ["lean/**", "airlean/leanexe.py", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", "scripts/lean_mutants.py", ".github/workflows/lean.yml"]
   pull_request:
-    paths: ["lean/**", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", "scripts/lean_mutants.py", ".github/workflows/lean.yml"]
+    paths: ["lean/**", "airlean/leanexe.py", "scripts/lean_forbidden.py", "scripts/lean_interp_crosscheck.py", "scripts/lean_mutants.py", ".github/workflows/lean.yml"]
   schedule:
     - cron: "0 4 * * 0"
   workflow_dispatch:

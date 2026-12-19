@@ -1,13 +1,10 @@
 """Coverage-gap families (airlean/fuzz/ops_cov_torch.py, ops_cov_mlx.py): generators build valid
 cases, the references are self-consistent, the CPU backend passes the checks, the known-bug
 table and the metamorphic relations cover the new ops. CPU only."""
-import os
-import sys
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from airlean.fuzz import dtypes as D  # noqa: E402
 from airlean.fuzz import metamorphic as M  # noqa: E402

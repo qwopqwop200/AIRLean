@@ -1,13 +1,11 @@
 """Tests for airlean.fuzz (tolerance policy, references, detector sanity, triage tiers)."""
 import math
 import os
-import sys
 from dataclasses import replace
 
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from airlean.fuzz import dtypes as D  # noqa: E402
 from airlean.fuzz import refmath  # noqa: E402
