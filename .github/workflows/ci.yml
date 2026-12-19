@@ -81,10 +81,10 @@ jobs:
       matrix:
         python: ["3.11", "3.13"]
         shard:
-          - name: core
-            paths: "tests/cli tests/core tests/fuzz tests/hazard tests/recorder tests/targets"
+          - name: core-symb
+            paths: "tests/cli tests/core tests/fuzz tests/hazard tests/recorder tests/symb tests/targets"
           - name: lean-sem
-            paths: "tests/lean tests/sem tests/symb"
+            paths: "tests/lean tests/sem"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
