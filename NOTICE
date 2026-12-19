@@ -61,7 +61,7 @@ Third-party material included in this repository
    saved with TORCH_LOGS=output_code. Short excerpts of PyTorch's c10/metal sources are also
    quoted in AIRLean-bugs torch-*/NOTES.md and repro programs (for example the remainder and
    gammainc probes). Copyright holders as in item 2.
-   Full license text: LICENSES/PyTorch-BSD-3-Clause.txt
+   Full license text: see Appendix (PyTorch — BSD 3-Clause License) below.
 
 6. README banner font outlines (Bitstream Vera License)
    docs/assets/airlean-banner.svg uses DejaVu Sans Mono lettering converted to vector outlines.
@@ -70,7 +70,7 @@ Licence review (2026-12-13)
 ---------------------------
 Every tracked file was searched for third-party code: copyright and license strings,
 "copied/adapted/vendored" remarks, patches and diffs, Metal and C sources, and Rust files, in
-airlean/, tests/ (including tests/fixtures/), examples/, scripts/, research/, triage/, lean/
+airlean/, tests/ (including tests/fixtures/), examples/, scripts/, eval/, lean/
 and docs/. The items above are the complete list. The MIT, BSD 3-Clause and Apache-2.0
 licences permit redistribution in an Apache-2.0 project when their notices are kept;
 no GPL or other copyleft code is included. The PyTorch sources in
@@ -108,7 +108,7 @@ committed to this repository or included in the sdist):
    `airlean/_lean/licenses/Lean-LICENSES`.
 
 2. CaDiCaL SAT solver (`airlean/_lean/bin/cadical`, MIT License)
-   Shipped for Stage C symbolic verification (`airlean-symb`) from the Lean 4 toolchain.
+   Shipped for Stage C symbolic verification (`symbcheck`) from the Lean 4 toolchain.
    Full license text: see Appendix (CaDiCaL — MIT License) below (this NOTICE is also shipped in `airlean/_lean/licenses/NOTICE`).
 
 

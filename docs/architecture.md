@@ -32,12 +32,13 @@ it: stage D and the random kernels of [apple-gpu.md](apple-gpu.md) 4.11).
 ## Python searches, Lean decides
 
 Python records the program, finds candidate findings, runs the GPU and gathers observations.
-`lean/lakefile.toml` defines 23 Lean executables (12 runtime targets built by default and bundled
-in the macOS arm64 wheel, located and checked by `airlean/leanexe.py`; 8 of those write verdict
-seal records to `AIRLEAN_SEAL_LOG`, plus 11 auxiliary test/diagnostic executables). Every CONFIRMED
-or DEFINITE finding is decided by one of the 12 runtime Lean 4 executables. There is no Python form
+`lean/lakefile.toml` builds two multicall Lean 4 binaries: `airlean-bin` (built by default and
+bundled in the macOS arm64 wheel, hosting the 12 runtime deciders exposed via shims and checked by
+`airlean/leanexe.py`; 8 of those write verdict seal records to `AIRLEAN_SEAL_LOG`) and
+`airlean-test` (hosting 11 auxiliary test/diagnostic subcommands). Every CONFIRMED
+or DEFINITE finding is decided by one of the 12 runtime Lean 4 deciders. There is no Python form
 of those rules and no switch: a finding no executable decides is SUSPECT, and a missing or stale
-executable stops the run with exit 4 ([exit-codes.md](usage.md#exit-codes)). Every `run_pipeline` run and
+executable stops the run with exit 4 ([usage.md#exit-codes](usage.md#exit-codes)). Every `run_pipeline` run and
 every non-pipeline confirmation path (`large-stride`, `targets.triage`, `ggml_audit`, `random-ops`,
 `layout-mismatch`, `bench.run_fixture`, `export.interpreter`) verifies verdict seal records
 (`AIRLEAN_SEAL_LOG`, `Verdict/Seal.lean`) so forged or unsealed CONFIRMED/DEFINITE findings are
@@ -121,7 +122,7 @@ Both go through `analyze.run_pipeline`.
 ```
 
 Outside `check` and `analyze`, Lean also decides `airlean nan-origin` and `analyze --precision`
-(`nancheck`), `airlean fuzz` (`fuzzcheck` and the fuzz gate of `verdictcheck`),
+(`nancheck`), `airlean dev fuzz` (`fuzzcheck` and the fuzz gate of `verdictcheck`),
 `python -m airlean.overflow` (`overflowcheck`) and `airlean prove` (`proveCheck`).
 
 ## Module map
@@ -150,10 +151,10 @@ Analysis:
 | `airlean/sampling.py`, `airlean/runopts.py`, `airlean/findtext.py` | Stage B's threadgroup sample; the run options and result (plain data); the message texts the finder and the test reference share. |
 | `airlean/monitorlean.py` | Writes a launch as a launch directory and asks `monitorcheck` for the tiers of its DEFINITE findings. |
 | `airlean/verify.py` | Witness certificates (`--witness`, `airlean verify`) and the witness replay of stage B findings by `airlean-check`. |
-| `airlean/symb/` | Stage C's drivers: Lean searches and proves (`leaneval --symb`); Python writes the launch and turns the answer into findings. `bv.py` holds the terms size-mode contracts are written in ([symbolic.md](analyses.md#symbolic-execution-stage-c-airleansymb)). |
+| `airlean/symb/` | Stage C's drivers: Lean searches and proves (`leaneval --symb`); Python writes the launch and turns the answer into findings. `bv.py` holds the terms size-mode contracts are written in ([analyses.md#symbolic-mode](analyses.md#symbolic-execution-stage-c-airleansymb)). |
 | `airlean/diffexec.py` | Stage D: the GPU's output against Lean's reference run on the same AIR (`gpu-interp-mismatch`). |
 | `airlean/hazard/` | Inter-dispatch checks on the events file. `trace` (the events model), `lean` (asks `hazardcheck`, which builds the ordering, enumerates the unordered pairs and decides every tier), `access` (access sets from `leaneval`, conflicts), `bindings` (binding modes from the AIR), `races`, `host`, `launch`, `gpu_error`, `unwritten`, `order` (`Pair` dataclass shared by the ordering and performance notes), `replay` (GPU confirmation in a worker process). |
-| `airlean/apicheck.py`, `airlean/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/ApiCheck.lean`); the live validation run. |
+| `airlean/apicheck.py`, `airlean/live.py` | Metal API findings from the events and the API validation layer, decided by `apicheck` (`lean/Cmd/ApiCheck.lean`); the live validation run. |
 | `airlean/air/compile.py`, `airlean/air/lint.py`, `airlean/air/matrix.py` | `xcrun metal` wrapper (MSL to `.ll`, one function's AIR out of a metallib, `.ll` back to a metallib); the float-CAS lint and barrier-uniformity leads, both decided by `verdictcheck`; AIR opcode/intrinsic coverage matrix. |
 | `airlean/airinfo.py` | What a kernel's AIR declares, asked of `verdictcheck`. Python parses no AIR. |
 | `airlean/verdict.py`, `airlean/observed.py`, `airlean/seal.py` | Requests to `verdictcheck`: tier guards, preview gate, known-bug labels, stage A and D tiers, selections, CONFIRMED verdicts from GPU observations, and per-run seal log management (`AIRLEAN_SEAL_LOG`) + verification via `verdictcheck` (`verify_seals`, raising `ToolError`/exit 4 on unsealed findings). |
@@ -162,8 +163,8 @@ Analysis:
 | `airlean/findings.py`, `airlean/bugdb.py` | Tier guards, preview gate, grouping, advice, known-bug database loader and matcher. |
 | `airlean/covcheck.py` | The per-launch facts of the coverage block, counted by `coveragecheck`. |
 | `airlean/nan.py`, `airlean/precision.py`, `airlean/nanlean.py` | `airlean nan-origin` and `analyze --precision`; their searches run in `leaneval --births` / `--precision` and `nancheck` decides. |
-| `airlean/overflow.py` | `python -m airlean.overflow`: the 32-bit index overflow analysis, run by `overflowcheck` ([overflow.md](analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow)). |
-| `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([prove.md](analyses.md#prove-mode-airlean-prove)). |
+| `airlean/overflow.py` | `python -m airlean.overflow`: the 32-bit index overflow analysis, run by `overflowcheck` ([analyses.md#overflow](analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow)). |
+| `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)). |
 | `airlean/leanexe.py` | Finds each Lean executable and checks it is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, executables and `libleanshared.dylib`); keeps one process per executable per run. |
 | `airlean/cache.py`, `airlean/journal.py`, `airlean/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
 | `airlean/canary.py`, `airlean/assumptions.py`, `airlean/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
@@ -177,10 +178,10 @@ Commands, integrations and evaluation:
 | `airlean/diff.py`, `airlean/shard.py`, `airlean/stream.py`, `airlean/osv.py`, `airlean/diagnostics.py` | Findings diffing (`airlean diff`), sharded analysis and merging (`--shard`, `airlean merge`), rotated-segment streaming (`airlean stream`), OSV 1.6.0 export/check (`airlean osv`), and non-tiered operational diagnostics (`airlean diagnose`). |
 | `airlean/kernel.py`, `export.py`, `explain.py`, `patch.py`, `perf.py` | The commands `kernel`, `export`, `explain` (`--patch`) and `perf`. |
 | `airlean/api.py`, `airlean/client.py`, `airlean/pytest_plugin.py` | The Python API and the pytest plugin ([api.md](api.md)). |
-| `airlean/fuzz/` | API-level differential fuzzer (float64 reference, boundary sizes, special values, non-contiguous views, minimisation, fresh-process repro); `driver.py` (`airlean fuzz`), `sanitize.py` (`airlean fuzzsan`). Its value verdicts are `fuzzcheck`'s. |
+| `airlean/fuzz/` | API-level differential fuzzer (float64 reference, boundary sizes, special values, non-contiguous views, minimisation, fresh-process repro); `driver.py` (`airlean dev fuzz`), `sanitize.py` (`airlean dev fuzzsan`). Its value verdicts are `fuzzcheck`'s. |
 | `airlean/targets/` | Drivers for other targets (Inductor, MLX JIT, models) and the ggml audit. |
-| `airlean/hunt/` | `airlean hunt`: library builds, fix verification, bisection, version differential. |
-| `airlean/repro/`, `airlean/workloads/` | User-level reproductions of the bugs found; known-bug regression workloads (`airlean regress`). |
+| `airlean/hunt/` | `airlean dev hunt`: library builds, fix verification, bisection, version differential. |
+| `airlean/repro/`, `airlean/workloads/` | User-level reproductions of the bugs found; known-bug regression workloads (`airlean dev regress`). |
 | `airlean/bench.py`, `airlean/bench_hist.py`, `airlean/coverage.py` | The re-detection benchmark, held-out historical benchmark, and kernel coverage ([benchmark.md](benchmark.md)). |
 | `airlean/paths.py`, `airlean/loadwait.py` | The output layout (`out/recordings`, `out/cache`, `out/results`); the load limit of long runs. |
 | `lean/` | The proofs, the Lean model of AIR (parser, evaluator, threadgroup scheduler, taint monitor, recording reader) and the executables ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
@@ -189,10 +190,10 @@ Test references (in `tests/`, not in the package; nothing in `airlean` imports t
 
 | Path | Role |
 |---|---|
-| `tests/sem_ref/` | The Python AIR interpreter (`machine.py` scheduler, memory and race checks; `compile.py` instructions; `intrinsics.py`; `fp.py` bit-exact float arithmetic). The differential reference of the Lean finder ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)). |
+| `tests/sem_ref/` | The Python AIR interpreter (`machine.py` scheduler, memory and race checks; `compile.py` instructions; `intrinsics.py`; `fp.py` bit-exact float arithmetic). The differential reference of the Lean finder ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)). |
 | `tests/air_ref/` | The Python AIR parser, the reference Lean's parser is tested against (`tests/lean/test_lean_parse.py`). |
 | `tests/symb_ref/`, `tests/*_ref.py` | References of stage C and of the other analyses Lean runs. |
-| `tests/leandiff.py` | Differential cases between the interpreter and the Lean evaluator ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)). |
+| `tests/leandiff.py` | Differential cases between the interpreter and the Lean evaluator ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)). |
 
 ## Stage B semantics in brief
 
@@ -308,15 +309,15 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 | A-FP | safe-mode float arithmetic is correctly rounded; math functions are within the specification's accuracy table | specification, GPU differential tests |
 | A-SAME | the analysed AIR is the AIR that runs | extracted from the shipped metallib; captured source and options; the library manifest refuses a metallib changed since recording ([recording-format.md](recording-format.md)) |
 | A-LEAN | the Lean kernel, Lean core and the axioms `propext`, `Classical.choice`, `Quot.sound` are sound | Lean's small kernel; `lean/AxiomAudit.lean` shows no other axiom ([lean.md](lean.md#axioms)) |
-| A-LEANC | the Lean compiler and runtime run the executables as their definitions say | Lean's own tests; each executable's answers are compared with the interpreter's or with frozen expected answers ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator), `tests/lean/test_lean_*.py`) |
-| A-MODEL | the Lean model of AIR matches the hardware | as A-AIR, plus the Lean evaluator against the interpreter ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)) |
+| A-LEANC | the Lean compiler and runtime run the executables as their definitions say | Lean's own tests; each executable's answers are compared with the interpreter's or with frozen expected answers ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator), `tests/lean/test_lean_*.py`) |
+| A-MODEL | the Lean model of AIR matches the hardware | as A-AIR, plus the Lean evaluator against the interpreter ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)) |
 | A-JSON | Python hands Lean the observations faithfully | Lean reads recordings, certificates and `.ll` files itself where it can (`lean/AIRLean/Rec/`, `lean/AIRLean/IR/`); the JSON encodings are pinned by `tests/lean/test_lean_*.py` |
 | A-STALE | the executable that runs is built from the current Lean sources | `lake build --no-build` per executable; in the wheel, SHA-256 hashes of the shipped sources, executables and `libleanshared.dylib` |
 | A-BACK | Apple's AIR-to-machine-code translation preserves meaning | none: differential testing only (stage D, random kernels in [apple-gpu.md](apple-gpu.md) 4.11); where the GPU's result differs from the AIR's meaning, the evaluator models the measured behaviour ([apple-gpu.md](apple-gpu.md)) |
 
 ## Validation of the tool
 
-- **Known-bug regression** (`airlean regress`; GPU-free subset `tests/targets/test_regression_known.py`,
+- **Known-bug regression** (`airlean dev regress`; GPU-free subset `tests/targets/test_regression_known.py`,
   `tests/core/test_golden.py`): fixed upstream bugs are found on the buggy versions and disappear
   with the fixed kernels; negative controls stay clean.
 - **False-positive regression** (`tests/sem/test_regression_fp.py`): every false positive met so far.
@@ -329,9 +330,9 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 - **Per-run canaries** (`airlean/canary.py`): with the GPU on, planted out-of-bounds and ordering
   kernels (each paired with a clean twin) must be reported accurately, or the run says its
   self-check failed.
-- **User-level reproduction** (`airlean repro`): every bug shows a symptom through the public
+- **User-level reproduction** (`airlean dev repro`): every bug shows a symptom through the public
   API in a fresh process.
-- **Lean differential tests** ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator), `tests/lean/test_leandiff.py`,
+- **Lean differential tests** ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator), `tests/lean/test_leandiff.py`,
   `tests/lean/test_lean_*.py`): the Lean evaluator, parser, integer, float and memory semantics
   against the interpreter, and each decider against frozen expected answers.
 - **Lean re-check of the known findings** ([benchmark.md](benchmark.md#lean-re-check-of-the-known-findings)): the golden

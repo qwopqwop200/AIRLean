@@ -202,9 +202,8 @@ zero-extended (`narrowed`). If that proof fails, every value stays 64-bit.
 
 ### Evaluation
 
-`python -m airlean.symb.evaluate known|fp|sizes` reruns the evaluation (`airlean/symb/evaluate.py`;
-it needs the MLX recordings it names, and `known`/`sizes` also MLX HEAD's AIR in
-`out/cache/air/mlx-head/ll`, falling back to legacy `out/air/mlx-head/ll`).
+The historical evaluation results below were collected against MLX's shipped `mlx.metallib`
+and MLX HEAD's AIR in `out/cache/air/mlx-head/ll`.
 Run times depend on the machine and its load and are not quoted here.
 
 **Known bugs, all-threads mode, recorded launches** (`known`). "Buggy" is the AIR of the shipped
@@ -313,7 +312,7 @@ The answer is one of:
 | `UNKNOWN` | 3 | Not decided: an unsupported construct, a possible race, threads that wait at different barriers, the solver's time limit, or a solver model the concrete semantics does not confirm. Never a guess |
 
 Exit 2 is a usage error (a spec that does not parse or type-check, a `.metal` file that does not
-compile). Exit 4 is a tool failure: `proveCheck` (`lean/ProveCheck.lean`) is not built or is
+compile). Exit 4 is a tool failure: `proveCheck` (`lean/Cmd/ProveCheck.lean`) is not built or is
 stale (`airlean setup --lean` builds it; `airlean doctor` lists it), no CaDiCaL binary is found
 (wheel-bundled binary, `elan which cadical` in `lean/`, or `cadical` on `PATH`), or `proveCheck`
 gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal toolchain; an AIR
@@ -571,7 +570,7 @@ A summary line on stderr counts kernels, accesses, reports, hidden reports, unde
 kernels with errors and accesses Lean proved clean. `--json` writes one JSON object per analysed
 kernel (summary fields plus its `reports` array of SUSPECT reports).
 A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit 4
-([exit-codes.md](usage.md#exit-codes)).
+([usage.md#exit-codes](usage.md#exit-codes)).
 
 ### Lean decides
 
@@ -703,7 +702,7 @@ mask, the per-kernel work budget, and independence from earlier kernels.
 
 ### Confirming reports on the GPU: the large-stride family
 
-`airlean/fuzz/large_stride.py` (`airlean fuzz --lib mlx --oracle large-stride`, see
+`airlean/fuzz/large_stride.py` (`airlean dev fuzz --lib mlx --oracle large-stride`, see
 [developer.md](developer.md#large-stride-oracle-32-bit-index-overflow)) turns reports of this kind into
 CONFIRMED findings by running them on the GPU. Per op:
 

@@ -77,7 +77,7 @@ Before opening a pull request, verify:
   snapshots: `scripts/gpu_gate.sh CASE --update`) and add a line to "Changes to findings" under
   the next release's heading in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) (add an "Unreleased" section if
   there is none): the case, what moved, and why.
-- Keep `airlean regress` green: bug workloads must be found, controls must stay clean.
+- Keep `airlean dev regress` green: bug workloads must be found, controls must stay clean.
 - **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
   `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `admit`,
   `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, an `axiom`

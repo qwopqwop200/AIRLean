@@ -27,7 +27,7 @@ guards](#tier-guards-airleanfindingspy)); otherwise it is SUSPECT with `details.
 design](#suspect-by-design).
 
 Only CONFIRMED and DEFINITE findings count as bugs: they are printed by default and give exit
-status 1 ([exit-codes.md](usage.md#exit-codes); `--fail-on` chooses the tiers). SUSPECT findings are
+status 1 ([usage.md#exit-codes](usage.md#exit-codes); `--fail-on` chooses the tiers). SUSPECT findings are
 printed with `--all`.
 
 ## What to do with a finding
@@ -287,7 +287,7 @@ is in preview too.
 A checker leaves the preview table after it has shipped in one minor release with no
 CONFIRMED or DEFINITE finding, measured with `--preview`, on the controls (the regression
 controls and the benchmark's control cases) and on at least one library test suite (`airlean
-suite analyze`). The release notes say which checkers left preview, since their findings can
+dev suite analyze`). The release notes say which checkers left preview, since their findings can
 newly appear above SUSPECT. Tests: `tests/core/test_findings.py::test_preview_gate`.
 
 In preview now (`special-values` graduated after its rules moved into `fuzzcheck`, and
@@ -806,7 +806,7 @@ reproduced gets the `needs-repro` label.
 2. **Latest release:** install the latest release into a separate venv and run the same repro.
 3. **Fixed-kernel comparison:** replay the same recording with the fixed kernel (HEAD, or the
    upstream patch applied to the sources) and check that the finding disappears
-   (`airlean regress --fixed-air head`, `airlean upstream-check`). If it does not, it is a
+   (`airlean dev regress --fixed-air head`, `airlean dev upstream-check`). If it does not, it is a
    false positive or a different bug. If the kernel signature changed, say that the comparison
    is not possible.
 4. **Upstream search:** search issues and pull requests to see whether it is already known.
