@@ -37,7 +37,7 @@ if ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
   exit 1
 fi
 
-if run ruff uvx ruff check; then pass "ruff"; else fail "ruff"; fi
+if run ruff uv run --frozen --extra test ruff check; then pass "ruff"; else fail "ruff"; fi
 if run uv-lock uv lock --check; then pass "uv.lock"; else fail "uv.lock"; fi
 if run lean-forbidden python3 scripts/lean_forbidden.py lean; then
   pass "lean forbidden constructs"

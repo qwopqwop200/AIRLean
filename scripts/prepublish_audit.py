@@ -235,15 +235,6 @@ def read_archive_entries(p: Path) -> list[tuple[str, bytes]]:
     return out
 
 
-def read_archive_texts(p: Path) -> list[tuple[str, str]]:
-    """Return `[(member_name, text), ...]` for text members inside `.tar.gz`/`.tgz`/`.zip`/`.npz`."""
-    return [
-        (name, data.decode("utf-8", errors="replace"))
-        for name, data in read_archive_entries(p)
-        if b"\0" not in data[:8192]
-    ]
-
-
 def _scan_payload(rel: str, data: bytes) -> list:
     if b"\0" in data[:8192]:
         return scan_bytes(rel, data)

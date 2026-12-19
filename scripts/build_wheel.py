@@ -178,10 +178,10 @@ def rewrite_readme_for_pypi(text: str, ref: str) -> str:
         return bool(url) and not url.startswith(("http://", "https://", "mailto:", "#"))
 
     def _abs_link(url: str) -> str:
-        return f"{REPO_URL}/blob/{ref}/{url.lstrip('./')}" if _is_rel(url) else url
+        return f"{REPO_URL}/blob/{ref}/{url.removeprefix('./')}" if _is_rel(url) else url
 
     def _abs_raw(url: str) -> str:
-        return f"{RAW_URL}/{ref}/{url.lstrip('./')}" if _is_rel(url) else url
+        return f"{RAW_URL}/{ref}/{url.removeprefix('./')}" if _is_rel(url) else url
 
     # Markdown links/images: ![alt](url) or [text](url)
     def _md_sub(m: re.Match) -> str:
@@ -210,7 +210,11 @@ def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
                 continue
             data = zin.read(info.filename)
             mode = (info.external_attr >> 16) & 0o777
-            is_exec = bool(mode & 0o111) or "/_lean/bin/" in info.filename or info.filename.endswith(".sh")
+            is_exec = (
+                bool(mode & 0o111)
+                or ("/_lean/bin/" in info.filename and not info.filename.endswith(".airlean"))
+                or info.filename.endswith(".sh")
+            )
             entries.append((info.filename, data, 0o100755 if is_exec else 0o100644))
     record_rows = []
     with zipfile.ZipFile(tmp_out, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zout:

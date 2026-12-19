@@ -2,7 +2,7 @@
 at 0e5d86d3): the element types, the bytes compared, the aliasing order, the floor and
 Monte-Carlo tolerances, the caps and the merged-load model counts. Production asks verdictcheck
 (`stage_d`, lean/AIRLean/Verdict/StageD.lean), which reads the same bytes from files; this is
-the reference tests/test_lean_stage_d.py compares Lean's answers with.
+the reference tests/lean/test_lean_premises.py compares Lean's answers with.
 
 `answer` mirrors one `stage_d` request: the classification of run `a` (`classify`), the tainted
 bytes, the approximate path with run `b` and the perturbed runs `mc`, the caps, and the

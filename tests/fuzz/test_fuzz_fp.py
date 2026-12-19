@@ -11,7 +11,6 @@ import sys
 import numpy as np
 import pytest
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from airlean.fuzz import dtypes as D  # noqa: E402
 from airlean.fuzz.core import Case, compute_refs  # noqa: E402

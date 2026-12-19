@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Mutant testing for Lean verdict deciders and taint shadow rules (E3 / #81).
 
-    .venv/bin/python scripts/lean_mutants.py [--list] [--group verdict|shadow|all]
-                                             [--only NAME ...] [--json]
+    .venv/bin/python scripts/lean_mutants.py [--list] [--group verdict|shadow|deciders|all]
+                                             [--only NAME ...] [--proof-only] [--json]
 
 Mutates one rule at a time in `lean/AIRLean/Verdict/*.lean`, `lean/AIRLean/Sem/Shadow.lean`,
 and `lean/AIRLean/Sem/Rules.lean`, then rebuilds only the affected Lean target and runs its
@@ -53,7 +53,7 @@ VERDICT_TESTS = (
     "tests/core/test_seal.py",
     "tests/core/test_buildfail.py",
     "tests/sem/test_kernel_identity.py",
-    "tests/test_stage_a.py",
+    "tests/recorder/test_stage_a_d_textures.py",
     "tests/sem/test_diffexec.py",
 )
 

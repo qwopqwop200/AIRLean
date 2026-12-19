@@ -41,7 +41,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Lean executables
         # Lean decides every verdict, so every check needs them: elan with lean/lean-toolchain,
-        # lean/.lake cached, `lake build` (the proofs and every executable of airlean.leanexe.EXES)
+        # lean/.lake cached, `lake build` (the proofs and the airlean-bin multicall binary)
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
         env:
           LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
@@ -65,7 +65,8 @@ jobs:
             tests/lean/test_lean_fuzz.py tests/fuzz/test_fuzzcheck_op_coverage.py
           .venv-fuzz/bin/python -c '
           import json, sys
-          skips = json.load(open(sys.argv[1]))
+          with open(sys.argv[1], encoding="utf-8") as f:
+              skips = json.load(f)
           assert not skips, f"unexpected skips in fuzz FP guards: {skips}"
           ' "$skip_log"
           rm -rf "$skip_log" .venv-fuzz
