@@ -10,7 +10,7 @@ The scheduler (`Sem/Group.lean`) logs every access as a `Row` and prints it as a
 theorems are stated on. So `badU_nil_iff`: `accesscheck` prints no `u` line for the table exactly
 when `GroupSafe.TableSafe` holds, the hypothesis of `run_uniqueL` and `sched_indepL`.
 Not proved: printing and re-reading the text (`Row.line`, `AccessCheck.parseLine`, the hex value),
-tested by `tests/test_lean_group.py`.
+tested by `tests/lean/test_lean_group.py`.
 -/
 
 namespace AIRLean.Sem.Group

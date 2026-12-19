@@ -190,7 +190,7 @@ Test references (in `tests/`, not in the package; nothing in `airlean` imports t
 | Path | Role |
 |---|---|
 | `tests/sem_ref/` | The Python AIR interpreter (`machine.py` scheduler, memory and race checks; `compile.py` instructions; `intrinsics.py`; `fp.py` bit-exact float arithmetic). The differential reference of the Lean finder ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)). |
-| `tests/air_ref/` | The Python AIR parser, the reference Lean's parser is tested against (`tests/test_lean_parse.py`). |
+| `tests/air_ref/` | The Python AIR parser, the reference Lean's parser is tested against (`tests/lean/test_lean_parse.py`). |
 | `tests/symb_ref/`, `tests/*_ref.py` | References of stage C and of the other analyses Lean runs. |
 | `tests/leandiff.py` | Differential cases between the interpreter and the Lean evaluator ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)). |
 
@@ -302,25 +302,25 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 
 | Name | Assumption | Support |
 |---|---|---|
-| A-PARSE | Lean's parser reads `.ll` faithfully | agrees with the reference parser (`tests/air_ref`) on the test kernels and the cached AIR, and prints back to `.ll` that parses to the same module (`tests/test_lean_parse.py`) |
-| A-AIR | `air.*` semantics match the hardware | GPU differential tests (`tests/test_sem_gpu.py`, stage D), the MSL specification, the measurements of [apple-gpu.md](apple-gpu.md) |
+| A-PARSE | Lean's parser reads `.ll` faithfully | agrees with the reference parser (`tests/air_ref`) on the test kernels and the cached AIR, and prints back to `.ll` that parses to the same module (`tests/lean/test_lean_parse.py`) |
+| A-AIR | `air.*` semantics match the hardware | GPU differential tests (`tests/sem/test_sem_gpu.py`, stage D), the MSL specification, the measurements of [apple-gpu.md](apple-gpu.md) |
 | A-MEM | race-free kernels run sequentially consistently | specification 6.10.1; no formal Metal memory model is published |
 | A-FP | safe-mode float arithmetic is correctly rounded; math functions are within the specification's accuracy table | specification, GPU differential tests |
 | A-SAME | the analysed AIR is the AIR that runs | extracted from the shipped metallib; captured source and options; the library manifest refuses a metallib changed since recording ([recording-format.md](recording-format.md)) |
 | A-LEAN | the Lean kernel, Lean core and the axioms `propext`, `Classical.choice`, `Quot.sound` are sound | Lean's small kernel; `lean/AxiomAudit.lean` shows no other axiom ([lean.md](lean.md#axioms)) |
-| A-LEANC | the Lean compiler and runtime run the executables as their definitions say | Lean's own tests; each executable's answers are compared with the interpreter's or with frozen expected answers ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator), `tests/test_lean_*.py`) |
+| A-LEANC | the Lean compiler and runtime run the executables as their definitions say | Lean's own tests; each executable's answers are compared with the interpreter's or with frozen expected answers ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator), `tests/lean/test_lean_*.py`) |
 | A-MODEL | the Lean model of AIR matches the hardware | as A-AIR, plus the Lean evaluator against the interpreter ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)) |
-| A-JSON | Python hands Lean the observations faithfully | Lean reads recordings, certificates and `.ll` files itself where it can (`lean/AIRLean/Rec/`, `lean/AIRLean/IR/`); the JSON encodings are pinned by `tests/test_lean_*.py` |
+| A-JSON | Python hands Lean the observations faithfully | Lean reads recordings, certificates and `.ll` files itself where it can (`lean/AIRLean/Rec/`, `lean/AIRLean/IR/`); the JSON encodings are pinned by `tests/lean/test_lean_*.py` |
 | A-STALE | the executable that runs is built from the current Lean sources | `lake build --no-build` per executable; in the wheel, SHA-256 hashes of the shipped sources, executables and `libleanshared.dylib` |
 | A-BACK | Apple's AIR-to-machine-code translation preserves meaning | none: differential testing only (stage D, random kernels in [apple-gpu.md](apple-gpu.md) 4.11); where the GPU's result differs from the AIR's meaning, the evaluator models the measured behaviour ([apple-gpu.md](apple-gpu.md)) |
 
 ## Validation of the tool
 
-- **Known-bug regression** (`airlean regress`; GPU-free subset `tests/test_regression_known.py`,
-  `tests/test_golden.py`): fixed upstream bugs are found on the buggy versions and disappear
+- **Known-bug regression** (`airlean regress`; GPU-free subset `tests/targets/test_regression_known.py`,
+  `tests/core/test_golden.py`): fixed upstream bugs are found on the buggy versions and disappear
   with the fixed kernels; negative controls stay clean.
-- **False-positive regression** (`tests/test_regression_fp.py`): every false positive met so far.
-- **GPU differential tests** (`tests/test_sem_gpu.py`): interpreter results against the real
+- **False-positive regression** (`tests/sem/test_regression_fp.py`): every false positive met so far.
+- **GPU differential tests** (`tests/sem/test_sem_gpu.py`): interpreter results against the real
   GPU, bit-exact for integer and arithmetic results.
 - **Random kernels** (`tests/airsmith.py`): UB-free generated kernels must give no finding and
   the GPU's result; planted defects with clean twins measure each stage ([developer.md](developer.md#tests)).
@@ -331,8 +331,8 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
   self-check failed.
 - **User-level reproduction** (`airlean repro`): every bug shows a symptom through the public
   API in a fresh process.
-- **Lean differential tests** ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator), `tests/test_leandiff.py`,
-  `tests/test_lean_*.py`): the Lean evaluator, parser, integer, float and memory semantics
+- **Lean differential tests** ([leandiff.md](developer.md#differential-tests-of-the-lean-evaluator), `tests/lean/test_leandiff.py`,
+  `tests/lean/test_lean_*.py`): the Lean evaluator, parser, integer, float and memory semantics
   against the interpreter, and each decider against frozen expected answers.
 - **Lean re-check of the known findings** ([benchmark.md](benchmark.md#lean-re-check-of-the-known-findings)): the golden
   cases, the GPU gate and the known bugs re-run with Lean deciding.

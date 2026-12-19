@@ -35,7 +35,7 @@ shape (sequential, pairwise, SIMD-group trees, split-K partial sums, fma chains)
 * `var_bound` — two-pass variance with a mean `m̂` within `δ` of the mean: with
   `T = Σ (x - m̂)²` and `S2 = Σ (x - m)²`, `T = S2 + n (m - m̂)²` exactly (`sq_dev_shift`), and
   the computed `N V̂` is within `n δ² + c (S2 + n δ²)` of `S2`, `c` the rounding factor of the
-  second pass. `ops_reduce.var_bound` is checked against it in `tests/test_lean.py`.
+  second pass. `ops_reduce.var_bound` is checked against it in `tests/lean/test_lean.py`.
 * `std_of_var` — if `|a² - b²| ≤ E` (`a`, `b ≥ 0`), then `|a - b| b ≤ E` and `|a - b|² ≤ E`:
   the two forms `min(B / sd, sqrt(B))` of the std bound.
 * `softmax_bound` — `ŷ = fl(ê_i / Ŝ)` with `|ê_i - e_i| ≤ η e_i` and `Ŝ` a rounded sum of

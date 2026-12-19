@@ -11,7 +11,7 @@ that Apple's Metal compiler emits, into `AIRLean.IR.Syntax`. It mirrors
 `tests/air_ref/parse.py`'s `parse_module` decision for decision: the same tokens (`Lex`), the
 same one-logical-line-at-a-time recursive descent, the same kernel metadata reading, so that
 both produce the same canonical text (`Dump`) on every module either accepts; the differential
-test is `tests/test_lean_parse.py`.
+test is `tests/lean/test_lean_parse.py`.
 
 Anything outside the subset is an error (`Err`, with its 1-based line), never skipped. Where
 Python would accept a malformed construct by accident (a negative alignment or index, a kernel

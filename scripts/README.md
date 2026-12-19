@@ -3,7 +3,7 @@
 Developer, CI, verification, and release scripts for AIRLean. Run scripts from the repository root
 with the project's virtual environment (e.g., `.venv/bin/python scripts/...`). All Python scripts
 keep their CLI under `if __name__ == "__main__":` (checked by
-[tests/test_scripts.py](../tests/test_scripts.py)).
+[tests/cli/test_scripts.py](../tests/cli/test_scripts.py)).
 
 ## CI & release gates
 

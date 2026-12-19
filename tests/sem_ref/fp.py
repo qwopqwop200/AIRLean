@@ -43,7 +43,7 @@ def r32(x: float) -> float:
     """Round a binary64 value to the nearest float32 (RNE), returned as Python float. A NaN
     becomes the canonical positive NaN: Apple GPUs return 0x7fc00000 from every arithmetic
     operation and conversion whatever the input payload or sign (MEASURED, docs/apple-gpu.md
-    4.5; tests/test_sem_hw.py::test_nan_canonicalisation_f32_bit_exact)."""
+    4.5; tests/sem/test_sem_hw.py::test_nan_canonicalisation_f32_bit_exact)."""
     _A32[0] = x
     r = _A32[0]
     return r if r == r else NAN
@@ -110,7 +110,7 @@ def rbf16(x: float) -> float:
     flushed. Apple GPUs compute bfloat arithmetic in fp32 and flush fp32 denormals, and the
     float->bfloat conversion flushes a denormal fp32 input, so a result whose fp32 rounding is
     denormal becomes a signed zero (MEASURED on M4 Pro: docs/apple-gpu.md, eval/research/probes/fp.py,
-    tests/test_sem_hw.py). bfloat->float conversions are exact and keep denormals."""
+    tests/sem/test_sem_hw.py). bfloat->float conversions are exact and keep denormals."""
     if x != x:
         return NAN               # canonical NaN 0x7fc0 (MEASURED): payload and sign dropped
     if -FLT_MIN < x < FLT_MIN and x != 0.0:
@@ -187,7 +187,7 @@ def fma_round(a: float, b: float, c: float, rnd) -> float:
     rounded to odd in binary64 (TwoSum), and rounding that to p + 2 <= 53 bits is the correct
     rounding of the exact value. A bfloat fma is an fp32 fma (flushed on the exact value, `rz32`)
     converted to bfloat, two roundings (MEASURED, llvm.fmuladd.bf16:
-    tests/test_sem_intrinsics_hw.py)."""
+    tests/sem/test_sem_intrinsics_hw.py)."""
     if rnd is rbf16:
         return rbf16(fma_round(a, b, c, rz32))
     if rnd is r64:
@@ -421,7 +421,7 @@ def _rint(x):
 
 def _round_away(x):
     """round(): halfway cases away from zero; a zero result is +0, also for a negative x
-    (MEASURED, fp32 and half: tests/test_sem_intrinsics_hw.py)."""
+    (MEASURED, fp32 and half: tests/sem/test_sem_intrinsics_hw.py)."""
     if x != x or x in (INF, -INF):
         return x
     r = math.floor(abs(x) + 0.5)

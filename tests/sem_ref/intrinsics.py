@@ -119,7 +119,7 @@ def _float_wrap(C, kind, f64fn, nargs):
 
 def _hw_minmax(C, ins, kind, is_max):
     """fmin / fmax as Apple GPUs compute them (MEASURED on M4 Pro, docs/apple-gpu.md, probe
-    eval/research/probes/fp.py and tests/test_sem_hw.py): a NaN operand loses; fp32 operands are
+    eval/research/probes/fp.py and tests/sem/test_sem_hw.py): a NaN operand loses; fp32 operands are
     compared after flushing denormals (the compare honours FTZ) but the selected operand is
     returned unchanged (no flush of the result); on a tie (equal after the flush, including
     +0 / -0) the second operand is returned. The GPU back end moves a constant first operand
@@ -506,7 +506,7 @@ def _make(C, ins, name, d):
         return make_pure(C, ins, d, lambda x: 1 if x else 0, 1)
     if fam in ("all", "any") and len(parts) == 3 and parts[2].endswith("i1") \
             and isinstance(_ty(C, ins.args[0].ty), VecType):
-        # all / any of a bool vector (MEASURED exact: tests/test_sem_intrinsics_hw.py)
+        # all / any of a bool vector (MEASURED exact: tests/sem/test_sem_intrinsics_hw.py)
         red = all if fam == "all" else any
         a = C.reg(ins.args[0])
 
@@ -1260,7 +1260,7 @@ def _frexp(C, ins, d, kind):
 
 def _nextafter(kind):
     """nextafter(x, y) on the bit pattern, never flushed (MEASURED on M4 for fp32 and half,
-    safe and fast math, all pairs of edge values, tests/test_sem_hw.py): a NaN y is returned
+    safe and fast math, all pairs of edge values, tests/sem/test_sem_hw.py): a NaN y is returned
     as it is, then a NaN x; x == y (+0 == -0) returns y; from a zero the step is the smallest
     denormal with the sign of y."""
     bits, from_bits = FLOAT_TO_BITS[kind], FLOAT_FROM_BITS[kind]
@@ -1281,7 +1281,7 @@ def _nextafter(kind):
 
 
 def _fmod(C, kind):
-    """fmod as the GPU computes it (MEASURED, tests/test_sem_intrinsics_hw.py): fp32 flushes
+    """fmod as the GPU computes it (MEASURED, tests/sem/test_sem_intrinsics_hw.py): fp32 flushes
     denormals except that a denormal x with a normal or infinite y is returned as it is; a
     half result that is zero is +0 unless x is a zero."""
     g = _float_wrap(C, kind, fp.MATH2["fmod"], 2)
@@ -1300,7 +1300,7 @@ def _fmod(C, kind):
 
 
 def _ldexp(C, kind):
-    """ldexp(x, e) (MEASURED, tests/test_sem_intrinsics_hw.py): fp32 flushes a denormal x and
+    """ldexp(x, e) (MEASURED, tests/sem/test_sem_intrinsics_hw.py): fp32 flushes a denormal x and
     every result below FLT_MIN before rounding (an exponent step, no rounding up into the normal
     range), and returns a NaN x as it is (payload and sign kept); half keeps denormals and
     returns the canonical NaN."""
@@ -2275,8 +2275,8 @@ def _simdgroup_matrix(C, ins, name, parts, d):
             fr.S[d] = fr.S[a]
         return f
     if op == "multiply_accumulate":
-        # D[i][j] = fma chain over k ascending from C[i][j] (MEASURED, tests/test_sem_gpu.py and
-        # tests/test_sem_intrinsics_hw.py): fp32 and bfloat results accumulate in fp32 with
+        # D[i][j] = fma chain over k ascending from C[i][j] (MEASURED, tests/sem/test_sem_gpu.py and
+        # tests/sem/test_sem_intrinsics_hw.py): fp32 and bfloat results accumulate in fp32 with
         # denormals flushed (bfloat rounded once at the end), half results round every step
         rty = _ty(C, ins.ty)
         kind = _ty(C, rty.elem).kind

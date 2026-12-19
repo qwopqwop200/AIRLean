@@ -9,7 +9,7 @@ allocates nothing per symbol. The code checks are zlib's (`inflate_table`): an o
 set of code lengths is refused, and so is an incomplete one, except a literal/length or distance
 code with a single one-bit code. Output beyond `limit` bytes is refused while decoding, so a
 forged record cannot inflate past the length its header gives. Tested against Python's `zlib`
-(`tests/test_lean_rec.py`, `recread inflate`); nothing is proved about it.
+(`tests/lean/test_lean_rec.py`, `recread inflate`); nothing is proved about it.
 -/
 
 namespace AIRLean.Rec.Inflate

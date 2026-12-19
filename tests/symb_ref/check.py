@@ -1,7 +1,7 @@
 """Reference: the Python stage C drivers (all-threads mode, symbolic-size mode, concrete
 confirmation with Lean's finder) on the Python engine of this package, as they ran before
 `leaneval --symb` (lean/AIRLean/Symb/Search.lean, Sizes.lean) replaced them;
-tests/test_symb_reference.py checks that both give the same answers."""
+tests/symb/test_symb_reference.py checks that both give the same answers."""
 from __future__ import annotations
 
 import copy

@@ -16,7 +16,7 @@ import fails (a copy outside the checkout would otherwise die with exit 1, "repr
         print(f"CANNOT RUN: {e}", flush=True)
         sys.exit(2)
 
-With AIRLEAN_REPRO_DRY=1 the import itself exits 2 (tests/test_repro_contract.py runs every
+With AIRLEAN_REPRO_DRY=1 the import itself exits 2 (tests/targets/test_repro_contract.py runs every
 repro that way). Only repros import this module: importing it changes sys.excepthook.
 """
 import importlib

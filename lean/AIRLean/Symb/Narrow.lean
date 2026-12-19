@@ -9,7 +9,7 @@ width. It also turns a division by `2^j` into a shift and a remainder into a mas
 the search sends to `symbcheck`, and every row it enumerates, is over such terms: these theorems
 say the narrow term has the wide term's value, so an answer about it is one about the wide
 operation. `u.setWidth k` is the Python `_low(t, k)` (exact: `u < 2^k`), `(...).setWidth w` the
-zero extension back. Linked to the Python by `tests/test_symb.py`
+zero extension back. Linked to the Python by `tests/symb/test_symb.py`
 (`test_narrowed_operations_mean_the_wide_ones`, every value of 1-, 3- and 4-bit inputs).
 -/
 

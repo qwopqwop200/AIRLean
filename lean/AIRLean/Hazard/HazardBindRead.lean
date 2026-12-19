@@ -30,7 +30,7 @@ built in memory (tests), from `lines` (`[[pid, epoch, seq, line]]`). From them a
 The AIR facts are parsed once per file (its path, size and modification time), kernel and
 function constants, and a recording's lines
 once per size and modification time, for the life of the process. Nothing here is proved:
-`tests/test_hazard_bind.py` compares the answers with `tests/bindings_ref.py`.
+`tests/hazard/test_hazard_bind.py` compares the answers with `tests/bindings_ref.py`.
 -/
 
 namespace AIRLean.HazardBindRead

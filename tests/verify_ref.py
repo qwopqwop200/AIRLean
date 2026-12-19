@@ -4,8 +4,8 @@ certificate says the bytes came from it), checks every hash, checks that the wit
 lies in the grid and that the fact is out of range of a size the recording gives that binding,
 then re-runs the witness threadgroup(s) in the interpreter (tests/sem_ref) and requires the same
 finding. `airlean verify` takes Lean's verdict alone (airlean.verify.lean_check); this is a test
-of the interpreter and of the certificate's contents (tests/test_verify.py,
-tests/test_lean_replay.py, tests/test_verify_gpu.py). AIRLean does not use it."""
+of the interpreter and of the certificate's contents (tests/core/test_verify.py,
+tests/lean/test_lean_replay.py, tests/recorder/test_verify_gpu.py). AIRLean does not use it."""
 from __future__ import annotations
 
 import hashlib

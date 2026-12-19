@@ -24,7 +24,7 @@ of a `UInt64` (`Val.flt k bits`). Two layers:
    never flushed, every arithmetic NaN the canonical positive NaN, sign-bit operations and moves
    keeping NaN payloads, fmin/fmax returning the second operand on ties, saturating
    `air.convert` to integers, and so on. `Sem.FloatProofApple` and `Sem.FloatProofLayer` restate
-   this layer with IEEE operations and flushes; `tests/test_lean_float.py` compares it with the
+   this layer with IEEE operations and flushes; `tests/lean/test_lean_float.py` compares it with the
    Python interpreter bit for bit.
 
 What depends on the instruction's context (fast-math contraction, a constant the back end

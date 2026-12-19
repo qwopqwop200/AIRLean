@@ -26,7 +26,7 @@ one kernel:
   path that returns adds none); a lead when two successors reach different non-empty sets.
 
 The rule was the former Python lint's (frozen in `tests/fixtures/lean_answers/air_lint.json`, checked by
-`tests/test_air_lint.py`). Difference: a branch block from which no path returns has no immediate
+`tests/symb/test_air_lint.py`). Difference: a branch block from which no path returns has no immediate
 post-dominator here, while the Python lint took one of its post-dominators in set order.
 -/
 

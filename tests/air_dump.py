@@ -1,5 +1,5 @@
 """Canonical text of a parsed Module: the same lines `lake exe airparse` prints for the Lean
-parser's module (lean/AIRLean/IR/Dump.lean). tests/test_lean_parse.py compares the two, which
+parser's module (lean/AIRLean/IR/Dump.lean). tests/lean/test_lean_parse.py compares the two, which
 makes the Lean parser a differential mirror of air_ref.parse. AIRLean does
 not use it.
 

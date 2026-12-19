@@ -8,11 +8,11 @@
 - [ ] Pre-flight checks pass: `scripts/preflight.sh`
 - [ ] If `lean/` changed: `cd lean && lake build && lake env lean AxiomAudit.lean` and `python3 scripts/lean_forbidden.py lean` pass (and any new theorem listed in `docs/lean.md` is added to `lean/AxiomAudit.lean`)
 - [ ] If recording, replay, GPU runner, or verdicts changed: GPU tests (`.venv/bin/python -m pytest -m gpu`) and `scripts/gpu_gate.sh` pass (and `scripts/sanitize_recorder.sh` passes if `airlean/record/interpose.m` changed)
-- [ ] If any `.md` file changed: `.venv/bin/python -m pytest tests/test_doc_links.py` passes
+- [ ] If any `.md` file changed: `.venv/bin/python -m pytest tests/cli/test_doc_links.py` passes
 - [ ] If any verdict or golden snapshot changed: refreshed via `scripts/golden_update.py` (or `scripts/gpu_gate.sh CASE --update`) and documented under "Changes to findings" in `CHANGELOG.md`
 
 ## Policy & Hygiene
 
-- [ ] **No false-positive workarounds by kernel name:** false-positive fixes live in the evaluator or Lean verdict rules, with a regression test (`tests/test_regression_fp.py`) or a buggy/fixed kernel pair (`tests/test_sem_kernels.py`, `tests/test_sem_ir.py`)
+- [ ] **No false-positive workarounds by kernel name:** false-positive fixes live in the evaluator or Lean verdict rules, with a regression test (`tests/sem/test_regression_fp.py`) or a buggy/fixed kernel pair (`tests/sem/test_sem_kernels.py`, `tests/sem/test_sem_ir.py`)
 - [ ] **No unreleased upstream bugs:** no unreported third-party library bugs are named or described in committed files, tests, or commit messages
 - [ ] **Clean tree:** no files under `out/` or `corpus/`, no machine-local paths, and `.venv/bin/python scripts/prepublish_audit.py` passes

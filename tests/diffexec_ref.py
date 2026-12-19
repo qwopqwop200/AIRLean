@@ -1,7 +1,7 @@
 """The interpreter side of stage D before it moved to Lean: the Python
 interpreter (`sem_ref`) with stage D's hooks, as `airlean/diffexec.py` ran it. Production
 runs Lean (`diffexec.lean_run`, lean/AIRLean/Sem/DiffExec.lean); this is the reference the
-differential test (tests/test_diffexec_lean.py) compares Lean with, and the byte classification
+differential test (tests/lean/test_diffexec_lean.py) compares Lean with, and the byte classification
 the interpreter's own APPROX tests read (`ref_run`).
 
 `ref_run` modes: 'strict' (approximate operations tainted), 'noapprox' (nothing tainted as

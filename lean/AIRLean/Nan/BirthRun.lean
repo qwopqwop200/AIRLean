@@ -23,7 +23,7 @@ cause of each and refuses one IEEE arithmetic cannot make.
 
 This is the former Python search (`nan.nan_births` on `tests/sem_ref`; its `exact` was the
 interpreter's taint, `is_tainted`):
-`tests/test_lean_nan_search.py` pins that the two agree on the test corpus.
+`tests/lean/test_lean_nan_search.py` pins that the two agree on the test corpus.
 -/
 
 namespace AIRLean.Nan.BirthRun

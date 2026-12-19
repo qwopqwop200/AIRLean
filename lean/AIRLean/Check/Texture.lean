@@ -20,7 +20,7 @@ The interpreter models textures (`tests/sem_ref/texture.py`, docs/apple-gpu.md 8
   of a read-only 2D texture made from a buffer the launch binds (`back`, `texture._place`), in
   bounds, of a format whose read is a plain copy of the texel's channels: 8-, 16- and 32-bit
   integers read as `uint` / `int` (zero- or sign-extended), `R*32Float` read as `float` and
-  `R*16Float` read as `half` (bits kept, MEASURED: tests/test_sem_texture_hw.py). Its bytes are
+  `R*16Float` read as `half` (bits kept, MEASURED: tests/sem/test_sem_texture_hw.py). Its bytes are
   read through the scheduler (one load of the texel), and the value is known only when they
   are all initialised and still the bytes the backing span held at the launch's start
   (`snapshot`): a texel the launch wrote is unknown, as in the interpreter (no texture fence

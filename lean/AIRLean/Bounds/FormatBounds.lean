@@ -5,7 +5,7 @@ import AIRLean.Bounds.ErrorBounds
 
 Built on the summation-tree model `Ev` of `ErrorBounds.lean` (round to nearest, unit roundoff
 `u`, any evaluation order). Each theorem backs one fuzzer tolerance or overflow mask in
-`airlean/fuzz/`; `tests/test_lean.py` evaluates the code's bound against the proved expression.
+`airlean/fuzz/`; `tests/lean/test_lean.py` evaluates the code's bound against the proved expression.
 
 * `ev_mag`, `add_operand_mag`, `fma_operand_mag` — the overflow side condition. Every value a
   tree computes, and the exact operand sum of every rounded addition or fma in it, is at most

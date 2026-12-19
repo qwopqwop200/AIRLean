@@ -29,7 +29,7 @@ and the reference runs' own answers:
 Proved: `exact_element` (every element reported on the exact path is one whose written bytes are
 exact and deterministic and differ), `confirmed_caps` (a CONFIRMED exact finding has no cap, so
 the kernel's code has no atomics, `AirFacts.atomicsOf_false`, and every threadgroup ran).
-`tests/test_lean_premises.py` compares the comparisons with the former Python functions
+`tests/lean/test_lean_premises.py` compares the comparisons with the former Python functions
 (`tests/stage_d_ref.py`) on random bytes.
 -/
 

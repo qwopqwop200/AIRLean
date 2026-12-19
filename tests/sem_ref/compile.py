@@ -816,7 +816,7 @@ class FnCompiler:
     def _contracted(self, ins, f, d, kind):
         """With fast-math flags the back end fuses an fmul into the fadd / fsub that uses it
         (fma, one rounding) and an fdiv into x * rcp(y) + z (MEASURED for fp32, half and
-        bfloat; fp32 pinned by tests/test_sem_intrinsics_hw.py), not always (not when the
+        bfloat; fp32 pinned by tests/sem/test_sem_intrinsics_hw.py), not always (not when the
         product has another use): the sum is APPROX when an operand is such a product and that product is inexact,
         or such a quotient."""
         if not CONTRACT & set(ins.flags or ()):

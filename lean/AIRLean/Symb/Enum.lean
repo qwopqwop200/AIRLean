@@ -251,7 +251,7 @@ Where every node and operand is 1 to 64 bits wide and every value is below `2 ^`
 inputs are, `Tab.varHi`; `Ev.compile` checks the constants), `apply`'s value is computed on
 `UInt64`s: what wraps at `2 ^ w` wraps at `2 ^ 64` and is masked to `w` bits, signed values
 are sign-extended to `Int64`. Not proved: the enumeration is not a gate (a model is evaluated
-again, `unsat` only stops a path from being explored); `tests/test_lean_symb_enum.py` replays
+again, `unsat` only stops a path from being explored); `tests/lean/test_lean_symb_enum.py` replays
 the Python solver's checks on it. -/
 
 /-- `x` (below `2 ^ k`, `1 ≤ k ≤ 64`) read as a signed `k`-bit value. -/
@@ -653,7 +653,7 @@ many combinations as there are rows, `Ev.compile` evaluates it once per combinat
 (`Rows.product`) and each row looks its value up (`Step.look`). A node's value is a function of
 its inputs' values, so the rows get the same values as row by row (`ratio` 0); `symbenum
 --check-tables` compares the two on every join of the replayed solver calls
-(`tests/test_lean_symb_enum.py`). -/
+(`tests/lean/test_lean_symb_enum.py`). -/
 
 def TABLE_RATIO : Nat := 4
 def TABLE_MAX : Nat := 1 <<< 20      -- combinations one table may have

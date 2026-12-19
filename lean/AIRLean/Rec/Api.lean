@@ -15,7 +15,7 @@ the AIR and stay Python's (`airlean/apicheck.py`, `_air_rows`):
   or to it (a range that is not empty, read here) or one of these dispatches binds it; a pair
   not named there is no access, which only weakens a verdict.
 Fields `apicheck.table` reads as numbers are refused here when they are not. Nothing here is
-proved: `tests/test_lean_rec_read.py` compares the table with Python's.
+proved: `tests/lean/test_lean_rec_read.py` compares the table with Python's.
 -/
 
 namespace AIRLean.Rec

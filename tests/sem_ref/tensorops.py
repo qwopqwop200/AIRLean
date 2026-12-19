@@ -1,6 +1,6 @@
 """Metal 4 tensor operations: tensor descriptors and MetalPerformancePrimitives `matmul2d`
 (docs/apple-gpu.md 7). Every rule here is MEASURED on M4 Pro
-(tests/test_sem_tensor_hw.py); what is not measured stops the launch or gives APPROX values.
+(tests/sem/test_sem_tensor_hw.py); what is not measured stops the launch or gives APPROX values.
 
 Tensor descriptors (`air.init_strided_private_tensor` ...) live in thread memory, in the
 alloca the kernel sizes with `air.get_descriptor_size_tensor`. The interpreter keeps the
@@ -866,7 +866,7 @@ def _matmul(A, B, Cm, dt):
 
 
 # =========================================================================== convolution2d
-# MEASURED on M4 Pro (tests/test_sem_conv.py, docs/apple-gpu.md 7). Tensors are NHWC
+# MEASURED on M4 Pro (tests/sem/test_sem_conv.py, docs/apple-gpu.md 7). Tensors are NHWC
 # activations (index (c, x, y, n)), HWIO weights ((o, i, kx, ky)) and an NHWO destination
 # ((o, x, y, n)). Output (n, y, x, o) sums over the taps ky < KY, kx < KX, c < C in that order
 # (sequential fp32 FMA as matmul2d) activation (n, y * stride_y + ky * dil_y + off_y - KY / 2 *

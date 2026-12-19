@@ -35,7 +35,7 @@ Every fact carries a tag:
 The facts code relies on (SIMD width, launch and threadgroup-memory limits, the udiv threshold,
 the grid wrap, ...) are registered in [airlean/assumptions.py](../airlean/assumptions.py), each
 with its `eval/research/results.json` entry and its section here. Code imports the constants from
-there; `tests/test_assumptions.py` checks that every source exists and that no module redefines
+there; `tests/lean/test_assumptions.py` checks that every source exists and that no module redefines
 a registered constant.
 
 Measurements describe **one chip and one OS build**. Behaviour the spec leaves undefined
@@ -86,7 +86,7 @@ uses these facts to:
   [lean.md](lean.md)); the two arms of a branch are not, but their order is the compiler's, not
   the run's, so such conflicts stay SUSPECT rather than DEFINITE.
 - A collective orders two lanes only if both take part in it (`TGState.sg_ordered`; tests
-  `tests/test_sem_sync.py::test_divergent_collective_does_not_order_the_other_arm` and
+  `tests/sem/test_sem_sync.py::test_divergent_collective_does_not_order_the_other_arm` and
   `test_same_simdgroup_messages_convergent_vs_divergent`).
 
 ### 1.3 Forward progress
@@ -294,7 +294,7 @@ x·rsqrt (REVERSE-ENGINEERED); MSL Tables 8.1 and 8.2 (DOCUMENTED).
   `x * half(1 / c)` in fp32 and rounds once. A power-of-two `c`, a loaded `c` and fp32 are CR. The
   AIR is a plain `fdiv half %x, 0xH4200`, which LLVM defines as correctly rounded. **AIRLean:**
   such a quotient is APPROX when the divisor is computed from constants only and its reciprocal
-  is not exact (`compile.FnCompiler.c_fadd`; `tests/test_airsmith.py::
+  is not exact (`compile.FnCompiler.c_fadd`; `tests/symb/test_airsmith.py::
   test_half_division_by_a_constant_is_approximate`).
 - **Narrow operands.** fp32 precise `sqrt`, `rsqrt` and `1.0f / x` are **not** correctly rounded
   when the operand is a half or bfloat converted to float: over all positive normal halfs, a
@@ -304,7 +304,7 @@ x·rsqrt (REVERSE-ENGINEERED); MSL Tables 8.1 and 8.2 (DOCUMENTED).
   the value through `fneg`, `fabs`, `extractelement`, `insertelement` and `shufflevector` all show
   it; a `select` between a converted half and a float does not, nor `uitofp` of a ushort. MSL
   Table 8.1 lists precise sqrt and rsqrt as correctly rounded, so this is a back-end deviation.
-  MEASURED (`tests/test_diffexec.py::test_sqrt_of_half_converted_to_float_real_gpu`).
+  MEASURED (`tests/sem/test_diffexec.py::test_sqrt_of_half_converted_to_float_real_gpu`).
   **AIRLean:** the result of `air.sqrt` / `air.rsqrt` (f32) and of `fdiv float 1.0, x` whose
   operand is such a value is APPROX (`intrinsics._narrow_values`), as is a `phi` with such an
   incoming value, `rint`, `floor`, `ceil`, `trunc` and `round` of it, and `x / y` with a numerator
@@ -332,8 +332,8 @@ x·rsqrt (REVERSE-ENGINEERED); MSL Tables 8.1 and 8.2 (DOCUMENTED).
   value stored in an alloca (at -O0 every value passes through one), the result of a function -O0
   leaves as a call, a `phi` or select arm, and an integer select converted to float
   (`half(float(c ? u : 326006236u))` gives 65504 where RNE gives inf). Tests:
-  `tests/test_diffexec.py::test_half_of_min_with_inexact_constant_*`,
-  `tests/test_airsmith.py::test_half_of_min_with_an_inexact_constant_at_o0_is_approximate`,
+  `tests/sem/test_diffexec.py::test_half_of_min_with_inexact_constant_*`,
+  `tests/symb/test_airsmith.py::test_half_of_min_with_an_inexact_constant_at_o0_is_approximate`,
   `test_half_of_a_selected_large_integer_is_approximate`.
 
 ### 4.2 FMA contraction
@@ -344,7 +344,7 @@ x·rsqrt (REVERSE-ENGINEERED); MSL Tables 8.1 and 8.2 (DOCUMENTED).
   when the product has no other use (fp32, half, and bfloat as an fp32 fma rounded to bfloat), and
   `a / b + c` is `fma(a, rcp(b), c)`. When `t` is also stored, the sum is unfused.
 
-MEASURED (`fp.contraction`; `tests/test_sem_intrinsics_hw.py::test_fast_mul_add_is_fused`).
+MEASURED (`fp.contraction`; `tests/sem/test_sem_intrinsics_hw.py::test_fast_mul_add_is_fused`).
 **AIRLean** models `fmuladd` as fused. A `fadd` / `fsub` with `fast` or `contract` flags whose
 operand is such an `fmul` with an inexact product, or such an `fdiv`, is APPROX, since whether the
 back end fuses it depends on the other uses (`compile._contracted`).
@@ -372,9 +372,9 @@ sign, also where rounding would give `2^-126`. `0x20000800 * 0x1FFFF000` (exact
 of `dot`, `simd_product`, fast division `x * rcp(y)`, `matmul2d` and
 `simdgroup_multiply_accumulate`, and bfloat `fma` / `a * b + c`. A sum or difference of fp32 values
 below `2^-126` is exact, so `+` and `-` are unaffected; `ldexp` follows the same rule; half keeps
-denormals. MEASURED (`tests/test_sem_intrinsics_hw.py::test_tiny_results_flush_on_the_exact_value`,
-`tests/test_sem_fastdiv_hw.py`,
-`tests/test_sem_tensor_hw.py::test_matmul2d_tiny_steps_flush_on_the_exact_value`). **AIRLean:**
+denormals. MEASURED (`tests/sem/test_sem_intrinsics_hw.py::test_tiny_results_flush_on_the_exact_value`,
+`tests/sem/test_sem_fastdiv_hw.py`,
+`tests/sem/test_sem_tensor_hw.py::test_matmul2d_tiny_steps_flush_on_the_exact_value`). **AIRLean:**
 `fp.rz32` (the binary64 value flushed, then rounded) and `tensorops.fma32z` in the interpreter;
 `Float.tinyFix` in the Lean evaluator's `binop`, `fma` and `air.divide`.
 
@@ -384,7 +384,7 @@ only from Apple11 (DOCUMENTED).
 
 ### 4.4 fmin / fmax ties
 
-MEASURED on all 81 pairs over {±1, ±d1, ±d2, ±0, NaN}, safe and fast (`tests/test_sem_hw.py`):
+MEASURED on all 81 pairs over {±1, ±d1, ±d2, ±0, NaN}, safe and fast (`tests/sem/test_sem_hw.py`):
 
 - **NaN.** A NaN operand loses.
 - **Comparison.** fp32 operands are compared after flushing; the chosen operand is returned
@@ -410,7 +410,7 @@ MEASURED on all 81 pairs over {±1, ±d1, ±d2, ±0, NaN}, safe and fast (`tests
   `Sem/DiffExec.lean`, `_dx_backend`).
 
 Derived operations, MEASURED on the full {±1, ±d1, ±d2, ±0, 1, 2.5, NaN} tables, fp32 and half
-(`tests/test_sem_hw.py::test_clamp_constant_bounds_bit_exact`, `test_fmedian3_bit_exact`,
+(`tests/sem/test_sem_hw.py::test_clamp_constant_bounds_bit_exact`, `test_fmedian3_bit_exact`,
 `test_simd_reductions_bit_exact`):
 
 - **`clamp(x, lo, hi)`** is `fmin(fmax(x, lo), hi)` under the rules above, except that a constant
@@ -430,7 +430,7 @@ Derived operations, MEASURED on the full {±1, ±d1, ±d2, ±0, 1, 2.5, NaN} tab
 
 ### 4.5 NaN
 
-MEASURED (`fp.nan`, safe math; `tests/test_sem_hw.py::test_nan_canonicalisation_*_bit_exact`):
+MEASURED (`fp.nan`, safe math; `tests/sem/test_sem_hw.py::test_nan_canonicalisation_*_bit_exact`):
 
 - **Arithmetic results** are the canonical NaN `0x7fc00000` (`p+1`, `p*1`, `p+q`, `0/0`,
   `inf-inf`, `sqrt(-1)`, `log(-1)`, fma, exp): input payload and sign are dropped.
@@ -456,8 +456,8 @@ folded NaN's bits, whatever depends on the sign or payload of an arithmetic NaN 
 metal_stdlib writes as an `and` with a constant compared with constants), `copysign` with it as
 the sign, and an integer load of its bytes after it was stored as a float. Whether a value is NaN
 stays exact. A canonical NaN read from memory counts as arithmetic; other NaNs read from memory
-keep exact bits. Tests: `tests/test_diffexec.py::test_bits_of_an_arithmetic_nan_are_approximate`,
-`tests/test_airsmith.py::test_bits_of_a_folded_nan_are_approximate`.
+keep exact bits. Tests: `tests/sem/test_diffexec.py::test_bits_of_an_arithmetic_nan_are_approximate`,
+`tests/symb/test_airsmith.py::test_bits_of_a_folded_nan_are_approximate`.
 
 ### 4.6 Math functions
 
@@ -509,10 +509,10 @@ the division. An fp32 `fdiv fast` whose result reaches an address, a branch or a
 conversion is computed as `fl(x · rcp(y))` and is exact; other fast divisions stay APPROX, as does
 every fast division when no GPU can measure the table. The Lean evaluator and the taint monitor
 take the table (`--rcp`); the witness replay does not, so a fault that rests on a fast division
-stays SUSPECT. Test: `tests/test_sem_fastdiv_hw.py`.
+stays SUSPECT. Test: `tests/sem/test_sem_fastdiv_hw.py`.
 
 **Measured tables** (`airlean/gpu/mathtab.py` measures them on the running GPU and caches them
-under `out/cache/mathtab/`; `tests/test_mathtab_hw.py` checks every model on every input):
+under `out/cache/mathtab/`; `tests/sem/test_mathtab_hw.py` checks every model on every input):
 
 - **Half functions.** `air.<f>.f16` for exp, exp2, exp10, log, log2, log10, sin, cos, tan, asin,
   acos, atan, sinh, cosh, tanh, asinh, acosh, atanh, sinpi, cospi and tanpi: one table of 65,536
@@ -564,7 +564,7 @@ MEASURED (`fp.conversions`: 2^20 random fp32 bit patterns plus specials; safe an
   to f16, is RNE, with one exception: **i64 to f16 gives ±inf for 65504 < |x| < 65520**, where RNE
   gives ±65504 (u64 to f16 and i32 to f16 give 65504). MEASURED in safe and fast math on every
   integer in [-140000, 140000], 2^k - 1, 2^k, 2^k + 1 and powers of two ±1/±3 and midpoints up
-  to 2^64, and random u64 values (`tests/test_sem_intrinsics_hw.py::test_i64_to_half_bit_exact`).
+  to 2^64, and random u64 values (`tests/sem/test_sem_intrinsics_hw.py::test_i64_to_half_bit_exact`).
   **AIRLean:** `fp.s64_to_half` returns the GPU's value and marks it APPROX. LLVM
   `sitofp i64 to half` gets the same rule; it was not measured separately.
 
@@ -583,7 +583,7 @@ triggers depends on the rest of the kernel (`bfloat(cf)` wrong while `bfloat(cf*
 
 ### 4.9 SIMD-group reductions and prefix operations
 
-MEASURED (`tests/test_sem_hw.py::test_simd_reductions_bit_exact`: fp32 and half, full and
+MEASURED (`tests/sem/test_sem_hw.py::test_simd_reductions_bit_exact`: fp32 and half, full and
 partial SIMD-groups, wide dynamic range and ±0 / denormal / NaN lanes):
 
 - **`simd_sum`, `simd_product`, `quad_sum`** are a butterfly over lane distances 1, 2, 4, 8, 16
@@ -622,7 +622,7 @@ or a value loaded at run time from a buffer or threadgroup memory, directly or t
 (`intrinsics.loaded`: a function constant, or a constant stored in an alloca at -O0, counts as a
 constant; `compile.FnCompiler.int_binop`; the constant is `assumptions.UDIV_CONST_WRONG_FROM`). A
 finding that indexes or branches on it is at most SUSPECT, and stage D reports a difference there
-as SUSPECT. Tests: `tests/test_airsmith.py::test_udiv_of_a_constant_near_2_32_is_approximate`,
+as SUSPECT. Tests: `tests/symb/test_airsmith.py::test_udiv_of_a_constant_near_2_32_is_approximate`,
 `test_udiv_of_a_function_constant_near_2_32_is_approximate`.
 
 ---
@@ -639,7 +639,7 @@ no difference.
 
 ```bash
 .venv/bin/python scripts/airsmith_run.py fuzz --minutes 10 --seed 0 --out DIR [--ext] [--wide]
-.venv/bin/python -m pytest -m gpu tests/test_airsmith.py    # one test per deviation below
+.venv/bin/python -m pytest -m gpu tests/symb/test_airsmith.py    # one test per deviation below
 ```
 
 A mismatch is reduced (`airsmith.reduce`) and triaged. Every deviation found so far is an Apple
@@ -661,7 +661,7 @@ differs on the APPROX path gives only a SUSPECT mismatch, which is the intended 
 | an operation with a constant the back end folds to 1, -1 or 0 (`x / c`, `c * x`, `x - c` with `c = fabs(floor(1.0f))`) keeps a denormal `x` unflushed; fp32 arithmetic of constants only folds to an unflushed denormal | 3200, 202058 | 4.3 | APPROX when an operand or the unflushed result is denormal |
 | a loop whose exit depends on an APPROX value | 878 | - | a tainted branch taints the registers its region defines |
 
-`TRIAGED` in `tests/test_airsmith.py` lists the seeds it re-runs against the GPU.
+`TRIAGED` in `tests/symb/test_airsmith.py` lists the seeds it re-runs against the GPU.
 
 **Compiler differentials.** These test Apple's compilers rather than AIRLean.
 `airsmith.differ` builds one program several ways and requires bit-identical GPU output
@@ -700,11 +700,11 @@ all-ones value is wrong (`c ? 0xFFFFFFFFu : 6u` is right). The AIR is a plain `a
 the select (or a phi), so the back end appears to count the bits of the sign-extended condition
 at half the width. **AIRLean:** the count of an all-ones value that is not a constant, a load or
 an argument is APPROX (`intrinsics._popcount`;
-`tests/test_airsmith.py::test_saturate_and_popcount_patterns_are_approximate`).
+`tests/symb/test_airsmith.py::test_saturate_and_popcount_patterns_are_approximate`).
 
 ### 4.13 Integer functions and SIMD votes
 
-MEASURED (`tests/test_sem_int_hw.py`, bit-exact against the interpreter): every MSL integer
+MEASURED (`tests/sem/test_sem_int_hw.py`, bit-exact against the interpreter): every MSL integer
 function (`abs`, `absdiff`, `addsat`, `subsat`, `hadd`, `rhadd`, `mulhi`, `madhi`, `madsat`,
 `clz`, `ctz`, `popcount`, `reverse_bits`, `rotate`, `min`, `max`, `min3`, `max3`, `median3`,
 `clamp`, `extract_bits`, `insert_bits`, `/`, `%` with a nonzero divisor) for char to ulong,
@@ -723,7 +723,7 @@ which these kernels do not have.
 
 ### 4.14 nextafter, dot, sincos, all / any
 
-MEASURED, safe and fast math (`tests/test_sem_intrinsics_hw.py`, bit-exact against the
+MEASURED, safe and fast math (`tests/sem/test_sem_intrinsics_hw.py`, bit-exact against the
 interpreter unless stated):
 
 - **`nextafter(x, y)`** (fp32 and half) steps the bit pattern by one and never flushes:
@@ -758,7 +758,7 @@ lane is wrong, for `uint`, `int`, `ushort`, `short` and their vectors; `uchar`, 
 and `long` are right. The AIR is a plain `air.mad_sat.{u,s}.i32(0, x, c)`. **AIRLean:** the result
 of a 16- or 32-bit `mad_sat` whose multiplicand is 0 and is not a load or an argument is APPROX
 (`intrinsics._madsat`;
-`tests/test_airsmith.py::test_madsat_with_a_constant_zero_multiplicand_is_approximate`).
+`tests/symb/test_airsmith.py::test_madsat_with_a_constant_zero_multiplicand_is_approximate`).
 
 ### 4.16 Integer division by zero
 
@@ -781,7 +781,7 @@ in.
 ### 4.17 simdgroup_matrix load and store addresses
 
 MEASURED with `air.simdgroup_matrix_8x8_load` / `_store` whose operands were read from a buffer
-(`tests/test_sem_gpu.py::test_simdgroup_matrix_exact`, `test_simdgroup_matrix_signed_origin_exact`).
+(`tests/sem/test_sem_gpu.py::test_simdgroup_matrix_exact`, `test_simdgroup_matrix_signed_origin_exact`).
 The intrinsics take `(ptr, <2 x i64> extent, <2 x i64> stride, <2 x i64> origin)`. For
 `simdgroup_load(m, p, elements_per_row, origin, transpose)` the front end passes extent
 `(elements_per_row, 8)`, stride `(1, elements_per_row)` and origin `(x, y)`; `transpose` swaps the
@@ -800,7 +800,7 @@ two parts of each vector.
   multiply-adds accumulating in fp32 (in half for half results; bfloat results rounded from fp32),
   for float, half, bfloat, half to float and bfloat to float, `simdgroup_multiply` and transposed
   loads too. A reverse chain differs in most elements. MSL has no integer `simdgroup_matrix`.
-  (`tests/test_sem_intrinsics_hw.py::test_simdgroup_matrix_mac_bit_exact`)
+  (`tests/sem/test_sem_intrinsics_hw.py::test_simdgroup_matrix_mac_bit_exact`)
 
 **AIRLean:** `intrinsics._simdgroup_matrix` sign-extends origin, stride and `elements_per_row` and
 ignores the extent. The interpreter computes the forward fma chain (`tensorops.mma8`; Lean
@@ -993,7 +993,7 @@ pairs, and Metal 3 cross-CB/queue pairs in a process with a Metal 4 queue stay S
 
 ## 7. Metal 4 tensor ops (`matmul2d`, `convolution2d`, `cooperative_tensor`)
 
-MEASURED (probe `tensor`; `tests/test_sem_tensor_hw.py`, `tests/test_sem_conv.py`).
+MEASURED (probe `tensor`; `tests/sem/test_sem_tensor_hw.py`, `tests/sem/test_sem_conv.py`).
 
 **Interface (AIR).** The `MetalPerformancePrimitives` headers lower to external functions
 (`section "air.externally_defined"`) that the driver links:
@@ -1064,7 +1064,7 @@ macOS 26.2+ and Metal 4.
 
 **`convolution2d`.** MetalPerformancePrimitives on this SDK has only `matmul2d` and
 `convolution2d`. Measured with 15 kernels, random extent, stride and offset cases, and PyTorch
-2.15's `conv3d_mpp_*` kernels, all bit-exact against the interpreter (`tests/test_sem_conv.py`).
+2.15's `conv3d_mpp_*` kernels, all bit-exact against the interpreter (`tests/sem/test_sem_conv.py`).
 
 - AIR: `__tensorops_impl_convolution2d_op_run_<k>_<A>_<k>_<W>_<k>_<D>(desc*, activation*, kind,
   weights*, kind, destination*, kind, threads, int2* offsets)` into a device or threadgroup tensor,
@@ -1126,7 +1126,7 @@ of rank other than 2 in a `matmul2d` run.
 | PyTorch's embedded Metal libraries reference no `air.read_texture` / `air.write_texture` / `air.sample_texture`; texture use in PyTorch MPS comes from Apple's MPS / MPSGraph kernels. | MEASURED (one-off string scan of PyTorch 2.9.1) | |
 | Out-of-range texture accesses are defined since MSL 2.2: a write is ignored, a read returns 0 with alpha 0 for a format with alpha and alpha 1 otherwise. | DOCUMENTED (MSL 2.2 to 4.1) | |
 | For a texture made from a buffer, writes past the width (into the row padding), past the height and at mip level 1 change no byte; reads there return (0, 0, 0, 1) for R32Float and RG32Float and (0, 0, 0, 0) for RGBA32Float; shader validation reports none of them. | MEASURED (one-off) | |
-| `read` / `write` conversions for the 36 formats R, RG, RGBA × 8/16-bit unorm, snorm, uint, sint, 16-bit float, 32-bit uint, sint, float, with every shader type the format allows, safe and fast math: unorm / snorm read c / (2^n - 1) or max(c / (2^(n-1) - 1), -1) rounded once to the shader type; writes map NaN to 0, clamp to [0, 1] / [-1, 1] and round(x · max) of the exact product, ties to even; 8- and 16-bit integer writes saturate; float32 to R16Float rounds **toward zero**, finite overflow gives 65504, inf stays inf, NaN gives 0x7e00; half read as float32 and float32 written from half drop NaN payloads (0x7fc00000), float32 read as half gives 0x7e00 for NaN and rounds to nearest even otherwise; same-width floats keep their bits. Channels a format lacks read as 0, alpha as 1. | MEASURED | `tests/test_sem_texture_hw.py` (all 8- and 16-bit texel values, all halves, float32 edge and rounding-boundary values) |
+| `read` / `write` conversions for the 36 formats R, RG, RGBA × 8/16-bit unorm, snorm, uint, sint, 16-bit float, 32-bit uint, sint, float, with every shader type the format allows, safe and fast math: unorm / snorm read c / (2^n - 1) or max(c / (2^(n-1) - 1), -1) rounded once to the shader type; writes map NaN to 0, clamp to [0, 1] / [-1, 1] and round(x · max) of the exact product, ties to even; 8- and 16-bit integer writes saturate; float32 to R16Float rounds **toward zero**, finite overflow gives 65504, inf stays inf, NaN gives 0x7e00; half read as float32 and float32 written from half drop NaN payloads (0x7fc00000), float32 read as half gives 0x7e00 for NaN and rounds to nearest even otherwise; same-width floats keep their bits. Channels a format lacks read as 0, alpha as 1. | MEASURED | `tests/sem/test_sem_texture_hw.py` (all 8- and 16-bit texel values, all halves, float32 edge and rounding-boundary values) |
 
 **AIRLean** (`tests/sem_ref/texture.py`; Lean `Sem/Texture.lean` for the finder and
 `Check/Texture.lean` for the replay). Modelled: `read`, `write`, texture atomics, the size
@@ -1154,25 +1154,25 @@ approximate/tainted).
 
 | Rule | Section | Where | GPU test |
 |---|---|---|---|
-| fmin / fmax, clamp, fmax3 / fmin3, saturate, fmedian3 ties and flushing | 4.4 | `intrinsics._hw_minmax` | `tests/test_sem_hw.py` |
-| fabs / copysign as sign-bit operations (no flush, payload kept) | 4.3, 4.5 | `intrinsics._hw_signbit_op` | `tests/test_sem_hw.py` |
-| bfloat arithmetic through fp32 with denormal inputs and results flushed | 4.3 | `fp.rbf16`, `compile.make_float_scalar_fn` | `tests/test_sem_hw.py` |
-| SIMD reductions (butterfly) and prefix operations (Sklansky), lowest-lane ties | 4.9 | `intrinsics._collective_impl`, `_float_prefix` | `tests/test_sem_hw.py` |
-| NaN canonicalisation; arithmetic NaN bits APPROX where visible | 4.5 | `fp.canon`, `fp.arith_nan` | `tests/test_sem_hw.py`, `tests/test_diffexec.py` |
-| fp32 results flushed on the exact value | 4.3 | `fp.rz32`, `tensorops.fma32z`, Lean `Float.tinyFix` | `tests/test_sem_intrinsics_hw.py` |
-| Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/test_sem_sync.py` |
-| SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/test_sem_sync.py` |
+| fmin / fmax, clamp, fmax3 / fmin3, saturate, fmedian3 ties and flushing | 4.4 | `intrinsics._hw_minmax` | `tests/sem/test_sem_hw.py` |
+| fabs / copysign as sign-bit operations (no flush, payload kept) | 4.3, 4.5 | `intrinsics._hw_signbit_op` | `tests/sem/test_sem_hw.py` |
+| bfloat arithmetic through fp32 with denormal inputs and results flushed | 4.3 | `fp.rbf16`, `compile.make_float_scalar_fn` | `tests/sem/test_sem_hw.py` |
+| SIMD reductions (butterfly) and prefix operations (Sklansky), lowest-lane ties | 4.9 | `intrinsics._collective_impl`, `_float_prefix` | `tests/sem/test_sem_hw.py` |
+| NaN canonicalisation; arithmetic NaN bits APPROX where visible | 4.5 | `fp.canon`, `fp.arith_nan` | `tests/sem/test_sem_hw.py`, `tests/sem/test_diffexec.py` |
+| fp32 results flushed on the exact value | 4.3 | `fp.rz32`, `tensorops.fma32z`, Lean `Float.tinyFix` | `tests/sem/test_sem_intrinsics_hw.py` |
+| Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/sem/test_sem_sync.py` |
+| SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/sem/test_sem_sync.py` |
 | Uninitialised-read and threadgroup-OOB messages for M4 | 3.2, 3.3 | `airlean/leanstageb.py` | - |
-| APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_diffexec.py` |
-| APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_airsmith.py` |
-| Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/test_sem_fastdiv_hw.py`, `tests/test_mathtab_hw.py` |
-| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/test_packed_probes.py` |
+| APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/sem/test_diffexec.py` |
+| APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/symb/test_airsmith.py` |
+| Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/sem/test_sem_fastdiv_hw.py`, `tests/sem/test_mathtab_hw.py` |
+| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/sem/test_packed_probes.py` |
 | Grid-axis wrap, launch limits | 6 | `pipeline.check_launch`, `airlean/hazard/launch.py` | - |
 | Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Model/Progress.lean` | - |
 | Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | - |
-| `simdgroup_matrix` addresses and arithmetic | 4.17 | `intrinsics._simdgroup_matrix`, `tensorops.mma8` | `tests/test_sem_gpu.py`, `tests/test_sem_intrinsics_hw.py` |
-| Tensor operations (preview) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/test_sem_tensor_hw.py`, `tests/test_sem_conv.py` |
-| Textures and intra-threadgroup texture races | 8 | `tests/sem_ref/texture.py`, `Sem/Texture.lean` | `tests/test_sem_texture_hw.py` |
+| `simdgroup_matrix` addresses and arithmetic | 4.17 | `intrinsics._simdgroup_matrix`, `tensorops.mma8` | `tests/sem/test_sem_gpu.py`, `tests/sem/test_sem_intrinsics_hw.py` |
+| Tensor operations (preview) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/sem/test_sem_tensor_hw.py`, `tests/sem/test_sem_conv.py` |
+| Textures and intra-threadgroup texture races | 8 | `tests/sem_ref/texture.py`, `Sem/Texture.lean` | `tests/sem/test_sem_texture_hw.py` |
 
 Not modelled:
 

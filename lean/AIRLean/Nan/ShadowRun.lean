@@ -26,7 +26,7 @@ the search; `Nan/Precision.lean` (`site`) decides which sites are reported.
 
 The shadows of a frame are dropped when it returns; phi moves carry them along branches. This is
 the former Python search (`nan_search_reference.Shadow` on `tests/sem_ref`) step for step;
-`tests/test_lean_nan_search.py` pins that the two agree.
+`tests/lean/test_lean_nan_search.py` pins that the two agree.
 -/
 
 namespace AIRLean.Nan.ShadowRun

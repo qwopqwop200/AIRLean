@@ -28,7 +28,7 @@ lies under `/System/`.
 A report's own launch is found by its key; where one key names launches of different
 signatures (an exec recorded before format 1.1), the report carries its dispatch line
 (`Dispatch.to_json`) and its signature is computed from that line (`SigTab.ofLine`).
-`tests/test_lean_rec_read.py` pins the partition and the Apple flags to Python's on every
+`tests/lean/test_lean_rec_read.py` pins the partition and the Apple flags to Python's on every
 recording the tests ship and those under out/.
 -/
 

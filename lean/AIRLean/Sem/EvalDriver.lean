@@ -2867,7 +2867,7 @@ def cadicalPath : IO String := do
 /-- `leaneval --case`: the finder's case of each launch directory read from stdin
 (`Rec.FinderCase.build`), written to DIR/case/ with what Python needs of the setup
 (setup.json), for the differential test against `leandiff`'s export
-(tests/test_lean_finder_case.py). -/
+(tests/lean/test_lean_finder_case.py). -/
 def dumpCases : IO UInt32 := do
   let stdin ← IO.getStdin
   let out ← IO.getStdout

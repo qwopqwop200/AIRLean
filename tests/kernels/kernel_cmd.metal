@@ -1,4 +1,4 @@
-// `airlean kernel` tests (tests/test_kernel_cmd.py): a planted out-of-bounds read and its fixed twin.
+// `airlean kernel` tests (tests/sem/test_kernel_cmd.py): a planted out-of-bounds read and its fixed twin.
 #include <metal_stdlib>
 using namespace metal;
 

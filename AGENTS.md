@@ -33,7 +33,7 @@ uv pip install --python .venv/bin/python -e ".[test]"
 ```bash
 .venv/bin/python -m pytest -m "not gpu and not corpus and not slow"   # fast suite (run before every commit)
 .venv/bin/python -m pytest -m gpu                                      # needs a Metal device
-.venv/bin/python -m pytest tests/test_doc_links.py                     # after editing any .md
+.venv/bin/python -m pytest tests/cli/test_doc_links.py                     # after editing any .md
 scripts/preflight.sh                                                   # what CI runs; must pass before merging
 cd lean && lake build && lake env lean AxiomAudit.lean                 # after any change under lean/
 python3 scripts/lean_forbidden.py lean                                 # after any change under lean/
@@ -63,12 +63,12 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
-  kernel name. Add a test to `tests/test_regression_fp.py` (which runs on the production Lean
+  kernel name. Add a test to `tests/sem/test_regression_fp.py` (which runs on the production Lean
   finder `airlean.leanstageb`).
 - A new bug class or evaluator feature needs a buggy/fixed pair of kernels: one that must
-  produce the finding, one that must not (`tests/test_sem_kernels.py`, `tests/test_sem_ir.py`,
+  produce the finding, one that must not (`tests/sem/test_sem_kernels.py`, `tests/sem/test_sem_ir.py`,
   running on `airlean.leanstageb`).
-- A change that moves a verdict fails `tests/test_golden.py`. Refresh a snapshot only when the
+- A change that moves a verdict fails `tests/core/test_golden.py`. Refresh a snapshot only when the
   move is intended (`python scripts/golden_update.py CASE`; GPU gate: `scripts/gpu_gate.sh CASE
   --update`) and add a line to "Changes to findings" in [CHANGELOG.md](CHANGELOG.md).
 

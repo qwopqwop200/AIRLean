@@ -342,7 +342,7 @@ def merge_new(old: list, new: list) -> tuple:
 # --------------------------------------------------------------------------- report grouping
 
 # One line of what to do about a finding of each kind; every kind of
-# dispatch.KINDS that is a finding has one (tests/test_report_groups.py).
+# dispatch.KINDS that is a finding has one (tests/cli/test_report_groups.py).
 ADVICE = {
     "oob-read": "bound the index by the buffer's length: check the grid against the data size "
                 "and guard the threads of partial threadgroups",

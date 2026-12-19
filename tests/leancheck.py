@@ -1,5 +1,5 @@
 """The interpreter's race search against the Lean-proved access-set check (docs/lean.md,
-"Executable access-set check"): a test of the search, used by tests/test_lean.py; AIRLean
+"Executable access-set check"): a test of the search, used by tests/lean/test_lean.py; AIRLean
 does not use it. The race verdicts themselves are Lean's witness replay (airlean-check,
 airlean/verify.py).
 

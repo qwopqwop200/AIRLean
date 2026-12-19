@@ -26,7 +26,7 @@ Everything else stays SUSPECT.
 `Engine.lean`, `Intr.lean`, `Exec.lean` the executor, `Search.lean` the check, its confirmation
 and proofs, `Sizes.lean` size mode). `airlean/symb/check.py` writes the launch directory, as for
 stage B, and turns the answer into findings. `tests/symb_ref/` is a Python reference engine that
-the Lean engine is tested against (`tests/test_symb_reference.py`; affine loop summarization is
+the Lean engine is tested against (`tests/symb/test_symb_reference.py`; affine loop summarization is
 Lean-only, while the Python reference stops at the loop unroll bound); names below such as
 `Engine.query` or `WALL_CAP` are those of both.
 
@@ -599,7 +599,7 @@ constants, and prints the answers. For each access:
    analysed.
 
 The search also runs in `overflowcheck` (`lean/AIRLean/Overflow/Search.lean`; terms in
-`Term.lean`, the checked solver calls in `Solve.lean`). `tests/test_overflow.py` pins its queries
+`Term.lean`, the checked solver calls in `Solve.lean`). `tests/symb/test_overflow.py` pins its queries
 and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow.json`.
 
 ### The search (SUSPECT reports)
@@ -697,7 +697,7 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
      `.jsonl` carry no full library kernel listing, so the 64-bit sibling filter does not apply to
      `.jsonl` inputs.)
 
-`tests/kernels/overflow_cases.metal` and `tests/test_overflow.py` pin the behaviour: flagged
+`tests/kernels/overflow_cases.metal` and `tests/symb/test_overflow.py` pin the behaviour: flagged
 32-bit products, unflagged 64-bit and bounded products, accumulators, the negative-constant
 mask, the per-kernel work budget, and independence from earlier kernels.
 

@@ -1168,7 +1168,7 @@ class Machine:
     def add_finding(self, kind, tier, line, msg, th=None, other=None, address=None,
                     details=None, rule=None):
         """rule: the rule id the finding rests on (tests/rule_ids.py); every site that can report DEFINITE
-        passes one (tests/test_finding_rules.py)."""
+        passes one (tests/sem/test_finding_rules.py)."""
         if kind == "race" and not (details or {}).get("benign"):
             self._unbenign(line)
         if self._repeat(kind, tier, line):

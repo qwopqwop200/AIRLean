@@ -12,7 +12,7 @@ The names in this table are the public API; everything else is internal and may 
 release. The API is frozen: it changes only compatibly within a major version, and a name that
 is to go is deprecated first ([compat.md](compat.md#stability)). Pass arguments that have a
 default, and dataclass fields that have a default, by keyword. `tests/contracts/api-v1.json`
-holds the frozen signatures, which `tests/test_contracts.py` checks.
+holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
 
 | Name | What |
 |---|---|

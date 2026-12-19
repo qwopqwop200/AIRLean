@@ -25,7 +25,7 @@ file it parses (`AIRLean.IR.Parse.parseModule`), instead of taking them as flags
 
 Proved: `atomicsOf_false` (what `some false` means of every function and instruction),
 `nondet_atomics_free` (a CONFIRMED nondeterminism race on the module's answer has it).
-`tests/test_lean_premises.py` compares the facts with the former Python functions
+`tests/lean/test_lean_premises.py` compares the facts with the former Python functions
 (`tests/premises_ref.py`) on the test kernels.
 -/
 

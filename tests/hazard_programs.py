@@ -1,4 +1,4 @@
-"""Synthetic Metal programs (PyObjC) for tests/test_hazard.py: each is Python source that the
+"""Synthetic Metal programs (PyObjC) for tests/hazard/test_hazard.py: each is Python source that the
 recorder runs; they exercise inter-dispatch ordering (barriers, fences, events, encoder types,
 hazard tracking), launch limits and command buffer status."""
 

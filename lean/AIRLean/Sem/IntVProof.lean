@@ -29,7 +29,7 @@ Model: an integer operand of width `w` (`0 < w ≤ 64`) is `ofW w A` for `A : In
   the values' bits, poison if an operand is. One corollary per modelled `llvm.*` and `air.*`
   integer intrinsic (`llvm_smax`, ..., `air_insert_bits`) ties it to the specification.
 
-Not proved (covered only by the differential test `tests/test_lean_int.py`): that
+Not proved (covered only by the differential test `tests/lean/test_lean_int.py`): that
 `String.splitOn` splits a concrete name as expected (the kernel does not evaluate it); the
 `unsupported` answers of invalid cast widths, `llvm.bswap` of a width not a multiple of 16,
 `*.with.overflow`, `air.extract_bits` and `air.insert_bits` on vectors or out of range, and the

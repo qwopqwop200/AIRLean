@@ -1,4 +1,4 @@
-// Buggy / fixed kernel pairs for sem_ref (tests/test_sem_kernels.py).
+// Buggy / fixed kernel pairs for sem_ref (tests/sem/test_sem_kernels.py).
 // Each *_bug kernel must yield exactly one DEFINITE finding of its kind; each *_ok twin none.
 #include <metal_stdlib>
 using namespace metal;

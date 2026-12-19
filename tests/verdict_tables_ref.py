@@ -1,5 +1,5 @@
 """Python copies of tables of Lean's verdict rules (lean/AIRLean/Verdict/Guards.lean), kept as
-test data: tests/test_lean_verdict.py pins Lean's `tables` answer to them and builds its random
+test data: tests/lean/test_lean_verdict.py pins Lean's `tables` answer to them and builds its random
 known-bug requests from KNOWN_BUGS (and known_bugs(), with the bug folders' entries); the fuzz
 tests check their preview kinds against PREVIEW. AIRLean does not use them: Lean's tables decide
 (verdictcheck). A new entry is made in Guards.lean and here, or in a bug folder's

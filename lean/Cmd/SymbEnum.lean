@@ -5,7 +5,7 @@ namespace AIRLean.Cmd.SymbEnum
 /-!
 `lake exe symbenum [--cadical PATH] [--check-tables]`: replays the solver calls of Python's search
 (`airlean/symb/solver.py`) on `AIRLean.Symb.Search.Solver` (`Symb/Enum.lean`), for the
-differential test `tests/test_lean_symb_enum.py`. Input on stdin, one item per line:
+differential test `tests/lean/test_lean_symb_enum.py`. Input on stdin, one item per line:
 
     conflicts N              a new solver (and term table) with this conflict limit
     var W HI NAME            an input of width W, largest value HI

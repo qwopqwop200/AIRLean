@@ -23,7 +23,7 @@ also keeps what `Rec/Api.lean` and `Rec/Observe.lean` read further: each operati
 `seq`, pipeline limits and the uids a blit moves bytes of, the command buffers' `unretained`
 flags and error statuses, the `release`, `concurrent` and `host_access` events, and the meta
 file's validation messages, census and late residency (`metaImages`). Nothing here is proved:
-`tests/test_lean_rec_read.py` compares the rows with Python's.
+`tests/lean/test_lean_rec_read.py` compares the rows with Python's.
 -/
 
 namespace AIRLean.Rec

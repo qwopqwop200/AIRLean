@@ -7,7 +7,7 @@ Before the Lean parser, `overflowcheck` read the module that `tests/air_ref/pars
 the JSON of `tests/air_ref/tojson.py` (`IR/FromJson.lean`). `view m` keeps of a parsed module
 exactly what that JSON carries, and `diff` names the first place where two modules differ.
 `lake exe airparse --json` compares, file by file, `view (Parse.parseModule text)` with
-`view (FromJson.module json)` (`tests/test_lean_parse.py`): the executables that read the Lean
+`view (FromJson.module json)` (`tests/lean/test_lean_parse.py`): the executables that read the Lean
 parse get the module they got from Python, on every module of the corpus.
 -/
 

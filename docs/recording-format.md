@@ -457,13 +457,13 @@ later image of its pid shows that it exec'd.
 
 Format 2.0 is frozen ([compat.md](compat.md#stability)): later 2.x versions only add, and
 every version in this table stays readable. A new version adds a row here and a recording to
-the corpus below; `tests/test_contracts.py` checks that the two agree.
+the corpus below; `tests/cli/test_contracts.py` checks that the two agree.
 
 The compatibility corpus `tests/fixtures/formats/` holds one small recording of each version,
 made by that version's recorder from `tests/fixtures/formats/program.py` (the metallib and
-interpreter paths are rewritten to `/corpus/...`). `tests/test_recording.py` reads every one.
+interpreter paths are rewritten to `/corpus/...`). `tests/recorder/test_recording.py` reads every one.
 `tests/fixtures/golden-v0.1/` holds the recordings of the MLX programs in `examples/` made by the
-v0.1 recorder (format 1.2), paths rewritten the same way; `tests/test_golden_v01.py` checks that
+v0.1 recorder (format 1.2), paths rewritten the same way; `tests/core/test_golden_v01.py` checks that
 they are read and that `analyze --no-gpu` gives the same findings and exit status.
 
 ## Reader policy

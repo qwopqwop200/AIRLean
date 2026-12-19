@@ -6,7 +6,7 @@ interval is `Excl`, `AtomicOK` or `LastSame`) inside a threadgroup, `Grid.Indep`
 threadgroups. This file states the same conditions on an *access table*, the list of accesses
 the interpreter recorded at one address, and gives Boolean checks proved equal to them
 (`safeB_iff`, `indepB_iff`). `AccessCheck.lean` runs the checks on tables exported from the
-interpreter by `tests/leancheck.py` for `tests/test_lean.py`, independently of the
+interpreter by `tests/leancheck.py` for `tests/lean/test_lean.py`, independently of the
 interpreter's own race check.
 
 What a table holds: for one address, every access in recording order (each thread's accesses in

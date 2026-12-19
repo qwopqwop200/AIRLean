@@ -4,7 +4,7 @@ interpreter's model, the reference of the tests (Lean's is `lean/AIRLean/Sem/Fas
 `fdiv fast` is x * rcp(y), and the hardware reciprocal depends only on the mantissa of y:
 rcp(m * 2^e) = rcp(m) * 2^-e, with denormals flushed on input and output. rcp(m) is the
 correctly rounded 1/m plus an offset of -1, 0 or +1 ulp from the table `airlean/gpu/fastdiv.py`
-measures. MEASURED bit-exact on M4 (tests/test_sem_fastdiv_hw.py).
+measures. MEASURED bit-exact on M4 (tests/sem/test_sem_fastdiv_hw.py).
 
 `fast_div()` gives the model, or None when no table for the running GPU exists and none can
 be measured (no GPU): the caller then keeps the correctly rounded quotient, APPROX.

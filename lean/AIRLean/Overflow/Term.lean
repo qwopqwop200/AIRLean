@@ -11,7 +11,7 @@ arithmetic under zero extensions). Their meaning is SMT-LIB QF_BV's, as for the 
 
 The builders and their simplifications are those of `airlean/symb/bv.py`, in the same order,
 and a term's number is its creation order: commutative operands are ordered by it, so the
-queries sent to CaDiCaL are the ones the Python search sent (`tests/test_overflow.py` compares
+queries sent to CaDiCaL are the ones the Python search sent (`tests/symb/test_overflow.py` compares
 the reports of the two). Nothing here is trusted: a `valid` answer is checked by Lean's LRAT
 checker on the CNF of the term itself, and a model is evaluated on it.
 -/

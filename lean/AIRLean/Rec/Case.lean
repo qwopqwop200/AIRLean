@@ -30,7 +30,7 @@ threadgroups, options). It is `Machine.setup`'s memory part (`tests/sem_ref/mach
 
 `build` gives the case's JSON and its files (`a<K>.bin`), as `leandiff.export` wrote them; a
 launch the setup or the case cannot take is an error with the export's reason. The differential
-test `tests/test_lean_case.py` compares the two field by field on the committed cases and on
+test `tests/lean/test_lean_case.py` compares the two field by field on the committed cases and on
 launches with views, stored pointers, resources, extents and textures.
 -/
 

@@ -5,9 +5,9 @@ the machine that sets them to byte state 0 and keeps the uses of their values ap
 (`seeded_machine`, unwritten.py's reader run before the move to Lean). `differ` lists where the
 two disagree; the fixture `lean_diff` checks every access-set run of a hazard test with it.
 `decide` is the conflict decision between two access sets before Lean made it (hazardcheck
-`conflict`), the reference of tests/test_hazard_conflict.py; `unwritten_ref` and `read_ref` are
+`conflict`), the reference of tests/hazard/test_hazard_conflict.py; `unwritten_ref` and `read_ref` are
 unwritten.py's comparisons before Lean made them (`unwritten_gap`, `unwritten_read`), the
-reference of tests/test_hazard_unwritten.py's differential test."""
+reference of tests/hazard/test_hazard_unwritten.py's differential test."""
 from __future__ import annotations
 
 import dataclasses
@@ -160,7 +160,7 @@ def _unknown(acc, bid: str) -> bool:
 
 
 def decide(a_acc, b_acc, bid: str, inputs=None):
-    """(access.decide before Lean decided it: the reference of tests/test_hazard_conflict.py)
+    """(access.decide before Lean decided it: the reference of tests/hazard/test_hazard_conflict.py)
     Conflict on buffer `bid` between op a (earlier) and op b, from their access sets.
     inputs(n) -> (a_in, b_in): (data, valid) of the first n bytes of the buffer as each op saw
     it, or None (for same-value writes); called only for an exact overlap."""
@@ -288,7 +288,7 @@ def _tainted(acc, bid: str) -> bool:
 # --------------------------------------------------------------------------- unwritten-read
 
 # unwritten.py's comparisons before Lean made them (hazardcheck unwritten_gap, unwritten_read):
-# the reference of tests/test_hazard_unwritten.py's differential test
+# the reference of tests/hazard/test_hazard_unwritten.py's differential test
 
 def unwritten_ref(acc, bid: str, lo: int, hi: int):
     """Bool mask over MTLBuffer offsets [0, hi) of the bytes in [lo, hi) that a complete access
