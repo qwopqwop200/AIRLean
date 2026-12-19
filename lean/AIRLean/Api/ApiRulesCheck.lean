@@ -3,7 +3,7 @@ import AIRLean.Api.ApiRules
 /-!
 # The API rules over a whole table (`lake exe apicheck`)
 
-`lean/ApiCheck.lean` reads one table of events per input line (written by `apicheck.table`)
+`lean/Cmd/ApiCheck.lean` reads one table of events per input line (written by `apicheck.table`)
 and prints the rows below. Each row names its release and command buffer by index, and its tier
 is the rule's (`uafRows_sound`), so a DEFINITE row is a `UseAfterFree` by `definite_sound`.
 -/

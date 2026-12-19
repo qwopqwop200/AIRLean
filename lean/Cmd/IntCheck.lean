@@ -100,7 +100,7 @@ def line (l : String) : String :=
 partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
   let l ← inp.getLine
   if l.isEmpty then return
-  let l := l.trimRight
+  let l := l.trimAsciiEnd.toString
   if !l.isEmpty then out.putStrLn (line l)
   loop inp out
 

@@ -46,7 +46,7 @@ operands (`combine`, `Machine.run_tg`, `intrinsics._collective_impl`); `Sem/Comb
 what each collective computes.
 
 ## Access log
-Every shared-memory request is one `Row` in the format `lean/AccessCheck.lean` reads
+Every shared-memory request is one `Row` in the format `lean/Cmd/AccessCheck.lean` reads
 (`tg epoch space alloc offset size kind value thread`), so that races are decided by
 `AccessSets.safeB` / `crossB` on tables this evaluator produced. `GroupSpec.lean` proves that a
 clean run whose table passes `AccessSets.Excl` determines the result of every schedule.
