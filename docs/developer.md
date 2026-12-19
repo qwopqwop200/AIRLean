@@ -65,7 +65,7 @@ collection at the library's markers.
 ```bash
 .venv/bin/airlean dev repro known
 .venv/bin/airlean dev repro candidates --mlx .venv/bin/python --torch .venv/bin/python
-.venv/bin/airlean dev versions triage/mlx-scan-exclusive-inplace --venvs out/venvs/mlx0325 out/venvs/mlxmain
+.venv/bin/airlean dev versions "$AIRLEAN_BUGS_REPO/mlx-scan-exclusive-inplace" --venvs out/venvs/mlx0325 out/venvs/mlxmain
 .venv/bin/airlean dev facts ID ... --out FILE.md
 ```
 
@@ -73,7 +73,8 @@ collection at the library's markers.
   named ones; `repro known --help` lists them) shows a real symptom through the public API, in
   a fresh process: REPRODUCED, NOT-OBSERVED or ERROR. `repro candidates` reproduces the
   section A findings under several library versions.
-- Every `triage/*/repro.py` exits 1 when it reproduced its bug, 0 when it ran to the end and saw
+- Every standalone `<folder>/repro.py` (in [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs)
+  or `$AIRLEAN_BUGS_REPO`) exits 1 when it reproduced its bug, 0 when it ran to the end and saw
   the right result, and 2 when it cannot run (a library, the GPU or a needed version is missing,
   or it failed in a way that says nothing about the bug), through `airlean/repro/contract.py`,
   whose `reproduced()` also prints the observed and expected values. An uncaught exception
@@ -104,7 +105,7 @@ collection at the library's markers.
 
 - `hunt fetch LIB VERSION` installs one venv or build under
   `out/venvs/hunt/<lib>-<version>[-<commit>]` for `mlx`, `torch`, `tinygrad`, or `ggml` (`latest`
-  asks PyPI / GitHub releases; `nightly` and `2.17.0.dev20261209` use the PyTorch nightly index;
+  asks PyPI / GitHub releases; `nightly` and `<ver>.dev<YYYYMMDD>` use the PyTorch nightly index;
   a git commit builds MLX / tinygrad / ggml from source, and `ggml` also accepts a local build
   dir). A build is installed into a temporary folder and renamed into place with `manifest.json`:
   version, git commit when known, the sha256 of every installed distribution's RECORD and of
@@ -174,7 +175,7 @@ convolutions, and scatter-add ops) use small-integer data whose sums
 are exact in any order; their float outputs must equal the float64 reference bit for bit
 (`Case.exact_ref`; tag `+int<R>` in the case description).
 
-`--oracle special` (graduated from preview; uses `Fuzz/SpecialVal.lean`) fuzzes reductions, scans, sorts,
+`--oracle special` (uses `lean/AIRLean/Fuzz/SpecialVal.lean`) fuzzes reductions, scans, sorts,
 softmax / attention, pooling, norms and losses with one NaN, +-inf, -0 or subnormal at a
 structural position of the op's axis (first, last, SIMD and tile boundaries, middle; tag
 `+sv`), judged like `diff`. An op whose `OpSpec.nan_semantics` is `unspecified` reports
@@ -207,7 +208,7 @@ related, and checks that the outputs are related in the same way
 | `widen` | int8/int16/uint8/uint16/int32/uint32 data cast to a wider int type | elements whose wide result fits the narrow output type |
 | `identity` | pseudo-ops `id_*`: `x*1`, `x+0`, `-(-x)`, transpose twice, concatenate then split, gather with `arange`, scatter of a permutation then gather back | the two sides |
 
-Which relations hold for an op is set by the table in `metamorphic.py` (`OpSpec.metamorphic`),
+Which relations hold for an op is set by the table in `airlean/fuzz/metamorphic.py` (`OpSpec.metamorphic`),
 together with the reason. Each relation also has an exactness class:
 
 - `exact`: the op only moves, selects or compares values, does integer arithmetic, or applies
@@ -284,7 +285,7 @@ A rows finding is CONFIRMED only if rows at R are wrong
 against the reference (or the GPU raises a library-internal error), the largest smaller R that
 ran is right, the CPU backend at R is right, and a second fresh process gives the same first
 wrong row. A documented size check, an out-of-memory error or an `OverflowError` at R is
-`rejected-at-limit`, not a finding. Known bugs are labelled from `ROW_KNOWN` in `boundary.py`.
+`rejected-at-limit`, not a finding. Known bugs are labelled from `ROW_KNOWN` in `airlean/fuzz/boundary.py`.
 Results go to `findings_<lib>_boundary.jsonl` and `summary_<lib>_boundary.md`.
 
 ## `airlean dev fuzzsan`
@@ -339,8 +340,8 @@ the marker, `@pytest.mark.corpus(path, ...)`, by default `out/cache/air/mlx-head
 (more than ~30 s), `toolchain` (`xcrun metal`), `lean` (`lake`), `golden` (verdict snapshots,
 part of the fast suite). Tests whose requirement is missing are skipped automatically
 (`tests/conftest.py`); a test does not skip itself for missing data, so `-m "not corpus"` leaves
-out every test that needs some. The test session builds the 12 Lean executables AIRLean runs
-before the first test, and a test that needs a test-only executable builds it.
+out every test that needs some. The test session builds `airlean-bin` (the 12 runtime subcommands)
+before the first test, and a test that needs a test-only helper builds `airlean-test`.
 `scripts/preflight.sh` runs the fast suite with `--durations=25` and warns about each test over
 30 s: mark it `slow`.
 
@@ -419,10 +420,11 @@ This test is the only link between the two: nothing here is proved.
 
 ```bash
 python tests/leandiff.py collect --airsmith 25        # a corpus in out/leandiff/ (not committed)
-python tests/leandiff.py compare --exe lean/.lake/build/bin/leaneval tests/data/leandiff
-python tests/leandiff.py compare --exe "python tests/leandiff.py eval --no-steps" tests/data/leandiff
-python tests/leandiff.py subset out/leandiff tests/data/leandiff   # pick the committed subset
-python tests/leandiff.py refresh tests/data/leandiff  # record the interpreter's results again
+# First extract tests/data/leandiff.tar.gz (or use leandiff.corpus_dir() in Python):
+python tests/leandiff.py compare --exe "lean/.lake/build/bin/airlean-bin leaneval" out/leandiff-extracted
+python tests/leandiff.py compare --exe "python tests/leandiff.py eval --no-steps" out/leandiff-extracted
+python tests/leandiff.py subset out/leandiff out/leandiff-extracted   # pick the committed subset
+python tests/leandiff.py refresh out/leandiff-extracted               # record the interpreter's results again
 ```
 
 `compare` prints, per case, the first difference, then counts of agreeing, diverging, inexact,
@@ -433,7 +435,7 @@ and `--math FILE` for measured transcendental math tables.
 ### Tests
 
 - `tests/lean/test_leandiff.py::test_lean_evaluator_on_the_committed_cases` (marker `lean`) runs
-  `leaneval` on `tests/data/leandiff/` (always skipping `idx_fast_exp-7d2223629c`, which is
+  `leaneval` on `tests/data/leandiff.tar.gz` (extracted on demand by `leandiff.corpus_dir()`; always skipping `idx_fast_exp-7d2223629c`, which is
   checked separately via `leaneval --finder` for its line-70 DEFINITE `oob-write` under `SpecUlp`
   interval soundness): no case may diverge or fail, and findings must be compared with 0 undecided;
   when the GPU's reciprocal table (`monitorlean.rcp_file()`) is present at least 92 cases must
@@ -454,7 +456,7 @@ and `--math FILE` for measured transcendental math tables.
 ### Where cases come from
 
 `AIRLEAN_LEANDIFF=DIR` makes every `run_dispatch` call of a pytest run (both
-`tests/sem_ref.run_dispatch` and `airlean.leanstageb.run_dispatch`) export its launch into `DIR`
+`sem_ref.run_dispatch` in `tests/sem_ref/machine.py` and `airlean.leanstageb.run_dispatch`) export its launch into `DIR`
 (`tests/conftest.py` wraps both with `leandiff.capture_all`; without the variable nothing
 changes). `collect` uses it on:
 
@@ -479,7 +481,7 @@ instructions; or an interpreter stop (unsupported construct). At most `MAX_THREA
 threadgroups of the launch's sample are kept. The `aliasing` export (below) lifts the first
 three limits.
 
-`tests/data/leandiff/` holds a small committed subset (under 1 MiB across 93 cases; `subset`
+`tests/data/leandiff.tar.gz` holds a small committed subset (under 1 MiB uncompressed across 93 cases; `subset`
 picks the smallest case of each kernel, at most 24 KB each and 700 KB in all, in turn from each
 test file and airsmith mode, plus hand-added cases).
 
@@ -629,10 +631,10 @@ results (to test the driver).
 
 ### The Lean evaluator
 
-`leaneval` (`cd lean && lake build leaneval`, `lean/Cmd/LeanEval.lean`) parses the case's AIR with
+`leaneval` (`cd lean && lake build airlean-bin`, `lean/Cmd/LeanEval.lean`) parses the case's AIR with
 the Lean parser and runs it with `Sem.Eval`, `Sem.GroupEval`, `Sem.EvalDriver` and the concrete
-primitives `Sem.Concrete` ([lean.md](lean.md), "Concrete evaluator"), under the stage B finder
-`Sem.Finder` ([lean.md](lean.md), "The evaluator as a stage B finder"). It gives `threadgroups`,
+primitives `Sem.Concrete` (`lean/AIRLean/Sem/Concrete.lean`), under the stage B finder
+`Sem.Finder` (`lean/AIRLean/Sem/Finder.lean`, [lean.md](lean.md)). It gives `threadgroups`,
 `steps`, `steps_per_threadgroup`, `memory`, `findings`, `inexact` and `fault`; not `trace`.
 
 - A run that stops at a fault is `unsupported` with `fault`, since what the interpreter does

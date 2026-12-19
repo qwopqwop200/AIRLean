@@ -11,7 +11,7 @@ on. It says:
 - the theorems, by area ("Theorems");
 - what is not done ("Not done") and how to check the proofs yourself ("Axioms").
 
-The sections after "Axioms" are reference material, one per Lean component.
+The final section lists additional support modules under `lean/AIRLean/`.
 
 **The theorems are about Lean models, not about the whole tool.** They hold for the definitions in
 `lean/AIRLean/`: models of AIR's integer, float and memory semantics, of a threadgroup's
@@ -24,41 +24,39 @@ base", are tested or measured, not proved: reading the recording, parsing the AI
 hardware does. A bug in one of them can make a verdict wrong while every theorem stays true.
 
 Contents:
-- Overview: [Building](#building), [What Lean decides](#what-lean-decides), [Trust base](#trust-base), [Theorems](#theorems), [Conditions the stage B run must meet](#conditions-the-stage-b-run-must-meet), [Assumptions and gaps](#assumptions-and-gaps), [Not done](#not-done), [Axioms](#axioms)
-- Concurrency models: Barrier intervals and collectives, Atomics, Benign races, Barrier progress and divergence, Grid level, SIMD-group lock-step, Occupancy-bound execution
-- The Lean evaluator: Single-thread evaluator, Integers, Floats, Layout and memory, AIR parser, Threadgroup scheduler, Access-set check, Differential tests, Concrete evaluator
-- Taint and the stage B finder: Taint noninterference, Taint monitor on the full instruction set, Taint monitor in the evaluator, Soundness of the monitor's DEFINITE, The evaluator as a stage B finder, Soundness of the finder, Stage D's reference run, The witness trace
-- Witness certificates and replay: Recording reader and witness certificates, Witness replay
-- Verdict rules: Verdict rules, Float-CAS lint, Barrier-uniformity lint, Advisory patches, Identity-sentinel lint, Custom / JIT kernel identity, CONFIRMED from GPU observations, Grid-axis wrap, Candidates and selection
-- Inter-dispatch ordering and the Metal API: Inter-dispatch ordering, Inter-dispatch rules, Candidate pairs, Metal API rules
-- Numerics: Error bounds, Generated fuzz bounds, Fuzz CONFIRMED, NaN origin and precision rules, 32-bit index overflow
-- Symbolic checks: Bit-vector validity with a checked proof, Prove mode
-- Accounting and lifecycle: Coverage claims, Retiring Python reference engines
+- [Building](#building)
+- [What Lean decides](#what-lean-decides): [Deciders and what each rests on](#deciders-and-what-each-rests-on), [SUSPECT by design](#suspect-by-design), [Tool failures](#tool-failures-exit-4), [How the deciders are tested](#how-the-deciders-are-tested)
+- [Trust base](#trust-base)
+- [Theorems](#theorems): [Concurrency and scheduling](#concurrency-and-scheduling), [Evaluator semantics](#evaluator-semantics-integers-floats-memory-parser), [Taint monitor and stage B finder](#taint-monitor-and-stage-b-finder), [Witness replay](#witness-replay), [Verdict rules](#verdict-rules), [Inter-dispatch ordering and the Metal API](#inter-dispatch-ordering-and-the-metal-api), [Numerics](#numerics-error-bounds-fuzz-nan-and-precision), [32-bit index overflow](#32-bit-index-overflow), [Bit-vector validity and prove mode](#bit-vector-validity-and-prove-mode), [Coverage](#coverage)
+- [Conditions the stage B run must meet](#conditions-the-stage-b-run-must-meet)
+- [Assumptions and gaps](#assumptions-and-gaps)
+- [Per-finding trust records](#per-finding-trust-records), [Not done](#not-done), [Axioms](#axioms), and [Support modules](#support-modules)
 
 ## Building
 
 ```bash
-airlean setup --lean   # lake build in lean/: the proofs and every executable a run uses
-airlean doctor         # whether each of them is built and current
-cd lean && lake build NAME   # one test-only executable or the generator
+airlean setup --lean            # lake build in lean/: the proofs and airlean-bin (12 runtime subcommands)
+airlean doctor                  # whether airlean-bin and its shims are built and current
+cd lean && lake build airlean-test   # test-only helpers and boundsgen
 ```
 
-`lean/` is a Lake project on Lean 4.34.1 (~168k lines across ~240 files; a cold `lake build`
-takes several minutes on Apple Silicon and uses ~2.6 GB in `lean/.lake`) with no dependency beyond
-Lean core (no Mathlib).
-[lean/README.md](../lean/README.md) lists all 23 `lean_exe` targets:
+`lean/` is a Lake project on Lean 4.34.1 (~168k lines across 240 files under `lean/AIRLean/`,
+~175k lines across 267 `.lean` files total; a cold `lake build` takes several minutes on Apple
+Silicon and uses ~1.3 GB in `lean/.lake`) with no dependency beyond Lean core (no Mathlib).
+`lean/lakefile.toml` defines **2 multicall `[[lean_exe]]` binaries** (listed in
+[lean/README.md](../lean/README.md)):
 
-- **12 runtime deciders** (`airlean.leanexe.EXES`, the lakefile's `defaultTargets`, built by
-  `airlean setup --lean` and `lake build`):
-  - **8 verdict-sealing executables** (write `AIRLEAN_SEAL_LOG` records verified by
+- **`airlean-bin`** (the lakefile's `defaultTargets`, built by `airlean setup --lean` and
+  `lake build`, dispatching **12 runtime subcommands** in `airlean.leanexe.EXES` via POSIX shims):
+  - **8 verdict-sealing subcommands** (write `AIRLEAN_SEAL_LOG` records verified by
     `verdictcheck`): `verdictcheck`, `coveragecheck`, `hazardcheck`, `nancheck`, `apicheck`,
     `symbcheck`, `fuzzcheck`, and `airlean-check`;
-  - **4 evaluator / prover / checker deciders** (re-checked via `airlean-check` / `verdictcheck`
+  - **4 evaluator / prover / checker subcommands** (re-checked via `airlean-check` / `verdictcheck`
     or standalone prove/overflow CLI): `leaneval`, `monitorcheck`, `overflowcheck`, and
     `proveCheck`.
-- **11 test-only / code-generation executables** (outside `EXES` and `defaultTargets`, not
-  shipped in wheels): `accesscheck`, `evaltest`, `memcheck`, `recread`, `intcheck`, `boundsgen`,
-  `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, and `symbenum`.
+- **`airlean-test`** (outside `defaultTargets`, not shipped in wheels, dispatching **11 test-only
+  and code-generation subcommands**): `accesscheck`, `evaltest`, `memcheck`, `recread`, `intcheck`,
+  `boundsgen`, `airparse`, `grouptest`, `floatcheck`, `shadowcheck`, and `symbenum`.
 
 To reproduce the axiom audit counts directly on any checkout, run
 `cd lean && lake env lean AxiomAudit.lean` (audits both the representative listed theorems and
@@ -68,16 +66,17 @@ rule-restatement theorems proving properties of the Lean guard predicates themse
 end-to-end hardware soundness.
 
 `airlean/leanexe.py`
-locates each executable and checks that it is current (`leanexe.require`); most callers run it
-through `leanexe.run`, while `verify.py`, `leanstageb.py` and `prove.py` start
-their own process. An executable is current when `lake build --no-build` says so (lake's content
-hashes of every module it imports). Each executable runs as one process per run and answers
-request after request.
+locates each Lean subcommand via its POSIX shim under `lean/.lake/build/bin/` (generated by
+`leanexe.ensure_shims` to invoke `airlean-bin` or `airlean-test`) and checks that its host
+multicall binary is current (`leanexe.require`); most callers run it through `leanexe.run`, while
+`verify.py`, `leanstageb.py` and `prove.py` start their own process. A binary is current when
+`lake build --no-build` says so (lake's content hashes of every module it imports). Each
+subcommand runs as one process per run and answers request after request.
 
-An installed AIRLean (no checkout) runs the executables its macOS arm64 wheel carries
-(`scripts/build_wheel.py`), and only when the SHA-256 hashes of the Lean sources shipped next to
-them, of each executable, and of `libleanshared.dylib` match what was recorded at the build;
-it never runs lake.
+An installed AIRLean (no checkout) runs `airlean-bin` (with its 12 shims and `cadical`) carried by
+its macOS arm64 wheel (`scripts/build_wheel.py`), and only when the SHA-256 hashes of the Lean
+sources shipped next to it, of `airlean-bin`, and of `libleanshared.dylib` match what was recorded
+at the build; it never runs lake.
 
 `.github/workflows/lean.yml` scans the sources for forbidden constructs, builds the project,
 checks exported proofs with `leanchecker`, runs `scripts/lean_interp_crosscheck.py`, runs
@@ -94,13 +93,13 @@ is no Python form of the rules they decide and no switch to turn them off.
 `details.lean` = `no checker: ...` (`findings.LEAN` has one entry per producer);
 [findings.md](findings.md#tier-guards-airleanfindingspy) has the rule and
 `tests/lean/test_lean_tiers.py` the list of places that set a tier. Lean also searches in two places:
-stage B runs on the Lean evaluator ("The evaluator as a stage B finder"), and prove mode
+stage B runs on the Lean evaluator (`Sem/Finder.lean`), and prove mode
 ([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)) searches and decides in Lean. A search only proposes; the tier is the
 decider's.
 
 ### Deciders and what each rests on
 
-In the table below, "Proved" names the main theorems (the reference sections have the rest);
+In the table below, "Proved" names the main theorems;
 "Measured or assumed" names the hypotheses that are facts about the hardware or the input
 ("Assumptions and gaps"); "Tested only" names what links the decider to its inputs by tests, not
 by proof.
@@ -109,27 +108,26 @@ by proof.
 |---|---|---|---|---|---|
 | Stage B faults: out of bounds, null or dead access, division by zero, `sdiv` overflow, `unreachable`, poison-like value used (DEFINITE, or CONFIRMED from it) | the Lean finder (`leaneval`, `airlean/leanstageb.py`) | the witness replay (`airlean-check`) and, for the kinds the monitor decides (`monitorlean.MONITORED`: out of bounds, division by zero, poison-like uses), the taint monitor (`monitorcheck`, or the finder's own run); each must keep the finding | `finding_definite_bits` and the scalar rules (`Sem/MonitorSound.lean`); vector, aggregate and `mfast` rules (`Sem/ShadowSound.lean`); `MemSh`, `loadSh`, `storeSh`, `callWrites` and `CollSh` (`Sem/MemShadowSound.lean`); the finder's findings, shadow rules, `fnext`, `Tensor` preservation, access sets and `runTgStep`/`runTg` (`Sem/FinderSoundFnext.lean`, `Sem/FinderSound.lean`, `Sem/FinderSoundSh.lean`, `Sem/Tensor.lean`); `judge_confirmed`, `judgeNonResident_confirmed`, `proveCycleReplay_confirmed`, `unknown_approx`, `approxOps_udiv` (`Check/Replay.lean`) | A-REPLAY, A-OBE (spin releases), the reciprocal and math tables, the fp32 flush on the exact value | region/may-write tables, calls, `MemSh` overlay / `Hz` log modes, and `RaceDet`; the evaluator against the reference interpreter ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)) and the GPU; the recording reader |
 | Stage B races, barrier divergence, misaligned access, inactive-lane and never-written values, stale tensors | as above | the witness replay (`Check/Race.lean`, `Check/Replay.lean`) | `racy_unordered`, `items_loop`, `exec_raceFree`, `judge_relaxed`, `judgeRace_refuted` | A-RLX, A-SIMD (a pair inside one SIMD group is not taken), A-REPLAY | that `everyText` checks its conditions; that the trace changes no move |
-| Stage C DEFINITE (`--symbolic`) | `leaneval --symb` (`Symb/Search.lean`, `Symb/Sizes.lean`) | `Symb.solve` (in `leaneval`; `symbcheck` answers the same formulas from text) with Lean's LRAT checker | `holds_of_check_divFacts`; `concrete_sound_of_check`, `gepOK_concrete`, `privOK_concrete` for formulas built from the AIR (`oob-read`, `oob-write`, `div-by-zero`, `int-overflow`, symbolic-offset GEP and shared accesses, vectors/aggregates, scalar symbolic private `alloca` slots, helper calls) | none | the translated formula (`Tab.query`) for remaining fallbacks (`to_query`: e.g. overlapping/non-scalar symbolic private slots, atomics, symbolic-pointer stores into known bytes) |
+| Stage C DEFINITE (`--symbolic`) | `leaneval --symb` (`Symb/Search.lean`, `Symb/Sizes.lean`) | `Symb.solve` (in `leaneval`; `symbcheck` answers the same formulas from text) with Lean's LRAT checker | `holds_of_check_divFacts`; `concrete_sound_of_check`, `gepOK_concrete`, `privOK_concrete` for formulas built from the AIR (`oob-read`, `oob-write`, `div-by-zero`, `int-overflow`, symbolic-offset GEP and shared accesses, vectors/aggregates, scalar symbolic private `alloca` slots, helper calls) | none beyond Trust base 1–4 | the translated formula (`Tab.query`) for remaining fallbacks (`to_query`: e.g. overlapping/non-scalar symbolic private slots, atomics, symbolic-pointer stores into known bytes) |
 | Inter-dispatch: dispatch race, host race, launch limit, GPU error, unwritten read | `airlean/hazard` (access sets from the Lean finder, `leaneval`) | `hazardcheck` | `definite_sound`, `verdictFast_eq`, `pairs_complete`, `race_definite`, `conflict_definite`, `capTier_strong` | A-CMD; the M4 ordering measurement (`hM4`) | the access sets and AIR facts Python sends |
 | Metal API: use after free, concurrent use, validation | the recorder's events | `apicheck` | `definite_sound`, `excluded_access`, `concurrent_sound`, `residency_complete` | A-OBS, A-REPORT, A-RETAIN, A-RES, A-ACCESS | the AIR facts `quiet` and `uses` |
-| Stage A and D CONFIRMED; tier guards, preview gate, known-bug labels; grid-axis wrap | `gpucheck`, `diffexec` (its reference run is `leaneval`'s stage D mode), `findings`, `pipeline.check_launch` | `verdictcheck` | `Verdict/Guards.lean`, `Verdict/Diffexec.lean`, `Verdict/StageA.lean`, `Verdict/StageD.lean` | the GPU observations; the 2^32 grid wrap | `Verdict/Py.lean`'s model of Python values |
-| Float-CAS lint DEFINITE | `verdictcheck` `lint` (`air/lint.py` asks and words the finding) | `verdictcheck` `lint` | `findings_sound` | none | the Lean parser |
+| Stage A and D CONFIRMED; tier guards, preview gate, known-bug labels; grid-axis wrap | `airlean/gpucheck.py`, `airlean/diffexec.py` (its reference run is `leaneval`'s stage D mode), `airlean/findings.py`, `airlean/pipeline.py` (`check_launch`) | `verdictcheck` | `Verdict/Guards.lean`, `Verdict/Diffexec.lean`, `Verdict/StageA.lean`, `Verdict/StageD.lean` | the GPU observations; the 2^32 grid wrap | `Verdict/Py.lean`'s model of Python values |
+| Float-CAS lint DEFINITE | `verdictcheck` `lint` (`airlean/air/lint.py` asks and words the finding) | `verdictcheck` `lint` | `findings_sound` | none beyond Trust base 1–4 | the Lean parser |
 | CONFIRMED from GPU observations alone (fuzz GPU errors and worker crashes, metamorphic, boundary rows, large stride, large tensor, ggml) | the fuzzer, the bench, the ggml audit | `verdictcheck` `observed` | `confirmed_all` and one theorem per path | the observations | that a producer sends the runs it judged by |
 | Fuzz value CONFIRMED | `airlean/fuzz` | `fuzzcheck` (the elements) and `verdictcheck` `observed` `fuzz` (the gate) | `judge_num_sound`, the bound theorems, `dotU_sound`, `rule_confirmed` | library ulps, flush slack, the exponential model, analysis facts | the Winograd tile term; addmm, masked and quantized underflow |
-| 32-bit index overflow DEFINITE (`python -m airlean.overflow` with a recording) | `overflowcheck`: the interval check, then a search (`Overflow/Search.lean`, CaDiCaL with checked LRAT) of the rest for SUSPECT reports | `overflowcheck` | `inv_sound`, `clean_sound`, `run_sound`, `definite_sound`, the lowering's constructs | none | the composition of the lowering; the interval analysis (checked, not verified) |
-| NaN origin, precision sites (leads and SUSPECT only) | `nan.py` (snapshots); the instruction searches in Lean (`leaneval --births`, `--precision`) | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | none | the snapshot counts; the Lean evaluator's values (`Nan/Run.lean`, not proved) |
-| The coverage block, `--require-coverage` | `analyze.coverage` | `coveragecheck` | `full_iff`, `accounted`, `below_complete`, `appleReplayed_replayed` | none | the stage B report of a launch |
-| `airlean prove`: PROVED | `proveCheck` | `proveCheck` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid` | none | the spec's elaboration |
+| 32-bit index overflow DEFINITE (`python -m airlean.overflow` with a recording) | `overflowcheck`: the interval check, then a search (`Overflow/Search.lean`, CaDiCaL with checked LRAT) of the rest for SUSPECT reports | `overflowcheck` | `inv_sound`, `clean_sound`, `run_sound`, `definite_sound`, the lowering's constructs | none beyond Trust base 1–4 | the composition of the lowering; the interval analysis (checked, not verified) |
+| NaN origin, precision sites (leads and SUSPECT only) | `airlean/nan.py` (snapshots); the instruction searches in Lean (`leaneval --births`, `--precision`) | `nancheck` | `origin_named`, `birth_impossible`, `site_reported` | none beyond Trust base 1–4 | the snapshot counts; the Lean evaluator's values (`Nan/Run.lean`, not proved) |
+| The coverage block, `--require-coverage` | `airlean/analyze.py` (`coverage`) | `coveragecheck` | `full_iff`, `accounted`, `below_complete`, `appleReplayed_replayed` | none beyond Trust base 1–4 | the stage B report of a launch |
+| `airlean prove`: PROVED | `proveCheck` | `proveCheck` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid` | none beyond Trust base 1–4 | the spec's elaboration |
 
 No analysis uses an SMT solver: every SAT answer (stage C, the overflow search, prove mode) comes
 from CaDiCaL with an LRAT proof that Lean's verified checker accepts, or is a model Lean evaluates.
-`airlean verify CERT` runs the witness replay on one certificate ("Recording reader and witness
-certificates").
+`airlean verify CERT` runs the witness replay on one certificate (`Rec/Cert.lean`, `Check/Replay.lean`).
 
 **Stage B's engine.** Stage B runs on the Lean evaluator alone (`leaneval`,
 `airlean/leanstageb.py`), with the launch set up in Lean (`Rec/FinderCase.lean`), the sample of
 `airlean/sampling.py` and the run limits of `airlean/runopts.py`. A launch it does not take is not
-analysed, with its reason (`leanstageb.NOT_TAKEN`; "What the finder does not take"); a launch past
+analysed, with its reason (`leanstageb.NOT_TAKEN`); a launch past
 `leanstageb.MAX_THREADGROUPS` = 4,096 threadgroups runs its first 4,096 and says so in its notes.
 The Python interpreter in `tests/sem_ref` is the differential reference of the tests only
 ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)). The finder only proposes: the tiers are the monitor's and the
@@ -148,7 +146,7 @@ rule behind each.
 | Apple code (MPS, MPSGraph) | `pipeline.cap_apple` caps it before any decider, and the guard fails every CONFIRMED or DEFINITE about Apple code (`violation_apple`) |
 | A value from an approximate operation in an address, branch or divisor | The replay makes it poison (`unknowns`, `approxOps`; theorems `unknown_approx`, `approxOps_udiv`, `approxOps_denormal`) and the monitor taints it (`apx`); only the GPU's measured tables (`--math`, `Sem/MathTab.lean`) and, in the monitor and the finder, the reciprocal table (`--rcp`) make such a value exact |
 | A fault whose address or condition rests on memory read after an out-of-bounds store | A-REPLAY: the replay drops the store, then runs the threadgroup again with every load unknown (`unknownLoads_load`); a fault reached before the store, or one that rests on no loaded value, is still confirmed |
-| A spin-wait released only by a later threadgroup | `obe_hang`: with room for one threadgroup it never ends, and the recording does not bound how many fit; the replay answers "cannot check" ("Spin-waits on other threadgroups") |
+| A spin-wait released only by a later threadgroup | `obe_hang`: with room for one threadgroup it never ends, and the recording does not bound how many fit; the replay answers "cannot check" (`Model/Progress.lean`, `Check/Replay.lean`) |
 | Schedule-dependent values | An atomic's returned value is tainted (`Atomics.rmw_old_values_differ`); a write/write of identical bytes is benign (`BenignRaces.flush_sound`) and never confirmed as a race; two accesses of one SIMD group are not taken (A-SIMD); a thread that returns before a barrier does not block it ([apple-gpu.md](apple-gpu.md) 1.4) |
 | Data-only integer overflow, garbage times an exact zero, constant fill operands of inactive lanes | The monitor's rules: overflow poison that only reaches stored data is SUSPECT (`Rules.badUseTier`); garbage times an exact zero is tainted, not garbage (`mulSh`); a constant fill operand read from an inactive lane is tainted |
 | A texture fault; a value read from a texture other than an in-bounds texel of a read-only texture made from a bound buffer | An out-of-range texture access is defined (MSL 2.2): no texture fault is claimed; other texture values are unknown (`texel_known`, `texel_exact`) |
@@ -183,11 +181,11 @@ A Lean decider never turns its own failure into a SUSPECT. The run stops with ex
 ### How the deciders are tested
 
 Each decider has two kinds of tests. Its answers on a seeded set of inputs are frozen as
-expected values under `tests/fixtures/` (`lean_answers/*.json.gz`, `*_expected.json*`); each
-reference section names its fixture. A changed answer fails its test until the fixture is
+expected values under `tests/fixtures/` (`lean_answers/*.json.gz`, `*_expected.json*`).
+A changed answer fails its test until the fixture is
 regenerated on purpose, with the reason in the commit. Where Lean's inputs come from code that is
 not proved (the recording reader, the AIR parser, the facts Python sends), executable
-differential tests compare the two sides; each section names them. Python names cited in Lean
+differential tests compare the two sides (`tests/lean/test_lean_*.py`). Python names cited in Lean
 proof comments and single-file rows of the theorem tables below are checked by
 `tests/lean/test_lean.py::test_python_names_cited_by_the_proofs_exist` and
 `tests/lean/test_lean.py::test_theorems_named_in_docs_are_proved`.
@@ -200,7 +198,8 @@ The Lean re-check of the known bugs, the golden cases and the controls is summar
 
 To believe a CONFIRMED or DEFINITE finding you trust the following. The Python search and
 CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected by the decider
-(or ends the run with exit 4); it cannot by itself make a finding CONFIRMED or DEFINITE.
+(or ends the run with exit 4); it cannot by itself make a finding CONFIRMED or DEFINITE
+(assuming the facts and observations in item 5 are faithful).
 
 1. **Lean's kernel and the three standard axioms** (`propext`, `Classical.choice`,
    `Quot.sound`). No proof uses `sorry`, `native_decide`, `bv_decide` or an added axiom
@@ -232,8 +231,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
      (`tests/sem/test_sem_gpu.py`);
    - the facts and observations Python sends to a decider (access sets, AIR facts, GPU runs),
      each named in the "Tested only" column above;
-   - the parts of the finder and the monitor that "Soundness of the monitor's DEFINITE" and
-     "Soundness of the finder" list as not proved. Parallel threadgroup execution
+   - the parts of the finder and the monitor that [Not done](#not-done) lists as tested only. Parallel threadgroup execution
      (`tg_threads > 1` in `Sem/EvalDriver.lean`) is kept out of the DEFINITE trust base:
      whenever a run that committed parallel threadgroups produces any finding (of any kind or
      tier), any `unwritten` use, or a stopped/nonterminating launch (`needsSeqRecheck`),
@@ -244,8 +242,7 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
 ## Theorems
 
 All theorems use only the three standard axioms; there is no `sorry` and no `native_decide`
-("Axioms"). Each table row names a file of `lean/AIRLean/` and theorems in it; the reference
-sections give the definitions and the remaining theorems.
+([Axioms](#axioms)). Each table row names a file under `lean/AIRLean/` and headline theorems in it.
 
 ### Concurrency and scheduling
 
@@ -390,12 +387,12 @@ sections give the definitions and the remaining theorems.
 
 | File | Theorem | Statement |
 |---|---|---|
-| `Hazard/CmdOrder.lean` | `checker_complete`, `tracked_closure`, `ordered_complete`, `definite_sound`, `m4BarrierBetween_single`, `m4BarrierBetween_trans`, `m4Direct_ordered`, `texBarrier_scope_ordered`, `texBarrier_bufferScope_insufficient` | The ordering rules `hazardcheck` decides with find every ordering the program sets up with fences, events, MLX fence kernels, tracked resources, host synchronisation, texture-scoped barriers (`MTLBarrierScopeTextures`), and stage-/position-/visibility-exact Metal 4 barriers and fences, in either direction, under the hypotheses listed below; so a pair whose verdict is "unordered" is ordered by nothing, even through completions only the recorder saw. |
+| `Hazard/CmdOrder.lean` | `checker_complete`, `tracked_closure`, `ordered_complete`, `definite_sound`, `m4BarrierBetween_single`, `m4BarrierBetween_trans`, `m4Direct_ordered`, `texBarrier_scope_ordered`, `texBarrier_bufferScope_insufficient` | The ordering rules `hazardcheck` decides with find every ordering the program sets up with fences, events, MLX fence kernels, tracked resources, host synchronisation, texture-scoped barriers (`MTLBarrierScopeTextures`), and stage-/position-/visibility-exact Metal 4 barriers and fences, in either direction, under the hypotheses listed below; so a pair whose verdict is "unordered" has no ordering in `CmdOrder.SpecE` (under A-CMD), even through completions only the recorder saw. |
 | `Hazard/HeapAlias.lean` | `aliasOverlap_exact_sound`, `aliasOverlap_disjoint_none`, `aliasRaceTier_sound` | Physical-memory aliasing across distinct `MTLBuffer` objects on a shared `MTLHeap` (placement offsets and `makeAliasable` reuse): exact overlap maps aligned relative byte offsets to the same physical address, disjoint ranges never alias, and `DEFINITE` aliased races require exact overlap, an unordered verdict, and a differing witness byte in a measured relation. |
 | `Api/ApiRules.lean` | `definite_sound` | A DEFINITE `use-after-free` (`uafTier`) is one: the buffer was freed while a command buffer with unretained references that runs and whose work reads or writes the buffer had not finished, and whatever the program learnt by then (event values, completions), some execution consistent with that and with the recording runs the command buffer's work after the free (`UseAfterFree`). |
 | `Api/ApiRules.lean` | `excluded_status`, `excluded_seen`, `excluded_signal`, `excluded_access` | The cases the rule makes SUSPECT or drops can lack such an execution: a status read that says done; a command buffer that is it or queued behind it seen done before the free; a signal in one of them that alone explains an event value the program waited for; a command buffer that only keeps the buffer bound (a stale binding, `useResource`) is no use at all. |
 | `Api/ApiRules.lean` | `concurrent_sound`, `residency_complete` | In the recorder's encoder lock protocol a "concurrent" event means two different threads inside the encoder's methods at once; with complete residency information (`resWhy`), every resource Metal made resident for a launch is one the recorder counted. |
-| `Api/ApiRulesCheck.lean` | `uafRows_sound`, `validationRows_sound` | Each row `lake exe apicheck` prints is the rule's verdict on the release and command buffer it names; each validation row is a curated message of its kind. |
+| `Api/ApiRulesCheck.lean` | `uafRows_sound`, `validationRows_sound` | Each row `lake exe airlean-bin apicheck` prints is the rule's verdict on the release and command buffer it names; each validation row is a curated message of its kind. |
 | `Hazard/CmdOrderFast.lean` | `ge_plus`, `closed_star`, `verdictFast_sound` | The verdict `hazardcheck` computes for a pair (edges from hash tables of the trace, a search accepted only once its result is checked closed) says "unordered" only when `CmdOrder.verdict` does. |
 | `Hazard/HazardRules.lean` | `race_definite`, `threads_definite`, `tgmem_definite`, `tgmem_suspect_works`, `gpu_error_confirmed`, `host_definite`, `unwritten_definite` | Each tier `hazardcheck` gives a dispatch-race, launch-limit, gpu-error, host-race or unwritten-read finding holds the observations its rule names; DEFINITE dispatch-race pairs are unordered and conflict on a byte known to differ, in a relation and direction measured on M4 (a named hypothesis). |
 | `Hazard/CmdOrderExact.lean` | `reach_sub`, `edge_ge`, `verdictFast_ordered` | On a trace with distinct ids and strictly ordered tracked groups (checked), every edge `hazardcheck` builds is a `GE` edge, so its "ordered" is `CmdOrder.verdict`'s too. |
@@ -462,14 +459,14 @@ sections give the definitions and the remaining theorems.
 | `Prove/SimdSem.lean` | `symCombine_ok`, `symCombine_sync` | Symbolic SIMD-group and quad-group collectives (`Prove/Simd.lean`: `simdgroup_barrier`, integer/float/vector reductions and prefix scans, votes/ballot/active-threads mask, `is_first`, broadcasts, shuffles, rotates, and fill ops) match `Sem.Group.collAll` (`Sem/Combine.lean`) on every active lane with `inactive = false` and `approx = false`. |
 | `Prove/Prune.lean` | `prune_sound`, `prune_wf` | The formula prove mode checks (the goal's cone of the DAG, `var` nodes plain unknowns) is well formed, and its validity gives the goal under every consistent valuation of the DAG. |
 | `Prove/DagSem.lean` | `evalV_cons`, `evalV_sub`, `node_val`, `bin_val`, `extract_val`, `concat_val`, `ite_val`, `all_val`, `eq_val`, `eqImm_val`, `addImm_val`, `opaque_val`, `inputByte_val`, `outByte_val` | Every term-builder step of prove mode extends the DAG and gives the value of its operation (rewrites, constant folding, hash-consing and an equality with a constant taken at a narrower width included), under the node values `Dag.evalV` gives for the bytes before and after the launch. |
-| `Prove/ExecSem.lean` | `step_sim` | **One symbolic step is `Sem.Eval.step`**: when prove mode's step succeeds and its obligations hold, the interpreter's step on a thread its symbolic thread stands for goes to the same place with registers, call stack and private memory that agree (including vectors/aggregates, `extractelement`/`insertelement`/`shufflevector`/`extractvalue`/`insertvalue`, `alloca`, helper calls/returns, pointer `icmp`, symbolic `switch`, `memset`/`memcpy`/`memmove`, and shared-memory requests, SIMD-group collectives, barriers or returns). |
+| `Prove/ExecSem.lean` | `step_sim` | Single-step simulation against `Sem.Eval.step`: when prove mode's step succeeds and its obligations hold, the interpreter's step on a thread its symbolic thread stands for goes to the same place with registers, call stack and private memory that agree (including vectors/aggregates, `extractelement`/`insertelement`/`shufflevector`/`extractvalue`/`insertvalue`, `alloca`, helper calls/returns, pointer `icmp`, symbolic `switch`, `memset`/`memcpy`/`memmove`, and shared-memory requests, SIMD-group collectives, barriers or returns). |
 | `Prove/RunSem.lean` | `thread_sim`, `gatherSel_ok`, `selOf_ok`, `scatterStore_ok`, `ex_scatter`, `wcond_fold_ok`, `exploreSwitch_sim`, `privScatterStore_ok`, `mergePriv_ok`, `mergeStack_ok` | One thread's sub-round between synchronisation points: the path of `explore` whose condition holds is the model thread's solo run (scalar and vector/aggregate loads, gathers, constant stores, symbolic-offset scatter stores, private loads/stores, `memset`/`memcpy`/`memmove`, and symbolic `switch` forks), and the merged registers (including `.vec`/`.agg`), call stack, private memory, collective operands, bytes, write guards (`wcond`) and footprints are that path's; a gather's or scatter's per-element tests (`y = j - k` at the index's width, with wrap guard `j - k < 2 ^ aw`) hold uniquely for the element its offset accesses. |
 | `Prove/RunSemVal.lean` | `indexOf_val`, `scaledOf_val`, `gatherBytes_ok` | A computed offset `indexOf` reads as `(k + ext(y)) * n` has that value; multi-byte `gatherBytes` selects the matching candidate's byte array. |
 | `Prove/GroupSem.lean` | `runGroup_sim`, `runGroup_blocks`, `raceCheck_ok`, `symStart_ok`, `steps_to_xstar`, `combineTSum_ok`, `groupCollSpec_ok`, `fireCollGroup_ok`, `fireCollGroups_ok`, `runSubRound_sim`, `runEpochLoop_sim` | The symbolic threadgroup run is an instrumented phased run `Phases.Run` (resolving SIMD-group collective rounds per SIMD group inside each barrier interval, accumulating per-thread footprints across sub-rounds so `raceCheck` enforces `Phases.RaceFree` over the full barrier interval, every access in bounds), ending with every thread returned and the memory the symbolic final bytes describe; without barriers or collectives it splits into the threadgroups. |
 | `Prove/Groups.lean` | `groupsFrom_runs`, `groupThreads_ok`, `memOK_dropTg` | Several threadgroups with barriers, collectives or threadgroup memory, run one after another (each from the device bytes the earlier ones left, its threadgroup memory unwritten), are each a phased run `Phases.Run` from the memory the one before left, every thread returning, the last leaving the memory the symbolic final bytes describe. |
 | `Prove/CrossRace.lean` | `crossRace_disjoint`, `runFp_frame`, `runFp_access_bound`, `order_exec_det`, `grid_det_of_runFp` | `Ctx.crossRace` implies pairwise disjoint device footprints across threadgroups (`crossRace_disjoint`); `RunFp` satisfies a device-memory frame theorem (`runFp_frame`) and access bound (`runFp_access_bound`), so any permutation of threadgroups (`order_exec_det`) and any concurrent grid interleaving (`grid_det_of_runFp`, via `Grid.grid_seq_det` and `Grid.tg_det`) reach the same final device memory. |
 | `Prove/SoundAux.lean` | `checkGoalArg_holds`, `sliced_goals_hold` | Each single or sliced goal checked with `Prog.withDivFacts` + `Prog.cnfS` + LRAT (`checkGoalArg`, `proveOKSlicedCore`) holds under every consistent valuation of the DAG (`Symb.Prog.holds_of_check_divFacts`). |
-| `Prove/Sound.lean` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid`, `symGoal_spec` | **Prove mode is sound**: when `proveCheck` answers PROVED (monolithic `proveOKSym` or parallel per-goal sliced `proveOKSliced`), on every input with the launch's fixed bytes that meets the `require`s, every complete execution of every threadgroup under any threadgroup permutation (`prove_sound_order_indep`) and any concurrent grid interleaving (`prove_sound_grid`, via `Grid.grid_seq_det`) has every thread return, ends with the symbolic final device memory, and meets the `ensure`s. |
+| `Prove/Sound.lean` | `prove_sound`, `prove_sound_sliced`, `prove_sound_order_indep`, `prove_sound_grid`, `symGoal_spec` | Prove mode soundness (in the Lean model): when `proveCheck` answers PROVED (monolithic `proveOKSym` or parallel per-goal sliced `proveOKSliced`), on every input with the launch's fixed bytes that meets the `require`s, every complete execution of every threadgroup under any threadgroup permutation (`prove_sound_order_indep`) and any concurrent grid interleaving (`prove_sound_grid`, via `Grid.grid_seq_det`) has every thread return, ends with the symbolic final device memory, and meets the `ensure`s. |
 
 ### Coverage
 
@@ -486,7 +483,7 @@ them only if it meets these conditions. The Lean finder (`Sem/Finder.lean`, its 
 `Sem/RaceDet.lean`) and the reference interpreter (`tests/sem_ref/machine.py`, whose function
 names are cited below) both implement them; the finder is tested against the interpreter
 ([developer.md#leandiff](developer.md#differential-tests-of-the-lean-evaluator)), and the Lean scheduler is proved to produce executions of the model
-for clean runs (`GroupSpec.loop_run`, "Threadgroup scheduler").
+for clean runs (`Sem/GroupSpec.lean`, `GroupSpec.loop_run`).
 
 1. Race-check intervals run from barrier to barrier.
 2. A barrier fires only when all unfinished threads wait at the same barrier; otherwise the run
@@ -562,7 +559,7 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
   Metal reports a completion only once the status is Completed, in queue order; a retained
   command buffer keeps its buffers alive, and purging may wait for the GPU; every residency call
   has a selector with one of the residency words of `Api/ApiRules.lean`; a kernel reads or writes an
-  argument its AIR declares and does not mark unused. Details in "Metal API rules".
+  argument its AIR declares and does not mark unused (`Api/ApiRules.lean`, [findings.md](findings.md#metal-api-findings-airleanapicheckpy-preview)).
 - **A-OBE** (`Progress.Step`): threadgroups are launched in index order, a resident threadgroup
   stays resident and keeps being scheduled while others spin, and at most `C` are resident.
   Measured on M4 Pro (apple-gpu.md 1.3): no give-up in waits for an earlier threadgroup, for the
@@ -581,27 +578,22 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
   differential stores a NaN as computed: the GPU gives the canonical NaN at run time
   (apple-gpu.md 4.5), so a NaN that differs between the runs (it rests on the undefined value)
   has the evaluator's bits, and a folded one is the same in both runs.
-- Atomics and barrier progress are covered only as described in "Atomics" and "Barrier progress
-  and barrier divergence"; infinite executions of the data-race model are outside it.
+- Atomics and barrier progress are covered only as modelled in `Model/Atomics.lean` and
+  `Model/Barriers.lean`; infinite executions of the data-race model are outside it.
 - In the model, a collective inside a branch with inactive-but-unfinished lanes gets stuck.
 - That the stage B run produces executions of these models is stated by the conditions above,
   proved for the Lean scheduler's clean runs (`GroupSpec.loop_run`) and otherwise tested
   (differential tests against the reference interpreter, bit-exact comparisons with the GPU in
   `tests/sem/test_sem_gpu.py`).
 
-## Support modules and per-finding trust records
+## Per-finding trust records
 
-- **Support and helper modules:** the library splits shared representations and I/O helpers
-  into `Sem/Value.lean`, `IR/DataDep.lean`, `IR/ParseJson.lean`, `Hazard/HazardBindRead.lean`,
-  `Rec/Codec.lean`, `Rec/Metallib.lean`, `Rec/Views.lean`, `Verdict/Requests.lean`, and prove-mode
-  auxiliaries `Prove/ExecSemAux.lean`, `Prove/RunSemAux.lean`, and `Prove/SoundAux.lean` (all
-  covered by `AxiomAudit.lean`'s full-library axiom check).
-- **Per-finding trust records** (`details.trust`, naming the Lean decider, proved theorems, and
-  assumptions a CONFIRMED/DEFINITE finding rests on) are emitted by `verdictcheck`
-  (`Verdict/Trust.lean`), attached by `findings.guard_tiers`, and embedded in certificates;
-  `airlean verify` (`Rec/DeciderCert.lean`) re-verifies certificates for `fuzzcheck`, `observed`,
-  `apicheck`, `hazardcheck`, and `overflowcheck` in addition to stage-B and launch-limit
-  certificates.
+Per-finding trust records (`details.trust`, naming the Lean decider, proved theorems, and
+assumptions a CONFIRMED/DEFINITE finding rests on) are emitted by `verdictcheck`
+(`Verdict/Trust.lean`), attached by `airlean/findings.py` (`guard_tiers`), and embedded in
+certificates; `airlean verify` (`Rec/DeciderCert.lean`) re-verifies certificates for `fuzzcheck`,
+`observed`, `apicheck`, `hazardcheck`, and `overflowcheck` in addition to stage-B and launch-limit
+certificates.
 
 ## Not done
 
@@ -627,8 +619,8 @@ table).
 - **Metal 4 tensor operations:** `airlean-check` replays `matmul2d`, `convolution2d`,
   `tensor-op-scope`, and `tensor-op-uniform` via `Sem/Tensor.lean` (still gated behind `--preview`);
   unmodelled tensor intrinsics (slices, element pointers) and value-dependent faults past unmeasured
-  cooperative layouts or non-exact type combinations stay "cannot check" ("Textures, tensor
-  operations and MPS kernels").
+  cooperative layouts or non-exact type combinations stay "cannot check" (`Sem/Tensor.lean`,
+  [apple-gpu.md](apple-gpu.md#7-metal-4-tensor-ops-matmul2d-convolution2d-cooperative_tensor)).
 - **Fences and ordered atomics** in the race judge: "cannot check".
 - **Stage C:** for `undef-use` claims and unknown values in private memory or vectors the
   decision is on a translated formula (`Tab.query`) whose translation is not proved (`int-overflow`
@@ -637,13 +629,12 @@ table).
   `[[visible]]` function chosen at run time (a select of function pointers), a table the
   recorder could not describe or that changed after the launch was encoded, a table entry not
   set or past the table.
-- **Links from the Lean scheduler** to `Model/Atomics.lean` (`GroupSafe` accepts the `AtomicOK` class
+- **Links from the Lean scheduler** (`Sem/GroupSpec.lean`) to `Model/Atomics.lean` (`GroupSafe` accepts the `AtomicOK` class
   only at bytes a clean run does not touch), `Model/SimdPhases.lean` (the weaker SIMD-phase race
-  check) and `Model/Grid.lean` (across threadgroups); see "Threadgroup scheduler".
+  check) and `Model/Grid.lean` (across threadgroups).
 - **Links from the code to the models.** The measured-footprint bridge of `Model/Grid.lean` and the
   AIR-CFG-to-`Simd.Prog` correspondence are not mechanised. `Taint/TaintNI.lean` is not compiled into
-  a checker: the Lean monitor on `Taint/TaintNIFull.lean`'s model decides instead ("Taint monitor in
-  the evaluator"). The executable links are the differential tests each section names and
+  a checker: the Lean monitor on `Taint/TaintNIFull.lean`'s model decides instead (`Sem/Monitor.lean`). The executable links are the differential tests in `tests/lean/test_lean_*.py` and
   `accesscheck` (`tests/leancheck.py`); otherwise the link is by name:
   `tests/lean/test_lean.py::test_python_names_cited_by_the_proofs_exist` fails when a Python
   function, field or path cited by Lean proof comments is gone, and
@@ -667,8 +658,8 @@ cd lean && lake build && lake env lean AxiomAudit.lean
 `lean/AxiomAudit.lean` checks the theorems themselves. It checks that every theorem in its
 representative `#audit_axioms` list exists (and `tests/lean/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs`
 checks that every listed theorem and library module appears in this page), and its second pass
-audits **every** constant of the library (all `AIRLean` and `AIRLean.*` modules, over 55,000
-constants, including theorems from the tables above that are not individually repeated in
+audits **every** constant of the library (all `AIRLean` and `AIRLean.*` modules — tens of thousands
+of constants, including theorems from the tables above that are not individually repeated in
 `#audit_axioms`) to ensure none depends on any axiom beyond `propext`, `Classical.choice`, and
 `Quot.sound`; on success it prints a line starting with `axiom audit:`. CI runs
 `lake env lean AxiomAudit.lean` after the build alongside `leanchecker` and
@@ -682,13 +673,13 @@ Additional driver, parser, and support modules under `lean/AIRLean/` that feed t
 
 - **`Check/`**: `Check/Machine.lean`
 - **`Coverage/`**: `Coverage/Support.lean`
-- **`IR/`**: `IR/Diverge.lean`, `IR/Dump.lean`, `IR/FromJson.lean`, `IR/Lex.lean`, `IR/Print.lean`, `IR/Syntax.lean`
+- **`IR/`**: `IR/DataDep.lean`, `IR/Diverge.lean`, `IR/Dump.lean`, `IR/FromJson.lean`, `IR/Lex.lean`, `IR/ParseJson.lean`, `IR/Print.lean`, `IR/Syntax.lean`
 - **`Nan/`**: `Nan/BirthRun.lean`, `Nan/Count.lean`, `Nan/ShadowRun.lean`
 - **`Overflow/`**: `Overflow/Analyze.lean`, `Overflow/Lower.lean`, `Overflow/Solve.lean`
-- **`Prove/`**: `Prove/Dag.lean`, `Prove/Exec.lean`, `Prove/Goal.lean`, `Prove/Launch.lean`
-- **`Rec/`**: `Rec/Api.lean`, `Rec/File.lean`, `Rec/Inflate.lean`, `Rec/Launches.lean`, `Rec/Observe.lean`, `Rec/Recording.lean`, `Rec/Signature.lean`, `Rec/Trace.lean`
-- **`Sem/`**: `Sem/ApproxRules.lean`, `Sem/CollSh.lean`, `Sem/DiffExec.lean`, `Sem/Events.lean`, `Sem/FastDiv.lean`, `Sem/Ops.lean`, `Sem/PerfFacts.lean`, `Sem/PyRandom.lean`, `Sem/Shadow.lean`, `Sem/WitTrace.lean`
+- **`Prove/`**: `Prove/Dag.lean`, `Prove/Exec.lean`, `Prove/ExecSemAux.lean`, `Prove/Goal.lean`, `Prove/Launch.lean`, `Prove/RunSemAux.lean`, `Prove/SoundAux.lean`
+- **`Rec/`**: `Rec/Api.lean`, `Rec/Codec.lean`, `Rec/File.lean`, `Rec/Inflate.lean`, `Rec/Launches.lean`, `Rec/Metallib.lean`, `Rec/Observe.lean`, `Rec/Recording.lean`, `Rec/Signature.lean`, `Rec/Trace.lean`, `Rec/Views.lean`
+- **`Sem/`**: `Sem/ApproxRules.lean`, `Sem/CollSh.lean`, `Sem/DiffExec.lean`, `Sem/Events.lean`, `Sem/FastDiv.lean`, `Sem/Ops.lean`, `Sem/PerfFacts.lean`, `Sem/PyRandom.lean`, `Sem/Shadow.lean`, `Sem/Value.lean`, `Sem/WitTrace.lean`
 - **`Symb/`**: `Symb/Engine.lean`, `Symb/Exec.lean`, `Symb/Intr.lean`, `Symb/SVal.lean`, `Symb/Solve.lean`, `Symb/SymEval.lean`
-- **`Verdict/`**: `Verdict/AirInfo.lean`, `Verdict/BarrierLint.lean`, `Verdict/Fixups.lean`, `Verdict/Ggml.lean`, `Verdict/JsonLax.lean`, `Verdict/PatchAccept.lean`
-- **`Hazard/`**: `Hazard/HazardAir.lean`, `Hazard/HazardAirFile.lean`, `Hazard/HazardUnwritten.lean`
+- **`Verdict/`**: `Verdict/AirInfo.lean`, `Verdict/BarrierLint.lean`, `Verdict/Fixups.lean`, `Verdict/Ggml.lean`, `Verdict/JsonLax.lean`, `Verdict/PatchAccept.lean`, `Verdict/Requests.lean`
+- **`Hazard/`**: `Hazard/HazardAir.lean`, `Hazard/HazardAirFile.lean`, `Hazard/HazardBindRead.lean`, `Hazard/HazardUnwritten.lean`
 - **`Access/`**: `Access/PerfWrites.lean`

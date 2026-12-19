@@ -26,7 +26,7 @@ Every fact carries a tag:
 
 | Tag | Meaning and how to re-check |
 |---|---|
-| MEASURED | Measured on an Apple M4 Pro (Apple9 family), macOS 27.2, Metal toolchain 32023.922. The evidence column names either a probe whose result is committed in `eval/research/results.json` (re-run with `.venv/bin/python eval/research/run_probes.py GROUP`, e.g. `fp` or `execution.lockstep`; each group runs in its own process, the OOB and misalignment groups also under shader validation; harness `eval/research/harness.py`), or a GPU test (re-run with `.venv/bin/python -m pytest -m gpu FILE`). |
+| MEASURED | Measured on an Apple M4 Pro (Apple9 family), macOS 27.2 (26B123), Metal toolchain 32023.922. The evidence column names either a probe whose result is committed in `eval/research/results.json` (re-run with `.venv/bin/python eval/research/run_probes.py GROUP`, e.g. `fp` or `execution.lockstep`; each group runs in its own process, the OOB and misalignment groups also under shader validation; harness `eval/research/harness.py`), or a GPU test (re-run with `.venv/bin/python -m pytest -m gpu FILE`). |
 | MEASURED (one-off) | Measured once with a script that is not committed. Stated without the counts; treat it as weaker evidence. |
 | DOCUMENTED | Apple documentation: the MSL specification v4.1, the Metal Feature Set Tables, or a WWDC talk. |
 | REVERSE-ENGINEERED | Third-party work: Asahi Linux / Mesa `src/asahi`, dougallj's applegpu, Philip Turner's metal-benchmarks, or a paper. |
@@ -38,10 +38,13 @@ with its `eval/research/results.json` entry and its section here. Code imports t
 there; `tests/lean/test_assumptions.py` checks that every source exists and that no module redefines
 a registered constant.
 
-Measurements describe **one chip and one OS build**. Behaviour the spec leaves undefined
-(out-of-bounds access, races, uninitialised memory) can differ on M1-M3, M5 and other OS
-versions. AIRLean therefore never weakens a finding on the strength of a MEASURED-only fact. It
-uses these facts to:
+Measurements describe **one chip and one OS build** (`airlean.doctor.TESTED` = Apple M4 Pro /
+macOS 27.2 `26B123`). Behaviour the spec leaves undefined (out-of-bounds access, races,
+uninitialised memory) can differ on M1-M3, M5 and other OS versions. AIRLean therefore never drops
+an undefined-behaviour finding solely because it is silent on M4 Pro (the narrow exceptions that rely
+on measured ordering — intra-SIMD-group lock-step, A-OBE spin-waits, and `strict_memflags` off —
+are noted in their sections below); on untested chips or macOS builds, `verdictcheck`'s `hwGate`
+caps findings resting on measured rules at `SUSPECT`. It uses these facts to:
 
 - explain the consequence of a finding;
 - choose the tier when the question is "can this be observed?";
@@ -111,11 +114,11 @@ measured.
 |---|---|---|
 | Threads or whole SIMD-groups that have returned do not block `threadgroup_barrier`. | DOCUMENTED (MSL §6.10.1, "On Apple silicon..."), MEASURED | `execution.barriers` (`exit_whole_simdgroup_then_barrier`, `exit_odd_lanes_then_barrier`) |
 | Barriers are matched by **arrival count per SIMD-group, not by instruction**: two different `threadgroup_barrier` call sites in SIMD-group-uniform `if`/`else` arms synchronise with each other. | MEASURED | `two_barrier_sites_simdgroup_uniform` |
-| Barrier divergence does **not** hang on M4 (a barrier reached by one SIMD-group only, by 16 of 32 lanes, or in a loop with per-SIMD-group trip counts 2 and 3): the mismatched barrier pairs with whatever barrier or exit the other SIMD-groups reach next, deterministically. | MEASURED | `bar_skip_sg`, `bar_lane_div`, `bar_loop` |
-| Mesa emits nothing for SIMD-group-scope barriers; a threadgroup barrier is one instruction preceded by waits on outstanding loads. `simdgroup_barrier` divergence is measured separately in `intrinsics.simdgroup_barrier`. | MEASURED, REVERSE-ENGINEERED | `intrinsics.simdgroup_barrier`, Mesa `agx_compile.c`, `agx_insert_waits.c` |
+| Barrier divergence does **not** hang on M4 Pro (a barrier reached by one SIMD-group only, by 16 of 32 lanes, or in a loop with per-SIMD-group trip counts 2 and 3): the mismatched barrier pairs with whatever barrier or exit the other SIMD-groups reach next, deterministically. | MEASURED | `bar_skip_sg`, `bar_lane_div`, `bar_loop` |
+| Mesa emits nothing for SIMD-group-scope barriers; a threadgroup barrier is one instruction preceded by waits on outstanding loads. `simdgroup_barrier` divergence is measured separately (`results.json` key `intrinsics/simdgroup_barrier`). | MEASURED, REVERSE-ENGINEERED | `intrinsics/simdgroup_barrier`, Mesa `agx_compile.c`, `agx_insert_waits.c` |
 
 **AIRLean:** barrier divergence is UB by MSL §6.10.1 and is reported as `barrier-divergence`. On
-Apple GPUs its practical effect is mis-paired synchronisation, which becomes a race, not a hang.
+M4 Pro (macOS 27.2) its practical effect is mis-paired synchronisation, which becomes a race, not a hang.
 A thread that returned before a barrier does not block it.
 
 ---
@@ -191,7 +194,7 @@ shared L1, not a guarantee.
    relaxed store, does not synchronise. Orderings the Metal model does not guarantee and that
    were not seen to fail (`mem_flags` without `mem_device`, LLVM IR fences) give SUSPECT.
 3. `threadgroup_barrier(mem_none)` used for device-memory communication inside one threadgroup
-   works on M4; by default (`strict_memflags` off) the barrier is treated as ordering those
+   works on M4 Pro (macOS 27.2); by default (`strict_memflags` off) the barrier is treated as ordering those
    accesses and is not reported, and with `strict_memflags` on it reports SUSPECT ("separated by a
    barrier whose mem_flags do not cover ...").
 
@@ -213,9 +216,9 @@ shared L1, not a guarantee.
 
 **AIRLean:**
 
-- Device OOB writes are real corruption hazards on macOS: they hit neighbouring sub-allocated
-  buffers, which is how MLX and PyTorch allocate small tensors. OOB reads silently return
-  neighbour data or 0.
+- Device OOB writes are real corruption hazards on M4 Pro / macOS 27.2: they hit neighbouring
+  sub-allocated buffers, which is how MLX and PyTorch allocate small tensors (other chips or OS
+  builds may fault or place buffers differently). OOB reads silently return neighbour data or 0.
 - An OOB access is DEFINITE from stage B, and CONFIRMED when shader validation reports it on
   exact inputs. Stage B's bound is the whole `MTLBuffer`, like validation's (bytes before the
   binding are legal).
@@ -245,7 +248,7 @@ says so.
 | Behaviour on M1/M2 and other OS versions. | UNKNOWN | |
 
 **AIRLean:** uninitialised reads stay DEFINITE: they are UB, LLVM may exploit `undef`, and other
-chips may expose stale data. On M4 the visible symptom is "reads 0", so a repro there is usually
+chips may expose stale data. On M4 Pro (macOS 27.2) the visible symptom is "reads 0", so a repro there is usually
 silent; the message says so.
 
 ### 3.4 Misaligned access
@@ -294,8 +297,8 @@ x·rsqrt (REVERSE-ENGINEERED); MSL Tables 8.1 and 8.2 (DOCUMENTED).
   `x * half(1 / c)` in fp32 and rounds once. A power-of-two `c`, a loaded `c` and fp32 are CR. The
   AIR is a plain `fdiv half %x, 0xH4200`, which LLVM defines as correctly rounded. **AIRLean:**
   such a quotient is APPROX when the divisor is computed from constants only and its reciprocal
-  is not exact (`compile.FnCompiler.c_fadd`; `tests/symb/test_airsmith.py::
-  test_half_division_by_a_constant_is_approximate`).
+  is not exact (`compile.FnCompiler.c_fadd`;
+  `tests/symb/test_airsmith.py::test_half_division_by_a_constant_is_approximate`).
 - **Narrow operands.** fp32 precise `sqrt`, `rsqrt` and `1.0f / x` are **not** correctly rounded
   when the operand is a half or bfloat converted to float: over all positive normal halfs, a
   sizeable share of results is 1 ulp off, in both directions. The same values given as float are
@@ -504,7 +507,7 @@ is the result for m scaled by 2^-e (FTZ on input and output). A table of offsets
 result (-1, 0 or +1 ulp) for all 2^23 mantissas, plus that scaling, reproduces fast `1/x` bit for
 bit, and fast `x / y` is exactly `fl(x · rcp(y))` with FTZ (`fp.rcp_model`). **AIRLean:**
 `airlean/gpu/fastdiv.py` measures the table on the running GPU (about a second) and caches it
-under `out/cache/rcp/`; `lean/AIRLean/Sem/FastDiv.lean` (and `tests/sem_ref/fastdiv.py`) model
+under `out/cache/rcp/` (or `<AIRLEAN_OUT>/cache/rcp/`); `lean/AIRLean/Sem/FastDiv.lean` (and `tests/sem_ref/fastdiv.py`) model
 the division. An fp32 `fdiv fast` whose result reaches an address, a branch or an integer
 conversion is computed as `fl(x · rcp(y))` and is exact; other fast divisions stay APPROX, as does
 every fast division when no GPU can measure the table. The Lean evaluator and the taint monitor
@@ -512,7 +515,7 @@ take the table (`--rcp`); the witness replay does not, so a fault that rests on 
 stays SUSPECT. Test: `tests/sem/test_sem_fastdiv_hw.py`.
 
 **Measured tables** (`airlean/gpu/mathtab.py` measures them on the running GPU and caches them
-under `out/cache/mathtab/`; `tests/sem/test_mathtab_hw.py` checks every model on every input):
+under `out/cache/mathtab/`, or `<AIRLEAN_OUT>/cache/mathtab/`; `tests/sem/test_mathtab_hw.py` checks every model on every input):
 
 - **Half functions.** `air.<f>.f16` for exp, exp2, exp10, log, log2, log10, sin, cos, tan, asin,
   acos, atan, sinh, cosh, tanh, asinh, acosh, atanh, sinpi, cospi and tanpi: one table of 65,536
@@ -596,7 +599,7 @@ partial SIMD-groups, wide dynamic range and ±0 / denormal / NaN lanes):
   lane's raw input. min / max reductions follow 4.4.
 
 **AIRLean:** `intrinsics._collective_impl` (Lean `Sem/Combine.lean`) implements these orders, so
-float reductions are bit-exact.
+float reductions match M4 Pro / macOS 27.2 bit-for-bit.
 
 ### 4.10 Back-end anomaly: udiv / urem of a constant near 2^32
 
@@ -717,7 +720,7 @@ two-SIMD-group threadgroups, uniform and in a divergent branch.
   bits multiply the low 24 bits (sign-extended for int).
 - `abs` of an unsigned value is the value.
 
-**AIRLean:** all of these are bit-exact; none needs an APPROX rule. The back-end deviations of 4.10,
+**AIRLean:** all of these match M4 Pro / macOS 27.2 bit-for-bit; none needs an APPROX rule. The back-end deviations of 4.10,
 4.12 and 4.15 need a constant dividend, a selected all-ones value or a known-zero multiplicand,
 which these kernels do not have.
 
@@ -762,7 +765,7 @@ of a 16- or 32-bit `mad_sat` whose multiplicand is 0 and is not a load or an arg
 
 ### 4.16 Integer division by zero
 
-MEASURED (`intrinsics.int_div_zero`, runtime operands from a buffer; see also `fp.fract_mix_sign`
+MEASURED (`results.json` key `intrinsics/int_div_zero`, runtime operands from a buffer; see also `fp.fract_mix_sign`
 and `intrinsics.*` for additional math/bit-manipulation edge cases). Integer division and remainder
 by zero do not trap and return fixed values:
 
@@ -846,7 +849,7 @@ Measured on Apple M4 Pro with Metal 4.1 (`eval/research/probes/packed.py`, `pack
 | Device `atomic_float` compare-exchange compares raw IEEE bit patterns (`+0.0` ≠ `-0.0`, NaN payloads compared bitwise). | MEASURED | `atomics.float_cmpxchg` |
 | Single device float atomic adds and subs are the fp32 add / sub with FTZ in fast and in safe math. | MEASURED (one-off) | |
 | `threadgroup atomic_float` does not compile; MSL makes atomic_float device-only. | MEASURED, DOCUMENTED | |
-| `atomic_ulong`: `atomic_max_explicit` / `atomic_min_explicit` compile and are correct on M4 (Apple9); `fetch_add` on `atomic_ulong` does not compile. | MEASURED | `atomics` (`atomics64`) |
+| `atomic_ulong`: `atomic_max_explicit` / `atomic_min_explicit` compile and are correct on M4 Pro (Apple9); `fetch_add` on `atomic_ulong` does not compile. | MEASURED | `atomics` (`atomics64`) |
 | No float operation exists in the AGX atomic opcode enum, and Vulkan int64 atomics are off. | REVERSE-ENGINEERED (Mesa `agx_opcodes.py`, honeykrisp) | |
 | PyTorch emulates 1- and 2-byte and half / bfloat atomics with a CAS loop on the containing 32-bit word, and int64 add as two 32-bit adds with carry, which is **not atomic as a whole**. | REVERSE-ENGINEERED (`c10/metal/atomic.h`) | |
 
@@ -898,7 +901,7 @@ reader of the same buffer; "stale" means the reader saw the old value):
 The other two directions (`hazards.ordering_war`: a slow reader, then a fast writer;
 `hazards.ordering_waw`: a slow writer, then a fast writer) overlap in the same rows, and every
 ordered setup gave 0. So: hazard tracking does not order dispatches inside a concurrent encoder;
-every memory barrier acted as a full barrier on M4 (the spec guarantees only the scope or
+every memory barrier acted as a full barrier on M4 Pro (the spec guarantees only the scope or
 resources named); encoder boundaries inside one command buffer serialised the work even without a
 fence (not guaranteed by the spec); untracked buffers are not ordered across command buffers or
 queues, and tracked buffers are not reliably ordered across queues.
@@ -967,7 +970,7 @@ only for the relations observed to overlap here (a concurrent encoder without a 
 Metal 4 compute encoders of one command buffer without a queue barrier or fence, relation
 `cross-encoder-mtl4`; untracked buffers or Metal 4 dispatches across command buffers or queues),
 in all three directions (write-after-read and write-after-write-only pairs carry rule
-`dispatch-race-war-waw`, preview). Lean decides the tier (`hazardcheck`; the measured relation is
+`dispatch-race-war-waw`, preview). Lean decides the tier (`airlean-bin`'s `hazardcheck` subcommand; the measured relation is
 a named hypothesis in `lean/AIRLean/Hazard/HazardRules.lean`). Metal 4 pairs with a `vis = 0`/partial
 barrier or partial Metal 4 fence (`partialMtl4Fence`), Metal 4 blits or ICBs, mixed Metal 3/4
 pairs, and Metal 3 cross-CB/queue pairs in a process with a Metal 4 queue stay SUSPECT.
@@ -1037,9 +1040,11 @@ destination M×N), 1-8 SIMD-groups, f32 / f16 / bf16 / i8 / i32:
 - Every element is valid. `get_multidimensional_index` gives (col, row), or (row, col) for a
   transposed left or right operand; the layout does not change with transposition.
 
-**Numerics.** Bit-exact for f32×f32→f32 (static and dynamic K), f16×f16→f32 and →f16,
-bf16×bf16→f32 and →bf16, f32×f16→f32, with `relaxed_precision` false and true (identical), and
-i8×i8→i32:
+**Numerics.** Measured bit-exact on M4 Pro for `f32×f32→f32` (static and dynamic K),
+`f16×f16→f32` and `→f16`, `bf16×bf16→f32` and `→bf16`, mixed float/half/bfloat→`f32`
+(`f32×f16`, `f16×f32`, `f32×bf16`, `bf16×f32`, `f16×bf16`, `bf16×f16`), with `relaxed_precision`
+false and true (identical), and `i8×i8→i32` / `u8×u8→i32` (plus `u8×i8→i32` / `i8×u8→i32` in
+`convExact`; see `exactTypes` / `convExact` in `lean/AIRLean/Sem/Tensor.lean`):
 
 - The result is a sequential fma accumulation over k = 0..K-1 from
   `mode == multiply_accumulate ? C : 0`, in fp32, rounded once to the destination type; it is
@@ -1107,13 +1112,12 @@ the same way). Descriptors live in their thread-memory handle as ordinary data, 
 and writes go through the ordinary load and store checks, so a descriptor whose extents run past
 its buffer gives an OOB finding. A run is a collective of its scope (a SIMD-group for N = 1, the
 threadgroup otherwise) that applies the numerics and layouts above. Values are exact for the
-M4-verified type combinations (`exactTypes` / `convExact` in `Sem/Tensor.lean`: the float/half/
-bfloat/i8/u8 combinations listed above, including `u8 × u8 → i32` and `u8 × i8 → i32`); non-
+M4 Pro-verified type combinations (`exactTypes` / `convExact` in `lean/AIRLean/Sem/Tensor.lean`); non-
 cooperative `matmul2d` destinations, `_v2` FP8/FP4/UE8M0 scale arguments, shapes whose SIMD-group
 grid was not measured, other type combinations, and K that differs between A and B are modelled
 with `APPROX` values. Every finding of a launch that uses tensor operations has source `tensor-op`
-and is a preview finding (`findings.gate_preview`; SUSPECT without `--preview`; `airlean-check`
-replays `matmul2d`, `convolution2d`, `tensor-op-scope` and `tensor-op-uniform`), and stage D does
+and is a preview finding (`findings.gate_preview`; SUSPECT without `--preview`; `airlean-bin`'s
+`airlean-check` subcommand replays `matmul2d`, `convolution2d`, `tensor-op-scope` and `tensor-op-uniform`), and stage D does
 not confirm its mismatches. Not modelled (the launch stops as unsupported): cooperative inputs
 over more than one SIMD-group, older `cooperative_destination_tensor_*` helper forms, and tensors
 of rank other than 2 in a `matmul2d` run.
@@ -1143,10 +1147,10 @@ approximate/tainted).
 - An out-of-range coordinate, mip level or slice is a SUSPECT `oob-read` / `oob-write` (defined
   behaviour, not UB); the read value is tainted. `sample` and `gather` are APPROX: filtering and
   sampler state are not modelled.
-- Intra-threadgroup texture accesses participate in race detection (`race-texture`, `Sem/Texture.lean`
-  and `Check/Replay.lean`, DEFINITE when inputs are exact and witness-replayed). The stage B
-  finder, the taint monitor and the witness replay take launches with textures bound
-  ([lean.md](lean.md), "Textures, tensor operations and MPS kernels").
+- Intra-threadgroup texture accesses participate in race detection (`race-texture`, `Sem/Finder.lean`,
+  `Check/Replay.lean`, and `Check/Texture.lean`, DEFINITE when inputs are exact and witness-replayed).
+  The stage B finder, the taint monitor and the witness replay take launches with textures bound
+  ([lean.md](lean.md#suspect-by-design), [lean.md#not-done](lean.md#not-done)).
 
 ---
 
@@ -1162,7 +1166,7 @@ approximate/tainted).
 | fp32 results flushed on the exact value | 4.3 | `fp.rz32`, `tensorops.fma32z`, Lean `Float.tinyFix` | `tests/sem/test_sem_intrinsics_hw.py` |
 | Happens-before through release / acquire atomics and device-scope fences | 2 | `Sem/RaceDet.lean`, `machine.py` | `tests/sem/test_sem_sync.py` |
 | SIMD-group conflicts SUSPECT, convergent vs divergent message | 1.2 | `Machine.divergent_lines`, `TGState.sg_ordered` | `tests/sem/test_sem_sync.py` |
-| Uninitialised-read and threadgroup-OOB messages for M4 | 3.2, 3.3 | `airlean/leanstageb.py` | - |
+| Uninitialised-read and threadgroup-OOB messages for M4 Pro | 3.2, 3.3 | `airlean/leanstageb.py` | - |
 | APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/sem/test_diffexec.py` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/symb/test_airsmith.py` |
 | Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/sem/test_sem_fastdiv_hw.py`, `tests/sem/test_mathtab_hw.py` |
@@ -1177,7 +1181,7 @@ approximate/tainted).
 Not modelled:
 
 - Per-SIMD-group barrier arrival counting (1.4), which would let a barrier-divergence finding
-  show the race it causes on Apple GPUs.
+  show the race it causes on M4 Pro (macOS 27.2).
 - Exact fast division off index paths, `arcp`, and fp32 `fast::rsqrt` outside the measured
   tables: they stay APPROX.
 - Commutative CSE of fmin / fmax and fp32 `fmedian3(NaN, NaN, z)` (4.4): back-end dependent.
@@ -1238,5 +1242,5 @@ list (`docs/drivers/kosmickrisp/workarounds.rst`), ported as probes in
 | `KK_WORKAROUND_18` | Stale device read after memory barrier / device fence in message passing (reported macOS 26.x, fixed in macOS 27) | Not reproduced (5,120 / 5,120 fresh, 0 stale across 20 runs) | No change; device-scope release/acquire fence ordering holds |
 | `KK_WORKAROUND_19` | Threadgroup register spill reading zero under indirect compute dispatch (FB25516856; reported M1/M2 only) | Not reproduced (0 / 512 mismatches vs direct dispatch) | No change on Apple9; M1/M2 builds are outside `doctor.TESTED` |
 | `KK_WORKAROUND_15` | `device volatile coherent(device)` load miscompilation (reported macOS 27.0 beta 26A5353q) | Not reproduced (0 / 64 word mismatches; `--diffexec` clean) | No change |
-| `KK_WORKAROUND_14` | Folding `NaN * 0.0` or `0.0 < abs(NaN)` under `MTLMathModeRelaxed` (`reassoc nsz arcp contract afn`, without `nnan`) | **Reproduced** (`0.0f < abs(NaN)` returns `1` under `MTLMathModeRelaxed`; `MTLMathModeSafe` returns `0` and keeps `NaN * 0.0 = 0x7fc00000`) | Adjusted `AIRLean.Sem.ApproxRules` (`fcmp` with relaxed/fast flags on `NaN` operands) and `AIRLean.Sem.DiffExec.fpInexact` so relaxed `fcmp` on `NaN` is marked `APPROX` while `MTLMathModeSafe` stays exact |
+| `KK_WORKAROUND_14` | Folding `NaN * 0.0` or `0.0 < abs(NaN)` under `MTLMathModeRelaxed` (`reassoc nsz arcp contract afn`, without `nnan`) | **Reproduced** (under `MTLMathModeRelaxed`, `0.0f < abs(NaN)` returns `1` while `NaN * 0.0` stays `0x7fc00000`; `fast_math` folds both; `MTLMathModeSafe` returns `0` and keeps `0x7fc00000`) | `AIRLean.Sem.ApproxRules` (`fcmp` with relaxed/fast flags on `NaN` operands) and `AIRLean.Sem.DiffExec.fpInexact` mark relaxed `fcmp` on `NaN` as `APPROX` while `MTLMathModeSafe` stays exact |
 | `KK_WORKAROUND_9` | Loop sole-`break` branch reconvergence (`if (simd_is_first()) { ballot = simd_ballot(true); break; }` returns `0xFFFFFFFF` instead of `1 << lane`) | **Reproduced** (all 32 lanes observe `0xFFFFFFFF`) | AIRLean's SIMT post-dominator reconvergence model already agrees with M4 Pro bit-for-bit (`--diffexec` 256 / 256 exact bytes, 0 mismatch); no rule adjustment required |

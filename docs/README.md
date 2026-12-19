@@ -30,14 +30,14 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 ## Architecture & formal verification
 
-- [architecture.md](architecture.md): design, pipeline stages, file map, and trust base
+- [architecture.md](architecture.md): design, pipeline stages, module map, and trust base
 - [lean.md](lean.md): what the Lean 4 proofs guarantee, theorem tables, trust base, and axioms
 - [analyses.md](analyses.md): symbolic all-threads stage (`--symbolic`), specification proving (`airlean prove`), and 32-bit address-overflow audit
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 
 ## Results & contributor reference
 
-- [BUGS.md](../BUGS.md): public bug ledger and false-positive regression registry
+- [BUGS.md](../BUGS.md): public bug ledger and removed false-positive cases
 - [benchmark.md](benchmark.md): re-detection, held-out, and planted-defect benchmarks, validation,
   reproduction levels, and library kernel coverage (`eval/bench/` holds committed benchmark data)
 - [developer.md](developer.md): developer commands, test markers, snapshots, hunt tools,

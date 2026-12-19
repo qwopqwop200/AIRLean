@@ -4,7 +4,7 @@
     .venv/bin/python eval/research/run_probes.py fp oob              # a subset (updates results.json)
     .venv/bin/python eval/research/run_probes.py --compare --fast    # drift check vs results.json
 
-Each probe group runs in its own process (research.harness.run_isolated) so that a GPU fault
+Each probe group runs in its own process (eval.research.harness.run_isolated) so that a GPU fault
 or hang in one cannot affect the others; OOB / misaligned groups also run under Metal shader
 validation. Results are merged into eval/research/results.json together with machine info.
 
@@ -24,7 +24,7 @@ from collections.abc import Iterable
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parent))
+sys.path.insert(0, str(HERE.parents[1]))
 
 from airlean.assumptions import REGISTRY  # noqa: E402
 from eval.research.harness import run_isolated  # noqa: E402

@@ -7,7 +7,9 @@ ordering trace is parsed by `airlean/hazard/` through the same line reader). A s
 Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
 against the Python one, not proved equal to it. This page is the specification of format 2.5;
 older versions are in [Versions](#versions). The machine-readable JSON Schema for format 2.x
-lines is [schema/recording-v2.json](schema/recording-v2.json).
+lines is [schema/recording-v2.json](schema/recording-v2.json) (covers core 2.x fields; newer minor
+additions such as format 2.4/2.5 `mtl4-order`, `aligned-chunks`, and reserved `guard_efault` are
+documented below).
 
 - [Files](#files) and [Process images](#process-images)
 - Line types: [Dispatch lines](#dispatch-lines), [Meta lines](#meta-lines), [Events lines](#events-lines), [GPU lines](#gpu-lines), [Blob store](#blob-store), [After lines](#after-lines)
@@ -141,7 +143,7 @@ library: a fat binary whose slices are a metallib and the GPU's code); else `unk
 | `data` | null (base64 in format 1 and in lines AIRLean writes) | the visible bytes, `[offset, start + len)` of `blob` cut at `length`: shorter than `length` when the binding is larger than the snapshot cap (a window `[offset, offset + cap)`); none when not captured |
 | `data_before` | null (base64 in format 1) | bytes `[0, offset)` of `blob`, when `start` is 0 |
 | `data_valid` | bool | the recorder found `data` to be what the kernel reads (see [Snapshot validity](#snapshot-validity)) |
-| `logical_length` | int or null | not written by the recorder (specs only) |
+| `logical_length` | int or null | not written by the recorder (used only in hand-written test specs) |
 | `snap` | `gpu`, optional | the recorder copied this binding on the GPU instead (see [GPU lines](#gpu-lines)): no `blob`, and `data_valid` false in the line; the reader takes the bytes from `REC.gpu.jsonl` |
 | `resident` | string, resources only | `use` (`useResource` on the encoder), `bound` (bound at an index for an earlier dispatch of the encoder), `heap` (its heap given to `useHeap`), `set` (it or its heap committed in an active `MTLResidencySet`), `texture` (backing buffer of a bound buffer-backed texture), `alias` (overlaps the GPU address of a resident primary target), or `none`: how the buffer was made resident for the launch; absent in older recordings |
 | `extent`, `extent_src` | `[start, end)` or null, string or null | bytes of the buffer that hold the PyTorch tensor bound here (`torch-input`: an aten op's read-only input, or any tensor passed to a `torch.mps.compile_shader` kernel; `annotation`: a range the program declared with `airlean.client.extent`, [api.md](api.md)); the reader adds `torch-output` extents from meta `extent` lines and `kernel-arg` extents from `airlean:args` marks |
@@ -181,7 +183,7 @@ Each has `phase`, `pid` and `epoch`.
 
 | `phase` | Fields | Written |
 |---|---|---|
-| `start` | `format` (`airlean-recording`), `format_version` (`"2.5"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `env` (optional, see below) | first, when the recorder starts in an image |
+| `start` | `format` (`airlean-recording`), `format_version` (`"2.5"`), `requires` (`["snapshot-validity", "blob-store", "icb-range", "mtl4-order", "aligned-chunks"]`), `classes`, `counts`, `unsupported`, `dispatches`, `command_buffers`, `commit_recheck` (optional bool), `blobs_path` (optional string, when `MTLREC_BLOB_FILE` is set), `env` (optional, see below) | first, when the recorder starts in an image |
 | `exit` | `classes`, `counts` (calls per hooked selector), `unsupported` (API the recorder saw but does not record, e.g. Metal 4 render and machine-learning encoders), `dispatches` (the image's dispatch count), `command_buffers`; with `MTLREC_CENSUS=1`, `census` (below) | at `exit` and `_exit`, after waiting up to 2 s for the completion handlers of committed command buffers; on SIGTERM (when the program left its default action) only `unsupported` (empty), `dispatches`, `command_buffers` and `signal: "SIGTERM"`, and only when no recorded command buffer has work open, `unsupported` would be empty and the census is off: otherwise the image has no exit line |
 | `crashed` | `signal` (`SIGABRT`, `SIGSEGV`, `SIGBUS`, `SIGINT`, `SIGHUP`), `dispatches`, `command_buffers`, `active_cbs` (uncompleted recorded command buffers) | async-signal-safe record written on a crash or interrupt signal before re-raising with `SIG_DFL`; analysis trusts only completed command buffers of that image and marks the run untrusted (`coverage.crashed: true`) |
 | `exec` | `path`, `dispatches` | before an `exec` replaces the image |
@@ -195,7 +197,7 @@ Each has `phase`, `pid` and `epoch`.
 | `extent` | `buffer`, `nbytes`, `seq_lo`, `seq_hi` | a PyTorch op result occupied `[0, nbytes)` of the buffer for dispatches `[seq_lo, seq_hi)` |
 | `build-failed` | `kind` (`library` / `function` / `pipeline`), `api`, `name` (optional), `library_path` (optional), `caller_image` (optional), `error` (optional `NSError` text), `domain` / `code` (optional), `seq` | a Metal library, function, or compute-pipeline creation call returned `nil` |
 | `ml_dispatch` | `cb`, `enc`, `pipeline`, `label`, `arg_table`, `heap` | an `MTL4MachineLearningCommandEncoder` invoked `dispatchNetworkWithIntermediatesHeap:` |
-| `program-exit` | `returncode`, `stderr_tail` | written after recording by `recorder.record` when the recorded process exited non-zero |
+| `program-exit` | `returncode`, `stderr_tail` | written after recording by `airlean.record.recorder.record` when the recorded process exited non-zero |
 
 `env` says where the image ran: `executable` (the path it was started as), `python` (the
 version, when the executable is a Python; absent otherwise), `macos` and `macos_build`
@@ -261,14 +263,14 @@ distinguishes buffers that reuse an address.
 | `buffer` | `buf`, `uid`, `len`, `storage`, `heap`, `hazard_raw`, `hazard` (`tracked` / `untracked`), `gpu_addr`, optional `heap_uid`, `heap_type`, `heap_offset`, `aliasable` (or `tex: true` / `icb: true` for textures/ICBs) | first time a buffer, texture, or ICB is bound |
 | `cb` | `cb`, `q`, `unretained`, optional `mtl4` (format 2.4: `1` for an `MTL4CommandBuffer`, whose `q` is `0` until `commit`), optional `allocator` (Metal 4), optional `io` (`1` for `MTLIOCommandBuffer`) | a command buffer is created (or begun with `beginCommandBufferWithAllocator:`) |
 | `enc` | `enc`, `cb`, `kind` (`compute` / `blit` / `ml`), `concurrent`, optional `mtl4` (format 2.4: `1` for an `MTL4ComputeCommandEncoder`) | an encoder is created |
-| `dispatch` | `seq`, `enc`, `cb`, `bufs`, `pso` (`max_threads`, `exec_width`, `static_tg`); `icb_call` (format 2.2) for a command of an indirect command buffer: the number `K` of its `executeCommandsInBuffer` call, as in its origin; `icb_pending` `[i, i + 1]` (format 2.3) for a candidate command (`icb_range_pending`): dropped unless it ran | a dispatch (its dispatch line has the same `seq`). Commands of one call run concurrently, also in a serial encoder, unless a `setBarrier` (a `barrier` event) orders them (MEASURED, docs/apple-gpu.md 6); without `icb_call` (older recordings) the hazard checker takes them as ordered in a serial encoder |
+| `dispatch` | `seq`, `enc`, `cb`, `bufs`, `pso` (`max_threads`, `exec_width`, `static_tg`); `icb_call` (format 2.2) for a command of an indirect command buffer: the number `K` of its `executeCommandsInBuffer` call, as in its origin; `icb_pending` `[i, i + 1]` (format 2.3) for a candidate command (`icb_range_pending`): dropped unless it ran | a dispatch (its dispatch line has the same `seq`). Commands of one call run concurrently, also in a serial encoder, unless a `setBarrier` (a `barrier` event) orders them (measured; see [apple-gpu.md](apple-gpu.md), section 6); without `icb_call` (older recordings) the hazard checker takes them as ordered in a serial encoder |
 | `barrier` | `enc`, `scope` (`MTLBarrierScope` bits) or `resources`; `after`, `before`, `vis` (format 2.4: `MTLStages` and `MTL4VisibilityOptions` of `barrierAfterEncoderStages:beforeEncoderStages:visibilityOptions:`); `icb` (command index) for an indirect command; `icb_call` and `icb_pending` `[lo, hi)` (format 2.3) for a barrier of a call whose range the GPU wrote: a command with `setBarrier`, or a run of commands the recorder did not see (`unseen`); dropped when the copied range misses it | `memoryBarrier*`, `barrierAfterEncoderStages:...`, `setBarrier` of an indirect compute command |
 | `q_barrier` | `enc`, `cb`, `kind` (`consumer` / `producer`), `after`, `before`, `vis` (format 2.4) | `barrierAfterQueueStages:beforeStages:visibilityOptions:` (`consumer`) and `barrierAfterStages:beforeQueueStages:visibilityOptions:` (`producer`) |
 | `fence_update`, `fence_wait` | `enc`, `fence`, optional `stages` (format 2.4: `MTLStages`) | `updateFence:`, `waitForFence:`, `updateFence:afterEncoderStages:`, `waitForFence:beforeEncoderStages:` |
 | `signal`, `wait` | `cb`, `event`, `value` | `encodeSignalEvent:value:`, `encodeWaitForEvent:value:` |
 | `q_signal`, `q_wait` | `q`, `event`, `value` (format 2.4) | `MTL4CommandQueue` `signalEvent:value:`, `waitForEvent:value:` |
 | `blit` | `enc`, `cb`, `op` (`copy` / `fill` / `icb_reset` / `icb_copy` / `icb_optimize`), `src`, `src_off`, `dst`, `dst_off`, `size`, `value`, optional `io` (`true` for `MTLIOCommandBuffer` loads) | `copyFromBuffer:...`, `fillBuffer:range:value:`, ICB blit ops, texture/tensor copies (`tex_ref`/`bref`), or `generateMipmapsForTexture:` |
-| `mtl4` | `q` | a Metal 4 command queue was created. In format 2.4 Metal 4 work writes ordering events (`cb`, `enc`, `commit`, `dispatch`, `blit`, `barrier`, `q_barrier`, `q_signal`, `q_wait`, `fence_update`, `fence_wait`, `complete`, `host_wait`); pure Metal 4 compute-dispatch pairs in measured relations (`concurrent-encoder`, `cross-encoder-mtl4`, `cross-command-buffer`, `cross-queue`) without partial/`vis = 0` barriers can reach DEFINITE (docs/apple-gpu.md 6), while mixed Metal 3/4 pairs, Metal 4 blits/ICBs, `vis = 0` barriers, and Metal 3 cross-CB/queue pairs alongside a Metal 4 queue remain capped at SUSPECT |
+| `mtl4` | `q` | a Metal 4 command queue was created. In format 2.4 Metal 4 work writes ordering events (`cb`, `enc`, `commit`, `dispatch`, `blit`, `barrier`, `q_barrier`, `q_signal`, `q_wait`, `fence_update`, `fence_wait`, `complete`, `host_wait`); pure Metal 4 compute-dispatch pairs in measured relations (`concurrent-encoder`, `cross-encoder-mtl4`, `cross-command-buffer`, `cross-queue`) without partial/`vis = 0` barriers can reach DEFINITE (see [apple-gpu.md](apple-gpu.md), section 6), while mixed Metal 3/4 pairs, Metal 4 blits/ICBs, `vis = 0` barriers, and Metal 3 cross-CB/queue pairs alongside a Metal 4 queue remain capped at SUSPECT |
 | `end` | `enc` | `endEncoding` |
 | `enqueue` | `cb` | an explicit `enqueue` |
 | `commit` | `cb`, optional `q` (format 2.4: queue id for `MTL4CommandQueue` `commit:count:`) | `commit`, `commit:count:` |
@@ -288,7 +290,7 @@ distinguishes buffers that reuse an address.
 
 ### Guard mode events
 
-Opt-in live host-GPU race detection (`MTLREC_GUARD=1`, `recorder_env(..., guard=True)`),
+Opt-in live host-GPU race detection (`MTLREC_GUARD=1`, `airlean.record.recorder.recorder_env(..., guard=True)`),
 consumed by `airlean/hazard/host.py` (`host-race`). At each commit the recorder protects the
 CPU pages of the command buffer's CPU-visible buffers (`mprotect(..., PROT_NONE)`) and
 unprotects them on completion or host wait; the first CPU access to a protected page traps
@@ -314,7 +316,7 @@ not above `off`. `unordered` (only when not empty): the `seq`s of dispatches tha
 between the copy and the dispatch (-1: one the recorder did not record), see below; a binding
 whose copy has them is read with `data_valid` false and `unordered` in its extra fields. The
 analysis then makes it valid up to the first byte that one of them may write
-(`hazard.bindings.untaint`, Lean's `HazardBind.untaint`): a dispatch may write the whole
+(`airlean.hazard.bindings.untaint`, `lean/AIRLean/Hazard/HazardBind.lean` `untaint`): a dispatch may write the whole
 MTLBuffers it binds at arguments its AIR does not declare read-only
 (`HazardBind.mayWriteBuffers`); a dispatch not recorded, without AIR, with heaps or textures, or
 whose kernel can form pointers from data may write anything.
@@ -354,7 +356,7 @@ those 8 bytes, dispatched into the program's encoder right before the call. Its 
 the indirect command buffer), `cmds` (`[index, seq]` of each command recorded for it),
 `unseen` (runs `[lo, hi)` of commands the recorder did not see encoded) and `unordered`. In a
 serial encoder the copy runs after the encoder's earlier work and before the call's commands
-(MEASURED, docs/apple-gpu.md 6), so it holds the range the call read; in a concurrent encoder
+(measured; see [apple-gpu.md](apple-gpu.md), section 6), so it holds the range the call read; in a concurrent encoder
 `unordered` lists the dispatches since the encoder's last barrier. Every command the call may
 run is recorded as a candidate (`icb_range_pending` on its dispatch line, `icb_pending` on its
 events). The readers (`recording.icb_ranges`; `lean/AIRLean/Rec/Recording.lean`, `icbRan`) keep

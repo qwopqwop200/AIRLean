@@ -724,7 +724,7 @@ def fuzz_ops() -> dict:
         for (lib, name) in registry():
             out[lib].add(name)
         return dict(out)
-    except Exception:  # noqa: BLE001 - another agent may be editing the fuzzer
+    except Exception:  # noqa: BLE001 - optional fuzzer package may be absent or fail to import
         return {}
 
 

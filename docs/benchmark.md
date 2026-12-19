@@ -19,6 +19,8 @@ library versions: [Reproducing the results](#reproducing-the-results).
 - [Planted defects (random kernels)](#planted-defects-random-kernels)
 - [Held-out historical bugs](#held-out-historical-bugs)
 - [What the tool does not catch, and why](#what-the-tool-does-not-catch-and-why)
+- [Validation](#validation): [proof hygiene](#proof-hygiene), [Lean re-check](#lean-re-check-of-the-known-findings), [verdict snapshots](#verdict-snapshots--real-workload-fp-sweep)
+- [Reproducing the results](#reproducing-the-results) and [Kernel coverage](#kernel-coverage)
 
 ```bash
 python -m airlean.bench --list                       # the case registry
@@ -55,8 +57,8 @@ compared.
 
 - `scripts/gpu_gate.sh [CASE ...] [--update] [--include-optional]`: every control and every bug
   case whose path runs the analysis stages (`san`, `fixture`, `target`, `diffexec`,
-  `sentinel_variant`), through the bench's own runners (including `bugdb/<ID>/gate/` cases;
-  optional-venv cases run when `--include-optional` is passed).
+  `sentinel_variant`), through the bench's own runners (including optional `bugdb/<ID>/gate/` or
+  `$AIRLEAN_PRIVATE_BUGS` cases; optional-venv cases run when `--include-optional` is passed).
   One snapshot per case in `tests/golden/gpu/` (format below): the bench status, then per launch
   the findings, `inputs_exact` and the not-analysed reason. Not compared: the races stage A's GPU
   repeats observe, and, in the two cases whose recorded program is itself nondeterministic
@@ -110,7 +112,7 @@ have cases (42 of 49 BUGS.md rows total; the remaining 7 without cases are `B-ml
 | `fixture` | stage B on the committed regression fixtures (`tests/fixtures/regress`) | DEFINITE of the expected kind |
 | `target` | `airlean/targets/{inductor,tinygrad,candle}.py` cases: functional check (triaged via `airlean/targets/triage.py`), or recorder + pipeline, or stage D on the generated kernels | sanitize/diffexec/triaged harness: CONFIRMED/DEFINITE of the expected kind; untiered non-exact float functional mismatch: see "Statuses" |
 | `ggml_audit` | one shared run of `python -m airlean.targets.ggml audit` over the ops of all ggml cases | a finding re-run alone with the same outcome, labelled with the audit's signature |
-| `boundary` | `fuzz --oracle boundary` row-replication checks (`boundary-rows`) | a CONFIRMED `boundary-rows` finding attributed to the bug |
+| `boundary` | `airlean dev fuzz --oracle boundary` row-replication checks (`boundary-rows`) | a CONFIRMED `boundary-rows` finding attributed to the bug |
 | `sentinel_variant` | Lean `sentinel-leads` -> beyond-sentinel fuzz query -> `CONFIRMED` verification | a CONFIRMED finding attributed to the bug |
 | `large` | a test of `airlean/fuzz/large.py` (GPU up to 3x, CPU backend once) | fails 3/3 on the GPU, CPU passes |
 | `large_stride` | probes of `airlean/fuzz/large_stride.py` and `large_stride_torch.py`: a strided view of a 2-4.4 GiB buffer whose stride puts one offset just past 2^31 / 2^32, run in fresh processes ([developer.md](developer.md#large-stride-oracle-32-bit-index-overflow)) | a probe CONFIRMED (wrong past the limit, control stride exact, CPU or contiguous copy exact, fresh-process repeat) and labelled with the bug |
@@ -127,8 +129,9 @@ finding of another bug of the same op is "unattributed" and does not count.
 (for example races that do not reproduce in a fresh process, or GPU exceptions that are not
 library-internal; see "Fuzzer promotion rules"). `candidate` = an untiered target-harness
 functional mismatch (for example a non-exact float mismatch not confirmed by stage D or
-`fuzzcheck`; exact finite mismatches and deterministic internal errors are now triaged to
-CONFIRMED by `airlean/targets/triage.py`). `missed`, `skipped-memory`, `skipped-path-none`, `error`.
+`fuzzcheck`; exact finite mismatches and deterministic internal errors are triaged to
+CONFIRMED by `airlean/targets/triage.py`). `missed`, `skipped-memory`, `skipped-path-none`,
+`skipped-unavailable`, `error`.
 Only `detected` counts towards the re-detection rate.
 
 On a control: `fp` = at least one CONFIRMED/DEFINITE finding (counted even when not everything
@@ -223,7 +226,7 @@ The result lines of the last full run (2026-12-16, commit `797523e03dfc`, with L
 every CONFIRMED and DEFINITE tier), each with its environment manifest, are committed as
 [eval/bench/results.jsonl](../eval/bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
 cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
-2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp b13115. The summary below and the per-case tables
+2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp `b13115` (`98c7da3730c4`). The summary below and the per-case tables
 are the output of
 
 ```bash
@@ -281,15 +284,15 @@ B-mlx4772, B-mlx4717, B-torch207900, B-torch207536. Metal's shader and API valid
 replayed launches does not see these; stage B, the lint or the launch checks do. Stage A's replay
 is not the same as running the program itself under `MTL_SHADER_VALIDATION=1`.
 
-Of the 12 bugs not re-detected:
+Of the 12 bugs not re-detected in the 2026-12-16 snapshot:
 
-- 8 had no detection path (`path: none`) in that snapshot run; today only **3** remain `path: none`
-  (`N80`, `B-torch187089`, `B-torch175190`), as `B-torch201745` now uses `sentinel_variant`
-  (Lean `sentinel-leads` -> beyond-sentinel fuzz query -> `CONFIRMED` `pytorch#201745`), and
-  `B-tinygrad18701` and the three candle bugs now use `target`.
-- 2 were untiered functional candidates in that run: B-inductor-argtie, B-inductor-misc (now
-  triaged to `CONFIRMED` by `airlean/targets/triage.py` via `verdictcheck` `observed` `harness`
-  and `gpu-error`; see GPU gate snapshots).
+- 8 had no detection path (`path: none`) in that snapshot (`N80`, `B-torch187089`,
+  `B-torch175190`, `B-torch201745`, `B-tinygrad18701`, and the three candle bugs); since then
+  `B-torch201745` gained `sentinel_variant` and `B-tinygrad18701` plus the three candle bugs
+  gained `target`, leaving **3** without a detection path (`N80`, `B-torch187089`, `B-torch175190`).
+- 2 were untiered functional candidates in that snapshot (`B-inductor-argtie`, `B-inductor-misc`);
+  since then `airlean/targets/triage.py` routes them through `verdictcheck` (`observed` `harness`
+  and `gpu-error`) to `CONFIRMED` in the GPU gate.
 - 2 only reach SUSPECT: B-torch202600, B-torch203356. (B-mlx5079 is SUSPECT through the
   fuzzer but re-detected by its `san` case.)
 
@@ -417,9 +420,9 @@ python -m airlean.bench_hist --summary eval/bench/hist-results.jsonl
 python -m airlean.bench_hist --summary eval/bench/hist-results.jsonl --markdown
 ```
 
-This held-out run predates Lean deciding every tier; see
-[Lean re-check of the known findings](#lean-re-check-of-the-known-findings) for the Lean re-check of the
-known findings.
+This held-out run predates Lean deciding every tier; the
+[Lean re-check below](#lean-re-check-of-the-known-findings) covers the golden, GPU gate, and
+re-detection fuzz findings, not `hist-results.jsonl`.
 
 **Recall on held-out bugs: 17 of 55 (0.31, Wilson 95% 0.20-0.44)**; 29 missed, 9 not analysed.
 Compare the 0.71 of the re-detection benchmark: most upstream bugs are wrong values, which
@@ -476,16 +479,16 @@ From the re-detection run above:
   fresh-process rules reject them. Replaying the minimised repro under the dispatch recorder and
   the analysis stages can confirm the underlying memory bug or race: `B-mlx5079/san` does this
   for B-mlx5079 (CONFIRMED at stages A and B).
-- **Target-harness functional candidates are now tiered** (B-inductor-argtie, B-inductor-misc):
+- **Target-harness functional candidates (`B-inductor-argtie`, `B-inductor-misc`):**
   `airlean/targets/triage.py` routes `inductor` and `mlx_jit` functional `mismatch` and `error`
   candidates through the 3/3 GPU, CPU, and fresh-process gate decided by `verdictcheck`
   (`observed` `harness` for exact finite mismatches, `gpu-error` for library-internal errors).
   Non-exact float mismatches stay `SUSPECT` unless stage D or `fuzzcheck` confirms them;
   B-inductor-argtie (exact index mismatch) and B-inductor-misc (deterministic Metal compile
   error with CPU passing) both reach `CONFIRMED` in the GPU gate.
-- **No detection path (3 bugs today; 8 in the snapshot above):** `N80`, `B-torch187089`, and
-  `B-torch175190` (`B-torch201745` now uses `sentinel_variant`; `B-tinygrad18701` and the three
-  candle bugs now use `target`). They were found by hand-written sweeps or unsupported rejection
+- **No detection path (3 bugs on `main`; 8 in the 2026-12-16 snapshot):** `N80`, `B-torch187089`, and
+  `B-torch175190` (`B-torch201745` uses `sentinel_variant`; `B-tinygrad18701` and the three
+  candle bugs use `target`). They were found by hand-written sweeps or unsupported rejection
   paths.
 
 ## Validation
@@ -520,7 +523,7 @@ stay clean.
 
 | snapshot | what | command |
 |---|---|---|
-| golden (`tests/golden/`) | 13 GPU-free cases + 3 report texts | `pytest tests/core/test_golden.py tests/cli/test_report_groups.py` |
+| golden (`tests/golden/`) | 13 GPU-free cases + 3 report texts (`tests/golden/report/`) | `pytest tests/core/test_golden.py tests/cli/test_report_groups.py` |
 | GPU gate (`tests/golden/gpu/`) | 55 cases (25 bugs, 30 controls; `--include-optional` adds 4) | `scripts/gpu_gate.sh` |
 | ledger (`tests/golden/ledger.json`) | 4 inference runs (MLX, PyTorch MPS, llama.cpp) | `python scripts/ledger.py` |
 | real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4) | `python scripts/fp_sweep/run.py` |
@@ -538,8 +541,9 @@ Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, ma
   .venv/bin/python -m pytest -q -m "not gpu and not corpus and not slow"
   .venv/bin/python -m airlean.bench --cases '*/fixture,C-fixture-*'   # 8 bug fixtures DEFINITE, 7 controls clean
   ```
-- **Level 2 (one bug at a time, no AIRLean install required):** run any `triage/<folder>/repro.py`
-  (or `run.sh` for ggml C repros) under the affected library version (`exit 1` = `REPRODUCED`,
+- **Level 2 (one bug at a time, no AIRLean install required):** run any `<folder>/repro.py`
+  (or `run.sh` for ggml C repros) from [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs)
+  (or `$AIRLEAN_BUGS_REPO`) under the affected library version (`exit 1` = `REPRODUCED`,
   `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean dev repro known` /
   `airlean dev versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
 - **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.bench --out results.jsonl`
@@ -557,7 +561,7 @@ Pinned requirements for `airlean.bench.VENVS` live in [scripts/venvs/](../script
 | `torch215` | `out/venvs/torch215` | PyTorch 2.15.0 | `scripts/venvs/torch215.txt` |
 | `torchnightly` | `out/venvs/torchnightly` | PyTorch 2.17.0.dev20261209 | `scripts/venvs/torchnightly.txt` |
 | `tinygrad` | `out/venvs/tinygrad` | tinygrad 0.14.0, PyTorch 2.15.0 | `scripts/venvs/tinygrad.txt` |
-| `mlxmain` / `mlxmain_irfftfix` | `out/venvs/mlxmain*` | MLX main `b38ebf4` (base / patched with `triage/mlx-irfft-bluestein-dc-imag/patch_main.diff`) | `scripts/venvs/mlxmain*.txt` |
+| `mlxmain` / `mlxmain_irfftfix` | `out/venvs/mlxmain*` | MLX main `b38ebf4` (base / patched with `patch_main.diff` from `AIRLean-bugs/mlx-irfft-bluestein-dc-imag`) | `scripts/venvs/mlxmain.txt`, `scripts/venvs/mlxmain_irfftfix.txt` |
 | `ggml` | `out/build/llama.cpp-b13115` | llama.cpp `b13115` | build steps in `airlean/targets/ggml.py` |
 | `candle` | `$AIRLEAN_CANDLE_BIN` or `out/build/candle/target/release/candle-airlean` | candle 0.11.1 (optional) | `airlean/targets/candle.py` |
 
@@ -565,9 +569,9 @@ Pinned requirements for `airlean.bench.VENVS` live in [scripts/venvs/](../script
 
 `python -m airlean.coverage` (`airlean/coverage.py`) measures which shipped MLX, PyTorch MPS, and
 llama.cpp kernels have been recorded under `out/`, and `python -m airlean.coverage --support PATH...`
-checks static Stage B support via `lake exe coveragecheck`.
+checks static Stage B support via `lake exe airlean-bin coveragecheck`.
 
-## Headline
+### Headline
 
 Counts from the committed scan file
 [tests/data/coverage/coverage-exercised.txt.gz](../tests/data/coverage/coverage-exercised.txt.gz)
@@ -599,7 +603,7 @@ Figures from [tests/data/coverage/stageb-support.json](../tests/data/coverage/st
 (The Headline table counts 1,504 ggml kernels parsed from 41 `.metal` files; `stageb-support.json`
 counts 1,643 compiled AIR kernels across 39 compiled ggml shader files.)
 
-Runtime value-dependent stop histogram (`scripts/ledger.py`, `fixed_sampling`, plus `torch_conv_mpp`):
+Runtime value-dependent stop histogram (`tests/data/coverage/stageb-support.json`, `fixed_sampling`; the four `scripts/ledger.py` workloads plus `torch_conv_mpp`):
 
 | Workload | Library | Launches | Analysed | Apple code skipped | Value-dependent stops |
 |---|---|---:|---:|---:|---|

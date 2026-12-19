@@ -1,8 +1,10 @@
 # Finding tiers and false-positive rules
 
-AIRLean's first rule is **no false positives**. When it cannot be sure that a finding is a bug,
-it reports it as SUSPECT. This page says what each tier means, what to do with a finding, which
-rules decide the tiers, and how to report a false positive.
+AIRLean's first rule is **no false positives by design** (validated on Apple M4 Pro / macOS 27.2;
+verdicts still rest on the trust base: recorder, AIR parser, Lean runtime, and measured hardware
+facts). When it cannot be sure that a finding is a bug, it reports it as SUSPECT. This page says
+what each tier means, what to do with a finding, which rules decide the tiers, and how to report
+a false positive.
 
 - [Tiers](#tiers) and [What to do with a finding](#what-to-do-with-a-finding)
 - [Silent undefined behaviour](#silent-undefined-behaviour) and [SUSPECT by design](#suspect-by-design)
@@ -74,7 +76,7 @@ code a library generated:
 
 The tier says how certain the undefined behaviour is, not whether it is visible. Undefined
 behaviour per the Metal specification on the recorded path, with exact data, is DEFINITE even
-when the output on this GPU is right: an uninitialised threadgroup read (M4 reads 0, and the
+when the output on this GPU is right: an uninitialised threadgroup read (M4 Pro reads 0, and the
 message says so), or threads of one threadgroup waiting at different barriers. A GPU
 observation makes a finding CONFIRMED whether or not the output changes: a read past a buffer
 that the validation layer reports is CONFIRMED even when the output is correct. Another chip,
@@ -95,7 +97,7 @@ would rest on something AIRLean cannot check. These are not gaps to close. [lean
 | Class | Why it stays SUSPECT |
 |---|---|
 | Apple code (MPS, MPSGraph) | No source and no root cause; the AIR model is not checked against Apple's compiler; a replay cannot tell a fault from a contract of Apple's code. Capped by `pipeline.cap_apple` ([Apple code](#apple-code)) |
-| A value from an approximate operation in an address, branch or divisor | The GPU's result is not known bit for bit: fast-math operations, `air.dot`, half division, and every math function without a measured table (precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh`, `pow`: no table model fits them). The measured tables, the reciprocal table, and `Sem/SpecUlp.lean`'s sound ULP intervals for ordered comparisons and integer conversions make some of them exact ("Approximate values are taint" under [Rules that prevent false positives](#rules-that-prevent-false-positives)) |
+| A value from an approximate operation in an address, branch or divisor | The GPU's result is not known bit for bit: fast-math operations, `air.dot`, half division, and every math function without a measured table (precise fp32 `exp`, `log`, `sin`, `cos`, `tan`, `tanh`, `pow`: no table model fits them). The measured tables, the reciprocal table, and `lean/AIRLean/Sem/SpecUlp.lean`'s sound ULP intervals for ordered comparisons and integer conversions make some of them exact ("Approximate values are taint" under [Rules that prevent false positives](#rules-that-prevent-false-positives)) |
 | A fault whose address or condition rests on memory read after an out-of-bounds store | The hardware may turn the store into a write to a neighbouring buffer, or to the bytes read later ([apple-gpu.md](apple-gpu.md) 3.1). The witness replay drops the store and makes every later load unknown: a fault reached before the store, or one that rests on no loaded value, is still confirmed |
 | A spin-wait released only by a later threadgroup | Metal gives no forward-progress guarantee across threadgroups; with room for one resident threadgroup the flag is never set, and the recording does not say how many fit. Reported as `occupancy-hang`; a finding past such a spin is "cannot check" in the replay. A release by an earlier threadgroup is replayed (up to 1,024 of them) |
 | Schedule-dependent values | The value a contended atomic returns, a write/write of identical bytes, conflicts inside one SIMD group, threads returning before a barrier: other schedules give other outcomes, or the GPU completes what the specification calls undefined ([rules below](#rules-that-prevent-false-positives)) |
@@ -114,13 +116,13 @@ done"):
 | A race in a kernel with fences or ordered (non-relaxed) atomics | The replay judges races beside relaxed atomics only |
 | A finding in a launch that writes a texture made from a buffer it reaches | The witness replay does not model the texture's writes to that buffer: "cannot check" |
 | A value-dependent `simdgroup_matrix` claim | The witness replay and the taint monitor compute the products only with the measured tables (`--math`); without them (no `airlean setup` on this GPU) a product is unknown |
-| A replay past its limits | More than 2,000,000 steps in a thread, calls nested deeper than 256, more than 1,024 earlier threadgroups to release a spin, or exceeding `maxBytes` / `moveCap` / `traceCap` (configurable via `--max-*` or `AIRLEAN_REPLAY_MAX_*`): "cannot check (limit: ...)" |
+| A replay past its limits | More than 2,000,000 steps in a thread, calls nested deeper than 256, more than 1,024 earlier threadgroups to release a spin, or exceeding `maxBytes` / `moveCap` / `traceCap` (configurable via `airlean verify --max-*` or `AIRLEAN_REPLAY_MAX_*`): "cannot check (limit: ...)" |
 
 ## Tier guards (`airlean/findings.py`)
 
 Every CONFIRMED or DEFINITE finding must carry the evidence that the rule of its producer
-(`details["source"]`, `sem` when absent) asks for. The rules are Lean's: `lake exe verdictcheck`
-decides them (`lean/AIRLean/Verdict/`, [lean.md](lean.md) "Verdict rules"); there is no Python
+(`details["source"]`, `sem` when absent) asks for. The rules are Lean's: `lake exe airlean-bin verdictcheck`
+decides them (`lean/AIRLean/Verdict/`, [lean.md](lean.md)); there is no Python
 form of them. The guards run where findings merge: `analyze.analyze_dispatches`,
 `analyze.run_diffexec`, and the final list of `analyze.run_pipeline` (which also holds the
 inter-dispatch findings), so every entry point passes through them. A finding that breaks its
@@ -254,17 +256,17 @@ stage D and the Python producers can emit is in it (the ids the finder and stage
 | `infinite-loop` | the thread's registers repeat at a block entry while the loop reads only memory no thread writes, so it never exits; without side effects such a loop is also UB (LangRef mustprogress) |
 | `tensor-op-scope` | MetalPerformancePrimitives (MPPTensorOpsMatMul2d.h): UB when the SIMD-groups dispatched do not match the tensor operation's execution_simdgroups<N> |
 | `tensor-op-uniform` | MetalPerformancePrimitives (MPPTensorOpsMatMul2d.h): every thread of a tensor operation's execution scope must enter the run |
-| `grid-axis-wrap` | MEASURED on M4: the thread count along a grid axis wraps modulo 2^32 and the other threadgroups never run, with no error (docs/apple-gpu.md 6) |
-| `launch-threads` | MEASURED on M4: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6) |
-| `launch-tg-memory` | MEASURED on M4: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6) |
-| `dispatch-race` | Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 (docs/apple-gpu.md 6) |
-| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 by eval/research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0) |
+| `grid-axis-wrap` | MEASURED on M4 Pro: the thread count along a grid axis wraps modulo 2^32 and the other threadgroups never run, with no error (docs/apple-gpu.md 6) |
+| `launch-threads` | MEASURED on M4 Pro: a launch with more threads per threadgroup than the pipeline or device allows is skipped silently (docs/apple-gpu.md 6) |
+| `launch-tg-memory` | MEASURED on M4 Pro: threadgroup memory past 64 KiB is not kept, with no error (docs/apple-gpu.md 6) |
+| `dispatch-race` | Metal command ordering: two GPU operations with no barrier, fence, event, tracked-resource or host order between them; a conflicting byte whose value differs, in a (relation, direction) MEASURED to overlap on M4 Pro (docs/apple-gpu.md 6) |
+| `dispatch-race-war-waw` | dispatch-race whose differing bytes are write-after-read or write-after-write only (MEASURED on M4 Pro by eval/research/probes/hazards.py ordering_war / ordering_waw; preview; review target 1.1.0) |
 | `host-race` | Metal: the CPU may read a buffer's contents only after the command buffers that write it complete; a DEFINITE read gets a known value that the in-flight dispatch then changes (preview; review target 1.1.0) |
 | `unwritten-read` | MLX: mx.fast.metal_kernel outputs are uninitialised without init_value (CustomKernel::eval_gpu allocates them, never from an input); a read of bytes the kernel did not write gets an earlier array's data (LangRef: uninitialised memory reads as undef; preview; review target 1.1.0) |
 | `gpu-error` | Metal: the command buffer ended with MTLCommandBufferStatusError and a program-caused error code, and the program then used its buffers |
-| `gpu-interp-mismatch` | MEASURED on M4: the GPU's result, the same in every run, differs from the Lean evaluator (which models M4 float rounding, flush and math tables) on the same AIR with exact inputs |
+| `gpu-interp-mismatch` | MEASURED on M4 Pro: the GPU's result, the same in every run, differs from the Lean evaluator (which models M4 Pro float rounding, flush and math tables) on the same AIR with exact inputs |
 | `format-signature` | MEASURED on M4 Pro: the stored bits are the other 16-bit float format's encoding of the expected value, as when a float to bfloat conversion stores half bits (docs/apple-gpu.md 4.8) |
-| `misaligned-merged-load` | MEASURED on M4: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4) |
+| `misaligned-merged-load` | MEASURED on M4 Pro: the GPU output is what merged misaligned loads give (docs/apple-gpu.md 3.4) |
 
 ## Preview gate (`findings.gate_preview`)
 
@@ -293,7 +295,7 @@ newly appear above SUSPECT. Tests: `tests/core/test_findings.py::test_preview_ga
 In preview now (`special-values` graduated after its rules moved into `fuzzcheck`, and
 `boundary-rows` graduated after its rules were verified in `verdictcheck`; the
 remaining 15 entries stay gated at `SUSPECT` by default in `1.0.0` until they complete a
-`1.x` minor release cycle with zero false positives on controls and a library suite under
+`1.x` minor release cycle with no false positives observed on controls and a library suite under
 `--preview`):
 
 | Entry | Since | Review target | What |
@@ -331,12 +333,12 @@ tests.
 | Poison is reported only where it is used | LLVM legally hoists `nsw` arithmetic whose result may be unused. |
 | Data-only integer overflow is SUSPECT | `nsw`/`nuw` poison that only reaches a stored value wraps on the hardware (MLX int64 `sum` over extreme values). Overflow is DEFINITE only when it reaches an address, a branch or a divisor. |
 | Garbage deciding a branch matters only if the branch can write device memory | MLX `contig_scan_inclusive_logaddexp` runs a SIMD scan over all 32 slots of a partly filled threadgroup array and discards the unused lanes. Uninitialised or inactive-lane values deciding a branch are reported only if the branch's region (up to the immediate post-dominator) may store to device memory, decided statically. |
-| Taint follows implicit flows through memory | A dynamic taint misses memory a store on the untaken arm of a tainted branch would have written, and memory a store through a tainted address left alone. A tainted branch taints the may-write set of the region it controls, and a store through a tainted address taints the allocation its pointer is based on, also when the address left the allocation and the store is dropped. Exact byte ranges keep true DEFINITEs next to tainted stores. As an independent net, a DEFINITE from a launch with generated bytes must survive three other fills of them (multi-fill re-run). The rules are those of the Lean model `TaintNIFull.lean` ([lean.md](lean.md)). Tests: `tests/sem/test_taint_memory.py`. |
+| Taint follows implicit flows through memory | A dynamic taint misses memory a store on the untaken arm of a tainted branch would have written, and memory a store through a tainted address left alone. A tainted branch taints the may-write set of the region it controls, and a store through a tainted address taints the allocation its pointer is based on, also when the address left the allocation and the store is dropped. Exact byte ranges keep true DEFINITEs next to tainted stores. As an independent net, a DEFINITE from a launch with generated bytes must survive three other fills of them (multi-fill re-run). The rules are those of the Lean model `lean/AIRLean/Taint/TaintNIFull.lean` ([lean.md](lean.md)). Tests: `tests/sem/test_taint_memory.py`. |
 | A read-modify-write keeps the old value's taint | PyTorch `cumsum_contig_decoupled_*` claims tile ids with `atomic_fetch_add` on a counter whose snapshot was invalid; an untainted new value made later threadgroups index memory with an exact-looking huge tile id. |
 | A racing read matters only where its value is used | PyTorch `torch.fft.fftn` runs in place, and surplus threads read rows their owners write, with their own stores gated off. A plain load that races with an earlier write of another thread is SUSPECT until its value reaches an observable use (a device store, an address, a branch, a divisor), then DEFINITE; a finding that depends on that value is SUSPECT. A read that comes first in the evaluator's order stays DEFINITE. |
 | Cross-threadgroup accesses ordered by release/acquire atomics or fences are not races | Device-wide synchronisation (decoupled look-back scans, "last block" reductions, split-K semaphores) would otherwise be DEFINITE races, because threadgroups run one after another in the evaluator. Happens-before is tracked with vector clocks: release/acq_rel/seq_cst atomics and fences of device or system scope with `mem_device` in their `mem_flags` order the plain accesses around them; orderings Metal does not guarantee (threadgroup scope, missing `mem_device`, `threadgroup_barrier(mem_device)` used as a fence, LLVM IR fences) give SUSPECT; plain data published by a *relaxed* flag with no fence is a race (rule `race-relaxed-flag`; weak outcomes measured on M4, [apple-gpu.md](apple-gpu.md) 2). |
 | A threadgroup waiting for a later threadgroup is SUSPECT `occupancy-hang`, not a race or a hang | Threadgroups run in index order in the evaluator. A thread that keeps reading the same value of an atomic, coherent or volatile location yields; when nothing in its threadgroup can change the location the threadgroup is parked and the next ones run. If a later threadgroup releases it, the kernel depends on co-residency ([apple-gpu.md](apple-gpu.md) 1.3). A spin on a location nothing in the dispatch writes (MLX `fence_wait`, written by the host) is SUSPECT `nonterminating` after a short budget. |
-| Approximate values are taint | Fast-math division (`fdiv` with `fast`/`arcp`, computed as `a * rcp(b)` on the GPU, up to 1.74 ulp), `air.fast_*`, every transcendental (precise variants too: they are not correctly rounded on the GPU) and `air.dot`; also two Apple back-end deviations measured on M4 ([apple-gpu.md](apple-gpu.md) 4.1): fp32 precise sqrt, rsqrt and 1/x of a half converted to float, and the half conversion of a min / max / clamp upper bound / select with a float constant half cannot represent. A finding whose address, branch or divisor depends on such a value is SUSPECT; data-only dependence is unaffected. Exact: + - * (fp32, half, bfloat), fma, sqrt/rsqrt/divide in precise form, min/max, abs, copysign, rounding functions, conversions. Two measured exceptions make an approximate operation exact on a GPU whose tables were measured ([apple-gpu.md](apple-gpu.md) 4.6): the math functions of the measured tables (`airlean setup`, [usage.md](usage.md#airlean-setup)) wherever the compiler cannot rewrite the code around the call; and a fast fp32 division computed as `x * rcp(y)` with the measured reciprocal table, in the evaluator and the taint monitor. In addition, `Sem/SpecUlp.lean` encloses float and half transcendentals in sound ULP intervals so ordered comparisons and integer conversions (`fptosi`/`fptoui`) whose interval lies strictly on one side of the threshold (or converts to one unique integer) remain DEFINITE while straddling comparisons or conversions stay SUSPECT. Packed FP8/FP4 and MX scale ops (`Sem/PackedFloat.lean`) and M4-verified bit-exact tensor-op types (`Sem/Tensor.lean`) are exact; unmeasured tensor layouts stay SUSPECT (`simdgroup_barrier` divergence and intra-threadgroup texture races are DEFINITE when inputs are exact and witness-replayed). The witness replay does not take the reciprocal table, so a fault that rests on such a division stays SUSPECT. |
+| Approximate values are taint | Fast-math division (`fdiv` with `fast`/`arcp`, computed as `a * rcp(b)` on the GPU, up to 1.74 ulp), `air.fast_*`, every transcendental (precise variants too: they are not correctly rounded on the GPU) and `air.dot`; also two Apple back-end deviations measured on M4 ([apple-gpu.md](apple-gpu.md) 4.1): fp32 precise sqrt, rsqrt and 1/x of a half converted to float, and the half conversion of a min / max / clamp upper bound / select with a float constant half cannot represent. A finding whose address, branch or divisor depends on such a value is SUSPECT; data-only dependence is unaffected. Exact: + - * (fp32, half, bfloat), fma, sqrt/rsqrt/divide in precise form, min/max, abs, copysign, rounding functions, conversions. Two measured exceptions make an approximate operation exact on a GPU whose tables were measured ([apple-gpu.md](apple-gpu.md) 4.6): the math functions of the measured tables (`airlean setup`, [usage.md](usage.md#airlean-setup)) wherever the compiler cannot rewrite the code around the call; and a fast fp32 division computed as `x * rcp(y)` with the measured reciprocal table, in the evaluator and the taint monitor. In addition, `lean/AIRLean/Sem/SpecUlp.lean` encloses float and half transcendentals in sound ULP intervals so ordered comparisons and integer conversions (`fptosi`/`fptoui`) whose interval lies strictly on one side of the threshold (or converts to one unique integer) remain DEFINITE while straddling comparisons or conversions stay SUSPECT. Packed FP8/FP4 and MX scale ops (`lean/AIRLean/Sem/PackedFloat.lean`) and M4 Pro-verified bit-exact tensor-op types (`lean/AIRLean/Sem/Tensor.lean`) are exact; unmeasured tensor layouts stay SUSPECT (`simdgroup_barrier` divergence and intra-threadgroup texture races are DEFINITE when inputs are exact and witness-replayed). The witness replay does not take the reciprocal table, so a fault that rests on such a division stays SUSPECT. |
 | An fp32 product, quotient or fma below 2^-126 is a zero of its sign | Measured on M4 Pro ([apple-gpu.md](apple-gpu.md) 4.3): with fp32 denormals off, the GPU flushes a product, quotient or fma on its exact value, before rounding. The evaluator does the same (`Float.tinyFix`), so no value-based claim rests on a `2^-126` the GPU does not produce. |
 | Same-SIMD-group conflicts are SUSPECT, and say whether they are convergent | Convergent store-then-load inside one SIMD group was never stale on M4; accesses in different arms of a divergent branch run in a back-end-chosen order that can differ from the evaluator's. A collective orders two lanes' accesses only if both took part in it. |
 | Two-word int64 atomic adds are SUSPECT `atomic64-emulation` | PyTorch `c10::metal::AtomicType<long>::atomic_add` adds the low and the high word separately: the final sum is right, but the 64-bit update is not atomic. Reported when two threads do it on the same 8-byte slot. |
@@ -397,8 +399,8 @@ A `gpu-error` names the error class of its `MTLCommandBufferErrorDomain` code (p
 invalid resource, timeout, out of memory, not permitted, internal, ...; `error_class` in JSON).
 
 Ordering rules (each errs towards "ordered", so a sync object the recorder misses can only hide
-a race). `lake exe hazardcheck` decides every pair with the Lean model of `CmdOrder.lean`
-([lean.md](lean.md)):
+a race). `lake exe airlean-bin hazardcheck` decides every pair with the Lean model of
+`lean/AIRLean/Hazard/CmdOrder.lean` ([lean.md](lean.md)):
 
 | Rule | Why |
 |---|---|
@@ -418,7 +420,7 @@ a race). `lake exe hazardcheck` decides every pair with the Lean model of `CmdOr
 ## Metal API findings (`airlean/apicheck.py`, preview)
 
 From the recorder's events; the producers are in preview, so SUSPECT without `--preview`.
-Decided by `lake exe apicheck`, proved in `lean/AIRLean/Api/ApiRules.lean`
+Decided by `lake exe airlean-bin apicheck`, proved in `lean/AIRLean/Api/ApiRules.lean`
 ([lean.md](lean.md#what-lean-decides)). No rule makes these
 findings CONFIRMED.
 
@@ -490,7 +492,7 @@ SUSPECT: losing precision on some inputs is not a bug without a contract; a refe
 default run of `analyze`. A launch the evaluator cannot take (a sparse buffer, a fast division
 without the GPU's reciprocal table) is not run, and the log says so; a run stops at a fault,
 keeping what it saw until then. Which operations are reported, their bits and cause are decided
-by `lake exe nancheck` ([lean.md](lean.md), "NaN origin and precision rules") from each
+by `lake exe airlean-bin nancheck` (`lean/AIRLean/Nan/Birth.lean`, [lean.md](lean.md)) from each
 operation's counts and worst crossing, which Lean recomputes; without a current `nancheck` or
 `leaneval` the run stops (exit 4).
 
@@ -510,7 +512,7 @@ bytes. At most 8 findings per run are checked (stats `fill:observed`, `fill:not-
 
 ## SUSPECT auto-triage (`--triage`)
 
-`analyze_dispatches(..., triage=True)` (`airlean analyze|check|suite analyze|fuzzsan
+`analyze_dispatches(..., triage=True)` (`airlean analyze|check|dev suite analyze|dev fuzzsan
 --triage`) re-examines SUSPECT stage B findings. Promotion needs the evidence the target tier
 needs; dismissed findings leave the report (`Analysis.dismissed`, reason in
 `details["triage"]`).
@@ -521,7 +523,7 @@ needs; dismissed findings leave the report (`Analysis.dismissed`, reason in
    benign, and kept as SUSPECT: identical values in a run where an atomic returned a value from
    shared memory (another schedule may give other values), and a last-value overlap on a word
    with more writers than `max_records_per_word` (an unrecorded writer may differ). The
-   conditions are proved in a model ([lean.md](lean.md), "Benign races"). Benign same-value
+   conditions are proved in a model (`lean/AIRLean/Model/BenignRaces.lean`, [lean.md](lean.md)). Benign same-value
    writes are recognised before the same-SIMD-group rule, so lock-step lanes writing the same
    value are dismissed as well.
 2. **Out-of-bounds on a device buffer of a dispatch with exact inputs:** the GPU validation
@@ -701,9 +703,8 @@ Version 1 certificates (without the line, the AIR path, the byte counts, the wit
 threadgroups and the schedule) are still read.
 
 `airlean verify CERT.json ...` re-checks each certificate without the analysis that wrote it.
-It runs `lake exe airlean-check` on each certificate, which reads the launch and the bytes from
-the recording with its own Lean reader ([lean.md](lean.md), "Recording reader and witness
-certificates") and:
+It runs `lake exe airlean-bin airlean-check` on each certificate, which reads the launch and the bytes from
+the recording with its own Lean reader (`lean/AIRLean/Rec/`, [lean.md](lean.md)) and:
 
 1. reads the launch from the recording again (only that line's snapshots) and compares the
    launch fields;
@@ -722,8 +723,7 @@ certificates") and:
 | refuted | 1 | a check of the fact or the re-run failed: a bug in AIRLean (report it with the certificate), or a finding that needs other threadgroups to run first |
 | cannot check | 3 | the recording, the launch, the input bytes or the AIR differ (another toolchain or library), or the replay cannot decide the finding (a construct or value it does not model, a limit; [SUSPECT by design](#suspect-by-design)) |
 
-Without a current executable (`airlean setup --lean`) `airlean verify` stops with exit 4.
-`--no-gpu` has no effect and is kept for compatibility.
+Without a current Lean binary (`airlean setup --lean`) `airlean verify` stops with exit 4.
 
 ## Fuzzer CONFIRMED conditions
 
@@ -743,8 +743,8 @@ All of the following must hold:
 If GPU and CPU agree with each other and differ only from the reference, the difference is
 treated as a convention and dropped. Undocumented tie-breaking (when `tie_documented` is not set)
 and fully-masked-row conventions are never promoted to CONFIRMED. The gate is decided by
-`verdictcheck` (`observed` `fuzz`) and each element by `lake exe fuzzcheck`, which holds the
-GPU's value to the proved bound ([lean.md](lean.md), "Fuzz CONFIRMED decided by Lean").
+`verdictcheck` (`observed` `fuzz`) and each element by `lake exe airlean-bin fuzzcheck`, which holds the
+GPU's value to the proved bound (`lean/AIRLean/Fuzz/Check.lean`, [lean.md](lean.md)).
 
 The boundary engine's row-replication oracle (`--oracle boundary`, kind `boundary-rows`)
 has its own conditions: rows of the replicated output are wrong against the float64
@@ -760,17 +760,17 @@ beyond a tolerance. Their assumptions:
 
 | Assumption | Where |
 |---|---|
-| **Input-dtype rounding.** The float64 reference is computed from the inputs as the library received them, already rounded to their dtype; a second reference with flushed subnormal inputs is accepted too (Apple GPUs flush float32 and bfloat16 subnormals), and an error up to the smallest normal number is tolerated for those dtypes | `fuzz/core.py` `compute_refs`, `fuzz/tolerance.py` |
-| **Error bounds hold for any implementation.** Each op's bound B allows any summation order and any accumulator at least as wide as the **input** dtype (unit roundoff `u` of the input dtype, `fuzz/opbase.py` `acc_u`), e.g. `(n+2) u sum\|x\|` for a sum, 16 ulp for library math functions. The bounds are proved in Lean and generated from it (`airlean/fuzz/bounds_gen.py`; [lean.md](lean.md), "Generated fuzz bounds") | each op module's docstring under `airlean/fuzz/` |
-| **Default precision.** The bounds assume the libraries' default float precision. Fuzz workers drop `MLX_ENABLE_TF32`, `PYTORCH_MPS_FAST_MATH` and `TORCH_ALLOW_TF32_CUBLAS_OVERRIDE` from their environment (`fuzz/driver.py` `PRECISION_ENV`); a run under such settings is not judged by these bounds | `fuzz/driver.py` |
-| **The margin.** A value mismatch is a candidate only when `\|got - ref\| / B >= 10` (`MARGIN`); special values (NaN, infinity, sign of infinity), indices, integers and unwritten outputs are compared exactly | `fuzz/tolerance.py` |
-| **Half precision makes some bounds vacuous.** With the input dtype's `u` (2^-11 for float16, 2^-8 for bfloat16) and a margin of 10, 10x the bound reaches the size of the correct result at these sizes, so an output of 0, or a sum that drops terms, is not a candidate there; only special values, indices and unwritten outputs are still caught. float16 / bfloat16: `sum`, `mean`, `cumsum` from n = 203 / 24 terms (`10 (n+2) u >= 1`); `matmul` from K = 203 / 24; `softmax` from n = 185 / 6 (`10 (n+20) u >= 1`); `rms_norm` from n = 396 / 38; `scaled_dot_product_attention` from at most 189 / 10 keys. float32 sums would need n >= 1,677,720, above the generator's largest reduction. Such bugs are left to the metamorphic relations and to exact designs | `fuzz/tolerance.py` `MARGIN`, `fuzz/dtypes.py` `u`, the bound functions in `fuzz/ops_reduce.py`, `ops_linalg.py`, `ops_nn.py` |
-| **Exact references for integer data.** For `sum`, `cumsum`, `matmul` and `addmm` (metamorphic class `intify`), a quarter of the fuzz cases get small-integer data whose partial sums, in any order, fit the input dtype's significand (`metamorphic.intify`; addmm only with alpha, beta in {0, ±2^k}). Their float64 reference is then exact and representable, and every float output is also compared bit for bit with it (`Case.exact_ref`, `core.exact_outputs`; kind `exact`). This closes the half-precision gap above for those cases | `fuzz/runner.py` `make_case`, `fuzz/core.py` |
-| **Special values at structural positions.** `--oracle special` places one NaN, ±inf, -0 or subnormal at the first, last, SIMD or tile boundary, or middle position of the op's axis and judges the case like `diff`, with documented NaN/Inf conventions decided in Lean (`lean/AIRLean/Fuzz/SpecialVal.lean`). Undocumented or library-varying conventions stay `unchecked`; ops whose `OpSpec.nan_semantics` is `unspecified` get SOFT `semantics` instead of value mismatches on NaN inputs | `fuzz/gen.py` `place_special`, `fuzz/core.py` `evaluate`, `lean/AIRLean/Fuzz/SpecialVal.lean` |
-| **Determinism.** `--oracle determinism` runs each case 3 times on the GPU and compares the outputs bit for bit (NaN payloads aside; ops with documented atomic float accumulation skipped). A difference is SUSPECT `nondeterminism`, never CONFIRMED: a race needs the recorder (stages A and B) | `fuzz/runner.py` `nondeterminism` |
-| **Most ops have only the float64 oracle.** For most fuzz ops no metamorphic relation decides on its own, so their GPU result is judged only against the float64 reference (`metamorphic.annotate(ops.registry())` lists the relations of each op). The CPU backend is not a second oracle: it must pass the same bound before a mismatch is CONFIRMED, which filters out reference and bound errors but finds nothing by itself | `fuzz/metamorphic.py` (`OP_RELS`, `FAMILY_RELS`, `resolve_cls`) |
-| **Stage D (GPU against the Lean evaluator).** Bytes the AIR determines exactly are compared bit for bit. Bytes that depend on approximate operations get `max(16 x the Monte-Carlo spread over 3 perturbed runs, 8 ulp, 2^-6 relative)`; mismatches there are SUSPECT | `diffexec.py` (`tol_spread`, `tol_ulps`, `tol_rel`) |
-| **ggml audit.** The NMSE thresholds of llama.cpp's own `test-backend-ops`, per op (for example 5e-4 for matmul, copies and convolutions, 1e-7 by default) | `targets/ggml_audit/classify.py` |
+| **Input-dtype rounding.** The float64 reference is computed from the inputs as the library received them, already rounded to their dtype; a second reference with flushed subnormal inputs is accepted too (Apple GPUs flush float32 and bfloat16 subnormals), and an error up to the smallest normal number is tolerated for those dtypes | `airlean/fuzz/core.py` `compute_refs`, `airlean/fuzz/tolerance.py` |
+| **Error bounds hold for any implementation.** Each op's bound B allows any summation order and any accumulator at least as wide as the **input** dtype (unit roundoff `u` of the input dtype, `airlean/fuzz/opbase.py` `acc_u`), e.g. `(n+2) u sum\|x\|` for a sum, 16 ulp for library math functions. The bounds are proved in Lean and generated from it (`airlean/fuzz/bounds_gen.py`; `lean/AIRLean/Fuzz/Bounds.lean`, [lean.md](lean.md)) | each op module's docstring under `airlean/fuzz/` |
+| **Default precision.** The bounds assume the libraries' default float precision. Fuzz workers drop `MLX_ENABLE_TF32`, `PYTORCH_MPS_FAST_MATH` and `TORCH_ALLOW_TF32_CUBLAS_OVERRIDE` from their environment (`airlean/fuzz/driver.py` `PRECISION_ENV`); a run under such settings is not judged by these bounds | `airlean/fuzz/driver.py` |
+| **The margin.** A value mismatch is a candidate only when `\|got - ref\| / B >= 10` (`MARGIN`); special values (NaN, infinity, sign of infinity), indices, integers and unwritten outputs are compared exactly | `airlean/fuzz/tolerance.py` |
+| **Half precision makes some bounds vacuous.** With the input dtype's `u` (2^-11 for float16, 2^-8 for bfloat16) and a margin of 10, 10x the bound reaches the size of the correct result at these sizes, so an output of 0, or a sum that drops terms, is not a candidate there; only special values, indices and unwritten outputs are still caught. float16 / bfloat16: `sum`, `mean`, `cumsum` from n = 203 / 24 terms (`10 (n+2) u >= 1`); `matmul` from K = 203 / 24; `softmax` from n = 185 / 6 (`10 (n+20) u >= 1`); `rms_norm` from n = 396 / 38; `scaled_dot_product_attention` from at most 189 / 10 keys. float32 sums would need n >= 1,677,720, above the generator's largest reduction. Such bugs are left to the metamorphic relations and to exact designs | `airlean/fuzz/tolerance.py` `MARGIN`, `airlean/fuzz/dtypes.py` `u`, the bound functions in `airlean/fuzz/ops_reduce.py`, `airlean/fuzz/ops_linalg.py`, `airlean/fuzz/ops_nn.py` |
+| **Exact references for integer data.** For `sum`, `cumsum`, `matmul` and `addmm` (metamorphic class `intify`), a quarter of the fuzz cases get small-integer data whose partial sums, in any order, fit the input dtype's significand (`metamorphic.intify`; addmm only with alpha, beta in {0, ±2^k}). Their float64 reference is then exact and representable, and every float output is also compared bit for bit with it (`Case.exact_ref`, `core.exact_outputs`; kind `exact`). This closes the half-precision gap above for those cases | `airlean/fuzz/runner.py` `make_case`, `airlean/fuzz/core.py` |
+| **Special values at structural positions.** `--oracle special` places one NaN, ±inf, -0 or subnormal at the first, last, SIMD or tile boundary, or middle position of the op's axis and judges the case like `diff`, with documented NaN/Inf conventions decided in Lean (`lean/AIRLean/Fuzz/SpecialVal.lean`). Undocumented or library-varying conventions stay `unchecked`; ops whose `OpSpec.nan_semantics` is `unspecified` get SOFT `semantics` instead of value mismatches on NaN inputs | `airlean/fuzz/gen.py` `place_special`, `airlean/fuzz/core.py` `evaluate`, `lean/AIRLean/Fuzz/SpecialVal.lean` |
+| **Determinism.** `--oracle determinism` runs each case 3 times on the GPU and compares the outputs bit for bit (NaN payloads aside; ops with documented atomic float accumulation skipped). A difference is SUSPECT `nondeterminism`, never CONFIRMED: a race needs the recorder (stages A and B) | `airlean/fuzz/runner.py` `nondeterminism` |
+| **Most ops have only the float64 oracle.** For most fuzz ops no metamorphic relation decides on its own, so their GPU result is judged only against the float64 reference (`metamorphic.annotate(ops.registry())` lists the relations of each op). The CPU backend is not a second oracle: it must pass the same bound before a mismatch is CONFIRMED, which filters out reference and bound errors but finds nothing by itself | `airlean/fuzz/metamorphic.py` (`OP_RELS`, `FAMILY_RELS`, `resolve_cls`) |
+| **Stage D (GPU against the Lean evaluator).** Bytes the AIR determines exactly are compared bit for bit. Bytes that depend on approximate operations get `max(16 x the Monte-Carlo spread over 3 perturbed runs, 8 ulp, 2^-6 relative)`; mismatches there are SUSPECT | `airlean/diffexec.py` (`tol_spread`, `tol_ulps`, `tol_rel`) |
+| **ggml audit.** The NMSE thresholds of llama.cpp's own `test-backend-ops`, per op (for example 5e-4 for matmul, copies and convolutions, 1e-7 by default) | `airlean/targets/ggml_audit/classify.py` |
 
 A bound that is too tight would produce a false CONFIRMED; the margin, the 3/3 reproduction and
 the CPU cross-check guard against that. A bound that is too loose hides bugs.

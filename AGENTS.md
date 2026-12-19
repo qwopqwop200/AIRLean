@@ -12,10 +12,11 @@ finding must be a real bug. Judge every change against that rule before anything
 
 **Python searches, Lean decides.** Python (`airlean/`) records programs, finds candidates, runs
 the GPU and reports. Every rule that decides a tier, a finding or a "not analysed" reason lives
-in Lean (`lean/AIRLean/`) and runs as one of the executables in `lean/lakefile.toml`
-(located and checked by `airlean/leanexe.py`). Never add a Python fallback for a Lean decision:
-a finding no Lean executable confirms is SUSPECT, and a missing or stale executable exits 4.
-Read [docs/architecture.md](docs/architecture.md) before changing the pipeline.
+in Lean (`lean/AIRLean/`) and runs as a subcommand of the multicall binaries in
+`lean/lakefile.toml` (`airlean-bin` / `airlean-test`, located and checked by `airlean/leanexe.py`).
+Never add a Python fallback for a Lean decision: a finding no Lean checker confirms is SUSPECT,
+and a missing or stale Lean binary exits 4. Read [docs/architecture.md](docs/architecture.md)
+before changing the pipeline.
 
 ## Setup
 
@@ -40,7 +41,7 @@ python3 scripts/lean_forbidden.py lean                                 # after a
 .venv/bin/python scripts/prepublish_audit.py                           # before pushing
 ```
 
-The test session builds the Lean executables it needs (`tests/conftest.py`). Run the GPU tests
+The test session builds the Lean binaries it needs (`tests/conftest.py`). Run the GPU tests
 and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runner or verdicts.
 
 ## Repository map
@@ -51,7 +52,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/recording.py`, `dispatch.py` | the one reader of recordings, and the dispatch model |
 | `airlean/analyze.py`, `pipeline.py` | the stages of a run (`analyze.run_pipeline`) |
 | `airlean/gpu/`, `gpucheck.py` | stage A, GPU replay |
-| `airlean/leanstageb.py`, `leanexe.py` | the calls into the Lean executables |
+| `airlean/leanstageb.py`, `leanexe.py` | the calls into `airlean-bin` / `airlean-test` subcommands |
 | `airlean/hazard/`, `symb/`, `fuzz/` | inter-dispatch hazards, stage C search, the fuzzer |
 | `airlean/bugdb.py` | public known-bug registry (inline in `airlean/bugdb.py`; optional per-bug folders under `bugdb/` or `AIRLEAN_PRIVATE_BUGS`) |
 | `lean/AIRLean/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`) and proofs |

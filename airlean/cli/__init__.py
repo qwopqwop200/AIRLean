@@ -1183,7 +1183,7 @@ def cmd_demo(a) -> int:
         )
         print(DEMO_TEXT.format(check=f"{airlean_command()} check", python=shown_path(sys.executable),
                                prog=shown_path(prog), fixed=shown_path(fixed),
-                               exit_codes=doc_ref("exit-codes.md"),
+                               exit_codes=doc_ref("usage.md#exit-codes"),
                                custom=doc_ref("custom-kernels.md"),
                                tiers=doc_ref("findings.md")))
     else:

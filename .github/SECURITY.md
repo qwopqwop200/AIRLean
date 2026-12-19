@@ -16,7 +16,7 @@ being checked and every file it reads.
   program with the recorder library injected (`DYLD_INSERT_LIBRARIES`). It runs in your
   process, with your user's rights, and writes recordings under `out/recordings/` (or
   `~/.cache/airlean/recordings/` for an installed wheel, or `$AIRLEAN_OUT/recordings/`).
-- **Offline, zero-telemetry by design.** Core recording and analysis commands make zero network
+- **Offline, no telemetry.** Core recording and analysis commands make zero network
   connections and collect no telemetry ([docs/compat.md](../docs/compat.md#offline-operation-and-telemetry)).
 - **Recordings contain your data.** A recording holds the kernels your program launched, their
   launch parameters and the contents of their buffers: model weights, inputs, intermediate
@@ -64,7 +64,7 @@ being checked and every file it reads.
 - Hard DoS caps are enforced: source above 4 MiB, metallib above 256 MiB, single JSONL line above
   128 MiB (`AIRLEAN_MAX_LINE_BYTES`), single decompressed `.blobs` record above 64 MiB
   (`AIRLEAN_MAX_BLOB_RECORD_BYTES`), and manifest nesting/node caps (depth 16, 65,536 nodes).
-- The Lean executables (`airlean-check`, `monitorcheck`, `leaneval`, ...) run with scrubbed
+- The Lean deciders (`airlean-bin` subcommands: `airlean-check`, `monitorcheck`, `leaneval`, ...) run with scrubbed
   environments (`sandbox.scrub_env`, stripping host secrets/tokens) and, under `--untrusted`,
   POSIX rlimits (`CPU 600 s`, `FSIZE 512 MiB`, `AS 16 GiB`) and a 120 s per-request timeout.
   `airlean-check` reads recordings itself with its fail-closed Lean reader (`lean/AIRLean/Rec/`),

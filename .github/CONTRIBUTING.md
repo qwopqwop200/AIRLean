@@ -12,15 +12,15 @@ decisions).
 ```bash
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ".[test]"
-.venv/bin/airlean setup --lean     # the Lean proofs and the 12 executables AIRLean runs
+.venv/bin/airlean setup --lean     # the Lean proofs and airlean-bin (12 runtime subcommands)
 ```
 
 The requirements are those of the [README's quick start](../README.md#quick-start): an Apple
 silicon Mac with Xcode and the Metal toolchain, a non-system Python (Homebrew, uv, conda;
 `/usr/bin/python3` is SIP-protected and cannot be recorded) and elan. Lean decides every
-verdict: a run without current executables exits 4. The test session builds them
-(`tests/conftest.py`), and a test that needs one of the 11 test-only executables of
-`lean/lakefile.toml` builds that one. Optional: `airlean setup --mlx-air <installed version>
+verdict: a run without a current Lean binary exits 4. The test session builds `airlean-bin`
+(`tests/conftest.py`), and a test that needs one of the 11 test-only subcommands of `airlean-test`
+(declared in `lean/lakefile.toml`) builds `airlean-test`. Optional: `airlean setup --mlx-air <installed version>
 --mlx-air head` for the tests and workflows that need MLX kernel AIR.
 
 ## Tests
@@ -36,7 +36,8 @@ automatically; without `lake` they fail, since every check needs the Lean execut
 markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
 Before a change merges, `scripts/preflight.sh` must pass; CI runs the same script after
-building the Lean executables. It stops at once without `lake`, then runs `ruff`,
+building `airlean-bin`. It stops at once without `lake`, then runs `ruff`, `uv lock --check`,
+`scripts/lean_forbidden.py lean`, `cd lean && lake env lean AxiomAudit.lean`,
 `scripts/prepublish_audit.py`, and the fast suite on Python 3.11 and 3.13 (venvs under
 `out/preflight/`), fails if the Metal toolchain is missing or any unexpected test is skipped
 outside `tests/skip_baseline.json`, and checks the recorder with ASan, UBSan, TSan
@@ -52,8 +53,8 @@ Before opening a pull request, verify:
 - [ ] `.venv/bin/python -m pytest tests/cli/test_doc_links.py` passes after any `.md` change
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean` and
   `python3 scripts/lean_forbidden.py lean` both pass
-- [ ] Any intentional golden snapshot move is updated and noted under "Changes to findings" in
-  [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases)
+- [ ] Any intentional golden snapshot move is updated and noted in the PR description (maintainers
+  copy it into "Changes to findings" in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases))
 - [ ] No unreleased upstream library bug is named or described in commits, tests, or `BUGS.md`
 
 ## Changing the analyser
@@ -74,9 +75,9 @@ Before opening a pull request, verify:
 - **A change that moves a verdict** (tier, finding, not-analysed reason, exact-input flag)
   fails `tests/core/test_golden.py`, which names the case and the difference. If the change is
   intended, refresh the snapshot with `python scripts/golden_update.py CASE` (GPU gate
-  snapshots: `scripts/gpu_gate.sh CASE --update`) and add a line to "Changes to findings" under
-  the next release's heading in [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) (add an "Unreleased" section if
-  there is none): the case, what moved, and why.
+  snapshots: `scripts/gpu_gate.sh CASE --update`) and note the move in your PR description — the
+  case, what moved, and why (maintainers record it under "Changes to findings" in
+  [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases)).
 - Keep `airlean dev regress` green: bug workloads must be found, controls must stay clean.
 - **A change under `lean/`** must keep the proofs free of shortcuts. From the repository root,
   `python3 scripts/lean_forbidden.py lean` prints one line per use of `sorry`, `admit`,
@@ -85,7 +86,7 @@ Before opening a pull request, verify:
   and `cd lean && lake build && lake env lean AxiomAudit.lean` fails unless every theorem it lists
   exists and every library constant uses no axiom beyond `propext`, `Classical.choice` and
   `Quot.sound`. CI (`.github/workflows/lean.yml`) runs both along with `lake env leanchecker AIRLean`,
-  `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only`; the fast suite
+  `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only` (8-mutant subset); the fast suite
   runs `tests/lean/test_lean_forbidden.py` and `tests/lean/test_lean.py::test_axiom_audit`. Add
   each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
 
@@ -143,15 +144,15 @@ cases, fuzz signatures, Lean guard entries, snapshot cases and tests) and its tr
 `bugdb/`, so the tool finds and labels the bug the same way before and after it is published.
 Once an upstream issue, pull request or fixing commit describes the bug:
 
-1. Move `<private root>/<ID>/` to `bugdb/<ID>/` unchanged; no registry needs an edit.
+1. Move `<private root>/<ID>/` to `bugdb/<ID>/` (creating `bugdb/` if absent); no registry needs an edit.
 2. Move its triage folder (`NOTES.md`, the repro) into the companion
    [AIRLean-bugs](https://github.com/qwopqwop200/AIRLean-bugs) repository.
 3. Add its row to `BUGS.md` section A with the upstream status and link, and update the
    summary table.
 4. Run the fast suite with `AIRLEAN_PRIVATE_BUGS=` (empty), so only the public tree is loaded,
    and check that the bug's tests and snapshot cases pass there. If a public snapshot moves (a
-   known-bug label that now resolves), add a line to "Changes to findings" in
-   [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases).
+   known-bug label that now resolves), record the change under "Changes to findings" in the next
+   [GitHub Releases](https://github.com/qwopqwop200/AIRLean/releases) entry.
 
 ## Out of scope
 

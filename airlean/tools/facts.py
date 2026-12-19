@@ -1,13 +1,13 @@
-"""`airlean facts`: a facts sheet for one report group of BUGS.md rows.
+"""`airlean dev facts`: a facts sheet for one report group of BUGS.md rows.
 
-Facts only, in Markdown, for the owner, who writes every report by hand (MLX and llama.cpp do not
-accept AI-written issues): the machine, and for each bug its BUGS.md row, the names in
-backticks of its "What" cell, its repro, and the runs `airlean versions` saved (versions,
+Facts only, in Markdown: the machine, and for each bug its BUGS.md row, the names in
+backticks of its "What" cell, its repro, and the runs `airlean dev versions` saved (versions,
 result, observed and expected values, the end of the output). Nothing here runs the GPU.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 from pathlib import Path
 
@@ -48,9 +48,10 @@ def sheet(ids: list, rows: dict, env: dict, runs: dict) -> str:
         out += [f"| {k} | {v} |" for k, v in row["fields"].items() if k != "#"]
         names = sorted(set(re.findall(r"`([^`]+)`", row["fields"].get("What", ""))))
         out += ["", "Names in the row: " + (", ".join(f"`{n}`" for n in names) or "none")]
+        triage_root = Path(os.environ["AIRLEAN_BUGS_REPO"]) if os.environ.get("AIRLEAN_BUGS_REPO") else REPO / "triage"
         for t in row["triage"]:
-            files = sorted(f.name for f in (REPO / "triage" / t).glob("*") if f.is_file())
-            out += ["", f"Triage folder `triage/{t}/`: " + (", ".join(f"`{f}`" for f in files) or "missing")]
+            files = sorted(f.name for f in (triage_root / t).glob("*") if f.is_file())
+            out += ["", f"Repro folder `{t}/`: " + (", ".join(f"`{f}`" for f in files) or "missing")]
         repro, saved = runs[bug]
         if repro is None:
             out += ["", "Repro: no repro.py, so no saved runs"]
@@ -58,7 +59,7 @@ def sheet(ids: list, rows: dict, env: dict, runs: dict) -> str:
         rel = repro.relative_to(REPO) if repro.is_relative_to(REPO) else repro
         out += ["", f"Repro: `{rel}` (exit 1 reproduced, 0 not reproduced, 2 cannot run)", ""]
         if not saved:
-            out += [f"Runs: none saved (`airlean versions {bug}`)"]
+            out += [f"Runs: none saved (`airlean dev versions {bug}`)"]
             continue
         out += ["| venv | versions | date | exit | result | observed | expected |", "|---|---|---|---|---|---|---|"]
         out += [f"| {Path(r['venv']).name} | {_cell(r['versions'])} | {r['date']} | {r['exit']} | {r['result']} | "
