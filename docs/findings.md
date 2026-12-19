@@ -213,7 +213,7 @@ it is classified.
 
 On the known bugs, the full Lean re-check confirmed 68 of the 70 CONFIRMED or DEFINITE
 findings again, refuted none, and left the controls clean; the other two are SUSPECT by design
-([validation.md](validation.md#lean-re-check-of-the-known-findings)).
+([benchmark.md](benchmark.md#lean-re-check-of-the-known-findings)).
 
 Every DEFINITE of stage B (and of stage C) names the rule it rests on in `details.rule`:
 `out-of-bounds`, `race-threadgroup`, `poison-use`, `div-by-zero`, ... The launch checks,
@@ -419,7 +419,7 @@ a race). `lake exe hazardcheck` decides every pair with the Lean model of `CmdOr
 
 From the recorder's events; the producers are in preview, so SUSPECT without `--preview`.
 Decided by `lake exe apicheck`, proved in `lean/AIRLean/ApiRules.lean`
-([lean.md](lean.md#metal-api-rules-apiruleslean-apiruleschecklean)). No rule makes these
+([lean.md](lean.md#what-lean-decides)). No rule makes these
 findings CONFIRMED.
 
 | Kind | DEFINITE | SUSPECT |
@@ -714,7 +714,7 @@ certificates") and:
    from stage A's chained replay are not in the recording: cannot check);
 4. replays the witness threadgroup(s) with the Lean evaluator under each fill of the bytes the
    recording does not give, and requires the same kind, AIR line, thread(s) and fact
-   ([lean.md](lean.md#witness-replay-checklean)).
+   ([lean.md](lean.md#what-lean-decides)).
 
 | Verdict | Exit | Meaning |
 |---|---|---|

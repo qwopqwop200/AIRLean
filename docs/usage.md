@@ -260,7 +260,7 @@ no findings in 4 of 10 launches
 Each launch is counted once, by the first line that applies (with optional `; <hint>` suffixes
 telling which flag widens coverage). Only the first count is N in "no findings in N of M
 launches"; AIRLean never calls a run "clean". The counts are computed in Lean (`coveragecheck`,
-[lean.md](lean.md#coverage-claims-coverageruleslean-coverageproofslean-coveragechecklean)),
+[lean.md](lean.md#what-lean-decides)),
 with proofs that N counts only launches whose every threadgroup ran with exact inputs and that
 every launch is on one line. The other lines:
 
@@ -847,7 +847,7 @@ falls back to `doctor --probes` plus the bundled buggy/fixed example pairs.
 | Option | Meaning |
 |---|---|
 | (none) | The cases that need only the README install, MLX 0.32.4 in the repository's `.venv`: the MLX bug cases, their fixed-kernel twins and the MLX controls, 26 today, in about 10 minutes on an M4 Pro. It refuses to start (exit 4) when that `.venv` has another MLX version |
-| `--full` | All default GPU gate cases (74 cases in `scripts/gpu_gate.py`; `scripts/gpu_gate.sh --include-optional` adds the 4 optional-venv cases). Most of the others need PyTorch 2.9.1 in `.venv` or the interpreters under `out/venvs/` ([reproduce.md](reproduce.md#interpreters)). A case whose interpreter is missing counts as could not run |
+| `--full` | All default GPU gate cases (74 cases in `scripts/gpu_gate.py`; `scripts/gpu_gate.sh --include-optional` adds the 4 optional-venv cases). Most of the others need PyTorch 2.9.1 in `.venv` or the interpreters under `out/venvs/` ([benchmark.md](benchmark.md#interpreters)). A case whose interpreter is missing counts as could not run |
 | `--conformance`, `--no-gpu` | Run the WGSL/MSL conformance suite (`airlean.fuzz.conformance`), optionally without GPU replay |
 | `--share` | End with a block to paste into a platform report: the chip and GPU family, macOS, the Metal toolchain, the interpreters' library versions, how many cases pass, and which differ or could not run. No paths and no user names |
 
@@ -1042,7 +1042,7 @@ NaN/Inf origin: seq 76 v_Logfloat32float32 [library mlx 0.32.4]
   also names the cause, which IEEE arithmetic proves: `0/0`, `division by zero`, `remainder by
   zero`, `square root of a negative` or `overflow`.
 - The origin rule and the causes are decided by Lean (`nancheck`,
-  [lean.md](lean.md#nan-origin-and-precision-rules-nanlean-nanchecklean)).
+  [lean.md](lean.md#what-lean-decides)).
 
 The result is a lead, not a finding: no tier, nothing in `check`'s exit status.
 
@@ -1387,6 +1387,50 @@ Run `airlean doctor --probes` first: it names most setup problems and their fix.
 | Many "part of the threadgroups" or "cut by the time or step limit" launches | Stage B samples large grids and stops at a time limit per launch. `--symbolic` checks such launches for all threads ([Coverage block](#coverage-block)) |
 | A PyTorch program gives other numbers only under the recorder | The recorder's dispatch mode ([`airlean record`](#airlean-record--airlean-analyze)); try `--no-torch-mode` |
 
+## Walkthrough: finding to bug report
+
+End-to-end flow from initial detection to verified certificate, standalone repro, and fix check:
+
+1. **Check and keep artefacts:**
+   ```bash
+   airlean check --out out/recordings/tutorial.jsonl --keep \
+     --witness out/results/tutorial-certs --json out/results/tutorial.json \
+     -- .venv/bin/python examples/mlx_oob.py
+   ```
+   Copy the 16-hex `<FP>` from the `[DEFINITE]` finding (`id <FP>`).
+2. **Inspect witness thread & advisory patch:**
+   ```bash
+   airlean explain out/recordings/tutorial.jsonl --fingerprint <FP> --patch
+   ```
+3. **Independently verify the Lean certificate (`airlean-check`):**
+   ```bash
+   airlean verify out/results/tutorial-certs/*.json
+   ```
+4. **Export a standalone repro bundle (no AIRLean needed) or redacted pack:**
+   ```bash
+   airlean export out/recordings/tutorial.jsonl --fingerprint <FP> --out out/results/tutorial-bundle
+   .venv/bin/python out/results/tutorial-bundle/run.py
+   airlean rec pack out/recordings/tutorial.jsonl --out out/results/tutorial.pack.tar.gz --redact-weights
+   ```
+5. **Render HTML report and diff against the fix:**
+   ```bash
+   airlean report out/results/tutorial.json --format html:out/results/tutorial.html
+   airlean check --json out/results/tutorial-fixed.json -- .venv/bin/python examples/mlx_oob_fixed.py
+   airlean diff out/results/tutorial.json out/results/tutorial-fixed.json
+   ```
+6. **Before filing upstream** ([findings.md](findings.md#confirming-a-new-finding)): reproduce on latest upstream `main` in a fresh process, include the smallest repro + `environment` block from the JSON, and state the root-cause line concisely.
+
+## FAQ
+
+- **Does exit 0 mean zero bugs?** No — it means no unsuppressed finding matched `--fail-on` (default `confirmed,definite`) in the analysed launches. Always inspect the [Coverage block](#coverage-block) and [exit-codes.md](exit-codes.md).
+- **CONFIRMED vs DEFINITE vs SUSPECT?** `CONFIRMED` is directly observed on the Apple GPU and accepted by Lean; `DEFINITE` is proved by a Lean decider on exact (or taint-proved input-independent) inputs; `SUSPECT` is a lead whose zero-FP preconditions were not met ([findings.md](findings.md)).
+- **Why does AIRLean refuse `/usr/bin/python3` or `/usr/bin/swift`?** macOS SIP strips `DYLD_INSERT_LIBRARIES` from system binaries. Use uv/Homebrew/conda Python, or build native targets first and record the compiled binary ([custom-kernels.md](custom-kernels.md#native-project-recipes)).
+- **How do I record a signed `.app` bundle or hardened-runtime binary?** Pass `--resign-copy` to `airlean record` or `airlean check`: AIRLean ad-hoc re-signs a temporary copy without touching the original binary.
+- **Why did GitHub Actions run with `--no-gpu`?** Free hosted `macos-latest` runners expose a paravirtual Metal device, not an Apple GPU, so `action.yml` falls back to stage B (`--no-gpu`). Stage A GPU checks run locally on Apple silicon.
+- **How do I share a recording without leaking paths or weights?** Use `airlean rec pack run.jsonl --out run.pack.tar.gz --redact-weights`, and analyse untrusted packs with `airlean analyze --untrusted`.
+- **Telemetry / offline?** 100% offline with zero telemetry ([compat.md](compat.md#offline-operation-and-telemetry)).
+- **False positive at CONFIRMED or DEFINITE?** Treat it as an AIRLean bug and run `airlean report-fp REC.jsonl --fingerprint ID`.
+
 ## Environment variables
 
 Every environment variable the `airlean` package reads (`tests/test_env_doc.py` checks that
@@ -1402,7 +1446,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_CACHE_MAX_GB` | Size cap of the rebuildable caches under `out/cache/` in GiB (default 5, 0 = no cap) | used |
 | `AIRLEAN_CONTENT_STORE` | Internal spill directory for `DiskBytes` snapshots shared with spawned worker processes (`analyze_dispatches()` creates a per-run temp dir) | overwritten |
 | `MTLREC_GUARD` | Opt-in live host-GPU race guard mode (`1` enables `mprotect`/signal tracking on recorded shared buffers) | yours |
-| `AIRLEAN_PRIVATE_BUGS` | A folder of per-bug folders loaded after `bugdb/` (default `upstream/bugdb` of the checkout when it exists; empty for none; see [bugdb/README.md](../bugdb/README.md)) | used |
+| `AIRLEAN_PRIVATE_BUGS` | A folder of per-bug folders loaded after `bugdb/` (default `upstream/bugdb` of the checkout when it exists; empty for none) | used |
 | `AIRLEAN_PYTEST_REEXEC` | Set by the pytest plugin in the pytest it starts again under the recorder (the session folder); not for users ([api.md](api.md)) | not used |
 | `AIRLEAN_PYTEST_XDIST_DIR` | Shared per-run session directory used by the pytest plugin to coordinate xdist workers (`PYTEST_XDIST_WORKER`); not for users | not used |
 | `PYTEST_XDIST_WORKER` | Set by `pytest-xdist` (`gw0`, `gw1`, ...); when set, the AIRLean pytest plugin records per worker and merges summaries at session end | not used |
@@ -1430,12 +1474,12 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_VENVS` | Folder of the extra interpreters (default `out/venvs` of the checkout; in a git worktree, of the main checkout) | not used |
 | `AIRLEAN_HUNT_GB` | Disk budget of `airlean hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
 | `AIRLEAN_GPU_LOCK` | Lock file of `airlean hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |
-| `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean hunt` GPU lock for this one: `hunt` then does not take it again ([scheduled.md](scheduled.md)) | not used |
+| `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean hunt` GPU lock for this one: `hunt` then does not take it again ([scripts/README.md](../scripts/README.md#scheduled-runs)) | not used |
 | `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/loadwait.py`) | not used |
 | `AIRLEAN_IDLE_LOAD` | `airlean hunt` repeats a machine-caused GPU error once the 1-minute load is below this (default a quarter of the cores) | not used |
 | `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.bench` (default `airlean-bench` in the system temporary folder) | not used |
 | `AIRLEAN_BENCH_GGML_SRC` | llama.cpp checkout of the benchmark's ggml cases (default that of `AIRLEAN_GGML_SRC`) | not used |
-| `AIRLEAN_BENCH_MLXMAIN`, `AIRLEAN_BENCH_MLXIRFFTFIX` | Interpreters of the benchmark's MLX main build and its patched build ([reproduce.md](reproduce.md#interpreters); default `out/venvs/<name>/bin/python`) | not used |
+| `AIRLEAN_BENCH_MLXMAIN`, `AIRLEAN_BENCH_MLXIRFFTFIX` | Interpreters of the benchmark's MLX main build and its patched build ([benchmark.md](benchmark.md#interpreters); default `out/venvs/<name>/bin/python`) | not used |
 | `AIRLEAN_REPRO_DRY` | `1`: a `triage/*/repro.py` exits 2 as soon as it imports `airlean/repro/contract.py`, before any library (the dry run of `tests/test_repro_contract.py`) | not used |
 | `AIRLEAN_BENCH_T0` | Start time of a benchmark run, set by the benchmark for its case processes so that the shared ggml audit runs once per run | not used |
 | `MTLREC_OUT` | Path of the recording; without it the recorder does nothing | overwritten |
@@ -1448,7 +1492,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `MTLREC_MAX_BYTES` | Snapshot budget of the recording in bytes (0 = none) | overwritten by `AIRLEAN_RECORD_MAX_BYTES` (default 1 GiB); yours only when that is `0` |
 | `MTLREC_DEDUPE_N` | Snapshot each launch signature at most N times (0: every launch) | yours; default 2 in `check` and `suite record` |
 | `MTLREC_KEEP_KERNELS` | Comma-separated kernel names or globs (`*`, `?`, `[`) whose snapshots are kept past `MTLREC_DEDUPE_N` (under `check` with dedupe active, defaults to `*gather*, *scatter*, *index*, *embed*, *topk*, *sort*, *nonzero*, *sparse*, *take*, *put*`) | yours |
-| `MTLREC_BLOB_FILE` | Shared content-addressed blob store path used across processes or suite runs (`--shared-blobs`) | yours |
+| `MTLREC_BLOB_FILE` | Shared content-addressed blob store path used across processes or suite runs (`record(..., shared_blobs=PATH)`; the pytest plugin sets it under `pytest-xdist`) | yours |
 | `MTLREC_BLOB_CODEC` | Compression codec for recorder blobs: `auto` (default: smallest of raw/zlib/shuffle4+zlib), `zlib`, `shuffle-zlib` / `shuffle4-zlib`, or `lz4` | yours |
 | `MTLREC_BLOB_LEVEL` | zlib compression level `1..9` for recorder blobs (default `1`, or `6` for `shuffle-zlib` / `shuffle4-zlib`) | yours |
 | `MTLREC_ROTATE_SIGNAL` | `0`: disable the default `SIGUSR1` segment-rotation handler (used by `airlean rec rotate` / `airlean stream`) | yours |

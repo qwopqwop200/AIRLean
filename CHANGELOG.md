@@ -86,7 +86,7 @@ Untagged pre-1.0 development snapshot on `main` prior to the `1.0.0` release. It
   JSON output, PR mode and suppression files.
 - Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable
   ([docs/lean.md](docs/lean.md)); a finding no Lean checker confirms is SUSPECT. How AIRLean's
-  own results are checked is in [docs/validation.md](docs/validation.md).
+  own results are checked is in [docs/benchmark.md](docs/benchmark.md#validation).
 
 Prior to `1.0.0`, stability contracts were not yet frozen.
 

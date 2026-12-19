@@ -217,3 +217,117 @@ When the coverage block says `generated inputs` for your kernel, the recorder co
 capture all of its input data. A GPU validation report is then SUSPECT, since the replay did not
 see the real inputs; the evaluator's DEFINITE findings stay DEFINITE, because no guessed data
 decides their addresses.
+
+## Framework recipes
+
+### MLX (`mx.fast.metal_kernel`, `mx.compile`, upstream tests)
+
+```bash
+airlean check -- .venv/bin/python train.py
+airlean check --quick --json out/mlx.json --format html:out/mlx.html -- .venv/bin/python infer.py
+airlean check --kernel 'custom_kernel_*' -- .venv/bin/python model.py
+.venv/bin/python -m airlean.targets.driver mlx_jit --python .venv/bin/python --chunks 4
+.venv/bin/python scripts/upstream_suite.py --suite mlx --test-path /path/to/mlx/python/tests -k test_fft \
+  --baseline examples/upstream-suites/baselines/mlx.json
+```
+
+### PyTorch MPS (`torch.mps.compile_shader`, Inductor, `test_mps.py`)
+
+AIRLean's Python hook (`airlean/record/pyhook/`) records tensor extents (`oob-tensor`) and Python
+call sites (pass `--no-torch-mode` to disable it if needed):
+
+```bash
+airlean check -- .venv/bin/python train_mps.py
+airlean check --kernel 'my_kernel*' -- .venv/bin/python model.py
+.venv/bin/python -m airlean.targets.driver inductor --python .venv/bin/python --chunks 8
+.venv/bin/python scripts/upstream_suite.py --suite torch-mps --test-path /path/to/pytorch/test/test_mps.py \
+  -k test_add --baseline examples/upstream-suites/baselines/torch-mps.json
+```
+
+### llama.cpp and ggml
+
+Build with `-DGGML_METAL=ON` (add `--resign-copy` for hardened-runtime release binaries). For a
+long-running `llama-server`, bracket a single request with `airlean rec rotate PID`:
+
+```bash
+airlean check --quick -- out/build/llama.cpp-b13115/build/bin/test-backend-ops test -b MTL0 -o GROUP_NORM
+airlean check --quick -- out/build/llama.cpp-b13115/build/bin/llama-completion -m model.gguf -p "Hello" -n 8
+.venv/bin/python scripts/upstream_suite.py --suite llama-tbo --bin out/build/llama.cpp-b13115/build/bin \
+  --ops GROUP_NORM,UPSCALE --baseline examples/upstream-suites/baselines/llama-tbo.json
+
+# Bracket one llama-server HTTP request without stopping the server:
+eval "$(airlean env --out out/recordings/server.jsonl)"
+out/build/llama.cpp-b13115/build/bin/llama-server -m model.gguf -ngl 99 --port 8080 &
+PID=$!
+airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recordings/req1.jsonl
+curl -s http://127.0.0.1:8080/completion -d '{"prompt":"Hello","n_predict":8}' >/dev/null
+airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recordings/idle.jsonl
+airlean analyze out/recordings/req1.jsonl
+```
+
+### Multi-file `.metal` shaders (`--spec`, `--watch`, `diff`)
+
+```bash
+airlean kernel examples/shader_project/stencil.metal -I examples/shader_project/include -D STENCIL_RADIUS=2 \
+  --kernel stencil_1d --grid 64 --threadgroup 32 \
+  --buf inp=64:float32:arange --buf out=64:float32:0 --buf n=1:uint32:64 --fc 0=bool:false --tgmem 0=128
+airlean kernel --spec examples/shader_project/launch_bug.json --watch
+```
+
+## Native project recipes
+
+AIRLean records any non-SIP macOS process that dispatches Metal compute work. Because `/usr/bin/swift`
+and `/usr/bin/xcodebuild` are SIP-protected, build first and record the compiled executable or test
+bundle. Runnable templates live in [examples/native/](../examples/native/).
+
+### CMake and `ctest`
+
+```bash
+cmake -S examples/native/cmake_metal -B out/build/cmake_metal
+cmake --build out/build/cmake_metal
+airlean check -- out/build/cmake_metal/metal_test
+( eval "$(airlean env --out out/recordings/ctest.jsonl)" && ctest --test-dir out/build/cmake_metal --output-on-failure )
+airlean analyze out/recordings/ctest.jsonl
+```
+
+### Swift Package Manager (`swift test` / `swift build`)
+
+```bash
+swift build --package-path examples/native/swift_metal
+airlean check -- examples/native/swift_metal/.build/debug/MetalCheck
+# Test targets (`swift test` builds the .xctest bundle under .build/debug/):
+swift build --build-tests --package-path /path/to/pkg
+XCTEST="$(xcrun --find xctest)"
+airlean check --resign-copy -- "$XCTEST" /path/to/pkg/.build/debug/MyPkgPackageTests.xctest
+```
+
+### Xcode (`xcodebuild build-for-testing`)
+
+```bash
+xcodebuild build-for-testing -scheme MyMetalApp -destination 'platform=macOS' \
+  -derivedDataPath out/build/xcode CODE_SIGN_IDENTITY='-' ENABLE_HARDENED_RUNTIME=NO
+airlean check --resign-copy -- out/build/xcode/Build/Products/Debug/MyMetalApp.app
+```
+
+To run inside Xcode's Test action, copy the `export`ed variables from `airlean env --out /tmp/xcode-metal.jsonl`
+into your Scheme's **Test → Arguments → Environment Variables** (with Library Validation disabled or ad-hoc signing).
+
+### Rust (`cargo test`)
+
+```bash
+BINS=$(cargo test --no-run --message-format=json \
+  | python3 -c 'import json,sys; print("\n".join(m["executable"] for l in sys.stdin if l.startswith("{") for m in [json.loads(l)] if m.get("reason")=="compiler-artifact" and m.get("executable")))')
+for bin in $BINS; do airlean check -- "$bin" --nocapture; done
+```
+
+### `.metallib` build-phase integration
+
+Pair a compiled `.metallib` with a JSON launch spec (`airlean kernel --spec`) or call
+[examples/native/xcode_build_phase.sh](../examples/native/xcode_build_phase.sh) in an Xcode Run Script phase:
+
+```bash
+xcrun -sdk macosx metal -c kernel.metal -o kernel.air
+xcrun -sdk macosx metallib kernel.air -o default.metallib
+airlean kernel default.metallib --kernel vec_add --grid 64 --threadgroup 32 \
+  --buf a=64:float32:arange --buf b=64:float32:0 --no-gpu
+```

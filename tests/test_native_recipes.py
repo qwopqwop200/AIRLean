@@ -1,4 +1,4 @@
-"""Tests for native project recipes (`docs/native-projects.md` and `examples/native/`)."""
+"""Tests for native project recipes (`docs/custom-kernels.md` and `examples/native/`)."""
 from __future__ import annotations
 
 import json
@@ -17,7 +17,7 @@ NATIVE = REPO / "examples" / "native"
 
 
 def test_native_recipe_files_and_docs():
-    doc = (REPO / "docs" / "native-projects.md").read_text(encoding="utf-8")
+    doc = (REPO / "docs" / "custom-kernels.md").read_text(encoding="utf-8")
     for needle in ("swift test", "xcodebuild", "cargo test", "ctest", ".metallib"):
         assert needle in doc
     for rel in (

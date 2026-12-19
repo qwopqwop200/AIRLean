@@ -4,7 +4,7 @@
                                  [--timeout 1800] [--out results.jsonl] [--list] [--clean]
     python -m airlean.bench_hist --summary results.jsonl [--markdown]
 
-The cases are the frozen rows of docs/bench/hist-cases.tsv: GPU-correctness bugs of llama.cpp's
+The cases are the frozen rows of bench/hist-cases.tsv: GPU-correctness bugs of llama.cpp's
 Metal backend, MLX and PyTorch MPS, taken from a sample of upstream fix PRs (chosen before
 AIRLean ran on any of them). Each case names the commit or wheel where the bug is present
 (`parent`) and where it is fixed (`fix`), a trigger program taken from the PR's test or report,
@@ -48,9 +48,9 @@ from airlean import loadwait
 from airlean.bench import _run, fp_bound, manifest, wilson
 from airlean.paths import OUT, REPO
 
-CASES_FILE = REPO / "docs" / "bench" / "hist-cases.tsv"
-NOTES_FILE = REPO / "docs" / "bench" / "hist-notes.tsv"
-TRIGGERS = REPO / "docs" / "bench" / "hist"
+CASES_FILE = REPO / "bench" / "hist-cases.tsv"
+NOTES_FILE = REPO / "bench" / "hist-notes.tsv"
+TRIGGERS = REPO / "bench" / "hist"
 BUILD = OUT / "build" / "hist"
 VENVS = OUT / "venvs" / "hist"
 SRC = BUILD / "llama.cpp"
@@ -71,7 +71,7 @@ class HCase:
     cls: str         # bug class (OOB, RACE, LAYOUT, ...)
     cwe: str
     trigger: str     # tbo:<test file from: fix|self|commit>:<op>:<params regex> | exe:<target>:<args>
-                     # | harness:<spec> | py:<file under docs/bench/hist/>
+                     # | harness:<spec> | py:<file under bench/hist/>
     kernels: str     # comma-separated globs of the kernels the fix touches
     status: str      # run | excluded: <reason> | not-run: <reason>
 
@@ -158,7 +158,7 @@ def _cmake_build(target: str, log: Path) -> bool:
     conf = ["cmake", "-S", str(SRC), "-B", str(b), "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
             "-DGGML_METAL=ON", "-DLLAMA_METAL=ON", "-DLLAMA_BUILD_TESTS=ON", "-DLLAMA_CURL=OFF",
             "-DLLAMA_OPENSSL=OFF", "-DLLAMA_BUILD_SERVER=OFF", "-DGGML_BLAS=OFF", "-DLLAMA_BLAS=OFF"]
-    for attempt in range(2):
+    for _ in range(2):
         loadwait.wait()
         with open(log, "a") as fh:
             ok = (subprocess.run(["nice", "-n", "20", *conf], stdout=fh, stderr=subprocess.STDOUT).returncode == 0

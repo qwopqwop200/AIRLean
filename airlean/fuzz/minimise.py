@@ -405,10 +405,6 @@ def dd_param_candidates(case: Case) -> list[Case]:
     return out
 
 
-def _meta_nelem(mc) -> int:
-    return sum(v.case.nelem() for v in mc.variants)
-
-
 def _meta_complexity(mc) -> tuple[int, int, int]:
     cs = [case_complexity(v.case) for v in mc.variants]
     return (sum(c[0] for c in cs), sum(c[1] for c in cs), sum(c[2] for c in cs))

@@ -181,7 +181,7 @@ Commands, integrations and evaluation:
 | `airlean/targets/` | Drivers for other targets (Inductor, MLX JIT, models) and the ggml audit. |
 | `airlean/hunt/` | `airlean hunt`: library builds, fix verification, bisection, version differential. |
 | `airlean/repro/`, `airlean/workloads/` | User-level reproductions of the bugs found; known-bug regression workloads (`airlean regress`). |
-| `airlean/bench.py`, `airlean/bench_hist.py`, `airlean/coverage.py` | The re-detection benchmark ([benchmark.md](benchmark.md)), the held-out historical benchmark, kernel coverage ([coverage.md](coverage.md)). |
+| `airlean/bench.py`, `airlean/bench_hist.py`, `airlean/coverage.py` | The re-detection benchmark, held-out historical benchmark, and kernel coverage ([benchmark.md](benchmark.md)). |
 | `airlean/paths.py`, `airlean/loadwait.py` | The output layout (`out/recordings`, `out/cache`, `out/results`); the load limit of long runs. |
 | `lean/` | The proofs, the Lean model of AIR (parser, evaluator, threadgroup scheduler, taint monitor, recording reader) and the executables ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
 
@@ -334,7 +334,7 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 - **Lean differential tests** ([leandiff.md](leandiff.md), `tests/test_leandiff.py`,
   `tests/test_lean_*.py`): the Lean evaluator, parser, integer, float and memory semantics
   against the interpreter, and each decider against frozen expected answers.
-- **Lean re-check of the known findings** ([validation.md](validation.md#lean-re-check-of-the-known-findings)): the golden
+- **Lean re-check of the known findings** ([benchmark.md](benchmark.md#lean-re-check-of-the-known-findings)): the golden
   cases, the GPU gate and the known bugs re-run with Lean deciding.
 - **Benchmark** ([benchmark.md](benchmark.md)): how many bugs of BUGS.md the tool detects on
   its own, and how many CONFIRMED/DEFINITE findings it reports on clean controls.
@@ -342,7 +342,7 @@ model; numerical and algorithmic bugs need a reference, which the fuzzer provide
 ## Risks and open problems
 
 - **Coverage is per recorded launch.** Other sizes are covered only by the fuzzer, by library
-  test suites, or by symbolic sizes ([coverage.md](coverage.md)).
+  test suites, or by symbolic sizes ([benchmark.md](benchmark.md#kernel-coverage)).
 - **Unsupported constructs** are reported as not analysed (see above); `matmul2d` and
   `convolution2d` are modelled as preview checkers.
 - **AIR versions** are undocumented and change between OS releases; the old

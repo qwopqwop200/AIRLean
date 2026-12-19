@@ -135,7 +135,7 @@ contract) and adds no new contract surface.
 `tests/test_contracts.py` (GPU-free, in the fast suite) compares each contract offline against its
 frozen copy in `tests/contracts/`, so a breaking change fails before it merges. The frozen copies
 change only at a release, and only by addition. JSON outputs without a frozen schema in
-`docs/schema/` (`airlean perf`, `airlean kernel --spec` batch summaries, `airlean verify --json`,
+`docs/schema/` (`airlean perf`, `airlean kernel --spec` batch summaries, witness certificates (`--witness DIR`),
 `airlean prove --json`, and `airlean rec pack` manifests) are provisional in `1.0` and may gain or
 reshape keys in `1.x`. The legacy positional form `airlean check --keep REC.jsonl` (replaced by
 `--out REC.jsonl --keep`) prints a deprecation warning, remains accepted through `1.x`, and is

@@ -446,7 +446,10 @@ def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, b
             workers=1,
             gpu=not st.no_gpu,
             hazard=not st.no_hazard,
-            threadgroups="sample" if st.quick else "auto",
+            threadgroups="auto",
+            sem_time_limit=10 if st.quick else 60,
+            max_per_kernel=2 if st.quick else 0,
+            diffexec_sample=0 if st.quick else 4,
         )
         res = api.analyse(rec, options=opts)
         if res is not None:

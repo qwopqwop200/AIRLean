@@ -145,7 +145,7 @@ collection at the library's markers.
 - `hunt report` writes `out/results/hunt/index.html`: builds and disk, the fix-verification
   matrix, the latest diff changes, the runs. It names unreported bugs: keep it private.
 - The weekly unattended `hunt run` and the other scheduled checks are in
-  [scheduled.md](scheduled.md).
+  [scripts/README.md](../scripts/README.md#scheduled-runs).
 
 ## API fuzzer
 
@@ -320,13 +320,11 @@ with `--directed-shapes` or direct-finding oracles (`random-ops`, `layout-mismat
 `cross-framework`) exit 1 on a CONFIRMED/DEFINITE finding; the other `fuzz` oracles report
 findings in the summary and exit 0.
 
-Developer tools that remain scripts: `scripts/fuzz_recheck.py` (re-triage a findings file with
-the current checks), `scripts/fuzz_versions.py` (re-run repros under several interpreters),
-`scripts/fuzz_large.py` (2^31-element tests), `scripts/make_regression_fixtures.py`,
-`scripts/parse_crosscheck.py` (the Lean AIR parser `airparse --json` by default, or `--parser ref`,
-against llvmlite on a folder of `.ll` files), `scripts/flake_check.sh` (the solver-backed tests, repeated under busy
-loops: their results must not depend on load) and `scripts/prepublish_audit.py` (local paths,
-private names, secrets and e-mail addresses in a tree before it is published).
+Developer tools that remain scripts: `scripts/fuzz_versions.py` (re-run repros under several
+interpreters), `scripts/make_regression_fixtures.py`, `scripts/parse_crosscheck.py` (the Lean AIR
+parser `airparse --json` by default, or `--parser ref`, against llvmlite on a folder of `.ll`
+files) and `scripts/prepublish_audit.py` (local paths, private names, secrets and e-mail addresses
+in a tree before it is published).
 
 ## Tests
 
@@ -367,4 +365,41 @@ an error, and its reduced form (`seedN.min.metal`). Mismatches are triaged in
 levels (`opt`), with fast math on and off (`fast`) or with equivalence-modulo-inputs changes
 (`emi`) must give the GPU output of its base build; a judged miscompile is reduced and written
 as a triage draft under `--out`. The nightly 10-minute run is one of the
-[scheduled runs](scheduled.md).
+[scheduled runs](../scripts/README.md#scheduled-runs).
+
+## Releasing
+
+Checklist before pushing a `vX.Y.Z` tag:
+
+1. **Version and changelog** (checked by `tests/test_packaging.py::test_version_synced_across_metadata`):
+   update `pyproject.toml` (`project.version`), `lean/lakefile.toml` (`version`), and
+   `CHANGELOG.md` (top `## <version>` heading, release date, and `### Changes to findings`), then
+   run `uv lock`.
+2. **Local hardware gates (Apple silicon Mac):**
+   ```bash
+   python3 scripts/lean_forbidden.py lean
+   (cd lean && lake build && lake env lean AxiomAudit.lean)
+   scripts/preflight.sh
+   .venv/bin/python -m pytest -m gpu
+   scripts/gpu_gate.sh
+   .venv/bin/python scripts/ledger.py
+   .venv/bin/python scripts/prepublish_audit.py --fail-on-leads
+   ```
+   Confirm zero failures and zero unexpected verdict moves.
+3. **TestPyPI dry run:** configure PyPI and TestPyPI Trusted Publishing (OIDC) for
+   `qwopqwop200/AIRLean` / `.github/workflows/release.yml` (environments `testpypi` and `pypi`),
+   trigger `release.yml` via `workflow_dispatch`, install the wheel in a fresh venv outside the
+   checkout, and verify `airlean doctor --probes` and `airlean selftest`.
+4. **Tag and publish:**
+   ```bash
+   git tag -a vX.Y.Z -m "AIRLean vX.Y.Z"
+   git push origin vX.Y.Z
+   # For stable v1.Y.Z releases, also move the floating @v1 GitHub Action tag:
+   git tag -fa v1 -m "AIRLean v1 (v1.Y.Z)" v1.Y.Z
+   git push --force origin v1
+   ```
+   `release.yml` builds the reproducible `py3-none-macosx_15_0_arm64` wheel (wheel-only on PyPI so
+   unsupported platforms fail at resolution time), runs `preflight` + `leanchecker` +
+   `lean_interp_crosscheck.py`, generates CycloneDX 1.5 SBOM + `SHA256SUMS.txt`, and publishes to
+   PyPI and GitHub Releases with build provenance attestations (`shasum -a 256 -c SHA256SUMS.txt`
+   and `gh attestation verify airlean-*.whl --repo qwopqwop200/AIRLean`).

@@ -67,7 +67,7 @@ already fixed upstream**, including **8 discovered before any upstream report ex
 | **candle** | K-quant `mul_mv` (`q5_K`, `q6_K`) reads past `src0` | `gpu` (`CONFIRMED`) | [candle#3863](https://github.com/huggingface/candle/issues/3863) (reported) |
 | **tinygrad** | In-place padded shift scheduled with intra-kernel race | `sem` race (`DEFINITE`) | [840de9f](https://github.com/tinygrad/tinygrad/commit/840de9f) (fixed on main) |
 
-<sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside iconic kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/reproduce.md](docs/reproduce.md).</sub>
+<sub>★ Discovered before any upstream issue or PR existed (8 total in [BUGS.md section A](BUGS.md#a-found-by-airlean-while-no-upstream-report-described-them)), alongside iconic kernel catches such as `mx.fast.layer_norm` thread-local OOB ([mlx#4772](https://github.com/ml-explore/mlx/pull/4772)), multi-block sort races ([mlx#4807](https://github.com/ml-explore/mlx/pull/4807)), and PyTorch `_weight_int8pack_mm` missing barriers ([pytorch#207900](https://github.com/pytorch/pytorch/pull/207900)). Full ledger in [BUGS.md](BUGS.md); verification instructions in [docs/benchmark.md](docs/benchmark.md#reproducing-the-results).</sub>
 
 Fixed/patched entries in [BUGS.md](BUGS.md) were re-run with the fix (confirming the finding
 disappears), and entries with user-visible symptoms (or shader-validation repros where UB is
@@ -306,9 +306,9 @@ Full index in [docs/README.md](docs/README.md). Key pages:
 | [docs/findings.md](docs/findings.md) & [docs/exit-codes.md](docs/exit-codes.md) | Finding tiers, false-positive rules, and exit-status contracts |
 | [docs/api.md](docs/api.md) & [docs/prove.md](docs/prove.md) | Python API, `pytest --airlean`, and specification proofs (`airlean prove`) |
 | [docs/architecture.md](docs/architecture.md) & [docs/lean.md](docs/lean.md) | Pipeline architecture, trust base, and Lean 4 proof guarantees |
-| [docs/reproduce.md](docs/reproduce.md) & [docs/benchmark.md](docs/benchmark.md) | Reproducing the test suite, individual `triage/*/repro.py` cases, and full benchmarks |
-| [docs/compat.md](docs/compat.md) & [docs/validation.md](docs/validation.md) | Tested hardware/OS/library matrix, stability rules, and self-validation |
-| [BUGS.md](BUGS.md), [ROADMAP.md](ROADMAP.md), [CHANGELOG.md](CHANGELOG.md) | 49-bug ledger, roadmap, and release/verdict history |
+| [docs/benchmark.md](docs/benchmark.md) | Benchmarks, validation, reproduction levels, and library kernel coverage |
+| [docs/compat.md](docs/compat.md) | Tested hardware/OS/library matrix and stability rules |
+| [BUGS.md](BUGS.md), [CHANGELOG.md](CHANGELOG.md) | 49-bug ledger and release/verdict history |
 
 ## Contributing & license
 

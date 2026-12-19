@@ -63,6 +63,7 @@ class _Lean:
         self.rcp = None
         self._untrusted = False
         self._no_tables = False
+        self._seal_log = ""
         self.lock = threading.Lock()
 
     def ask(self, case: Path, timeout, math=...) -> dict:
@@ -71,19 +72,23 @@ class _Lean:
         from . import sandbox
         is_untrusted = sandbox.untrusted()
         no_tables = bool(os.environ.get("AIRLEAN_NO_HOST_TABLES"))
+        seal_log = os.environ.get("AIRLEAN_SEAL_LOG", "")
+        rcp = monitorlean.rcp_file()
         if is_untrusted:
             cap = float(sandbox.UNTRUSTED_CPU_LIMIT)
             timeout = cap if timeout is None else min(float(timeout), cap)
         with self.lock:
             if self.p is not None and ((math is not ... and math != self.math)
+                                       or rcp != self.rcp
+                                       or seal_log != self._seal_log
                                        or is_untrusted != self._untrusted
                                        or no_tables != self._no_tables):
                 self.close()
             if self.p is None or self.p.poll() is not None:
                 exe = leanexe.require("leaneval", WHAT)
                 # the GPU's fast fp32 division (gpu/fastdiv.py), when its table is cached
-                rcp = monitorlean.rcp_file()
                 self.rcp = rcp
+                self._seal_log = seal_log
                 if math is ...:
                     from .gpu import mathtab
                     self.math = mathtab.table_file(measure_missing=False)
@@ -137,7 +142,14 @@ class _Lean:
             self.p = None
 
 
+    def close_for_seal(self, seal_log: str | None) -> None:
+        with self.lock:
+            if seal_log is None or self._seal_log == seal_log:
+                self.close()
+
+
 _lean = _Lean()
+leanexe.register_close_hook(_lean.close_for_seal)
 atexit.register(_lean.close)
 
 _TABLED = re.compile(r"@air\.([\w.]+?)\.(?:v\d+)?f(?:16|32)\(")

@@ -16,7 +16,7 @@ from pathlib import Path
 
 def load_allowed(baseline_path: Path, key: str) -> list[str]:
     data = json.loads(Path(baseline_path).read_text())
-    entries = data[key]
+    entries = data[key] if key in data else data["default"]
     if not isinstance(entries, list) or not all(isinstance(x, str) for x in entries):
         raise ValueError(f"{baseline_path}[{key!r}] must be a list of skipped test nodeids")
     return entries

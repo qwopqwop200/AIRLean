@@ -56,7 +56,7 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
 - `contracts/`: frozen copies of the stable contracts (`test_contracts.py`,
   [docs/compat.md](../docs/compat.md#stability)).
 - `skip_baseline.json`: allowlist of expected skipped test nodeids/globs enforced by
-  `scripts/check_skips.py` for `scripts/preflight.sh` (`"3.11"`, `"3.13"`) and
+  `scripts/check_skips.py` for `scripts/preflight.sh` (`"default"`) and
   `scripts/scheduled.py gpu-suite` (`"gpu"`).
 
 ## Bug-folder tests

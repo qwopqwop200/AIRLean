@@ -338,17 +338,6 @@ def kernel_slots(ll, kernel: str) -> tuple[dict, dict, dict, list[int]]:
     return bufs, tgs, texs, sorted(set(samps))
 
 
-def buffer_slots(ll, kernel: str) -> dict:
-    """{argument name: [[buffer(i)]] slot} of `kernel`'s used buffer arguments in AIR file `ll`."""
-    bufs, tgs, texs, _ = kernel_slots(ll, kernel)
-    if tgs or texs:
-        kind = "threadgroup" if tgs else "texture"
-        name = next(iter(tgs or texs))
-        raise UsageError(f"argument {name!r} of {kernel} is a {kind} argument; pass "
-                         f"{'--tgmem' if kind == 'threadgroup' else '--tex'}")
-    return bufs
-
-
 def load_spec(path: str | Path) -> dict:
     """Load a JSON launch-spec file for `airlean kernel --spec`. Relative paths inside the spec
     resolve relative to the spec file's parent directory."""

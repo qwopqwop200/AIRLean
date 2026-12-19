@@ -1,6 +1,6 @@
 """Kernel coverage: which shipped GPU kernels have our recordings exercised, and which not.
 
-    python -m airlean.coverage [--md docs/coverage.md] [--json out.json] [--no-scan]
+    python -m airlean.coverage [--md out/results/coverage.md] [--json out.json] [--no-scan]
     python -m airlean.coverage --support PATH... [--json out.json]
 
 `--support` is a separate static scan: which kernels use a construct the

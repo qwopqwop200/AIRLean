@@ -269,16 +269,16 @@ def test_api_for():
     assert C.fuzz_hits("torch.special.zeta", "zeta", {"zeta", "c_exp", "u_cumsum"}) == ["zeta"]
 
 
-# --------------------------------------------------------------------------- docs/coverage.md
+# --------------------------------------------------------------------------- docs/benchmark.md (coverage)
 
 def test_headline_figures_come_from_the_committed_name_file():
-    """Each headline figure of docs/coverage.md is a count of the committed name file:
+    """Each headline figure of docs/benchmark.md is a count of the committed name file:
     recorded = lines of the library, at most analysed = those not catalog-only."""
     import gzip
     import re
     from airlean.paths import REPO
-    lines = gzip.decompress((REPO / "docs/coverage-exercised.txt.gz").read_bytes()).decode().splitlines()
-    doc = (REPO / "docs/coverage.md").read_text()
+    lines = gzip.decompress((REPO / "tests/data/coverage/coverage-exercised.txt.gz").read_bytes()).decode().splitlines()
+    doc = (REPO / "docs/benchmark.md").read_text()
     head = doc.split("## Headline", 1)[1].split("\n## ", 1)[0]
     for lib in ("mlx", "torch", "ggml"):
         rows = [x.split() for x in lines if x.split(" ", 1)[0] == lib]
@@ -310,11 +310,11 @@ def test_support_lists_unmodelled_constructs(tmp_path):
 
 
 def test_stageb_support_ledger_matches_docs():
-    """docs/coverage.md's committed Stage B support ledger and runtime stop histogram match
-    docs/stageb-support.json."""
+    """docs/benchmark.md's committed Stage B support ledger and runtime stop histogram match
+    tests/data/coverage/stageb-support.json."""
     from airlean.paths import REPO
-    data = json.loads((REPO / "docs/stageb-support.json").read_text())
-    doc = (REPO / "docs/coverage.md").read_text()
+    data = json.loads((REPO / "tests/data/coverage/stageb-support.json").read_text())
+    doc = (REPO / "docs/benchmark.md").read_text()
     sec = doc.split("### Committed support ledger", 1)[1]
     assert f"`{data['commit']}`" in sec
     for lib in ("mlx", "torch", "ggml"):

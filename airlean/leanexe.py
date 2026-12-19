@@ -389,6 +389,14 @@ class _Proc:
 
 _procs: dict = {}       # (argv, seal_log) -> _Proc
 _procs_lock = threading.Lock()
+_close_hooks: list = []  # callbacks fn(seal_log: str | None) for non-_Proc Lean processes (e.g. leaneval)
+
+
+def register_close_hook(fn) -> None:
+    """Register a cleanup callback invoked by `close_seal(seal_log)` and `stop_all()` (with None)."""
+    with _procs_lock:
+        if fn not in _close_hooks:
+            _close_hooks.append(fn)
 
 
 def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) -> list:
@@ -429,8 +437,11 @@ def close_seal(seal_log: str) -> None:
     with _procs_lock:
         keys = [k for k, p in _procs.items() if k[1] == seal_log and p.pid == os.getpid()]
         mine = [_procs.pop(k) for k in keys]
+        hooks = list(_close_hooks)
     for p in mine:
         p.close()
+    for fn in hooks:
+        fn(seal_log)
 
 
 def ask_json(name: str, what: str, requests: list, timeout: float | None = 3600) -> list:
@@ -457,5 +468,8 @@ def stop_all() -> None:
     with _procs_lock:
         mine = [p for p in _procs.values() if p.pid == os.getpid()]
         _procs.clear()
+        hooks = list(_close_hooks)
     for p in mine:
         p.close()
+    for fn in hooks:
+        fn(None)

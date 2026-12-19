@@ -1718,7 +1718,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
 
 
 def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: bool = True,
-                    time_limit: float = 120, deadline: Optional[float] = None) -> None:
+                    deadline: Optional[float] = None) -> None:
     """Try to promote or dismiss SUSPECT interpreter findings automatically. Promotion needs
     the same evidence as the target tier; dismissed findings move to out.dismissed (reason in
     details["triage"]) and leave the report.

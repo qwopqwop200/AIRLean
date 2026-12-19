@@ -4,7 +4,7 @@
     .venv/bin/python scripts/scheduled.py [--dry-run] [--only JOB ...] [--force] [--hours H]
                                           [--max-load L] [--min-free-gb G]
 
-launchd starts it once a day (scripts/launchd/airlean.scheduled.plist, docs/scheduled.md). Each
+launchd starts it once a day (scripts/launchd/airlean.scheduled.plist, scripts/README.md). Each
 start runs the jobs that are due, in this order:
 
   apple      once per macOS build and Metal compiler: `doctor --probes`, airsmith on fixed seeds,
