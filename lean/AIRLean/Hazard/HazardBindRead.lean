@@ -1,8 +1,8 @@
 import Lean.Data.Json
-import AIRLean.HazardBind
-import AIRLean.HazardAirFile
+import AIRLean.Hazard.HazardBind
+import AIRLean.Hazard.HazardAirFile
 import AIRLean.Rec.Trace
-import AIRLean.KernelExtent
+import AIRLean.Bounds.KernelExtent
 
 /-!
 # `hazardcheck`'s binding facts read from the recording

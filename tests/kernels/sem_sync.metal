@@ -104,7 +104,7 @@ kernel void spin_on_earlier(device int* data [[buffer(0)]], device atomic_int* f
 }
 
 // every wait is released earlier: by the previous threadgroup, or by another thread of the
-// same threadgroup (lean/AIRLean/Progress.lean, Released)
+// same threadgroup (lean/AIRLean/Model/Progress.lean, Released)
 kernel void spin_chain(device atomic_int* fl [[buffer(0)]], device int* out [[buffer(2)]],
                        uint tg [[threadgroup_position_in_grid]],
                        uint l [[thread_position_in_threadgroup]]) {

@@ -1,4 +1,4 @@
-import AIRLean.ApiRules
+import AIRLean.Api.ApiRules
 
 /-!
 # The API rules over a whole table (`lake exe apicheck`)

@@ -1,4 +1,4 @@
-import AIRLean.Epoch
+import AIRLean.Model.Epoch
 
 /-!
 # What the interpreter checks is enough

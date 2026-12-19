@@ -1,4 +1,4 @@
-import AIRLean.TaintNIFull
+import AIRLean.Taint.TaintNIFull
 import AIRLean.Sem.MonitorSound
 import AIRLean.Sem.Concrete
 import AIRLean.IR.CFG

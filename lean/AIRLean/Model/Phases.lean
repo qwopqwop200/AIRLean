@@ -1,5 +1,5 @@
-import AIRLean.Epoch
-import AIRLean.EpochSeq
+import AIRLean.Model.Epoch
+import AIRLean.Model.EpochSeq
 
 /-!
 # Phased kernels: barriers and SIMD-group collectives

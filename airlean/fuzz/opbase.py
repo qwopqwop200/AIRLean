@@ -162,7 +162,7 @@ def tiny_terms(a, lo, d, axis=None, keepdims=False):
     return np.any(t, axis=axis, keepdims=keepdims)
 
 
-# Rescaled exponential sums (softmax, logsumexp; lean/AIRLean/KernelBounds.lean `Rs`). Error
+# Rescaled exponential sums (softmax, logsumexp; lean/AIRLean/Bounds/KernelBounds.lean `Rs`). Error
 # model of one exponential step (an exponential of a computed argument t >= 0, or a rescaling by
 # exp(m_old - m_new) and its multiplication, or a rounding to the output type): a relative factor
 # within (1 + 8u)(1 + u) exp(5 u t). 8u is 4 ulp (Metal's precise exp; fast::exp's 3 + 2|t| ulp

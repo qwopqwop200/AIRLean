@@ -101,7 +101,7 @@ uses these facts to:
 
 **AIRLean:** a spin loop on device memory written by a later threadgroup is an
 occupancy-dependent hang, reported SUSPECT `occupancy-hang`. A release by an earlier threadgroup
-is not reported; `lean/AIRLean/Progress.lean` proves that sound under these measurements
+is not reported; `lean/AIRLean/Model/Progress.lean` proves that sound under these measurements
 (assumption A-OBE in [lean.md](lean.md)). How many threadgroups are resident at once is not
 measured.
 
@@ -879,7 +879,7 @@ Measured on Apple M4 Pro with Metal 4.1 (`research/probes/packed.py`, `packed.nu
   silent.
 - Threads per threadgroup over the limit are a DEFINITE `launch-limit` (CONFIRMED by a sentinel
   replay); threadgroup memory over 32 KiB is SUSPECT up to 64 KiB and DEFINITE above
-  (`airlean/hazard/launch.py`, tiers in `lean/AIRLean/HazardRules.lean`).
+  (`airlean/hazard/launch.py`, tiers in `lean/AIRLean/Hazard/HazardRules.lean`).
 
 **Ordering between dispatches** (`hazards.ordering`, 50 runs each: a slow writer kernel, then a
 reader of the same buffer; "stale" means the reader saw the old value):
@@ -968,7 +968,7 @@ Metal 4 compute encoders of one command buffer without a queue barrier or fence,
 `cross-encoder-mtl4`; untracked buffers or Metal 4 dispatches across command buffers or queues),
 in all three directions (write-after-read and write-after-write-only pairs carry rule
 `dispatch-race-war-waw`, preview). Lean decides the tier (`hazardcheck`; the measured relation is
-a named hypothesis in `lean/AIRLean/HazardRules.lean`). Metal 4 pairs with a `vis = 0`/partial
+a named hypothesis in `lean/AIRLean/Hazard/HazardRules.lean`). Metal 4 pairs with a `vis = 0`/partial
 barrier or partial Metal 4 fence (`partialMtl4Fence`), Metal 4 blits or ICBs, mixed Metal 3/4
 pairs, and Metal 3 cross-CB/queue pairs in a process with a Metal 4 queue stay SUSPECT.
 
@@ -1166,9 +1166,9 @@ approximate/tainted).
 | APPROX values: fast division, `fast_*` and transcendental functions, narrow-operand sqrt / rsqrt / 1/x, half min / max with an inexact constant, relaxed `fcmp` on NaN (`KK_WORKAROUND_14`) | 4.1, 4.6, 12 | `compile.py`, `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_diffexec.py` |
 | APPROX values from back-end deviations (folded ties, saturate patterns, udiv / urem near 2^32, popcount, madsat, folded denormals) | 4.4, 4.10-4.12, 4.15 | `intrinsics.py`, `Sem/ApproxRules.lean` | `tests/test_airsmith.py` |
 | Exact fast division on index paths; measured math tables; sound ULP intervals for fp32 transcendents | 4.6 | `Sem/FastDiv.lean`, `Sem/MathTab.lean`, `Sem/SpecUlp.lean` | `tests/test_sem_fastdiv_hw.py`, `tests/test_mathtab_hw.py` |
-| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/test_g11_packed_probes.py` |
+| Packed FP8 (`E4M3`/`E5M2`), FP4 (`E2M1`), and `UE8M0` MX scales | 4.18 | `Sem/PackedFloat.lean` | `tests/test_packed_probes.py` |
 | Grid-axis wrap, launch limits | 6 | `pipeline.check_launch`, `airlean/hazard/launch.py` | - |
-| Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Progress.lean` | - |
+| Occupancy-dependent spin-wait (`occupancy-hang`) | 1.3 | `lean/AIRLean/Model/Progress.lean` | - |
 | Emulated 64-bit atomics (`atomic64-emulation`) | 5 | `Sem/Finder.lean` | - |
 | `simdgroup_matrix` addresses and arithmetic | 4.17 | `intrinsics._simdgroup_matrix`, `tensorops.mma8` | `tests/test_sem_gpu.py`, `tests/test_sem_intrinsics_hw.py` |
 | Tensor operations (preview) | 7 | `tests/sem_ref/tensorops.py`, `Sem/Tensor.lean` | `tests/test_sem_tensor_hw.py`, `tests/test_sem_conv.py` |

@@ -1,5 +1,5 @@
 import Std.Data.HashMap
-import AIRLean.AccessGroup
+import AIRLean.Access.AccessGroup
 
 /-!
 `lake exe accesscheck TABLE`: checks interpreter access tables against the definitions of

@@ -1,5 +1,5 @@
 import AIRLean.Sem.Combine
-import AIRLean.AccessSets
+import AIRLean.Access.AccessSets
 
 /-!
 # Threadgroup scheduler

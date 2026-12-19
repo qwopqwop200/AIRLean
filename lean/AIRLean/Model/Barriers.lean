@@ -1,4 +1,4 @@
-import AIRLean.Epoch
+import AIRLean.Model.Epoch
 
 /-!
 # Barrier progress and barrier divergence (deadlock)

@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import AIRLean.HazardRules
+import AIRLean.Hazard.HazardRules
 
 /-!
 # The conflict between two access sets (`hazardcheck` `conflict`)

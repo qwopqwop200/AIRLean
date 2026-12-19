@@ -6,7 +6,7 @@ run records); `access_machine` records the access sets (also tests/hazard_ref.py
 hazard.access.run_access); `perf_machine` also groups each SIMD group's plain loads and stores
 and folds them into per-line counts (`_simd_accesses`); `run_interpreter` runs a launch.
 `dead_writes_ref` and `noop_ref` are the dead and no-op write rules `airlean perf` ran in Python
-before Lean decided them (hazardcheck `perf_dead`, `perf_noop`, lean/AIRLean/PerfWrites.lean)."""
+before Lean decided them (hazardcheck `perf_dead`, `perf_noop`, lean/AIRLean/Access/PerfWrites.lean)."""
 from __future__ import annotations
 
 from airlean.dispatch import Dispatch

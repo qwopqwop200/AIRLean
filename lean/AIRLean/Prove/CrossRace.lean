@@ -1,5 +1,5 @@
 import AIRLean.Prove.Groups
-import AIRLean.Grid
+import AIRLean.Model.Grid
 
 /-!
 # Inter-threadgroup race freedom and schedule / order independence

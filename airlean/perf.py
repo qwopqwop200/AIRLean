@@ -21,7 +21,7 @@ The facts come from the Lean finder's access-set run of every threadgroup (the r
 hazard.access.run_access), which with `simd` also groups lane accesses and counts them per IR
 line (lean/AIRLean/Sem/PerfFacts.lean), at most FACT_MAX_LAUNCHES launches per recording. Lean
 compares those access sets too (hazardcheck `perf_dead`, `perf_noop`,
-lean/AIRLean/PerfWrites.lean); Python picks the launches, sends the sets and prints the notes.
+lean/AIRLean/Access/PerfWrites.lean); Python picks the launches, sends the sets and prints the notes.
 Only untainted addresses count; a dead or no-op write needs complete access sets. They say what
 happened in this recording, never that code is slow.
 """
@@ -584,7 +584,7 @@ def _rewritten(t, ops: list, dmap: dict, mw: list) -> set:
 
 
 def _ask(key: str, row):
-    """hazardcheck's answer to one `key` row (lean/AIRLean/PerfWrites.lean); ToolError when it
+    """hazardcheck's answer to one `key` row (lean/AIRLean/Access/PerfWrites.lean); ToolError when it
     cannot answer."""
     from .hazard.lean import _one
     return _one(key, row)
@@ -593,7 +593,7 @@ def _ask(key: str, row):
 def _dead_writes(t, order: dict, cb: int, ops: list, uid: int, accs: dict, dmap: dict) -> list:
     """Dead writes on buffer uid in one command buffer: bytes an operation wrote that a later one
     overwrote before any operation read them. Lean decides (hazardcheck `perf_dead`,
-    lean/AIRLean/PerfWrites.lean `deadWrites`) from the access sets of the operations that bind
+    lean/AIRLean/Access/PerfWrites.lean `deadWrites`) from the access sets of the operations that bind
     the buffer (blits: their ranges) and the order of every two of them (`order`: (n_a, n_b,
     uid) -> Lean's answer, hazard.lean.ordered)."""
     import tempfile
@@ -627,7 +627,7 @@ def _dead_writes(t, order: dict, cb: int, ops: list, uid: int, accs: dict, dmap:
 
 def _noop(d: Dispatch, acc) -> list:
     """No-op writes: a launch whose every written byte already held the value it wrote. Lean decides
-    (hazardcheck `perf_noop`, lean/AIRLean/PerfWrites.lean `noopBytes`) from the access set of
+    (hazardcheck `perf_noop`, lean/AIRLean/Access/PerfWrites.lean `noopBytes`) from the access set of
     every buffer the launch wrote or accessed atomically and the bytes it saw before it ran."""
     import tempfile
     from .hazard.access import _input_bytes, write_input, write_side

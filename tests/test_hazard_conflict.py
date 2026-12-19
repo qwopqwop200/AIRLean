@@ -1,5 +1,5 @@
 """The conflict between two access sets (`access.decide`) is Lean's (hazardcheck `conflict`,
-lean/AIRLean/HazardConflict.lean): on random access sets it equals the Python decision it
+lean/AIRLean/Hazard/HazardConflict.lean): on random access sets it equals the Python decision it
 replaced (tests/hazard_ref.py `decide`), verdict, kinds, bytes, reason, directions and witness
 bytes, and it asks for the bytes before each side exactly when Python read them."""
 import random

@@ -1,4 +1,4 @@
-import AIRLean.KernelBounds
+import AIRLean.Bounds.KernelBounds
 import AIRLean.Fuzz.Num
 
 /-!

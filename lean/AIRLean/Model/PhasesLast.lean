@@ -1,4 +1,4 @@
-import AIRLean.Phases
+import AIRLean.Model.Phases
 
 /-!
 # Phased kernels with same-value writes (`LastSame`)

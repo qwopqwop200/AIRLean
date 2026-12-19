@@ -1,6 +1,6 @@
 """What a dispatch's AIR says about its buffer bindings, without running it. The facts are
-Lean's: hazardcheck `air` (lean/AIRLean/HazardAir.lean) reads a kernel's AIR, and hazardcheck
-reads the dispatch lines itself and combines the two (lean/AIRLean/HazardBind.lean: pointer
+Lean's: hazardcheck `air` (lean/AIRLean/Hazard/HazardAir.lean) reads a kernel's AIR, and hazardcheck
+reads the dispatch lines itself and combines the two (lean/AIRLean/Hazard/HazardBind.lean: pointer
 targets, may-write, no-access and read-only bindings, the pair codes, MLX fence kernels, the
 outputs of custom kernels, the GPU copies made exact). Python names each kernel's AIR file
 (`kernel_air`; Lean parses what the kernel uses of it) and reads the answers; the Python rules these replaced are tests/bindings_ref.py."""
@@ -19,8 +19,8 @@ _PATHS: dict = {}
 
 
 def air_facts(ll, kernel: str, fcs=None) -> Optional[dict]:
-    """hazardcheck's AIR facts of `kernel` in the AIR file `ll` (lean/AIRLean/HazardAir.lean, of
-    what the kernel uses of the file: lean/AIRLean/HazardAirFile.lean): a dict with
+    """hazardcheck's AIR facts of `kernel` in the AIR file `ll` (lean/AIRLean/Hazard/HazardAir.lean, of
+    what the kernel uses of the file: lean/AIRLean/Hazard/HazardAirFile.lean): a dict with
     `forms_pointers`, `host_sync` and `modes` (the bindings' facts, or "!why"), or None when Lean
     cannot read or parse it."""
     from . import lean
@@ -35,7 +35,7 @@ def _key(d: Dispatch) -> tuple:
 
 def air_path(d: Dispatch) -> Optional[str]:
     """The AIR file of launch d's kernel, which hazardcheck parses what the kernel uses of
-    (lean/AIRLean/HazardAirFile.lean), once per code, kernel and function constants; None when
+    (lean/AIRLean/Hazard/HazardAirFile.lean), once per code, kernel and function constants; None when
     there is none."""
     key = _key(d)
     if key not in _PATHS:

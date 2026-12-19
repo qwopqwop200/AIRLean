@@ -1,4 +1,4 @@
-import AIRLean.HazardRules
+import AIRLean.Hazard.HazardRules
 
 /-!
 # Why an inter-dispatch finding is what it is

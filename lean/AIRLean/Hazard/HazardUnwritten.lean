@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import AIRLean.HazardConflict
+import AIRLean.Hazard.HazardConflict
 import AIRLean.Sem.Float
 
 /-!

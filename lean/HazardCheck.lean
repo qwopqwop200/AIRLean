@@ -1,19 +1,19 @@
 import Lean.Data.Json
-import AIRLean.HazardRules
-import AIRLean.CmdOrderFastComplete
-import AIRLean.HazardPairs
+import AIRLean.Hazard.HazardRules
+import AIRLean.Hazard.CmdOrderFastComplete
+import AIRLean.Hazard.HazardPairs
 import AIRLean.Rec.Trace
-import AIRLean.HazardWhy
-import AIRLean.HeapAlias
+import AIRLean.Hazard.HazardWhy
+import AIRLean.Hazard.HeapAlias
 import AIRLean.Rec.Observe
-import AIRLean.HazardAir
-import AIRLean.HazardConflict
-import AIRLean.HazardUnwritten
-import AIRLean.HazardCaps
-import AIRLean.HazardWalk
-import AIRLean.PerfWrites
-import AIRLean.HazardBindRead
-import AIRLean.HazardAirFile
+import AIRLean.Hazard.HazardAir
+import AIRLean.Hazard.HazardConflict
+import AIRLean.Hazard.HazardUnwritten
+import AIRLean.Hazard.HazardCaps
+import AIRLean.Hazard.HazardWalk
+import AIRLean.Access.PerfWrites
+import AIRLean.Hazard.HazardBindRead
+import AIRLean.Hazard.HazardAirFile
 import AIRLean.Verdict.Seal
 
 /-!

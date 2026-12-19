@@ -1,7 +1,7 @@
 import AIRLean.Prove.RunSem
 import AIRLean.Prove.SimdSem
 import AIRLean.Prove.Launch
-import AIRLean.Phases
+import AIRLean.Model.Phases
 
 /-!
 # A threadgroup in prove mode: the interpreter's phased run

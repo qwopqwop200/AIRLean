@@ -1,14 +1,14 @@
 import Lean.Data.Json
 import AIRLean.Rec.Sha256
 import AIRLean.Rec.Api
-import AIRLean.ApiRulesCheck
+import AIRLean.Api.ApiRulesCheck
 import AIRLean.Fuzz.More
 import AIRLean.Verdict.Observed
 import AIRLean.Verdict.BuildFail
 import AIRLean.Verdict.KernelIdentity
 import AIRLean.Verdict.Guards
-import AIRLean.HazardRules
-import AIRLean.CmdOrderFastComplete
+import AIRLean.Hazard.HazardRules
+import AIRLean.Hazard.CmdOrderFastComplete
 import AIRLean.IR.Parse
 import AIRLean.Overflow.Analyze
 import AIRLean.Overflow.RunNI

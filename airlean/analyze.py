@@ -1698,7 +1698,7 @@ def _is_benign(f) -> bool:
 
 def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
     """Dismiss proved-benign SUSPECT stage B races by default (same-value writes, identical
-    last values, test-and-set flags; lean/AIRLean/BenignRaces.lean). Dismissed findings move
+    last values, test-and-set flags; lean/AIRLean/Model/BenignRaces.lean). Dismissed findings move
     to `out.dismissed` (reason in `details["triage"]`). Never touches CONFIRMED or DEFINITE."""
     from .dispatch import not_interpreted
     by_key = {d.key(): d for d in ds}

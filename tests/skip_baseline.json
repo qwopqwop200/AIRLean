@@ -1,7 +1,7 @@
 {
   "note": "Expected skipped test nodeids allowed by scripts/preflight.sh (per Python version, in a fresh checkout with only [test] installed: no mlx/torch, no measured GPU math tables, no private bug folders; LLVM 14 reference answers are frozen in tests/fixtures/llvm14_answers.json.gz so 3.11 and 3.13 have zero skip difference) and by scripts/scheduled.py gpu-suite (gpu). Any skipped test outside the relevant list fails the run.",
   "default": [
-    "tests/test_b8_cadical_wheel_doctor.py::test_build_wheel_bundles_cadical_reproducibly",
+    "tests/test_cadical_wheel_doctor.py::test_build_wheel_bundles_cadical_reproducibly",
     "tests/test_fuzz.py::test_affine_gather_qmm_reaches_every_index_layout",
     "tests/test_fuzz.py::test_fp_quant_generators_reach_partial_groups_and_broadcast_gather",
     "tests/test_fuzz.py::test_zero_d_inputs_keep_their_shape",
@@ -27,8 +27,8 @@
     "tests/test_fuzz_tiers.py::test_repro_exact_compare_flushes_like_the_triage",
     "tests/test_fuzz_value_move.py::test_value_move_op_within_and_confirmed[*]",
     "tests/test_fuzz_view_rank.py::test_torch_cpu_backend_executes_composed_high_rank_and_zero_size",
-    "tests/test_i1_fuzzcheck_op_coverage.py::test_extended_ops_correct_outputs_never_confirmed[*]",
-    "tests/test_i5_minimise_views_unaligned_boundary.py::test_unaligned_offset_view_generator_and_backends",
+    "tests/test_fuzzcheck_op_coverage.py::test_extended_ops_correct_outputs_never_confirmed[*]",
+    "tests/test_minimise_views_unaligned_boundary.py::test_unaligned_offset_view_generator_and_backends",
     "tests/test_intify_expand.py::test_intify_mean_and_avg_pool_require_power_of_two_and_bound_sum",
     "tests/test_lean_fuzz.py::test_conv_weight_gradient_batch_2_16",
     "tests/test_lean_fuzz.py::test_correct_outputs_never_confirmed[mlx-fp_quantized_matmul]",

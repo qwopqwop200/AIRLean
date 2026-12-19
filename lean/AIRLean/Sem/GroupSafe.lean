@@ -1,5 +1,5 @@
 import AIRLean.Sem.GroupSpec
-import AIRLean.PhasesLast
+import AIRLean.Model.PhasesLast
 
 /-!
 # Schedule independence under the check `accesscheck` makes

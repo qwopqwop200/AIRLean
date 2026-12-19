@@ -1,4 +1,4 @@
-import AIRLean.AccessGroup
+import AIRLean.Access.AccessGroup
 import AIRLean.Sem.GroupSafe
 
 /-!

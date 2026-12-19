@@ -1,4 +1,4 @@
-import AIRLean.HazardRules
+import AIRLean.Hazard.HazardRules
 
 /-!
 # Caps and GPU confirmations of the inter-dispatch tiers (`hazardcheck` `cap`, `confirm`)

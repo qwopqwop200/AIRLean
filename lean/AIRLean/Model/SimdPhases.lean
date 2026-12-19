@@ -1,4 +1,4 @@
-import AIRLean.Phases
+import AIRLean.Model.Phases
 
 /-!
 # Communication inside a SIMD group across collectives (`phases_refine`)

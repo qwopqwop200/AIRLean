@@ -1,4 +1,4 @@
-import AIRLean.Simd
+import AIRLean.Model.Simd
 
 /-!
 # Which intra-SIMD-group conflicts are ordered under A-SIMD

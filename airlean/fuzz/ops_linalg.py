@@ -1,7 +1,7 @@
 """matmul / addmm / gemv (transposed, batched, broadcast batch) and conv1d/conv2d.
 
 Error model: any dot-product order, accumulator at least as wide as the input dtype
-(lean/AIRLean/FormatBounds.lean `dot_any`, output rounding included):
+(lean/AIRLean/Bounds/FormatBounds.lean `dot_any`, output rounding included):
     |err_ij| <= ((K+2) u + (K-1) u^2) (|A||B|)_ij
 addmm: `KernelBounds.addmm_bound` (addmm_bound). A partial sum may overflow only if
 (1 + (K-1) u)(1 + u) (|A||B|)_ij > max finite (`add_operand_mag`); those elements are loose, as

@@ -1,4 +1,4 @@
-import AIRLean.EpochSeq
+import AIRLean.Model.EpochSeq
 import AIRLean.Sem.GroupSpec
 import AIRLean.Sem.Concrete
 

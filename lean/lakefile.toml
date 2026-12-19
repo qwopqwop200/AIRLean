@@ -1,5 +1,6 @@
 name = "AIRLean"
 version = "1.0.0"
+leanOptions = { autoImplicit = false }
 # the proofs and every executable AIRLean runs (airlean.leanexe.EXES; tests/test_leanexe.py)
 defaultTargets = ["AIRLean", "verdictcheck", "coveragecheck", "hazardcheck", "nancheck", "apicheck",
                   "symbcheck", "fuzzcheck", "overflowcheck", "airlean-check", "monitorcheck",
@@ -8,7 +9,6 @@ defaultTargets = ["AIRLean", "verdictcheck", "coveragecheck", "hazardcheck", "na
 [[lean_lib]]
 name = "AIRLean"
 globs = ["AIRLean.*"]   # the root module AIRLean and every AIRLean.X
-leanOptions = { autoImplicit = false }
 
 [[lean_exe]]
 name = "accesscheck"

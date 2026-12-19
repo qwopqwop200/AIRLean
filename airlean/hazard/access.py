@@ -596,7 +596,7 @@ def _vec(m, n):
 
 def decide(a_acc: Optional[Access], b_acc: Optional[Access], bid: str, inputs=None) -> Verdict:
     """The conflict on buffer `bid` between op a (earlier) and op b, from their access sets:
-    Lean's (hazardcheck `conflict`, lean/AIRLean/HazardConflict.lean), the two access sets
+    Lean's (hazardcheck `conflict`, lean/AIRLean/Hazard/HazardConflict.lean), the two access sets
     written as files. inputs(n) -> (a_in, b_in): (data, valid) of the first n bytes of the
     buffer as each op saw it, or None; called only when Lean asks for them (an exact overlap)."""
     import tempfile

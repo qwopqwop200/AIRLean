@@ -1,5 +1,5 @@
 import Std.Data.HashMap
-import AIRLean.AccessSets
+import AIRLean.Access.AccessSets
 
 /-!
 # The grouping `accesscheck` does, proved

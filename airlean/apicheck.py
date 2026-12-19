@@ -3,7 +3,7 @@ kinds `use-after-free`, `api-concurrent-use` and the promotion of
 `non-resident`. The producers are in preview (findings.gate_preview): at most SUSPECT without
 --preview. docs/findings.md "Metal API findings".
 
-The rules are Lean's (lean/AIRLean/ApiRules.lean, docs/lean.md "Metal API
+The rules are Lean's (lean/AIRLean/Api/ApiRules.lean, docs/lean.md "Metal API
 rules"): `lake exe apicheck` (lean/ApiCheck.lean) reads the observations of a recording into a
 table itself (lean/AIRLean/Rec/Api.lean; this module sends only the AIR's
 facts, `_air_rows`, and builds the table, `table`, for traces made in memory), decides, and the

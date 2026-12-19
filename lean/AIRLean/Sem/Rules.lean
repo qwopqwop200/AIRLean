@@ -1,5 +1,5 @@
 import AIRLean.Sem.Shadow
-import AIRLean.TaintNIFull
+import AIRLean.Taint.TaintNIFull
 
 /-!
 # Verdict rules of the taint monitor

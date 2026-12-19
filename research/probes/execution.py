@@ -379,7 +379,7 @@ def forward_progress(maxspin=200000):
 
 # --------------------------------------------------------------------------- progress litmus
 # Progress litmus tests after Sorensen et al., OOPSLA 2021 (LOBE/OBE; docs/apple-gpu.md section 1),
-# for the model of lean/AIRLean/Progress.lean: threadgroups launched in index order, a resident
+# for the model of lean/AIRLean/Model/Progress.lean: threadgroups launched in index order, a resident
 # threadgroup keeps being scheduled while others spin. Thread 0 of each threadgroup acts;
 # spins are bounded (`maxspin` loads), so a would-be hang shows up as a give-up.
 RS6 = HDR + r"""

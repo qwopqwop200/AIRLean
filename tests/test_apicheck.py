@@ -92,7 +92,7 @@ def _cb(cb, *evs, q=1):
 
 
 @pytest.mark.parametrize("name, evs, tier", [
-    # the Lean model (lean/AIRLean/ApiRules.lean, excluded_seen / excluded_signal) found these
+    # the Lean model (lean/AIRLean/Api/ApiRules.lean, excluded_seen / excluded_signal) found these
     # ways the program may have learnt that command buffer 1 had finished before the free:
     ("enqueued-behind", [{"ev": "enqueue", "cb": 1}, *_cb(3), {"ev": "enqueue", "cb": 3},
                          {"ev": "commit", "cb": 3}, {"ev": "commit", "cb": 1},

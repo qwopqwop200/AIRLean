@@ -438,11 +438,11 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/test_lean_coverage.py::test_random_fact_sets",),
         why="counts represented deduplicated launches as directly analysed",
     ),
-    # ---- lean/AIRLean/HazardRules.lean (hazardcheck) ----
+    # ---- lean/AIRLean/Hazard/HazardRules.lean (hazardcheck) ----
     Mutant(
         name="hazard-backs-drop-diff",
         group="deciders",
-        rel_path="lean/AIRLean/HazardRules.lean",
+        rel_path="lean/AIRLean/Hazard/HazardRules.lean",
         target_exe="hazardcheck",
         old="  if x.hit && x.writes && x.known && x.seen x.dir true != x.seen x.dir false then some x.dir else none",
         new="  if x.hit && x.writes && x.known then some x.dir else none",
@@ -452,7 +452,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="hazard-known-ignore-aiV",
         group="deciders",
-        rel_path="lean/AIRLean/HazardRules.lean",
+        rel_path="lean/AIRLean/Hazard/HazardRules.lean",
         target_exe="hazardcheck",
         old="    (!(x.aw != 0 && x.bw == 0) || x.aiV == 1) && (!(x.bw != 0 && x.aw == 0) || x.biV == 1)",
         new="    true",
@@ -462,7 +462,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="hazard-measured-all-true",
         group="deciders",
-        rel_path="lean/AIRLean/HazardRules.lean",
+        rel_path="lean/AIRLean/Hazard/HazardRules.lean",
         target_exe="hazardcheck",
         old="  | .crossQueue, _ => true\n  | _, _ => false",
         new="  | .crossQueue, _ => true\n  | _, _ => true",
@@ -472,18 +472,18 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="hazard-rel-ignore-barrier",
         group="deciders",
-        rel_path="lean/AIRLean/HazardRules.lean",
+        rel_path="lean/AIRLean/Hazard/HazardRules.lean",
         target_exe="hazardcheck",
         old="    else if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier",
         new="    else if false then .partialBarrier",
         tests=("tests/test_lean_hazard.py",),
         why="ignores partial barrier between concurrent dispatches",
     ),
-    # ---- lean/AIRLean/ApiRules.lean (apicheck) ----
+    # ---- lean/AIRLean/Api/ApiRules.lean (apicheck) ----
     Mutant(
         name="api-uaf-ignore-unretained",
         group="deciders",
-        rel_path="lean/AIRLean/ApiRules.lean",
+        rel_path="lean/AIRLean/Api/ApiRules.lean",
         target_exe="apicheck",
         old="  else if !ci.unretained then (.none, f)",
         new="  else if false then (.none, f)",
@@ -493,7 +493,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="api-uaf-ignore-how-free",
         group="deciders",
-        rel_path="lean/AIRLean/ApiRules.lean",
+        rel_path="lean/AIRLean/Api/ApiRules.lean",
         target_exe="apicheck",
         old="  else if r.how != .free then (.suspect, f)",
         new="  else if false then (.suspect, f)",
@@ -503,7 +503,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="api-uaf-ignore-seen-sig",
         group="deciders",
-        rel_path="lean/AIRLean/ApiRules.lean",
+        rel_path="lean/AIRLean/Api/ApiRules.lean",
         target_exe="apicheck",
         old="  else if p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)",
         new="  else if p.access then (.definite, f)",

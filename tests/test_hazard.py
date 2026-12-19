@@ -248,7 +248,7 @@ def test_event_value_too_small_does_not_order(tmp_path):
 
 
 def _cmdorder(tb, name, sync=True):
-    """The four orderings lean/AIRLean/CmdOrder.lean showed missing (docs/lean.md): operation a
+    """The four orderings lean/AIRLean/Hazard/CmdOrder.lean showed missing (docs/lean.md): operation a
     (command buffer 1, queue 100) and b (command buffer 3, queue 200 or 100) on untracked X;
     the program orders them in every case. sync=False drops the step that orders them."""
     tb.buffer("X")
