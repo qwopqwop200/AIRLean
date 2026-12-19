@@ -18,10 +18,10 @@ reproduced when all K did not. It prints a range of builds and their commits, ne
 """
 from __future__ import annotations
 
+from airlean.dev import versions
 from airlean.errors import TOOL, ToolError, UsageError
 from airlean.hunt import builds as B
 from airlean.hunt import gpu_lock, store, wait_idle
-from airlean.tools import versions
 
 # output text of GPU errors that the machine's state can cause (MTLCommandBufferError Timeout,
 # OutOfMemory, InnocentVictim, ImpactingInteractivity and their messages)

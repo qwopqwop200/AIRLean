@@ -12,12 +12,12 @@ import time
 import pytest
 
 from airlean import cli, paths
+from airlean.dev import versions
 from airlean.errors import ToolError, UsageError
 from airlean.hunt import builds as B
 from airlean.hunt import diff as D
 from airlean.hunt import report, store
 from airlean.hunt import verify as V
-from airlean.tools import versions
 
 HOSTENV = {"macos_build": "27C5", "metal_compiler": "32023.922", "airlean_commit": "abc"}
 

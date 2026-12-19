@@ -1,6 +1,6 @@
 """Re-detection and false-positive benchmark over the bug ledger (BUGS.md).
 
-    python -m airlean.bench [--cases K1,N11/lint,C-*] [--max-mem-gb 8] [--timeout 1800]
+    python -m airlean.dev.bench [--cases K1,N11/lint,C-*] [--max-mem-gb 8] [--timeout 1800]
                             [--out results.jsonl] [--workers 1] [--list] [--summary results.jsonl]
 
 Every row of BUGS.md section A, and every section B row with a reproducible detection path, is one
@@ -283,14 +283,14 @@ r = F.scaled_dot_product_attention(q, k, v, attn_mask=m); ready()
 
 
 def _regress(lib):
-    mod = __import__(f"airlean.workloads.{lib}_known", fromlist=["script"])
+    mod = __import__(f"airlean.dev.workloads_{lib}", fromlist=["script"])
     return mod
 
 
 def _bugdb_cases() -> list:
     """(after, case) pairs of every bug folder's bench.py, in folder order; also adds the folders'
     ATTRS, VENVS and LIBVER entries."""
-    from . import bugdb
+    from airlean import bugdb
     out = []
     for _, mod in bugdb.modules("bench"):
         for name, table in (("ATTRS", ATTRS), ("VENVS", VENVS), ("LIBVER", LIBVER)):
@@ -748,7 +748,7 @@ def markdown_tables(rows: list, cases: list) -> str:
 # ----------------------------------------------------------------------------- case execution
 
 def _env():
-    from .fuzz.driver import child_env  # without precision-changing variables
+    from airlean.fuzz.driver import child_env  # without precision-changing variables
     return child_env()
 
 
@@ -899,7 +899,7 @@ def run_fuzz(case: Case, timeout: float) -> Result:
     spec_path.write_text(json.dumps(spec))
     res_path = wd / "fuzz_result.json"
     res_path.unlink(missing_ok=True)
-    rc, tail = _run([VENVS[case.venv], "-m", "airlean.bench", "--fuzz-worker", str(spec_path),
+    rc, tail = _run([VENVS[case.venv], "-m", "airlean.dev.bench", "--fuzz-worker", str(spec_path),
                      "--result-file", str(res_path)], timeout)
     r = _result(case)
     if rc == TOOL:
@@ -1425,7 +1425,7 @@ def run_case_isolated(case: Case, *, timeout: float, workers: int) -> Result:
     wd = _workdir(case.id)
     rf = wd / "result.json"
     rf.unlink(missing_ok=True)
-    rc, tail = _run([sys.executable, "-m", "airlean.bench", "--run-one", case.id, "--result-file", str(rf),
+    rc, tail = _run([sys.executable, "-m", "airlean.dev.bench", "--run-one", case.id, "--result-file", str(rf),
                      "--timeout", str(timeout), "--workers", str(workers)], timeout + 600)
     if rc == TOOL:
         raise ToolError(f"{case.id}: {tail[-500:]}")
@@ -1442,7 +1442,7 @@ def read_results(path, cases: list) -> list:
     bench_results.jsonl, the lines of the same run for that folder's cases."""
     files = [Path(path)]
     if Path(path).resolve() == RESULTS.resolve():
-        from . import bugdb
+        from airlean import bugdb
         files += bugdb.paths("bench_results.jsonl")
     last: dict = {}
     for f in files:

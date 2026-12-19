@@ -16,7 +16,7 @@ def _cli():
 
 
 def cmd_suite_record(a) -> int:
-    from ..tools import suite
+    from airlean.dev import suite
     _paths, status = suite.record_suite(a.lib, a.tests, python=a.python, tests_dir=a.tests_dir,
                                         tag=a.tag, k=a.k, snapshot_max=a.snapshot_max,
                                         timeout=a.timeout)
@@ -24,7 +24,7 @@ def cmd_suite_record(a) -> int:
 
 
 def cmd_suite_analyze(a) -> int:
-    from ..tools import suite
+    from airlean.dev import suite
     bugs, status = suite.analyze_suite(a.files, gpu=not a.no_gpu, sem=not a.no_sem,
                                        repeats=a.repeats, sem_time_limit=a.sem_time_limit,
                                        workers=a.workers, symb=a.symbolic, triage=a.triage,
@@ -33,7 +33,7 @@ def cmd_suite_analyze(a) -> int:
 
 
 def cmd_regress(a) -> int:
-    from ..tools import regress
+    from airlean.dev import regress
     return regress.run(a.lib, only=a.only, controls=not a.no_controls, reuse=a.reuse,
                        gpu=not a.no_gpu, sem=not a.no_sem, fixed_air=a.fixed_air,
                        repeats=a.repeats, sem_time_limit=a.sem_time_limit, workers=a.workers,
@@ -128,17 +128,17 @@ def cmd_fuzzsan(a) -> int:
 
 
 def cmd_upstream_check(a) -> int:
-    from ..tools import upstream
+    from airlean.dev import upstream
     return upstream.run(a.snippet, head_air=a.head_air, python=a.python)
 
 
 def cmd_versions(a) -> int:
-    from ..tools import versions
+    from airlean.dev import versions
     return versions.main(a.repro, a.venvs, a.timeout)
 
 
 def cmd_facts(a) -> int:
-    from ..tools import facts
+    from airlean.dev import facts
     return facts.main(a.ids, a.out)
 
 
@@ -175,7 +175,7 @@ def cmd_hunt(a) -> int:
 
 def cmd_repro(a) -> int:
     from ..paths import REPO
-    mod = {"known": "airlean.repro.known", "candidates": "airlean.repro.candidates"}[a.which]
+    mod = {"known": "airlean.dev.repro_known", "candidates": "airlean.dev.repro_candidates"}[a.which]
     args = list(a.args)
     if args and args[0] == "--":
         args = args[1:]

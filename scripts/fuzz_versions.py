@@ -16,8 +16,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from airlean.dev import versions  # noqa: E402
 from airlean.paths import REPO  # noqa: E402
-from airlean.tools import versions  # noqa: E402
 
 
 def venv_of(arg: str) -> Path:

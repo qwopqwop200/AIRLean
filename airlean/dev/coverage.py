@@ -1,7 +1,7 @@
 """Kernel coverage: which shipped GPU kernels have our recordings exercised, and which not.
 
-    python -m airlean.coverage [--md out/results/coverage.md] [--json out.json] [--no-scan]
-    python -m airlean.coverage --support PATH... [--json out.json]
+    python -m airlean.dev.coverage [--md out/results/coverage.md] [--json out.json] [--no-scan]
+    python -m airlean.dev.coverage --support PATH... [--json out.json]
 
 `--support` is a separate static scan: which kernels use a construct the
 Lean finder (stage B) does not model, per construct and per kernel (`lean_support`).
@@ -47,8 +47,8 @@ from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import leanexe, loadwait
-from .paths import CACHE, OUT, REPO, ggml_src
+from airlean import leanexe, loadwait
+from airlean.paths import CACHE, OUT, REPO, ggml_src
 
 # --------------------------------------------------------------------------- dtypes
 
@@ -719,7 +719,7 @@ def hw_gated(lib: str, family: str) -> str:
 def fuzz_ops() -> dict:
     """{lib: {op name}} of the API fuzzer's catalog (empty if it cannot be imported)."""
     try:
-        from .fuzz.ops import registry
+        from airlean.fuzz.ops import registry
         out: dict = defaultdict(set)
         for (lib, name) in registry():
             out[lib].add(name)
@@ -770,7 +770,7 @@ def record_fuzz_catalog(lib: str, python: str, out: Path, cases: int = 10, seed:
     """Record one pass over the API fuzzer's whole catalog for `lib` (cases per op, inputs up to
     64 MiB, no value checks, no buffer snapshots) so the kernels the plain fuzzer reaches can
     be counted.  Returns the number of recorded dispatches."""
-    from .record.recorder import record
+    from airlean.record.recorder import record
     code = _FUZZCAT_CHILD.format(repo=str(REPO), lib=lib, cases=cases, seed=seed)
     ds = record(code, out, snapshot=False, python=python, check=False, timeout=5400, extents=False)
     return len(ds)
@@ -1024,7 +1024,7 @@ def render(covs: dict, other: Counter, fuzz: dict, top: int = 25, max_zero: int 
     return "\n".join(L)
 
 
-BEGIN = "<!-- BEGIN GENERATED: python -m airlean.coverage --md REPORT.md -->"
+BEGIN = "<!-- BEGIN GENERATED: python -m airlean.dev.coverage --md REPORT.md -->"
 END = "<!-- END GENERATED -->"
 
 
@@ -1093,7 +1093,7 @@ def _support_metallib(path: Path):
     """Every kernel of a .metallib, extracted one at a time to a temporary directory."""
     import tempfile
 
-    from .air.compile import list_metallib_functions, ll_from_metallib
+    from airlean.air.compile import list_metallib_functions, ll_from_metallib
     for name, fe in sorted(list_metallib_functions(path).items()):
         if fe.type != 2:
             continue
@@ -1109,8 +1109,8 @@ def _support_metallib(path: Path):
 def _support_recording(path: Path, launches: Counter):
     """The distinct kernels of a recording, found as stage B finds them
     (pipeline.ll_for_dispatch); `launches` counts the dispatches per kernel."""
-    from .pipeline import ll_for_dispatch
-    from .recording import read_without_snapshots
+    from airlean.pipeline import ll_for_dispatch
+    from airlean.recording import read_without_snapshots
     ds, _full = read_without_snapshots(path)
     seen = {}
     for d in ds:
@@ -1162,7 +1162,7 @@ def render_support(res: dict, launches: Counter, top: int = 25) -> str:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m airlean.coverage", description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(prog="python -m airlean.dev.coverage", description=__doc__.split("\n")[0])
     ap.add_argument("--md", type=Path, help="write/refresh the generated block of this Markdown file")
     ap.add_argument("--json", type=Path, help="write per-family details (incl. missing names) as JSON")
     ap.add_argument("--root", type=Path, action="append", help="directories/files to scan (default: out/)")

@@ -160,8 +160,9 @@ def throughput_metrics(steps: int, launches: int, analyze_s: float,
 
 def run(name: str, models: Path, work: Path) -> dict:
     """Record run `name` into `work`, analyse it and return its ledger entry."""
-    from airlean import bench, hazard
+    from airlean import hazard
     from airlean.analyze import analyze_dispatches
+    from airlean.dev import bench
     from airlean.record.recorder import record
     from airlean.targets.driver import uniquify_kernel_names
     venv, prog = RUNS[name]

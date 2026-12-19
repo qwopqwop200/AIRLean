@@ -66,7 +66,9 @@ import time
 import traceback
 from pathlib import Path
 
-from .. import config, doctor, output, paths
+from airlean import config, output, paths
+from airlean.tools import doctor
+
 from ..covcheck import below_claim
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
 from ..errors import (

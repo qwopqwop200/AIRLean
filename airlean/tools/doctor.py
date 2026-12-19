@@ -13,8 +13,8 @@ import platform
 import subprocess
 from dataclasses import dataclass
 
-from .errors import OK as EXIT_OK
-from .errors import TOOL
+from airlean.errors import OK as EXIT_OK
+from airlean.errors import TOOL
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -150,7 +150,7 @@ def untested_warning() -> str | None:
 
 
 def recorder() -> Check:
-    from .record.recorder import RecorderError, ensure_built
+    from airlean.record.recorder import RecorderError, ensure_built
     what = "recorder build"
     try:
         path = ensure_built()
@@ -164,7 +164,7 @@ def recorder() -> Check:
 def lean() -> list:
     """The Lean executables that decide (airlean.leanexe.EXES): a failure for each one that is
     not built or is stale, since a run that needs it stops (exit 4)."""
-    from . import leanexe
+    from airlean import leanexe
     what = "Lean deciders"
     if not leanexe.LEAN.is_dir():
         return [Check(FAIL, what, f"no {leanexe.LEAN}: this installation was built from sdist without "
@@ -186,7 +186,7 @@ def lean() -> list:
 
 def cadical_check() -> Check:
     """CaDiCaL SAT solver used by `airlean prove` and `--symbolic` (proofs checked in Lean)."""
-    from . import leanexe
+    from airlean import leanexe
     path, src, sha = leanexe.cadical_info()
     if not path:
         return Check(
@@ -244,7 +244,7 @@ def probes() -> list:
     """The per-run canaries (airlean/canary.py), here and now: the GPU validation layer must
     report a planted out-of-bounds write, the ordering checker a planted race, and on Metal 4.1
     hosts FP8 E4M3 packed numeric unpack must match OCP E4M3FN."""
-    from . import canary
+    from airlean import canary
     out = []
     for what, run, fix in (
             ("probe: GPU validation", canary.validation_failures,
@@ -280,7 +280,7 @@ def collect(with_probes: bool = False) -> tuple[list[Check], int]:
 
 def to_document(checks: list[Check], code: int) -> dict:
     """Build the schema-v1 `airlean-doctor` JSON document (docs/schema/doctor-v1.json)."""
-    from . import __version__
+    from airlean import __version__
     fam, mac, bld, chip = current_build()
     n_fail = sum(c.status == FAIL for c in checks)
     n_warn = sum(c.status == WARN for c in checks)

@@ -116,7 +116,7 @@ def test_verify_seals_rejects_tampering(tmp_path):
 
 def test_real_launch_limit_passes_sealing(monkeypatch):
     """A real grid-axis-wrap DEFINITE decided by verdictcheck is sealed and passes run_pipeline."""
-    from airlean import doctor
+    from airlean.tools import doctor
     monkeypatch.setattr(doctor, "current_build", lambda: next(iter(doctor.TESTED)))
     d = Dispatch(
         kernel="huge_grid",
@@ -355,8 +355,9 @@ def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
 
 def test_fuzz_finalize_record_seals_and_gates_hardware(tmp_path, monkeypatch):
     """Fuzz runner/exhaustive/call_order/metamorphic/boundary findings go through hwGate + Lean seal."""
-    from airlean import doctor, observed
+    from airlean import observed
     from airlean.fuzz import runner
+    from airlean.tools import doctor
 
     # 1. On a tested build, a verdictcheck-confirmed fuzz record passes finalize_fuzz_record
     monkeypatch.setattr(doctor, "current_build", lambda: next(iter(doctor.TESTED)))

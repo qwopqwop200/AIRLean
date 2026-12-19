@@ -6,10 +6,11 @@ import json
 import os
 from pathlib import Path
 
-from airlean import analyze, cli, doctor, export
+from airlean import analyze, cli, export
 from airlean.dispatch import DEFINITE, Dispatch, Finding
 from airlean.errors import OK, USAGE
 from airlean.output import finding_fingerprint
+from airlean.tools import doctor
 
 
 def _fake_export(rec, seq, out, **kw):

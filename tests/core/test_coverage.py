@@ -1,4 +1,4 @@
-"""Kernel coverage (airlean/coverage.py): name parsing, universe parsing, scanning, aggregation.
+"""Kernel coverage (airlean/dev/coverage.py): name parsing, universe parsing, scanning, aggregation.
 
 No GPU, no library install, no local data needed."""
 from __future__ import annotations
@@ -9,7 +9,7 @@ from collections import Counter
 
 import pytest
 
-from airlean import coverage as C
+from airlean.dev import coverage as C
 
 # --------------------------------------------------------------------------- name parsing
 

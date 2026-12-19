@@ -5,9 +5,10 @@ import os
 
 import pytest
 
-from airlean import bench, cli, doctor
+from airlean import cli
+from airlean.dev import bench
 from airlean.errors import FINDINGS, OK, TOOL
-from airlean.tools import selftest
+from airlean.tools import doctor, selftest
 
 MANIFEST = {"airlean": "0123456789ab", "python": "3.12.7", "macos": "27.2 (26B123)",
             "gpu": "Apple M4 Pro, 20 GPU cores", "llama.cpp": "missing",

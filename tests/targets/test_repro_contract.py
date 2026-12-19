@@ -1,5 +1,5 @@
 """The exit contract of repro.py (in AIRLean-bugs or $AIRLEAN_PRIVATE_BUGS): 1 reproduced, 0 not, 2 cannot run, through
-airlean/repro/contract.py, and `airlean dev versions`, which runs a repro under several venvs."""
+airlean/dev/repro_contract.py, and `airlean dev versions`, which runs a repro under several venvs."""
 from __future__ import annotations
 
 import ast
@@ -12,11 +12,11 @@ from pathlib import Path
 import pytest
 
 from airlean import cli
-from airlean.repro.contract import DRY_ENV, DRY_LINE
-from airlean.tools import versions
+from airlean.dev import versions
+from airlean.dev.repro_contract import DRY_ENV, DRY_LINE
 
 ROOT = Path(__file__).resolve().parents[2]
-CONTRACT = "airlean.repro.contract"
+CONTRACT = "airlean.dev.repro_contract"
 
 
 def _contract_first(path: Path) -> list[str]:
@@ -40,7 +40,7 @@ def _contract_first(path: Path) -> list[str]:
 
 
 def _guarded_import(node) -> bool:
-    """`try: from airlean.repro.contract import ...` whose only handler catches ImportError,
+    """`try: from airlean.dev.repro_contract import ...` whose only handler catches ImportError,
     prints a CANNOT RUN line and exits 2 (the contract module docstring)."""
     if not (isinstance(node, ast.Try) and len(node.body) == 1 and isinstance(node.body[0], ast.ImportFrom)
             and node.body[0].module == CONTRACT and len(node.handlers) == 1):
@@ -51,10 +51,10 @@ def _guarded_import(node) -> bool:
             and ast.unparse(h.body[-1]) == "sys.exit(2)")
 
 
-_SAMPLE_REPRO = """\"\"\"Sample standalone repro following airlean.repro.contract.\"\"\"
+_SAMPLE_REPRO = """\"\"\"Sample standalone repro following airlean.dev.repro_contract.\"\"\"
 import sys
 try:
-    from airlean.repro.contract import cannot_run, need, reproduced
+    from airlean.dev.repro_contract import cannot_run, need, reproduced
 except ImportError as e:
     print(f"CANNOT RUN: {e}")
     sys.exit(2)

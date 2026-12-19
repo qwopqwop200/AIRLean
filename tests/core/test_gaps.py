@@ -80,7 +80,7 @@ def write(rec: Path, files: dict) -> Path:
 def definite_races():
     """Every candidate pair conflicts exactly at byte 0 (a buffer-level trace has no access
     sets); the dispatches' snapshots hold the bytes before them (Lean reads them there)."""
-    from airlean import doctor
+    from airlean.tools import doctor
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(doctor, "current_build", lambda: ("Apple9", "27.2", "26B123", "Apple M4 Pro"))
         mp.setattr(hazard.races, "decide", lambda *a, **k: hazard.Verdict(

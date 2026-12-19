@@ -205,7 +205,8 @@ def test_gpu_gate_flip_rate_report(tmp_path, monkeypatch, capsys):
         sys.path.insert(0, str(REPO / "scripts"))
     import gpu_gate
 
-    from airlean import bench, leanexe
+    from airlean import leanexe
+    from airlean.dev import bench
 
     snap_a = {"case": "C-a", "launches": [{"launch": "case", "status": "ok", "time_limited": False, "findings": []}]}
     snap_b = {"case": "C-a", "launches": [{"launch": "case", "status": "ok", "time_limited": False,

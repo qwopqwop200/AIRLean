@@ -676,7 +676,7 @@ _PY = {"Machine": "tests/sem_ref/machine.py", "TGState": "tests/sem_ref/machine.
        "bindings": "airlean/hazard/bindings.py", "triage": "airlean/fuzz/triage.py",
        "classify": "airlean/targets/ggml_audit/classify.py", "driver": "airlean/fuzz/driver.py",
        "boundary": "airlean/fuzz/boundary.py", "large_stride": "airlean/fuzz/large_stride.py",
-       "bench": "airlean/bench.py", "runner": "airlean/targets/ggml_audit/runner.py",
+       "bench": "airlean/dev/bench.py", "runner": "airlean/targets/ggml_audit/runner.py",
        "metamorphic": "airlean/fuzz/metamorphic.py", "observed": "airlean/observed.py",
        "texture": "tests/sem_ref/texture.py", "tensorops": "tests/sem_ref/tensorops.py"}
 

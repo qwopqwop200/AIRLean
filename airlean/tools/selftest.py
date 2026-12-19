@@ -23,7 +23,7 @@ from airlean.errors import FINDINGS, OK, TOOL, ToolError
 from airlean.paths import REPO
 
 GATE = REPO / "scripts" / "gpu_gate.py"
-DEFAULT_VENV = "mlx0324"        # airlean.bench.VENVS: the repository's .venv, MLX 0.32.4
+DEFAULT_VENV = "mlx0324"        # airlean.dev.bench.VENVS: the repository's .venv, MLX 0.32.4
 CASE_LINE = re.compile(r"^(\S+): (unchanged|changed|new|FAILED) ")
 BUNDLED_EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
 
@@ -111,7 +111,7 @@ def _wheel_manifest() -> dict:
 def run_wheel(full: bool = False, share: bool = False) -> int:
     """Self-test for an installed wheel (no source checkout): run `doctor --probes` and the
     bundled buggy/fixed example pairs."""
-    from airlean import doctor
+    from airlean.tools import doctor
     if full:
         print("airlean selftest: --full gate cases need the source checkout; running bundled wheel self-test",
               file=sys.stderr)
@@ -165,7 +165,8 @@ def run(full: bool = False, share: bool = False, conformance: bool = False, no_g
         return run_conformance(run_gpu=not no_gpu)
     if not GATE.exists():
         return run_wheel(full=full, share=share)
-    from airlean import bench, doctor
+    from airlean.dev import bench
+    from airlean.tools import doctor
     cases = [] if full else [c.id for c in bench.registry() if c.venv == DEFAULT_VENV]
     m = bench.manifest()
     if not full and " mlx 0.32.4" not in m.get(f"venv:{DEFAULT_VENV}", ""):

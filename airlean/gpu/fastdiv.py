@@ -30,7 +30,7 @@ def _key() -> str | None:
     if os.environ.get("AIRLEAN_NO_GPU"):
         return None
     try:
-        from airlean.doctor import device
+        from airlean.tools.doctor import device
         name, family = device()
         if family is None:
             return None

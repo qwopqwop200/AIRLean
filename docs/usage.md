@@ -54,7 +54,7 @@ matches those sources (otherwise exit 4). Any other wheel (or a locally built sd
 binaries: every analysis stops with exit 4. An installed wheel runs every command except
 `airlean dev` (and `selftest --full`) on its own and writes to `~/.cache/airlean`. `selftest` in a
 wheel runs `doctor --probes` and the bundled buggy/fixed example pairs; the full regression gate
-(`selftest --full` and `python -m airlean.bench`) still reads `scripts/` and `tests/` from a
+(`selftest --full` and `python -m airlean.dev.bench`) still reads `scripts/` and `tests/` from a
 source checkout. There `setup --lean` only checks the wheel's Lean binary.
 
 `airlean --version` (and `airlean.__version__`) prints the installed version; every `--report`
@@ -816,7 +816,7 @@ for machine-readable output ([schema/doctor-v1.json](schema/doctor-v1.json); def
 |---|---|
 | Metal toolchain | `xcrun` cannot find `metal`, `metal-as`, `metal-opt` or `metallib`, or `metal --version` fails |
 | GPU | There is no Metal device, PyObjC's Metal bindings do not load, or the GPU is not of an Apple family. Prints the GPU and its family (`Apple9` for M4) |
-| tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in `airlean.doctor.TESTED` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
+| tested build | Warns when `(GPU family, macOS major.minor, OS build, chip)` is not in `airlean.tools.doctor.TESTED` ([compat.md](compat.md)): the measured GPU behaviour its rules rely on ([apple-gpu.md](apple-gpu.md)) may differ. `airlean check` prints the same warning as one line on stderr |
 | recorder build | The recorder dylib cannot be built from `airlean/record/interpose.m` |
 | Lean deciders | Lists the 12 Lean tools AIRLean runs (`Lean deciders: 12 of 12 built and current (sources sha256:...)`); fails for each one that is not built or is stale. Fix: `airlean setup --lean`; in an installed package, reinstall the macOS arm64 wheel |
 | CaDiCaL (SAT solver) | Warns if no `cadical` binary is found (wheel bundle, `elan which cadical`, or `PATH`); needed for `prove`, `--symbolic`, and `overflow` |
@@ -943,7 +943,7 @@ sharing it: comments in it are shared too.
 
 | File | What it holds |
 |---|---|
-| `run.py` | Replays the launch with Python 3 and PyObjC alone and checks it (below). Exit 1: reproduced; 0: not reproduced; 2: cannot run (no GPU, no PyObjC, the library does not load), the repro exit contract (`airlean/repro/contract.py`) |
+| `run.py` | Replays the launch with Python 3 and PyObjC alone and checks it (below). Exit 1: reproduced; 0: not reproduced; 2: cannot run (no GPU, no PyObjC, the library does not load), the repro exit contract (`airlean/dev/repro_contract.py`) |
 | `launch.json` | The kernel, its code file, the function constants, the grid (and the recorded grid), the threadgroup size and memory, the bytes arguments, the buffers and their bindings, the checks, and the symptoms the export saw |
 | `kernel.metal` or `kernel.metallib` | The kernel's source (runtime-compiled kernels) or a metallib with its one function, assembled from its AIR |
 | `buffers/<name>.bin` | The bytes of each buffer the symptoms need; a buffer without a file starts as zeros |
@@ -1516,7 +1516,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_PYTEST_REEXEC` | Set by the pytest plugin in the pytest it starts again under the recorder (the session folder); not for users ([api.md](api.md)) | not used |
 | `AIRLEAN_PYTEST_XDIST_DIR` | Shared per-run session directory used by the pytest plugin to coordinate xdist workers (`PYTEST_XDIST_WORKER`); not for users | not used |
 | `PYTEST_XDIST_WORKER` | Set by `pytest-xdist` (`gw0`, `gw1`, ...); when set, the AIRLean pytest plugin records per worker and merges summaries at session end | not used |
-| `AIRLEAN_CANDLE_BIN` | Path to a locally built `candle` Metal test/harness binary for `airlean.bench`'s candle cases | not used |
+| `AIRLEAN_CANDLE_BIN` | Path to a locally built `candle` Metal test/harness binary for `airlean.dev.bench`'s candle cases | not used |
 | `AIRLEAN_CANDLE_BRIDGE` | Path to a local `candle` bridge binary used by `airlean.fuzz.candle_backend` | not used |
 | `AIRLEAN_REPLAY_MAX_BYTES`, `AIRLEAN_REPLAY_MAX_MOVES`, `AIRLEAN_REPLAY_MAX_RELEASES`, `AIRLEAN_REPLAY_MAX_STEPS`, `AIRLEAN_REPLAY_MAX_TRACE` | Optional safety caps for `airlean-check` witness replay (bytes, phi moves, spin releases, steps, trace events) read in `airlean/verify.py` | used |
 | `AIRLEAN_MAX_LINE_BYTES`, `AIRLEAN_MAX_BLOB_RECORD_BYTES` | Hard DoS caps on a single recording JSONL line (default 128 MiB) and a single decompressed `.blobs` record (default 64 MiB) in `airlean/recording.py` | used |
@@ -1541,13 +1541,13 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_HUNT_GB` | Disk budget of `airlean dev hunt` builds under `out/venvs/hunt/` in GiB (default 10) | not used |
 | `AIRLEAN_GPU_LOCK` | Lock file of `airlean dev hunt` GPU jobs (default `out/venvs/hunt/gpu.lock`) | not used |
 | `AIRLEAN_GPU_LOCK_HELD` | Set (by `scripts/scheduled.py`) when a parent process holds the `airlean dev hunt` GPU lock for this one: `hunt` then does not take it again ([scripts/README.md](../scripts/README.md#scheduled-runs)) | not used |
-| `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/loadwait.py`) | not used |
+| `AIRLEAN_MAX_LOAD` | Load limit of the long runs: the benchmark, the GPU gate and `selftest`, `scripts/ledger.py`, `scripts/fp_sweep/run.py`, `scripts/airsmith_run.py`, `python -m airlean.dev.coverage`, the large-stride probes and boundary rows of the fuzzer, the llama.cpp builds of `airlean.dev.bench_hist`. Each waits before a case, run, file or build while the 1-minute load average is above it; unset or 0 (the default): no waiting. Their `--max-load L` sets it, so their child processes wait on the same limit (`airlean/loadwait.py`) | not used |
 | `AIRLEAN_IDLE_LOAD` | `airlean dev hunt` repeats a machine-caused GPU error once the 1-minute load is below this (default a quarter of the cores) | not used |
-| `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.bench` (default `airlean-bench` in the system temporary folder) | not used |
+| `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.dev.bench` (default `airlean-bench` in the system temporary folder) | not used |
 | `AIRLEAN_BENCH_GGML_SRC` | llama.cpp checkout of the benchmark's ggml cases (default that of `AIRLEAN_GGML_SRC`) | not used |
 | `AIRLEAN_BENCH_MLXMAIN`, `AIRLEAN_BENCH_MLXIRFFTFIX` | Interpreters of the benchmark's MLX main build and its patched build ([benchmark.md](benchmark.md#interpreters); default `out/venvs/<name>/bin/python`) | not used |
 | `AIRLEAN_BUGS_REPO` | Local checkout path of [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs) used by `airlean dev versions` when locating standalone `repro.py` scripts | not used |
-| `AIRLEAN_REPRO_DRY` | `1`: a standalone `repro.py` exits 2 as soon as it imports `airlean/repro/contract.py`, before any library (the dry run of `tests/targets/test_repro_contract.py`) | not used |
+| `AIRLEAN_REPRO_DRY` | `1`: a standalone `repro.py` exits 2 as soon as it imports `airlean/dev/repro_contract.py`, before any library (the dry run of `tests/targets/test_repro_contract.py`) | not used |
 | `AIRLEAN_BENCH_T0` | Start time of a benchmark run, set by the benchmark for its case processes so that the shared ggml audit runs once per run | not used |
 | `MTLREC_OUT` | Path of the recording; without it the recorder does nothing | overwritten |
 | `MTLREC_SNAPSHOT` | `1`: snapshot the bound buffers' contents | overwritten (`--no-snapshot` gives `0`) |

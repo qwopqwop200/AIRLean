@@ -13,7 +13,7 @@ Only the latest `1.x` release / `main` is supported (see [Support windows](#supp
 
 | Tier | Builds | Notes |
 |---|---|---|
-| tested | Apple9 GPU family (Apple M4 Pro) on macOS 27.2 (26B123) | `airlean.doctor.TESTED` holds this list (GPU family, macOS major.minor, OS build, chip) |
+| tested | Apple9 GPU family (Apple M4 Pro) on macOS 27.2 (26B123) | `airlean.tools.doctor.TESTED` holds this list (GPU family, macOS major.minor, OS build, chip) |
 | expected | other Apple-silicon GPU families (M1-M3, M5) and other macOS versions or builds, including macOS 26 | undefined behaviour (out-of-bounds values, races, uninitialised memory) may look different there ([apple-gpu.md](apple-gpu.md) "Open questions"), and the evaluator's bit-exact agreement with the GPU was checked on the tested build only. Findings resting on MEASURED hardware rules (`verdictcheck` `hwGate`) are capped at SUSPECT on untested builds; specification-only rules stay DEFINITE/CONFIRMED |
 | unsupported | Intel Macs and other non-Apple GPUs, Linux, hosted macOS CI runners (a paravirtual Metal device) | `airlean doctor` fails the GPU check when there is no Metal device or it is not an Apple GPU family |
 
@@ -60,7 +60,7 @@ re-raising), and `SIGUSR1` (handled via libdispatch for live `airlean rec rotate
 
 ## Libraries
 
-Tested means the benchmark (`airlean/bench.py` `LIBVER`, [benchmark.md](benchmark.md)) runs
+Tested means the benchmark (`airlean/dev/bench.py` `LIBVER`, [benchmark.md](benchmark.md)) runs
 there.
 
 | Library | Tested | Expected / status |
@@ -94,7 +94,7 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.doctor.TESTED` (currently Apple M4 Pro / macOS 27.2) are tested and validated for MEASURED rules; other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.tools.doctor.TESTED` (currently Apple M4 Pro / macOS 27.2) are tested and validated for MEASURED rules; other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
 | AIRLean releases | Latest `1.x` release / `main` | Security fixes and false-positive demotions ship on the latest `1.x` release line. |
 

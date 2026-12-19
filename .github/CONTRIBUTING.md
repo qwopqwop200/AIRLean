@@ -116,7 +116,7 @@ Repository labels:
 | `missed-bug` | A real bug that AIRLean did not report |
 | `crash` | AIRLean itself crashed or reported a tool failure |
 | `platform` | A chip, macOS or Xcode version behaves differently |
-| `hardware-report` | Results from a chip or macOS build outside `airlean.doctor.TESTED` |
+| `hardware-report` | Results from a chip or macOS build outside `airlean.tools.doctor.TESTED` |
 | `library-compat` | A library version that AIRLean does not handle |
 | `upstream` | A bug in a library, not in AIRLean |
 | `needs-repro` | Cannot act on it without a reproduction |

@@ -11,7 +11,7 @@ import fails (a copy outside the checkout would otherwise die with exit 1, "repr
     import pathlib, sys
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))   # the AIRLean checkout
     try:
-        from airlean.repro.contract import cannot_run, need, reproduced
+        from airlean.dev.repro_contract import cannot_run, need, reproduced
     except ImportError as e:   # not run from an AIRLean checkout: exit 2, never 1
         print(f"CANNOT RUN: {e}", flush=True)
         sys.exit(2)

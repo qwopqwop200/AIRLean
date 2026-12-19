@@ -1100,7 +1100,8 @@ class Options:
 
 def _run_builds(rec, gpu: bool) -> list[tuple[str, str, str, str]]:
     """Hardware builds `(gpu_family, macos, macos_build, chip)` that executed this recording/analysis."""
-    from . import doctor
+    from airlean.tools import doctor
+
     from .recording import iter_meta
     rec_builds = []
     if rec:
@@ -1122,7 +1123,8 @@ def _foreign_recording_build(rec) -> bool:
     so host-measured math/reciprocal tables must not be used during Stage B/C/D."""
     if not rec:
         return False
-    from . import doctor
+    from airlean.tools import doctor
+
     from .recording import iter_meta
     cur_fam, cur_mac, cur_bld, cur_chip = doctor.current_build()
 

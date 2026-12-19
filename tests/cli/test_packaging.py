@@ -72,9 +72,9 @@ def test_setup_failed_check_is_a_tool_failure(monkeypatch, capsys):
 
 def test_setup_math_tables_tell_a_failed_measurement_from_other_tables(monkeypatch, tmp_path, capsys):
     """Both fail (exit 4), but only tables with another hash are reported as differing."""
-    import airlean.doctor
+    import airlean.tools.doctor
     from airlean.gpu import mathtab
-    monkeypatch.setattr(airlean.doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
+    monkeypatch.setattr(airlean.tools.doctor, "device", lambda: ("Apple M4 Pro", "Apple9"))
     monkeypatch.setattr(mathtab, "_want", lambda: (tmp_path / "t.bin", "0" * 64))
 
     def broken():
@@ -108,7 +108,7 @@ def test_wheel_holds_every_package_file(tmp_path):
         assert [n for n in t.getnames() if "/tests/" in n] == []
     (whl,) = (tmp_path / "dist").glob("airlean-*.whl")
     names = set(zipfile.ZipFile(whl).namelist())
-    dev_prefixes = ("airlean/fuzz/", "airlean/targets/", "airlean/hunt/", "airlean/repro/", "airlean/workloads/")
+    dev_prefixes = ("airlean/dev/", "airlean/fuzz/", "airlean/hunt/", "airlean/targets/")
     package = {f for f in files if f.startswith("airlean/") and not f.startswith(dev_prefixes)}
     assert package - names == set()
     assert not any(n.startswith(dev_prefixes) for n in names)

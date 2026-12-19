@@ -6,7 +6,7 @@ import json
 
 from airlean import cli
 from airlean.cli import formatting as cli_fmt
-from airlean.tools import facts, versions
+from airlean.dev import facts, versions
 
 ENV = {"gpu": "Apple M4 Pro", "machine": "arm64", "macos": "27.2", "macos_build": "27C5",
        "metal_compiler": "32023.922", "xcode": "27.0"}

@@ -209,8 +209,8 @@ def _record_crashes(monkeypatch):
 @pytest.fixture
 def out_dirs(monkeypatch, tmp_path):
     """recordings()/results() of the tools under tmp_path."""
+    from airlean.dev import regress, suite
     from airlean.fuzz import sanitize
-    from airlean.tools import regress, suite
     for mod in (regress, suite, sanitize):
         for name in ("recordings", "results"):
             monkeypatch.setattr(mod, name, lambda *p, _n=name: tmp_path.joinpath(_n, *p))

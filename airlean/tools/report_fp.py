@@ -17,7 +17,9 @@ from ..paths import results
 
 def environment_summary() -> str:
     """Path-free, user-free environment summary in the format of `selftest --share`."""
-    from .. import __version__, doctor
+    from airlean import __version__
+    from airlean.tools import doctor
+
     from . import selftest
     m = selftest._wheel_manifest()
     try:

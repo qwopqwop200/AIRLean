@@ -5,7 +5,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Hardware-measured rules in AIRLean are validated on builds listed in `airlean.doctor.TESTED`
+        Hardware-measured rules in AIRLean are validated on builds listed in `airlean.tools.doctor.TESTED`
         (currently Apple M4 Pro / macOS 27.2). Reports from other Apple Silicon chips (M1–M3, M5) or
         macOS versions help expand the tested matrix.
 

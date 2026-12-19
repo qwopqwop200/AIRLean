@@ -8,7 +8,7 @@ analysis stages (san, fixture, target, diffexec, sentinel_variant). The fuzz, la
 and ggml-audit bug cases are left to the bench (`python -m airlean.bench`); they take hours.
 Pass `--include-optional` to include optional-venv cases (`candle`, `tinygrad`).
 
-Each case runs through the bench's own runner (`airlean.bench.execute`) in a child process, with
+Each case runs through the bench's own runner (`airlean.dev.bench.execute`) in a child process, with
 one analysis process and stage B without the time-adaptive extra threadgroups
 (`golden_cases.fixed_sampling`), so verdicts do not depend on machine speed. The snapshot
 `<case>.json` lies in tests/golden/gpu/ or, for a case of a bug folder (airlean.bugdb), in that
@@ -64,7 +64,7 @@ OPTIONAL_GATE_VENVS = frozenset({"candle", "tinygrad"})
 
 
 def gate_cases(include_optional: bool = False) -> list:
-    from airlean import bench
+    from airlean.dev import bench
     return [
         c for c in bench.registry()
         if (c.control or c.path in PATHS)
@@ -91,7 +91,8 @@ def snapshot_dir(name: str) -> Path:
 def run_one(case_id: str, timeout: float) -> dict:
     """Run one case with the bench's runner and return its snapshot. Spies on the analysis
     entry points keep the per-launch results the bench itself only summarises."""
-    from airlean import analyze, bench, diffexec
+    from airlean import analyze, diffexec
+    from airlean.dev import bench
     from airlean.fuzz import large_stride
     G.fixed_sampling()
     (case,) = [c for c in bench.registry() if c.id == case_id]
@@ -124,7 +125,7 @@ def run_one(case_id: str, timeout: float) -> dict:
 
 
 def snapshot(case, r, seen) -> dict:
-    from airlean import bench
+    from airlean.dev import bench
     head = {"launch": "case", "status": r.status, "time_limited": False}
     out = []
     for a, reps, tl in seen["analysis"]:
@@ -193,7 +194,7 @@ def compare(old: dict, new: dict) -> list[str]:
 def run_child(case_id: str, timeout: float) -> dict | str:
     """Snapshot of one case from a fresh process, or "error: ..."; the case's working files
     (recordings) are deleted afterwards."""
-    from airlean import bench
+    from airlean.dev import bench
     work = Path(tempfile.mkdtemp(prefix="airlean-gate-"))
     os.environ["AIRLEAN_BENCH_DIR"] = str(work)   # bench._run passes os.environ to the child
     # Public snapshots inside the repository must never inherit unreleased private bug IDs.
@@ -249,7 +250,7 @@ def format_flip_table(rows: list[dict]) -> str:
 
 
 def main(argv=None) -> int:
-    from airlean import bench
+    from airlean.dev import bench
     from airlean.errors import FINDINGS, OK, TOOL
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("cases", nargs="*", help="case ids or globs (default: all gate cases)")

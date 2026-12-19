@@ -8,7 +8,7 @@ import pytest
 
 pytestmark = pytest.mark.gpu
 
-# MLX workloads with known bugs (airlean.workloads.mlx_known), recorded in one program: 18
+# MLX workloads with known bugs (airlean.dev.workloads_mlx), recorded in one program: 18
 # launches, 6 with validation reports (FFT, scan, conv), 2 duplicates; serial + parallel ~8 s
 NAMES = ["fft_partial_threadgroup", "cumsum_sliced_axis", "shift_by_width",
          "conv1d_large_filter_input_grad"]
@@ -23,9 +23,9 @@ def _key(r):
 
 def test_parallel_validation_matches_serial(tmp_path):
     pytest.importorskip("mlx.core")
+    from airlean.dev.workloads_mlx import PRELUDE, WORKLOADS
     from airlean.gpucheck import check_dispatches
     from airlean.record.recorder import record
-    from airlean.workloads.mlx_known import PRELUDE, WORKLOADS
     code = dict((n, c) for n, _, c in WORKLOADS)
     ds = record(PRELUDE + "".join(code[n] for n in NAMES), tmp_path / "mlx.jsonl")
     serial = check_dispatches(ds, repeats=2, plain_isolate=False, workers=1)

@@ -57,7 +57,7 @@ def test_program_that_fails_after_gpu_work(tmp_path, ending, note):
 
 def test_a_finding_wins_over_a_crash(tmp_path):
     """Exit 1, not 3: a GPU bug can be what crashed the program; the note is still printed."""
-    from airlean.workloads.mlx_known import PRELUDE, WORKLOADS
+    from airlean.dev.workloads_mlx import PRELUDE, WORKLOADS
     bug = PRELUDE + dict((n, c) for n, _, c in WORKLOADS)["cumsum_sliced_axis"]     # mlx#4430
     rc, doc, err = check(tmp_path, code=bug + "\nimport os; os.kill(os.getpid(), 9)\n")
     assert rc == FINDINGS

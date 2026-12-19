@@ -10,7 +10,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from airlean import bench, leanexe, loadwait
+from airlean import leanexe, loadwait
+from airlean.dev import bench
 from airlean.dispatch import CONFIRMED, DEFINITE, Dispatch, Finding
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"

@@ -36,7 +36,7 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `hazardcheck` | `airlean-bin` | `HazardCheck` | inter-dispatch candidate pairs, Metal 4 ordering/barriers, heap aliasing, unwritten-read and perf-write notes, and tiers | `airlean/hazard/lean.py` |
 | `apicheck` | `airlean-bin` | `ApiCheck` | Metal API rules | `airlean/apicheck.py` |
 | `symbcheck` | `airlean-bin` | `SymbCheck` | standalone formula and `--air` CaDiCaL LRAT proof verification in Lean (production stage C runs inside `leaneval --symb`) | `airlean/symb/lean.py` |
-| `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/covcheck.py`, `airlean/coverage.py` |
+| `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/covcheck.py`, `airlean/dev/coverage.py` |
 | `nancheck` | `airlean-bin` | `NanCheck` | NaN origin and precision sites | `airlean/nanlean.py` |
 | `fuzzcheck` | `airlean-bin` | `FuzzCheck` | fuzz value CONFIRMED | `airlean/fuzz/leanfuzz.py` |
 | `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/overflow.py` |
