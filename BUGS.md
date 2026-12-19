@@ -16,7 +16,7 @@ Columns:
 
 Reproduce: `airlean dev versions ID` runs the `repro.py` of a section A id (or an `AIRLean-bugs`
 folder path; exit 1 reproduced, 0 not reproduced, 2 cannot run); `airlean dev repro known` runs the 8
-MLX 0.32.4 / PyTorch 2.9.1 section B kernel checks. The benchmark (`python -m airlean.bench`,
+MLX 0.32.4 / PyTorch 2.9.1 section B kernel checks. The benchmark (`python -m airlean.dev.bench`,
 [docs/benchmark.md](docs/benchmark.md)) re-finds the rows from scratch.
 
 ## Summary
@@ -45,7 +45,7 @@ MLX 0.32.4 / PyTorch 2.9.1 section B kernel checks. The benchmark (`python -m ai
 
 ## B. Known upstream bugs re-found without being told (validation of the tool)
 
-Where a row has a benchmark case in `airlean/bench.py`, its id is the case id (or prefix, as for `B-torch291`).
+Where a row has a benchmark case in `airlean/dev/bench.py`, its id is the case id (or prefix, as for `B-torch291`).
 
 | # | Library (versions checked) | What | Status upstream | Upstream | Found by (tier) | Triage |
 |---|---|---|---|---|---|---|

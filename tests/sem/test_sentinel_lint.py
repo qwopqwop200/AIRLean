@@ -6,8 +6,8 @@ import math
 import numpy as np
 import pytest
 
-from airlean import bench
 from airlean.air.lint import sentinel_leads
+from airlean.dev import bench
 from airlean.dispatch import SUSPECT, Finding
 from airlean.fuzz import leanfuzz
 from airlean.fuzz.opbase import Case, Mismatch

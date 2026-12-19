@@ -1,11 +1,11 @@
-"""Held-out historical benchmark (airlean/bench_hist.py): the frozen case table, trigger parsing,
+"""Held-out historical benchmark (airlean/dev/bench_hist.py): the frozen case table, trigger parsing,
 judgement and summary. No GPU, no builds."""
 from __future__ import annotations
 
 import os
 import re
 
-from airlean import bench_hist as H
+from airlean.dev import bench_hist as H
 
 
 def _case(**kw):

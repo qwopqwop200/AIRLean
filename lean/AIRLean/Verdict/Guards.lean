@@ -523,7 +523,7 @@ def gate (f : Finding) (preview : Bool) : Bool × String :=
 /-! ## Untested-hardware cap (`findings.cap_untested`) -/
 
 /-- Builds `(GPU family, macOS major.minor, OS build, chip)` on which MEASURED rules were validated
-(`airlean.doctor.TESTED`). -/
+(`airlean.tools.doctor.TESTED`). -/
 def testedBuilds : List (String × String × String × String) :=
   [("Apple9", "27.2", "26B123", "Apple M4 Pro")]
 

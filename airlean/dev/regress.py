@@ -1,7 +1,7 @@
 """Known-bug regression (`airlean dev regress`): does AIRLean find, unaided, bugs that were fixed
 upstream after the installed library version?
 
-For every workload in airlean.workloads.{mlx,torch}_known:
+For every workload in airlean.dev.workloads_{mlx,torch}:
   1. record it with the installed library (buggy version)  -> out/recordings/regress/<lib>/<name>.jsonl
      (--reuse: use an existing recording, also from the legacy out/regress/ location)
   2. analyse it with stage A (GPU) and/or stage B (AIR interpreter)
@@ -55,7 +55,7 @@ def run(lib: str = "all", *, only=None, controls: bool = True, reuse: bool = Fal
 
     rows, failed, status = [], 0, RunStatus()
     libs = ["mlx", "torch"] if lib == "all" else [lib]
-    mods = {L: __import__(f"airlean.workloads.{L}_known", fromlist=["script"]) for L in libs}
+    mods = {L: __import__(f"airlean.dev.workloads_{L}", fromlist=["script"]) for L in libs}
     sets = {L: [("bug", m.WORKLOADS)] + ([("control", m.CONTROLS)] if controls else [])
             for L, m in mods.items()}
     check_names("workload", only or (), {e[0] for s in sets.values() for _, es in s for e in es})

@@ -1,4 +1,4 @@
-"""Benchmark registry consistency and result aggregation (airlean/bench.py). No GPU needed; the
+"""Benchmark registry consistency and result aggregation (airlean/dev/bench.py). No GPU needed; the
 `slow` end-to-end test runs one fixture case through stage B."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import bench
+from airlean.dev import bench
 
 REPO = Path(__file__).resolve().parents[2]
 
@@ -401,7 +401,7 @@ def test_place_puts_bug_folder_cases_after_their_anchor():
     assert [x.id for x in bench._place([c("a"), c("b"), c("d")], extra)] == ["a0", "a", "b", "b2", "b3", "d", "z"]
 
 
-BUGDB_BENCH = """from airlean.bench import _audit, _fz
+BUGDB_BENCH = """from airlean.dev.bench import _audit, _fz
 
 ATTRS = {"z9": lambda case, rec: True}
 VENVS = {"z9venv": "/nonexistent/python"}

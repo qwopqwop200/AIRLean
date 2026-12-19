@@ -27,14 +27,14 @@ SITES = {
     "airlean/apicheck.py:_lifetime": (1, LEAN),
     "airlean/apicheck.py:_validation": (1, LEAN),
     "airlean/apicheck.py:promote_residency": (1, GUARD),
-    "airlean/bench.py:judge_findings": (2, READ),
-    "airlean/bench.py:run_boundary": (1, READ),
-    "airlean/bench.py:run_fuzz": (1, READ),
-    "airlean/bench.py:run_ggml_audit": (3, READ),
-    "airlean/bench.py:run_large": (1, "observed.decide (large-tensor)"),
-    "airlean/bench.py:run_large_stride": (1, READ),
-    "airlean/bench.py:run_sentinel_variant": (1, READ),
-    "airlean/bench.py:run_target": (2, READ),
+    "airlean/dev/bench.py:judge_findings": (2, READ),
+    "airlean/dev/bench.py:run_boundary": (1, READ),
+    "airlean/dev/bench.py:run_fuzz": (1, READ),
+    "airlean/dev/bench.py:run_ggml_audit": (3, READ),
+    "airlean/dev/bench.py:run_large": (1, "observed.decide (large-tensor)"),
+    "airlean/dev/bench.py:run_large_stride": (1, READ),
+    "airlean/dev/bench.py:run_sentinel_variant": (1, READ),
+    "airlean/dev/bench.py:run_target": (2, READ),
     "airlean/buildfail.py:findings": (1, LEAN),
     "airlean/cli/parser.py:_tiers": (2, READ),
     "airlean/cli/formatting.py:write_report": (2, READ),
@@ -168,7 +168,7 @@ def test_bench_fixtures_replay_in_lean(monkeypatch, tmp_path):
     """The bench's fixture path replays stage-B findings in Lean as an analysis does: the FFT
     fixture's out-of-bounds read, the sort fixture's race across threadgroups and the int8pack
     fixture's races (simdgroup matrix stores, their products unknown) are verified."""
-    from airlean import bench
+    from airlean.dev import bench
     monkeypatch.setattr(bench, "SCRATCH", tmp_path)
     for cid, want in (("B-mlx4740/fixture", bench.DETECTED), ("B-mlx4807/fixture", bench.DETECTED),
                       ("B-torch207900/fixture", bench.DETECTED)):

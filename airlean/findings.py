@@ -153,7 +153,7 @@ def cap_untested(findings, build: tuple | None = None) -> None:
     Decided by verdictcheck (Verdict.hwGate)."""
     if not findings:
         return
-    from . import doctor
+    from airlean.tools import doctor
     raw = build if build is not None else doctor.current_build()
     fam = raw[0] if len(raw) > 0 else ""
     mac = raw[1] if len(raw) > 1 else ""
@@ -182,7 +182,7 @@ def cap_untested_dict(rec: dict, *, source: str, kind: str = "", measured: bool 
     tl = raw_tier.lower()
     if tl not in (CONFIRMED, DEFINITE):
         return
-    from . import doctor
+    from airlean.tools import doctor
     raw = build if build is not None else doctor.current_build()
     fam = raw[0] if len(raw) > 0 else ""
     mac = raw[1] if len(raw) > 1 else ""

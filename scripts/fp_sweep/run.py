@@ -5,7 +5,7 @@ default settings on small real workloads and summarise coverage, findings, time 
     python scripts/fp_sweep/run.py [NAME ...] [--out DIR] [--max-load L]
 
 Workloads (`WORKLOADS`): the programs next to this script on the bench's MLX and PyTorch
-interpreters (airlean.bench.VENVS), and llama.cpp `llama-completion` runs of
+interpreters (airlean.dev.bench.VENVS), and llama.cpp `llama-completion` runs of
 airlean/targets/ggml.py (binary under airlean.paths.ggml_src(), models under
 <OUT>/targets/llamacpp/models). Each run is
 timed with `/usr/bin/time -l`; its peak RSS is the largest single process of the run (`check`,
@@ -32,7 +32,8 @@ HERE = Path(__file__).resolve().parent
 REPO = HERE.parents[1]
 sys.path.insert(0, str(REPO))
 
-from airlean import bench, loadwait  # noqa: E402
+from airlean import loadwait  # noqa: E402
+from airlean.dev import bench  # noqa: E402
 from airlean.paths import OUT, ggml_src  # noqa: E402
 from airlean.targets import ggml  # noqa: E402
 

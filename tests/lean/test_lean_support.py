@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_sem_ir import DECLS, DL, HDR, MD
 
-from airlean import coverage as C
+from airlean.dev import coverage as C
 
 pytestmark = pytest.mark.lean
 

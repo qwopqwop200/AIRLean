@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from airlean import bench
+from airlean.dev import bench
 from airlean.targets import driver, tinygrad
 
 

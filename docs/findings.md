@@ -801,7 +801,7 @@ reproduced gets the `needs-repro` label.
 ## Confirming a new finding
 
 1. **User-level repro:** check that the public API shows a symptom (wrong values, a neighbouring
-   array overwritten, nondeterminism, a large slowdown) in a fresh process (`airlean/repro/`).
+   array overwritten, nondeterminism, a large slowdown) in a fresh process (`airlean/dev/repro_*.py`).
    Undefined behaviour that is certain but has no symptom should be noted as "silent".
 2. **Latest release:** install the latest release into a separate venv and run the same repro.
 3. **Fixed-kernel comparison:** replay the same recording with the fixed kernel (HEAD, or the

@@ -168,7 +168,7 @@ Analysis:
 | `airlean/prove.py` | `airlean prove`: a kernel against a specification, decided by `proveCheck` ([analyses.md#prove-mode](analyses.md#prove-mode-airlean-prove)). |
 | `airlean/leanexe.py` | Finds each Lean subcommand and checks its host multicall binary (`airlean-bin` / `airlean-test`) is built from the current sources (`lake build --no-build`; in the wheel, SHA-256 hashes of the shipped sources, `airlean-bin`, and `libleanshared.dylib`); keeps one process per subcommand per run. |
 | `airlean/cache.py`, `airlean/journal.py`, `airlean/pack.py` | Per-launch result cache, incremental analysis journal, and recording bundle pack/unpack (`airlean rec pack` / `airlean rec unpack`). |
-| `airlean/canary.py`, `airlean/assumptions.py`, `airlean/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
+| `airlean/canary.py`, `airlean/assumptions.py`, `airlean/tools/doctor.py` | Per-run self-checks (a planted bug must be reported); the registry of measured hardware assumptions; `airlean doctor`. |
 
 Commands, integrations and evaluation:
 
@@ -183,7 +183,7 @@ Commands, integrations and evaluation:
 | `airlean/targets/` | Drivers for other targets (Inductor, MLX JIT, models) and the ggml audit. |
 | `airlean/hunt/` | `airlean dev hunt`: library builds, fix verification, bisection, version differential. |
 | `airlean/repro/`, `airlean/workloads/` | User-level reproductions of the bugs found; known-bug regression workloads (`airlean dev regress`). |
-| `airlean/bench.py`, `airlean/bench_hist.py`, `airlean/coverage.py` | The re-detection benchmark, held-out historical benchmark, and kernel coverage ([benchmark.md](benchmark.md)). |
+| `airlean/dev/bench.py`, `airlean/dev/bench_hist.py`, `airlean/dev/coverage.py` | The re-detection benchmark, held-out historical benchmark, and kernel coverage ([benchmark.md](benchmark.md)). |
 | `airlean/paths.py`, `airlean/loadwait.py` | The output layout (`out/recordings`, `out/cache`, `out/results`); the load limit of long runs. |
 | `lean/` | The proofs, the Lean model of AIR (parser, evaluator, threadgroup scheduler, taint monitor, recording reader) and the executables ([lean/README.md](../lean/README.md), [lean.md](lean.md)). |
 

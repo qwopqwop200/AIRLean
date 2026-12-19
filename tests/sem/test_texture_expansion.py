@@ -12,8 +12,9 @@ from air_ref.parse import load_kernel
 from sem_ref import run_dispatch as sem_run
 from test_leanstageb import _view
 
-from airlean import coverage, leanstageb
+from airlean import leanstageb
 from airlean.air.compile import compile_metal
+from airlean.dev import coverage
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]

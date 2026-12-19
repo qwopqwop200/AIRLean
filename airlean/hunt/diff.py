@@ -191,7 +191,7 @@ def resolve(arg: str) -> tuple:
         if not B.intact(b):
             raise ToolError(f"build {b['id']} changed since it was fetched; delete it")
         return b["id"], B.venv(b), b["lib"]
-    from airlean import bench
+    from airlean.dev import bench
     if arg in bench.VENVS and arg != "ggml":
         return arg, Path(bench.VENVS[arg]).parent.parent, bench.LIBVER[arg].split()[0]
     p = Path(arg)
@@ -215,7 +215,7 @@ def _bench_fp(lib: str, f: dict) -> str:
 def _bench(lib: str, pattern: str, venvs: dict, timeout: float) -> dict:
     """{case id: {side: (status, sorted fine fingerprints)}} of the bench cases of `lib` matching
     `pattern`, each run with the side's interpreter in place of its own."""
-    from airlean import bench
+    from airlean.dev import bench
     cases = [c for c in bench.select_cases(bench.registry(), pattern)
              if c.venv and bench.LIBVER.get(c.venv, "").startswith(lib)]
     out = {}

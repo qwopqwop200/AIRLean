@@ -10,11 +10,11 @@ import pytest
 
 from airlean import cli
 from airlean.cli import formatting as cli_fmt
+from airlean.dev import versions
 from airlean.hunt import builds as B
 from airlean.hunt import diff as D
 from airlean.hunt import report, schedule, store
 from airlean.hunt import verify as V
-from airlean.tools import versions
 
 HOSTENV = {"macos_build": "27C5", "metal_compiler": "32023.922", "airlean_commit": "abc"}
 

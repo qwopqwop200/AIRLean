@@ -1,5 +1,5 @@
 """End-to-end recall through `airlean check`: every `san` case of the
-benchmark (airlean/bench.py) runs as a program file through the command line itself, in a
+benchmark (airlean/dev/bench.py) runs as a program file through the command line itself, in a
 subprocess, as a user would run it:
 
     airlean check --json - -- <library venv python> prog.py
@@ -27,7 +27,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import bench
+from airlean.dev import bench
 from airlean.errors import FINDINGS, OK, UNTRUSTED
 
 pytestmark = pytest.mark.gpu

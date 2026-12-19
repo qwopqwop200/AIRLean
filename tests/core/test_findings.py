@@ -366,7 +366,7 @@ def test_preview_table_matches_docs_and_current_version_scheme():
 def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
     """On a build outside Lean's testedBuilds, CONFIRMED/DEFINITE findings resting on MEASURED
     rules become SUSPECT while spec-only rules stay at their tier."""
-    from airlean import doctor
+    from airlean.tools import doctor
     launch = LAUNCH([(1 << 26) + 3, 1, 1], 3, (1 << 26) + 3)
     launch.details["rule"] = "grid-axis-wrap"
     measured = [

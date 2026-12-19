@@ -4,11 +4,12 @@ import subprocess
 
 import pytest
 
-from airlean import analyze, canary, cli, doctor
+from airlean import analyze, canary, cli
 from airlean.errors import OK, TOOL
 from airlean.paths import REPO
 from airlean.record import recorder
 from airlean.record.recorder import ProgramStatus
+from airlean.tools import doctor
 
 
 def _xcrun(missing=(), version_rc=0):

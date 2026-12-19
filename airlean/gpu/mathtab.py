@@ -115,8 +115,8 @@ def _want() -> tuple[Path, str] | None:
     """The cache path and the recorded hash of the running GPU's tables, if it has any."""
     if os.environ.get("AIRLEAN_NO_GPU"):
         return None
-    from airlean.doctor import device
     from airlean.paths import CACHE
+    from airlean.tools.doctor import device
     key = _key()
     if key is None:
         return None
@@ -171,7 +171,7 @@ def measured_file() -> Path:
     except Exception as e:  # noqa: BLE001 - no GPU or toolchain
         raise RuntimeError(f"the measurement failed: {e}") from e
     if hashlib.sha256(b).hexdigest() != want:
-        from airlean.doctor import device
+        from airlean.tools.doctor import device
         raise RuntimeError(f"the tables of this {device()[0]} differ from the recorded ones")
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(f".tmp{os.getpid()}")

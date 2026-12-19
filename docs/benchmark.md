@@ -2,15 +2,15 @@
 
 Three measurements, each with the command that reproduces it:
 
-- **Re-detection** (`python -m airlean.bench`): how many bugs of [BUGS.md](../BUGS.md) the tool
+- **Re-detection** (`python -m airlean.dev.bench`): how many bugs of [BUGS.md](../BUGS.md) the tool
   detects on its own, by which stage and at which tier, and how many CONFIRMED/DEFINITE findings
   it reports on clean twins (the controls). Every BUGS.md entry was found by AIRLean itself, so
   this is a regression pass rate, not recall on bugs the tool has not seen.
 - **Planted defects** (`scripts/airsmith_run.py planted`): defects inserted into random kernels.
-- **Held-out historical bugs** (`python -m airlean.bench_hist`): bugs fixed upstream that
+- **Held-out historical bugs** (`python -m airlean.dev.bench_hist`): bugs fixed upstream that
   AIRLean did not choose; this is the recall measurement.
 
-Registry and runner: `airlean/bench.py`; unit tests: `tests/targets/test_bench.py`; setting up the
+Registry and runner: `airlean/dev/bench.py`; unit tests: `tests/targets/test_bench.py`; setting up the
 library versions: [Reproducing the results](#reproducing-the-results).
 
 - [Baselines and snapshots](#baselines-and-snapshots): [GPU gate and ledger](#gpu-gate-and-real-recording-ledger), [snapshot format](#snapshot-format)
@@ -23,11 +23,11 @@ library versions: [Reproducing the results](#reproducing-the-results).
 - [Reproducing the results](#reproducing-the-results) and [Kernel coverage](#kernel-coverage)
 
 ```bash
-python -m airlean.bench --list                       # the case registry
-python -m airlean.bench --out results.jsonl          # every case, one at a time
-python -m airlean.bench --cases K1,N11,C-* --out r.jsonl
-python -m airlean.bench --summary results.jsonl      # the summary of a results file
-python -m airlean.bench --summary results.jsonl --markdown   # plus the per-case tables
+python -m airlean.dev.bench --list                       # the case registry
+python -m airlean.dev.bench --out results.jsonl          # every case, one at a time
+python -m airlean.dev.bench --cases K1,N11,C-* --out r.jsonl
+python -m airlean.dev.bench --summary results.jsonl      # the summary of a results file
+python -m airlean.dev.bench --summary results.jsonl --markdown   # plus the per-case tables
 ```
 
 Options: `--cases` (case ids, bug ids or globs), `--max-mem-gb` (default 8; a case that needs
@@ -205,7 +205,7 @@ If the CPU is wrong wherever the GPU is, the record stays SUSPECT.
 ### Controls
 
 Control cases (`C-*`) run the same paths where the bug is absent: the regress negative controls
-(`airlean/workloads/*_known.py`), the fixed kernels or fixed launch of the regression fixtures,
+(`airlean/dev/workloads_*.py`), the fixed kernels or fixed launch of the regression fixtures,
 fuzz seeds of fixed bugs on library versions where they are fixed (a pinned torch nightly, a
 pinned MLX main commit, MLX main with an upstream fix patch applied), Inductor sanitizer runs on
 the nightly, two short fuzz campaigns (torch nightly reduce family, MLX main reduce/softmax), the
@@ -230,7 +230,7 @@ cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b3
 are the output of
 
 ```bash
-AIRLEAN_PRIVATE_BUGS= python -m airlean.bench --summary eval/bench/results.jsonl --markdown
+AIRLEAN_PRIVATE_BUGS= python -m airlean.dev.bench --summary eval/bench/results.jsonl --markdown
 ```
 
 (`AIRLEAN_PRIVATE_BUGS=` ensures a checkout with a private bug root does not merge private results
@@ -364,12 +364,12 @@ Metal backend, MLX and PyTorch MPS, run where the bug is present (the parent com
 and where it is fixed (Defects4J style).
 
 ```bash
-python -m airlean.bench_hist --list                         # the frozen cases
-python -m airlean.bench_hist --oracle-only --cases 'H-ggml*' # the triggers alone, no AIRLean
-python -m airlean.bench_hist --out r.jsonl                  # oracle + airlean check, both sides
-python -m airlean.bench_hist --summary r.jsonl              # recall and false-positive summary
-python -m airlean.bench_hist --summary r.jsonl --markdown   # per-case Markdown table (replaces summary)
-python -m airlean.bench_hist --clean                        # delete the builds and venvs
+python -m airlean.dev.bench_hist --list                         # the frozen cases
+python -m airlean.dev.bench_hist --oracle-only --cases 'H-ggml*' # the triggers alone, no AIRLean
+python -m airlean.dev.bench_hist --out r.jsonl                  # oracle + airlean check, both sides
+python -m airlean.dev.bench_hist --summary r.jsonl              # recall and false-positive summary
+python -m airlean.dev.bench_hist --summary r.jsonl --markdown   # per-case Markdown table (replaces summary)
+python -m airlean.dev.bench_hist --clean                        # delete the builds and venvs
 ```
 
 ### Method
@@ -416,8 +416,8 @@ lines, each with its manifest, are [eval/bench/hist-results.jsonl](../eval/bench
 the reason for every miss, exclusion and not-run row):
 
 ```bash
-python -m airlean.bench_hist --summary eval/bench/hist-results.jsonl
-python -m airlean.bench_hist --summary eval/bench/hist-results.jsonl --markdown
+python -m airlean.dev.bench_hist --summary eval/bench/hist-results.jsonl
+python -m airlean.dev.bench_hist --summary eval/bench/hist-results.jsonl --markdown
 ```
 
 This held-out run predates Lean deciding every tier; the
@@ -539,20 +539,20 @@ Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, ma
 - **Level 1 (GPU-free, a few minutes):**
   ```bash
   .venv/bin/python -m pytest -q -m "not gpu and not corpus and not slow"
-  .venv/bin/python -m airlean.bench --cases '*/fixture,C-fixture-*'   # 8 bug fixtures DEFINITE, 7 controls clean
+  .venv/bin/python -m airlean.dev.bench --cases '*/fixture,C-fixture-*'   # 8 bug fixtures DEFINITE, 7 controls clean
   ```
 - **Level 2 (one bug at a time, no AIRLean install required):** run any `<folder>/repro.py`
   (or `run.sh` for ggml C repros) from [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs)
   (or `$AIRLEAN_BUGS_REPO`) under the affected library version (`exit 1` = `REPRODUCED`,
   `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean dev repro known` /
   `airlean dev versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
-- **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.bench --out results.jsonl`
+- **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.dev.bench --out results.jsonl`
   (or a 2-minute smoke subset with `--cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'`).
   Missing interpreters mark their cases `skipped-unavailable`.
 
 ### Interpreters
 
-Pinned requirements for `airlean.bench.VENVS` live in [scripts/venvs/](../scripts/venvs/):
+Pinned requirements for `airlean.dev.bench.VENVS` live in [scripts/venvs/](../scripts/venvs/):
 
 | bench key | path | libraries | requirements |
 |---|---|---|---|
@@ -567,8 +567,8 @@ Pinned requirements for `airlean.bench.VENVS` live in [scripts/venvs/](../script
 
 ## Kernel coverage
 
-`python -m airlean.coverage` (`airlean/coverage.py`) measures which shipped MLX, PyTorch MPS, and
-llama.cpp kernels have been recorded under `out/`, and `python -m airlean.coverage --support PATH...`
+`python -m airlean.dev.coverage` (`airlean/dev/coverage.py`) measures which shipped MLX, PyTorch MPS, and
+llama.cpp kernels have been recorded under `out/`, and `python -m airlean.dev.coverage --support PATH...`
 checks static Stage B support via `lake exe airlean-bin coveragecheck`.
 
 ### Headline

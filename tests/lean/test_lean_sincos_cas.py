@@ -255,7 +255,7 @@ def test_frexp_and_sincos_vector_and_shared_pointer_buggy_and_fixed(tmp_path):
     import json
 
     from airlean import verify
-    from airlean.coverage import lean_support
+    from airlean.dev.coverage import lean_support
 
     # 1. Vector frexp (normal inputs -> exact mantissa + exponent -> DEFINITE OOB / clean)
     body_vf = (
@@ -493,7 +493,7 @@ def test_f4_vector_air_atomics_buggy_and_fixed(tmp_path):
     """F4: vector `air.atomic.global.{add.v2f16,max.u.v2i32,load.v2i32,store.v2i32}` model exact
     lane-by-lane RMW and byte width (4 bytes for `v2f16`, 8 bytes for `v2i32`), pass `coveragecheck`
     with 0 blocked, and verify in `airlean-check`."""
-    from airlean.coverage import lean_support
+    from airlean.dev.coverage import lean_support
 
     # 1. v2i32 max + load + store: max(<1, 6>, <2, 4>) = <2, 6> -> lane 1 = 6 -> out[6] OOB
     body_v2i = (

@@ -27,7 +27,7 @@ runner = pytest.importorskip("airlean.gpu.runner")
 
 @pytest.fixture(scope="module")
 def tabs():
-    from airlean.doctor import device
+    from airlean.tools.doctor import device
     try:
         name = device()[0]
     except RuntimeError as e:

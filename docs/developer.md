@@ -51,7 +51,7 @@ collection at the library's markers.
 .venv/bin/airlean dev regress --lib mlx --reuse --no-gpu --fixed-air head
 ```
 
-- `airlean/workloads/{mlx,torch}_known.py`: workloads that hit bugs fixed upstream after the
+- `airlean/dev/workloads_{mlx,torch}.py`: workloads that hit bugs fixed upstream after the
   installed versions, plus negative controls. The analyser is not told what is wrong.
 - `airlean dev regress` records each workload (or reuses the recording with `--reuse`), analyses
   it, and checks the expectation: bug workloads that a sanitizer stage should catch must give a
@@ -76,7 +76,7 @@ collection at the library's markers.
 - Every standalone `<folder>/repro.py` (in [`qwopqwop200/AIRLean-bugs`](https://github.com/qwopqwop200/AIRLean-bugs)
   or `$AIRLEAN_BUGS_REPO`) exits 1 when it reproduced its bug, 0 when it ran to the end and saw
   the right result, and 2 when it cannot run (a library, the GPU or a needed version is missing,
-  or it failed in a way that says nothing about the bug), through `airlean/repro/contract.py`,
+  or it failed in a way that says nothing about the bug), through `airlean/dev/repro_contract.py`,
   whose `reproduced()` also prints the observed and expected values. An uncaught exception
   exits 2, never 1. With `AIRLEAN_REPRO_DRY=1` a repro exits 2 before it imports any library.
 - `airlean dev versions REPRO` runs one repro (a `repro.py`, its folder, or a BUGS.md id) in each

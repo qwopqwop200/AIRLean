@@ -11,9 +11,9 @@ import os
 import re
 from pathlib import Path
 
+from airlean.dev import versions
 from airlean.errors import UsageError
 from airlean.paths import REPO
-from airlean.tools import versions
 
 OUTPUT_LINES = 60       # output lines shown per run (the end)
 

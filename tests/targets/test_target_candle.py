@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from airlean import bench
+from airlean.dev import bench
 from airlean.fuzz import backends
 from airlean.fuzz.candle_backend import (
     CandleBackend,

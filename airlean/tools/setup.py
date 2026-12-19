@@ -98,8 +98,8 @@ def check_device(cl: Checklist) -> bool:
 def check_math_tables(cl: Checklist) -> None:
     """Measure the GPU's math tables (airlean/gpu/mathtab.py) into the cache; a GPU they were not
     checked on keeps the approximate math functions (not a failure)."""
-    from airlean.doctor import device
     from airlean.gpu import mathtab
+    from airlean.tools.doctor import device
     try:
         name = device()[0]
     except RuntimeError as e:

@@ -1,8 +1,8 @@
 """Held-out historical benchmark: upstream-fixed Metal bugs that AIRLean did not find.
 
-    python -m airlean.bench_hist [--cases GLOB] [--sides parent,fix] [--oracle-only]
+    python -m airlean.dev.bench_hist [--cases GLOB] [--sides parent,fix] [--oracle-only]
                                  [--timeout 1800] [--out results.jsonl] [--list] [--clean]
-    python -m airlean.bench_hist --summary results.jsonl [--markdown]
+    python -m airlean.dev.bench_hist --summary results.jsonl [--markdown]
 
 The cases are the frozen rows of eval/bench/hist-cases.tsv: GPU-correctness bugs of llama.cpp's
 Metal backend, MLX and PyTorch MPS, taken from a sample of upstream fix PRs (chosen before
@@ -45,7 +45,7 @@ from pathlib import Path
 from statistics import median
 
 from airlean import loadwait
-from airlean.bench import _run, fp_bound, manifest, wilson
+from airlean.dev.bench import _run, fp_bound, manifest, wilson
 from airlean.paths import OUT, REPO
 
 CASES_FILE = REPO / "eval" / "bench" / "hist-cases.tsv"
@@ -454,7 +454,7 @@ def read_rows(path: Path) -> list:
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(prog="python -m airlean.bench_hist", description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(prog="python -m airlean.dev.bench_hist", description=__doc__.split("\n\n")[0])
     ap.add_argument("--cases", default="*", help="comma-separated id globs")
     ap.add_argument("--sides", default="parent,fix")
     ap.add_argument("--oracle-only", action="store_true", help="run the triggers without AIRLean")

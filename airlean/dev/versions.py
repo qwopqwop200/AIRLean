@@ -1,7 +1,7 @@
 """`airlean dev versions`: run one triage repro under several interpreters.
 
 Every triage/*/repro.py exits 1 (reproduced), 0 (not reproduced) or 2 (cannot run), through
-airlean/repro/contract.py. This runs one repro in each venv (default: .venv and out/venvs/*),
+airlean/dev/repro_contract.py. This runs one repro in each venv (default: .venv and out/venvs/*),
 one at a time, and prints a table: venv, library versions, result. Each run's output is kept in
 out/results/versions/<triage folder>.json (the latest run per venv), which `airlean dev facts` reads.
 """

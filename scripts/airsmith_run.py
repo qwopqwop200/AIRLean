@@ -12,7 +12,7 @@ results.jsonl. planted: for each seed and defect kind, stages A to D on the muta
 on its twin; prints the table. diff: each program (generate(more=True); fast: exact=True; odd
 seeds with ext) built every way of airsmith.MODES[mode] must give the base's GPU output; each
 difference is judged (airsmith.judge), and a miscompile or a GPU-compiler crash is reduced and
-written as a triage draft (repro.py with the airlean/repro/contract.py exit codes, NOTES.md,
+written as a triage draft (repro.py with the airlean/dev/repro_contract.py exit codes, NOTES.md,
 the two sources) to DIR/cand/<mode>-<seed>-<variant>/. All run the GPU for minutes: keep one
 diff run bounded (--minutes; it prints the next seed). Compiled code
 goes to a temporary output root, so nothing accumulates under out/.
@@ -266,7 +266,7 @@ Claim: {what}.
 - After reduction ({lines0} to {q.src.count(chr(10))} lines, grid {q.shape or (q.n, 1, q.tg, 1)}, {secs:.0f} s):
   {json.dumps({k: y for k, y in jj.items() if k not in ("exact", "examples")})}
 - Checks behind the verdict (airsmith.judge, airsmith.crashes): {checks}
-- `repro.py` (standalone PyObjC; exit status per airlean/repro/contract.py) exited {rcode}:
+- `repro.py` (standalone PyObjC; exit status per airlean/dev/repro_contract.py) exited {rcode}:
 
 ```
 {rout.strip()}
@@ -309,11 +309,11 @@ def _repro(q, v, jj: dict) -> str:
 
 REPRO = '''"""@TITLE@.
 Draft from scripts/airsmith_run.py diff; see NOTES.md. Exit status:
-airlean/repro/contract.py (1: the builds differ on bytes the interpreter computes exactly, or
+airlean/dev/repro_contract.py (1: the builds differ on bytes the interpreter computes exactly, or
 the GPU compiler crashes)."""
 import base64, ctypes, json, pathlib, struct, subprocess, sys, tempfile, zlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))   # the AIRLean checkout
-from airlean.repro.contract import cannot_run, need, reproduced
+from airlean.dev.repro_contract import cannot_run, need, reproduced
 
 Metal = need("Metal")
 from Foundation import NSURL  # noqa: E402

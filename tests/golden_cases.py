@@ -462,7 +462,7 @@ def cut_trace(rec: Path, name: str) -> Path:
 
 def fixed_sampling() -> None:
     """Stage B in this process without the time-adaptive extra threadgroups (as `_analyse`),
-    for code that builds its own SemOptions (airlean.analyze, airlean.bench). Interpreter
+    for code that builds its own SemOptions (airlean.analyze, airlean.dev.bench). Interpreter
     workers in other processes are not affected: callers analyse with workers=1."""
     import functools
 
