@@ -1,5 +1,5 @@
 import AIRLean.Bounds.Fuzz
-import AIRLean.KernelBounds
+import AIRLean.Bounds.KernelBounds
 
 /-!
 # The fuzzer's bound definitions are the proved bounds

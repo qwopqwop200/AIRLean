@@ -1,5 +1,5 @@
-import AIRLean.CmdOrderExact
-import AIRLean.HazardRules
+import AIRLean.Hazard.CmdOrderExact
+import AIRLean.Hazard.HazardRules
 
 /-!
 # The candidate pairs of the inter-dispatch checker, enumerated in Lean

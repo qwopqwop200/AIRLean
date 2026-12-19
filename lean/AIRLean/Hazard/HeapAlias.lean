@@ -1,7 +1,7 @@
-import AIRLean.CmdOrderFastComplete
-import AIRLean.HazardRules
-import AIRLean.HazardPairs
-import AIRLean.HazardWhy
+import AIRLean.Hazard.CmdOrderFastComplete
+import AIRLean.Hazard.HazardRules
+import AIRLean.Hazard.HazardPairs
+import AIRLean.Hazard.HazardWhy
 
 /-!
 # Cross-object `MTLHeap` aliasing hazards (`E4`)

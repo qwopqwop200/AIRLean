@@ -179,7 +179,7 @@ def test_last_block_wide_is_not_definite():
 
 
 # --------------------------------------------------------------------------- C8
-# lean/AIRLean/Progress.lean: when every wait is released by an earlier threadgroup or earlier
+# lean/AIRLean/Model/Progress.lean: when every wait is released by an earlier threadgroup or earlier
 # inside its own threadgroup, every occupancy-bound execution finishes (obe_terminates), so no
 # report; a release by a later threadgroup hangs only for some capacities (obe_hang,
 # obe_hang_needs_all), so it is SUSPECT, never DEFINITE.

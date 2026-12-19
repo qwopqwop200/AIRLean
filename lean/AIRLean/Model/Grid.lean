@@ -1,4 +1,4 @@
-import AIRLean.Phases
+import AIRLean.Model.Phases
 
 /-!
 # Grid level: threadgroups sharing device memory

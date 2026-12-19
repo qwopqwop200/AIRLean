@@ -247,7 +247,7 @@ def _rand_acc(rng, bids, n, complete=True):
 @pytest.mark.lean
 def test_dead_and_noop_writes_are_the_python_rules():
     """The dead and no-op write rules are Lean's (hazardcheck `perf_dead`, `perf_noop`,
-    lean/AIRLean/PerfWrites.lean): the same answers as the Python rules they replaced
+    lean/AIRLean/Access/PerfWrites.lean): the same answers as the Python rules they replaced
     (tests/perf_ref.py) on random access sets, orders and inputs."""
     import tempfile
     from pathlib import Path

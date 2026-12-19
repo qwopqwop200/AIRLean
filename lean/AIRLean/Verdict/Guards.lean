@@ -1,6 +1,6 @@
 import AIRLean.Verdict.Py
 import AIRLean.Verdict.RuleIds
-import AIRLean.ApiRules
+import AIRLean.Api.ApiRules
 
 /-!
 # Tier guards, the preview gate and known-bug labels

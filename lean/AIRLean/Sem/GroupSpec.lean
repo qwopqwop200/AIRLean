@@ -1,6 +1,6 @@
 import AIRLean.Sem.Group
 import AIRLean.Sem.GroupEval
-import AIRLean.Phases
+import AIRLean.Model.Phases
 
 /-!
 # The scheduler is an execution of `Phases`

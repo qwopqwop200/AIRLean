@@ -1,4 +1,4 @@
-import AIRLean.CmdOrderFast
+import AIRLean.Hazard.CmdOrderFast
 
 /-!
 # The inter-dispatch verdict rules

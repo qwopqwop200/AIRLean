@@ -1,4 +1,4 @@
-"""The Python rules hazardcheck's binding facts replaced (lean/AIRLean/HazardBind.lean),
+"""The Python rules hazardcheck's binding facts replaced (lean/AIRLean/Hazard/HazardBind.lean),
 kept as the reference of tests/test_hazard_bind.py: `hazard.bindings` (pointer targets,
 no-access, read-only and may-write bindings, the pair codes, the buffers a dispatch may write),
 `order.fence_kernels`, `unwritten._custom` / `_outputs` and `recording.untaint_unordered`. Each

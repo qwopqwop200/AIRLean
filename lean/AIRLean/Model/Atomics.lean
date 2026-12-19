@@ -1,4 +1,4 @@
-import AIRLean.Epoch
+import AIRLean.Model.Epoch
 
 /-!
 # Atomic read-modify-writes and benign write/write overlaps in one barrier epoch

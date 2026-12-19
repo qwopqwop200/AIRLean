@@ -2,7 +2,7 @@
 cummax, logcumsumexp, var/std, norm, any/all.
 
 Error models (u = unit roundoff of the *input* dtype, valid for any summation order and any
-accumulator at least as wide as the input; lean/AIRLean/ErrorBounds.lean, FormatBounds.lean;
+accumulator at least as wide as the input; lean/AIRLean/Bounds/ErrorBounds.lean, FormatBounds.lean;
 the formulas are evaluated by airlean/fuzz/bounds_gen.py, generated from lean/AIRLean/Bounds):
   sum/cumsum:      |err| <= (n+2) u sum|x|, output rounding included (`sum_python`); n = number
                    of elements summed (for a scan: in the prefix)

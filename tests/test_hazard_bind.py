@@ -1,4 +1,4 @@
-"""hazardcheck's binding facts (lean/AIRLean/HazardBind.lean, HazardBindRead.lean): Lean reads the
+"""hazardcheck's binding facts (lean/AIRLean/Hazard/HazardBind.lean, HazardBindRead.lean): Lean reads the
 dispatch lines and combines them with each kernel's AIR facts. On random process images, with
 kernels whose AIR declares random arguments, they equal the Python rules they replaced
 (tests/bindings_ref.py): a trace's may-write rows, MLX fence kernels and pair codes, the

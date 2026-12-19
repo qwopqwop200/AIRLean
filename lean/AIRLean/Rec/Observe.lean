@@ -1,5 +1,5 @@
 import AIRLean.Rec.Trace
-import AIRLean.HazardRules
+import AIRLean.Hazard.HazardRules
 
 /-!
 # The recorded observations of the inter-dispatch questions

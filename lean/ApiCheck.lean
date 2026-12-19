@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import AIRLean.ApiRulesCheck
+import AIRLean.Api.ApiRulesCheck
 import AIRLean.Rec.Api
 import AIRLean.Verdict.Seal
 

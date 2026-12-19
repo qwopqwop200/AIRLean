@@ -1,4 +1,4 @@
-import AIRLean.HazardConflict
+import AIRLean.Hazard.HazardConflict
 
 /-!
 # Dead and no-op writes (`airlean/perf.py`)

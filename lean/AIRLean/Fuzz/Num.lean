@@ -1,4 +1,4 @@
-import AIRLean.ErrorBounds
+import AIRLean.Bounds.ErrorBounds
 
 /-!
 # Exact numbers for the fuzz check

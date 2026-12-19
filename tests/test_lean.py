@@ -7,14 +7,14 @@ barrier interval and `AccessSets.CrossOK` across threadgroups, definitions prove
 Boolean checks. Every race the interpreter reports (except the benign ones) must violate them,
 and every violation must be a pair the interpreter compared (Machine._conflict).
 
-Error bounds (lean/AIRLean/ErrorBounds.lean): the fuzzer's bound
+Error bounds (lean/AIRLean/Bounds/ErrorBounds.lean): the fuzzer's bound
 functions are evaluated on inputs whose proved worst-case error is known exactly (Fractions), for
 every reduction length and dtype the generators use; the code's bound must cover it. Their
 formulas come from lean/AIRLean/Bounds/Fuzz.lean through airlean/fuzz/bounds_gen.py:
 the committed file must be what `lake exe boundsgen` prints, and its interval evaluation
 must hold the exact value `lake exe boundsgen eval` computes.
 
-Orderings (lean/AIRLean/CmdOrder.lean): the traces of the gaps the first model found go through
+Orderings (lean/AIRLean/Hazard/CmdOrder.lean): the traces of the gaps the first model found go through
 `lake exe hazardcheck`'s pairing (hazard.lean.pairs), which finds each ordering (the right answer
 is no pair).
 """

@@ -1,4 +1,4 @@
-import AIRLean.Barriers
+import AIRLean.Model.Barriers
 
 /-!
 # Occupancy-bound execution: spin-waits across threadgroups

@@ -1,5 +1,5 @@
 import Lean.Data.Json
-import AIRLean.HazardAir
+import AIRLean.Hazard.HazardAir
 import AIRLean.IR.Kernel
 
 /-!

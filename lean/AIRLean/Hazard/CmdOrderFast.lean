@@ -1,6 +1,6 @@
 import Std.Data.HashMap
 import Std.Data.HashSet
-import AIRLean.CmdOrder
+import AIRLean.Hazard.CmdOrder
 
 /-!
 # Deciding `CmdOrder.verdict` on whole recordings

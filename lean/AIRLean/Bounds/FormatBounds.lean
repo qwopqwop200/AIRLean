@@ -1,4 +1,4 @@
-import AIRLean.ErrorBounds
+import AIRLean.Bounds.ErrorBounds
 
 /-!
 # Overflow conditions, any-length dot products, norms and quantized matmul

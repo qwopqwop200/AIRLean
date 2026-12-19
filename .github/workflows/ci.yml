@@ -62,7 +62,7 @@ jobs:
           uv pip install -q --python .venv-fuzz/bin/python -e ".[test]" mlx torch
           skip_log="$(mktemp)"
           AIRLEAN_SKIP_LOG="$skip_log" .venv-fuzz/bin/python -m pytest -q -m "not gpu" \
-            tests/test_lean_fuzz.py tests/test_i1_fuzzcheck_op_coverage.py
+            tests/test_lean_fuzz.py tests/test_fuzzcheck_op_coverage.py
           .venv-fuzz/bin/python -c '
           import json, sys
           skips = json.load(open(sys.argv[1]))

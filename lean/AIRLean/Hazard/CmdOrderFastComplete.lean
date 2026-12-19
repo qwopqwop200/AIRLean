@@ -1,4 +1,4 @@
-import AIRLean.CmdOrderFast
+import AIRLean.Hazard.CmdOrderFast
 
 /-!
 # The fast inter-dispatch verdict equals the specification

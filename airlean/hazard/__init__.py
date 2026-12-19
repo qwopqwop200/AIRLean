@@ -36,7 +36,7 @@ dispatch-race
       operation may run first). Two encoders of one queue that bind the same tracked MTLBuffer
       (object identity, never overlapping memory), one of them at an argument not declared
       read-only, are ordered as a whole, in queue order (MEASURED, `hazards.tracked_pass_edge`).
-      These rules are lean/AIRLean/CmdOrder.lean's: `lake exe hazardcheck` enumerates the
+      These rules are lean/AIRLean/Hazard/CmdOrder.lean's: `lake exe hazardcheck` enumerates the
       candidate pairs (every one, HazardPairs.pairs_complete) and decides the ordering of
       every pair reported (hazard.lean).
   Serial compute encoders order their dispatches otherwise; blit commands of one encoder are
@@ -44,7 +44,7 @@ dispatch-race
   can only hide a race, never invent one.
 
   Tiers (zero false positives; the tiers of every kind here are decided in Lean, hazard.lean,
-  lean/AIRLean/HazardRules.lean, the comparisons behind them too, HazardConflict.lean,
+  lean/AIRLean/Hazard/HazardRules.lean, the comparisons behind them too, HazardConflict.lean,
   HazardUnwritten.lean, HazardCaps.lean; the checkers only gather the observations):
     DEFINITE   byte-exact access sets from the Lean finder (access.run_access, `Finder.Hz`: every
                device byte each dispatch reads, writes or accesses atomically, and whether the
