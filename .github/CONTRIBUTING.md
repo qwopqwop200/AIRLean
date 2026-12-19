@@ -3,7 +3,7 @@
 Thanks for helping. AIRLean's first rule is **no false positives**: a CONFIRMED or DEFINITE
 finding must be a real bug. Every change is judged against that.
 
-Before making changes, read [docs/architecture.md](docs/architecture.md) for the pipeline stages,
+Before making changes, read [docs/architecture.md](../docs/architecture.md) for the pipeline stages,
 repository layout, and the division of work between Python (search and replay) and Lean (verdict
 decisions).
 
@@ -15,7 +15,7 @@ uv pip install --python .venv/bin/python -e ".[test]"
 .venv/bin/airlean setup --lean     # the Lean proofs and the 12 executables AIRLean runs
 ```
 
-The requirements are those of the [README's quick start](README.md#quick-start): an Apple
+The requirements are those of the [README's quick start](../README.md#quick-start): an Apple
 silicon Mac with Xcode and the Metal toolchain, a non-system Python (Homebrew, uv, conda;
 `/usr/bin/python3` is SIP-protected and cannot be recorded) and elan. Lean decides every
 verdict: a run without current executables exits 4. The test session builds them
@@ -33,7 +33,7 @@ verdict: a run without current executables exits 4. The test session builds them
 
 Tests whose requirement is missing (a Metal device, local data, `xcrun metal`) skip
 automatically; without `lake` they fail, since every check needs the Lean executables. The
-markers are listed in [docs/developer.md](docs/developer.md#tests).
+markers are listed in [docs/developer.md](../docs/developer.md#tests).
 
 Before a change merges, `scripts/preflight.sh` must pass; CI runs the same script after
 building the Lean executables. It stops at once without `lake`, then runs `ruff`,
@@ -87,7 +87,7 @@ Before opening a pull request, verify:
   `Quot.sound`. CI (`.github/workflows/lean.yml`) runs both along with `lake env leanchecker AIRLean`,
   `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only`; the fast suite
   runs `tests/lean/test_lean_forbidden.py` and `tests/lean/test_lean.py::test_axiom_audit`. Add
-  each new theorem of [docs/lean.md](docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
+  each new theorem of [docs/lean.md](../docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
 
 ## Bugs found in other projects
 
@@ -103,9 +103,9 @@ for AI-assisted reports: the report text is your own.
 
 Issues use the templates in `.github/ISSUE_TEMPLATE/`: false positive, bug report and hardware
 validation report (`airlean doctor --probes` and `airlean selftest --share` from an untested chip
-or macOS build, see [docs/compat.md](docs/compat.md#chips-and-macos)). Security
+or macOS build, see [docs/compat.md](../docs/compat.md#chips-and-macos)). Security
 problems go through [SECURITY.md](SECURITY.md), not issues. False positives are handled as in
-[docs/findings.md](docs/findings.md#false-positive-reports); everything else is best effort.
+[docs/findings.md](../docs/findings.md#false-positive-reports); everything else is best effort.
 
 Repository labels:
 

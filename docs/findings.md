@@ -793,7 +793,7 @@ the reporter's script:
    the [Preview gate](#preview-gate-findingsgate_preview).
 
 Do not attach raw recordings: they contain buffer contents
-([SECURITY.md](../SECURITY.md#threat-model)). Instead, run `airlean report-fp REC.jsonl --fingerprint ID`
+([SECURITY.md](../.github/SECURITY.md#threat-model)). Instead, run `airlean report-fp REC.jsonl --fingerprint ID`
 to produce a redacted, minimized repro bundle alongside a path-free environment summary and
 pre-filled `ISSUE.md`, and review `bundle/buffers/` before attaching. A report that cannot be
 reproduced gets the `needs-repro` label.
@@ -812,6 +812,6 @@ reproduced gets the `needs-repro` label.
 4. **Upstream search:** search issues and pull requests to see whether it is already known.
 5. **Root cause:** match the recorded arguments (e.g. `bias_stride = 0`) against the kernel
    source and write down the root cause.
-6. Once the bug is public upstream (`CONTRIBUTING.md`, "Publishing a bug"; until then keep it in
+6. Once the bug is public upstream (`.github/CONTRIBUTING.md`, "Publishing a bug"; until then keep it in
    `AIRLEAN_PRIVATE_BUGS`), add it to [BUGS.md](../BUGS.md); if a sanitizer stage found it, add a
    fixture to `tests/targets/test_regression_known.py`.
