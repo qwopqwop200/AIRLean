@@ -10,11 +10,11 @@ import json
 import struct
 
 import pytest
+from test_hazard import TraceBuilder
 
 from airlean import verify
 from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch, Finding, load_jsonl
-from test_hazard import TraceBuilder
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

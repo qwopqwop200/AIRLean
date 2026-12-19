@@ -18,7 +18,6 @@ import os
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from .. import observed
 from ..dispatch import CONFIRMED, SUSPECT
@@ -57,7 +56,7 @@ def _detail_key(row: dict) -> str:
     return json.dumps(row.get("detail"), sort_keys=True, default=str)
 
 
-def _same_error(e1: Optional[str], e2: Optional[str]) -> bool:
+def _same_error(e1: str | None, e2: str | None) -> bool:
     if not e1 or not e2:
         return False
     return _etype(e1) == _etype(e2) and classify_gpu_error(e1) == classify_gpu_error(e2)
@@ -94,7 +93,8 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
                      else None)
         fresh = "REPRODUCED" if _same_error(orig_err, fresh_err) else "NOT_REPRODUCED"
         obs = {"errors": errors, "kb_internal": "", "cpu_error": cpu_error, "fresh": fresh}
-        from .. import findings as FD, seal
+        from .. import findings as FD
+        from .. import seal
         with seal.ensure_session() as (seal_log, _owned):
             ok, text = observed.decide("gpu-error", obs)
             out["tier"] = CONFIRMED if ok else SUSPECT
@@ -123,7 +123,8 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
             "cpu_ok": cpu_ok,
             "fresh": fresh,
         }
-        from .. import findings as FD, seal
+        from .. import findings as FD
+        from .. import seal
         with seal.ensure_session() as (seal_log, _owned):
             ok, text = observed.decide("harness", obs)
             out["tier"] = CONFIRMED if ok else SUSPECT

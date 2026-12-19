@@ -7,16 +7,16 @@ import hashlib
 import re
 from dataclasses import replace
 
+import airsmith
 import numpy as np
 import pytest
-
-import airsmith
+from air_ref import air_file
+from air_ref.parse import load_kernel
 from diffexec_ref import ref_run
+
 from airlean import diffexec
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import BufferBinding, Dispatch
-from air_ref import air_file
 
 # one seed per triaged deviation (docs/apple-gpu.md 4.11): udiv of a constant near 2^32 (30),
 # of a folded one (837), fmin tie after folding (284), saturate (827), half of a folded min

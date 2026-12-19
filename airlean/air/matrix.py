@@ -12,14 +12,13 @@ exited non-zero).
 """
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Sequence, Union
 
 from .. import verdict
 from ..dispatch import DEFINITE, SUSPECT, Finding
-from .compile import (CompileError, available_sdks, compile_metal, supported_stds,
-                      toolchain_version, verify_air)
+from .compile import CompileError, available_sdks, compile_metal, supported_stds, toolchain_version, verify_air
 
 __all__ = ["MatrixTarget", "MatrixCell", "MatrixResult", "compile_matrix"]
 
@@ -39,11 +38,11 @@ class MatrixTarget:
 class MatrixCell:
     target: MatrixTarget
     ok: bool
-    ll_path: Optional[Path] = None
+    ll_path: Path | None = None
     error: str = ""
     first_error: str = ""
-    air_verified: Optional[bool] = None
-    air_parsed: Optional[bool] = None
+    air_verified: bool | None = None
+    air_parsed: bool | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -167,18 +166,18 @@ def _lean_can_parse_air(ll_path: Path) -> bool:
 
 
 def compile_matrix(
-    path: Union[str, Path, None] = None,
+    path: str | Path | None = None,
     *,
-    text: Optional[str] = None,
-    stds: Optional[Sequence[str]] = None,
-    sdks: Optional[Sequence[str]] = None,
+    text: str | None = None,
+    stds: Sequence[str] | None = None,
+    sdks: Sequence[str] | None = None,
     fast_math_modes: Sequence[bool] = (False,),
-    include_dirs: Sequence[Union[str, Path]] = (),
+    include_dirs: Sequence[str | Path] = (),
     defines=None,
     extra_flags: Sequence[str] = (),
     verify_air_ir: bool = False,
     check_lean_parse: bool = False,
-    out_dir: Optional[Union[str, Path]] = None,
+    out_dir: str | Path | None = None,
 ) -> MatrixResult:
     """Compile MSL across `(sdk, std, fast_math)` targets supported by the local toolchain."""
     if (path is None) == (text is None):
@@ -216,11 +215,11 @@ def compile_matrix(
                     ))
                     continue
 
-                verified: Optional[bool] = None
+                verified: bool | None = None
                 if verify_air_ir:
                     v_ok, _v_msg = verify_air(ll)
                     verified = bool(v_ok)
-                parsed: Optional[bool] = None
+                parsed: bool | None = None
                 if check_lean_parse:
                     parsed = _lean_can_parse_air(ll)
                 cells.append(MatrixCell(

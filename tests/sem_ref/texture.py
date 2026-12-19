@@ -28,6 +28,7 @@ from __future__ import annotations
 import math
 
 from air_ref.ast import FloatType, Unsupported, VecType, VoidType
+
 from airlean.dispatch import DEFINITE, SUSPECT
 from airlean.findtext import texture_oob
 

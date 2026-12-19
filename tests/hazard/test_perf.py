@@ -229,6 +229,7 @@ def test_segments_and_same_word_counts(tmp_path):
 
 def _rand_acc(rng, bids, n, complete=True):
     import numpy as np
+
     from airlean.hazard.access import Access
     acc = Access(complete=complete or bool(rng.random() < 0.8))
     for bid in bids:
@@ -253,9 +254,10 @@ def test_dead_and_noop_writes_are_the_python_rules():
     from pathlib import Path
 
     import numpy as np
+    from perf_ref import dead_writes_ref, noop_ref
+
     from airlean.hazard.access import write_input, write_side
     from airlean.perf import _ask
-    from perf_ref import dead_writes_ref, noop_ref
     rng = np.random.default_rng(7)
     seen = [0, 0]
     with tempfile.TemporaryDirectory() as tmp:

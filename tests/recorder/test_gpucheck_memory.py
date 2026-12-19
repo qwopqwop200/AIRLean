@@ -35,6 +35,7 @@ def test_bindings_of_one_buffer_share_their_reconstructed_bytes(monkeypatch):
     inputs hold its bytes once, not once per binding (each binding reaches the buffer's end)."""
     import pickle
     import tracemalloc
+
     from airlean.hazard import Op, Trace
     size, n = 1 << 20, 8
     pattern = bytes(range(256)) * (size // 256)
@@ -75,6 +76,7 @@ def test_diffexec_keeps_reconstructed_inputs_of_the_selected_launches_only(monke
     """Stage D on selected launches chains through the earlier launches of their command
     buffers but keeps the reconstructed inputs of the selected ones only."""
     import tracemalloc
+
     from airlean import analyze, diffexec
     from airlean.hazard import Op, Trace
     size, n = 1 << 20, 8

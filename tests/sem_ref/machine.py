@@ -43,24 +43,64 @@ import re
 import struct
 import time
 
-from air_ref.ast import (ArrType, ConstAgg, ConstExpr, ConstFloat, ConstInt, ConstNull,
-                               FloatType, FuncType, GlobalRef, IntType, Local, MetadataValue,
-                               Poison, PtrType, StructType, Undef, Unsupported, VecType,
-                               ZeroInit)
+from air_ref.ast import (
+    ArrType,
+    ConstAgg,
+    ConstExpr,
+    ConstFloat,
+    ConstInt,
+    ConstNull,
+    FloatType,
+    FuncType,
+    GlobalRef,
+    IntType,
+    Local,
+    MetadataValue,
+    Poison,
+    PtrType,
+    StructType,
+    Undef,
+    Unsupported,
+    VecType,
+    ZeroInit,
+)
+
 from airlean import sampling
-from airlean.runopts import BUFFER_MAX, FILLS, PAGE, SPARSE_FROM, SemOptions, SemResult  # noqa: F401 (re-exported)
-from airlean.findtext import (HB_WEAK as _HB_WEAK, SAME_AREAD as _SAME_AREAD,
-                              SYNC_TAINT_NOTE as _SYNC_TAINT_NOTE, UNUSED_READ_NOTE as _UNUSED_READ_NOTE,
-                              WW_FULL as _WW_FULL, same_sg_msg)
 from airlean.assumptions import SIMD_WIDTH as SIMD
 from airlean.dispatch import DEFINITE, SUSPECT, Finding
+from airlean.findtext import HB_WEAK as _HB_WEAK
+from airlean.findtext import SAME_AREAD as _SAME_AREAD
+from airlean.findtext import SYNC_TAINT_NOTE as _SYNC_TAINT_NOTE
+from airlean.findtext import UNUSED_READ_NOTE as _UNUSED_READ_NOTE
+from airlean.findtext import WW_FULL as _WW_FULL
+from airlean.findtext import same_sg_msg
+from airlean.runopts import BUFFER_MAX, FILLS, PAGE, SPARSE_FROM, SemOptions, SemResult  # noqa: F401 (re-exported)
 
 from . import fp, tensorops, texture
 from .compile import CBlock, FnCompiler, sext
 from .layout import FLOAT_FROM_BITS, Codec, Layout, f16_bits, f32_bits, zero_value
-from .state import (CALL, EXIT, PTR_SHIFT, RAW_LO, RAW_UIDS, RET, YIELD, Alloc, Bad, Frame,
-                    StopDispatch, approx_shadow, comb, first_bad, is_approx, is_tainted, lane,
-                    pack_lanes, summarize, taint_shadow)
+from .state import (
+    CALL,
+    EXIT,
+    PTR_SHIFT,
+    RAW_LO,
+    RAW_UIDS,
+    RET,
+    YIELD,
+    Alloc,
+    Bad,
+    Frame,
+    StopDispatch,
+    approx_shadow,
+    comb,
+    first_bad,
+    is_approx,
+    is_tainted,
+    lane,
+    pack_lanes,
+    summarize,
+    taint_shadow,
+)
 
 
 class _Run(dict):

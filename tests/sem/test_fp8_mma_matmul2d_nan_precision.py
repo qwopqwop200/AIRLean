@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import parse_module
-from airlean import airinfo, nan, nanlean, precision
-from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
 from test_sem_ir import DL, mod
 from test_sem_tensor import EXTRA as MATMUL_EXTRA
 from test_sem_tensor import _body as matmul_body
+
+from airlean import airinfo, nan, nanlean, precision
+from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
 
 pytestmark = pytest.mark.lean
 

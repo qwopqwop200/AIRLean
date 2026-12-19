@@ -31,7 +31,6 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Optional
 
 from ..errors import exit_code
 from ..paths import OUT
@@ -94,10 +93,10 @@ def executable_products(description: dict) -> list[str]:
 def build_swift_package(
     package_dir: str | Path,
     *,
-    product: Optional[str] = None,
+    product: str | None = None,
     configuration: str = "release",
     use_xcodebuild: bool = False,
-    scheme: Optional[str] = None,
+    scheme: str | None = None,
     timeout: float = 900.0,
 ) -> Path:
     """Build a SwiftPM `mlx-swift` executable product and return its path."""

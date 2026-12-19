@@ -13,7 +13,8 @@ import platform
 import subprocess
 from dataclasses import dataclass
 
-from .errors import OK as EXIT_OK, TOOL
+from .errors import OK as EXIT_OK
+from .errors import TOOL
 
 OK, WARN, FAIL = "ok", "warn", "fail"
 
@@ -219,9 +220,10 @@ def sandbox_check() -> Check:
 def _packed_numeric_probe() -> tuple[list[str], str]:
     """Quick Metal 4.1 packed numeric sanity check (skipped cleanly on older toolchains)."""
     try:
-        from eval.research.probes.packed import PACKED_SRC, _ref_e4m3_bits
-        from eval.research.harness import gpu
         import numpy as np
+
+        from eval.research.harness import gpu
+        from eval.research.probes.packed import PACKED_SRC, _ref_e4m3_bits
     except Exception:  # noqa: BLE001 - eval/research/ not bundled in wheel installs
         return [], "skipped (source checkout only)"
     g = gpu()

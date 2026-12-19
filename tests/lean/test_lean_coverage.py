@@ -15,10 +15,10 @@ import json
 import random
 from collections import Counter
 
-import pytest
-
 import golden_cases as G
+import pytest
 import test_cli_coverage as T
+
 from airlean import analyze, covcheck
 from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import Dispatch, load_jsonl

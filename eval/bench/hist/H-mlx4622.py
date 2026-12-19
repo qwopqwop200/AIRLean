@@ -2,8 +2,8 @@
 # Run as: METAL_DEVICE_WRAPPER_TYPE=1 METAL_DEBUG_ERROR_MODE=0 python H-mlx4622.py   (without validation the values are correct on buggy wheels too)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

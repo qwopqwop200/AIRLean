@@ -57,6 +57,7 @@ def test_parallel_phase1_across_command_buffers_matches_serial(tmp_path):
     """Multi-command-buffer recording with intra-CB chaining and plain_isolate=True runs
     phase-1 plain replays in parallel across command buffers and matches workers=1."""
     import sys
+
     from airlean.gpucheck import check_dispatches
     from airlean.hazard import events_path, load_traces
     from airlean.record.recorder import record

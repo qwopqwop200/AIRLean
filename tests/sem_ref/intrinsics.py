@@ -8,19 +8,27 @@ from __future__ import annotations
 import functools
 import math
 
-from air_ref.ast import (INDIRECT_CALLEE, ConstExpr, FloatType, GlobalRef, IntType, Local, Unsupported,
-                               VecType)
-
+from air_ref.ast import INDIRECT_CALLEE, ConstExpr, FloatType, GlobalRef, IntType, Local, Unsupported, VecType
 from tables_ref import STOP as TABLE_STOP
+
+from airlean.assumptions import SIMD_WIDTH as SIMD
 
 from . import fp, tensorops, texture
 from .compile import sext
 from .layout import FLOAT_FROM_BITS, FLOAT_TO_BITS, NaNBits
-from .state import (YIELD, Bad, approx_shadow, comb, first_bad, is_tainted, lane, mul_shadow, pack_lanes, summarize,
-                    taint_shadow)
-
-from airlean.assumptions import SIMD_WIDTH as SIMD
-
+from .state import (
+    YIELD,
+    Bad,
+    approx_shadow,
+    comb,
+    first_bad,
+    is_tainted,
+    lane,
+    mul_shadow,
+    pack_lanes,
+    summarize,
+    taint_shadow,
+)
 
 # =========================================================================== helpers
 
@@ -1873,7 +1881,7 @@ def _inactive(line, th, what):
                f"{what} reads from an inactive SIMD lane", th.wit)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _sklansky_steps(n):
     """Per distance k = 1, 2, 4, ...: (lane, source lane) of the lanes that combine."""
     out = []

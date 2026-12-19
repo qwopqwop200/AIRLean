@@ -11,15 +11,14 @@ tier of each recorded library, function, or pipeline creation failure:
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Optional
 
 from . import verdict
 from .dispatch import DEFINITE, SUSPECT, Finding
 from .recording import iter_meta
 
 
-def findings(rec: str | Path, *, exit_code: Optional[int] = None,
-             stderr_tail: Optional[str] = None) -> list[Finding]:
+def findings(rec: str | Path, *, exit_code: int | None = None,
+             stderr_tail: str | None = None) -> list[Finding]:
     """Return `kernel-build-failed` findings for every unique `build-failed` event in `rec`."""
     if not rec:
         return []

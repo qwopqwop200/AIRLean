@@ -12,9 +12,9 @@ import json
 import os
 import time
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
 
 from . import errors
 from .analyze import Analysis, Coverage, Options, run_pipeline
@@ -116,7 +116,7 @@ def _segment_closed(p: Path, all_segments: list[Path], settle_s: float, now: flo
     meta = Path(str(p) + ".meta.jsonl")
     if meta.exists():
         try:
-            with open(meta, "r", encoding="utf-8", errors="ignore") as fh:
+            with open(meta, encoding="utf-8", errors="ignore") as fh:
                 while True:
                     line = fh.readline(_MAX_STREAM_LINE_BYTES)
                     if not line:
@@ -143,7 +143,7 @@ def _segment_closed(p: Path, all_segments: list[Path], settle_s: float, now: flo
 def _count_nonempty_lines(p: Path) -> int:
     """Count non-empty lines by streaming rather than loading the full segment into RAM."""
     n = 0
-    with open(p, "r", encoding="utf-8", errors="ignore") as fh:
+    with open(p, encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             if line.strip():
                 n += 1
@@ -201,10 +201,10 @@ class StreamAnalyzer:
         directory: str | Path,
         *,
         pattern: str = "*.jsonl",
-        options: Optional[Options] = None,
+        options: Options | None = None,
         max_pending: int = 8,
         settle_s: float = 0.25,
-        runner: Optional[Callable[[list, Path, Options], Analysis]] = None,
+        runner: Callable[[list, Path, Options], Analysis] | None = None,
     ) -> None:
         self.directory = Path(directory)
         self.pattern = pattern
@@ -222,7 +222,7 @@ class StreamAnalyzer:
         segs.sort(key=lambda p: (p.stat().st_mtime, p.name))
         return segs
 
-    def _record_drop(self, seg: Path, reason: str, count: Optional[int] = None) -> SegmentResult:
+    def _record_drop(self, seg: Path, reason: str, count: int | None = None) -> SegmentResult:
         n = count if count is not None else _count_segment_launches(seg)
         self.summary.segments_dropped += 1
         self.summary.dropped_reasons.append((seg.name, reason))
@@ -297,14 +297,14 @@ def analyze_stream(
     directory: str | Path,
     *,
     pattern: str = "*.jsonl",
-    options: Optional[Options] = None,
+    options: Options | None = None,
     max_pending: int = 8,
     settle_s: float = 0.25,
     poll_interval_s: float = 0.1,
-    duration_s: Optional[float] = None,
+    duration_s: float | None = None,
     once: bool = False,
-    stop_fn: Optional[Callable[[], bool]] = None,
-    runner: Optional[Callable[[list, Path, Options], Analysis]] = None,
+    stop_fn: Callable[[], bool] | None = None,
+    runner: Callable[[list, Path, Options], Analysis] | None = None,
 ) -> StreamSummary:
     """Stream-analyse rotated recording segments in `directory`."""
     t0 = time.monotonic()

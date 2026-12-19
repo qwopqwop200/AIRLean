@@ -7,7 +7,9 @@ rest from a finished run.
 """
 from __future__ import annotations
 
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from typing import Any
 
 from .dispatch import CONFIRMED, DEFINITE
 
@@ -49,7 +51,7 @@ class RunStatus:
                 + [f"run not trustworthy: {r}" for r in self.untrusted])
 
 
-def exit_code(findings, status: RunStatus | None = None, fail_on=FAIL_ON) -> int:
+def exit_code(findings: Iterable[Any], status: RunStatus | None = None, fail_on: Collection[str] = FAIL_ON) -> int:
     """Exit code of a finished run: 1, 4, 3 or 0, the first that applies. A finding the
     suppression file marked (details.suppressed, airlean/config.py) does not count."""
     if any(f.tier in fail_on and not (f.details or {}).get("suppressed") for f in findings):

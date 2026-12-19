@@ -9,14 +9,14 @@ import warnings
 from pathlib import Path
 
 import pytest
+from test_golden_v01 import EXPECTED, unpack
 
 from airlean import cli, sandbox
 from airlean.air.compile import CompileError, compile_metal, list_metallib_functions
 from airlean.dispatch import Dispatch
-from airlean.gpu.runner import resolve_code
 from airlean.errors import FINDINGS, TOOL, UNTRUSTED, ToolError
+from airlean.gpu.runner import resolve_code
 from airlean.recording import RecordingWarning
-from test_golden_v01 import EXPECTED, unpack
 
 SECRET = "airlean-secret-marker-5f1c"
 
@@ -189,7 +189,9 @@ def test_b1_untrusted_blocks_meta_library_host_read_and_dev_zero(tmp_path, monke
     """B1: --untrusted sets AIRLEAN_UNTRUSTED before validate(), and neither Python nor Lean
     check_library nor cache.code_hash opens or hashes host paths outside libs/ or /dev/zero."""
     import subprocess
+
     from conftest import lean_bin
+
     from airlean import cache, recording
 
     rec = unpack(tmp_path, "mlx_oob")
@@ -254,6 +256,7 @@ def test_b4_jsonl_line_cap_zlib_bomb_and_manifest_dag(tmp_path):
     decompressing, and Store.size memoizes diamond DAGs while rejecting deep/cyclic manifests."""
     import hashlib
     import zlib
+
     from airlean import recording
 
     # 1. Oversized single JSONL line is rejected without reading unbounded memory

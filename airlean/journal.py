@@ -17,7 +17,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from . import paths
 
@@ -106,7 +106,7 @@ class RunJournal:
             tmp.write_text(json.dumps(hdr, separators=(",", ":")) + "\n", encoding="utf-8")
             os.replace(tmp, self.path)
 
-    def get(self, stage: str, key: tuple) -> Optional[dict[str, Any]]:
+    def get(self, stage: str, key: tuple) -> dict[str, Any] | None:
         return self.entries.get(stage, {}).get(tuple(key))
 
     def record(self, stage: str, key: tuple, entry: dict[str, Any]) -> None:

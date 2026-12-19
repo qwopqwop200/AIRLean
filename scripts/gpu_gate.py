@@ -43,6 +43,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import golden_cases as G  # noqa: E402
+
 from airlean import bugdb, loadwait  # noqa: E402
 from airlean.dispatch import CONFIRMED, DEFINITE  # noqa: E402
 

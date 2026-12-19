@@ -24,7 +24,6 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
@@ -88,7 +87,7 @@ def _first_diff(a: list[np.ndarray], b: list[np.ndarray]) -> dict:
 
 
 def _run_sequence_subprocess(lib: str, op: str, cases: list[Case], dev: str = "gpu",
-                             timeout: float = 120.0) -> Optional[list[np.ndarray]]:
+                             timeout: float = 120.0) -> list[np.ndarray] | None:
     """Run `[c0, ..., c_{k-1}]` sequentially in a fresh subprocess and return the outputs of
     the last case, or None on error/timeout."""
     payload = base64.b64encode(pickle.dumps((lib, op, cases, dev))).decode("ascii")
@@ -121,7 +120,7 @@ def _run_sequence_subprocess(lib: str, op: str, cases: list[Case], dev: str = "g
             return None
 
 
-def _default_run_seq(spec: OpSpec, cases: list[Case], dev: str) -> Optional[list[np.ndarray]]:
+def _default_run_seq(spec: OpSpec, cases: list[Case], dev: str) -> list[np.ndarray] | None:
     return _run_sequence_subprocess(spec.lib, spec.name, cases, dev=dev)
 
 
@@ -200,8 +199,8 @@ def _run_repro_fresh(path: str, timeout: float = 120.0) -> str:
 
 
 def check_pair(spec: OpSpec, case_a: Case, case_b: Case, *, outdir: str,
-               atomic: Optional[bool] = None, run_seq=_default_run_seq,
-               run_repro=_run_repro_fresh) -> Optional[dict]:
+               atomic: bool | None = None, run_seq=_default_run_seq,
+               run_repro=_run_repro_fresh) -> dict | None:
     """Compare `[op(case_a); op(case_b)]` against fresh solo `[op(case_b)]`.
 
     Returns None if they agree, or a finding dict whose tier (`CONFIRMED` or `SUSPECT`) is
@@ -246,6 +245,7 @@ def check_pair(spec: OpSpec, case_a: Case, case_b: Case, *, outdir: str,
         "fresh": fresh,
     }
     from airlean import seal
+
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):
         ok, text = observed.decide("call-order", obs)

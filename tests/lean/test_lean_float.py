@@ -17,9 +17,8 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 
 import pytest
-from conftest import lean_bin
-
 from air_ref.ast import FloatType, IntType, Local
+from conftest import lean_bin
 from sem_ref import compile as cp
 from sem_ref import fp
 from sem_ref import intrinsics as it

@@ -6,31 +6,31 @@ the unknown data (`lean_decided`); clean twins must come out 'safe-for-this-laun
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-from airlean.air.compile import compile_metal
+from air_ref import air_file
 from air_ref.parse import load_kernel
-from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
 from sem_ref import run_dispatch
-from airlean.errors import ToolError
-from airlean.symb import bv, check_all_threads, check_symbolic_sizes, solver
 from symb_ref import lean as symb_lean
 from symb_ref import values as V
-from air_ref import air_file
+
+from airlean.air.compile import compile_metal
+from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
+from airlean.errors import ToolError
+from airlean.symb import bv, check_all_threads, check_symbolic_sizes, solver
 
 KDIR = Path(__file__).parents[1] / "kernels"
 
 
-@lru_cache(maxsize=None)
+@cache
 def ll_path(src):
     return str(compile_metal(KDIR / src))
 
 
-@lru_cache(maxsize=None)
+@cache
 def module(kernel, src="symb_cases.metal"):
     return load_kernel(ll_path(src), kernel)
 
@@ -277,6 +277,7 @@ def test_exploration_budget_is_solver_work(monkeypatch):
 def test_float_folding_follows_each_kernels_ftz():
     """Folded float operations are cached per flush-to-zero mode, not per process."""
     from types import SimpleNamespace
+
     from symb_ref import ops
     tiny = 1e-39                    # a float32 denormal
     for ftz in (True, False, True):
@@ -439,9 +440,8 @@ def ir_launch(body, n=4):
     """test_sem_ir's kernel @k(int* out [[buffer(0)]], const int* in [[buffer(1)]],
     uint gid [[thread_position_in_grid]]) with `body`, and a launch of one threadgroup of n
     threads with in = 0..n-1."""
-    from test_sem_ir import DECLS, DL, HDR, MD
-
     from air_ref.parse import parse_module
+    from test_sem_ir import DECLS, DL, HDR, MD
     m = parse_module(DL + HDR + body + "\n}\n" + IR_DECLS + DECLS + MD, "t.ll")
     d = disp("k", (n,), (n,), [bb(0, np.zeros(n, np.int32)), bb(1, np.arange(n, dtype=np.int32))],
              kind="threads")
@@ -831,6 +831,7 @@ def test_int_op_i1_division_fault(op):
     """i1 division by a symbolic divisor: the fault condition is `b == 0`, and for sdiv/srem
     also -1 / -1, which overflows i1 (LangRef; the Lean spec AIRLean.Sem.IntSpec.sdiv)."""
     from types import SimpleNamespace as NS
+
     from symb_ref import ops
     conds = []
     eng = NS(check=lambda st, kind, line, cond, dd, msg: conds.append(cond))

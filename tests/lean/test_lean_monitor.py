@@ -9,20 +9,19 @@ of every value the traced thread produced must agree while both traces run the s
 from __future__ import annotations
 
 import json
-import numpy as np
 import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-from conftest import lean_bin
-
 import leandiff
+import numpy as np
+import pytest
+from air_ref import air_file
+from conftest import lean_bin
+from sem_ref import SemOptions, run_dispatch
 
 from airlean import monitorlean
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from air_ref import air_file
-from sem_ref import SemOptions, run_dispatch
 
 ROOT = Path(__file__).resolve().parents[2]
 CASES = leandiff.corpus_dir()
@@ -602,6 +601,7 @@ def test_launches_with_textures(how, tmp_path, monkeypatch):
     are the launch's and exact, other texels unknown; a writable texture made from a bound buffer
     ends the run. Lean's tier of the finding (asked also where the interpreter's is SUSPECT)."""
     import struct
+
     from test_lean_texture import OUT, _buf, _tex, run
     lean = {}
     check = monitorlean.check

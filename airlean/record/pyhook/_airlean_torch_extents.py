@@ -71,8 +71,8 @@ import json
 import os
 import sys
 import threading
-import weakref
 import time
+import weakref
 import zipfile
 
 _installed = None
@@ -432,8 +432,8 @@ def install() -> bool:
     return lib_mark(True)
 
 
-_shader_lib_src: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
-_shader_kern_info: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+_shader_lib_src: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+_shader_kern_info: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
 _shader_getattr_wrapped = False
 
 

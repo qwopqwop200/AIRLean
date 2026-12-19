@@ -69,10 +69,21 @@ from pathlib import Path
 from .. import config, doctor, output, paths
 from ..covcheck import below_claim
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
+from ..errors import (
+    FAIL_ON,
+    FINDINGS,
+    OK,
+    TOOL,
+    UNTRUSTED,
+    USAGE,
+    Interrupted,
+    RunStatus,
+    ToolError,
+    UsageError,
+    exit_code,
+)
 from ..findings import DOCS, group_findings
 from ..htmlreport import COVERAGE_HINTS as COVERAGE_HINTS
-from ..errors import (FAIL_ON, FINDINGS, OK, TOOL, UNTRUSTED, USAGE, Interrupted, RunStatus, ToolError, UsageError,
-                      exit_code)
 from ..pipeline import APPLE_AIR_ENV
 from ..recording import gaps as recording_gaps
 
@@ -393,10 +404,10 @@ def descendants(pid: int) -> list:
 def stop_children(grace: float) -> None:
     """SIGTERM to the recorded programs' process groups and to every process below this one
     (interpreter and GPU workers, compilers), SIGKILL to what is left after `grace` seconds."""
+    import signal
     from multiprocessing import resource_tracker
 
     from ..record.recorder import RUNNING
-    import signal
     # multiprocessing's resource tracker (started with a worker pool) ignores SIGINT and SIGTERM
     # and ends by itself when this process does, after freeing what the pool left: left alone,
     # not waited for (it would cost the whole grace period)
@@ -423,6 +434,7 @@ def _interrupted(signum, _frame) -> None:
     the grace, or that report."""
     global _stopping, _hurry, _flushing
     import signal
+
     from .. import analyze
     from ..record.recorder import GRACE_SECONDS
     if _flushing:
@@ -1158,6 +1170,7 @@ def cmd_demo(a) -> int:
     """`check` on a bundled kernel with an out-of-bounds read, then what the output says.
     Uses MLX when installed, else PyTorch, else the bundled PyObjC Metal example."""
     import importlib.util
+
     from ..findings import REPO_URL
     from ..paths import REPO
     lib = next((x for x in ("mlx", "torch") if importlib.util.find_spec(x)), "metal")

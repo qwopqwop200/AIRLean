@@ -11,16 +11,16 @@ from __future__ import annotations
 import json
 import subprocess
 
+import leandiff
 import numpy as np
 import pytest
+from air_ref.parse import parse_module
+from sem_ref import SemOptions, mathtab, run_dispatch
+from sem_ref.layout import f16_bits, f16_from_bits, f32_bits, f32_from_bits
 from test_lean_monitor import monitorcheck  # noqa: F401 - fixture
 from test_sem_ir import DECLS, DL, HDR
 
-import leandiff
-from air_ref.parse import parse_module
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from sem_ref import SemOptions, mathtab, run_dispatch
-from sem_ref.layout import f16_bits, f16_from_bits, f32_bits, f32_from_bits
 
 pytestmark = pytest.mark.lean
 

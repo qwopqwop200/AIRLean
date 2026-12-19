@@ -81,8 +81,8 @@ line-length = 120
 extend-exclude = ["upstream", ".claude"]
 
 [tool.ruff.lint]
-select = ["F", "E4", "E7", "E9", "B"]
-ignore = ["E731", "E741", "E702", "B007", "B008", "B023", "B904", "B905"]
+select = ["F", "E4", "E7", "E9", "B", "I", "UP"]
+ignore = ["E731", "E741", "E702", "B007", "B008", "B023", "B904", "B905", "UP031"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["E402"]

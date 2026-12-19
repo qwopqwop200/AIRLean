@@ -217,6 +217,7 @@ def run(lib: str, specs: list, *, outdir: str, tag: str = "", log=print,
     pairs = cases_for(specs, dtypes=dtypes)
     log(f"exhaustive 16-bit sweep ({lib}): {len(pairs)} case(s) across {', '.join(dtypes)}")
     from airlean import seal
+
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):
         for spec, case in pairs:

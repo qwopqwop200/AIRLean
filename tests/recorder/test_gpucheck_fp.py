@@ -6,13 +6,12 @@ import sys
 import textwrap
 from pathlib import Path
 
+import leandiff
 import pytest
 
 from airlean import gpucheck
 from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, Dispatch
 from airlean.gpu import runner
-
-import leandiff
 
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
 NO_ATOMICS_LL = str(leandiff.corpus_dir() / "k-13b8c9c1b9" / "kernel.ll")
@@ -248,9 +247,10 @@ def test_lean_applies_the_fixups_the_interpreter_applies(kernel):
     the kernel does not declare and a fixup without an index."""
 
     from air_ref.parse import load_kernel
-    from airlean.pipeline import ll_for_dispatch
     from sem_ref.layout import Layout
     from sem_ref.machine import applied_fixups, holder_type
+
+    from airlean.pipeline import ll_for_dispatch
     ll, _how = ll_for_dispatch(_disp(kernel=kernel, source=_IDX_SRC), None)
     m = load_kernel(str(ll), kernel)
     L, kfn = Layout(m), m.functions[kernel]

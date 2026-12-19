@@ -126,6 +126,7 @@ def ordering_failures(timeout_s: float = 300) -> list:
     interpreter out of the analysing process's threads."""
     import subprocess
     import sys
+
     from .gpu.runner import worker_env
     r = subprocess.run([sys.executable, "-m", "airlean.canary"], capture_output=True, text=True,
                        env=worker_env(), timeout=timeout_s)

@@ -48,7 +48,7 @@ def replay_and_compare(dispatches: list[Dispatch], after: dict, *, chain: bool =
                        isolate: bool = False, timeout_s: float = 30,
                        events: dict | None = None) -> list[ReplayOutcome]:
     """events: the recording's ordering trace (hazard.load_traces); None: nothing is chained."""
-    from airlean.gpu.runner import run_on_gpu   # at call time, so a patched runner is never kept
+    from airlean.gpu.runner import run_on_gpu  # at call time, so a patched runner is never kept
     oracle = oracle_buffers(dispatches, after)
     state: dict = {}   # (pid, epoch, command_buffer, buffer_id) -> gpucheck.Chained
     before = blits_before(events) if chain else {}

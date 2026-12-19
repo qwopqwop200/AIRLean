@@ -11,11 +11,11 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from air_ref.parse import load_kernel
+from sem_ref import run_dispatch
 
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch
-from sem_ref import run_dispatch
 
 SRC = Path(__file__).parents[1] / "kernels" / "sem_pointers.metal"
 

@@ -8,12 +8,12 @@ from collections import defaultdict
 
 import numpy as np
 import pytest
+from hazard_ref import lean_diff  # noqa: F401
+from test_hazard_bind import kernels  # noqa: F401
 
 from airlean import hazard
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.recording import read_dispatches
-from hazard_ref import lean_diff  # noqa: F401
-from test_hazard_bind import kernels  # noqa: F401
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")
@@ -1111,6 +1111,7 @@ def test_collected_masks_are_in_buffer_offsets_and_short():
     tainted byte stays tainted), end at the last byte accessed, and the final bytes reach as
     far as the writes mask. A store without an MTLBuffer id is not collected."""
     from types import SimpleNamespace
+
     from perf_ref import _collect
     data, state = bytearray(range(32)) + bytes(992), bytearray(b"\x01") * 1024
 
@@ -1291,8 +1292,9 @@ def test_pair_replay_checks_the_serialised_result_after_a_difference(serial_afte
 
 @pytest.fixture(scope="module")
 def run_program(tmp_path_factory):
-    from airlean.record.recorder import record
     import hazard_programs  # noqa: F401  (tests/ is on sys.path, see conftest.py)
+
+    from airlean.record.recorder import record
     root = tmp_path_factory.mktemp("hazard")
     recorded = {}           # name -> (code, dispatches): each program is recorded once
 

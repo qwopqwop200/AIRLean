@@ -14,13 +14,42 @@ import math
 import re
 from operator import itemgetter
 
-from air_ref.ast import (ConstAgg, ConstInt, FloatType, IntType, Local, PtrType, StructType,
-                             Unsupported, VecType, VoidType)
+from air_ref.ast import (
+    ConstAgg,
+    ConstInt,
+    FloatType,
+    IntType,
+    Local,
+    PtrType,
+    StructType,
+    Unsupported,
+    VecType,
+    VoidType,
+)
+
 from airlean.assumptions import UDIV_CONST_WRONG_FROM
+
 from . import fp
 from .layout import NaNBits, zero_value
-from .state import (BUF_ALIGN, EXIT, PTR_SHIFT, RAW_LO, RAW_UIDS, WILD, Bad, approx_shadow, comb,
-                    div_tainted, is_tainted, lane, lanes, mul_shadow, pack_lanes, summarize, taint_shadow)
+from .state import (
+    BUF_ALIGN,
+    EXIT,
+    PTR_SHIFT,
+    RAW_LO,
+    RAW_UIDS,
+    WILD,
+    Bad,
+    approx_shadow,
+    comb,
+    div_tainted,
+    is_tainted,
+    lane,
+    lanes,
+    mul_shadow,
+    pack_lanes,
+    summarize,
+    taint_shadow,
+)
 
 M64 = (1 << 64) - 1
 _EXP_BITS = {"float": 0x7F800000, "half": 0x7C00, "bfloat": 0x7F80}    # exponent field
@@ -1391,7 +1420,7 @@ class FnCompiler:
             t = L.resolve(ty)
             return L.resolve(t.elem) if isinstance(t, VecType) else t
         if elem(ins.ty).kind == "half" and elem(ins.args[0].ty).bits == 64:
-            from .intrinsics import approx_when     # docs/apple-gpu.md 4.7
+            from .intrinsics import approx_when  # docs/apple-gpu.md 4.7
             f = approx_when(f, self.dst(ins), self.reg(ins.args[0]),
                             lambda x: fp.s64_half_inf(sext(x, 64)))
         return f

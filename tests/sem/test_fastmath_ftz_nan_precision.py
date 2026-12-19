@@ -6,13 +6,13 @@ import math
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import parse_module
-from airlean import nan, nanlean, precision
-from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
 from test_precision import HDR, LOAD, MD, STORE
 from test_sem_ir import DL
+
+from airlean import nan, nanlean, precision
+from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
 
 pytestmark = pytest.mark.lean
 INF, NAN = math.inf, math.nan

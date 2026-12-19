@@ -3,16 +3,16 @@
 C7 grid overflow, C10 two-word int64 atomic emulation)."""
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 
 import numpy as np
 import pytest
+from air_ref.parse import load_kernel
+from sem_ref import SemOptions, fastdiv, mathtab, run_dispatch
 
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.pipeline import check_launch
-from sem_ref import SemOptions, fastdiv, mathtab, run_dispatch
 
 pytestmark = pytest.mark.toolchain
 
@@ -100,7 +100,7 @@ kernel void add_long(device atomic_uint* data [[buffer(0)]], device const long* 
 """
 
 
-@lru_cache(maxsize=None)
+@cache
 def _ll(fast):
     return str(compile_metal(text=SRC, std="metal3.2", fast_math=fast))
 
@@ -222,6 +222,7 @@ def test_oob_message_names_the_binding_of_a_shared_buffer():
     """One MTLBuffer bound twice (ggml binds K and V views of one KV buffer): an access past
     the end is named by the binding whose view starts last before it, not the first one."""
     from types import SimpleNamespace
+
     from sem_ref.machine import Machine
     m = Machine.__new__(Machine)
     a = SimpleNamespace(name="buffer(2) 'k' = buffer(3) 'v'")

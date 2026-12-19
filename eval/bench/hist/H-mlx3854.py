@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/3854 : nvfp4 quantized_matmul through the split-K path (x=[32,64], w=[128,64], gs=16) must match x @ dequantize(w).T (PR's testing section)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

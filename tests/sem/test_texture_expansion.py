@@ -7,14 +7,14 @@ import struct
 from pathlib import Path
 
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import load_kernel
+from sem_ref import run_dispatch as sem_run
+from test_leanstageb import _view
+
 from airlean import coverage, leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from sem_ref import run_dispatch as sem_run
-from test_leanstageb import _view
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

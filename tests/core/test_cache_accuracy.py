@@ -9,11 +9,12 @@ import struct
 import zlib
 from pathlib import Path
 
+from forged import fault
+
 from airlean import analyze, cache, recording
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.gpucheck import GpuCheck
 from airlean.pipeline import DispatchReport
-from forged import fault
 
 SRC = "kernel void k(device float *a [[buffer(0)]]) {}"
 

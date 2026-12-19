@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import findings as FD, leanstageb
+from airlean import findings as FD
+from airlean import leanstageb
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.pipeline import check_launch
 from airlean.runopts import SemOptions, SemResult

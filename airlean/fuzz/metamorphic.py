@@ -71,19 +71,18 @@ import os
 import time
 import traceback
 from dataclasses import dataclass, field, replace
-from typing import Optional
 
 import numpy as np
 
 from .. import dispatch as DP
-from . import dtypes as D
-from . import gen as G
 from .. import observed
 from ..errors import ToolError
+from . import dtypes as D
+from . import gen as G
 from .core import Case, OpSpec, compute_refs, evaluate, run_device
 from .opbase import exact_check, mkcall
 from .tolerance import Mismatch
-from .triage import (Triage, candidate, known_bug, run_repro_fresh, versions, _jsonable)
+from .triage import Triage, _jsonable, candidate, known_bug, run_repro_fresh, versions
 
 SIG_ULPS = 16          # round class: differences above this (in ulps of the output) are noted (SUSPECT)
 MAX_ELEMS = 1 << 22    # cap for constructed variants (largest tensor)
@@ -395,7 +394,7 @@ def _sanitize(spec: OpSpec, case: Case, rng, cls: str, drop_specials: bool) -> C
     return _with_inputs(case, out, views={}, tag="+san")
 
 
-def _pow2_mean_divisor(spec: OpSpec, case: Case, dtype: str) -> Optional[int]:
+def _pow2_mean_divisor(spec: OpSpec, case: Case, dtype: str) -> int | None:
     """For `mean` and `avg_pool*`, return the exact divisor N iff every output divides by the
     same positive power of two with `1 / N` normal in `dtype`; else None."""
     nm = spec.name
@@ -480,7 +479,7 @@ def intify(spec: OpSpec, case: Case, rng):
     return c, False
 
 
-def resolve_cls(spec: OpSpec, rel: MetaRel, case: Case) -> Optional[str]:
+def resolve_cls(spec: OpSpec, rel: MetaRel, case: Case) -> str | None:
     """Exactness class of `rel` for this case: exact | round | None (relation does not apply)."""
     cls = rel.cls
     nm = spec.name
@@ -608,8 +607,8 @@ class Variant:
 class Compare:
     a: tuple                      # (variant index, output index, selection [(axis, start, stop)])
     b: tuple
-    fits: Optional[str] = None    # 'a': compare only where b lies in the range of a's dtype
-    sort_axis: Optional[int] = None
+    fits: str | None = None    # 'a': compare only where b lies in the range of a's dtype
+    sort_axis: int | None = None
 
 
 @dataclass
@@ -624,7 +623,7 @@ class MetaCase:
     note: str = ""
     skip_outs: tuple = ()         # outputs excluded from the comparison (tie-sensitive)
     sort_outs: tuple = ()
-    sort_axis: Optional[int] = None
+    sort_axis: int | None = None
 
     def describe(self) -> str:
         return f"[{self.relation}:{self.kind}/{self.cls}] " + " | ".join(
@@ -649,7 +648,7 @@ def _tie_policy(spec, rel, case, mc: MetaCase):
         mc.sort_axis = -1 if ax is None else int(ax)
 
 
-def build_layout(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCase]:
+def build_layout(spec: OpSpec, case: Case, rel: MetaRel, rng) -> MetaCase | None:
     cls = resolve_cls(spec, rel, case)
     if cls is None:
         return None
@@ -879,7 +878,7 @@ def _take(a, ax, s, e):
     return np.ascontiguousarray(a[tuple(idx)])
 
 
-def build_batch(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCase]:
+def build_batch(spec: OpSpec, case: Case, rel: MetaRel, rng) -> MetaCase | None:
     cls = resolve_cls(spec, rel, case)
     if cls is None:
         return None
@@ -932,7 +931,7 @@ def build_batch(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCas
     return mc
 
 
-def build_widen(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCase]:
+def build_widen(spec: OpSpec, case: Case, rel: MetaRel, rng) -> MetaCase | None:
     narrow = [n for n in case.inputs if case.dt(n) in WIDE and n not in INDEX_NAMES]
     if not narrow:
         return None
@@ -1093,7 +1092,7 @@ def identity_specs(lib: str) -> list:
     return _ID_SPECS[lib]
 
 
-def build_identity(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCase]:
+def build_identity(spec: OpSpec, case: Case, rel: MetaRel, rng) -> MetaCase | None:
     name = spec.name[3:]
     c = case
     lg = _logical(case)
@@ -1144,7 +1143,7 @@ def build_identity(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[Meta
 BUILDERS["identity"] = build_identity
 
 
-def _build_alias(spec: OpSpec, case: Case, rel: MetaRel, rng) -> Optional[MetaCase]:
+def _build_alias(spec: OpSpec, case: Case, rel: MetaRel, rng) -> MetaCase | None:
     from .aliasing import build_alias
     return build_alias(spec, case, rel, rng)
 
@@ -1194,7 +1193,7 @@ def _out_float_dtype(arr, case: Case):
     return "float32"
 
 
-def compare_outputs(mc: MetaCase, outs: list) -> Optional[Mismatch]:
+def compare_outputs(mc: MetaCase, outs: list) -> Mismatch | None:
     """Worst relation violation (Mismatch, kind 'exact' / 'shape') or None. Mismatch.note
     carries max ulps for float outputs; sample triples are (index, a, b)."""
     cmps = make_compares(mc, [len(o) for o in outs])
@@ -1441,7 +1440,7 @@ def select(lib, ops=None) -> list:
     return out
 
 
-def make_meta_case(spec: OpSpec, seed: int, lib: str, relation: Optional[str] = None) -> Optional[MetaCase]:
+def make_meta_case(spec: OpSpec, seed: int, lib: str, relation: str | None = None) -> MetaCase | None:
     """Deterministic in (spec, seed): the base case comes from spec.gen, the relation and its
     variants from an RNG derived from the seed."""
     from .runner import make_case
@@ -1534,6 +1533,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print):
     n = 0
     last_prog = 0
     from airlean import seal
+
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):
         while time.time() < t_end:
@@ -1586,7 +1586,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print):
     return stats, mt
 
 
-def meta_case(lib, op, seed) -> Optional[MetaCase]:
+def meta_case(lib, op, seed) -> MetaCase | None:
     """The metamorphic case of (op, seed), as the worker built it."""
     from .ops import registry
     reg = annotate(registry())

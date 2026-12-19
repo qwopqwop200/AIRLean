@@ -8,9 +8,9 @@ numbers are not part of a signature (they move between versions); assertion text
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Callable
 import re
+from collections.abc import Callable
+from dataclasses import dataclass
 
 from ... import bugdb
 from .cases import Case, big_layout, is_noncontig, parse_spec

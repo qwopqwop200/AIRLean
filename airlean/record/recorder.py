@@ -46,9 +46,9 @@ import sys
 import tempfile
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterator, Optional
 
 from airlean.dispatch import Dispatch, load_jsonl
 from airlean.recording import files, iter_meta, read_after
@@ -56,12 +56,13 @@ from airlean.recording import files, iter_meta, read_after
 HERE = Path(__file__).resolve().parent
 PYHOOK = HERE / "pyhook"        # the only folder put on a recorded program's PYTHONPATH
 from airlean.paths import RECORDER_DIR  # noqa: E402
+
 SRC = HERE / "interpose.m"
 BUILD_SH = HERE / "build.sh"
 STALE_SECONDS = 86400       # other dylibs unused this long are removed after a build
 
 _PROTECTED = ("/usr/bin/", "/bin/", "/sbin/", "/usr/sbin/", "/usr/libexec/", "/System/")
-_built: Optional[Path] = None   # dylib this process already ensured
+_built: Path | None = None   # dylib this process already ensured
 
 
 class RecorderError(RuntimeError):
@@ -152,7 +153,7 @@ def _remove_stale(keep: Path) -> None:
             pass
 
 
-def _resolve_bundle_executable(path: str) -> tuple[str, Optional[Path]]:
+def _resolve_bundle_executable(path: str) -> tuple[str, Path | None]:
     """Resolve `path` (a binary or `.app` bundle) to `(executable_path, bundle_root_or_None)`."""
     p = Path(shutil.which(path) or path)
     real = Path(os.path.realpath(str(p)))
@@ -272,7 +273,7 @@ class ProgramStatus:
         return self.returncode == 0 and not self.timed_out
 
 
-def _pump(src, sink, tail: Optional[bytearray]) -> None:
+def _pump(src, sink, tail: bytearray | None) -> None:
     """Copy a pipe to `sink` as the data arrives, keeping its last TAIL_BYTES in `tail`. The
     pipe is drained to the end even if `sink` fails (e.g. a closed terminal), so the program
     never blocks on a full pipe."""
@@ -306,8 +307,8 @@ def _stop(p: subprocess.Popen) -> None:
     p.wait()
 
 
-def run_program(argv: list[str], *, env: Optional[dict] = None, cwd: Optional[str] = None,
-                timeout: Optional[float] = None, out=None, err=None) -> ProgramStatus:
+def run_program(argv: list[str], *, env: dict | None = None, cwd: str | None = None,
+                timeout: float | None = None, out=None, err=None) -> ProgramStatus:
     """Run `argv` in its own process group. Its stdout goes to the binary file `out` and its
     stderr to `err` as they are written; None: to this process's own stdout / stderr, so the
     user sees the program's output live; subprocess.DEVNULL: nowhere. `out` may also be a file
@@ -351,7 +352,7 @@ def run_program(argv: list[str], *, env: Optional[dict] = None, cwd: Optional[st
         RUNNING.discard(p.pid)
     for t, f in zip(pumps, (p.stderr, p.stdout)):
         t.join(GRACE_SECONDS)   # a child left running may hold the pipe open
-        if not t.is_alive():
+        if f is not None and not t.is_alive():
             f.close()
     if dup_out is not None:
         dup_out.close()
@@ -360,7 +361,7 @@ def run_program(argv: list[str], *, env: Optional[dict] = None, cwd: Optional[st
                          bytes(out_tail).decode(errors="replace"))
 
 
-def hook_pythonpath(current: Optional[str]) -> str:
+def hook_pythonpath(current: str | None) -> str:
     """PYTHONPATH of a recorded program with tensor extents: the self-contained pyhook folder,
     then the program's own PYTHONPATH. Never AIRLean's checkout or site-packages, so the program
     imports exactly the modules it would without the recorder."""
@@ -370,13 +371,13 @@ def hook_pythonpath(current: Optional[str]) -> str:
 DEFAULT_MAX_BYTES = int(os.environ.get("AIRLEAN_RECORD_MAX_BYTES", 1 << 30))
 
 
-def recorder_env(out_path: str | Path, base: dict, *, dylib: Optional[Path] = None, snapshot: bool = True,
-                 after: bool = False, snapshot_max: Optional[int] = None, dedupe_n: Optional[int] = None,
-                 extents: bool = True, events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
+def recorder_env(out_path: str | Path, base: dict, *, dylib: Path | None = None, snapshot: bool = True,
+                 after: bool = False, snapshot_max: int | None = None, dedupe_n: int | None = None,
+                 extents: bool = True, events: bool = True, max_bytes: int | None = DEFAULT_MAX_BYTES,
                  trace: bool = False, gpu_error_status: bool = False, guard: bool = False,
-                 shared_blobs: Optional[str | Path] = None,
-                 blob_codec: Optional[str] = None,
-                 blob_level: Optional[int] = None) -> dict:
+                 shared_blobs: str | Path | None = None,
+                 blob_codec: str | None = None,
+                 blob_level: int | None = None) -> dict:
     """`base` (an environment) with what makes a program started with it record into `out_path`:
     the recorder dylib (ensure_built), the MTLREC_* settings of record()'s arguments of the same
     names and, with extents, the pyhook in front of PYTHONPATH. Used by record(), `airlean env`
@@ -415,17 +416,17 @@ def recorder_env(out_path: str | Path, base: dict, *, dylib: Optional[Path] = No
 
 
 def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
-           env: Optional[dict] = None, after: bool = False, snapshot_max: Optional[int] = None,
-           trace: bool = False, timeout: Optional[float] = None, python: Optional[str] = None,
-           cwd: Optional[str] = None, check: bool = True,
-           dedupe_n: Optional[int] = None, extents: bool = True,
-           events: bool = True, max_bytes: Optional[int] = DEFAULT_MAX_BYTES,
+           env: dict | None = None, after: bool = False, snapshot_max: int | None = None,
+           trace: bool = False, timeout: float | None = None, python: str | None = None,
+           cwd: str | None = None, check: bool = True,
+           dedupe_n: int | None = None, extents: bool = True,
+           events: bool = True, max_bytes: int | None = DEFAULT_MAX_BYTES,
            tee: bool | tuple = False, partial: bool = False,
-           api_validation: bool = False, keep_kernels: Optional[list[str]] = None,
+           api_validation: bool = False, keep_kernels: list[str] | None = None,
            gpu_error_status: bool = False, guard: bool = False, resign_copy: bool = False,
-           shared_blobs: Optional[str | Path] = None,
-           blob_codec: Optional[str] = None,
-           blob_level: Optional[int] = None) -> list[Dispatch]:
+           shared_blobs: str | Path | None = None,
+           blob_codec: str | None = None,
+           blob_level: int | None = None) -> list[Dispatch]:
     """Run `cmd` (argv list, or Python source text run with `python -c`) under the recorder and
     return the recorded dispatches (also left in `out_path` as JSONL).
 
@@ -475,15 +476,17 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
             e.setdefault("MTL_DEBUG_LAYER_WARNING_MODE", "nslog")
         out, err = (tee if isinstance(tee, tuple) else (None, None)) if tee else (io.BytesIO(), io.BytesIO())
         st = run_program(argv, env=e, cwd=cwd, timeout=timeout, out=out, err=err)
-    std = ("", st.stderr_tail) if tee else (f.getvalue().decode(errors="replace") for f in (out, err))
-    record.last_stdout, record.last_stderr = std  # type: ignore[attr-defined]
+    last_stdout, last_stderr = (
+        ("", st.stderr_tail) if tee else tuple(f.getvalue().decode(errors="replace") for f in (out, err))
+    )
+    record.last_stdout, record.last_stderr = last_stdout, last_stderr  # type: ignore[attr-defined]
     record.last_status = st  # type: ignore[attr-defined]
     meta = Path(str(out_path) + ".meta.jsonl")
     if e.get("MTL_DEBUG_LAYER") == "1" and meta.exists():
-        _validation_notes(meta, record.last_stderr)
+        _validation_notes(meta, last_stderr)
     if meta.exists() and not st.ok() and not st.timed_out:
-        err_part = record.last_stderr or st.stderr_tail or ""
-        out_part = record.last_stdout or st.stdout_tail or ""
+        err_part = last_stderr or st.stderr_tail or ""
+        out_part = last_stdout or st.stdout_tail or ""
         combined = "\n".join(x for x in (err_part, out_part) if x)
         with open(meta, "a") as fh:
             fh.write(json.dumps({
@@ -500,7 +503,7 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
     return load_jsonl(str(out_path)) if out_path.exists() else []
 
 
-def load_meta(out_path: str | Path, notes: Optional[list] = None) -> list[dict]:
+def load_meta(out_path: str | Path, notes: list | None = None) -> list[dict]:
     """The lines of the recording's meta file (airlean.recording.iter_meta)."""
     return list(iter_meta(out_path, notes))
 
@@ -540,7 +543,7 @@ def since_mark(dispatches: list[Dispatch], mark: tuple) -> list[Dispatch]:
     return [d for d in dispatches if d.key()[:2] == mark[:2] and d.seq >= mark[2]]
 
 
-def load_after(out_path: str | Path, notes: Optional[list] = None) -> dict:
+def load_after(out_path: str | Path, notes: list | None = None) -> dict:
     """Dispatch.key() -> {buffer index -> bytes | None}: buffer contents when the dispatch's
     command buffer completed (requires record(..., after=True); airlean.recording.read_after)."""
     return read_after(out_path, notes)

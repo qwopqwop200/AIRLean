@@ -27,11 +27,11 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from . import refmath as sp
 
 from . import bounds_gen as bg
 from . import dtypes as D
 from . import gen as G
+from . import refmath as sp
 from .core import Case, OpSpec
 from .opbase import FLUSH_SUM, acc_u, exact_check, mkcall, register, rescaled_sum, sum_overflows, tiny_terms
 from .tolerance import Mismatch, cmp_exact, cmp_float, ftz
@@ -712,7 +712,7 @@ def build():
                 return v
 
             def gany(ctx, f=f, lib=lib):
-                c = red_gen(f, lib, ("float32", "float16") + ((MLX_INT if lib == "mlx" else T_INT)) + ("bool",), multi_axis=lib == "mlx", vals=vals_any)(ctx)
+                c = red_gen(f, lib, ("float32", "float16") + (MLX_INT if lib == "mlx" else T_INT) + ("bool",), multi_axis=lib == "mlx", vals=vals_any)(ctx)
                 if c.dtype in D.INTS or c.dtype == "bool":
                     x = c.inputs["x"]
                     n = x.size

@@ -38,12 +38,11 @@ from __future__ import annotations
 import tempfile
 from collections import defaultdict
 from pathlib import Path
-from typing import Optional
 
 from ..dispatch import SUSPECT, Dispatch, Finding
 from . import lean
-from .bindings import host_sync
 from .access import Access, _blit_access, _input_bytes, _lru, access_sets, write_side
+from .bindings import host_sync
 from .races import _binding_of, _cached
 from .trace import Op, Trace, _opname
 
@@ -79,7 +78,7 @@ def check_host_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: floa
 
 
 def _finding(t: Trace, h: dict, op: Op, uid: int, off: int, write: bool, cb: int,
-             status: Optional[int], d: Optional[Dispatch], acc: Optional[Access], full) -> Finding:
+             status: int | None, d: Dispatch | None, acc: Access | None, full) -> Finding:
     """The candidate of a trap and an operation, with the observations HazardRules.hostTier
     decides from (their defaults are the values that make no DEFINITE); those of the access set
     at the trapped byte are Lean's (hazardcheck `host_obs`)."""

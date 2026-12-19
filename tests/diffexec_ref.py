@@ -14,7 +14,6 @@ import math
 import random
 import time
 from dataclasses import dataclass
-from typing import Optional
 
 from airlean.diffexec import DiffOptions
 from airlean.dispatch import Dispatch
@@ -481,7 +480,7 @@ class InterpRun:
     mode: str
     views: dict                     # binding index -> View
     findings: list
-    unsupported: Optional[str]
+    unsupported: str | None
     notes: list
     tgs_run: list
     total_tgs: int
@@ -501,9 +500,9 @@ class InterpRun:
 
 
 def ref_run(module, d: Dispatch, mode: str = "strict", *, tg_sample="auto",
-               time_limit: Optional[float] = None, opts: Optional[DiffOptions] = None,
+               time_limit: float | None = None, opts: DiffOptions | None = None,
                mc_seed: int = 0, max_steps_per_thread: int = 2_000_000,
-               misaligned_round: int = 0, ftz: Optional[bool] = None) -> InterpRun:
+               misaligned_round: int = 0, ftz: bool | None = None) -> InterpRun:
     """Run `d` in the interpreter with this stage's hooks. mode: 'strict' (approximate
     operations as described in the module docstring are tainted), 'noapprox' (nothing is
     tainted as approximate), 'mc' (strict + Monte-Carlo perturbation of approximate results).

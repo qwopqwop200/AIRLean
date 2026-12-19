@@ -655,6 +655,7 @@ def run_flex(torch, spec, g, dev: str = "mps"):
     MPS). relbias_neg indexes a captured tensor with q_idx - kv_idx (negative half the time,
     which wraps like any torch index); nan_key puts one NaN into K, which eager propagates."""
     import warnings
+
     from torch.nn.attention.flex_attention import create_block_mask, flex_attention
     warnings.filterwarnings("ignore", message=".*flex_attention.*")
     op = spec["op"]
@@ -823,6 +824,7 @@ def run_flexmod(torch, spec, g, dev: str = "mps"):
     flex_attention on CPU in float64 and eager MPS. ctl_* are the same functions written without
     conversions / alpha."""
     import warnings
+
     from torch.nn.attention.flex_attention import create_block_mask, flex_attention
     warnings.filterwarnings("ignore", message=".*flex_attention.*")
     op = spec["op"]
@@ -878,6 +880,7 @@ def run_flexbf16(torch, spec, g, dev: str = "mps"):
     """Compiled FlexAttention in bfloat16 over head dims (n = D), with or without a causal mask, vs
     CPU float64 and eager MPS. The detail names the wrong output channels."""
     import warnings
+
     from torch.nn.attention.flex_attention import create_block_mask, flex_attention
     warnings.filterwarnings("ignore", message=".*flex_attention.*")
     B, H, L, D = 1, 2, 100, spec["n"]

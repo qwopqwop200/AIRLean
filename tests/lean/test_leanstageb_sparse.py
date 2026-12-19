@@ -5,16 +5,27 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-from airlean import leanstageb
-from airlean import runopts
-from airlean.dispatch import BufferBinding, Dispatch
 from air_ref import air_file
 from sem_ref import SemOptions, machine, run_dispatch
-from test_leanstageb import (ALLOCA_OOB, AT_CAS, AT_GEN, AT_LOAD, AT_OUT, AT_RMW, ATOMICS, DIV, OOB,
-                             UNINIT, _launch, _view)
+from test_leanstageb import (
+    ALLOCA_OOB,
+    AT_CAS,
+    AT_GEN,
+    AT_LOAD,
+    AT_OUT,
+    AT_RMW,
+    ATOMICS,
+    DIV,
+    OOB,
+    UNINIT,
+    _launch,
+    _view,
+)
 from test_sem_ir import GEP_OOB_BY_UNINIT, STORE, mod
 from test_sem_sparse import TWICE
+
+from airlean import leanstageb, runopts
+from airlean.dispatch import BufferBinding, Dispatch
 
 pytestmark = pytest.mark.lean
 

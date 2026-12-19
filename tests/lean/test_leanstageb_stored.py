@@ -9,6 +9,7 @@ import pytest
 import test_sem_ir
 import test_sem_pointers
 import test_sem_sparse
+from air_ref import air_file
 from test_leanstageb import _view
 from test_sem_ir import (  # noqa: F401 - run here with both engines
     test_nan_stored_through_one_view_is_seen_through_an_alias,
@@ -39,7 +40,6 @@ from test_sem_sparse import (  # noqa: F401
 )
 
 from airlean import leanstageb
-from air_ref import air_file
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 
@@ -72,6 +72,7 @@ def test_huge_pointer_target_is_not_materialised_by_either(ll):  # noqa: F811
     setup has its own limit, `Rec.Case.resourceMax`, which a patch of the interpreter's does not
     reach): neither engine makes it an allocation, its pointers are unresolved."""
     from sem_ref import machine
+
     from airlean.dispatch import SUSPECT
     d = test_sem_pointers._dispatch("ptr_gather_bytes", list(range(test_sem_pointers.N)))
     src = next(r for r in d.resources if r.buffer_id == "src")

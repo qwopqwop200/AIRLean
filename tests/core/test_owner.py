@@ -3,13 +3,13 @@ GPU-free: synthetic dispatches, and the CLI with recording and analysis stubbed.
 import json
 
 import pytest
+from forged import allow_forged, fault
 
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.errors import FINDINGS
 from airlean.pipeline import label_owners, owner
 from airlean.record.recorder import ProgramStatus
-from forged import allow_forged, fault
 
 MPS = "/System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Resources/default.metallib"
 MLX_JIT = "\n// Copyright 2025 Apple Inc.\n\n// Auto generated source for mlx/backend/metal/kernels/utils.h\n"

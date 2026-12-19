@@ -9,12 +9,12 @@ import tracemalloc
 import golden_cases as G
 import numpy as np
 import pytest
+from air_ref import air_file
+from sem_ref import SemOptions
 
 from airlean import analyze, cli, pipeline
 from airlean.analyze import Options, per_kernel, selected
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from sem_ref import SemOptions
-from air_ref import air_file
 
 
 def _opts(*args):
@@ -139,6 +139,7 @@ def step_clock(monkeypatch):
 def _ir_run(body, gen, **kw):
     from sem_ref import run_dispatch as ref_run_dispatch
     from test_sem_ir import mod
+
     from airlean.dispatch import BufferBinding, Dispatch
     inp = False if gen else np.array([0] * 4, np.int32)
     bufs = [BufferBinding(0, 16, data=bytes(16), data_valid=True),
@@ -192,8 +193,9 @@ def test_rerun_cut_by_the_time_limit_is_not_a_confirmation(step_clock):
 def test_rerun_budget_is_shared(monkeypatch, elapsed, limit, want):
     """Re-runs that finish at once pass their share on; the three together stay within what
     the first run left of the limit, and at least half the limit."""
-    from airlean.dispatch import Finding
     from sem_ref import SemResult, machine
+
+    from airlean.dispatch import Finding
     f = Finding(kind="oob-read", tier=DEFINITE, kernel="k", message="", line=1,
                 thread=((0, 0, 0), (0, 0, 0)), details={})
     res = SemResult()
@@ -217,8 +219,9 @@ def test_diffexec_ignores_words_of_a_cut_threadgroup(step_clock):
     run (tests/diffexec_ref.py) stops at its time limit, Lean's (diffexec.lean_run) at the step
     budget."""
     import diffexec_ref
-    from airlean import diffexec
     from test_sem_ir import mod
+
+    from airlean import diffexec
     step_clock(5_000)
     store = ("  %p = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %gid\n"
              "  store i32 1, i32 addrspace(1)* %p, align 4\n")

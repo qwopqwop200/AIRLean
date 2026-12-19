@@ -118,7 +118,8 @@ class Stats:
 def finalize_fuzz_record(rec: dict, seal_log, *, source: str = "fuzz") -> None:
     """Apply Lean's hardware build gate (`verdictcheck` `hw_gate`) and verdict seal verification
     (`verdictcheck` `verify_seals`) to a fuzzer finding record before emitting it."""
-    from airlean import findings as FD, seal
+    from airlean import findings as FD
+    from airlean import seal
     if rec.get("call_order") or source == "call-order":
         seal_src = "call-order"
     elif rec.get("kind_detail") == "crash" or source == "gpu-error":

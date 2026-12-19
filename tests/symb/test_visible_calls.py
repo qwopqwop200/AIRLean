@@ -162,8 +162,9 @@ def test_a_table_entry_that_is_not_a_linked_function_is_refused():
 
 def test_only_the_compilers_pattern_is_made_direct():
     """A table pointer used otherwise than as a callee (here stored) is left as it is."""
-    from airlean.pipeline import devirtualize
     from tables_ref import GET
+
+    from airlean.pipeline import devirtualize
     meta = ('!air.kernel = !{!0}\n!0 = !{void (%t addrspace(1)*, i32)* @k, !1, !2}\n!1 = !{}\n'
             '!2 = !{!3}\n!3 = !{i32 0, !"air.visible_function_table", !"air.location_index", i32 3, i32 1}\n')
     body = ("define void @k(%t addrspace(1)* %0, i32 %1) {\n"

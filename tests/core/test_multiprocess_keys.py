@@ -129,6 +129,7 @@ def test_summarize_keeps_strongest_tier_in_any_order():
 
 def test_diffexec_merge_never_downgrades(monkeypatch):
     import types
+
     from airlean import analyze
     from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
 
@@ -150,6 +151,7 @@ def test_diffexec_merge_keeps_the_findings_it_had(monkeypatch):
     """Stage D adds its findings; the findings it had are not merged with each other: the
     inter-dispatch launch-limit findings of one kernel (two launches, two limits) share a key."""
     import types
+
     from airlean import analyze
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
 
@@ -166,6 +168,7 @@ def test_diffexec_merge_keeps_the_findings_it_had(monkeypatch):
 
 def test_merge_picks_strongest_tier_then_smallest_witness_in_any_order():
     import itertools
+
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
     from airlean.findings import merge_findings
 
@@ -202,6 +205,7 @@ def test_shuffled_workers_give_byte_identical_reports(monkeypatch, tmp_path):
     """The interpreter's workers finish in any order, the report
     and the findings file do not change."""
     import itertools
+
     from airlean import analyze
     from airlean.cli import write_report
     from airlean.dispatch import DEFINITE, SUSPECT, Finding

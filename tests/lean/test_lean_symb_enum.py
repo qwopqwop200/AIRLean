@@ -80,8 +80,9 @@ def _fields(ans):
 
 def _lean(text):
     """symbenum's answer lines to the calls of `text`."""
-    from airlean import leanexe
     from conftest import lean_bin
+
+    from airlean import leanexe
     exe = lean_bin("symbenum") / "symbenum"
     # every join also row by row (Enum.lean's tables against the plain evaluation); a
     # difference panics, and LEAN_ABORT_ON_PANIC makes that a failure
@@ -172,8 +173,9 @@ check 7"""]
 
 def _replay(text):
     """Python's solver on the calls of `text` (terms built as written: bv's raw nodes)."""
-    from airlean.symb import solver
     from symb_ref import engine
+
+    from airlean.symb import solver
     ts, s = [], solver.Solver(solver.CONFLICTS, engine._symbcheck)
     for line in text.splitlines():
         k, *a = line.split()

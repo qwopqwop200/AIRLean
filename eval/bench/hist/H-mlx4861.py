@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4861 : sort/argsort of bool arrays on the GPU (single and multi block) must work and match numpy (PR's test_sort_bool)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

@@ -32,12 +32,26 @@ import warnings
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import NamedTuple, Optional
+from typing import NamedTuple
 
 from .dispatch import pid_of_origin
 from .errors import OK, TOOL, UNTRUSTED, ToolError
-from .recording import (COMPLETED, RecordingWarning, _icb_line, _read_meta, check_format, files, gaps,
-                        icb_ranges, iter_meta, meta_images, open_store, ran, read_lines, validity_reasons)
+from .recording import (
+    COMPLETED,
+    RecordingWarning,
+    _icb_line,
+    _read_meta,
+    check_format,
+    files,
+    gaps,
+    icb_ranges,
+    iter_meta,
+    meta_images,
+    open_store,
+    ran,
+    read_lines,
+    validity_reasons,
+)
 
 U64 = 1 << 64               # NSUInteger
 MAX_BYTES = 1 << 40         # 1 TiB: no Mac has that much memory, so no buffer is that large
@@ -96,7 +110,7 @@ def _str(v, cap: int = MAX_STR) -> bool:
 _B64 = re.compile(r"[A-Za-z0-9+/]*={0,2}")
 
 
-def _blob(v, what: str, out: list) -> Optional[int]:
+def _blob(v, what: str, out: list) -> int | None:
     """Decoded length of base64 field `v` (None: absent, or not base64, which is a problem),
     from the text alone: a snapshot is not decoded just to count its bytes."""
     if v is None:
@@ -108,7 +122,7 @@ def _blob(v, what: str, out: list) -> Optional[int]:
     return len(v) // 4 * 3 - (2 if v.endswith("==") else v.endswith("="))
 
 
-def _ref(v, what: str, out: list, blob_len) -> Optional[int]:
+def _ref(v, what: str, out: list, blob_len) -> int | None:
     """Length of the blob store record named by `v` (None, and a problem, when `v` is not a blob
     id or not in the store); blob_len(id) -> length or None."""
     if not (isinstance(v, str) and len(v) == 32 and all(c in "0123456789abcdef" for c in v)):
@@ -120,7 +134,7 @@ def _ref(v, what: str, out: list, blob_len) -> Optional[int]:
     return n
 
 
-def _blob_ref(bl, off, alloc, what: str, out: list, blob_len) -> Optional[int]:
+def _blob_ref(bl, off, alloc, what: str, out: list, blob_len) -> int | None:
     """Problems of a binding's {"blob": {"id", "start", "len"}}; the snapshot length from its
     offset `off` on (None: not well formed)."""
     if not (isinstance(bl, dict) and _size(bl.get("start")) and _size(bl.get("len"))):
@@ -138,7 +152,7 @@ def _blob_ref(bl, off, alloc, what: str, out: list, blob_len) -> Optional[int]:
     return start + n - off
 
 
-def _binding(b, what: str, out: list, blob_len=None) -> Optional[tuple]:
+def _binding(b, what: str, out: list, blob_len=None) -> tuple | None:
     """Problems of one binding into `out`; (index, length, data length, data_valid, offset,
     alloc_length, GPU copy) when it is well formed enough to count. blob_len: _ref's."""
     if not isinstance(b, dict):
@@ -316,8 +330,8 @@ def dispatch_problems(o: dict, blob_len=None) -> tuple[list, list]:
     return out, bindings
 
 
-def provenance(data_len: Optional[int], length: int, valid: bool, why: Optional[str],
-               gpu: Optional[tuple] = None) -> str:
+def provenance(data_len: int | None, length: int, valid: bool, why: str | None,
+               gpu: tuple | None = None) -> str:
     """Why a binding's snapshot is or is not exact (docs/recording-format.md#validation), from
     its data length, length and data_valid as written and the reader's validity_reasons: "not
     captured"; "stale when encoded" (one of the recorder's rules; it does not write which);
@@ -476,7 +490,7 @@ def _blob_lengths(rec: Path, r: Report):
         blobs = None
     sizes: dict = {}
 
-    def blob_len(h: str) -> Optional[int]:
+    def blob_len(h: str) -> int | None:
         if blobs is not None and h not in sizes:
             try:
                 sizes[h] = blobs.size(bytes.fromhex(h))
@@ -581,7 +595,7 @@ def _bytes(n: int) -> str:
     return ""
 
 
-def info(rec: str | Path, r: Optional[Report] = None) -> list[str]:
+def info(rec: str | Path, r: Report | None = None) -> list[str]:
     """`airlean rec info`: what the recording holds, as text lines. `r`: validate(rec), when
     already done."""
     rec = Path(rec)

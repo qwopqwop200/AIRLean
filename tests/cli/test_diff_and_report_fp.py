@@ -8,13 +8,14 @@ import tarfile
 import time
 import zipfile
 
+from test_diff import _doc, _finding
+from test_report_fp import _fake_export
+
 from airlean import analyze, cli, doctor, export
 from airlean.diff import diff_documents, format_diff, format_diff_markdown
 from airlean.dispatch import DEFINITE, Dispatch, Finding
 from airlean.errors import FINDINGS, OK
 from airlean.output import finding_fingerprint
-from test_diff import _doc, _finding
-from test_report_fp import _fake_export
 
 
 def test_diff_markdown_pr_comment_coverage_regression_and_stale_baseline(tmp_path, capsys):

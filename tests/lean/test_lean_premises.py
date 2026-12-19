@@ -9,16 +9,15 @@ import random
 import struct
 from pathlib import Path
 
+import leandiff
 import numpy as np
-import pytest
-
 import premises_ref as P
+import pytest
 import stage_d_ref as R
+
 from airlean import verdict
 from airlean.diffexec import DiffOptions, InterpRun, View
-from airlean.dispatch import BufferBinding, Dispatch, Finding, SUSPECT
-
-import leandiff
+from airlean.dispatch import SUSPECT, BufferBinding, Dispatch, Finding
 
 LEANDIFF = leandiff.corpus_dir()
 CORPUS = sorted(LEANDIFF.glob("*/kernel.ll"))

@@ -41,6 +41,7 @@ def test_helper_timeout_lets_check_stop_its_program(tmp_path):
     import os
     import subprocess
     import sys
+
     from airlean.kernel import _run
     mark = tmp_path / "stopped"
     stub = ("import signal, sys, time\n"
@@ -99,6 +100,7 @@ def test_mlx_helper_checks_one_call():
     if importlib.util.find_spec("mlx") is None:
         pytest.skip("mlx is not installed")
     import mlx.core as mx
+
     from airlean.kernel import metal_kernel
     k = metal_kernel(name="diff", input_names=["inp"], output_names=["out"], source=SOURCE)
     x = mx.arange(4096, dtype=mx.float32)
@@ -119,6 +121,7 @@ def test_torch_helper_checks_one_call():
     if importlib.util.find_spec("torch") is None:
         pytest.skip("torch is not installed")
     import torch
+
     from airlean.kernel import compile_shader
     lib = compile_shader(open(REPO / K).read())
     x = torch.arange(4096, dtype=torch.float32, device="mps")
@@ -217,6 +220,7 @@ def test_kernel_watch_prints_only_changed_findings_and_recovers_from_syntax_erro
     """I4: `airlean kernel --watch` prints only added/resolved findings after saves and survives
     mid-edit compile errors."""
     import io
+
     from airlean import analyze, kernel
 
     shader = tmp_path / "k.metal"

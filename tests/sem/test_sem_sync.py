@@ -8,16 +8,16 @@ another, so it must model the happens-before edges itself.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pytest
-
-from conftest import compile_test_kernel
 from air_ref.parse import load_kernel
-from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from conftest import compile_test_kernel
 from sem_ref import run_dispatch
+
+from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 
 pytestmark = pytest.mark.toolchain
 
@@ -25,12 +25,12 @@ KDIR = Path(__file__).parents[1] / "kernels"
 FENCE = Path(__file__).parents[2] / "corpus/mlx/mlx/backend/metal/kernels/fence.metal"
 
 
-@lru_cache(maxsize=None)
+@cache
 def _ll(src, std):
     return str(compile_test_kernel(src, std=std))
 
 
-@lru_cache(maxsize=None)
+@cache
 def module(kernel, src=KDIR / "sem_sync.metal", std="metal4.1"):
     return load_kernel(_ll(src, std), kernel)
 

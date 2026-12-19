@@ -2,12 +2,11 @@
 import types
 
 import pytest
+from forged import allow_forged, fault
 
 from airlean import analyze, cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
-from airlean.errors import (FINDINGS, OK, TOOL, UNTRUSTED, USAGE, RunStatus, ToolError, UsageError,
-                            exit_code)
-from forged import allow_forged, fault
+from airlean.errors import FINDINGS, OK, TOOL, UNTRUSTED, USAGE, RunStatus, ToolError, UsageError, exit_code
 
 
 def _f(tier):

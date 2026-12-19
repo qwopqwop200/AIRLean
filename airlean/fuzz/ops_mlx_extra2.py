@@ -45,9 +45,9 @@ from . import dtypes as D
 from . import gen as G
 from .core import Case, OpSpec
 from .opbase import acc_u, exact_check, float_check, mkcall, register
-from .tolerance import cmp_exact
 from .ops_mlx_extra import _case, _fdt
 from .ops_nn import ln_bound, ln_ref, norm_gen, norm_loose, rms_bound, rms_ref
+from .tolerance import cmp_exact
 
 FL = D.FLOATS
 LIB = "mlx"

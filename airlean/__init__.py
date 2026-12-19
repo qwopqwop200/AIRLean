@@ -1,4 +1,26 @@
 """AIRLean: a bug finder for Apple Metal GPU compute kernels (docs/usage.md)."""
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .analyze import Analysis as Analysis
+    from .analyze import Options as Options
+    from .analyze import run_pipeline as run_pipeline
+    from .api import Capture as Capture
+    from .api import NotRecordedError as NotRecordedError
+    from .api import capture as capture
+    from .api import check as check
+    from .dispatch import CONFIRMED as CONFIRMED
+    from .dispatch import DEFINITE as DEFINITE
+    from .dispatch import KINDS as KINDS
+    from .dispatch import SUSPECT as SUSPECT
+    from .dispatch import BufferBinding as BufferBinding
+    from .dispatch import Dispatch as Dispatch
+    from .dispatch import Finding as Finding
+    from .dispatch import load_jsonl as load_jsonl
+
+    __version__: str
 
 
 def _version() -> str:

@@ -12,7 +12,6 @@ import contextlib
 import os
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from . import leanexe, verdict
 from .dispatch import CONFIRMED, DEFINITE
@@ -21,7 +20,7 @@ from .errors import ToolError
 ENV = "AIRLEAN_SEAL_LOG"
 
 
-def active() -> Optional[str]:
+def active() -> str | None:
     """The active seal log path of this run, or None outside a seal session."""
     return os.environ.get(ENV) or None
 

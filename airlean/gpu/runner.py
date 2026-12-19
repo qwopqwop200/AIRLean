@@ -48,7 +48,8 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 from airlean.dispatch import Dispatch, stored
-from airlean.paths import GPU_CACHE as CACHE_DIR, GPU_TMP, REPO
+from airlean.paths import GPU_CACHE as CACHE_DIR
+from airlean.paths import GPU_TMP, REPO
 
 
 @dataclass
@@ -68,7 +69,7 @@ class GpuResult:
         return d
 
     @staticmethod
-    def from_dict(d: dict) -> "GpuResult":
+    def from_dict(d: dict) -> GpuResult:
         d = dict(d)
         d["buffers_out"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_out", {}).items()}
         d["buffers_before"] = {int(k): base64.b64decode(v) for k, v in d.get("buffers_before", {}).items()}
@@ -1175,6 +1176,7 @@ def _request(d: Dispatch, kind: str, payload, inputs: dict, timeout_s: float, va
                 "inputs": [[_wire_input_key(k), base64.b64encode(v).decode()] for k, v in inputs.items()],
                 "timeout_s": timeout_s, "validation": validation, "outputs": out_spec}
     import shutil
+
     from ..dispatch import DiskBytes, LazyBytes, active_content_store
     blob_dir.mkdir(parents=True, exist_ok=True)
     d_bare = copy.copy(d_clean)

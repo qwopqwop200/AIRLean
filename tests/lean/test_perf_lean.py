@@ -7,11 +7,11 @@ from unknown bytes."""
 import struct
 
 import pytest
+from perf_ref import perf_machine, run_interpreter
+from test_perf import FACT_SRC, _fact, _launch
 
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from airlean.hazard.access import run_access
-from perf_ref import perf_machine, run_interpreter
-from test_perf import FACT_SRC, _fact, _launch
 
 pytestmark = pytest.mark.toolchain
 

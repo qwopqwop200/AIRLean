@@ -10,9 +10,9 @@ import subprocess
 import sys
 
 import pytest
+from test_check_recall import run_cli
 
 from airlean.errors import FINDINGS, OK, TOOL, UNTRUSTED
-from test_check_recall import run_cli
 
 pytestmark = pytest.mark.gpu
 

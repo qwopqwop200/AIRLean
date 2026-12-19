@@ -21,14 +21,14 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-
 from air_ref.parse import load_kernel, parse_module
-from airlean.dispatch import BufferBinding, Dispatch
 from sem_ref import run_dispatch as _ref_run_dispatch
 from sem_ref.compile import make_icmp_fn, make_int_binop_closure, make_int_scalar_fn
 from sem_ref.layout import Layout
 from sem_ref.state import Bad
 from test_sem_ir import kinds, mod, out
+
+from airlean.dispatch import BufferBinding, Dispatch
 
 
 def run(body, n=4, inp=None, extra="", **kw):

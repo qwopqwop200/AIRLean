@@ -2,8 +2,6 @@
 Their tiers are Lean's (hazard.lean.decide, HazardRules.Launch)."""
 from __future__ import annotations
 
-from typing import Optional
-
 # MEASURED / DOCUMENTED (airlean/assumptions.py, docs/apple-gpu.md 6): threads per threadgroup,
 # the API's threadgroup memory limit, and the threadgroup memory that still works on M4
 from ..assumptions import MAX_THREADS_PER_THREADGROUP as DEVICE_MAX_THREADS
@@ -69,7 +67,7 @@ def launch_row(op, d: Dispatch) -> list:
             d.dispatch_kind in ("threads", "threadgroups"), static, _declared_tg_memory(d, static), op.n]
 
 
-def _declared_tg_memory(d: Dispatch, static: int) -> Optional[int]:
+def _declared_tg_memory(d: Dispatch, static: int) -> int | None:
     """Sum of the dynamic threadgroup memory lengths of the threadgroup arguments the kernel
     declares (Metal keeps lengths set for other indices as encoder state; Lean's AIR fact,
     bindings.declared_tg). None = unknown. The AIR is read only when all the lengths with

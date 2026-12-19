@@ -7,8 +7,8 @@ import json
 import os
 import platform
 from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
 
 from . import covcheck, errors, verdict
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch

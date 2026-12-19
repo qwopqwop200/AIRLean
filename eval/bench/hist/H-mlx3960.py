@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/3960 : sorted gather_mm with an expand_dims singleton row dim must use row stride K (PR's reproduction)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

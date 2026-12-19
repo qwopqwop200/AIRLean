@@ -6,8 +6,15 @@ import pytest
 
 from airlean import analyze, cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
-from airlean.findings import (cap_untested, gate_preview, INVARIANT, LEAN, TierInvariantError,
-                              guard_tiers, tier_violation)
+from airlean.findings import (
+    INVARIANT,
+    LEAN,
+    TierInvariantError,
+    cap_untested,
+    gate_preview,
+    guard_tiers,
+    tier_violation,
+)
 from airlean.paths import REPO
 
 
@@ -339,6 +346,7 @@ def test_preview_table_matches_docs_and_current_version_scheme():
     """Every previewTable entry uses the 0.1.0 public version scheme and appears in docs/findings.md
     with an explicit review target."""
     import re
+
     from airlean import verdict
     preview = verdict.ask([{"op": "tables"}])[0]["preview"]
     assert preview and all(v == "0.1.0" for v in preview.values())
@@ -437,7 +445,8 @@ def test_version_ranges_of_branch_releases():
     assert affected("2.15.0rc10", ("2.15.2",)) is True             # 2.15.0, not 2.15.10
     assert affected("0.33.0.dev20261210+b38ebf4", ("0.32.6",)) is False
     assert affected(None, fixed) is None and affected("2.15.1", ()) is True
-    from airlean.fuzz.triage import KNOWN_BUGS as FUZZ, _version_ok
+    from airlean.fuzz.triage import KNOWN_BUGS as FUZZ
+    from airlean.fuzz.triage import _version_ok
     n11 = next(kb for kb in FUZZ if kb.id == "N11")
     assert _version_ok(n11, "2.15.1") and not _version_ok(n11, "2.17.0.dev20261209")
 

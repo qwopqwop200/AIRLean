@@ -11,7 +11,6 @@ import pytest
 
 from airlean import coverage as C
 
-
 # --------------------------------------------------------------------------- name parsing
 
 @pytest.mark.parametrize("name,family,dtypes,variant", [
@@ -276,6 +275,7 @@ def test_headline_figures_come_from_the_committed_name_file():
     recorded = lines of the library, at most analysed = those not catalog-only."""
     import gzip
     import re
+
     from airlean.paths import REPO
     lines = gzip.decompress((REPO / "tests/data/coverage/coverage-exercised.txt.gz").read_bytes()).decode().splitlines()
     doc = (REPO / "docs/benchmark.md").read_text()

@@ -114,6 +114,7 @@ kernel void add_{k}(device uint* a [[buffer(0)]], uint i [[thread_position_in_gr
 def test_parallel_phase1_plain_isolate_false_matches_serial(tmp_path):
     """Multi-CB recording with intra-CB chaining under plain_isolate=False matches serial."""
     import sys
+
     from airlean.gpucheck import check_dispatches
     from airlean.hazard import events_path, load_traces
     from airlean.record.recorder import record

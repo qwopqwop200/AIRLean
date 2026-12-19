@@ -7,7 +7,6 @@ from __future__ import annotations
 import math
 import operator
 from fractions import Fraction
-from typing import Optional
 
 from airlean.dispatch import Dispatch
 
@@ -33,7 +32,7 @@ class Approx(float):
     __slots__ = ()
 
 
-def _q(v) -> Optional[Fraction]:
+def _q(v) -> Fraction | None:
     """The exact value of a float or Fraction; None when not finite."""
     if v.__class__ is Fraction:
         return v
@@ -77,7 +76,7 @@ def lost(x, s, kind: str) -> float:
     return 0.0 if ulps < _HALF else min(float(P[kind]), math.log2(ulps) + 1.0)
 
 
-def _kind(L, ty) -> Optional[tuple]:
+def _kind(L, ty) -> tuple | None:
     """(float kind, lanes) of type ty; None unless a float, half or bfloat scalar or vector."""
     from air_ref.ast import FloatType, VecType
     t = L.resolve(ty) if ty is not None else None
@@ -111,7 +110,7 @@ class _Site:
 class Shadow:
     """The hooks of one shadow-precision run (run_hooked's want and after)."""
 
-    def __init__(self, layout, bits: Optional[int] = None):
+    def __init__(self, layout, bits: int | None = None):
         self.L = layout
         self.bits = bits
         self.info = {}          # id(ins) -> (op, kind, lanes)
@@ -262,9 +261,10 @@ def nan_births(d: Dispatch, module, tgs="all", time_limit: float = 60.0) -> tupl
     {"line", "count", "thread", "operands", "result", "exact", "inst", "callee", "kind"}
     (exact: no operand depends on generated data). Stops after MAX_BIRTHS distinct lines."""
     from air_ref.ast import FloatType, VecType
-    from airlean.diffexec import _nonfinite
     from explain_reference import StopRun, run_hooked
     from sem_ref.state import is_tainted
+
+    from airlean.diffexec import _nonfinite
     births: dict = {}
 
     def after(fr, ins, dst, ops, r):
@@ -293,7 +293,7 @@ def nan_births(d: Dispatch, module, tgs="all", time_limit: float = 60.0) -> tupl
     return list(births.values()), notes
 
 
-def shadow_sites(module, d: Dispatch, *, bits: Optional[int] = None, tgs="auto",
+def shadow_sites(module, d: Dispatch, *, bits: int | None = None, tgs="auto",
                  time_limit: float = TIME_LIMIT) -> tuple:
     """(Shadow, notes): the former `precision.shadow_run` up to the sites it sent to nancheck
     (`Shadow.sites`)."""

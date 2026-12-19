@@ -9,16 +9,14 @@ from __future__ import annotations
 import dataclasses
 import json
 from pathlib import Path
-from typing import Optional
 
 from ..dispatch import Dispatch, stored
-
 
 _FACTS: dict = {}
 _PATHS: dict = {}
 
 
-def air_facts(ll, kernel: str, fcs=None) -> Optional[dict]:
+def air_facts(ll, kernel: str, fcs=None) -> dict | None:
     """hazardcheck's AIR facts of `kernel` in the AIR file `ll` (lean/AIRLean/Hazard/HazardAir.lean, of
     what the kernel uses of the file: lean/AIRLean/Hazard/HazardAirFile.lean): a dict with
     `forms_pointers`, `host_sync` and `modes` (the bindings' facts, or "!why"), or None when Lean
@@ -33,7 +31,7 @@ def _key(d: Dispatch) -> tuple:
     return code_id(d), d.kernel, json.dumps(d.function_constants or {}, sort_keys=True, default=str)
 
 
-def air_path(d: Dispatch) -> Optional[str]:
+def air_path(d: Dispatch) -> str | None:
     """The AIR file of launch d's kernel, which hazardcheck parses what the kernel uses of
     (lean/AIRLean/Hazard/HazardAirFile.lean), once per code, kernel and function constants; None when
     there is none."""
@@ -48,7 +46,7 @@ def air_path(d: Dispatch) -> Optional[str]:
     return _PATHS[key]
 
 
-def _air_facts(d: Dispatch) -> Optional[dict]:
+def _air_facts(d: Dispatch) -> dict | None:
     """air_facts of launch d's kernel with its function constants (None: unknown), once per
     code, kernel and function constants."""
     key = _key(d)
@@ -86,7 +84,7 @@ def line(d: Dispatch) -> dict:
                                resources=[bare(b) for b in d.resources]).to_dict()
 
 
-def untaint(ds: list, rec=None, peers: Optional[list] = None) -> int:
+def untaint(ds: list, rec=None, peers: list | None = None) -> int:
     """Make the GPU copies of `ds` read with "unordered" (recording.apply_gpu_snapshots) exact
     where Lean finds that none of the dispatches that may have run in between may write their
     bytes (hazardcheck `untaint`, HazardBind.untaint, `untaint_disjoint`): a binding keeps the
@@ -126,7 +124,7 @@ def untaint(ds: list, rec=None, peers: Optional[list] = None) -> int:
     return n
 
 
-def _binding_modes(d: Dispatch) -> Optional[tuple]:
+def _binding_modes(d: Dispatch) -> tuple | None:
     """(read-only binding indices, declared buffer binding indices, unused binding indices,
     can the kernel form a pointer from data?, binding indices declared read-only, buffer binding
     index -> element type name) of the kernel, from the AIR without running it (read-only: AIR
@@ -152,7 +150,7 @@ def host_sync(d: Dispatch) -> bool:
     return f is None or f["host_sync"]
 
 
-def declared_tg(d: Dispatch) -> Optional[set]:
+def declared_tg(d: Dispatch) -> set | None:
     """The threadgroup argument indices the kernel declares and uses; None when unknown."""
     f = _air_facts(d)
     m = f and f["modes"]
@@ -169,7 +167,7 @@ def _forms_pointers(ll, kernel: str) -> bool:
     return f is None or f["forms_pointers"]
 
 
-def kernel_extents(rec, notes: Optional[list] = None) -> dict:
+def kernel_extents(rec, notes: list | None = None) -> dict:
     """{byte offset of a line of recording rec: [(position, index, lo, hi)]}: the bindings of
     `mx.fast.metal_kernel` launches that get the extent of the array passed for their parameter
     ("kernel-arg"), as Lean reads them from the pyhook's call marks (hazardcheck

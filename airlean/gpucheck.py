@@ -28,10 +28,9 @@ import re
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from . import verdict
-from .dispatch import CONFIRMED, LazyBytes, SUSPECT, Dispatch, Finding, stored
+from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding, LazyBytes, stored
 
 _VAL_RE = re.compile(
     r"Invalid (load|store|atomic[a-z ]*) in '([a-z]+)'(?: or '([a-z]+)')? address space at "
@@ -89,7 +88,7 @@ def _parse_validation(msgs: list) -> list:
     return out
 
 
-def frame_src(d: Dispatch, frame: Optional[str]) -> str:
+def frame_src(d: Dispatch, frame: str | None) -> str:
     """Finding.src of a GPU stack frame ("* frame #0: k() - utils.h:545:14"): for runtime
     source, the line of the recorded source it names (MLX pastes headers in with `#line`
     directives, so the frame's file and line are those directives' numbering), in the Python
@@ -149,7 +148,7 @@ def validation_kinds(msgs: list) -> list:
     return [finding_kind(v["op"]) for v in _parse_validation(msgs) or [_UNPARSED]]
 
 
-def _ll_of(d: Dispatch) -> Optional[str]:
+def _ll_of(d: Dispatch) -> str | None:
     """The `.ll` file of the code d runs (including statically linked functions when present),
     None when there is none (verdictcheck then takes its atomics as not known)."""
     from .errors import ToolError
@@ -166,7 +165,7 @@ def _ll_of(d: Dispatch) -> Optional[str]:
     return None if p is None else str(p)
 
 
-def _atomics(ll: Optional[str]) -> Optional[bool]:
+def _atomics(ll: str | None) -> bool | None:
     """Whether the module at `ll` may use atomics, read by verdictcheck from the AIR
     (AirFacts.atomicsOf: None when not all of its code is in the module, a linked or external
     function, or the Lean parser rejects it)."""
@@ -188,14 +187,14 @@ class Chained:
     __slots__ = ("data", "lo", "_size", "_ro", "_ro_off")
 
     def __init__(self, size: int):
-        self.data: Optional[bytearray] = bytearray(size)
+        self.data: bytearray | None = bytearray(size)
         self.lo = size
         self._size = size
         self._ro = None
         self._ro_off = 0
 
     @classmethod
-    def from_readonly(cls, size: int, offset: int, ref) -> "Chained":
+    def from_readonly(cls, size: int, offset: int, ref) -> Chained:
         st = cls.__new__(cls)
         st.data = None
         st.lo = offset
@@ -224,7 +223,7 @@ class Chained:
         """Bytes [a, b) are all known."""
         return self.lo <= a and b <= self._size
 
-    def read(self, a: int, b: int) -> Optional[bytes]:
+    def read(self, a: int, b: int) -> bytes | None:
         """Bytes [a, b), or None if any of them is unknown."""
         if not self.has(a, b):
             return None
@@ -250,7 +249,7 @@ class Chained:
         return True
 
 
-def blits_before(events: Optional[dict]) -> dict:
+def blits_before(events: dict | None) -> dict:
     """(pid, epoch, seq) -> (seq of the image's previous dispatch event or None, the blits
     encoded since it as hazard.Op, the dispatch's event number n, its command buffer), from the
     ordering trace (hazard.load_traces). A dispatch is left out when an event line between it
@@ -273,8 +272,8 @@ def blits_before(events: Optional[dict]) -> dict:
     return out
 
 
-def chain_to(state: dict, d: Dispatch, prev: Optional[tuple], before: dict,
-             events: Optional[dict]) -> None:
+def chain_to(state: dict, d: Dispatch, prev: tuple | None, before: dict,
+             events: dict | None) -> None:
     """Bring `state` (Chained per (pid, epoch, command_buffer, buffer_id)) to the moment d runs.
     prev: key of the dispatch chained before d; before: blits_before(events). If an ordering
     event of d's image between prev and d is missing (a lost line, no events file), what ran is
@@ -504,7 +503,7 @@ def _patched_bytes_before(d: Dispatch) -> dict:
     return out
 
 
-def _masked(data: Optional[bytes], spans) -> Optional[bytes]:
+def _masked(data: bytes | None, spans) -> bytes | None:
     """`data` with the byte ranges `spans` zeroed."""
     if data is None or not spans:
         return data
@@ -561,7 +560,7 @@ def _may_form_pointers(d: Dispatch) -> bool:
     return m is None or bool(m[3])
 
 
-def _writable_indices(d: Dispatch, code=None) -> Optional[set[int]]:
+def _writable_indices(d: Dispatch, code=None) -> set[int] | None:
     """Binding indices of `d` that the kernel may modify (or alias a writable buffer), from
     Lean's `HazardAir` binding modes; None when unknown (read back every binding conservatively)."""
     if code is not None or (d.extra or {}).get("textures") or (d.extra or {}).get("linked_functions"):
@@ -609,7 +608,7 @@ def _producer_uses_atomics(d: Dispatch, code=None) -> bool:
     return False
 
 
-def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: Optional[set[int]]) -> None:
+def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: set[int] | None) -> None:
     """Update `state` after a successful exact plain replay. Provably read-only bindings that
     skipped GPU readback keep their existing chained entry or store a copy-on-write snapshot ref."""
     out_before = getattr(plain, "buffers_before", None) or {}
@@ -646,7 +645,7 @@ def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: Optio
 _APPLIED: dict = {}      # (kernel, AIR text hash, fixup indices) -> how each is applied
 
 
-def applied_fixups(fixups, text: str, kernel: str) -> Optional[list]:
+def applied_fixups(fixups, text: str, kernel: str) -> list | None:
     """(fixup, how) for each recorded pointer fixup stage B's setup applies ("taint", "raw" or
     "exact", by the element type of the binding holding it; verdictcheck `fixups`,
     lean/AIRLean/Verdict/Fixups.lean); the others are data that only looks like a GPU address.
@@ -695,7 +694,7 @@ def validation_reports(d: Dispatch, val, exact: bool) -> list:
     return verdict.decide(f"stage A's validation reports of {d.kernel}", req)["reports"]
 
 
-def nondet_tier(det: dict, ll: Optional[str], kernel: str = "") -> str:
+def nondet_tier(det: dict, ll: str | None, kernel: str = "") -> str:
     """The tier of a nondeterminism race (details of the finding check_dispatches made: on exact
     inputs, the plain run ok, buffers that differed): CONFIRMED when the kernel's AIR `ll` uses no
     atomics (read by verdictcheck from the file, AirFacts.atomicsOf) and the replay rewrote no
@@ -771,7 +770,7 @@ def validation_findings(d: Dispatch, val, exact: bool, plain_status: str = "ok")
     return out
 
 
-def _cb_waves(ordered: list, events: Optional[dict] = None) -> list[list]:
+def _cb_waves(ordered: list, events: dict | None = None) -> list[list]:
     """Partition recording-ordered dispatches into contiguous waves whose command buffers
     `(pid, epoch, command_buffer)` do not overlap across wave boundaries.
 
@@ -819,12 +818,12 @@ def _cb_waves(ordered: list, events: Optional[dict] = None) -> list[list]:
 
 
 def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int = 0,
-                     only: Optional[set] = None, code_for=None,
+                     only: set | None = None, code_for=None,
                      dedupe: bool = True, plain_isolate: bool = True,
                      keep_outputs: bool = False, validate: bool = True,
-                     workers: Optional[int] = None,
-                     events: Optional[dict] = None, keep=None, store=None,
-                     deadline: Optional[float] = None, progress=None) -> list:
+                     workers: int | None = None,
+                     events: dict | None = None, keep=None, store=None,
+                     deadline: float | None = None, progress=None) -> list:
     """code_for(d) -> path of .ll/.metal/.metallib to run instead of the recorded code.
     events: the recording's ordering trace (hazard.load_traces); None: nothing is chained.
     only: Dispatch.key() of the launches to validate; the others only run plainly, for chaining
@@ -864,7 +863,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     consumed_chain: set[tuple] = set()
     cb_fault_seq: dict[tuple, int] = {}
 
-    def put(chk: GpuCheck, k: Optional[int] = None) -> None:
+    def put(chk: GpuCheck, k: int | None = None) -> None:
         if k is None:
             k = len(slots)
             slots.append(chk)
@@ -916,6 +915,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     import concurrent.futures as cf
     import time
+
     from .errors import ToolError
     from .gpu.runner import GpuResult
     stage_cb = getattr(progress, "stage", None) if progress is not None else None
@@ -1014,7 +1014,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
             return True, None
         return writable, writable
 
-    def run_wave_plain(wave: list, prev_key: Optional[tuple]) -> list:
+    def run_wave_plain(wave: list, prev_key: tuple | None) -> list:
         """Run phase-1 plain chaining for one independent command-buffer wave."""
         wstate: dict = {}
         wprev = prev_key
@@ -1278,7 +1278,7 @@ FILL_A, FILL_B = 0xA5, 0x5A
 FILL_MAX_PAD = 1 << 24          # extend a buffer by at most 16 MiB
 
 
-def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool) -> Optional[dict]:
+def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool) -> dict | None:
     """verdictcheck's `fill` request (Verdict.fill) for binding `index` of d, without runs."""
     b = d.buffer(index)
     if b is None:
@@ -1297,12 +1297,13 @@ def fill_applies(d: Dispatch, index: int, offset: int, nbytes: int) -> bool:
 
 
 def neighbour_fill(d: Dispatch, index: int, offset: int, nbytes: int, write: bool,
-                   timeout_s: float = 60) -> Optional[dict]:
+                   timeout_s: float = 60) -> dict | None:
     """Whether the GPU accessed bytes [offset, offset + nbytes) after the start of binding
     `index` of d, which lie past the end of its MTLBuffer: {"observed": bool, ...}, or None when
     the check does not apply (the bytes are not past the end, the binding's bytes are not all
     known, the extension would be too large) or a run failed. d must carry the exact inputs."""
     import dataclasses
+
     from .gpu.runner import run_on_gpu
     d = replay_view(d)[0]
     req = _fill_request(d, index, offset, nbytes, write)
@@ -1370,6 +1371,7 @@ def guard_findings(d: Dispatch, inputs: dict, timeout_s: float = 60, isolate: bo
     targets get no guard), more than GUARD_MAX bytes bound, a run that failed."""
     import dataclasses
     import hashlib
+
     from .gpu.runner import run_on_gpu
     if d.pointer_fixups or d.resources:
         return []
@@ -1436,6 +1438,7 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
     interpreter runs on the real data instead of generated (tainted) data. The bindings hold
     the inputs as SharedBytes: reading them gives bytes, holding them copies nothing."""
     import copy
+
     from .dispatch import LazyBytes, SharedBytes
     resolved_indirect = (d.dispatch_kind == "indirect"
                          and chk.dispatch.dispatch_kind in ("threads", "threadgroups"))
@@ -1506,6 +1509,7 @@ class ValidationWorker:
     def _start(self):
         import subprocess
         import sys
+
         from .gpu.runner import REPO, VALIDATION_ENV, worker_env
         env = worker_env()
         for k in VALIDATION_ENV:
@@ -1532,6 +1536,7 @@ class ValidationWorker:
         import select
         import tempfile
         import time
+
         from .gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
         try:
             kind, payload = resolve_code(d, code)
@@ -1606,6 +1611,7 @@ class ValidationWorker:
         import select
         import tempfile
         import time
+
         from .gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
 
         results: list = [None] * len(jobs)
@@ -1754,6 +1760,7 @@ def _val_worker_main() -> int:
     import sys
     import threading
     import time
+
     from .gpu.runner import _execute_request, _metal
     # capture our own fd 2 (where the validation layer writes)
     rfd, wfd = os.pipe()

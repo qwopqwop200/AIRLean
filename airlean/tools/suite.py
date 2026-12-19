@@ -9,8 +9,8 @@ Both return a RunStatus: a test file that could not be recorded is a tool failur
 from __future__ import annotations
 
 import json
-import sys
 import os
+import sys
 import time
 from collections import Counter
 from pathlib import Path

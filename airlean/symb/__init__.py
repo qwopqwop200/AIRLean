@@ -14,8 +14,7 @@ SUSPECT = symbolic hit not reproduced, with the reason), verdict in
 {'violation-confirmed', 'safe-for-this-launch', 'incomplete'}, stats.
 See docs/symbolic.md.
 """
-from .check import (SymbResult, SymSpec, check_all_threads, check_symbolic_sizes, concretize,
-                    symbolic_stage)
+from .check import SymbResult, SymSpec, check_all_threads, check_symbolic_sizes, concretize, symbolic_stage
 
 __all__ = ["check_all_threads", "check_symbolic_sizes", "symbolic_stage", "SymbResult",
            "SymSpec", "concretize"]

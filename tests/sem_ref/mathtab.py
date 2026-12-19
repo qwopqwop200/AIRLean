@@ -13,11 +13,23 @@ import math
 from pathlib import Path
 
 from airlean.gpu import mathtab as _gpu
-from airlean.gpu.mathtab import (EXP2_AT, F32_FNS, HALF_AT, HALF_FNS, LOG2_10, LOG2E,  # noqa: F401
-                                 MAGIC, N16, N23, RSQ_AT, SIZE, _pack2)
+from airlean.gpu.mathtab import (  # noqa: F401
+    EXP2_AT,
+    F32_FNS,
+    HALF_AT,
+    HALF_FNS,
+    LOG2_10,
+    LOG2E,
+    MAGIC,
+    N16,
+    N23,
+    RSQ_AT,
+    SIZE,
+    _pack2,
+)
 
-from .layout import f16_bits, f16_from_bits, f32_bits, f32_from_bits
 from . import fp
+from .layout import f16_bits, f16_from_bits, f32_bits, f32_from_bits
 
 
 def rsqrt_ref(p: int, m: int) -> int:

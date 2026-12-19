@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import parse_module
+
 from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.runopts import SemOptions
@@ -1764,6 +1764,7 @@ def test_llvm_minimum_maximum_nearbyint_roundeven_powi_buggy_and_fixed(tmp_path)
     import json
 
     from air_ref import air_file
+
     from airlean import leanstageb, verify
 
     decls = (

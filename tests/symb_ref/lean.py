@@ -18,8 +18,8 @@ import json
 import tempfile
 from pathlib import Path
 
-from airlean.symb import bv
 from airlean import leanexe
+from airlean.symb import bv
 from airlean.symb.lean import Mismatch, _mismatch, run  # noqa: F401
 
 TIMEOUT = 20            # seconds of CaDiCaL per query of a finding
@@ -35,8 +35,9 @@ def require() -> None:
 
 def _search(cs):
     """The search's answer (solver.py) to the conjunction of cs: 'sat', 'unsat' or 'unknown'."""
-    from .engine import _symbcheck
     from airlean.symb.solver import Solver
+
+    from .engine import _symbcheck
     s = Solver(run=_symbcheck)
     return s.check(bv.And(*cs))[0]
 

@@ -11,11 +11,10 @@ from __future__ import annotations
 import hashlib
 import re
 from pathlib import Path
-from typing import Optional
 
 from airlean.dispatch import DEFINITE, Dispatch
 from airlean.verdict import jsonable
-from airlean.verify import (REFUTED, SCHEMA, UNCHECKED, VERIFIED, _renamed, _sha, input_hashes)
+from airlean.verify import REFUTED, SCHEMA, UNCHECKED, VERIFIED, _renamed, _sha, input_hashes
 
 READS = (1, 2)              # versions verify reads
 
@@ -26,7 +25,7 @@ def _rename_of(d: Dispatch) -> str:
 
 
 
-def _launch_ok(cert: dict, d: Dispatch) -> Optional[str]:
+def _launch_ok(cert: dict, d: Dispatch) -> str | None:
     from airlean.pipeline import code_id
     c = cert["dispatch"]
     have = {"kernel": d.kernel, "code": code_id(d), "kind": d.dispatch_kind, "grid": list(d.grid),
@@ -35,7 +34,7 @@ def _launch_ok(cert: dict, d: Dispatch) -> Optional[str]:
     return f"the recorded launch differs in {', '.join(bad)}" if bad else None
 
 
-def _thread_in_grid(d: Dispatch, t) -> Optional[str]:
+def _thread_in_grid(d: Dispatch, t) -> str | None:
     """Why witness thread t = (threadgroup, thread) is not a thread of launch d, or None."""
     try:
         tg, tid = ([int(x) for x in v] for v in t)
@@ -52,7 +51,7 @@ def _thread_in_grid(d: Dispatch, t) -> Optional[str]:
     return None
 
 
-def _fact_ok(cert: dict, d: Dispatch) -> Optional[str]:
+def _fact_ok(cert: dict, d: Dispatch) -> str | None:
     """Checks of the fact that need no interpreter: an out-of-bounds access lies outside a size
     the recording gives its binding; a launch over 2^32-1 threads along an axis has one."""
     f = cert["finding"]
@@ -170,8 +169,9 @@ def verify(cert: dict, rec=None, *, gpu: bool = True, time_limit: float = 120) -
     if [(x["index"], x["sha256"], x["before_sha256"]) for x in got] != \
             [(x["index"], x["sha256"], x["before_sha256"]) for x in cert["inputs"]]:
         return UNCHECKED, "the input bytes differ from the certificate's"
-    from airlean.pipeline import analyze_dispatch, ll_for_dispatch
     from sem_ref import SemOptions
+
+    from airlean.pipeline import analyze_dispatch, ll_for_dispatch
     ll, how = ll_for_dispatch(d, None)
     if ll is None:
         return UNCHECKED, f"no AIR for the kernel: {how}"

@@ -28,7 +28,6 @@ from pathlib import Path
 import pytest
 from conftest import lean_bin
 
-
 LEAN = Path(__file__).resolve().parents[2] / "lean"
 
 
@@ -70,6 +69,7 @@ def test_lean_check_disagreements(accesscheck, tmp_path):
     and thread 1 reads bytes 2-3 of word 0 (no shared byte): a race claimed there is wrong.
     Thread 0 writes and thread 1 reads byte 4 (word 1): a pair the interpreter must compare."""
     from types import SimpleNamespace as NS
+
     from leancheck import _Log
     a = NS(name="buf", sbase=0)
     rows = [[0, 0, 3, 7, 0, 2, "w", "0102", 0], [0, 0, 3, 7, 2, 2, "r", "-", 1],
@@ -226,9 +226,10 @@ def test_sum_mean_bounds_cover_lean(d):
     """`sum_python` and `mean_bound`: ops_reduce.sum_bound covers the proved error for every n
     (sum: (n - 1) u sum|x|; mean: (n u + (n - 1) u^2) sum|x| / n), with no condition on n u."""
     import numpy as np
+
     from airlean.fuzz import gen as G
-    from airlean.fuzz.ops_reduce import sum_bound
     from airlean.fuzz.opbase import acc_u
+    from airlean.fuzz.ops_reduce import sum_bound
     u = F(acc_u(d))
     for n in sorted(set(G.REDUCE_N)):
         x = _pm_ones(n)
@@ -245,8 +246,9 @@ def test_cumsum_bound_covers_lean(d):
     """Each scan output is a sum over its own prefix (`sum_python` with that prefix's length):
     ops_reduce.cumsum_bound covers it per output, inclusive / exclusive, forward / reverse."""
     import numpy as np
-    from airlean.fuzz.ops_reduce import cumsum_bound
+
     from airlean.fuzz.opbase import acc_u
+    from airlean.fuzz.ops_reduce import cumsum_bound
     u = F(acc_u(d))
     x = _pm_ones(257)
     for rev in (False, True):
@@ -267,6 +269,7 @@ def test_matmul_bound_covers_lean(d):
     the generators use, with no condition on K u; conv_bound uses the same coefficient
     (`bounds_gen.dot_coef`) with one more term for the bias."""
     import numpy as np
+
     from airlean.fuzz.bounds_gen import dot_coef
     from airlean.fuzz.opbase import acc_u
     from airlean.fuzz.ops_linalg import MM, mm_bound
@@ -288,9 +291,10 @@ def test_norm_bound_covers_lean(d):
     accumulator cases (u, or u / 2 then the output rounding) are covered by
     ops_reduce.norm_bound, up to its float64 evaluation; ord 1 is `sum_python`."""
     import numpy as np
+
     from airlean.fuzz import gen as G
-    from airlean.fuzz.ops_reduce import norm_bound
     from airlean.fuzz.opbase import acc_u
+    from airlean.fuzz.ops_reduce import norm_bound
     u = F(acc_u(d))
 
     def rel(ua, fin):
@@ -327,9 +331,10 @@ def test_qmm_bound_covers_lean(d):
     ops_misc.qmm_bound covers every m, both accumulator cases, and computes A' from the packed
     weights (weights with w = s q + b = 0 still get a bound)."""
     import numpy as np
+
+    from airlean.fuzz.core import Case
     from airlean.fuzz.opbase import acc_u
     from airlean.fuzz.ops_misc import qmm_bound, unpack_q
-    from airlean.fuzz.core import Case
     u = F(acc_u(d))
     rng = np.random.default_rng(0)
     for bits, gs, K in ((4, 32, 32), (3, 64, 128), (8, 128, 384)):
@@ -361,6 +366,7 @@ def test_qmm_cancelling_group_is_covered():
     weights. MLX's s * sum(x q) + b * sum(x) (simulated in float32) cancels after rounding; its
     error exceeds the old (K + 4) u sum|x w| + 4 ulp but not the bound in A'."""
     import numpy as np
+
     from airlean.fuzz import dtypes as D
     from airlean.fuzz.core import Case
     from airlean.fuzz.ops_misc import qmm_bound
@@ -412,6 +418,7 @@ def test_var_bound_covers_lean(d):
     the unproved bound for updating algorithms, which alone did not cover float16 for n >= 18374
     and bfloat16 for n >= 2246)."""
     import numpy as np
+
     from airlean.fuzz import gen as G
     from airlean.fuzz.opbase import acc_u
     from airlean.fuzz.ops_reduce import var_bound
@@ -449,7 +456,9 @@ def test_softmax_lse_bounds_cover_lean(d):
     1 <= S' <= (1 + (n - 1) u) G (`rescaled_range`, `add_ge`) also bounds softmax, and keeps the
     bounds finite without beta < 1."""
     import math
+
     import numpy as np
+
     from airlean.fuzz.opbase import acc_u
     from airlean.fuzz.ops_nn import log_softmax_bound, softmax_bound
     from airlean.fuzz.ops_reduce import lse_bound
@@ -493,7 +502,9 @@ def test_norm_kernel_bounds_cover_lean(d, lib):
     `mean_bound`, d' = x - m', `var_bound`, + eps, `rsqrt_rel`, `mul_err`, two roundings, w z and
     + b (`round_out`). MLX accumulates in float32 (ops_nn._norm_u)."""
     import math
+
     import numpy as np
+
     from airlean.fuzz.core import Case
     from airlean.fuzz.opbase import acc_u
     from airlean.fuzz.ops_nn import ln_bound, rms_bound
@@ -548,10 +559,11 @@ def test_addmm_and_masked_bounds_cover_lean(d):
     w = (1 + u)^3 - 1 (`total`) and two `round_out`s (bounds_gen.masked_coef); segmented and
     gather matmuls are plain dot products (`dot_bound`)."""
     import numpy as np
+
+    from airlean.fuzz.bounds_gen import masked_coef
     from airlean.fuzz.core import Case
     from airlean.fuzz.opbase import acc_u
     from airlean.fuzz.ops_linalg import MM, mm_bound
-    from airlean.fuzz.bounds_gen import masked_coef
     u = F(acc_u(d))
     k = (1 + u) ** 3 - 1
     for K in MM + [4608]:
@@ -598,6 +610,7 @@ def test_bounds_gen_encloses_lean(boundsgen):
     import inspect
 
     import numpy as np
+
     from airlean.fuzz import bounds_gen as bg
     fns = [(n, f) for n, f in vars(bg).items()
            if inspect.isfunction(f) and f.__module__ == bg.__name__ and not n.startswith("_")]
@@ -680,6 +693,7 @@ def test_python_names_cited_by_the_proofs_exist():
     code that exists (a function, method, field, attribute or module constant), and cited paths
     exist."""
     import re
+
     import airlean.hazard as hz
     bad = []
     for where, tok in _cited():

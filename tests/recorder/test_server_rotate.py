@@ -152,6 +152,7 @@ def test_recorder_truncates_torn_trailing_line_before_appending(tmp_path: Path):
 def test_rotated_note_is_recorded_in_meta_images_and_coverage_notes(tmp_path: Path):
     """R2: a `{"phase":"note","what":"rotated","path":...}` line is treated like `airlean:rotated`."""
     import json
+
     from airlean import recording
 
     rec = tmp_path / "seg0.jsonl"

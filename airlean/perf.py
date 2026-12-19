@@ -32,7 +32,6 @@ import statistics
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from .dispatch import Dispatch
 from .errors import ToolError
@@ -49,7 +48,7 @@ class PerfNote:
     kernel: str
     quantity: dict              # what was measured or counted, with units in the key names
     method: str                 # how
-    seq: Optional[int] = None   # the launch it was measured on
+    seq: int | None = None   # the launch it was measured on
     pid: int = 0
     coverage: str = ""          # what part of the work the numbers cover
     extra: dict = field(default_factory=dict)
@@ -226,7 +225,7 @@ def diff(old_path: Path | str, new_path: Path | str) -> dict:
     }
 
 
-def format_diff(res: dict, old_label: Optional[str] = None, new_label: Optional[str] = None) -> list[str]:
+def format_diff(res: dict, old_label: str | None = None, new_label: str | None = None) -> list[str]:
     """Human-readable factual perf diff lines (never tiered, always exit 0)."""
     out = [
         "performance diff (facts, not findings: no tier, no effect on the exit status)",
@@ -343,7 +342,7 @@ def section(notes: list, skipped: list) -> list:
 
 # --------------------------------------------------------------------------- timing
 
-def _job(d: Dispatch, blob_dir: Optional[Path] = None, subdir: Optional[str] = None) -> dict:
+def _job(d: Dispatch, blob_dir: Path | None = None, subdir: str | None = None) -> dict:
     """A runner request for `d`: its code, its recorded inputs, no validation, no outputs.
     When `blob_dir` is given, snapshots are passed as zero-copy binary files instead of base64."""
     from .gpu.runner import _request, resolve_code
@@ -416,14 +415,14 @@ def _time_batch(ds: list) -> list:
 
 # --------------------------------------------------------------------------- Xcode GPU trace
 
-def gputrace(rec, seq: int, out=None, *, pid: Optional[int] = None, log=print) -> Path:
+def gputrace(rec, seq: int, out=None, *, pid: int | None = None, log=print) -> Path:
     """Replay launch `seq` of recording `rec` (its exact inputs, validation off) inside
     MTLCaptureManager and write a `.gputrace` document for Xcode (default
     out/results/gputrace/<kernel>-<seq>.gputrace). Returns its path."""
+    from .errors import UsageError
     from .export import exact_inputs, launch
     from .gpu.runner import run_worker, worker_env
     from .recording import read_without_snapshots
-    from .errors import UsageError
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     if "(unsupported)" in (d.origin or ""):
@@ -597,6 +596,7 @@ def _dead_writes(t, order: dict, cb: int, ops: list, uid: int, accs: dict, dmap:
     the buffer (blits: their ranges) and the order of every two of them (`order`: (n_a, n_b,
     uid) -> Lean's answer, hazard.lean.ordered)."""
     import tempfile
+
     from .hazard.access import _blit_access, write_side
     size = int((t.buffers.get(uid) or {}).get("len") or 0)
     mine = [op for op in ops if uid in op.bufs]
@@ -630,6 +630,7 @@ def _noop(d: Dispatch, acc) -> list:
     (hazardcheck `perf_noop`, lean/AIRLean/Access/PerfWrites.lean `noopBytes`) from the access set of
     every buffer the launch wrote or accessed atomically and the bytes it saw before it ran."""
     import tempfile
+
     from .hazard.access import _input_bytes, write_input, write_side
     bids = sorted(set(acc.writes) | set(acc.atomics))
     if not bids:
@@ -682,16 +683,17 @@ def _access_notes(lines: dict, kernels: dict) -> list:
 
 # --------------------------------------------------------------------------- worker process
 
-def _job_blob_dir(job: dict, base_dir: Optional[Path]) -> Optional[Path]:
+def _job_blob_dir(job: dict, base_dir: Path | None) -> Path | None:
     if base_dir is None:
         return None
     sub = job.get("_blob_subdir")
     return (base_dir / sub) if sub else base_dir
 
 
-def _capture(job: dict, path: str, blob_dir: Optional[Path] = None) -> dict:
+def _capture(job: dict, path: str, blob_dir: Path | None = None) -> dict:
     """Run `job` (a runner request) inside a GPU capture written to `path`."""
     from Foundation import NSURL
+
     from .gpu.runner import _execute_request, _metal
     st = _metal()
     Metal = st["Metal"]

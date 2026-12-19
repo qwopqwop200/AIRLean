@@ -20,7 +20,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from ..errors import exit_code
 from ..paths import OUT
@@ -66,7 +65,7 @@ def classify_cubecl_kernel(name: str) -> str:
 def build_cargo_test_binaries(
     crate_dir: str | Path,
     *,
-    package: Optional[str] = None,
+    package: str | None = None,
     features: str = "metal",
     release: bool = True,
     timeout: float = 900.0,

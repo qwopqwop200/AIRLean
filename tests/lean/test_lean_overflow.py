@@ -9,16 +9,16 @@ the buffer is DEFINITE.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import pytest
+from air_ref import air_file
+from air_ref.parse import load_kernel
 from conftest import lean_bin
 
-from air_ref import air_file
 from airlean import airinfo, overflow
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.errors import ToolError
 
 
@@ -52,7 +52,7 @@ def exe() -> Path:
     return lean_bin("overflowcheck") / "overflowcheck"
 
 
-@lru_cache(maxsize=None)
+@cache
 def _ll() -> str:
     return str(compile_metal(SRC))
 
@@ -169,9 +169,8 @@ def test_recorded_unknown_function_constant_is_data(exe):
     """umax(fc - 1, 100) wraps only for fc = 0. A recorded launch whose function constant value is
     unknown must not pick one: the wrap the model finds is tainted, never DEFINITE (it was, with
     the model's default 0, although fc = 7 makes the access clean)."""
-    from test_sem_ir import DL
-
     from air_ref.parse import parse_module
+    from test_sem_ir import DL
     m = parse_module(DL + FC_AIR, "fc.ll")
     launch = _launch({}, [64, 1, 1], [1, 1, 1])
 

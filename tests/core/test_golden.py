@@ -10,9 +10,8 @@ from __future__ import annotations
 
 import os
 
-import pytest
-
 import golden_cases as G
+import pytest
 
 pytestmark = pytest.mark.golden
 

@@ -10,8 +10,9 @@ import random
 
 import pytest
 import tables_ref as ref
-from airlean import verdict
 from air_ref.ast import Unsupported
+
+from airlean import verdict
 
 pytestmark = pytest.mark.lean
 GET = ref.GET
@@ -146,8 +147,9 @@ def test_lean_devirt_check_is_the_pythons(cases=600):
 
 @pytest.mark.toolchain
 def test_lean_devirtualize_is_the_pythons_on_compiled_kernels():
-    from airlean.air.compile import compile_metal
     from test_visible_calls import PTR
+
+    from airlean.air.compile import compile_metal
     text = compile_metal(text=PTR).read_text()
     rng = random.Random(7)
     reqs, want = [], []

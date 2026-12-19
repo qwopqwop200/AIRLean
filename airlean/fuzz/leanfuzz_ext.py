@@ -15,7 +15,6 @@ from . import dtypes as D
 from .leanfuzz import _bcast_pick, _row, hx, hxs, vals
 from .leanfuzz_move import _eff_odt, _enc1
 
-
 # ----------------------------------------------------------------------------- unary / binary / ternary
 
 def _unary(case, x, i, w, out):

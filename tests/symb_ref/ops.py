@@ -1,15 +1,15 @@
 """Instruction semantics of the symbolic executor (see engine.py for the model)."""
 from __future__ import annotations
 
-from airlean.symb import bv
-
 from air_ref.ast import FloatType, IntType, Local, PtrType, VecType
 from sem_ref import fp
 from sem_ref.compile import CONTRACT, inexact_reciprocal, rcp_division
 
+from airlean.symb import bv
+
 from . import values as V
 from .engine import AMem, Frame, PathAbort, pguard, pmerge
-from .values import S, FSym, Ptr, PtrUnknown, mask
+from .values import FSym, Ptr, PtrUnknown, S, mask
 
 DIVS = {"udiv", "sdiv", "urem", "srem"}
 FBIN = {"fadd", "fsub", "fmul", "fdiv", "frem"}

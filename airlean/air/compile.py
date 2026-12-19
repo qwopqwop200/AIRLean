@@ -52,9 +52,9 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, Sequence, Union
 
 from airlean import sandbox
 
@@ -144,7 +144,7 @@ def _resolved(tool: str, sdk: str = "macosx") -> tuple:
     return _RESOLVED[key]
 
 
-_VERSION: Optional[str] = None
+_VERSION: str | None = None
 
 
 def toolchain_version() -> str:
@@ -212,11 +212,11 @@ def _std_flag(std: str) -> str:
     return "-std=" + s
 
 
-def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = None,
-                  include_dirs: Sequence[Union[str, Path]] = (),
-                  defines=None, std: Optional[str] = None,
+def compile_metal(path: str | Path | None = None, *, text: str | None = None,
+                  include_dirs: Sequence[str | Path] = (),
+                  defines=None, std: str | None = None,
                   fast_math: bool = False, extra_flags: Sequence[str] = (),
-                  out_dir: Optional[Union[str, Path]] = None,
+                  out_dir: str | Path | None = None,
                   sdk: str = "macosx") -> Path:
     """Compile MSL to textual AIR (LLVM IR) and return the .ll path.
 
@@ -231,7 +231,7 @@ def compile_metal(path: Union[str, Path, None] = None, *, text: Optional[str] = 
     """
     if (path is None) == (text is None):
         raise TypeError("compile_metal: give exactly one of path and text=")
-    src_path: Optional[Path] = None
+    src_path: Path | None = None
     if path is not None:
         src_path = Path(path).resolve()
         text = src_path.read_text()
@@ -328,7 +328,7 @@ def without_line_markers(text: str) -> str:
     return re.sub(r"(?m)^[ \t]*#[ \t]*(?:line[ \t]+)?\d+\b.*$", "", text)
 
 
-def source_lines(plain: Union[str, Path], debug: Union[str, Path]) -> Optional[dict]:
+def source_lines(plain: str | Path, debug: str | Path) -> dict | None:
     """{AIR line of `plain`: line of the compiled source}, read from `debug`, the same compile
     with `-gline-tables-only`: the innermost location in the compiled file itself (code inlined
     from a header is placed at its call). Line tables do not change the code, so the two have
@@ -386,7 +386,7 @@ def _kernel_names_in_ll(text: str) -> list:
     return names
 
 
-def load_metallib_functions(metallib_path: Union[str, Path], names: Sequence[str]) -> dict:
+def load_metallib_functions(metallib_path: str | Path, names: Sequence[str]) -> dict:
     """Load a .metallib with Metal (PyObjC) and instantiate the named functions.
     Returns {name: MTLFunction}; raises CompileError if anything fails."""
     try:
@@ -413,9 +413,9 @@ def load_metallib_functions(metallib_path: Union[str, Path], names: Sequence[str
     return out
 
 
-def compile_ll_to_metallib(ll_path: Union[str, Path], out_path: Union[str, Path], *,
+def compile_ll_to_metallib(ll_path: str | Path, out_path: str | Path, *,
                            verify_load: bool = True,
-                           functions: Optional[Sequence[str]] = None) -> Path:
+                           functions: Sequence[str] | None = None) -> Path:
     """Assemble textual AIR into a loadable .metallib (`metal-as` then `metallib`).
 
     With verify_load (default) the library is loaded through Metal and every kernel listed in
@@ -454,7 +454,7 @@ def compile_ll_to_metallib(ll_path: Union[str, Path], out_path: Union[str, Path]
 
 # --------------------------------------------------------------------------- verifier
 
-def verify_air(ll_path: Union[str, Path], level: str = "full") -> tuple:
+def verify_air(ll_path: str | Path, level: str = "full") -> tuple:
     """Run Apple's AIR verifier. Returns (ok, message)."""
     r = _run("metal-opt", ["-air-verify", f"--air-verification-level={level}", str(ll_path),
                            "-o", os.devnull], check=False, reads=[Path(ll_path).parent])
@@ -467,12 +467,12 @@ def verify_air(ll_path: Union[str, Path], level: str = "full") -> tuple:
 @dataclass
 class MetallibFunction:
     name: str
-    type: Optional[int]          # TYPE tag (2 = kernel, 0 = vertex, 1 = fragment, ...)
+    type: int | None          # TYPE tag (2 = kernel, 0 = vertex, 1 = fragment, ...)
     bitcode_offset: int          # absolute file offset of the wrapped bitcode
     bitcode_size: int
 
 
-def list_metallib_functions(metallib_path: Union[str, Path]) -> dict:
+def list_metallib_functions(metallib_path: str | Path) -> dict:
     """Parse the function table of a .metallib (MTLB container). Memoised per file version
     (about 44 ms for MLX's 19,877 functions, and ll_from_metallib needs it per function)."""
     st = os.stat(metallib_path)
@@ -521,8 +521,8 @@ def _parse_function_table(metallib_path: str, size: int) -> dict:
     return out
 
 
-def ll_from_metallib(metallib_path: Union[str, Path], function_name: str,
-                     out_dir: Optional[Union[str, Path]] = None) -> Path:
+def ll_from_metallib(metallib_path: str | Path, function_name: str,
+                     out_dir: str | Path | None = None) -> Path:
     """Extract one function module from a .metallib and disassemble it to textual AIR. With
     --untrusted the metallib must lie in the recording's libs/ folder (sandbox.library)."""
     if sandbox.untrusted():

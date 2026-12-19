@@ -6,7 +6,7 @@ import struct
 import numpy as np
 
 from airlean import findings, observed, seal
-from airlean.dispatch import BufferBinding, CONFIRMED, SUSPECT, Dispatch
+from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, Dispatch
 from airlean.gpu.runner import GpuResult
 from airlean.noninterference import (
     RecordedOp,

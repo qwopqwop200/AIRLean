@@ -4,16 +4,16 @@ helpers of the former Python search (tests/nan_search_reference.py, the referenc
 tests/lean/test_lean_nan_search.py) are checked here too."""
 from __future__ import annotations
 
-import numpy as np
-
-from air_ref.parse import parse_module
-from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
 from fractions import Fraction
 
-from airlean.precision import shadow_run
+import numpy as np
+from air_ref import air_file
+from air_ref.parse import parse_module
 from nan_search_reference import MAX_BITS, Approx, _shadow, loses, lost
 from test_sem_ir import DL
-from air_ref import air_file
+
+from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
+from airlean.precision import shadow_run
 
 HDR = "define void @k(float addrspace(1)* %out, float addrspace(1)* %in, i32 %gid) {\n"
 MD = """

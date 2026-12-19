@@ -7,7 +7,6 @@ import random
 
 import numpy as np
 import pytest
-
 from sem_ref import machine
 
 TYPES = [("float", 4), ("float4", 4), ("half", 2), ("half4", 2), ("bfloat", 2), ("bool", 1),

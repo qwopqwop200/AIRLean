@@ -6,7 +6,7 @@ int32 product bounded by the kernel's own checks, give no report.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import pytest
@@ -19,7 +19,7 @@ SRC = Path(__file__).parents[1] / "kernels" / "overflow_cases.metal"
 pytestmark = pytest.mark.toolchain
 
 
-@lru_cache(maxsize=None)
+@cache
 def result(kernel: str):
     """One kernel at a time: ovf_uint_int alone takes ~30 s (a slow test)."""
     # the search's work is bounded by conflict and work limits; the wall-clock budget is only

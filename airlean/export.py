@@ -33,7 +33,6 @@ import sys
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from .dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
 from .errors import ToolError, UsageError
@@ -50,7 +49,7 @@ class Bundle:
     d: Dispatch                 # the recorded launch, its inputs exact
     code: dict                  # launch.json "code"
     code_file: object           # code["file"]: its text (str), or a file to copy (Path)
-    ll: Optional[Path]          # the launch's AIR, for the interpreter (None: not analysed)
+    ll: Path | None          # the launch's AIR, for the interpreter (None: not analysed)
     allocs: dict                # buffer name -> the bytes of the whole MTLBuffer
     bindings: list              # launch.json "bindings"
     grid: tuple
@@ -76,7 +75,7 @@ class _OneLL:
 
 # --------------------------------------------------------------------------- the launch
 
-def launch(ds: list, seq: int, pid: Optional[int]) -> Dispatch:
+def launch(ds: list, seq: int, pid: int | None) -> Dispatch:
     hits = [d for d in ds if d.seq == seq and (pid is None or d.pid == pid)]
     if not hits:
         some = ", ".join(f"{d.seq} {d.kernel}" for d in ds[:10]) + (", ..." if len(ds) > 10 else "")
@@ -273,7 +272,7 @@ def environment(d: Dispatch, rec, apple: bool) -> dict:
     return env
 
 
-def _framework_version(name: str) -> Optional[str]:
+def _framework_version(name: str) -> str | None:
     p = Path(f"/System/Library/Frameworks/{name}.framework/Versions/A/Resources/version.plist")
     try:
         v = plistlib.loads(p.read_bytes())
@@ -396,7 +395,7 @@ def observe(b: Bundle, out: Path) -> tuple:
 
 # --------------------------------------------------------------------------- export
 
-def halved(d: Dispatch, grid: tuple, axis: int) -> Optional[tuple]:
+def halved(d: Dispatch, grid: tuple, axis: int) -> tuple | None:
     """`grid` with half of the threadgroups along `axis` left out, the last ones; None for one
     threadgroup. For a grid of threads a partial last threadgroup stays partial."""
     g = list(grid)
@@ -413,7 +412,7 @@ def halved(d: Dispatch, grid: tuple, axis: int) -> Optional[tuple]:
     return tuple(g)
 
 
-def export(rec, seq: int, out=None, *, pid: Optional[int] = None, air=None, minimise: bool = True,
+def export(rec, seq: int, out=None, *, pid: int | None = None, air=None, minimise: bool = True,
            log=print) -> Path:
     """Write the bundle of launch `seq` of recording `rec` to folder `out` (default
     out/results/bundles/<kernel>-<seq>); returns the folder."""
@@ -460,7 +459,7 @@ def export_pair(
     seq_b: int,
     out=None,
     *,
-    pid: Optional[int] = None,
+    pid: int | None = None,
     relation: str = "concurrent-encoder",
     air_a=None,
     air_b=None,

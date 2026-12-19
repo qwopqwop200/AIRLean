@@ -91,7 +91,6 @@ import sys
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Optional
 
 from . import verdict
 from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
@@ -154,7 +153,7 @@ def risk_score(ll_path: str | Path) -> tuple[int, list[str]]:
     return risk_score_text(text)
 
 
-def dispatch_risk_bonus(d: Optional[Dispatch], existing_tags: list[str] | tuple[str, ...] = ()) -> tuple[int, list[str]]:
+def dispatch_risk_bonus(d: Dispatch | None, existing_tags: list[str] | tuple[str, ...] = ()) -> tuple[int, list[str]]:
     """Dispatch-level Stage D risk bonus (linked pipelines, pre-offset buffers_before,
     Metal 4.1 relaxed-math compile options), deduplicated against `existing_tags`."""
     if d is None:
@@ -176,7 +175,7 @@ def dispatch_risk_bonus(d: Optional[Dispatch], existing_tags: list[str] | tuple[
     return score, tags
 
 
-def dispatch_risk_score(ll_path: str | Path | None, d: Optional[Dispatch] = None) -> tuple[int, list[str]]:
+def dispatch_risk_score(ll_path: str | Path | None, d: Dispatch | None = None) -> tuple[int, list[str]]:
     """Combined AIR + dispatch-level Stage D risk score. Adds weight for linked pipelines,
     pre-offset buffer regions (`buffers_before`), and Metal 4.1 relaxed-math compile options."""
     score, tags = risk_score(ll_path) if ll_path else (0, [])
@@ -227,14 +226,14 @@ class InterpRun:
     mode: str
     views: dict                     # binding index -> View
     findings: list
-    unsupported: Optional[str]
+    unsupported: str | None
     notes: list
     tgs_run: list
     total_tgs: int
     elapsed: float
     steps: int
-    branch: Optional[int] = None    # line of a non-exact branch that controls device stores
-    tainted_dst: Optional[int] = None   # line of a write through a non-exact address
+    branch: int | None = None    # line of a non-exact branch that controls device stores
+    tainted_dst: int | None = None   # line of a write through a non-exact address
     nonterminating: bool = False
     rounded: int = 0                # loads moved by the merged-load model
     round_failed: int = 0
@@ -249,9 +248,9 @@ MAX_THREADGROUPS = 65536            # more: the launch is not run whole (no full
 
 
 def lean_run(ll, d: Dispatch, mode: str = "strict", *, tg_sample="auto",
-             time_limit: Optional[float] = None, opts: Optional[DiffOptions] = None,
+             time_limit: float | None = None, opts: DiffOptions | None = None,
              mc_seed: int = 0, max_steps_per_thread: int = 2_000_000,
-             misaligned_round: int = 0, ftz: Optional[bool] = None) -> InterpRun:
+             misaligned_round: int = 0, ftz: bool | None = None) -> InterpRun:
     """Stage D's reference run of `d` of AIR file `ll` (the module docstring): `leaneval` on the
     launch directory (`leanstageb.ask`: Lean sets the launch up, lean/AIRLean/Rec/FinderCase.lean) with a
     `diffexec` key (lean/AIRLean/Sem/DiffExec.lean): the finder's run with stage D's
@@ -265,6 +264,7 @@ def lean_run(ll, d: Dispatch, mode: str = "strict", *, tg_sample="auto",
     among them) is `unsupported` (stage D skips it). Views: the bytes and classes
     `LeanEval.dxViews` writes per allocation, cut to each buffer binding (`setup`'s bindings)."""
     import numpy as np
+
     from . import leanstageb, sampling
     from .runopts import SemOptions, SemResult
     opts = opts or DiffOptions()
@@ -391,6 +391,7 @@ def gpu_view_of_dispatch(d: Dispatch, ll) -> Dispatch:
     if not fx:
         return d
     from pathlib import Path
+
     from .gpucheck import applied_fixups
     kept = applied_fixups(fx, Path(ll).read_text(), d.kernel)
     if kept is None or len(kept) == len(fx):    # None: Lean cannot read it, nor run it (skipped)
@@ -464,7 +465,7 @@ class _StageD:
         self._tmp.cleanup()
 
 
-def diff_dispatch(d: Dispatch, opts: Optional[DiffOptions] = None, *, ll=None) -> DiffResult:
+def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> DiffResult:
     """Compare one dispatch's GPU result with the reference run's (see module docstring). Python
     makes the runs verdictcheck's answers ask for; verdictcheck compares and decides (`_StageD`)."""
     from .pipeline import code_id, ll_for_dispatch
@@ -713,15 +714,15 @@ def _finding(d, tier, idx, name, kind, items, n_bad, path, det_note, why, opts, 
 
 # =========================================================================== recordings
 
-def iter_recording(path, only: Optional[set] = None):
+def iter_recording(path, only: set | None = None):
     """The dispatches of a recording as a stream (airlean.recording.iter_dispatches: snapshots are
     read when used), only those of the kernels in `only` when given."""
     from .recording import iter_dispatches
     return (d for d in iter_dispatches(path) if not only or d.kernel in only)
 
 
-def diff_recording(path, *, only=None, max_n: Optional[int] = None, per_kernel: int = 1,
-                   opts: Optional[DiffOptions] = None, exact_only: bool = True, chain=False,
+def diff_recording(path, *, only=None, max_n: int | None = None, per_kernel: int = 1,
+                   opts: DiffOptions | None = None, exact_only: bool = True, chain=False,
                    progress=None) -> list:
     """Run the stage over a recording: one dispatch per launch signature, at most
     `per_kernel` per (kernel, code), at most `max_n` dispatches compared."""
@@ -734,9 +735,9 @@ def diff_recording(path, *, only=None, max_n: Optional[int] = None, per_kernel: 
                            exact_only=exact_only, chain=chain, progress=progress, rec=path)
 
 
-def diff_dispatches(source, *, max_n: Optional[int] = None, per_kernel: int = 1,
-                    opts: Optional[DiffOptions] = None, exact_only: bool = True, chain=False,
-                    progress=None, rec=None, deadline: Optional[float] = None) -> list:
+def diff_dispatches(source, *, max_n: int | None = None, per_kernel: int = 1,
+                    opts: DiffOptions | None = None, exact_only: bool = True, chain=False,
+                    progress=None, rec=None, deadline: float | None = None) -> list:
     """diff_recording over dispatches already in memory (used by `airlean analyze/check
     --diffexec`). With `chain`, invalid snapshots are first reconstructed by chained GPU replay."""
     from .analyze import _inputs_exact

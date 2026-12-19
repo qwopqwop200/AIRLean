@@ -7,13 +7,13 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import leandiff
 import numpy as np
 import pytest
-
-import leandiff
 from air_ref import air_file
-from airlean.hazard import access
 from hazard_ref import differ, reference, unknown
+
+from airlean.hazard import access
 
 pytestmark = pytest.mark.lean
 CASES = leandiff.case_dirs([Path(__file__).parents[1] / "data" / "leandiff"])

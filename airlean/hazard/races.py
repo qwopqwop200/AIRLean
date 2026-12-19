@@ -5,13 +5,23 @@ from __future__ import annotations
 
 import time
 from collections import defaultdict
-from typing import Optional
 
 from ..dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from ..findings import keep_strongest
-from .access import (Access, Verdict, _blit_access, _fmt_ranges, _input_bytes, _input_bytes_slice, _lru,
-                     access_sets, decide, refine_for_pair, slice_access)
 from . import lean
+from .access import (
+    Access,
+    Verdict,
+    _blit_access,
+    _fmt_ranges,
+    _input_bytes,
+    _input_bytes_slice,
+    _lru,
+    access_sets,
+    decide,
+    refine_for_pair,
+    slice_access,
+)
 from .order import Pair
 from .trace import Op, Trace, _opname
 
@@ -37,7 +47,7 @@ _OVERLAP = {
 OBSERVED_UNORDERED = {(rel, d): v for rel, v in _OVERLAP.items() for d in ("RAW", "WAR", "WAW")}
 
 
-def _binding_of(d: Optional[Dispatch], bid: str) -> str:
+def _binding_of(d: Dispatch | None, bid: str) -> str:
     if d is None:
         return ""
     idx = [str(b.index) for b in d.buffers if b.buffer_id == bid]
@@ -48,7 +58,7 @@ def _binding_of(d: Optional[Dispatch], bid: str) -> str:
     return f"texture({','.join(tidx)})" if tidx else "a resource"
 
 
-def _shape(p: Pair, da: Optional[Dispatch], db: Optional[Dispatch], bid: str, bid2: Optional[str] = None) -> tuple:
+def _shape(p: Pair, da: Dispatch | None, db: Dispatch | None, bid: str, bid2: str | None = None) -> tuple:
     """(kernel, kernel, relation, binding, binding) of a pair: findings are kept per shape."""
     base = (_opname(p.a, da).split(" (")[0], _opname(p.b, db).split(" (")[0], p.relation,
             _binding_of(da, bid), _binding_of(db, bid2 or bid))
@@ -57,7 +67,7 @@ def _shape(p: Pair, da: Optional[Dispatch], db: Optional[Dispatch], bid: str, bi
 
 def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 60.0,
                 max_pairs: int = 200, per_key: int = 3, progress=None, full=None,
-                workers: int = 1, notes: Optional[list] = None) -> list:
+                workers: int = 1, notes: list | None = None) -> list:
     """dispatch-race candidates for one process: the pairs hazardcheck enumerates (bindings both
     read-only in the AIR are no pair), at most `per_key` of one (kernel, kernel, relation,
     binding, binding) shape and `max_pairs` in all evaluated with the interpreter; a shape's
@@ -181,7 +191,7 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
     return out + keep_strongest(races, key=lambda f: (f.kernel, f.line), order=None)
 
 
-def _op_binding(op: Op, d: Optional[Dispatch], bid: str) -> str:
+def _op_binding(op: Op, d: Dispatch | None, bid: str) -> str:
     if d is not None:
         return _binding_of(d, bid)
     if op.kind == "indirect_args":
@@ -193,7 +203,7 @@ def _op_binding(op: Op, d: Optional[Dispatch], bid: str) -> str:
     return "blit"
 
 
-def _finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional[Dispatch],
+def _finding(t: Trace, p: Pair, v: Verdict, da: Dispatch | None, db: Dispatch | None,
              bid: str, key0: tuple) -> Finding:
     """The candidate of pair p with conflict v; its tier is Lean's (obs "race": the
     conflicting bytes, v.witness)."""
@@ -219,7 +229,7 @@ def _finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional
                    obs=dict(race=[p.a.n, p.b.n, p.uid, v.witness], shape=key0))
 
 
-def _alias_finding(t: Trace, p: Pair, v: Verdict, da: Optional[Dispatch], db: Optional[Dispatch],
+def _alias_finding(t: Trace, p: Pair, v: Verdict, da: Dispatch | None, db: Dispatch | None,
                    bid1: str, bid2: str, key0: tuple) -> Finding:
     """Candidate of an aliased heap-buffer pair (two distinct MTLBuffer uids sharing memory)."""
     kern = db.kernel if db else (da.kernel if da else "<blit>")

@@ -35,21 +35,38 @@ import os
 import time
 from collections import Counter
 
-
-from air_ref.ast import (ArrType, ConstAgg, ConstExpr, ConstFloat, ConstInt, ConstNull,
-                               FloatType, GlobalRef, IntType, Local, MetadataValue,
-                               Poison, PtrType, StructType, Undef, Unsupported, VecType,
-                               VoidType, ZeroInit)
+from air_ref.ast import (
+    ArrType,
+    ConstAgg,
+    ConstExpr,
+    ConstFloat,
+    ConstInt,
+    ConstNull,
+    FloatType,
+    GlobalRef,
+    IntType,
+    Local,
+    MetadataValue,
+    Poison,
+    PtrType,
+    StructType,
+    Undef,
+    Unsupported,
+    VecType,
+    VoidType,
+    ZeroInit,
+)
 from sem_ref import fp
 from sem_ref.compile import reaches_exit
 from sem_ref.layout import FLOAT_FROM_BITS, Codec, Layout
 from sem_ref.state import PTR_CENTER, PTR_SHIFT
 
-from airlean.symb import bv, solver
-from . import values as V
-from .values import FUNK, S, FSym, Ptr, PtrUnknown, mask
-
 from airlean.assumptions import SIMD_WIDTH as SIMD
+from airlean.symb import bv, solver
+
+from . import values as V
+from .values import FUNK, FSym, Ptr, PtrUnknown, S, mask
+
 ALLOCA_UID0 = 1 << 20
 POISON_CAP = 24
 # A query that symbcheck decides stops after QUERY_CONFLICTS conflicts of CaDiCaL: a limit on

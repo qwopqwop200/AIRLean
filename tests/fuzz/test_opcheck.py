@@ -273,6 +273,7 @@ def test_opcheck_multi_dispatch_or_apple_bracket_stays_suspect(tmp_path: Path, m
 def test_opcheck_untrusted_skips_and_fresh_replay_ignores_recorded_python(tmp_path: Path, monkeypatch):
     """B5/S7: --untrusted skips opcheck completely; _fresh_replay ignores recording python_exe."""
     import sys
+
     from airlean import sandbox
 
     x = np.array([[1.0, 2.0, 3.0, 4.0]], dtype=np.float32)

@@ -15,11 +15,11 @@ import re
 from pathlib import Path
 
 import pytest
-
-from airlean.dispatch import DEFINITE
 from rule_ids import rule_ids
 from sem_ref.machine import Machine
 from test_sem_ir import STORE, run
+
+from airlean.dispatch import DEFINITE
 
 SEM = Path(__file__).resolve().parents[1] / "sem_ref"
 ROOT = Path(__file__).resolve().parents[2]

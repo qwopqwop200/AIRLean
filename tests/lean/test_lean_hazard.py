@@ -14,6 +14,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from bindings_ref import fence_ops, pairs, trace_rows
 from conftest import lean_bin
 from test_hazard import TraceBuilder
 from test_lean import _random_events
@@ -21,7 +22,6 @@ from test_lean import _random_events
 from airlean import hazard
 from airlean.dispatch import SUSPECT
 from airlean.errors import ToolError
-from bindings_ref import fence_ops, pairs, trace_rows
 
 pytestmark = pytest.mark.lean
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"

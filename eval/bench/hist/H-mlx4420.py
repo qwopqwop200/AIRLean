@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4420 : strided cumsum on a transposed (2,4,9) view must not launch extra threadgroups that write past its output (Python port of the PR's C++ test "test gpu strided scan grid"; repeated)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

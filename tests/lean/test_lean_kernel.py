@@ -19,13 +19,13 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from air_ref.ast import Unsupported
+from air_ref.parse import list_kernels, load_kernel
 from conftest import lean_bin
 from test_lean_parse import _cached
 from trim_ref import trim_air
 
 from airlean import paths
-from air_ref.ast import Unsupported
-from air_ref.parse import list_kernels, load_kernel
 
 pytestmark = pytest.mark.lean
 TESTS = Path(__file__).parents[1]

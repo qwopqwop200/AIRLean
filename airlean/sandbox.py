@@ -28,9 +28,9 @@ import resource
 import shutil
 import stat
 import tempfile
+from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable, Iterable, Optional
 
 from .errors import ToolError
 
@@ -46,7 +46,7 @@ SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 _SAFE_ENV_KEYS = ("PATH", "TMPDIR", "LANG", "LC_ALL", "LC_CTYPE")
 
 
-def scrub_env(extra: Optional[dict[str, str]] = None, *, allow_airlean: bool = True) -> dict[str, str]:
+def scrub_env(extra: dict[str, str] | None = None, *, allow_airlean: bool = True) -> dict[str, str]:
     """Build a minimal allowlisted environment for external/Lean subprocesses so host secrets
     (API keys, tokens, credentials) never leak into child processes."""
     env: dict[str, str] = {"PATH": "/usr/bin:/bin"}
@@ -65,10 +65,10 @@ def scrub_env(extra: Optional[dict[str, str]] = None, *, allow_airlean: bool = T
 
 def rlimit_preexec(
     *,
-    cpu_seconds: Optional[int] = None,
-    fsize_bytes: Optional[int] = None,
-    as_bytes: Optional[int] = None,
-    nproc: Optional[int] = None,
+    cpu_seconds: int | None = None,
+    fsize_bytes: int | None = None,
+    as_bytes: int | None = None,
+    nproc: int | None = None,
 ) -> Callable[[], None]:
     """Return a subprocess `preexec_fn` that lowers POSIX resource limits (never raising if
     an OS kernel refuses a specific limit)."""

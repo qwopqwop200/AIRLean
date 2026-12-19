@@ -5,7 +5,6 @@ from __future__ import annotations
 import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Optional
 
 from ..dispatch import DEFINITE, SUSPECT, Dispatch, not_interpreted
 from ..errors import ToolError
@@ -39,12 +38,12 @@ class Access:
     saturated: bool = False    # the interpreter's may-write taint budget may be spent
     # a run with simd=True: the SIMD access counts of airlean.perf (`Sem.PerfFacts`):
     # {(space, line, write): [8 counters]}, and the threadgroups too large to group
-    simd: Optional[dict] = None
+    simd: dict | None = None
     simd_dropped: int = 0
 
 
 def access_sets(d: Dispatch, *, time_limit: float = 60.0,
-                tg_threads: Optional[int] = None, tgs: Optional[list] = None) -> Access:
+                tg_threads: int | None = None, tgs: list | None = None) -> Access:
     """The device bytes `d` accessed (run_access)."""
     kw = {}
     if tg_threads is not None:
@@ -54,9 +53,9 @@ def access_sets(d: Dispatch, *, time_limit: float = 60.0,
     return run_access(d, time_limit, **kw)
 
 
-def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
-               ll=None, simd: bool = False, tg_threads: Optional[int] = None,
-               tgs: Optional[list] = None) -> Access:
+def run_access(d: Dispatch, time_limit: float, gaps: dict | None = None,
+               ll=None, simd: bool = False, tg_threads: int | None = None,
+               tgs: list | None = None) -> Access:
     """The access sets of launch `d` from the Lean finder (`leaneval`, an access-set run:
     `Finder.Hz`, docs/lean.md "Inter-dispatch rules"): the launch set up in Lean as the
     interpreter's setup makes it (lean/AIRLean/Rec/FinderCase.lean), every threadgroup run
@@ -71,9 +70,9 @@ def run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
     return _run_access(d, time_limit, gaps=gaps, ll=ll, simd=simd, tg_threads=tg_threads, tgs=tgs)
 
 
-def _run_access(d: Dispatch, time_limit: float, gaps: Optional[dict] = None,
-                ll=None, simd: bool = False, tg_threads: Optional[int] = None,
-                tgs: Optional[list] = None) -> Access:
+def _run_access(d: Dispatch, time_limit: float, gaps: dict | None = None,
+                ll=None, simd: bool = False, tg_threads: int | None = None,
+                tgs: list | None = None) -> Access:
     from .. import leanexe, leanstageb
     from ..runopts import SemOptions
     acc = Access()
@@ -273,7 +272,7 @@ def _threadgroups(d: Dispatch, opt) -> list:
 TARGET_MAX_TGS = 1024               # max targeted threadgroups per refinement run
 
 
-def _accessed_ranges(acc: Optional[Access], bid: str) -> list[tuple[int, int]]:
+def _accessed_ranges(acc: Access | None, bid: str) -> list[tuple[int, int]]:
     """Merged contiguous [lo, hi) MTLBuffer byte ranges accessed by `acc` on `bid`."""
     if acc is None:
         return []
@@ -296,12 +295,12 @@ def _accessed_ranges(acc: Optional[Access], bid: str) -> list[tuple[int, int]]:
     return [(int(r[0]), int(r[-1]) + 1) for r in runs]
 
 
-def _span_of(acc: Access, bid: str) -> Optional[tuple[int, int]]:
+def _span_of(acc: Access, bid: str) -> tuple[int, int] | None:
     rs = _accessed_ranges(acc, bid)
     return (rs[0][0], rs[-1][1]) if rs else None
 
 
-def _probe_affine(d: Dispatch, bid: str, time_limit: float) -> Optional[tuple[int, int, tuple[int, int, int]]]:
+def _probe_affine(d: Dispatch, bid: str, time_limit: float) -> tuple[int, int, tuple[int, int, int]] | None:
     """Probe basis threadgroups (0,0,0), (1,0,0), (0,1,0), (0,0,1) of `d` to infer an affine
     per-threadgroup byte footprint `(lo0, hi0, (sx, sy, sz))` on buffer `bid`. Search heuristic
     only: Lean still runs every chosen threadgroup concretely and decides all verdicts."""
@@ -434,17 +433,17 @@ def _merge_access(base: Access, extra: Access, total: int) -> Access:
     )
 
 
-def refine_for_pair(da: Optional[Dispatch], db: Optional[Dispatch],
-                    aa: Optional[Access], ab: Optional[Access], bid: str, *,
-                    time_limit: float = 60.0, probe_cache: Optional[dict] = None
-                    ) -> tuple[Optional[Access], Optional[Access]]:
+def refine_for_pair(da: Dispatch | None, db: Dispatch | None,
+                    aa: Access | None, ab: Access | None, bid: str, *,
+                    time_limit: float = 60.0, probe_cache: dict | None = None
+                    ) -> tuple[Access | None, Access | None]:
     """For a SUSPECT pair where at least one side's access set is incomplete (sampled or
     time-limited), probe that side's affine byte footprint on `bid` and run only the
     threadgroups that can touch the partner's accessed byte ranges. Incomplete merged access
     sets remain incomplete (`complete=False`) so Lean keeps unresolved pairs SUSPECT."""
     cache = {} if probe_cache is None else probe_cache
 
-    def _refine_one(d: Optional[Dispatch], acc: Optional[Access], partner: Optional[Access]) -> Optional[Access]:
+    def _refine_one(d: Dispatch | None, acc: Access | None, partner: Access | None) -> Access | None:
         if d is None or acc is None or acc.complete or acc.error or partner is None:
             return acc
         ranges = _accessed_ranges(partner, bid)
@@ -470,7 +469,7 @@ def refine_for_pair(da: Optional[Dispatch], db: Optional[Dispatch],
     return aa2, ab2
 
 
-def _input_bytes(d: Dispatch, bid: str, limit: Optional[int] = None) -> tuple:
+def _input_bytes(d: Dispatch, bid: str, limit: int | None = None) -> tuple:
     """(data, valid mask) of MTLBuffer `bid` as dispatch d saw it (snapshots), MTLBuffer offsets:
     its first `limit` bytes (default: the whole buffer)."""
     bs = [b for b in list(d.buffers) + list(d.resources or []) if b.buffer_id == bid]
@@ -500,7 +499,7 @@ def _input_bytes_slice(d: Dispatch, bid: str, off: int, limit: int) -> tuple:
     return data[off:off + limit], valid[off:off + limit]
 
 
-def slice_access(acc: Optional[Access], bid: str, off: int, span: int, dst_bid: str) -> Optional[Access]:
+def slice_access(acc: Access | None, bid: str, off: int, span: int, dst_bid: str) -> Access | None:
     """Project `acc`'s accesses on `bid` over `[off, off + span)` into `[0, span)` under `dst_bid`."""
     if acc is None:
         return None
@@ -540,7 +539,7 @@ def _fmt_ranges(rs, limit=3) -> str:
 
 @dataclass
 class Verdict:
-    tier: Optional[str]           # None: no conflict (drop)
+    tier: str | None           # None: no conflict (drop)
     what: str = ""                # e.g. "write/read"
     bytes_: list = field(default_factory=list)
     reason: str = ""
@@ -594,7 +593,7 @@ def _vec(m, n):
     return out
 
 
-def decide(a_acc: Optional[Access], b_acc: Optional[Access], bid: str, inputs=None) -> Verdict:
+def decide(a_acc: Access | None, b_acc: Access | None, bid: str, inputs=None) -> Verdict:
     """The conflict on buffer `bid` between op a (earlier) and op b, from their access sets:
     Lean's (hazardcheck `conflict`, lean/AIRLean/Hazard/HazardConflict.lean), the two access sets
     written as files. inputs(n) -> (a_in, b_in): (data, valid) of the first n bytes of the
@@ -616,7 +615,7 @@ def decide(a_acc: Optional[Access], b_acc: Optional[Access], bid: str, inputs=No
                    ans["directions"], ans["witness"])
 
 
-def write_side(path, acc: Optional[Access], bid: str) -> Optional[dict]:
+def write_side(path, acc: Access | None, bid: str) -> dict | None:
     """Access set `acc` of MTLBuffer `bid` as hazardcheck reads a side of a conflict (lean/AIRLean/
     HazardConflict.lean `readSide`): its masks and final bytes as files in `path`; None for no
     access set."""
@@ -638,7 +637,7 @@ def write_side(path, acc: Optional[Access], bid: str) -> Optional[dict]:
             "masks": masks, "final": fin is not None, "input": False}
 
 
-def write_input(path, side: Optional[dict], x: Optional[tuple]) -> None:
+def write_input(path, side: dict | None, x: tuple | None) -> None:
     """The bytes (data, valid) an operation saw before it ran (`_input_bytes`) added to its side
     (write_side) in `path`; nothing for no side or no bytes."""
     if side is not None and x is not None:

@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4652 : block_masked_mm with a vector lhs and a strided output mask must honour the mask stride (PR's test_block_masked_matmul addition)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

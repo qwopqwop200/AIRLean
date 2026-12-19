@@ -16,8 +16,17 @@ from airlean.dispatch import BufferBinding, Dispatch, load_jsonl, stored
 from airlean.errors import TOOL, UNTRUSTED, ToolError
 from airlean.hazard import _dispatch_index, load_traces, trace_notes
 from airlean.record.recorder import load_after, load_meta, marks
-from airlean.recording import (FORMAT, FORMAT_VERSION, RecordingWarning, gaps, meta_images, read_after,
-                               read_dispatches, read_without_snapshots, write_failures)
+from airlean.recording import (
+    FORMAT,
+    FORMAT_VERSION,
+    RecordingWarning,
+    gaps,
+    meta_images,
+    read_after,
+    read_dispatches,
+    read_without_snapshots,
+    write_failures,
+)
 
 REG = Path(__file__).parents[1] / "fixtures" / "regress"
 
@@ -70,6 +79,7 @@ def test_snapshots_are_read_when_used(tmp_path, monkeypatch):
     """Reading a recording decodes no snapshot; a binding's bytes are read from the file
     when used (len() without reading), kept in a bounded cache, and refused when the file changed."""
     import pickle
+
     from airlean import recording
     p = _rec(tmp_path, [Dispatch(kernel="k", seq=i, buffers=[
         BufferBinding(0, 8, offset=4, alloc_length=12, data=bytes([i]) * 8, data_before=b"pre!", data_valid=True)
@@ -359,6 +369,7 @@ def test_blob_store_decompresses_no_more_than_the_record_says(tmp_path):
     refused after inflating at most the claimed length, not after inflating all of it."""
     import tracemalloc
     import zlib
+
     from airlean.recording import _cache, _stamp, store
     bomb = zlib.compress(bytes(64 << 20), 9)
     p = tmp_path / "r.jsonl.blobs"
@@ -667,6 +678,7 @@ def test_snapshot_cache_survives_threads(monkeypatch):
     import sys
     import threading
     from collections import OrderedDict
+
     from airlean import recording
     monkeypatch.setattr(recording, "CACHE_BYTES", 64)
     monkeypatch.setattr(recording, "_cache", OrderedDict())
@@ -699,8 +711,9 @@ def test_aligned_chunks_manifest_with_short_first_chunk(tmp_path):
     """Format 2.5 aligned-chunks: a manifest whose first chunk is shorter than 64 KiB
     (ending on a 64 KiB buffer boundary) reads back identically in Python and Lean."""
     from conftest import lean_bin
-    from airlean import validate
     from test_lean_rec import same_as_python
+
+    from airlean import validate
 
     c0 = bytes((i * 13 + 7) & 0xFF for i in range(61440))     # [4096, 65536)
     c1 = bytes((i * 29 + 3) & 0xFF for i in range(65536))     # [65536, 131072)
@@ -746,10 +759,12 @@ def test_aligned_chunks_shrink_multi_offset_recording(tmp_path):
     chunks in REC.blobs (format 2.5) and reads back byte-for-byte in Python and Lean."""
     import os
     import sys
+
     from conftest import lean_bin
+    from test_lean_rec import same_as_python
+
     from airlean import validate
     from airlean.record.recorder import record
-    from test_lean_rec import same_as_python
 
     n_bytes = 2 * 1024 * 1024
     snap_cap = 512 * 1024

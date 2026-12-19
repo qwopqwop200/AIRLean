@@ -26,12 +26,17 @@ import os
 import shutil
 import sys
 import tempfile
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Any
 
 from . import client
+
+if TYPE_CHECKING:
+    from .analyze import Analysis, Options
+    from .dispatch import Finding
 
 __all__ = ["check", "capture", "Capture", "NotRecordedError"]
 
@@ -54,10 +59,10 @@ class NotRecordedError(RuntimeError):
 class Capture:
     """What `with capture() as cap` recorded: `analysis` is set when the block ends normally."""
     recording: Path
-    analysis: Optional[object] = None          # analyze.Analysis
+    analysis: Analysis | None = None
 
     @property
-    def findings(self) -> list:
+    def findings(self) -> list[Finding]:
         return self.analysis.findings if self.analysis is not None else []
 
 
@@ -83,7 +88,7 @@ def evaluate(*trees) -> None:
         mx.eval(arrays)
 
 
-def move(path) -> None:
+def move(path: str | Path) -> None:
     """Synchronize and record into `path` from now on (client.rotate); children started later
     follow. Then synchronize again: MLX keeps an empty command buffer open after synchronizing,
     and its "cb" event is in the file left behind; committing it now means later work goes to
@@ -113,7 +118,7 @@ def end(scratch: Path) -> None:
     move(scratch)
 
 
-def default_options():
+def default_options() -> Options:
     """analyze.Options of check and capture: the interpreter runs in this process (workers=1).
     A worker pool starts its processes with `spawn`, which imports the program's main module
     again: a script without an `if __name__ == "__main__":` guard would run again in each."""
@@ -121,7 +126,7 @@ def default_options():
     return Options(workers=1)
 
 
-def analyse(rec: Path, options=None):
+def analyse(rec: Path, options: Options | None = None) -> Analysis:
     """run_pipeline on recording `rec` (analyze.Analysis), paused, with child processes started
     without the recorder. A recording without launches is not clean: status.untrusted says so.
     options: analyze.Options (default_options())."""
@@ -148,7 +153,7 @@ def new_folder(kind: str) -> Path:
 
 
 @contextmanager
-def capture(options=None, keep: bool = False):
+def capture(options: Options | None = None, keep: bool = False) -> Iterator[Capture]:
     """Record the GPU work of the block and analyse it when the block ends normally; the
     analysis (analyze.Analysis) is then `cap.analysis`, its findings `cap.findings`. GPU work
     the block leaves unevaluated (lazy MLX arrays) is not part of it: evaluate the results
@@ -178,7 +183,13 @@ def capture(options=None, keep: bool = False):
                 shutil.rmtree(folder, ignore_errors=True)
 
 
-def check(fn, *args, options=None, keep: bool = False, **kwargs):
+def check(
+    fn: Callable[..., Any],
+    *args: Any,
+    options: Options | None = None,
+    keep: bool = False,
+    **kwargs: Any,
+) -> Analysis | None:
     """Call fn(*args, **kwargs) with its GPU work recorded, and return the analysis of that work
     (analyze.Analysis: findings, coverage, status). MLX arrays among the arguments are evaluated
     first, and those in fn's result after it. An exception from fn propagates, unanalysed.

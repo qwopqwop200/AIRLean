@@ -17,7 +17,6 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
-from typing import Optional
 
 from ..errors import exit_code
 from ..paths import OUT
@@ -67,8 +66,8 @@ def discover_mnn_binaries(build_dir: str | Path) -> list[Path]:
 def build_mnn_argv(
     binary: str | Path,
     *,
-    suite: Optional[str] = None,
-    extra_args: Optional[list[str]] = None,
+    suite: str | None = None,
+    extra_args: list[str] | None = None,
 ) -> list[str]:
     """Construct argv for `run_test.out` / `benchmark.out` targeting the Metal backend."""
     b = Path(binary)
@@ -87,8 +86,8 @@ def record_binary(
     binary: str | Path,
     out_path: str | Path,
     *,
-    suite: Optional[str] = None,
-    extra_args: Optional[list[str]] = None,
+    suite: str | None = None,
+    extra_args: list[str] | None = None,
     timeout: float = 300.0,
     resign_copy: bool = False,
 ) -> list:

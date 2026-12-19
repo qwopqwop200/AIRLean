@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import math
 import struct
-from typing import Optional
 
 from airlean.diffexec import DiffOptions, InterpRun, View
 from airlean.dispatch import SUSPECT, Dispatch
@@ -27,7 +26,7 @@ _INT_SIZES = {"char": 1, "uchar": 1, "bool": 1, "int8_t": 1, "uint8_t": 1,
               "size_t": 8}
 
 
-def elem_type(type_name: Optional[str]) -> str:
+def elem_type(type_name: str | None) -> str:
     """The scalar element type of an MSL buffer type name (air.arg_type_name), without
     qualifiers and vector width: 'const packed_half4' -> 'half'."""
     tn = type_name or ""
@@ -62,7 +61,7 @@ _BYTE_TYPES = frozenset(("char", "uchar", "int8_t", "uint8_t", "void", ""))
 _READ_ONLY_CALL = ("llvm.lifetime", "llvm.prefetch", "llvm.assume", "llvm.dbg")
 
 
-def device_store_kind(module) -> Optional[str]:
+def device_store_kind(module) -> str | None:
     """'float' | 'half' | 'bfloat' when every write to device memory the module can make is a
     store of that one float type (scalar or vector); None when there is any other device write
     (an integer / struct / pointer store, memcpy/memset, atomics, an intrinsic taking a device
@@ -254,8 +253,8 @@ def _elements(n, esz):
     return full, ([(full, n)] if full < n else [])
 
 
-def _exact_mismatches(view: View, gbytes: bytes, det, ekind: Optional[str],
-                      esz: Optional[int] = None):
+def _exact_mismatches(view: View, gbytes: bytes, det, ekind: str | None,
+                      esz: int | None = None):
     """Elements (binding-relative, aligned to the element size) whose written bytes are all
     exact and deterministic and differ between the interpreter and the GPU. An element with a
     tainted or nondeterministic written byte is not compared at all."""

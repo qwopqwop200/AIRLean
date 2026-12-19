@@ -23,7 +23,6 @@ import dataclasses
 import os
 import platform
 import re
-from typing import Optional
 
 from . import bugdb, verdict
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding, finding_order
@@ -58,7 +57,7 @@ class TierInvariantError(AssertionError):
 # A CONFIRMED from a GPU observation (docs/lean.md "CONFIRMED from GPU observations") is
 # decided by verdictcheck, which checks the reasoning from it (the tier guard, stage A's and
 # D's decisions); every request needs verdictcheck (lean_gate).
-def _lean_sem(f, det) -> Optional[str]:
+def _lean_sem(f, det) -> str | None:
     from .verify import replayed
     if replayed(f):         # stage B: airlean-check replays it (verify.lean_replay)
         if str(det.get("lean", "")).startswith("verified"):
@@ -69,7 +68,7 @@ def _lean_sem(f, det) -> Optional[str]:
     return f"the Lean evaluator does not decide {f.tier} {f.kind} (rule {det.get('rule')})"
 
 
-def _lean_symb(f, det) -> Optional[str]:
+def _lean_symb(f, det) -> str | None:
     if f.tier == CONFIRMED and det.get("observed") == "gpu-validation":
         return None
     if "symbcheck" in det:
@@ -77,11 +76,11 @@ def _lean_symb(f, det) -> Optional[str]:
     return "symbcheck did not decide it"
 
 
-def _lean_observed(f, det) -> Optional[str]:
+def _lean_observed(f, det) -> str | None:
     return None if f.tier == CONFIRMED else f"{f.tier} without a GPU observation"
 
 
-def _lean_hazard(f, det) -> Optional[str]:
+def _lean_hazard(f, det) -> str | None:
     return None if det.get("lean") == "hazardcheck" else "hazardcheck did not decide it"
 
 
@@ -118,7 +117,7 @@ LEAN = {
 }
 
 
-def lean_gap(f) -> Optional[str]:
+def lean_gap(f) -> str | None:
     """Why no Lean checker decided CONFIRMED/DEFINITE finding f (None when one did)."""
     det = f.details or {}
     rule = LEAN.get(det.get("source", "sem"))
@@ -148,7 +147,7 @@ def gate_preview(findings, preview: bool = False) -> None:
             f.tier = g["tier"]
 
 
-def cap_untested(findings, build: Optional[tuple] = None) -> None:
+def cap_untested(findings, build: tuple | None = None) -> None:
     """On a build outside Lean's `testedBuilds`, cap CONFIRMED/DEFINITE findings resting on
     MEASURED rules at SUSPECT (details["untested_hardware"] = True, details["untested_tier"]).
     Decided by verdictcheck (Verdict.hwGate)."""
@@ -175,7 +174,7 @@ def cap_untested(findings, build: Optional[tuple] = None) -> None:
 
 
 def cap_untested_dict(rec: dict, *, source: str, kind: str = "", measured: bool = False,
-                      build: Optional[tuple] = None) -> None:
+                      build: tuple | None = None) -> None:
     """Apply Lean's hardware build gate (`verdictcheck` `hw_gate`) to a dict-based finding record
     (fuzz, large-stride, target triage, ggml audit). On builds outside `testedBuilds`, any strong
     record resting on measured hardware evidence is capped at SUSPECT (preserving tier case)."""
@@ -233,7 +232,7 @@ def violations(findings) -> list:
     return [why.get(id(f)) for f in findings]
 
 
-def tier_violation(f) -> Optional[str]:
+def tier_violation(f) -> str | None:
     """violations of one finding."""
     return violations([f])[0]
 
@@ -248,7 +247,7 @@ def trust_records(findings) -> list:
     return [g["trust"] for g in verdict.answers("trust records", reqs)]
 
 
-def guard_tiers(findings, stats=None, *, strict: Optional[bool] = None) -> list:
+def guard_tiers(findings, stats=None, *, strict: bool | None = None) -> list:
     """findings with every CONFIRMED/DEFINITE finding that breaks its rule made SUSPECT
     `internal-invariant` (counted in stats["internal-invariant"]), and every one no Lean checker
     decided made SUSPECT (lean_gap; details.lean = "no checker: <why>", counted in
@@ -423,7 +422,7 @@ TRIAGED = ("race", "oob-read", "oob-write")    # the SUSPECT kinds analyze.triag
 OWN_ADVICE = (INVARIANT, "gpu-interp-mismatch", "unresolved-pointer", "dispatch-race")
 
 
-def upstream(owner: str) -> Optional[str]:
+def upstream(owner: str) -> str | None:
     """What to do about a finding in code the user did not write, by its owner label
     (pipeline.owner): a library, code a library generated, or Apple's; None otherwise."""
     link = f"{DOCS}#what-to-do-with-a-finding"
@@ -438,7 +437,7 @@ def upstream(owner: str) -> Optional[str]:
     return None
 
 
-def advice(f) -> Optional[str]:
+def advice(f) -> str | None:
     """One line of what to do about finding f: ADVICE for its kind, or where to report it when
     its owner label names a library, generated code or Apple; for SUSPECT, first how to settle it."""
     rt = (f.details or {}).get("rule") == "gep-roundtrip"
@@ -530,7 +529,7 @@ def first_fixed(lib: str, last_affected: str) -> str:
     return ".".join(map(str, (a, b + 1, 0) if lib in BRANCHED else (a, b, c + 1)))
 
 
-def affected(version, fixed=()) -> Optional[bool]:
+def affected(version, fixed=()) -> bool | None:
     """Whether release `version` has a bug fixed in the releases `fixed` (OSV-style: the first
     fixed release of each release line, major.minor; later release lines have the fix too).
     No fix: True. An unknown version: None."""
@@ -542,7 +541,7 @@ def affected(version, fixed=()) -> Optional[bool]:
     return not any(v[:2] > f[:2] or (v[:2] == f[:2] and v >= f) for f in map(_v3, fixed))
 
 
-def label_known(findings, macos: Optional[str] = None) -> None:
+def label_known(findings, macos: str | None = None) -> None:
     """details.known_bugs for each finding that matches a known-bug entry (after
     pipeline.label_owners): id, title, upstream link and the version checked (None: not
     recorded). A label only. Decided by verdictcheck (Verdict.known): kind, kernel name, the
@@ -558,7 +557,7 @@ def label_known(findings, macos: Optional[str] = None) -> None:
             f.details = dict(f.details or {}, known_bugs=g["known_bugs"])
 
 
-def known_line(f) -> Optional[str]:
+def known_line(f) -> str | None:
     """The report line of a finding's known-bug labels, or None."""
     hits = (f.details or {}).get("known_bugs")
     if not hits:

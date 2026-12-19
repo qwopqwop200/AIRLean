@@ -10,8 +10,8 @@ Shrinks any `Case` (regardless of op family) or `MetaCase` along two axes:
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Callable, Optional
 
 import numpy as np
 
@@ -94,7 +94,7 @@ def _slice_input_preserving_view(
     ax: int,
     start: int,
     stop: int,
-) -> Optional[tuple[np.ndarray, list]]:
+) -> tuple[np.ndarray, list] | None:
     """Shrink logical axis `ax` to `[start:stop]` while preserving non-contiguous view ops
     (`transpose`, `flip`, `slice`, `broadcast`, `expand_dims`, `offset`, and compositions)."""
     from .backends import np_view
@@ -117,7 +117,7 @@ def _slice_input_preserving_view(
         return None
 
     new_ops = list(vops)
-    cur_ax: Optional[int] = ax
+    cur_ax: int | None = ax
     cur_start, cur_stop = start, stop
 
     for idx in range(len(vops) - 1, -1, -1):
@@ -204,7 +204,7 @@ def _apply_slices(
     tag: str,
     *,
     preserve_views: bool = False,
-) -> Optional[Case]:
+) -> Case | None:
     """Slice each `(input_name, axis)` in `targets` to `[start:stop]`, optionally preserving
     non-contiguous views and adjusting coupled parameters."""
     if stop <= start or start < 0:
@@ -251,7 +251,7 @@ def _apply_slices(
     return replace(case, inputs=ins, views=views, params=new_params, tag=case.tag + tag)
 
 
-def _split_ranges(n: int, focus: Optional[int] = None) -> list[tuple[int, int]]:
+def _split_ranges(n: int, focus: int | None = None) -> list[tuple[int, int]]:
     """Delta-debug sub-ranges of `[0, n)`, putting the chunk containing `focus` first."""
     if n <= 1:
         return []
@@ -281,7 +281,7 @@ def _split_ranges(n: int, focus: Optional[int] = None) -> list[tuple[int, int]]:
     return out
 
 
-def dd_shape_candidates(case: Case, m: Optional[Mismatch] = None) -> list[Case]:
+def dd_shape_candidates(case: Case, m: Mismatch | None = None) -> list[Case]:
     """Generate delta-debug shape-shrunk candidates for any `Case` (any op family)."""
     if not case.inputs:
         return []
@@ -291,7 +291,7 @@ def dd_shape_candidates(case: Case, m: Optional[Mismatch] = None) -> list[Case]:
     out: list[Case] = []
     seen_shapes: set[tuple] = set()
 
-    def _emit(c: Optional[Case]):
+    def _emit(c: Case | None):
         if c is None:
             return
         sig = (
@@ -411,7 +411,7 @@ def _meta_complexity(mc) -> tuple[int, int, int]:
 
 
 def _slice_variant_preserving_view(case: Case, targets: list[tuple[str, int]], start: int, stop: int,
-                                   tag: str) -> Optional[Case]:
+                                   tag: str) -> Case | None:
     """Slice `(name, axis)` on a variant, preserving non-contiguous views (`transpose`, `flip`,
     `slice`, `broadcast`, `expand_dims`, `offset`, and chains) so layout relations stay intact."""
     c = _apply_slices(case, targets, start, stop, tag, preserve_views=True)
@@ -420,7 +420,7 @@ def _slice_variant_preserving_view(case: Case, targets: list[tuple[str, int]], s
     return _apply_slices(case, targets, start, stop, tag, preserve_views=False)
 
 
-def _meta_candidates(mc, m: Optional[Mismatch]) -> list:
+def _meta_candidates(mc, m: Mismatch | None) -> list:
     """Generate shape and parameter delta-debug candidates for a `MetaCase`."""
     from .metamorphic import Compare, MetaCase, Variant
 
@@ -499,8 +499,8 @@ def _meta_candidates(mc, m: Optional[Mismatch]) -> list:
 
 def minimise_meta(mc, m0: Mismatch, *, require_cpu_holds: bool = False,
                   max_evals: int = 24,
-                  run_variants_fn: Optional[Callable] = None,
-                  compare_fn: Optional[Callable] = None):
+                  run_variants_fn: Callable | None = None,
+                  compare_fn: Callable | None = None):
     """Delta-debug minimise a `MetaCase` while preserving its GPU violation (and CPU holding
     when `require_cpu_holds=True`). Returns `(minimised_mc, mismatch, evals)`."""
     from . import metamorphic as M

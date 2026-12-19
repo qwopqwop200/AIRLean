@@ -7,12 +7,12 @@ from __future__ import annotations
 import numpy as np
 import pytest
 import test_symb as ts
+from air_ref import air_file
+from symb_ref import check as ref
 from test_symb import RESAMPLE_SYM, bb, disp, module, resample, resample_pre, u32
 
 from airlean.dispatch import DEFINITE
 from airlean.symb import check_all_threads, check_symbolic_sizes
-from symb_ref import check as ref
-from air_ref import air_file
 
 N = ts.N
 

@@ -21,9 +21,9 @@ import os
 import re
 import struct
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
 
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding, not_interpreted
 from .errors import ToolError
@@ -40,7 +40,7 @@ class AirIndex:
 
     def __init__(self, ll_dirs: Iterable[Path]):
         self.map: dict[str, Path] = {}
-        self.built_for: dict[Path, Optional[str]] = {}   # directory -> index_library()
+        self.built_for: dict[Path, str | None] = {}   # directory -> index_library()
         for d in ll_dirs:
             lib = index_library(Path(d))
             d = Path(d).resolve()
@@ -62,18 +62,18 @@ class AirIndex:
             cache.write_text(json.dumps({"sig": sig, "map": m}))
             self.map.update({k: Path(v) for k, v in m.items()})
 
-    def find(self, kernel: str) -> Optional[Path]:
+    def find(self, kernel: str) -> Path | None:
         return self.map.get(kernel)
 
 
-def index_library(ll_dir: Path) -> Optional[str]:
+def index_library(ll_dir: Path) -> str | None:
     """The library an AIR index was built for, "mlx 0.32.4", from the layout `airlean setup
     --mlx-air` writes (<root>/mlx-<version>/ll); None for any other directory."""
     name, sep, version = ll_dir.parent.name.partition("-")
     return f"{name} {version}" if ll_dir.name == "ll" and sep and version else None
 
 
-def library_version(path: str) -> Optional[str]:
+def library_version(path: str) -> str | None:
     """The Python package that installed a library file and its version, "mlx 0.32.4" for
     .../site-packages/mlx/lib/mlx.metallib (from site-packages/mlx-0.32.4.dist-info); None when
     there is no such package."""
@@ -90,7 +90,7 @@ _MATH_MODES = {0: "safe", 1: "relaxed", 2: "fast"}        # MTLMathMode
 _FP32_FUNCS = {0: "fast", 1: "precise"}                    # MTLMathFloatingPointFunctions
 
 
-def compile_flags_for_options(opts: dict) -> tuple[Optional[str], bool, list]:
+def compile_flags_for_options(opts: dict) -> tuple[str | None, bool, list]:
     """Map recorded MTLCompileOptions to `xcrun metal` flags: (std, fast_math, extra_flags).
 
     The runtime options map one-to-one onto compiler flags: `mathMode` (0 safe, 1 relaxed,
@@ -144,14 +144,14 @@ def apple_air() -> bool:
     return os.environ.get(APPLE_AIR_ENV) == "1"
 
 
-def _under_system(v) -> Optional[str]:
+def _under_system(v) -> str | None:
     for p in [v] if isinstance(v, str) else (v or ()):
         if isinstance(p, str) and p.startswith("/System/"):
             return p
     return None
 
 
-def apple_origin(d: Dispatch) -> Optional[str]:
+def apple_origin(d: Dispatch) -> str | None:
     """Why dispatch d runs Apple code, or None. Its library lies under /System/; or the image
     that created its library or pipeline lies there (`caller_image`: a path or a list of paths,
     written by the recorder); or its pipeline links, or its stitched library uses, functions
@@ -256,7 +256,7 @@ def label_owners(findings, dispatches: dict) -> None:
                 f.details["python"] = d.extra["python"]
 
 
-def missing_tool(e: Exception) -> Optional[str]:
+def missing_tool(e: Exception) -> str | None:
     """The toolchain command (`xcrun` or `xcrun metal`, ...) that could not be run, when that is
     why the toolchain wrapper (airlean.air.compile) raised `e`; None for a failed compile."""
     from .air.compile import CompileError
@@ -271,8 +271,8 @@ def missing_tool(e: Exception) -> Optional[str]:
     return None
 
 
-def ll_for_dispatch(d: Dispatch, index: Optional[AirIndex],
-                    prefer_index: bool = False) -> tuple[Optional[Path], str]:
+def ll_for_dispatch(d: Dispatch, index: AirIndex | None,
+                    prefer_index: bool = False) -> tuple[Path | None, str]:
     """Return (.ll path, how) for a dispatch, or (None, reason).
 
     prefer_index: look the kernel up in `index` first (used to analyse a recording against a
@@ -332,11 +332,11 @@ def ll_for_dispatch(d: Dispatch, index: Optional[AirIndex],
 @dataclass
 class DispatchReport:
     dispatch: Dispatch
-    ll: Optional[str]
+    ll: str | None
     how: str
     findings: list = field(default_factory=list)
-    unsupported: Optional[str] = None
-    error: Optional[str] = None
+    unsupported: str | None = None
+    error: str | None = None
     steps: int = 0
     tgs: tuple = (0, 0)             # (threadgroups the interpreter ran, threadgroups in the grid)
     time_limited: bool = False      # the time limit or a thread's step budget stopped the run
@@ -390,7 +390,7 @@ def launch_signature(d: Dispatch) -> tuple:
     sorted_bufs = sorted(d.buffers, key=lambda b: b.index)
     alias_map: dict[str, int] = {}
 
-    def _alias_id(bid: Optional[str]) -> Optional[int]:
+    def _alias_id(bid: str | None) -> int | None:
         if not bid:
             return None
         return alias_map.setdefault(bid, len(alias_map))
@@ -467,8 +467,8 @@ def needs_link(d: Dispatch) -> bool:
     return bool(ex.get("linked_functions") or ex.get("function_tables") or dynamic_libraries(d))
 
 
-def linked_ll_for_dispatch(d: Dispatch, index: Optional[AirIndex] = None,
-                           prefer_index: bool = False) -> tuple[Optional[Path], str]:
+def linked_ll_for_dispatch(d: Dispatch, index: AirIndex | None = None,
+                           prefer_index: bool = False) -> tuple[Path | None, str]:
     """The AIR file for `d` with visible/linked functions, function tables, and dynamic libraries
     linked in when present. Raises Unsupported if linking fails."""
     ll, how = ll_for_dispatch(d, index, prefer_index)
@@ -497,8 +497,8 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
     direct calls of the linked functions their entries name (`devirtualize`), and calls of
     functions the module only declares are bound to their definitions in the recorded dynamic
     libraries (`dynamic_libraries`), as linked functions are."""
-    from .errors import Unsupported
     from .air.compile import CompileError, _run, ll_from_metallib
+    from .errors import Unsupported
     text = ll.read_text()
     own = set(_DEFINED.findall(text))
     refs = {}                           # declared symbol -> linked function name
@@ -616,8 +616,8 @@ def _library_ll(e: dict, n: str, ll_from_metallib) -> Path:
     """The AIR of function `n` of the recorded library `e` (a linked function's or a dynamic
     library's provenance): its source compiled with its options, or the function taken from
     its metallib file. Unsupported when neither is there; CompileError, KeyError."""
-    from .errors import Unsupported
     from .air.compile import compile_metal, std_supported
+    from .errors import Unsupported
     path = e.get("library_path")
     if e.get("source"):
         opts = e.get("compile_options") or {}
@@ -730,7 +730,7 @@ def _parse_define_sig(ll_text: str, fn_name: str) -> tuple[str, list[str]]:
     return ret_ty, param_tys
 
 
-def _fc_scalar_const(llvm_ty: str, val, raw: Optional[bytes]) -> str:
+def _fc_scalar_const(llvm_ty: str, val, raw: bytes | None) -> str:
     from .errors import Unsupported
     ty = llvm_ty.strip()
     if ty == "i1":
@@ -885,8 +885,8 @@ def _specialize_linked_ll(ll_path: Path, linked_name: str, orig_name: str, fc: d
 def _stitched_ll(e: dict, n: str, kernel_text: str, ll_from_metallib, out_dir: Path,
                  depth: int = 0) -> list[Path]:
     """Synthesise an AIR wrapper for stitched function `n` plus its component `.ll` files."""
-    from .errors import Unsupported
     from .air.compile import CompileError
+    from .errors import Unsupported
     if depth >= 8:
         raise Unsupported(f"{n}: stitched library nesting depth exceeded")
     s = e.get("stitched")
@@ -1044,6 +1044,7 @@ def _dylib_metallib(path: str) -> Path:
     whose slices are the metallib and the GPU's machine code), written once to out/cache/dylib. Unsupported
     when there is none, or with --untrusted (only the recording's libs/ folder may be read)."""
     import struct
+
     from . import sandbox
     from .errors import Unsupported
     if sandbox.untrusted():
@@ -1094,8 +1095,8 @@ def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
     the `linked` AIR files) declare but do not define, transitively. A function two of them
     define, or a library the recording does not describe, is Unsupported; a function none of
     them defines stays declared (the interpreter stops at its call)."""
-    from .errors import Unsupported
     from .air.compile import CompileError, ll_from_metallib
+    from .errors import Unsupported
 
     def needed(t: str) -> set:
         return set(_DECLARED.findall(t)) - set(_DEFINED.findall(t))
@@ -1163,10 +1164,10 @@ def _check_called(text: str, called: dict) -> None:
         raise Unsupported(a["unsupported"])
 
 
-def analyze_dispatch(d: Dispatch, index: Optional[AirIndex], prefer_index: bool = False,
+def analyze_dispatch(d: Dispatch, index: AirIndex | None, prefer_index: bool = False,
                      **sem_kw) -> DispatchReport:
-    from .errors import Unsupported
     from . import leanstageb
+    from .errors import Unsupported
 
     apple = None if apple_air() else apple_origin(d)
     if apple:
@@ -1287,7 +1288,7 @@ def place_in_source(findings: list, d: Dispatch, ll) -> None:
             f.src = src
 
 
-def analyze_all(dispatches: list, index: Optional[AirIndex], *, dedupe: bool = True,
+def analyze_all(dispatches: list, index: AirIndex | None, *, dedupe: bool = True,
                 progress=None, prefer_index: bool = False, **sem_kw) -> list:
     seen = set()
     reports = []

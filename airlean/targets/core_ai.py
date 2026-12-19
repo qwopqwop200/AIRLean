@@ -17,7 +17,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from ..errors import exit_code
 from ..paths import OUT
@@ -135,7 +134,7 @@ def analyze_recording(
     }
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Record and analyse Core AI custom Metal kernels.")
     ap.add_argument("--analyze", type=Path, help="Analyse an existing recording JSONL")
     ap.add_argument("--out", type=Path, default=OUT / "targets" / DEFAULT_TAG, help="Output directory")

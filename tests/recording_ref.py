@@ -6,10 +6,9 @@ from __future__ import annotations
 import bisect
 import re
 from collections import Counter
-from typing import Optional
 
 
-def _agree(a: Optional[dict], b: Optional[dict]) -> Optional[dict]:
+def _agree(a: dict | None, b: dict | None) -> dict | None:
     """The parameter sizes two kernel calls agree on; None: none at all."""
     if a is None or b is None:
         return None
@@ -53,7 +52,7 @@ def _of(kernel: str, name: str) -> bool:
     return kernel == "custom_kernel_" + name or kernel.startswith("custom_kernel_" + name + "_")
 
 
-def attach_kernel_extents(dispatches: list, calls: dict, launches: Optional[Counter] = None) -> int:
+def attach_kernel_extents(dispatches: list, calls: dict, launches: Counter | None = None) -> int:
     """Give the bindings of `mx.fast.metal_kernel` launches the extent of the array passed for
     their parameter ("kernel-arg"): [offset, offset + nbytes) of the MTLBuffer. A launch of
     `custom_kernel_NAME...` with grid G comes from a call of NAME with grid G made before it;

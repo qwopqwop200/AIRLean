@@ -96,7 +96,7 @@ def test_malformed_certificate_cannot_be_checked(run, path, value):
 
 def test_certificate_v2_names_the_line_air_bytes_and_witness(run):
     """Version 2: what the Lean checker reads from the recording itself."""
-    from airlean.verify import dispatch_lines, _sha
+    from airlean.verify import _sha, dispatch_lines
     rec, cert = run
     assert cert["schema_version"] == 2
     line = cert["dispatch"]["line"]

@@ -15,8 +15,17 @@ from airlean.errors import FINDINGS, OK, UNTRUSTED
 from airlean.gpu.runner import run_on_gpu
 from airlean.hazard import events_path, load_traces
 from airlean.paths import VENVS
-from airlean.record.recorder import (RecorderError, check_interposable, load_after, load_meta,
-                                       mark_code, marks, record, replayable, since_mark)
+from airlean.record.recorder import (
+    RecorderError,
+    check_interposable,
+    load_after,
+    load_meta,
+    mark_code,
+    marks,
+    record,
+    replayable,
+    since_mark,
+)
 from airlean.record.replay import replay_and_compare
 from airlean.recording import FORMAT_VERSION, gaps
 
@@ -801,7 +810,7 @@ def test_dedupe_signature_covers_the_launch_signature(tmp_path):
 def test_model_inference_check_leaves_only_the_findings(capsys):
     """A small MLX model's forward passes through `check`: the recording is deleted, the
     findings document is saved."""
-    from airlean import paths     # under a temporary folder (tests/conftest.py)
+    from airlean import paths  # under a temporary folder (tests/conftest.py)
     code = ("import mlx.core as mx, mlx.nn as nn\nm = nn.Sequential(nn.Linear(16, 32), nn.ReLU(), "
             "nn.Linear(32, 4))\nx = mx.random.normal((8, 16))\nfor _ in range(4):\n    mx.eval(m(x))\n")
     cli.main(["check", "-q", "--no-gpu", "--no-sem", "-c", code])
@@ -1416,6 +1425,7 @@ def test_d2_indirect_mutated_before_commit_and_private_buf_commit_order(tmp_path
     """
     import json
     import subprocess
+
     from conftest import lean_bin
 
     prog = """\

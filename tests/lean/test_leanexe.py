@@ -319,7 +319,9 @@ def test_tool_error_and_mismatch_propagate_in_opcheck(tmp_path, monkeypatch):
     """ToolError and Mismatch from Lean are never downgraded to SUSPECT in opcheck."""
     import json
     import zipfile
+
     import numpy as np
+
     from airlean import opcheck
     from airlean.dispatch import BufferBinding, Dispatch
 

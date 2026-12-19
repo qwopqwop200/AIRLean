@@ -23,7 +23,6 @@ import os
 import struct
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from . import leanexe
 from .errors import ToolError
@@ -32,7 +31,7 @@ _D = struct.Struct("<d")
 _Q = struct.Struct("<Q")
 
 
-def bits(x) -> Optional[int]:
+def bits(x) -> int | None:
     """The binary64 bits of a float (a NaN keeps its payload), None for anything else."""
     return _Q.unpack(_D.pack(x))[0] if isinstance(x, float) else None
 
@@ -61,7 +60,7 @@ class NotRun(Exception):
     """The Lean evaluator cannot take the launch (the reason)."""
 
 
-def observe(ll, d, mode: str, tgs="auto", *, bits: Optional[int] = None,
+def observe(ll, d, mode: str, tgs="auto", *, bits: int | None = None,
             time_limit: float = 60.0) -> dict:
     """Launch `d` (with its snapshots) of AIR file `ll` run in `leaneval --births` or
     `--precision` (mode "births" or "precision") on threadgroups `tgs` ("auto", "all" or a list,

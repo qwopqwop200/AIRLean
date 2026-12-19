@@ -7,7 +7,6 @@ import json
 import subprocess
 import sys
 from pathlib import Path
-from typing import Optional
 
 from ..dispatch import DEFINITE, Dispatch
 from . import lean
@@ -58,7 +57,7 @@ def _replay_launch(q: dict) -> dict:
         if pso is None or int(pso.maxTotalThreadsPerThreadgroup()) != mx:
             return {"status": "unsupported", "why": "cannot rebuild the pipeline limit"}
 
-    def changed(fill: int, tpt) -> Optional[bool]:
+    def changed(fill: int, tpt) -> bool | None:
         """Some byte of a bound buffer changed (None: the command buffer failed)."""
         bufs, imgs = {}, {}
         for b in d.buffers:

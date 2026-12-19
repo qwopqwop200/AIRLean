@@ -43,9 +43,9 @@ import struct
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
 
 from . import leanexe, loadwait
 from .paths import CACHE, OUT, REPO, ggml_src
@@ -114,7 +114,7 @@ class KernelInfo:
     variant: str = ""
 
 
-def _split_glued_mlx(tok: str) -> Optional[tuple]:
+def _split_glued_mlx(tok: str) -> tuple | None:
     """'sumfloat32' -> ('sum', ['float32']); 'float32' -> ('', ['float32']); else None."""
     if tok in _MLX_DT_TOK:
         return "", [_MLX_DT_TOK[tok]]
@@ -232,7 +232,7 @@ _MLX_JIT = [
 ]
 
 
-def parse_mlx_jit(name: str) -> Optional[KernelInfo]:
+def parse_mlx_jit(name: str) -> KernelInfo | None:
     """KernelInfo for a run-time compiled MLX kernel name, or None."""
     for fam, rx in _MLX_JIT:
         m = rx.match(name)
@@ -375,9 +375,9 @@ class Universe:
     notes: list = field(default_factory=list)
 
 
-def load_universes(mlx_metallib: Optional[Path] = DEFAULT_MLX_METALLIB,
-                   torch_dylib: Optional[Path] = DEFAULT_TORCH_DYLIB,
-                   ggml_src: Optional[Path] = DEFAULT_GGML_SRC) -> dict:
+def load_universes(mlx_metallib: Path | None = DEFAULT_MLX_METALLIB,
+                   torch_dylib: Path | None = DEFAULT_TORCH_DYLIB,
+                   ggml_src: Path | None = DEFAULT_GGML_SRC) -> dict:
     us = {}
     if mlx_metallib and Path(mlx_metallib).exists():
         us["mlx"] = Universe("mlx", "MLX 0.32.5 (mlx.metallib + run-time indexing kernels)",
@@ -469,7 +469,7 @@ def jsonl_files(roots: Iterable[Path]) -> list:
     return sorted(files)
 
 
-def collect_exercised(roots: Iterable[Path] = DEFAULT_ROOTS, cache_file: Optional[Path] = None,
+def collect_exercised(roots: Iterable[Path] = DEFAULT_ROOTS, cache_file: Path | None = None,
                       scan: bool = True, verbose: bool = False) -> dict:
     """{(kernel, kind, lib file): count} over every JSONL file below `roots` (cached per file).
 
@@ -925,7 +925,7 @@ def _md(s: str) -> str:
 
 
 def render(covs: dict, other: Counter, fuzz: dict, top: int = 25, max_zero: int = 60,
-           base: Optional[dict] = None, extra_label: str = "") -> str:
+           base: dict | None = None, extra_label: str = "") -> str:
     """Markdown report.  `covs`: coverage with every source; `base`: coverage without the
     extra roots (shown side by side in the summary when given)."""
     L = []
@@ -1092,6 +1092,7 @@ def _support_ll(path: Path, kernels=None):
 def _support_metallib(path: Path):
     """Every kernel of a .metallib, extracted one at a time to a temporary directory."""
     import tempfile
+
     from .air.compile import list_metallib_functions, ll_from_metallib
     for name, fe in sorted(list_metallib_functions(path).items()):
         if fe.type != 2:

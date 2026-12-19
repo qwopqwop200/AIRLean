@@ -16,7 +16,6 @@ that is not built or is stale, a crash, or an answer that is not the counts is a
 from __future__ import annotations
 
 from fractions import Fraction
-from typing import Optional
 
 from . import leanexe
 from .errors import ToolError
@@ -47,7 +46,7 @@ def _rep(line, r) -> list:
             r.ll is not None, int(r.tgs[0]), bool(r.time_limited), bool(getattr(r, "inputs_exact", False))]
 
 
-def run_claims(sem: bool, keys: list, only: Optional[list], unchanged: list, reports: list,
+def run_claims(sem: bool, keys: list, only: list | None, unchanged: list, reports: list,
                replays: list, rec) -> dict:
     """The coverage block's counts of a run (sem: the interpreter ran). keys: the key of each
     launch of recording `rec`, in file order (Lean reads the launches there: grids, `skipped`,

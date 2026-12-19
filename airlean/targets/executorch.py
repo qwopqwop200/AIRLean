@@ -87,6 +87,7 @@ def record_script(
     import shlex
     import subprocess
     import tempfile
+
     from ..dispatch import load_jsonl
     from ..record.recorder import ensure_built, record, recorder_env
 
@@ -244,6 +245,7 @@ def run_inductor_ops(
     """Mode 2: reuse `airlean.targets.inductor` via `airlean.targets.driver` to exercise
     the shared AOTInductor/Inductor Metal codegen kernels when no ExecuTorch checkout is present."""
     from concurrent.futures import ThreadPoolExecutor
+
     from . import driver
 
     py = python or sys.executable

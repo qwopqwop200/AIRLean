@@ -32,8 +32,17 @@ from pathlib import Path
 from ... import observed
 from ...errors import FINDINGS, OK, TOOL, UNTRUSTED, ToolError, UsageError, check_names
 from . import cases as C
-from .classify import (REPORTED, ROWSET_OPS, Record, classify, cpu_reference_wrong, dedupe,
-                       parse_generic_tolerances, parse_stream, tolerance)
+from .classify import (
+    REPORTED,
+    ROWSET_OPS,
+    Record,
+    classify,
+    cpu_reference_wrong,
+    dedupe,
+    parse_generic_tolerances,
+    parse_stream,
+    tolerance,
+)
 from .known import KNOWN, KNOWN_IDS, label
 
 HERE = Path(__file__).resolve().parent

@@ -51,12 +51,43 @@ import struct
 from array import array
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
-from .ast import (BINOPS as _BINOPS, CASTS as _CASTS, ArrType, Block, ConstAgg, ConstExpr, ConstFloat, ConstInt, ConstNull, FloatType,
-                  FuncType, Function, GlobalRef, GlobalVar, INDIRECT_CALLEE, Instr, IntType, KernelArg, KernelInfo,
-                  LabelType, Local, MetadataType, MetadataValue, Module, NamedTypeRef, Param,
-                  Poison, PtrType, StructType, Undef, Unsupported, VecType, VoidType, ZeroInit)
+from .ast import BINOPS as _BINOPS
+from .ast import CASTS as _CASTS
+from .ast import (
+    INDIRECT_CALLEE,
+    ArrType,
+    Block,
+    ConstAgg,
+    ConstExpr,
+    ConstFloat,
+    ConstInt,
+    ConstNull,
+    FloatType,
+    Function,
+    FuncType,
+    GlobalRef,
+    GlobalVar,
+    Instr,
+    IntType,
+    KernelArg,
+    KernelInfo,
+    LabelType,
+    Local,
+    MetadataType,
+    MetadataValue,
+    Module,
+    NamedTypeRef,
+    Param,
+    Poison,
+    PtrType,
+    StructType,
+    Undef,
+    Unsupported,
+    VecType,
+    VoidType,
+    ZeroInit,
+)
 
 __all__ = ["parse_module", "load_kernel", "list_kernels", "build_index", "FileIndex",
            "Unsupported", "MDRef"]
@@ -227,7 +258,7 @@ def _float_bits(tok: str, ty: FloatType):
 class _Ctx:
     """Per-parse shared state: named types, collected references, path."""
 
-    def __init__(self, path: str = "", types: Optional[dict] = None):
+    def __init__(self, path: str = "", types: dict | None = None):
         self.path = path
         self.types = types if types is not None else {}
         self.grefs: set = set()        # global / function names referenced
@@ -277,7 +308,7 @@ class _P:
             return True
         return False
 
-    def name(self, tok: Optional[str] = None) -> str:
+    def name(self, tok: str | None = None) -> str:
         """`tok` (default: the next token) as a local or global name, without its sigil."""
         t = self.next() if tok is None else tok
         if len(t) < 2 or t[0] not in '%@':
@@ -694,7 +725,7 @@ class _P:
             self.i += 1
         return _fs(fl) if fl else _EMPTY
 
-    def instr(self, res: Optional[str]) -> Instr:
+    def instr(self, res: str | None) -> Instr:
         op = self.next()
         if op in ('tail', 'musttail', 'notail'):
             self.expect('call')
@@ -1405,7 +1436,7 @@ def _kernel_arg(items: list) -> KernelArg:
     return ka
 
 
-def _kernel_info(name: str, fn: Optional[Function], node: list, get) -> KernelInfo:
+def _kernel_info(name: str, fn: Function | None, node: list, get) -> KernelInfo:
     """node = parsed kernel tuple [fnptr, !outputs, !args, !extra...]; get(MDRef) -> list."""
     args = []
     if len(node) > 2 and isinstance(node[2], MDRef):

@@ -20,15 +20,15 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import diffexec_ref
+import leandiff
 import numpy as np
 import pytest
-
-import diffexec_ref
 import test_diffexec as T
-from airlean import diffexec
-from air_ref.parse import load_kernel
-import leandiff
 from air_ref import air_file
+from air_ref.parse import load_kernel
+
+from airlean import diffexec
 
 LEANDIFF = leandiff.corpus_dir()
 
@@ -172,6 +172,7 @@ def test_ir(body, inp, extra):
                          + [(s, True, False) for s in range(8, 12)] + [(s, True, True) for s in range(12, 16)])
 def test_airsmith(seed, ext, more, tmp_path):
     import airsmith
+
     from airlean.air.compile import compile_metal
     p = airsmith.generate(seed, ext=ext, more=more)
     ll = compile_metal(text=p.src, out_dir=tmp_path)

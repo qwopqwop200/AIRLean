@@ -13,12 +13,10 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-
 from airlean.fuzz import triage as T  # noqa: E402
 from airlean.fuzz.core import Case, EvalResult, OpSpec, compute_refs, exact_outputs  # noqa: E402
 from airlean.fuzz.ops import registry  # noqa: E402
 from airlean.fuzz.tolerance import Mismatch  # noqa: E402
-
 
 # ----------------------------------------------------------------------------- 1. error classes
 

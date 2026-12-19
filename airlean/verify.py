@@ -40,7 +40,6 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, pid_of_origin
 from .verdict import jsonable
@@ -66,7 +65,7 @@ REPLAYED_RULES = ("out-of-bounds", "null-access", "dead-object", "constant-write
 VERIFIED, REFUTED, UNCHECKED = "verified", "refuted", "cannot check"
 
 
-def _sha(b: Optional[bytes]) -> Optional[str]:
+def _sha(b: bytes | None) -> str | None:
     return hashlib.sha256(b).hexdigest() if b is not None else None
 
 
@@ -83,7 +82,7 @@ def _origin(orig, b) -> str:
     return "window" if b.data is not None else "unknown"
 
 
-def input_hashes(d: Dispatch, recorded: Optional[Dispatch] = None) -> list:
+def input_hashes(d: Dispatch, recorded: Dispatch | None = None) -> list:
     """One entry per binding and pointer target of `d` (the launch as the interpreter got it;
     recorded: as the recording has it, to tell snapshots from chained bytes)."""
     rec = {(b.index, b.buffer_id): b for b in _bindings(recorded)} if recorded is not None else {}
@@ -154,7 +153,7 @@ def _renamed(d: Dispatch, new: str) -> Dispatch:
     return dataclasses.replace(d, kernel=new, source=pat.sub(new, d.source or ""))
 
 
-def _unrenamed(d: Dispatch) -> Optional[Dispatch]:
+def _unrenamed(d: Dispatch) -> Dispatch | None:
     """Launch d as recorded if targets.driver.uniquify_kernel_names renamed it (`name__` and the
     first 10 hex digits of the recorded source's sha1), else None."""
     m = re.fullmatch(r"(.+)__([0-9a-f]{10})", d.kernel)
@@ -166,7 +165,7 @@ def _unrenamed(d: Dispatch) -> Optional[Dispatch]:
     return old
 
 
-def _bitcode_sha256(d: Dispatch, kernel: str) -> Optional[str]:
+def _bitcode_sha256(d: Dispatch, kernel: str) -> str | None:
     """SHA-256 of `kernel`'s LLVM bitcode slice inside `d.library_path` (metallib launches only)."""
     if d.library_kind != "metallib" or not d.library_path:
         return None
@@ -186,8 +185,8 @@ def _bitcode_sha256(d: Dispatch, kernel: str) -> Optional[str]:
         return None
 
 
-def certificate(f, d: Dispatch, recorded: Optional[Dispatch], ll: Optional[str], rec,
-                line: Optional[dict] = None) -> dict:
+def certificate(f, d: Dispatch, recorded: Dispatch | None, ll: str | None, rec,
+                line: dict | None = None) -> dict:
     """The certificate of finding f, seen in launch d (with the inputs the interpreter got) of
     recording `rec`, whose AIR is the file `ll`; line: the launch's dispatch_lines entry. A
     launch the target driver renamed (uniquify_kernel_names) is named as recorded, with
@@ -227,8 +226,8 @@ DECIDERS = ("fuzzcheck", "observed", "apicheck", "hazardcheck", "overflowcheck")
 
 
 def decider_certificate(decider: str, finding: dict, payload: dict, *,
-                        rec: Optional[str | Path] = None, dispatch: Optional[dict] = None,
-                        air_path: Optional[str | Path] = None) -> dict:
+                        rec: str | Path | None = None, dispatch: dict | None = None,
+                        air_path: str | Path | None = None) -> dict:
     """Build a version-2 `airlean-witness` certificate for any non-stage-B Lean decider
     (`fuzzcheck`, `observed`, `apicheck`, `hazardcheck`, `overflowcheck`), re-verified by
     `airlean verify` (`airlean-check` / `AIRLean.Rec.DeciderCert`)."""
@@ -281,7 +280,7 @@ _REPLAY_LIMIT_FLAGS = (
 )
 
 
-def _limit_args(limits: Optional[dict] = None) -> list[str]:
+def _limit_args(limits: dict | None = None) -> list[str]:
     import os
     out: list[str] = []
     cfg = limits or {}
@@ -294,7 +293,7 @@ def _limit_args(limits: Optional[dict] = None) -> list[str]:
     return out
 
 
-def lean_check(cert_path, rec=None, *, limits: Optional[dict] = None) -> tuple:
+def lean_check(cert_path, rec=None, *, limits: dict | None = None) -> tuple:
     """(verdict, reason) of `airlean-check` (lean/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
     is stale (leanexe.require), is a tool failure (ToolError)."""
@@ -313,7 +312,7 @@ def lean_check(cert_path, rec=None, *, limits: Optional[dict] = None) -> tuple:
     return _LEAN_VERDICTS[verdict], why
 
 
-def lean_replay(findings: list, certs: list, stats, failures: Optional[list] = None) -> None:
+def lean_replay(findings: list, certs: list, stats, failures: list | None = None) -> None:
     """Lean decides stage-B findings: each of `findings` (replayed) keeps its
     tier only if `airlean-check` confirms its certificate (`certs`: (finding, certificate) of
     those that have one) by replaying the witness; otherwise SUSPECT. details.lean holds Lean's

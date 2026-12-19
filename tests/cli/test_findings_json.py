@@ -4,6 +4,7 @@ import json
 
 import jsonschema
 import pytest
+from forged import allow_forged, fault
 
 import airlean
 from airlean import analyze, cli
@@ -11,7 +12,6 @@ from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.errors import FINDINGS, UNTRUSTED
 from airlean.paths import REPO
 from airlean.record.recorder import ProgramStatus
-from forged import allow_forged, fault
 
 SCHEMA = json.loads((REPO / "docs/schema/findings-v1.json").read_text())
 VALIDATOR = jsonschema.Draft202012Validator(SCHEMA)

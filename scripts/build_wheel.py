@@ -199,7 +199,7 @@ def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
     """Rewrite `wheel_path` with sorted entries, deterministic DOS timestamp from
     `SOURCE_DATE_EPOCH`, normalized UNIX permissions, and fresh RECORD digests so repeated
     builds from the same commit are byte-identical."""
-    dt = datetime.datetime.fromtimestamp(max(source_date_epoch, 315532800), tz=datetime.timezone.utc)
+    dt = datetime.datetime.fromtimestamp(max(source_date_epoch, 315532800), tz=datetime.UTC)
     dos_time = (dt.year, dt.month, dt.day, dt.hour, dt.minute, dt.second - (dt.second % 2))
     tmp_out = wheel_path.with_suffix(".whl.repro.tmp")
     with zipfile.ZipFile(wheel_path, "r") as zin:

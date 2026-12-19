@@ -4,8 +4,9 @@ from __future__ import annotations
 import math
 import time
 import traceback
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from typing import Any, Callable, Optional
+from typing import Any
 
 import numpy as np
 
@@ -149,8 +150,8 @@ def run_device(spec: OpSpec, case: Case, dev: str, sentinel_shapes=None):
 @dataclass
 class EvalResult:
     mismatches: list
-    error: Optional[str] = None       # exception text from the device run
-    ref_error: Optional[str] = None
+    error: str | None = None       # exception text from the device run
+    ref_error: str | None = None
     seconds: float = 0.0
     outputs: Any = None
     refs: Any = None

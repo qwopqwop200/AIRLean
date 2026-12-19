@@ -12,13 +12,13 @@ import time
 from collections import Counter
 
 import pytest
+from forged import allow_forged, fault
 
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, Dispatch
 from airlean.errors import FINDINGS, OK, UNTRUSTED, USAGE
 from airlean.record import recorder
 from airlean.record.recorder import TAIL_BYTES, ProgramStatus, run_program
-from forged import allow_forged, fault
 
 
 def _py(code, **kw):
@@ -312,6 +312,7 @@ def test_an_interrupt_stops_everything_and_keeps_the_recording(tmp_path, phase, 
     program, its child, the interpreter worker and the GPU runner all end, the run exits 3 at
     once with a note that keeps the recording."""
     import signal
+
     from airlean.paths import REPO
     (tmp_path / "s.py").write_text(INTERRUPTED)
     pids, rec = tmp_path / "pids", tmp_path / "r.jsonl"
@@ -392,6 +393,7 @@ def test_an_interrupt_in_the_interpreter_reports_the_findings_so_far(tmp_path, w
     so far are printed and written, marked partial, and the recording is kept (D1: a finding
     gives exit 1, else 3). They used to be lost: the run exited 3 at once."""
     import signal
+
     from airlean.paths import REPO
     (tmp_path / "s.py").write_text(INTERRUPTED_SEM)
     (tmp_path / "stubsem.py").write_text(STUB_SEM)
@@ -454,9 +456,10 @@ def test_check_saves_the_findings_and_deletes_the_recording(monkeypatch, capsys)
 
 
 def test_check_keeps_recording_when_findings_are_reported(monkeypatch, capsys):
+    from forged import allow_forged, fault
+
     from airlean.dispatch import DEFINITE, Dispatch
     from airlean.record.recorder import ProgramStatus
-    from forged import allow_forged, fault
 
     seen = []
 

@@ -526,9 +526,9 @@ def planted(tmp: Path, body: str, a: list, edit=None, grid: int = 64, tpt: int =
     and a of 64 ints each; `grid` threads in threadgroups of `tpt`), its AIR changed by `edit`
     (text to text) first if given; a grid past 64 threads runs every threadgroup."""
     from golden_cases import _OneLL
+    from sem_ref import SemOptions
 
     from airlean.pipeline import analyze_dispatch, ll_for_dispatch
-    from sem_ref import SemOptions
     src = H + (f"kernel void k({ARGS}{body}" if body.startswith(",") else f"kernel void k({ARGS}) {{ {body} }}")
     rec = tmp / "p.jsonl"
     rec.write_text(Dispatch(
@@ -835,6 +835,7 @@ def test_simdgroup_matrix_values(bins, tmp_path, monkeypatch, body, verdict, mea
     docs/apple-gpu.md 4.17) both are. The taint monitor decides alike (`monitorcheck --math`):
     the analysis keeps the second DEFINITE only with the measurements."""
     from test_lean_mathtab import synthetic
+
     from airlean.gpu import mathtab
     math = tmp_path / "tab.bin"
     math.write_bytes(synthetic())
@@ -1055,9 +1056,9 @@ def replay_all(bins, tmp: Path, rec: Path, ll: Path, tgs="auto", certs: bool = F
     """(kind, verdict, reason) for each replayed DEFINITE of the interpreter on the one launch of
     recording `rec` with AIR `ll` (certs: and the certificate)."""
     from golden_cases import _OneLL
+    from sem_ref import SemOptions
 
     from airlean.pipeline import analyze_dispatch
-    from sem_ref import SemOptions
     (d,) = load_jsonl(str(rec))
     rep = analyze_dispatch(d, _OneLL(ll), prefer_index=True, tg_sample=tgs, options=SemOptions(time_limit=60))
     line = verify.dispatch_lines(rec, {d.key()})[d.key()]

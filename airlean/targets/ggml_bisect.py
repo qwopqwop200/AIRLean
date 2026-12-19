@@ -15,8 +15,8 @@ import json
 import re
 import subprocess
 import tempfile
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
 import numpy as np
 
@@ -47,7 +47,7 @@ def build_probe(src: Path, build: Path, out: Path) -> Path:
     return out
 
 
-def bisect_first_diverging(n: int, is_divergent: Callable[[int], bool]) -> Optional[int]:
+def bisect_first_diverging(n: int, is_divergent: Callable[[int], bool]) -> int | None:
     """Binary search over `0..n-1` for the smallest index `k` where `is_divergent(k)` is True.
     Assumes divergence is monotone once triggered (`is_divergent(n-1)` is checked first); if
     intermediate divergence recovers before `n-1`, falls back to a linear scan so the true
@@ -94,8 +94,8 @@ def compare_arrays(cpu_arr: np.ndarray, gpu_arr: np.ndarray, *,
 
 
 def _run_probe(probe: Path, model: Path, ngl: int, *, prompt: str,
-               logits_out: Optional[Path] = None, dump_dir: Optional[Path] = None,
-               corrupt_op: Optional[str] = None, env: Optional[dict] = None) -> tuple[list[dict], dict]:
+               logits_out: Path | None = None, dump_dir: Path | None = None,
+               corrupt_op: str | None = None, env: dict | None = None) -> tuple[list[dict], dict]:
     argv = [str(probe), "--model", str(model), "--ngl", str(ngl), "--prompt", prompt]
     if logits_out is not None:
         argv += ["--logits-out", str(logits_out)]
@@ -128,7 +128,7 @@ def _pid_seq(d) -> tuple[int, int] | None:
 
 
 def handoff_node_to_stage_d(probe: Path, model: Path, ngl: int, node_name: str, node_op: str, *,
-                            prompt: str, workdir: Path, env: Optional[dict] = None,
+                            prompt: str, workdir: Path, env: dict | None = None,
                             max_dispatches: int = 4) -> dict:
     """Record the Metal run with `--mark-name <node_name> --mark-op <node_op>`, extract the
     bracketed Metal dispatch(es) for that op, and evaluate them in Stage D (`airlean.diffexec`)."""
@@ -202,8 +202,8 @@ def align_nodes(cpu_nodes: list[dict], gpu_nodes: list[dict]) -> list[tuple[dict
 
 def bisect_model(src: Path, build: Path, model: Path, *, prompt: str = "Once upon a time",
                  ngl_gpu: int = 99, atol: float = 1e-2, rtol: float = 1e-2,
-                 run_stage_d: bool = True, workdir: Optional[Path] = None,
-                 corrupt_op: Optional[str] = None, env: Optional[dict] = None) -> dict:
+                 run_stage_d: bool = True, workdir: Path | None = None,
+                 corrupt_op: str | None = None, env: dict | None = None) -> dict:
     """Run CPU (`-ngl 0`) vs Metal layer and per-op bisection on `model`, handing the first
     diverging op's Metal dispatch(es) to Stage D (`diffexec`)."""
     tmp_ctx = tempfile.TemporaryDirectory(prefix="airlean-ggml-bisect-") if workdir is None else None
