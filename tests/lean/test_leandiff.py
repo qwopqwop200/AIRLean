@@ -11,15 +11,14 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-from conftest import lean_bin
-
 import leandiff
+import pytest
+from air_ref.parse import load_kernel
+from conftest import lean_bin
+from sem_ref import SemOptions
 
 from airlean import monitorlean
-from air_ref.parse import load_kernel
 from airlean.dispatch import BufferBinding, BytesBinding
-from sem_ref import SemOptions
 
 DATA = leandiff.corpus_dir()
 CASES = leandiff.case_dirs([DATA])

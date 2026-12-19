@@ -11,11 +11,11 @@ import tempfile
 from pathlib import Path
 
 import pytest
+from air_ref.ast import Unsupported
+from air_ref.parse import parse_module
 from hypothesis import HealthCheck, example, given, settings
 from hypothesis import strategies as st
 
-from air_ref.ast import Unsupported
-from air_ref.parse import parse_module
 from airlean.dispatch import Dispatch
 from airlean.errors import ToolError
 from airlean.hazard import load_traces

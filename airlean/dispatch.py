@@ -19,7 +19,6 @@ import tempfile
 import threading
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
-from typing import Optional
 
 
 class LazyBytes:
@@ -58,7 +57,7 @@ class DiskBytes(LazyBytes):
     across spawn workers keeps only the path and byte length, never the payload."""
     __slots__ = ("path", "size", "digest")
 
-    def __init__(self, path: str, size: int, digest: Optional[str] = None):
+    def __init__(self, path: str, size: int, digest: str | None = None):
         self.path = path
         self.size = size
         self.digest = digest
@@ -130,10 +129,10 @@ class ContentStore:
 
 
 _STORE_LOCK = threading.Lock()
-_ACTIVE_STORE: Optional[ContentStore] = None
-_ENV_STORE: Optional[tuple[str, ContentStore]] = None
-_DEFAULT_TMP: Optional[tempfile.TemporaryDirectory] = None
-_DEFAULT_STORE: Optional[ContentStore] = None
+_ACTIVE_STORE: ContentStore | None = None
+_ENV_STORE: tuple[str, ContentStore] | None = None
+_DEFAULT_TMP: tempfile.TemporaryDirectory | None = None
+_DEFAULT_STORE: ContentStore | None = None
 
 
 def _cleanup_default_store() -> None:
@@ -215,24 +214,24 @@ class BufferBinding:
     length: int                     # bytes visible to the kernel = MTLBuffer.length - offset
     offset: int = 0                 # setBuffer offset (bytes)
     buffer_id: str = ""             # stable id of the underlying MTLBuffer within a recording
-    alloc_length: Optional[int] = None  # MTLBuffer.length (allocation size)
-    data: Optional[bytes] = _Snapshot()  # snapshot of the visible bytes (None = not captured)
+    alloc_length: int | None = None  # MTLBuffer.length (allocation size)
+    data: bytes | None = _Snapshot()  # type: ignore[assignment]  # snapshot of the visible bytes (None = not captured)
     data_valid: bool = False        # True if `data` reflects the bytes the kernel will see
                                     # (False e.g. when an earlier dispatch in the same command
                                     #  buffer wrote this buffer).
-    logical_length: Optional[int] = None  # bytes the host *means* to expose (from a spec);
+    logical_length: int | None = None  # bytes the host *means* to expose (from a spec);
                                     # if set, accesses beyond it are OOB even if < length.
-    gpu_address: Optional[int] = None   # [record] MTLBuffer.gpuAddress + offset at record time
+    gpu_address: int | None = None   # [record] MTLBuffer.gpuAddress + offset at record time
                                     # (what a GPU pointer to the first visible byte looked like)
-    data_before: Optional[bytes] = _Snapshot()  # [record] snapshot of MTLBuffer bytes [0, offset), taken
+    data_before: bytes | None = _Snapshot()  # type: ignore[assignment]  # [record] snapshot of MTLBuffer bytes [0, offset), taken
                                     # with `data` (same validity). Negative-stride kernels bind
                                     # the last element and read backwards into this range.
                                     # None = not captured (offset 0, or over the snapshot cap).
-    extent: Optional[list] = None   # [record] [start, end) bytes of the MTLBuffer that hold the
+    extent: list | None = None   # [record] [start, end) bytes of the MTLBuffer that hold the
                                     # host-side tensor bound here (PyTorch: its storage), when the
                                     # host told the recorder; None = unknown. Not the view: a view
                                     # may legitimately address any byte of its storage.
-    extent_src: Optional[str] = None  # where `extent` came from: "torch-input" (storage of a
+    extent_src: str | None = None  # where `extent` came from: "torch-input" (storage of a
                                     # read-only input of the running aten op: exact while the op
                                     # runs), "torch-output" (storage of the op's result, known
                                     # only after the op returned; used for destinations only),
@@ -253,7 +252,7 @@ class BufferBinding:
 class BytesBinding:
     index: int                      # setBytes index (lands in constant address space)
     data: bytes
-    attribute_stride: Optional[int] = None
+    attribute_stride: int | None = None
 
 
 def pid_of_origin(origin: str) -> int:
@@ -280,8 +279,8 @@ class Dispatch:
     kernel: str                     # MTLFunction name (entry point)
     # how to obtain the code:
     library_kind: str = "unknown"   # 'metallib' | 'source' | 'unknown'
-    library_path: Optional[str] = None     # .metallib path when known
-    source: Optional[str] = None           # MSL source when compiled at runtime
+    library_path: str | None = None     # .metallib path when known
+    source: str | None = None           # MSL source when compiled at runtime
     compile_options: dict = field(default_factory=dict)  # languageVersion, mathMode, macros...
     function_constants: dict = field(default_factory=dict)  # index(str) -> {"type": .., "value": ..,
                                     # "raw": base64 bytes}; non-finite float values: inf / nan
@@ -331,7 +330,7 @@ class Dispatch:
             return tuple(self.grid)
         return tuple(g * t for g, t in zip(self.grid, self.threads_per_threadgroup))
 
-    def buffer(self, index: int) -> Optional[BufferBinding]:
+    def buffer(self, index: int) -> BufferBinding | None:
         for b in self.buffers:
             if b.index == index:
                 return b
@@ -345,7 +344,7 @@ class Dispatch:
         tg = {f.get("target") for f in (self.pointer_fixups or ())}
         return [r for r in (self.resources or ()) if r.buffer_id in tg]
 
-    def bytes_at(self, index: int) -> Optional[bytes]:
+    def bytes_at(self, index: int) -> bytes | None:
         for b in self.bytes_args:
             if b.index == index:
                 return b.data
@@ -372,7 +371,7 @@ class Dispatch:
         return d
 
     @staticmethod
-    def from_json(s) -> "Dispatch":
+    def from_json(s) -> Dispatch:
         """From a JSON line or its decoded dict (not modified). Unknown keys go to `extra`. A line
         that is not a dispatch raises KeyError, TypeError or ValueError."""
         d = json.loads(s) if isinstance(s, str) else s
@@ -380,7 +379,7 @@ class Dispatch:
             raise TypeError(f"a dispatch is a JSON object, not {type(d).__name__}")
         d = dict(d)
         for k, ty in _FIELD_TYPES.items():
-            if k in d and (not isinstance(d[k], ty) or (ty is int and isinstance(d[k], bool))):
+            if k in d and (not isinstance(d[k], ty) or (ty is int and isinstance(d[k], bool))):  # type: ignore[arg-type]
                 raise TypeError(f"{k} is {type(d[k]).__name__}")
         def _bb(lst):
             out = []
@@ -458,7 +457,7 @@ _BINDING_KEYS = frozenset(f.name for f in fields(BufferBinding)) - {"extra"}
 _DISPATCH_KEYS = frozenset(f.name for f in fields(Dispatch)) - {"extra"}
 
 
-def load_jsonl(path: str, notes: Optional[list] = None) -> list:
+def load_jsonl(path: str, notes: list | None = None) -> list:
     """The dispatches of a recording (airlean.recording.read_dispatches)."""
     from .recording import read_dispatches
     return read_dispatches(path, notes)
@@ -534,17 +533,17 @@ class Finding:
     message: str
     line: int = 0                   # .ll line
     src: str = ""                   # source location if debug info known ("file.metal:123")
-    thread: Optional[tuple] = None  # (tg_xyz, tid_xyz) of a witness thread
-    other_thread: Optional[tuple] = None
-    address: Optional[str] = None   # e.g. "buffer(2)+0x1000 (len 4096)"
+    thread: tuple | None = None  # (tg_xyz, tid_xyz) of a witness thread
+    other_thread: tuple | None = None
+    address: str | None = None   # e.g. "buffer(2)+0x1000 (len 4096)"
     dispatch_origin: str = ""
     details: dict = field(default_factory=dict)
     # Dispatch.key() of the launch that showed this finding (set by pipeline.tag_code); picks the
     # witness when findings merge. Not written to reports.
-    witness: Optional[tuple] = field(default=None, compare=False, repr=False)
+    witness: tuple | None = field(default=None, compare=False, repr=False)
     # what a Lean rule decides an inter-dispatch finding's tier from (airlean.hazard.lean); not
     # written to reports
-    obs: Optional[dict] = field(default=None, compare=False, repr=False)
+    obs: dict | None = field(default=None, compare=False, repr=False)
 
     def key(self) -> tuple:
         """Identity of a finding, used wherever findings merge: same kind at the same IR line in

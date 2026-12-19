@@ -20,12 +20,12 @@ from pathlib import Path
 
 import pytest
 from air_dump import dump
-from conftest import lean_bin
-
-from airlean import paths
 from air_ref import tojson
 from air_ref.ast import Unsupported
 from air_ref.parse import parse_module
+from conftest import lean_bin
+
+from airlean import paths
 
 KERNELS = Path(__file__).resolve().parents[1] / "kernels"
 

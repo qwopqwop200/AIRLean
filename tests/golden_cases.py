@@ -137,8 +137,9 @@ _RULED = ("launch", "hazard", "hazard-launch", "hazard-gpu-error", "diffexec")
 
 def _sorted(findings) -> list:
     # through the runtime tier guards, as at the tool's merge points (raises under pytest)
-    from airlean.findings import guard_tiers
     from rule_ids import rule_ids
+
+    from airlean.findings import guard_tiers
     findings = list(findings)
     for f in findings:      # every DEFINITE names its rule (tests/sem/test_finding_rules.py)
         det = f.details or {}
@@ -178,9 +179,10 @@ def _lean_replay(d, rep, rec: bytes) -> None:
 
 
 def _analyse(launch: str, d, ll, tg_sample="auto", rec=None) -> dict:
+    from sem_ref import SemOptions
+
     from airlean.analyze import _inputs_exact
     from airlean.pipeline import analyze_dispatch
-    from sem_ref import SemOptions
     exact = _inputs_exact(d)
     if tg_sample != "auto":
         tg_sample = [tuple(x) for x in tg_sample]
@@ -287,6 +289,7 @@ def _stage8_case_specs() -> dict:
     import struct
 
     import numpy as np
+
     from airlean.dispatch import BufferBinding, Dispatch
 
     def buf(idx: int, arr: np.ndarray, *, bid: str | None = None, alloc: int | None = None) -> BufferBinding:
@@ -402,7 +405,8 @@ def _stage8_case_specs() -> dict:
 def _stage8_case_launch(launch: str) -> dict:
     from air_ref import air_file
     from test_sem_ir import mod
-    from test_sem_tensor import EXTRA as TENSOR_EXTRA, _body as tensor_body
+    from test_sem_tensor import EXTRA as TENSOR_EXTRA
+    from test_sem_tensor import _body as tensor_body
 
     d, kind = _stage8_case_specs()[launch]
     if kind == "metal":
@@ -462,8 +466,9 @@ def fixed_sampling() -> None:
     workers in other processes are not affected: callers analyse with workers=1."""
     import functools
 
-    import airlean.runopts as R
     import sem_ref as S
+
+    import airlean.runopts as R
     for M in (R, S):
         if not isinstance(M.SemOptions, functools.partial):
             M.SemOptions = functools.partial(M.SemOptions, tg_extra_time=0)

@@ -10,18 +10,18 @@ import json
 import shutil
 from pathlib import Path
 
+import leandiff
+import nan_search_reference as ref
 import numpy as np
 import pytest
-
-import nan_search_reference as ref
-import leandiff
-from airlean import leanexe, leanstageb, monitorlean, nanlean
+from air_ref import air_file
 from air_ref.parse import load_kernel, parse_module
-from airlean.dispatch import BufferBinding, Dispatch
 from sem_ref import SemOptions
 from test_precision import HDR, LOAD, LOOP, MD, STORE
 from test_sem_ir import DL
-from air_ref import air_file
+
+from airlean import leanexe, leanstageb, monitorlean, nanlean
+from airlean.dispatch import BufferBinding, Dispatch
 
 CASES = leandiff.corpus_dir()
 DECLS = """
@@ -45,9 +45,9 @@ def _norm(v):
 
 def _births(bs, lean: bool) -> list:
     val = nanlean.value if lean else (lambda v: v)
-    return sorted((json.dumps({**b, "thread": [list(c) for c in b["thread"]],
+    return sorted(json.dumps({**b, "thread": [list(c) for c in b["thread"]],
                                "operands": [_norm(val(v)) for v in b["operands"]],
-                               "result": _norm(val(b["result"]))}, sort_keys=True) for b in bs))
+                               "result": _norm(val(b["result"]))}, sort_keys=True) for b in bs)
 
 
 def _sites(ss) -> list:

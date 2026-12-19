@@ -7,7 +7,7 @@ import time
 import pytest
 
 from airlean import paths
-from airlean.paths import trim_cache     # the real one: conftest stubs paths.trim_cache
+from airlean.paths import trim_cache  # the real one: conftest stubs paths.trim_cache
 
 MiB = 2 ** 20
 

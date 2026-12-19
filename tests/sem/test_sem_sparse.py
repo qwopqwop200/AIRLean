@@ -6,11 +6,11 @@ import tracemalloc
 
 import numpy as np
 import pytest
+from sem_ref import SemOptions, machine, run_dispatch
+from test_sem_ir import STORE, mod
 
 from airlean import runopts
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
-from sem_ref import SemOptions, machine, run_dispatch
-from test_sem_ir import STORE, mod
 
 # out[gid] = in[in[gid]]: exact inputs make the index exact, generated ones taint it
 TWICE = """  %a = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid

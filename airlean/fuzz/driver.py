@@ -28,7 +28,6 @@ from airlean import loadwait
 from airlean.errors import TOOL, RunStatus, ToolError, check_names
 from airlean.paths import REPO, results
 
-
 # Environment variables that lower the libraries' float precision. The error
 # bounds of the fuzz oracles (tolerance.py) assume default precision, so workers never inherit
 # them: MLX TF32 matmul inputs (11 significant bits), PyTorch MPS fast-math shaders, and the
@@ -455,7 +454,8 @@ def run_random_ops(
     """Run invariant checks for GPU random-number ops (`airlean.fuzz.random_ops`)."""
     from pathlib import Path
 
-    from airlean import findings as FD, seal
+    from airlean import findings as FD
+    from airlean import seal
     from airlean.dispatch import CONFIRMED, SUSPECT, Finding
     from airlean.fuzz import random_ops
 
@@ -501,7 +501,8 @@ def run_layout_mismatch(
 
     import numpy as np
 
-    from airlean import findings as FD, seal
+    from airlean import findings as FD
+    from airlean import seal
     from airlean.noninterference import RecordedOp, RecordedTensor, check_recorded_op
 
     status = RunStatus()

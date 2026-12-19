@@ -8,15 +8,15 @@ Needs `lake` (marker lean)."""
 from __future__ import annotations
 
 import pytest
+from air_ref import air_file
+from air_ref.parse import parse_module
+from sem_ref import run_dispatch
 from test_leanstageb import _view
 from test_sem_ir import DECLS, DL
 
 from airlean import leanstageb
-from air_ref.parse import parse_module
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.runopts import SemOptions
-from air_ref import air_file
-from sem_ref import run_dispatch
 
 pytestmark = pytest.mark.lean
 
@@ -265,9 +265,8 @@ def test_views_of_a_tensor_in_part_of_its_buffer(extent, src):
 @pytest.mark.parametrize("shape", ["holder", "whole-extent"])
 def test_the_case_is_the_references(shape, tmp_path):
     """leaneval's case of these launches (`Rec.FinderCase`, `Rec.Views`) is `leandiff._case`'s."""
-    from test_lean_finder_case import compare, set_up
-
     from sem_ref.machine import Machine
+    from test_lean_finder_case import compare, set_up
     m, d = ((_mod(STORE_THEN_READ.format(k=4)), _launch((0, 32), (16, 32))) if shape == "holder"
             else (_mod(WHOLE_RACE, 2), _whole(64, (32, 1, 1), 128, [32, 128])))
     assert compare([set_up(Machine(m, d, SemOptions(), 3, 1000))], tmp_path) == 1

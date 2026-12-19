@@ -20,8 +20,8 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import struct
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional
 
 import numpy as np
 
@@ -60,7 +60,7 @@ def sentinel_patterns(dtype: str, itemsize: int = 1) -> tuple[bytes, bytes]:
     return (b"\x00" * n), (b"\x01" + b"\x00" * (n - 1))
 
 
-def view_byte_mask(length: int, views: list[dict], *, binding_offset: int = 0) -> Optional[np.ndarray]:
+def view_byte_mask(length: int, views: list[dict], *, binding_offset: int = 0) -> np.ndarray | None:
     """Boolean mask of length `length` marking bytes inside at least one view in `views`.
 
     Each entry in `views` has `offset` (byte offset from storage start), `shape`, `strides`
@@ -132,7 +132,7 @@ def fill_outside_bytes(data: bytes, inside_mask: np.ndarray, pat: bytes) -> byte
 
 # --------------------------------------------------------------------------- Stage A dispatch level
 
-def _binding_outside_spec(b, data_len: int, views_map: dict) -> Optional[tuple[np.ndarray, str, int]]:
+def _binding_outside_spec(b, data_len: int, views_map: dict) -> tuple[np.ndarray, str, int] | None:
     """Return `(inside_mask, dtype, itemsize)` for a read-only binding `b` that has provably
     outside-view bytes, or None."""
     vlist = views_map.get(b.index)
@@ -214,7 +214,7 @@ def check_dispatch_noninterference(
     *,
     inputs_exact: bool = True,
     timeout_s: float = 60.0,
-    run_fn: Optional[Callable] = None,
+    run_fn: Callable | None = None,
 ) -> list[Finding]:
     """Run outside-view A/B/A/B non-interference checks on a recorded Metal dispatch `d`.
 
@@ -292,7 +292,7 @@ def check_dispatch_noninterference(
             if b.buffer_id else []
         )
 
-        def _exec(payload: bytes, isolate: bool = False) -> Optional[bytes]:
+        def _exec(payload: bytes, isolate: bool = False) -> bytes | None:
             run_inputs = {**eff_inputs, b.index: payload}
             if siblings:
                 b_lo = int(b.offset)
@@ -424,7 +424,7 @@ class RecordedTensor:
             return bool(a.size and not np.isfinite(a).all())
         return False
 
-    def contiguous_copy(self) -> "RecordedTensor":
+    def contiguous_copy(self) -> RecordedTensor:
         arr = np.ascontiguousarray(self.logical_array())
         return RecordedTensor(
             storage=arr.tobytes(),
@@ -435,7 +435,7 @@ class RecordedTensor:
             itemsize=self.itemsize,
         )
 
-    def outside_mask(self) -> Optional[np.ndarray]:
+    def outside_mask(self) -> np.ndarray | None:
         v = {
             "offset": self.offset_bytes,
             "shape": list(self.shape),
@@ -444,7 +444,7 @@ class RecordedTensor:
         }
         return view_byte_mask(len(self.storage), [v], binding_offset=0)
 
-    def with_outside_filled(self, pat: bytes) -> Optional["RecordedTensor"]:
+    def with_outside_filled(self, pat: bytes) -> RecordedTensor | None:
         mask = self.outside_mask()
         if mask is None or bool(mask.all()):
             return None
@@ -460,7 +460,7 @@ class RecordedOp:
     run: Callable[[list[RecordedTensor]], list[np.ndarray]]
     exact: bool = False
     kernel: str = ""
-    fresh_run: Optional[Callable[[list[RecordedTensor]], list[np.ndarray]]] = None
+    fresh_run: Callable[[list[RecordedTensor]], list[np.ndarray]] | None = None
 
 
 def _arrays_equal(a: list[np.ndarray], b: list[np.ndarray]) -> bool:

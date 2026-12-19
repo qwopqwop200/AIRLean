@@ -172,7 +172,7 @@ def mlx_strided_unary_2_31(dev):
     a_idx = np.arange(A, dtype=np.int64)
     for j0 in range(0, B, 512):
         jj = np.arange(j0, min(B, j0 + 512), dtype=np.int64).reshape(-1, 1)
-        exp = (-(((a_idx.reshape(1, -1) * 3 + jj * 5) % 101))).astype(np.int8)
+        exp = (-((a_idx.reshape(1, -1) * 3 + jj * 5) % 101)).astype(np.int8)
         bad += int((host[j0:j0 + len(jj)] != exp).sum())
     del host
     return bad == 0, f"{bad} wrong elements of {A * B} (rows of the transposed view)"
@@ -224,8 +224,8 @@ def torch_strided_unary_2_31(dev):
     lastrow = y[-1, :].cpu().numpy().astype(np.int64)
     lastcol = y[:, -1].cpu().numpy().astype(np.int64)
     del x, y
-    exp_lastrow = -(((np.arange(A) * 3 + (B - 1) * 5) % 101)).astype(np.int64)
-    exp_lastcol = -((((A - 1) * 3 + np.arange(B) * 5) % 101)).astype(np.int64)
+    exp_lastrow = -((np.arange(A) * 3 + (B - 1) * 5) % 101).astype(np.int64)
+    exp_lastcol = -(((A - 1) * 3 + np.arange(B) * 5) % 101).astype(np.int64)
     ok = bool(np.array_equal(lastrow, exp_lastrow) and np.array_equal(lastcol, exp_lastcol))
     nb = int((lastrow != exp_lastrow).sum() + (lastcol != exp_lastcol).sum())
     return ok, f"lastrow_ok={np.array_equal(lastrow, exp_lastrow)} lastcol_ok={np.array_equal(lastcol, exp_lastcol)} bad={nb}"

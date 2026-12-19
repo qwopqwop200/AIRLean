@@ -12,8 +12,7 @@ from pathlib import Path
 
 from . import analyze
 from .dispatch import DEFINITE, SUSPECT
-from .pipeline import (apple_origin, cap_apple, code_id, label_owners, launch_signature,
-                       tag_code)
+from .pipeline import apple_origin, cap_apple, code_id, label_owners, launch_signature, tag_code
 
 
 def generated_suspect_dispatches(res: analyze.Analysis, ds: list) -> dict:

@@ -71,9 +71,9 @@ from pathlib import Path
 import numpy as np
 
 from .. import dispatch as DP
+from .. import observed
 from . import dtypes as D
 from . import gen as G
-from .. import observed
 from . import triage as T
 
 I32 = (1 << 31) - 1
@@ -629,6 +629,7 @@ def check_rows(python: str, lib: str, op: str, seed: int, *, max_gb: float | Non
                reason="; ".join(why) or f"control R = {Rc} exact, CPU backend exact, reproduced in a fresh process")
     rec["tier"] = tier
     from airlean import seal
+
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):
         observed.check(rec, "boundary-rows", {"fail": f, "again": t2r, "control": cr, "cpu": cpur, "preview": preview})

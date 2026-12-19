@@ -17,11 +17,22 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import lean_bin
-
-from air_ref.ast import (ArrType, ConstInt, FloatType, FuncType, IntType, LabelType,
-                             MetadataType, NamedTypeRef, PtrType, StructType, VecType, VoidType)
+from air_ref.ast import (
+    ArrType,
+    ConstInt,
+    FloatType,
+    FuncType,
+    IntType,
+    LabelType,
+    MetadataType,
+    NamedTypeRef,
+    PtrType,
+    StructType,
+    VecType,
+    VoidType,
+)
 from air_ref.parse import parse_module
+from conftest import lean_bin
 from sem_ref.layout import FLOAT_FROM_BITS, FLOAT_TO_BITS, Codec, Layout
 from sem_ref.machine import Machine
 from sem_ref.state import PTR_CENTER, PTR_SHIFT, RAW_UIDS

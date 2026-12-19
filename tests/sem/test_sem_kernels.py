@@ -7,7 +7,7 @@ no finding at all.
 """
 from __future__ import annotations
 
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import numpy as np
@@ -23,7 +23,7 @@ KDIR = Path(__file__).parents[1] / "kernels"
 pytestmark = pytest.mark.toolchain
 
 
-@lru_cache(maxsize=None)
+@cache
 def ll_path(src: str = "sem_cases.metal") -> str:
     return str(compile_metal(KDIR / src))
 
@@ -620,6 +620,7 @@ def test_coherent_device_msl32_buggy_and_fixed(tmp_path, k):
     """F1: MSL 3.2 coherent(device) kernels execute without unsupported stops, catch OOB writes,
     and verify through `airlean-check` witness replay."""
     import json
+
     from airlean import verify
 
     src = tmp_path / "coh.metal"

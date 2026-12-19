@@ -22,9 +22,9 @@ import json
 import sys
 import time
 from collections import Counter
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Callable
 
 from ..paths import OUT
 
@@ -64,7 +64,7 @@ def record_chunk(module: str, python: str, root: Path, i: int, n: int, only: str
     if only:
         argv += ["--only", only]
     t0 = time.time()
-    from ..paths import REPO      # the target venv need not have airlean installed
+    from ..paths import REPO  # the target venv need not have airlean installed
     if functional_only:
         import os
         env = dict(os.environ, PYTHONPATH=str(REPO))

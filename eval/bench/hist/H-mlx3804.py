@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/3804 : fp quantized matvec (M == 1) with output dim < 8 must decode the fp8 scale (PR's test_fp_qmv with out dims 5, 7)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

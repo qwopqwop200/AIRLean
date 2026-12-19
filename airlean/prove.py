@@ -14,8 +14,8 @@ import hashlib
 import json
 import os
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Optional, Sequence
 
 from . import leanexe
 from .errors import ToolError, UsageError
@@ -29,7 +29,7 @@ def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _parse_defines(defines: Optional[Sequence[str]]) -> dict[str, str]:
+def _parse_defines(defines: Sequence[str] | None) -> dict[str, str]:
     if not defines:
         return {}
     from .kernel import parse_define
@@ -40,7 +40,7 @@ def _parse_defines(defines: Optional[Sequence[str]]) -> dict[str, str]:
     return out
 
 
-def _parse_fcs(fcs: Optional[Sequence[str]]) -> tuple[dict[str, dict], list[str]]:
+def _parse_fcs(fcs: Sequence[str] | None) -> tuple[dict[str, dict], list[str]]:
     """Return (parsed_fcs_by_index, cli_args_for_proveCheck)."""
     if not fcs:
         return {}, []
@@ -72,7 +72,7 @@ def require() -> str:
     return str(exe)
 
 
-def air_of(source: Path, *, defines: Optional[dict[str, str]] = None) -> Path:
+def air_of(source: Path, *, defines: dict[str, str] | None = None) -> Path:
     """The AIR text of a .metal file (compiled as `airlean kernel` does), or a .ll as it is."""
     if source.suffix == ".ll":
         if defines:
@@ -139,7 +139,7 @@ def _write_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
 
 
 def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
-                          defines: dict[str, str], parsed_fcs: dict[str, dict]) -> Optional[str]:
+                          defines: dict[str, str], parsed_fcs: dict[str, dict]) -> str | None:
     """Return an error string if `cert_dir/manifest.json` is missing or fails provenance checks, else None."""
     mpath = cert_dir / "manifest.json"
     if not mpath.is_file():
@@ -169,9 +169,9 @@ def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
 
 
 def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
-          cert: Optional[str] = None, check_cert: Optional[str] = None,
-          defines: Optional[Sequence[str]] = None, fcs: Optional[Sequence[str]] = None,
-          jobs: Optional[int] = None, slice_goals: Optional[bool] = None) -> dict:
+          cert: str | None = None, check_cert: str | None = None,
+          defines: Sequence[str] | None = None, fcs: Sequence[str] | None = None,
+          jobs: int | None = None, slice_goals: bool | None = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file."""
     exe = require()
     src_path = Path(source)
@@ -238,8 +238,8 @@ def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
     return kernel, grid, tg, tgmem
 
 
-def gpu_replay(source, spec, result: dict, *, defines: Optional[Sequence[str]] = None,
-               fcs: Optional[Sequence[str]] = None) -> str:
+def gpu_replay(source, spec, result: dict, *, defines: Sequence[str] | None = None,
+               fcs: Sequence[str] | None = None) -> str:
     """Run a `wrong result` counterexample on the GPU: `confirmed` when every buffer the GPU
     returns equals the Lean semantics' output, else which differ."""
     if os.environ.get("AIRLEAN_NO_GPU"):

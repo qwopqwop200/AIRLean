@@ -124,6 +124,7 @@ def test_recorded_lines(tmp_path, lib, program):
         assert any(s.startswith("L4 (aten.") and s.endswith(" in Sequential.0)") for s in sites), sites
         assert "L4 (aten.relu.default in Sequential.1)" in sites
         import torch
+
         from airlean.pipeline import owner
         aten = [d for d in read_dispatches(tmp_path / "r.jsonl")
                 if str((d.extra.get("python") or {}).get("op")).startswith("aten.")]

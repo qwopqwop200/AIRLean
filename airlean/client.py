@@ -17,8 +17,9 @@ from __future__ import annotations
 import ctypes
 import functools
 import os
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Optional
+from typing import Any
 
 END = ":end"        # suffix of the closing mark of a region
 
@@ -64,7 +65,7 @@ def running() -> bool:
     return _lib() is not None
 
 
-def seq() -> Optional[int]:
+def seq() -> int | None:
     """Sequence number the next dispatch of this process image gets (None: not recorded)."""
     lib = _lib()
     return None if lib is None else int(lib.mtlrec_seq())
@@ -80,7 +81,7 @@ def mark(label: str) -> None:
 
 
 @contextmanager
-def region(label: str):
+def region(label: str) -> Iterator[None]:
     """Mark the block's start with `label` and its end with `label` + ":end", so that
     `--after-mark LABEL --before-mark LABEL:end` analyses only the launches of the block."""
     mark(label)
@@ -91,7 +92,7 @@ def region(label: str):
 
 
 @contextmanager
-def paused():
+def paused() -> Iterator[None]:
     """The calling thread's Metal calls inside the block are not recorded (other threads go on
     being recorded). Its GPU work is then missing from the recording without any note: use it
     only around work that is not to be checked. AIRLean pauses around its own analysis."""
@@ -106,7 +107,7 @@ def paused():
         resume()
 
 
-def _address(buffer) -> int:
+def _address(buffer: Any) -> int:
     if isinstance(buffer, int):
         return buffer
     try:
@@ -118,7 +119,7 @@ def _address(buffer) -> int:
 
 
 @contextmanager
-def extent(buffer, offset: int, nbytes: int):
+def extent(buffer: Any, offset: int, nbytes: int) -> Iterator[None]:
     """Declare that, for launches encoded inside the block, a binding of MTLBuffer `buffer`
     whose offset lies in [offset, offset + nbytes) may address only those bytes. For programs
     whose tensors share one MTLBuffer, where the whole-buffer bound does not see a read past a

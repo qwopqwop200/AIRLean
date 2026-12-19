@@ -11,7 +11,6 @@ reference of tests/hazard/test_hazard_unwritten.py's differential test."""
 from __future__ import annotations
 
 import dataclasses
-from typing import Optional
 
 import numpy as np
 import pytest
@@ -310,7 +309,7 @@ def unwritten_ref(acc, bid: str, lo: int, hi: int):
     return gap
 
 
-def sees_output_ref(acc, bid: str, lo: int, hi: int, ty: Optional[str], qd, qv) -> Optional[bool]:
+def sees_output_ref(acc, bid: str, lo: int, hi: int, ty: str | None, qd, qv) -> bool | None:
     """Does the reader's snapshot (qd, qv: data, valid) hold the values producer access set
     `acc` wrote in [lo, hi)? Elements of type `ty` both fully written and in the snapshot are
     compared: exact values bit for bit, approximate ones (fast math: the interpreter models the
@@ -356,7 +355,7 @@ def _floats(b, dt: str):
 
 
 def read_ref(t, p, q, bid: str, out: tuple, acc, gap,
-          time_limit: float, via: Optional[tuple] = None) -> Optional[object]:
+          time_limit: float, via: tuple | None = None) -> object | None:
     """The finding of reader q of the bytes `gap` producer p (access set acc) left unwritten in
     its output `out` (index, lo, hi, type) at MTLBuffer bid, or None (q makes no observable use
     of them, or something the trace does not show wrote them). via (_reads): q reads the

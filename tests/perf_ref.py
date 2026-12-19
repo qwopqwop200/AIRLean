@@ -155,6 +155,7 @@ def _module(d: Dispatch, acc):
     """The parsed AIR of launch d (the reference parser), else None with the reason in acc.error."""
     from air_ref.ast import Unsupported
     from air_ref.parse import load_kernel
+
     from airlean.pipeline import ll_for_dispatch
     ll, how = ll_for_dispatch(d, None)
     if ll is None:
@@ -174,9 +175,10 @@ def run_interpreter(d: Dispatch, cls, time_limit: float, module=None) -> tuple:
     import time
 
     from air_ref.ast import Unsupported
+    from sem_ref import machine as m
+
     from airlean.hazard.access import ACCESS_MAX_BYTES, MAX_STEPS, Access, _threadgroups
     from airlean.runopts import SemOptions
-    from sem_ref import machine as m
     acc = Access()
     if "(unsupported)" in (d.origin or "") or d.dispatch_kind not in ("threads", "threadgroups"):
         acc.error = "pipeline not modelled"
@@ -323,6 +325,7 @@ def dead_writes_ref(n: int, accs: list, bid: str, ordered) -> list:
     the operations of one command buffer that bind MTLBuffer `bid`; ordered(i, j): operation j
     is ordered after operation i. [(writer, overwriter, dead bytes, written bytes)]."""
     import numpy as np
+
     from airlean.hazard.access import _vec
 
     def sets(acc):
@@ -356,6 +359,7 @@ def noop_ref(acc, inputs: dict) -> int:
     """The no-op write: the bytes a launch stored that already held the value stored (0: not a
     no-op write); inputs: bid -> (data, valid) as the launch saw the buffer (access._input_bytes)."""
     import numpy as np
+
     from airlean.hazard.access import _vec
     if not acc.complete or acc.error or not acc.writes or any(m.any() for m in acc.atomics.values()):
         return 0

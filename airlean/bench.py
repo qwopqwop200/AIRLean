@@ -80,12 +80,12 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from airlean import loadwait
 from airlean.errors import FINDINGS, OK, TOOL, USAGE, ToolError
 from airlean.paths import CHECKOUT, MAIN, REPO, ggml_src
 from airlean.paths import VENVS as VENV_DIR
+
 # per-case working files (recordings are deleted after analysis); outside the repo by default
 SCRATCH = Path(os.environ.get("AIRLEAN_BENCH_DIR",
                               str(Path(tempfile.gettempdir()) / "airlean-bench")))
@@ -498,7 +498,7 @@ class Result:
     status: str
     stage: str = ""
     tier: str = ""
-    labelled_known: Optional[bool] = None
+    labelled_known: bool | None = None
     known: str = ""
     input_origin: str = ""
     detail: str = ""
@@ -748,7 +748,7 @@ def markdown_tables(rows: list, cases: list) -> str:
 # ----------------------------------------------------------------------------- case execution
 
 def _env():
-    from .fuzz.driver import child_env     # without precision-changing variables
+    from .fuzz.driver import child_env  # without precision-changing variables
     return child_env()
 
 
@@ -764,6 +764,7 @@ def fuzz_worker(spec: dict) -> dict:
     """Evaluate fixed case seeds and/or a short campaign of one op family with the fuzzer's own
     evaluation + triage. Stops at the first CONFIRMED record attributed to the expected bug."""
     import numpy as np
+
     from airlean.fuzz.core import evaluate
     from airlean.fuzz.runner import make_case, select
     from airlean.fuzz.triage import Triage, candidate
@@ -1402,7 +1403,7 @@ def execute(case: Case, *, timeout: float, workers: int) -> Result:
     return r
 
 
-def precheck(case: Case, max_mem_gb: float) -> Optional[Result]:
+def precheck(case: Case, max_mem_gb: float) -> Result | None:
     """Skips decided without running anything."""
     if case.path == "none":
         r = _result(case)

@@ -45,9 +45,9 @@ import sys
 import tempfile
 import time
 import types
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
 
 REPO = Path(__file__).resolve().parents[1]
 KEEP = 60                       # reports and airsmith result folders kept
@@ -458,7 +458,7 @@ def main(argv=None) -> int:
 
 
 def run(a, plan: list, done: list, state: dict, head: str, now: datetime.datetime) -> int:
-    from airlean.hunt.builds import disk_usage     # skips files deleted while it counts
+    from airlean.hunt.builds import disk_usage  # skips files deleted while it counts
     from airlean.paths import RECORDINGS as recordings
     deadline = time.time() + a.hours * 3600
     rec0 = disk_usage(recordings)

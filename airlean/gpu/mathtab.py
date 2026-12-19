@@ -76,6 +76,7 @@ def measure() -> bytes:
     """The table file of the running GPU. RuntimeError when a measured value does not fit the
     models (the module docstring)."""
     import numpy as np
+
     from airlean.air.compile import compile_metal
     from airlean.dispatch import BufferBinding, Dispatch
     from airlean.gpu import runner

@@ -17,9 +17,32 @@ from __future__ import annotations
 
 import json
 
-from .ast import (CASTS, ArrType, ConstAgg, ConstExpr, ConstFloat, ConstInt, ConstNull, FloatType, FuncType,
-                  GlobalRef, IntType, LabelType, Local, MetadataType, MetadataValue, NamedTypeRef, Poison,
-                  PtrType, StructType, Undef, Unsupported, VecType, VoidType, ZeroInit)
+from .ast import (
+    CASTS,
+    ArrType,
+    ConstAgg,
+    ConstExpr,
+    ConstFloat,
+    ConstInt,
+    ConstNull,
+    FloatType,
+    FuncType,
+    GlobalRef,
+    IntType,
+    LabelType,
+    Local,
+    MetadataType,
+    MetadataValue,
+    NamedTypeRef,
+    Poison,
+    PtrType,
+    StructType,
+    Undef,
+    Unsupported,
+    VecType,
+    VoidType,
+    ZeroInit,
+)
 
 
 def ty(t):

@@ -11,14 +11,12 @@ import sys
 import numpy as np
 import pytest
 
-
 from airlean.fuzz import dtypes as D  # noqa: E402
-from airlean.fuzz.core import Case, compute_refs  # noqa: E402
 from airlean.fuzz import triage as T  # noqa: E402
+from airlean.fuzz.core import Case, compute_refs  # noqa: E402
 from airlean.fuzz.ops import registry  # noqa: E402
 from airlean.fuzz.runner import make_case  # noqa: E402
-from airlean.fuzz.triage import (_remainder_formula_explains, candidate, known_bug,  # noqa: E402
-                                   known_kernel_bug)
+from airlean.fuzz.triage import _remainder_formula_explains, candidate, known_bug, known_kernel_bug  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 # the references of these torch ops are computed by torch on the CPU

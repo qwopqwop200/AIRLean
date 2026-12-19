@@ -293,7 +293,7 @@ def test_truncation_or_corruption_never_passes_silently(ms):
     check_mutations(ms)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _unmutated() -> tuple:
     """The CONFIRMED/DEFINITE findings of the intact recording, computed once."""
     with tempfile.TemporaryDirectory() as tmp, definite_races():

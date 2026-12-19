@@ -2,11 +2,13 @@
 aliasing probes, new large-stride PyTorch probes, and boundary-rows graduation."""
 import numpy as np
 import pytest
+from test_fuzz_boundary import OK, WRONG, _fake_child, _sweep
 
 from airlean import findings, observed, verdict
-from airlean.fuzz import aliasing, exhaustive, gen as G, large_stride_torch as LST, ops
+from airlean.fuzz import aliasing, exhaustive, ops
 from airlean.fuzz import boundary as B
-from test_fuzz_boundary import OK, WRONG, _fake_child, _sweep
+from airlean.fuzz import gen as G
+from airlean.fuzz import large_stride_torch as LST
 
 
 def _torch_ops():

@@ -16,8 +16,8 @@ import math
 
 from airlean.gpu.fastdiv import table
 
-from .layout import f32_bits, f32_from_bits
 from . import fp
+from .layout import f32_bits, f32_from_bits
 
 
 def rcp(y: float, t: bytes) -> float:

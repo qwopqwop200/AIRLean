@@ -17,8 +17,6 @@ setup --lean`); so does an answer that cannot be read. A finding Lean cannot dec
 it cannot trust) is SUSPECT, with a note."""
 from __future__ import annotations
 
-from typing import Optional
-
 from .. import leanexe
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT, tier_rank
 from ..errors import ToolError
@@ -201,13 +199,13 @@ def confirm(row: list):
     return TIERS[ans] if isinstance(ans, str) else (TIERS[ans[0]], ans[1])
 
 
-def host_obs(side: Optional[dict], off: int, write: bool) -> Optional[dict]:
+def host_obs(side: dict | None, off: int, write: bool) -> dict | None:
     """A host trap's observations of an operation's access set (side, access.write_side) at
     byte `off` (lean/AIRLean/Hazard/HazardConflict.lean `hostObs`); None when it is unknown."""
     return _one("host_obs", [side, off, write])
 
 
-def unwritten_gap(p: dict, lo: int, hi: int) -> Optional[list]:
+def unwritten_gap(p: dict, lo: int, hi: int) -> list | None:
     """The runs of [lo, hi) the producer's access set (side `p`, access.write_side) left
     unwritten, or None when they are not known (lean/AIRLean/Hazard/HazardUnwritten.lean `gap`)."""
     return _one("unwritten_gap", [p, lo, hi])

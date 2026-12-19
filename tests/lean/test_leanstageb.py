@@ -5,13 +5,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from air_ref import air_file
+from sem_ref import run_dispatch
+from test_sem_ir import APPROX_UNINIT, GEP_OOB_BY_UNINIT, OOB_ARM, PART_INIT, PART_USE, SDIV_UNINIT, STORE, mod
 
 from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from air_ref import air_file
-from sem_ref import run_dispatch
-from test_sem_ir import (APPROX_UNINIT, GEP_OOB_BY_UNINIT, OOB_ARM, PART_INIT, PART_USE, SDIV_UNINIT,
-                         STORE, mod)
 
 pytestmark = pytest.mark.lean
 
@@ -147,7 +146,8 @@ loop:
 def test_lean_engine_reports_a_two_word_atomic_add():
     """PyTorch's int64 atomic add as two 32-bit adds (low word, then high word): SUSPECT
     `atomic64-emulation` once a second thread does it on the same slot (`note_add32`)."""
-    from test_sem_tiers import buf, mod as tmod
+    from test_sem_tiers import buf
+    from test_sem_tiers import mod as tmod
     v = np.arange(1, 65, dtype=np.int64) << 31
     d = Dispatch(kernel="add_long", dispatch_kind="threads", grid=(64, 1, 1),
                  threads_per_threadgroup=(32, 1, 1),
@@ -852,6 +852,7 @@ def test_lean_engine_computes_tabled_calls_from_the_math_tables(monkeypatch, tmp
     so does the finder (`leaneval --math`, the table file); without them both take the call as
     approximate."""
     import test_lean_mathtab as T
+
     from airlean.gpu import mathtab
     f = tmp_path / "tab.bin"
     f.write_bytes(T.synthetic())

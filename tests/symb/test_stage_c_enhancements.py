@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import parse_module
-from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
-from airlean.symb import check_all_threads
 from test_sem_ir import DECLS, DL, HDR, MD
 from test_symb import IR_DECLS, assert_safe
+
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
+from airlean.symb import check_all_threads
 
 pytestmark = pytest.mark.lean
 

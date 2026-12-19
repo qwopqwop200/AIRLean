@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import load_kernel
+
 from airlean import leanstageb, verify
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch

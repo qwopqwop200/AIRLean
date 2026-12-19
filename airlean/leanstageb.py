@@ -37,8 +37,17 @@ from pathlib import Path
 from . import leanexe, monitorlean, sampling
 from .dispatch import DEFINITE, SUSPECT, Finding
 from .errors import ToolError
-from .findtext import (HB_WEAK, SAME_AREAD, SYNC_TAINT_NOTE, TENSOR_PREFIXES, UNUSED_READ_NOTE,
-                       WW_FULL, ZERO_NOTE, same_sg_msg, texture_oob)
+from .findtext import (
+    HB_WEAK,
+    SAME_AREAD,
+    SYNC_TAINT_NOTE,
+    TENSOR_PREFIXES,
+    UNUSED_READ_NOTE,
+    WW_FULL,
+    ZERO_NOTE,
+    same_sg_msg,
+    texture_oob,
+)
 from .runopts import PTR_CENTER
 
 BINARY = leanexe.path("leaneval")

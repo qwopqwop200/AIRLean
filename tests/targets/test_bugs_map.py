@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import ast
 import re
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,7 +25,7 @@ def section_c_rows() -> list[tuple[str, str]]:
     return [(r.split("|")[1].strip(), r.rstrip().rstrip("|").rsplit("|", 1)[1]) for r in rows[2:]]
 
 
-@lru_cache(maxsize=None)
+@cache
 def _defs(path: str) -> tuple[dict, bool]:
     """({name: decorator source}, module marked gpu) of a test file."""
     src = (ROOT / path).read_text()

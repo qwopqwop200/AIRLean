@@ -19,8 +19,6 @@ Conventions
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Optional, Union
-
 
 # The callee of an indirect call (lean/AIRLean/IR/Parse.lean `indirectCallee`): no evaluator
 # models it, so a run that reaches one stops ("cannot check"); the calls through recorded
@@ -29,7 +27,6 @@ INDIRECT_CALLEE = "airlean.indirect_call"
 
 
 from airlean.errors import Unsupported  # noqa: E402,F401  (one class: production raises it too)
-
 
 # --------------------------------------------------------------------------- types
 
@@ -73,7 +70,7 @@ class MetadataType:
 
 @dataclass(frozen=True)
 class PtrType:
-    pointee: "Type"                # typed pointers (LLVM 14). `i8*` etc.
+    pointee: Type                # typed pointers (LLVM 14). `i8*` etc.
     addrspace: int = 0             # 0 thread, 1 device, 2 constant, 3 threadgroup, 8 (closures)
 
     def __str__(self) -> str:
@@ -84,7 +81,7 @@ class PtrType:
 @dataclass(frozen=True)
 class VecType:
     n: int
-    elem: "Type"
+    elem: Type
 
     def __str__(self) -> str:
         return f"<{self.n} x {self.elem}>"
@@ -93,7 +90,7 @@ class VecType:
 @dataclass(frozen=True)
 class ArrType:
     n: int
-    elem: "Type"
+    elem: Type
 
     def __str__(self) -> str:
         return f"[{self.n} x {self.elem}]"
@@ -103,7 +100,7 @@ class ArrType:
 class StructType:
     fields: tuple                  # tuple[Type, ...]; empty for opaque
     packed: bool = False
-    name: Optional[str] = None     # set for named types (%struct.foo); fields resolved
+    name: str | None = None     # set for named types (%struct.foo); fields resolved
     opaque: bool = False
 
     def __str__(self) -> str:
@@ -125,7 +122,7 @@ class NamedTypeRef:
 
 @dataclass(frozen=True)
 class FuncType:
-    ret: "Type"
+    ret: Type
     params: tuple                  # tuple[Type, ...]
     vararg: bool = False
 
@@ -133,8 +130,10 @@ class FuncType:
         return f"{self.ret} ({', '.join(map(str, self.params))})"
 
 
-Type = Union[IntType, FloatType, VoidType, LabelType, MetadataType, PtrType, VecType,
-             ArrType, StructType, NamedTypeRef, FuncType]
+Type = (
+    IntType | FloatType | VoidType | LabelType | MetadataType | PtrType | VecType
+    | ArrType | StructType | NamedTypeRef | FuncType
+)
 
 
 # --------------------------------------------------------------------------- values
@@ -208,8 +207,10 @@ class MetadataValue:
     text: str
 
 
-Value = Union[Local, GlobalRef, ConstInt, ConstFloat, ConstNull, Undef, Poison, ZeroInit,
-              ConstAgg, ConstExpr, MetadataValue]
+Value = (
+    Local | GlobalRef | ConstInt | ConstFloat | ConstNull | Undef | Poison | ZeroInit
+    | ConstAgg | ConstExpr | MetadataValue
+)
 
 
 # --------------------------------------------------------------------------- instructions
@@ -228,12 +229,12 @@ OTHER = {"fneg", "icmp", "fcmp", "select", "phi", "getelementptr", "load", "stor
 @dataclass
 class Instr:
     op: str                        # see sets above
-    res: Optional[str]             # result local name (no '%'), None if no result
-    ty: Optional[Type]             # result type (None for store/br/void call...)
+    res: str | None             # result local name (no '%'), None if no result
+    ty: Type | None             # result type (None for store/br/void call...)
     args: list                     # operand Values, in LLVM textual order (see per-op notes)
     flags: frozenset = frozenset() # nsw nuw exact inbounds volatile; fast-math flags:
                                    # nnan ninf nsz arcp contract afn reassoc fast
-    pred: Optional[str] = None     # icmp/fcmp predicate: eq ne slt ... / oeq one ... true false
+    pred: str | None = None     # icmp/fcmp predicate: eq ne slt ... / oeq one ... true false
     extra: dict = field(default_factory=dict)
     line: int = 0
 
@@ -285,7 +286,7 @@ class Function:
     blocks: list                   # list[Block]; empty for declarations
     is_decl: bool = False
     attrs: tuple = ()
-    section: Optional[str] = None
+    section: str | None = None
     line: int = 0
 
 
@@ -294,12 +295,12 @@ class GlobalVar:
     name: str                      # without '@'
     ty: Type                       # value type (NOT pointer type)
     addrspace: int
-    init: Optional[Value]          # None for external declarations
+    init: Value | None          # None for external declarations
     is_const: bool
     linkage: str = ""              # internal, external, ...
     externally_initialized: bool = False
-    section: Optional[str] = None
-    align: Optional[int] = None
+    section: str | None = None
+    align: int | None = None
     line: int = 0
 
 
@@ -312,13 +313,13 @@ class KernelArg:
                                    # | 'other'
     name: str = ""                 # air.arg_name
     type_name: str = ""            # air.arg_type_name (MSL spelling: float, uint, half ...)
-    type_size: Optional[int] = None        # air.arg_type_size
-    align_size: Optional[int] = None       # air.arg_type_align_size
-    address_space: Optional[int] = None    # air.address_space
-    location_index: Optional[int] = None   # [[buffer(n)]] / [[threadgroup(n)]] slot
-    access: Optional[str] = None           # 'read' | 'read_write' | 'write'
-    buffer_size: Optional[int] = None      # air.buffer_size (fixed-size constant refs)
-    builtin: Optional[str] = None          # e.g. 'air.thread_position_in_grid'
+    type_size: int | None = None        # air.arg_type_size
+    align_size: int | None = None       # air.arg_type_align_size
+    address_space: int | None = None    # air.address_space
+    location_index: int | None = None   # [[buffer(n)]] / [[threadgroup(n)]] slot
+    access: str | None = None           # 'read' | 'read_write' | 'write'
+    buffer_size: int | None = None      # air.buffer_size (fixed-size constant refs)
+    builtin: str | None = None          # e.g. 'air.thread_position_in_grid'
     unused: bool = False                   # air.arg_unused
     raw: tuple = ()                        # raw metadata items for anything not modelled
 
@@ -327,7 +328,7 @@ class KernelArg:
 class KernelInfo:
     name: str
     args: list                     # list[KernelArg], one per parameter, same order
-    max_work_group_size: Optional[int] = None
+    max_work_group_size: int | None = None
 
 
 # --------------------------------------------------------------------------- module

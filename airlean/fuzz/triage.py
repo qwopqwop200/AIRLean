@@ -49,16 +49,16 @@ import math
 import os
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, replace
-from typing import Callable, Optional
 
 import numpy as np
 
 from .. import dispatch as DP
-from . import dtypes as D
 from .. import observed, verdict
+from . import dtypes as D
 from . import leanfuzz
-from .core import Case, OpSpec, evaluate, compute_refs
+from .core import Case, OpSpec, compute_refs, evaluate
 from .repro import write_repro
 from .tolerance import MARGIN, Mismatch, worst
 
@@ -104,7 +104,7 @@ def _etype(err: str) -> str:
     return head if head.replace("_", "").replace(".", "").isalnum() else ""
 
 
-def classify_gpu_error(err: str, kb=None, signal: Optional[int] = None) -> tuple:
+def classify_gpu_error(err: str, kb=None, signal: int | None = None) -> tuple:
     """(class, token) of a GPU-side failure: (INTERNAL, allowlist token), (REJECTION, denylist
     token) or (UNKNOWN, ""). `err` is "<ExceptionType>: <message>" (core.evaluate) or the output
     tail of a dead process; `signal` is the signal that killed the process, if any; `kb` a
@@ -337,7 +337,7 @@ class KnownBug:
     title: str
     upstream: str
     match: Callable                 # (case, mismatch, info) -> bool
-    last_affected: Optional[str] = None   # newest affected release; newer versions never match
+    last_affected: str | None = None   # newest affected release; newer versions never match
     kinds: tuple = ()               # API-level mismatch kinds this bug produces (empty: any but
     #                                 'hang'); 'crash' / 'hang': it can kill or hang the fuzz worker
     # crash signatures only: text of an exception that triage showed to be library-internal
@@ -399,7 +399,7 @@ def _version_ok(kb: KnownBug, version) -> bool:
     return affected(version, (first_fixed(kb.lib, kb.last_affected),)) is True
 
 
-def known_bug(lib, op, case: Case, m: Optional[Mismatch] = None, version=None, info=None) -> Optional[KnownBug]:
+def known_bug(lib, op, case: Case, m: Mismatch | None = None, version=None, info=None) -> KnownBug | None:
     """The known root cause that explains this (case, mismatch), or None."""
     info = info or {}
     for kb in KNOWN_BUGS:
@@ -427,7 +427,7 @@ KNOWN_KERNEL_BUGS = tuple(
 KERNEL_BUG_BINDINGS = {"N81": ("'w'", "'scales'")}
 
 
-def known_kernel_bug(lib, op, finding) -> Optional[tuple]:
+def known_kernel_bug(lib, op, finding) -> tuple | None:
     """(id, upstream) of the known root cause of a kernel-level finding (dict or DP.Finding)."""
     f = finding if isinstance(finding, dict) else finding.to_dict()
     kernel, kind, msg, addr = f.get("kernel", ""), f.get("kind", ""), f.get("message", ""), f.get("address") or ""
@@ -702,7 +702,7 @@ def subset_case(case: Case, flat_idxs, tag="+arb") -> Case:
     return replace(case, inputs=ins, views={}, tag=case.tag + tag)
 
 
-def _elem_candidate(spec: OpSpec, sub: Case, vals, variants) -> Optional[Mismatch]:
+def _elem_candidate(spec: OpSpec, sub: Case, vals, variants) -> Mismatch | None:
     try:
         ms = spec.check([np.asarray(v).reshape(1) for v in vals], variants, sub)
     except Exception:   # noqa: BLE001  (a check that cannot judge one element: no verdict)
@@ -710,7 +710,7 @@ def _elem_candidate(spec: OpSpec, sub: Case, vals, variants) -> Optional[Mismatc
     return candidate(ms)
 
 
-def arbiter_subset(spec: OpSpec, case: Case, gres, cres, log=None) -> Optional[Arbitration]:
+def arbiter_subset(spec: OpSpec, case: Case, gres, cres, log=None) -> Arbitration | None:
     """float64 reference as the arbiter between GPU and CPU on special values (element-wise ops
     with OpSpec.ref_float64 only). Returns the sub-case of the elements where the GPU output is a
     wrong special value while the CPU output matches the float64 reference, if the GPU still
@@ -789,7 +789,7 @@ _STALL = {          # op -> the stall design on the CPU backend (L: mx | torch, 
 _HALF_ACC: dict = {}
 
 
-def cpu_half_accumulates(lib: str, op: str, dtype: str) -> Optional[bool]:
+def cpu_half_accumulates(lib: str, op: str, dtype: str) -> bool | None:
     """Whether the library's CPU backend accumulates `op` in `dtype` (float16 / bfloat16): its
     stall design (STALL_N ones) does not come out as STALL_N. None: no design for the op, or it
     did not run. Measured once per process (MLX's CPU cumsum stalls at 2048 / 256)."""
@@ -871,7 +871,7 @@ class Triage:
         `state-dependent?` failure can be checked with the two-call call-order oracle."""
         self._last_case[(spec.lib, spec.name)] = case
 
-    def run(self, spec: OpSpec, case: Case, res, _arbiter=None, prev_case: Optional[Case] = None):
+    def run(self, spec: OpSpec, case: Case, res, _arbiter=None, prev_case: Case | None = None):
         """Returns a finding dict (or None if dropped). `_arbiter`: (Arbitration, original case,
         original mismatch) when `case` is the sub-case chosen by the float64 arbiter."""
         t0 = time.time()
@@ -1842,7 +1842,7 @@ KNOWN_BUGS = KNOWN_BUGS + (
 
 # ----------------------------------------------------------------------------- bugdb entries
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _fuzz_known_modules() -> tuple:
     from .. import bugdb
     return tuple(mod for _, mod in bugdb.modules("fuzz_known"))

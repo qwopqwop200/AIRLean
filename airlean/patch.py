@@ -26,7 +26,6 @@ import re
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from .dispatch import BufferBinding, Dispatch
 
@@ -268,7 +267,7 @@ def accept(base, res, before: set, after: set, gone: list) -> bool:
     return bool(ans["accept"])
 
 
-def suggest(ll, d: Dispatch, f, **sem_kw) -> Optional[Patch]:
+def suggest(ll, d: Dispatch, f, **sem_kw) -> Patch | None:
     """An advisory patch for finding `f` of dispatch `d`, whose AIR is the file `ll` (as
     run_dispatch reports it; `sem_kw` are the run_dispatch options of that run), or None."""
     from .errors import Unsupported

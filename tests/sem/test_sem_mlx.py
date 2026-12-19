@@ -4,12 +4,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from air_ref.parse import load_kernel
-from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from sem_ref import run_dispatch
 
+from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from airlean.paths import mlx_air_dir
+
 LL = str(mlx_air_dir("head")) + "/"
 pytestmark = pytest.mark.corpus(LL)
 

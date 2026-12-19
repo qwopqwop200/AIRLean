@@ -15,10 +15,10 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from . import refmath as sp
 
 from . import dtypes as D
 from . import gen as G
+from . import refmath as sp
 from .core import Case, OpSpec
 from .opbase import exact_check, float_check, float_p, mkcall, register
 

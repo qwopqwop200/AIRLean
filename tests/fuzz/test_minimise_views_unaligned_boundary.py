@@ -5,7 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airlean.fuzz import backends, boundary, gen as G, minimise, ops
+from airlean.fuzz import backends, boundary, minimise, ops
+from airlean.fuzz import gen as G
 from airlean.fuzz.core import Case
 
 

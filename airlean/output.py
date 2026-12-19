@@ -561,6 +561,7 @@ def baseline(ref: str, command=None) -> tuple:
     import json
     import subprocess
     from pathlib import Path
+
     from .errors import UsageError
     from .paths import results
 

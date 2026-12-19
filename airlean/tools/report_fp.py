@@ -9,7 +9,6 @@ import re
 import tarfile
 import zipfile
 from pathlib import Path
-from typing import Optional
 
 from ..errors import UsageError
 from ..findings import REPO_URL
@@ -38,7 +37,7 @@ def environment_summary() -> str:
     ])
 
 
-def suppression_snippet(launch: dict, fingerprint: Optional[str] = None) -> str:
+def suppression_snippet(launch: dict, fingerprint: str | None = None) -> str:
     """Draft `.airlean-suppress.toml` snippet for temporarily suppressing this finding."""
     kernel = launch.get("kernel", "unknown")
     expect = launch.get("expect") or []
@@ -136,7 +135,7 @@ def pack_archive(src_dir: Path, archive_path: Path) -> Path:
     return archive_path
 
 
-def _default_out(rec, seq: int, pid: Optional[int]) -> Path:
+def _default_out(rec, seq: int, pid: int | None) -> Path:
     from ..export import launch
     from ..recording import read_without_snapshots
     ds, _ = read_without_snapshots(rec)
@@ -145,9 +144,9 @@ def _default_out(rec, seq: int, pid: Optional[int]) -> Path:
     return results("fp-reports", f"{safe}-{seq}")
 
 
-def run(rec, seq: Optional[int], *, fingerprint: Optional[str] = None, pid: Optional[int] = None,
-        out: Optional[str] = None, air: Optional[str] = None, minimise: bool = True,
-        archive: Optional[str | bool] = None) -> Path:
+def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None = None,
+        out: str | None = None, air: str | None = None, minimise: bool = True,
+        archive: str | bool | None = None) -> Path:
     """Write `<out>/bundle`, `<out>/environment.txt`, `<out>/suppress.toml`, and `<out>/ISSUE.md`;
     with `archive`, also pack them into a single attachable `.tar.gz` or `.zip` file. Return
     `<out>` (or the archive path when `archive` is given)."""

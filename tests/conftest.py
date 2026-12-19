@@ -35,11 +35,11 @@ for _d in (TESTS, *(TESTS / s for s in _TEST_SUBDIRS)):
         sys.path.insert(0, str(_d))   # tests import helpers from tests/ and sibling test modules
 
 if os.environ.get("AIRLEAN_LEANDIFF"):   # export every interpreter launch as a leandiff case
-    import leandiff                      # (tests/leandiff.py), before a test imports run_dispatch
+    import leandiff  # (tests/leandiff.py), before a test imports run_dispatch
     leandiff.capture_all()
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def metal_device() -> str | None:
     """Name of the default Metal device, or None."""
     if os.environ.get("AIRLEAN_NO_GPU"):
@@ -52,7 +52,7 @@ def metal_device() -> str | None:
     return str(dev.name()) if dev is not None else None
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def metal_toolchain() -> bool:
     try:
         r = subprocess.run(["xcrun", "-sdk", "macosx", "metal", "--version"], capture_output=True,
@@ -70,6 +70,7 @@ def compile_test_kernel(path: Path | str, *, std: str | None = None,
     p = Path(path)
     if p.name == "sem_sync.metal" and not std_supported("metal4.1"):
         import gzip
+
         from airlean.paths import OUT
         dst = Path(out_dir) if out_dir is not None else OUT / "cache" / "compile"
         dst.mkdir(parents=True, exist_ok=True)
@@ -80,7 +81,7 @@ def compile_test_kernel(path: Path | str, *, std: str | None = None,
     return compile_metal(p, std=std, out_dir=out_dir)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def missing_data(paths: tuple) -> str | None:
     """The first of `paths` (default: the MLX AIR corpus) that does not exist, or None."""
     from airlean.paths import mlx_air_dir
@@ -135,6 +136,7 @@ def _locked_lean_build(targets: tuple[str, ...], timeout: int = 3600):
     import contextlib
     import fcntl
     import tempfile
+
     from airlean import leanexe
 
     lock_dir = leanexe.LEAN / ".lake"
@@ -190,6 +192,7 @@ def _check_output(monkeypatch, tmp_path_factory):
     real out/cache (paths.trim_cache; tests/core/test_cache_cap.py tests it). Each test has a result
     cache of its own (airlean.cache): an entry of another test could hide a monkeypatch."""
     import uuid
+
     from airlean import cache, paths
     monkeypatch.setattr(paths, "trim_cache", lambda *a, **kw: 0)
     base = tmp_path_factory.getbasetemp() / "out"

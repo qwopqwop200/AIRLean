@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4222 : nan_to_num default posinf/neginf for float16/bfloat16 must be the dtype's finite max, not 0 (PR's test_nan_to_num change)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

@@ -104,9 +104,10 @@ import threading
 import warnings
 import zlib
 from collections import Counter, OrderedDict
+from collections.abc import Iterator
 from dataclasses import replace
 from pathlib import Path
-from typing import Iterator, NamedTuple, Optional
+from typing import NamedTuple
 
 from .dispatch import Dispatch, LazyBytes, pid_of_origin, stored
 from .errors import ToolError
@@ -133,7 +134,7 @@ class RecordingWarning(UserWarning):
     """A recording was read with a loss, e.g. a torn last line was dropped."""
 
 
-def _note(notes: Optional[list], msg: str) -> None:
+def _note(notes: list | None, msg: str) -> None:
     if notes is None:
         warnings.warn(msg, RecordingWarning, stacklevel=3)
     else:
@@ -144,9 +145,9 @@ def _major(v) -> int:
     return int(str(v).split(".")[0])
 
 
-def read_lines(path: str | Path, notes: Optional[list] = None,
+def read_lines(path: str | Path, notes: list | None = None,
                offsets: bool = False,
-               max_line_bytes: Optional[int] = None) -> Iterator[tuple]:
+               max_line_bytes: int | None = None) -> Iterator[tuple]:
     """(line number, object) of every non-blank line of a JSONL file, under the policy above;
     offsets: (line number, object, byte offset of the line), read in binary mode (slower)."""
     bad = None      # (line number, reason) of a line that does not parse: torn if it is the last
@@ -206,7 +207,7 @@ def _remember(key, v: bytes) -> bytes:
     return v
 
 
-def _recall(key) -> Optional[bytes]:
+def _recall(key) -> bytes | None:
     with _lock:
         v = _cache.get(key)
         if v is not None:
@@ -235,7 +236,7 @@ class Blob(LazyBytes):
     def __setstate__(self, s):
         self.src, self.lo, self.n = s
 
-    def sub(self, lo: int, n: int) -> "Blob":
+    def sub(self, lo: int, n: int) -> Blob:
         """Bytes [lo, lo + n) of these (cut at their end)."""
         return Blob(self.src, self.lo + lo, max(0, min(n, self.n - lo)))
 
@@ -370,10 +371,10 @@ class Store:
     record (the writer died) is left out with a note; a reference to a record that is not
     there is corruption."""
 
-    def __init__(self, file: tuple, notes: Optional[list] = None):
+    def __init__(self, file: tuple, notes: list | None = None):
         self.file, self.index = file, {}    # id -> (offset of the content, length, stored, kind, codec)
         self._sizes: dict[bytes, int] = {}  # memoized manifest/blob sizes
-        self._fd: Optional[int] = None
+        self._fd: int | None = None
         self._fd_lock = threading.Lock()
         self.max_record_bytes = MAX_BLOB_RECORD_BYTES
         if os.environ.get("AIRLEAN_MAX_BLOB_RECORD_BYTES"):
@@ -476,8 +477,8 @@ class Store:
             _remember(("blob", self.file, bid), v)
         return kind, v
 
-    def size(self, bid: bytes, *, _depth: int = 0, _visiting: Optional[set] = None,
-             _budget: Optional[list] = None) -> int:
+    def size(self, bid: bytes, *, _depth: int = 0, _visiting: set | None = None,
+             _budget: list | None = None) -> int:
         cached = self._sizes.get(bid)
         if cached is not None:
             return cached
@@ -544,7 +545,7 @@ def _close_stores() -> None:
 atexit.register(_close_stores)
 
 
-def store(file: tuple, notes: Optional[list] = None) -> Store:
+def store(file: tuple, notes: list | None = None) -> Store:
     """The Store of blob file `file` (path, _stamp), indexed once per process with a persistent fd."""
     with _stores_lock:
         st = _stores.get(file)
@@ -633,7 +634,7 @@ def _blob_id(v) -> bytes:
     return bytes.fromhex(v)
 
 
-def _lazy(obj: dict, file: tuple, at: int, blobs: Optional[Store]) -> None:
+def _lazy(obj: dict, file: tuple, at: int, blobs: Store | None) -> None:
     """Replace the snapshots of dispatch line `obj`, at byte `at` of `file` (Blob), by Blobs: its
     base64 fields, and the blob store references of format 2 (blobs: the recording's Store), a
     binding's {"blob": {"id", "start", "len"}} (bytes [start, start + len) of its MTLBuffer)."""
@@ -677,7 +678,7 @@ def check_format(m: dict, where: str) -> None:
                         f"implement; update AIRLean")
 
 
-def iter_meta(rec: str | Path, notes: Optional[list] = None) -> Iterator[dict]:
+def iter_meta(rec: str | Path, notes: list | None = None) -> Iterator[dict]:
     """Lines of `<rec>.meta.jsonl` (none when missing); start lines are format-checked."""
     p = Path(str(rec) + ".meta.jsonl")
     if not p.exists():
@@ -714,7 +715,7 @@ def resolve_library_path(path: str, rec: str | Path) -> str:
     return str(cand.resolve()) if cand.exists() else str(cand)
 
 
-def check_library(m: dict, where: str, notes: Optional[list] = None, rec: str | Path | None = None) -> None:
+def check_library(m: dict, where: str, notes: list | None = None, rec: str | Path | None = None) -> None:
     """Refuse (ToolError) the library file of a meta "library" line when its contents are not
     the recorded ones. A file that is gone is only noted: its kernels cannot be read from it."""
     try:
@@ -723,6 +724,7 @@ def check_library(m: dict, where: str, notes: Optional[list] = None, rec: str | 
         raise ToolError(f"corrupt recording: {where}: bad library line: {e!r}") from None
     path = resolve_library_path(raw_path, rec) if rec is not None else raw_path
     import stat as _stat
+
     from . import sandbox as _sandbox
     if _sandbox.untrusted():
         try:
@@ -750,7 +752,7 @@ def check_library(m: dict, where: str, notes: Optional[list] = None, rec: str | 
                         f"analysed in a version that did not run; record the program again")
 
 
-def _read_meta(rec: str | Path, notes: Optional[list] = None) -> tuple:
+def _read_meta(rec: str | Path, notes: list | None = None) -> tuple:
     """Read the meta file once for read_dispatches: check the recording's format and its library
     manifest (check_library). Returns (extents, starts, checked, invalid, calls, made):
       * extents: (pid, epoch, buffer_id) -> [(seq_lo, seq_hi, nbytes)] from the "extent" lines
@@ -853,7 +855,7 @@ LIB_MARK = "airlean:lib "       # {"torch": VERSION, "mode": BOOL}: the torch ho
 VIEW_MARK = "airlean:view "     # non-contiguous/offset input tensor view descriptors (noninterference.py)
 
 
-def python_site(p: Optional[dict]) -> str:
+def python_site(p: dict | None) -> str:
     """One line for a d.extra["python"] record: 'evaluated at FILE:LINE (mx.eval)' for a lazy
     framework, 'FILE:LINE (aten.log.default in Net.layers.2)' for an op; "" for None."""
     if not p:
@@ -885,7 +887,7 @@ def attach_python_sites(dispatches: list, sites: dict) -> None:
             d.extra["python"] = rs[k][2]
 
 
-def _origin(source: str, made: list) -> Optional[dict]:
+def _origin(source: str, made: list) -> dict | None:
     """Where recorded source `source` came from: the one kernel made (made: records of the
     "airlean:kernel" marks) whose source text (or truncated prefix) occurs exactly once in
     `source` and exactly once in its Python file. {"file", "file_line", "source_line", "lines"}:
@@ -1001,7 +1003,7 @@ def attach_output_extents(dispatches: list, ext: dict) -> int:
     return n
 
 
-def _text(v, blobs: Optional[Store], texts: dict) -> str:
+def _text(v, blobs: Store | None, texts: dict) -> str:
     """A text the recorder put in the blob store (a "source_blob" id), read once per id."""
     bid = _blob_id(v)
     if blobs is None:
@@ -1014,7 +1016,7 @@ def _text(v, blobs: Optional[Store], texts: dict) -> str:
     return texts[bid]
 
 
-def _linked(v, blobs: Optional[Store], texts: dict) -> dict:
+def _linked(v, blobs: Store | None, texts: dict) -> dict:
     """{"linked_functions", "linked_groups"} of a pipeline with linked functions, from the JSON
     the recorder stored once per pipeline ("linked_blob"), with the texts its entries keep in
     the store ("source_blob", "dag_blob") read in. Shared by the launches of the pipeline."""
@@ -1035,7 +1037,7 @@ def _linked(v, blobs: Optional[Store], texts: dict) -> dict:
     return texts[key]
 
 
-def _dispatch(file: tuple, blobs: Optional[Store], no: int, obj: dict, at: int, meta: tuple,
+def _dispatch(file: tuple, blobs: Store | None, no: int, obj: dict, at: int, meta: tuple,
               sources: dict) -> Dispatch:
     """The dispatch of line `no`, at byte `at`, of recording file `file` (Blob; blobs: its Store;
     meta: _read_meta), with its snapshot validity and its snapshots as Blobs; equal sources are
@@ -1125,7 +1127,7 @@ def _intern(v):
 COMPLETED = 4                   # MTLCommandBufferStatusCompleted
 
 
-def gpu_snapshot_lines(rec: str | Path, notes: Optional[list] = None) -> Iterator[tuple]:
+def gpu_snapshot_lines(rec: str | Path, notes: list | None = None) -> Iterator[tuple]:
     """(key, line, byte offset of the line) of each line of `<rec>.gpu.jsonl` (none when
     missing): key is the Dispatch.key() it belongs to."""
     p = Path(str(rec) + ".gpu.jsonl")
@@ -1148,7 +1150,7 @@ def gpu_snapshot_lines(rec: str | Path, notes: Optional[list] = None) -> Iterato
 
 class IcbRange(NamedTuple):
     """An executeCommandsInBuffer call whose range the GPU wrote (format 2.3, icb_ranges)."""
-    range: Optional[tuple]      # [lo, hi): the commands it ran; None: not known
+    range: tuple | None      # [lo, hi): the commands it ran; None: not known
     why: str                    # why not known
     cmds: tuple                 # (index, seq) of the commands recorded for it
     unseen: tuple               # runs [lo, hi) of its commands the recorder did not see encoded
@@ -1178,7 +1180,7 @@ def _icb_line(g: dict) -> bool:
 _icb_cache: dict = {}
 
 
-def icb_ranges(rec: str | Path, notes: Optional[list] = None) -> dict:
+def icb_ranges(rec: str | Path, notes: list | None = None) -> dict:
     """(pid, epoch, call) -> IcbRange of each executeCommandsInBuffer call whose range the GPU
     wrote (format 2.3, docs/recording-format.md): its commands were recorded as candidates
     ("icb_range_pending" {call, cmd} on their dispatch lines, "icb_pending" on their events) and
@@ -1252,7 +1254,7 @@ def icb_event_kept(e: dict, ranges: dict) -> bool:
     return p[0] < r.range[1] and r.range[0] < p[1]
 
 
-def _gpu_copy(g: dict, src: tuple, blobs: Optional[Store]) -> Optional[tuple]:
+def _gpu_copy(g: dict, src: tuple, blobs: Store | None) -> tuple | None:
     """(buffer_id, start, its bytes as a Blob, unordered seqs) of a usable GPU snapshot line
     (its command buffer completed), else None; src: Blob.src of the line; blobs: the Store."""
     if g.get("status") != COMPLETED or g.get("data") is None and g.get("blob") is None:
@@ -1267,7 +1269,7 @@ def _gpu_copy(g: dict, src: tuple, blobs: Optional[Store]) -> Optional[tuple]:
     return g["buffer"], g["start"], data, tuple(g.get("unordered", ()))
 
 
-def _gpu_copies(rec, blobs: Optional[Store], notes: Optional[list] = None) -> Iterator[tuple]:
+def _gpu_copies(rec, blobs: Store | None, notes: list | None = None) -> Iterator[tuple]:
     """(Dispatch.key(), _gpu_copy()) of the lines of `<rec>.gpu.jsonl`."""
     p = str(rec) + ".gpu.jsonl"
     file = (p, _stamp(p)) if os.path.exists(p) else None
@@ -1341,7 +1343,7 @@ def apply_gpu_snapshots(ds: list, copies, checked, invalid,
                 best[id(b)] = c[1]
 
 
-def _shared_blobs_path(rec) -> Optional[str]:
+def _shared_blobs_path(rec) -> str | None:
     """Return `blobs_path` from `<rec>.meta.jsonl`'s `start` line when present (never outside the
     recording's directory under --untrusted)."""
     mp = str(rec) + ".meta.jsonl"
@@ -1372,7 +1374,7 @@ def _shared_blobs_path(rec) -> Optional[str]:
     return None
 
 
-def open_store(rec, notes: Optional[list] = None) -> Optional[Store]:
+def open_store(rec, notes: list | None = None) -> Store | None:
     """The Store of recording `rec` (`<rec>.blobs`, or a shared `blobs_path` recorded in meta)."""
     p = str(rec) + ".blobs"
     if os.path.exists(p):
@@ -1386,7 +1388,7 @@ def open_store(rec, notes: Optional[list] = None) -> Optional[Store]:
 BATCH = 1024                    # dispatches iter_dispatches completes at a time
 
 
-def iter_dispatches(rec: str | Path, notes: Optional[list] = None) -> Iterator[Dispatch]:
+def iter_dispatches(rec: str | Path, notes: list | None = None) -> Iterator[Dispatch]:
     """The dispatches of a recording, in file order, as a stream: with their snapshot validity,
     GPU snapshots, extents and Python sites, and snapshots as Blobs (loaded when a binding's data
     is first read). The meta file is read first, so a recording of a newer format or with a
@@ -1426,7 +1428,7 @@ def ran(obj: dict, ranges: dict, where: str = "") -> bool:
     return icb_ran(p, (pid, obj.get("epoch", 0)), ranges, where)
 
 
-def _complete(rec, batch: list, copies: dict, ext: list, meta: tuple, notes: Optional[list]) -> list:
+def _complete(rec, batch: list, copies: dict, ext: list, meta: tuple, notes: list | None) -> list:
     """The dispatches of `batch` ([(byte offset, dispatch)]) with what the meta and GPU files say
     about them (iter_dispatches). ext: [] until the extents of custom-kernel arrays are read."""
     ds = [d for _at, d in batch]
@@ -1454,12 +1456,12 @@ def _attach_kernel_extents(batch: list, ext: dict) -> None:
                 b.extent, b.extent_src = [lo, hi], "kernel-arg"
 
 
-def read_dispatches(rec: str | Path, notes: Optional[list] = None) -> list[Dispatch]:
+def read_dispatches(rec: str | Path, notes: list | None = None) -> list[Dispatch]:
     """The dispatches of a recording as a list (iter_dispatches)."""
     return list(iter_dispatches(rec, notes))
 
 
-def read_without_snapshots(rec: str | Path, notes: Optional[list] = None) -> tuple:
+def read_without_snapshots(rec: str | Path, notes: list | None = None) -> tuple:
     """(dispatches, full): the dispatches of a recording as read_dispatches gives them but
     without snapshots (`data` and `data_before` None), and full(d) -> dispatch d of that list
     with its snapshots. For a reader that must not see the bytes of most dispatches
@@ -1483,7 +1485,7 @@ def read_without_snapshots(rec: str | Path, notes: Optional[list] = None) -> tup
     return bare, full
 
 
-def write_failures(rec: str | Path, notes: Optional[list] = None) -> list[str]:
+def write_failures(rec: str | Path, notes: list | None = None) -> list[str]:
     """One reason per file of the recording that lost lines: the recorder could not write them
     (meta "note" lines, what "write-failed"), so the recording is incomplete."""
     lost: dict = {}         # file -> [count, first few seq / n]
@@ -1498,7 +1500,7 @@ def write_failures(rec: str | Path, notes: Optional[list] = None) -> list[str]:
                if ids else "") + "; the recording is incomplete" for f, (n, ids) in sorted(lost.items())]
 
 
-def missing(seen, lo: Optional[int] = None, hi: Optional[int] = None) -> list[tuple[int, int]]:
+def missing(seen, lo: int | None = None, hi: int | None = None) -> list[tuple[int, int]]:
     """The runs [a, b] (inclusive) of the integers in [lo, hi) not in `seen` (a sorted iterable,
     repeats allowed); lo and hi default to the first seen value and one past the last."""
     out, nxt = [], lo
@@ -1535,7 +1537,7 @@ def _version(v) -> tuple:
         return (0,)
 
 
-def meta_images(rec: str | Path, notes: Optional[list] = None) -> dict:
+def meta_images(rec: str | Path, notes: list | None = None) -> dict:
     """(pid, epoch) -> what the meta file says about that process image: "starts", its number
     of start lines; "start" and "exit", the "dispatches" count of its start and exit (or exec)
     line (None: no such line, or an image with two start lines, i.e. an exec recorded before
@@ -1669,7 +1671,7 @@ def _gpu_free_shell(note: dict) -> list:
     return progs
 
 
-def _census(c) -> Optional[dict]:
+def _census(c) -> dict | None:
     """The census of an exit line (meta_images), None when absent or malformed."""
     try:
         calls = {(str(k), str(s)): int(n) for k, s, n in c["calls"]}
@@ -1695,7 +1697,7 @@ def _some(xs, n: int = 5) -> str:
     return ", ".join(map(str, xs[:n])) + (", ..." if len(xs) > n else "")
 
 
-def gaps(rec: str | Path, ds: list, imgs: Optional[dict] = None) -> list[str]:
+def gaps(rec: str | Path, ds: list, imgs: dict | None = None) -> list[str]:
     """Why the recording is incomplete (exit 3), one reason per cause the dispatch and meta
     files show (see the module docstring); the events file is airlean/hazard/'s input. Lines the
     recorder could not write (write_failures). A process image whose dispatch lines have a gap:
@@ -1842,7 +1844,7 @@ def completed_command_buffers(rec: str | Path) -> set[tuple[int, int, int]]:
     return done
 
 
-def read_after(rec: str | Path, notes: Optional[list] = None) -> dict:
+def read_after(rec: str | Path, notes: list | None = None) -> dict:
     """Dispatch.key() -> {buffer index -> bytes | None} from `<rec>.after.jsonl` (empty when
     missing): buffer contents when the dispatch's command buffer completed. Supports both
     blob-store ids (`blob`) and legacy inline base64 (`data`). Lines older than format 1.1
@@ -1851,11 +1853,11 @@ def read_after(rec: str | Path, notes: Optional[list] = None) -> dict:
     res: dict = {}
     if not p.exists():
         return res
-    st: Optional[Store] = None
+    st: Store | None = None
     st_checked = False
     for no, r in read_lines(p, notes):
         try:
-            val: Optional[bytes]
+            val: bytes | None
             if r.get("blob") is not None:
                 if not st_checked:
                     st = open_store(rec, notes)

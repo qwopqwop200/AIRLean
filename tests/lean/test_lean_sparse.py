@@ -13,10 +13,10 @@ import random
 
 import pytest
 import test_lean_mem
-
-from airlean.dispatch import BufferBinding, Dispatch
 from sem_ref import SemOptions, machine
 from test_sem_ir import STORE, mod
+
+from airlean.dispatch import BufferBinding, Dispatch
 
 pytestmark = pytest.mark.lean
 memcheck = test_lean_mem.memcheck                # the memcheck runner (a fixture)

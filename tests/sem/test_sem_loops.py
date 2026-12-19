@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import numpy as np
-
 from test_sem_ir import kinds, run
 
 # for (i = gid; i < 4; i += in[0]) out[i] = in[i];

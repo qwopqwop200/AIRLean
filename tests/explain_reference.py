@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import collections
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from airlean.dispatch import Dispatch
 
@@ -17,16 +17,17 @@ class StopRun(Exception):
 
 
 def run_hooked(module, d: Dispatch, tgs, want: Callable, after: Callable, *,
-               found: Optional[Callable] = None, time_limit: float = TIME_LIMIT) -> list:
+               found: Callable | None = None, time_limit: float = TIME_LIMIT) -> list:
     """Run dispatch `d` in the interpreter on threadgroups `tgs` ("auto", "all" or a list).
     Every compiled instruction `ins` for which want(ins) holds calls after(fr, ins, dst,
     operand registers, r) once it ran (r: its signal; not None for a call into a defined
     function, whose value is not ready yet). found(kind, line, thread), if given, sees every
     finding as it is reported; it may raise StopRun. Returns the run's notes."""
     from air_ref.ast import Unsupported
-    from airlean.runopts import SemOptions
     from sem_ref import compile as c
     from sem_ref import machine as m
+
+    from airlean.runopts import SemOptions
 
     class Compiler(c.FnCompiler):
         def compile_instr(self, ins, cb):

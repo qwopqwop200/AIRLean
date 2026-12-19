@@ -4,9 +4,9 @@ kernel's Python file when a Python kernel API made it from text found there verb
 from pathlib import Path
 
 import pytest
+from test_sem_extent import MLX0325, SRC, TORCH215, _gather, _record
 
 from airlean.recording import _origin
-from test_sem_extent import MLX0325, SRC, TORCH215, _gather, _record
 
 PASTED = '#line 40 "pasted.h"\n'                # a JIT source names what it pastes in
 LINE = 1 + next(i for i, x in enumerate(SRC.read_text().splitlines(), 1) if "out[t] = w[idx[t]];" in x)

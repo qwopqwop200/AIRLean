@@ -17,7 +17,6 @@ import json
 import subprocess
 import tempfile
 from pathlib import Path
-from typing import Optional
 
 from ... import observed
 from .runner import build_harness
@@ -29,7 +28,7 @@ EXACT_OPS = frozenset({
 })
 
 
-def exact_cases(ops: Optional[list[str]] = None) -> list[tuple[str, str]]:
+def exact_cases(ops: list[str] | None = None) -> list[tuple[str, str]]:
     """Return `(op, harness_spec)` pairs with order-independent bounded integer fills (`q1`/`q2`)
     across contiguous and non-contiguous (`p` permute, `t` transpose, `pad`, `off`) layouts."""
     all_specs: list[tuple[str, str]] = []
@@ -98,7 +97,7 @@ def judge_exact(exact_op: bool, exact_fill: bool, cpu_consistent: bool,
     return ("confirmed" if ok else "suspect"), note
 
 
-def _run_one(harness: Path, spec: str, timeout: float = 60.0) -> Optional[dict]:
+def _run_one(harness: Path, spec: str, timeout: float = 60.0) -> dict | None:
     r = subprocess.run([str(harness), "one", spec], capture_output=True, text=True, timeout=timeout)
     for ln in r.stdout.splitlines():
         if ln.startswith("RESULT "):
@@ -121,8 +120,8 @@ def _exact_diff_of(res: dict) -> tuple[bool, int, str]:
     return cpu_ok, 0, "ok"
 
 
-def run_exact_suite(src: Path, build: Path, *, ops: Optional[list[str]] = None,
-                    workdir: Optional[Path] = None) -> dict:
+def run_exact_suite(src: Path, build: Path, *, ops: list[str] | None = None,
+                    workdir: Path | None = None) -> dict:
     """Build the harness and run the exact integer-fill & strided-vs-contiguous suite on Metal."""
     tmp_ctx = tempfile.TemporaryDirectory(prefix="airlean-ggml-exact-") if workdir is None else None
     wd = Path(tmp_ctx.name) if tmp_ctx is not None else Path(workdir)

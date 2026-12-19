@@ -5,7 +5,8 @@ from pathlib import Path
 
 import numpy as np
 
-from airlean.fuzz import core, leanfuzz, metamorphic as M, tolerance, triage
+from airlean.fuzz import core, leanfuzz, tolerance, triage
+from airlean.fuzz import metamorphic as M
 from airlean.fuzz.core import Case, OpSpec
 from airlean.fuzz.opbase import exact_check
 

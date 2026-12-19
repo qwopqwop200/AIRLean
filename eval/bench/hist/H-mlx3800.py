@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/3800 : grouped strided conv2d VJP dL/dx on GPU must match the CPU stream (PR's test_conv2D_grad groups 2/4/32, stride 2)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

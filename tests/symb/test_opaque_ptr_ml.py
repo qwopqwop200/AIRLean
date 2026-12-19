@@ -228,6 +228,7 @@ def test_e1_recread_and_trace_agree_on_opaque_and_ml_fences(tmp_path: Path) -> N
     """E1: Lean recread trace and Python load_traces agree on opaque_pass, ml_dispatch,
     and Metal 4 ML encoder fence_wait/fence_update with MTLStageMachineLearning."""
     import subprocess
+
     from conftest import lean_bin
 
     rec = tmp_path / "ml_sync.jsonl"
@@ -263,8 +264,10 @@ def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp
     (even with 2+ resource fixups), cache keys, export, gpucheck._patched_bytes, and Lean recread."""
     import base64
     import subprocess
+
     import jsonschema
     from conftest import lean_bin
+
     from airlean import cache, export, gpucheck, pipeline
     from airlean.dispatch import BufferBinding, Dispatch
 

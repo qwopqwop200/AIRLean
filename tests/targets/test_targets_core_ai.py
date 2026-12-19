@@ -77,6 +77,7 @@ for kname in ("custom_rmsnorm_ok", "custom_rope_oob"):
 def test_core_ai_clean_buggy_and_cli_main(tmp_path):
     """GPU-free regression for A3: 0-bug/1-bug exit codes, run_pipeline guards, and CLI log_row."""
     import json
+
     from airlean.dispatch import BufferBinding, Dispatch
 
     ok_src = (

@@ -44,6 +44,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import golden_cases as G  # noqa: E402
+
 from airlean import loadwait  # noqa: E402
 
 LEDGER = G.GOLDEN / "ledger.json"

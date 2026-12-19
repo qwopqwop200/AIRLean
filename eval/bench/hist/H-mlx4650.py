@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4650 : negative-stride sources/indices in scatter, masked_scatter, SDPA vector mask and segmented_mm must give correct results (the four regression tests the PR adds)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

@@ -14,7 +14,6 @@ import pytest
 from airlean import pipeline as P
 from airlean.errors import Unsupported
 
-
 # --------------------------------------------------------------------------- signature / parameter helpers
 
 def test_split_top_level_respects_nesting_and_quotes():

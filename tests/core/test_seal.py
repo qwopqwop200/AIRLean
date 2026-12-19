@@ -11,13 +11,13 @@ import json
 from pathlib import Path
 
 import pytest
+from forged import fault
 
 from airlean import analyze, apicheck, cli, seal, verdict
-from airlean.dispatch import BufferBinding, CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.errors import TOOL, ToolError
 from airlean.hazard import lean as hlean
 from airlean.hazard.trace import Op, Trace
-from forged import fault
 
 
 def _minimal_dispatch(kernel: str = "k") -> Dispatch:
@@ -188,6 +188,7 @@ def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(
     """
     import os
     import subprocess
+
     from airlean import leanexe
 
     # 1. apicheck validation binds concrete kernel "bad_k" (rejects forged "other_k")
@@ -315,7 +316,8 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
 
 def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
     """Non-pipeline dict helpers enforce both Lean verdict sealing and hardware build gating."""
-    from airlean import findings as FD, monitorlean
+    from airlean import findings as FD
+    from airlean import monitorlean
     from airlean.gpu import mathtab
 
     # 1. Unsealed CONFIRMED dict record raises ToolError

@@ -13,7 +13,6 @@ import pytest
 from conftest import lean_bin
 
 
-
 @pytest.fixture(scope="module")
 def evaltest() -> Path:
     return lean_bin("evaltest") / "evaltest"

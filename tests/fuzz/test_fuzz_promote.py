@@ -5,7 +5,8 @@ import importlib.util
 
 import pytest
 
-from airlean.fuzz import core, dtypes as D, runner
+from airlean.fuzz import core, runner
+from airlean.fuzz import dtypes as D
 
 
 def _tname(dt) -> str:

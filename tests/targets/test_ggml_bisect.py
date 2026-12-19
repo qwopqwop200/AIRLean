@@ -1,7 +1,6 @@
 """Tests for ggml CPU (-ngl 0) vs Metal layer and per-op bisection (#62 / B13)."""
 from __future__ import annotations
 
-
 import numpy as np
 import pytest
 

@@ -11,9 +11,8 @@ import json
 import sys
 import tomllib
 import zipfile
+from collections.abc import Iterable
 from pathlib import Path
-from typing import Iterable
-
 
 REPO = Path(__file__).resolve().parents[1]
 

@@ -6,9 +6,9 @@ import json
 from pathlib import Path
 
 import pytest
+from test_sem_ir import DECLS, DL, HDR, MD
 
 from airlean import coverage as C
-from test_sem_ir import DECLS, DL, HDR, MD
 
 pytestmark = pytest.mark.lean
 

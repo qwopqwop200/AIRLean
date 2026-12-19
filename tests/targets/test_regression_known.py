@@ -81,6 +81,7 @@ def test_budget_cut_keeps_the_boundary(case, tmp_path_factory):
     2-group launches) still gives the DEFINITE. For the launches whose manifest sample is
     threadgroup (0, 0, 0), the golden case already ran that prefix."""
     import itertools
+
     from air_ref.parse import load_kernel
     from sem_ref import SemOptions
     from sem_ref.machine import Machine

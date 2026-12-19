@@ -80,6 +80,7 @@ def test_pytest_plugin_exports_serial_and_xdist_nodeid_attribution(tmp_path: Pat
     pp._write_exports(ctrl, rows)
     xd_doc = json.loads(j_xd.read_text())
     import jsonschema
+
     from airlean.paths import REPO
     schema = json.loads((REPO / "docs" / "schema" / "findings-v1.json").read_text())
     jsonschema.validate(xd_doc, schema)

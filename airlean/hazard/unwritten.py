@@ -41,12 +41,9 @@ runs the launches and moves their bytes.
 """
 from __future__ import annotations
 
-from typing import Optional
-
 from ..dispatch import DEFINITE, Dispatch, Finding
 from . import lean
-from .access import (Access, _fmt_ranges, _input_bytes, _lru, access_sets, run_access,
-                     write_input, write_side)
+from .access import Access, _fmt_ranges, _input_bytes, _lru, access_sets, run_access, write_input, write_side
 from .trace import Trace
 
 PER_SHAPE = 2           # readers run per (kernel, output index, reader kernel)
@@ -84,7 +81,7 @@ def readers_of(t: Trace, dmap: dict, w: dict) -> list:
              None if via is None else (t.ops[via[0]].bufs[via[1]], *via[2:])) for j, via in w["reads"]]
 
 
-def _unwritten(acc, bid: str, lo: int, hi: int) -> Optional[list]:
+def _unwritten(acc, bid: str, lo: int, hi: int) -> list | None:
     """The runs of [lo, hi) (MTLBuffer offsets) that complete access set `acc` wrote neither
     plainly nor atomically; None when a write's address depends on unknown data or the run was
     not complete (Lean's, hazardcheck `unwritten_gap`)."""
@@ -96,7 +93,7 @@ def _unwritten(acc, bid: str, lo: int, hi: int) -> Optional[list]:
 
 
 def check_unwritten(t: Trace, dmap: dict, *, time_limit: float = 60.0, full=None,
-                    notes: Optional[list] = None) -> list:
+                    notes: list | None = None) -> list:
     """unwritten-read findings of one process image (module docstring). Bounded: a launch with
     the launch signature of one that wrote all of its outputs is not run again, at most
     MAX_RUNS launches are run, and at most PER_SHAPE readers of one (kernel, output index,
@@ -186,7 +183,7 @@ def check_unwritten(t: Trace, dmap: dict, *, time_limit: float = 60.0, full=None
 
 
 def _read(t: Trace, p: Dispatch, q: Dispatch, bid: str, out: tuple, acc, gap: list,
-          time_limit: float, via: Optional[tuple] = None) -> Optional[Finding]:
+          time_limit: float, via: tuple | None = None) -> Finding | None:
     """The finding of reader q of the bytes `gap` (runs) producer p (access set acc) left
     unwritten in its output `out` (index, lo, hi, type) at MTLBuffer bid, or None (q makes no
     observable use of them, or something the trace does not show wrote them). via (readers_of): q

@@ -28,12 +28,12 @@ import itertools
 
 import numpy as np
 import pytest
+from air_ref.parse import load_kernel
 from conftest import require_gpu_result
+from sem_ref import run_dispatch
 
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import BufferBinding, Dispatch
-from sem_ref import run_dispatch
 
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
 

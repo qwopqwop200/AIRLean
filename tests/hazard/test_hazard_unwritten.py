@@ -3,13 +3,13 @@
 program (gpu)."""
 import numpy as np
 import pytest
+from hazard_ref import lean_diff  # noqa: F401
+from test_hazard import TraceBuilder
+from test_hazard_bind import kernels  # noqa: F401
 
 from airlean import hazard
 from airlean.dispatch import DEFINITE, SUSPECT
 from airlean.paths import VENVS
-from test_hazard import TraceBuilder
-from hazard_ref import lean_diff  # noqa: F401
-from test_hazard_bind import kernels  # noqa: F401
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")
@@ -240,8 +240,9 @@ def test_lean_unwritten_comparisons_are_the_pythons(monkeypatch, cases=300):
     producers, readers, snapshots and reader runs."""
     import random
 
-    from airlean.hazard import unwritten
     from hazard_ref import _ranges, read_ref, unwritten_ref
+
+    from airlean.hazard import unwritten
     rng = random.Random(0)
     tiers = set()
     for _ in range(cases):
@@ -263,9 +264,10 @@ def _rand_walk_trace(rng, texts: dict):
     dispatch line, blit copies and fills on a few buffers, some command buffers never
     committed, and kernels whose AIR declares random arguments (`texts`: name -> text), so
     that a binding may be one the kernel cannot access, or one it may write."""
+    from test_hazard_bind import rand_kernel
+
     from airlean.dispatch import BufferBinding, Dispatch
     from airlean.hazard.trace import Op, Trace
-    from test_hazard_bind import rand_kernel
     t = Trace(pid=1)
     ncb = rng.randint(1, 4)
     for cb in range(ncb):
@@ -308,9 +310,10 @@ def test_lean_unwritten_walk_is_the_pythons(kernels, cases=600):  # noqa: F811 -
     blit copies followed one step."""
     import random
 
-    from airlean.hazard import unwritten
     from hazard_ref import filled_before_ref, reads_ref
     from test_hazard_bind import _modes
+
+    from airlean.hazard import unwritten
     rng = random.Random(0)
     seen = {"reads": 0, "via": 0, "filled": 0}
     for _ in range(cases):

@@ -19,9 +19,9 @@ from __future__ import annotations
 import argparse
 import json
 from collections import Counter
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional, Sequence
 
 from .dispatch import Dispatch, load_jsonl
 from .hazard.trace import events_path, load_traces
@@ -433,7 +433,7 @@ def command_buffer_fragmentation_diagnostics(
 def diagnose_recording(
     rec_path: Path | str,
     *,
-    compare_to: Optional[Path | str] = None,
+    compare_to: Path | str | None = None,
 ) -> list[Diagnostic]:
     """Run all non-tiered diagnostics on `rec_path` (and optional `compare_to` recording)."""
     diags: list[Diagnostic] = []
@@ -460,7 +460,7 @@ def format_diagnostics(diags: list[Diagnostic]) -> str:
     return "\n".join(lines)
 
 
-def main(argv: Optional[list[str]] = None) -> int:
+def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="Run non-tiered diagnostics (B14, B10, B11) on a recording.")
     ap.add_argument("recording", type=Path, help="Primary recording JSONL path")
     ap.add_argument("--compare", type=Path, help="Second recording JSONL to check kernel-selection nondeterminism")

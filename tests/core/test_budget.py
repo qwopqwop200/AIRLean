@@ -4,13 +4,13 @@ from __future__ import annotations
 import argparse
 
 import pytest
+from forged import allow_forged, fault
 
 from airlean import analyze, cache, cli
 from airlean.covcheck import BUDGET
-from airlean.dispatch import BufferBinding, DEFINITE, Dispatch
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.errors import FINDINGS, UNTRUSTED, exit_code
 from airlean.pipeline import DispatchReport
-from forged import allow_forged, fault
 
 
 def _launch(seq: int, kernel: str = "k", src: str | None = None) -> Dispatch:

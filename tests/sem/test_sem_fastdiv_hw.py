@@ -7,13 +7,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from conftest import require_gpu_result
-
-from airlean.air.compile import compile_metal
 from air_ref.parse import load_kernel
-from airlean.dispatch import BufferBinding, Dispatch
+from conftest import require_gpu_result
 from sem_ref import run_dispatch
 from sem_ref.fastdiv import fast_div
+
+from airlean.air.compile import compile_metal
+from airlean.dispatch import BufferBinding, Dispatch
 
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
 
@@ -69,8 +69,9 @@ def test_fast_division_bit_exact(ll):
     for x in (a, b):
         x[mid] = (x[mid] & 0x807FFFFF) | (rng.integers(100, 156, n // 2 - k).astype(np.uint32) << 23)
     # x * rcp(y) within 2^-22 of +-2^-126: flushed on its exact value (fp.rz32)
-    from airlean.gpu.fastdiv import table
     from sem_ref.fastdiv import rcp
+
+    from airlean.gpu.fastdiv import table
     w = slice(k, k + 4096)
     r = np.array([rcp(float(y), table()) for y in b[w].view(np.float32)])
     t = 2.0 ** -126 * (1 + rng.uniform(-1, 1, 4096) * 2.0 ** -22)

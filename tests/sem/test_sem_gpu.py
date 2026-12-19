@@ -8,9 +8,8 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-from conftest import require_gpu_result
-
 from air_ref.parse import load_kernel
+from conftest import require_gpu_result
 from sem_ref import run_dispatch
 from test_sem_kernels import buf, dispatch, ll_path, u32
 
@@ -19,6 +18,7 @@ runner = pytest.importorskip("airlean.gpu.runner")
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
 
 from airlean.paths import mlx_air_dir
+
 MLX_LL = str(mlx_air_dir("head")) + "/"
 
 
@@ -181,8 +181,8 @@ def test_mlx_layer_norm_vs_gpu(gpu, rows, axis):
 
 @pytest.mark.corpus(MLX_LL + "steel__gemm__kernels__steel_gemm_fused.ll")
 def test_mlx_steel_gemm_bit_exact(gpu):
-    from test_sem_mlx import gemm_case
     from sem_ref import run_dispatch
+    from test_sem_mlx import gemm_case
     m, d, ref = gemm_case(50, 40, 37)
     r = run_dispatch(m, d)
     g = gpu(d, MLX_LL + "steel__gemm__kernels__steel_gemm_fused.ll")

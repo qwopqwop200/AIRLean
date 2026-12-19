@@ -6,7 +6,8 @@ from pathlib import Path
 
 import numpy as np
 
-from airlean.fuzz import aliasing, metamorphic as M
+from airlean.fuzz import aliasing
+from airlean.fuzz import metamorphic as M
 from airlean.fuzz.core import Case, OpSpec
 from airlean.fuzz.opbase import exact_check
 from airlean.fuzz.repro import write_meta_repro

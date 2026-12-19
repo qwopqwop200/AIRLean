@@ -5,9 +5,9 @@ are one report entry that says where the others are; each entry has one line of 
 The acceptance check is the golden report text of three bench cases (tests/golden/report/,
 built by tests/golden_cases.report_text). If a change is intended, refresh it with
 `python scripts/golden_update.py --reports` and read the diff."""
+import golden_cases as G
 import pytest
 
-import golden_cases as G
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, KINDS, SUSPECT, Finding
 from airlean.findings import ADVICE, INVARIANT, advice, group_findings

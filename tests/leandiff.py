@@ -42,6 +42,7 @@ if __name__ == "__main__":       # run as a script: this checkout's airlean firs
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from trim_ref import trim_air  # noqa: E402
+
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch, _finite_or_not  # noqa: E402
 from airlean.paths import OUT, REPO  # noqa: E402
 
@@ -355,6 +356,7 @@ def capturing_leanstageb(run_dispatch):
         res = run_dispatch(ll, d, tg_sample=tg_sample, max_steps_per_thread=max_steps_per_thread,
                            seed=seed, options=options)
         from air_ref.parse import load_kernel
+
         from airlean.runopts import SemOptions
         try:
             mod = load_kernel(str(ll), d.kernel)
@@ -373,8 +375,9 @@ def capture_all() -> None:
     into $AIRLEAN_LEANDIFF (tests/conftest.py does this when the variable is set, before the test
     modules import run_dispatch)."""
     import sem_ref
-    from airlean import leanstageb
     from sem_ref import machine
+
+    from airlean import leanstageb
     if not getattr(machine.run_dispatch, "capturing", False):
         sem_ref.run_dispatch = machine.run_dispatch = capturing(machine.run_dispatch)
     if not getattr(leanstageb.run_dispatch, "capturing", False):
@@ -421,9 +424,10 @@ def export(out_dir: Path, module, d, tg_sample, max_steps, seed, opt, *,
     be views of part of an MTLBuffer or share its bytes (`sbase`, `store`), memory may hold
     pointers the host stored (`slots`) and textures may be bound (`textures`); the taint monitor
     models them, the Lean evaluator does not yet."""
-    from airlean.hazard.bindings import _forms_pointers
     from air_ref import air_file
     from sem_ref.machine import Machine
+
+    from airlean.hazard.bindings import _forms_pointers
     # resources (an encoder's useResource list: every indirect command buffer launch has one)
     # are reached only through pointers the kernel forms from data; without them they are not
     # part of the launch's meaning, and the case leaves them out. With aliasing, those a pointer
@@ -878,6 +882,7 @@ def _memory(case: dict, path: Path) -> list:
 def evaluate(path, max_total_steps: int = MAX_STEPS) -> dict:
     """Run the Python interpreter on a case (the `eval` evaluator); memory as bytes."""
     from air_ref.parse import load_kernel, parse_module
+
     from airlean.runopts import SemOptions
     path = Path(path)
     case = load_case(path)
@@ -1169,8 +1174,9 @@ def _airsmith(out: Path, n: int) -> None:
     oracle runs them)."""
     sys.path.insert(0, str(REPO / "tests"))
     import airsmith
-    from airlean.air.compile import compile_metal
     from air_ref.parse import load_kernel
+
+    from airlean.air.compile import compile_metal
     from airlean.runopts import SemOptions
     with tempfile.TemporaryDirectory() as tmp:
         for seed in range(n):

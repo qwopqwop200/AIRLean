@@ -103,6 +103,7 @@ def test_cubecl_and_mnn_clean_and_buggy_synthetic_and_cli(tmp_path, monkeypatch)
     """GPU-free regression for A3: 0-bug runs do not TypeError in exit_code, log_row logs 4 args,
     and run_pipeline guards (guard_tiers, cap_apple) are enforced."""
     import json
+
     from airlean.dispatch import BufferBinding, Dispatch
 
     ok_src = (

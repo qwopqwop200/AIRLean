@@ -16,15 +16,14 @@ import sys
 from pathlib import Path
 
 import pytest
+from test_fuzz_boundary import OK, WRONG, _fake_child, _sweep
+from test_fuzz_tiers import KERNEL_ERR, _run_error, fake_runs  # noqa: F401  (fixture)
 
 from airlean import bench, leanexe, observed, verdict
 from airlean.errors import ToolError
 from airlean.fuzz import boundary as B
 from airlean.fuzz import large_stride as LS
 from airlean.targets.ggml_audit.classify import Record
-
-from test_fuzz_boundary import OK, WRONG, _fake_child, _sweep
-from test_fuzz_tiers import KERNEL_ERR, _run_error, fake_runs  # noqa: F401  (fixture)
 
 pytestmark = pytest.mark.lean
 EXPECTED = Path(__file__).resolve().parents[1] / "fixtures" / "lean_observed_expected.json.gz"

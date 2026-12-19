@@ -5,7 +5,6 @@ MLX fast-synch fence kernels are Lean's too (HazardBind.fenceOf; tests/bindings_
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 from .trace import Op, Trace
 
@@ -17,7 +16,7 @@ class Pair:
     uid: int
     relation: str
     why: str
-    uid2: Optional[int] = None
+    uid2: int | None = None
     heap_uid: int = 0
     exact_alias: bool = True
     off_a: int = 0

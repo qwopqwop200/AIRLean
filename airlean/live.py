@@ -29,7 +29,6 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional
 
 from .dispatch import Finding
 
@@ -51,7 +50,7 @@ class Reports:
     def __init__(self):
         self.reports: list = []
         self.dropped = 0
-        self._cur: Optional[list] = None
+        self._cur: list | None = None
         self._buf = b""
 
     def write(self, chunk: bytes) -> None:
@@ -86,7 +85,7 @@ class LiveRun:
     status: object = None                       # recorder.ProgramStatus of the run
 
 
-def run(cmd: list | str, rec: Path, timeout: Optional[float] = None) -> LiveRun:
+def run(cmd: list | str, rec: Path, timeout: float | None = None) -> LiveRun:
     """Run `cmd` once more under shader and API validation, recorded into `rec` without
     snapshots. Its output goes nowhere; the validation reports are kept (Reports)."""
     from .record.recorder import record
@@ -96,7 +95,7 @@ def run(cmd: list | str, rec: Path, timeout: Optional[float] = None) -> LiveRun:
     return LiveRun(Path(rec), sink.reports, sink.dropped, record.last_status)
 
 
-def kernel_of(report: list) -> Optional[str]:
+def kernel_of(report: list) -> str | None:
     for s in report:
         if m := _KERNEL.search(s):
             return m.group(1)
@@ -107,8 +106,8 @@ def findings(live: LiveRun, ds: list) -> tuple[list, str]:
     """The findings of a live run and its line for the coverage block. `ds`: the dispatches of
     the recorded run; a finding's witness is the first of them that ran its kernel, so it is
     labelled (owner, Apple code) like the other findings of that launch."""
-    from .dispatch import load_jsonl
     from . import verdict
+    from .dispatch import load_jsonl
     from .gpucheck import frame_src
     from .pipeline import apple_origin, code_id, tag_code
     live_ds = load_jsonl(str(live.rec)) if live.rec.exists() else []

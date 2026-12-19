@@ -22,8 +22,8 @@ import argparse
 import json
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable, Optional
 
 import numpy as np
 
@@ -34,7 +34,7 @@ EXACT_INVARIANTS = ("range", "permutation", "zero-support", "same-seed")
 
 # --------------------------------------------------------------------------- pure exact checkers
 
-def check_range(arr: np.ndarray, lo: float, hi: float, *, hi_exclusive: bool = False) -> Optional[str]:
+def check_range(arr: np.ndarray, lo: float, hi: float, *, hi_exclusive: bool = False) -> str | None:
     """Return a violation description if any element is non-finite or outside `[lo, hi]` / `[lo, hi)`."""
     a = np.asarray(arr)
     if a.size == 0:
@@ -60,8 +60,8 @@ def check_range(arr: np.ndarray, lo: float, hi: float, *, hi_exclusive: bool = F
     return None
 
 
-def check_permutation(arr: np.ndarray, expected: Optional[np.ndarray] = None, *,
-                      axis: int = -1) -> Optional[str]:
+def check_permutation(arr: np.ndarray, expected: np.ndarray | None = None, *,
+                      axis: int = -1) -> str | None:
     """Return a violation description if `arr` is not an exact permutation of `0..n-1` (when
     `expected` is None) or of `expected` along `axis`."""
     a = np.asarray(arr)
@@ -80,7 +80,7 @@ def check_permutation(arr: np.ndarray, expected: Optional[np.ndarray] = None, *,
 
 
 def check_zero_support(drawn: np.ndarray, allowed_indices: list[int] | np.ndarray, *,
-                       no_replacement: bool = False) -> Optional[str]:
+                       no_replacement: bool = False) -> str | None:
     """Return a violation description if any drawn index lies outside `allowed_indices` (i.e. came
     from a zero-probability category) or repeats in a row when `no_replacement=True`."""
     a = np.asarray(drawn, dtype=np.int64)
@@ -97,7 +97,7 @@ def check_zero_support(drawn: np.ndarray, allowed_indices: list[int] | np.ndarra
     return None
 
 
-def check_same_seed(out1: np.ndarray, out2: np.ndarray) -> Optional[str]:
+def check_same_seed(out1: np.ndarray, out2: np.ndarray) -> str | None:
     """Return a violation description if two same-seed runs are not bit-identical."""
     a, b = np.asarray(out1), np.asarray(out2)
     if a.shape != b.shape or a.dtype != b.dtype:
@@ -119,7 +119,7 @@ class RandomCheck:
     name: str
     lib: str
     invariant: str          # one of EXACT_INVARIANTS
-    run: Callable[[str, int], Optional[str]]  # (device: 'gpu'|'cpu', seed: int) -> violation or None
+    run: Callable[[str, int], str | None]  # (device: 'gpu'|'cpu', seed: int) -> violation or None
 
 
 def _torch_checks() -> list[RandomCheck]:
@@ -127,7 +127,7 @@ def _torch_checks() -> list[RandomCheck]:
         return "mps" if device == "gpu" else "cpu"
 
     def _uniform(dt_name: str, lo: float, hi: float):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import torch
             d = _dev(device)
             dt = getattr(torch, dt_name)
@@ -139,7 +139,7 @@ def _torch_checks() -> list[RandomCheck]:
         return fn
 
     def _randint(lo: int, hi: int):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import torch
             d = _dev(device)
             g = torch.Generator(device=d).manual_seed(seed)
@@ -150,7 +150,7 @@ def _torch_checks() -> list[RandomCheck]:
         return fn
 
     def _randperm(n: int):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import torch
             d = _dev(device)
             g = torch.Generator(device=d).manual_seed(seed)
@@ -161,7 +161,7 @@ def _torch_checks() -> list[RandomCheck]:
         return fn
 
     def _multinomial(replacement: bool):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import torch
             d = _dev(device)
             g = torch.Generator(device=d).manual_seed(seed)
@@ -173,7 +173,7 @@ def _torch_checks() -> list[RandomCheck]:
             return check_zero_support(x.cpu().numpy(), [1, 3, 4], no_replacement=not replacement)
         return fn
 
-    def _bernoulli_det(device: str, seed: int) -> Optional[str]:
+    def _bernoulli_det(device: str, seed: int) -> str | None:
         import torch
         d = _dev(device)
         g = torch.Generator(device=d).manual_seed(seed)
@@ -187,7 +187,7 @@ def _torch_checks() -> list[RandomCheck]:
             return f"bernoulli(0/1) violated deterministic support ({int(np.sum(got != want))} bad)"
         return None
 
-    def _dropout_extremes(device: str, seed: int) -> Optional[str]:
+    def _dropout_extremes(device: str, seed: int) -> str | None:
         import torch
         import torch.nn.functional as F
         d = _dev(device)
@@ -203,7 +203,7 @@ def _torch_checks() -> list[RandomCheck]:
         return None
 
     def _same_seed(op: str):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import torch
             d = _dev(device)
 
@@ -242,7 +242,7 @@ def _mlx_checks() -> list[RandomCheck]:
         return mx.gpu if device == "gpu" else mx.cpu
 
     def _uniform(dt_name: str, lo: float, hi: float):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import mlx.core as mx
             with mx.stream(_stream(mx, device)):
                 x = mx.random.uniform(lo, hi, shape=(32, 64), dtype=getattr(mx, dt_name), key=mx.random.key(seed))
@@ -251,7 +251,7 @@ def _mlx_checks() -> list[RandomCheck]:
         return fn
 
     def _randint(lo: int, hi: int):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import mlx.core as mx
             with mx.stream(_stream(mx, device)):
                 x = mx.random.randint(lo, hi, shape=(32, 64), key=mx.random.key(seed))
@@ -260,7 +260,7 @@ def _mlx_checks() -> list[RandomCheck]:
         return fn
 
     def _trunc_normal(lo: float, hi: float):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import mlx.core as mx
             with mx.stream(_stream(mx, device)):
                 x = mx.random.truncated_normal(lo, hi, shape=(32, 64), dtype=mx.float32, key=mx.random.key(seed))
@@ -269,7 +269,7 @@ def _mlx_checks() -> list[RandomCheck]:
         return fn
 
     def _perm_n(n: int):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import mlx.core as mx
             with mx.stream(_stream(mx, device)):
                 x = mx.random.permutation(n, key=mx.random.key(seed))
@@ -277,7 +277,7 @@ def _mlx_checks() -> list[RandomCheck]:
                 return check_permutation(np.array(x))
         return fn
 
-    def _perm_arr(device: str, seed: int) -> Optional[str]:
+    def _perm_arr(device: str, seed: int) -> str | None:
         import mlx.core as mx
         base = np.arange(4 * 33, dtype=np.int32).reshape(4, 33)
         with mx.stream(_stream(mx, device)):
@@ -285,7 +285,7 @@ def _mlx_checks() -> list[RandomCheck]:
             mx.eval(x)
             return check_permutation(np.array(x), base, axis=1)
 
-    def _categorical(device: str, seed: int) -> Optional[str]:
+    def _categorical(device: str, seed: int) -> str | None:
         import mlx.core as mx
         with mx.stream(_stream(mx, device)):
             logits = mx.array([[-float("inf"), 0.0, -float("inf"), 0.5, -float("inf")]] * 8, dtype=mx.float32)
@@ -293,7 +293,7 @@ def _mlx_checks() -> list[RandomCheck]:
             mx.eval(x)
             return check_zero_support(np.array(x), [1, 3])
 
-    def _bernoulli_det(device: str, seed: int) -> Optional[str]:
+    def _bernoulli_det(device: str, seed: int) -> str | None:
         import mlx.core as mx
         with mx.stream(_stream(mx, device)):
             p = mx.array([0.0, 1.0] * 128, dtype=mx.float32)
@@ -306,7 +306,7 @@ def _mlx_checks() -> list[RandomCheck]:
             return None
 
     def _same_seed(op: str):
-        def fn(device: str, seed: int) -> Optional[str]:
+        def fn(device: str, seed: int) -> str | None:
             import mlx.core as mx
 
             def draw():

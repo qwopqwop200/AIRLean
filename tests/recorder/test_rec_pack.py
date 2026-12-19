@@ -202,6 +202,7 @@ def test_b3_redact_weights_prunes_blobs_and_unpack_enforces_bomb_limits(tmp_path
     """B3: --redact-weights purges redacted weight blobs from .blobs while keeping referenced
     small/source blobs, and unpack_recording enforces member-count and extracted-size caps."""
     import hashlib
+
     from airlean.errors import ToolError
     from airlean.recording import _RECORD, iter_dispatches
 

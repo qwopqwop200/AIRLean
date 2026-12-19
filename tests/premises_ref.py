@@ -10,7 +10,6 @@ the nondeterminism repeats run, is stage_d_ref.uses_atomics_text:
 from __future__ import annotations
 
 import re
-from typing import Optional
 
 from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch
 
@@ -31,7 +30,7 @@ def triage_applies(f, d: Dispatch) -> bool:
         and d.buffer(int(m.group(1))) is not None
 
 
-def validation_verdict(f, d: Dispatch, status: str, msgs: list, sure: bool) -> Optional[str]:
+def validation_verdict(f, d: Dispatch, status: str, msgs: list, sure: bool) -> str | None:
     """`analyze._validation_verdict` after the replay: 'confirmed' | 'clean' | None."""
     from airlean.gpucheck import _parse_validation, about
     if not triage_applies(f, d):

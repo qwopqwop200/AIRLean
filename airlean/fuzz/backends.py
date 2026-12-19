@@ -9,7 +9,6 @@ import contextlib
 
 import numpy as np
 
-
 # view ops: ('transpose', perm) | ('slice', [[start, stop, step], ...]) | ('broadcast', shape)
 #           | ('flip', axis)  (MLX: negative-stride view; torch: copy, torch has no negative strides)
 #           | ('expand_dims', axis) | ('offset', elem_offset, shape) (unaligned storage-offset view)

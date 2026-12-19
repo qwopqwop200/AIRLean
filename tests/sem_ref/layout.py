@@ -14,8 +14,18 @@ from __future__ import annotations
 
 import struct
 
-from air_ref.ast import (ArrType, FloatType, FuncType, IntType, NamedTypeRef, PtrType,
-                               StructType, Unsupported, VecType, VoidType)
+from air_ref.ast import (
+    ArrType,
+    FloatType,
+    FuncType,
+    IntType,
+    NamedTypeRef,
+    PtrType,
+    StructType,
+    Unsupported,
+    VecType,
+    VoidType,
+)
 
 PTR_SIZE = 8
 

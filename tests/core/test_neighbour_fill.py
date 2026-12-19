@@ -1,9 +1,9 @@
 """Neighbour-fill confirmation (gpucheck.neighbour_fill) on the real GPU."""
 import pytest
+from test_gpu_runner import SRC, f32
 
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.gpucheck import neighbour_fill
-from test_gpu_runner import SRC, f32
 
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
 

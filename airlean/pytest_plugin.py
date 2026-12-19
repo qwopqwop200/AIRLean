@@ -33,7 +33,6 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 import pytest
 
@@ -44,7 +43,7 @@ XDIST_DIR = "AIRLEAN_PYTEST_XDIST_DIR"  # shared session folder inherited by pyt
 TIERS = ("confirmed", "definite", "suspect")
 
 
-def _worker_id(config=None) -> Optional[str]:
+def _worker_id(config=None) -> str | None:
     """Return the pytest-xdist worker id (`gw0`, `gw1`, ...) or None on the controller/serial run."""
     wi = getattr(config, "workerinput", None) if config is not None else None
     if isinstance(wi, dict) and wi.get("workerid"):
@@ -59,20 +58,20 @@ def _is_xdist_controller(config) -> bool:
 
 @dataclass
 class _State:
-    folder: Optional[Path]      # per-test recordings (worker subfolder under xdist); made when needed
+    folder: Path | None      # per-test recordings (worker subfolder under xdist); made when needed
     main: str                   # the recording GPU work outside checked tests goes to
     owned: bool                 # the plugin restarted pytest: main is its idle recording
     fail_on: frozenset
     keep: bool
-    worker_id: Optional[str] = None
-    session_dir: Optional[Path] = None   # shared xdist session root (cleaned by controller only)
-    json_out: Optional[str] = None
-    sarif_out: Optional[str] = None
-    html_out: Optional[str] = None
+    worker_id: str | None = None
+    session_dir: Path | None = None   # shared xdist session root (cleaned by controller only)
+    json_out: str | None = None
+    sarif_out: str | None = None
+    html_out: str | None = None
     no_gpu: bool = False
     no_hazard: bool = False
     quick: bool = False
-    suppress_file: Optional[str] = None
+    suppress_file: str | None = None
     n: int = 0
     results: list = field(default_factory=list)     # (nodeid, Analysis or None, error text)
     timings: list = field(default_factory=list)     # (nodeid, test_s, analyse_s)
@@ -416,7 +415,7 @@ def _write_exports(st: _State, worker_rows: list[dict]) -> list[str]:
     return written
 
 
-def _load_worker_summaries(session_dir: Optional[Path]) -> list[dict]:
+def _load_worker_summaries(session_dir: Path | None) -> list[dict]:
     if session_dir is None or not session_dir.is_dir():
         return []
     rows: list[dict] = []
@@ -433,7 +432,8 @@ def _load_worker_summaries(session_dir: Optional[Path]) -> list[dict]:
 
 def _finish(item, st: _State, rec: Path, failed: bool, *, test_s: float = 0.0, begin_s: float = 0.0) -> None:
     """Analyse the test's recording; fail the test on findings at the fail-on tiers."""
-    from . import api, config as cfgmod
+    from . import api
+    from . import config as cfgmod
     from .analyze import Options
     from .errors import ToolError
     from .output import _suppressed

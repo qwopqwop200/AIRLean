@@ -175,6 +175,7 @@ def test_coverage_from_the_interpreter():
     """The interpreter's threadgroup counts reach the block: a small grid runs whole, a large one
     is sampled, a tiny time limit cuts a launch."""
     import numpy as np
+
     from airlean.dispatch import BufferBinding
     src = ("#include <metal_stdlib>\nusing namespace metal;\nkernel void w(device int* o [[buffer(0)]],"
            " uint g [[thread_position_in_grid]]) { o[g] = int(g); }\n")

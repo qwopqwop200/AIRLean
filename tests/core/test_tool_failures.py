@@ -170,6 +170,7 @@ def test_symbolic_stage_unexpected_error_is_not_silently_dropped(monkeypatch, tm
 def test_export_interpreter_verifies_seals(monkeypatch, tmp_path):
     """export.interpreter must verify verdict seals so unsealed DEFINITE findings fail closed."""
     from types import SimpleNamespace
+
     from airlean import export, pipeline
     from airlean.dispatch import DEFINITE, Finding
     ll = tmp_path / "k.ll"

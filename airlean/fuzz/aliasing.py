@@ -11,8 +11,6 @@ execution against out-of-place execution on independent copies of the same input
 """
 from __future__ import annotations
 
-from typing import Optional
-
 import numpy as np
 
 from . import dtypes as D
@@ -504,7 +502,7 @@ def alias_specs(lib: str) -> list[OpSpec]:
     return _ALIAS_SPECS[lib]
 
 
-def build_alias(spec: OpSpec, case: Case, rel, rng) -> Optional[object]:
+def build_alias(spec: OpSpec, case: Case, rel, rng) -> object | None:
     """Build a `MetaCase` for an aliasing / donated-buffer spec, resolving exact vs round class."""
     from .metamorphic import Compare, MetaCase, Variant, _is_float, _with_inputs
 

@@ -5,7 +5,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from airlean.fuzz import backends, gen as G, runner
+from airlean.fuzz import backends, runner
+from airlean.fuzz import gen as G
 
 
 @pytest.mark.parametrize("lib", ["mlx", "torch"])

@@ -19,9 +19,8 @@ import subprocess
 from types import SimpleNamespace as NS
 
 import pytest
-from conftest import lean_bin
-
 from air_ref.ast import IntType, StructType, VecType
+from conftest import lean_bin
 from sem_ref import intrinsics
 from sem_ref.compile import FnCompiler, make_int_binop_closure, make_int_scalar_fn
 from sem_ref.state import Bad

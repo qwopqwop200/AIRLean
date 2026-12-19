@@ -15,7 +15,6 @@ from __future__ import annotations
 import linecache
 import struct
 from pathlib import Path
-from typing import Optional
 
 from .dispatch import Dispatch
 from .errors import ToolError, UsageError
@@ -97,8 +96,8 @@ def load_air(d: Dispatch):
     return ll
 
 
-def source_context(src: Optional[str], *, source_text: Optional[str] = None,
-                   context: int = 3) -> Optional[list[dict]]:
+def source_context(src: str | None, *, source_text: str | None = None,
+                   context: int = 3) -> list[dict] | None:
     """Return `[{"line": int, "text": str, "fault": bool}, ...]` around `src` (`path:line` or
     `<source>:line` when `source_text` is provided), or None if unavailable."""
     import re
@@ -108,7 +107,7 @@ def source_context(src: Optional[str], *, source_text: Optional[str] = None,
     if not m:
         return None
     lineno = int(m["line"])
-    lines: Optional[list[str]] = None
+    lines: list[str] | None = None
     p = Path(m["path"]).expanduser()
     if p.is_file():
         try:
@@ -124,7 +123,7 @@ def source_context(src: Optional[str], *, source_text: Optional[str] = None,
     return [{"line": i, "text": lines[i - 1], "fault": i == lineno} for i in range(lo, hi + 1)]
 
 
-def _fmt_source_context(ctx: Optional[list[dict]], src: Optional[str]) -> list[str]:
+def _fmt_source_context(ctx: list[dict] | None, src: str | None) -> list[str]:
     if not ctx:
         return []
     out = [f"source context ({src}):" if src else "source context:"]
@@ -134,7 +133,7 @@ def _fmt_source_context(ctx: Optional[list[dict]], src: Optional[str]) -> list[s
     return out
 
 
-def explain_non_thread(f, *, rec=None, ll=None, d: Optional[Dispatch] = None) -> tuple[list[str], dict]:
+def explain_non_thread(f, *, rec=None, ll=None, d: Dispatch | None = None) -> tuple[list[str], dict]:
     """Structured explanation (text lines, JSON details) for findings without a witness thread:
     inter-dispatch hazards, Metal API findings, fuzz/numeric findings, and static lint."""
     from .cli import format_finding
@@ -209,8 +208,8 @@ def explain_non_thread(f, *, rec=None, ll=None, d: Optional[Dispatch] = None) ->
     return out, kind_details
 
 
-def resolve_fingerprint(rec, fp: str, *, pid: Optional[int] = None, need_thread: bool = False,
-                        allow_gpu: bool = False) -> tuple[int, Optional[int]]:
+def resolve_fingerprint(rec, fp: str, *, pid: int | None = None, need_thread: bool = False,
+                        allow_gpu: bool = False) -> tuple[int, int | None]:
     """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(seq, pid)`."""
     f, seq, f_pid = resolve_fingerprint_finding(
         rec, fp, pid=pid, need_thread=need_thread, allow_gpu=allow_gpu
@@ -220,10 +219,11 @@ def resolve_fingerprint(rec, fp: str, *, pid: Optional[int] = None, need_thread:
     return seq, f_pid
 
 
-def resolve_fingerprint_finding(rec, fp: str, *, pid: Optional[int] = None, need_thread: bool = False,
+def resolve_fingerprint_finding(rec, fp: str, *, pid: int | None = None, need_thread: bool = False,
                                 allow_gpu: bool = False) -> tuple:
     """Resolve finding fingerprint (or unique hex prefix) `fp` in recording `rec` to `(Finding, seq_or_None, pid)`."""
     import re
+
     from . import analyze
     from .output import finding_fingerprint
     from .recording import read_without_snapshots
@@ -280,6 +280,7 @@ def _finalize_explain(rep, d: Dispatch, rec) -> None:
     if not rep.findings:
         return
     from collections import Counter
+
     from .analyze import _cap_untested_builds, _run_builds, certificates, launches_file
     from .findings import gate_preview, guard_tiers
     from .pipeline import apple_origin, cap_apple
@@ -301,8 +302,8 @@ def _finalize_explain(rep, d: Dispatch, rec) -> None:
     rep.findings = guard_tiers(rep.findings)
 
 
-def explain(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1, last: int = TRACE,
-            patch: bool = False, fingerprint: Optional[str] = None) -> list:
+def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: int = TRACE,
+            patch: bool = False, fingerprint: str | None = None) -> list:
     """The text of `airlean explain`: finding number `finding` (1-based, among the dispatch's
     stage B findings that name a witness thread) — or the one matching `fingerprint` — and its
     witness thread's last `last` instructions; with `patch`, an advisory AIR patch for it
@@ -390,8 +391,8 @@ def patch_lines(ll, d: Dispatch, f, place) -> list:
             "is gone and nothing new is reported"]
 
 
-def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
-                 last: int = TRACE, patch: bool = False, fingerprint: Optional[str] = None) -> dict:
+def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
+                 last: int = TRACE, patch: bool = False, fingerprint: str | None = None) -> dict:
     """Structured explanation document (docs/schema/explain-v1.json) for one stage B finding."""
     from . import __version__
     from .analyze import anchor
@@ -549,7 +550,7 @@ def explain_data(rec, seq: int, *, pid: Optional[int] = None, finding: int = 1,
     }
 
 
-def explain_non_thread_data(rec, f, *, seq: Optional[int] = None) -> dict:
+def explain_non_thread_data(rec, f, *, seq: int | None = None) -> dict:
     """Schema-v1 explain JSON document for a non-thread finding (hazard, API, fuzz, etc.)."""
     from . import __version__
     from .cli import tidy

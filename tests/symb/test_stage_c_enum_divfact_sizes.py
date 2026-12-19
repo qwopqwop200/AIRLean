@@ -7,15 +7,15 @@ import subprocess
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import parse_module
+from test_sem_ir import DECLS, DL, HDR, MD
+from test_symb import IR_DECLS, assert_safe
+
 from airlean import leanexe
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.symb import SymSpec, bv, check_symbolic_sizes, concretize
 from airlean.symb import lean as symb_lean
-from test_sem_ir import DECLS, DL, HDR, MD
-from test_symb import IR_DECLS, assert_safe
 
 pytestmark = pytest.mark.lean
 

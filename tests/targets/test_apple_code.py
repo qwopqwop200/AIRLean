@@ -105,9 +105,10 @@ def test_gpu_observed_and_hazard_findings_are_capped():
 def test_cap_comes_before_the_merge(monkeypatch):
     """Two launches of one code, one created by Apple code: the merge of their findings must
     not let the capped copy stand in for the other launch's DEFINITE finding."""
+    from forged import fault
+
     from airlean import analyze
     from airlean.pipeline import DispatchReport
-    from forged import fault
 
     def sem_one(args):
         d = args[0]
@@ -304,6 +305,7 @@ def test_stage_a_replays_an_mps_launch(tmp_path):
     validation's CONFIRMED report is capped at SUSPECT."""
     pytest.importorskip("torch")
     import dataclasses
+
     from airlean.record.recorder import record
     ds = record("import torch\na = torch.ones(64, 64, device='mps')\nb = a @ a; torch.mps.synchronize()\n",
                 tmp_path / "m.jsonl")

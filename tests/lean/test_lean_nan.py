@@ -12,12 +12,12 @@ from pathlib import Path
 
 import pytest
 from conftest import lean_bin
+from sem_ref import fp
+from sem_ref.compile import make_float_scalar_fn
 
 from airlean import nan
 from airlean.errors import ToolError
 from airlean.nanlean import bits
-from sem_ref import fp
-from sem_ref.compile import make_float_scalar_fn
 
 pytestmark = pytest.mark.lean
 INF, NAN = math.inf, math.nan

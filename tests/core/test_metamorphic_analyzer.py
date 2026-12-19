@@ -15,10 +15,10 @@ from pathlib import Path
 import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
+from test_gaps import EPOCH, PID, definite_races, recording, write
 
 from airlean import cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
-from test_gaps import EPOCH, PID, definite_races, recording, write
 
 FILES = ("", ".events.jsonl", ".meta.jsonl")
 P, Q = (PID, EPOCH), (8, 6)
@@ -89,7 +89,7 @@ def back(vs: set, img: dict, shift: dict | None = None) -> set:
     return out
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def base() -> frozenset:
     """The verdicts of the two images as recorded (computed once)."""
     with definite_races():

@@ -10,11 +10,10 @@ from pathlib import Path
 import pytest
 
 from airlean.analyze import Analysis, Coverage
-from airlean.dispatch import BufferBinding, DEFINITE, Dispatch, Finding
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch, Finding
 from airlean.record.recorder import record
 from airlean.shard import merge_json_reports, parse_shard, partition_dispatches
 from airlean.stream import DROPPED_CATEGORY, StreamAnalyzer, analyze_stream
-
 
 _MULTI_KERNEL_PROG = r"""
 import struct, Metal
@@ -197,6 +196,7 @@ def test_a6_merge_schema_v1_filtered_notes_and_lean_guard(tmp_path: Path) -> Non
     preserve notes/exit_code/lean_no_checker, work with `airlean report` & `airlean diff`, and
     demote forged DEFINITE findings via Lean verdictcheck."""
     import jsonschema
+
     from airlean import cli
     from airlean.paths import REPO
 
@@ -310,6 +310,7 @@ def test_a6_stream_propagates_status_tolerates_partial_meta_and_schema_v1(tmp_pa
     """A6: stream tolerates half-written meta JSON, propagates Analysis.status tool failures (exit 4)
     and untrusted notes (exit 3), and emits findings-v1.json-compliant output."""
     import jsonschema
+
     from airlean.errors import RunStatus
     from airlean.paths import REPO
     from airlean.stream import _segment_closed

@@ -1,11 +1,11 @@
 """Finding identity and GPU-validation message classification (no GPU needed)."""
 from pathlib import Path
 
+import leandiff
+
 from airlean.dispatch import Dispatch, Finding
 from airlean.gpucheck import _parse_validation
 from airlean.pipeline import code_id, launch_signature, tag_code
-
-import leandiff
 
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
 NO_ATOMICS_LL = str(leandiff.corpus_dir() / "k-13b8c9c1b9" / "kernel.ll")

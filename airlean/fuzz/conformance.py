@@ -15,9 +15,9 @@ import shutil
 import struct
 import subprocess
 import tempfile
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional, Sequence
 
 import numpy as np
 
@@ -46,7 +46,7 @@ class ConformanceCase:
     source: str
     make_dispatch: Callable[[], Dispatch]
     out_buffer_index: int = 1
-    expect_finding_kind: Optional[str] = None
+    expect_finding_kind: str | None = None
     bit_exact: bool = True
     atol: float = 0.0
     fast_math: bool = False
@@ -58,7 +58,7 @@ class ConformanceResult:
     category: str
     ok: bool
     gpu_status: str
-    lean_unsupported: Optional[str] = None
+    lean_unsupported: str | None = None
     lean_findings: list[tuple[str, str]] = field(default_factory=list)
     mismatched_bytes: int = 0
     note: str = ""
@@ -67,7 +67,7 @@ class ConformanceResult:
 def _mk_dispatch(kernel: str, src_text: str, bufs: list[BufferBinding],
                  grid: tuple[int, int, int] = (32, 1, 1),
                  tptg: tuple[int, int, int] = (32, 1, 1),
-                 tgmem: Optional[dict] = None) -> Dispatch:
+                 tgmem: dict | None = None) -> Dispatch:
     return Dispatch(
         kernel=kernel,
         dispatch_kind="threads",
@@ -444,7 +444,7 @@ CONFORMANCE_CASES: tuple[ConformanceCase, ...] = (
 
 # --------------------------------------------------------------------------- External WGSL -> MSL translation
 
-def find_wgsl_translator(preferred: str = "auto") -> Optional[tuple[str, str]]:
+def find_wgsl_translator(preferred: str = "auto") -> tuple[str, str] | None:
     """Locate `tint` or `naga` on PATH for translating external WebGPU CTS / wgslsmith shaders."""
     order = ("tint", "naga") if preferred == "auto" else (preferred,)
     for tool in order:
@@ -489,7 +489,7 @@ def run_conformance_case(
     case: ConformanceCase,
     *,
     run_gpu: bool = True,
-    out_dir: Optional[Path] = None,
+    out_dir: Path | None = None,
 ) -> ConformanceResult:
     ll = compile_metal(text=case.source, fast_math=case.fast_math, out_dir=out_dir)
     d = case.make_dispatch()
@@ -590,6 +590,6 @@ def run_conformance_suite(
     cases: Sequence[ConformanceCase] = CONFORMANCE_CASES,
     *,
     run_gpu: bool = True,
-    out_dir: Optional[Path] = None,
+    out_dir: Path | None = None,
 ) -> list[ConformanceResult]:
     return [run_conformance_case(c, run_gpu=run_gpu, out_dir=out_dir) for c in cases]

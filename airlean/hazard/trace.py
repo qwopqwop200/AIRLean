@@ -8,7 +8,6 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from itertools import groupby
 from pathlib import Path
-from typing import Optional
 
 from ..dispatch import Dispatch
 from ..errors import ToolError
@@ -39,14 +38,14 @@ class Op:
     enc: int
     cb: int
     kind: str                  # 'dispatch' | 'copy' | 'fill'
-    seq: Optional[int] = None  # dispatch sequence number (dispatch line)
+    seq: int | None = None  # dispatch sequence number (dispatch line)
     bufs: dict = field(default_factory=dict)    # uid -> buffer_id
     pso: dict = field(default_factory=dict)
     # blits: exact byte ranges
     reads: dict = field(default_factory=dict)   # uid -> [(lo, hi)]
     writes: dict = field(default_factory=dict)  # uid -> [(lo, hi)]
-    value: Optional[int] = None
-    icb_call: Optional[int] = None   # its executeCommandsInBuffer call (an indirect command)
+    value: int | None = None
+    icb_call: int | None = None   # its executeCommandsInBuffer call (an indirect command)
 
 
 @dataclass
@@ -73,20 +72,20 @@ class Trace:
     opaque_passes: list = field(default_factory=list)  # (n, cb, kind): render/accel/resource_state/ml
     ml_dispatches: list = field(default_factory=list)  # Metal 4 ML encoder dispatch events
     mtl4: bool = False        # the process created a Metal 4 command queue (its work is not traced)
-    rec: Optional[str] = None  # the recording it was read from: hazardcheck reads the trace there
+    rec: str | None = None  # the recording it was read from: hazardcheck reads the trace there
 
     def untracked(self, uid: int) -> bool:
         b = self.buffers.get(uid)
         return bool(b) and b.get("hazard") == "untracked"
 
-    def queued(self, cb) -> Optional[int]:
+    def queued(self, cb) -> int | None:
         """Position of command buffer cb in its queue: its explicit enqueue, else its commit
         (None: never committed)."""
         c = self.cbs.get(cb) or {}
         return c.get("enqueue") if c.get("enqueue") is not None else c.get("commit")
 
 
-def load_traces(path: str | Path, notes: Optional[list] = None, imgs: Optional[dict] = None) -> dict:
+def load_traces(path: str | Path, notes: list | None = None, imgs: dict | None = None) -> dict:
     """(pid, epoch) -> Trace from an events file (missing file: {}); read by airlean.recording,
     which refuses a corrupt line instead of skipping it (a skipped barrier would order nothing).
     An event without the fields its kind needs is refused the same way (ToolError).
@@ -99,7 +98,7 @@ def load_traces(path: str | Path, notes: Optional[list] = None, imgs: Optional[d
                         f"wrong type: {e!r}") from None
 
 
-def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) -> dict:
+def _load_traces(path: str | Path, notes: list | None, imgs: dict | None) -> dict:
     p = Path(path)
     if not p.exists():
         return {}
@@ -279,7 +278,7 @@ def _load_traces(path: str | Path, notes: Optional[list], imgs: Optional[dict]) 
     return traces
 
 
-def _opname(op: Op, d: Optional[Dispatch]) -> str:
+def _opname(op: Op, d: Dispatch | None) -> str:
     if op.kind == "dispatch":
         return f"{d.kernel if d else '?'} (seq {op.seq})"
     if op.kind == "indirect_args":

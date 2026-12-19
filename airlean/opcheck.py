@@ -21,7 +21,6 @@ import subprocess
 import sys
 import zipfile
 from pathlib import Path
-from typing import Optional
 
 import numpy as np
 
@@ -128,7 +127,7 @@ def _row_along(a: np.ndarray, dim, keepdim: bool, w: tuple[int, ...]) -> np.ndar
     return a[sel].reshape(-1)
 
 
-def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> Optional[str]:
+def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> str | None:
     """Translate a recorded PyTorch aten op mismatch into a `fuzzcheck` request line, or None."""
     op = str(meta.get("op") or "")
     where = tuple(int(x) for x in (meta.get("where") or ()))
@@ -143,7 +142,7 @@ def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> Optional[str]:
     gv = g_arr[where]
     cv = c_arr[where]
 
-    def mk(fuzz_op: str, dt: str, fields: dict, *, out_dt: Optional[str] = None) -> Optional[str]:
+    def mk(fuzz_op: str, dt: str, fields: dict, *, out_dt: str | None = None) -> str | None:
         eff_odt = out_dt or odt
         if sum(str(v).count(",") + 1 for v in fields.values()) > leanfuzz.MAX_VALUES:
             return None
@@ -409,8 +408,8 @@ def _fresh_replay(bundle_path: str, python_exe: str = "", timeout: float = 30.0)
 
 
 def _kernel_for_range(ds: list[Dispatch], lo: int, hi: int, fallback: str,
-                      pid: Optional[int] = None, epoch: Optional[int] = None
-                      ) -> tuple[str, Optional[Dispatch], int, bool]:
+                      pid: int | None = None, epoch: int | None = None
+                      ) -> tuple[str, Dispatch | None, int, bool]:
     """Find dispatches in `[lo, hi)` matching `(pid, epoch)` when given, returning
     `(kernel, picked_dispatch, dispatches_in_call, has_apple)`. Multi-dispatch or Apple-code
     brackets are recorded so confirmation is capped at SUSPECT."""

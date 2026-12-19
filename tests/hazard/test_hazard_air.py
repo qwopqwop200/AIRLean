@@ -9,9 +9,9 @@ from pathlib import Path
 
 import leandiff
 import pytest
+from air_ref import air_file
 
 from airlean.hazard.bindings import air_facts
-from air_ref import air_file
 
 pytestmark = pytest.mark.lean
 DATA = Path(__file__).parents[1]
@@ -90,8 +90,8 @@ def test_handwritten_kernels(body, extra, forms, sync):
 
 
 def test_threadgroup_arguments():
-    from test_sem_ir import DECLS, DL
     from air_ref.parse import parse_module
+    from test_sem_ir import DECLS, DL
     m = parse_module(DL + TG + "  ret void\n}\n" + DECLS + TG_MD, "t.ll")
     got = air_facts(air_file(m), "k", {})
     assert got is not None and set(got["modes"]["tg_declared"]) == {2}

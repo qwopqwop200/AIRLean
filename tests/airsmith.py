@@ -36,7 +36,6 @@ from __future__ import annotations
 import random
 import re
 from dataclasses import dataclass, replace
-from typing import Optional
 
 import numpy as np
 
@@ -534,9 +533,10 @@ def dispatch(p: Program, source: bool = False):
 def check(p: Program, out_dir, gpu: bool = True) -> dict:
     """Oracle 1 (stage B, every threadgroup: no finding of any tier) and, with `gpu`, oracle 2
     (stage D: no gpu-interp-mismatch). Returns what each saw."""
-    from airlean.air.compile import compile_metal
     from air_ref.parse import load_kernel
     from sem_ref import run_dispatch
+
+    from airlean.air.compile import compile_metal
     ll = compile_metal(text=p.src, out_dir=out_dir)
     d = dispatch(p)
     res = run_dispatch(load_kernel(str(ll), "k"), d, tg_sample="all")
@@ -633,7 +633,7 @@ class Planted:
     lines: tuple         # 1-based source lines of the defect in `bug`
 
 
-def plant(p: Program, kind: str) -> Optional[Planted]:
+def plant(p: Program, kind: str) -> Planted | None:
     """Insert one defect of `kind` just before the output stores of `p`, so that the compiler
     cannot drop it as dead code, on values that do not depend on the program before it (an
     approximate value there would make the finding SUSPECT; oob-write: shift every `ou` store
@@ -681,8 +681,9 @@ def stages(p: Program, out_dir, which: str = "ABCD", symb_budget: float = 30) ->
     stages A (GPU validation and repeats), B (interpreter, every threadgroup), C (symbolic,
     all threads) and D (interpreter vs GPU) on `p`, or the string "error: ..." for a stage that
     could not run."""
-    from airlean.air.compile import compile_metal
     from air_ref.parse import load_kernel
+
+    from airlean.air.compile import compile_metal
     ll = compile_metal(text=p.src, out_dir=out_dir)
     src = _source_lines(ll, p.src, out_dir)
     d = dispatch(p, source=True)

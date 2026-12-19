@@ -61,7 +61,7 @@ def digest(reqs: list) -> str:
     return hashlib.sha256(json.dumps(reqs, sort_keys=True).encode()).hexdigest()[:16]
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def expected() -> dict:
     """name -> {"requests": digest of the requests, "answers": the distinct answers, "index":
     the answer of each request, as an index into answers}."""

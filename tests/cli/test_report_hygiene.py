@@ -3,11 +3,12 @@ folder start with `~`, paths under the current folder are relative, Markdown in 
 escaped, and compiler stderr is clipped. GPU-free: recording and analysis are stubbed."""
 import json
 
+from forged import allow_forged, fault
+
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, Dispatch
 from airlean.findings import DOCS
 from airlean.record.recorder import ProgramStatus
-from forged import allow_forged, fault
 
 
 def test_paths_markdown_and_stderr(monkeypatch, tmp_path, capsys):

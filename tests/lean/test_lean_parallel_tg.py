@@ -6,14 +6,14 @@ import subprocess
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
+from test_sem_ir import STORE, mod
+
 from airlean import leanexe, leanstageb
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.errors import ToolError
 from airlean.hazard.access import run_access
 from airlean.runopts import SemOptions
-from test_sem_ir import STORE, mod
 
 pytestmark = pytest.mark.lean
 

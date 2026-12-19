@@ -3,19 +3,18 @@ the interpreter's tensor tests is decided in Lean with the interpreter's finding
 and steps. Needs `lake` (marker lean)."""
 from __future__ import annotations
 
-import pytest
-
 import leandiff
-
-from airlean import leanstageb
-from airlean.dispatch import BufferBinding, Dispatch
+import pytest
+import test_sem_conv
 from air_ref import air_file
 from sem_ref import SemOptions, run_dispatch
 from test_leanstageb import _view
-import test_sem_conv
 from test_sem_conv import UNMODELLED, _case, _dispatch, _st
 from test_sem_ir import mod
 from test_sem_tensor import EXTRA, _body
+
+from airlean import leanstageb
+from airlean.dispatch import BufferBinding, Dispatch
 
 pytestmark = pytest.mark.lean
 ll = test_sem_conv.ll                           # the compiled convolution2d kernels (a fixture)

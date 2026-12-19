@@ -83,6 +83,7 @@ def test_ledger_throughput_metrics_and_diff():
 
 def test_cross_oracle_disagreements():
     import types
+
     from airlean.analyze import cross_oracle_disagreements
     from airlean.dispatch import CONFIRMED, DEFINITE, Dispatch, Finding
 

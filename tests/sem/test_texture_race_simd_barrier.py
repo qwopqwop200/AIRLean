@@ -143,6 +143,7 @@ kernel void tex_race_fixed(
 }
 """
     import json
+
     from airlean import verify
     from airlean.findings import DEFINITE, SUSPECT
 
@@ -284,6 +285,7 @@ kernel void sgbar_inter_sg(
         )
 
     import json
+
     from airlean import verify
     from airlean.findings import DEFINITE, SUSPECT
 

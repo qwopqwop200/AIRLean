@@ -7,12 +7,12 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-from airlean import leanstageb
-from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from air_ref import air_file
 from sem_ref import SemOptions, run_dispatch
 from test_sem_ir import mod
+
+from airlean import leanstageb
+from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 
 pytestmark = pytest.mark.lean
 

@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4252 : sort/argsort/partition of a view with a negative stride on a non-sorted axis (single and multi block) must match numpy (PR's test_sort addition)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

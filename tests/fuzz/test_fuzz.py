@@ -6,7 +6,6 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-
 from airlean.fuzz import dtypes as D  # noqa: E402
 from airlean.fuzz import refmath  # noqa: E402
 from airlean.fuzz.tolerance import MARGIN, cmp_exact, cmp_float  # noqa: E402
@@ -300,8 +299,8 @@ def test_determinism_oracle(monkeypatch, tmp_path):
     from airlean.fuzz import runner as R
     from airlean.fuzz.core import Case
     from airlean.fuzz.ops import registry
-    from airlean.fuzz.triage import Triage
     from airlean.fuzz.runner import Stats
+    from airlean.fuzz.triage import Triage
     outs = []
     monkeypatch.setattr(core, "run_device", lambda spec, case, dev, sentinel_shapes=None: (outs.pop(0), None))
     monkeypatch.setattr(R, "versions", lambda lib: {lib: "x"})        # no mlx needed
@@ -336,6 +335,7 @@ def test_resume_keys_match_the_triage_keys(tmp_path):
     Triage / MetaTriage would give them: ties under dtype '*', metamorphic records under their
     relation (never as a diff finding of the same kind), agree records under their known label."""
     import json
+
     from airlean.fuzz import metamorphic as M
     from airlean.fuzz import runner as R
     recs = [

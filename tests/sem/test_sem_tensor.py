@@ -5,12 +5,12 @@ C = A @ B. tests/sem/test_sem_tensor_hw.py checks the model against the GPU."""
 from __future__ import annotations
 
 import numpy as np
-
-from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from airlean.findings import gate_preview, tier_violation
 from sem_ref import fp, run_dispatch
 from sem_ref.tensorops import GRIDS, _guess_grid, fma32, layout
 from test_sem_ir import mod
+
+from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.findings import gate_preview, tier_violation
 
 F32 = 0x10000020
 PRE = "i32 2, i32 16, i32 16, i32 16, i8 0, i8 0, i8 0, i32 0"

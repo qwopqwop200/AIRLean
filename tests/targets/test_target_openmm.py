@@ -103,6 +103,7 @@ int main(void) {
 def test_openmm_synthetic_buggy_and_fixed_atomics_gpu_free(tmp_path, monkeypatch):
     """L5: GPU-free synthetic OpenMM atomic force-accumulation buggy/fixed pair through openmm.analyze_recording."""
     import struct
+
     from airlean.dispatch import BufferBinding, Dispatch
 
     monkeypatch.setenv("AIRLEAN_NO_GPU", "1")

@@ -10,7 +10,8 @@ import numpy as np
 import pytest
 
 from airlean import cli
-from airlean.fuzz import backends, core, gen as G, ops
+from airlean.fuzz import backends, core, ops
+from airlean.fuzz import gen as G
 from airlean.fuzz.candle_backend import (
     CandleBackend,
     decode_tensor,

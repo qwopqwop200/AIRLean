@@ -5,7 +5,6 @@ table and the metamorphic relations cover the new ops. CPU only."""
 import numpy as np
 import pytest
 
-
 from airlean.fuzz import dtypes as D  # noqa: E402
 from airlean.fuzz import metamorphic as M  # noqa: E402
 from airlean.fuzz.core import Case, compute_refs, evaluate  # noqa: E402

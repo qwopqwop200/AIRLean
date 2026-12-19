@@ -40,7 +40,7 @@ import numpy as np
 
 from airlean import loadwait
 from airlean.fuzz import large_stride as LS
-from airlean.fuzz.large_stride import U32, TWO32, Geom, Probe
+from airlean.fuzz.large_stride import TWO32, U32, Geom, Probe
 
 MODULE = "airlean.fuzz.large_stride_torch"
 K_ROWS = 1 << 16            # rows probes: K (elements per weight row); 2^32 / K = 65536 rows

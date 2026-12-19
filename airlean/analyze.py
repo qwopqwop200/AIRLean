@@ -26,23 +26,31 @@ import sys
 import tempfile
 import time
 from collections import Counter
-from fnmatch import fnmatchcase
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from fnmatch import fnmatchcase
 from pathlib import Path
-from typing import Callable, Optional
 
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
 from . import covcheck, leanstageb, seal
 from .covcheck import FILTERED, TENSOR_OPS, UNCHANGED  # noqa: F401 - names of the categories
+from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, finding_order
 from .errors import Interrupted, RunStatus, ToolError, check_names
-from .leanexe import Mismatch
 from .findings import cap_strong, cap_untested, gate_preview, guard_tiers, label_known, merge_findings, merge_new
-from .seal import verify_seals
-from .pipeline import (APPLE_CODE, apple_origin, cap_apple, code_id, label_owners, launch_signature,
-                       of_finding, summarize)
-from .recording import (gaps as recording_gaps, meta_images, recorder_counts, recorder_notes,
-                        write_failures)
+from .leanexe import Mismatch
+from .pipeline import (
+    APPLE_CODE,
+    apple_origin,
+    cap_apple,
+    code_id,
+    label_owners,
+    launch_signature,
+    of_finding,
+    summarize,
+)
+from .recording import gaps as recording_gaps
+from .recording import meta_images, recorder_counts, recorder_notes, write_failures
 from .sandbox import untrusted
+from .seal import verify_seals
 from .verify import lean_replay, replayed
 
 
@@ -162,6 +170,7 @@ def without_snapshots(d: Dispatch) -> Dispatch:
 
 
 from .covcheck import BUDGET, INTERRUPTED  # noqa: E402 - not-analysed categories for budget/interrupt
+
 interpreting = False            # the interpreter stage runs: an interrupt reports what it found
 
 
@@ -286,7 +295,7 @@ def _launch_mem_bytes(d: Dispatch) -> int:
     return max(_WORKER_BASE_BYTES, 4 * _launch_bytes(d))
 
 
-def _available_ram_bytes() -> Optional[int]:
+def _available_ram_bytes() -> int | None:
     """Query host available RAM without spawning subprocesses (None if unavailable)."""
     if sys.platform == "darwin":
         try:
@@ -345,7 +354,7 @@ def _available_ram_bytes() -> Optional[int]:
     return None
 
 
-def _mem_budget_bytes(*, total_bytes: Optional[int] = None, avail_bytes: Optional[int] = None) -> int:
+def _mem_budget_bytes(*, total_bytes: int | None = None, avail_bytes: int | None = None) -> int:
     """Dynamic memory budget for concurrent Stage B workers (AIRLEAN_MEM_BUDGET_MB overrides).
     Scales with host RAM (up to 50% of physical RAM, bounded by 75% of live available RAM)
     instead of clamping high-memory Apple Silicon machines at a static 8 GiB ceiling."""
@@ -373,7 +382,7 @@ def _mem_budget_bytes(*, total_bytes: Optional[int] = None, avail_bytes: Optiona
     return _DEFAULT_MEM_CAP_BYTES
 
 
-def _memory_workers(todo: list, workers: int, budget_bytes: Optional[int] = None) -> int:
+def _memory_workers(todo: list, workers: int, budget_bytes: int | None = None) -> int:
     """Upper bound on concurrent Stage B workers that can coexist under the host memory budget
     when paired with dynamic per-submission RAM gating in `_sem_pool`. Always returns at least 1."""
     if workers <= 1 or len(todo) <= 1:
@@ -389,7 +398,7 @@ def _memory_workers(todo: list, workers: int, budget_bytes: Optional[int] = None
     return max(1, cap)
 
 
-def _pick_next_mem(pending, in_flight_mems: list[int], mem_budget: int) -> Optional[int]:
+def _pick_next_mem(pending, in_flight_mems: list[int], mem_budget: int) -> int | None:
     """Index in `pending` of the next launch allowed under `mem_budget`, or None to wait.
     Allows small launches to backfill idle workers while a large launch is already blocking
     `pending[0]`, without starving `pending[0]` once no single in-flight launch blocks it."""
@@ -412,6 +421,7 @@ def _spill_dispatch(d: Dispatch, store) -> Dispatch:
     """Move large in-memory snapshot bytes on a shallow copy of `d` into `store` (DiskBytes) so
     pickling to spawn workers never copies payload bytes."""
     import copy
+
     from .dispatch import SharedBytes, stored
     changed = False
     replaced = {}
@@ -523,7 +533,7 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
     return out
 
 
-def _clamped_limit(time_limit, deadline) -> tuple[Optional[float], bool]:
+def _clamped_limit(time_limit, deadline) -> tuple[float | None, bool]:
     """Effective per-launch time limit under whole-run `deadline` and whether it was tightened."""
     if deadline is None:
         return time_limit, False
@@ -551,7 +561,7 @@ def _stored(r) -> dict:
             "symb_findings": [f.to_dict() for f in getattr(r, "symb_findings", None) or ()]}
 
 
-def _served(e: Optional[dict], d: Dispatch):
+def _served(e: dict | None, d: Dispatch):
     """The interpreter report of launch `d` from a result cache entry (_stored); None without."""
     if not e:
         return None
@@ -575,7 +585,7 @@ def _crashed(d, why: str, how: str = "worker crashed"):
 
 
 def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=None,
-              mem_budget: Optional[int] = None) -> list:
+              mem_budget: int | None = None) -> list:
     """Run `todo` in a pool of `workers` processes (_sem_one with `args` and a dynamically
     allocated `tg_threads` per launch), appending reports to `out`; return the launches lost
     because the pool broke."""
@@ -655,7 +665,7 @@ def _sem_pool(todo, args, workers, out, n, progress, *, deadline=None, on_done=N
     return broken
 
 
-def recording_events(rec) -> Optional[dict]:
+def recording_events(rec) -> dict | None:
     """The events trace of recording `rec` for chained GPU replay (blits and command-buffer
     order between dispatches); None without a recording, and then nothing is chained."""
     if not rec:
@@ -665,14 +675,14 @@ def recording_events(rec) -> Optional[dict]:
 
 
 def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats: int = 3,
-                       sem_time_limit: Optional[float] = 60, progress=None,
+                       sem_time_limit: float | None = 60, progress=None,
                        workers: int = 8, symb: bool = False, symb_budget: float = 30,
-                       triage: bool = False, gpu_workers: Optional[int] = None,
-                       rec=None, only: Optional[set] = None,
-                       threadgroups: Optional[str] = None, witness: bool = False,
-                       cache_ctx: Optional[str] = None, cache_ctx_a: Optional[str] = None,
-                       cache_ctx_b: Optional[str] = None, unchanged: frozenset = frozenset(),
-                       deadline: Optional[float] = None, budget: Optional[float] = None,
+                       triage: bool = False, gpu_workers: int | None = None,
+                       rec=None, only: set | None = None,
+                       threadgroups: str | None = None, witness: bool = False,
+                       cache_ctx: str | None = None, cache_ctx_a: str | None = None,
+                       cache_ctx_b: str | None = None, unchanged: frozenset = frozenset(),
+                       deadline: float | None = None, budget: float | None = None,
                        changed_code: frozenset = frozenset(), journal=None) -> Analysis:
     """rec: the recording path; its events file lets stage A chain outputs into the next
     dispatch's inputs (without it nothing is chained). symb: also run the symbolic all-threads stage (airlean.symb) on launches the interpreter
@@ -1064,27 +1074,27 @@ class Options:
     precision: bool = False           # the shadow-precision mode (airlean.precision)
     repeats: int = 3
     workers: int = 8
-    gpu_workers: Optional[int] = None
-    sem_time_limit: Optional[float] = 60   # interpreter seconds per launch signature
-    budget: Optional[float] = None    # whole-run wall-clock budget in seconds (--budget)
-    threadgroups: Optional[str] = None  # "all" | "auto"; None: all for your own kernels (owner)
+    gpu_workers: int | None = None
+    sem_time_limit: float | None = 60   # interpreter seconds per launch signature
+    budget: float | None = None    # whole-run wall-clock budget in seconds (--budget)
+    threadgroups: str | None = None  # "all" | "auto"; None: all for your own kernels (owner)
     max_per_kernel: int = 0           # analyse at most N launch signatures per kernel (0: all)
     canaries: bool = False            # per-run canaries (airlean.canary): check and analyze only
     # launch filters (selected()): which launches are validated and reported
     kernels: tuple = ()               # --kernel GLOB
     skip_kernels: tuple = ()          # --skip-kernel GLOB
-    after_mark: Optional[str] = None  # --after-mark LABEL
-    before_mark: Optional[str] = None  # --before-mark LABEL
-    only: Optional[set] = None        # Dispatch.key() the caller chose (the targets)
+    after_mark: str | None = None  # --after-mark LABEL
+    before_mark: str | None = None  # --before-mark LABEL
+    only: set | None = None        # Dispatch.key() the caller chose (the targets)
     preview: bool = False             # preview checkers keep their tier (findings.gate_preview)
     witness: bool = False             # witness certificates of DEFINITE findings (airlean.verify)
     allow_gpu: bool = False           # stage A also with --untrusted (airlean.sandbox)
     cache: bool = False               # the result cache (airlean.cache); never with witness
-    resume: Optional[object] = None   # True (default journal path) or path to per-run journal (--resume)
+    resume: object | None = None   # True (default journal path) or path to per-run journal (--resume)
     unchanged: frozenset = frozenset()  # --changed-since: (kernel, cache.code_hash) not analysed
     changed_code: frozenset = frozenset()  # risk-ordering priority tier 0: (kernel, code_hash) changed since baseline
-    live: Optional[object] = None     # --live-validation: the second run (airlean.live.LiveRun)
-    progress: Optional[Callable] = None   # the interpreter's progress callback
+    live: object | None = None     # --live-validation: the second run (airlean.live.LiveRun)
+    progress: Callable | None = None   # the interpreter's progress callback
     log: Callable = _silent           # one line per stage (print, for the command line)
 
 
@@ -1144,7 +1154,7 @@ def _cap_untested_builds(findings, builds: list[tuple[str, str, str, str]]) -> N
         cap_untested(findings, build=build)
 
 
-def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis:
+def run_pipeline(ds: list, rec=None, opts: Options | None = None) -> Analysis:
     """Every analysis of the recorded dispatches `ds` of recording `rec` (None: dispatches
     without a recording, so nothing is chained and the inter-dispatch checks do not run). The
     one pipeline of every entry point; it prints nothing but opts.log lines."""
@@ -1163,7 +1173,7 @@ def run_pipeline(ds: list, rec=None, opts: Optional[Options] = None) -> Analysis
                 os.environ["AIRLEAN_NO_HOST_TABLES"] = prev_no_tables
 
 
-def _run_pipeline(ds: list, rec, opts: Optional[Options], seal_log) -> Analysis:
+def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     o = opts or Options()
     no_gpu = ("--no-gpu" if not o.gpu else
               "AIRLEAN_NO_GPU is set" if os.environ.get("AIRLEAN_NO_GPU") else
@@ -1385,7 +1395,7 @@ def _filter_hint(ds: list, o: Options) -> str:
             + (f"recorded kernels with {text!r}: " if near else "recorded kernels: ") + listed + ")")
 
 
-def selected(ds: list, rec, o: Options) -> Optional[set]:
+def selected(ds: list, rec, o: Options) -> set | None:
     """Dispatch.key() of the launches the filters of `o` choose; None without filters. Marks
     (recorder.marks) choose launches of the process image that set them: --after-mark from
     the first launch after the mark on, --before-mark those before it."""
@@ -1480,8 +1490,8 @@ def _hazard(rec, o: Options, gpu: bool, res: Analysis, *, deadline=None) -> str:
     return "checked"
 
 
-def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None,
-                         *, deadline: Optional[float] = None) -> None:
+def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: set | None = None,
+                         *, deadline: float | None = None) -> None:
     """Default budget-limited Stage D: score already-disassembled AIR files by compiler-miscompile
     risk (bfloat conversions, SIMD-group ops, emulated 64-bit ops) and compare up to
     `o.diffexec_sample` highest-risk launches within `o.diffexec_budget` seconds."""
@@ -1529,9 +1539,9 @@ def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: Optional
                  priority=scores, tag="diffexec (risk sample)")
 
 
-def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None,
-                 *, max_n: Optional[int] = None, time_limit: Optional[float] = None,
-                 deadline: Optional[float] = None, priority: Optional[dict] = None,
+def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: set | None = None,
+                 *, max_n: int | None = None, time_limit: float | None = None,
+                 deadline: float | None = None, priority: dict | None = None,
                  tag: str = "diffexec") -> None:
     """Stage D (airlean.diffexec): compare the GPU with the interpreter on launches whose inputs
     are exact (of `only`, when given); findings (kind gpu-interp-mismatch) are merged into `res`."""
@@ -1567,15 +1577,15 @@ def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = 
           f"{len(new)} finding(s){' (' + kinds + ')' if kinds else ''}")
 
 
-def run_precision(ds, o: Options, res: Analysis, rec=None, only: Optional[set] = None) -> None:
+def run_precision(ds, o: Options, res: Analysis, rec=None, only: set | None = None) -> None:
     """The shadow-precision mode (airlean.precision) on the launches with exact inputs (of `only`,
     when given): one per kernel and code, at most precision.MAX_LAUNCHES; its SUSPECT
     precision-loss findings are merged into `res`."""
     from . import precision
     from .errors import Unsupported
+    from .leanexe import Mismatch
     from .pipeline import linked_ll_for_dispatch, place_in_source, tag_code
     from .recording import read_dispatches
-    from .leanexe import Mismatch
     t0, n, new, seen = time.time(), 0, [], set()
     for d in (ds if ds else (read_dispatches(rec) if rec else ())):
         if n >= precision.MAX_LAUNCHES:
@@ -1620,7 +1630,7 @@ def _tensor_ops(r) -> bool:
     return "tensor" in (r.unsupported or r.error or "")
 
 
-def coverage(ds: list, reps: Optional[list], only: Optional[set] = None, replays: list = (),
+def coverage(ds: list, reps: list | None, only: set | None = None, replays: list = (),
              unchanged: frozenset = frozenset(), rec=None) -> Coverage:
     """The coverage of recorded launches `ds` by the interpreter reports `reps` (one per launch
     signature, _sem_parallel); reps None: the interpreter did not run. only: the launches the
@@ -1718,7 +1728,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
 
 
 def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: bool = True,
-                    deadline: Optional[float] = None) -> None:
+                    deadline: float | None = None) -> None:
     """Try to promote or dismiss SUSPECT interpreter findings automatically. Promotion needs
     the same evidence as the target tier; dismissed findings move to out.dismissed (reason in
     details["triage"]) and leave the report.
@@ -1794,7 +1804,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
 FILL_MAX = 8        # findings checked by neighbour fill per run (four GPU runs each)
 
 
-def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: Optional[float] = None) -> None:
+def confirm_by_fill(out: Analysis, ds: list, reps: dict, *, deadline: float | None = None) -> None:
     """Neighbour-fill confirmation (gpucheck.neighbour_fill): a DEFINITE
     interpreter oob-read/oob-write past the end of a device buffer of a launch with exact inputs
     becomes CONFIRMED when the GPU, replayed with sentinels in the bytes after the buffer, reads
@@ -1849,7 +1859,7 @@ def _triage_request(f, d: Dispatch) -> dict:
             "status": "", "messages": [], "sure": False}
 
 
-def _validation_verdict(f, d: Dispatch, chk) -> Optional[str]:
+def _validation_verdict(f, d: Dispatch, chk) -> str | None:
     """'confirmed' | 'clean' | None for an interpreter finding on dispatch d, decided by
     verdictcheck (`triage`, Verdict.triage) from the validation replay's status and messages
     (stage A's, or a new one) and the launch's bindings; None without a replay when verdictcheck

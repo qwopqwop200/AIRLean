@@ -59,6 +59,7 @@ def test_live_airsmith_through_compile_shader_and_mlx_metal_kernel(tmp_path):
     if tests_dir not in sys.path:
         sys.path.insert(0, tests_dir)
     import airsmith
+
     from airlean.record.recorder import record
 
     for seed in (1, 7, 13):

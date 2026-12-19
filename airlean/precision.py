@@ -42,7 +42,6 @@ from __future__ import annotations
 
 import math
 from fractions import Fraction
-from typing import Optional
 
 from .dispatch import SUSPECT, Dispatch, Finding
 
@@ -89,7 +88,7 @@ def _finding(d: Dispatch, site: dict, bits, cause, exact) -> Finding:
                  "shadow": "exact" if exact else "estimate", "code": code_id(d)})
 
 
-def shadow_run(ll, d: Dispatch, *, bits: Optional[int] = None, tgs="auto",
+def shadow_run(ll, d: Dispatch, *, bits: int | None = None, tgs="auto",
                time_limit: float = TIME_LIMIT) -> tuple:
     """(findings, notes) of one launch `d` (with snapshots) of AIR file `ll`; nanlean.NotRun
     when the Lean evaluator cannot take it."""

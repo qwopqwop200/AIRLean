@@ -32,8 +32,8 @@ import re
 from functools import lru_cache
 
 import numpy as np
-
 from air_ref.ast import FloatType, IntType
+
 from airlean.assumptions import SIMD_WIDTH as SIMD
 from airlean.findtext import TENSOR_PREFIXES
 

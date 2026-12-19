@@ -6,6 +6,7 @@ in an unrolled loop are merged by the compiler and the address is rounded down t
 Run: .venv/bin/python eval/research/probes/misaligned_merged_loads.py
 """
 import struct
+
 import numpy as np
 
 SRC = """

@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import copy
 import re
-from typing import Optional
 
 from . import leanstageb
 from .dispatch import DEFINITE, BytesBinding, Dispatch, Finding
@@ -43,12 +42,12 @@ def primitive_of(f: Finding) -> str:
     return f"device-{op}"
 
 
-def _fault_buffer_index(f: Finding) -> Optional[int]:
+def _fault_buffer_index(f: Finding) -> int | None:
     m = _BUF_RE.search(f"{f.address or ''} {f.message or ''}")
     return int(m.group(1)) if m else None
 
 
-def _witness_tid(f: Finding, d: Dispatch) -> Optional[int]:
+def _witness_tid(f: Finding, d: Dispatch) -> int | None:
     """Linear thread id of `f.thread` = (tg, lid) if available."""
     t = f.thread
     if not t or len(t) < 2:

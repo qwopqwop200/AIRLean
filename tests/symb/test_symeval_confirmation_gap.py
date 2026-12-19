@@ -18,14 +18,15 @@ import json
 
 import numpy as np
 import pytest
-from conftest import lean_bin
-
 from air_ref import air_file
 from air_ref.parse import parse_module
-from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
-from airlean.symb import check_all_threads, lean as symb_lean
+from conftest import lean_bin
 from test_sem_ir import DECLS, DL, HDR, MD
 from test_symb import IR_DECLS, assert_safe, ir_check
+
+from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
+from airlean.symb import check_all_threads
+from airlean.symb import lean as symb_lean
 
 pytestmark = pytest.mark.lean
 

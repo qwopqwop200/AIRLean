@@ -1,13 +1,29 @@
 """Unit tests for air_ref.parse (and a smoke test of airlean.air.compile)."""
 from __future__ import annotations
 
-
 import pytest
-
-from air_ref.ast import (ArrType, ConstAgg, ConstExpr, ConstFloat, ConstInt, ConstNull,
-                               FloatType, FuncType, GlobalRef, IntType, Local, MetadataValue,
-                               NamedTypeRef, Poison, PtrType, StructType, Undef, Unsupported,
-                               VecType, ZeroInit)
+from air_ref.ast import (
+    ArrType,
+    ConstAgg,
+    ConstExpr,
+    ConstFloat,
+    ConstInt,
+    ConstNull,
+    FloatType,
+    FuncType,
+    GlobalRef,
+    IntType,
+    Local,
+    MetadataValue,
+    NamedTypeRef,
+    Poison,
+    PtrType,
+    StructType,
+    Undef,
+    Unsupported,
+    VecType,
+    ZeroInit,
+)
 from air_ref.parse import _float_bits, list_kernels, load_kernel, parse_module
 
 I1, I8, I32, I64 = IntType(1), IntType(8), IntType(32), IntType(64)
@@ -677,8 +693,7 @@ def test_aot_index_only_for_the_recorded_version(tmp_path, installed, index, fou
 @pytest.mark.gpu   # compile_ll_to_metallib loads the library through Metal
 @pytest.mark.toolchain
 def test_ll_to_metallib_roundtrip(tmp_path):
-    from airlean.air.compile import (compile_ll_to_metallib, compile_metal,
-                                       list_metallib_functions, ll_from_metallib)
+    from airlean.air.compile import compile_ll_to_metallib, compile_metal, list_metallib_functions, ll_from_metallib
     src = '''#include <metal_stdlib>
 using namespace metal;
 kernel void inc(device uint* a [[buffer(0)]], uint i [[thread_position_in_grid]]) { a[i] += 1; }

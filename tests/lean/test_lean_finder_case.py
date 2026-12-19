@@ -20,10 +20,15 @@ import json
 import subprocess
 from pathlib import Path
 
+import leandiff
 import numpy as np
 import pytest
+from air_ref import air_file
+from air_ref.parse import load_kernel, parse_module
 from conftest import lean_bin
 from hazard_ref import _seed
+from sem_ref import SemOptions
+from sem_ref.machine import Machine, SemResult, StopDispatch
 from test_lean_case import VARIANTS, _bb
 from test_lean_monitor import (  # noqa: F401 - their launches are compared here
     monitorcheck,
@@ -49,14 +54,8 @@ from test_sem_pointers import (  # noqa: F401
     test_window_of_another_binding_of_the_same_buffer_stays_exact,
 )
 
-import leandiff
-
 from airlean import monitorlean
-from air_ref import air_file
-from air_ref.parse import load_kernel, parse_module
 from airlean.dispatch import Dispatch
-from sem_ref import SemOptions
-from sem_ref.machine import Machine, SemResult, StopDispatch
 
 CASES = Path(__file__).resolve().parents[1] / "data" / "leandiff"
 pytestmark = [pytest.mark.lean]

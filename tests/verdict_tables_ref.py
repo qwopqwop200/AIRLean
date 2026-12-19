@@ -7,7 +7,6 @@ known_bugs.json (airlean/bugdb.py)."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 # Preview checkers (docs/findings.md "Preview gate"): a finding kind, producer (details["source"]),
 # rule (details["rule"]) or path (details["via"]) -> the AIRLean version that added it. Its
@@ -45,7 +44,7 @@ class KnownBug:
     title: str
     upstream: str
     order: int = 0              # the place in the merged table (Lean's knownTable sorts by it)
-    last_affected: Optional[str] = None  # newest release seen affected (first_fixed gives the fix)
+    last_affected: str | None = None  # newest release seen affected (first_fixed gives the fix)
     fixed: tuple = ()           # or: first fixed release per release line (affected()); neither: open
     macos: tuple = ()           # Apple: (first macOS seen affected, first fixed or None)
     when: object = "always"     # the extra condition on the finding (Lean's When.ofJson form)

@@ -169,6 +169,7 @@ def test_a11_rerecord_owner_texture_benign_dismiss_and_monitor_covers(tmp_path, 
     not_interpreted(origin) so textures-bound launches work, and monitor_covers does not cap
     completed leaneval monitored runs at monitorcheck's legacy limits."""
     from types import SimpleNamespace
+
     from airlean import leanstageb
     from airlean.dispatch import BufferBinding, Dispatch, Finding
 

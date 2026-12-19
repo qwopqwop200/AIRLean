@@ -13,17 +13,16 @@ from __future__ import annotations
 import math
 from types import SimpleNamespace
 
-from airlean.symb import bv
-
 from air_ref.ast import FloatType, IntType, VecType, VoidType
 from sem_ref import fp
 from sem_ref.intrinsics import exact_air_float, exact_llvm_float, narrow_operand
 
+from airlean.assumptions import SIMD_WIDTH as SIMD
+from airlean.symb import bv
+
 from . import values as V
 from .engine import PathAbort, pmerge
-from .values import FUNK, S, FSym, Ptr, PtrUnknown, mask
-
-from airlean.assumptions import SIMD_WIDTH as SIMD
+from .values import FUNK, FSym, Ptr, PtrUnknown, S, mask
 
 
 def _elem(t):

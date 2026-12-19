@@ -35,7 +35,6 @@ import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 
 from .errors import ToolError
 
@@ -59,11 +58,11 @@ class KernelResult:
     narrow_accesses: int = 0
     unknown: int = 0
     undecided: list = field(default_factory=list)       # (AIR line, access) of the unknown
-    error: Optional[str] = None
+    error: str | None = None
     seconds: float = 0.0
     lean_clean: int = 0                 # accesses Lean proved clean (no search)
     lean_definite: list = field(default_factory=list)   # wraps at the recorded sizes
-    lean_error: Optional[str] = None    # Lean's interval check could not analyse the kernel
+    lean_error: str | None = None    # Lean's interval check could not analyse the kernel
     searched: list = field(default_factory=list)        # (AIR line, access) of the searched
 
 

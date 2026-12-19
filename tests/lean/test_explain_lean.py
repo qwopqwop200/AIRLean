@@ -4,16 +4,16 @@
 (tests/airsmith.py) and on kernels with a loop, a helper function and threadgroup memory."""
 import struct
 
-import pytest
-
 import airsmith
 import explain_reference
+import pytest
+from air_ref import air_file
+from air_ref.parse import load_kernel
+
 from airlean import leanstageb
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.explain import fmt_value, lean_trace
-from air_ref import air_file
 
 pytestmark = pytest.mark.toolchain
 

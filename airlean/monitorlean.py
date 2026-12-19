@@ -26,10 +26,9 @@ import os
 import tempfile
 import zlib
 from pathlib import Path
-from typing import Optional
 
-from .dispatch import DEFINITE, SUSPECT
 from . import leanexe
+from .dispatch import DEFINITE, SUSPECT
 from .errors import ToolError
 from .paths import CACHE
 
@@ -49,7 +48,7 @@ OPTION_KEYS = ("ftz", "races", "strict_memflags", "report_suspect", "exit_before
 
 
 @functools.cache
-def _rcp_file_cached() -> Optional[Path]:
+def _rcp_file_cached() -> Path | None:
     """Cached lookup of this host GPU's reciprocal table."""
     from .gpu import fastdiv
     key = fastdiv._key()
@@ -70,7 +69,7 @@ def _rcp_file_cached() -> Optional[Path]:
     return p
 
 
-def rcp_file() -> Optional[Path]:
+def rcp_file() -> Path | None:
     """The reciprocal table of this GPU (airlean/gpu/fastdiv.py) as the raw bytes monitorcheck
     reads, written next to the cached compressed one; None when there is none or when
     `AIRLEAN_NO_HOST_TABLES` is set (foreign-hardware recording)."""
@@ -113,7 +112,7 @@ def _tg_prefix(res, findings) -> list:
     return run[:last + 1]
 
 
-def no_case(ll, d) -> Optional[str]:
+def no_case(ll, d) -> str | None:
     """Why the monitor cannot take launch `d` of the AIR file `ll`, or None. Resources (an
     encoder's useResource list: every indirect command buffer launch has one) are reached only
     through pointers; those a pointer the host stored points into are the case's, but a pointer
@@ -142,6 +141,7 @@ def write_launch(path: Path, ll, d, tgs, max_steps: int, seed: int, opt, case=No
     import copy
     import os
     import shutil
+
     from . import runopts
     from .dispatch import DiskBytes, LazyBytes, active_content_store, stored
     path.mkdir(parents=True, exist_ok=True)

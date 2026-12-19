@@ -31,7 +31,6 @@ import time
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
 
 from ..errors import exit_code
 from ..paths import OUT
@@ -241,7 +240,7 @@ def build_synthetic_dispatch_for_msl(
 def build_wgpu_test_binaries(
     crate_dir: str | Path,
     *,
-    package: Optional[str] = None,
+    package: str | None = None,
     features: str = "",
     release: bool = True,
     timeout: float = 900.0,

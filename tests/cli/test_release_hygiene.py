@@ -4,7 +4,6 @@ import re
 import subprocess
 import tokenize
 
-
 from airlean.paths import REPO
 
 

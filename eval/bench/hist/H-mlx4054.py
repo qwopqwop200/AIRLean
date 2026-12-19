@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/4054 : hadamard_transform on GPU for n = 12, 20, 28 (no power-of-2 factor) must match the CPU stream (PR's test_hadamard_m_only)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 bad = []
 try:

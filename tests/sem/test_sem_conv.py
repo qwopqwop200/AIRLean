@@ -12,10 +12,10 @@ import zlib
 import numpy as np
 import pytest
 from conftest import require_gpu_result
+from sem_ref.tensorops import conv_layout
 
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.paths import VENVS
-from sem_ref.tensorops import conv_layout
 
 TORCH215 = VENVS / "torch215" / "bin" / "python"
 
@@ -316,10 +316,11 @@ def test_torch_conv3d_mpp_bit_exact(tmp_path):
     depth slice, ragged 13 x 11 edges, a dynamic channel count): analysed, clean, and every
     output equal to the GPU's."""
     from air_ref.parse import load_kernel
+    from sem_ref import run_dispatch
+
     from airlean.gpu import runner
     from airlean.pipeline import ll_for_dispatch
     from airlean.record.recorder import record
-    from sem_ref import run_dispatch
     ds = [d for d in record(TORCH_CONV3D, tmp_path / "c.jsonl", python=str(TORCH215))
           if d.kernel.startswith("conv3d_mpp")]
     assert len(ds) == 3, [d.kernel for d in ds]

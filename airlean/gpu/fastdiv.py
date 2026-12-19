@@ -45,6 +45,7 @@ def measure() -> bytes:
     """Offsets (signed bytes) of the GPU's fast 1/x from the correctly rounded 1/m for every
     mantissa m in [1, 2)."""
     import numpy as np
+
     from airlean.air.compile import compile_metal
     from airlean.dispatch import BufferBinding, Dispatch
     from airlean.gpu import runner

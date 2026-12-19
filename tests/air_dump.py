@@ -10,9 +10,32 @@ the AIR and language versions.
 """
 from __future__ import annotations
 
-from air_ref.ast import (ArrType, ConstAgg, ConstExpr, ConstFloat, ConstInt, ConstNull, FloatType, FuncType,
-                  GlobalRef, IntType, LabelType, Local, MetadataType, MetadataValue, NamedTypeRef,
-                  Poison, PtrType, StructType, Undef, VecType, VoidType, ZeroInit, CASTS, BINOPS)
+from air_ref.ast import (
+    BINOPS,
+    CASTS,
+    ArrType,
+    ConstAgg,
+    ConstExpr,
+    ConstFloat,
+    ConstInt,
+    ConstNull,
+    FloatType,
+    FuncType,
+    GlobalRef,
+    IntType,
+    LabelType,
+    Local,
+    MetadataType,
+    MetadataValue,
+    NamedTypeRef,
+    Poison,
+    PtrType,
+    StructType,
+    Undef,
+    VecType,
+    VoidType,
+    ZeroInit,
+)
 from air_ref.parse import MDRef
 
 _PLAIN = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-$._")

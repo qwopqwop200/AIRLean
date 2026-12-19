@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/3720 : mx.compile on negative-strided views must match numpy (from the PR's test_compile_negative_strides)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

@@ -13,9 +13,8 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from conftest import lean_bin
-
 from air_ref.parse import parse_module
+from conftest import lean_bin
 from sem_ref.compile import FnCompiler
 from sem_ref.machine import Machine
 from sem_ref.state import APPROX, Alloc, Bad

@@ -26,7 +26,6 @@ import platform
 import subprocess
 import threading
 from pathlib import Path
-from typing import Optional
 
 from . import paths
 from .dispatch import DiskBytes, Dispatch, Finding, LazyBytes, stored
@@ -35,7 +34,7 @@ ROOT = paths.cache("results")
 NOT_KEYED = {"AIRLEAN_OUT", "AIRLEAN_CACHE_MAX_GB", "AIRLEAN_SEAL_LOG", "AIRLEAN_CONTENT_STORE"}     # variables that do not change a result
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def tool_id() -> str:
     """Hash of the content of every file of the airlean package (a changed checkout, dirty or
     not, is another tool)."""
@@ -65,7 +64,7 @@ def _package(name: str) -> str:
         return f"{name} -"
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def host_id() -> str:
     """The macOS build (its kernel version string), the chip, the Metal compiler, Python and
     the PACKAGES' versions."""
@@ -86,8 +85,9 @@ def _text_hash(text: str) -> str:
     return hashlib.sha256(text.encode()).hexdigest()[:32]
 
 
-def _regular_file_hash(lp: str) -> Optional[str]:
+def _regular_file_hash(lp: str) -> str | None:
     import stat as _stat
+
     from . import sandbox as _sandbox
     if not lp:
         return None
@@ -102,7 +102,7 @@ def _regular_file_hash(lp: str) -> Optional[str]:
         return None
 
 
-def _hash_compile_options(opts: Optional[dict]) -> Optional[dict]:
+def _hash_compile_options(opts: dict | None) -> dict | None:
     """Normalize compile_options for hashing: replace nested `libraries` with their content hashes."""
     if not opts:
         return {}
@@ -119,7 +119,7 @@ def _hash_compile_options(opts: Optional[dict]) -> Optional[dict]:
     return out
 
 
-def _hash_lib_entry(entry: dict) -> Optional[dict]:
+def _hash_lib_entry(entry: dict) -> dict | None:
     """Content hash of a recorded dynamic-library or linked-function entry; None if unreadable."""
     if not isinstance(entry, dict):
         return None
@@ -163,7 +163,7 @@ def _hash_lib_entry(entry: dict) -> Optional[dict]:
     return None
 
 
-def code_hash(d: Dispatch) -> Optional[str]:
+def code_hash(d: Dispatch) -> str | None:
     """Hash of the content of the code launch `d` runs: its recorded source with compile options
     (hashing nested dynamic libraries by content), else its library file, plus any preloaded
     dynamic libraries and linked functions; None when any required code artifact cannot be read."""
@@ -229,13 +229,13 @@ def context_a(*, repeats: int) -> str:
     return context({"stage": "a", "repeats": repeats})
 
 
-def context_b(*, sem_time_limit: Optional[float], symb: bool, threadgroups: Optional[str]) -> str:
+def context_b(*, sem_time_limit: float | None, symb: bool, threadgroups: str | None) -> str:
     """Stage B/C cache context: depends only on options that affect semantic/symbolic analysis."""
     return context({"stage": "b", "sem_time_limit": sem_time_limit, "symb": symb,
                     "threadgroups": threadgroups})
 
 
-def _data_hash(v) -> Optional[str]:
+def _data_hash(v) -> str | None:
     if v is None:
         return None
     src = getattr(v, "src", None)
@@ -250,7 +250,7 @@ def _data_hash(v) -> Optional[str]:
 _EXTRA_NON_SEMANTIC = frozenset({"python", "linked_functions", "linked_groups", "preloaded_libraries"})
 
 
-def launch_key(d: Dispatch, ctx: str) -> Optional[str]:
+def launch_key(d: Dispatch, ctx: str) -> str | None:
     """The key of launch `d` in a run with context `ctx` (context()), or None when one of its
     inputs is unknown (no snapshot, a snapshot that earlier launches of its command buffer
     make stale, a window of a larger binding) or its code cannot be read."""
@@ -288,7 +288,7 @@ def _path(key: str) -> Path:
     return ROOT / key[:2] / f"{key}.json"
 
 
-def get(key: Optional[str]) -> dict:
+def get(key: str | None) -> dict:
     """The entry stored under `key`: {"a": stage A, "b": stages B and C}, each part when stored;
     {} for none (or a damaged entry)."""
     if not key:
@@ -301,7 +301,7 @@ def get(key: Optional[str]) -> dict:
         return {}
 
 
-def put(key: Optional[str], part: str, value: dict) -> None:
+def put(key: str | None, part: str, value: dict) -> None:
     """Store `value` as part `part` ("a" or "b") of the entry under `key`."""
     if not key:
         return

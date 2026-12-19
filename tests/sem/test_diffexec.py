@@ -9,23 +9,23 @@ compares it with the interpreter's.
 from __future__ import annotations
 
 import struct
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 import numpy as np
 import pytest
+from air_ref import air_file
+from air_ref.parse import load_kernel
 
 from airlean import diffexec
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, BytesBinding, Dispatch
-from air_ref import air_file
 
 KDIR = Path(__file__).parents[1] / "kernels"
 SRC = KDIR / "diffexec_cases.metal"
 
 
-@lru_cache(maxsize=None)
+@cache
 def ll(fast_math: bool = False) -> str:
     return str(compile_metal(SRC, fast_math=fast_math))
 
@@ -484,8 +484,9 @@ def test_half_of_min_with_inexact_constant_is_approximate(monkeypatch):
 def test_half_of_min_with_inexact_constant_grounds_no_definite():
     """An index from half(min(2051.0f, x)) is 2050 on the GPU and 2052 (one past the end) in
     the interpreter: SUSPECT. half(min(2052.0f, x)) is out of bounds on both: DEFINITE."""
-    from airlean.dispatch import DEFINITE
     from sem_ref import run_dispatch
+
+    from airlean.dispatch import DEFINITE
     d = disp("dx_half_min_index", 1, 1, [buf(0, np.array([1e6], np.float32)),
                                          buf(1, np.zeros(2052, np.float32)),
                                          buf(2, np.zeros(2, np.float32))])

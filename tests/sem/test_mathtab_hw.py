@@ -12,13 +12,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from air_ref.parse import load_kernel
 from conftest import require_gpu_result
+from sem_ref import mathtab, run_dispatch
 
 from airlean.air.compile import compile_metal
-from air_ref.parse import load_kernel
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.gpu.mathtab import KNOWN
-from sem_ref import mathtab, run_dispatch
 
 pytestmark = [pytest.mark.gpu, pytest.mark.toolchain]
 

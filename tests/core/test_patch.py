@@ -5,9 +5,9 @@ cleanly is not shown. The guard's element size is Lean's layout (`leaneval --lay
 the interpreter's (`sem_ref.layout`, the reference) on the committed AIR."""
 import struct
 
+import airsmith
 import pytest
 
-import airsmith
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.leanstageb import run_dispatch
@@ -106,10 +106,10 @@ def test_gep_sizes_are_the_interpreters():
     """Lean's allocation size of every GEP's source element type in the committed AIR (the
     leandiff cases) equals the interpreter layout's; a line without a GEP gives None."""
 
+    import leandiff
     from air_ref.ast import Unsupported
     from air_ref.parse import parse_module
     from sem_ref.layout import Layout
-    import leandiff
     n = 0
     for ll in sorted(leandiff.corpus_dir().glob("*/kernel.ll")):
         try:

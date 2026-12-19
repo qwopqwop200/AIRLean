@@ -10,10 +10,10 @@ from __future__ import annotations
 import struct
 
 import pytest
-
-from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, not_interpreted
 from sem_ref.layout import f32_from_bits
 from sem_ref.texture import FORMATS, decode, encode
+
+from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, not_interpreted
 
 R8U, R8S, R16U, R16F, R32F, RG8UI, RGBA8U, RGBA16SI, RGBA32F = 10, 12, 20, 25, 55, 33, 70, 114, 125
 

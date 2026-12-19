@@ -20,7 +20,6 @@ Policy (see module docstrings of ops.py for per-op error models):
 from __future__ import annotations
 
 from dataclasses import asdict, dataclass, field
-from typing import Optional
 
 import numpy as np
 
@@ -39,10 +38,10 @@ class Mismatch:
     ratio: float = float("inf")
     n_bad: int = 0
     n_total: int = 0
-    where: Optional[list] = None   # index of worst element
+    where: list | None = None   # index of worst element
     got: object = None
     exp: object = None
-    bound: Optional[float] = None
+    bound: float | None = None
     out: int = 0              # which output
     note: str = ""
     sample: list = field(default_factory=list)   # a few (index, got, exp) triples
@@ -241,7 +240,7 @@ def check_unwritten(got, sent_dtype, ref, out=0) -> list:
                      exp=np.asarray(ref)[idx], out=out, note="output element still holds the sentinel prefill")]
 
 
-def worst(ms: list) -> Optional[Mismatch]:
+def worst(ms: list) -> Mismatch | None:
     if not ms:
         return None
     order = {"crash": 0, "unwritten": 1, "shape": 2, "dtype": 2, "special": 3, "index": 4, "exact": 4,

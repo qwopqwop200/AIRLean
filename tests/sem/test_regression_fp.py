@@ -10,13 +10,13 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
 from air_ref import air_file
 from air_ref.parse import parse_module
+from hazard_ref import lean_diff  # noqa: F401
+from test_hazard import TraceBuilder, _races
+
 from airlean import leanstageb
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch
-from test_hazard import TraceBuilder, _races
-from hazard_ref import lean_diff  # noqa: F401
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")
@@ -706,6 +706,7 @@ def test_buffer_named_benign_does_not_dismiss_real_race():
     """dismiss_benign_races must rely on Lean's details['benign'] flag, never on substring
     matching 'benign' in the finding message (which can contain a buffer name)."""
     from types import SimpleNamespace
+
     from airlean.analyze import Analysis, dismiss_benign_races
     from airlean.dispatch import Finding
 
@@ -731,6 +732,7 @@ def test_noninterference_shared_mtlbuffer_sibling_views_no_fp():
     """Two read-only views sharing one MTLBuffer (`x.chunk(2)`) must not produce a false
     CONFIRMED outside-view-read when the kernel reads both views."""
     import numpy as np
+
     from airlean.dispatch import BufferBinding, Dispatch
     from airlean.gpu.runner import GpuResult
     from airlean.noninterference import check_dispatch_noninterference

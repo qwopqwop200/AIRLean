@@ -15,10 +15,10 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
-
-from airlean.dispatch import DEFINITE, SUSPECT
 from sem_ref import machine
 from test_sem_kernels import buf, dispatch, run, u32
+
+from airlean.dispatch import DEFINITE, SUSPECT
 
 SRC = "taint_memory.metal"
 N = 16

@@ -43,8 +43,8 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Callable, Optional
 
 from .dispatch import Dispatch
 
@@ -76,11 +76,12 @@ def binding_kinds(info: dict) -> dict:
     return out
 
 
-def count(kind: str, raw: bytes, changed_from: Optional[bytes] = None) -> tuple:
+def count(kind: str, raw: bytes, changed_from: bytes | None = None) -> tuple:
     """(NaN count, Inf count, first counted element's bits, its bits before or None) among the
     `kind` elements of `raw`; with changed_from (the bytes before), only elements whose bits
     differ from it. Lean counts (nancheck `nonfinite`, lean/AIRLean/Nan/Count.lean)."""
     import tempfile
+
     from . import nanlean
     with tempfile.TemporaryDirectory(prefix="airlean-nan-") as tmp:
         files = []
@@ -92,14 +93,14 @@ def count(kind: str, raw: bytes, changed_from: Optional[bytes] = None) -> tuple:
     return a["nan"], a["inf"], a["new"], a["old"]
 
 
-def nonfinite(kind: str, raw: bytes, changed_from: Optional[bytes] = None) -> tuple:
+def nonfinite(kind: str, raw: bytes, changed_from: bytes | None = None) -> tuple:
     """(NaN count, Inf count) of `count`."""
     return count(kind, raw, changed_from)[:2]
 
 
 # =========================================================================== dispatch level
 
-def _span(b) -> Optional[tuple]:
+def _span(b) -> tuple | None:
     """(start, bytes): the bytes of b's MTLBuffer its snapshot holds, from byte `start`."""
     if b.data is None:
         return None
@@ -108,7 +109,7 @@ def _span(b) -> Optional[tuple]:
     return b.offset, b.data
 
 
-def _window(span: Optional[tuple], lo: int, hi: int) -> Optional[bytes]:
+def _window(span: tuple | None, lo: int, hi: int) -> bytes | None:
     """Bytes [lo, hi) of an MTLBuffer from a _span, None when it does not cover them."""
     if span is None:
         return None
@@ -143,7 +144,7 @@ class _After:
                 key = (r.get("pid", 0), r.get("epoch", 0), r.get("seq"))
                 self.at.setdefault(key, {})[r.get("index")] = at
 
-    def get(self, key, index) -> Optional[bytes]:
+    def get(self, key, index) -> bytes | None:
         at = self.at.get(key, {}).get(index)
         if at is None:
             return None
@@ -165,7 +166,7 @@ class _After:
         return base64.b64decode(r["data"])
 
 
-def _types(d: Dispatch, cache: dict) -> Optional[dict]:
+def _types(d: Dispatch, cache: dict) -> dict | None:
     """binding_kinds of d's kernel from its AIR (cached by code); None without AIR."""
     from . import airinfo
     from .errors import ToolError
@@ -383,7 +384,7 @@ def _trace_lineage(anchor: dict, role: str, *, timeline: list, pos_of_seq: dict,
     """Trace multi-hop NaN/Inf propagation forward from `anchor` through compute dispatches
     (matched by buffer id + overlapping byte interval) and recorded blit copies."""
     d0: Dispatch = anchor["d"]
-    tainted: list[tuple[str, int, int, Optional[str]]] = []
+    tainted: list[tuple[str, int, int, str | None]] = []
     if role in ("origin", "first_output"):
         out_kinds = {i: k for i, k, _n, _inf, _via in anchor["outputs"]}
         for b in d0.buffers:
@@ -418,7 +419,7 @@ def _trace_lineage(anchor: dict, role: str, *, timeline: list, pos_of_seq: dict,
             _, op, sbid, soff, dbid, doff, size, _bcb = item
             if size <= 0:
                 continue
-            added: list[tuple[str, int, int, Optional[str]]] = []
+            added: list[tuple[str, int, int, str | None]] = []
             if op == "copy" and sbid and dbid:
                 for tbid, tlo, thi, tkind in tainted:
                     if tbid == sbid and _overlaps(tlo, thi, soff, soff + size):
@@ -499,7 +500,7 @@ def _trace_lineage(anchor: dict, role: str, *, timeline: list, pos_of_seq: dict,
                 ]
                 continue
             out_bindings: list[int] = []
-            new_tainted: list[tuple[str, int, int, Optional[str]]] = []
+            new_tainted: list[tuple[str, int, int, str | None]] = []
             for eb in e.buffers:
                 if not eb.buffer_id:
                     continue
@@ -530,7 +531,7 @@ def _trace_lineage(anchor: dict, role: str, *, timeline: list, pos_of_seq: dict,
     return lineage
 
 
-def dispatch_origin(rec, notes: Optional[list] = None) -> list:
+def dispatch_origin(rec, notes: list | None = None) -> list:
     """One entry per process image of the recording, in file order: {"image", "launches",
     "judged", "not_judged" {reason: n}, "unobserved", "origin", "first_output", "first_input",
     "lineage"}, the origin and first ones a dispatch entry {"d", "outputs", "inputs_bad",
@@ -614,7 +615,7 @@ def dispatch_origin(rec, notes: Optional[list] = None) -> list:
 # =========================================================================== instruction level
 
 def nan_births(d: Dispatch, ll, time_limit: float = 60.0,
-               failures: Optional[list] = None) -> tuple:
+               failures: list | None = None) -> tuple:
     """(births, notes): run dispatch d (with exact snapshots) of AIR file `ll` in the Lean evaluator (`leaneval
     --births`, lean/AIRLean/Nan/BirthRun.lean) and name the instructions that made NaN or Inf
     from finite operands, in the order first seen: dicts {"line", "count", "thread", "operands",
@@ -679,7 +680,7 @@ def _fmt_lineage(lineage: list) -> str:
     return " -> ".join(parts)
 
 
-def report_lines(res: list, instr: bool = False, failures: Optional[list] = None) -> list:
+def report_lines(res: list, instr: bool = False, failures: list | None = None) -> list:
     """The text of `airlean nan-origin` for dispatch_origin's result; with instr, the origin's
     first NaN/Inf-making instructions (nan_births, whose tool failures go to failures)."""
     out = []
@@ -723,7 +724,7 @@ def report_lines(res: list, instr: bool = False, failures: Optional[list] = None
     return out
 
 
-def _instr_lines(d: Dispatch, failures: Optional[list] = None) -> list:
+def _instr_lines(d: Dispatch, failures: list | None = None) -> list:
     """The lines of nan_births for dispatch d (with its snapshots)."""
     from .explain import fmt_value, ll_text, load_air
     from .pipeline import source_place
@@ -997,7 +998,7 @@ class NanWatch:
                 out.append(("grad " + k, p.grad))
         return out
 
-    def check(self, loss, grads=None) -> Optional[dict]:
+    def check(self, loss, grads=None) -> dict | None:
         """None while the loss, gradients and parameters are finite; else {"step", "nonfinite":
         [names]} for the first step that is not (step counts the calls, from 0)."""
         named = [("loss", loss)] + self._named(grads)

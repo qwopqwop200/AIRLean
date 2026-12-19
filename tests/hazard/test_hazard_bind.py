@@ -11,13 +11,13 @@ import json
 import random
 from pathlib import Path
 
-import pytest
-
 import bindings_ref as ref
+import pytest
+from test_sem_ir import DECLS, DL
+
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from airlean.hazard import bindings, lean
 from airlean.hazard.trace import Op, Trace
-from test_sem_ir import DECLS, DL
 
 pytestmark = pytest.mark.lean
 BIDS = ("0xa", "0xb", "0xc", "0xd")
@@ -353,9 +353,10 @@ def test_kernel_extents_are_the_pythons(tmp_path, monkeypatch, cases=300):
     random recordings. Two differences, where Lean gives none (a subset): a declaration next to
     a character past ASCII (Python's classes are Unicode ones there), and an image with a call
     whose grid is not all numbers."""
+    import recording_ref
+
     from airlean import recording
     from airlean.recording import read_dispatches
-    import recording_ref
     rng = random.Random(3)
     seen = {"some": 0, "subset": 0}
     for case in range(cases):

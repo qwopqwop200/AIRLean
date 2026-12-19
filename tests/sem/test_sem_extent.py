@@ -12,8 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean.dispatch import (DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch,
-                              load_jsonl)
+from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch, load_jsonl
 from airlean.paths import VENVS
 from airlean.recording import read_without_snapshots
 
@@ -456,6 +455,7 @@ def test_extent_mode_is_transparent_to_higher_order_operators(tmp_path):
     without it: a TorchDispatchMode that does not declare `supports_higher_order_operators`
     makes it raise NotImplementedError ("no rule registered for HigherOrderOperator")."""
     import subprocess
+
     import numpy as np
     plain = tmp_path / "plain.npy"
     subprocess.run([str(TORCH215), "-c", FLEX.format(out=str(plain))], check=True,
@@ -484,6 +484,7 @@ def test_extent_mode_keeps_conjugate_views_of_composite_ops(tmp_path):
     the exclusion leaks into the ops a composite kernel calls: complex `linalg.pinv` (U.mH()
     inside) returned wrong values under the recorder (error 1.4; test_mps failed)."""
     import subprocess
+
     import numpy as np
     plain = tmp_path / "plain.npy"
     subprocess.run([str(TORCH215), "-c", PINV.format(out=str(plain))], check=True,
@@ -517,7 +518,9 @@ def test_no_torch_mode_records_without_the_mode(tmp_path, python):
     a few PyTorch results, docs/usage.md). The meta file says which way each process ran (the
     `mode` of the `airlean:lib` mark); both ways give the plain run's results here."""
     import subprocess
+
     import numpy as np
+
     from airlean import cli
     from airlean.recording import meta_images
     prog = tmp_path / "prog.py"

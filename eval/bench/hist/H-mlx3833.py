@@ -1,8 +1,8 @@
 # https://github.com/ml-explore/mlx/pull/3833 : two metal_kernel objects with the same name but different source in one eval must each run their own code (PR's test_custom_kernel_same_name_different_source_one_eval)
 import sys
 
-import numpy as np
 import mlx.core as mx
+import numpy as np
 
 mx.set_default_device(mx.gpu)
 

@@ -6,8 +6,6 @@ takes `modes(d)`, what `bindings._binding_modes` gave: (read-only, declared, unu
 pointers, declared read-only, index -> element type) of a dispatch's AIR, or None."""
 from __future__ import annotations
 
-from typing import Optional
-
 from airlean.dispatch import Dispatch, stored
 from airlean.recording import sub
 
@@ -19,7 +17,7 @@ def _has_other_unsupported(origin: str) -> bool:
                for w in (origin or "").split())
 
 
-def binding_modes(d, facts) -> Optional[tuple]:
+def binding_modes(d, facts) -> tuple | None:
     """`bindings._binding_modes` of d from its AIR facts `facts` (hazardcheck `air`'s answer)."""
     if d is None or _has_other_unsupported(d.origin or ""):
         return None
@@ -52,7 +50,7 @@ def pointer_targets(d: Dispatch, modes) -> set:
     return out
 
 
-def may_write_buffers(d: Dispatch, modes) -> Optional[set]:
+def may_write_buffers(d: Dispatch, modes) -> set | None:
     if any(w in (d.origin or "") for w in ("useHeap", "textures-bound")):
         return None
     m = modes(d)
@@ -155,14 +153,14 @@ def outputs(d: Dispatch, modes) -> dict:
     return out
 
 
-def _extent(b) -> Optional[tuple]:
+def _extent(b) -> tuple | None:
     if b.gpu_address is None:
         return None
     lo = b.gpu_address - b.offset
     return lo, lo + max(b.alloc_length or 0, b.offset + b.length)
 
 
-def _written(q, writes) -> Optional[list]:
+def _written(q, writes) -> list | None:
     bids = writes(q) if q is not None else None
     if bids is None:
         return None
@@ -176,7 +174,7 @@ def _written(q, writes) -> Optional[list]:
     return out
 
 
-def untaint_unordered(ds: list, writes, peers: Optional[list] = None) -> int:
+def untaint_unordered(ds: list, writes, peers: list | None = None) -> int:
     """`recording.untaint_unordered`: writes(d) the buffer ids d may write (None: unknown)."""
     by_key = {d.key(): d for d in (ds if peers is None else peers)}
     n = 0

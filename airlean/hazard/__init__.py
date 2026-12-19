@@ -122,7 +122,6 @@ import argparse
 import json
 from collections import defaultdict
 from pathlib import Path
-from typing import Optional
 
 from .. import apicheck
 from ..dispatch import CONFIRMED, DEFINITE, finding_order, tier_rank
@@ -163,9 +162,9 @@ def _dispatch_map(ds: list, traces: dict) -> dict:
     return dmap
 
 
-def check_recording(rec: str | Path, ds: Optional[list] = None, *, sem: bool = True,
+def check_recording(rec: str | Path, ds: list | None = None, *, sem: bool = True,
                     gpu: bool = True, time_limit: float = 60.0, max_pairs: int = 200,
-                    progress=None, notes: Optional[list] = None, workers: int = 1) -> list:
+                    progress=None, notes: list | None = None, workers: int = 1) -> list:
     """All inter-dispatch findings of a recording (empty when it has no events file). `notes`
     receives (reason, untrusted) for every part of the trace that is missing (trace_notes) and
     for the work the unwritten-read caps skip.
@@ -331,6 +330,7 @@ def main(argv=None) -> int:
     if not a.recording:
         ap.error("recording required")
     import sys
+
     from ..errors import TOOL, ToolError
     try:
         print("trace:", summary(a.recording))

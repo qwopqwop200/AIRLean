@@ -119,7 +119,8 @@ def confirm_ggml_finding(
 ) -> dict[str, Any]:
     """Attach Lean confirmation (`verdictcheck` `ggml` / `ggml-exact` + optional `fuzzcheck`
     element verification) to a `ggml_audit` finding record and assign a standard AIRLean tier."""
-    from ... import findings as FD, seal
+    from ... import findings as FD
+    from ... import seal
     rec = dict(finding)
     details = dict(rec.get("details") or {})
     lean_notes: list[str] = []

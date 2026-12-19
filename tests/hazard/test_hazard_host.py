@@ -5,11 +5,11 @@ the one dispatch is given (hazard.host.access_sets patched): it writes bytes [16
 7, and the bytes before the dispatch are 0."""
 import numpy as np
 import pytest
+from hazard_ref import lean_diff  # noqa: F401
+from test_hazard import TraceBuilder
 
 from airlean import findings, hazard
 from airlean.dispatch import DEFINITE, SUSPECT
-from test_hazard import TraceBuilder
-from hazard_ref import lean_diff  # noqa: F401
 
 # every access-set run is also run in the interpreter and must agree (hazard_ref.py)
 pytestmark = pytest.mark.usefixtures("lean_diff")
@@ -137,10 +137,11 @@ def test_lean_host_observations_are_the_pythons():
     import tempfile
     from pathlib import Path
 
-    from airlean.hazard import lean
-    from airlean.hazard.access import write_side
     from hazard_ref import host_obs_ref
     from test_hazard_conflict import _side
+
+    from airlean.hazard import lean
+    from airlean.hazard.access import write_side
     rng = random.Random(0)
     for _ in range(400):
         acc, off, write = _side(rng, 24), rng.randint(0, 30), rng.random() < 0.5

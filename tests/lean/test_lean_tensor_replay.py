@@ -9,14 +9,17 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import lean_bin
-
 from air_ref import air_file
-from airlean import analyze, leanstageb, verify
-from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, load_jsonl
-from test_sem_conv import SRC as CONV_SRC, _case as conv_case, _dispatch as conv_dispatch, _st as conv_st
+from conftest import lean_bin
+from test_sem_conv import SRC as CONV_SRC
+from test_sem_conv import _case as conv_case
+from test_sem_conv import _dispatch as conv_dispatch
+from test_sem_conv import _st as conv_st
 from test_sem_ir import mod
 from test_sem_tensor import EXTRA, _body
+
+from airlean import analyze, leanstageb, verify
+from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, load_jsonl
 
 pytestmark = pytest.mark.lean
 

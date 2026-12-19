@@ -12,8 +12,15 @@ import pytest
 from airlean.paths import ggml_src
 from airlean.targets.ggml_audit import cases as C
 from airlean.targets.ggml_audit.cases import Case, Src, parse_spec
-from airlean.targets.ggml_audit.classify import (Outcome, classify, dedupe, dedupe_key,
-                                                 parse_generic_tolerances, parse_stream, tolerance)
+from airlean.targets.ggml_audit.classify import (
+    Outcome,
+    classify,
+    dedupe,
+    dedupe_key,
+    parse_generic_tolerances,
+    parse_stream,
+    tolerance,
+)
 from airlean.targets.ggml_audit.known import KNOWN_IDS, label
 
 # ------------------------------------------------------------------ generator

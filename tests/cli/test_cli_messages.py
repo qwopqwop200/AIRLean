@@ -12,7 +12,6 @@ from airlean.errors import UNTRUSTED, USAGE
 from airlean.findings import ADVICE, INVARIANT, advice
 from airlean.record.recorder import ProgramStatus
 
-
 # ---------------------------------------------------------------- user mistakes exit 2
 
 def test_script_without_interpreter_is_a_usage_error(tmp_path, monkeypatch, capsys):

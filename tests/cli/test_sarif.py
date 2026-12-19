@@ -2,9 +2,10 @@
 local path normalization, and coverage summary)."""
 from __future__ import annotations
 
+from test_output_formats import check_sarif
+
 from airlean import output
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
-from test_output_formats import check_sarif
 
 
 def _doc(findings: list[dict], *, coverage: dict | None = None, notes: list[str] | None = None,

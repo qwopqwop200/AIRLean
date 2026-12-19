@@ -8,9 +8,9 @@ import sys
 import pytest
 from test_snapshot_validity import PRE
 
+from airlean.hazard.bindings import untaint
 from airlean.paths import recordings
 from airlean.record.recorder import record
-from airlean.hazard.bindings import untaint
 from airlean.recording import open_store
 
 pytestmark = pytest.mark.gpu
