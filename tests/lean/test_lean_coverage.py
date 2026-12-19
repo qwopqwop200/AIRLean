@@ -55,8 +55,8 @@ def test_categories_of_the_coverage_tests():
 
 def test_golden_recordings():
     """The MLX recordings of the golden hazard cases through the whole pipeline (no GPU; with
-    and without the interpreter, which finds no AIR for them), and the golden report cases
-    (their text is compared with the snapshots by tests/core/test_golden.py)."""
+    and without the interpreter, which finds no AIR for them). The golden report cases'
+    coverage blocks are checked against snapshots by tests/cli/test_report_groups.py."""
     for p in sorted(G.HZ.glob("*.jsonl")):
         if p.name.endswith(".events.jsonl"):
             continue
@@ -65,8 +65,6 @@ def test_golden_recordings():
             res = run_pipeline(ds, str(p), Options(gpu=False, sem=sem, hazard=False, workers=1))
             assert res.coverage.launches == len(ds)
             assert sum(res.coverage.not_analysed.values()) == len(ds)
-    for name in G.REPORT_CASES:
-        G.report_text(name)
 
 
 _HOW = (APPLE_CODE, "worker crashed", "compiled-captured-source", "kernel not found", "")
