@@ -68,9 +68,9 @@ there.
 | MLX | 0.32.4, 0.32.5, main at `b38ebf4` | other releases (the AIR is read from the shipped metallib) |
 | PyTorch (MPS) | 2.9.1, 2.15.0, nightly 2.17.0.dev20261209 | other releases |
 | llama.cpp / ggml | tag `b13115` | other tags (`airlean.targets.ggml --tag`) |
-| candle (Metal) | 0.11.1 (`airlean.targets.candle`, `B-candle3863`/`3852`/`4033`) | Rust test binaries via `airlean.targets.candle` and fuzzer adapter `airlean.fuzz.candle_backend` |
-| tinygrad | 0.14.0 (`airlean.targets.tinygrad`, `B-tinygrad18701`) | other releases (recorded as run-time compiled source) |
-| ExecuTorch (Metal) | — (experimental) | recorded via `airlean.targets.executorch` (`tests/run_metal_test.sh`, runtime-compiled AOTInductor/Metal shaders) |
+| candle (Metal) | 0.11.1 (`airlean.targets.candle`, `candle#3863`/`3852`/`4033`) | Rust test binaries via `airlean.targets.candle` and fuzzer adapter `airlean.fuzz.candle_backend` |
+| tinygrad | 0.14.0 (`airlean.targets.tinygrad`, `tinygrad#18701`) | other releases (recorded as run-time compiled source) |
+| ExecuTorch (Metal) | — (experimental) | recorded via `airlean.targets.executorch` (ExecuTorch's `run_metal_test.sh`, under `tests/` or `backends/apple/metal/tests/`, runtime-compiled AOTInductor/Metal shaders) |
 | stable-diffusion.cpp | — (experimental) | `sd-cli` or ggml diffusion `ops` workloads via `airlean.targets.sdcpp` |
 | Ollama (`mlxrunner`) | — (experimental) | source-built `mlxrunner` / Go test binary via `airlean.targets.ollama_mlx` (with `--resign-copy` for hardened-runtime builds) |
 | OpenMM (`openmm-metal`) | — (experimental) | Python MD workloads or `TestMetal*` C++ binaries via `airlean.targets.openmm` (atomics-focused non-ML target) |
@@ -94,18 +94,18 @@ not interpreted unless `--apple-air` is given; their findings are capped at SUSP
 | Dependency | Support window | Policy |
 |---|---|---|
 | Python | Active CPython minor versions `>=3.11` | Older minor versions are dropped no earlier than their upstream security end-of-life (with a release note). |
-| macOS | Wheel loads on macOS 15+ (`macosx_15_0_arm64`); supported on the current and previous major releases on Apple Silicon | Only builds listed in `airlean.doctor.TESTED` (currently M4 Pro / macOS 27.2) are validated for MEASURED rules; other builds cap MEASURED rules at `SUSPECT`. |
+| macOS | Wheel deployment target is macOS 15+ (`macosx_15_0_arm64`); best-effort on the current and previous major releases on Apple Silicon (`expected` tier above) | Only builds listed in `airlean.doctor.TESTED` (currently Apple M4 Pro / macOS 27.2) are tested and validated for MEASURED rules; other builds cap MEASURED rules at `SUSPECT`. |
 | Xcode / Metal toolchain | Current major Xcode release and the previous major release | Tested with Metal toolchain 32023.922 (Metal 4.1). |
 | AIRLean releases | Latest `1.x` release / `main` | Security fixes and false-positive demotions ship on the latest `1.x` release line. |
 
 ## Offline operation and telemetry
 
-AIRLean runs **completely offline** and collects **no telemetry**:
+By default, AIRLean runs offline and collects no telemetry:
 
 - `check`, `record`, `analyze`, `kernel`, `explain`, `export`, `report`, `report-fp`, `diff`,
   `merge`, `stream`, `osv`, `diagnose`, `verify`, `prove`, `doctor`, `demo`, `selftest`, `rec`,
-  `perf`, `nan-origin`, `env`, `clean`, and `completion` make **zero network connections** and
-  phone home nothing.
+  `perf`, `nan-origin`, `env`, `clean`, `completion`, and `setup` (without `--mlx-air`) make
+  no network connections and collect no telemetry.
 - Recordings, caches, and findings stay local under `out/` (or `~/.cache/airlean` for an installed
   wheel, or `$AIRLEAN_OUT`).
 - Network access occurs only when you explicitly invoke commands that fetch external sources or
@@ -196,8 +196,8 @@ recording in place; it refuses a newer major version or an unknown `requires` fe
 - Verdicts. A patch release may report new bugs, or demote a finding kind to SUSPECT after a
   false positive ([findings.md](findings.md#false-positive-reports)).
 - The printed report text; scripts should read the `--json` document instead.
-- The internal stdin/stdout JSON protocols of the 12 Lean executables (`leanexe.EXES`) and the
-  per-run resume journal (`airlean/journal.py`, schema version 1).
+- The internal stdin/stdout JSON protocols of the 12 Lean tools (`leanexe.EXES`, dispatched by
+  `airlean-bin`) and the per-run resume journal (`airlean/journal.py`, schema version 1).
 - Developer commands (`airlean --help` lists them apart), modules and names not listed above,
   environment variables of the recorder, the real-recording ledger (`tests/golden/ledger.json`).
 
@@ -216,6 +216,6 @@ snapshots — apply in full and are enforced on every commit by `tests/cli/test_
 The 15 checkers listed in [findings.md](findings.md#preview-gate-findingsgate_preview) (including
 Metal 4 `tensor-op`) remain explicitly in preview for `1.0.0`: without `--preview`, their
 CONFIRMED and DEFINITE verdicts stay capped at SUSPECT — or at their earlier tier for checkers
-that only promote an already-confirmed/definite finding (`previewCap` in `Verdict/Guards.lean`) —
-so they cannot affect the default zero-false-positive guarantee until they are graduated in a
-`1.x` minor release (review target `1.1.0`).
+that only promote an already-confirmed/definite finding (`previewCap` in `lean/AIRLean/Verdict/Guards.lean`) —
+so they cannot affect default `CONFIRMED`/`DEFINITE` verdicts (validated on Apple M4 Pro / macOS 27.2;
+see [findings.md](findings.md)) until they are graduated in a `1.x` minor release (review target `1.1.0`).

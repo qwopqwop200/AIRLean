@@ -14,15 +14,16 @@ and any launch can be cut by the time limit ([usage.md](usage.md#time-controls))
 only the **recorded sizes**. A bug that only a middle threadgroup or a few threads hit, or that
 needs a different size, can be missed.
 
-Stage C closes both gaps. It runs the kernel once for a *symbolic* thread, so every thread of
-every threadgroup is covered at once, and it can make host parameters symbolic under a host
+Stage C addresses both gaps. It executes the kernel symbolically over thread and threadgroup
+indices, covering all threads of the grid in one run when exploration finishes within budget,
+and it can make host parameters symbolic under a host
 contract (size mode). A symbolic hit becomes a **DEFINITE** finding only after stage B's finder
 has reproduced it on the witness threadgroup and Lean has proved that, at that thread, the fault
 happens for every value of the data the search does not know ([Queries for Lean](#queries-for-lean)).
 Everything else stays SUSPECT.
 
-**Where it runs.** Lean searches, confirms and proves: `lake exe leaneval --symb`
-(`lean/AIRLean/Symb/`: `Term.lean` the terms, `Enum.lean` the solver, `SVal.lean`,
+**Where it runs.** Lean searches, confirms and proves: `lake exe airlean-bin leaneval --symb`
+(or `lean/.lake/build/bin/leaneval --symb`; `lean/AIRLean/Symb/`: `Term.lean` the terms, `Enum.lean` the solver, `SVal.lean`,
 `Engine.lean`, `Intr.lean`, `Exec.lean` the executor, `Search.lean` the check, its confirmation
 and proofs, `Sizes.lean` size mode). `airlean/symb/check.py` writes the launch directory, as for
 stage B, and turns the answer into findings. `tests/symb_ref/` is a Python reference engine that
@@ -31,8 +32,8 @@ Lean-only, while the Python reference stops at the loop unroll bound); names bel
 `Engine.query` or `WALL_CAP` are those of both.
 
 **Requirements.** No z3: the terms, the enumeration and the search are AIRLean's own. Stage C
-needs a current `leaneval` and a CaDiCaL binary (bundled in the macOS arm64 wheel, `elan which
-cadical` in `lean/`, or `cadical` on `PATH`); `--symbolic` checks for them before any work and
+needs a current `leaneval` and a CaDiCaL binary (bundled in the macOS arm64 wheel, `AIRLEAN_CADICAL`,
+the elan toolchain in `lean/lean-toolchain` / `elan which cadical`, or `cadical` on `PATH`); `--symbolic` checks for them before any work and
 stops with exit 4 without them, and the API raises `ToolError`. The Python terms
 (`airlean/symb/bv.py`) are used to write size-mode contracts.
 
@@ -152,13 +153,13 @@ The properties match stage B's finding kinds, so that confirmation can match on 
   over what its conjuncts `v == e`, `v <= e`, `v < e` allow once `e` is known (else over its
   whole domain), so a size an equation defines adds one value per row. This is exact while a
   join evaluates at most `ENUM_LIMIT` rows times term nodes and keeps at most `ROWS_CAP` bytes
-  of rows. The rest go to symbcheck's solver in the same process (`Symb/Solve.lean`): Lean
+  of rows. The rest go to the in-process solver (`Symb/Solve.lean`, shared with `symbcheck`): Lean
   bit-blasts the conjunction, CaDiCaL solves it under a conflict limit (50,000; twice that in
   size mode), an unsatisfiable answer counts only when Lean's verified LRAT checker accepts the
   proof, and a model is evaluated against the query before it is used. The term builder
   (`Term.lean`) computes an operation on zero-extended values at the width its result needs and
   turns division by a power of two into a shift (`Symb/Narrow.lean` proves each rewrite).
-  symbcheck adds, for each quotient `x * y / m` of a product no wider than it, the proved fact
+  The solver (`Symb/DivFact.lean`) adds, for each quotient `x * y / m` of a product no wider than it, the proved fact
   that `x < m` and `0 < y` give `x * y / m < y`, together with ceil-division bounds
   `(x * y + m - 1) / m <= y` and `tg * m < a` when `tg < (a + m - 1) / m`
   (`Symb/DivFact.lean`: `addFact_sound`, `addCeilFact_sound`, `addCeilMulFact_sound`); it bounds
@@ -203,10 +204,10 @@ zero-extended (`narrowed`). If that proof fails, every value stays 64-bit.
 ### Evaluation
 
 The historical evaluation results below were collected against MLX's shipped `mlx.metallib`
-and MLX HEAD's AIR in `out/cache/air/mlx-head/ll`.
+and MLX HEAD's AIR (local cache, not committed).
 Run times depend on the machine and its load and are not quoted here.
 
-**Known bugs, all-threads mode, recorded launches** (`known`). "Buggy" is the AIR of the shipped
+**Known bugs, all-threads mode, recorded launches.** "Buggy" is the AIR of the shipped
 `mlx.metallib`; "fixed" is MLX HEAD.
 
 | bug | buggy | fixed |
@@ -217,7 +218,7 @@ Run times depend on the machine and its load and are not quoted here.
 | conv2d #4653 (151 tgs; 2 launches) | violation-confirmed: oob-read; the witness threadgroup is **not in the concrete sample** | safe for all 151 tgs |
 | layer_norm #4772 (4 tgs; 3 launches) | violation-confirmed: oob-write (thread-local `float[8]`, negative offset) | safe |
 
-**Size mode** (`sizes`; kernels of `tests/kernels/symb_overflow.metal` and MLX layer_norm).
+**Size mode** (kernels of `tests/kernels/symb_overflow.metal` and MLX layer_norm).
 
 | kernel | host contract | result |
 |---|---|---|
@@ -227,16 +228,16 @@ Run times depend on the machine and its load and are not quoted here.
 | MLX layer_norm, shipped | `1 <= n <= 6656`, `T = 32*ceil(ceil(n/8)/32)`, grid = rows*T with rows in 1..4, lengths 2*rows*n (x, out) and 2*n (w, b) | violation-confirmed over all 26 threadgroup sizes; witness n 1, T 32, thread 1: `float[8]` write at a negative offset |
 | MLX layer_norm, HEAD | same | **safe for every n in 1..6656**, all 26 threadgroup sizes |
 
-**False-positive check** (`fp`): clean recorded launches of the MLX test suite, deduplicated by
-kernel and launch signature, at most 2 per kernel; `--big` takes only launches with more than 64
-threadgroups. Any DEFINITE finding is cross-checked with a full concrete run and the GPU under
+**False-positive check:** clean recorded launches of the MLX test suite, deduplicated by
+kernel and launch signature, at most 2 per kernel (filtering to launches with more than 64
+threadgroups when testing large grids). Any DEFINITE finding is cross-checked with a full concrete run and the GPU under
 shader validation. The expected result is no DEFINITE finding; launches the budget does not
 finish are `incomplete`.
 
 ### Integration into the pipeline
 
 `symbolic_stage(dispatches, index, budget_s=30)` checks each distinct launch
-(`pipeline.launch_signature`, resolving AIR via `linked_ll_for_dispatch` so linked/visible
+(`pipeline.launch_signature`, resolving AIR via `air.link.linked_ll_for_dispatch` so linked/visible
 functions and dynamic libraries are included). With `--symbolic` it runs in the stage B worker, after stage B's
 run, on every launch whose threadgroups stage B did not all run; it receives the inputs stage A
 reconstructed, so more snapshots are valid and more addresses resolve to recorded data. Its
@@ -265,11 +266,12 @@ bug; the reverse is not, since Lean's evaluator reads bytes the search treats as
 `details.symbcheck_path` is `air` (supporting `oob-read`, `oob-write`, `div-by-zero`, and
 `int-overflow`), or `to_query` when the evaluator does not support the kernel or the finding
 kind (`undef-use`): then the formula is translated from the search's terms (`Tab.query`), and
-that translation is not proved. [lean.md](lean.md) ("Bit-vector validity with a checked proof")
+that translation is not proved. [lean.md](lean.md) (`Symb/SymEval.lean`)
 has the theorems.
 
 `AIRLEAN_SYMB_DUMP=DIR` writes every query of `Engine.query` to `DIR` as a symbcheck input file
-(`.q`) whose first line is the search's answer and time; `lake exe symbcheck` decides such files.
+(`.q`) whose first line is the search's answer and time; `lake exe airlean-bin symbcheck`
+(or `lean/.lake/build/bin/symbcheck`) decides such files.
 
 ### Limitations
 
@@ -314,7 +316,7 @@ The answer is one of:
 Exit 2 is a usage error (a spec that does not parse or type-check, a `.metal` file that does not
 compile). Exit 4 is a tool failure: `proveCheck` (`lean/Cmd/ProveCheck.lean`) is not built or is
 stale (`airlean setup --lean` builds it; `airlean doctor` lists it), no CaDiCaL binary is found
-(wheel-bundled binary, `elan which cadical` in `lean/`, or `cadical` on `PATH`), or `proveCheck`
+(wheel-bundled binary, `AIRLEAN_CADICAL`, the elan toolchain / `elan which cadical`, or `cadical` on `PATH`), or `proveCheck`
 gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal toolchain; an AIR
 `.ll` file is read as it is.
 
@@ -330,7 +332,7 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | `--cert DIR` | Save `manifest.json` (SHA-256-bound) plus, for non-trivial proofs, the CNF(s) and checked LRAT proof(s) (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`; trivial goals write `manifest.json` with `mode: "trivial"` and no CNF/LRAT files) |
 | `--check-cert DIR` | Verify `manifest.json` against the current source, compiled AIR, spec, `-D` defines, `--fc` constants, and compile options, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker: `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
-| `--json FILE` | Also write the result as JSON |
+| `--json [FILE]` | Also write the result as JSON to `FILE` (or stdout when omitted or `-`) |
 | `--debug` | Print the traceback of an AIRLean error |
 
 ### Writing a spec
@@ -382,7 +384,7 @@ index past the end reads outside `src`), a threadgroup tree reduction with barri
 (`reduce_groups`) and the loop stopping one step early (`reduce_short`, REFUTED), a prefix scan (`scan`), a hash of shifts,
 rotates and multiplies (`bits`), a float `fma` (`axpy`), and a scatter to computed indexes
 (`scatter`, REFUTED: `idx` is unconstrained, so an index past the end of `out` writes out of
-bounds, caught immediately by concrete samples and modelled symbolically by `scatterStore`). `index.metal` gathers
+bounds, caught by concrete samples and modelled symbolically by `scatterStore`). `index.metal` gathers
 through 32- and 16-bit indexes: a signed index shifted by a constant into a pointer offset into
 the buffer (`index_shift`; `index_shift_wide`, REFUTED, declares the buffer too short for it) and
 a zero-extended `ushort` (`index_u16`).
@@ -433,7 +435,7 @@ Prove mode treats every such overflow as a failed obligation, so a signed reduct
    blowup on repeated guards.
 4. **Concrete runs.** Before solving, `--samples` random inputs (default 16) run through the
    concrete Lean evaluator (`Sem.GroupEval` threads under `Sem.Group`'s scheduler, as
-   `lake exe leaneval`); each run checks that the symbolic evaluation predicts every byte of
+   `lake exe airlean-bin leaneval`); each run checks that the symbolic evaluation predicts every byte of
    every buffer, and is a counterexample if it breaks the spec. A solver model is run the same
    way before it is reported. A disagreement is `UNKNOWN`, never an answer. A run that used a
    value the semantics leaves open (undef, an approximate float result, threadgroup memory read
@@ -532,7 +534,7 @@ Inputs:
   `file:line` for both the access and the wrapping operation.
 - **metallibs**, one function at a time; `--jobs N` analyses N kernels at once in worker
   processes, with the same results in the same order.
-- **recordings**: AIR is resolved via `linked_ll_for_dispatch` (linking visible/linked functions
+- **recordings**: AIR is resolved via `air.link.linked_ll_for_dispatch` (linking visible/linked functions
   and dynamic libraries when present). Each distinct `(kernel, code, function constants)` runs the
   free-size SAT search once (with its function constants specialised and recorded `setBytes` values
   shown next to trigger values), and runs recorded-launch DEFINITE checks across all distinct
@@ -574,8 +576,9 @@ A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit
 
 ### Lean decides
 
-Everything runs in Lean: `lake exe overflowcheck` (built by `airlean setup --lean`, using CaDiCaL
-from the wheel bundle, `elan which cadical` in `lean/`, or `PATH`;
+Everything runs in Lean: `lake exe airlean-bin overflowcheck` (or `lean/.lake/build/bin/overflowcheck`,
+built by `airlean setup --lean`, using CaDiCaL from the wheel bundle, `AIRLEAN_CADICAL`, the elan
+toolchain / `elan which cadical`, or `PATH`;
 [lean.md](lean.md#what-lean-decides) has the model and the
 theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of defined
 same-module helper functions (`maxDepth = 4`, `maxCalls = 32`, `maxBlocks = 256`) so address
@@ -648,7 +651,7 @@ and reports against frozen Lean answers in `tests/fixtures/lean_answers/overflow
      huge intermediates cancel out, such as a wrapped product minus a large offset;
    - the path and loop conditions above.
 
-   Queries are decided as `lake exe symbcheck` decides them: an unsatisfiable answer counts
+   Queries are decided as `lake exe airlean-bin symbcheck` decides them: an unsatisfiable answer counts
    only when Lean's verified LRAT checker accepts CaDiCaL's proof (checked in parallel with the
    search), and a model only when the formula, evaluated in Lean, holds on it. Summands of the
    offset that contain no narrow arithmetic are folded into one free non-negative value `R`;

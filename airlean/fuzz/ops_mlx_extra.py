@@ -419,7 +419,7 @@ def _fp_pack(ctx, shape, d, mode):
         v = ctx.rng.standard_normal(n)
     w = D.round_to(v, d).reshape(shape)
     # the rows twice: MLX's CPU quantize packs 32 codes at a time and raises when rows * K is not
-    # a multiple of 32 (nvfp4 K % 32 == 16, triage/mlx-nvfp4-cpu-quantize-odd-word-count)
+    # a multiple of 32 (nvfp4 K % 32 == 16)
     rows = w.reshape(-1, shape[-1]).astype(np.float32)
     with mx.stream(mx.cpu):
         wm = mx.array(np.concatenate([rows, rows])).astype(getattr(mx, d))

@@ -1,4 +1,4 @@
-"""Device-wide synchronisation patterns on the GPU (docs/apple-gpu.md 2, change C1).
+"""Device-wide synchronisation patterns on the GPU (docs/apple-gpu.md 2).
 
 Runs the kernels of tests/kernels/sem_sync.metal that synchronise threadgroups through atomics
 (decoupled look-back scan, split-K semaphore, "last block" reductions), each with a correct
@@ -14,7 +14,7 @@ import numpy as np
 
 from eval.research.harness import gpu
 
-SRC = (Path(__file__).resolve().parents[2] / "tests/kernels/sem_sync.metal").read_text()
+SRC = (Path(__file__).resolve().parents[3] / "tests/kernels/sem_sync.metal").read_text()
 rng = np.random.default_rng(99)
 
 

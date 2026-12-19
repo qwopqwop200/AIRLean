@@ -16,7 +16,7 @@ holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
 
 | Name | What |
 |---|---|
-| `check(fn, *args, options=None, keep=False, **kwargs)` | Call `fn(*args, **kwargs)` with its GPU work recorded; return the `Analysis` of that work |
+| `check(fn, *args, options=None, keep=False, **kwargs)` | Call `fn(*args, **kwargs)` with its GPU work recorded; return the `Analysis` of that work (or `None`) |
 | `capture(options=None, keep=False)` | Context manager: record the block's GPU work; `cap.analysis` and `cap.findings` after it |
 | `Capture`, `NotRecordedError` | What `capture` yields; what both raise in a process that is not recorded |
 | `run_pipeline(ds, rec=None, opts=None)`, `Options`, `Analysis` | The analysis of recorded dispatches, its options and result (`airlean/analyze.py`) |
@@ -31,9 +31,9 @@ holds the frozen signatures, which `tests/cli/test_contracts.py` checks.
 ones; `Analysis.coverage` is the coverage block; `Analysis.status.untrusted` lists why the result
 is incomplete (the reasons for exit 3). `airlean.errors.exit_code(a.findings, a.status)` gives
 the command line's exit status for it. Lean decides every verdict: `check`, `capture` and
-`run_pipeline` raise `airlean.errors.ToolError` (exit 4 on the command line) when a Lean
-executable they need is not built or is stale (`airlean setup --lean`, or the macOS arm64
-wheel, which carries them; [usage.md](usage.md#install)).
+`run_pipeline` raise `airlean.errors.ToolError` (exit 4 on the command line) when `airlean-bin`
+(or a required Lean tool) is not built or is stale (`airlean setup --lean`, or the macOS arm64
+wheel, which carries it; [usage.md](usage.md#install)).
 
 ## The process must be recorded from its start
 
@@ -208,7 +208,7 @@ Then:
   failure, and the findings are added to its report;
 * an analysis AIRLean could not finish (a tool failure, exit 4 on the command line, such as a
   worker pool that died twice) fails the test the same way: its lack of findings says nothing;
-  a Lean executable that is missing or stale ([usage.md#exit-codes](usage.md#exit-codes)) fails it too;
+  a missing or stale Lean binary ([usage.md#exit-codes](usage.md#exit-codes)) fails it too;
 * the "AIRLean" section of the summary lists each checked test with findings or with launches
   not fully analysed, and says why a test's check is incomplete (for example "nothing was
   recorded" for a test without GPU work). These do not fail the test.

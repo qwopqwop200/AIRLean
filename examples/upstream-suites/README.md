@@ -29,7 +29,7 @@ of MLX, PyTorch MPS (`test_mps.py`), and llama.cpp (`test-backend-ops`) via
 ```bash
 .venv/bin/python scripts/upstream_suite.py \
   --suite llama-tbo \
-  --bin out/build/llama.cpp-b13115/build/bin \
+  --bin /path/to/llama.cpp/build/bin \
   --ops GROUP_NORM,UPSCALE \
   --baseline examples/upstream-suites/baselines/llama-tbo.json
 ```

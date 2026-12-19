@@ -114,7 +114,7 @@ REGISTRY = {
         "20-31%", "plain data published by a relaxed atomic flag is seen stale across "
         "threadgroups", ("memory.message_passing/plain_data+relaxed_atomic_flag",), "2"),
     "NO_FORWARD_PROGRESS": Fact(
-        True, "threadgroups waiting for a later threadgroup never see its write",
+        True, "when many threadgroups spin on a later threadgroup, early ones can fail to see its write",
         ("execution.forward_progress/all_wait_for_last",), "1.3"),
     "PACKED_FLOAT_FORMAT": Fact(
         "OCP E4M3FN/E5M2/E2M1 RNE", "Metal 4.1 packed float pack/unpack matches OCP E4M3FN "

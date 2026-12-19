@@ -246,8 +246,9 @@ airlean check --kernel 'my_kernel*' -- .venv/bin/python model.py
 
 ### llama.cpp and ggml
 
-Build with `-DGGML_METAL=ON` (add `--resign-copy` for hardened-runtime release binaries). For a
-long-running `llama-server`, bracket a single request with `airlean rec rotate PID`:
+Build with `-DGGML_METAL=ON` (add `--resign-copy` for hardened-runtime release binaries; substitute
+your local `llama.cpp` build directory below). For a long-running `llama-server`, bracket a single
+request with `airlean rec rotate PID`:
 
 ```bash
 airlean check --quick -- out/build/llama.cpp-b13115/build/bin/test-backend-ops test -b MTL0 -o GROUP_NORM
@@ -265,7 +266,7 @@ airlean rec rotate "$PID" --recording out/recordings/server.jsonl --to out/recor
 airlean analyze out/recordings/req1.jsonl
 ```
 
-### Multi-file `.metal` shaders (`--spec`, `--watch`, `diff`)
+### Multi-file `.metal` shaders (`--spec`, `--watch`)
 
 ```bash
 airlean kernel examples/shader_project/stencil.metal -I examples/shader_project/include -D STENCIL_RADIUS=2 \

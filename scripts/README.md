@@ -9,7 +9,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 
 | Script | Purpose |
 |---|---|
-| [preflight.sh](preflight.sh) | Pre-merge gate (also run in CI): ruff, `prepublish_audit.py`, fast pytest suite on Python 3.11 & 3.13 under `out/preflight/`, toolchain and skip-baseline checks (`check_skips.py`), and `sanitize_recorder.sh` |
+| [preflight.sh](preflight.sh) | Pre-merge gate (also run in CI): ruff, `uv lock --check`, `lean_forbidden.py`, `lean/AxiomAudit.lean`, `prepublish_audit.py`, fast pytest suite on Python 3.11 & 3.13 under `out/preflight/`, toolchain and skip-baseline checks (`check_skips.py`), and `sanitize_recorder.sh` |
 | [check_skips.py](check_skips.py) | Verifies recorded pytest skips (`AIRLEAN_SKIP_LOG`) against the allowed nodeid/glob lists in `tests/skip_baseline.json` (used by `preflight.sh` and `scheduled.py`) |
 | [prepublish_audit.py](prepublish_audit.py) | Audits a directory or git-tracked tree for `upstream/` paths, machine-local paths, private repo names, secrets, personal emails, and unreported leads (`--fail-on-leads`) |
 | [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` and fails on forbidden constructs (`sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or debug options) |

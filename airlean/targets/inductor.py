@@ -733,8 +733,8 @@ def run_edge(torch, spec, g, dev: str = "mps"):
         x = torch.tensor([1.0, 7.0, 5.5, -1.0, 0.3])
     elif op == "nearest_sf_dyn":  # scale isize / (isize * s) evaluated in float32 in the kernel
         fn, dyn = (lambda a: torch.nn.functional.interpolate(a, scale_factor=0.3, mode="nearest")), True  # noqa: E731
-        x = torch.randn(1, 3, 224, 224, generator=g)  # triage/torch-inductor-mps-upsample-nearest-*
-    elif op == "argmax_2p32":  # linear reduction index wraps at 2^32 (triage/*-argmax-over-2p32-*)
+        x = torch.randn(1, 3, 224, 224, generator=g)
+    elif op == "argmax_2p32":  # linear reduction index wraps at 2^32
         fn = lambda a: (a[:, None] * a[None, :]).flatten().argmax()  # noqa: E731
         n = 65537                 # n * n > 2^32; the broadcast is never materialised
         x = torch.rand(n, generator=g)

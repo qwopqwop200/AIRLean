@@ -5,8 +5,8 @@
 .venv/bin/python -m pytest -m gpu                                      # needs a Metal device
 ```
 
-The session builds the Lean executables AIRLean runs before the first test (`tests/conftest.py`),
-since Lean decides every verdict; no test is skipped for want of Lean. More on running them and
+The session builds `airlean-bin` before the first test (`tests/conftest.py`),
+since Lean decides every verdict; no test is skipped because Lean is missing. More on running them and
 on writing new ones: [docs/developer.md](../docs/developer.md#tests) and
 [CONTRIBUTING.md](../.github/CONTRIBUTING.md).
 
@@ -37,7 +37,7 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
   (stage B), `air_ref/` the former AIR parser, `symb_ref/` the former symbolic engine (stage C);
   each other reference file names in its docstring the rule it holds and the test that reads it.
 - **Helpers**: `airsmith.py` (random UB-free kernels and planted defects), `leandiff.py` (the
-  committed differential cases of the Lean evaluator, `data/leandiff.tar.gz`; docs/leandiff.md),
+  committed differential cases of the Lean evaluator, `data/leandiff.tar.gz`; [docs/developer.md](../docs/developer.md#differential-tests-of-the-lean-evaluator)),
   `golden_cases.py` (how a golden case is computed and compared), `forged.py` (hand-made findings
   for report and exit-code tests), `hazard_programs.py` (recorded Metal programs of the
   inter-dispatch tests), `leancheck.py`, `air_dump.py`, `rule_ids.py`.
@@ -51,10 +51,10 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
   `sem_sync_metal41.ll.gz`, `air/`, `inputs/`, `symb_*`, and `validation_messages.json` hold
   frozen reference answers and precompiled inputs.
 - **Golden snapshots**: `golden/*.json` (except `golden/ledger.json`) are the expected verdicts of
-  the GPU-free cases (`test_golden.py`; refresh with `scripts/golden_update.py`), `golden/ledger.json`
+  the GPU-free cases (`core/test_golden.py`; refresh with `scripts/golden_update.py`), `golden/ledger.json`
   is the real-recording inference ledger (`scripts/ledger.py`), `golden/report/` expected report
   texts, and `golden/gpu/` the expected verdicts of the GPU gate (`scripts/gpu_gate.py`). Document intentional snapshot changes in the PR and release notes.
-- `contracts/`: frozen copies of the stable contracts (`test_contracts.py`,
+- `contracts/`: frozen copies of the stable contracts (`cli/test_contracts.py`,
   [docs/compat.md](../docs/compat.md#stability)).
 - `skip_baseline.json`: allowlist of expected skipped test nodeids/globs enforced by
   `scripts/check_skips.py` for `scripts/preflight.sh` (`"default"`) and

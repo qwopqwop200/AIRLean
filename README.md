@@ -14,7 +14,7 @@
 
 **AIRLean is a bug finder for Apple Metal GPU compute kernels** — MLX, PyTorch MPS,
 llama.cpp/ggml, custom Metal shaders, and any other program that dispatches Metal compute work —
-built around a strict no-false-positives bar enforced by Lean 4 verdict deciders.
+where `CONFIRMED` and `DEFINITE` verdicts must pass Lean 4 verdict deciders.
 
 It runs your program unchanged, records every GPU kernel launch with its real inputs, and replays
 each launch both **on the real GPU** and **in a Lean 4 evaluator of the compiled AIR**.
@@ -56,9 +56,9 @@ the coverage block.
 
 ## What it has found
 
-AIRLean has found **49 public bugs** across **6 libraries** — **35 already fixed upstream**,
-including **8 discovered before any upstream report existed** — with **0 false positives** across
-the benchmark and 61 documented false-positive and regression rules
+AIRLean has found 49 public bugs across 6 libraries — 35 fixed upstream, including 8 discovered
+before any upstream report existed — with 0 false positives on the current benchmark suite and 61
+documented false-positive and regression rules
 ([BUGS.md](BUGS.md#c-false-positives-found-and-removed-kept-here-so-they-stay-removed)).
 
 | Library | Representative bug | Found by (tier) | Upstream |
@@ -82,7 +82,7 @@ silent) were reproduced through the library's public API in a fresh process.
 system `/usr/bin/python3` is SIP-protected and cannot be recorded). The prebuilt wheel
 (`macosx_15_0_arm64`) loads on **macOS 15+**, supports the current and previous major macOS
 releases, and is hardware-validated on **Apple M4 Pro / macOS 27.2** ([docs/compat.md](docs/compat.md)).
-It bundles the 12 Lean 4 runtime executables and CaDiCaL, so **no elan or Lean install is needed**.
+It bundles `airlean-bin` (12 Lean 4 runtime subcommands with shell shims) and CaDiCaL, so **no elan or Lean install is needed**.
 
 1. **Install the Metal toolchain** (Xcode 26+ downloads it separately; skip if
    `xcrun metal --version` already works):
@@ -101,8 +101,8 @@ It bundles the 12 Lean 4 runtime executables and CaDiCaL, so **no elan or Lean i
    Without uv: `python3.12 -m venv .venv && source .venv/bin/activate && pip install airlean`.
 
    To install from a source checkout instead (needs [elan](https://github.com/leanprover/elan),
-   `brew install elan-init`; first `airlean setup --lean` builds ~168k lines of Lean and uses
-   ~2.6 GB in `lean/.lake`):
+   `brew install elan-init`; first `airlean setup --lean` builds ~175k lines of Lean and uses
+   ~1.3 GB in `lean/.lake`):
 
    ```bash
    git clone https://github.com/qwopqwop200/AIRLean && cd AIRLean
@@ -216,12 +216,14 @@ On MLX 0.32.5+, the same command prints `no findings in 11 of 13 launches` and e
 | `airlean diff` | Compare two saved findings JSON documents (added, resolved, tier/coverage deltas) |
 | `airlean merge` / `stream` | Merge `--shard K/N` reports or incrementally analyse rotated recording segments |
 | `airlean rec` | Inspect, validate, rotate, pack (with weight redaction), or unpack recordings |
-| `airlean perf` | Report non-tiered kernel performance diagnostics (divergence, dead writes, `perf diff`) |
+| `airlean perf` | Report non-tiered performance facts (GPU timing, dead/no-op writes, SIMD access patterns, `perf diff`) |
 | `airlean osv` | Export public known bugs in OSV 1.6.0 format or check installed library versions offline |
 | `airlean diagnose` | Run non-tiered operational diagnostics (GPU timeouts, buffer growth, selection drift, utilization) |
-| `airlean setup` / `doctor` / `demo` / `env` | Build Lean executables, check host/probes, run the guided demo, or print environment info |
+| `airlean setup` / `doctor` / `demo` / `env` | Build `airlean-bin`, check host/probes, run the guided demo, or print shell exports to record commands |
 | `airlean selftest` | Run AIRLean's own known-bug and control cases on this machine |
 | `airlean clean` / `completion` | List/remove artifacts under `out/` or emit bash/zsh/fish shell completions |
+
+Source checkouts also expose `airlean dev` (`suite`, `regress`, `fuzz`, `repro`, `versions`, `facts`, `hunt`, `upstream-check`, `fuzzsan`, `fuzz-model`).
 
 </details>
 
