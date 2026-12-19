@@ -220,13 +220,13 @@ def out_dirs(monkeypatch, tmp_path):
 
 
 def test_regress_unknown_workload(capsys):
-    _usage(["regress", "--lib", "mlx", "--only", "layer_norm_shrt_rows"], capsys,
+    _usage(["dev", "regress", "--lib", "mlx", "--only", "layer_norm_shrt_rows"], capsys,
            "layer_norm_shrt_rows", "layer_norm_short_rows")
 
 
 def test_regress_record_crash_is_a_tool_failure(monkeypatch, out_dirs):
     _record_crashes(monkeypatch)
-    argv = ["regress", "--lib", "mlx", "--only", "layer_norm_short_rows", "--no-controls"]
+    argv = ["dev", "regress", "--lib", "mlx", "--only", "layer_norm_short_rows", "--no-controls"]
     assert cli.main(argv) == TOOL
 
 
@@ -234,7 +234,7 @@ def test_regress_record_crash_is_a_tool_failure(monkeypatch, out_dirs):
                                           ("large-stride", "matmul_gemv_a")])
 def test_fuzz_unknown_op(capsys, oracle, valid):
     # long lists name only the closest valid names, and how many there are
-    _usage(["fuzz", "--lib", "mlx", "--oracle", oracle, "--ops", f"{valid},sofmax"], capsys,
+    _usage(["dev", "fuzz", "--lib", "mlx", "--oracle", oracle, "--ops", f"{valid},sofmax"], capsys,
            "sofmax", "valid names")
 
 
@@ -249,25 +249,25 @@ def test_long_name_lists_suggest_close_matches():
 def test_fuzz_worker_that_dies_before_a_case_is_a_tool_failure(monkeypatch, tmp_path, rc, code):
     from airlean.fuzz import driver
     monkeypatch.setattr(driver, "_run_worker", lambda *a, **k: (rc, 0.0))
-    assert cli.main(["fuzz", "--lib", "mlx", "--ops", "softmax", "--out", str(tmp_path)]) == code
+    assert cli.main(["dev", "fuzz", "--lib", "mlx", "--ops", "softmax", "--out", str(tmp_path)]) == code
 
 
 def test_fuzz_large_stride_probe_error_is_a_tool_failure(monkeypatch, tmp_path, capsys):
     from airlean.fuzz import large_stride
     monkeypatch.setattr(large_stride, "run_family", lambda *a, **k: [
         {"probe": "p", "op": "o", "tier": "error", "reason": "process rc=-9"}])
-    argv = ["fuzz", "--lib", "mlx", "--oracle", "large-stride", "--out", str(tmp_path)]
+    argv = ["dev", "fuzz", "--lib", "mlx", "--oracle", "large-stride", "--out", str(tmp_path)]
     assert cli.main(argv) == TOOL
     assert "large-stride probe p did not run: process rc=-9" in capsys.readouterr().err
 
 
 def test_fuzzsan_unknown_op(capsys):
-    _usage(["fuzzsan", "--lib", "mlx", "--ops", "sofmax"], capsys, "sofmax", "softmax")
+    _usage(["dev", "fuzzsan", "--lib", "mlx", "--ops", "sofmax"], capsys, "sofmax", "softmax")
 
 
 def test_fuzzsan_crashes_are_tool_failures(monkeypatch, out_dirs):
     from airlean.fuzz import sanitize
-    argv = ["fuzzsan", "--lib", "mlx", "--ops", "softmax"]
+    argv = ["dev", "fuzzsan", "--lib", "mlx", "--ops", "softmax"]
     monkeypatch.setattr(sanitize.subprocess, "run", lambda *a, **k: types.SimpleNamespace(
         returncode=1, stdout="", stderr="No module named 'mlx'"))
     assert cli.main(argv) == TOOL                 # the library does not import
@@ -279,7 +279,7 @@ def test_fuzzsan_crashes_are_tool_failures(monkeypatch, out_dirs):
 
 def test_suite_record_unknown_test_and_crash(monkeypatch, out_dirs, capsys):
     (out_dirs / "test_fft.py").write_text("")
-    argv = ["suite", "record", "mlx", "--tests-dir", str(out_dirs)]
+    argv = ["dev", "suite", "record", "mlx", "--tests-dir", str(out_dirs)]
     _usage(argv + ["test_fft", "test_fftt"], capsys, "test_fftt", "test_fft")
     _record_crashes(monkeypatch)
     assert cli.main(argv + ["test_fft.py"]) == TOOL
@@ -294,7 +294,7 @@ def test_suite_analyze_crash_is_a_tool_failure(monkeypatch, out_dirs, result, co
     rec = out_dirs / "r.jsonl"
     rec.write_text("")
     monkeypatch.setattr(analyze, "analyze_dispatches", result)
-    assert cli.main(["suite", "analyze", str(rec), "--no-hazard"]) == code
+    assert cli.main(["dev", "suite", "analyze", str(rec), "--no-hazard"]) == code
 
 
 def test_analyze_refuses_a_bad_suppression_file_before_analysing(monkeypatch, tmp_path, capsys):

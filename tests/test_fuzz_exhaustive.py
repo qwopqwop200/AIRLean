@@ -53,5 +53,5 @@ def test_exhaustive_cases_for_unary_and_binary_cpu_roundtrip():
 
 
 def test_cli_accepts_exhaustive_oracle():
-    a = cli.build_parser().parse_args(["fuzz", "--lib", "mlx", "--oracle", "exhaustive"])
+    a = cli.build_parser().parse_args(["dev", "fuzz", "--lib", "mlx", "--oracle", "exhaustive"])
     assert a.oracle == "exhaustive"

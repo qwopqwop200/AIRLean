@@ -25,11 +25,10 @@ from typing import Optional
 
 import numpy as np
 
+from . import fuzzwire as leanfuzz
 from . import observed, sandbox
 from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 from .errors import ToolError
-from .fuzz import dtypes as D
-from .fuzz import leanfuzz
 from .leanexe import Mismatch
 from .recording import iter_meta
 
@@ -95,13 +94,13 @@ def _load_tensor(zf: zipfile.ZipFile, desc: dict) -> tuple[np.ndarray, str]:
 
 
 def _val_tok(v, dt: str) -> str:
-    if dt in D.INTS or dt == "bool":
+    if dt in leanfuzz.INTS or dt == "bool":
         return str(int(v))
     return leanfuzz.hx(v)
 
 
 def _arr_tok(a, dt: str) -> str:
-    if dt in D.INTS or dt == "bool":
+    if dt in leanfuzz.INTS or dt == "bool":
         return leanfuzz.ints(a)
     return leanfuzz.hxs(a)
 

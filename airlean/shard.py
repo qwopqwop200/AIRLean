@@ -6,7 +6,6 @@ import hashlib
 import json
 import os
 import platform
-import sys
 from collections import Counter
 from pathlib import Path
 from typing import Iterable
@@ -437,5 +436,4 @@ __all__ = [
     "parse_shard",
     "partition_dispatches",
     "shard_of_dispatch",
-    "sys",
 ]

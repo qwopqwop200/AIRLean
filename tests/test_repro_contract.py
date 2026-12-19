@@ -114,7 +114,7 @@ def test_versions_table(tmp_path, monkeypatch, capsys):
     repro.write_text("import os, sys\ncode = {'a': 1, 'b': 0, 'c': 2, 'd': 7}[os.environ['FAKE_VENV']]\n"
                      "print('observed: 3 wrong' if code < 2 else 'CANNOT RUN: no mlx')\nsys.exit(code)\n")
     vs = [str(_venv(tmp_path / n)) for n in "abc"]
-    assert cli.main(["versions", str(repro.parent), "--venvs", *vs]) == 0
+    assert cli.main(["dev", "versions", str(repro.parent), "--venvs", *vs]) == 0
     a, b, c = capsys.readouterr().out.splitlines()[1:]
     assert a.endswith(" reproduced: 3 wrong") and not a.endswith("not reproduced: 3 wrong")
     assert b.endswith(" not reproduced: 3 wrong")
@@ -125,14 +125,14 @@ def test_versions_table(tmp_path, monkeypatch, capsys):
     assert saved[vs[2]]["reason"] == "no mlx" and saved[vs[0]]["output"] == ["observed: 3 wrong"]
     # an exit outside the contract is a tool failure, and runs merge per venv
     d = str(_venv(tmp_path / "d"))
-    assert cli.main(["versions", str(repro), "--venvs", d]) == 4
+    assert cli.main(["dev", "versions", str(repro), "--venvs", d]) == 4
     assert "broke the exit contract (exit 7)" in capsys.readouterr().out
     saved = json.loads((tmp_path / "results" / "versions" / "fake-bug.json").read_text())
     assert set(saved) == {*vs, d}
 
 
 def test_versions_unknown_repro_is_a_usage_error(capsys):
-    assert cli.main(["versions", "NO_SUCH_BUG"]) == 2
+    assert cli.main(["dev", "versions", "NO_SUCH_BUG"]) == 2
     assert "not a repro.py, a triage folder or a BUGS.md id" in capsys.readouterr().err
 
 

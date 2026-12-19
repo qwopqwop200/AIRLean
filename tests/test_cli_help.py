@@ -13,14 +13,18 @@ DEVELOPER = ["suite", "regress", "fuzz", "fuzz-model", "fuzzsan", "upstream-chec
 
 
 def test_help_groups_user_and_developer_commands():
-    text = cli.build_parser().format_help()
+    p = cli.build_parser()
+    text = p.format_help()
     user, dev = text.split("Developer commands")
     for c in USER:
         assert f"\n  {c} " in user and f"\n  {c} " not in dev
-    for c in DEVELOPER:
-        assert f"\n  {c} " in dev and f"\n  {c} " not in user
-    # every command of the parser is listed
-    assert set(cli.build_parser()._subparsers._group_actions[0].choices) == {*USER, *DEVELOPER, "analyse"}
+    assert "\n  dev " in dev and "\n  dev " not in user
+    # top-level parser has user commands + dev + analyse alias
+    top_choices = p._subparsers._group_actions[0].choices
+    assert set(top_choices) == {*USER, "dev", "analyse"}
+    # dev subparser holds every developer command
+    dev_choices = top_choices["dev"]._subparsers._group_actions[0].choices
+    assert set(dev_choices) == set(DEVELOPER)
 
 
 def test_analyse_is_analyze(monkeypatch, tmp_path):
@@ -37,10 +41,10 @@ def test_command_help_has_a_description(capsys):
 
 
 def test_repro_known_help(capfd):
-    assert cli.main(["repro", "known", "--help"]) == 0
+    assert cli.main(["dev", "repro", "known", "--help"]) == 0
     out, err = capfd.readouterr()
     assert "usage: airlean repro known" in out and "mlx_softmax_many_rows" in out and "Traceback" not in err
-    assert cli.main(["repro", "known", "no_such_check"]) == 2
+    assert cli.main(["dev", "repro", "known", "no_such_check"]) == 2
     assert "unknown check no_such_check" in capfd.readouterr().err
 
 

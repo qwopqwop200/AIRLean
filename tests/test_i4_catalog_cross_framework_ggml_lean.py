@@ -48,7 +48,7 @@ def test_cross_framework_shared_ops_and_cli_flag():
     for op in ("add", "multiply", "sin", "sigmoid", "softmax", "matmul", "var", "promote_add"):
         assert op in shared
     parser = cli.build_parser()
-    args = parser.parse_args(["fuzz", "--oracle", "cross-framework", "--ops", "add,sin"])
+    args = parser.parse_args(["dev", "fuzz", "--oracle", "cross-framework", "--ops", "add,sin"])
     assert args.oracle == "cross-framework"
 
 

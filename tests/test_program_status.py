@@ -493,13 +493,6 @@ def test_check_keep_and_out(monkeypatch, tmp_path, capsys):
     assert cli.main(["check", "--out", str(tmp_path / "x.json"), "-c", "pass"]) == USAGE
 
 
-def test_check_keep_path_is_deprecated(monkeypatch, tmp_path, capsys):
-    code, rec = _check_writing_files(monkeypatch, "--keep", str(tmp_path / "old.jsonl"))
-    assert code == OK and rec == tmp_path / "old.jsonl" and rec.exists()
-    err = capsys.readouterr().err
-    assert f"`--keep {rec}` is deprecated: use `--out {rec} --keep`" in err
-
-
 def test_check_recording_names_are_unique():
     a, b = cli.new_check_recording("pass"), cli.new_check_recording("pass")
     assert a != b and a.parent.is_dir() and b.parent.is_dir() and a.name.startswith("code-")

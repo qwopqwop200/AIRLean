@@ -154,9 +154,9 @@ def test_schedule_dry_run_and_cli_parsing(hunt_env: Path, capsys):
 
     # CLI parser accepts new libraries and flags
     p = cli.build_parser()
-    a1 = p.parse_args(["hunt", "run", "--libs", "mlx", "tinygrad", "ggml", "--dry-run"])
+    a1 = p.parse_args(["dev", "hunt", "run", "--libs", "mlx", "tinygrad", "ggml", "--dry-run"])
     assert a1.libs == ["mlx", "tinygrad", "ggml"] and a1.dry_run is True
-    a2 = p.parse_args(["hunt", "bisect", "repro.py", "abc1234", "def5678", "--lib", "mlx", "--repo", "/tmp/mlx"])
+    a2 = p.parse_args(["dev", "hunt", "bisect", "repro.py", "abc1234", "def5678", "--lib", "mlx", "--repo", "/tmp/mlx"])
     assert a2.lib == "mlx" and a2.repo == "/tmp/mlx"
-    a3 = p.parse_args(["hunt", "diff", "old", "new", "--target", "tinygrad", "--only", "op=floor"])
+    a3 = p.parse_args(["dev", "hunt", "diff", "old", "new", "--target", "tinygrad", "--only", "op=floor"])
     assert a3.target == "tinygrad" and a3.only == "op=floor"

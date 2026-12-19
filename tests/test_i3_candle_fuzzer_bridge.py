@@ -113,7 +113,7 @@ def test_candle_metal_bridge_live_differential_eval_and_cli(tmp_path: Path, monk
     # End-to-end `airlean fuzz --lib candle` CLI run on Metal GPU
     out_dir = tmp_path / "candle_fuzz"
     rc = cli.main([
-        "fuzz", "--lib", "candle", "--ops", "neg,add,matmul,softmax",
+        "dev", "fuzz", "--lib", "candle", "--ops", "neg,add,matmul,softmax",
         "--budget-minutes", "0.12", "--seed", "0", "--out", str(out_dir),
     ])
     assert rc == 0
