@@ -9,7 +9,7 @@ import struct
 import subprocess
 from pathlib import Path
 
-from airlean import overflow
+from airlean.checks import overflow
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from airlean.leanexe import require as require_lean_exe
 

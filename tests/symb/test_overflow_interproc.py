@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import pytest
 
-from airlean import airinfo, overflow
+from airlean import airinfo
 from airlean.air.compile import compile_metal
+from airlean.checks import overflow
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

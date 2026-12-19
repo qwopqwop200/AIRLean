@@ -122,11 +122,11 @@ All options (`analyze` takes the same analysis options):
 | `--max-per-kernel N` | Run stage B on at most N launch signatures per kernel and code: the first, the last and evenly spaced ones between (default: all, 2 with `--quick`). The others count as `not analysed: filtered` |
 | `--quick` | `--sem-time-limit 10 --max-per-kernel 2`, unless those are given, and disables the default stage D sample (like `--no-diffexec`) |
 | `--symbolic` | Also run stage C, the symbolic all-threads stage (`airlean/symb`, `leaneval --symb`), on launches stage B ran only in part ([analyses.md#symbolic-mode](analyses.md#symbolic-execution-stage-c-airleansymb)) |
-| `--diffexec` | Run stage D (`airlean/diffexec.py`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels unless `--no-diffexec` or `--quick` is given |
+| `--diffexec` | Run stage D (`airlean/gpu/diffexec.py`) on up to `--diffexec-max` launches with exact inputs: compare the GPU result with the evaluator on the same AIR. A difference on exactly known bytes is a compiler or driver miscompile (`gpu-interp-mismatch`). Even without `--diffexec`, `check` and `analyze` run a budget-limited stage D sample (up to 4 launches, 15 s) on risk-ordered kernels unless `--no-diffexec` or `--quick` is given |
 | `--no-diffexec` | Disable the default budget-limited stage D sample on risk-ordered launches |
 | `--diffexec-max N` | Launches compared by stage D with `--diffexec`, one per kernel and code (default 50) |
 | `--diffexec-time-limit S` | Evaluator time limit per launch in stage D (default 60 s) |
-| `--precision` | `analyze` only: also run the shadow-precision search on launches with exact inputs, one per kernel and code (at most 50, 60 s each): SUSPECT `precision-loss` findings where an operation loses half the significand bits on the recorded inputs ([findings.md](findings.md#precision-analyze---precision-airleanprecisionpy)) |
+| `--precision` | `analyze` only: also run the shadow-precision search on launches with exact inputs, one per kernel and code (at most 50, 60 s each): SUSPECT `precision-loss` findings where an operation loses half the significand bits on the recorded inputs ([findings.md](findings.md#precision-analyze---precision-airleanchecksprecisionpy)) |
 | `--report R.md` | Markdown report |
 | `--json [F]` | Write the findings document, also for a run without findings. `--json` (or `--json -`) writes it to stdout; every other line, the program's output included, then goes to stderr |
 | `--all` | Also print SUSPECT findings (with `--fail-on` naming `suspect`, they are printed anyway) |
@@ -1046,7 +1046,7 @@ NaN/Inf origin: seq 76 v_Logfloat32float32 [library mlx 0.32.4]
 
 The result is a lead, not a finding: no tier, nothing in `check`'s exit status.
 
-The same module has helpers for a Python session (`airlean.nan`):
+The same module has helpers for a Python session (`airlean.checks.nan`):
 
 - `compare_modules(model, *inputs)`: "MPS differs from CPU", per layer. Each leaf module runs
   again on the CPU with the inputs it got on the device, so only the module that makes the
@@ -1284,8 +1284,8 @@ signature stage B runs holds tens of MB of reconstructed inputs.
 
 ### Per-run canaries
 
-A run with the GPU on also checks that its checks still fire (`airlean/canary.py`, kernels in
-`airlean/canary.metal`). Three planted faults (device OOB write, device OOB read, and
+A run with the GPU on also checks that its checks still fire (`airlean/gpu/canary.py`, kernels in
+`airlean/gpu/canary.metal`). Three planted faults (device OOB write, device OOB read, and
 threadgroup OOB write) are replayed under the Metal validation layer the same way stage A replays
 a launch and must be CONFIRMED; their in-bounds twin must give nothing.
 This catches a validation layer that silently stopped working (environment variables, an OS
@@ -1316,7 +1316,7 @@ did not replay them; `--live-validation` also checks them in a second run of the
 Their findings stay SUSPECT, whatever showed them. The flag reaches every stage and worker
 through the environment variable `AIRLEAN_APPLE_AIR=1`.
 
-Stage D on its own, over existing recordings: `python -m airlean.diffexec rec.jsonl [--max N]
+Stage D on its own, over existing recordings: `python -m airlean.gpu.diffexec rec.jsonl [--max N]
 [--per-kernel N] [--chain] [--out f.jsonl]`.
 
 ### Ordering trace (`<out>.events.jsonl`)

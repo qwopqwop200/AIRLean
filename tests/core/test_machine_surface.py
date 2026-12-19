@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import cli, kernel
+from airlean import cli
+from airlean.checks import kernel
 from airlean.dispatch import BufferBinding, Dispatch
 
 REPO = Path(__file__).resolve().parents[2]

@@ -19,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import prove
+from airlean.checks import prove
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

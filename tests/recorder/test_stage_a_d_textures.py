@@ -5,10 +5,10 @@ import struct
 
 import pytest
 
-from airlean.diffexec import DiffOptions, diff_dispatch
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.gpu.check import chained_inputs, check_dispatches, not_replayable
+from airlean.gpu.diffexec import DiffOptions, diff_dispatch
 from airlean.gpu.runner import run_on_gpu
-from airlean.gpucheck import chained_inputs, check_dispatches, not_replayable
 
 _SRC_BGRA_CLEAN = """
 #include <metal_stdlib>

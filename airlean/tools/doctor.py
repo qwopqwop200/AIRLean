@@ -4,7 +4,7 @@ Each check prints ok, warn or fail and, unless ok, one line of what to do. Exit 
 failed, 4 when one did. The checks: the Metal toolchain tools the stages run, the GPU and its
 family, whether this GPU family and macOS version are a build AIRLean was tested on, the
 recorder build, which Lean executables decide (airlean.leanexe), and with --probes the per-run
-canaries (airlean/canary.py).
+canaries (airlean/gpu/canary.py).
 """
 from __future__ import annotations
 
@@ -241,10 +241,10 @@ def _packed_numeric_probe() -> tuple[list[str], str]:
 
 
 def probes() -> list:
-    """The per-run canaries (airlean/canary.py), here and now: the GPU validation layer must
+    """The per-run canaries (airlean/gpu/canary.py), here and now: the GPU validation layer must
     report a planted out-of-bounds write, the ordering checker a planted race, and on Metal 4.1
     hosts FP8 E4M3 packed numeric unpack must match OCP E4M3FN."""
-    from airlean import canary
+    from airlean.gpu import canary
     out = []
     for what, run, fix in (
             ("probe: GPU validation", canary.validation_failures,

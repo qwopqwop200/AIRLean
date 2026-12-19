@@ -10,7 +10,7 @@ import pytest
 
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.gpu import runner
-from airlean.gpucheck import ValidationWorker, check_dispatches
+from airlean.gpu.check import ValidationWorker, check_dispatches
 
 
 def _make_dispatch(seq: int, src: str, n: int = 8) -> Dispatch:

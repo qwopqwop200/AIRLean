@@ -9,7 +9,7 @@ import json
 import subprocess
 from pathlib import Path
 
-from airlean import overflow
+from airlean.checks import overflow
 from airlean.leanexe import require as require_lean_exe
 
 OVERFLOWCHECK = require_lean_exe("overflowcheck", "I7 overflow tests")

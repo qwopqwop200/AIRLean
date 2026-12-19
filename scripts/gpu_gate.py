@@ -91,9 +91,10 @@ def snapshot_dir(name: str) -> Path:
 def run_one(case_id: str, timeout: float) -> dict:
     """Run one case with the bench's runner and return its snapshot. Spies on the analysis
     entry points keep the per-launch results the bench itself only summarises."""
-    from airlean import analyze, diffexec
+    from airlean import analyze
     from airlean.dev import bench
     from airlean.fuzz import large_stride
+    from airlean.gpu import diffexec
     G.fixed_sampling()
     (case,) = [c for c in bench.registry() if c.id == case_id]
     seen = {"analysis": [], "diff": [], "probes": []}

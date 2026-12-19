@@ -13,10 +13,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from airlean import cache, live
+from airlean import cache
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch, Finding
 from airlean.findings import gate_preview, guard_tiers, tier_violation
+from airlean.gpu import live
 from airlean.pipeline import code_id, launch_signature
 
 KSRC = r"""

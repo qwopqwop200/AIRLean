@@ -10,7 +10,7 @@ from test_findings_json import SCHEMA, errors
 from airlean import analyze, cache, cli
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.errors import FINDINGS, OK, UNTRUSTED, USAGE
-from airlean.gpucheck import GpuCheck
+from airlean.gpu.check import GpuCheck
 from airlean.pipeline import DispatchReport
 from airlean.record.recorder import ProgramStatus
 from airlean.report import output
@@ -85,7 +85,7 @@ def stub_stages(monkeypatch):
         return out
     monkeypatch.setattr(analyze, "_sem_one", sem_one)
     monkeypatch.setattr(analyze, "lean_replay", lambda fs, certs, stats, failures=None: None)   # Lean "verified" them
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", check)
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", check)
     return ran, validated
 
 
@@ -131,7 +131,7 @@ def test_unknown_inputs_are_never_served(stub_stages):
 def test_failed_runs_are_not_stored(stub_stages, monkeypatch):
     """A GPU replay that failed or timed out, or an interpreter error, may pass next time."""
     ran, validated = stub_stages
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", lambda ds, only=None, **kw: [
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", lambda ds, only=None, **kw: [
         validated.append(d.key()) or GpuCheck(d, "timeout", True) for d in ds])
     sem_one = analyze._sem_one
 
@@ -159,7 +159,7 @@ def test_a_launch_stage_a_left_as_duplicate_is_validated_next_time(stub_stages, 
                 validated.extend([] if dup else [d.key()])
                 out.append(GpuCheck(d, "duplicate" if dup else "ok", True))
         return out
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", check)
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", check)
     run([launch(1), launch(2, data=b"\1" * 16)])        # one signature, two keys
     assert validated == [(101, 0, 1)]
     run([launch(3, data=b"\1" * 16)])                    # the duplicate alone

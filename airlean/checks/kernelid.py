@@ -20,11 +20,10 @@ import json
 import re
 from pathlib import Path
 
+from airlean import verdict
+from airlean.dispatch import DEFINITE, SUSPECT, Finding
+from airlean.pipeline import apple_origin
 from airlean.record.reader import iter_meta
-
-from . import verdict
-from .dispatch import DEFINITE, SUSPECT, Finding
-from .pipeline import apple_origin
 
 _PREFIX = "airlean:kcall "
 _ORIGIN_RE = re.compile(r"pid=(\d+)\s+seq=(\d+)")

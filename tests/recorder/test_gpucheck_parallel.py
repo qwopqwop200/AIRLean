@@ -1,4 +1,4 @@
-"""Stage A (airlean.gpucheck): the parallel validation phase with warm worker processes
+"""Stage A (airlean.gpu.check): the parallel validation phase with warm worker processes
 gives the same results as the serial, fresh-process-per-replay path."""
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def _key(r):
 def test_parallel_validation_matches_serial(tmp_path):
     pytest.importorskip("mlx.core")
     from airlean.dev.workloads_mlx import PRELUDE, WORKLOADS
-    from airlean.gpucheck import check_dispatches
+    from airlean.gpu.check import check_dispatches
     from airlean.record.recorder import record
     code = dict((n, c) for n, _, c in WORKLOADS)
     ds = record(PRELUDE + "".join(code[n] for n in NAMES), tmp_path / "mlx.jsonl")
@@ -37,7 +37,7 @@ def test_parallel_validation_matches_serial(tmp_path):
 
 def test_cb_waves_partition_independent_and_interleaved_command_buffers():
     from airlean.dispatch import Dispatch
-    from airlean.gpucheck import _cb_waves
+    from airlean.gpu.check import _cb_waves
 
     def mk(seq, cb):
         return Dispatch(kernel="k", pid=1, epoch=1, seq=seq, command_buffer=cb)
@@ -58,7 +58,7 @@ def test_parallel_phase1_across_command_buffers_matches_serial(tmp_path):
     phase-1 plain replays in parallel across command buffers and matches workers=1."""
     import sys
 
-    from airlean.gpucheck import check_dispatches
+    from airlean.gpu.check import check_dispatches
     from airlean.hazard import events_path, load_traces
     from airlean.record.recorder import record
 

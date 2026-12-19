@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import prove
 from airlean.air.compile import compile_metal
+from airlean.checks import prove
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

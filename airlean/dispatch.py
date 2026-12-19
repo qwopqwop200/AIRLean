@@ -35,7 +35,7 @@ class LazyBytes:
 
 class SharedBytes(LazyBytes):
     """Snapshot bytes that are a view into bytes several bindings share (stage A's reconstructed
-    inputs: airlean.gpucheck.chained_inputs), so they are held once; a pickled one carries its
+    inputs: airlean.gpu.check.chained_inputs), so they are held once; a pickled one carries its
     own bytes and loads as bytes."""
     __slots__ = ("view",)
 
@@ -508,7 +508,7 @@ KINDS = frozenset({
                                            # (airlean/hazard/apicheck.py)
     "api-concurrent-use",                  # two threads inside one encoder's methods at once
     "precision-loss",                      # an operation loses significand bits on the recorded inputs
-                                           # (shadow-precision mode, airlean/precision.py; SUSPECT only)
+                                           # (shadow-precision mode, airlean/checks/precision.py; SUSPECT only)
     "infinite-loop",                       # a thread's state repeats in a loop: it never terminates
     "non-resident",                        # a buffer reached through a GPU address was not made resident
     "outside-view-read",                   # refilling bytes outside a tensor's view changed the output

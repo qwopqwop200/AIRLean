@@ -21,7 +21,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from .dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
+from airlean.dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
 
 SRC = (Path(__file__).with_name("canary.metal")).read_text()
 BREAK_ENV = "AIRLEAN_CANARY_BREAK"
@@ -41,7 +41,7 @@ def _launch(kernel: str, seq: int = 0, bufs=("A",)) -> Dispatch:
 def validation_failures(timeout_s: float = 60) -> list:
     """Run the in-bounds twin and OOB write, OOB read, and threadgroup OOB canaries under GPU
     validation; one message per missed check."""
-    from .gpucheck import ValidationWorker, validation_findings
+    from airlean.gpu.check import ValidationWorker, validation_findings
     w = ValidationWorker(validation=os.environ.get(BREAK_ENV) != "validation")
     out = []
     # Run the in-bounds twin first so a late layer report cannot land in its replay.
@@ -101,7 +101,7 @@ def _trace(barrier: bool) -> tuple:
 def ordering_checks() -> list:
     """Run the racy pair and its barrier twin through the ordering checker, in this process;
     one message per missed check."""
-    from . import hazard
+    from airlean import hazard
     out = []
     with tempfile.TemporaryDirectory(prefix="airlean-canary-") as td:
         for barrier in (False, True):
@@ -127,8 +127,8 @@ def ordering_failures(timeout_s: float = 300) -> list:
     import subprocess
     import sys
 
-    from .gpu.runner import worker_env
-    r = subprocess.run([sys.executable, "-m", "airlean.canary"], capture_output=True, text=True,
+    from airlean.gpu.runner import worker_env
+    r = subprocess.run([sys.executable, "-m", "airlean.gpu.canary"], capture_output=True, text=True,
                        env=worker_env(), timeout=timeout_s)
     if r.returncode != 0:
         raise RuntimeError(f"exit {r.returncode}: {r.stderr.strip()[-300:]}")

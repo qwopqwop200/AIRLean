@@ -783,8 +783,8 @@ def cmd_check(a) -> int:
     w = coverage_warning(out, len(ds))
     if w:
         print(w, file=sys.stderr)
-    if getattr(a, "live_validation", False):       # a second run under shader validation (airlean/live.py)
-        from .. import live
+    if getattr(a, "live_validation", False):       # a second run under shader validation (airlean/gpu/live.py)
+        from airlean.gpu import live
         print("running the program again under Metal's shader and API validation (--live-validation)")
         a.live = live.run(cmd, out.with_name(out.stem + "-live.jsonl"), a.timeout)
     try:
@@ -911,7 +911,7 @@ def cmd_diff(a) -> int:
 
 
 def cmd_kernel(a) -> int:
-    from .. import kernel
+    from airlean.checks import kernel
     if getattr(a, "msl_matrix", False):
         if not a.file:
             raise UsageError("give FILE.metal for --msl-matrix")
@@ -1338,7 +1338,7 @@ def cmd_rec(a) -> int:
 
 
 def _nan_origin(a) -> int:
-    from ..nan import cmd_nan_origin
+    from airlean.checks.nan import cmd_nan_origin
     return cmd_nan_origin(a)
 
 
@@ -1348,7 +1348,7 @@ def _explain(a) -> int:
 
 
 def _prove(a) -> int:
-    from ..prove import cmd_prove
+    from airlean.checks.prove import cmd_prove
     return cmd_prove(a)
 
 

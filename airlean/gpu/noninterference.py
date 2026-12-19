@@ -25,8 +25,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from . import observed
-from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
+from airlean import observed
+from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 
 MAX_MASK_ELEMS = 1 << 20
 MAX_DISPATCH_BYTES = 1 << 26
@@ -270,10 +270,10 @@ def check_dispatch_noninterference(
         return []
 
     if run_fn is None:
-        from .gpu.runner import run_on_gpu
+        from airlean.gpu.runner import run_on_gpu
         run_fn = run_on_gpu
 
-    from .gpucheck import replay_view
+    from airlean.gpu.check import replay_view
     rd = replay_view(d)[0]
     findings: list[Finding] = []
 

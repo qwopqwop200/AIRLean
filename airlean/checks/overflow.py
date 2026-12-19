@@ -36,7 +36,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .errors import ToolError
+from airlean.errors import ToolError
 
 DEFAULT_CAP = 64 << 30          # largest buffer considered (bytes)
 # Work limits count solver work, not wall clocks, so a query gives the same answer on a busy
@@ -74,8 +74,8 @@ def lean_run(requests) -> list:
     the theorem `acc_exact` / `clean_sound`; a `wrap` is a thread of the model where the offset
     wraps (`run_sound`). ToolError when overflowcheck is not built or current, crashes, times
     out or answers what is not JSON."""
-    from . import leanexe
-    return leanexe.ask_json("overflowcheck", "python -m airlean.overflow", requests)
+    from airlean import leanexe
+    return leanexe.ask_json("overflowcheck", "python -m airlean.checks.overflow", requests)
 
 
 def lean_request(ll, kname, info, *, cap=DEFAULT_CAP, fc_values=None, launch=None, witness=None):
@@ -106,7 +106,7 @@ def lean_definite(ans) -> list:
 
 def _search(*, conflicts, kernel_work, budget_s, recorded, launch, lean_clean) -> dict:
     """The `search` part of an overflowcheck request (lean/Cmd/OverflowCheck.lean)."""
-    from . import leanexe
+    from airlean import leanexe
     cad = leanexe.cadical()
     if not cad:
         raise ToolError(f"the overflow search needs CaDiCaL: `elan which cadical` failed in lean/ "
@@ -173,8 +173,8 @@ def analyze_kernel(ll, kname, info, *, cap=DEFAULT_CAP, conflicts=DEFAULT_CONFLI
 
 
 def analyze_ll(ll_path, kernels=None, **kw) -> list:
-    from . import airinfo
-    from .errors import Unsupported
+    from airlean import airinfo
+    from airlean.errors import Unsupported
     ll_path = str(ll_path)
     names = kernels if kernels is not None else airinfo.kernels(ll_path)
     out = []
@@ -200,7 +200,7 @@ def analyze_metallib(path, kernels, cache_dir=None, jobs=1, **kw) -> list:
 
 
 def _metallib_one(task) -> list:
-    from .air.compile import ll_from_metallib
+    from airlean.air.compile import ll_from_metallib
     path, k, cache_dir, kw = task
     try:
         ll = ll_from_metallib(path, k, out_dir=cache_dir)
@@ -280,9 +280,9 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
     (kernel, code, function constants), and recorded-launch DEFINITE checks run across all
     distinct `(grid, tptg, recorded constant values)` launches (up to `max_launches` per kernel,
     prioritizing largest grids) so overflows triggered on 2nd+ dispatches are caught too."""
-    from . import airinfo
-    from .errors import Unsupported
-    from .pipeline import AirIndex, linked_ll_for_dispatch
+    from airlean import airinfo
+    from airlean.errors import Unsupported
+    from airlean.pipeline import AirIndex, linked_ll_for_dispatch
     index = AirIndex([Path(p) for p in index_dirs]) if index_dirs else None
     out = []
     groups = _grouped_dispatches(str(jsonl), kernel_re)
@@ -439,7 +439,7 @@ def _parse_size(s):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(
-        prog="python -m airlean.overflow",
+        prog="python -m airlean.checks.overflow",
         description="Static 32-bit address-overflow analysis of AIR kernels (the search's "
                     "leads are SUSPECT; a wrap Lean finds in a recorded launch is DEFINITE).")
     ap.add_argument("inputs", nargs="+",
@@ -498,18 +498,18 @@ def _main(a, rx) -> int:
         if p.suffix == ".jsonl":
             results += analyze_recording(p, a.index, kernel_re=rx, sample=a.sample, **kw)
         elif p.suffix == ".metallib":
-            from .air.compile import list_metallib_functions
+            from airlean.air.compile import list_metallib_functions
             allk = list(list_metallib_functions(p))
             names |= set(allk)
             results += analyze_metallib(p, pick(allk), jobs=a.jobs, **kw)
         elif p.is_dir():
-            from .airinfo import kernels as list_kernels
+            from airlean.airinfo import kernels as list_kernels
             for f in sorted(p.glob("*.ll")):
                 allk = list_kernels(str(f))
                 names |= set(allk)
                 results += analyze_ll(f, pick(allk), **kw)
         else:
-            from .airinfo import kernels as list_kernels
+            from airlean.airinfo import kernels as list_kernels
             allk = list_kernels(str(p))
             names |= set(allk)
             results += analyze_ll(p, pick(allk), **kw)

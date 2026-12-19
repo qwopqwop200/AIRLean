@@ -4,7 +4,7 @@ from pathlib import Path
 import leandiff
 
 from airlean.dispatch import Dispatch, Finding
-from airlean.gpucheck import _parse_validation
+from airlean.gpu.check import _parse_validation
 from airlean.pipeline import code_id, launch_signature, tag_code
 
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
@@ -44,7 +44,7 @@ def test_every_message_of_the_corpus_maps_to_its_kind():
     with the one finding kind stage A gives it. Only a parsed invalid load/store is OOB."""
     import json
 
-    from airlean.gpucheck import validation_kinds
+    from airlean.gpu.check import validation_kinds
     corpus = json.loads((Path(__file__).parents[1] / "fixtures" / "validation_messages.json").read_text())
     assert {c["kind"] for c in corpus} == {"oob-read", "oob-write", "stack-overflow", "gpu-validation"}
     for c in corpus:
@@ -52,7 +52,7 @@ def test_every_message_of_the_corpus_maps_to_its_kind():
 
 
 def test_an_unparsed_message_is_never_an_oob_kind():
-    from airlean.gpucheck import finding_kind, validation_kinds
+    from airlean.gpu.check import finding_kind, validation_kinds
     assert validation_kinds([]) == ["gpu-validation"]
     assert validation_kinds(["GPU Validation Error: something new"]) == ["gpu-validation"]
     assert [finding_kind(op) for op in ("?", "", "texture", "loads")] == ["gpu-validation"] * 4
@@ -83,7 +83,7 @@ def _msg(op="load", space="'device' or 'constant'", off=16, fn="k"):
 
 
 def _chk(d, status="validation", msgs=(), exact=True):
-    from airlean.gpucheck import GpuCheck
+    from airlean.gpu.check import GpuCheck
     return GpuCheck(d, status, exact, messages=list(msgs))
 
 
@@ -126,8 +126,8 @@ def test_a_report_naming_another_kernel_is_not_confirmed():
     """A warm validation worker can see a report of its previous replay late (gpucheck
     ValidationWorker): it names that replay's kernel and is not CONFIRMED for this one."""
     from airlean.dispatch import CONFIRMED, SUSPECT
+    from airlean.gpu.check import validation_findings
     from airlean.gpu.runner import GpuResult
-    from airlean.gpucheck import validation_findings
     d = _disp()
 
     def tiers(*msgs):
@@ -229,7 +229,7 @@ def test_bfloat_vector_function_constants_and_extra_stderr_markers():
 
 
 def test_frame_src_follows_line_directives():
-    from airlean.gpucheck import frame_src
+    from airlean.gpu.check import frame_src
     src = "\n".join(["#include <metal_stdlib>", '#line 1 "mlx/kernels/utils.h"', "a", "b", "c",
                      "kernel void k() {", "  x = y[i + 1];", "}"])
     d = _d(src)
@@ -249,8 +249,8 @@ def test_nondeterminism_beside_an_oob_report_is_suspect(monkeypatch):
     """Differing outputs across replays are CONFIRMED race evidence only when validation saw no
     out-of-bounds access in the launch: a stray write can land in an output, and a read past a
     buffer can read bytes that change from run to run."""
-    from airlean import gpucheck
     from airlean.dispatch import CONFIRMED, SUSPECT
+    from airlean.gpu import check as gpucheck
     from airlean.gpu.runner import GpuResult
     d = _disp()
     for op, want in ((None, CONFIRMED), ("load", SUSPECT), ("store", SUSPECT)):
@@ -270,8 +270,8 @@ def test_nondeterminism_beside_an_oob_report_is_suspect(monkeypatch):
 def test_a_failed_validation_job_is_that_launchs_error(monkeypatch):
     """An exception in one validation pool job (a worker thread) is that launch's "error", with
     its message; the other launches keep their results and the stage goes on."""
-    from airlean import gpucheck
     from airlean.dispatch import BufferBinding
+    from airlean.gpu import check as gpucheck
     from airlean.gpu import runner
 
     def validate(self, d, **kw):

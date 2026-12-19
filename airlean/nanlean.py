@@ -2,7 +2,7 @@
 (docs/lean.md, "NaN origin and precision rules").
 
 `nancheck` (`airlean-bin`, lean/Cmd/NanCheck.lean, lean/AIRLean/Nan/) decides, from the observations
-airlean/nan.py and airlean/precision.py collect, which launch of a process image is the NaN/Inf
+airlean/checks/nan.py and airlean/checks/precision.py collect, which launch of a process image is the NaN/Inf
 origin (`origin`), what made a NaN or Inf at an instruction (`birth`) and whether a precision-loss
 site is reported, with its bits and cause (`site`). Python sends one JSON request per line and
 reads one answer per line; floats travel as the integers of their binary64 bits.

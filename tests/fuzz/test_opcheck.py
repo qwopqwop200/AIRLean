@@ -8,8 +8,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import analyze, opcheck, seal
+from airlean import analyze, seal
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.gpu import opcheck
 
 
 def _write_bundle(path: Path, op: str, args_tensors: dict[str, np.ndarray], gpu_out: np.ndarray,

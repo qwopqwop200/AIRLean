@@ -28,7 +28,7 @@ import test_diffexec as T
 from air_ref import air_file
 from air_ref.parse import load_kernel
 
-from airlean import diffexec
+from airlean.gpu import diffexec
 
 LEANDIFF = leandiff.corpus_dir()
 

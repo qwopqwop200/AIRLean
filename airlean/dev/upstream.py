@@ -28,7 +28,7 @@ def _sig(idx, kernel):
 def run(snippet: str, *, head_air: str | None = None, python: str | None = None) -> int:
     import mlx.core as mx
 
-    from airlean.gpucheck import check_dispatches
+    from airlean.gpu.check import check_dispatches
     from airlean.pipeline import AirIndex
     from airlean.record.recorder import record
 

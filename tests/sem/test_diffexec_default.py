@@ -4,8 +4,9 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
-from airlean import analyze, cli, diffexec
+from airlean import analyze, cli
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.gpu import diffexec
 
 
 def _mk_dispatch(kernel: str, seq: int = 0) -> Dispatch:

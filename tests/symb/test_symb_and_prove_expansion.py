@@ -10,8 +10,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import prove
 from airlean.air.compile import compile_metal
+from airlean.checks import prove
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
 from airlean.symb import check_all_threads
 

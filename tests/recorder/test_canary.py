@@ -1,12 +1,13 @@
-"""Per-run canaries (airlean.canary): a run with the GPU on whose
+"""Per-run canaries (airlean.gpu.canary): a run with the GPU on whose
 out-of-bounds canary is not CONFIRMED, or whose racy pair is not DEFINITE, exits 4, never 0."""
 from collections import Counter
 
 import pytest
 
-from airlean import analyze, canary, cli, hazard
+from airlean import analyze, cli, hazard
 from airlean.analyze import Analysis, Coverage
 from airlean.errors import OK, TOOL
+from airlean.gpu import canary
 
 
 def _analyze(monkeypatch, tmp_path, *args):

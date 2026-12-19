@@ -1,10 +1,10 @@
-"""Stage A (airlean.gpucheck): phase 1 hands each validation replay to the workers as it goes,
+"""Stage A (airlean.gpu.check): phase 1 hands each validation replay to the workers as it goes,
 so a long recording never holds the reconstructed inputs of every launch at once (llama.cpp:
 11 GB). GPU-free: the GPU runs are stubbed."""
 from __future__ import annotations
 
-from airlean import gpucheck
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.gpu import check as gpucheck
 from airlean.gpu import runner
 
 
@@ -77,7 +77,8 @@ def test_diffexec_keeps_reconstructed_inputs_of_the_selected_launches_only(monke
     buffers but keeps the reconstructed inputs of the selected ones only."""
     import tracemalloc
 
-    from airlean import analyze, diffexec
+    from airlean import analyze
+    from airlean.gpu import diffexec
     from airlean.hazard import Op, Trace
     size, n = 1 << 20, 8
     monkeypatch.setattr(runner, "run_on_gpu", lambda d, **kw: runner.GpuResult(

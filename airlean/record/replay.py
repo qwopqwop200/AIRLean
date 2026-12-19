@@ -10,7 +10,7 @@ and fills recorded between them applied (or the buffer forgotten when they canno
 writes between encodes are not modelled. Chaining needs the events file and never crosses a
 missing `seq` or event line (a gap in the recording, airlean.record.reader.gaps).
 
-Relation to airlean.gpucheck (stage A), which has its own chained replay: this module is the
+Relation to airlean.gpu.check (stage A), which has its own chained replay: this module is the
 recorder's self-test -- it answers "does replaying a recording reproduce the bytes the library
 produced?" against the completed-command-buffer oracle, and it refuses to run a dispatch whose
 inputs cannot be reconstructed (and forgets everything that dispatch writes), so a 'match' is
@@ -24,7 +24,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from airlean.dispatch import Dispatch
-from airlean.gpucheck import Chained, blits_before, chain_to
+from airlean.gpu.check import Chained, blits_before, chain_to
 from airlean.record.recorder import oracle_buffers, runnable
 
 

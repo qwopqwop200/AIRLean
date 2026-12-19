@@ -76,7 +76,7 @@ the kernel's device stores when every device write is a store of that one type a
 bytes form whole elements (`AirFacts.deviceStoreKind`, `StageD.wholeElements`). Aliasing bindings
 of one MTLBuffer are compared once (`StageD.reportOrder`).
 
-Entry point: `python -m airlean.diffexec <recording.jsonl> [--only KERNEL] [--max N]`.
+Entry point: `python -m airlean.gpu.diffexec <recording.jsonl> [--only KERNEL] [--max N]`.
 """
 from __future__ import annotations
 
@@ -92,9 +92,9 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from . import verdict
-from .dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
-from .errors import ToolError
+from airlean import verdict
+from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
+from airlean.errors import ToolError
 
 KIND = "gpu-interp-mismatch"
 
@@ -265,8 +265,8 @@ def lean_run(ll, d: Dispatch, mode: str = "strict", *, tg_sample="auto",
     `LeanEval.dxViews` writes per allocation, cut to each buffer binding (`setup`'s bindings)."""
     import numpy as np
 
-    from . import leanstageb, sampling
-    from .runopts import SemOptions, SemResult
+    from airlean import leanstageb, sampling
+    from airlean.runopts import SemOptions, SemResult
     opts = opts or DiffOptions()
     t0 = time.time()
     tl = time_limit if time_limit is not None else opts.full_time
@@ -369,7 +369,7 @@ class DiffResult:
 
 
 def _gpu_runs(d: Dispatch, code: str, n: int, opts: DiffOptions):
-    from .gpu.runner import run_on_gpu
+    from airlean.gpu.runner import run_on_gpu
     outs = []
     for _ in range(max(1, n)):
         g = run_on_gpu(d, code=code, timeout_s=opts.gpu_timeout, isolate=opts.isolate)
@@ -392,7 +392,7 @@ def gpu_view_of_dispatch(d: Dispatch, ll) -> Dispatch:
         return d
     from pathlib import Path
 
-    from .gpucheck import applied_fixups
+    from airlean.gpu.check import applied_fixups
     kept = applied_fixups(fx, Path(ll).read_text(), d.kernel)
     if kept is None or len(kept) == len(fx):    # None: Lean cannot read it, nor run it (skipped)
         return d
@@ -468,7 +468,7 @@ class _StageD:
 def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> DiffResult:
     """Compare one dispatch's GPU result with the reference run's (see module docstring). Python
     makes the runs verdictcheck's answers ask for; verdictcheck compares and decides (`_StageD`)."""
-    from .pipeline import code_id, ll_for_dispatch
+    from airlean.pipeline import code_id, ll_for_dispatch
     opts = opts or DiffOptions()
     t0 = time.time()
     res = DiffResult(d, "skipped")
@@ -477,7 +477,7 @@ def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> D
         res.status, res.reason, res.elapsed = status, reason, time.time() - t0
         return res
 
-    from .dispatch import not_interpreted
+    from airlean.dispatch import not_interpreted
     if not_interpreted(d.origin or ""):
         return done("skipped", "pipeline not modelled")
     if d.dispatch_kind not in ("threads", "threadgroups"):
@@ -489,7 +489,7 @@ def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> D
     dg = gpu_view_of_dispatch(d, ll)
 
     # ---- (a) the reference run (Lean), strict classification
-    from .leanexe import Mismatch
+    from airlean.leanexe import Mismatch
     try:
         A = lean_run(ll, d, "strict", time_limit=opts.time_limit, opts=opts)
     except (ToolError, Mismatch):
@@ -681,8 +681,8 @@ def _decided(dec: dict) -> dict:
 
 def _arg_name(ll, kernel, idx) -> str:
     """The name of the buffer argument at [[buffer(idx)]] (Lean reads it), or ""."""
-    from . import airinfo
-    from .errors import Unsupported
+    from airlean import airinfo
+    from airlean.errors import Unsupported
     try:
         a = airinfo.buffer_arg(airinfo.kernel(ll, kernel), idx)
     except Unsupported:
@@ -729,7 +729,7 @@ def diff_recording(path, *, only=None, max_n: int | None = None, per_kernel: int
     only = set(only) if only else None
     source = iter_recording(path, only)
     if chain:
-        from .dispatch import load_jsonl
+        from airlean.dispatch import load_jsonl
         source = [d for d in load_jsonl(str(path)) if not only or d.kernel in only]
     return diff_dispatches(source, max_n=max_n, per_kernel=per_kernel, opts=opts,
                            exact_only=exact_only, chain=chain, progress=progress, rec=path)
@@ -740,15 +740,15 @@ def diff_dispatches(source, *, max_n: int | None = None, per_kernel: int = 1,
                     progress=None, rec=None, deadline: float | None = None) -> list:
     """diff_recording over dispatches already in memory (used by `airlean analyze/check
     --diffexec`). With `chain`, invalid snapshots are first reconstructed by chained GPU replay."""
-    from .analyze import _inputs_exact
-    from .pipeline import code_id, launch_signature
+    from airlean.analyze import _inputs_exact
+    from airlean.pipeline import code_id, launch_signature
     opts = opts or DiffOptions()
     seen_sig, per = set(), {}
     out = []
     compared = 0
     if chain:
-        from .analyze import recording_events
-        from .gpucheck import check_dispatches, with_reconstructed_inputs
+        from airlean.analyze import recording_events
+        from airlean.gpu.check import check_dispatches, with_reconstructed_inputs
         chks = check_dispatches(list(source), validate=False, plain_isolate=opts.isolate,
                                 dedupe=False, keep_outputs=False, events=recording_events(rec))
         source = (with_reconstructed_inputs(c.dispatch, c) for c in chks)
@@ -806,7 +806,7 @@ def _print_result(r: DiffResult, fh=sys.stdout):
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(
-        prog="python -m airlean.diffexec",
+        prog="python -m airlean.gpu.diffexec",
         description="Interpreter-vs-GPU differential execution of recorded dispatches "
                     "(finding kind gpu-interp-mismatch).")
     ap.add_argument("recording", nargs="+")
@@ -829,7 +829,7 @@ def main(argv=None) -> int:
     opts = DiffOptions(gpu_runs=a.gpu_runs, time_limit=a.time_limit, full_time=a.full_time,
                        mc_runs=a.mc_runs, isolate=a.isolate)
     totals = dict(compared=0, skipped=0, error=0, confirmed=0, suspect=0)
-    from .errors import TOOL, ToolError
+    from airlean.errors import TOOL, ToolError
     try:
         with open(a.out, "a") if a.out else contextlib.nullcontext() as fo:
             for rec in a.recording:
@@ -846,7 +846,7 @@ def main(argv=None) -> int:
                 diff_recording(rec, only=a.only, max_n=a.max, per_kernel=a.per_kernel, opts=opts,
                                exact_only=not a.allow_inexact, chain=a.chain, progress=prog)
     except ToolError as e:
-        print(f"airlean.diffexec: tool failure: {e}", file=sys.stderr)
+        print(f"airlean.gpu.diffexec: tool failure: {e}", file=sys.stderr)
         return TOOL
     print("summary: " + ", ".join(f"{k} {v}" for k, v in totals.items()))
     return 1 if totals["confirmed"] else 0

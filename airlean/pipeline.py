@@ -237,7 +237,7 @@ def owner(d: Dispatch) -> str:
     if d.source:
         if d.kernel.startswith("custom_kernel_"):          # MLX names them custom_kernel_<name>
             return "your kernel (mx.fast.metal_kernel)"
-        if d.origin.startswith("airlean kernel "):        # airlean.kernel.build_dispatch
+        if d.origin.startswith("airlean kernel "):        # airlean.checks.kernel.build_dispatch
             return "your kernel"
         if d.kernel.startswith("generated_kernel"):        # Inductor's MPS backend
             return "generated code (torch.compile)"

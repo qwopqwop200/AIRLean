@@ -3,7 +3,7 @@
 AIRLean checks the kernels you write with MLX's `mx.fast.metal_kernel` and PyTorch's
 `torch.mps.compile_shader` the same way as a library's kernels: run the program that launches
 them under `airlean check`. Nothing in the program changes. `airlean kernel` checks a kernel
-without a program, and `airlean.kernel` checks one call from Python (below).
+without a program, and `airlean.checks.kernel` checks one call from Python (below).
 
 The programs below are in [examples/](../examples/), each with a fixed twin that gives no
 findings. `tests/targets/test_examples.py` runs them all on the GPU and checks their findings against
@@ -134,16 +134,16 @@ prints `no findings in 1 of 1 launches` and exits 0.
 
 ## One call from Python
 
-`airlean.kernel.metal_kernel` and `airlean.kernel.compile_shader` stand in for
+`airlean.checks.kernel.metal_kernel` and `airlean.checks.kernel.compile_shader` stand in for
 `mx.fast.metal_kernel` and `torch.mps.compile_shader`. The kernels run as usual; `check()`
 runs one call again in a new process under `airlean check` and returns its findings
 document ([usage.md](usage.md#findings-document)):
 
 ```python
-import airlean.kernel
+import airlean.checks.kernel
 import mlx.core as mx
 
-kernel = airlean.kernel.metal_kernel(name="diff", input_names=["inp"], output_names=["out"],
+kernel = airlean.checks.kernel.metal_kernel(name="diff", input_names=["inp"], output_names=["out"],
                                      source=source)
 x = mx.arange(4096, dtype=mx.float32)
 doc = kernel.check(inputs=[x], grid=(4096, 1, 1), threadgroup=(256, 1, 1),
@@ -152,7 +152,7 @@ assert doc["exit_code"] == 0, [f["message"] for f in doc["findings"]]
 ```
 
 ```python
-lib = airlean.kernel.compile_shader(source)
+lib = airlean.checks.kernel.compile_shader(source)
 lib.diff(y, x)                      # runs as torch.mps.compile_shader's would
 doc = lib.check("diff", y, x)       # the same call, checked
 ```

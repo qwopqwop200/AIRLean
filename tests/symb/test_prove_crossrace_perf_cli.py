@@ -20,7 +20,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import prove
+from airlean.checks import prove
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 
@@ -450,7 +450,7 @@ kernel void add_k(
     r = prove.prove(src, spec, cert=cert_dir, defines=["KVAL=2"])
     assert r["status"] == "proved", r
     manifest = json.loads((cert_dir / "manifest.json").read_text())
-    assert manifest["schema"] == "airlean.prove.cert/v1"
+    assert manifest["schema"] == "airlean.checks.prove.cert/v1"
     assert manifest["defines"] == {"KVAL": "2"}
     assert "spec_sha256" in manifest and "air_sha256" in manifest and "source_sha256" in manifest
 

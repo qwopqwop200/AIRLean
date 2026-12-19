@@ -1,4 +1,4 @@
-"""Shadow-precision mode (airlean/precision.py) on handwritten AIR: planted
+"""Shadow-precision mode (airlean/checks/precision.py) on handwritten AIR: planted
 losses and their clean twins, searched by the Lean evaluator (`leaneval --precision`). The
 helpers of the former Python search (tests/nan_search_reference.py, the reference of
 tests/lean/test_lean_nan_search.py) are checked here too."""
@@ -12,8 +12,8 @@ from air_ref.parse import parse_module
 from nan_search_reference import MAX_BITS, Approx, _shadow, loses, lost
 from test_sem_ir import DL
 
+from airlean.checks.precision import shadow_run
 from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
-from airlean.precision import shadow_run
 
 HDR = "define void @k(float addrspace(1)* %out, float addrspace(1)* %in, i32 %gid) {\n"
 MD = """

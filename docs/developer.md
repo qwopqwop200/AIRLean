@@ -237,7 +237,7 @@ python -m airlean.fuzz.large_stride --list                       # probes, strid
 
 `--oracle large-stride` (`airlean/fuzz/large_stride.py` for MLX, `large_stride_torch.py` for
 PyTorch MPS) confirms 32-bit index overflows on the GPU instead of leaving them as static
-SUSPECT reports of `python -m airlean.overflow` ([analyses.md#overflow](analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow)). Each probe builds
+SUSPECT reports of `python -m airlean.checks.overflow` ([analyses.md#overflow](analyses.md#static-32-bit-address-overflow-analysis-airleanchecksoverflow)). Each probe builds
 a view of a 2-4.4 GiB zero buffer whose row, sequence, head or batch stride L is chosen from the
 kernel's tile shape: the largest in-tile or per-step offset `mult * L` passes INT32_MAX or
 UINT32_MAX by a few elements, while the paired control stride is the largest one whose offsets

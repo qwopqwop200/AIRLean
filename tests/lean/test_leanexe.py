@@ -302,7 +302,7 @@ def test_run_rejects_stale_managed_executable(tree, monkeypatch):
 
 def test_all_lean_spawn_sites_set_abort_on_panic():
     """Every Lean subprocess spawn site sets LEAN_ABORT_ON_PANIC=1 so panics never exit 0."""
-    for rel in ("airlean/leanexe.py", "airlean/leanstageb.py", "airlean/verify.py", "airlean/prove.py"):
+    for rel in ("airlean/leanexe.py", "airlean/leanstageb.py", "airlean/verify.py", "airlean/checks/prove.py"):
         src = (REPO / rel).read_text()
         assert "LEAN_ABORT_ON_PANIC" in src, f"{rel} must set LEAN_ABORT_ON_PANIC=1"
 
@@ -324,8 +324,8 @@ def test_tool_error_and_mismatch_propagate_in_opcheck(tmp_path, monkeypatch):
 
     import numpy as np
 
-    from airlean import opcheck
     from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.gpu import opcheck
 
     bundle = tmp_path / "b.zip"
     with zipfile.ZipFile(bundle, "w") as zf:

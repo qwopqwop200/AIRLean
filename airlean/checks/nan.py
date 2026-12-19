@@ -46,7 +46,7 @@ import json
 from collections.abc import Callable
 from pathlib import Path
 
-from .dispatch import Dispatch
+from airlean.dispatch import Dispatch
 
 FLOATS = ("float", "half", "bfloat", "fp8_e4m3", "fp8_e5m2", "fp8_ue8m0", "fp4_e2m1")     # float & OCP packed-float formats
 INT, PARAM = "int", "param"
@@ -82,7 +82,7 @@ def count(kind: str, raw: bytes, changed_from: bytes | None = None) -> tuple:
     differ from it. Lean counts (nancheck `nonfinite`, lean/AIRLean/Nan/Count.lean)."""
     import tempfile
 
-    from . import nanlean
+    from airlean import nanlean
     with tempfile.TemporaryDirectory(prefix="airlean-nan-") as tmp:
         files = []
         for name, x in (("data", raw), ("before", changed_from)):
@@ -168,9 +168,9 @@ class _After:
 
 def _types(d: Dispatch, cache: dict) -> dict | None:
     """binding_kinds of d's kernel from its AIR (cached by code); None without AIR."""
-    from . import airinfo
-    from .errors import ToolError
-    from .pipeline import code_id, linked_ll_for_dispatch
+    from airlean import airinfo
+    from airlean.errors import ToolError
+    from airlean.pipeline import code_id, linked_ll_for_dispatch
     k = (code_id(d), d.kernel)
     if k not in cache:
         try:
@@ -212,7 +212,7 @@ def _origin(images: list) -> list:
     launches in recording order, each (seq, why not judged or None, observations): {"judged",
     "origin", "first_output", "first_input"}, the last three None or [seq, {"outputs",
     "inputs_bad", "inputs_nan"}]."""
-    from . import nanlean
+    from airlean import nanlean
     return nanlean.ask([{"op": "origin", "launches": [{"seq": s, "skip": k, "binds": o} for s, k, o in ls]}
                         for ls in images])
 
@@ -544,9 +544,8 @@ def dispatch_origin(rec, notes: list | None = None) -> list:
       * lineage: multi-hop compute + blit propagation chain forward from the origin (or first
         output/input when no origin is named).
     Lean decides the rule (airlean.nanlean)."""
+    from airlean.pipeline import apple_air, apple_origin
     from airlean.record.reader import read_without_snapshots
-
-    from .pipeline import apple_air, apple_origin
     ds, full = read_without_snapshots(rec, notes)
     after = _After(rec)
     raw_events = _read_timeline_events(rec)
@@ -624,7 +623,7 @@ def nan_births(d: Dispatch, ll, time_limit: float = 60.0,
     result; cause: `birth_causes`). The run stops after 8 distinct lines. A birth IEEE
     arithmetic cannot make is appended to failures; a launch Lean cannot take gives no births
     and a note."""
-    from . import nanlean
+    from airlean import nanlean
     try:
         r = nanlean.observe(ll, d, "births", "all", time_limit=time_limit)
     except nanlean.NotRun as e:
@@ -645,7 +644,7 @@ def birth_causes(births: list, failures: list) -> None:
     "division by zero", "remainder by zero", "square root of a negative", "overflow", or ""
     when the IEEE facts say nothing (another intrinsic); a birth IEEE arithmetic cannot make
     (cause None) is a tool failure: the evaluator's result is wrong."""
-    from . import nanlean
+    from airlean import nanlean
     reqs = [{"op": "birth", "inst": b["inst"], "callee": b["callee"], "kind": b["kind"],
              "fast": bool(b.get("fast", False)), "ftz": True,
              "operands": [[nanlean.bits(x) for x in _lanes(v)] for v in b["operands"]],
@@ -661,9 +660,8 @@ def birth_causes(births: list, failures: list) -> None:
 # =========================================================================== report
 
 def _owner_and_site(d: Dispatch) -> str:
+    from airlean.pipeline import owner
     from airlean.record.reader import python_site
-
-    from .pipeline import owner
     site = python_site((d.extra or {}).get("python"))
     return f" [{owner(d)}]" + (f"\n  python: {site}" if site else "")
 
@@ -728,9 +726,8 @@ def report_lines(res: list, instr: bool = False, failures: list | None = None) -
 
 def _instr_lines(d: Dispatch, failures: list | None = None) -> list:
     """The lines of nan_births for dispatch d (with its snapshots)."""
+    from airlean.pipeline import source_place
     from airlean.report.explain import fmt_value, ll_text, load_air
-
-    from .pipeline import source_place
     try:
         ll = load_air(d)
     except Exception as e:  # noqa: BLE001
@@ -767,9 +764,9 @@ def cmd_nan_origin(a) -> int:
     import subprocess
     import sys
 
-    from .cli import check_program, new_check_recording, program_status, tidy
-    from .errors import UsageError
-    from .record.recorder import record
+    from airlean.cli import check_program, new_check_recording, program_status, tidy
+    from airlean.errors import UsageError
+    from airlean.record.recorder import record
     words = ([a.input] if a.input else []) + list(a.cmd or [])
     rec = None
     if words and words[0].endswith(".jsonl") and len(words[0].split()) == 1:

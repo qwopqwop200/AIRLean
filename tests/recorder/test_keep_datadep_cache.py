@@ -10,7 +10,7 @@ import pytest
 
 from airlean import analyze, cache, covcheck
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.gpucheck import GpuCheck
+from airlean.gpu.check import GpuCheck
 from airlean.pipeline import ll_for_dispatch
 
 GATHER_SRC = r"""
@@ -124,7 +124,7 @@ def test_stage_a_keep_preserves_reconstructed_inputs_for_data_dep_splits(monkeyp
             out.append(chk)
         return out
 
-    monkeypatch.setattr("airlean.gpucheck.check_dispatches", fake_check)
+    monkeypatch.setattr("airlean.gpu.check.check_dispatches", fake_check)
 
     # Buggy pair: launch 0 valid, launch 1 OOB (both initially missing input 0)
     a_bug = analyze.analyze_dispatches(

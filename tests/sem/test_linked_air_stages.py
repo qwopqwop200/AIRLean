@@ -8,8 +8,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import nan, overflow
 from airlean.analyze import analyze_dispatches
+from airlean.checks import nan, overflow
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
 from airlean.pipeline import linked_ll_for_dispatch
 from airlean.report import explain
