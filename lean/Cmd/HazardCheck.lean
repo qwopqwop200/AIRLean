@@ -16,6 +16,8 @@ import AIRLean.Hazard.HazardBindRead
 import AIRLean.Hazard.HazardAirFile
 import AIRLean.Verdict.Seal
 
+namespace AIRLean.Cmd.HazardCheck
+
 /-!
 `lake exe hazardcheck`: the inter-dispatch decider. Reads one JSON object per
 line on stdin (one process's trace and the questions about it) and writes one per line.
@@ -544,3 +546,5 @@ partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.F
 def main : IO UInt32 := do
   loop (← AIRLean.HazardBindRead.Cache.new) (← IO.getStdin) (← IO.getStdout)
   return 0
+
+end AIRLean.Cmd.HazardCheck

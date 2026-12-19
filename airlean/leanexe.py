@@ -72,6 +72,67 @@ EXES = {
     "proveCheck": "airlean prove",
 }
 
+PROD_BIN = "airlean-bin"
+TEST_BIN = "airlean-test"
+_PROD_TOOLS = frozenset(EXES)
+TEST_EXES = (
+    "accesscheck", "evaltest", "memcheck", "recread", "intcheck",
+    "boundsgen", "airparse", "grouptest", "floatcheck", "shadowcheck", "symbenum",
+)
+_TEST_TOOLS = frozenset(TEST_EXES)
+
+
+def host_bin(name: str) -> str:
+    """Multicall binary name hosting `name` (`airlean-bin` for production tools, `airlean-test`
+    for test-only helpers, or `name` itself for standalone/test binaries)."""
+    if name in _PROD_TOOLS:
+        return PROD_BIN
+    if name in _TEST_TOOLS:
+        return TEST_BIN
+    return name
+
+
+def shim_text(name: str) -> str:
+    """Deterministic POSIX shell shim forwarding `BIN/<name>` to its multicall host binary."""
+    host = host_bin(name)
+    return f'#!/bin/sh\nexec "$(dirname "$0")/{host}" {name} "$@"\n'
+
+
+def ensure_shims(bin_dir: Path | None = None, names=None) -> None:
+    """Ensure tiny executable shims exist in `bin_dir` for multicall subcommands whose host
+    binary is present (replaces any legacy standalone binaries and keeps `BIN/<name>` runnable)."""
+    bdir = BIN if bin_dir is None else Path(bin_dir)
+    want = (*_PROD_TOOLS, *_TEST_TOOLS) if names is None else tuple(names)
+    for name in want:
+        host = host_bin(name)
+        if host == name or not (bdir / host).is_file():
+            continue
+        p = bdir / name
+        text = shim_text(name)
+        try:
+            if p.is_file() and p.stat().st_size == len(text) and p.read_text(encoding="utf-8") == text:
+                continue
+        except (OSError, UnicodeDecodeError):
+            pass
+        tmp = p.with_name(f".{name}.{os.getpid()}.shim")
+        try:
+            tmp.write_text(text, encoding="utf-8")
+            tmp.chmod(0o755)
+            tmp.replace(p)
+        except OSError:
+            try:
+                tmp.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
+def cmd(name: str, *args) -> tuple[str, ...]:
+    """Direct argv invoking Lean tool `name` via its multicall host binary (zero shell hop)."""
+    host = host_bin(name)
+    if host != name:
+        return (str(BIN / host), name, *map(str, args))
+    return (str(BIN / name), *map(str, args))
+
 
 class LeanError(RuntimeError):
     """A Lean executable failed: it crashed, timed out or answered the wrong number of lines.
@@ -225,34 +286,39 @@ def stale(name: str) -> str:
             f"prebuilt wheels require macOS 15+ Apple silicon macosx_15_0_arm64, or clone the source "
             f"checkout and run `airlean setup --lean`)"
         )
-    exe = path(name)
+    host = host_bin(name)
+    exe = path(host)
     try:
         st = exe.stat()
     except OSError:
         return f"no {name}"
-    memo = (exe, st.st_size, st.st_mtime_ns)
+    memo = (host, exe, st.st_size, st.st_mtime_ns)
     if BUNDLED:
-        stamp = exe.with_name(name + ".airlean")
+        stamp = exe.with_name(host + ".airlean")
         shared = exe.parent.parent / "lib" / SHARED
         try:
             st_stamp = stamp.stat()
             st_sh = shared.stat()
-            bmemo = (exe, st.st_size, st.st_mtime_ns,
+            bmemo = (host, exe, st.st_size, st.st_mtime_ns,
                      st_stamp.st_size, st_stamp.st_mtime_ns,
                      st_sh.st_size, st_sh.st_mtime_ns, sources_hash())
         except OSError:
             bmemo = None
         if bmemo is not None and bmemo in _said:
-            return _said[bmemo]
-        expected = bundle_stamp(exe)
-        ans = "" if (expected and _read(stamp) == expected) else \
-            f"{name} is stale: not built from the installed Lean sources"
-        if bmemo is not None:
-            _said[bmemo] = ans
-        return ans
+            ans = _said[bmemo]
+        else:
+            expected = bundle_stamp(exe)
+            ans = "" if (expected and _read(stamp) == expected) else \
+                "{name} is stale: not built from the installed Lean sources"
+            if bmemo is not None:
+                _said[bmemo] = ans
+        return ans.format(name=name) if ans else ""
     if memo not in _said:
-        _said[memo] = _stale(name, exe, f"{sources_hash()} {st.st_size} {st.st_mtime_ns}\n")
-    return _said[memo]
+        _said[memo] = _stale(host, exe, f"{sources_hash()} {st.st_size} {st.st_mtime_ns}\n")
+    ans = _said[memo]
+    if not ans and host != name:
+        ensure_shims(BIN, (name,))
+    return ans.replace(f"{host} ", f"{name} ", 1) if ans else ""
 
 
 def bundle_stamp(exe: Path) -> str:
@@ -306,12 +372,26 @@ def require(name: str, what: str) -> Path:
 
 
 def build(targets=("AIRLean", *EXES), **kw) -> subprocess.CompletedProcess:
-    """`lake build` of the proofs and every executable (`airlean setup --lean`); kw: of
-    subprocess.run."""
+    """`lake build` of the proofs and every executable (`airlean setup --lean`); maps multicall
+    subcommand names to their host binary (`airlean-bin` / `airlean-test`) and refreshes shims."""
     lk = lake()
     if lk is None:
         raise ToolError("`lake` not found; install elan: https://github.com/leanprover/elan")
-    return subprocess.run([lk, "build", *targets], cwd=LEAN, **kw)
+    mapped: list[str] = []
+    for t in targets:
+        ht = host_bin(t)
+        if ht not in mapped:
+            mapped.append(ht)
+    r = subprocess.run([lk, "build", *mapped], cwd=LEAN, **kw)
+    if r.returncode == 0:
+        shim_names = []
+        if PROD_BIN in mapped:
+            shim_names.extend(_PROD_TOOLS)
+        if TEST_BIN in mapped:
+            shim_names.extend(_TEST_TOOLS)
+        if shim_names:
+            ensure_shims(BIN, shim_names)
+    return r
 
 
 # --------------------------------------------------------------------------- running
@@ -408,10 +488,18 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
         return []
     from . import sandbox
     if isinstance(exe, str):
-        exe = require(exe, f"`{exe}`") if exe in EXES else path(exe)
-    elif isinstance(exe, Path) and exe.name in EXES and exe == path(exe.name):
-        require(exe.name, f"`{exe.name}`")
-    argv = (str(exe), *map(str, args))
+        label = exe
+        exe_p = require(exe, f"`{exe}`") if exe in EXES else path(exe)
+        argv = cmd(exe, *args) if host_bin(exe) != exe else (str(exe_p), *map(str, args))
+    else:
+        exe_p = Path(exe)
+        label = exe_p.name
+        if exe_p.name in EXES and exe_p == path(exe_p.name):
+            require(exe_p.name, f"`{exe_p.name}`")
+        if exe_p.parent == BIN and host_bin(exe_p.name) != exe_p.name:
+            argv = cmd(exe_p.name, *args)
+        else:
+            argv = (str(exe_p), *map(str, args))
     untrusted = sandbox.untrusted()
     if untrusted:
         timeout = sandbox.TIMEOUT if timeout is None else min(timeout, sandbox.TIMEOUT)
@@ -426,7 +514,7 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
             return p.ask(data, len(requests), timeout)
         except LeanError as e:
             _stop(key, p)
-            raise LeanError(f"{exe.name}: {e}") from None
+            raise LeanError(f"{label}: {e}") from None
         except BaseException:
             _stop(key, p)
             raise

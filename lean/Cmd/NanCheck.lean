@@ -4,6 +4,8 @@ import AIRLean.Nan.Origin
 import AIRLean.Nan.Precision
 import AIRLean.Nan.Count
 
+namespace AIRLean.Cmd.NanCheck
+
 /-!
 `lake exe nancheck`: the NaN-origin and shadow-precision rules for
 `airlean/nanlean.py`. Input: one JSON object per line; output: one JSON object per line, in
@@ -211,3 +213,5 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
 def main : IO UInt32 := do
   loop (← IO.getStdin) (← IO.getStdout)
   return 0
+
+end AIRLean.Cmd.NanCheck

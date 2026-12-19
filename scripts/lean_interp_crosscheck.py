@@ -276,19 +276,19 @@ def golden_cases() -> list[tuple[str, str, list[str]]]:
 
 def _run_compiled(exe: str, payload: str, timeout: float,
                   *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
-    bin_path = BIN_DIR / exe
+    bin_path = BIN_DIR / "airlean-bin"
     if not bin_path.exists():
         raise RuntimeError(f"missing compiled binary: {bin_path}")
-    argv = [str(bin_path), *(extra_args or ())]
+    argv = [str(bin_path), exe, *(extra_args or ())]
     p = subprocess.run(argv, input=payload, capture_output=True, text=True, timeout=timeout)
     if not allow_nonzero and p.returncode != 0:
         raise RuntimeError(f"{exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
     return p.stdout.splitlines()
 
 
-def _run_interpreted(root_lean: str, payload: str, timeout: float,
+def _run_interpreted(exe: str, payload: str, timeout: float,
                      *, extra_args: list[str] | None = None, allow_nonzero: bool = False) -> list[str]:
-    argv = ["lake", "env", "lean", "--run", root_lean, *(extra_args or ())]
+    argv = ["lake", "env", "lean", "--run", "AirleanBin.lean", exe, *(extra_args or ())]
     p = subprocess.run(
         argv,
         cwd=LEAN_DIR,
@@ -298,7 +298,7 @@ def _run_interpreted(root_lean: str, payload: str, timeout: float,
         timeout=timeout,
     )
     if not allow_nonzero and p.returncode != 0:
-        raise RuntimeError(f"lean --run {root_lean} failed (exit {p.returncode}): {p.stderr[-500:]}")
+        raise RuntimeError(f"lean --run AirleanBin.lean {exe} failed (exit {p.returncode}): {p.stderr[-500:]}")
     return p.stdout.splitlines()
 
 
@@ -341,7 +341,7 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
         # 1. symbcheck formula mode
         formula_payload = "var 8 x\neq 1 0 0\ngoal 1\nvar 8 x\neq 1 0 #1\ngoal 1\n"
         comp = _run_compiled("symbcheck", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
-        interp = _run_interpreted("SymbCheck.lean", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
+        interp = _run_interpreted("symbcheck", formula_payload, timeout=timeout, extra_args=[*cargs, "--timeout", "5"])
         if len(comp) != len(interp) or len(comp) != 2:
             mismatches.append(f"symbcheck(formula): line count mismatch (compiled {len(comp)}, interp {len(interp)})")
         else:
@@ -364,7 +364,7 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
             "kind": "oob-write", "line": 9, "fuel": 200,
         }) + "\n"
         comp = _run_compiled("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
-        interp = _run_interpreted("SymbCheck.lean", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
+        interp = _run_interpreted("symbcheck", air_req, timeout=timeout, extra_args=["--air", *cargs, "--timeout", "5"])
         total += 1
         if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
             mismatches.append(f"symbcheck(--air) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
@@ -389,7 +389,7 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
             cp = tmp / f"{label}.cert.json"
             cp.write_text(json.dumps(cert))
             comp = _run_compiled("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
-            interp = _run_interpreted("AirCheck.lean", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
+            interp = _run_interpreted("airlean-check", "", timeout=timeout, extra_args=[str(cp)], allow_nonzero=True)
             total += 1
             if comp != interp or not comp:
                 mismatches.append(f"airlean-check({label}) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
@@ -398,7 +398,7 @@ def _compare_cli_deciders(timeout: float) -> tuple[int, list[str]]:
         for label, ll_p in (("proved", clean_ll), ("refuted", buggy_ll)):
             args = [str(spec_p), str(ll_p), *cargs, "--timeout", "10", "--samples", "4", "--seed", "1"]
             comp = _run_compiled("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
-            interp = _run_interpreted("ProveCheck.lean", "", timeout=timeout, extra_args=args, allow_nonzero=True)
+            interp = _run_interpreted("proveCheck", "", timeout=timeout, extra_args=args, allow_nonzero=True)
             total += 1
             if len(comp) != 1 or len(interp) != 1 or not _equal_line(comp[0], interp[0]):
                 mismatches.append(f"proveCheck({label}) mismatch:\n  compiled:    {comp}\n  interpreted: {interp}")
@@ -417,10 +417,10 @@ def compare_deciders(
     run_cli = (cases is None) if include_cli is None else include_cli
     total = 0
     mismatches: list[str] = []
-    for exe, root_lean, lines in suite:
+    for exe, _root_lean, lines in suite:
         payload = "\n".join(lines) + "\n"
         comp = _run_compiled(exe, payload, timeout=timeout)
-        interp = _run_interpreted(root_lean, payload, timeout=timeout)
+        interp = _run_interpreted(exe, payload, timeout=timeout)
         if len(comp) != len(interp) or len(comp) != len(lines):
             mismatches.append(
                 f"{exe}: line count mismatch (expected {len(lines)}, compiled {len(comp)}, interp {len(interp)})"

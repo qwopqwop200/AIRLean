@@ -1,5 +1,7 @@
 import AIRLean.Sem.Eval
 
+namespace AIRLean.Cmd.EvalTest
+
 /-!
 `lake exe evaltest`: the single-thread evaluator (`AIRLean.Sem.Eval`) on hand-built programs,
 with stub primitives (i32 `add sub mul`, `icmp`, and a memory of 4-byte cells). Prints
@@ -427,3 +429,5 @@ def main (args : List String) : IO UInt32 := do
         bad := bad + 1
     IO.println s!"passed {all.length - bad} failed {bad}"
     return if bad == 0 then 0 else 1
+
+end AIRLean.Cmd.EvalTest

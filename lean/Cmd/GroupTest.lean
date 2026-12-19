@@ -2,6 +2,8 @@ import Std.Data.HashMap
 import AIRLean.Sem.Group
 import AIRLean.Sem.GroupEval
 
+namespace AIRLean.Cmd.GroupTest
+
 /-!
 `lake exe grouptest`: tests of the threadgroup scheduler (`AIRLean.Sem.Group`) with stub threads,
 driven by `tests/test_lean_group.py`.
@@ -603,3 +605,5 @@ def main (args : List String) : IO UInt32 := do
   | ["coll"] => collLoop (← IO.getStdin) (← IO.getStdout); return 0
   | ["fcoll"] => fcollLoop (← IO.getStdin) (← IO.getStdout); return 0
   | _ => IO.eprintln "usage: grouptest check | eval | table NAME | coll | fcoll"; return 2
+
+end AIRLean.Cmd.GroupTest

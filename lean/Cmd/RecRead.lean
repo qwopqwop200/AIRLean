@@ -5,6 +5,8 @@ import AIRLean.Rec.Signature
 import AIRLean.Rec.Api
 import AIRLean.Rec.Observe
 
+namespace AIRLean.Cmd.RecRead
+
 /-!
 `lake exe recread`: the recording reader of `AIRLean.Rec`, driven in batch by
 `tests/test_lean_rec.py` to compare it with `airlean/recording.py`.
@@ -198,3 +200,5 @@ def main (args : List String) : IO UInt32 := do
     return 2
   out.flush
   return 0
+
+end AIRLean.Cmd.RecRead

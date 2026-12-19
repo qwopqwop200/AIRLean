@@ -1,5 +1,7 @@
 import AIRLean.Symb.Enum
 
+namespace AIRLean.Cmd.SymbEnum
+
 /-!
 `lake exe symbenum [--cadical PATH] [--check-tables]`: replays the solver calls of Python's search
 (`airlean/symb/solver.py`) on `AIRLean.Symb.Search.Solver` (`Symb/Enum.lean`), for the
@@ -111,3 +113,5 @@ def main (args : List String) : IO UInt32 := do
         st := { st with tab, terms := st.terms.push x, line }
     | _ => throw (IO.userError s!"malformed line: {line}")
   return 0
+
+end AIRLean.Cmd.SymbEnum

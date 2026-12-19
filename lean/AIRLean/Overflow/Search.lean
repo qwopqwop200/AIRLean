@@ -9,7 +9,7 @@ For the accesses the interval analysis (`Overflow/Analyze.lean`) does not prove 
 for a SUSPECT report: launch and argument values for which the byte offset the IR computes
 (`W`, wrapping at the IR's widths) differs from the exact one (`E`, 128-bit) while the exact
 address stays inside a buffer of at most `cap` bytes, under the kernel's own path and loop
-conditions and the realism assumptions of docs/overflow.md; then the smallest such buffer found
+conditions and the realism assumptions of docs/analyses.md; then the smallest such buffer found
 by coordinate descent, the operation that wrapped first and the other products that can wrap.
 
 This is the search `airlean/overflow.py` ran in Python until 2026-12-15, step for step (the

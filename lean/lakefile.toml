@@ -1,103 +1,21 @@
 name = "AIRLean"
 version = "1.0.0"
 leanOptions = { autoImplicit = false }
-# the proofs and every executable AIRLean runs (airlean.leanexe.EXES; tests/test_leanexe.py)
-defaultTargets = ["AIRLean", "verdictcheck", "coveragecheck", "hazardcheck", "nancheck", "apicheck",
-                  "symbcheck", "fuzzcheck", "overflowcheck", "airlean-check", "monitorcheck",
-                  "leaneval", "proveCheck"]
+# the proofs and the production multicall executable (dispatches all 12 airlean.leanexe.EXES)
+defaultTargets = ["AIRLean", "airlean-bin"]
 
 [[lean_lib]]
 name = "AIRLean"
 globs = ["AIRLean.*"]   # the root module AIRLean and every AIRLean.X
 
-[[lean_exe]]
-name = "accesscheck"
-root = "AccessCheck"
+[[lean_lib]]
+name = "Cmd"
+globs = ["Cmd.*"]       # CLI entrypoints bundled into airlean-bin and airlean-test
 
 [[lean_exe]]
-name = "evaltest"
-root = "EvalTest"
+name = "airlean-bin"
+root = "AirleanBin"
 
 [[lean_exe]]
-name = "memcheck"
-root = "MemCheck"
-
-[[lean_exe]]
-name = "recread"
-root = "RecRead"
-
-[[lean_exe]]
-name = "airlean-check"
-root = "AirCheck"
-
-[[lean_exe]]
-name = "apicheck"
-root = "ApiCheck"
-
-[[lean_exe]]
-name = "intcheck"
-root = "IntCheck"
-
-[[lean_exe]]
-name = "symbcheck"
-root = "SymbCheck"
-
-[[lean_exe]]
-name = "proveCheck"
-root = "ProveCheck"
-
-[[lean_exe]]
-name = "verdictcheck"
-root = "VerdictCheck"
-
-[[lean_exe]]
-name = "hazardcheck"
-root = "HazardCheck"
-
-[[lean_exe]]
-name = "boundsgen"
-root = "BoundsGen"
-
-[[lean_exe]]
-name = "fuzzcheck"
-root = "FuzzCheck"
-
-[[lean_exe]]
-name = "airparse"
-root = "AirParse"
-
-[[lean_exe]]
-name = "grouptest"
-root = "GroupTest"
-
-[[lean_exe]]
-name = "floatcheck"
-root = "FloatCheck"
-
-[[lean_exe]]
-name = "shadowcheck"
-root = "ShadowCheck"
-
-[[lean_exe]]
-name = "overflowcheck"
-root = "OverflowCheck"
-
-[[lean_exe]]
-name = "coveragecheck"
-root = "CoverageCheck"
-
-[[lean_exe]]
-name = "monitorcheck"
-root = "MonitorCheck"
-
-[[lean_exe]]
-name = "leaneval"
-root = "LeanEval"
-
-[[lean_exe]]
-name = "nancheck"
-root = "NanCheck"
-
-[[lean_exe]]
-name = "symbenum"
-root = "SymbEnum"
+name = "airlean-test"
+root = "AirleanTest"

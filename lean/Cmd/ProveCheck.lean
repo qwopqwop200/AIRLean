@@ -6,9 +6,11 @@ import Std.Tactic.BVDecide.LRAT.Parser
 import Std.Sat.CNF.Dimacs
 import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 
+namespace AIRLean.Cmd.ProveCheck
+
 /-!
 `lake exe proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N]
-[--cert DIR] [--check-cert DIR] [--max-steps N]`: prove mode (docs/prove.md).
+[--cert DIR] [--check-cert DIR] [--max-steps N]`: prove mode (docs/analyses.md).
 
 Decides whether the kernel of `KERNEL.ll` (AIR text) meets the specification `SPEC` for every
 content of its input buffers under every schedule, in the semantics of `AIRLean.Sem`, and prints
@@ -506,3 +508,5 @@ def main (args : List String) : IO UInt32 := do
     | .error j => j
   IO.println j.compress
   return 0
+
+end AIRLean.Cmd.ProveCheck

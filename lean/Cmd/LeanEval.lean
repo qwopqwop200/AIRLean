@@ -1,5 +1,7 @@
 import AIRLean.Sem.EvalDriver
 
+namespace AIRLean.Cmd.LeanEval
+
 /-!
 Thin CLI entrypoint for `lake exe leaneval`.
 All evaluation, finder, Stage D reference, observation, symbolic search, and parallel-TG
@@ -57,3 +59,5 @@ def main (args : List String) : IO UInt32 := do
     out.putStrLn s!"\{\"case\":{(Json.str path).compress},{body.drop 1}"
     out.flush
   return if failed then 4 else 0
+
+end AIRLean.Cmd.LeanEval

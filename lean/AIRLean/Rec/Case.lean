@@ -6,7 +6,7 @@ import AIRLean.Check.Replay
 /-!
 # The taint monitor's case, built from the launch
 
-`monitorcheck` runs the taint monitor on a case (`docs/leandiff.md`): the kernel, the grid, the
+`monitorcheck` runs the taint monitor on a case (`docs/developer.md`): the kernel, the grid, the
 threadgroups and the memory every binding points into right after the interpreter's setup. This
 module builds that case from the launch itself: the dispatch line of the recording format
 (`Dispatch.to_json`, read by `Rec.parseDispatch`), the parsed AIR and the run's parameters (seed,

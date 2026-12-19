@@ -43,7 +43,7 @@ MONITORED = frozenset({"oob-read", "oob-write", "div-by-zero", "undef-use", "uni
 MAX_BYTES = 128 << 20
 MAX_THREADGROUPS = 256      # threadgroups up to the last witness's
 MAX_STEPS = 50_000_000      # interpreted instructions of a run the monitor covers (leanstageb)
-# the options a case records (docs/leandiff.md); monitorcheck reads ftz (None: the module's)
+# the options a case records (docs/developer.md#differential-tests-of-the-lean-evaluator); monitorcheck reads ftz (None: the module's)
 OPTION_KEYS = ("ftz", "races", "strict_memflags", "report_suspect", "exit_before_barrier",
                "max_records_per_word")
 

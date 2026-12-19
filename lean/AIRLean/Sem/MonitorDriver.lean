@@ -23,7 +23,7 @@ it the tier of each finding of the interpreter's run).
 Input: one directory per line, either a launch (launch.json, `monitorlean.write_launch`: the
 AIR, the dispatch line as the recording writes it, the threadgroups to run, the seed, the step
 budget and the options; `Rec.Case.build` makes the case memory from it as the interpreter's setup
-does) or an `tests/leandiff.py` case (`case.json`, docs/leandiff.md; `tests/test_lean_monitor.py`
+does) or an `tests/leandiff.py` case (`case.json`, docs/developer.md; `tests/test_lean_monitor.py`
 compares the findings and shadow tags with the interpreter's on the committed ones).
 
 `--rcp FILE`: the reciprocal table of the GPU (2^23 signed bytes, `airlean/monitorlean.py` writes
@@ -1049,7 +1049,7 @@ def opsM (L : Layout) (ftz : Bool) (rcp? : Option ByteArray) (math? : Option Mat
   | none => ops L ftz rcp? peers texs zeroOf
 
 /-- The case in `dir`, its files and its module: a launch directory (launch.json: the case is
-built from the launch, `Rec.Case.build`) or a case directory (`case.json`, docs/leandiff.md). -/
+built from the launch, `Rec.Case.build`) or a case directory (`case.json`, docs/developer.md). -/
 def loadCase (dir : System.FilePath) : M (Json × (String → M ByteArray) × Module) := do
   if ← (dir / "launch.json").pathExists then
     let run ← match Json.parse (← IO.FS.readFile (dir / "launch.json")) with

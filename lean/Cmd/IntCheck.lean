@@ -1,5 +1,7 @@
 import AIRLean.Sem.Int
 
+namespace AIRLean.Cmd.IntCheck
+
 /-!
 `lake exe intcheck`: the integer operations of `AIRLean.Sem.Int` in batch, for the differential
 test against the Python interpreter (tests/test_lean_int.py).
@@ -104,3 +106,5 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
 
 def main : IO Unit := do
   loop (← IO.getStdin) (← IO.getStdout)
+
+end AIRLean.Cmd.IntCheck

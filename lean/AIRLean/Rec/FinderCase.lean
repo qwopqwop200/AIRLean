@@ -5,7 +5,7 @@ import AIRLean.Rec.Views
 # The Lean finder's case, built from the launch
 
 `leaneval` (stage B's finder, stage D's reference run, the access sets of the inter-dispatch
-checker, the NaN and precision searches) runs a case of the leandiff format (docs/leandiff.md).
+checker, the NaN and precision searches) runs a case of the leandiff format (docs/developer.md).
 This module builds it from the launch, as `Rec.Case` builds the taint monitor's: the dispatch
 line, the parsed AIR and the run's parameters (launch.json). The memory is `Case.setup`'s
 (`Machine.setup`), in the form `leandiff._case` gave the finder (`stored`, a paged observer):

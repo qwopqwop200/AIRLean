@@ -80,18 +80,24 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
     bad = [why for name in targets if (why := leanexe.stale(name))]
     if bad:
         raise ToolError("; ".join(bad))
+    hosts: list[str] = []
+    for name in targets:
+        h = leanexe.host_bin(name)
+        if h not in hosts:
+            hosts.append(h)
     for p in leanexe._sources(leanexe.LEAN):
         q = dest / "src" / p.relative_to(leanexe.LEAN)
         q.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(p, q)
     (dest / "lib").mkdir(parents=True, exist_ok=True)
-    toolchain, _ = lake_link(targets[0])
+    toolchain, _ = lake_link(hosts[0])
     shutil.copyfile(toolchain / "lib" / "lean" / leanexe.SHARED, dest / "lib" / leanexe.SHARED)
     (dest / "bin").mkdir(parents=True, exist_ok=True)
-    for name in targets:
-        exe = dest / "bin" / name
-        relink(name, exe)
-        (dest / "bin" / f"{name}.airlean").write_text(leanexe.bundle_stamp(exe))
+    for host in hosts:
+        exe = dest / "bin" / host
+        relink(host, exe)
+        (dest / "bin" / f"{host}.airlean").write_text(leanexe.bundle_stamp(exe))
+    leanexe.ensure_shims(dest / "bin", targets)
     cad_src = _cadical_source(toolchain)
     cad_dst = dest / "bin" / "cadical"
     shutil.copyfile(cad_src, cad_dst)
@@ -123,10 +129,13 @@ def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
         bundle(d1, targets)
         bundle(d2, targets)
         hashes: dict[str, str] = {}
+        hosts = list(dict.fromkeys(leanexe.host_bin(n) for n in targets))
+        shims = [n for n in targets if leanexe.host_bin(n) != n]
         rels = (
             [f"lib/{leanexe.SHARED}", "bin/cadical", "bin/cadical.airlean"]
-            + [f"bin/{n}" for n in targets]
-            + [f"bin/{n}.airlean" for n in targets]
+            + [f"bin/{h}" for h in hosts]
+            + [f"bin/{h}.airlean" for h in hosts]
+            + [f"bin/{s}" for s in shims]
             + [str(p.relative_to(d1)) for p in sorted((d1 / "licenses").glob("*"))]
         )
         diffs = []

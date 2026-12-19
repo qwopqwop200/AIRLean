@@ -77,7 +77,7 @@ Untagged pre-1.0 development snapshot on `main` prior to the `1.0.0` release. It
   overflow, barrier divergence) ([docs/usage.md](docs/usage.md)).
 - Launch-configuration checks, the symbolic all-threads stage (`--symbolic`,
   [docs/symbolic.md](docs/analyses.md#symbolic-execution-stage-c-airleansymb)), the static 32-bit address-overflow audit
-  ([docs/overflow.md](docs/overflow.md)) and a differential fuzzer of library APIs against
+  ([docs/overflow.md](docs/analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow)) and a differential fuzzer of library APIs against
   float64 references.
 - `airlean kernel` for one kernel of a `.metal` file or a custom kernel
   ([docs/custom-kernels.md](docs/custom-kernels.md)) and `airlean prove` against a
