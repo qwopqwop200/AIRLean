@@ -28,15 +28,6 @@ DEFAULT_TAG = "mnn"
 # MNN forward type 1 selects MNN_FORWARD_METAL in run_test.out.
 MNN_FORWARD_METAL = "1"
 
-MNN_SUITES: tuple[str, ...] = (
-    "op/convolution",
-    "op/matmul",
-    "op/softmax",
-    "op/binary",
-    "op/unary",
-    "op/pooling",
-)
-
 _KERNEL_FAMILIES: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("conv", ("conv", "winograd", "depthwise", "im2col")),
     ("matmul", ("matmul", "gemm", "sgemm", "hgemm", "linear")),

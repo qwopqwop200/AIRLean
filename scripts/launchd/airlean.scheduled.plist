@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <!--
-  Template of the launchd job for scripts/scheduled.py (docs/scheduled.md). Replace @REPO@ with the
-  checkout and @HOME@ with your home folder, then install it by hand as docs/scheduled.md says.
+  Template of the launchd job for scripts/scheduled.py (scripts/README.md). Replace @REPO@ with the
+  checkout and @HOME@ with your home folder, then install it by hand as scripts/README.md says.
   Nothing in AIRLean installs or loads it.
 -->
 <plist version="1.0">

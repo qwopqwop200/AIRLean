@@ -85,11 +85,6 @@ def _u32_buf(idx: int, vals: Sequence[int], bid: str) -> BufferBinding:
     return BufferBinding(index=idx, length=len(raw), buffer_id=bid, data=raw, data_valid=True)
 
 
-def _i32_buf(idx: int, vals: Sequence[int], bid: str) -> BufferBinding:
-    raw = struct.pack(f"<{len(vals)}i", *vals)
-    return BufferBinding(index=idx, length=len(raw), buffer_id=bid, data=raw, data_valid=True)
-
-
 def _f32_buf(idx: int, vals: Sequence[float], bid: str) -> BufferBinding:
     raw = struct.pack(f"<{len(vals)}f", *vals)
     return BufferBinding(index=idx, length=len(raw), buffer_id=bid, data=raw, data_valid=True)

@@ -111,6 +111,34 @@ def uniquify_kernel_names(ds: list) -> int:
     return n
 
 
+def synthetic_msl_dispatch(msl_source: str, rec_path: Path, *, entry: str | None, fallback: str,
+                           grid: tuple[int, int, int], tg: tuple[int, int, int],
+                           buffer_lengths: tuple[int, ...], scale: float) -> Path:
+    """Write a 1-dispatch recording of a translated MSL compute shader: kernel `entry`, else the
+    source's first `kernel void` (`fallback` without one), each buffer filled with float32
+    (i + 1) * scale."""
+    import re
+    import struct
+
+    from ..dispatch import BufferBinding, Dispatch
+
+    m = re.search(r"\bkernel\s+void\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", msl_source)
+    kernel = entry or (m.group(1) if m else fallback)
+    buffers = []
+    for idx, nbytes in enumerate(buffer_lengths):
+        n_f32 = max(1, nbytes // 4)
+        payload = struct.pack(f"<{n_f32}f", *[float(i + 1) * scale for i in range(n_f32)])[:nbytes]
+        buffers.append(BufferBinding(idx, nbytes, buffer_id=f"0x{idx + 1:x}", alloc_length=nbytes,
+                                     data=payload, data_valid=True))
+    rec_path.parent.mkdir(parents=True, exist_ok=True)
+    rec_path.write_text(
+        Dispatch(kernel=kernel, seq=0, pid=1, library_kind="source", source=msl_source, dispatch_kind="threads",
+                 grid=grid, threads_per_threadgroup=tg, buffers=buffers).to_json() + "\n",
+        encoding="utf-8",
+    )
+    return rec_path
+
+
 def analyze_chunk(root: Path, i: int, all_kernels: bool, workers: int, repeats: int,
                   sem_time_limit: float) -> dict:
     from ..analyze import Options, run_pipeline

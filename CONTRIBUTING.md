@@ -101,7 +101,9 @@ for AI-assisted reports: the report text is your own.
 
 ## Issues and labels
 
-Issues use the templates in `.github/ISSUE_TEMPLATE/`: false positive and bug report. Security
+Issues use the templates in `.github/ISSUE_TEMPLATE/`: false positive, bug report and hardware
+validation report (`airlean doctor --probes` and `airlean selftest --share` from an untested chip
+or macOS build, see [docs/compat.md](docs/compat.md#chips-and-macos)). Security
 problems go through [SECURITY.md](SECURITY.md), not issues. False positives are handled as in
 [docs/findings.md](docs/findings.md#false-positive-reports); everything else is best effort.
 
@@ -113,6 +115,7 @@ Repository labels:
 | `missed-bug` | A real bug that AIRLean did not report |
 | `crash` | AIRLean itself crashed or reported a tool failure |
 | `platform` | A chip, macOS or Xcode version behaves differently |
+| `hardware-report` | Results from a chip or macOS build outside `airlean.doctor.TESTED` |
 | `library-compat` | A library version that AIRLean does not handle |
 | `upstream` | A bug in a library, not in AIRLean |
 | `needs-repro` | Cannot act on it without a reproduction |
@@ -136,8 +139,7 @@ English.
 
 Until a bug is public upstream, its material stays in a private checkout: its code-level folder
 `<ID>/` under the private bug root (`AIRLEAN_PRIVATE_BUGS`, default `upstream/bugdb/`; bench
-cases, fuzz signatures, Lean guard entries, snapshot cases and tests, see
-[bugdb/README.md](bugdb/README.md)) and its triage folder. AIRLean loads that root after
+cases, fuzz signatures, Lean guard entries, snapshot cases and tests) and its triage folder. AIRLean loads that root after
 `bugdb/`, so the tool finds and labels the bug the same way before and after it is published.
 Once an upstream issue, pull request or fixing commit describes the bug:
 
@@ -150,6 +152,16 @@ Once an upstream issue, pull request or fixing commit describes the bug:
    and check that the bug's tests and snapshot cases pass there. If a public snapshot moves (a
    known-bug label that now resolves), add a line to "Changes to findings" in
    [CHANGELOG.md](CHANGELOG.md).
+
+## Out of scope
+
+Areas intentionally out of scope for AIRLean (revisited only with strong new evidence):
+
+- **Graphics & Apple internals:** render, vertex, fragment, mesh, and tile shaders; Apple-private GPU intrinsics; value bugs inside Apple MPS/MPSGraph/Core Image/ANE kernels (MPS launches stay capped at `SUSPECT`).
+- **GPU-encoded indirect commands:** `MTLIndirectComputeCommand` is write-only on the host, so GPU-encoded indirect work stays reported as `cannot check`.
+- **Non-Apple-silicon targets:** non-Apple GPUs, older macOS versions, iOS Simulator, Mac Catalyst, and Rosetta.
+- **Noisy or speculative checks:** LLM-as-judge oracles, data-independent result caching (risks false cleans), invalid-argument crash fuzzing, ported CUDA race detectors, and performance verdicts in the exit code.
+- **Extra packaging & hosted GPU infra:** Homebrew/conda/Docker, editor extensions, standalone docs sites, hosted/self-hosted GPU CI servers, and automated upstream issue filing.
 
 ## License
 

@@ -935,7 +935,7 @@ def _judge(torch, spec, got, eager, ref, inputs):
         ratio, ns, det = _compare(torch, g, r, tol_abs=tol_abs, tol_rel=tol_rel, exact=exact)
         if ratio > 10 or ns:
             eratio, ens, _ = _compare(torch, e, r, tol_abs=tol_abs, tol_rel=tol_rel, exact=exact)
-            gr2, gns2, _ = _compare(torch, g, e.cpu(), tol_abs=tol_abs, tol_rel=tol_rel, exact=exact)
+            gr2, _, _ = _compare(torch, g, e.cpu(), tol_abs=tol_abs, tol_rel=tol_rel, exact=exact)
             details.append(f"out[{k}] compiled vs ref: {det} | eager-mps vs ref ratio {eratio:.3g} special {ens} | compiled vs eager ratio {gr2:.3g}")
             worst = max(worst, ratio if not ns else math.inf)
             out["eager_also_bad"] = out.get("eager_also_bad", False) or bool(eratio > 10 or ens)

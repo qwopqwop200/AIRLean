@@ -25,7 +25,6 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [gpu_gate.sh](gpu_gate.sh), [gpu_gate.py](gpu_gate.py) | Compares or updates (`--update`) GPU gate golden snapshots for bench bug cases and controls in `tests/golden/gpu/` and `bugdb/` |
 | [ledger.py](ledger.py) | Runs and compares/updates (`--update`) the real-recording inference verdict ledger (`tests/golden/ledger.json`) across MLX, PyTorch MPS, and llama.cpp |
 | [fp_sweep/](fp_sweep/run.py) | False-positive sweep running `airlean check --json` across small real MLX (`mlx_lm.py`, `mlx_ops.py`, `mlx_train.py`), PyTorch MPS (`torch_compile.py`, `torch_ops.py`, `torch_train.py`), and llama.cpp workloads |
-| [flake_check.sh](flake_check.sh) | Runs solver-backed tests repeatedly under synthetic CPU load to confirm deterministic resource-bounded results |
 | [parse_crosscheck.py](parse_crosscheck.py) | Cross-checks the Lean AIR parser (`airparse --json`, default) or reference parser (`--parser ref`) against `llvmlite` on `.ll` modules |
 | [lean_interp_crosscheck.py](lean_interp_crosscheck.py) | Cross-checks compiled Lean decider binaries against `lake env lean --run` across golden cases (run in [.github/workflows/lean.yml](../.github/workflows/lean.yml)) |
 | [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to all 12 compiled Lean executables |
@@ -38,10 +37,36 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 
 | Script | Purpose |
 |---|---|
-| [scheduled.py](scheduled.py) | Orchestrates unattended scheduled verification, regression, and fuzzing jobs (see [docs/scheduled.md](../docs/scheduled.md)) |
+| [scheduled.py](scheduled.py) | Orchestrates unattended local verification, regression, and fuzzing jobs (see [Scheduled runs](#scheduled-runs)) |
 | [launchd/airlean.scheduled.plist](launchd/airlean.scheduled.plist) | macOS `launchd` plist template for running `scheduled.py` daily |
 | [airsmith_run.py](airsmith_run.py) | Long-running random-kernel (`airsmith`) fuzzing, planted-defect benchmark sweeps ([docs/benchmark.md](../docs/benchmark.md)), and compiler differential runs |
-| [fuzz_large.py](fuzz_large.py) | Large-tensor (2^27 rows / 2^31 elements) subprocess fuzzing tests comparing GPU vs. CPU |
-| [fuzz_recheck.py](fuzz_recheck.py) | Re-triages earlier fuzz findings from their seeds against current false-positive controls |
 | [fuzz_versions.py](fuzz_versions.py) | Re-runs confirmed fuzz repro scripts across multiple library virtual environments via `airlean versions` |
-| [venvs/](venvs/venv.txt) | Pinned requirement files (`venv.txt`, `mlx0325.txt`, `mlxmain.txt`, `mlxmain_irfftfix.txt`, `mlxlm0325.txt`, `torch215.txt`, `torchnightly.txt`, `hf215.txt`, `tinygrad.txt`) for recreating reference test environments (see [docs/reproduce.md](../docs/reproduce.md)) |
+| [venvs/](venvs/venv.txt) | Pinned requirement files (`venv.txt`, `mlx0325.txt`, `mlxmain.txt`, `mlxmain_irfftfix.txt`, `mlxlm0325.txt`, `torch215.txt`, `torchnightly.txt`, `hf215.txt`, `tinygrad.txt`) for recreating reference test environments (see [docs/benchmark.md](../docs/benchmark.md#reproducing-the-results)) |
+
+## Scheduled runs
+
+`scripts/scheduled.py` runs AIRLean's long-running checks unattended on a local Apple silicon Mac
+via macOS `launchd` (`scripts/launchd/airlean.scheduled.plist`, opt-in; nothing leaves the machine):
+
+| Job | Due | Chunks |
+|---|---|---|
+| `apple` | once per macOS build and Metal compiler | `airlean doctor --probes`; `research/run_probes.py --compare --fast`; 30 min airsmith; GPU gate diffexec cases; 30 min boundary fuzz on newest PyTorch hunt build |
+| `nightly` | once a day | `-m "not gpu"` suite; `airparse` vs `llvmlite`; Lean soak & mutants; `leandiff`; 10 min airsmith; GPU gate (one case per chunk) |
+| `gpu-suite` | once per ISO week | each GPU test file under `sys.monitoring` self-coverage (enforcing `tests/skip_baseline.json["gpu"]`) |
+| `canary` | once per ISO week | `airlean hunt run` for newest MLX release and PyTorch nightly, plus `airlean check` on `examples/{mlx,torch}_oob*.py` |
+
+Rules: waits for 1-minute load `<= --max-load`, acquires `$AIRLEAN_GPU_LOCK`, respects `--hours`
+(default 7), `--require-ac`, and `--min-free-gb` (default 30), isolates per-chunk `TMPDIR`, and
+writes local reports under `out/results/scheduled/reports/`.
+
+```bash
+.venv/bin/python scripts/scheduled.py --dry-run
+.venv/bin/python scripts/scheduled.py --only canary
+.venv/bin/python scripts/scheduled.py --only nightly --force --hours 1
+
+# Optional launchd install (01:30 under caffeinate -i, AC power only):
+mkdir -p out/results/scheduled
+sed -e "s|@REPO@|$PWD|g" -e "s|@HOME@|$HOME|g" scripts/launchd/airlean.scheduled.plist \
+    > ~/Library/LaunchAgents/local.airlean.scheduled.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/local.airlean.scheduled.plist
+```

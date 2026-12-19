@@ -64,6 +64,9 @@ Third-party material included in this repository
    gammainc probes). Copyright holders as in item 2.
    Full license text: LICENSES/PyTorch-BSD-3-Clause.txt
 
+6. README banner font outlines (Bitstream Vera License)
+   docs/assets/airlean-banner.svg uses DejaVu Sans Mono lettering converted to vector outlines.
+
 Licence review (2026-12-13)
 ---------------------------
 Every tracked file was searched for third-party code: copyright and license strings,

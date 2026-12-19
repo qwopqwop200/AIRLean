@@ -14,9 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
-import re
 import shutil
-import struct
 import subprocess
 import sys
 import time
@@ -26,7 +24,7 @@ from pathlib import Path
 
 from ..errors import exit_code
 from ..paths import OUT
-from .driver import log_row, uniquify_kernel_names
+from .driver import log_row, synthetic_msl_dispatch, uniquify_kernel_names
 
 DEFAULT_TAG = "slang"
 
@@ -221,11 +219,6 @@ def compile_slang_to_msl(
     return dst
 
 
-def _extract_msl_kernel_name(msl_source: str, fallback: str = "computeMain") -> str:
-    m = re.search(r"\bkernel\s+void\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(", msl_source)
-    return m.group(1) if m else fallback
-
-
 def build_synthetic_dispatch_for_msl(
     msl_source: str,
     rec_path: Path,
@@ -236,40 +229,8 @@ def build_synthetic_dispatch_for_msl(
     buffer_lengths: tuple[int, ...] = (128, 128),
 ) -> Path:
     """Create a concrete 1-dispatch recording for a Slang-emitted MSL compute shader."""
-    from ..dispatch import BufferBinding, Dispatch
-
-    kernel = entry or _extract_msl_kernel_name(msl_source)
-    buffers = []
-    for idx, nbytes in enumerate(buffer_lengths):
-        n_f32 = max(1, nbytes // 4)
-        payload = struct.pack(f"<{n_f32}f", *[float(i + 1) * 0.5 for i in range(n_f32)])[:nbytes]
-        buffers.append(
-            BufferBinding(
-                idx,
-                nbytes,
-                buffer_id=f"0x{idx + 1:x}",
-                alloc_length=nbytes,
-                data=payload,
-                data_valid=True,
-            )
-        )
-    rec_path.parent.mkdir(parents=True, exist_ok=True)
-    rec_path.write_text(
-        Dispatch(
-            kernel=kernel,
-            seq=0,
-            pid=1,
-            library_kind="source",
-            source=msl_source,
-            dispatch_kind="threads",
-            grid=grid,
-            threads_per_threadgroup=tg,
-            buffers=buffers,
-        ).to_json()
-        + "\n",
-        encoding="utf-8",
-    )
-    return rec_path
+    return synthetic_msl_dispatch(msl_source, rec_path, entry=entry, fallback="computeMain", grid=grid, tg=tg,
+                                  buffer_lengths=buffer_lengths, scale=0.5)
 
 
 def record_binary(

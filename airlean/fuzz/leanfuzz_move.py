@@ -42,10 +42,6 @@ def _enc_arr(a, ty: str) -> str:
     return ints(a) if (ty in D.INTS or ty == "bool") else hxs(a)
 
 
-def _bcast2(a, b, shape, w):
-    return np.broadcast_to(a, shape)[w], np.broadcast_to(b, shape)[w]
-
-
 # ----------------------------------------------------------------------------- lookup (gather / take)
 
 def _lookup_line(line, idx: int, odt: str) -> dict | None:

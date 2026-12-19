@@ -55,33 +55,8 @@ jobs:
       - name: Pre-flight
         # ruff, uv.lock, lean_forbidden, AxiomAudit, prepublish_audit, fast suite (3.11/3.13), recorder sanitizers
         run: scripts/preflight.sh
-
-  fuzz-fp-guards:
-    name: Fuzzer FP guards (mlx + torch, CPU)
-    runs-on: macos-latest
-    timeout-minutes: 60
-    env:
-      AIRLEAN_NO_GPU: "1"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2
-        with:
-          enable-cache: false
-      - name: Lean fuzzcheck and verdictcheck
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        env:
-          LEAN_NUM_THREADS: "2"
-        with:
-          lake-package-directory: lean
-          auto-config: false
-          build: true
-          build-args: fuzzcheck verdictcheck
-          test: false
-          lint: false
-          use-mathlib-cache: false
-      - name: Run fuzzer FP guard tests with mlx and torch (0 skips)
+      - name: Fuzzer FP guards (mlx + torch, CPU, 0 skips)
+        # Reuses the Lean executables built above on the same macOS runner.
         run: |
           uv venv -q --python 3.12 .venv-fuzz
           uv pip install -q --python .venv-fuzz/bin/python -e ".[test]" mlx torch
@@ -93,4 +68,4 @@ jobs:
           skips = json.load(open(sys.argv[1]))
           assert not skips, f"unexpected skips in fuzz FP guards: {skips}"
           ' "$skip_log"
-          rm -f "$skip_log"
+          rm -rf "$skip_log" .venv-fuzz

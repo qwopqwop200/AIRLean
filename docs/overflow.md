@@ -67,7 +67,7 @@ A missing or stale `overflowcheck`, a crash or a timeout stops the run with exit
 
 Everything runs in Lean: `lake exe overflowcheck` (built by `airlean setup --lean`, using CaDiCaL
 from the wheel bundle, `elan which cadical` in `lean/`, or `PATH`;
-[lean.md](lean.md#32-bit-index-overflow-overflowlean-overflowchecklean) has the model and the
+[lean.md](lean.md#what-lean-decides) has the model and the
 theorems). Before lowering, `Overflow/Inline.lean` performs bounded inlining of defined
 same-module helper functions (`maxDepth = 4`, `maxCalls = 32`, `maxBlocks = 256`) so address
 arithmetic inside helper routines is analyzed inline.

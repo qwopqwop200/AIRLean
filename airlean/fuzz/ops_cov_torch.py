@@ -1,4 +1,4 @@
-"""PyTorch MPS families added to close kernel-coverage holes (docs/coverage.md): kernels that no
+"""PyTorch MPS families added to close kernel-coverage holes (docs/benchmark.md): kernels that no
 other generator in the catalog reaches.
 
 Families (reference: torch's CPU backend on float64 copies of the inputs unless stated; error
@@ -104,10 +104,6 @@ ACTS = {
                   lambda c: {"th": float(c.choice([0.0, 0.5, -1.0, 2.0])), "v": float(c.choice([0.0, -2.0, 7.0]))},
                   lambda p: [p["th"], -p["th"], 0.0, p["th"] + 0.5, p["th"] - 0.5], (-3, 3), "lin"),
 }
-
-
-def _phi(x):
-    return np.exp(-0.5 * x * x) / math.sqrt(2 * math.pi)
 
 
 # Smooth activations: the backward formulas are evaluated in the working precision from the

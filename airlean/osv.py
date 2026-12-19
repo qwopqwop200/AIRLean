@@ -28,9 +28,6 @@ ECOSYSTEMS: dict[str, tuple[str, str, str | None]] = {
     "apple": ("macOS", "Metal", None),
 }
 
-# Release lines branched like PyTorch (matches Guards.lean `branched`)
-_BRANCHED = {"torch"}
-
 _GH_ISSUE_RE = re.compile(r"([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)(?:\s+PR\s*#|#)(\d+)")
 
 
@@ -85,10 +82,7 @@ def _is_affected_version(version: str, *, lib: str, fixed: list[str], last_affec
         lv = _v3(last_affected)
         if vv <= lv:
             return "affected"
-        # Newer than last_affected with no recorded fix version yet:
-        # for branched libs (torch) same minor might still be affected; newer series unknown.
-        if lib in _BRANCHED and vv[:2] == lv[:2]:
-            return "possibly_affected"
+        # Newer than last_affected with no recorded fix version yet: status is unconfirmed.
         return "possibly_affected"
 
     return "affected"

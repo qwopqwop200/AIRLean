@@ -90,6 +90,10 @@ def test_nightly_job_runs_airparse_vs_llvmlite():
 
 
 def test_skip_baseline_311_and_313_are_identical():
-    """Python 3.11 and 3.13 have 0 skip difference once LLVM 14 reference answers are frozen."""
-    data = json.loads((REPO / "tests" / "skip_baseline.json").read_text())
-    assert set(data["3.11"]) == set(data["3.13"])
+    """Python 3.11 and 3.13 share one default skip baseline once LLVM 14 reference answers are frozen."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("check_skips", REPO / "scripts" / "check_skips.py")
+    cs = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(cs)
+    base = REPO / "tests" / "skip_baseline.json"
+    assert set(cs.load_allowed(base, "3.11")) == set(cs.load_allowed(base, "3.13"))

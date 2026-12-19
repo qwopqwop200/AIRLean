@@ -415,7 +415,7 @@ def test_fp_quant_generators_reach_partial_groups_and_broadcast_gather():
 
 @gpu
 def test_affine_gather_qmm_reaches_every_index_layout():
-    """mx.gather_qmm in affine mode (docs/coverage.md item 2): transpose True and False, general
+    """mx.gather_qmm in affine mode (docs/benchmark.md coverage): transpose True and False, general
     lhs/rhs indices, sorted rhs indices, and x broadcast against sorted rhs_indices with
     lhs_indices omitted; the float64 reference agrees with MLX's CPU stream on each."""
     from airlean.fuzz.core import evaluate

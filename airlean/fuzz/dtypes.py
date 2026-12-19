@@ -162,16 +162,3 @@ def promote_scalar(lib: str, tensor_dt: str, scalar) -> str:
     if isinstance(scalar, float):
         return tensor_dt if tensor_dt in FLOATS else "float32"
     raise TypeError(f"unsupported weak scalar type: {type(scalar).__name__}")
-
-
-def promote_many(lib: str, dts, scalars=()) -> str:
-    """Fold `promote` over tensor dtypes `dts` and `promote_scalar` over weak `scalars`."""
-    dts = list(dts)
-    if not dts:
-        raise ValueError("promote_many needs at least one tensor dtype")
-    cur = dts[0]
-    for d in dts[1:]:
-        cur = promote(lib, cur, d)
-    for s in scalars:
-        cur = promote_scalar(lib, cur, s)
-    return cur

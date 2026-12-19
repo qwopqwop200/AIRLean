@@ -11,7 +11,7 @@ Three measurements, each with the command that reproduces it:
   AIRLean did not choose; this is the recall measurement.
 
 Registry and runner: `airlean/bench.py`; unit tests: `tests/test_bench.py`; setting up the
-library versions: [reproduce.md](reproduce.md).
+library versions: [Reproducing the results](#reproducing-the-results).
 
 - [Baselines and snapshots](#baselines-and-snapshots): [GPU gate and ledger](#gpu-gate-and-real-recording-ledger), [snapshot format](#snapshot-format)
 - [Method](#method): [cases](#cases), [fuzzer promotion rules](#fuzzer-promotion-rules), [controls](#controls), [bug classes](#bug-classes)
@@ -221,13 +221,13 @@ segfaults), compiler (Apple GPU back end).
 
 The result lines of the last full run (2026-12-16, commit `797523e03dfc`, with Lean deciding
 every CONFIRMED and DEFINITE tier), each with its environment manifest, are committed as
-[bench/results.jsonl](bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
+[bench/results.jsonl](../bench/results.jsonl): one run of every case on an Apple M4 Pro (20 GPU
 cores, 48 GB), macOS 27.2 (26B123), Python 3.12.7, MLX 0.32.4 / 0.32.5 / main b38ebf4, PyTorch
 2.9.1 / 2.15.0 / 2.17.0.dev20261209, llama.cpp b13115. The summary below and the per-case tables
 are the output of
 
 ```bash
-AIRLEAN_PRIVATE_BUGS= python -m airlean.bench --summary docs/bench/results.jsonl --markdown
+AIRLEAN_PRIVATE_BUGS= python -m airlean.bench --summary bench/results.jsonl --markdown
 ```
 
 (`AIRLEAN_PRIVATE_BUGS=` ensures a checkout with a private bug root does not merge private results
@@ -371,7 +371,7 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 
 ### Method
 
-- **Cases.** [bench/hist-cases.tsv](bench/hist-cases.tsv), frozen before any `airlean check`
+- **Cases.** [bench/hist-cases.tsv](../bench/hist-cases.tsv), frozen before any `airlean check`
   run: fix PRs sampled by a GitHub search before AIRLean ran on any of them (every llama.cpp/ggml
   and MLX row of the sample, and 27 PyTorch rows). Each row names the commit or wheel with the
   bug (`parent`), the one with the fix (`fix`), a bug class, a CWE, the trigger and the kernels
@@ -383,7 +383,7 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 - **Triggers** come from the PR: its own regression test (`tbo:fix`, test-backend-ops built from
   the fix's test file against the parent's ggml), the upstream test it cites (`tbo:self`), or its
   report (a spec of the ggml audit harness, `test-llama-archs`, or a Python program under
-  [bench/hist/](bench/hist/) that exits 1 when the result is wrong). Each was first run on its
+  [bench/hist/](../bench/hist/) that exits 1 when the result is wrong). Each was first run on its
   own (the *oracle*): it fails at the parent and passes at the fix, except where the bug is
   silent without Metal validation (stated per case).
 - **Builds.** llama.cpp: one blobless clone, each side built with CMake/Ninja, the binary's
@@ -398,7 +398,7 @@ python -m airlean.bench_hist --clean                        # delete the builds 
   kernels, no launch). Recall = detected / (detected + missed + not-analysed), with a Wilson 95%
   interval.
 - **False positives.** Every CONFIRMED/DEFINITE finding at the fix side was checked by hand
-  ([bench/hist-notes.tsv](bench/hist-notes.tsv), column `fix`): `true` when it is real and not
+  ([bench/hist-notes.tsv](../bench/hist-notes.tsv), column `fix`): `true` when it is real and not
   the case's bug, else it is a false positive. The fix sides on which check finished are the
   controls of the false-positive rate.
 - **Time to detect** is the wall time of `airlean check` at the parent (recording, both stages,
@@ -408,17 +408,17 @@ python -m airlean.bench_hist --clean                        # delete the builds 
 
 All 55 run cases on M4 Pro, macOS 27.2, Python 3.12.7 (collected across four commits on
 2026-12-13: `ad1015fb3932`, `a1a72505aff2`, `2cbdb483bf5e`, and `477944bbda10+dirty`). The result
-lines, each with its manifest, are [bench/hist-results.jsonl](bench/hist-results.jsonl);
+lines, each with its manifest, are [bench/hist-results.jsonl](../bench/hist-results.jsonl);
 `--summary` prints the summary below and `--summary --markdown` prints the per-case table (with
 the reason for every miss, exclusion and not-run row):
 
 ```bash
-python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl
-python -m airlean.bench_hist --summary docs/bench/hist-results.jsonl --markdown
+python -m airlean.bench_hist --summary bench/hist-results.jsonl
+python -m airlean.bench_hist --summary bench/hist-results.jsonl --markdown
 ```
 
 This held-out run predates Lean deciding every tier; see
-[validation.md](validation.md#lean-re-check-of-the-known-findings) for the Lean re-check of the
+[Lean re-check of the known findings](#lean-re-check-of-the-known-findings) for the Lean re-check of the
 known findings.
 
 **Recall on held-out bugs: 17 of 55 (0.31, Wilson 95% 0.20-0.44)**; 29 missed, 9 not analysed.
@@ -487,3 +487,124 @@ From the re-detection run above:
   `B-torch175190` (`B-torch201745` now uses `sentinel_variant`; `B-tinygrad18701` and the three
   candle bugs now use `target`). They were found by hand-written sweeps or unsupported rejection
   paths.
+
+## Validation
+
+### Proof hygiene
+
+Every CONFIRMED and DEFINITE verdict is decided by a Lean 4 executable built from the proofs
+([lean.md](lean.md)). CI and the fast suite run both checks:
+
+```bash
+python3 scripts/lean_forbidden.py lean                  # prints "clean: N Lean files", exit 0
+cd lean && lake build && lake env lean AxiomAudit.lean  # only propext, Classical.choice, Quot.sound
+```
+
+### Lean re-check of the known findings
+
+Latest full re-detection run (2026-12-16, public `main` `797523e03dfc`, `bench/results.jsonl`),
+with Lean deciding every CONFIRMED and DEFINITE tier:
+
+| source | findings | confirmed | SUSPECT by design | refuted | lost |
+|---|---|---|---|---|---|
+| golden cases (regression fixtures, `tests/kernels` cases) | 28 | 27 | 1 | 0 | 0 |
+| GPU gate | 36 | 35 | 1 | 0 | 0 |
+| benchmark cases (fuzz) | 6 | 6 | 0 | 0 | 0 |
+| **total** | **70** | **68** | **2** | **0** | **0** |
+
+The two SUSPECT findings are one bug (`B-mlx4430`'s `oob-write`, kept SUSPECT on purpose as a
+fault after an OOB store); its launch keeps its other DEFINITE findings, and all 30 gate controls
+stay clean.
+
+### Verdict snapshots & real-workload FP sweep
+
+| snapshot | what | command |
+|---|---|---|
+| golden (`tests/golden/`) | 13 GPU-free cases + 3 report texts | `pytest tests/test_golden.py tests/test_report_groups.py` |
+| GPU gate (`tests/golden/gpu/`) | 55 cases (25 bugs, 30 controls; `--include-optional` adds 4) | `scripts/gpu_gate.sh` |
+| ledger (`tests/golden/ledger.json`) | 4 inference runs (MLX, PyTorch MPS, llama.cpp) | `python scripts/ledger.py` |
+| real-workload FP sweep | 14 workloads (12,927 launches; 0 FPs; 1 real `mlx#4772` on MLX 0.32.4) | `python scripts/fp_sweep/run.py` |
+
+False-positive policy: any reported CONFIRMED/DEFINITE FP takes priority, is demoted to SUSPECT
+within the release, fixed in the evaluator/rules (never by filtering kernel names), and locked in
+[BUGS.md](../BUGS.md) section C and `tests/test_regression_fp.py`.
+
+## Reproducing the results
+
+Three levels from the repository root (reference machine: Apple M4 Pro 48 GB, macOS 27.2):
+
+- **Level 1 (GPU-free, a few minutes):**
+  ```bash
+  .venv/bin/python -m pytest -q -m "not gpu and not corpus and not slow"
+  .venv/bin/python -m airlean.bench --cases '*/fixture,C-fixture-*'   # 8 bug fixtures DEFINITE, 7 controls clean
+  ```
+- **Level 2 (one bug at a time, no AIRLean install required):** run any `triage/<folder>/repro.py`
+  (or `run.sh` for ggml C repros) under the affected library version (`exit 1` = `REPRODUCED`,
+  `exit 0` = `NOT REPRODUCED`, `exit 2` = `CANNOT RUN`), or run `airlean repro known` /
+  `airlean versions REPRO` ([developer.md](developer.md#known-bug-regression-and-fixed-kernel-comparison)).
+- **Level 3 (full benchmark, ~30 min):** run `nice -n 20 .venv/bin/python -m airlean.bench --out results.jsonl`
+  (or a 2-minute smoke subset with `--cases 'B-mlx4772,B-mlx4966,B-torch207900,C-mlx4966-main,C-torch200266-nightly,C-regress-mlx-softmax_rows'`).
+  Missing interpreters mark their cases `skipped-unavailable`.
+
+### Interpreters
+
+Pinned requirements for `airlean.bench.VENVS` live in [scripts/venvs/](../scripts/venvs/):
+
+| bench key | path | libraries | requirements |
+|---|---|---|---|
+| `mlx0324`, `torch291` | `.venv` | AIRLean, MLX 0.32.4, PyTorch 2.9.1 | `scripts/venvs/venv.txt` |
+| `mlx0325` | `out/venvs/mlx0325` | MLX 0.32.5 | `scripts/venvs/mlx0325.txt` |
+| `torch215` | `out/venvs/torch215` | PyTorch 2.15.0 | `scripts/venvs/torch215.txt` |
+| `torchnightly` | `out/venvs/torchnightly` | PyTorch 2.17.0.dev20261209 | `scripts/venvs/torchnightly.txt` |
+| `tinygrad` | `out/venvs/tinygrad` | tinygrad 0.14.0, PyTorch 2.15.0 | `scripts/venvs/tinygrad.txt` |
+| `mlxmain` / `mlxmain_irfftfix` | `out/venvs/mlxmain*` | MLX main `b38ebf4` (base / patched with `triage/mlx-irfft-bluestein-dc-imag/patch_main.diff`) | `scripts/venvs/mlxmain*.txt` |
+| `ggml` | `out/build/llama.cpp-b13115` | llama.cpp `b13115` | build steps in `airlean/targets/ggml.py` |
+| `candle` | `$AIRLEAN_CANDLE_BIN` or `out/build/candle/target/release/candle-airlean` | candle 0.11.1 (optional) | `airlean/targets/candle.py` |
+
+## Kernel coverage
+
+`python -m airlean.coverage` (`airlean/coverage.py`) measures which shipped MLX, PyTorch MPS, and
+llama.cpp kernels have been recorded under `out/`, and `python -m airlean.coverage --support PATH...`
+checks static Stage B support via `lake exe coveragecheck`.
+
+## Headline
+
+Counts from the committed scan file
+[tests/data/coverage/coverage-exercised.txt.gz](../tests/data/coverage/coverage-exercised.txt.gz)
+(checked by `tests/test_coverage.py`):
+
+| Library (version of the universe) | Shipped kernels | Recorded | At most analysed | Value-checked |
+|---|---|---|---|---|
+| MLX 0.32.5 | 19,723; JIT slots 1,142 | 2,293 (11.6%); JIT slots 182 of 1,142 | 1,828 | not measured |
+| PyTorch 2.15.0 MPS | 19,455 | 2,435 (12.5%) | 1,548 | not measured |
+| llama.cpp b13115 | 1,504 | 240 (16.0%) | 240 | not measured |
+
+Model-level end-to-end control targets (`python scripts/model_targets.py`, `airlean/targets/models.py`)
+cover GGUF MoE/Mamba/Mamba2/RWKV7/Whisper, `mlx-lm`/`mlx-vlm`/`mlx-audio`, and HuggingFace
+Llama/Mixtral fp16/bf16 training; additional target harnesses cover `sdcpp`, `executorch`,
+`candle`, `ollama_mlx`, `openmm`, `cubecl`, `mnn`, `core_ai`, `webgpu`, `mlx_swift`, `slang`,
+and `moltenvk`.
+
+### Committed support ledger
+
+Figures from [tests/data/coverage/stageb-support.json](../tests/data/coverage/stageb-support.json)
+(commit `6900fa6d`, Metal toolchain `32023.922`, checked by `tests/test_coverage.py`):
+
+| Library | Shipped kernels | Statically blocked | Supported share | Blocking constructs |
+|---|---:|---:|---:|---|
+| MLX 0.32.5 | 19,723 | 0 | 100.00% | — |
+| PyTorch 2.15.0 MPS | 19,455 | 0 | 100.00% | — |
+| llama.cpp b13115 | 1,643 | 0 | 100.00% | — |
+
+(The Headline table counts 1,504 ggml kernels parsed from 41 `.metal` files; `stageb-support.json`
+counts 1,643 compiled AIR kernels across 39 compiled ggml shader files.)
+
+Runtime value-dependent stop histogram (`scripts/ledger.py`, `fixed_sampling`, plus `torch_conv_mpp`):
+
+| Workload | Library | Launches | Analysed | Apple code skipped | Value-dependent stops |
+|---|---|---:|---:|---:|---|
+| `mlx_tiny_lm_q4` | mlx 0.32.5 | 280 | 280 | 0 | 0 |
+| `torch_tiny_lm_f16` | torch 2.15.0 | 163 | 75 | 88 | 0 |
+| `torch_cnn` | torch 2.15.0 | 19 | 8 | 11 | 0 |
+| `torch_conv_mpp` | torch 2.15.0 | 6 | 6 | 0 | 0 |
+| `llama_s15m_q4_0` | llama.cpp/ggml b13115 | 215 | 215 | 0 | 0 |

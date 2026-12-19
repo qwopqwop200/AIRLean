@@ -53,7 +53,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 | `airlean/gpu/`, `gpucheck.py` | stage A, GPU replay |
 | `airlean/leanstageb.py`, `leanexe.py` | the calls into the Lean executables |
 | `airlean/hazard/`, `symb/`, `fuzz/` | inter-dispatch hazards, stage C search, the fuzzer |
-| `airlean/bugdb.py`, `bugdb/` | public known-bug registry (currently inline in `airlean/bugdb.py`; optional per-bug folders live under `bugdb/`, see `bugdb/README.md`) |
+| `airlean/bugdb.py` | public known-bug registry (inline in `airlean/bugdb.py`; optional per-bug folders under `bugdb/` or `AIRLEAN_PRIVATE_BUGS`) |
 | `lean/AIRLean/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`) and proofs |
 | `tests/` | unit, golden and GPU tests; `tests/*_ref*` and `tests/*_reference.py` are the old Python engines, kept only as test references |
 | `docs/` | user and contributor docs; [docs/README.md](docs/README.md) is the index |

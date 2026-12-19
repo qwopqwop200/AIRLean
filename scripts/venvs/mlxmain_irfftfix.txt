@@ -1,4 +1,4 @@
-# mlx itself is built from source (docs/reproduce.md, level 3); these are the other packages.
+# mlx itself is built from source (docs/benchmark.md, Reproducing the results); these are the other packages.
 iniconfig==2.3.1
 numpy==2.2.6
 packaging==26.4

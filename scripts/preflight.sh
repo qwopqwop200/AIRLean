@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
-#   - ruff;
+#   - ruff, `uv lock --check`, scripts/lean_forbidden.py, lean/AxiomAudit.lean and
+#     scripts/prepublish_audit.py;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
 #     venv under out/preflight/ (the project .venv is not touched). It fails when the Metal
 #     toolchain is missing (AIRLEAN_REQUIRE_TOOLCHAIN, tests/conftest.py) or when more tests
@@ -8,8 +9,8 @@
 #     (Lean decides every verdict): without `lake` (elan) pre-flight stops at once; the test
 #     session builds them (tests/conftest.py). pytest reports the 25 slowest tests
 #     (--durations=25); one over 30 s is listed as a warning: mark it `slow`;
-#   - the recorder built with ASan and UBSan, and the clang static analyzer
-#     (scripts/sanitize_recorder.sh).
+#   - the recorder built with ASan and UBSan, with TSan (scripts/tsan_stress.m), and the clang
+#     static analyzer (scripts/sanitize_recorder.sh).
 # Prints one line per check and exits non-zero if any check failed. Needs uv.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -93,9 +94,9 @@ for py in 3.11 3.13; do
 done
 
 if run sanitize scripts/sanitize_recorder.sh; then
-  pass "recorder: ASan/UBSan build and clang --analyze"
+  pass "recorder: ASan/UBSan/TSan builds and clang --analyze"
 else
-  fail "recorder: ASan/UBSan build and clang --analyze"
+  fail "recorder: ASan/UBSan/TSan builds and clang --analyze"
 fi
 
 exit "$failed"

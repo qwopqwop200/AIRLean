@@ -253,22 +253,6 @@ def _code_group_key(d) -> tuple:
     return (d.kernel, d.library_path, src_h, json.dumps(d.function_constants, sort_keys=True))
 
 
-def iter_distinct_dispatches(jsonl, kernel_re=None):
-    """The first dispatch of each distinct (kernel, code, function constants) of a recording,
-    read by airlean.recording (a source in the blob store is read in; snapshots are read only
-    when used)."""
-    from .recording import iter_dispatches
-    seen = set()
-    for d in iter_dispatches(jsonl):
-        if kernel_re is not None and not kernel_re.search(d.kernel):
-            continue
-        key = _code_group_key(d)
-        if key in seen:
-            continue
-        seen.add(key)
-        yield d
-
-
 def _grouped_dispatches(jsonl, kernel_re=None) -> list[list]:
     """Group all matching dispatches of a recording by distinct (kernel, code, function constants),
     preserving first-appearance order."""

@@ -1,6 +1,6 @@
 # Native project examples
 
-Runnable templates accompanying [docs/native-projects.md](../../docs/native-projects.md):
+Runnable templates accompanying [docs/custom-kernels.md](../../docs/custom-kernels.md#native-project-recipes):
 
 - [cmake_metal/](cmake_metal/): CMake + `ctest` + `.metallib` build phase (`CMakeLists.txt`, `kernel.metal`, `main.mm`)
 - [swift_metal/](swift_metal/): Swift Package Manager executable dispatching a Metal compute kernel (`Package.swift`, `Sources/MetalCheck/main.swift`)

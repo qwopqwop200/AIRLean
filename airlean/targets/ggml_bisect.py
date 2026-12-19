@@ -214,8 +214,8 @@ def bisect_model(src: Path, build: Path, model: Path, *, prompt: str = "Once upo
         cpu_logits_p = wd / "logits_cpu.bin"
         gpu_logits_p = wd / "logits_gpu.bin"
         _, cpu_sum = _run_probe(probe, Path(model), 0, prompt=prompt, logits_out=cpu_logits_p, env=env)
-        _, gpu_sum = _run_probe(probe, Path(model), ngl_gpu, prompt=prompt, logits_out=gpu_logits_p,
-                                corrupt_op=corrupt_op, env=env)
+        _run_probe(probe, Path(model), ngl_gpu, prompt=prompt, logits_out=gpu_logits_p,
+                   corrupt_op=corrupt_op, env=env)
         cpu_logits = np.fromfile(cpu_logits_p, dtype=np.float32)
         gpu_logits = np.fromfile(gpu_logits_p, dtype=np.float32)
         diverged, logit_metrics = compare_arrays(cpu_logits, gpu_logits, atol=atol, rtol=rtol)

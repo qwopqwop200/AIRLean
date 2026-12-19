@@ -1,4 +1,4 @@
-"""MLX families added to close kernel-coverage holes (docs/coverage.md): kernels that no other
+"""MLX families added to close kernel-coverage holes (docs/benchmark.md): kernels that no other
 generator in the catalog reaches. GPU stream; references in NumPy (exact unless stated).
 
 Families:

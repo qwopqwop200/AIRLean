@@ -117,9 +117,9 @@ def test_b6_out_corpus_archives_and_real_repo_enforced(tmp_path, capsys):
     real_out = capsys.readouterr().out
     assert real_code == 0, real_out
 
-    # Enforced in preflight.sh and ci.yml
+    # Enforced in preflight.sh, which ci.yml runs
     assert "prepublish_audit.py" in (REPO / "scripts" / "preflight.sh").read_text()
-    assert "prepublish_audit.py" in (REPO / ".github" / "workflows" / "ci.yml").read_text()
+    assert "preflight.sh" in (REPO / ".github" / "workflows" / "ci.yml").read_text()
 
 
 def test_binary_npz_and_local_path_variants(tmp_path, capsys):

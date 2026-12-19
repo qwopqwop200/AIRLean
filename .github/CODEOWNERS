@@ -1,13 +1,1 @@
-# Default owner for the repository
 * @qwopqwop200
-
-# Formal semantics, proofs, and verdict deciders
-/lean/ @qwopqwop200
-
-# DYLD Metal recorder
-/airlean/record/ @qwopqwop200
-
-# Verdict wiring and frozen contracts
-/airlean/findings.py @qwopqwop200
-/tests/contracts/ @qwopqwop200
-/docs/schema/ @qwopqwop200

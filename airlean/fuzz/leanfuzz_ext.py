@@ -209,9 +209,6 @@ def _avg_pool(case, x, i, w, out):
     o = w[-nd:]
     prefix = w[:-nd]
     vals_in = []
-    full_k = 1
-    for d in range(nd):
-        full_k *= p["k"][d]
     # Collect in-bounds taps and count padded taps within [0 - pad, sp_in + pad)
     in_bounds = []
     eff_k = 1

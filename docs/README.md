@@ -6,17 +6,10 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 - [Quick start](../README.md#quick-start): prerequisites, installation, and your first check
 - [usage.md](usage.md): `airlean check` and the other commands, reading the output, CI,
-  configuration, troubleshooting, environment variables, and the `out/` directory
-- [custom-kernels.md](custom-kernels.md): check a kernel written with `mx.fast.metal_kernel`
-  or `torch.mps.compile_shader`, or a single kernel in a `.metal` file (`airlean kernel`)
-- [native-projects.md](native-projects.md): recipes for `swift test`, `xcodebuild test`,
-  `cargo test`, CMake/`ctest`, and `.metallib` build phases
-- [tutorial-finding-to-report.md](tutorial-finding-to-report.md): end-to-end walkthrough from
-  `airlean check` to triage, `verify`, `export`, `diff`, and an upstream bug report
-- [faq.md](faq.md): common questions on exit codes, tiers, SIP/`--resign-copy`, CI runners,
-  redaction, and offline operation
-- Target cookbooks: [MLX](cookbook/mlx.md), [PyTorch MPS](cookbook/pytorch-mps.md),
-  [llama.cpp / ggml](cookbook/llamacpp.md), [custom Metal shaders](cookbook/custom-metal.md)
+  configuration, walkthrough, FAQ, troubleshooting, environment variables, and `out/`
+- [custom-kernels.md](custom-kernels.md): checking `mx.fast.metal_kernel`, `torch.mps.compile_shader`,
+  standalone `.metal`/`.metallib` files (`airlean kernel`), framework recipes (MLX, PyTorch MPS,
+  llama.cpp), and native project recipes (`swift test`, `xcodebuild`, `cargo test`, CMake/`ctest`)
 - [api.md](api.md): the Python API (`airlean.check`, `airlean.capture`), the pytest plugin,
   and the recorder's C functions
 - [prove.md](prove.md): prove a kernel against a specification for all inputs (`airlean prove`)
@@ -27,8 +20,7 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 
 - [exit-codes.md](exit-codes.md): exit statuses and their precedence
 - [recording-format.md](recording-format.md): on-disk recording format specification
-- [schema/findings-v1.json](schema/findings-v1.json): JSON schema for the `--json` findings
-  document
+- [schema/findings-v1.json](schema/findings-v1.json): JSON schema for `--json` findings
 - [schema/doctor-v1.json](schema/doctor-v1.json): JSON schema for `airlean doctor --json`
 - [schema/explain-v1.json](schema/explain-v1.json): JSON schema for `airlean explain --json`
 - [schema/diagnostics-v1.json](schema/diagnostics-v1.json): JSON schema for `airlean diagnose --json`
@@ -40,24 +32,18 @@ Start with the [README's quick start](../README.md#quick-start), then [usage.md]
 ## Architecture & formal verification
 
 - [architecture.md](architecture.md): design, pipeline stages, file map, and trust base
-- [lean.md](lean.md): what the Lean 4 proofs guarantee and what they assume
+- [lean.md](lean.md): what the Lean 4 proofs guarantee, theorem tables, trust base, and axioms
 - [symbolic.md](symbolic.md): the symbolic all-threads stage (`--symbolic`)
 - [overflow.md](overflow.md): the static 32-bit address-overflow audit
 - [apple-gpu.md](apple-gpu.md): measured Apple GPU behaviour that the finding rules rely on
 
-## Results & reproducibility
+## Results & contributor reference
 
 - [BUGS.md](../BUGS.md): public bug ledger and false-positive regression registry
-- [reproduce.md](reproduce.md): how to verify the claims, in three levels
-- [benchmark.md](benchmark.md): the re-detection (with false-positive controls), planted-defect, and held-out benchmarks
-- [validation.md](validation.md): how AIRLean's own results are checked: proof hygiene, the Lean
-  re-check of known findings, verdict snapshots, the test suite, and the false-positive policy
-- [bench/](bench/): historical and regression benchmark case tables and committed results
-
-## Contributor & maintainer reference
-
-- [developer.md](developer.md): developer commands, test markers, snapshot updates, and hunt tools
+- [benchmark.md](benchmark.md): re-detection, held-out, and planted-defect benchmarks, validation,
+  reproduction levels, and library kernel coverage (`bench/` holds committed benchmark data)
+- [developer.md](developer.md): developer commands, test markers, snapshots, hunt tools, and
+  releasing checklist
 - [leandiff.md](leandiff.md): differential tests of the Lean evaluator
-- [coverage.md](coverage.md): which shipped kernels AIRLean has recorded and analysed
-- [scheduled.md](scheduled.md): local on-demand / optional launchd scheduled checks
-- [assets/](assets/): README banner SVG and font attribution
+- [scripts/README.md](../scripts/README.md): CI/release gates, verification scripts, and local
+  scheduled runs
