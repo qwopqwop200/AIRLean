@@ -8,13 +8,13 @@ Three modes:
 
 1. **SwiftPM package mode (`--package DIR`)**: inspects `Package.swift` via
    `swift package describe --type json`, builds with `swift build` (or `xcodebuild`
-   when `--xcodebuild` is set so `.metallib` resource bundles are compiled cleanly),
+   when `--xcodebuild` is set so `.metallib` resource bundles are compiled),
    and records the resulting executable under AIRLean.
 2. **Prebuilt executable mode (`--bin PATH`)**: records any built `mlx-swift` or Swift
    Metal binary directly (with optional `--resign-copy`).
-3. **Self-contained Swift Metal smoke harness (`--smoke`)**: compiles a zero-dependency
+3. **Self-contained Swift Metal smoke harness (`--smoke`)**: compiles a standalone
    Swift `import Metal` compute harness via `swiftc` (clean or `--smoke-buggy`) and
-   records + analyses it end-to-end on Apple Silicon.
+   records and analyses it on Apple Silicon.
 
 Usage:
     python -m airlean.targets.mlx_swift --package /path/to/mlx-swift-examples [--product llm-tool]

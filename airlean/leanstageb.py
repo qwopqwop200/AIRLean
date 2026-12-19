@@ -1,6 +1,6 @@
 """Stage B on the Lean finder (docs/lean.md "The evaluator as a stage B finder").
 
-`run_dispatch` runs one launch in `leaneval` (lean/LeanEval.lean): the launch written as a launch
+`run_dispatch` runs one launch in `leaneval` (lean/Cmd/LeanEval.lean): the launch written as a launch
 directory (`monitorlean.write_launch`: the path of the AIR file, the dispatch line, the
 threadgroups and the run's options); Lean parses what the kernel uses of the AIR
 (lean/AIRLean/IR/Kernel.lean) and sets up its memory (lean/AIRLean/Rec/FinderCase.lean), and
@@ -379,7 +379,7 @@ def multi_fill(ll, d, res, max_steps, seed, opt, run_once=None):
 
 def _too_large(reason, opt):
     """The run's verdict when Lean refused the launch as past `max_buffer_bytes` (the cap the
-    interpreter applies the same way: `Case.lean`, `Finder.sparseOver`), else None."""
+    interpreter applies the same way: `lean/AIRLean/Rec/Case.lean`, `Finder.sparseOver`), else None."""
     why = reason.removeprefix("finder: ").removeprefix("case: ")
     if not why.startswith(TOO_LARGE):
         return None
@@ -486,7 +486,7 @@ class Launch:
         return f"; past {part}, bound at +{start}" if part else ""
 
     def tg_window_note(self, o):
-        """`Machine._tg_window_note` (C5): threadgroup memory is one window per threadgroup; the
+        """`Machine._tg_window_note`: threadgroup memory is one window per threadgroup; the
         validation layer checks only the whole allocation (MEASURED, docs/apple-gpu.md 3.2)."""
         total = sum(a.size for a in self.tg)
         if o < total:

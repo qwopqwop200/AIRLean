@@ -51,7 +51,9 @@ def sheet(ids: list, rows: dict, env: dict, runs: dict) -> str:
         triage_root = Path(os.environ["AIRLEAN_BUGS_REPO"]) if os.environ.get("AIRLEAN_BUGS_REPO") else REPO / "triage"
         for t in row["triage"]:
             files = sorted(f.name for f in (triage_root / t).glob("*") if f.is_file())
-            out += ["", f"Repro folder `{t}/`: " + (", ".join(f"`{f}`" for f in files) or "missing")]
+            folder = triage_root / t
+            label = str(folder.relative_to(REPO)) if folder.is_relative_to(REPO) else t
+            out += ["", f"Triage folder `{label}/`: " + (", ".join(f"`{f}`" for f in files) or "missing")]
         repro, saved = runs[bug]
         if repro is None:
             out += ["", "Repro: no repro.py, so no saved runs"]

@@ -24,7 +24,7 @@ lint-lead (barrier_leads)
     counts as one. Always SUSPECT: a lead for a launch that puts threads of one threadgroup on
     both sides, where the stage B finder's `barrier-divergence` is the finding. Lean derives the
     leads (verdictcheck `barrier-leads`, lean/AIRLean/Verdict/BarrierLint.lean); the Python rule
-    it replaced is tests/air_lint_ref.py.
+    is in lean/AIRLean/Verdict/.
 """
 from __future__ import annotations
 

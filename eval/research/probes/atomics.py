@@ -1,4 +1,4 @@
-"""Q5 atomics: float atomic add (rounding, order nondeterminism, denormals), 64-bit atomics,
+"""Atomics: float atomic add (rounding, order nondeterminism, denormals), 64-bit atomics,
 misaligned atomic and plain accesses."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Mixed-dtype promotion ops (C6): float/int/bool combinations and weak Python scalars.
+"""Mixed-dtype promotion ops: float/int/bool combinations and weak Python scalars.
 
 Each library's promotion rules live in `airlean/fuzz/dtypes.py` (`promote`, `promote_scalar`),
 tested against `torch.result_type` and `mx.result_type`. Reference computation casts inputs to

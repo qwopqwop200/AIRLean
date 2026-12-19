@@ -40,7 +40,7 @@ metallib -> textual IR (investigated 2026-12-09, Metal toolchain 32023.922)
   turns it into textual IR (~0.04 s per function, table read ~0.03 s for mlx.metallib);
   llvmlite's LLVM-14 `parse_bitcode` also reads these modules and is used as a fallback.
   Each function module is self-contained (callees linked in) and carries its own
-  !air.kernel metadata, so parse_module() can be applied directly.
+  !air.kernel metadata, so Lean's AIR parser (lean/AIRLean/IR/Parse.lean) can be applied directly.
 """
 from __future__ import annotations
 

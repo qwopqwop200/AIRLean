@@ -1,4 +1,4 @@
-"""General shape and parameter delta-debug minimiser for fuzz and metamorphic cases (C10).
+"""General shape and parameter delta-debug minimiser for fuzz and metamorphic cases.
 
 Shrinks any `Case` (regardless of op family) or `MetaCase` along two axes:
   1. Shape delta-debug: binary-halves dimensions (coupled across inputs sharing a size, and
@@ -149,7 +149,7 @@ def _slice_input_preserving_view(
                 return None
             sls[cur_ax] = [new_s0, new_s1, step]
             new_ops[idx] = ("slice", sls)
-            cur_ax = None  # absorbed cleanly into the slice view op!
+            cur_ax = None  # absorbed into the slice view op
         elif kind == "broadcast":
             tgt = list(op[1])
             tgt[cur_ax] = cur_stop - cur_start

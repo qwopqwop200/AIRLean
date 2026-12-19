@@ -3,7 +3,7 @@
 FFT error model, per transformed line y (reference output restricted to the transformed axes):
     |err_k| <= ||err||_2 <= (40 (log2 N + 2) + 4 N) u ||y||_2      (u = float32 roundoff)
 The 4 N u term covers Bluestein/chirp-z implementations whose chirp angles carry O(N u)
-error for non-power-of-two sizes.  This is loose on purpose: it targets wrong/garbage
+error for non-power-of-two sizes.  This is loose on purpose: it targets clearly wrong
 outputs (partial threadgroups, aliasing, wrong axes), not last-bit accuracy.
 
 Quantization (affine, documented): s = (max - min)/(2^b - 1) per group, w ~ q s + bias.

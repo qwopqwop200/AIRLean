@@ -20,7 +20,7 @@ Side files next to `out_path`:
                      distinct 64 KiB chunk once, compressed (docs/recording-format.md)
   <out>.events.jsonl ordering trace: command buffers, encoders (dispatch type), barriers,
                      fences, events, blits, commits, completion status, host waits, buffer
-                     hazard-tracking modes, pipeline limits (airlean/hazard.py; events=False
+                     hazard-tracking modes, pipeline limits (airlean/hazard/; events=False
                      or MTLREC_EVENTS=0 turns it off; format in docs/usage.md)
   libs/              metallibs the process loaded from memory (newLibraryWithData:)
 

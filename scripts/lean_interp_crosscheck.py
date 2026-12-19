@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Compare compiled Lean decider executables against `lake env lean --run` (interpreter) (D6 / L4).
+"""Compare compiled Lean decider executables against `lake env lean --run` (interpreter).
 
 Runs a suite of golden request payloads through both:
   1. the compiled native binary (`lean/.lake/build/bin/<exe>`), and
-  2. the Lean interpreter (`lake env lean --run <Root>.lean`)
+  2. the Lean interpreter (`lake env lean --run AirleanBin.lean <exe>`)
 
 and verifies that every output line matches (ignoring wall-clock timing tokens such as `ms=`).
 This checks that Lean's native code generator agrees with the interpreter across the decider

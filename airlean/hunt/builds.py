@@ -1,4 +1,4 @@
-"""Immutable library builds for hunting (`airlean hunt fetch`).
+"""Immutable library builds for hunting (`airlean dev hunt fetch`).
 
 Each build is one venv under out/venvs/hunt/<id>, id = <lib>-<version>[-<git commit>]. It is
 installed into a temporary folder, described by manifest.json, then renamed into place, and

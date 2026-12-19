@@ -1,4 +1,4 @@
-"""Independent conformance corpus and WGSL->MSL translator runner (8-13 / L10).
+"""Independent conformance corpus and WGSL->MSL translator runner.
 
 Cross-checks the Lean AIR evaluator (`airlean.leanstageb` + `airlean.hazard.access`)
 against the real Apple Silicon GPU (`airlean.gpu.runner`) across:

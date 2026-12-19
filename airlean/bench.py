@@ -10,7 +10,7 @@ where a case is kept). A case names a detection path that exists in the tool tod
 
   fuzz      the API fuzzer (`airlean.fuzz`): fixed case seeds that an earlier unaided fuzz
             campaign generated for this op, and/or a short deterministic campaign (`search` cases
-            drawn like `airlean fuzz` draws them from a campaign seed). Each failing case goes
+            drawn like `airlean dev fuzz` draws them from a campaign seed). Each failing case goes
             through the tool's own triage (3/3 reproduction, CPU cross-check, minimisation,
             fresh-process repro, KnownBug labelling) in the library's venv.
   san       a short program recorded with the dispatch recorder and analysed by stage A (GPU
@@ -337,7 +337,7 @@ def registry() -> list:
                  ops=["grad_hardtanh", "grad_relu6"], search=20,
                  reason="found by a hand-written activation-backward sweep; reached by the grad_act family "
                         "(inputs exactly at min / max)"))
-    C.append(_none("N80", "A", "numeric", "found by `airlean fuzz` (fp_gather_qmm and gather_qmm, x broadcast "
+    C.append(_none("N80", "A", "numeric", "found by `airlean dev fuzz` (fp_gather_qmm and gather_qmm, x broadcast "
                    "against sorted rhs_indices; labelled N80); no fixed fuzz seeds recorded yet"))
     C.append(_san("N81", "N81", "A", "memory", "mlx0325", SNIP_N81, ["oob-read"], "nvfp4_qmm_n"))
     C.append(_fz("O1", "O1", "A", "numeric", "torch215", "right_shift", [1075842275885904613, 1072733274317159829],
@@ -772,7 +772,7 @@ def fuzz_worker(spec: dict) -> dict:
     os.makedirs(out, exist_ok=True)
     tri = Triage(out, log=lambda s: None)
     meta = spec.get("oracle") == "metamorphic"
-    if meta:   # GPU-vs-GPU relations (airlean/fuzz/metamorphic.py), drawn like `airlean fuzz --oracle metamorphic`
+    if meta:   # GPU-vs-GPU relations (airlean/fuzz/metamorphic.py), drawn like `airlean dev fuzz --oracle metamorphic`
         from airlean.fuzz import metamorphic as MM
         mtri = MM.MetaTriage(out, log=lambda s: None, tri=tri)
         specs = MM.select(lib, spec["ops"])

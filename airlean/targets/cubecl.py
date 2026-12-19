@@ -1,4 +1,4 @@
-"""Rust `cubecl` / `burn` Metal backend target driver (8-12 / K).
+"""Rust `cubecl` / `burn` Metal backend target driver.
 
 Discovers or builds CubeCL/Burn Rust test binaries (via
 `cargo test --features metal --no-run --message-format=json`, reusing

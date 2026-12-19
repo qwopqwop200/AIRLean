@@ -4,7 +4,7 @@
 
     python scripts/build_wheel.py [OUT]         (default dist/)
 
-1. `lake build` of every executable AIRLean runs (airlean.leanexe.EXES; needs elan);
+1. `lake build` of `airlean-bin` (multicall binary with 12 subcommand shims in airlean.leanexe.EXES; needs elan);
 2. a copy of the committed files (git ls-files) with airlean/_lean/: the executables in bin/,
    linked again from lake's objects (NAME.rsp) against the toolchain's libleanshared.dylib in
    lib/ instead of Lean's static libraries, and the Lean sources they were built from in src/.

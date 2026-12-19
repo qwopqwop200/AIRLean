@@ -193,7 +193,7 @@ def gpu() -> Gpu:
 
 # ---------------------------------------------------------------------- isolation
 def run_isolated(module: str, func: str, *, validation=False, timeout=120, args=None):
-    """Run research.probes.<module>.<func>(**args) in a fresh process. Returns its JSON result
+    """Run eval.research.probes.<module>.<func>(**args) in a fresh process. Returns its JSON result
     (or {"status": "...", "stderr": ...} on crash / timeout)."""
     env = dict(os.environ)
     env.pop("DYLD_INSERT_LIBRARIES", None)

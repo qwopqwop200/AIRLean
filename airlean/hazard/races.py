@@ -104,7 +104,7 @@ def check_races(t: Trace, dmap: dict, *, sem: bool = True, time_limit: float = 6
                 pairs.append((p, da, db, bid, k))
     shown: set = set()          # shapes with a pair whose bytes may make it DEFINITE
     out = []
-    races: list = []            # the races of the access-set runs (K1): the strongest per (kernel, line) kept
+    races: list = []            # the races of the access-set runs: the strongest per (kernel, line) kept
     # the dispatches whose access sets the loop below asks for, in that order (unless a shape
     # is already DEFINITE): run ahead in the pool
     todo = list({id(d): d for p, da, db, *_ in pairs[:max_pairs] if sem

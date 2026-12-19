@@ -1,10 +1,10 @@
-"""Op-level CPU cross-check analyser (B1, #53).
+"""Op-level CPU cross-check analyser.
 
 Reads `airlean:opdiff` marks emitted by PyTorch's `_ExtentMode` (`_airlean_torch_extents.py`)
 during recording. Every candidate mismatch is checked against Lean's `fuzzcheck`:
 
   * If `fuzzcheck` finds the GPU output `within` the proved error bound, the candidate is
-    dismissed as benign floating-point rounding (no finding, zero false positives).
+    dismissed as benign floating-point rounding (no finding).
   * A finding becomes `CONFIRMED` ONLY through the existing Lean fuzz gate
     (`fuzzcheck` confirms GPU and finds CPU `within`, 3/3 GPU determinism, fresh-process
     reproduction on the saved input bundle, and `verdictcheck` `observed` `"fuzz"` confirms).
@@ -494,7 +494,7 @@ def findings(rec, ds: list[Dispatch], *, fresh_replay: bool = True) -> list[Find
             except Exception as e:  # noqa: BLE001 - fall back to SUSPECT on bundle read errors
                 lean_why = f"bundle check failed: {type(e).__name__}: {e}"
 
-        # Benign rounding within Lean's proved bound -> dismiss completely (0 FP!)
+        # Benign rounding within Lean's bound: dismiss.
         if lean_verdict == "within":
             continue
         if prev_idx is not None and lean_verdict != "confirmed":

@@ -23,7 +23,7 @@ and no Python call, so no later dispatch of that kernel gets extents. Each call 
 `mx.import_function` loaded writes `{"name": null, "grid": null, "args": null}` (any kernel).
 
 Making a kernel writes `airlean:kernel {"source": SOURCE, "file": PATH}`: the Python file that
-called `mx.fast.metal_kernel` (sources up to 16 KiB), so the reader can show a finding's line
+called `mx.fast.metal_kernel` (sources up to 256 KiB), so the reader can show a finding's line
 in that file when the source text is there verbatim.
 
 MLX encodes GPU work when an array is evaluated, not where it is computed. `mx.eval`,

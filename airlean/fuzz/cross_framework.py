@@ -8,7 +8,7 @@ catalog. When the two GPU implementations disagree beyond tolerance on an elemen
   `within`), and the mismatch reproduces 3/3 + in a fresh check, the finding passes through
   Lean's fuzz gate (`verdictcheck` `observed` `fuzz`) before ever becoming `confirmed`.
 * If both GPU outputs are `within` Lean's proved bound, the disagreement is a benign rounding
-  difference and is dropped (zero false positives).
+  difference and is dropped.
 * If Lean returns `unchecked` for both, any discrepancy stays `suspect` (never `confirmed`).
 """
 from __future__ import annotations

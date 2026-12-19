@@ -4,7 +4,7 @@ kinds `use-after-free`, `api-concurrent-use` and the promotion of
 --preview. docs/findings.md "Metal API findings".
 
 The rules are Lean's (lean/AIRLean/Api/ApiRules.lean, docs/lean.md "Metal API
-rules"): `lake exe apicheck` (lean/ApiCheck.lean) reads the observations of a recording into a
+rules"): `apicheck` (`airlean-bin`, lean/Cmd/ApiCheck.lean) reads the observations of a recording into a
 table itself (lean/AIRLean/Rec/Api.lean; this module sends only the AIR's
 facts, `_air_rows`, and builds the table, `table`, for traces made in memory), decides, and the
 findings are written from the table and rows it answers. Lean is the only decider: without a
@@ -138,7 +138,7 @@ def _accessed(t, uses: set, cb: int, uid: int) -> bool:
 
 
 def table(t, dmap: dict, im: dict | None = None) -> dict:
-    """The observations the rules read (lean/ApiCheck.lean's input) of one process image's
+    """The observations the rules read (lean/Cmd/ApiCheck.lean's input) of one process image's
     Trace `t`; im: its recording.meta_images entry. Lean reads the same table from a recording
     itself (`request`); this one serves traces built in memory."""
     rel = [(n, e) for n, e in t.api if e.get("ev") == "release"]
@@ -166,7 +166,7 @@ def request(t, dmap: dict) -> dict:
 # ------------------------------------------------------------------------------- decisions
 
 def decide(tables: list) -> list:
-    """The rules' rows for each table, from `lake exe apicheck` (ToolError when it is not built
+    """The rules' rows for each table, from `apicheck` (`airlean-bin`) (ToolError when it is not built
     and current, fails or answers what cannot be read)."""
     return leanexe.ask_json("apicheck", "the Metal API checker", tables)
 

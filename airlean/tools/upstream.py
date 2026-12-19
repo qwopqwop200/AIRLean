@@ -1,4 +1,4 @@
-"""Is a GPU-visible MLX bug still present in MLX HEAD's kernels? (`airlean upstream-check`)
+"""Is a GPU-visible MLX bug still present in MLX HEAD's kernels? (`airlean dev upstream-check`)
 
 Records a Python snippet with the installed MLX, then replays the whole dispatch chain on the GPU
 twice: once with the AIR of the installed version and once with HEAD's AIR (same host-side

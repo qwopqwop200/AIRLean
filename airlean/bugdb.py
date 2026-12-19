@@ -14,7 +14,7 @@ Most known bugs live inline in their registries (bench cases in ``bench.py``, fu
                                            KERNEL_BINDINGS: (id, bindings) pairs
     fuzz_ops.py       OPS = {...}          extra fuzz ops or recipes, keyed by registry name
                                            (``"large.MLX_TESTS"``: (position, name, function))
-    repro_candidates.py CANDIDATES = (...) ``airlean repro candidates`` entries (position, name, lib, ...)
+    repro_candidates.py CANDIDATES = (...) ``airlean dev repro candidates`` entries (position, name, lib, ...)
     lean_fuzz.txt[.gz]                     fuzzcheck request lines (tests/lean/test_lean_fuzz.py)
     ggml_known.py     KNOWN = [...]        ggml audit known bugs (``KnownSig``, ``pos`` keeps the order)
     model_known.py    KNOWN = [...]        (target, finding) pairs of ``airlean.targets.models``

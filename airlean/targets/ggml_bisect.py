@@ -1,4 +1,4 @@
-"""CPU (`-ngl 0`) vs Metal layer and per-op bisection for ggml / llama.cpp (#62 / B13).
+"""CPU (`-ngl 0`) vs Metal layer and per-op bisection for ggml / llama.cpp.
 
 1. Layer bisection: runs the model at `-ngl 0` (CPU) vs `-ngl <all>` (Metal). When final logits
    diverge, binary searches `-ngl` in `1..n_layer` to find the first diverging layer.

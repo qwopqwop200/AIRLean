@@ -1694,7 +1694,7 @@ def _stage(f) -> str:
 def _inputs_exact(d: Dispatch) -> bool:
     """Every bound buffer carries the bytes the real run saw (snapshot or chained replay), and
     every bound texture is a 2D texture made from one of them (the interpreter knows no other
-    texture's contents, sem/texture.py)."""
+    texture's contents, tests/sem_ref/texture.py)."""
     ids = ({b.buffer_id for b in d.buffers if b.exact()}
            | {r.buffer_id for r in (getattr(d, "resources", None) or ()) if r.exact()})
     return all(b.exact() for b in d.buffers) and all(r.exact() for r in d.pointer_targets()) and \

@@ -12,7 +12,7 @@ in, and with solver.py the terms and solver of the Python test references.
 SymbResult: findings (DEFINITE = reproduced by Lean's finder on the witness threadgroup and proved,
 SUSPECT = symbolic hit not reproduced, with the reason), verdict in
 {'violation-confirmed', 'safe-for-this-launch', 'incomplete'}, stats.
-See docs/symbolic.md.
+See docs/analyses.md#symbolic-execution-stage-c-airleansymb.
 """
 from .check import SymbResult, SymSpec, check_all_threads, check_symbolic_sizes, concretize, symbolic_stage
 

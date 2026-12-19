@@ -609,7 +609,7 @@ def _producer_uses_atomics(d: Dispatch, code=None) -> bool:
 
 
 def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: set[int] | None) -> None:
-    """Update `state` after a successful exact plain replay. Provably read-only bindings that
+    """Update `state` after a successful exact plain replay. Read-only bindings that
     skipped GPU readback keep their existing chained entry or store a copy-on-write snapshot ref."""
     out_before = getattr(plain, "buffers_before", None) or {}
     for b in d.buffers:

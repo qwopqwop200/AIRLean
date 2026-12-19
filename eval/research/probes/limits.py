@@ -1,4 +1,4 @@
-"""Q6 limits: device / pipeline limits, threadgroup memory size, grids with more than 2^32
+"""Limits: device / pipeline limits, threadgroup memory size, grids with more than 2^32
 threads (does the dispatch truncate?), per-dimension grid sizes."""
 from __future__ import annotations
 

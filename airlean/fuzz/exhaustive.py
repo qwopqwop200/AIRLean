@@ -1,4 +1,4 @@
-"""Exhaustive 16-bit float (float16 / bfloat16) sweep mode (C5).
+"""Exhaustive 16-bit float (float16 / bfloat16) sweep mode.
 
 * Unary ops (`unary`, `unary_exact`): evaluates all 65,536 bit patterns (`0x0000..0xFFFF`) in
   one launch per (op, dtype).
@@ -7,7 +7,7 @@
   (op, dtype).
 
 Every mismatch goes through the existing `evaluate` + `Triage` gate (`verdictcheck` +
-`fuzzcheck`). Invoked via `airlean fuzz --oracle exhaustive` or
+`fuzzcheck`). Invoked via `airlean dev fuzz --oracle exhaustive` or
 `python -m airlean.fuzz.runner --oracle exhaustive`.
 """
 from __future__ import annotations

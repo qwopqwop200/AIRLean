@@ -1,4 +1,4 @@
-"""Custom and JIT kernel identity check (#55 / B9).
+"""Custom and JIT kernel identity check.
 
 Reads `airlean:kcall` marks written by `pyhook` (`torch.mps.compile_shader`,
 `mx.fast.metal_kernel`) from `<rec>.meta.jsonl` and checks whether the Metal pipeline
@@ -167,7 +167,7 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
                     },
                 ))
 
-    # 2. Lazy calls (e.g. mx.fast.metal_kernel): never DEFINITE; zero FP on reordering/deferred eval
+    # 2. Lazy calls (e.g. mx.fast.metal_kernel): never DEFINITE; no false finding on reordering/deferred eval
     if lazy_calls:
         lazy_by_pid_name: dict[tuple[int, str], list[dict]] = {}
         for c in lazy_calls:
@@ -193,7 +193,7 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
                 if not pending:
                     continue
                 # If the dispatched pipeline source contains ANY pending call's source for this
-                # kernel name, lazy reordering / batching / deferred eval is completely clean.
+                # kernel name, lazy reordering / batching / deferred eval is clean.
                 if any(c["source"] in psrc for c in pending):
                     continue
                 c = pending[-1]

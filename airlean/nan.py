@@ -32,7 +32,7 @@ re-run rule (airlean/fuzz/triage.py, Triage.run: 3 of 3 runs, the CPU passes, a 
   parameters, with an optional checkpoint of the step before.
 
 The origin rule, the NaN and Inf counts of the snapshots and the causes are decided by Lean
-(`lake exe nancheck`, airlean.nanlean, lean/AIRLean/Nan/), and Lean searches the instructions;
+(`nancheck` (`airlean-bin`), airlean.nanlean, lean/AIRLean/Nan/), and Lean searches the instructions;
 Python reads the snapshots and sends their bytes. What else is Python here is no rule:
 `binding_kinds` sorts the element types the AIR declares, as Lean reads them (`airinfo.kernel`;
 an unknown type is not judged), `compare_modules`, `slice_minimise` and `NanWatch` run PyTorch

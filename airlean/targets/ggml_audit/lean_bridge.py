@@ -1,4 +1,4 @@
-"""Lean bridge for `ggml_audit` (#97, I4).
+"""Lean bridge for `ggml_audit`.
 
 Connects `ggml_audit` findings to BOTH Lean deciders:
 1. `lake exe verdictcheck` (`observed` `"ggml"` and `"ggml-exact"`), and

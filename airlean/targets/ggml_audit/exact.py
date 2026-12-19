@@ -1,4 +1,4 @@
-"""Exact integer-fill and strided-vs-contiguous layout value checks for ggml Metal (#63 / C12).
+"""Exact integer-fill and strided-vs-contiguous layout value checks for ggml Metal.
 
 Uses bounded signed-integer fills (`qK`, values in `[-K, K]`) chosen so every partial sum stays
 below `2^p` (order-independent exactness in `f32`, `f16`, and `bf16`), and compares:

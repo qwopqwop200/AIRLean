@@ -56,7 +56,7 @@ def _mlx_norm_w_negative_stride(case: Case, m, info) -> bool:
 APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
     KnownBug("mlx#4605", "mlx", ("rms_norm_wview", "layer_norm_wview", "rms_norm", "layer_norm"),
              "rms_norm / layer_norm narrow the weight / bias stride to uint32_t: a reversed weight is read out of bounds",
-             "ml-explore/mlx#4605 (closed, not tracked); fix PR #4610 closed unmerged; triage/mlx-norm-weight-negative-stride",
+             "ml-explore/mlx#4605 (closed, not tracked); fix PR #4610 closed unmerged; AIRLean-bugs/mlx-norm-weight-negative-stride",
              _mlx_norm_w_negative_stride, kinds=("value", "special")),
 )
 
@@ -96,7 +96,7 @@ def mlx_fft_inkernel_bluestein(n: int) -> bool:
 
 
 def _mlx_irfft_bluestein_dc(case: Case, m, info) -> bool:
-    # triage/mlx-irfft-bluestein-dc-imag: ReadWriter<float2, float>::load_padded (the Bluestein
+    # AIRLean-bugs/mlx-irfft-bluestein-dc-imag: ReadWriter<float2, float>::load_padded (the Bluestein
     # irfft loader, kernels/fft/readwrite.h) zeroes the imaginary part of the Nyquist bin but not
     # of the DC bin, so Im(X[0]) leaks into the output; FFT::vjp of rfft runs that irfft on a
     # cotangent whose DC bin is complex.
@@ -123,7 +123,7 @@ def _mlx_scan_vjp_exclusive(case: Case, m, info) -> bool:
 APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
     KnownBug("mlx-irfft-bluestein-dc-imag", "mlx", ("irfft_cdc", "rfft_vjp"),
              "GPU irfft on Bluestein lengths keeps Im(X[0]) (wrong irfft of a complex-DC spectrum and wrong rfft gradients)",
-             "triage/mlx-irfft-bluestein-dc-imag (no upstream issue found; main unchanged)",
+             "AIRLean-bugs/mlx-irfft-bluestein-dc-imag (ml-explore/mlx#5108)",
              _mlx_irfft_bluestein_dc, kinds=("value", "special")),
     KnownBug("mlx#4966-vjp", "mlx", ("cumsum_vjp", "cumprod_vjp", "logcumsumexp_vjp"),
              "exclusive scan in place on a copied (non-contiguous) cotangent / input, reached through a scan VJP",
@@ -144,7 +144,7 @@ def _channels_innermost(case: Case, name="x") -> bool:
 
 
 def _torch_maxpool_bwd_restride_indices(case: Case, m, info) -> bool:
-    # triage/torch-max_pool2d-backward-restrides-saved-indices: pool2d_template calls
+    # AIRLean-bugs/torch-max_pool2d-backward-restrides-saved-indices: pool2d_template calls
     # empty_tensor_restride(Contiguous) on the populated channels-last indices passed to
     # max_pool2d_with_indices_backward, so the forward's indices read after the backward are permuted.
     return m is not None and m.out == 1 and _channels_innermost(case, "x")
@@ -171,7 +171,7 @@ def _torch_conv_bwd_big_batch(case: Case, m, info) -> bool:
 APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
     KnownBug("torch-maxpool-bwd-restrides-indices", "torch", ("grad_max_pool1d", "grad_max_pool2d"),
              "max_pool2d_with_indices backward restrides the caller's channels-last indices in place (values permuted)",
-             "triage/torch-max_pool2d-backward-restrides-saved-indices (no upstream issue; removed on main by "
+             "AIRLean-bugs/torch-max_pool2d-backward-restrides-saved-indices (no upstream issue; removed on main by "
              "pytorch/pytorch#206683, after 2.15.0)", _torch_maxpool_bwd_restride_indices,
              last_affected="2.15.0", kinds=("exact", "value", "index")),
     KnownBug("pytorch#203356", "torch", ("grad_ctc_loss",),
@@ -448,7 +448,7 @@ def _torch_contiguous(shape, strides) -> bool:
 
 
 def _torch_hardtanh_bwd_boundary(case: Case, m, info) -> bool:
-    # BUGS N56 (triage/torch-hardtanh-backward-boundary): hardtanh_backward_out_mps masks with
+    # BUGS N56 (AIRLean-bugs/torch-hardtanh-backward-boundary): hardtanh_backward_out_mps masks with
     # strict comparisons (x > max, x < min), so x == min / x == max (and x == -0 for relu6) keep
     # the gradient where CPU / CUDA return 0.
     if m is None or m.where is None or "x" not in case.inputs:
@@ -468,13 +468,13 @@ def _torch_hardtanh_bwd_boundary(case: Case, m, info) -> bool:
 APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
     KnownBug("N56", "torch", ("grad_hardtanh", "grad_relu6"),
              "hardtanh / relu6 backward passes the gradient at x == min / max (strict comparisons in the MPSGraph mask)",
-             "BUGS.md N56; triage/torch-hardtanh-backward-boundary (fixed on main by a performance PR, after 2.15.0)",
+             "BUGS.md N56; AIRLean-bugs/torch-hardtanh-backward-boundary (fixed on main by a performance PR, after 2.15.0)",
              _torch_hardtanh_bwd_boundary, last_affected="2.15.0", kinds=("exact",)),
 )
 
 
 def _mlx_neg_batch_stride(case: Case, m, info) -> bool:
-    # triage/mlx-matmul-negative-batch-stride: 0.32.5 gemv.h / steel_gemm_fused.h compute batch
+    # AIRLean-bugs/mlx-matmul-negative-batch-stride: 0.32.5 gemv.h / steel_gemm_fused.h compute batch
     # offsets with elem_to_loc(tid.z, ...) in uint arithmetic, so a negative stride in one of two
     # or more batch dims wraps (fixed on main by ml-explore/mlx#5060).
     # gather_mm: the gather kernels index every batch through elem_to_loc, so one batch dim suffices.
@@ -496,7 +496,7 @@ def _mlx_neg_batch_stride(case: Case, m, info) -> bool:
 APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
     KnownBug("mlx#5060", "mlx", ("matmul", "addmm", "gather_mm"),
              "negative batch stride over >= 2 batch dims wraps in the 32-bit elem_to_loc batch offset (gemv, steel C)",
-             "fixed on main by ml-explore/mlx#5060 (merged 2026-12-09, unreleased); triage/mlx-matmul-negative-batch-stride",
+             "fixed on main by ml-explore/mlx#5060 (merged 2026-12-09, unreleased); AIRLean-bugs/mlx-matmul-negative-batch-stride",
              _mlx_neg_batch_stride, last_affected="0.32.5", kinds=("value", "exact", "special")),
 )
 
@@ -584,7 +584,7 @@ APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
 
 
 def _mlx_gather_qmm_sorted_bcast(case: Case, m, info) -> bool:
-    # triage/mlx-gather-qmm-sorted-broadcast-x: GatherQMM::eval_gpu takes the sorted
+    # AIRLean-bugs/mlx-gather-qmm-sorted-broadcast-x: GatherQMM::eval_gpu takes the sorted
     # gather_qmm_rhs path when M == 1, B >= 16, sorted indices and B / E >= 4 (B = out.size() /
     # M / N, E = experts), but passes x.size() / K rows instead of B: when x's batch broadcasts
     # against rhs_indices (lhs_indices omitted), the rows past x's own batch are never written.
@@ -615,7 +615,7 @@ def _mlx_qmv_batch_limit(K: int, N: int) -> int:
 
 
 def _mlx_nvfp4_qmm_t_column_overread(case: Case, m, info) -> bool:
-    # triage/mlx-fp-quantized-loader-column-oob: QuantizedBlockLoader::load_safe checks rows only,
+    # AIRLean-bugs/mlx-fp-quantized-loader-column-oob: QuantizedBlockLoader::load_safe checks rows only,
     # so the float32 nvfp4 qmm_t K tail (K % 32 == 16) reads one group past each weight row; for
     # the last row that is past `scales`, and a NaN (E4M3 0xFF) byte there turns the last output
     # column into NaN. The qmm path runs from _mlx_qmv_batch_limit rows on (gather_qmm: rows of
@@ -642,7 +642,7 @@ def _nan_in_last_column(m, N) -> bool:
 
 
 def _mlx_nvfp4_gather_qmm_rhs_column_overread(case: Case, m, info) -> bool:
-    # triage/mlx-fp-gather-qmm-loader-column-oob: GatherQMM::eval_gpu takes gather_qmm_rhs for
+    # AIRLean-bugs/mlx-fp-gather-qmm-loader-column-oob: GatherQMM::eval_gpu takes gather_qmm_rhs for
     # sorted indices with M == 1, B >= 16 and B / E >= 4 (see _mlx_gather_qmm_sorted_bcast); its
     # loader is N81's column-blind one in every dtype, so a K tail of 16 reads past the last
     # weight row's scales: NaN in the last column (measured: float32, 0.32.5 and main b38ebf4).
@@ -660,16 +660,16 @@ APPENDED_KNOWN_BUGS = APPENDED_KNOWN_BUGS + (
     KnownBug("N80", "mlx", ("gather_qmm", "fp_gather_qmm"),
              "gather_qmm with sorted_indices and x broadcast against rhs_indices: the sorted path computes only "
              "x's own rows, the other broadcast rows are never written",
-             "BUGS.md N80; triage/mlx-gather-qmm-sorted-broadcast-x (PR ml-explore/mlx#5107 closed unmerged)",
+             "BUGS.md N80; AIRLean-bugs/mlx-gather-qmm-sorted-broadcast-x (PR ml-explore/mlx#5107 closed unmerged)",
              _mlx_gather_qmm_sorted_bcast, kinds=("value", "special", "exact", "unwritten")),
     KnownBug("N81", "mlx", ("fp_quantized_matmul", "fp_gather_qmm"),
              "nvfp4 qmm_t (float32, K % 32 == 16) reads past the last weight row's scales: NaN in the last column",
-             "BUGS.md N81; triage/mlx-fp-quantized-loader-column-oob (PR ml-explore/mlx#5107 closed unmerged)",
+             "BUGS.md N81; AIRLean-bugs/mlx-fp-quantized-loader-column-oob (PR ml-explore/mlx#5107 closed unmerged)",
              _mlx_nvfp4_qmm_t_column_overread, kinds=("special",)),
     KnownBug("N81", "mlx", ("fp_gather_qmm",),
              "nvfp4 gather_qmm_rhs (sorted indices, K % 32 == 16) reads past the last weight row's scales: "
              "NaN in the last column",
-             "BUGS.md N81; triage/mlx-fp-gather-qmm-loader-column-oob (PR ml-explore/mlx#5107 closed unmerged)",
+             "BUGS.md N81; AIRLean-bugs/mlx-fp-gather-qmm-loader-column-oob (PR ml-explore/mlx#5107 closed unmerged)",
              _mlx_nvfp4_gather_qmm_rhs_column_overread, kinds=("special",)),
 )
 

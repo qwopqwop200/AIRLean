@@ -1,4 +1,4 @@
-"""Second-run re-recording of generated-byte SUSPECT signatures (#27 / A4).
+"""Second-run re-recording of generated-byte SUSPECT signatures.
 
 When stage B reports a SUSPECT finding on a launch whose inputs were not exact (e.g. dropped
 by snapshot budget, dedupe, or `--no-snapshot`), `rerecord_suspects` re-runs the program once

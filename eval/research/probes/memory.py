@@ -1,4 +1,4 @@
-"""Q2 memory model litmus tests on device memory: message passing (MP) across threadgroups
+"""Memory model litmus tests on device memory: message passing (MP) across threadgroups
 with plain / relaxed-atomic / fenced / acquire-release / coherent(device) accesses, store
 buffering (SB), read-read coherence (CoRR), and intra-threadgroup visibility of device writes
 across threadgroup_barrier(mem_none) vs mem_device."""

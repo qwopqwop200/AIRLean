@@ -616,7 +616,7 @@ def decide(a_acc: Access | None, b_acc: Access | None, bid: str, inputs=None) ->
 
 
 def write_side(path, acc: Access | None, bid: str) -> dict | None:
-    """Access set `acc` of MTLBuffer `bid` as hazardcheck reads a side of a conflict (lean/AIRLean/
+    """Access set `acc` of MTLBuffer `bid` as hazardcheck reads a side of a conflict (lean/AIRLean/Hazard/
     HazardConflict.lean `readSide`): its masks and final bytes as files in `path`; None for no
     access set."""
     if acc is None:

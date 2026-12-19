@@ -1,6 +1,6 @@
 """Lean decides the verdict rules (docs/lean.md, "Verdict rules").
 
-`lake exe verdictcheck` (lean/VerdictCheck.lean, lean/AIRLean/Verdict/) evaluates the tier
+`verdictcheck` (`airlean-bin`, lean/Cmd/VerdictCheck.lean, lean/AIRLean/Verdict/) evaluates the tier
 guards, the preview gate and the known-bug labels of airlean/findings.py, stage D's decision
 (airlean/diffexec.py), stage A's rules (airlean/gpucheck.py), the float-CAS lint
 (airlean/air/lint.py) and the CONFIRMED verdicts from GPU observations (airlean/observed.py):

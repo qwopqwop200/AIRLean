@@ -14,7 +14,7 @@ Families (kind=...): red, pw, int, idx, misc, dyn (generic op coverage); flex (F
 template); edge (single-semantics probes); argtie (first-occurrence index of arg reductions over
 > 1024 elements, static vs dynamic); flexmod (score_mod / mask_mod with dtype conversions and
 add/sub alpha); flexbf16 (bfloat16 FlexAttention over head dims). argtie, flexmod and flexbf16
-are value checks: their bugs are not visible to the sanitizers (see the triage notes named in
+are value checks: their bugs are not visible to the sanitizers (see the AIRLean-bugs notes named in
 each run_* docstring). FlexAttention eager calls are higher-order ops; run flex* families
 standalone (--functional-only) when the recorder interferes with them.
 """
@@ -768,7 +768,7 @@ def run_argtie(torch, spec, g, dev: str = "mps"):
     """argmax / argmin / max(dim) / min(dim) document the index of the FIRST extreme value. Rows of
     2000-3100 elements (> 1024: multistage reduction) whose extreme value repeats, one early
     occurrence (< 1024) and later ones at or past 1024. n=1 compiles with dynamic=True (symbolic
-    rnumel: threads stride over the row; see triage/torch-inductor-mps-argmax-ties-dynamic).
+    rnumel: threads stride over the row; see AIRLean-bugs/torch-inductor-mps-argmax-ties-dynamic).
     Compared exactly with the CPU result; any other index is a mismatch."""
     op, dyn = spec["op"], bool(spec["n"])
     dt = _dt(torch, spec["dtype"])

@@ -1,5 +1,5 @@
 """Run fuzzer-generated edge cases under the recorder and analyse them with both stages
-(`airlean fuzzsan`).
+(`airlean dev fuzzsan`).
 
 The value-comparing fuzzer misses undefined behaviour that does not change the output (an
 out-of-bounds read whose value is masked, a race that happens to resolve correctly). This runs

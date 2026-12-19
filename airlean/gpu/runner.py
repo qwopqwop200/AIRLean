@@ -246,7 +246,7 @@ def _metal():
 
 
 def _queue(st):
-    """Per-thread MTLCommandQueue for worker threads so parallel Phase-1 waves can overlap
+    """Per-thread MTLCommandQueue for worker threads so parallel replay waves can overlap
     on the GPU without serializing on one queue; main thread keeps `st['queue']`."""
     if threading.current_thread() is threading.main_thread():
         return st["queue"]
@@ -778,7 +778,7 @@ def _execute(d: Dispatch, kind: str, payload: str, inputs: dict, timeout_s: floa
         except Exception as e:  # compile / link errors
             return GpuResult(status="error", error=str(e))
         # Materialize lazy blob snapshots in parallel before taking _EXEC_LOCK so zlib
-        # decompression overlaps across Phase-1 waves while GPU buffer lifetimes stay isolated
+        # decompression overlaps across concurrent waves while GPU buffer lifetimes stay isolated
         # (preventing an OOB kernel in one wave from reading/writing another wave's live buffers).
         groups: dict = {}
         for b in list(d.buffers) + list(getattr(d, "resources", []) or []):

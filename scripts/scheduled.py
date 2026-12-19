@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Scheduled runs on the owner's Mac.
+"""Scheduled local verification and regression runs on macOS.
 
     .venv/bin/python scripts/scheduled.py [--dry-run] [--only JOB ...] [--force] [--hours H]
                                           [--max-load L] [--min-free-gb G]
@@ -14,7 +14,7 @@ start runs the jobs that are due, in this order:
              collection and Lean comparison, airsmith for 10 minutes on new seeds, and the GPU gate
              one case at a time
   gpu-suite  once per ISO week: each GPU test file, with self-coverage of airlean/, then the report
-  canary     once per ISO week: `hunt run` on the newest MLX release and PyTorch nightly, then the
+  canary     once per ISO week: `airlean dev hunt run` on the newest MLX release and PyTorch nightly, then the
              examples' out-of-bounds program and its fixed twin checked on the newest builds
 
 A job is a list of chunks, each one command. A chunk starts only while the 1-minute load is at or
@@ -125,7 +125,7 @@ def on_newest(lib: str, *argv: str) -> Callable:
         from airlean.hunt import builds
         bs = builds.builds(lib)
         if not bs:
-            return f"no {lib} build fetched (airlean hunt fetch {lib} latest)"
+            return f"no {lib} build fetched (airlean dev hunt fetch {lib} latest)"
         py = str(builds.venv(bs[-1]) / "bin" / "python")
         return [py if a == "{python}" else a for a in argv]
     return resolve
@@ -202,7 +202,7 @@ def run_chunk(c: Chunk, scratch: Path) -> dict:
     lock = contextlib.nullcontext()
     if c.gpu:
         from airlean.hunt import HELD_ENV, gpu_lock
-        lock, env[HELD_ENV] = gpu_lock(), "1"      # `airlean hunt` in the chunk must not wait for it
+        lock, env[HELD_ENV] = gpu_lock(), "1"      # `airlean dev hunt` in the chunk must not wait for it
     try:
         with lock, open(log, "wb") as fh:
             try:

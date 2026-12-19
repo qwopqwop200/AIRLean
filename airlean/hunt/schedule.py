@@ -1,4 +1,4 @@
-"""`airlean hunt run`: one unattended pass over new releases.
+"""`airlean dev hunt run`: one unattended pass over new releases.
 
 For each library: fetch the newest release (and with --nightly the newest PyTorch nightly). For a
 build that no verify run has seen yet, run the open BUGS.md repros on it and on the build before

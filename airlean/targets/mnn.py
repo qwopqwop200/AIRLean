@@ -1,4 +1,4 @@
-"""Alibaba `MNN` Metal backend target driver (8-12 / K).
+"""Alibaba `MNN` Metal backend target driver.
 
 Discovers or runs MNN Metal test/benchmark executables (`run_test.out`,
 `benchmark.out`, `MNNTest`) built with `-DMNN_METAL=ON`, records their Metal

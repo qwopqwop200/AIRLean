@@ -20,7 +20,7 @@ the fence word of an MLX fence kernel), then, from the operation's access set, t
 finding when a complete, exact access set misses the trapped byte (CPU write: a GPU read or
 write; CPU read: a GPU write; the trap was a neighbour on the same page).
 
-Tiers (zero false positives):
+Tiers (decided in Lean):
   DEFINITE  a CPU read of a byte a dispatch writes, exactly (untainted), with a written value
             known to differ from the byte before the dispatch: the CPU read either value
             depending on timing. Never when the command buffer waits for or signals an event,

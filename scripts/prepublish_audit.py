@@ -18,7 +18,7 @@ names alone. It fails (exit 1) on:
   email       an e-mail address other than a noreply one or an example.com/.org address
 
 and reports, without failing unless --fail-on-leads is given (every unreported
-bug and untriaged lead is the owner's call):
+bug and untriaged lead requires manual review):
 
   lead        a row of BUGS.md section A whose "Status upstream" names no filed report
               ("reported #N", "fixed on main", "fixed in vX", an advisory id GHSA-..., a Feedback

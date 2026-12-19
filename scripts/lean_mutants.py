@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Mutant testing for Lean verdict deciders and taint shadow rules (E3 / #81).
+"""Mutant testing for Lean verdict deciders and taint shadow rules.
 
     .venv/bin/python scripts/lean_mutants.py [--list] [--group verdict|shadow|deciders|all]
                                              [--only NAME ...] [--proof-only] [--json]
@@ -37,7 +37,7 @@ LEAN = REPO / "lean"
 @dataclass(frozen=True)
 class Mutant:
     name: str
-    group: str              # "verdict" or "shadow"
+    group: str              # "verdict", "shadow", or "deciders"
     rel_path: str           # relative to REPO
     target_exe: str         # lake build target (e.g. "verdictcheck", "leaneval", "monitorcheck")
     old: str                # exact unique snippet to replace
@@ -343,7 +343,7 @@ MUTANTS: tuple[Mutant, ...] = (
         old="def Kind.keptByFreeze : Kind → Bool\n  | .inactive | .stale | .race => true",
         new="def Kind.keptByFreeze : Kind → Bool\n  | .race => true",
         tests=("tests/sem/test_sem_extent.py", "tests/lean/test_lean_monitor.py"),
-        why="lets LLVM freeze erase hardware inactive-lane/stale garbage",
+        why="lets LLVM freeze erase hardware inactive-lane or stale values",
     ),
     # ---- lean/AIRLean/Sem/Rules.lean (monitor verdict rules) ----
     Mutant(
@@ -376,7 +376,7 @@ MUTANTS: tuple[Mutant, ...] = (
         tests=("tests/sem/test_sem_control.py", "tests/lean/test_lean_monitor.py"),
         why="promotes unreachable on a tainted path to DEFINITE",
     ),
-    # ---- Stage 7/8 leaneval semantics (PackedFloat, Texture, Finder) ----
+    # ---- leaneval semantics (PackedFloat, Texture, Finder) ----
     Mutant(
         name="packedfloat-e4m3-nan-drop",
         group="shadow",
@@ -833,7 +833,7 @@ def summarize(results: list[MutantResult]) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Lean verdict & taint-shadow mutant testing (E3).")
+    ap = argparse.ArgumentParser(description="Lean verdict & taint-shadow mutant testing.")
     ap.add_argument("--list", action="store_true", help="list mutants and exit")
     ap.add_argument("--group", choices=("verdict", "shadow", "deciders", "all"), default="all")
     ap.add_argument("--only", nargs="*", help="run only named mutants")

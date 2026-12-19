@@ -1,4 +1,4 @@
-"""Hyperparameter sweep generator for small random-weight models (B6).
+"""Hyperparameter sweep generator for small random-weight models.
 
 Builds self-contained PyTorch MPS and MLX tiny-model programs whose layer shapes deliberately
 hit GPU tile remainders:
@@ -9,7 +9,7 @@ hit GPU tile remainders:
   non-power-of-two multiples of ``group_size`` for input dims and non-multiple output/seq dims).
 
 Each generated :class:`SweepSpec` runs with the active Python interpreter (no Hugging Face
-download or extra venv required) and converts cleanly to a :class:`airlean.targets.models.Target`.
+download or extra venv required) and converts to a :class:`airlean.targets.models.Target`.
 """
 from __future__ import annotations
 

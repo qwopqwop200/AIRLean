@@ -14,7 +14,7 @@ A query is the path condition (a stack of Booleans, `push`/`pop`) and one more B
   times nodes this decides every query on the level: the thread ids of a launch with the few
   small inputs beside them, and in size mode the host sizes too, are most queries. A model
   is a row.
-* **symbcheck** (`lake exe symbcheck`, lean/SymbCheck.lean) for the rest: Lean bit-blasts the
+* **symbcheck** (`airlean-bin symbcheck`, lean/Cmd/SymbCheck.lean) for the rest: Lean bit-blasts the
   conjunction with `bv_decide`'s bit-blaster, CaDiCaL (shipped with Lean) solves it under a
   conflict limit, an unsatisfiable answer is checked by Lean's verified LRAT checker, and a
   model is evaluated by Lean, and here again (`bv.value`) before it is used.

@@ -1,4 +1,4 @@
-"""Shared wire codec and runner for `lake exe fuzzcheck` (`lean/AIRLean/Fuzz/Check.lean`).
+"""Shared wire codec and runner for `fuzzcheck` (`airlean-bin`) (`lean/AIRLean/Fuzz/Check.lean`).
 
 Kept in core `airlean/` so `airlean.opcheck` can call `fuzzcheck` inside a slim wheel install
 without bundling the dev fuzzer package (`airlean.fuzz`).

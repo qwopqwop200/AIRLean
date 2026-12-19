@@ -1,4 +1,4 @@
-"""Fuzz loop (worker process). The supervisor (airlean.fuzz.driver, `airlean fuzz`) restarts it
+"""Fuzz loop (worker process). The supervisor (airlean.fuzz.driver, `airlean dev fuzz`) restarts it
 after crashes. A tool failure (ToolError: a Lean decider missing, stale or failing) ends the
 worker with exit code 4, which the supervisor reports as a tool failure without restarting."""
 from __future__ import annotations

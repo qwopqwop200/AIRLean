@@ -1,9 +1,9 @@
-"""Non-interference and layout relations for recorded GPU dispatches and ops (B2).
+"""Non-interference and layout relations for recorded GPU dispatches and ops.
 
 Library-agnostic checks that detect view / stride / offset bugs without a per-op reference:
 
   (a) Outside-view non-interference (`outside-view-read`):
-      Refill bytes provably outside an input tensor's view (from recorded view descriptors or
+      Refill bytes known to be outside an input tensor's view (from recorded view descriptors or
       storage extents) with two finite, dtype-safe sentinels in an A / B / A / B schedule.
       If the outputs differ 3/3 while A1 == A2 and B1 == B2, and the difference repeats in a
       fresh process, Lean (`verdictcheck` `observed` `"non-interference"`) confirms the bug.
@@ -133,7 +133,7 @@ def fill_outside_bytes(data: bytes, inside_mask: np.ndarray, pat: bytes) -> byte
 # --------------------------------------------------------------------------- Stage A dispatch level
 
 def _binding_outside_spec(b, data_len: int, views_map: dict) -> tuple[np.ndarray, str, int] | None:
-    """Return `(inside_mask, dtype, itemsize)` for a read-only binding `b` that has provably
+    """Return `(inside_mask, dtype, itemsize)` for a read-only binding `b` that has known to be
     outside-view bytes, or None."""
     vlist = views_map.get(b.index)
     if vlist is None:
@@ -218,8 +218,8 @@ def check_dispatch_noninterference(
 ) -> list[Finding]:
     """Run outside-view A/B/A/B non-interference checks on a recorded Metal dispatch `d`.
 
-    Only refills bindings that are provably read-only (untouched in `plain_out` and not sharing
-    a `buffer_id` with any written binding) and have provably outside-view bytes (from
+    Only refills bindings that are known to be read-only (untouched in `plain_out` and not sharing
+    a `buffer_id` with any written binding) and have known to be outside-view bytes (from
     `d.extra["views"]` or `b.extent`). Confirmation is decided by Lean (`verdictcheck`
     `observed` `"non-interference"`).
     """

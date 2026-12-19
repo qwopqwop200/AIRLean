@@ -3,7 +3,7 @@
 
 A stage B finding of a kind the monitor decides (MONITORED) is DEFINITE because the finder's
 taint says its address, divisor, condition or value is exact on an untainted path. `check` asks
-`lake exe monitorcheck` (lean/MonitorCheck.lean, lean/AIRLean/Sem/Monitor.lean) to decide the same
+`monitorcheck` (`airlean-bin`, lean/Cmd/MonitorCheck.lean, lean/AIRLean/Sem/Monitor.lean) to decide the same
 launch: it writes the launch (`write_launch`: the AIR, the dispatch line, the threadgroups up to
 the last witness's, the seed and options); monitorcheck builds the case memory from it
 (lean/AIRLean/Rec/Case.lean), runs the monitor and reads the

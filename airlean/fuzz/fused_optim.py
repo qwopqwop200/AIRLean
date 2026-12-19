@@ -1,4 +1,4 @@
-"""Fused vs non-fused optimizer differential checker (class `round`, #61 / C14).
+"""Fused vs non-fused optimizer differential checker (class `round`).
 
 Compares PyTorch MPS fused optimizers (`Adam`, `AdamW`, `SGD` with `fused=True`) against
 their non-fused reference implementation (`fused=False, foreach=False`) over multi-tensor

@@ -1,4 +1,4 @@
-"""Kernel build-failure findings (B4).
+"""Kernel build-failure findings.
 
 Reads `phase == "build-failed"` and `phase == "program-exit"` lines from `<rec>.meta.jsonl`
 and asks Lean (`verdictcheck` `op="build-fail"`, `AIRLean.Verdict.BuildFail`) to decide the

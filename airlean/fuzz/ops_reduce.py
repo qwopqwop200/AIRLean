@@ -289,7 +289,7 @@ def _lse_sum_overflows(x, c):
     """Rows where a partial sum of exp(x - max) may overflow: (1 + (n - 1) u) G reaches the
     largest finite value (`KernelBounds.rescaled_range`, opbase.rescaled_sum's smax; each partial
     sum is the sum of a subset). An accumulator as wide as the input (float16) may then be inf
-    (MLX's composite logsumexp over several axes; triage/mlx-logsumexp-f16-multiaxis)."""
+    (MLX's composite logsumexp over several axes; AIRLean-bugs/mlx-logsumexp-f16-multiaxis)."""
     a = np.asarray(x["x"], np.float64)
     ax = _ax(c.params)
     G, n = rescaled_sum(a, ax, c.dtype)[4:]

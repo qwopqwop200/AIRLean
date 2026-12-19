@@ -932,7 +932,7 @@ def build_parser() -> argparse.ArgumentParser:
                                                 "and print whether each reproduced the bug, did not or "
                                                 "could not run; exit 4 when a run timed out or exited "
                                                 "outside the repro contract, else 0")
-    vr.add_argument("repro", help="a triage/*/repro.py, its folder, or a BUGS.md id such as N80")
+    vr.add_argument("repro", help="a repro.py path, its folder (e.g. under AIRLEAN_BUGS_REPO), or a BUGS.md id such as N80")
     vr.add_argument("--venvs", nargs="+", metavar="DIR",
                     help="venv folders (default: .venv and out/venvs/*)")
     vr.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS",
@@ -941,7 +941,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     fa = dvsub.add_parser("facts", description="write a facts sheet for one report group of BUGS.md rows: "
                                              "the machine, each row's fields, its repro and the runs saved "
-                                             "by `airlean versions` (Markdown, facts only)")
+                                             "by `airlean dev versions` (Markdown, facts only)")
     fa.add_argument("ids", nargs="+", metavar="ID", help="BUGS.md ids of the group, such as N80 N81")
     fa.add_argument("--out", metavar="FILE", help="write the sheet to FILE (default: stdout)")
     fa.set_defaults(fn=_cli().cmd_facts)
@@ -963,7 +963,7 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS")
     h = hsub.add_parser("bisect", description="find the adjacent nightlies (PyTorch) or git commits "
                                               "(MLX/tinygrad/ggml with --repo) between which a repro changes")
-    h.add_argument("repro", help="a triage/*/repro.py, its folder, or a BUGS.md id")
+    h.add_argument("repro", help="a repro.py path, its folder, or a BUGS.md id")
     h.add_argument("good", help="older nightly version or git ref")
     h.add_argument("bad", help="newer nightly version or git ref")
     h.add_argument("--lib", default="torch", choices=["torch", "mlx", "tinygrad", "ggml"])

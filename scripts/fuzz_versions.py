@@ -5,7 +5,7 @@
 
 Each argument after the findings file is a venv folder or its bin/python. A repro path in the file
 may be absolute or relative to the current folder, the findings file's folder or the checkout.
-Runs go through `airlean versions` (one at a time, in a temporary folder). A run counts as
+Runs go through `airlean dev versions` (one at a time, in a temporary folder). A run counts as
 reproduced only when the script exits 1 and printed REPRODUCED, and as not reproduced only when it
 exits 0 and printed NOT REPRODUCED: an uncaught exception also exits 1.
 

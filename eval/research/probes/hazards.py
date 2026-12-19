@@ -764,7 +764,7 @@ def ordering_mtl4(runs: int = 50):
                     assert ev1.waitUntilSignaledValue_timeoutMS_(v, 10000)
                     alloc1.reset()
                     alloc2.reset()
-                else:  # q2_
+                else:  # cross-queue (q2_*)
                     cb1 = dev.newCommandBuffer()
                     cb1.beginCommandBufferWithAllocator_(alloc1)
                     e1 = cb1.computeCommandEncoder()

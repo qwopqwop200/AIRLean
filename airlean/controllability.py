@@ -1,4 +1,4 @@
-"""Primitive and input-controllability labeling for DEFINITE OOB findings (#57 / B8).
+"""Primitive and input-controllability labeling for DEFINITE OOB findings.
 
 For each `DEFINITE` out-of-bounds finding (`oob-read`, `oob-write`, `oob-tensor`, `oob-annotated`),
 attaches:

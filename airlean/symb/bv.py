@@ -2,7 +2,7 @@
 
 Terms are hash-consed (one object per distinct term in a context, `fresh_context`) and
 simplified as they are built (constants folded, local identities). Their meaning is SMT-LIB
-QF_BV's, the meaning `AIRLean.Symb.Formula` (`Node.sem`) gives the nodes of `lake exe
+QF_BV's, the meaning `AIRLean.Symb.Formula` (`Node.sem`) gives the nodes of `airlean-bin
 symbcheck`, whose language this is: Booleans are 1-bit vectors, a division by zero gives what
 SMT-LIB says. The builders mirror z3's Python API, which this replaced:
 `If`, `And`, `ULT`, `Extract`, ... and the operators `+ - * & | ^ ~ << ==`, `<` (signed), `>>`
@@ -764,7 +764,7 @@ def _name(t, names):
 
 
 def to_query(es, names=None) -> str:
-    """The symbcheck query (lean/SymbCheck.lean) whose goal is the negation of the conjunction
+    """The symbcheck query (lean/Cmd/SymbCheck.lean) whose goal is the negation of the conjunction
     of the Booleans es: `valid` exactly when they are unsatisfiable, and the inputs of
     `invalid` satisfy them. `names`, if given, receives the var of each input name."""
     conj = And(*es)

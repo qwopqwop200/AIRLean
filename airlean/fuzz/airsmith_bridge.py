@@ -1,4 +1,4 @@
-"""Bridge `airsmith` MSL programs through `mx.fast.metal_kernel` and `torch.mps.compile_shader` (#61 / C14).
+"""Bridge `airsmith` MSL programs through `mx.fast.metal_kernel` and `torch.mps.compile_shader`.
 
 Translates a base `airsmith` kernel (`ext=False, more=False`) into the body format accepted by
 `mx.fast.metal_kernel`, runs the same kernel and inputs through both `torch.mps.compile_shader`

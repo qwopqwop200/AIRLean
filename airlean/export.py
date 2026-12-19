@@ -493,7 +493,7 @@ def export_pair(
         ext_b = Path(code_b["file"]).suffix
         code_b = {**code_b, "file": f"kernel_b{ext_b}"}
 
-    # Merge buffers across launch A and launch B by buffer_id so shared MTLBuffers stay shared!
+    # Merge buffers across launch A and launch B by buffer_id so shared MTLBuffers stay shared.
     shared_allocs: dict[str, bytes] = {}
     id_to_name: dict[str, str] = {}
     next_id = 0
