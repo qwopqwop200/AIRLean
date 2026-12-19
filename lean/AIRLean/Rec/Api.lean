@@ -6,7 +6,7 @@ import AIRLean.Rec.Trace
 `apicheck.table` read from the recording, so that `apicheck` takes the command buffers, the
 releases with their pending command buffers, the encoders two threads used at once and the
 API-validation messages from the events and meta files and not from Python. Two facts come from
-the AIR and stay Python's (`airlean/apicheck.py`, `_air_rows`):
+the AIR and stay Python's (`airlean/hazard/apicheck.py`, `_air_rows`):
 * `quiet`: the dispatches whose kernel is known and cannot hand data to the CPU through memory
   (no MLX fence update, atomics, coherent or volatile accesses). A dispatch not named there makes
   its command buffer signalling (`ApiRules` A-OBS), which only weakens a verdict;

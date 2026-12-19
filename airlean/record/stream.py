@@ -16,11 +16,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import errors
-from .analyze import Analysis, Coverage, Options, run_pipeline
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
-from .errors import RunStatus
-from .findings import group_findings, merge_findings
+from airlean import errors
+from airlean.analyze import Analysis, Coverage, Options, run_pipeline
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
+from airlean.errors import RunStatus
+from airlean.findings import group_findings, merge_findings
 
 SIDE_SUFFIXES = (".meta.jsonl", ".events.jsonl", ".after.jsonl", ".gpu.jsonl", ".blobs")
 DROPPED_CATEGORY = "streaming segment dropped"
@@ -66,7 +66,7 @@ class StreamSummary:
             from importlib.metadata import version as _pkg_ver
             ver = _pkg_ver("airlean")
         except Exception:  # noqa: BLE001
-            from . import __version__ as ver
+            from airlean import __version__ as ver
         group = {id(f): i for i, g in enumerate(group_findings(self.findings), 1) for f in g}
         findings_out = []
         for f in self.findings:
@@ -78,7 +78,7 @@ class StreamSummary:
             }
             fd["group"] = group.get(id(f), 1)
             findings_out.append(fd)
-        from .cli import host_environment
+        from airlean.cli import host_environment
         return {
             "schema": "airlean-findings",
             "schema_version": 1,

@@ -6,7 +6,7 @@ import AIRLean.Rec.Inflate
 /-!
 # The blob store `REC.blobs` (format 2)
 
-As `airlean/recording.py` (`Store`): records of a 28-byte header (16-byte id, content length,
+As `airlean/record/reader.py` (`Store`): records of a 28-byte header (16-byte id, content length,
 stored length, kind, codec) and the stored bytes. The index is built in one pass over the file
 (the first record of an id wins; a bad kind or codec is corruption; a torn last record is dropped
 with a note). A record is read when used, decompressed with at most its content length, and

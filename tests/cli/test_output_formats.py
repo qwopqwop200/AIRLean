@@ -8,10 +8,11 @@ import pytest
 from forged import allow_forged, fault
 from test_findings_json import SCHEMA, errors
 
-from airlean import analyze, cli, config, output
+from airlean import analyze, cli, config
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
 from airlean.errors import FINDINGS, OK, USAGE
 from airlean.record.recorder import ProgramStatus
+from airlean.report import output
 
 
 @pytest.fixture

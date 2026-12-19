@@ -92,7 +92,8 @@ def untaint(ds: list, rec=None, peers: list | None = None) -> int:
     before its offset only when none is there. rec: the recording ds were read from (Lean reads
     the lines there; None: they are sent); peers: the recording's dispatches the "unordered"
     seqs name (default: ds). Returns the bindings made exact."""
-    from ..recording import sub
+    from airlean.record.reader import sub
+
     from . import lean
     todo = [d for d in ds if any(b.extra.get("unordered") for b in d.buffers + d.resources)]
     if not todo:

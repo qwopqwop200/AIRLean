@@ -109,8 +109,8 @@ from dataclasses import replace
 from pathlib import Path
 from typing import NamedTuple
 
-from .dispatch import Dispatch, LazyBytes, pid_of_origin, stored
-from .errors import ToolError
+from airlean.dispatch import Dispatch, LazyBytes, pid_of_origin, stored
+from airlean.errors import ToolError
 
 FORMAT = "airlean-recording"
 FORMAT_VERSION = "2.5"          # major.minor written by this version and the newest major it reads;
@@ -725,7 +725,7 @@ def check_library(m: dict, where: str, notes: list | None = None, rec: str | Pat
     path = resolve_library_path(raw_path, rec) if rec is not None else raw_path
     import stat as _stat
 
-    from . import sandbox as _sandbox
+    from airlean import sandbox as _sandbox
     if _sandbox.untrusted():
         try:
             path = str(_sandbox.library(path))
@@ -1362,7 +1362,7 @@ def _shared_blobs_path(rec) -> str | None:
                 if isinstance(m, dict) and m.get("phase") == "start":
                     bp = m.get("blobs_path")
                     if isinstance(bp, str) and bp:
-                        from . import sandbox
+                        from airlean import sandbox
                         if sandbox.untrusted():
                             try:
                                 Path(bp).resolve().relative_to(Path(rec).resolve().parent)
@@ -1436,7 +1436,7 @@ def _complete(rec, batch: list, copies: dict, ext: list, meta: tuple, notes: lis
                         meta[2], meta[3], meta[8], meta[9])
     if meta[4] and any(d.kernel.startswith("custom_kernel_") and d.source for d in ds):
         if not ext:
-            from .hazard.bindings import kernel_extents
+            from airlean.hazard.bindings import kernel_extents
             ext.append(kernel_extents(rec, notes))
         _attach_kernel_extents(batch, ext[0])
     attach_source_origins(ds, meta[5])

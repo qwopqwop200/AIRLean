@@ -13,9 +13,10 @@ from pathlib import Path
 import pytest
 from forged import fault
 
-from airlean import analyze, apicheck, cli, seal, verdict
+from airlean import analyze, cli, seal, verdict
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.errors import TOOL, ToolError
+from airlean.hazard import apicheck
 from airlean.hazard import lean as hlean
 from airlean.hazard.trace import Op, Trace
 

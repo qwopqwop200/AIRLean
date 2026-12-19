@@ -1,4 +1,4 @@
-"""The recording validator (airlean/validate.py)."""
+"""The recording validator (airlean/record/validate.py)."""
 import base64
 import json
 import tempfile
@@ -12,7 +12,7 @@ from test_gaps import EPOCH, FILES, PID, analyze, definite_races, mutate, mutati
 from airlean import cli
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.errors import OK, TOOL, UNTRUSTED, ToolError
-from airlean.validate import MAX_BYTES, MAX_STR, validate
+from airlean.record.validate import MAX_BYTES, MAX_STR, validate
 
 
 def b64(n: int) -> str:

@@ -34,18 +34,18 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 | `airlean-check` | `airlean-bin` | `AirCheck` | witness replay of stage B findings; `airlean verify` | `airlean/verify.py` |
 | `monitorcheck` | `airlean-bin` | `MonitorCheck` | the taint monitor's tier of stage B DEFINITE findings, for launches whose finder run did not already stand for it (`leanstageb.monitor_covers`) | `airlean/monitorlean.py` |
 | `hazardcheck` | `airlean-bin` | `HazardCheck` | inter-dispatch candidate pairs, Metal 4 ordering/barriers, heap aliasing, unwritten-read and perf-write notes, and tiers | `airlean/hazard/lean.py` |
-| `apicheck` | `airlean-bin` | `ApiCheck` | Metal API rules | `airlean/apicheck.py` |
+| `apicheck` | `airlean-bin` | `ApiCheck` | Metal API rules | `airlean/hazard/apicheck.py` |
 | `symbcheck` | `airlean-bin` | `SymbCheck` | standalone formula and `--air` CaDiCaL LRAT proof verification in Lean (production stage C runs inside `leaneval --symb`) | `airlean/symb/lean.py` |
 | `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/covcheck.py`, `airlean/dev/coverage.py` |
 | `nancheck` | `airlean-bin` | `NanCheck` | NaN origin and precision sites | `airlean/nanlean.py` |
 | `fuzzcheck` | `airlean-bin` | `FuzzCheck` | fuzz value CONFIRMED | `airlean/fuzz/leanfuzz.py` |
 | `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/overflow.py` |
 | `proveCheck` | `airlean-bin` | `ProveCheck` | `airlean prove` | `airlean/prove.py` |
-| `leaneval` | `airlean-bin` | `LeanEval` | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/leanstageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/patch.py`, `airlean/nanlean.py` |
+| `leaneval` | `airlean-bin` | `LeanEval` | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/leanstageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/report/patch.py`, `airlean/nanlean.py` |
 | `accesscheck` | `airlean-test` | `AccessCheck` | access tables against `AccessSets.Safe` | `tests/leancheck.py` |
 | `evaltest` | `airlean-test` | `EvalTest` | the single-thread evaluator on hand-built programs | `tests/lean/test_lean_eval.py` |
 | `memcheck` | `airlean-test` | `MemCheck` | layout, GEP and memory encoding | `tests/lean/test_lean_mem.py` |
-| `recread` | `airlean-test` | `RecRead` | the recording reader against `airlean/recording.py` | `tests/lean/test_lean_rec.py` |
+| `recread` | `airlean-test` | `RecRead` | the recording reader against `airlean/record/reader.py` | `tests/lean/test_lean_rec.py` |
 | `intcheck` | `airlean-test` | `IntCheck` | integer operations against the interpreter | `tests/lean/test_lean_int.py` |
 | `floatcheck` | `airlean-test` | `FloatCheck` | float operations against the interpreter | `tests/lean/test_lean_float.py` |
 | `grouptest` | `airlean-test` | `GroupTest` | the threadgroup scheduler | `tests/lean/test_lean_group.py` |

@@ -5,9 +5,10 @@ import struct
 
 import pytest
 
-from airlean import controllability, leanstageb, output
+from airlean import controllability, leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
+from airlean.report import output
 from airlean.runopts import SemOptions
 
 pytestmark = pytest.mark.toolchain

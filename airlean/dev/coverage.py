@@ -1110,7 +1110,7 @@ def _support_recording(path: Path, launches: Counter):
     """The distinct kernels of a recording, found as stage B finds them
     (pipeline.ll_for_dispatch); `launches` counts the dispatches per kernel."""
     from airlean.pipeline import ll_for_dispatch
-    from airlean.recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     ds, _full = read_without_snapshots(path)
     seen = {}
     for d in ds:

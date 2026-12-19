@@ -12,7 +12,7 @@ from airlean.analyze import Options, run_pipeline
 from airlean.gpu.runner import run_on_gpu
 from airlean.hazard.trace import events_path, load_traces
 from airlean.record.recorder import record
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _DEPTH2_PROG = r"""
 import ctypes, struct, sys
@@ -139,7 +139,7 @@ def test_g8_deeper_gpu_pointer_discovery_buggy_and_fixed(tmp_path: Path) -> None
     res_bug = run_pipeline(ds_bug, rec_bug, Options())
     assert any(f.kind == "oob-read" for f in res_bug.findings), res_bug.findings
     # Export and schema also handle live depth-2 `"in": "resource"` fixups
-    from airlean import export
+    from airlean.report import export
     allocs, _binds, _res, fxs = export.allocations_full(d_fix)
     res_fxs = [fx for fx in fxs if fx["in"] == "resource"]
     assert res_fxs and all(fx["buffer"] in allocs and fx["target"] in allocs for fx in res_fxs), fxs
@@ -268,8 +268,9 @@ def test_a5_nested_resource_fixups_schema_signature_export_cache_and_recread(tmp
     import jsonschema
     from conftest import lean_bin
 
-    from airlean import cache, export, gpucheck, pipeline
+    from airlean import cache, gpucheck, pipeline
     from airlean.dispatch import BufferBinding, Dispatch
+    from airlean.report import export
 
     schema_path = Path(__file__).resolve().parents[2] / "docs" / "schema" / "recording-v2.json"
     schema = json.loads(schema_path.read_text())

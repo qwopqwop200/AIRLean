@@ -27,7 +27,7 @@ from air_ref.ast import (
     VoidType,
 )
 
-from airlean.assumptions import UDIV_CONST_WRONG_FROM
+from airlean.hazard.assumptions import UDIV_CONST_WRONG_FROM
 
 from . import fp
 from .layout import NaNBits, zero_value

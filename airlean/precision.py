@@ -66,7 +66,8 @@ def _float(v) -> float:
 def _finding(d: Dispatch, site: dict, bits, cause, exact) -> Finding:
     """`exact`: nancheck checked that every shadow of the worst crossing is an exact rational
     (`site_exact`); otherwise the shadows are binary64 estimates (through sqrt, exp or log)."""
-    from .explain import fmt_value
+    from airlean.report.explain import fmt_value
+
     from .nanlean import unbits
     from .pipeline import code_id
     w = site["worst"]

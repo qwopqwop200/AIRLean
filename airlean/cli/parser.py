@@ -248,7 +248,7 @@ def _report_opts(p):
 
 
 def _output_format(s: str) -> tuple:
-    from ..output import FORMATS
+    from airlean.report.output import FORMATS
     fmt, _, file = s.partition(":")
     if fmt not in FORMATS:
         raise argparse.ArgumentTypeError(f"unknown format {fmt} (formats: {', '.join(FORMATS)})")

@@ -20,9 +20,10 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
+from airlean.report.output import finding_fingerprint
+
 from .dispatch import KINDS
 from .errors import UsageError
-from .output import finding_fingerprint
 
 COMMANDS = ("check", "analyze", "analyse", "kernel", "stream")
 SECTIONS = ("check", "analyze", "kernel", "stream")
@@ -364,7 +365,7 @@ def format_rule(f, *, reason: str = "TODO: explain why this finding is accepted"
                 expires: str | None = None) -> str:
     """Render a `[[suppress]]` TOML stanza for Finding or findings-JSON dict `f`."""
     if isinstance(f, dict):
-        from .output import _fp
+        from airlean.report.output import _fp
         kind, kernel = f["kind"], f["kernel"]
         src, line = f.get("src", ""), f.get("line", 0)
         owner = (f.get("details") or {}).get("owner") or ""

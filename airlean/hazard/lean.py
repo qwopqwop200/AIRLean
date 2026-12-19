@@ -126,7 +126,7 @@ def _with_trace(t: Trace, dmap: dict, q: dict) -> dict:
 def ordered(t: Trace, dmap: dict, rows: list) -> list:
     """For each [n_a, n_b, uid] of rows: does operation n_a happen before n_b on buffer uid
     (`CmdOrder.verdictFast` says ordered; serialized, unordered or undecided: no)? For
-    airlean/perf.py's dead writes."""
+    airlean/report/perf.py's dead writes."""
     if not rows:
         return []
     return [a == "o" for a in _run(_with_trace(t, dmap, {"order": rows}))["order"]]

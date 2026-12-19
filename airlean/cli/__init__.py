@@ -66,7 +66,10 @@ import time
 import traceback
 from pathlib import Path
 
-from airlean import config, output, paths
+from airlean import config, paths
+from airlean.record.reader import gaps as recording_gaps
+from airlean.report import output
+from airlean.report.html import COVERAGE_HINTS as COVERAGE_HINTS
 from airlean.tools import doctor
 
 from ..covcheck import below_claim
@@ -85,9 +88,7 @@ from ..errors import (
     exit_code,
 )
 from ..findings import DOCS, group_findings
-from ..htmlreport import COVERAGE_HINTS as COVERAGE_HINTS
 from ..pipeline import APPLE_AIR_ENV
-from ..recording import gaps as recording_gaps
 
 
 def version() -> str:
@@ -289,7 +290,7 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
     res = run_pipeline(ds, path, opts)
     budget_hit = any("stopped at --budget" in u for u in res.status.untrusted)
     if rerecord_cmd is not None and path and not untrusted and not res.status.interrupted and not budget_hit and opts.sem:
-        from ..rerecord import rerecord_and_recheck
+        from airlean.record.rerecord import rerecord_and_recheck
         rerecord_and_recheck(rerecord_cmd, res, ds, path, a, opts)
     if getattr(a, "debug", False):
         print(f"stats: {dict(sorted(res.stats.items()))}")
@@ -487,7 +488,7 @@ def coverage_warning(out, n_dispatches: int) -> str | None:
     Metal 4, ...), read from the recording's `.meta.jsonl` exit lines. Without it a program whose
     launches all go through e.g. ICBs ends with "recorded 0 dispatches" and "no findings", which
     reads as a clean result although nothing was analysed."""
-    from ..recording import iter_meta
+    from airlean.record.reader import iter_meta
     unsupported, execs = set(), 0
     for m in iter_meta(out):
         if m.get("phase") != "exit":
@@ -597,8 +598,9 @@ def cmd_merge(a) -> int:
 
 
 def cmd_stream(a) -> int:
+    from airlean.record.stream import analyze_stream
+
     from ..analyze import Options
-    from ..stream import analyze_stream
     opts = Options(
         gpu=not getattr(a, "no_gpu", False),
         sem=not getattr(a, "no_sem", False),
@@ -637,7 +639,7 @@ def cmd_stream(a) -> int:
 def perf_channel(rec, gpu: bool) -> None:
     """`analyze --perf`: the performance channel after the analysis. It never changes the
     findings or the exit status, so a failure in it is only reported (docs/usage.md)."""
-    from .. import perf
+    from airlean.report import perf
     try:
         perf.run(rec, gpu=gpu)
     except Exception as e:  # noqa: BLE001 - see above
@@ -645,7 +647,7 @@ def perf_channel(rec, gpu: bool) -> None:
 
 
 def cmd_perf(a) -> int:
-    from .. import perf
+    from airlean.report import perf
     if a.input == "diff":
         if len(a.rest) != 2:
             raise UsageError("usage: airlean perf diff OLD.perf.jsonl NEW.perf.jsonl [--json]")
@@ -665,7 +667,7 @@ def cmd_perf(a) -> int:
 def diagnostics_channel(rec) -> None:
     """`analyze --diagnostics`: non-tiered operational diagnostics after the analysis.
     Never changes findings or exit status."""
-    from .. import diagnostics
+    from airlean.report import diagnostics
     try:
         diags = diagnostics.diagnose_recording(rec)
         print(diagnostics.format_diagnostics(diags))
@@ -674,7 +676,7 @@ def diagnostics_channel(rec) -> None:
 
 
 def cmd_diagnose(a) -> int:
-    from .. import diagnostics
+    from airlean.report import diagnostics
     rec = existing_recording(a.input)
     cmp = existing_recording(a.compare) if a.compare else None
     diags = diagnostics.diagnose_recording(rec, compare_to=cmp)
@@ -721,7 +723,7 @@ def new_check_recording(cmd) -> Path:
 
 def recording_files(out) -> list:
     """The files of recording `out` (the dispatch file and its side files) that exist."""
-    from ..recording import files
+    from airlean.record.reader import files
     return [p for p in files(out) if p.exists()]
 
 
@@ -751,7 +753,7 @@ def cmd_check(a) -> int:
         _require_symbcheck()       # before the program runs, not after
     config.suppression(a.suppress)     # a bad suppression file is a usage error before it runs too
     read_baselines(a, cmd)
-    from ..output import repo_state
+    from airlean.report.output import repo_state
     a.run_info = {"command": cmd, "repo": repo_state()}
     own = not a.out                 # the recording has a folder of its own
     out = Path(a.out) if a.out else new_check_recording(cmd)
@@ -846,14 +848,14 @@ def _load_report_diagnostics(path: str | None) -> list | None:
         if isinstance(obj, list):
             return obj
         raise UsageError(f"{p}: expected a diagnostics JSON list or {{\"diagnostics\": [...]}}")
-    from .. import diagnostics
+    from airlean.report import diagnostics
     return [d.to_dict() for d in diagnostics.diagnose_recording(p)]
 
 
 def _load_report_perf(path: str | None) -> dict | None:
     if not path:
         return None
-    from .. import perf
+    from airlean.report import perf
     head, notes = perf.load(path)
     return {"header": head, "notes": [n.to_dict() for n in notes]}
 
@@ -879,7 +881,7 @@ def cmd_report(a) -> int:
 
 def cmd_diff(a) -> int:
     """Compare two saved findings documents (`airlean diff A.json B.json`)."""
-    from .. import diff as diffmod
+    from airlean.report import diff as diffmod
     old_doc = diffmod.load_findings_doc(a.old)
     new_doc = diffmod.load_findings_doc(a.new)
     res = diffmod.diff_documents(
@@ -1123,19 +1125,19 @@ def cmd_export(a) -> int:
     if a.fingerprint:
         if seq is not None:
             raise UsageError("give either --seq or --fingerprint, not both")
-        from ..explain import resolve_fingerprint
+        from airlean.report.explain import resolve_fingerprint
         seq, pid = resolve_fingerprint(rec, a.fingerprint, pid=pid, allow_gpu=True)
     elif seq is None:
         raise UsageError("give --seq N or --fingerprint ID")
     if a.gputrace:
-        from ..perf import gputrace
+        from airlean.report.perf import gputrace
         gputrace(rec, seq, a.out, pid=pid)
         return 0
     if a.seq_b is not None:
-        from ..export import export_pair
+        from airlean.report.export import export_pair
         export_pair(rec, seq, a.seq_b, a.out, pid=pid, relation=a.relation, air_a=a.air)
         return 0
-    from ..export import export
+    from airlean.report.export import export
     export(rec, seq, a.out, pid=pid, air=a.air, minimise=not a.no_minimise)
     return 0
 
@@ -1275,7 +1277,7 @@ def cmd_rec(a) -> int:
     `rec rotate PID` (signal a running recorded process to call `mtlrec_rotate`),
     `rec pack` / `rec unpack` (portable redacted recording archives)."""
     if a.rec_cmd == "pack":
-        from ..pack import pack_recording
+        from airlean.record.pack import pack_recording
         out_arc = a.out or f"{a.input}.pack.tar.gz"
         m = pack_recording(
             a.input,
@@ -1289,7 +1291,7 @@ def cmd_rec(a) -> int:
         )
         return 0
     if a.rec_cmd == "unpack":
-        from ..pack import unpack_recording
+        from airlean.record.pack import unpack_recording
         rec = unpack_recording(a.archive, a.out)
         print(f"unpacked -> {rec}")
         return 0
@@ -1317,7 +1319,7 @@ def cmd_rec(a) -> int:
         print(f"sent SIGUSR1 to PID {a.pid} to rotate recording{dest}")
         return 0
 
-    from ..validate import info, validate
+    from airlean.record.validate import info, validate
     r = validate(existing_recording(a.input))
     if a.rec_cmd == "info":
         print("\n".join(info(a.input, r)))
@@ -1341,7 +1343,7 @@ def _nan_origin(a) -> int:
 
 
 def _explain(a) -> int:
-    from ..explain import cmd_explain
+    from airlean.report.explain import cmd_explain
     return cmd_explain(a)
 
 
@@ -1351,7 +1353,7 @@ def _prove(a) -> int:
 
 
 def cmd_osv_export(a) -> int:
-    from .. import osv
+    from airlean.report import osv
     recs = osv.to_osv_records()
     if a.out:
         out = Path(a.out)
@@ -1365,7 +1367,7 @@ def cmd_osv_export(a) -> int:
 
 
 def cmd_osv_check(a) -> int:
-    from .. import osv
+    from airlean.report import osv
     versions: dict[str, str] | None = None
     if a.version:
         versions = {}

@@ -7,7 +7,7 @@ pointers, declared read-only, index -> element type) of a dispatch's AIR, or Non
 from __future__ import annotations
 
 from airlean.dispatch import Dispatch, stored
-from airlean.recording import sub
+from airlean.record.reader import sub
 
 FENCE_KERNELS = ("fence_update", "fence_wait")
 

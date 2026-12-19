@@ -5,8 +5,10 @@ from __future__ import annotations
 import json
 import re
 
-from airlean import cli, diagnostics, htmlreport, perf
+from airlean import cli
 from airlean.dispatch import Dispatch
+from airlean.report import diagnostics, perf
+from airlean.report import html as htmlreport
 
 
 def _write_dispatches(path, ds):

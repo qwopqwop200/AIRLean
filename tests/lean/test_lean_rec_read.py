@@ -37,17 +37,17 @@ from test_lean_rec import FIX, START, VERSIONS, _unzip, corpus
 from test_lean_rec import same_as_python as same_dump
 from test_recording import ICB_RANGES, icb_rec
 
-from airlean import apicheck, covcheck, hazard
+from airlean import covcheck, hazard
 from airlean.dispatch import BufferBinding, Dispatch, load_jsonl
 from airlean.errors import ToolError
-from airlean.hazard import lean
+from airlean.hazard import apicheck, lean
 from airlean.hazard.access import _input_bytes
 from airlean.hazard.gpu_error import check_gpu_errors
 from airlean.hazard.launch import launch_row
 from airlean.hazard.trace import INDIRECT_READ_KINDS, events_path, load_traces
 from airlean.paths import OUT
 from airlean.pipeline import apple_origin, launch_signature
-from airlean.recording import meta_images, read_without_snapshots
+from airlean.record.reader import meta_images, read_without_snapshots
 
 pytestmark = pytest.mark.lean
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures"

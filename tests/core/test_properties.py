@@ -19,7 +19,7 @@ from hypothesis import strategies as st
 from airlean.dispatch import Dispatch
 from airlean.errors import ToolError
 from airlean.hazard import load_traces
-from airlean.recording import meta_images, read_dispatches
+from airlean.record.reader import meta_images, read_dispatches
 
 FIX = Path(__file__).parents[1] / "fixtures"
 DISPATCH = json.loads((FIX / "hazard/mlx_two_streams.jsonl").read_text().splitlines()[0])

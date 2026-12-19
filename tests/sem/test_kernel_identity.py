@@ -175,7 +175,7 @@ def test_live_compile_shader_and_mlx_metal_kernel_clean(tmp_path):
     pytest.importorskip("mlx")
     import sys
 
-    from airlean import recording
+    from airlean.record import reader as recording
     from airlean.record.recorder import record
 
     # 1. PyTorch eager compile_shader (two distinct kernels)

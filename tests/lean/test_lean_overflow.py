@@ -192,7 +192,7 @@ def test_recording_reports_definite(exe, tmp_path, monkeypatch, capsys):
     from test_recording import _put, _rec
 
     from airlean.dispatch import BytesBinding, Dispatch
-    from airlean.recording import FORMAT
+    from airlean.record.reader import FORMAT
     with open(tmp_path / "r.jsonl.blobs", "wb") as f:
         bid = _put(f, SRC.read_bytes())
     d = Dispatch(kernel="ovf_uint_int_unguarded", grid=(1, 1, 4097),

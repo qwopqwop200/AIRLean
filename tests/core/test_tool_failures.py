@@ -171,8 +171,9 @@ def test_export_interpreter_verifies_seals(monkeypatch, tmp_path):
     """export.interpreter must verify verdict seals so unsealed DEFINITE findings fail closed."""
     from types import SimpleNamespace
 
-    from airlean import export, pipeline
+    from airlean import pipeline
     from airlean.dispatch import DEFINITE, Finding
+    from airlean.report import export
     ll = tmp_path / "k.ll"
     ll.write_text("define void @k() { ret void }\n")
     d = Dispatch(kernel="k", grid=(1, 1, 1), threads_per_threadgroup=(1, 1, 1))

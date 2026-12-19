@@ -15,8 +15,9 @@ from test_lean_tensor_replay import EXTRA as TENSOR_EXTRA
 from test_lean_tensor_replay import _body as tensor_body
 from test_sem_ir import STORE, mod
 
-from airlean import apicheck, findings, leanexe, leanstageb, verdict
+from airlean import findings, leanexe, leanstageb, verdict
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
+from airlean.hazard import apicheck
 
 pytestmark = pytest.mark.lean
 

@@ -13,7 +13,7 @@ from air_ref.parse import load_kernel
 from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.explain import fmt_value, lean_trace
+from airlean.report.explain import fmt_value, lean_trace
 
 pytestmark = pytest.mark.toolchain
 

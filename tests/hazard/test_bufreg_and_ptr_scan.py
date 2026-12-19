@@ -14,7 +14,7 @@ from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import Dispatch, load_jsonl
 from airlean.leanstageb import _unresolved
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _ALIAS_SCRIPT = """
 import gc, struct, sys

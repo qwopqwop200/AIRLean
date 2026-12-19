@@ -9,7 +9,7 @@ namespace AIRLean.Cmd.RecRead
 
 /-!
 `lake exe airlean-test recread`: the recording reader of `AIRLean.Rec`, driven in batch by
-`tests/lean/test_lean_rec.py` to compare it with `airlean/recording.py`.
+`tests/lean/test_lean_rec.py` to compare it with `airlean/record/reader.py`.
 
 - `recread dump REC...`: per recording a line `{"recording": REC}`, then one JSON line per
   dispatch (key, kernel, kind, grid, threadgroup size, library, source hash, command buffer,

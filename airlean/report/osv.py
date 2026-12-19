@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from . import bugdb, verdict
+from airlean import bugdb, verdict
 
 OSV_SCHEMA_VERSION = "1.6.0"
 BUGS_MD_URL = "https://github.com/qwopqwop200/AIRLean/blob/main/BUGS.md"

@@ -10,9 +10,9 @@ import time
 from pathlib import Path
 from typing import Any
 
-from .dispatch import tier_rank
-from .errors import FAIL_ON, FINDINGS, OK, UNTRUSTED, UsageError
-from .output import _fp, _suppressed
+from airlean.dispatch import tier_rank
+from airlean.errors import FAIL_ON, FINDINGS, OK, UNTRUSTED, UsageError
+from airlean.report.output import _fp, _suppressed
 
 _COVERAGE_INT_FIELDS = (
     "launches",

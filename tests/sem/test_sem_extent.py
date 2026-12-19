@@ -14,7 +14,7 @@ import pytest
 
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch, load_jsonl
 from airlean.paths import VENVS
-from airlean.recording import read_without_snapshots
+from airlean.record.reader import read_without_snapshots
 
 SRC = Path(__file__).parents[1] / "kernels" / "sem_extent.metal"
 
@@ -522,7 +522,7 @@ def test_no_torch_mode_records_without_the_mode(tmp_path, python):
     import numpy as np
 
     from airlean import cli
-    from airlean.recording import meta_images
+    from airlean.record.reader import meta_images
     prog = tmp_path / "prog.py"
     prog.write_text(MODE_PROG)
     subprocess.run([str(python), str(prog), str(tmp_path / "plain.npy")], check=True, capture_output=True)

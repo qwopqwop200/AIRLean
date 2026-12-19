@@ -109,7 +109,9 @@ def analyze_target_recording(
     """Run `airlean.analyze.run_pipeline` on a target recording and build its summary dict."""
     from collections import Counter
 
-    from .. import analyze, recording
+    from airlean import analyze
+    from airlean.record import reader as recording
+
     from ..errors import exit_code
 
     ds = list(recording.iter_dispatches(rec_path))

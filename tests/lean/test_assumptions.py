@@ -1,4 +1,4 @@
-"""The registry of hardware assumptions (airlean/assumptions.py): every entry
+"""The registry of hardware assumptions (airlean/hazard/assumptions.py): every entry
 names a source that exists, and no module redefines a registered constant."""
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import re
 import tokenize
 from pathlib import Path
 
-from airlean.assumptions import REGISTRY
+from airlean.hazard.assumptions import REGISTRY
 
 ROOT = Path(__file__).resolve().parents[2]
 

@@ -61,7 +61,7 @@ from sem_ref.compile import reaches_exit
 from sem_ref.layout import FLOAT_FROM_BITS, Codec, Layout
 from sem_ref.state import PTR_CENTER, PTR_SHIFT
 
-from airlean.assumptions import SIMD_WIDTH as SIMD
+from airlean.hazard.assumptions import SIMD_WIDTH as SIMD
 from airlean.symb import bv, solver
 
 from . import values as V

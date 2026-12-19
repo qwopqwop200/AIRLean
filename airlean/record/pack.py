@@ -18,8 +18,8 @@ import zlib
 from pathlib import Path
 from typing import Any
 
-from .errors import ToolError, UsageError
-from .recording import _RECORD, _decompress_lz4_raw, _unshuffle4, file_sha256, files
+from airlean.errors import ToolError, UsageError
+from airlean.record.reader import _RECORD, _decompress_lz4_raw, _unshuffle4, file_sha256, files
 
 PACK_SCHEMA = "airlean-rec-pack"
 PACK_SCHEMA_VERSION = 1

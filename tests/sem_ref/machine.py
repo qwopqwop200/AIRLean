@@ -66,7 +66,6 @@ from air_ref.ast import (
 )
 
 from airlean import sampling
-from airlean.assumptions import SIMD_WIDTH as SIMD
 from airlean.dispatch import DEFINITE, SUSPECT, Finding
 from airlean.findtext import HB_WEAK as _HB_WEAK
 from airlean.findtext import SAME_AREAD as _SAME_AREAD
@@ -74,6 +73,7 @@ from airlean.findtext import SYNC_TAINT_NOTE as _SYNC_TAINT_NOTE
 from airlean.findtext import UNUSED_READ_NOTE as _UNUSED_READ_NOTE
 from airlean.findtext import WW_FULL as _WW_FULL
 from airlean.findtext import same_sg_msg
+from airlean.hazard.assumptions import SIMD_WIDTH as SIMD
 from airlean.runopts import BUFFER_MAX, FILLS, PAGE, SPARSE_FROM, SemOptions, SemResult  # noqa: F401 (re-exported)
 
 from . import fp, tensorops, texture
@@ -3292,7 +3292,7 @@ def _uses_atomics(m):
 
 
 # extent sources that hold for every byte the dispatch reads: a read-only input of an aten op
-# ("torch-input"), an array passed to a custom kernel ("kernel-arg", airlean/recording.py), a
+# ("torch-input"), an array passed to a custom kernel ("kernel-arg", airlean/record/reader.py), a
 # range the program declared (airlean.client.extent: "annotation", reported as oob-annotated)
 EXACT_EXTENTS = ("torch-input", "kernel-arg", "annotation")
 

@@ -11,9 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import apicheck
-from airlean.hazard import load_traces
-from airlean.recording import meta_images
+from airlean.hazard import apicheck, load_traces
+from airlean.record.reader import meta_images
 
 ROOT = Path(__file__).resolve().parents[2]
 ANSWERS = ROOT / "tests" / "fixtures" / "lean_answers" / "apicheck.json.gz"

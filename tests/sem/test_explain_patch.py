@@ -8,11 +8,11 @@ from pathlib import Path
 
 import pytest
 
-from airlean import explain
 from airlean.air.compile import compile_metal
 from airlean.dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch, Finding
 from airlean.leanstageb import run_dispatch
-from airlean.patch import suggest
+from airlean.report import explain
+from airlean.report.patch import suggest
 
 ROOT = Path(__file__).resolve().parents[2]
 

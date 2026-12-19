@@ -3,7 +3,7 @@
 Differential: `lake exe airlean-test recread dump` prints a canonical summary of every dispatch of a
 recording (key, kernel, kind, grid, threadgroup size, library, source hash, per binding its
 offsets, sizes, validity, the length and sha256 of its bytes and its tensor extent) and of its events; `py_dump`
-prints the same from airlean/recording.py's `iter_dispatches`. They must agree on every recording
+prints the same from airlean/record/reader.py's `iter_dispatches`. They must agree on every recording
 the tests ship (format corpus, golden v0.1, regression fixtures, hazard traces) and on synthetic
 ones for each reader rule (GPU copies, blob store, validity, torn and corrupt lines, format and
 library checks); with the GPU, on a fresh recording. SHA-256 and inflate are compared with
@@ -32,9 +32,9 @@ from conftest import lean_bin
 from test_recording import FORMATS, VERSIONS, _blob_rec, _gpu_rec, _put, _rec, corpus
 from test_sem_extent import KARG_CASES, KSRC, _call, _each, _launches
 
-from airlean import recording
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.recording import FORMAT, FORMAT_VERSION, iter_dispatches, read_lines
+from airlean.record import reader as recording
+from airlean.record.reader import FORMAT, FORMAT_VERSION, iter_dispatches, read_lines
 from airlean.verify import dispatch_lines, input_hashes
 
 pytestmark = pytest.mark.lean
@@ -63,7 +63,7 @@ def _binding(b) -> dict:
 
 
 def py_dump(rec) -> list:
-    """What `recread dump` prints for `rec`, from airlean/recording.py."""
+    """What `recread dump` prints for `rec`, from airlean/record/reader.py."""
     recording._stores.clear()       # a blob store notes a torn record when it is first opened
     out, notes = [{"recording": str(rec)}], []
     try:

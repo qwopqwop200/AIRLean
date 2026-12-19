@@ -12,7 +12,7 @@ is that of the next dispatch, and it carries the process image):
     airlean:args {"name": NAME, "grid": [x, y, z], "args": {PARAM: NBYTES or null}}
 
 MLX evaluates lazily, so the call's dispatch comes at that `seq` or later; the reader
-(airlean/recording.py) gives a dispatch of `custom_kernel_NAME...` with that grid the extents
+(airlean/record/reader.py) gives a dispatch of `custom_kernel_NAME...` with that grid the extents
 only when every such call before it agrees and the image has as many launches of NAME as
 calls. NBYTES is what the kernel may address from its binding's offset: an output is a new row-contiguous array; an input is row-contiguous when the
 kernel was made with `ensure_row_contiguous=True` (MLX copies it otherwise), and null with

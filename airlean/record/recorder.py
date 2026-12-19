@@ -51,7 +51,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from airlean.dispatch import Dispatch, load_jsonl
-from airlean.recording import files, iter_meta, read_after
+from airlean.record.reader import files, iter_meta, read_after
 
 HERE = Path(__file__).resolve().parent
 PYHOOK = HERE / "pyhook"        # the only folder put on a recorded program's PYTHONPATH
@@ -504,14 +504,14 @@ def record(cmd: list[str] | str, out_path: str | Path, *, snapshot: bool = True,
 
 
 def load_meta(out_path: str | Path, notes: list | None = None) -> list[dict]:
-    """The lines of the recording's meta file (airlean.recording.iter_meta)."""
+    """The lines of the recording's meta file (airlean.record.reader.iter_meta)."""
     return list(iter_meta(out_path, notes))
 
 
 def _validation_notes(meta: Path, stderr: str) -> None:
     """Append the API-validation messages of a run's stderr to its meta file, each in the last
     process image of the pid that logged it."""
-    from airlean.apicheck import validation_messages
+    from airlean.hazard.apicheck import validation_messages
     images = {m.get("pid"): m.get("epoch", 0) for m in iter_meta(meta.with_name(meta.name[:-len(".meta.jsonl")]))
               if m.get("phase") == "start"}
     lines = [json.dumps({"phase": "note", "what": "api-validation", "message": msg, "pid": pid,
@@ -545,7 +545,7 @@ def since_mark(dispatches: list[Dispatch], mark: tuple) -> list[Dispatch]:
 
 def load_after(out_path: str | Path, notes: list | None = None) -> dict:
     """Dispatch.key() -> {buffer index -> bytes | None}: buffer contents when the dispatch's
-    command buffer completed (requires record(..., after=True); airlean.recording.read_after)."""
+    command buffer completed (requires record(..., after=True); airlean.record.reader.read_after)."""
     return read_after(out_path, notes)
 
 

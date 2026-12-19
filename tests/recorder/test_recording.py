@@ -1,4 +1,4 @@
-"""The recording reader (airlean/recording.py): one error policy for every file of a recording."""
+"""The recording reader (airlean/record/reader.py): one error policy for every file of a recording."""
 import base64
 import gzip
 import json
@@ -15,8 +15,7 @@ from airlean.diffexec import iter_recording
 from airlean.dispatch import BufferBinding, Dispatch, load_jsonl, stored
 from airlean.errors import TOOL, UNTRUSTED, ToolError
 from airlean.hazard import _dispatch_index, load_traces, trace_notes
-from airlean.record.recorder import load_after, load_meta, marks
-from airlean.recording import (
+from airlean.record.reader import (
     FORMAT,
     FORMAT_VERSION,
     RecordingWarning,
@@ -27,6 +26,7 @@ from airlean.recording import (
     read_without_snapshots,
     write_failures,
 )
+from airlean.record.recorder import load_after, load_meta, marks
 
 REG = Path(__file__).parents[1] / "fixtures" / "regress"
 
@@ -80,7 +80,7 @@ def test_snapshots_are_read_when_used(tmp_path, monkeypatch):
     when used (len() without reading), kept in a bounded cache, and refused when the file changed."""
     import pickle
 
-    from airlean import recording
+    from airlean.record import reader as recording
     p = _rec(tmp_path, [Dispatch(kernel="k", seq=i, buffers=[
         BufferBinding(0, 8, offset=4, alloc_length=12, data=bytes([i]) * 8, data_before=b"pre!", data_valid=True)
         ]).to_json() for i in range(3)])
@@ -327,7 +327,7 @@ def test_blob_store_is_read(tmp_path, chunk):
     content id; a binding takes [offset, ...) of its blob and data_before [0, offset), each read
     when used (of a manifest, only the chunks it spans); a record that does not match its id is
     refused when read, a torn last record is dropped with a note."""
-    from airlean.recording import Blob, _cache
+    from airlean.record.reader import Blob, _cache
     raw = bytes(range(16))
     p = _blob_rec(tmp_path, raw, chunk, 6)
     (d,) = read_dispatches(p)
@@ -354,7 +354,7 @@ def test_manifest_chunk_missing_from_the_store_is_corruption(tmp_path):
     positions of the chunks after it (the reader used to take it as empty and return the next
     chunk's bytes for its range, without an error). Found by the Lean reader
     (lean/AIRLean/Rec/Blobs.lean), which refuses it."""
-    from airlean.recording import _cache, _stamp, store
+    from airlean.record.reader import _cache, _stamp, store
     p = tmp_path / "r.jsonl.blobs"
     with open(p, "wb") as f:
         b = _put(f, b"B" * 8)
@@ -370,7 +370,7 @@ def test_blob_store_decompresses_no_more_than_the_record_says(tmp_path):
     import tracemalloc
     import zlib
 
-    from airlean.recording import _cache, _stamp, store
+    from airlean.record.reader import _cache, _stamp, store
     bomb = zlib.compress(bytes(64 << 20), 9)
     p = tmp_path / "r.jsonl.blobs"
     bid = bytes(16)
@@ -659,7 +659,7 @@ def test_dispatches_are_read_as_a_stream(tmp_path, monkeypatch):
     """iter_dispatches completes BATCH dispatches at a time; GPU copies,
     custom-kernel extents (counted over the whole recording) and validity do not depend on where
     a batch ends, and read_without_snapshots gives the same dispatches."""
-    from airlean import recording
+    from airlean.record import reader as recording
     rec = corpus(tmp_path, "v2.0")
     want = [d.to_json() for d in read_dispatches(rec, [])]
     assert '"kernel-arg"' in want[1]
@@ -679,7 +679,7 @@ def test_snapshot_cache_survives_threads(monkeypatch):
     import threading
     from collections import OrderedDict
 
-    from airlean import recording
+    from airlean.record import reader as recording
     monkeypatch.setattr(recording, "CACHE_BYTES", 64)
     monkeypatch.setattr(recording, "_cache", OrderedDict())
     monkeypatch.setattr(recording, "_cached", [0])
@@ -713,7 +713,7 @@ def test_aligned_chunks_manifest_with_short_first_chunk(tmp_path):
     from conftest import lean_bin
     from test_lean_rec import same_as_python
 
-    from airlean import validate
+    from airlean.record import validate
 
     c0 = bytes((i * 13 + 7) & 0xFF for i in range(61440))     # [4096, 65536)
     c1 = bytes((i * 29 + 3) & 0xFF for i in range(65536))     # [65536, 131072)
@@ -763,7 +763,7 @@ def test_aligned_chunks_shrink_multi_offset_recording(tmp_path):
     from conftest import lean_bin
     from test_lean_rec import same_as_python
 
-    from airlean import validate
+    from airlean.record import validate
     from airlean.record.recorder import record
 
     n_bytes = 2 * 1024 * 1024

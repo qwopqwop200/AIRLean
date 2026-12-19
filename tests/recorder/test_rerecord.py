@@ -6,10 +6,10 @@ import types
 import numpy as np
 import pytest
 
-from airlean import analyze, cli, rerecord
+from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
 from airlean.errors import FINDINGS, OK
-from airlean.record import recorder
+from airlean.record import recorder, rerecord
 
 SRC = r"""
 #include <metal_stdlib>

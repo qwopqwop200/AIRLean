@@ -6,7 +6,7 @@ import pytest
 
 from airlean import cli
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.explain import fmt_value
+from airlean.report.explain import fmt_value
 
 SRC = """#include <metal_stdlib>
 using namespace metal;
@@ -88,7 +88,7 @@ def test_next_command_from_analyze_runs_explain(tmp_path, capsys):
 
 @pytest.mark.toolchain
 def test_patch_guards_the_read(tmp_path, capsys):
-    """--patch (airlean/patch.py): a bounds guard on `in`, checked again, shown after the trace;
+    """--patch (airlean/report/patch.py): a bounds guard on `in`, checked again, shown after the trace;
     the exit status stays 0 (explain never changes a verdict)."""
     assert cli.main(["explain", str(_rec(tmp_path)), "--seq", "5", "--last", "1", "--patch"]) == 0
     out = capsys.readouterr().out.splitlines()

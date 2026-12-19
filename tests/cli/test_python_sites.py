@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from airlean.dispatch import DEFINITE, Dispatch, Finding
-from airlean.recording import attach_python_sites, python_site, read_dispatches
+from airlean.record.reader import attach_python_sites, python_site, read_dispatches
 
 
 def _ds(n, pid=7):
@@ -72,7 +72,7 @@ def test_reader_gives_aten_sites_the_torch_version(tmp_path):
 def test_coverage_notes_the_torch_dispatch_mode(tmp_path):
     """A process whose torch hook ran PyTorch under its dispatch mode (`"mode": true` in the
     `airlean:lib` mark) gets a recorder note: the mode changes a few PyTorch results."""
-    from airlean.recording import meta_images, recorder_counts, recorder_notes
+    from airlean.record.reader import meta_images, recorder_counts, recorder_notes
     p = tmp_path / "r.jsonl"
     p.write_text("")
     meta = [{"phase": "start", "pid": 7}, {"phase": "start", "pid": 8}, {"phase": "start", "pid": 9},

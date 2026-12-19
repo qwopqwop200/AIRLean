@@ -11,11 +11,12 @@ import zipfile
 from test_diff import _doc, _finding
 from test_report_fp import _fake_export
 
-from airlean import analyze, cli, export
-from airlean.diff import diff_documents, format_diff, format_diff_markdown
+from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, Dispatch, Finding
 from airlean.errors import FINDINGS, OK
-from airlean.output import finding_fingerprint
+from airlean.report import export
+from airlean.report.diff import diff_documents, format_diff, format_diff_markdown
+from airlean.report.output import finding_fingerprint
 from airlean.tools import doctor
 
 

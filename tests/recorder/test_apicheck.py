@@ -1,14 +1,13 @@
-"""Metal API findings from the ordering trace (airlean/apicheck.py), GPU-free: each check on a
+"""Metal API findings from the ordering trace (airlean/hazard/apicheck.py), GPU-free: each check on a
 planted event sequence and its clean twin. The recorder side is in tests/recorder/test_record.py."""
 import json
 
 import pytest
 
-from airlean import apicheck
 from airlean.dispatch import DEFINITE, SUSPECT
 from airlean.findings import gate_preview, guard_tiers
-from airlean.hazard import load_traces
-from airlean.recording import meta_images
+from airlean.hazard import apicheck, load_traces
+from airlean.record.reader import meta_images
 
 
 def _trace(tmp_path, evs):

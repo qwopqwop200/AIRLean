@@ -44,7 +44,7 @@ def test_owner(fields, label):
 
 def test_owner_of_torch_code_loaded_from_memory():
     """PyTorch passes its metallib as data; a launch inside an aten op whose site carries the
-    torch version (the reader adds it, airlean/recording.py) is PyTorch's, of that version."""
+    torch version (the reader adds it, airlean/record/reader.py) is PyTorch's, of that version."""
     d = Dispatch(kernel="k", library_path="/tmp/run/libs/0a48903b7da895f1411cb32d.metallib")
     d.extra["python"] = {"at": "m.py:3", "op": "aten.sum.default", "lib": "torch 2.15.0"}
     assert owner(d) == "library torch 2.15.0"
@@ -82,7 +82,7 @@ def test_label_in_text_and_json(monkeypatch, tmp_path, capsys):
     argv = ["check", "--out", str(tmp_path / "r.jsonl"), "--no-hazard", "--no-gpu", "--json", str(js),
             "--report", str(tmp_path / "r.md"), "-c", "pass"]
     assert cli.main(argv) == FINDINGS
-    from airlean.output import finding_fingerprint
+    from airlean.report.output import finding_fingerprint
     line = (f"[DEFINITE] oob-write in custom_kernel_twice [your kernel (mx.fast.metal_kernel)] thread (1, 0, 0) "
             f"of threadgroup (0, 0, 0): m [seq 0, id {finding_fingerprint(f)}]")
     assert line in capsys.readouterr().out.splitlines()

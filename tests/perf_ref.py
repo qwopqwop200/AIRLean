@@ -73,7 +73,7 @@ def perf_machine():
 def setup_machine():
     """The interpreter's machine under `access_machine` (the tests' reference of the Lean
     access-set run, which sets its launch up itself: lean/AIRLean/Rec/FinderCase.lean; it was
-    hazard.access's, then airlean.perf's). Bytes outside every snapshot are generated
+    hazard.access's, then airlean.report.perf's). Bytes outside every snapshot are generated
     *and tainted* (state 2), so their values only steer paths whose accesses are tainted anyway:
     it fills large regions with numpy instead of one Python random call per element (a ggml
     graph buffer of 38 MB took ~30 s per dispatch). Same value kinds as Machine._gen_fill,

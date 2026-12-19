@@ -2,7 +2,7 @@
 
 A recording is what `airlean record` and `airlean check` write: the compute launches of a
 program, the bytes they read, and enough of the host's Metal calls to order them. The writer is
-the recorder (`airlean/record/interpose.m`); the reader is `airlean/recording.py` (the
+the recorder (`airlean/record/interpose.m`); the reader is `airlean/record/reader.py` (the
 ordering trace is parsed by `airlean/hazard/` through the same line reader). A second reader in
 Lean (`lean/AIRLean/Rec/`, [lean.md](lean.md)) reads what the Lean checkers need; it is tested
 against the Python one, not proved equal to it. This page is the specification of format 2.5;
@@ -495,7 +495,7 @@ Files are read line by line: recordings reach gigabytes.
 
 ## Validation
 
-`airlean rec validate` (`airlean/validate.py`) checks a recording from elsewhere (a bug report,
+`airlean rec validate` (`airlean/record/validate.py`) checks a recording from elsewhere (a bug report,
 another machine, an edited file) beyond what reading needs. Every value must be one the recorder can write:
 
 - types: each field this page defines has its type (3 integers for `grid`, a bool for

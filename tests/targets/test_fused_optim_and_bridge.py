@@ -7,10 +7,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import analyze, recording
+from airlean import analyze
 from airlean.dispatch import CONFIRMED, DEFINITE
 from airlean.fuzz import airsmith_bridge as AB
 from airlean.fuzz import fused_optim as FO
+from airlean.record import reader as recording
 
 
 def test_fused_optimizer_round_buggy_vs_fixed_pair():

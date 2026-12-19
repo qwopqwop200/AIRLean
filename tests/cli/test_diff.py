@@ -1,4 +1,4 @@
-"""Tests for `airlean diff A.json B.json` (airlean.diff and CLI)."""
+"""Tests for `airlean diff A.json B.json` (airlean.report.diff and CLI)."""
 from __future__ import annotations
 
 import json
@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from airlean import cli
-from airlean.diff import diff_documents, diff_exit_code, format_diff, load_findings_doc
+from airlean.report.diff import diff_documents, diff_exit_code, format_diff, load_findings_doc
 
 
 def _doc(

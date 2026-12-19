@@ -11,7 +11,7 @@ import math
 from air_ref.ast import INDIRECT_CALLEE, ConstExpr, FloatType, GlobalRef, IntType, Local, Unsupported, VecType
 from tables_ref import STOP as TABLE_STOP
 
-from airlean.assumptions import SIMD_WIDTH as SIMD
+from airlean.hazard.assumptions import SIMD_WIDTH as SIMD
 
 from . import fp, tensorops, texture
 from .compile import sext

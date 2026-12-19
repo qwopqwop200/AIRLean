@@ -12,7 +12,7 @@ from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import load_jsonl
 from airlean.hazard import lean as hlean
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _HEAP_ALIAS_SCRIPT = """
 import struct, sys

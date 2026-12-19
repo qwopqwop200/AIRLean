@@ -9,7 +9,7 @@ a false positive.
 - [Tiers](#tiers) and [What to do with a finding](#what-to-do-with-a-finding)
 - [Silent undefined behaviour](#silent-undefined-behaviour) and [SUSPECT by design](#suspect-by-design)
 - [Tier guards](#tier-guards-airleanfindingspy), [Rule ids](#rule-ids), [Preview gate](#preview-gate-findingsgate_preview), and [Rules that prevent false positives](#rules-that-prevent-false-positives)
-- Checkers and modes: [Inter-dispatch](#inter-dispatch-findings-airleanhazard), [Metal API](#metal-api-findings-airleanapicheckpy-preview), [Non-termination](#non-termination-preview), [Precision](#precision-analyze---precision-airleanprecisionpy), [Neighbour-fill](#neighbour-fill-confirmation-analyzeconfirm_by_fill), [SUSPECT auto-triage](#suspect-auto-triage---triage)
+- Checkers and modes: [Inter-dispatch](#inter-dispatch-findings-airleanhazard), [Metal API](#metal-api-findings-airleanhazardapicheckpy-preview), [Non-termination](#non-termination-preview), [Precision](#precision-analyze---precision-airleanprecisionpy), [Neighbour-fill](#neighbour-fill-confirmation-analyzeconfirm_by_fill), [SUSPECT auto-triage](#suspect-auto-triage---triage)
 - Special cases: [Apple code](#apple-code), [Linked and stitched functions](#linked-and-stitched-functions), [Live validation](#live-validation)
 - Reporting and verification: [Known-bug labels](#known-bug-labels-findingslabel_known), [Grouping](#grouping), [Witness certificates](#witness-certificates---witness-dir-airlean-verify)
 - Numeric oracles: [Fuzzer CONFIRMED conditions](#fuzzer-confirmed-conditions), [Tolerances](#tolerances-of-the-numeric-oracles)
@@ -307,7 +307,7 @@ remaining 15 entries stay gated at `SUSPECT` by default in `1.0.0` until they co
 | `host-race` | 0.1.0 | 1.1.0 | [Inter-dispatch findings](#inter-dispatch-findings-airleanhazard) |
 | `hazard-unwritten` | 0.1.0 | 1.1.0 | the `unwritten-read` check |
 | `oob-annotated` | 0.1.0 | 1.1.0 | reads past a byte range the program declared |
-| `api-lifetime`, `api-concurrent`, `api-validation` | 0.1.0 | 1.1.0 | [Metal API findings](#metal-api-findings-airleanapicheckpy-preview) |
+| `api-lifetime`, `api-concurrent`, `api-validation` | 0.1.0 | 1.1.0 | [Metal API findings](#metal-api-findings-airleanhazardapicheckpy-preview) |
 | `non-resident` | 0.1.0 | 1.1.0 | the residency check |
 | `infinite-loop` | 0.1.0 | 1.1.0 | proven non-termination |
 | `precision` | 0.1.0 | 1.1.0 | the shadow-precision mode (SUSPECT only in any case) |
@@ -417,7 +417,7 @@ a race). `lake exe airlean-bin hazardcheck` decides every pair with the Lean mod
 | Access-set runs cover every threadgroup: the usual sample first, then all others, until the time limit; grids above 65,536 threadgroups (`ACCESS_MAX_THREADGROUPS`) stay sampled. Only complete, untainted access sets drop a pair as disjoint; otherwise the SUSPECT says how many threadgroups ran or that addresses depend on bytes the recording does not hold | ggml binds every tensor of a graph in one MTLBuffer at its offset, so sampled runs left most of its pairs SUSPECT. |
 | A GPU address the recorder's pointer scan found in a dispatch's bound bytes, and a buffer made resident with `useResource`, are reachable only when the kernel's AIR can form a pointer from data: a load of a pointer-typed value, `inttoptr`, an atomic returning a pointer, or a call outside the module that is not an AIR or LLVM intrinsic (`bindings._forms_pointers`) | LLVM IR derives every other pointer from arguments, globals and allocas. MLX kernels whose bound data (bool masks) happened to equal a GPU address inside another MTLBuffer gave SUSPECT pairs. |
 
-## Metal API findings (`airlean/apicheck.py`, preview)
+## Metal API findings (`airlean/hazard/apicheck.py`, preview)
 
 From the recorder's events; the producers are in preview, so SUSPECT without `--preview`.
 Decided by `lake exe airlean-bin apicheck`, proved in `lean/AIRLean/Api/ApiRules.lean`

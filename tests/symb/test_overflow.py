@@ -222,7 +222,7 @@ def test_recording_with_source_in_blob_store(tmp_path):
     from test_recording import _put, _rec
 
     from airlean.dispatch import Dispatch
-    from airlean.recording import FORMAT
+    from airlean.record.reader import FORMAT
     src = SRC.read_text()
     src = src[:src.index("kernel void ovf_i64_mul")]        # ovf_i32_mul and ovf_row
     with open(tmp_path / "r.jsonl.blobs", "wb") as f:

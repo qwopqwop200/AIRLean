@@ -12,7 +12,7 @@ import pytest
 from airlean import cli
 from airlean.dispatch import load_jsonl
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _SERVER_SCRIPT = """
 import sys
@@ -153,7 +153,7 @@ def test_rotated_note_is_recorded_in_meta_images_and_coverage_notes(tmp_path: Pa
     """R2: a `{"phase":"note","what":"rotated","path":...}` line is treated like `airlean:rotated`."""
     import json
 
-    from airlean import recording
+    from airlean.record import reader as recording
 
     rec = tmp_path / "seg0.jsonl"
     rec.write_text("", encoding="utf-8")

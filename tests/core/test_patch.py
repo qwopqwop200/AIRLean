@@ -1,4 +1,4 @@
-"""Advisory AIR patches (airlean/patch.py): on planted defects
+"""Advisory AIR patches (airlean/report/patch.py): on planted defects
 (tests/airsmith.py) a barrier fixes the race and a guard the out-of-bounds access, each checked
 again on stage B's engine (the Lean finder); a patch that does not make the finding go away
 cleanly is not shown. The guard's element size is Lean's layout (`leaneval --layout`), pinned to
@@ -11,7 +11,7 @@ import pytest
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.leanstageb import run_dispatch
-from airlean.patch import gep_alloc_sizes, suggest
+from airlean.report.patch import gep_alloc_sizes, suggest
 
 pytestmark = pytest.mark.toolchain
 
@@ -99,7 +99,7 @@ kernel void p(device float* out [[buffer(0)]], const device float* in [[buffer(1
     p = suggest(ll, d, fs[0])
     assert p.kind == "guard" and "is not below 4, the element count of in [[buffer(1)]]" in p.summary
     old, new = p.diff[-2:]                  # the phi after the branch: its predecessor is the join
-    assert old.startswith("- ") and " phi float " in old and ", %airlean.patch.join ]" in new
+    assert old.startswith("- ") and " phi float " in old and ", %airlean.report.patch.join ]" in new
 
 
 def test_gep_sizes_are_the_interpreters():
@@ -141,7 +141,7 @@ def test_patch_acceptance_is_the_python_rule():
     import random
     from types import SimpleNamespace
 
-    from airlean.patch import accept
+    from airlean.report.patch import accept
     rng = random.Random(5)
     kinds, lines = ["race", "oob-read", "uninit-read"], [3, 7, 9, None]
     notes = ["adaptive sampling: 4 of 16", "dispatch stopped: limit", "n1", "n2"]

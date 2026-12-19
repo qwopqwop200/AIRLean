@@ -15,6 +15,7 @@ from airlean.errors import FINDINGS, OK, UNTRUSTED
 from airlean.gpu.runner import run_on_gpu
 from airlean.hazard import events_path, load_traces
 from airlean.paths import VENVS
+from airlean.record.reader import FORMAT_VERSION, gaps
 from airlean.record.recorder import (
     RecorderError,
     check_interposable,
@@ -27,7 +28,6 @@ from airlean.record.recorder import (
     since_mark,
 )
 from airlean.record.replay import replay_and_compare
-from airlean.recording import FORMAT_VERSION, gaps
 
 pytestmark = pytest.mark.gpu
 
@@ -657,7 +657,7 @@ def test_sigterm_writes_an_exit_line_only_when_no_gpu_work_is_open(tmp_path, cap
 def test_children_get_the_recorder_as_mtlrec_children_says(tmp_path, children, recorded, excluded):
     """MTLREC_CHILDREN=all|python|none. A child left out is named in
     the coverage block's recorder lines, and is not a gap (no exit 3)."""
-    from airlean.recording import meta_images, recorder_counts, recorder_notes
+    from airlean.record.reader import meta_images, recorder_counts, recorder_notes
     (tmp_path / "notpy").symlink_to(sys.executable)
     (tmp_path / "python").symlink_to(sys.executable)
     code = ("import subprocess, sys\nfor exe in sys.argv[1:]:\n"
@@ -848,7 +848,7 @@ def test_metal_api_misuse(tmp_path, mode, found):
 def test_api_census(tmp_path, label):
     """With MTLREC_CENSUS=1 the exit line names the unhooked Metal methods the
     program called (setLabel: here), and not the calls Metal makes inside itself."""
-    from airlean.recording import meta_images
+    from airlean.record.reader import meta_images
     p = tmp_path / "r.jsonl"
     record([sys.executable, "-c", API_PROG, "label" if label else "uaf-clean"], p, env={"MTLREC_CENSUS": "1"})
     (im,) = meta_images(p).values()

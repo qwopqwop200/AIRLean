@@ -8,8 +8,9 @@ import struct
 
 import pytest
 
-from airlean import cli, perf
+from airlean import cli
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
+from airlean.report import perf
 
 SRC = """#include <metal_stdlib>
 using namespace metal;
@@ -98,7 +99,7 @@ def test_timing_job_is_a_runner_request():
 def test_timing_and_gputrace_on_the_gpu(tmp_path):
     """On the GPU a stride-32 gather of 4 MiB takes longer than the stride-1 one, and
     the launch replayed inside a GPU capture gives a .gputrace document."""
-    from airlean.recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     n = 1 << 20
     rec = _rec(tmp_path, [_launch(0, n=n), _launch(1, stride=32, n=n)])
     ds, full = read_without_snapshots(rec)
@@ -162,7 +163,7 @@ def test_dead_and_noop_writes(tmp_path, case, dead):
     """In one command buffer: ones(Y) on zeros, copy(X -> Y) with X all ones, ones(Y)
     again. Every byte the first two wrote is overwritten before anything reads it; the last two
     wrote the values Y already held."""
-    from airlean.recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     zeros, ones = bytes(1024), struct.pack("<256f", *[1.0] * 256)
     ds = [_fact(0, "ones", [("Y", zeros)]), _fact(1, "copy", [("X", ones), ("Y", ones)]),
           _fact(2, "ones", [("Y", ones)])]
@@ -184,7 +185,7 @@ def test_dead_and_noop_writes(tmp_path, case, dead):
 def test_a_blit_fill_overwrites_a_launch(tmp_path):
     """With a blit in the command buffer: a fill of Y after ones(Y) overwrites every byte
     the launch wrote (the blit's access set is its ranges, `hazard.access._blit_access`)."""
-    from airlean.recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     ds = [_fact(0, "ones", [("Y", bytes(1024))])]
     rec = _rec(tmp_path, ds)
     _events(rec, ds, {"Y": 2})
@@ -206,7 +207,7 @@ def test_segments_and_same_word_counts(tmp_path):
     """Per IR line, the 64-byte segments of each SIMD access (stride 1: 2 per 32 floats,
     the minimum; stride 32: 32) and threadgroup accesses whose lanes all use one word mod 32
     (stride 32 words; stride 1: none)."""
-    from airlean.recording import read_without_snapshots
+    from airlean.record.reader import read_without_snapshots
     ds = [_launch(0, n=1024, tpt=64), _launch(1, stride=32, n=1024, tpt=64)]
     for k, s in enumerate((1, 32)):
         ds.append(_fact(2 + k, "tgstride", [("Y", bytes(1024))], bytes_args=[BytesBinding(1, struct.pack("<I", s))]))
@@ -257,7 +258,7 @@ def test_dead_and_noop_writes_are_the_python_rules():
     from perf_ref import dead_writes_ref, noop_ref
 
     from airlean.hazard.access import write_input, write_side
-    from airlean.perf import _ask
+    from airlean.report.perf import _ask
     rng = np.random.default_rng(7)
     seen = [0, 0]
     with tempfile.TemporaryDirectory() as tmp:

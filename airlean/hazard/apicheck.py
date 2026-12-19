@@ -55,8 +55,8 @@ from __future__ import annotations
 
 import re
 
-from . import leanexe
-from .dispatch import DEFINITE, SUSPECT, Finding
+from airlean import leanexe
+from airlean.dispatch import DEFINITE, SUSPECT, Finding
 
 # curated message substring -> finding kind: the API-validation messages that are findings (ApiRulesCheck)
 VALIDATION = {
@@ -86,7 +86,7 @@ def _air_rows(t, dmap: dict) -> dict:
     fence update, atomics, coherent or volatile accesses); `uses`, [n, uid] of the dispatches of
     a pending command buffer that bind uid at an argument their kernel's AIR declares and uses
     (`_uses`). Empty without a release."""
-    from .hazard import host
+    from airlean.hazard import host
     rel = [e for _n, e in t.api if e.get("ev") == "release"]
     if not rel:
         return dict(quiet=[], uses=[])
@@ -116,7 +116,7 @@ def _uses(d, bid: str) -> bool:
     """Dispatch d binds MTLBuffer bid at an argument its kernel's AIR declares and uses. A binding
     Metal keeps as encoder state at an index the kernel does not declare or use (a stale binding)
     and a kernel without AIR are not uses."""
-    from .hazard.bindings import _binding_modes
+    from airlean.hazard.bindings import _binding_modes
     m = _binding_modes(d) if d is not None else None
     return m is not None and any(b.buffer_id == bid and b.index in m[1] and b.index not in m[2]
                                  for b in d.buffers)
@@ -294,7 +294,7 @@ def promote_residency(findings, dispatches: dict, imgs: dict, rec=None) -> None:
     information is complete (ApiRules.resWhy); dispatches: Dispatch.key() -> Dispatch;
     imgs: recording.meta_images. rec: the recording, whose meta file Lean reads the census and
     the late residency from (lean/AIRLean/Rec/Api.lean) instead of taking them from `imgs`."""
-    from .pipeline import of_finding
+    from airlean.pipeline import of_finding
     todo = []
     for f in findings:
         det = f.details or {}

@@ -19,7 +19,7 @@ lean/AIRLean/Verdict/Replays.lean `liveTier`), which also parses the reports:
   * a launch whose pipeline was built with binary archives may run code validation did not
     instrument: such kernels are counted as "validation coverage unknown", never as checked.
 The API layer's curated messages become `api-validation` findings, as in a recording made with
-record(api_validation=True) (airlean/apicheck.py).
+record(api_validation=True) (airlean/hazard/apicheck.py).
 """
 from __future__ import annotations
 
@@ -151,8 +151,8 @@ def findings(live: LiveRun, ds: list) -> tuple[list, str]:
                                      **({"apple_code": why} if why else {})))
             out.append(tag_code([f], d)[0] if d else f)
     # the API layer's messages of the same run
-    from .apicheck import check_validation
-    from .recording import meta_images
+    from airlean.hazard.apicheck import check_validation
+    from airlean.record.reader import meta_images
     if live.rec.exists():
         for (pid, epoch), im in meta_images(live.rec).items():
             out += check_validation(SimpleNamespace(pid=pid, epoch=epoch), im)

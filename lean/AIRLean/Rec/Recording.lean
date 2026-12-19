@@ -5,7 +5,7 @@ import AIRLean.Rec.Blobs
 /-!
 # Recordings (format 2.5 and every older version)
 
-The reading side of `airlean/recording.py` that the checker needs, on the files of
+The reading side of `airlean/record/reader.py` that the checker needs, on the files of
 `docs/recording-format.md`: the dispatch lines (`forDispatches`) with their bindings, grid and
 threadgroup size, the snapshot bytes of every binding (base64 in the line, the blob store, or a
 GPU line), the kernel source (`source_blob`), the snapshot validity rules, GPU-side snapshots and

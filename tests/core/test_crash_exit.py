@@ -10,7 +10,7 @@ import pytest
 from airlean import analyze, errors
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.record import recorder
-from airlean.recording import completed_command_buffers, gaps, iter_meta, meta_images
+from airlean.record.reader import completed_command_buffers, gaps, iter_meta, meta_images
 
 
 def test_crashed_phase_trusts_only_completed_cbs_and_marks_untrusted(tmp_path: Path):

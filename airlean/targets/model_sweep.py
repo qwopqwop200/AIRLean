@@ -522,7 +522,7 @@ def generate_half_precision_sweep(
 
 def recorded_shapes(recording: Path) -> set[tuple[str, tuple[int, ...], tuple[int, ...]]]:
     """Return ``(kernel, grid, threads_per_threadgroup)`` tuples seen in a recording."""
-    from .. import recording as rec
+    from airlean.record import reader as rec
 
     shapes: set[tuple[str, tuple[int, ...], tuple[int, ...]]] = set()
     for d in rec.iter_dispatches(recording):

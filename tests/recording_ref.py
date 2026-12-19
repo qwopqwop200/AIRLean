@@ -114,7 +114,7 @@ def calls_and_launches(rec) -> tuple:
     import json
 
     from airlean.dispatch import pid_of_origin
-    from airlean.recording import ARGS_MARK, icb_ran, icb_ranges, iter_meta, read_lines
+    from airlean.record.reader import ARGS_MARK, icb_ran, icb_ranges, iter_meta, read_lines
     marks, starts = [], Counter()
     for m in iter_meta(rec, []):
         image = (m.get("pid", 0), m.get("epoch", 0))

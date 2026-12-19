@@ -10,12 +10,12 @@ from pathlib import Path
 import pytest
 
 from airlean.analyze import Options, run_pipeline
-from airlean.apicheck import table as api_table
 from airlean.dispatch import load_jsonl
 from airlean.hazard import lean as hlean
+from airlean.hazard.apicheck import table as api_table
 from airlean.hazard.trace import Op, Trace, events_path
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _E8_GUARD_SCRIPT = """
 import struct, sys

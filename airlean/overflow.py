@@ -255,7 +255,7 @@ def _code_group_key(d) -> tuple:
 def _grouped_dispatches(jsonl, kernel_re=None) -> list[list]:
     """Group all matching dispatches of a recording by distinct (kernel, code, function constants),
     preserving first-appearance order."""
-    from .recording import iter_dispatches
+    from airlean.record.reader import iter_dispatches
     groups: dict[tuple, list] = {}
     order: list[tuple] = []
     for d in iter_dispatches(jsonl):

@@ -13,8 +13,8 @@ from test_findings_json import SCHEMA, errors
 
 from airlean import cli
 from airlean.errors import FINDINGS, OK
+from airlean.record.reader import RecordingWarning, read_dispatches
 from airlean.record.recorder import load_meta
-from airlean.recording import RecordingWarning, read_dispatches
 
 GOLDEN = Path(__file__).parents[1] / "fixtures" / "golden-v0.1"
 OOB = ("definite", "oob-read", "custom_kernel_diff_float_float")

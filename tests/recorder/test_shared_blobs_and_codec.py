@@ -8,9 +8,11 @@ import sys
 
 import pytest
 
-from airlean import leanexe, leanstageb, pack, recording
+from airlean import leanexe, leanstageb
 from airlean.dispatch import DEFINITE
 from airlean.errors import ToolError
+from airlean.record import pack
+from airlean.record import reader as recording
 from airlean.record.recorder import record
 
 _METAL_PROG = r"""

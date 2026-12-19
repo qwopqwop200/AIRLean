@@ -11,7 +11,7 @@ import pytest
 
 from airlean.dispatch import load_jsonl
 from airlean.record.recorder import ensure_built, recorder_env
-from airlean.validate import validate
+from airlean.record.validate import validate
 
 _FORK_SHARED_BLOBS_SCRIPT = """
 import os, signal, struct

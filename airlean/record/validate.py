@@ -1,6 +1,6 @@
 """Validating and describing a recording (`airlean rec`).
 
-airlean/recording.py reads what the analysis needs and refuses lines it cannot read. A
+airlean/record/reader.py reads what the analysis needs and refuses lines it cannot read. A
 recording from elsewhere (a bug report, another machine, an edited file) can still hold values
 the recorder never writes. validate() checks every line of every file against
 docs/recording-format.md:
@@ -34,9 +34,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import NamedTuple
 
-from .dispatch import pid_of_origin
-from .errors import OK, TOOL, UNTRUSTED, ToolError
-from .recording import (
+from airlean.dispatch import pid_of_origin
+from airlean.errors import OK, TOOL, UNTRUSTED, ToolError
+from airlean.record.reader import (
     COMPLETED,
     RecordingWarning,
     _icb_line,
@@ -503,7 +503,7 @@ def _blob_lengths(rec: Path, r: Report):
 def validate(rec: str | Path) -> Report:
     """Check every file of recording `rec` (the module docstring). A part the reader refuses (a
     newer format, a changed library) is a problem too."""
-    from .hazard import load_traces, trace_notes
+    from airlean.hazard import load_traces, trace_notes
     rec = Path(rec)
     if not rec.exists():
         raise ToolError(f"no recording at {rec}")

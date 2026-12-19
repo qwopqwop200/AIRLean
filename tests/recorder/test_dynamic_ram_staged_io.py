@@ -5,8 +5,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-from airlean import analyze, dispatch, recording
+from airlean import analyze, dispatch
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.record import reader as recording
 
 GIB = 1024 ** 3
 

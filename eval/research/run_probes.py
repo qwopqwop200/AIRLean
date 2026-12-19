@@ -9,7 +9,7 @@ or hang in one cannot affect the others; OOB / misaligned groups also run under 
 validation. Results are merged into eval/research/results.json together with machine info.
 
 With ``--compare``, ``eval/research/results.json`` is never modified. Each probe output is compared
-against the baseline; any drift reports the dependent ``airlean.assumptions.REGISTRY`` facts,
+against the baseline; any drift reports the dependent ``airlean.hazard.assumptions.REGISTRY`` facts,
 ``docs/apple-gpu.md`` sections, and Lean rule ids, and exits with status 1.
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 
-from airlean.assumptions import REGISTRY  # noqa: E402
+from airlean.hazard.assumptions import REGISTRY  # noqa: E402
 from eval.research.harness import run_isolated  # noqa: E402
 
 # (result key, module, function, kwargs, validation, timeout s)

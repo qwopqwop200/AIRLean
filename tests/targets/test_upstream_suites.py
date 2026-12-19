@@ -6,8 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean.diff import load_findings_doc
 from airlean.paths import ggml_src
+from airlean.report.diff import load_findings_doc
 from scripts import upstream_suite
 
 REPO = Path(__file__).resolve().parents[2]
