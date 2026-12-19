@@ -394,7 +394,7 @@ def fetch_ggml(spec: str, keep=()) -> tuple:
 
     clean_ver = re.sub(r"[^A-Za-z0-9._-]+", "_", version)
     bid = f"ggml-{clean_ver}" + (f"-{commit[:12]}" if commit and commit[:12] not in clean_ver else "")
-    from airlean.cli import host_environment
+    from airlean.cli.formatting import host_environment
     hostenv = host_environment()
     recs = native_records(tmp)
     metallibs = {k: v for k, v in recs.items() if k.endswith(".metallib")}
@@ -460,7 +460,7 @@ def fetch(lib: str, spec: str, python: str | None = None, keep=()) -> tuple:
         m = _LOCAL_COMMIT.search(probe["version"])
         commit = m.group(1) if m else ""
     bid = f"{lib}-{probe['version'].split('+')[0]}" + (f"-{commit[:12]}" if commit else "")
-    from airlean.cli import host_environment
+    from airlean.cli.formatting import host_environment
     hostenv = host_environment()
     manifest = {"id": bid, "lib": lib, "version": probe["version"], "commit": commit, "channel": channel,
                 "requested": spec, "python": probe["python"], "metallibs": probe["metallibs"],

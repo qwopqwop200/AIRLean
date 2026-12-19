@@ -79,7 +79,7 @@ def plan(recordings: bool, cache: bool, results: bool, older_than: float | None)
 
 def run(*, recordings: bool = False, cache: bool = False, results: bool = False,
         older_than: float | None = None, yes: bool = False) -> int:
-    from airlean.cli import size_text
+    from airlean.cli.formatting import size_text
     if not (recordings or cache or results):
         recordings = cache = True
     items = plan(recordings, cache, results, older_than)

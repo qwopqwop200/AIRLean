@@ -9,6 +9,7 @@ import sys
 import time
 import traceback
 import zlib
+from pathlib import Path
 
 _mark_fn = None
 
@@ -92,3 +93,59 @@ def run_chunk(a, mine: list, run, extra: dict | None = None) -> int:
             fh.flush()
     print(f"{len(mine)} cases in {time.time() - t0:.0f}s", file=sys.stderr)
     return 0
+
+
+def analyze_target_recording(
+    rec_path: str | Path,
+    *,
+    classify_fn,
+    uniquify_fn=None,
+    extra_fields_fn=None,
+    gpu: bool = True,
+    sem: bool = True,
+    gpu_workers: int = 2,
+    workers: int = 2,
+) -> dict:
+    """Run `airlean.analyze.run_pipeline` on a target recording and build its summary dict."""
+    from collections import Counter
+
+    from .. import analyze, recording
+    from ..errors import exit_code
+
+    ds = list(recording.iter_dispatches(rec_path))
+    if uniquify_fn is not None:
+        uniquify_fn(ds)
+    fams = Counter(classify_fn(d.kernel) for d in ds)
+    res = analyze.run_pipeline(
+        ds,
+        rec_path,
+        analyze.Options(gpu=gpu, sem=sem, gpu_workers=gpu_workers, workers=workers, diffexec_sample=0),
+    )
+    out = {
+        "recording": str(rec_path),
+        "dispatches": len(ds),
+        "kernels": len({d.kernel for d in ds}),
+    }
+    if extra_fields_fn is not None:
+        out.update(extra_fields_fn(ds))
+    out.update({
+        "families": dict(sorted(fams.items())),
+        "findings": [
+            {
+                "kind": f.kind,
+                "tier": f.tier,
+                "kernel": f.kernel,
+                "family": classify_fn(f.kernel),
+                "message": f.message,
+                "details": f.details,
+            }
+            for f in res.findings
+        ],
+        "coverage": {
+            "launches": res.coverage.launches,
+            "full": res.coverage.full,
+            "not_analysed": dict(res.coverage.not_analysed),
+        },
+        "exit_code": exit_code(res.findings, res.status),
+    })
+    return out

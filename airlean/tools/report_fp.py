@@ -150,7 +150,7 @@ def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None
     """Write `<out>/bundle`, `<out>/environment.txt`, `<out>/suppress.toml`, and `<out>/ISSUE.md`;
     with `archive`, also pack them into a single attachable `.tar.gz` or `.zip` file. Return
     `<out>` (or the archive path when `archive` is given)."""
-    from ..cli import shown_path
+    from ..cli.formatting import shown_path
     from ..explain import resolve_fingerprint
     from ..export import export
     if fingerprint:

@@ -32,7 +32,6 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..errors import exit_code
 from ..paths import OUT
 from .candle import parse_cargo_test_executables
 from .driver import log_row, synthetic_msl_dispatch, uniquify_kernel_names
@@ -316,41 +315,18 @@ def analyze_recording(
     workers: int = 2,
 ) -> dict:
     """Run AIRLean's analysis pipeline on a WebGPU Metal recording."""
-    from .. import analyze, recording
+    from .common import analyze_target_recording
 
-    ds = list(recording.iter_dispatches(rec_path))
-    uniquify_kernel_names(ds)
-    fams = Counter(classify_webgpu_kernel(d.kernel) for d in ds)
-    translators = Counter(detect_shader_translator(d.source) for d in ds)
-    res = analyze.run_pipeline(
-        ds,
+    return analyze_target_recording(
         rec_path,
-        analyze.Options(gpu=gpu, sem=sem, gpu_workers=gpu_workers, workers=workers, diffexec_sample=0),
+        classify_fn=classify_webgpu_kernel,
+        uniquify_fn=uniquify_kernel_names,
+        extra_fields_fn=lambda ds: {"translators": dict(sorted(Counter(detect_shader_translator(d.source) for d in ds).items()))},
+        gpu=gpu,
+        sem=sem,
+        gpu_workers=gpu_workers,
+        workers=workers,
     )
-    return {
-        "recording": str(rec_path),
-        "dispatches": len(ds),
-        "kernels": len({d.kernel for d in ds}),
-        "families": dict(sorted(fams.items())),
-        "translators": dict(sorted(translators.items())),
-        "findings": [
-            {
-                "kind": f.kind,
-                "tier": f.tier,
-                "kernel": f.kernel,
-                "family": classify_webgpu_kernel(f.kernel),
-                "message": f.message,
-                "details": f.details,
-            }
-            for f in res.findings
-        ],
-        "coverage": {
-            "launches": res.coverage.launches,
-            "full": res.coverage.full,
-            "not_analysed": dict(res.coverage.not_analysed),
-        },
-        "exit_code": exit_code(res.findings, res.status),
-    }
 
 
 def main(argv: list[str] | None = None) -> int:

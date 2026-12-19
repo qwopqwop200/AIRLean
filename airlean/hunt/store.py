@@ -58,7 +58,7 @@ def add_build(con, b: dict) -> None:
 
 
 def start_run(con, kind: str, args: dict) -> int:
-    from airlean.cli import host_environment
+    from airlean.cli.formatting import host_environment
     env = host_environment()
     cur = con.execute("INSERT INTO runs (kind, started, airlean, macos_build, metal, args) VALUES (?, ?, ?, ?, ?, ?)",
                       (kind, now(), env.get("airlean_commit"), env.get("macos_build"), env.get("metal_compiler"),

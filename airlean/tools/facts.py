@@ -38,7 +38,7 @@ def runs_of(bug: str, rows: dict) -> tuple[Path | None, list]:
 
 def sheet(ids: list, rows: dict, env: dict, runs: dict) -> str:
     """The sheet. runs: {id: (repro path or None, [saved run, ...])}."""
-    from airlean.cli import tidy
+    from airlean.cli.formatting import tidy
     out = [f"# Facts: {', '.join(ids)}", "", "## Machine", ""]
     out += [f"- {k}: {env.get(k)}" for k in ("gpu", "machine", "macos", "macos_build", "metal_compiler", "xcode")]
     for bug in ids:
@@ -71,7 +71,7 @@ def sheet(ids: list, rows: dict, env: dict, runs: dict) -> str:
 
 
 def main(ids: list, out: str | None = None) -> int:
-    from airlean.cli import host_environment
+    from airlean.cli.formatting import host_environment
     rows = versions.bug_rows()
     unknown = [i for i in ids if i not in rows]
     if unknown:
