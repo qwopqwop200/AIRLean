@@ -1,4 +1,4 @@
-"""Exact non-statistical invariants for GPU random ops (#59 / C7).
+"""Exact non-statistical invariants for GPU random ops.
 
 Checks four exact invariant classes on MLX and PyTorch MPS random ops (never statistical or
 distribution tests):

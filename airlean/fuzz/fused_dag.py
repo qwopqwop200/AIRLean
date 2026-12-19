@@ -1,4 +1,4 @@
-"""Random elementwise fused-graph DAG generator for `mx.compile` and Inductor-Metal (#60 / C9, L7).
+"""Random elementwise fused-graph DAG generator for `mx.compile` and Inductor-Metal.
 
 Generates deterministic random elementwise DAGs composed strictly of IEEE correctly rounded and
 exact operations (no transcendentals or approximate fast-math ops):

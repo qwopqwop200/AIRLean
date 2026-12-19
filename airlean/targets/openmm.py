@@ -1,4 +1,4 @@
-"""OpenMM Metal (`openmm-metal`) target driver: first non-ML, atomics-focused GPU target.
+"""OpenMM Metal (`openmm-metal`) target driver: atomics-focused GPU target.
 
 OpenMM's Metal platform relies heavily on fixed-point / CAS atomic force accumulation
 (`atomic_fetch_add_explicit`, `atomic_compare_exchange_weak_explicit`), pairwise nonbonded tile

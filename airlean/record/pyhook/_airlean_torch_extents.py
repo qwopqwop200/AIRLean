@@ -26,7 +26,7 @@ never sees them: `_MetalKernel.__call__` is wrapped instead, and pushes the stor
 tensor argument for the one dispatch the call encodes. Each argument is alive for the call and a
 kernel cannot resize it, so here written arguments are exact too. `compile_shader` itself writes
 the meta mark `airlean:kernel {"source", "file"}` (the Python file that called it, for
-sources up to 16 KiB), so the reader can show a finding's line in that file.
+sources up to 256 KiB), so the reader can show a finding's line in that file.
 
 After an op that encoded dispatches, the mode also writes where it was called:
 the `airlean:at` mark of _airlean_site.py with the op (`aten.native_group_norm.default`) and the

@@ -1,4 +1,4 @@
-"""Core AI / custom Apple Silicon Metal kernel target driver (8-21 / L8).
+"""Core AI / custom Apple Silicon Metal kernel target driver.
 
 Records and analyses custom Metal compute kernels (standalone `.metal`/`.metallib` harnesses,
 Core ML custom Metal layers, or MLX custom kernel extensions), separating custom kernels from

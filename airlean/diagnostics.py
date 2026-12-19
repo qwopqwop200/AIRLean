@@ -1,13 +1,13 @@
-"""Non-tiered operational diagnostics (B14, B10, B11, I12).
+"""Non-tiered operational diagnostics.
 
 This module reports diagnostic signals that sit outside AIRLean's tiered bug verdicts:
-- B14 (`kernel-selection-nondeterminism`): two recordings of the same workload select
+- `kernel-selection-nondeterminism`: two recordings of the same workload select
   different kernel variants, sequences, or dispatch counts.
-- B10 (`gpu-timeout`): a recorded program triggered a Metal command-buffer timeout
+- `gpu-timeout`: a recorded program triggered a Metal command-buffer timeout
   (`MTLCommandBufferErrorTimeout`, code 2) or left committed command buffers uncompleted.
-- B11 (`resource-growth`): live Metal buffer count or bytes grow without bound across
+- `resource-growth`: live Metal buffer count or bytes grow without bound across
   dispatches in a recording (missing releases / allocator retention).
-- I12 (`zero-work-dispatch`, `threadgroup-underutilization`, `command-buffer-fragmentation`):
+- `zero-work-dispatch`, `threadgroup-underutilization`, `command-buffer-fragmentation`):
   factual operational observations about empty launches, SIMD-unaligned threadgroups, and
   highly fragmented command buffers.
 
@@ -52,13 +52,13 @@ def _as_dispatches(rec: Path | str | Sequence[Dispatch]) -> list[Dispatch]:
     return list(rec)
 
 
-# --------------------------------------------------------------------------- B14
+# --------------------------------------------------------------------------- kernel-selection-nondeterminism
 
 def kernel_selection_nondeterminism(
     rec_a: Path | str | Sequence[Dispatch],
     rec_b: Path | str | Sequence[Dispatch],
 ) -> list[Diagnostic]:
-    """Compare kernel selection across two recordings of the same workload (B14)."""
+    """Compare kernel selection across two recordings of the same workload."""
     da = _as_dispatches(rec_a)
     db = _as_dispatches(rec_b)
     seq_a = [d.kernel for d in da]
@@ -122,7 +122,7 @@ def kernel_selection_nondeterminism(
     return diags
 
 
-# --------------------------------------------------------------------------- B10
+# --------------------------------------------------------------------------- gpu-timeout
 
 def _load_meta_rows(rec_path: Path) -> list[dict]:
     meta = Path(str(rec_path) + ".meta.jsonl")
@@ -143,7 +143,7 @@ def _load_meta_rows(rec_path: Path) -> list[dict]:
 
 
 def gpu_timeout_diagnostics(rec_path: Path | str) -> list[Diagnostic]:
-    """Attribute program-induced GPU command-buffer timeouts from events and meta logs (B10)."""
+    """Attribute program-induced GPU command-buffer timeouts from events and meta logs."""
     rec = Path(rec_path)
     evp = events_path(rec)
     diags: list[Diagnostic] = []
@@ -233,7 +233,7 @@ def gpu_timeout_diagnostics(rec_path: Path | str) -> list[Diagnostic]:
     return diags
 
 
-# --------------------------------------------------------------------------- B11
+# --------------------------------------------------------------------------- resource-growth
 
 def resource_growth_diagnostics(
     rec_path: Path | str,
@@ -242,7 +242,7 @@ def resource_growth_diagnostics(
     min_net_buffers: int = 8,
     min_growth_ratio: float = 1.5,
 ) -> list[Diagnostic]:
-    """Detect unbounded Metal buffer growth across dispatches from `.events.jsonl` (B11)."""
+    """Detect unbounded Metal buffer growth across dispatches from `.events.jsonl`."""
     rec = Path(rec_path)
     evp = events_path(rec)
     if not evp.exists():
@@ -337,7 +337,7 @@ def resource_growth_diagnostics(
     return diags
 
 
-# --------------------------------------------------------------------------- I12 safe operational diagnostics
+# --------------------------------------------------------------------------- operational diagnostics
 
 def zero_work_dispatch_diagnostics(rec: Path | str | Sequence[Dispatch]) -> list[Diagnostic]:
     """Report dispatches launched with a zero grid or threadgroup dimension (factual no-ops)."""

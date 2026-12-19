@@ -1,4 +1,4 @@
-"""Q3 out-of-bounds behaviour and initial contents of threadgroup / thread-private memory.
+"""Out-of-bounds behaviour and initial contents of threadgroup / thread-private memory.
 
 Every OOB access is done in its own command buffer so that a GPU fault in one case cannot
 hide the outcome of another. Run `run_all(validation=False)` normally and via

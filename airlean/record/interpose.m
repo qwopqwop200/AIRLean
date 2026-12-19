@@ -72,7 +72,7 @@
 // that execs itself keeps its pid but runs the constructor again (new epoch, counters from 0),
 // and a fork child (pthread_atfork) gets a new epoch and continues its parent's counters. So
 // seq, n and command buffer ids are unique per (pid, epoch), never per pid alone.
-// $MTLREC_OUT.events.jsonl: the ordering trace read by airlean/hazard.py, one JSON object per
+// $MTLREC_OUT.events.jsonl: the ordering trace read by airlean/hazard/, one JSON object per
 // host-side Metal call that orders GPU work, in call order ("n": counter per (pid, epoch)).
 // Kinds ("ev"): cb (command buffer created: cb, q, unretained), enc (encoder created: enc, cb,
 // kind compute|blit, concurrent), end (endEncoding), dispatch (seq of the dispatch line, enc,
@@ -3312,7 +3312,7 @@ static NSString *dedupe_signature(RecEnc *e, NSDictionary *prov, NSString *kind,
     return sig;
 }
 
-// Precise, conservative MTLResidencySet commit-state model (D7):
+// Precise, conservative MTLResidencySet commit-state model:
 // Allocations are buffered in pendingAdd / pendingRemove / pendingRemoveAll until commit
 // applies them to `committed`. A residency set makes its committed allocations (and their
 // heap-allocated resources) resident for a dispatch when requested globally (`requestResidency`
@@ -5984,7 +5984,7 @@ static void hook_texture_blits(Class c) {
     });
 }
 
-// The end and the fences of a compute or blit encoder (airlean/hazard.py).
+// The end and the fences of a compute or blit encoder (airlean/hazard/).
 static void hook_encoder_order(Class c) {
     HOOK(c, "endEncoding", ^void(id self) {
         ENC_ENTER(_n);
@@ -6291,7 +6291,7 @@ static void hook_compute_encoder_class(Class c) {
         ((void (*)(id, SEL, const __unsafe_unretained id *, NSUInteger))_o)(self, _s, hs, n);
         ENC_LEAVE;
     });
-    // ---- ordering inside / across encoders (airlean/hazard.py)
+    // ---- ordering inside / across encoders (airlean/hazard/)
     HOOK(c, "memoryBarrierWithScope:", ^void(id self, NSUInteger scope) {
         ENC_ENTER(_n);
         if (outer) enc_event(self, @"barrier", @{@"scope": @(scope)});

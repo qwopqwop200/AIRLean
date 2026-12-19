@@ -1,4 +1,4 @@
-"""Streaming incremental analysis over rotated recording segments (H8 / A6).
+"""Streaming incremental analysis over rotated recording segments.
 
 Watches a directory for rotated recording segments (produced by `mtlrec_rotate`),
 analyses each closed segment incrementally, and explicitly counts any dropped,

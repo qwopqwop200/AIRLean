@@ -11,10 +11,10 @@ Layout (see docs/usage.md, "Output directory"):
     out/recordings/   raw dispatch recordings (JSONL + .meta.jsonl + libs/).  Large (a library
                       test file can produce tens of GB) and disposable: re-record at will.
         check/        `airlean check` recordings (deleted after the analysis unless --keep)
-        suite/<lib>/  `airlean suite record`
-        regress/<lib>/  `airlean regress`
-        fuzzsan/<lib>-<ver>/  `airlean fuzzsan`
-        upstream/     `airlean upstream-check`
+        suite/<lib>/  `airlean dev suite record`
+        regress/<lib>/  `airlean dev regress`
+        fuzzsan/<lib>-<ver>/  `airlean dev fuzzsan`
+        upstream/     `airlean dev upstream-check`
         env/          `airlean env` (without --out)
         api/ pytest/  airlean.check / capture and the pytest plugin (deleted after the analysis)
     out/cache/        derived data that can always be rebuilt
@@ -27,7 +27,7 @@ Layout (see docs/usage.md, "Output directory"):
         suite/ regress/ fuzz/ fuzzsan/ upstream/
     out/venvs/        extra interpreters (other library versions); never touched by `clean`.
                       In a git worktree this is the main checkout's out/venvs ($AIRLEAN_VENVS)
-        hunt/         `airlean hunt fetch`: one immutable venv per library build
+        hunt/         `airlean dev hunt fetch`: one immutable venv per library build
 
 `airlean clean` deletes recordings / cache (never results unless asked). The rebuildable
 caches are kept under a size cap by deleting the least recently used files (``trim_cache``).

@@ -1,4 +1,4 @@
-"""The exit contract of every triage/*/repro.py.
+"""The exit contract of every standalone repro.py (in AIRLean-bugs or $AIRLEAN_PRIVATE_BUGS).
 
   1  reproduced: the repro saw the bug's symptom
   0  not reproduced: the repro ran to the end and saw the right result

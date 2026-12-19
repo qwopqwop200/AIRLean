@@ -1,4 +1,4 @@
-"""Supervisor for the API-level differential fuzzer (`airlean fuzz`).
+"""Supervisor for the API-level differential fuzzer (`airlean dev fuzz`).
 
 Runs the fuzz loop (airlean.fuzz.runner) in a worker subprocess and restarts it if the process
 dies (GPU faults, aborts) or hangs (killed after CASE_LIMIT_S); a death is attributed to the case

@@ -1,5 +1,5 @@
 """Record a library's own test suite under the recorder, and analyse the recordings
-(`airlean suite record|analyze`).
+(`airlean dev suite record|analyze`).
 
 A library's tests are a cheap source of many realistic launch configurations.
   record:  out/recordings/suite/<lib>[-<tag>]/<test>.jsonl   (one process per test file)

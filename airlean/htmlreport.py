@@ -1,7 +1,7 @@
 """Self-contained Markdown and single-file HTML reports from a saved findings document
 (`airlean report FINDINGS.json --format html:report.html --format markdown:report.md`).
 
-Zero external assets (no external CSS, JS, fonts, or images): works completely offline.
+Zero external assets (no external CSS, JS, fonts, or images): works offline.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from .pipeline import APPLE_CODE
 _SRC_LINE = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)$")
 
 #: One-line remediation hints per `not_analysed` category (lean/AIRLean/Coverage/Rules.lean;
-#: docs/usage.md#troubleshooting). Shared by `cli.py` and `htmlreport.py`.
+#: docs/usage.md#troubleshooting). Shared by `airlean/cli/` and `htmlreport.py`.
 COVERAGE_HINTS: dict[str, str] = {
     APPLE_CODE: "check --live-validation checks it in a second run, --apple-air evaluates it (findings stay SUSPECT)",
     TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean dev fuzz covers them",

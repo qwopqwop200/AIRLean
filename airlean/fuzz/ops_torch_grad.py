@@ -4,7 +4,7 @@ Each op runs a forward expression and `torch.autograd.grad` inside one repro exp
 the incoming gradient `g` as an ordinary (possibly non-contiguous / broadcast) input. Outputs
 are input gradients and, where useful, forward outputs read *after* the backward. A forward
 output that changes during the backward is then visible (see
-triage/torch-max_pool2d-backward-restrides-saved-indices).
+AIRLean-bugs/torch-max_pool2d-backward-restrides-saved-indices).
 
 Reference: the same expression on torch's CPU backend with float64 copies of the inputs, with
 gradients enabled. Accepted alternatives, as in ops_torch_extra: the reference with flushed

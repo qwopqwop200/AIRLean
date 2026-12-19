@@ -33,7 +33,7 @@ WW_FULL = (" (the recorded writers' last values agree, but more threads wrote th
 
 
 def same_sg_msg(divergent: bool) -> str:
-    """C3: convergent vs divergent same-simdgroup conflicts (a race template); `divergent`: the
+    """convergent vs divergent same-simdgroup conflicts (a race template); `divergent`: the
     two lines are in different arms of a branch (`Machine.divergent_lines`)."""
     if divergent:
         return ("{what} in the same simdgroup without simdgroup_barrier, in different "

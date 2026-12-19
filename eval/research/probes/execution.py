@@ -1,4 +1,4 @@
-"""Q1 execution model: SIMD width, lock-step, forward progress, partial threadgroups,
+"""Execution model: SIMD width, lock-step, forward progress, partial threadgroups,
 exited threads at barriers, barrier divergence."""
 from __future__ import annotations
 

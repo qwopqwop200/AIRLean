@@ -1,4 +1,4 @@
-"""Q7 Metal 4 tensor ops: cooperative_tensor fragment layout of matmul2d destinations (per
+"""Metal 4 tensor ops: cooperative_tensor fragment layout of matmul2d destinations (per
 lane: capacity, valid mask, multidimensional index) and the numerics of matmul2d (accumulation
 precision / order), on one SIMD-group."""
 from __future__ import annotations

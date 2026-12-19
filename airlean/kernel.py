@@ -512,7 +512,7 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
     )
 
 
-# --------------------------------------------------------------------------- watch loop (I4)
+# --------------------------------------------------------------------------- watch loop
 
 def watch_paths(file_path: str | Path, include_dirs: list | tuple = (),
                 spec_path: str | Path | None = None) -> list[Path]:
@@ -942,7 +942,7 @@ def check_batch(
     return results
 
 
-# --------------------------------------------------------------------------- project flag discovery & --list-kernels (K5)
+# --------------------------------------------------------------------------- project flag discovery & --list-kernels
 
 def _parse_metal_argv(argv: list[str], base_dir: Path) -> dict:
     """Extract `-I`/`-isystem`, `-D`, `-std=...`, `-fmetal-math-mode=...`, `-fno-fast-math`,

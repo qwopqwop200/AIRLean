@@ -1,4 +1,4 @@
-"""`lake exe symbcheck` (lean/SymbCheck.lean) for the Python reference searches
+"""`airlean-bin symbcheck` (lean/Cmd/SymbCheck.lean) for the Python reference searches
 (tests/symb_ref/); stage C itself runs in `leaneval --symb`.
 
     run(queries, timeout=60) -> list[str]
@@ -9,7 +9,7 @@
 
 `valid` rests on Lean's verified LRAT checker and the proved, simplified encoding with the
 proved facts about quotients (`AIRLean.Symb.Prog.holds_of_check_divFacts`); that bv.py's terms
-mean what symbcheck's nodes mean is tested in tests/lean/test_lean_symb.py. See docs/symbolic.md.
+mean what symbcheck's nodes mean is tested in tests/lean/test_lean_symb.py. See docs/analyses.md#symbolic-execution-stage-c-airleansymb.
 """
 from __future__ import annotations
 

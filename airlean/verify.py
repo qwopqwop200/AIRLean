@@ -13,7 +13,7 @@ refuted (exit 1: the replay does not show it, a bug in AIRLean or a recording th
 cannot check (exit 3: the recording, the AIR or the input bytes differ). The former Python
 re-check in the interpreter is a test reference now (tests/verify_ref.py).
 
-Version 2 adds what lets the Lean checker (`lake exe airlean-check`,
+Version 2 adds what lets the Lean checker (`airlean-check` (`airlean-bin`),
 lean/AIRLean/Rec/Cert.lean) read the launch and the bytes from the recording itself: the dispatch
 line by byte offset and sha256, the source's sha256 and the library path, the AIR's path, the
 number of bytes each input hash covers and each binding's tensor extent, the witness threadgroups, the fills of the bytes the
@@ -294,7 +294,7 @@ def _limit_args(limits: dict | None = None) -> list[str]:
 
 
 def lean_check(cert_path, rec=None, *, limits: dict | None = None) -> tuple:
-    """(verdict, reason) of `airlean-check` (lean/AirCheck.lean) on a certificate file. Its
+    """(verdict, reason) of `airlean-check` (lean/Cmd/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
     is stale (leanexe.require), is a tool failure (ToolError)."""
     from . import leanexe, sandbox

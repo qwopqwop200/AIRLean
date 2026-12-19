@@ -1,4 +1,4 @@
-"""Version differential (`airlean hunt diff OLD NEW`).
+"""Version differential (`airlean dev hunt diff OLD NEW`).
 
 Replays one corpus of fuzz cases on two builds and reports what changed:
   load failure      the old build ran the case, the new one raises a library-internal error
@@ -201,7 +201,7 @@ def resolve(arg: str) -> tuple:
         return p.name, p, "ggml"
     if (p / "test-backend-ops").exists() or (p / "llama-completion").exists():
         return p.name, p, "ggml"
-    raise UsageError(f"{arg}: not a hunt build (`airlean hunt list`), a bench venv name, a venv folder, or a ggml build")
+    raise UsageError(f"{arg}: not a hunt build (`airlean dev hunt list`), a bench venv name, a venv folder, or a ggml build")
 
 
 def _bench_fp(lib: str, f: dict) -> str:

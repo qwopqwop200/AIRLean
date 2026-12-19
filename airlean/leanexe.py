@@ -1,6 +1,6 @@
 """The Lean executables AIRLean runs (docs/lean.md, "Building").
 
-    path(name)              where `lake build name` puts it
+    path(name)              where `lake build` puts it (via multicall `airlean-bin` / `airlean-test`)
     stale(name)             why it is not built from the current Lean sources ("" when it is)
     require(name, what)     its path; ToolError (exit 4) unless it is built and current
     run(name, requests)     its answer line to each request, from one process per executable
@@ -14,7 +14,7 @@ Lean decides every verdict it has an executable for; there is no Python fallback
 An executable that is not built or is stale stops the run (exit 4, naming `airlean setup
 --lean`, which builds them all); `airlean doctor` lists them.
 
-Freshness is lake's: `lake build --no-build NAME` (about 0.15 s) compares the content hashes of
+Freshness is lake's: `lake build --no-build HOST` (about 0.15 s) compares the content hashes of
 every module the executable imports. Its yes is kept next to the executable (NAME.airlean),
 under a hash of the content of every Lean source and lake file and the executable's size and
 time, so later runs ask lake again only after a source changed.

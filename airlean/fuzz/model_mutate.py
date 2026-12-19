@@ -1,4 +1,4 @@
-"""Bounded GGUF / safetensors model file mutation campaign (8-23 / L13).
+"""Bounded GGUF / safetensors model file mutation campaign.
 
 Synthesizes small valid and mutated GGUF v3 and `.safetensors` files with edge-case tensor
 shapes, dtypes, quantization types, and metadata values, runs them through a target loader

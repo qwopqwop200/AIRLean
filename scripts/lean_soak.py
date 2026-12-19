@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Adversarial input soak for all 12 Lean executables (E9 / L1).
+"""Adversarial input soak for all 12 runtime Lean deciders (airlean-bin).
 
     .venv/bin/python scripts/lean_soak.py [--iterations N] [--seconds S] [--seed K] [--json]
 
 Feeds valid unmutated seeds (enforced via self-check so schema drift can never silently turn
 the soak into a no-op) and deterministically mutated recordings, AIR modules, certificates,
-formulas, specs, and JSON/text requests to all 12 compiled Lean executables (`leanexe.EXES`)
+formulas, specs, and JSON/text requests to all 12 runtime Lean deciders (`airlean-bin` shims, `leanexe.EXES`)
 and asserts three invariants on every trial:
 
 1. Valid seed self-check: every unmutated seed produces a valid, non-error response matching
@@ -91,7 +91,7 @@ entry:
 !5 = !{i32 2, !"air.thread_position_in_grid"}
 """
 
-# Stage 7/8 AIR seeds: FP8 pack/unpack, simdgroup barrier, and texture read.
+# FP8, simdgroup barrier, and texture AIR seeds: FP8 pack/unpack, simdgroup barrier, and texture read.
 FP8_PACK_LL = """\
 target datalayout = "e-p:64:64:64-i1:8:8-i8:8:8-i16:16:16-i32:32:32-i64:64:64-f32:32:32-n8:16:32:64"
 target triple = "air64-apple-macosx15.0.0"
@@ -724,7 +724,7 @@ def _soak_prove_check(exe: Path, iterations: int, rng: random.Random, tmp: Path,
 
 def _soak_air_modules(leaneval: Path, monitorcheck: Path, iterations: int,
                       rng: random.Random, tmp: Path, report: SoakReport) -> None:
-    """Self-check clean + Stage 7/8 AIR seeds, then feed mutated AIR/launch cases to leaneval & monitorcheck."""
+    """Self-check clean + FP8/simdgroup/texture AIR seeds, then feed mutated AIR/launch cases to leaneval & monitorcheck."""
     d = Dispatch(
         kernel="k", dispatch_kind="threads", grid=(4, 1, 1), threads_per_threadgroup=(4, 1, 1),
         buffers=[
@@ -939,7 +939,7 @@ def _soak_airlean_check(exe: Path, iterations: int, rng: random.Random,
 
 
 def run_soak(*, iterations: int = 50, seconds: float = 0.0, seed: int = 0) -> SoakReport:
-    """Run adversarial soak across all 12 Lean executables; stop after iterations (and seconds if > 0)."""
+    """Run adversarial soak across all 12 runtime Lean deciders; stop after iterations (and seconds if > 0)."""
     rng = random.Random(seed)
     report = SoakReport(seed=seed, iterations=iterations)
     t0 = time.monotonic()
@@ -988,7 +988,7 @@ def run_soak(*, iterations: int = 50, seconds: float = 0.0, seed: int = 0) -> So
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Adversarial input soak for all 12 Lean executables (E9 / L1).")
+    ap = argparse.ArgumentParser(description="Adversarial input soak for all 12 runtime Lean deciders (airlean-bin).")
     ap.add_argument("--iterations", type=int, default=50, help="mutated inputs per executable per round")
     ap.add_argument("--seconds", type=float, default=0.0, help="repeat rounds until this many seconds elapse")
     ap.add_argument("--seed", type=int, default=0, help="RNG seed")

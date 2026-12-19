@@ -1404,7 +1404,7 @@ def main(argv=None) -> int:
     p = build_parser()
     argv = list(sys.argv[1:] if argv is None else argv)
     a = None
-    # the one place that maps errors to exit codes (airlean.errors, docs/exit-codes.md); one
+    # the one place that maps errors to exit codes (airlean.errors, docs/usage.md#exit-codes); one
     # line per error, the traceback only with --debug. argparse exits 2 itself.
     try:
         cfg = config.apply(p, argv)     # airlean.toml or [tool.airlean]: defaults of check/analyze
@@ -1416,7 +1416,7 @@ def main(argv=None) -> int:
         if getattr(a, "cmd", None) and a.cmd[0] == "--":
             a.cmd = a.cmd[1:]
         if getattr(a, "apple_air", False):
-            os.environ[APPLE_AIR_ENV] = "1"     # spawned workers and every stage read it (D4)
+            os.environ[APPLE_AIR_ENV] = "1"     # spawned workers and every stage read it
             print(APPLE_AIR_NOTICE, file=sys.stderr)
         try:
             freed = paths.trim_cache()      # at most once a day: the cache size cap

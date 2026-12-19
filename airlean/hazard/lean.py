@@ -1,5 +1,5 @@
 """The Lean decider of the inter-dispatch verdicts (docs/lean.md "Inter-dispatch
-rules"): `lake exe hazardcheck` (lean/HazardCheck.lean) enumerates the
+rules"): `airlean-bin hazardcheck` (lean/Cmd/HazardCheck.lean) enumerates the
 dispatch-race candidate pairs (`pairs`: every pair of operations on one buffer that may
 conflict, by the codes Lean gives the bindings from their dispatch lines and AIR
 (HazardBind.raceMode), and that the ordering does not settle;

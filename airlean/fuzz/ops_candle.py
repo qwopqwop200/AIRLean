@@ -1,6 +1,6 @@
 """Differential fuzzer op catalog for Hugging Face `candle` (`lib="candle"`).
 
-Uses `CandleBackend.eval_op` (persistent JSON-over-stdio Rust bridge) so `airlean fuzz --lib candle`
+Uses `CandleBackend.eval_op` (persistent JSON-over-stdio Rust bridge) so `airlean dev fuzz --lib candle`
 runs the same float64 reference, tolerance, and Lean triage pipeline as MLX and PyTorch.
 """
 from __future__ import annotations

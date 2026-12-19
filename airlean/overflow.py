@@ -8,7 +8,7 @@ start is rebuilt twice from the kernel's AIR:
 * ``E``: the exact, unbounded value of the same expression (every source value read with its
   own signedness, every operation done on mathematical integers).
 
-The analysis runs in Lean (``lake exe overflowcheck``, docs/lean.md): an access
+The analysis runs in Lean (``overflowcheck`` (``airlean-bin``), docs/lean.md): an access
 it proves clean is clean and gets no search, a wrap in a thread of a recorded launch is
 DEFINITE, and the other accesses are searched (lean/AIRLean/Overflow/Search.lean) for launch /
 argument values with ``W != E`` while the exact address stays inside a buffer of at most ``cap``
@@ -24,7 +24,7 @@ and prints the answers. A missing or stale overflowcheck, a crash or a timeout i
 failure (ToolError, exit 4).
 
 The search's results are SUSPECT: whether the host ever passes such sizes is outside the kernel.
-See docs/overflow.md for the method, the validation and the limitations.
+See docs/analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow for the method, validation, and limitations.
 """
 from __future__ import annotations
 
@@ -69,7 +69,7 @@ class KernelResult:
 # --------------------------------------------------------------------------- Lean
 
 def lean_run(requests) -> list:
-    """Answers of `lake exe overflowcheck` (lean/OverflowCheck.lean), one per request, from the
+    """Answers of `overflowcheck` (`airlean-bin`, lean/Cmd/OverflowCheck.lean), one per request, from the
     run's overflowcheck process (airlean.leanexe). Lean decides: a `clean` access is covered by
     the theorem `acc_exact` / `clean_sound`; a `wrap` is a thread of the model where the offset
     wraps (`run_sound`). ToolError when overflowcheck is not built or current, crashes, times
@@ -80,7 +80,7 @@ def lean_run(requests) -> list:
 
 def lean_request(ll, kname, info, *, cap=DEFAULT_CAP, fc_values=None, launch=None, witness=None):
     """One request for kernel `kname` of AIR file `ll` (`info`: Lean's reading of it,
-    `airinfo.kernel`): free sizes (the realism assumptions of docs/overflow.md), or the recorded
+    `airinfo.kernel`): free sizes (the realism assumptions in docs/analyses.md), or the recorded
     `launch` (recorded=True: constant-buffer values, threads per threadgroup, threadgroups and
     threads per grid). `witness`: leaf values (`report["model"]`) to run as threads. Lean
     parses the .ll itself."""
@@ -105,7 +105,7 @@ def lean_definite(ans) -> list:
 
 
 def _search(*, conflicts, kernel_work, budget_s, recorded, launch, lean_clean) -> dict:
-    """The `search` part of an overflowcheck request (lean/OverflowCheck.lean)."""
+    """The `search` part of an overflowcheck request (lean/Cmd/OverflowCheck.lean)."""
     from . import leanexe
     cad = leanexe.cadical()
     if not cad:

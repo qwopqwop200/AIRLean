@@ -33,7 +33,7 @@ probability of about 2^-k). The cause of its worst crossing is named:
   accumulation   the error inherited from a chain of operations (a running sum in half or
                  bfloat that absorbs its small addends) passes k bits here.
 
-The report rule (which sites, their bits and cause) is decided by Lean (`lake exe nancheck`,
+The report rule (which sites, their bits and cause) is decided by Lean (`nancheck` (`airlean-bin`),
 airlean.nanlean, lean/AIRLean/Nan/Precision.lean), from each site's counts and its worst
 crossing, and it checks that an exact worst crossing's shadow is the operation's exact value on
 its operands' shadows (`site_exact`). Python only exports the launch and words the findings.

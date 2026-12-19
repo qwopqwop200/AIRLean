@@ -1,4 +1,4 @@
-"""Call-order / cache-state oracle (C1).
+"""Call-order / cache-state oracle.
 
 Detects bugs where a library's kernel or graph cache reuses stale state across calls:
 running `op(pA)` followed by `op(pB)` in one process gives a different output for `pB` than

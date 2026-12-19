@@ -19,7 +19,7 @@ BUFFER_MAX = 1 << 30
 SPARSE_FROM = 256 << 20
 PAGE = 1 << 16
 
-# Addresses of the semantic run are (allocation id << PTR_SHIFT) + PTR_CENTER + offset (state.py;
+# Addresses of the semantic run are (allocation id << PTR_SHIFT) + PTR_CENTER + offset (tests/sem_ref/state.py;
 # Lean: Sem/Mem.lean); a null pointer's offset o is the address o + PTR_CENTER in messages
 PTR_SHIFT = 40
 PTR_CENTER = 1 << 39

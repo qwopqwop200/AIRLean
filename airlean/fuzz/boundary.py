@@ -15,7 +15,7 @@ memory a case needs is estimated before it runs (`case_bytes`, `rows_bytes`); a 
 budget is skipped. The budget defaults to half of the memory the system can hand out without
 swapping (`available_bytes`), or `--max-gb`.
 
-Two sources of cases, one run (`airlean fuzz --oracle boundary`, driver.run_boundary):
+Two sources of cases, one run (`airlean dev fuzz --oracle boundary`, driver.run_boundary):
 
   size   the op's generator with one size draw pinned to a boundary value and the others small
          (`BoundaryCtx`). The cases go through the differential fuzz loop and its triage
@@ -24,7 +24,7 @@ Two sources of cases, one run (`airlean fuzz --oracle boundary`, driver.run_boun
          variants it reaches: MLX `n` element-wise kernels (>= 2^16 elements), PyTorch ILP
          kernels (>= 2^18), reduction / scan / sort paths per length, launches of 1024
          threads.
-  rows   row replication, an oracle ("boundary-rows", graduated out of preview): a small
+  rows   row replication, an oracle ("boundary-rows"): a small
          case whose GPU output passes the float64 reference is replicated R times along a new
          leading axis by stride-0 broadcasting (`replicate`), so the logical size crosses a
          limit while the storage stays a few KiB. The op itself must pass the reference at

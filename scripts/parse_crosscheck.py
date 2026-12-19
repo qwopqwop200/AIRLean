@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-check the Lean AIR parser (`airparse --json`) or reference parser against llvmlite (LLVM 14).
 
-In default `--parser lean` mode, every `.ll` file is parsed directly by `lake exe airparse --json`
+In default `--parser lean` mode, every `.ll` file is parsed directly by `airlean-test airparse --json`
 (no Python reference parser in the loop) and compared with llvmlite's view of the same defined
 functions: number of blocks, exact opcode sequence per function, operand counts, and every scalar
 integer/float constant operand of instructions whose operand order matches LLVM's.
@@ -249,7 +249,7 @@ def parse_with_airparse(files: list[str], exe: Path | None = None) -> dict[str, 
         return {}
     bin_path = exe or (leanexe.BIN / "airparse")
     if not bin_path.exists():
-        raise RuntimeError(f"airparse executable not found at {bin_path}; run `cd lean && lake build airparse`")
+        raise RuntimeError(f"airparse executable not found at {bin_path}; run `cd lean && lake build airlean-test`")
     payload = "\n".join(files) + "\n"
     proc = subprocess.run([str(bin_path), "--json"], input=payload, capture_output=True, text=True, check=False)
     if proc.returncode != 0:

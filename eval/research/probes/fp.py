@@ -1,4 +1,4 @@
-"""Q4 floating point on the GPU: rounding of + - * / sqrt (fp32/fp16/bf16), FMA contraction,
+"""Floating point on the GPU: rounding of + - * / sqrt (fp32/fp16/bf16), FMA contraction,
 denormal flushing per type / op / math mode, NaN propagation, math-function accuracy in ULP
 (precise:: and fast::), float->int and float->half/bfloat conversions.
 

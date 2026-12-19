@@ -218,7 +218,7 @@ def sandbox_check() -> Check:
 
 
 def _packed_numeric_probe() -> tuple[list[str], str]:
-    """Quick Metal 4.1 packed numeric sanity check (skipped cleanly on older toolchains)."""
+    """Quick Metal 4.1 packed numeric check (skipped cleanly on older toolchains)."""
     try:
         import numpy as np
 

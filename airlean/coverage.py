@@ -25,7 +25,7 @@ Three steps:
    regress, targets, fuzzsan, results).  Files are streamed in chunks with a regex (some are
    ~1 GB of base64 snapshots), with ``F_NOCACHE`` so the scan does not evict the page cache,
    and the per-file result is cached by (size, mtime) in ``out/cache/coverage/scan.json``.
-   Plain ``airlean fuzz`` runs are not recorded, so kernels only the plain fuzzer reached are
+   Plain ``airlean dev fuzz`` runs are not recorded, so kernels only the plain fuzzer reached are
    not counted (``fuzz_ops`` lists which catalog ops exist for each family's API instead).
 3. **Report**: coverage per library, per family (``parse_kernel``: name -> family, dtypes,
    variant), per dtype; families with zero coverage, the families with the most never-run

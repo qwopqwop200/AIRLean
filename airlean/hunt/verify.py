@@ -1,8 +1,8 @@
 """Fix verification and nightly bisection with the triage repros.
 
 `hunt verify LIB` runs the repro.py of every BUGS.md section A row of LIB on each build, one at a
-time through `airlean versions` (exit 1 reproduced, 0 not reproduced, 2 cannot run), and saves
-the runs where `airlean versions` and `airlean facts` read them. A row is suggested as fixed only
+time through `airlean dev versions` (exit 1 reproduced, 0 not reproduced, 2 cannot run), and saves
+the runs where `airlean dev versions` and `airlean dev facts` read them. A row is suggested as fixed only
 when the two newest builds that ran it both say "not reproduced" and an older build reproduced
 it. That is a suggestion: the repro does not check that the bug's code path still runs.
 
@@ -83,9 +83,9 @@ def _builds(lib: str, names) -> list:
     bs = [B.find(n) for n in names] if names else B.builds(lib)
     if names and None in bs:
         raise UsageError(f"unknown build(s): {', '.join(n for n, b in zip(names, bs) if b is None)} "
-                         "(`airlean hunt list`)")
+                         "(`airlean dev hunt list`)")
     if not bs:
-        raise ToolError(f"no {lib} build; run `airlean hunt fetch {lib} latest`")
+        raise ToolError(f"no {lib} build; run `airlean dev hunt fetch {lib} latest`")
     for b in bs:
         if not B.intact(b):
             raise ToolError(f"build {b['id']} changed since it was fetched (its RECORD files differ); delete it")

@@ -33,7 +33,7 @@ finding without a label is a new bug candidate.
                                         [--out findings.jsonl] [--list]
     python -m airlean.fuzz.large_stride --run PROBE MODE      (one run in this process)
 
-Also `airlean fuzz --lib mlx --oracle large-stride [--ops FAMILY|PROBE,...]` and the bench path
+Also `airlean dev fuzz --lib mlx --oracle large-stride [--ops FAMILY|PROBE,...]` and the bench path
 `large_stride` (airlean/bench.py).
 """
 from __future__ import annotations

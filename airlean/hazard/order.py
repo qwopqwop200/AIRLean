@@ -1,6 +1,6 @@
 """The pair type of the dispatch-race candidates (Pair; hazardcheck enumerates them,
 hazard.lean.pairs). The happens-before relation is Lean's (`CmdOrder.verdictFast`, hazardcheck
-`order`, hazard.lean.ordered); the Python one it was checked against is tests/order_ref.py. The
+`order`, hazard.lean.ordered); the ordering rules live in lean/AIRLean/Hazard/CmdOrder.lean. The
 MLX fast-synch fence kernels are Lean's too (HazardBind.fenceOf; tests/bindings_ref.py)."""
 from __future__ import annotations
 

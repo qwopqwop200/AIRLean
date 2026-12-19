@@ -1,4 +1,4 @@
-"""Directed shape synthesis from compiled AIR constants (L2).
+"""Directed shape synthesis from compiled AIR constants.
 
 Extracts tile sizes, vector widths, alignment masks, divisor/modulo factors, and comparison
 thresholds from compiled AIR (`.ll` text or a recording's kernels), then synthesizes targeted

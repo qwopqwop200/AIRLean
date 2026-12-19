@@ -1,4 +1,4 @@
-"""Variant query generator driven by Lean identity-sentinel lint leads (#54 / B3 + L9).
+"""Variant query generator driven by Lean identity-sentinel lint leads.
 
 The Lean lint (`verdictcheck` `sentinel-leads`, `lean/AIRLean/Verdict/SentinelLint.lean`) emits
 SUSPECT leads whenever a float max/min reduction is seeded with a large finite constant instead of

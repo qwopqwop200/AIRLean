@@ -1,4 +1,4 @@
-"""Known-bug regression (`airlean regress`): does AIRLean find, unaided, bugs that were fixed
+"""Known-bug regression (`airlean dev regress`): does AIRLean find, unaided, bugs that were fixed
 upstream after the installed library version?
 
 For every workload in airlean.workloads.{mlx,torch}_known:

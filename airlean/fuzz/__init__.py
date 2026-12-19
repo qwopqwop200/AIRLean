@@ -5,5 +5,5 @@ Entry points:
   airlean.fuzz.core.evaluate(spec, case, dev='gpu'|'cpu') -> EvalResult (mismatches)
   airlean.fuzz.triage.Triage(outdir).run(spec, case, res) -> finding dict (CONFIRMED/SUSPECT)
   airlean.fuzz.runner.run(lib, ops, budget_s, seed, outdir)
-CLI: `airlean fuzz` (airlean.fuzz.driver), `airlean fuzzsan` (airlean.fuzz.sanitize)
+CLI: `airlean dev fuzz` (airlean.fuzz.driver), `airlean dev fuzzsan` (airlean.fuzz.sanitize)
 """

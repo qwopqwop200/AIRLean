@@ -1,4 +1,4 @@
-"""Mesa KosmicKrisp Metal driver / MSL compiler workaround probes (L1 / #66).
+"""Mesa KosmicKrisp Metal driver / MSL compiler workaround probes.
 
 Each probe ports a compute-relevant Metal bug tracked in Mesa's
 ``docs/drivers/kosmickrisp/workarounds.rst`` and checks whether it reproduces on the

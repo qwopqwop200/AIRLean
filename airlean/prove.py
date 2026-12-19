@@ -1,7 +1,7 @@
 """`airlean prove`: prove that a kernel meets a Lean-checked specification (docs/analyses.md#prove-mode-airlean-prove).
 
 The kernel is compiled to AIR as `airlean kernel` compiles it (`kernel.COMPILE_OPTIONS`), and
-`lake exe proveCheck` decides the specification over the AIR: `proved` (with a checked LRAT
+`proveCheck` (`airlean-bin`) decides the specification over the AIR: `proved` (with a checked LRAT
 certificate), `refuted` (with inputs on which the Lean semantics faults or breaks an `ensure`)
 or `unknown`. A refutation that ends with wrong output is replayed on the GPU when asked: the
 GPU's output buffers are compared with the Lean semantics' (`gpu` in the result).

@@ -95,12 +95,12 @@ def _solve_tri_tgmem_over_32k(c: Case) -> bool:
 _PUBLIC = (
     KnownSig("SOLVE_TRI", "SOLVE_TRI", ("wrong",),
              "SOLVE_TRI with n > 2048: 32 * n bytes of threadgroup memory exceed 64 KiB, inf/NaN output",
-             "llama.cpp issue #32621 / PR #32622 (open); triage/ggml-metal-solve-tri-threadgroup-memory-over-64k",
+             "llama.cpp issue #32621 / PR #32622 (open); AIRLean-bugs/ggml-metal-solve-tri-threadgroup-memory-over-64k",
              when=_solve_tri_tgmem_over_64k, pos=14),
     KnownSig("SOLVE_TRI", "SOLVE_TRI", ("crash",),
              "SOLVE_TRI with n > 1024: 32 * n bytes of threadgroup memory exceed the 32 KiB API limit "
              "(the validation layer asserts; M4 itself computes correctly up to 64 KiB)",
-             "llama.cpp issue #32621 / PR #32622 (open); triage/ggml-metal-solve-tri-threadgroup-memory-over-64k",
+             "llama.cpp issue #32621 / PR #32622 (open); AIRLean-bugs/ggml-metal-solve-tri-threadgroup-memory-over-64k",
              debug_layer=True, when=_solve_tri_tgmem_over_32k, pos=15),
     KnownSig("DIAG", "DIAG", ("wrong", "stray-write"),
              "kernel_diag_f32 addresses output rows with the source stride nb01: wrong output, writes past dst",

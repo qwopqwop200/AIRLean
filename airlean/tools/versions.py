@@ -1,9 +1,9 @@
-"""`airlean versions`: run one triage repro under several interpreters.
+"""`airlean dev versions`: run one triage repro under several interpreters.
 
 Every triage/*/repro.py exits 1 (reproduced), 0 (not reproduced) or 2 (cannot run), through
 airlean/repro/contract.py. This runs one repro in each venv (default: .venv and out/venvs/*),
 one at a time, and prints a table: venv, library versions, result. Each run's output is kept in
-out/results/versions/<triage folder>.json (the latest run per venv), which `airlean facts` reads.
+out/results/versions/<triage folder>.json (the latest run per venv), which `airlean dev facts` reads.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def bug_rows(path: Path = REPO / "BUGS.md") -> dict:
     the fields are the first row's plus the new columns of later rows (the re-check table);
     the triage folders come from every row that links one."""
     if path == REPO / "BUGS.md":
-        require_checkout("airlean versions/facts/hunt")
+        require_checkout("airlean dev versions/facts/hunt")
     rows, section, header = {}, "", []
     for line in path.read_text().splitlines():
         if line.startswith("## "):

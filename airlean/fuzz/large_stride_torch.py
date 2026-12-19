@@ -26,7 +26,7 @@ Two probe kinds:
                                               [--out findings.jsonl] [--list]
     python -m airlean.fuzz.large_stride_torch --run PROBE MODE      (one run in this process)
 
-Also `airlean fuzz --lib torch --oracle large-stride [--ops FAMILY|PROBE,...]` and the bench path
+Also `airlean dev fuzz --lib torch --oracle large-stride [--ops FAMILY|PROBE,...]` and the bench path
 `large_stride` for torch venvs.
 """
 from __future__ import annotations

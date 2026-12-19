@@ -150,7 +150,7 @@ def compile_flags_for_options(opts: dict) -> tuple[str | None, bool, list]:
     return std, fast, extra
 
 
-# --------------------------------------------------------------------------- Apple code (D4)
+# --------------------------------------------------------------------------- Apple code
 
 APPLE_AIR_ENV = "AIRLEAN_APPLE_AIR"   # "1": --apple-air (read by every stage and spawned worker)
 APPLE_CODE = "Apple code"             # DispatchReport.how of an Apple dispatch left unanalysed
@@ -450,7 +450,7 @@ def check_launch(d: Dispatch) -> list:
     grid, tpt = [int(x) for x in d.grid], [int(x) for x in d.threads_per_threadgroup]
     got = verdict.decide("the launch check", {"op": "launch", "grid": grid, "tpt": tpt,
                                                "kind": d.dispatch_kind, "kernel": d.kernel})
-    # MEASURED on M4 (docs/apple-gpu.md 6, C7): the thread count along the axis wraps modulo
+    # MEASURED on M4 (docs/apple-gpu.md 6): the thread count along the axis wraps modulo
     # 2^32, so only ceil((N mod 2^32) / T) threadgroups run along it, silently
     return [Finding(
         kind="launch-limit", tier=x["tier"], kernel=d.kernel,

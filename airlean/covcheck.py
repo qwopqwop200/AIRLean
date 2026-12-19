@@ -1,6 +1,6 @@
 """Lean computes the coverage block (docs/lean.md "Coverage claims").
 
-`lake exe coveragecheck` (lean/CoverageCheck.lean, lean/AIRLean/Coverage/) computes the coverage
+`coveragecheck` (`airlean-bin`, lean/Cmd/CoverageCheck.lean, lean/AIRLean/Coverage/) computes the coverage
 block (docs/usage.md) from the recording and what the run gathered without judging
 it (`run_claims`: the filters' choices, the interpreter reports, the stage A results): each
 launch's signature and whether its code is Apple's (read from the recording), what the filters

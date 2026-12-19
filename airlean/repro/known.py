@@ -175,7 +175,7 @@ def run(name: str, timeout: float = 900) -> dict:
 
 def main(argv=None):
     import argparse
-    ap = argparse.ArgumentParser(prog="airlean repro known", description=__doc__,
+    ap = argparse.ArgumentParser(prog="airlean dev repro known", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("names", nargs="*", metavar="NAME",
                     help="checks to run (default: all): " + ", ".join(CHECKS))

@@ -13,7 +13,7 @@ single-kernel AIR of the buggy and the fixed kernel:
   manifest.json            what each test expects
 
 Inputs (only on the machine that recorded them):
-  out/regress/{mlx,torch}/*.jsonl  (or out/recordings/regress/...)   `airlean regress`
+  out/regress/{mlx,torch}/*.jsonl  (or out/recordings/regress/...)   `airlean dev regress`
   the installed mlx.metallib, PyTorch's metallib saved in out/regress/torch/libs/
   MLX HEAD AIR (`airlean setup --mlx-air head`)
   a recording of softmax_many_rows with MLX 0.32.5 (--mlx0325-softmax PATH)

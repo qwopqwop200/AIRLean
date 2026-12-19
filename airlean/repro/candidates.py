@@ -3,7 +3,7 @@
 Written by hand from the fuzzer's minimised cases, without the fuzzer's machinery, and run in a
 fresh process per library version. Reference: float64 numpy (and the library's own CPU backend).
 
-usage: airlean repro candidates [--mlx PY ...] [--torch PY ...]   (default: this interpreter)
+usage: airlean dev repro candidates [--mlx PY ...] [--torch PY ...]   (default: this interpreter)
 """
 from __future__ import annotations
 

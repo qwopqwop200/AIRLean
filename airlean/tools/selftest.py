@@ -1,5 +1,4 @@
-"""`airlean selftest`: AIRLean's own verdicts on this machine, against the ones committed for the
-owner's Mac. It runs the GPU gate, scripts/gpu_gate.py, in compare mode: each
+"""`airlean selftest`: AIRLean's own verdicts on this machine, against the ones committed reference snapshots. It runs the GPU gate, scripts/gpu_gate.py, in compare mode: each
 case is a known bug, which must be found, or a control, which must give no finding, and its
 verdicts must equal its snapshot in tests/golden/gpu/.
 

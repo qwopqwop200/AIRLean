@@ -1,4 +1,4 @@
-"""Aliasing and donated-buffer metamorphic relations (C2).
+"""Aliasing and donated-buffer metamorphic relations.
 
 Compares in-place (`op_(x)`), `out=x`, overlapping-view, and compiler-donated (`mx.compile`)
 execution against out-of-place execution on independent copies of the same inputs:

@@ -3,7 +3,7 @@
 Shared contract between:
   * airlean.record   - captures Dispatch records from a live process (MLX, PyTorch MPS)
   * airlean.gpu      - replays a Dispatch on the real GPU
-  * airlean.leanstageb - replays a Dispatch in Lean's AIR finder (lean/LeanEval.lean)
+  * airlean.leanstageb - replays a Dispatch in Lean's AIR finder (lean/Cmd/LeanEval.lean)
   * airlean.fuzz     - API-level differential testing
 JSON form: one Dispatch per line (JSONL), produced by Dispatch.to_json().
 """

@@ -72,7 +72,7 @@ class OpSpec:
     ref_float64: bool = False
     # Metamorphic relations that hold for this op (airlean.fuzz.metamorphic.MetaRel: layout /
     # batch / widen / identity, with the exactness class and the reason). Filled from the table
-    # in metamorphic.py by metamorphic.annotate(); used by `airlean fuzz --oracle metamorphic`.
+    # in metamorphic.py by metamorphic.annotate(); used by `airlean dev fuzz --oracle metamorphic`.
     metamorphic: tuple = ()
     # NaN inputs: 'propagate' (the float64 reference's NaN semantics are the
     # library's: a NaN difference is a hard 'special' mismatch), 'ignore' (the op skips NaN, e.g.

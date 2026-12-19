@@ -1,4 +1,4 @@
-"""`airlean hunt report`: one static HTML page from the observation database.
+"""`airlean dev hunt report`: one static HTML page from the observation database.
 
 out/results/hunt/index.html: the builds and the disk they use, the fix-verification matrix (BUGS.md
 id x build), the latest version-differential changes and the run history. No script, no external

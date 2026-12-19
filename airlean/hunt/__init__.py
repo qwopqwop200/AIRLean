@@ -1,4 +1,4 @@
-"""`airlean hunt`: AIRLean on new library releases.
+"""`airlean dev hunt`: AIRLean on new library releases.
 
   builds.py    `hunt fetch`: one immutable venv per (library, version, commit) under out/venvs/hunt/,
                a private uv cache and a disk budget with least-recently-used eviction
