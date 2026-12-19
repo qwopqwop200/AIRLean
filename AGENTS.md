@@ -1,7 +1,7 @@
 # AGENTS.md
 
 Guidance for AI coding agents working in this repository. Human contributors: see
-[CONTRIBUTING.md](CONTRIBUTING.md), which this file follows and does not replace.
+[.github/CONTRIBUTING.md](.github/CONTRIBUTING.md), which this file follows and does not replace.
 
 ## What AIRLean is
 
@@ -83,7 +83,7 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 **Bugs in other projects**
 - Do not name or describe a library bug that is not yet public upstream in any committed file,
   commit message, test, issue or pull request. Its material belongs in the private bug root
-  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` or `AIRLean-bugs`; see CONTRIBUTING.md, "Publishing a
+  (`AIRLEAN_PRIVATE_BUGS`), never in `bugdb/` or `AIRLean-bugs`; see .github/CONTRIBUTING.md, "Publishing a
   bug".
 - A bug enters `BUGS.md` only after the checks in [docs/findings.md](docs/findings.md)
   ("Confirming a new finding").

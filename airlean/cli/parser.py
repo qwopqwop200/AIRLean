@@ -200,7 +200,7 @@ def _untrusted(p):
     p.add_argument("--untrusted", action="store_true",
                    help="the recording comes from someone else: validate it first, run the Metal "
                         "toolchain in a sandbox, read libraries only from its libs/ folder, cap "
-                        "sizes, and do not run its code on the GPU (SECURITY.md)")
+                        "sizes, and do not run its code on the GPU (.github/SECURITY.md)")
     p.add_argument("--allow-gpu", action="store_true",
                    help="with --untrusted, still run stage A: the recorded kernels then run on "
                         "this Mac's GPU, where a crafted one can hang or fault it")

@@ -313,8 +313,8 @@ Full index in [docs/README.md](docs/README.md). Key pages:
 ## Contributing & license
 
 Contributions, bug reports, and false-positive reports are welcome — see
-[CONTRIBUTING.md](CONTRIBUTING.md) (include `airlean --version` in bug reports). For security
-issues or unreported upstream library bugs, follow [SECURITY.md](SECURITY.md).
+[CONTRIBUTING.md](.github/CONTRIBUTING.md) (include `airlean --version` in bug reports). For security
+issues or unreported upstream library bugs, follow [SECURITY.md](.github/SECURITY.md).
 
 Licensed under Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)). The initial design borrowed
 ideas from TensorLean; no TensorLean code is included. Apple and Metal are trademarks of Apple

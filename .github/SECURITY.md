@@ -17,7 +17,7 @@ being checked and every file it reads.
   process, with your user's rights, and writes recordings under `out/recordings/` (or
   `~/.cache/airlean/recordings/` for an installed wheel, or `$AIRLEAN_OUT/recordings/`).
 - **Offline, zero-telemetry by design.** Core recording and analysis commands make zero network
-  connections and collect no telemetry ([docs/compat.md](docs/compat.md#offline-operation-and-telemetry)).
+  connections and collect no telemetry ([docs/compat.md](../docs/compat.md#offline-operation-and-telemetry)).
 - **Recordings contain your data.** A recording holds the kernels your program launched, their
   launch parameters and the contents of their buffers: model weights, inputs, intermediate
   results. Treat a recording like the data your program processed.
@@ -45,7 +45,7 @@ being checked and every file it reads.
 
 ## Analysing a recording from someone else
 
-`airlean analyze --untrusted REC.jsonl` (macOS only, [airlean/sandbox.py](airlean/sandbox.py)):
+`airlean analyze --untrusted REC.jsonl` (macOS only, [airlean/sandbox.py](../airlean/sandbox.py)):
 
 - The recording must pass `airlean rec validate` first; a corrupt one is refused (exit 4).
 - `metal`, `metal-opt`, `metallib` and `metal-as` run under `sandbox-exec` with a deny-default

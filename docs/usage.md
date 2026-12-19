@@ -920,7 +920,7 @@ recording's `libs/` folder and refuses sources above 4 MiB and metallibs above 2
 also turns stage A off (`GPU validation: not run (--untrusted without --allow-gpu)`), because
 the recorded kernels could hang or fault your GPU; `--allow-gpu` turns it back on. Refused code
 is listed as not analysed, with the reason. The files it writes are private (folders 0700,
-files 0600). [SECURITY.md](../SECURITY.md) has the details.
+files 0600). [SECURITY.md](../.github/SECURITY.md) has the details.
 
 ### Repro bundles
 

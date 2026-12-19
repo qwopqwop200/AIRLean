@@ -8,7 +8,7 @@
 The session builds the Lean executables AIRLean runs before the first test (`tests/conftest.py`),
 since Lean decides every verdict; no test is skipped for want of Lean. More on running them and
 on writing new ones: [docs/developer.md](../docs/developer.md#tests) and
-[CONTRIBUTING.md](../CONTRIBUTING.md).
+[CONTRIBUTING.md](../.github/CONTRIBUTING.md).
 
 ## Markers
 
