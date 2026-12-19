@@ -551,7 +551,7 @@ def fcollLine (line : String) : String := Id.run do
   let fmt (n : String) : FKind := match n with | "1" => .half | "2" => .bfloat | _ => .float
   let leaf (k : FKind) (x : String) : Val := if x == "p" then .poison (.float k) else .flt k x.toNat!.toUInt64
   let hexOf : Val → String
-    | .flt _ b => String.mk (Nat.toDigits 16 b.toNat)
+    | .flt _ b => String.ofList (Nat.toDigits 16 b.toNat)
     | .poison _ => "P"
     | _ => "?"
   if ws[0]! == "mma" then

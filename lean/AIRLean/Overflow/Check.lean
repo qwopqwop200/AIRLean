@@ -222,7 +222,7 @@ theorem urem_c {w : Nat} {x y h : Int} {J : Itv} (hy : AV.mem y (some J))
   have hy' : y = J.lo := by omega
   have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq (by omega) hc.2.2
   have ha := canonU_range w x
-  simp only [AOp.f, hb, show ¬ J.lo = 0 by omega, if_false]
+  simp only [AOp.f, hb, show ¬ J.lo = 0 by omega, ite_false]
   have h1 := Int.emod_nonneg (canonU w x) (show J.lo ≠ 0 by omega)
   have h2 := Int.emod_lt_of_pos (canonU w x) hc.2.1
   rw [canonU_eq h1 (by omega)]
@@ -236,7 +236,7 @@ theorem udiv_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
   have hy' : y = J.lo := by omega
   have hb : canonU w y = J.lo := by rw [hy']; exact canonU_eq (by omega) hc.2.2.1
   simp only [fitsU, Bool.and_eq_true, decide_eq_true_eq] at hc
-  simp only [AOp.f, hb, ha, show ¬ J.lo = 0 by omega, if_false]
+  simp only [AOp.f, hb, ha, show ¬ J.lo = 0 by omega, ite_false]
   have h0 : 0 ≤ x := by omega
   have hq0 := Int.ediv_nonneg h0 (show 0 ≤ J.lo by omega)
   have hq1 : x / J.lo ≤ x := Int.ediv_le_self _ h0
@@ -345,7 +345,7 @@ theorem upd_sat {s : Regs} {A : AS} {a : Opnd} {I : Itv} (hs : Sat s A)
     (hx : AV.mem (a.ir s) (some I)) : ∃ A', upd A a I = some A' ∧ Sat s A' := by
   obtain ⟨h1, h2⟩ := hx
   unfold upd
-  rw [ite_cond_eq_false _ _ (eq_false (by omega))]
+  rw [ite_eq_right_of_eq_false _ _ (eq_false (by omega))]
   cases a with
   | r i => exact ⟨_, rfl, sat_put_same hs ⟨h1, h2⟩⟩
   | k v => exact ⟨A, by simp only [Opnd.ir] at h1 h2; simp [h1, h2], hs⟩

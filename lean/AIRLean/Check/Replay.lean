@@ -16,7 +16,7 @@ import AIRLean.Sem.SpecUlp
 /-!
 # Replaying a stage-B witness
 
-`airlean-check` (`lean/AirCheck.lean`) calls `hook` once `Rec/Cert.lean` has checked a
+`airlean-check` (`lean/Cmd/AirCheck.lean`) calls `hook` once `Rec/Cert.lean` has checked a
 certificate's recording line, launch, witness threads, inputs and AIR by hash. For a fault
 finding of the interpreter (stage B) it re-runs the witness threadgroup with the Lean evaluator
 and requires the same fault:

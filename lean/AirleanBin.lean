@@ -13,6 +13,9 @@ import Cmd.ProveCheck
 
 /-! Multicall Lean executable `airlean-bin`: dispatches `verdictcheck` .. `proveCheck` by first argument. -/
 
+private def expectedCmds : String :=
+  "verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck"
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "verdictcheck" :: _ => AIRLean.Cmd.VerdictCheck.main
@@ -27,5 +30,5 @@ def main (args : List String) : IO UInt32 := do
   | "monitorcheck" :: rest => AIRLean.Cmd.MonitorCheck.main rest
   | "leaneval" :: rest => AIRLean.Cmd.LeanEval.main rest
   | "proveCheck" :: rest => AIRLean.Cmd.ProveCheck.main rest
-  | cmd :: _ => do IO.eprintln s!"airlean-bin: unknown subcommand '{cmd}' (expected one of: verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck)"; pure 2
-  | [] => do IO.eprintln "airlean-bin: missing subcommand (expected one of: verdictcheck, coveragecheck, hazardcheck, nancheck, apicheck, symbcheck, fuzzcheck, overflowcheck, airlean-check, monitorcheck, leaneval, proveCheck)"; pure 2
+  | cmd :: _ => do IO.eprintln s!"airlean-bin: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2
+  | [] => do IO.eprintln s!"airlean-bin: missing subcommand (expected one of: {expectedCmds})"; pure 2

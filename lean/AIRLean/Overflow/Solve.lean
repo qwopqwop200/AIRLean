@@ -9,7 +9,7 @@ import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 
 A query is a conjunction of Boolean terms (`Overflow/Term.lean`). It becomes a formula of
 `AIRLean.Symb.Formula` whose goal is its negation, decided as `lake exe symbcheck` decides one
-(lean/SymbCheck.lean): the facts about quotients of products are added
+(lean/Cmd/SymbCheck.lean): the facts about quotients of products are added
 (`Prog.withDivFacts`), the formula is simplified and bit-blasted (`Prog.cnfS`), CaDiCaL solves
 the CNF under a conflict limit, an unsatisfiable answer counts only when Lean's verified LRAT
 checker accepts CaDiCaL's proof (`Prog.holds_of_check_divFacts`), and a model only when the

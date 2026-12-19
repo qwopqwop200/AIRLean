@@ -423,7 +423,7 @@ partial def zeroOf (L : Layout) (t : Ty) : SV :=
   | .struct fs _ => .t (fs.toArray.map (zeroOf L))
   | _ => .none
 
-def hex (n : Nat) : String := String.mk (Nat.toDigits 16 n)
+def hex (n : Nat) : String := String.ofList (Nat.toDigits 16 n)
 
 /-- `Engine.ptr_from_int` of a concrete address. -/
 def ptrOfInt (nAllocs : Nat) (p : Nat) : SV :=
@@ -645,7 +645,7 @@ inductive Res where
   | sat | unsat | unknown
   deriving BEq, Inhabited
 
-/-- The symbcheck query text (`bv.to_query`, lean/SymbCheck.lean's format) of "the conjunction
+/-- The symbcheck query text (`bv.to_query`, lean/Cmd/SymbCheck.lean's format) of "the conjunction
 of `cs` is false". -/
 def queryText (t : Tab) (cs : Array Tm) : String := Id.run do
   let (p, ins) := t.query cs

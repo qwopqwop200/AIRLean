@@ -12,6 +12,9 @@ import Cmd.SymbEnum
 
 /-! Multicall Lean executable `airlean-test`: dispatches `accesscheck` .. `symbenum` by first argument. -/
 
+private def expectedCmds : String :=
+  "accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum"
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | "accesscheck" :: rest => AIRLean.Cmd.AccessCheck.main rest
@@ -25,5 +28,5 @@ def main (args : List String) : IO UInt32 := do
   | "floatcheck" :: rest => AIRLean.Cmd.FloatCheck.main rest
   | "shadowcheck" :: _ => AIRLean.Cmd.ShadowCheck.main
   | "symbenum" :: rest => AIRLean.Cmd.SymbEnum.main rest
-  | cmd :: _ => do IO.eprintln s!"airlean-test: unknown subcommand '{cmd}' (expected one of: accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum)"; pure 2
-  | [] => do IO.eprintln "airlean-test: missing subcommand (expected one of: accesscheck, evaltest, memcheck, recread, intcheck, boundsgen, airparse, grouptest, floatcheck, shadowcheck, symbenum)"; pure 2
+  | cmd :: _ => do IO.eprintln s!"airlean-test: unknown subcommand '{cmd}' (expected one of: {expectedCmds})"; pure 2
+  | [] => do IO.eprintln s!"airlean-test: missing subcommand (expected one of: {expectedCmds})"; pure 2
