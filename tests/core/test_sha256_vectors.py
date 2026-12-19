@@ -1,4 +1,4 @@
-"""Exhaustive NIST FIPS 180-4 & boundary vector differential tests for Rec/Sha256.lean (#76 D11)."""
+"""NIST FIPS 180-4 and boundary vector differential tests for Rec/Sha256.lean."""
 from __future__ import annotations
 
 import hashlib

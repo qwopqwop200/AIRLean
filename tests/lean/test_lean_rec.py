@@ -1,6 +1,6 @@
 """The Lean recording reader and certificate check (lean/AIRLean/Rec).
 
-Differential: `lake exe recread dump` prints a canonical summary of every dispatch of a
+Differential: `lake exe airlean-test recread dump` prints a canonical summary of every dispatch of a
 recording (key, kernel, kind, grid, threadgroup size, library, source hash, per binding its
 offsets, sizes, validity, the length and sha256 of its bytes and its tensor extent) and of its events; `py_dump`
 prints the same from airlean/recording.py's `iter_dispatches`. They must agree on every recording
@@ -9,7 +9,7 @@ ones for each reader rule (GPU copies, blob store, validity, torn and corrupt li
 library checks); with the GPU, on a fresh recording. SHA-256 and inflate are compared with
 hashlib and zlib on random inputs.
 
-`lake exe airlean-check` reads certificates (airlean/verify.py, version 2): every hash and fact it
+`lake exe airlean-bin airlean-check` reads certificates (airlean/verify.py, version 2): every hash and fact it
 can check without the evaluator, then the replay of the witness (tests/lean/test_lean_replay.py), which
 these stand-in certificates do not get past.
 """

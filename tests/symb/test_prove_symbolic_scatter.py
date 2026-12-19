@@ -1,17 +1,17 @@
-"""J6: symbolic scatter stores and linear-size symbolic race checking in `airlean prove`.
+"""Symbolic scatter stores and linear-size symbolic race checking in `airlean prove`.
 
 Covers:
 1. Multi-thread permutation scatter (`examples/prove/scatter.metal`): proved when indices are in
-   bounds and pairwise distinct; refuted/unknown without distinctness, without bounds, or with a
-   wrong postcondition.
+ bounds and pairwise distinct; refuted/unknown without distinctness, without bounds, or with a
+ wrong postcondition.
 2. Single-thread dynamic-index scatter loop (`for k in 0..4: out[idx[k]] = src[k]`): proved and
-   buggy twin refuted.
+ buggy twin refuted.
 3. Multi-thread scatter in threadgroup memory with barriers + gather readback: proved and buggy
-   (missing distinctness) twin not proved.
+ (missing distinctness) twin not proved.
 4. Write-read race between symbolic scatter and a constant read: proved when indices avoid the
-   read slot, not proved when they can overlap.
+ read slot, not proved when they can overlap.
 5. Narrow-index (`u8`) scatter into a buffer larger than 2^8 bytes (regression guard for the
-   `j - k < 2 ^ aw` uniqueness condition in `selOf`).
+ `j - k < 2 ^ aw` uniqueness condition in `selOf`).
 6. Float (`f32`) symbolic scatter: proved and buggy twin refuted.
 """
 from __future__ import annotations

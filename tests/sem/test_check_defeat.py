@@ -1,5 +1,5 @@
 """Programs built to defeat coverage, each through the command line in a
-subprocess, with the exit code of docs/exit-codes.md and the note that explains it: a crash, a
+subprocess, with the exit code of docs/usage.md#exit-codes and the note that explains it: a crash, a
 kill, the time limit, child processes, a late-loaded recorder, an empty run, a run of Apple code
 only, a damaged recording. The GPU work is a small MLX launch (the tool's own venv)."""
 from __future__ import annotations

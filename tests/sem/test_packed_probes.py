@@ -1,4 +1,4 @@
-"""Tests for G11: Metal 4.1 packed numeric (FP8/FP4/UE8M0) and MX matmul2d probes."""
+"""Tests for Metal 4.1 packed numeric (FP8/FP4/UE8M0) and MX matmul2d probes."""
 from __future__ import annotations
 
 import json

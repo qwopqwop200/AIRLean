@@ -16,7 +16,7 @@ This is the search `airlean/overflow.py` ran in Python until 2026-12-15, step fo
 frozen in tests/fixtures/lean_answers/overflow.json; tests/symb/test_overflow.py checks the reports): the
 same terms in the same order (`Overflow/Term.lean`), so the same queries to CaDiCaL
 (`Overflow/Solve.lean`) and the same models. Its results are SUSPECT leads, never verdicts: a
-wrap at recorded sizes is DEFINITE only through `definite_sound` (OverflowCheck.lean).
+wrap at recorded sizes is DEFINITE only through `definite_sound` (lean/Cmd/OverflowCheck.lean).
 -/
 
 namespace AIRLean.OvfSearch

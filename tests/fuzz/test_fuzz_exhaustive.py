@@ -1,4 +1,4 @@
-"""Exhaustive half / bfloat16 sweep unit tests (C5). GPU-free (CPU backend)."""
+"""Exhaustive half / bfloat16 sweep unit tests. GPU-free (CPU backend)."""
 from __future__ import annotations
 
 import numpy as np

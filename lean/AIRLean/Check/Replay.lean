@@ -872,7 +872,7 @@ poison: that thread `chose`, so a poison use is never confirmed on it and no ver
 def noteUnknown : UInt8 := 4
 
 /-- Note marking a `SpecUlp`-covered math intrinsic whose result is tracked as a closed float
-interval rather than immediately replaced with poison (`8-3 / L5`). -/
+interval rather than immediately replaced with poison. -/
 def noteSpecUlp : UInt8 := 8
 
 /-- The instructions of `mod` by line (one instruction per line of the AIR). -/
@@ -1908,7 +1908,7 @@ def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel 
 
 /-- Single-thread run loop watching private (`addrspace(0)` `alloca`) loads/stores at `watchLine`
 for alignment `align`, recording `(seenDelta, hitsDelta)` on in-bounds accesses (matching
-`Finder.lean`'s private-memory alignment check). -/
+`Sem/Finder.lean`'s private-memory alignment check). -/
 def runEventPrivMis {P : Type} (ops : Ops P) (q : Eval.Prog) (cd : GroupEval.Codec)
     (watchLine align : Nat) (fuel : Nat) (t0 : Eval.Thread) (pm0 : P) :
     ThreadEvent × Eval.Thread × P × Bool × Nat × Nat := Id.run do

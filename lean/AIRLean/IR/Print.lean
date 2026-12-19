@@ -5,7 +5,7 @@ import AIRLean.IR.Dump
 # AIR printer
 
 `Print.module` writes an `AIRLean.IR.Module` back as LLVM 14 text that `AIRLean.IR.Parse`
-reads into the same module, up to line numbers (the round-trip test, `lake exe airparse
+reads into the same module, up to line numbers (the round-trip test, `lake exe airlean-test airparse
 --roundtrip`). What the AST drops is not printed: `tail`, call-site return and argument
 attributes, `source_filename`. Metadata is printed from its raw text, so the kernel
 descriptions, compile options and function constants come back from it.

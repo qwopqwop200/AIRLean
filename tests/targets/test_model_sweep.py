@@ -1,4 +1,4 @@
-"""Tests for random-weight model hyperparameter sweeps (B6)."""
+"""Tests for random-weight model hyperparameter sweeps."""
 from __future__ import annotations
 
 import sys

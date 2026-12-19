@@ -1,4 +1,4 @@
-"""K5: `airlean kernel` multi-file project discovery (`compile_commands.json`, `.xcconfig`)
+"""`airlean kernel` multi-file project discovery (`compile_commands.json`, `.xcconfig`)
 and `--list-kernels`."""
 from __future__ import annotations
 

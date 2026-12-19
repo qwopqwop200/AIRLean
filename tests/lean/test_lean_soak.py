@@ -1,4 +1,4 @@
-"""Adversarial input soak for Lean executables (scripts/lean_soak.py, #78 E9)."""
+"""Adversarial input soak for Lean executables (scripts/lean_soak.py)."""
 from __future__ import annotations
 
 import importlib.util

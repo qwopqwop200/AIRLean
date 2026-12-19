@@ -1,4 +1,4 @@
-"""Tests for #31 (H2): whole-run --budget, risk ordering, honest cache truncation, and stage progress."""
+"""Tests for whole-run --budget, risk ordering, honest cache truncation, and stage progress."""
 from __future__ import annotations
 
 import argparse

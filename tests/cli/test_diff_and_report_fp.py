@@ -1,4 +1,4 @@
-"""K4: `airlean diff` PR Markdown workflow (coverage regression, stale baseline warning)
+"""`airlean diff` PR Markdown workflow (coverage regression, stale baseline warning)
 and `airlean report-fp` single-archive bundling + suppression snippet."""
 from __future__ import annotations
 

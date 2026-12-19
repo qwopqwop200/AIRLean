@@ -1,4 +1,4 @@
-"""Tests for G9: --budget deadline propagation into Stage A GPU timeouts & Phase 2 drain,
+"""Tests for --budget deadline propagation into Stage A GPU timeouts & Phase 2 drain,
 and automatic in-process Metal command queue recovery after a timeout."""
 from __future__ import annotations
 

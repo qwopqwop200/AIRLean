@@ -1,4 +1,4 @@
-"""Tests for directed shape synthesis (`airlean.fuzz.shapes`, L2)."""
+"""Tests for directed shape synthesis (`airlean.fuzz.shapes`)."""
 from __future__ import annotations
 
 import sys

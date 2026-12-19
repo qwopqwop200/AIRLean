@@ -1,4 +1,4 @@
-"""Tests for D4: interpose.m C11 concurrency fixes, fork_child shared-blob path, and mtlrec_rotate safety."""
+"""Tests for interpose.m C11 concurrency fixes, fork_child shared-blob path, and mtlrec_rotate safety."""
 from __future__ import annotations
 
 import json

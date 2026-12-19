@@ -9,7 +9,7 @@ allocations' `uid`, leaneval writes its own from `slots`, which must be the poin
 allocations, the bindings, the buffers not made resident, the notes, whether bytes were
 generated); a launch one side refuses the other refuses too.
 
-Launches: those of the committed cases (tests/data/leandiff), exact or not, with the case keys and
+Launches: those of the committed cases (tests/data/leandiff.tar.gz), exact or not, with the case keys and
 options of stage B, stage D (`diffexec.lean_run`) and the NaN searches (`nanlean.observe`); the variants of
 tests/lean/test_lean_case.py; sparse buffers (paged, and ones a case cannot page); an access-set run's
 gaps (`hazard.access._seed`); and every launch set up by the tests imported below

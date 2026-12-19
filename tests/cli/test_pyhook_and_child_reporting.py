@@ -1,4 +1,4 @@
-"""Tests for D11: multi-threaded PyTorch TLS hook mode, large/truncated kernel source marks,
+"""Tests for multi-threaded PyTorch TLS hook mode, large/truncated kernel source marks,
 MLX np.asarray/synchronize hook coverage, and hardened-runtime child reporting."""
 from __future__ import annotations
 

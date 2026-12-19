@@ -1,4 +1,4 @@
-"""Tests for non-tiered operational diagnostics (`airlean.diagnostics`, B14/B10/B11)."""
+"""Tests for non-tiered operational diagnostics (`airlean.diagnostics`)."""
 from __future__ import annotations
 
 import json

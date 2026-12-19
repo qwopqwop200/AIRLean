@@ -4,7 +4,7 @@ import AIRLean.Fuzz.Flush
 /-!
 # Fuzz CONFIRMED decided by Lean
 
-`lake exe fuzzcheck` reads one request per line: a failing output element of a fuzz finding,
+`lake exe airlean-bin fuzzcheck` reads one request per line: a failing output element of a fuzz finding,
 with the input values it depends on (binary64 bit patterns, exact), the GPU value and the
 fuzzer's float64 reference. For the op it computes the exact reference of the element (`Rat`, or
 an interval for `exp`, `log`, `sqrt`) and the error bound `B` of the op's model

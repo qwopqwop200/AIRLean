@@ -1,4 +1,4 @@
-"""Tests for cross-process shared blob store and codec 2 (4-byte shuffle + zlib) (8-9 / A13)."""
+"""Tests for cross-process shared blob store and codec 2 (4-byte shuffle + zlib)."""
 from __future__ import annotations
 
 import json

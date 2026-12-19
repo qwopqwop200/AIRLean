@@ -1,4 +1,4 @@
-"""Tests for hardware facts drift monitor (E4 / #65)."""
+"""Tests for hardware facts drift monitor."""
 from __future__ import annotations
 
 import copy

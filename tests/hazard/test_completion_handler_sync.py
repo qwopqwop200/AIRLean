@@ -1,15 +1,15 @@
-"""Completion-handler and shared-event-listener host synchronization recording (A12).
+"""Completion-handler and shared-event-listener host synchronization recording.
 
 Verifies that:
 - MTLCommandBuffer.addCompletedHandler: records host_wait (via="completed_handler")
-  before the program's handler runs, ordering later CPU/GPU work that synchronizes
-  through the handler (e.g. a semaphore or event) without waitUntilCompleted().
+ before the program's handler runs, ordering later CPU/GPU work that synchronizes
+ through the handler (e.g. a semaphore or event) without waitUntilCompleted().
 - A buggy twin that commits conflicting work before waiting for the handler still
-  reports a dispatch-race.
+ reports a dispatch-race.
 - Metal work encoded inside the completion handler itself is recorded (AS_PROGRAM)
-  and ordered after the completed command buffer.
+ and ordered after the completed command buffer.
 - MTLSharedEvent.notifyListener:atValue:block: records host_event (via="notify")
-  before the callback runs, ordering later work synchronized through the listener.
+ before the callback runs, ordering later work synchronized through the listener.
 """
 from __future__ import annotations
 

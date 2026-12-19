@@ -1,4 +1,4 @@
-"""Tests for recorded kernel build failures and Lean verdict rules (#47 / B4)."""
+"""Tests for recorded kernel build failures and Lean verdict rules."""
 from __future__ import annotations
 
 import json

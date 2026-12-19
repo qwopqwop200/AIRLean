@@ -1,6 +1,6 @@
 """The candidates and selections Lean decides (lean/AIRLean/Verdict/Select.lean, verdictcheck):
 the grid-loss launch check, the merges of findings, the caps of strong tiers and the multi-fill
-decision, each pinned to frozen Lean answers in tests/fixtures/lean_answers/select.json (E11)."""
+decision, each pinned to frozen Lean answers in tests/fixtures/lean_answers/select.json."""
 from __future__ import annotations
 
 import json

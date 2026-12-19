@@ -1,4 +1,4 @@
-"""I5: View-preserving & coupled-parameter minimisation (minimise.py), unaligned offset slice
+"""View-preserving & coupled-parameter minimisation (minimise.py), unaligned offset slice
 view generation (gen.py / backends.py), and unskipping all 37 ops in boundary.py."""
 from __future__ import annotations
 

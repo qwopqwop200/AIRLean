@@ -1,14 +1,13 @@
 import AIRLean.Fuzz.ValueMove
 
 /-!
-# Documented NaN and Inf conventions for `fuzzcheck` (#52, C4)
+# Documented NaN and Inf conventions for `fuzzcheck`
 
 Models ONLY conventions that are explicitly documented by IEEE 754-2019 or by the target library
 (PyTorch / MLX). Undocumented or library-varying edge cases — such as `mlx.max`/`mlx.min`/
 `mlx.maximum`/`mlx.minimum` on NaN, `argmax`/`argmin` on NaN, `max_pool` on NaN, `softmax` on
 `+inf` or all-`-inf`, subnormal ×/÷ `±inf` on flushing formats, and `±inf` in dot products or
-norms — return `unchecked` (`throw ...`) so cross-library differences can never produce a false
-positive.
+norms — return `unchecked` (`throw ...`) so cross-library differences are not confirmed.
 
 With these rules in `fuzzcheck`, `--oracle special` graduates out of preview (`Guards.previewTable`).
 -/

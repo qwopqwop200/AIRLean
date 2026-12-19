@@ -1,4 +1,4 @@
-"""Contract tests for thin Lean executable roots (#73 D7)."""
+"""Contract tests for thin Lean executable roots."""
 from __future__ import annotations
 
 from pathlib import Path

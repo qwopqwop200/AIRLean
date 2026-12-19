@@ -7,7 +7,7 @@ import Lean.Data.Json
 namespace AIRLean.Cmd.SymbCheck
 
 /-!
-`lake exe symbcheck [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]`:
+`lake exe airlean-bin symbcheck [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]`:
 decides
 bit-vector formulas (`AIRLean.Symb.Formula`) read from stdin, one query after another, one
 answer line per query.

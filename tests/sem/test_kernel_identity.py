@@ -1,4 +1,4 @@
-"""Tests for custom / JIT kernel identity check (#55 / B9)."""
+"""Tests for custom / JIT kernel identity check."""
 from __future__ import annotations
 
 import json

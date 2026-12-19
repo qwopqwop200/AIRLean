@@ -1,4 +1,4 @@
-"""Positive and negative coverage test for every rule id in Verdict/RuleIds.lean (#77 E8).
+"""Positive and negative coverage test for every rule id in Verdict/RuleIds.lean.
 
 Dynamically queries Lean's `verdictcheck` `tables` (`rule_ids`) and asserts that every rule id
 has a positive case (triggers that exact rule id through the Lean decider) and a negative case

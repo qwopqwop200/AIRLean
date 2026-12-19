@@ -3,10 +3,10 @@ import AIRLean.Sem.Eval
 namespace AIRLean.Cmd.EvalTest
 
 /-!
-`lake exe evaltest`: the single-thread evaluator (`AIRLean.Sem.Eval`) on hand-built programs,
+`lake exe airlean-test evaltest`: the single-thread evaluator (`AIRLean.Sem.Eval`) on hand-built programs,
 with stub primitives (i32 `add sub mul`, `icmp`, and a memory of 4-byte cells). Prints
 `ok NAME` or `FAIL NAME: ...` per case and exits 1 on a failure.
-`lake exe evaltest bench N`: steps per second of a loop of `N` iterations (4 steps each).
+`lake exe airlean-test evaltest bench N`: steps per second of a loop of `N` iterations (4 steps each).
 -/
 
 open AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval

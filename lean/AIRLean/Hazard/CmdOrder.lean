@@ -6,7 +6,7 @@ nothing the program did orders them. A false "unordered" is a false positive, so
 that matters is: **every ordering the program can rely on is found by the checker**.
 
 This file states the checker's rules as Lean definitions (first written as mirrors of the
-Python checker, `Order` (retired in E11), whose names the doc strings keep; `lake exe hazardcheck` now
+Python checker, `Order` (retired), whose names the doc strings keep; `lake exe airlean-bin hazardcheck` now
 decides with them): fences (call order and queue order), shared events through one node per signalled
 value (chained downwards in the forward order, exact in the reverse one), MLX fast-synch fence
 kernels, tracked-resource pass edges in queue order, host synchronisation as a step of any chain
@@ -21,7 +21,7 @@ It defines the orderings a program can rely on (`SpecE`, `OpE`) and proves:
   search (`ReachR`), in the forward graph and in the reverse one, under the hypotheses below.
 * `ordered_complete` — a chain of program-visible synchronisation in either direction makes
   `verdict` "ordered".
-* `definite_sound` — the zero-false-positive form: a pair whose `verdict` is "unordered" (the
+* `definite_sound`: a pair whose `verdict` is "unordered" (the
   only verdict that can become DEFINITE) is ordered by no spec chain in either direction, even
   one through completions only the recorder saw.
 

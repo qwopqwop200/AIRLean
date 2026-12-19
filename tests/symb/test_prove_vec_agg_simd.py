@@ -1,4 +1,4 @@
-"""J8: vector/aggregate values & buffers and deterministic SIMD-group collectives in `airlean prove`.
+"""Vector/aggregate values & buffers and deterministic SIMD-group collectives in `airlean prove`.
 
 Covers proved + buggy/refuted twins across:
 1. Vector loads/stores & arithmetic (`uint4`, `float4`, `half4`, `bitcast`).
@@ -6,8 +6,8 @@ Covers proved + buggy/refuted twins across:
 3. SIMD reductions (`simd_sum` on `uint`/`int`/`float`/`float4`, `simd_min`/`simd_max`/`simd_and`/`simd_or`/`simd_xor`).
 4. SIMD prefix scans (`simd_prefix_inclusive_sum`, `simd_prefix_exclusive_sum`).
 5. SIMD shuffles, broadcasts, votes & masks (`simd_shuffle`, `simd_shuffle_xor`, `simd_shuffle_down`,
-   `simd_shuffle_up`, `simd_broadcast_first`, `simd_any`, `simd_all`, `simd_ballot`,
-   `simd_active_threads_mask`, `simd_is_first`).
+ `simd_shuffle_up`, `simd_broadcast_first`, `simd_any`, `simd_all`, `simd_ballot`,
+ `simd_active_threads_mask`, `simd_is_first`).
 6. Quad-group operations (`quad_sum`, `quad_shuffle_xor`).
 7. `simdgroup_barrier` and race-check epoch soundness across collectives (cross-SG race rejected).
 8. Multi-threadgroup `simd_sum` (`grid > threadgroup`).

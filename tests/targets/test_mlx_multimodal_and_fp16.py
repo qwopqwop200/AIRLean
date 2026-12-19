@@ -1,4 +1,4 @@
-"""Tests for N7: MLX multimodal/audio targets (`mlx-vlm`, `mlx-audio`/Kokoro) and fp16/bf16 model targets."""
+"""Tests for MLX multimodal/audio targets (`mlx-vlm`, `mlx-audio`/Kokoro) and fp16/bf16 model targets."""
 from __future__ import annotations
 
 import ast

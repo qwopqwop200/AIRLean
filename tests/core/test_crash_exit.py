@@ -1,4 +1,4 @@
-"""Tests for crash / interrupt exit recording and partial-recording trust (#48 / G1)."""
+"""Tests for crash / interrupt exit recording and partial-recording trust."""
 from __future__ import annotations
 
 import json

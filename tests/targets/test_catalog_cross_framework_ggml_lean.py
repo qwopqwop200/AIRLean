@@ -1,4 +1,4 @@
-"""Tests for #97 (I4): expanded PyTorch MPS & MLX autograd/quant/spectral catalogs,
+"""Tests for expanded PyTorch MPS & MLX autograd/quant/spectral catalogs,
 MLX-vs-PyTorch-vs-Lean 3-way cross-framework differential oracle, and ggml_audit Lean bridge."""
 from __future__ import annotations
 

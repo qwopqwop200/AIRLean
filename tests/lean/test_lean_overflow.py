@@ -1,4 +1,4 @@
-"""The 32-bit index overflow analysis in Lean (`lake exe overflowcheck`, lean/OverflowCheck.lean)
+"""The 32-bit index overflow analysis in Lean (`lake exe airlean-bin overflowcheck`, lean/Cmd/OverflowCheck.lean)
 on tests/kernels/overflow_cases.metal.
 
 A `clean` access is proved: no narrow value on its offset wraps (theorems `clean_sound`,

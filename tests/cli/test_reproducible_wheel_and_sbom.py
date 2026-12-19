@@ -1,4 +1,4 @@
-"""B7: Free GitHub Actions supply-chain attestations (`attest-sbom`, `attest-build-provenance`),
+"""Free GitHub Actions supply-chain attestations (`attest-sbom`, `attest-build-provenance`),
 bundled native/Lean SBOM components, and `SOURCE_DATE_EPOCH` byte-identical reproducible wheels."""
 from __future__ import annotations
 

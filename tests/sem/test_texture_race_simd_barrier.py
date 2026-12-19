@@ -1,4 +1,4 @@
-"""Tests for F8 (texture kinds/formats), F9 (texture race detection), and F10 (per-SIMD-group barrier arrival)."""
+"""Tests for texture kinds/formats, texture race detection, and per-SIMD-group barrier arrival."""
 
 from __future__ import annotations
 

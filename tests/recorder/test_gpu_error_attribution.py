@@ -1,4 +1,4 @@
-"""Tests for opt-in GPU error attribution via EncoderExecutionStatus (#49 / G2)."""
+"""Tests for opt-in GPU error attribution via EncoderExecutionStatus."""
 from __future__ import annotations
 
 import json

@@ -1,4 +1,4 @@
-"""Tests for N3: WebGPU Metal shader compiler target driver (`airlean.targets.webgpu`)."""
+"""Tests for WebGPU Metal shader compiler target driver (`airlean.targets.webgpu`)."""
 from __future__ import annotations
 
 import os

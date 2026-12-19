@@ -1,13 +1,13 @@
-"""J9: Cross-threadgroup order/grid independence, solver performance, and CLI/cert hardening.
+"""Cross-threadgroup order/grid independence, solver performance, and CLI/cert hardening.
 
 Covers proved + refuted/rejected pairs across:
 1. `Symb.Prog.withDivFacts` in Prove: 64-bit resample index `(ulong)gid * n / m` proved inbounds.
 2. Parallel per-goal CaDiCaL slicing (`proveOKSliced`, `--slice`/`--no-slice`, `--jobs`),
-   including sliced `--cert` / `--check-cert` roundtrip and tamper rejection.
+ including sliced `--cert` / `--check-cert` roundtrip and tamper rejection.
 3. Path feasibility pruning on nested repeated guards (12 nested guards = 4096 naive paths > 512).
 4. Metal function constants (`--fc INDEX=HEX`) and preprocessor defines (`-D NAME=VAL`).
 5. Manifest-bound certificates (`manifest.json` binding spec, AIR, source, `-D`, `--fc`, options).
-6. CLI integration (`airlean prove -D ... --fc ... --jobs ... --slice --cert/--check-cert`).
+6. CLI integration (`airlean prove -D... --fc... --jobs... --slice --cert/--check-cert`).
 7. Multi-threadgroup cross-race rejection vs clean multi-threadgroup with barrier proved.
 """
 from __future__ import annotations

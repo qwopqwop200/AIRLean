@@ -1,5 +1,5 @@
 """`airlean facts`: a facts sheet for a group of BUGS.md rows, from the rows and the runs
-that `airlean versions` saved. Tested with a fake bug row; no GPU."""
+that `airlean dev versions` saved. Tested with a fake bug row; no GPU."""
 from __future__ import annotations
 
 import json

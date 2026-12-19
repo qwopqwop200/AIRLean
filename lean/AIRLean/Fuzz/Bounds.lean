@@ -6,7 +6,7 @@ import AIRLean.Fuzz.Num
 
 The bound `B` the fuzz check (`Fuzz.Check`) holds a GPU result to: a result farther than `B`
 from the exact value is not the output of any implementation in the error model of
-`ErrorBounds.lean` (round to nearest with unit roundoff `u`, any evaluation order, an
+`Bounds/ErrorBounds.lean` (round to nearest with unit roundoff `u`, any evaluation order, an
 accumulator at least as wide as the input). Each definition here is the expression of a proved
 theorem, written as a function of the numbers the check computes:
 

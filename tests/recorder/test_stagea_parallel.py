@@ -1,4 +1,4 @@
-"""Regression tests for H4: Stage A Phase-1 wave parallelism under plain_isolate=False,
+"""Regression tests for Stage A Phase-1 wave parallelism under plain_isolate=False,
 thread-safe runner._STATE, and addCompletedHandler_ event completion."""
 from __future__ import annotations
 

@@ -16,7 +16,7 @@ import AIRLean.Sem.MonitorAddr
 import AIRLean.Rec.Case
 
 /-!
-`lake exe monitorcheck < LAUNCHES`: the taint monitor (`AIRLean.Sem.Monitor`) on the evaluator,
+`lake exe airlean-bin monitorcheck < LAUNCHES`: the taint monitor (`AIRLean.Sem.Monitor`) on the evaluator,
 the check behind every DEFINITE finding of a monitored kind (`airlean/monitorlean.py`, which asks
 it the tier of each finding of the interpreter's run).
 

@@ -1,6 +1,6 @@
 """Bit-exact floats in Lean against the Python interpreter (docs/lean.md).
 
-`lake exe floatcheck` (lean/FloatCheck.lean) answers questions about lean/AIRLean/Sem/Float.lean
+`lake exe airlean-test floatcheck` (lean/Cmd/FloatCheck.lean) answers questions about lean/AIRLean/Sem/Float.lean
 in batch; the expected answers come from the interpreter's own code: compile.make_float_binop_closure,
 make_fcmp_fn, the FnCompiler cast methods, intrinsics._air_float, _llvm and _convert, run on a
 one-instruction frame. `floatcheck --self` compares Sem.Float's IEEE core with Sem.FloatSpec.

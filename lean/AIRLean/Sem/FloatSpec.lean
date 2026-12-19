@@ -21,7 +21,7 @@ Every NaN result is the canonical positive quiet NaN (`packedNaN`: 0x7e00, 0x7fc
 on top of these operations.
 
 This layer is slow (`Nat` arithmetic, bit-by-bit shifts): it is the reference that the fast
-executable operations of `Sem.Float` are proved or tested equal to (`lake exe floatcheck`).
+executable operations of `Sem.Float` are proved or tested equal to (`lake exe airlean-test floatcheck`).
 -/
 
 namespace AIRLean.Sem.FloatSpec

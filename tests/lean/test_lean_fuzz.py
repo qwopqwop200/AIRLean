@@ -3,7 +3,7 @@
 * Known fuzz-found bugs (tests/fixtures/lean_fuzz/known.txt and the bug folders' lean_fuzz.txt /
   lean_fuzz.txt.gz, airlean/bugdb.py: request lines captured from GPU runs of the bugs' cases; some
   have the documented wrong value planted, see the files' headers) must be confirmed by
-  `lake exe fuzzcheck`.
+  `lake exe airlean-bin fuzzcheck`.
 * Near misses (the GPU value moved to within the bound, or to the exact answer) must not be.
 * Differential, GPU-free: on generated cases with a correct output (the reference rounded to the
   dtype) Lean never confirms, and the extraction agrees with the fuzzer's float64 reference.

@@ -583,7 +583,7 @@ theorem call_fma {L : Layout} {ftz : Bool} {ctx : ThreadCtx} {name : String} {rt
       (by simp [Float.airFloat, stripPrec_fma])]; rfl
   · exact absurd h (by decide)
 
-/-! ## Additional exact float & integer intrinsics and `air.convert` (J5) -/
+/-! ## Additional exact float & integer intrinsics and `air.convert` -/
 
 /-- One lane of a 1-operand float intrinsic on scalars of format `k`. -/
 theorem flt_lane1 {k : FKind} {name : String} {a bits : UInt64}

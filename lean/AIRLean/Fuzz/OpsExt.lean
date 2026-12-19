@@ -3,7 +3,7 @@ import AIRLean.Fuzz.SpecialVal
 import AIRLean.Bounds.Fuzz
 
 /-!
-# Extended op coverage for `fuzzcheck` (#96, I1)
+# Extended op coverage for `fuzzcheck`
 
 Extends `fuzzcheck` with proved exact and interval-enclosure models built on `Fuzz.Num`,
 `Fuzz.Series`, `Fuzz.Check`, and `Fuzz.ValueMove`:

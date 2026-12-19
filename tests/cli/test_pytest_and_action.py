@@ -1,4 +1,4 @@
-"""K7: `pytest_plugin.py` structured exports (`--airlean-json`, `--airlean-sarif`,
+"""`pytest_plugin.py` structured exports (`--airlean-json`, `--airlean-sarif`,
 `--airlean-html`), analysis options, per-test nodeid attribution (serial & `-n 2` xdist),
 and `action.yml` hardened modes (`require-gpu`, `osv`, `pytest`, HTML artifact, coverage drop)."""
 from __future__ import annotations

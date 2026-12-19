@@ -1,4 +1,4 @@
-"""Tests for expanded `intify` exact designs (conv, float scatter/index-add, power-of-2 mean; #58 / C13)."""
+"""Tests for expanded `intify` exact designs (conv, float scatter/index-add, power-of-2 mean)."""
 from __future__ import annotations
 
 import numpy as np

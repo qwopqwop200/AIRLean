@@ -1,5 +1,5 @@
 """Unit tests for Lean fuzzcheck exact deciders on value-movement, indexing, shape, cmp, uint,
-in-place, search, and order ops (#51, C3)."""
+in-place, search, and order ops."""
 from __future__ import annotations
 
 import numpy as np

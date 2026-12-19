@@ -1,7 +1,7 @@
 """The NaN-birth and shadow-precision searches of the Lean evaluator (`leaneval --births`,
 `--precision`; lean/AIRLean/Nan/Run.lean, BirthRun.lean, ShadowRun.lean) against the former
 Python searches on the interpreter (tests/nan_search_reference.py), on handwritten AIR and on
-the committed leandiff cases (tests/data/leandiff). A run Lean stops at a fault (the
+the committed leandiff cases (tests/data/leandiff.tar.gz). A run Lean stops at a fault (the
 interpreter goes on) or does not take (a fast division without the GPU's reciprocal table) is
 not compared."""
 from __future__ import annotations

@@ -3,7 +3,7 @@ import AIRLean.IR.Parse
 import AIRLean.Verdict.Py
 
 /-!
-# Identity-sentinel lint (`sentinel-leads`, #54 / B3 + L9)
+# Identity-sentinel lint (`sentinel-leads`)
 
 Flags float `max` / `min` reductions in AIR that are seeded with a large **finite** sentinel
 constant (such as `-1e9` or `-FLT_MAX` for `max`, or `+1e9` / `+FLT_MAX` for `min`) instead of

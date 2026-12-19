@@ -1,4 +1,4 @@
-"""Tests for CubeCL/Burn and MNN Metal target drivers (8-12 / K)."""
+"""Tests for CubeCL/Burn and MNN Metal target drivers."""
 from __future__ import annotations
 
 import os

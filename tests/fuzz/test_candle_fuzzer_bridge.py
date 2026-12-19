@@ -1,4 +1,4 @@
-"""I3: Complete CandleBackend differential fuzzer ops and persistent Rust Metal stdio bridge."""
+"""CandleBackend differential fuzzer ops and persistent Rust Metal stdio bridge."""
 from __future__ import annotations
 
 import os

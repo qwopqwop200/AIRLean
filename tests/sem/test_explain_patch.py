@@ -1,4 +1,4 @@
-"""K3: Broadened `explain --patch` (barrier widening, alignment, zero-init), MSL source
+"""Broadened `explain --patch` (barrier widening, alignment, zero-init), MSL source
 context, and non-thread finding explanations (hazard, API, fuzz/numeric)."""
 from __future__ import annotations
 

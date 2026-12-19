@@ -1,4 +1,4 @@
-"""Tests for E4: cross-object MTLHeap aliasing hazards (placement heaps, makeAliasable, tracked vs untracked)."""
+"""Tests for cross-object MTLHeap aliasing hazards (placement heaps, makeAliasable, tracked vs untracked)."""
 from __future__ import annotations
 
 import os

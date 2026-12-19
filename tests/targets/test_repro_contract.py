@@ -1,5 +1,5 @@
-"""The exit contract of triage/*/repro.py: 1 reproduced, 0 not, 2 cannot run, through
-airlean/repro/contract.py, and `airlean versions`, which runs a repro under several venvs."""
+"""The exit contract of repro.py (in AIRLean-bugs or $AIRLEAN_PRIVATE_BUGS): 1 reproduced, 0 not, 2 cannot run, through
+airlean/repro/contract.py, and `airlean dev versions`, which runs a repro under several venvs."""
 from __future__ import annotations
 
 import ast

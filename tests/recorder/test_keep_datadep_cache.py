@@ -1,4 +1,4 @@
-"""Regression tests for G3: Stage A keep(chk) preserving data_dep split inputs, accurate
+"""Regression tests for Stage A keep(chk) preserving data_dep split inputs, accurate
 from_cache counting on split signatures, DataDep indirect/alloca/threadgroup/helper analysis,
 and MTLREC_KEEP_KERNELS wildcard keep-list."""
 from __future__ import annotations

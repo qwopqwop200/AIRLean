@@ -1,4 +1,4 @@
-"""End-to-end M4 Pro Metal 4 ordering race tests (E2): buggy/fixed Metal 4 compute race pairs
+"""End-to-end M4 Pro Metal 4 ordering race tests: buggy/fixed Metal 4 compute race pairs
 and vis=0 barrier SUSPECT cap through recording + Lean hazardcheck + verdictcheck."""
 from __future__ import annotations
 

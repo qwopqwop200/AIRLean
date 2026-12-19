@@ -1,4 +1,4 @@
-"""Unit and integration tests for op-level CPU cross-check (#53, B1)."""
+"""Unit and integration tests for op-level CPU cross-check."""
 from __future__ import annotations
 
 import json

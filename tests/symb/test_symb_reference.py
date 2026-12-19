@@ -1,6 +1,6 @@
 """Stage C in Lean (`leaneval --symb`, lean/AIRLean/Symb/) against the Python engine it replaced
 (tests/symb_ref/): on the same launches both give the same verdict, the same candidates, the same
-DEFINITE (kind, line) with the same witness, and the same SUSPECT (kind, line). docs/symbolic.md.
+DEFINITE (kind, line) with the same witness, and the same SUSPECT (kind, line). docs/analyses.md#symbolic-execution-stage-c-airleansymb.
 """
 from __future__ import annotations
 

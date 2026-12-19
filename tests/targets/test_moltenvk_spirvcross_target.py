@@ -1,4 +1,4 @@
-"""Tests for N6: MoltenVK / SPIRV-Cross compute target driver (`airlean.targets.moltenvk`)."""
+"""Tests for MoltenVK / SPIRV-Cross compute target driver (`airlean.targets.moltenvk`)."""
 from __future__ import annotations
 
 import os

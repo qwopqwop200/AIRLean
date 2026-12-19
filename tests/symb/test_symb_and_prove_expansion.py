@@ -1,4 +1,4 @@
-"""Tests for 8-18: Stage C symbolic integer intrinsics (A18) and prove-mode AIR intrinsics (A19).
+"""Tests for Stage C symbolic integer intrinsics and prove-mode AIR intrinsics.
 
 Every new intrinsic has a buggy/fixed (or proved/refuted) pair verified end-to-end through the
 Lean executables (`symbcheck` and `proveCheck`).

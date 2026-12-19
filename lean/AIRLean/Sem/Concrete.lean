@@ -460,7 +460,7 @@ def matrix (L : Layout) (lane : Nat) (op : String) (rty : Ty) (args : Array Val)
     pure (none, ← Mem.store L m e (es.getD 1 default) (shift p d1))
   | _, _ => unsup s!"air.simdgroup_matrix_8x8_{op}"
 
-/-- Geometry and packing AIR intrinsics modelled as approximate (`APPROX`, #85 F7):
+/-- Geometry and packing AIR intrinsics modelled as approximate (`APPROX`):
 their results are always tainted `.apx`, so custom kernels using them do not stop with
 `unsupported` while no DEFINITE verdict can rest on their approximate bits. -/
 def isGeomOrPackFam (fam : String) : Bool :=

@@ -1,4 +1,4 @@
-"""Tests for 8-4 (K): OpenMM Metal (`airlean.targets.openmm`) target driver."""
+"""Tests for OpenMM Metal (`airlean.targets.openmm`) target driver."""
 from __future__ import annotations
 
 import os

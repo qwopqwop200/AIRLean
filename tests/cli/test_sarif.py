@@ -1,4 +1,4 @@
-"""K1: SARIF 2.1.0 completion (`codeFlows`, `relatedLocations`, `status:accepted`,
+"""SARIF 2.1.0 completion (`codeFlows`, `relatedLocations`, `status:accepted`,
 local path normalization, and coverage summary)."""
 from __future__ import annotations
 

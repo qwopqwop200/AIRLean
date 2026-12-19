@@ -1,6 +1,6 @@
 """Differential test of the Lean integer semantics (docs/lean.md).
 
-`lake exe intcheck` (lean/IntCheck.lean) evaluates `AIRLean.Sem.Int`, which is proved equal to
+`lake exe airlean-test intcheck` (lean/Cmd/IntCheck.lean) evaluates `AIRLean.Sem.Int`, which is proved equal to
 the LLVM 14 specification `AIRLean.Sem.IntSpec` for every width 1..64. Here the same cases run
 through the Python interpreter's own closures (tests/sem_ref/compile.py binops, icmp, casts,
 select, freeze; tests/sem_ref/intrinsics.py `_make`) and the symbolic engine's concrete integer

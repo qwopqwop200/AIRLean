@@ -4,7 +4,7 @@
   transcription of the LLVM 14 LangRef: poison (nsw / nuw / exact, shift >= width, cast out of
   range) and immediate UB (division by zero, signed INT_MIN / -1) at widths 1 to 64, through
   both the scalar functions and the register closures the interpreter runs.
-* Type layout (sem/layout.py) against LLVM's own DataLayout (llvmlite) for every named struct of
+* Type layout (tests/sem_ref/layout.py) against LLVM's own DataLayout (llvmlite) for every named struct of
   the committed AIR fixtures and a list of scalar, vector, array and struct types.
 * The AIR parser against LLVM's parser (llvmlite) on every kernel of the committed fixtures:
   blocks, opcode sequence, operand counts and scalar constants (scripts/parse_crosscheck.py).

@@ -3,8 +3,8 @@ import AIRLean.Sem.FloatSpec
 /-!
 # Which IEEE operations make NaN or infinity from finite operands
 
-The facts behind the causes `lake exe nancheck` names for a NaN or Inf made at an instruction
-(`Nan/Rules.lean`, `birth`), stated on the IEEE specification of `Sem/FloatSpec.lean` (core's
+The facts behind the causes `lake exe airlean-bin nancheck` names for a NaN or Inf made at an instruction
+(`Nan/Birth.lean`, `birth`), stated on the IEEE specification of `Sem/FloatSpec.lean` (core's
 `Float.Model.UnpackedFloat` operations, one rounding, then `pack`):
 
 * `add_fin0`, `sub_fin0`, `mul_fin0`, `fma_fin0`, `roundTo_fin0`, `ofInt_fin0`: on zero or

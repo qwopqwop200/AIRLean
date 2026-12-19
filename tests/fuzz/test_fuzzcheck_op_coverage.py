@@ -1,4 +1,4 @@
-"""Tests for #96 (I1): expanded Lean `fuzzcheck` op coverage (>=70% MLX, >=55% PyTorch)."""
+"""Tests for expanded Lean `fuzzcheck` op coverage (>=70% MLX, >=55% PyTorch)."""
 from __future__ import annotations
 
 import numpy as np

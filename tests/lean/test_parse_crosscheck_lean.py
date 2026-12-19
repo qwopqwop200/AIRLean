@@ -1,4 +1,4 @@
-"""Direct cross-check of `airparse --json` (Lean AIR parser) against LLVM 14 (D10 / #67, E10 / #80)."""
+"""Direct cross-check of `airparse --json` (Lean AIR parser) against LLVM 14."""
 from __future__ import annotations
 
 import importlib.util

@@ -5,7 +5,7 @@ import AIRLean.Sem.GroupEval
 /-!
 # The launch of a prove run
 
-`setup` lays out memory as `lake exe leaneval` does (`Machine.setup`: globals by line, the
+`setup` lays out memory as `lake exe airlean-bin leaneval` does (`Machine.setup`: globals by line, the
 threadgroup arguments, then the buffers in argument order), with the spec's buffers bound by
 their `[[buffer(n)]]` index. `symLaunch` evaluates the launch symbolically (`Prove.runGroup`);
 `concreteRun` runs it with `Sem.GroupEval` threads and the concrete primitives under the default
@@ -153,7 +153,7 @@ abbrev GSt := Group.St Th Mem
 
 def mkThread (t : Thread) (j : Nat) : Th := { t, pm := { base := 2 ^ 23 + Concrete.privMax * j } }
 
-/-- `Group.loop` under the default schedule (as `lake exe leaneval` runs it): the final state,
+/-- `Group.loop` under the default schedule (as `lake exe airlean-bin leaneval` runs it): the final state,
 and whether every thread returned (`false`: parked on a spin-wait). -/
 partial def runTg (nx : Th → Group.Yield Th Mem) (st : GSt) :
     Except (Group.Stopped Th Mem) (GSt × Bool) :=

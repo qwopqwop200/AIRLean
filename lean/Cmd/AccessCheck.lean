@@ -4,7 +4,7 @@ import AIRLean.Access.AccessGroup
 namespace AIRLean.Cmd.AccessCheck
 
 /-!
-`lake exe accesscheck TABLE`: checks interpreter access tables against the definitions of
+`lake exe airlean-test accesscheck TABLE`: checks interpreter access tables against the definitions of
 `AIRLean.AccessSets` (`safeB`, `crossB`, proved equal to `Safe` and `CrossOK`), grouped per byte
 by `AIRLean.AccessGroup` (`mem_badU`, `mem_badD`: a byte is printed exactly when its accesses in
 table order fail the condition).

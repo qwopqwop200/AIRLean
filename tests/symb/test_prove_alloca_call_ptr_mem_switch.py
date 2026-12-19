@@ -1,16 +1,16 @@
-"""J7: private `alloca`, non-inlined helper calls, pointer `icmp`, `memcpy`/`memmove`/`memset`,
+"""Private `alloca`, non-inlined helper calls, pointer `icmp`, `memcpy`/`memmove`/`memset`,
 and symbolic `switch` in `airlean prove`.
 
 Covers proved + buggy/refuted twins for each feature, using both Metal-compiled kernels and
 direct AIR `.ll` modules (where Clang's optimizer might otherwise promote `alloca`, inline calls,
 or lower `switch`/`memcpy`/`memset`):
 1. Private `alloca` (constant + dynamic indexing, across a `threadgroup_barrier`, and
-   `llvm.lifetime.{start,end}` with use-after-end refuted).
+ `llvm.lifetime.{start,end}` with use-after-end refuted).
 2. Non-inlined helper calls (`__attribute__((noinline))`, nested helpers with private `alloca`,
-   and helper containing a `threadgroup_barrier` with divergent paths merged at the barrier).
+ and helper containing a `threadgroup_barrier` with divergent paths merged at the barrier).
 3. Pointer `icmp` (`eq`/`ne`/`ult`/`ule`/`ugt`/`uge` on symbolic offsets and cross-allocation/null).
 4. `llvm.memset` (private + shared), `llvm.memcpy` (private->private, private->shared,
-   shared->private, shared->shared), overlapping `llvm.memmove`, and zero-length (`n = 0`).
+ shared->private, shared->shared), overlapping `llvm.memmove`, and zero-length (`n = 0`).
 5. Symbolic `switch` (multi-arm + default, proved and buggy arm refuted).
 """
 from __future__ import annotations

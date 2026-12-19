@@ -1,4 +1,4 @@
-"""I11: Fast-math (fdiv fast, air.convert, air.divide, air.rsqrt, transcendentals) and FTZ
+"""Fast-math (fdiv fast, air.convert, air.divide, air.rsqrt, transcendentals) and FTZ
 attribution in Nan/Birth, BirthRun, ShadowRun, and Precision."""
 from __future__ import annotations
 

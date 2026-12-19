@@ -1,4 +1,4 @@
-"""Regression tests for documented NaN/Inf conventions in fuzzcheck (#52, C4) and graduation of
+"""Regression tests for documented NaN/Inf conventions in fuzzcheck and graduation of
 --oracle special out of preview."""
 from __future__ import annotations
 

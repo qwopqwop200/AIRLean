@@ -1,4 +1,4 @@
-"""B9: Witness & `prove --cert` provenance integrity (`bitcode_sha256` required on v2
+"""Witness & `prove --cert` provenance integrity (`bitcode_sha256` required on v2
 metallib witness certificates, and full manifest/kernel/FC/option binding on `prove --cert`)."""
 from __future__ import annotations
 

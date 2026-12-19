@@ -1,4 +1,4 @@
-"""B8: Bundled `cadical` in macOS arm64 wheel, sdist Lean build guidance, and `doctor`
+"""Bundled `cadical` in macOS arm64 wheel, sdist Lean build guidance, and `doctor`
 checks for CaDiCaL, Lean sources hash, and `--untrusted` Seatbelt sandbox."""
 from __future__ import annotations
 

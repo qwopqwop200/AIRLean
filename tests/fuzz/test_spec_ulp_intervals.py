@@ -1,4 +1,4 @@
-"""Buggy/fixed and boundary-straddling tests for 8-3 (L5): spec-ULP interval evaluation of
+"""Buggy/fixed and boundary-straddling tests for spec-ULP interval evaluation of
 approximate Metal math functions (atan2, fast_pow, fast_log, log2, fast_log2).
 
 DEFINITE is permitted ONLY when every float in the MSL §7.4 ULP interval produces the exact

@@ -10,7 +10,7 @@ allocation id and a signed byte offset; id 0 is the null pointer and never an al
 
 Typed loads and stores convert `Val` to and from little-endian bytes as
 `tests/sem_ref/layout.py` (`Codec.encode`, `Codec.decode`) does; `tests/lean/test_lean_mem.py` compares
-the bytes through `lake exe memcheck`.
+the bytes through `lake exe airlean-test memcheck`.
 
 Byte states (not the codes of Python's `Alloc.state`, which also carry taint):
 `0` uninitialised, `1` initialised, `2` part of an `undef` value, `3` part of a `poison` value.

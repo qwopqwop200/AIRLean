@@ -8,7 +8,7 @@ import Lean.Meta.Tactic.BVDecide.LRAT.Trim
 # The overflow search's queries
 
 A query is a conjunction of Boolean terms (`Overflow/Term.lean`). It becomes a formula of
-`AIRLean.Symb.Formula` whose goal is its negation, decided as `lake exe symbcheck` decides one
+`AIRLean.Symb.Formula` whose goal is its negation, decided as `lake exe airlean-bin symbcheck` decides one
 (lean/Cmd/SymbCheck.lean): the facts about quotients of products are added
 (`Prog.withDivFacts`), the formula is simplified and bit-blasted (`Prog.cnfS`), CaDiCaL solves
 the CNF under a conflict limit, an unsatisfiable answer counts only when Lean's verified LRAT

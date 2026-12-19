@@ -1,4 +1,4 @@
-"""Tests for N5: Slang Metal backend target driver (`airlean.targets.slang`)."""
+"""Tests for Slang Metal backend target driver (`airlean.targets.slang`)."""
 from __future__ import annotations
 
 import os

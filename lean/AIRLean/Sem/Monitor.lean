@@ -20,7 +20,7 @@ decides the fault exact (`Basis.Holds`). These are the conditions under which
 reached, provided the shadows the monitor kept are at least as tainted as the proof's levels.
 For scalar operations that is `scalarSh_refines_join` (the result is exact only when the proof's
 `joinMon` level is); for the rest (vectors, memory, regions) it is tested by the differential
-test against `tests/sem_ref/machine.py` (`lake exe monitorcheck`, `tests/lean/test_lean_monitor.py`).
+test against `tests/sem_ref/machine.py` (`lake exe airlean-bin monitorcheck`, `tests/lean/test_lean_monitor.py`).
 
 **What is mirrored from `tests/sem_ref/machine.py`.** Out-of-bounds, null and dead accesses
 (`check_access`): a non-exact address or a tainted path is SUSPECT; an address with a

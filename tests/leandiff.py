@@ -1,4 +1,4 @@
-"""Differential test cases for the Lean evaluator (format: docs/leandiff.md).
+"""Differential test cases for the Lean evaluator (format: docs/developer.md#differential-tests-of-the-lean-evaluator).
 
 A case is one launch as the Python interpreter (tests/sem_ref) ran it: the AIR, the kernel, the
 grid, the memory every binding points into right after the interpreter's setup (bytes, and
@@ -1050,7 +1050,7 @@ def unpack_archive(archive: Path = ARCHIVE) -> Path:
 
 def corpus_dir() -> Path:
     """Path to the committed `leandiff` case directory (unpacked transparently from
-    `tests/data/leandiff.tar.gz`, or using `tests/data/leandiff/` directly if present)."""
+    `tests/data/leandiff.tar.gz.tar.gz`, or using `tests/data/leandiff.tar.gz/` directly if present)."""
     plain = ARCHIVE.with_suffix("").with_suffix("")
     if plain.is_dir() and any(plain.iterdir()):
         return plain

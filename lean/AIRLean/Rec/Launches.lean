@@ -3,7 +3,7 @@ import AIRLean.Rec.Trace
 /-!
 # The launches of a recording and their grids
 
-For the coverage block (`CoverageCheck.lean`): every dispatch line of a recording in file order (not the indirect commands not known to have
+For the coverage block (`lean/Cmd/CoverageCheck.lean`): every dispatch line of a recording in file order (not the indirect commands not known to have
 run, `icbRan`),
 with its key (pid, epoch, seq), the number of threadgroups in its grid
 (`Dispatch.threadgroups_per_grid`, multiplied as Python's _tg_total did) and whether the

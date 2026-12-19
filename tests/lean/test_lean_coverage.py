@@ -1,6 +1,6 @@
 """The coverage block computed by Lean (docs/lean.md "Coverage claims").
 
-`lake exe coveragecheck` (lean/CoverageCheck.lean) counts the lines of the coverage block from
+`lake exe airlean-bin coveragecheck` (lean/Cmd/CoverageCheck.lean) counts the lines of the coverage block from
 the facts of each launch and decides --require-coverage; there is no Python form of the rules.
 Here: the categories of tests/cli/test_cli_coverage.py, the golden recordings through the whole
 pipeline, and random fact sets whose answers are compared with expected answers frozen in

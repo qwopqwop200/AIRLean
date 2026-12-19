@@ -1,5 +1,5 @@
 """The Lean single-thread evaluator (lean/AIRLean/Sem/Eval.lean) on hand-built
-programs with stub primitives: `lake exe evaltest` (lean/EvalTest.lean) prints one `ok NAME` or
+programs with stub primitives: `lake exe airlean-test evaltest` (lean/Cmd/EvalTest.lean) prints one `ok NAME` or
 `FAIL NAME: ...` line per case (loops, phi swaps, calls, recursion depth, allocas, poison and
 undef, budget, scheduler events and their priorities, shared accesses as events, the trace
 hook)."""

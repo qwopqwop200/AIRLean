@@ -20,7 +20,7 @@ import AIRLean.Verdict.Trust
 namespace AIRLean.Cmd.VerdictCheck
 
 /-!
-`lake exe verdictcheck`: the verdict rules of `AIRLean.Verdict` for
+`lake exe airlean-bin verdictcheck`: the verdict rules of `AIRLean.Verdict` for
 `airlean/verdict.py`. Input: one JSON object per line, `{"op": ..., ...}`; output: one JSON
 object per line, in order (`{"error": ...}` for a request it cannot read). Lines are read as
 Python's `json.loads` reads them, `NaN` and `Infinity` included (`AIRLean.Verdict.JsonLax`).

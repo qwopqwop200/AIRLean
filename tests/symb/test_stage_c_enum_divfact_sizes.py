@@ -1,4 +1,4 @@
-"""J4: Stage C signed/affine enum bounds, ceil-div DivFact, aliased buffers & symbolic tgmem,
+"""Stage C signed/affine enum bounds, ceil-div DivFact, aliased buffers & symbolic tgmem,
 and SAT query caching."""
 from __future__ import annotations
 

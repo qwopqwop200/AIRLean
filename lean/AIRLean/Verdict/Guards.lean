@@ -6,7 +6,7 @@ import AIRLean.Api.ApiRules
 # Tier guards, the preview gate and known-bug labels
 
 The rules of `airlean/findings.py` (docs/findings.md, "Tier guards", "Preview gate",
-"Known-bug labels") as Lean functions over a finding record. `lake exe verdictcheck` evaluates
+"Known-bug labels") as Lean functions over a finding record. `lake exe airlean-bin verdictcheck` evaluates
 them for `findings.guard_tiers`, `findings.gate_preview` and `findings.label_known`
 (`airlean/verdict.py`); they are the only form of these rules (the Python forms were removed
 after the two agreed on every test request).

@@ -1,4 +1,4 @@
-"""GPU and unit tests for G7: Stage A chaining resolution of `dispatch_kind == 'indirect'`."""
+"""GPU and unit tests for Stage A chaining resolution of `dispatch_kind == 'indirect'`."""
 from __future__ import annotations
 
 import os

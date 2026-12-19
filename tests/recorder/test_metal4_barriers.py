@@ -1,4 +1,4 @@
-"""Regression tests for E3: stage-exact, intra-encoder position-exact, and visibility-aware
+"""Regression tests for stage-exact, intra-encoder position-exact, and visibility-aware
 Metal 4 barriers and fences in CmdOrder / HazardRules."""
 from __future__ import annotations
 

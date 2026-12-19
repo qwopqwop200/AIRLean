@@ -1,4 +1,4 @@
-"""Tests for #95 (I6): 74 torch special/promote exhaustive ops, unaligned-offset
+"""Tests for 74 torch special/promote exhaustive ops, unaligned-offset
 aliasing probes, new large-stride PyTorch probes, and boundary-rows graduation."""
 import numpy as np
 import pytest

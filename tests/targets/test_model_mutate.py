@@ -1,4 +1,4 @@
-"""Tests for bounded GGUF / safetensors model file mutation campaign (`airlean.fuzz.model_mutate`, L13)."""
+"""Tests for bounded GGUF / safetensors model file mutation campaign (`airlean.fuzz.model_mutate`)."""
 from __future__ import annotations
 
 import json

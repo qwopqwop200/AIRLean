@@ -1,4 +1,4 @@
-"""Tests for E7: cross-dispatch MTLTexture hazards with MTLBarrierScopeTextures and AIR texture modes."""
+"""Tests for cross-dispatch MTLTexture hazards with MTLBarrierScopeTextures and AIR texture modes."""
 from __future__ import annotations
 
 import os

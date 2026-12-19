@@ -1,7 +1,7 @@
 """Static AIR lint: atomic<float> compare-exchange loops decided by a float comparison (BUGS.md N11).
 
 Lean finds them (verdictcheck `lint`, lean/AIRLean/Verdict/Lint.lean), pinned to frozen Lean
-answers in tests/fixtures/lean_answers/air_lint.json (E11)."""
+answers in tests/fixtures/lean_answers/air_lint.json."""
 import json
 from pathlib import Path
 

@@ -1,4 +1,4 @@
-"""Tests for exact non-statistical random-op invariants (#59 / C7)."""
+"""Tests for exact non-statistical random-op invariants."""
 from __future__ import annotations
 
 import numpy as np

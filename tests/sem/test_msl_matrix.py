@@ -1,4 +1,4 @@
-"""Tests for MSL version and SDK compile matrix (8-6 / B15)."""
+"""Tests for MSL version and SDK compile matrix."""
 from __future__ import annotations
 
 import struct

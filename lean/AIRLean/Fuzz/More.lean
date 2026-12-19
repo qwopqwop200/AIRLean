@@ -9,7 +9,7 @@ import AIRLean.Bounds.Fuzz
 The ops `Fuzz.Check` had no reference for, each with the exact value of one output element and
 the bound of the fuzzer's check of that op (Python names in each definition; the formulas are
 the definitions of `Bounds/Fuzz.lean` the fuzzer evaluates through `bounds_gen.py`). `checkAll` decides
-them and falls back to `Fuzz.Check.check`; `lake exe fuzzcheck` answers with it.
+them and falls back to `Fuzz.Check.check`; `lake exe airlean-bin fuzzcheck` answers with it.
 
 * exact ops (`judgeExact`, `tolerance.cmp_exact`: NaN equals NaN, the sign of zero is ignored, a
   subnormal of a flushing format is 0): `scatter_reduce`, `m_scatter_set`, the backward of

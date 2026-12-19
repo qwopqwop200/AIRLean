@@ -9,7 +9,7 @@ import AIRLean.IR.DataDep
 namespace AIRLean.Cmd.CoverageCheck
 
 /-!
-`lake exe coveragecheck`: the coverage claims of a run for
+`lake exe airlean-bin coveragecheck`: the coverage claims of a run for
 `airlean/covcheck.py`. Input: one JSON object per line; output: one JSON object per line, in
 order (`{"error": ...}` for a request it cannot read).
 

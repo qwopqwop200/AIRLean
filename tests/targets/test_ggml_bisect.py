@@ -1,4 +1,4 @@
-"""Tests for ggml CPU (-ngl 0) vs Metal layer and per-op bisection (#62 / B13)."""
+"""Tests for ggml CPU (-ngl 0) vs Metal layer and per-op bisection."""
 from __future__ import annotations
 
 import numpy as np

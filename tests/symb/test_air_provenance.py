@@ -1,4 +1,4 @@
-"""Tests for Lean AIR provenance binding in witness certificates (D2 / #72)."""
+"""Tests for Lean AIR provenance binding in witness certificates."""
 from __future__ import annotations
 
 import hashlib

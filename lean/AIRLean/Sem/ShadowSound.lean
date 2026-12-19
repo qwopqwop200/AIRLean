@@ -8,7 +8,7 @@ Extends `Sem.MonitorSound` from scalar shadows (`Sh`) to vector and aggregate sh
 
 * **Exact-bits predicate (`Shd.allBitsExact`)**: every scalar leaf of a shadow tree has exact
   bits (`Sh.bitsExact`). Clean shadows have exact bits (`shd_clean_bitsExact`), summaries reflect
-  leaf exactness (`shd_summary_bitsExact`), raising and approximating destroy exact bits on every
+  leaf exactness (`shd_summary_bitsExact`), raising and approximating clear exact bits on every
   leaf (`shd_map_not_bitsExact`, `shd_raise_not_bitsExact`, `shd_approx_not_bitsExact`), and
   element-wise joins, `markNew`, `opSh` and `freezeSh` preserve exact bits only from exact inputs
   (`shd_join_bitsExact`, `markNew_bitsExact`, `opSh_bitsExact`, `freezeSh_bitsExact`).
@@ -334,7 +334,7 @@ theorem shd_map_allInexact {f : Sh → Sh} (hf : ∀ x, (f x).bitsExact = false)
       simp only [Shd.many.sizeOf_spec]; omega
     simpa using shd_map_allInexact hf xs[i]
 
-/-- Mapping an always-inexact scalar transform destroys `allBitsExact` on any non-empty tree. -/
+/-- Mapping an always-inexact scalar transform clears `allBitsExact` on any non-empty tree. -/
 theorem shd_map_not_bitsExact {f : Sh → Sh} (hf : ∀ x, (f x).bitsExact = false) :
     ∀ {s : Shd}, s.nonEmpty = true → (s.map f).allBitsExact = false
   | .one x, _ => by unfold Shd.map; simp [hf x]

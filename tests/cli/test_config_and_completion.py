@@ -1,4 +1,4 @@
-"""K6: `.airlean.toml` monorepo upward discovery, `--config`/`--no-config`,
+"""`.airlean.toml` monorepo upward discovery, `--config`/`--no-config`,
 `[kernel]`/`[stream]` section wiring, and `airlean completion {bash,zsh,fish}`."""
 from __future__ import annotations
 

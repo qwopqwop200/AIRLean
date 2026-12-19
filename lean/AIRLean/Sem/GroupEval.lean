@@ -503,7 +503,7 @@ def writeBackF (th : Th P) (expAt : Val) (old : ByteArray) (k : FKind) (line : N
 
 /-- A float compare-exchange (`air.atomic.*.cmpxchg.*.f<w>`) whose expected value `e` was read
 from private or shared memory at `expAt`: it writes `nv` when the old value's bits equal `e`
-(bitwise comparison, MEASURED on M4 Pro `research/probes/atomics.py` `float_cmpxchg`: `+0` != `-0`,
+(bitwise comparison, MEASURED on M4 Pro `eval/research/probes/atomics.py` `float_cmpxchg`: `+0` != `-0`,
 identical NaN bit patterns match, distinct NaN payloads fail, denormals are not flushed); on
 failure the old value is written back to `expAt`. -/
 def casFY (th : Th P) (k : FKind) (l : Loc) (e nv : UInt64) (expAt : Val) (ord : IR.Ordering)

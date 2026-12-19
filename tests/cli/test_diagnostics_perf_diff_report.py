@@ -1,5 +1,5 @@
-"""I12: Safe non-tiered operational diagnostics, factual `airlean perf diff`, and separate
-non-tiered section in Markdown/HTML reports with zero impact on tiers or exit codes."""
+"""Safe non-tiered operational diagnostics, factual `airlean perf diff`, and separate
+non-tiered section in Markdown/HTML reports without changing tiers or exit codes."""
 from __future__ import annotations
 
 import json

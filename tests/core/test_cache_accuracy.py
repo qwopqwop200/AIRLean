@@ -1,4 +1,4 @@
-"""Regression tests for G5: cache.py cross-run hit rate, dylib/linked invalidation,
+"""Regression tests for cache.py cross-run hit rate, dylib/linked invalidation,
 zero-decompression Blob keying, split ctx_a/ctx_b, chained Stage B caching, and preserving
 gres for triage_suspects / cross_oracle_disagreements on Stage A cache hits."""
 from __future__ import annotations

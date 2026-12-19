@@ -10,7 +10,7 @@
 * floor, ceil, trunc, rint, round, sign, step, fdim, fmod, ldexp, precise rsqrt and sqrt (fp32,
   half) on all pairs of edge values: bit-exact (round and sign give +0 for a zero result, round
   and fp32 ldexp return a NaN as it is, fp32 ldexp flushes, fmod has its own denormal and zero
-  rules: sem/intrinsics.py `_fmod`, `_ldexp`).
+  rules: tests/sem_ref/intrinsics.py `_fmod`, `_ldexp`).
 * fma (fp32 up to the overflow threshold, half) and llvm.fmuladd.bf16 (an fp32 fma rounded to
   bfloat); simdgroup_matrix multiply_accumulate for float, half and bfloat results and half or
   bfloat inputs, with denormals.

@@ -1,5 +1,5 @@
-"""Regression tests for H5: selective GPU readback, readonly copy-on-write Chained weights,
-MTLBuffer pool with zero-contamination guarantee, batched QUIET drain, and zero-copy blob_dir IPC."""
+"""Regression tests for selective GPU readback, readonly copy-on-write Chained weights,
+MTLBuffer pool with buffer reset/isolation, batched QUIET drain, and zero-copy blob_dir IPC."""
 from __future__ import annotations
 
 import os

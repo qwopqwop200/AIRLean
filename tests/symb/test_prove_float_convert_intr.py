@@ -1,4 +1,4 @@
-"""Tests for J5: exact-width Prove float terms, llvm.lifetime.*, fptosi/fptoui,
+"""Tests for exact-width Prove float terms, llvm.lifetime.*, fptosi/fptoui,
 air.convert[.sat].*, and exact scalar float & integer intrinsics."""
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Regression tests for G4: honoring tg_extra_time adaptive sampling budget and
+"""Regression tests for honoring tg_extra_time adaptive sampling budget and
 sampling 2D/3D edge midpoints and penultimate threadgroups."""
 from __future__ import annotations
 
