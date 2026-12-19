@@ -185,5 +185,5 @@ def test_triage_state_dependent_promotes_via_call_order(tmp_path: Path, monkeypa
 
 
 def test_cli_accepts_call_order_oracle():
-    args = cli.build_parser().parse_args(["fuzz", "--lib", "mlx", "--oracle", "call-order"])
+    args = cli.build_parser().parse_args(["dev", "fuzz", "--lib", "mlx", "--oracle", "call-order"])
     assert args.oracle == "call-order"

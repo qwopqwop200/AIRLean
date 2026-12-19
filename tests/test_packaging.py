@@ -108,8 +108,10 @@ def test_wheel_holds_every_package_file(tmp_path):
         assert [n for n in t.getnames() if "/tests/" in n] == []
     (whl,) = (tmp_path / "dist").glob("airlean-*.whl")
     names = set(zipfile.ZipFile(whl).namelist())
-    package = {f for f in files if f.startswith("airlean/")}
+    dev_prefixes = ("airlean/fuzz/", "airlean/targets/", "airlean/hunt/", "airlean/repro/", "airlean/workloads/")
+    package = {f for f in files if f.startswith("airlean/") and not f.startswith(dev_prefixes)}
     assert package - names == set()
+    assert not any(n.startswith(dev_prefixes) for n in names)
     info = next(n.split("/")[0] for n in names if n.endswith(".dist-info/METADATA"))
     assert {f"{info}/licenses/LICENSE", f"{info}/licenses/NOTICE"} <= names
     assert {n for n in names if not n.startswith(("airlean/", info))} == set()

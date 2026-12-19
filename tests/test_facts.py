@@ -41,7 +41,7 @@ def _ledger(tmp_path, monkeypatch):
 def test_facts_sheet_of_a_fake_row(tmp_path, monkeypatch):
     _ledger(tmp_path, monkeypatch)
     out = tmp_path / "facts" / "z.md"
-    assert cli.main(["facts", "Z1", "Z2", "--out", str(out)]) == 0
+    assert cli.main(["dev", "facts", "Z1", "Z2", "--out", str(out)]) == 0
     text = out.read_text()
     assert text.startswith("# Facts: Z1, Z2\n") and "- gpu: Apple M4 Pro" in text and "- macos: 27.2" in text
     assert "| Library (versions checked) | MLX **0.32.5** |" in text and "| section | A |" in text
@@ -57,5 +57,5 @@ def test_facts_sheet_of_a_fake_row(tmp_path, monkeypatch):
 
 def test_facts_unknown_id_is_a_usage_error(tmp_path, monkeypatch, capsys):
     _ledger(tmp_path, monkeypatch)
-    assert cli.main(["facts", "Z1", "Z9"]) == 2
+    assert cli.main(["dev", "facts", "Z1", "Z9"]) == 2
     assert "not a BUGS.md id: Z9" in capsys.readouterr().err

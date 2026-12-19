@@ -34,17 +34,8 @@ Commands:
 Always name the interpreter: `airlean check -- .venv/bin/python my_script.py`, not
 `airlean check my_script.py`. `-c CODE` instead of `-- ...` runs a line of Python.
 
-Developer commands (AIRLean's own testing and bug hunting):
-  suite           record / analyse a library's own test files
-  regress         known-bug regression
-  fuzz            API fuzzer (GPU against a reference)
-  fuzz-model      model-level mutation fuzzer (random-weight models)
-  fuzzsan         fuzzer edge cases under the analysis stages
-  upstream-check  does MLX HEAD still behave the same?
-  repro           user-level repros of found bugs (known|candidates)
-  versions        a triage repro under several venvs: reproduced, not, cannot run
-  facts           a facts sheet (no prose) for a group of BUGS.md rows
-  hunt            new library releases: fetch builds, verify fixes, bisect, diff, report
+Developer commands (source checkout only — `airlean dev --help`):
+  dev      suite|regress|fuzz|fuzz-model|fuzzsan|upstream-check|repro|versions|facts|hunt
 
 `airlean COMMAND --help` shows a command's options.
 
@@ -78,9 +69,10 @@ import traceback
 from pathlib import Path
 
 from . import config, doctor, output, paths
-from .covcheck import TENSOR_OPS, below_claim
+from .covcheck import below_claim
 from .dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
 from .findings import DOCS, advice, group_findings, kernel_family, known_line, root_cause
+from .htmlreport import COVERAGE_HINTS
 from .output import finding_fingerprint
 from .errors import (FAIL_ON, FINDINGS, OK, TOOL, UNTRUSTED, USAGE, Interrupted, RunStatus, ToolError, UsageError,
                      exit_code)
@@ -270,21 +262,15 @@ def _launches(xs) -> str:
     return f"{len(xs)} ({ex}{', ...' if len(xs) > 3 else ''})"
 
 
-#: One-line remediation per `not analysed` category (lean/AIRLean/Coverage/Rules.lean;
-#: docs/usage.md#troubleshooting). Plain text (no backticks: shown in terminal and code blocks).
-COVERAGE_HINTS = {
-    APPLE_CODE: "check --live-validation checks it in a second run, --apple-air evaluates it (findings stay SUSPECT)",
-    TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean fuzz covers them",
-    "buffer too large": "exceeds the evaluator's buffer size cap; GPU validation still checks the replay",
-    "unsupported construct": "see not_analysed in --json for the construct per kernel",
-    "no AIR": "install Xcode and run xcodebuild -downloadComponent MetalToolchain, or run airlean doctor",
-    "interpreter error": "see not_analysed in --json for the error per kernel (--debug prints the traceback)",
-    "interpreter off (--no-sem)": "drop --no-sem to run the Lean evaluator",
-    "interrupted": "run airlean analyze on the kept recording to finish",
-    "budget": "increase or remove --budget to analyse the remaining launches",
-    "filtered": "drop --kernel, --skip-kernel, --max-per-kernel or marks to analyse all launches",
-    "code unchanged since the baseline": "drop --changed-since to analyse unchanged kernels too",
-}
+def write_json(target: str, doc, *, stream=None, indent: int = 1) -> None:
+    """Write `doc` as formatted JSON to `stream` (default stdout) when `target == '-'`, else `Path(target)`."""
+    payload = json.dumps(doc, indent=indent) + "\n"
+    if target == "-":
+        (stream or sys.stdout).write(payload)
+    else:
+        p = Path(target)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(payload, encoding="utf-8")
 
 
 def coverage_lines(c) -> list:
@@ -986,11 +972,8 @@ def cmd_stream(a) -> int:
     )
     fail_on = getattr(a, "fail_on", FAIL_ON)
     doc = res.to_dict(fail_on=fail_on)
-    if a.json == "-":
-        getattr(a, "json_to", sys.stdout).write(json.dumps(doc, indent=2) + "\n")
-    elif a.json:
-        Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.json).write_text(json.dumps(doc, indent=2) + "\n")
+    if a.json:
+        write_json(a.json, doc, stream=getattr(a, "json_to", None), indent=2)
     else:
         print(
             f"stream: {res.segments_analysed} segment(s) analysed, "
@@ -1015,11 +998,8 @@ def cmd_perf(a) -> int:
         if len(a.rest) != 2:
             raise UsageError("usage: airlean perf diff OLD.perf.jsonl NEW.perf.jsonl [--json]")
         res = perf.diff(a.rest[0], a.rest[1])
-        if a.json == "-":
-            getattr(a, "json_to", sys.stdout).write(json.dumps(res, indent=2) + "\n")
-        elif a.json:
-            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-            Path(a.json).write_text(json.dumps(res, indent=2) + "\n")
+        if a.json:
+            write_json(a.json, res, stream=getattr(a, "json_to", None), indent=2)
         else:
             for ln in perf.format_diff(res, a.rest[0], a.rest[1]):
                 print(ln)
@@ -1047,17 +1027,12 @@ def cmd_diagnose(a) -> int:
     cmp = existing_recording(a.compare) if a.compare else None
     diags = diagnostics.diagnose_recording(rec, compare_to=cmp)
     if a.json:
-        payload = json.dumps({
+        write_json(a.json, {
             "schema": "airlean-diagnostics",
             "schema_version": 1,
             "tiered": False,
             "diagnostics": [d.to_dict() for d in diags],
-        }, indent=2) + "\n"
-        if a.json == "-":
-            getattr(a, "json_to", sys.stdout).write(payload)
-        else:
-            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-            Path(a.json).write_text(payload)
+        }, stream=getattr(a, "json_to", None), indent=2)
     else:
         print(diagnostics.format_diagnostics(diags))
     return 0
@@ -1274,14 +1249,7 @@ def cmd_diff(a) -> int:
     code = diffmod.diff_exit_code(res, fail_on=a.fail_on, fail_on_coverage_drop=a.fail_on_coverage_drop)
     res["exit_code"] = code
     if a.json:
-        payload = json.dumps(res, indent=1) + "\n"
-        if a.json == "-":
-            out = getattr(a, "json_to", sys.stdout)
-            out.write(payload)
-        else:
-            p = Path(a.json)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(payload, encoding="utf-8")
+        write_json(a.json, res, stream=getattr(a, "json_to", None), indent=1)
     md_out = getattr(a, "markdown", None)
     if md_out:
         md_text = diffmod.format_diff_markdown(res, old_label=a.old, new_label=a.new)
@@ -1314,13 +1282,7 @@ def cmd_kernel(a) -> int:
         )
         doc = res.to_dict()
         if a.json:
-            payload = json.dumps(doc, indent=2) + "\n"
-            if a.json == "-":
-                getattr(a, "json_to", sys.stdout).write(payload)
-            else:
-                p = Path(a.json)
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(payload, encoding="utf-8")
+            write_json(a.json, doc, stream=getattr(a, "json_to", None), indent=2)
         else:
             print(res.summary())
         return 0 if not res.failed else 1
@@ -1344,14 +1306,7 @@ def cmd_kernel(a) -> int:
             sem_time_limit=a.sem_time_limit,
         )
         doc = {"schema": "airlean-kernel-batch", "schema_version": 1, "results": res}
-        payload = json.dumps(doc, indent=1) + "\n"
-        if a.json == "-":
-            getattr(a, "json_to", sys.stdout).write(payload)
-        elif a.json:
-            Path(a.json).parent.mkdir(parents=True, exist_ok=True)
-            Path(a.json).write_text(payload, encoding="utf-8")
-        else:
-            sys.stdout.write(payload)
+        write_json(a.json or "-", doc, stream=getattr(a, "json_to", None) if a.json == "-" else sys.stdout, indent=1)
         codes = {r["exit_code"] for r in res}
         for code in (FINDINGS, TOOL, USAGE, UNTRUSTED):
             if code in codes:
@@ -1389,13 +1344,7 @@ def cmd_kernel(a) -> int:
             math_mode=math_mode, fp32_math=fp32_math, compile_flags=compile_flags,
         )
         if a.json:
-            payload = json.dumps({"file": str(fp), "kernels": items}, indent=2) + "\n"
-            if a.json == "-":
-                getattr(a, "json_to", sys.stdout).write(payload)
-            else:
-                p = Path(a.json)
-                p.parent.mkdir(parents=True, exist_ok=True)
-                p.write_text(payload, encoding="utf-8")
+            write_json(a.json, {"file": str(fp), "kernels": items}, stream=getattr(a, "json_to", None), indent=2)
         else:
             sys.stdout.write(kernel.format_kernel_list(items))
         return 0
@@ -1635,13 +1584,7 @@ def cmd_doctor(a) -> int:
     if getattr(a, "json", None):
         checks, code = doctor.collect(with_probes=a.probes)
         doc = doctor.to_document(checks, code)
-        payload = json.dumps(doc, indent=1) + "\n"
-        if a.json == "-":
-            getattr(a, "json_to", sys.stdout).write(payload)
-        else:
-            p = Path(a.json)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(payload, encoding="utf-8")
+        write_json(a.json, doc, stream=getattr(a, "json_to", None), indent=1)
         return code
     return doctor.run(with_probes=a.probes)
 
@@ -2243,13 +2186,7 @@ def cmd_osv_check(a) -> int:
             versions[lib] = ver
     res = osv.check_versions(versions=versions)
     if a.json:
-        text = json.dumps(res, indent=2) + "\n"
-        if a.json == "-":
-            getattr(a, "json_to", sys.stdout).write(text)
-        else:
-            p = Path(a.json)
-            p.parent.mkdir(parents=True, exist_ok=True)
-            p.write_text(text, encoding="utf-8")
+        write_json(a.json, res, stream=getattr(a, "json_to", None), indent=2)
     else:
         print(osv.format_check_text(res))
     if a.fail_on_match and res["matches"]:
@@ -2268,15 +2205,21 @@ def generate_completion(shell: str, parser: argparse.ArgumentParser | None = Non
     """Generate shell completion script (`bash`, `zsh`, or `fish`) from `build_parser()`."""
     p = parser or build_parser()
     sub_action = next(x for x in p._actions if isinstance(x, argparse._SubParsersAction))
-    sub_names = sorted(k for k in sub_action.choices if k != "analyse")
+    sub_names = sorted(k for k in sub_action.choices if k not in ("analyse", "dev"))
     sub_opts: dict[str, list[str]] = {}
     for name in sub_names:
         sp = sub_action.choices[name]
+        nested = next((x for x in sp._actions if isinstance(x, argparse._SubParsersAction)), None)
+        nested_names = sorted(nested.choices) if nested else []
         opts = sorted({
             opt for act in sp._actions for opt in act.option_strings
             if opt.startswith("--") and opt != "--help"
+        } | {
+            opt for nsp in (nested.choices.values() if nested else ())
+            for act in nsp._actions for opt in act.option_strings
+            if opt.startswith("--") and opt != "--help"
         })
-        sub_opts[name] = opts
+        sub_opts[name] = nested_names + opts
     top_opts = sorted({
         opt for act in p._actions for opt in act.option_strings
         if opt.startswith("--")
@@ -2453,8 +2396,6 @@ def build_parser() -> argparse.ArgumentParser:
     vf.add_argument("certs", nargs="+", metavar="CERT.json")
     vf.add_argument("--recording", metavar="REC.jsonl",
                     help="the recording (default: the path the certificate names)")
-    vf.add_argument("--no-gpu", action="store_true",
-                    help="no effect, kept for compatibility: Lean replays without the GPU")
     vf.add_argument("--max-bytes", type=int, default=None, metavar="N",
                     help="override airlean-check's memory limit in bytes (default 256 MiB)")
     vf.add_argument("--max-steps", type=int, default=None, metavar="N",
@@ -2679,8 +2620,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="also write a PR-comment Markdown summary to FILE")
     df.add_argument("--max-baseline-age", type=int, default=30, metavar="DAYS",
                     help="warn when A.json is older than DAYS days (default 30; 0 disables)")
-    df.add_argument("--json", metavar="FILE",
-                    help="write the diff as JSON (- for stdout, with any other output on stderr)")
+    df.add_argument("--json", nargs="?", const="-", default=None, metavar="FILE",
+                    help="write the diff as JSON to FILE (or stdout when omitted or '-')")
     df.set_defaults(fn=cmd_diff)
 
     ov = sub.add_parser("osv", description="public known-bug feed in OSV 1.6.0 schema and offline version check")
@@ -2780,7 +2721,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="write the explanation as JSON (docs/schema/explain-v1.json); default stdout (-)")
     ex.set_defaults(fn=_explain)
 
-    su = sub.add_parser("suite", description="record / analyse a library's own test suite")
+    dv = sub.add_parser("dev", description="developer and bug-hunting commands (source checkout only)")
+    dvsub = dv.add_subparsers(dest="dev_cmd", required=True, metavar="COMMAND")
+
+    su = dvsub.add_parser("suite", description="record / analyse a library's own test suite")
     ssub = su.add_subparsers(dest="suite_cmd", required=True, metavar="ACTION")
     sr = ssub.add_parser("record", description="record test files (one process each)")
     sr.add_argument("lib", choices=["mlx", "torch"])
@@ -2801,7 +2745,7 @@ def build_parser() -> argparse.ArgumentParser:
     sa.add_argument("--sem-time-limit", type=float, default=60)
     sa.set_defaults(fn=cmd_suite_analyze)
 
-    rg = sub.add_parser("regress", description="known-bug regression: record and analyse workloads with "
+    rg = dvsub.add_parser("regress", description="known-bug regression: record and analyse workloads with "
                                         "bugs fixed upstream")
     rg.add_argument("--lib", default="all", choices=["mlx", "torch", "all"])
     rg.add_argument("--only", action="append", metavar="NAME", help="workload name (repeatable)")
@@ -2814,7 +2758,7 @@ def build_parser() -> argparse.ArgumentParser:
     rg.add_argument("--sem-time-limit", type=float, default=180)
     rg.set_defaults(fn=cmd_regress)
 
-    fz = sub.add_parser("fuzz", description="API-level differential fuzzer (GPU vs float64 reference)")
+    fz = dvsub.add_parser("fuzz", description="API-level differential fuzzer (GPU vs float64 reference)")
     fz.add_argument("--lib", required=False, default=None, choices=["mlx", "torch", "candle"])
     fz.add_argument("--ops", default="", help="comma-separated op names or families")
     fz.add_argument("--budget-minutes", type=float, default=10)
@@ -2845,7 +2789,7 @@ def build_parser() -> argparse.ArgumentParser:
     _preview(fz)
     fz.set_defaults(fn=cmd_fuzz)
 
-    fm = sub.add_parser("fuzz-model", description="generate and test mutated SafeTensors / GGUF model "
+    fm = dvsub.add_parser("fuzz-model", description="generate and test mutated SafeTensors / GGUF model "
                                                   "headers against a loader (airlean.fuzz.model_mutate)")
     fm.add_argument("--format", dest="model_format", choices=("safetensors", "gguf", "both"), default="both")
     fm.add_argument("--out", default=None, help="output directory for mutated models and recordings")
@@ -2855,7 +2799,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="optional loader command (uses {model} placeholder or appends model path)")
     fm.set_defaults(fn=cmd_fuzz_model)
 
-    fs = sub.add_parser("fuzzsan", description="fuzzer edge cases recorded and analysed by both stages")
+    fs = dvsub.add_parser("fuzzsan", description="fuzzer edge cases recorded and analysed by both stages")
     fs.add_argument("--lib", required=True, choices=["mlx", "torch"])
     fs.add_argument("--python", default=None)
     fs.add_argument("--ops", default="")
@@ -2866,20 +2810,20 @@ def build_parser() -> argparse.ArgumentParser:
     _stage_opts(fs)
     fs.set_defaults(fn=cmd_fuzzsan)
 
-    uc = sub.add_parser("upstream-check", description="replay a snippet's MLX dispatches with the installed "
+    uc = dvsub.add_parser("upstream-check", description="replay a snippet's MLX dispatches with the installed "
                                                "and HEAD kernels and compare outputs")
     uc.add_argument("snippet")
     uc.add_argument("--head-air", default=None, help="HEAD AIR folder (default out/cache/air/mlx-head/ll)")
     uc.add_argument("--python", default=None)
     uc.set_defaults(fn=cmd_upstream_check)
 
-    rp = sub.add_parser("repro", description="user-level reproductions of found bugs (fresh processes)")
+    rp = dvsub.add_parser("repro", description="user-level reproductions of found bugs (fresh processes)")
     rp.add_argument("which", choices=["known", "candidates"],
                     help="known: BUGS.md section B; candidates: section A (--mlx PY --torch PY)")
     rp.add_argument("args", nargs=argparse.REMAINDER)
     rp.set_defaults(fn=cmd_repro)
 
-    vr = sub.add_parser("versions", description="run a triage repro under several venvs, one at a time, "
+    vr = dvsub.add_parser("versions", description="run a triage repro under several venvs, one at a time, "
                                                 "and print whether each reproduced the bug, did not or "
                                                 "could not run; exit 4 when a run timed out or exited "
                                                 "outside the repro contract, else 0")
@@ -2890,14 +2834,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="stop a run after SECONDS (default 1800)")
     vr.set_defaults(fn=cmd_versions)
 
-    fa = sub.add_parser("facts", description="write a facts sheet for one report group of BUGS.md rows: "
+    fa = dvsub.add_parser("facts", description="write a facts sheet for one report group of BUGS.md rows: "
                                              "the machine, each row's fields, its repro and the runs saved "
                                              "by `airlean versions` (Markdown, facts only)")
     fa.add_argument("ids", nargs="+", metavar="ID", help="BUGS.md ids of the group, such as N80 N81")
     fa.add_argument("--out", metavar="FILE", help="write the sheet to FILE (default: stdout)")
     fa.set_defaults(fn=cmd_facts)
 
-    hu = sub.add_parser("hunt", description="AIRLean on new library releases (docs/usage.md, hunting): "
+    hu = dvsub.add_parser("hunt", description="AIRLean on new library releases (docs/developer.md): "
                                             "immutable builds, fix verification, bisection, version differential")
     hsub = hu.add_subparsers(dest="hunt_cmd", required=True)
     h = hsub.add_parser("fetch", description="install one immutable venv (or native ggml build) per "
@@ -2942,19 +2886,28 @@ def build_parser() -> argparse.ArgumentParser:
     h.add_argument("--timeout", type=_seconds, default=1800.0, metavar="SECONDS", help="per repro run")
     h.add_argument("--seeds", type=int, default=2)
     hsub.add_parser("report", description="write the private HTML report out/results/hunt/index.html")
-    for q in hsub.choices.values():
-        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
-                       help="print the traceback of an AIRLean error")
-        q.set_defaults(usage_parser=q)
+    hu.set_defaults(fn=cmd_hunt)
     comp = sub.add_parser("completion", description="print shell completion script for bash, zsh, or fish")
     comp.add_argument("shell", choices=("bash", "zsh", "fish"), help="target shell")
     comp.set_defaults(fn=cmd_completion)
 
-    hu.set_defaults(fn=cmd_hunt)
-    for q in {id(q): q for q in [p, *sub.choices.values(), *ssub.choices.values(), *ovsub.choices.values()]}.values():
+    seen_parsers: dict[int, argparse.ArgumentParser] = {}
+
+    def _walk_parsers(q: argparse.ArgumentParser) -> None:
+        if id(q) in seen_parsers:
+            return
+        seen_parsers[id(q)] = q
+        for act in q._actions:
+            if isinstance(act, argparse._SubParsersAction):
+                for child in act.choices.values():
+                    _walk_parsers(child)
+
+    _walk_parsers(p)
+    for q in seen_parsers.values():
         # accepted before or after the command; SUPPRESS keeps a subcommand from resetting it
-        q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
-                       help="print the traceback of an AIRLean error")
+        if "--debug" not in q._option_string_actions:
+            q.add_argument("--debug", action="store_true", default=argparse.SUPPRESS,
+                           help="print the traceback of an AIRLean error")
         q.set_defaults(usage_parser=q)      # the innermost wins: its usage for an unknown option
     p.commands = list(sub.choices)
     return p
@@ -2979,37 +2932,6 @@ def _typos(p, argv: list) -> argparse.Namespace:
     return a
 
 
-def _deprecated_keep(argv: list) -> list:
-    """`check --keep REC.jsonl` (the output path, before `--out`) is `check --out REC.jsonl
-    --keep`, with a warning. Only options before the program's command are looked at."""
-    cmd = None
-    skip_next = False
-    for w in argv:
-        if skip_next:
-            skip_next = False
-            continue
-        if w in ("--config",):
-            skip_next = True
-            continue
-        if w.startswith("-"):
-            continue
-        cmd = w
-        break
-    if cmd != "check":
-        return argv
-    out = list(argv)
-    for i, w in enumerate(out):
-        if w in ("--", "-c", "--code"):
-            break
-        path = w[len("--keep="):] if w.startswith("--keep=") else out[i + 1] if (
-            w == "--keep" and i + 1 < len(out)) else None
-        if path is not None and path.endswith(".jsonl"):
-            print(f"airlean: `--keep {path}` is deprecated: use `--out {path} --keep`", file=sys.stderr)
-            out[i:i + (1 if "=" in w else 2)] = ["--out", path, "--keep"]
-            break
-    return out
-
-
 #: printed once per run with --apple-air
 APPLE_AIR_NOTICE = ("airlean: --apple-air disassembles Apple's metallibs on this machine; the macOS licence "
                     "(/Library/Documentation/License.lpdf, \"No Reverse Engineering\") restricts that except as "
@@ -3018,7 +2940,7 @@ APPLE_AIR_NOTICE = ("airlean: --apple-air disassembles Apple's metallibs on this
 
 def main(argv=None) -> int:
     p = build_parser()
-    argv = _deprecated_keep(list(sys.argv[1:] if argv is None else argv))
+    argv = list(sys.argv[1:] if argv is None else argv)
     a = None
     # the one place that maps errors to exit codes (airlean.errors, docs/exit-codes.md); one
     # line per error, the traceback only with --debug. argparse exits 2 itself.
@@ -3046,11 +2968,19 @@ def main(argv=None) -> int:
         if len(to_stdout) > 1:
             raise UsageError(f"only one output can go to stdout: {', '.join(to_stdout)} (give a FILE)")
         with interrupts_stop_the_run():
-            if not to_stdout:
-                return a.fn(a)
-            a.json_to = sys.stdout      # that output alone; every other line to stderr
-            with contextlib.redirect_stdout(sys.stderr):
-                return a.fn(a)
+            try:
+                if not to_stdout:
+                    return a.fn(a)
+                a.json_to = sys.stdout      # that output alone; every other line to stderr
+                with contextlib.redirect_stdout(sys.stderr):
+                    return a.fn(a)
+            except ModuleNotFoundError as e:
+                if getattr(a, "sub", None) == "dev":
+                    raise UsageError(
+                        f"`airlean dev {getattr(a, 'dev_cmd', '')}` requires a source checkout "
+                        f"(dev packages are not bundled in the wheel: {e})"
+                    ) from None
+                raise
     except UsageError as e:
         err, msg, code = e, f"error: {e}", USAGE
     except ToolError as e:

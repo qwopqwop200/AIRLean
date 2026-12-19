@@ -1,9 +1,10 @@
 # Developer and bug-hunting commands
 
 The commands on this page serve AIRLean's own testing, regression checking and bug hunting. They
-require a source checkout and are not part of the stable command line
-([compat.md](compat.md#not-part-of-the-contract)). For end-user commands (`check`, `record`,
-`analyze`, CI integration and environment variables), see [usage.md](usage.md).
+live under `airlean dev <command>` (e.g. `airlean dev fuzz`, `airlean dev hunt`, `airlean dev suite`),
+require a source checkout (dev packages are not bundled in the PyPI wheel), and are not part of the
+stable command line ([compat.md](compat.md#not-part-of-the-contract)). For end-user commands
+(`check`, `record`, `analyze`, CI integration and environment variables), see [usage.md](usage.md).
 
 - [Running a library's own test suite](#running-a-librarys-own-test-suite)
 - [Known-bug regression and fixed-kernel comparison](#known-bug-regression-and-fixed-kernel-comparison)

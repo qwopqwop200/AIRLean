@@ -19,10 +19,11 @@ from .pipeline import APPLE_CODE
 
 _SRC_LINE = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)$")
 
-#: One-line remediation hints per `not_analysed` category (matches `cli.COVERAGE_HINTS`).
+#: One-line remediation hints per `not_analysed` category (lean/AIRLean/Coverage/Rules.lean;
+#: docs/usage.md#troubleshooting). Shared by `cli.py` and `htmlreport.py`.
 COVERAGE_HINTS: dict[str, str] = {
     APPLE_CODE: "check --live-validation checks it in a second run, --apple-air evaluates it (findings stay SUSPECT)",
-    TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean fuzz covers them",
+    TENSOR_OPS: "outside the evaluator's preview models; GPU validation does not check tensor ops; airlean dev fuzz covers them",
     "buffer too large": "exceeds the evaluator's buffer size cap; GPU validation still checks the replay",
     "unsupported construct": "see not_analysed in --json for the construct per kernel",
     "no AIR": "install Xcode and run xcodebuild -downloadComponent MetalToolchain, or run airlean doctor",

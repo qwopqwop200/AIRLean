@@ -2,7 +2,7 @@
 docs/usage.md, "Repro bundles".
 
 The bundle:
-  run.py       replays the launch with PyObjC alone (a copy of airlean/repro/bundle_run.py) and
+  run.py       replays the launch with PyObjC alone (a copy of airlean/bundle_run.py) and
                follows the repro exit contract: 1 reproduced, 0 not reproduced, 2 cannot run
   launch.json  the kernel, its code, the launch geometry, the bytes arguments, the buffers and
                their bindings, the checks run.py runs, and what the export saw
@@ -38,7 +38,7 @@ from typing import Optional
 from .dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch
 from .errors import ToolError, UsageError
 
-RUN = Path(__file__).parent / "repro" / "bundle_run.py"
+RUN = Path(__file__).parent / "bundle_run.py"
 MAX_STEPS = 16              # run.py runs the minimiser may spend
 SEM_TIME_LIMIT = 60.0       # interpreter seconds per run of the launch
 RUN_TIMEOUT = 1800          # seconds for one run.py --observe

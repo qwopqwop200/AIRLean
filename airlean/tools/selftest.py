@@ -144,7 +144,11 @@ def run_wheel(full: bool = False, share: bool = False) -> int:
 
 def run_conformance(*, run_gpu: bool = True) -> int:
     """Run the WGSL/MSL conformance suite (`airlean.fuzz.conformance`) and report pass/fail."""
-    from airlean.fuzz.conformance import run_conformance_suite
+    try:
+        from airlean.fuzz.conformance import run_conformance_suite
+    except ModuleNotFoundError:
+        from airlean.errors import UsageError
+        raise UsageError("`selftest --conformance` requires a source checkout (dev fuzzer packages are not bundled in the wheel)")
     results = run_conformance_suite(run_gpu=run_gpu)
     failed = 0
     for r in results:

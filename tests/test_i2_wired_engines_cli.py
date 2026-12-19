@@ -36,7 +36,7 @@ def test_1_directed_shapes_cli(tmp_path):
     )
     rec.write_text(d.to_json() + "\n")
     out_dir = tmp_path / "out"
-    rc = cli.main(["fuzz", "--directed-shapes", str(rec), "--out", str(out_dir)])
+    rc = cli.main(["dev", "fuzz", "--directed-shapes", str(rec), "--out", str(out_dir)])
     assert rc == 0
     summary = json.loads((out_dir / "directed_shapes_directed_shapes.json").read_text())
     assert len(summary["proposals"]) >= 1
@@ -44,7 +44,7 @@ def test_1_directed_shapes_cli(tmp_path):
 
 def test_2_fuzz_model_cli(tmp_path, capsys):
     out_dir = tmp_path / "models"
-    rc = cli.main(["fuzz-model", "--format", "both", "--out", str(out_dir), "--json"])
+    rc = cli.main(["dev", "fuzz-model", "--format", "both", "--out", str(out_dir), "--json"])
     assert rc == 0
     payload = json.loads(capsys.readouterr().out)
     fmts = {c["format"] for c in payload["cases"]}
@@ -77,7 +77,7 @@ def test_4_selftest_conformance_cli(capsys):
 def test_5_layout_mismatch_cli(tmp_path):
     pytest.importorskip("mlx")
     out_dir = tmp_path / "layout"
-    rc = cli.main(["fuzz", "--lib", "mlx", "--oracle", "layout-mismatch",
+    rc = cli.main(["dev", "fuzz", "--lib", "mlx", "--oracle", "layout-mismatch",
                    "--ops", "neg,abs", "--out", str(out_dir)])
     assert rc == 0
     summary = json.loads((out_dir / "layout_mismatch_mlx_layout_mismatch.json").read_text())
@@ -88,7 +88,7 @@ def test_5_layout_mismatch_cli(tmp_path):
 def test_6_fused_optim_cli(tmp_path):
     pytest.importorskip("torch")
     out_dir = tmp_path / "optim"
-    rc = cli.main(["fuzz", "--lib", "torch", "--oracle", "fused-optim",
+    rc = cli.main(["dev", "fuzz", "--lib", "torch", "--oracle", "fused-optim",
                    "--ops", "sgd", "--out", str(out_dir)])
     assert rc == 0
     summary = json.loads((out_dir / "fused_optim_torch_fused_optim.json").read_text())
@@ -99,7 +99,7 @@ def test_6_fused_optim_cli(tmp_path):
 def test_7_random_ops_cli(tmp_path):
     pytest.importorskip("mlx")
     out_dir = tmp_path / "rand"
-    rc = cli.main(["fuzz", "--lib", "mlx", "--oracle", "random-ops", "--out", str(out_dir)])
+    rc = cli.main(["dev", "fuzz", "--lib", "mlx", "--oracle", "random-ops", "--out", str(out_dir)])
     assert rc == 0
     summary = json.loads((out_dir / "random_ops_mlx_random_ops.json").read_text())
     assert summary["checks"] >= 1 and summary["violations"] == []

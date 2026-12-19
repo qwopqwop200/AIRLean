@@ -18,29 +18,14 @@ exit 4).
 """
 from __future__ import annotations
 
-import struct
-
 import numpy as np
 
 from .. import leanexe
-from ..errors import ToolError
+from ..fuzzwire import MAX_VALUES, hx, hxs, ints, run  # noqa: F401
 from . import dtypes as D
 from .core import logical_inputs
 
 MAX_ELEMS = 6          # failing elements checked per finding
-MAX_VALUES = 1 << 18   # input values per element (larger elements are not checked)
-
-
-def hx(v) -> str:
-    return struct.pack(">d", float(v)).hex()
-
-
-def hxs(a) -> str:
-    return ",".join(hx(v) for v in np.asarray(a, np.float64).reshape(-1))
-
-
-def ints(a) -> str:
-    return ",".join(str(int(v)) for v in np.asarray(a).reshape(-1))
 
 
 def vals(a, d) -> str:
@@ -527,33 +512,6 @@ def requests(spec, case, outputs, refs, m, cpu=None) -> list:
         tok.update(fields)
         lines.append(" ".join(f"{k}={v}" for k, v in tok.items()))
     return lines
-
-
-def run(lines: list) -> list:
-    """Answers of fuzzcheck to the request lines: dicts (verdict, why, lo, hi, bound, and cpu,
-    the verdict on the CPU's value, when the request has one)."""
-    if not lines:
-        return []
-    out = []
-    try:
-        for line in leanexe.run("fuzzcheck", lines, timeout=600):
-            head, _, why = line.partition(" why=")
-            t = head.split()
-            if t[1] not in ("confirmed", "within", "unchecked"):
-                raise ValueError(f"answer {line[:200]!r}")
-            d = {"verdict": t[1], "why": why}
-            for kv in t[2:]:
-                k, _, v = kv.partition("=")
-                if k == "cpu":
-                    if v not in ("confirmed", "within", "unchecked"):
-                        raise ValueError(f"answer {line[:200]!r}")
-                    d[k] = v
-                else:
-                    d[k] = struct.unpack(">d", bytes.fromhex(v))[0]
-            out.append(d)
-    except (OSError, leanexe.LeanError, ValueError, IndexError, struct.error) as e:
-        raise ToolError(f"fuzzcheck failed ({type(e).__name__}: {e})") from None
-    return out
 
 
 def decide(spec, case, outputs, refs, m, cpu=None) -> tuple:

@@ -137,9 +137,7 @@ frozen copy in `tests/contracts/`, so a breaking change fails before it merges. 
 change only at a release, and only by addition. JSON outputs without a frozen schema in
 `docs/schema/` (`airlean perf`, `airlean kernel --spec` batch summaries, witness certificates (`--witness DIR`),
 `airlean prove --json`, and `airlean rec pack` manifests) are provisional in `1.0` and may gain or
-reshape keys in `1.x`. The legacy positional form `airlean check --keep REC.jsonl` (replaced by
-`--out REC.jsonl --keep`) prints a deprecation warning, remains accepted through `1.x`, and is
-scheduled for removal in `2.0.0`.
+reshape keys in `1.x`.
 
 ### Compatible changes
 
@@ -184,8 +182,7 @@ contract and may change in a minor release.
 
 A command, flag, key, name or parameter that is to go is first deprecated: it keeps working
 for at least one minor release, and the release notes say what replaces it. A deprecated flag
-prints one line on stderr, such as
-``airlean: `--keep PATH` is deprecated: use `--out PATH --keep` ``; a deprecated Python name
+prints one line on stderr naming its replacement; a deprecated Python name
 raises `DeprecationWarning`; a deprecated key of the findings document says "deprecated" in its
 schema description and is still written. Removal comes with the next major version.
 

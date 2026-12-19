@@ -203,9 +203,9 @@ def test_write_meta_repro_is_valid_python(tmp_path):
 
 def test_cli_accepts_oracle():
     from airlean import cli
-    a = cli.build_parser().parse_args(["fuzz", "--lib", "torch", "--oracle", "metamorphic"])
+    a = cli.build_parser().parse_args(["dev", "fuzz", "--lib", "torch", "--oracle", "metamorphic"])
     assert a.oracle == "metamorphic"
-    assert cli.build_parser().parse_args(["fuzz", "--lib", "mlx"]).oracle == "diff"
+    assert cli.build_parser().parse_args(["dev", "fuzz", "--lib", "mlx"]).oracle == "diff"
 
 
 def test_mlx_negative_batch_stride_signature():
