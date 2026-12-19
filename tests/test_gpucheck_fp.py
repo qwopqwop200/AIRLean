@@ -12,8 +12,10 @@ from airlean import gpucheck
 from airlean.dispatch import CONFIRMED, SUSPECT, BufferBinding, Dispatch
 from airlean.gpu import runner
 
+import leandiff
+
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
-NO_ATOMICS_LL = str(Path(__file__).parent / "data" / "leandiff" / "k-13b8c9c1b9" / "kernel.ll")
+NO_ATOMICS_LL = str(leandiff.corpus_dir() / "k-13b8c9c1b9" / "kernel.ll")
 
 
 def _disp(kernel="k", seq=0, source="//", fixups=(), buffers=None):
@@ -244,7 +246,6 @@ def test_lean_applies_the_fixups_the_interpreter_applies(kernel):
     """verdictcheck `fixups` (lean/AIRLean/Verdict/Fixups.lean, gpucheck.applied_fixups) against
     the interpreter's rule (machine.applied_fixups of holder_type): every holder kind, a binding
     the kernel does not declare and a fixup without an index."""
-    from pathlib import Path
 
     from air_ref.parse import load_kernel
     from airlean.pipeline import ll_for_dispatch

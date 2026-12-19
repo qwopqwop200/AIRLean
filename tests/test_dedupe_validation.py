@@ -5,8 +5,10 @@ from airlean.dispatch import Dispatch, Finding
 from airlean.gpucheck import _parse_validation
 from airlean.pipeline import code_id, launch_signature, tag_code
 
+import leandiff
+
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
-NO_ATOMICS_LL = str(Path(__file__).parent / "data" / "leandiff" / "k-13b8c9c1b9" / "kernel.ll")
+NO_ATOMICS_LL = str(leandiff.corpus_dir() / "k-13b8c9c1b9" / "kernel.ll")
 
 
 def _d(src):
@@ -41,7 +43,6 @@ def test_every_message_of_the_corpus_maps_to_its_kind():
     """tests/fixtures/validation_messages.json: real messages (source given per entry), each
     with the one finding kind stage A gives it. Only a parsed invalid load/store is OOB."""
     import json
-    from pathlib import Path
 
     from airlean.gpucheck import validation_kinds
     corpus = json.loads((Path(__file__).parent / "fixtures" / "validation_messages.json").read_text())

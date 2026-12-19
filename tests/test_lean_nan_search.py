@@ -23,7 +23,7 @@ from test_precision import HDR, LOAD, LOOP, MD, STORE
 from test_sem_ir import DL
 from air_ref import air_file
 
-CASES = Path(__file__).parent / "data" / "leandiff"
+CASES = leandiff.corpus_dir()
 DECLS = """
 declare float @air.sqrt.f32(float)
 declare float @air.log.f32(float)

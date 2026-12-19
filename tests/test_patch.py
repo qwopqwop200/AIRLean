@@ -105,13 +105,13 @@ kernel void p(device float* out [[buffer(0)]], const device float* in [[buffer(1
 def test_gep_sizes_are_the_interpreters():
     """Lean's allocation size of every GEP's source element type in the committed AIR (the
     leandiff cases) equals the interpreter layout's; a line without a GEP gives None."""
-    from pathlib import Path
 
     from air_ref.ast import Unsupported
     from air_ref.parse import parse_module
     from sem_ref.layout import Layout
+    import leandiff
     n = 0
-    for ll in sorted(Path(__file__).parent.glob("data/leandiff/*/kernel.ll")):
+    for ll in sorted(leandiff.corpus_dir().glob("*/kernel.ll")):
         try:
             mod = parse_module(ll.read_text(), str(ll))
         except Unsupported:
