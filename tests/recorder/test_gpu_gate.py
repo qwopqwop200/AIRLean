@@ -10,9 +10,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from airlean import leanexe, loadwait
 from airlean.dev import bench
 from airlean.dispatch import CONFIRMED, DEFINITE, Dispatch, Finding
+from airlean.engine import loadwait
+from airlean.lean import exe as leanexe
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "scripts"
 
@@ -94,7 +95,7 @@ def test_gate_max_load_is_the_limit_of_its_case_processes(monkeypatch):
 
 def test_gate_cases_and_snapshots_match():
     """Every gate case has one snapshot and every snapshot a case, in tests/golden/gpu/ and the
-    bug folders' gate/ (airlean.bugdb): with the private root both include its bugs, without it
+    bug folders' gate/ (airlean.engine.bugdb): with the private root both include its bugs, without it
     neither does. Optional-venv snapshots (candle, tinygrad) are permitted when present."""
     gate = _script("gpu_gate")
     snaps = [p.stem for d in gate.snapshot_dirs() for p in d.glob("*.json")]

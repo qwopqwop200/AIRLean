@@ -456,7 +456,7 @@ and `--math FILE` for measured transcendental math tables.
 ### Where cases come from
 
 `AIRLEAN_LEANDIFF=DIR` makes every `run_dispatch` call of a pytest run (both
-`sem_ref.run_dispatch` in `tests/sem_ref/machine.py` and `airlean.leanstageb.run_dispatch`) export its launch into `DIR`
+`sem_ref.run_dispatch` in `tests/sem_ref/machine.py` and `airlean.lean.stageb.run_dispatch`) export its launch into `DIR`
 (`tests/conftest.py` wraps both with `leandiff.capture_all`; without the variable nothing
 changes). `collect` uses it on:
 

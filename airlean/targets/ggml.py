@@ -30,7 +30,7 @@ hardened-runtime signed (`codesign -dv`: local builds and the GitHub macOS arm64
 ad-hoc / linker-signed).
 
 ggml embeds its Metal source and compiles it at runtime with MTLMathModeFast and fast fp32
-functions (recorded in Dispatch.compile_options; airlean.pipeline.compile_flags_for_options
+functions (recorded in Dispatch.compile_options; airlean.engine.pipeline.compile_flags_for_options
 maps them to -ffast-math -fmetal-math-mode=fast -fmetal-math-fp32-functions=fast). Numerical
 results of fast-math kernels are therefore not bugs; memory-safety findings (out-of-bounds,
 races, uninitialised reads reaching memory) still are.

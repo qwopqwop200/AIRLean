@@ -24,7 +24,7 @@ import subprocess
 import sys
 import time
 
-from airlean import loadwait
+from airlean.engine import loadwait
 from airlean.errors import TOOL, RunStatus, ToolError, check_names
 from airlean.paths import REPO, results
 
@@ -52,7 +52,7 @@ def child_env() -> dict:
 
 def result_child(cmd: list, *, timeout: float) -> tuple:
     """`cmd` (a `python -m module ...` run that prints one `RESULT <json>` line) in a fresh process
-    at nice 20, once the 1-minute load is at most $AIRLEAN_MAX_LOAD (airlean.loadwait; waiting up
+    at nice 20, once the 1-minute load is at most $AIRLEAN_MAX_LOAD (airlean.engine.loadwait; waiting up
     to an hour). Returns (the RESULT dict or None, the return code or "timeout", the stderr tail)."""
     loadwait.wait(poll=15, deadline=time.time() + 3600)
     try:   # setpriority, not /usr/bin/nice: a SIP binary would drop a recorder's DYLD_INSERT_LIBRARIES
@@ -144,7 +144,7 @@ def crash_triage(py, cur, out, tag, preview=False, hung=0.0):
            "mismatch": {"kind": "crash"}, "dtype": "", "hits": 1, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
            "repro": f"{py} -m airlean.fuzz.runner --lib {lib} --replay {op} {seed} --dev gpu --oracle {oracle}"}
     Triage._label_known(rec, _known_dead(py, lib, op, seed, oracle, "hang" if hung else "crash"))
-    from airlean import observed
+    from airlean.lean import observed
     observed.check(rec, "worker-crash", {"gpu": [list(g) for g in gpu], "hung": bool(hung),
                                          "cpu": {"rc": cpu[0], "tail": cpu[1]}})
     with open(os.path.join(out, f"findings{tag}.jsonl"), "a") as f:
@@ -454,10 +454,10 @@ def run_random_ops(
     """Run invariant checks for GPU random-number ops (`airlean.fuzz.random_ops`)."""
     from pathlib import Path
 
-    from airlean import findings as FD
-    from airlean import seal
     from airlean.dispatch import CONFIRMED, SUSPECT, Finding
+    from airlean.engine import findings as FD
     from airlean.fuzz import random_ops
+    from airlean.lean import seal
 
     status = RunStatus()
     out_dir = Path(out or results("fuzz"))
@@ -501,9 +501,9 @@ def run_layout_mismatch(
 
     import numpy as np
 
-    from airlean import findings as FD
-    from airlean import seal
+    from airlean.engine import findings as FD
     from airlean.gpu.noninterference import RecordedOp, RecordedTensor, check_recorded_op
+    from airlean.lean import seal
 
     status = RunStatus()
     out_dir = Path(out or results("fuzz"))

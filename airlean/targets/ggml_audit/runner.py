@@ -29,7 +29,8 @@ import time
 from collections import Counter
 from pathlib import Path
 
-from ... import observed
+from airlean.lean import observed
+
 from ...errors import FINDINGS, OK, TOOL, UNTRUSTED, ToolError, UsageError, check_names
 from . import cases as C
 from .classify import (
@@ -252,7 +253,7 @@ def check_cpu_reference(harness: Path, cases: list, outcomes: list, generic) -> 
 
 
 def _observations(case, generic, rec, rep, again, control) -> dict:
-    """What a confirmed finding rests on (airlean/observed.py, path "ggml"): the harness records of
+    """What a confirmed finding rests on (airlean/lean/observed.py, path "ggml"): the harness records of
     the representative case, its re-run and, for a large-offset case, its control below 2^31.
     Lean reads the locations and whether the case is a large-offset one from the records."""
     tol, rowset = tolerance(case, generic), case.op in ROWSET_OPS

@@ -9,10 +9,10 @@ from pathlib import Path
 
 import pytest
 
-from airlean import verify
 from airlean.analyze import Options, run_pipeline
 from airlean.checks import kernel, prove
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine import verify
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

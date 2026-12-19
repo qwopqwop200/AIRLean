@@ -14,7 +14,9 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .. import analyze, pipeline
+from airlean import analyze
+from airlean.engine import pipeline
+
 from ..dispatch import Dispatch, Finding, load_jsonl
 from ..record import record
 

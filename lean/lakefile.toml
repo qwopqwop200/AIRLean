@@ -1,7 +1,7 @@
 name = "AIRLean"
 version = "1.0.0"
 leanOptions = { autoImplicit = false }
-# the proofs and the production multicall executable (dispatches all 12 airlean.leanexe.EXES)
+# the proofs and the production multicall executable (dispatches all 12 airlean.lean.exe.EXES)
 defaultTargets = ["AIRLean", "airlean-bin"]
 
 [[lean_lib]]

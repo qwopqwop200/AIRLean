@@ -12,7 +12,7 @@ import pytest
 import tables_ref as ref
 from air_ref.ast import Unsupported
 
-from airlean import verdict
+from airlean.lean import verdict
 
 pytestmark = pytest.mark.lean
 GET = ref.GET

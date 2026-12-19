@@ -8,5 +8,5 @@ import functools
 @functools.cache
 def rule_ids() -> dict:
     """id -> basis."""
-    from airlean import verdict
+    from airlean.lean import verdict
     return dict(verdict.decide("the rule ids", {"op": "tables"})["rule_ids"])

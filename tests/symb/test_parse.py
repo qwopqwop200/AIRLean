@@ -643,9 +643,9 @@ def test_recorded_source_naming_a_file_is_compiled_as_text(tmp_path, monkeypatch
     compiled as that literal text; the file is never read (toolchain-free: `metal` is faked)."""
     from pathlib import Path
 
-    from airlean import pipeline
     from airlean.air import compile as C
     from airlean.dispatch import Dispatch
+    from airlean.engine import pipeline
     secret = tmp_path / "secret.metal"
     secret.write_text("kernel void k() {}  // must not be read\n")
     seen = []
@@ -674,7 +674,7 @@ def test_aot_index_only_for_the_recorded_version(tmp_path, installed, index, fou
     built (`airlean setup --mlx-air`) for the version of the package that installed the recorded
     library (its dist-info)."""
     from airlean.dispatch import Dispatch
-    from airlean.pipeline import AirIndex, ll_for_dispatch
+    from airlean.engine.pipeline import AirIndex, ll_for_dispatch
     site = tmp_path / "lib" / "python3.12" / "site-packages"
     (site / "mlx" / "lib").mkdir(parents=True)
     if installed:

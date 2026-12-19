@@ -27,7 +27,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from .. import observed
+from airlean.lean import observed
 
 EXACT_INVARIANTS = ("range", "permutation", "zero-support", "same-seed")
 

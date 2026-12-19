@@ -15,9 +15,12 @@ from test_lean_tensor_replay import EXTRA as TENSOR_EXTRA
 from test_lean_tensor_replay import _body as tensor_body
 from test_sem_ir import STORE, mod
 
-from airlean import findings, leanexe, leanstageb, verdict
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
+from airlean.engine import findings
 from airlean.hazard import apicheck
+from airlean.lean import exe as leanexe
+from airlean.lean import stageb as leanstageb
+from airlean.lean import verdict
 
 pytestmark = pytest.mark.lean
 
@@ -208,8 +211,8 @@ def _case_race_relaxed_flag(tmp_path: Path, positive: bool) -> bool:
 
 
 def _case_race_texture(tmp_path: Path, positive: bool) -> bool:
-    from airlean import leanstageb
     from airlean.air import compile as air_compile
+    from airlean.lean import stageb as leanstageb
     barrier = "    tex.fence();\n    threadgroup_barrier(mem_flags::mem_texture);\n" if not positive else ""
     src = (
         "#include <metal_stdlib>\nusing namespace metal;\n"

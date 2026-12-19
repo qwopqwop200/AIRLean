@@ -44,8 +44,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
 
-from airlean import loadwait
 from airlean.dev.bench import _run, fp_bound, manifest, wilson
+from airlean.engine import loadwait
 from airlean.paths import OUT, REPO
 
 CASES_FILE = REPO / "eval" / "bench" / "hist-cases.tsv"

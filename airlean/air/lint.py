@@ -41,7 +41,7 @@ _ASKED: dict = {}       # sha1 of a module text -> its _lean_lint answer (one qu
 def _lean_lint(text: str, kernel: str = "") -> tuple:
     """verdictcheck's lint findings of a module ((function, line, predicate, cmpxchg line)), each
     DEFINITE (Lint.findings_sound); () when the Lean parser rejects it."""
-    from .. import verdict
+    from airlean.lean import verdict
     key = (hashlib.sha1(text.encode()).hexdigest(), kernel, os.environ.get("AIRLEAN_SEAL_LOG", ""))
     if key not in _ASKED:
         req = {"op": "lint", "text": text}
@@ -89,7 +89,7 @@ def barrier_leads(text: str, kernel=None) -> dict:
     kernel): verdictcheck derives them (`barrier-leads`, lean/AIRLean/Verdict/BarrierLint.lean)
     from the module its own parser reads. ValueError when the Lean parser rejects the module;
     ToolError when verdictcheck is missing, stale or fails."""
-    from .. import verdict
+    from airlean.lean import verdict
     (got,) = verdict.ask([{"op": "barrier-leads", "text": text, "kernel": kernel}])
     if "error" in got:
         raise ValueError(str(got["error"])[:300])
@@ -126,7 +126,7 @@ def sentinel_leads(text: str, kernel=None) -> dict:
     lean/AIRLean/Verdict/SentinelLint.lean) for float max/min reductions seeded with a large finite
     sentinel constant instead of +-inf. Always SUSPECT only; feed leads to
     `airlean.fuzz.sentinel_variant` to confirm via the Lean fuzz gate."""
-    from .. import verdict
+    from airlean.lean import verdict
     (got,) = verdict.ask([{"op": "sentinel-leads", "text": text, "kernel": kernel}])
     if "error" in got:
         raise ValueError(str(got["error"])[:300])

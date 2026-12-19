@@ -12,7 +12,7 @@ from sem_ref import SemOptions, fastdiv, mathtab, run_dispatch
 
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
-from airlean.pipeline import check_launch
+from airlean.engine.pipeline import check_launch
 
 pytestmark = pytest.mark.toolchain
 

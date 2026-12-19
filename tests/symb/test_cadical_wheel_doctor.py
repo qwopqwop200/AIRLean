@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import leanexe
+from airlean.lean import exe as leanexe
 from airlean.tools import doctor
 
 REPO = Path(__file__).resolve().parents[2]

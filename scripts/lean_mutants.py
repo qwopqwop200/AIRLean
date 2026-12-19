@@ -742,7 +742,7 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
         raise ValueError(f"{m.name}: snippet no longer unique in {m.rel_path}")
     lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
     sys.path.insert(0, str(REPO))
-    from airlean import leanexe as _lx
+    from airlean.lean import exe as _lx
     build_target = _lx.host_bin(m.target_exe)
     t0 = time.monotonic()
     built_mutated = False
@@ -798,7 +798,7 @@ def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
     touched_exes: set[str] = set()
     lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
     sys.path.insert(0, str(REPO))
-    from airlean import leanexe as _lx
+    from airlean.lean import exe as _lx
     try:
         for m in selected:
             r = run_mutant(m, py=py, proof_only=proof_only)

@@ -1,9 +1,9 @@
 """Lean decides the verdict rules (docs/lean.md, "Verdict rules").
 
 `verdictcheck` (`airlean-bin`, lean/Cmd/VerdictCheck.lean, lean/AIRLean/Verdict/) evaluates the tier
-guards, the preview gate and the known-bug labels of airlean/findings.py, stage D's decision
+guards, the preview gate and the known-bug labels of airlean/engine/findings.py, stage D's decision
 (airlean/gpu/diffexec.py), stage A's rules (airlean/gpu/check.py), the float-CAS lint
-(airlean/air/lint.py) and the CONFIRMED verdicts from GPU observations (airlean/observed.py):
+(airlean/air/lint.py) and the CONFIRMED verdicts from GPU observations (airlean/lean/observed.py):
 Python collects the observations, sends them as JSON lines and reads one answer per line.
 There is no Python form of these rules: an executable that is not built or is stale, a crash,
 a timeout or an answer that is not JSON is a tool failure (ToolError, exit 4).
@@ -16,8 +16,8 @@ from __future__ import annotations
 import json
 import os
 
-from . import leanexe
-from .errors import ToolError
+from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
 
 DUMP = "AIRLEAN_VERDICT_DUMP"
 

@@ -24,8 +24,8 @@ import struct
 import tempfile
 from pathlib import Path
 
-from . import leanexe
-from .errors import ToolError
+from airlean.errors import ToolError
+from airlean.lean import exe as leanexe
 
 _D = struct.Struct("<d")
 _Q = struct.Struct("<Q")
@@ -70,8 +70,10 @@ def observe(ll, d, mode: str, tgs="auto", *, bits: int | None = None,
     up by Lean (lean/AIRLean/Rec/FinderCase.lean). NotRun when the evaluator cannot take the
     launch (a sparse buffer among them) or gives no answer within time_limit seconds; ToolError
     when leaneval is not built and current or crashed."""
-    from . import leanstageb, monitorlean, sampling
-    from .runopts import SemOptions
+    from airlean.engine import sampling
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean import monitor as monitorlean
+    from airlean.lean import stageb as leanstageb
     leanexe.require("leaneval", f"the {mode} search")
     opt = SemOptions(time_limit=time_limit, tg_extra_time=0.0)
     notes = []

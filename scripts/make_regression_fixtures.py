@@ -36,8 +36,8 @@ sys.path.insert(0, str(REPO))
 
 from airlean.air.compile import compile_ll_to_metallib, compile_metal, ll_from_metallib  # noqa: E402
 from airlean.dispatch import Dispatch  # noqa: E402
+from airlean.engine.pipeline import AirIndex  # noqa: E402
 from airlean.paths import find_recording, mlx_air_dir  # noqa: E402
-from airlean.pipeline import AirIndex  # noqa: E402
 
 FX = REPO / "tests" / "fixtures" / "regress"
 TORCH_SRC = FX / "src" / "torch_int8pack"

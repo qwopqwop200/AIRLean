@@ -318,8 +318,8 @@ def test_torch_conv3d_mpp_bit_exact(tmp_path):
     from air_ref.parse import load_kernel
     from sem_ref import run_dispatch
 
+    from airlean.engine.pipeline import ll_for_dispatch
     from airlean.gpu import runner
-    from airlean.pipeline import ll_for_dispatch
     from airlean.record.recorder import record
     ds = [d for d in record(TORCH_CONV3D, tmp_path / "c.jsonl", python=str(TORCH215))
           if d.kernel.startswith("conv3d_mpp")]

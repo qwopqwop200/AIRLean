@@ -17,7 +17,8 @@ setup --lean`); so does an answer that cannot be read. A finding Lean cannot dec
 it cannot trust) is SUSPECT, with a note."""
 from __future__ import annotations
 
-from .. import leanexe
+from airlean.lean import exe as leanexe
+
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT, tier_rank
 from ..errors import ToolError
 from .bindings import kernel_air, line

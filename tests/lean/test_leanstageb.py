@@ -1,4 +1,4 @@
-"""Stage B on the Lean finder (airlean/leanstageb.py) gives the interpreter's findings, message
+"""Stage B on the Lean finder (airlean/lean/stageb.py) gives the interpreter's findings, message
 and details included, or leaves the launch not analysed with Lean's reason. Needs `lake`
 (marker lean)."""
 from __future__ import annotations
@@ -9,8 +9,8 @@ from air_ref import air_file
 from sem_ref import run_dispatch
 from test_sem_ir import APPROX_UNINIT, GEP_OOB_BY_UNINIT, OOB_ARM, PART_INIT, PART_USE, SDIV_UNINIT, STORE, mod
 
-from airlean import leanstageb
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 

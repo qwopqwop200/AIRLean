@@ -74,8 +74,9 @@ from dataclasses import dataclass, field, replace
 
 import numpy as np
 
+from airlean.lean import observed
+
 from .. import dispatch as DP
-from .. import observed
 from ..errors import ToolError
 from . import dtypes as D
 from . import gen as G
@@ -1532,7 +1533,7 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print):
     t_end = time.time() + budget_s
     n = 0
     last_prog = 0
-    from airlean import seal
+    from airlean.lean import seal
 
     from .runner import finalize_fuzz_record
     with seal.ensure_session() as (seal_log, _owned):

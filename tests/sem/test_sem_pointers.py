@@ -316,7 +316,7 @@ def test_pointer_that_leaves_its_array_and_comes_back(ll):
     """`tg + a + i - b` with a = b = 64: the intermediate pointer is past the end of tg (an
     inbounds GEP out of bounds: UB in LLVM IR), the access is in bounds. SUSPECT, and the
     message and advice say what it is, not "bound the index"."""
-    from airlean.findings import advice
+    from airlean.engine.findings import advice
     src = np.arange(N, dtype=np.float32)
     d = Dispatch(kernel="gep_roundtrip", dispatch_kind="threads", grid=(N, 1, 1),
                  threads_per_threadgroup=(N, 1, 1),

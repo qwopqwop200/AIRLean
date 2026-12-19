@@ -1,5 +1,5 @@
 """The taint monitor's case built by Lean from the launch (lean/AIRLean/Rec/Case.lean, `monitorcheck
---case` on airlean/monitorlean.py's launch directory) against the Python reference it replaced: the
+--case` on airlean/lean/monitor.py's launch directory) against the Python reference it replaced: the
 interpreter's setup (`Machine.setup`) exported by `leandiff._case` with `aliasing`. Field by field,
 the files byte for byte (but for the 8 bytes of a stored pointer, which monitorcheck rewrites, and
 the name of a store without a buffer id, which names the interpreter's allocation id); a launch one
@@ -54,8 +54,8 @@ from test_sem_pointers import (  # noqa: F401
     test_window_of_another_binding_of_the_same_buffer_stays_exact,
 )
 
-from airlean import monitorlean
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
+from airlean.lean import monitor as monitorlean
 
 CASES = Path(__file__).resolve().parents[1] / "data" / "leandiff"
 pytestmark = [pytest.mark.lean]
@@ -152,7 +152,7 @@ def compare_setups(monkeypatch, tmp_path, request):
     # the Lean finder sets the launch up in Lean: stage B runs in the interpreter, whose setup
     # is the reference
     from sem_ref import run_dispatch_ll
-    monkeypatch.setattr("airlean.leanstageb.run_dispatch", run_dispatch_ll)   # the interpreter's
+    monkeypatch.setattr("airlean.lean.stageb.run_dispatch", run_dispatch_ll)   # the interpreter's
 
     def spy(M):
         setup(M)

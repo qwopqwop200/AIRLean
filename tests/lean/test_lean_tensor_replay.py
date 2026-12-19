@@ -18,8 +18,10 @@ from test_sem_conv import _st as conv_st
 from test_sem_ir import mod
 from test_sem_tensor import EXTRA, _body
 
-from airlean import analyze, leanstageb, verify
+from airlean import analyze
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, load_jsonl
+from airlean.engine import verify
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 

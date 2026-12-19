@@ -12,10 +12,10 @@ from air_ref.parse import load_kernel
 from sem_ref import run_dispatch as sem_run
 from test_leanstageb import _view
 
-from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dev import coverage
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 
@@ -139,7 +139,7 @@ kernel void ms_samples_oob(
     assert _view(got_b) == _view(want_b)
 
     # Full pipeline verifies the DEFINITE finding with airlean-check
-    from airlean.pipeline import analyze_dispatch
+    from airlean.engine.pipeline import analyze_dispatch
 
     d_bug = Dispatch(
         kernel="ms_samples_oob",

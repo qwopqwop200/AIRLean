@@ -5,12 +5,12 @@ import struct
 
 import pytest
 
-from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.checks import controllability
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
+from airlean.engine.runopts import SemOptions
+from airlean.lean import stageb as leanstageb
 from airlean.report import output
-from airlean.runopts import SemOptions
 
 pytestmark = pytest.mark.toolchain
 
@@ -168,7 +168,7 @@ def test_candidate_probes_order_low_bytes_first_and_label_oob_caches_probes(monk
     from types import SimpleNamespace
 
     from airlean.dispatch import Finding
-    from airlean.runopts import SemResult
+    from airlean.engine.runopts import SemResult
 
     d = Dispatch(
         kernel="k",

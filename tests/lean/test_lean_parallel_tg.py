@@ -9,11 +9,12 @@ import pytest
 from air_ref import air_file
 from test_sem_ir import STORE, mod
 
-from airlean import leanexe, leanstageb
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine.runopts import SemOptions
 from airlean.errors import ToolError
 from airlean.hazard.access import run_access
-from airlean.runopts import SemOptions
+from airlean.lean import exe as leanexe
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 
@@ -243,7 +244,8 @@ def test_dynamic_core_redistribution_allocates_spare_cores():
 def test_16384_threadgroups_every_threadgroup_analysed(monkeypatch):
     """A 16,384-threadgroup grid (4x past the old 4096 cap) reaches 'every threadgroup
     analysed with exact inputs: 1' within the time limit, and finds an OOB at TG 10,000."""
-    from airlean import analyze, cli, pipeline
+    from airlean import analyze, cli
+    from airlean.engine import pipeline
     n_tgs = 16384
     ll_clean = air_file(mod(DISJOINT_CLEAN))
     d_clean = _launch(n_tgs=n_tgs, tpt=1)

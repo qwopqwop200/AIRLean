@@ -3,7 +3,7 @@ import Lean.Data.Json
 /-!
 # Python's view of JSON values
 
-The verdict rules of `airlean/findings.py`, `airlean/gpu/diffexec.py` and `airlean/gpu/check.py` read
+The verdict rules of `airlean/engine/findings.py`, `airlean/gpu/diffexec.py` and `airlean/gpu/check.py` read
 findings whose `details` are a Python `dict` of any values, through Python's own semantics:
 truthiness, `is True`, `==` across `int`/`float`/`bool`, `str()` and `repr()` in messages,
 `str.startswith`, `in`, `str.split()` and `fnmatch.fnmatchcase`. `verdictcheck` gets those

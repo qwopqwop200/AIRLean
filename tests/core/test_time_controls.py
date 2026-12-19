@@ -12,9 +12,10 @@ import pytest
 from air_ref import air_file
 from sem_ref import SemOptions
 
-from airlean import analyze, cli, pipeline
+from airlean import analyze, cli
 from airlean.analyze import Options, per_kernel, selected
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch
+from airlean.engine import pipeline
 
 
 def _opts(*args):

@@ -65,16 +65,16 @@ from air_ref.ast import (
     ZeroInit,
 )
 
-from airlean import sampling
 from airlean.dispatch import DEFINITE, SUSPECT, Finding
-from airlean.findtext import HB_WEAK as _HB_WEAK
-from airlean.findtext import SAME_AREAD as _SAME_AREAD
-from airlean.findtext import SYNC_TAINT_NOTE as _SYNC_TAINT_NOTE
-from airlean.findtext import UNUSED_READ_NOTE as _UNUSED_READ_NOTE
-from airlean.findtext import WW_FULL as _WW_FULL
-from airlean.findtext import same_sg_msg
+from airlean.engine import sampling
+from airlean.engine.runopts import BUFFER_MAX, FILLS, PAGE, SPARSE_FROM, SemOptions, SemResult  # noqa: F401 (re-exported)
 from airlean.hazard.assumptions import SIMD_WIDTH as SIMD
-from airlean.runopts import BUFFER_MAX, FILLS, PAGE, SPARSE_FROM, SemOptions, SemResult  # noqa: F401 (re-exported)
+from airlean.lean.findtext import HB_WEAK as _HB_WEAK
+from airlean.lean.findtext import SAME_AREAD as _SAME_AREAD
+from airlean.lean.findtext import SYNC_TAINT_NOTE as _SYNC_TAINT_NOTE
+from airlean.lean.findtext import UNUSED_READ_NOTE as _UNUSED_READ_NOTE
+from airlean.lean.findtext import WW_FULL as _WW_FULL
+from airlean.lean.findtext import same_sg_msg
 
 from . import fp, tensorops, texture
 from .compile import CBlock, FnCompiler, sext
@@ -3743,5 +3743,5 @@ def _fill_unit(fill, type_name, size):
 
 def _multi_fill(module, d, res, max_steps, seed, opt, run_once=None):
     """The multi-fill net, `leanstageb.multi_fill`, with the interpreter's run."""
-    from airlean.leanstageb import multi_fill
+    from airlean.lean.stageb import multi_fill
     multi_fill(module, d, res, max_steps, seed, opt, run_once=run_once or _run_once)

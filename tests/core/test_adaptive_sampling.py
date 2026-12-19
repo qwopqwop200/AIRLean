@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import pytest
 
-from airlean import leanstageb, sampling
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
-from airlean.pipeline import ll_for_dispatch
-from airlean.runopts import SemOptions
+from airlean.engine import sampling
+from airlean.engine.pipeline import ll_for_dispatch
+from airlean.engine.runopts import SemOptions
+from airlean.lean import stageb as leanstageb
 
 PENULT_SRC = r"""
 #include <metal_stdlib>

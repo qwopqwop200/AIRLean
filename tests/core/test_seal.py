@@ -1,4 +1,4 @@
-"""Verdict seal log (AIRLEAN_SEAL_LOG, lean/AIRLean/Verdict/Seal.lean, airlean/seal.py).
+"""Verdict seal log (AIRLEAN_SEAL_LOG, lean/AIRLean/Verdict/Seal.lean, airlean/lean/seal.py).
 
 Every Lean decider appends a decision record to AIRLEAN_SEAL_LOG whenever it emits a
 CONFIRMED or DEFINITE verdict. At the end of analyze.run_pipeline, verdictcheck
@@ -13,12 +13,13 @@ from pathlib import Path
 import pytest
 from forged import fault
 
-from airlean import analyze, cli, seal, verdict
+from airlean import analyze, cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
 from airlean.errors import TOOL, ToolError
 from airlean.hazard import apicheck
 from airlean.hazard import lean as hlean
 from airlean.hazard.trace import Op, Trace
+from airlean.lean import seal, verdict
 
 
 def _minimal_dispatch(kernel: str = "k") -> Dispatch:
@@ -190,7 +191,7 @@ def test_c2_aircheck_never_seals_confirmed_and_apicheck_binds_validation_kernel(
     import os
     import subprocess
 
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
 
     # 1. apicheck validation binds concrete kernel "bad_k" (rejects forged "other_k")
     with seal.session() as log:
@@ -317,9 +318,9 @@ def test_seal_hardening_one_to_one_triage_fill_and_env_binding(tmp_path):
 
 def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
     """Non-pipeline dict helpers enforce both Lean verdict sealing and hardware build gating."""
-    from airlean import findings as FD
-    from airlean import monitorlean
+    from airlean.engine import findings as FD
     from airlean.gpu import mathtab
+    from airlean.lean import monitor as monitorlean
 
     # 1. Unsealed CONFIRMED dict record raises ToolError
     log = tmp_path / "empty.jsonl"
@@ -356,8 +357,8 @@ def test_non_pipeline_dict_seal_and_hw_gate(tmp_path, monkeypatch):
 
 def test_fuzz_finalize_record_seals_and_gates_hardware(tmp_path, monkeypatch):
     """Fuzz runner/exhaustive/call_order/metamorphic/boundary findings go through hwGate + Lean seal."""
-    from airlean import observed
     from airlean.fuzz import runner
+    from airlean.lean import observed
     from airlean.tools import doctor
 
     # 1. On a tested build, a verdictcheck-confirmed fuzz record passes finalize_fuzz_record

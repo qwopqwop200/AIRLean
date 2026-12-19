@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from airlean import verdict
+from airlean.lean import verdict
 
 pytestmark = pytest.mark.lean
 TESTS = Path(__file__).parents[1]

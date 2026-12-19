@@ -27,7 +27,7 @@ def air_facts(ll, kernel: str, fcs=None) -> dict | None:
 
 
 def _key(d: Dispatch) -> tuple:
-    from ..pipeline import code_id
+    from airlean.engine.pipeline import code_id
     return code_id(d), d.kernel, json.dumps(d.function_constants or {}, sort_keys=True, default=str)
 
 
@@ -38,7 +38,7 @@ def air_path(d: Dispatch) -> str | None:
     key = _key(d)
     if key not in _PATHS:
         try:
-            from ..pipeline import ll_for_dispatch
+            from airlean.engine.pipeline import ll_for_dispatch
             ll, _how = ll_for_dispatch(d, None)
         except Exception:  # noqa: BLE001 - no AIR: unknown
             ll = None

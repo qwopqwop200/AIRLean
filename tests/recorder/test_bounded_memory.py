@@ -7,9 +7,10 @@ import os
 import pickle
 from pathlib import Path
 
-from airlean import analyze, monitorlean
+from airlean import analyze
 from airlean.dispatch import BufferBinding, ContentStore, DiskBytes, Dispatch, LazyBytes, SharedBytes, stored
 from airlean.gpu import check as gpucheck
+from airlean.lean import monitor as monitorlean
 
 
 def _dispatch_with(data, length: int | None = None, *, valid: bool = True) -> Dispatch:
@@ -68,7 +69,7 @@ def test_write_launch_hardlinks_disk_bytes_and_skips_base64_load(tmp_path: Path)
     tracked = CountingDiskBytes(ref.path, len(ref))
     d = _dispatch_with(tracked, length=len(payload))
 
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     out = tmp_path / "launch"
     monitorlean.write_launch(out, tmp_path / "k.ll", d, [(0, 0, 0)], 1000, 0, SemOptions())
 

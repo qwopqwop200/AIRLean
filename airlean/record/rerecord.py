@@ -12,7 +12,7 @@ from pathlib import Path
 
 from airlean import analyze
 from airlean.dispatch import DEFINITE, SUSPECT
-from airlean.pipeline import apple_origin, cap_apple, code_id, label_owners, launch_signature, tag_code
+from airlean.engine.pipeline import apple_origin, cap_apple, code_id, label_owners, launch_signature, tag_code
 
 
 def generated_suspect_dispatches(res: analyze.Analysis, ds: list) -> dict:
@@ -37,7 +37,7 @@ def rerecord_and_recheck(cmd, res: analyze.Analysis, ds: list, rec_path: str, a,
     """Re-record `cmd` forcing snapshots for generated-byte SUSPECT kernels and re-analyse
     matched exact-input signatures in place on `res`."""
     from airlean import cli
-    from airlean.findings import guard_tiers, label_known
+    from airlean.engine.findings import guard_tiers, label_known
     from airlean.record.recorder import record
 
     targets = generated_suspect_dispatches(res, ds)

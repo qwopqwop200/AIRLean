@@ -15,17 +15,17 @@ from ..paths import OUT
 
 
 def _compile_flags_for_options(opts: dict | None) -> tuple[list[str], str]:
-    from ..pipeline import compile_flags_for_options
+    from airlean.engine.pipeline import compile_flags_for_options
     return compile_flags_for_options(opts)
 
 
 def _under_system(path: str) -> bool:
-    from ..pipeline import _under_system as fn
+    from airlean.engine.pipeline import _under_system as fn
     return fn(path)
 
 
 def apple_air() -> bool:
-    from ..pipeline import apple_air as fn
+    from airlean.engine.pipeline import apple_air as fn
     return fn()
 
 
@@ -54,7 +54,7 @@ def linked_ll_for_dispatch(d: Dispatch, index: Any | None = None,
                            prefer_index: bool = False) -> tuple[Path | None, str]:
     """The AIR file for `d` with visible/linked functions, function tables, and dynamic libraries
     linked in when present. Raises Unsupported if linking fails."""
-    from ..pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     ll, how = ll_for_dispatch(d, index, prefer_index)
     if ll is None:
         return None, how
@@ -629,7 +629,8 @@ def _dylib_metallib(path: str) -> Path:
     when there is none, or with --untrusted (only the recording's libs/ folder may be read)."""
     import struct
 
-    from .. import sandbox
+    from airlean.engine import sandbox
+
     from ..errors import Unsupported
     if sandbox.untrusted():
         raise Unsupported("a dynamic library file is read only without --untrusted")
@@ -728,7 +729,8 @@ def devirtualize(text: str, kernel: str, tables: list) -> tuple:
     calls. Lean rewrites (verdictcheck `devirtualize`, lean/AIRLean/IR/Devirt.lean); Unsupported
     with its reason when it cannot (a recorded entry that is not a function name, a function
     called with two types, a call with no entry set)."""
-    from .. import verdict
+    from airlean.lean import verdict
+
     from ..errors import Unsupported
     a = verdict.decide("the calls through visible function tables",
                        {"op": "devirtualize", "text": text, "kernel": kernel, "tables": tables})
@@ -740,7 +742,8 @@ def devirtualize(text: str, kernel: str, tables: list) -> tuple:
 def _check_called(text: str, called: dict) -> None:
     """Unsupported unless each function a function table call now calls (name -> (return type,
     parameter types)) is defined in `text` with that type (verdictcheck `devirt_check`)."""
-    from .. import verdict
+    from airlean.lean import verdict
+
     from ..errors import Unsupported
     a = verdict.decide("the calls through visible function tables", {
         "op": "devirt_check", "text": text, "called": [[n, ret, ps] for n, (ret, ps) in called.items()]})

@@ -8,7 +8,7 @@ import pytest
 
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.leanstageb import run_dispatch
+from airlean.lean.stageb import run_dispatch
 
 pytestmark = pytest.mark.toolchain
 
@@ -144,8 +144,8 @@ kernel void tex_race_fixed(
 """
     import json
 
-    from airlean import verify
-    from airlean.findings import DEFINITE, SUSPECT
+    from airlean.engine import verify
+    from airlean.engine.findings import DEFINITE, SUSPECT
 
     tex_meta = [{"index": 0, "type": 2, "pixel_format": 125, "width": 8, "height": 1, "depth": 1, "mipmap_levels": 1, "array_length": 1}]
     ll_bug = _compile(tmp_path, "tex_race_buggy", buggy_src)
@@ -286,8 +286,8 @@ kernel void sgbar_inter_sg(
 
     import json
 
-    from airlean import verify
-    from airlean.findings import DEFINITE, SUSPECT
+    from airlean.engine import verify
+    from airlean.engine.findings import DEFINITE, SUSPECT
 
     ll_part = _compile(tmp_path, "sgbar_partial", buggy_partial)
     d_part = _d("sgbar_partial", 32)
@@ -355,7 +355,7 @@ def test_f9_f10_run_pipeline_guards_tiers(tmp_path: Path) -> None:
     """L5: texture race (F9) and simdgroup_barrier divergence (F10) pass full run_pipeline
     guard_tiers and seal verification without errors (and fixed kernels produce 0 findings)."""
     from airlean import analyze
-    from airlean.findings import DEFINITE
+    from airlean.engine.findings import DEFINITE
 
     tex_bug = (
         "#include <metal_stdlib>\nusing namespace metal;\n"

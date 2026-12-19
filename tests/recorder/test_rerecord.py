@@ -170,8 +170,8 @@ def test_a11_rerecord_owner_texture_benign_dismiss_and_monitor_covers(tmp_path, 
     completed leaneval monitored runs at monitorcheck's legacy limits."""
     from types import SimpleNamespace
 
-    from airlean import leanstageb
     from airlean.dispatch import BufferBinding, Dispatch, Finding
+    from airlean.lean import stageb as leanstageb
 
     # 1. rerecord sets owner cleanly via dict mapping (previously passed list -> AttributeError/skipped).
     d_inexact = _disp([0, 1, 2, 3], valid=False, seq=0)

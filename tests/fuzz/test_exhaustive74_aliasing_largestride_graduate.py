@@ -4,11 +4,12 @@ import numpy as np
 import pytest
 from test_fuzz_boundary import OK, WRONG, _fake_child, _sweep
 
-from airlean import findings, observed, verdict
+from airlean.engine import findings
 from airlean.fuzz import aliasing, exhaustive, ops
 from airlean.fuzz import boundary as B
 from airlean.fuzz import gen as G
 from airlean.fuzz import large_stride_torch as LST
+from airlean.lean import observed, verdict
 
 
 def _torch_ops():

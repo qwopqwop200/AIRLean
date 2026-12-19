@@ -13,8 +13,8 @@ from test_sem_conv import UNMODELLED, _case, _dispatch, _st
 from test_sem_ir import mod
 from test_sem_tensor import EXTRA, _body
 
-from airlean import leanstageb
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.lean
 ll = test_sem_conv.ll                           # the compiled convolution2d kernels (a fixture)
@@ -274,7 +274,7 @@ def test_lean_engine_runs_local_tensor_slice_and_data_pointer(tmp_path):
 def test_lean_engine_runs_torch_conv_mpp(tmp_path):
     """PyTorch 2.15 `conv3d_mpp` and `conv1d_mpp_*` kernels (using tensor slices) execute
     completely in the Lean stage B engine without stopping."""
-    from airlean.pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     from airlean.record.recorder import record
     prog = test_sem_conv.TORCH_CONV3D + """
 for C, O, L, K, dt in [(32, 64, 128, 3, torch.float32), (64, 64, 128, 1, torch.float16)]:

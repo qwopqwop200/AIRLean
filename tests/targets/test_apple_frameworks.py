@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from airlean import cache
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, BufferBinding, BytesBinding, Dispatch, Finding
-from airlean.findings import gate_preview, guard_tiers, tier_violation
+from airlean.engine import cache
+from airlean.engine.findings import gate_preview, guard_tiers, tier_violation
+from airlean.engine.pipeline import code_id, launch_signature
 from airlean.gpu import live
-from airlean.pipeline import code_id, launch_signature
 
 KSRC = r"""
 #include <metal_stdlib>
@@ -173,7 +173,7 @@ def test_linked_functions_are_part_of_the_code():
 
 
 def test_apple_linked_functions_need_the_flag(monkeypatch):
-    from airlean.pipeline import APPLE_AIR_ENV
+    from airlean.engine.pipeline import APPLE_AIR_ENV
     monkeypatch.delenv(APPLE_AIR_ENV, raising=False)
     d = _linked(100000, library_path=SYS)
     d.extra["linked_libraries"] = [SYS]
@@ -398,7 +398,7 @@ def test_stage_a_and_b_handle_linked_and_stitched_pipelines(tmp_path, mode):
 
 @pytest.mark.gpu
 def test_launches_of_other_linked_functions_are_not_deduplicated(tmp_path):
-    from airlean.pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
     from airlean.record.recorder import record
     ds = record(program("relinked", 0), tmp_path / "r.jsonl", dedupe_n=1)
     assert [d.extra.get("skipped") for d in ds] == [None, None]

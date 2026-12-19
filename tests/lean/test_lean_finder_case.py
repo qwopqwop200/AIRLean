@@ -1,5 +1,5 @@
 """The Lean finder's case built by Lean from the launch (lean/AIRLean/Rec/FinderCase.lean, `leaneval
---case` on airlean/leanstageb.py's launch directory) against the Python reference it replaced: the
+--case` on airlean/lean/stageb.py's launch directory) against the Python reference it replaced: the
 interpreter's setup (`Machine.setup`) exported by `leandiff._case` with `stored` and a paged
 observer, as stage B, the access-set runs and stage D's reference run made it (the NaN and
 precision searches: an observer that does not page), and `leandiff.setup_facts`. Field by field, the files byte for byte (but
@@ -54,8 +54,8 @@ from test_sem_pointers import (  # noqa: F401
     test_window_of_another_binding_of_the_same_buffer_stays_exact,
 )
 
-from airlean import monitorlean
 from airlean.dispatch import Dispatch
+from airlean.lean import monitor as monitorlean
 
 CASES = Path(__file__).resolve().parents[1] / "data" / "leandiff"
 pytestmark = [pytest.mark.lean]
@@ -189,7 +189,7 @@ def compare_setups(monkeypatch, tmp_path):
     # the Lean finder sets the launch up in Lean: stage B runs in the interpreter, whose setup
     # is the reference
     from sem_ref import run_dispatch_ll
-    monkeypatch.setattr("airlean.leanstageb.run_dispatch", run_dispatch_ll)   # the interpreter's
+    monkeypatch.setattr("airlean.lean.stageb.run_dispatch", run_dispatch_ll)   # the interpreter's
 
     def spy(M):
         setup(M)

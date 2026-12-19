@@ -7,9 +7,10 @@ import struct
 
 import pytest
 
-from airlean import cli, verify
+from airlean import cli
 from airlean.analyze import Options, run_pipeline
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch, Finding
+from airlean.engine import verify
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 

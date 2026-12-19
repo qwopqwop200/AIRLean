@@ -1,4 +1,4 @@
-"""Tests for resumable analysis (`airlean/journal.py` and `airlean analyze --resume`)."""
+"""Tests for resumable analysis (`airlean/engine/journal.py` and `airlean analyze --resume`)."""
 from __future__ import annotations
 
 import json
@@ -6,8 +6,8 @@ from pathlib import Path
 
 from airlean import analyze, cli
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine.journal import RunJournal
 from airlean.errors import Interrupted
-from airlean.journal import RunJournal
 
 
 def _make_multi_kernel_recording(tmp_path: Path) -> Path:

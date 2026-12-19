@@ -3,12 +3,12 @@ limits, the rows tiers and preview gate, and the bench's boundary-class cases. G
 import numpy as np
 import pytest
 
-from airlean import verdict
 from airlean.dev import bench
 from airlean.fuzz import boundary as B
 from airlean.fuzz import gen as G
 from airlean.fuzz.core import Case
 from airlean.fuzz.ops import registry
+from airlean.lean import verdict
 
 
 def test_ctx_pins_one_size_draw_and_keeps_the_rest_small():

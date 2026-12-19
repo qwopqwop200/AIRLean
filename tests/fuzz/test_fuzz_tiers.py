@@ -123,8 +123,8 @@ def test_workers_do_not_inherit_precision_knobs(monkeypatch):
 def test_fuzz_children_wait_on_the_one_load_limit(monkeypatch, limit, waits):
     """A fuzz child (driver.result_child: large-stride probes, boundary rows) waits only while the
     load is above AIRLEAN_MAX_LOAD; unset or 0 means no waiting."""
+    from airlean.engine.loadwait import ENV
     from airlean.fuzz import large_stride
-    from airlean.loadwait import ENV
     monkeypatch.setenv(ENV, limit)
     loads, slept = [40.0, 40.0, 5.0], []
     monkeypatch.setattr(os, "getloadavg", lambda: (loads.pop(0) if len(loads) > 1 else loads[0],) * 3)

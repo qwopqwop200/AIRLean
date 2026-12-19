@@ -156,7 +156,7 @@ def _module(d: Dispatch, acc):
     from air_ref.ast import Unsupported
     from air_ref.parse import load_kernel
 
-    from airlean.pipeline import ll_for_dispatch
+    from airlean.engine.pipeline import ll_for_dispatch
     ll, how = ll_for_dispatch(d, None)
     if ll is None:
         acc.error = how
@@ -177,8 +177,8 @@ def run_interpreter(d: Dispatch, cls, time_limit: float, module=None) -> tuple:
     from air_ref.ast import Unsupported
     from sem_ref import machine as m
 
+    from airlean.engine.runopts import SemOptions
     from airlean.hazard.access import ACCESS_MAX_BYTES, MAX_STEPS, Access, _threadgroups
-    from airlean.runopts import SemOptions
     acc = Access()
     if "(unsupported)" in (d.origin or "") or d.dispatch_kind not in ("threads", "threadgroups"):
         acc.error = "pipeline not modelled"

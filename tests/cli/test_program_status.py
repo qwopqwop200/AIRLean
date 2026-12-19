@@ -341,7 +341,7 @@ def test_an_interrupt_stops_everything_and_keeps_the_recording(tmp_path, phase, 
 STUB_SEM = """
 import time
 from airlean.dispatch import DEFINITE, Finding
-from airlean.pipeline import DispatchReport
+from airlean.engine.pipeline import DispatchReport
 
 
 def sem_one(args):      # analysis._sem_one: 'fast' finds a bug at once, 'slow' takes a minute

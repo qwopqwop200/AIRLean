@@ -14,7 +14,7 @@ import itertools
 import pytest
 
 from airlean.dispatch import BufferBinding, BytesBinding, Dispatch
-from airlean.findings import SUSPECT
+from airlean.engine.findings import SUSPECT
 from airlean.gpu import check as gpucheck
 from airlean.gpu import runner
 

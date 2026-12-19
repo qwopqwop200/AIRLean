@@ -19,7 +19,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from .. import observed
+from airlean.lean import observed
+
 from ..dispatch import CONFIRMED, SUSPECT
 from ..fuzz.triage import _etype, classify_gpu_error
 from ..paths import REPO
@@ -93,8 +94,8 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
                      else None)
         fresh = "REPRODUCED" if _same_error(orig_err, fresh_err) else "NOT_REPRODUCED"
         obs = {"errors": errors, "kb_internal": "", "cpu_error": cpu_error, "fresh": fresh}
-        from .. import findings as FD
-        from .. import seal
+        from airlean.engine import findings as FD
+        from airlean.lean import seal
         with seal.ensure_session() as (seal_log, _owned):
             ok, text = observed.decide("gpu-error", obs)
             out["tier"] = CONFIRMED if ok else SUSPECT
@@ -123,8 +124,8 @@ def triage_case(module: str, python: str, row: dict, *, timeout: float = 120.0,
             "cpu_ok": cpu_ok,
             "fresh": fresh,
         }
-        from .. import findings as FD
-        from .. import seal
+        from airlean.engine import findings as FD
+        from airlean.lean import seal
         with seal.ensure_session() as (seal_log, _owned):
             ok, text = observed.decide("harness", obs)
             out["tier"] = CONFIRMED if ok else SUSPECT

@@ -10,8 +10,9 @@ import tarfile
 import zipfile
 from pathlib import Path
 
+from airlean.engine.findings import REPO_URL
+
 from ..errors import UsageError
-from ..findings import REPO_URL
 from ..paths import results
 
 

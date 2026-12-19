@@ -7,7 +7,7 @@ import Std.Data.HashSet
 
 `AIRLean.Coverage.claims` counts the coverage block from one `Fact` per launch. Here the facts
 themselves are computed, from what the run collected without judging it (`analyze.coverage`
-sends it, `airlean/covcheck.py`):
+sends it, `airlean/lean/covcheck.py`):
 
 * each recorded launch: its key (pid, epoch, seq), the number of its launch signature
   (`pipeline.launch_signature`: the launches the interpreter runs once), its threadgroups, whether

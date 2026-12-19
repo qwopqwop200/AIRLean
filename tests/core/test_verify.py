@@ -1,4 +1,4 @@
-"""Witness certificates and `airlean verify` (airlean/verify.py), GPU-free; the certificate's
+"""Witness certificates and `airlean verify` (airlean/engine/verify.py), GPU-free; the certificate's
 contents through the former Python re-check (tests/verify_ref.py)."""
 import copy
 import json
@@ -10,7 +10,7 @@ from verify_ref import verify
 from airlean import cli
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch, load_jsonl
-from airlean.verify import REFUTED, UNCHECKED, VERIFIED
+from airlean.engine.verify import REFUTED, UNCHECKED, VERIFIED
 
 pytestmark = pytest.mark.toolchain
 
@@ -96,7 +96,7 @@ def test_malformed_certificate_cannot_be_checked(run, path, value):
 
 def test_certificate_v2_names_the_line_air_bytes_and_witness(run):
     """Version 2: what the Lean checker reads from the recording itself."""
-    from airlean.verify import _sha, dispatch_lines
+    from airlean.engine.verify import _sha, dispatch_lines
     rec, cert = run
     assert cert["schema_version"] == 2
     line = cert["dispatch"]["line"]
@@ -122,7 +122,7 @@ def test_version_1_is_still_read(run):
 
 def test_without_the_lean_checker_verify_stops(run, tmp_path, capsys, monkeypatch):
     """No Python re-check stands in for Lean's: without airlean-check, exit 4."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     monkeypatch.setattr(leanexe, "BIN", tmp_path)
     good = tmp_path / "good.json"
     good.write_text(json.dumps(run[1]))

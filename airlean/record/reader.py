@@ -725,7 +725,7 @@ def check_library(m: dict, where: str, notes: list | None = None, rec: str | Pat
     path = resolve_library_path(raw_path, rec) if rec is not None else raw_path
     import stat as _stat
 
-    from airlean import sandbox as _sandbox
+    from airlean.engine import sandbox as _sandbox
     if _sandbox.untrusted():
         try:
             path = str(_sandbox.library(path))
@@ -1362,7 +1362,7 @@ def _shared_blobs_path(rec) -> str | None:
                 if isinstance(m, dict) and m.get("phase") == "start":
                     bp = m.get("blobs_path")
                     if isinstance(bp, str) and bp:
-                        from airlean import sandbox
+                        from airlean.engine import sandbox
                         if sandbox.untrusted():
                             try:
                                 Path(bp).resolve().relative_to(Path(rec).resolve().parent)

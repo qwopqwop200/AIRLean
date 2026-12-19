@@ -1,6 +1,6 @@
 """Known ggml Metal supports_op bugs: signatures that label an audit finding as a rediscovery.
 The table below holds the bugs reported upstream; the others come from
-`bugdb/<ID>/ggml_known.py` (`KNOWN = [KnownSig(...)]`, airlean/bugdb.py).
+`bugdb/<ID>/ggml_known.py` (`KNOWN = [KnownSig(...)]`, airlean/engine/bugdb.py).
 
 A signature matches on the op, the outcome kind, a regular expression over the abort message /
 crash location / logs, and an optional predicate over the case (dtype, layout, sizes). Line
@@ -12,7 +12,8 @@ import re
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from ... import bugdb
+from airlean.engine import bugdb
+
 from .cases import Case, big_layout, is_noncontig, parse_spec
 from .classify import Outcome
 

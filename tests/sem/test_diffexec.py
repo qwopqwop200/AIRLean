@@ -113,7 +113,7 @@ def bf_mixed():
 
 def sig(kind, expect_bits, got_bits):
     """The format signature verdictcheck gives one differing element (Verdict.decide)."""
-    from airlean import verdict
+    from airlean.lean import verdict
     n = 2 if kind in ("half", "bfloat") else 4
     req = {"op": "mismatch", "path": "exact", "kind": kind, "caps": ["sampled"], "full": False, "mis": False,
            "elements": [[n, expect_bits, got_bits, True]]}

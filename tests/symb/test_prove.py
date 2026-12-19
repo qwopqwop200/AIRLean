@@ -55,7 +55,7 @@ kernel void diverge(device uint* out [[buffer(0)]], threadgroup uint* t [[thread
 
 @pytest.fixture(scope="module", autouse=True)
 def built():
-    prove.require()             # built by conftest (airlean.leanexe.EXES)
+    prove.require()             # built by conftest (airlean.lean.exe.EXES)
 
 
 def _spec(tmp_path, text: str) -> Path:

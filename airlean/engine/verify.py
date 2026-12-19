@@ -41,8 +41,8 @@ import sys
 import tempfile
 from pathlib import Path
 
-from .dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, pid_of_origin
-from .verdict import jsonable
+from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, pid_of_origin
+from airlean.lean.verdict import jsonable
 
 SCHEMA = "airlean-witness"
 VERSION = 2
@@ -173,7 +173,7 @@ def _bitcode_sha256(d: Dispatch, kernel: str) -> str | None:
     if not p.is_file():
         return None
     try:
-        from .air.compile import list_metallib_functions
+        from airlean.air.compile import list_metallib_functions
         fe = list_metallib_functions(p).get(kernel)
         if fe is None:
             return None
@@ -191,9 +191,9 @@ def certificate(f, d: Dispatch, recorded: Dispatch | None, ll: str | None, rec,
     recording `rec`, whose AIR is the file `ll`; line: the launch's dispatch_lines entry. A
     launch the target driver renamed (uniquify_kernel_names) is named as recorded, with
     `renamed_to`: the name in the AIR."""
-    from . import __version__
-    from .pipeline import code_id
-    from .runopts import FILLS
+    from airlean import __version__
+    from airlean.engine.pipeline import code_id
+    from airlean.engine.runopts import FILLS
     det = f.details or {}
     threads = [jsonable(t) for t in (f.thread, f.other_thread) if t is not None]
     old = _unrenamed(d)
@@ -231,8 +231,8 @@ def decider_certificate(decider: str, finding: dict, payload: dict, *,
     """Build a version-2 `airlean-witness` certificate for any non-stage-B Lean decider
     (`fuzzcheck`, `observed`, `apicheck`, `hazardcheck`, `overflowcheck`), re-verified by
     `airlean verify` (`airlean-check` / `AIRLean.Rec.DeciderCert`)."""
-    from . import __version__
-    from . import verdict as _verdict
+    from airlean import __version__
+    from airlean.lean import verdict as _verdict
     if decider not in DECIDERS:
         raise ValueError(f"unsupported decider {decider!r}; expected one of {DECIDERS}")
     fdict = dict(finding)
@@ -297,9 +297,10 @@ def lean_check(cert_path, rec=None, *, limits: dict | None = None) -> tuple:
     """(verdict, reason) of `airlean-check` (lean/Cmd/AirCheck.lean) on a certificate file. Its
     output is one line `VERDICT: REASON`; anything else, or an executable that is not built or
     is stale (leanexe.require), is a tool failure (ToolError)."""
-    from . import leanexe, sandbox
-    from .errors import ToolError
-    from .gpu import mathtab
+    from airlean.engine import sandbox
+    from airlean.errors import ToolError
+    from airlean.gpu import mathtab
+    from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
     r = subprocess.run([*leanexe.cmd("airlean-check"), str(cert_path), *(["--recording", str(rec)] if rec else []),
@@ -322,7 +323,7 @@ def lean_replay(findings: list, certs: list, stats, failures: list | None = None
     under pytest). Without the built executable a ToolError (exit 4)."""
     if not findings:
         return
-    from . import leanexe
+    from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay of the interpreter's findings")
     cert_of = {id(f): c for f, c in certs}
     with tempfile.TemporaryDirectory(prefix="airlean-replay-") as tmp:

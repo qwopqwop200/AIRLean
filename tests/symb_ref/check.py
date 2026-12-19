@@ -55,7 +55,7 @@ def _machine(module, d):
     sizes returned as overrides: the symbolic executor never reads their contents."""
     from sem_ref.machine import Machine
 
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     big = {b.index for b in d.buffers
            if max(b.length, len(b.data or b""), b.alloc_length or 0) > LIGHT_LIMIT}
     dl = d
@@ -381,8 +381,8 @@ class _Confirmer:
         self.stats = Counter()
 
     def run(self, d, sig, tg):
-        from airlean.leanstageb import run_dispatch
-        from airlean.runopts import SemOptions
+        from airlean.engine.runopts import SemOptions
+        from airlean.lean.stageb import run_dispatch
         key = (sig, tg)
         r = self.runs.get(key)
         if r is None:
@@ -556,7 +556,7 @@ def check_all_threads(module, d, *, budget_s=30, unroll=64, query_conflicts=QUER
     by zero or `unreachable` is possible. Scalar arguments and sizes stay as recorded.
     Findings are DEFINITE only after sem_ref reproduced them on the witness
     threadgroup."""
-    from airlean.pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
     # an id is reused once its module is freed: the entry also holds a weak reference to it
     key = (getattr(module, "source_path", ""), id(module), d.kernel, launch_signature(d),
            _data_sig(d), budget_s, unroll, query_conflicts, confirm, confirm_budget_s, attempts)
@@ -692,7 +692,7 @@ def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=N
     the search disagreeing) stops the stage; any other error skips the kernel."""
     from air_ref.parse import load_kernel
 
-    from airlean.pipeline import launch_signature, ll_for_dispatch
+    from airlean.engine.pipeline import launch_signature, ll_for_dispatch
     out = []
     seen = set()
     todo = []

@@ -38,7 +38,7 @@ import time
 
 import numpy as np
 
-from airlean import loadwait
+from airlean.engine import loadwait
 from airlean.fuzz import large_stride as LS
 from airlean.fuzz.large_stride import TWO32, U32, Geom, Probe
 

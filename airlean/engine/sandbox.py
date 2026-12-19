@@ -32,7 +32,7 @@ from collections.abc import Callable, Iterable
 from contextlib import contextmanager
 from pathlib import Path
 
-from .errors import ToolError
+from airlean.errors import ToolError
 
 LIBS_ENV = "AIRLEAN_UNTRUSTED"          # the recording's libs/ folder; set: --untrusted is on
 SCRATCH_ENV = "AIRLEAN_UNTRUSTED_TMP"   # this run's scratch folder (compiles, module cache)

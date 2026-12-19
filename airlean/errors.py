@@ -53,7 +53,7 @@ class RunStatus:
 
 def exit_code(findings: Iterable[Any], status: RunStatus | None = None, fail_on: Collection[str] = FAIL_ON) -> int:
     """Exit code of a finished run: 1, 4, 3 or 0, the first that applies. A finding the
-    suppression file marked (details.suppressed, airlean/config.py) does not count."""
+    suppression file marked (details.suppressed, airlean/engine/config.py) does not count."""
     if any(f.tier in fail_on and not (f.details or {}).get("suppressed") for f in findings):
         return FINDINGS
     if status and status.tool_failures:

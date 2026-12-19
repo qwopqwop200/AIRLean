@@ -1,4 +1,4 @@
-from airlean import bugdb
+from airlean.engine import bugdb
 
 
 def test_roots_public_then_private(tmp_path, monkeypatch):

@@ -10,7 +10,7 @@ import pytest
 
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
-from airlean.leanstageb import run_dispatch
+from airlean.lean.stageb import run_dispatch
 from airlean.report.patch import gep_alloc_sizes, suggest
 
 pytestmark = pytest.mark.toolchain

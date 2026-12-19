@@ -6,7 +6,8 @@ from pathlib import Path
 
 import pytest
 
-from airlean import cli, config
+from airlean import cli
+from airlean.engine import config
 from airlean.errors import OK, USAGE
 
 

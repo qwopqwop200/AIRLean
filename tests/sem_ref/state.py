@@ -23,8 +23,8 @@ Memory byte states (Alloc.state bytearray):
 """
 from __future__ import annotations
 
-from airlean.findtext import ZERO_NOTE  # noqa: F401 (re-exported)
-from airlean.runopts import PTR_CENTER, PTR_SHIFT  # noqa: F401 (re-exported)
+from airlean.engine.runopts import PTR_CENTER, PTR_SHIFT  # noqa: F401 (re-exported)
+from airlean.lean.findtext import ZERO_NOTE  # noqa: F401 (re-exported)
 
 
 class Bad:

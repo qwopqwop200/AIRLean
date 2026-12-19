@@ -66,13 +66,16 @@ import time
 import traceback
 from pathlib import Path
 
-from airlean import config, paths
+from airlean import paths
+from airlean.engine import config
+from airlean.engine.findings import DOCS, group_findings
+from airlean.engine.pipeline import APPLE_AIR_ENV
+from airlean.lean.covcheck import below_claim
 from airlean.record.reader import gaps as recording_gaps
 from airlean.report import output
 from airlean.report.html import COVERAGE_HINTS as COVERAGE_HINTS
 from airlean.tools import doctor
 
-from ..covcheck import below_claim
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT, load_jsonl
 from ..errors import (
     FAIL_ON,
@@ -87,8 +90,6 @@ from ..errors import (
     UsageError,
     exit_code,
 )
-from ..findings import DOCS, group_findings
-from ..pipeline import APPLE_AIR_ENV
 
 
 def version() -> str:
@@ -284,8 +285,9 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
     """Analyse, print the findings and the coverage block, write --report and --json, and the
     findings document to `save` too (check keeps one per run); return the Analysis. untrusted:
     why the program's run failed (program_status); then an empty recording is no news."""
+    from airlean.engine.config import suppress
+
     from ..analyze import run_pipeline
-    from ..config import suppress
     opts = pipeline_options(a)
     res = run_pipeline(ds, path, opts)
     budget_hit = any("stopped at --budget" in u for u in res.status.untrusted)
@@ -355,8 +357,8 @@ def _analyze_and_print(ds, a, title, path=None, untrusted=(), save=None, rerecor
 
 
 def write_certificates(folder: Path, certs: list) -> None:
-    """One file per witness certificate (airlean.verify) in `folder`."""
-    from ..verify import file_name
+    """One file per witness certificate (airlean.engine.verify) in `folder`."""
+    from airlean.engine.verify import file_name
     folder.mkdir(parents=True, exist_ok=True)
     for n, (_f, cert) in enumerate(certs, 1):
         (folder / file_name(cert, n)).write_text(json.dumps(cert, indent=1) + "\n")
@@ -557,8 +559,8 @@ def cmd_record(a) -> int:
 
 
 def cmd_analyze(a) -> int:
-    from ..sandbox import untrusted_run
-    from ..shard import parse_shard, partition_dispatches
+    from airlean.engine.sandbox import untrusted_run
+    from airlean.engine.shard import parse_shard, partition_dispatches
     config.suppression(a.suppress)      # a bad suppression file is a usage error before the analysis
     read_baselines(a)
     rec = existing_recording(a.input)
@@ -585,7 +587,7 @@ def cmd_analyze(a) -> int:
 
 
 def cmd_merge(a) -> int:
-    from ..shard import merge_json_files
+    from airlean.engine.shard import merge_json_files
     try:
         merged = merge_json_files(a.inputs, out_path=a.output, fail_on=getattr(a, "fail_on", FAIL_ON))
     except (OSError, ValueError, json.JSONDecodeError) as e:
@@ -1167,7 +1169,8 @@ def cmd_demo(a) -> int:
     Uses MLX when installed, else PyTorch, else the bundled PyObjC Metal example."""
     import importlib.util
 
-    from ..findings import REPO_URL
+    from airlean.engine.findings import REPO_URL
+
     from ..paths import REPO
     lib = next((x for x in ("mlx", "torch") if importlib.util.find_spec(x)), "metal")
     prog = _example_file(f"{lib}_oob.py")
@@ -1180,7 +1183,7 @@ def cmd_demo(a) -> int:
     code = cmd_check(ck)
     if code == FINDINGS:
         # the commands as typed here: this interpreter and entry point, never a bare `python`
-        from ..findings import _docs_ref
+        from airlean.engine.findings import _docs_ref
         docs = REPO / "docs"
         doc_ref = (lambda f: shown_path(docs / f)) if docs.is_dir() else (
             lambda f: f"{REPO_URL}/blob/{_docs_ref()}/docs/{f}"
@@ -1247,9 +1250,9 @@ def cmd_clean(a) -> int:
 
 
 def cmd_verify(a) -> int:
-    """Re-check witness certificates (airlean.verify): exit 1 if one is refuted, else 3 if one
+    """Re-check witness certificates (airlean.engine.verify): exit 1 if one is refuted, else 3 if one
     could not be checked, else 0; 4 without airlean-check."""
-    from ..verify import REFUTED, SCHEMA, UNCHECKED, lean_check
+    from airlean.engine.verify import REFUTED, SCHEMA, UNCHECKED, lean_check
     worst = 0
     for name in a.certs:
         try:

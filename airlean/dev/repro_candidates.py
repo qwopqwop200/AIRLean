@@ -42,8 +42,8 @@ print(json.dumps({"reproduced": math.isnan(c) and not math.isnan(m), "evidence":
 
 def _with_bugdb(c: dict) -> dict:
     """`c` with the candidates kept in bug folders (repro_candidates.py CANDIDATES: (position, name,
-    lib, description, code); airlean/bugdb.py) put in at their positions."""
-    from airlean import bugdb
+    lib, description, code); airlean/engine/bugdb.py) put in at their positions."""
+    from airlean.engine import bugdb
     items = list(c.items())
     for pos, name, lib, desc, code in sorted(bugdb.items("repro_candidates", "CANDIDATES"), key=lambda e: e[0]):
         items.insert(pos, (name, (lib, desc, textwrap.dedent(code))))

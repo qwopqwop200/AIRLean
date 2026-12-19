@@ -55,8 +55,8 @@ from __future__ import annotations
 
 import re
 
-from airlean import leanexe
 from airlean.dispatch import DEFINITE, SUSPECT, Finding
+from airlean.lean import exe as leanexe
 
 # curated message substring -> finding kind: the API-validation messages that are findings (ApiRulesCheck)
 VALIDATION = {
@@ -294,7 +294,7 @@ def promote_residency(findings, dispatches: dict, imgs: dict, rec=None) -> None:
     information is complete (ApiRules.resWhy); dispatches: Dispatch.key() -> Dispatch;
     imgs: recording.meta_images. rec: the recording, whose meta file Lean reads the census and
     the late residency from (lean/AIRLean/Rec/Api.lean) instead of taking them from `imgs`."""
-    from airlean.pipeline import of_finding
+    from airlean.engine.pipeline import of_finding
     todo = []
     for f in findings:
         det = f.details or {}

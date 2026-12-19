@@ -3,7 +3,7 @@
 Each check prints ok, warn or fail and, unless ok, one line of what to do. Exit 0 when no check
 failed, 4 when one did. The checks: the Metal toolchain tools the stages run, the GPU and its
 family, whether this GPU family and macOS version are a build AIRLean was tested on, the
-recorder build, which Lean executables decide (airlean.leanexe), and with --probes the per-run
+recorder build, which Lean executables decide (airlean.lean.exe), and with --probes the per-run
 canaries (airlean/gpu/canary.py).
 """
 from __future__ import annotations
@@ -162,9 +162,9 @@ def recorder() -> Check:
 
 
 def lean() -> list:
-    """The Lean executables that decide (airlean.leanexe.EXES): a failure for each one that is
+    """The Lean executables that decide (airlean.lean.exe.EXES): a failure for each one that is
     not built or is stale, since a run that needs it stops (exit 4)."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     what = "Lean deciders"
     if not leanexe.LEAN.is_dir():
         return [Check(FAIL, what, f"no {leanexe.LEAN}: this installation was built from sdist without "
@@ -186,7 +186,7 @@ def lean() -> list:
 
 def cadical_check() -> Check:
     """CaDiCaL SAT solver used by `airlean prove` and `--symbolic` (proofs checked in Lean)."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     path, src, sha = leanexe.cadical_info()
     if not path:
         return Check(

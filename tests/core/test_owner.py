@@ -7,8 +7,8 @@ from forged import allow_forged, fault
 
 from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, SUSPECT, Dispatch, Finding
+from airlean.engine.pipeline import label_owners, owner
 from airlean.errors import FINDINGS
-from airlean.pipeline import label_owners, owner
 from airlean.record.recorder import ProgramStatus
 
 MPS = "/System/Library/Frameworks/MetalPerformanceShaders.framework/Versions/A/Resources/default.metallib"

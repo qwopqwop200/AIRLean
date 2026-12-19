@@ -30,7 +30,7 @@ def test_finding_shows_its_source_line(tmp_path):
     from conftest import metal_toolchain
     if not metal_toolchain():
         pytest.skip("Metal compiler not available")
-    from airlean.pipeline import analyze_dispatch
+    from airlean.engine.pipeline import analyze_dispatch
     d = _gather([0, 5, 37, 36])
     d.source = PASTED + SRC.read_text()
 

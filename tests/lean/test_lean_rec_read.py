@@ -37,16 +37,17 @@ from test_lean_rec import FIX, START, VERSIONS, _unzip, corpus
 from test_lean_rec import same_as_python as same_dump
 from test_recording import ICB_RANGES, icb_rec
 
-from airlean import covcheck, hazard
+from airlean import hazard
 from airlean.dispatch import BufferBinding, Dispatch, load_jsonl
+from airlean.engine.pipeline import apple_origin, launch_signature
 from airlean.errors import ToolError
 from airlean.hazard import apicheck, lean
 from airlean.hazard.access import _input_bytes
 from airlean.hazard.gpu_error import check_gpu_errors
 from airlean.hazard.launch import launch_row
 from airlean.hazard.trace import INDIRECT_READ_KINDS, events_path, load_traces
+from airlean.lean import covcheck
 from airlean.paths import OUT
-from airlean.pipeline import apple_origin, launch_signature
 from airlean.record.reader import meta_images, read_without_snapshots
 
 pytestmark = pytest.mark.lean
@@ -395,8 +396,8 @@ def test_g1_compile_options_and_function_tables_split_signatures(bins, tmp_path)
     collapse into the same launch_signature / code_id (no silent false clean)."""
     from airlean import analyze
     from airlean.dispatch import BufferBinding, Dispatch
-    from airlean.findings import DEFINITE
-    from airlean.pipeline import code_id
+    from airlean.engine.findings import DEFINITE
+    from airlean.engine.pipeline import code_id
 
     src = (
         "#include <metal_stdlib>\nusing namespace metal;\n"

@@ -23,7 +23,7 @@ It is a text rewrite, line for line the former Python (`tests/tables_ref.py`, co
 the Python wrote. One difference: the label of the block a call splits is matched literally in
 the phis that name it (the Python put it in a regular expression unescaped, where a `.` matched
 any character). Name characters are ASCII (`\w` of the Python also took other letters). It runs
-before `metal-link` (`airlean/pipeline.py`, `link_visible`), which joins the called functions;
+before `metal-link` (`airlean/engine/pipeline.py`, `link_visible`), which joins the called functions;
 `checkCalled` then checks that each is defined in the linked text with the call's type.
 -/
 

@@ -4,8 +4,8 @@ from pathlib import Path
 import leandiff
 
 from airlean.dispatch import Dispatch, Finding
+from airlean.engine.pipeline import code_id, launch_signature, tag_code
 from airlean.gpu.check import _parse_validation
-from airlean.pipeline import code_id, launch_signature, tag_code
 
 # AIR without atomics (verdictcheck reads it for the nondeterminism check, AirFacts.atomicsOf)
 NO_ATOMICS_LL = str(leandiff.corpus_dir() / "k-13b8c9c1b9" / "kernel.ll")
@@ -144,7 +144,7 @@ def test_triage_branch_c_promotes_dismisses_or_keeps():
 
     from airlean.analyze import Analysis, triage_suspects
     from airlean.dispatch import CONFIRMED, SUSPECT
-    from airlean.findings import tier_violation
+    from airlean.engine.findings import tier_violation
 
     def run(chk_status, msgs=(), exact=True, origin="", gpu=True, kind="oob-read"):
         d = _disp(exact=exact, origin=origin)

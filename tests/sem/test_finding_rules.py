@@ -88,7 +88,7 @@ def test_rule_literals_are_in_the_table():
 
 
 def test_rules_of_stage_d_are_in_the_table():
-    from airlean import verdict
+    from airlean.lean import verdict
     sig = [2, 0x4200, 0x4040, True]          # half 3.0, the GPU wrote bfloat 3.0
     base = {"op": "mismatch", "kind": "half", "caps": [], "full": True, "mis": True}
     used = {verdict.decide("stage D", dict(base, path=p, elements=e))["rule"] for p, e in (

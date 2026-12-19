@@ -13,7 +13,7 @@ finding must be a real bug. Judge every change against that rule before anything
 **Python searches, Lean decides.** Python (`airlean/`) records programs, finds candidates, runs
 the GPU and reports. Every rule that decides a tier, a finding or a "not analysed" reason lives
 in Lean (`lean/AIRLean/`) and runs as a subcommand of the multicall binaries in
-`lean/lakefile.toml` (`airlean-bin` / `airlean-test`, located and checked by `airlean/leanexe.py`).
+`lean/lakefile.toml` (`airlean-bin` / `airlean-test`, located and checked by `airlean/lean/exe.py`).
 Never add a Python fallback for a Lean decision: a finding no Lean checker confirms is SUSPECT,
 and a missing or stale Lean binary exits 4. Read [docs/architecture.md](docs/architecture.md)
 before changing the pipeline.
@@ -48,13 +48,13 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 
 | Path | What it is |
 |---|---|
-| `airlean/record/` | the recorder: `interpose.m`, injected with `DYLD_INSERT_LIBRARIES` |
-| `airlean/record/reader.py`, `dispatch.py` | the one reader of recordings, and the dispatch model |
-| `airlean/analyze.py`, `pipeline.py` | the stages of a run (`analyze.run_pipeline`) |
-| `airlean/gpu/`, `gpucheck.py` | stage A, GPU replay |
-| `airlean/leanstageb.py`, `leanexe.py` | the calls into `airlean-bin` / `airlean-test` subcommands |
-| `airlean/hazard/`, `symb/`, `fuzz/` | inter-dispatch hazards, stage C search, the fuzzer |
-| `airlean/bugdb.py` | public known-bug registry (inline in `airlean/bugdb.py`; optional per-bug folders under `bugdb/` or `AIRLEAN_PRIVATE_BUGS`) |
+| `airlean/record/` | the recorder (`interpose.m`, `DYLD_INSERT_LIBRARIES`), reader (`reader.py`), validation, packing, streaming |
+| `airlean/dispatch.py`, `airlean/analyze.py`, `airlean/engine/` | dispatch model, top-level `analyze.run_pipeline`, pipeline orchestration, tier guards, witness verification, caching, sandboxing |
+| `airlean/gpu/` | stage A (`check.py`, `runner.py`), stage D (`diffexec.py`), canaries, live validation, noninterference, opcheck |
+| `airlean/lean/` | Lean 4 binary runner (`exe.py`) and JSON-RPC decider bridges (`stageb.py`, `verdict.py`, `covcheck.py`, `monitor.py`, `seal.py`, ...) |
+| `airlean/checks/`, `airlean/report/`, `airlean/tools/` | specialized analyses (`kernel`, `nan`, `overflow`, `prove`, ...), reporting/export/explain, shipped user tools (`doctor`, `setup`, `selftest`, ...) |
+| `airlean/hazard/`, `airlean/symb/`, `airlean/dev/`, `airlean/fuzz/` | inter-dispatch hazards, stage C search, dev-only benchmarks/repros/fuzzing (excluded from wheels) |
+| `airlean/engine/bugdb.py` | public known-bug registry (inline in `airlean/engine/bugdb.py`; optional per-bug folders under `bugdb/` or `AIRLEAN_PRIVATE_BUGS`) |
 | `lean/AIRLean/` | semantics (`Sem/`), witness replay (`Check/`), verdict rules (`Verdict/`) and proofs |
 | `tests/` | unit, golden and GPU tests; `tests/*_ref*` and `tests/*_reference.py` are the old Python engines, kept only as test references |
 | `docs/` | user and contributor docs; [docs/README.md](docs/README.md) is the index |
@@ -65,10 +65,10 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
   kernel name. Add a test to `tests/sem/test_regression_fp.py` (which runs on the production Lean
-  finder `airlean.leanstageb`).
+  finder `airlean.lean.stageb`).
 - A new bug class or evaluator feature needs a buggy/fixed pair of kernels: one that must
   produce the finding, one that must not (`tests/sem/test_sem_kernels.py`, `tests/sem/test_sem_ir.py`,
-  running on `airlean.leanstageb`).
+  running on `airlean.lean.stageb`).
 - A change that moves a verdict fails `tests/core/test_golden.py`. Refresh a snapshot only when the
   move is intended (`python scripts/golden_update.py CASE`; GPU gate: `scripts/gpu_gate.sh CASE
   --update`) and note the change in the release notes (GitHub Releases).

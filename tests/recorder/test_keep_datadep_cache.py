@@ -8,10 +8,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import analyze, cache, covcheck
+from airlean import analyze
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine import cache
+from airlean.engine.pipeline import ll_for_dispatch
 from airlean.gpu.check import GpuCheck
-from airlean.pipeline import ll_for_dispatch
+from airlean.lean import covcheck
 
 GATHER_SRC = r"""
 #include <metal_stdlib>

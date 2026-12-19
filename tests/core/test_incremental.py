@@ -7,11 +7,12 @@ import pytest
 from forged import allow_forged, fault
 from test_findings_json import SCHEMA, errors
 
-from airlean import analyze, cache, cli
+from airlean import analyze, cli
 from airlean.dispatch import DEFINITE, SUSPECT, BufferBinding, Dispatch, Finding
+from airlean.engine import cache
+from airlean.engine.pipeline import DispatchReport
 from airlean.errors import FINDINGS, OK, UNTRUSTED, USAGE
 from airlean.gpu.check import GpuCheck
-from airlean.pipeline import DispatchReport
 from airlean.record.recorder import ProgramStatus
 from airlean.report import output
 
@@ -268,7 +269,7 @@ def test_a_new_package_version_is_another_key(monkeypatch):
 def test_changed_lean_sources_are_another_key(monkeypatch):
     """Lean's deciders set the tiers a stored report holds (the taint monitor): results computed
     with other Lean sources are not served."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     before = cache.context({})
     monkeypatch.setattr(leanexe, "sources_hash", lambda root=None: "other")
     assert cache.context({}) != before

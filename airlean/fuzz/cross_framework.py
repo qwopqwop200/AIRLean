@@ -20,7 +20,8 @@ from typing import Any
 
 import numpy as np
 
-from .. import observed
+from airlean.lean import observed
+
 from . import dtypes as D
 from . import leanfuzz as LF
 from . import ops as O

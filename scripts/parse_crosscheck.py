@@ -26,7 +26,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
-from airlean import leanexe  # noqa: E402
+from airlean.lean import exe as leanexe  # noqa: E402
 from airlean.paths import mlx_air_dir  # noqa: E402
 
 

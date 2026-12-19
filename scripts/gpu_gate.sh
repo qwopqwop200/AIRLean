@@ -1,6 +1,6 @@
 #!/bin/sh
 # GPU gate: golden verdict snapshots of the bench cases and controls in
-# tests/golden/gpu/ and the bug folders' gate/ (airlean.bugdb). Compares by default; --update rewrites. See scripts/gpu_gate.py.
+# tests/golden/gpu/ and the bug folders' gate/ (airlean.engine.bugdb). Compares by default; --update rewrites. See scripts/gpu_gate.py.
 #   scripts/gpu_gate.sh [CASE ...] [--update] [--max-load L] [--list [--include-optional] [--timeout S]]
 # PYTHON= picks the interpreter (default .venv/bin/python; in a git worktree, which has no
 # .venv, the main checkout's, with this tree's airlean first on PYTHONPATH).

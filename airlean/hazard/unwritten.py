@@ -99,7 +99,8 @@ def check_unwritten(t: Trace, dmap: dict, *, time_limit: float = 60.0, full=None
     MAX_RUNS launches are run, and at most PER_SHAPE readers of one (kernel, output index,
     reader kernel) shape (a decode loop repeats one shape per step). `notes` receives
     (reason, False) for the work those caps skip (not counting shapes with a DEFINITE)."""
-    from ..pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
+
     from .bindings import untaint
     peers, get = list(dmap.values()), full or (lambda d: d)
 

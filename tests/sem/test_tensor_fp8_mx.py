@@ -12,7 +12,7 @@ from airlean.air.compile import compile_metal, std_supported
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch
 from airlean.gpu.runner import run_on_gpu
 from airlean.hazard.access import access_sets
-from airlean.leanstageb import run_dispatch
+from airlean.lean.stageb import run_dispatch
 
 _GPU_METAL41 = [
     pytest.mark.gpu,

@@ -12,7 +12,8 @@ from typing import Any
 
 import numpy as np
 
-from ... import observed
+from airlean.lean import observed
+
 from ...fuzz import leanfuzz as LF
 
 #: Map ggml op names to Lean `fuzzcheck` op identifiers (`mlx.<op>` / `torch.<op>`).
@@ -119,8 +120,8 @@ def confirm_ggml_finding(
 ) -> dict[str, Any]:
     """Attach Lean confirmation (`verdictcheck` `ggml` / `ggml-exact` + optional `fuzzcheck`
     element verification) to a `ggml_audit` finding record and assign a standard AIRLean tier."""
-    from ... import findings as FD
-    from ... import seal
+    from airlean.engine import findings as FD
+    from airlean.lean import seal
     rec = dict(finding)
     details = dict(rec.get("details") or {})
     lean_notes: list[str] = []

@@ -11,10 +11,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from airlean.covcheck import TENSOR_OPS
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
-from airlean.findings import ADVICE
-from airlean.pipeline import APPLE_CODE
+from airlean.engine.findings import ADVICE
+from airlean.engine.pipeline import APPLE_CODE
+from airlean.lean.covcheck import TENSOR_OPS
 from airlean.report.output import _fp, _suppressed, _where, groups
 
 _SRC_LINE = re.compile(r"^(?P<path>[^:\n]+):(?P<line>\d+)$")

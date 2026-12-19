@@ -25,8 +25,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from airlean import observed
 from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
+from airlean.lean import observed
 
 MAX_MASK_ELEMS = 1 << 20
 MAX_DISPATCH_BYTES = 1 << 26

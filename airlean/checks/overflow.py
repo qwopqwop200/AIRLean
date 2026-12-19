@@ -70,11 +70,11 @@ class KernelResult:
 
 def lean_run(requests) -> list:
     """Answers of `overflowcheck` (`airlean-bin`, lean/Cmd/OverflowCheck.lean), one per request, from the
-    run's overflowcheck process (airlean.leanexe). Lean decides: a `clean` access is covered by
+    run's overflowcheck process (airlean.lean.exe). Lean decides: a `clean` access is covered by
     the theorem `acc_exact` / `clean_sound`; a `wrap` is a thread of the model where the offset
     wraps (`run_sound`). ToolError when overflowcheck is not built or current, crashes, times
     out or answers what is not JSON."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     return leanexe.ask_json("overflowcheck", "python -m airlean.checks.overflow", requests)
 
 
@@ -106,7 +106,7 @@ def lean_definite(ans) -> list:
 
 def _search(*, conflicts, kernel_work, budget_s, recorded, launch, lean_clean) -> dict:
     """The `search` part of an overflowcheck request (lean/Cmd/OverflowCheck.lean)."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     cad = leanexe.cadical()
     if not cad:
         raise ToolError(f"the overflow search needs CaDiCaL: `elan which cadical` failed in lean/ "
@@ -173,8 +173,8 @@ def analyze_kernel(ll, kname, info, *, cap=DEFAULT_CAP, conflicts=DEFAULT_CONFLI
 
 
 def analyze_ll(ll_path, kernels=None, **kw) -> list:
-    from airlean import airinfo
     from airlean.errors import Unsupported
+    from airlean.lean import airinfo
     ll_path = str(ll_path)
     names = kernels if kernels is not None else airinfo.kernels(ll_path)
     out = []
@@ -280,9 +280,9 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
     (kernel, code, function constants), and recorded-launch DEFINITE checks run across all
     distinct `(grid, tptg, recorded constant values)` launches (up to `max_launches` per kernel,
     prioritizing largest grids) so overflows triggered on 2nd+ dispatches are caught too."""
-    from airlean import airinfo
+    from airlean.engine.pipeline import AirIndex, linked_ll_for_dispatch
     from airlean.errors import Unsupported
-    from airlean.pipeline import AirIndex, linked_ll_for_dispatch
+    from airlean.lean import airinfo
     index = AirIndex([Path(p) for p in index_dirs]) if index_dirs else None
     out = []
     groups = _grouped_dispatches(str(jsonl), kernel_re)
@@ -503,13 +503,13 @@ def _main(a, rx) -> int:
             names |= set(allk)
             results += analyze_metallib(p, pick(allk), jobs=a.jobs, **kw)
         elif p.is_dir():
-            from airlean.airinfo import kernels as list_kernels
+            from airlean.lean.airinfo import kernels as list_kernels
             for f in sorted(p.glob("*.ll")):
                 allk = list_kernels(str(f))
                 names |= set(allk)
                 results += analyze_ll(f, pick(allk), **kw)
         else:
-            from airlean.airinfo import kernels as list_kernels
+            from airlean.lean.airinfo import kernels as list_kernels
             allk = list_kernels(str(p))
             names |= set(allk)
             results += analyze_ll(p, pick(allk), **kw)

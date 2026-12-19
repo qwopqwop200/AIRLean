@@ -8,7 +8,7 @@ a false positive.
 
 - [Tiers](#tiers) and [What to do with a finding](#what-to-do-with-a-finding)
 - [Silent undefined behaviour](#silent-undefined-behaviour) and [SUSPECT by design](#suspect-by-design)
-- [Tier guards](#tier-guards-airleanfindingspy), [Rule ids](#rule-ids), [Preview gate](#preview-gate-findingsgate_preview), and [Rules that prevent false positives](#rules-that-prevent-false-positives)
+- [Tier guards](#tier-guards-airleanenginefindingspy), [Rule ids](#rule-ids), [Preview gate](#preview-gate-findingsgate_preview), and [Rules that prevent false positives](#rules-that-prevent-false-positives)
 - Checkers and modes: [Inter-dispatch](#inter-dispatch-findings-airleanhazard), [Metal API](#metal-api-findings-airleanhazardapicheckpy-preview), [Non-termination](#non-termination-preview), [Precision](#precision-analyze---precision-airleanchecksprecisionpy), [Neighbour-fill](#neighbour-fill-confirmation-analyzeconfirm_by_fill), [SUSPECT auto-triage](#suspect-auto-triage---triage)
 - Special cases: [Apple code](#apple-code), [Linked and stitched functions](#linked-and-stitched-functions), [Live validation](#live-validation)
 - Reporting and verification: [Known-bug labels](#known-bug-labels-findingslabel_known), [Grouping](#grouping), [Witness certificates](#witness-certificates---witness-dir-airlean-verify)
@@ -19,12 +19,12 @@ a false positive.
 
 | Tier | Meaning |
 |---|---|
-| CONFIRMED | The real GPU showed it, under the rule of the producer that reported it ([Tier guards](#tier-guards-airleanfindingspy)). Examples: the shader validation layer reported the out-of-bounds access while the replay ran on exactly the inputs of the real run; a kernel without atomics gave different outputs on identical inputs; the GPU's result differs from the exact result of the same AIR; the [fuzzer conditions](#fuzzer-confirmed-conditions) all hold. |
+| CONFIRMED | The real GPU showed it, under the rule of the producer that reported it ([Tier guards](#tier-guards-airleanenginefindingspy)). Examples: the shader validation layer reported the out-of-bounds access while the replay ran on exactly the inputs of the real run; a kernel without atomics gave different outputs on identical inputs; the GPU's result differs from the exact result of the same AIR; the [fuzzer conditions](#fuzzer-confirmed-conditions) all hold. |
 | DEFINITE | Undefined behaviour on the recorded launch with its real inputs: stage B (the Lean evaluator) found a concrete path to it, and no generated (guessed) data takes part in any address, branch condition or divisor on that path. The rule-based checkers (symbolic stage C, inter-dispatch ordering, Metal API rules, the float-CAS lint, the launch check) also report DEFINITE, each under its own rule. |
 | SUSPECT | Everything else: the finding depends on generated data, on the schedule, on hardware behaviour that is not guaranteed, or on something AIRLean cannot check. SUSPECT findings are leads, not bugs. |
 
 A finding keeps CONFIRMED or DEFINITE only when a Lean checker decided it ([Tier
-guards](#tier-guards-airleanfindingspy)); otherwise it is SUSPECT with `details.lean` =
+guards](#tier-guards-airleanenginefindingspy)); otherwise it is SUSPECT with `details.lean` =
 `no checker: <why>`. Some findings stay SUSPECT whatever the evidence: [SUSPECT by
 design](#suspect-by-design).
 
@@ -35,7 +35,7 @@ printed with `--all`.
 ## What to do with a finding
 
 Every report entry ends with a "what to do" line (`advice` in
-[airlean/findings.py](../airlean/findings.py)). For your own kernel, and when the owner is not
+[airlean/engine/findings.py](../airlean/engine/findings.py)). For your own kernel, and when the owner is not
 known, it is the line for the finding's kind (`ADVICE`; every kind has one). When the owner
 label names a library, code a library generated or an Apple framework, it says instead to
 upgrade or to report upstream (to Apple for Apple code) and links this section. The kinds whose
@@ -49,7 +49,7 @@ checkout (the repository's copy for an install without `docs/`).
 | CONFIRMED | The GPU showed it. Fix the kernel or its launch and run the same command again: the finding must go away. |
 | DEFINITE | Undefined behaviour on the recorded launch with the real inputs. It may show no symptom on this GPU ([Silent undefined behaviour](#silent-undefined-behaviour)); fix it all the same. |
 | SUSPECT | Check first that it is real. `--triage` settles stage B's races and out-of-bounds accesses ([SUSPECT auto-triage](#suspect-auto-triage---triage)); for the others the message, `details` and the rules below say why it is SUSPECT. |
-| `internal-invariant` | A bug in AIRLean, not in the program ([Tier guards](#tier-guards-airleanfindingspy)): report it with the `--json` document. |
+| `internal-invariant` | A bug in AIRLean, not in the program ([Tier guards](#tier-guards-airleanenginefindingspy)): report it with the `--json` document. |
 
 The owner label (`[library mlx 0.32.4]`, `[your kernel ...]`, `details.owner`;
 [usage.md](usage.md)) says whose code it is. Fix your own kernels. For a library's kernel, or
@@ -118,7 +118,7 @@ done"):
 | A value-dependent `simdgroup_matrix` claim | The witness replay and the taint monitor compute the products only with the measured tables (`--math`); without them (no `airlean setup` on this GPU) a product is unknown |
 | A replay past its limits | More than 2,000,000 steps in a thread, calls nested deeper than 256, more than 1,024 earlier threadgroups to release a spin, or exceeding `maxBytes` / `moveCap` / `traceCap` (configurable via `airlean verify --max-*` or `AIRLEAN_REPLAY_MAX_*`): "cannot check (limit: ...)" |
 
-## Tier guards (`airlean/findings.py`)
+## Tier guards (`airlean/engine/findings.py`)
 
 Every CONFIRMED or DEFINITE finding must carry the evidence that the rule of its producer
 (`details["source"]`, `sem` when absent) asks for. The rules are Lean's: `lake exe airlean-bin verdictcheck`
@@ -198,7 +198,7 @@ when a Lean checker decided it (`findings.LEAN`):
   paths in `Observed.lean` (`gpu-error`, `worker-crash`, `metamorphic`, `boundary-rows`,
   `large-stride`, `large-tensor`, `ggml`, `fuzz`, `harness`, `call-order`, `non-interference`,
   `layout-replay`, `random-invariant`, and `ggml-exact`) are decided by `verdictcheck` from those
-  observations (`airlean/observed.py`).
+  observations (`airlean/lean/observed.py`).
 
 Finding kinds (`airlean/dispatch.py` `KINDS`) also include `inactive-lane-read`, `int-overflow`,
 `nan-introduced`, `output-not-written`, `stack-overflow`, `undef-use`, `uninit-read`,
@@ -626,7 +626,7 @@ deleted with the first.
 Every finding is matched against a table of known bugs at the level of a kernel family: its
 kind, a glob of the kernel name, sometimes a condition on the message or details, and the
 affected versions. The table is Lean's (`knownBugs` in `lean/AIRLean/Verdict/Guards.lean`) and
-the entries of the bug folders (`known_bugs.json`, `airlean/bugdb.py`), placed by their `order`. A
+the entries of the bug folders (`known_bugs.json`, `airlean/engine/bugdb.py`), placed by their `order`. A
 match adds `details.known_bugs` (id, title, upstream link, the version checked) and a line under
 the entry:
 
@@ -683,7 +683,7 @@ out-of-bounds accesses, this document for the others.
 
 `airlean analyze|check --witness DIR` writes one small JSON file per DEFINITE finding (or
 CONFIRMED from DEFINITE) of stage B that has a witness thread, and per DEFINITE `launch-limit`
-of the launch check ([airlean/verify.py](../airlean/verify.py), schema `airlean-witness`
+of the launch check ([airlean/engine/verify.py](../airlean/engine/verify.py), schema `airlean-witness`
 version 2). It holds:
 
 - the recording's path and the launch: process, image, seq, kernel, code identity, grid and

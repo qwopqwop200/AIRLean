@@ -10,9 +10,9 @@ import pytest
 from air_ref import air_file
 from air_ref.parse import load_kernel
 
-from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.lean import stageb as leanstageb
 from airlean.report.explain import fmt_value, lean_trace
 
 pytestmark = pytest.mark.toolchain

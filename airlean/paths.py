@@ -22,7 +22,7 @@ Layout (see docs/usage.md, "Output directory"):
         record/       the recorder dylib
         gpu/          assembled .metallib files, GPU-runner scratch
         compile/ jit/ metallib_ll/ air_index/   compiler and parser caches
-        results/      per-launch analysis results (airlean.cache)
+        results/      per-launch analysis results (airlean.engine.cache)
     out/results/      findings JSONL, reports, fuzzer summaries and repro scripts (small; keep)
         suite/ regress/ fuzz/ fuzzsan/ upstream/
     out/venvs/        extra interpreters (other library versions); never touched by `clean`.

@@ -54,7 +54,7 @@ def test_access_sets_against_lean(accesscheck, fid, launch, races, monkeypatch):
     import golden_cases as gc
     import leancheck
     from sem_ref import run_dispatch_ll
-    monkeypatch.setattr("airlean.leanstageb.run_dispatch", run_dispatch_ll)   # the interpreter's
+    monkeypatch.setattr("airlean.lean.stageb.run_dispatch", run_dispatch_ll)   # the interpreter's
     case = next(c for c in gc.MANIFEST if c["id"] == fid)
     res, v = leancheck.checked(lambda: gc._regress_launch(case, launch))
     assert v["bytes"] > 0 and not v.get("error") and not v["partial"], v
@@ -656,18 +656,18 @@ _PY = {"Machine": "tests/sem_ref/machine.py", "TGState": "tests/sem_ref/machine.
        "Finding": "airlean/dispatch.py", "apicheck": "airlean/hazard/apicheck.py",
        "FnCompiler": "tests/sem_ref/compile.py",
        "compile": "tests/sem_ref/compile.py", "machine": "tests/sem_ref/machine.py",
-       "state": "tests/sem_ref/state.py", "runopts": "airlean/runopts.py",
+       "state": "tests/sem_ref/state.py", "runopts": "airlean/engine/runopts.py",
        "Trace": "airlean/hazard/trace.py", "ops_reduce": "airlean/fuzz/ops_reduce.py",
        "ops_linalg": "airlean/fuzz/ops_linalg.py", "ops_misc": "airlean/fuzz/ops_misc.py",
        "opbase": "airlean/fuzz/opbase.py", "ops_nn": "airlean/fuzz/ops_nn.py",
        "ops_mlx_extra": "airlean/fuzz/ops_mlx_extra.py", "tolerance": "airlean/fuzz/tolerance.py", "hazards": "eval/research/probes/hazards.py",
-       "execution": "eval/research/probes/execution.py", "findings": "airlean/findings.py",
+       "execution": "eval/research/probes/execution.py", "findings": "airlean/engine/findings.py",
        "diffexec": "airlean/gpu/diffexec.py", "gpucheck": "airlean/gpu/check.py",
        "stage_d_ref": "tests/stage_d_ref.py", "premises_ref": "tests/premises_ref.py",
        "dispatch": "airlean/dispatch.py", "assumptions": "airlean/hazard/assumptions.py",
        "bounds_gen": "airlean/fuzz/bounds_gen.py", "ops_index": "airlean/fuzz/ops_index.py",
        "KernelResult": "airlean/checks/overflow.py", "analyze": "airlean/analyze.py",
-       "covcheck": "airlean/covcheck.py", "pipeline": "airlean/pipeline.py",
+       "covcheck": "airlean/lean/covcheck.py", "pipeline": "airlean/engine/pipeline.py",
        "Coverage": "airlean/analyze.py", "intrinsics": "tests/sem_ref/intrinsics.py",
        "fp": "tests/sem_ref/fp.py", "leandiff": "tests/leandiff.py", "trim_ref": "tests/trim_ref.py", "nan": "airlean/checks/nan.py",
        "precision": "airlean/checks/precision.py", "nan_search_reference": "tests/nan_search_reference.py",
@@ -677,7 +677,7 @@ _PY = {"Machine": "tests/sem_ref/machine.py", "TGState": "tests/sem_ref/machine.
        "classify": "airlean/targets/ggml_audit/classify.py", "driver": "airlean/fuzz/driver.py",
        "boundary": "airlean/fuzz/boundary.py", "large_stride": "airlean/fuzz/large_stride.py",
        "bench": "airlean/dev/bench.py", "runner": "airlean/targets/ggml_audit/runner.py",
-       "metamorphic": "airlean/fuzz/metamorphic.py", "observed": "airlean/observed.py",
+       "metamorphic": "airlean/fuzz/metamorphic.py", "observed": "airlean/lean/observed.py",
        "texture": "tests/sem_ref/texture.py", "tensorops": "tests/sem_ref/tensorops.py"}
 
 

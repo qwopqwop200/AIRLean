@@ -271,7 +271,7 @@ def test_special_value_placement_designs():
     spec = registry()[("torch", "softmax")]
     assert all(make_case(spec, s, "torch", "special").tag.endswith("+sv") for s in range(20))
     assert not any("+sv" in make_case(spec, s, "torch").tag for s in range(60))   # opt-in: old seeds keep their cases
-    from airlean import verdict
+    from airlean.lean import verdict
     assert "special-values" not in verdict.decide("verdict tables", {"op": "tables"})["preview"]
 
 

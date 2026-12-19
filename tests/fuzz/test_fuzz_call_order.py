@@ -5,9 +5,10 @@ from pathlib import Path
 
 import numpy as np
 
-from airlean import cli, observed
+from airlean import cli
 from airlean.fuzz import call_order, core, tolerance, triage
 from airlean.fuzz.core import Case, OpSpec
+from airlean.lean import observed
 
 
 def _make_case(op: str, seed: int, scale: float) -> Case:

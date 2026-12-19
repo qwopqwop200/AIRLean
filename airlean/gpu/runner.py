@@ -143,12 +143,12 @@ def assemble_ll(ll_path: str | Path) -> Path:
 def resolve_code(d: Dispatch, code=None) -> tuple[str, str]:
     """('source', msl_text) or ('metallib', path) for `code` (a .metal, .metallib or .ll file),
     else for the dispatch's own source or library. With --untrusted a recorded library must lie
-    in the recording's libs/ folder (airlean.sandbox.library raises otherwise)."""
+    in the recording's libs/ folder (airlean.engine.sandbox.library raises otherwise)."""
     if code is None:
         if d.source:
             return "source", d.source
         if d.library_path:
-            from airlean import sandbox
+            from airlean.engine import sandbox
             return "metallib", str(sandbox.library(d.library_path)) if sandbox.untrusted() else d.library_path
         raise ValueError(f"dispatch {d.kernel!r} has no source and no library_path; pass code=")
     p = Path(code)
@@ -436,7 +436,7 @@ def _linked_library(st, e: dict):
         return _library(st, "source", e["source"], e.get("compile_options") or {})
     path = e.get("library_path")
     if isinstance(path, str) and path:
-        from airlean import sandbox
+        from airlean.engine import sandbox
         return _library(st, "metallib", str(sandbox.library(path)) if sandbox.untrusted() else path, {})
     raise RuntimeError(f"linked function {e.get('name')!r}: its library was not recorded")
 

@@ -18,7 +18,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from airlean import leanexe
+from airlean.lean import exe as leanexe
 from airlean.symb import bv
 from airlean.symb.lean import Mismatch, _mismatch, run  # noqa: F401
 

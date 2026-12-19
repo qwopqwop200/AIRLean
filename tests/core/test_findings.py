@@ -1,4 +1,4 @@
-"""Runtime tier guards (airlean/findings.py): one forged finding per allow-rule
+"""Runtime tier guards (airlean/engine/findings.py): one forged finding per allow-rule
 that lacks the rule's evidence, and one that carries it. The preview gate."""
 import types
 
@@ -6,7 +6,7 @@ import pytest
 
 from airlean import analyze, cli
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
-from airlean.findings import (
+from airlean.engine.findings import (
     INVARIANT,
     LEAN,
     TierInvariantError,
@@ -253,7 +253,7 @@ def test_guard_runs_at_the_merge_points(monkeypatch, tmp_path):
         analyze.run_pipeline([], None, analyze.Options(gpu=False, hazard=False))
 
 
-@pytest.mark.parametrize("module", ["cli", "bench", "tools.suite", "tools.regress", "fuzz.sanitize",
+@pytest.mark.parametrize("module", ["cli", "dev.bench", "dev.suite", "dev.regress", "fuzz.sanitize",
                                     "targets.driver", "targets.ggml"])
 def test_every_entry_point_runs_the_one_pipeline(module):
     """An entry point that called the stages itself would miss the inter-dispatch
@@ -282,7 +282,7 @@ def test_api_lifetime_guard_allows_signals_when_committed_after_free():
 def test_guard_stops_when_lean_cannot_decide(monkeypatch):
     """A request verdictcheck rejects is a tool failure (exit 4), never a Python decision."""
     from airlean.errors import ToolError
-    monkeypatch.setattr("airlean.verdict.ask", lambda reqs: [{"error": "bad request"}] * len(reqs))
+    monkeypatch.setattr("airlean.lean.verdict.ask", lambda reqs: [{"error": "bad request"}] * len(reqs))
     with pytest.raises(ToolError, match="verdictcheck cannot decide the tier guard: bad request"):
         guard_tiers([F("race", DEFINITE)], strict=False)
 
@@ -347,7 +347,7 @@ def test_preview_table_matches_docs_and_current_version_scheme():
     with an explicit review target."""
     import re
 
-    from airlean import verdict
+    from airlean.lean import verdict
     preview = verdict.ask([{"op": "tables"}])[0]["preview"]
     assert preview and all(v == "0.1.0" for v in preview.values())
     text = (REPO / "docs" / "findings.md").read_text()
@@ -436,7 +436,7 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
 def test_version_ranges_of_branch_releases():
     """A fix on PyTorch main after 2.15.0 is in 2.16.0, not in a 2.15.x patch
     release from release/2.15; MLX releases from main."""
-    from airlean.findings import affected, first_fixed
+    from airlean.engine.findings import affected, first_fixed
     assert first_fixed("torch", "2.15.0") == "2.16.0" and first_fixed("mlx", "0.32.5") == "0.32.6"
     fixed = ("2.16.0",)
     assert affected("2.15.1", fixed) is True and affected("2.15.0a0+git1", fixed) is True
@@ -452,7 +452,7 @@ def test_version_ranges_of_branch_releases():
 
 
 def _labelled(kind, kernel, owner, message="m", **det):
-    from airlean.findings import label_known
+    from airlean.engine.findings import label_known
     f = Finding(kind=kind, tier=DEFINITE, kernel=kernel, message=message, details=dict(det, owner=owner))
     label_known([f], macos="27.2")
     return [(h["id"], h["version"]) for h in f.details.get("known_bugs", ())]
@@ -512,7 +512,7 @@ def test_known_bug_labels():
 
 
 def test_bug_folder_entry_matches_by_address_argument(tmp_path, monkeypatch):
-    """A bug folder's known_bugs.json entry (airlean/bugdb.py) with an `address_arg` condition
+    """A bug folder's known_bugs.json entry (airlean/engine/bugdb.py) with an `address_arg` condition
     labels a finding whose address names that argument, also when two arguments are one
     MTLBuffer, or an address that is no buffer's; not one that names another argument."""
     import json
@@ -521,7 +521,7 @@ def test_bug_folder_entry_matches_by_address_argument(tmp_path, monkeypatch):
         "id": "X1", "lib": "mlx", "kernels": ["synthetic_gemm_*"], "kinds": ["oob-read"], "title": "t",
         "upstream": "u", "order": 1, "when": {"address_arg": "buffer(2)"}}]))
     monkeypatch.setenv("AIRLEAN_PRIVATE_BUGS", str(tmp_path))
-    from airlean.findings import label_known
+    from airlean.engine.findings import label_known
     fs = [Finding(kind="oob-read", tier=DEFINITE, kernel="synthetic_gemm_f32", message="m", address=a,
                   details={"owner": "library mlx 0.32.5"})
           for a in ("buffer(2) 'C' (size 64) +64 [4 bytes]", "buffer(1) 'B' = buffer(2) 'C' (size 256) +256 [4 bytes]",
@@ -534,7 +534,7 @@ def test_bug_folder_entry_matches_by_address_argument(tmp_path, monkeypatch):
 def test_known_bug_line_in_the_report():
     f = Finding(kind="oob-write", tier=DEFINITE, kernel="rader_fft_mem_256_float2_float2", message="m",
                 details={"owner": "unknown"})
-    from airlean.findings import label_known
+    from airlean.engine.findings import label_known
     label_known([f])
     lines = cli.format_group([f])
     assert lines[1].startswith("  known bug: mlx#4740 (") and "version not recorded" in lines[1]
@@ -548,7 +548,7 @@ def test_documented_behaviour_label(kernel):
     indices: a true write/write race the PyTorch documentation allows (which write wins is
     unspecified). The finding stays DEFINITE; its line says so and the advice is to fix the
     call, not to report a PyTorch bug. The deterministic and accumulating kernels get no label."""
-    from airlean.findings import label_known
+    from airlean.engine.findings import label_known
     f = Finding(kind="race", tier=DEFINITE, kernel=kernel, message="m",
                 details={"owner": "library torch 2.15.0"})
     label_known([f])

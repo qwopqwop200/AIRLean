@@ -8,9 +8,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from airlean import leanstageb, verify
 from airlean.air.compile import compile_ll_to_metallib, compile_metal, ll_from_metallib
 from airlean.dispatch import BufferBinding, Dispatch
+from airlean.engine import verify
+from airlean.lean import stageb as leanstageb
 from airlean.paths import REPO
 
 _BUG_SRC = r"""

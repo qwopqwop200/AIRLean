@@ -3,7 +3,7 @@
 
     run(queries, timeout=60) -> list[str]
         one answer line to each query (bv.to_query), from the symbcheck process of the run
-        (airlean.leanexe)
+        (airlean.lean.exe)
     require()
         ToolError (exit 4) unless leaneval (stage C) is built and current and CaDiCaL is there
 
@@ -13,7 +13,8 @@ mean what symbcheck's nodes mean is tested in tests/lean/test_lean_symb.py. See 
 """
 from __future__ import annotations
 
-from .. import leanexe
+from airlean.lean import exe as leanexe
+
 from ..errors import ToolError
 
 LEAN = leanexe.LEAN

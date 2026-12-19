@@ -257,7 +257,7 @@ def test_pipeline_analyses_a_texture_launch():
     """A recorded launch with textures bound is analysed; the interpreter's out-of-bounds read
     through a texel of the buffer texture is DEFINITE, as Lean's taint monitor says (its witness
     replay confirms it too: tests/lean/test_lean_texture.py)."""
-    from airlean.pipeline import analyze_dispatch
+    from airlean.engine.pipeline import analyze_dispatch
     d = Dispatch(kernel="gather_idx", library_kind="source", source=SRC, dispatch_kind="threads",
                  grid=(4, 1, 1), threads_per_threadgroup=(4, 1, 1),
                  buffers=[_buf(0, struct.pack("<4I", 0, 1, 2, 100), "i"), _buf(1, bytes(16)), _buf(2, bytes(16))],

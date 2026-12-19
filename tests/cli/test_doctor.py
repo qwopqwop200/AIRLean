@@ -109,7 +109,7 @@ def test_exit_status(monkeypatch, capsys, status, code):
 
 
 def test_compat_doc_lists_the_tested_builds():
-    from airlean import verdict
+    from airlean.lean import verdict
     doc = (REPO / "docs" / "compat.md").read_text()
     for family, macos, os_build, chip in doctor.TESTED:
         assert f"{family} GPU family" in doc and f"macOS {macos}" in doc

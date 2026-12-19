@@ -1,4 +1,4 @@
-"""The Lean decider of the NaN-origin and shadow-precision rules (airlean.nanlean, `lake exe
+"""The Lean decider of the NaN-origin and shadow-precision rules (airlean.lean.nan, `lake exe
 nancheck`, docs/lean.md "NaN origin and precision rules"): its answers on fixed observations
 (tests/fixtures/nan_expected.json, frozen on 2026-12-14 from a run where the former Python rules
 agreed on 10,000 random cases; each case covers one answer of the rule), on the interpreter's own
@@ -17,7 +17,7 @@ from sem_ref.compile import make_float_scalar_fn
 
 from airlean.checks import nan
 from airlean.errors import ToolError
-from airlean.nanlean import bits
+from airlean.lean.nan import bits
 
 pytestmark = pytest.mark.lean
 INF, NAN = math.inf, math.nan
@@ -103,7 +103,7 @@ def test_a_nan_ieee_cannot_make_is_a_tool_failure(exe):
 
 def test_without_nancheck_is_a_tool_failure(monkeypatch):
     """No current nancheck: exit 4 naming `airlean setup --lean`, never a Python rule."""
-    monkeypatch.setattr("airlean.leanexe.BIN", Path("/nonexistent"))
+    monkeypatch.setattr("airlean.lean.exe.BIN", Path("/nonexistent"))
     with pytest.raises(ToolError, match="nancheck.*airlean setup --lean"):
         nan.birth_causes([{"line": 3, "inst": "fadd", "callee": "", "kind": "float",
                            "operands": [1.0, 2.0], "result": NAN}], [])

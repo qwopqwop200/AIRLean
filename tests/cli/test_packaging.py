@@ -15,7 +15,7 @@ from airlean.tools import setup
 
 
 def test_llvmlite_is_not_imported_by_check():
-    code = ("import sys, airlean.cli, airlean.analyze, airlean.pipeline, airlean.gpu.check, airlean.hazard; "
+    code = ("import sys, airlean.cli, airlean.analyze, airlean.engine.pipeline, airlean.gpu.check, airlean.hazard; "
             "print(sorted({'llvmlite'} & set(sys.modules)))")
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True,
                          cwd=REPO, env={"PYTHONPATH": str(REPO), "AIRLEAN_NO_GPU": "1"}).stdout
@@ -180,7 +180,7 @@ def test_release_workflow_gates_publish_on_preflight():
 
 def test_sdist_install_without_bundled_lean_gives_actionable_error(tmp_path, monkeypatch):
     """B10: an install outside a git checkout with no _lean/ dir explains macOS 15+ arm64 wheel / checkout."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
 
     monkeypatch.setattr(leanexe, "BUNDLED", True)
     monkeypatch.setattr(leanexe, "BIN", tmp_path / "missing_lean" / "bin")

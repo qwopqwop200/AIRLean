@@ -9,8 +9,8 @@ from airlean import analyze, cli
 from airlean.air import compile as air_compile
 from airlean.air.compile import CompileError
 from airlean.dispatch import Dispatch
+from airlean.engine.pipeline import DispatchReport, missing_tool
 from airlean.errors import TOOL, RunStatus, ToolError, exit_code
-from airlean.pipeline import DispatchReport, missing_tool
 
 MARKER = "AIRLEAN_TEST_POOL_MARKER"
 
@@ -98,8 +98,8 @@ def test_missing_metal_tool_is_named():
 # ---------------------------------------------------------------- symbcheck
 
 def test_symbolic_without_leaneval_exits_4(monkeypatch, tmp_path, capsys):
-    monkeypatch.setattr("airlean.leanexe.BIN", Path("/nonexistent"))
-    monkeypatch.setattr("airlean.leanstageb.ready", lambda: None)    # else leaneval is missed first
+    monkeypatch.setattr("airlean.lean.exe.BIN", Path("/nonexistent"))
+    monkeypatch.setattr("airlean.lean.stageb.ready", lambda: None)    # else leaneval is missed first
     rec = _recording(tmp_path, [])
     assert cli.main(["analyze", str(rec), "--symbolic", "--no-gpu", "--no-hazard"]) == TOOL
     assert "needs `lake exe leaneval`" in capsys.readouterr().err
@@ -127,7 +127,9 @@ def test_symbolic_stage_error_is_a_tool_failure(monkeypatch):
 ])
 def test_stage_b_tool_error_and_mismatch_propagate_not_silent_clean(monkeypatch, tmp_path, exc_cls, msg):
     """ToolError / Mismatch from leanstageb.run_dispatch must never be swallowed into rep.error."""
-    from airlean import leanexe, leanstageb, pipeline
+    from airlean.engine import pipeline
+    from airlean.lean import exe as leanexe
+    from airlean.lean import stageb as leanstageb
     cls = leanexe.Mismatch if exc_cls == "Mismatch" else exc_cls
     ll = tmp_path / "k.ll"
     ll.write_text("define void @k() { ret void }\n")
@@ -140,8 +142,8 @@ def test_stage_b_tool_error_and_mismatch_propagate_not_silent_clean(monkeypatch,
 
 def test_tool_error_not_swallowed_by_auxiliary_air_helpers(monkeypatch):
     """Missing Metal toolchain / broken Lean binary ToolError must propagate from helper loaders."""
-    from airlean import pipeline
     from airlean.checks import nan
+    from airlean.engine import pipeline
     from airlean.gpu import check as gpucheck
     d = Dispatch(kernel="k", grid=(1, 1, 1), source="kernel void k() {}")
     boom = lambda *a, **kw: (_ for _ in ()).throw(ToolError("missing xcrun metal"))  # noqa: E731
@@ -157,7 +159,7 @@ def test_tool_error_not_swallowed_by_auxiliary_air_helpers(monkeypatch):
 
 def test_symbolic_stage_unexpected_error_is_not_silently_dropped(monkeypatch, tmp_path):
     """Unexpected exceptions in check_all_threads propagate so analyze._sem_one records symb_error."""
-    from airlean import pipeline
+    from airlean.engine import pipeline
     from airlean.symb import check as symb_check
     ll = tmp_path / "k.ll"
     ll.write_text("define void @k() { ret void }\n")
@@ -173,8 +175,8 @@ def test_export_interpreter_verifies_seals(monkeypatch, tmp_path):
     """export.interpreter must verify verdict seals so unsealed DEFINITE findings fail closed."""
     from types import SimpleNamespace
 
-    from airlean import pipeline
     from airlean.dispatch import DEFINITE, Finding
+    from airlean.engine import pipeline
     from airlean.report import export
     ll = tmp_path / "k.ll"
     ll.write_text("define void @k() { ret void }\n")
@@ -185,7 +187,7 @@ def test_export_interpreter_verifies_seals(monkeypatch, tmp_path):
     rep = DispatchReport(dispatch=d, ll=str(ll), how="test", findings=[forged])
     monkeypatch.setattr(export, "standalone", lambda _b: d)
     monkeypatch.setattr(pipeline, "analyze_dispatch", lambda *a, **kw: rep)
-    monkeypatch.setattr("airlean.verify.lean_replay", lambda *a, **kw: None)
-    monkeypatch.setattr("airlean.findings.guard_tiers", lambda fs: fs)
+    monkeypatch.setattr("airlean.engine.verify.lean_replay", lambda *a, **kw: None)
+    monkeypatch.setattr("airlean.engine.findings.guard_tiers", lambda fs: fs)
     with pytest.raises(ToolError, match="seal"):
         export.interpreter(SimpleNamespace(ll=ll))

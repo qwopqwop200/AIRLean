@@ -36,7 +36,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
 
-from airlean import loadwait  # noqa: E402  (light: reads no AIRLEAN_OUT)
+from airlean.engine import loadwait  # noqa: E402  (light: reads no AIRLEAN_OUT)
 
 
 def _first_failure(r: dict):

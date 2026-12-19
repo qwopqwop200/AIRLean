@@ -13,14 +13,14 @@ import sys
 import time
 from pathlib import Path
 
+from airlean.engine.findings import DOCS, advice, group_findings, kernel_family, known_line, root_cause
+from airlean.engine.pipeline import APPLE_CODE, library_version
 from airlean.record.reader import python_site
 from airlean.report import output
 from airlean.report.html import COVERAGE_HINTS
 from airlean.report.output import finding_fingerprint
 
 from ..dispatch import CONFIRMED, DEFINITE, SUSPECT
-from ..findings import DOCS, advice, group_findings, kernel_family, known_line, root_cause
-from ..pipeline import APPLE_CODE, library_version
 
 
 def size_text(n: float) -> str:

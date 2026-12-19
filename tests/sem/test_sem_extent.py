@@ -234,7 +234,7 @@ def test_gather_past_kernel_arg_is_definite(ll):
 def test_gather_past_annotation_is_oob_annotated(ll):
     """An extent the program declared (airlean.client.extent) bounds reads like a tensor's, as
     its own kind, which the preview gate caps at SUSPECT and no rule makes CONFIRMED."""
-    from airlean.findings import gate_preview, tier_violation
+    from airlean.engine.findings import gate_preview, tier_violation
     r = _run(ll, _gather([0, 5, 37, 36], w_src="annotation"))
     f = [x for x in r.findings if x.kind.startswith("oob-")]
     assert [(x.kind, x.tier, x.details["offset"]) for x in f] == [("oob-annotated", DEFINITE, 148)]

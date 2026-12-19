@@ -21,7 +21,7 @@ Tiering (`check_probe`, every run in a fresh process, one at a time):
   CONFIRMED  trigger wrong past the limit (its largest row offset is over it); control exact
              (at or below it); CPU stream or contiguous copy exact; the trigger is wrong again in
              another fresh process at the same output positions; and, for a landing layout, the
-             `same` run exact. Lean decides it from the runs (airlean/observed.py, path
+             `same` run exact. Lean decides it from the runs (airlean/lean/observed.py, path
              "large-stride").
   SUSPECT    the trigger is wrong but one of the other conditions fails.
   pass       the trigger is exact (nothing reported).
@@ -47,8 +47,9 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from airlean import loadwait, observed
+from airlean.engine import loadwait
 from airlean.fuzz.driver import result_child
+from airlean.lean import observed
 
 I32 = (1 << 31) - 1
 U32 = (1 << 32) - 1
@@ -957,8 +958,8 @@ def check_probe(p: Probe, python: str, *, max_gb: float = 4.5, timeout: float = 
         + (", landing flip/same proof" if s is not None else ""))
     out.update(tier=tier, reason=reason, known=label(p, out["version"], lib) if tier == "CONFIRMED" else "",
                wrong=t1.get("wrong"), where=t1.get("where"))
-    from airlean import findings as FD
-    from airlean import seal
+    from airlean.engine import findings as FD
+    from airlean.lean import seal
     with seal.ensure_session() as (seal_log, _owned):
         observed.check(out, "large-stride", {"trigger": t1, "control": c, "again": t2, "same": s,
                                              "landing": bool(gt.landing)})

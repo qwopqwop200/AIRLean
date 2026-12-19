@@ -15,9 +15,9 @@ import pytest
 from conftest import lean_bin
 from test_lean_replay import H, cert_of, check
 
-from airlean import verify
 from airlean.analyze import analyze_dispatches
 from airlean.dispatch import BufferBinding, Dispatch, load_jsonl
+from airlean.engine import verify
 
 pytestmark = [pytest.mark.lean, pytest.mark.toolchain]
 
@@ -29,7 +29,7 @@ def bins() -> Path:
 
 @pytest.fixture(autouse=True)
 def no_monitor(monkeypatch):
-    from airlean import monitorlean
+    from airlean.lean import monitor as monitorlean
     monkeypatch.setattr(monitorlean, "check", lambda *a, **k: None)
 
 

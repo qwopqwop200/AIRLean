@@ -17,8 +17,8 @@ import subprocess
 from collections.abc import Sequence
 from pathlib import Path
 
-from airlean import leanexe
 from airlean.errors import ToolError, UsageError
+from airlean.lean import exe as leanexe
 
 # exit status of `airlean prove`
 EXIT = {"proved": 0, "refuted": 1, "unknown": 3}
@@ -65,7 +65,7 @@ def _compile_options(defines: dict[str, str]) -> dict:
 
 def require() -> str:
     """The path of proveCheck; ToolError (exit 4) unless it is built from the current Lean
-    sources (airlean.leanexe) and the project's CaDiCaL is there."""
+    sources (airlean.lean.exe) and the project's CaDiCaL is there."""
     exe = leanexe.require("proveCheck", "airlean prove")
     if not leanexe.cadical():
         raise ToolError("airlean prove needs CaDiCaL: `elan which cadical` failed in lean/")
@@ -79,7 +79,7 @@ def air_of(source: Path, *, defines: dict[str, str] | None = None) -> Path:
             raise UsageError("-D/--define applies only to .metal sources, not precompiled .ll")
         return source
     from airlean.air.compile import CompileError, compile_metal
-    from airlean.pipeline import compile_flags_for_options
+    from airlean.engine.pipeline import compile_flags_for_options
     opts = _compile_options(defines or {})
     std, fast, extra = compile_flags_for_options(opts)
     try:
@@ -196,7 +196,7 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--cert", str(cert)]
     if check_cert:
         args += ["--check-cert", str(check_cert)]
-    from airlean import sandbox
+    from airlean.engine import sandbox
     wall = max(int(timeout) * 4 + 30, 60)
     try:
         r = subprocess.run(

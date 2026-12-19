@@ -115,7 +115,7 @@ def test_side_files_key_by_process_image(tmp_path, a, b):
 
 def test_summarize_keeps_strongest_tier_in_any_order():
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
-    from airlean.pipeline import DispatchReport, summarize
+    from airlean.engine.pipeline import DispatchReport, summarize
 
     def rep(tier):
         r = DispatchReport(dispatch=_gather(1, 64, b"\0" * 8), ll=None, how="sem")
@@ -170,7 +170,7 @@ def test_merge_picks_strongest_tier_then_smallest_witness_in_any_order():
     import itertools
 
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
-    from airlean.findings import merge_findings
+    from airlean.engine.findings import merge_findings
 
     def f(tier, witness, line=25, msg=None):
         return Finding(kind="oob-read", tier=tier, kernel="k", line=line,
@@ -186,7 +186,7 @@ def test_merge_picks_strongest_tier_then_smallest_witness_in_any_order():
 
 def test_summarize_equal_tiers_keep_smallest_witness():
     from airlean.dispatch import DEFINITE, Finding
-    from airlean.pipeline import DispatchReport, summarize, tag_code
+    from airlean.engine.pipeline import DispatchReport, summarize, tag_code
 
     def rep(pid, seq):
         d = _gather(pid, 64, b"\0" * 8)
@@ -209,7 +209,7 @@ def test_shuffled_workers_give_byte_identical_reports(monkeypatch, tmp_path):
     from airlean import analyze
     from airlean.cli import write_report
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
-    from airlean.pipeline import DispatchReport
+    from airlean.engine.pipeline import DispatchReport
 
     def reports():
         out = []
@@ -244,7 +244,7 @@ def test_apple_cap_names_the_process_image():
     """An inter-dispatch finding names its dispatches by details pid, epoch and seq: only the
     image whose dispatch runs Apple code is capped."""
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
-    from airlean.pipeline import cap_apple
+    from airlean.engine.pipeline import cap_apple
 
     def race(epoch):
         return Finding("dispatch-race", DEFINITE, "k", "m",

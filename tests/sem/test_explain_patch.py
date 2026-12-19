@@ -10,7 +10,7 @@ import pytest
 
 from airlean.air.compile import compile_metal
 from airlean.dispatch import CONFIRMED, DEFINITE, BufferBinding, Dispatch, Finding
-from airlean.leanstageb import run_dispatch
+from airlean.lean.stageb import run_dispatch
 from airlean.report import explain
 from airlean.report.patch import suggest
 
@@ -37,7 +37,7 @@ kernel void weak_bar(device uint* out [[buffer(0)]], uint lid [[thread_position_
         threads_per_threadgroup=(64, 1, 1),
         buffers=[BufferBinding(0, 256, buffer_id="o", data=bytes(256), data_valid=True)],
     )
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
     opt = SemOptions(strict_memflags=True)
     ll = compile_metal(text=src, out_dir=tmp_path)
     fs = [f for f in run_dispatch(str(ll), d, options=opt).findings if f.kind == "race"]

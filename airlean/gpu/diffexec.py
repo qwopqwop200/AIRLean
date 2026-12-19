@@ -92,9 +92,9 @@ import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from airlean import verdict
 from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 from airlean.errors import ToolError
+from airlean.lean import verdict
 
 KIND = "gpu-interp-mismatch"
 
@@ -265,8 +265,9 @@ def lean_run(ll, d: Dispatch, mode: str = "strict", *, tg_sample="auto",
     `LeanEval.dxViews` writes per allocation, cut to each buffer binding (`setup`'s bindings)."""
     import numpy as np
 
-    from airlean import leanstageb, sampling
-    from airlean.runopts import SemOptions, SemResult
+    from airlean.engine import sampling
+    from airlean.engine.runopts import SemOptions, SemResult
+    from airlean.lean import stageb as leanstageb
     opts = opts or DiffOptions()
     t0 = time.time()
     tl = time_limit if time_limit is not None else opts.full_time
@@ -468,7 +469,7 @@ class _StageD:
 def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> DiffResult:
     """Compare one dispatch's GPU result with the reference run's (see module docstring). Python
     makes the runs verdictcheck's answers ask for; verdictcheck compares and decides (`_StageD`)."""
-    from airlean.pipeline import code_id, ll_for_dispatch
+    from airlean.engine.pipeline import code_id, ll_for_dispatch
     opts = opts or DiffOptions()
     t0 = time.time()
     res = DiffResult(d, "skipped")
@@ -489,7 +490,7 @@ def diff_dispatch(d: Dispatch, opts: DiffOptions | None = None, *, ll=None) -> D
     dg = gpu_view_of_dispatch(d, ll)
 
     # ---- (a) the reference run (Lean), strict classification
-    from airlean.leanexe import Mismatch
+    from airlean.lean.exe import Mismatch
     try:
         A = lean_run(ll, d, "strict", time_limit=opts.time_limit, opts=opts)
     except (ToolError, Mismatch):
@@ -681,8 +682,8 @@ def _decided(dec: dict) -> dict:
 
 def _arg_name(ll, kernel, idx) -> str:
     """The name of the buffer argument at [[buffer(idx)]] (Lean reads it), or ""."""
-    from airlean import airinfo
     from airlean.errors import Unsupported
+    from airlean.lean import airinfo
     try:
         a = airinfo.buffer_arg(airinfo.kernel(ll, kernel), idx)
     except Unsupported:
@@ -741,7 +742,7 @@ def diff_dispatches(source, *, max_n: int | None = None, per_kernel: int = 1,
     """diff_recording over dispatches already in memory (used by `airlean analyze/check
     --diffexec`). With `chain`, invalid snapshots are first reconstructed by chained GPU replay."""
     from airlean.analyze import _inputs_exact
-    from airlean.pipeline import code_id, launch_signature
+    from airlean.engine.pipeline import code_id, launch_signature
     opts = opts or DiffOptions()
     seen_sig, per = set(), {}
     out = []

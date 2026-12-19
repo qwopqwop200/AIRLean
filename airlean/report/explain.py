@@ -56,8 +56,8 @@ def lean_trace(ll, d: Dispatch, f, last: int, time_limit: float = TIME_LIMIT) ->
     `f`'s witness thread ran in the Lean finder (`leaneval`'s `trace`, lean/AIRLean/Sem/
     WitTrace.lean) on its threadgroup and the partner's, up to the finding (hit) if it happened
     again."""
-    from airlean import leanstageb
-    from airlean.runopts import SemOptions
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean import stageb as leanstageb
     wit = [list(f.thread[0]), list(f.thread[1])]
     tgs = [tuple(f.thread[0])]
     if f.other_thread and tuple(f.other_thread[0]) != tgs[0]:
@@ -85,8 +85,8 @@ def ll_text(ll, line: int) -> str:
 def load_air(d: Dispatch):
     """The .ll path of dispatch `d` (linked when `d` uses linked functions/tables/dylibs);
     ToolError when its AIR cannot be had."""
+    from airlean.engine.pipeline import linked_ll_for_dispatch
     from airlean.errors import Unsupported
-    from airlean.pipeline import linked_ll_for_dispatch
     try:
         ll, how = linked_ll_for_dispatch(d, None)
     except Unsupported as e:
@@ -137,7 +137,7 @@ def explain_non_thread(f, *, rec=None, ll=None, d: Dispatch | None = None) -> tu
     """Structured explanation (text lines, JSON details) for findings without a witness thread:
     inter-dispatch hazards, Metal API findings, fuzz/numeric findings, and static lint."""
     from airlean.cli import format_finding
-    from airlean.findings import ADVICE
+    from airlean.engine.findings import ADVICE
     det = f.details or {}
     out = [format_finding(f)]
     kind_details: dict = {"category": "other", "facts": []}
@@ -282,9 +282,9 @@ def _finalize_explain(rep, d: Dispatch, rec) -> None:
     from collections import Counter
 
     from airlean.analyze import _cap_untested_builds, _run_builds, certificates, launches_file
-    from airlean.findings import gate_preview, guard_tiers
-    from airlean.pipeline import apple_origin, cap_apple
-    from airlean.verify import lean_replay, replayed
+    from airlean.engine.findings import gate_preview, guard_tiers
+    from airlean.engine.pipeline import apple_origin, cap_apple
+    from airlean.engine.verify import lean_replay, replayed
 
     for f in rep.findings:
         if f.witness is None:
@@ -310,7 +310,7 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
     (airlean/report/patch.py)."""
     from airlean.analyze import anchor
     from airlean.cli import format_finding
-    from airlean.pipeline import analyze_dispatch, source_place
+    from airlean.engine.pipeline import analyze_dispatch, source_place
     from airlean.record.reader import read_without_snapshots
     from airlean.report.export import launch
     from airlean.report.output import finding_fingerprint
@@ -397,7 +397,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
     from airlean import __version__
     from airlean.analyze import anchor
     from airlean.cli import tidy
-    from airlean.pipeline import analyze_dispatch, source_place
+    from airlean.engine.pipeline import analyze_dispatch, source_place
     from airlean.record.reader import read_without_snapshots
     from airlean.report.export import launch
     from airlean.report.output import finding_fingerprint

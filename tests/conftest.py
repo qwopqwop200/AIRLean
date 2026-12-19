@@ -93,14 +93,14 @@ def missing_data(paths: tuple) -> str | None:
 
 def pytest_configure(config):
     """A run over the default test paths also collects the bug folders' own tests
-    (airlean.bugdb, `<root>/<ID>/tests/`; their file names are unique across folders), and resolves
+    (airlean.engine.bugdb, `<root>/<ID>/tests/`; their file names are unique across folders), and resolves
     CaDiCaL once in the controller so xdist workers inherit AIRLEAN_CADICAL without racing."""
     if not os.environ.get("AIRLEAN_CADICAL"):
-        from airlean import leanexe
+        from airlean.lean import exe as leanexe
         if c := leanexe.cadical():
             os.environ["AIRLEAN_CADICAL"] = c
     if config.args_source == pytest.Config.ArgsSource.TESTPATHS:
-        from airlean import bugdb
+        from airlean.engine import bugdb
         config.args += [str(p) for p in bugdb.paths("tests")]
 
 
@@ -137,7 +137,7 @@ def _locked_lean_build(targets: tuple[str, ...], timeout: int = 3600):
     import fcntl
     import tempfile
 
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
 
     lock_dir = leanexe.LEAN / ".lake"
     lock_path = (lock_dir / ".airlean-build.lock") if lock_dir.is_dir() else (Path(tempfile.gettempdir()) / "airlean-lake.lock")
@@ -153,10 +153,10 @@ def _locked_lean_build(targets: tuple[str, ...], timeout: int = 3600):
 @pytest.fixture(scope="session", autouse=True)
 def _lean_built():
     """Every Lean executable AIRLean runs is built from the current sources for the session
-    (airlean.leanexe.EXES, `lake build`, about 0.2 s when they are); a failed build fails every
+    (airlean.lean.exe.EXES, `lake build`, about 0.2 s when they are); a failed build fails every
     test, naming why. Without `lake` nothing is built: a test that reaches a decider fails with
     the decider's ToolError."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     if leanexe.lake() is None or os.environ.get("AIRLEAN_MUTANT_TARGET"):
         return
     r = _locked_lean_build(tuple(leanexe.EXES), timeout=3600)
@@ -164,10 +164,10 @@ def _lean_built():
 
 
 def lean_bin(*targets: str) -> Path:
-    """The folder of the Lean executables (airlean.leanexe.BIN), after `lake build` of those of
-    `targets` the session has not built (`_lean_built` builds airlean.leanexe.EXES). A failed
+    """The folder of the Lean executables (airlean.lean.exe.BIN), after `lake build` of those of
+    `targets` the session has not built (`_lean_built` builds airlean.lean.exe.EXES). A failed
     build, or no `lake`, fails the test."""
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     rest = tuple(t for t in targets if t not in leanexe.EXES)
     if rest:
         r = _locked_lean_build(rest, timeout=1800)
@@ -190,10 +190,11 @@ def _check_output(monkeypatch, tmp_path_factory):
     """`check` makes its recording under recordings("check") and saves its findings under
     results("check"): in tests, a temporary folder instead of out/. Commands do not trim the
     real out/cache (paths.trim_cache; tests/core/test_cache_cap.py tests it). Each test has a result
-    cache of its own (airlean.cache): an entry of another test could hide a monkeypatch."""
+    cache of its own (airlean.engine.cache): an entry of another test could hide a monkeypatch."""
     import uuid
 
-    from airlean import cache, paths
+    from airlean import paths
+    from airlean.engine import cache
     monkeypatch.setattr(paths, "trim_cache", lambda *a, **kw: 0)
     base = tmp_path_factory.getbasetemp() / "out"
     monkeypatch.setattr(cache, "ROOT", base / "result-cache" / uuid.uuid4().hex)

@@ -5,10 +5,10 @@ import struct
 
 import pytest
 
-from airlean import leanstageb
 from airlean.air.compile import compile_metal
 from airlean.dispatch import DEFINITE, BufferBinding, BytesBinding, Dispatch
-from airlean.runopts import SemOptions
+from airlean.engine.runopts import SemOptions
+from airlean.lean import stageb as leanstageb
 
 pytestmark = pytest.mark.toolchain
 

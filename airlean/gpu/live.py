@@ -15,7 +15,7 @@ lean/AIRLean/Verdict/Replays.lean `liveTier`), which also parses the reports:
     run can be CONFIRMED, and only an invalid load or store in a kernel that is not Apple code
     and whose name stands for one code in both runs (a report names its kernel only); every
     later report is SUSPECT;
-  * Apple code (airlean.pipeline.apple_origin) is SUSPECT;
+  * Apple code (airlean.engine.pipeline.apple_origin) is SUSPECT;
   * a launch whose pipeline was built with binary archives may run code validation did not
     instrument: such kernels are counted as "validation coverage unknown", never as checked.
 The API layer's curated messages become `api-validation` findings, as in a recording made with
@@ -106,10 +106,10 @@ def findings(live: LiveRun, ds: list) -> tuple[list, str]:
     """The findings of a live run and its line for the coverage block. `ds`: the dispatches of
     the recorded run; a finding's witness is the first of them that ran its kernel, so it is
     labelled (owner, Apple code) like the other findings of that launch."""
-    from airlean import verdict
     from airlean.dispatch import load_jsonl
+    from airlean.engine.pipeline import apple_origin, code_id, tag_code
     from airlean.gpu.check import frame_src
-    from airlean.pipeline import apple_origin, code_id, tag_code
+    from airlean.lean import verdict
     live_ds = load_jsonl(str(live.rec)) if live.rec.exists() else []
     apple, archives, first, codes = {}, set(), {}, {}
     for d in [*ds, *live_ds]:

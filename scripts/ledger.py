@@ -45,7 +45,7 @@ sys.path[:0] = [str(REPO), str(REPO / "tests")]
 
 import golden_cases as G  # noqa: E402
 
-from airlean import loadwait  # noqa: E402
+from airlean.engine import loadwait  # noqa: E402
 
 LEDGER = G.GOLDEN / "ledger.json"
 SEM_TIME_LIMIT = 60.0   # the `check` default

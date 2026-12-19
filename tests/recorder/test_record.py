@@ -296,7 +296,7 @@ def test_torch_own_shader_private_snapshot_and_replay():
     assert d.library_kind == "metallib" and Path(d.library_path).exists()
     assert d.library_path.startswith(str(OUT.resolve() / "libs"))     # record() resolves the out path
     # ... by libtorch, which names the owner of findings in them
-    from airlean.pipeline import owner
+    from airlean.engine.pipeline import owner
     assert "/torch/lib/" in d.extra["loader_image"] and owner(d).startswith("library torch ")
     # MPS tensors live in private buffers: snapshotted through a blit
     assert all(b.data_valid for b in d.buffers)
@@ -793,7 +793,7 @@ def test_dedupe_signature_covers_the_launch_signature(tmp_path):
     """Launches the recorder skips have the launch_signature of a launch it recorded; launches
     that differ in code, function constants, threadgroup memory, textures or what the analysis cannot
     model are all recorded, and so is every indirect launch whose arguments the GPU writes."""
-    from airlean.pipeline import launch_signature
+    from airlean.engine.pipeline import launch_signature
     ds = record([sys.executable, "-c", DEDUPE_PROG], tmp_path / "r.jsonl", dedupe_n=1)
     assert len(ds) == 12
     skipped = [d.seq for d in ds if d.extra.get("skipped")]

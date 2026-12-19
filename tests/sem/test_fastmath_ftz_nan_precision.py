@@ -11,9 +11,9 @@ from air_ref.parse import parse_module
 from test_precision import HDR, LOAD, MD, STORE
 from test_sem_ir import DL
 
-from airlean import nanlean
 from airlean.checks import nan, precision
 from airlean.dispatch import SUSPECT, BufferBinding, Dispatch
+from airlean.lean import nan as nanlean
 
 pytestmark = pytest.mark.lean
 INF, NAN = math.inf, math.nan

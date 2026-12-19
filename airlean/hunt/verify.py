@@ -41,7 +41,7 @@ def environmental(r: dict) -> bool:
 def counted_run(repro, venv, timeout: float, idle_timeout: float) -> dict:
     """versions.run, repeated on an idle machine when the first run was environmental; with the
     1-minute load when the counted run started."""
-    from airlean import loadwait
+    from airlean.engine import loadwait
     load = loadwait.load1()
     with gpu_lock():
         r = versions.run(repro, venv, timeout)

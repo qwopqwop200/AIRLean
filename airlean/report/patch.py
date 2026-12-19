@@ -197,7 +197,7 @@ def gep_alloc_sizes(ll, lines: list) -> list:
     `ll` (None where there is none), from Lean's layout (`leaneval --layout`)."""
     import json
 
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     leanexe.require("leaneval", "the advisory patch's element size")
     (a,) = leanexe.run("leaneval", [json.dumps({"air": str(ll), "lines": lines})], args=("--layout",))
     r = json.loads(a)
@@ -210,7 +210,7 @@ def _guard(lines: list, d: Dispatch, f, ll) -> list:
     """Candidate for an out-of-bounds access `buf[i]` of a buffer argument of the kernel: Lean
     finds the access, its `getelementptr` and the phis that name its block (verdictcheck
     `guard_site`, lean/AIRLean/Verdict/AirInfo.lean)."""
-    from airlean import verdict
+    from airlean.lean import verdict
     if f.kind not in ("oob-read", "oob-write"):
         return []
     s = verdict.decide("the advisory patch's guard", {"op": "guard_site", "ll": str(Path(ll).resolve()),
@@ -256,7 +256,7 @@ def accept(base, res, before: set, after: set, gone: list) -> bool:
     decides (verdictcheck `patch-accept`, lean/AIRLean/Verdict/PatchAccept.lean): the original
     reports the finding (gone[0]), the patched run is complete and reports neither the finding
     nor its partner, nor anything the original did not. before, after: (kind, original line)."""
-    from airlean import verdict
+    from airlean.lean import verdict
     def tgs(r):
         return sorted(list(t) for t in r.threadgroups_run)
     ans = verdict.decide("the advisory patch", {
@@ -271,7 +271,7 @@ def suggest(ll, d: Dispatch, f, **sem_kw) -> Patch | None:
     """An advisory patch for finding `f` of dispatch `d`, whose AIR is the file `ll` (as
     run_dispatch reports it; `sem_kw` are the run_dispatch options of that run), or None."""
     from airlean.errors import Unsupported
-    from airlean.leanstageb import run_dispatch
+    from airlean.lean.stageb import run_dispatch
     try:
         base = run_dispatch(str(ll), d, **sem_kw)
     except Unsupported:                 # Lean cannot take the kernel

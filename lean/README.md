@@ -14,7 +14,7 @@ cd lean && lake build airlean-test         # multicall binary for the 11 test-on
 cd lean && lake env lean AxiomAudit.lean   # the axiom audit (after lake build)
 ```
 
-A plain `lake build` builds `defaultTargets` (`AIRLean` and `airlean-bin`). `airlean/leanexe.py`
+A plain `lake build` builds `defaultTargets` (`AIRLean` and `airlean-bin`). `airlean/lean/exe.py`
 locates `airlean-bin` / `airlean-test` (and generates thin POSIX shims under `lean/.lake/build/bin/`
 for each subcommand) and checks that it is built from the current sources (`lake build --no-build`);
 a run that needs a missing or stale decider stops with exit 4. The macOS arm64 wheel
@@ -30,18 +30,18 @@ Each subcommand root lives under `lean/Cmd/<Root>.lean`.
 
 | Subcommand | Binary | Root (`lean/Cmd/`) | Decides or does | Called from |
 |---|---|---|---|---|
-| `verdictcheck` | `airlean-bin` | `VerdictCheck` | tier guards, preview gate, hardware-gate caps, known-bug labels, stage A/D tiers, float-CAS and sentinel lints, kernel identity, AIR info, CONFIRMED from GPU observations | `airlean/verdict.py`, `airlean/observed.py`, `airlean/airinfo.py` |
-| `airlean-check` | `airlean-bin` | `AirCheck` | witness replay of stage B findings; `airlean verify` | `airlean/verify.py` |
-| `monitorcheck` | `airlean-bin` | `MonitorCheck` | the taint monitor's tier of stage B DEFINITE findings, for launches whose finder run did not already stand for it (`leanstageb.monitor_covers`) | `airlean/monitorlean.py` |
+| `verdictcheck` | `airlean-bin` | `VerdictCheck` | tier guards, preview gate, hardware-gate caps, known-bug labels, stage A/D tiers, float-CAS and sentinel lints, kernel identity, AIR info, CONFIRMED from GPU observations | `airlean/lean/verdict.py`, `airlean/lean/observed.py`, `airlean/lean/airinfo.py` |
+| `airlean-check` | `airlean-bin` | `AirCheck` | witness replay of stage B findings; `airlean verify` | `airlean/engine/verify.py` |
+| `monitorcheck` | `airlean-bin` | `MonitorCheck` | the taint monitor's tier of stage B DEFINITE findings, for launches whose finder run did not already stand for it (`leanstageb.monitor_covers`) | `airlean/lean/monitor.py` |
 | `hazardcheck` | `airlean-bin` | `HazardCheck` | inter-dispatch candidate pairs, Metal 4 ordering/barriers, heap aliasing, unwritten-read and perf-write notes, and tiers | `airlean/hazard/lean.py` |
 | `apicheck` | `airlean-bin` | `ApiCheck` | Metal API rules | `airlean/hazard/apicheck.py` |
 | `symbcheck` | `airlean-bin` | `SymbCheck` | standalone formula and `--air` CaDiCaL LRAT proof verification in Lean (production stage C runs inside `leaneval --symb`) | `airlean/symb/lean.py` |
-| `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/covcheck.py`, `airlean/dev/coverage.py` |
-| `nancheck` | `airlean-bin` | `NanCheck` | NaN origin and precision sites | `airlean/nanlean.py` |
+| `coveragecheck` | `airlean-bin` | `CoverageCheck` | the coverage block, `--require-coverage`, and kernel coverage tables | `airlean/lean/covcheck.py`, `airlean/dev/coverage.py` |
+| `nancheck` | `airlean-bin` | `NanCheck` | NaN origin and precision sites | `airlean/lean/nan.py` |
 | `fuzzcheck` | `airlean-bin` | `FuzzCheck` | fuzz value CONFIRMED | `airlean/fuzz/leanfuzz.py` |
 | `overflowcheck` | `airlean-bin` | `OverflowCheck` | 32-bit index overflow | `airlean/checks/overflow.py` |
 | `proveCheck` | `airlean-bin` | `ProveCheck` | `airlean prove` | `airlean/checks/prove.py` |
-| `leaneval` | `airlean-bin` | `LeanEval` | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/leanstageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/report/patch.py`, `airlean/nanlean.py` |
+| `leaneval` | `airlean-bin` | `LeanEval` | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/lean/stageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/report/patch.py`, `airlean/lean/nan.py` |
 | `accesscheck` | `airlean-test` | `AccessCheck` | access tables against `AccessSets.Safe` | `tests/leancheck.py` |
 | `evaltest` | `airlean-test` | `EvalTest` | the single-thread evaluator on hand-built programs | `tests/lean/test_lean_eval.py` |
 | `memcheck` | `airlean-test` | `MemCheck` | layout, GEP and memory encoding | `tests/lean/test_lean_mem.py` |

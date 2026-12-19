@@ -1,14 +1,14 @@
 """Lean decides the tiers: every CONFIRMED/DEFINITE is decided by a Lean
 checker, or is SUSPECT with details.lean = "no checker: ..." (findings.LEAN, findings.guard_tiers);
-CONFIRMED from GPU observations alone: airlean/observed.py. The site table below pins every
+CONFIRMED from GPU observations alone: airlean/lean/observed.py. The site table below pins every
 place in airlean/ that names the CONFIRMED or DEFINITE tier outside a comparison: a new one
 fails until it is classified here, as a tier a Lean checker decides or as a site that only
 reads tiers."""
 import ast
 import collections
 
-from airlean import findings as FD
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Finding
+from airlean.engine import findings as FD
 from airlean.paths import REPO
 
 GUARD = "findings.guard_tiers: the Lean decider of its source (findings.LEAN)"
@@ -45,7 +45,7 @@ SITES = {
     "airlean/gpu/diffexec.py:prog": (1, READ),
     "airlean/dispatch.py:None": (6, READ),
     "airlean/errors.py:None": (2, READ),
-    "airlean/findings.py:cap_untested_dict": (1, READ),
+    "airlean/engine/findings.py:cap_untested_dict": (1, READ),
     "airlean/fuzz/boundary.py:check_rows": (1, FUZZ),
     "airlean/fuzz/call_order.py:check_pair": (1, FUZZ),
     "airlean/fuzz/cross_framework.py:adjudicate_3way": (1, LEAN),
@@ -63,8 +63,8 @@ SITES = {
     "airlean/report/html.py:html_report": (2, READ),
     "airlean/report/html.py:markdown_report": (2, READ),
     "airlean/checks/kernelid.py:findings": (1, LEAN),
-    "airlean/leanstageb.py:_finding": (1, GUARD),
-    "airlean/leanstageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
+    "airlean/lean/stageb.py:_finding": (1, GUARD),
+    "airlean/lean/stageb.py:monitor_said": (1, READ),           # sets details only: the finder's monitor run
     "airlean/gpu/noninterference.py:check_dispatch_noninterference": (1, LEAN),
     "airlean/gpu/noninterference.py:check_recorded_op": (2, LEAN),
     "airlean/gpu/opcheck.py:findings": (1, LEAN),
@@ -73,11 +73,11 @@ SITES = {
     "airlean/checks/overflow.py:lean_definite": (1, LEAN),        # overflowcheck's `definite` (definite_sound)
     "airlean/checks/prove.py:gpu_replay": (1, READ),    # prove mode's GPU replay of a counterexample, not a finding tier
     # regress --fixed-air: a DEFINITE on the fixed build fails the run; never reported as a bug
-    "airlean/pipeline.py:summarize": (2, READ),
+    "airlean/engine/pipeline.py:summarize": (2, READ),
     "airlean/pytest_plugin.py:None": (2, READ),
     "airlean/pytest_plugin.py:pytest_terminal_summary": (4, READ),
-    "airlean/shard.py:None": (2, READ),
-    "airlean/shard.py:merge_json_reports": (4, READ),
+    "airlean/engine/shard.py:None": (2, READ),
+    "airlean/engine/shard.py:merge_json_reports": (4, READ),
     "airlean/record/stream.py:None": (2, READ),
     "airlean/record/stream.py:exit_code": (4, READ),
     "airlean/record/stream.py:to_dict": (1, READ),
@@ -126,7 +126,7 @@ def test_every_tier_site_is_classified():
 
 def test_every_producer_has_a_lean_decider():
     """findings.LEAN names every producer verdictcheck's tier guard knows."""
-    from airlean import verdict
+    from airlean.lean import verdict
     (t,) = verdict.ask([{"op": "tables"}])
     assert set(FD.LEAN) == set(t["rules"])
 
@@ -181,7 +181,8 @@ def test_verify_takes_no_python_check(monkeypatch, tmp_path, capsys):
     former one is a test reference, tests/verify_ref.py)."""
     import json
 
-    from airlean import cli, verify
+    from airlean import cli
+    from airlean.engine import verify
     monkeypatch.setattr(verify, "lean_check", lambda *a, **kw: ("cannot check", "replay: no model of x"))
     assert not hasattr(verify, "verify")
     p = tmp_path / "c.json"

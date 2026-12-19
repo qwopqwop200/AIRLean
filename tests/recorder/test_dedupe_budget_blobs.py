@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from airlean.dispatch import load_jsonl
-from airlean.pipeline import launch_signature
+from airlean.engine.pipeline import launch_signature
 from airlean.record.reader import gaps, write_failures
 from airlean.record.recorder import ensure_built, recorder_env
 from airlean.record.validate import validate

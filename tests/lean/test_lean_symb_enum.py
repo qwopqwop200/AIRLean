@@ -82,7 +82,7 @@ def _lean(text):
     """symbenum's answer lines to the calls of `text`."""
     from conftest import lean_bin
 
-    from airlean import leanexe
+    from airlean.lean import exe as leanexe
     exe = lean_bin("symbenum") / "symbenum"
     # every join also row by row (Enum.lean's tables against the plain evaluation); a
     # difference panics, and LEAN_ABORT_ON_PANIC makes that a failure

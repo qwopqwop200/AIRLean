@@ -18,7 +18,8 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from ... import observed
+from airlean.lean import observed
+
 from .runner import build_harness
 
 #: ggml ops that are order-independent exact on small signed integer fills (`< 2^p`).

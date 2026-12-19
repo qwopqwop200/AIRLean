@@ -17,10 +17,10 @@ from air_ref import air_file
 from air_ref.parse import load_kernel
 from conftest import lean_bin
 
-from airlean import airinfo
 from airlean.air.compile import compile_metal
 from airlean.checks import overflow
 from airlean.errors import ToolError
+from airlean.lean import airinfo
 
 
 def lean_request(module, kname, **kw):
@@ -214,7 +214,7 @@ def test_recording_reports_definite(exe, tmp_path, monkeypatch, capsys):
 def test_without_overflowcheck_is_a_tool_failure(monkeypatch, capsys):
     """No Lean executables: exit 4 naming `airlean setup --lean`, never the search alone (the
     kernel's arguments come from verdictcheck, its accesses from overflowcheck)."""
-    monkeypatch.setattr("airlean.leanexe.BIN", Path("/nonexistent"))
+    monkeypatch.setattr("airlean.lean.exe.BIN", Path("/nonexistent"))
     with pytest.raises(ToolError, match="(overflowcheck|verdictcheck).*airlean setup --lean"):
         overflow.analyze_ll(_ll(), ["ovf_row"], budget_s=3600.0)
     assert overflow.main([_ll(), "-k", "^ovf_row$"]) == 4

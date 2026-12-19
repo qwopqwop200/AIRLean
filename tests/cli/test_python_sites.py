@@ -89,7 +89,7 @@ def test_coverage_notes_the_torch_dispatch_mode(tmp_path):
 
 def test_findings_carry_the_line_in_report_and_json():
     from airlean.cli import format_group
-    from airlean.pipeline import label_owners
+    from airlean.engine.pipeline import label_owners
     d = Dispatch(kernel="k", seq=4, pid=7)
     d.extra["python"] = {"at": "net.py:12", "op": "aten.native_group_norm.default", "module": "Net.gn"}
     f = Finding("oob-read", DEFINITE, "k", "m", line=3, witness=d.key())
@@ -125,7 +125,7 @@ def test_recorded_lines(tmp_path, lib, program):
         assert "L4 (aten.relu.default in Sequential.1)" in sites
         import torch
 
-        from airlean.pipeline import owner
+        from airlean.engine.pipeline import owner
         aten = [d for d in read_dispatches(tmp_path / "r.jsonl")
                 if str((d.extra.get("python") or {}).get("op")).startswith("aten.")]
         assert aten and {d.extra["python"]["lib"] for d in aten} == {f"torch {torch.__version__}"}

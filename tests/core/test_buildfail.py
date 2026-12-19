@@ -7,9 +7,11 @@ from pathlib import Path
 
 import pytest
 
-from airlean import analyze, findings, seal
+from airlean import analyze
 from airlean.checks import buildfail
 from airlean.dispatch import DEFINITE, SUSPECT
+from airlean.engine import findings
+from airlean.lean import seal
 from airlean.record import recorder
 
 

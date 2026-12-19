@@ -12,7 +12,7 @@ that fails, is a tool failure (ToolError, exit 4).
 """
 from __future__ import annotations
 
-from . import verdict
+from airlean.lean import verdict
 
 
 def ggml_obs(rec, tol: float, rowset: bool) -> dict:

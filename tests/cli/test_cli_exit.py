@@ -10,7 +10,7 @@ from airlean.errors import FINDINGS, OK, TOOL, UNTRUSTED, USAGE, RunStatus, Tool
 
 
 def _f(tier):
-    # a CONFIRMED/DEFINITE finding carries the evidence the tier guards ask for (airlean/findings.py)
+    # a CONFIRMED/DEFINITE finding carries the evidence the tier guards ask for (airlean/engine/findings.py)
     if tier == CONFIRMED:
         det = dict(source="gpu-validation", inputs_exact=True, raw=["Invalid load"])
         return Finding("oob-read", tier, "k", "m", details=det)
