@@ -1,5 +1,5 @@
 """The former Python AIR front end (airlean.air.ast, parse, tojson), now the reference Lean's
-parser is tested against (tests/test_lean_parse.py and the other differential tests), and
+parser is tested against (tests/lean/test_lean_parse.py and the other differential tests), and
 `air_file`: the AIR file of a module a test parsed, for the functions that take a path."""
 from __future__ import annotations
 

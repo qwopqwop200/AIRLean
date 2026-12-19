@@ -24,7 +24,7 @@ built edges (`ge_plus`), so the sets found contain everything `Star (GE ..)` rea
 **`verdictFast_sound`**: when `verdictFast` says "unordered", so does `verdict` (then
 `CmdOrder.definite_sound` applies). A wrong "ordered" from here could only hide a race; its
 answers on random traces and on every recording in tests/ are pinned by
-`tests/test_lean_hazard.py`.
+`tests/lean/test_lean_hazard.py`.
 Checks that fail (a tracked group whose keys are not strictly increasing, a set that is not
 closed) give an error, never a verdict.
 -/

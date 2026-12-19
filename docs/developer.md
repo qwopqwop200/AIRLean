@@ -60,7 +60,7 @@ collection at the library's markers.
   clean; `--no-controls` skips the controls. Results: `out/results/regress/results.json`; exit
   status 1 if an expectation failed, else 4 if a workload could not be recorded.
 - The GPU-free core of this is committed as the fixtures of `tests/fixtures/regress/`, checked
-  by `tests/test_golden.py` and `tests/test_regression_known.py`.
+  by `tests/core/test_golden.py` and `tests/targets/test_regression_known.py`.
 
 ```bash
 .venv/bin/airlean repro known
@@ -351,7 +351,7 @@ barriers, SIMD and quad operations, and atomics with order-independent results.
 `plant(program, kind)` inserts one defect of a known kind (out of bounds, missing barrier,
 uninitialised threadgroup read, divergent barrier, signed overflow into an address, division by
 zero) with a clean twin; `reduce()` delta-debugs a program while a predicate holds.
-`tests/test_airsmith.py` runs a few seeds and every defect kind in seconds; the long runs are
+`tests/symb/test_airsmith.py` runs a few seeds and every defect kind in seconds; the long runs are
 
 ```bash
 nice -n 20 .venv/bin/python scripts/airsmith_run.py fuzz --minutes 10 --out /tmp/airsmith [--ext] [--wide]
@@ -372,7 +372,7 @@ as a triage draft under `--out`. The nightly 10-minute run is one of the
 
 Checklist before pushing a `vX.Y.Z` tag:
 
-1. **Version and changelog** (checked by `tests/test_packaging.py::test_version_synced_across_metadata`):
+1. **Version and changelog** (checked by `tests/cli/test_packaging.py::test_version_synced_across_metadata`):
    update `pyproject.toml` (`project.version`), `lean/lakefile.toml` (`version`), and
    `CHANGELOG.md` (top `## <version>` heading, release date, and `### Changes to findings`), then
    run `uv lock`.
@@ -432,13 +432,13 @@ and `--math FILE` for measured transcendental math tables.
 
 ### Tests
 
-- `tests/test_leandiff.py::test_lean_evaluator_on_the_committed_cases` (marker `lean`) runs
+- `tests/lean/test_leandiff.py::test_lean_evaluator_on_the_committed_cases` (marker `lean`) runs
   `leaneval` on `tests/data/leandiff/` (always skipping `idx_fast_exp-7d2223629c`, which is
   checked separately via `leaneval --finder` for its line-70 DEFINITE `oob-write` under `SpecUlp`
   interval soundness): no case may diverge or fail, and findings must be compared with 0 undecided;
   when the GPU's reciprocal table (`monitorlean.rcp_file()`) is present at least 92 cases must
   agree (0 unsupported), and without it at least 91 must agree (at most 1 unsupported). Run it
-  with `pytest -m lean tests/test_leandiff.py`.
+  with `pytest -m lean tests/lean/test_leandiff.py`.
 - `test_committed_cases_replay_in_the_interpreter` checks that the interpreter still gives each
   committed case's recorded results. A change to the interpreter that changes a value, a finding
   or the trace fails there; when the change is intended, run `refresh` in the same commit. Step
@@ -542,11 +542,11 @@ with no binding. An evaluator stores its own encoding of each pointer there (the
 has the interpreter's). `textures` holds the recording's texture entries (and `texture_args` /
 `uninit` map kernel texture arguments and uninitialised byte ranges). In production
 `monitorcheck` builds the same case from the launch itself (`lean/AIRLean/Rec/Case.lean`;
-`tests/test_lean_case.py` pins it to `_case(aliasing=True)`).
+`tests/lean/test_lean_case.py` pins it to `_case(aliasing=True)`).
 
 **The finder's case.** `_case(stored=True)` (never written by an export) is the case stage B
 runs on; `leaneval` builds it itself from the launch (`lean/AIRLean/Rec/FinderCase.lean`) and
-`tests/test_lean_finder_case.py` pins it to the Python form. It has stored pointers (`slots`)
+`tests/lean/test_lean_finder_case.py` pins it to the Python form. It has stored pointers (`slots`)
 and views in another form, without `sbase`:
 
 - `resource`: a buffer only pointers stored in memory reach (no binding, made after the

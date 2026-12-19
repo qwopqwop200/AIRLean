@@ -58,14 +58,14 @@ FINDING_KEYS = ("kind", "tier", "line", "thread", "other_thread", "fact")   # wh
 MEM_KINDS = ("buffer", "bytes", "absent")   # allocations the interpreter's setup fills
 OPTION_KEYS = ("races", "strict_memflags", "report_suspect", "exit_before_barrier",
                "max_records_per_word")
-TEST_FILES = ("tests/test_sem_kernels.py", "tests/test_sem_control.py", "tests/test_sem_pointers.py",
-              "tests/test_sem_simd_extra.py", "tests/test_sem_sync.py", "tests/test_sem_extent.py",
-              "tests/test_sem_ir.py", "tests/test_sem_tiers.py", "tests/test_taint_memory.py",
-              "tests/test_overflow.py", "tests/test_golden.py", "tests/test_regression_known.py",
-              "tests/test_regression_fp.py", "tests/test_texture_race_simd_barrier.py")
+TEST_FILES = ("tests/sem/test_sem_kernels.py", "tests/sem/test_sem_control.py", "tests/sem/test_sem_pointers.py",
+              "tests/sem/test_sem_simd_extra.py", "tests/sem/test_sem_sync.py", "tests/sem/test_sem_extent.py",
+              "tests/sem/test_sem_ir.py", "tests/sem/test_sem_tiers.py", "tests/sem/test_taint_memory.py",
+              "tests/symb/test_overflow.py", "tests/core/test_golden.py", "tests/targets/test_regression_known.py",
+              "tests/sem/test_regression_fp.py", "tests/sem/test_texture_race_simd_barrier.py")
 
 # counts Machine runs, which the export adds to
-GC_TEST = "tests/test_sem_ir.py::test_gc_gen0_threshold_raised_only_while_running"
+GC_TEST = "tests/sem/test_sem_ir.py::test_gc_gen0_threshold_raised_only_while_running"
 
 HOME = str(Path.home()).encode()
 _local = threading.local()     # busy: exporting; obs: the _Obs of the running interpreter;
@@ -484,11 +484,11 @@ def _case(module, d, obs, res, seed, max_steps, stored=False, aliasing=False, un
     in `obs.files`. `stored`: also stored pointers (the interpreter's, in the holders' bytes),
     views of one MTLBuffer and the textures' setup (`texture_args`): the Lean finder's case,
     which `leaneval` builds itself from the launch in production (lean/AIRLean/Rec/
-    FinderCase.lean), pinned to this by tests/test_lean_finder_case.py; an export's replay cannot
+    FinderCase.lean), pinned to this by tests/lean/test_lean_finder_case.py; an export's replay cannot
     rebuild them. `aliasing`: allocations of one MTLBuffer each
     with its bytes (`sbase`, `store`) and stored pointers in this run's encoding (`slots`; the
     taint monitor's cases: monitorcheck builds them itself from the launch in production,
-    lean/AIRLean/Rec/Case.lean, which tests/test_lean_case.py pins to this). `uninit`: bytes of
+    lean/AIRLean/Rec/Case.lean, which tests/lean/test_lean_case.py pins to this). `uninit`: bytes of
     state 0 are allowed (`uninit` runs: an access-set run of the inter-dispatch checker seeds
     them, `hazard.access`)."""
     M = obs.M
@@ -586,7 +586,7 @@ def setup_facts(M, obs, made=True) -> dict:
     allocation, offset of the binding in it, writable), the buffers not made resident, the
     notes, whether bytes were generated, whether the case pages or has views, and the
     threadgroup memory. leaneval reports them for a launch it sets up itself (`Rec.FinderCase`);
-    this is the reference tests/test_lean_finder_case.py pins them to."""
+    this is the reference tests/lean/test_lean_finder_case.py pins them to."""
     ids = {id(a): k for k, a in enumerate(obs.allocs)}
     resources = {id(a) for a in getattr(M, "resource_allocs", {}).values()}
     views, holders = _views(obs, made=made)

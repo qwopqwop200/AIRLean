@@ -834,7 +834,7 @@ check's: 1, since the example has a bug. A few seconds; the expected output is i
 [README](../README.md#quick-start).
 
 Every program in [examples/](../examples/) has a fixed twin (`*_fixed.py`) and an `.expected`
-file with the lines its check must print (`tests/test_examples.py`; ` ... ` stands for the
+file with the lines its check must print (`tests/targets/test_examples.py`; ` ... ` stands for the
 parts that vary, such as AIR line numbers).
 
 ### `airlean selftest`
@@ -1500,7 +1500,7 @@ non-GPU `airlean doctor` failure exits with `doctor`'s own code `4`.
 
 ## Environment variables
 
-Every environment variable the `airlean` package reads (`tests/test_env_doc.py` checks that
+Every environment variable the `airlean` package reads (`tests/cli/test_env_doc.py` checks that
 this table names them all; variables read only by scripts, tests, fuzz targets or library
 builds are not listed). The `MTLREC_*` variables are read inside the recorded program, by the
 recorder (`airlean/record/interpose.m`) and its Python hook. The last column says what `check`
@@ -1547,7 +1547,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_BENCH_DIR` | Working folder of `python -m airlean.bench` (default `airlean-bench` in the system temporary folder) | not used |
 | `AIRLEAN_BENCH_GGML_SRC` | llama.cpp checkout of the benchmark's ggml cases (default that of `AIRLEAN_GGML_SRC`) | not used |
 | `AIRLEAN_BENCH_MLXMAIN`, `AIRLEAN_BENCH_MLXIRFFTFIX` | Interpreters of the benchmark's MLX main build and its patched build ([benchmark.md](benchmark.md#interpreters); default `out/venvs/<name>/bin/python`) | not used |
-| `AIRLEAN_REPRO_DRY` | `1`: a `triage/*/repro.py` exits 2 as soon as it imports `airlean/repro/contract.py`, before any library (the dry run of `tests/test_repro_contract.py`) | not used |
+| `AIRLEAN_REPRO_DRY` | `1`: a `triage/*/repro.py` exits 2 as soon as it imports `airlean/repro/contract.py`, before any library (the dry run of `tests/targets/test_repro_contract.py`) | not used |
 | `AIRLEAN_BENCH_T0` | Start time of a benchmark run, set by the benchmark for its case processes so that the shared ggml audit runs once per run | not used |
 | `MTLREC_OUT` | Path of the recording; without it the recorder does nothing | overwritten |
 | `MTLREC_SNAPSHOT` | `1`: snapshot the bound buffers' contents | overwritten (`--no-snapshot` gives `0`) |

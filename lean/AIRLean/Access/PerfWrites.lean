@@ -21,7 +21,7 @@ them as the inter-dispatch checker's sides (`HazardConflict.readSide`); the rule
   (0: not a no-op write).
 
 The rules were `perf._dead_writes` and `perf._noop`; their Python form is `tests/perf_ref.py`
-(`dead_writes_ref`, `noop_ref`), the reference of `tests/test_perf.py`. Nothing is proved.
+(`dead_writes_ref`, `noop_ref`), the reference of `tests/hazard/test_perf.py`. Nothing is proved.
 -/
 
 namespace AIRLean.PerfWrites

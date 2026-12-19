@@ -15,7 +15,7 @@ otherwise. Only the kernel's own `!air.kernel` node is read.
 
 This is the module that the text trimmed to the kernel (`tests/trim_ref.py`, what the Lean
 callers were given before) parses to, up to its metadata lines and attribute groups, which no
-evaluator reads, and the declarations nothing in it names; the differential test is `tests/test_lean_kernel.py`.
+evaluator reads, and the declarations nothing in it names; the differential test is `tests/lean/test_lean_kernel.py`.
 
 `parseKernel` checks what it returns (`rootsOk`, `closed`): the kernel and the static
 initialisers are defined in it when the module defines them, and so is every function the module

@@ -6,7 +6,7 @@ namespace AIRLean.Cmd.GroupTest
 
 /-!
 `lake exe grouptest`: tests of the threadgroup scheduler (`AIRLean.Sem.Group`) with stub threads,
-driven by `tests/test_lean_group.py`.
+driven by `tests/lean/test_lean_group.py`.
 
 * `grouptest check`: runs the scenarios below, one line `ok NAME` or `FAIL NAME: why` each.
 * `grouptest table NAME`: prints the access table of scenario `NAME` (`accesscheck`'s input).

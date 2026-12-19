@@ -47,22 +47,22 @@ class Mutant:
 
 
 VERDICT_TESTS = (
-    "tests/test_findings.py",
-    "tests/test_lean_verdict.py",
-    "tests/test_rule_id_coverage.py",
-    "tests/test_seal.py",
-    "tests/test_buildfail.py",
-    "tests/test_kernel_identity.py",
+    "tests/core/test_findings.py",
+    "tests/lean/test_lean_verdict.py",
+    "tests/lean/test_rule_id_coverage.py",
+    "tests/core/test_seal.py",
+    "tests/core/test_buildfail.py",
+    "tests/sem/test_kernel_identity.py",
     "tests/test_stage_a.py",
-    "tests/test_diffexec.py",
+    "tests/sem/test_diffexec.py",
 )
 
 SHADOW_TESTS = (
-    "tests/test_sem_tiers.py",
-    "tests/test_taint_memory.py",
-    "tests/test_sem_control.py",
-    "tests/test_lean_monitor.py",
-    "tests/test_regression_fp.py",
+    "tests/sem/test_sem_tiers.py",
+    "tests/sem/test_taint_memory.py",
+    "tests/sem/test_sem_control.py",
+    "tests/lean/test_lean_monitor.py",
+    "tests/sem/test_regression_fp.py",
 )
 
 MUTANTS: tuple[Mutant, ...] = (
@@ -74,7 +74,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="if 0 ≤ o && o + n ≤ size then",
         new="if false then",
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="accepts forged DEFINITE OOB whose access lies inside its allocation",
     ),
     Mutant(
@@ -84,7 +84,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='if f.kind == "race" && (f.otherThread == .null || pyEq f.otherThread f.thread) then',
         new="if false then",
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="accepts DEFINITE race without a distinct second thread",
     ),
     Mutant(
@@ -94,7 +94,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if f.kind == "non-resident" then',
         new="else if false then",
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="allows interpreter non-resident finding to bypass api-residency promotion",
     ),
     Mutant(
@@ -104,7 +104,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if !isTrue (f.d "inputs_exact") then some "CONFIRMED without a GPU replay on exact inputs"',
         new='else if false then some "CONFIRMED without a GPU replay on exact inputs"',
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="allows CONFIRMED OOB without exact GPU replay inputs",
     ),
     Mutant(
@@ -114,7 +114,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if pyEq (f.d "scope_simdgroups") (f.d "launch_simdgroups") then',
         new="else if false then",
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="accepts tensor-op-scope launch-limit when scope matches launch SIMD-groups",
     ),
     Mutant(
@@ -124,7 +124,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='else if !truthy (f.d "cmpxchg_line") || !truthy (f.d "predicate") then',
         new="else if false then",
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="accepts float-cas-compare DEFINITE without cmpxchg_line or predicate",
     ),
     Mutant(
@@ -134,7 +134,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='if f.tier == DEFINITE && (f.d "witness_tg" == .null || !truthy (f.d "symb_condition")) then',
         new="if false then",
-        tests=("tests/test_findings.py",),
+        tests=("tests/core/test_findings.py",),
         why="accepts symbolic DEFINITE without witness_tg and symb_condition",
     ),
     # ---- lean/AIRLean/Verdict/BuildFail.lean ----
@@ -145,7 +145,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if isApple libPath callerImg then",
         new="  if false then",
-        tests=("tests/test_buildfail.py",),
+        tests=("tests/core/test_buildfail.py",),
         why="promotes Apple-owned library build failure to DEFINITE",
     ),
     Mutant(
@@ -155,7 +155,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if exitCode == 0 then",
         new="  else if false then",
-        tests=("tests/test_buildfail.py",),
+        tests=("tests/core/test_buildfail.py",),
         why="promotes recovered feature probe (exit 0) to DEFINITE",
     ),
     Mutant(
@@ -165,7 +165,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if !errorMatchesExit errText fnName stderrTail then",
         new="  else if false then",
-        tests=("tests/test_buildfail.py",),
+        tests=("tests/core/test_buildfail.py",),
         why="promotes unrelated build failure when stderr does not match",
     ),
     # ---- lean/AIRLean/Verdict/KernelIdentity.lean ----
@@ -176,7 +176,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect",
         new="  else if apple || ambiguous || dispatchesInCall != 1 then .suspect",
-        tests=("tests/test_kernel_identity.py",),
+        tests=("tests/sem/test_kernel_identity.py",),
         why="promotes lazily-evaluated kernel identity mismatch to DEFINITE",
     ),
     Mutant(
@@ -186,7 +186,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  else if apple || lazy || ambiguous || dispatchesInCall != 1 then .suspect",
         new="  else if apple || lazy || dispatchesInCall != 1 then .suspect",
-        tests=("tests/test_kernel_identity.py",),
+        tests=("tests/sem/test_kernel_identity.py",),
         why="promotes ambiguous mark-bracket kernel identity mismatch to DEFINITE",
     ),
     # ---- lean/AIRLean/Verdict/StageA.lean ----
@@ -197,7 +197,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if OOB.contains (findingKind r.op) && exact && about r kernel && !late &&",
         new="  if OOB.contains (findingKind r.op) && true && about r kernel && !late &&",
-        tests=("tests/test_lean_verdict.py",),
+        tests=("tests/lean/test_lean_verdict.py",),
         why="confirms stage A GPU validation finding on inexact inputs",
     ),
     Mutant(
@@ -207,7 +207,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if exact && plainOk && atomics == some false && differs then",
         new="  if exact && plainOk && true && differs then",
-        tests=("tests/test_lean_verdict.py",),
+        tests=("tests/lean/test_lean_verdict.py",),
         why="confirms stage A nondeterminism race on a kernel with atomics",
     ),
     # ---- lean/AIRLean/Verdict/Seal.lean ----
@@ -218,7 +218,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  decide (tierRank r.tier ≤ tierRank c.tier) &&",
         new="  true &&",
-        tests=("tests/test_seal.py",),
+        tests=("tests/core/test_seal.py",),
         why="allows a DEFINITE seal record to authorize a CONFIRMED report finding",
     ),
     Mutant(
@@ -228,7 +228,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  (allowed c).contains (r.decider, r.source) &&",
         new="  true &&",
-        tests=("tests/test_seal.py",),
+        tests=("tests/core/test_seal.py",),
         why="allows any decider seal record to authorize an unrelated finding source",
     ),
     # ---- lean/AIRLean/Verdict/Observed.lean ----
@@ -239,7 +239,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="def failing (cs : List (String × Bool)) : List String :=\n  cs.filterMap fun p => if p.2 then none else some p.1",
         new="def failing (cs : List (String × Bool)) : List String :=\n  cs.filterMap fun _ => none",
-        tests=("tests/test_lean_verdict.py",),
+        tests=("tests/lean/test_lean_verdict.py",),
         why="accepts observed CONFIRMED findings even when required conditions fail",
     ),
     Mutant(
@@ -249,7 +249,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  if signal.isNone && rejectionTypes.contains et then (REJECTION, et)",
         new="  if false then (REJECTION, et)",
-        tests=("tests/test_lean_observed.py",),
+        tests=("tests/lean/test_lean_observed.py",),
         why="misclassifies clean ValueError/RuntimeError rejection as internal GPU crash",
     ),
     # ---- lean/AIRLean/Verdict/FuzzGate.lean ----
@@ -260,7 +260,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old='    | .arr #[g, c] => pyEq g (.str "confirmed") && pyEq c (.str "within")',
         new='    | .arr #[g, _] => pyEq g (.str "confirmed")',
-        tests=("tests/test_lean_observed.py::test_fuzz_gate_requires_reps3_and_cpu_within",),
+        tests=("tests/lean/test_lean_observed.py::test_fuzz_gate_requires_reps3_and_cpu_within",),
         why="promotes fuzz finding even when CPU reference is not within the Lean bound",
     ),
     Mutant(
@@ -270,7 +270,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="  | some r => r == 3",
         new="  | some _ => true",
-        tests=("tests/test_lean_observed.py::test_fuzz_gate_requires_reps3_and_cpu_within",),
+        tests=("tests/lean/test_lean_observed.py::test_fuzz_gate_requires_reps3_and_cpu_within",),
         why="promotes fuzz finding with fewer than 3 reproducible GPU runs",
     ),
     # ---- lean/AIRLean/Verdict/StageD.lean & Diffexec.lean ----
@@ -281,7 +281,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="      if o.get! i != base.get! i then det := det.set! i 0",
         new="      if false then det := det.set! i 0",
-        tests=("tests/test_diffexec.py",),
+        tests=("tests/sem/test_diffexec.py",),
         why="treats nondeterministic GPU bytes as deterministic in Stage D diffexec",
     ),
     Mutant(
@@ -291,7 +291,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="verdictcheck",
         old="      if w == 0 || close8 (scaled k g) w then none",
         new="      if false then none",
-        tests=("tests/test_diffexec.py",),
+        tests=("tests/sem/test_diffexec.py",),
         why="flags close/zero float values as bfloat-vs-half format mismatch",
     ),
     # ---- lean/AIRLean/Sem/Shadow.lean (taint shadow) ----
@@ -302,7 +302,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Lvl.join : Lvl → Lvl → Lvl\n  | .exact, b => b\n  | a, .exact => a",
         new="def Lvl.join : Lvl → Lvl → Lvl\n  | .exact, _ => .exact\n  | a, .exact => a",
-        tests=("tests/test_sem_tiers.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_tiers.py", "tests/lean/test_lean_monitor.py"),
         why="drops taint when joining exact with generated/approx value",
     ),
     Mutant(
@@ -312,7 +312,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact && s.bad.all fun b => !b.kind.varies && !b.taint",
         new="def Sh.bitsExact (s : Sh) : Bool := s.lvl == .exact",
-        tests=("tests/test_sem_tiers.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_tiers.py", "tests/lean/test_lean_monitor.py"),
         why="treats varying undef/uninit bits as exact for sdiv-overflow",
     ),
     Mutant(
@@ -322,7 +322,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Sh.raise (s : Sh) : Sh := { lvl := .both, bad := s.bad.map ({ · with taint := true }) }",
         new="def Sh.raise (s : Sh) : Sh := s",
-        tests=("tests/test_sem_control.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_control.py", "tests/lean/test_lean_monitor.py"),
         why="drops path taint when storing/assigning under a tainted branch",
     ),
     Mutant(
@@ -332,7 +332,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def Sh.approx (s : Sh) : Sh := { lvl := s.lvl.join .apx, bad := s.bad.map ({ · with taint := true }) }",
         new="def Sh.approx (s : Sh) : Sh := s",
-        tests=("tests/test_sem_tiers.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_tiers.py", "tests/lean/test_lean_monitor.py"),
         why="drops approximate-operation taint",
     ),
     Mutant(
@@ -342,7 +342,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="def Kind.keptByFreeze : Kind → Bool\n  | .inactive | .stale | .race => true",
         new="def Kind.keptByFreeze : Kind → Bool\n  | .race => true",
-        tests=("tests/test_sem_extent.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_extent.py", "tests/lean/test_lean_monitor.py"),
         why="lets LLVM freeze erase hardware inactive-lane/stale garbage",
     ),
     # ---- lean/AIRLean/Sem/Rules.lean (monitor verdict rules) ----
@@ -353,7 +353,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def tierOf (p : Path) (s : Sh) : Tier := if !p.high && s.isExact then .definite else .suspect",
         new="def tierOf (p : Path) (s : Sh) : Tier := if s.isExact then .definite else .suspect",
-        tests=("tests/test_sem_control.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_control.py", "tests/lean/test_lean_monitor.py"),
         why="ignores path taint when deciding DEFINITE fault tier",
     ),
     Mutant(
@@ -363,7 +363,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def oobTier (p : Path) (addr : Sh) (roundtrip : Bool) : Tier :=\n  if roundtrip then .suspect else tierOf p addr",
         new="def oobTier (p : Path) (addr : Sh) (roundtrip : Bool) : Tier :=\n  tierOf p addr",
-        tests=("tests/test_sem_tiers.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_tiers.py", "tests/lean/test_lean_monitor.py"),
         why="promotes gep-roundtrip OOB to DEFINITE",
     ),
     Mutant(
@@ -373,7 +373,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="monitorcheck",
         old="def unreachableTier (p : Path) : Tier := if p.high then .suspect else .definite",
         new="def unreachableTier (p : Path) : Tier := .definite",
-        tests=("tests/test_sem_control.py", "tests/test_lean_monitor.py"),
+        tests=("tests/sem/test_sem_control.py", "tests/lean/test_lean_monitor.py"),
         why="promotes unreachable on a tainted path to DEFINITE",
     ),
     # ---- Stage 7/8 leaneval semantics (PackedFloat, Texture, Finder) ----
@@ -384,7 +384,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="  if exp == 0xF && mant == 0x7 then",
         new="  if false then",
-        tests=("tests/test_tensor_fp8_mx.py", "tests/test_sem_ir.py"),
+        tests=("tests/sem/test_tensor_fp8_mx.py", "tests/sem/test_sem_ir.py"),
         why="decodes FP8 E4M3 NaN (0x7F/0xFF) as a finite normal instead of NaN",
     ),
     Mutant(
@@ -394,7 +394,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="  if read then\n    if inb then\n      if let some wa := dyn.writes.get? key then\n        if wa.tid != tid then",
         new="  if read then\n    if inb then\n      if let some wa := dyn.writes.get? key then\n        if true then",
-        tests=("tests/test_texture_race_simd_barrier.py",),
+        tests=("tests/sem/test_texture_race_simd_barrier.py",),
         why="reports a false texture data race when a thread reads its own write",
     ),
     Mutant(
@@ -404,7 +404,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="leaneval",
         old="  if syncs.isEmpty then pure r",
         new="  if true then pure r",
-        tests=("tests/test_texture_race_simd_barrier.py",),
+        tests=("tests/sem/test_texture_race_simd_barrier.py",),
         why="skips intra-SIMD-group barrier divergence checking",
     ),
     # ---- lean/AIRLean/Coverage/Rules.lean (coveragecheck) ----
@@ -415,7 +415,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="coveragecheck",
         old="  else if r.run < r.total then (if r.timeLimited then .timeLimited else .sampled)",
         new="  else if false then (if r.timeLimited then .timeLimited else .sampled)",
-        tests=("tests/test_lean_coverage.py::test_categories_of_the_coverage_tests",),
+        tests=("tests/lean/test_lean_coverage.py::test_categories_of_the_coverage_tests",),
         why="counts sampled/time-limited launches as full 100% coverage",
     ),
     Mutant(
@@ -425,7 +425,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="coveragecheck",
         old="  else if !r.exact || skipped then .generated",
         new="  else if false then .generated",
-        tests=("tests/test_lean_coverage.py::test_categories_of_the_coverage_tests",),
+        tests=("tests/lean/test_lean_coverage.py::test_categories_of_the_coverage_tests",),
         why="counts generated/inexact-input launches as full exact coverage",
     ),
     Mutant(
@@ -435,7 +435,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="coveragecheck",
         old="  if !r.own then .represented",
         new="  if false then .represented",
-        tests=("tests/test_lean_coverage.py::test_random_fact_sets",),
+        tests=("tests/lean/test_lean_coverage.py::test_random_fact_sets",),
         why="counts represented deduplicated launches as directly analysed",
     ),
     # ---- lean/AIRLean/Hazard/HazardRules.lean (hazardcheck) ----
@@ -446,7 +446,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="  if x.hit && x.writes && x.known && x.seen x.dir true != x.seen x.dir false then some x.dir else none",
         new="  if x.hit && x.writes && x.known then some x.dir else none",
-        tests=("tests/test_lean_hazard.py",),
+        tests=("tests/lean/test_lean_hazard.py",),
         why="marks benign identical-value inter-dispatch overlap as DEFINITE race",
     ),
     Mutant(
@@ -456,7 +456,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="    (!(x.aw != 0 && x.bw == 0) || x.aiV == 1) && (!(x.bw != 0 && x.aw == 0) || x.biV == 1)",
         new="    true",
-        tests=("tests/test_lean_hazard.py",),
+        tests=("tests/lean/test_lean_hazard.py",),
         why="promotes RAW/WAR inter-dispatch race without knowing the byte before the writer",
     ),
     Mutant(
@@ -466,7 +466,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="  | .crossQueue, _ => true\n  | _, _ => false",
         new="  | .crossQueue, _ => true\n  | _, _ => true",
-        tests=("tests/test_lean_hazard.py",),
+        tests=("tests/lean/test_lean_hazard.py",),
         why="treats unmeasured partialBarrier/crossEncoder relations as GPU-confirmed",
     ),
     Mutant(
@@ -476,7 +476,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="hazardcheck",
         old="    else if ∃ br ∈ t.barriers, br.enc = a.enc ∧ a.n < br.n ∧ br.n < b.n then .partialBarrier",
         new="    else if false then .partialBarrier",
-        tests=("tests/test_lean_hazard.py",),
+        tests=("tests/lean/test_lean_hazard.py",),
         why="ignores partial barrier between concurrent dispatches",
     ),
     # ---- lean/AIRLean/Api/ApiRules.lean (apicheck) ----
@@ -487,7 +487,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="apicheck",
         old="  else if !ci.unretained then (.none, f)",
         new="  else if false then (.none, f)",
-        tests=("tests/test_apicheck.py",),
+        tests=("tests/recorder/test_apicheck.py",),
         why="reports false UAF on retained command buffers (which retain their buffers)",
     ),
     Mutant(
@@ -497,7 +497,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="apicheck",
         old="  else if r.how != .free then (.suspect, f)",
         new="  else if false then (.suspect, f)",
-        tests=("tests/test_apicheck.py",),
+        tests=("tests/recorder/test_apicheck.py",),
         why="promotes volatile/empty purgeable release to DEFINITE UAF",
     ),
     Mutant(
@@ -507,7 +507,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="apicheck",
         old="  else if p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)",
         new="  else if p.access then (.definite, f)",
-        tests=("tests/test_apicheck.py",),
+        tests=("tests/recorder/test_apicheck.py",),
         why="promotes UAF to DEFINITE even when completion or a signal already happened",
     ),
     # ---- lean/AIRLean/Fuzz/Check.lean & More.lean (fuzzcheck) ----
@@ -518,7 +518,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old="    else if m.encl.all (far m.bound v) then",
         new="    else if true then",
-        tests=("tests/test_lean_fuzz.py",),
+        tests=("tests/lean/test_lean_fuzz.py",),
         why="confirms every numeric GPU output even when within the exact error bound",
     ),
     Mutant(
@@ -528,7 +528,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old='    if m.finite then { o with verdict := .confirmed, why := "NaN where every evaluation in the model is finite" }',
         new='    if true then { o with verdict := .confirmed, why := "NaN where every evaluation in the model is finite" }',
-        tests=("tests/test_lean_fuzz.py",),
+        tests=("tests/lean/test_lean_fuzz.py",),
         why="confirms NaN output even when the model permits non-finite results",
     ),
     Mutant(
@@ -538,7 +538,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old="    if m.finite ∧ m.encl.all (fun I => I.mag + m.bound < m.omax) then",
         new="    if m.finite then",
-        tests=("tests/test_lean_fuzz.py",),
+        tests=("tests/lean/test_lean_fuzz.py",),
         why="confirms Inf output even when rounding can legally overflow to Inf",
     ),
     Mutant(
@@ -548,7 +548,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="fuzzcheck",
         old='  return if es.any (evEq f g) then o else { o with verdict := .confirmed, why := s!"the GPU value is not {what}" }',
         new='  return { o with verdict := .confirmed, why := s!"the GPU value is not {what}" }',
-        tests=("tests/test_lean_fuzz.py",),
+        tests=("tests/lean/test_lean_fuzz.py",),
         why="confirms exact-op fuzz cases even when GPU matches the expected value",
     ),
     # ---- lean/AIRLean/Overflow/RunNI.lean (overflowcheck) ----
@@ -559,7 +559,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="overflowcheck",
         old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
         new="  decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
-        tests=("tests/test_overflow.py",),
+        tests=("tests/symb/test_overflow.py",),
         why="promotes tainted data-dependent 32-bit wrap to DEFINITE overflow",
     ),
     Mutant(
@@ -569,7 +569,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="overflowcheck",
         old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
         new="  !f.tainted && decide (0 ≤ f.ex) && flags.isEmpty",
-        tests=("tests/test_overflow.py",),
+        tests=("tests/symb/test_overflow.py",),
         why="promotes 32-bit wrap outside the buffer cap to DEFINITE overflow",
     ),
     Mutant(
@@ -579,7 +579,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="overflowcheck",
         old="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap) && flags.isEmpty",
         new="  !f.tainted && decide (0 ≤ f.ex) && decide (f.ex + size ≤ cap)",
-        tests=("tests/test_overflow.py",),
+        tests=("tests/symb/test_overflow.py",),
         why="promotes nsw/nuw-poisoned 32-bit wrap to DEFINITE overflow",
     ),
     # ---- lean/AIRLean/Nan/Origin.lean & Precision.lean (nancheck) ----
@@ -590,7 +590,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="nancheck",
         old='  else if !b.exact then [s!"binding {b.index} is not exact"] else []',
         new="  else if false then [] else []",
-        tests=("tests/test_lean_nan.py", "tests/test_nan_origin.py"),
+        tests=("tests/lean/test_lean_nan.py", "tests/sem/test_nan_origin.py"),
         why="judges NaN origin as clean-input birth even when an input snapshot is inexact",
     ),
     Mutant(
@@ -600,7 +600,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="nancheck",
         old="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w) && o.old != some w",
         new="  | some w => w.toNat < 2 ^ k.bits && (isNaN k w || isInf k w)",
-        tests=("tests/test_lean_nan.py", "tests/test_nan_origin.py"),
+        tests=("tests/lean/test_lean_nan.py", "tests/sem/test_nan_origin.py"),
         why="accepts unchanged pre-existing NaN as newly created NaN origin",
     ),
     Mutant(
@@ -610,7 +610,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="nancheck",
         old="    b == 0 || (!noLoss k x s && decide (b ≤ k.p) && decide (pow2 (ulpExp k s - k.p + b) ≤ ab (x - s)))",
         new="    b == 0 || (decide (b ≤ k.p) && decide (pow2 (ulpExp k s - k.p + b) ≤ ab (x - s)))",
-        tests=("tests/test_lean_nan.py", "tests/test_precision.py"),
+        tests=("tests/lean/test_lean_nan.py", "tests/sem/test_precision.py"),
         why="reports precision loss on subnormal underflow or equal values",
     ),
     # ---- lean/AIRLean/Rec/DeciderCert.lean & AirCheck.lean (airlean-check) ----
@@ -621,7 +621,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="airlean-check",
         old='  | _ :: "confirmed" :: _ => .verified',
         new='  | _ :: "within" :: _ => .verified\n  | _ :: "confirmed" :: _ => .verified',
-        tests=("tests/test_decider_certs.py", "tests/test_lean_soak.py"),
+        tests=("tests/lean/test_decider_certs.py", "tests/lean/test_lean_soak.py"),
         why="verifies a fuzzcheck certificate whose GPU value is within the bound",
     ),
     Mutant(
@@ -631,7 +631,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="airlean-check",
         old="def observedVerdict (miss : List String) : Status :=\n  if miss.isEmpty then .verified else .refuted",
         new="def observedVerdict (_miss : List String) : Status :=\n  .verified",
-        tests=("tests/test_decider_certs.py", "tests/test_lean_soak.py"),
+        tests=("tests/lean/test_decider_certs.py", "tests/lean/test_lean_soak.py"),
         why="verifies observed certificates even when required evidence conditions fail",
     ),
     Mutant(
@@ -641,7 +641,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="airlean-check",
         old="      let tier := AIRLean.Verdict.Seal.DEFINITE",
         new='      let tier := (f.getObjValAs? String "tier").toOption.getD AIRLean.Verdict.Seal.DEFINITE',
-        tests=("tests/test_seal.py",),
+        tests=("tests/core/test_seal.py",),
         why="allows untrusted certificate JSON tier='confirmed' to forge a CONFIRMED seal",
     ),
     # ---- lean/AIRLean/Symb/Solve.lean & SymbCheck.lean (symbcheck) ----
@@ -652,7 +652,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="symbcheck",
         old='      return if ok then .valid times n else .unknown s!"proof rejected {times}" n',
         new="      return .valid times n",
-        tests=("tests/test_symb.py",),
+        tests=("tests/symb/test_symb.py",),
         why="accepts UNSAT from CaDiCaL without verifying its LRAT proof in Lean",
     ),
     Mutant(
@@ -662,7 +662,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="symbcheck",
         old='          if (q.width? g).getD 1 != 1 then pure "error goal of width other than 1"',
         new='          if false then pure "error goal of width other than 1"',
-        tests=("tests/test_symb.py", "tests/test_lean_soak.py"),
+        tests=("tests/symb/test_symb.py", "tests/lean/test_lean_soak.py"),
         why="accepts non-boolean goal width in symbcheck formula queries",
     ),
     # ---- lean/Cmd/ProveCheck.lean (proveCheck) ----
@@ -673,7 +673,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="proveCheck",
         old='  if let some j := cex then\n    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])',
         new='  if let some j := cex then\n    return result "proved" (base ++ [("counterexample", j), ("times", times [])])',
-        tests=("tests/test_lean_soak.py::test_lean_adversarial_soak_clean",),
+        tests=("tests/lean/test_lean_soak.py::test_lean_adversarial_soak_clean",),
         why="reports proved when a concrete sample counterexample refuted the kernel",
     ),
     Mutant(
@@ -683,7 +683,7 @@ MUTANTS: tuple[Mutant, ...] = (
         target_exe="proveCheck",
         old='      if ok then\n        return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
         new='      if true then\n        return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
-        tests=("tests/test_prove.py::test_certificate",),
+        tests=("tests/symb/test_prove.py::test_certificate",),
         why="accepts a damaged or forged LRAT certificate in proveCheck --check-cert",
     ),
 )

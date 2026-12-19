@@ -1,7 +1,7 @@
 """Math functions as Apple GPUs compute them: the measured tables
 (docs/apple-gpu.md 4.6).
 
-MEASURED on M4 Pro (macOS 26B123, tests/test_mathtab_hw.py), each over every input:
+MEASURED on M4 Pro (macOS 26B123, tests/sem/test_mathtab_hw.py), each over every input:
 
 * half `air.<f>.f16` for the 21 functions of `HALF_FNS`: one table of 65,536 results each, the
   same in safe and fast math (a NaN result is stored as the canonical NaN: its sign depends on the
@@ -43,7 +43,7 @@ EXP2_AT = RSQ_AT + 2 * N23 // 4          # 2^23 steps T[i] - T[i - 1], four per 
 SIZE = EXP2_AT + N23 // 4
 LOG2E, LOG2_10 = 0x3FB8AA3B, 0x40549A78   # fp32 log2(e), log2(10)
 
-#: sha256 of the table file per GPU the models were checked on (tests/test_mathtab_hw.py)
+#: sha256 of the table file per GPU the models were checked on (tests/sem/test_mathtab_hw.py)
 KNOWN = {
     "Apple M4 Pro": "cf56e8762301c7f3c630c91642a60b276870920e49381f64aad1a7f70acb8032",
 }

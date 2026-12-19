@@ -1,6 +1,6 @@
 """AIR text trimmed to what one kernel uses, and runs of a byte value: the tests' reference for
 what Lean parses of a kernel (lean/AIRLean/IR/Kernel.lean, `Kernel.parseKernel`; differential test
-tests/test_lean_kernel.py), and the text of the committed leandiff cases (tests/leandiff.py) and
+tests/lean/test_lean_kernel.py), and the text of the committed leandiff cases (tests/leandiff.py) and
 of the symbolic stage's reference (tests/symb_ref/lean.py). Python gave the Lean callers this
 trimmed text before Lean parsed the kernel itself."""
 from __future__ import annotations

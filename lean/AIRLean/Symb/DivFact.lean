@@ -7,7 +7,7 @@ A quotient `x * y / m` with `x < m` is below `y`, or `y` is 0: the source index 
 nearest-neighbour resampling, `gid * n / m` with `gid < m`, stays below `n`. A product that
 wraps is smaller, so this holds for every product computed at a width no wider than the
 quotient. CaDiCaL does not find it through the multiplier and divider circuits of 64-bit values
-(tests/test_symb.py's `resample_u64` query is `unknown` after 100,000 conflicts); with the fact
+(tests/symb/test_symb.py's `resample_u64` query is `unknown` after 100,000 conflicts); with the fact
 as one more constraint it answers in under a second.
 
 `Prog.withDivFacts p` appends, for each `udiv` node `q` whose dividend is a `mul` node, or the

@@ -10,9 +10,9 @@ Cases:
                      buggy and the fixed kernel on the recorded dispatch, through
                      pipeline.analyze_dispatch (launch checks, float-CAS lint, interpreter) with
                      the manifest's threadgroup sample; the launch-limit fixture (#4717) runs
-                     pipeline.check_launch only, as tests/test_regression_known.py does
+                     pipeline.check_launch only, as tests/targets/test_regression_known.py does
   kernels_sem_cases  launches of tests/kernels/sem_cases.metal built as in
-                     tests/test_sem_kernels.py (needs the Metal toolchain, no GPU)
+                     tests/sem/test_sem_kernels.py (needs the Metal toolchain, no GPU)
   kernels_stage8     launches of tests/kernels/stage8_cases.metal plus Metal 4 tensor-op scope/
                      uniform AIR (SpecUlp, depth2d OOB, texture race, simdgroup_barrier, relaxed-
                      flag race, infinite-loop, non-resident, tensor-op-scope, tensor-op-uniform;
@@ -22,7 +22,7 @@ Cases:
                      (no AIR, no interpreter, no GPU), so the verdicts do not depend on the
                      machine; DEFINITE hazard tiers need the AIR and the data (GPU golden)
 
-Report cases (REPORT_CASES, `tests/golden/report/<case>.txt`, tests/test_report_groups.py) keep
+Report cases (REPORT_CASES, `tests/golden/report/<case>.txt`, tests/cli/test_report_groups.py) keep
 the text `check --all --no-gpu` prints for three of these cases: the findings in groups, the
 coverage block and the summary (report_text).
 
@@ -140,7 +140,7 @@ def _sorted(findings) -> list:
     from airlean.findings import guard_tiers
     from rule_ids import rule_ids
     findings = list(findings)
-    for f in findings:      # every DEFINITE names its rule (tests/test_finding_rules.py)
+    for f in findings:      # every DEFINITE names its rule (tests/sem/test_finding_rules.py)
         det = f.details or {}
         src = det.get("source", "sem")
         if ((f.tier == "definite" and src in ("sem", "symb", "hazard-sem")) or (f.tier in ("definite", "confirmed")
@@ -226,7 +226,7 @@ def _regress_launch(c: dict, launch: str) -> dict:
 # --------------------------------------------------------------------------- tests/kernels
 
 def _sem_case_dispatches() -> dict:
-    """launch name -> Dispatch: the launches tests/test_sem_kernels.py builds (seeded data)."""
+    """launch name -> Dispatch: the launches tests/sem/test_sem_kernels.py builds (seeded data)."""
     import numpy as np
     from test_sem_kernels import buf, dispatch, i32, u32
 

@@ -41,16 +41,16 @@ The `[[lean_exe]]` targets of `lakefile.toml`; each root is `lean/<Root>.lean`.
 | `proveCheck` | `ProveCheck` | production | `airlean prove` | `airlean/prove.py` |
 | `leaneval` | `LeanEval` | production | the Lean evaluator: stage B, stage C (`--symb`), stage D's reference run, inter-dispatch access sets, `--layout` inspection, and NaN/precision searches | `airlean/leanstageb.py`, `airlean/symb/lean.py`, `airlean/symb/check.py`, `airlean/hazard/access.py`, `airlean/patch.py`, `airlean/nanlean.py` |
 | `accesscheck` | `AccessCheck` | test-only | access tables against `AccessSets.Safe` | `tests/leancheck.py` |
-| `evaltest` | `EvalTest` | test-only | the single-thread evaluator on hand-built programs | `tests/test_lean_eval.py` |
-| `memcheck` | `MemCheck` | test-only | layout, GEP and memory encoding | `tests/test_lean_mem.py` |
-| `recread` | `RecRead` | test-only | the recording reader against `airlean/recording.py` | `tests/test_lean_rec.py` |
-| `intcheck` | `IntCheck` | test-only | integer operations against the interpreter | `tests/test_lean_int.py` |
-| `floatcheck` | `FloatCheck` | test-only | float operations against the interpreter | `tests/test_lean_float.py` |
-| `grouptest` | `GroupTest` | test-only | the threadgroup scheduler | `tests/test_lean_group.py` |
-| `shadowcheck` | `ShadowCheck` | test-only | post-dominators, regions and memory shadows of the taint monitor | `tests/test_lean_shadow.py` |
-| `symbenum` | `SymbEnum` | test-only | stage C's solver (`Symb/Enum.lean`) on the Python solver's calls | `tests/test_lean_symb_enum.py` |
-| `airparse` | `AirParse` | test-only | the Lean AIR parser against the reference parser in `tests/air_ref/` | `tests/test_lean_parse.py` |
-| `boundsgen` | `BoundsGen` | generator | prints `airlean/fuzz/bounds_gen.py` from `AIRLean/Bounds/Fuzz.lean` | by hand; `tests/test_lean.py` checks the file is current |
+| `evaltest` | `EvalTest` | test-only | the single-thread evaluator on hand-built programs | `tests/lean/test_lean_eval.py` |
+| `memcheck` | `MemCheck` | test-only | layout, GEP and memory encoding | `tests/lean/test_lean_mem.py` |
+| `recread` | `RecRead` | test-only | the recording reader against `airlean/recording.py` | `tests/lean/test_lean_rec.py` |
+| `intcheck` | `IntCheck` | test-only | integer operations against the interpreter | `tests/lean/test_lean_int.py` |
+| `floatcheck` | `FloatCheck` | test-only | float operations against the interpreter | `tests/lean/test_lean_float.py` |
+| `grouptest` | `GroupTest` | test-only | the threadgroup scheduler | `tests/lean/test_lean_group.py` |
+| `shadowcheck` | `ShadowCheck` | test-only | post-dominators, regions and memory shadows of the taint monitor | `tests/lean/test_lean_shadow.py` |
+| `symbenum` | `SymbEnum` | test-only | stage C's solver (`Symb/Enum.lean`) on the Python solver's calls | `tests/lean/test_lean_symb_enum.py` |
+| `airparse` | `AirParse` | test-only | the Lean AIR parser against the reference parser in `tests/air_ref/` | `tests/lean/test_lean_parse.py` |
+| `boundsgen` | `BoundsGen` | generator | prints `airlean/fuzz/bounds_gen.py` from `AIRLean/Bounds/Fuzz.lean` | by hand; `tests/lean/test_lean.py` checks the file is current |
 
 `AxiomAudit.lean` is not an executable: `lake env lean AxiomAudit.lean` fails unless every
 listed theorem exists and every constant of the library depends only on `propext`,

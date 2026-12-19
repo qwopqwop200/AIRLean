@@ -187,7 +187,7 @@ runs:
           key="$(find . -path ./.lake -prune -o -type f \( -name '*.lean' -o -name 'lake*' -o -name lean-toolchain \) -print |
                  LC_ALL=C sort | xargs shasum -a 256 | shasum -a 256 | cut -c1-32)"
           echo "lake-key=airlean-lake-$RUNNER_OS-$RUNNER_ARCH-$key" >> "$GITHUB_OUTPUT"
-          echo "targets=$("$(uv tool dir)/airlean/bin/python" -c 'from airlean import leanexe; print(*leanexe.EXES)')" >> "$GITHUB_OUTPUT"
+          echo "targets=$("$(uv tool dir)/airlean/bin/python" -c 'from airlean import leanexe; print(leanexe.PROD_BIN)')" >> "$GITHUB_OUTPUT"
         fi
         uv tool dir --bin >> "$GITHUB_PATH"
         if [ "$MODE" != "osv" ]; then

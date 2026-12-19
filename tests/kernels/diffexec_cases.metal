@@ -1,4 +1,4 @@
-// Kernels for tests/test_diffexec.py (interpreter-vs-GPU differential execution).
+// Kernels for tests/sem/test_diffexec.py (interpreter-vs-GPU differential execution).
 #include <metal_stdlib>
 using namespace metal;
 

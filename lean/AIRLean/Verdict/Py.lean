@@ -9,7 +9,7 @@ truthiness, `is True`, `==` across `int`/`float`/`bool`, `str()` and `repr()` in
 `str.startswith`, `in`, `str.split()` and `fnmatch.fnmatchcase`. `verdictcheck` gets those
 values as JSON (`json.dumps`); this file gives them the same meaning.
 
-Model choices (where this differs from Python, the requests of `tests/test_lean_verdict.py`, whose
+Model choices (where this differs from Python, the requests of `tests/lean/test_lean_verdict.py`, whose
 answers were frozen while the Python rules agreed, never reach it):
 strings are compared as code points; `str.split()` splits at the white space `str.isspace`
 accepts; `repr` escapes the control characters and the C1 range, keeping any other character

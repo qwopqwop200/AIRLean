@@ -6,7 +6,7 @@ them under `airlean check`. Nothing in the program changes. `airlean kernel` che
 without a program, and `airlean.kernel` checks one call from Python (below).
 
 The programs below are in [examples/](../examples/), each with a fixed twin that gives no
-findings. `tests/test_examples.py` runs them all on the GPU and checks their findings against
+findings. `tests/targets/test_examples.py` runs them all on the GPU and checks their findings against
 the `.expected` file next to each.
 
 ## MLX: `mx.fast.metal_kernel`

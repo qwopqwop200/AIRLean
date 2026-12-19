@@ -10,7 +10,7 @@ with its key (pid, epoch, seq), the number of threadgroups in its grid
 recorder kept no snapshots of it (`skipped`, any value Python takes as true). The lines are read
 without their snapshots; a recording with an indirect dispatch, whose grid may come from a GPU
 copy (`recording.apply_gpu_snapshots`), is read whole by `Recording.forDispatches` instead.
-Nothing here is proved: `tests/test_lean_rec_read.py` compares it with `iter_dispatches`.
+Nothing here is proved: `tests/lean/test_lean_rec_read.py` compares it with `iter_dispatches`.
 -/
 
 namespace AIRLean.Rec

@@ -4,7 +4,7 @@ import AIRLean.Bounds.FormatBounds
 # Rescaled exponential sums, inverse square roots and addmm
 
 Built on the summation-tree model `Ev` of `ErrorBounds.lean`. Each theorem backs a fuzzer
-tolerance in `airlean/fuzz/`; `tests/test_lean.py` evaluates the code's bound against the
+tolerance in `airlean/fuzz/`; `tests/lean/test_lean.py` evaluates the code's bound against the
 proved expression.
 
 * `ev_scale` — the rounding conditions are homogeneous: multiplying every value of a tree by

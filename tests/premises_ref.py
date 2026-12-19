@@ -1,5 +1,5 @@
 """Premises of CONFIRMED that Python decided before Lean did, kept as the reference
-tests/test_lean_premises.py compares verdictcheck with (lean/AIRLean/Verdict/AirFacts.lean,
+tests/lean/test_lean_premises.py compares verdictcheck with (lean/AIRLean/Verdict/AirFacts.lean,
 Replays.lean); `gpucheck._uses_atomics`, the text test of the `.ll` file that decided whether
 the nondeterminism repeats run, is stage_d_ref.uses_atomics_text:
 

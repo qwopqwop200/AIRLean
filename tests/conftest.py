@@ -9,7 +9,7 @@ Markers (registered in pyproject.toml):
   slow       takes more than ~30 s
   toolchain  needs the Metal compiler (`xcrun metal`); no GPU needed
   lean       builds lean/ targets of its own or runs the Lean toolchain (`lake`) itself
-  golden     golden verdict snapshots (tests/test_golden.py); GPU-free, in the fast suite
+  golden     golden verdict snapshots (tests/core/test_golden.py); GPU-free, in the fast suite
 
 `gpu`, `corpus` and `toolchain` tests are skipped automatically when the requirement is missing.
 With AIRLEAN_REQUIRE_TOOLCHAIN=1 (set by scripts/preflight.sh) a missing toolchain is an error.
@@ -29,7 +29,10 @@ from pathlib import Path
 import pytest
 
 TESTS = Path(__file__).resolve().parent
-sys.path.insert(0, str(TESTS))   # tests import helpers from sibling test modules
+_TEST_SUBDIRS = ("cli", "core", "fuzz", "hazard", "lean", "recorder", "sem", "symb", "targets")
+for _d in (TESTS, *(TESTS / s for s in _TEST_SUBDIRS)):
+    if str(_d) not in sys.path:
+        sys.path.insert(0, str(_d))   # tests import helpers from tests/ and sibling test modules
 
 if os.environ.get("AIRLEAN_LEANDIFF"):   # export every interpreter launch as a leandiff case
     import leandiff                      # (tests/leandiff.py), before a test imports run_dispatch
@@ -184,7 +187,7 @@ def _canary_stubs(request, monkeypatch):
 def _check_output(monkeypatch, tmp_path_factory):
     """`check` makes its recording under recordings("check") and saves its findings under
     results("check"): in tests, a temporary folder instead of out/. Commands do not trim the
-    real out/cache (paths.trim_cache; tests/test_cache_cap.py tests it). Each test has a result
+    real out/cache (paths.trim_cache; tests/core/test_cache_cap.py tests it). Each test has a result
     cache of its own (airlean.cache): an entry of another test could hide a monkeypatch."""
     import uuid
     from airlean import cache, paths

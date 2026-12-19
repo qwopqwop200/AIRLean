@@ -11,7 +11,7 @@ Model (docs/apple-gpu.md 8):
   view of that buffer tainted when it is writable, as its writes change bytes the interpreter
   cannot follow.
 * read / write convert exactly as MEASURED on M4 for every format in FORMATS (bit-exact over all
-  8- and 16-bit texel values and all half inputs, tests/test_sem_texture_hw.py): unorm / snorm
+  8- and 16-bit texel values and all half inputs, tests/sem/test_sem_texture_hw.py): unorm / snorm
   read c / max (snorm at least -1) rounded to the shader type; written NaN -> 0, clamped, x * max
   rounded half to even exactly; 8/16-bit integers saturate; float32 -> R16Float rounds toward
   zero (finite overflow -> 65504, NaN -> 0x7e00); half <-> float32 drop NaN payloads (0x7fc00000,

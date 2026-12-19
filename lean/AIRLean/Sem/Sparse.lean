@@ -16,7 +16,7 @@ at first) and its shadow (`Shadow.MemSh.pg`). A page's first contents are `Machi
 * Python's byte states: 2 where generated, the window's state in a window, 4 (stale) outside the
   tensor's storage extent (`ext`).
 
-`pageData` and `pageState` are tested byte for byte against `_fill_page` (`tests/test_lean_sparse.py`
+`pageData` and `pageState` are tested byte for byte against `_fill_page` (`tests/lean/test_lean_sparse.py`
 through `memcheck page`).
 
 **Accesses.** `load` and `store` are `Concrete.bytes` on the pages: a load answers the data

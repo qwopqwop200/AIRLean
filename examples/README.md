@@ -6,7 +6,7 @@ for `airlean prove`.
 ## Buggy and fixed kernel pairs
 
 Each buggy program has a fixed twin (`*_fixed.py`) and an `.expected` file listing the lines
-`airlean check` must print (checked by [tests/test_examples.py](../tests/test_examples.py);
+`airlean check` must print (checked by [tests/targets/test_examples.py](../tests/targets/test_examples.py);
 ` ... ` matches variable spans such as AIR line numbers).
 
 | Buggy | Fixed | Bug class & framework |

@@ -844,7 +844,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     goes on, at most 2 * workers waiting, so the reconstructed inputs of a long recording are
     not all held at once (llama.cpp: 11 GB); each worker process is reused for many replays
     (ValidationWorker). workers=1 keeps the fully serial behaviour (a fresh
-    process per replay). Results do not depend on `workers` (tests/test_gpucheck_parallel.py)."""
+    process per replay). Results do not depend on `workers` (tests/recorder/test_gpucheck_parallel.py)."""
     from .gpu.runner import run_on_gpu
     from .pipeline import apple_origin, launch_signature
     if workers is None:
@@ -1487,7 +1487,7 @@ def with_reconstructed_inputs(d: Dispatch, chk: GpuCheck) -> Dispatch:
 # (it names this kernel, which ran there before, or no function) is decided by a replay in a
 # fresh process, and kept as SUSPECT (GpuResult.late) when that replay reports nothing. A worker
 # that crashes (debug-layer assertion), hangs or times out is discarded and replaced. Results
-# are compared with fresh-process runs in tests/test_gpucheck_parallel.py.
+# are compared with fresh-process runs in tests/recorder/test_gpucheck_parallel.py.
 
 QUIET = 0.25
 MAX_DRAIN = 3.0

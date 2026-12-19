@@ -16,8 +16,8 @@ for the GPU it was measured on (docs/apple-gpu.md 4.6, MEASURED on M4 Pro over e
 
 From them: fp32 `air.fast_sqrt x = x * fast_rsqrt x`, `air.fast_exp x = exp2 (x * log2 e)` and
 `air.fast_exp10 x = exp2 (x * log2 10)`, the products rounded to fp32. fp32 flushes its inputs and
-results. The Python interpreter has the same models (`mathtab.Tables`); `tests/test_lean_mathtab.py`
-compares the two bit for bit, `tests/test_mathtab_hw.py` the models with the GPU.
+results. The Python interpreter has the same models (`mathtab.Tables`); `tests/lean/test_lean_mathtab.py`
+compares the two bit for bit, `tests/sem/test_mathtab_hw.py` the models with the GPU.
 
 Which calls the GPU computes as the table says depends on the code around them: `exactAt` is the
 interpreter's `intrinsics._tab_exact`, and `mark` clears the approximate note of those calls.

@@ -12,7 +12,7 @@ only, and only where a JSON value can stand (at the top, after `[` or `,` in a l
 in an object), as `json.loads` takes them; anywhere else the text is refused, as `json.loads`
 refuses it. The rest is `Json.parse`, which like `json.loads` refuses trailing text, trailing
 commas, leading zeros and control characters in strings
-(`tests/test_lean_observed.py::test_verdictcheck_reads_python_json`).
+(`tests/lean/test_lean_observed.py::test_verdictcheck_reads_python_json`).
 
 Model choice: a token and the string `"nan"` (`"inf"`, `"-inf"`) are the same value here.
 -/

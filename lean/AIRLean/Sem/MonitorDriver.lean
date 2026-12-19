@@ -23,7 +23,7 @@ it the tier of each finding of the interpreter's run).
 Input: one directory per line, either a launch (launch.json, `monitorlean.write_launch`: the
 AIR, the dispatch line as the recording writes it, the threadgroups to run, the seed, the step
 budget and the options; `Rec.Case.build` makes the case memory from it as the interpreter's setup
-does) or an `tests/leandiff.py` case (`case.json`, docs/developer.md; `tests/test_lean_monitor.py`
+does) or an `tests/leandiff.py` case (`case.json`, docs/developer.md; `tests/lean/test_lean_monitor.py`
 compares the findings and shadow tags with the interpreter's on the committed ones).
 
 `--rcp FILE`: the reciprocal table of the GPU (2^23 signed bytes, `airlean/monitorlean.py` writes
@@ -31,7 +31,7 @@ it from `tests/sem_ref/fastdiv.py`'s); without it fast-math division is approxim
 `--math FILE`: the GPU's math tables (`Sem.MathTab`, `tests/sem_ref/mathtab.py`); without them the
 tabled functions are approximate. `--fdiv FILE` instead reads lines `x y` (fp32 bits) and prints
 `FastDiv.fdiv` of each. `--case` instead writes the case of each launch to DIR/case/ (for
-`tests/test_lean_case.py`, which compares it with the interpreter's setup).
+`tests/lean/test_lean_case.py`, which compares it with the interpreter's setup).
 
 Output per directory: one JSON line, `{"case", "status"}` with `status` `ok`, `unsupported` (with
 `reason`: the case cannot be set up) or `error` (the directory cannot be read); for `ok`,

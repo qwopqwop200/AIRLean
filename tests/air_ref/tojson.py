@@ -1,5 +1,5 @@
 """A parsed AIR Module as JSON, read by lean/AIRLean/IR/FromJson.lean. No verdict reads it: the
-Lean executables parse the .ll themselves, and `airparse --json` (tests/test_lean_parse.py)
+Lean executables parse the .ll themselves, and `airparse --json` (tests/lean/test_lean_parse.py)
 checks that their parse equals this encoding of Python's.
 
 The encoding is compact tagged arrays read back into `AIRLean.IR.Syntax`: only what that syntax

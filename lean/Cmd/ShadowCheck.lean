@@ -4,7 +4,7 @@ namespace AIRLean.Cmd.ShadowCheck
 
 /-!
 `lake exe shadowcheck < CASES`: the taint monitor's post-dominators, regions and memory shadows
-(`AIRLean.IR.CFG`, `AIRLean.Sem.Shadow`) on cases from `tests/test_lean_shadow.py`, which compares
+(`AIRLean.IR.CFG`, `AIRLean.Sem.Shadow`) on cases from `tests/lean/test_lean_shadow.py`, which compares
 them with `tests/sem_ref/compile.py` and `tests/sem_ref/machine.py`. One command per line:
 
 * `cfg N` and N lines of successor indices (empty line: none); prints `ipdom` with each block's

@@ -24,7 +24,7 @@ library functions (`Check.elemUlps`, the accuracy the Metal Shading Language spe
 states, with margin) and for algorithms the model does not cover (Winograd convolutions). Those
 terms are added by the check, not proved. The underflow allowance (`Check.flushB`) is proved
 for the dot, sum and mean bounds in `Fuzz/Flush.lean`.
-`tests/test_lean_fuzz.py` checks that outputs the fuzzer accepts are never confirmed.
+`tests/lean/test_lean_fuzz.py` checks that outputs the fuzzer accepts are never confirmed.
 -/
 
 namespace AIRLean.Fuzz

@@ -9,7 +9,7 @@
 
 `valid` rests on Lean's verified LRAT checker and the proved, simplified encoding with the
 proved facts about quotients (`AIRLean.Symb.Prog.holds_of_check_divFacts`); that bv.py's terms
-mean what symbcheck's nodes mean is tested in tests/test_lean_symb.py. See docs/symbolic.md.
+mean what symbcheck's nodes mean is tested in tests/lean/test_lean_symb.py. See docs/symbolic.md.
 """
 from __future__ import annotations
 

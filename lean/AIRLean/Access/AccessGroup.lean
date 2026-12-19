@@ -17,7 +17,7 @@ a hash map. This file holds that grouping and the selection of the keys to repor
 A key holds the address space as well as the store id, so two stores of different spaces that
 happen to share an id are never pooled (pooling could turn a failing `LastSame` into a passing
 one). Not proved: reading and splitting the text lines and decoding the hex value
-(`AccessCheck.lean`), which `tests/test_lean.py` and `tests/test_lean_group.py` exercise.
+(`AccessCheck.lean`), which `tests/lean/test_lean.py` and `tests/lean/test_lean_group.py` exercise.
 -/
 
 namespace AIRLean.AccessSets

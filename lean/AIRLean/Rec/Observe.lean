@@ -21,7 +21,7 @@ the parts of a question's observations the recording holds are not taken from Py
 The dispatches are those `hazard.check_recording` indexes (`_dispatch_index`): the dispatch lines
 by (pid, epoch, seq), the single process image's when the lines name no pid. A key two lines
 share is read as unknown (no byte, but an indirect command when either is one), which only
-weakens a verdict. Nothing here is proved: `tests/test_lean_rec_read.py` compares each read with
+weakens a verdict. Nothing here is proved: `tests/lean/test_lean_rec_read.py` compares each read with
 Python's.
 -/
 

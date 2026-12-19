@@ -1,6 +1,6 @@
 // Unit kernels for airlean.symb (symbolic all-threads / symbolic-size checks).
 // *_bug kernels have a memory-safety / UB bug that only some threads hit; *_ok twins are
-// safe for every thread of the launches used in tests/test_symb.py.
+// safe for every thread of the launches used in tests/symb/test_symb.py.
 #include <metal_stdlib>
 using namespace metal;
 

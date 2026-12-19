@@ -49,7 +49,7 @@ Before opening a pull request, verify:
 - [ ] The fast test suite passes: `.venv/bin/python -m pytest -m "not gpu and not corpus and not slow"`
 - [ ] `scripts/preflight.sh` passes (and GPU tests / `scripts/gpu_gate.sh` pass if your change
   touches recording, replay, the GPU runner, or verdicts)
-- [ ] `.venv/bin/python -m pytest tests/test_doc_links.py` passes after any `.md` change
+- [ ] `.venv/bin/python -m pytest tests/cli/test_doc_links.py` passes after any `.md` change
 - [ ] For any change under `lean/`, `cd lean && lake build && lake env lean AxiomAudit.lean` and
   `python3 scripts/lean_forbidden.py lean` both pass
 - [ ] Any intentional golden snapshot move is updated and noted under "Changes to findings" in
@@ -59,20 +59,20 @@ Before opening a pull request, verify:
 ## Changing the analyser
 
 - **A new bug class or evaluator feature** needs a buggy/fixed pair: a kernel that must
-  produce the finding and a twin that must not (`tests/test_sem_kernels.py`,
-  `tests/test_sem_ir.py`).
+  produce the finding and a twin that must not (`tests/sem/test_sem_kernels.py`,
+  `tests/sem/test_sem_ir.py`).
 - **A new false-positive pattern** must be fixed in the evaluator or the Lean verdict rules
   (`lean/AIRLean/Verdict/`, the witness replay in `lean/AIRLean/Check/`), never
-  by filtering one kernel name. Add a test to `tests/test_regression_fp.py` and a row to
+  by filtering one kernel name. Add a test to `tests/sem/test_regression_fp.py` and a row to
   `BUGS.md` section C and `docs/findings.md`.
 - **A newly found library bug** goes to `BUGS.md` only after the checks in
   `docs/findings.md` ("Confirming a new finding"): user-visible repro in a fresh process,
   latest release, fixed-kernel comparison, upstream search, root cause. If the sanitizer stages
-  find it, add a fixture to `tests/test_regression_known.py` (see
+  find it, add a fixture to `tests/targets/test_regression_known.py` (see
   `scripts/make_regression_fixtures.py`; keep fixtures small and add license notices to
   `NOTICE` for third-party code).
 - **A change that moves a verdict** (tier, finding, not-analysed reason, exact-input flag)
-  fails `tests/test_golden.py`, which names the case and the difference. If the change is
+  fails `tests/core/test_golden.py`, which names the case and the difference. If the change is
   intended, refresh the snapshot with `python scripts/golden_update.py CASE` (GPU gate
   snapshots: `scripts/gpu_gate.sh CASE --update`) and add a line to "Changes to findings" under
   the next release's heading in [CHANGELOG.md](CHANGELOG.md) (add an "Unreleased" section if
@@ -86,7 +86,7 @@ Before opening a pull request, verify:
   exists and every library constant uses no axiom beyond `propext`, `Classical.choice` and
   `Quot.sound`. CI (`.github/workflows/lean.yml`) runs both along with `lake env leanchecker AIRLean`,
   `scripts/lean_interp_crosscheck.py`, and `scripts/lean_mutants.py --proof-only`; the fast suite
-  runs `tests/test_lean_forbidden.py` and `tests/test_lean.py::test_axiom_audit`. Add
+  runs `tests/lean/test_lean_forbidden.py` and `tests/lean/test_lean.py::test_axiom_audit`. Add
   each new theorem of [docs/lean.md](docs/lean.md)'s table to the list in `lean/AxiomAudit.lean`.
 
 ## Bugs found in other projects

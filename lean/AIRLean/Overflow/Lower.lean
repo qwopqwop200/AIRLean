@@ -11,7 +11,7 @@ conditions and rematerialisation take a fuel or depth argument; loops are bounde
 the constructs can be proved: `Overflow/LowerProof.lean` (integer binary instructions) and
 `Overflow/LowerSpec.lean` (operands, casts, conditions, `select`, `min`/`max`, `getelementptr`,
 phi moves). Their composition into the whole kernel is checked by the differential tests
-against `airlean/overflow.py` (`tests/test_lean_overflow.py`). It follows `overflow.py`'s
+against `airlean/overflow.py` (`tests/lean/test_lean_overflow.py`). It follows `overflow.py`'s
 reading of the IR:
 
 * integer SSA values are registers; an integer vector is one register per lane;

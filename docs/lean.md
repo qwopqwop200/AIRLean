@@ -84,7 +84,7 @@ checks exported proofs with `leanchecker`, runs `scripts/lean_interp_crosscheck.
 `scripts/lean_mutants.py`, and runs the axiom audit ("Axioms") on every push/PR touching `lean/`
 as well as on a weekly Sunday schedule (`cron: "0 4 * * 0"`). The test suite builds the production
 executables once per session (`tests/conftest.py`); each has its tests in
-`tests/test_lean_*.py`.
+`tests/lean/test_lean_*.py`.
 
 ## What Lean decides
 
@@ -93,7 +93,7 @@ is no Python form of the rules they decide and no switch to turn them off.
 `findings.guard_tiers` makes every other CONFIRMED or DEFINITE finding SUSPECT with
 `details.lean` = `no checker: ...` (`findings.LEAN` has one entry per producer);
 [findings.md](findings.md#tier-guards-airleanfindingspy) has the rule and
-`tests/test_lean_tiers.py` the list of places that set a tier. Lean also searches in two places:
+`tests/lean/test_lean_tiers.py` the list of places that set a tier. Lean also searches in two places:
 stage B runs on the Lean evaluator ("The evaluator as a stage B finder"), and prove mode
 ([prove.md](analyses.md#prove-mode-airlean-prove)) searches and decides in Lean. A search only proposes; the tier is the
 decider's.
@@ -189,8 +189,8 @@ regenerated on purpose, with the reason in the commit. Where Lean's inputs come 
 not proved (the recording reader, the AIR parser, the facts Python sends), executable
 differential tests compare the two sides; each section names them. Python names cited in Lean
 proof comments and single-file rows of the theorem tables below are checked by
-`tests/test_lean.py::test_python_names_cited_by_the_proofs_exist` and
-`tests/test_lean.py::test_theorems_named_in_docs_are_proved`.
+`tests/lean/test_lean.py::test_python_names_cited_by_the_proofs_exist` and
+`tests/lean/test_lean.py::test_theorems_named_in_docs_are_proved`.
 
 The Lean re-check of the known bugs, the golden cases and the controls is summarised in
 [findings.md](findings.md#tier-guards-airleanfindingspy); its full record is
@@ -226,10 +226,10 @@ CaDiCaL are not on the list: a wrong proposal or a wrong SAT answer is rejected 
    - the recording reader (`Rec/`), against the Python reader (`airlean/recording.py`) and the
      format specification ([recording-format.md](recording-format.md));
    - the AIR parser (`IR/Parse.lean`), against the reference parser in `tests/air_ref` and by
-     printing and parsing again (`tests/test_lean_parse.py`);
+     printing and parsing again (`tests/lean/test_lean_parse.py`);
    - the Lean evaluator, against the reference interpreter `tests/sem_ref` (`python
      tests/leandiff.py compare`, [leandiff.md](developer.md#differential-tests-of-the-lean-evaluator)) and bit-exact against the GPU
-     (`tests/test_sem_gpu.py`);
+     (`tests/sem/test_sem_gpu.py`);
    - the facts and observations Python sends to a decider (access sets, AIR facts, GPU runs),
      each named in the "Tested only" column above;
    - the parts of the finder and the monitor that "Soundness of the monitor's DEFINITE" and
@@ -502,7 +502,7 @@ for clean runs (`GroupSpec.loop_run`, "Threadgroup scheduler").
    it sound when every collective is taken by all live lanes of its group. A collective that
    only some lanes execute (it sits in one arm of a branch, say) is outside the model; it orders
    the lanes that took part by A-SIMD's issue order and nobody else
-   (`tests/test_sem_sync.py`).
+   (`tests/sem/test_sem_sync.py`).
    Other conflicts inside one SIMD group stay SUSPECT. Across a reconvergence point they are
    ordered under A-SIMD (`SimdOrder.before_ordered`), but the run executes the lanes one after
    another, so its values are not the lock-step values. In two arms of a branch they are
@@ -515,7 +515,7 @@ for clean runs (`GroupSpec.loop_run`, "Threadgroup scheduler").
    `phased_seq_det`), and the threadgroup is non-empty (`K.ids ≠ []`; `Nodup` for the `Seq`
    corollary).
 5. Benign-race labels (`Model/BenignRaces.lean`; triage dismisses benign races, so a wrong label is a
-   missed bug), each pinned by a test in `tests/test_regression_fp.py`:
+   missed bug), each pinned by a test in `tests/sem/test_regression_fp.py`:
    - a thread's record of a word keeps, per byte, the thread's own last value
      (`Machine.rec`; `recNew`, not `recOld`);
    - `flush_ww` sees every writer of the interval: a full record list
@@ -587,7 +587,7 @@ measured, [apple-gpu.md](apple-gpu.md) has the probe and the command to run it a
 - That the stage B run produces executions of these models is stated by the conditions above,
   proved for the Lean scheduler's clean runs (`GroupSpec.loop_run`) and otherwise tested
   (differential tests against the reference interpreter, bit-exact comparisons with the GPU in
-  `tests/test_sem_gpu.py`).
+  `tests/sem/test_sem_gpu.py`).
 
 ## Support modules and per-finding trust records
 
@@ -645,9 +645,9 @@ table).
   a checker: the Lean monitor on `Taint/TaintNIFull.lean`'s model decides instead ("Taint monitor in
   the evaluator"). The executable links are the differential tests each section names and
   `accesscheck` (`tests/leancheck.py`); otherwise the link is by name:
-  `tests/test_lean.py::test_python_names_cited_by_the_proofs_exist` fails when a Python
+  `tests/lean/test_lean.py::test_python_names_cited_by_the_proofs_exist` fails when a Python
   function, field or path cited by Lean proof comments is gone, and
-  `tests/test_lean.py::test_theorems_named_in_docs_are_proved` checks every single-file row of
+  `tests/lean/test_lean.py::test_theorems_named_in_docs_are_proved` checks every single-file row of
   the theorem tables above.
 
 ## Axioms
@@ -662,10 +662,10 @@ cd lean && lake build && lake env lean AxiomAudit.lean
 `scripts/lean_forbidden.py` scans every Lean file (comments and strings removed) for `sorry`,
 `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, an `axiom` declaration,
 `bv_decide`, `implemented_by`, `extern`, `unsafe` and `debug` options (`skipKernelTC`);
-`tests/test_lean_forbidden.py` runs the same scan in the fast suite.
+`tests/lean/test_lean_forbidden.py` runs the same scan in the fast suite.
 
 `lean/AxiomAudit.lean` checks the theorems themselves. It checks that every theorem in its
-representative `#audit_axioms` list exists (and `tests/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs`
+representative `#audit_axioms` list exists (and `tests/lean/test_lean.py::test_axiom_audit_theorems_and_modules_are_in_docs`
 checks that every listed theorem and library module appears in this page), and its second pass
 audits **every** constant of the library (all `AIRLean` and `AIRLean.*` modules, over 55,000
 constants, including theorems from the tables above that are not individually repeated in
@@ -673,7 +673,7 @@ constants, including theorems from the tables above that are not individually re
 `Quot.sound`; on success it prints a line starting with `axiom audit:`. CI runs
 `lake env lean AxiomAudit.lean` after the build alongside `leanchecker` and
 `scripts/lean_interp_crosscheck.py` (`.github/workflows/lean.yml`), and so does
-`tests/test_lean.py::test_axiom_audit`. Add each new headline theorem to the `#audit_axioms` list
+`tests/lean/test_lean.py::test_axiom_audit`. Add each new headline theorem to the `#audit_axioms` list
 at the end of `lean/AxiomAudit.lean`.
 
 ## Support modules

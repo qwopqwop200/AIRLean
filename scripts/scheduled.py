@@ -116,7 +116,7 @@ def gate_chunks(max_load: str, paths=None) -> list:
 
 
 def gpu_test_files() -> list:
-    return sorted(p for p in (REPO / "tests").glob("test_*.py") if "mark.gpu" in p.read_text())
+    return sorted(p for p in (REPO / "tests").rglob("test_*.py") if "mark.gpu" in p.read_text())
 
 
 def on_newest(lib: str, *argv: str) -> Callable:

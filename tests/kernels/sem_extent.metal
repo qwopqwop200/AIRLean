@@ -1,4 +1,4 @@
-// Kernels for tests/test_sem_extent.py: reads outside the bound tensor's storage that stay
+// Kernels for tests/sem/test_sem_extent.py: reads outside the bound tensor's storage that stay
 // inside the MTLBuffer (finding kind oob-tensor), and garbage through `freeze`.
 #include <metal_stdlib>
 using namespace metal;

@@ -27,7 +27,9 @@ Registered in `pyproject.toml`; tests whose requirement is missing are skipped a
 
 ## Layout
 
-- `test_*.py`: the tests, one file per module or feature.
+- **Test suites by domain** (`cli/`, `core/`, `fuzz/`, `hazard/`, `lean/`, `recorder/`, `sem/`,
+  `symb/`, `targets/`): the tests, grouped by subsystem so `tests/` stays scannable (`conftest.py`
+  puts `tests/` and these directories on `sys.path`).
 - **References** (`*_ref.py`, `*_reference.py`, and the packages `sem_ref/`, `air_ref/`,
   `symb_ref/`): the Python engines and rules AIRLean used before Lean took them over. The tool
   imports none of them; they are kept only so that differential tests can pin Lean's answers

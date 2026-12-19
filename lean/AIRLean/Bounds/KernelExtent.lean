@@ -7,7 +7,7 @@ The extent of the array an `mx.fast.metal_kernel` call passed for a parameter ma
 the binding's MTLBuffer outside it stale for stage B (`Rec.Case`, "kernel-arg"), which can make a
 read of them DEFINITE. `Rec.attachKernelExtents` attaches them from the pyhook's call marks
 (`Meta.calls`); it was Python's (recording.py, now `recording_ref.attach_kernel_extents`, the
-reference `tests/test_hazard_bind.py` compares with). `hazardcheck`
+reference `tests/hazard/test_hazard_bind.py` compares with). `hazardcheck`
 `kernel_extents` answers the extents it attaches to a recording's lines (`HazardBindRead`), each
 one only when `ok` holds of it. `rows_sound`: an extent answered for a binding starts at the
 binding's offset, is not empty, ends within its MTLBuffer, replaces no extent, and its length is

@@ -13,7 +13,7 @@ For every workload in airlean.workloads.{mlx,torch}_known:
 Results: out/results/regress/results.json.  Exit status 1 if any expectation failed, else 4 if
 a workload could not be recorded. An unknown --only name or --fixed-air version is a usage error.
 
-The committed, GPU-free subset of this is tests/test_regression_known.py.
+The committed, GPU-free subset of this is tests/targets/test_regression_known.py.
 """
 from __future__ import annotations
 

@@ -1140,7 +1140,7 @@ def _example_file(name: str) -> Path:
     repo_p = REPO / "examples" / name
     if repo_p.is_file():
         return repo_p
-    pkg_p = Path(__file__).resolve().parent / "examples" / name
+    pkg_p = Path(__file__).resolve().parents[1] / "examples" / name
     if pkg_p.is_file():
         return pkg_p
     raise ToolError(f"bundled example {name} not found")

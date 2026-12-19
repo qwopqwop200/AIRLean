@@ -4,7 +4,7 @@
 The facts the inter-dispatch checker takes from a dispatch line and the AIR facts of its kernel
 (`HazardAir`), without running it. They were Python's (`airlean/hazard/bindings.py`, and
 the fence kernels, custom-kernel outputs and untainting of order.py, unwritten.py and
-recording.py), now the references in `tests/bindings_ref.py` that `tests/test_hazard_bind.py`
+recording.py), now the references in `tests/bindings_ref.py` that `tests/hazard/test_hazard_bind.py`
 compares with; `hazardcheck` now reads the lines itself (`HazardBindRead.lean`):
 * the MTLBuffers a dispatch may reach through stored GPU addresses (`pointerTargets`): none when
   its kernel cannot form a pointer from data, else the targets of the pointer fixups (a fixup in

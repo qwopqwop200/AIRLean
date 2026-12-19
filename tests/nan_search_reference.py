@@ -1,6 +1,6 @@
 """The former Python searches of `nan-origin --instr` and `analyze --precision` on the
 interpreter (tests/sem_ref, `explain_reference.run_hooked`): the reference
-tests/test_lean_nan_search.py holds the Lean searches (lean/AIRLean/Nan/BirthRun.lean,
+tests/lean/test_lean_nan_search.py holds the Lean searches (lean/AIRLean/Nan/BirthRun.lean,
 ShadowRun.lean) to. AIRLean does not use it."""
 from __future__ import annotations
 

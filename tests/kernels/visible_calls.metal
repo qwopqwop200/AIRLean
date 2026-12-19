@@ -1,5 +1,5 @@
 // Calls the interpreter models only where the callee's AIR is known
-// (tests/test_visible_calls.py). With a large `off` the kernels read or write out of bounds.
+// (tests/symb/test_visible_calls.py). With a large `off` the kernels read or write out of bounds.
 // The calls through function pointers are in the test (PTR): the parsers reject a module with
 // one anywhere, so every launch of such a library is "cannot check".
 #include <metal_stdlib>

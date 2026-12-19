@@ -6,7 +6,7 @@ import AIRLean.Sem.Value
 
 Sizes, alignments and field offsets of `AIRLean.IR.Ty` under AIR's datalayout, and the byte
 offset a `getelementptr` adds. This mirrors `tests/sem_ref/layout.py` (`Layout.info`,
-`Layout.field_offsets`) and `Machine.gep_terms` exactly; `tests/test_lean_mem.py` compares them
+`Layout.field_offsets`) and `Machine.gep_terms` exactly; `tests/lean/test_lean_mem.py` compares them
 through `lake exe memcheck` on every type of the test kernels and regression fixtures and on
 random types.
 

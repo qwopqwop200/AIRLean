@@ -40,7 +40,7 @@ this file adds to it:
   the model moved.
 
 The rules are the interpreter's (`DiffCompiler`, `DiffMachine` in `tests/diffexec_ref.py`, stage
-D's run before Lean took it over); `tests/test_diffexec_lean.py` compares the two runs.
+D's run before Lean took it over); `tests/lean/test_diffexec_lean.py` compares the two runs.
 -/
 
 namespace AIRLean.Sem.DiffExec

@@ -27,12 +27,12 @@
  {
   "message": "Invalid load in 'device' address space at offset 2128480, executing compute function",
   "kind": "oob-read",
-  "source": "tests/test_dedupe_validation.py (earlier test)"
+  "source": "tests/recorder/test_dedupe_validation.py (earlier test)"
  },
  {
   "message": "Stack Overflow executing compute function: \"generated_kernel_0__b72bdb3d7a\"",
   "kind": "stack-overflow",
-  "source": "tests/test_dedupe_validation.py (BUGS.md section C)"
+  "source": "tests/recorder/test_dedupe_validation.py (BUGS.md section C)"
  },
  {
   "message": "validateComputeFunctionArguments:1070: failed assertion `Compute Function(k): argument out[0] from Buffer(2) with offset(0) and length(2) has space for 2 bytes, but argument has a length(4).'",

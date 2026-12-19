@@ -9,7 +9,7 @@ space, its bytes (`ByteArray`), a per-byte state and a liveness flag. Pointers (
 allocation id and a signed byte offset; id 0 is the null pointer and never an allocation.
 
 Typed loads and stores convert `Val` to and from little-endian bytes as
-`tests/sem_ref/layout.py` (`Codec.encode`, `Codec.decode`) does; `tests/test_lean_mem.py` compares
+`tests/sem_ref/layout.py` (`Codec.encode`, `Codec.decode`) does; `tests/lean/test_lean_mem.py` compares
 the bytes through `lake exe memcheck`.
 
 Byte states (not the codes of Python's `Alloc.state`, which also carry taint):

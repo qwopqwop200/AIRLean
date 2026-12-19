@@ -19,7 +19,7 @@ pointer stored, compared, passed on, a table read in another function) is left a
 indirect call, at which every evaluator stops ("cannot check").
 
 It is a text rewrite, line for line the former Python (`tests/tables_ref.py`, compared in
-`tests/test_devirt.py`), so the lines of the rewritten module, and of findings in it, are those
+`tests/symb/test_devirt.py`), so the lines of the rewritten module, and of findings in it, are those
 the Python wrote. One difference: the label of the block a call splits is matched literally in
 the phis that name it (the Python put it in a regular expression unescaped, where a `.` matched
 any character). Name characters are ASCII (`\w` of the Python also took other letters). It runs

@@ -4,7 +4,7 @@ namespace AIRLean.Cmd.IntCheck
 
 /-!
 `lake exe intcheck`: the integer operations of `AIRLean.Sem.Int` in batch, for the differential
-test against the Python interpreter (tests/test_lean_int.py).
+test against the Python interpreter (tests/lean/test_lean_int.py).
 
 Input: one case per line, `NAME W ARG...`. `NAME` is a binary operation with its flags
 (`add`, `add.nsw.nuw`, `sdiv.exact`), `icmp.PRED`, `select`, `trunc.V`, `zext.V`, `sext.V`,

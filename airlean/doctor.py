@@ -19,7 +19,7 @@ OK, WARN, FAIL = "ok", "warn", "fail"
 
 # The builds (GPU family, macOS major.minor, OS build, chip) AIRLean's MEASURED hardware rules
 # were measured on (docs/apple-gpu.md, eval/research/results.json) and its test suite runs on.
-# docs/compat.md lists the same builds (tests/test_doctor.py checks it).
+# docs/compat.md lists the same builds (tests/cli/test_doctor.py checks it).
 TESTED = {("Apple9", "27.2", "26B123", "Apple M4 Pro")}
 
 TOOLS = ("metal", "metal-as", "metal-opt", "metallib")    # what airlean.air.compile runs

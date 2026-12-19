@@ -1,4 +1,4 @@
-// 32-bit index overflow (tests/test_symb.py, symbolic-size mode).
+// 32-bit index overflow (tests/symb/test_symb.py, symbolic-size mode).
 // out[i] = in[i * in_len / out_len] (nearest-neighbour resampling).
 #include <metal_stdlib>
 using namespace metal;

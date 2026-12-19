@@ -58,11 +58,11 @@ relies on are constants in `airlean/assumptions.py`, each with the `results.json
 from and the section of docs/apple-gpu.md that explains it. The file is evidence, and it is
 checked:
 
-- `tests/test_assumptions.py` (fast suite) fails when an entry of `airlean/assumptions.py`
+- `tests/lean/test_assumptions.py` (fast suite) fails when an entry of `airlean/assumptions.py`
   names a `results.json` key that does not exist, or a docs/apple-gpu.md section that does not
   exist, and when a module redefines one of the registered constants.
 - `tests/fixtures/validation_messages.json` quotes real shader-validation messages, two of them
-  from the `oob.shader_validation` result; `tests/test_dedupe_validation.py` checks that each
+  from the `oob.shader_validation` result; `tests/recorder/test_dedupe_validation.py` checks that each
   maps to its finding kind.
-- `tests/test_hazard.py` runs the `hazards.ordering` probe itself (a GPU test) to check
+- `tests/hazard/test_hazard.py` runs the `hazards.ordering` probe itself (a GPU test) to check
   `OBSERVED_UNORDERED` in `airlean/hazard/races.py` on the GPU at hand.

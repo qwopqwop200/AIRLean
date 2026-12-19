@@ -123,7 +123,7 @@ def access_machine():
     writes, atomics), 1 an exact access, 2 one through an address or on a path that depends on
     unknown data). The inter-dispatch checker's access sets are Lean's (hazard.access.run_access,
     `Finder.Hz`); this machine is the performance facts' and the tests' reference
-    (tests/test_hazard_lean.py)."""
+    (tests/lean/test_hazard_lean.py)."""
     if "A" in _PM:
         return _PM["A"]
     class AccessMachine(setup_machine()):

@@ -6,7 +6,7 @@ import AIRLean.Verdict.RuleIds
 # The rule ids the finder and stage D compute are in the table
 
 The Lean finder and stage D name most rule ids as literals (`rule := "..."`), which
-`tests/test_finding_rules.py` checks against `AIRLean.Verdict.ruleIds`; the ids they compute
+`tests/sem/test_finding_rules.py` checks against `AIRLean.Verdict.ruleIds`; the ids they compute
 are checked here: the use of a bad value (`Finder.badRule`), a race (`RaceDet.Info.rule`, empty
 for a benign write-write pair, which is no finding) and stage D's decision (`Verdict.decide`).
 -/

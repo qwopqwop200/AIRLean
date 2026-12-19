@@ -5,7 +5,7 @@ import AIRLean.IR.Syntax
 
 A stable line-based form of `AIRLean.IR.Module`, the same text `tests/air_dump.py` writes
 for the Python parser's `Module`: the differential test of the Lean parser
-(`tests/test_lean_parse.py`, `lake exe airparse`) compares the two. Types print as in LLVM;
+(`tests/lean/test_lean_parse.py`, `lake exe airparse`) compares the two. Types print as in LLVM;
 every value carries its type; flags are sorted; float constants print their bits in hex.
 -/
 

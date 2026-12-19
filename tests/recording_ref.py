@@ -1,6 +1,6 @@
 """The Python rules of `recording.attach_kernel_extents` (the extents of `mx.fast.metal_kernel`
 arrays from the pyhook's call marks) that Lean replaced (Rec.attachKernelExtents, hazardcheck
-`kernel_extents`), kept as the reference of tests/test_hazard_bind.py."""
+`kernel_extents`), kept as the reference of tests/hazard/test_hazard_bind.py."""
 from __future__ import annotations
 
 import bisect

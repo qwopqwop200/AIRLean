@@ -8,7 +8,7 @@ A recorded dispatch is run twice from the *same textual AIR*:
   (b) in the reference run (`lean_run`): Lean's finder (lean/AIRLean/Sem/Finder.lean, `lake exe
       leaneval` on the launch directory with a `diffexec` key) with stage D's approximations
       (lean/AIRLean/Sem/DiffExec.lean), on the recorded inputs as Lean sets them up
-      (lean/AIRLean/Rec/FinderCase.lean). tests/test_diffexec_lean.py compares it with the
+      (lean/AIRLean/Rec/FinderCase.lean). tests/lean/test_diffexec_lean.py compares it with the
       interpreter's run with stage D's hooks (tests/diffexec_ref.py). A launch Lean does not
       take is skipped ("lean: <reason>").
 

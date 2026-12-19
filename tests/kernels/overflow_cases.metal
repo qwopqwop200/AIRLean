@@ -1,4 +1,4 @@
-// Synthetic kernels for airlean.overflow (tests/test_overflow.py).
+// Synthetic kernels for airlean.overflow (tests/symb/test_overflow.py).
 #include <metal_stdlib>
 using namespace metal;
 
@@ -39,7 +39,7 @@ kernel void ovf_uint_int(device float* out [[buffer(0)]],
   }
 }
 
-// The same offset with no bound on lid (tests/test_overflow.py: results independent of the
+// The same offset with no bound on lid (tests/symb/test_overflow.py: results independent of the
 // kernels analysed before).
 kernel void ovf_uint_int_unguarded(device float* out [[buffer(0)]],
                                    constant int& n [[buffer(1)]],

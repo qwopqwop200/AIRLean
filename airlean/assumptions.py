@@ -4,7 +4,7 @@ Every measured fact about Apple GPUs that the interpreter or an oracle relies on
 it came from: the probe result in eval/research/results.json ("probe key/sub key", rerun with
 `eval/research/run_probes.py`) and the section of docs/apple-gpu.md that explains it. Measured on
 Apple M4 Pro, macOS 27.2, Metal toolchain 32023.922 (doctor.TESTED). Code that needs one of the
-values imports the constant from here (tests/test_assumptions.py checks the sources and that no
+values imports the constant from here (tests/lean/test_assumptions.py checks the sources and that no
 module redefines a listed literal).
 """
 from __future__ import annotations
@@ -82,14 +82,14 @@ REGISTRY = {
         "and conversions (payload and sign dropped)", ("fp.nan",), "4.5"),
     "MINMAX_TIES": Fact(
         "second operand", "fmin / fmax: NaN loses, ties return the second operand (a folded "
-        "constant first operand wins; tests/test_sem_hw.py)",
+        "constant first operand wins; tests/sem/test_sem_hw.py)",
         ("fp.nan/safe/fmin(p,1)", "anomalies/minmax_folded_tie"), "4.4"),
     "DOT_FMA_CHAIN": Fact(
         "fma(a3, b3, fma(a2, b2, fma(a1, b1, a0 * b0)))", "dot() of float and half vectors of "
-        "2 to 4 elements (tests/test_sem_intrinsics_hw.py)", ("intrinsics/dot_fma_chain",), "4.14"),
+        "2 to 4 elements (tests/sem/test_sem_intrinsics_hw.py)", ("intrinsics/dot_fma_chain",), "4.14"),
     "NEXTAFTER_BITS": Fact(
         "bit step, no flush", "nextafter() of fp32 and half: a NaN y, then a NaN x, is returned "
-        "as it is; x == y returns y (tests/test_sem_intrinsics_hw.py)",
+        "as it is; x == y returns y (tests/sem/test_sem_intrinsics_hw.py)",
         ("intrinsics/nextafter_bits",), "4.14"),
     "MADSAT_ZERO_ANOMALY": Fact(
         0, "16/32-bit madsat(0, x, c) with a compile-time zero multiplicand returns 0 instead "

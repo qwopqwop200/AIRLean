@@ -15,7 +15,7 @@ The interpreter fills a page of a sparse buffer (`machine.Machine._fill_page`) w
   `k = n.bit_length()` (the top `k` bits of one output), again while the result is `≥ n`.
 
 Tested byte for byte against Python (`hashlib.sha512`, `random.Random`, the page fills) by
-`tests/test_lean_sparse.py` through `memcheck`; nothing is proved about it.
+`tests/lean/test_lean_sparse.py` through `memcheck`; nothing is proved about it.
 -/
 
 namespace AIRLean.Sem.PyRandom

@@ -128,7 +128,7 @@
 #define MAXB 32
 
 // Recording format written here (airlean/recording.py reads it; its FORMAT_VERSION must be the
-// same, tests/test_recording.py checks): in the meta start line, and its major as "fmt" on every
+// same, tests/recorder/test_recording.py checks): in the meta start line, and its major as "fmt" on every
 // dispatch line, because a dispatch file can travel without its meta file.
 #define MTLREC_FORMAT "airlean-recording"
 #define MTLREC_FORMAT_VERSION "2.5"
@@ -3247,7 +3247,7 @@ static NSMutableDictionary *binding_dict(id<MTLBuffer> b, NSInteger index, NSUIn
 
 // The dedupe signature of a launch: two launches with the same one have the same
 // airlean.pipeline.launch_signature, so the analysis takes a skipped launch as represented by
-// a recorded one (tests/test_record.py compares the two). Its parts: kernel, code (code_key:
+// a recorded one (tests/recorder/test_record.py compares the two). Its parts: kernel, code (code_key:
 // source or library, function constants, linked functions), dispatch kind, grid and
 // threadgroup size, threadgroup memory, setBytes data, each buffer binding's length, offset and
 // PyTorch input extent, the bound textures' descriptions (TEX_SIG_KEYS) and the

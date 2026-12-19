@@ -8,7 +8,7 @@ import AIRLean.Sem.Float
 `y`: `rcp(m * 2^e) = rcp(m) * 2^-e`, denormals flushed on input and output, where `rcp(m)` is the
 correctly rounded `1/m` plus an offset of -1, 0 or +1 ulp measured once per GPU and OS build for
 all 2^23 mantissas (the table, one signed byte per mantissa). MEASURED bit-exact on M4
-(`tests/test_sem_fastdiv_hw.py`). The table is an input, as for the interpreter.
+(`tests/sem/test_sem_fastdiv_hw.py`). The table is an input, as for the interpreter.
 
 The interpreter uses the model where the quotient reaches an index (`FnCompiler.index_path`) and
 the divisor is computed (not a constant the back end may fold); elsewhere the quotient stays

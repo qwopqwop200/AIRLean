@@ -1,6 +1,6 @@
 """The former Python rewrite of calls through visible function tables, now
 Lean's (lean/AIRLean/IR/Devirt.lean, verdictcheck `devirtualize`): the reference of
-tests/test_devirt.py, kept as it was (with `check_called`, formerly `pipeline._check_called`).
+tests/symb/test_devirt.py, kept as it was (with `check_called`, formerly `pipeline._check_called`).
 
 The kernel's AIR reads an entry with `air.get_function_pointer_visible_function_table(table,
 index)` and calls the pointer it returns. The recorder writes the table bound at each buffer
