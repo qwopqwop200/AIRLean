@@ -147,7 +147,7 @@ FAKE = """
 import json, sys
 sys.path.insert(0, {tests!r})
 import leandiff
-from airlean import monitorlean
+from airlean.lean import monitor as monitorlean
 for line in sys.stdin:
     path = line.strip()
     r = leandiff.expected(path)
@@ -326,7 +326,7 @@ def test_l3_capture_all_captures_leanstageb_and_fp8_leaneval(tmp_path):
     src_case = next(c for c in CASES if c.name.startswith("stage8_simd_barrier-"))
     code = (
         "import sys; sys.path[:0] = [sys.argv[1], sys.argv[2]]; import leandiff; leandiff.capture_all(); "
-        "from pathlib import Path; from airlean import leanstageb; "
+        "from pathlib import Path; from airlean.lean import stageb as leanstageb; "
         "from test_leandiff import _dispatch_with_data; "
         "p = Path(sys.argv[3]); c = leandiff.load_case(p); "
         "leanstageb.run_dispatch(str(p / c['air']), _dispatch_with_data(c, p), tg_sample='all')"
