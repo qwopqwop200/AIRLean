@@ -1,5 +1,7 @@
 import AIRLean.Sem.Float
 
+namespace AIRLean.Cmd.FloatCheck
+
 /-!
 # `floatcheck`: differential driver of the float semantics
 
@@ -196,3 +198,5 @@ def main (args : List String) : IO UInt32 := do
   | _ =>
     IO.eprintln "usage: floatcheck  (questions on stdin)  |  floatcheck --self N SEED"
     return 2
+
+end AIRLean.Cmd.FloatCheck

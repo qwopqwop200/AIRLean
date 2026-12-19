@@ -578,7 +578,7 @@ def test_addmm_and_masked_bounds_cover_lean(d):
 @pytest.fixture(scope="module")
 def boundsgen() -> list:
     lean_bin("boundsgen")
-    return ["lake", "exe", "boundsgen"]
+    return ["lake", "exe", "airlean-test", "boundsgen"]
 
 
 @pytest.mark.lean
@@ -631,6 +631,7 @@ def test_bounds_gen_encloses_lean(boundsgen):
 ROOT = LEAN.parent
 _LEAN_TEXTS = [ROOT / "docs" / "lean.md", LEAN / "README.md",
                *sorted(p for p in LEAN.glob("*.lean") if p.name != "AIRLean.lean"),
+               *sorted((LEAN / "Cmd").glob("*.lean")),
                *sorted((LEAN / "AIRLean").rglob("*.lean"))]
 _PY = {"Machine": "tests/sem_ref/machine.py", "TGState": "tests/sem_ref/machine.py",
        "CFunc": "tests/sem_ref/compile.py",

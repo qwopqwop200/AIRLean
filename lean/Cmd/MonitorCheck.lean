@@ -1,5 +1,7 @@
 import AIRLean.Sem.MonitorDriver
 
+namespace AIRLean.Cmd.MonitorCheck
+
 /-!
 Thin CLI entrypoint for `lake exe monitorcheck`.
 All taint-monitor execution and finding-tier logic lives in `AIRLean.Sem.MonitorDriver`
@@ -71,3 +73,5 @@ def main (args : List String) : IO UInt32 := do
     out.putStrLn (MonitorCheck.jsonOf dir r).compress
     out.flush
   return 0
+
+end AIRLean.Cmd.MonitorCheck

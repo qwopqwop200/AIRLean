@@ -128,7 +128,7 @@ def test_uint_times_int_flagged():
     r = reps[0]
     assert r["culprit"]["op"] == "mul" and r["culprit"]["wraps"] == "both"
     # unsigned product: wraps at 2^32 elements (16 GiB of float). The trigger found is not
-    # always the minimum (docs/overflow.md): 16.18 GiB here
+    # always the minimum (docs/analyses.md#32-bit-index-overflow-airleanoverflow): 16.18 GiB here
     assert (1 << 34) <= r["min_bytes"] <= (1 << 34) + (1 << 28)
     assert r["trigger"]["tgid.z"]["value"] * r["trigger"]["n"]["value"] >= 1 << 32
 

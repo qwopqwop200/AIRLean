@@ -3,6 +3,8 @@ import AIRLean.Api.ApiRulesCheck
 import AIRLean.Rec.Api
 import AIRLean.Verdict.Seal
 
+namespace AIRLean.Cmd.ApiCheck
+
 /-!
 `lake exe apicheck`: the Metal API rules (`AIRLean.ApiRules`) on tables of recorded events, one
 JSON object per input line (written by `apicheck.table`), one JSON object per output line.
@@ -146,3 +148,5 @@ partial def loop (inp out : IO.FS.Stream) : IO UInt32 := do
   | .error e => IO.eprintln s!"apicheck: {e}"; return 2
 
 def main : IO UInt32 := do loop (← IO.getStdin) (← IO.getStdout)
+
+end AIRLean.Cmd.ApiCheck

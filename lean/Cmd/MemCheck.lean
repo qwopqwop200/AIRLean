@@ -1,6 +1,8 @@
 import AIRLean.Sem.Mem
 import AIRLean.Sem.Sparse
 
+namespace AIRLean.Cmd.MemCheck
+
 /-!
 `lake exe memcheck`: the Lean layout, GEP and memory encoding (`AIRLean.Sem.Layout`,
 `AIRLean.Sem.Mem`) in batch, for the differential test against `tests/sem_ref/layout.py`
@@ -213,3 +215,5 @@ def main : IO UInt32 := do
       | .ok s => stdout.putStrLn s
       | .error e => stdout.putStrLn s!"err {e}"
   return 0
+
+end AIRLean.Cmd.MemCheck

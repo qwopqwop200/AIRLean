@@ -16,7 +16,7 @@ import AIRLean.Nan.BirthRun
 import AIRLean.Symb.Sizes
 
 /-!
-`lake exe leaneval`: the Lean evaluator as a `leandiff` evaluator (docs/leandiff.md):
+`lake exe leaneval`: the Lean evaluator as a `leandiff` evaluator (docs/developer.md):
 reads case directories from stdin, one per line, and prints one JSON line per case. It is
 stage B's default engine (`airlean/leanstageb.py`; `AIRLEAN_ENGINE=interpreter` selects the
 Python interpreter instead), and `tests/leandiff.py` compares it with the interpreter.
@@ -345,7 +345,7 @@ def setupArgs (files : Files) (case : Json) (mod : Module) (L : Layout) (kfn : F
       args := args.set! ka.index (.val (.ptr as ⟨id, off⟩))
   pure (s, args)
 
-/-! ## Stored pointers and views of one MTLBuffer (docs/leandiff.md) -/
+/-! ## Stored pointers and views of one MTLBuffer (docs/developer.md) -/
 
 /-- The buffers only pointers stored in memory reach (`resource`,
 `Machine._setup_pointer_targets`), made after the arguments in case order; then every case

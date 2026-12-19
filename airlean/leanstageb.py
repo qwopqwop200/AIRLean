@@ -85,7 +85,7 @@ class _Lean:
                                        or no_tables != self._no_tables):
                 self.close()
             if self.p is None or self.p.poll() is not None:
-                exe = leanexe.require("leaneval", WHAT)
+                leanexe.require("leaneval", WHAT)
                 # the GPU's fast fp32 division (gpu/fastdiv.py), when its table is cached
                 self.rcp = rcp
                 self._seal_log = seal_log
@@ -107,7 +107,7 @@ class _Lean:
                 )
                 # a panic (an index out of range) ends the process: the launch is not analysed
                 # instead of running on with a default value
-                self.p = subprocess.Popen([str(exe)] + (["--rcp", str(rcp)] if rcp else [])
+                self.p = subprocess.Popen([*leanexe.cmd("leaneval")] + (["--rcp", str(rcp)] if rcp else [])
                                           + (["--math", str(self.math)] if self.math else []),
                                           env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}),
                                           preexec_fn=preexec,

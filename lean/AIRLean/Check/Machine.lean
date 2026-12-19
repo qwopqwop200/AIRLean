@@ -10,7 +10,7 @@ import AIRLean.Sem.Concrete
 `GroupEval.Codec`). Private memory must fault on a pointer to an allocation it did not create.
 
 `concrete` is the machine `airlean-check` uses: `Sem.Concrete`'s primitives and codec (the ones
-`leaneval` runs against the interpreter, `docs/leandiff.md`), made stricter where it reads bytes
+`leaneval` runs against the interpreter, `docs/developer.md`), made stricter where it reads bytes
 never written (`Sem.Concrete` reads them as zero, the GPU as anything): a private load of them
 gives `undef` in the leaves holding them, whose every use is a noted choice, and a shared load of
 them (as the byte states `Concrete.bytes` answers with say) is `Fault.unsupported`. Both can only

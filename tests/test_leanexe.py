@@ -197,10 +197,10 @@ def test_a_stale_executable_stops_the_run(monkeypatch):
 
 
 def test_lake_build_builds_every_executable():
-    """`lake build` (lean.yml, ci.yml) compiles the proofs and every executable AIRLean runs."""
+    """`lake build` (lean.yml, ci.yml) compiles the proofs and the production multicall executable."""
     import tomllib
     lakefile = tomllib.loads((REPO / "lean" / "lakefile.toml").read_text())
-    assert set(lakefile["defaultTargets"]) == {"AIRLean", *leanexe.EXES}
+    assert set(lakefile["defaultTargets"]) == {"AIRLean", leanexe.PROD_BIN}
 
 
 def test_a_wheel_runs_the_executables_built_from_its_sources(tree, tmp_path, monkeypatch):
@@ -274,7 +274,12 @@ def test_wheel_bundle_reproducible_across_two_builds():
     bw = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(bw)
     hashes = bw.verify_reproducible(("verdictcheck",))
-    expected_keys = {f"lib/{leanexe.SHARED}", "bin/verdictcheck", "bin/verdictcheck.airlean"}
+    expected_keys = {
+        f"lib/{leanexe.SHARED}",
+        f"bin/{leanexe.PROD_BIN}",
+        f"bin/{leanexe.PROD_BIN}.airlean",
+        "bin/verdictcheck",
+    }
     if "bin/cadical" in hashes:
         expected_keys |= {"bin/cadical", "bin/cadical.airlean"}
     expected_keys |= {k for k in hashes if k.startswith("licenses/")}

@@ -1,6 +1,8 @@
 import Lean
 import AIRLean.Bounds.Fuzz
 
+namespace AIRLean.Cmd.BoundsGen
+
 /-!
 `lake exe boundsgen`: prints `airlean/fuzz/bounds_gen.py`, the fuzzer's bound formulas translated
 from the definitions of `AIRLean.Bounds` (`lean/AIRLean/Bounds/Fuzz.lean`).
@@ -292,3 +294,5 @@ where
     | [p] => return ((← p.toInt?) : Rat)
     | [p, q] => return ((← p.toInt?) : Rat) / ((← q.toNat?) : Rat)
     | _ => none
+
+end AIRLean.Cmd.BoundsGen

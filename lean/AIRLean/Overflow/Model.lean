@@ -19,7 +19,7 @@ Every register holds a pair `(ir, ex)` of integers:
 
 Sources (kernel arguments, thread ids, loaded values, results of calls) are `havoc`s: any value
 in a range. The ranges are the assumptions of the analysis (types, the realism assumptions of
-`docs/overflow.md`, or the recorded sizes of a launch). Poison results (division by zero, an
+`docs/analyses.md`, or the recorded sizes of a launch). Poison results (division by zero, an
 over-wide shift) are also chosen freely.
 -/
 

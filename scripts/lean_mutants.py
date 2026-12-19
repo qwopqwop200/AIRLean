@@ -637,7 +637,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="aircheck-seal-trust-json-tier",
         group="deciders",
-        rel_path="lean/AirCheck.lean",
+        rel_path="lean/Cmd/AirCheck.lean",
         target_exe="airlean-check",
         old="      let tier := AIRLean.Verdict.Seal.DEFINITE",
         new='      let tier := (f.getObjValAs? String "tier").toOption.getD AIRLean.Verdict.Seal.DEFINITE',
@@ -658,18 +658,18 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="symb-check-ignore-goal-width",
         group="deciders",
-        rel_path="lean/SymbCheck.lean",
+        rel_path="lean/Cmd/SymbCheck.lean",
         target_exe="symbcheck",
         old='          if (q.width? g).getD 1 != 1 then pure "error goal of width other than 1"',
         new='          if false then pure "error goal of width other than 1"',
         tests=("tests/test_symb.py", "tests/test_lean_soak.py"),
         why="accepts non-boolean goal width in symbcheck formula queries",
     ),
-    # ---- lean/ProveCheck.lean (proveCheck) ----
+    # ---- lean/Cmd/ProveCheck.lean (proveCheck) ----
     Mutant(
         name="prove-sample-cex-as-proved",
         group="deciders",
-        rel_path="lean/ProveCheck.lean",
+        rel_path="lean/Cmd/ProveCheck.lean",
         target_exe="proveCheck",
         old='  if let some j := cex then\n    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])',
         new='  if let some j := cex then\n    return result "proved" (base ++ [("counterexample", j), ("times", times [])])',
@@ -679,7 +679,7 @@ MUTANTS: tuple[Mutant, ...] = (
     Mutant(
         name="prove-check-cert-ignore-lrat",
         group="deciders",
-        rel_path="lean/ProveCheck.lean",
+        rel_path="lean/Cmd/ProveCheck.lean",
         target_exe="proveCheck",
         old='      if ok then\n        return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
         new='      if true then\n        return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", Json.str dir),',
@@ -741,12 +741,15 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     if orig.count(m.old) != 1:
         raise ValueError(f"{m.name}: snippet no longer unique in {m.rel_path}")
     lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
+    sys.path.insert(0, str(REPO))
+    from airlean import leanexe as _lx
+    build_target = _lx.host_bin(m.target_exe)
     t0 = time.monotonic()
     built_mutated = False
     try:
         p.write_text(orig.replace(m.old, m.new, 1))
         b = subprocess.run(
-            [lake, "build", m.target_exe],
+            [lake, "build", build_target],
             cwd=LEAN, capture_output=True, text=True, timeout=build_timeout,
         )
         if b.returncode != 0:
@@ -782,7 +785,7 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
     finally:
         p.write_text(orig)
         if built_mutated:
-            subprocess.run([lake, "build", m.target_exe], cwd=LEAN, check=False,
+            subprocess.run([lake, "build", build_target], cwd=LEAN, check=False,
                            capture_output=True, text=True, timeout=build_timeout)
         else:
             os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns))
@@ -794,11 +797,13 @@ def run_mutants(selected: list[Mutant], *, py: str = sys.executable,
     results: list[MutantResult] = []
     touched_exes: set[str] = set()
     lake = shutil.which("lake") or str(Path.home() / ".elan" / "bin" / "lake")
+    sys.path.insert(0, str(REPO))
+    from airlean import leanexe as _lx
     try:
         for m in selected:
             r = run_mutant(m, py=py, proof_only=proof_only)
             if r.status != "killed-proof":
-                touched_exes.add(m.target_exe)
+                touched_exes.add(_lx.host_bin(m.target_exe))
             results.append(r)
             if progress:
                 print(f"  [{len(results):2d}/{len(selected)}] {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s)",

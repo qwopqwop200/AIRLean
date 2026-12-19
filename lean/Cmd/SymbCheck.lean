@@ -4,6 +4,8 @@ import AIRLean.IR.Parse
 import AIRLean.Verdict.Seal
 import Lean.Data.Json
 
+namespace AIRLean.Cmd.SymbCheck
+
 /-!
 `lake exe symbcheck [--cadical PATH] [--timeout SECONDS] [--conflicts N] [--plain] [--no-trim]`:
 decides
@@ -52,7 +54,7 @@ the formula is built from the AIR by the symbolic evaluator (`AIRLean.Symb.SymEv
     args                       per kernel parameter: a number (pointer address or integer), or
                                the builtin's name
     dispatch, grid, threadgroup_size, threadgroups_per_grid, tg, lid
-                               the launch (as in docs/leandiff.md) and the witness thread
+                               the launch (as in docs/developer.md) and the witness thread
     kind, line, fuel           the fault (oob-read, oob-write, div-by-zero or int-overflow), its line, steps
 
 The answer is that of the formula (`valid` means: for every value of the unknown data the thread
@@ -343,3 +345,5 @@ def main (args : List String) : IO UInt32 := do
   if args.contains "--air" then airLoop o (← IO.getStdin) (← IO.getStdout)
   else loop o (← IO.getStdin) (← IO.getStdout) (.ok {})
   return 0
+
+end AIRLean.Cmd.SymbCheck

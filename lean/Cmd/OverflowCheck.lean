@@ -6,6 +6,8 @@ import AIRLean.Overflow.RunNI
 import AIRLean.Overflow.Search
 import AIRLean.Verdict.Seal
 
+namespace AIRLean.Cmd.OverflowCheck
+
 /-!
 `lake exe overflowcheck`: the 32-bit index overflow analysis for
 `airlean/overflow.py`. One JSON request per input line, one JSON answer per output line.
@@ -306,3 +308,5 @@ partial def loop (last : IO.Ref (Option (ByteArray × Module))) (stdin : IO.FS.S
 
 def main : IO Unit := do
   loop (← IO.mkRef none) (← IO.getStdin) (← IO.getStdout)
+
+end AIRLean.Cmd.OverflowCheck

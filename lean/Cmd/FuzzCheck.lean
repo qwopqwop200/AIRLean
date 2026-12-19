@@ -1,6 +1,8 @@
 import AIRLean.Fuzz.More
 import AIRLean.Verdict.Seal
 
+namespace AIRLean.Cmd.FuzzCheck
+
 /-!
 `lake exe fuzzcheck`: decides fuzz CONFIRMED findings (`AIRLean.Fuzz.Check`, `AIRLean.Fuzz.More`). Reads one request
 per line on stdin (`key=value` tokens: `id`, `op`, `dt`, `gpu`, `ref` and the op's inputs) and
@@ -24,3 +26,5 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
 
 def main : IO Unit := do
   loop (← IO.getStdin) (← IO.getStdout)
+
+end AIRLean.Cmd.FuzzCheck

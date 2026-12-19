@@ -7,9 +7,9 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 def test_leaneval_root_is_thin():
-    src = (ROOT / "lean" / "LeanEval.lean").read_text()
+    src = (ROOT / "lean" / "Cmd" / "LeanEval.lean").read_text()
     lines = src.splitlines()
-    assert len(lines) < 80, f"lean/LeanEval.lean should be a thin CLI root, got {len(lines)} lines"
+    assert len(lines) < 80, f"lean/Cmd/LeanEval.lean should be a thin CLI root, got {len(lines)} lines"
     assert "import AIRLean.Sem.EvalDriver" in src
     assert "def recheckPar" not in src
     assert "def finder" not in src
@@ -19,9 +19,9 @@ def test_leaneval_root_is_thin():
 
 
 def test_monitorcheck_root_is_thin():
-    src = (ROOT / "lean" / "MonitorCheck.lean").read_text()
+    src = (ROOT / "lean" / "Cmd" / "MonitorCheck.lean").read_text()
     lines = src.splitlines()
-    assert len(lines) < 90, f"lean/MonitorCheck.lean should be a thin CLI root, got {len(lines)} lines"
+    assert len(lines) < 90, f"lean/Cmd/MonitorCheck.lean should be a thin CLI root, got {len(lines)} lines"
     assert "import AIRLean.Sem.MonitorDriver" in src
     assert "def runGroup" not in src
     assert "def Run.add" not in src

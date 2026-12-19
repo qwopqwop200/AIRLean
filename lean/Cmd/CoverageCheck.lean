@@ -6,6 +6,8 @@ import AIRLean.Rec.Signature
 import AIRLean.Coverage.Support
 import AIRLean.IR.DataDep
 
+namespace AIRLean.Cmd.CoverageCheck
+
 /-!
 `lake exe coveragecheck`: the coverage claims of a run for
 `airlean/covcheck.py`. Input: one JSON object per line; output: one JSON object per line, in
@@ -198,3 +200,5 @@ partial def loop (inp : IO.FS.Stream) (out : IO.FS.Stream) : IO Unit := do
 def main : IO UInt32 := do
   loop (← IO.getStdin) (← IO.getStdout)
   return 0
+
+end AIRLean.Cmd.CoverageCheck

@@ -1,4 +1,4 @@
-"""tests/leandiff.py: differential test cases for the Lean evaluator (docs/leandiff.md).
+"""tests/leandiff.py: differential test cases for the Lean evaluator (docs/developer.md#differential-tests-of-the-lean-evaluator).
 GPU-free, no Metal toolchain: the committed cases under tests/data/leandiff/ carry their AIR."""
 from __future__ import annotations
 
@@ -38,7 +38,7 @@ NO_TABLES = "from sem_ref import mathtab; mathtab.tables = lambda: None"
 
 def test_committed_cases_replay_in_the_interpreter():
     """The interpreter still gives every committed case's recorded results. A change of its
-    values or findings fails here: refresh the subset (docs/leandiff.md). Step counts are not
+    values or findings fails here: refresh the subset (docs/developer.md#differential-tests-of-the-lean-evaluator). Step counts are not
     compared (--no-steps): they change with the interpreter's accounting, and only the Lean
     evaluator's comparison needs them."""
     out = io.StringIO()
@@ -123,7 +123,7 @@ def test_lean_evaluator_on_the_committed_cases():
 
 @pytest.mark.lean
 def test_lean_evaluator_trace_lists_shared_accesses():
-    """`leaneval --trace` adds `events` (docs/leandiff.md): the spin-wait's 64 polls of the flag
+    """`leaneval --trace` adds `events` (docs/developer.md#differential-tests-of-the-lean-evaluator): the spin-wait's 64 polls of the flag
     come before the threadgroup is parked, and the last store's bytes are the output's."""
     case = next(c for c in CASES if c.name.startswith("spin_on_later"))
     out = subprocess.run([str(lean_bin("leaneval") / "leaneval"), "--trace"],

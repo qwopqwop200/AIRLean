@@ -1,5 +1,7 @@
 import AIRLean.Sem.Shadow
 
+namespace AIRLean.Cmd.ShadowCheck
+
 /-!
 `lake exe shadowcheck < CASES`: the taint monitor's post-dominators, regions and memory shadows
 (`AIRLean.IR.CFG`, `AIRLean.Sem.Shadow`) on cases from `tests/test_lean_shadow.py`, which compares
@@ -81,3 +83,5 @@ def main : IO UInt32 := do
   catch e =>
     IO.eprintln e
     return 2
+
+end AIRLean.Cmd.ShadowCheck

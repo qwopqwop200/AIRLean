@@ -3,6 +3,8 @@ import AIRLean.Check.Replay
 import AIRLean.Sem.MathTab
 import AIRLean.Verdict.Seal
 
+namespace AIRLean.Cmd.AirCheck
+
 /-!
 `lake exe airlean-check CERT [--recording REC] [--math FILE]`: re-check a witness certificate
 (`airlean verify` calls it, `AIRLean.Rec.Cert`); a fault finding of the interpreter is replayed by
@@ -101,3 +103,5 @@ def main (args : List String) : IO UInt32 := do
           { decider := "airlean-check", source, kind, tier, kernel, line }
   IO.println s!"{v.text}: {why}"
   return v.exit
+
+end AIRLean.Cmd.AirCheck

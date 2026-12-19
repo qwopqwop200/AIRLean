@@ -295,7 +295,7 @@ def _run(module, d, tgs, seed, max_steps, opt, obs):
 
 
 def _result(res, obs) -> dict:
-    """The run as an evaluator reports it (docs/leandiff.md), memory as bytes."""
+    """The run as an evaluator reports it (docs/developer.md#differential-tests-of-the-lean-evaluator), memory as bytes."""
     from airlean.verify import FACT_KEYS
     if res.unsupported is not None:
         return {"status": "unsupported", "reason": res.unsupported}
@@ -1253,7 +1253,7 @@ def main(argv=None) -> int:
     s.add_argument("--budget", type=int, default=700_000, help="bytes in all (default 700000)")
     s.add_argument("--max-case", type=int, default=24_000, help="bytes per case (default 24000)")
     m = sub.add_parser("compare", help="run an evaluator on cases and print the first divergences")
-    m.add_argument("--exe", required=True, help="evaluator command line (docs/leandiff.md)")
+    m.add_argument("--exe", required=True, help="evaluator command line (docs/developer.md#differential-tests-of-the-lean-evaluator)")
     m.add_argument("--timeout", type=float, default=3600)
     m.add_argument("cases", nargs="+", help="case directories or directories holding cases")
     r = sub.add_parser("refresh", help="record the interpreter's current results in cases")

@@ -4,6 +4,8 @@ import AIRLean.IR.Print
 import AIRLean.IR.FromJson
 import AIRLean.IR.ParseJson
 
+namespace AIRLean.Cmd.AirParse
+
 /-!
 `lake exe airparse [--count | --roundtrip | --kernel]`: parse `.ll` files with the Lean AIR parser
 (`AIRLean.IR.Parse.parseModule`), in batch. With `--kernel`, each input line is
@@ -160,3 +162,5 @@ def main (args : List String) : IO UInt32 := do
       out.putStrLn "== end"
     out.flush
   return 0
+
+end AIRLean.Cmd.AirParse

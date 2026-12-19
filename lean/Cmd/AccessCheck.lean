@@ -1,6 +1,8 @@
 import Std.Data.HashMap
 import AIRLean.Access.AccessGroup
 
+namespace AIRLean.Cmd.AccessCheck
+
 /-!
 `lake exe accesscheck TABLE`: checks interpreter access tables against the definitions of
 `AIRLean.AccessSets` (`safeB`, `crossB`, proved equal to `Safe` and `CrossOK`), grouped per byte
@@ -71,3 +73,5 @@ def main (args : List String) : IO UInt32 := do
   for (tg, ep, _, uid, b) in bad safeB iv do out.putStrLn s!"u {tg} {ep} {uid} {b}"
   for (uid, b) in bad crossB dev do out.putStrLn s!"d {uid} {b}"
   return 0
+
+end AIRLean.Cmd.AccessCheck

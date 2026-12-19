@@ -17,6 +17,8 @@ import AIRLean.Verdict.AirInfo
 import AIRLean.Verdict.Seal
 import AIRLean.Verdict.Trust
 
+namespace AIRLean.Cmd.VerdictCheck
+
 /-!
 `lake exe verdictcheck`: the verdict rules of `AIRLean.Verdict` for
 `airlean/verdict.py`. Input: one JSON object per line, `{"op": ..., ...}`; output: one JSON
@@ -298,3 +300,5 @@ partial def loop (cache : Requests.Cache) (inp : IO.FS.Stream) (out : IO.FS.Stre
 def main : IO UInt32 := do
   loop (← IO.mkRef {}) (← IO.getStdin) (← IO.getStdout)
   return 0
+
+end AIRLean.Cmd.VerdictCheck

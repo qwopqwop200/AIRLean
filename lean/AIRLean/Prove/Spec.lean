@@ -5,7 +5,7 @@ import Lean.Data.Json
 # Prove-mode specifications
 
 A specification names a kernel, a launch, the buffers bound to it and what the buffers must hold
-after the launch (docs/prove.md):
+after the launch (docs/analyses.md):
 
     kernel add_u32
     grid 256                      # threads (x [y z]), as dispatchThreads
