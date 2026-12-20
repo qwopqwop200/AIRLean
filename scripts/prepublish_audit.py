@@ -49,10 +49,11 @@ PRIVATE_REPOS = ["AIRLean" + "-upstream", "AIRLean" + "-dev"]
 FORBIDDEN_TOP_DIRS = frozenset({"upstream", "out", "corpus"})
 MAX_BYTES = 32 << 20        # read at most this much of a file (decompressed)
 
-SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,}|sk-(?:proj-)?[A-Za-z0-9_-]{32,}"
-                    r"|hf_[A-Za-z0-9]{30,}|AKIA[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}"
+SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}"
+                    r"|sk_live_[A-Za-z0-9]{24,}|npm_[A-Za-z0-9]{36}"
+                    r"|hf_[A-Za-z0-9]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|xox[abposr]-[A-Za-z0-9-]{10,}"
                     r"|pypi-AgEI[A-Za-z0-9_-]{40,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,})"
-                    r"|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY-----")
+                    r"|-----BEGIN (?:[A-Z]+ )?PRIVATE KEY(?: BLOCK)?-----")
 # not after "/": a message id in a URL path (lore.kernel.org/x/<id>@host/) is not an address;
 # not after a backslash: "\n@pytest.mark.x" in a string literal is a newline and a decorator
 EMAIL = re.compile(r"(?<![\w.+/\\-])[\w.+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b")
@@ -83,16 +84,31 @@ PRIVATE_BYTES = re.compile("|".join(PRIVATE_REPOS).encode("ascii"))
 CI_HOMES_BYTES = tuple(h.encode("ascii") for h in CI_HOMES)
 
 
+ARCHIVE_SUFFIXES = (".tar.gz", ".tgz", ".tar.bz2", ".tar.xz", ".zip", ".npz", ".whl")
+
+
+def _read_raw_checked(p: Path) -> tuple[bytes | None, str | None]:
+    """Read raw file bytes (.gz decompressed), up to MAX_BYTES, reporting corrupt/truncation."""
+    try:
+        if p.suffix.lower() == ".gz":
+            with gzip.open(p, "rb") as f:
+                data = f.read(MAX_BYTES + 1)
+        else:
+            with open(p, "rb") as f:
+                data = f.read(MAX_BYTES + 1)
+    except (OSError, EOFError, gzip.BadGzipFile) as exc:
+        return None, f"corrupt: {exc}"
+    if len(data) > MAX_BYTES:
+        return data[:MAX_BYTES], f"truncated: exceeds {MAX_BYTES} bytes"
+    return data, None
+
+
 def read_raw(p: Path) -> bytes | None:
     """Read raw file bytes (.gz decompressed), up to MAX_BYTES."""
-    try:
-        if p.suffix == ".gz":
-            with gzip.open(p, "rb") as f:
-                return f.read(MAX_BYTES)
-        with open(p, "rb") as f:
-            return f.read(MAX_BYTES)
-    except (OSError, EOFError, gzip.BadGzipFile):
+    data, err = _read_raw_checked(p)
+    if err and data is None:
         return None
+    return data
 
 
 def scan_bytes(rel: str, data: bytes) -> list:
@@ -126,14 +142,8 @@ def tree_files(root: Path | None) -> list:
 
 def read_text(p: Path) -> str | None:
     """The file as text (.gz decompressed); None for a binary file."""
-    try:
-        if p.suffix == ".gz":
-            with gzip.open(p, "rb") as f:
-                data = f.read(MAX_BYTES)
-        else:
-            with open(p, "rb") as f:
-                data = f.read(MAX_BYTES)
-    except (OSError, EOFError, gzip.BadGzipFile):
+    data = read_raw(p)
+    if data is None:
         return None
     if b"\0" in data[:8192]:
         return None
@@ -204,35 +214,85 @@ def leads(files: list) -> list:
     return out
 
 
-def read_archive_entries(p: Path) -> list[tuple[str, bytes]]:
-    """Return `[(member_name, raw_bytes), ...]` for members inside `.tar.gz`/`.tgz`/`.zip`/`.npz`."""
+def _tar_mode(low: str) -> str | None:
+    if low.endswith((".tar.gz", ".tgz")):
+        return "r:gz"
+    if low.endswith(".tar.bz2"):
+        return "r:bz2"
+    if low.endswith(".tar.xz"):
+        return "r:xz"
+    return None
+
+
+def _read_archive_checked(
+    rel: str,
+    *,
+    path: Path | None = None,
+    blob: bytes | None = None,
+) -> tuple[list[tuple[str, bytes]], list[tuple[str, str]]]:
+    """Return `(entries, errors)` for `.tar.{gz,bz2,xz}`/`.tgz`/`.zip`/`.npz`/`.whl`."""
+    import io
+
     out: list[tuple[str, bytes]] = []
+    errs: list[tuple[str, str]] = []
     budget = MAX_BYTES
-    low = p.name.lower()
+    low = (path.name if path is not None else rel).lower()
+    tmode = _tar_mode(low)
     try:
-        if low.endswith((".tar.gz", ".tgz")):
-            with tarfile.open(p, "r:gz") as tf:
+        if tmode is not None:
+            opener = (
+                tarfile.open(path, tmode)
+                if path is not None
+                else tarfile.open(fileobj=io.BytesIO(blob or b""), mode=tmode)
+            )
+            with opener as tf:
                 for m in tf.getmembers():
-                    if not m.isfile() or budget <= 0:
+                    if not m.isfile():
                         continue
+                    if budget <= 0:
+                        errs.append(("archive", f"{rel}: exceeded cumulative {MAX_BYTES}-byte archive budget"))
+                        break
                     f = tf.extractfile(m)
                     if f is None:
                         continue
-                    data = f.read(min(budget, 4 << 20))
+                    cap = min(budget, 4 << 20)
+                    data = f.read(cap + 1)
+                    if len(data) > cap:
+                        errs.append(("archive", f"{rel}!{m.name}: truncated at {cap} bytes"))
+                        data = data[:cap]
                     budget -= len(data)
                     out.append((m.name, data))
-        elif low.endswith((".zip", ".npz")):
-            with zipfile.ZipFile(p, "r") as zf:
+        elif low.endswith((".zip", ".npz", ".whl")):
+            is_whl = low.endswith(".whl")
+            if is_whl:
+                budget = 256 << 20
+            zsrc = path if path is not None else io.BytesIO(blob or b"")
+            with zipfile.ZipFile(zsrc, "r") as zf:
                 for info in zf.infolist():
-                    if info.is_dir() or budget <= 0:
+                    if info.is_dir():
                         continue
+                    if budget <= 0:
+                        errs.append(("archive", f"{rel}: exceeded cumulative {MAX_BYTES}-byte archive budget"))
+                        break
+                    is_bundled_bin = is_whl and info.filename.startswith(("airlean/_lean/bin/", "airlean/_lean/lib/"))
+                    cap = min(budget, (4 << 20) if not is_whl else (64 << 20))
                     with zf.open(info, "r") as f:
-                        data = f.read(min(budget, 4 << 20))
+                        data = f.read(cap + 1)
+                    if len(data) > cap:
+                        if not is_bundled_bin:
+                            errs.append(("archive", f"{rel}!{info.filename}: truncated at {cap} bytes"))
+                        data = data[:cap]
                     budget -= len(data)
                     out.append((info.filename, data))
-    except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError):
-        return []
-    return out
+    except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError) as exc:
+        errs.append(("archive", f"{rel}: corrupt archive: {exc}"))
+    return out, errs
+
+
+def read_archive_entries(p: Path) -> list[tuple[str, bytes]]:
+    """Return `[(member_name, raw_bytes), ...]` for members inside supported archives."""
+    entries, _ = _read_archive_checked(p.name, path=p)
+    return entries
 
 
 def _scan_payload(rel: str, data: bytes) -> list:
@@ -243,7 +303,6 @@ def _scan_payload(rel: str, data: bytes) -> list:
 
 def audit_git_ref(ref: str) -> tuple[int, list, list]:
     """Audit committed tree contents of git revision `ref` directly from git object storage."""
-    import io
     top = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"],
                               capture_output=True, text=True, check=True).stdout.strip())
     names_raw = subprocess.run(["git", "-C", str(top), "ls-tree", "-r", "-z", "--name-only", ref],
@@ -258,36 +317,26 @@ def audit_git_ref(ref: str) -> tuple[int, list, list]:
             fails.append((top_dir, rel))
         if rel == me_rel:
             continue
-        blob = subprocess.run(["git", "-C", str(top), "show", f"{ref}:{rel}"],
-                              capture_output=True, check=True).stdout[:MAX_BYTES]
+        raw_blob = subprocess.run(["git", "-C", str(top), "show", f"{ref}:{rel}"],
+                                  capture_output=True, check=True).stdout
         low = rel.lower()
-        if low.endswith(".gz") and not low.endswith(".tar.gz"):
+        if low.endswith(ARCHIVE_SUFFIXES):
+            entries, aerrs = _read_archive_checked(rel, blob=raw_blob)
+            fails += aerrs
+            for member, data in entries:
+                fails += _scan_payload(f"{rel}!{member}", data)
+            continue
+        if low.endswith(".gz"):
             try:
-                blob = gzip.decompress(blob)[:MAX_BYTES]
-            except (OSError, EOFError, gzip.BadGzipFile):
+                blob = gzip.decompress(raw_blob)
+            except (OSError, EOFError, gzip.BadGzipFile) as exc:
+                fails.append(("archive", f"{rel}: corrupt gzip: {exc}"))
                 continue
-        if low.endswith((".zip", ".npz")):
-            try:
-                with zipfile.ZipFile(io.BytesIO(blob), "r") as zf:
-                    for info in zf.infolist():
-                        if info.is_dir():
-                            continue
-                        fails += _scan_payload(f"{rel}!{info.filename}", zf.read(info)[:4 << 20])
-            except (OSError, zipfile.BadZipFile, EOFError):
-                pass
-            continue
-        if low.endswith((".tar.gz", ".tgz")):
-            try:
-                with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as tf:
-                    for m in tf.getmembers():
-                        if not m.isfile():
-                            continue
-                        f = tf.extractfile(m)
-                        if f is not None:
-                            fails += _scan_payload(f"{rel}!{m.name}", f.read(4 << 20))
-            except (OSError, tarfile.TarError, EOFError):
-                pass
-            continue
+        else:
+            blob = raw_blob
+        if len(blob) > MAX_BYTES:
+            fails.append(("archive", f"{rel}: truncated at {MAX_BYTES} bytes"))
+            blob = blob[:MAX_BYTES]
         fails += _scan_payload(rel, blob)
         if b"\0" not in blob[:8192]:
             text = blob.decode("utf-8", errors="replace")
@@ -311,11 +360,15 @@ def audit(files: list) -> list:
         if p.resolve() == me:
             continue
         low = p.name.lower()
-        if low.endswith((".tar.gz", ".tgz", ".zip", ".npz")):
-            for member, data in read_archive_entries(p):
+        if low.endswith(ARCHIVE_SUFFIXES):
+            entries, aerrs = _read_archive_checked(rel, path=p)
+            out += aerrs
+            for member, data in entries:
                 out += _scan_payload(f"{rel}!{member}", data)
             continue
-        data = read_raw(p)
+        data, err = _read_raw_checked(p)
+        if err:
+            out.append(("archive", f"{rel}: {err}"))
         if data is not None:
             out += _scan_payload(rel, data)
     return out

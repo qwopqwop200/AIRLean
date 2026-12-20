@@ -1,3 +1,13 @@
-# The sdist holds what the wheel is built from. The tests need the whole repository (fixtures,
-# golden snapshots, eval/), so none of them is shipped.
+# The sdist holds what the wheel is built from. Development, test, evaluation, and
+# local-only trees are excluded explicitly so sdist contents stay minimal and clean.
 prune tests
+prune out
+prune corpus
+prune upstream
+prune eval
+prune docs
+prune examples
+prune airlean/dev
+prune airlean/fuzz
+prune airlean/hunt
+prune airlean/targets

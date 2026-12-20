@@ -69,6 +69,12 @@ def test_canonicalize_wheel_is_byte_identical_across_two_builds_and_sbom_lists_b
     assert "bundled-bin:cadical" in by_ref
     assert by_ref["bundled-bin:cadical"]["licenses"] == [{"license": {"id": "MIT"}}]
     assert "bundled-lib:libleanshared.dylib" in by_ref
+    assert isinstance(sbom["metadata"]["tools"], dict)
+    assert "components" in sbom["metadata"]["tools"]
+    assert "dependencies" in sbom and any(d["ref"].startswith("pkg:pypi/airlean@") for d in sbom["dependencies"])
+    by_name = {c["name"]: c for c in sbom["components"] if c["type"] == "library" and "purl" in c}
+    assert by_name["pyobjc-core"]["scope"] == "required"
+    assert by_name["pyobjc-framework-cocoa"]["scope"] == "required"
 
     # Hidden files (such as `dist/.gitignore` created by `uv build`) must never enter SBOM or SHA256SUMS.
     dist_dir = tmp_path / "dist_dots"

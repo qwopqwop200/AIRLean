@@ -22,7 +22,7 @@ concurrency:                    # one release run per ref at a time; never cance
 jobs:
   preflight:
     name: Pre-flight (no GPU, no local corpus)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       AIRLEAN_NO_GPU: "1"
@@ -53,6 +53,7 @@ jobs:
           test: false
           lint: false
           use-mathlib-cache: false
+          use-github-cache: false
       - name: Lean proof check (leanchecker) and interpreter crosscheck
         run: |
           (cd lean && lake env leanchecker AIRLean)
@@ -63,7 +64,7 @@ jobs:
   build:
     name: Build macOS arm64 wheel
     needs: [preflight]
-    runs-on: macos-15           # free hosted arm64 runner: wheel is tagged macosx_15_0_arm64
+    runs-on: macos-26           # free hosted arm64 runner (Xcode 26 / Metal 4 SDK; wheel targets macosx_15_0_arm64)
     timeout-minutes: 180        # the Lean build from scratch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
@@ -90,7 +91,9 @@ jobs:
       - name: macOS arm64 wheel with the Lean executables
         run: uv run --no-project --python 3.12 python scripts/build_wheel.py --verify-reproducible dist
       - name: Validate wheel metadata (twine check)
-        run: uvx twine check --strict dist/*.whl
+        run: uvx "twine==6.1.0" check --strict dist/*.whl
+      - name: Audit wheel contents (prepublish_audit)
+        run: python3 scripts/prepublish_audit.py dist
       - name: The tag names the package version
         if: github.event_name == 'push'
         run: test -f "dist/airlean-${GITHUB_REF_NAME#v}-py3-none-macosx_15_0_arm64.whl"
@@ -120,7 +123,10 @@ jobs:
             --artifacts-dir dist \
             --output "release-meta/airlean-${ver}.cdx.json" \
             --checksums release-meta/SHA256SUMS.txt
-          (cd dist && shasum -a 256 -c ../release-meta/SHA256SUMS.txt)
+          tmp_verify="$(mktemp -d)"
+          trap 'rm -rf "$tmp_verify"' EXIT
+          cp dist/* release-meta/*.cdx.json "$tmp_verify/"
+          (cd "$tmp_verify" && shasum -a 256 -c "$GITHUB_WORKSPACE/release-meta/SHA256SUMS.txt")
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: dist
@@ -174,7 +180,11 @@ jobs:
           name: release-meta
           path: release-meta/
       - name: Verify SHA-256 checksums after artifact transfer
-        run: (cd dist && sha256sum -c ../release-meta/SHA256SUMS.txt)
+        run: |
+          tmp_verify="$(mktemp -d)"
+          trap 'rm -rf "$tmp_verify"' EXIT
+          cp dist/* release-meta/*.cdx.json "$tmp_verify/"
+          (cd "$tmp_verify" && sha256sum -c "$GITHUB_WORKSPACE/release-meta/SHA256SUMS.txt")
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:

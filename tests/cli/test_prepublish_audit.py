@@ -157,3 +157,19 @@ def test_binary_npz_and_local_path_variants(tmp_path, capsys):
     assert "FAIL local-path: note.txt:2: /var" + "/folders/ab/" in out
     assert "FAIL local-path: blob.bin (binary):" in out
     assert "FAIL local-path: arr.npz!a.npy (binary):" in out
+
+
+def test_whl_uppercase_gz_and_corrupt_archive_fail(tmp_path, capsys):
+    """prepublish_audit inspects .whl members, uppercase .GZ files, and fails on corrupt archives."""
+    import zipfile
+
+    with zipfile.ZipFile(tmp_path / "pkg-1.0.0.whl", "w") as zf:
+        zf.writestr("pkg/mod.py", "path = '/Us" + "ers/eve/src'\n")
+    (tmp_path / "DATA.JSONL.GZ").write_bytes(gzip.compress(("p=/ho" + "me/zoe/x\n").encode()))
+    (tmp_path / "broken.zip").write_bytes(b"not a valid zip file")
+
+    code, out = run(tmp_path, capsys)
+    assert code == 1
+    assert "FAIL local-path: pkg-1.0.0.whl!pkg/mod.py:1:" in out
+    assert "FAIL local-path: DATA.JSONL.GZ:1:" in out
+    assert "FAIL archive: broken.zip: corrupt archive:" in out

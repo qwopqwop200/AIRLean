@@ -23,7 +23,9 @@ import hashlib
 import os
 import platform
 import re
+import shlex
 import shutil
+import struct
 import subprocess
 import sys
 import tempfile
@@ -45,7 +47,7 @@ STATIC = {"-lleancpp", "-lInit", "-lStd", "-lLean", "-lleanrt", "-lLake", "-lgmp
 
 def lake_link(name: str) -> tuple[Path, list]:
     """(the Lean toolchain, the arguments) of lake's link of executable `name` (NAME.rsp)."""
-    args = [a.strip('"') for a in (leanexe.BIN / f"{name}.rsp").read_text().split()]
+    args = shlex.split((leanexe.BIN / f"{name}.rsp").read_text(encoding="utf-8"))
     return Path(args[args.index("--sysroot") + 1]), args
 
 
@@ -53,18 +55,41 @@ def relink(name: str, out: Path) -> None:
     """Link executable `name` again from the objects and flags of lake's link, with
     libleanshared.dylib, found at run time in ../lib, instead of Lean's static libraries."""
     toolchain, args = lake_link(name)
-    args = [a for a in args if a not in STATIC] + ["-lleanshared", "-Wl,-rpath,@executable_path/../lib"]
+    extra = ["-lleanshared", "-Wl,-rpath,@executable_path/../lib"]
+    if not any(a.startswith("-mmacosx-version-min=") for a in args):
+        extra.append("-mmacosx-version-min=15.0")
+    args = [a for a in args if a not in STATIC] + extra
     r = subprocess.run([str(toolchain / "bin" / "clang"), "-o", str(out), *args], capture_output=True,
                        text=True)
     if r.returncode:
         raise ToolError(f"linking {name} against {leanexe.SHARED} failed: {r.stderr[-1000:]}")
 
 
-def _cadical_source(toolchain: Path) -> Path:
-    """Locate the arm64 `cadical` binary from Lean's toolchain (or `leanexe.cadical()`)."""
+def _verify_arm64_macho(path: Path) -> None:
+    """Verify `path` is a Mach-O 64-bit arm64 executable (or universal binary containing arm64)."""
+    hdr = path.read_bytes()[:12]
+    if len(hdr) < 8:
+        raise ToolError(f"bundled binary {path} is truncated (not Mach-O)")
+    magic, cputype = struct.unpack("<II", hdr[:8])
+    if magic == 0xFEEDFACF:  # MH_MAGIC_64 little-endian
+        if cputype != 0x0100000C:  # CPU_TYPE_ARM64
+            raise ToolError(f"bundled binary {path} is not arm64 Mach-O (cputype={cputype:#x})")
+        return
+    be_magic = struct.unpack(">I", hdr[:4])[0]
+    if be_magic in (0xCAFEBABE, 0xCAFEBABF):  # FAT_MAGIC / FAT_MAGIC_64
+        return
+    raise ToolError(f"bundled binary {path} is not a Mach-O executable (magic={magic:#x})")
+
+
+def _cadical_source(toolchain: Path, *, real_toolchain: bool = False) -> Path:
+    """Locate the arm64 `cadical` binary from Lean's toolchain (or `leanexe.cadical()` in tests)."""
     cand = toolchain / "bin" / "cadical"
     if cand.is_file():
+        if real_toolchain:
+            _verify_arm64_macho(cand)
         return cand
+    if real_toolchain:
+        raise ToolError(f"cadical binary missing from Lean toolchain: {cand}")
     found = leanexe.cadical()
     if found and Path(found).is_file():
         return Path(found)
@@ -98,7 +123,8 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
         relink(host, exe)
         (dest / "bin" / f"{host}.airlean").write_text(leanexe.bundle_stamp(exe))
     leanexe.ensure_shims(dest / "bin", targets)
-    cad_src = _cadical_source(toolchain)
+    real_toolchain = (toolchain / "bin" / "lean").is_file()
+    cad_src = _cadical_source(toolchain, real_toolchain=real_toolchain)
     cad_dst = dest / "bin" / "cadical"
     shutil.copyfile(cad_src, cad_dst)
     cad_dst.chmod(0o755)
@@ -107,7 +133,6 @@ def bundle(dest: Path, names: tuple[str, ...] | None = None) -> None:
     # MIT libuv) and CaDiCaL (MIT) inside the macOS arm64 platform wheel.
     lic_dst = dest / "licenses"
     lic_dst.mkdir(parents=True, exist_ok=True)
-    real_toolchain = (toolchain / "bin" / "lean").is_file()
     for src_name, dst_name in (("LICENSE", "Lean-LICENSE"), ("LICENSES", "Lean-LICENSES")):
         cand = toolchain / src_name
         if cand.is_file():
@@ -131,18 +156,35 @@ def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
         hashes: dict[str, str] = {}
         hosts = list(dict.fromkeys(leanexe.host_bin(n) for n in targets))
         shims = [n for n in targets if leanexe.host_bin(n) != n]
+        lic_rels = sorted({
+            str(p.relative_to(d))
+            for d in (d1, d2)
+            for p in (d / "licenses").glob("*")
+            if p.is_file()
+        })
         rels = (
             [f"lib/{leanexe.SHARED}", "bin/cadical", "bin/cadical.airlean"]
             + [f"bin/{h}" for h in hosts]
             + [f"bin/{h}.airlean" for h in hosts]
             + [f"bin/{s}" for s in shims]
-            + [str(p.relative_to(d1)) for p in sorted((d1 / "licenses").glob("*"))]
+            + lic_rels
         )
         diffs = []
         for rel in rels:
             h1 = leanexe.file_sha256(d1 / rel)
             h2 = leanexe.file_sha256(d2 / rel)
             hashes[rel] = h1
+            if not h1 or h1 != h2:
+                diffs.append(f"{rel}: {h1[:16]} != {h2[:16]}")
+        src_rels = sorted({
+            str(p.relative_to(d))
+            for d in (d1, d2)
+            for p in (d / "src").rglob("*")
+            if p.is_file()
+        })
+        for rel in src_rels:
+            h1 = leanexe.file_sha256(d1 / rel)
+            h2 = leanexe.file_sha256(d2 / rel)
             if not h1 or h1 != h2:
                 diffs.append(f"{rel}: {h1[:16]} != {h2[:16]}")
         if diffs:
@@ -153,14 +195,14 @@ def verify_reproducible(names: tuple[str, ...] | None = None) -> dict[str, str]:
 def resolve_source_date_epoch(repo: Path = REPO) -> int:
     """Resolve `SOURCE_DATE_EPOCH` from env or the HEAD git commit timestamp (deterministic)."""
     raw = os.environ.get("SOURCE_DATE_EPOCH", "").strip()
-    if raw.isdigit():
+    if raw.isascii() and raw.isdigit():
         return int(raw)
     try:
         out = subprocess.run(
             ["git", "-C", str(repo), "log", "-1", "--format=%ct"],
             capture_output=True, text=True, check=True,
         ).stdout.strip()
-        if out.isdigit():
+        if out.isascii() and out.isdigit():
             return int(out)
     except (OSError, subprocess.SubprocessError):
         pass
@@ -171,9 +213,32 @@ REPO_URL = "https://github.com/qwopqwop200/AIRLean"
 RAW_URL = "https://raw.githubusercontent.com/qwopqwop200/AIRLean"
 
 
+def _mermaid_to_text(lines: list[str]) -> list[str]:
+    """Convert a simple Mermaid diagram block to a plain-text block for PyPI rendering."""
+    nodes: dict[str, str] = {}
+    edges: list[tuple[str, str]] = []
+    for raw in lines:
+        s = raw.strip()
+        if not s or s.startswith(("flowchart ", "graph ")):
+            continue
+        for nid, label in re.findall(r'([A-Za-z0-9_]+)\["([^"]+)"\]', s):
+            nodes[nid] = label
+        m = re.match(r"([A-Za-z0-9_]+)(?:\[[^\]]*\])?\s*-->\s*([A-Za-z0-9_]+)", s)
+        if m:
+            edges.append((m.group(1), m.group(2)))
+    if not edges:
+        return ["```text", *lines, "```"]
+    rendered = ["```text"]
+    for src, dst in edges:
+        rendered.append(f"{nodes.get(src, src)} --> {nodes.get(dst, dst)}")
+    rendered.append("```")
+    return rendered
+
+
 def rewrite_readme_for_pypi(text: str, ref: str) -> str:
     """Rewrite relative Markdown/HTML links and image srcs in README.md to absolute GitHub URLs
-    so PyPI's project page renders every link and image without breaking local repo links."""
+    so PyPI's project page renders every link and image without breaking local repo links.
+    Skips fenced code blocks and converts Mermaid diagrams to plain-text blocks for PyPI."""
     def _is_rel(url: str) -> bool:
         return bool(url) and not url.startswith(("http://", "https://", "mailto:", "#"))
 
@@ -183,16 +248,47 @@ def rewrite_readme_for_pypi(text: str, ref: str) -> str:
     def _abs_raw(url: str) -> str:
         return f"{RAW_URL}/{ref}/{url.removeprefix('./')}" if _is_rel(url) else url
 
-    # Markdown links/images: ![alt](url) or [text](url)
     def _md_sub(m: re.Match) -> str:
         bang, label, url = m.group(1), m.group(2), m.group(3)
         fn = _abs_raw if bang else _abs_link
         return f"{bang}[{label}]({fn(url)})"
 
-    out = re.sub(r"(!?)\[([^\]]*)\]\(([^)\s]+)\)", _md_sub, text)
-    out = re.sub(r'src="([^"]+)"', lambda m: f'src="{_abs_raw(m.group(1))}"', out)
-    out = re.sub(r'href="([^"]+)"', lambda m: f'href="{_abs_link(m.group(1))}"', out)
-    return out
+    def _rewrite_line(line: str) -> str:
+        line = re.sub(r"(!?)\[([^\]]*)\]\(([^)\s]+)\)", _md_sub, line)
+        line = re.sub(r'src="([^"]+)"', lambda m: f'src="{_abs_raw(m.group(1))}"', line)
+        line = re.sub(r'href="([^"]+)"', lambda m: f'href="{_abs_link(m.group(1))}"', line)
+        return line
+
+    out_lines: list[str] = []
+    in_fence: str | None = None
+    mermaid_buf: list[str] | None = None
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if in_fence is None:
+            m = re.match(r"^(`{3,}|~{3,})(.*)$", stripped)
+            if m:
+                in_fence = m.group(1)
+                if m.group(2).strip().lower() == "mermaid":
+                    mermaid_buf = []
+                else:
+                    out_lines.append(line)
+            else:
+                out_lines.append(_rewrite_line(line))
+        else:
+            if stripped.startswith(in_fence[0] * len(in_fence)) and stripped.strip(in_fence[0]).strip() == "":
+                if mermaid_buf is not None:
+                    out_lines.extend(_mermaid_to_text(mermaid_buf))
+                    mermaid_buf = None
+                else:
+                    out_lines.append(line)
+                in_fence = None
+            elif mermaid_buf is not None:
+                mermaid_buf.append(line)
+            else:
+                out_lines.append(line)
+    if mermaid_buf is not None:
+        out_lines.extend(_mermaid_to_text(mermaid_buf))
+    return "\n".join(out_lines) + ("\n" if text.endswith("\n") else "")
 
 
 def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
@@ -238,13 +334,60 @@ def canonicalize_wheel(wheel_path: Path, source_date_epoch: int) -> Path:
     return wheel_path
 
 
+def _resolve_readme_ref(repo: Path, ver: str, explicit_ref: str | None = None) -> str:
+    """Pick the git ref used for PyPI README absolute links (v{ver} if tagged, else HEAD SHA)."""
+    if explicit_ref:
+        return explicit_ref
+    tag = f"v{ver}"
+    r = subprocess.run(["git", "-C", str(repo), "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        return tag
+    r2 = subprocess.run(["git", "-C", str(repo), "rev-parse", "HEAD"], capture_output=True, text=True)
+    if r2.returncode == 0 and r2.stdout.strip():
+        return r2.stdout.strip()
+    return tag
+
+
 def main(argv: list) -> int:
-    verify = "--verify-reproducible" in argv
-    pos = [a for a in argv if a != "--verify-reproducible"]
+    verify = False
+    allow_dirty = False
+    readme_ref: str | None = None
+    pos: list[str] = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--verify-reproducible":
+            verify = True
+        elif a == "--allow-dirty":
+            allow_dirty = True
+        elif a == "--readme-ref":
+            if i + 1 >= len(argv):
+                print("build_wheel: --readme-ref requires a value", file=sys.stderr)
+                return 2
+            readme_ref = argv[i + 1]
+            i += 1
+        elif a.startswith("--readme-ref="):
+            readme_ref = a.split("=", 1)[1]
+        else:
+            pos.append(a)
+        i += 1
     out = Path(pos[0] if pos else REPO / "dist").resolve()
     if (sys.platform, platform.machine()) != ("darwin", "arm64"):
         print("build_wheel: the Lean executables are built for macOS arm64 only", file=sys.stderr)
         return 1
+    if not allow_dirty:
+        dirty = subprocess.run(
+            ["git", "-C", str(REPO), "status", "--porcelain", "--untracked-files=no"],
+            capture_output=True, text=True, check=True,
+        ).stdout.strip()
+        if dirty:
+            print(
+                "build_wheel: tracked working-tree changes present (commit first or pass --allow-dirty):\n"
+                + dirty,
+                file=sys.stderr,
+            )
+            return 1
     r = leanexe.build(tuple(leanexe.EXES))
     if r.returncode:
         print(f"build_wheel: lake build failed (exit {r.returncode})", file=sys.stderr)
@@ -259,12 +402,14 @@ def main(argv: list) -> int:
         if not pos:
             return 0
     epoch = resolve_source_date_epoch(REPO)
-    files = subprocess.run(["git", "-C", str(REPO), "ls-files"], capture_output=True, text=True,
-                           check=True).stdout.splitlines()
+    raw_files = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True,
+                               check=True).stdout
+    files = [f for f in raw_files.decode("utf-8").split("\0") if f]
     out.mkdir(parents=True, exist_ok=True)
-    before = set(out.glob("*.whl"))
     with tempfile.TemporaryDirectory() as tmp:
         src = Path(tmp) / "src"
+        wheel_out = Path(tmp) / "wheel_out"
+        wheel_out.mkdir(parents=True, exist_ok=True)
         for f in files:
             if (REPO / f).is_file():
                 (src / f).parent.mkdir(parents=True, exist_ok=True)
@@ -272,7 +417,8 @@ def main(argv: list) -> int:
                 os.utime(src / f, (epoch, epoch))
         if (src / "README.md").is_file() and (src / "pyproject.toml").is_file():
             ver = tomllib.loads((src / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
-            rewritten = rewrite_readme_for_pypi((src / "README.md").read_text(encoding="utf-8"), f"v{ver}")
+            ref = _resolve_readme_ref(REPO, ver, readme_ref)
+            rewritten = rewrite_readme_for_pypi((src / "README.md").read_text(encoding="utf-8"), ref)
             (src / "README.md").write_text(rewritten, encoding="utf-8")
             os.utime(src / "README.md", (epoch, epoch))
         try:
@@ -284,12 +430,13 @@ def main(argv: list) -> int:
             if p.is_file():
                 os.utime(p, (epoch, epoch))
         env = {**os.environ, "SOURCE_DATE_EPOCH": str(epoch)}
-        r = subprocess.run(["uv", "build", "--wheel", "-o", str(out),
+        r = subprocess.run(["uv", "build", "--wheel", "-o", str(wheel_out),
                             f"-C--build-option=--plat-name={PLATFORM}", str(src)], env=env)
-    if r.returncode:
-        return 1
-    for whl in sorted(set(out.glob("*.whl")) - before or set(out.glob("*.whl"))):
-        canonicalize_wheel(whl, epoch)
+        if r.returncode:
+            return 1
+        for whl in sorted(wheel_out.glob("*.whl")):
+            canonicalize_wheel(whl, epoch)
+            shutil.move(str(whl), str(out / whl.name))
     return 0
 
 

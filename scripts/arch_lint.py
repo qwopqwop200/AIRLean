@@ -29,11 +29,60 @@ DEV_IMPORT_ALLOWLIST = {
 _PARTIAL_RE = re.compile(r"\bpartial\s+def\b")
 
 
+def _strip_lean_comments(text: str) -> str:
+    """Strip Lean `--` line comments and nested `/- ... -/` block comments while preserving newlines."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    depth = 0
+    in_str = False
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        if depth > 0:
+            if ch == "/" and nxt == "-":
+                depth += 1
+                i += 2
+            elif ch == "-" and nxt == "/":
+                depth -= 1
+                i += 2
+            else:
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            continue
+        if in_str:
+            out.append(ch)
+            if ch == "\\" and i + 1 < n:
+                out.append(nxt)
+                i += 2
+                continue
+            if ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+            out.append(ch)
+            i += 1
+        elif ch == "/" and nxt == "-":
+            depth = 1
+            i += 2
+        elif ch == "-" and nxt == "-":
+            while i < n and text[i] != "\n":
+                i += 1
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
 def _check_partial_def_ratchet(root: Path) -> list[str]:
     lean_dir = root / "lean" / "AIRLean"
     count = 0
     for p in sorted(lean_dir.rglob("*.lean")):
-        for ln in p.read_text(encoding="utf-8").splitlines():
+        cleaned = _strip_lean_comments(p.read_text(encoding="utf-8"))
+        for ln in cleaned.splitlines():
             if _PARTIAL_RE.search(ln):
                 count += 1
     if count > MAX_PARTIAL_DEFS:
@@ -50,6 +99,22 @@ def _is_dev_module(name: str | None) -> bool:
     return any(name == pkg or name.startswith(pkg + ".") for pkg in DEV_ONLY_PACKAGES)
 
 
+def _resolve_import_from(rel: str, node: ast.ImportFrom) -> list[str]:
+    """Resolve both absolute and relative `from ... import ...` targets to dotted module names."""
+    if node.level == 0:
+        return [node.module] if node.module else []
+    mod_parts = list(Path(rel).with_suffix("").parts)
+    if mod_parts and mod_parts[-1] == "__init__":
+        pkg_parts = mod_parts[:-1]
+    else:
+        pkg_parts = mod_parts[:-1]
+    up = node.level - 1
+    base = pkg_parts[:-up] if up > 0 else pkg_parts
+    if node.module:
+        return [".".join([*base, node.module])]
+    return [".".join([*base, alias.name]) for alias in node.names if alias.name != "*"]
+
+
 def _check_wheel_import_boundary(root: Path) -> list[str]:
     errors: list[str] = []
     pkg_root = root / "airlean"
@@ -59,25 +124,32 @@ def _check_wheel_import_boundary(root: Path) -> list[str]:
         if parts and parts[0] in DEV_ONLY_DIRS:
             continue
         tree = ast.parse(p.read_text(encoding="utf-8"), filename=rel)
+        reported_nodes: set[int] = set()
         # Check module top-level statements (never allowed, even in allowlisted files)
         for node in tree.body:
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if _is_dev_module(alias.name):
                         errors.append(f"{rel}:{node.lineno}: top-level import of dev-only '{alias.name}'")
+                        reported_nodes.add(id(node))
             elif isinstance(node, ast.ImportFrom):
-                if _is_dev_module(node.module):
-                    errors.append(f"{rel}:{node.lineno}: top-level import from dev-only '{node.module}'")
+                for target in _resolve_import_from(rel, node):
+                    if _is_dev_module(target):
+                        errors.append(f"{rel}:{node.lineno}: top-level import from dev-only '{target}'")
+                        reported_nodes.add(id(node))
         if rel in DEV_IMPORT_ALLOWLIST:
             continue
         for node in ast.walk(tree):
+            if id(node) in reported_nodes:
+                continue
             if isinstance(node, ast.Import):
                 for alias in node.names:
                     if _is_dev_module(alias.name):
                         errors.append(f"{rel}:{node.lineno}: shipped module imports dev-only '{alias.name}'")
             elif isinstance(node, ast.ImportFrom):
-                if _is_dev_module(node.module):
-                    errors.append(f"{rel}:{node.lineno}: shipped module imports from dev-only '{node.module}'")
+                for target in _resolve_import_from(rel, node):
+                    if _is_dev_module(target):
+                        errors.append(f"{rel}:{node.lineno}: shipped module imports from dev-only '{target}'")
     return errors
 
 
@@ -119,7 +191,7 @@ def _check_toolerror_mismatch_pairs(root: Path) -> list[str]:
                     and isinstance(h.body[0], ast.Raise)
                     and h.body[0].exc is None
                 )
-                if "Mismatch" in names:
+                if "Mismatch" in names and is_reraise:
                     saw_mismatch = True
                 if "ToolError" in names and is_reraise:
                     saw_tool_reraise = True

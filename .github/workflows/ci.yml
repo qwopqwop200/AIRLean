@@ -34,8 +34,8 @@ concurrency:
 jobs:
   checks:
     name: Checks, recorder & fuzzer (no GPU)
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: macos-26
+    timeout-minutes: 45
     env:
       AIRLEAN_NO_GPU: "1"
       AIRLEAN_PREBUILT_LEAN: "1"
@@ -58,8 +58,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: lean/.lake/build
-          key: lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
+            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Build and SHA-256 stamp airlean-bin + airlean-test
         env:
@@ -105,7 +106,7 @@ jobs:
   tests:
     name: Tests (py3.13)
     if: github.event_name != 'push'
-    runs-on: macos-latest
+    runs-on: macos-26
     timeout-minutes: 90
     env:
       AIRLEAN_NO_GPU: "1"
@@ -135,8 +136,9 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: lean/.lake/build
-          key: lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          key: lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
           restore-keys: |
+            lean-bins-macos26-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
             lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
       - name: Ensure Lean binaries and shims
         env:
@@ -147,4 +149,11 @@ jobs:
           fi
           PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt(); exe.ensure_shims()'
       - name: Pre-flight fast suite
-        run: scripts/preflight.sh --only tests --py "${{ inputs.python || '3.13' }}"
+        env:
+          PY_VERSIONS: ${{ inputs.python || '3.13' }}
+        run: |
+          if ! [[ "$PY_VERSIONS" =~ ^[0-9]+(\.[0-9]+)*(,[0-9]+(\.[0-9]+)*)*$ ]]; then
+            echo "::error::Invalid python versions input: $PY_VERSIONS" >&2
+            exit 2
+          fi
+          scripts/preflight.sh --only tests --py "$PY_VERSIONS"

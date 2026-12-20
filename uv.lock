@@ -13,6 +13,7 @@ source = { editable = "." }
 dependencies = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.5", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin'" },
     { name = "pyobjc-framework-metal", marker = "sys_platform == 'darwin'" },
 ]
 
@@ -35,6 +36,7 @@ requires-dist = [
     { name = "llvmlite", marker = "python_full_version < '3.13' and extra == 'test'", specifier = "<0.44" },
     { name = "mpmath", marker = "extra == 'test'" },
     { name = "numpy", specifier = ">=2" },
+    { name = "pyobjc-core", marker = "sys_platform == 'darwin'", specifier = ">=11" },
     { name = "pyobjc-framework-metal", marker = "sys_platform == 'darwin'", specifier = ">=11" },
     { name = "pytest", marker = "extra == 'test'" },
     { name = "pytest-xdist", marker = "extra == 'test'", specifier = ">=3.5" },
