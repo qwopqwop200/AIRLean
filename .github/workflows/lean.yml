@@ -67,7 +67,7 @@ jobs:
     name: Full Lean 60-mutant campaign (weekly)
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     needs: [build]
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       AIRLEAN_NO_GPU: "1"

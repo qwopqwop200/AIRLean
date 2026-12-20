@@ -22,7 +22,7 @@ concurrency:                    # one release run per ref at a time; never cance
 jobs:
   preflight:
     name: Pre-flight (no GPU, no local corpus)
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 120
     env:
       AIRLEAN_NO_GPU: "1"
@@ -64,7 +64,7 @@ jobs:
   build:
     name: Build macOS arm64 wheel
     needs: [preflight]
-    runs-on: macos-15           # free hosted arm64 runner: wheel is tagged macosx_15_0_arm64
+    runs-on: macos-26           # free hosted arm64 runner (Xcode 26 / Metal 4 SDK; wheel targets macosx_15_0_arm64)
     timeout-minutes: 180        # the Lean build from scratch
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
