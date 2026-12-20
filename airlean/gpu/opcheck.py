@@ -183,8 +183,13 @@ def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> str | None:
         bi, h, qi, d = where[:-3], where[-3], where[-2], where[-1]
         hk = h // (Nq // Nkv)
         scale = kw.get("scale")
-        if scale is None and len(args) > 7 and isinstance(args[7], (int, float)):
-            scale = float(args[7])
+        if isinstance(scale, bool):
+            return None
+        if scale is None and len(args) > 7 and args[7] is not None:
+            if isinstance(args[7], bool):
+                return None
+            if isinstance(args[7], (int, float)):
+                scale = float(args[7])
         if scale is None:
             scale = 1.0 / math.sqrt(float(Dh))
         fields = {
@@ -287,6 +292,14 @@ def _build_fuzzcheck_line(meta: dict, zf: zipfile.ZipFile) -> str | None:
         "log": "log", "abs": "abs", "neg": "negative", "reciprocal": "reciprocal",
     }
     if base in elem_bin and len(args) >= 2 and isinstance(args[0], tuple) and isinstance(args[1], tuple):
+        if base in ("add", "sub"):
+            alpha = kw.get("alpha", args[2] if len(args) > 2 else 1)
+            if alpha is not None and (isinstance(alpha, bool) or not isinstance(alpha, (int, float)) or alpha != 1):
+                return None
+        if base == "div":
+            rmode = kw.get("rounding_mode", args[2] if len(args) > 2 else None)
+            if rmode is not None:
+                return None
         a, adt = args[0]
         b, bdt = args[1]
         if adt == bdt and adt in ("float32", "float16", "bfloat16"):
@@ -345,7 +358,10 @@ with zipfile.ZipFile(path, "r") as zf:
         if op == "aten._scaled_dot_product_attention_math_for_mps.default":
             mask = c_args[3] if len(c_args) > 3 else c_kw.get("attn_mask")
             causal = bool(c_args[5]) if len(c_args) > 5 else bool(c_kw.get("is_causal", False))
-            scale = c_kw.get("scale") if "scale" in c_kw else (c_args[7] if len(c_args) > 7 else None)
+            scale = c_kw.get("scale") if "scale" in c_kw else (
+                c_args[7] if len(c_args) > 7 and not isinstance(c_args[7], bool) else None)
+            if isinstance(scale, bool):
+                scale = None
             cr = (torch.nn.functional.scaled_dot_product_attention(
                 c_args[0], c_args[1], c_args[2], attn_mask=mask, dropout_p=0.0, is_causal=causal, scale=scale),)
         else:

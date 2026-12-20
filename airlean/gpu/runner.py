@@ -1308,6 +1308,43 @@ def _write_result(r: GpuResult, resp_path: Path, *, blob_outputs: bool = False) 
     resp_path.write_text(json.dumps(d))
 
 
+def _flush_validation_queues(st=None) -> None:
+    """Commit an empty command buffer on active Metal 3 (and Metal 4, if initialized) queues so
+    asynchronous validation-layer reports flush to stderr."""
+    st = _STATE if st is None else st
+    if "dev" not in st:
+        return
+    q3 = st.get("queue")
+    if q3 is not None:
+        try:
+            cb = q3.commandBuffer()
+            cb.commit()
+            cb.waitUntilCompleted()
+        except Exception:  # noqa: BLE001
+            pass
+    q4 = (st.get("mtl4_queue") if threading.current_thread() is threading.main_thread()
+          else getattr(_THREAD_LOCAL, "mtl4_queue", None))
+    if q4 is not None:
+        try:
+            dev = st["dev"]
+            alloc = dev.newCommandAllocator()
+            cb4 = dev.newCommandBuffer()
+            cb4.beginCommandBufferWithAllocator_(alloc)
+            cb4.endCommandBuffer()
+            ev = dev.newSharedEvent()
+            if hasattr(q4, "commit_count_options_"):
+                opts = st["Metal"].MTL4CommitOptions.new()
+                q4.commit_count_options_([cb4], 1, opts)
+            elif hasattr(q4, "commit_count_"):
+                q4.commit_count_([cb4], 1)
+            else:
+                return
+            q4.signalEvent_value_(ev, 1)
+            ev.waitUntilSignaledValue_timeoutMS_(1, 5000)
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _worker(req_path: str, resp_path: str) -> int:
     req = json.loads(Path(req_path).read_text())
     r = _execute_request(req, blob_dir=Path(req_path).parent)
@@ -1319,9 +1356,7 @@ def _worker(req_path: str, resp_path: str) -> int:
         # the layer reports asynchronously (the command buffer's logs are often still empty
         # here): one more command buffer, as the warm workers of airlean.gpu.check do, before
         # the process exits and its stderr is read
-        cb = _STATE["queue"].commandBuffer()
-        cb.commit()
-        cb.waitUntilCompleted()
+        _flush_validation_queues(_STATE)
     return 0
 
 

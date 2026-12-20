@@ -754,7 +754,8 @@ def diff_dispatches(source, *, max_n: int | None = None, per_kernel: int = 1,
         from airlean.analyze import recording_events
         from airlean.gpu.check import check_dispatches, with_reconstructed_inputs
         chks = check_dispatches(list(source), validate=False, plain_isolate=opts.isolate,
-                                dedupe=False, keep_outputs=False, events=recording_events(rec))
+                                dedupe=False, keep_outputs=False, events=recording_events(rec),
+                                deadline=deadline)
         source = (with_reconstructed_inputs(c.dispatch, c) for c in chks)
     for d in source:
         if max_n is not None and compared >= max_n:

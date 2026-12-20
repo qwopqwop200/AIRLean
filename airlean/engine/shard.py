@@ -10,9 +10,11 @@ import re
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
+from types import SimpleNamespace
 
 from airlean import errors
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch
+from airlean.engine.findings import lean_gap
 from airlean.engine.pipeline import launch_signature
 from airlean.lean import covcheck, verdict
 
@@ -56,9 +58,10 @@ def _finding_key(f: dict) -> tuple:
     return (
         f.get("kind", ""),
         f.get("kernel", ""),
-        f.get("line", 0),
+        int(f.get("line") or 0),
         f.get("message", ""),
         det.get("rule", ""),
+        det.get("code", ""),
     )
 
 
@@ -81,7 +84,8 @@ def _normalize_finding(f: dict, group: int) -> dict:
 
 
 def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) -> list[dict]:
-    """Verify every strong (CONFIRMED/DEFINITE) merged finding with Lean `verdictcheck`."""
+    """Verify every strong (CONFIRMED/DEFINITE) merged finding with Lean `verdictcheck` and
+    `findings.lean_gap`."""
     strong_idx = [i for i, f in enumerate(findings) if f.get("tier") in (CONFIRMED, DEFINITE)]
     if not strong_idx:
         return findings
@@ -90,8 +94,8 @@ def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) 
     out = [dict(f) for f in findings]
     for i, ans in zip(strong_idx, answers):
         why = ans.get("violation")
+        f = out[i]
         if why is not None:
-            f = out[i]
             det = dict(f.get("details") or {})
             det["guard_tier"] = f["tier"]
             det["guard_violation"] = why
@@ -99,6 +103,22 @@ def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) 
             f["message"] = f"{f.get('message', '')} [SUSPECT: Lean guard: {why}]".strip()
             f["tier"] = SUSPECT
             lean_no_checker[f"merge-guard: {why}"] += 1
+            continue
+        det = dict(f.get("details") or {})
+        gap = lean_gap(SimpleNamespace(
+            kind=f.get("kind", ""),
+            tier=f.get("tier", SUSPECT),
+            thread=f.get("thread"),
+            details=det,
+        ))
+        if gap is not None:
+            was = str(f["tier"])
+            det["lean"] = f"no checker: {gap}"
+            det["lean_tier"] = was
+            f["details"] = det
+            f["message"] = f"{f.get('message', '')} [SUSPECT: no Lean checker ({gap}); was {was.upper()}]".strip()
+            f["tier"] = SUSPECT
+            lean_no_checker[" ".join(str(gap).split())[:120]] += 1
     return out
 
 
@@ -171,6 +191,7 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
 
     findings_in: list[dict] = []
     launches = 0
+    unsharded_launches = 0
     full = 0
     generated = 0
     represented = 0
@@ -201,7 +222,8 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
     for rep in reports:
         findings_in.extend(rep.get("findings") or [])
         cov = rep.get("coverage") or {}
-        launches += int(cov.get("launches", 0))
+        rep_launches = int(cov.get("launches", 0))
+        launches += rep_launches
         full += int(cov.get("full", 0))
         generated += int(cov.get("generated_inputs", 0))
         represented += int(cov.get("represented", 0))
@@ -242,6 +264,8 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
         crashed = crashed or bool(cov.get("crashed"))
         if "shard" in rep:
             shards_seen.append(rep["shard"])
+        else:
+            unsharded_launches += rep_launches
         for kd in rep.get("kernels") or []:
             if kd not in kernels_seen:
                 kernels_seen.append(kd)
@@ -262,14 +286,22 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
             else:
                 tool_failure_msgs.append("a shard report exited with tool failure (exit 4)")
         elif ec == errors.UNTRUSTED:
-            for n in notes:
-                if "interrupted" in n.lower():
-                    interrupted = True
-                if n in st_tool or "tool failure" in n.lower():
-                    if n not in tool_failure_msgs:
-                        tool_failure_msgs.append(n)
-                elif n not in untrusted_msgs:
-                    untrusted_msgs.append(n)
+            has_untrusted_signal = bool(
+                isinstance(st, dict) and (st.get("interrupted") or st.get("untrusted") or st.get("tool_failures"))
+            )
+            if notes:
+                for n in notes:
+                    if "interrupted" in n.lower():
+                        interrupted = True
+                    if n in st_tool or "tool failure" in n.lower():
+                        if n not in tool_failure_msgs:
+                            tool_failure_msgs.append(n)
+                    elif n not in untrusted_msgs:
+                        untrusted_msgs.append(n)
+            elif not has_untrusted_signal:
+                msg = "a shard report exited with untrusted status (exit 3)"
+                if msg not in untrusted_msgs:
+                    untrusted_msgs.append(msg)
         else:
             for n in notes:
                 if n in st_tool or "tool failure" in n.lower():
@@ -301,7 +333,12 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
             untrusted_msgs.append(f"merged shards have mismatched totals: {sorted(totals)}")
         else:
             tot = next(iter(totals))
-            missing = [i for i in range(1, tot + 1) if i not in indices]
+            bad_indices = sorted(i for i in indices if i < 1 or i > tot)
+            if tot < 1:
+                untrusted_msgs.append(f"invalid shard total: {tot}")
+            if bad_indices:
+                untrusted_msgs.append(f"out-of-range shard index(es) {bad_indices} for total {tot}")
+            missing = [i for i in range(1, tot + 1) if i not in indices] if tot >= 1 else []
             if missing:
                 untrusted_msgs.append(f"missing shard(s) {missing} of {tot}")
                 not_analysed["missing shard"] += len(missing)
@@ -315,7 +352,7 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
                     )
                 rec_launches = int(shards_seen[0]["total_launches"])
                 k = len(shards_seen)
-                launches = rec_launches
+                launches = rec_launches + unsharded_launches
                 if k > 1:
                     for filt_key in (covcheck.FILTERED, "filtered out"):
                         if not_analysed.get(filt_key, 0) > 0:
@@ -325,7 +362,15 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
                             else:
                                 not_analysed[filt_key] = adj
                 analysed_count = full + len(sampled) + represented + from_cache + apple_replayed
-                if not missing and len(total_launches_set) == 1 and (analysed_count > 0 or launches == 0):
+                if (
+                    not missing
+                    and not bad_indices
+                    and not dups
+                    and tot >= 1
+                    and len(shards_seen) == len(reports)
+                    and len(total_launches_set) == 1
+                    and (analysed_count > 0 or launches == 0)
+                ):
                     _zero_analysed_re = re.compile(
                         r"^none of the \d+ (?:recorded )?launches (?:was|were) analysed\b"
                     )

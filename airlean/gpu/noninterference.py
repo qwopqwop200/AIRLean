@@ -217,6 +217,7 @@ def check_dispatch_noninterference(
     inputs_exact: bool = True,
     timeout_s: float = 60.0,
     run_fn: Callable | None = None,
+    code=None,
 ) -> list[Finding]:
     """Run outside-view A/B/A/B non-interference checks on a recorded Metal dispatch `d`.
 
@@ -225,7 +226,9 @@ def check_dispatch_noninterference(
     `d.extra["views"]` or `b.extent`). Confirmation is decided by Lean (`verdictcheck`
     `observed` `"non-interference"`).
     """
-    if not inputs_exact or d.pointer_fixups or d.resources:
+    ex = d.extra or {}
+    if (not inputs_exact or d.pointer_fixups or d.resources
+            or ex.get("textures") or ex.get("samplers") or ex.get("linked_functions")):
         return []
     eff_inputs: dict[int, bytes] = {}
     for b in d.buffers:
@@ -236,7 +239,7 @@ def check_dispatch_noninterference(
             eff_inputs[b.index] = bytes(raw)
     if sum(len(v) for v in eff_inputs.values()) > MAX_DISPATCH_BYTES:
         return []
-    views_map = (d.extra or {}).get("views") or {}
+    views_map = ex.get("views") or {}
     # Determine which bindings / buffer_ids were modified by the plain run
     written_idx: set[int] = set()
     written_bids: set[str] = set()
@@ -308,7 +311,10 @@ def check_dispatch_noninterference(
                         merged = bytearray(o_raw)
                         merged[ov_lo - o_lo : ov_hi - o_lo] = payload[ov_lo - b_lo : ov_hi - b_lo]
                         run_inputs[o.index] = bytes(merged)
-            r = run_fn(rd, inputs=run_inputs, timeout_s=timeout_s, isolate=isolate)
+            if code is not None:
+                r = run_fn(rd, code=code, inputs=run_inputs, timeout_s=timeout_s, isolate=isolate)
+            else:
+                r = run_fn(rd, inputs=run_inputs, timeout_s=timeout_s, isolate=isolate)
             if r.status != "ok":
                 return None
             return _hash_outputs(r.buffers_out, watch)

@@ -132,8 +132,12 @@ def extent(buffer: Any, offset: int, nbytes: int) -> Iterator[None]:
         yield
         return
     addr, offset, nbytes = _address(buffer), int(offset), int(nbytes)
-    if offset < 0 or nbytes < 0:
-        raise ValueError(f"extent: offset {offset} and nbytes {nbytes} must not be negative")
+    limit = 1 << 64
+    if not (0 <= addr < limit and 0 <= offset < limit and 0 <= nbytes < limit and offset + nbytes < limit):
+        raise ValueError(
+            f"extent: addr ({addr}), offset ({offset}), nbytes ({nbytes}), and offset + nbytes "
+            f"must be non-negative 64-bit unsigned integers"
+        )
     f(addr, offset, nbytes)
     try:
         yield

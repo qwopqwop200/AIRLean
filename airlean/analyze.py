@@ -497,10 +497,20 @@ def _sem_run(ds, time_limit, workers, progress, symb_budget, status, threadgroup
             if len(by_hash) >= 2:
                 for h, d in by_hash.items():
                     first[(base_sig, h)] = d
+                inexact = [d for d, h in hashes if h is None]
+                best_inexact = None
+                if inexact:
+                    best_inexact = inexact[0]
+                    for d in inexact[1:]:
+                        if not _inputs_exact(best_inexact) and _inputs_exact(d):
+                            best_inexact = d
+                    first[base_sig] = best_inexact
                 if rep_of is not None:
                     for d, h in hashes:
                         if h is not None:
                             rep_of[d.key()] = by_hash[h].key()
+                        elif best_inexact is not None:
+                            rep_of[d.key()] = best_inexact.key()
                 continue
         best = grp[0]
         for d in grp[1:]:
@@ -737,11 +747,21 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     ctx_b = cache_ctx_b if cache_ctx_b is not None else cache_ctx
     keys_a = {d.key(): cache.launch_key(d, ctx_a) for d in sel} if ctx_a else {}
     stored_a = {k: cache.get(key) for k, key in keys_a.items() if key}
+    def _jkey(d: Dispatch, jctx: str | None) -> tuple:
+        lk = cache.launch_key(d, jctx) if jctx else None
+        if lk is not None:
+            return (*d.key(), "lk", lk)
+        return (*d.key(), "ch", cache.code_hash(d))
+
+    jkeys_a: dict = {}
     if journal is not None:
+        jctx = getattr(journal, "ctx", None)
         for d in sel:
             dk = d.key()
+            jk = _jkey(d, jctx)
+            jkeys_a[dk] = jk
             ent = stored_a.setdefault(dk, {})
-            if "a" not in ent and (ja := journal.get("a", dk)):
+            if "a" not in ent and (ja := journal.get("a", jk)):
                 ent["a"] = ja
     served_a = set()
     replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
@@ -764,6 +784,8 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if e := stored_a.get(d.key(), {}).get("a"):
                     if sealed and any(x.get("tier") in (CONFIRMED, DEFINITE) for x in e.get("findings") or ()):
                         continue
+                    if sem and (not _inputs_exact(d) or d.dispatch_kind == "indirect"):
+                        continue
                     ie = bool(e.get("inputs_exact", True))
                     served_a.add(d.key())
                     out.stats["gpu:" + e["status"]] += 1
@@ -771,7 +793,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                     cached_f = tag_code([cache.finding(x, d) for x in e["findings"]], d)
                     found += cached_f
                     gres[d.key()] = GpuCheck(dispatch=d, status=e["status"], inputs_exact=ie,
-                                             findings=cached_f, error=e.get("why") or None)
+                                             findings=cached_f,
+                                             messages=list(e.get("messages") or ()),
+                                             error=e.get("why") or None)
             todo = only if not served_a else {d.key() for d in sel} - served_a
             pos = {id(d): i for i, d in enumerate(ds)}
             pos_key = {d.key(): i for i, d in enumerate(ds)}
@@ -815,10 +839,13 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if r.status in STORED_STATUS:     # a failed or timed-out replay may pass next time
                     a_entry = {"status": r.status, "inputs_exact": bool(r.inputs_exact),
                                "findings": [f.to_dict() for f in r.findings],
+                               "messages": list(r.messages),
                                "why": r.error if r.status == "not-replayable" else ""}
                     cache.put(keys_a.get(r.dispatch.key()), "a", a_entry)
                     if journal is not None:
-                        journal.record("a", r.dispatch.key(), a_entry)
+                        jk = jkeys_a.get(r.dispatch.key())
+                        if jk is not None:
+                            journal.record("a", jk, a_entry)
             gres.update({r.dispatch.key(): r for r in res})
             sel = [with_reconstructed_inputs(d, gres[d.key()])
                    if d.key() in gres and (gres[d.key()].inputs or (
@@ -840,11 +867,15 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
             else:
                 keys_b = {d.key(): cache.launch_key(d, ctx_b) for d in sel} if ctx_b else {}
                 stored_b = {k: cache.get(key) for k, key in keys_b.items() if key}
+            jkeys_b: dict = {}
             if journal is not None:
+                jctx = getattr(journal, "ctx", None)
                 for d in sel:
                     dk = d.key()
+                    jk = _jkey(d, jctx)
+                    jkeys_b[dk] = jk
                     ent = stored_b.setdefault(dk, {})
-                    if "b" not in ent and (jb := journal.get("b", dk)):
+                    if "b" not in ent and (jb := journal.get("b", jk)):
                         ent["b"] = jb
             exact = {d.key(): _inputs_exact(d) for d in sel}
             cached_truncated: set = set()
@@ -877,7 +908,9 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
                 if not (getattr(r, "cached", False) or r.error or getattr(r, "symb_error", None)
                         or r.how in (BUDGET, INTERRUPTED)
                         or (getattr(r, "budget_clamped", False) and r.time_limited)):
-                    journal.record("b", r.dispatch.key(), _stored(r))
+                    jk = jkeys_b.get(r.dispatch.key())
+                    if jk is not None:
+                        journal.record("b", jk, _stored(r))
 
             # workers finish in any order; recording order keeps stats and findings deterministic
             reps = sorted(_sem_parallel(sel, sem_time_limit, workers, progress,
@@ -1114,6 +1147,7 @@ class Options:
     after_mark: str | None = None  # --after-mark LABEL
     before_mark: str | None = None  # --before-mark LABEL
     only: set | None = None        # Dispatch.key() the caller chose (the targets)
+    shard: tuple[int, int] | None = None  # optional (index, total) shard identity (--shard I/N)
     preview: bool = False             # preview checkers keep their tier (findings.gate_preview)
     witness: bool = False             # witness certificates of DEFINITE findings (airlean.engine.verify)
     allow_gpu: bool = False           # stage A also with --untrusted (airlean.engine.sandbox)
@@ -1250,12 +1284,12 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
         jctx = ctx or context(ctx_opts)
         if isinstance(o.resume, (str, Path)):
             jpath = Path(o.resume)
-        elif rec:
-            jpath = default_journal_path(rec)
+        elif rec and (o.shard is not None or only is None or only):
+            jpath = default_journal_path(rec, shard=o.shard, only=only)
         else:
             jpath = None
         if jpath is not None:
-            run_journal = RunJournal(jpath, jctx, recording_stamp(rec))
+            run_journal = RunJournal(jpath, jctx, recording_stamp(rec, ds=ds))
             if run_journal.resumed_count:
                 o.log(f"--resume: loaded {run_journal.resumed_count} completed launch result(s) from {jpath}")
     crashed_imgs: set = set()
@@ -1306,9 +1340,9 @@ def _run_pipeline(ds: list, rec, opts: Options | None, seal_log) -> Analysis:
     whole = not res.status.interrupted and not budget_hit     # else: report the findings so far, at once
     if o.diffexec and gpu and whole:
         # ds retains its (lazy) snapshots throughout analyze_dispatches; avoid re-parsing the JSONL
-        run_diffexec(ds, o, res, rec, only, deadline=deadline)
+        run_diffexec(ds, o, res, rec, only, deadline=deadline, builds=builds)
     elif not o.diffexec and o.sem and o.diffexec_sample > 0 and gpu and whole:
-        _run_diffexec_sample(ds, o, res, rec, only, deadline=deadline)
+        _run_diffexec_sample(ds, o, res, rec, only, deadline=deadline, builds=builds)
     if o.precision and whole:
         run_precision(ds, o, res, rec, only)
     from airlean.hazard.apicheck import promote_residency
@@ -1520,7 +1554,8 @@ def _hazard(rec, o: Options, gpu: bool, res: Analysis, *, deadline=None) -> str:
 
 
 def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: set | None = None,
-                         *, deadline: float | None = None) -> None:
+                         *, deadline: float | None = None,
+                         builds: list[tuple[str, str, str, str]] | None = None) -> None:
     """Default budget-limited Stage D: score already-disassembled AIR files by compiler-miscompile
     risk (bfloat conversions, SIMD-group ops, emulated 64-bit ops) and compare up to
     `o.diffexec_sample` highest-risk launches within `o.diffexec_budget` seconds."""
@@ -1565,19 +1600,22 @@ def _run_diffexec_sample(ds, o: Options, res: Analysis, rec=None, only: set | No
     tl = min(o.diffexec_time_limit, o.diffexec_budget)
     run_diffexec(ds, o, res, rec, cand_keys,
                  max_n=o.diffexec_sample, time_limit=tl, deadline=stage_deadline,
-                 priority=scores, tag="diffexec (risk sample)")
+                 priority=scores, tag="diffexec (risk sample)",
+                 **({"builds": builds} if builds is not None else {}))
 
 
 def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: set | None = None,
                  *, max_n: int | None = None, time_limit: float | None = None,
                  deadline: float | None = None, priority: dict | None = None,
-                 tag: str = "diffexec") -> None:
+                 tag: str = "diffexec",
+                 builds: list[tuple[str, str, str, str]] | None = None) -> None:
     """Stage D (airlean.gpu.diffexec): compare the GPU with the interpreter on launches whose inputs
     are exact (of `only`, when given); findings (kind gpu-interp-mismatch) are merged into `res`."""
     from airlean.gpu.diffexec import DiffOptions, diff_dispatches
     t0 = time.time()
     eff_tl = o.diffexec_time_limit if time_limit is None else time_limit
     dopts, chain = DiffOptions(time_limit=eff_tl), True
+    apple = {d.key(): why for d in ds if (why := apple_origin(d))}
     if only is not None:
         # chain here, so that stage D compares the selected launches only (and only they keep
         # their reconstructed inputs)
@@ -1594,6 +1632,11 @@ def run_diffexec(ds, o: Options, res: Analysis, rec=None, only: set | None = Non
     n = sum(r.status == "compared" for r in rs)
     new = [f for r in rs for f in r.findings]
     res.stats["diffexec_compared"] = n
+    # Cap stage D findings before merging so a later-capped copy never replaces an uncapped finding.
+    cap_apple(new, apple)
+    if builds is not None:
+        _cap_untested_builds(new, builds)
+    gate_preview(new, o.preview)
     # one finding per key, the stronger tier wins: a finding stage D observed on the GPU (e.g. a
     # misaligned load, CONFIRMED) replaces the interpreter's weaker copies, but a weaker stage-D
     # copy never replaces a stronger one. The findings already in the list are not merged with

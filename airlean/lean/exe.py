@@ -139,6 +139,10 @@ class LeanError(RuntimeError):
     Each caller decides what that means for its stage (most: a tool failure, exit 4)."""
 
 
+class LeanTimeout(LeanError):
+    """A Lean executable gave no answer within its timeout."""
+
+
 class Mismatch(AssertionError):
     """Lean refutes a finding of the interpreter (raised under pytest; an AssertionError, so
     that no `except ToolError` of a stage swallows it)."""
@@ -456,6 +460,7 @@ class _Proc:
             else None
         )
         self.p = None
+        self.closed = False
         try:
             self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                       stderr=self.err, bufsize=0, env=env, preexec_fn=preexec)
@@ -464,6 +469,7 @@ class _Proc:
             if self.p is not None:
                 self.close()
             else:
+                self.closed = True
                 self.err.close()
             raise
         self.pid = os.getpid()
@@ -481,7 +487,7 @@ class _Proc:
             while lines < n:
                 left = None if end is None else end - time.monotonic()
                 if left is not None and left <= 0:
-                    raise LeanError(f"no answer in {timeout:.0f} s")
+                    raise LeanTimeout(f"no answer in {timeout:.0f} s")
                 for key, _ in sel.select(left):
                     if key.fd == fin:
                         try:
@@ -510,6 +516,9 @@ class _Proc:
         return self.err.read().decode(errors="replace").strip()[-300:]
 
     def close(self):
+        if self.closed:
+            return
+        self.closed = True
         try:
             self.p.stdin.close()
             self.p.wait(timeout=5)
@@ -567,20 +576,54 @@ def run(exe: str | Path, requests: list, args=(), timeout: float | None = 3600) 
     if untrusted:
         timeout = sandbox.TIMEOUT if timeout is None else min(timeout, sandbox.TIMEOUT)
     key = (argv, os.environ.get("AIRLEAN_SEAL_LOG", ""), untrusted)
-    with _procs_lock:
-        p = _procs.get(key)
-        if p is None or p.pid != os.getpid() or p.p.poll() is not None:
-            p = _procs[key] = _Proc(argv, untrusted=untrusted)
     data = "".join(r if r.endswith("\n") else r + "\n" for r in requests).encode()
-    with p.lock:
+    while True:
+        dead: _Proc | None = None
+        fresh = False
         try:
-            return p.ask(data, len(requests), timeout)
-        except LeanError as e:
-            _stop(key, p)
-            raise LeanError(f"{label}: {e}") from None
-        except BaseException:
-            _stop(key, p)
-            raise
+            with _procs_lock:
+                p = _procs.get(key)
+                if p is None or p.pid != os.getpid() or p.closed or p.p.poll() is not None:
+                    if p is not None and p.pid == os.getpid() and not p.closed:
+                        dead = p
+                        del _procs[key]
+                    p = _procs[key] = _Proc(argv, untrusted=untrusted)
+                    fresh = True
+        finally:
+            if dead is not None:
+                _close_proc(dead)
+        with p.lock:
+            if p.closed or (not fresh and p.p.poll() is not None):
+                with _procs_lock:
+                    if _procs.get(key) is p:
+                        del _procs[key]
+                p.close()
+                continue
+            try:
+                return p.ask(data, len(requests), timeout)
+            except LeanError as e:
+                _stop(key, p)
+                raise type(e)(f"{label}: {e}") from None
+            except BaseException:
+                _stop(key, p)
+                raise
+
+
+def _close_proc(p: _Proc) -> None:
+    """Close `p` under `p.lock`; if a thread is blocked inside `p.ask()`, kill `p.p` first so
+    its `select()` wakes immediately instead of blocking shutdown."""
+    if p.lock.acquire(blocking=False):
+        try:
+            p.close()
+        finally:
+            p.lock.release()
+        return
+    try:
+        p.p.kill()
+    except OSError:
+        pass
+    with p.lock:
+        p.close()
 
 
 def close_seal(seal_log: str) -> None:
@@ -590,7 +633,7 @@ def close_seal(seal_log: str) -> None:
         mine = [_procs.pop(k) for k in keys]
         hooks = list(_close_hooks)
     for p in mine:
-        p.close()
+        _close_proc(p)
     for fn in hooks:
         fn(seal_log)
 
@@ -625,6 +668,6 @@ def stop_all() -> None:
         _procs.clear()
         hooks = list(_close_hooks)
     for p in mine:
-        p.close()
+        _close_proc(p)
     for fn in hooks:
         fn(None)
