@@ -196,6 +196,8 @@ structure Eng where
   narrow : Std.HashMap String (Std.HashSet String) := {}
   /-- Bounded pool of recent satisfying models for fast concrete SAT checks across sibling paths. -/
   modelPool : Array Model := #[]
+  /-- Blocks `(fnIdx, blkIdx)` already visited during exploration (for block-novelty search). -/
+  coveredBlocks : Std.HashSet (Nat × Nat) := {}
 
 structure Ctx where
   inp : Input

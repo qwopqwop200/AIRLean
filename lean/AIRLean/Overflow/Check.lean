@@ -209,6 +209,10 @@ def aav (op : AOp) (w : Nat) (a b : AV) : AV :=
   | .smax, some I, some J =>
     if fitsS w (some I) = true ∧ fitsS w (some J) = true
     then some ⟨max I.lo J.lo, max I.hi J.hi⟩ else abase .smax w
+  | .shl, some I, some J =>
+    if 0 ≤ I.lo ∧ 0 ≤ J.lo ∧ J.hi < (w : Int) ∧ I.hi < pw w ∧
+       I.hi * pw J.hi.toNat < pw w
+    then some ⟨I.lo * pw J.lo.toNat, I.hi * pw J.hi.toNat⟩ else abase .shl w
   | op, _, _ => abase op w
 
 theorem aop_base (op : AOp) (w : Nat) (x y h : Int) : AV.mem (op.f w x y h) (abase op w) := by
@@ -284,6 +288,45 @@ theorem sminmax_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
   rw [canonS_eq hc.1.1.1 (by omega) (by omega), canonS_eq hc.1.1.1 (by omega) (by omega)]
   omega
 
+theorem pw_mono {a b : Nat} (h : a ≤ b) : pw a ≤ pw b := by
+  unfold pw
+  have : ((2 ^ a : Nat) : Int) ≤ ((2 ^ b : Nat) : Int) :=
+    Int.ofNat_le.mpr (Nat.pow_le_pow_right (by decide) h)
+  simpa using this
+
+theorem nat_lt_pw_self (w : Nat) : (w : Int) < pw w := by
+  induction w with
+  | zero => decide
+  | succ n ih =>
+    have := pw_succ n
+    have := pw_pos n
+    omega
+
+theorem shl_c {w : Nat} {x y h : Int} {I J : Itv} (hx : AV.mem x (some I))
+    (hy : AV.mem y (some J))
+    (hc : 0 ≤ I.lo ∧ 0 ≤ J.lo ∧ J.hi < (w : Int) ∧ I.hi < pw w ∧
+      I.hi * pw J.hi.toNat < pw w) :
+    AV.mem (AOp.shl.f w x y h) (some ⟨I.lo * pw J.lo.toNat, I.hi * pw J.hi.toNat⟩) := by
+  obtain ⟨hx1, hx2⟩ := hx
+  obtain ⟨hy1, hy2⟩ := hy
+  obtain ⟨hI0, hJ0, hJw, hIw, hmul⟩ := hc
+  have ha : canonU w x = x := canonU_eq (by omega) (by omega)
+  have hltw : y < (w : Int) := by omega
+  have hw_pw : (w : Int) < pw w := nat_lt_pw_self w
+  have hb : canonU w y = y := canonU_eq (by omega) (by omega)
+  simp only [AOp.f, ha, hb, hltw, ite_true, AV.mem]
+  have hp_lo : pw J.lo.toNat ≤ pw y.toNat := pw_mono (by omega)
+  have hp_hi : pw y.toNat ≤ pw J.hi.toNat := pw_mono (by omega)
+  have hp0 : (0 : Int) ≤ pw y.toNat := Int.le_of_lt (pw_pos _)
+  have hp_lo0 : (0 : Int) ≤ pw J.lo.toNat := Int.le_of_lt (pw_pos _)
+  have hlo : I.lo * pw J.lo.toNat ≤ x * pw y.toNat :=
+    Int.mul_le_mul hx1 hp_lo hp_lo0 (by omega)
+  have hhi : x * pw y.toNat ≤ I.hi * pw J.hi.toNat :=
+    Int.mul_le_mul hx2 hp_hi hp0 (by omega)
+  have hpow : (2 : Int) ^ y.toNat = pw y.toNat := rfl
+  rw [hpow, canonU_eq (Int.mul_nonneg (by omega) hp0) (by omega)]
+  exact ⟨hlo, hhi⟩
+
 theorem aav_mem (op : AOp) (w : Nat) {x y : Int} {a b : AV} (h : Int) (hx : AV.mem x a)
     (hy : AV.mem y b) : AV.mem (op.f w x y h) (aav op w a b) := by
   have base := aop_base op w x y h
@@ -297,6 +340,7 @@ theorem aav_mem (op : AOp) (w : Nat) {x y : Int} {a b : AV} (h : Int) (hx : AV.m
     | exact (uminmax_c hx hy (by assumption)).2
     | exact (sminmax_c hx hy (by assumption)).1
     | exact (sminmax_c hx hy (by assumption)).2
+    | exact shl_c hx hy (by assumption)
 
 /-! ### Conditions -/
 
@@ -664,11 +708,17 @@ theorem inv_sound {p : Prog} {inv : Array AS} (hc : checkProg p inv = true) {s :
 /-! ### Exact anchored operations -/
 
 /-- When an anchored operation computes its exact value: its operands are read without a wrap
-(in the range of the operation's reading) and the operation itself cannot wrap (`shl` by a
-variable amount always may; `sdiv`, `srem` and `ashr` only on non-negative operands). -/
+(in the range of the operation's reading) and the operation itself cannot wrap (`shl` when both
+operands are non-negative, the shift amount is below `w`, and `I.hi * 2^J.hi < 2^w`; `sdiv`, `srem`
+and `ashr` only on non-negative operands). -/
 def anchFits (op : AOp) (w : Nat) (X Y : AV) : Bool :=
   match op with
-  | .shl => false
+  | .shl =>
+    match X, Y with
+    | some I, some J =>
+      decide (0 ≤ I.lo) && decide (0 ≤ J.lo) && decide (J.hi < (w : Int)) &&
+        decide (I.hi < pw w) && decide (I.hi * pw J.hi.toNat < pw w)
+    | _, _ => false
   | .smin | .smax => fitsS w X && fitsS w Y
   | .ashr | .sdiv | .srem => decide (0 < w) && fitsU (w - 1) X && fitsU (w - 1) Y
   | _ => fitsU w X && fitsU w Y
@@ -698,7 +748,30 @@ theorem nat_lt_pw {w : Nat} {x : Int} (h0 : 0 ≤ x) (h1 : x < pw w) : x.toNat <
 theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w X Y = true)
     (hx : AV.mem x X) (hy : AV.mem y Y) : op.f w x y h = op.fx w x y h := by
   cases op with
-  | shl => simp [anchFits] at hf
+  | shl =>
+    cases X with
+    | none => simp [anchFits] at hf
+    | some I =>
+      cases Y with
+      | none => simp [anchFits] at hf
+      | some J =>
+        simp only [anchFits, Bool.and_eq_true, decide_eq_true_eq] at hf
+        obtain ⟨⟨⟨⟨hI0, hJ0⟩, hJw⟩, hIw⟩, hmul⟩ := hf
+        obtain ⟨hx1, hx2⟩ := hx
+        obtain ⟨hy1, hy2⟩ := hy
+        have ha : canonU w x = x := canonU_eq (by omega) (by omega)
+        have hltw : y < (w : Int) := by omega
+        have hw_pw : (w : Int) < pw w := nat_lt_pw_self w
+        have hb : canonU w y = y := canonU_eq (by omega) (by omega)
+        have hp_hi : pw y.toNat ≤ pw J.hi.toNat := pw_mono (by omega)
+        have hp0 : (0 : Int) ≤ pw y.toNat := Int.le_of_lt (pw_pos _)
+        have hhi : x * pw y.toNat ≤ I.hi * pw J.hi.toNat :=
+          Int.mul_le_mul hx2 hp_hi hp0 (by omega)
+        have hy0 : 0 ≤ y := by omega
+        simp only [AOp.f, AOp.fx, ha, hb, hltw, hy0, and_self, ite_true]
+        have hpow : (2 : Int) ^ y.toNat = pw y.toNat := rfl
+        rw [hpow]
+        exact canonU_eq (Int.mul_nonneg (by omega) hp0) (by omega)
   | udiv | urem | lshr | and | or | xor | umin | umax =>
     simp only [anchFits, Bool.and_eq_true] at hf
     have rx := fitsU_range hf.1 hx

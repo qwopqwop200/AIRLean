@@ -131,4 +131,75 @@ theorem urem_twoPow {w : Nat} (u : BitVec w) (j : Nat) (hj : j < w) :
     Nat.mod_eq_of_lt (show 2 ^ j - 1 < 2 ^ w by have := Nat.two_pow_pos w; omega),
     Nat.and_two_pow_sub_one_eq_mod]
 
+theorem narrow_and {w k : Nat} (u v : BitVec w) (hu : u.toNat < 2 ^ k) (hv : v.toNat < 2 ^ k)
+    (hk : k ≤ w) : (u.setWidth k &&& v.setWidth k).setWidth w = u &&& v := by
+  apply ext_eq hk
+  rw [BitVec.toNat_and, BitVec.toNat_and, toNat_setWidth_of_lt u hu, toNat_setWidth_of_lt v hv]
+
+theorem narrow_or {w k : Nat} (u v : BitVec w) (hu : u.toNat < 2 ^ k) (hv : v.toNat < 2 ^ k)
+    (hk : k ≤ w) : (u.setWidth k ||| v.setWidth k).setWidth w = u ||| v := by
+  apply ext_eq hk
+  rw [BitVec.toNat_or, BitVec.toNat_or, toNat_setWidth_of_lt u hu, toNat_setWidth_of_lt v hv]
+
+theorem narrow_xor {w k : Nat} (u v : BitVec w) (hu : u.toNat < 2 ^ k) (hv : v.toNat < 2 ^ k)
+    (hk : k ≤ w) : (u.setWidth k ^^^ v.setWidth k).setWidth w = u ^^^ v := by
+  apply ext_eq hk
+  rw [BitVec.toNat_xor, BitVec.toNat_xor, toNat_setWidth_of_lt u hu, toNat_setWidth_of_lt v hv]
+
+theorem narrow_lshr {w k : Nat} (u : BitVec w) (c : Nat) (hu : u.toNat < 2 ^ k) (hk : k ≤ w) :
+    (u.setWidth k >>> c).setWidth w = u >>> c := by
+  apply ext_eq hk
+  rw [BitVec.toNat_ushiftRight, BitVec.toNat_ushiftRight, toNat_setWidth_of_lt u hu]
+
+theorem narrow_sub {w k : Nat} (u v : BitVec w) (hu : u.toNat < 2 ^ k) (hv : v.toNat < 2 ^ k)
+    (hvu : v.toNat ≤ u.toNat) (hk : k ≤ w) :
+    (u.setWidth k - v.setWidth k).setWidth w = u - v := by
+  have hw : 2 ^ k ≤ 2 ^ w := pow_le_of_le hk
+  apply ext_eq hk
+  rw [BitVec.toNat_sub, BitVec.toNat_sub, toNat_setWidth_of_lt u hu, toNat_setWidth_of_lt v hv]
+  have h1 : (2 ^ k - v.toNat + u.toNat) % 2 ^ k = u.toNat - v.toNat := by
+    rw [show 2 ^ k - v.toNat + u.toNat = (u.toNat - v.toNat) + 2 ^ k by omega,
+      Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+  have h2 : (2 ^ w - v.toNat + u.toNat) % 2 ^ w = u.toNat - v.toNat := by
+    rw [show 2 ^ w - v.toNat + u.toNat = (u.toNat - v.toNat) + 2 ^ w by omega,
+      Nat.add_mod_right, Nat.mod_eq_of_lt (by omega)]
+  rw [h1, h2]
+
+theorem toInt_of_lt_half {w : Nat} (x : BitVec w) (hw : 0 < w) (hx : x.toNat < 2 ^ (w - 1)) :
+    x.toInt = (x.toNat : Int) := by
+  rw [BitVec.toInt_eq_toNat_cond]
+  have h2 : 2 * x.toNat < 2 ^ w := by
+    have : 2 ^ w = 2 * 2 ^ (w - 1) := by
+      cases w with
+      | zero => omega
+      | succ m => simp [Nat.pow_succ, Nat.mul_comm]
+    omega
+  simp [h2]
+
+theorem narrow_slt {w k : Nat} (u v : BitVec w) (hk0 : 0 < k) (hk : k ≤ w)
+    (hu : u.toNat < 2 ^ (k - 1)) (hv : v.toNat < 2 ^ (k - 1)) :
+    (u.setWidth k).slt (v.setWidth k) = u.slt v := by
+  have hpow : 2 ^ (k - 1) ≤ 2 ^ k := pow_le_of_le (by omega)
+  have hpowW : 2 ^ (k - 1) ≤ 2 ^ (w - 1) := pow_le_of_le (by omega)
+  have hu' : (u.setWidth k).toNat = u.toNat := toNat_setWidth_of_lt u (by omega)
+  have hv' : (v.setWidth k).toNat = v.toNat := toNat_setWidth_of_lt v (by omega)
+  simp only [BitVec.slt]
+  rw [toInt_of_lt_half (u.setWidth k) hk0 (by omega),
+      toInt_of_lt_half (v.setWidth k) hk0 (by omega),
+      toInt_of_lt_half u (by omega) (by omega),
+      toInt_of_lt_half v (by omega) (by omega), hu', hv']
+
+theorem narrow_sle {w k : Nat} (u v : BitVec w) (hk0 : 0 < k) (hk : k ≤ w)
+    (hu : u.toNat < 2 ^ (k - 1)) (hv : v.toNat < 2 ^ (k - 1)) :
+    (u.setWidth k).sle (v.setWidth k) = u.sle v := by
+  have hpow : 2 ^ (k - 1) ≤ 2 ^ k := pow_le_of_le (by omega)
+  have hpowW : 2 ^ (k - 1) ≤ 2 ^ (w - 1) := pow_le_of_le (by omega)
+  have hu' : (u.setWidth k).toNat = u.toNat := toNat_setWidth_of_lt u (by omega)
+  have hv' : (v.setWidth k).toNat = v.toNat := toNat_setWidth_of_lt v (by omega)
+  simp only [BitVec.sle]
+  rw [toInt_of_lt_half (u.setWidth k) hk0 (by omega),
+      toInt_of_lt_half (v.setWidth k) hk0 (by omega),
+      toInt_of_lt_half u (by omega) (by omega),
+      toInt_of_lt_half v (by omega) (by omega), hu', hv']
+
 end AIRLean.Symb.Narrow
