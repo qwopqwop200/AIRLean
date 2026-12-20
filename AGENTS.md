@@ -68,8 +68,8 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - Never commit or push directly to `main`. Always work on a dedicated branch and open a pull
   request.
 - Every pull request must pass all required CI checks (`Checks, recorder & fuzzer (no GPU)` and
-  the `Tests` matrix for Python 3.11/3.13 × `core-symb`/`lean-sem`) and be up to date with
-  `main` before merging. `main` is protected by a repository ruleset with no bypass.
+  `Tests (py3.13)`) and be up to date with `main` before merging. `main` is protected by a
+  repository ruleset with no bypass.
 
 **False positives**
 - Fix a false-positive pattern in the evaluator or the Lean verdict rules, never by filtering a
@@ -105,6 +105,4 @@ and `scripts/gpu_gate.sh` when a change touches recording, replay, the GPU runne
 - Python 3.11+, standard library, numpy, and `pyobjc-framework-Metal` in the core; ruff line
   length 120 (`uv lock --check` must pass after dependency edits). Scripts keep their work under
   `if __name__ == "__main__":` because the analyser uses spawn-based process pools.
-- Adding a new test subdirectory under `tests/` requires adding it to the `shard` matrix in
-  `.github/workflows/ci.yml` (`tests/cli/test_prepublish_audit.py` enforces this).
 - Changes to `airlean/record/interpose.m` must pass `scripts/sanitize_recorder.sh`.
