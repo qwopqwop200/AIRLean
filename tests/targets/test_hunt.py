@@ -166,6 +166,7 @@ def _ledger(tmp_path, monkeypatch):
         "| Z1 | MLX 1.0 | wrong ([triage](triage/z1-fake/)) |\n| Z2 | MLX 1.0 | no repro |\n"
         "| Z3 | PyTorch 2.15 | other library |\n")
     monkeypatch.setattr(versions, "REPO", root)
+    monkeypatch.setenv("AIRLEAN_BUGS_REPO", str(root / "triage"))
     monkeypatch.setattr(versions, "bug_rows", lambda path=root / "BUGS.md", f=versions.bug_rows: f(path))
 
 
