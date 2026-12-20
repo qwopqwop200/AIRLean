@@ -89,6 +89,15 @@ def test_ordering_canary(monkeypatch):
     assert [m.split(" (")[0] for m in canary.ordering_checks()] == ["the ordering canary"]
 
 
+@pytest.mark.toolchain
+def test_stageb_canary(monkeypatch):
+    """The real Stage B canary finds DEFINITE oob-write on canary_oob and nothing on canary_inb."""
+    assert canary.stageb_failures() == []
+    monkeypatch.setenv(canary.BREAK_ENV, "stageb")
+    msgs = canary.stageb_failures()
+    assert len(msgs) == 1 and "Stage B evaluator canary" in msgs[0]
+
+
 # ---------------------------------------------------------------- GPU
 
 @pytest.mark.gpu
@@ -96,7 +105,7 @@ def test_validation_canary_fires_and_break_is_caught(monkeypatch):
     assert canary.validation_failures() == []
     monkeypatch.setenv(canary.BREAK_ENV, "validation")
     msgs = canary.validation_failures()
-    assert len(msgs) == 3 and all("was not CONFIRMED (replay status ok)" in m for m in msgs), msgs
+    assert len(msgs) == 4 and all("was not CONFIRMED (replay status ok)" in m for m in msgs), msgs
 
 
 @pytest.mark.gpu

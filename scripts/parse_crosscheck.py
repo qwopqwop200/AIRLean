@@ -198,6 +198,31 @@ def _const_mismatch_json(arg: dict, theirs) -> bool:
     return False
 
 
+_CHECKED_FLAGS = {"nsw", "nuw", "exact", "inbounds", "nnan", "ninf", "nsz", "arcp", "contract", "afn", "reassoc", "fast"}
+
+
+def _llvm_instr_flags_and_pred(li) -> tuple[set[str], str | None]:
+    """Extract flags and icmp/fcmp predicate from a live llvmlite instruction string."""
+    if isinstance(li, _FrozenInstr):
+        return set(), None
+    txt = str(li).strip()
+    if "=" in txt:
+        txt = txt.split("=", 1)[1].strip()
+    toks = txt.split()
+    if not toks:
+        return set(), None
+    op = toks[0]
+    flags: set[str] = set()
+    pred: str | None = None
+    idx = 1
+    while idx < len(toks) and toks[idx] in _CHECKED_FLAGS:
+        flags.add(toks[idx])
+        idx += 1
+    if op in ("icmp", "fcmp") and idx < len(toks):
+        pred = toks[idx]
+    return flags, pred
+
+
 def compare_lean_module(lean_doc: dict, lm) -> tuple[list, int, int]:
     """Compare one `airparse --json` document directly against llvmlite's module `lm`:
     (mismatches, functions compared, scalar constant operands compared)."""
@@ -229,6 +254,15 @@ def compare_lean_module(lean_doc: dict, lm) -> tuple[list, int, int]:
         for li, mi in zip(linstrs, minstrs):
             if mi["op"] not in _SAME_ORDER:
                 continue
+            lflags, lpred = _llvm_instr_flags_and_pred(li)
+            if lpred is not None and mi.get("pred") is not None and mi["pred"] != lpred:
+                bad.append((name, mi["line"], "predicate", mi["pred"], lpred))
+                break
+            if not isinstance(li, _FrozenInstr) and "flags" in mi:
+                mflags = set(mi["flags"]) & _CHECKED_FLAGS
+                if mflags != lflags:
+                    bad.append((name, mi["line"], "flags", sorted(mflags), sorted(lflags)))
+                    break
             lops = list(li.operands)
             margs = mi["args"]
             if len(lops) != len(margs):
@@ -241,6 +275,34 @@ def compare_lean_module(lean_doc: dict, lm) -> tuple[list, int, int]:
                         bad.append((name, mi["line"], "constant", a, str(lo)))
                         break
     return bad, n_fn, nconst
+
+
+def external_print_roundtrip(ll_path: Path, exe: Path | None = None) -> tuple[bool, str]:
+    """Pipe `airparse --print` through `metal-as` and `metal-opt -S` to verify printed AIR
+    is accepted externally by Apple's Metal assembler/verifier."""
+    import tempfile
+
+    from airlean.air.compile import CompileError, _run
+
+    bin_path = exe or (leanexe.BIN / "airparse")
+    if not bin_path.exists():
+        return False, f"airparse not found at {bin_path}"
+    pr = subprocess.run([str(bin_path), "--print"], input=f"{ll_path}\n", capture_output=True, text=True)
+    if pr.returncode != 0 or not pr.stdout.strip():
+        return False, f"airparse --print failed: {pr.stderr[-300:]}"
+    with tempfile.TemporaryDirectory(prefix="airlean-print-rt-") as td:
+        p_ll = Path(td) / "printed.ll"
+        p_bc = Path(td) / "printed.bc"
+        p_ll.write_text(pr.stdout, encoding="utf-8")
+        try:
+            _run("metal-as", [str(p_ll), "-o", str(p_bc)])
+        except CompileError as e:
+            return False, f"metal-as rejected printed AIR: {(getattr(e, 'stderr', '') or str(e))[-300:]}"
+        try:
+            _run("metal-opt", ["-S", str(p_bc), "-o", "-"])
+        except CompileError as e:
+            return False, f"metal-opt rejected printed AIR: {(getattr(e, 'stderr', '') or str(e))[-300:]}"
+    return True, "ok"
 
 
 def parse_with_airparse(files: list[str], exe: Path | None = None) -> dict[str, dict]:

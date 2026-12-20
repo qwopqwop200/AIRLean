@@ -1,6 +1,7 @@
 import AIRLean.IR.Parse
 import AIRLean.IR.Kernel
 import AIRLean.IR.Print
+import AIRLean.IR.WF
 import AIRLean.IR.FromJson
 import AIRLean.IR.ParseJson
 
@@ -82,16 +83,25 @@ def opSummary : Op → String × List Value
   | .cmpxchg ptr cmp new _ _ _ => ("cmpxchg", [ptr, cmp, new])
   | .fence _ => ("fence", [])
 
+def opPred : Op → Option String
+  | .icmp p _ _ => some (Dump.icmp p)
+  | .fcmp p _ _ => some (Dump.fcmp p)
+  | _ => none
+
 def moduleJson (m : Module) : Lean.Json :=
   let fns := m.functions.filter (!·.blocks.isEmpty) |>.map fun f =>
     let blks := f.blocks.map fun b =>
       let ins := b.instrs.map fun i =>
         let (op, args) := opSummary i.op
-        Lean.Json.mkObj [
+        let fields := [
           ("line", .num i.line),
           ("op", .str op),
-          ("args", .arr (args.map valSummary).toArray)
-        ]
+          ("args", .arr (args.map valSummary).toArray),
+          ("flags", .arr (i.flags.map .str).toArray)
+        ] ++ match opPred i.op with
+          | some p => [("pred", .str p)]
+          | none => []
+        Lean.Json.mkObj fields
       Lean.Json.mkObj [("label", .str b.label), ("instrs", .arr ins)]
     Lean.Json.mkObj [("name", .str f.name), ("blocks", .arr blks)]
   Lean.Json.mkObj [("ok", .bool true), ("functions", .arr fns.toArray)]
@@ -134,6 +144,8 @@ def main (args : List String) : IO UInt32 := do
     return 0
   let count := args.contains "--count"
   let rt := args.contains "--roundtrip"
+  let doPrint := args.contains "--print"
+  let doWf := args.contains "--wf"
   let stdin ← IO.getStdin
   let out ← IO.getStdout
   repeat
@@ -146,6 +158,14 @@ def main (args : List String) : IO UInt32 := do
         | [file, k], true => pure (Kernel.parseKernel (← IO.FS.readBinFile file) k)
         | _, _ => pure (Parse.parseModule (← IO.FS.readBinFile path))
       catch e => pure (.error ⟨0, s!"cannot read: {e}"⟩)
+    if doPrint then
+      match r with
+      | .ok m => Print.module m fun ls => ls.forM out.putStrLn
+      | .error e =>
+        IO.eprintln s!"{path} error {e.line}: {e.msg}"
+        return 1
+      out.flush
+      continue
     if count then
       match r with
       | .ok m =>
@@ -156,7 +176,11 @@ def main (args : List String) : IO UInt32 := do
       out.putStrLn s!"== {path}"
       match r with
       | .ok m =>
-        if rt then out.putStrLn (roundtrip m) else Dump.module m fun ls => ls.forM out.putStrLn
+        if doWf then
+          let errs := WF.wfModule m
+          if errs.isEmpty then out.putStrLn "wf ok" else errs.forM out.putStrLn
+        else if rt then out.putStrLn (roundtrip m)
+        else Dump.module m fun ls => ls.forM out.putStrLn
         if args.contains "--kernel" then out.putStrLn s!"ptrtoint_const {Kernel.ptrtointConst m}"
       | .error e => out.putStrLn s!"error {e.line}: {e.msg}"
       out.putStrLn "== end"

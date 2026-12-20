@@ -952,13 +952,20 @@ def cmd_kernel(a) -> int:
             workers=a.workers,
             sem_time_limit=a.sem_time_limit,
         )
-        doc = {"schema": "airlean-kernel-batch", "schema_version": 1, "results": res}
-        write_json(a.json or "-", doc, stream=getattr(a, "json_to", None) if a.json == "-" else sys.stdout, indent=1)
         codes = {r["exit_code"] for r in res}
+        rc = OK
         for code in (FINDINGS, TOOL, USAGE, UNTRUSTED):
             if code in codes:
-                return code
-        return OK
+                rc = code
+                break
+        want_v1 = bool(getattr(a, "findings_v1", False))
+        fdoc = kernel.batch_to_findings_doc(res, exit_code=rc, no_gpu=a.no_gpu) if (want_v1 or a.format) else None
+        if fdoc is not None and a.format:
+            write_formats(fdoc, a)
+        doc = fdoc if want_v1 else {"schema": "airlean-kernel-batch", "schema_version": 1, "results": res}
+        if a.json or not a.format:
+            write_json(a.json or "-", doc, stream=getattr(a, "json_to", None) if a.json == "-" else sys.stdout, indent=1)
+        return rc
     if getattr(a, "list_kernels", False):
         sp = kernel.load_spec(a.spec) if a.spec else {}
         fp = a.file or sp.get("file")

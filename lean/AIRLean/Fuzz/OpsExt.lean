@@ -1669,6 +1669,294 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
     let dev := res.foldl (fun m p => max m p.2) 0
     extJudgeC r boxes (Bounds.pertBound (f.ulp mag) u32_ mag dev + Bounds.complexExtra u32_ mag (f.ulp mag) + pow2 (-40) * mag + f.tau)
 
+/-! ## Fused elementwise DAG interval evaluator (`kDag`, `airlean/fuzz/fused_dag.py`) -/
+
+def ivAbs (I : Iv) : Iv :=
+  if I.lo ≤ 0 ∧ 0 ≤ I.hi then ⟨0, max (-I.lo) I.hi⟩
+  else if I.hi < 0 then ⟨-I.hi, -I.lo⟩
+  else I
+
+theorem ivAbs_mem {I : Iv} {a : Rat} (ha : I.Mem a) : (ivAbs I).Mem (ab a) := by
+  obtain ⟨h1, h2⟩ := ha
+  unfold ivAbs ab
+  split
+  · rename_i h0
+    split <;> exact ⟨by grind, by grind⟩
+  · split
+    · rename_i _ hneg
+      split <;> exact ⟨by grind, by grind⟩
+    · split <;> exact ⟨by grind, by grind⟩
+
+def ivMax (I J : Iv) : Iv := ⟨max I.lo J.lo, max I.hi J.hi⟩
+def ivMin (I J : Iv) : Iv := ⟨min I.lo J.lo, min I.hi J.hi⟩
+
+theorem ivMax_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) :
+    (ivMax I J).Mem (max a b) := by
+  obtain ⟨h1, h2⟩ := ha; obtain ⟨h3, h4⟩ := hb
+  exact ⟨by simp only [ivMax]; grind, by simp only [ivMax]; grind⟩
+
+theorem ivMin_mem {I J : Iv} {a b : Rat} (ha : I.Mem a) (hb : J.Mem b) :
+    (ivMin I J).Mem (min a b) := by
+  obtain ⟨h1, h2⟩ := ha; obtain ⟨h3, h4⟩ := hb
+  exact ⟨by simp only [ivMin]; grind, by simp only [ivMin]; grind⟩
+
+/-- Sound interval enclosure of `where(c > 0, a, b)`. When `c` straddles `0`, takes the hull of
+`A` and `B` so no boundary rounding can produce a false positive. -/
+def ivWhereGt0 (C A B : Iv) : Iv :=
+  if 0 < C.lo then A
+  else if C.hi ≤ 0 then B
+  else ⟨min A.lo B.lo, max A.hi B.hi⟩
+
+theorem ivWhereGt0_mem {C A B : Iv} {c a b : Rat} (hc : C.Mem c) (ha : A.Mem a) (hb : B.Mem b) :
+    (ivWhereGt0 C A B).Mem (if 0 < c then a else b) := by
+  obtain ⟨hc1, hc2⟩ := hc; obtain ⟨ha1, ha2⟩ := ha; obtain ⟨hb1, hb2⟩ := hb
+  unfold ivWhereGt0
+  split
+  · rename_i hpos
+    have hgt : 0 < c := by grind
+    simp only [hgt, ↓reduceIte]; exact ⟨ha1, ha2⟩
+  · split
+    · rename_i _ hle
+      have hng : ¬ 0 < c := by grind
+      simp only [hng, ↓reduceIte]; exact ⟨hb1, hb2⟩
+    · split <;> exact ⟨by grind, by grind⟩
+
+def ivWiden (I : Iv) (e : Rat) : Iv := ⟨I.lo - e, I.hi + e⟩
+
+theorem ivWiden_mem {I : Iv} {a e : Rat} (ha : I.Mem a) (he : 0 ≤ e) :
+    (ivWiden I e).Mem a := by
+  obtain ⟨h1, h2⟩ := ha
+  exact ⟨by simp only [ivWiden]; grind, by simp only [ivWiden]; grind⟩
+
+/-- Exact consecutive integer representability limit `2^p` for format `f`. -/
+def Fmt.exactIntLimit (f : Fmt) : Rat := pow2 (f.p : Int)
+
+/-- One node of a fused elementwise DAG (`fused_dag.ALL_OPS`, 11 ops only; no transcendentals). -/
+structure DagNode where
+  op : String
+  args : Array Nat
+  deriving Repr
+
+/-- Parse semicolon-separated `op:i0[:i1[:i2]]` node specifications. -/
+def parseDag (s : String) : M (Array DagNode) := do
+  if s.isEmpty then return #[]
+  let parts := s.splitOn ";"
+  let mut out : Array DagNode := #[]
+  for part in parts do
+    match part.splitOn ":" with
+    | op :: rest =>
+      let args ← rest.toArray.mapM fun tok => do
+        let i ← parseInt tok
+        if i < 0 then throw s!"negative dag arg {tok}"
+        return i.toNat
+      out := out.push ⟨op, args⟩
+    | [] => throw "empty dag node"
+  return out
+
+/-- Sound exact interval for one of the 11 `ALL_OPS` applied to interval operands `vals`. -/
+def evalDagNodeRaw (vals : Array Iv) (nd : DagNode) : M Iv := do
+  let arg (k : Nat) : M Iv := do
+    let some idx := nd.args[k]? | throw s!"missing arg {k} for {nd.op}"
+    let some v := vals[idx]? | throw s!"dag arg {idx} out of range for {nd.op}"
+    return v
+  match nd.op with
+  | "abs" => return ivAbs (← arg 0)
+  | "neg" => return (← arg 0).neg
+  | "floor" =>
+    let I ← arg 0
+    return ⟨(I.lo.floor : Rat), (I.hi.floor : Rat)⟩
+  | "ceil" =>
+    let I ← arg 0
+    return ⟨(I.lo.ceil : Rat), (I.hi.ceil : Rat)⟩
+  | "sqrt_pos" =>
+    let I := (ivAbs (← arg 0)).plus (Iv.pt 1)
+    let loIv ← extOpt "sqrt_pos lo" (sqrtEncl prec I.lo)
+    let hiIv ← extOpt "sqrt_pos hi" (sqrtEncl prec I.hi)
+    return ⟨loIv.lo, hiIv.hi⟩
+  | "add" => return (← arg 0).plus (← arg 1)
+  | "sub" => return (← arg 0).sub (← arg 1)
+  | "mul" => return ivMul (← arg 0) (← arg 1)
+  | "maximum" => return ivMax (← arg 0) (← arg 1)
+  | "minimum" => return ivMin (← arg 0) (← arg 1)
+  | "where_gt0" => return ivWhereGt0 (← arg 0) (← arg 1) (← arg 2)
+  | op => throw s!"unsupported dag op {op}"
+
+/-- Conservative per-node rounding slack for `f` (zero for exact ops in `exactInt` mode;
+2 ulp + `f.tau` for arithmetic/sqrt ops in float mode to soundly cover FMA contraction and FTZ). -/
+def dagNodeSlack (f : Fmt) (exactInt : Bool) (op : String) (I : Iv) : Rat :=
+  if exactInt then 0
+  else match op with
+    | "abs" | "neg" | "floor" | "ceil" | "maximum" | "minimum" | "where_gt0" => f.tau
+    | _ => 2 * f.ulp I.mag + f.tau
+
+/-- Soundness of the exact-arithmetic step for the 8 core algebraic/order DAG ops. -/
+theorem evalDagNodeRaw_alg_mem {vals : Array Iv} {reals : Array Rat} {nd : DagNode} {I : Iv}
+    (hvals : ∀ k, (h : k < vals.size) → ∃ r, reals[k]? = some r ∧ vals[k].Mem r)
+    (hok : evalDagNodeRaw vals nd = .ok I) :
+    match nd.op with
+    | "abs" => ∀ i0 r0, nd.args[0]? = some i0 → reals[i0]? = some r0 → I.Mem (ab r0)
+    | "neg" => ∀ i0 r0, nd.args[0]? = some i0 → reals[i0]? = some r0 → I.Mem (-r0)
+    | "add" => ∀ i0 i1 r0 r1, nd.args[0]? = some i0 → nd.args[1]? = some i1 →
+        reals[i0]? = some r0 → reals[i1]? = some r1 → I.Mem (r0 + r1)
+    | "sub" => ∀ i0 i1 r0 r1, nd.args[0]? = some i0 → nd.args[1]? = some i1 →
+        reals[i0]? = some r0 → reals[i1]? = some r1 → I.Mem (r0 - r1)
+    | "mul" => ∀ i0 i1 r0 r1, nd.args[0]? = some i0 → nd.args[1]? = some i1 →
+        reals[i0]? = some r0 → reals[i1]? = some r1 → I.Mem (r0 * r1)
+    | "maximum" => ∀ i0 i1 r0 r1, nd.args[0]? = some i0 → nd.args[1]? = some i1 →
+        reals[i0]? = some r0 → reals[i1]? = some r1 → I.Mem (max r0 r1)
+    | "minimum" => ∀ i0 i1 r0 r1, nd.args[0]? = some i0 → nd.args[1]? = some i1 →
+        reals[i0]? = some r0 → reals[i1]? = some r1 → I.Mem (min r0 r1)
+    | "where_gt0" => ∀ i0 i1 i2 r0 r1 r2, nd.args[0]? = some i0 → nd.args[1]? = some i1 →
+        nd.args[2]? = some i2 → reals[i0]? = some r0 → reals[i1]? = some r1 →
+        reals[i2]? = some r2 → I.Mem (if 0 < r0 then r1 else r2)
+    | _ => True := by
+  have lookupMem : ∀ {idx : Nat} {v : Iv} {r : Rat},
+      vals[idx]? = some v → reals[idx]? = some r → v.Mem r := by
+    intro idx v r hv hr
+    have hlt : idx < vals.size := by
+      cases h : decide (idx < vals.size) with
+      | true => exact decide_eq_true_eq.mp h
+      | false =>
+        have hge : vals.size ≤ idx := Nat.le_of_not_lt (decide_eq_false_iff_not.mp h)
+        rw [Array.getElem?_eq_none hge] at hv; cases hv
+    obtain ⟨r', hr', hm⟩ := hvals idx hlt
+    rw [hr] at hr'; cases hr'
+    rw [Array.getElem?_eq_getElem hlt] at hv; cases hv
+    exact hm
+  unfold evalDagNodeRaw at hok
+  dsimp only at hok
+  split
+  · rename_i hop
+    intro i0 r0 ha0 hr0
+    simp only [hop, ha0] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      simp only [hv0, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+      subst hok; exact ivAbs_mem (lookupMem hv0 hr0)
+  · rename_i hop
+    intro i0 r0 ha0 hr0
+    simp only [hop, ha0] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      simp only [hv0, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+      subst hok; exact ivNeg_mem (lookupMem hv0 hr0)
+  · rename_i hop
+    intro i0 i1 r0 r1 ha0 ha1 hr0 hr1
+    simp only [hop, ha0, ha1] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      cases hv1 : vals[i1]? with
+      | none => simp [hv0, hv1, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+      | some v1 =>
+        simp only [hv0, hv1, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+        subst hok; exact ivPlus_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
+  · rename_i hop
+    intro i0 i1 r0 r1 ha0 ha1 hr0 hr1
+    simp only [hop, ha0, ha1] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      cases hv1 : vals[i1]? with
+      | none => simp [hv0, hv1, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+      | some v1 =>
+        simp only [hv0, hv1, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+        subst hok; exact ivSub_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
+  · rename_i hop
+    intro i0 i1 r0 r1 ha0 ha1 hr0 hr1
+    simp only [hop, ha0, ha1] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      cases hv1 : vals[i1]? with
+      | none => simp [hv0, hv1, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+      | some v1 =>
+        simp only [hv0, hv1, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+        subst hok; exact ivMul_mem_aux (lookupMem hv0 hr0) (lookupMem hv1 hr1)
+  · rename_i hop
+    intro i0 i1 r0 r1 ha0 ha1 hr0 hr1
+    simp only [hop, ha0, ha1] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      cases hv1 : vals[i1]? with
+      | none => simp [hv0, hv1, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+      | some v1 =>
+        simp only [hv0, hv1, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+        subst hok; exact ivMax_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
+  · rename_i hop
+    intro i0 i1 r0 r1 ha0 ha1 hr0 hr1
+    simp only [hop, ha0, ha1] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      cases hv1 : vals[i1]? with
+      | none => simp [hv0, hv1, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+      | some v1 =>
+        simp only [hv0, hv1, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+        subst hok; exact ivMin_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1)
+  · rename_i hop
+    intro i0 i1 i2 r0 r1 r2 ha0 ha1 ha2 hr0 hr1 hr2
+    simp only [hop, ha0, ha1, ha2] at hok
+    cases hv0 : vals[i0]? with
+    | none => simp [hv0, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+    | some v0 =>
+      cases hv1 : vals[i1]? with
+      | none => simp [hv0, hv1, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+      | some v1 =>
+        cases hv2 : vals[i2]? with
+        | none => simp [hv0, hv1, hv2, pure, Except.pure, bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hok
+        | some v2 =>
+          simp only [hv0, hv1, hv2, bind, Except.bind, pure, Except.pure, Except.ok.injEq] at hok
+          subst hok; exact ivWhereGt0_mem (lookupMem hv0 hr0) (lookupMem hv1 hr1) (lookupMem hv2 hr2)
+  · trivial
+
+/-- Evaluate a fused elementwise DAG over finite inputs `xs` into a sound `Model` for output
+index `outIdx`, reusing `viaModel` and `judge_num_sound`. Rejects overflow or exact-int range
+exceedances as `unchecked` (never a false positive). -/
+def kDagModel (r : Req) (f : Fmt) : M Model := do
+  let xs ← r.nums "x"
+  let nodes ← parseDag (← r.str "dag")
+  let outI ← r.int "out"
+  if outI < 0 then throw "negative output index"
+  let outIdx := outI.toNat
+  let exactInt := (r.kv.getD "exact" "0") == "1"
+  let lim := f.exactIntLimit
+  let evalOne (inp : Array Rat) : M Iv := do
+    if exactInt then
+      for v in inp do
+        if v.den != 1 || lim < ab v then throw "exact-int input outside format exact integer range"
+    let mut vals : Array Iv := inp.map Iv.pt
+    for nd in nodes do
+      if exactInt && (nd.op == "sqrt_pos" || nd.op == "mul") then
+        throw s!"non-exact-int op {nd.op} in exact_int mode"
+      let raw ← evalDagNodeRaw vals nd
+      if exactInt then
+        if raw.lo != raw.hi || raw.lo.den != 1 || lim < ab raw.lo then
+          throw "exact-int intermediate outside format exact integer range"
+        vals := vals.push raw
+      else
+        let slack := dagNodeSlack f false nd.op raw
+        let w := ivWiden raw slack
+        if f.mx < w.mag then throw "fused dag intermediate may overflow"
+        vals := vals.push w
+    match vals[outIdx]? with
+    | some iv => pure iv
+    | none => throw "dag output index out of range"
+  let variants := extVariants f xs
+  let encl ← variants.mapM evalOne
+  let mag := encl.foldl (fun m I => max m I.mag) 0
+  let B := if exactInt then 0 else f.ulp mag + f.tau
+  if f.mx < mag + B then throw "fused dag output may overflow"
+  let refTol := if exactInt then 0 else max (B / 16) (pow2 (-40) * max 1 mag)
+  return ⟨encl, B, true, f.mx, refTol⟩
+
+/-- Top-level `fuzzcheck` entry for `mlx.fused_dag` and `torch.fused_dag`. -/
+def kDag (r : Req) : M Outcome :=
+  viaModel r (kDagModel r ·)
+
 /-! ## Top-level extended dispatcher (`checkExt`) -/
 
 def checkExt (r : Req) : M Outcome := do
@@ -1702,9 +1990,10 @@ def checkExt (r : Req) : M Outcome := do
     | "var" => kVarStd r false
     | "std" => kVarStd r true
     | "norm" => kNorm r
-    -- Compiled graphs
+    -- Compiled graphs & fused DAGs
     | "cg_fma_where" | "cg_poly" | "cg_minmax" | "cg_cast" | "cg_square_div" =>
       kCompiled r name
+    | "fused_dag" => kDag r
     -- Shape, cast, quant, pooling, conv transpose
     | "kron" | "outer" => kKronOuter r
     | "astype" => kAstype r

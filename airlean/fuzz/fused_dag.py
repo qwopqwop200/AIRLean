@@ -108,19 +108,99 @@ def generate_dag(seed: int, *, n_inputs: int = 3, n_nodes: int = 8, n_outputs: i
     )
 
 
+EXACT_INT_LIMITS = {"bfloat16": 1 << 8, "float16": 1 << 11, "float32": 1 << 24}
+
+
 def make_inputs(dag: FusedDag, dtype: str = "float32", seed: int | None = None) -> list[np.ndarray]:
-    """Generate finite numpy inputs for `dag` (small integers when `dag.exact_int` is True)."""
+    """Generate finite numpy inputs for `dag` (bounded integers when `dag.exact_int` is True so
+    no add/sub chain over `len(dag.nodes)` can exceed the format's exact integer limit `2^p`)."""
     rng = np.random.default_rng(dag.seed + 1009 if seed is None else int(seed))
     np_dt = np.float16 if dtype == "float16" else np.float32
+    exact_lim = EXACT_INT_LIMITS.get(dtype, 1 << 8)
+    # Worst-case magnitude after `d` add/sub steps from inputs in [-m, m] is `m * 2^d`.
+    max_in = max(1, min(4, exact_lim // (1 << min(len(dag.nodes), 20))))
     out: list[np.ndarray] = []
     for sh in dag.input_shapes:
         if dag.exact_int:
-            # Small integers so +/-/abs/min/max over n_nodes stay well below 2^7 = 128 (bfloat16 exact)
-            arr = rng.integers(-4, 5, size=sh).astype(np_dt)
+            arr = rng.integers(-max_in, max_in + 1, size=sh).astype(np_dt)
         else:
             arr = (rng.uniform(-2.0, 2.0, size=sh)).astype(np_dt)
         out.append(arr)
     return out
+
+
+def encode_dag(dag: FusedDag) -> str:
+    """Serialize `dag.nodes` for Lean `fuzzcheck` `kDag` (`op:i0[:i1[:i2]];...`)."""
+    return ";".join(f"{nd.op}:" + ":".join(str(i) for i in nd.args) for nd in dag.nodes)
+
+
+def judge_dag_lean(
+    dag: FusedDag,
+    dtype: str,
+    xs_exact: list[np.ndarray],
+    outs_c: list[np.ndarray],
+    outs_e: list[np.ndarray],
+    refs: list[np.ndarray],
+    *,
+    lib: str = "mlx",
+) -> dict:
+    """Ask Lean `fuzzcheck` (`kDag`) to decide whether any compiled output element violates the
+    proved interval bound while the eager baseline stays within it. Python searches for candidate
+    worst-deviation elements; Lean makes the verdict decision (no Python `tol_mul` fallback)."""
+    from airlean.lean import fuzzwire
+
+    b_inputs = [np.broadcast_to(x, dag.shape) for x in xs_exact]
+    dag_str = encode_dag(dag)
+    reqs: list[str] = []
+    meta: list[tuple[int, tuple[int, ...], float, float, float]] = []
+    for k, (out_idx, ac, ae, r) in enumerate(zip(dag.outputs, outs_c, outs_e, refs)):
+        diff_c = np.abs(ac - r)
+        nonfin = ~np.isfinite(ac) & np.isfinite(r)
+        if np.any(nonfin):
+            flat_i = int(np.flatnonzero(nonfin)[0])
+        else:
+            score = np.where(np.isfinite(diff_c), diff_c, -1.0)
+            flat_i = int(np.argmax(score))
+            if float(score.flat[flat_i]) == 0.0:
+                continue
+        coord = tuple(int(c) for c in np.unravel_index(flat_i, dag.shape))
+        inp_hex = ",".join(fuzzwire.hx(float(bi[coord])) for bi in b_inputs)
+        g_val = float(ac[coord])
+        e_val = float(ae[coord])
+        r_val = float(r[coord])
+        rid = f"d{k}"
+        reqs.append(
+            f"id={rid} op={lib}.fused_dag dt={dtype} dag={dag_str} out={out_idx} "
+            f"exact={'1' if dag.exact_int else '0'} x={inp_hex} "
+            f"gpu={fuzzwire.hx(g_val)} cpu={fuzzwire.hx(e_val)} ref={fuzzwire.hx(r_val)}"
+        )
+        meta.append((k, coord, g_val, e_val, r_val))
+
+    if not reqs:
+        return {"status": "ok"}
+
+    ans = fuzzwire.run(reqs)
+    for (k, coord, g_val, e_val, r_val), row in zip(meta, ans):
+        if row["verdict"] == "confirmed":
+            eager_v = row.get("cpu", "unchecked")
+            return {
+                "status": "mismatch",
+                "exact": dag.exact_int,
+                "specials": False,
+                "fuzzcheck": row["verdict"],
+                "eager": eager_v,
+                "output_index": k,
+                "coord": list(coord),
+                "compiled": g_val,
+                "eager_val": e_val,
+                "ref": r_val,
+                "why": row.get("why", ""),
+                "detail": (
+                    f"out[{k}]@{coord} Lean kDag {row['verdict']} (eager={eager_v}): "
+                    f"compiled={g_val}, eager={e_val}, ref={r_val} ({row.get('why', '')})"
+                ),
+            }
+    return {"status": "ok"}
 
 
 def eval_numpy(dag: FusedDag, inputs: list[np.ndarray]) -> list[np.ndarray]:
@@ -255,24 +335,9 @@ def run_mlx_dag(dag: FusedDag, dtype: str = "float32") -> dict:
     mx.synchronize()
 
     refs = eval_numpy(dag, xs_exact)
-    eps = {"float32": 2.0 ** -23, "float16": 2.0 ** -10, "bfloat16": 2.0 ** -7}[dtype]
-    tol_mul = 0.0 if dag.exact_int else 16.0 * (len(dag.nodes) + 1)
-    for k, (gc, ge, r) in enumerate(zip(outs_c, outs_e, refs)):
-        ac = np.array(gc.astype(mx.float32), dtype=np.float64)
-        ae = np.array(ge.astype(mx.float32), dtype=np.float64)
-        if dag.exact_int:
-            if not np.array_equal(ac, r):
-                return {"status": "mismatch", "exact": True, "specials": False,
-                        "detail": f"out[{k}] exact-int mismatch: max_diff={float(np.max(np.abs(ac - r)))}"}
-        else:
-            tol = tol_mul * eps * np.maximum(np.abs(r), 1.0)
-            diff_c = np.abs(ac - r)
-            diff_e = np.abs(ae - r)
-            bad = (~np.isfinite(ac) & np.isfinite(r)) | ((diff_c > 10.0 * tol) & (diff_e <= tol))
-            if np.any(bad):
-                return {"status": "mismatch", "exact": False, "specials": False,
-                        "detail": f"out[{k}] compiled diverged: max_diff_c={float(np.max(diff_c))}, max_diff_e={float(np.max(diff_e))}"}
-    return {"status": "ok"}
+    acs = [np.array(gc.astype(mx.float32), dtype=np.float64) for gc in outs_c]
+    aes = [np.array(ge.astype(mx.float32), dtype=np.float64) for ge in outs_e]
+    return judge_dag_lean(dag, dtype, xs_exact, acs, aes, refs, lib="mlx")
 
 
 def run_torch_dag(dag: FusedDag, dtype: str = "float32", device: str = "mps") -> dict:
@@ -296,24 +361,9 @@ def run_torch_dag(dag: FusedDag, dtype: str = "float32", device: str = "mps") ->
         torch.mps.synchronize()
 
     refs = eval_numpy(dag, xs_exact)
-    eps = {"float32": 2.0 ** -23, "float16": 2.0 ** -10, "bfloat16": 2.0 ** -7}[dtype]
-    tol_mul = 0.0 if dag.exact_int else 16.0 * (len(dag.nodes) + 1)
-    for k, (gc, ge, r) in enumerate(zip(outs_c, outs_e, refs)):
-        ac = gc.float().cpu().numpy().astype(np.float64)
-        ae = ge.float().cpu().numpy().astype(np.float64)
-        if dag.exact_int:
-            if not np.array_equal(ac, r):
-                return {"status": "mismatch", "exact": True, "specials": False,
-                        "detail": f"out[{k}] exact-int mismatch: max_diff={float(np.max(np.abs(ac - r)))}"}
-        else:
-            tol = tol_mul * eps * np.maximum(np.abs(r), 1.0)
-            diff_c = np.abs(ac - r)
-            diff_e = np.abs(ae - r)
-            bad = (~np.isfinite(ac) & np.isfinite(r)) | ((diff_c > 10.0 * tol) & (diff_e <= tol))
-            if np.any(bad):
-                return {"status": "mismatch", "exact": False, "specials": False,
-                        "detail": f"out[{k}] compiled diverged: max_diff_c={float(np.max(diff_c))}, max_diff_e={float(np.max(diff_e))}"}
-    return {"status": "ok"}
+    acs = [gc.float().cpu().numpy().astype(np.float64) for gc in outs_c]
+    aes = [ge.float().cpu().numpy().astype(np.float64) for ge in outs_e]
+    return judge_dag_lean(dag, dtype, xs_exact, acs, aes, refs, lib="torch")
 
 
 def main(argv=None) -> int:

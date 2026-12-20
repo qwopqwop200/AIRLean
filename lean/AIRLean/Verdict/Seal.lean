@@ -109,7 +109,7 @@ def allowed (c : Claim) : List (String × String) :=
   | "overflow" => [("overflowcheck", "overflow")]
   | "observed" | "gpu-error" | "worker-crash" | "metamorphic" | "boundary-rows"
   | "large-stride" | "large-tensor" | "ggml" | "harness" | "call-order"
-  | "random-invariant" | "ggml-exact" => [("verdictcheck", "observed")]
+  | "random-invariant" | "ggml-exact" | "fused-dag" => [("verdictcheck", "observed")]
   | _ => []
 
 /-- Trace-level or non-kernel sources whose decider may legitimately omit a single kernel name. -/
@@ -117,7 +117,7 @@ def kernelOptional (source : String) : Bool :=
   ["api-lifetime", "api-concurrent", "hazard", "hazard-launch", "hazard-gpu-error",
    "hazard-host", "hazard-unwritten", "fuzz", "observed", "gpu-error", "worker-crash",
    "metamorphic", "boundary-rows", "large-stride", "large-tensor", "ggml", "harness",
-   "call-order", "random-invariant", "ggml-exact"].contains source
+   "call-order", "random-invariant", "ggml-exact", "fused-dag"].contains source
 
 /-- Deciders/sources that always know an AIR line and must never wildcard-match `line = none`. -/
 def lineRequired (decider source : String) : Bool :=

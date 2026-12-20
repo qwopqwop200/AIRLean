@@ -278,6 +278,54 @@ def gpu_replay(source, spec, result: dict, *, defines: Sequence[str] | None = No
     return "confirmed" if not diff else "differs: " + ", ".join(diff)
 
 
+def decode_buffer_hex(hex_str: str, ty: str, *, max_elems: int = 8) -> tuple[list, bool]:
+    """Decode little-endian `hex_str` into typed scalar values according to Metal/spec type `ty`.
+    Returns `(values, truncated)` where `values` is empty if `ty` is unknown or `hex_str` is invalid."""
+    import struct
+    try:
+        raw = bytes.fromhex(hex_str)
+    except ValueError:
+        return [], False
+    t = (ty or "").strip().lower()
+    if t in ("bf16", "bfloat", "bfloat16"):
+        n_all = len(raw) // 2
+        n = min(n_all, max_elems)
+        vals = [struct.unpack("<f", b"\x00\x00" + raw[2 * i:2 * i + 2])[0] for i in range(n)]
+        return vals, n_all > n
+    fmt_map = {
+        "f32": ("<f", 4), "float": ("<f", 4), "float32": ("<f", 4),
+        "f16": ("<e", 2), "half": ("<e", 2), "float16": ("<e", 2),
+        "f64": ("<d", 8), "double": ("<d", 8), "float64": ("<d", 8),
+        "i32": ("<i", 4), "int": ("<i", 4), "int32": ("<i", 4),
+        "u32": ("<I", 4), "uint": ("<I", 4), "uint32": ("<I", 4),
+        "i64": ("<q", 8), "long": ("<q", 8), "int64": ("<q", 8),
+        "u64": ("<Q", 8), "ulong": ("<Q", 8), "uint64": ("<Q", 8),
+        "i16": ("<h", 2), "short": ("<h", 2), "int16": ("<h", 2),
+        "u16": ("<H", 2), "ushort": ("<H", 2), "uint16": ("<H", 2),
+        "i8": ("<b", 1), "char": ("<b", 1), "int8": ("<b", 1),
+        "u8": ("<B", 1), "uchar": ("<B", 1), "uint8": ("<B", 1),
+        "bool": ("<?", 1),
+    }
+    spec = fmt_map.get(t)
+    if spec is None:
+        return [], False
+    fmt, sz = spec
+    n_all = len(raw) // sz
+    n = min(n_all, max_elems)
+    vals = [struct.unpack_from(fmt, raw, i * sz)[0] for i in range(n)]
+    return vals, n_all > n
+
+
+def _fmt_decoded_buf(b: dict) -> str:
+    vals, trunc = decode_buffer_hex(str(b.get("hex", "")), str(b.get("type", "")))
+    if not vals:
+        return ""
+    parts = [f"{v:.6g}" if isinstance(v, float) else str(v) for v in vals]
+    if trunc:
+        parts.append("...")
+    return "  [" + ", ".join(parts) + "]"
+
+
 def render(source, spec, r: dict) -> str:
     """A short text report of a result."""
     st = r.get("status", "error")
@@ -303,7 +351,10 @@ def render(source, spec, r: dict) -> str:
             lines.append(f"  not modelled symbolically: {r['symbolic']}")
         for name, b in cex["inputs"].items():
             lines.append(f"  input {name} ({b['type']}): {b['hex'][:64]}"
-                         f"{'...' if len(b['hex']) > 64 else ''}")
+                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+        for name, b in (cex.get("outputs") or {}).items():
+            lines.append(f"  output {name} ({b['type']}): {b['hex'][:64]}"
+                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
     if "gpu" in r:
         lines.append(f"  gpu: {r['gpu']}")
     t = r.get("times")

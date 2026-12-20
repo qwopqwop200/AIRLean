@@ -428,13 +428,24 @@ def ggmlExact (j : Json) : List (String × Bool) :=
    ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
    ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
 
+/-- `fuzz/fused_dag.py`: fused compiled elementwise DAG (`mx.compile` / `torch.compile`) verified
+by Lean `fuzzcheck` (`kDag`) against the eager/CPU baseline: `fuzzcheck` confirmed the compiled
+output violates the proved interval bound, eager/CPU is within the bound, no NaN/Inf specials,
+3/3 reproduction, and fresh-process reproduction. -/
+def fusedDag (j : Json) : List (String × Bool) :=
+  [("fuzzcheck confirmed", pyEq (get j "fuzzcheck") (.str "confirmed")),
+   ("eager within", pyEq (get j "eager") (.str "within")),
+   ("no specials", !truthy (get j "specials")),
+   ("3/3", match strictInt (get j "reps") with | some r => decide (3 ≤ r) | none => false),
+   ("fresh", pyEq (get j "fresh") (.str "REPRODUCED"))]
+
 /-- The rule of each path. -/
 def rules : List (String × (Json → List (String × Bool))) :=
   [("gpu-error", gpuError), ("worker-crash", workerCrash), ("metamorphic", metamorphic),
    ("boundary-rows", boundaryRows), ("large-stride", largeStride), ("large-tensor", largeTensor),
    ("ggml", ggml), ("fuzz", FuzzGate.rule), ("harness", harness), ("call-order", callOrder),
    ("non-interference", nonInterference), ("layout-replay", layoutReplay),
-   ("random-invariant", randomInvariant), ("ggml-exact", ggmlExact)]
+   ("random-invariant", randomInvariant), ("ggml-exact", ggmlExact), ("fused-dag", fusedDag)]
 
 /-- The conditions of path `p` that fail on the observations `j`; `none` for an unknown path. -/
 def missing (p : String) (j : Json) : Option (List String) :=
@@ -591,5 +602,21 @@ theorem ggml_exact_confirmed {j : Json} (h : failing (ggmlExact j) = []) :
     | some r =>
       simp only [hrv, decide_eq_true_eq] at hr
       exact ⟨r, rfl, hr⟩
+
+theorem fused_dag_confirmed {j : Json} (h : failing (fusedDag j) = []) :
+    pyEq (get j "fuzzcheck") (.str "confirmed") = true ∧
+      pyEq (get j "eager") (.str "within") = true ∧
+      (!truthy (get j "specials")) = true ∧
+      (∃ r, strictInt (get j "reps") = some r ∧ 3 ≤ r) ∧
+      pyEq (get j "fresh") (.str "REPRODUCED") = true := by
+  have := failing_nil h
+  simp only [fusedDag, List.mem_cons, List.mem_nil_iff, or_false, forall_eq_or_imp, forall_eq] at this
+  refine ⟨this.1, this.2.1, this.2.2.1, ?_, this.2.2.2.2⟩
+  have hr := this.2.2.2.1
+  cases hrv : strictInt (get j "reps") with
+  | none => simp [hrv] at hr
+  | some r =>
+    simp only [hrv, decide_eq_true_eq] at hr
+    exact ⟨r, rfl, hr⟩
 
 end AIRLean.Verdict.Observed

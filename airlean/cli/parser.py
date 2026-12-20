@@ -554,6 +554,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="JSON launch-spec file (CLI flags override spec values)")
     kn.add_argument("--batch", metavar="SPECS.jsonl",
                     help="check a JSONL stream of launch specs (inline 'source' or 'file') in one run")
+    kn.add_argument("--findings-v1", action="store_true",
+                    help="with --batch, emit a standard findings-v1 JSON document (docs/schema/findings-v1.json)")
     kn.add_argument("--msl-matrix", action="store_true",
                     help="compile FILE.metal across local MSL standards/fast-math targets (airlean.air.matrix)")
     kn.add_argument("--matrix-stds", default="", metavar="STD,...",
@@ -826,6 +828,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "patched kernel is checked again; advice only")
     ex.add_argument("--json", nargs="?", const="-", metavar="FILE",
                     help="write the explanation as JSON (docs/schema/explain-v1.json); default stdout (-)")
+    _preview(ex)
     ex.set_defaults(fn=_cli()._explain)
 
     dv = sub.add_parser("dev", description="developer and bug-hunting commands (source checkout only)")

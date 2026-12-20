@@ -50,6 +50,7 @@ def validation_failures(timeout_s: float = 60) -> list:
         ("canary_oob", ("A",), "oob-write", "device", "an out-of-bounds write"),
         ("canary_oob_read", ("A", "B"), "oob-read", "device", "an out-of-bounds read"),
         ("canary_tg_oob", ("A",), "oob-write", "threadgroup", "a threadgroup out-of-bounds write"),
+        ("canary_tg_oob_read", ("A",), "oob-read", "threadgroup", "a threadgroup out-of-bounds read"),
     )
     try:
         for kernel, bufs, want_kind, want_space, label in cases:
@@ -142,15 +143,43 @@ def _guarded(fn, what: str) -> list:
         return [f"the {what} canary could not run: {type(e).__name__}: {e}"[:400]]
 
 
-def start(ordering: bool = True) -> list:
+def stageb_failures(timeout_s: float = 60.0) -> list[str]:
+    """Run `canary_oob` and its in-bounds twin `canary_inb` through the Lean Stage B evaluator
+    (`leaneval`): `canary_oob` must produce a DEFINITE `oob-write` and `canary_inb` no findings."""
+    if os.environ.get(BREAK_ENV) == "stageb":
+        return ["the Stage B evaluator canary (an out-of-bounds write) was not DEFINITE (broken via env)"]
+    from airlean.air.compile import compile_metal
+    from airlean.engine.runopts import SemOptions
+    from airlean.lean import stageb as leanstageb
+
+    ll = compile_metal(text=SRC)
+    opt = SemOptions(time_limit=timeout_s, fills=(), tg_extra_time=0.0, tg_threads=1)
+    out: list[str] = []
+    res_oob = leanstageb.run_dispatch(str(ll), _launch("canary_oob"), options=opt)
+    hit = any(f.kind == "oob-write" and f.tier == DEFINITE for f in res_oob.findings)
+    if not hit:
+        why = res_oob.unsupported or ", ".join(f"{f.kind}:{f.tier}" for f in res_oob.findings) or "nothing"
+        out.append(f"the Stage B evaluator canary (an out-of-bounds write) was not DEFINITE (got {why})")
+    res_inb = leanstageb.run_dispatch(str(ll), _launch("canary_inb"), options=opt)
+    if res_inb.findings or res_inb.unsupported:
+        out.append(
+            f"the in-bounds twin of the Stage B evaluator canary gave {len(res_inb.findings)} finding(s)"
+            + (f" ({res_inb.unsupported})" if res_inb.unsupported else "")
+        )
+    return out
+
+
+def start(ordering: bool = True, *, stageb: bool = False) -> list:
     """Start the canaries in background threads (they wait on child processes, so they overlap
     the analysis); returns their futures, for failures(). ordering=False: only the validation
     canary (the run does not use the ordering checker's DEFINITE path)."""
     import concurrent.futures as cf
-    ex = cf.ThreadPoolExecutor(2, thread_name_prefix="airlean-canary")
+    ex = cf.ThreadPoolExecutor(3 if stageb else 2, thread_name_prefix="airlean-canary")
     started = [ex.submit(_guarded, validation_failures, "GPU validation")]
     if ordering:
         started.append(ex.submit(_guarded, ordering_failures, "ordering"))
+    if stageb:
+        started.append(ex.submit(_guarded, stageb_failures, "Stage B evaluator"))
     ex.shutdown(wait=False)
     return started
 

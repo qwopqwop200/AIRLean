@@ -908,6 +908,11 @@ def check_batch(
                         "line": int(f.line),
                         "src": f.src or "",
                         "message": f.message,
+                        "thread": ([list(f.thread[0]), list(f.thread[1])] if f.thread else None),
+                        "other_thread": ([list(f.other_thread[0]), list(f.other_thread[1])] if f.other_thread else None),
+                        "address": f.address,
+                        "dispatch_origin": f.dispatch_origin or d.origin,
+                        "details": dict(f.details or {}),
                     }
                     for f in ana.findings
                 ]
@@ -940,6 +945,113 @@ def check_batch(
                     "not_analysed": [],
                 })
     return results
+
+
+def batch_to_findings_doc(results: list[dict], *, cwd: str | None = None,
+                          exit_code: int | None = None, no_gpu: bool = True) -> dict:
+    """Convert `check_batch()` results into a `docs/schema/findings-v1.json` document."""
+    import os
+    import platform
+
+    from airlean import __version__
+    from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT
+    from airlean.report.output import KIND_CWE
+
+    tier_order = {CONFIRMED: 0, DEFINITE: 1, SUSPECT: 2}
+    findings: list[dict] = []
+    not_analysed: list[dict] = []
+    not_analysed_counts: dict[str, int] = {}
+    notes: list[str] = []
+    full_count = 0
+
+    for r in results:
+        if r.get("compile_error"):
+            reason = f"compile/spec error: {r['compile_error']}"
+            not_analysed.append({"kernel": str(r.get("kernel") or ""), "reason": reason})
+            not_analysed_counts["compile/spec error"] = not_analysed_counts.get("compile/spec error", 0) + 1
+            notes.append(f"spec[{r.get('index', 0)}] ({r.get('kernel', '')}): {r['compile_error']}")
+            continue
+        if r.get("not_analysed"):
+            for row in r["not_analysed"]:
+                not_analysed.append({"kernel": str(row.get("kernel") or ""), "reason": str(row.get("reason") or "")})
+                key = str(row.get("reason") or "not analysed")
+                not_analysed_counts[key] = not_analysed_counts.get(key, 0) + 1
+        elif r.get("exit_code") in (0, 1):
+            full_count += 1
+        for f in r.get("findings") or ():
+            row = {
+                "group": 0,
+                "fingerprint": str(f.get("fingerprint") or ""),
+                "kind": str(f["kind"]),
+                "tier": str(f["tier"]),
+                "kernel": str(f["kernel"]),
+                "message": str(f["message"]),
+                "line": int(f.get("line") or 0),
+                "src": str(f.get("src") or ""),
+                "thread": f.get("thread"),
+                "other_thread": f.get("other_thread"),
+                "address": f.get("address"),
+                "dispatch_origin": str(f.get("dispatch_origin") or f"airlean kernel --batch[{r.get('index', 0)}]"),
+                "details": dict(f.get("details") or {}),
+            }
+            if row["kind"] in KIND_CWE:
+                row["cwe"], row["security_severity"] = KIND_CWE[row["kind"]]
+            findings.append(row)
+
+    findings.sort(key=lambda x: (tier_order.get(x["tier"], 3), x["kernel"], x["kind"], x["line"]))
+    for idx, f in enumerate(findings, 1):
+        f["group"] = idx
+
+    if exit_code is None:
+        codes = {r.get("exit_code", 0) for r in results}
+        if 1 in codes:
+            exit_code = 1
+        elif 4 in codes:
+            exit_code = 4
+        elif 2 in codes or 3 in codes:
+            exit_code = 3
+        else:
+            exit_code = 0
+    # findings-v1.json enum is [0, 1, 3, 4]
+    schema_ec = exit_code if exit_code in (0, 1, 3, 4) else 3
+
+    return {
+        "schema": "airlean-findings",
+        "schema_version": 1,
+        "airlean_version": __version__,
+        "environment": {
+            "python": platform.python_version(),
+            "macos": platform.mac_ver()[0] or None,
+            "macos_build": None,
+            "machine": platform.machine() or "arm64",
+            "gpu": None,
+            "metal_compiler": None,
+            "xcode": None,
+            "airlean_commit": None,
+            "libraries": [],
+            "recorded": [],
+        },
+        "cwd": cwd if cwd is not None else os.getcwd(),
+        "exit_code": schema_ec,
+        "notes": notes,
+        "stats": {"batch_specs": len(results), "batch_findings": len(findings)},
+        "coverage": {
+            "launches": len(results),
+            "full": full_count,
+            "sampled": [],
+            "time_limited": [],
+            "generated_inputs": 0,
+            "represented": 0,
+            "not_analysed": dict(sorted(not_analysed_counts.items())),
+            "inter_dispatch": "not run",
+            "gpu_validation": "not run" if no_gpu else "ran",
+            "recording": [],
+            "recorder": [],
+            "recorder_counts": {},
+        },
+        "findings": findings,
+        "not_analysed": not_analysed,
+    }
 
 
 # --------------------------------------------------------------------------- project flag discovery & --list-kernels

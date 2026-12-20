@@ -77,7 +77,7 @@ TEST_BIN = "airlean-test"
 _PROD_TOOLS = frozenset(EXES)
 TEST_EXES = (
     "accesscheck", "evaltest", "memcheck", "recread", "intcheck",
-    "boundsgen", "airparse", "grouptest", "floatcheck", "shadowcheck", "symbenum",
+    "boundsgen", "airparse", "grouptest", "floatcheck", "shadowcheck", "symbenum", "drtest",
 )
 _TEST_TOOLS = frozenset(TEST_EXES)
 

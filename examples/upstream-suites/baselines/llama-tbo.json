@@ -2,35 +2,202 @@
   "schema": "airlean-findings",
   "schema_version": 1,
   "airlean_version": "1.0.0",
+  "kernels": [
+    {
+      "kernel": "kernel_bin_fuse_f16_f16_f16",
+      "code": "3c6b999d970f70662d650f53dc1aefa6"
+    },
+    {
+      "kernel": "kernel_bin_fuse_f16_f16_f16_4",
+      "code": "3c6b999d970f70662d650f53dc1aefa6"
+    },
+    {
+      "kernel": "kernel_bin_fuse_f32_f32_f32",
+      "code": "3c6b999d970f70662d650f53dc1aefa6"
+    },
+    {
+      "kernel": "kernel_bin_fuse_f32_f32_f32_4",
+      "code": "3c6b999d970f70662d650f53dc1aefa6"
+    },
+    {
+      "kernel": "kernel_bin_fuse_f8_e4m3_f32_f8_e4m3",
+      "code": "3c6b999d970f70662d650f53dc1aefa6"
+    },
+    {
+      "kernel": "kernel_get_rows_iq3_s",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_iq3_xxs",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_iq4_nl",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_iq4_xs",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q2_K",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q3_K",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q4_0",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q4_K",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q5_K",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q6_K",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_get_rows_q8_0",
+      "code": "be2dfa52e8f45e91310ccdcbcd59f97d"
+    },
+    {
+      "kernel": "kernel_mul_mm_iq3_s_f32",
+      "code": "a45819b03365d0dab78b65d3839dc877"
+    },
+    {
+      "kernel": "kernel_mul_mm_iq3_xxs_f32",
+      "code": "a45819b03365d0dab78b65d3839dc877"
+    },
+    {
+      "kernel": "kernel_mul_mm_iq4_nl_f32",
+      "code": "a45819b03365d0dab78b65d3839dc877"
+    },
+    {
+      "kernel": "kernel_mul_mm_iq4_xs_f32",
+      "code": "a45819b03365d0dab78b65d3839dc877"
+    },
+    {
+      "kernel": "kernel_mul_mv_iq3_s_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_iq3_xxs_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_iq4_nl_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_iq4_xs_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q2_K_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q3_K_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q4_0_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q4_K_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q5_K_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q6_K_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_mul_mv_q8_0_f32",
+      "code": "6efe2d1641874c6aacd457ca8a56172a"
+    },
+    {
+      "kernel": "kernel_repeat_f32",
+      "code": "3c6b999d970f70662d650f53dc1aefa6"
+    }
+  ],
+  "skipped": [],
   "environment": {
-    "python": "3.12",
-    "macos": null,
-    "macos_build": null,
+    "python": "3.12.7",
+    "macos": "27.2",
+    "macos_build": "26B123",
     "machine": "arm64",
-    "gpu": null,
-    "metal_compiler": null,
-    "xcode": null,
+    "gpu": "Apple M4 Pro",
+    "metal_compiler": "Apple metal version 32023.922 (metalfe-32023.922.4)",
+    "xcode": "27.2",
     "airlean_commit": null,
-    "libraries": ["ggml"],
+    "libraries": [
+      "ggml"
+    ],
     "recorded": []
   },
   "cwd": ".",
   "exit_code": 0,
   "notes": [],
-  "stats": {},
+  "stats": {
+    "sem:analyzed": 44,
+    "triage:dismissed-benign": 2
+  },
   "coverage": {
-    "launches": 0,
-    "full": 0,
-    "sampled": [],
+    "launches": 176,
+    "full": 42,
+    "sampled": [
+      {
+        "kernel": "kernel_repeat_f32",
+        "pid": 77626,
+        "seq": 65,
+        "threadgroups_run": 20,
+        "threadgroups": 128
+      },
+      {
+        "kernel": "kernel_bin_fuse_f32_f32_f32",
+        "pid": 77626,
+        "seq": 170,
+        "threadgroups_run": 36,
+        "threadgroups": 480
+      }
+    ],
     "time_limited": [],
     "generated_inputs": 0,
-    "represented": 0,
-    "not_analysed": {},
-    "inter_dispatch": "not run",
-    "gpu_validation": "not run",
+    "represented": 4,
+    "from_cache": 0,
+    "apple_replayed": 0,
+    "not_analysed": {
+      "filtered": 128
+    },
+    "apple_not_replayed": {},
+    "replay_failed": {},
+    "lean_cannot_check": {},
+    "lean_no_checker": {},
+    "inter_dispatch": "checked",
+    "gpu_validation": "not run (--no-gpu)",
     "recording": [],
-    "recorder": [],
-    "recorder_counts": {}
+    "recorder": [
+      "2 launch(es) recorded without snapshots, their launch signature already snapshotted (MTLREC_DEDUPE_N)"
+    ],
+    "recorder_counts": {
+      "dedupe": 2,
+      "budget": 0,
+      "budget_at": [],
+      "invalid": 0,
+      "late_load": 0
+    }
   },
   "findings": [],
   "not_analysed": []

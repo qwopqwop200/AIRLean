@@ -63,8 +63,30 @@ def _witness_tid(f: Finding, d: Dispatch) -> int | None:
         return None
 
 
-def _candidate_probes(d: Dispatch, f: Finding, max_probes: int) -> list[tuple[str, int, int]]:
-    """Ordered single-byte perturbation probes `(kind, binding_index, byte_offset)`."""
+def _data_dep_for(ll: str, kernel: str, cache: dict | None = None) -> tuple[int, ...]:
+    """Return `[[buffer(k)]]` slots statically influencing addresses or branches in `(ll, kernel)`
+    via Lean's `coveragecheck` (`AIRLean.IR.DataDep.dataDepBuffers`)."""
+    if not ll or not kernel:
+        return ()
+    key = (str(ll), str(kernel))
+    if cache is not None and key in cache:
+        return cache[key]
+    from airlean.lean import covcheck
+    try:
+        res = covcheck.data_dep_buffers([key]).get(key, ())
+    except (ToolError, Mismatch):
+        raise
+    except Exception:  # noqa: BLE001 - advisory probe ordering only
+        res = ()
+    if cache is not None:
+        cache[key] = res
+    return res
+
+
+def _candidate_probes(d: Dispatch, f: Finding, max_probes: int, *,
+                      data_dep: tuple[int, ...] = ()) -> list[tuple[str, int, int]]:
+    """Ordered single-byte perturbation probes `(kind, binding_index, byte_offset)`.
+    Prioritizes buffer slots reported by Lean `data_dep_buffers` before other buffers."""
     probes: list[tuple[str, int, int]] = []
     seen: set[tuple[str, int, int]] = set()
 
@@ -82,11 +104,14 @@ def _candidate_probes(d: Dispatch, f: Finding, max_probes: int) -> list[tuple[st
             if off < len(ba.data):
                 add("bytes", ba.index, off, len(ba.data))
 
-    # 2. Input buffers with snapshot data (prioritize non-faulting buffers first, e.g. index arrays)
+    # 2. Input buffers with snapshot data (prioritize Lean data-dependent buffers first, then
+    #    non-faulting buffers such as index arrays)
+    dep_set = set(data_dep)
     fault_idx = _fault_buffer_index(f)
     tid = _witness_tid(f, d)
     bufs = [b for b in (d.buffers or ()) if b.data]
-    bufs.sort(key=lambda b: (1 if b.index == fault_idx else 0, len(b.data or b""), b.index))
+    bufs.sort(key=lambda b: (0 if b.index in dep_set else 1, 1 if b.index == fault_idx else 0,
+                             len(b.data or b""), b.index))
     for b in bufs:
         data = b.data
         if not data:
@@ -148,7 +173,8 @@ def _probe_step_limit(d: Dispatch) -> int:
 
 def check_finding(f: Finding, d: Dispatch, ll: str, *, max_probes: int = 20,
                   probe_timeout: float = 2.0,
-                  _probe_cache: dict | None = None) -> dict:
+                  _probe_cache: dict | None = None,
+                  _dep_cache: dict | None = None) -> dict:
     """Test whether perturbing a single input byte moves the fault address of `f` on its witness
     threadgroup. Returns a dict of additive `details` fields (`primitive`, `input_controllable`,
     and optionally `input_controllable_witness`). Never alters `f.tier`."""
@@ -163,7 +189,8 @@ def check_finding(f: Finding, d: Dispatch, ll: str, *, max_probes: int = 20,
     orig_addr = f.address
     opt = SemOptions(time_limit=probe_timeout, fills=(), tg_extra_time=0.0, tg_threads=1)
     max_steps = _probe_step_limit(d)
-    for kind, idx, off in _candidate_probes(d, f, max_probes):
+    data_dep = _data_dep_for(ll, d.kernel, _dep_cache)
+    for kind, idx, off in _candidate_probes(d, f, max_probes, data_dep=data_dep):
         cache_key = (d.key(), str(ll), tg, kind, idx, off) if _probe_cache is not None else None
         if cache_key is not None and cache_key in _probe_cache:
             cached = _probe_cache[cache_key]
@@ -206,6 +233,7 @@ def label_oob(findings: list[Finding], dispatches: list[Dispatch], reports: list
     by_key = {d.key(): d for d in dispatches}
     ll_by_key = {r.dispatch.key(): r.ll for r in reports if getattr(r, "ll", None)}
     probe_cache: dict = {}
+    dep_cache: dict = {}
     checked = 0
     for f in findings:
         if f.tier != DEFINITE or f.kind not in OOB_KINDS:
@@ -216,7 +244,8 @@ def label_oob(findings: list[Finding], dispatches: list[Dispatch], reports: list
             d = by_key.get(f.witness)
             ll = ll_by_key.get(f.witness)
             if d is not None and ll:
-                det.update(check_finding(f, d, ll, max_probes=max_probes, _probe_cache=probe_cache))
+                det.update(check_finding(f, d, ll, max_probes=max_probes,
+                                         _probe_cache=probe_cache, _dep_cache=dep_cache))
                 checked += 1
             else:
                 det.setdefault("input_controllable", False)
