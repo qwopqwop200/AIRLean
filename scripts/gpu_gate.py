@@ -5,7 +5,7 @@
 
 Cases: every bench control (`C-*`, all paths) and every bench bug case whose path runs the
 analysis stages (san, fixture, target, diffexec, sentinel_variant). The fuzz, large, large-stride
-and ggml-audit bug cases are left to the bench (`python -m airlean.bench`); they take hours.
+and ggml-audit bug cases are left to the bench (`python -m airlean.dev.bench`); they take hours.
 Pass `--include-optional` to include optional-venv cases (`candle`, `tinygrad`).
 
 Each case runs through the bench's own runner (`airlean.dev.bench.execute`) in a child process, with

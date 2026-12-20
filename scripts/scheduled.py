@@ -152,7 +152,7 @@ def jobs(max_load: float, today: datetime.date, toolchain: str) -> list:
             Chunk("suite without GPU tests", [PY, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "not gpu"],
                   timeout=7200, show=1),
             Chunk("airparse vs llvmlite", _script("parse_crosscheck.py", "--parser", "lean",
-                                                  str(REPO / "tests" / "data" / "leandiff")),
+                                                  str(REPO / "tests" / "data" / "leandiff.tar.gz")),
                   timeout=1800, show=5),
             Chunk("lean adversarial soak", _script("lean_soak.py", "--iterations", "200",
                                                    "--seed", str(today.toordinal())),

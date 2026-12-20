@@ -53,11 +53,28 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
     lock = tomllib.loads(lock_path.read_text(encoding="utf-8"))
     packages = lock.get("package", [])
 
-    # Partition direct runtime deps vs optional/transitive deps for scope metadata.
+    # Walk transitive runtime dependencies from uv.lock so transitive runtime packages
+    # (e.g. pyobjc-core, pyobjc-framework-cocoa) are marked scope="required".
+    pkg_by_name: dict[str, list[dict]] = {}
+    for pkg in packages:
+        pname = str(pkg.get("name", ""))
+        if pname:
+            pkg_by_name.setdefault(pname, []).append(pkg)
     root_pkg = next((p for p in packages if p.get("name") == name), {})
-    runtime_direct = {d["name"] for d in root_pkg.get("dependencies", []) if isinstance(d, dict)}
+    runtime_required: set[str] = set()
+    queue = [d["name"] for d in root_pkg.get("dependencies", []) if isinstance(d, dict) and d.get("name")]
+    while queue:
+        cur = queue.pop()
+        if cur in runtime_required or cur == name:
+            continue
+        runtime_required.add(cur)
+        for p in pkg_by_name.get(cur, ()):
+            for dep in p.get("dependencies", ()) or ():
+                if isinstance(dep, dict) and dep.get("name") and dep["name"] not in runtime_required:
+                    queue.append(dep["name"])
 
     components: list[dict] = []
+    bom_ref_by_name: dict[str, list[str]] = {}
     seen: set[tuple[str, str]] = set()
     for pkg in sorted(packages, key=lambda p: (str(p.get("name", "")), str(p.get("version", "")))):
         pname = str(pkg.get("name", ""))
@@ -68,13 +85,15 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         if key in seen:
             continue
         seen.add(key)
+        bref = f"pkg:pypi/{pname}@{pver}"
+        bom_ref_by_name.setdefault(pname, []).append(bref)
         comp: dict = {
             "type": "library",
-            "bom-ref": f"pkg:pypi/{pname}@{pver}",
+            "bom-ref": bref,
             "name": pname,
             "version": pver,
-            "purl": f"pkg:pypi/{pname}@{pver}",
-            "scope": "required" if pname in runtime_direct else "optional",
+            "purl": bref,
+            "scope": "required" if pname in runtime_required else "optional",
         }
         hashes = _extract_hashes(pkg)
         if hashes:
@@ -101,15 +120,23 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         })
 
     recorder_src = repo / "airlean" / "record" / "interpose.m"
+    recorder_build = repo / "airlean" / "record" / "build.sh"
     if recorder_src.is_file():
+        h = hashlib.sha256()
+        h.update(recorder_src.read_bytes())
+        if recorder_build.is_file():
+            h.update(recorder_build.read_bytes())
         components.append({
             "type": "library",
             "bom-ref": "native:libmtlrec.dylib",
             "name": "libmtlrec.dylib",
             "version": version,
             "scope": "required",
-            "description": "AIRLean Metal compute recorder interposer (built from airlean/record/interpose.m)",
-            "hashes": [{"alg": "SHA-256", "content": _sha256(recorder_src)}],
+            "description": (
+                "AIRLean Metal compute recorder interposer "
+                "(source-built on first use from airlean/record/interpose.m and build.sh)"
+            ),
+            "hashes": [{"alg": "SHA-256", "content": h.hexdigest()}],
         })
 
     for art in sorted((Path(a) for a in artifacts), key=lambda p: p.name):
@@ -126,18 +153,25 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                     for member in sorted(zf.namelist()):
                         if member.startswith("airlean/_lean/bin/") and not member.endswith(".airlean"):
                             bname = Path(member).name
-                            digest = hashlib.sha256(zf.read(member)).hexdigest()
+                            raw_member = zf.read(member)
+                            digest = hashlib.sha256(raw_member).hexdigest()
+                            is_shim = raw_member.startswith(b"#!/bin/sh\n")
+                            if bname == "cadical":
+                                desc = (
+                                    "Bundled CaDiCaL SAT solver from Lean toolchain "
+                                    "(proofs verified by Lean LRAT checker)"
+                                )
+                            elif is_shim:
+                                desc = f"POSIX wrapper shim invoking bundled Lean 4 multicall binary ({bname})"
+                            else:
+                                desc = f"Bundled Lean 4 multicall executable ({bname})"
                             entry: dict = {
                                 "type": "application",
                                 "bom-ref": f"bundled-bin:{bname}",
                                 "name": bname,
                                 "version": f"lean-{lean_ver}" if bname == "cadical" else version,
                                 "scope": "required",
-                                "description": (
-                                    "Bundled CaDiCaL SAT solver from Lean toolchain (proofs verified by Lean LRAT checker)"
-                                    if bname == "cadical"
-                                    else f"Bundled Lean 4 executable ({bname})"
-                                ),
+                                "description": desc,
                                 "hashes": [{"alg": "SHA-256", "content": digest}],
                             }
                             if bname == "cadical":
@@ -163,15 +197,42 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
                                 "hashes": [{"alg": "SHA-256", "content": digest}],
                             })
 
+    main_ref = f"pkg:pypi/{name}@{version}"
     main_component: dict = {
         "type": "application",
-        "bom-ref": f"pkg:pypi/{name}@{version}",
+        "bom-ref": main_ref,
         "name": name,
         "version": version,
-        "purl": f"pkg:pypi/{name}@{version}",
+        "purl": main_ref,
     }
     if isinstance(license_id, str):
         main_component["licenses"] = [{"license": {"id": license_id}}]
+
+    dep_graph: list[dict] = []
+    root_deps = sorted({
+        ref
+        for d in root_pkg.get("dependencies", ()) or ()
+        if isinstance(d, dict) and d.get("name")
+        for ref in bom_ref_by_name.get(str(d["name"]), ())
+    })
+    dep_graph.append({"ref": main_ref, "dependsOn": root_deps})
+    seen_dep_refs: set[str] = {main_ref}
+    for pkg in sorted(packages, key=lambda p: (str(p.get("name", "")), str(p.get("version", "")))):
+        pname = str(pkg.get("name", ""))
+        pver = str(pkg.get("version", ""))
+        if not pname or pname == name:
+            continue
+        pref = f"pkg:pypi/{pname}@{pver}"
+        if pref in seen_dep_refs:
+            continue
+        seen_dep_refs.add(pref)
+        child_refs = sorted({
+            ref
+            for d in pkg.get("dependencies", ()) or ()
+            if isinstance(d, dict) and d.get("name")
+            for ref in bom_ref_by_name.get(str(d["name"]), ())
+        })
+        dep_graph.append({"ref": pref, "dependsOn": child_refs})
 
     return {
         "bomFormat": "CycloneDX",
@@ -179,9 +240,14 @@ def build_sbom(repo: Path = REPO, artifacts: Iterable[Path] = ()) -> dict:
         "version": 1,
         "metadata": {
             "component": main_component,
-            "tools": [{"name": "scripts/generate_sbom.py", "version": version}],
+            "tools": {
+                "components": [
+                    {"type": "application", "name": "scripts/generate_sbom.py", "version": version},
+                ]
+            },
         },
         "components": components,
+        "dependencies": dep_graph,
     }
 
 

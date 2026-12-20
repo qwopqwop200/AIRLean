@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """One-command upstream test-suite recipes with baseline comparison.
 
 Supports three upstream suites:

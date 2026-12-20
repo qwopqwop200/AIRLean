@@ -246,6 +246,16 @@ def _normalize_lake_arg(text: str) -> str:
     return re.sub(r"(?:^|(?<=[\s\"']))-D(?=[A-Za-z_«])", " ", text)
 
 
+def _find_toml_lineno(raw_toml: str, value: str) -> int:
+    """Return 1-based line number where `value` (or a line of it) appears in `raw_toml`, else 1."""
+    needle = value.strip()
+    if needle:
+        for idx, line in enumerate(raw_toml.splitlines(), 1):
+            if needle in line:
+                return idx
+    return 1
+
+
 def scan(root: Path) -> list[str]:
     bad: list[str] = []
     for path in sorted(root.rglob("*.lean")):
@@ -264,7 +274,8 @@ def scan(root: Path) -> list[str]:
                 bad.append(f"{rel}:1: invalid TOML: {exc}")
             else:
                 for s in _iter_toml_strings(parsed):
-                    bad.extend(_scan_text(_normalize_lake_arg(s), rel, lineno=1))
+                    hits = _scan_text(_normalize_lake_arg(s), rel, lineno=_find_toml_lineno(raw_toml, s))
+                    bad.extend(hits)
         else:
             bad.extend(_scan_text(_normalize_lake_arg(_strip_toml_comments(raw_toml)), rel))
     return bad

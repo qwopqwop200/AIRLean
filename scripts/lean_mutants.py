@@ -4,9 +4,9 @@
     .venv/bin/python scripts/lean_mutants.py [--list] [--group verdict|shadow|deciders|all]
                                              [--only NAME ...] [--proof-only] [--json]
 
-Mutates one rule at a time in `lean/AIRLean/Verdict/*.lean`, `lean/AIRLean/Sem/Shadow.lean`,
-and `lean/AIRLean/Sem/Rules.lean`, then rebuilds only the affected Lean target and runs its
-targeted pytest suite:
+Mutates one rule at a time across Lean deciders and checkers (`Verdict/`, `Sem/`, `Coverage/`,
+`Hazard/`, `Api/`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `Symb/`, and `Cmd/`), then rebuilds only
+the affected Lean target and runs its targeted pytest suite:
 
 - `killed-proof`: `lake build <target>` fails because a Lean soundness theorem refutes the
   weakened rule at compile time.

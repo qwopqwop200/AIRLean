@@ -33,7 +33,11 @@ keywords = [
     "formal-verification",
     "sanitizer",
 ]
-dependencies = ["numpy>=2", "pyobjc-framework-Metal>=11; sys_platform == 'darwin'"]
+dependencies = [
+    "numpy>=2",
+    "pyobjc-core>=11; sys_platform == 'darwin'",
+    "pyobjc-framework-Metal>=11; sys_platform == 'darwin'",
+]
 
 [project.optional-dependencies]
 test = ["pytest", "pytest-xdist>=3.5", "hypothesis", "mpmath", "pyyaml", "jsonschema", "ruff",

@@ -145,7 +145,7 @@ def test_wheel_doctor_demo_selftest(tmp_path):
     if not uv:
         pytest.skip("needs uv to build and install the wheel")
     dist = tmp_path / "dist"
-    subprocess.run([sys.executable, str(REPO / "scripts" / "build_wheel.py"), str(dist)],
+    subprocess.run([sys.executable, str(REPO / "scripts" / "build_wheel.py"), "--allow-dirty", str(dist)],
                    cwd=REPO, check=True)
     (whl,) = dist.glob("airlean-*.whl")
     venv = tmp_path / "venv"
@@ -231,6 +231,11 @@ def test_build_wheel_rewrites_all_readme_relative_links_for_pypi():
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/.github/CONTRIBUTING.md" in rewritten
     assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/.github/SECURITY.md" in rewritten
     assert "/blob/v1.0.0/github/" not in rewritten
+    assert "```mermaid" not in rewritten
+    fenced_sample = "See [a](docs/a.md)\n```md\n[keep](docs/b.md)\n```\n"
+    fenced_out = bw.rewrite_readme_for_pypi(fenced_sample, "v1.0.0")
+    assert "github.com/qwopqwop200/AIRLean/blob/v1.0.0/docs/a.md" in fenced_out
+    assert "[keep](docs/b.md)" in fenced_out
     for url in re.findall(r'\]\(([^)\s]+)\)', rewritten):
         assert url.startswith(("http://", "https://", "mailto:", "#")), f"relative markdown link left: {url}"
     for url in re.findall(r'(?:src|href)="([^"]+)"', rewritten):

@@ -186,6 +186,8 @@ def test_check_skips_fails_on_single_unexpected_skip(tmp_path, capsys):
     log.write_text(json.dumps({"tests/test_a.py::test_ok": "no torch", "tests/test_c.py::test_surprise": "oops"}))
     assert check_skips.main([str(base), "3.11", str(log)]) == 1
     assert "tests/test_c.py::test_surprise" in capsys.readouterr().err
+    assert check_skips.main([str(base), "3.11", str(tmp_path / "missing.json")]) == 1
+    assert "missing skip log" in capsys.readouterr().err
 
 
 @pytest.mark.skipif(sys.version_info < (3, 12), reason="self-coverage uses sys.monitoring (Python 3.12)")

@@ -3,9 +3,9 @@
 
     .venv/bin/python scripts/prove_mutants.py [--list] [--only NAME ...] [--proof-only] [--json]
 
-Mutates one soundness check at a time in `lean/AIRLean/Prove/Goal.lean`,
-`lean/AIRLean/Prove/Launch.lean`, and `lean/Cmd/ProveCheck.lean`, then rebuilds `airlean-bin`
-and runs the targeted `airlean prove` pytest suite:
+Mutates one soundness check at a time in `lean/AIRLean/Prove/Goal.lean` and
+`lean/Cmd/ProveCheck.lean`, then rebuilds `airlean-bin` and runs the targeted `airlean prove`
+pytest suite:
 
 - `killed-proof`: `lake build airlean-bin` fails because a Lean theorem (`Prove.Sound` /
   `Prove.SoundAux`) refutes the weakened check at compile time.

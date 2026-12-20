@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Pre-flight: the checks a change must pass before it merges, locally and in CI.
-#   - ruff, `uv lock --check`, scripts/lean_forbidden.py, lean/AxiomAudit.lean and
-#     scripts/prepublish_audit.py;
+#   - ruff, `uv lock --check`, scripts/lean_forbidden.py, lean/AxiomAudit.lean,
+#     scripts/prepublish_audit.py, scripts/arch_lint.py and scripts/sync_hw_profiles.py --check;
 #   - the fast suite (not gpu, not corpus, not slow) on Python 3.11 and 3.13, each in its own
-#     venv under out/preflight/ (the project .venv is not touched). It fails when the Metal
+#     venv under out/preflight/ (test installs stay under out/preflight/; `uv run --frozen`
+#     is used for ruff). It fails when the Metal
 #     toolchain is missing (AIRLEAN_REQUIRE_TOOLCHAIN, tests/conftest.py) or when more tests
 #     are skipped than tests/skip_baseline.json allows. Every run needs the Lean executables
 #     (Lean decides every verdict): without `lake` (elan) pre-flight stops at once; the test
@@ -25,9 +26,9 @@ PYS="3.11,3.13"
 TEST_PATHS=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --only) ONLY="$2"; shift 2 ;;
-    --py) PYS="$2"; shift 2 ;;
-    --paths) TEST_PATHS="$2"; shift 2 ;;
+    --only) [ "$#" -ge 2 ] || { echo "preflight: --only requires a value" >&2; exit 2; }; ONLY="$2"; shift 2 ;;
+    --py) [ "$#" -ge 2 ] || { echo "preflight: --py requires a value" >&2; exit 2; }; PYS="$2"; shift 2 ;;
+    --paths) [ "$#" -ge 2 ] || { echo "preflight: --paths requires a value" >&2; exit 2; }; TEST_PATHS="$2"; shift 2 ;;
     *) echo "preflight: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -50,11 +51,20 @@ run() {
 pass() { echo "preflight: PASS $*"; }
 fail() { echo "preflight: FAIL $*"; failed=1; }
 
-if want checks || want tests; then
-  if [ "${AIRLEAN_PREBUILT_LEAN:-0}" = "1" ] && [ -x "$ROOT/lean/.lake/build/bin/airlean-bin" ] \
-      && [ -f "$ROOT/lean/.lake/build/bin/airlean-bin.airlean" ]; then
+need_lake=0
+if want tests; then
+  need_lake=1
+elif want checks && [ "${AIRLEAN_SKIP_AXIOM_AUDIT:-0}" != "1" ]; then
+  need_lake=1
+fi
+if [ "$need_lake" = "1" ]; then
+  if [ "${AIRLEAN_PREBUILT_LEAN:-0}" = "1" ] \
+      && [ -x "$ROOT/lean/.lake/build/bin/airlean-bin" ] \
+      && [ -f "$ROOT/lean/.lake/build/bin/airlean-bin.airlean" ] \
+      && [ -x "$ROOT/lean/.lake/build/bin/airlean-test" ] \
+      && [ -f "$ROOT/lean/.lake/build/bin/airlean-test.airlean" ]; then
     :
-  elif ! command -v lake >/dev/null && [ ! -x "$HOME/.elan/bin/lake" ]; then
+  elif ! command -v lake >/dev/null && [ ! -x "${ELAN_HOME:-$HOME/.elan}/bin/lake" ]; then
     echo "preflight: FAIL no lake: install elan (https://github.com/leanprover/elan), then \`airlean setup --lean\`"
     exit 1
   fi
@@ -84,6 +94,11 @@ if want checks; then
     pass "arch lint"
   else
     fail "arch lint"
+  fi
+  if run hw-profiles python3 scripts/sync_hw_profiles.py --check; then
+    pass "hw profiles sync"
+  else
+    fail "hw profiles sync"
   fi
 fi
 

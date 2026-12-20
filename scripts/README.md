@@ -9,7 +9,10 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 
 | Script | Purpose |
 |---|---|
-| [preflight.sh](preflight.sh) | Pre-merge gate (also run in CI): ruff, `uv lock --check`, `lean_forbidden.py`, `lean/AxiomAudit.lean`, `prepublish_audit.py`, fast pytest suite on Python 3.11 & 3.13 under `out/preflight/`, toolchain and skip-baseline checks (`check_skips.py`), and `sanitize_recorder.sh` |
+| [preflight.sh](preflight.sh) | Pre-merge gate (also run in CI): ruff, `uv lock --check`, `lean_forbidden.py`, `lean/AxiomAudit.lean`, `prepublish_audit.py`, `arch_lint.py`, `sync_hw_profiles.py --check`, fast pytest suite under `out/preflight/`, toolchain and skip-baseline checks (`check_skips.py`), and `sanitize_recorder.sh` |
+| [arch_lint.py](arch_lint.py) | Architecture & packaging boundary linter: Lean `partial def` ratchet, shipped-vs-dev wheel import boundary, and `ToolError`/`Mismatch` re-raise pairing |
+| [sync_hw_profiles.py](sync_hw_profiles.py) | Regenerates or `--check`s `lean/AIRLean/Verdict/HwProfiles.lean` and the hardware table in `docs/compat.md` from `airlean/hw/profiles/*.json` |
+| [hw_profile.py](hw_profile.py) | Generates a draft declarative Apple Silicon hardware profile JSON from local probes / results (`--write` to `airlean/hw/profiles/`) |
 | [check_skips.py](check_skips.py) | Verifies recorded pytest skips (`AIRLEAN_SKIP_LOG`) against the allowed nodeid/glob lists in `tests/skip_baseline.json` (used by `preflight.sh` and `scheduled.py`) |
 | [prepublish_audit.py](prepublish_audit.py) | Audits a directory or git-tracked tree for `upstream/` paths, machine-local paths, private repo names, secrets, personal emails, and unreported leads (`--fail-on-leads`) |
 | [lean_forbidden.py](lean_forbidden.py) | Scans `lean/` and fails on forbidden constructs (`sorry`, `admit`, `native_decide`, `ofReduceBool`, `ofReduceNat`, `trustCompiler`, `skipKernelTC`, new `axiom`, `bv_decide`, `implemented_by`, `extern`, `unsafe`, or debug options) |
@@ -29,6 +32,7 @@ keep their CLI under `if __name__ == "__main__":` (checked by
 | [lean_interp_crosscheck.py](lean_interp_crosscheck.py) | Cross-checks compiled Lean decider binaries against `lake env lean --run` across golden cases (run in [.github/workflows/lean.yml](../.github/workflows/lean.yml)) |
 | [lean_soak.py](lean_soak.py) | Adversarial input soak feeding mutated recordings, AIR `.ll` files, certificates, and JSON requests to all 12 runtime Lean deciders (`airlean-bin`) |
 | [lean_mutants.py](lean_mutants.py) | Mutant testing harness across all 12 runtime Lean deciders/checkers (`Verdict/`, `Sem/`, `Coverage/`, `HazardRules`, `ApiRules`, `Fuzz/`, `Overflow/`, `Nan/`, `Rec/`, `AirCheck`, `Symb/`, `ProveCheck`; CI runs `--proof-only`) |
+| [prove_mutants.py](prove_mutants.py) | Mutant testing harness for `airlean prove` soundness gates (`lean/AIRLean/Prove/Goal.lean` and `lean/Cmd/ProveCheck.lean`) |
 | [model_targets.py](model_targets.py) | Runs `airlean check` on model-level targets (`airlean/targets/models.py`) and prints a summary table |
 | [upstream_suite.py](upstream_suite.py) | One-command runner to record, analyse, and baseline-diff upstream MLX, PyTorch `test_mps.py`, and llama.cpp `test-backend-ops` suites |
 | [make_regression_fixtures.py](make_regression_fixtures.py) | Rebuilds the committed minimal dispatch/AIR fixtures in `tests/fixtures/regress/` |
