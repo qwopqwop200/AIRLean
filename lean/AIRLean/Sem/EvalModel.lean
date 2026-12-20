@@ -859,11 +859,10 @@ def evalOpDet (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (k : EvalOp) (vs : Lis
     | b :: is =>
       if Eval.isUnset b || is.any Eval.isUnset then
         .error (.unsupported "use of a local before its definition")
+      else if Eval.hasPoison b || is.any Eval.hasPoison then pure pz
       else match b with
         | .undef _ => pure (Eval.undefOf pz)
-        | _ =>
-          if Eval.hasPoison b || is.any Eval.hasPoison then pure pz
-          else Concrete.gep L srcTy b (is.toArray.map Eval.choose)
+        | _ => Concrete.gep L srcTy b (is.toArray.map Eval.choose)
     | [] => .error (.unsupported "gep arity")
   | .extractelement pz _ =>
     match vs with
@@ -1097,18 +1096,18 @@ theorem evalSem_ok (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat → 
             simp only [evalOpDet] at hdet
             split at hdet
             · cases hdet
-            · cases b with
-              | undef _ =>
-                simp only [pure, Except.pure, Except.ok.injEq] at hdet
+            · split at hdet
+              · simp only [pure, Except.pure, Except.ok.injEq] at hdet
                 subst hdet
-                left; simp [TaintNIFull.Sem.allocOf, evalSem, evalAddr_undefOf_none hpz]
-              | _ =>
-                dsimp only at hdet
-                split at hdet
-                · simp only [pure, Except.pure, Except.ok.injEq] at hdet
+                left; simp [TaintNIFull.Sem.allocOf, evalSem, hpz]
+              · cases b with
+                | undef _ =>
+                  simp only [pure, Except.pure, Except.ok.injEq] at hdet
                   subst hdet
-                  left; simp [TaintNIFull.Sem.allocOf, evalSem, hpz]
-                · rcases gep_allocOf hdet with hnone | heq
+                  left; simp [TaintNIFull.Sem.allocOf, evalSem, evalAddr_undefOf_none hpz]
+                | _ =>
+                  dsimp only at hdet
+                  rcases gep_allocOf hdet with hnone | heq
                   · left; simp [TaintNIFull.Sem.allocOf, evalSem, hnone]
                   · right; exact ⟨0, by simp, _, rfl, heq⟩
       · cases hp
@@ -2926,33 +2925,33 @@ theorem eval_step_sim {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (hoo
       simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hu, ite_true] at hsim
       exact .inl ⟨_, _, _, hsim⟩
     · rw [ite_eq_right hu]
-      cases hb : Eval.fetch regs base
-      case undef =>
-        dsimp only
-        rw [hb] at hu
+      by_cases hp : (Eval.hasPoison (Eval.fetch regs base) || (idx.map (Eval.fetch regs)).any Eval.hasPoison) = true
+      · rw [ite_eq_left hp]
         have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
         have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-            ((rb :: ris).map c.s.reg) = .ok (Eval.undefOf pz) := by
-          simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hb, hu]; rfl
+            ((rb :: ris).map c.s.reg) = .ok pz := by
+          simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hu, hp,
+            ite_false, ite_true]; rfl
         rw [hdet] at hsim
         obtain ⟨c', hst, hcf⟩ := hsim
         exact ⟨rfl, c', .inl hst, hcf _⟩
-      all_goals
-        dsimp only
-        rw [hb] at hu
-        by_cases hp : (Eval.hasPoison (Eval.fetch regs base) || (idx.map (Eval.fetch regs)).any Eval.hasPoison) = true
-        · simp only [hb] at hp
-          rw [ite_eq_left hp]
+      · rw [ite_eq_right hp]
+        cases hb : Eval.fetch regs base
+        case undef =>
+          dsimp only
+          rw [hb] at hu hp
           have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
           have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
-              ((rb :: ris).map c.s.reg) = .ok pz := by
+              ((rb :: ris).map c.s.reg) = .ok (Eval.undefOf pz) := by
             simp only [List.map_cons, hfb, hmap, evalOpDet, hany_unset, hany_pois, hb, hu, hp,
-              ite_true]; rfl
+              ite_false]; rfl
           rw [hdet] at hsim
           obtain ⟨c', hst, hcf⟩ := hsim
           exact ⟨rfl, c', .inl hst, hcf _⟩
-        · simp only [hb] at hp
-          rw [ite_eq_right hp, ops_gep]
+        all_goals
+          dsimp only
+          rw [hb] at hu hp
+          rw [ops_gep]
           have hsim := sim_op_step (L := L) (ftz := ftz) hcfg hB hI hd hnext
           have hdet : evalOpDet L ftz ctx (.gep srcTy fl pz (ins.note &&& noteApprox != 0))
               ((rb :: ris).map c.s.reg) =
@@ -3242,7 +3241,9 @@ theorem eval_ni_bits (L : Layout) (ftz : Bool) (ctx : ThreadCtx) (sizes : Nat �
     (hroot : TaintNIFull.RootInv (evalSem L ftz ctx sizes) P (tabsOf P rt) s₂)
     {r₂ : TaintNIFull.Res Val (UInt8 × UInt8) Fault}
     (h₂ : TaintNIFull.Reach (evalSem L ftz ctx sizes) P orc₂ ⟨m.c.b, m.c.i, s₂⟩ r₂) :
-    r₂ = .fault b i f ∨ ∃ b' i' g, r₂ = .fault b' i' g :=
+    TaintNIFull.SameOrEarlierFault (evalSem L ftz ctx sizes)
+      (MonitorSound.bitsMon (evalSem L ftz ctx sizes) (evalDeps L ftz ctx sizes) cls)
+      P (tabsOf P rt) orc₁ m b i f r₂ :=
   MonitorSound.ni_bits (evalSem L ftz ctx sizes) (evalSem_ok L ftz ctx sizes)
     (evalDeps L ftz ctx sizes) cls hcls ((rootsOKB_iff _ _ _).1 hrt) (regions_ok P rt)
     h₁ hpc hr hm hroot h₂
@@ -3279,8 +3280,9 @@ theorem eval_ni_concrete {α : Type} (L : Layout) (ftz : Bool) (p : Eval.Prog) (
   cases ev with
   | fault flt' line => exact ⟨flt', line, rfl⟩
   | done _ =>
-    rcases eval_ni_bits L ftz t₂.ctx (privSizes pm0) cls hcls hrt h₁ hpc hr hm hroot hreach with h | ⟨_, _, _, h⟩ <;>
-      cases h
+    obtain ⟨_, _, _, h⟩ :=
+      (eval_ni_bits L ftz t₂.ctx (privSizes pm0) cls hcls hrt h₁ hpc hr hm hroot hreach).isFault
+    cases h
   | _ =>
     exact hreach.elim
 

@@ -918,7 +918,8 @@ theorem fx_eq {op : AOp} {w : Nat} {x y h : Int} {X Y : AV} (hf : anchFits op w 
     simp only [anchFits, Bool.and_eq_true] at hf
     have rx := fitsU_range hf.1 hx
     have ry := fitsU_range hf.2 hy
-    simp only [AOp.f, AOp.fx, fitsU_eq hf.1 hx, fitsU_eq hf.2 hy]
+    simp only [AOp.f, AOp.fx, fitsU_eq hf.1 hx, fitsU_eq hf.2 hy,
+      Int.not_lt.mpr rx.1, Int.not_lt.mpr ry.1, ite_false]
     first
     | (split
        · rfl

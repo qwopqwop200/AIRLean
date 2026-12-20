@@ -9,6 +9,43 @@ open AIRLean.Symb AIRLean.IR AIRLean.Sem AIRLean.Sem.Eval
 open AIRLean.Sem.Int (u64)
 open AIRLean.Sem.Group (Loc)
 
+private theorem wp_udivSafeLane (e : SEnv) (op : BinOp) (sv : SV) {s : SS} {Q : Unit → SS → Prop}
+    (k : ∀ s', Q () s') : Wp (udivSafeLane op sv) s Q := by
+  cases sv with
+  | int w x =>
+    unfold udivSafeLane
+    dsimp only
+    split
+    · split
+      · exact wp_bind (wp_cmp e (by decide) fun _ _ _ _ => wp_oblige e fun s' _ _ => k s')
+      · split
+        · exact wp_bind (wp_cmp e (by decide) fun _ _ _ _ =>
+            wp_bind (wp_cmp e (by decide) fun _ _ _ _ =>
+              wp_bind (wp_and1 e fun _ _ _ _ =>
+                wp_bind (wp_not1 e fun _ _ _ _ =>
+                  wp_oblige e fun s' _ _ => k s'))))
+        · exact wp_unsup
+    · exact wp_unsup
+  | _ => unfold udivSafeLane; exact wp_unsup
+
+private theorem wp_udivSafeLanes (e : SEnv) (op : BinOp) : ∀ (xs : List SV) {s : SS}
+    {Q : Unit → SS → Prop}, (∀ s', Q () s') → Wp (udivSafeLanes op xs) s Q
+  | [], _, _, k => wp_pure (k _)
+  | x :: xs, _, _, k =>
+    wp_bind (wp_udivSafeLane e op x fun _ => wp_udivSafeLanes e op xs k)
+
+private theorem wp_checkIbinNote (e : SEnv) (note : UInt8) (op : BinOp) (sx : SV)
+    {s : SS} {Q : Unit → SS → Prop} (k : ∀ s', Q () s') :
+    Wp (checkIbinNote note op sx) s Q := by
+  unfold checkIbinNote
+  split
+  · exact wp_pure (k s)
+  · split
+    · cases sx with
+      | vec xs => exact wp_udivSafeLanes e op xs k
+      | _ => exact wp_udivSafeLane e op _ k
+    · exact wp_unsup
+
 section Sim
 variable {c : Code} {p : Eval.Prog}
   (hc : c.fns = p.fns ∧ c.maxDepth = p.maxDepth ∧ c.sharedAlloc = p.sharedAlloc)
@@ -44,6 +81,7 @@ theorem sim_ibin {s : STh} {t : Thread} (ht : ThOK e.V s t pm) {op : BinOp} {fl 
   refine sim_of hc e pm ht hins fun ctx regs allocs stack steps notes pend hr hsteps haux hci => ?_
   unfold step; simp only [hins]
   refine wp_bind (wp_fetch e hr a fun sa hua ha => ?_)
+  refine wp_bind (wp_checkIbinNote e note op sa fun _ => ?_)
   refine wp_bind (wp_fetch e hr b fun sb hub hb => ?_)
   obtain ⟨ca1, ca2, -⟩ := svok_clean ha hua
   obtain ⟨cb1, cb2, -⟩ := svok_clean hb hub

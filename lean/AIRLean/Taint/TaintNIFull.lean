@@ -632,6 +632,42 @@ theorem step_next {c c' : Cf V B} (h : step S P orc c = .next c') : ∃ bk, P[c.
       · cases h
       · cases h
 
+theorem jump_fault_loc {c : Cf V B} {t b i : Nat} {g : Flt F V}
+    (h : jump (F := F) P c t = .fault b i g) : b = c.b ∧ i = c.i := by
+  unfold jump at h
+  split at h
+  · cases h; exact ⟨rfl, rfl⟩
+  · split at h
+    · cases h; exact ⟨rfl, rfl⟩
+    · cases h
+
+theorem step_fault_loc {c : Cf V B} {b i : Nat} {g : Flt F V}
+    (h : step S P orc c = .fault b i g) : b = c.b ∧ i = c.i := by
+  unfold step at h
+  split at h
+  · cases h; exact ⟨rfl, rfl⟩
+  · split at h
+    · split at h
+      · cases h; exact ⟨rfl, rfl⟩
+      · cases h
+    · split at h
+      · cases h; exact ⟨rfl, rfl⟩
+      · cases h
+    · split at h
+      · cases h; exact ⟨rfl, rfl⟩
+      · split at h
+        · cases h; exact ⟨rfl, rfl⟩
+        · cases h
+    · split at h
+      · exact jump_fault_loc h
+      · split at h
+        · cases h; exact ⟨rfl, rfl⟩
+        · split at h
+          · cases h; exact ⟨rfl, rfl⟩
+          · exact jump_fault_loc h
+      · cases h
+      · cases h; exact ⟨rfl, rfl⟩
+
 theorem reach_inv {c : Cf V B} {r : Res V B F} (h : Reach S P orc c r) :
     (step S P orc c = .done ∧ r = .done) ∨ (∃ b i f, step S P orc c = .fault b i f ∧ r = .fault b i f) ∨
     ∃ c', step S P orc c = .next c' ∧ Reach S P orc c' r := by
@@ -883,7 +919,7 @@ theorem region_run (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) {bb : Nat
     (∀ α o, (P.regionStores inR).any (fun x => cover S M P T (P.regionRegs inR) τ s₁ x.1 x.2 α o)
       = true ∨ c.s.mem α o = s₂e.mem α o) →
     RootInv S P T c.s →
-    (∃ b i f, res = .fault b i f) ∨ J = none ∨
+    (∃ b i f, res = .fault b i f ∧ (b = bb ∨ inR b = true)) ∨ J = none ∨
     ∃ j s₂, J = some j ∧ Reach S P orc ⟨j, 0, s₂⟩ res ∧
       (∀ r, r ∈ P.regionRegs inR ∨ r ∈ P.phiDsts j ∨ s₂.reg r = s₂e.reg r) ∧
       (∀ α o, (P.regionStores inR).any (fun x => cover S M P T (P.regionRegs inR) τ s₁ x.1 x.2 α o)
@@ -898,7 +934,10 @@ theorem region_run (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) {bb : Nat
       · exact .inr (.inl rfl)
       · have := (hC.2 c.b hin).2 (by simp [hJ]); simp [this] at hx
     · rw [hb] at hx; simp [hex] at hx
-  | fault => intros; exact .inl ⟨_, _, _, rfl⟩
+  | @fault c b' i' g hst =>
+    intro hpos _ _ _
+    obtain ⟨rfl, rfl⟩ := step_fault_loc hst
+    exact .inl ⟨c.b, c.i, g, rfl, hpos.elim .inr (fun h => .inl h.1)⟩
   | @next c c' res hst _ ih =>
     intro hpos hreg hmem hroot
     have hroot' := step_rootInv hS hR hroot hst
@@ -1371,6 +1410,37 @@ end Low
 
 /-! ## Noninterference -/
 
+/-- Provenance of run 2's fault relative to run 1's monitored path `m →* (b, i, f)`:
+run 2 stops either at the exact same DEFINITE fault `(b, i, f)`, at an earlier untainted step
+`(m'.c.b, m'.c.i)` along run 1's path, or inside a tainted region entered at block `m'.c.b` along
+run 1's path. -/
+inductive SameOrEarlierFault (S : Sem V B K F) (M : Mon V B K Sh BSh) (P : Prog K) (T : Tabs)
+    (orc₁ : Nat → Nat → List V → V) :
+    MCf V B Sh BSh → Nat → Nat → Flt F V → Res V B F → Prop where
+  | exact {m b i f} :
+      SameOrEarlierFault S M P T orc₁ m b i f (.fault b i f)
+  | atStep {m m' b i f g} :
+      m.pc = none → mstep S M P T orc₁ m = .next m' → MReach S M P T orc₁ m' (b, i, f) →
+      SameOrEarlierFault S M P T orc₁ m b i f (.fault m.c.b m.c.i g)
+  | inRegion {m m' b i f b' i' g} :
+      m.pc = none → mstep S M P T orc₁ m = .next m' → MReach S M P T orc₁ m' (b, i, f) →
+      (b' = m.c.b ∨ (T.rg m.c.b).1 b' = true) →
+      SameOrEarlierFault S M P T orc₁ m b i f (.fault b' i' g)
+  | later {m m' b i f r₂} :
+      mstep S M P T orc₁ m = .next m' →
+      SameOrEarlierFault S M P T orc₁ m' b i f r₂ →
+      SameOrEarlierFault S M P T orc₁ m b i f r₂
+
+theorem SameOrEarlierFault.isFault {S : Sem V B K F} {M : Mon V B K Sh BSh} {P : Prog K} {T : Tabs}
+    {orc₁ : Nat → Nat → List V → V} {m : MCf V B Sh BSh} {b i : Nat} {f : Flt F V}
+    {r₂ : Res V B F} (h : SameOrEarlierFault S M P T orc₁ m b i f r₂) :
+    ∃ b' i' g, r₂ = .fault b' i' g := by
+  induction h with
+  | exact => exact ⟨_, _, _, rfl⟩
+  | atStep => exact ⟨_, _, _, rfl⟩
+  | inRegion => exact ⟨_, _, _, rfl⟩
+  | later _ _ ih => exact ih
+
 section NI
 variable {S : Sem V B K F} {M : Mon V B K Sh BSh} {P : Prog K} {T : Tabs}
   {orc₁ orc₂ : Nat → Nat → List V → V}
@@ -1420,32 +1490,37 @@ theorem reach_next {c c' : Cf V B} {r : Res V B F} (h : Reach S P orc₂ c r)
 theorem ni_rel (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) (hC : RegionsOK P T)
     {m : MCf V B Sh BSh} {res : Nat × Nat × Flt F V} (h₁ : MReach S M P T orc₁ m res) :
     ∀ {c₂ : Cf V B} {r₂ : Res V B F}, Rel P T Vw m c₂ → Reach S P orc₂ c₂ r₂ →
-      r₂ = .fault res.1 res.2.1 res.2.2 ∨ ∃ b i g, r₂ = .fault b i g := by
+      SameOrEarlierFault S M P T orc₁ m res.1 res.2.1 res.2.2 r₂ := by
   induction h₁ with
   | @here m b i f hm =>
     intro c₂ r₂ hrel h₂
     rcases hrel with ⟨hpc, hb, hi, hl, _⟩ | ⟨j, _, _, _, hpc, _⟩
     · obtain ⟨b₂, i₂, s₂⟩ := c₂
       simp only at hb hi hl; subst hb hi
-      exact .inl (reach_fault h₂ (low_fault Vw hpc hl hm))
+      rw [reach_fault h₂ (low_fault Vw hpc hl hm)]
+      exact .exact
     · exact absurd hm (mstep_hi_flag (by simp [hpc]))
   | @next m m' res hm hr' ih =>
+    rcases res with ⟨fb, fi, ff⟩
     intro c₂ r₂ hrel h₂
     rcases hrel with ⟨hpc, hb, hi, hl, hroot⟩ | ⟨j, τe, s₁e, s₂e, hpc, hb, hi, hle, hg, hfr, hfm, hroot⟩
     · obtain ⟨b₂, i₂, s₂⟩ := c₂
       simp only at hb hi hl hroot; subst hb hi
       rcases low_step Vw hS hpc hl hroot hm with ⟨b, i, g, hs⟩ | ⟨hpc', s₂', hs, hl'⟩ |
         ⟨bk, x, k, ts, t, hB, hI, hT, ht, hj⟩
-      · exact .inr ⟨b, i, g, reach_fault h₂ hs⟩
-      · exact ih (c₂ := ⟨m'.c.b, m'.c.i, s₂'⟩) (.inl ⟨hpc', rfl, rfl, hl', step_rootInv hS hR hroot hs⟩)
-          (reach_next h₂ hs)
+      · obtain ⟨rfl, rfl⟩ := step_fault_loc hs
+        rw [reach_fault h₂ hs]
+        exact .atStep hpc hm hr'
+      · exact .later hm (ih (c₂ := ⟨m'.c.b, m'.c.i, s₂'⟩)
+          (.inl ⟨hpc', rfl, rfl, hl', step_rootInv hS hR hroot hs⟩) (reach_next h₂ hs))
       · -- the branch enters a tainted region
         have hCb := hC m.c.b
         have hex : P.exits m.c.b = false := by rw [exits_of hB, hT]; rfl
         rcases region_run Vw hS hR hCb (τ := m.τ) (s₁ := m.c.s) hl h₂
             (.inr ⟨rfl, hex, bk, hB, hI⟩) (fun _ => .inr rfl) (fun _ _ => .inr rfl) hroot with
-          hf | hJ | ⟨j, s₂J, hJ, h₂J, hfr, hfm, hrootJ⟩
-        · exact .inr hf
+          ⟨b', i', g, hr₂, hloc⟩ | hJ | ⟨j, s₂J, hJ, h₂J, hfr, hfm, hrootJ⟩
+        · rw [hr₂]
+          exact .inRegion hpc hm hr' hloc
         · exfalso
           obtain ⟨X, ms, _, _, rfl⟩ := mjump_next hj
           refine no_definite_none hS hr' ?_
@@ -1465,28 +1540,31 @@ theorem ni_rel (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) (hC : Regions
           rw [hJ] at hj
           obtain ⟨hgrow, hpc'⟩ := mjump_hi hj
           rcases hpc' with hpc' | ⟨hpc', hjb, hi0, hphi⟩
-          · exact ih (c₂ := ⟨j, 0, s₂J⟩) (.inr ⟨j, _, _, _, hpc', rfl, rfl, hle, hgrow, hfr', hfm', hrootJ⟩) h₂J
+          · exact .later hm (ih (c₂ := ⟨j, 0, s₂J⟩)
+              (.inr ⟨j, _, _, _, hpc', rfl, rfl, hle, hgrow, hfr', hfm', hrootJ⟩) h₂J)
           · cases hjb
-            exact ih (c₂ := ⟨m'.c.b, 0, s₂J⟩) (.inl ⟨hpc', rfl, hi0.symm,
-              arrive Vw.agree_top Vw.bagree_top hle hgrow hfr' hfm' hphi, hrootJ⟩) h₂J
+            exact .later hm (ih (c₂ := ⟨m'.c.b, 0, s₂J⟩) (.inl ⟨hpc', rfl, hi0.symm,
+              arrive Vw.agree_top Vw.bagree_top hle hgrow hfr' hfm' hphi, hrootJ⟩) h₂J)
     · obtain ⟨b₂, i₂, s₂⟩ := c₂
       simp only at hb hi hfr hfm hroot; subst hb hi
       obtain ⟨hgrow, hpc'⟩ := mstep_hi hS hpc hm
       rcases hpc' with hpc' | ⟨hpc', hjb, hi0, hphi⟩
-      · exact ih (c₂ := ⟨b₂, 0, s₂⟩) (.inr ⟨b₂, τe, s₁e, s₂e, hpc', rfl, rfl, hle, grow_trans hg hgrow, hfr, hfm, hroot⟩) h₂
+      · exact .later hm (ih (c₂ := ⟨b₂, 0, s₂⟩)
+          (.inr ⟨b₂, τe, s₁e, s₂e, hpc', rfl, rfl, hle, grow_trans hg hgrow, hfr, hfm, hroot⟩) h₂)
       · cases hjb
-        exact ih (c₂ := ⟨m'.c.b, 0, s₂⟩) (.inl ⟨hpc', rfl, hi0.symm,
-          arrive Vw.agree_top Vw.bagree_top hle (grow_trans hg hgrow) hfr hfm hphi, hroot⟩) h₂
+        exact .later hm (ih (c₂ := ⟨m'.c.b, 0, s₂⟩) (.inl ⟨hpc', rfl, hi0.symm,
+          arrive Vw.agree_top Vw.bagree_top hle (grow_trans hg hgrow) hfr hfm hphi, hroot⟩) h₂)
 
 /-- **Noninterference of the hybrid monitor.** A monitored run (path untainted) that stops at a
 fault it calls DEFINITE, and a plain run from a state that agrees with the first on every exact
 register and byte and satisfies the root invariant, with any oracle: if the plain run ends, it
-ends at the same fault, or at another fault before it. It never returns normally. -/
+ends at the same fault, or at another fault before it (witnessed by `SameOrEarlierFault`). It
+never returns normally. -/
 theorem ni (Vw : View S M) (hS : SemOK S) (hR : RootsOK S P T) (hC : RegionsOK P T)
     {m : MCf V B Sh BSh} {b i : Nat} {f : Flt F V} (h₁ : MReach S M P T orc₁ m (b, i, f))
     (hpc : m.pc = none) {s₂ : St V B} (hl : LowEq Vw.agree Vw.bagree m.τ m.c.s s₂)
     (hroot : RootInv S P T s₂) {r₂ : Res V B F} (h₂ : Reach S P orc₂ ⟨m.c.b, m.c.i, s₂⟩ r₂) :
-    r₂ = .fault b i f ∨ ∃ b' i' g, r₂ = .fault b' i' g :=
+    SameOrEarlierFault S M P T orc₁ m b i f r₂ :=
   ni_rel Vw hS hR hC h₁ (c₂ := ⟨m.c.b, m.c.i, s₂⟩) (.inl ⟨hpc, rfl, rfl, hl, hroot⟩) h₂
 
 end NI

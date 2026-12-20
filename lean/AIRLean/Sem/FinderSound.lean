@@ -129,13 +129,14 @@ theorem texFnd_race_definite {ann : Std.HashSet Nat} {ft : FT} {line : Nat} {w o
   exact ⟨hd, rfl, rfl⟩
 
 /-- A monitor finding converted to the interpreter's is DEFINITE only when the monitor's is
-(so on its basis), except the use of a racing read's value, which is DEFINITE on an untainted
-path (the race's tier is the replay's: `Check/Race.lean`). -/
+(so on its basis), except the use of an untainted racing read's value, which is DEFINITE on an
+untainted path (the race's tier is the replay's: `Check/Race.lean`). -/
 theorem conv_definite {ann : Std.HashSet Nat} {ft : FT} {useLine : Nat} {useAlloc : Option Nat}
     {gep : Option Nat} {acc : Option (Ptr × Nat)} {f : Monitor.Finding} {g : Fnd}
     (h : conv ann ft useLine useAlloc gep acc f = .ok g) (hd : g.definite = true) :
     f.basis.Holds ∨
-      (g.kind = "race" ∧ ∃ p s u, f.basis = .use p s u ∧ p.high = false) := by
+      (g.kind = "race" ∧ ∃ p s u b, f.basis = .use p s u ∧ s.bad = some b ∧
+        p.high = false ∧ b.taint = false) := by
   have hb : (f.tier == .definite) = true → f.basis.Holds := fun e => f.sound (by simpa using e)
   unfold conv at h
   repeat' split at h
@@ -144,7 +145,9 @@ theorem conv_definite {ann : Std.HashSet Nat} {ft : FT} {useLine : Nat} {useAllo
     | (cases h
        first
          | exact .inl (hb hd)
-         | exact .inr ⟨rfl, _, _, _, by assumption, by simpa using hd⟩)
+         | (dsimp only at hd
+            simp only [Bool.and_eq_true, Bool.not_eq_true'] at hd
+            exact .inr ⟨rfl, _, _, _, _, by assumption, by assumption, hd.1, hd.2⟩))
 
 
 /-! ## The run's table of findings

@@ -818,3 +818,92 @@ done:
     r_big = run(m_dom, dispatch(4, inp=inp_big))
     assert bugs(r_big) == [], r_big.findings
     assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_big.findings), r_big.findings
+
+
+def test_tainted_race_use_stays_suspect(engine):
+    """BUG184: a deferred racing read whose propagation is tainted (e.g. multiplied by an
+    unknown generated input that could be 0) must stay SUSPECT, not DEFINITE."""
+    m = kernel("""  %c = icmp eq i32 %gid, 0
+  br i1 %c, label %w, label %r
+w:
+  store i32 7, i32 addrspace(1)* %out, align 4
+  br label %done
+r:
+  %c32 = icmp eq i32 %gid, 32
+  br i1 %c32, label %read, label %done
+read:
+  %v = load i32, i32 addrspace(1)* %out, align 4
+  %g = load i32, i32 addrspace(1)* %in, align 4
+  %m = mul i32 %v, %g
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 1
+  store i32 %m, i32 addrspace(1)* %q, align 4
+  br label %done
+done:
+  ret void""")
+    bufs = [
+        BufferBinding(0, 64 * 4, data=bytes(64 * 4), data_valid=True, buffer_id="out"),
+        BufferBinding(1, 64 * 4, data=None, data_valid=False, buffer_id="in"),
+    ]
+    r = run(m, dispatch(64, buffers=bufs))
+    assert bugs(r) == [], r.findings
+    assert any(f.kind == "race" and f.tier == SUSPECT for f in r.findings), r.findings
+
+
+def test_failed_cmpxchg_with_tainted_cmp_taints_success_bit(engine):
+    """BUG186: when a `cmpxchg` fails with a non-exact compare operand, the success bit
+    (`extractvalue %res, 1`) is tainted so a branch on it cannot yield DEFINITE OOB."""
+    m = kernel("""  %cmp = load i32, i32 addrspace(1)* %in, align 4
+  %res = cmpxchg i32 addrspace(1)* %out, i32 %cmp, i32 9 monotonic monotonic
+  %ok = extractvalue { i32, i1 } %res, 1
+  br i1 %ok, label %done, label %fail
+fail:
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 100
+  store i32 1, i32 addrspace(1)* %q, align 4
+  br label %done
+done:
+  ret void""")
+    bufs = [
+        BufferBinding(0, 16, data=np.full(4, 123, dtype=np.int32).tobytes(), data_valid=True, buffer_id="out"),
+        BufferBinding(1, 16, data=None, data_valid=False, buffer_id="in"),
+    ]
+    r = run(m, dispatch(1, buffers=bufs))
+    assert bugs(r) == [], r.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r.findings), r.findings
+
+
+def test_vector_fmul_by_zero_with_uninit_stays_suspect(engine):
+    """BUG187: vector `<2 x float>` `fmul` by `0.0` with an uninitialised operand taints the
+    uninit shadow (as scalar `fmul` does), so storing it stays SUSPECT."""
+    m = kernel("""  %a = alloca <2 x float>, align 8
+  %v = load <2 x float>, <2 x float>* %a, align 8
+  %z = fmul <2 x float> <float 0.0, float 0.0>, %v
+  %q = bitcast i32 addrspace(1)* %out to <2 x float> addrspace(1)*
+  store <2 x float> %z, <2 x float> addrspace(1)* %q, align 8
+  ret void""")
+    r = run(m, dispatch(2))
+    assert bugs(r) == [], r.findings
+    assert any(f.kind == "uninit-read" and f.tier == SUSPECT for f in r.findings), r.findings
+
+
+def test_half_subnormal_rcp_is_approximate(engine, monkeypatch):
+    """BUG188: `fdiv half x, c` with folded half subnormal power-of-two divisor (`2^-16`,
+    whose reciprocal overflows `half`) is approximate, so a branch on its result stays SUSPECT."""
+    monkeypatch.setenv("AIRLEAN_NO_HOST_TABLES", "1")
+    m = kernel(
+        """  %p = bitcast i32 addrspace(1)* %in to half addrspace(1)*
+  %x = load half, half addrspace(1)* %p, align 2
+  %y = fdiv half %x, 0xH0100
+  %gt = fcmp ogt half %y, 0xH0000
+  br i1 %gt, label %hit, label %done
+hit:
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 100
+  store i32 %gid, i32 addrspace(1)* %q, align 4
+  ret void
+done:
+  ret void"""
+    )
+    # half bit pattern 0x3C00 = 1.0h; dividing by folded constant 0xH0100 (2^-16)
+    inp = np.array([0x3C00, 0, 0, 0, 0, 0, 0, 0], dtype=np.uint16).view(np.int32)
+    r = run(m, dispatch(1, inp=inp))
+    assert bugs(r) == [], r.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r.findings), r.findings

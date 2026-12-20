@@ -454,7 +454,9 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
     | none => fail s!"bad float literal {s}"
   | .var x =>
     match E.vars.lookup x with
-    | some v => pure (constTV (.int 32 false) v)
+    | some v =>
+      if v ≥ 2 ^ 64 then fail s!"{x} ({v}) does not fit 64 bits"
+      pure (constTV (if v < 2 ^ 32 then .int 32 false else .int 64 false) v)
     | none => elabE E (.index x (.num 0))
   | .index b i =>
     let buf ← lookup E b
@@ -480,7 +482,10 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
   | .un op x =>
     if isLit e then
       match x with
-      | .flit _ => return (literalAs (.flt .float) e).get!
+      | .flit s =>
+        match literalAs (.flt .float) e with
+        | some v => return v
+        | none => fail s!"bad float literal -{s}"
       | _ => pure ()
     let v ← elabE E x
     match op, v.ty with
@@ -533,8 +538,12 @@ partial def elabE (E : Env) (e : Ex) : DM TV := do
         let v ← elabE { E with vars := (k, j) :: E.vars } body
         acc ← match acc, v.ty with
           | none, _ => pure (some v)
-          | some s, .int w _ => pure (some ⟨s.ty, ← dm (·.bin .add w s.a v.a)⟩)
-          | some s, .flt k => pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
+          | some s, .int w _ =>
+            unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
+            pure (some ⟨s.ty, ← dm (·.bin .add w s.a v.a)⟩)
+          | some s, .flt k =>
+            unless s.ty == v.ty do fail s!"sum terms have different types: {s.ty.name} and {v.ty.name}"
+            pure (some ⟨s.ty, ← dm (·.opaque (.fbin .add k E.ftz) s.a v.a)⟩)
           | _, _ => fail "sum of truth values"
       match acc with
       | some s => pure s

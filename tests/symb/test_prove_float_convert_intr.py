@@ -60,9 +60,9 @@ kernel void f32_intrinsics(device const float* a [[buffer(0)]],
                            device const float* b [[buffer(1)]],
                            device float* out [[buffer(2)]],
                            uint i [[thread_position_in_grid]]) {
-  float x = fabs(a[i]);
-  float y = fmin(x, fmax(b[i], floor(a[i])));
-  out[i] = saturate(ceil(y) + trunc(b[i]) - rint(a[i]));
+  float y = fmin(a[i], b[i]);
+  float z = fmax(a[i], b[i]);
+  out[i] = saturate(ceil(y) + fabs(z) + floor(a[i]) + trunc(b[i]) - rint(a[i]));
 }
 
 kernel void f32_sqrt_precise(device const float* a [[buffer(0)]],
@@ -128,7 +128,7 @@ threadgroup 4
 buffer 0 a f32[4]
 buffer 1 b f32[4]
 buffer 2 out f32[4]
-ensure for i in 0..4: out[i] == saturate(ceil(fmin(fabs(a[i]), fmax(b[i], floor(a[i])))) + trunc(b[i]) - rint(a[i]))
+ensure for i in 0..4: out[i] == saturate(ceil(fmin(a[i], b[i])) + fabs(fmax(a[i], b[i])) + floor(a[i]) + trunc(b[i]) - rint(a[i]))
 """
     r = _run(tmp_path, "flt.metal", METAL_FLOAT_MEM, spec, fast_math=False)
     assert r["status"] == "proved", r

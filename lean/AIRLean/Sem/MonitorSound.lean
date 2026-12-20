@@ -248,7 +248,7 @@ theorem ni_bits (S : Sem V B K F) (hS : SemOK S) (D : Deps S) (cls : K → Lvl)
     (hr : ∀ r, (m.τ.reg r).bitsExact = true → m.c.s.reg r = s₂.reg r)
     (hm : ∀ α o, (m.τ.mem α o).bitsExact = true → m.c.s.mem α o = s₂.mem α o)
     (hroot : RootInv S P T s₂) {r₂ : Res V B F} (h₂ : Reach S P orc₂ ⟨m.c.b, m.c.i, s₂⟩ r₂) :
-    r₂ = .fault b i f ∨ ∃ b' i' g, r₂ = .fault b' i' g :=
+    SameOrEarlierFault S (bitsMon S D cls) P T orc₁ m b i f r₂ :=
   ni (bitsView S hS D cls hcls) hS hR hC h₁ hpc ⟨hr, hm⟩ hroot h₂
 
 /-! ### The evaluator's rules refine `bitsMon` -/

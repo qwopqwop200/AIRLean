@@ -2766,10 +2766,6 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
           · exact absurd h1 (by rw [unset_false_of_hasUndef_false hd]; decide)
           · rfl
         rw [h2] at hui; cases hui
-      have hnotUndefBase : ∀ regs, RegsOK V s.regs regs → ∀ t, fetch regs base ≠ .undef t := by
-        intro regs hr t h
-        have hd := (hr.fetch base).hasUndef_false hub
-        rw [h] at hd; simp [Eval.hasUndef] at hd
       have hisUnsetFalse : ∀ regs, RegsOK V s.regs regs →
           (isUnset (fetch regs base) || (idx.map (fetch regs)).any isUnset) = false := by
         intro regs hr
@@ -2827,9 +2823,7 @@ theorem sgep_ok {hP : PrivOK ops E.layout} (hG : GepOK ops E.layout) {env : Nat 
                 cases u <;> simp [SV.isPoison] at hp'
                 rw [fetch_conc hsi hr]; rfl
               | _ => rw [hsi] at hp'; simp [SV.isPoison] at hp'
-          cases hfb : fetch regs base with
-          | undef t => exact absurd hfb (hnotUndefBase regs hr t)
-          | _ => simp [hfb] at hpb ⊢; simp [hpb]; rfl
+          simp only [hpb, ↓reduceIte]; rfl
       · simp only [hpz, Bool.false_eq_true, ↓reduceIte]
         cases hdelta : sgepDelta E.layout b srcTy (idx.map (sfetch s.regs)).toList with
         | none => trivial

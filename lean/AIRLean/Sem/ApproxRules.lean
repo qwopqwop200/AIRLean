@@ -680,7 +680,7 @@ def Pred.holds (ftz : Bool) : Pred → Val → Bool
   | .denormal32, .flt _ b => ftz && Float.isSub .float b
   | .inexactRcp, .flt k b =>
     let x := Float.toF64 k b
-    x != x || (x != 0 && x.abs != 1 / 0 && x.toBits &&& 0xFFFFFFFFFFFFF != 0)
+    x != x || (x != 0 && x.abs != 1 / 0 && (x.toBits &&& 0xFFFFFFFFFFFFF != 0 || (k == .half && x.abs < 1.0 / 32768.0)))
   | .nanOrZero, .flt k b => Float.isNaN k b || Float.isZero k (Float.fz32 k ftz b)
   | .nan, .flt k b => Float.isNaN k b
   | .nonfinite, .flt k b => Float.isNaN k b || Float.isInf k b

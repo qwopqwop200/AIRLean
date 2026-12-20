@@ -710,7 +710,7 @@ def kUnaryExt (r : Req) (f : Fmt) (lib op : String) : M Model := do
     | "tanhshrink" =>
       let T ← extOpt "tanh" (tanhIv a)
       let I := (Iv.pt a).sub T
-      pure (I, 16 * f.ulp I.mag + 64 * u32_ * I.mag + 8 * u32_ * ab a + f.tau)
+      pure (I, 16 * f.ulp I.mag + 64 * u * I.mag + 8 * u * ab a + f.tau)
     | "sigmoid" | "expit" =>
       let I ← extOpt "sigmoid" (sigmoidIv a)
       pure (I, 16 * f.ulp I.mag + 4 * u + 64 * u32_ * I.mag + f.tau)
@@ -1110,10 +1110,13 @@ def kProd (r : Req) : M Outcome := do
         if ax > 1 then hiMag := hiMag * ax
         else if ax > 0 then loMag := loMag * ax
         if hiMag > f.mx / 2 ∨ loMag < f.mn * 2 then throw "partial product may overflow or underflow"
+      let rel := max (((2 * xs.size + 4 : Nat) : Rat) * f.u) (powUp (1 + f.u) xs.size - 1)
+      if hiMag * (1 + rel) > f.mx ∨ loMag < f.mn * (1 + rel) then
+        throw "partial product may overflow or underflow"
       let vs := extVariants f xs
       let encl := vs.map fun v => Iv.pt (v.foldl (· * ·) 1)
       let mag := encl.foldl (fun m I => max m I.mag) 0
-      let B := ((2 * xs.size + 4 : Nat) : Rat) * f.u * mag + 2 * f.ulp mag + f.tau
+      let B := rel * mag + 2 * f.ulp mag + f.tau
       extNumModel f encl B
 
 def kVarStd (r : Req) (isStd : Bool) : M Outcome :=
@@ -1185,23 +1188,43 @@ def kCompiled (r : Req) (op : String) : M Outcome :=
     let b ← r.num "b"
     let c ← r.num "c"
     let u := f.u
+    let lim := f.mx / 2
     let vs := extVariants f #[a, b, c]
-    let evalOne (a b c : Rat) : Rat × Rat := match op with
-      | "cg_fma_where" =>
-        let y := if a > b then a * b - c else max a c + ab b
-        (y, 3 * (ab (a * b) + ab c + ab a + ab b))
-      | "cg_poly" =>
-        let y := (a * a + b) * c - a
-        (y, 4 * ((a * a + ab b) * ab c + ab a))
-      | "cg_minmax" =>
+    let evalOne (a b c : Rat) : M (Rat × Rat) := match op with
+      | "cg_fma_where" => do
+        let p := a * b
+        let arm1 := p - c
+        let arm2 := max a c + ab b
+        if lim < ab p ∨ lim < ab arm1 ∨ lim < ab arm2 then
+          throw "compiled intermediate may overflow"
+        let y := if a > b then arm1 else arm2
+        pure (y, 3 * (ab p + ab c + ab a + ab b))
+      | "cg_poly" => do
+        let a2 := a * a
+        let s := a2 + b
+        let p := s * c
+        if lim < a2 ∨ lim < ab s ∨ lim < ab p then
+          throw "compiled intermediate may overflow"
+        let y := p - a
+        pure (y, 4 * ((a2 + ab b) * ab c + ab a))
+      | "cg_minmax" => do
         let mn := min (max a b) c
-        (mn * 2 + b, 2 * (2 * ab mn + ab b))
-      | "cg_cast" => (a * b + c, 2 * (ab (a * b) + ab c))
-      | "cg_square_div" =>
+        let t := mn * 2
+        if lim < ab t then throw "compiled intermediate may overflow"
+        pure (t + b, 2 * (ab t + ab b))
+      | "cg_cast" => do
+        let p := a * b
+        if lim < ab p then throw "compiled intermediate may overflow"
+        pure (p + c, 2 * (ab p + ab c))
+      | "cg_square_div" => do
         let d := ab c + 1
-        ((a - b) * (a - b) / d, 6 * (ab a + ab b) * (ab a + ab b) / d)
-      | _ => (0, 0)
-    let res := vs.map fun v => evalOne v[0]! v[1]! v[2]!
+        let df := a - b
+        let sq := df * df
+        if lim < d ∨ lim < ab df ∨ lim < sq then
+          throw "compiled intermediate may overflow"
+        pure (sq / d, 6 * (ab a + ab b) * (ab a + ab b) / d)
+      | _ => throw s!"compiled op {op} not modelled"
+    let res ← vs.mapM fun v => evalOne v[0]! v[1]! v[2]!
     let encl := res.map fun p => Iv.pt p.1
     let B := res.foldl (fun m p => max m (4 * u * p.2 + 4 * f.ulp (ab p.1) + f.tau)) 0
     extNumModel f encl B
@@ -1386,7 +1409,13 @@ def kComplexMlx (r : Req) (op : String) : M Outcome :=
       let part ← r.int "part"
       let vs := extVariants f #[a, b, c, d]
       let encl ← vs.mapM fun v => do
-        let q ← extOpt "c_div" (cIvDiv (Iv.pt v[0]!, Iv.pt v[1]!) (Iv.pt v[2]!, Iv.pt v[3]!))
+        let a' := v[0]!; let b' := v[1]!; let c' := v[2]!; let d' := v[3]!
+        let den := c' * c' + d' * d'
+        if den < 4 * f.mn ∨ f.mx / 4 < den then
+          throw "c_divide denominator may underflow or overflow"
+        if f.mx / 4 < ab (a' * c') + ab (b' * d') ∨ f.mx / 4 < ab (b' * c') + ab (a' * d') then
+          throw "c_divide numerator may overflow"
+        let q ← extOpt "c_div" (cIvDiv (Iv.pt a', Iv.pt b') (Iv.pt c', Iv.pt d'))
         pure (if part = 0 then q.1 else q.2)
       let az ← extSqrtHi (a * a + b * b)
       let az2 ← extSqrtHi (c * c + d * d)
@@ -1539,8 +1568,8 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
     let mut S : Rat := 0
     for k in [:K] do
       S := S + (← extSqrtHi (a[k]! * a[k]! + b[k]! * b[k]!))
-    S := S / denom
     if f.mx / 8 < S then throw "complex sum may overflow"
+    S := S / denom
     let B := (((K + 8 : Nat) : Rat) * 2 * u * S + 1 / 10 ^ 30 + f.tau)
     extJudgeC r [(Iv.pt (sr / denom), Iv.pt (si / denom))] B
   | "c_matmul" =>
@@ -1568,14 +1597,24 @@ def kComplexTorch (r : Req) (op : String) : M Outcome := do
       let nr := pr * a[k]! - pi * b[k]!
       let ni := pr * b[k]! + pi * a[k]!
       pr := nr; pi := ni
-    let B := ((K + 8 : Nat) : Rat) * 2 * u * S + 1 / 10 ^ 30 + f.tau
+    let rel := max (((K + 8 : Nat) : Rat) * 2 * u) (powUp (1 + 2 * u) K - 1)
+    if worst * (1 + rel) > f.mx / 2 then throw "complex partial product may overflow"
+    let B := rel * S + 1 / 10 ^ 30 + f.tau
     extJudgeC r [(Iv.pt pr, Iv.pt pi)] B
   | "c_mul" | "c_conj_mul" | "c_div" =>
     let a ← r.num "a"; let b ← r.num "b"; let c ← r.num "c"; let e ← r.num "e"
     let boxes ← (extVariants f #[a, b, c, e]).mapM fun v => do
       let z := (Iv.pt v[0]!, Iv.pt (if op == "c_conj_mul" then -v[1]! else v[1]!))
       let w := (Iv.pt v[2]!, Iv.pt v[3]!)
-      if op == "c_div" then extOpt "c_div" (cIvDiv z w) else pure (cIvMul z w)
+      if op == "c_div" then
+        let a' := v[0]!; let b' := v[1]!; let c' := v[2]!; let d' := v[3]!
+        let den := c' * c' + d' * d'
+        if den < 4 * f.mn ∨ f.mx / 4 < den then
+          throw "c_div denominator may underflow or overflow"
+        if f.mx / 4 < ab (a' * c') + ab (b' * d') ∨ f.mx / 4 < ab (b' * c') + ab (a' * d') then
+          throw "c_div numerator may overflow"
+        extOpt "c_div" (cIvDiv z w)
+      else pure (cIvMul z w)
     if boxes.any (fun (R, I) => f.mx / 8 < max R.mag I.mag) then throw "complex result > max/8"
     let mag ← boxes.foldlM (fun m (R, I) => do return max m (← extSqrtHi (R.mag * R.mag + I.mag * I.mag))) 0
     let dev := 2 * eps_ * mag

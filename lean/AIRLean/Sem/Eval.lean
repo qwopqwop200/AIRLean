@@ -103,9 +103,10 @@ inductive POp where
   deriving Repr, Inhabited
 
 /-- Result-producing step notes (bits): an undef operand was replaced by zero; the result is
-approximate. -/
+approximate; an approximate `llvm.*` math call carries `fast` or `afn` fast-math flags. -/
 def noteUndef : UInt8 := 1
 def noteApprox : UInt8 := 2
+def noteFastMath : UInt8 := 16
 
 structure PI where
   op : POp
@@ -554,11 +555,10 @@ update `t`, its frame and its registers in place.) -/
     let b := fetch regs base
     let is := idx.map (fetch regs)
     if isUnset b || unsetIn is then fault (.unsupported "use of a local before its definition")
+    else if hasPoison b || is.any hasPoison then put (pure pz) 0
     else match b with
       | .undef _ => put (pure (undefOf pz)) 0
-      | _ =>
-        if hasPoison b || is.any hasPoison then put (pure pz) 0
-        else put (ops.gep srcTy fl b (is.map choose)) (undefNote (is.any hasUndef))
+      | _ => put (ops.gep srcTy fl b (is.map choose)) (undefNote (is.any hasUndef))
   | .load ty a al =>
     match address (fetch regs a) with
     | .ok ptr =>
@@ -969,8 +969,14 @@ def prepFn (fns : Std.HashMap String (Nat × Nat)) (f : Function) : PFn := Id.ru
       let op := match prepOp b.label ins with
         | .ok o => o
         | .error e => .fault e
+      let isFastLlvm : Bool := match ins.op with
+        | .call callee _ _ _ =>
+          callee.startsWith "llvm." && (ins.flags.contains "fast" || ins.flags.contains "afn")
+        | _ => false
+      let approxNote : UInt8 := if ops.approx ins then noteApprox else 0
+      let fmNote : UInt8 := if approxNote != 0 && isFastLlvm then noteFastMath else 0
       code := code.push { op, dst := regOf ins.res, line := ins.line,
-                          note := if ops.approx ins then noteApprox else 0 }
+                          note := approxNote ||| fmNote }
     if !(b.instrs.back?.any (isTerm ·.op)) then
       code := code.push { op := .fault (.unsupported s!"block %{b.label} without a terminator"),
                           line := (b.instrs.back?.map (·.line)).getD f.line }

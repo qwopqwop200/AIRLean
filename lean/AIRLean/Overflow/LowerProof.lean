@@ -987,10 +987,26 @@ theorem binInt_spec {e : Env} {val : Value → LM RV} {op : BinOp} {f : IntSpec.
           obtain ⟨x0v, hxv, hval⟩ := hpair x0 c (shlDef_of hx0) hc.1 hc.2
           refine pair_spec hcur hval (fun s s' hp hf => ⟨frame_rep hf hx hp.1, hp.2⟩) ?_ ?_
           · intro w' o st1 hc1 _ ho
-            refine (zextO_spec (w := w - c.toNat) hc1 ho).imp (fun _ _ => trivial)
-              fun o' s s' hp hf hq => ?_
-            rw [Rep, hq, hf.ir ho, shl_lshr_rep (by omega) x0v hp.2, hres.2, hxv,
-              BitVec.ushiftRight_eq', rep_k (c := c) hp.1.2 (by omega) hc.2]
+            have hmask_lt : 2 ^ (w - c.toNat) - 1 < 2 ^ w :=
+              Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.two_pow_pos _) (by decide))
+                (Nat.pow_le_pow_right (by decide) (Nat.sub_le w c.toNat))
+            have hmask_val :
+                (BitVec.ofNat w (2 ^ (w - c.toNat) - 1)).toNat = 2 ^ (w - c.toNat) - 1 := by
+              rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmask_lt]
+            refine anch_spec (op := .and) (w := w) (b := .k (2 ^ (w - c.toNat) - 1))
+              (xv := x0v) (yv := BitVec.ofNat w (2 ^ (w - c.toNat) - 1)) (v := v)
+              hc1 ho trivial (fun _ hp => hp.2) (fun s _ => ?_) fun s hp => ?_
+            · rw [Rep, Opnd.ir, hmask_val,
+                show (2 : Int) ^ (w - c.toNat) - 1 = ((2 ^ (w - c.toNat) - 1 : Nat) : Int) by
+                  rw [Int.ofNat_sub (Nat.two_pow_pos _)]; norm_cast,
+                canonU_natCast, Nat.mod_eq_of_lt hmask_lt]
+            · simp only [AOp.Res]
+              apply BitVec.eq_of_toNat_eq
+              rw [hres.2, hxv, BitVec.ushiftRight_eq', rep_k (c := c) hp.1.2 (by omega) hc.2,
+                BitVec.toNat_and, hmask_val, Nat.and_two_pow_sub_one_eq_mod]
+              obtain ⟨m, rfl⟩ : ∃ m, w = m + c.toNat := ⟨w - c.toNat, by omega⟩
+              rw [show m + c.toNat - c.toNat = m by omega, BitVec.toNat_ushiftRight, shl_toNat,
+                Nat.shiftRight_eq_div_pow, Nat.mul_div_cancel _ (Nat.two_pow_pos c.toNat)]
           · intro r st1 hc1 hn hr
             cases r
             case int w' o => exact absurd rfl (hr w' o)

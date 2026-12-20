@@ -185,12 +185,12 @@ theorem ptrSh_not_bitsExact (x : Sh) : (ptrSh x).bitsExact = false := by
 
 /-- A racing load's value holds the race (a poison-like value whose bits vary): its uses are
 the race's (`report_bad`), never exact data. -/
-theorem racySh_bad (b : Bad) (x : Sh) : ∃ b', (racySh b x).bad = some b' ∧ b'.kind = b.kind := by
-  unfold racySh; split <;> exact ⟨_, rfl, rfl⟩
+theorem racySh_bad (b : Bad) (x : Sh) : ∃ b', (racySh b x).bad = some b' ∧ b'.kind = b.kind :=
+  ⟨b, rfl, rfl⟩
 
 theorem racySh_not_bitsExact {b : Bad} (hb : b.kind = .race) (x : Sh) :
     (racySh b x).bitsExact = false := by
-  unfold racySh; split <;> simp [Sh.bitsExact, hb, Kind.varies]
+  simp [racySh, Sh.bitsExact, hb, Kind.varies]
 
 theorem raise_not_bitsExact (s : Sh) : s.raise.bitsExact = false := by
   simp [Sh.raise, Sh.bitsExact]

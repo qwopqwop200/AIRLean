@@ -212,6 +212,7 @@ def runOn (c : Ctx) (s : Sym) (data : Std.HashMap Nat ByteArray) (origin : Strin
   if !reqOk then return (reqOk, .nothing)
   let broken := (s.res.obls.filterMap fun (o, w) =>
     if argNat vals 1 o == 1 then none else some w).toList.eraseDups.toArray
+  if broken.contains udivCondWhy then return (reqOk, .nothing)
   match ← cexOf c m0 r origin broken with
   | some j => pure (reqOk, .cex j)
   | none => pure (reqOk, if r matches .ok .. then .fine else .nothing)
@@ -561,6 +562,8 @@ def runOnEquiv (c1 c2 : Ctx) (s : EquivSym) (data : Std.HashMap Nat ByteArray) (
   let b1 := s.res1.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel1: {w}"
   let b2 := s.res2.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel2: {w}"
   let broken := (b1.toList ++ b2.toList).eraseDups.toArray
+  if b1.any (· == s!"kernel1: {udivCondWhy}") || b2.any (· == s!"kernel2: {udivCondWhy}") then
+    return (reqOk, .nothing)
   match cexOfEquiv c1 m0 r1 r2 origin broken with
   | some j => pure (reqOk, .cex j)
   | none => pure (reqOk, if (r1 matches .ok ..) && (r2 matches .ok ..) then .fine else .nothing)
@@ -605,6 +608,9 @@ def runEquiv (o : Opts) (air2 : String) : M Json := do
   let c2 ← match mkCtx sp2 mod2 o.maxSteps fcs o.maxUnroll with
     | .ok c => pure c
     | .error e => throw (result "error" [("reason", Json.str s!"kernel2: {e}")])
+  unless equivLayoutOK c1 c2 do
+    unknown "kernels have incompatible memory layouts (globals, threadgroup memory, or buffer bindings differ)"
+      [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name)]
   let s ← if hasApproxUdiv c1.prog || hasApproxUdiv c2.prog then
       let e := "integer division subject to hardware constant-dividend anomaly"
       let fields := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name), ("symbolic", Json.str e)]
@@ -995,13 +1001,34 @@ def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
   let rec opts : List String → ProveCheck.Opts → Except String ProveCheck.Opts
     | "--cadical" :: p :: r, o => opts r { o with cadical := p }
-    | "--timeout" :: t :: r, o => opts r { o with timeout := t.toNat?.getD o.timeout }
-    | "--conflicts" :: t :: r, o => opts r { o with conflicts := t.toNat? }
-    | "--samples" :: t :: r, o => opts r { o with samples := t.toNat?.getD o.samples }
-    | "--seed" :: t :: r, o => opts r { o with seed := t.toNat?.getD o.seed }
-    | "--max-steps" :: t :: r, o => opts r { o with maxSteps := t.toNat?.getD o.maxSteps }
-    | "--max-unroll" :: t :: r, o => opts r { o with maxUnroll := t.toNat?.getD o.maxUnroll }
-    | "--jobs" :: t :: r, o => opts r { o with jobs := t.toNat?.getD o.jobs }
+    | "--timeout" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with timeout := n }
+      | none => .error s!"invalid --timeout: {t}"
+    | "--conflicts" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with conflicts := some n }
+      | none => .error s!"invalid --conflicts: {t}"
+    | "--samples" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with samples := n }
+      | none => .error s!"invalid --samples: {t}"
+    | "--seed" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with seed := n }
+      | none => .error s!"invalid --seed: {t}"
+    | "--max-steps" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with maxSteps := n }
+      | none => .error s!"invalid --max-steps: {t}"
+    | "--max-unroll" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with maxUnroll := n }
+      | none => .error s!"invalid --max-unroll: {t}"
+    | "--jobs" :: t :: r, o =>
+      match t.toNat? with
+      | some n => opts r { o with jobs := n }
+      | none => .error s!"invalid --jobs: {t}"
     | "--slice" :: r, o => opts r { o with slice := some true }
     | "--no-slice" :: r, o => opts r { o with slice := some false }
     | "--only" :: pat :: r, o => opts r { o with only := o.only ++ [pat] }
@@ -1026,6 +1053,10 @@ def main (args : List String) : IO UInt32 := do
   if o.spec.isEmpty || o.air.isEmpty then
     IO.eprintln usage
     return 2
+  if !o.only.isEmpty && (o.cert.isSome || o.checkCert.isSome) then
+    IO.println (ProveCheck.result "error"
+      [("reason", Json.str "--only cannot be combined with --cert or --check-cert")]).compress
+    return 0
   let r ← try
       (match o.equiv with
        | some air2 => ProveCheck.runEquiv o air2

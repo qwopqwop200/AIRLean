@@ -79,7 +79,8 @@ structure LS where
   data : Array Nat := #[]
   accs : Array AccInfo := #[]
   builtins : Std.HashMap String Opnd := {}
-  slotMem : Std.HashMap (String × Int) RV := {}
+  slotMem : Std.HashMap (String × Int) (Nat × RV) := {}
+  singleSlotMem : Std.HashMap (String × Int) (Nat × RV) := {}
 
 abbrev LM := StateT LS (Except String)
 
@@ -94,12 +95,15 @@ structure Env where
   L : AIRLean.Sem.Layout
   /-- Loop counters (`ivPhis`): phi name to whether its range is signed. -/
   ivs : Std.HashMap String Bool := {}
-  /-- Non-escaping stack `alloca` byte offsets with at most one constant-offset store. -/
-  singleStoreSlots : Std.HashSet (String × Int) := {}
+  /-- Non-escaping stack `alloca` byte offsets with a unique non-overlapping constant-offset
+  store outside any cycle, mapped to that store's block index. -/
+  singleStoreSlots : Std.HashMap (String × Int) Nat := {}
   /-- Stack `alloca`s whose address escapes (passed to calls or stored as a value). -/
   escapingSlots : Std.HashSet String := {}
   /-- Stack `alloca`s that receive any store or escape (so unforwarded loads are not clean). -/
   writtenSlots : Std.HashSet String := {}
+  /-- Block dominator bitmasks (`doms[b]` has bit `d` set iff block `d` dominates `b`). -/
+  doms : Array Nat := #[]
 
 /-! ### Layout (`Sem.Layout`, as `tests/sem_ref/layout.py`) -/
 
@@ -651,7 +655,8 @@ def binInt (e : Env) (val : Value → LM RV) (op : BinOp) (w : Nat) (a b : Value
         if 0 < c ∧ c < w then
           match ← val x0 with
           | .int _ o =>
-            if op == .ashr then return ← sextO (w - c.toNat) o else return ← zextO (w - c.toNat) o
+            if op == .ashr then return ← sextO (w - c.toNat) o
+            else return ← anch .and w o (.k (2 ^ (w - c.toNat) - 1))
           | _ => pure ()
       | none => pure ()
       if op == .lshr then
@@ -689,7 +694,10 @@ def castRV (op : CastOp) (dst : Ty) (m : Module) : RV → LM RV
       match op with
       | .zext => return .int wd (← zextO ws x)
       | .sext => return .int wd (← sextO ws x)
-      | .trunc => if wd == 1 then return .int 1 (← anch .and 1 x (.k 1)) else return .int wd x
+      | .trunc =>
+        if 0 < wd && wd < 32 && wd ≤ ws then
+          return .int wd (← anch .and ws x (.k (2 ^ wd - 1)))
+        else return .int wd x
       | .bitcast => if wd == ws then return .int wd x else return .int wd (← dataVal wd)
       | _ => return .int wd (← dataVal wd)
     | none => return .none
@@ -858,13 +866,27 @@ def dynConstLoad (e : Env) (idx w : Nat) : LM Opnd := do
     modify fun s => { s with data := s.data.push r }
   return .r r
 
+def rvMatchesTy (m : Module) : Nat → Ty → RV → Bool
+  | 0, _, _ => false
+  | fuel + 1, t, rv =>
+    match m.resolve t, rv with
+    | .int w, .int w' _ => w == w'
+    | .ptr _ _, .ptr _ _ | .ptr _ _, .slot _ _ | .ptr _ _, .gptr _ => true
+    | .vec n et, .vec xs => xs.size == n && xs.all (rvMatchesTy m fuel et)
+    | .struct fs _, .agg xs =>
+      fs.length == xs.size && (fs.zip xs.toList).all fun (ft, x) => rvMatchesTy m fuel ft x
+    | .arr n et, .agg xs => xs.size == n && xs.all (rvMatchesTy m fuel et)
+    | _, _ => false
+
 def loadVal (e : Env) (t : Ty) (p : Value) : LM RV := do
   let pv ← value e p
   match pv with
   | .slot s (.k off) =>
     if !e.escapingSlots.contains s then
-      if let some sv := (← get).slotMem.get? (s, off) then
-        return sv
+      if let some (sz, sv) := (← get).slotMem.get? (s, off) then
+        if let .ok (loadSz, _, _) := info e t then
+          if sz == loadSz && rvMatchesTy e.m 6 t sv then
+            return sv
     if e.writtenSlots.contains s then
       return ← unprovenOf e t
   | .slot s _ =>
@@ -1052,8 +1074,21 @@ def instr (e : Env) (i : Instr) : LM Unit := do
     match ← value e p with
     | .slot s (.k off) =>
       if !e.escapingSlots.contains s then
-        let sv ← value e v
-        modify fun st => { st with slotMem := st.slotMem.insert (s, off) sv }
+        match info e v.ty with
+        | .ok (sz, _, _) =>
+          if sz > 0 then
+            let sv ← value e v
+            let hi := off + sz
+            modify fun st =>
+              let m : Std.HashMap (String × Int) (Nat × RV) := st.slotMem.fold (fun acc k entry =>
+                if k.1 == s && k.2 < hi && off < k.2 + entry.1 then acc
+                else acc.insert k entry) {}
+              let sm := if e.singleStoreSlots.get? (s, off) == some st.cur then
+                st.singleSlotMem.insert (s, off) (sz, sv)
+              else st.singleSlotMem
+              { st with slotMem := m.insert (s, off) (sz, sv), singleSlotMem := sm }
+          else invalidateSlot s
+        | .error _ => invalidateSlot s
     | .slot s _ => invalidateSlot s
     | _ => pure ()
   | .atomicrmw _ p v _ => do
@@ -1371,6 +1406,7 @@ def anchPost (op : AOp) (a b : Opnd) : LM Opnd := do
 builtin is computed from them and the recorded sizes. -/
 def recordedPrelude (ctx : Ctx) : LM Unit := do
   let mut lids : Array Opnd := #[]
+  let mut tptgVals : Array Opnd := #[]
   let mut anyUneven := false
   for ax in [0:3] do
     let a := axes[ax]!
@@ -1387,15 +1423,20 @@ def recordedPrelude (ctx : Ctx) : LM Unit := do
     let tptgVal : Opnd ← if uneven then
         pure (Opnd.r (← source s!"tptg.{a}" 1 (tptg : Int) true))
       else pure (.k tptg)
+    tptgVals := tptgVals.push tptgVal
     for (k, v) in [("tgid", tgid), ("lid", lid), ("tid", tid), ("tptg", tptgVal),
                    ("tgpg", .k tgpg), ("tpg", .k tpg), ("dtptg", tptgVal), ("dtgpg", .k tgpg),
                    ("gsize", .k tpg)] do
       modify fun s => { s with builtins := s.builtins.insert s!"{k}.{a}" v }
   let t0 := ctx.tptg.getD 0 1
   let t1 := ctx.tptg.getD 1 1
-  let total := t0 * t1 * ctx.tptg.getD 2 1
-  let lindex ← ringPost .add lids[0]!
-    (← ringPost .mul (.k t0) (← ringPost .add lids[1]! (← ringPost .mul (.k t1) lids[2]!)))
+  let t2 := ctx.tptg.getD 2 1
+  let total := t0 * t1 * t2
+  let yz ← if t2 == 1 then pure lids[1]!
+    else if t1 == 1 then pure lids[2]!
+    else ringPost .add lids[1]! (← ringPost .mul tptgVals[1]! lids[2]!)
+  let lindex ← if t1 == 1 && t2 == 1 then pure lids[0]!
+    else ringPost .add lids[0]! (← ringPost .mul tptgVals[0]! yz)
   let sgptgVal : Opnd ← if anyUneven then
       pure (Opnd.r (← source "sgptg.x" 1 ((total + 31) / 32 : Int) true))
     else pure (.k ((total + 31) / 32))
@@ -1417,17 +1458,62 @@ def freeAssumes : LM Unit := do
     if let (some lid, some tptg) := (g "lid", g "tptg") then emitPost (.assume (.cmp .ult 64 lid tptg))
     if let (some tgid, some tgpg) := (g "tgid", g "tgpg") then emitPost (.assume (.cmp .ult 64 tgid tgpg))
     if let (some tid, some tpg) := (g "tid", g "tpg") then emitPost (.assume (.cmp .ult 64 tid tpg))
-    if let (some tgid, some tptg) := (g "tgid", g "tptg") then
-      let prod ← ringPost .mul tgid tptg
+    if let (some tgid, some dtptg) := (g "tgid", g "dtptg") then
+      let prod ← ringPost .mul tgid dtptg
       emitPost (.assume (.cmp .ult 64 prod (.k (2 ^ 32))))
       if let (some tid, some lid) := (g "tid", g "lid") then
         emitPost (.assume (.cmp .eq 64 tid (← ringPost .add prod lid)))
 
+/-- Block dominators: `dom[b]` has bit `d` set iff block `d` dominates `b` (0 if unreachable). -/
+def computeDoms (f : Function) (labels : Std.HashMap String Nat) : Array Nat := Id.run do
+  let n := f.blocks.size
+  if n == 0 then return #[]
+  let succ : Array (List Nat) := f.blocks.map fun b =>
+    ((b.instrs.back?.map succs).getD []).filterMap labels.get?
+  let mut pred : Array (List Nat) := Array.replicate n []
+  for b in [0:n] do
+    for t in succ[b]! do pred := pred.modify t (b :: ·)
+  let mut reach := (Array.replicate n false).setIfInBounds 0 true
+  let mut work := [0]
+  for _ in [0:n] do
+    match work with
+    | [] => break
+    | x :: rest =>
+      work := rest
+      for y in succ[x]! do
+        if !reach.getD y true then
+          reach := reach.setIfInBounds y true
+          work := y :: work
+  let allMask : Nat := (1 <<< n) - 1
+  let mut dom : Array Nat := Array.replicate n 0
+  for b in [0:n] do
+    if b == 0 then dom := dom.setIfInBounds 0 1
+    else if reach.getD b false then dom := dom.setIfInBounds b allMask
+  for _ in [0:n] do
+    let mut changed := false
+    for b in [1:n] do
+      if !reach.getD b false then continue
+      let mut inter := allMask
+      for p in pred[b]! do
+        if reach.getD p false then
+          inter := inter &&& dom.getD p 0
+      let nd := inter ||| (1 <<< b)
+      if nd != dom.getD b 0 then
+        dom := dom.setIfInBounds b nd
+        changed := true
+    if !changed then break
+  return dom
+
+def dominates (doms : Array Nat) (d b : Nat) : Bool :=
+  ((doms.getD b 0) >>> d) &&& 1 == 1
+
 /-- Pre-scan `alloca` slots in `f`: classify escaping slots (passed to calls or stored as
-pointer values), written slots, and `(slot, byteOffset)` pairs with a single constant-offset
-store across the entire function (whose forwarded values stay sound across block boundaries). -/
-def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout) :
-    Std.HashSet (String × Int) × Std.HashSet String × Std.HashSet String := Id.run do
+pointer values), written slots, and `(slot, byteOffset)` pairs with a unique non-overlapping
+constant-offset store outside any cycle (mapped to their store block so forwarding only applies
+to blocks dominated by `storeBlk`). -/
+def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout)
+    (labels : Std.HashMap String Nat) :
+    Std.HashMap (String × Int) Nat × Std.HashSet String × Std.HashSet String := Id.run do
   let mut slotOf : Std.HashMap String (String × Option Int) := {}
   for b in f.blocks do
     for i in b.instrs do
@@ -1487,18 +1573,7 @@ def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout) :
   let mut escaping : Std.HashSet String := {}
   let mut written : Std.HashSet String := {}
   let mut dynWritten : Std.HashSet String := {}
-  let mut counts : Std.HashMap (String × Int) Nat := {}
-  let mut storeBlk : Std.HashMap (String × Int) Nat := {}
-  let mut inLoopBlk : Array Bool := Array.replicate f.blocks.size false
-  -- Any block with a back-edge (target index ≤ source index in RPO/IR order) could execute multiple times
-  let mut lblIdx : Std.HashMap String Nat := {}
-  for h : bi in [0:f.blocks.size] do lblIdx := lblIdx.insert f.blocks[bi].label bi
-  for h : bi in [0:f.blocks.size] do
-    for t in (f.blocks[bi].instrs.back?.map succs).getD [] do
-      if let some ti := lblIdx.get? t then
-        if ti ≤ bi then
-          for j in [ti:bi + 1] do
-            inLoopBlk := inLoopBlk.setIfInBounds j true
+  let mut slotStores : Std.HashMap String (Array (Int × Nat × Nat)) := {}
   for h : bi in [0:f.blocks.size] do
     let b := f.blocks[bi]
     for i in b.instrs do
@@ -1511,12 +1586,17 @@ def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout) :
         if let .local pn _ := p then
           if let some (s, off?) := slotOf.get? pn then
             written := written.insert s
-            match off? with
-            | some off =>
-              let k := (s, off)
-              counts := counts.insert k (counts.getD k 0 + 1)
-              storeBlk := storeBlk.insert k bi
-            | none => dynWritten := dynWritten.insert s
+            match off?, L.info v.ty with
+            | some off, .ok ti =>
+              if ti.size > 0 then
+                slotStores := slotStores.insert s ((slotStores.getD s #[]).push (off, ti.size, bi))
+              else dynWritten := dynWritten.insert s
+            | _, _ => dynWritten := dynWritten.insert s
+      | .atomicrmw _ p _ _ | .cmpxchg p _ _ _ _ _ =>
+        if let .local pn _ := p then
+          if let some (s, _) := slotOf.get? pn then
+            written := written.insert s
+            dynWritten := dynWritten.insert s
       | .call callee _ args _ =>
         let skip := ["llvm.lifetime", "llvm.dbg", "llvm.assume", "air.is_uniform"].any
           (fun q => callee.startsWith q)
@@ -1527,11 +1607,42 @@ def analyzeAllocas (m : Module) (f : Function) (L : AIRLean.Sem.Layout) :
                 escaping := escaping.insert s
                 written := written.insert s
       | _ => pure ()
-  let mut single : Std.HashSet (String × Int) := {}
-  for (k, c) in counts.toList do
-    if c == 1 && !escaping.contains k.1 && !dynWritten.contains k.1 &&
-       !inLoopBlk.getD (storeBlk.getD k 0) true then
-      single := single.insert k
+  let succ : Array (List Nat) := f.blocks.map fun b =>
+    ((b.instrs.back?.map succs).getD []).filterMap labels.get?
+  let inCycle (start : Nat) : Bool := Id.run do
+    let n := f.blocks.size
+    let mut seen := Array.replicate n false
+    let mut work : List Nat := []
+    for y in succ.getD start [] do
+      if y == start then return true
+      if !seen.getD y true then
+        seen := seen.setIfInBounds y true
+        work := y :: work
+    for _ in [0:n] do
+      match work with
+      | [] => break
+      | x :: rest =>
+        work := rest
+        for y in succ.getD x [] do
+          if y == start then return true
+          if !seen.getD y true then
+            seen := seen.setIfInBounds y true
+            work := y :: work
+    return false
+  let mut single : Std.HashMap (String × Int) Nat := {}
+  for (s, stores) in slotStores.toList do
+    if escaping.contains s || dynWritten.contains s then continue
+    for hi : i in [0:stores.size] do
+      let (off, sz, bi) := stores[i]
+      let mut overlaps := false
+      for hj : j in [0:stores.size] do
+        if i != j then
+          let (off2, sz2, _) := stores[j]
+          if off < off2 + sz2 && off2 < off + sz then
+            overlaps := true
+            break
+      if !overlaps && !inCycle bi then
+        single := single.insert (s, off) bi
   return (single, escaping, written)
 
 def lowerKernel (m : Module) (kname : String) (ctx : Ctx) : Except String Lowered := do
@@ -1550,10 +1661,11 @@ def lowerKernel (m : Module) (kname : String) (ctx : Ctx) : Except String Lowere
     for i in b.instrs do
       if let some r := i.res then defs := defs.insert r i
   let L := AIRLean.Sem.Layout.ofModule m
-  let (singleStoreSlots, escapingSlots, writtenSlots) := analyzeAllocas m f L
+  let doms := computeDoms f labels
+  let (singleStoreSlots, escapingSlots, writtenSlots) := analyzeAllocas m f L labels
   let e : Env := { m, f, k, ctx, defs, labels, roots := computeRoots m f k,
                    L, ivs := ivPhis f defs labels,
-                   singleStoreSlots, escapingSlots, writtenSlots }
+                   singleStoreSlots, escapingSlots, writtenSlots, doms }
   let n := f.blocks.size
   let go : LM (Array (List (Cond × Edge))) := do
     if ctx.recorded then recordedPrelude ctx
@@ -1561,8 +1673,11 @@ def lowerKernel (m : Module) (kname : String) (ctx : Ctx) : Except String Lowere
     for h : bi in [0:n] do
       let b := f.blocks[bi]
       modify fun s =>
-        let kept := if bi == 0 then s.slotMem else
-          s.slotMem.fold (fun acc k v => if e.singleStoreSlots.contains k then acc.insert k v else acc) {}
+        let kept := if bi == 0 then {} else
+          s.singleSlotMem.fold (fun acc k v =>
+            match e.singleStoreSlots.get? k with
+            | some sb => if sb != bi && dominates e.doms sb bi then acc.insert k v else acc
+            | none => acc) {}
         { s with cur := bi, slotMem := kept }
       let body := b.instrs.pop
       for i in body do instr e i
