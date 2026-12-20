@@ -1130,15 +1130,19 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
           match vals[0]?, c.zero rt with
           | some (Val.ptr 0 e), .ok z =>
             match ms.get? e.alloc, c.ops.load ft.g.pm rt (.ptr 0 e) none with
-            | some (ec, esp), .ok ev =>
-              if !(ft.g.pm.base ≤ e.alloc && e.alloc < ft.g.pm.base + Concrete.privMax) || e.off < 0 || e.off.toNat + n > ec.size || (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isSome then
+            | some (ec, _), .ok ev =>
+              let okExp := (ft.g.pm.base ≤ e.alloc && e.alloc < ft.g.pm.base + Concrete.privMax) &&
+                !(e.off < 0) && !(e.off.toNat + n > ec.size) &&
+                (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isNone
+              if !okExp then
                 fail s!"compare-exchange's expected value at line {line}" ms fs else
               let fs := { fs with fs := fs.fs.push x }
               let fs := if fs.rt then fs else { fs with rt := readsTainted ms e.alloc e.off n }
               if (match ev with | .int _ v => v == 0 | .flt _ v => v == 0 | _ => false) then go (answer (setDst ft taintedSh) (some z)) ms fs else
               match c.ops.store ft.g.pm rt z (.ptr 0 e) none with
               | .ok pm =>
-                let ms := ms.insert e.alloc (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
+                let ms := ms.modify e.alloc fun (ec, esp) =>
+                  (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
                 go (answer (setDst { ft with g := { ft.g with pm } } taintedSh) (some z)) ms fs
               | .error _ => fail s!"compare-exchange's expected value at line {line}" ms fs
             | _, _ => fail s!"compare-exchange's expected value at line {line}" ms fs
@@ -1274,15 +1278,19 @@ theorem fnextAtomic_ptr_resOK {P : Fnd → Prop} (hR : RuleOK P) {c : Cfg}
                   match vals[0]?, c.zero rt' with
                   | some (Val.ptr 0 e), .ok z =>
                     match ms.get? e.alloc, c.ops.load (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g.pm rt' (.ptr 0 e) none with
-                    | some (ec, esp), .ok ev =>
-                      if !((if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g.pm.base ≤ e.alloc && e.alloc < (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g.pm.base + Concrete.privMax) || e.off < 0 || e.off.toNat + n > ec.size || (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isSome then
+                    | some (ec, _), .ok ev =>
+                      let okExp := ((if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g.pm.base ≤ e.alloc && e.alloc < (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g.pm.base + Concrete.privMax) &&
+                        !(e.off < 0) && !(e.off.toNat + n > ec.size) &&
+                        (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isNone
+                      if !okExp then
                         fail s!"compare-exchange's expected value at line {line}" ms fs else
                       let fs1 := { fs with fs := fs.fs.push x }
                       let fs2 := if fs1.rt then fs1 else { fs1 with rt := readsTainted ms e.alloc e.off n }
                       if (match ev with | .int _ v => v == 0 | .flt _ v => v == 0 | _ => false) then go (answer (setDst (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft) taintedSh) (some z)) ms fs2 else
                       match c.ops.store (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g.pm rt' z (.ptr 0 e) none with
                       | .ok pm =>
-                        let ms' := ms.insert e.alloc (storeSh (writeSh (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).sh.path taintedSh) e.off.toNat ec leaf, esp)
+                        let ms' := ms.modify e.alloc fun (ec, esp) =>
+                          (storeSh (writeSh (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).sh.path taintedSh) e.off.toNat ec leaf, esp)
                         go (answer (setDst { (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft) with g := { (if (n == 4 && fk.isNone && match op with | .air name => airOp == "add" && (name.splitOn ".")[2]? == some "global" | _ => false) then { ft with lastAdd := none } else ft).g with pm } } taintedSh) (some z)) ms' fs2
                       | .error _ => fail s!"compare-exchange's expected value at line {line}" ms fs2
                     | _, _ => fail s!"compare-exchange's expected value at line {line}" ms fs

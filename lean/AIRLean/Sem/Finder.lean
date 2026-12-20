@@ -1930,15 +1930,19 @@ def fnextAtomic (nextF go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) 
       match vals[0]?, c.zero rt with
       | some (Val.ptr 0 e), .ok z =>
         match ms.get? e.alloc, c.ops.load ft.g.pm rt (.ptr 0 e) none with
-        | some (ec, esp), .ok ev =>
-          if !(ft.g.pm.base ≤ e.alloc && e.alloc < ft.g.pm.base + Concrete.privMax) || e.off < 0 || e.off.toNat + n > ec.size || (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isSome then
+        | some (ec, _), .ok ev =>
+          let okExp := (ft.g.pm.base ≤ e.alloc && e.alloc < ft.g.pm.base + Concrete.privMax) &&
+            !(e.off < 0) && !(e.off.toNat + n > ec.size) &&
+            (loadSh ec e.alloc e.off.toNat line leaf).summary.bad.isNone
+          if !okExp then
             fail s!"compare-exchange's expected value at line {line}" ms fs else
           let fs := { fs with fs := fs.fs.push x }
           let fs := if fs.rt then fs else { fs with rt := readsTainted ms e.alloc e.off n }
           if (match ev with | .int _ v => v == 0 | .flt _ v => v == 0 | _ => false) then go (answer (setDst ft taintedSh) (some z)) ms fs else
           match c.ops.store ft.g.pm rt z (.ptr 0 e) none with
           | .ok pm =>
-            let ms := ms.insert e.alloc (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
+            let ms := ms.modify e.alloc fun (ec, esp) =>
+              (storeSh (writeSh ft.sh.path taintedSh) e.off.toNat ec leaf, esp)
             go (answer (setDst { ft with g := { ft.g with pm } } taintedSh) (some z)) ms fs
           | .error _ => fail s!"compare-exchange's expected value at line {line}" ms fs
         | _, _ => fail s!"compare-exchange's expected value at line {line}" ms fs
@@ -3347,9 +3351,13 @@ def tport : Tensor.Port TS where
       let pm ← match c.ops.store ft.g.pm ty v (.ptr 0 q) none with
         | .ok pm => pure pm
         | .error f => Tensor.fb s!"a tensor access of thread memory at line {line}: {faultText f}"
-      let (some lt, some (cell, sp')) := (ltree c.env.layout 64 ty 0, s.r.ms.get? q.alloc)
+      let (some lt, some _) := (ltree c.env.layout 64 ty 0, s.r.ms.get? q.alloc)
         | Tensor.fb s!"a tensor access of thread memory at line {line}"
-      let ms := s.r.ms.insert q.alloc (storeSh (writeSh ft.sh.path (.one sv)) q.off.toNat cell lt, sp')
+      let r := s.r
+      let ms := r.ms
+      let s := { s with r := { r with ms := {} } }
+      let ms := ms.modify q.alloc fun (cell, sp') =>
+        (storeSh (writeSh ft.sh.path (.one sv)) q.off.toNat cell lt, sp')
       set { s with fts := s.fts.insert j { ft with g := { ft.g with pm } }, r := { s.r with ms },
                    acc := nanStore s.acc v p }
     else

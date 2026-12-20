@@ -43,6 +43,8 @@ inductive Pred where
   | nanOrZero
   /-- A NaN (`fp.arith_nan`: an arithmetic one, which Lean cannot tell from a loaded one). -/
   | nan
+  /-- A NaN or infinity (`fast`/`ninf` fast-math comparisons). -/
+  | nonfinite
   /-- An infinity, NaN, or subnormal (`frexp` on non-normal inputs is approximate). -/
   | nonNormal
   deriving Inhabited, BEq
@@ -59,6 +61,8 @@ inductive Cond where
   | unflushed (op : BinOp) (a b : Opnd)
   /-- An fmin / fmax / clamp whose operands tie with different bits (`intrinsics._folded_ties`). -/
   | ties (xs : Array Opnd)
+  /-- `fmedian3`: a lane where at least two of the three operands are NaN (`docs/apple-gpu.md 4.5`). -/
+  | twoNaN (a b c : Opnd)
   deriving Inhabited
 
 inductive ARule where
@@ -516,7 +520,9 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
   -- (`_saturate_nest`)
   let mmName (n : String) : Option String := match parts n with
     | "air" :: fam :: _ => let nm := stripFP fam
-      if nm == "fmin" || nm == "fmax" || nm == "clamp" then some nm else Option.none
+      if nm == "fmin" || nm == "fmax" || nm == "clamp" || nm == "fmin3" || nm == "fmax3" then
+        some nm
+      else Option.none
     | "llvm" :: b :: _ => if b == "minnum" || b == "maxnum" then some b else Option.none
     | _ => Option.none
   let nest (as : Array Opnd) : Array Cond := Id.run do
@@ -532,7 +538,7 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
                 if (constFloat x).isNone then cs := cs.push (.lane x .nanOrZero)
     return cs
   let minmaxRule (nm : String) (as : Array Opnd) : ARule :=
-    let n := if nm == "clamp" then 3 else 2
+    let n := if nm == "clamp" || nm == "fmin3" || nm == "fmax3" then 3 else 2
     let xs := as.extract 0 n
     let tiesC : Array Cond :=
       if xs.all (fun x => !isReg x || loaded x) && (n == 2 || (xs[0]?).any loaded) then #[]
@@ -550,6 +556,8 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
       | _, _ => mk (tiesC ++ nest as) false
     else if nm == "fmin" || nm == "fmax" then
       if as.size == 2 then mk (tiesC ++ nest as) false else .none
+    else if nm == "fmin3" || nm == "fmax3" then
+      if as.size == 3 then mk (tiesC ++ nest as) false else .none
     else mk (tiesC ++ nest as) false
   let rules := f.code.map fun i => match i.op with
     | .ibin op _ (.int w) a _ =>
@@ -557,11 +565,18 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
         .when #[.lane a .udivBig] false
       else .none
     | .fbin op fl k a b => fbinRule op fl k a b
+    | .fneg _ k a =>
+      -- Apple GPU back end (docs/apple-gpu.md 4.4, matching DiffExec.lean:184):
+      -- half negation of a NaN may flip/canonicalize the sign bit differently.
+      if k == .half then .when #[.lane a .nan] false else .none
     | .fcmp _ fl _ a b =>
       -- Mesa KK_WORKAROUND_14 (measured on M4 Pro / macOS 27.2, docs/apple-gpu.md 12):
       -- under MTLMathModeRelaxed (reassoc/nsz/arcp/contract/afn, without nnan) Apple's back end
-      -- folds `0.0 < abs(NaN)` to `true`. Mark relaxed/fast fcmp approximate when an operand is NaN.
-      if fl.any (fun x => ["fast", "nnan", "reassoc", "nsz", "arcp", "contract", "afn"].contains x) then
+      -- folds `0.0 < abs(NaN)` to `true`; under `fast`/`ninf`, ±Inf and NaN operands are also
+      -- approximate (matching DiffExec.lean:139,142).
+      if fl.any (fun x => ["fast", "ninf"].contains x) then
+        .when #[.lane a .nonfinite, .lane b .nonfinite] false
+      else if fl.any (fun x => ["nnan", "reassoc", "nsz", "arcp", "contract", "afn"].contains x) then
         .when #[.lane a .nan, .lane b .nan] false
       else .none
     | .cast .sitofp _ src dst a _ =>
@@ -612,6 +627,12 @@ partial def analyze (f : PFn) : Array ARule × (Opnd → Bool) := Id.run do
                   (as[0]?).any (mco I) then .always else .none
             | _ => .none
         else if let some nm := mmName n then minmaxRule nm as
+        else if k == .half &&
+            ((p.head? == some "air" && (stripFP fam == "fabs" || stripFP fam == "fneg")) ||
+             (p.head? == some "llvm" && fam == "fabs")) then
+          (as[0]?.map fun a => .when #[.lane a .nan] false).getD .none
+        else if k == .float && p.head? == some "air" && stripFP fam == "fmedian3" && as.size ≥ 3 then
+          .when #[.twoNaN as[0]! as[1]! as[2]!] false
         else if (p.head? == some "air" && stripFP fam == "copysign" && as.size == 2) ||
             (p.head? == some "llvm" && fam == "copysign") then
           if k == .double then .none else (as[1]?.map fun y => .when #[.lane y .nan] true).getD .none
@@ -662,6 +683,7 @@ def Pred.holds (ftz : Bool) : Pred → Val → Bool
     x != x || (x != 0 && x.abs != 1 / 0 && x.toBits &&& 0xFFFFFFFFFFFFF != 0)
   | .nanOrZero, .flt k b => Float.isNaN k b || Float.isZero k (Float.fz32 k ftz b)
   | .nan, .flt k b => Float.isNaN k b
+  | .nonfinite, .flt k b => Float.isNaN k b || Float.isInf k b
   | .nonNormal, .flt k b => Float.isInf k b || Float.isNaN k b || Float.isSub k b
   | _, _ => true
 
@@ -704,6 +726,19 @@ def Cond.holds (ftz : Bool) (regs : Array Val) : Cond → Bool
           k == k' && Float.toF64 k (Float.fz32 k ftz x) == Float.toF64 k (Float.fz32 k ftz y) &&
             x != y
         | _, _ => true
+  | .twoNaN a b c =>
+    let la := lanesOf (fetch regs a)
+    let lb := lanesOf (fetch regs b)
+    let lc := lanesOf (fetch regs c)
+    let w := max la.size (max lb.size lc.size)
+    let isNan : Val → Bool
+      | .flt k x => Float.isNaN k x
+      | _ => true
+    (List.range w).any fun i =>
+      let va := if la.size == 1 then la[0]! else la.getD i (.poison (.int 1))
+      let vb := if lb.size == 1 then lb[0]! else lb.getD i (.poison (.int 1))
+      let vc := if lc.size == 1 then lc[0]! else lc.getD i (.poison (.int 1))
+      [va, vb, vc].countP isNan ≥ 2
 
 /-- `Env.approxAt` from the rules of every function: `none` where `Ops.approx` decides. -/
 def approxAt (ftz : Bool) (rs : Array (Array ARule)) (fn pc : Nat) (regs : Array Val) :

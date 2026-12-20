@@ -2239,71 +2239,77 @@ private theorem taintEverything_sound {ms : MemShs} (hf : ms.AllFlat) :
     (∀ k c sp, ms.get? k = some (c, sp) → ∃ c' sp', (taintEverything ms).get? k = some (c', sp')) ∧
     (∀ k c sp c' sp' j, ms.get? k = some (c, sp) → (taintEverything ms).get? k = some (c', sp') →
       (c.byte j &&& (fGen ||| fApx) != 0) = true → (c'.byte j &&& (fGen ||| fApx) != 0) = true) := by
-  unfold taintEverything MemShs.fold
-  rw [Std.HashMap.fold_eq_foldl_toList]
-  suffices ∀ (l : List (AId × (MemSh × AddrSpace))) (acc : MemShs),
-      (∀ p ∈ l, ms.get? p.1.id = some p.2) →
+  unfold taintEverything
+  rw [← Array.foldl_toList]
+  suffices ∀ (l : List Nat) (acc : MemShs),
       acc.AllFlat → TaintedDiff ms acc →
       (∀ k c sp, ms.get? k = some (c, sp) → ∃ c' sp', acc.get? k = some (c', sp')) →
       (∀ k c sp c' sp' j, ms.get? k = some (c, sp) → acc.get? k = some (c', sp') →
         (c.byte j &&& (fGen ||| fApx) != 0) = true → (c'.byte j &&& (fGen ||| fApx) != 0) = true) →
-      let res := l.foldl (fun acc p => if p.2.2 == 2 then acc else acc.insert p.1.id (p.2.1.taintAll, p.2.2)) acc
+      let res := l.foldl (fun acc id => acc.modify id fun (s, as) => (s.taintAll, as)) acc
       res.AllFlat ∧ TaintedDiff ms res ∧
       (∀ k c sp, ms.get? k = some (c, sp) → ∃ c' sp', res.get? k = some (c', sp')) ∧
       (∀ k c sp c' sp' j, ms.get? k = some (c, sp) → res.get? k = some (c', sp') →
         (c.byte j &&& (fGen ||| fApx) != 0) = true → (c'.byte j &&& (fGen ||| fApx) != 0) = true) by
-    apply this ms.m.toList ms
-    · intro p hp; exact (Std.HashMap.mem_toList_iff_getElem?_eq_some.1 hp)
-    · exact hf
-    · exact taintedDiff_refl ms
-    · exact fun k c sp h => ⟨c, sp, h⟩
-    · exact fun k c sp c' sp' j h1 h2 hb => by
-        rw [h1] at h2; injection h2 with h'; injection h' with hc _; subst hc; exact hb
+    apply this _ ms hf (taintedDiff_refl ms) (fun k c sp h => ⟨c, sp, h⟩)
+    intro k c sp c' sp' j h1 h2 hb
+    rw [h1] at h2; injection h2 with h'; injection h' with hc _; subst hc; exact hb
   intro l
   induction l with
-  | nil => intro acc _ h1 h2 h3 h4; exact ⟨h1, h2, h3, h4⟩
-  | cons p l ih =>
-    intro acc hmem h1 h2 h3 h4
-    obtain ⟨⟨id0⟩, ⟨c0, sp0⟩⟩ := p
-    have hm0 : ms.get? id0 = some (c0, sp0) := hmem _ List.mem_cons_self
-    have hmem' : ∀ q ∈ l, ms.get? q.1.id = some q.2 := fun q hq => hmem q (List.mem_cons_of_mem _ hq)
+  | nil => intro acc h1 h2 h3 h4; exact ⟨h1, h2, h3, h4⟩
+  | cons id0 l ih =>
+    intro acc h1 h2 h3 h4
     simp only [List.foldl_cons]
-    split
-    · exact ih acc hmem' h1 h2 h3 h4
-    · have hfc0 := hf id0 c0 sp0 hm0
-      obtain ⟨hft, hszt, _, hbt⟩ := memSh_taint_byte hfc0 0 c0.size
-      apply ih (acc.insert id0 (c0.taintAll, sp0)) hmem'
-      · intro k c' sp' hk
-        rw [memShs_get?_insert] at hk
-        by_cases e : k = id0
-        · subst e; rw [if_pos rfl] at hk; injection hk with h'; injection h' with hc _; subst hc; exact hft
-        · rw [if_neg e] at hk; exact h1 k c' sp' hk
-      · intro k c sp c' sp' ha hb
-        rw [memShs_get?_insert] at hb
-        by_cases e : k = id0
-        · subst e; rw [if_pos rfl] at hb; injection hb with h'; injection h' with hc _; subst hc
-          rw [hm0] at ha; injection ha with ha'; injection ha' with hc0 _; subst hc0
-          refine ⟨hszt, fun j hj hne => ?_⟩
+    apply ih (acc.modify id0 fun (s, as) => (s.taintAll, as))
+    · intro k c' sp' hk
+      rw [memShs_get?_modify] at hk
+      by_cases e : k = id0
+      · subst e; rw [if_pos rfl] at hk
+        cases hm : acc.get? k with
+        | none => rw [hm] at hk; cases hk
+        | some p =>
+          rw [hm] at hk; injection hk with h'; injection h' with hc _; subst hc
+          exact (memSh_taint_byte (h1 k p.1 p.2 hm) 0 p.1.size).1
+      · rw [if_neg e] at hk; exact h1 k c' sp' hk
+    · intro k c sp c' sp' ha hb
+      rw [memShs_get?_modify] at hb
+      by_cases e : k = id0
+      · subst e; rw [if_pos rfl] at hb
+        cases hm : acc.get? k with
+        | none => rw [hm] at hb; cases hb
+        | some p =>
+          rw [hm] at hb; injection hb with h'; injection h' with hc _; subst hc
+          obtain ⟨hsz1, htd1⟩ := h2 k c sp p.1 p.2 ha hm
+          obtain ⟨_, hszt, _, hbt⟩ := memSh_taint_byte (h1 k p.1 p.2 hm) 0 p.1.size
+          refine ⟨hszt.trans hsz1, fun j hj hne => ?_⟩
           rw [MemSh.taintAll, hbt j] at hne ⊢
           split at hne
           · next hr => rw [if_pos hr]; exact u8_taint_has_ga _
-          · exact absurd rfl hne
-        · rw [if_neg e] at hb; exact h2 k c sp c' sp' ha hb
-      · intro k c sp hk
-        rw [memShs_get?_insert]
-        by_cases e : k = id0
-        · subst e; exact ⟨c0.taintAll, sp0, by simp⟩
-        · rw [if_neg e]; exact h3 k c sp hk
-      · intro k c sp c' sp' j ha hb hga
-        rw [memShs_get?_insert] at hb
-        by_cases e : k = id0
-        · subst e; rw [if_pos rfl] at hb; injection hb with h'; injection h' with hc _; subst hc
-          rw [hm0] at ha; injection ha with ha'; injection ha' with hc0 _; subst hc0
+          · next hr =>
+            rw [if_neg hr]
+            exact htd1 j hj hne
+      · rw [if_neg e] at hb; exact h2 k c sp c' sp' ha hb
+    · intro k c sp hk
+      rw [memShs_get?_modify]
+      by_cases e : k = id0
+      · subst e; rw [if_pos rfl]
+        obtain ⟨c', sp', hm⟩ := h3 k c sp hk
+        rw [hm]; exact ⟨c'.taintAll, sp', rfl⟩
+      · rw [if_neg e]; exact h3 k c sp hk
+    · intro k c sp c' sp' j ha hb hga
+      rw [memShs_get?_modify] at hb
+      by_cases e : k = id0
+      · subst e; rw [if_pos rfl] at hb
+        cases hm : acc.get? k with
+        | none => rw [hm] at hb; cases hb
+        | some p =>
+          rw [hm] at hb; injection hb with h'; injection h' with hc _; subst hc
+          obtain ⟨_, _, _, hbt⟩ := memSh_taint_byte (h1 k p.1 p.2 hm) 0 p.1.size
           rw [MemSh.taintAll, hbt j]
           split
           · exact u8_taint_has_ga _
-          · exact hga
-        · rw [if_neg e] at hb; exact h4 k c sp c' sp' j ha hb hga
+          · exact h4 k c sp p.1 p.2 j ha hm hga
+      · rw [if_neg e] at hb; exact h4 k c sp c' sp' j ha hb hga
 
 private theorem taintRoots_sound {σ : Type} (env : Env σ) (regs : Array Val) (sh : Array Shd)
     {ms : MemShs} (hf : ms.AllFlat) (roots : Option (Array Root)) :
@@ -2411,51 +2417,47 @@ private theorem copyBytes_sound (src : MemSh) (o1 : Nat) (dst : MemSh) (o2 n : N
     (copyBytes src o1 dst o2 n).Flat ∧ (copyBytes src o1 dst o2 n).size = dst.size ∧
     (copyBytes src o1 dst o2 n).st.size = dst.st.size ∧
     ∀ j, ¬ (o2 ≤ j ∧ j < o2 + n) → (copyBytes src o1 dst o2 n).byte j = dst.byte j := by
-  unfold copyBytes
-  let step : MemSh → Nat → MemSh := fun d i =>
+  let step : Std.HashMap Nat Bad × MemSh → Nat → Std.HashMap Nat Bad × MemSh := fun (bads, d) i =>
     let (a, b) := (o1 + i, o2 + i)
     let x := src.byte a
     let bads := match src.bads.get? a with
-      | some y => if x &&& fBad != 0 then d.bads.insert b y else d.bads.erase b
-      | none => d.bads.erase b
-    { d.setRange b (b + 1) 0 x with bads }
-  suffices ∀ (k : Nat) (d : MemSh), d.Flat →
-      let res := (List.range' k (n - k)).foldl step d
-      res.Flat ∧ res.size = d.size ∧ res.st.size = d.st.size ∧
-      ∀ j, ¬ (o2 + k ≤ j ∧ j < o2 + n) → res.byte j = d.byte j by
-    have h0 := this 0 dst hf
-    have heq : (Id.run (do
-        let mut d := dst
-        for i in [:n] do
-          let (a, b) := (o1 + i, o2 + i)
-          let x := src.byte a
-          let bads := match src.bads.get? a with
-            | some y => if x &&& fBad != 0 then d.bads.insert b y else d.bads.erase b
-            | none => d.bads.erase b
-          d := { d.setRange b (b + 1) 0 x with bads }
-        return d)) = (List.range' 0 n).foldl step dst :=
-      forIn_range_eq_foldl n dst step
-    have hcopy : copyBytes src o1 dst o2 n = (List.range' 0 n).foldl step dst := by
+      | some y => if x &&& fBad != 0 then bads.insert b y else bads.erase b
+      | none => bads.erase b
+    (bads, d.setRange b (b + 1) 0 x)
+  suffices ∀ (k : Nat) (st : Std.HashMap Nat Bad × MemSh), st.2.Flat →
+      let res := ((List.range' k (n - k)).foldl step st).2
+      res.Flat ∧ res.size = st.2.size ∧ res.st.size = st.2.st.size ∧
+      ∀ j, ¬ (o2 + k ≤ j ∧ j < o2 + n) → res.byte j = st.2.byte j by
+    have h0 := this 0 (dst.bads, { dst with bads := {} }) hf
+    have hfor : forIn (m := Id) [:n] (dst.bads, { dst with bads := {} })
+        (fun i acc => pure (ForInStep.yield (step acc i))) =
+        (List.range' 0 n).foldl step (dst.bads, { dst with bads := {} }) :=
+      forIn_range_eq_foldl n (dst.bads, { dst with bads := {} }) step
+    have hcopy : copyBytes src o1 dst o2 n =
+        let p := (List.range' 0 n).foldl step (dst.bads, { dst with bads := {} })
+        { p.2 with bads := p.1 } := by
       unfold copyBytes
       dsimp only [Id.run, Bind.bind, Pure.pure]
-      exact forIn_range_eq_foldl n dst step
-    change (copyBytes src o1 dst o2 n).Flat ∧ (copyBytes src o1 dst o2 n).size = dst.size ∧
-      (copyBytes src o1 dst o2 n).st.size = dst.st.size ∧
-      ∀ j, ¬ (o2 ≤ j ∧ j < o2 + n) → (copyBytes src o1 dst o2 n).byte j = dst.byte j
+      exact congrArg (fun p : Std.HashMap Nat Bad × MemSh => { p.2 with bads := p.1 }) hfor
     rw [hcopy]
-    simpa only [Nat.sub_zero, Nat.add_zero] using h0
+    dsimp only at h0 ⊢
+    simp only [Nat.sub_zero, Nat.add_zero] at h0
+    refine ⟨h0.1, h0.2.1, h0.2.2.1, fun j hj => ?_⟩
+    have hb := h0.2.2.2 j hj
+    simp only [MemSh.byte, h0.1.1, h0.1.2.1, hf.1, hf.2.1] at hb ⊢
+    exact hb
   intro k
   induction hm : n - k generalizing k with
   | zero =>
-    intro d hd
+    intro st hd
     dsimp only
     rw [List.range', List.foldl_nil]
     exact ⟨hd, rfl, rfl, fun _ _ => rfl⟩
   | succ m ih =>
-    intro d hd
+    intro st hd
     rw [List.range'_succ, List.foldl_cons]
     have hsr := memSh_setRange_flat hd (o2 + k) (o2 + k + 1) 0 (src.byte (o1 + k))
-    have hd1 : (step d k).Flat := hsr.1
+    have hd1 : (step st k).2.Flat := hsr.1
     have hrec := ih (k + 1) (by omega) _ hd1
     refine ⟨hrec.1, hrec.2.1.trans hsr.2.1, hrec.2.2.1.trans hsr.2.2.1, fun j hj => ?_⟩
     rw [hrec.2.2.2 j (by omega)]

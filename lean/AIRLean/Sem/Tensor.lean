@@ -956,8 +956,8 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
   let desc ← readDesc P t0.j line t0.args[slot]! t0.shs[slot]!
   if keys.size != 1 || desc.rank != 2 || !(desc.dt == et) then
     stp s!"run with tensor operands that differ across the scope, or of rank {desc.rank} / type {desc.dt.name} (line {line})"
-  if scaled then
-    if !desc.isMultiplane || scaleBs0 != (desc.blockSize : Int) || scaleBs1 != 1 then
+  if scaled || et.isPackedFloat then
+    if scaled && (!desc.isMultiplane || scaleBs0 != (desc.blockSize : Int) || scaleBs1 != 1) then
       stp s!"run with unsupported blockwise scale parameters ({scaleCode}, {scaleBs0}, {scaleBs1}) (line {line})"
     let mut fvals := Array.replicate (rows * cols) (Val.flt .float 0)
     for r in [0:rows] do
@@ -981,13 +981,14 @@ def mmOperand (ls : Array Lane) (slot : Nat) (kind : K) (et : DT) (rows cols : N
             | _ => 0
           let mut scaledBits := elemBits
           let mut sv := dsv
-          let sIdx : Array Int := #[x0 / (desc.blockSize : Int), x1]
-          if let some sa ← desc.scaleAddr sIdx line then
-            let (scv, scsv) ← P.ld t0.j line (← ptrAt sa desc.space) desc.sh (.int 8)
-            sv := comb sv scsv
-            let scByte := UInt8.ofNat ((← bitsOf scv).toNat &&& 0xFF)
-            let scBits := PackedFloat.fp8UE8M0ToF32 scByte
-            scaledBits := (Float.binop .mul .float true elemBits scBits).bits
+          if scaled then
+            let sIdx : Array Int := #[x0 / (desc.blockSize : Int), x1]
+            if let some sa ← desc.scaleAddr sIdx line then
+              let (scv, scsv) ← P.ld t0.j line (← ptrAt sa desc.space) desc.sh (.int 8)
+              sv := comb sv scsv
+              let scByte := UInt8.ofNat ((← bitsOf scv).toNat &&& 0xFF)
+              let scBits := PackedFloat.fp8UE8M0ToF32 scByte
+              scaledBits := (Float.binop .mul .float true elemBits scBits).bits
           fvals := fvals.set! (r * cols + c) (.flt .float scaledBits)
           if isSet sv then shs := shs.insert (r * cols + c) sv
     return (fvals, shs, false, some desc)

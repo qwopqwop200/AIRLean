@@ -2528,7 +2528,8 @@ class Machine:
             if a.space == 3 and r[1] == epoch:
                 th.tgs.raced.add((a.uid, w))
             if r[1] != epoch:
-                if self.opt.strict_memflags and r[2] == mep:
+                hb_m = self.hb_level(r, th) if (self.has_sync and a.space == 1) else None
+                if self.opt.strict_memflags and r[2] == mep and hb_m != 0:
                     self._race(SUSPECT, "{what}: separated by a barrier whose mem_flags do not "
                                         "cover {name}", a, w, r, th, write, atomic, line)
                 return
@@ -2611,7 +2612,8 @@ class Machine:
         p[3][line] = dict(tier=tier, line=line, rule="race-threadgroup",
                           msg=msg.format(what=_race_what(r, True, False, line), name=a.name),
                           th=th.wit, other=r[0].wit, address=a.describe(off),
-                          details={"other_line": r[6], "word_offset": off, **(extra or {})})
+                          details={"other_line": r[6], "word_offset": off,
+                                   "access_kind": "WAW" if r[4] else "WAR", **(extra or {})})
 
     def _same_msg(self):
         """Writes of identical bytes are benign only if no value of the run may depend on
@@ -2665,10 +2667,12 @@ class Machine:
         extra = extra or {}
         rule = ("race-relaxed-flag" if extra.get("relaxed_only") else
                 "race-threadgroup" if r[0].tgs is th.tgs else "race-device")
+        access_kind = "WAW" if (r[4] and write) else ("RAW" if r[4] else "WAR")
         self.add_finding("race", tier, line,
                          msg.format(what=_race_what(r, write, atomic, line), name=a.name),
                          th=th.wit, other=r[0].wit, address=a.describe(off),
-                         details={"other_line": r[6], "word_offset": off, **extra}, rule=rule)
+                         details={"other_line": r[6], "word_offset": off,
+                                  "access_kind": access_kind, **extra}, rule=rule)
         return None
 
     def _hb_maybe(self, hb, a, w, r, th, write, atomic, line):

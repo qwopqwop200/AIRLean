@@ -503,6 +503,13 @@ end AxiomAudit
   AIRLean.Sem.SpecUlp.fcmpIv_ole_sound
   AIRLean.Sem.SpecUlp.fcmpIv_oge_sound
   AIRLean.Sem.SpecUlp.fcmpIv_overlap_none
+  AIRLean.Sem.SpecUlp.ordKey_neg
+  AIRLean.Sem.SpecUlp.fnegIv_sound
+  AIRLean.Sem.SpecUlp.combineCorners_mem
+  AIRLean.Sem.SpecUlp.fbinIv_corners_sound
+  AIRLean.Sem.SpecUlp.fbinIv_rejects_fast
+  AIRLean.Sem.SpecUlp.truncI_mono
+  AIRLean.Sem.SpecUlp.fptoiIv_sound
   AIRLean.Sem.Texture.texel_exact
   AIRLean.Sem.Texture.readSh_false
   AIRLean.Sem.Texture.decode_uint
