@@ -820,3 +820,23 @@ end AxiomAudit
   AIRLean.Prove.FloatBV.opq_val
   AIRLean.Prove.exploreUntil_sim
   AIRLean.Prove.exploreUntil_noJoin
+  AIRLean.Sem.SpecUlp.isFiniteBits_ofOrdKey
+  AIRLean.Sem.SpecUlp.decodeRat_ordKey_mono
+  AIRLean.Sem.SpecUlp.encloseRat_sound
+  AIRLean.Sem.SpecUlp.encloseRat_mem_rat
+  AIRLean.Nan.birthExt_core_agrees
+  AIRLean.Nan.birthExt_core_none_iff
+  AIRLean.Nan.birthExt_impossible
+  AIRLean.Nan.birthExt_convert_int_impossible
+  AIRLean.Nan.birthExt_cause
+  AIRLean.Nan.birthExt_domain_cause
+  AIRLean.Nan.ShadowRun.unstableBranchLane_exact_false
+  AIRLean.Nan.ShadowRun.nearOvf_iff
+  AIRLean.Bounds.rmsG_sound
+  AIRLean.Bounds.rmsBound_sound
+  AIRLean.Bounds.lnG_sound
+  AIRLean.Bounds.lnBound_sound
+  AIRLean.Bounds.sdpaDs_sound
+  AIRLean.Bounds.sdpa_weight_rel
+  AIRLean.Bounds.sdpaChain_sound
+  AIRLean.Bounds.sdpaBound_sound

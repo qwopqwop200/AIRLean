@@ -2727,13 +2727,15 @@ def observe (dir : System.FilePath) (mode : String) (rcp? : Option ByteArray := 
         | _, _ => none
       if !rs.isEmpty then gen := gen.insert id rs
     let fresh' (a : Nat) : Bool := s.tgAllocs.contains a || a ≥ 2 ^ 23
-    let g0 : AIRLean.Nan.BirthRun.G := { size := c.cd.size, gen, fresh := fresh' }
+    let callFlags := AIRLean.Nan.BirthRun.callFlagsOf c.mod
+    let g0 : AIRLean.Nan.BirthRun.G := { size := c.cd.size, gen, fresh := fresh', callFlags }
     let r := AIRLean.Nan.Run.runAll cfg AIRLean.Nan.BirthRun.obs s.mem fresh ins tgs g0
     pure (Json.mkObj [("status", "ok"), ("births", r.g.json), ("stopped", stopped r.stopped)])
   else
     let g0 : AIRLean.Nan.ShadowRun.G := { bits := (c.case.getObjValAs? Nat "bits").toOption }
     let r := AIRLean.Nan.Run.runAll cfg AIRLean.Nan.ShadowRun.obs s.mem fresh ins tgs g0
-    pure (Json.mkObj [("status", "ok"), ("sites", r.g.json), ("stopped", stopped r.stopped)])
+    pure (Json.mkObj [("status", "ok"), ("sites", r.g.json), ("precursors", r.g.precursorsJson),
+      ("stopped", stopped r.stopped)])
 
 /-- The symbolic executor's input of the launch in `dir` (`check._machine`: its static
 initialisers run first); its finder runs one threadgroup of the launch. -/
