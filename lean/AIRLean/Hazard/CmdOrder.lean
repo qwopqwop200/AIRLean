@@ -364,12 +364,18 @@ def queuedOf (c : Nat) : Option Nat := (t.cb c).bind CBInfo.queued
 /-- The queue position of encoder `e`'s command buffer. -/
 def encQueued (e : Nat) : Option Nat := (t.enc e).bind fun i => queuedOf t i.cb
 
+/-- Encoders `e1` and `e2` may run on the same command queue (`q = 0` or missing: unknown). -/
+def sameQueueEnc (e1 e2 : Nat) : Bool :=
+  match (t.enc e1).bind fun i => t.cb i.cb, (t.enc e2).bind fun i => t.cb i.cb with
+  | some c1, some c2 => c1.q == 0 || c2.q == 0 || c1.q == c2.q
+  | _, _ => true
+
 /-- `Order._build`, Metal 3 fences: an encoder-wide update of `f` anywhere in `e1`
-(`stages = none`), a wait for `f` in `e2` (`stages = none`) after it in call order, or with
-`e2`'s command buffer behind `e1`'s in the queue. Metal 4 stage/position-exact fences
-(`stages = some _`) are handled by `M4Ord`. -/
+(`stages = none`), a wait for `f` in `e2` (`stages = none`) on the same (or unknown) command
+queue, after it in call order or with `e2`'s command buffer behind `e1`'s in the queue. Metal 4
+stage/position-exact fences (`stages = some _`) are handled by `M4Ord`. -/
 def FenceE (e1 e2 : Nat) : Prop :=
-  e1 ≠ e2 ∧ ∃ u ∈ t.fenceUpd, ∃ w ∈ t.fenceWait,
+  e1 ≠ e2 ∧ sameQueueEnc t e1 e2 = true ∧ ∃ u ∈ t.fenceUpd, ∃ w ∈ t.fenceWait,
     u.stages = none ∧ w.stages = none ∧ u.enc = e1 ∧ w.enc = e2 ∧ u.fence = w.fence ∧
     (u.n < w.n ∨ ∃ k1 ∈ (encQueued t e1).toList, ∃ k2 ∈ (encQueued t e2).toList, k1 < k2)
 
@@ -399,21 +405,16 @@ def EncBeforeQ (e q n : Nat) : Prop :=
 def EncAfterQ (e q n : Nat) : Prop :=
   q ≠ 0 ∧ ∃ i ∈ (t.enc e).toList, ∃ c ∈ (t.cb i.cb).toList, c.q = q ∧ ∃ k ∈ c.commit.toList, n < k
 
-/-- Encoder `e1` precedes `e2` on the same command buffer or on an earlier-committed command buffer
-of the same known queue. -/
+/-- Encoder `e1` precedes `e2` on the same command buffer or on an earlier-queued command buffer
+of the same known queue (`CBInfo.queued`: explicit enqueue if present, else commit). -/
 def PriorEnc (e1 e2 : Nat) : Prop :=
   e1 ≠ e2 ∧ ∃ i1 ∈ (t.enc e1).toList, ∃ i2 ∈ (t.enc e2).toList,
     (i1.cb = i2.cb ∧ i1.n < i2.n) ∨
     (∃ c1 ∈ (t.cb i1.cb).toList, ∃ c2 ∈ (t.cb i2.cb).toList,
-      c1.q ≠ 0 ∧ c1.q = c2.q ∧ ∃ k1 ∈ c1.commit.toList, ∃ k2 ∈ c2.commit.toList, k1 < k2)
+      c1.q ≠ 0 ∧ c1.q = c2.q ∧ ∃ k1 ∈ c1.queued.toList, ∃ k2 ∈ c2.queued.toList, k1 < k2)
 
 instance decPriorEnc (e1 e2 : Nat) : Decidable (PriorEnc t e1 e2) := by
   unfold PriorEnc; infer_instance
-
-/-- A Metal 4 consumer or producer queue barrier ordering `e1` before `e2`. -/
-def QBarrierE (e1 e2 : Nat) : Prop :=
-  PriorEnc t e1 e2 ∧ ∃ qb ∈ t.qBarriers, qb.effective = true ∧
-    ((qb.isProducer = false ∧ qb.enc = e2) ∨ (qb.isProducer = true ∧ qb.enc = e1))
 
 /-- Operation `o` belongs to a Metal 4 command buffer or encoder. -/
 def isMtl4 (o : Op) : Bool := (t.cb o.cb).any (·.mtl4) || (t.enc o.enc).any (·.mtl4)
@@ -726,8 +727,6 @@ instance decEncBeforeQ (e q n : Nat) : Decidable (EncBeforeQ t e q n) := by
   unfold EncBeforeQ; infer_instance
 instance decEncAfterQ (e q n : Nat) : Decidable (EncAfterQ t e q n) := by
   unfold EncAfterQ; infer_instance
-instance decQBarrierE (e1 e2 : Nat) : Decidable (QBarrierE t e1 e2) := by
-  unfold QBarrierE; infer_instance
 instance decSigEnc (e ev v : Nat) : Decidable (SigEnc t e ev v) := by
   unfold SigEnc; infer_instance
 instance decStepEv (s ev v : Nat) : Decidable (StepEv t s ev v) := by
@@ -906,6 +905,43 @@ def CommittedAfter (o : Op) : Prop := ∃ c ∈ (t.cb o.cb).toList, ∃ k ∈ c.
 
 /-- No chain of spec edges returns to its start (such a chain is a GPU deadlock). -/
 def Acyclic (tm : Nat → List Nat) : Prop := ∀ e, ¬ Plus (SpecE t mwR tm false) e e
+
+/-- Whether recorded event signals are monotonic: no host `setSignaledValue:` lowers an event
+below an earlier host or GPU signal on that event, and no two GPU signals on the same command
+buffer or same known queue decrease an event's value. -/
+def eventsMonotonicB : Bool :=
+  let hostOk := t.hostSig.all fun h2 =>
+    t.hostSig.all (fun h1 => !(h1.ev == h2.ev && h1.n < h2.n) || decide (h1.v ≤ h2.v)) &&
+    t.signals.all (fun g => !(g.ev == h2.ev && g.n < h2.n) || decide (g.v ≤ h2.v)) &&
+    t.qSignals.all (fun g => !(g.ev == h2.ev && g.n < h2.n) || decide (g.v ≤ h2.v))
+  let qSigOk := t.qSignals.all fun g2 =>
+    t.qSignals.all fun g1 =>
+      !(g1.ev == g2.ev && g1.q != 0 && g1.q == g2.q && g1.n < g2.n) || decide (g1.v ≤ g2.v)
+  let cbSigOk := t.signals.all fun g2 =>
+    t.signals.all fun g1 =>
+      if g1.ev != g2.ev then true
+      else if g1.cb == g2.cb then !(g1.n < g2.n) || decide (g1.v ≤ g2.v)
+      else match t.cb g1.cb, t.cb g2.cb with
+        | some c1, some c2 =>
+          if c1.q != 0 && c1.q == c2.q then
+            match c1.queued, c2.queued with
+            | some k1, some k2 => !(k1 < k2) || decide (g1.v ≤ g2.v)
+            | _, _ => true
+          else true
+        | _, _ => true
+  hostOk && qSigOk && cbSigOk
+
+theorem eventsMonotonicB_host {h1 h2 : HostEv} (hm : eventsMonotonicB t = true)
+    (h1m : h1 ∈ t.hostSig) (h2m : h2 ∈ t.hostSig) (hev : h1.ev = h2.ev) (hlt : h1.n < h2.n) :
+    h1.v ≤ h2.v := by
+  unfold eventsMonotonicB at hm
+  simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true',
+    Bool.and_eq_false_iff, beq_eq_false_iff_ne, decide_eq_false_iff_not, decide_eq_true_eq] at hm
+  have h := ((hm.1.1 h2 h2m).1.1 h1 h1m)
+  rcases h with (hne | hnl) | hle
+  · exact absurd hev hne
+  · exact absurd hlt hnl
+  · exact hle
 
 end Hyp
 
@@ -1108,7 +1144,7 @@ theorem commit_mem_steps {c : Nat} {ci : CBInfo} {s : Nat} (hc : ci ∈ (t.cb c)
 /-- Every edge ends at a node of `nodes`. -/
 theorem target_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → y ∈ nodes t
   | .enc _, .enc _, h => by
-    rcases h with ⟨_, _, _, w, hw, _, _, _, rfl, _⟩ | ⟨_, o, ho, rfl, _⟩ |
+    rcases h with ⟨_, _, _, _, w, hw, _, _, _, rfl, _⟩ | ⟨_, o, ho, rfl, _⟩ |
       ⟨_, _, _, m2, hm2, _, _, _, _, rfl, _⟩
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inl ⟨w, hw, rfl⟩)))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨o, ho, rfl⟩))))
@@ -1139,7 +1175,7 @@ theorem target_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → y ∈ node
 /-- Every edge starts at a node of `nodes`. -/
 theorem source_mem {bv : Bool} : ∀ {x y : Node}, GE t mw bv x y → x ∈ nodes t
   | .enc _, .enc _, h => by
-    rcases h with ⟨_, u, hu, _, _, _, _, rfl, _⟩ | ⟨_, o, ho, _, uu, _, q, _, ⟨w, hw, _, rfl⟩ |
+    rcases h with ⟨_, _, u, hu, _, _, _, _, rfl, _⟩ | ⟨_, o, ho, _, uu, _, q, _, ⟨w, hw, _, rfl⟩ |
       ⟨_, r, hr, _, _, _, rfl, _⟩⟩ | ⟨_, m1, hm1, _, _, _, _, _, rfl, _⟩
     · exact enc_mem_nodes t (Or.inr (Or.inl ⟨u, hu, rfl⟩))
     · exact enc_mem_nodes t (Or.inr (Or.inr (Or.inr (Or.inl ⟨w, hw, rfl⟩))))
@@ -1724,14 +1760,16 @@ theorem m4Direct_ordered {a b : Op} {u : Nat} (hc : hasM4Cross t = true) (hne : 
   · exact Or.inr (Or.inr ⟨hc, hne.symm, Or.inl h⟩)
 
 /-- **Zero false positives for "unordered".** A pair (`a` encoded before `b`) whose verdict is
-"unordered" — the only pairs that can become DEFINITE — is ordered by no spec chain in either
-direction, even through completions only the recorder saw, provided the trace meets the
-hypotheses. -/
+"unordered" — the only pairs that can become DEFINITE — is ordered by no spec chain or Metal 4
+cross-encoder ordering (`M4Ord`) in either direction, even through completions only the recorder
+saw, provided the trace meets the hypotheses. -/
 theorem definite_sound (hwf : OpWf t) (hn : DistinctN t)
     (hmw : ∀ o u, mwR o u = true → mw o u = true) (hc : Causal t mw (laxTimes t))
     (hacyc : Acyclic t mwR (laxTimes t)) {u : Nat} {a b : Op} (ha : a ∈ t.ops) (hb : b ∈ t.ops)
     (hlt : a.n < b.n) (hcb : CommittedAfter t b) (hv : verdict t mw a b u = .unordered) :
-    ¬ Plus (OpE t mwR (laxTimes t) false u) a b ∧ ¬ Plus (OpE t mwR (laxTimes t) false u) b a := by
+    ¬ Plus (OpE t mwR (laxTimes t) false u) a b ∧ ¬ Plus (OpE t mwR (laxTimes t) false u) b a ∧
+      ¬ M4Ord t mw (Star (GE t mw true)) true (laxTimes t) a b ∧
+      ¬ M4Ord t mw (Star (GE t mw false)) false (laxTimes t) b a := by
   unfold verdict verdictR at hv
   split at hv
   · cases hv
@@ -1739,13 +1777,17 @@ theorem definite_sound (hwf : OpWf t) (hn : DistinctN t)
   split at hv
   · cases hv
   rename_i h2
-  refine ⟨fun h => ?_, fun h => ?_⟩
+  refine ⟨fun h => ?_, fun h => ?_, fun hm => ?_, fun hm => ?_⟩
   · rcases checker_complete t mw mwR _ hwf hn hmw hc hacyc hb h true with h | ⟨hne, h⟩
     · exact h1 (Or.inl (Or.inl h))
     · by_cases hs : Shortcut t a b u
       · exact h1 (Or.inl (Or.inr ⟨hne, Or.inl hs⟩))
       · exact h2 (Or.inl ⟨hne, hs, Or.inl h⟩)
   · exact h2 (Or.inr (Or.inl (reverse_complete t mw mwR _ hwf hn hmw hc hacyc ha hb hlt hcb h)))
+  · by_cases hs : Shortcut t a b u
+    · exact h1 (Or.inl (Or.inr ⟨hm.2.1, Or.inl hs⟩))
+    · exact h2 (Or.inl ⟨hm.2.1, hs, Or.inr hm⟩)
+  · exact h2 (Or.inr (Or.inr hm))
 
 /-- **A Metal 3 barrier with `MTLBarrierScopeTextures` orders two operations on a texture.** -/
 theorem texBarrier_scope_ordered {a b : Op} {u : Nat} {br : Barrier}

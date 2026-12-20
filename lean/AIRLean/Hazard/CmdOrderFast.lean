@@ -143,6 +143,12 @@ def index (t : Trace) : Index :=
 def Index.encQ (ix : Index) (e : Nat) : Option Nat :=
   (ix.enc[e]?).bind fun i => (ix.cb[i.cb]?).bind CBInfo.queued
 
+/-- `sameQueueEnc`. -/
+def Index.sameQEnc (ix : Index) (e1 e2 : Nat) : Bool :=
+  match (ix.enc[e1]?).bind fun i => ix.cb[i.cb]?, (ix.enc[e2]?).bind fun i => ix.cb[i.cb]? with
+  | some c1, some c2 => c1.q == 0 || c2.q == 0 || c1.q == c2.q
+  | _, _ => true
+
 /-- `useQ`. -/
 def Index.useQ (ix : Index) (t : Trace) (o : Op) (u : Nat) : List Nat :=
   match ix.cb[o.cb]? with
@@ -181,7 +187,7 @@ variable (t : Trace) (mw : Op → Nat → Bool) (ix : Index)
 def fenceEdges : List (Node × Node) :=
   let waits := group ((t.fenceWait.filter (·.stages.isNone)).map fun w => (w.fence, w))
   (t.fenceUpd.filter (·.stages.isNone)).flatMap fun u => ((waits.getD u.fence []).filter fun w =>
-    decide (u.enc ≠ w.enc ∧ (u.n < w.n ∨
+    decide (u.enc ≠ w.enc ∧ ix.sameQEnc u.enc w.enc = true ∧ (u.n < w.n ∨
       ∃ k1 ∈ (ix.encQ u.enc).toList, ∃ k2 ∈ (ix.encQ w.enc).toList, k1 < k2))).map
     fun w => (Node.enc u.enc, Node.enc w.enc)
 
@@ -253,15 +259,59 @@ end Edges
 
 /-! ## Search -/
 
-/-- Successors and predecessors. -/
+/-- Compute a candidate topological rank map on `es` via Kahn's algorithm (untrusted;
+verified by `checkAcyclicRank`). -/
+def topoRank (es : List (Node × Node)) : HashMap Node Nat := Id.run do
+  let mut adj : HashMap Node (List Node) := {}
+  let mut indeg : HashMap Node Nat := {}
+  for (u, v) in es do
+    adj := adj.insert u (v :: adj.getD u [])
+    if !indeg.contains u then indeg := indeg.insert u 0
+    indeg := indeg.insert v (indeg.getD v 0 + 1)
+  let mut q : Array Node := #[]
+  for (u, d) in indeg.toList do
+    if d == 0 then q := q.push u
+  let mut rank : HashMap Node Nat := {}
+  let mut head : Nat := 0
+  let mut nextR : Nat := 0
+  let mut fuel := indeg.size + es.length + 1
+  while h : head < q.size do
+    if fuel == 0 then break
+    fuel := fuel - 1
+    let u := q[head]
+    head := head + 1
+    rank := rank.insert u nextR
+    nextR := nextR + 1
+    for v in adj.getD u [] do
+      let d := indeg.getD v 0
+      if d > 0 then
+        let d' := d - 1
+        indeg := indeg.insert v d'
+        if d' == 0 then q := q.push v
+  return rank
+
+/-- Certified DAG check: every edge `(u, v) ∈ es` strictly increases `rank`. -/
+def checkAcyclicRank (es : List (Node × Node)) (rank : HashMap Node Nat) : Bool :=
+  es.all fun e => match rank[e.1]?, rank[e.2]? with
+    | some ru, some rv => decide (ru < rv)
+    | _, _ => false
+
+/-- Whether the exact graph `edgeList t mw ix false` is certified acyclic. -/
+def acyclicB (t : Trace) (mw : Op → Nat → Bool) (ix : Index) : Bool :=
+  let es := edgeList t mw ix false
+  checkAcyclicRank es (topoRank es)
+
+/-- Successors and predecessors, plus `acyclic` (certified DAG check on `bv = false`). -/
 structure Graph where
   succ : HashMap Node (List Node)
   pred : HashMap Node (List Node)
   fuel : Nat
+  acyclic : Bool := true
 
 def graph (t : Trace) (mw : Op → Nat → Bool) (ix : Index) (bv : Bool) : Graph :=
   let es := edgeList t mw ix bv
-  { succ := group es, pred := group (es.map fun e => (e.2, e.1)), fuel := es.length + 1 }
+  { succ := group es, pred := group (es.map fun e => (e.2, e.1)), fuel := es.length + 1,
+    acyclic := if bv then true else checkAcyclicRank es (topoRank es) }
 
 /-- Breadth-first search (its result is checked by `closedB`, not trusted). -/
 def search (adj : HashMap Node (List Node)) : Nat → List Node → HashSet Node → HashSet Node
@@ -352,6 +402,62 @@ def verdictFast (gt gf : Graph) (a b : Op) (u : Nat) : Except String Verdict :=
     | _, _, .error e, _ => .error e
     | _, _, _, .error e => .error e
 
+/-- Per-encoder memoization of the four BFS reachability sets used by `verdictFast`. -/
+structure ReachCache where
+  fwdT : HashMap Nat (HashSet Node) := {}
+  bwdT : HashMap Nat (HashSet Node) := {}
+  fwdF : HashMap Nat (HashSet Node) := {}
+  bwdF : HashMap Nat (HashSet Node) := {}
+
+def ReachCache.empty : ReachCache := {}
+
+/-- Every cached reachability set equals the checked `reach` result on `(gt, gf)`. -/
+def ReachCache.Ok (gt gf : Graph) (c : ReachCache) : Prop :=
+  (∀ e s, c.fwdT[e]? = some s → reach gt.succ gt.fuel (gt.succ.getD (.enc e) []) = .ok s) ∧
+  (∀ e s, c.bwdT[e]? = some s → reach gt.pred gt.fuel [.enc e] = .ok s) ∧
+  (∀ e s, c.fwdF[e]? = some s → reach gf.succ gf.fuel (gf.succ.getD (.enc e) []) = .ok s) ∧
+  (∀ e s, c.bwdF[e]? = some s → reach gf.pred gf.fuel [.enc e] = .ok s)
+
+def cachedMapReach (adj : HashMap Node (List Node)) (fuel : Nat) (start : List Node)
+    (e : Nat) (m : HashMap Nat (HashSet Node)) :
+    Except String (HashSet Node × HashMap Nat (HashSet Node)) :=
+  match m[e]? with
+  | some s => .ok (s, m)
+  | none =>
+    match reach adj fuel start with
+    | .ok s => .ok (s, m.insert e s)
+    | .error err => .error err
+
+/-- Cached equivalent of `verdictFast` that memoizes each encoder's four BFS reachability sets
+across pairs of the same trace (`verdictFastCached_eq`). -/
+def verdictFastCached (gt gf : Graph) (c : ReachCache) (a b : Op) (u : Nat) :
+    Except String Verdict × ReachCache :=
+  let sc := decide (Shortcut t a b u)
+  if (a.enc == b.enc && decide (IntraOrdered t a b u)) || (a.enc != b.enc && sc) then
+    (.ok .ordered, c)
+  else
+    match cachedMapReach gt.succ gt.fuel (gt.succ.getD (.enc a.enc) []) a.enc c.fwdT with
+    | .error e => (.error e, c)
+    | .ok (ft, fwdT') =>
+      let c1 := { c with fwdT := fwdT' }
+      match cachedMapReach gt.pred gt.fuel [.enc b.enc] b.enc c1.bwdT with
+      | .error e => (.error e, c1)
+      | .ok (bt, bwdT') =>
+        let c2 := { c1 with bwdT := bwdT' }
+        match cachedMapReach gf.succ gf.fuel (gf.succ.getD (.enc b.enc) []) b.enc c2.fwdF with
+        | .error e => (.error e, c2)
+        | .ok (ff, fwdF') =>
+          let c3 := { c2 with fwdF := fwdF' }
+          match cachedMapReach gf.pred gf.fuel [.enc a.enc] a.enc c3.bwdF with
+          | .error e => (.error e, c3)
+          | .ok (bf, bwdF') =>
+            let c4 := { c3 with bwdF := bwdF' }
+            let may := mayF ix bf b
+            (.ok (pick ((a.enc != b.enc && (reachF ix ix.host ft bt a b || m4OrdF t ix ix.host ft bt a b)) ||
+                (may && reachF ix ix.host ff bf b a) || m4OrdF t ix ix.host ff bf b a)
+              ((a.enc != b.enc && !sc && (reachF ix ix.lax ft bt a b || m4OrdF t ix ix.lax ft bt a b)) ||
+                (may && reachF ix ix.lax ff bf b a) || m4OrdF t ix ix.lax ff bf b a)), c4)
+
 end Fast
 
 /-! ## Proofs: the tables -/
@@ -365,6 +471,9 @@ theorem index_enc (e : Nat) : (index t).enc[e]? = t.enc e := table_get t.encs e
 
 theorem index_encQ (e : Nat) : (index t).encQ e = encQueued t e := by
   simp only [Index.encQ, index_cb, index_enc, encQueued, queuedOf]
+
+theorem index_sameQEnc (e1 e2 : Nat) : (index t).sameQEnc e1 e2 = sameQueueEnc t e1 e2 := by
+  simp only [Index.sameQEnc, sameQueueEnc, index_enc, index_cb]; rfl
 
 theorem index_useQ (o : Op) (u : Nat) : (index t).useQ t o u = useQ t o u := by
   unfold Index.useQ useQ; rw [index_cb, index_enc]; rfl
@@ -616,10 +725,11 @@ variable (t : Trace) (mw : Op → Nat → Bool)
 
 theorem fence_mem {e1 e2 : Nat} (h : FenceE t e1 e2) :
     (Node.enc e1, Node.enc e2) ∈ fenceEdges t (index t) := by
-  obtain ⟨hne, u, hu, w, hw, hus, hws, rfl, rfl, hf, hc⟩ := h
+  obtain ⟨hne, hsq, u, hu, w, hw, hus, hws, rfl, rfl, hf, hc⟩ := h
   unfold fenceEdges
-  simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_encQ]
-  refine ⟨u, ⟨hu, by simp [hus]⟩, w, ⟨?_, hne, hc⟩, rfl⟩
+  simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_encQ,
+    index_sameQEnc]
+  refine ⟨u, ⟨hu, by simp [hus]⟩, w, ⟨?_, hne, hsq, hc⟩, rfl⟩
   rw [mem_group, hf]
   exact List.mem_map.mpr ⟨w, List.mem_filter.mpr ⟨hw, by simp [hws]⟩, rfl⟩
 
@@ -1169,5 +1279,147 @@ theorem verdictFast_sound (hok : trackedOk t (index t) = true) {a b : Op} {u : N
   all_goals cases h
 
 end Verdict
+
+/-! ## Certified acyclicity and BFS cache proofs -/
+
+section AcyclicAndCache
+
+theorem rank_lt_of_plus {es : List (Node × Node)} {rank : HashMap Node Nat}
+    (hc : checkAcyclicRank es rank = true) {x y : Node}
+    (h : Plus (fun a b => (a, b) ∈ es) x y) :
+    ∃ rx ry, rank[x]? = some rx ∧ rank[y]? = some ry ∧ rx < ry := by
+  have hedge : ∀ a b, (a, b) ∈ es → ∃ ra rb, rank[a]? = some ra ∧ rank[b]? = some rb ∧ ra < rb := by
+    intro a b hab
+    have hall := List.all_eq_true.mp hc (a, b) hab
+    dsimp only at hall
+    cases ha : rank[a]? with
+    | none => rw [ha] at hall; cases hall
+    | some ra =>
+      cases hb : rank[b]? with
+      | none => rw [ha, hb] at hall; cases hall
+      | some rb =>
+        rw [ha, hb] at hall
+        exact ⟨ra, rb, rfl, rfl, decide_eq_true_eq.mp hall⟩
+  induction h with
+  | single hab => exact hedge _ _ hab
+  | tail _ hbc ih =>
+    obtain ⟨ra, rb, hra, hrb, h1⟩ := ih
+    obtain ⟨rb', rc, hrb', hrc, h2⟩ := hedge _ _ hbc
+    rw [hrb] at hrb'; cases hrb'
+    exact ⟨ra, rc, hra, hrc, Nat.lt_trans h1 h2⟩
+
+/-- **Certified DAG acyclicity for `GE t mw false`.** When `checkAcyclicRank` accepts a rank
+assignment on `edgeList t mw (index t) false` (and `trackedOk` holds), `GE t mw false` has no
+cycles of any length. -/
+theorem acyclic_of_acyclicB (t : Trace) (mw : Op → Nat → Bool)
+    (hok : trackedOk t (index t) = true) (h : acyclicB t mw (index t) = true) :
+    ∀ x, ¬ Plus (GE t mw false) x x := by
+  intro x hloop
+  have hpath : Plus (fun a b => (a, b) ∈ edgeList t mw (index t) false) x x :=
+    Plus.bind (fun _ _ he => ge_plus t mw hok he) hloop
+  obtain ⟨rx, rx', h1, h2, hlt⟩ := rank_lt_of_plus h hpath
+  rw [h1] at h2; cases h2
+  exact Nat.lt_irrefl rx hlt
+
+theorem graph_acyclic_eq (t : Trace) (mw : Op → Nat → Bool) (ix : Index) :
+    (graph t mw ix false).acyclic = acyclicB t mw ix := rfl
+
+theorem ReachCache.empty_ok (gt gf : Graph) : ReachCache.empty.Ok gt gf :=
+  ⟨fun _ _ h => by simp [ReachCache.empty] at h,
+   fun _ _ h => by simp [ReachCache.empty] at h,
+   fun _ _ h => by simp [ReachCache.empty] at h,
+   fun _ _ h => by simp [ReachCache.empty] at h⟩
+
+theorem cachedMapReach_ok {adj : HashMap Node (List Node)} {fuel : Nat}
+    {startOf : Nat → List Node} {e : Nat} {m : HashMap Nat (HashSet Node)}
+    (hm : ∀ e' s, m[e']? = some s → reach adj fuel (startOf e') = .ok s) :
+    (∀ s m', cachedMapReach adj fuel (startOf e) e m = .ok (s, m') →
+      reach adj fuel (startOf e) = .ok s ∧
+      ∀ e' s', m'[e']? = some s' → reach adj fuel (startOf e') = .ok s') ∧
+    (∀ err, cachedMapReach adj fuel (startOf e) e m = .error err →
+      reach adj fuel (startOf e) = .error err) := by
+  unfold cachedMapReach
+  cases hme : m[e]? with
+  | some s0 =>
+    constructor
+    · intro s m' h
+      cases h
+      exact ⟨hm e s0 hme, hm⟩
+    · intro err h; cases h
+  | none =>
+    cases hr : reach adj fuel (startOf e) with
+    | error err0 =>
+      constructor
+      · intro s m' h; cases h
+      · intro err h; cases h; rfl
+    | ok s0 =>
+      constructor
+      · intro s m' h
+        cases h
+        refine ⟨rfl, fun e' s' he' => ?_⟩
+        rw [HashMap.getElem?_insert] at he'
+        by_cases heq : e = e'
+        · subst heq; simp at he'; subst he'; exact hr
+        · have hb : (e == e') = false := by simp [heq]
+          rw [hb] at he'; exact hm e' s' he'
+      · intro err h; cases h
+
+/-- **Per-encoder BFS caching preserves `verdictFast` exactly and maintains `ReachCache.Ok`.** -/
+theorem verdictFastCached_eq (t : Trace) (ix : Index) (gt gf : Graph)
+    {c : ReachCache} (hc : c.Ok gt gf) (a b : Op) (u : Nat) :
+    (verdictFastCached t ix gt gf c a b u).1 = verdictFast t ix gt gf a b u ∧
+    (verdictFastCached t ix gt gf c a b u).2.Ok gt gf := by
+  unfold verdictFastCached verdictFast
+  dsimp only
+  split
+  · exact ⟨rfl, hc⟩
+  · have h1 := cachedMapReach_ok (adj := gt.succ) (fuel := gt.fuel)
+      (startOf := fun e => gt.succ.getD (.enc e) []) (e := a.enc) hc.1
+    cases hf1 : cachedMapReach gt.succ gt.fuel (gt.succ.getD (.enc a.enc) []) a.enc c.fwdT with
+    | error err =>
+      rw [h1.2 err hf1]
+      exact ⟨rfl, hc⟩
+    | ok p1 =>
+      obtain ⟨ft, fwdT'⟩ := p1
+      obtain ⟨hr1, hm1⟩ := h1.1 ft fwdT' hf1
+      rw [hr1]
+      have hc1 : ({ c with fwdT := fwdT' } : ReachCache).Ok gt gf := ⟨hm1, hc.2.1, hc.2.2.1, hc.2.2.2⟩
+      have h2 := cachedMapReach_ok (adj := gt.pred) (fuel := gt.fuel)
+        (startOf := fun e => [.enc e]) (e := b.enc) hc1.2.1
+      cases hf2 : cachedMapReach gt.pred gt.fuel [.enc b.enc] b.enc c.bwdT with
+      | error err =>
+        rw [h2.2 err hf2]
+        exact ⟨rfl, hc1⟩
+      | ok p2 =>
+        obtain ⟨bt, bwdT'⟩ := p2
+        obtain ⟨hr2, hm2⟩ := h2.1 bt bwdT' hf2
+        rw [hr2]
+        have hc2 : ({ c with fwdT := fwdT', bwdT := bwdT' } : ReachCache).Ok gt gf :=
+          ⟨hm1, hm2, hc.2.2.1, hc.2.2.2⟩
+        have h3 := cachedMapReach_ok (adj := gf.succ) (fuel := gf.fuel)
+          (startOf := fun e => gf.succ.getD (.enc e) []) (e := b.enc) hc2.2.2.1
+        cases hf3 : cachedMapReach gf.succ gf.fuel (gf.succ.getD (.enc b.enc) []) b.enc c.fwdF with
+        | error err =>
+          rw [h3.2 err hf3]
+          exact ⟨rfl, hc2⟩
+        | ok p3 =>
+          obtain ⟨ff, fwdF'⟩ := p3
+          obtain ⟨hr3, hm3⟩ := h3.1 ff fwdF' hf3
+          rw [hr3]
+          have hc3 : ({ c with fwdT := fwdT', bwdT := bwdT', fwdF := fwdF' } : ReachCache).Ok gt gf :=
+            ⟨hm1, hm2, hm3, hc.2.2.2⟩
+          have h4 := cachedMapReach_ok (adj := gf.pred) (fuel := gf.fuel)
+            (startOf := fun e => [.enc e]) (e := a.enc) hc3.2.2.2
+          cases hf4 : cachedMapReach gf.pred gf.fuel [.enc a.enc] a.enc c.bwdF with
+          | error err =>
+            rw [h4.2 err hf4]
+            exact ⟨rfl, hc3⟩
+          | ok p4 =>
+            obtain ⟨bf, bwdF'⟩ := p4
+            obtain ⟨hr4, hm4⟩ := h4.1 bf bwdF' hf4
+            rw [hr4]
+            exact ⟨rfl, ⟨hm1, hm2, hm3, hm4⟩⟩
+
+end AcyclicAndCache
 
 end AIRLean.CmdOrder

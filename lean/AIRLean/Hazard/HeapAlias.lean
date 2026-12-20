@@ -157,8 +157,8 @@ def aliasRaceTier (t : Trace) (ix : Index) (gt gf : Graph) (cx : HazardRules.Ctx
   let r := aliasRelation t a b ov.u1 ov.u2
   let ok := ws.any fun x => match x.backs with | some d => measured r d | none => false
   return (v, r, if v == .ordered then .none
-    else if ov.exact && v == .unordered && ok && !unmeasured t cx a b r then .definite
-    else .suspect)
+    else if ov.exact && v == .unordered && ok && !unmeasured t cx a b r && gf.acyclic && eventsMonotonicB t
+    then .definite else .suspect)
 
 /-- **Aliased dispatch-race DEFINITE soundness**: a `DEFINITE` aliased race requires exact physical
 overlap (`ov.exact = true`), an unordered `CmdOrder.verdict` on at least one of the two buffers,
@@ -184,7 +184,7 @@ theorem aliasRaceTier_sound (t : Trace) (mw : Op → Nat → Bool) (BothOrders :
     split at ht
     · rename_i hc
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', List.any_eq_true] at hc
-      obtain ⟨⟨⟨hex, hvun⟩, x, hx, hb⟩, hm⟩ := hc
+      obtain ⟨⟨⟨⟨⟨hex, hvun⟩, x, hx, hb⟩, hm⟩, _hacyc⟩, _hmono⟩ := hc
       subst hvun
       have hu : verdict t mw a b ov.u1 = .unordered ∨ verdict t mw a b ov.u2 = .unordered := by
         unfold aliasVerdict at hav

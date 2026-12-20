@@ -260,7 +260,7 @@ def _load_traces(path: str | Path, notes: list | None, imgs: dict | None) -> dic
                                         cbs=[(int(cb), st) for cb, st in e.get("cbs") or ()]))
         elif ev == "guard_efault":
             t.guard_efaults.append(n)
-        elif ev in ("release", "concurrent"):
+        elif ev in ("release", "concurrent", "allocator_reset"):
             t.api.append((n, e))
         elif ev == "mtl4":
             t.mtl4 = True

@@ -267,7 +267,7 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
   let cap := (pq.getObjValD "cap").getNat?.toOption.getD 100000
   let budget := (pq.getObjValD "budget").getNat?.toOption.getD 100000
   -- the graphs only when a question needs them
-  let (gt, gf) := if qs.isEmpty && rs.isEmpty && ars.isEmpty then (⟨{}, {}, 0⟩, ⟨{}, {}, 0⟩)
+  let (gt, gf) := if qs.isEmpty && rs.isEmpty && ars.isEmpty then (⟨{}, {}, 0, true⟩, ⟨{}, {}, 0, true⟩)
     else (graph t mw ix true, graph t mw ix false)
   let pairs := if pq.isNull then [] else
     let k := AIRLean.HazardPairs.ctx t mw cap budget
@@ -287,14 +287,17 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
     match byN[na]?, byN[nb]? with
     | some a, some b => f a b
     | _, _ => .error "unknown operation"
-  let order := qs.map fun (na, nb, u) =>
-    match pair na nb fun a b => verdictFast t ix gt gf a b u with
-    | .ok v => Json.str (verdictS v)
-    | .error e => Json.str ("!" ++ e)
+  let order := (qs.foldl (fun (acc, rc) (na, nb, u) =>
+    match pair na nb fun a b =>
+      let (r, rc') := verdictFastCached t ix gt gf rc a b u
+      pure (r, rc') with
+    | .ok (.ok v, rc') => (Json.str (verdictS v) :: acc, rc')
+    | .ok (.error e, rc') => (Json.str ("!" ++ e) :: acc, rc')
+    | .error e => (Json.str ("!" ++ e) :: acc, rc)) ([], ReachCache.empty)).1.reverse
   let raced := rs.map fun (na, nb, u, ws) =>
     (pair na nb fun a b => do
       let (v, r, k) ← raceTier t ix gt gf cx ws a b u
-      pure (v, r, k, if k == Tier.suspect then ((raceWhy t cx ws a b r v).map (RaceWhy.text r)).getD "" else ""))
+      pure (v, r, k, if k == Tier.suspect then ((raceWhy t cx ws a b r v gf.acyclic).map (RaceWhy.text r)).getD "" else ""))
   let race := raced.map fun
     | .ok (v, r, k, _) => Json.arr #[Json.str (verdictS v),
         Json.str (relS r ++ if v == Verdict.serialized then "-serialized" else ""), Json.str (tierS k)]
@@ -307,7 +310,7 @@ def traceAnswers (j : Json) : Except String (List (String × Json)) := do
       let why :=
         if k != Tier.suspect then ""
         else if !exact then "aliasing heap offsets are unknown"
-        else ((raceWhy t cx ws a b r v).map (RaceWhy.text r)).getD ""
+        else ((raceWhy t cx ws a b r v gf.acyclic).map (RaceWhy.text r)).getD ""
       pure (v, r, k, why))
   let arace := araced.map fun
     | .ok (v, r, k, _) => Json.arr #[Json.str (verdictS v),

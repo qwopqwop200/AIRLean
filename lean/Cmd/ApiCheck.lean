@@ -36,7 +36,8 @@ def rows (j : Json) (k : String) : Except String (List Json) :=
   | v => return (← v.getArr?).toList
 
 def howOf : String → How
-  | "free" => .free | "volatile" => .volatile | "empty" => .empty | _ => .other
+  | "free" => .free | "allocator_reset" => .allocatorReset | "volatile" => .volatile
+  | "empty" => .empty | _ => .other
 
 def parse (j : Json) : Except String Trace := do
   let cbs ← (← rows j "cbs").mapM fun r => do

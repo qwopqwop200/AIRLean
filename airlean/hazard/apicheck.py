@@ -87,10 +87,10 @@ def _air_rows(t, dmap: dict) -> dict:
     a pending command buffer that bind uid at an argument their kernel's AIR declares and uses
     (`_uses`). Empty without a release."""
     from airlean.hazard import host
-    rel = [e for _n, e in t.api if e.get("ev") == "release"]
+    rel = [e for _n, e in t.api if e.get("ev") in ("release", "allocator_reset")]
     if not rel:
         return dict(quiet=[], uses=[])
-    want = {(int(p[0]), int(e["uid"])) for e in rel for p in e.get("pending") or ()}
+    want = {(int(p[0]), int(e["uid"])) for e in rel if e.get("ev") == "release" for p in e.get("pending") or ()}
     ds = {op.n: dmap.get((t.pid, t.epoch, op.seq)) for op in t.ops if op.kind == "dispatch"}
     return dict(
         quiet=[n for n, d in ds.items() if d is not None and d.kernel != "fence_update" and not host._host_sync(d)],
@@ -141,15 +141,17 @@ def table(t, dmap: dict, im: dict | None = None) -> dict:
     """The observations the rules read (lean/Cmd/ApiCheck.lean's input) of one process image's
     Trace `t`; im: its recording.meta_images entry. Lean reads the same table from a recording
     itself (`request`); this one serves traces built in memory."""
-    rel = [(n, e) for n, e in t.api if e.get("ev") == "release"]
+    rel = [(n, e) for n, e in t.api if e.get("ev") in ("release", "allocator_reset")]
     air = _air_rows(t, dmap)
     sig = _signalling(t, set(air["quiet"])) if rel else set()
     uses = {tuple(x) for x in air["uses"]}
     return dict(
         cbs=[[cb, c.get("q") or 0, c.get("unretained") == 1, c.get("commit"), c.get("enqueue"),
               c.get("host"), c.get("complete"), cb in sig] for cb, c in t.cbs.items()] if rel else [],
-        releases=[[n, int(e["uid"]), str(e.get("how", "")),
-                   [[int(cb), int(st), bool(cm), _accessed(t, uses, int(cb), int(e["uid"]))]
+        releases=[[n, int(e["uid"]),
+                   "allocator_reset" if e.get("ev") == "allocator_reset" else str(e.get("how", "")),
+                   [[int(cb), int(st), bool(cm),
+                     True if e.get("ev") == "allocator_reset" else _accessed(t, uses, int(cb), int(e["uid"]))]
                     for cb, st, cm in e.get("pending") or ()]] for n, e in rel],
         concurrent=[[int(e.get("tid") or 0), int(e.get("other_tid") or 0), n]
                     for n, e in t.api if e.get("ev") == "concurrent"],
@@ -190,15 +192,20 @@ def _lifetime(t, dmap: dict, tb: dict, rows: list, trusted: bool = True) -> list
         cb, status, committed, access = pend[j]
         _cb, _q, unretained, commit, *_ = cbs.get(cb) or [cb, 0, False, None]
         definite = tier == "d"
-        kerns = _kernels(t, dmap, cb, uid)
+        is_alloc = how == "allocator_reset"
+        kerns = (sorted({d.kernel for op in t.ops
+                         if op.cb == cb and op.kind == "dispatch"
+                         and (d := dmap.get((t.pid, t.epoch, op.seq))) is not None})
+                 if is_alloc else _kernels(t, dmap, cb, uid))
         kern = kerns[0] if len(kerns) == 1 else "<command buffer>"
-        buf = (t.buffers.get(uid) or {}).get("buf", f"uid {uid}")
-        what = {"free": "freed", "empty": "made purgeable (Empty)",
+        buf = f"allocator uid {uid}" if is_alloc else (t.buffers.get(uid) or {}).get("buf", f"uid {uid}")
+        what = {"free": "freed", "allocator_reset": "reset", "empty": "made purgeable (Empty)",
                 "volatile": "made purgeable (Volatile)"}.get(how, how)
+        subj = f"Metal 4 command allocator {buf}" if is_alloc else f"buffer {buf}"
         why = ("" if definite else
                "; the trace repeats a command buffer id (an exec recorded before format 1.1), so "
                "the order of its events is not known" if not trusted else
-               "; Metal may defer purging until the GPU is done (not measured)" if how != "free" else
+               "; Metal may defer purging until the GPU is done (not measured)" if how not in ("free", "allocator_reset") else
                "; no kernel of it is known to read or write it (it may only stay bound as encoder "
                "state)" if not access else
                "; it, or a command buffer queued behind it, signals an event or runs a kernel that "
@@ -206,7 +213,7 @@ def _lifetime(t, dmap: dict, tb: dict, rows: list, trusted: bool = True) -> list
                "; it, or a command buffer queued behind it, was seen complete before")
         out.append(Finding(
             kind="use-after-free", tier=DEFINITE if definite else SUSPECT, kernel=kern,
-            message=(f"buffer {buf} was {what} while command buffer {cb}"
+            message=(f"{subj} was {what} while command buffer {cb}"
                      f"{' (unretained references)' if unretained else ''}, which uses it"
                      f"{' in ' + ', '.join(kerns[:5]) if kerns else ''}, had not completed "
                      f"(status {status}){why}"),

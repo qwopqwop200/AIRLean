@@ -110,14 +110,14 @@ theorem fence_ge {bv : Bool} {x y : Node} (h : (x, y) ∈ fenceEdges t (index t)
     GE t mw bv x y := by
   unfold fenceEdges at h
   simp only [List.mem_flatMap, List.mem_map, List.mem_filter, decide_eq_true_eq, index_encQ,
-    Prod.mk.injEq] at h
-  obtain ⟨u, ⟨hu, hus⟩, w, ⟨hw, hne, hc⟩, rfl, rfl⟩ := h
+    index_sameQEnc, Prod.mk.injEq] at h
+  obtain ⟨u, ⟨hu, hus⟩, w, ⟨hw, hne, hsq, hc⟩, rfl, rfl⟩ := h
   rw [mem_group] at hw
   obtain ⟨w', hw', hww⟩ := List.mem_map.mp hw
   simp only [Prod.mk.injEq] at hww
   obtain ⟨hf, rfl⟩ := hww
   obtain ⟨hw'', hws⟩ := List.mem_filter.mp hw'
-  exact Or.inl ⟨hne, u, hu, w', hw'', Option.isNone_iff_eq_none.mp hus,
+  exact Or.inl ⟨hne, hsq, u, hu, w', hw'', Option.isNone_iff_eq_none.mp hus,
     Option.isNone_iff_eq_none.mp hws, rfl, rfl, hf.symm, hc⟩
 
 theorem uv_mem {f : Option Nat} {x : Nat} :

@@ -33,7 +33,9 @@ each `concurrent` row's event `n` third. A command buffer's row comes once, at t
 first line, with the fields of its last (a Python dict). -/
 def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : HashSet Nat)
     (uses : HashSet (Nat × Nat)) : Except String Json := do
-  let rel := t.api.filter fun (_, e) => get? e "ev" == some (.str "release")
+  let rel := t.api.filter fun (_, e) =>
+    let ev := get? e "ev"
+    ev == some (.str "release") || ev == some (.str "allocator_reset")
   let sig : HashSet Nat := Id.run do
     let mut s : HashSet Nat := {}
     for r in t.signals do
@@ -58,12 +60,15 @@ def apiTable (w : String) (t : TraceAcc) (validation : Array String) (quiet : Ha
         oj c.enqueue, oj c.host, oj c.complete, .bool (sig.contains cb)]
   let releases ← rel.mapM fun (n, e) => do
     let uid ← asNat w "uid" (field e "uid")
-    let how := match get? e "how" with | none => "" | some (.str s) => s | some v => v.compress
+    let isAlloc := get? e "ev" == some (.str "allocator_reset")
+    let how := if isAlloc then "allocator_reset" else
+      match get? e "how" with | none => "" | some (.str s) => s | some v => v.compress
     let pend ← match field e "pending" with
       | .arr ps => ps.mapM fun p => do
         let .arr #[cb, st, cm] := p | throw s!"{w}: a pending entry is not [cb, status, committed]"
         let cb ← asNat w "pending" cb
-        pure (Json.arr #[nj cb, .num (← asInt w "pending" st), .bool (truthy cm), .bool (accessed cb uid)])
+        pure (Json.arr #[nj cb, .num (← asInt w "pending" st), .bool (truthy cm),
+          .bool (isAlloc || accessed cb uid)])
       | v => if truthy v then throw s!"{w}: pending is not a list" else pure #[]
     pure (Json.arr #[nj n, nj uid, .str how, .arr pend])
   let conc ← (t.api.filter fun (_, e) => get? e "ev" == some (.str "concurrent")).mapM fun (n, e) => do

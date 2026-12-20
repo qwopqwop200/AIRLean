@@ -353,7 +353,7 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
     else if ev == "guard_efault" then return { t with efault := true }
     else if ev == "mtl4" then return { t with mtl4 := true }
     else if ev == "opaque_pass" || ev == "ml_dispatch" then return { t with opaquePass := true }
-    else if ev == "release" || ev == "concurrent" then return { t with api := t.api.push (n, e) }
+    else if ev == "release" || ev == "concurrent" || ev == "allocator_reset" then return { t with api := t.api.push (n, e) }
     else return t
   | _ => return t
 
