@@ -3,6 +3,7 @@ for leaneval, and 256-entry LRU cache behavior."""
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from unittest import mock
 
@@ -94,28 +95,28 @@ def test_lean_worker_passes_cached_math_upfront_no_restart(monkeypatch, tmp_path
     class FakeProc:
         def __init__(self, argv, **kw):
             spawns.append(argv)
+            r_fd, w_fd = os.pipe()
+            self._w_fd = w_fd
+            self.stdout = os.fdopen(r_fd, "rb", buffering=0)
             self.stdin = mock.MagicMock()
-            self.stdout = mock.MagicMock()
-            self.stdout.readline.return_value = json.dumps({"status": "ok"}) + "\n"
+
+            def _write(_data):
+                os.write(self._w_fd, (json.dumps({"status": "ok"}) + "\n").encode())
+
+            self.stdin.write.side_effect = _write
 
         def poll(self):
             return None
 
         def kill(self):
-            pass
+            if self._w_fd is not None:
+                os.close(self._w_fd)
+                self._w_fd = None
 
-        def wait(self):
+        def wait(self, timeout=None):
             pass
-
-    class FakeSel:
-        def register(self, *a, **k):
-            pass
-
-        def select(self, timeout):
-            return [(None, None)]
 
     monkeypatch.setattr(leanstageb.subprocess, "Popen", FakeProc)
-    monkeypatch.setattr(leanstageb.selectors, "DefaultSelector", FakeSel)
 
     worker = leanstageb._Lean()
     try:
