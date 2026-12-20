@@ -134,7 +134,24 @@ def replay_pair(da: Dispatch, db: Dispatch, *, runs: int = 64, timeout_s: float 
                         "runs": runs}, timeout_s)
 
 
+_JITTER_SRC = """
+#include <metal_stdlib>
+using namespace metal;
+kernel void airlean_jitter(device uint* sink [[buffer(0)]], constant uint& iters [[buffer(1)]],
+                           uint i [[thread_position_in_grid]]) {
+    uint x = i * 2654435761u + iters + 1u;
+    for (uint k = 0; k < iters; ++k) x = x * 1664525u + 1013904223u;
+    sink[i] = x;
+}
+"""
+_JITTER_PLAN = (
+    (0, 32), (1, 32), (0, 128), (1, 128), (0, 512), (1, 512), (0, 2048), (1, 2048),
+)
+
+
 def _replay_pair(q: dict) -> dict:
+    import struct
+
     from ..gpu import runner as R
     da, db = Dispatch.from_json(q["a"]), Dispatch.from_json(q["b"])
     st = R._metal()                       # noqa: SLF001 - same process-local Metal state
@@ -144,6 +161,20 @@ def _replay_pair(q: dict) -> dict:
         kind, payload = R.resolve_code(d)
         lib = R._library(st, kind, payload, d.compile_options or {})   # noqa: SLF001
         psos.append(R._pipeline(st, lib, d))                           # noqa: SLF001
+    # Lightweight ALU jitter kernel to perturb concurrent dispatch overlap without touching any
+    # target buffer or the serialized reference run.
+    jitter_pso = None
+    jitter_sink = None
+    try:
+        jlib = R._library(st, "source", _JITTER_SRC, {})               # noqa: SLF001
+        jfn = jlib.newFunctionWithName_("airlean_jitter")
+        if jfn is not None:
+            jpso, _ = dev.newComputePipelineStateWithFunction_error_(jfn, None)
+            if jpso is not None:
+                jitter_pso = jpso
+                jitter_sink = dev.newBufferWithLength_options_(128, Metal.MTLResourceStorageModeShared)
+    except Exception:  # noqa: BLE001 - jitter is best-effort timing perturbation only
+        jitter_pso = None
     # initial memory: a's view for its buffers, b's view for the others
     init: dict = {}
     sizes: dict = {}
@@ -162,7 +193,7 @@ def _replay_pair(q: dict) -> dict:
                 k = min(len(b.data), sizes[key] - b.offset)
                 img[b.offset:b.offset + k] = b.data[:k]
 
-    def once(barrier: bool):
+    def once(barrier: bool, jitter: tuple[int, int] = (0, 0)):
         bufs = {}
         for key, img in init.items():
             mb = dev.newBufferWithLength_options_(len(img), Metal.MTLResourceStorageModeShared)
@@ -170,9 +201,17 @@ def _replay_pair(q: dict) -> dict:
             bufs[key] = mb
         cb = st["queue"].commandBuffer()
         enc = cb.computeCommandEncoderWithDispatchType_(Metal.MTLDispatchTypeConcurrent)
+        j_slot, j_iters = jitter
         for k, (d, pso) in enumerate(((da, psos[0]), (db, psos[1]))):
             if k == 1 and barrier:
                 enc.memoryBarrierWithScope_(Metal.MTLBarrierScopeBuffers)
+            if not barrier and jitter_pso is not None and j_iters > 0 and k == j_slot:
+                enc.setComputePipelineState_(jitter_pso)
+                enc.setBuffer_offset_atIndex_(jitter_sink, 0, 0)
+                j_bytes = struct.pack("<I", int(j_iters))
+                enc.setBytes_length_atIndex_(j_bytes, len(j_bytes), 1)
+                enc.dispatchThreads_threadsPerThreadgroup_(Metal.MTLSizeMake(32, 1, 1),
+                                                           Metal.MTLSizeMake(32, 1, 1))
             enc.setComputePipelineState_(pso)
             for b in d.buffers:
                 enc.setBuffer_offset_atIndex_(bufs[b.buffer_id or f"__{d.seq}_{b.index}"], b.offset, b.index)
@@ -199,8 +238,9 @@ def _replay_pair(q: dict) -> dict:
 
 
 def _pair_runs(once, runs: int) -> dict:
-    """replay_pair's verdict from once(barrier) -> final buffers (None: the command buffer
-    failed): two serialised runs, then up to `runs` concurrent ones (stop at 3 that differ).
+    """replay_pair's verdict from once(barrier[, jitter]) -> final buffers (None: the command
+    buffer failed): two serialised runs, then up to `runs` concurrent ones (stop at 3 that differ),
+    mixing plain concurrent runs with ALU jitter perturbations after the first 4 trials.
     After each concurrent run that differs, another serialised run must still give the
     reference: a kernel whose result varies anyway (atomics in any order) differs there too,
     and then the difference is not the race (ref_stable False)."""
@@ -212,7 +252,11 @@ def _pair_runs(once, runs: int) -> dict:
     differs, done = 0, 0
     diff_bufs = set()
     while stable and done < runs and differs < 3:
-        r = once(False)
+        jitter = _JITTER_PLAN[(done - 4) % len(_JITTER_PLAN)] if done >= 4 else (0, 0)
+        try:
+            r = once(False, jitter)
+        except TypeError:
+            r = once(False)
         done += 1
         bad = [k for k in r if r[k] != ref[k]] if r is not None else []
         if bad:

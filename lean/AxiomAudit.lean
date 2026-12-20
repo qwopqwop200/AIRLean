@@ -805,3 +805,10 @@ end AxiomAudit
   AIRLean.IR.WF.isWF_sound
   AIRLean.Fuzz.evalDagNodeRaw_alg_mem
   AIRLean.Verdict.Observed.fused_dag_confirmed
+  AIRLean.Check.Race.judgeScoped_confirmed
+  AIRLean.Check.Relaxed.scopedHb_le_overHb
+  AIRLean.Check.Relaxed.overHb_same_tg
+  AIRLean.Check.Relaxed.scopedHb_same_tg
+  AIRLean.Check.Relaxed.judgeScoped_relaxed
+  AIRLean.Check.Replay.judgeRaceScoped_confirmed
+  AIRLean.Check.Replay.judgeRaceScoped_refuted

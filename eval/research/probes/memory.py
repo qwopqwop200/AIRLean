@@ -139,24 +139,131 @@ kernel void sb(device atomic_uint* x [[buffer(0)]], device atomic_uint* y [[buff
   }
 }
 // CoRR: writer tg increments x[k] 1..N (relaxed atomic stores); reader tg reads twice;
-// violation: second read < first read.
+// violation: second read < first read. Uses permuted cache lines, arrival jitter, and
+// helper-thread scratch traffic so writer and reader actually overlap in flight.
 kernel void corr(device atomic_uint* x [[buffer(0)]], device uint* res [[buffer(2)]],
-                 constant uint& npairs [[buffer(4)]], constant uint& iters [[buffer(5)]],
+                 device uint* scratch [[buffer(3)]], constant uint& npairs [[buffer(4)]],
+                 constant uint& iters [[buffer(5)]], constant uint& seed [[buffer(6)]],
                  uint lid [[thread_position_in_threadgroup]], uint tg [[threadgroup_position_in_grid]]) {
-  if (lid != 0) return;
   uint k = tg >> 1;
-  device atomic_uint* p = &x[k * STRIDE];
+  uint pk = (k * 2654435761u + seed) % npairs;
+  if (lid != 0) {
+    uint s = (tg * 1103515245u + lid * 12345u + seed);
+    for (uint i = 0; i < 32; ++i) { s = s * 1664525u + 1013904223u; scratch[(s >> 8) & 0xFFFFF] = s; }
+    return;
+  }
+  // Small per-tg ALU jitter so writer/reader pairs overlap across cache lines
+  uint j = ((tg * 2246822519u + seed) & 63u);
+  uint acc = seed ^ tg;
+  for (uint t = 0; t < j; ++t) acc = acc * 1664525u + 1013904223u;
+  device atomic_uint* p = &x[pk * STRIDE];
   if ((tg & 1) == 0) {
     for (uint i = 1; i <= iters; ++i) atomic_store_explicit(p, i, memory_order_relaxed);
   } else {
-    uint viol = 0, seen = 0;
+    uint viol = 0, seen = 0, inter = 0;
     for (uint i = 0; i < iters; ++i) {
       uint a = atomic_load_explicit(p, memory_order_relaxed);
       uint b = atomic_load_explicit(p, memory_order_relaxed);
       viol += (b < a);
+      inter += (a > 0 && a < iters) || (b > 0 && b < iters);
       seen = max(seen, b);
     }
-    res[2 * k] = viol; res[2 * k + 1] = seen;
+    res[3 * k] = viol; res[3 * k + 1] = seen + (acc & 0u); res[3 * k + 2] = inter;
+  }
+}
+// Load buffering (LB): tg 2k: r0=y; x=1.  tg 2k+1: r1=x; y=1.  weak: r0==1 && r1==1.
+kernel void lb(device atomic_uint* x [[buffer(0)]], device atomic_uint* y [[buffer(1)]],
+               device uint* res [[buffer(2)]], device uint* scratch [[buffer(3)]],
+               constant uint& npairs [[buffer(4)]], constant uint& seed [[buffer(6)]],
+               uint lid [[thread_position_in_threadgroup]], uint tg [[threadgroup_position_in_grid]]) {
+  if (lid != 0) {
+    uint s = (tg * 1103515245u + lid * 12345u + seed);
+    for (uint i = 0; i < 16; ++i) { s = s * 1664525u + 1013904223u; scratch[(s >> 8) & 0xFFFFF] = s; }
+    return;
+  }
+  uint k = tg >> 1;
+  uint px = ((k * 2654435761u + seed) % npairs) * STRIDE;
+  uint py = ((k * 40503u + seed * 7u + 13u) % npairs) * STRIDE;
+  if ((tg & 1) == 0) {
+    uint r0 = atomic_load_explicit(&y[py], memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&x[px], 1u, memory_order_relaxed);
+    res[2 * k] = r0;
+  } else {
+    uint r1 = atomic_load_explicit(&x[px], memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&y[py], 1u, memory_order_relaxed);
+    res[2 * k + 1] = r1;
+  }
+}
+// R litmus: tg 2k: x=1; y=1.  tg 2k+1: y=2; r0=x.  weak: final y==2 && r0==0.
+kernel void r_litmus(device atomic_uint* x [[buffer(0)]], device atomic_uint* y [[buffer(1)]],
+                     device uint* res [[buffer(2)]], device uint* scratch [[buffer(3)]],
+                     constant uint& npairs [[buffer(4)]], constant uint& seed [[buffer(6)]],
+                     uint lid [[thread_position_in_threadgroup]], uint tg [[threadgroup_position_in_grid]]) {
+  if (lid != 0) {
+    uint s = (tg * 1103515245u + lid * 12345u + seed);
+    for (uint i = 0; i < 16; ++i) { s = s * 1664525u + 1013904223u; scratch[(s >> 8) & 0xFFFFF] = s; }
+    return;
+  }
+  uint k = tg >> 1;
+  uint px = ((k * 2654435761u + seed) % npairs) * STRIDE;
+  uint py = ((k * 40503u + seed * 7u + 13u) % npairs) * STRIDE;
+  if ((tg & 1) == 0) {
+    atomic_store_explicit(&x[px], 1u, memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&y[py], 1u, memory_order_relaxed);
+  } else {
+    atomic_store_explicit(&y[py], 2u, memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    res[k] = atomic_load_explicit(&x[px], memory_order_relaxed);
+  }
+}
+// S litmus: tg 2k: x=1; y=1.  tg 2k+1: r0=y; x=2.  weak: r0==1 && final x==1.
+kernel void s_litmus(device atomic_uint* x [[buffer(0)]], device atomic_uint* y [[buffer(1)]],
+                     device uint* res [[buffer(2)]], device uint* scratch [[buffer(3)]],
+                     constant uint& npairs [[buffer(4)]], constant uint& seed [[buffer(6)]],
+                     uint lid [[thread_position_in_threadgroup]], uint tg [[threadgroup_position_in_grid]]) {
+  if (lid != 0) {
+    uint s = (tg * 1103515245u + lid * 12345u + seed);
+    for (uint i = 0; i < 16; ++i) { s = s * 1664525u + 1013904223u; scratch[(s >> 8) & 0xFFFFF] = s; }
+    return;
+  }
+  uint k = tg >> 1;
+  uint px = ((k * 2654435761u + seed) % npairs) * STRIDE;
+  uint py = ((k * 40503u + seed * 7u + 13u) % npairs) * STRIDE;
+  if ((tg & 1) == 0) {
+    atomic_store_explicit(&x[px], 1u, memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&y[py], 1u, memory_order_relaxed);
+  } else {
+    uint r0 = atomic_load_explicit(&y[py], memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&x[px], 2u, memory_order_relaxed);
+    res[k] = r0;
+  }
+}
+// 2+2W litmus: tg 2k: x=1; y=2.  tg 2k+1: y=1; x=2.  weak: final x==1 && final y==1.
+kernel void w22(device atomic_uint* x [[buffer(0)]], device atomic_uint* y [[buffer(1)]],
+                device uint* scratch [[buffer(3)]],
+                constant uint& npairs [[buffer(4)]], constant uint& seed [[buffer(6)]],
+                uint lid [[thread_position_in_threadgroup]], uint tg [[threadgroup_position_in_grid]]) {
+  if (lid != 0) {
+    uint s = (tg * 1103515245u + lid * 12345u + seed);
+    for (uint i = 0; i < 16; ++i) { s = s * 1664525u + 1013904223u; scratch[(s >> 8) & 0xFFFFF] = s; }
+    return;
+  }
+  uint k = tg >> 1;
+  uint px = ((k * 2654435761u + seed) % npairs) * STRIDE;
+  uint py = ((k * 40503u + seed * 7u + 13u) % npairs) * STRIDE;
+  if ((tg & 1) == 0) {
+    atomic_store_explicit(&x[px], 1u, memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&y[py], 2u, memory_order_relaxed);
+  } else {
+    atomic_store_explicit(&y[py], 1u, memory_order_relaxed);
+    if (VARIANT == 2) atomic_thread_fence(mem_flags::mem_device, memory_order_seq_cst, thread_scope_device);
+    atomic_store_explicit(&x[px], 2u, memory_order_relaxed);
   }
 }
 // Intra-threadgroup: simdgroup 0 lane 0 writes device x; barrier(FLAGS); simdgroup 1 lane 0
@@ -235,15 +342,106 @@ def sb(npairs=8192, reps=20):
     return out
 
 
-def corr(npairs=1024, iters=2000):
+def corr(npairs=1024, iters=2000, reps=5):
     g = gpu()
-    r = g.run(MP, "corr", (2 * npairs,), (32,),
-              [np.zeros(npairs * 64, np.uint32), None, np.zeros(2 * npairs, np.uint32), None,
-               np.array([npairs], np.uint32), np.array([iters], np.uint32)],
-              kind="threadgroups", consts={0: (0, np.uint32)}, std="3.2")
-    res = r.bufs[2].reshape(-1, 2)
-    return {"violations": int(res[:, 0].sum()), "read_pairs": npairs * iters,
-            "readers_that_saw_intermediate_values": int(((res[:, 1] > 1) & (res[:, 1] < iters)).sum())}
+    viol = pairs_tot = inter_readers = 0
+    for rep in range(reps):
+        r = g.run(MP, "corr", (2 * npairs,), (64,),
+                  [np.zeros(npairs * 64, np.uint32), None, np.zeros(3 * npairs, np.uint32),
+                   np.zeros(1 << 20, np.uint32), np.array([npairs], np.uint32),
+                   np.array([iters], np.uint32), np.array([rep * 97 + 3], np.uint32)],
+                  kind="threadgroups", consts={0: (0, np.uint32)}, std="3.2")
+        res = r.bufs[2].reshape(-1, 3)
+        viol += int(res[:, 0].sum())
+        inter_readers += int((res[:, 2] > 0).sum())
+        pairs_tot += npairs * iters
+    return {"violations": viol, "read_pairs": pairs_tot,
+            "readers_that_saw_intermediate_values": inter_readers}
+
+
+def lb(npairs=8192, reps=10):
+    g = gpu()
+    out = {}
+    for v, name in ((1, "relaxed"), (2, "fence_seq_cst")):
+        weak = tot = 0
+        for rep in range(reps):
+            r = g.run(MP, "lb", (2 * npairs,), (64,),
+                      [np.zeros(npairs * 64, np.uint32), np.zeros(npairs * 64, np.uint32),
+                       np.zeros(2 * npairs, np.uint32), np.zeros(1 << 20, np.uint32),
+                       np.array([npairs], np.uint32), None, np.array([rep * 53 + 7], np.uint32)],
+                      kind="threadgroups", consts={0: (v, np.uint32)}, std="3.2")
+            res = r.bufs[2].reshape(-1, 2)
+            weak += int(((res[:, 0] == 1) & (res[:, 1] == 1)).sum())
+            tot += npairs
+        out[name] = {"weak_r0_1_r1_1": weak, "trials": tot}
+    return out
+
+
+def r_litmus(npairs=8192, reps=10):
+    g = gpu()
+    out = {}
+    ks = np.arange(npairs, dtype=np.uint64)
+    for v, name in ((1, "relaxed"), (2, "fence_seq_cst")):
+        weak = tot = 0
+        for rep in range(reps):
+            seed = rep * 61 + 11
+            r = g.run(MP, "r_litmus", (2 * npairs,), (64,),
+                      [np.zeros(npairs * 64, np.uint32), np.zeros(npairs * 64, np.uint32),
+                       np.zeros(npairs, np.uint32), np.zeros(1 << 20, np.uint32),
+                       np.array([npairs], np.uint32), None, np.array([seed], np.uint32)],
+                      kind="threadgroups", consts={0: (v, np.uint32)}, std="3.2")
+            py = ((ks * 40503 + seed * 7 + 13) % npairs) * 64
+            y_fin = r.bufs[1][py]
+            r0 = r.bufs[2]
+            weak += int(((y_fin == 2) & (r0 == 0)).sum())
+            tot += npairs
+        out[name] = {"weak_y2_r0_0": weak, "trials": tot}
+    return out
+
+
+def s_litmus(npairs=8192, reps=10):
+    g = gpu()
+    out = {}
+    ks = np.arange(npairs, dtype=np.uint64)
+    for v, name in ((1, "relaxed"), (2, "fence_seq_cst")):
+        weak = tot = 0
+        for rep in range(reps):
+            seed = rep * 67 + 17
+            r = g.run(MP, "s_litmus", (2 * npairs,), (64,),
+                      [np.zeros(npairs * 64, np.uint32), np.zeros(npairs * 64, np.uint32),
+                       np.zeros(npairs, np.uint32), np.zeros(1 << 20, np.uint32),
+                       np.array([npairs], np.uint32), None, np.array([seed], np.uint32)],
+                      kind="threadgroups", consts={0: (v, np.uint32)}, std="3.2")
+            px = ((ks * 2654435761 + seed) % npairs) * 64
+            x_fin = r.bufs[0][px]
+            r0 = r.bufs[2]
+            weak += int(((r0 == 1) & (x_fin == 1)).sum())
+            tot += npairs
+        out[name] = {"weak_r0_1_x1": weak, "trials": tot}
+    return out
+
+
+def w22(npairs=8192, reps=10):
+    g = gpu()
+    out = {}
+    ks = np.arange(npairs, dtype=np.uint64)
+    for v, name in ((1, "relaxed"), (2, "fence_seq_cst")):
+        weak = tot = 0
+        for rep in range(reps):
+            seed = rep * 73 + 19
+            r = g.run(MP, "w22", (2 * npairs,), (64,),
+                      [np.zeros(npairs * 64, np.uint32), np.zeros(npairs * 64, np.uint32),
+                       None, np.zeros(1 << 20, np.uint32),
+                       np.array([npairs], np.uint32), None, np.array([seed], np.uint32)],
+                      kind="threadgroups", consts={0: (v, np.uint32)}, std="3.2")
+            px = ((ks * 2654435761 + seed) % npairs) * 64
+            py = ((ks * 40503 + seed * 7 + 13) % npairs) * 64
+            x_fin = r.bufs[0][px]
+            y_fin = r.bufs[1][py]
+            weak += int(((x_fin == 1) & (y_fin == 1)).sum())
+            tot += npairs
+        out[name] = {"weak_x1_y1": weak, "trials": tot}
+    return out
 
 
 def tgbar(ntg=1024, iters=500):
@@ -260,7 +458,16 @@ def tgbar(ntg=1024, iters=500):
 
 
 def run_all():
-    return {"message_passing": mp(), "store_buffering": sb(), "corr": corr(), "tg_barrier_device": tgbar()}
+    return {
+        "message_passing": mp(),
+        "store_buffering": sb(),
+        "load_buffering": lb(),
+        "r_litmus": r_litmus(),
+        "s_litmus": s_litmus(),
+        "two_plus_two_w": w22(),
+        "corr": corr(),
+        "tg_barrier_device": tgbar(),
+    }
 
 
 if __name__ == "__main__":

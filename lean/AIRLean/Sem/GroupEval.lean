@@ -596,7 +596,7 @@ def atomicY (th : Th P) (op : AtomicOp) (ty : Ty) (ptr : Val) (vals : Array Val)
     let tyS := parts.getLastD ""
     let op := parts[3]?.getD ""
     let ordAt (i : Nat) := ordOf (natArg vals[i]?)
-    let scopeAt (i : Nat) := (natArg vals[i]?).getD 1
+    let scopeAt (i : Nat) := (natArg vals[i]?).getD 2
     if let some k := fkindOf tyS then
       let n ← atomicBytes k.bits
       let l ← locN n (op != "load")
@@ -830,7 +830,7 @@ def request (th : Th P) (e : ThreadEvent) : Yield (Th P) M ⊕ Th P :=
   | .fence none args _ =>
     match natArg args[0]?, natArg args[1]?, natArg args[2]? with
     | some fl, some o, some sc => .inl (.fence fl (ordOf (some o)) sc (resumed th none))
-    | _, _, _ => .inl (.fence 0 .acq_rel 1 (resumed th none))
+    | _, _, _ => .inl (.fence 0 .acq_rel 2 (resumed th none))
   | .done _ => .inl (.done th)
   | .fault f line => .inl (.fault f line th)
 
