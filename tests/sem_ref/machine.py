@@ -2612,7 +2612,8 @@ class Machine:
         p[3][line] = dict(tier=tier, line=line, rule="race-threadgroup",
                           msg=msg.format(what=_race_what(r, True, False, line), name=a.name),
                           th=th.wit, other=r[0].wit, address=a.describe(off),
-                          details={"other_line": r[6], "word_offset": off, **(extra or {})})
+                          details={"other_line": r[6], "word_offset": off,
+                                   "access_kind": "WAW" if r[4] else "WAR", **(extra or {})})
 
     def _same_msg(self):
         """Writes of identical bytes are benign only if no value of the run may depend on
@@ -2666,10 +2667,12 @@ class Machine:
         extra = extra or {}
         rule = ("race-relaxed-flag" if extra.get("relaxed_only") else
                 "race-threadgroup" if r[0].tgs is th.tgs else "race-device")
+        access_kind = "WAW" if (r[4] and write) else ("RAW" if r[4] else "WAR")
         self.add_finding("race", tier, line,
                          msg.format(what=_race_what(r, write, atomic, line), name=a.name),
                          th=th.wit, other=r[0].wit, address=a.describe(off),
-                         details={"other_line": r[6], "word_offset": off, **extra}, rule=rule)
+                         details={"other_line": r[6], "word_offset": off,
+                                  "access_kind": access_kind, **extra}, rule=rule)
         return None
 
     def _hb_maybe(self, hb, a, w, r, th, write, atomic, line):
