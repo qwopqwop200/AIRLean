@@ -188,11 +188,13 @@ def runStaticInits (mod : Module) (L : Layout) (ftz : Bool) (prog : Eval.Prog) (
   pure cur
 
 /-- Mark instructions covered by `ApproxRules` (fast-math `fcmp`/NaN violations, `fdiv`, FMA
-contraction, hardware `udiv` constant-dividend anomaly, etc.) as approximate in `prog` so
-`Prove.Exec.step` and `ProveCheck` refuse to prove them exact rather than silently assuming
-IEEE/LLVM semantics. Rules with an empty condition list (`ARule.when #[] _`) are exact. For
-`udiv`/`urem`, the Apple GPU anomaly (docs/apple-gpu.md 4.10) only affects constant/foldable
-dividends in `[2^32 - 128, 2^32)`. -/
+contraction, `fmin`/`fmax`/`clamp` tie-breaking deviations, hardware `udiv` anomaly, etc.) as
+approximate in `prog` so `Prove.Exec.step` and `ProveCheck` refuse to prove them exact rather than
+silently assuming IEEE/LLVM semantics. Rules with an empty condition list (`ARule.when #[] _`) are
+exact. For `udiv`/`urem`, the Apple GPU anomaly (docs/apple-gpu.md 4.10) affects non-loaded
+32/64-bit dividends in `[2^32 - 128, 2^32)`: constant/foldable dividends in range get
+`Eval.noteApprox`; non-foldable non-loaded dividends get `noteUdivCond` so `Prove.Exec.step`
+emits a symbolic obligation excluding `[2^32 - 128, 2^32)`. -/
 private def markProveApprox (prog : Eval.Prog) : Eval.Prog := Id.run do
   let mut fns : Array Eval.PFn := #[]
   for fnIdx in [0:prog.fns.size] do
@@ -204,20 +206,22 @@ private def markProveApprox (prog : Eval.Prog) : Eval.Prog := Id.run do
       match fr.getD pc .none with
       | .none => code := code.push ins
       | .when cs _ =>
-        -- Empty conditions are exact; `.ties` on `fmin`/`fmax`/`clamp` is already modelled
-        -- identically on kernel and spec via `opq (.fminmax ...)`.
-        let hasReal := cs.any fun | .ties _ => false | _ => true
-        if !hasReal then code := code.push ins
+        if cs.isEmpty then code := code.push ins
         else
-          let isApprox : Bool := match ins.op with
+          let note' : UInt8 := match ins.op with
             | .ibin .udiv _ (.int w) a _ | .ibin .urem _ (.int w) a _ =>
-              (w == 32 || w == 64) &&
+              if w == 32 || w == 64 then
                 match a with
-                | .const (.int _ v) => ApproxRules.udivWrongFrom ≤ v && v < ApproxRules.two32
-                | _ => folds a
-            | _ => true
-          if isApprox then code := code.push { ins with note := ins.note ||| Eval.noteApprox }
-          else code := code.push ins
+                | .const (.int _ v) =>
+                  if ApproxRules.udivWrongFrom ≤ v && v < ApproxRules.two32 then
+                    ins.note ||| Eval.noteApprox
+                  else ins.note
+                | _ =>
+                  if folds a then ins.note ||| Eval.noteApprox
+                  else ins.note ||| noteUdivCond
+              else ins.note
+            | _ => ins.note ||| Eval.noteApprox
+          code := code.push { ins with note := note' }
       | .always =>
         code := code.push { ins with note := ins.note ||| Eval.noteApprox }
     fns := fns.push { f with code }

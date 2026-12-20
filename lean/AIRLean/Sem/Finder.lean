@@ -520,7 +520,7 @@ def conv (ann : Std.HashSet Nat) (ft : FT) (useLine : Nat) (useAlloc : Option Na
       -- the value of a racing read (`report_bad`): the race is DEFINITE now, unless the path is
       -- tainted (`Run.add`)
       if b.kind == .race then
-        let definite := !p.high
+        let definite := !p.high && !b.taint
         let ua := if u == .store then useAlloc else none
         match b.loc with
         | some (i, _, _) =>
@@ -599,10 +599,11 @@ def taintSh (s : Shd) : Shd := s.map taintOne
   | some b => { x with bad := some { b with taint := true } }
   | none => { x with lvl := x.lvl.join .gen }
 
-/-- `_racy_shadow` of a scalar: the race `b`, tainted where the value was not exact
-(`FinderSoundSh`). -/
+/-- `_racy_shadow` of a scalar: the race `b` (already established as DEFINITE at the racing
+load), keeping the loaded value's `lvl` so bit-dependent checks stay SUSPECT while `b.taint`
+tracks whether the race's propagation to a use is later tainted (`FinderSoundSh`). -/
 @[inline] def racySh (b : Bad) (x : Sh) : Sh :=
-  if x.isExact then { lvl := .exact, bad := some b } else { x with bad := some { b with taint := true } }
+  { x with bad := some b }
 
 /-- An access of `n` bytes through null or a small raw address `q` (`check_access`: the
 interpreter's null allocation, of size 0 and based at `2^39`), with an exact address: other
@@ -909,7 +910,7 @@ def atomicDone (ft : FT) (p : PendAt) (wrote : Option ByteArray) (ms : MemShs) (
         | none => fs
       (ms.modify p.alloc fun (cell, sp) => (cell.store p.off p.n p.ns, sp), fs)
     | none => (ms, fs)
-  let r := if dep || p.taint then p.osh.raise else p.osh
+  let r := if dep || p.taint || (p.back.isNone && p.cmpTaint) then p.osh.raise else p.osh
   let ms := match p.back, wrote with
     | some (a, o), none =>
       ms.modify a fun (cell, sp) => (cell.store o p.n (if ft.sh.path.high then r.raise else r), sp)
@@ -2341,8 +2342,9 @@ def fnextPrivMat (go : FT → MemShs → Acc → Res) (ft : FT) (ins : PI) (name
 
 def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Unit) (sh' : TSh) :
     Eval.Out Concrete.Priv Unit × TSh × Std.HashMap Nat SpecUlp.Interval :=
+  let fm := ins.note &&& Eval.noteFastMath != 0
   let needUlp := !ft.ivs.isEmpty || (match ins.op with
-    | .ext name (.float k) _ => (SpecUlp.specUlp name k).isSome
+    | .ext name (.float k) _ => (SpecUlp.specUlp name k fm).isSome
     | _ => false)
   if !needUlp then (o, sh', ft.ivs)
   else match o with
@@ -2399,13 +2401,13 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
               | none => (o, sh', ivs1)
             | _, _, _ => (o, sh', ivs1)
           else if args.all (fun x => exactSh (shOf sh'.regs x)) then
-            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
+            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) fm with
             | some iv => (o, sh', ivs1.insert ins.dst iv)
             | none => (o, sh', ivs1)
           else (o, sh', ivs1)
         | _, _, _ =>
           if args.all (fun x => exactSh (shOf sh'.regs x)) then
-            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) with
+            match SpecUlp.evalCall name ftz rty (args.map (fetch t'.regs)) fm with
             | some iv => (o, sh', ivs1.insert ins.dst iv)
             | none => (o, sh', ivs1)
           else (o, sh', ivs1)

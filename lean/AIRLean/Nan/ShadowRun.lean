@@ -103,6 +103,7 @@ anything else (an integer, poison, undef: a value no operation computes with). -
 inductive PV where
   | num (s : Sh)
   | tup (ls : Array PV)
+  | packed (ps : Array (Val × Sh))
   | bad
   deriving Inhabited
 
@@ -147,7 +148,7 @@ def Sh.neg : Sh → Sh
 partial def PV.neg : PV → Option PV
   | .num s => some (.num s.neg)
   | .tup ls => (ls.mapM PV.neg).map .tup
-  | .bad => none
+  | .packed _ | .bad => none
 
 /-- The operations that are rational on rationals (`nan_search_reference._EXACT`, plus `divide`). -/
 def exactOps : List String := ["fadd", "fsub", "fmul", "fdiv", "divide", "fabs", "fma", "fmuladd"]
@@ -258,8 +259,9 @@ structure G where
   /-- `k` per format: `bits`, else `p / 2`. -/
   bits : Option Nat
   sites : Std.HashMap Nat Site := {}
-  /-- Per-collective 32-lane inputs `(A, B, C)` for exact rational 8×8 `simdgroup_matrix` MMA. -/
-  mma : Std.HashMap (Array Nat) (Array (Option (Array (Array Sh)))) := {}
+  /-- Per-collective 32-lane inputs `(A, B, C)` as `(Val × Sh)` pairs for exact rational 8×8
+  `simdgroup_matrix` MMA. -/
+  mma : Std.HashMap (Array Nat) (Array (Option (Array (Array (Val × Sh))))) := {}
   /-- Non-tier-changing precursor diagnostic tags (`"unstable-branch"`, `"overflow-precursor"`). -/
   precursors : Std.HashMap (Nat × String) Precursor := {}
 
@@ -455,27 +457,47 @@ def modelled (g : G) (fs : Frames PV) (s : Step) (name : String) (kd : Nan.PKind
       (lanes.1, lanes.2.map .tup)
     | _ => lane g s.ctx s.ins.line name kd x s.vals shs
 
-/-- Coerce a shadow to a binary64 estimate (`Sh.ap`) for non-`opQ` site witnesses (`unpack`,
+/-- Coerce a shadow to a non-exact (`Sh.ap` / `Sh.nf`) witness for non-`opQ` sites (`unpack`,
 `mma`, `matmul2d`, `convolution2d`) so `Nan.Precision.site` accepts the crossing cleanly. -/
-def toAp : Sh → Option Sh
-  | .q r => (ratToF64? r).map .ap
-  | .ap f => some (.ap f)
-  | .nf _ => none
-/-- Extract 2 element shadows from a `simdgroup_matrix` operand (`A`, `B`, or `C`). -/
-def mmaPair (pv : PV) : Option (Array Sh) :=
-  match pv with
-  | .tup es =>
-    match (es[0]? : Option PV), (es[1]? : Option PV) with
-    | some (.num s0), some (.num s1) => some #[s0, s1]
-    | _, _ => none
-  | _ => none
+def toApWit : Sh → Sh
+  | .q r => match ratToF64? r with
+    | some f => .ap f
+    | none => .ap (if r < 0 then -1.0 / 0.0 else 1.0 / 0.0)
+  | .ap f => .ap f
+  | .nf f => .nf f
 
-/-- Compute exact rational (or f64 estimate) `D[r, c] = C[r, c] + ∑_k A[r, k] * B[k, c]` for one
-element `(r, c)` of an 8×8 `simdgroup_matrix` MMA from the 32 lanes' recorded shadows. -/
-def mmaElemShadow (lanes : Array (Option (Array (Array Sh)))) (r c : Nat) : Option Sh := Id.run do
-  let mut matA := Array.replicate 64 (Sh.q 0)
-  let mut matB := Array.replicate 64 (Sh.q 0)
-  let mut matC := Array.replicate 64 (Sh.q 0)
+/-- Pair pre-pack float operand values with their shadows so `unpack` checks operand lossiness. -/
+def packPairs (v : Val) (pv : PV) : Option PV :=
+  match v, pv with
+  | .vec vs, .tup ss =>
+    if vs.size != ss.size then none else
+    let ps := (vs.zip ss).filterMap fun
+      | (x@(.flt _ _), .num sh) => some (x, sh)
+      | _ => none
+    if ps.size == vs.size then some (.packed ps) else none
+  | x@(.flt _ _), .num sh => some (.packed #[(x, sh)])
+  | _, _ => none
+
+/-- Extract 2 `(Val × Sh)` element pairs from a `simdgroup_matrix` operand (`A`, `B`, or `C`). -/
+def mmaPair (v : Val) (pv : PV) : Option (Array (Val × Sh)) :=
+  match v, pv with
+  | .vec vs, .tup es =>
+    match (vs[0]? : Option Val), (vs[1]? : Option Val),
+        (es[0]? : Option PV), (es[1]? : Option PV) with
+    | some v0@(.flt _ _), some v1@(.flt _ _), some (.num s0), some (.num s1) =>
+      some #[(v0, s0), (v1, s1)]
+    | _, _, _, _ => none
+  | _, _ => none
+
+/-- Compute exact rational (or f64 estimate) `D[r, c] = C[r, c] + ∑_k A[r, k] * B[k, c]` and the
+17 operand `(Val, Sh)` pairs it depends on for one element `(r, c)` of an 8×8 `simdgroup_matrix`
+MMA from the 32 lanes' recorded inputs. -/
+def mmaElemShadow (lanes : Array (Option (Array (Array (Val × Sh))))) (r c : Nat) :
+    Option (Sh × Array Val × Array Sh) := Id.run do
+  let z : Val × Sh := (default, Sh.q 0)
+  let mut matA := Array.replicate 64 z
+  let mut matB := Array.replicate 64 z
+  let mut matC := Array.replicate 64 z
   for l in [0:Group.SIMD] do
     let some abc := lanes.getD l none | return none
     let p0 := Group.fragAt l
@@ -483,12 +505,33 @@ def mmaElemShadow (lanes : Array (Option (Array (Array Sh)))) (r c : Nat) : Opti
       matA := matA.set! (p0 + e) (abc[0]![e]!)
       matB := matB.set! (p0 + e) (abc[1]![e]!)
       matC := matC.set! (p0 + e) (abc[2]![e]!)
-  let mut acc : Sh := matC[r * 8 + c]!
+  let (cVal, cSh) := matC[r * 8 + c]!
+  let mut acc : Sh := cSh
+  let mut vals : Array Val := #[cVal]
+  let mut shs : Array Sh := #[cSh]
   for k in [0:8] do
-    let some prod := shadowOf "fmul" [matA[r * 8 + k]!, matB[k * 8 + c]!] | return none
+    let (aVal, aSh) := matA[r * 8 + k]!
+    let (bVal, bSh) := matB[k * 8 + c]!
+    vals := (vals.push aVal).push bVal
+    shs := (shs.push aSh).push bSh
+    let some prod := shadowOf "fmul" [aSh, bSh] | return none
     let some nxt := shadowOf "fadd" [acc, prod] | return none
     acc := nxt
-  return some acc
+  return some (acc, vals, shs)
+
+/-- Flatten scalar float lanes out of a read `Val` (scalars or vectors). -/
+private def flatFloats : Nat → Val → Array Val
+  | 0, _ => #[]
+  | _ + 1, v@(.flt _ _) => #[v]
+  | n + 1, .vec es => es.foldl (fun acc e => acc ++ flatFloats n e) #[]
+  | _ + 1, _ => #[]
+
+/-- Exact shadow of a scalar float value read from memory. -/
+private def rawSh : Val → Sh
+  | .flt k b => match decodeK k b with
+    | .num q => .q q
+    | _ => .nf (toF64 k b)
+  | _ => .nf 0.0
 
 /-- Check whether an `fcmp` instruction's computed result disagreed with the exact shadow
 comparison on finite operands, tagging `"unstable-branch"` without altering any site or tier. -/
@@ -541,10 +584,10 @@ def obs : Obs ST G where
             s.ins.line, n]
           let laneIdx := s.ctx.tidx % max s.ctx.simdWidth 1
           let shs := (ops.zip s.vals).map fun (o, v) => shOf st.fs o v
-          let entry : Option (Array (Array Sh)) := do
-            let a ← mmaPair (shs.getD 0 .bad)
-            let b ← mmaPair (shs.getD 1 .bad)
-            let c ← mmaPair (shs.getD 2 .bad)
+          let entry : Option (Array (Array (Val × Sh))) := do
+            let a ← mmaPair (s.vals.getD 0 default) (shs.getD 0 .bad)
+            let b ← mmaPair (s.vals.getD 1 default) (shs.getD 1 .bad)
+            let c ← mmaPair (s.vals.getD 2 default) (shs.getD 2 .bad)
             pure #[a, b, c]
           let arr := (g.mma.getD k (Array.replicate Group.SIMD none)).set! laneIdx entry
           ({ g with mma := g.mma.insert k arr }, st.runs.insert s.ins.line (n + 1))
@@ -556,26 +599,30 @@ def obs : Obs ST G where
     | .ext name rty _ =>
       match PackedFloat.packedOpInfo? name with
       | some (true, _, _) =>
-        -- `pack`: preserve pre-quantization float shadows on the packed integer register
+        -- `pack`: preserve pre-quantization float values and shadows on the packed integer register
         let sh := if !s.ev && !(s.res matches .undef .label) then
-            (ops[0]?.bind fun o => s.vals[0]?.map (shOf st.fs o ·))
+            ops[0]?.bind fun o => s.vals[0]?.bind fun v => packPairs v (shOf st.fs o v)
           else none
         (g, { fs := fs.set s.ins.dst sh, runs })
       | some (false, _, _) =>
-        -- `unpack`: compare quantized float result against pre-pack shadow (if carried)
+        -- `unpack`: compare quantized float result against pre-pack `(Val, Sh)` (if carried)
         match tyKind rty, s.res, ops[0]?.bind st.fs.opnd? with
-        | some kd, .vec xs, some (.tup ss) =>
-          if s.ev || ss.size != xs.size then (g, { fs := fs.set s.ins.dst none, runs }) else
-          let (g', out) := (List.range xs.size).foldl (fun (acc : G × Option (Array PV)) i =>
+        | some kd, .vec xs, some (.packed ps) =>
+          if s.ev || ps.size != xs.size then (g, { fs := fs.set s.ins.dst none, runs }) else
+          let (g', out) := (List.range xs.size).foldl (fun (acc : G × Array PV) i =>
             let (g, out) := acc
-            match (ss[i]! : PV) with
-            | .num sh =>
-              let sWit := (toAp sh).getD sh
-              let (g, _) := recordLane g s.ctx s.ins.line "unpack" kd xs[i]! #[] #[] sWit
-              (g, out.map (·.push (PV.num sh)))
-            | _ => (g, none)) (g, some #[])
-          let sh := (out.map PV.tup).bind fun (p : PV) => if p.same s.res then none else some p
+            let (vIn, sh) := ps[i]!
+            let (g, _) := recordLane g s.ctx s.ins.line "unpack" kd xs[i]! #[vIn] #[sh] (toApWit sh)
+            (g, out.push (PV.num sh))) (g, #[])
+          let sh := (some (PV.tup out)).bind fun (p : PV) => if p.same s.res then none else some p
           (g', { fs := fs.set s.ins.dst sh, runs })
+        | some kd, x@(.flt _ _), some (.packed ps) =>
+          if s.ev || ps.size != 1 then (g, { fs := fs.set s.ins.dst none, runs }) else
+          let (vIn, sh) := ps[0]!
+          let (g', _) := recordLane g s.ctx s.ins.line "unpack" kd x #[vIn] #[sh] (toApWit sh)
+          let p := PV.num sh
+          let sh' := if p.same s.res then none else some p
+          (g', { fs := fs.set s.ins.dst sh', runs })
         | _, _, _ => (g, { fs := fs.set s.ins.dst none, runs })
       | none =>
         match model s.ins.op with
@@ -609,9 +656,8 @@ def obs : Obs ST G where
               let (g, out) := acc
               let pos := p0 + e
               match mmaElemShadow lanes (pos / 8) (pos % 8) with
-              | some sh =>
-                let sWit := (toAp sh).getD sh
-                let (g, _) := recordLane g s.ctx s.ins.line "mma" kd xs[e]! #[] #[] sWit
+              | some (sh, inVals, inShs) =>
+                let (g, _) := recordLane g s.ctx s.ins.line "mma" kd xs[e]! inVals inShs (toApWit sh)
                 (g, out.push (PV.num sh))
               | none => (g, out.push (raw xs[e]!))) (g, #[])
             let tail := (List.range (xs.size - min 2 xs.size)).foldl
@@ -622,12 +668,24 @@ def obs : Obs ST G where
         | _, _ => (g, st)
       else (g, st)
     | _ => (g, st)
-  tensorResult g st s name _reads pairs dstFk :=
+  tensorResult g st s name reads pairs dstFk _readTainted :=
     match dstFk >>= pkind with
     | some kd =>
       let opName := if name.startsWith Tensor.CONV then "convolution2d" else "matmul2d"
+      let inVals := reads.foldl (fun acc v => acc ++ flatFloats 16 v) #[]
+      let witVals :=
+        if inVals.size ≤ 64 then inVals
+        else
+          let head := inVals.extract 0 62
+          let acc := match inVals.find? fun v => (lanRat v).isNone with
+            | some v => head.push v
+            | none => head
+          match inVals.find? fun v => match lanRat v with | some rv => nearOvf kd rv | none => false with
+            | some v => acc.push v
+            | none => acc
+      let witShs := witVals.map rawSh
       let g' := pairs.foldl (fun g (v, refF) =>
-        (recordLane g s.ctx s.ins.line opName kd v #[] #[] (.ap refF)).1) g
+        (recordLane g s.ctx s.ins.line opName kd v witVals witShs (.ap refF)).1) g
       (g', st)
     | none => (g, st)
 

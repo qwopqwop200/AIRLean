@@ -654,6 +654,11 @@ def convFKind (t : String) : Option FKind :=
 def convWidth (t : String) : Nat :=
   (((t.dropWhile fun c => c == 'v' || c.isDigit).toString).drop 1).toString.toNat!
 
+/-- Total width parser for `air.convert` integer target suffixes (avoids panicking on malformed names). -/
+def convWidth? (t : String) : Option Nat :=
+  let s := (((t.dropWhile fun c => c == 'v' || c.isDigit).toString).drop 1).toString
+  if s.isNat then some s.toNat! else none
+
 /-- Exact 1-operand scalar float intrinsics (`llvm.*` and `air.*`, `exactOnly` already gated). -/
 def fltIntr1 (name : String) (k : FKind) (ftz : Bool) : Option Opq :=
   match name.splitOn "." with
@@ -904,12 +909,12 @@ def extConvertVal (c : Code) (rty : Ty) (name : String) (sat : Bool) (dk dt sk :
       unsup s!"{name} types"
     pure (.flt ko (← opq (.airItof (s == "s") w ko c.ftz) y))
   | d, "f", [.flt k y] =>
-    let w := convWidth dt
+    let some w := convWidth? dt | unsup s!"{name} type"
     unless (d == "s" || d == "u") && okW w && isIntTy (c.L.resolve rty) w do
       unsup s!"{name} types"
     pure (.int w (← opq (.fsatI (d == "s") w k c.ftz) y))
   | d, s, [.int w1 y] =>
-    let w2 := convWidth dt
+    let some w2 := convWidth? dt | unsup s!"{name} type"
     unless (d == "s" || d == "u") && (s == "s" || s == "u") && okW w1 && okW w2 &&
         isIntTy (c.L.resolve rty) w2 do unsup s!"{name} types"
     if sat then
@@ -1168,6 +1173,40 @@ def fcmpScalar (c : Code) (p : FCmp) (k : FKind) : SV → SV → SM SV
     pure (.int 1 (← opq (.fcmp p k c.ftz) x y))
   | _, _ => unsup "fcmp operands"
 
+/-- Instruction note bit for non-loaded, non-foldable 32/64-bit `udiv`/`urem`: require a symbolic
+obligation that the dividend stays outside Apple GPU's anomaly range `[2^32 - 128, 2^32)`. -/
+def noteUdivCond : UInt8 := 4
+
+def udivCondWhy : String := "unsigned division dividend in Apple GPU anomaly range"
+
+def udivSafeLane (op : BinOp) : SV → SM Unit
+  | .int w x => do
+    if op == .udiv || op == .urem then
+      if w == 32 then
+        let c ← cmp .ult 32 x (.imm 0xFFFFFF80)
+        oblige c udivCondWhy
+      else if w == 64 then
+        let lo ← cmp .ule 64 (.imm 0xFFFFFF80) x
+        let hi ← cmp .ult 64 x (.imm 0x100000000)
+        let inRange ← and1 lo hi
+        let ok ← not1 inRange
+        oblige ok udivCondWhy
+      else unsup "an approximate integer operation"
+    else unsup "an approximate integer operation"
+  | _ => unsup "an approximate integer operation"
+
+def udivSafeLanes (op : BinOp) : List SV → SM Unit
+  | [] => pure ()
+  | x :: xs => udivSafeLane op x >>= fun _ => udivSafeLanes op xs
+
+def checkIbinNote (note : UInt8) (op : BinOp) (sx : SV) : SM Unit := do
+  if note == 0 then pure ()
+  else if note == noteUdivCond then
+    match sx with
+    | .vec xs => udivSafeLanes op xs
+    | x => udivSafeLane op x
+  else unsup "an approximate integer operation"
+
 /-- Execute the instruction at the thread's pc (`Eval.step` on symbolic values). -/
 def step (c : Code) (th : STh) : SM SOut := do
   let ins := (c.fns.getD th.fn default).code.getD th.pc default
@@ -1179,7 +1218,9 @@ def step (c : Code) (th : STh) : SM SOut := do
   let exactOnly : SM Unit := unless ins.note == 0 do unsup "an approximate float operation"
   match ins.op with
   | .ibin op fl _ a b =>
-    match ← fetch a, ← fetch b with
+    let sx ← fetch a
+    let _ ← checkIbinNote ins.note op sx
+    match sx, ← fetch b with
     | .vec xs, .vec ys => pure (put (.vec (← zipWithM2 (ibinScalar op fl) xs ys)))
     | x, y => pure (put (← ibinScalar op fl x y))
   | .icmp p _ a b =>

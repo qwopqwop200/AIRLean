@@ -1264,10 +1264,19 @@ operands are the same, the IR being SSA; its pc is the one before the new pc). -
     | .fbin op _ _ a b =>
       let (x, y) := (fetch regs a, fetch regs b)
       let s := match op, shOf sh a, shOf sh b with
-        | .fmul, .one sa, .one sb =>
-          -- the product's shadow, then the approximation (`approx_when` wraps `mul_shadow`)
-          let m := mulSh sa sb (isZeroF x) (isZeroF y)
-          .one (if approx then m.approx else m)
+        | .fmul, sa, sb =>
+          -- the product's shadow, then the approximation (`approx_when` wraps `mul_shadow`),
+          -- lane by lane on vectors (mirroring `fmaSh`)
+          let one (u v : Val) (su sv : Sh) : Shd :=
+            let m := mulSh su sv (isZeroF u) (isZeroF v)
+            .one (if approx then m.approx else m)
+          match x, y with
+          | .vec xs, .vec ys =>
+            .many ((xs.zip ys).zipIdx.map fun ((u, v), i) =>
+              one u v (sa.get i).summary (sb.get i).summary)
+          | _, _ => match sa, sb with
+            | .one su, .one sv => one x y su sv
+            | _, _ => one x y (sa.get 0).summary (sb.get 0).summary
         | _, sa, sb => resSh line #[sa, sb] (res t') approx
       ⟨o, setD ts s, ms, out⟩
     | .icmp pr _ a b =>

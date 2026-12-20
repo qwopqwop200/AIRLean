@@ -378,6 +378,23 @@ theorem extPure_pres {c : Code} {rty : Ty} {name : String} {vs : List SV} :
 theorem ptrAddr_pres {al : Nat} {off : Arg} : SPres (ptrAddr al off) (fun _ => True) := by
   unfold ptrAddr; repeat' spres
 
+theorem udivSafeLane_pres {op : BinOp} {sv : SV} :
+    SPres (udivSafeLane op sv) (fun _ => True) := by
+  unfold udivSafeLane; repeat' spres
+
+theorem udivSafeLanes_pres {op : BinOp} : ∀ (xs : List SV),
+    SPres (udivSafeLanes op xs) (fun _ => True)
+  | [] => SPres.pure' trivial
+  | _ :: xs => SPres.bindT udivSafeLane_pres fun _ => udivSafeLanes_pres xs
+
+theorem checkIbinNote_pres {note : UInt8} {op : BinOp} {sx : SV} :
+    SPres (checkIbinNote note op sx) (fun _ => True) := by
+  unfold checkIbinNote
+  repeat' first
+    | with_reducible exact udivSafeLanes_pres _
+    | with_reducible exact udivSafeLane_pres
+    | spres
+
 theorem ibinScalar_pres {op : BinOp} {fl : Flags} {x y : SV} :
     SPres (ibinScalar op fl x y) (fun _ => True) := by
   unfold ibinScalar; repeat' first | exact intBin_pres | spres
@@ -447,6 +464,7 @@ theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.LaneEq th.lan
     | with_reducible exact extPure_pres
     | with_reducible exact matOffsetsS_pres
     | with_reducible exact shiftOffS_pres
+    | with_reducible exact checkIbinNote_pres
     | with_reducible exact ibinScalar_pres
     | with_reducible exact icmpScalar_pres
     | with_reducible exact fbinScalar_pres

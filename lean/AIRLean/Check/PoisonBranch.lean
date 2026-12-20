@@ -78,17 +78,18 @@ def maxPaths : Nat := 16
 def fuel : Nat := 4096
 
 section
-variable {σ : Type} (ops : Ops σ) (p : Prog) (m : σ) (j : Nat)
+variable {σ : Type} (ops : Ops σ) (p : Prog) (m : σ) (j : Nat) (forbidNote : UInt8)
 
 /-- Run the paths `todo` to pc `j` (see the module doc); `done`: the threads that reached it,
 `ws`: the registers written. None if a path faults, makes an event, runs an instruction that is
-not pure, or the paths or steps run out. -/
+not pure or carries any note bit in `forbidNote`, or the paths or steps run out. -/
 def explore : Nat → List Thread → Array Thread → List Nat → Option (Array Thread × List Nat)
   | 0, _, _, _ => none
   | _, [], done, ws => some (done, ws)
   | k + 1, t :: todo, done, ws =>
     if t.pc == j then explore k todo (done.push t) ws else
     let ins := (p.fns.getD t.fn default).code.getD t.pc default
+    if ins.note &&& forbidNote != 0 then none else
     let stepIt (ws : List Nat) : Option (Array Thread × List Nat) :=
       match step ops p (fun (_ : Unit) _ _ _ => ()) t m () with
       | .next t' _ _ => explore k (t' :: todo) done ws
@@ -134,12 +135,13 @@ def join : Val → Val → Option Val
 
 /-- Thread `t`, at a branch on poison or undef (`condbr`), past it: every path to a pc both
 successors reach (`entries`), joined there (`join`); none when that is not possible. -/
-def merge {σ : Type} (ops : Ops σ) (p : Prog) (t : Thread) (m : σ) : Option Thread := do
+def merge {σ : Type} (ops : Ops σ) (p : Prog) (t : Thread) (m : σ)
+    (forbidNote : UInt8 := 0) : Option Thread := do
   let code := (p.fns.getD t.fn default).code
   let .condbr _ te fe := (code.getD t.pc default).op | none
   let fs := entries code fe.pc
   let j ← (entries code te.pc).find? fs.contains
-  let (ts, ws) ← explore ops p m j fuel [jumpTo t te, jumpTo t fe] #[] (edgeDsts te ++ edgeDsts fe)
+  let (ts, ws) ← explore ops p m j forbidNote fuel [jumpTo t te, jumpTo t fe] #[] (edgeDsts te ++ edgeDsts fe)
   let t0 ← ts[0]?
   if ts.any (fun u => u.fn != t.fn || u.depth != t.depth) then none
   let mut regs := t0.regs

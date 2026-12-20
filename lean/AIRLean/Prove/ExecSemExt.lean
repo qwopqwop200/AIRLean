@@ -151,6 +151,14 @@ private theorem fltIntr3_widths {name : String} {k : FKind} {ftz : Bool} {o : Op
           · cases h
   · cases h
 
+private theorem convWidth_of_some {t : String} {w : Nat} (h : convWidth? t = some w) :
+    convWidth t = w := by
+  unfold convWidth? at h
+  dsimp only at h
+  split at h
+  · cases h; rfl
+  · cases h
+
 theorem wp_extConvertVal {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
     {sat : Bool} {dk dt sk : String} {svs : List SV} {s : SS}
     {Q : SV → SS → Prop} (hconv : convertOf name = some (sat, dk, dt, sk))
@@ -189,118 +197,128 @@ theorem wp_extConvertVal {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}
     · exact wp_unsup
   · -- float -> int
     rename_i kf y _
-    refine wp_if_unsup fun hk => ?_
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
-    obtain ⟨⟨hdk, h0, hw⟩, _⟩ := hk
-    refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
-    have hu : u64 (r.val e.V (convWidth dt)) =
-        Opq.evalA (.fsatI (dk == "s") (convWidth dt) kf c.ftz) e.V y (.imm 0) (.imm 0) :=
-      u64_opq_eq (o := .fsatI (dk == "s") (convWidth dt) kf c.ftz) hw (fkind_bits_le kf) (fkind_bits_le kf) (fkind_bits_le kf) (v1 g)
-    exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_fi hconv hdk h0 hw _,
-      by show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt))); rw [hu]; rfl⟩
+    split
+    · rename_i w hwdt
+      have hwEq : convWidth dt = w := convWidth_of_some hwdt
+      subst hwEq
+      refine wp_if_unsup fun hk => ?_
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+      obtain ⟨⟨hdk, h0, hw⟩, _⟩ := hk
+      refine wp_bind (wp_opq e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+      have hu : u64 (r.val e.V (convWidth dt)) =
+          Opq.evalA (.fsatI (dk == "s") (convWidth dt) kf c.ftz) e.V y (.imm 0) (.imm 0) :=
+        u64_opq_eq (o := .fsatI (dk == "s") (convWidth dt) kf c.ftz) hw (fkind_bits_le kf) (fkind_bits_le kf) (fkind_bits_le kf) (v1 g)
+      exact ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact IntObl.call_convert_fi hconv hdk h0 hw _,
+        by show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt))); rw [hu]; rfl⟩
+    · exact wp_unsup
   · -- int -> int
     rename_i w1 y _
-    refine wp_if_unsup fun hk => ?_
-    simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
-    obtain ⟨⟨⟨⟨hdk, hsk⟩, h01, hw1⟩, h02, hw2⟩, _⟩ := hk
-    have hcall := IntObl.call_convert_ii (L := c.L) (ftz := c.ftz) (ctx := ctx)
-      (rty := rty) (pm := pm) hconv hdk hsk h01 hw1 h02 hw2 (y.val e.V w1)
-    cases sat
-    · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
-      split
-      · rename_i heq
-        simp only [beq_iff_eq] at heq
-        refine wp_pure (k _ s (SLe.refl s) fun _ => ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact hcall, by
-          show Val.int (convWidth dt) _ = Val.int (convWidth dt) (u64 (y.val e.V (convWidth dt)))
-          subst heq
-          congr 2
-          cases sk == "s"
-          · simp [IntSpec.ival, BitVec.ofInt_natCast]
-          · simp [IntSpec.ival]⟩)
-      · split
-        · rename_i _ hlt
-          cases hs : (sk == "s")
-          · simp only [Bool.false_eq_true, ↓reduceIte]
-            refine wp_bind (wp_zext e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
-            apply ext_res rfl
-            · simp only [List.map, SV.toVal, List.toArray]; exact hcall
-            · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
-              rw [v1 g, hs]; simp [IntSpec.ival, BitVec.ofInt_natCast]
-          · simp only [↓reduceIte]
-            refine wp_bind (wp_sext e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
-            apply ext_res rfl
-            · simp only [List.map, SV.toVal, List.toArray]; exact hcall
-            · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
-              rw [v1 g, hs]; simp only [IntSpec.ival, ↓reduceIte]
-              congr 2
-              -- signExtend is ofInt of toInt when w1 ≤ convWidth dt
-              try (apply BitVec.eq_of_toInt_eq
-                   rw [BitVec.toInt_signExtend_of_le (by omega), BitVec.toInt_ofInt]
-                   have h1 := @BitVec.le_two_mul_toInt w1 (y.val e.V w1)
-                   have h2 := @BitVec.two_mul_toInt_lt w1 (y.val e.V w1)
-                   have hp : (2 : Int) ^ w1 ≤ (2 : Int) ^ (convWidth dt) :=
-                     Int.pow_le_pow_right (by omega) (by omega)
-                   have heven : (2 : Int) ^ (convWidth dt) = 2 * (2 : Int) ^ (convWidth dt - 1) := by
-                     rw [← Int.pow_succ', show convWidth dt - 1 + 1 = convWidth dt by omega]
-                   have heven1 : (2 : Int) ^ w1 = 2 * (2 : Int) ^ (w1 - 1) := by
-                     rw [← Int.pow_succ', show w1 - 1 + 1 = w1 by omega]
-                   have hcast : ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt := by simp
-                   rw [Int.bmod_eq_of_le (by rw [hcast]; omega) (by rw [hcast]; omega)])
-        · rename_i hne hlt
-          simp only [beq_iff_eq] at hne
-          have hge : convWidth dt ≤ w1 := by omega
-          refine wp_bind (wp_extract e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
-          apply ext_res rfl
-          · simp only [List.map, SV.toVal, List.toArray]; exact hcall
-          · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
-            rw [v1 g, ← BitVec.setWidth_eq_extractLsb' hge]
+    split
+    · rename_i w2 hwdt
+      have hwEq : convWidth dt = w2 := convWidth_of_some hwdt
+      subst hwEq
+      refine wp_if_unsup fun hk => ?_
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, okW, decide_eq_true_eq] at hk
+      obtain ⟨⟨⟨⟨hdk, hsk⟩, h01, hw1⟩, h02, hw2⟩, _⟩ := hk
+      have hcall := IntObl.call_convert_ii (L := c.L) (ftz := c.ftz) (ctx := ctx)
+        (rty := rty) (pm := pm) hconv hdk hsk h01 hw1 h02 hw2 (y.val e.V w1)
+      cases sat
+      · simp only [Bool.false_eq_true, ↓reduceIte] at hcall ⊢
+        split
+        · rename_i heq
+          simp only [beq_iff_eq] at heq
+          refine wp_pure (k _ s (SLe.refl s) fun _ => ⟨rfl, _, by simp only [List.map, SV.toVal, List.toArray]; exact hcall, by
+            show Val.int (convWidth dt) _ = Val.int (convWidth dt) (u64 (y.val e.V (convWidth dt)))
+            subst heq
             congr 2
             cases sk == "s"
             · simp [IntSpec.ival, BitVec.ofInt_natCast]
-            · simp only [IntSpec.ival, ↓reduceIte]
-              apply BitVec.eq_of_toNat_eq
-              rw [BitVec.toNat_ofInt, BitVec.toNat_setWidth, BitVec.toInt_eq_toNat_cond]
-              split
-              · rw [← Int.natCast_emod, Int.toNat_natCast]
-              · have hpow : (2 : Int) ^ convWidth dt ∣ (2 : Int) ^ w1 := by
-                  refine ⟨(2 : Int) ^ (w1 - convWidth dt), ?_⟩
-                  rw [← Int.pow_add, show convWidth dt + (w1 - convWidth dt) = w1 by omega]
-                have hmod : (((y.val e.V w1).toNat : Int) - (2 ^ w1 : Nat)) % (2 ^ convWidth dt : Int) =
-                    ((y.val e.V w1).toNat : Int) % (2 ^ convWidth dt : Int) := by
-                  rw [Int.sub_emod, show ((2 ^ w1 : Nat) : Int) = (2 : Int) ^ w1 by simp,
-                    Int.emod_eq_zero_of_dvd hpow, Int.sub_zero, Int.emod_emod]
-                rw [show ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt by simp,
-                  hmod, ← show ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt by simp,
-                  ← Int.natCast_emod, Int.toNat_natCast]
-    · simp only [↓reduceIte] at hcall ⊢
-      have hlt_vw : convWidth dt < max w1 (convWidth dt) + 1 := by omega
-      cases hs : (sk == "s")
-      · simp only [Bool.false_eq_true, ↓reduceIte]
-        refine wp_bind (wp_zext e fun yv s1 h1 v1 =>
-          wp_bind (wp_clampToWidth e h02 hlt_vw (dk == "s") yv fun r s2 h2 v2 =>
-            wp_pure (k _ s2 (h1.trans h2) fun g => ?_)))
-        apply ext_res rfl
-        · simp only [List.map, SV.toVal, List.toArray]; exact hcall
-        · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
-          rw [v2 g, v1 (g.mono h2), hs]
-          have htoInt : ((y.val e.V w1).setWidth (max w1 (convWidth dt) + 1)).toInt =
-              ((y.val e.V w1).toNat : Int) := by
-            rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_setWidth_of_le (by omega)]
-            have hylt := (y.val e.V w1).isLt
-            have hp : 2 * 2 ^ w1 ≤ 2 ^ (max w1 (convWidth dt) + 1) := by
-              rw [Nat.pow_succ, Nat.mul_comm 2]
-              exact Nat.mul_le_mul_right 2 (Nat.pow_le_pow_right (by omega : 0 < 2) (Nat.le_max_left ..))
-            simp [show 2 * (y.val e.V w1).toNat < 2 ^ (max w1 (convWidth dt) + 1) by omega]
-          rw [htoInt]; rfl
-      · simp only [↓reduceIte]
-        refine wp_bind (wp_sext e fun yv s1 h1 v1 =>
-          wp_bind (wp_clampToWidth e h02 hlt_vw (dk == "s") yv fun r s2 h2 v2 =>
-            wp_pure (k _ s2 (h1.trans h2) fun g => ?_)))
-        apply ext_res rfl
-        · simp only [List.map, SV.toVal, List.toArray]; exact hcall
-        · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
-          rw [v2 g, v1 (g.mono h2), hs, BitVec.toInt_signExtend_of_le (by omega)]
-          rfl
+            · simp [IntSpec.ival]⟩)
+        · split
+          · rename_i _ hlt
+            cases hs : (sk == "s")
+            · simp only [Bool.false_eq_true, ↓reduceIte]
+              refine wp_bind (wp_zext e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+              apply ext_res rfl
+              · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+              · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+                rw [v1 g, hs]; simp [IntSpec.ival, BitVec.ofInt_natCast]
+            · simp only [↓reduceIte]
+              refine wp_bind (wp_sext e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+              apply ext_res rfl
+              · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+              · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+                rw [v1 g, hs]; simp only [IntSpec.ival, ↓reduceIte]
+                congr 2
+                -- signExtend is ofInt of toInt when w1 ≤ convWidth dt
+                try (apply BitVec.eq_of_toInt_eq
+                     rw [BitVec.toInt_signExtend_of_le (by omega), BitVec.toInt_ofInt]
+                     have h1 := @BitVec.le_two_mul_toInt w1 (y.val e.V w1)
+                     have h2 := @BitVec.two_mul_toInt_lt w1 (y.val e.V w1)
+                     have hp : (2 : Int) ^ w1 ≤ (2 : Int) ^ (convWidth dt) :=
+                       Int.pow_le_pow_right (by omega) (by omega)
+                     have heven : (2 : Int) ^ (convWidth dt) = 2 * (2 : Int) ^ (convWidth dt - 1) := by
+                       rw [← Int.pow_succ', show convWidth dt - 1 + 1 = convWidth dt by omega]
+                     have heven1 : (2 : Int) ^ w1 = 2 * (2 : Int) ^ (w1 - 1) := by
+                       rw [← Int.pow_succ', show w1 - 1 + 1 = w1 by omega]
+                     have hcast : ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt := by simp
+                     rw [Int.bmod_eq_of_le (by rw [hcast]; omega) (by rw [hcast]; omega)])
+          · rename_i hne hlt
+            simp only [beq_iff_eq] at hne
+            have hge : convWidth dt ≤ w1 := by omega
+            refine wp_bind (wp_extract e fun r s1 h1 v1 => wp_pure (k _ s1 h1 fun g => ?_))
+            apply ext_res rfl
+            · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+            · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+              rw [v1 g, ← BitVec.setWidth_eq_extractLsb' hge]
+              congr 2
+              cases sk == "s"
+              · simp [IntSpec.ival, BitVec.ofInt_natCast]
+              · simp only [IntSpec.ival, ↓reduceIte]
+                apply BitVec.eq_of_toNat_eq
+                rw [BitVec.toNat_ofInt, BitVec.toNat_setWidth, BitVec.toInt_eq_toNat_cond]
+                split
+                · rw [← Int.natCast_emod, Int.toNat_natCast]
+                · have hpow : (2 : Int) ^ convWidth dt ∣ (2 : Int) ^ w1 := by
+                    refine ⟨(2 : Int) ^ (w1 - convWidth dt), ?_⟩
+                    rw [← Int.pow_add, show convWidth dt + (w1 - convWidth dt) = w1 by omega]
+                  have hmod : (((y.val e.V w1).toNat : Int) - (2 ^ w1 : Nat)) % (2 ^ convWidth dt : Int) =
+                      ((y.val e.V w1).toNat : Int) % (2 ^ convWidth dt : Int) := by
+                    rw [Int.sub_emod, show ((2 ^ w1 : Nat) : Int) = (2 : Int) ^ w1 by simp,
+                      Int.emod_eq_zero_of_dvd hpow, Int.sub_zero, Int.emod_emod]
+                  rw [show ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt by simp,
+                    hmod, ← show ((2 ^ convWidth dt : Nat) : Int) = (2 : Int) ^ convWidth dt by simp,
+                    ← Int.natCast_emod, Int.toNat_natCast]
+      · simp only [↓reduceIte] at hcall ⊢
+        have hlt_vw : convWidth dt < max w1 (convWidth dt) + 1 := by omega
+        cases hs : (sk == "s")
+        · simp only [Bool.false_eq_true, ↓reduceIte]
+          refine wp_bind (wp_zext e fun yv s1 h1 v1 =>
+            wp_bind (wp_clampToWidth e h02 hlt_vw (dk == "s") yv fun r s2 h2 v2 =>
+              wp_pure (k _ s2 (h1.trans h2) fun g => ?_)))
+          apply ext_res rfl
+          · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+          · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+            rw [v2 g, v1 (g.mono h2), hs]
+            have htoInt : ((y.val e.V w1).setWidth (max w1 (convWidth dt) + 1)).toInt =
+                ((y.val e.V w1).toNat : Int) := by
+              rw [BitVec.toInt_eq_toNat_cond, BitVec.toNat_setWidth_of_le (by omega)]
+              have hylt := (y.val e.V w1).isLt
+              have hp : 2 * 2 ^ w1 ≤ 2 ^ (max w1 (convWidth dt) + 1) := by
+                rw [Nat.pow_succ, Nat.mul_comm 2]
+                exact Nat.mul_le_mul_right 2 (Nat.pow_le_pow_right (by omega : 0 < 2) (Nat.le_max_left ..))
+              simp [show 2 * (y.val e.V w1).toNat < 2 ^ (max w1 (convWidth dt) + 1) by omega]
+            rw [htoInt]; rfl
+        · simp only [↓reduceIte]
+          refine wp_bind (wp_sext e fun yv s1 h1 v1 =>
+            wp_bind (wp_clampToWidth e h02 hlt_vw (dk == "s") yv fun r s2 h2 v2 =>
+              wp_pure (k _ s2 (h1.trans h2) fun g => ?_)))
+          apply ext_res rfl
+          · simp only [List.map, SV.toVal, List.toArray]; exact hcall
+          · show Val.int _ _ = Val.int _ (u64 (r.val e.V (convWidth dt)))
+            rw [v2 g, v1 (g.mono h2), hs, BitVec.toInt_signExtend_of_le (by omega)]
+            rfl
+    · exact wp_unsup
   · exact wp_unsup
 
 theorem wp_extTailVal {c : Code} {ctx : ThreadCtx} {name : String} {rty : Ty}

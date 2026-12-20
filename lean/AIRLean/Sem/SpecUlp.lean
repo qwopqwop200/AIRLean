@@ -149,9 +149,10 @@ def parseMathName (name : String) : Option (String × Bool) :=
 Every `fast_` bound is strictly above the maximum error measured on M4 (`eval/research/results.json`,
 section `math_ulp`); fast hyperbolic functions (`fast_sinh` 6,027 ULP, `fast_tanh` 19,270 ULP,
 `fast_cosh` 63 ULP) return `none` so they stay approximate rather than producing tight intervals. -/
-def specUlp (name : String) (k : FKind) : Option Nat :=
+def specUlp (name : String) (k : FKind) (fastMath : Bool := false) : Option Nat :=
   match k, parseMathName name with
-  | .float, some (fn, fast) =>
+  | .float, some (fn, fast0) =>
+    let fast := fast0 || fastMath
     match fn, fast with
     | "log", false | "log2", false | "log10", false => some 3
     | "log", true  | "log2", true  | "log10", true  => some 16
@@ -168,11 +169,12 @@ def specUlp (name : String) (k : FKind) : Option Nat :=
     | "sinh", false | "cosh", false | "tanh", false => some 5
     | "sinh", true  | "cosh", true  | "tanh", true  => none
     | "pow", false  | "powr", false => some 16
-    | "pow", true   | "powr", true  => some 64      -- M4 measured: fast pow 31.8 ULP
+    | "pow", true   | "powr", true  => some 64      -- M4 measured: fast pow 31.8 ULP on |y*log2(x)| <= 32
     | "sqrt", false | "rsqrt", false => some 2
     | "sqrt", true  | "rsqrt", true  => some 4
     | _, _ => none
-  | .half, some (fn, fast) =>
+  | .half, some (fn, fast0) =>
+    let fast := fast0 || fastMath
     match fn, fast with
     | "log", _ | "log2", _ | "log10", _
     | "exp", _ | "exp2", _ | "exp10", _
@@ -295,14 +297,20 @@ def encloseRat (k : FKind) (lo hi : Rat) (u : Nat) : Option Interval := do
   if loK > hiK || loK < u || hiK + u > top then none
   some { k, lo := ofOrdKey k (loK - u), hi := ofOrdKey k (hiK + u) }
 
+/-- True when a rational interval intersects `[-1/8, 1/8]` (near a zero crossing or pole
+where small absolute range-reduction error amplifies into unbounded ULP error). -/
+def nearZero (iv : Fuzz.Iv) : Bool :=
+  decide (iv.lo ≤ (1 : Rat) / 8 ∧ -(1 : Rat) / 8 ≤ iv.hi)
+
 /-- Certified rational interval oracle for supported Metal math intrinsics, backed by
 `Fuzz.Num`, `Fuzz.Series`, `Fuzz.Check`, and `Fuzz.OpsExt` (any uncovered function or unsafe
 domain returns `none`, failing closed to `SUSPECT`). -/
 def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option Fuzz.Iv :=
   match xs with
   | [x] =>
-    -- MSL §7.4: fast trig accuracy is guaranteed only on [-π, π]
+    -- MSL §7.4: fast trig accuracy is guaranteed only on [-π, π]; precise trig probed on [-100, 100]
     if fast && (fn == "sin" || fn == "cos" || fn == "tan") && decide (Fuzz.piIv.lo < ab x) then none
+    else if !fast && (fn == "sin" || fn == "cos" || fn == "tan") && decide (100 < ab x) then none
     -- Fast exp/exp10 near overflow/underflow boundaries can flush or overflow unpredictably
     else if fast && fn == "exp" && ((k == .half && decide ((19 : Rat) / 2 < ab x)) ||
         (k != .half && decide (87 < ab x))) then none
@@ -322,9 +330,16 @@ def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option F
     | "log" => Fuzz.logIv x
     | "log2" => Fuzz.log2Iv x
     | "log10" => Fuzz.log10Iv x
-    | "sin" => Fuzz.trigReduced true x
-    | "cos" => Fuzz.trigReduced false x
-    | "tan" => Fuzz.tanIv x
+    | "sin" => do
+      let iv ← Fuzz.trigReduced true x
+      if nearZero iv then none else some iv
+    | "cos" => do
+      let iv ← Fuzz.trigReduced false x
+      if nearZero iv then none else some iv
+    | "tan" => do
+      let s ← Fuzz.trigReduced true x
+      let c ← Fuzz.trigReduced false x
+      if nearZero s || nearZero c then none else Fuzz.ivDiv s c
     | "asin" => Fuzz.asinIv x
     | "acos" => Fuzz.acosIv x
     | "atan" => Fuzz.atanIv x
@@ -335,8 +350,23 @@ def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option F
   | [x, y] =>
     match fn with
     | "atan2" => Fuzz.atan2Iv x y
-    | "pow" => Fuzz.powIv x y
-    | "powr" => if x < 0 || (x == 0 && y ≤ 0) then none else Fuzz.powIv x y
+    | "pow" =>
+      if fast then
+        if x ≤ 0 then none
+        else do
+          let l2 ← Fuzz.log2Iv x
+          if (l2.cmul y).mag > 32 then none
+          Fuzz.powIv x y
+      else Fuzz.powIv x y
+    | "powr" =>
+      if x < 0 || (x == 0 && y ≤ 0) then none
+      else if fast then
+        if x ≤ 0 then none
+        else do
+          let l2 ← Fuzz.log2Iv x
+          if (l2.cmul y).mag > 32 then none
+          Fuzz.powIv x y
+      else Fuzz.powIv x y
     | _ => none
   | _ => none
 
@@ -344,10 +374,12 @@ def evalRatIv (fn : String) (fast : Bool) (k : FKind) (xs : List Rat) : Option F
 rational interval oracle (`evalRatIv` + `encloseRat`, widened by `specUlp + 1` ULPs beyond the
 outward-rounded `[bLo, bHi]` bracket). Rejects inputs outside the safe normal domain, non-finite
 inputs, or subnormal/overflowing outputs under FTZ. -/
-def evalCall (name : String) (ftz : Bool) (rty : Ty) (args : Array Val) : Option Interval := do
+def evalCall (name : String) (ftz : Bool) (rty : Ty) (args : Array Val)
+    (fastMath : Bool := false) : Option Interval := do
   let .float k := rty | none
-  let ulps ← specUlp name k
-  let (fn, fast) ← parseMathName name
+  let ulps ← specUlp name k fastMath
+  let (fn, fast0) ← parseMathName name
+  let fast := fast0 || fastMath
   let toRat : Val → Option Rat
     | .flt k' b =>
       if k' != k || !isFiniteBits k b then none

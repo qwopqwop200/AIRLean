@@ -93,10 +93,19 @@ structure Obs (τ γ : Type) where
   /-- Called when a collective (e.g. `simdgroup_matrix_8x8_multiply_accumulate`) completes for a
   thread with its result `res`. -/
   collResult : γ → τ → Step → Val → γ × τ := fun g th _ _ => (g, th)
+  /-- Optional predicate reporting whether `n` bytes at `p` are tainted or generated
+  (`BirthRun` supplies `G.tainted`; `ShadowRun` keeps the default `false`). -/
+  memTainted : γ → Val → Nat → Bool := fun _ _ _ => false
+  /-- Optional callback updating memory taint when a tensor op stores `n` bytes at `p`
+  (`BirthRun` supplies `G.mark`; `ShadowRun` keeps the default no-op). -/
+  memMark : γ → Val → Nat → Bool → γ := fun g _ _ _ => g
+  /-- Optional predicate reporting whether any register operand of a tensor step is tainted or undef. -/
+  argsTainted : γ → τ → Step → Bool := fun _ _ _ => false
   /-- Called when a Metal 4 `matmul2d` or `convolution2d` `run` finishes with the float values
-  read, `(gpuVal, f64Ref)` output pairs, and destination float kind. -/
+  read, `(gpuVal, f64Ref)` output pairs, destination float kind, and whether any read byte or
+  operand was tainted/generated. -/
   tensorResult : γ → τ → Step → String → Array Val → Array (Val × _root_.Float) →
-    Option FKind → γ × τ := fun g th _ _ _ _ _ => (g, th)
+    Option FKind → Bool → γ × τ := fun g th _ _ _ _ _ _ => (g, th)
   /-- Enough seen: the run stops. -/
   full : γ → Bool := fun _ => false
   /-- A threadgroup starts (its threadgroup memory and its threads' private memory are new). -/
@@ -248,13 +257,15 @@ def faultText : Fault → String
   | .budget => "the step budget"
 
 /-- State for running Metal 4 tensor operations (`Sem.Tensor`) inside `Nan.Run`. -/
-structure NanTS (τ : Type) where
+structure NanTS (τ γ : Type) where
   ots : Std.HashMap Nat (OT τ)
   mem : Mem
+  g : γ
   reads : Array Val := #[]
+  readTainted : Bool := false
   dstFk : Option FKind := none
 
-def nanTPort : Tensor.Port (NanTS τ) where
+def nanTPort : Tensor.Port (NanTS τ γ) where
   ld j line p _ ty := do
     let s ← get
     let some ot := s.ots.get? j | Tensor.fb "a tensor operation's thread"
@@ -272,8 +283,9 @@ def nanTPort : Tensor.Port (NanTS τ) where
         | .ok bs => match c.cd.dec ty bs with
           | .ok v => pure v
           | .error f => Tensor.fb s!"{faultText f} at line {line}"
-    if v matches .flt .. || v matches .vec .. then
-      set { s with reads := s.reads.push v }
+    let rt := o.memTainted s.g p (c.cd.size ty)
+    let reads := if v matches .flt .. || v matches .vec .. then s.reads.push v else s.reads
+    set { s with reads, readTainted := s.readTainted || rt }
     pure (v, {})
   st j line p _ ty v _ := do
     let s ← get
@@ -281,11 +293,12 @@ def nanTPort : Tensor.Port (NanTS τ) where
     let .ptr sp q := p | Tensor.fb s!"a tensor address at line {line}"
     let fk? := match v with | .flt fk _ => some fk | _ => none
     let isPriv := ot.g.pm.base ≤ q.alloc && q.alloc < ot.g.pm.base + Concrete.privMax
+    let g' := o.memMark s.g p (c.cd.size ty) (s.readTainted || hasUndef v)
     if isPriv then
       match c.ops.store ot.g.pm ty v (.ptr 0 q) none with
       | .ok pm =>
         set { s with ots := s.ots.insert j { ot with g := { ot.g with pm } },
-                     dstFk := s.dstFk <|> fk? }
+                     g := g', dstFk := s.dstFk <|> fk? }
       | .error f => Tensor.fb s!"a tensor access of thread memory at line {line}: {faultText f}"
     else
       if q.off < 0 then Tensor.fb s!"negative tensor offset at line {line}"
@@ -294,7 +307,7 @@ def nanTPort : Tensor.Port (NanTS τ) where
       | .ok bs =>
         let l : Loc := { alloc := q.alloc, off := q.off.toNat, space := if sp == 0 then 1 else sp }
         match Concrete.bytes.store s.mem l bs with
-        | .ok m => set { s with mem := m, dstFk := s.dstFk <|> fk? }
+        | .ok m => set { s with mem := m, g := g', dstFk := s.dstFk <|> fk? }
         | .error f => Tensor.fb s!"{faultText f} at line {line}"
   edge _ _ _ := pure ()
 
@@ -315,12 +328,15 @@ def nanTensorStep (st : St τ) (g : γ) (j : Nat) (s : OT τ) : Except String (O
   let call : Tensor.Call := {
     name, args := stp.vals, shs := stp.vals.map fun _ => {}, rty,
     lane := ctx.tidx % Tensor.SIMD, tidx := ctx.tidx, line := stp.ins.line }
-  let ts0 : NanTS τ := { ots := ({} : Std.HashMap Nat (OT τ)).insert j s, mem := st.mem }
-  match (Tensor.anyCall (nanTPort c) j call).run ts0 with
+  let ts0 : NanTS τ γ := {
+    ots := ({} : Std.HashMap Nat (OT τ)).insert j s, mem := st.mem, g,
+    readTainted := o.argsTainted g s.o stp }
+  match (Tensor.anyCall (nanTPort c o) j call).run ts0 with
   | .ok v? ts =>
     let ot1 := advanceTensor c (ts.ots.getD j s) (v?.map (·.1))
-    let stp' := { stp with ev := false, res := (v?.map (·.1)).getD unset }
-    let (g', oo) := o.step g ot1.o stp'
+    let stp' := { stp with ev := false, res := (v?.map (·.1)).getD unset,
+                           approx := stp.approx || ts.readTainted }
+    let (g', oo) := o.step ts.g ot1.o stp'
     pure ({ ot1 with o := oo }, { st with mem := ts.mem }, g')
   | .error (.fallback w) _ | .error (.stop w) _ => throw w
 
@@ -353,17 +369,23 @@ def nanTensorRun (st : St τ) (g : γ) : Except String (Option (St τ × γ)) :=
       let args := (ot.pending.map (·.vals)).getD #[]
       ls := ls.push { j, lane := ot.g.t.ctx.tidx % Tensor.SIMD, tidx := ot.g.t.ctx.tidx,
                       args, shs := args.map fun _ => {} }
+  let initTainted := ls.any fun l =>
+    match ots.get? l.j with
+    | some ot => match ot.pending with
+      | some stp => o.argsTainted g ot.o stp
+      | none => false
+    | none => false
   let nargs := (ls[0]?.map (·.args.size)).getD 0
-  let run : Tensor.TM (NanTS τ) (Array (Val × _root_.Float)) ←
+  let run : Tensor.TM (NanTS τ γ) (Array (Val × _root_.Float)) ←
     match Tensor.convRun? name nargs, Tensor.runSlots name nargs with
-    | some (ta, tw, td, coop), _ => pure (Tensor.runConvWithRef (nanTPort c) ta tw td coop site ls)
-    | none, some (ops, slots, v2) => pure (Tensor.runMatmulWithRef (nanTPort c) ops slots v2 site ls)
+    | some (ta, tw, td, coop), _ => pure (Tensor.runConvWithRef (nanTPort c o) ta tw td coop site ls)
+    | none, some (ops, slots, v2) => pure (Tensor.runMatmulWithRef (nanTPort c o) ops slots v2 site ls)
     | none, none => throw s!"tensor run {name}"
-  match run.run { ots, mem := st.mem } with
+  match run.run { ots, mem := st.mem, g, readTainted := initTainted } with
   | .error (.fallback w) _ | .error (.stop w) _ => throw w
   | .ok pairs ts =>
     let lead := ts.ots.getD j0 default
-    let (g', oo) := o.tensorResult g lead.o leadStep name ts.reads pairs ts.dstFk
+    let (g', oo) := o.tensorResult ts.g lead.o leadStep name ts.reads pairs ts.dstFk ts.readTainted
     let mut ths := st.ths
     for j in js do
       let ot := ts.ots.getD j default

@@ -355,6 +355,7 @@ def evalPackUnpack (name : String) (args : Array Val) (shs : Array Sh) : Option 
     let rm := rm64.toNat &&& 0xFF
     let sm := sm64.toNat &&& 0xFF
     if rm > 1 || sm > 1 then none
+    if (fmt == .e4m3 || fmt == .e2m1) && sm != 1 then none
     let f32s ← xs.mapM toF32?
     let sh := (shs.getD 0 {}).join ((shs.getD 1 {}).join (shs.getD 2 {}))
     let outBytes : Array Val := match fmt with

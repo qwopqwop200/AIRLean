@@ -169,11 +169,19 @@ def AOp.f (op : AOp) (w : Nat) (x y h : Int) : Int :=
 wrap upstream stays visible); a poison result is the IR's. -/
 def AOp.fx (op : AOp) (w : Nat) (x y h : Int) : Int :=
   match op with
-  | .udiv => if y = 0 then canonU w h else x / y
-  | .urem => if y = 0 then canonU w h else x % y
+  | .udiv =>
+    let a := if x < 0 then canonU w x else x
+    let b := if y < 0 then canonU w y else y
+    if b = 0 then canonU w h else a / b
+  | .urem =>
+    let a := if x < 0 then canonU w x else x
+    let b := if y < 0 then canonU w y else y
+    if b = 0 then canonU w h else a % b
   | .sdiv => if y = 0 then canonS w h else x.tdiv y
   | .srem => if y = 0 then canonS w h else x.tmod y
-  | .lshr => if 0 ≤ y ∧ y < w then x / 2 ^ y.toNat else canonU w h
+  | .lshr =>
+    let a := if x < 0 then canonU w x else x
+    if 0 ≤ y ∧ y < w then a / 2 ^ y.toNat else canonU w h
   | .ashr => if 0 ≤ y ∧ y < w then x / 2 ^ y.toNat else canonS w h
   | .shl => if 0 ≤ y ∧ y < w then x * 2 ^ y.toNat else canonU w h
   | .and =>

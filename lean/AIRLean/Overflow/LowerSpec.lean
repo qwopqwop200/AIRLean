@@ -209,15 +209,30 @@ theorem castRV_spec {op : CastOp} {dst : Ty} {m : Module} {ws wd : Nat} {x : Opn
       ← canonU_toInt, BitVec.toInt_signExtend_of_le hok.2]
   case trunc =>
     split
-    · next h1 =>
-      simp only [beq_iff_eq] at h1; subst h1
-      have h1 : (1#1 : BitVec 1) = BitVec.allOnes 1 := by decide
-      refine Spec.bind (anch_spec (op := .and) (b := .k 1) (xv := xv.setWidth 1) (yv := 1#1)
-        (v := xv.setWidth 1) hcur hx (show (Opnd.k 1).Below st.nregs from trivial)
-        (fun _ h => trunc_rep hok.2 h)
-        (fun _ _ => by simp [Rep, Opnd.ir, canonU, pw]) fun _ _ => by
-          simp only [AOp.Res]; rw [h1, BitVec.and_allOnes])
-        fun o st1 _ => Spec.ret fun s hp => ⟨o, rfl, hp⟩
+    · next hlt =>
+      have hmask_lt : 2 ^ wd - 1 < 2 ^ ws :=
+        Nat.lt_of_lt_of_le (Nat.sub_lt (Nat.two_pow_pos wd) (by decide))
+          (Nat.pow_le_pow_right (by decide) hok.2)
+      have hmask_val : (BitVec.ofNat ws (2 ^ wd - 1)).toNat = 2 ^ wd - 1 := by
+        rw [BitVec.toNat_ofNat, Nat.mod_eq_of_lt hmask_lt]
+      have hmask_rep : ∀ s, Rep ws s (.k (2 ^ wd - 1)) (BitVec.ofNat ws (2 ^ wd - 1)) := by
+        intro s
+        rw [Rep, Opnd.ir, hmask_val,
+          show (2 : Int) ^ wd - 1 = ((2 ^ wd - 1 : Nat) : Int) by
+            rw [Int.ofNat_sub (Nat.two_pow_pos wd)]; norm_cast,
+          canonU_natCast, Nat.mod_eq_of_lt hmask_lt]
+      refine Spec.bind (anch_spec (op := .and) (w := ws) (b := .k (2 ^ wd - 1))
+        (xv := xv) (yv := BitVec.ofNat ws (2 ^ wd - 1))
+        (v := xv &&& BitVec.ofNat ws (2 ^ wd - 1)) hcur hx
+        (show (Opnd.k (2 ^ wd - 1)).Below st.nregs from trivial)
+        (fun _ h => h) (fun s _ => hmask_rep s) fun _ _ => rfl)
+        fun o st1 _ => Spec.ret fun s hp => ⟨o, rfl, ?_⟩
+      have htr := trunc_rep hok.2 hp
+      have heq : (xv &&& BitVec.ofNat ws (2 ^ wd - 1)).setWidth wd = IntSpec.resize wd xv := by
+        apply BitVec.eq_of_toNat_eq
+        simp only [IntSpec.resize, BitVec.toNat_setWidth, BitVec.toNat_and, hmask_val,
+          Nat.and_two_pow_sub_one_eq_mod, Nat.mod_mod]
+      rwa [heq] at htr
     · exact Spec.ret fun s hp => ⟨x, rfl, trunc_rep hok.2 hp⟩
   case bitcast =>
     subst hok

@@ -310,7 +310,7 @@ theorem ni_join (S : Sem V B K F) (hS : SemOK S) (cls : K → Lvl) (hcls : ∀ k
     (hr : ∀ r, m.τ.reg r = .exact → m.c.s.reg r = s₂.reg r)
     (hm : ∀ α o, m.τ.mem α o = .exact → m.c.s.mem α o = s₂.mem α o)
     (hroot : RootInv S P T s₂) {r₂ : Res V B F} (h₂ : Reach S P orc₂ ⟨m.c.b, m.c.i, s₂⟩ r₂) :
-    r₂ = .fault b i f ∨ ∃ b' i' g, r₂ = .fault b' i' g :=
+    SameOrEarlierFault S (joinMon S cls) P T orc₁ m b i f r₂ :=
   ni (joinView S hS cls hcls) hS hR hC h₁ hpc ⟨hr, hm⟩ hroot h₂
 
 end Join

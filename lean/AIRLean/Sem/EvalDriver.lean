@@ -1429,7 +1429,7 @@ def FGrid.finishStuck (g : FGrid) (p : FParked) : Except String FGrid :=
     | .spin _ _ _ s => Finder.lazyNext
       { s with g := { s.g with spinOff := true, stepCap := some (s.g.t.steps + GroupEval.spinBudget) } }
     | y => y
-  FGrid.run cfg tgAllocs { g with r := g.r.unpark p.part } p.idx p.lin
+  FGrid.run cfg tgAllocs { g with r := g.r.unpark p.part, parked := g.parked.filter (·.idx != p.idx) } p.idx p.lin
     { p.st with mem := restore g.m p.tgMem, ths, cur := 0 } spins
 
 end

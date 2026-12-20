@@ -678,7 +678,13 @@ def call (j : Nat) (c : Call) : TProg (Option (Val × Sh)) := do
     let sh := comb (comb desc.sh S[2]!) (if n == 4 then S[3]! else {})
     if plane == 0 then
       let st := desc.strides.getD dim 0
-      let outVal := if isBytes then st * (desc.dt.size : Int) else st
+      let outVal ← if isBytes then
+        let totalBits := st * (desc.dt.bits : Int)
+        if totalBits % 8 != 0 then
+          stp s!"get_stride_bytes of sub-byte tensor with non-byte-aligned bit stride {totalBits} (line {line})"
+        pure (totalBits / 8)
+      else
+        pure st
       return some (← intRes c.rty outVal, sh)
     else if plane == 1 then
       if !desc.isMultiplane then stp s!"get_stride of scale plane on single-plane tensor (line {line})"

@@ -45,8 +45,28 @@ def equivLocs (isTg : Loc → Bool) (res1 res2 : GRes) : Array Loc :=
   let s2 := res2.mem.toList.foldl (fun acc (l, _) => step acc l) s1
   s2.1
 
+/-- Check that two contexts share the same allocation layout: threadgroup allocations,
+buffer-to-allocation bindings, and fixed/global allocation contents. -/
+def equivLayoutOK (c1 c2 : Ctx) : Bool :=
+  c1.setup.tgAllocs == c2.setup.tgAllocs &&
+  c1.setup.bufAt.size == c2.setup.bufAt.size &&
+  (List.range c1.setup.bufAt.size).all (fun i =>
+    let (b1, as1, al1) := c1.setup.bufAt[i]!
+    let (b2, as2, al2) := c2.setup.bufAt[i]!
+    b1.name == b2.name && b1.slot == b2.slot && b1.count == b2.count && b1.ty == b2.ty &&
+      b1.fixed.isSome == b2.fixed.isSome && as1 == as2 && al1 == al2) &&
+  c1.setup.mem.allocs.size == c2.setup.mem.allocs.size &&
+  (List.range c1.setup.mem.allocs.size).all fun i =>
+    let a1 := c1.setup.mem.allocs[i]!
+    let a2 := c2.setup.mem.allocs[i]!
+    a1.kind == a2.kind && a1.as == a2.as && a1.live == a2.live &&
+      a1.data.size == a2.data.size && a1.data.data == a2.data.data &&
+      a1.state.data == a2.state.data
+
 /-- Build the symbolic equivalence problem for two kernels sharing the same launch inputs. -/
 def symEquivM (c1 c2 : Ctx) : DM EquivSym := do
+  unless equivLayoutOK c1 c2 do
+    throw "kernels have incompatible memory layouts (globals, threadgroup memory, or buffer bindings differ)"
   let (reqs, nReq, _) ← specPart c1
   let specDag ← get
   let res1 ← symLaunch c1

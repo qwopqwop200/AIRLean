@@ -177,6 +177,9 @@ private theorem symEquiv_parts {c1 c2 : Ctx} {s : EquivSym} (hs : symEquiv c1 c2
   · rename_i s0 d h
     cases hs
     unfold symEquivM at h
+    split at h
+    rotate_left
+    · obtain ⟨_, _, hthrow, -⟩ := dm_bind_ok h; exact (throw_ok hthrow).elim
     obtain ⟨⟨reqs, nReq, ens0⟩, d0, h0, k1⟩ := dm_bind_ok h
     dsimp only at k1
     obtain ⟨sd, d0', hg, k2⟩ := dm_bind_ok k1

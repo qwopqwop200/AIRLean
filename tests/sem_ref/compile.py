@@ -210,8 +210,13 @@ def rcp_division(op, flags, kind) -> bool:
 
 
 def inexact_reciprocal(y) -> bool:
-    """y is finite, non-zero and not a power of two: 1 / y is not exact."""
-    return y.__class__ is float and 0.0 != y and not math.isinf(y) and math.frexp(abs(y))[0] != 0.5
+    """y is finite, non-zero and not a representable-reciprocal half power of two."""
+    return (
+        y.__class__ is float
+        and 0.0 != y
+        and not math.isinf(y)
+        and (math.frexp(abs(y))[0] != 0.5 or abs(y) < 2.0**-15)
+    )
 
 
 def _ftz_needed(M, kind):

@@ -233,16 +233,19 @@ def kDot (r : Req) (f : Fmt) (dk : DotKind) : M Model := do
   let b ← r.nums "b"
   if a.size ≠ b.size then throw "a and b differ in length"
   let K := a.size
-  let (xs, ys, mo) ← if dk == .masked then do
+  let (xs, ys, mo, fs) ← if dk == .masked then do
       let ml ← r.nums "ml"
       let mr ← r.nums "mr"
       if ml.size ≠ K ∨ mr.size ≠ K then throw "mask lengths differ"
-      pure ((a.zip ml).map (fun p => p.1 * p.2), (b.zip mr).map (fun p => p.1 * p.2), ← r.num "mo")
-    else pure (a, b, (1 : Rat))
+      let xs := (a.zip ml).map (fun p => p.1 * p.2)
+      let ys := (b.zip mr).map (fun p => p.1 * p.2)
+      let fs := (Array.range K).map (fun k => [a[k]!, b[k]!, ml[k]!, mr[k]!, xs[k]!, ys[k]!])
+      pure (xs, ys, ← r.num "mo", fs)
+    else pure (a, b, (1 : Rat), (a.zip b).map (fun p => [p.1, p.2]))
   let pr := (xs.zip ys).map (fun p => p.1 * p.2)
   let s := rsum pr
   let A := asum pr
-  let fl := flushB f pr ((a.zip b).map (fun p => [p.1, p.2])) true
+  let fl := flushB f pr fs true
   let u := f.u
   let w := if dk == .masked then (1 + u) ^ 3 - 1 else u
   if f.mx ≤ (1 + ((K : Rat) - 1) * u) * (1 + w) * A then throw "a partial sum may overflow"
@@ -263,8 +266,12 @@ def kDot (r : Req) (f : Fmt) (dk : DotKind) : M Model := do
     let z := al * s + be * c
     -- not proved: the epilogue's underflow (up to eight roundings, each `f.mn` at most)
     return ptModel f z (addmmB K u A al be c (ab z) + ab al * fl * (1 + u) ^ 3
-      + (if f.ftz && f.sub c then ab be * ab c else 0) + 8 * (1 + u) ^ 4 * f.mn + f.tau)
-  | .masked => return ptModel f (mo * s) (maskedB K u (ab mo * A) + ab mo * fl + f.tau)
+      + (if f.ftz && f.sub al then (1 + u) ^ 3 * ab al * ab s else 0)
+      + (if f.ftz && (f.sub be || f.sub c) then (1 + u) ^ 3 * ab be * ab c else 0)
+      + 8 * (1 + u) ^ 4 * f.mn + f.tau)
+  | .masked =>
+    return ptModel f (mo * s) (maskedB K u (ab mo * A) + ab mo * fl * (1 + u) ^ 2
+      + (if f.ftz && f.sub mo then ab mo * ab s else 0) + f.tau)
   | .int8 => return ptModel f s ((K + 8) * u * A + 8 * f.ulp (ab s) + fl + f.tau)
 
 /-- Affine quantized matmul `Σ x_k (s_k q_k + z_k)` (fp formats: `s` the dequantized weight,

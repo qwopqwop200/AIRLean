@@ -187,6 +187,28 @@ def G.birth (g : G) (s : Step) (inst callee : String) (kind : Option FKind) (exa
                        callee, kind, operands := s.vals, result := s.res, exact, fast }
     { g with seen := g.seen.insert s.ins.line g.births.size, births := g.births.push b }
 
+/-- Whether AIR atomic `name` writes, whether it is a plain overwrite store, its target pointer
+operand, and accessed byte count (matching `GroupEval.atomicWrites` / `atomicY`). -/
+private def atomicMemInfo (g : G) (name : String) (rty : Ty) (vals : Array Val) :
+    Bool × Bool × Val × Nat :=
+  if GroupEval.isCoherentLoad name then
+    (false, false, vals.getD 0 default, g.size rty)
+  else if GroupEval.isCoherentStore name then
+    let n := ((vals[0]?.bind GroupEval.valTyOf).map g.size).getD 0
+    (true, true, vals.getD 1 default, n)
+  else
+    let parts := name.splitOn "."
+    let op := parts[3]?.getD ""
+    let tyS := parts.getLastD ""
+    let n := match GroupEval.fkindOf tyS, GroupEval.vecAtomicTy? tyS with
+      | some k, _ => k.bits / 8
+      | _, some (vn, .float k) => vn * (k.bits / 8)
+      | _, some (vn, .int w) => vn * (w / 8)
+      | _, _ =>
+        if tyS.startsWith "i" then ((tyS.drop 1).toString.toNat?.map (· / 8)).getD (g.size rty)
+        else g.size rty
+    (op != "load", op == "store", vals.getD 0 default, n)
+
 /-- The observer: which registers (per frame) are tainted, births and tainted bytes for the
 run. A collective's result is tainted when one of its simdgroup's lanes had a tainted operand
 at the same execution (the interpreter combines the lanes' taints; for a shuffle or a quad
@@ -195,6 +217,10 @@ def obs : Obs T G where
   init := {}
   full g := g.births.size ≥ maxBirths
   tgStart g := { g with mem := g.mem.filter fun a _ => !g.fresh a }
+  memTainted g p n := g.tainted p n
+  memMark g p n b := g.mark p n b
+  argsTainted g th s :=
+    (opnds s.ins.op).any (fun x => (th.fs.opnd? x).any g.isT) || s.vals.any hasUndef
   step g th s :=
     let fs := th.fs
     let ops := opnds s.ins.op
@@ -245,7 +271,19 @@ def obs : Obs T G where
       | .atomicrmw _ _ ty _ _ | .cmpxchg _ _ _ ty _ _ _ =>
         let g := if anyT then g.mark (v 0) (g.size ty) true else g
         (g, th, tag (anyT || g.tainted (v 0) (g.size ty)))
-      | .sync (.atomic _) rty _ _ => (g, th, tag (anyT || g.tainted (v 0) (g.size rty)))
+      | .sync (.atomic name) rty _ _ =>
+        let (writes, isPlainStore, ptr, n) := atomicMemInfo g name rty s.vals
+        let oldT := g.tainted ptr n
+        let inT := anyT || s.vals.any hasUndef
+        let g :=
+          if isPlainStore then g.mark ptr n inT
+          else if writes && inT then g.mark ptr n true
+          else g
+        let g :=
+          if (name.splitOn ".")[3]? == some "cmpxchg" && (inT || oldT) then
+            g.mark (v 1) n true
+          else g
+        (g, th, if isPlainStore then none else tag (anyT || oldT))
       | .sync (.simd _ _) _ _ _ =>
         let n := th.runs.getD s.ins.line 0
         let k := #[s.ctx.tg.x, s.ctx.tg.y, s.ctx.tg.z, s.ctx.tidx / max s.ctx.simdWidth 1,
@@ -270,11 +308,11 @@ def obs : Obs T G where
         else (g, th)
       else (g, th)
     | _ => (g, th)
-  tensorResult g th s name reads pairs dstFk :=
+  tensorResult g th s name reads pairs dstFk readTainted :=
     if reads.any nonfinite then (g, th)
     else match pairs.find? fun (v, _) => nonfinite v with
       | some (badV, _) =>
-        let g := g.birth { s with vals := reads.extract 0 4, res := badV } "call" name dstFk true
+        let g := g.birth { s with vals := reads.extract 0 4, res := badV } "call" name dstFk (!readTainted)
         (g, th)
       | none => (g, th)
 

@@ -113,7 +113,7 @@ def factFalse (d : Dispatch) (f : Json) : Option String := Id.run do
         if let some i := bufferOf alloc then
           let sizes : List (Option Int) := match d.buffer? (Int.ofNat i) with
             | some b => [some b.length, b.logicalLength, b.allocLength.map Int.ofNat,
-                         some ((b.allocLength.getD 0 : Int) - b.offset)]
+                         b.allocLength.map (fun a => (a : Int) - b.offset)]
             | none => []
           if !sizes.contains (some size) then
             return some s!"size {size} is not a size the recording gives buffer({i})"
@@ -217,6 +217,10 @@ def checkInput (r : Recording) (v2 : Bool) (x : Json) (b : Binding) : CheckM Uni
     unchecked s!"{w}: its bytes come from stage A's chained replay, which is not in the recording"
   | some (.str "unknown") =>
     if sha.isSome then unchecked "the certificate is malformed"
+    if b.data.isSome && b.valid then
+      unchecked s!"{w}: the certificate marks recorded snapshot bytes as unknown"
+    if v2 && b.before.isSome && b.valid then
+      unchecked s!"{w}: the certificate marks recorded pre-offset bytes as unknown"
   | some (.str k@"snapshot") | some (.str k@"window") =>
     let some data := b.data | unchecked s!"{w}: the recording holds no bytes for it"
     -- inexact bytes are what the interpreter read as unknown data (the replay varies them);
