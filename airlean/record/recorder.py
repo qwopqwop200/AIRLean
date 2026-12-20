@@ -318,16 +318,28 @@ RUNNING: set = set()        # process groups of the programs run_program is runn
 def _stop(p: subprocess.Popen) -> None:
     """SIGTERM to the program's process group, SIGKILL after GRACE_SECONDS (or at once on
     another interrupt), so its children end too."""
+    unsignalable = False
     for sig in (signal.SIGTERM, signal.SIGKILL):
         try:
             os.killpg(p.pid, sig)
         except ProcessLookupError:
             break
+        except PermissionError:
+            try:
+                p.send_signal(sig)
+            except ProcessLookupError:
+                break
+            except PermissionError:
+                unsignalable = True
+                break
         try:
             p.wait(GRACE_SECONDS)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             pass
-    p.wait()
+    try:
+        p.wait(GRACE_SECONDS if unsignalable else None)
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        pass
 
 
 def run_program(argv: list[str], *, env: dict | None = None, cwd: str | None = None,

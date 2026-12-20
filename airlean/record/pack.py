@@ -22,6 +22,8 @@ from airlean.errors import ToolError, UsageError
 from airlean.record.reader import (
     _RECORD,
     MAX_BLOB_RECORD_BYTES,
+    MAX_MANIFEST_DEPTH,
+    MAX_MANIFEST_NODES,
     _decompress_lz4_raw,
     _unshuffle4,
     file_sha256,
@@ -145,6 +147,58 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
                 )
             return kind, raw
 
+        def _reassemble(
+            bid: bytes,
+            *,
+            _depth: int = 0,
+            _visiting: set[bytes] | None = None,
+            _budget: list[int] | None = None,
+            _total: list[int] | None = None,
+        ) -> bytes | None:
+            if _depth > MAX_MANIFEST_DEPTH:
+                raise ToolError(f"{src}: manifest depth exceeds {MAX_MANIFEST_DEPTH}")
+            visiting = set() if _visiting is None else _visiting
+            if bid in visiting:
+                raise ToolError(f"{src}: cyclic blob manifest {bid.hex()}")
+            budget = [0] if _budget is None else _budget
+            budget[0] += 1
+            if budget[0] > MAX_MANIFEST_NODES:
+                raise ToolError(f"{src}: manifest traversal exceeds {MAX_MANIFEST_NODES} nodes")
+            total = [0] if _total is None else _total
+            dec = _decode(bid)
+            if dec is None:
+                return None
+            rec_kind, raw = dec
+            if rec_kind == 0:
+                total[0] += len(raw)
+                if total[0] > max_record_bytes:
+                    raise ToolError(
+                        f"{src}: reassembled blob {bid.hex()} size {total[0]} exceeds cap of {max_record_bytes}"
+                    )
+                return raw
+            if len(raw) % 16 != 0:
+                return None
+            visiting.add(bid)
+            try:
+                parts: list[bytes] = []
+                for i in range(0, len(raw), 16):
+                    cid = raw[i:i + 16]
+                    if cid not in keep:
+                        work.append(cid)
+                    part = _reassemble(
+                        cid,
+                        _depth=_depth + 1,
+                        _visiting=visiting,
+                        _budget=budget,
+                        _total=total,
+                    )
+                    if part is None:
+                        return None
+                    parts.append(part)
+                return b"".join(parts)
+            finally:
+                visiting.discard(bid)
+
         keep: set[bytes] = set()
         work = list(initial_keep)
         while work:
@@ -162,12 +216,12 @@ def _prune_blobs(src: Path, dst: Path, initial_keep: set[bytes], linked_ids: set
                         if cid not in keep:
                             work.append(cid)
             if bid in linked_ids:
-                dec = _decode(bid)
-                if dec is not None:
+                payload = _reassemble(bid)
+                if payload is not None:
                     try:
                         extra_refs: set[bytes] = set()
                         extra_linked: set[bytes] = set()
-                        _scan_blob_refs(json.loads(dec[1].decode("utf-8")), extra_refs, extra_linked)
+                        _scan_blob_refs(json.loads(payload.decode("utf-8")), extra_refs, extra_linked)
                         linked_ids.update(extra_linked)
                         for cid in extra_refs:
                             if cid not in keep:
@@ -301,7 +355,14 @@ def _bundle_library(
 
 def _redact_mark_label(label: str) -> str:
     """Redact host paths embedded inside structured recorder marks (`airlean:at `, etc.)."""
-    for prefix in ("airlean:at ", "airlean:at:", "airlean:kernel:", "airlean:kcall ", "airlean:opdiff "):
+    for prefix in (
+        "airlean:at ",
+        "airlean:at:",
+        "airlean:kernel ",
+        "airlean:kernel:",
+        "airlean:kcall ",
+        "airlean:opdiff ",
+    ):
         if label.startswith(prefix):
             try:
                 obj = json.loads(label[len(prefix):])
@@ -315,6 +376,46 @@ def _redact_mark_label(label: str) -> str:
                         obj[k] = _safe_basename(obj[k])
                 return prefix + json.dumps(obj, separators=(",", ":"))
     return _HOME_OR_ABS.sub("<redacted>", label)
+
+
+def _redact_library_entries(
+    entries: list[Any],
+    rec_parent: Path,
+    libs_dir: Path,
+    bundled: dict[str, tuple[str, int, str]],
+) -> list[Any]:
+    out = []
+    for item in entries:
+        if isinstance(item, str):
+            out.append(_bundle_library(item, rec_parent, libs_dir, bundled))
+        elif isinstance(item, dict):
+            ni = dict(item)
+            for pk in ("path", "library_path"):
+                if isinstance(ni.get(pk), str) and ni[pk]:
+                    ni[pk] = _bundle_library(ni[pk], rec_parent, libs_dir, bundled)
+            for img_key in ("caller_image", "loader_image"):
+                if ni.get(img_key):
+                    ni[img_key] = _redact_path_or_list(ni[img_key])
+            if isinstance(ni.get("compile_options"), dict):
+                ni["compile_options"] = _redact_compile_options(
+                    ni["compile_options"], rec_parent, libs_dir, bundled
+                )
+            out.append(ni)
+        else:
+            out.append(item)
+    return out
+
+
+def _redact_compile_options(
+    co: dict[str, Any],
+    rec_parent: Path,
+    libs_dir: Path,
+    bundled: dict[str, tuple[str, int, str]],
+) -> dict[str, Any]:
+    nco = dict(co)
+    if isinstance(nco.get("libraries"), list):
+        nco["libraries"] = _redact_library_entries(nco["libraries"], rec_parent, libs_dir, bundled)
+    return nco
 
 
 def _redact_dispatch_obj(
@@ -354,13 +455,13 @@ def _redact_dispatch_obj(
             new_lf.append(nfn)
         out["linked_functions"] = new_lf
     if isinstance(out.get("compile_options"), dict):
-        co = dict(out["compile_options"])
-        if isinstance(co.get("libraries"), list):
-            co["libraries"] = [
-                _bundle_library(x, rec_parent, libs_dir, bundled) if isinstance(x, str) else x
-                for x in co["libraries"]
-            ]
-        out["compile_options"] = _redact_tree(co)
+        out["compile_options"] = _redact_tree(
+            _redact_compile_options(out["compile_options"], rec_parent, libs_dir, bundled)
+        )
+    if isinstance(out.get("preloaded_libraries"), list):
+        out["preloaded_libraries"] = _redact_library_entries(
+            out["preloaded_libraries"], rec_parent, libs_dir, bundled
+        )
     if isinstance(out.get("source"), str) and out["source"]:
         out["source"] = _redact_embedded_paths(out["source"])
 
@@ -418,22 +519,9 @@ def _redact_meta_obj(
         if isinstance(out.get("cwd"), str):
             out["cwd"] = "<redacted>"
         if isinstance(out.get("preloaded_libraries"), list):
-            new_pre = []
-            for item in out["preloaded_libraries"]:
-                if isinstance(item, str):
-                    new_pre.append(_bundle_library(item, rec_parent, libs_dir, bundled))
-                elif isinstance(item, dict):
-                    ni = dict(item)
-                    for pk in ("path", "library_path"):
-                        if isinstance(ni.get(pk), str) and ni[pk]:
-                            ni[pk] = _bundle_library(ni[pk], rec_parent, libs_dir, bundled)
-                    for img_key in ("caller_image", "loader_image"):
-                        if ni.get(img_key):
-                            ni[img_key] = _redact_path_or_list(ni[img_key])
-                    new_pre.append(ni)
-                else:
-                    new_pre.append(item)
-            out["preloaded_libraries"] = new_pre
+            out["preloaded_libraries"] = _redact_library_entries(
+                out["preloaded_libraries"], rec_parent, libs_dir, bundled
+            )
         env = out.get("env")
         if isinstance(env, dict):
             nenv = dict(env)
@@ -726,6 +814,29 @@ def unpack_recording(
             tmp_path.unlink(missing_ok=True)
             raise
 
+    def _materialize_library_entries(entries: list[Any]) -> list[Any]:
+        out = []
+        for item in entries:
+            if isinstance(item, str):
+                out.append(_materialize(item))
+            elif isinstance(item, dict):
+                ni = dict(item)
+                for pk in ("path", "library_path"):
+                    if isinstance(ni.get(pk), str):
+                        ni[pk] = _materialize(ni[pk])
+                if isinstance(ni.get("compile_options"), dict):
+                    nco = dict(ni["compile_options"])
+                    _materialize_compile_options(nco)
+                    ni["compile_options"] = nco
+                out.append(ni)
+            else:
+                out.append(item)
+        return out
+
+    def _materialize_compile_options(co: dict[str, Any]) -> None:
+        if isinstance(co.get("libraries"), list):
+            co["libraries"] = _materialize_library_entries(co["libraries"])
+
     def _transform_rec(obj: dict[str, Any]) -> None:
         if isinstance(obj.get("library_path"), str):
             obj["library_path"] = _materialize(obj["library_path"])
@@ -737,6 +848,10 @@ def unpack_recording(
             for fn in obj["linked_functions"]:
                 if isinstance(fn, dict) and isinstance(fn.get("library_path"), str):
                     fn["library_path"] = _materialize(fn["library_path"])
+        if isinstance(obj.get("compile_options"), dict):
+            _materialize_compile_options(obj["compile_options"])
+        if isinstance(obj.get("preloaded_libraries"), list):
+            obj["preloaded_libraries"] = _materialize_library_entries(obj["preloaded_libraries"])
 
     _rewrite_jsonl(rec, _transform_rec)
 
@@ -748,19 +863,7 @@ def unpack_recording(
             elif obj.get("phase") == "build-failed" and isinstance(obj.get("library_path"), str):
                 obj["library_path"] = _materialize(obj["library_path"])
             elif obj.get("phase") == "start" and isinstance(obj.get("preloaded_libraries"), list):
-                new_pre = []
-                for item in obj["preloaded_libraries"]:
-                    if isinstance(item, str):
-                        new_pre.append(_materialize(item))
-                    elif isinstance(item, dict):
-                        ni = dict(item)
-                        for pk in ("path", "library_path"):
-                            if isinstance(ni.get(pk), str):
-                                ni[pk] = _materialize(ni[pk])
-                        new_pre.append(ni)
-                    else:
-                        new_pre.append(item)
-                obj["preloaded_libraries"] = new_pre
+                obj["preloaded_libraries"] = _materialize_library_entries(obj["preloaded_libraries"])
 
         _rewrite_jsonl(meta, _transform_meta)
 

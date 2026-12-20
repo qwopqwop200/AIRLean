@@ -509,7 +509,7 @@ def validate(rec: str | Path) -> Report:
         raise ToolError(f"no recording at {rec}")
     r, torn = Report(), []
     try:
-        _, starts, checked, invalid, *_ = _read_meta(rec, r.notes)
+        _, starts, checked, invalid, _, _, _, _, commit_recheck, cb_checked = _read_meta(rec, r.notes)
     except ToolError as e:
         r.add(str(e))
         return r
@@ -551,15 +551,30 @@ def validate(rec: str | Path) -> Report:
         origins[k] = _Origin(origin if isinstance(origin, str) else "")
         r.images[k[:2]] += 1
         r.kernels[str(o.get("kernel"))[:200]] += 1
-        whys = validity_reasons((k.pid, k.epoch), k.seq, [b[0] for b in bindings], "fmt" in o,
-                                starts, checked, invalid)
+        image = (k.pid, k.epoch)
+        cb = o.get("command_buffer", 0)
+        uncommitted = (
+            image in commit_recheck
+            and _count(cb)
+            and cb != 0
+            and (*image, cb) not in cb_checked
+        )
+        icb_changed = image in checked and (*image, k.seq, "*icb*") in invalid
+        if uncommitted:
+            whys = ["uncommitted command buffer"] * len(bindings)
+        elif icb_changed:
+            whys = ["changed before commit"] * len(bindings)
+        else:
+            whys = validity_reasons(image, k.seq, [b[0] for b in bindings], "fmt" in o,
+                                    starts, checked, invalid)
         copies = gpu.get(k, [])
         for bid, _, _, _, _, _, alloc, _ in bindings:
             for b, s, n, _ in copies:
                 if b == bid and alloc is not None and s + n > alloc:
                     r.add(f"{where}: its GPU snapshot of {bid} ends at {s + n}, beyond alloc_length {alloc}")
+        gpu_ok = image in checked and not uncommitted and not icb_changed
         for (bid, idx, ln, nd, valid, off, _, snap), why in zip(bindings, whys):
-            g = _gpu_bytes(copies, bid, off) if snap and (k.pid, k.epoch) in checked else None
+            g = _gpu_bytes(copies, bid, off) if snap and gpu_ok else None
             r.validity[provenance(nd, ln, valid, why, g)] += 1
             if after:
                 lengths[(*k, idx)] = ln

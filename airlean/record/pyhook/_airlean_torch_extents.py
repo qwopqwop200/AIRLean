@@ -489,10 +489,16 @@ def _wrap_compile_shader(torch) -> None:
         lib = compile_shader(*args, **kwargs)
         try:
             if isinstance(source, str) and source:
-                if len(source) <= _MAX_SOURCE_BYTES:
-                    _shader_lib_src[lib] = source
-                else:
-                    _shader_lib_src[lib] = source[:_PREFIX_BYTES]
+                src_trunc = len(source) > _MAX_SOURCE_BYTES
+                _shader_lib_src[lib] = {
+                    "source": source[:_PREFIX_BYTES] if src_trunc else source,
+                    "truncated": src_trunc,
+                    "source_sha256": (
+                        hashlib.sha256(source.encode("utf-8", errors="replace")).hexdigest()
+                        if src_trunc else None
+                    ),
+                    "source_len": len(source),
+                }
         except Exception:  # noqa: BLE001
             pass
         return lib
@@ -542,7 +548,17 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                         _emit_views(mark, s0, s1, arg_views, dup_ptrs)
                     kinfo = _shader_kern_info.get(self)
                     if kinfo is not None and mark is not None:
-                        kname, ksrc = kinfo
+                        kname, ksrc_meta = kinfo
+                        if isinstance(ksrc_meta, dict):
+                            ksrc = ksrc_meta.get("source")
+                            k_trunc = bool(ksrc_meta.get("truncated"))
+                            k_sha = ksrc_meta.get("source_sha256")
+                            k_len = ksrc_meta.get("source_len")
+                        else:
+                            ksrc = ksrc_meta
+                            k_trunc = False
+                            k_sha = None
+                            k_len = len(ksrc) if isinstance(ksrc, str) else 0
                         kpayload = {
                             "api": "compile_shader",
                             "name": kname,
@@ -552,14 +568,20 @@ def _wrap_shader_kernels(torch, push, pop, seq, mark, site) -> None:
                             "lazy": False,
                             **({"concurrent": True} if overlapped else {}),
                         }
+                        if k_trunc:
+                            kpayload["truncated"] = True
+                            if k_sha:
+                                kpayload["source_sha256"] = k_sha
+                            if k_len is not None:
+                                kpayload["source_len"] = k_len
                         krec = json.dumps(kpayload, separators=(",", ":"))
                         if len("airlean:kcall ") + len(krec) > _MAX_MARK_STR and isinstance(ksrc, str):
                             kpayload["source"] = ksrc[:_PREFIX_BYTES]
                             kpayload["truncated"] = True
-                            kpayload["source_sha256"] = hashlib.sha256(
+                            kpayload["source_sha256"] = k_sha or hashlib.sha256(
                                 ksrc.encode("utf-8", errors="replace")
                             ).hexdigest()
-                            kpayload["source_len"] = len(ksrc)
+                            kpayload["source_len"] = k_len or len(ksrc)
                             krec = json.dumps(kpayload, separators=(",", ":"))
                         mark(b"airlean:kcall " + krec.encode())
             except Exception:  # noqa: BLE001

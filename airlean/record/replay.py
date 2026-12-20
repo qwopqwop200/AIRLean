@@ -104,7 +104,8 @@ def replay_and_compare(dispatches: list[Dispatch], after: dict, *, chain: bool =
                 state[key] = st
             if not st.write(b.offset, r.buffers_out[b.index]):
                 del state[key]
-            elif new and b.data_before is not None and b.data_valid:   # bytes below the offset
+            elif (new and b.offset > 0 and b.data_before is not None
+                  and len(b.data_before) == b.offset and b.data_valid):   # bytes below the offset
                 st.write(0, b.data_before)
         exp = oracle.get(d.key(), {})
         if not exp:
