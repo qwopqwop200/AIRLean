@@ -393,10 +393,42 @@ theorem checkGoalArg_holds {d : Dag} {g : Arg} {proof : Array Std.Tactic.BVDecid
       simp only [prune, hg, renum, Arg.imm.injEq] at hv
       subst hv
       exact (holds_imm _ _).mpr (by simpa using hgoal)
-  · have hall := Prog.holds_of_check_divFacts p hpwf proof hgoal
-    rw [← hp1] at hall hpwf
-    exact prune_sound d.nodes g V (wfB_before hwf) (prune_goal_before hpwf)
-      (fun k hk => (hV k hk).1) (fun k hk hv => (hV k hk).2.1 hv) hall
+  · split at hgoal
+    · rename_i v hrep
+      split at hgoal
+      · obtain ⟨hw, hh⟩ := p.holds_of_withDivFacts hpwf
+        have hall : ∀ env, p.holds env := fun env =>
+          hh env (holds_of_simp_imm p.withDivFacts hw hrep hgoal env)
+        rw [← hp1] at hall hpwf
+        exact prune_sound d.nodes g V (wfB_before hwf) (prune_goal_before hpwf)
+          (fun k hk => (hV k hk).1) (fun k hk hv => (hV k hk).2.1 hv) hall
+      · have hall := Prog.holds_of_check_divFacts p hpwf proof hgoal
+        rw [← hp1] at hall hpwf
+        exact prune_sound d.nodes g V (wfB_before hwf) (prune_goal_before hpwf)
+          (fun k hk => (hV k hk).1) (fun k hk hv => (hV k hk).2.1 hv) hall
+    · have hall := Prog.holds_of_check_divFacts p hpwf proof hgoal
+      rw [← hp1] at hall hpwf
+      exact prune_sound d.nodes g V (wfB_before hwf) (prune_goal_before hpwf)
+        (fun k hk => (hV k hk).1) (fun k hk hv => (hV k hk).2.1 hv) hall
+
+/-- Checking `proveHeaderOK` once and `checkGoalArg` once is equivalent to `proveOKSym`. -/
+theorem proveOKSym_of_parts {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}
+    (hh : proveHeaderOK s = true) (hg : checkGoalArg s.dag.nodes s.goal proof = true) :
+    proveOKSym s proof = true := by
+  unfold proveHeaderOK at hh
+  unfold proveOKSym proveOKCore
+  simp only [Bool.and_eq_true] at hh ⊢
+  exact ⟨⟨hh.1, hg⟩, hh.2⟩
+
+/-- Checking `proveHeaderOK` once and each slice's `checkGoalArg` once is equivalent to `proveOKSliced`. -/
+theorem proveOKSliced_of_parts {s : Sym} {proofs : Array (Array Std.Tactic.BVDecide.LRAT.IntAction)}
+    (hh : proveHeaderOK s = true) (hsz : proofs.size = s.sliceGoals.size)
+    (hg : ∀ k < s.sliceGoals.size, checkGoalArg s.dag.nodes s.sliceGoals[k]! proofs[k]! = true) :
+    proveOKSliced s proofs = true := by
+  unfold proveHeaderOK at hh
+  unfold proveOKSliced proveOKSlicedCore
+  simp only [Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range] at hh ⊢
+  exact ⟨⟨⟨hh.1, hsz⟩, hg⟩, hh.2⟩
 
 /-- The check behind `proved` makes the goal true under consistent node values. -/
 theorem goal_holds {s : Sym} {proof : Array Std.Tactic.BVDecide.LRAT.IntAction}

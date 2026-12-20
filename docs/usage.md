@@ -1523,6 +1523,7 @@ recorder as it is), *overwritten* (yours has no effect there), *not used* (other
 | `AIRLEAN_NO_GPU` | Any non-empty value turns stage A off, as `--no-gpu` does; the coverage block says why | used |
 | `AIRLEAN_NO_HOST_TABLES` | Any non-empty value disables this host GPU's measured math and fast-division reciprocal tables (`mathtab`/`rcp`); set automatically by `analyze.run_pipeline` when analysing a recording captured on a different chip or OS build | used |
 | `AIRLEAN_CADICAL` | Optional path to the `cadical` SAT solver executable used by Stage C (`--symbolic`) and `airlean prove` (overrides bundled/toolchain lookup) | used |
+| `AIRLEAN_PROVE_NO_CACHE` | When set to any non-empty value, disables the local untrusted LRAT proof cache (`out/cache/prove_lrat/`) for `airlean prove` (equivalent to `--no-cache`) | used |
 | `ELAN_HOME` | Standard `elan` root directory (default `~/.elan`), consulted by `airlean/lean/exe.py` when locating `cadical` in the pinned Lean toolchain | used |
 | `AIRLEAN_MEM_BUDGET_MB` | Memory budget in MiB for concurrent stage B workers (default: dynamic up to 50% of physical RAM, bounded by 75% of live available RAM, floor `min(25% physical, 2 GiB)`, fallback 8 GiB); caps worker concurrency on large-buffer launches | used |
 | `NO_COLOR` | Any non-empty value disables terminal ANSI escape sequences (e.g. progress line erasure on stderr) | used |

@@ -23,6 +23,7 @@ Layout (see docs/usage.md, "Output directory"):
         gpu/          assembled .metallib files, GPU-runner scratch
         compile/ jit/ metallib_ll/ air_index/   compiler and parser caches
         results/      per-launch analysis results (airlean.engine.cache)
+        prove_lrat/   untrusted LRAT slice proof cache for `airlean prove` (always re-checked by Lean)
     out/results/      findings JSONL, reports, fuzzer summaries and repro scripts (small; keep)
         suite/ regress/ fuzz/ fuzzsan/ upstream/
     out/venvs/        extra interpreters (other library versions); never touched by `clean`.
@@ -163,7 +164,7 @@ CACHE_MAX_GB = 5.0
 #: the caches trim_cache may empty, each rebuilt on demand; not air/ (`airlean setup
 #: --mlx-air` builds it), record/ (the recorder) or coverage/
 EVICTABLE = ("compile", "jit", "metallib_ll", "air_index", "gpu", "results",
-             "linked", "dylib", "kernel_metallib")
+             "linked", "dylib", "kernel_metallib", "prove_lrat")
 TRIM_EVERY = 86400      # seconds between two trims (stamp file out/cache/.trimmed)
 MIN_AGE = 3600          # a file used more recently than this stays: another run may need it
 

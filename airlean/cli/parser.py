@@ -796,6 +796,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="force per-goal sliced solving (and sliced certificate layout with --cert)")
     pv.add_argument("--no-slice", action="store_true",
                     help="disable per-goal slicing and solve as one monolithic SAT formula")
+    pv.add_argument("--no-cache", action="store_true",
+                    help="disable the local untrusted LRAT proof cache (always re-runs CaDiCaL)")
     pv.add_argument("--cert", metavar="DIR",
                     help="save the checked certificate (DIR/formula.cnf, proof.lrat, manifest.json)")
     pv.add_argument("--check-cert", metavar="DIR", help="check a saved certificate instead of solving")

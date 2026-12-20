@@ -171,7 +171,8 @@ def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
 def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           cert: str | None = None, check_cert: str | None = None,
           defines: Sequence[str] | None = None, fcs: Sequence[str] | None = None,
-          jobs: int | None = None, slice_goals: bool | None = None) -> dict:
+          jobs: int | None = None, slice_goals: bool | None = None,
+          use_cache: bool = True, cache_dir: str | Path | None = None) -> dict:
     """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file."""
     exe = require()
     src_path = Path(source)
@@ -196,6 +197,11 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
         args += ["--cert", str(cert)]
     if check_cert:
         args += ["--check-cert", str(check_cert)]
+    elif use_cache and not os.environ.get("AIRLEAN_PROVE_NO_CACHE"):
+        from airlean import paths
+        cdir = Path(cache_dir) if cache_dir is not None else paths.cache("prove_lrat")
+        cdir.mkdir(parents=True, exist_ok=True)
+        args += ["--cache-dir", str(cdir)]
     from airlean.engine import sandbox
     wall = max(int(timeout) * 4 + 30, 60)
     try:
@@ -281,6 +287,8 @@ def render(source, spec, r: dict) -> str:
     if st == "proved":
         c = r.get("certificate")
         lines.append(f"  certificate: {c}" if c else "  certificate: checked, not saved (--cert DIR)")
+        if r.get("vacuous"):
+            lines.append(f"  WARNING: {r.get('warning', 'precondition (requires) is unsatisfiable; proof is vacuous')}")
     cex = r.get("counterexample")
     if cex:
         if cex["kind"] == "fault":
@@ -310,7 +318,8 @@ def cmd_prove(a) -> int:
     slice_goals = True if getattr(a, "slice", False) else (False if getattr(a, "no_slice", False) else None)
     r = prove(a.source, a.spec, timeout=a.timeout, samples=a.samples, seed=a.seed, cert=a.cert,
               check_cert=a.check_cert, defines=getattr(a, "defines", None),
-              fcs=getattr(a, "fcs", None), jobs=getattr(a, "jobs", 4), slice_goals=slice_goals)
+              fcs=getattr(a, "fcs", None), jobs=getattr(a, "jobs", 4), slice_goals=slice_goals,
+              use_cache=not getattr(a, "no_cache", False))
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":

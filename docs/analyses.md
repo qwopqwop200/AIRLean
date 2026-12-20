@@ -329,6 +329,7 @@ gave an answer AIRLean cannot read. Compiling a `.metal` file needs the Metal to
 | `--fc INDEX=TYPE:VALUE` | Function constant value for `[[function_constant(INDEX)]]` (repeatable, same syntax as `airlean kernel --fc`, e.g. `--fc 0=bool:true --fc 1=uint32:4`) |
 | `--jobs N` | Parallel CaDiCaL workers when slicing multi-goal proofs (default 4) |
 | `--slice` / `--no-slice` | Force or disable per-goal parallel CaDiCaL slicing (default: enabled for multi-goal proofs unless `--cert`/`--check-cert` is used without `--slice`) |
+| `--no-cache` | Disable the local untrusted LRAT slice proof cache under `out/cache/prove_lrat/` (cache hits still always re-run Lean's verified `LRAT.check`) |
 | `--cert DIR` | Save `manifest.json` (SHA-256-bound) plus, for non-trivial proofs, the CNF(s) and checked LRAT proof(s) (`formula.cnf` + `proof.lrat`, or `slices/<i>.{cnf,lrat}` with `--slice`; trivial goals write `manifest.json` with `mode: "trivial"` and no CNF/LRAT files) |
 | `--check-cert DIR` | Verify `manifest.json` against the current source, compiled AIR, spec, `-D` defines, `--fc` constants, and compile options, then re-derive the formula(s) and check the saved LRAT proof(s) with Lean's verified LRAT checker: `PROVED` when all accept, else `UNKNOWN` |
 | `--gpu` | Replay a `REFUTED` answer's inputs on the GPU (see the table above) |
