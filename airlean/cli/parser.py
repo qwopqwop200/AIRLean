@@ -792,8 +792,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="preprocessor macro for compiling .metal (repeatable)")
     pv.add_argument("--fc", action="append", dest="fcs", default=[], metavar="INDEX=TYPE:VAL",
                     help="Metal function constant value, e.g. 0=bool:true or 1=uint32:16 (repeatable)")
-    pv.add_argument("--jobs", type=int, default=4, metavar="N",
-                    help="parallel CaDiCaL workers for sliced goals (default 4)")
+    pv.add_argument("--jobs", type=int, default=None, metavar="N",
+                    help="parallel CaDiCaL workers for sliced goals (default: min(4, CPU count))")
     pv.add_argument("--slice", action="store_true",
                     help="force per-goal sliced solving (and sliced certificate layout with --cert)")
     pv.add_argument("--no-slice", action="store_true",

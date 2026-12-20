@@ -64,7 +64,7 @@ class SymSpec:
     sym maps a name to one of
         ("bytes", index, byte_offset, bits)  an integer field of setBytes(index)
         ("buffer_length", index)             BufferBinding.length of buffer(index) in bytes
-        ("tgmem", index)                     threadgroup_memory[index] length in bytes
+        ("tgmem", index)                     threadgroup_memory[index] length in bytes (alias: "threadgroup_memory")
         ("grid", axis)                       Dispatch.grid[axis]
         ("tptg", axis)                       Dispatch.threads_per_threadgroup[axis]
     Every variable is a 64-bit bit-vector (bv.py; so preconditions can be written without
@@ -296,7 +296,7 @@ def check_symbolic_sizes(ll, d, sym: dict, pre, *, budget_s=120, unroll=64,
     with bv.fresh_context():
         V = {n: bv.BitVec(n, 64) for n in sym}
         p = pre(V) if pre is not None else None
-        qnames: dict[str, bv.Term] = {}
+        qnames: dict[str, bv.T] = {}
         text = bv.to_query([p], names=qnames) if p is not None else None
         id_to_qname = {t.id: qn for qn, t in qnames.items()}
         used = set(qnames)
@@ -333,7 +333,7 @@ def symbolic_stage(dispatches, index=None, *, budget_s=30, unroll=64, progress=N
     """Pipeline stage: all-threads symbolic check of every distinct launch. The caller passes
     only the launches the concrete interpreter did not run whole (analyze._sem_one). Returns
     findings (DEFINITE only unless include_suspect) with details['source'] == 'symb' and
-    details['symb_verdict']. A ToolError (no current symbcheck, symbcheck failing, or Lean and
+    details['symb_verdict']. A ToolError (no current leaneval, leaneval --symb failing, or Lean and
     the search disagreeing) stops the stage; any other error skips the kernel."""
     from airlean.engine.pipeline import launch_signature, linked_ll_for_dispatch
     from airlean.errors import Unsupported

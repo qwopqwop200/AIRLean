@@ -53,7 +53,8 @@ dispatch-race
                accesses, the written value is known and differs from the value the other side
                would see otherwise (same-value writes are SUSPECT, as inside a dispatch), and
                the pair is unordered by the rules above *and* that kind of pair was observed to
-               run unordered on Apple M4 in the direction of a differing byte (read after
+               run unordered on validated hardware profiles (`airlean/hw/profiles/`) in the direction
+               of a differing byte (read after
                write, write after read, write after write; docs/apple-gpu.md 6,
                `hazards.ordering*`; Lean's `HazardRules.measured`, a copy of
                `OBSERVED_UNORDERED`). Never for
@@ -77,7 +78,7 @@ dispatch-race
                more than 65,536 threadgroups and the threadgroups it ran showed no overlap),
                same-value writes,
                or an unordered kind of pair (relation and direction) that was never observed
-               to overlap on M4.
+               to overlap on validated hardware profiles.
   Access sets come from running every threadgroup in the Lean finder (the interpreter's usual
   sample first, then the others, `access._threadgroups`) within the time limit; a launch it
   cannot take has unknown access sets (SUSPECT); only complete, untainted sets can show
@@ -103,12 +104,12 @@ dispatch-race
 
 launch-limit
   threads per threadgroup above the pipeline's maxTotalThreadsPerThreadgroup or above 1024:
-  DEFINITE (MEASURED on M4: the dispatch is skipped silently, no error); CONFIRMED when a
-  sentinel replay of the recorded launch shows that no byte of any bound buffer changes, while
-  a control launch of the same kernel within the limit on the same bytes changes some.
-  Threadgroup memory (static + dynamic of the threadgroup arguments the kernel declares) above
-  32 KiB: SUSPECT up to 64 KiB (MEASURED: correct results on M4), DEFINITE above 64 KiB
-  (MEASURED: the bytes past 64 KiB are not kept, no error).
+  DEFINITE (MEASURED on validated hardware profiles: the dispatch is skipped silently, no error);
+  CONFIRMED when a sentinel replay of the recorded launch shows that no byte of any bound buffer
+  changes, while a control launch of the same kernel within the limit on the same bytes changes
+  some. Threadgroup memory (static + dynamic of the threadgroup arguments the kernel declares)
+  above 32 KiB: SUSPECT up to 64 KiB (MEASURED: correct results on validated profiles), DEFINITE
+  above 64 KiB (MEASURED: the bytes past 64 KiB are not kept, no error).
 
 gpu-error
   A command buffer completed with MTLCommandBufferStatusError (page fault, timeout, invalid

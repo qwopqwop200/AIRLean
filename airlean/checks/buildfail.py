@@ -54,7 +54,7 @@ def findings(rec: str | Path, *, exit_code: int | None = None,
         lib_path = str(ev.get("library_path") or "")
         caller_img = str(ev.get("caller_image") or "")
         err = str(ev.get("error") or "")
-        dedup = (kind, api, name, lib_path, err[:200])
+        dedup = (kind, api, name, lib_path, caller_img, err[:200])
         if dedup in seen:
             continue
         seen.add(dedup)

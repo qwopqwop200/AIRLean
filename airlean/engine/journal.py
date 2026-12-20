@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
@@ -102,9 +103,13 @@ class RunJournal:
                 "context": self.ctx,
                 "recording": self.stamp,
             }
-            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.tmp")
-            tmp.write_text(json.dumps(hdr, separators=(",", ":")) + "\n", encoding="utf-8")
-            os.replace(tmp, self.path)
+            tmp = self.path.with_name(f"{self.path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                tmp.write_text(json.dumps(hdr, separators=(",", ":")) + "\n", encoding="utf-8")
+                os.replace(tmp, self.path)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
 
     def get(self, stage: str, key: tuple) -> dict[str, Any] | None:
         return self.entries.get(stage, {}).get(tuple(key))

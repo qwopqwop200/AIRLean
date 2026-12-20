@@ -17,7 +17,6 @@ from airlean.lean import exe as leanexe
 
 from ..errors import ToolError
 
-LEAN = leanexe.LEAN
 EXE = leanexe.path("symbcheck")
 
 

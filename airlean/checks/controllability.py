@@ -19,7 +19,7 @@ from __future__ import annotations
 import copy
 import re
 
-from airlean.dispatch import DEFINITE, BytesBinding, Dispatch, Finding
+from airlean.dispatch import DEFINITE, Dispatch, Finding
 from airlean.engine.runopts import SemOptions
 from airlean.errors import ToolError
 from airlean.lean import stageb as leanstageb
@@ -137,7 +137,9 @@ def _clone_with_flipped_byte(d: Dispatch, kind: str, idx: int, off: int) -> tupl
                 old_b = buf[off]
                 new_b = old_b ^ 0x01
                 buf[off] = new_b
-                new_ba.append(BytesBinding(index=ba.index, data=bytes(buf)))
+                ba2 = copy.copy(ba)
+                ba2.data = bytes(buf)
+                new_ba.append(ba2)
             else:
                 new_ba.append(ba)
         d2 = copy.copy(d)

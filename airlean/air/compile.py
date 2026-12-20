@@ -151,7 +151,8 @@ def toolchain_version() -> str:
     global _VERSION
     if _VERSION is None:
         r = _run("metal", ["--version"])
-        _VERSION = (r.stdout or r.stderr).splitlines()[0].strip()
+        lines = (r.stdout or r.stderr).splitlines()
+        _VERSION = lines[0].strip() if lines else "unknown"
     return _VERSION
 
 
@@ -454,10 +455,10 @@ def compile_ll_to_metallib(ll_path: str | Path, out_path: str | Path, *,
 
 # --------------------------------------------------------------------------- verifier
 
-def verify_air(ll_path: str | Path, level: str = "full") -> tuple:
+def verify_air(ll_path: str | Path, level: str = "full", *, sdk: str = "macosx") -> tuple:
     """Run Apple's AIR verifier. Returns (ok, message)."""
     r = _run("metal-opt", ["-air-verify", f"--air-verification-level={level}", str(ll_path),
-                           "-o", os.devnull], check=False, reads=[Path(ll_path).parent])
+                           "-o", os.devnull], check=False, reads=[Path(ll_path).parent], sdk=sdk)
     msg = (r.stderr + r.stdout).strip()
     return r.returncode == 0, msg or "ok"
 
@@ -566,8 +567,8 @@ def ll_from_metallib(metallib_path: str | Path, function_name: str,
                 import llvmlite.binding as llvm  # LLVM 14 reader as fallback (optional, [test] extra)
             except ImportError:
                 raise CompileError(f"metal-opt cannot read {function_name}, and the llvmlite fallback is "
-                                   f"not installed (pip install 'llvmlite<0.44')", e.cmd, e.stderr,
-                                   e.returncode) from e
+                                   f"not installed (pip install 'llvmlite<0.44; python_version < \"3.13\"')",
+                                   e.cmd, e.stderr, e.returncode) from e
             try:
                 llvm.initialize()           # llvmlite >= 0.45 initializes itself and raises here
             except RuntimeError:

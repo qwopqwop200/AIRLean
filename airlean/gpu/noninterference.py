@@ -153,7 +153,8 @@ def _binding_outside_spec(b, data_len: int, views_map: dict) -> tuple[np.ndarray
             hi = min(data_len, ext_hi - off)
             if lo > 0 or hi < data_len:
                 mask = np.zeros(data_len, dtype=np.bool_)
-                mask[lo:hi] = True
+                if lo < hi:
+                    mask[lo:hi] = True
                 return mask, "", 1
     return None
 
@@ -191,7 +192,8 @@ def _sibling_live_mask(b, data_len: int, d: Dispatch, eff_inputs: dict[int, byte
                 omask = np.zeros(o_len, dtype=np.bool_)
                 lo = max(0, ext_lo - o_lo)
                 hi = min(o_len, ext_hi - o_lo)
-                omask[lo:hi] = True
+                if lo < hi:
+                    omask[lo:hi] = True
         if omask is None:
             omask = np.ones(o_len, dtype=np.bool_)
         live[ov_lo - b_lo : ov_hi - b_lo] |= omask[ov_lo - o_lo : ov_hi - o_lo]

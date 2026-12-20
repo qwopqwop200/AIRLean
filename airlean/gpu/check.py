@@ -24,7 +24,9 @@ when the launch has stored pointers, which each run rewrites with its own replay
 """
 from __future__ import annotations
 
+import hashlib
 import re
+import subprocess
 import threading
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -644,7 +646,8 @@ def _update_chained_after_plain(state: dict, d: Dispatch, plain, writable: set[i
                 st.write(0, pre)
 
 
-_APPLIED: dict = {}      # (kernel, AIR text hash, fixup indices) -> how each is applied
+_APPLIED: dict = {}      # (kernel, AIR text sha256, fixup indices) -> how each is applied
+_APPLIED_LOCK = threading.Lock()
 
 
 def applied_fixups(fixups, text: str, kernel: str) -> list | None:
@@ -653,13 +656,17 @@ def applied_fixups(fixups, text: str, kernel: str) -> list | None:
     lean/AIRLean/Verdict/Fixups.lean); the others are data that only looks like a GPU address.
     None when Lean cannot read the kernel's AIR `text`."""
     idx = tuple(f.get("index") for f in fixups)
-    key = (kernel, hash(text), idx)
-    if key not in _APPLIED:
-        if len(_APPLIED) >= 64:
-            _APPLIED.pop(next(iter(_APPLIED)))
+    key = (kernel, hashlib.sha256(text.encode("utf-8", errors="replace")).digest(), idx)
+    with _APPLIED_LOCK:
+        hit = key in _APPLIED
+        how = _APPLIED.get(key)
+    if not hit:
         (a,) = verdict.ask([{"op": "fixups", "text": text, "kernel": kernel, "indices": list(idx)}])
-        _APPLIED[key] = None if "error" in a else a["how"]
-    how = _APPLIED[key]
+        how = None if "error" in a else a["how"]
+        with _APPLIED_LOCK:
+            if len(_APPLIED) >= 64:
+                _APPLIED.pop(next(iter(_APPLIED)))
+            _APPLIED[key] = how
     return None if how is None else [(f, h) for f, h in zip(fixups, how) if h]
 
 
@@ -864,6 +871,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     # so downstream consumers of a faulting producer cannot keep CONFIRMED findings.
     consumed_chain: set[tuple] = set()
     cb_fault_seq: dict[tuple, int] = {}
+    faulted_sigs: set = set()
+    dup_exact_cb: list[tuple] = []
 
     def put(chk: GpuCheck, k: int | None = None) -> None:
         if k is None:
@@ -885,18 +894,21 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
 
     # 2) validation runs (phase 2), started as phase 1 hands them over
     def finish(job, val):
-        k, _rd, code, inputs, exact, plain_status, nondet, d, ll = job
+        k, _rd, code, inputs, exact, plain_status, nondet, d, ll, sig = job
         # late reports may be another launch's: not this launch's messages (analyze triage)
         chk = GpuCheck(d, val.status, exact, messages=[] if val.late else list(val.validation_messages),
                        error=val.error, inputs=inputs)
         chk.findings = validation_findings(d, val, exact, plain_status)
-        if val.status == "validation" and d.command_buffer and any(
+        if val.status == "validation" and any(
             f.kind in ("oob-write", "oob-read") for f in chk.findings
         ):
-            cb_key = (d.pid, d.epoch, d.command_buffer)
-            prev_s = cb_fault_seq.get(cb_key)
-            if prev_s is None or d.seq < prev_s:
-                cb_fault_seq[cb_key] = d.seq
+            if sig is not None:
+                faulted_sigs.add(sig)
+            if d.command_buffer:
+                cb_key = (d.pid, d.epoch, d.command_buffer)
+                prev_s = cb_fault_seq.get(cb_key)
+                if prev_s is None or d.seq < prev_s:
+                    cb_fault_seq[cb_key] = d.seq
         oob = {f.kind for f in chk.findings} & {"oob-read", "oob-write"}
         for f in nondet:
             if f.details["source"] in (GUARD_SOURCE, "non-interference"):
@@ -927,6 +939,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
     done_a = 0
     local = threading.local()
     pool_workers = []
+    pool_workers_lock = threading.Lock()
     ex = cf.ThreadPoolExecutor(workers) if workers > 1 else None
     pending: dict = {}      # future -> list[job]
     val_queue: list = []    # jobs buffered for batched QUIET drain
@@ -950,7 +963,8 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         w = getattr(local, "w", None)
         if w is None:
             w = local.w = ValidationWorker()
-            pool_workers.append(w)
+            with pool_workers_lock:
+                pool_workers.append(w)
         rem = _rem_timeout()
         if len(batch) == 1:
             j = batch[0]
@@ -1080,10 +1094,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         if dedupe:
             if sig in seen_exact:
                 if d.command_buffer and exact:
-                    cb_key = (d.pid, d.epoch, d.command_buffer)
-                    prev_s = cb_fault_seq.get(cb_key)
-                    if prev_s is None or d.seq < prev_s:
-                        cb_fault_seq[cb_key] = d.seq
+                    dup_exact_cb.append((sig, (d.pid, d.epoch, d.command_buffer), d.seq))
                 put(GpuCheck(d, "duplicate" if exact else "duplicate-exact", exact, inputs=inputs))
                 return
             if not exact and sig in seen_inexact:
@@ -1148,7 +1159,7 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         if _expired():
             return
         slots.append(None)
-        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll))
+        validate_later((len(slots) - 1, rd, code, inputs, exact, plain.status, nondet, d, ll, sig))
 
     drained = True
     try:
@@ -1253,6 +1264,11 @@ def check_dispatches(dispatches: list, *, timeout_s: float = 120, repeats: int =
         for w in pool_workers:
             w.close()
     results = [s for s in slots if s is not None]
+    for dup_sig, cb_key, seq in dup_exact_cb:
+        if dup_sig in faulted_sigs:
+            prev_s = cb_fault_seq.get(cb_key)
+            if prev_s is None or seq < prev_s:
+                cb_fault_seq[cb_key] = seq
     if cb_fault_seq:
         for chk in results:
             d = chk.dispatch
@@ -1526,13 +1542,23 @@ class ValidationWorker:
                                   bufsize=1)
 
     def close(self):
-        if self.p is not None:
+        p = self.p
+        self.p = None
+        if p is not None:
             try:
-                self.p.kill()
-                self.p.wait(timeout=5)
-            except Exception:  # noqa: BLE001
+                p.kill()
+            except OSError:
                 pass
-            self.p = None
+            try:
+                p.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            for pipe in (p.stdin, p.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
 
     def run(self, d: Dispatch, code=None, inputs=None, timeout_s: float = 120):
         import json
@@ -1540,13 +1566,23 @@ class ValidationWorker:
         import tempfile
         import time
 
-        from airlean.gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
+        from airlean.gpu.runner import (
+            GPU_TMP,
+            GpuResult,
+            _add_stderr,
+            _norm_input_key,
+            _request,
+            resolve_code,
+            run_on_gpu,
+        )
         try:
             kind, payload = resolve_code(d, code)
         except Exception as e:  # noqa: BLE001
             return GpuResult(status="error", error=f"code: {e}")
-        inputs = {(int(k) if isinstance(k, int) or str(k).isdigit() else str(k)): memoryview(v)
-                  for k, v in (inputs or {}).items()}
+        inputs = {
+            _norm_input_key(k): (v if isinstance(v, LazyBytes) else memoryview(v))
+            for k, v in (inputs or {}).items()
+        }
         GPU_TMP.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(dir=GPU_TMP) as td:
             req, resp = Path(td) / "req.json", Path(td) / "resp.json"
@@ -1572,22 +1608,28 @@ class ValidationWorker:
             earlier = set(self.ran)
             self.ran.add(d.kernel)
             ok = False
-            deadline = time.time() + timeout_s + 15 + MAX_DRAIN
-            while time.time() < deadline:
-                r_, _, _ = select.select([self.p.stdout], [], [], max(0.0, deadline - time.time()))
+            deadline = time.monotonic() + timeout_s + 15 + MAX_DRAIN
+            while time.monotonic() < deadline:
+                r_, _, _ = select.select([self.p.stdout], [], [], max(0.0, deadline - time.monotonic()))
                 if not r_:
                     continue
                 line = self.p.stdout.readline()
                 ok = line.strip() == "done"
                 break
             if not ok or not resp.exists():
-                timed_out = time.time() >= deadline
+                timed_out = time.monotonic() >= deadline
                 self.close()            # crashed, hung, or killed itself after a timeout
                 if not resp.exists():
                     if timed_out:
                         return GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s")
                     return fresh()      # crashed (e.g. a debug layer assertion): once more
-            raw = json.loads(resp.read_text())
+            try:
+                raw = json.loads(resp.read_text())
+            except (OSError, ValueError):
+                raw = None
+            if not isinstance(raw, dict):
+                self.close()
+                return fresh()
             text = raw.pop("_stderr", "")
             r = GpuResult.from_dict(raw)
             if r.status == "timeout":
@@ -1615,7 +1657,15 @@ class ValidationWorker:
         import tempfile
         import time
 
-        from airlean.gpu.runner import GPU_TMP, GpuResult, _add_stderr, _request, resolve_code, run_on_gpu
+        from airlean.gpu.runner import (
+            GPU_TMP,
+            GpuResult,
+            _add_stderr,
+            _norm_input_key,
+            _request,
+            resolve_code,
+            run_on_gpu,
+        )
 
         results: list = [None] * len(jobs)
         prepared: list = []     # (orig_idx, d, code, norm_inputs, timeout_s, req_path, resp_path)
@@ -1628,8 +1678,10 @@ class ValidationWorker:
                 except Exception as e:  # noqa: BLE001
                     results[idx] = GpuResult(status="error", error=f"code: {e}")
                     continue
-                norm_in = {(int(k) if isinstance(k, int) or str(k).isdigit() else str(k)): memoryview(v)
-                           for k, v in (inputs or {}).items()}
+                norm_in = {
+                    _norm_input_key(k): (v if isinstance(v, LazyBytes) else memoryview(v))
+                    for k, v in (inputs or {}).items()
+                }
                 sub = td_path / f"j{idx}"
                 sub.mkdir(parents=True, exist_ok=True)
                 req_p, resp_p = sub / "req.json", sub / "resp.json"
@@ -1665,10 +1717,10 @@ class ValidationWorker:
                 self.ran.add(d.kernel)
 
             total_timeout = sum(p[4] for p in prepared) + 15 + MAX_DRAIN * len(prepared)
-            deadline = time.time() + total_timeout
+            deadline = time.monotonic() + total_timeout
             done_msg = None
-            while time.time() < deadline:
-                r_, _, _ = select.select([self.p.stdout], [], [], max(0.0, deadline - time.time()))
+            while time.monotonic() < deadline:
+                r_, _, _ = select.select([self.p.stdout], [], [], max(0.0, deadline - time.monotonic()))
                 if not r_:
                     continue
                 line = self.p.stdout.readline()
@@ -1680,18 +1732,23 @@ class ValidationWorker:
                 break
 
             if not (isinstance(done_msg, dict) and done_msg.get("done")):
-                timed_out = time.time() >= deadline
+                timed_out = time.monotonic() >= deadline
                 self.close()
                 for idx, d, code, norm_in, timeout_s, _rp, resp_p in prepared:
+                    raw = None
                     if resp_p.exists():
-                        raw = json.loads(resp_p.read_text())
+                        try:
+                            raw = json.loads(resp_p.read_text())
+                        except (OSError, ValueError):
+                            raw = None
+                    if isinstance(raw, dict):
                         raw.pop("_stderr", "")
                         r = GpuResult.from_dict(raw)
                         if r.status == "timeout":
                             results[idx] = r
                             continue
                     if timed_out and not resp_p.exists():
-                        results[idx] = GpuResult(status="timeout", error=f"worker killed after {timeout_s + 15}s")
+                        results[idx] = GpuResult(status="timeout", error=f"worker killed after {total_timeout:.0f}s")
                     else:
                         results[idx] = fresh_of(d, code, norm_in, timeout_s)
                 return results
@@ -1704,7 +1761,13 @@ class ValidationWorker:
                 if not resp_p.exists():
                     batch_res.append((idx, d, code, norm_in, timeout_s, fresh_of(d, code, norm_in, timeout_s), False))
                     continue
-                raw = json.loads(resp_p.read_text())
+                try:
+                    raw = json.loads(resp_p.read_text())
+                except (OSError, ValueError):
+                    raw = None
+                if not isinstance(raw, dict):
+                    batch_res.append((idx, d, code, norm_in, timeout_s, fresh_of(d, code, norm_in, timeout_s), False))
+                    continue
                 text = raw.pop("_stderr", "")
                 if text:
                     any_stderr = True
@@ -1768,7 +1831,9 @@ def _val_worker_main() -> int:
     # capture our own fd 2 (where the validation layer writes)
     rfd, wfd = os.pipe()
     os.dup2(wfd, 2)
-    cap = {"buf": [], "t": time.time()}
+    if wfd != 2:
+        os.close(wfd)
+    cap = {"buf": [], "t": time.monotonic()}
     lock = threading.Lock()
 
     def reader():
@@ -1778,7 +1843,7 @@ def _val_worker_main() -> int:
                 return
             with lock:
                 cap["buf"].append(b)
-                cap["t"] = time.time()
+                cap["t"] = time.monotonic()
     threading.Thread(target=reader, daemon=True).start()
 
     def _flush_cb():
@@ -1791,12 +1856,13 @@ def _val_worker_main() -> int:
             pass
 
     def _drain_quiet() -> str:
-        t_end = time.time()
+        t_end = time.monotonic()
         while True:
             time.sleep(0.02)
+            now = time.monotonic()
             with lock:
-                quiet = time.time() - max(cap["t"], t_end)
-            if quiet >= QUIET or time.time() - t_end > MAX_DRAIN:
+                quiet = now - max(cap["t"], t_end)
+            if quiet >= QUIET or now - t_end > MAX_DRAIN:
                 break
         with lock:
             text = b"".join(cap["buf"]).decode(errors="replace")

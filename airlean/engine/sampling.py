@@ -6,10 +6,9 @@ import itertools
 import random
 
 
-def tg_plan(d, opt, seed: int, tg_sample):
-    """(head_tgs, raster_rest, extra_state): compact form of `tg_list` for `leaneval`.
-    When `raster_rest` is True, `leaneval` runs `head_tgs` first and then every remaining
-    threadgroup in raster order without serializing all grid coordinates in JSON."""
+def _tg_head(d, opt, seed: int, tg_sample):
+    """Build the priority head of threadgroups shared by `tg_plan` and `tg_list`.
+    Returns `(explicit_or_none, dims, head_dict, full, extra)`."""
     tpg = d.threadgroups_per_grid()
     X, Y, Z = (list(tpg) + [1, 1, 1])[:3]
     total = X * Y * Z
@@ -19,7 +18,7 @@ def tg_plan(d, opt, seed: int, tg_sample):
             c = tuple(c) + (0,) * (3 - len(c))
             if all(0 <= c[k] < (X, Y, Z)[k] for k in range(3)):
                 out.append(c)
-        return out, False, None
+        return out, (X, Y, Z), {}, False, None
     head = dict.fromkeys((x, y, z) for z in (0, Z - 1) for y in (0, Y - 1) for x in (0, X - 1))
     full = tg_sample == "all" or total <= opt.max_auto_threadgroups
     if opt.shape_threadgroups:
@@ -29,13 +28,24 @@ def tg_plan(d, opt, seed: int, tg_sample):
                 break
             head.setdefault(c)
     if full:
-        return list(head), True, None
+        return None, (X, Y, Z), head, True, None
     rng = random.Random(seed * 7919 + 3)
     for _ in range(opt.random_threadgroups):
         head.setdefault((rng.randrange(X), rng.randrange(Y), rng.randrange(Z)))
-    out = list(head)
-    extra = (rng, (X, Y, Z), set(out)) if opt.tg_extra_time and opt.max_extra_threadgroups else None
-    return out, False, extra
+    extra = (rng, (X, Y, Z), set(head)) if opt.tg_extra_time and opt.max_extra_threadgroups else None
+    return None, (X, Y, Z), head, False, extra
+
+
+def tg_plan(d, opt, seed: int, tg_sample):
+    """(head_tgs, raster_rest, extra_state): compact form of `tg_list` for `leaneval`.
+    When `raster_rest` is True, `leaneval` runs `head_tgs` first and then every remaining
+    threadgroup in raster order without serializing all grid coordinates in JSON."""
+    explicit, _dims, head, full, extra = _tg_head(d, opt, seed, tg_sample)
+    if explicit is not None:
+        return explicit, False, None
+    if full:
+        return list(head), True, None
+    return list(head), False, extra
 
 
 def tg_list(d, opt, seed: int, tg_sample):
@@ -47,34 +57,14 @@ def tg_list(d, opt, seed: int, tg_sample):
     An explicit list runs as given (the groups inside the grid). A list, except for "all", where
     the rest of the grid is generated lazily (it can have millions of groups). `extra`: the state
     of the adaptive sampling's further random groups (`extra`), or None."""
-    tpg = d.threadgroups_per_grid()
-    X, Y, Z = (list(tpg) + [1, 1, 1])[:3]
-    total = X * Y * Z
-    if isinstance(tg_sample, (list, tuple)):
-        out = []
-        for c in tg_sample:
-            c = tuple(c) + (0,) * (3 - len(c))
-            if all(0 <= c[k] < (X, Y, Z)[k] for k in range(3)):
-                out.append(c)
-        return out, None
-    head = dict.fromkeys((x, y, z) for z in (0, Z - 1) for y in (0, Y - 1) for x in (0, X - 1))
-    full = tg_sample == "all" or total <= opt.max_auto_threadgroups
-    if opt.shape_threadgroups:
-        n = len(head)
-        for c in shape_tgs(d, (X, Y, Z)):
-            if not full and len(head) - n >= opt.max_shape_threadgroups:
-                break
-            head.setdefault(c)
+    explicit, (X, Y, Z), head, full, extra = _tg_head(d, opt, seed, tg_sample)
+    if explicit is not None:
+        return explicit, None
     if full:
         raster = ((x, y, z) for z in range(Z) for y in range(Y) for x in range(X))
         rest = (c for c in raster if c not in head)
         return (list(head) + list(rest) if tg_sample != "all" else itertools.chain(head, rest)), None
-    rng = random.Random(seed * 7919 + 3)
-    for _ in range(opt.random_threadgroups):
-        head.setdefault((rng.randrange(X), rng.randrange(Y), rng.randrange(Z)))
-    out = list(head)
-    extra = (rng, (X, Y, Z), set(out)) if opt.tg_extra_time and opt.max_extra_threadgroups else None
-    return out, extra
+    return list(head), extra
 
 
 def shape_tgs(d, tpg) -> list:

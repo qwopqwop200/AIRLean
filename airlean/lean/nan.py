@@ -97,7 +97,12 @@ def observe(ll, d, mode: str, tgs="auto", *, bits: int | None = None,
                 if "no answer" in str(e):
                     raise NotRun(str(e)) from None
                 raise ToolError(f"leaneval failed ({e})") from None
-            r = json.loads(line)
+            try:
+                r = json.loads(line)
+            except ValueError as e:
+                raise ToolError(f"leaneval returned invalid JSON: {line[:120]!r}") from e
+            if not isinstance(r, dict):
+                raise ToolError(f"leaneval returned non-object JSON: {line[:120]!r}")
             # a fast fp32 division: the GPU's reciprocal table, measured on first use
             if not (again and not os.environ.get("AIRLEAN_NO_GPU")
                     and leanstageb.measure_rcp(r.get("reason", ""))):

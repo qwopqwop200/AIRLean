@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
@@ -85,7 +86,7 @@ def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) 
     if not strong_idx:
         return findings
     reqs = [{"op": "guard", "finding": findings[i]} for i in strong_idx]
-    answers = verdict.ask(reqs)
+    answers = verdict.answers("the merge tier guard", reqs)
     out = [dict(f) for f in findings]
     for i, ans in zip(strong_idx, answers):
         why = ans.get("violation")
@@ -98,12 +99,6 @@ def _guard_merged_findings(findings: list[dict], lean_no_checker: Counter[str]) 
             f["message"] = f"{f.get('message', '')} [SUSPECT: Lean guard: {why}]".strip()
             f["tier"] = SUSPECT
             lean_no_checker[f"merge-guard: {why}"] += 1
-    out.sort(key=lambda f: (
-        _TIER_RANK.get(f.get("tier", SUSPECT), 9),
-        f.get("kind", ""),
-        f.get("kernel", ""),
-        int(f.get("line") or 0),
-    ))
     return out
 
 
@@ -331,9 +326,12 @@ def merge_json_reports(reports: list[dict], *, fail_on: frozenset[str] = errors.
                                 not_analysed[filt_key] = adj
                 analysed_count = full + len(sampled) + represented + from_cache + apple_replayed
                 if not missing and len(total_launches_set) == 1 and (analysed_count > 0 or launches == 0):
+                    _zero_analysed_re = re.compile(
+                        r"^none of the \d+ (?:recorded )?launches (?:was|were) analysed\b"
+                    )
                     untrusted_msgs = [
                         u for u in untrusted_msgs
-                        if "filtered" not in u and "none of the" not in u
+                        if not _zero_analysed_re.search(u) and not u.startswith("all launches were filtered")
                     ]
 
     analysed_total = full + len(sampled) + represented + from_cache + apple_replayed

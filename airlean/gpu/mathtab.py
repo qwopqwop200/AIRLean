@@ -30,6 +30,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import os
+import threading
 from pathlib import Path
 
 from airlean.hw.registry import known_mathtabs, known_mathtabs_by_build
@@ -176,7 +177,11 @@ def measured_file() -> Path:
         from airlean.tools.doctor import device
         raise RuntimeError(f"the tables of this {device()[0]} differ from the recorded ones")
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp{os.getpid()}")
-    tmp.write_bytes(b)
-    os.replace(tmp, path)
+    tmp = path.with_suffix(f".tmp{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_bytes(b)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return path

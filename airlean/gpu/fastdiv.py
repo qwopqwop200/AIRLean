@@ -12,7 +12,7 @@ from __future__ import annotations
 import functools
 import os
 import re
-import subprocess
+import threading
 import zlib
 
 N = 1 << 23
@@ -30,12 +30,11 @@ def _key() -> str | None:
     if os.environ.get("AIRLEAN_NO_GPU"):
         return None
     try:
-        from airlean.tools.doctor import device
+        from airlean.tools.doctor import device, macos_build
         name, family = device()
         if family is None:
             return None
-        build = subprocess.run(["sysctl", "-n", "kern.osversion"], capture_output=True,
-                               text=True, timeout=10).stdout.strip()
+        build = macos_build()
     except Exception:  # noqa: BLE001 - no GPU, no PyObjC
         return None
     return re.sub(r"[^A-Za-z0-9.]+", "_", f"{name}_{build}") if build else None
@@ -86,7 +85,11 @@ def table() -> bytes | None:
     except Exception:  # noqa: BLE001 - no GPU or toolchain: stay approximate
         return None
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(f".tmp{os.getpid()}")
-    tmp.write_bytes(zlib.compress(t, 9))
-    os.replace(tmp, path)
+    tmp = path.with_suffix(f".tmp{os.getpid()}.{threading.get_ident()}")
+    try:
+        tmp.write_bytes(zlib.compress(t, 9))
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     return t

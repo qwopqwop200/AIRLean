@@ -744,8 +744,10 @@ def sexpr(e, limit=2000):
             n += len(out[-1])
             for x in t.a:
                 out.append(" ")
+                n += 1
                 rec(x)
             out.append(")")
+            n += 1
             return
         out.append(s)
         n += len(s)

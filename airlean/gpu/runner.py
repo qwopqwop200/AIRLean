@@ -47,7 +47,7 @@ import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from airlean.dispatch import Dispatch, stored
+from airlean.dispatch import Dispatch, LazyBytes, stored
 from airlean.paths import GPU_CACHE as CACHE_DIR
 from airlean.paths import GPU_TMP, REPO
 
@@ -847,8 +847,9 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
             for b in bs:
                 pre = preloaded[id(b)][0]
                 if pre:
-                    n = min(len(pre), b.offset, size)
-                    mv[0:n] = bytes(pre[:n])
+                    raw_pre = pre.get() if isinstance(pre, LazyBytes) else pre
+                    n = min(len(raw_pre), b.offset, size)
+                    mv[0:n] = bytes(raw_pre[:n])
             # recorded snapshots first, then the caller's inputs on top: when one MTLBuffer is
             # bound at several indices, an override given for one binding must not be undone by
             # another binding's recorded snapshot
@@ -860,8 +861,9 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
             for b in bs:
                 src = preloaded[id(b)][2]
                 if src:
-                    n = min(len(src), size - b.offset)
-                    mv[b.offset:b.offset + n] = memoryview(src)[:n]
+                    raw_src = src.get() if isinstance(src, LazyBytes) else src
+                    n = min(len(raw_src), size - b.offset)
+                    mv[b.offset:b.offset + n] = memoryview(raw_src)[:n]
             mtlbufs[key] = (buf, mv)
 
         # ---- GPU pointers passed by value: rewrite them to the replay buffers' addresses
@@ -916,6 +918,8 @@ def _execute_in_pool(st, d: Dispatch, pso, groups: dict, preloaded: dict, timeou
                 bout: dict[int, bytes] = {}
                 bbef: dict[int, bytes] = {}
                 for b in d.buffers:
+                    if b.index < 0:
+                        continue
                     if want_out is not None and b.index not in want_out:
                         continue
                     key = b.buffer_id or f"__idx{b.index}"
@@ -1101,7 +1105,10 @@ def run_on_gpu(d: Dispatch, *, code: str | Path | None = None, validation: bool 
     except Exception as e:
         return GpuResult(status="error", error=f"code: {e}")
     # int keys = binding index; str keys = buffer_id; ('before', ...) = pre-offset bytes [0, offset)
-    inputs = {_norm_input_key(k): memoryview(v) for k, v in (inputs or {}).items()}
+    inputs = {
+        _norm_input_key(k): (v if isinstance(v, LazyBytes) else memoryview(v))
+        for k, v in (inputs or {}).items()
+    }
     if not isolate and not validation:
         return _execute(d, kind, payload, inputs, timeout_s, outputs)
 
@@ -1143,7 +1150,8 @@ def worker_env(**extra) -> dict:
     env = dict(os.environ)
     env.pop("DYLD_INSERT_LIBRARIES", None)
     env.update(extra)
-    env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
+    prev = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = f"{REPO}{os.pathsep}{prev}" if prev else str(REPO)
     return env
 
 

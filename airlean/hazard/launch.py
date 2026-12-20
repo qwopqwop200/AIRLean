@@ -2,8 +2,8 @@
 Their tiers are Lean's (hazard.lean.decide, HazardRules.Launch)."""
 from __future__ import annotations
 
-# MEASURED / DOCUMENTED (airlean/hazard/assumptions.py, docs/apple-gpu.md 6): threads per threadgroup,
-# the API's threadgroup memory limit, and the threadgroup memory that still works on M4
+# MEASURED / DOCUMENTED (airlean/hazard/assumptions.py, airlean/hw/profiles/, docs/apple-gpu.md 6):
+# threads per threadgroup, the API's threadgroup memory limit, and the measured working ceiling
 from airlean.hazard.assumptions import MAX_THREADS_PER_THREADGROUP as DEVICE_MAX_THREADS
 from airlean.hazard.assumptions import TG_MEMORY_API_LIMIT as DEVICE_MAX_TG_MEMORY
 from airlean.hazard.assumptions import TG_MEMORY_WORKS as M4_TG_MEMORY_WORKS
@@ -34,8 +34,8 @@ def check_launch_limits(t: Trace, dmap: dict) -> list:
             out.append(Finding(
                 kind="launch-limit", tier=SUSPECT, kernel=d.kernel,
                 message=(f"{nthreads} threads per threadgroup {tuple(tpt)} exceed {which}; MEASURED "
-                         f"on Apple M4: such a dispatch is skipped silently (no thread runs, the "
-                         f"command buffer completes without error)"),
+                         f"on validated Apple GPU profiles: such a dispatch is skipped silently "
+                         f"(no thread runs, the command buffer completes without error)"),
                 dispatch_origin=d.origin,
                 details=dict(source="hazard-launch", rule="launch-threads", seq=d.seq, pid=t.pid,
                              epoch=t.epoch, tpt=tpt, max_threads=mx, what="threads-per-threadgroup"),
@@ -49,9 +49,9 @@ def check_launch_limits(t: Trace, dmap: dict) -> list:
             out.append(Finding(
                 kind="launch-limit", tier=SUSPECT, kernel=d.kernel,
                 message=(f"threadgroup memory {static} static + {dyn} dynamic = {total} bytes exceeds "
-                         f"maxThreadgroupMemoryLength ({DEVICE_MAX_TG_MEMORY}); MEASURED on Apple M4: "
-                         f"up to {M4_TG_MEMORY_WORKS // 1024} KiB still works (a portability violation), "
-                         f"bytes past it are not kept (wrong results, no error)"),
+                         f"maxThreadgroupMemoryLength ({DEVICE_MAX_TG_MEMORY}); MEASURED on validated "
+                         f"Apple GPU profiles: up to {M4_TG_MEMORY_WORKS // 1024} KiB still works "
+                         f"(a portability violation), bytes past it are not kept (wrong results, no error)"),
                 dispatch_origin=d.origin,
                 details=dict(source="hazard-launch", rule="launch-tg-memory", seq=d.seq, pid=t.pid,
                              epoch=t.epoch, static=static, dynamic=dyn, what="threadgroup-memory"),

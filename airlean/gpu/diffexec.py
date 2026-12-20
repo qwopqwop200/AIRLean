@@ -832,6 +832,7 @@ def main(argv=None) -> int:
                        mc_runs=a.mc_runs, isolate=a.isolate)
     totals = dict(compared=0, skipped=0, error=0, confirmed=0, suspect=0)
     from airlean.errors import TOOL, ToolError
+    from airlean.lean.exe import Mismatch
     try:
         with open(a.out, "a") if a.out else contextlib.nullcontext() as fo:
             for rec in a.recording:
@@ -847,7 +848,7 @@ def main(argv=None) -> int:
                         fo.flush()
                 diff_recording(rec, only=a.only, max_n=a.max, per_kernel=a.per_kernel, opts=opts,
                                exact_only=not a.allow_inexact, chain=a.chain, progress=prog)
-    except ToolError as e:
+    except (ToolError, Mismatch) as e:
         print(f"airlean.gpu.diffexec: tool failure: {e}", file=sys.stderr)
         return TOOL
     print("summary: " + ", ".join(f"{k} {v}" for k, v in totals.items()))

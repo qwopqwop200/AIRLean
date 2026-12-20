@@ -208,7 +208,7 @@ def certificate(f, d: Dispatch, recorded: Dispatch | None, ll: str | None, rec,
                          "source_sha256": _sha(shown.source.encode()) if shown.source is not None else None,
                          "library_path": d.library_path,
                          **({"renamed_to": d.kernel} if old else {})},
-            "air_sha256": _sha(Path(ll).read_bytes()) if ll else None,
+            "air_sha256": _sha(Path(ll).read_bytes()) if ll and Path(ll).is_file() else None,
             "air_path": str(Path(ll).resolve()) if ll else None,
             **({"bitcode_sha256": bc_sha} if bc_sha is not None else {}),
             "inputs": input_hashes(d, recorded),
@@ -280,29 +280,33 @@ _REPLAY_LIMIT_FLAGS = (
 )
 
 
-def _limit_args(limits: dict | None = None) -> list[str]:
-    import os
-    out: list[str] = []
-    cfg = limits or {}
-    for key, flag, env in _REPLAY_LIMIT_FLAGS:
-        val = cfg.get(key)
-        if val is None and (ev := os.environ.get(env)):
-            val = int(ev)
-        if val is not None:
-            out.extend([flag, str(int(val))])
-    return out
-
-
 def _limit_dict(limits: dict | None = None) -> dict[str, int]:
     import os
+
+    from airlean.errors import UsageError
     out: dict[str, int] = {}
     cfg = limits or {}
     for key, _flag, env in _REPLAY_LIMIT_FLAGS:
         val = cfg.get(key)
         if val is None and (ev := os.environ.get(env)):
-            val = int(ev)
+            try:
+                val = int(ev)
+            except ValueError as exc:
+                raise UsageError(f"{env} must be an integer, got {ev!r}") from exc
         if val is not None:
-            out[key] = int(val)
+            try:
+                out[key] = int(val)
+            except (TypeError, ValueError) as exc:
+                raise UsageError(f"replay limit {key!r} must be an integer, got {val!r}") from exc
+    return out
+
+
+def _limit_args(limits: dict | None = None) -> list[str]:
+    vals = _limit_dict(limits)
+    out: list[str] = []
+    for key, flag, _env in _REPLAY_LIMIT_FLAGS:
+        if key in vals:
+            out.extend([flag, str(vals[key])])
     return out
 
 
@@ -363,10 +367,13 @@ def lean_check(cert_path, rec=None, *, limits: dict | None = None, serve: bool =
     from airlean.lean import exe as leanexe
     leanexe.require("airlean-check", "the witness replay")
     math = mathtab.table_file(measure_missing=False)     # as stage B's finder measured them
-    r = subprocess.run([*leanexe.cmd("airlean-check"), str(cert_path), *(["--recording", str(rec)] if rec else []),
-                        *(["--math", str(math)] if math else []), *_limit_args(limits)],
-                       capture_output=True, text=True, timeout=3600,
-                       env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True))
+    try:
+        r = subprocess.run([*leanexe.cmd("airlean-check"), str(cert_path), *(["--recording", str(rec)] if rec else []),
+                            *(["--math", str(math)] if math else []), *_limit_args(limits)],
+                           capture_output=True, text=True, timeout=3600,
+                           env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}, allow_airlean=True))
+    except (subprocess.TimeoutExpired, OSError) as exc:
+        raise ToolError(f"airlean-check failed ({type(exc).__name__}: {exc})") from exc
     verdict, _, why = r.stdout.strip().partition(": ")
     if verdict not in _LEAN_VERDICTS or r.returncode != {"verified": 0, "refuted": 1}.get(verdict, 3):
         raise ToolError(f"airlean-check failed (exit {r.returncode}): {(r.stdout + r.stderr).strip()[-300:]}")
@@ -394,7 +401,7 @@ def lean_replay(findings: list, certs: list, stats, failures: list | None = None
             else:
                 p = Path(tmp) / f"{k}.json"
                 p.write_text(json.dumps(c))
-                verdict, why = lean_check(p)
+                verdict, why = lean_check(p, serve=True)
             stats[f"lean:{verdict}"] += 1
             if verdict == UNCHECKED:
                 key = " ".join((why or "unknown").split())[:120]

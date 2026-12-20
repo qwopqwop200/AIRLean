@@ -17,8 +17,17 @@ HELP = (f"wait (before each case or run) while the 1-minute load average is abov
 
 
 def limit() -> float:
-    """$AIRLEAN_MAX_LOAD; 0 when unset or empty."""
-    return float(os.environ.get(ENV) or 0)
+    """$AIRLEAN_MAX_LOAD; 0 when unset, empty, or invalid."""
+    raw = (os.environ.get(ENV) or "").strip()
+    if not raw:
+        return 0.0
+    try:
+        val = float(raw)
+    except ValueError:
+        return 0.0
+    if not math.isfinite(val) or val <= 0.0:
+        return 0.0
+    return val
 
 
 def set_limit(value: float | None) -> None:

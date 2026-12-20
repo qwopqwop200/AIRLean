@@ -114,7 +114,7 @@ def ensure_shims(bin_dir: Path | None = None, names=None) -> None:
                 continue
         except (OSError, UnicodeDecodeError):
             pass
-        tmp = p.with_name(f".{name}.{os.getpid()}.shim")
+        tmp = p.with_name(f".{name}.{os.getpid()}.{threading.get_ident()}.shim")
         try:
             tmp.write_text(text, encoding="utf-8")
             tmp.chmod(0o755)
@@ -164,7 +164,8 @@ def path(name: str) -> Path:
 
 
 def lake() -> str | None:
-    p = shutil.which("lake") or os.path.expanduser("~/.elan/bin/lake")
+    elan_home = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan")
+    p = shutil.which("lake") or str(elan_home / "bin" / "lake")
     return p if os.path.exists(p) else None
 
 
@@ -175,7 +176,10 @@ def _bundled_cadical() -> str:
         return ""
     stamp = BUNDLE / "bin" / "cadical.airlean"
     if stamp.is_file():
-        want = stamp.read_text().strip()
+        try:
+            want = stamp.read_text(encoding="utf-8").strip()
+        except (OSError, UnicodeDecodeError):
+            return ""
         if want and file_sha256(exe) != want:
             return ""
     return str(exe)
@@ -214,8 +218,10 @@ def cadical_info() -> tuple[str, str, str]:
     if tc_p := _toolchain_cadical():
         return tc_p, "elan", file_sha256(Path(tc_p))
     if LEAN.is_dir():
+        elan_home = Path(os.environ.get("ELAN_HOME") or Path.home() / ".elan")
+        elan_bin = shutil.which("elan") or str(elan_home / "bin" / "elan")
         try:
-            p = subprocess.run(["elan", "which", "cadical"], cwd=LEAN, capture_output=True,
+            p = subprocess.run([elan_bin, "which", "cadical"], cwd=LEAN, capture_output=True,
                                text=True, check=True, timeout=60).stdout.strip()
             if p and Path(p).is_file():
                 return p, "elan", file_sha256(Path(p))
@@ -296,6 +302,8 @@ def stale(name: str) -> str:
     if BUNDLED:
         stamp = exe.with_name(host + ".airlean")
         shared = exe.parent.parent / "lib" / SHARED
+        if not shared.is_file():
+            return f"{name} is missing its shared library {SHARED} ({shared})"
         try:
             st_stamp = stamp.stat()
             st_sh = shared.stat()
@@ -358,12 +366,12 @@ def _stale(name: str, exe: Path, key: str) -> str:
         raise ToolError(f"{name}: `lake build --no-build` failed: {exc}") from exc
     if r.returncode:
         return f"{name} is stale"
+    tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}.{threading.get_ident()}")
     try:
-        tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}")
         tmp.write_text(key)
         tmp.replace(stamp)
     except OSError:
-        pass
+        tmp.unlink(missing_ok=True)
     return ""
 
 
@@ -387,9 +395,13 @@ def stamp_prebuilt(targets=(PROD_BIN, TEST_BIN)) -> None:
         if not exe_sha:
             raise ToolError(f"{host}: cannot hash {exe}")
         stamp = exe.with_name(host + ".airlean")
-        tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}")
-        tmp.write_text(f"sha256 {sh} {exe_sha}\n", encoding="utf-8")
-        tmp.replace(stamp)
+        tmp = stamp.with_name(f"{stamp.name}.{os.getpid()}.{threading.get_ident()}")
+        try:
+            tmp.write_text(f"sha256 {sh} {exe_sha}\n", encoding="utf-8")
+            tmp.replace(stamp)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     ensure_shims(BIN)
 
 
@@ -443,9 +455,17 @@ class _Proc:
             if untrusted
             else None
         )
-        self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                  stderr=self.err, bufsize=0, env=env, preexec_fn=preexec)
-        os.set_blocking(self.p.stdin.fileno(), False)
+        self.p = None
+        try:
+            self.p = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                      stderr=self.err, bufsize=0, env=env, preexec_fn=preexec)
+            os.set_blocking(self.p.stdin.fileno(), False)
+        except BaseException:
+            if self.p is not None:
+                self.close()
+            else:
+                self.err.close()
+            raise
         self.pid = os.getpid()
         self.lock = threading.Lock()
 
@@ -480,7 +500,7 @@ class _Proc:
                         lines += c.count(b"\n")
         finally:
             sel.close()
-        out = b"".join(chunks).decode().split("\n")
+        out = b"".join(chunks).decode(errors="replace").split("\n")
         if lines != n or out[-1]:
             raise LeanError(f"{lines} answer lines to {n} requests")
         return out[:-1]
@@ -494,7 +514,10 @@ class _Proc:
             self.p.stdin.close()
             self.p.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
-            self.p.kill()
+            try:
+                self.p.kill()
+            except OSError:
+                pass
             try:
                 self.p.wait(timeout=5)
             except (OSError, subprocess.TimeoutExpired):
@@ -586,8 +609,12 @@ def _stop(argv, p):
     with _procs_lock:
         if _procs.get(argv) is p:
             del _procs[argv]
-    p.p.kill()
-    p.close()
+    try:
+        p.p.kill()
+    except OSError:
+        pass
+    finally:
+        p.close()
 
 
 @atexit.register

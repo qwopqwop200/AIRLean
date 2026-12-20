@@ -310,8 +310,12 @@ def put(key: str | None, part: str, value: dict) -> None:
     e[part] = value
     p.parent.mkdir(parents=True, exist_ok=True)
     tmp = p.with_name(f"{p.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(e))
-    os.replace(tmp, p)
+    try:
+        tmp.write_text(json.dumps(e))
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def finding(x: dict, d: Dispatch) -> Finding:

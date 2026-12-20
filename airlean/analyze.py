@@ -732,14 +732,14 @@ def analyze_dispatches(ds: list, *, gpu: bool = True, sem: bool = True, repeats:
     served_a = set()
     replays = []    # stage A results [pid, epoch, seq, status, inputs exact, why] (covcheck.run_claims)
     from .dispatch import ContentStore, use_content_store
-    inputs_tmp = tempfile.TemporaryDirectory(prefix="airlean-inputs-")
-    store = ContentStore(Path(inputs_tmp.name))
     dep_map: dict = {}
     if sem:
         _pre_groups: dict = {}
         for d in sel:
             _pre_groups.setdefault(launch_signature(d), []).append(d)
         dep_map = _data_dep_for_repeated(_pre_groups)
+    inputs_tmp = tempfile.TemporaryDirectory(prefix="airlean-inputs-")
+    store = ContentStore(Path(inputs_tmp.name))
     store_cm = use_content_store(store)
     store_cm.__enter__()
     try:
@@ -1735,7 +1735,7 @@ def dismiss_benign_races(out: Analysis, ds: list, reps: list) -> None:
             r = rep_of.get(id(f))
             d = by_key.get(r.dispatch.key()) if r is not None else None
             if d is not None and not not_interpreted(d.origin) and not _tensor_ops(r):
-                f.details["triage"] = "dismissed: benign race (result does not depend on the order)"
+                f.details = dict(f.details or {}, triage="dismissed: benign race (result does not depend on the order)")
                 out.dismissed.append(f)
                 out.stats["triage:dismissed-benign"] += 1
                 continue
@@ -1784,7 +1784,7 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
             continue
         # (b)
         if _is_benign(f):
-            f.details["triage"] = "dismissed: benign race (result does not depend on the order)"
+            f.details = dict(f.details or {}, triage="dismissed: benign race (result does not depend on the order)")
             out.dismissed.append(f)
             out.stats["triage:dismissed-benign"] += 1
             continue
@@ -1793,20 +1793,30 @@ def triage_suspects(out: Analysis, ds: list, reps: list, gres: dict, *, gpu: boo
             v = _validation_verdict(f, d, gres.get(d.key()))
             if v == "confirmed":
                 f.tier = CONFIRMED
-                f.details.update(observed="gpu-validation", inputs_exact=True)
-                f.details["triage"] = ("promoted: the GPU validation replay with exact inputs "
-                                       "reports an invalid access at the same offset")
+                f.details = dict(
+                    f.details or {},
+                    observed="gpu-validation",
+                    inputs_exact=True,
+                    triage=("promoted: the GPU validation replay with exact inputs "
+                            "reports an invalid access at the same offset"),
+                )
                 out.stats["triage:promoted-gpu"] += 1
                 keep.append(f)
                 continue
             if v == "clean" and f.kind == "oob-read":
                 # validation misses some reads past a buffer
-                f.details["triage"] = ("kept: the GPU validation replay with exact inputs saw no "
-                                       "invalid access there, but validation misses some reads")
+                f.details = dict(
+                    f.details or {},
+                    triage=("kept: the GPU validation replay with exact inputs saw no "
+                            "invalid access there, but validation misses some reads"),
+                )
                 out.stats["triage:kept-gpu-silent"] += 1
             elif v == "clean":
-                f.details["triage"] = ("dismissed: the GPU validation replay of every thread "
-                                       "with exact inputs saw no invalid access there")
+                f.details = dict(
+                    f.details or {},
+                    triage=("dismissed: the GPU validation replay of every thread "
+                            "with exact inputs saw no invalid access there"),
+                )
                 out.dismissed.append(f)
                 out.stats["triage:dismissed-gpu"] += 1
                 continue

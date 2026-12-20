@@ -402,7 +402,20 @@ def _fresh_replay(bundle_path: str, python_exe: str = "", timeout: float = 30.0)
         try:
             proc.communicate(timeout=5)
         except subprocess.TimeoutExpired:
-            proc.kill()
+            try:
+                proc.kill()
+            except OSError:
+                pass
+            try:
+                proc.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            for pipe in (proc.stdout, proc.stderr):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
         return "ERROR"
     out = (stdout or "").strip().splitlines()
     return out[-1].strip() if proc.returncode == 0 and out else "ERROR"

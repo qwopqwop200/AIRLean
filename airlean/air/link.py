@@ -11,15 +11,15 @@ from pathlib import Path
 from typing import Any
 
 from ..dispatch import Dispatch
-from ..paths import OUT
+from .compile import _repo_out
 
 
-def _compile_flags_for_options(opts: dict | None) -> tuple[list[str], str]:
+def _compile_flags_for_options(opts: dict | None) -> tuple[str | None, bool, list[str]]:
     from airlean.engine.pipeline import compile_flags_for_options
-    return compile_flags_for_options(opts)
+    return compile_flags_for_options(opts or {})
 
 
-def _under_system(path: str) -> bool:
+def _under_system(path: Any) -> str | None:
     from airlean.engine.pipeline import _under_system as fn
     return fn(path)
 
@@ -141,7 +141,7 @@ def link_visible(d: Dispatch, ll: Path) -> Path:
                 raise Unsupported(f"function table entry {fn} is not a linked function of the pipeline")
     called_orig = {rev_rename.get(fn, fn) for fn in called}
     names = sorted(set(refs.values()) | called_orig)
-    out_dir = OUT / "cache" / "linked"
+    out_dir = _repo_out() / "cache" / "linked"
     parts = []
     for n in names:
         if n not in entries:
@@ -205,18 +205,18 @@ def _library_ll(e: dict, n: str, ll_from_metallib) -> Path:
     path = e.get("library_path")
     if e.get("source"):
         opts = e.get("compile_options") or {}
-        std, fast, extra =  _compile_flags_for_options(opts)
+        std, fast, extra = _compile_flags_for_options(opts)
         if std and not std_supported(std):
             std = None
         return compile_metal(text=e["source"], std=std, fast_math=fast,
                              defines=opts.get("preprocessorMacros") or None, extra_flags=extra,
-                             out_dir=OUT / "cache" / "jit")
+                             out_dir=_repo_out() / "cache" / "jit")
     if isinstance(path, str) and path.endswith(".metallib") and Path(path).exists():
         if _under_system(path) and not apple_air():
             raise Unsupported(f"{n} is Apple code: linked only with --apple-air")
         if e.get("library_origin") == "newDynamicLibraryWithURL":
             path = _dylib_metallib(path)
-        return ll_from_metallib(path, n, out_dir=OUT / "cache" / "metallib_ll")
+        return ll_from_metallib(path, n, out_dir=_repo_out() / "cache" / "metallib_ll")
     raise Unsupported(f"the library of {n} was not recorded or is gone")
 
 
@@ -627,8 +627,6 @@ def _dylib_metallib(path: str) -> Path:
     """The metallib inside a serialized MTLDynamicLibrary file (a fat binary, magic 0xcbfebabe,
     whose slices are the metallib and the GPU's machine code), written once to out/cache/dylib. Unsupported
     when there is none, or with --untrusted (only the recording's libs/ folder may be read)."""
-    import struct
-
     from airlean.engine import sandbox
 
     from ..errors import Unsupported
@@ -642,7 +640,7 @@ def _dylib_metallib(path: str) -> Path:
     for k in range(struct.unpack(">I", data[4:8])[0]):
         _ct, _cs, off, size, _al = struct.unpack(">5I", data[8 + 20 * k:28 + 20 * k])
         if data[off:off + 4] == b"MTLB":
-            out = OUT / "cache" / "dylib" / f"{hashlib.sha256(data).hexdigest()[:24]}.metallib"
+            out = _repo_out() / "cache" / "dylib" / f"{hashlib.sha256(data).hexdigest()[:24]}.metallib"
             if not out.exists():
                 out.parent.mkdir(parents=True, exist_ok=True)
                 tmp = out.with_suffix(f".{os.getpid()}.tmp")
@@ -718,7 +716,7 @@ def _dylib_parts(d: Dispatch, text: str, linked: list) -> list:
             raise Unsupported(f"{n} is defined in more than one dynamic library")
         if hits and lls[hits[0]][0] not in parts:
             parts.append(lls[hits[0]][0])
-            want |= {m for m in needed(lls[hits[0]][1]) if not m.startswith(("air.", "llvm."))}
+            want |= {m for m in needed(lls[hits[0]][1]) if not m.startswith(("air.", "llvm.", "airlean."))}
     return parts
 
 

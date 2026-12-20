@@ -24,6 +24,7 @@ import functools
 import json
 import os
 import tempfile
+import threading
 import zlib
 from pathlib import Path
 
@@ -63,9 +64,13 @@ def _rcp_file_cached() -> Path | None:
             return None
         if len(t) != fastdiv.N:
             return None
-        tmp = p.with_suffix(f".tmp{os.getpid()}")
-        tmp.write_bytes(t)
-        os.replace(tmp, p)
+        tmp = p.with_suffix(f".tmp{os.getpid()}.{threading.get_ident()}")
+        try:
+            tmp.write_bytes(t)
+            os.replace(tmp, p)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     return p
 
 

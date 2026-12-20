@@ -70,6 +70,8 @@ class _Lean:
 
     def __init__(self):
         self.p = None
+        self._err = None
+        self._pid = os.getpid()
         self.math = None
         self.rcp = None
         self._untrusted = False
@@ -89,13 +91,19 @@ class _Lean:
             cap = float(sandbox.UNTRUSTED_CPU_LIMIT)
             timeout = cap if timeout is None else min(float(timeout), cap)
         with self.lock:
+            if self._pid != os.getpid():
+                # Forked child must not kill/close parent's process handles; drop references cleanly.
+                self.p = None
+                self._err = None
+                self._pid = os.getpid()
             if self.p is not None and ((math is not ... and math != self.math)
                                        or rcp != self.rcp
                                        or seal_log != self._seal_log
                                        or is_untrusted != self._untrusted
-                                       or no_tables != self._no_tables):
+                                       or no_tables != self._no_tables
+                                       or self.p.poll() is not None):
                 self.close()
-            if self.p is None or self.p.poll() is not None:
+            if self.p is None:
                 leanexe.require("leaneval", WHAT)
                 # the GPU's fast fp32 division (gpu/fastdiv.py), when its table is cached
                 self.rcp = rcp
@@ -116,41 +124,97 @@ class _Lean:
                     if is_untrusted
                     else None
                 )
-                # a panic (an index out of range) ends the process: the launch is not analysed
-                # instead of running on with a default value
-                self.p = subprocess.Popen([*leanexe.cmd("leaneval")] + (["--rcp", str(rcp)] if rcp else [])
-                                          + (["--math", str(self.math)] if self.math else []),
-                                          env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}),
-                                          preexec_fn=preexec,
-                                          stdin=subprocess.PIPE,
-                                          stdout=subprocess.PIPE, text=True, bufsize=1)
-            self.p.stdin.write(f"{case}\n")
-            self.p.stdin.flush()
+                err_fh = tempfile.TemporaryFile()
+                try:
+                    # a panic (an index out of range) ends the process: the launch is not analysed
+                    # instead of running on with a default value
+                    self.p = subprocess.Popen(
+                        [*leanexe.cmd("leaneval")] + (["--rcp", str(rcp)] if rcp else [])
+                        + (["--math", str(self.math)] if self.math else []),
+                        env=sandbox.scrub_env({"LEAN_ABORT_ON_PANIC": "1"}),
+                        preexec_fn=preexec,
+                        stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE,
+                        stderr=err_fh,
+                        bufsize=0,
+                    )
+                    self._err = err_fh
+                except BaseException:
+                    err_fh.close()
+                    raise
+            try:
+                self.p.stdin.write(f"{case}\n".encode())
+                self.p.stdin.flush()
+            except (BrokenPipeError, OSError):
+                tail = self._stderr_tail()
+                self.close()
+                return {"status": "error", "reason": f"leaneval exited{': ' + tail if tail else ''}"}
+            fout = self.p.stdout.fileno()
+            chunks: list[bytes] = []
+            end = None if timeout is None else time.monotonic() + float(timeout)
             sel = selectors.DefaultSelector()
             try:
-                sel.register(self.p.stdout, selectors.EVENT_READ)
-                ready = bool(sel.select(timeout))
+                sel.register(fout, selectors.EVENT_READ)
+                while True:
+                    left = None if end is None else end - time.monotonic()
+                    if left is not None and left <= 0:
+                        self.close()
+                        return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}
+                    if not sel.select(left):
+                        self.close()
+                        return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}
+                    chunk = os.read(fout, 1 << 16)
+                    if not chunk:
+                        tail = self._stderr_tail()
+                        self.close()
+                        return {"status": "error", "reason": f"leaneval exited{': ' + tail if tail else ''}"}
+                    chunks.append(chunk)
+                    if b"\n" in chunk:
+                        break
             finally:
                 if hasattr(sel, "close"):
                     sel.close()
-            if not ready:
-                self.close()
-                return {"status": "unsupported", "reason": f"no answer in {timeout:.0f} s"}
-            line = self.p.stdout.readline()
-            if not line:
-                self.close()
-                return {"status": "error", "reason": "leaneval exited"}
+            line = b"".join(chunks).decode(errors="replace")
             try:
                 return json.loads(line)
             except ValueError as exc:
                 self.close()
                 raise ToolError(f"leaneval returned invalid JSON: {line[:120]!r}") from exc
 
+    def _stderr_tail(self) -> str:
+        if self._err is None:
+            return ""
+        try:
+            self._err.seek(0)
+            return self._err.read().decode(errors="replace").strip()[-300:]
+        except OSError:
+            return ""
+
     def close(self):
-        if self.p is not None:
-            self.p.kill()
-            self.p.wait()
-            self.p = None
+        p = self.p
+        self.p = None
+        err = self._err
+        self._err = None
+        if p is not None:
+            try:
+                p.kill()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+            for pipe in (p.stdin, p.stdout):
+                if pipe is not None:
+                    try:
+                        pipe.close()
+                    except OSError:
+                        pass
+        if err is not None:
+            try:
+                err.close()
+            except OSError:
+                pass
 
 
     def close_for_seal(self, seal_log: str | None) -> None:
@@ -305,10 +369,13 @@ def _lean_run(ll, d, tg_sample, max_steps, seed, opt, fill, wanted=None):
         res.notes.append("time limit reached; remaining threadgroups skipped")
     res.findings = [_finding(L, f) for f in r["findings"]]
     if res.findings:
+        with _lean.lock:
+            has_math = _lean.math is not None
+            has_rcp = _lean.rcp is not None
         try:
             st = os.stat(ll)
-            used_tables = ((_lean.math is not None and _tabled(str(ll), st.st_size, st.st_mtime_ns))
-                           or (_lean.rcp is not None and _uses_fast_fdiv(str(ll), st.st_size, st.st_mtime_ns)))
+            used_tables = ((has_math and _tabled(str(ll), st.st_size, st.st_mtime_ns))
+                           or (has_rcp and _uses_fast_fdiv(str(ll), st.st_size, st.st_mtime_ns)))
         except OSError:
             used_tables = False
         if used_tables:

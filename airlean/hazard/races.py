@@ -26,8 +26,9 @@ from .access import (
 from .order import Pair
 from .trace import Op, Trace, _opname
 
-# Which (relation, direction) pairs were observed to overlap on Apple M4 (eval/research/probes/
-# hazards.py `ordering`, docs/apple-gpu.md 6; Lean's HazardRules.measured holds the same facts
+# Which (relation, direction) pairs were observed to overlap on validated Apple GPU profiles
+# (`airlean/hw/profiles/`, eval/research/probes/hazards.py `ordering`, docs/apple-gpu.md 6;
+# Lean's HazardRules.measured holds the same facts
 # and decides with them). Direction, for operation a encoded before b: RAW (a writes, b
 # reads: b may see the old value), WAR (a reads, b writes: a may see b's value), WAW (both
 # write: the final value depends on the order). Each direction was run with a slow first
