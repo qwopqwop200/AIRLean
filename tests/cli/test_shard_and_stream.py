@@ -343,3 +343,30 @@ def test_a6_stream_propagates_status_tolerates_partial_meta_and_schema_v1(tmp_pa
     jsonschema.validate(doc, schema)
     assert doc["exit_code"] == 4
     assert any("stage-b executable failed" in n for n in doc["notes"])
+
+
+def test_merge_guards_before_dedup_so_invalid_confirmed_cannot_shadow_definite():
+    """Guarding merged findings BEFORE deduplication ensures a forged/invalid CONFIRMED in one
+    shard (demoted to SUSPECT) never drops a valid DEFINITE for the same key from another shard."""
+    from collections import Counter
+
+    from airlean.dispatch import DEFINITE
+    from airlean.engine.shard import _merge_findings_dicts
+
+    invalid_confirmed = {
+        "kind": "oob-read", "tier": "confirmed", "kernel": "k", "line": 7,
+        "thread": [[0, 0, 0], [0, 0, 0]], "message": "oob read",
+        "details": {"source": "sem", "rule": "out-of-bounds", "offset": 4, "bytes": 4, "size": 4,
+                    "alloc": "buffer(0)"},
+    }
+    valid_definite = {
+        "kind": "oob-read", "tier": "definite", "kernel": "k", "line": 7,
+        "thread": [[0, 0, 0], [0, 0, 0]], "message": "oob read",
+        "details": {"source": "sem", "rule": "out-of-bounds", "offset": 4, "bytes": 4, "size": 4,
+                    "alloc": "buffer(0)", "lean": "verified"},
+    }
+    no_chk: Counter[str] = Counter()
+    merged = _merge_findings_dicts([invalid_confirmed, valid_definite], no_chk)
+    assert len(merged) == 1
+    assert merged[0]["tier"] == DEFINITE, merged
+    assert no_chk, "expected invalid CONFIRMED to record a merge-guard demotion"

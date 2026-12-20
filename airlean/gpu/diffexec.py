@@ -95,6 +95,7 @@ from pathlib import Path
 from airlean.dispatch import CONFIRMED, SUSPECT, Dispatch, Finding
 from airlean.errors import ToolError
 from airlean.lean import verdict
+from airlean.lean.exe import Mismatch
 
 KIND = "gpu-interp-mismatch"
 
@@ -778,7 +779,7 @@ def diff_dispatches(source, *, max_n: int | None = None, per_kernel: int = 1,
                                  full_time=min(opts.full_time, rem))
         try:
             r = diff_dispatch(d, d_opts)
-        except ToolError:       # verdictcheck failed: exit 4
+        except (ToolError, Mismatch):  # verdictcheck failed or Lean mismatch: exit 4
             raise
         except Exception as e:  # noqa: BLE001
             r = DiffResult(d, "error", f"{type(e).__name__}: {e}")

@@ -187,6 +187,60 @@ def _numel(shape: tuple[int, ...]) -> int:
     return n
 
 
+# Deterministic numeric & quantization edge bit patterns (subnormals, -0.0, +/-Inf, qNaN, maxFin)
+# so mutated safetensors/GGUF files exercise floating-point and dequantization corner cases.
+_F16_EDGE_WORDS = (
+    0x0000, 0x8000, 0x0001, 0x8001, 0x03FF, 0x0400, 0x3C00, 0xBC00,
+    0x7BFF, 0xFBFF, 0x7C00, 0xFC00, 0x7E00, 0x3555,
+)
+_BF16_EDGE_WORDS = (
+    0x0000, 0x8000, 0x0001, 0x8001, 0x007F, 0x0080, 0x3F80, 0xBF80,
+    0x7F7F, 0xFF7F, 0x7F80, 0xFF80, 0x7FC0, 0x3EAB,
+)
+_F32_EDGE_WORDS = (
+    0x00000000, 0x80000000, 0x00000001, 0x80000001, 0x007FFFFF, 0x00800000,
+    0x3F800000, 0xBF800000, 0x7F7FFFFF, 0xFF7FFFFF, 0x7F800000, 0xFF800000, 0x7FC00000,
+)
+
+
+def _edge_payload(dtype: str, nbytes: int) -> bytes:
+    """Fill `nbytes` with deterministic numeric edge patterns for safetensors dtype."""
+    if nbytes <= 0:
+        return b""
+    if dtype == "F16":
+        unit = b"".join(struct.pack("<H", w) for w in _F16_EDGE_WORDS)
+    elif dtype == "BF16":
+        unit = b"".join(struct.pack("<H", w) for w in _BF16_EDGE_WORDS)
+    elif dtype == "F32":
+        unit = b"".join(struct.pack("<I", w) for w in _F32_EDGE_WORDS)
+    else:
+        return b"\x00" * nbytes
+    return (unit * ((nbytes + len(unit) - 1) // len(unit)))[:nbytes]
+
+
+def _gguf_edge_payload(gtype: int, nbytes: int) -> bytes:
+    """Fill `nbytes` with deterministic float / quantized block edge patterns for GGUF."""
+    if gtype == GGML_TYPE_F32:
+        return _edge_payload("F32", nbytes)
+    if gtype == GGML_TYPE_F16:
+        return _edge_payload("F16", nbytes)
+    if gtype == GGML_TYPE_BF16:
+        return _edge_payload("BF16", nbytes)
+    if gtype == GGML_TYPE_Q4_0:
+        # 18-byte blocks: f16 scale (subnormal, -0.0, maxFin, Inf, NaN) + extreme nibbles (0x0F, 0xF0, 0x80, 0x7F)
+        scales = (0x0001, 0x8000, 0x7BFF, 0x7C00, 0x7E00, 0x3C00)
+        nibbles = bytes([0x0F, 0xF0, 0x80, 0x7F, 0x00, 0xFF, 0x88, 0x77] * 2)
+        unit = b"".join(struct.pack("<H", sc) + nibbles for sc in scales)
+        return (unit * ((nbytes + len(unit) - 1) // len(unit)))[:nbytes]
+    if gtype == GGML_TYPE_Q8_0:
+        # 34-byte blocks: f16 scale + extreme int8 values (-128, 127, -1, 0, 1)
+        scales = (0x0001, 0x8000, 0x7BFF, 0x7C00, 0x7E00, 0x3C00)
+        vals = bytes([0x80, 0x7F, 0xFF, 0x00, 0x01, 0x81, 0x7E, 0xFE] * 4)
+        unit = b"".join(struct.pack("<H", sc) + vals for sc in scales)
+        return (unit * ((nbytes + len(unit) - 1) // len(unit)))[:nbytes]
+    return b"\x00" * nbytes
+
+
 def mutate_safetensors_cases(
     *,
     base_shape: tuple[int, ...] = (4, 32),
@@ -204,7 +258,7 @@ def mutate_safetensors_cases(
     for cname, shp, reason in edge_shapes:
         for dtype in ("F32", "F16"):
             nbytes = _numel(shp) * SAFETENSORS_DTYPE_BYTES[dtype]
-            payload = build_safetensors({"weight": (dtype, shp, b"\x00" * nbytes)})
+            payload = build_safetensors({"weight": (dtype, shp, _edge_payload(dtype, nbytes))})
             cases.append(ModelMutationCase(
                 name=f"st_{cname}_{dtype.lower()}",
                 fmt="safetensors",
@@ -220,8 +274,8 @@ def mutate_safetensors_cases(
         name="st_mixed_f16_f32_tail",
         fmt="safetensors",
         payload=build_safetensors({
-            "weight": ("F16", (4, 33), b"\x00" * w_bytes),
-            "bias": ("F32", (33,), b"\x00" * b_bytes),
+            "weight": ("F16", (4, 33), _edge_payload("F16", w_bytes)),
+            "bias": ("F32", (33,), _edge_payload("F32", b_bytes)),
         }),
         reason="mixed F16 weight + F32 bias with non-aligned tail",
         malformed=False,
@@ -266,7 +320,10 @@ def mutate_gguf_cases(
         ("bf16_odd_33", (33, 2), GGML_TYPE_BF16, 33 * 2 * 2, {"general.architecture": "llama"}, "odd 33-col BF16"),
     ]
     for cname, dims, gtype, nbytes, kv, reason in specs:
-        payload = build_gguf([GgufTensor("blk.0.attn_q.weight", dims, gtype, b"\x00" * nbytes)], kv=kv)
+        payload = build_gguf(
+            [GgufTensor("blk.0.attn_q.weight", dims, gtype, _gguf_edge_payload(gtype, nbytes))],
+            kv=kv,
+        )
         cases.append(ModelMutationCase(
             name=f"gguf_{cname}",
             fmt="gguf",

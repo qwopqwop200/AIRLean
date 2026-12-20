@@ -535,7 +535,11 @@ def ll_from_metallib(metallib_path: str | Path, function_name: str,
         raise KeyError(f"{function_name!r} not in {metallib_path} ({len(funcs)} functions)")
     fe = funcs[function_name]
     st = os.stat(metallib_path)
-    key = hashlib.sha1(f"{os.path.abspath(metallib_path)}|{st.st_mtime_ns}|{st.st_size}|"
+    try:
+        tv = toolchain_version()
+    except CompileError:
+        tv = ""
+    key = hashlib.sha1(f"{tv}|{os.path.abspath(metallib_path)}|{st.st_mtime_ns}|{st.st_size}|"
                        f"{function_name}".encode()).hexdigest()[:16]
     dst = Path(out_dir) if out_dir is not None else _repo_out() / "cache" / "metallib_ll"
     dst.mkdir(parents=True, exist_ok=True)

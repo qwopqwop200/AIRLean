@@ -128,6 +128,7 @@ from airlean.record.reader import fmt_runs, meta_images, read_without_snapshots,
 
 from ..dispatch import CONFIRMED, DEFINITE, finding_order, tier_rank
 from ..errors import ToolError
+from ..lean.exe import Mismatch
 from . import lean
 from .access import Access, Verdict, access_sets, decide
 from .gpu_error import _PROGRAM_ERROR_CODES, check_gpu_errors
@@ -273,8 +274,8 @@ def merge_into(analysis, rec: str | Path, *, sem: bool = True, gpu: bool = True,
     try:
         fs = check_recording(rec, sem=sem, gpu=gpu, time_limit=time_limit, notes=notes,
                              workers=workers, progress=progress)
-    except ToolError:
-        raise       # a damaged recording or no hazardcheck (exit 4), not a failure of this stage
+    except (ToolError, Mismatch):
+        raise       # a damaged recording or Lean failure/mismatch (exit 4), not a failure of this stage
     except Exception as e:  # noqa: BLE001 - an optional stage must not lose the other results
         why = f"hazard check failed: {type(e).__name__}: {e}"[:300]
         analysis.not_analysed.append(("<inter-dispatch>", why))
