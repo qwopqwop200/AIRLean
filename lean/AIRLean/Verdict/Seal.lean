@@ -68,19 +68,21 @@ structure Claim where
   hasThread : Bool
   deriving BEq, DecidableEq, Repr
 
+def isOobKind (k : String) : Bool := k == "oob-read" || k == "oob-write"
+
 /-- The `(decider, record.source)` pairs authorized to seal `c`. Empty: no Lean decider may
 produce a `CONFIRMED`/`DEFINITE` finding for `c` (fail closed). -/
 def allowed (c : Claim) : List (String × String) :=
   match c.source with
   | "sem" | "tensor-op" | "hazard-sem" | "api-residency" =>
-    if c.tier == CONFIRMED &&
+    if c.tier == CONFIRMED && isOobKind c.kind &&
         (c.observed == "gpu-validation" || c.observed == "neighbour-fill" || c.observed == "fill") then
       [("verdictcheck", "triage")]
     else if c.hasThread && replayedRules.contains c.rule then
       [("airlean-check", c.source)]
     else []
   | "symb" =>
-    if c.tier == CONFIRMED &&
+    if c.tier == CONFIRMED && isOobKind c.kind &&
         (c.observed == "gpu-validation" || c.observed == "neighbour-fill" || c.observed == "fill") then
       [("verdictcheck", "triage")]
     else if c.tier == DEFINITE then

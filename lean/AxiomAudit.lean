@@ -26,11 +26,25 @@ namespace AxiomAudit
 
 def allowed : NameSet := NameSet.empty |>.insert ``propext |>.insert ``Classical.choice |>.insert ``Quot.sound
 
-/-- The axioms constant `n` depends on, memoised across calls (one traversal for the whole
-library). -/
-partial def axiomsOf (env : Environment) (n : Name) : StateM (Std.HashMap Name NameSet) NameSet := do
-  if let some s := (← get)[n]? then return s
-  modify (·.insert n {})            -- no cycles among safe constants; a guard all the same
+structure AuditState where
+  memo : Std.HashMap Name NameSet := {}
+  index : Std.HashMap Name Nat := {}
+  onStack : Std.HashSet Name := {}
+  stack : Array Name := #[]
+  acc : Std.HashMap Name NameSet := {}
+  nextIdx : Nat := 0
+
+/-- Tarjan SCC traversal computing the transitive axioms of every constant reachable from `n`.
+Every constant in a strongly connected component (such as an inductive type and its constructors)
+receives the full union of axioms reachable from that component in `memo`. -/
+private partial def visitScc (env : Environment) (n : Name) : StateM AuditState Nat := do
+  let st ← get
+  let idx := st.nextIdx
+  set { st with
+    nextIdx := idx + 1
+    index := st.index.insert n idx
+    onStack := st.onStack.insert n
+    stack := st.stack.push n }
   let uses (e : Expr) : NameSet := e.getUsedConstantsAsSet
   let deps : NameSet := match env.find? n with
     | some (.axiomInfo _) => {}
@@ -41,25 +55,60 @@ partial def axiomsOf (env : Environment) (n : Name) : StateM (Std.HashMap Name N
     | some ci => uses ci.type
     | none => {}
   let mut s : NameSet := if (env.find? n matches some (.axiomInfo _)) then NameSet.empty.insert n else {}
+  let mut low := idx
   for m in deps do
-    s := s.append (← axiomsOf env m)
-  modify (·.insert n s)
-  return s
+    let st ← get
+    if let some ms := st.memo[m]? then
+      s := s.append ms
+    else if st.onStack.contains m then
+      low := min low (st.index.getD m idx)
+    else
+      let mLow ← visitScc env m
+      low := min low mLow
+      if let some ms := (← get).memo[m]? then
+        s := s.append ms
+  modify fun st => { st with acc := st.acc.insert n s }
+  if low == idx then
+    let mut st ← get
+    let mut sccAxioms : NameSet := {}
+    let mut members : Array Name := #[]
+    while !st.stack.isEmpty do
+      let u := st.stack.back!
+      let uAx := st.acc.getD u {}
+      st := { st with
+        stack := st.stack.pop
+        onStack := st.onStack.erase u
+        acc := st.acc.erase u }
+      sccAxioms := sccAxioms.append uAx
+      members := members.push u
+      if u == n then break
+    let mut memo := st.memo
+    for u in members do
+      memo := memo.insert u sccAxioms
+    set { st with memo }
+  return low
+
+/-- The axioms constant `n` depends on, memoised across calls (one traversal for the whole
+library). -/
+def axiomsOf (env : Environment) (n : Name) : StateM AuditState NameSet := do
+  if let some s := (← get).memo[n]? then return s
+  discard (visitScc env n)
+  return (← get).memo.getD n {}
 
 def bad (s : NameSet) : List Name := s.toList.filter (!allowed.contains ·)
 
 /-- Check the listed theorems, then every safe constant of the `AIRLean` modules. -/
 elab "#audit_axioms " ids:ident* : command => do
   let env ← getEnv
-  let mut memo : Std.HashMap Name NameSet := {}
+  let mut st : AuditState := {}
   let mut errs : Array String := #[]
   for id in ids do
     let n := id.getId
     unless env.contains n do
       errs := errs.push s!"{n}: no such constant"
       continue
-    let (s, m) := (axiomsOf env n).run memo
-    memo := m
+    let (s, st') := (axiomsOf env n).run st
+    st := st'
     if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
   let lib := fun (mod : Name) => mod == `AIRLean || (`AIRLean).isPrefixOf mod
   let mut checked := 0
@@ -67,8 +116,8 @@ elab "#audit_axioms " ids:ident* : command => do
     let some idx := env.getModuleIdxFor? n | continue
     unless lib env.header.moduleNames[idx.toNat]! do continue
     if ci.isUnsafe then continue
-    let (s, m) := (axiomsOf env n).run memo
-    memo := m
+    let (s, st') := (axiomsOf env n).run st
+    st := st'
     checked := checked + 1
     if !(bad s).isEmpty then errs := errs.push s!"{n}: depends on {bad s}"
   if errs.isEmpty then

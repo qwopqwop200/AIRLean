@@ -452,3 +452,16 @@ def test_fuzz_finalize_record_seals_and_gates_hardware(tmp_path, monkeypatch):
             runner.finalize_fuzz_record({"tier": "confirmed", "op": "sum"}, seal_log, source="fuzz")
 
 
+def test_apicheck_command_buffer_validation_seal_verifies():
+    """LBUG042: command-buffer-level api-validation messages seal '<command buffer>' and verify."""
+    with seal.session() as log:
+        t = Trace(pid=1, epoch=0)
+        msg = "The following Metal object is being destroyed while still required to be alive by the command buffer 0x1"
+        api_fs = apicheck.check_validation(t, {"validation": [msg]})
+        assert len(api_fs) == 1
+        assert api_fs[0].kernel == "<command buffer>"
+        assert api_fs[0].tier == DEFINITE
+        seal.verify_seals(api_fs, log)
+
+
+

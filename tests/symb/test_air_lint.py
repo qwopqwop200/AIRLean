@@ -22,6 +22,7 @@ define weak_odr void @scatter_amin_dense_float_long(float addrspace(1)* noundef 
   br label %71
 71:
   %72 = phi float [ %66, %52 ], [ %81, %71 ]
+  store float %72, float* %10
   %78 = tail call float @air.fmin.f32(float %72, float -1.0)
   %81 = call float @air.atomic.global.cmpxchg.weak.f32(float addrspace(1)* nocapture %0, float* nocapture nonnull %10, float %78, i32 0, i32 0, i32 2, i1 true)
   %82 = fcmp ueq float %72, %81
@@ -62,6 +63,7 @@ define void @k(float addrspace(1)* %0) {
 ORDERING = """
 define void @k(float addrspace(1)* %0, float %v) {
 b:
+  store float %v, float* %6
   %14 = call float @air.atomic.global.cmpxchg.weak.f32(float addrspace(1)* %0, float* %6, float %v, i32 0, i32 0, i32 2, i1 true)
   %15 = fcmp fast olt float %v, %14
   br i1 %15, label %b, label %c
@@ -87,7 +89,7 @@ def test_float_compare_deciding_cas_loop_is_definite():
     f = _lean(BAD, "scatter_amin_dense_float_long")
     assert len(f) == 1
     assert f[0].kind == "float-cas-compare" and f[0].tier == "definite"
-    assert f[0].details == {"source": "lint", "cmpxchg_line": 9, "predicate": "ueq",
+    assert f[0].details == {"source": "lint", "cmpxchg_line": 10, "predicate": "ueq",
                             "lean": "verified: verdictcheck lint"}
     assert f[0].line == BAD.split("\n").index("  %82 = fcmp ueq float %72, %81") + 1
     assert "(in " not in f[0].message and "(in scatter_amin" in _lean(BAD, "other")[0].message
@@ -106,6 +108,10 @@ def test_metadata_attachments_do_not_hide_the_compare():
 def test_bitwise_cas_and_unrelated_compares_are_clean():
     assert _lean(GOOD, "cas_float") == []
     assert _lean(NOBRANCH) == []
+    # An equality compare of the CAS result against an unrelated register when nothing linked
+    # it to expected* must not emit a false DEFINITE finding (LBUG020).
+    unlinked = BAD.replace("  store float %72, float* %10\n", "")
+    assert _lean(unlinked, "scatter_amin_dense_float_long") == []
 
 
 def test_only_modules_with_a_cmpxchg_are_asked(monkeypatch):

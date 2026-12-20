@@ -182,7 +182,9 @@ def TraceAcc.step (w : String) (t : TraceAcc) (n : Nat) (e : Json) : Except Stri
     let alias := prevAlias || truthy (field e "aliasable")
     let ranges := if huid != 0 then
         t.bufRanges.insert uid (huid, htype, addr, hoff, blen, alias, untr)
-      else t.bufRanges
+      else match t.bufRanges.get? uid with
+        | some (hu, ht, ad, ho, ln, _, _) => t.bufRanges.insert uid (hu, ht, ad, ho, ln, alias, untr)
+        | none => t.bufRanges
     let texs := if truthy (field e "tex") then t.textures.insert uid true else t.textures
     return { t with untracked := t.untracked.insert uid untr, bufRanges := ranges, textures := texs }
   | some (.str "aliasable") =>

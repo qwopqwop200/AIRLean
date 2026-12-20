@@ -103,40 +103,38 @@ def look {α : Type} (l : List (String × α)) (n : String) : Option α :=
   (l.find? (·.1 == n)).map (·.2)
 
 /-- Metadata recorded for one float CAS call result: its line, optional `expected*` pointer local
-name, and optional float value last stored into that pointer before the CAS. -/
+name, optional float value last stored into that pointer in the same block before the CAS, and
+local float values loaded from that pointer in the same block before the CAS (with no intervening
+aliasing write or non-pure call). -/
 structure CasInfo where
   line : Nat
   expPtr : Option String
   expVal : Option Value
+  expLoads : List String := []
   deriving Repr
 
 /-- Does `other` match the expected value of a CAS producing `c`?
-Never a self-comparison (`other` = `%c`, e.g. `fcmp une %r, %r` / `isnan`). When a float value
-stored into `expected*` before the CAS is known, `other` must match that value or be loaded from
-`expected*`; otherwise `other` must be a distinct local register (excluding unrelated constants
-such as `fcmp oeq %r, 1.0`). -/
-def matchesExpected (loadedFrom : List (String × String)) (c : String) (info : CasInfo)
-    (other : Value) : Bool :=
+Never a self-comparison (`other` = `%c`, e.g. `fcmp une %r, %r` / `isnan`). Requires a proven
+link in the same basic block: `other` must either match the value stored into `expected*` before
+the CAS (`info.expVal`) or be a local loaded from `expected*` before the CAS (`info.expLoads`). -/
+def matchesExpected (c : String) (info : CasInfo) (other : Value) : Bool :=
   match other with
   | .local m _ =>
     if m == c then false
     else
-      match info.expVal with
-      | some ev =>
-        sameFloatVal other ev ||
-          match info.expPtr, look loadedFrom m with
-          | some ep, some lp => ep == lp
-          | _, _ => false
-      | none => true
+      (match info.expVal with
+       | some ev => sameFloatVal other ev
+       | none => false) ||
+      info.expLoads.contains m
   | _ =>
     match info.expVal with
     | some ev => sameFloatVal other ev
     | none => false
 
 structure St where
-  /-- Last value stored into each pointer local name. -/
+  /-- Last value stored into each pointer local name (within the current basic block). -/
   stored : List (String × Value) := []
-  /-- Pointer local name each float `load` read from. -/
+  /-- Pointer local name each float `load` read from (within the current basic block). -/
   loadedFrom : List (String × String) := []
   /-- CAS results: name, metadata. -/
   cas : List (String × CasInfo) := []
@@ -150,23 +148,72 @@ def casMatch (s : St) (v other : Value) : Option Nat :=
   match v with
   | .local n _ =>
     match look s.cas n with
-    | some info => if matchesExpected s.loadedFrom n info other then some info.line else none
+    | some info => if matchesExpected n info other then some info.line else none
     | none => none
   | _ => none
 
-/-- Track stores into and float loads from pointer locals (never alters `cas`, `fc`, or `out`). -/
-def trackMem (s : St) (i : Instr) : St :=
-  match i.op, i.res with
-  | .store v (.local p _) _, _ => { s with stored := (p, v) :: s.stored }
-  | .load (.float .float) (.local p _) _, some r => { s with loadedFrom := (r, p) :: s.loadedFrom }
-  | _, _ => s
+/-- The instructions of a function in text order. -/
+def instrs (f : Function) : List Instr := f.blocks.toList.flatMap (·.instrs.toList)
 
-def step (fn : String) (s : St) (i : Instr) : St :=
+/-- Local names defined by `alloca` in `f` (distinct allocas do not alias each other or
+non-thread/non-generic address spaces). -/
+def fnAllocas (f : Function) : List String :=
+  (instrs f).filterMap fun i =>
+    match i.op, i.res with
+    | .alloca .., some r => some r
+    | _, _ => none
+
+def isThreadOrGenericPtr (v : Value) : Bool :=
+  match Dump.valTy v with
+  | .ptr _ 0 | .ptr _ 4 => true
+  | _ => false
+
+/-- Pure scalar `air.`/`llvm.` intrinsic with no pointer arguments (cannot write local memory). -/
+def pureScalarIntrinsic (c : String) (args : List Value) : Bool :=
+  (startsWith c "air." || startsWith c "llvm.") &&
+    !["atomic", "store", "barrier", "fence", "write", "texture", "tensor",
+      "memcpy", "memmove", "memset"].any (contains c) &&
+    args.all fun a => match Dump.valTy a with | .ptr .. => false | _ => true
+
+/-- Per-block memory tracking update: updates `stored`/`loadedFrom` on loads and stores, clears
+entries for `p` on writes to `p`, and clears memory state on calls, atomics, or aliasing writes. -/
+def nextMem (allocas : List String) (stored : List (String × Value))
+    (loadedFrom : List (String × String)) (i : Instr) :
+    List (String × Value) × List (String × String) :=
+  match i.op, i.res with
+  | .store v (.local p ty) _, _ =>
+    if allocas.contains p || !isThreadOrGenericPtr (.local p ty) then
+      ((p, v) :: stored.filter (fun e => e.1 != p && allocas.contains e.1),
+       loadedFrom.filter (fun e => e.2 != p && allocas.contains e.2))
+    else
+      ([(p, v)], [])
+  | .store _ ptr _, _ =>
+    if !isThreadOrGenericPtr ptr then
+      (stored.filter (fun e => allocas.contains e.1),
+       loadedFrom.filter (fun e => allocas.contains e.2))
+    else
+      ([], [])
+  | .load (.float .float) (.local p _) _, some r =>
+    (stored, (r, p) :: loadedFrom)
+  | .call c _ args _, _ =>
+    if pureScalarIntrinsic c args then (stored, loadedFrom) else ([], [])
+  | .atomicrmw .., _ | .cmpxchg .., _ | .fence .., _ => ([], [])
+  | _, _ => (stored, loadedFrom)
+
+/-- Track stores into and float loads from pointer locals (never alters `cas`, `fc`, or `out`). -/
+def trackMem (allocas : List String) (s : St) (i : Instr) : St :=
+  let mem := nextMem allocas s.stored s.loadedFrom i
+  { s with stored := mem.1, loadedFrom := mem.2 }
+
+def step (fn : String) (allocas : List String) (s : St) (i : Instr) : St :=
   match casRes i with
   | some r =>
     let ep := casExpPtr i
     let ev := ep.bind (look s.stored)
-    { s with cas := (r, ⟨i.line, ep, ev⟩) :: s.cas }
+    let expLoads := match ep with
+      | some p => (s.loadedFrom.filter (·.2 == p)).map (·.1)
+      | none => []
+    { s with stored := [], loadedFrom := [], cas := (r, ⟨i.line, ep, ev, expLoads⟩) :: s.cas }
   | none =>
     match i.op, i.res with
     | .fcmp p a b, some r =>
@@ -179,13 +226,15 @@ def step (fn : String) (s : St) (i : Instr) : St :=
       match look s.fc n with
       | some (l, p, cl) => { s with out := ⟨fn, l, p, cl⟩ :: s.out }
       | none => s
-    | _, _ => trackMem s i
+    | _, _ => trackMem allocas s i
 
-/-- The instructions of a function in text order. -/
-def instrs (f : Function) : List Instr := f.blocks.toList.flatMap (·.instrs.toList)
+/-- Scan one basic block with fresh per-block memory tracking (`stored`/`loadedFrom` cleared at
+block entry so values never leak across CFG merges). -/
+def stepBlock (fn : String) (allocas : List String) (s : St) (b : Block) : St :=
+  b.instrs.toList.foldl (step fn allocas) { s with stored := [], loadedFrom := [] }
 
 def ofFunction (f : Function) : List CasFinding :=
-  ((instrs f).foldl (step f.name) {}).out.reverse
+  (f.blocks.toList.foldl (stepBlock f.name (fnAllocas f)) {}).out.reverse
 
 /-- The lint's findings in a module. -/
 def findings (m : Module) : List CasFinding := m.functions.flatMap ofFunction
@@ -224,8 +273,8 @@ theorem look_mem {α : Type} {l : List (String × α)} {n : String} {v : α}
     subst h hp
     exact hm
 
-theorem matchesExpected_ne_self {lf : List (String × String)} {c : String} {info : CasInfo}
-    {other : Value} (h : matchesExpected lf c info other = true) :
+theorem matchesExpected_ne_self {c : String} {info : CasInfo}
+    {other : Value} (h : matchesExpected c info other = true) :
     localName? other ≠ some c := by
   cases other with
   | «local» m ty =>
@@ -245,17 +294,15 @@ theorem casMatch_mem {s : St} {v other : Value} {l : Nat} (h : casMatch s v othe
     | none => simp [hl] at h
     | some info =>
       simp only [hl] at h
-      cases hm : matchesExpected s.loadedFrom n info other with
+      cases hm : matchesExpected n info other with
       | false => simp [hm] at h
       | true =>
         simp only [hm, ↓reduceIte, Option.some.injEq] at h
         exact ⟨n, ty, info, rfl, look_mem hl, h, matchesExpected_ne_self hm⟩
   | _ => simp [casMatch] at h
 
-theorem trackMem_inv {fn : String} {xs : List Instr} {s : St} {i : Instr}
-    (h : Inv fn xs s) : Inv fn xs (trackMem s i) := by
-  unfold trackMem
-  split <;> exact h
+theorem trackMem_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {i : Instr}
+    (h : Inv fn xs s) : Inv fn xs (trackMem allocas s i) := h
 
 theorem Inv.mono {fn : String} {xs ys : List Instr} {s : St} (h : Inv fn xs s)
     (sub : ∀ i ∈ xs, i ∈ ys) : Inv fn ys s := by
@@ -268,8 +315,8 @@ theorem Inv.mono {fn : String} {xs ys : List Instr} {s : St} (h : Inv fn xs s)
   · obtain ⟨hf, hp, r, a, b, c, ⟨i, hi, hi'⟩, ⟨j, hj, hj'⟩, ⟨k, hk, hk'⟩, hab⟩ := h3 x hx
     exact ⟨hf, hp, r, a, b, c, ⟨i, sub i hi, hi'⟩, ⟨j, sub j hj, hj'⟩, ⟨k, sub k hk, hk'⟩, hab⟩
 
-theorem step_inv {fn : String} {xs : List Instr} {s : St} {i : Instr} (h : Inv fn xs s)
-    (hi : i ∈ xs) : Inv fn xs (step fn s i) := by
+theorem step_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {i : Instr}
+    (h : Inv fn xs s) (hi : i ∈ xs) : Inv fn xs (step fn allocas s i) := by
   obtain ⟨h1, h2, h3⟩ := h
   unfold step
   cases hc : casRes i with
@@ -321,19 +368,38 @@ theorem step_inv {fn : String} {xs : List Instr} {s : St} {i : Instr} (h : Inv f
       · exact ⟨h1, h2, h3⟩
     · exact trackMem_inv ⟨h1, h2, h3⟩
 
-theorem foldl_inv {fn : String} {xs : List Instr} :
+theorem foldl_inv {fn : String} {allocas : List String} {xs : List Instr} :
     ∀ (ys : List Instr) (s : St), (∀ i ∈ ys, i ∈ xs) → Inv fn xs s →
-      Inv fn xs (ys.foldl (step fn) s)
+      Inv fn xs (ys.foldl (step fn allocas) s)
   | [], _, _, h => h
   | y :: ys, s, sub, h => by
     simp only [List.foldl_cons]
     exact foldl_inv ys _ (fun i hi => sub i (List.mem_cons_of_mem _ hi))
       (step_inv h (sub y List.mem_cons_self))
 
+theorem stepBlock_inv {fn : String} {allocas : List String} {xs : List Instr} {s : St} {b : Block}
+    (sub : ∀ i ∈ b.instrs.toList, i ∈ xs) (h : Inv fn xs s) :
+    Inv fn xs (stepBlock fn allocas s b) :=
+  foldl_inv b.instrs.toList { s with stored := [], loadedFrom := [] } sub h
+
+theorem foldlBlocks_inv {fn : String} {allocas : List String} {xs : List Instr} :
+    ∀ (bs : List Block) (s : St),
+      (∀ b ∈ bs, ∀ i ∈ b.instrs.toList, i ∈ xs) → Inv fn xs s →
+      Inv fn xs (bs.foldl (stepBlock fn allocas) s)
+  | [], _, _, h => h
+  | b :: bs, s, sub, h => by
+    simp only [List.foldl_cons]
+    exact foldlBlocks_inv bs _
+      (fun b' hb' i hi => sub b' (List.mem_cons_of_mem _ hb') i hi)
+      (stepBlock_inv (sub b List.mem_cons_self) h)
+
 theorem ofFunction_sound {f : Function} {x : CasFinding} (h : x ∈ ofFunction f) :
     x.function = f.name ∧ Holds (instrs f) x := by
-  have hinv := foldl_inv (fn := f.name) (instrs f) {} (fun _ h => h)
-    ⟨by simp, by simp, by simp⟩
+  have hsub : ∀ b ∈ f.blocks.toList, ∀ i ∈ b.instrs.toList, i ∈ instrs f := by
+    intro b hb i hi
+    exact List.mem_flatMap.mpr ⟨b, hb, hi⟩
+  have hinv := foldlBlocks_inv (fn := f.name) (allocas := fnAllocas f) (xs := instrs f)
+    f.blocks.toList {} hsub ⟨by simp, by simp, by simp⟩
   unfold ofFunction at h
   exact hinv.2.2 x (List.mem_reverse.mp h)
 

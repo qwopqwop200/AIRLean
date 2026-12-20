@@ -46,10 +46,15 @@ def strOf (j : Json) : Except String String :=
   | .str s => pure s
   | v => throw s!"not a string: {v.compress}"
 
+def u64Of (j : Json) : Except String UInt64 := do
+  let n ← natOf j
+  if n ≥ 2 ^ 64 then throw s!"out of range for UInt64: {n}"
+  pure n.toUInt64
+
 def optNat (j : Json) : Except String (Option UInt64) :=
   match j with
   | .null => pure none
-  | v => do pure (some (← natOf v).toUInt64)
+  | v => some <$> u64Of v
 
 def floatKind : String → Option FKind
   | "float" => some .float | "half" => some .half | "bfloat" => some .bfloat
@@ -126,7 +131,7 @@ def birthOf (o : ExtBOp) (ops : List (List (Option Lane))) (res : List (Option L
 
 /-- A binary64 value given by its bits: its rational value, `none` when not finite. -/
 def ratBits (j : Json) : Except String (Option Rat) := do
-  match AIRLean.Fuzz.decode (← natOf j).toUInt64 with
+  match AIRLean.Fuzz.decode (← u64Of j) with
   | .num q => pure (some q)
   | _ => pure none
 

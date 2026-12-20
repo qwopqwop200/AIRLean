@@ -171,12 +171,12 @@ def tablesOf (j : Json) : Except String (List Devirt.Table) := do
   ts.toList.filterMapM fun t => do
     let bad := s!"visible function table at buffer({(get t "index").compress}): its entries"
     let .arr es := get t "entries" | throw bad
-    if int? (get t "size") != some (es.size : Int) then throw bad
+    if strictInt (get t "size") != some (es.size : Int) then throw bad
     let entries ← es.toList.mapM fun
       | .null => pure none
       | .str s => if !s.isEmpty && s.all Devirt.nameC then pure (some s) else throw bad
       | _ => throw bad
-    return (int? (get t "index")).bind fun i =>
+    return (strictInt (get t "index")).bind fun i =>
       if i ≥ 0 then some { index := i.toNat, entries } else none
 
 /-- The answer to a request of this file's ops, `none` for another op. -/

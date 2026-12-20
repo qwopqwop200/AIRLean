@@ -88,6 +88,18 @@ def lift {α} (e : Except String α) : IO α :=
 
 /-! ## Format checks -/
 
+private def versionStrGe12 (s : String) : Bool :=
+  match ((s.splitOn ".").mapM (·.toNat?) : Option (List Nat)) with
+  | some (maj :: min :: _) => decide (maj > 1) || (maj == 1 && decide (min ≥ 2))
+  | some [maj] => decide (maj > 1)
+  | _ => false
+
+/-- Whether a `format_version` value is at least `(1, 2)` (`reader.py` `_version(v) >= (1, 2)`). -/
+def versionGe12 : Option Json → Bool
+  | some (.str s) => versionStrGe12 s
+  | some (.num n) => if n.exponent == 0 then decide (n.mantissa ≥ 2) else versionStrGe12 (toString n)
+  | _ => false
+
 /-- The major version of a `format_version` or `fmt` value. -/
 def majorOf : Json → Option Nat
   | .str s => (s.splitOn ".").head!.toNat?
@@ -148,6 +160,8 @@ structure Meta where
   exited : HashSet Image := {}
   /-- Images that recorded a `exec` line (`V05-meta`). -/
   execd : HashSet Image := {}
+  /-- Images whose recorder writes `exec` lines (`format_version >= (1, 2)`). -/
+  execs : HashSet Image := {}
   /-- Images that recorded a crash (`V05-meta`): image -> signal/reason. -/
   crashed : HashMap Image String := {}
   /-- Recorder `write-failed` notes: `(file, image, seq_or_n)` (`V05-meta`). -/
@@ -227,11 +241,21 @@ def readBlobsPath (rec : String) (notes : IO.Ref (Array String)) : IO (Option St
 confinement against `rec`'s parent directory. -/
 def openSharedStore (rec : String) (blobsPath : Option String) (notes : IO.Ref (Array String)) :
     IO (Option Store) := do
+  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
   let bp := rec ++ ".blobs"
-  if ← System.FilePath.pathExists bp then
+  if untrusted then
+    let bpExists ← try
+      let _ ← (System.FilePath.mk bp).symlinkMetadata
+      pure true
+    catch _ =>
+      pure false
+    if bpExists then
+      match ← untrustedAllowedBlobs rec bp with
+      | some rp => return some (← Store.open rp.toString notes)
+      | none => return none
+  else if ← System.FilePath.pathExists bp then
     return some (← Store.open bp notes)
   let some sp := blobsPath | return none
-  let untrusted := ((← IO.getEnv "AIRLEAN_UNTRUSTED").map (!·.isEmpty)).getD false
   if untrusted then
     match ← untrustedAllowedBlobs rec sp with
     | some rp => return some (← Store.open rp.toString notes)
@@ -264,9 +288,6 @@ def checkLibrary (m : Json) (where_ : String) (notes : IO.Ref (Array String))
   let mut checkPath : System.FilePath := resolved
   if let some libs := untrusted then
     if !libs.isEmpty then
-      if !(← resolved.pathExists) then
-        notes.modify (·.push s!"{path}, a library of the recorded program, is gone ({where_})")
-        return
       match ← untrustedAllowedPath libs resolved with
       | .error msg =>
         notes.modify (·.push s!"{msg} ({where_})")
@@ -311,7 +332,7 @@ def callOf (r : Json) : Option String × Option (Array Nat) × Option Sizes :=
     let .obj kv ← get? r "args" | none
     let sizes ← kv.toArray.filterMapM fun (k, v) => match v with
       | .null => some none
-      | .num x => if x.exponent == 0 then some (some (k, x.mantissa)) else none
+      | .num x => if x.exponent == 0 && x.mantissa ≥ 0 then some (some (k, x.mantissa)) else none
       | _ => none
     pure (grid, sizes)
   match read with
@@ -360,8 +381,9 @@ def readMeta (rec : String) (notes : IO.Ref (Array String)) : IO Meta := do
                       else md.startSeq.insert image none
       let lateLoad := if get? m "late_load" == some (.bool true) && !md.lateLoad.contains image.1 then
           md.lateLoad.push image.1 else md.lateLoad
+      let execs := if versionGe12 (get? m "format_version") then md.execs.insert image else md.execs.erase image
       return ({ md with starts := md.starts.insert image (prevStarts + 1),
-                          startSeq, lateLoad,
+                          startSeq, lateLoad, execs,
                           checked := if checked then md.checked.insert image else md.checked,
                           commitRecheck := if cr then md.commitRecheck.insert image else md.commitRecheck,
                           blobsPath := bp }, libs)
@@ -900,7 +922,7 @@ def icbEventKept (ranges : IcbRanges) (w : String) (e : Json) : Except String Bo
     let key := (← natD w e "pid" 0, ← natD w e "epoch" 0, call)
     match ranges.getD key none with
     | none => pure (get? e "ev" != some (.str "dispatch"))
-    | some (rl, rh) => pure (lo < rh && rl < hi)
+    | some (rl, rh) => pure (rl < rh && lo < rh && rl < hi)
 
 /-! ## Reading a recording -/
 
@@ -1077,7 +1099,7 @@ def attachKernelExtents (m : Meta) (launches : Launches) (d : Dispatch) : Dispat
   for (p, i) in params do
     let some b := d.buffer? i | continue
     let some (_, nb) := sizes.find? (·.1 == p) | continue
-    if nb != 0 && b.extent.isNone && b.offset + nb ≤ b.allocLength.getD 0 then
+    if nb > 0 && b.extent.isNone && b.offset + nb ≤ b.allocLength.getD 0 then
       ext := ext.push (i, b.offset, b.offset + nb)
   let some named := namedIndices s | return d
   let extOf (i : Int) := (ext.reverse.find? (·.1 == i)).map (·.2)
@@ -1293,6 +1315,25 @@ where
 private def sumRuns (rs : List (Nat × Nat)) : Nat :=
   rs.foldl (fun acc (a, b) => acc + (b + 1 - a)) 0
 
+/-- Extract the file path prefix from a `"torn last"` note (`File.forLines` writes
+`"{path}:{line}: torn last line dropped (...)"`; `Blobs.Store.open` writes
+`"{path}: torn last blob record dropped (...)"`), falling back to `fallback`. -/
+def tornNoteFile (note fallback : String) : String :=
+  match note.splitOn ": torn last " with
+  | head :: rest :: _ =>
+    if head.isEmpty then fallback
+    else if rest.startsWith "line dropped" then
+      let parts := head.splitOn ":"
+      match parts.getLast? with
+      | some last =>
+        if parts.length ≥ 2 && !last.isEmpty && last.all Char.isDigit then
+          let path := ":".intercalate parts.dropLast
+          if path.isEmpty then fallback else path
+        else head
+      | none => fallback
+    else head
+  | _ => fallback
+
 /-- Compute structured recording gaps for `r` without rejecting incomplete recordings (`V05-meta`). -/
 def Recording.gaps (r : Recording) : IO (Array Gap) := do
   let mut out : Array Gap := #[]
@@ -1319,7 +1360,7 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
   let notes ← r.notes.get
   for note in notes do
     if (note.splitOn "torn last").length > 1 then
-      out := out.push { kind := "torn-record", file := r.path, count := 1, detail := note }
+      out := out.push { kind := "torn-record", file := tornNoteFile note r.path, count := 1, detail := note }
   -- 4. Meta file without any start line.
   if r.md.hasMeta && r.md.starts.isEmpty then
     out := out.push {
@@ -1360,7 +1401,7 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
           detail := s!"the commands of {who} were not analysed: the GPU wrote its range, and {ic.why}" }
     | some (rl, rh) =>
       let hitRuns := ic.unseen.filterMap fun (lo, hi) =>
-        if lo < rh && rl < hi then some (max lo rl, min hi rh - 1) else none
+        if rl < rh && lo < rh && rl < hi then some (max lo rl, min hi rh - 1) else none
       if !hitRuns.isEmpty then
         out := out.push {
           kind := "icb-unseen-commands", file := r.path ++ ".gpu.jsonl",
@@ -1395,7 +1436,7 @@ def Recording.gaps (r : Recording) : IO (Array Gap) := do
           kind := "late-dispatches", file := r.path, pid := some k.1, epoch := some k.2,
           runs := lrs.toArray, count := late.length,
           detail := s!"{late.length} dispatch line(s) after exit" }
-    let execdLater := !r.md.execd.contains k && sortedImgs.any fun (p, e) => p == k.1 && e > k.2
+    let execdLater := !r.md.execs.contains k && sortedImgs.any fun (p, e) => p == k.1 && e > k.2
     if let some sig := r.md.crashed.get? k then
       out := out.push {
         kind := "crashed", file := r.path ++ ".meta.jsonl", pid := some k.1, epoch := some k.2,

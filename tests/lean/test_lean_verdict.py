@@ -523,6 +523,7 @@ def _cas_function(rng: random.Random, name: str) -> str:
             "  %s = select i1 %c, float %v, float %w\n  br label %done\n")
     return (f"define void @{name}({ptr} addrspace(1)* %p, {ptr}* %e, float %v, float %w, i1 %z) {{\n"
             "entry:\n  br label %loop\nloop:\n"
+            f"  store {ptr} {'%v' if ret == 'float' else '0'}, {ptr}* %e\n"
             f"  %r = {rng.choice(['', 'tail ', 'notail '])}call {rng.choice(['', 'fast '])}{ret} @{callee}("
             f"{ptr} addrspace(1)* %p, {ptr}* %e, {ptr} {'%v' if ret == 'float' else '0'}, i32 0, i32 0, i32 2, i1 true)"
             f"{rng.choice(['', md])}\n"

@@ -265,9 +265,12 @@ def Store.read (s : Store) (id : String) (lo n : Nat) : IO ByteArray := do
     let mut pos := 0
     for c in chunkIds v do
       if pos ≥ lo + n then break
-      let cn := (← s.entry c).n
+      let e ← s.entry c
+      if e.kind != 0 then corrupt s!"nested manifest chunk {c} in {s.path}"
+      let cn := e.n
       if pos + cn > lo && pos < lo + n then
-        let (_, chunk) ← s.record c
+        let (k, chunk) ← s.record c
+        if k != 0 then corrupt s!"nested manifest chunk {c} in {s.path}"
         out := out ++ chunk.extract (lo - pos) (lo + n - pos)
       pos := pos + cn
   if out.size != n then corrupt s!"blob {id} of {s.path} is shorter than a line says"

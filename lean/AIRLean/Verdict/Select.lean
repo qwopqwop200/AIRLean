@@ -90,8 +90,7 @@ pair of kinds by a fixed order of the kinds, where Python would raise. -/
 partial def cmpJson : Json → Json → Ordering
   | .null, .null => .eq
   | .bool a, .bool b => compare a b
-  | .num a, .num b =>
-    compare (a.mantissa * (10 ^ b.exponent : Nat)) (b.mantissa * (10 ^ a.exponent : Nat))
+  | .num a, .num b => cmpJsonNumber a b
   | .str a, .str b => compare a b
   | .arr a, .arr b =>
     let rec go : List Json → List Json → Ordering
@@ -369,6 +368,12 @@ def str? : Json → Option String
   | .str s => some s
   | _ => none
 
+def optStr (j : Json) (k : String) : Except String (Option String) :=
+  match get j k with
+  | .null => pure none
+  | .str s => pure (some s)
+  | v => throw s!"{k} is not a string or null: {v.compress}"
+
 def items (l : List Json) : List Item :=
   l.zipIdx.map fun (x, i) =>
     { ix := i, key := (get x "key").compress, rank := rank ((str? (get x "tier")).getD ""),
@@ -380,8 +385,10 @@ def run? (j : Json) : Except String Run := do
   let tiers ← (← arr j "tiers").mapM fun
     | .arr #[.str k, l, .str t] => pure (k, l, t)
     | v => throw s!"tier is not [kind, line, tier]: {v.compress}"
-  pure { fill := (str? (get j "fill")).getD "", skipped := str? (get j "skipped"),
-         stopped := str? (get j "stopped"), tiers }
+  let fill ← optStr j "fill"
+  let skipped ← optStr j "skipped"
+  let stopped ← optStr j "stopped"
+  pure { fill := fill.getD "", skipped, stopped, tiers }
 
 /-- The answer to the requests of this file (`none`: another op). -/
 def answer? (op : String) (j : Json) : Option (Except String Json) :=

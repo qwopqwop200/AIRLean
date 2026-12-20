@@ -67,7 +67,8 @@ structure Launch where
   deriving Repr
 
 def Elem.name : Elem → String
-  | .float .half => "half" | .float .bfloat => "bfloat" | .float _ => "float"
+  | .float .half => "half" | .float .bfloat => "bfloat" | .float .double => "double"
+  | .float .float => "float"
   | .packed pk => pk.name
   | .int => "int" | .param => "param" | .unknown => "unknown"
 

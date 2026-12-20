@@ -349,7 +349,8 @@ def recordLane (g : G) (ctx : ThreadCtx) (line : Nat) (name : String) (kd : Nan.
       | _, _ => g
   let sFin := match s with
     | .ap f => f.isFinite
-    | _ => true
+    | .nf _ => false
+    | .q _ => true
   if !sFin || (lanRat x).isNone then (g, some (.num s)) else
   let k := g.k kd
   let site := (g.sites.get? line).getD { name, kind := kd }

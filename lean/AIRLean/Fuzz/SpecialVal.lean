@@ -209,10 +209,19 @@ def kSoftmaxSpecial (r : Req) (isLog : Bool) : M (Option Outcome) := do
 
 /-! ## Dot products and Norms with NaN -/
 
-/-- Any NaN in `a` or `b` of a dot product propagates to NaN (IEEE 754). `±inf` stays `unchecked`. -/
+/-- Any NaN in `a` or `b` of a dot product propagates to NaN (IEEE 754). `±inf` stays `unchecked`.
+For `addmm`, BLAS GEMM with `alpha = 0` (or FTZ-flushed subnormal `alpha`) may skip `A * B`,
+so missing, non-finite, zero, or FTZ-subnormal `alpha` falls through to `unchecked`. -/
 def kDotSpecial (r : Req) : M (Option Outcome) := do
   let dt ← r.str "dt"
-  let some _ := fmtOf dt | return none
+  let some f := fmtOf dt | return none
+  let op ← r.str "op"
+  if op.endsWith ".addmm" then
+    if !r.has "alpha" then return none
+    match ← r.fv "alpha" with
+    | .num al =>
+      if al == 0 || (f.ftz && f.sub al) then return none
+    | _ => return none
   let a ← r.fvs "a"
   let b ← r.fvs "b"
   if a.any isNaN || b.any isNaN then

@@ -1,3 +1,4 @@
+import AIRLean.Bounds.FuzzSound
 import AIRLean.Bounds.KernelBounds
 import AIRLean.Fuzz.Num
 
@@ -11,8 +12,8 @@ accumulator at least as wide as the input). Each definition here is the expressi
 theorem, written as a function of the numbers the check computes:
 
 * `dotB` — `FormatBounds.dot_any` (`dotB_sound`); `sumB` — `ErrorBounds.sum_python`
-  (`sumB_sound`); `meanB` — `ErrorBounds.mean_bound` (`meanB_sound`, accumulator the output
-  type; `2u Σ|x| / n` to spare for the last rounding of a wider accumulator);
+  (`sumB_sound`); `meanB` — `Bounds.meanBound_sound` (`meanB_sound`, accumulator the output
+  type or at least one wider bit);
 * `addmmB` — `KernelBounds.addmm_bound` with `E = dotB`'s dot-product part (`addmmB_sound`);
 * `maskedB` — masked products `fl(fl(a m) fl(b m'))` (leaf error `(1 + u)³ - 1`,
   `ErrorBounds.total`) and two `round_out` steps; `qmmB` — `FormatBounds.affine_chunk` with
@@ -49,15 +50,18 @@ theorem sumB_sound {u uo v p P s A r ρ : Rat} {n : Nat} (hu : 0 ≤ u) (huo : u
 /-- The mean of `n` terms: `mean_bound` (the sum and its division) and one more rounding. -/
 def meanB (n : Nat) (u A : Rat) : Rat := ((n + 2) * u + ((n : Rat) - 1) * u * u) * A / n
 
-/-- With the accumulator the output type (the division's rounding is the output rounding),
-`mean_bound` is within `meanB` (2u A / n to spare, for a wider accumulator's last rounding). -/
-theorem meanB_sound {u n v p P s A m mh ρ : Rat} (hu : 0 ≤ u) (hu1 : u ≤ 1)
-    (h : Ev u 0 n v p P s A) (hm : n * m = s) (hmh : n * mh = v * (1 + ρ)) (hρ : ab ρ ≤ u) :
-    n * ab (mh - m) ≤ ((n + 2) * u + (n - 1) * u * u) * A := by
-  have e := mean_bound hu hu1 h hm hmh hρ
-  obtain ⟨hn, hA, -⟩ := leaves (Rat.le_refl) h
-  have := nn (nn hu hu) (nn (show 0 ≤ n - 1 by grind) hA)
-  have := nn hu hA
+/-- The mean of `n` terms rounded to the output type (`Bounds.meanBound_sound`): with the
+accumulator the output type (`ρo = 0`), or at least one wider bit (`2u ≤ uo`), within `meanB`. -/
+theorem meanB_sound {u uo v p P s A m mh ρ r ρo : Rat} {n : Nat} (hu : 0 ≤ u) (huo : u ≤ uo)
+    (huo1 : uo ≤ 1) (h : Ev u 0 n v p P s A) (hm : (n : Rat) * m = s)
+    (hmh : (n : Rat) * mh = v * (1 + ρ)) (hρ : ab ρ ≤ u) (hr : r = mh + ρo)
+    (hρo : ab ρo ≤ uo * ab mh) (hcase : ρo = 0 ∨ 2 * u ≤ uo) :
+    ab (r - m) ≤ meanB n uo A := by
+  have he := AIRLean.Bounds.meanBound_sound hu huo huo1 h hm hmh hρ hr hρo hcase
+  obtain ⟨hn, -⟩ := leaves (Rat.le_refl) h
+  unfold AIRLean.Bounds.meanBound at he
+  rw [AIRLean.Bounds.pos_of_nonneg (by grind), AIRLean.Bounds.atLeastOne_of_one_le hn] at he
+  unfold meanB
   grind
 
 /-- `KernelBounds.addmm_bound`: `α (A B) + β C` with the dot product within `E` of exact

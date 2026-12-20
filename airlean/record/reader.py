@@ -1251,7 +1251,7 @@ def icb_event_kept(e: dict, ranges: dict) -> bool:
     r = ranges.get((e.get("pid", 0), e.get("epoch", 0), call))
     if r is None or r.range is None:
         return e.get("ev") != "dispatch"
-    return p[0] < r.range[1] and r.range[0] < p[1]
+    return r.range[0] < r.range[1] and p[0] < r.range[1] and r.range[0] < p[1]
 
 
 def _gpu_copy(g: dict, src: tuple, blobs: Store | None) -> tuple | None:
@@ -1382,11 +1382,39 @@ def _shared_blobs_path(rec) -> str | None:
 
 def open_store(rec, notes: list | None = None) -> Store | None:
     """The Store of recording `rec` (`<rec>.blobs`, or a shared `blobs_path` recorded in meta)."""
+    import stat as _stat
+
+    from airlean.engine import sandbox
+    untrusted = sandbox.untrusted()
+
+    def _allowed_untrusted(path: str) -> str | None:
+        parent = Path(rec).parent
+        try:
+            if parent.is_symlink():
+                return None
+            rparent = parent.resolve(strict=True)
+            rpath = Path(path).resolve(strict=True)
+            rpath.relative_to(rparent)
+            if not _stat.S_ISREG(os.stat(rpath).st_mode):
+                return None
+            return str(rpath)
+        except (OSError, ValueError):
+            return None
+
     p = str(rec) + ".blobs"
-    if os.path.exists(p):
+    if untrusted:
+        if os.path.lexists(p):
+            rp = _allowed_untrusted(p)
+            return store((rp, _stamp(rp)), notes) if rp else None
+    elif os.path.exists(p):
         return store((p, _stamp(p)), notes)
     sp = _shared_blobs_path(rec)
-    if sp and os.path.exists(sp):
+    if not sp:
+        return None
+    if untrusted:
+        rp = _allowed_untrusted(sp)
+        return store((rp, _stamp(rp)), notes) if rp else None
+    if os.path.exists(sp):
         return store((sp, _stamp(sp)), notes)
     return None
 
@@ -1729,7 +1757,8 @@ def gaps(rec: str | Path, ds: list, imgs: dict | None = None) -> list[str]:
         who = f"executeCommandsInBuffer call {call} of process {pid} (epoch {epoch})"
         if r.range is None and (r.cmds or r.unseen):
             out.append(f"the commands of {who} were not analysed: the GPU wrote its range, and {r.why}")
-        elif any(lo < r.range[1] and r.range[0] < hi for lo, hi in r.unseen):
+        elif r.range is not None and r.range[0] < r.range[1] and any(
+                lo < r.range[1] and r.range[0] < hi for lo, hi in r.unseen):
             out.append(f"{who} ran indirect commands the recorder did not see encoded (GPU-encoded, "
                        f"changed by a blit, or never set): their GPU work was not recorded")
     if has_meta and not any(im["starts"] for im in imgs.values()):

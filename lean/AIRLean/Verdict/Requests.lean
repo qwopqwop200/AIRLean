@@ -53,9 +53,33 @@ def jsonOpt {α} (f : α → Json) : Option α → Json
 def floatBits (x : Float) : Json := jsonNat x.toBits.toNat
 
 def bitsFloat (j : Json) : Float :=
-  match int? j with
-  | some i => Float.ofBits i.toNat.toUInt64
+  match strictInt j with
+  | some i => if 0 ≤ i && i < (2 ^ 64 : Int) then Float.ofBits i.toNat.toUInt64 else 0.0 / 0.0
   | none => 0.0 / 0.0
+
+def optNatIO (what : String) : Json → IO Nat
+  | .null => pure 0
+  | v => match strictInt v with
+    | some i => if i ≥ 0 then pure i.toNat else throw (IO.userError s!"{what} is negative: {i}")
+    | none => throw (IO.userError s!"{what} is not a non-negative integer: {v.compress}")
+
+def optArr (j : Json) (k : String) : IO (List Json) :=
+  match get j k with
+  | .arr a => pure a.toList
+  | .null => pure []
+  | v => throw (IO.userError s!"{k} is not a list: {v.compress}")
+
+def reqNatArr (j : Json) (k : String) : IO (Array Nat) := do
+  let .arr a := get j k | throw (IO.userError s!"{k} must be a non-empty array of non-negative integers")
+  if a.isEmpty then throw (IO.userError s!"{k} must be a non-empty array of non-negative integers")
+  let mut out : Array Nat := Array.mkEmpty a.size
+  for v in a do
+    match strictInt v with
+    | some i =>
+      if i ≥ 0 then out := out.push i.toNat
+      else throw (IO.userError s!"{k} contains negative integer: {i}")
+    | none => throw (IO.userError s!"{k} contains non-integer: {v.compress}")
+  return out
 
 /-! ## `.ll` facts, cached -/
 
@@ -99,14 +123,15 @@ def loadRun (j : Json) : IO StageD.Run := do
   for i in idx do
     if let (some d, some c) := (← readFile? s!"{dir}/{i}.data", ← readFile? s!"{dir}/{i}.cls") then
       if d.size == c.size then views := views.insert i ⟨d, c⟩
-  let findings := (arr j "findings").filterMap fun
+  let rawFindings ← optArr j "findings"
+  let findings ← rawFindings.mapM fun
     | .arr f => match at? f 0, at? f 1 with
-      | .str kind, .str tier =>
-        some { kind, tier, benign := truthy (at? f 2),
-               elementAligned := ((int? (at? f 3)).map Int.toNat).getD 0,
-               align := ((int? (at? f 4)).map Int.toNat).getD 0 : RunFinding }
-      | _, _ => none
-    | _ => none
+      | .str kind, .str tier => do
+        let elementAligned ← optNatIO "element_aligned" (at? f 3)
+        let align ← optNatIO "align" (at? f 4)
+        pure { kind, tier, benign := truthy (at? f 2), elementAligned, align : RunFinding }
+      | _, _ => throw (IO.userError s!"malformed finding entry: {(Json.arr f).compress}")
+    | v => throw (IO.userError s!"malformed finding entry: {v.compress}")
   let facts : RunFacts :=
     { branch := nat? j "branch", dst := nat? j "dst",
       nonterminating := truthy (get j "nonterminating"), findings, tgsRun := natD j "tgs_run",
@@ -138,20 +163,34 @@ def strsJson (xs : List String) : Json := .arr (xs.map .str).toArray
 def stageD (c : Cache) (j : Json) : IO Json := do
   let kernel := (str? j "kernel").getD ""
   let code ← codeOf c (str? j "ll") kernel
-  let bindings := (arr j "bindings").filterMap fun
-    | .arr b => match int? (at? b 0), int? (at? b 1) with
-      | some i, some o => some { index := i.toNat, offset := o.toNat,
-                                 bufferId := match at? b 2 with | .str s => s | _ => "" : Binding }
-      | _, _ => none
-    | _ => none
+  let rawBindings ← optArr j "bindings"
+  let bindings ← rawBindings.mapM fun
+    | .arr b => do
+      let some i := strictInt (at? b 0) | throw (IO.userError s!"binding index is not an integer: {(at? b 0).compress}")
+      let some o := strictInt (at? b 1) | throw (IO.userError s!"binding offset is not an integer: {(at? b 1).compress}")
+      if i < 0 || o < 0 then
+        throw (IO.userError s!"binding has negative index or offset: {i}, {o}")
+      let bufferId ← match at? b 2 with
+        | .str s => pure s
+        | .null => pure ""
+        | v => throw (IO.userError s!"binding buffer_id is not a string: {v.compress}")
+      pure { index := i.toNat, offset := o.toNat, bufferId : Binding }
+    | v => throw (IO.userError s!"malformed binding entry: {v.compress}")
   let tol := match get j "tol" with
     | .arr t => { spread := bitsFloat (at? t 0), ulps := bitsFloat (at? t 1), rel := bitsFloat (at? t 2) }
     | _ => { spread := 0.0 / 0.0, ulps := 0.0 / 0.0, rel := 0.0 / 0.0 }
   let gpu ← (arr j "gpu").toArray.mapM loadGpu
+  let dispatchKind ← match get j "dispatch_kind" with
+    | .str "threadgroups" => pure "threadgroups"
+    | .str "threads" => pure "threads"
+    | v => throw (IO.userError s!"invalid dispatch_kind: {v.compress}")
+  let grid ← reqNatArr j "grid"
+  let tpt ← reqNatArr j "tpt"
+  if dispatchKind == "threads" && tpt.any (· == 0) then
+    throw (IO.userError "tpt contains 0 axis for threads dispatch")
   let L : Launch :=
     { code, bindings, gpu, tol, fixups := natD j "fixups",
-      tgTotal := AIRLean.Rec.tgTotal ((str? j "dispatch_kind").getD "threadgroups")
-        (natList j "grid").toArray (natList j "tpt").toArray }
+      tgTotal := AIRLean.Rec.tgTotal dispatchKind grid tpt }
   let some aj := (get? j "a") | throw (IO.userError "no run a")
   let a ← loadRun aj
   let b ← match get j "b" with | .null => pure none | v => some <$> loadRun v
@@ -191,25 +230,59 @@ def stageD (c : Cache) (j : Json) : IO Json := do
 def bufOf (j : Json) : Option Buf :=
   match j with
   | .arr b => do
-    let i ← int? (at? b 0)
-    let o ← int? (at? b 1)
-    let n ← int? (at? b 2)
+    let i ← strictInt (at? b 0)
+    let o ← strictInt (at? b 1)
+    let n ← strictInt (at? b 2)
+    guard (o ≥ 0 ∧ n ≥ 0)
+    let al ← match at? b 3 with
+      | .null => some 0
+      | v => do
+        let a ← strictInt v
+        guard (a ≥ 0)
+        pure a.toNat
+    let bufferId ← match at? b 4 with
+      | .str s => some s
+      | .null => some ""
+      | _ => none
+    let exact ← match at? b 5 with
+      | .bool e => some e
+      | _ => none
     pure { index := i, offset := o.toNat, length := n.toNat,
-           allocLength := ((int? (at? b 3)).map Int.toNat).getD 0,
-           bufferId := match at? b 4 with | .str s => s | _ => "", exact := isTrue (at? b 5) }
+           allocLength := al, bufferId, exact }
   | _ => none
 
-def triageJ (j : Json) : Json :=
-  let textures := (arr j "textures").filterMap fun
-    | .arr t => (int? (at? t 0)).map fun ty => (ty.toNat, match at? t 1 with | .str s => some s | _ => none)
-    | _ => none
-  let v := triage ((str? j "kind").getD "") ((str? j "alloc").getD "") (intOpt j "offset")
-    (intOpt j "bytes") (intOpt j "size") ((str? j "kernel").getD "") ((arr j "buffers").filterMap bufOf)
-    ((arr j "targets").filterMap bufOf) textures ((str? j "status").getD "") (strList j "messages")
-    (isTrue (get j "sure"))
-  let applies := triageApplies ((str? j "kind").getD "") ((str? j "alloc").getD "")
-    ((arr j "buffers").filterMap bufOf) ((arr j "targets").filterMap bufOf) textures
-  Json.mkObj [("applies", .bool applies), ("binding", jsonOpt jsonNat (allocIndex ((str? j "alloc").getD ""))),
+def texOf (j : Json) : Option (Nat × Option String) :=
+  match j with
+  | .arr t => do
+    let ty ← strictInt (at? t 0)
+    guard (ty ≥ 0)
+    let buf ← match at? t 1 with
+      | .str s => some (some s)
+      | .null => some none
+      | _ => none
+    pure (ty.toNat, buf)
+  | _ => none
+
+def triageJ (j : Json) : IO Json := do
+  let buffers ← (← optArr j "buffers").mapM fun b =>
+    match bufOf b with
+    | some x => pure x
+    | none => throw (IO.userError s!"malformed buffer entry: {b.compress}")
+  let targets ← (← optArr j "targets").mapM fun b =>
+    match bufOf b with
+    | some x => pure x
+    | none => throw (IO.userError s!"malformed target entry: {b.compress}")
+  let textures ← (← optArr j "textures").mapM fun t =>
+    match texOf t with
+    | some x => pure x
+    | none => throw (IO.userError s!"malformed texture entry: {t.compress}")
+  let kind := (str? j "kind").getD ""
+  let alloc := (str? j "alloc").getD ""
+  let v := triage kind alloc (intOpt j "offset") (intOpt j "bytes") (intOpt j "size")
+    ((str? j "kernel").getD "") buffers targets textures ((str? j "status").getD "")
+    (strList j "messages") (isTrue (get j "sure"))
+  let applies := triageApplies kind alloc buffers targets textures
+  return Json.mkObj [("applies", .bool applies), ("binding", jsonOpt jsonNat (allocIndex alloc)),
     ("verdict", if applies then jsonOpt .str v else .null)]
 
 def fillJ (j : Json) : IO Json := do
@@ -226,9 +299,16 @@ def fillJ (j : Json) : IO Json := do
       pure (if outs.all Option.isSome then claimed.map ({ claimed := ·, outputs := outs.filterMap id } : ByteArray → FillRun)
             else none)
   let runs := if runs.all Option.isSome then runs.filterMap id else []
-  let s := match natList j "sentinels" with | [a, b] => (a, b) | _ => (256, 256)
-  let r := fill (isTrue (get j "write")) (natD j "offset") (natD j "nbytes") (natD j "length")
-    (natD j "binding_offset") (natD j "alloc_length") (isTrue (get j "exact")) s runs
+  let sent? : Option (Nat × Nat) := match get j "sentinels" with
+    | .arr #[ja, jb] =>
+      match strictInt ja, strictInt jb with
+      | some a, some b =>
+        if 0 ≤ a && a < 256 && 0 ≤ b && b < 256 && a != b then some (a.toNat, b.toNat) else none
+      | _, _ => none
+    | _ => none
+  let r := sent?.bind fun s =>
+    fill (isTrue (get j "write")) (natD j "offset") (natD j "nbytes") (natD j "length")
+      (natD j "binding_offset") (natD j "alloc_length") (isTrue (get j "exact")) s runs
   let applies := fillApplies (natD j "offset") (natD j "nbytes") (natD j "length") (natD j "binding_offset")
     (natD j "alloc_length") (isTrue (get j "exact"))
   return match r with
@@ -238,13 +318,17 @@ def fillJ (j : Json) : IO Json := do
 
 def liveJ (j : Json) : Json :=
   let reps := (arr j "reports").zipIdx.map fun (r, i) =>
-    let rs := match parseValidation (liveLines (strList r "lines")) with | [] => [unparsed] | rs => rs
+    let lines := strList r "lines"
+    let fallbackFn := lines.findSome? functionOf
+    let rs := match parseValidation (liveLines lines) with | [] => [unparsed] | rs => rs
     let apple := truthy (get r "apple")
     let codes := strList r "codes"
-    Json.arr (rs.map fun x => Json.mkObj [("op", .str x.op), ("space", .str x.space),
-      ("offset", jsonOpt jsonNat x.offset), ("address", jsonOpt .str x.address),
-      ("function", jsonOpt .str x.function), ("frame", jsonOpt .str x.frame),
-      ("kind", .str (findingKind x.op)), ("tier", .str (liveTier i x apple codes))]).toArray
+    Json.arr (rs.map fun x =>
+      let fn := x.function.orElse fun _ => fallbackFn
+      Json.mkObj [("op", .str x.op), ("space", .str x.space),
+        ("offset", jsonOpt jsonNat x.offset), ("address", jsonOpt .str x.address),
+        ("function", jsonOpt .str fn), ("frame", jsonOpt .str x.frame),
+        ("kind", .str (findingKind x.op)), ("tier", .str (liveTier i x apple codes))]).toArray
   Json.mkObj [("reports", .arr reps.toArray)]
 
 /-- The answer to a request of this file's ops, `none` for another op. -/
@@ -269,7 +353,7 @@ def answer? (c : Cache) (j : Json) : IO (Option (Except String Json)) := do
       ("types", .arr (code.types.map fun (i, k, n) => Json.arr #[jsonNat i, jsonOpt fkJson k, jsonNat n]).toArray),
       ("bytes", .arr (code.bytes.map jsonNat).toArray), ("store_kind", jsonOpt fkJson code.storeKind)]
   | .str "stage_d" => wrap (stageD c j)
-  | .str "triage" => wrap (pure (triageJ j))
+  | .str "triage" => wrap (triageJ j)
   | .str "fill" => wrap (fillJ j)
   | .str "live" => wrap (pure (liveJ j))
   | _ => return none

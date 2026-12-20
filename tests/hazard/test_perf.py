@@ -293,3 +293,23 @@ def test_dead_and_noop_writes_are_the_python_rules():
             assert got == noop_ref(acc, inputs), t
             seen[1] += bool(got)
     assert min(seen) > 5, seen
+
+
+def test_dead_writes_does_not_flag_when_unordered_reader_may_run_before_overwrite(tmp_path):
+    """LBUG001: with partial order 0 -> 1, 0 -> 2, and 1 || 2, op 2 reading op 0's byte blocks (0, 1)."""
+    import numpy as np
+    from perf_ref import dead_writes_ref
+
+    from airlean.hazard.access import Access, write_side
+    from airlean.report.perf import _ask
+
+    w0 = Access(writes={"B": np.array([1, 0], dtype=np.uint8)}, reads={}, complete=True)
+    w1 = Access(writes={"B": np.array([1, 0], dtype=np.uint8)}, reads={}, complete=True)
+    r2 = Access(writes={}, reads={"B": np.array([1, 0], dtype=np.uint8)}, complete=True)
+    accs = [w0, w1, r2]
+    ords = {(0, 1): True, (0, 2): True, (1, 2): False}
+    sides = [write_side(tmp_path / f"fork_{k}", a, "B") for k, a in enumerate(accs)]
+    got = _ask("perf_dead", {"sides": sides, "n": 2, "order": [[i, j, o] for (i, j), o in ords.items()]})
+    ref = dead_writes_ref(2, accs, "B", lambda i, j: ords[(i, j)])
+    assert got == [] and ref == []
+

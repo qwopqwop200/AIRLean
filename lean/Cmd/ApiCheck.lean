@@ -110,11 +110,17 @@ def answer (j : Json) : IO Json := do
       a.setObjVal! "uaf" (Json.arr ((a.getObjValD "uaf").getArr?.toOption.getD #[] |>.map cap))
     return a.mergeObj (Json.mkObj [("table", tb), ("trusted", Json.bool trusted)])
 
-/-- Extract `k` from a Metal API validation message `"Compute Function(k): ..."`. -/
+/-- Extract `k` from a Metal API validation message `"Compute Function(k): ..."`,
+matching `^Compute Function\(([^)]+)\):` and falling back to `"<command buffer>"`. -/
 def validationKernel (msg : String) : String :=
-  match msg.splitOn "Compute Function(" with
-  | _ :: rest :: _ => (rest.splitOn ")").headD ""
-  | _ => ""
+  let pfx := "Compute Function("
+  if !msg.startsWith pfx then "<command buffer>"
+  else
+    let rest := (msg.drop pfx.length).toString
+    match rest.splitOn ")" with
+    | k :: tail :: _ =>
+      if !k.isEmpty && tail.startsWith ":" then k else "<command buffer>"
+    | _ => "<command buffer>"
 
 def sealAnswer (req a : Json) : IO Unit := do
   for r in (a.getObjValD "uaf").getArr?.toOption.getD #[] do

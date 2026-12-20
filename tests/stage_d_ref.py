@@ -61,39 +61,84 @@ _BYTE_TYPES = frozenset(("char", "uchar", "int8_t", "uint8_t", "void", ""))
 _READ_ONLY_CALL = ("llvm.lifetime", "llvm.prefetch", "llvm.assume", "llvm.dbg")
 
 
+def _alloca_ptrs(fn) -> set[str]:
+    """Local pointer names proven to originate exclusively from local `alloca` instructions."""
+    from air_ref.ast import Local
+    deps = []
+    cand = set()
+    for b in fn.blocks:
+        for ins in b.instrs:
+            if ins.res is None:
+                continue
+            ds = None
+            if ins.op == "alloca":
+                ds = []
+            elif ins.op == "getelementptr" and ins.args:
+                ds = [ins.args[0]]
+            elif ins.op in ("bitcast", "addrspacecast", "freeze") and ins.args:
+                ds = [ins.args[0]]
+            elif ins.op == "select" and len(ins.args) >= 3:
+                ds = [ins.args[1], ins.args[2]]
+            elif ins.op == "phi":
+                inc = ins.extra.get("incoming") or []
+                if inc:
+                    ds = [v for v, _lbl in inc]
+            if ds is not None:
+                deps.append((ins.res, ds))
+                cand.add(ins.res)
+    for _ in range(len(deps)):
+        changed = False
+        for r, ds in deps:
+            if r in cand and not all(isinstance(v, Local) and v.name in cand for v in ds):
+                cand.remove(r)
+                changed = True
+        if not changed:
+            break
+    return cand
+
+
 def device_store_kind(module) -> str | None:
     """'float' | 'half' | 'bfloat' when every write to device memory the module can make is a
     store of that one float type (scalar or vector); None when there is any other device write
     (an integer / struct / pointer store, memcpy/memset, atomics, an intrinsic taking a device
-    pointer) or none."""
-    from air_ref.ast import FloatType, PtrType, VecType
+    pointer, or a store/call through an addrspace 0/4 pointer not proven to come from a local
+    `alloca`) or none."""
+    from air_ref.ast import FloatType, Local, PtrType, VecType
     kinds, other = set(), False
 
     def dev_ptr(v):
         t = getattr(v, "ty", None)
         return isinstance(t, PtrType) and t.addrspace == 1
 
+    def ambiguous_dev_ptr(allocas, v):
+        t = getattr(v, "ty", None)
+        return (isinstance(t, PtrType) and t.addrspace in (0, 4)
+                and not (isinstance(v, Local) and v.name in allocas))
+
     for fn in module.functions.values():
         if fn.is_decl:
             continue
+        allocas = _alloca_ptrs(fn)
         for b in fn.blocks:
             for ins in b.instrs:
                 if ins.op == "store":
-                    if not dev_ptr(ins.args[1]):
-                        continue
-                    t = getattr(ins.args[0], "ty", None)
-                    if isinstance(t, VecType):
-                        t = t.elem
-                    if isinstance(t, FloatType) and t.kind in _SCALARS:
-                        kinds.add(t.kind)
-                    else:
+                    if dev_ptr(ins.args[1]):
+                        t = getattr(ins.args[0], "ty", None)
+                        if isinstance(t, VecType):
+                            t = t.elem
+                        if isinstance(t, FloatType) and t.kind in _SCALARS:
+                            kinds.add(t.kind)
+                        else:
+                            other = True
+                    elif ambiguous_dev_ptr(allocas, ins.args[1]):
                         other = True
                 elif ins.op in ("atomicrmw", "cmpxchg"):
                     other = True
                 elif ins.op == "call":
                     callee = ins.extra.get("callee", "") or ""
                     f = module.functions.get(callee)
-                    if (f is None or f.is_decl) and any(dev_ptr(a) for a in ins.args) and not (
+                    if (f is None or f.is_decl) and any(
+                            dev_ptr(a) or ambiguous_dev_ptr(allocas, a) for a in ins.args) and not (
                             callee.startswith(_READ_ONLY_CALL)
                             or (callee.startswith("air.") and ".load" in callee
                                 and "atomic" not in callee)):

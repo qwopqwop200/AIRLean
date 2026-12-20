@@ -244,13 +244,15 @@ def sealAnswer (req ans : Json) : IO Unit := do
     if ans.getObjValD "confirmed" == .bool true then
       emit "diffexec" "misaligned" Seal.CONFIRMED (str req "kernel") (rule := "misaligned-merged-load")
   | .str "triage" =>
-    if str ans "verdict" == Seal.CONFIRMED then
-      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+    let k := str req "kind"
+    if str ans "verdict" == Seal.CONFIRMED && (k == "oob-read" || k == "oob-write") then
+      emit "triage" k Seal.CONFIRMED (str req "kernel")
         (line := Seal.optNat (req.getObjValD "line")) (rule := str req "rule")
         (observed := "gpu-validation")
   | .str "fill" =>
-    if ans.getObjValD "observed" == .bool true then
-      emit "triage" (str req "kind") Seal.CONFIRMED (str req "kernel")
+    let k := str req "kind"
+    if ans.getObjValD "observed" == .bool true && (k == "oob-read" || k == "oob-write") then
+      emit "triage" k Seal.CONFIRMED (str req "kernel")
         (line := Seal.optNat (req.getObjValD "line")) (rule := str req "rule")
         (observed := "neighbour-fill")
   | .str "live" =>

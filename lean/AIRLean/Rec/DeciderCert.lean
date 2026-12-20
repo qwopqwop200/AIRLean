@@ -353,21 +353,18 @@ def checkApi (finding payload : Json) (recArg : Option String) : IO Outcome := d
           let recPath := recArg.getD (← (← ev.getArrVal? 0).getStr?)
           let pid ← natAt ev 1
           let epoch ← natAt ev 2
-          let quiet ← (← apiRows payload "quiet").mapM Json.getNat?
-          let uses ← (← apiRows payload "uses").mapM fun r => do pure (← natAt r 0, ← natAt r 1)
-          pure (recPath, pid, epoch, quiet, uses) : Except String _) with
+          pure (recPath, pid, epoch) : Except String _) with
       | .error e => return (.cannotCheck, s!"malformed apicheck events: {e}")
-      | .ok (recPath, pid, epoch, quiet, uses) =>
+      | .ok (recPath, pid, epoch) =>
         if !(← System.FilePath.pathExists recPath) then
           return (.cannotCheck, s!"recording not found: {recPath}")
         let ims ← AIRLean.Rec.readImages recPath (← IO.mkRef #[])
         let some (_, im) := ims.find? (·.1 == (pid, epoch))
           | return (.cannotCheck, s!"no events for process {pid} epoch {epoch}")
-        match AIRLean.Rec.apiTable s!"{recPath}.events.jsonl" im.acc im.validation
-            (Std.HashSet.ofList quiet) (Std.HashSet.ofList uses) with
+        match AIRLean.Rec.apiTable s!"{recPath}.events.jsonl" im.acc im.validation {} {} with
         | .error e => return (.cannotCheck, s!"cannot build apiTable: {e}")
-        | .ok tb => pure (payload.mergeObj tb, im.acc.cbsUnique)
-    | none => pure (payload, true)
+        | .ok tb => pure (tb, im.acc.cbsUnique)
+    | none => return (.cannotCheck, "apicheck certificate is missing recording events")
   return checkApiPure src kind table trusted
 
 /-! ## hazardcheck -/
@@ -490,12 +487,14 @@ def checkHazard (finding payload : Json) : Outcome :=
   match mode with
   | "launch" =>
     match (do
-        let r ← (payload.getObjValD "row").getArr?
-        let tpt ← (← r[0]!.getArr?).toList.mapM Json.getNat?
-        let maxTotal ← r[1]!.getNat?
-        let grid ← r[2]!.getBool?
-        let stat ← r[3]!.getNat?
-        let dyn ← match r[4]! with | .null => pure none | v => some <$> v.getNat?
+        let r := payload.getObjValD "row"
+        let arr ← r.getArr?
+        if arr.size != 5 then throw s!"launch row expected 5 elements, got {arr.size}"
+        let tpt ← (← (← r.getArrVal? 0).getArr?).toList.mapM Json.getNat?
+        let maxTotal ← natAt r 1
+        let grid ← boolAt r 2
+        let stat ← natAt r 3
+        let dyn ← match ← r.getArrVal? 4 with | .null => pure none | v => some <$> v.getNat?
         pure ({ tpt, maxTotal, grid, static := stat, dynamic := dyn } : AIRLean.HazardRules.Launch)
         : Except String _) with
     | .error e => (.cannotCheck, s!"malformed hazardcheck launch payload: {e}")
@@ -877,9 +876,14 @@ private def observedSources : List String :=
    "large-tensor", "ggml", "harness", "call-order", "random-invariant", "ggml-exact", "fused-dag"]
 
 private def validationKernel (msg : String) : String :=
-  match msg.splitOn "Compute Function(" with
-  | _ :: rest :: _ => (rest.splitOn ")").headD ""
-  | _ => ""
+  let pfx := "Compute Function("
+  if !msg.startsWith pfx then "<command buffer>"
+  else
+    let rest := (msg.drop pfx.length).toString
+    match rest.splitOn ")" with
+    | k :: tail :: _ =>
+      if !k.isEmpty && tail.startsWith ":" then k else "<command buffer>"
+    | _ => "<command buffer>"
 
 /-- Check a `fuzzcheck` certificate, binding `finding.source`/`finding.kind` and deriving its seal. -/
 def checkFuzzWithSeal (finding payload : Json) : Outcome × Option AIRLean.Verdict.Seal.Record :=
@@ -1035,21 +1039,18 @@ private def checkApiWithSeal (finding payload : Json) (recArg : Option String) :
           let recPath := recArg.getD (← (← ev.getArrVal? 0).getStr?)
           let pid ← natAt ev 1
           let epoch ← natAt ev 2
-          let quiet ← (← apiRows payload "quiet").mapM Json.getNat?
-          let uses ← (← apiRows payload "uses").mapM fun r => do pure (← natAt r 0, ← natAt r 1)
-          pure (recPath, pid, epoch, quiet, uses) : Except String _) with
+          pure (recPath, pid, epoch) : Except String _) with
       | .error e => return ((.cannotCheck, s!"malformed apicheck events: {e}"), none)
-      | .ok (recPath, pid, epoch, quiet, uses) =>
+      | .ok (recPath, pid, epoch) =>
         if !(← System.FilePath.pathExists recPath) then
           return ((.cannotCheck, s!"recording not found: {recPath}"), none)
         let ims ← AIRLean.Rec.readImages recPath (← IO.mkRef #[])
         let some (_, im) := ims.find? (·.1 == (pid, epoch))
           | return ((.cannotCheck, s!"no events for process {pid} epoch {epoch}"), none)
-        match AIRLean.Rec.apiTable s!"{recPath}.events.jsonl" im.acc im.validation
-            (Std.HashSet.ofList quiet) (Std.HashSet.ofList uses) with
+        match AIRLean.Rec.apiTable s!"{recPath}.events.jsonl" im.acc im.validation {} {} with
         | .error e => return ((.cannotCheck, s!"cannot build apiTable: {e}"), none)
-        | .ok tb => pure (payload.mergeObj tb, im.acc.cbsUnique)
-    | none => pure (payload, true)
+        | .ok tb => pure (tb, im.acc.cbsUnique)
+    | none => return ((.cannotCheck, "apicheck certificate is missing recording events"), none)
   return checkApiPureWithSeal finding table trusted
 
 private def checkHazardWithSeal (finding payload : Json) :
@@ -1211,7 +1212,8 @@ private def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding paylo
           let wantLine := (get? finding "line").bind natOf
           let (_, defWrap, defLine) := ovfEvalWitnessesWithLine l r data recorded cap fuel wantLine witnesses
           let seal? := if defWrap then
-              some { decider := "overflowcheck", source := "overflow", kind := "integer-overflow",
+              some { decider := "overflowcheck", source := "overflow",
+                     kind := if kind == "index-overflow" then "index-overflow" else "integer-overflow",
                      tier := AIRLean.Verdict.Seal.DEFINITE, kernel := kname, line := defLine }
             else none
           (res, seal?)

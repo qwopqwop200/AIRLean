@@ -25,7 +25,7 @@ def kernel_calls(marks: list) -> dict:
         name, grid, args = r.get("name"), r.get("grid"), r.get("args")
         name = name if isinstance(name, str) else None
         if (name and isinstance(grid, list) and isinstance(args, dict)
-                and all(type(v) is int or v is None for v in args.values())):
+                and all((type(v) is int and v >= 0) or v is None for v in args.values())):
             grid, args = tuple(grid), {p: v for p, v in args.items() if v is not None}
         else:
             grid = args = None
@@ -96,7 +96,7 @@ def attach_kernel_extents(dispatches: list, calls: dict, launches: Counter | Non
         ext = {}
         for p, i in _buffer_params(d.source).items():
             b, nb = d.buffer(i), sizes.get(p)
-            if b is not None and nb and b.extent is None and b.offset + nb <= (b.alloc_length or 0):
+            if b is not None and nb is not None and nb > 0 and b.extent is None and b.offset + nb <= (b.alloc_length or 0):
                 ext[i] = [b.offset, b.offset + nb]
         named = {int(i) for i in re.findall(r"buffer\s*\(\s*(\d+)", d.source)}
         for b in d.buffers:
