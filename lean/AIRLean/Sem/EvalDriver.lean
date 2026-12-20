@@ -2489,15 +2489,16 @@ def airFacts (mod : Module) (kernel : String) (j : Json) : Json := Id.run do
               ((f.getObjValD "extra").getObjValAs? Nat "origin_line").toOption] do
       if let some l := l then lines := lines.insert l
   let mut instrs : Array Json := #[]
-  for f in mod.functions do
-    for b in f.blocks do
-      for i in b.instrs do
-        if lines.contains i.line then
-          let callee : Json := match i.op with
-            | .call g .. => if g == Parse.indirectCallee then .null else Json.str g
-            | _ => .null
-          instrs := instrs.push (Json.arr #[i.line, (AIRLean.IR.Dump.op i.op).1,
-            Json.arr (i.flags.toArray.map Json.str), callee])
+  if !lines.isEmpty then
+    for f in mod.functions do
+      for b in f.blocks do
+        for i in b.instrs do
+          if lines.contains i.line then
+            let callee : Json := match i.op with
+              | .call g .. => if g == Parse.indirectCallee then .null else Json.str g
+              | _ => .null
+            instrs := instrs.push (Json.arr #[i.line, (AIRLean.IR.Dump.op i.op).1,
+              Json.arr (i.flags.toArray.map Json.str), callee])
   let tex := ((mod.kernels.find? (·.name == kernel)).map (·.args)).getD [] |>.filterMap fun a =>
     if a.kind == .texture then some (Json.arr #[(a.location.map fun (n : Nat) => (n : Json)).getD .null,
       Json.str a.name]) else none

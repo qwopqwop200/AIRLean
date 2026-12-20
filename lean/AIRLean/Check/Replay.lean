@@ -1821,11 +1821,11 @@ def runEventSpecUlp {P : Type} (ops : Ops P) (q : Eval.Prog) (ftz : Bool) (fuel 
           some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,
                 if ins.dst != 0 then ivs.insert ins.dst iv else ivs)
         | none => none
-      | .fbin op _ fk x y =>
+      | .fbin op fl fk x y =>
         if !(hasIv ivs x || hasIv ivs y) then none else
         match ivOf ivs t.regs x, ivOf ivs t.regs y with
         | some ix, some iy =>
-          match SpecUlp.fbinIv op ftz ix iy with
+          match SpecUlp.fbinIv op ftz ix iy fl with
           | some iv =>
             let regs' := if ins.dst != 0 then t.regs.setIfInBounds ins.dst (.poison (.float fk)) else t.regs
             some ({ t with pc := t.pc + 1, regs := regs', steps := t.steps + 1 }, false,

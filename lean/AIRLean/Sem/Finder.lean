@@ -2412,11 +2412,11 @@ def fnextGoUlp (ft : FT) (ins : PI) (high : Bool) (o : Eval.Out Concrete.Priv Un
         | some iv => (o, sh', ivs1.insert ins.dst iv)
         | none => (o, sh', ivs1)
       else (o, sh', ivs1)
-    | .fbin op _ _ x y =>
+    | .fbin op fl _ x y =>
       if ins.dst != 0 && !high && (hasIv x || hasIv y) then
         match ivOf x, ivOf y with
         | some ix, some iy =>
-          match SpecUlp.fbinIv op ftz ix iy with
+          match SpecUlp.fbinIv op ftz ix iy fl with
           | some iv => (o, sh', ivs1.insert ins.dst iv)
           | none => (o, sh', ivs1)
         | _, _ => (o, sh', ivs1)

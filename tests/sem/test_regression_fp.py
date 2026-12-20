@@ -763,3 +763,58 @@ def test_noninterference_shared_mtlbuffer_sibling_views_no_fp():
         return GpuResult(status="ok", buffers_out={0: ins[0], 1: ins[1], 2: (a + b).tobytes()})
 
     assert check_dispatch_noninterference(d, inputs, plain_out, inputs_exact=True, run_fn=_run) == []
+
+
+def test_spec_ulp_fast_math_flags_and_exp_domain_cap_definite(engine, monkeypatch):
+    """SpecUlp interval propagation rejects `reassoc`/`afn` on fbin (and `arcp`/`fast` on fdiv),
+    and rejects `fast_exp` near the overflow/underflow boundary (|x| > 87.0 for float32)."""
+    monkeypatch.setenv("AIRLEAN_NO_HOST_TABLES", "1")
+    def _fbin_kernel(op_line: str):
+        return kernel(
+            f"""  %p = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %fb = bitcast i32 addrspace(1)* %p to float addrspace(1)*
+  %x = load float, float addrspace(1)* %fb, align 4
+  %e = call float @air.fast_exp.f32(float %x)
+  {op_line}
+  %idx = fptosi float %y to i32
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 %idx
+  store i32 %gid, i32 addrspace(1)* %q, align 4
+  ret void""",
+            decls="declare float @air.fast_exp.f32(float)\n",
+        )
+
+    inp5 = np.array([5.0, 0.0, 0.0, 0.0], dtype=np.float32).view(np.int32)
+    # Plain IEEE fadd on SpecUlp interval stays DEFINITE
+    r_ieee = run(_fbin_kernel("%y = fadd float %e, 1.000000e+00"), dispatch(4, inp=inp5))
+    assert any(f.kind == "oob-write" and f.tier == DEFINITE for f in r_ieee.findings), r_ieee.findings
+
+    # `reassoc` and `afn` reject interval propagation -> SUSPECT, never DEFINITE
+    for flagged in (
+        "%y = fadd reassoc float %e, 1.000000e+00",
+        "%y = fmul afn float %e, 2.000000e+00",
+        "%y = fdiv arcp float %e, 2.000000e+00",
+    ):
+        r_fl = run(_fbin_kernel(flagged), dispatch(4, inp=inp5))
+        assert bugs(r_fl) == [], (flagged, r_fl.findings)
+        assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_fl.findings), (flagged, r_fl.findings)
+
+    # `fast_exp` outside safe domain (x = 88.0 > 87.0) must not collapse to DEFINITE
+    m_dom = kernel(
+        """  %p = getelementptr inbounds i32, i32 addrspace(1)* %in, i32 %gid
+  %fb = bitcast i32 addrspace(1)* %p to float addrspace(1)*
+  %x = load float, float addrspace(1)* %fb, align 4
+  %e = call float @air.fast_exp.f32(float %x)
+  %gt = fcmp ogt float %e, 0.000000e+00
+  br i1 %gt, label %hit, label %done
+hit:
+  %q = getelementptr inbounds i32, i32 addrspace(1)* %out, i32 100
+  store i32 %gid, i32 addrspace(1)* %q, align 4
+  ret void
+done:
+  ret void""",
+        decls="declare float @air.fast_exp.f32(float)\n",
+    )
+    inp_big = np.full(4, 88.0, dtype=np.float32).view(np.int32)
+    r_big = run(m_dom, dispatch(4, inp=inp_big))
+    assert bugs(r_big) == [], r_big.findings
+    assert any(f.kind == "oob-write" and f.tier == SUSPECT for f in r_big.findings), r_big.findings

@@ -58,6 +58,15 @@ def isFiniteBits (k : FKind) (bits : UInt64) : Bool :=
     let mag := bits.toNat % signMask k
     mag ≤ maxFinMag k
 
+/-- True when `bits` encodes a non-zero subnormal float of format `k`. -/
+def isSubnormalBits (k : FKind) (bits : UInt64) : Bool :=
+  let mag := bits.toNat % signMask k
+  match k with
+  | .float => mag > 0 && mag < 0x00800000
+  | .half => mag > 0 && mag < 0x0400
+  | .bfloat => mag > 0 && mag < 0x0080
+  | .double => false
+
 /-- Monotone total-order key for finite floats of format `k`:
   * `-maxFin` maps to `0`,
   * `-0` maps to `maxFinMag k`,
@@ -186,6 +195,9 @@ def evalCall (name : String) (ftz : Bool) (rty : Ty) (args : Array Val) : Option
       let (_, x) ← toFloat a
       -- MSL §7.4: fast trig accuracy is guaranteed only on [-π, π]
       if fast && (fn == "sin" || fn == "cos" || fn == "tan") && x.abs > 3.141592653589793 then none
+      -- Fast exp/exp10 near overflow/underflow boundaries can flush or overflow unpredictably
+      if fast && fn == "exp" && ((k == .half && x.abs > 9.5) || (k != .half && x.abs > 87.0)) then none
+      if fast && fn == "exp10" && ((k == .half && x.abs > 4.1) || (k != .half && x.abs > 37.5)) then none
       match fn with
       | "sqrt" => if x < 0 then none else some x.sqrt
       | "rsqrt" => if x <= 0 then none else some (1.0 / x.sqrt)
@@ -201,7 +213,10 @@ def evalCall (name : String) (ftz : Bool) (rty : Ty) (args : Array Val) : Option
   if !isFiniteBits k center then none
   -- Add +2 ULP safety margin beyond MSL spec bound to account for binary64->format rounding
   -- and any FTZ boundary step.
-  enclose k center (ulps + 2)
+  let iv ← enclose k center (ulps + 2)
+  -- Under FTZ (denorms_disable), fail closed when the interval touches subnormals.
+  if ftz && (isSubnormalBits k center || isSubnormalBits k iv.lo || isSubnormalBits k iv.hi) then none
+  some iv
 
 /-! ## Sound interval arithmetic -/
 
@@ -230,10 +245,15 @@ def combineCorners (k : FKind) (cs : List UInt64) : Option Interval := do
   some { k, lo := ofOrdKey k (loK - margin), hi := ofOrdKey k (hiK + margin) }
 
 /-- Sound interval propagation for `fadd`, `fsub`, `fmul`, `fdiv` (for `fdiv`, rejects any divisor
-interval containing `0`). -/
-def fbinIv (op : BinOp) (ftz : Bool) (a b : Interval) : Option Interval := do
+interval containing `0`). Rejects `reassoc`/`afn` fast-math flags (and `arcp`/`fast` on `fdiv`),
+and fails closed when FTZ is enabled and an operand or output interval touches subnormals. -/
+def fbinIv (op : BinOp) (ftz : Bool) (a b : Interval) (fl : Flags := []) : Option Interval := do
   if a.k != b.k || (widthBits a.k).isNone then none
+  if fl.contains "reassoc" || fl.contains "afn" then none
+  if op == .fdiv && (fl.contains "arcp" || fl.contains "fast") then none
   let k := a.k
+  if ftz && (isSubnormalBits k a.lo || isSubnormalBits k a.hi ||
+      isSubnormalBits k b.lo || isSubnormalBits k b.hi) then none
   let fop : Float.FBin ← match op with
     | .fadd => some .add
     | .fsub => some .sub
@@ -248,7 +268,9 @@ def fbinIv (op : BinOp) (ftz : Bool) (a b : Interval) : Option Interval := do
     (Float.binop fop k ftz a.hi b.lo).bits,
     (Float.binop fop k ftz a.hi b.hi).bits
   ]
-  combineCorners k cs
+  let iv ← combineCorners k cs
+  if ftz && (isSubnormalBits k iv.lo || isSubnormalBits k iv.hi) then none
+  some iv
 
 /-- Sound interval propagation for `fma(a, b, c)` / `fmuladd(a, b, c)` (`a * b + c`). -/
 def fmaIv (ftz : Bool) (a b c : Interval) : Option Interval := do
