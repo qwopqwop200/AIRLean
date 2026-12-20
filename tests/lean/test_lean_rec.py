@@ -280,6 +280,7 @@ def _unzip(src: Path, dst: Path) -> None:
             (dst / f.name.removesuffix(".gz")).write_bytes(gzip.decompress(data) if f.suffix == ".gz" else data)
 
 
+@pytest.mark.filterwarnings("ignore:.*is gone:airlean.record.reader.RecordingWarning")
 def test_shipped_recordings(bins, tmp_path):
     """The format corpus (every version), the v0.1 golden recordings, the regression fixtures
     and the hazard traces."""

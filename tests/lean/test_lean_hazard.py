@@ -218,6 +218,7 @@ def test_lean_pairs_operations_far_apart(exe, tmp_path):
 REPEATED_IDS = {"formats/v0/r.jsonl", "formats/v1.0/r.jsonl"}
 
 
+@pytest.mark.filterwarnings("ignore:.*is gone:airlean.record.reader.RecordingWarning")
 @pytest.mark.parametrize("name", sorted(str(p.relative_to(FIXTURES))[:-len(".events.jsonl")]
                                          for p in FIXTURES.rglob("*.events.jsonl")))
 def test_recordings(exe, name, tmp_path):

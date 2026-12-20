@@ -2856,7 +2856,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
                         have hex : ((args.map (fetch regs)).extract 2 (args.map (fetch regs)).size).toList =
                             rest.map (SV.toVal e.V) := by
                           rw [Array.toList_extract, hmap, hrestC]
-                          simp only [List.extract_eq_drop_take, List.drop_succ_cons, List.drop_zero,
+                          simp only [List.extract_eq_take_drop, List.drop_succ_cons, List.drop_zero,
                             Array.size_map, hlen_args, Nat.add_sub_cancel]
                           exact List.take_of_length_le (by simp)
                         rw [hex]
@@ -2986,7 +2986,7 @@ theorem sim_ext {s : STh} {t : Thread} (ht : ThOK e.V s t pm)
                     (Val.ptr as ⟨al, (off.val e.V 64).toInt⟩) :: rest.map (SV.toVal e.V) := by
                   simpa [List.map_cons, SV.toVal] using svs_vals hsvs hun
                 rw [hA, Array.toList_extract]
-                simp only [List.toList_toArray, List.map_cons, List.extract_eq_drop_take, List.drop_succ_cons,
+                simp only [List.toList_toArray, List.map_cons, List.extract_eq_take_drop, List.drop_succ_cons,
                   List.drop_zero, List.size_toArray, List.length_cons,
                   Nat.sub_add_cancel (by omega : 1 ≤ rest.length + 1)]
                 rw [List.take_of_length_le (by simp)]

@@ -22,7 +22,8 @@ def _rounded(r, d):
     if r.dtype.kind in "iub":
         return r
     if r.dtype.kind == "c":
-        return D.round_to(r.real, d) + 1j * D.round_to(r.imag, d)
+        with np.errstate(invalid="ignore"):
+            return D.round_to(r.real, d) + 1j * D.round_to(r.imag, d)
     return D.round_to(np.asarray(r, np.float64), d)
 
 

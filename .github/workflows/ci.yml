@@ -26,6 +26,11 @@ concurrency:
 # - All 5 macOS jobs (`checks` + the 2x2 Python/shard test matrix) run in parallel without
 #   rebuilding Lean (`checks` and `core-symb` skip elan entirely; `lean-sem` restores the exact
 #   read-only `lean-bins-macos` cache for `lake env lean --run` / `test_leanexe`).
+# - On `push` to `main`, only `lean-macos` + `lean-audit` run (~35 s on warm cache) to promote
+#   caches onto `refs/heads/main`; `checks` and `tests` are skipped because branch protection
+#   (`strict_required_status_checks_policy`) already required all 5 jobs to pass on the exact
+#   up-to-date PR commit before merging. This prevents post-merge runs from starving PRs of the
+#   5 free concurrent macOS runner slots.
 jobs:
   lean-macos:
     name: Build Lean binaries (macOS)
@@ -58,13 +63,16 @@ jobs:
         run: |
           (cd lean && lake build airlean-bin airlean-test)
           PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt()'
-          mkdir -p _lean_bins
-          cp -p lean/.lake/build/bin/airlean-bin lean/.lake/build/bin/airlean-test \
-                lean/.lake/build/bin/airlean-bin.airlean lean/.lake/build/bin/airlean-test.airlean _lean_bins/
-          cp "$(cd lean && elan which cadical)" _lean_bins/cadical
-          chmod 755 _lean_bins/airlean-bin _lean_bins/airlean-test _lean_bins/cadical
-          tar -cf lean-macos-bins.tar -C _lean_bins .
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+          if [ "${{ github.event_name }}" != "push" ]; then
+            mkdir -p _lean_bins
+            cp -p lean/.lake/build/bin/airlean-bin lean/.lake/build/bin/airlean-test \
+                  lean/.lake/build/bin/airlean-bin.airlean lean/.lake/build/bin/airlean-test.airlean _lean_bins/
+            cp "$(cd lean && elan which cadical)" _lean_bins/cadical
+            chmod 755 _lean_bins/airlean-bin _lean_bins/airlean-test _lean_bins/cadical
+            tar -cf lean-macos-bins.tar -C _lean_bins .
+          fi
+      - if: github.event_name != 'push'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
         with:
           name: lean-macos-bins
           path: lean-macos-bins.tar
@@ -106,6 +114,7 @@ jobs:
 
   checks:
     name: Checks, recorder & fuzzer (no GPU)
+    if: github.event_name != 'push'
     needs: [lean-macos, lean-audit]
     runs-on: macos-latest
     timeout-minutes: 90
@@ -163,6 +172,7 @@ jobs:
 
   tests:
     name: Tests (py${{ matrix.python }}, ${{ matrix.shard.name }})
+    if: github.event_name != 'push'
     needs: [lean-macos]
     runs-on: macos-latest
     timeout-minutes: 90

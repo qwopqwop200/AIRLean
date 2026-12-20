@@ -96,8 +96,9 @@ def _inp(ctx, shape, d, ties=True):
 def _ftz(a, d):
     """float32 / bfloat16 subnormals as 0 (Apple GPUs flush them before comparing)."""
     if d in ("float32", "bfloat16") and np.asarray(a).dtype.kind == "f":
-        a = np.asarray(a, np.float64)
-        return np.where(np.abs(a) < D.min_normal(d), 0.0 * a, a)
+        with np.errstate(invalid="ignore"):
+            a = np.asarray(a, np.float64)
+            return np.where(np.abs(a) < D.min_normal(d), 0.0 * a, a)
     return a
 
 

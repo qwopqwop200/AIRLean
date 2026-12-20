@@ -629,7 +629,7 @@ theorem hzRec_sets {r : Run} {l : Loc} {n size : Nat} {write atomic taint : Bool
     have hv0 : (l.space == 2 && r.viewHolders.contains l.alloc) = false := by
       cases hc : (l.space == 2 && r.viewHolders.contains l.alloc) <;> simp_all
     simp [hn0, hv0]
-  rw [if_neg (by simp [hcond]), hv.1]
+  rw [ite_eq_right (by simp [hcond]), hv.1]
   dsimp only
   let key := (l.alloc, hzKind write atomic)
   let bit := hzBit taint
@@ -646,7 +646,7 @@ theorem hzRec_sets {r : Run} {l : Loc} {n size : Nat} {write atomic taint : Bool
   change (hzByte { r.hz with masks := (r.hz.masks.erase key).insert key (Shadow.setBytes m0 l.off (l.off + n) 0xFF bit) } key j &&& bit) = bit
   simp only [hzByte, hget]
   rw [byteAt_setBytes m0 l.off (l.off + n) 0xFF bit j hm0_lt, hm0_sz]
-  rw [if_pos ⟨hlo, hhi⟩, uint8_and_ff, uint8_or_and_right]
+  rw [ite_eq_left ⟨hlo, hhi⟩, uint8_and_ff, uint8_or_and_right]
 
 /-- `Run.hzRec` is monotone on `Hz.masks` (never clears any recorded bit) and leaves every other
 key and every byte outside `[l.off, l.off + n)` unchanged. -/

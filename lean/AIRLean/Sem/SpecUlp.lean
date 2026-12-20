@@ -907,7 +907,7 @@ private theorem magTrunc_mono (p : Nat) (hp : 2 ≤ p) (em : Int) {a b : Nat} (h
     · split
       · next ha_pos =>
         have hb_pos : eB ≥ 0 := by omega
-        rw [if_pos hb_pos, hmul_div, hmul_div]
+        rw [ite_eq_left hb_pos, hmul_div, hmul_div]
         have hp_le : 2 ^ eA.toNat ≤ 2 ^ eB.toNat := Nat.pow_le_pow_right (by omega) (by omega)
         exact Nat.mul_le_mul hm hp_le
       · next ha_neg =>
@@ -925,7 +925,7 @@ private theorem magTrunc_mono (p : Nat) (hp : 2 ≤ p) (em : Int) {a b : Nat} (h
     · split
       · next ha_pos =>
         have hb_pos : eB ≥ 0 := by omega
-        rw [if_pos hb_pos, hmul_div, hmul_div]
+        rw [ite_eq_left hb_pos, hmul_div, hmul_div]
         calc mA * 2 ^ eA.toNat ≤ (2 * mB) * 2 ^ eA.toNat := Nat.mul_le_mul_right _ hm
           _ = mB * (2 ^ eA.toNat * 2) := by rw [Nat.mul_comm 2 mB, Nat.mul_assoc, Nat.mul_comm 2 (2 ^ eA.toNat)]
           _ = mB * 2 ^ (eA.toNat + 1) := by rw [Nat.pow_succ]
@@ -1210,7 +1210,7 @@ theorem fptoiIv_sound {signed : Bool} {w : Nat} {a : Interval} {v : UInt64}
         rw [h1, h2] at h
         dsimp only at h
         by_cases hv12 : (v1 == v2) = true
-        · rw [if_pos hv12] at h
+        · rw [ite_eq_left hv12] at h
           injection h with hv1_v; subst hv1_v
           have hv_eq : v1 = v2 := beq_iff_eq.mp hv12
           obtain ⟨tlo, tx, htlo, htx, hle1⟩ := truncI_mono hk hlo_fin hxfin hx.1
@@ -1237,7 +1237,7 @@ theorem fptoiIv_sound {signed : Bool} {w : Nat} {a : Interval} {v : UInt64}
               have htx_eq : tx = tlo := by omega
               subst htx_eq
               rw [hok1]; simp [h1]
-        · rw [if_neg hv12] at h; cases h
+        · rw [ite_eq_right hv12] at h; cases h
 
 /-! ### Certified rational interval enclosure soundness (`encloseRat`, `decodeRat`) -/
 

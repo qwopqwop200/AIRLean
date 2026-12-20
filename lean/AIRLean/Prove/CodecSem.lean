@@ -254,7 +254,7 @@ theorem copyArgs_getElem! (dst src : Array Arg) (off : Nat) :
     | zero =>
       intro _ j _
       have hnot : ¬ (off ≤ j ∧ j < off + 0) := by omega
-      simp only [List.range_zero, List.foldl_nil, if_neg hnot]
+      simp only [List.range_zero, List.foldl_nil, ite_eq_right hnot]
     | succ m ih =>
       intro hm j hj
       rw [List.range_succ, List.foldl_append, List.foldl_cons, List.foldl_nil]
@@ -273,7 +273,7 @@ theorem copyArgs_getElem! (dst src : Array Arg) (off : Nat) :
           rw [Array.set!, Array.size_setIfInBounds, hsz]; exact hj
         rw [getElem!_pos _ (off + m) hj']
         have hcond : off ≤ off + m ∧ off + m < off + (m + 1) := ⟨Nat.le_add_right _ _, by omega⟩
-        rw [if_pos hcond, Nat.add_sub_cancel_left]
+        rw [ite_eq_left hcond, Nat.add_sub_cancel_left]
         simp only [Array.set!, Array.getElem_setIfInBounds_self]
       · have hne : off + m ≠ j := fun h => heq h.symm
         have hj' : j < (a.set! (off + m) src[m]!).size := by
@@ -798,12 +798,12 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
           · intro i hi
             rw [copyArgs_getElem! dst bs off i hi]
             by_cases hin : off ≤ i ∧ i < off + bs.size
-            · rw [if_pos hin]
+            · rw [ite_eq_left hin]
               have hput := putLE_get!_in dB off (Int.u64 (x.val V w) &&& mask w) n (i - off)
                 (by omega) (by omega)
               rw [show off + (i - off) = i by omega, hm] at hput
               rw [hput, getElem!_pos bs (i - off) (by omega), hv1 V m0 mf hc (i - off) (by omega)]
-            · rw [if_neg hin]
+            · rw [ite_eq_right hin]
               rw [get!_putLE_out dB off _ n i (by omega), hbytes i hi]
           · intro i hi
             rw [get!_fill]
@@ -845,12 +845,12 @@ theorem encodeBytesF_ok (L : Layout) : ∀ (fuel : Nat) (ty : Ty) (sv : SV) (dst
           · intro i hi
             rw [copyArgs_getElem! dst bs off i hi]
             by_cases hin : off ≤ i ∧ i < off + bs.size
-            · rw [if_pos hin]
+            · rw [ite_eq_left hin]
               have hput := putLE_get!_in dB off (Int.u64 (x.val V k.bits)) n (i - off)
                 (by omega) (by omega)
               rw [show off + (i - off) = i by omega, u64_toNat hk64] at hput
               rw [hput, getElem!_pos bs (i - off) (by omega), hv1 V m0 mf hc (i - off) (by omega)]
-            · rw [if_neg hin]
+            · rw [ite_eq_right hin]
               rw [get!_putLE_out dB off _ n i (by omega), hbytes i hi]
           · intro i hi
             rw [get!_fill]

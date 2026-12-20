@@ -12,6 +12,7 @@ import pytest
 from airlean.analyze import Analysis, Coverage
 from airlean.dispatch import DEFINITE, BufferBinding, Dispatch, Finding
 from airlean.engine.shard import merge_json_reports, parse_shard, partition_dispatches
+from airlean.record.reader import RecordingWarning
 from airlean.record.recorder import record
 from airlean.record.stream import DROPPED_CATEGORY, StreamAnalyzer, analyze_stream
 
@@ -184,7 +185,8 @@ def test_h8_streaming_corrupt_segment_counted_not_analysed(tmp_path: Path) -> No
     Path(str(bad) + ".meta.jsonl").write_text(json.dumps({"phase": "exit", "pid": 1, "epoch": 0}) + "\n")
 
     sa = StreamAnalyzer(tmp_path, max_pending=4)
-    batch = sa.poll_once(force_all=True)
+    with pytest.warns(RecordingWarning, match="torn last line dropped"):
+        batch = sa.poll_once(force_all=True)
     assert len(batch) == 1
     assert batch[0].analysed is False
     assert sa.summary.segments_dropped == 1

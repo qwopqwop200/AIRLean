@@ -1072,7 +1072,7 @@ theorem mergeCollArgs_ok {live : Array (Path × Arg)} {collArgs : Array (Array S
   simp only [List.getElem_range] at hvk
   simp only [List.getElem_toArray]
   apply hvk
-  rw [hca3, Array.getD, dif_pos hk_a3]
+  rw [hca3, Array.getD, dite_eq_left hk_a3]
   exact SVsOK.getElem hargsC k (by simpa using hk_a3) hk2
 
 /-- Every non-empty condition array has an index selected by `chain`. -/

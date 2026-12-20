@@ -495,6 +495,15 @@ class _Proc:
             self.p.wait(timeout=5)
         except (OSError, subprocess.TimeoutExpired):
             self.p.kill()
+            try:
+                self.p.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if self.p.stdout is not None:
+            try:
+                self.p.stdout.close()
+            except OSError:
+                pass
         self.err.close()
 
 

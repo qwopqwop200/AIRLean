@@ -4133,7 +4133,7 @@ theorem sstore_ok {hP : PrivOK ops E.layout} {env : Nat → Nat} (G : Good env V
   · simp only [hu, ↓reduceIte]
     exact sfault_ok (B.le_refl _) fun _ regs st cm hr _ _ => by
       have hu' : isUnset (fetch regs v) = true := by rw [← (hr.fetch v).unset]; exact hu
-      rw [step_store ops p s regs st cm hop, if_pos hu']
+      rw [step_store ops p s regs st cm hop, ite_eq_left hu']
   · simp only [hu, Bool.false_eq_true, ↓reduceIte]
     have hnu : (sfetch s.regs v).unset = false := by cases h : (sfetch s.regs v).unset <;> simp_all
     cases hsa : sfetch s.regs a with
@@ -4805,7 +4805,7 @@ theorem scall_ok {hP : PrivOK ops E.layout} (s : SThread) (m : σ) (b : B)
   by_cases hd : s.depth ≥ p.maxDepth
   · simp only [hd, ↓reduceIte]
     exact sfault_ok (B.le_refl _) fun _ regs st cm _ _ _ => by
-      rw [step_call ops p s regs st cm hop, if_pos hd]
+      rw [step_call ops p s regs st cm hop, ite_eq_left hd]
   · simp only [hd, ↓reduceIte]
     refine ⟨B.le_refl _, fun _ regs st cm hr hstk hm => ?_⟩
     have hinit : RegsOK V (Array.replicate (p.fns.getD g default).nregs (.conc unset))
