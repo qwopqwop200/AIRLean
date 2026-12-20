@@ -12,7 +12,8 @@ from typing import Any
 
 from airlean.dispatch import tier_rank
 from airlean.errors import FAIL_ON, FINDINGS, OK, UNTRUSTED, UsageError
-from airlean.report.output import _fp, _suppressed
+from airlean.lean.covcheck import UNCHANGED
+from airlean.report.output import BASELINE_SUPPRESSED_PREFIX, _fp, _suppressed
 
 _COVERAGE_INT_FIELDS = (
     "launches",
@@ -51,11 +52,17 @@ def _summary_item(f: dict[str, Any], fp: str) -> dict[str, Any]:
     }
 
 
+def _is_user_suppressed(f: dict[str, Any]) -> bool:
+    """True when `f` has a non-baseline suppression (e.g. `.airlean-suppress.toml`)."""
+    sup = _suppressed(f)
+    return bool(sup) and not sup.startswith(BASELINE_SUPPRESSED_PREFIX)
+
+
 def _index_findings(doc: dict[str, Any], *, include_suppressed: bool = False) -> dict[str, dict[str, Any]]:
     """Map fingerprint -> strongest-tier finding summary in `doc`."""
     out: dict[str, dict[str, Any]] = {}
     for f in doc.get("findings", []):
-        if not include_suppressed and _suppressed(f):
+        if not include_suppressed and _is_user_suppressed(f):
             continue
         fp = _fp(f)
         item = _summary_item(f, fp)
@@ -107,8 +114,12 @@ def _diff_coverage(old_doc: dict[str, Any], new_doc: dict[str, Any]) -> dict[str
         "resolved": [g for g in old_gaps if g not in new_gap_set],
     }
 
-    old_ratio = _ratio(int(old_c.get("full", 0) or 0), int(old_c.get("launches", 0) or 0))
-    new_ratio = _ratio(int(new_c.get("full", 0) or 0), int(new_c.get("launches", 0) or 0))
+    old_unchanged = int(old_na.get(UNCHANGED, 0) or 0)
+    new_unchanged = int(new_na.get(UNCHANGED, 0) or 0)
+    old_eff_launches = max(0, int(old_c.get("launches", 0) or 0) - old_unchanged)
+    new_eff_launches = max(0, int(new_c.get("launches", 0) or 0) - new_unchanged)
+    old_ratio = _ratio(int(old_c.get("full", 0) or 0), old_eff_launches)
+    new_ratio = _ratio(int(new_c.get("full", 0) or 0), new_eff_launches)
     ratio_delta = round(new_ratio - old_ratio, 6) if (old_ratio is not None and new_ratio is not None) else None
 
     old_crashed = bool(old_c.get("crashed", False))
@@ -123,7 +134,7 @@ def _diff_coverage(old_doc: dict[str, Any], new_doc: dict[str, Any]) -> dict[str
     dropped = False
     if old_ratio is not None and new_ratio is not None and new_ratio < old_ratio:
         dropped = True
-    elif old_ratio is not None and new_ratio is None:
+    elif old_ratio is not None and new_ratio is None and new_unchanged == 0:
         dropped = True
     if recording_gaps["added"]:
         dropped = True

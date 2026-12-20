@@ -7,6 +7,7 @@ out/results/versions/<triage folder>.json (the latest run per venv), which `airl
 """
 from __future__ import annotations
 
+import contextlib
 import datetime
 import json
 import os
@@ -111,7 +112,8 @@ def run(repro: Path, venv: Path, timeout: float) -> dict:
             out, _ = p.communicate(timeout=timeout)
             code = p.returncode
         except subprocess.TimeoutExpired:
-            os.killpg(p.pid, signal.SIGKILL)       # the repro's case processes too
+            with contextlib.suppress(ProcessLookupError, PermissionError):
+                os.killpg(p.pid, signal.SIGKILL)       # the repro's case processes too
             out, _ = p.communicate()
             code = None
     lines = out.splitlines()

@@ -217,10 +217,14 @@ def diff(old: dict, new: dict) -> list[str]:
         if a is None or b is None:
             out.append(f"{name}: {'new' if a is None else 'missing'}")
             continue
-        out += [f"{name}: {k} {a.get(k)!r} -> {b.get(k)!r}" for k in a
+        out += [f"{name}: {k} {a.get(k)!r} -> {b.get(k)!r}" for k in sorted(set(a) | set(b))
                 if k not in ("findings", "counts", "throughput") and a.get(k) != b.get(k)]
-        fa, fb = [G._fmt(f) for f in a["findings"]], [G._fmt(f) for f in b["findings"]]
-        out += [f"{name}: - {s}" for s in fa if s not in fb] + [f"{name}: + {s}" for s in fb if s not in fa]
+        ca = Counter(G._fmt(f) for f in a.get("findings", ()))
+        cb = Counter(G._fmt(f) for f in b.get("findings", ()))
+        for s in sorted(ca - cb):
+            out.extend([f"{name}: - {s}"] * (ca[s] - cb[s]))
+        for s in sorted(cb - ca):
+            out.extend([f"{name}: + {s}"] * (cb[s] - ca[s]))
     return out
 
 

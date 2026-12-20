@@ -130,24 +130,28 @@ def leads_from_dispatches(dispatches, index=None) -> list:
 
 def run_variant_cases(cases: list[Case], lib: str, outdir: str) -> list[dict]:
     """Evaluate derived variant `Case`s through the existing fuzz `Triage` gate."""
+    from airlean.lean import seal
+
     from . import ops
-    from .runner import evaluate
+    from .runner import evaluate, finalize_fuzz_record
     from .triage import Triage, candidate
 
     reg = ops.registry()
     tri = Triage(outdir, log=lambda _s: None)
     recs: list[dict] = []
-    for case in cases:
-        spec = reg.get((lib, case.op))
-        if spec is None:
-            continue
-        res = evaluate(spec, case)
-        if res.ref_error:
-            continue
-        c = candidate(res.mismatches) if not res.error else None
-        if not (res.error or c is not None):
-            continue
-        rec = tri.run(spec, case, res)
-        if rec is not None:
-            recs.append(rec)
+    with seal.ensure_session() as (seal_log, _owned):
+        for case in cases:
+            spec = reg.get((lib, case.op))
+            if spec is None:
+                continue
+            res = evaluate(spec, case)
+            if res.ref_error:
+                continue
+            c = candidate(res.mismatches) if not res.error else None
+            if not (res.error or c is not None):
+                continue
+            rec = tri.run(spec, case, res)
+            if rec is not None:
+                finalize_fuzz_record(rec, seal_log, source="fuzz")
+                recs.append(rec)
     return recs

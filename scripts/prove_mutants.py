@@ -125,18 +125,21 @@ def _lake_build() -> tuple[bool, str]:
     return r.returncode == 0, (r.stdout + "\n" + r.stderr)[-1200:]
 
 
-def _run_tests(tests: tuple[str, ...]) -> tuple[bool, str]:
+def _run_tests(tests: tuple[str, ...]) -> tuple[int | None, str]:
     env = os.environ.copy()
     env.setdefault("AIRLEAN_PROVE_NO_CACHE", "1")
-    r = subprocess.run(
-        [sys.executable, "-m", "pytest", "-q", "-x", *tests],
-        cwd=REPO,
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=300,
-    )
-    return r.returncode == 0, (r.stdout + "\n" + r.stderr)[-1200:]
+    try:
+        r = subprocess.run(
+            [sys.executable, "-m", "pytest", "-q", "-x", *tests],
+            cwd=REPO,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=300,
+        )
+    except subprocess.TimeoutExpired:
+        return None, "pytest timed out after 300s"
+    return r.returncode, (r.stdout + "\n" + r.stderr)[-1200:]
 
 
 def run_mutant(m: Mutant, *, proof_only: bool = False) -> dict[str, Any]:
@@ -157,17 +160,24 @@ def run_mutant(m: Mutant, *, proof_only: bool = False) -> dict[str, Any]:
         if proof_only:
             return {
                 "name": m.name,
-                "status": "compiled",
+                "status": "survived",
                 "seconds": round(time.monotonic() - t0, 2),
                 "why": m.why,
+                "tail": "built airlean-bin cleanly (proof-only mode)",
             }
-        passed, test_log = _run_tests(m.tests)
+        rc, test_log = _run_tests(m.tests)
+        if rc == 0:
+            status = "survived"
+        elif rc == 1:
+            status = "killed-test"
+        else:
+            status = "error"
         return {
             "name": m.name,
-            "status": "survived" if passed else "killed-test",
+            "status": status,
             "seconds": round(time.monotonic() - t0, 2),
             "why": m.why,
-            "tail": test_log if passed else "",
+            "tail": "" if status == "killed-test" else test_log,
         }
     finally:
         path.write_text(orig, encoding="utf-8")
@@ -212,11 +222,19 @@ def main(argv: list[str] | None = None) -> int:
         _lake_build()
 
     survived = [r for r in results if r["status"] == "survived"]
+    errors = [r for r in results if r["status"] == "error"]
+    killed = [r for r in results if r["status"] in ("killed-proof", "killed-test")]
     if args.json:
-        print(json.dumps({"total": len(results), "survived": len(survived), "results": results}, indent=2))
+        print(json.dumps({
+            "total": len(results),
+            "killed": len(killed),
+            "survived": len(survived),
+            "error": len(errors),
+            "results": results,
+        }, indent=2))
     else:
-        print(f"prove_mutants: {len(results) - len(survived)}/{len(results)} killed, {len(survived)} survived")
-    return 1 if survived else 0
+        print(f"prove_mutants: {len(killed)}/{len(results)} killed, {len(survived)} survived, {len(errors)} error")
+    return 1 if (survived or errors) else 0
 
 
 if __name__ == "__main__":

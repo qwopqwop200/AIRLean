@@ -192,7 +192,7 @@ def ftz(a, d):
     """Flush subnormals of dtype d to zero (Apple GPUs flush float32/bfloat16 subnormals)."""
     a = np.asarray(a, dtype=np.float64)
     if d in ("float32", "bfloat16"):
-        a = np.where(np.abs(a) < D.min_normal(d), 0.0, a)
+        a = np.where(np.abs(a) < D.min_normal(d), np.copysign(0.0, a), a)
     return a
 
 

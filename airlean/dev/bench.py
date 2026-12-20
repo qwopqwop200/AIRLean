@@ -607,9 +607,11 @@ def summarize(results: list) -> dict:
     out["controls"] = {"cases": len(ctl), "clean": sum(r["status"] == CLEAN for r in ctl),
                        "fp_cases": [r["id"] for r in ctl if r["status"] == FP],
                        "fp_findings": sum(len(r.get("findings") or []) for r in ctl if r["status"] == FP),
+                       "suspect": [r["id"] for r in ctl if r["status"] == SUSPECT_ONLY],
                        "not_analysed": [r["id"] for r in ctl if r["status"] == NOT_ANALYSED],
                        "candidate": [r["id"] for r in ctl if r["status"] == CANDIDATE],
-                       "not_run": [r["id"] for r in ctl if r["status"] not in (CLEAN, FP, NOT_ANALYSED, CANDIDATE)]}
+                       "not_run": [r["id"] for r in ctl
+                                   if r["status"] not in (CLEAN, FP, SUSPECT_ONLY, NOT_ANALYSED, CANDIDATE)]}
     out["bugs"] = bugs
     return out
 
@@ -694,7 +696,8 @@ def format_summary(s: dict) -> str:
                      f"{v['error_or_unavailable']:4d}  {v['rate']:11.2f}  {v['ci'][0]:.2f}-{v['ci'][1]:.2f}")
     c = s["controls"]
     lines.append(f"controls: {c['cases']} cases, {c['clean']} clean, false-positive cases: {c['fp_cases'] or 'none'} "
-                 f"({c['fp_findings']} CONFIRMED/DEFINITE findings); not analysed: {c['not_analysed'] or 'none'}; "
+                 f"({c['fp_findings']} CONFIRMED/DEFINITE findings); suspect: {c.get('suspect') or 'none'}; "
+                 f"not analysed: {c['not_analysed'] or 'none'}; "
                  f"functional candidates: {c['candidate'] or 'none'}; not run: {c['not_run'] or 'none'}")
     lines.append(f"controls: {fp_bound(c)}")
     return "\n".join(lines)
@@ -983,6 +986,7 @@ def run_target(case: Case, timeout: float, workers: int) -> Result:
     argv = _target_argv(case, func)
     r = _result(case)
     if p["mode"] == "functional":
+        func.unlink(missing_ok=True)
         rc, tail = _run(argv, timeout)
         rows = [json.loads(x) for x in func.read_text().splitlines() if x.strip()] if func.exists() else []
         if not rows:

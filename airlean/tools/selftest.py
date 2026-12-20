@@ -108,8 +108,11 @@ def _run_wheel_case(prog: Path, expect_bug: bool, *, timeout: float = WHEEL_CASE
         if r.returncode in (OK, FINDINGS):
             return "differ", f"expected CONFIRMED+DEFINITE oob-read (exit 1), got exit {r.returncode}"
         return "could not run", f"exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1:]}"
-    if r.returncode == OK and "no findings" in r.stdout:
-        return "pass", ""
+    if r.returncode == OK:
+        if "no findings" in r.stdout:
+            return "pass", ""
+        last = (r.stdout or "").strip().splitlines()
+        return "differ", f"expected no findings (exit 0), got: {last[-1] if last else 'no output'}"
     if r.returncode == FINDINGS:
         return "differ", "expected no findings (exit 0), got exit 1"
     return "could not run", f"exit {r.returncode}: {(r.stderr or r.stdout).strip().splitlines()[-1:]}"

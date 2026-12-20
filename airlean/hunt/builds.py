@@ -86,8 +86,44 @@ def _get(url: str) -> str:
 # sort key of a version: release numbers (padded to 4), then a .devN build before its release
 def version_key(v: str) -> tuple:
     rel, dev, n = v.split("+")[0].partition(".dev")
-    nums = [int(x) for x in re.findall(r"\d+", rel)]
+    if _GGML_TAG.fullmatch(rel):
+        nums = [int(rel[1:])]
+    elif _HEX.fullmatch(rel) and not rel.isdigit():
+        nums = []
+    else:
+        nums = [int(x) for x in re.findall(r"\d+", rel)]
     return (*nums, *[0] * (4 - len(nums)), *((0, int(n or 0)) if dev else (1,)))
+
+
+def build_key(b: dict) -> tuple:
+    """Ordering key for builds of one library: version order, then creation timestamp."""
+    return (version_key(b["version"]), b.get("created", ""))
+
+
+def latest_ggml() -> tuple[str, str]:
+    """Resolve upstream llama.cpp 'latest' to the newest b<N> release tag, or HEAD commit SHA."""
+    git = shutil.which("git")
+    if not git:
+        raise ToolError("hunt fetch ggml needs git")
+    env = os.environ.copy()
+    out = _run([git, "ls-remote", "--tags", "--refs", GGML_GIT, "b*"], env,
+               "querying latest llama.cpp tag", timeout=120)
+    tags = []
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[1].startswith("refs/tags/"):
+            tag = parts[1][len("refs/tags/"):]
+            if _GGML_TAG.fullmatch(tag):
+                tags.append(tag)
+    if tags:
+        return "release", max(tags, key=lambda t: int(t[1:]))
+    head = _run([git, "ls-remote", GGML_GIT, "HEAD"], env,
+                "querying llama.cpp HEAD", timeout=120)
+    for line in head.splitlines():
+        parts = line.split()
+        if parts and _HEX.fullmatch(parts[0]):
+            return "commit", parts[0]
+    raise ToolError(f"could not resolve latest llama.cpp ref from {GGML_GIT}")
 
 
 def latest_release(lib: str) -> str:
@@ -227,7 +263,7 @@ def builds(lib: str | None = None) -> list:
             continue
         if lib is None or b.get("lib") == lib:
             out.append(b)
-    return sorted(out, key=lambda b: (b["lib"], version_key(b["version"]), b["created"]))
+    return sorted(out, key=lambda b: (b["lib"], *build_key(b)))
 
 
 def find(arg: str) -> dict | None:
@@ -326,6 +362,8 @@ def fetch_ggml(spec: str, keep=()) -> tuple:
     """Register a local llama.cpp build directory or build a git tag/commit into an immutable
     native hunt build under ROOT/ggml-<version>[-<commit>]."""
     channel, value = resolve("ggml", spec)
+    if channel == "release" and value == "latest":
+        channel, value = latest_ggml()
     old = _existing("ggml", channel, value) if channel != "local" else None
     if old:
         touch(old)
@@ -376,6 +414,8 @@ def fetch_ggml(spec: str, keep=()) -> tuple:
                 _run([git, "-C", str(src), "fetch", "--depth", "1", "origin", value], env, f"fetching {value}")
                 _run([git, "-C", str(src), "checkout", value], env, f"checking out {value}")
             commit = _run([git, "-C", str(src), "rev-parse", "HEAD"], env, "reading ggml commit").strip()
+            if channel == "commit":
+                version = commit[:12]
             gen = ["-G", "Ninja"] if shutil.which("ninja") else []
             _run([cmake, "-S", str(src), "-B", str(bld), *gen, "-DCMAKE_BUILD_TYPE=Release",
                   "-DGGML_METAL=ON", "-DLLAMA_BUILD_TESTS=ON", "-DLLAMA_OPENSSL=OFF",

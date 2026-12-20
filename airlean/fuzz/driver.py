@@ -144,9 +144,14 @@ def crash_triage(py, cur, out, tag, preview=False, hung=0.0):
            "mismatch": {"kind": "crash"}, "dtype": "", "hits": 1, "time": time.strftime("%Y-%m-%d %H:%M:%S"),
            "repro": f"{py} -m airlean.fuzz.runner --lib {lib} --replay {op} {seed} --dev gpu --oracle {oracle}"}
     Triage._label_known(rec, _known_dead(py, lib, op, seed, oracle, "hang" if hung else "crash"))
-    from airlean.lean import observed
-    observed.check(rec, "worker-crash", {"gpu": [list(g) for g in gpu], "hung": bool(hung),
-                                         "cpu": {"rc": cpu[0], "tail": cpu[1]}})
+    from airlean.engine import findings as FD
+    from airlean.lean import observed, seal
+    with seal.ensure_session() as (seal_log, _owned):
+        observed.check(rec, "worker-crash", {"gpu": [list(g) for g in gpu], "hung": bool(hung),
+                                             "cpu": {"rc": cpu[0], "tail": cpu[1]}})
+        FD.cap_untested_dict(rec, source="worker-crash", kind="worker-crash")
+        seal.verify_dict_records([rec], seal_log, source="worker-crash",
+                                 kind_fn=lambda _r: "worker-crash")
     with open(os.path.join(out, f"findings{tag}.jsonl"), "a") as f:
         f.write(json.dumps(rec) + "\n")
     return rec
@@ -474,11 +479,11 @@ def run_random_ops(
     for r in rows:
         tier = CONFIRMED if r.get("tier") == CONFIRMED else SUSPECT
         findings.append(Finding(
-            kind="random-op-invariant",
+            kind="random-invariant",
             tier=tier,
             kernel=f"{lib}.{r['check']}",
             message=f"random op invariant {r['invariant']} failed: {r.get('message') or r.get('lean')}",
-            details={"source": "random-ops", **r},
+            details={"source": "random-invariant", **r},
         ))
     summary = out_dir / f"random_ops{tag}.json"
     summary.write_text(json.dumps({
@@ -593,20 +598,35 @@ def run_layout_mismatch(
 
 
 def run_cross_framework(ops=None, *, seed: int = 0, out: str | None = None,
-                        tag: str = "", cases_per_op: int = 3) -> tuple[str, list[dict], str]:
+                        tag: str = "", cases_per_op: int = 3) -> tuple[str, list, RunStatus]:
     """Run the 3-way MLX-vs-PyTorch-vs-Lean cross-framework differential oracle."""
+    from airlean.dispatch import SUSPECT, Finding
+
     from .cross_framework import run_cross_framework as _run_cf
 
     op_list = [x.strip() for x in ops.split(",") if x.strip()] if isinstance(ops, str) else ops
-    return _run_cf(ops=op_list, seed=seed, cases_per_op=cases_per_op, out=out, tag=tag)
+    out_path, rows, _summary = _run_cf(ops=op_list, seed=seed, cases_per_op=cases_per_op, out=out, tag=tag)
+    findings = [
+        Finding(
+            kind="numeric",
+            tier=str(r.get("tier") or SUSPECT),
+            kernel=f"{r['lib']}.{r['op']}",
+            message=f"{r['lib']}.{r['op']} ({r['dtype']}) vs {r['other_lib']}: "
+                    f"got {r.get('got')!r} vs {r.get('other_got')!r} at {r.get('where')}",
+            details=dict(r.get("details") or {}),
+        )
+        for r in rows
+    ]
+    return out_path, findings, RunStatus()
 
 
 def run_fused_dag(lib: str = "mlx", *, seeds: int = 10, dtypes: tuple[str, ...] = ("float32", "bfloat16"),
-                  exact_int: bool = False, out: str | None = None, tag: str = "") -> tuple[str, list[dict], str]:
+                  exact_int: bool = False, out: str | None = None, tag: str = "") -> tuple[str, list[dict], RunStatus]:
     """Run random fused elementwise DAGs (`mx.compile` / `torch.compile`) decided by Lean
     `fuzzcheck` (`kDag`) and gated through `verdictcheck` `observed` `"fused-dag"`."""
     from pathlib import Path
 
+    from airlean.engine import findings as FD
     from airlean.lean import observed, seal
 
     from .fused_dag import generate_dag, run_mlx_dag, run_torch_dag
@@ -618,7 +638,7 @@ def run_fused_dag(lib: str = "mlx", *, seeds: int = 10, dtypes: tuple[str, ...] 
     runner_fn = run_mlx_dag if lib == "mlx" else run_torch_dag
     findings: list[dict] = []
     checked = 0
-    with seal.ensure_session():
+    with seal.ensure_session() as (seal_log, _owned):
         for dt in dtypes:
             for s in range(int(seeds)):
                 dag = generate_dag(s, exact_int=exact_int)
@@ -630,16 +650,39 @@ def run_fused_dag(lib: str = "mlx", *, seeds: int = 10, dtypes: tuple[str, ...] 
                 reps = 1
                 for _ in range(2):
                     r2 = runner_fn(dag, dtype=dt)
-                    if r2.get("status") == "mismatch" and r2.get("fuzzcheck") == "confirmed":
+                    if (
+                        r2.get("status") == "mismatch"
+                        and r2.get("fuzzcheck") == "confirmed"
+                        and r2.get("eager") == "within"
+                    ):
                         reps += 1
                 fresh_cmd = [
                     sys.executable, "-m", "airlean.fuzz.fused_dag",
-                    "--lib", lib, "--dtype", dt, "--seed", str(s),
+                    "--lib", lib, "--dtype", dt, "--seed", str(s), "--count", "1",
                     *(["--exact-int"] if exact_int else []),
                 ]
-                cp = subprocess.run(fresh_cmd, cwd=str(REPO), env=child_env(),
-                                    capture_output=True, text=True, timeout=180)
-                fresh = "REPRODUCED" if (cp.returncode != 0 or '"mismatch"' in cp.stdout) else "NOT_REPRODUCED"
+                fresh = "NOT_REPRODUCED"
+                try:
+                    cp = subprocess.run(fresh_cmd, cwd=str(REPO), env=child_env(),
+                                        capture_output=True, text=True, timeout=180)
+                except subprocess.TimeoutExpired:
+                    cp = None
+                if cp is not None and cp.returncode == 1:
+                    try:
+                        payload = json.loads(cp.stdout)
+                    except ValueError:
+                        payload = None
+                    if isinstance(payload, dict):
+                        rows = payload.get("results") or []
+                        if any(
+                            isinstance(row, dict)
+                            and row.get("seed") == s
+                            and row.get("status") == "mismatch"
+                            and row.get("fuzzcheck") == "confirmed"
+                            and row.get("eager") == "within"
+                            for row in rows
+                        ):
+                            fresh = "REPRODUCED"
                 rec = {
                     "id": f"{lib}-fused-dag-{dt}-{s}",
                     "tier": "confirmed",
@@ -662,9 +705,12 @@ def run_fused_dag(lib: str = "mlx", *, seeds: int = 10, dtypes: tuple[str, ...] 
                     "reps": reps,
                     "fresh": fresh,
                 })
+                FD.cap_untested_dict(rec, source="fused-dag", kind="fused-dag")
                 findings.append(rec)
+        seal.verify_dict_records(findings, seal_log, source="fused-dag",
+                                 kind_fn=lambda _r: "fused-dag")
     summary = out_dir / f"fused_dag{tag}.json"
     summary.write_text(json.dumps({
         "lib": lib, "checked": checked, "findings": findings,
     }, indent=2) + "\n")
-    return str(summary), findings, RunStatus.OK
+    return str(summary), findings, RunStatus()

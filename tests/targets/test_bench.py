@@ -465,7 +465,7 @@ def test_run_target_candle_invokes_rust_binary_and_accepts_metallib(scratch, mon
     def fake_analyze(ds, workers, rec, only=None):
         seen["only"] = only
         return ([{"kind": "oob-read", "tier": "definite", "kernel": "kquant_q5_K", "details": {}}],
-                {"sem:analysed": 1}, [])
+                {"sem:analyzed": 1}, [])
 
     monkeypatch.setattr(rec_mod, "record", fake_record)
     monkeypatch.setattr(bench, "_analyze", fake_analyze)

@@ -36,9 +36,19 @@ def _mtime(p: Path) -> float:
     return max(ts, default=p.lstat().st_mtime)
 
 
+def _has_symlink_ancestor(p: Path, root: Path) -> bool:
+    """True when any intermediate directory strictly between `root` and `p` is a symlink."""
+    cur = p.parent
+    while cur != root and cur != cur.parent:
+        if cur.is_symlink():
+            return True
+        cur = cur.parent
+    return False
+
+
 def _entries(root: Path) -> list:
     """Top-level children of root (each deleted as a unit)."""
-    return sorted(root.iterdir()) if root.is_dir() else []
+    return sorted(root.iterdir()) if root.is_dir() and not root.is_symlink() else []
 
 
 def _runs(root: Path) -> list:
@@ -51,12 +61,14 @@ def _legacy_recording_entries() -> list:
     out = []
     for name in LEGACY_RECORDINGS:
         d = OUT / name
-        if not d.is_dir():
+        if not d.is_dir() or d.is_symlink():
             continue
         for p in d.rglob("*"):
-            if p.is_file() and p.name.endswith(_REC_SUFFIXES) and not p.name.endswith(".findings.jsonl"):
+            if _has_symlink_ancestor(p, d):
+                continue
+            if p.is_file() and not p.is_symlink() and p.name.endswith(_REC_SUFFIXES) and not p.name.endswith(".findings.jsonl"):
                 out.append(p)
-            elif p.is_dir() and p.name == "libs":
+            elif p.is_dir() and not p.is_symlink() and p.name == "libs":
                 out.append(p)
     # files inside a libs/ dir are covered by the dir itself
     libs = [p for p in out if p.is_dir()]
@@ -68,7 +80,10 @@ def plan(recordings: bool, cache: bool, results: bool, older_than: float | None)
     if recordings:
         cand += _runs(RECORDINGS) + _legacy_recording_entries()
     if cache:
-        cand += _entries(CACHE) + [OUT / n for n in LEGACY_CACHE if (OUT / n).exists()]
+        cand += _entries(CACHE) + [
+            p for n in LEGACY_CACHE
+            if (p := OUT / n).exists() and not p.is_symlink() and not _has_symlink_ancestor(p, OUT)
+        ]
     if results:
         cand += _runs(RESULTS)
     if older_than is not None:

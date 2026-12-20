@@ -77,12 +77,107 @@ def _is_raw_string_start(text: str, i: int) -> int | None:
     return None
 
 
-def strip(text: str) -> str:
-    """Text with comments, doc comments and string/char literals blanked (newlines kept).
-    Interpolated `{...}` blocks inside strings are preserved so forbidden tokens inside
-    `s!`, `m!`, `f!`, `throwError`, `logInfo`, or `trace[...]` strings are still scanned."""
-    out: list[str] = []
-    i, n, depth = 0, len(text), 0
+def _char_literal_end(text: str, i: int) -> int | None:
+    """If `text[i:]` starts a Lean char literal `'x'` or `'\\...'`, return index past closing `'`."""
+    n = len(text)
+    if text[i] != "'" or i + 2 >= n:
+        return None
+    if i > 0 and (text[i - 1].isalnum() or text[i - 1] in "_'"):
+        return None
+    if text[i + 1] == "\\":
+        if i + 3 >= n:
+            return None
+        nl = text.find("\n", i + 2)
+        end = text.find("'", i + 3, nl if nl >= 0 else n)
+        return None if end < 0 else end + 1
+    if text[i + 1] not in ("\n", "'") and text[i + 2] == "'":
+        return i + 3
+    return None
+
+
+def _preceded_by_interp_prefix(out: list[str]) -> bool:
+    """Return True if stripped output before `"` ends with an interpolation prefix,
+    ignoring any amount of intervening whitespace or blanked comments."""
+    idx = len(out) - 1
+    tail_part = ""
+    while idx >= 0:
+        stripped = out[idx].rstrip()
+        if stripped:
+            tail_part = stripped
+            idx -= 1
+            break
+        idx -= 1
+    if not tail_part:
+        return False
+
+    if tail_part.endswith("]"):
+        bracket_chunks = [tail_part]
+        bracket_len = len(tail_part)
+        while "[" not in bracket_chunks[-1] and idx >= 0 and bracket_len < 4096:
+            bracket_chunks.append(out[idx])
+            bracket_len += len(out[idx])
+            idx -= 1
+        bracket_text = "".join(reversed(bracket_chunks))
+        lb = bracket_text.rfind("[")
+        if lb < 0:
+            return False
+        before_lb = bracket_text[:lb].rstrip()
+        pre_chunks: list[str] = []
+        pre_len = 0
+        if before_lb:
+            pre_chunks.append(before_lb)
+            pre_len = len(before_lb)
+        while idx >= 0 and pre_len < 32:
+            part = out[idx]
+            if not pre_chunks:
+                part = part.rstrip()
+                if not part:
+                    idx -= 1
+                    continue
+            pre_chunks.append(part)
+            pre_len += len(part)
+            idx -= 1
+        prefix = "".join(reversed(pre_chunks))
+        return bool(_INTERP_PREFIX.search(prefix + bracket_text[lb:]))
+
+    chunks = [tail_part]
+    total = len(tail_part)
+    while idx >= 0 and total < 32:
+        chunks.append(out[idx])
+        total += len(out[idx])
+        idx -= 1
+    return bool(_INTERP_PREFIX.search("".join(reversed(chunks))))
+
+
+def _strip_interp_string(text: str, i: int, out: list[str]) -> int:
+    """Blank literal text of an interpolated string starting at `text[i] == '"'`,
+    preserving Lean code inside `{...}` interpolations."""
+    n = len(text)
+    out.append(" ")
+    j = i + 1
+    while j < n:
+        ch = text[j]
+        if ch == "\\":
+            out.append("  " if j + 1 < n and text[j + 1] != "\n" else " \n")
+            j += 2
+        elif ch == '"':
+            out.append(" ")
+            j += 1
+            break
+        elif ch == "{":
+            out.append("{")
+            j = _strip_code(text, j + 1, out, stop_at_close_brace=True)
+        else:
+            out.append("\n" if ch == "\n" else " ")
+            j += 1
+    return j
+
+
+def _strip_code(text: str, i: int, out: list[str], *, stop_at_close_brace: bool = False) -> int:
+    """Scan Lean code from `i`, blanking comments/strings/chars while preserving code.
+    When `stop_at_close_brace` is True, stops after consuming the matching `}`."""
+    n, depth = len(text), 0
+    brace = 1 if stop_at_close_brace else 0
     while i < n:
         c = text[i]
         if depth:
@@ -97,6 +192,13 @@ def strip(text: str) -> str:
             else:
                 out.append("\n" if c == "\n" else " ")
                 i += 1
+        elif c == "«":
+            # French-quoted identifier `«...»`: copy verbatim so `«/-»`, `«--»`, `«"»`, `«}»`
+            # never enter comment/string/brace mode, while `«debug».byAsSorry` stays scannable.
+            end = text.find("»", i + 1)
+            j = n if end < 0 else end + 1
+            out.append(text[i:j])
+            i = j
         elif text.startswith("/-", i):
             depth = 1
             out.append("  ")
@@ -118,72 +220,40 @@ def strip(text: str) -> str:
             # Only treat `{...}` as interpolation in interpolated strings (`s!`, `m!`, `f!`,
             # `throwError`, `logInfo`, `trace[...]`, ...); a plain `"{"` literal must never flip
             # scanner state and hide subsequent code.
-            interp = bool(_INTERP_PREFIX.search(text[max(0, i - 64):i]))
-            if not interp:
+            if _preceded_by_interp_prefix(out):
+                i = _strip_interp_string(text, i, out)
+            else:
                 j = i + 1
                 while j < n and text[j] != '"':
                     j += 2 if text[j] == "\\" else 1
                 j = min(j + 1, n)
                 out.append("".join("\n" if ch == "\n" else " " for ch in text[i:j]))
                 i = j
-                continue
-            out.append(" ")
-            j = i + 1
-            brace = 0
-            in_inner_str = False
-            while j < n:
-                ch = text[j]
-                if brace == 0:
-                    if ch == "\\":
-                        out.append("  " if j + 1 < n and text[j + 1] != "\n" else " \n")
-                        j += 2
-                    elif ch == '"':
-                        out.append(" ")
-                        j += 1
-                        break
-                    elif ch == "{":
-                        brace = 1
-                        out.append("{")
-                        j += 1
-                    else:
-                        out.append("\n" if ch == "\n" else " ")
-                        j += 1
-                else:
-                    if in_inner_str:
-                        if ch == "\\":
-                            out.append("  " if j + 1 < n and text[j + 1] != "\n" else " \n")
-                            j += 2
-                        elif ch == '"':
-                            in_inner_str = False
-                            out.append(" ")
-                            j += 1
-                        else:
-                            out.append("\n" if ch == "\n" else " ")
-                            j += 1
-                    elif ch == '"':
-                        in_inner_str = True
-                        out.append(" ")
-                        j += 1
-                    elif ch == "{":
-                        brace += 1
-                        out.append("{")
-                        j += 1
-                    elif ch == "}":
-                        brace -= 1
-                        out.append("}")
-                        j += 1
-                    else:
-                        out.append(ch)
-                        j += 1
-            i = j
-        elif c == "'" and i + 2 < n and (text[i + 2] == "'" or text[i + 1] == "\\"):
-            j = text.find("'", i + 2 if text[i + 1] != "\\" else i + 3)
-            j = n if j < 0 else j + 1
-            out.append(" " * (j - i))
-            i = j
+        elif (char_end := _char_literal_end(text, i)) is not None:
+            out.append(" " * (char_end - i))
+            i = char_end
+        elif stop_at_close_brace and c == "{":
+            brace += 1
+            out.append("{")
+            i += 1
+        elif stop_at_close_brace and c == "}":
+            brace -= 1
+            out.append("}")
+            i += 1
+            if brace == 0:
+                return i
         else:
             out.append(c)
             i += 1
+    return i
+
+
+def strip(text: str) -> str:
+    """Text with comments, doc comments and string/char literals blanked (newlines kept).
+    Interpolated `{...}` blocks inside strings are preserved so forbidden tokens inside
+    `s!`, `m!`, `f!`, `throwError`, `logInfo`, or `trace[...]` strings are still scanned."""
+    out: list[str] = []
+    _strip_code(text, 0, out)
     return "".join(out)
 
 
@@ -203,17 +273,26 @@ def _scan_text(text: str, rel: Path, lineno: int | None = None) -> list[str]:
     return bad
 
 
-def _iter_toml_strings(obj):
+def _iter_toml_strings(obj, path: tuple[str, ...] = ()):
+    """Yield `(text_to_scan, line_hint)` for every string value and dotted key path in a TOML tree."""
     if isinstance(obj, str):
-        yield obj
+        yield obj, obj
     elif isinstance(obj, dict):
+        if not obj and path:
+            yield ".".join(path), path[-1]
         for k, v in obj.items():
             if isinstance(k, str):
-                yield k
-            yield from _iter_toml_strings(v)
+                sub = (*path, k)
+                if isinstance(v, dict) and v:
+                    yield from _iter_toml_strings(v, sub)
+                else:
+                    yield ".".join(sub), k
+                    yield from _iter_toml_strings(v, sub)
+            else:
+                yield from _iter_toml_strings(v, path)
     elif isinstance(obj, list):
         for item in obj:
-            yield from _iter_toml_strings(item)
+            yield from _iter_toml_strings(item, ())
 
 
 def _strip_toml_comments(raw: str) -> str:
@@ -246,11 +325,22 @@ def _normalize_lake_arg(text: str) -> str:
     return re.sub(r"(?:^|(?<=[\s\"']))-D(?=[A-Za-z_«])", " ", text)
 
 
-def _find_toml_lineno(raw_toml: str, value: str) -> int:
-    """Return 1-based line number where `value` (or a line of it) appears in `raw_toml`, else 1."""
-    needle = value.strip()
-    if needle:
-        for idx, line in enumerate(raw_toml.splitlines(), 1):
+def _find_toml_lineno(raw_toml: str, value: str, hint: str = "") -> int:
+    """Return 1-based line number where `value` (or a suffix/hint of it) appears in `raw_toml`, else 1."""
+    lines = raw_toml.splitlines()
+    candidates: list[str] = []
+    for raw in (value, hint):
+        s = raw.strip()
+        if s and s not in candidates:
+            candidates.append(s)
+    if "." in value:
+        parts = value.split(".")
+        for start in range(1, len(parts)):
+            suffix = ".".join(parts[start:]).strip()
+            if suffix and suffix not in candidates:
+                candidates.append(suffix)
+    for needle in candidates:
+        for idx, line in enumerate(lines, 1):
             if needle in line:
                 return idx
     return 1
@@ -273,8 +363,8 @@ def scan(root: Path) -> list[str]:
             except tomllib.TOMLDecodeError as exc:
                 bad.append(f"{rel}:1: invalid TOML: {exc}")
             else:
-                for s in _iter_toml_strings(parsed):
-                    hits = _scan_text(_normalize_lake_arg(s), rel, lineno=_find_toml_lineno(raw_toml, s))
+                for s, hint in _iter_toml_strings(parsed):
+                    hits = _scan_text(_normalize_lake_arg(s), rel, lineno=_find_toml_lineno(raw_toml, s, hint))
                     bad.extend(hits)
         else:
             bad.extend(_scan_text(_normalize_lake_arg(_strip_toml_comments(raw_toml)), rel))

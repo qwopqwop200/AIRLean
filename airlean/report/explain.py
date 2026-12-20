@@ -40,6 +40,32 @@ def _ssa_def_uses(instr: str) -> tuple[str | None, list[str]]:
     return None, _SSA_USE_RE.findall(text)
 
 
+def _store_ptr_uses(instr: str) -> list[str]:
+    """Return SSA registers referenced in the destination pointer operand of a `store` instruction."""
+    text = (instr or "").split(";", 1)[0].strip()
+    if not text.startswith("store "):
+        return []
+    depth = 0
+    in_quote = False
+    commas: list[int] = []
+    for i, ch in enumerate(text):
+        if ch == '"':
+            in_quote = not in_quote
+        elif not in_quote:
+            if ch in "({[<":
+                depth += 1
+            elif ch in ")}]>":
+                depth = max(0, depth - 1)
+            elif ch == "," and depth == 0:
+                commas.append(i)
+                if len(commas) == 2:
+                    break
+    if not commas:
+        return []
+    ptr_part = text[commas[0] + 1 : commas[1] if len(commas) >= 2 else len(text)]
+    return _SSA_USE_RE.findall(ptr_part)
+
+
 def causal_slice(steps: list[dict], fault_instruction: str, *,
                  fault_line: int | None = None) -> list[dict]:
     """Compute a minimal backward data/sync causal slice from `steps` leading to
@@ -62,7 +88,7 @@ def causal_slice(steps: list[dict], fault_instruction: str, *,
             role = "def"
             needed.discard(lhs)
             needed.update(uses)
-        elif instr.lstrip().startswith("store ") and any(u in needed for u in uses[1:]):
+        elif instr.lstrip().startswith("store ") and any(u in needed for u in _store_ptr_uses(instr)):
             role = "store"
             needed.update(uses)
         elif any(tok in instr for tok in _SYNC_TOKENS):
@@ -352,21 +378,21 @@ def resolve_fingerprint_finding(rec, fp: str, *, pid: int | None = None, need_th
     return next(iter(hits.values()))
 
 
-def _finalize_explain(rep, d: Dispatch, rec, *, preview: bool = False) -> None:
-    """Apply Lean witness replay and tier caps (Apple code, untested hardware, preview, guards)
-    so `explain` matches `analyze` and never reports a SUSPECT finding as DEFINITE."""
+def _finalize_explain(rep, d: Dispatch, rec, *, preview: bool = False, seal_log=None) -> None:
+    """Apply Lean witness replay, tier caps (Apple code, untested hardware, preview, guards),
+    and verdict seal verification so `explain` matches `analyze` and never reports an unsealed
+    or SUSPECT finding as DEFINITE."""
     if not rep.findings:
         return
     from collections import Counter
 
     from airlean.analyze import _cap_untested_builds, _run_builds, certificates, launches_file
     from airlean.engine.findings import gate_preview, guard_tiers
-    from airlean.engine.pipeline import apple_origin, cap_apple
+    from airlean.engine.pipeline import apple_origin, cap_apple, tag_code
     from airlean.engine.verify import lean_replay, replayed
+    from airlean.lean import seal
 
-    for f in rep.findings:
-        if f.witness is None:
-            f.witness = d.key()
+    tag_code(rep.findings, d)
     if fs := [f for f in rep.findings if replayed(f)]:
         stats: Counter = Counter()
         tool_failures: list[str] = []
@@ -378,6 +404,8 @@ def _finalize_explain(rep, d: Dispatch, rec, *, preview: bool = False) -> None:
     _cap_untested_builds(rep.findings, _run_builds(rec, gpu=False))
     gate_preview(rep.findings, preview=preview)
     rep.findings = guard_tiers(rep.findings)
+    if seal_log is not None:
+        seal.verify_seals(rep.findings, seal_log)
 
 
 def _select_finding(items: list, *, seq: int, finding: int, fingerprint: str | None,
@@ -406,16 +434,18 @@ def explain(rec, seq: int, *, pid: int | None = None, finding: int = 1, last: in
     from airlean.analyze import anchor
     from airlean.cli import format_finding
     from airlean.engine.pipeline import analyze_dispatch, source_place
+    from airlean.lean import seal
     from airlean.record.reader import read_without_snapshots
     from airlean.report.export import launch
     from airlean.report.output import finding_fingerprint
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     del ds
-    rep = analyze_dispatch(d, None)
-    if rep.ll is None or rep.unsupported or rep.error:
-        raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
-    _finalize_explain(rep, d, rec, preview=preview)
+    with seal.session() as seal_log:
+        rep = analyze_dispatch(d, None)
+        if rep.ll is None or rep.unsupported or rep.error:
+            raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
+        _finalize_explain(rep, d, rec, preview=preview, seal_log=seal_log)
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:
@@ -505,6 +535,7 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
     from airlean.analyze import anchor
     from airlean.cli import tidy
     from airlean.engine.pipeline import analyze_dispatch, source_place
+    from airlean.lean import seal
     from airlean.record.reader import read_without_snapshots
     from airlean.report.export import launch
     from airlean.report.output import finding_fingerprint
@@ -512,10 +543,11 @@ def explain_data(rec, seq: int, *, pid: int | None = None, finding: int = 1,
     ds, full = read_without_snapshots(rec)
     d = full(launch(ds, seq, pid))
     del ds
-    rep = analyze_dispatch(d, None)
-    if rep.ll is None or rep.unsupported or rep.error:
-        raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
-    _finalize_explain(rep, d, rec, preview=preview)
+    with seal.session() as seal_log:
+        rep = analyze_dispatch(d, None)
+        if rep.ll is None or rep.unsupported or rep.error:
+            raise ToolError(f"seq {seq} ({d.kernel}) was not analysed: {rep.unsupported or rep.error}")
+        _finalize_explain(rep, d, rec, preview=preview, seal_log=seal_log)
     fs = [f for f in rep.findings if f.thread]
     if not fs:
         if rep.findings:

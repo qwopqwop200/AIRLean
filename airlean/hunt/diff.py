@@ -23,6 +23,7 @@ and the observation database.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shutil
@@ -115,7 +116,8 @@ def replay(venv: Path, lib: str, cases: list, out: Path, case_timeout: float = 3
                 if s != size:
                     last, size = time.time(), s
                 elif time.time() - last > case_timeout:
-                    os.killpg(p.pid, signal.SIGKILL)
+                    with contextlib.suppress(ProcessLookupError, PermissionError):
+                        os.killpg(p.pid, signal.SIGKILL)
                     p.wait()
                     hung = True
                 time.sleep(0.5)

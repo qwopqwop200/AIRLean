@@ -77,7 +77,8 @@ def check_toolchain(cl: Checklist, offer: bool = True) -> bool:
                ((r.stderr or r.stdout).strip().splitlines() or [f"exit {r.returncode}"])[-1][:200] +
                f" -- install Xcode, then `{' '.join(DOWNLOAD_TOOLCHAIN)}` if needed")
         return False
-    cl.add(True, "Metal toolchain (xcrun metal)", (r.stdout or r.stderr).splitlines()[0].strip())
+    lines = (r.stdout.strip() or r.stderr.strip()).splitlines()
+    cl.add(True, "Metal toolchain (xcrun metal)", lines[0].strip() if lines else "")
     return True
 
 
