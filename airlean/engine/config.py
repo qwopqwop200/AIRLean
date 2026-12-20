@@ -273,8 +273,11 @@ def _parse_expires(v, where: str) -> date:
 
 def load_suppressions(path: Path) -> list:
     """The rules of a suppression file; UsageError for a bad one."""
+    raw = _toml(path).get("suppress", [])
+    if not isinstance(raw, list):
+        raise UsageError(f"{path}: `suppress` must be an array of [[suppress]] tables")
     rules = []
-    for i, r in enumerate(_toml(path).get("suppress", []), 1):
+    for i, r in enumerate(raw, 1):
         where = f"{path} rule {i}"
         if not isinstance(r, dict) or set(r) - RULE_KEYS:
             raise UsageError(f"{where}: a rule is a table with the keys {', '.join(sorted(RULE_KEYS))}")

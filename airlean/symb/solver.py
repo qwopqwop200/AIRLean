@@ -154,11 +154,12 @@ def _columns(es, cols, n, nodes):
 def _filter(cols, n, ks, budget):
     """(cols, n, work) keeping the rows where every conjunct of ks holds; None if that is
     more work than budget."""
-    nodes = bv.topo(ks)
+    conj = bv.And(*ks)
+    nodes = bv.topo([conj])
     work = ROW_WORK * n * len(nodes)
     if work > budget:
         return None
-    keep = _columns([bv.And(*ks)], cols, n, bv.topo([bv.And(*ks)]))[0] != 0
+    keep = _columns([conj], cols, n, nodes)[0] != 0
     if keep.all():
         return cols, n, work
     return {v: a[keep] for v, a in cols.items()}, int(np.count_nonzero(keep)), work

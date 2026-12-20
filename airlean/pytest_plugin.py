@@ -286,6 +286,7 @@ def _record_worker_summary(st: _State, nodeid: str, res, err: str, test_s: float
             full=int(res.coverage.full),
             not_analysed=dict(res.coverage.not_analysed),
             notes=list(res.status.notes()),
+            tool_failures=list(res.status.tool_failures),
             findings=[_serialize_finding(f, nodeid, i + 1) for i, f in enumerate(res.findings)],
         )
     summary_file = st.session_dir / f"summary-{st.worker_id}.jsonl"
@@ -300,6 +301,7 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
     from . import __version__
     all_findings: list[dict] = []
     notes: list[str] = []
+    has_tool_failure = False
     launches = 0
     full = 0
     not_analysed_counts: dict[str, int] = {}
@@ -310,7 +312,10 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
         for row in worker_rows:
             nodeid = str(row.get("nodeid", "<test>"))
             if row.get("error"):
+                has_tool_failure = True
                 notes.append(f"{nodeid}: {row['error']}")
+            if row.get("tool_failures"):
+                has_tool_failure = True
             launches += int(row.get("launches", 0) or 0)
             full += int(row.get("full", 0) or 0)
             for k, v in (row.get("not_analysed") or {}).items():
@@ -337,10 +342,13 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
         for nodeid, res, err in st.results:
             ts, ans = timings_by_node.get(nodeid, (0.0, 0.0))
             if res is None:
+                has_tool_failure = True
                 notes.append(f"{nodeid}: {err}")
                 tests_meta.append({"nodeid": nodeid, "launches": 0, "full": 0, "findings": 0,
                                    "test_s": round(ts, 6), "analyse_s": round(ans, 6)})
                 continue
+            if res.status.tool_failures:
+                has_tool_failure = True
             launches += int(res.coverage.launches)
             full += int(res.coverage.full)
             for k, v in (res.coverage.not_analysed or {}).items():
@@ -361,7 +369,7 @@ def _build_session_doc(st: _State, worker_rows: list[dict]) -> dict:
 
     from airlean.engine.shard import _default_env
     has_fail = any(f["tier"] in st.fail_on and not _suppressed(f) for f in all_findings)
-    exit_code = 1 if has_fail else (3 if notes else 0)
+    exit_code = 1 if has_fail else (4 if has_tool_failure else (3 if notes else 0))
     return {
         "schema": "airlean-findings",
         "schema_version": 1,

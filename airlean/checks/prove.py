@@ -170,9 +170,7 @@ def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
     if saved.get("kernel") != want_kernel:
         return "certificate manifest rejected: kernel does not match the current spec"
     fields = ["spec_sha256", "air_sha256", "source_sha256", "defines", "function_constants",
-              "compile_options"]
-    if equiv_source is not None and equiv_ll is not None:
-        fields += ["equiv_source_sha256", "equiv_air_sha256", "kernel2"]
+              "compile_options", "equiv_source_sha256", "equiv_air_sha256", "kernel2"]
     for field in fields:
         if saved.get(field) != want.get(field):
             return f"certificate manifest rejected: {field} does not match the current inputs"
@@ -270,17 +268,30 @@ def prove_equiv(source1, source2, spec, *, kernel2: str | None = None, **kwargs)
 def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
     """(kernel, grid, threadgroup, {threadgroup slot: bytes}) of a spec file."""
     kernel, grid, tg, tgmem = "", (1, 1, 1), (1, 1, 1), {}
-    for line in Path(spec_path).read_text().splitlines():
+    try:
+        lines = Path(spec_path).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise UsageError(f"cannot read spec file {spec_path}: {exc}") from exc
+    for lineno, line in enumerate(lines, 1):
         words = line.split("#")[0].split()
         if not words:
             continue
-        if words[0] == "kernel":
-            kernel = words[1]
-        elif words[0] in ("grid", "threadgroup"):
-            dims = (tuple(int(w) for w in words[1:]) + (1, 1))[:3]
-            grid, tg = (dims, tg) if words[0] == "grid" else (grid, dims)
-        elif words[0] == "threadgroup_memory":
-            tgmem[words[1]] = int(words[2])
+        try:
+            if words[0] == "kernel":
+                if len(words) < 2:
+                    raise UsageError(f"{spec_path}:{lineno}: `kernel` requires a kernel name")
+                kernel = words[1]
+            elif words[0] in ("grid", "threadgroup"):
+                if len(words) < 2 or len(words) > 4:
+                    raise UsageError(f"{spec_path}:{lineno}: `{words[0]}` expects 1 to 3 integer dimensions")
+                dims = (tuple(int(w) for w in words[1:]) + (1, 1))[:3]
+                grid, tg = (dims, tg) if words[0] == "grid" else (grid, dims)
+            elif words[0] == "threadgroup_memory":
+                if len(words) < 3:
+                    raise UsageError(f"{spec_path}:{lineno}: `threadgroup_memory` requires slot and byte size")
+                tgmem[words[1]] = int(words[2])
+        except ValueError as exc:
+            raise UsageError(f"{spec_path}:{lineno}: invalid integer in `{words[0]}`: {exc}") from exc
     return kernel, grid, tg, tgmem
 
 
@@ -423,7 +434,7 @@ def cmd_prove(a) -> int:
     slice_goals = True if getattr(a, "slice", False) else (False if getattr(a, "no_slice", False) else None)
     r = prove(a.source, a.spec, timeout=a.timeout, samples=a.samples, seed=a.seed, cert=a.cert,
               check_cert=a.check_cert, defines=getattr(a, "defines", None),
-              fcs=getattr(a, "fcs", None), jobs=getattr(a, "jobs", 4), slice_goals=slice_goals,
+              fcs=getattr(a, "fcs", None), jobs=getattr(a, "jobs", None), slice_goals=slice_goals,
               use_cache=not getattr(a, "no_cache", False),
               conflicts=getattr(a, "conflicts", None),
               only=getattr(a, "only", None),
@@ -445,7 +456,7 @@ def cmd_prove(a) -> int:
 
 
 class SpecBuilder:
-    """Fluent Kani-style builder for `airlean prove` `.spec` files (`V38`).
+    """Fluent Kani-style builder for `airlean prove` `.spec` files.
 
     Example::
 

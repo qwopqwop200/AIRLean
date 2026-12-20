@@ -2,14 +2,16 @@
 
 Every measured fact about Apple GPUs that the interpreter or an oracle relies on, with where
 it came from: the probe result in eval/research/results.json ("probe key/sub key", rerun with
-`eval/research/run_probes.py`) and the section of docs/apple-gpu.md that explains it. Measured on
-Apple M4 Pro, macOS 27.2, Metal toolchain 32023.922 (doctor.TESTED). Code that needs one of the
-values imports the constant from here (tests/lean/test_assumptions.py checks the sources and that no
-module redefines a listed literal).
+`eval/research/run_probes.py`) and the section of docs/apple-gpu.md that explains it. Baseline
+hardware profiles live in `airlean/hw/profiles/*.json` (via `airlean.hw.registry` / `doctor.TESTED`).
+Code that needs one of the values imports the constant from here (tests/lean/test_assumptions.py
+checks the sources and that no module redefines a listed literal).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+
+from airlean.hw.registry import HardwareLimits
 
 
 @dataclass(frozen=True)
@@ -21,12 +23,13 @@ class Fact:
     literal: str = ""       # regex of a definition that must not appear outside this module
 
 
-SIMD_WIDTH = 32
-MAX_THREADS_PER_THREADGROUP = 1024
-TG_MEMORY_API_LIMIT = 32768
-TG_MEMORY_WORKS = 65536
+_BASE_LIMITS = HardwareLimits()
+SIMD_WIDTH = _BASE_LIMITS.simd_width
+MAX_THREADS_PER_THREADGROUP = _BASE_LIMITS.max_threads_per_threadgroup
+TG_MEMORY_API_LIMIT = _BASE_LIMITS.tg_memory_api_limit
+TG_MEMORY_WORKS = _BASE_LIMITS.tg_memory_works
 UDIV_CONST_WRONG_FROM = (1 << 32) - 128
-GRID_AXIS_WRAP = 1 << 32
+GRID_AXIS_WRAP = _BASE_LIMITS.grid_axis_wrap
 
 REGISTRY = {
     "SIMD_WIDTH": Fact(

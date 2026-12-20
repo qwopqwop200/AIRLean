@@ -24,16 +24,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from airlean.air.link import (  # noqa: F401
-    _DEFINED,
-    _EXTERNAL,
-    _check_called,
-    _dylib_metallib,
-    _dylib_parts,
     _fc_llvm_const,
     _fc_scalar_const,
-    _library_ll,
     _parse_define_sig,
-    _same_library,
     _specialize_linked_ll,
     _split_top_level,
     _stitched_ll,
@@ -47,6 +40,7 @@ from airlean.air.link import (  # noqa: F401
 from airlean.dispatch import CONFIRMED, DEFINITE, SUSPECT, Dispatch, Finding, not_interpreted
 from airlean.engine.findings import merge_findings
 from airlean.errors import ToolError
+from airlean.lean.exe import Mismatch
 from airlean.paths import OUT
 
 _DEFINE_RE = re.compile(rb"^define [^@]*@([A-Za-z0-9_.$\-]+)\(", re.M)
@@ -324,6 +318,8 @@ def ll_for_dispatch(d: Dispatch, index: AirIndex | None,
             return compile_metal(text=d.source, std=std, fast_math=fast, defines=defines,
                                  extra_flags=extra,
                                  out_dir=OUT / "cache" / "jit"), "compiled-captured-source"
+        except (ToolError, Mismatch):
+            raise
         except Exception as e:  # noqa: BLE001
             tool = missing_tool(e)
             if tool:
@@ -339,6 +335,8 @@ def ll_for_dispatch(d: Dispatch, index: AirIndex | None,
             from airlean.air.compile import ll_from_metallib
             return ll_from_metallib(d.library_path, d.kernel,
                                     out_dir=OUT / "cache" / "metallib_ll"), "shipped-metallib"
+        except (ToolError, Mismatch):
+            raise
         except Exception as e:  # noqa: BLE001 - fall back to the source-built index
             why = f"metallib extract failed: {e}"
     if index is not None:
@@ -571,6 +569,8 @@ def source_place(d: Dispatch, ll):
                             defines=opts.get("preprocessorMacros") or None,
                             extra_flags=[*extra, "-gline-tables-only"], out_dir=OUT / "cache" / "jit")
         lines = source_lines(ll, dbg)
+    except (ToolError, Mismatch):
+        raise
     except Exception:  # noqa: BLE001 - a finding without a source line is still a finding
         return None
     if not lines:

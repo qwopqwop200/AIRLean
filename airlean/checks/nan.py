@@ -56,7 +56,8 @@ INT, PARAM = "int", "param"
 
 def binding_kinds(info: dict) -> dict:
     """buffer index -> (kind, access, address space) of a kernel's buffer arguments, from Lean's
-    reading of its AIR (`airinfo.kernel`). kind: 'float' | 'half' | 'bfloat'; INT (integer or
+    reading of its AIR (`airinfo.kernel`). kind: 'float' | 'half' | 'bfloat' | 'fp8_e4m3' |
+    'fp8_e5m2' | 'fp8_ue8m0' | 'fp4_e2m1'; INT (integer or
     bool elements: never NaN); PARAM (a struct in the constant address space: host parameters,
     not checked); None (unknown). A device argument of unknown type that the kernel may write
     takes the one float type every device store of the kernel has (`store_kind`), if any."""
@@ -590,12 +591,16 @@ def dispatch_origin(rec, notes: list | None = None) -> list:
             launches.append((d.seq, None, obs))
             by_seq.setdefault(d.seq, d)
             ent["unobserved"] += bool(unobserved)
-            if _origin([[(d.seq, None, obs)]])[0]["origin"] is not None:
+            cur_ans = _origin([launches])[0]
+            if cur_ans["origin"] is not None:
+                seen.append((ent, launches, by_seq, timeline, pos_of_seq, seq_map, cur_ans))
                 break                                   # the origin: the rest is not read
-        seen.append((ent, launches, by_seq, timeline, pos_of_seq, seq_map))
-    for (ent, _ls, by_seq, timeline, pos_of_seq, seq_map), a in zip(
-        seen, _origin([ls for _e, ls, _b, _t, _p, _s in seen])
-    ):
+        else:
+            seen.append((ent, launches, by_seq, timeline, pos_of_seq, seq_map, None))
+    need_idx = [i for i, row in enumerate(seen) if row[6] is None]
+    fetched = dict(zip(need_idx, _origin([seen[i][1] for i in need_idx]))) if need_idx else {}
+    for i, (ent, _ls, by_seq, timeline, pos_of_seq, seq_map, cached_a) in enumerate(seen):
+        a = cached_a if cached_a is not None else fetched[i]
         ent["judged"] = a["judged"]
         for k in ("origin", "first_output", "first_input"):
             ent[k] = None if a[k] is None else dict(a[k][1], d=by_seq[a[k][0]])

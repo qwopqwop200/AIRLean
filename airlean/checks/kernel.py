@@ -29,10 +29,12 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 
 from airlean.dispatch import BufferBinding, Dispatch
 from airlean.errors import ToolError, UsageError
+from airlean.lean.exe import Mismatch
 
 # numpy dtype of each --buf dtype; bfloat16 is kept as the top half of a float32
 DTYPES = ("float32", "float16", "bfloat16", "int8", "uint8", "int16", "uint16", "int32", "uint32",
@@ -270,7 +272,7 @@ def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
                         extra_flags: list[str] | tuple[str, ...] = ()) -> Path:
     """Compile a Metal source file (with -I/-D/local #include/compile flags) into a cached
     `.metallib` so both Stage A (GPU replay) and Stage B (AIR extraction) see the exact binary."""
-    from airlean.air.compile import CompileError, _repo_out, _run, _std_flag, toolchain_version
+    from airlean.air.compile import _repo_out, _run, _std_flag, toolchain_version
     src = path.resolve()
     flags = ["-x", "metal", "-c", "-gline-tables-only"]
     flags.append("-ffast-math" if fast_math else "-fno-fast-math")
@@ -294,18 +296,16 @@ def compile_to_metallib(path: Path, *, include_dirs: tuple[Path, ...] = (),
     out = cache / f"{src.stem}_{key}.metallib"
     if out.exists() and out.stat().st_size > 0:
         return out
-    air_tmp = out.with_suffix(f".tmp{os.getpid()}.air")
-    lib_tmp = out.with_suffix(f".tmp{os.getpid()}.metallib")
+    tid = f"{os.getpid()}.{threading.get_ident()}"
+    air_tmp = out.with_suffix(f".tmp{tid}.air")
+    lib_tmp = out.with_suffix(f".tmp{tid}.metallib")
     try:
         _run("metal", [*flags, str(src), "-o", str(air_tmp)])
         _run("metallib", [str(air_tmp), "-o", str(lib_tmp)])
         os.replace(lib_tmp, out)
-    except CompileError:
-        raise
     finally:
         for tmp in (air_tmp, lib_tmp):
-            if tmp.exists():
-                tmp.unlink()
+            tmp.unlink(missing_ok=True)
     return out
 
 
@@ -373,6 +373,59 @@ _MATH_MODE_INT = {"safe": 0, "relaxed": 1, "fast": 2}
 _FP32_MATH_INT = {"fast": 0, "precise": 1}
 
 
+def _build_compile_options(
+    defines,
+    std: str | None,
+    math_mode: str | None,
+    fp32_math: str | None,
+) -> tuple[dict[str, str | None], dict]:
+    """Parse `-D`/std/math flags into `(def_map, compile_options)` shared by `build_dispatch` and `list_kernels`."""
+    def_map: dict[str, str | None] = {}
+    if isinstance(defines, dict):
+        def_map = dict(defines)
+    else:
+        for item in defines:
+            k, v = parse_define(item)
+            def_map[k] = v
+
+    opts = dict(COMPILE_OPTIONS)
+    if std:
+        opts["languageVersionStr"] = std.removeprefix("metal").removeprefix("macos-metal")
+    if math_mode is not None:
+        m = math_mode.lower()
+        if m not in _MATH_MODE_INT:
+            raise UsageError(f"bad --math-mode {math_mode!r}: expected safe, relaxed, or fast")
+        opts["mathMode"] = _MATH_MODE_INT[m]
+    if fp32_math is not None:
+        fp = fp32_math.lower()
+        if fp not in _FP32_MATH_INT:
+            raise UsageError(f"bad --fp32-math {fp32_math!r}: expected fast or precise")
+        opts["mathFloatingPointFunctions"] = _FP32_MATH_INT[fp]
+    if def_map:
+        opts["preprocessorMacros"] = {k: ("1" if v is None else str(v)) for k, v in def_map.items()}
+    return def_map, opts
+
+
+def _parse_dims_value(raw, label: str) -> tuple[int, int, int]:
+    """Validate a string or 1..3-element positive integer sequence for `grid` / `threadgroup`."""
+    if isinstance(raw, str):
+        return dims(raw)
+    if not isinstance(raw, (list, tuple)) or not (1 <= len(raw) <= 3):
+        raise UsageError(f"bad {label} {raw!r}: expected 1 to 3 positive integers")
+    vals: list[int] = []
+    for x in raw:
+        if isinstance(x, bool):
+            raise UsageError(f"bad {label} {raw!r}: expected positive integers")
+        try:
+            iv = int(x)
+        except (TypeError, ValueError) as exc:
+            raise UsageError(f"bad {label} {raw!r}: expected positive integers") from exc
+        if iv < 1:
+            raise UsageError(f"bad {label} {raw!r}: dimensions must be positive")
+        vals.append(iv)
+    return (tuple(vals) + (1, 1, 1))[:3]
+
+
 def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: list, *,
                    include_dirs: list | tuple = (),
                    defines: dict[str, str | None] | list[str] | tuple[str, ...] = (),
@@ -397,29 +450,7 @@ def build_dispatch(path, kernel: str, grid: tuple, threadgroup: tuple, bufs: lis
     if dispatch_kind not in ("threads", "threadgroups"):
         raise UsageError(f"bad --dispatch-kind {dispatch_kind!r}: expected threads or threadgroups")
 
-    def_map: dict[str, str | None] = {}
-    if isinstance(defines, dict):
-        def_map = dict(defines)
-    else:
-        for item in defines:
-            k, v = parse_define(item)
-            def_map[k] = v
-
-    opts = dict(COMPILE_OPTIONS)
-    if std:
-        opts["languageVersionStr"] = std.removeprefix("metal").removeprefix("macos-metal")
-    if math_mode is not None:
-        m = math_mode.lower()
-        if m not in _MATH_MODE_INT:
-            raise UsageError(f"bad --math-mode {math_mode!r}: expected safe, relaxed, or fast")
-        opts["mathMode"] = _MATH_MODE_INT[m]
-    if fp32_math is not None:
-        fp = fp32_math.lower()
-        if fp not in _FP32_MATH_INT:
-            raise UsageError(f"bad --fp32-math {fp32_math!r}: expected fast or precise")
-        opts["mathFloatingPointFunctions"] = _FP32_MATH_INT[fp]
-    if def_map:
-        opts["preprocessorMacros"] = {k: ("" if v is None else str(v)) for k, v in def_map.items()}
+    def_map, opts = _build_compile_options(defines, std, math_mode, fp32_math)
 
     inc_paths = tuple(Path(d) for d in include_dirs)
     is_metallib = p.suffix == ".metallib"
@@ -631,8 +662,10 @@ _CHILD = r'''
 import json, sys
 import numpy as np
 d = sys.argv[1]
-spec = json.load(open(d + "/spec.json"))
-arrays = np.load(d + "/arrays.npz")
+with open(d + "/spec.json", encoding="utf-8") as _sf:
+    spec = json.load(_sf)
+with np.load(d + "/arrays.npz") as _af:
+    arrays = {k: _af[k] for k in _af.files}
 if spec["lib"] == "mlx":
     import mlx.core as mx
     def val(v):
@@ -669,8 +702,9 @@ def _array(x, arrays: dict) -> dict:
     mod = type(x).__module__.split(".")[0]
     dtype = str(x.dtype).rsplit(".", 1)[-1]
     if mod == "torch":
+        import torch
         x = x.detach().cpu().contiguous()
-        a = x.view(__import__("torch").int16).numpy() if dtype == "bfloat16" else x.numpy()
+        a = x.view(torch.int16).numpy() if dtype == "bfloat16" else x.numpy()
     elif mod == "mlx":
         import mlx.core as mx
         a = np.array(x.view(mx.int16) if dtype == "bfloat16" else x)
@@ -704,8 +738,10 @@ def check_call(spec: dict, arrays: dict, kernels: str, timeout: float | None = N
         doc = Path(d, "findings.json")
         cmd = [sys.executable, "-m", "airlean.cli", "check", "-q", "--json", str(doc),
                "--kernel", kernels, "--", sys.executable, str(Path(d, "child.py")), d]
-        code, out = _run(cmd, timeout, env={**os.environ, "PYTHONPATH": os.pathsep.join(
-            [str(Path(__file__).resolve().parents[2]), os.environ.get("PYTHONPATH", "")])})
+        pp_parts = [str(Path(__file__).resolve().parents[2])]
+        if prev_pp := os.environ.get("PYTHONPATH", ""):
+            pp_parts.append(prev_pp)
+        code, out = _run(cmd, timeout, env={**os.environ, "PYTHONPATH": os.pathsep.join(pp_parts)})
         if not doc.exists():
             raise ToolError(f"`airlean check` of the call failed (exit {code}): {out.strip()[-2000:]}")
         return json.loads(doc.read_text())
@@ -795,7 +831,7 @@ def check_batch(
         (Metal source text, written to a temp `.metal` file automatically).
 
     Returns one result dict per spec:
-      `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "coverage"}`.
+      `{"index", "kernel", "exit_code", "ok", "compile_error", "findings", "not_analysed"}`.
     """
     from airlean.analyze import Options, run_pipeline
     from airlean.dispatch import CONFIRMED, DEFINITE
@@ -821,14 +857,8 @@ def check_batch(
                 if sp.get("grid") is None or sp.get("threadgroup") is None:
                     raise UsageError("spec must set 'grid' and 'threadgroup'")
 
-                grid = dims(sp["grid"]) if isinstance(sp["grid"], str) else tuple(int(x) for x in sp["grid"])
-                tg = (
-                    dims(sp["threadgroup"])
-                    if isinstance(sp["threadgroup"], str)
-                    else tuple(int(x) for x in sp["threadgroup"])
-                )
-                grid = (grid + (1, 1, 1))[:3]
-                tg = (tg + (1, 1, 1))[:3]
+                grid = _parse_dims_value(sp["grid"], "grid")
+                tg = _parse_dims_value(sp["threadgroup"], "threadgroup")
 
                 buf_specs = sp.get("buffers") or []
                 buf_pairs = [buffer_bytes(b if isinstance(b, str) else str(b)) for b in buf_specs]
@@ -1170,7 +1200,10 @@ def discover_compile_commands(shader_path: str | Path,
     if isinstance(entry.get("arguments"), list):
         argv = [str(x) for x in entry["arguments"]]
     elif isinstance(entry.get("command"), str):
-        argv = shlex.split(entry["command"])
+        try:
+            argv = shlex.split(entry["command"])
+        except ValueError as exc:
+            raise UsageError(f"invalid command quoting in {cc}: {exc}") from exc
     else:
         return empty
     parsed = _parse_metal_argv(argv, base)
@@ -1241,7 +1274,10 @@ def parse_xcconfig(path: str | Path, *, _seen: set[Path] | None = None) -> dict:
         lhs, rhs = line.split("=", 1)
         key = lhs.split("[", 1)[0].strip()
         val = _expand(rhs.strip())
-        tokens = [t for t in shlex.split(val) if t != "$(inherited)" and t != "${inherited}"]
+        try:
+            tokens = [t for t in shlex.split(val) if t != "$(inherited)" and t != "${inherited}"]
+        except ValueError as exc:
+            raise UsageError(f"invalid quoting in {path}: {exc}") from exc
         if key in ("MTL_HEADER_SEARCH_PATHS", "HEADER_SEARCH_PATHS"):
             for t in tokens:
                 tp = Path(t)
@@ -1359,35 +1395,21 @@ def list_kernels(
                 entry["threadgroup_memory"] = [{"name": n, "slot": i} for n, i in sorted(tgs.items(), key=lambda kv: kv[1])]
                 entry["textures"] = [{"name": n, "slot": i} for n, i in sorted(texs.items(), key=lambda kv: kv[1])]
                 entry["samplers"] = samps
+            except (ToolError, Mismatch):
+                raise
             except Exception:  # noqa: BLE001 - non-compute functions (vertex/fragment) may not be in !air.kernel
                 pass
             out.append(entry)
         return out
 
-    def_map: dict[str, str | None] = {}
-    if isinstance(defines, dict):
-        def_map = dict(defines)
-    else:
-        for item in defines:
-            k, v = parse_define(item)
-            def_map[k] = v
-    opts = dict(COMPILE_OPTIONS)
-    if std:
-        opts["languageVersionStr"] = std.removeprefix("metal").removeprefix("macos-metal")
-    if math_mode is not None:
-        m = math_mode.lower()
-        if m not in _MATH_MODE_INT:
-            raise UsageError(f"bad --math-mode {math_mode!r}: expected safe, relaxed, or fast")
-        opts["mathMode"] = _MATH_MODE_INT[m]
-    if fp32_math is not None:
-        fp = fp32_math.lower()
-        if fp not in _FP32_MATH_INT:
-            raise UsageError(f"bad --fp32-math {fp32_math!r}: expected fast or precise")
-        opts["mathFloatingPointFunctions"] = _FP32_MATH_INT[fp]
+    def_map, opts = _build_compile_options(defines, std, math_mode, fp32_math)
     std_flag, fast, extra = compile_flags_for_options(opts)
     extra = [*extra, *compile_flags]
     inc_paths = tuple(Path(d) for d in include_dirs)
-    text = p.read_text(encoding="utf-8", errors="replace")
+    try:
+        text = p.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        raise UsageError(f"cannot read {path}: {exc}") from exc
     needs_metallib = bool(inc_paths or compile_flags or _LOCAL_INCLUDE_RE.search(text))
     try:
         if needs_metallib:

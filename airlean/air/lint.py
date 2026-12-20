@@ -22,9 +22,8 @@ lint-lead (barrier_leads)
     def-use, and phis at the join of such a branch. Paths that return are ignored (exited
     threads do not block a barrier on Apple GPUs). A call to a function that contains a barrier
     counts as one. Always SUSPECT: a lead for a launch that puts threads of one threadgroup on
-    both sides, where the stage B finder's `barrier-divergence` is the finding. Lean derives the
-    leads (verdictcheck `barrier-leads`, lean/AIRLean/Verdict/BarrierLint.lean); the Python rule
-    is in lean/AIRLean/Verdict/.
+    such a launch to get the stage B finder's verdict). Lean derives the leads
+    (verdictcheck `barrier-leads`, lean/AIRLean/Verdict/BarrierLint.lean); Python only formats them.
 """
 from __future__ import annotations
 
@@ -32,6 +31,7 @@ import hashlib
 import os
 import re
 import struct
+from pathlib import Path
 
 from ..dispatch import DEFINITE, SUSPECT, Finding
 
@@ -172,7 +172,7 @@ def main(argv=None) -> int:
             jobs = [(None, lambda: inp)]
         for k, ll in jobs:
             try:
-                src = open(str(ll())).read()
+                src = Path(ll()).read_text()
                 got: dict = {}
                 if a.rule in ("barrier", "all"):
                     for nm, fs in barrier_leads(src, k).items():

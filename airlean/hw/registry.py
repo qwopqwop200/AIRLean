@@ -274,18 +274,18 @@ def profile_for(
 
 
 def known_mathtabs_by_build(profiles_dir: Path = PROFILES_DIR) -> dict[tuple[str, str], str]:
-    """`(chip, os_build) -> mathtab_sha256` for profiles that carry a verified math-table hash."""
+    """`(chip, norm_build(os_build)) -> mathtab_sha256` for profiles that carry a verified math-table hash."""
     return {
-        (p.chip, p.os_build): p.mathtab_sha256
+        (p.chip, norm_build(p.os_build)): p.mathtab_sha256
         for p in load_profiles(profiles_dir)
         if p.mathtab_sha256
     }
 
 
 def known_mathtabs(profiles_dir: Path = PROFILES_DIR) -> dict[str, str]:
-    """`chip -> mathtab_sha256` (most recent profile per chip when unique/consistent)."""
-    out: dict[str, str] = {}
+    """`chip -> mathtab_sha256` when every profile for `chip` agrees on a single hash."""
+    by_chip: dict[str, set[str]] = {}
     for p in load_profiles(profiles_dir):
         if p.mathtab_sha256:
-            out[p.chip] = p.mathtab_sha256
-    return out
+            by_chip.setdefault(p.chip, set()).add(p.mathtab_sha256)
+    return {chip: next(iter(hashes)) for chip, hashes in by_chip.items() if len(hashes) == 1}

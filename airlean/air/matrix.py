@@ -1,4 +1,4 @@
-"""""MSL version and SDK compile matrix (built on kernel-build-failed).
+"""MSL version and SDK compile matrix (built on kernel-build-failed).
 
 Compiles an MSL source file or text across a grid of Metal language standards
 (`metal3.0` .. `metal4.1`), Apple device SDKs (`macosx`, `iphoneos`, ...), and
@@ -218,7 +218,7 @@ def compile_matrix(
 
                 verified: bool | None = None
                 if verify_air_ir:
-                    v_ok, _v_msg = verify_air(ll)
+                    v_ok, _v_msg = verify_air(ll, sdk=target.sdk)
                     verified = bool(v_ok)
                 parsed: bool | None = None
                 if check_lean_parse:

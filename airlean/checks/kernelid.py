@@ -29,14 +29,15 @@ _PREFIX = "airlean:kcall "
 _ORIGIN_RE = re.compile(r"pid=(\d+)\s+seq=(\d+)")
 
 
-def _pid_seq(d) -> tuple[int, int] | None:
+def _pid_epoch_seq(d) -> tuple[int, int, int] | None:
+    epoch = int(getattr(d, "epoch", 0) or 0)
     m = _ORIGIN_RE.search(getattr(d, "origin", "") or "")
     if m:
-        return int(m.group(1)), int(m.group(2))
+        return int(m.group(1)), epoch, int(m.group(2))
     pid = getattr(d, "pid", None)
     seq = getattr(d, "seq", None)
     if pid is not None and seq is not None:
-        return int(pid), int(seq)
+        return int(pid), epoch, int(seq)
     return None
 
 
@@ -82,6 +83,7 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
             continue
         entry = dict(payload)
         entry["pid"] = int(m.get("pid", 0))
+        entry["epoch"] = int(m.get("epoch", 0))
         entry["seq"] = int(m.get("seq", 0))
         if entry.get("lazy"):
             lazy_calls.append(entry)
@@ -91,25 +93,25 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
     if not eager_calls and not lazy_calls:
         return []
 
-    by_pid: dict[int, list[tuple[int, object]]] = {}
+    by_pid_epoch: dict[tuple[int, int], list[tuple[int, object]]] = {}
     for d in dispatches:
-        ps = _pid_seq(d)
-        if ps is None:
+        pes = _pid_epoch_seq(d)
+        if pes is None:
             continue
-        by_pid.setdefault(ps[0], []).append((ps[1], d))
-    for items in by_pid.values():
+        by_pid_epoch.setdefault((pes[0], pes[1]), []).append((pes[2], d))
+    for items in by_pid_epoch.values():
         items.sort(key=lambda x: x[0])
 
     out: list[Finding] = []
     seen: set[tuple] = set()
 
     # 1. Eager calls (e.g. torch.mps.compile_shader): bracketed [s0, s1)
-    by_pid_eager: dict[int, list[dict]] = {}
+    by_pe_eager: dict[tuple[int, int], list[dict]] = {}
     for c in eager_calls:
-        by_pid_eager.setdefault(c["pid"], []).append(c)
+        by_pe_eager.setdefault((c["pid"], c["epoch"]), []).append(c)
 
-    for pid, calls in by_pid_eager.items():
-        pid_ds = by_pid.get(pid, [])
+    for pe, calls in by_pe_eager.items():
+        pid_ds = by_pid_epoch.get(pe, [])
         if not pid_ds:
             continue
         for idx, c in enumerate(calls):
@@ -169,13 +171,13 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
 
     # 2. Lazy calls (e.g. mx.fast.metal_kernel): never DEFINITE; no false finding on reordering/deferred eval
     if lazy_calls:
-        lazy_by_pid_name: dict[tuple[int, str], list[dict]] = {}
+        lazy_by_pe_name: dict[tuple[tuple[int, int], str], list[dict]] = {}
         for c in lazy_calls:
             nm = str(c.get("name") or "")
             if nm:
-                lazy_by_pid_name.setdefault((c["pid"], nm), []).append(c)
-        for pid, pid_ds in by_pid.items():
-            names = [nm for (p, nm) in lazy_by_pid_name if p == pid]
+                lazy_by_pe_name.setdefault(((c["pid"], c["epoch"]), nm), []).append(c)
+        for pe, pid_ds in by_pid_epoch.items():
+            names = [nm for (p_ep, nm) in lazy_by_pe_name if p_ep == pe]
             if not names:
                 continue
             for seq, d in pid_ds:
@@ -187,7 +189,7 @@ def findings(rec: str | Path, dispatches: list) -> list[Finding]:
                     continue
                 pending = [
                     c for nm in matched_names
-                    for c in lazy_by_pid_name[(pid, nm)]
+                    for c in lazy_by_pe_name[(pe, nm)]
                     if int(c["seq"]) <= seq
                 ]
                 if not pending:

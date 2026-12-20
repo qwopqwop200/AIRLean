@@ -1,4 +1,4 @@
-"""Static 32-bit address-overflow finder for AIR (``python -m airlean.overflow``).
+"""Static 32-bit address-overflow finder for AIR (``python -m airlean.checks.overflow``).
 
 For every memory access through a kernel buffer argument, the byte offset from the buffer
 start is rebuilt twice from the kernel's AIR:
@@ -24,7 +24,7 @@ and prints the answers. A missing or stale overflowcheck, a crash or a timeout i
 failure (ToolError, exit 4).
 
 The search's results are SUSPECT: whether the host ever passes such sizes is outside the kernel.
-See docs/analyses.md#static-32-bit-address-overflow-analysis-airleanoverflow for the method, validation, and limitations.
+See docs/analyses.md#static-32-bit-address-overflow-analysis-airleanchecksoverflow for the method, validation, and limitations.
 """
 from __future__ import annotations
 
@@ -343,6 +343,8 @@ def analyze_recording(jsonl, index_dirs=(), kernel_re=None, sample=None, *,
                 extra_ds.append(d_i)
             seen_def = {(x.get("line"), x.get("kind")) for x in kr.lean_definite}
             for d_i, ans in zip(extra_ds, lean_run(extra_reqs)):
+                if "tool_error" in ans:
+                    raise ToolError(f"overflowcheck failed: {ans['tool_error']}")
                 for item in lean_definite(ans):
                     dk = (item.get("line"), item.get("kind"))
                     if dk in seen_def:
@@ -535,7 +537,7 @@ def _main(a, rx) -> int:
           + (f", {nlean} kernels Lean could not analyse" if (nlean := sum(bool(r.lean_error) for r in results))
              else ""), file=sys.stderr)
     if a.json:
-        with open(a.json, "w") as fh:
+        with open(a.json, "w", encoding="utf-8") as fh:
             for kr in results:
                 fh.write(json.dumps({"kernel": kr.kernel, "ll": kr.ll, "error": kr.error,
                                      "accesses": kr.accesses, "unknown": kr.unknown,
