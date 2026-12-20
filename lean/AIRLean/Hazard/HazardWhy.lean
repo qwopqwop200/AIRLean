@@ -27,7 +27,7 @@ open AIRLean.CmdOrder
 dispatches), a relation never measured to overlap, then the cases of `unmeasured`. -/
 inductive RaceWhy where
   | trackedBlits | trackedBlitDispatch | trackedDispatches | unmeasuredRel | mlx | mtl4
-  | opaquePass | unknownQueue | twoBlits | blitAhead | icb
+  | opaquePass | unknownQueue | twoBlits | blitAhead | icb | cyclic | nonMonotonicEvent
   deriving DecidableEq, Repr
 
 /-- The relation in words. -/
@@ -59,6 +59,8 @@ def RaceWhy.text (r : Rel) : RaceWhy → String
       "it on Apple M4, docs/apple-gpu.md 6"
   | .icb => "an indirect command buffer command follows the earlier dispatch in its concurrent " ++
       "encoder: work after such a command never overlapped the dispatch on Apple M4, docs/apple-gpu.md 6"
+  | .cyclic => "the trace's synchronisation graph contains a cycle (deadlock or inconsistent ordering); stays SUSPECT"
+  | .nonMonotonicEvent => "an event signal value decreased in the trace (e.g. a host reset); stays SUSPECT"
 
 section Race
 variable (t : Trace) (cx : Ctx)
@@ -87,10 +89,17 @@ def mtl4Unmeasured (a b : Op) (r : Rel) : Bool :=
       cx.icb.contains a.n || cx.icb.contains b.n)) ||
     (bothM4 && (partialMtl4QBarrier t a b || partialMtl4Fence t a b))
 
+/-- Trace-level fallback reasons when a measured, non-`unmeasured` pair stays SUSPECT. -/
+def raceWhyTrace (t : Trace) (acyclic : Bool) : Option RaceWhy :=
+  if !acyclic then some .cyclic
+  else if !eventsMonotonicB t then some .nonMonotonicEvent
+  else none
+
 /-- Why the pair `a`, `b` with relation `r`, verdict `v` and witness bytes `ws` is SUSPECT;
 none when it is not unordered or no byte backs a direction (the access sets' own reason is in
 the message then). -/
-def raceWhy (ws : List Byte) (a b : Op) (r : Rel) (v : Verdict) : Option RaceWhy :=
+def raceWhy (ws : List Byte) (a b : Op) (r : Rel) (v : Verdict) (acyclic : Bool := true) :
+    Option RaceWhy :=
   let ba := cx.blits.contains a.n
   let bb := cx.blits.contains b.n
   let crossM4 := r == .crossCB || r == .crossQueue || r == .crossEncoderMtl4
@@ -105,7 +114,7 @@ def raceWhy (ws : List Byte) (a b : Op) (r : Rel) (v : Verdict) : Option RaceWhy
   else if ba && bb then some .twoBlits
   else if unmeasured t cx a b r && r == .crossCB then some .blitAhead
   else if unmeasured t cx a b r then some .icb
-  else none
+  else raceWhyTrace t acyclic
 
 /-- `measured` does not depend on the direction. -/
 theorem measured_dir (r : Rel) (d : Dir) : measured r d = measured r .raw := by
@@ -122,7 +131,7 @@ theorem unmeasured_eq (a b : Op) (r : Rel) : unmeasured t cx a b r =
       (r == .concurrent && icbAfterDirect t cx a b)) := rfl
 
 /-- The fact each reason states. -/
-def RaceWhy.Holds (a b : Op) (r : Rel) : RaceWhy → Prop
+def RaceWhy.Holds (a b : Op) (r : Rel) (acyclic : Bool := true) : RaceWhy → Prop
   | .trackedBlits => r = .crossQueueTracked ∧ cx.blits.contains a.n ∧ cx.blits.contains b.n
   | .trackedBlitDispatch => r = .crossQueueTracked ∧ cx.blits.contains a.n ≠ cx.blits.contains b.n
   | .trackedDispatches =>
@@ -135,12 +144,14 @@ def RaceWhy.Holds (a b : Op) (r : Rel) : RaceWhy → Prop
   | .twoBlits => cx.blits.contains a.n ∧ cx.blits.contains b.n
   | .blitAhead => r = .crossCB ∧ cx.blits.contains a.n ≠ cx.blits.contains b.n ∧ blitFirst t cx a b
   | .icb => r = .concurrent ∧ icbAfterDirect t cx a b
+  | .cyclic => acyclic = false
+  | .nonMonotonicEvent => eventsMonotonicB t = false
 
 /-- **Every reason given is true**: the pair is unordered, a witness byte backs a direction, and
 the reason's fact holds. -/
-theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {w : RaceWhy}
-    (h : raceWhy t cx ws a b r v = some w) :
-    v = .unordered ∧ (∃ x ∈ ws, x.backs.isSome) ∧ w.Holds t cx a b r := by
+theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {acyclic : Bool} {w : RaceWhy}
+    (h : raceWhy t cx ws a b r v acyclic = some w) :
+    v = .unordered ∧ (∃ x ∈ ws, x.backs.isSome) ∧ w.Holds t cx a b r acyclic := by
   unfold raceWhy at h
   dsimp only at h
   split at h
@@ -153,7 +164,8 @@ theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {w : R
     simp only [Bool.not_eq_true, Classical.not_forall, Option.isSome_eq_false_iff,
       Option.isNone_iff_eq_none] at hb
     obtain ⟨x, hx, hs⟩ := hb
-    exact ⟨x, hx, by cases hc : x.backs <;> simp_all⟩
+    exact ⟨x, hx, by cases hc : x.backs with | none => exact absurd hc hs | some _ => rfl⟩
+  clear hb
   refine ⟨hv, hb', ?_⟩
   split at h
   · rename_i h1
@@ -196,13 +208,18 @@ theorem raceWhy_holds {ws : List Byte} {a b : Op} {r : Rel} {v : Verdict} {w : R
     · rcases h9 with ⟨ha, hb⟩ | h'
       · exact absurd hb (h7 ha)
       · exact h'
-  · cases h
+  · unfold raceWhyTrace at h
+    split at h
+    · rename_i hac; cases h; exact Bool.eq_false_iff.mpr (by simpa using hac)
+    · split at h
+      · rename_i _ hmo; cases h; exact Bool.eq_false_iff.mpr (by simpa using hmo)
+      · cases h
 
 /-- **A SUSPECT unordered pair with a byte that backs a direction gets a reason.** -/
 theorem raceWhy_some {ix : Index} {gt gf : Graph} {ws : List Byte} {a b : Op} {u : Nat}
     {v : Verdict} {r : Rel} (h : raceTier t ix gt gf cx ws a b u = .ok (v, r, .suspect))
     (hv : v = .unordered) (hb : ∃ x ∈ ws, x.backs.isSome) :
-    (raceWhy t cx ws a b r v).isSome := by
+    (raceWhy t cx ws a b r v gf.acyclic).isSome := by
   unfold raceTier at h
   cases hf : verdictFast t ix gt gf a b u with
   | error e => rw [hf] at h; cases h
@@ -213,19 +230,23 @@ theorem raceWhy_some {ix : Index} {gt gf : Graph} {ws : List Byte} {a b : Op} {u
     subst hv hr
     obtain ⟨x, hx, hs⟩ := hb
     obtain ⟨d, hd⟩ := Option.isSome_iff_exists.mp hs
-    -- a measured relation is measured in every direction: the pair is SUSPECT by `unmeasured`
-    have hu : measured (relation t a b u) .raw = true → unmeasured t cx a b (relation t a b u) = true := by
+    have hu : measured (relation t a b u) .raw = true →
+        unmeasured t cx a b (relation t a b u) = true ∨ gf.acyclic = false ∨ eventsMonotonicB t = false := by
       intro hm
       have hm' : measured (relation t a b u) d = true := by rw [measured_dir]; exact hm
       cases hun : unmeasured t cx a b (relation t a b u)
-      · exfalso
-        simp only [hun, Bool.not_false, Bool.and_true] at ht
-        rw [ite_eq_right (by decide)] at ht
-        split at ht
-        · cases ht
-        · rename_i hn
-          exact hn (List.any_eq_true.mpr ⟨x, hx, by rw [hd]; exact hm'⟩)
-      · rfl
+      · cases hacyc : gf.acyclic
+        · exact Or.inr (Or.inl rfl)
+        · cases hmono : eventsMonotonicB t
+          · exact Or.inr (Or.inr rfl)
+          · exfalso
+            simp only [hun, hacyc, hmono, Bool.not_false, Bool.and_true] at ht
+            rw [ite_eq_right (by decide)] at ht
+            split at ht
+            · cases ht
+            · rename_i hn
+              exact hn (List.any_eq_true.mpr ⟨x, hx, by rw [hd]; exact hm'⟩)
+      · exact Or.inl rfl
     have hany : (ws.any fun x => x.backs.isSome) = true := List.any_eq_true.mpr ⟨x, hx, hs⟩
     unfold raceWhy
     simp only [hany, bne_self_eq_false, Bool.not_true, Bool.or_false, Bool.false_eq_true, ite_false]
@@ -235,9 +256,22 @@ theorem raceWhy_some {ix : Index} {gt gf : Graph} {ws : List Byte} {a b : Op} {u
     · simp
     · rename_i hm
       simp only [Bool.not_eq_true', Bool.not_eq_false] at hm
-      have := hu hm
+      have hdisj := hu hm
+      clear hf ht
       repeat' split
-      all_goals simp_all
+      · simp
+      · simp
+      · simp
+      · simp
+      · simp
+      · simp
+      · simp
+      · rename_i _ _ _ _ _ _ h_un
+        unfold raceWhyTrace
+        rcases hdisj with hun | hacyc | hmono
+        · exact absurd hun h_un
+        · simp [hacyc]
+        · cases h1 : !gf.acyclic <;> simp [hmono]
 
 end Race
 

@@ -219,12 +219,14 @@ def raceTier (ix : Index) (gt gf : Graph) (cx : Ctx) (ws : List Byte) (a b : Op)
   let r := relation t a b u
   let ok := ws.any fun x => match x.backs with | some d => measured r d | none => false
   return (v, r, if v == .ordered then .none
-    else if v == .unordered && ok && !unmeasured t cx a b r then .definite else .suspect)
+    else if v == .unordered && ok && !unmeasured t cx a b r && gf.acyclic && eventsMonotonicB t
+    then .definite else .suspect)
 
 /-- **dispatch-race DEFINITE.** Under the hypothesis `hM4` that the measured relations run in
 both orders on M4 (`BothOrders r d`: unordered operations of relation `r` can run with the
 later-encoded access of direction `d` first), a DEFINITE pair is unordered by `verdict` (so by
-nothing the program did, `CmdOrder.definite_sound`), and some byte both access exactly shows,
+nothing the program did, `CmdOrder.definite_sound`), the exact synchronization graph `GE t mw false`
+is certified acyclic, recorded event signals are monotonic, and some byte both access exactly shows,
 in the two orders, values known to differ. -/
 theorem race_definite (mw : Op → Nat → Bool) (BothOrders : Rel → Dir → Prop)
     (hM4 : ∀ r d, measured r d = true → BothOrders r d) (hok : trackedOk t (index t) = true)
@@ -232,6 +234,7 @@ theorem race_definite (mw : Op → Nat → Bool) (BothOrders : Rel → Dir → P
     (h : raceTier t (index t) (graph t mw (index t) true) (graph t mw (index t) false) cx ws a b u =
       .ok (v, r, .definite)) :
     verdict t mw a b u = .unordered ∧ r = relation t a b u ∧ unmeasured t cx a b r = false ∧
+      (∀ x, ¬ Plus (GE t mw false) x x) ∧ eventsMonotonicB t = true ∧
       ∃ x ∈ ws, ∃ d, x.backs = some d ∧ BothOrders r d ∧ x.seen d true ≠ x.seen d false := by
   unfold raceTier at h
   cases hv : verdictFast t (index t) (graph t mw (index t) true) (graph t mw (index t) false) a b u with
@@ -245,9 +248,10 @@ theorem race_definite (mw : Op → Nat → Bool) (BothOrders : Rel → Dir → P
     split at ht
     · rename_i hc
       simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true', List.any_eq_true] at hc
-      obtain ⟨⟨hu, x, hx, hb⟩, hm⟩ := hc
+      obtain ⟨⟨⟨⟨hu, x, hx, hb⟩, hm⟩, hacyc⟩, hmono⟩ := hc
       subst hu
-      refine ⟨verdictFast_sound t mw hok hv, rfl, hm, x, hx, ?_⟩
+      refine ⟨verdictFast_sound t mw hok hv, rfl, hm,
+        acyclic_of_acyclicB t mw hok hacyc, hmono, x, hx, ?_⟩
       cases hd : x.backs with
       | none => rw [hd] at hb; cases hb
       | some d =>

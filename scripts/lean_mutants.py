@@ -495,7 +495,7 @@ MUTANTS: tuple[Mutant, ...] = (
         group="deciders",
         rel_path="lean/AIRLean/Api/ApiRules.lean",
         target_exe="apicheck",
-        old="  else if r.how != .free then (.suspect, f)",
+        old="  else if !r.how.isDestroy then (.suspect, f)",
         new="  else if false then (.suspect, f)",
         tests=("tests/recorder/test_apicheck.py",),
         why="promotes volatile/empty purgeable release to DEFINITE UAF",

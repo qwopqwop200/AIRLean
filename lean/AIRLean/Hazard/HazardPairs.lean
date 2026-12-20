@@ -836,6 +836,7 @@ structure St where
   out : List Out
   n : Nat
   spent : Nat
+  cache : ReachCache := .empty
 
 /-- What the enumeration needs at every pair. -/
 structure Ctx where
@@ -871,9 +872,10 @@ def check (k : Ctx) (a b : Use) (u : Nat) (st : St) : St :=
     if !k.ok then st.add k (a.o.n, b.o.n, u, .error "trace not well formed")
     else if quick k.t k.O k.rb a b u then st
     else if st.spent < k.budget then
-      let r := verdictFast k.t k.ix k.gt k.gf a.o b.o u
-      if isOrdered r then { st with spent := st.spent + 1 }
-      else { st.add k (a.o.n, b.o.n, u, r) with spent := st.spent + 1 }
+      let (r, cache') := verdictFastCached k.t k.ix k.gt k.gf st.cache a.o b.o u
+      let st' := { st with cache := cache' }
+      if isOrdered r then { st' with spent := st'.spent + 1 }
+      else { st'.add k (a.o.n, b.o.n, u, r) with spent := st'.spent + 1 }
     else st.add k (a.o.n, b.o.n, u, .error "not decided")
   else st
 
@@ -913,7 +915,7 @@ def ctx (t : Trace) (mw : Op → Nat → Bool) (cap budget : Nat) : Ctx :=
 
 /-- The pairs of context `k`. -/
 def pairsWith (k : Ctx) (x : Obs) : St :=
-  (group (uses k.t x k.O)).toList.foldl (fun st p => pairsGo k p.1 p.2 st) ⟨[], 0, 0⟩
+  (group (uses k.t x k.O)).toList.foldl (fun st p => pairsGo k p.1 p.2 st) ⟨[], 0, 0, .empty⟩
 
 /-- **The reported pairs** (`St.n > cap`: some were counted, not kept). -/
 def pairs (t : Trace) (mw : Op → Nat → Bool) (x : Obs) (cap budget : Nat) : St :=
@@ -938,6 +940,35 @@ theorem add_grows (st : St) (o : Out) : Grows st (st.add k o) := by
   · exact List.mem_cons_of_mem _ h
   · exact h
 
+theorem check_cache_ok (a b : Use) (u : Nat) (st : St) (hc : st.cache.Ok k.gt k.gf) :
+    (check k a b u st).cache.Ok k.gt k.gf := by
+  unfold check
+  split
+  · split
+    · exact hc
+    · split
+      · exact hc
+      · split
+        · have hvc := (verdictFastCached_eq k.t k.ix k.gt k.gf hc a.o b.o u).2
+          dsimp only
+          split <;> exact hvc
+        · exact hc
+  · exact hc
+
+theorem check2_cache_ok (p q : Use) (u : Nat) (st : St) (hc : st.cache.Ok k.gt k.gf) :
+    (check2 k p q u st).cache.Ok k.gt k.gf := by
+  unfold check2; split <;> exact check_cache_ok k _ _ u st hc
+
+theorem emitFor_cache_ok (u : Nat) (p : Use) : ∀ (qs : List Use) (st : St),
+    st.cache.Ok k.gt k.gf → (emitFor k u p qs st).cache.Ok k.gt k.gf
+  | [], _, hc => hc
+  | q :: qs, st, hc => emitFor_cache_ok u p qs _ (check2_cache_ok k p q u st hc)
+
+theorem pairsGo_cache_ok (u : Nat) : ∀ (l : List Use) (st : St),
+    st.cache.Ok k.gt k.gf → (pairsGo k u l st).cache.Ok k.gt k.gf
+  | [], _, hc => hc
+  | p :: rest, st, hc => pairsGo_cache_ok u rest _ (emitFor_cache_ok k u p rest st hc)
+
 theorem check_grows (a b : Use) (u : Nat) (st : St) : Grows st (check k a b u st) := by
   unfold check
   split
@@ -949,7 +980,7 @@ theorem check_grows (a b : Use) (u : Nat) (st : St) : Grows st (check k a b u st
         · dsimp only
           split
           · exact ⟨fun o h => h, Nat.le_refl _⟩
-          · exact add_grows k _ _
+          · exact add_grows k { st with cache := (verdictFastCached k.t k.ix k.gt k.gf st.cache a.o b.o u).2 } _
         · exact add_grows k _ _
   · exact grows_refl _
 
@@ -987,39 +1018,41 @@ theorem add_sees {a b u : Nat} {r : Except String Verdict} (hr : r ≠ .ok .orde
   · exact Or.inl ⟨r, hr, List.mem_cons_self⟩
   · exact Or.inr (by omega)
 
-theorem emitFor_sees (u : Nat) (p q : Use) {a b : Nat} (hq : ∀ st, Sees k a b u (check2 k p q u st)) :
-    ∀ (qs : List Use) (st : St), q ∈ qs → Sees k a b u (emitFor k u p qs st)
-  | [], _, h => absurd h List.not_mem_nil
-  | q' :: qs, st, h => by
+theorem emitFor_sees (u : Nat) (p q : Use) {a b : Nat}
+    (hq : ∀ st, st.cache.Ok k.gt k.gf → Sees k a b u (check2 k p q u st)) :
+    ∀ (qs : List Use) (st : St), st.cache.Ok k.gt k.gf → q ∈ qs → Sees k a b u (emitFor k u p qs st)
+  | [], _, _, h => absurd h List.not_mem_nil
+  | q' :: qs, st, hc, h => by
     unfold emitFor
     rcases List.mem_cons.mp h with rfl | h
-    · exact sees_grows k (hq st) (emitFor_grows k u p qs _)
-    · exact emitFor_sees u p q hq qs _ h
+    · exact sees_grows k (hq st hc) (emitFor_grows k u p qs _)
+    · exact emitFor_sees u p q hq qs _ (check2_cache_ok k p q' u st hc) h
 
 /-- Every pair of members of the list is checked, in the right order. -/
 theorem pairsGo_sees (u : Nat) {a b : Use} (hab : a.o.n < b.o.n)
-    (hr : ∀ st, Sees k a.o.n b.o.n u (check k a b u st)) :
-    ∀ (l : List Use) (st : St), a ∈ l → b ∈ l → Sees k a.o.n b.o.n u (pairsGo k u l st)
-  | [], _, ha, _ => absurd ha List.not_mem_nil
-  | p :: rest, st, ha, hb => by
+    (hr : ∀ st, st.cache.Ok k.gt k.gf → Sees k a.o.n b.o.n u (check k a b u st)) :
+    ∀ (l : List Use) (st : St), st.cache.Ok k.gt k.gf → a ∈ l → b ∈ l → Sees k a.o.n b.o.n u (pairsGo k u l st)
+  | [], _, _, ha, _ => absurd ha List.not_mem_nil
+  | p :: rest, st, hc, ha, hb => by
     unfold pairsGo
     rcases List.mem_cons.mp ha with rfl | ha' <;> rcases List.mem_cons.mp hb with rfl | hb'
     · omega
-    · refine sees_grows k (emitFor_sees k u a b (fun st => ?_) rest st hb') (pairsGo_grows k u rest _)
-      unfold check2; rw [ite_eq_left hab]; exact hr st
-    · refine sees_grows k (emitFor_sees k u b a (fun st => ?_) rest st ha') (pairsGo_grows k u rest _)
-      unfold check2; rw [ite_eq_right (by omega)]; exact hr st
-    · exact pairsGo_sees u hab hr rest _ ha' hb'
+    · refine sees_grows k (emitFor_sees k u a b (fun st hst => ?_) rest st hc hb') (pairsGo_grows k u rest _)
+      unfold check2; rw [ite_eq_left hab]; exact hr st hst
+    · refine sees_grows k (emitFor_sees k u b a (fun st hst => ?_) rest st hc ha') (pairsGo_grows k u rest _)
+      unfold check2; rw [ite_eq_right (by omega)]; exact hr st hst
+    · exact pairsGo_sees u hab hr rest _ (emitFor_cache_ok k u p rest st hc) ha' hb'
 
-theorem fold_sees {a b u : Nat} {l : List Use} (h : ∀ st, Sees k a b u (pairsGo k u l st)) :
-    ∀ (gs : List (Nat × List Use)) (st : St), (u, l) ∈ gs →
+theorem fold_sees {a b u : Nat} {l : List Use}
+    (h : ∀ st, st.cache.Ok k.gt k.gf → Sees k a b u (pairsGo k u l st)) :
+    ∀ (gs : List (Nat × List Use)) (st : St), st.cache.Ok k.gt k.gf → (u, l) ∈ gs →
       Sees k a b u (gs.foldl (fun st p => pairsGo k p.1 p.2 st) st)
-  | [], _, hm => absurd hm List.not_mem_nil
-  | g :: gs, st, hm => by
+  | [], _, _, hm => absurd hm List.not_mem_nil
+  | g :: gs, st, hc, hm => by
     rw [List.foldl_cons]
     rcases List.mem_cons.mp hm with rfl | hm
-    · exact sees_grows k (h st) (fold_grows k gs _)
-    · exact fold_sees h gs _ hm
+    · exact sees_grows k (h st hc) (fold_grows k gs _)
+    · exact fold_sees h gs _ (pairsGo_cache_ok k g.1 g.2 st hc) hm
 
 end Complete
 
@@ -1032,7 +1065,7 @@ theorem ctx_ok : (oracle (graph t mw (index t) true) (index t) (encOrder t)).Ok
 
 /-- A candidate is reported by `check`, unless `verdict` orders it. -/
 theorem check_sees {a b : Op} {u : Nat} (hc : Cand t x a b u) (hv : verdict t mw a b u ≠ .ordered)
-    (st : St) :
+    (st : St) (hcache : st.cache.Ok (ctx t mw cap budget).gt (ctx t mw cap budget).gf) :
     Sees (ctx t mw cap budget) a.n b.n u (check (ctx t mw cap budget)
       (mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) a u)
       (mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) b u) u st) := by
@@ -1058,11 +1091,17 @@ theorem check_sees {a b : Op} {u : Nat} (hc : Cand t x a b u) (hv : verdict t mw
       exact absurd (quick_ordered t mw x hwf hok (ctx_ok t mw) hq) hv
     · split
       · dsimp only
+        have hveq := (verdictFastCached_eq t (index t) (graph t mw (index t) true)
+          (graph t mw (index t) false) hcache a b u).1
         split
         · rename_i hf
+          dsimp only [ctx, mkUse] at hf
+          rw [hveq] at hf
           exact absurd (verdictFast_ordered t mw hwf hok ((isOrdered_iff _).mp hf)) hv
         · rename_i hf
-          refine sees_grows _ (add_sees _ (fun h => hf ((isOrdered_iff _).mpr h)) st)
+          refine sees_grows _ (add_sees _ (fun h => hf ((isOrdered_iff _).mpr h))
+            { st with cache := (verdictFastCached t (index t) (ctx t mw cap budget).gt
+              (ctx t mw cap budget).gf st.cache a b u).2 })
             ⟨fun _ h => h, Nat.le_refl _⟩
       · exact add_sees _ (by simp) st
 
@@ -1095,12 +1134,13 @@ theorem pairs_complete {a b : Op} {u : Nat} (hc : Cand t x a b u) (hv : verdict 
     cases h : (group L)[u]? with
     | none => rw [h] at hA; simp at hA
     | some l => rfl
-  have hP : ∀ st, Sees (ctx t mw cap budget) a.n b.n u
-      (pairsGo (ctx t mw cap budget) u ((group L).getD u []) st) := fun st =>
+  have hP : ∀ st, st.cache.Ok (ctx t mw cap budget).gt (ctx t mw cap budget).gf →
+      Sees (ctx t mw cap budget) a.n b.n u
+      (pairsGo (ctx t mw cap budget) u ((group L).getD u []) st) := fun st hst =>
     pairsGo_sees _ u (a := mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) a u)
       (b := mkUse t (index t) (ctx t mw cap budget).O x (bufBars t) (texBars t) (callsBy t) b u) hab
-      (fun st => check_sees t mw x cap budget hc hv st) _ st hA hB
-  exact fold_sees _ hP _ _ (HashMap.mem_toList_iff_getElem?_eq_some.mpr hsome)
+      (fun st hst => check_sees t mw x cap budget hc hv st hst) _ st hst hA hB
+  exact fold_sees _ hP _ _ (ReachCache.empty_ok _ _) (HashMap.mem_toList_iff_getElem?_eq_some.mpr hsome)
 
 end Main
 

@@ -89,10 +89,16 @@ def CB.queued (c : CB) : Option Nat :=
   | some k => some k
   | none => c.commit
 
-/-- How a buffer went away: freed (its dealloc), or made purgeable. -/
+/-- How a buffer or command allocator went away: freed (its dealloc), a Metal 4 command allocator
+reset (`allocator_reset`), or made purgeable. -/
 inductive How where
-  | free | volatile | empty | other
+  | free | allocatorReset | volatile | empty | other
   deriving DecidableEq, Repr
+
+/-- Whether `how` immediately destroys or reclaims the underlying memory (not deferred purging). -/
+def How.isDestroy : How → Bool
+  | .free | .allocatorReset => true
+  | _ => false
 
 /-- A command buffer that used the buffer, as the release event names it: its status read at
 the release (-1: the object was gone), whether the recorder had seen it committed, and whether a
@@ -201,7 +207,7 @@ def uafTier (t : Trace) (bads : List (Nat × Nat)) (r : Release) (p : Pending) :
   let ci := (t.cb p.cb).getD CB.unknown
   let f := flags t bads p.cb ci r.n
   if !(p.committed || ci.commit.isSome) || badStatus p.status then (.none, f)
-  else if r.how != .free then (.suspect, f)
+  else if !r.how.isDestroy then (.suspect, f)
   else if !ci.unretained then (.none, f)
   else if p.access && (commitAfter ci r.n || !(f.seen || f.sig)) then (.definite, f)
   else (.suspect, f)
@@ -252,7 +258,7 @@ keeps alive itself, which runs and whose work reads or writes the buffer (A-ACCE
 and whatever the program learnt (admissible `K`), on any real queues, if the run it saw is
 possible (`g0`), so is one that runs `p.cb`'s work after the free. -/
 def UseAfterFree (t : Trace) (r : Release) (p : Pending) : Prop :=
-  r.how = .free ∧ p.access = true ∧ (∃ ci, t.cb p.cb = some ci ∧ ci.unretained = true ∧
+  r.how.isDestroy = true ∧ p.access = true ∧ (∃ ci, t.cb p.cb = some ci ∧ ci.unretained = true ∧
     (p.committed = true ∨ ci.commit.isSome = true)) ∧
   ∀ Q, Agrees t Q → ∀ K : List Obs, (∀ o ∈ K, Admissible t Q o) →
     ∀ g0, Consistent t Q K g0 → ∃ g, Consistent t Q K g ∧ r.n < g p.cb
@@ -321,7 +327,7 @@ theorem mem_badReads {t : Trace} {x m : Nat} :
 theorem definite_facts {t : Trace} {r : Release} {p : Pending}
     (hd : (uafTier t (badReads t) r p).1 = .definite) :
     ∃ ci, t.cb p.cb = some ci ∧ ci.unretained = true ∧ (p.committed = true ∨ ci.commit.isSome = true) ∧
-      badStatus p.status = false ∧ r.how = .free ∧ p.access = true ∧
+      badStatus p.status = false ∧ r.how.isDestroy = true ∧ p.access = true ∧
       (commitAfter ci r.n = true ∨ flags t (badReads t) p.cb ci r.n = ⟨false, false⟩) := by
   unfold uafTier at hd
   simp only at hd
@@ -621,39 +627,60 @@ def resWhy (census : Option (Bool × List String)) (late : Bool) : ResWhy :=
       .unhooked ((List.range sels.length).filter fun i => hasResWord (sels.getD i ""))
     else if late then .late else .complete
 
-/-- A call that may make resources resident: on encoder `enc` (`none`: a residency set, for
-every encoder at any time), at position `n`. -/
+/-- Scope at which a residency call makes resources resident:
+* `enc e`: encoder-local (`useResource` / `useHeap` / binding on encoder `e`);
+* `cb c`: command-buffer-scoped residency set (`MTLCommandBuffer.useResidencySet:`);
+* `queue q`: queue-scoped residency set (`MTLCommandQueue.addResidencySet:`);
+* `global`: device-wide `MTLResidencySet.requestResidency`. -/
+inductive ResScope where
+  | enc (e : Nat)
+  | cb (c : Nat)
+  | queue (q : Nat)
+  | global
+  deriving DecidableEq, Repr
+
+/-- Whether a residency call of scope `s` applies to a launch on encoder `e` of command buffer `cbId`
+on queue `qId` (`qId = 0`: queue unknown / Metal 4, where any queue residency set may apply). -/
+def ResScope.applies (e cbId qId : Nat) : ResScope → Prop
+  | .enc e' => e' = e
+  | .cb c' => c' = cbId
+  | .queue q' => qId = 0 ∨ q' = qId
+  | .global => True
+
+/-- A call that may make resources resident at scope `scope`, at position `n`. -/
 structure ResCall where
   n : Nat
-  enc : Option Nat
+  scope : ResScope
   sel : String
   hooked : Bool
   res : List Nat
 
-/-- Metal makes `r` resident for a launch on encoder `e`: a call on the encoder (before or
-after the launch: residency holds for the whole pass) or a residency set. -/
-def TrulyResident (calls : List ResCall) (e r : Nat) : Prop :=
-  ∃ c ∈ calls, r ∈ c.res ∧ (c.enc = none ∨ c.enc = some e)
+/-- Metal makes `r` resident for a launch on `(e, cbId, qId)`: any call whose scope applies to the
+launch (before or after the launch: pass/CB/queue residency holds for the launch). -/
+def TrulyResident (calls : List ResCall) (e cbId qId r : Nat) : Prop :=
+  ∃ c ∈ calls, r ∈ c.res ∧ c.scope.applies e cbId qId
 
-/-- What the recorder counts as resident for a launch at `launch` (the interpreter's
-"resident" set): hooked calls on the encoder before it, and every residency set. -/
-def RecordedResident (calls : List ResCall) (e launch r : Nat) : Prop :=
-  ∃ c ∈ calls, c.hooked = true ∧ r ∈ c.res ∧ (c.enc = none ∨ (c.enc = some e ∧ c.n < launch))
+/-- What the recorder counts as resident for a launch at `launch` on `(e, cbId, qId)` (the
+interpreter's "resident" set, matching `interpose.m:residency()`): hooked calls applying to
+`(e, cbId, qId)` that took effect before the launch. -/
+def RecordedResident (calls : List ResCall) (e cbId qId launch r : Nat) : Prop :=
+  ∃ c ∈ calls, c.hooked = true ∧ r ∈ c.res ∧ c.scope.applies e cbId qId ∧ c.n < launch
 
 /-- The recorder's census and late-residency note describe `calls` (and A-RES). -/
 structure Faithful (calls : List ResCall) (census : Option (Bool × List String)) (late : Bool)
-    (e launch : Nat) : Prop where
+    (e cbId qId launch : Nat) : Prop where
   words : ∀ c ∈ calls, c.res ≠ [] → hasResWord c.sel = true
   census : ∀ sels, census = some (true, sels) → ∀ c ∈ calls, c.hooked = false → c.sel ∈ sels
-  late : late = false → ∀ c ∈ calls, c.hooked = true → c.enc = some e → c.n < launch
+  late : late = false → ∀ c ∈ calls, c.hooked = true → c.scope.applies e cbId qId → c.n < launch
 
 /-- **Complete residency information is exact**: every resource Metal made resident for the
-launch is one the recorder counted, so one it did not count was not resident. -/
+launch (whether via encoder, command buffer, queue, or global residency set) is one the recorder
+counted, so one it did not count was not resident. -/
 theorem residency_complete {calls : List ResCall} {census : Option (Bool × List String)}
-    {late : Bool} {e launch r : Nat} (hw : resWhy census late = .complete)
-    (hf : Faithful calls census late e launch) (ht : TrulyResident calls e r) :
-    RecordedResident calls e launch r := by
-  obtain ⟨c, hc, hr, he⟩ := ht
+    {late : Bool} {e cbId qId launch r : Nat} (hw : resWhy census late = .complete)
+    (hf : Faithful calls census late e cbId qId launch) (ht : TrulyResident calls e cbId qId r) :
+    RecordedResident calls e cbId qId launch r := by
+  obtain ⟨c, hc, hr, happ⟩ := ht
   unfold resWhy at hw
   split at hw
   · cases hw
@@ -672,10 +699,7 @@ theorem residency_complete {calls : List ResCall} {census : Option (Bool × List
     · have := hf.census sels rfl c hc hh
       exact absurd (List.any_eq_true.mpr ⟨c.sel, this, hf.words c hc hres⟩) hany
     · rfl
-  refine ⟨c, hc, hhook, hr, ?_⟩
-  rcases he with he | he
-  · exact Or.inl he
-  · exact Or.inr ⟨he, hf.late hl c hc hhook he⟩
+  exact ⟨c, hc, hhook, hr, happ, hf.late hl c hc hhook happ⟩
 
 /-! ## API validation (`apicheck.check_validation`) -/
 

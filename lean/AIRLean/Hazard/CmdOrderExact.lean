@@ -371,9 +371,9 @@ theorem edge_ge (hok : trackedOk t (index t) = true) {bv : Bool} {x y : Node}
     simp only [Prod.mk.injEq] at he'
     obtain ⟨hf, rfl⟩ := he'
     obtain ⟨hw'', hws⟩ := List.mem_filter.mp hw'
-    simp only [decide_eq_true_eq, index_encQ] at hw2
-    exact Or.inl ⟨hw2.1, u, hu, w', hw'', Option.isNone_iff_eq_none.mp hus,
-      Option.isNone_iff_eq_none.mp hws, rfl, rfl, hf.symm, hw2.2⟩
+    simp only [decide_eq_true_eq, index_encQ, index_sameQEnc] at hw2
+    exact Or.inl ⟨hw2.1, hw2.2.1, u, hu, w', hw'', Option.isNone_iff_eq_none.mp hus,
+      Option.isNone_iff_eq_none.mp hws, rfl, rfl, hf.symm, hw2.2.2⟩
   · -- tracked resources
     obtain ⟨g, _, he⟩ := List.mem_flatMap.mp h
     obtain ⟨e1, e2, hee⟩ := sweep_enc _ _ _ _ _ he

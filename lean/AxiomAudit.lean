@@ -88,6 +88,7 @@ end AxiomAudit
   AIRLean.Barriers.reach_apple_iff
   AIRLean.CmdOrder.definite_sound
   AIRLean.CmdOrder.ordered_complete
+  AIRLean.CmdOrder.eventsMonotonicB_host
   AIRLean.CmdOrder.m4BarrierBetween_single
   AIRLean.CmdOrder.m4BarrierBetween_trans
   AIRLean.CmdOrder.m4Direct_ordered
@@ -106,6 +107,8 @@ end AxiomAudit
   AIRLean.ApiRules.uafRows_sound
   AIRLean.ApiRules.validationRows_sound
   AIRLean.CmdOrder.verdictFast_sound
+  AIRLean.CmdOrder.acyclic_of_acyclicB
+  AIRLean.CmdOrder.verdictFastCached_eq
   AIRLean.HazardRules.race_definite
   AIRLean.HazardConflict.conflict_definite
   AIRLean.HazardConflict.stepT_eq

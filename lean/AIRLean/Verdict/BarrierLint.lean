@@ -42,6 +42,10 @@ def varyingBuiltins : List String :=
 
 def barrierName : String := "air.wg.barrier"
 
+/-- Threadgroup (`air.wg.barrier`) and SIMD-group (`air.simdgroup.barrier*`) barriers. -/
+def isBarrierName (name : String) : Bool :=
+  name == barrierName || name.startsWith "air.simdgroup.barrier"
+
 /-- The operands of an instruction (a phi's incoming values are handled apart). -/
 def operands : Op → List Value
   | .bin _ a b | .icmp _ a b | .fcmp _ a b | .extractelement a b | .shufflevector a b _
@@ -65,7 +69,7 @@ depth (a function past depth 8 counts as none; a call back into a function being
 def barrierIn (fns : Std.HashMap String Function) :
     Nat → String → StateM (Std.HashMap String Bool) Bool
   | fuel, name => do
-    if name == barrierName then return true
+    if isBarrierName name then return true
     match fns.get? name, fuel with
     | none, _ | _, 0 => return false
     | some f, fuel' + 1 =>
