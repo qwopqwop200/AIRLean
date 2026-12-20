@@ -128,7 +128,8 @@ def test_cap_comes_before_the_merge(monkeypatch):
 
 def test_tier_guard_refuses_definite_apple_code():
     f = Finding("launch-limit", DEFINITE, "k", "m",
-                details=dict(source="launch", code=f"lib:{LIB}", grid=[(1 << 32) + 1, 1, 1], tpt=[1, 1, 1],
+                details=dict(source="launch", rule="grid-axis-wrap", code=f"lib:{LIB}",
+                             grid=[(1 << 32) + 1, 1, 1], tpt=[1, 1, 1],
                              kind="threads", threadgroups_executed=1, threadgroups_launched=(1 << 32) + 1))
     assert "Apple code" in tier_violation(f)
     f.tier = CONFIRMED

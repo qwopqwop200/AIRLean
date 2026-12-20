@@ -44,7 +44,9 @@ def lean_trace(t: Trace) -> dict:
         "encs": [[e, i["cb"], i["n"], i["kind"] == "compute", i["concurrent"],
                   bool(i.get("mtl4"))] for e, i in t.encs.items()],
         "ops": [[op.n, op.enc, op.cb, list(op.bufs), op.kind == "dispatch", op.seq,
-                 [[u, b] for u, b in op.bufs.items()], next(iter(op.writes), None)] for op in t.ops],
+                 [[u, b] for u, b in op.bufs.items()], next(iter(op.writes), None),
+                 (1 << 27) if (op.kind == "dispatch" or op.kind in INDIRECT_READ_KINDS) else (1 << 28)]
+                for op in t.ops],
         "untracked": [u for u in t.buffers if t.untracked(u)],
         "buf_ranges": [
             [int(u), int(b.get("heap_uid") or 0), int(b.get("heap_type") or 0),

@@ -150,8 +150,11 @@ def test_only_what_the_kernel_reaches_is_parsed(airparse, tmp_path):
     stays a declaration; the other kernel's node is not read."""
     ll = tmp_path / "m.ll"
     ll.write_text(HEAD)
-    d = _dumps(airparse, [str(ll), f"{ll}\tk", f"{ll}\tk2", f"{ll}\tnone"], True)
-    assert d[str(ll)][0].startswith("error") and "syncscope" in d[str(ll)][0]
+    d_full = _dumps(airparse, [str(ll)], False)
+    assert d_full[str(ll)][0].startswith("error") and "syncscope" in d_full[str(ll)][0]
+    d_bad = _dumps(airparse, [str(ll)], True)
+    assert d_bad[str(ll)][0].startswith("error") and "PATH<TAB>KERNEL" in d_bad[str(ll)][0]
+    d = _dumps(airparse, [f"{ll}\tk", f"{ll}\tk2", f"{ll}\tnone"], True)
     k = d[f"{ll}\tk"]
     assert [x.split(" line ")[0] for x in k if x.startswith(("define", "declare"))] == [
         "define @ctor void", "define @helper void", "declare @other void", "define @k void"]

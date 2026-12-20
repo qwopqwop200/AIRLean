@@ -231,6 +231,13 @@ private def waitWithTimeout {cfg} (child : IO.Process.Child cfg) (timeoutMs : Na
   let _ ← try child.wait catch _ => pure 1
   return .error s!"metal-opt -S timed out after {timeoutMs / 1000}s"
 
+private def spawnStdinWriter (stdin : IO.FS.Handle) (data : ByteArray) : IO (Task (Except IO.Error Unit)) :=
+  IO.asTask do
+    try
+      stdin.write data
+      stdin.flush
+    catch _ => pure ()
+
 /-- Disassemble wrapped/raw AIR bitcode `bc` to textual `.ll` using Apple's `metal-opt -S`
 (part of the trust base, `docs/lean.md` "Trust base"). Runs with a scrubbed environment and a
 120s timeout; under `AIRLEAN_UNTRUSTED`, runs inside a deny-default `sandbox-exec` profile. -/
@@ -254,16 +261,18 @@ def disassembleBitcode (bc : ByteArray) : IO (Except String ByteArray) := do
         stderr := .piped
       }
     catch e => return .error s!"cannot spawn {cmd}: {e}"
-  let child ← do
-    let (stdin, child) ← child.takeStdin
-    stdin.write bc
-    stdin.flush
-    pure child
   let outTask ← IO.asTask child.stdout.readToEnd
   let errTask ← IO.asTask child.stderr.readToEnd
+  let (inTask, child) ← do
+    let (stdin, child) ← child.takeStdin
+    let t ← spawnStdinWriter stdin bc
+    pure (t, child)
   let exitCode ← match ← waitWithTimeout child 120000 with
-    | .error e => return .error e
+    | .error e =>
+      let _ := inTask.get
+      return .error e
     | .ok rc => pure rc
+  let _ := inTask.get
   let stdout ← IO.ofExcept outTask.get
   let stderr ← IO.ofExcept errTask.get
   if exitCode != 0 then

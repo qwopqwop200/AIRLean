@@ -70,6 +70,12 @@ def OOB : List String := ["oob-read", "oob-write"]
 (Python would compare or fail on it; the guard fails closed, `malformed`). -/
 def detInt (f : Finding) (k : String) : Option Int := int? (get f.details k)
 
+/-- A JSON integer as Python's `type(x) is int` sees it: a number written without a fraction
+or exponent (`json.dumps` of an `int`); bools and floats are not. -/
+def strictInt : Json → Option Int
+  | .num ⟨m, 0⟩ => some m
+  | _ => none
+
 def malformed (what : String) : Option String := some s!"malformed details: {what}"
 
 /-! ## The allow-rules, per producer (formerly Python's findings.RULES) -/
@@ -118,9 +124,14 @@ def tensorOpRule (f : Finding) : Option String :=
   if f.kind != "launch-limit" then semRule f
   else if f.tier != DEFINITE then
     some s!"the tensor-op scope check gives only DEFINITE launch-limit, not {f.tier}"
-  else if pyEq (f.d "scope_simdgroups") (f.d "launch_simdgroups") then
-    some "the launch has as many SIMD-groups as the operation's execution scope"
-  else semRule f
+  else match strictInt (f.d "scope_simdgroups"), strictInt (f.d "launch_simdgroups") with
+    | some sc, some lc =>
+      if sc ≤ 0 || lc ≤ 0 then
+        malformed "scope_simdgroups and launch_simdgroups must be positive integers"
+      else if sc == lc then
+        some "the launch has as many SIMD-groups as the operation's execution scope"
+      else semRule f
+    | _, _ => malformed "scope_simdgroups and launch_simdgroups are not integers"
 
 def symbRule (f : Finding) : Option String :=
   if f.tier == DEFINITE && (f.d "witness_tg" == .null || !truthy (f.d "symb_condition")) then
@@ -140,12 +151,6 @@ def gridAxisWrap : Int := 4294967296
 
 /-- Python's `-(-a // b)`: the ceiling of `a / b` for `b ≥ 1`. -/
 def ceilDiv (a b : Int) : Int := -((-a) / b)
-
-/-- A JSON integer as Python's `type(x) is int` sees it: a number written without a fraction
-or exponent (`json.dumps` of an `int`); bools and floats are not. -/
-def strictInt : Json → Option Int
-  | .num ⟨m, 0⟩ => some m
-  | _ => none
 
 /-- A JSON list of integers (`strictInt`). -/
 def intList : Json → Option (List Int)
@@ -171,6 +176,8 @@ findings._launch). -/
 def launchRule (f : Finding) : Option String :=
   if f.kind != "launch-limit" || f.tier != DEFINITE then
     some s!"check_launch gives only DEFINITE launch-limit, not {f.tier} {f.kind}"
+  else if !pyEq (f.d "rule") (.str "grid-axis-wrap") then
+    some "check_launch finding must name rule grid-axis-wrap"
   else match intList (f.d "grid"), intList (f.d "tpt") with
     | some g, some t =>
       if (gridLosses g t (pyEq (f.d "kind") (.str "threads"))).any fun p =>
@@ -190,25 +197,34 @@ def intOr0 (j : Json) : Option Int := if truthy j then int? j else some 0
 def hazardLaunchRule (f : Finding) : Option String :=
   let what := f.d "what"
   if f.kind == "launch-limit" && pyEq what (.str "threads-per-threadgroup") then
-    let tpt := match f.d "tpt" with
-      | .arr a => a.toList.mapM int?
-      | j => if truthy j then none else some []
-    match tpt, intOr0 (f.d "max_threads") with
-    | some xs, some mx =>
-      let n := xs.foldl (· * ·) 1
-      if n ≤ (if mx != 0 then min mx deviceMaxThreads else deviceMaxThreads) then
-        some s!"{n} threads per threadgroup are within the limit"
-      else if f.tier == CONFIRMED && !isTrue (f.d "replay_skipped") then
-        some "CONFIRMED without a replay that showed the launch skipped"
-      else none
-    | _, _ => malformed "tpt or max_threads is not made of integers"
+    if !pyEq (f.d "rule") (.str "launch-threads") then
+      some "threads-per-threadgroup launch-limit must name rule launch-threads"
+    else
+      let tpt := match f.d "tpt" with
+        | .arr a => a.toList.mapM int?
+        | j => if truthy j then none else some []
+      match tpt, intOr0 (f.d "max_threads") with
+      | some xs, some mx =>
+        if !xs.all (· > 0) || mx < 0 then
+          malformed "tpt must be positive integers and max_threads non-negative"
+        else
+          let n := xs.foldl (· * ·) 1
+          if n ≤ (if mx > 0 then min mx deviceMaxThreads else deviceMaxThreads) then
+            some s!"{n} threads per threadgroup are within the limit"
+          else if f.tier == CONFIRMED && !isTrue (f.d "replay_skipped") then
+            some "CONFIRMED without a replay that showed the launch skipped"
+          else none
+      | _, _ => malformed "tpt or max_threads is not made of integers"
   else if f.kind == "launch-limit" && pyEq what (.str "threadgroup-memory") && f.tier == DEFINITE then
-    match intOr0 (f.d "static"), intOr0 (f.d "dynamic") with
-    | some s, some y =>
-      if s + y ≤ tgMemoryWorks then
-        some s!"threadgroup memory {s + y} bytes is not above the measured 64 KiB"
-      else none
-    | _, _ => malformed "static or dynamic is not an integer"
+    if !pyEq (f.d "rule") (.str "launch-tg-memory") then
+      some "threadgroup-memory launch-limit must name rule launch-tg-memory"
+    else
+      match intOr0 (f.d "static"), intOr0 (f.d "dynamic") with
+      | some s, some y =>
+        if s + y ≤ tgMemoryWorks then
+          some s!"threadgroup memory {s + y} bytes is not above the measured 64 KiB"
+        else none
+      | _, _ => malformed "static or dynamic is not an integer"
   else some s!"no launch-limit rule for {f.tier} {pyStr what}"
 
 /-- `hazard.OBSERVED_UNORDERED`: the relations seen to overlap on M4, in every direction
@@ -229,10 +245,20 @@ def observedUnordered (relation directions : Json) : Bool :=
   | .str r => overlapRelations.contains r && dirs.any fun x => directionNames.any (pyEq x ∘ .str)
   | _ => false
 
+/-- Expected rule id of a `hazard` dispatch-race finding: `"dispatch-race"` when RAW is among
+`directions`, `"dispatch-race-war-waw"` when only WAR/WAW. -/
+def hazardWantRule (directions : Json) : String :=
+  let hasRaw := match directions with
+    | .arr a => a.toList.any (pyEq · (.str "RAW"))
+    | _ => false
+  if hasRaw then "dispatch-race" else "dispatch-race-war-waw"
+
 def hazardRule (f : Finding) : Option String :=
   if f.kind != "dispatch-race" then some s!"the ordering checker gives no {f.tier} {f.kind}"
   else if !observedUnordered (f.d "relation") (f.d "directions") then
     some s!"relation {pyStr (f.d "relation")} was never observed unordered on M4 in direction {pyStr (f.d "directions")}"
+  else if !pyEq (f.d "rule") (.str (hazardWantRule (f.d "directions"))) then
+    some s!"dispatch-race must name rule {hazardWantRule (f.d "directions")}"
   else if !truthy (f.d "bytes") then some "no conflicting bytes"
   else if pyEq (f.d "op_a") (f.d "op_b") && pyEq (f.d "seq_a") (f.d "seq_b") then
     some "race partner is the operation itself"
@@ -511,7 +537,7 @@ def previewMade (f : Finding) : Bool := [.str f.kind, source f, f.d "rule", f.d 
 checker promoted, the tier it had before (`details.promoted_from`, when it is a tier). -/
 def previewCap (f : Finding) : String :=
   match previewMade f, f.d "promoted_from" with
-  | false, .str s => if rank s < 3 then s else SUSPECT
+  | false, .str s => if 1 ≤ rank s && rank s < 3 then s else SUSPECT
   | _, _ => SUSPECT
 
 /-- `gate_preview` for one finding: whether it is marked `details.preview`, and its tier
@@ -773,7 +799,12 @@ def affected (version : Option String) (fixed : List String) : Option Bool :=
       if v.isEmpty || (vtuple v).isEmpty then none
       else
         let vv := v3 v
-        some !(fixed.map v3).any fun f => vlt (f.take 2) (vv.take 2) || (vv.take 2 == f.take 2 && vle f vv)
+        let fvs := fixed.map v3
+        let same := fvs.filter fun f => f.take 2 == vv.take 2
+        if !same.isEmpty then
+          some !(same.any fun f => vle f vv)
+        else
+          some !(fvs.all fun f => vlt (f.take 2) (vv.take 2))
 
 /-- Libraries whose code ships in the Python package of that name. -/
 def packages : List String := ["mlx", "torch"]
@@ -1020,15 +1051,18 @@ theorem launch_pass (f : Finding) (hs : source f = .str "launch") (ha : appleCod
     simp only [Bool.or_eq_true, bne_iff_ne, ne_eq, not_or, Decidable.not_not] at h1
     refine ⟨h1.1, h1.2, ?_⟩
     split at h
-    · rename_i g t hg htp
-      refine ⟨g, t, hg, htp, ?_⟩
-      split at h
-      · rename_i hl
-        obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hl
-        simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
-        exact ⟨p, hp, hq.2, hq.1.1, hq.1.2⟩
-      · cases h
     · cases h
+    · rename_i _hrule
+      split at h
+      · rename_i g t hg htp
+        refine ⟨g, t, hg, htp, ?_⟩
+        split at h
+        · rename_i hl
+          obtain ⟨p, hp, hq⟩ := List.any_eq_true.mp hl
+          simp only [Bool.and_eq_true, decide_eq_true_eq] at hq
+          exact ⟨p, hp, hq.2, hq.1.1, hq.1.2⟩
+        · cases h
+      · cases h
 
 /-- The nondeterminism race passes only with exact inputs and a buffer that differed. -/
 theorem gpu_nondeterminism_pass (f : Finding) (hs : source f = .str "gpu-nondeterminism")
@@ -1054,7 +1088,9 @@ theorem hazard_pass (f : Finding) (hs : source f = .str "hazard") (ha : appleCod
   · by_cases h2 : observedUnordered (f.d "relation") (f.d "directions") = true
     · by_cases h3 : truthy (f.d "bytes") = true
       · exact ⟨h1, h2, h3⟩
-      · simp [hazardRule, h1, h2, h3] at h
+      · by_cases hrule : pyEq (f.d "rule") (.str (hazardWantRule (f.d "directions"))) = true
+        · simp [hazardRule, h1, h2, hrule, h3] at h
+        · simp [hazardRule, h1, h2, hrule] at h
     · simp [hazardRule, h1, h2] at h
   · simp [hazardRule, h1] at h
 

@@ -123,11 +123,14 @@ def kernelOptional (source : String) : Bool :=
 def lineRequired (decider source : String) : Bool :=
   decider == "airlean-check" || decider == "overflowcheck" ||
   decider == "leaneval" || decider == "symbcheck" ||
-  (decider == "verdictcheck" && source == "lint")
+  (decider == "verdictcheck" && (source == "lint" || source == "triage"))
 
-/-- Deciders that verify a concrete rule and must bind `rule` explicitly on the seal record. -/
-def ruleRequired (decider : String) : Bool :=
-  decider == "airlean-check"
+/-- Deciders/sources that verify a concrete rule and must bind `rule` explicitly on the seal record. -/
+def ruleRequired (decider source : String) : Bool :=
+  decider == "airlean-check" ||
+  decider == "hazardcheck" ||
+  (decider == "verdictcheck" &&
+    (source == "launch" || source == "diffexec" || source == "triage" || source == "op-cpu-check"))
 
 /-- Does `r.observed` witness `c.observed`? Triage records (`source = "triage"`) must carry an
 explicit non-empty observation tag (`"gpu-validation"` or `"neighbour-fill"`). -/
@@ -143,7 +146,7 @@ def Record.matches (r : Record) (c : Claim) : Bool :=
   decide (tierRank r.tier ≤ tierRank c.tier) &&
   (r.kernel == c.kernel || (r.kernel.isEmpty && kernelOptional c.source)) &&
   (r.line == c.line || (r.line.isNone && !lineRequired r.decider r.source)) &&
-  (r.rule == c.rule || (r.rule.isEmpty && !ruleRequired r.decider)) &&
+  (r.rule == c.rule || (r.rule.isEmpty && !ruleRequired r.decider r.source)) &&
   observedMatches r c
 
 /-- Consume the first record in `recs` satisfying `p`, returning the remaining records. -/
@@ -190,6 +193,22 @@ theorem record_matches_spec {r : Record} {c : Claim} (h : r.matches c = true) :
   · cases h.1.2 with
     | inl hr => exact .inr hr
     | inr hr => exact .inl hr.1
+
+theorem record_matches_line_required {r : Record} {c : Claim}
+    (h : r.matches c = true) (hl : lineRequired r.decider r.source = true) :
+    r.line = c.line := by
+  unfold Record.matches at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hl, Bool.not_true,
+    Bool.and_false, Bool.or_false] at h
+  exact h.1.1.2
+
+theorem record_matches_rule_required {r : Record} {c : Claim}
+    (h : r.matches c = true) (hr : ruleRequired r.decider r.source = true) :
+    r.rule = c.rule := by
+  unfold Record.matches at h
+  simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq, hr, Bool.not_true,
+    Bool.and_false, Bool.or_false] at h
+  exact h.1.2
 
 theorem consumeFirst_spec {p : Record → Bool} :
     ∀ {recs rest : List Record}, consumeFirst p recs = some rest →
@@ -311,7 +330,7 @@ def Claim.ofJson (j : Json) : Claim :=
   let det := j.getObjValD "details"
   let str (o : Json) (k : String) (d : String := "") : String :=
     (o.getObjValAs? String k).toOption.getD d
-  let hasThread := match j.getObjValD "thread" with | .null => false | _ => true
+  let hasThread := match j.getObjValD "thread" with | .arr a => !a.isEmpty | _ => false
   { source := str det "source" "sem",
     kind := str j "kind",
     tier := str j "tier",
@@ -362,7 +381,7 @@ back to `"seal_log"` for standalone checks. -/
 def answer (j : Json) : IO Json := do
   let reqPath := (j.getObjValAs? String "seal_log").toOption.getD ""
   let path := match (← IO.getEnv "AIRLEAN_SEAL_LOG") with
-    | some p => if p.isEmpty then reqPath else p
+    | some p => p
     | none => reqPath
   let records ← readLog path
   let fs := match j.getObjValD "findings" with

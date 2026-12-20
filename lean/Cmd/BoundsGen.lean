@@ -292,7 +292,10 @@ where
   parseRat (s : String) : Option Rat := do
     match s.splitOn "/" with
     | [p] => return ((← p.toInt?) : Rat)
-    | [p, q] => return ((← p.toInt?) : Rat) / ((← q.toNat?) : Rat)
+    | [p, q] =>
+      let pn ← p.toInt?
+      let qn ← q.toNat?
+      if qn == 0 then none else return (pn : Rat) / (qn : Rat)
     | _ => none
 
 end AIRLean.Cmd.BoundsGen

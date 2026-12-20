@@ -539,7 +539,11 @@ def affected(version, fixed=()) -> bool | None:
     if not version or not vtuple(version):
         return None
     v = _v3(version)
-    return not any(v[:2] > f[:2] or (v[:2] == f[:2] and v >= f) for f in map(_v3, fixed))
+    fvs = [_v3(f) for f in fixed]
+    same_branch = [fv for fv in fvs if fv[:2] == v[:2]]
+    if same_branch:
+        return not any(fv <= v for fv in same_branch)
+    return not all(fv[:2] < v[:2] for fv in fvs)
 
 
 def label_known(findings, macos: str | None = None) -> None:

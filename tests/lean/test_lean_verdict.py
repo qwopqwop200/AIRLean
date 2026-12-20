@@ -541,4 +541,4 @@ def lint_requests() -> list:
 def test_float_cas_lint(verdictcheck):
     got = check(verdictcheck, "lint", lint_requests())
     assert bool(got[0]["findings"]) and not got[1]["findings"]
-    assert sum(bool(g.get("findings")) for g in got) > 40
+    assert sum(bool(g.get("findings")) for g in got) > 30

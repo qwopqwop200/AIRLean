@@ -2931,5 +2931,119 @@ def layoutFacts : IO UInt32 := do
     out.flush
   return 0
 
+inductive CliMode where
+  | run | finder | births | precision | symb (debug : Bool) | dumpCase | layout
+  deriving BEq
+
+structure CliOpts where
+  mode : Option CliMode := none
+  trace : Bool := false
+  rcpPath : Option String := none
+  mathPath : Option String := none
+  cadicalPath : Option String := none
+
+private def setCliMode (o : CliOpts) (m : CliMode) (flag : String) : Except String CliOpts :=
+  match o.mode with
+  | none => .ok { o with mode := some m }
+  | some _ => .error s!"conflicting mode flag: {flag}"
+
+private def parseCliArgs : List String → CliOpts → Except String CliOpts
+  | [], o => .ok o
+  | "--case" :: rest, o => setCliMode o .dumpCase "--case" >>= parseCliArgs rest
+  | "--layout" :: rest, o => setCliMode o .layout "--layout" >>= parseCliArgs rest
+  | "--finder" :: rest, o => setCliMode o .finder "--finder" >>= parseCliArgs rest
+  | "--births" :: rest, o => setCliMode o .births "--births" >>= parseCliArgs rest
+  | "--precision" :: rest, o => setCliMode o .precision "--precision" >>= parseCliArgs rest
+  | "--symb" :: rest, o => setCliMode o (.symb false) "--symb" >>= parseCliArgs rest
+  | "--symb-debug" :: rest, o => setCliMode o (.symb true) "--symb-debug" >>= parseCliArgs rest
+  | "--trace" :: rest, o => parseCliArgs rest { o with trace := true }
+  | "--rcp" :: f :: rest, o =>
+    if o.rcpPath.isSome then .error "duplicate option: --rcp"
+    else if f.isEmpty || f.startsWith "--" then .error "missing value for --rcp"
+    else parseCliArgs rest { o with rcpPath := some f }
+  | "--math" :: f :: rest, o =>
+    if o.mathPath.isSome then .error "duplicate option: --math"
+    else if f.isEmpty || f.startsWith "--" then .error "missing value for --math"
+    else parseCliArgs rest { o with mathPath := some f }
+  | "--cadical" :: p :: rest, o =>
+    if o.cadicalPath.isSome then .error "duplicate option: --cadical"
+    else if p.isEmpty || p.startsWith "--" then .error "missing value for --cadical"
+    else parseCliArgs rest { o with cadicalPath := some p }
+  | a :: _, _ => .error s!"unknown or incomplete option: {a}"
+
+private def validateCliOpts (o : CliOpts) : Except String CliOpts :=
+  match o.mode.getD .run with
+  | .dumpCase | .layout =>
+    if o.trace || o.rcpPath.isSome || o.mathPath.isSome || o.cadicalPath.isSome then
+      .error "--case and --layout cannot be combined with other options"
+    else .ok o
+  | .run | .finder =>
+    if o.cadicalPath.isSome then .error "--cadical requires --symb or --symb-debug"
+    else .ok o
+  | .births | .precision =>
+    if o.trace then .error "--trace cannot be combined with --births or --precision"
+    else if o.cadicalPath.isSome then .error "--cadical requires --symb or --symb-debug"
+    else .ok o
+  | .symb _ =>
+    if o.trace then .error "--trace cannot be combined with --symb"
+    else .ok o
+
+def runCli (args : List String) : IO UInt32 := do
+  let opts ← match parseCliArgs args {} >>= validateCliOpts with
+    | .ok o => pure o
+    | .error e =>
+      IO.eprintln s!"leaneval: {e}"
+      IO.eprintln "usage: leaneval [--finder | --births | --precision | --symb | --symb-debug | --case | --layout] [--trace] [--rcp FILE] [--math FILE] [--cadical PATH]"
+      return 2
+  let mode := opts.mode.getD .run
+  match mode with
+  | .dumpCase => return ← dumpCases
+  | .layout => return ← layoutFacts
+  | _ => pure ()
+  let rcp? ← match opts.rcpPath with
+    | some f => do
+      let t ← IO.FS.readBinFile f
+      if t.size != 1 <<< 23 then throw (IO.userError s!"{f}: not a reciprocal table")
+      pure (some t)
+    | none => pure none
+  let math? ← match opts.mathPath with
+    | some f => match AIRLean.Sem.MathTab.Tab.ofBytes (← IO.FS.readBinFile f) with
+      | .ok t => pure (some t)
+      | .error e => throw (IO.userError s!"{f}: {e}")
+    | none => pure none
+  let stdin ← IO.getStdin
+  let out ← IO.getStdout
+  let mut failed := false
+  let cad ← match mode with
+    | .symb _ => match opts.cadicalPath with
+      | some p => pure p
+      | none => cadicalPath
+    | _ => pure ""
+  repeat
+    let line ← stdin.getLine
+    if line.isEmpty then break
+    let path := line.trimAscii.toString
+    if path.isEmpty then continue
+    let r ← try (match mode with
+        | .symb dbg => symb path cad dbg rcp? math?
+        | .births => observe path "births" rcp? math?
+        | .precision => observe path "precision" rcp? math?
+        | _ => run path opts.trace rcp? math?).run catch e => pure (.error
+      (Json.mkObj [("status", "error"), ("reason", toString e)]).compress)
+    let outJson : Json := match r with
+      | .ok j@(.obj _) => j.setObjVal! "case" (Json.str path)
+      | .ok j => Json.mkObj [("case", Json.str path), ("value", j)]
+      | .error s =>
+        match Json.parse s with
+        | .ok j@(.obj _) => j.setObjVal! "case" (Json.str path)
+        | _ => Json.mkObj [("case", Json.str path), ("status", "error"), ("reason", s)]
+    if let .error s := r then
+      let isErr := match Json.parse s with
+        | .ok j => (j.getObjValAs? String "status").toOption == some "error"
+        | .error _ => true
+      if isErr then failed := true
+    out.putStrLn outJson.compress
+    out.flush
+  return if failed then 4 else 0
 
 end LeanEval

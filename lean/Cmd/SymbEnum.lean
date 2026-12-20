@@ -70,11 +70,21 @@ structure St where
 
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
-  let checkTables := args.contains "--check-tables"
-  let ext := args.contains "--ext"
-  let cadical := match args.filter (fun a => a != "--check-tables" && a != "--ext") with
-    | ["--cadical", p] => p
-    | _ => (sysroot.map (· ++ "/bin/cadical")).getD "cadical"
+  let rec parseOpts : List String → Bool → Bool → Option String → Except String (Bool × Bool × Option String)
+    | [], ct, ext, cad => .ok (ct, ext, cad)
+    | "--check-tables" :: rest, _, ext, cad => parseOpts rest true ext cad
+    | "--ext" :: rest, ct, _, cad => parseOpts rest ct true cad
+    | "--cadical" :: p :: rest, ct, ext, cad =>
+      if cad.isSome then .error "duplicate option: --cadical"
+      else if p.isEmpty || p.startsWith "--" then .error "missing value for --cadical"
+      else parseOpts rest ct ext (some p)
+    | a :: _, _, _, _ => .error s!"unknown or incomplete option: {a}"
+  let (checkTables, ext, cad?) ← match parseOpts args false false none with
+    | .ok r => pure r
+    | .error e =>
+      IO.eprintln s!"symbenum: {e}\nusage: symbenum [--cadical PATH] [--check-tables] [--ext]"
+      return 2
+  let cadical := cad?.getD ((sysroot.map (· ++ "/bin/cadical")).getD "cadical")
   let opts : Opts := { cadical, timeout := 60 }
   let stdin ← IO.getStdin
   let stdout ← IO.getStdout

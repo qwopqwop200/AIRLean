@@ -73,10 +73,13 @@ def _is_affected_version(version: str, *, lib: str, fixed: list[str], last_affec
         return "affected"
 
     if fixed:
-        for f in fixed:
-            fv = _v3(f)
-            if fv[:2] < vv[:2] or (vv[:2] == fv[:2] and fv <= vv):
+        fvs = [_v3(f) for f in fixed]
+        same_branch = [fv for fv in fvs if fv[:2] == vv[:2]]
+        if same_branch:
+            if any(fv <= vv for fv in same_branch):
                 return None
+        elif all(fv[:2] < vv[:2] for fv in fvs):
+            return None
         return "affected"
 
     if last_affected:

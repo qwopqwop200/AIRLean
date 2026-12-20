@@ -37,10 +37,12 @@ structure BufRange where
   untracked : Bool
   deriving DecidableEq, Repr, Inhabited
 
-/-- Exact physical base address of a buffer when known (`gpu_addr > 0`, or placement `heapOffset`). -/
-def baseOf (r : BufRange) : Option Nat :=
-  if r.addr != 0 then some r.addr
-  else if r.heapType == 1 then some r.heapOff
+/-- Comparable physical base coordinates `(b1, b2)` for a pair of buffers on the same heap:
+both GPU virtual addresses when both are known (`addr != 0`), else both placement heap offsets
+when both have `heapType == 1`. Never compares a virtual address against a heap-relative offset. -/
+def pairBases? (r1 r2 : BufRange) : Option (Nat × Nat) :=
+  if r1.addr != 0 && r2.addr != 0 then some (r1.addr, r2.addr)
+  else if r1.heapType == 1 && r2.heapType == 1 then some (r1.heapOff, r2.heapOff)
   else none
 
 /-- Overlap between two distinct buffers sharing a heap. When `exact = true`, relative byte
@@ -62,26 +64,27 @@ def aliasOverlap (r1 r2 : BufRange) : Option AliasOverlap :=
   if r1.uid == r2.uid || r1.heapUid == 0 || r1.heapUid != r2.heapUid || r1.len == 0 || r2.len == 0 then
     none
   else
-    match baseOf r1, baseOf r2 with
-    | some b1, some b2 =>
+    match pairBases? r1 r2 with
+    | some (b1, b2) =>
       let lo := max b1 b2
       let hi := min (b1 + r1.len) (b2 + r2.len)
       if lo < hi then
         some ⟨r1.uid, r2.uid, r1.heapUid, true, lo - b1, lo - b2, hi - lo⟩
       else
         none
-    | _, _ =>
+    | none =>
       if r1.aliasable || r2.aliasable then
         some ⟨r1.uid, r2.uid, r1.heapUid, false, 0, 0, min r1.len r2.len⟩
       else
         none
 
 /-- **Exact overlap soundness**: when `aliasOverlap r1 r2 = some ov` with `ov.exact = true`,
-`ov.span > 0` and every `k < ov.span` addresses the exact same physical byte inside both buffers. -/
+`ov.span > 0` and every `k < ov.span` addresses the exact same physical byte inside both buffers
+(in a common coordinate frame: both GPU virtual addresses or both placement heap offsets). -/
 theorem aliasOverlap_exact_sound {r1 r2 : BufRange} {ov : AliasOverlap}
     (h : aliasOverlap r1 r2 = some ov) (hex : ov.exact = true) :
     ov.span > 0 ∧
-      ∃ b1 b2, baseOf r1 = some b1 ∧ baseOf r2 = some b2 ∧
+      ∃ b1 b2, pairBases? r1 r2 = some (b1, b2) ∧
         ∀ k, k < ov.span →
           b1 + (ov.offA + k) = b2 + (ov.offB + k) ∧
           ov.offA + k < r1.len ∧ ov.offB + k < r2.len := by
@@ -89,43 +92,35 @@ theorem aliasOverlap_exact_sound {r1 r2 : BufRange} {ov : AliasOverlap}
   split at h
   · cases h
   · dsimp only at h
-    cases hb1 : baseOf r1 with
+    cases hb : pairBases? r1 r2 with
     | none =>
-      rw [hb1] at h
+      rw [hb] at h
       dsimp only at h
       split at h
       · cases h; simp at hex
       · cases h
-    | some b1 =>
-      rw [hb1] at h
-      cases hb2 : baseOf r2 with
-      | none =>
-        rw [hb2] at h
-        dsimp only at h
-        split at h
-        · cases h; simp at hex
-        · cases h
-      | some b2 =>
-        rw [hb2] at h
-        dsimp only at h
-        split at h
-        · rename_i hlt
-          cases h
-          dsimp only
-          refine ⟨by omega, b1, b2, rfl, rfl, fun k hk => ?_⟩
-          refine ⟨?_, ?_, ?_⟩ <;> omega
-        · cases h
+    | some p =>
+      rcases p with ⟨b1, b2⟩
+      rw [hb] at h
+      dsimp only at h
+      split at h
+      · rename_i hlt
+        cases h
+        dsimp only
+        refine ⟨by omega, b1, b2, rfl, fun k hk => ?_⟩
+        refine ⟨?_, ?_, ?_⟩ <;> omega
+      · cases h
 
-/-- **Disjoint sub-allocations never alias**: two heap buffers with disjoint known physical ranges
-produce `none` (zero false positives). -/
+/-- **Disjoint sub-allocations never alias**: two heap buffers with disjoint known comparable
+physical ranges produce `none` (zero false positives). -/
 theorem aliasOverlap_disjoint_none {r1 r2 : BufRange} {b1 b2 : Nat}
-    (hb1 : baseOf r1 = some b1) (hb2 : baseOf r2 = some b2)
+    (hb : pairBases? r1 r2 = some (b1, b2))
     (hdisj : b1 + r1.len ≤ b2 ∨ b2 + r2.len ≤ b1) :
     aliasOverlap r1 r2 = none := by
   unfold aliasOverlap
   split
   · rfl
-  · rw [hb1, hb2]
+  · rw [hb]
     dsimp only
     split
     · rename_i hlt; omega

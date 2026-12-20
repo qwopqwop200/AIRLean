@@ -1297,12 +1297,14 @@ FILL_A, FILL_B = 0xA5, 0x5A
 FILL_MAX_PAD = 1 << 24          # extend a buffer by at most 16 MiB
 
 
-def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool) -> dict | None:
+def _fill_request(d: Dispatch, index: int, offset: int, nbytes: int, write: bool,
+                  *, line: int | None = None, rule: str = "") -> dict | None:
     """verdictcheck's `fill` request (Verdict.fill) for binding `index` of d, without runs."""
     b = d.buffer(index)
     if b is None:
         return None
     return {"op": "fill", "kind": "oob-write" if write else "oob-read", "kernel": d.kernel,
+            "line": line, "rule": rule,
             "write": write, "offset": offset, "nbytes": nbytes, "length": b.length,
             "binding_offset": b.offset, "alloc_length": b.alloc_length or 0, "exact": b.exact(),
             "sentinels": [FILL_A, FILL_B], "runs": []}
@@ -1316,7 +1318,7 @@ def fill_applies(d: Dispatch, index: int, offset: int, nbytes: int) -> bool:
 
 
 def neighbour_fill(d: Dispatch, index: int, offset: int, nbytes: int, write: bool,
-                   timeout_s: float = 60) -> dict | None:
+                   timeout_s: float = 60, *, line: int | None = None, rule: str = "") -> dict | None:
     """Whether the GPU accessed bytes [offset, offset + nbytes) after the start of binding
     `index` of d, which lie past the end of its MTLBuffer: {"observed": bool, ...}, or None when
     the check does not apply (the bytes are not past the end, the binding's bytes are not all
@@ -1325,7 +1327,7 @@ def neighbour_fill(d: Dispatch, index: int, offset: int, nbytes: int, write: boo
 
     from airlean.gpu.runner import run_on_gpu
     d = replay_view(d)[0]
-    req = _fill_request(d, index, offset, nbytes, write)
+    req = _fill_request(d, index, offset, nbytes, write, line=line, rule=rule)
     b = d.buffer(index)
     end = b.length if b is not None else 0      # first byte past the MTLBuffer, from the binding start
     if req is None or not verdict.decide("the neighbour fill", req)["applies"] \

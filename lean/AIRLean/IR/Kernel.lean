@@ -131,17 +131,6 @@ def rootsOk (lines : OMap FnLines) (m : Module) (kernel : String) : Bool :=
 def closed (lines : OMap FnLines) (m : Module) : Bool :=
   m.functions.all fun f => (fnRefs f).all fun n => !defines lines n || defined m n
 
-/-- `!{...}` text whose first `@` name is `kernel`, followed by `,` or `}` (the kernel's
-`!air.kernel` node). -/
-def namesFirst (rhs kernel : String) : Bool :=
-  rhs.startsWith "!{" &&
-    match (rhs.splitOn "@").drop 1 with
-    | rest :: _ =>
-      let plain := kernel.toList.all fun c => c.isAlphanum || "-_$.".toList.contains c
-      let q := if plain then kernel else "\"" ++ kernel ++ "\""
-      (rest.startsWith (q ++ ",") || rest.startsWith (q ++ "}"))
-    | [] => false
-
 /-- The global names in a metadata node's values, and the node references in it. -/
 partial def mdRefs : MD → List String × List Nat
   | .val v => (valueRefs v, [])
@@ -156,17 +145,26 @@ def build (t : Top) (lines : OMap FnLines) (kernel : String) : Except Err Module
   let get (r : Nat) : Except Err MD := do
     let some (txt, l) := t.mdRaw.get? r | throw ⟨0, s!"reference to undefined metadata !{r}"⟩
     mdNode txt l types
-  -- the kernel's node (the first numbered node naming it first), else every `!air.kernel` node
-  let knode := t.metadata.items.findSome? fun (key, rhs) =>
-    if digitsFrom key 1 && namesFirst rhs kernel then some (key.drop 1).toString.toNat! else none
+  -- the kernel's `!air.kernel` node (parsed tuple item 0 matching `@kernel`), else every `!air.kernel` node
+  let airKernels := (t.namedMd.get? "air.kernel").getD #[]
+  let plain := kernel.toList.all fun c => c.isAlphanum || "-_$.".toList.contains c
+  let mut knode : Option (Nat × MD) := none
+  for r in airKernels do
+    let some (txt, l) := t.mdRaw.get? r | continue
+    if plain && (txt.splitOn kernel).length == 1 then continue
+    if let .ok node := mdNode txt l types then
+      if let .tuple xs := node then
+        if let some (.val (.global kname _)) := (xs[0]? : Option MD) then
+          if kname == kernel then
+            knode := some (r, node)
+            break
   let krefs := match knode with
-    | some r => #[r]
-    | none => (t.namedMd.get? "air.kernel").getD #[]
+    | some (r, _) => #[r]
+    | none => airKernels
   -- the names the kernel's metadata refers to: its node, its argument list and the arguments'
   -- nodes, and its other nodes (`_load`)
   let mut todo : Array String := #[kernel]
-  if let some r := knode then
-    let node ← get r
+  if let some (_, node) := knode then
     todo := todo ++ (mdRefs node).1.toArray
     if let .tuple xs := node then
       if let some (.ref ar) := (xs[2]? : Option MD) then

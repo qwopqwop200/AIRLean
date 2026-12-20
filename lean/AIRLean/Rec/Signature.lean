@@ -200,17 +200,68 @@ def sigKey (t : SigTab) (o : Json) (d : Dispatch) : String × SigTab := Id.run d
     else pure .null
   let nats (a : Array Nat) : Json := .arr (a.map toJson)
   let byIdx {α} (f : α → Int) (xs : Array α) : List α := xs.toList.mergeSort fun a b => decide (f a ≤ f b)
-  let bytes := (byIdx (·.1) d.bytesArgs).map fun (i, b) => Json.arr #[toJson i, .str (hexBytes b)]
-  let bufs := (byIdx (·.index) d.buffers).map fun b =>
-    Json.arr #[toJson b.index, toJson b.length, toJson b.offset]
+  let optNatJson : Option Nat → Json | some n => toJson n | none => .null
+  let optIntJson : Option Int → Json | some n => toJson n | none => .null
+  let bytesEntries : Array (Int × ByteArray × Option Nat) :=
+    (List.range d.bytesArgs.size).toArray.map fun idx =>
+      let (i, b) := d.bytesArgs[idx]!
+      (i, b, (d.bytesArgStrides[idx]?).getD none)
+  let bytes := (byIdx (·.1) bytesEntries).map fun (i, b, st) =>
+    Json.arr #[toJson i, .str (hexBytes b), optNatJson st]
+  let sortedBufs := byIdx (·.index) d.buffers
+  let mut aliasMap : HashMap String Nat := {}
+  let aliasId (m : HashMap String Nat) (bid : String) : Option Nat × HashMap String Nat :=
+    if bid.isEmpty then (none, m)
+    else match m.get? bid with
+      | some n => (some n, m)
+      | none => (some m.size, m.insert bid m.size)
+  let mut bufs : Array Json := #[]
+  for b in sortedBufs do
+    let (aid, m') := aliasId aliasMap b.bufferId
+    aliasMap := m'
+    bufs := bufs.push (Json.arr #[
+      toJson b.index, toJson b.length, toJson b.offset,
+      optNatJson b.allocLength, optIntJson b.logicalLength, optNatJson aid])
   let nils := (d.nilBuffers.toList.mergeSort fun a b => decide (a ≤ b)).map toJson
-  let res := (sortStr (d.resources.toList.map fun b => (Json.arr #[toJson b.length, toJson b.offset]).compress)).eraseDups
-  let fix := sortStr (match field o "pointer_fixups" with
-    | .arr fs => fs.toList.map fun f =>
-      let idx := match field f "index" with | .null => toJson (-1 : Int) | v => v
-      (Json.arr #[field f "in", idx, field f "offset", field f "target_offset"]).compress
-    | _ => [])
-  let ext := (byIdx (·.index) d.buffers).filterMap fun b => b.extent.map fun (lo, hi) =>
+  let optNatLe (a b : Option Nat) : Bool := match a, b with
+    | none, _ => true
+    | some _, none => false
+    | some x, some y => decide (x ≤ y)
+  let optIntLe (a b : Option Int) : Bool := match a, b with
+    | none, _ => true
+    | some _, none => false
+    | some x, some y => decide (x ≤ y)
+  let resKeyLe (a b : Binding) : Bool :=
+    decide (a.length < b.length) || (a.length == b.length &&
+      (decide (a.offset < b.offset) || (a.offset == b.offset &&
+        ((a.allocLength != b.allocLength && optNatLe a.allocLength b.allocLength) ||
+          (a.allocLength == b.allocLength && optIntLe a.logicalLength b.logicalLength)))))
+  let sortedRes := d.resources.toList.mergeSort resKeyLe
+  let mut resEntries : List String := []
+  for r in sortedRes do
+    let (aid, m') := aliasId aliasMap r.bufferId
+    aliasMap := m'
+    resEntries := (Json.arr #[
+      toJson r.length, toJson r.offset, optNatJson r.allocLength,
+      optIntJson r.logicalLength, optNatJson aid]).compress :: resEntries
+  let res := sortStr resEntries
+  let mut fixEntries : List String := []
+  if let .arr fs := field o "pointer_fixups" then
+    for f in fs do
+      let fin := match field f "in" with | .str s => s | _ => ""
+      let fidx := match field f "index" with | .null => toJson (-1 : Int) | v => v
+      let bufStr := match field f "buffer" with | .str s => s | _ => ""
+      let (bufAid, m1) := aliasId aliasMap bufStr
+      aliasMap := m1
+      let tgtStr := match field f "target" with | .str s => s | _ => ""
+      let (tgtAid, m2) := aliasId aliasMap tgtStr
+      aliasMap := m2
+      let foff := match field f "offset" with | .null => toJson (0 : Int) | v => v
+      let ftoff := match field f "target_offset" with | .null => toJson (0 : Int) | v => v
+      fixEntries := (Json.arr #[
+        .str fin, fidx, optNatJson bufAid, foff, optNatJson tgtAid, ftoff]).compress :: fixEntries
+  let fix := sortStr fixEntries
+  let ext := sortedBufs.filterMap fun b => b.extent.map fun (lo, hi) =>
     Json.arr #[toJson b.index, .arr #[toJson lo, toJson hi], match b.extentSrc with
       | some s => .str s
       | none => .null]
@@ -219,7 +270,7 @@ def sigKey (t : SigTab) (o : Json) (d : Dispatch) : String × SigTab := Id.run d
     | _ => []
   let uns := sortStr ((pyWords d.origin).filter (·.endsWith "(unsupported)"))
   let key := Json.arr #[.str d.kernel, code, copts, linked, preloaded, .str d.dispatchKind, nats d.grid, nats d.tpt,
-    objD o "threadgroup_memory", .arr bytes.toArray, .arr bufs.toArray, .arr nils.toArray,
+    objD o "threadgroup_memory", .arr bytes.toArray, .arr bufs, .arr nils.toArray,
     .arr (res.map Json.str).toArray, .arr (fix.map Json.str).toArray, .arr ext.toArray,
     objD o "function_constants", .arr tex.toArray, ftables, .arr (uns.map Json.str).toArray]
   return (key.compress, t)

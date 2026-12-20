@@ -72,31 +72,106 @@ def casRes (i : Instr) : Option String :=
     if casCallee callee && i.ty == .float .float && plain r then some r else none
   | _, _ => none
 
+/-- Local name of a value, if it is a `.local`. -/
+def localName? : Value → Option String
+  | .local n _ => some n
+  | _ => none
+
+/-- Bit pattern of a float literal (including `zeroinitializer`). -/
+def floatBits? : Value → Option Nat
+  | .float _ b => some b
+  | .zero _ => some 0
+  | _ => none
+
+/-- Match two simple float values (`local` by name, or `float` literal by bit pattern). -/
+def sameFloatVal (a b : Value) : Bool :=
+  match a, b with
+  | .local n1 _, .local n2 _ => n1 == n2
+  | _, _ =>
+    match floatBits? a, floatBits? b with
+    | some b1, some b2 => b1 == b2
+    | _, _ => false
+
+/-- The `expected*` pointer local name of a float CAS call (`args[1]`). -/
+def casExpPtr (i : Instr) : Option String :=
+  match i.op with
+  | .call _ _ (_ :: ep :: _) _ => localName? ep
+  | _ => none
+
 /-- The value of `n` in an association list, the latest binding first. -/
 def look {α : Type} (l : List (String × α)) (n : String) : Option α :=
   (l.find? (·.1 == n)).map (·.2)
 
-/-- The line of the CAS whose result `v` is. -/
-def casLine (cas : List (String × Nat)) : Value → Option Nat
-  | .local n _ => look cas n
-  | _ => none
+/-- Metadata recorded for one float CAS call result: its line, optional `expected*` pointer local
+name, and optional float value last stored into that pointer before the CAS. -/
+structure CasInfo where
+  line : Nat
+  expPtr : Option String
+  expVal : Option Value
+  deriving Repr
+
+/-- Does `other` match the expected value of a CAS producing `c`?
+Never a self-comparison (`other` = `%c`, e.g. `fcmp une %r, %r` / `isnan`). When a float value
+stored into `expected*` before the CAS is known, `other` must match that value or be loaded from
+`expected*`; otherwise `other` must be a distinct local register (excluding unrelated constants
+such as `fcmp oeq %r, 1.0`). -/
+def matchesExpected (loadedFrom : List (String × String)) (c : String) (info : CasInfo)
+    (other : Value) : Bool :=
+  match other with
+  | .local m _ =>
+    if m == c then false
+    else
+      match info.expVal with
+      | some ev =>
+        sameFloatVal other ev ||
+          match info.expPtr, look loadedFrom m with
+          | some ep, some lp => ep == lp
+          | _, _ => false
+      | none => true
+  | _ =>
+    match info.expVal with
+    | some ev => sameFloatVal other ev
+    | none => false
 
 structure St where
-  /-- CAS results: name, line. -/
-  cas : List (String × Nat) := []
+  /-- Last value stored into each pointer local name. -/
+  stored : List (String × Value) := []
+  /-- Pointer local name each float `load` read from. -/
+  loadedFrom : List (String × String) := []
+  /-- CAS results: name, metadata. -/
+  cas : List (String × CasInfo) := []
   /-- Equality tests of a CAS result: name, (line, predicate, CAS line). -/
   fc : List (String × (Nat × FCmp × Nat)) := []
   /-- The findings, the latest first. -/
   out : List CasFinding := []
 
+/-- If `v` is a CAS result whose expected operand matches `other`, return the CAS line. -/
+def casMatch (s : St) (v other : Value) : Option Nat :=
+  match v with
+  | .local n _ =>
+    match look s.cas n with
+    | some info => if matchesExpected s.loadedFrom n info other then some info.line else none
+    | none => none
+  | _ => none
+
+/-- Track stores into and float loads from pointer locals (never alters `cas`, `fc`, or `out`). -/
+def trackMem (s : St) (i : Instr) : St :=
+  match i.op, i.res with
+  | .store v (.local p _) _, _ => { s with stored := (p, v) :: s.stored }
+  | .load (.float .float) (.local p _) _, some r => { s with loadedFrom := (r, p) :: s.loadedFrom }
+  | _, _ => s
+
 def step (fn : String) (s : St) (i : Instr) : St :=
   match casRes i with
-  | some r => { s with cas := (r, i.line) :: s.cas }
+  | some r =>
+    let ep := casExpPtr i
+    let ev := ep.bind (look s.stored)
+    { s with cas := (r, ⟨i.line, ep, ev⟩) :: s.cas }
   | none =>
     match i.op, i.res with
     | .fcmp p a b, some r =>
       if eqPred p && Dump.valTy a == .float .float && plain r then
-        match (casLine s.cas a).orElse fun _ => casLine s.cas b with
+        match (casMatch s a b).orElse fun _ => casMatch s b a with
         | some cl => { s with fc := (r, (i.line, p, cl)) :: s.fc }
         | none => s
       else s
@@ -104,7 +179,7 @@ def step (fn : String) (s : St) (i : Instr) : St :=
       match look s.fc n with
       | some (l, p, cl) => { s with out := ⟨fn, l, p, cl⟩ :: s.out }
       | none => s
-    | _, _ => s
+    | _, _ => trackMem s i
 
 /-- The instructions of a function in text order. -/
 def instrs (f : Function) : List Instr := f.blocks.toList.flatMap (·.instrs.toList)
@@ -123,15 +198,17 @@ def Holds (xs : List Instr) (x : CasFinding) : Prop :=
   ∃ r a b c, (∃ i ∈ xs, i.line = x.line ∧ i.res = some r ∧ i.op = .fcmp x.pred a b) ∧
     (∃ j ∈ xs, ∃ ty t e, j.op = .condbr (.local r ty) t e) ∧
     (∃ k ∈ xs, k.line = x.cmpxchgLine ∧ casRes k = some c) ∧
-    ((∃ ty, a = .local c ty) ∨ (∃ ty, b = .local c ty))
+    ((∃ ty, a = .local c ty ∧ localName? b ≠ some c) ∨
+     (∃ ty, b = .local c ty ∧ localName? a ≠ some c))
 
 /-- The invariant of the scan over `xs`. -/
 def Inv (fn : String) (xs : List Instr) (s : St) : Prop :=
-  (∀ e ∈ s.cas, ∃ k ∈ xs, k.line = e.2 ∧ casRes k = some e.1) ∧
+  (∀ e ∈ s.cas, ∃ k ∈ xs, k.line = e.2.line ∧ casRes k = some e.1) ∧
   (∀ e ∈ s.fc, eqPred e.2.2.1 = true ∧ ∃ a b c,
       (∃ i ∈ xs, i.line = e.2.1 ∧ i.res = some e.1 ∧ i.op = .fcmp e.2.2.1 a b) ∧
       (∃ k ∈ xs, k.line = e.2.2.2 ∧ casRes k = some c) ∧
-      ((∃ ty, a = .local c ty) ∨ (∃ ty, b = .local c ty))) ∧
+      ((∃ ty, a = .local c ty ∧ localName? b ≠ some c) ∨
+       (∃ ty, b = .local c ty ∧ localName? a ≠ some c))) ∧
   (∀ x ∈ s.out, x.function = fn ∧ Holds xs x)
 
 theorem look_mem {α : Type} {l : List (String × α)} {n : String} {v : α}
@@ -147,11 +224,38 @@ theorem look_mem {α : Type} {l : List (String × α)} {n : String} {v : α}
     subst h hp
     exact hm
 
-theorem casLine_mem {cas : List (String × Nat)} {v : Value} {l : Nat} (h : casLine cas v = some l) :
-    ∃ c ty, v = .local c ty ∧ (c, l) ∈ cas := by
+theorem matchesExpected_ne_self {lf : List (String × String)} {c : String} {info : CasInfo}
+    {other : Value} (h : matchesExpected lf c info other = true) :
+    localName? other ≠ some c := by
+  cases other with
+  | «local» m ty =>
+    intro heq
+    simp only [localName?, Option.some.injEq] at heq
+    subst heq
+    simp [matchesExpected] at h
+  | _ => simp [localName?]
+
+theorem casMatch_mem {s : St} {v other : Value} {l : Nat} (h : casMatch s v other = some l) :
+    ∃ c ty info, v = .local c ty ∧ (c, info) ∈ s.cas ∧ info.line = l ∧
+      localName? other ≠ some c := by
   cases v with
-  | «local» n ty => exact ⟨n, ty, rfl, look_mem h⟩
-  | _ => simp [casLine] at h
+  | «local» n ty =>
+    unfold casMatch at h
+    cases hl : look s.cas n with
+    | none => simp [hl] at h
+    | some info =>
+      simp only [hl] at h
+      cases hm : matchesExpected s.loadedFrom n info other with
+      | false => simp [hm] at h
+      | true =>
+        simp only [hm, ↓reduceIte, Option.some.injEq] at h
+        exact ⟨n, ty, info, rfl, look_mem hl, h, matchesExpected_ne_self hm⟩
+  | _ => simp [casMatch] at h
+
+theorem trackMem_inv {fn : String} {xs : List Instr} {s : St} {i : Instr}
+    (h : Inv fn xs s) : Inv fn xs (trackMem s i) := by
+  unfold trackMem
+  split <;> exact h
 
 theorem Inv.mono {fn : String} {xs ys : List Instr} {s : St} (h : Inv fn xs s)
     (sub : ∀ i ∈ xs, i ∈ ys) : Inv fn ys s := by
@@ -188,20 +292,20 @@ theorem step_inv {fn : String} {xs : List Instr} {s : St} {i : Instr} (h : Inv f
           simp only [List.mem_cons] at he
           rcases he with rfl | he
           · refine ⟨hcond.1.1, a, b, ?_⟩
-            cases ha : casLine s.cas a with
+            cases ha : casMatch s a b with
             | some l =>
               rw [ha] at hcl
               simp only [Option.orElse_some, Option.some.injEq] at hcl
               subst hcl
-              obtain ⟨c, ty, rfl, hm⟩ := casLine_mem ha
-              obtain ⟨k, hk, hk'⟩ := h1 _ hm
-              exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hk'⟩, Or.inl ⟨ty, rfl⟩⟩
+              obtain ⟨c, ty, info, rfl, hm, hline, hne⟩ := casMatch_mem ha
+              obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
+              exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, Or.inl ⟨ty, rfl, hne⟩⟩
             | none =>
               rw [ha] at hcl
               simp only [Option.orElse_none] at hcl
-              obtain ⟨c, ty, rfl, hm⟩ := casLine_mem hcl
-              obtain ⟨k, hk, hk'⟩ := h1 _ hm
-              exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hk'⟩, Or.inr ⟨ty, rfl⟩⟩
+              obtain ⟨c, ty, info, rfl, hm, hline, hne⟩ := casMatch_mem hcl
+              obtain ⟨k, hk, hkl, hkc⟩ := h1 _ hm
+              exact ⟨c, ⟨i, hi, rfl, hres, hop⟩, ⟨k, hk, hkl.trans hline, hkc⟩, Or.inr ⟨ty, rfl, hne⟩⟩
           · exact h2 e he
         · exact ⟨h1, h2, h3⟩
       · exact ⟨h1, h2, h3⟩
@@ -215,7 +319,7 @@ theorem step_inv {fn : String} {xs : List Instr} {s : St} {i : Instr} (h : Inv f
           exact ⟨rfl, hp, n, a, b, c, hfc, ⟨i, hi, ty, t, e, hop⟩, hk, hab⟩
         · exact h3 x hx
       · exact ⟨h1, h2, h3⟩
-    · exact ⟨h1, h2, h3⟩
+    · exact trackMem_inv ⟨h1, h2, h3⟩
 
 theorem foldl_inv {fn : String} {xs : List Instr} :
     ∀ (ys : List Instr) (s : St), (∀ i ∈ ys, i ∈ xs) → Inv fn xs s →

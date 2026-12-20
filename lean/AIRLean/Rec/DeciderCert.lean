@@ -245,7 +245,8 @@ private def apiRows (j : Json) (k : String) : Except String (List Json) :=
   | v => return (← v.getArr?).toList
 
 private def apiHowOf : String → AIRLean.ApiRules.How
-  | "free" => .free | "volatile" => .volatile | "empty" => .empty | _ => .other
+  | "free" => .free | "allocator_reset" => .allocatorReset | "volatile" => .volatile
+  | "empty" => .empty | _ => .other
 
 private def parseApiTrace (j : Json) : Except String AIRLean.ApiRules.Trace := do
   let cbs ← (← apiRows j "cbs").mapM fun r => do
@@ -931,24 +932,25 @@ def checkObservedWithSeal (finding payload : Json) : Outcome × Option AIRLean.V
           let res := checkObserved finding payload
           let seal? := if res.1 == .verified then
               some { decider := "verdictcheck", source := sealSrc, kind := sealKind,
-                     tier := AIRLean.Verdict.Seal.CONFIRMED, kernel := reqK }
+                     tier := AIRLean.Verdict.Seal.CONFIRMED, kernel := reqK,
+                     rule := if sealSrc == "op-cpu-check" then "fuzz" else "" }
             else none
           (res, seal?)
   | "build-fail" =>
-    let reqName := strOf req "name"
+    let reqK := let k := strOf req "kernel"; if k.isEmpty then strOf req "name" else k
     if !src.isEmpty && src != "build-fail" then
       ((.cannotCheck, s!"build-fail certificate has incompatible finding.source '{src}'"), none)
     else if !kind.isEmpty && kind != "kernel-build-failed" then
       ((.cannotCheck, s!"build-fail certificate has incompatible finding.kind '{kind}'"), none)
     else if tier != AIRLean.Verdict.Seal.DEFINITE then
       ((.cannotCheck, s!"build-fail certificate tier must be definite, not '{tier}'"), none)
-    else if !reqName.isEmpty && !fKern.isEmpty && fKern != reqName then
-      ((.cannotCheck, s!"build-fail certificate finding.kernel '{fKern}' differs from request.name '{reqName}'"), none)
+    else if !reqK.isEmpty && !fKern.isEmpty && fKern != reqK then
+      ((.cannotCheck, s!"build-fail certificate finding.kernel '{fKern}' differs from request.kernel '{reqK}'"), none)
     else
       let res := checkObserved finding payload
       let seal? := if res.1 == .verified then
           some { decider := "verdictcheck", source := "build-fail", kind := "kernel-build-failed",
-                 tier := AIRLean.Verdict.Seal.DEFINITE, kernel := reqName }
+                 tier := AIRLean.Verdict.Seal.DEFINITE, kernel := reqK }
         else none
       (res, seal?)
   | "kernel-identity" =>
@@ -1075,8 +1077,19 @@ private def checkHazardWithSeal (finding payload : Json) :
     else
       let res := checkHazard finding payload
       let seal? := if res.1 == .verified then
+          let rule := match (do
+              let r := payload.getObjValD "row"
+              let tpt ← (← (← r.getArrVal? 0).getArr?).toList.mapM Json.getNat?
+              let maxTotal ← natAt r 1
+              let grid ← boolAt r 2
+              let stat ← natAt r 3
+              let dyn ← match ← r.getArrVal? 4 with | .null => pure none | v => some <$> v.getNat?
+              pure ({ tpt, maxTotal, grid, static := stat, dynamic := dyn } : AIRLean.HazardRules.Launch)
+              : Except String _) with
+            | .ok l => if l.threadsTier == .definite then "launch-threads" else "launch-tg-memory"
+            | .error _ => "launch-threads"
           some { decider := "hazardcheck", source := "hazard-launch", kind := "launch-limit",
-                 tier := AIRLean.Verdict.Seal.DEFINITE }
+                 tier := AIRLean.Verdict.Seal.DEFINITE, rule }
         else none
       (res, seal?)
   | "unwritten" =>
@@ -1088,7 +1101,7 @@ private def checkHazardWithSeal (finding payload : Json) :
       let res := checkHazard finding payload
       let seal? := if res.1 == .verified then
           some { decider := "hazardcheck", source := "hazard-unwritten", kind := "unwritten-read",
-                 tier := AIRLean.Verdict.Seal.DEFINITE }
+                 tier := AIRLean.Verdict.Seal.DEFINITE, rule := "unwritten-read" }
         else none
       (res, seal?)
   | "gpu_error" =>
@@ -1098,7 +1111,7 @@ private def checkHazardWithSeal (finding payload : Json) :
       let res := checkHazard finding payload
       let seal? := if res.1 == .verified then
           some { decider := "hazardcheck", source := "hazard-gpu-error", kind := "gpu-error",
-                 tier := AIRLean.Verdict.Seal.CONFIRMED }
+                 tier := AIRLean.Verdict.Seal.CONFIRMED, rule := "gpu-error" }
         else none
       (res, seal?)
   | "host" =>
@@ -1110,7 +1123,7 @@ private def checkHazardWithSeal (finding payload : Json) :
       let res := checkHazard finding payload
       let seal? := if res.1 == .verified then
           some { decider := "hazardcheck", source := "hazard-host", kind := "host-race",
-                 tier := AIRLean.Verdict.Seal.DEFINITE }
+                 tier := AIRLean.Verdict.Seal.DEFINITE, rule := "host-race" }
         else none
       (res, seal?)
   | "race" =>
@@ -1125,8 +1138,16 @@ private def checkHazardWithSeal (finding payload : Json) :
         if tier == AIRLean.Verdict.Seal.CONFIRMED && !isConf then
           ((.refuted, "hazardcheck evaluated race to DEFINITE, not CONFIRMED"), none)
         else
+          let hasRaw : Bool :=
+            let wsJson := ((payload.getObjValD "row").getArrVal? 3).toOption.getD .null
+            match wsJson.getArr? with
+            | .ok ws => ws.any fun w => match parseHzByte w with
+              | .ok b => b.backs == some .raw
+              | .error _ => false
+            | .error _ => false
+          let rule := if hasRaw then "dispatch-race" else "dispatch-race-war-waw"
           (res, some { decider := "hazardcheck", source := "hazard", kind := "dispatch-race",
-                       tier := sealTier })
+                       tier := sealTier, rule })
   | other => ((.cannotCheck, s!"unknown hazardcheck certificate kind '{other}'"), none)
 
 private def checkOverflowPureWithSeal (airBytes : ByteArray) (cert finding payload : Json) :

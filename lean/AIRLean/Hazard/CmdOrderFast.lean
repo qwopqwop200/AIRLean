@@ -105,11 +105,13 @@ end Tables
 
 /-- The times `hostTimes` lists, by command buffer (`index`). -/
 def hostList (t : Trace) : List (Nat × Nat) :=
+  let cbs := table t.cbs
   let sigs := group (t.signals.map fun g => (g.ev, g))
   let qsigs := group (t.qSignals.map fun g => (g.ev, g))
   let cbsQ := group (t.cbs.filterMap fun p => if p.2.q == 0 then none else some (p.2.q, p))
   t.cbs.filterMap (fun p => p.2.host.map (p.1, ·)) ++
     (t.hostEv.flatMap fun h => ((sigs.getD h.ev []).filter fun g =>
+      ((cbs[g.cb]?).any fun ci => ci.commit.any (· < h.n)) &&
       decide (g.v ≤ h.v) && decide (g.n < h.n)).map fun g => (g.cb, h.n)) ++
     (t.hostEv.flatMap fun h => ((qsigs.getD h.ev []).filter fun g =>
       decide (g.v ≤ h.v) && decide (g.n < h.n)).flatMap fun g =>
@@ -376,7 +378,9 @@ def m4OrdF (tm : HashMap Nat (List Nat)) (F B : HashSet Node) (a b : Op) : Bool 
     m4Direct t a b ||
     (let smax := stepMax B.toList
      (t.encs.map Prod.fst).any fun em =>
-       em != b.enc && m4Out t a em && (B.contains (.enc em) || hopF ix tm smax em b)) ||
+       em != b.enc &&
+         ((m4Out t a em && B.contains (.enc em)) ||
+          (m4OutHop t a em && hopF ix tm smax em b))) ||
     (t.encs.map Prod.fst).any fun em =>
       em != a.enc && F.contains (.enc em) && m4In t em b)
 
@@ -551,11 +555,13 @@ theorem hostList_mem {c x : Nat} (h : x ∈ hostTimes t c) : (c, x) ∈ hostList
         exact List.mem_filterMap.mpr ⟨(c, ci), hci, by simp [hh]⟩
   · simp only [List.mem_map, List.mem_filter, Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true,
       beq_iff_eq, decide_eq_true_eq] at h
-    obtain ⟨hv, ⟨hm, ⟨g, hg, ⟨⟨hgc, hge⟩, hgv⟩, hgn⟩ | ⟨g, hg, hq⟩⟩, rfl⟩ := h
+    obtain ⟨hv, ⟨hm, ⟨g, hg, ⟨⟨⟨⟨hgc, hcm⟩, hge⟩, hgv⟩, hgn⟩⟩ | ⟨g, hg, hq⟩⟩, rfl⟩ := h
     · apply List.mem_append_left; apply List.mem_append_right
       refine List.mem_flatMap.mpr ⟨hv, hm, List.mem_map.mpr ⟨g, List.mem_filter.mpr ⟨?_, ?_⟩, ?_⟩⟩
       · rw [mem_group, ← hge]; exact List.mem_map.mpr ⟨g, hg, rfl⟩
-      · simp [hgv, hgn]
+      · simp only [Bool.and_eq_true, decide_eq_true_eq]
+        rw [table_get, hgc]
+        exact ⟨⟨hcm, hgv⟩, hgn⟩
       · rw [hgc]
     · apply List.mem_append_right
       cases hc : t.cb c with
@@ -1202,11 +1208,11 @@ theorem m4OrdF_of {bv : Bool} {tm : Nat → List Nat} {tm' : HashMap Nat (List N
   unfold m4OrdF
   simp only [hc, Bool.and_eq_true, bne_iff_ne, Bool.true_and, Bool.or_eq_true, List.any_eq_true]
   refine ⟨hne, ?_⟩
-  rcases hbody with hd | ⟨em, hem, hneb, hout, hr | ⟨i, hi, hcb, hh, hhm, hcase⟩⟩ |
+  rcases hbody with hd | ⟨em, hem, hneb, ⟨hout, hr⟩ | ⟨hout, ⟨i, hi, hcb, hh, hhm, hcase⟩⟩⟩ |
       ⟨em, hem, hnea, ⟨z, _, hz, hze⟩, hin⟩
   · exact Or.inl (Or.inl hd)
-  · exact Or.inl (Or.inr ⟨em, hem, ⟨hneb, hout⟩, Or.inl (hB _ hr)⟩)
-  · refine Or.inl (Or.inr ⟨em, hem, ⟨hneb, hout⟩, Or.inr ?_⟩)
+  · exact Or.inl (Or.inr ⟨em, hem, hneb, Or.inl ⟨hout, hB _ hr⟩⟩)
+  · refine Or.inl (Or.inr ⟨em, hem, hneb, Or.inr ⟨hout, ?_⟩⟩)
     have hie : t.enc em = some i := by simpa using hi
     unfold hopF
     rw [index_enc, hie]

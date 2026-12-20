@@ -25,17 +25,17 @@ def F(kind, tier, source=None, origin="", thread=None, other=None, **det):
                    other_thread=other, dispatch_origin=origin, details=det)
 
 
-def LAUNCH(grid, ran, launched):
+def LAUNCH(grid, ran, launched, *, rule="grid-axis-wrap"):
     """A grid-axis-wrap finding of a dispatchThreadgroups launch of 64-thread threadgroups."""
     f = F("launch-limit", DEFINITE, "launch", grid=grid, tpt=[64, 1, 1], threadgroups_executed=ran,
-          threadgroups_launched=launched)
+          threadgroups_launched=launched, rule=rule)
     f.details["kind"] = "threadgroups"
     return f
 
 
 GPU_TG = dict(replay={"status": "ok", "ref_stable": True, "differs": 3, "runs": 64})
 RACE = dict(relation="concurrent-encoder", directions=["RAW"], bytes=[[0, 4]], op_a="dispatch", seq_a=1,
-            op_b="dispatch", seq_b=2)
+            op_b="dispatch", seq_b=2, rule="dispatch-race")
 T1, T2 = ((0, 0, 0), (0, 0, 0)), ((0, 0, 0), (1, 0, 0))
 
 # (rule, forged finding without the evidence, the same finding with it)
@@ -64,6 +64,9 @@ CASES = [
      F("float-cas-compare", DEFINITE, "lint", predicate="oeq", cmpxchg_line=9)),
     ("launch: grid over 2^32-1",
      LAUNCH([4, 1, 1], 1, 4), LAUNCH([(1 << 26) + 3, 1, 1], 3, (1 << 26) + 3)),
+    ("launch: requires rule grid-axis-wrap",
+     LAUNCH([(1 << 26) + 3, 1, 1], 3, (1 << 26) + 3, rule=None),
+     LAUNCH([(1 << 26) + 3, 1, 1], 3, (1 << 26) + 3)),
     ("tensor-op: execution scope differs from the launch",
      F("launch-limit", DEFINITE, "tensor-op", scope_simdgroups=4, launch_simdgroups=4),
      F("launch-limit", DEFINITE, "tensor-op", scope_simdgroups=4, launch_simdgroups=2)),
@@ -71,16 +74,27 @@ CASES = [
      F("oob-read", DEFINITE, "tensor-op", alloc="buffer(1)", offset=12, size=16, bytes=4),
      F("oob-read", DEFINITE, "tensor-op", alloc="buffer(1)", offset=16, size=16, bytes=4)),
     ("hazard-launch: threads per threadgroup",
-     F("launch-limit", DEFINITE, "hazard-launch", what="threads-per-threadgroup", tpt=[1024, 1, 1], max_threads=0),
-     F("launch-limit", DEFINITE, "hazard-launch", what="threads-per-threadgroup", tpt=[512, 2, 2], max_threads=0)),
+     F("launch-limit", DEFINITE, "hazard-launch", what="threads-per-threadgroup", tpt=[1024, 1, 1],
+       max_threads=0, rule="launch-threads"),
+     F("launch-limit", DEFINITE, "hazard-launch", what="threads-per-threadgroup", tpt=[512, 2, 2],
+       max_threads=0, rule="launch-threads")),
     ("hazard-launch: pipeline limit, CONFIRMED by replay",
      F("launch-limit", CONFIRMED, "hazard-launch", what="threads-per-threadgroup", tpt=[512, 1, 1],
-       max_threads=256, replay_skipped=None),
+       max_threads=256, replay_skipped=None, rule="launch-threads"),
      F("launch-limit", CONFIRMED, "hazard-launch", what="threads-per-threadgroup", tpt=[512, 1, 1],
-       max_threads=256, replay_skipped=True)),
+       max_threads=256, replay_skipped=True, rule="launch-threads")),
     ("hazard-launch: threadgroup memory over 64 KiB",
-     F("launch-limit", DEFINITE, "hazard-launch", what="threadgroup-memory", static=0, dynamic=65536),
-     F("launch-limit", DEFINITE, "hazard-launch", what="threadgroup-memory", static=16, dynamic=65536)),
+     F("launch-limit", DEFINITE, "hazard-launch", what="threadgroup-memory", static=0, dynamic=65536,
+       rule="launch-tg-memory"),
+     F("launch-limit", DEFINITE, "hazard-launch", what="threadgroup-memory", static=16, dynamic=65536,
+       rule="launch-tg-memory")),
+    ("hazard-launch: requires concrete rule",
+     F("launch-limit", DEFINITE, "hazard-launch", what="threads-per-threadgroup", tpt=[512, 2, 2], max_threads=0),
+     F("launch-limit", DEFINITE, "hazard-launch", what="threads-per-threadgroup", tpt=[512, 2, 2],
+       max_threads=0, rule="launch-threads")),
+    ("hazard: requires concrete rule",
+     F("dispatch-race", DEFINITE, "hazard", **{k: v for k, v in RACE.items() if k != "rule"}),
+     F("dispatch-race", DEFINITE, "hazard", **RACE)),
     ("hazard: relation observed unordered",
      F("dispatch-race", DEFINITE, "hazard", **dict(RACE, relation="cross-encoder")),
      F("dispatch-race", DEFINITE, "hazard", **RACE)),
@@ -370,7 +384,7 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
     launch = LAUNCH([(1 << 26) + 3, 1, 1], 3, (1 << 26) + 3)
     launch.details["rule"] = "grid-axis-wrap"
     measured = [
-        F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck"),
+        F("dispatch-race", DEFINITE, "hazard", **RACE, lean="hazardcheck"),
         launch,
         F("gpu-interp-mismatch", CONFIRMED, "diffexec", rule="format-signature", inputs_exact=True,
           signatures=["half-bits-in-bfloat"]),
@@ -399,10 +413,10 @@ def test_untested_hardware_caps_measured_rules_only(monkeypatch, tmp_path):
     assert [f.tier for f in measured] == want_tiers
 
     # Different OS build or chip on the same family/macOS minor caps MEASURED rules.
-    diff_build = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
+    diff_build = [F("dispatch-race", DEFINITE, "hazard", **RACE, lean="hazardcheck")]
     cap_untested(diff_build, build=(fam, macos, f"{os_build}X", chip))
     assert diff_build[0].tier == SUSPECT and diff_build[0].details["untested_hardware"] is True
-    diff_chip = [F("dispatch-race", DEFINITE, "hazard", rule="dispatch-race", **RACE, lean="hazardcheck")]
+    diff_chip = [F("dispatch-race", DEFINITE, "hazard", **RACE, lean="hazardcheck")]
     cap_untested(diff_chip, build=(fam, macos, os_build, f"{chip} Ultra"))
     assert diff_chip[0].tier == SUSPECT and diff_chip[0].details["untested_hardware"] is True
 

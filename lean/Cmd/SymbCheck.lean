@@ -259,8 +259,9 @@ def build (q : Json) : E (Prog × Array Nat) := do
       | .str path => IO.FS.readBinFile path
       | _ => pure .empty
     let known ← (← arr a "known").mapM fun r => do
-      let r ← liftExcept r.getArr?
-      pure ((← liftExcept (r[0]!.getNat?)), (← liftExcept (r[1]!.getNat?)))
+      match ← liftExcept r.getArr? with
+      | #[lo, hi] => pure (← liftExcept lo.getNat?, ← liftExcept hi.getNat?)
+      | _ => throw "known range must be [lo, hi]"
     allocs := allocs.insert (← nat a "id") { size := ← nat a "size", data, known }
   let gs ← liftExcept ((← fld q "globals").getObj?)
   let gv (n : String) : Option Val :=
@@ -289,8 +290,13 @@ def build (q : Json) : E (Prog × Array Nat) := do
     let ty := L.resolve params[i]!.ty
     let v ← match args[i]?, ty with
       | some (.str nm), _ => liftExcept ((ctx.builtin nm ty).mapError fun _ => s!"builtin {nm}")
-      | some (.num n), .ptr _ as => pure (.ptr as (Ptr.ofAddr (UInt64.ofNat n.mantissa.toNat)))
-      | some (.num n), .int w => pure (.int w (UInt64.ofNat n.mantissa.toNat &&& mask w))
+      | some (.num n), .ptr _ as => do
+        if n.exponent != 0 || n.mantissa < 0 || n.mantissa ≥ (2 : Int) ^ 64 then
+          throw s!"invalid pointer argument {n}"
+        pure (.ptr as (Ptr.ofAddr (UInt64.ofNat n.mantissa.toNat)))
+      | some (.num n), .int w => do
+        if n.exponent != 0 then throw s!"non-integer argument {n}"
+        pure (.int w (AIRLean.Sem.Float.intBits w n.mantissa))
       | _, _ => liftExcept ((Eval.build mod Eval.zeroLeaf 32 ty).mapError fun _ => "argument")
     vs := vs.push v
   let t ← liftExcept ((Eval.start prog ctx kfi vs).mapError fun _ => "start")
@@ -334,9 +340,17 @@ partial def airLoop (o : Opts) (stdin stdout : IO.FS.Stream) : IO Unit := do
 def main (args : List String) : IO UInt32 := do
   let sysroot ← IO.getEnv "LEAN_SYSROOT"
   let rec opts : List String → Opts → Bool → Except String (Opts × Bool)
-    | "--cadical" :: p :: r, o, air => opts r { o with cadical := p } air
-    | "--timeout" :: t :: r, o, air => opts r { o with timeout := t.toNat?.getD o.timeout } air
-    | "--conflicts" :: n :: r, o, air => opts r { o with conflicts := n.toNat? } air
+    | "--cadical" :: p :: r, o, air =>
+      if p.isEmpty || p.startsWith "--" then .error "missing value for --cadical"
+      else opts r { o with cadical := p } air
+    | "--timeout" :: t :: r, o, air =>
+      match t.toNat? with
+      | some n => opts r { o with timeout := n } air
+      | none => .error s!"invalid --timeout: {t}"
+    | "--conflicts" :: n :: r, o, air =>
+      match n.toNat? with
+      | some c => opts r { o with conflicts := some c } air
+      | none => .error s!"invalid --conflicts: {n}"
     | "--plain" :: r, o, air => opts r { o with plain := true } air
     | "--no-trim" :: r, o, air => opts r { o with trim := false } air
     | "--air" :: r, o, _ => opts r o true

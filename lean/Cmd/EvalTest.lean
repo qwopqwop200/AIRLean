@@ -420,7 +420,7 @@ def main (args : List String) : IO UInt32 := do
     match n.toNat? with
     | some nVal => bench nVal; return 0
     | none => IO.eprintln s!"usage: evaltest bench N (bad N: {n})"; return 2
-  | _ =>
+  | [] =>
     let all := cases ++ [("resume", resumeCase, s!"barrier simd=false prio={hi 0 81} at 81; " ++
         s!"simd air.simd_sum.s.i32 #[true] prio={hi 0 82} at 82; ret 42"),
       ("trace", traceCase, "#[4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 4, 5, 6, 8]")]
@@ -432,5 +432,8 @@ def main (args : List String) : IO UInt32 := do
         bad := bad + 1
     IO.println s!"passed {all.length - bad} failed {bad}"
     return if bad == 0 then 0 else 1
+  | _ =>
+    IO.eprintln "usage: evaltest [bench N]"
+    return 2
 
 end AIRLean.Cmd.EvalTest

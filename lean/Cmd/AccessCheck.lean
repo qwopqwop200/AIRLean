@@ -27,12 +27,21 @@ def kindOf : String → Except String Kind
   | "l" => pure .l
   | k => throw s!"unknown access kind {k}"
 
-def hexDigit (c : Char) : Nat :=
-  if c.isDigit then c.toNat - '0'.toNat else c.toLower.toNat - 'a'.toNat + 10
+def hexDigit? (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
 
-/-- Byte `i` of a hex string (0 past its end). -/
-def hexByte (s : Array Char) (i : Nat) : Nat :=
-  16 * hexDigit (s.getD (2 * i) '0') + hexDigit (s.getD (2 * i + 1) '0')
+def parseHexBytes (s : String) : Except String (Array Nat) :=
+  let rec go : List Char → Array Nat → Except String (Array Nat)
+    | [], acc => pure acc
+    | [c], _ => throw s!"odd-length hex string: {s} (trailing '{c}')"
+    | c1 :: c2 :: rest, acc =>
+      match hexDigit? c1, hexDigit? c2 with
+      | some hi, some lo => go rest (acc.push (16 * hi + lo))
+      | _, _ => throw s!"invalid hex character in: {s}"
+  go s.toList #[]
 
 def nat (s : String) : Except String Nat :=
   match s.toNat? with
@@ -44,9 +53,17 @@ abbrev Tables := Std.HashMap IKey (Array Acc) × Std.HashMap DKey (Array Acc)
 def parseLine (line : String) : Except String Line := do
   let [tg, ep, space, uid, off, n, k, hex, th] := line.trimAsciiEnd.toString.splitOn " "
     | throw s!"malformed line: {line.trimAsciiEnd}"
-  let hex := hex.toList.toArray
+  let kind ← kindOf k
+  let valFn ← match kind, hex with
+    | .w, _ =>
+      let bytes ← parseHexBytes hex
+      pure fun i => bytes.getD i 0
+    | _, "-" => pure fun _ => 0
+    | _, _ =>
+      let bytes ← parseHexBytes hex
+      pure fun i => bytes.getD i 0
   return { tg := ← nat tg, ep := ← nat ep, space := ← nat space, store := ← nat uid,
-           off := ← nat off, size := ← nat n, kind := ← kindOf k, val := hexByte hex, th := ← nat th }
+           off := ← nat off, size := ← nat n, kind, val := valFn, th := ← nat th }
 
 /-- Add one table line. The maps are separate arguments so that each is held once and updated
 in place (a projection of a borrowed pair would copy them at every update). -/

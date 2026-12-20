@@ -187,11 +187,13 @@ def run (L : Layout) (cmd : String) (args : List String) : Except String String 
         let st ← num
         let b ← unhex (← tok)
         windows := windows.push (o, b, st.toUInt8)
-      let ext ← match (← tok).splitOn "," with
-        | [a, b] => match a.toNat?, b.toNat? with
-          | some lo, some hi => pure (some (lo, hi))
-          | _, _ => throw "bad extent"
-        | _ => pure none
+      let extTok ← tok
+      let ext ← if extTok == "-" then pure none
+        else match extTok.splitOn "," with
+          | [a, b] => match a.toNat?, b.toNat? with
+            | some lo, some hi => pure (some (lo, hi))
+            | _, _ => throw "bad extent"
+          | _ => throw "bad extent"
       pure ({ size, page, seed, typeName := if tn == "-" then "" else tn, typeSize := ts,
               fill := if fill == "-" then "" else fill, gen, windows, ext : Sparse.Spec }, k) : P _).run' args
     pure s!"ok {hex (Sparse.pageData sp k)} {hex (Sparse.pageState sp k)}"

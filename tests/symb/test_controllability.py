@@ -200,7 +200,9 @@ def test_candidate_probes_order_low_bytes_first_and_label_oob_caches_probes(monk
             ]
         return res
 
+    from airlean.lean import covcheck
     monkeypatch.setattr(leanstageb, "run_dispatch", fake_run)
+    monkeypatch.setattr(covcheck, "data_dep_buffers", lambda _items: {})
     rep = SimpleNamespace(dispatch=d, ll="fake.ll")
     controllability.label_oob([f1, f2], [d], [rep])
 

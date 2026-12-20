@@ -157,7 +157,9 @@ def test_diffexec_merge_keeps_the_findings_it_had(monkeypatch):
     from airlean.dispatch import DEFINITE, SUSPECT, Finding
 
     def lim(tier, what, **det):
-        return Finding("launch-limit", tier, "k", what, details=dict(source="hazard-launch", what=what, **det))
+        rule = "launch-threads" if what == "threads-per-threadgroup" else "launch-tg-memory"
+        return Finding("launch-limit", tier, "k", what,
+                       details=dict(source="hazard-launch", what=what, rule=rule, **det))
     had = [lim(DEFINITE, "threads-per-threadgroup", tpt=[2048, 1, 1], seq=1),
            lim(DEFINITE, "threads-per-threadgroup", tpt=[4096, 1, 1], seq=2),
            lim(SUSPECT, "threadgroup-memory", seq=3)]

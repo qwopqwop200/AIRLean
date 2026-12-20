@@ -137,10 +137,13 @@ def parseTrace (j : Json) : Except String (Trace × (Op → Nat → Bool)) := do
   let natD0 (r : Json) (i : Nat) : Except String Nat :=
     match r.getArrVal? i with | .ok v => v.getNat? | .error _ => pure 0
   let opStage (r : Json) : Except String Nat :=
-    match r.getArrVal? 4 with
-    | .ok (.num _) => (r.getArrVal? 4).bind Json.getNat?
-    | .ok (.bool b) => pure (if b then stageDispatch else stageBlit)
-    | _ => pure stageDispatch
+    match r.getArrVal? 8 with
+    | .ok (.num _) => (r.getArrVal? 8).bind Json.getNat?
+    | _ =>
+      match r.getArrVal? 4 with
+      | .ok (.num _) => (r.getArrVal? 4).bind Json.getNat?
+      | .ok (.bool b) => pure (if b then stageDispatch else stageBlit)
+      | _ => pure stageDispatch
   let t : Trace := {
     cbs := ← rows j "cbs" fun r => do
       pure (← natAt r 0, ⟨← natAt r 1, ← optAt r 2, ← optAt r 3, ← optAt r 4, ← optAt r 5, ← boolD r 6⟩)
@@ -491,33 +494,50 @@ def withEvents (j : Json) :
 
 def sealAnswer (req out : Json) : IO Unit := do
   let reqKernel := (req.getObjValAs? String "kernel").toOption.getD ""
-  let emit (source kind tier : String) (kernel : String := reqKernel) : IO Unit :=
+  let emit (source kind tier rule : String) (kernel : String := reqKernel) : IO Unit :=
     if AIRLean.Verdict.Seal.isStrong tier then
       AIRLean.Verdict.Seal.appendRecord
-        { decider := "hazardcheck", source, kind, tier, kernel }
+        { decider := "hazardcheck", source, kind, tier, kernel, rule }
     else pure ()
-  for r in (out.getObjValD "race").getArr?.toOption.getD #[] do
-    if let .ok (.str t) := r.getArrVal? 2 then emit "hazard" "dispatch-race" t
-  for r in (out.getObjValD "alias_race").getArr?.toOption.getD #[] do
-    if let .ok (.str t) := r.getArrVal? 2 then emit "hazard" "dispatch-race" t
+  let raceRule (wsJson : Json) : String :=
+    let hasRaw : Bool := match wsJson with
+      | .arr ws => ws.any fun w => match byteOf w with
+        | .ok b => b.backs == some .raw
+        | .error _ => false
+      | _ => false
+    if hasRaw then "dispatch-race" else "dispatch-race-war-waw"
+  let raceReqs := (req.getObjValD "race").getArr?.toOption.getD #[]
+  let raceOuts := (out.getObjValD "race").getArr?.toOption.getD #[]
+  for i in [0:min raceReqs.size raceOuts.size] do
+    if let .ok (.str t) := raceOuts[i]!.getArrVal? 2 then
+      emit "hazard" "dispatch-race" t (raceRule ((raceReqs[i]!.getArrVal? 3).toOption.getD .null))
+  let araceReqs := (req.getObjValD "alias_race").getArr?.toOption.getD #[]
+  let araceOuts := (out.getObjValD "alias_race").getArr?.toOption.getD #[]
+  for i in [0:min araceReqs.size araceOuts.size] do
+    if let .ok (.str t) := araceOuts[i]!.getArrVal? 2 then
+      emit "hazard" "dispatch-race" t (raceRule ((araceReqs[i]!.getArrVal? 7).toOption.getD .null))
   for r in (out.getObjValD "launch").getArr?.toOption.getD #[] do
-    if let .ok (.str t) := r.getArrVal? 0 then emit "hazard-launch" "launch-limit" t
-    if let .ok (.str t) := r.getArrVal? 1 then emit "hazard-launch" "launch-limit" t
+    if let .ok (.str t) := r.getArrVal? 0 then emit "hazard-launch" "launch-limit" t "launch-threads"
+    if let .ok (.str t) := r.getArrVal? 1 then emit "hazard-launch" "launch-limit" t "launch-tg-memory"
   for r in (out.getObjValD "gpu_error").getArr?.toOption.getD #[] do
-    if let .str t := r then emit "hazard-gpu-error" "gpu-error" t
+    if let .str t := r then emit "hazard-gpu-error" "gpu-error" t "gpu-error"
   for r in (out.getObjValD "host").getArr?.toOption.getD #[] do
-    if let .str t := r then emit "hazard-host" "host-race" t
+    if let .str t := r then emit "hazard-host" "host-race" t "host-race"
   for r in (out.getObjValD "unwritten").getArr?.toOption.getD #[] do
-    if let .str t := r then emit "hazard-unwritten" "unwritten-read" t
+    if let .str t := r then emit "hazard-unwritten" "unwritten-read" t "unwritten-read"
   for r in (out.getObjValD "unwritten_read").getArr?.toOption.getD #[] do
     if (r.getObjValAs? Bool "drop").toOption != some true then
-      if let .ok t := r.getObjValAs? String "tier" then emit "hazard-unwritten" "unwritten-read" t
+      if let .ok t := r.getObjValAs? String "tier" then emit "hazard-unwritten" "unwritten-read" t "unwritten-read"
   let creqs := (req.getObjValD "confirm").getArr?.toOption.getD #[]
   let cans := (out.getObjValD "confirm").getArr?.toOption.getD #[]
   for i in [0:min creqs.size cans.size] do
     match creqs[i]!.getArrVal? 0, cans[i]! with
-    | .ok (.str "race"), .str t => emit "hazard" "dispatch-race" t
-    | .ok (.str "launch"), .arr #[.str t, _] => emit "hazard-launch" "launch-limit" t
+    | .ok (.str "race"), .str t =>
+      let rule := match creqs[i]!.getArrVal? 5 with
+        | .ok (.str r) => if r == "dispatch-race" || r == "dispatch-race-war-waw" then r else "dispatch-race"
+        | _ => "dispatch-race"
+      emit "hazard" "dispatch-race" t rule
+    | .ok (.str "launch"), .arr #[.str t, _] => emit "hazard-launch" "launch-limit" t "launch-threads"
     | _, _ => pure ()
 
 partial def loop (c : AIRLean.HazardBindRead.Cache) (h : IO.FS.Stream) (o : IO.FS.Stream) : IO Unit := do

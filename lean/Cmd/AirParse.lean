@@ -137,7 +137,7 @@ def main (args : List String) : IO UInt32 := do
     repeat
       let line ← stdin.getLine
       if line.isEmpty then break
-      let line := (line.dropEndWhile (· == '\n')).toString
+      let line := (line.dropEndWhile fun c => c == '\n' || c == '\r').toString
       if line.isEmpty then continue
       out.putStrLn (← jsonLine line)
       out.flush
@@ -146,17 +146,21 @@ def main (args : List String) : IO UInt32 := do
   let rt := args.contains "--roundtrip"
   let doPrint := args.contains "--print"
   let doWf := args.contains "--wf"
+  let kernel := args.contains "--kernel"
   let stdin ← IO.getStdin
   let out ← IO.getStdout
   repeat
     let line ← stdin.getLine
     if line.isEmpty then break
-    let path := (line.dropEndWhile (· == '\n')).toString
+    let path := (line.dropEndWhile fun c => c == '\n' || c == '\r').toString
     if path.isEmpty then continue
     let r ← try
-        match path.splitOn "\t", args.contains "--kernel" with
-        | [file, k], true => pure (Kernel.parseKernel (← IO.FS.readBinFile file) k)
-        | _, _ => pure (Parse.parseModule (← IO.FS.readBinFile path))
+        if kernel then
+          match path.splitOn "\t" with
+          | [file, k] => pure (Kernel.parseKernel (← IO.FS.readBinFile file) k)
+          | _ => pure (.error ⟨0, "expected PATH<TAB>KERNEL with --kernel"⟩)
+        else
+          pure (Parse.parseModule (← IO.FS.readBinFile path))
       catch e => pure (.error ⟨0, s!"cannot read: {e}"⟩)
     if doPrint then
       match r with

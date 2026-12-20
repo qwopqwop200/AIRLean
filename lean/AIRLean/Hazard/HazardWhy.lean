@@ -309,8 +309,8 @@ def hostWhy (x : Trap) : Option HostWhy :=
   else if x.dispatch = false then some .blit
   else if ¬ (x.status = some 2 ∨ x.status = some 3) then some .status
   else if (∃ g ∈ t.signals, g.cb = x.cb) ∨ (∃ w ∈ t.waits, w.cb = x.cb) ∨
-      (∃ ci ∈ (t.cb x.cb).toList, ci.q ≠ 0 ∧
-        ((∃ g ∈ t.qSignals, g.q = ci.q) ∨ (∃ w ∈ t.qWaits, w.q = ci.q))) then some .ownEvent
+      ((∃ g ∈ t.qSignals, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ g.q = 0 ∨ g.q = ci.q) ∨
+       (∃ w ∈ t.qWaits, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ w.q = 0 ∨ w.q = ci.q)) then some .ownEvent
   else if EventSync t x.cb then some .aheadEvent
   else if t.mlx ≠ [] then some .mlx
   else if cx.efault = true then some .efault
@@ -326,8 +326,8 @@ def HostWhy.Holds (x : Trap) : HostWhy → Prop
   | .blit => x.dispatch = false
   | .status => ¬ (x.status = some 2 ∨ x.status = some 3)
   | .ownEvent => (∃ g ∈ t.signals, g.cb = x.cb) ∨ (∃ w ∈ t.waits, w.cb = x.cb) ∨
-      (∃ ci ∈ (t.cb x.cb).toList, ci.q ≠ 0 ∧
-        ((∃ g ∈ t.qSignals, g.q = ci.q) ∨ (∃ w ∈ t.qWaits, w.q = ci.q)))
+      ((∃ g ∈ t.qSignals, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ g.q = 0 ∨ g.q = ci.q) ∨
+       (∃ w ∈ t.qWaits, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ w.q = 0 ∨ w.q = ci.q))
   | .aheadEvent => ∃ w ∈ t.waits, w.cb ≠ x.cb ∧ ∃ kx ∈ (queuedOf t w.cb).toList,
       ∃ k ∈ (queuedOf t x.cb).toList, kx < k ∧
         ∀ c ∈ (t.cb w.cb).toList, ∀ ci ∈ (t.cb x.cb).toList, c.q = 0 ∨ ci.q = 0 ∨ c.q = ci.q
@@ -357,8 +357,8 @@ theorem hostWhy_holds {x : Trap} {w : HostWhy} (h : hostWhy t cx x = some w) :
   · rw [ite_eq_left h3] at h; cases h; exact h3
   rw [ite_eq_right h3] at h
   by_cases h4 : (∃ g ∈ t.signals, g.cb = x.cb) ∨ (∃ w ∈ t.waits, w.cb = x.cb) ∨
-      (∃ ci ∈ (t.cb x.cb).toList, ci.q ≠ 0 ∧
-        ((∃ g ∈ t.qSignals, g.q = ci.q) ∨ (∃ w ∈ t.qWaits, w.q = ci.q)))
+      ((∃ g ∈ t.qSignals, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ g.q = 0 ∨ g.q = ci.q) ∨
+       (∃ w ∈ t.qWaits, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ w.q = 0 ∨ w.q = ci.q))
   · rw [ite_eq_left h4] at h; cases h; exact h4
   rw [ite_eq_right h4] at h
   by_cases h5 : EventSync t x.cb
@@ -412,8 +412,8 @@ theorem hostWhy_some {x : Trap} (h : hostTier t cx x = .suspect) (hx : x.hit = 1
   · rw [ite_eq_left h3]; rfl
   rw [ite_eq_right h3]
   by_cases h4 : (∃ g ∈ t.signals, g.cb = x.cb) ∨ (∃ w ∈ t.waits, w.cb = x.cb) ∨
-      (∃ ci ∈ (t.cb x.cb).toList, ci.q ≠ 0 ∧
-        ((∃ g ∈ t.qSignals, g.q = ci.q) ∨ (∃ w ∈ t.qWaits, w.q = ci.q)))
+      ((∃ g ∈ t.qSignals, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ g.q = 0 ∨ g.q = ci.q) ∨
+       (∃ w ∈ t.qWaits, ∀ ci ∈ (t.cb x.cb).toList, ci.q = 0 ∨ w.q = 0 ∨ w.q = ci.q))
   · rw [ite_eq_left h4]; rfl
   rw [ite_eq_right h4]
   by_cases h5 : EventSync t x.cb
