@@ -155,9 +155,14 @@ def _lean_built():
     """Every Lean executable AIRLean runs is built from the current sources for the session
     (airlean.lean.exe.EXES, `lake build`, about 0.2 s when they are); a failed build fails every
     test, naming why. Without `lake` nothing is built: a test that reaches a decider fails with
-    the decider's ToolError."""
+    the decider's ToolError (unless prebuilt SHA-256-stamped binaries were provided)."""
     from airlean.lean import exe as leanexe
-    if leanexe.lake() is None or os.environ.get("AIRLEAN_MUTANT_TARGET"):
+    if os.environ.get("AIRLEAN_MUTANT_TARGET"):
+        return
+    if not leanexe.stale(leanexe.PROD_BIN):
+        leanexe.ensure_shims(leanexe.BIN, leanexe._PROD_TOOLS)
+        return
+    if leanexe.lake() is None:
         return
     r = _locked_lean_build(tuple(leanexe.EXES), timeout=3600)
     assert r.returncode == 0, f"lake build of the Lean executables failed: {r.stdout[-2000:]}{r.stderr[-2000:]}"
@@ -166,12 +171,15 @@ def _lean_built():
 def lean_bin(*targets: str) -> Path:
     """The folder of the Lean executables (airlean.lean.exe.BIN), after `lake build` of those of
     `targets` the session has not built (`_lean_built` builds airlean.lean.exe.EXES). A failed
-    build, or no `lake`, fails the test."""
+    build, or no `lake` for an unbuilt target, fails the test."""
     from airlean.lean import exe as leanexe
     rest = tuple(t for t in targets if t not in leanexe.EXES)
-    if rest:
-        r = _locked_lean_build(rest, timeout=1800)
+    need = tuple(t for t in rest if leanexe.stale(t))
+    if need:
+        r = _locked_lean_build(need, timeout=1800)
         assert r.returncode == 0, r.stdout[-2000:] + r.stderr[-2000:]
+    elif rest:
+        leanexe.ensure_shims(leanexe.BIN, rest)
     return leanexe.BIN
 
 

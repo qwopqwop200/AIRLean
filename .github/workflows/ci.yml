@@ -14,16 +14,106 @@ concurrency:
   cancel-in-progress: true
 
 # Hosted macOS runners expose a paravirtual Metal device, not an Apple GPU: GPU-marked tests
-# stay off CI (AIRLEAN_NO_GPU=1) and run on a real Mac. Public repositories allow 5 concurrent
-# macOS jobs, so static checks/recorder/fuzzer and the 2x2 Python/shard test matrix run in
-# parallel (~6-8 min wall-clock instead of ~33 min serial).
+# stay off CI (AIRLEAN_NO_GPU=1) and run on a real Mac.
+#
+# Speed architecture:
+# - `lean-macos` builds ONLY `airlean-bin` and `airlean-test` ONCE on macOS (skipping the 60+
+#   proof-only modules that executables never import) under a single content-hashed `.lake/build`
+#   cache, SHA-256-stamps both binaries, and uploads a compact `lean-macos-bins` artifact.
+# - `lean-audit` builds the full `AIRLean` proof library and runs `AxiomAudit.lean` on fast
+#   4-core `ubuntu-latest` (in parallel with `lean-macos`, sharing the content-hashed Linux cache
+#   with `.github/workflows/lean.yml` and using zero macOS runner slots).
+# - All 5 macOS jobs (`checks` + the 2x2 Python/shard test matrix) run in parallel without
+#   rebuilding Lean (`checks` and `core-symb` skip elan entirely; `lean-sem` restores the exact
+#   read-only `lean-bins-macos` cache for `lake env lean --run` / `test_leanexe`).
 jobs:
+  lean-macos:
+    name: Build Lean binaries (macOS)
+    runs-on: macos-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Lean toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+      - name: Cache macOS Lean executable build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Build and SHA-256 stamp airlean-bin + airlean-test
+        env:
+          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
+        run: |
+          (cd lean && lake build airlean-bin airlean-test)
+          PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.stamp_prebuilt()'
+          mkdir -p _lean_bins
+          cp -p lean/.lake/build/bin/airlean-bin lean/.lake/build/bin/airlean-test \
+                lean/.lake/build/bin/airlean-bin.airlean lean/.lake/build/bin/airlean-test.airlean _lean_bins/
+          cp "$(cd lean && elan which cadical)" _lean_bins/cadical
+          chmod 755 _lean_bins/airlean-bin _lean_bins/airlean-test _lean_bins/cadical
+          tar -cf lean-macos-bins.tar -C _lean_bins .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: lean-macos-bins
+          path: lean-macos-bins.tar
+          compression-level: 1
+          retention-days: 1
+
+  lean-audit:
+    name: Lean axiom audit (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Forbidden Lean constructs
+        run: python3 scripts/lean_forbidden.py lean
+      - name: Install Lean toolchain
+        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
+        with:
+          lake-package-directory: lean
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-mathlib-cache: false
+          use-github-cache: false
+      - name: Cache Linux Lean proof build
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-full-linux-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Build AIRLean proofs and run AxiomAudit
+        working-directory: lean
+        run: |
+          lake build AIRLean
+          lake env lean AxiomAudit.lean
+
   checks:
     name: Checks, recorder & fuzzer (no GPU)
+    needs: [lean-macos, lean-audit]
     runs-on: macos-latest
     timeout-minutes: 90
     env:
       AIRLEAN_NO_GPU: "1"
+      AIRLEAN_PREBUILT_LEAN: "1"
+      AIRLEAN_SKIP_AXIOM_AUDIT: "1"
+      AIRLEAN_CADICAL: ${{ github.workspace }}/lean/.lake/build/bin/cadical
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -40,22 +130,23 @@ jobs:
             echo "- Xcode: $(xcodebuild -version | tr '\n' ' ')"
             echo "- Metal: $(xcrun -sdk macosx metal --version 2>&1 | head -n 1)"
           } | tee -a "$GITHUB_STEP_SUMMARY"
-      - name: Lean executables
-        uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        env:
-          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
+      - name: Download prebuilt Lean binaries
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
         with:
-          lake-package-directory: lean
-          auto-config: false
-          build: true
-          test: false
-          lint: false
-          use-mathlib-cache: false
+          name: lean-macos-bins
+          path: .
+      - name: Unpack Lean binaries and shims
+        run: |
+          mkdir -p lean/.lake/build/bin
+          tar -xf lean-macos-bins.tar -C lean/.lake/build/bin
+          rm -f lean-macos-bins.tar
+          PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.ensure_shims()'
       - name: Pre-flight checks & recorder sanitizers
-        # ruff, uv.lock, lean_forbidden, AxiomAudit, prepublish_audit, ASan/UBSan/TSan + clang --analyze
+        # ruff, uv.lock, lean_forbidden, prepublish_audit, arch_lint, ASan/UBSan/TSan + clang --analyze
+        # (Lean AxiomAudit already verified in parallel by `lean-audit` on ubuntu-latest.)
         run: scripts/preflight.sh --only checks,recorder
       - name: Fuzzer FP guards (mlx + torch, CPU, 0 skips)
-        # Reuses the Lean executables built above on the same macOS runner.
+        # Reuses the prebuilt Lean executables unpacked above.
         run: |
           uv venv -q --python 3.12 .venv-fuzz
           uv pip install -q --python .venv-fuzz/bin/python -e ".[test]" mlx torch
@@ -72,10 +163,12 @@ jobs:
 
   tests:
     name: Tests (py${{ matrix.python }}, ${{ matrix.shard.name }})
+    needs: [lean-macos]
     runs-on: macos-latest
     timeout-minutes: 90
     env:
       AIRLEAN_NO_GPU: "1"
+      AIRLEAN_PREBUILT_LEAN: "1"
     strategy:
       fail-fast: false
       matrix:
@@ -95,16 +188,45 @@ jobs:
       - name: Metal toolchain
         # Xcode 26+ ships the Metal compiler separately; pre-flight fails without it.
         run: xcrun -sdk macosx metal --version || xcodebuild -downloadComponent MetalToolchain
-      - name: Lean executables
+      - name: Download prebuilt Lean binaries (core-symb)
+        if: matrix.shard.name != 'lean-sem'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          name: lean-macos-bins
+          path: .
+      - name: Unpack Lean binaries and shims (core-symb)
+        if: matrix.shard.name != 'lean-sem'
+        run: |
+          mkdir -p lean/.lake/build/bin
+          tar -xf lean-macos-bins.tar -C lean/.lake/build/bin
+          rm -f lean-macos-bins.tar
+          PYTHONPATH=. python3 -c 'from airlean.lean import exe; exe.ensure_shims()'
+          echo "AIRLEAN_CADICAL=$PWD/lean/.lake/build/bin/cadical" >> "$GITHUB_ENV"
+      - name: Install Lean toolchain (lean-sem)
+        if: matrix.shard.name == 'lean-sem'
         uses: leanprover/lean-action@ba3fdfe5c4476c925da13bf11a005ddb47e47aee  # v1.7.1
-        env:
-          LEAN_NUM_THREADS: "2"   # avoid OOM on 7 GB free macOS hosted runners
         with:
           lake-package-directory: lean
           auto-config: false
-          build: true
+          build: false
           test: false
           lint: false
           use-mathlib-cache: false
+          use-github-cache: false
+      - name: Restore macOS Lean executable build cache (lean-sem)
+        id: lean-cache
+        if: matrix.shard.name == 'lean-sem'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: lean/.lake/build
+          key: lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-${{ hashFiles('lean/**/*.lean') }}
+          restore-keys: |
+            lean-bins-macos-${{ runner.arch }}-${{ hashFiles('lean/lean-toolchain', 'lean/lakefile.toml', 'lean/lake-manifest.json') }}-
+      - name: Ensure Lean binaries (cache fallback)
+        if: matrix.shard.name == 'lean-sem' && steps.lean-cache.outputs.cache-hit != 'true'
+        working-directory: lean
+        env:
+          LEAN_NUM_THREADS: "2"
+        run: lake build airlean-bin airlean-test
       - name: Pre-flight fast suite
         run: scripts/preflight.sh --only tests --py "${{ matrix.python }}" --paths "${{ matrix.shard.paths }}"
