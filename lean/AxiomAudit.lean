@@ -750,7 +750,7 @@ end AxiomAudit
   AIRLean.Prove.selOf_ok
   AIRLean.Prove.scatterStore_ok
   AIRLean.Prove.ex_scatter
-  AIRLean.Prove.wcond_fold_ok
+  AIRLean.Prove.cond_fold_ok
   AIRLean.Prove.raceCheck_ok
   AIRLean.Prove.priv_alloc_ok
   AIRLean.Prove.priv_free_fold_ok
@@ -789,7 +789,7 @@ end AxiomAudit
   AIRLean.Prove.fireCollGroups_ok
   AIRLean.Prove.runSubRound_sim
   AIRLean.Prove.runEpochLoop_sim
-  AIRLean.Prove.crossRace_disjoint
+  AIRLean.Prove.crossRaceCheck_disjoint
   AIRLean.Prove.runFp_frame
   AIRLean.Prove.runFp_access_bound
   AIRLean.Prove.order_exec_det
@@ -840,3 +840,12 @@ end AxiomAudit
   AIRLean.Bounds.sdpa_weight_rel
   AIRLean.Bounds.sdpaChain_sound
   AIRLean.Bounds.sdpaBound_sound
+  AIRLean.Prove.GroupLink.go_matLoad
+  AIRLean.Prove.GroupLink.go_matStore
+  AIRLean.Prove.gatherReads_ok
+  AIRLean.Prove.fp_addM_ok
+  AIRLean.Prove.symMmaAll_ok
+  AIRLean.Prove.ex_matLoad
+  AIRLean.Prove.ex_matStore
+  AIRLean.Prove.proveEquiv_sound
+  AIRLean.Prove.proveEquiv_sound_sliced

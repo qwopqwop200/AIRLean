@@ -396,6 +396,22 @@ theorem Opq.eval_lt (o : Opq) (hw : o.width ≤ 64) {x y z : UInt64}
     simp only [Opq.eval, Opq.width, Group.fpick]
     repeat (first | dsimp only | split | exact qnan_lt k | exact hx | exact hy)
   | fflush k => exact flush_lt k hx
+  | mmaFma32 ftz =>
+    simp only [Opq.eval, Opq.width, Group.fmaF32]
+    split
+    · have hfin : ∀ a b c : UInt64, (Group.fma32Fin a b c ftz).toNat < 2 ^ FKind.bits .float := by
+        intro a b c
+        unfold Group.fma32Fin
+        dsimp only
+        split
+        · exact Nat.lt_of_le_of_lt (uint64_land_le_right _ 0x80000000) (by decide)
+        · exact UInt32.toNat_lt _
+      split
+      · exact flush_lt .float (hfin _ _ _)
+      · exact hfin _ _ _
+    · exact fma_lt .float ftz hz
+  | mmaCvtF32 k => exact cvtR_lt k .float (roundE_lt .float) x
+  | mmaCvtBf => exact cvtR_lt .float .bfloat roundBf_lt x
 
 private theorem u64_arg_lt (V : Nat → PBV) (a : Arg) {w : Nat} (hw : w ≤ 64) :
     (UInt64.ofNat (a.val V w).toNat).toNat < 2 ^ w := by

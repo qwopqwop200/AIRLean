@@ -1,4 +1,5 @@
 import AIRLean.Prove.Goal
+import AIRLean.Prove.Equiv
 import AIRLean.Prove.Prune
 import AIRLean.Rec.Sha256
 import AIRLean.Symb.DivFact
@@ -56,6 +57,8 @@ structure Opts where
   only : List String := []
   fcs : List String := []
   cacheDir : Option String := none
+  equiv : Option String := none
+  kernel2 : Option String := none
 
 def hexNibble (c : Char) : Option Nat :=
   if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
@@ -368,7 +371,8 @@ def solveOneSlice (o : Opts) (nodes : Array Node) (g : Arg) : IO SliceOut := do
     return .unknown why (t1 - t0)
 
 /-- Solve the selected slice indices `idxs` in parallel batches of `max 1 o.jobs` using `IO.asTask`. -/
-def solveSliceIndices (o : Opts) (s : Sym) (idxs : Array Nat) : IO (Array (Nat × SliceOut)) := do
+def solveSliceIndicesRaw (o : Opts) (nodes : Array Node) (goals : Array Arg) (idxs : Array Nat) :
+    IO (Array (Nat × SliceOut)) := do
   let n := idxs.size
   let batch := max 1 o.jobs
   let mut outs : Array (Nat × SliceOut) := Array.mkEmpty n
@@ -378,8 +382,8 @@ def solveSliceIndices (o : Opts) (s : Sym) (idxs : Array Nat) : IO (Array (Nat �
     let mut tasks : Array (Nat × Task (Except IO.Error SliceOut)) := Array.mkEmpty (hi - i)
     for j in [i:hi] do
       let k := idxs[j]!
-      let g := s.sliceGoals[k]!
-      tasks := tasks.push (k, ← IO.asTask (solveOneSlice o s.dag.nodes g))
+      let g := goals[k]!
+      tasks := tasks.push (k, ← IO.asTask (solveOneSlice o nodes g))
     let mut stop := false
     for (k, t) in tasks do
       let r ← match t.get with
@@ -393,11 +397,17 @@ def solveSliceIndices (o : Opts) (s : Sym) (idxs : Array Nat) : IO (Array (Nat �
     i := hi
   pure outs
 
-def sliceLabel (s : Sym) (k : Nat) : String :=
-  s.sliceLabels.getD k s!"slice[{k}]"
+def solveSliceIndices (o : Opts) (s : Sym) (idxs : Array Nat) : IO (Array (Nat × SliceOut)) :=
+  solveSliceIndicesRaw o s.dag.nodes s.sliceGoals idxs
 
-def sliceDetailJson (s : Sym) (k : Nat) (out : SliceOut) : Json :=
-  let lbl := sliceLabel s k
+def sliceLabelRaw (labels : Array String) (k : Nat) : String :=
+  labels.getD k s!"slice[{k}]"
+
+def sliceLabel (s : Sym) (k : Nat) : String :=
+  sliceLabelRaw s.sliceLabels k
+
+def sliceDetailJsonRaw (labels : Array String) (k : Nat) (out : SliceOut) : Json :=
+  let lbl := sliceLabelRaw labels k
   match out with
   | .constTrue ms =>
     Json.mkObj [("index", (k : Json)), ("label", Json.str lbl), ("status", Json.str "trivial"),
@@ -412,17 +422,23 @@ def sliceDetailJson (s : Sym) (k : Nat) (out : SliceOut) : Json :=
     Json.mkObj [("index", (k : Json)), ("label", Json.str lbl), ("status", Json.str "unknown"),
       ("reason", Json.str why), ("ms", (ms : Json)), ("cached", Json.bool false), ("clauses", (0 : Json))]
 
+def sliceDetailJson (s : Sym) (k : Nat) (out : SliceOut) : Json :=
+  sliceDetailJsonRaw s.sliceLabels k out
+
 def containsSubstr (s pat : String) : Bool :=
   (s.splitOn pat).length > 1
 
-def matchOnly (o : Opts) (s : Sym) : Array Nat := Id.run do
+def matchOnlyRaw (o : Opts) (nGoals : Nat) (labels : Array String) : Array Nat := Id.run do
   let mut idxs : Array Nat := #[]
-  for k in [0:s.sliceGoals.size] do
-    let lbl := sliceLabel s k
+  for k in [0:nGoals] do
+    let lbl := sliceLabelRaw labels k
     let kStr := toString k
     if o.only.any fun pat => !pat.isEmpty && (pat == kStr || containsSubstr lbl pat) then
       idxs := idxs.push k
   idxs
+
+def matchOnly (o : Opts) (s : Sym) : Array Nat :=
+  matchOnlyRaw o s.sliceGoals.size s.sliceLabels
 
 def modelCheck (c : Ctx) (s : Sym) (old : Array Nat) (env : Nat → Nat)
     (base : List (String × Json)) (times : List (String × Json) → Json) : M Json := do
@@ -436,9 +452,9 @@ def modelCheck (c : Ctx) (s : Sym) (old : Array Nat) (env : Nat → Nat)
 
 /-- Check whether `¬requires` is valid (meaning the `require` preconditions are unsatisfiable and
 the proof is vacuous). Called only when no concrete sample passed `requires`. -/
-def checkVacuous (o : Opts) (s : Sym) : IO (Option Bool) := do
-  if s.reqs.isEmpty then return some false
-  let (d1, pre) := s.dag.all s.reqs.toList
+def checkVacuousRaw (o : Opts) (dag : Dag) (reqs : Array Arg) : IO (Option Bool) := do
+  if reqs.isEmpty then return some false
+  let (d1, pre) := dag.all reqs.toList
   let (d2, negPre) := d1.not1 pre
   let (pv, _) := prune d2.nodes negPre
   unless pv.wf do return none
@@ -449,15 +465,322 @@ def checkVacuous (o : Opts) (s : Sym) : IO (Option Bool) := do
   | .model .. => return some false
   | .unknown .. => return none
 
-def vacuityFields (o : Opts) (s : Sym) (samplesPassedReq : Nat) : IO (List (String × Json)) := do
-  if s.reqs.isEmpty || samplesPassedReq > 0 then
+def vacuityFieldsRaw (o : Opts) (dag : Dag) (reqs : Array Arg) (samplesPassedReq : Nat) :
+    IO (List (String × Json)) := do
+  if reqs.isEmpty || samplesPassedReq > 0 then
     return [("vacuous", Json.bool false)]
-  match ← checkVacuous o s with
+  match ← checkVacuousRaw o dag reqs with
   | some true =>
     return [("vacuous", Json.bool true),
       ("warning", Json.str "precondition (requires) is unsatisfiable; proof is vacuous")]
   | some false => return [("vacuous", Json.bool false)]
   | none => return []
+
+def vacuityFields (o : Opts) (s : Sym) (samplesPassedReq : Nat) : IO (List (String × Json)) :=
+  vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+
+/-! ## Equivalence mode (`--equiv`) -/
+
+def certifiedEquiv (s : EquivSym) (proof : ByteArray) : Bool :=
+  match proofSteps proof with
+  | some steps => proveEquivOKSym s steps
+  | none => false
+
+def checkSymConcrete (c : Ctx) (m0 : Mem) (vals : Array PBV) (res : GRes) (r : CEnd) (tag : String) :
+    Option String := Id.run do
+  let oblOk := res.obls.all fun (o, _) => argNat vals 1 o == 1
+  match r with
+  | .other why =>
+    if oblOk then return some s!"{tag}: concrete run stops ({why}), every obligation holds"
+    return none
+  | .fault why =>
+    if oblOk then return some s!"{tag}: concrete run faults ({why}), every obligation holds"
+    return none
+  | .ok m1 _ =>
+    if oblOk && !res.stuck then
+      for i in [0:c.setup.mem.allocs.size] do
+        let a := c.setup.mem.allocs[i]!
+        if a.kind == .threadgroup then continue
+        for off in [0:a.data.size] do
+          let l : Loc := { space := a.as, alloc := firstId + i, off }
+          let want := match res.mem.get? l with
+            | some x => argNat vals 8 x
+            | none => memByte m0 l
+          if want != memByte m1 l then
+            return some s!"{tag}: byte {off} of {a.name}: symbolic {want}, concrete {memByte m1 l}"
+    return none
+
+def diffBuffers (c : Ctx) (m1 m2 : Mem) : Array String := Id.run do
+  let mut out : Array String := #[]
+  for i in [0:c.setup.mem.allocs.size] do
+    let a := c.setup.mem.allocs[i]!
+    if a.kind == .threadgroup then continue
+    let mut bad := false
+    for off in [0:a.data.size] do
+      let l : Loc := { space := a.as, alloc := firstId + i, off }
+      if memByte m1 l != memByte m2 l then
+        bad := true
+        break
+    if bad then out := out.push a.name
+  out
+
+def cexOfEquiv (c1 : Ctx) (m0 : Mem) (r1 r2 : CEnd) (origin : String) (broken : Array String) :
+    Option Json :=
+  match r1, r2 with
+  | .fault w, _ =>
+    some (Json.mkObj [("kind", "fault"), ("fault", s!"kernel1: {w}"), ("origin", origin),
+      ("inputs", bufJson c1 m0), ("obligations", Json.arr (broken.map Json.str))])
+  | _, .fault w =>
+    some (Json.mkObj [("kind", "fault"), ("fault", s!"kernel2: {w}"), ("origin", origin),
+      ("inputs", bufJson c1 m0), ("obligations", Json.arr (broken.map Json.str))])
+  | .ok m1 u1, .ok m2 u2 =>
+    if u1 || u2 then none
+    else
+      let diffs := diffBuffers c1 m1 m2
+      if diffs.isEmpty then none
+      else
+        some (Json.mkObj [("kind", "equiv-mismatch"), ("origin", origin),
+          ("diff_buffers", Json.arr (diffs.map Json.str)),
+          ("inputs", bufJson c1 m0), ("outputs1", bufJson c1 m1), ("outputs2", bufJson c1 m2)])
+  | _, _ => none
+
+def runOnEquiv (c1 c2 : Ctx) (s : EquivSym) (data : Std.HashMap Nat ByteArray) (origin : String) :
+    Except String (Bool × Shown) := do
+  let m0 ← withInputs c1 data
+  let vals := s.dag.evalC m0
+  let reqOk ← reqsHold c1 m0
+  let r1 := concreteRun c1 m0
+  let r2 := concreteRun c2 m0
+  if let some why := checkSymConcrete c1 m0 vals s.res1 r1 "kernel1" then
+    return (reqOk, .disagree why)
+  if let some why := checkSymConcrete c2 m0 vals s.res2 r2 "kernel2" then
+    return (reqOk, .disagree why)
+  if !reqOk then return (reqOk, .nothing)
+  let b1 := s.res1.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel1: {w}"
+  let b2 := s.res2.obls.filterMap fun (o, w) => if argNat vals 1 o == 1 then none else some s!"kernel2: {w}"
+  let broken := (b1.toList ++ b2.toList).eraseDups.toArray
+  match cexOfEquiv c1 m0 r1 r2 origin broken with
+  | some j => pure (reqOk, .cex j)
+  | none => pure (reqOk, if (r1 matches .ok ..) && (r2 matches .ok ..) then .fine else .nothing)
+
+def witnessEquiv (o : Opts) (c1 c2 : Ctx) : Except String (Option Json) := do
+  for k in [0:o.samples] do
+    let m0 ← withInputs c1 (sampleInputs c1 o.seed k)
+    if !(← reqsHold c1 m0) then continue
+    if let some j := cexOfEquiv c1 m0 (concreteRun c1 m0) (concreteRun c2 m0) s!"sample {k}" #[] then
+      return some j
+  pure none
+
+def modelCheckEquiv (c1 c2 : Ctx) (s : EquivSym) (old : Array Nat) (env : Nat → Nat)
+    (base : List (String × Json)) (times : List (String × Json) → Json) : M Json := do
+  let envOld : Std.HashMap Nat Nat := (List.range old.size).foldl
+    (fun m k => m.insert old[k]! (env k)) {}
+  match runOnEquiv c1 c2 s (modelInputs c1 s.dag (envOld.getD · 0)) "solver" with
+  | .ok (_, .cex j) => return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
+  | .ok (_, .disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
+  | .ok _ => unknown "the solver's counterexample is not confirmed by the concrete semantics (float operations are unknowns of the formula)" base
+  | .error e => unknown e base
+
+def runEquiv (o : Opts) (air2 : String) : M Json := do
+  let t0 ← IO.monoMsNow
+  let fcs ← match parseFcs o.fcs with
+    | .ok m => pure m
+    | .error e => throw (result "error" [("reason", Json.str e)])
+  let sp ← match parseSpec (← IO.FS.readFile o.spec) with
+    | .ok s => pure s
+    | .error e => throw (result "error" [("reason", Json.str s!"spec: {e}")])
+  let mod1 ← match Parse.parseModule (← IO.FS.readBinFile o.air) with
+    | .ok m => pure m
+    | .error e => unknown s!"kernel1 parse error at line {e.line}: {e.msg}"
+  let mod2 ← match Parse.parseModule (← IO.FS.readBinFile air2) with
+    | .ok m => pure m
+    | .error e => unknown s!"kernel2 parse error at line {e.line}: {e.msg}"
+  let k2Name := o.kernel2.getD sp.kernel
+  let sp2 : Spec := { sp with kernel := k2Name }
+  let c1 ← match mkCtx sp mod1 o.maxSteps fcs o.maxUnroll with
+    | .ok c => pure c
+    | .error e => throw (result "error" [("reason", Json.str s!"kernel1: {e}")])
+  let c2 ← match mkCtx sp2 mod2 o.maxSteps fcs o.maxUnroll with
+    | .ok c => pure c
+    | .error e => throw (result "error" [("reason", Json.str s!"kernel2: {e}")])
+  let s ← if hasApproxUdiv c1.prog || hasApproxUdiv c2.prog then
+      let e := "integer division subject to hardware constant-dividend anomaly"
+      let fields := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name), ("symbolic", Json.str e)]
+      match witnessEquiv o c1 c2 with
+      | .ok (some j) => return result "refuted" (fields ++ [("counterexample", j)])
+      | .ok none => unknown e fields
+      | .error e' => unknown s!"{e}; {e'}" fields
+    else match symEquiv c1 c2 with
+    | .ok s => pure s
+    | .error e =>
+      if e.startsWith "spec: " then throw (result "error" [("reason", Json.str e)])
+      let fields := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name), ("symbolic", Json.str e)]
+      match witnessEquiv o c1 c2 with
+      | .ok (some j) => return result "refuted" (fields ++ [("counterexample", j)])
+      | .ok none => unknown e fields
+      | .error e' => unknown s!"{e}; {e'}" fields
+  let t1 ← IO.monoMsNow
+  let base : List (String × Json) := [("kernel", Json.str sp.kernel), ("kernel2", Json.str k2Name),
+    ("equiv", Json.bool true), ("out_bytes", (s.outLocs.size : Json)),
+    ("dag_nodes", (s.dag.nodes.size : Json)),
+    ("obligations", ((s.res1.obls.size + s.res2.obls.size : Nat) : Json))]
+  let mut eqCex : Option Json := none
+  let mut samplesPassedReq : Nat := 0
+  for k in [0:o.samples] do
+    match runOnEquiv c1 c2 s (sampleInputs c1 o.seed k) s!"sample {k}" with
+    | .ok (reqOk, .cex j) =>
+      if reqOk then samplesPassedReq := samplesPassedReq + 1
+      if eqCex.isNone then eqCex := some j
+    | .ok (_, .disagree why) => unknown s!"the symbolic evaluation disagrees with the semantics: {why}" base
+    | .ok (reqOk, _) =>
+      if reqOk then samplesPassedReq := samplesPassedReq + 1
+    | .error e => unknown e base
+  let base := base ++ [("samples_passed_req", (samplesPassedReq : Json))]
+  let t2 ← IO.monoMsNow
+  let times (more : List (String × Json)) : Json :=
+    Json.mkObj ([("symbolic_ms", ((t1 - t0 : Nat) : Json)), ("samples_ms", ((t2 - t1 : Nat) : Json))] ++ more)
+  if let some j := eqCex then
+    return result "refuted" (base ++ [("counterexample", j), ("times", times [])])
+  let (p, old) := prune s.dag.nodes s.goal
+  unless p.wf do unknown "internal: the formula is not well formed" base
+  let base := base ++ [("formula_nodes", (p.nodes.size : Json))]
+  if let .imm v := p.goal then
+    if v % 2 == 1 && proveEquivOKSym s #[] then
+      let cert ← match o.cert with
+        | some dir =>
+          IO.FS.createDirAll dir
+          pure (Json.str dir)
+        | none =>
+          match o.checkCert with
+          | some dir => pure (Json.str dir)
+          | none => pure (Json.str "none: the goal is the constant true")
+      let vac ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+      return result "proved" (base ++ vac ++ [("mode", Json.str "trivial"), ("certificate", cert),
+        ("times", times [])])
+  if let some dir := o.checkCert then
+    let slicesDir : System.FilePath := dir ++ "/slices"
+    if ← slicesDir.pathExists then
+      let mut stepsArr : Array (Array LRAT.IntAction) := Array.mkEmpty s.sliceGoals.size
+      for k in [0:s.sliceGoals.size] do
+        let lp : System.FilePath := s!"{dir}/slices/{k}.lrat"
+        if ← lp.pathExists then
+          let raw ← IO.FS.readBinFile lp
+          match proofSteps raw with
+          | some st => stepsArr := stepsArr.push st
+          | none => unknown s!"the certificate's slice {k} proof could not be parsed (rejected)" base
+        else
+          stepsArr := stepsArr.push #[]
+      let ok ← (IO.lazyPure fun _ => proveEquivOKSliced s stepsArr : IO Bool)
+      let t3 ← IO.monoMsNow
+      if ok then
+        return result "proved" (base ++ [("mode", Json.str "sliced"),
+          ("slices", (s.sliceGoals.size : Json)), ("certificate", Json.str dir),
+          ("times", times [("check_ms", ((t3 - t2 : Nat) : Json))])])
+      unknown "the sliced certificate's proof was rejected" base
+    else
+      let lp : System.FilePath := dir ++ "/proof.lrat"
+      let eqOk ← if ← lp.pathExists then
+          let proof ← IO.FS.readBinFile lp
+          (IO.lazyPure fun _ => certifiedEquiv s proof : IO Bool)
+        else
+          (IO.lazyPure fun _ => proveEquivOKSym s #[] : IO Bool)
+      let t3 ← IO.monoMsNow
+      if eqOk then
+        return result "proved" (base ++ [("mode", Json.str "single"), ("certificate", Json.str dir),
+          ("times", times [("check_ms", ((t3 - t2 : Nat) : Json))])])
+      unknown "the certificate's proof was rejected" base
+  unless proveEquivHeaderOK s do
+    unknown "internal: symbolic DAG well-formedness check failed" base
+  if !o.only.isEmpty then
+    if o.cert.isSome || o.checkCert.isSome then
+      throw (result "error" [("reason", Json.str "--only cannot be combined with --cert or --check-cert")])
+    let sel := matchOnlyRaw o s.sliceGoals.size s.sliceLabels
+    if sel.isEmpty then
+      unknown "no slices matched --only" (base ++ [("total_slices", (s.sliceGoals.size : Json)),
+        ("slice_labels", Json.arr (s.sliceLabels.map Json.str))])
+    let tS0 ← IO.monoMsNow
+    let outs ← solveSliceIndicesRaw o s.dag.nodes s.sliceGoals sel
+    let tS1 ← IO.monoMsNow
+    let details := Json.arr (outs.map fun (k, out) => sliceDetailJsonRaw s.sliceLabels k out)
+    let withDet := base ++ [("slice_details", details), ("selected_slices", (sel.size : Json)),
+      ("total_slices", (s.sliceGoals.size : Json)), ("partial", Json.bool true)]
+    for (_, out) in outs do
+      match out with
+      | .model oldk env _ => return ← modelCheckEquiv c1 c2 s oldk env withDet times
+      | .unknown why _ => unknown why withDet
+      | _ => pure ()
+    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
+    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
+    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    return result "partial" (withDet ++ [("mode", Json.str "only"),
+      ("reason", Json.str s!"checked {sel.size} of {s.sliceGoals.size} slices (--only); not a full proof"),
+      ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
+        ("check_ms", (0 : Json)),
+        ("clauses", (totalClauses : Json)), ("proof_bytes", (totalBytes : Json)),
+        ("cache_hits", (cacheHits : Json))])])
+  let useSlice := match o.slice with
+    | some b => b && s.sliceGoals.size > 0
+    | none => o.cert.isNone && s.sliceGoals.size > 1
+  if useSlice then
+    let tS0 ← IO.monoMsNow
+    let allIdxs := Array.range s.sliceGoals.size
+    let outs ← solveSliceIndicesRaw o s.dag.nodes s.sliceGoals allIdxs
+    let tS1 ← IO.monoMsNow
+    let details := Json.arr (outs.map fun (k, out) => sliceDetailJsonRaw s.sliceLabels k out)
+    let withDet := base ++ [("slice_details", details)]
+    for (_, out) in outs do
+      match out with
+      | .model oldk env _ => return ← modelCheckEquiv c1 c2 s oldk env withDet times
+      | .unknown why _ => unknown why withDet
+      | _ => pure ()
+    if outs.size != s.sliceGoals.size then
+      unknown "internal: incomplete slice results" withDet
+    let cert ← match o.cert with
+      | some dir =>
+        IO.FS.createDirAll (dir ++ "/slices")
+        for (k, out) in outs do
+          match out with
+          | .valid cnf proof _ _ _ _ _ =>
+            IO.FS.writeFile s!"{dir}/slices/{k}.cnf" cnf
+            IO.FS.writeBinFile s!"{dir}/slices/{k}.lrat" proof
+          | _ => pure ()
+        pure (Json.str dir)
+      | none => pure Json.null
+    let totalClauses : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ cl _ _ _ => acc + cl | _ => acc) 0
+    let totalBytes : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ pb _ _ => acc + pb | _ => acc) 0
+    let cacheHits : Nat := outs.foldl (fun (acc : Nat) (_, x) => match x with | .valid _ _ _ _ _ true _ => acc + 1 | _ => acc) 0
+    let vac ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+    return result "proved" (withDet ++ vac ++ [("mode", Json.str "sliced"),
+      ("slices", (s.sliceGoals.size : Json)), ("certificate", cert),
+      ("times", times [("sat_ms", ((tS1 - tS0 : Nat) : Json)),
+        ("check_ms", (0 : Json)),
+        ("clauses", (totalClauses : Json)), ("proof_bytes", (totalBytes : Json)),
+        ("cache_hits", (cacheHits : Json))])])
+  match ← solve o p with
+  | .constTrue blastMs =>
+    let cert ← match o.cert with
+      | some dir =>
+        IO.FS.createDirAll dir
+        pure (Json.str dir)
+      | none => pure (Json.str "none: the goal simplified to true")
+    let vac ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+    return result "proved" (base ++ vac ++ [("mode", Json.str "trivial"), ("certificate", cert),
+      ("times", times [("blast_ms", (blastMs : Json)), ("sat_ms", (0 : Json)),
+        ("check_ms", (0 : Json)), ("clauses", (0 : Json)), ("proof_bytes", (0 : Json)),
+        ("cache_hits", (0 : Json))])])
+  | .valid cnf proof _ _ _ tm =>
+    let cert ← match o.cert with
+      | some dir =>
+        IO.FS.createDirAll dir
+        IO.FS.writeFile (dir ++ "/formula.cnf") cnf
+        IO.FS.writeBinFile (dir ++ "/proof.lrat") proof
+        pure (Json.str dir)
+      | none => pure Json.null
+    let vac ← vacuityFieldsRaw o s.dag s.reqs samplesPassedReq
+    return result "proved" (base ++ vac ++ [("mode", Json.str "single"), ("certificate", cert),
+      ("times", times tm)])
+  | .unknown why => unknown why base
+  | .model env => modelCheckEquiv c1 c2 s old env base times
 
 /-! ## Main -/
 
@@ -684,14 +1007,20 @@ def main (args : List String) : IO UInt32 := do
     | "--cert" :: d :: r, o => opts r { o with cert := some d }
     | "--check-cert" :: d :: r, o => opts r { o with checkCert := some d }
     | "--cache-dir" :: d :: r, o => opts r { o with cacheDir := some d }
+    | "--equiv" :: p :: r, o => opts r { o with equiv := some p }
+    | "--kernel2" :: k :: r, o => opts r { o with kernel2 := some k }
     | a :: r, o => if o.spec.isEmpty then opts r { o with spec := a }
         else opts r { o with air := a }
     | [], o => o
   let o := opts args { cadical := (sysroot.map (· ++ "/bin/cadical")).getD "cadical" }
   if o.spec.isEmpty || o.air.isEmpty then
-    IO.eprintln "usage: proveCheck SPEC KERNEL.ll [--cadical PATH] [--timeout S] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N]"
+    IO.eprintln "usage: proveCheck SPEC KERNEL.ll [--equiv KERNEL2.ll] [--kernel2 NAME] [--cadical PATH] [--timeout S] [--samples N] [--seed N] [--jobs N] [--slice|--no-slice] [--fc INDEX=HEX] [--cert DIR] [--check-cert DIR] [--cache-dir DIR] [--max-steps N]"
     return 2
-  let r ← try (ProveCheck.run o).run catch e =>
+  let r ← try
+      (match o.equiv with
+       | some air2 => ProveCheck.runEquiv o air2
+       | none => ProveCheck.run o).run
+    catch e =>
     pure (.error (ProveCheck.result "error" [("reason", Json.str (toString e))]))
   let j := match r with
     | .ok j => j

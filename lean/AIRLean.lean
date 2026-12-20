@@ -121,6 +121,8 @@ import AIRLean.Prove.CodecSem
 import AIRLean.Prove.CrossRace
 import AIRLean.Prove.Dag
 import AIRLean.Prove.DagSem
+import AIRLean.Prove.Equiv
+import AIRLean.Prove.EquivSound
 import AIRLean.Prove.Exec
 import AIRLean.Prove.ExecSem
 import AIRLean.Prove.ExecSemAux

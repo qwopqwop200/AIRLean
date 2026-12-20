@@ -124,16 +124,18 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
           ∀ j < groupSize c.groups[g]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) := by
   obtain ⟨hcap, hS, hcase⟩ := symLaunch_parts h
   have hinit := initByte_ok hfix
-  rcases hcase with ⟨th0, hth, hrg, hint, hnotg⟩ | ⟨fps, hgs, hcr⟩
+  rcases hcase with ⟨th0, hth, hrg, hint, hnotg⟩ | ⟨r1, d1, fps, robs, hgs, hcr, rfl⟩
   rotate_left
   · obtain ⟨hsub, -, hfsz, -, hsem⟩ :=
       groupsFrom_runs_fp M hcap hS hinit _ _ _ _ _ _ _ _ hgs
+    obtain ⟨hsubCr, hdisjCr⟩ := crossRaceCheck_disjoint (m0 := m0) hcr
     simp only [Array.size_empty, Nat.zero_add] at hfsz
-    refine ⟨hsub, fun V mf hV hobl => ?_⟩
-    obtain ⟨ms, hms, hmem, hgr, hgrTm⟩ := hsem V mf hV hobl m0 (fun l => by
-      simp [Std.HashMap.get?_eq_getElem?])
-    have hdisj := crossRace_disjoint hcr
-    refine ⟨ms, fun g => FpR fps[g]!, fun g => FpW fps[g]!, hms, by simpa using hmem,
+    refine ⟨hsub.trans hsubCr, fun V mf hV hobl => ?_⟩
+    obtain ⟨ms, hms, hmem, hgr, hgrTm⟩ := hsem V mf (hV.mono hsubCr)
+      (fun o ho => hobl o (Array.mem_append.mpr (.inl ho))) m0 (fun l => by
+        simp [Std.HashMap.get?_eq_getElem?])
+    have hdisj := hdisjCr V mf hV (fun o ho => hobl o (Array.mem_append.mpr (.inr ho)))
+    refine ⟨ms, fun g => FpR V fps[g]!, fun g => FpW V fps[g]!, hms, by simpa using hmem,
       fun g h hg hh hne a hnt hw => hdisj g h (by omega) (by omega) hne a hnt hw,
       fun g hg => ?_, fun g hg tm => ?_⟩
     · obtain ⟨fin, hf1, hf2, hf3⟩ := hgr g (Nat.zero_le _) (by omega)
@@ -145,10 +147,10 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
   · obtain ⟨hsz, hthok⟩ := symThreads_ok hth
     rw [pairs_length] at hsz
     by_cases hG : c.groups.size = 1
-    · obtain ⟨hsub, -, -, hsem⟩ := runFrom_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit
+    · obtain ⟨hsub, -, hsem⟩ := runFrom_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS hinit
         _ _ _ _ _ _ _ _ _ _ hrg
       refine ⟨hsub, fun V mf hV hobl => ?_⟩
-      obtain ⟨fin0, hr0, hdone0, hmem0⟩ := hsem V mf hV hobl c.thAt m0
+      obtain ⟨fin0, hr0, hdone0, hmem0⟩ := (hsem V mf hV).2 hobl c.thAt m0
         (fun j hj => hthok V j hj) (fun l => by
           simp only [Std.HashMap.get?_eq_getElem?, Std.HashMap.getElem?_empty]
           intro _; trivial)
@@ -163,7 +165,7 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
         rw [this]; rfl)
       have hInB : InB { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } =
           InB { sizes := c.sizes, cap := c.cap } := funext fun _ => rfl
-      refine ⟨fun g => if g = 0 then m0 else fin0.2, fun _ => FpR res.fp, fun _ => FpW res.fp,
+      refine ⟨fun g => if g = 0 then m0 else fin0.2, fun _ => FpR V res.fp, fun _ => FpW V res.fp,
         rfl, by simpa [hG] using hmem0, fun g h hg hh hne => by omega, fun g hg => ?_,
         fun g hg tm => ?_⟩
       · have hg0 : g = 0 := by omega
@@ -173,7 +175,7 @@ theorem launch_runs_fp {c : Ctx} {res : GRes} {d d' : Dag} (M : Type) [Inhabited
         exact hdone0 j hj
       · have hg0 : g = 0 := by omega
         subst hg0
-        obtain ⟨fin, hr, hdone, hmem⟩ := hsem V mf hV hobl c.thAt
+        obtain ⟨fin, hr, hdone, hmem⟩ := (hsem V mf hV).2 hobl c.thAt
           (fun l => if c.isTg l then tm l else m0 l) (fun j hj => hthok V j hj)
           (by
             intro l

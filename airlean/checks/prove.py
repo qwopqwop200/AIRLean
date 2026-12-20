@@ -89,7 +89,9 @@ def air_of(source: Path, *, defines: dict[str, str] | None = None) -> Path:
 
 
 def _cert_provenance(source: Path, spec: Path, ll: Path, defines: dict[str, str],
-                     parsed_fcs: dict[str, dict], mode: str) -> dict:
+                     parsed_fcs: dict[str, dict], mode: str,
+                     *, equiv_source: Path | None = None, equiv_ll: Path | None = None,
+                     kernel2: str | None = None) -> dict:
     fcs_norm = {
         idx: {
             "type": entry["type"],
@@ -98,7 +100,7 @@ def _cert_provenance(source: Path, spec: Path, ll: Path, defines: dict[str, str]
         }
         for idx, entry in sorted(parsed_fcs.items(), key=lambda kv: int(kv[0]))
     }
-    return {
+    prov = {
         "schema": CERT_MANIFEST_SCHEMA,
         "mode": mode,
         "source_kind": "ll" if source.suffix == ".ll" else "metal",
@@ -109,6 +111,12 @@ def _cert_provenance(source: Path, spec: Path, ll: Path, defines: dict[str, str]
         "function_constants": fcs_norm,
         "compile_options": _compile_options(defines) if source.suffix != ".ll" else {},
     }
+    if equiv_source is not None and equiv_ll is not None:
+        prov["equiv_source_kind"] = "ll" if equiv_source.suffix == ".ll" else "metal"
+        prov["equiv_source_sha256"] = _sha256_file(equiv_source)
+        prov["equiv_air_sha256"] = _sha256_file(equiv_ll)
+        prov["kernel2"] = kernel2 or ""
+    return prov
 
 
 def _collect_cert_artifacts(cert_dir: Path) -> dict[str, str]:
@@ -126,9 +134,12 @@ def _collect_cert_artifacts(cert_dir: Path) -> dict[str, str]:
 
 
 def _write_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
-                         defines: dict[str, str], parsed_fcs: dict[str, dict], result: dict) -> Path:
+                         defines: dict[str, str], parsed_fcs: dict[str, dict], result: dict,
+                         *, equiv_source: Path | None = None, equiv_ll: Path | None = None,
+                         kernel2: str | None = None) -> Path:
     mode = result.get("mode") or ("sliced" if (cert_dir / "slices").is_dir() else "single")
-    manifest = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode)
+    manifest = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode,
+                                equiv_source=equiv_source, equiv_ll=equiv_ll, kernel2=kernel2)
     manifest["kernel"] = result.get("kernel", "")
     if "slices" in result:
         manifest["slices"] = result["slices"]
@@ -139,7 +150,9 @@ def _write_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
 
 
 def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
-                          defines: dict[str, str], parsed_fcs: dict[str, dict]) -> str | None:
+                          defines: dict[str, str], parsed_fcs: dict[str, dict],
+                          *, equiv_source: Path | None = None, equiv_ll: Path | None = None,
+                          kernel2: str | None = None) -> str | None:
     """Return an error string if `cert_dir/manifest.json` is missing or fails provenance checks, else None."""
     mpath = cert_dir / "manifest.json"
     if not mpath.is_file():
@@ -151,13 +164,17 @@ def _verify_cert_manifest(cert_dir: Path, source: Path, spec: Path, ll: Path,
     if not isinstance(saved, dict) or saved.get("schema") != CERT_MANIFEST_SCHEMA:
         return "certificate manifest rejected: unknown or malformed manifest schema"
     mode = str(saved.get("mode", "single"))
-    want = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode)
+    want = _cert_provenance(source, spec, ll, defines, parsed_fcs, mode,
+                            equiv_source=equiv_source, equiv_ll=equiv_ll, kernel2=kernel2)
     want_kernel, _, _, _ = spec_launch(spec)
     if saved.get("kernel") != want_kernel:
         return "certificate manifest rejected: kernel does not match the current spec"
-    for field in ("spec_sha256", "air_sha256", "source_sha256", "defines", "function_constants",
-                  "compile_options"):
-        if saved.get(field) != want[field]:
+    fields = ["spec_sha256", "air_sha256", "source_sha256", "defines", "function_constants",
+              "compile_options"]
+    if equiv_source is not None and equiv_ll is not None:
+        fields += ["equiv_source_sha256", "equiv_air_sha256", "kernel2"]
+    for field in fields:
+        if saved.get(field) != want.get(field):
             return f"certificate manifest rejected: {field} does not match the current inputs"
     saved_arts = saved.get("artifacts")
     if not isinstance(saved_arts, dict):
@@ -174,22 +191,31 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
           jobs: int | None = None, slice_goals: bool | None = None,
           use_cache: bool = True, cache_dir: str | Path | None = None,
           conflicts: int | None = None, only: Sequence[str] | None = None,
-          max_unroll: int | None = None) -> dict:
-    """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file."""
+          max_unroll: int | None = None, equiv: str | Path | None = None,
+          kernel2: str | None = None) -> dict:
+    """proveCheck's result for the kernel of `source` (.metal or AIR .ll) and the spec file.
+    When `equiv` is given, proves bit-exact equivalence between `source` and `equiv` under `spec`."""
     exe = require()
     src_path = Path(source)
     spec_path = Path(spec)
     defs = _parse_defines(defines)
     parsed_fcs, fc_args = _parse_fcs(fcs)
     ll = air_of(src_path, defines=defs)
+    eq_src = Path(equiv) if equiv is not None else None
+    eq_ll = air_of(eq_src, defines=defs) if eq_src is not None else None
     if check_cert:
-        err = _verify_cert_manifest(Path(check_cert), src_path, spec_path, ll, defs, parsed_fcs)
+        err = _verify_cert_manifest(Path(check_cert), src_path, spec_path, ll, defs, parsed_fcs,
+                                    equiv_source=eq_src, equiv_ll=eq_ll, kernel2=kernel2)
         if err:
             kname, _, _, _ = spec_launch(spec_path)
             return {"status": "unknown", "kernel": kname, "reason": err}
     n_jobs = max(1, int(jobs)) if jobs is not None else min(4, os.cpu_count() or 1)
     args = [exe, str(spec_path), str(ll), "--cadical", leanexe.cadical(), "--timeout", str(timeout),
             "--samples", str(samples), "--seed", str(seed), "--jobs", str(n_jobs)]
+    if eq_ll is not None:
+        args += ["--equiv", str(eq_ll)]
+    if kernel2 is not None:
+        args += ["--kernel2", str(kernel2)]
     if conflicts is not None:
         args += ["--conflicts", str(int(conflicts))]
     if max_unroll is not None:
@@ -230,9 +256,15 @@ def prove(source, spec, *, timeout: int = 60, samples: int = 16, seed: int = 1,
     if cert and doc.get("status") == "proved":
         cert_dir = Path(cert)
         if cert_dir.is_dir():
-            mpath = _write_cert_manifest(cert_dir, src_path, spec_path, ll, defs, parsed_fcs, doc)
+            mpath = _write_cert_manifest(cert_dir, src_path, spec_path, ll, defs, parsed_fcs, doc,
+                                         equiv_source=eq_src, equiv_ll=eq_ll, kernel2=kernel2)
             doc["manifest"] = str(mpath)
     return doc
+
+
+def prove_equiv(source1, source2, spec, *, kernel2: str | None = None, **kwargs) -> dict:
+    """Prove bit-exact equivalence between `source1` and `source2` under `spec`."""
+    return prove(source1, spec, equiv=source2, kernel2=kernel2, **kwargs)
 
 
 def spec_launch(spec_path) -> tuple[str, tuple, tuple, dict]:
@@ -356,6 +388,9 @@ def render(source, spec, r: dict) -> str:
             lines.append(f"  fault: {cex['fault']}")
             for o in cex.get("obligations", []):
                 lines.append(f"  broken: {o}")
+        elif cex["kind"] == "equiv-mismatch":
+            diffs = ", ".join(cex.get("diff_buffers", []))
+            lines.append(f"  equiv mismatch in buffers: {diffs}")
         else:
             for f in cex.get("failed", []):
                 lines.append(f"  fails: ensure {f}")
@@ -367,6 +402,12 @@ def render(source, spec, r: dict) -> str:
                          f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
         for name, b in (cex.get("outputs") or {}).items():
             lines.append(f"  output {name} ({b['type']}): {b['hex'][:64]}"
+                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+        for name, b in (cex.get("outputs1") or {}).items():
+            lines.append(f"  output1 {name} ({b['type']}): {b['hex'][:64]}"
+                         f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
+        for name, b in (cex.get("outputs2") or {}).items():
+            lines.append(f"  output2 {name} ({b['type']}): {b['hex'][:64]}"
                          f"{'...' if len(b['hex']) > 64 else ''}{_fmt_decoded_buf(b)}")
     if "gpu" in r:
         lines.append(f"  gpu: {r['gpu']}")
@@ -386,7 +427,9 @@ def cmd_prove(a) -> int:
               use_cache=not getattr(a, "no_cache", False),
               conflicts=getattr(a, "conflicts", None),
               only=getattr(a, "only", None),
-              max_unroll=getattr(a, "max_unroll", None))
+              max_unroll=getattr(a, "max_unroll", None),
+              equiv=getattr(a, "equiv", None),
+              kernel2=getattr(a, "kernel2", None))
     if r.get("status") == "error":
         raise UsageError(r.get("reason", "proveCheck failed"))
     if a.gpu and r.get("status") == "refuted":
@@ -480,7 +523,7 @@ class SpecBuilder:
     @staticmethod
     def _fmt_fixed(val: object) -> str:
         if isinstance(val, (list, tuple)):
-            return "[" + ", ".join(str(v) for v in val) + "]"
+            return ", ".join(str(v) for v in val)
         return str(val)
 
     def render(self) -> str:
@@ -517,3 +560,13 @@ class SpecBuilder:
             sp = Path(td) / f"{self._kernel}.spec"
             self.write(sp)
             return prove(source, sp, **kwargs)
+
+    def prove_equiv(self, source1: str | Path, source2: str | Path, *,
+                    kernel2: str | None = None, **kwargs) -> dict:
+        """Write the spec to a temporary file and prove bit-exact equivalence between
+        `source1` and `source2`."""
+        import tempfile
+        with tempfile.TemporaryDirectory(prefix="airlean_spec_") as td:
+            sp = Path(td) / f"{self._kernel}.spec"
+            self.write(sp)
+            return prove_equiv(source1, source2, sp, kernel2=kernel2, **kwargs)

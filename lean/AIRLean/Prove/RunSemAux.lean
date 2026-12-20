@@ -82,6 +82,23 @@ theorem mapM' {α β : Type} {f : α → SM β} (hf : ∀ a, SPres (f a) (fun _ 
     simp only [List.mapM_cons]
     exact bindT (hf a) fun _ => bindT (mapM' hf l) fun _ => pure' trivial
 
+theorem mapM_all {α β : Type} {f : α → SM β} {P : β → Prop} (hf : ∀ a, SPres (f a) P) :
+    ∀ l : List α, SPres (l.mapM f) (fun bs => ∀ b ∈ bs, P b)
+  | [] => pure' (by simp)
+  | a :: l => by
+    simp only [List.mapM_cons]
+    exact bind' (hf a) fun b hb => bind' (mapM_all hf l) fun bs hbs =>
+      pure' fun x hx => by
+        rcases List.mem_cons.mp hx with rfl | h
+        · exact hb
+        · exact hbs x h
+
+theorem bind_mapM_all {α β γ : Type} {f : α → SM β} {l : List α} {P : β → Prop}
+    {g : List β → SM γ} {Q : γ → Prop}
+    (hf : ∀ a, SPres (f a) P) (hg : ∀ bs, (∀ b ∈ bs, P b) → SPres (g bs) Q) :
+    SPres (l.mapM f >>= g) Q :=
+  bind' (mapM_all hf l) hg
+
 theorem foldlM' {α β : Type} {f : β → α → SM β} (hf : ∀ b a, SPres (f b a) (fun _ => True)) :
     ∀ (l : List α) (b : β), SPres (l.foldlM f b) (fun _ => True)
   | [], _ => pure' trivial
@@ -394,15 +411,44 @@ theorem discard_pres {α : Type} {m : SM α} (h : SPres m (fun _ => True)) :
   rw [map_const]
   exact SPres.map' h
 
+theorem matPairS_pres {sv : SV} : SPres (matPairS sv) (fun _ => True) := by
+  unfold matPairS; repeat' spres
+
+theorem matStOrgS_pres {rest : List SV} : SPres (matStOrgS rest) (fun _ => True) := by
+  unfold matStOrgS; repeat' first | exact matPairS_pres | spres
+
+theorem matOffsetsS_pres {lane esz : Nat} {rest : List SV} :
+    SPres (matOffsetsS lane esz rest) (fun _ => True) := by
+  unfold matOffsetsS; repeat' first | exact matStOrgS_pres | spres
+
+theorem shiftOffS_pres {off : Arg} {d : Int} :
+    SPres (shiftOffS off d) (fun _ => True) := by
+  unfold shiftOffS
+  repeat' first
+    | (with_reducible exact noOvf_pres (fun _ _ _ => SPres.sext') (by simp))
+    | spres
+
+/-- Every successor thread produced by `step` keeps the thread's `lane`. -/
+def SOut.LaneEq (l : Nat) : SOut → Prop
+  | .next th | .load _ _ _ th | .store _ _ _ th | .pload _ _ _ th | .pstore _ _ _ th
+  | .memset _ _ _ th | .memcpy _ _ _ th | .coll _ _ _ _ _ th | .matLoad _ _ _ _ _ th
+  | .matStore _ _ _ _ _ th | .barrier _ _ th => th.lane = l
+  | .branch _ t f => t.lane = l ∧ f.lane = l
+  | .switch cs dflt => (∀ x ∈ cs, x.2.lane = l) ∧ dflt.lane = l
+  | .done | .fault _ => True
+
 set_option maxHeartbeats 800000 in
-/-- **A step extends the DAG** and preserves obligations. -/
-theorem step_grows {c : Code} {th : STh} : SPres (step c th) (fun _ => True) := by
+/-- **A step extends the DAG**, preserves obligations, and keeps `lane`. -/
+theorem step_grows {c : Code} {th : STh} : SPres (step c th) (SOut.LaneEq th.lane) := by
   unfold step
   dsimp only
   repeat' first
     | (with_reducible refine bind_jump fun _ _ => ?_)
+    | (with_reducible refine SPres.bind_mapM_all (P := fun x : Arg × STh => x.2.lane = th.lane) (fun _ => ?_) fun _ hcs => ?_)
     | (with_reducible refine castS_pres fun _ => ?_)
     | with_reducible exact extPure_pres
+    | with_reducible exact matOffsetsS_pres
+    | with_reducible exact shiftOffS_pres
     | with_reducible exact ibinScalar_pres
     | with_reducible exact icmpScalar_pres
     | with_reducible exact fbinScalar_pres
@@ -427,7 +473,12 @@ theorem step_grows {c : Code} {th : STh} : SPres (step c th) (fun _ => True) := 
     | (with_reducible refine option_mapM_pres (fun _ => ?_) _)
     | (with_reducible refine SPres.mapM' (fun _ => ?_) _)
     | spres
-    | (with_reducible refine SPres.pure' trivial)
-  all_goals trivial
+    | (with_reducible refine SPres.pure' ?_)
+  all_goals first
+    | rfl
+    | trivial
+    | exact ⟨rfl, rfl⟩
+    | (simp only [SOut.LaneEq]; first | rfl | trivial | exact ⟨rfl, rfl⟩)
+    | (simp only [SOut.LaneEq]; refine ⟨fun x hx => hcs x (Array.mem_toList_iff.mpr hx), trivial⟩)
 
 end AIRLean.Prove

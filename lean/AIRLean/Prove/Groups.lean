@@ -51,7 +51,8 @@ theorem groupThreads_ok {c : Ctx} {g : Nat} {ths : Array STh} (h : c.groupThread
     · rename_i t ht
       rw [ht]
       obtain ⟨-, hst, hpc, hsteps, hallocs, hdst, hdepth⟩ := startThread_ok ht
-      exact ⟨symStart_ok hf V hst hpc hsteps hallocs hdst hdepth (by simp [firstId]; omega), rfl, rfl, rfl⟩
+      exact ⟨symStart_ok hf V hst hpc hsteps hallocs hdst hdepth (by simp [firstId]; omega), rfl, rfl, rfl,
+        (symStart_lane hf).symm, startThread_simdWidth ht⟩
 
 /-- Dropping the bytes of threadgroup memory keeps a description of memory, even when
 threadgroup locations are replaced arbitrarily. -/
@@ -103,13 +104,13 @@ theorem groupsFrom_runs_fp (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
     ∃ ms : Nat → Loc → UInt8, ms g = Mm ∧ MemOK V m0 c.isTg res.mem.get? (ms (g + n)) ∧
       (∀ k, g ≤ k → k < g + n → ∃ fin, fin.2 = ms (k + 1) ∧
         RunFp (InB { sizes := c.sizes, cap := c.cap })
-          (FpR fps'[fps.size + (k - g)]!) (FpW fps'[fps.size + (k - g)]!)
+          (FpR V fps'[fps.size + (k - g)]!) (FpW V fps'[fps.size + (k - g)]!)
           (c.kernelOf M k) (c.start M k) (ms k) fin ∧
         ∀ j < groupSize c.groups[k]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩) ∧
       (∀ k, g ≤ k → k < g + n → ∀ tm : Loc → UInt8,
         ∃ fin, (∀ a, c.isTg a = false → fin.2 a = ms (k + 1) a) ∧
         RunFp (InB { sizes := c.sizes, cap := c.cap })
-          (FpR fps'[fps.size + (k - g)]!) (FpW fps'[fps.size + (k - g)]!)
+          (FpR V fps'[fps.size + (k - g)]!) (FpW V fps'[fps.size + (k - g)]!)
           (c.kernelOf M k) (c.start M k) (fun l => if c.isTg l then tm l else ms k l) fin ∧
         ∀ j < groupSize c.groups[k]!, ∃ th', fin.1 j = ⟨.done th', 0, #[]⟩)
   | 0, g, r, fps, d, res, fps', d', h => by
@@ -129,7 +130,7 @@ theorem groupsFrom_runs_fp (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
     obtain ⟨rfl, rfl⟩ := pure_ok h0
     obtain ⟨r', d2, h2, h3⟩ := dm_bind_ok h
     obtain ⟨hsz, hthok⟩ := groupThreads_ok hg
-    obtain ⟨hsub2, hob2, -, hsem2⟩ := runFrom_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS
+    obtain ⟨hsub2, hob2, hsem2⟩ := runFrom_sim (M := M) (p := c.prog) ⟨rfl, rfl, rfl⟩ hcap hS
       hinit _ _ _ _ _ _ _ _ _ _ h2
     obtain ⟨hsub3, hob3, hfsz3, hfpre3, hsem3⟩ :=
       groupsFrom_runs_fp M hcap hS hinit n _ _ _ _ _ _ _ h3
@@ -145,7 +146,7 @@ theorem groupsFrom_runs_fp (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
       rw [h1, getElem!_pos (fps.push r'.fp) fps.size (by simp), Array.getElem_push_eq]
     refine ⟨hsub2.trans hsub3, fun o ho => hob3 o (hob2 o ho), hfsz, hfpre,
       fun V mf hV hobl Mm hm => ?_⟩
-    obtain ⟨fin, hfin, hdone, hmem⟩ := hsem2 V mf (hV.mono hsub3) (fun o ho => hobl o (hob3 o ho))
+    obtain ⟨fin, hfin, hdone, hmem⟩ := (hsem2 V mf (hV.mono hsub3)).2 (fun o ho => hobl o (hob3 o ho))
       (c.cthread g) Mm (fun j hj => hthok V j hj) (memOK_dropTg hm)
     obtain ⟨ms, hms, hmsl, hgr, hgrTm⟩ := hsem3 V mf hV hobl fin.2 hmem
     refine ⟨fun k => if k = g then Mm else ms k, by simp, ?_, fun k hk1 hk2 => ?_, fun k hk1 hk2 tm => ?_⟩
@@ -171,7 +172,7 @@ theorem groupsFrom_runs_fp (M : Type) [Inhabited M] {c : Ctx} (hcap : 0 < c.cap)
     · by_cases hkg : k = g
       · subst hkg
         obtain ⟨fin_tm, hfin_tm, hdone_tm, hmem_tm⟩ :=
-          hsem2 V mf (hV.mono hsub3) (fun o ho => hobl o (hob3 o ho))
+          (hsem2 V mf (hV.mono hsub3)).2 (fun o ho => hobl o (hob3 o ho))
             (c.cthread k) (fun l => if c.isTg l then tm l else Mm l)
             (fun j hj => hthok V j hj) (memOK_dropTg_any hm (fun l hnt => by simp [hnt]))
         refine ⟨fin_tm, fun a hnt => ?_, ?_, fun j hj => hdone_tm j (by omega)⟩

@@ -397,10 +397,64 @@ def symCollSubgroup (c : Coll) (act : Array (Option (Array SV))) (g W : Nat)
       pure (alanes.foldl (fun o l => o.set! l v) outs)
     | _ => alanes.foldlM (symCollShuffleStep c act g W alanes) outs
 
+/-- One FMA step of `Combine.mma8` on `Arg`s in accumulation format `ak` (`half` or `float`).
+Passes the module's `ftz` flag to `Opq.fma` (which is a no-op on `half` in `Sem.Float.fma`) so
+`simdgroup_half8x8` MMA builds the exact same DAG nodes as scalar `fma(half, half, half)`. -/
+def symMmaFma (ak : FKind) (ftz : Bool) (a b c : Arg) : SM Arg :=
+  if ak == .float then opq (.mmaFma32 ftz) a b c
+  else opq (.fma ak ftz) a b c
+
+/-- Convert one fragment element `SV` into accumulation format `ak` (`half` or `float`). -/
+def symMmaElem (rk ak : FKind) (v : SV) : SM Arg :=
+  match v with
+  | .flt k x =>
+    if k == ak then pure x
+    else if ak == .float && (k == .half || k == .bfloat) then opq (.mmaCvtF32 k) x
+    else unsup s!"simdgroup_matrix of {repr k} elements into {repr rk}"
+  | _ => unsup "simdgroup_matrix operand element"
+
+/-- Symbolic `Combine.mmaAll` over all 32 active lanes (operands `A, B, C`). -/
+def symMmaAll (rk : FKind) (ftz : Bool) (act : Array (Option (Array SV))) : SM (Array SV) := do
+  unless act.size == SIMD do unsup "SIMD lane array size"
+  if rk == .double then unsup "double simdgroup_matrix"
+  if act.any Option.isNone then unsup "simdgroup_matrix partial SIMD group"
+  let ak : FKind := if rk == .half then .half else .float
+  let initM : Array (Array Arg) := #[Array.replicate 64 (.imm 0), Array.replicate 64 (.imm 0),
+    Array.replicate 64 (.imm 0)]
+  let (m, n) ← (List.range SIMD).foldlM (fun (m, n) l => do
+    let p0 := fragAt l
+    ([0, 1, 2] : List Nat).foldlM (fun (m, n) i => do
+      let v ← match act[l]? with
+        | some (some a) =>
+          match a[i]? with
+          | some v => pure v
+          | none => unsup "simdgroup_matrix multiply_accumulate operands"
+        | _ => unsup "operand of an inactive lane"
+      let .vec es := v | unsup "simdgroup_matrix operand"
+      let n := if i == 2 then es.length else n
+      let m ← ([0, 1] : List Nat).foldlM (fun m e => do
+        match es[e]? with
+        | some sv =>
+          let x ← symMmaElem rk ak sv
+          pure (m.modify i (·.set! (p0 + e) x))
+        | none => unsup "simdgroup_matrix operand element") m
+      pure (m, n)) (m, n)) (initM, 2)
+  let d ← (List.range 64).mapM fun ij => do
+    let i := ij / 8
+    let j := ij % 8
+    (List.range 8).foldlM (fun acc k =>
+      symMmaFma ak ftz m[0]![i * 8 + k]! m[1]![k * 8 + j]! acc) m[2]![ij]!
+  let d' ← if rk == .bfloat then d.mapM (fun x => opq .mmaCvtBf x) else pure d
+  let dArr := d'.toArray
+  let pad := List.replicate (max n 2 - 2) SV.unset
+  pure <| (Array.range SIMD).map fun l =>
+    let p0 := fragAt l
+    .vec (.flt rk dArr[p0]! :: .flt rk dArr[p0 + 1]! :: pad)
+
 /-- Symbolic `Combine.collAll` across all 32 lanes of a SIMD group. -/
 def symCombine (c : Coll) (act : Array (Option (Array SV))) : SM (Array SV) := do
   unless act.size == SIMD do unsup "SIMD lane array size"
-  if c.kind matches .mma _ then unsup "simdgroup_matrix multiply_accumulate"
+  if let .mma rk := c.kind then return ← symMmaAll rk c.ftz act
   let W := if c.quad then 4 else SIMD
   (List.range (SIMD / W)).foldlM (fun outs gi =>
     symCollSubgroup c act (gi * W) W outs) (Array.replicate SIMD .unset)

@@ -170,9 +170,10 @@ theorem symLaunch_parts {c : Ctx} {d d' : Dag} {res : GRes} (h : (symLaunch c).r
       (runGroup c.code { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } c.initByte th0).run d = .ok (res, d') ∧
       (c.groups.size ≠ 1 → res.intervals = 1 ∧ res.usedColl = false) ∧
       (c.groups.size > 1 → c.setup.tgAllocs.isEmpty = true)) ∨
-     ∃ fps, (c.groupsFrom { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } c.groups.size 0
-       { mem := {}, obls := #[], intervals := 0 } #[]).run d = .ok ((res, fps), d') ∧
-       c.crossRace fps = none) := by
+     ∃ r1 d1 fps robs, (c.groupsFrom { sizes := c.sizes, cap := c.cap, maxVisits := c.maxUnroll } c.groups.size 0
+       { mem := {}, obls := #[], intervals := 0 } #[]).run d = .ok ((r1, fps), d1) ∧
+       (c.crossRaceCheck fps).run d1 = .ok (robs, d') ∧
+       res = { r1 with obls := r1.obls ++ robs }) := by
   unfold symLaunch at h
   dsimp only at h
   split at h
@@ -190,14 +191,11 @@ theorem symLaunch_parts {c : Ctx} {d d' : Dag} {res : GRes} (h : (symLaunch c).r
       rwa [Std.HashMap.get?_eq_getElem?] at hk)
   refine ⟨Nat.pos_of_ne_zero hcap, hS, ?_⟩
   split at h
-  · obtain ⟨⟨r, fps⟩, d1, h1, k1⟩ := dm_bind_ok h
+  · obtain ⟨⟨r1, fps⟩, d1, h1, k1⟩ := dm_bind_ok h
     dsimp only at k1
-    cases hcr : c.crossRace fps with
-    | some e => rw [hcr] at k1; exact (throw_ok k1).elim
-    | none =>
-      rw [hcr] at k1
-      obtain ⟨rfl, rfl⟩ := pure_ok k1
-      exact .inr ⟨fps, h1, hcr⟩
+    obtain ⟨robs, d2, hcr, k2⟩ := dm_bind_ok k1
+    obtain ⟨rfl, rfl⟩ := pure_ok k2
+    exact .inr ⟨r1, d1, fps, robs, h1, hcr, rfl⟩
   · rename_i hnot_multi
     left
     split at h
@@ -739,6 +737,25 @@ theorem startThread_ok {c : Ctx} {g : Dim3 × Dim3} {j : Nat} {t : Eval.Thread}
       · cases hth
     · cases h
 
+theorem startThread_simdWidth {c : Ctx} {g : Dim3 × Dim3} {j : Nat} {t : Eval.Thread}
+    (h : c.startThread g j = .ok t) :
+    t.ctx.simdWidth = Group.SIMD := by
+  simp only [Ctx.startThread, bind, Except.bind] at h
+  split at h
+  · cases h
+  · split at h
+    · rename_i th hth
+      simp only [pure, Except.pure, Except.ok.injEq] at h
+      subst h
+      simp only [Eval.start] at hth
+      split at hth
+      · split at hth
+        · cases hth; rfl
+        · simp only [bind, Except.bind, throw, throwThe, MonadExceptOf.throw] at hth
+          cases hth
+      · cases hth
+    · cases h
+
 theorem symThreads_ok {c : Ctx} {th0 : Array STh} (h : c.symThreads = .ok th0) :
     th0.size = c.pairs.length ∧ ∀ V k (hk : k < th0.size), GThOK V th0[k] (c.thAt k) := by
   simp only [Ctx.symThreads, bind, Except.bind] at h
@@ -765,7 +782,8 @@ theorem symThreads_ok {c : Ctx} {th0 : Array STh} (h : c.symThreads = .ok th0) :
     · rename_i t ht
       rw [ht]
       obtain ⟨-, hst, hpc, hsteps, hallocs, hdst, hdepth⟩ := startThread_ok ht
-      exact ⟨symStart_ok hf V hst hpc hsteps hallocs hdst hdepth (by simp [firstId]; omega), rfl, rfl, rfl⟩
+      exact ⟨symStart_ok hf V hst hpc hsteps hallocs hdst hdepth (by simp [firstId]; omega), rfl, rfl, rfl,
+        (symStart_lane hf).symm, startThread_simdWidth ht⟩
 
 /-- The bytes before the launch, as `initByte` gives them. -/
 theorem initByte_ok {c : Ctx} {m0 : Loc → UInt8}
