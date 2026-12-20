@@ -124,7 +124,7 @@ def finalize_fuzz_record(rec: dict, seal_log, *, source: str = "fuzz") -> None:
         seal_src = "call-order"
     elif rec.get("kind_detail") == "crash" or source == "gpu-error":
         seal_src = "gpu-error"
-    elif rec.get("oracle") == "metamorphic" or source == "metamorphic":
+    elif rec.get("kind_detail") == "metamorphic" or source == "metamorphic":
         seal_src = "metamorphic"
     elif source == "boundary-rows":
         seal_src = "boundary-rows"

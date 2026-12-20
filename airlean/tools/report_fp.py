@@ -118,7 +118,7 @@ def pack_archive(src_dir: Path, archive_path: Path) -> Path:
     """Pack `src_dir` into a single reproducible `.tar.gz` or `.zip` archive with relative paths."""
     import os
     archive_path.parent.mkdir(parents=True, exist_ok=True)
-    root_name = src_dir.name
+    root_name = src_dir.resolve().name or "fp-report"
     files = sorted(p for p in src_dir.rglob("*") if p.is_file() and not p.is_symlink())
     tmp_fd, tmp_name = tempfile.mkstemp(
         dir=str(archive_path.parent), prefix=f".{archive_path.name}.", suffix=".tmp"
@@ -179,13 +179,18 @@ def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None
         if seq is not None:
             raise UsageError("give either --seq or --fingerprint, not both")
         hit, seq, pid = resolve_fingerprint_finding(rec, fingerprint, pid=pid, allow_gpu=True)
+        if seq is None:
+            raise UsageError(f"finding {fingerprint} ({hit.kind}) has no dispatch sequence number")
         full_fp = finding_fingerprint(hit)
     elif seq is None:
         raise UsageError("give --seq N or --fingerprint ID")
 
     dest = Path(out) if out else _default_out(rec, seq, pid)
-    if dest.exists() and any(dest.iterdir()):
-        raise UsageError(f"{dest} exists and is not empty")
+    if dest.exists() or dest.is_symlink():
+        if not dest.is_dir():
+            raise UsageError(f"{dest} exists and is not a directory")
+        if any(dest.iterdir()):
+            raise UsageError(f"{dest} exists and is not empty")
     existed = dest.exists()
     bundle_dir = dest / "bundle"
     dest.mkdir(parents=True, exist_ok=True)
@@ -200,7 +205,11 @@ def run(rec, seq: int | None, *, fingerprint: str | None = None, pid: int | None
         (dest / "ISSUE.md").write_text(issue_markdown(launch_doc, env_block, "bundle/", sup_text))
         print(f"false-positive report bundle: {shown_path(dest)}")
         if archive:
-            arch_path = Path(f"{dest}.tar.gz") if archive is True else Path(archive)
+            if archive is True:
+                dest_res = dest.resolve()
+                arch_path = dest_res.parent / f"{dest_res.name or 'fp-report'}.tar.gz"
+            else:
+                arch_path = Path(archive)
             pack_archive(dest, arch_path)
             print(f"  archive: {shown_path(arch_path)}")
             print(f"  1. Review {shown_path(dest / 'bundle/buffers')} to confirm no private data remains")

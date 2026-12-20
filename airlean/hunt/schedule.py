@@ -40,7 +40,7 @@ def run(libs=("mlx",), nightly: bool = False, hours: float = 8.0, timeout: float
                 continue
             b, new = B.fetch(lib, spec)
             print(f"{lib} {spec}: {b['id']} ({'fetched' if new else 'already here'})", flush=True)
-            older = [x for x in B.builds(lib) if B.version_key(x["version"]) < B.version_key(b["version"])]
+            older = [x for x in B.builds(lib) if x["id"] != b["id"] and B.build_key(x) < B.build_key(b)]
             prev = older[-1]["id"] if older else None
             if not _seen(con, "verify", b["id"]):
                 if time.time() > end:

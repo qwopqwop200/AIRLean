@@ -10,6 +10,7 @@ import struct
 import numpy as np
 
 from eval.research.harness import gpu
+from eval.research.probes.fp import ulp_diff
 
 PACKED_SRC = r"""
 #include <metal_stdlib>
@@ -435,7 +436,7 @@ def mx_matmul2d() -> dict:
             exact += dot * scale
             blk_f32 = np.float32(blk_f32 + np.float32(dot.astype(np.float32) * scale.astype(np.float32)))
         ref_f32 = exact.astype(np.float32)
-        ulp_diff = np.abs(got.view(np.int32) - ref_f32.view(np.int32))
+        ulps = ulp_diff(got, ref_f32)
         max_rel = float(np.max(np.abs(got.astype(np.float64) - exact) / np.maximum(np.abs(exact), 1e-30)))
 
         # NaN scale propagation: set sa[0, 1] = 0xFF and check row 0 is all NaN while rows 1..15 stay finite
@@ -449,7 +450,7 @@ def mx_matmul2d() -> dict:
             "deterministic": bool(np.array_equal(got.view(np.uint32), got2.view(np.uint32))),
             "eq_exact_f32_fraction": float((got == ref_f32).mean()),
             "eq_block_f32_fraction": float((got == blk_f32).mean()),
-            "max_ulp_vs_exact": int(ulp_diff.max()),
+            "max_ulp_vs_exact": int(ulps.max()),
             "max_rel_err_vs_exact": round(max_rel, 12),
             "scale_255_row0_all_nonfinite": bool(c_nan is not None and (~np.isfinite(c_nan[0])).all()),
             "scale_255_other_rows_finite": bool(c_nan is not None and np.isfinite(c_nan[1:]).all()),
@@ -480,7 +481,7 @@ def mx_matmul2d() -> dict:
             exact += dot * scale
             blk_f32 = np.float32(blk_f32 + np.float32(dot.astype(np.float32) * scale.astype(np.float32)))
         ref_f32 = exact.astype(np.float32)
-        ulp_diff = np.abs(got.view(np.int32) - ref_f32.view(np.int32))
+        ulps = ulp_diff(got, ref_f32)
         max_rel = float(np.max(np.abs(got.astype(np.float64) - exact) / np.maximum(np.abs(exact), 1e-30)))
         sb_nan = sb.copy()
         sb_nan[0, 1] = 0xFF
@@ -492,7 +493,7 @@ def mx_matmul2d() -> dict:
             "deterministic": bool(np.array_equal(got.view(np.uint32), got2.view(np.uint32))),
             "eq_exact_f32_fraction": float((got == ref_f32).mean()),
             "eq_block_f32_fraction": float((got == blk_f32).mean()),
-            "max_ulp_vs_exact": int(ulp_diff.max()),
+            "max_ulp_vs_exact": int(ulps.max()),
             "max_rel_err_vs_exact": round(max_rel, 12),
             "scale_255_col0_all_nonfinite": bool(c_nan is not None and (~np.isfinite(c_nan[:, 0])).all()),
             "scale_255_other_cols_finite": bool(c_nan is not None and np.isfinite(c_nan[:, 1:]).all()),

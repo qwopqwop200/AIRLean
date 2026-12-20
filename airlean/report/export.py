@@ -362,14 +362,30 @@ def _tidy(text: str) -> str:
     return tidy(text)
 
 
+def _bundle_builds(b: Bundle) -> list[tuple[str, str, str, str]]:
+    from airlean.tools import doctor
+    builds: list[tuple[str, str, str, str]] = []
+    env = getattr(b, "environment", None) or {}
+    for e in env.get("recorded_on") or []:
+        if isinstance(e, dict) and (e.get("gpu_family") or e.get("macos") or e.get("macos_build") or e.get("gpu")):
+            builds.append((
+                str(e.get("gpu_family") or ""),
+                str(e.get("macos") or ""),
+                str(e.get("macos_build") or ""),
+                str(e.get("gpu") or ""),
+            ))
+    builds.append(doctor.current_build())
+    return list(dict.fromkeys(builds))
+
+
 def interpreter(b: Bundle) -> list:
     """Stage B's CONFIRMED and DEFINITE findings on the bundle's launch, on its default sample of
     threadgroups (every oracle run repeats it, so the cost stays bounded), each kept only when
     airlean-check replays its witness, as in analyze_dispatches."""
     if b.ll is None:
         return []
-    from airlean.analyze import certificates, launches_file
-    from airlean.engine.findings import guard_tiers
+    from airlean.analyze import _cap_untested_builds, certificates, launches_file
+    from airlean.engine.findings import gate_preview, guard_tiers
     from airlean.engine.pipeline import analyze_dispatch, tag_code
     from airlean.engine.runopts import SemOptions
     from airlean.engine.verify import lean_replay, replayed
@@ -381,6 +397,8 @@ def interpreter(b: Bundle) -> list:
         if fs := [f for f in tag_code(rep.findings, d) if replayed(f)]:
             with launches_file(None, [d], {d.key()}) as path:
                 lean_replay(fs, certificates(fs, [d], [d], [rep], path, keep=replayed), Counter())
+        _cap_untested_builds(rep.findings, _bundle_builds(b))
+        gate_preview(rep.findings, preview=False)
         guarded = guard_tiers(rep.findings)
         seal.verify_seals(guarded, seal_log)
     return [f for f in guarded if f.tier in (CONFIRMED, DEFINITE)]
@@ -528,8 +546,22 @@ def export_pair(
 
     # Merge buffers across launch A and launch B by buffer_id so shared MTLBuffers stay shared.
     shared_allocs: dict[str, bytearray] = {}
+    shared_populated: dict[str, bytearray] = {}
     id_to_name: dict[str, str] = {}
     next_id = 0
+
+    def _fill_unpopulated(buf: bytearray, mask: bytearray, start: int, src: bytes) -> None:
+        if not src:
+            return
+        end = start + len(src)
+        pos = mask.find(0, start, end)
+        while pos != -1:
+            run_end = mask.find(1, pos, end)
+            if run_end == -1:
+                run_end = end
+            buf[pos:run_end] = src[pos - start:run_end - start]
+            mask[pos:run_end] = b"\x01" * (run_end - pos)
+            pos = mask.find(0, run_end, end)
 
     def _merge_buf(key: str, buf_obj) -> str:
         nonlocal next_id
@@ -539,18 +571,23 @@ def export_pair(
             next_id += 1
             id_to_name[key] = name
             buf = bytearray(need)
-            if buf_obj.data_before:
-                n = min(len(buf_obj.data_before), buf_obj.offset)
-                buf[:n] = buf_obj.data_before[:n]
-            if buf_obj.data:
-                n = min(len(buf_obj.data), buf_obj.length)
-                buf[buf_obj.offset:buf_obj.offset + n] = buf_obj.data[:n]
+            mask = bytearray(need)
             shared_allocs[name] = buf
-            return name
-        name = id_to_name[key]
-        buf = shared_allocs[name]
-        if need > len(buf):
-            buf.extend(b"\0" * (need - len(buf)))
+            shared_populated[name] = mask
+        else:
+            name = id_to_name[key]
+            buf = shared_allocs[name]
+            mask = shared_populated[name]
+            if need > len(buf):
+                grow = need - len(buf)
+                buf.extend(b"\0" * grow)
+                mask.extend(b"\0" * grow)
+        if buf_obj.data_before:
+            n = min(len(buf_obj.data_before), buf_obj.offset)
+            _fill_unpopulated(buf, mask, 0, buf_obj.data_before[:n])
+        if buf_obj.data:
+            n = min(len(buf_obj.data), buf_obj.length)
+            _fill_unpopulated(buf, mask, buf_obj.offset, buf_obj.data[:n])
         return name
 
     def _spec_for(d: Dispatch, code: dict, tag: str) -> dict:

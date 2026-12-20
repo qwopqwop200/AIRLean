@@ -159,6 +159,14 @@ def kk19_indirect_tg_spill(n_threads: int = 512, tg_size: int = 256) -> dict:
     enc.endEncoding()
     cb.commit()
     cb.waitUntilCompleted()
+    err = cb.error()
+    if cb.status() != M.MTLCommandBufferStatusCompleted or err is not None:
+        return {
+            "workaround": "KK_WORKAROUND_19",
+            "status": "gpu_error",
+            "error": str(err) if err is not None else f"command buffer status={cb.status()}",
+            "reproduced": False,
+        }
     got = g.read(b_out, np.uint32, n_threads)
     mismatches = int(np.sum(got != ref.bufs[1]))
     zeros = int(np.sum(got == 0))
@@ -284,6 +292,10 @@ def _run_with_math_mode(g, src: str, kernel: str, inp: np.ndarray, mode: int):
     enc.endEncoding()
     cb.commit()
     cb.waitUntilCompleted()
+    err = cb.error()
+    if cb.status() != M.MTLCommandBufferStatusCompleted or err is not None:
+        msg = str(err) if err is not None else f"command buffer status={cb.status()}"
+        return None, f"gpu_error: {msg}"
     return g.read(b_out, np.uint32, len(inp) * 2), ""
 
 
@@ -302,7 +314,8 @@ def kk14_nan_zero_fold() -> dict:
     for label, mode in modes:
         res, err = _run_with_math_mode(g, SRC_KK14_SAFE, "kk14_nan_zero", inp, mode)
         if res is None:
-            out[label] = {"status": "compile_error", "error": err[:200]}
+            status = "gpu_error" if err.startswith("gpu_error:") else "compile_error"
+            out[label] = {"status": status, "error": err[:200]}
             continue
         nan_mul_bits = hex(int(res[0]))
         nan_cmp = int(res[1])

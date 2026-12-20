@@ -345,11 +345,16 @@ def _sarif_coverage_summary(cov: dict) -> str:
     for key, label in (
         ("generated_inputs", "generated inputs"),
         ("represented", "represented by dedup"),
-        ("replay_failed", "replay failed"),
     ):
         val = cov.get(key)
-        if isinstance(val, int) and val > 0:
+        if isinstance(val, int) and not isinstance(val, bool) and val > 0:
             parts.append(f"{label}: {val}")
+    rf = cov.get("replay_failed")
+    if isinstance(rf, dict) and rf:
+        rf_s = ", ".join(f"{k}: {v}" for k, v in sorted(rf.items()))
+        parts.append(f"replay failed ({rf_s})")
+    elif isinstance(rf, int) and not isinstance(rf, bool) and rf > 0:
+        parts.append(f"replay failed: {rf}")
     gaps = cov.get("gaps") or {}
     if isinstance(gaps, dict) and gaps:
         gap_s = ", ".join(f"{k}: {v}" for k, v in sorted(gaps.items()))
@@ -513,8 +518,10 @@ def summary(doc: dict) -> str:
         for g in gs:
             f = g[0]
             tier = f["tier"].upper() + (f" (suppressed: {_suppressed(f)})" if _suppressed(f) else "")
-            out.append("| " + " | ".join(x.replace("|", "\\|") for x in
-                                         (tier, f"{f['kind']} in `{f['kernel']}`", _where(f), str(len(g)))) + " |")
+            out.append("| " + " | ".join(
+                x.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+                for x in (tier, f"{f['kind']} in `{f['kernel']}`", _where(f), str(len(g)))
+            ) + " |")
     return "\n".join(out) + "\n"
 
 
@@ -621,6 +628,9 @@ def unchanged_code(doc: dict, where: str) -> frozenset:
     return frozenset((k["kernel"], k["code"]) for k in doc["kernels"] if k.get("code"))
 
 
+BASELINE_SUPPRESSED_PREFIX = "also in the baseline "
+
+
 def mark_baseline(findings: list, doc: dict, where: str) -> list:
     """Mark the findings the baseline document holds (same fingerprint, the same or a stronger
     tier there) as suppressed: they are listed and do not count for the exit status
@@ -633,6 +643,6 @@ def mark_baseline(findings: list, doc: dict, where: str) -> list:
     marked = []
     for f in findings:
         if tier_rank(f.tier) >= best.get(finding_fingerprint(f), 9) and not (f.details or {}).get("suppressed"):
-            f.details = {**(f.details or {}), "suppressed": f"also in the baseline {where}"}
+            f.details = {**(f.details or {}), "suppressed": f"{BASELINE_SUPPRESSED_PREFIX}{where}"}
             marked.append(f)
     return marked

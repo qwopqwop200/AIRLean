@@ -67,17 +67,53 @@ def relink(name: str, out: Path) -> None:
 
 def _verify_arm64_macho(path: Path) -> None:
     """Verify `path` is a Mach-O 64-bit arm64 executable (or universal binary containing arm64)."""
-    hdr = path.read_bytes()[:12]
-    if len(hdr) < 8:
-        raise ToolError(f"bundled binary {path} is truncated (not Mach-O)")
-    magic, cputype = struct.unpack("<II", hdr[:8])
-    if magic == 0xFEEDFACF:  # MH_MAGIC_64 little-endian
-        if cputype != 0x0100000C:  # CPU_TYPE_ARM64
-            raise ToolError(f"bundled binary {path} is not arm64 Mach-O (cputype={cputype:#x})")
-        return
-    be_magic = struct.unpack(">I", hdr[:4])[0]
-    if be_magic in (0xCAFEBABE, 0xCAFEBABF):  # FAT_MAGIC / FAT_MAGIC_64
-        return
+    file_size = path.stat().st_size
+    with open(path, "rb") as f:
+        hdr = f.read(8)
+        if len(hdr) < 8:
+            raise ToolError(f"bundled binary {path} is truncated (not Mach-O)")
+        magic, cputype = struct.unpack("<II", hdr)
+        if magic == 0xFEEDFACF:  # MH_MAGIC_64 little-endian
+            if cputype != 0x0100000C:  # CPU_TYPE_ARM64
+                raise ToolError(f"bundled binary {path} is not arm64 Mach-O (cputype={cputype:#x})")
+            return
+        be_magic, nfat_arch = struct.unpack(">II", hdr)
+        if be_magic in (0xCAFEBABE, 0xCAFEBABF):  # FAT_MAGIC / FAT_MAGIC_64
+            if nfat_arch == 0 or nfat_arch > 32:
+                raise ToolError(
+                    f"bundled binary {path} has invalid Mach-O fat header (nfat_arch={nfat_arch})"
+                )
+            entry_fmt = ">IIQQII" if be_magic == 0xCAFEBABF else ">IIIII"
+            entry_size = struct.calcsize(entry_fmt)
+            table = f.read(nfat_arch * entry_size)
+            if len(table) < nfat_arch * entry_size:
+                raise ToolError(f"bundled binary {path} has truncated Mach-O fat header")
+            header_end = 8 + nfat_arch * entry_size
+            cputypes: list[int] = []
+            for idx in range(nfat_arch):
+                arch_cpu, _sub, offset, size, *_ = struct.unpack_from(entry_fmt, table, idx * entry_size)
+                cputypes.append(arch_cpu)
+                if arch_cpu == 0x0100000C:  # CPU_TYPE_ARM64
+                    if offset < header_end or size < 8 or offset + size > file_size:
+                        raise ToolError(
+                            f"bundled binary {path} has invalid arm64 fat slice "
+                            f"(offset={offset}, size={size}, file_size={file_size})"
+                        )
+                    f.seek(offset)
+                    slice_hdr = f.read(8)
+                    if len(slice_hdr) < 8:
+                        raise ToolError(f"bundled binary {path} has truncated arm64 fat slice")
+                    s_magic, s_cpu = struct.unpack("<II", slice_hdr)
+                    if s_magic == 0xFEEDFACF and s_cpu == 0x0100000C:
+                        return
+                    raise ToolError(
+                        f"bundled binary {path} arm64 fat slice is not arm64 Mach-O "
+                        f"(magic={s_magic:#x}, cputype={s_cpu:#x})"
+                    )
+            found = ", ".join(f"{c:#x}" for c in cputypes)
+            raise ToolError(
+                f"bundled binary {path} is a universal binary without an arm64 slice (cputypes=[{found}])"
+            )
     raise ToolError(f"bundled binary {path} is not a Mach-O executable (magic={magic:#x})")
 
 

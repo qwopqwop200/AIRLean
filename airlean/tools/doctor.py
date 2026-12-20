@@ -63,7 +63,8 @@ def toolchain() -> Check:
     if r.returncode != 0:
         return Check(FAIL, what, f"`metal --version` failed: {_last_line(r.stderr or r.stdout)}",
                      INSTALL_TOOLCHAIN)
-    return Check(OK, what, (r.stdout or r.stderr).splitlines()[0].strip())
+    lines = (r.stdout.strip() or r.stderr.strip()).splitlines()
+    return Check(OK, what, lines[0].strip() if lines else "")
 
 
 @functools.lru_cache(maxsize=1)
@@ -227,17 +228,21 @@ def sandbox_check() -> Check:
 
 def _packed_numeric_probe() -> tuple[list[str], str]:
     """Quick Metal 4.1 packed numeric check (skipped cleanly on older toolchains)."""
-    try:
-        import numpy as np
+    import numpy as np
 
+    from airlean.air.compile import std_supported
+
+    try:
         from eval.research.harness import gpu
         from eval.research.probes.packed import PACKED_SRC, _ref_e4m3_bits
-    except ImportError:  # eval/research/ not bundled in wheel installs
-        return [], "skipped (source checkout only)"
+    except ModuleNotFoundError as exc:  # eval/research/ not bundled in wheel installs
+        if exc.name == "eval" or (exc.name or "").startswith("eval.research"):
+            return [], "skipped (source checkout only)"
+        raise
     g = gpu()
     r = g.run(PACKED_SRC, "unpack_e4m3", (64,), (64,),
               [np.arange(256, dtype=np.uint8), np.zeros(256, np.uint32)], std="4.1")
-    if r.status == "compile_error":
+    if r.status == "compile_error" and not std_supported("4.1"):
         return [], "skipped (toolchain predates Metal 4.1)"
     if not r.ok:
         return [f"packed FP8 E4M3 probe failed: {r.status}: {r.error[:200]}"], ""

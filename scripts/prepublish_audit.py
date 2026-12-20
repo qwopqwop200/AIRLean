@@ -35,6 +35,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import io
 import os
 import re
 import subprocess
@@ -48,6 +49,9 @@ from pathlib import Path
 PRIVATE_REPOS = ["AIRLean" + "-upstream", "AIRLean" + "-dev"]
 FORBIDDEN_TOP_DIRS = frozenset({"upstream", "out", "corpus"})
 MAX_BYTES = 32 << 20        # read at most this much of a file (decompressed)
+WHL_MAX_BYTES = 256 << 20   # cumulative archive budget for macOS platform wheels
+STREAM_CHUNK_BYTES = 4 << 20
+STREAM_OVERLAP_BYTES = 4096
 
 SECRET = re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_\w{60,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{32,}"
                     r"|sk_live_[A-Za-z0-9]{24,}|npm_[A-Za-z0-9]{36}"
@@ -111,19 +115,88 @@ def read_raw(p: Path) -> bytes | None:
     return data
 
 
-def scan_bytes(rel: str, data: bytes) -> list:
+def _scan_bytes_range(rel: str, data: bytes, *, max_start: int | None = None) -> list:
     """Scan binary payload bytes for machine-local paths, private repo names, and secrets."""
     local = local_path_bytes_re()
     out = []
     for m in local.finditer(data):
+        if max_start is not None and m.start() >= max_start:
+            continue
         hit = m.group(0)
         if not any(hit.startswith(h) for h in CI_HOMES_BYTES):
             out.append(("local-path", f"{rel} (binary): {hit.decode('utf-8', 'replace')}"))
     for m in PRIVATE_BYTES.finditer(data):
+        if max_start is not None and m.start() >= max_start:
+            continue
         out.append(("private", f"{rel} (binary): {m.group(0).decode('utf-8', 'replace')}"))
     for m in SECRET_BYTES.finditer(data):
+        if max_start is not None and m.start() >= max_start:
+            continue
         out.append(("secret", f"{rel} (binary): {m.group(0)[:12].decode('utf-8', 'replace')}..."))
     return out
+
+
+def scan_bytes(rel: str, data: bytes) -> list:
+    """Scan binary payload bytes for machine-local paths, private repo names, and secrets."""
+    return _scan_bytes_range(rel, data)
+
+
+def _scan_stream_chunked(
+    rel: str,
+    stream,
+    *,
+    max_bytes: int,
+    chunk_size: int | None = None,
+    overlap: int | None = None,
+) -> tuple[list, int, bool]:
+    """Stream-scan a binary member in overlapping chunks up to `max_bytes`.
+    Returns `(findings, bytes_read, exceeded_max_bytes)`."""
+    cs = STREAM_CHUNK_BYTES if chunk_size is None else chunk_size
+    ov = STREAM_OVERLAP_BYTES if overlap is None else overlap
+    ov = min(ov, cs // 2) if cs > 1 else 0
+
+    first = stream.read(min(cs, max_bytes) + 1)
+    if len(first) > max_bytes:
+        return _scan_payload(rel, first[:max_bytes]), max_bytes, True
+    if len(first) <= cs:
+        return _scan_payload(rel, first), len(first), False
+
+    out: list = []
+    chunk = first[:cs]
+    pending = first[cs:]
+    total_read = len(chunk)
+    prev_tail = b""
+    exceeded = False
+
+    while True:
+        buf = prev_tail + chunk
+        remaining = max_bytes - total_read
+        if remaining <= 0:
+            exceeded = bool(pending or stream.read(1))
+            out.extend(_scan_bytes_range(rel, buf))
+            break
+        want = min(cs, remaining) + 1
+        raw_next = pending + stream.read(max(0, want - len(pending)))
+        pending = b""
+        if not raw_next:
+            out.extend(_scan_bytes_range(rel, buf))
+            break
+        cutoff = max(0, len(buf) - ov)
+        out.extend(_scan_bytes_range(rel, buf, max_start=cutoff))
+        prev_tail = buf[cutoff:]
+        if len(raw_next) > remaining:
+            chunk = raw_next[:remaining]
+            pending = raw_next[remaining:remaining + 1]
+            total_read += len(chunk)
+        elif len(raw_next) > cs:
+            chunk = raw_next[:cs]
+            pending = raw_next[cs:]
+            total_read += len(chunk)
+        else:
+            chunk = raw_next
+            total_read += len(chunk)
+
+    return out, total_read, exceeded
 
 
 def tree_files(root: Path | None) -> list:
@@ -231,11 +304,10 @@ def _read_archive_checked(
     blob: bytes | None = None,
 ) -> tuple[list[tuple[str, bytes]], list[tuple[str, str]]]:
     """Return `(entries, errors)` for `.tar.{gz,bz2,xz}`/`.tgz`/`.zip`/`.npz`/`.whl`."""
-    import io
-
     out: list[tuple[str, bytes]] = []
     errs: list[tuple[str, str]] = []
-    budget = MAX_BYTES
+    total_budget = MAX_BYTES
+    budget = total_budget
     low = (path.name if path is not None else rel).lower()
     tmode = _tar_mode(low)
     try:
@@ -250,7 +322,7 @@ def _read_archive_checked(
                     if not m.isfile():
                         continue
                     if budget <= 0:
-                        errs.append(("archive", f"{rel}: exceeded cumulative {MAX_BYTES}-byte archive budget"))
+                        errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
                         break
                     f = tf.extractfile(m)
                     if f is None:
@@ -265,28 +337,86 @@ def _read_archive_checked(
         elif low.endswith((".zip", ".npz", ".whl")):
             is_whl = low.endswith(".whl")
             if is_whl:
-                budget = 256 << 20
+                total_budget = WHL_MAX_BYTES
+                budget = total_budget
             zsrc = path if path is not None else io.BytesIO(blob or b"")
             with zipfile.ZipFile(zsrc, "r") as zf:
                 for info in zf.infolist():
                     if info.is_dir():
                         continue
                     if budget <= 0:
-                        errs.append(("archive", f"{rel}: exceeded cumulative {MAX_BYTES}-byte archive budget"))
+                        errs.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
                         break
-                    is_bundled_bin = is_whl and info.filename.startswith(("airlean/_lean/bin/", "airlean/_lean/lib/"))
                     cap = min(budget, (4 << 20) if not is_whl else (64 << 20))
                     with zf.open(info, "r") as f:
                         data = f.read(cap + 1)
                     if len(data) > cap:
-                        if not is_bundled_bin:
-                            errs.append(("archive", f"{rel}!{info.filename}: truncated at {cap} bytes"))
+                        errs.append(("archive", f"{rel}!{info.filename}: truncated at {cap} bytes"))
                         data = data[:cap]
                     budget -= len(data)
                     out.append((info.filename, data))
     except (OSError, tarfile.TarError, zipfile.BadZipFile, EOFError) as exc:
         errs.append(("archive", f"{rel}: corrupt archive: {exc}"))
     return out, errs
+
+
+def _audit_archive(
+    rel: str,
+    *,
+    path: Path | None = None,
+    blob: bytes | None = None,
+) -> list[tuple[str, str]]:
+    """Audit all members of `.tar.{gz,bz2,xz}`/`.tgz`/`.zip`/`.npz`/`.whl`.
+    Bundled binaries inside `.whl` (`airlean/_lean/{bin,lib}/`) are scanned in overlapping
+    chunks up to `WHL_MAX_BYTES` so large libraries like `libleanshared.dylib` are never
+    silently truncated."""
+    fails: list[tuple[str, str]] = []
+    low = (path.name if path is not None else rel).lower()
+    tmode = _tar_mode(low)
+    if tmode is not None:
+        entries, aerrs = _read_archive_checked(rel, path=path, blob=blob)
+        fails += aerrs
+        for member, data in entries:
+            fails += _scan_payload(f"{rel}!{member}", data)
+        return fails
+    if not low.endswith((".zip", ".npz", ".whl")):
+        return fails
+
+    is_whl = low.endswith(".whl")
+    total_budget = WHL_MAX_BYTES if is_whl else MAX_BYTES
+    budget = total_budget
+    zsrc = path if path is not None else io.BytesIO(blob or b"")
+    try:
+        with zipfile.ZipFile(zsrc, "r") as zf:
+            for info in zf.infolist():
+                if info.is_dir():
+                    continue
+                if budget <= 0:
+                    fails.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
+                    break
+                is_bundled_bin = is_whl and info.filename.startswith(("airlean/_lean/bin/", "airlean/_lean/lib/"))
+                if is_bundled_bin:
+                    with zf.open(info, "r") as f:
+                        m_fails, read_bytes, exceeded = _scan_stream_chunked(
+                            f"{rel}!{info.filename}", f, max_bytes=budget,
+                        )
+                    fails.extend(m_fails)
+                    budget -= read_bytes
+                    if exceeded:
+                        fails.append(("archive", f"{rel}: exceeded cumulative {total_budget}-byte archive budget"))
+                        break
+                    continue
+                cap = min(budget, (4 << 20) if not is_whl else (64 << 20))
+                with zf.open(info, "r") as f:
+                    data = f.read(cap + 1)
+                if len(data) > cap:
+                    fails.append(("archive", f"{rel}!{info.filename}: truncated at {cap} bytes"))
+                    data = data[:cap]
+                budget -= len(data)
+                fails += _scan_payload(f"{rel}!{info.filename}", data)
+    except (OSError, zipfile.BadZipFile, EOFError) as exc:
+        fails.append(("archive", f"{rel}: corrupt archive: {exc}"))
+    return fails
 
 
 def read_archive_entries(p: Path) -> list[tuple[str, bytes]]:
@@ -321,14 +451,12 @@ def audit_git_ref(ref: str) -> tuple[int, list, list]:
                                   capture_output=True, check=True).stdout
         low = rel.lower()
         if low.endswith(ARCHIVE_SUFFIXES):
-            entries, aerrs = _read_archive_checked(rel, blob=raw_blob)
-            fails += aerrs
-            for member, data in entries:
-                fails += _scan_payload(f"{rel}!{member}", data)
+            fails += _audit_archive(rel, blob=raw_blob)
             continue
         if low.endswith(".gz"):
             try:
-                blob = gzip.decompress(raw_blob)
+                with gzip.GzipFile(fileobj=io.BytesIO(raw_blob), mode="rb") as gf:
+                    blob = gf.read(MAX_BYTES + 1)
             except (OSError, EOFError, gzip.BadGzipFile) as exc:
                 fails.append(("archive", f"{rel}: corrupt gzip: {exc}"))
                 continue
@@ -361,10 +489,7 @@ def audit(files: list) -> list:
             continue
         low = p.name.lower()
         if low.endswith(ARCHIVE_SUFFIXES):
-            entries, aerrs = _read_archive_checked(rel, path=p)
-            out += aerrs
-            for member, data in entries:
-                out += _scan_payload(f"{rel}!{member}", data)
+            out += _audit_archive(rel, path=p)
             continue
         data, err = _read_raw_checked(p)
         if err:

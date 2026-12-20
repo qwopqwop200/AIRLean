@@ -1572,7 +1572,8 @@ def run(lib, ops=None, budget_s=600.0, seed=0, outdir=None, tag="", log=print):
                 stats.add(spec.name, "agree")
                 rec = None
             if rec is not None:
-                finalize_fuzz_record(rec, seal_log, source="metamorphic")
+                rec_source = "metamorphic" if rec.get("kind_detail") == "metamorphic" else "fuzz"
+                finalize_fuzz_record(rec, seal_log, source=rec_source)
                 with open(fpath, "a") as f:
                     f.write(json.dumps(rec, default=str) + "\n")
                 stats.add(spec.name, rec["tier"])

@@ -725,7 +725,7 @@ def validate_mutants(mutants: tuple[Mutant, ...] = MUTANTS) -> list[str]:
 class MutantResult:
     name: str
     group: str
-    status: str       # "killed-proof", "killed-test", "survived"
+    status: str       # "killed-proof", "killed-test", "survived", "error"
     seconds: float
     detail: str
 
@@ -778,14 +778,21 @@ def run_mutant(m: Mutant, *, py: str = sys.executable, build_timeout: float = 18
                 cwd=REPO, capture_output=True, text=True, timeout=test_timeout, env=env,
             )
         except subprocess.TimeoutExpired:
-            return MutantResult(m.name, m.group, "killed-test", time.monotonic() - t0,
+            return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
                                 f"pytest timed out after {test_timeout}s")
-        if t.returncode != 0:
+        if t.returncode == 1:
             fail_line = next(
                 (ln.strip() for ln in (t.stdout + "\n" + t.stderr).splitlines() if ln.startswith("FAILED ")),
                 f"pytest exit {t.returncode}",
             )
             return MutantResult(m.name, m.group, "killed-test", time.monotonic() - t0, fail_line[:200])
+        if t.returncode != 0:
+            err_line = next(
+                (ln.strip() for ln in (t.stderr + "\n" + t.stdout).splitlines() if ln.strip()),
+                f"pytest exit {t.returncode}",
+            )
+            return MutantResult(m.name, m.group, "error", time.monotonic() - t0,
+                                f"pytest exit {t.returncode}: {err_line}"[:200])
 
         return MutantResult(m.name, m.group, "survived", time.monotonic() - t0,
                             f"passed {m.target_exe} + {' '.join(m.tests)}")
@@ -827,6 +834,7 @@ def summarize(results: list[MutantResult]) -> dict[str, Any]:
     killed_proof = sum(1 for r in results if r.status == "killed-proof")
     killed_test = sum(1 for r in results if r.status == "killed-test")
     survived = [r for r in results if r.status == "survived"]
+    errors = [r for r in results if r.status == "error"]
     kill_rate = (killed_proof + killed_test) / total if total else 1.0
     return {
         "total": total,
@@ -834,6 +842,7 @@ def summarize(results: list[MutantResult]) -> dict[str, Any]:
         "killed_proof": killed_proof,
         "killed_test": killed_test,
         "survived": len(survived),
+        "error": len(errors),
         "kill_rate": round(kill_rate, 4),
         "results": [r.to_dict() for r in results],
     }
@@ -875,10 +884,10 @@ def main(argv: list[str] | None = None) -> int:
     else:
         print(f"lean-mutants: {rep['killed']}/{rep['total']} killed ({rep['kill_rate'] * 100:.1f}%: "
               f"{rep['killed_proof']} by Lean proof, {rep['killed_test']} by pytest, "
-              f"{rep['survived']} survived)")
+              f"{rep['survived']} survived, {rep['error']} error)")
         for r in results:
             print(f"  {r.status:12s} {r.name:34s} ({r.seconds:5.1f}s) {r.detail}")
-    return 1 if rep["survived"] else 0
+    return 1 if (rep["survived"] or rep["error"]) else 0
 
 
 if __name__ == "__main__":
