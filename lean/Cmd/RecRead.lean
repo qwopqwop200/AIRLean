@@ -172,6 +172,16 @@ def beforeOf (rec : String) : IO Unit := do
     | _ => out.putStrLn "error bad input"
     out.flush
 
+def gapsOf (rec : String) : IO Unit := do
+  let line ← try
+      let (gs, inc) ← recordingGaps rec
+      pure (Json.mkObj [
+        ("recording", .str rec),
+        ("gaps", .arr (gs.map Gap.toJson)),
+        ("incomplete", .bool inc)])
+    catch e => pure (Json.mkObj [("recording", .str rec), ("error", .str (toString e))])
+  (← IO.getStdout).putStrLn line.compress
+
 def main (args : List String) : IO UInt32 := do
   let out ← IO.getStdout
   match args with
@@ -180,6 +190,7 @@ def main (args : List String) : IO UInt32 := do
   | "launches" :: recs => recs.forM launchesOf
   | "sigs" :: recs => recs.forM sigsOf
   | "obs" :: recs => recs.forM obs
+  | "gaps" :: recs => recs.forM gapsOf
   | ["before", rec] => beforeOf rec
   | ["sha256"] => eachLine fun l => do
     match Codec.unhex l with
@@ -196,7 +207,7 @@ def main (args : List String) : IO UInt32 := do
       | _, _ => out.putStrLn "error bad input"
     | _ => out.putStrLn "error bad input"
   | _ =>
-    IO.eprintln "usage: recread dump|trace|launches|sigs|obs REC... | recread before REC | recread sha256 | recread inflate"
+    IO.eprintln "usage: recread dump|trace|launches|sigs|obs|gaps REC... | recread before REC | recread sha256 | recread inflate"
     return 2
   out.flush
   return 0

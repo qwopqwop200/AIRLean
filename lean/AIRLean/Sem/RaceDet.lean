@@ -163,31 +163,203 @@ barrier). A clock maps a threadgroup (its run serial here, the linear index ther
 frontier: every access of an earlier barrier interval, and the listed threads' accesses of
 that interval up to their clock. -/
 
+/-- Compact per-thread clock map for a barrier frontier (`V30a`): avoids HashMap allocation for
+the common 0- and 1-thread frontiers. -/
+inductive FrClks where
+  | empty
+  | one (th clk : Nat)
+  | many (m : Std.HashMap Nat Nat)
+  deriving Inhabited
+
+def FrClks.get? (c : FrClks) (th : Nat) : Option Nat :=
+  match c with
+  | .empty => none
+  | .one t v => if t == th then some v else none
+  | .many m => m.get? th
+
+def FrClks.insertMax (c : FrClks) (th clk : Nat) : FrClks :=
+  match c with
+  | .empty => .one th clk
+  | .one t v =>
+    if t == th then .one t (max v clk)
+    else .many ((({} : Std.HashMap Nat Nat).insert t v).insert th clk)
+  | .many m =>
+    if (m.get? th).all (· < clk) then .many (m.insert th clk) else .many m
+
+def FrClks.join (a b : FrClks) : FrClks :=
+  match a, b with
+  | .empty, y => y
+  | x, .empty => x
+  | x, .one t v => x.insertMax t v
+  | .one t v, .many m => (FrClks.many m).insertMax t v
+  | .many m1, .many m2 =>
+    .many (m2.fold (fun d t c => if (d.get? t).all (· < c) then d.insert t c else d) m1)
+
 /-- A frontier (`_fr_join`'s pairs): the barrier interval and the threads' clocks in it. -/
 structure Fr where
   epoch : Nat
-  clks : Std.HashMap Nat Nat := {}
+  clks : FrClks := .empty
   deriving Inhabited
 
-abbrev VC := Std.HashMap Nat Fr
+/-- Compact vector clock (`V30a`): empty, single-threadgroup fast path, or HashMap. -/
+inductive VC where
+  | empty
+  | single (tg : Nat) (f : Fr)
+  | many (m : Std.HashMap Nat Fr)
+  deriving Inhabited
+
+instance : EmptyCollection VC := ⟨.empty⟩
+
+def VC.isEmpty : VC → Bool
+  | .empty => true
+  | .single _ _ => false
+  | .many m => m.isEmpty
+
+def VC.get? (vc : VC) (tg : Nat) : Option Fr :=
+  match vc with
+  | .empty => none
+  | .single k f => if k == tg then some f else none
+  | .many m => m.get? tg
+
+def VC.singleton (tg epoch th clk : Nat) : VC :=
+  .single tg { epoch, clks := .one th clk }
 
 def Fr.join (g f : Fr) : Fr :=
   if g.epoch != f.epoch then (if g.epoch > f.epoch then g else f)
-  else { g with clks := f.clks.fold (fun d t c =>
-    if (d.get? t).all (· < c) then d.insert t c else d) g.clks }
+  else { g with clks := g.clks.join f.clks }
 
 /-- `_vc_join`. -/
 def vcJoin (a b : VC) : VC :=
-  if b.isEmpty then a else if a.isEmpty then b
-  else b.fold (fun out k f => out.insert k (match out.get? k with
-    | some g => g.join f
-    | none => f)) a
+  match a, b with
+  | .empty, y => y
+  | x, .empty => x
+  | .single k1 f1, .single k2 f2 =>
+    if k1 == k2 then .single k1 (f1.join f2)
+    else .many ((({} : Std.HashMap Nat Fr).insert k1 f1).insert k2 f2)
+  | .many m, .single k f =>
+    if m.isEmpty then .single k f
+    else .many (m.insert k (match m.get? k with | some g => g.join f | none => f))
+  | .single k f, .many m =>
+    if m.isEmpty then .single k f
+    else .many (m.insert k (match m.get? k with | some g => f.join g | none => f))
+  | .many m1, .many m2 =>
+    if m2.isEmpty then .many m1
+    else if m1.isEmpty then .many m2
+    else .many (m2.fold (fun out k f => out.insert k (match out.get? k with
+      | some g => g.join f | none => f)) m1)
 
 /-- `_vc_covers`. -/
 def vcCovers (vc : VC) (tg epoch th clk : Nat) : Bool :=
   match vc.get? tg with
   | some f => epoch < f.epoch || (epoch == f.epoch && (f.clks.get? th).any (· ≥ clk))
   | none => false
+
+theorem vcCovers_empty (tg epoch th clk : Nat) :
+    vcCovers .empty tg epoch th clk = false := rfl
+
+theorem vcCovers_singleton_iff (tg₁ ep₁ th₁ clk₁ tg₂ ep₂ th₂ clk₂ : Nat) :
+    vcCovers (VC.singleton tg₁ ep₁ th₁ clk₁) tg₂ ep₂ th₂ clk₂ = true ↔
+      tg₁ = tg₂ ∧ (ep₂ < ep₁ ∨ (ep₂ = ep₁ ∧ th₁ = th₂ ∧ clk₂ ≤ clk₁)) := by
+  simp only [vcCovers, VC.singleton, VC.get?, FrClks.get?]
+  by_cases htg : tg₁ = tg₂
+  · subst htg
+    simp only [beq_self_eq_true, ↓reduceIte, Bool.or_eq_true, decide_eq_true_eq,
+      Bool.and_eq_true, beq_iff_eq, true_and]
+    by_cases hth : th₁ = th₂
+    · subst hth; simp [Option.any]
+    · simp [hth, Option.any]
+  · simp [htg]
+
+theorem vcCovers_singleton_self (tg ep th clk : Nat) :
+    vcCovers (VC.singleton tg ep th clk) tg ep th clk = true :=
+  (vcCovers_singleton_iff ..).mpr ⟨rfl, Or.inr ⟨rfl, rfl, Nat.le_refl _⟩⟩
+
+/-- Inline word record slot (`V30a`): stores 0, 1, or 2 records inline without heap `Array`
+allocation, spilling to `many` only when a word holds 3+ records. -/
+inductive WordSlot where
+  | empty
+  | one (r0 : Rec)
+  | two (r0 r1 : Rec)
+  | many (rs : Array Rec)
+  deriving Inhabited
+
+def WordSlot.size : WordSlot → Nat
+  | .empty => 0
+  | .one _ => 1
+  | .two _ _ => 2
+  | .many rs => rs.size
+
+def WordSlot.isEmpty : WordSlot → Bool
+  | .empty => true
+  | .one _ => false
+  | .two _ _ => false
+  | .many rs => rs.isEmpty
+
+def WordSlot.toArray : WordSlot → Array Rec
+  | .empty => #[]
+  | .one r0 => #[r0]
+  | .two r0 r1 => #[r0, r1]
+  | .many rs => rs
+
+def WordSlot.push : WordSlot → Rec → WordSlot
+  | .empty, r => .one r
+  | .one r0, r => .two r0 r
+  | .two r0 r1, r => .many #[r0, r1, r]
+  | .many rs, r => .many (rs.push r)
+
+def WordSlot.set! (s : WordSlot) (i : Nat) (r : Rec) : WordSlot :=
+  match s, i with
+  | .one _, 0 => .one r
+  | .two _ r1, 0 => .two r r1
+  | .two r0 _, 1 => .two r0 r
+  | .many rs, i => .many (rs.set! i r)
+  | s, _ => s
+
+def WordSlot.get! (s : WordSlot) (i : Nat) : Rec :=
+  match s, i with
+  | .one r0, 0 => r0
+  | .two r0 _, 0 => r0
+  | .two _ r1, 1 => r1
+  | .many rs, i => rs[i]!
+  | _, _ => default
+
+def WordSlot.any (s : WordSlot) (p : Rec → Bool) : Bool :=
+  match s with
+  | .empty => false
+  | .one r0 => p r0
+  | .two r0 r1 => p r0 || p r1
+  | .many rs => rs.any p
+
+def WordSlot.foldl {α : Type} (s : WordSlot) (f : α → Rec → α) (init : α) : α :=
+  match s with
+  | .empty => init
+  | .one r0 => f init r0
+  | .two r0 r1 => f (f init r0) r1
+  | .many rs => rs.foldl f init
+
+theorem WordSlot.size_eq_toArray (s : WordSlot) : s.size = s.toArray.size := by
+  cases s <;> rfl
+
+theorem WordSlot.isEmpty_eq_toArray (s : WordSlot) : s.isEmpty = s.toArray.isEmpty := by
+  cases s <;> rfl
+
+theorem WordSlot.toArray_push (s : WordSlot) (r : Rec) : (s.push r).toArray = s.toArray.push r := by
+  cases s <;> rfl
+
+theorem WordSlot.any_eq_toArray (s : WordSlot) (p : Rec → Bool) : s.any p = s.toArray.any p := by
+  cases s with
+  | empty => simp [WordSlot.any, WordSlot.toArray]
+  | one r0 => simp [WordSlot.any, WordSlot.toArray]
+  | two r0 r1 => simp [WordSlot.any, WordSlot.toArray]
+  | many rs => rfl
+
+theorem WordSlot.foldl_eq_toArray {α : Type} (s : WordSlot) (f : α → Rec → α) (init : α) :
+    s.foldl f init = s.toArray.foldl f init := by
+  cases s with
+  | empty => simp [WordSlot.foldl, WordSlot.toArray]
+  | one r0 => simp [WordSlot.foldl, WordSlot.toArray]
+  | two r0 r1 => simp [WordSlot.foldl, WordSlot.toArray]
+  | many rs => rfl
 
 /-- One thread's clocks (`Thread.clk`, `vc`, `pacq`, `fvc`, `rf_relaxed`): per level the clock
 it acquired, the clocks relaxed atomics read (acquired by a later fence), the clock its last
@@ -242,8 +414,8 @@ serial, barrier interval, the collective phase of each SIMD group and the lanes 
 collectives in this interval (`TGState.sg_phase`, `sg_fired`), the threadgroup-memory words two
 threads accessed in one interval, one writing (`TGState.raced`), pending write/write races. -/
 structure St where
-  dev : Std.HashMap UInt64 (Array Rec) := {}
-  tgm : Std.HashMap UInt64 (Array Rec) := {}
+  dev : Std.HashMap UInt64 WordSlot := {}
+  tgm : Std.HashMap UInt64 WordSlot := {}
   tg : Nat := 0
   epoch : Nat := 0
   phase : Array Nat := #[]
@@ -322,7 +494,7 @@ def St.barrier (S : St) (flags : Nat) (hasSync : Bool) (ths : List Nat) (all : N
 def St.own (S : St) (th lv : Nat) : VC :=
   let h := S.hb.getD th {}
   let ep := if lv == 0 then S.mep1 else if lv == 3 then S.mep3 else S.epoch
-  ({} : VC).insert S.tg { epoch := ep, clks := ({} : Std.HashMap Nat Nat).insert th h.clk }
+  VC.singleton S.tg ep th h.clk
 
 /-- `Machine.sync_atomic` of thread `th`'s atomic of kind `k` with `sem` at location `key`. -/
 def St.syncAtomic (S : St) (th : Nat) (key : Nat × Nat × Nat) (k : AKind) (sem : Sem) : St := Id.run do
@@ -557,47 +729,61 @@ def conflict (C : Cfg) (S : St) (space alloc w : Nat) (r : Rec) (a : Access) (ma
                       definite := !(tierT || note), deferrable := a.plain })
 
 /-- `Machine._rec_word`: compare with the other threads' records of the word, then update this
-thread's record of the same kind or add one. -/
-def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : Array Rec) (mask : UInt8)
-    (a : Access) (snap : UInt32) (outs : Array Out) : Except String (St × Array Rec × Array Out) := do
+thread's record of the same kind or add one (`WordSlot` inline fast path). -/
+def recWord (C : Cfg) (S : St) (space alloc w : Nat) (ent : WordSlot) (mask : UInt8)
+    (a : Access) (snap : UInt32) (outs : Array Out) : Except String (St × WordSlot × Array Out) := do
   let ph := S.phase.getD (a.th / 32) 0
-  let mut S := S
-  let mut outs := outs
-  let mut mine : Option Nat := none
-  for h : i in [0:ent.size] do
-    let r := ent[i]
-    if r.tg == S.tg && r.th == a.th then
-      if r.write == a.write && r.atomic == a.atomic then mine := some i
-      continue
-    if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then continue
-    let (S', o) ← conflict C S space alloc w r a mask snap (ent.size ≥ C.maxRecs)
-    S := S'
-    if let some o := o then outs := outs.push o
   let mep := if space == 3 then S.mep3 else if space == 1 then S.mep1 else 0
   let clk := match S.hb[a.th]? with | some h => h.clk | none => 0
   let fresh : Rec := { tg := S.tg, th := a.th, wit := a.wit, epoch := S.epoch, mask, write := a.write,
                        atomic := a.atomic, line := a.line, taint := a.taint, phase := ph, snap, mep,
                        clk }
-  let ent := match mine with
-    | some i =>
-      let m := ent[i]!
-      if m.epoch == S.epoch || m.mask &&& ~~~mask == 0 then
-        let (mask', snap') := if m.epoch == S.epoch then
-            let old := m.mask &&& ~~~mask
-            -- this thread's own last value of the bytes it wrote before (`flush_ww`)
-            let snap' := if a.write && old != 0 then
-                (if old &&& 1 != 0 then m.snap &&& 0xFF else snap &&& 0xFF) |||
-                (if old &&& 2 != 0 then m.snap &&& 0xFF00 else snap &&& 0xFF00) |||
-                (if old &&& 4 != 0 then m.snap &&& 0xFF0000 else snap &&& 0xFF0000) |||
-                (if old &&& 8 != 0 then m.snap &&& 0xFF000000 else snap &&& 0xFF000000)
-              else snap
-            (m.mask ||| mask, snap')
-          else (mask, snap)
-        ent.set! i { m with epoch := S.epoch, mask := mask', line := a.line, taint := a.taint || m.taint,
-                            phase := ph, snap := snap', mep, clk }
-      else if ent.size < C.maxRecs then ent.push fresh else ent
-    | none => if ent.size < C.maxRecs || ent.isEmpty then ent.push fresh else ent
-  return (S, ent, outs)
+  match ent with
+  | .empty => return (S, .one fresh, outs)
+  | _ =>
+    let full := ent.size ≥ C.maxRecs
+    let step (S : St) (outs : Array Out) (mine : Option Nat) (i : Nat) (r : Rec) :
+        Except String (St × Array Out × Option Nat) := do
+      if r.tg == S.tg && r.th == a.th then
+        return (S, outs, if r.write == a.write && r.atomic == a.atomic then some i else mine)
+      if r.mask &&& mask == 0 || !(a.write || r.write) || (a.atomic && r.atomic) then
+        return (S, outs, mine)
+      let (S', o) ← conflict C S space alloc w r a mask snap full
+      return (S', match o with | some o => outs.push o | none => outs, mine)
+    let (S, outs, mine) ← match ent with
+      | .empty => pure (S, outs, none)
+      | .one r0 => step S outs none 0 r0
+      | .two r0 r1 => do
+        let (S, outs, mine) ← step S outs none 0 r0
+        step S outs mine 1 r1
+      | .many rs => do
+        let mut S := S
+        let mut outs := outs
+        let mut mine : Option Nat := none
+        for h : i in [0:rs.size] do
+          let (S', outs', mine') ← step S outs mine i rs[i]
+          S := S'; outs := outs'; mine := mine'
+        pure (S, outs, mine)
+    let ent := match mine with
+      | some i =>
+        let m := ent.get! i
+        if m.epoch == S.epoch || m.mask &&& ~~~mask == 0 then
+          let (mask', snap') := if m.epoch == S.epoch then
+              let old := m.mask &&& ~~~mask
+              -- this thread's own last value of the bytes it wrote before (`flush_ww`)
+              let snap' := if a.write && old != 0 then
+                  (if old &&& 1 != 0 then m.snap &&& 0xFF else snap &&& 0xFF) |||
+                  (if old &&& 2 != 0 then m.snap &&& 0xFF00 else snap &&& 0xFF00) |||
+                  (if old &&& 4 != 0 then m.snap &&& 0xFF0000 else snap &&& 0xFF0000) |||
+                  (if old &&& 8 != 0 then m.snap &&& 0xFF000000 else snap &&& 0xFF000000)
+                else snap
+              (m.mask ||| mask, snap')
+            else (mask, snap)
+          ent.set! i { m with epoch := S.epoch, mask := mask', line := a.line, taint := a.taint || m.taint,
+                              phase := ph, snap := snap', mep, clk }
+        else if ent.size < C.maxRecs then ent.push fresh else ent
+      | none => if ent.size < C.maxRecs || ent.isEmpty then ent.push fresh else ent
+    return (S, ent, outs)
 
 /-- `Machine.rec`: record an access of `n` bytes at `off` of allocation `alloc` in address space
 `space` (`snapOf w`: word `w` after the access), with the races it makes. -/
@@ -613,7 +799,7 @@ def access (C : Cfg) (S : St) (a : Access) (space alloc off n : Nat) (snapOf : N
     let mask : UInt8 := ((1 <<< (hi - lo).toUInt8) - 1) <<< (lo - w * 4).toUInt8
     let k := key alloc w
     let snap := if a.write then snapOf w else 0
-    let ent := (tbl.get? k).getD #[]
+    let ent := (tbl.get? k).getD .empty
     tbl := tbl.erase k
     let (S', ent, outs') ← recWord C S space alloc w ent mask a snap outs
     S := S'
@@ -626,18 +812,18 @@ last values agree byte by byte (`BenignRaces.flush_sound`). -/
 def St.flushWW (C : Cfg) (S : St) : Except String (St × Array Out) := do
   let mut outs := #[]
   for p in S.ww do
-    let ent := ((S.tgm.get? p.key <|> S.dev.get? p.key)).getD #[]
-    let mut last : Array (Option UInt32) := #[none, none, none, none]
-    let mut n := 0
-    let mut same := true
-    for r in ent do
-      if r.write && !r.atomic && r.epoch == p.epoch && r.tg == S.tg then
-        n := n + 1
+    let ent := ((S.tgm.get? p.key <|> S.dev.get? p.key)).getD .empty
+    let (_, n, same) := ent.foldl (init := (#[none, none, none, none], 0, true)) fun (last, n, same) r =>
+      if r.write && !r.atomic && r.epoch == p.epoch && r.tg == S.tg then Id.run do
+        let mut last : Array (Option UInt32) := last
+        let mut same := same
         for i in [0:4] do
           if bit r.mask i then
             match last[i]! with
             | some x => if x != byte r.snap i then same := false
             | none => last := last.set! i (some (byte r.snap i))
+        return (last, n + 1, same)
+      else (last, n, same)
     let agree := same && n > 1
     let full := ent.size ≥ C.maxRecs
     for (info, definite) in p.lines do

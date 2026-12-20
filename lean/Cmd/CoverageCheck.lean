@@ -161,6 +161,11 @@ def answerIO (j : Json) : IO Json := do
   let rec? ← IO.ofExcept (match j.getObjValD "recording" with
     | .null => pure none
     | r => some <$> r.getStr?)
+  if let .str rec := j.getObjValD "gaps" then
+    let (gs, inc) ← AIRLean.Rec.recordingGaps rec
+    return Json.mkObj [
+      ("gaps", .arr (gs.map AIRLean.Rec.Gap.toJson)),
+      ("incomplete", .bool inc)]
   if let .str path := j.getObjValD "data_dep" then
     let kernel ← IO.ofExcept ((j.getObjValD "kernel").getStr?)
     let m ← match AIRLean.IR.Kernel.parseKernel (← IO.FS.readBinFile path) kernel with

@@ -406,6 +406,8 @@ table { width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.9re
 th, td { border: 1px solid var(--border); padding: 7px 10px; text-align: left; }
 th { background: var(--card); }
 .note { border-left: 4px solid var(--definite); background: var(--card); padding: 8px 12px; margin: 8px 0; border-radius: 4px; }
+.timeline { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px; margin: 12px 0; overflow-x: auto; }
+.timeline svg { display: block; max-width: 100%; height: auto; }
 """.strip()
 
 # Pure static offline filter/anchor script: reads only DOM data-* attributes, never calls eval or innerHTML.
@@ -458,6 +460,173 @@ def _e(x: Any) -> str:
     return html.escape("" if x is None else str(x), quote=True)
 
 
+def _timeline_tier_color(tier: str) -> str:
+    t = (tier or "").lower()
+    if t == CONFIRMED:
+        return "var(--confirmed)"
+    if t == DEFINITE:
+        return "var(--definite)"
+    if t == SUSPECT:
+        return "var(--suspect)"
+    return "var(--ok)"
+
+
+def _timeline_tier_rank(tier: str) -> int:
+    t = (tier or "").lower()
+    if t == CONFIRMED:
+        return 3
+    if t == DEFINITE:
+        return 2
+    if t == SUSPECT:
+        return 1
+    return 0
+
+
+def render_timeline_svg(doc: dict[str, Any], *, width: int = 920) -> str:
+    """Render an offline inline SVG dispatch timeline from an `airlean-findings` document (`V63e`).
+
+    Plots dispatches/findings ordered by sequence number along the horizontal axis with tier-coded
+    bars, clickable anchor links to finding cards, and hazard arcs for inter-dispatch pairs
+    (`seq_a` -> `seq_b`). Returns `""` when no dispatches or findings are available to plot.
+    """
+    gs = groups(doc)
+    anchors = _anchor_ids(gs)
+    entries: list[dict[str, Any]] = []
+    arcs: list[tuple[int, int, str, str]] = []
+    seq_to_idx: dict[int, int] = {}
+
+    raw_tl = doc.get("timeline") or doc.get("dispatches")
+    if isinstance(raw_tl, list):
+        for i, item in enumerate(raw_tl[:40]):
+            if not isinstance(item, dict):
+                continue
+            seq = item.get("seq", i)
+            try:
+                seq_i = int(seq)
+            except (TypeError, ValueError):
+                seq_i = i
+            idx = len(entries)
+            seq_to_idx[seq_i] = idx
+            entries.append({
+                "seq": seq_i,
+                "kernel": str(item.get("kernel") or f"seq-{seq_i}"),
+                "tier": str(item.get("tier") or "ok").lower(),
+                "kind": str(item.get("kind") or "dispatch"),
+                "anchor": "",
+            })
+
+    for g, anchor in zip(gs, anchors):
+        f = g[0]
+        det = f.get("details") or {}
+        tier = str(f.get("tier") or SUSPECT).lower()
+        kind = str(f.get("kind") or "finding")
+        kernel = str(f.get("kernel") or "kernel")
+        seqs: list[tuple[int, str]] = []
+        if det.get("seq_a") is not None and det.get("seq_b") is not None:
+            try:
+                sa, sb = int(det["seq_a"]), int(det["seq_b"])
+                seqs.append((sa, str(det.get("kernel_a") or kernel)))
+                seqs.append((sb, str(det.get("kernel_b") or kernel)))
+                arcs.append((sa, sb, tier, anchor))
+            except (TypeError, ValueError):
+                pass
+        elif det.get("seq") is not None:
+            try:
+                seqs.append((int(det["seq"]), kernel))
+            except (TypeError, ValueError):
+                pass
+        elif isinstance(f.get("witness"), (list, tuple)) and len(f["witness"]) >= 3:
+            try:
+                seqs.append((int(f["witness"][2]), kernel))
+            except (TypeError, ValueError):
+                pass
+        else:
+            seqs.append((len(entries), kernel))
+
+        for seq_i, kname in seqs:
+            if seq_i in seq_to_idx:
+                cur = entries[seq_to_idx[seq_i]]
+                if _timeline_tier_rank(tier) > _timeline_tier_rank(cur["tier"]):
+                    cur["tier"] = tier
+                    cur["kind"] = kind
+                    cur["anchor"] = anchor
+            elif len(entries) < 40:
+                seq_to_idx[seq_i] = len(entries)
+                entries.append({
+                    "seq": seq_i,
+                    "kernel": kname,
+                    "tier": tier,
+                    "kind": kind,
+                    "anchor": anchor,
+                })
+
+    if not entries:
+        return ""
+
+    entries.sort(key=lambda e: e["seq"])
+    seq_pos = {e["seq"]: i for i, e in enumerate(entries)}
+    n = len(entries)
+    w = max(420, int(width))
+    pad_x = 28
+    top_pad = 36 if arcs else 18
+    bar_h = 26
+    gap = 8
+    avail = max(120, w - 2 * pad_x)
+    slot_w = max(48, (avail - gap * max(0, n - 1)) // n)
+    svg_w = max(w, 2 * pad_x + n * slot_w + gap * max(0, n - 1))
+    svg_h = top_pad + bar_h + 44
+
+    out = [
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" '
+        f'width="{svg_w}" height="{svg_h}" role="img" aria-label="Dispatch timeline">',
+        f"<title>Dispatch timeline ({n} launches/events)</title>",
+        f'<line x1="{pad_x}" y1="{top_pad + bar_h + 10}" x2="{svg_w - pad_x}" '
+        f'y2="{top_pad + bar_h + 10}" stroke="var(--border)" stroke-width="1.5"/>',
+    ]
+
+    for sa, sb, tier, anchor in arcs:
+        if sa not in seq_pos or sb not in seq_pos or sa == sb:
+            continue
+        ia, ib = seq_pos[sa], seq_pos[sb]
+        xa = pad_x + ia * (slot_w + gap) + slot_w // 2
+        xb = pad_x + ib * (slot_w + gap) + slot_w // 2
+        mid = (xa + xb) / 2.0
+        col = _timeline_tier_color(tier)
+        path = (
+            f'<path d="M {xa} {top_pad} Q {mid:.1f} 6 {xb} {top_pad}" '
+            f'fill="none" stroke="{col}" stroke-width="2" stroke-dasharray="4 3"/>'
+        )
+        if anchor:
+            out.append(f'<a href="#{_e(anchor)}">{path}</a>')
+        else:
+            out.append(path)
+
+    for i, e in enumerate(entries):
+        x = pad_x + i * (slot_w + gap)
+        y = top_pad
+        col = _timeline_tier_color(e["tier"])
+        label = e["kernel"][: max(6, slot_w // 7)]
+        tip = f"seq {e['seq']}: {e['kernel']} ({e['kind']}, {e['tier']})"
+        rect = (
+            f'<g><title>{_e(tip)}</title>'
+            f'<rect x="{x}" y="{y}" width="{slot_w}" height="{bar_h}" rx="5" '
+            f'fill="{col}" fill-opacity="0.88"/>'
+            f'<text x="{x + slot_w / 2:.1f}" y="{y + 17}" text-anchor="middle" '
+            f'font-size="11" font-family="ui-monospace, Menlo, monospace" fill="#ffffff">'
+            f"{_e(label)}</text>"
+            f'<text x="{x + slot_w / 2:.1f}" y="{y + bar_h + 26}" text-anchor="middle" '
+            f'font-size="10" font-family="ui-monospace, Menlo, monospace" fill="var(--muted)">'
+            f"#{e['seq']}</text></g>"
+        )
+        if e["anchor"]:
+            out.append(f'<a href="#{_e(e["anchor"])}">{rect}</a>')
+        else:
+            out.append(rect)
+
+    out.append("</svg>")
+    return "\n".join(out)
+
+
 def html_report(
     doc: dict[str, Any],
     *,
@@ -505,6 +674,11 @@ def html_report(
         parts.append("<h2>Run Notes</h2>")
         for n in doc["notes"]:
             parts.append(f'<div class="note">{_e(n)}</div>')
+
+    timeline_svg = render_timeline_svg(doc)
+    if timeline_svg:
+        parts.append("<h2>Dispatch Timeline</h2>")
+        parts.append(f'<div class="timeline">\n{timeline_svg}\n</div>')
 
     parts.append("<h2>Findings</h2>")
     if gs:

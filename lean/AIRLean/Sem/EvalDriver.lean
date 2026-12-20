@@ -1495,11 +1495,12 @@ def dxViews (dir : System.FilePath) (c : Case) (m : Mem) (r : Finder.Run) (cut :
     -- a word the cut threadgroup wrote is not written: it may have left a value it would
     -- overwrite later (`Machine._cut`)
     if recs.any fun rc => rc.write && cut.any (· == rc.wit.1) then continue
-    let mut w0 := w0
-    for rc in recs do
-      if !rc.write then continue
-      for i in [0:4] do
-        if RaceDet.bit rc.mask i && w * 4 + i < w0.size then w0 := w0.set! (w * 4 + i) 1
+    let w0 := recs.foldl (init := w0) fun w0 rc =>
+      if !rc.write then w0 else Id.run do
+        let mut w0 := w0
+        for i in [0:4] do
+          if RaceDet.bit rc.mask i && w * 4 + i < w0.size then w0 := w0.set! (w * 4 + i) 1
+        return w0
     wr := wr.insert id w0
   let mut out : Array Json := #[]
   for (k, id) in ids do
@@ -1599,7 +1600,7 @@ structure ParOut where
   emu64Empty : Bool
   stopped : Option String
   done : Bool
-  rdDev : Std.HashMap UInt64 (Array RaceDet.Rec)
+  rdDev : Std.HashMap UInt64 RaceDet.WordSlot
   hzLog : Array (Nat × Nat × Nat × Nat × UInt8)
   hzUses : Array Finder.Fnd
   pf : Option PerfFacts.St
@@ -1770,9 +1771,8 @@ def commitPar (g : FGrid) (batchW : BatchWrites) (o : ParOut) : FGrid × BatchWr
       | none => dev := dev.insert k localRecs
       | some prevRecs =>
         dev := dev.erase k
-        let mut merged := prevRecs
-        for rec in localRecs do
-          if merged.size < r0.rc.maxRecs then merged := merged.push rec
+        let merged := localRecs.foldl (init := prevRecs) fun m rec =>
+          if m.size < r0.rc.maxRecs then m.push rec else m
         dev := dev.insert k merged
     return dev
   let ovfBase := r0.ovf.size
